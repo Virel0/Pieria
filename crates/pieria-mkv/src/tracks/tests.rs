@@ -1,0 +1,146 @@
+use super::*;
+use crate::testing::{el, master, text, uint as u};
+
+/// A track entry with a number, a type and a codec, plus `more`.
+fn entry_with(number: u64, kind: u64, codec: &str, more: &[Vec<u8>]) -> Vec<u8> {
+    let mut children = vec![
+        u(ids::TRACK_NUMBER, number),
+        u(ids::TRACK_TYPE, kind),
+        text(ids::CODEC_ID, codec),
+    ];
+    children.extend_from_slice(more);
+    master(ids::TRACK_ENTRY, &children)
+}
+
+#[test]
+fn reads_a_subtitle_track_with_its_flags_and_language() {
+    let body = entry_with(
+        3,
+        17,
+        "S_TEXT/ASS",
+        &[
+            u(ids::TRACK_UID, 77),
+            text(ids::NAME, "Signs & Songs"),
+            text(ids::LANGUAGE, "jpn"),
+            u(ids::FLAG_DEFAULT, 0),
+            u(ids::FLAG_FORCED, 1),
+            u(ids::FLAG_HEARING_IMPAIRED, 0),
+            el(ids::CODEC_PRIVATE, b"[Script Info]"),
+        ],
+    );
+    let tracks = parse(&body, 0, &Limits::default()).unwrap();
+    let t = &tracks[0];
+    assert_eq!(
+        (t.number, t.uid, t.kind),
+        (3, Some(77), TrackKind::Subtitle)
+    );
+    assert_eq!(t.codec_id, "S_TEXT/ASS");
+    assert_eq!(t.name.as_deref(), Some("Signs & Songs"));
+    assert_eq!(t.language, "jpn");
+    assert_eq!((t.enabled, t.default, t.forced), (true, false, true));
+    assert_eq!((t.hearing_impaired, t.commentary), (Some(false), None));
+    assert_eq!(t.codec_private, b"[Script Info]");
+}
+
+#[test]
+fn the_language_is_english_unless_said_and_bcp47_wins_whatever_the_order() {
+    let plain = parse(&entry_with(1, 2, "A_OPUS", &[]), 0, &Limits::default()).unwrap();
+    assert_eq!(plain[0].language, "eng");
+    let both = entry_with(
+        1,
+        2,
+        "A_OPUS",
+        &[
+            text(ids::LANGUAGE_BCP47, "pt-BR"),
+            text(ids::LANGUAGE, "por"),
+        ],
+    );
+    assert_eq!(
+        parse(&both, 0, &Limits::default()).unwrap()[0].language,
+        "pt-BR"
+    );
+}
+
+#[test]
+fn reads_compression_encryption_and_dolby_visions_block_addition() {
+    let encodings = master(
+        ids::CONTENT_ENCODINGS,
+        &[
+            master(
+                ids::CONTENT_ENCODING,
+                &[master(
+                    ids::CONTENT_COMPRESSION,
+                    &[
+                        u(ids::CONTENT_COMP_ALGO, 3),
+                        el(ids::CONTENT_COMP_SETTINGS, &[0, 0, 1]),
+                    ],
+                )],
+            ),
+            master(ids::CONTENT_ENCODING, &[u(ids::CONTENT_ENCODING_TYPE, 1)]),
+        ],
+    );
+    let dovi = master(
+        ids::BLOCK_ADDITION_MAPPING,
+        &[
+            u(
+                ids::BLOCK_ADD_ID_TYPE,
+                u64::from(u32::from_be_bytes(*b"dvcC")),
+            ),
+            el(ids::BLOCK_ADD_ID_EXTRA_DATA, &[1, 0, 0x10]),
+        ],
+    );
+    let body = entry_with(1, 1, "V_MPEGH/ISO/HEVC", &[encodings, dovi]);
+    let t = &parse(&body, 0, &Limits::default()).unwrap()[0];
+    assert_eq!(
+        t.compression,
+        Some(Compression {
+            algorithm: 3,
+            settings: vec![0, 0, 1],
+            scope: 1
+        })
+    );
+    assert!(t.encrypted);
+    assert_eq!(
+        t.block_additions,
+        vec![BlockAddition {
+            value: None,
+            id_type: 0x6476_6343,
+            extra_data: vec![1, 0, 0x10]
+        }]
+    );
+}
+
+#[test]
+fn refuses_tracks_missing_what_they_need_or_sharing_a_number() {
+    let no_codec = master(
+        ids::TRACK_ENTRY,
+        &[u(ids::TRACK_NUMBER, 1), u(ids::TRACK_TYPE, 1)],
+    );
+    assert!(parse(&no_codec, 0, &Limits::default()).is_err());
+    let twins = [
+        entry_with(1, 2, "A_AAC", &[]),
+        entry_with(1, 2, "A_AC3", &[]),
+    ]
+    .concat();
+    assert!(parse(&twins, 0, &Limits::default()).is_err());
+}
+
+#[test]
+fn keeps_to_the_limit_on_tracks() {
+    let three = [
+        entry_with(1, 2, "A_AAC", &[]),
+        entry_with(2, 2, "A_AAC", &[]),
+        entry_with(3, 2, "A_AAC", &[]),
+    ]
+    .concat();
+    let two = Limits {
+        max_elements: 2,
+        ..Limits::default()
+    };
+    assert!(matches!(
+        parse(&three, 0, &two),
+        Err(Error::TooLarge { .. })
+    ));
+    let other = parse(&entry_with(1, 99, "X", &[]), 0, &Limits::default()).unwrap();
+    assert_eq!(other[0].kind, TrackKind::Other(99));
+}

@@ -87,6 +87,14 @@ dependencies = [
  "libfuzzer-sys",
  "pieria-bits",
  "pieria-core",
+ "pieria-mkv",
+]
+
+[[package]]
+name = "pieria-mkv"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
 ]
 
 [[package]]

@@ -16,6 +16,7 @@ cargo-fuzz = true
 libfuzzer-sys = "=0.4.13"
 pieria-bits = { path = "../crates/pieria-bits" }
 pieria-core = { path = "../crates/pieria-core" }
+pieria-mkv = { path = "../crates/pieria-mkv" }
 
 [[bin]]
 name = "bit_reader"
@@ -27,6 +28,13 @@ bench = false
 [[bin]]
 name = "core"
 path = "fuzz_targets/core.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mkv"
+path = "fuzz_targets/mkv.rs"
 test = false
 doc = false
 bench = false
