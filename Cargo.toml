@@ -1,0 +1,33 @@
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/Virel0/Pieria"
+publish = false
+
+# Every crate takes these with `[lints] workspace = true`. Media files are untrusted input, so
+# nothing may panic on them: no unwrap, expect, panic or unchecked indexing outside tests
+# (clippy.toml allows them in tests). `unsafe` is denied rather than forbidden so the GPU and
+# platform crates can allow it one block at a time, each with a SAFETY comment; every other
+# crate also forbids it in its lib.rs. The engine doesn't log or print: the host app decides
+# what to show, so printing is denied too, and only the command-line crate may allow it.
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_docs = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+too_many_lines = "deny"
