@@ -50,7 +50,8 @@ over 500 lines of code: split it rather than make an exception.
   256-bit keys.
 - **Dependencies**: avoid new ones. A new one must be open source, maintained, free of
   telemetry, and under MIT, MIT-0, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, 0BSD,
-  CC0-1.0 or Unicode-3.0; copyleft licences, MPL-2.0 included, are refused. Pin it with `=`,
+  CC0-1.0 or Unicode-3.0 (NCSA too, for libFuzzer in the fuzz targets only); copyleft
+  licences, MPL-2.0 included, are refused. Pin it with `=`,
   commit `Cargo.lock`, and say in the pull request why it's needed and how it was vetted
   (licence, upkeep, telemetry, what it reads or sends, `unsafe` use).
 - **Comments** say why, not which issue: a comment citing an issue number fails a check. Every

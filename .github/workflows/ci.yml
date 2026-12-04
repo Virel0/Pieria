@@ -88,4 +88,6 @@ jobs:
         run: cargo install --locked cargo-deny --version "$CARGO_DENY_VERSION"
 
       - name: Advisories, licences, banned crates and sources
-        run: cargo deny --locked check
+        run: |
+          cargo deny --locked check
+          cargo deny --manifest-path fuzz/Cargo.toml --locked check

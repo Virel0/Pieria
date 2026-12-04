@@ -1,0 +1,15 @@
+[package]
+name = "pieria-bits"
+description = "Reading media headers bit by bit, exp-Golomb codes, and the CRCs containers use."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+pieria-core = { path = "../pieria-core" }
+
+[lints]
+workspace = true
