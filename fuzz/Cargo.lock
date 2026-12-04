@@ -89,6 +89,7 @@ dependencies = [
  "pieria-core",
  "pieria-mkv",
  "pieria-mp4",
+ "pieria-ts",
 ]
 
 [[package]]
@@ -102,6 +103,14 @@ dependencies = [
 name = "pieria-mp4"
 version = "0.0.0"
 dependencies = [
+ "pieria-core",
+]
+
+[[package]]
+name = "pieria-ts"
+version = "0.0.0"
+dependencies = [
+ "pieria-bits",
  "pieria-core",
 ]
 
