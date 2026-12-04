@@ -69,7 +69,11 @@ jobs:
           TARGET: ${{ matrix.target }}
           # Ten minutes a night, one on a pull request.
           SECONDS_TO_RUN: ${{ github.event_name == 'pull_request' && '60' || '600' }}
-        run: cargo "+$NIGHTLY" fuzz run --locked "$TARGET" -- -max_total_time="$SECONDS_TO_RUN"
+        # cargo-fuzz has no --locked of its own: fetching with --locked first fails if
+        # fuzz/Cargo.lock would change.
+        run: |
+          cargo "+$NIGHTLY" fetch --locked --manifest-path fuzz/Cargo.toml
+          cargo "+$NIGHTLY" fuzz run "$TARGET" -- -max_total_time="$SECONDS_TO_RUN"
 
       - name: Keep the corpus
         # Only main's runs keep it, so a pull request can't feed inputs into later runs.
