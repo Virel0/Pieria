@@ -34,7 +34,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [bit_reader, core, mkv, mp4, ts]
+        target: [bit_reader, core, headers, mkv, mp4, ts]
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -65,8 +65,8 @@ jobs:
           restore-keys: fuzz-corpus-${{ matrix.target }}-
 
       - name: Seed the corpus with the test files
-        # The container targets start from real files, so they reach deep into them at once.
-        if: contains(fromJSON('["mkv", "mp4", "ts"]'), matrix.target)
+        # Targets with test files start from them, so they reach deep into real data at once.
+        if: contains(fromJSON('["headers", "mkv", "mp4", "ts"]'), matrix.target)
         env:
           TARGET: ${{ matrix.target }}
         run: |

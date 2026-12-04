@@ -1,0 +1,16 @@
+[package]
+name = "pieria-headers"
+description = "Reading codec headers: H.264 and HEVC parameter sets, from ITU-T H.264 and H.265."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+pieria-bits = { path = "../pieria-bits" }
+pieria-core = { path = "../pieria-core" }
+
+[lints]
+workspace = true

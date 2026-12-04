@@ -1,0 +1,48 @@
+//! Reading the headers codecs put at the start of a stream, written from free specifications.
+//!
+//! - [`nal`]: NAL units split out of an Annex B byte stream, with emulation prevention removed
+//!   (ITU-T H.264 and H.265).
+//! - [`h264`]: H.264 sequence parameter sets (ITU-T H.264, 7.3.2.1.1 and annex E).
+//! - [`hevc`]: HEVC sequence parameter sets (ITU-T H.265, 7.3.2.2.1 and annex E).
+//!
+//! H.264's and HEVC's configuration records in MP4 and Matroska (`avcC`, `hvcC`) are defined in
+//! a paid ISO standard and aren't read here; their parameter sets are, once found.
+
+#![forbid(unsafe_code)]
+
+pub mod h264;
+pub mod hevc;
+pub mod nal;
+mod vui;
+
+use pieria_bits::BitReader;
+use pieria_core::Error;
+
+/// How a video's colours are coded, in the code points of ITU-T H.273 as H.264 and H.265 use
+/// them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Colour {
+    /// Colour primaries: 1 BT.709, 9 BT.2020; 2 unspecified.
+    pub primaries: u8,
+    /// Transfer characteristics: 1 BT.709, 16 PQ, 18 HLG; 2 unspecified.
+    pub transfer: u8,
+    /// Matrix coefficients: 1 BT.709, 9 BT.2020 non-constant; 2 unspecified.
+    pub matrix: u8,
+    /// Whether samples use the full range rather than the broadcast (limited) one.
+    pub full_range: bool,
+}
+
+/// An error about a header, whose offset within it isn't tracked.
+pub(crate) fn invalid(what: &'static str) -> Error {
+    Error::Invalid { at: 0, what }
+}
+
+/// The next eight bits as a byte.
+pub(crate) fn byte(r: &mut BitReader<'_>) -> Result<u8, Error> {
+    Ok(u8::try_from(r.read_bits(8)?).unwrap_or(0))
+}
+
+/// A syntax element that must fit in 32 bits.
+pub(crate) fn small(value: u64) -> Result<u32, Error> {
+    u32::try_from(value).map_err(|_| invalid("a parameter set value too large to be real"))
+}
