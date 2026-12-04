@@ -1,14 +1,15 @@
 //! Finding a file's segment and the top-level elements in it (RFC 9559, section 4.5).
 //!
-//! The segment's children are walked by their headers alone until the info and the track list
-//! are found. Those two are read whole; clusters and everything else are stepped over by their
-//! size. A cluster of unknown size (a live recording) can't be stepped over, so then, as for
-//! anything the walk doesn't reach, the seek head's positions are used instead.
+//! The segment's children are walked by their headers alone up to the first cluster (further, if
+//! the info or the track list hasn't turned up yet). What's needed is then read; clusters and
+//! everything else are stepped over by their size. What the walk doesn't reach, such as cues
+//! and tags written after the clusters, or anything behind a cluster of unknown size (a live
+//! recording), is found through the seek head's positions instead.
 
 use pieria_core::{Error, Limits, Source};
 
 use crate::ebml::{Header, as_u64, children, read_body, read_header, uint};
-use crate::{Matroska, header, ids, info, tracks};
+use crate::{Matroska, attachments, chapters, header, ids, info, tags, tracks};
 
 pub(crate) fn read<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Matroska, Error> {
     let head = read_header(source, 0)?;
@@ -28,11 +29,28 @@ pub(crate) fn read<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Ma
     let tracks = found
         .tracks
         .ok_or(missing(segment.data_at, "no track list"))?;
+    let chapters = match found.chapters {
+        Some(h) => chapters::parse(&read_body(source, &h, limits)?, h.data_at, limits)?,
+        None => Vec::new(),
+    };
+    let tags = match found.tags {
+        Some(h) => tags::parse(&read_body(source, &h, limits)?, h.data_at, limits)?,
+        None => Vec::new(),
+    };
+    let attachments = match found.attachments {
+        Some(h) => attachments::list(source, &h, limits)?,
+        None => Vec::new(),
+    };
     Ok(Matroska {
         doc_type,
         doc_type_version,
         info: info::parse(&read_body(source, &info, limits)?, info.data_at)?,
         tracks: tracks::parse(&read_body(source, &tracks, limits)?, tracks.data_at, limits)?,
+        chapters,
+        attachments,
+        tags,
+        segment_at: segment.data_at,
+        cues: found.cues,
     })
 }
 
@@ -65,38 +83,66 @@ fn find_segment<S: Source + ?Sized>(
 struct Found {
     info: Option<Header>,
     tracks: Option<Header>,
+    cues: Option<Header>,
+    chapters: Option<Header>,
+    attachments: Option<Header>,
+    tags: Option<Header>,
 }
 
-/// Walks the segment's children until the info and the track list are found, then turns to
-/// the seek head for whichever the walk couldn't reach.
+impl Found {
+    /// Where an element with `id` goes, if it's one this reader needs.
+    fn slot(&mut self, id: u32) -> Option<&mut Option<Header>> {
+        match id {
+            ids::INFO => Some(&mut self.info),
+            ids::TRACKS => Some(&mut self.tracks),
+            ids::CUES => Some(&mut self.cues),
+            ids::CHAPTERS => Some(&mut self.chapters),
+            ids::ATTACHMENTS => Some(&mut self.attachments),
+            ids::TAGS => Some(&mut self.tags),
+            _ => None,
+        }
+    }
+}
+
+/// Walks the segment's children up to the first cluster (or until the info and the track list
+/// are found, if they come later), then turns to the seek heads for the rest.
 fn walk<S: Source + ?Sized>(source: &S, segment: &Header, limits: &Limits) -> Result<Found, Error> {
     let end = segment.end().or(source.size()).unwrap_or(u64::MAX);
     let mut found = Found::default();
     let mut seeks = Vec::new();
     let mut at = segment.data_at;
     let mut step = 0;
-    while at < end && (found.info.is_none() || found.tracks.is_none()) {
+    while at < end {
         step += 1;
         limits.elements(step, at)?;
         let header = read_header(source, at)?;
-        match header.id {
-            ids::INFO => found.info = found.info.or(Some(header)),
-            ids::TRACKS => found.tracks = found.tracks.or(Some(header)),
-            ids::SEEK_HEAD => seeks.extend(seek_head(source, &header, segment, limits)?),
-            _ => {}
+        if header.id == ids::CLUSTER && found.info.is_some() && found.tracks.is_some() {
+            break;
+        }
+        if header.id == ids::SEEK_HEAD {
+            seeks.extend(seek_head(source, &header, segment, limits)?);
+        } else if let Some(slot) = found.slot(header.id) {
+            slot.get_or_insert(header);
         }
         match header.end() {
             Some(next) => at = next,
             None => break,
         }
     }
+    // A seek head may point at a second one; that one is followed, and no further.
+    let second: Vec<u64> = seeks
+        .iter()
+        .filter(|(id, _)| *id == ids::SEEK_HEAD)
+        .map(|(_, at)| *at)
+        .collect();
+    for at in second {
+        let header = sought(source, ids::SEEK_HEAD, at)?;
+        seeks.extend(seek_head(source, &header, segment, limits)?);
+    }
     for (id, position) in seeks {
-        let slot = match id {
-            ids::INFO => &mut found.info,
-            ids::TRACKS => &mut found.tracks,
-            _ => continue,
-        };
-        if slot.is_none() {
+        if let Some(slot) = found.slot(id)
+            && slot.is_none()
+        {
             *slot = Some(sought(source, id, position)?);
         }
     }

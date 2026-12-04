@@ -1,23 +1,33 @@
 //! Reading Matroska and WebM files, written from RFC 9559 (Matroska) and RFC 8794 (EBML).
 //!
-//! [`read`] finds a file's segment and reads what describes it: its document type, timing, and
-//! tracks. Only the elements that hold those are read whole, within the [`Limits`]; everything
-//! else, the clusters of audio and video above all, is stepped over by its size.
+//! [`read`] finds a file's segment and reads what describes it: its document type, timing,
+//! tracks, chapters, tags, and the list of attached files. Only the elements that hold those are
+//! read whole, within the [`Limits`]; everything else, the clusters of audio and video above
+//! all, is stepped over by its size. The cues ([`read_cues`]) and an attachment's bytes
+//! ([`read_attachment`]) are read only when asked for.
 
 #![forbid(unsafe_code)]
 
+mod attachments;
+mod chapters;
+mod cues;
 mod ebml;
 mod header;
 mod ids;
 mod info;
 mod media;
 mod segment;
+mod tags;
 mod tracks;
 
+pub use attachments::{Attachment, read_attachment};
+pub use chapters::{Chapter, ChapterTitle, Edition};
+pub use cues::CuePoint;
 pub use header::DocType;
 pub use info::Info;
 pub use media::{Audio, Colour, Interlacing, Video};
 use pieria_core::{Error, Limits, Source};
+pub use tags::{SimpleTag, Tag, TagValue};
 pub use tracks::{BlockAddition, Compression, Track, TrackKind};
 
 /// What a Matroska or WebM file holds, as far as Pieria reads it.
@@ -31,11 +41,35 @@ pub struct Matroska {
     pub info: Info,
     /// The tracks, in the order the file lists them.
     pub tracks: Vec<Track>,
+    /// The chapter editions; empty if the file has no chapters.
+    pub chapters: Vec<Edition>,
+    /// The attached files, listed without their bytes.
+    pub attachments: Vec<Attachment>,
+    /// The tags; empty if the file has none.
+    pub tags: Vec<Tag>,
+    /// Where the segment's data starts: positions inside the segment count from here.
+    segment_at: u64,
+    /// Where the cues are, if the file has them.
+    cues: Option<ebml::Header>,
 }
 
 /// Reads the Matroska or WebM file in `source`, within `limits`.
 pub fn read<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Matroska, Error> {
     segment::read(source, limits)
+}
+
+/// The cue points of the file `mkv` describes, read from `source` within `limits`; empty if the
+/// file has no cues.
+pub fn read_cues<S: Source + ?Sized>(
+    source: &S,
+    mkv: &Matroska,
+    limits: &Limits,
+) -> Result<Vec<CuePoint>, Error> {
+    let Some(header) = mkv.cues else {
+        return Ok(Vec::new());
+    };
+    let body = ebml::read_body(source, &header, limits)?;
+    cues::parse(&body, header.data_at, mkv.segment_at, limits)
 }
 
 #[cfg(test)]

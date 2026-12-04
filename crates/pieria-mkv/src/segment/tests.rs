@@ -142,3 +142,65 @@ fn refuses_a_seek_head_pointing_at_the_wrong_element() {
         Err(Error::Invalid { .. })
     ));
 }
+
+#[test]
+fn finds_cues_and_tags_written_after_the_clusters_through_the_seek_head() {
+    let cluster = el(ids::CLUSTER, &[0xE7, 0x81, 0x00]);
+    let cues = master(
+        ids::CUES,
+        &[master(
+            ids::CUE_POINT,
+            &[
+                u(ids::CUE_TIME, 0),
+                master(
+                    ids::CUE_TRACK_POSITIONS,
+                    &[u(ids::CUE_TRACK, 1), el(ids::CUE_CLUSTER_POSITION, &[0; 8])],
+                ),
+            ],
+        )],
+    );
+    let tags = master(
+        ids::TAGS,
+        &[master(
+            ids::TAG,
+            &[master(
+                ids::SIMPLE_TAG,
+                &[text(ids::TAG_NAME, "TITLE"), text(ids::TAG_STRING, "Test")],
+            )],
+        )],
+    );
+    // Laid out as: seek head, info, tracks, cluster, cues, tags.
+    let ids_in_order = [ids::INFO, ids::TRACKS, ids::CUES, ids::TAGS];
+    let seek_head_len = master(ids::SEEK_HEAD, &ids_in_order.map(|id| seek(id, 0))).len() as u64;
+    let (info, tracks) = (info(), tracks());
+    let cluster_at = seek_head_len + (info.len() + tracks.len()) as u64;
+    let cues_at = cluster_at + cluster.len() as u64;
+    let tags_at = cues_at + cues.len() as u64;
+    let seek_head = master(
+        ids::SEEK_HEAD,
+        &[
+            seek(ids::INFO, seek_head_len),
+            seek(ids::TRACKS, seek_head_len + info.len() as u64),
+            seek(ids::CUES, cues_at),
+            seek(ids::TAGS, tags_at),
+        ],
+    );
+    // The cue's cluster position, relative to the segment's data, written over its zeros.
+    let mut cues = cues;
+    let len = cues.len();
+    cues[len - 8..].copy_from_slice(&cluster_at.to_be_bytes());
+    let segment = master(
+        ids::SEGMENT,
+        &[seek_head, info, tracks, cluster, cues, tags],
+    );
+    let file = [ebml_header("matroska"), segment].concat();
+    let segment_data_at = (ebml_header("matroska").len() + 12) as u64;
+
+    let mkv = read(file.as_slice(), &Limits::default()).unwrap();
+    assert_eq!(mkv.tags[0].simple_tags[0].name, "TITLE");
+    let points = crate::read_cues(file.as_slice(), &mkv, &Limits::default()).unwrap();
+    assert_eq!(points.len(), 1);
+    assert_eq!(points[0].cluster_at, segment_data_at + cluster_at);
+    let at_cue = read_header(file.as_slice(), points[0].cluster_at).unwrap();
+    assert_eq!(at_cue.id, ids::CLUSTER, "the cue points at the cluster");
+}

@@ -8,7 +8,9 @@ fn reads_element_ids_with_their_marker_and_refuses_reserved_ones() {
         Ok((0x1A45_DFA3, 4))
     );
     assert_eq!(element_id(&[0xEC, 0x00], 0), Ok((0xEC, 1)));
-    for bad in [[0x80, 0], [0xFF, 0], [0x7F, 0xFF]] {
+    // 0x80 is ChapterDisplay: RFC 9559 made it legal, though its data bits are all zeros.
+    assert_eq!(element_id(&[0x80, 0x00], 0), Ok((0x80, 1)));
+    for bad in [[0x40, 0x00], [0xFF, 0], [0x7F, 0xFF]] {
         assert!(
             matches!(element_id(&bad, 9), Err(Error::Invalid { at: 9, .. })),
             "{bad:?}"

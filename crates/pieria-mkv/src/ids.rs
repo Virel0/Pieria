@@ -81,3 +81,57 @@ pub(crate) const SAMPLING_FREQUENCY: u32 = 0xB5;
 pub(crate) const OUTPUT_SAMPLING_FREQUENCY: u32 = 0x78B5;
 pub(crate) const CHANNELS: u32 = 0x9F;
 pub(crate) const BIT_DEPTH: u32 = 0x6264;
+
+// More top-level elements (section 5.1).
+pub(crate) const CLUSTER: u32 = 0x1F43_B675;
+pub(crate) const CUES: u32 = 0x1C53_BB6B;
+pub(crate) const ATTACHMENTS: u32 = 0x1941_A469;
+pub(crate) const CHAPTERS: u32 = 0x1043_A770;
+pub(crate) const TAGS: u32 = 0x1254_C367;
+
+// Cues (section 5.1.5).
+pub(crate) const CUE_POINT: u32 = 0xBB;
+pub(crate) const CUE_TIME: u32 = 0xB3;
+pub(crate) const CUE_TRACK_POSITIONS: u32 = 0xB7;
+pub(crate) const CUE_TRACK: u32 = 0xF7;
+pub(crate) const CUE_CLUSTER_POSITION: u32 = 0xF1;
+pub(crate) const CUE_RELATIVE_POSITION: u32 = 0xF0;
+
+// Attachments (section 5.1.6).
+pub(crate) const ATTACHED_FILE: u32 = 0x61A7;
+pub(crate) const FILE_DESCRIPTION: u32 = 0x467E;
+pub(crate) const FILE_NAME: u32 = 0x466E;
+pub(crate) const FILE_MEDIA_TYPE: u32 = 0x4660;
+pub(crate) const FILE_DATA: u32 = 0x465C;
+pub(crate) const FILE_UID: u32 = 0x46AE;
+
+// Chapters (section 5.1.7).
+pub(crate) const EDITION_ENTRY: u32 = 0x45B9;
+pub(crate) const EDITION_UID: u32 = 0x45BC;
+pub(crate) const EDITION_FLAG_DEFAULT: u32 = 0x45DB;
+pub(crate) const EDITION_FLAG_ORDERED: u32 = 0x45DD;
+pub(crate) const CHAPTER_ATOM: u32 = 0xB6;
+pub(crate) const CHAPTER_UID: u32 = 0x73C4;
+pub(crate) const CHAPTER_TIME_START: u32 = 0x91;
+pub(crate) const CHAPTER_TIME_END: u32 = 0x92;
+pub(crate) const CHAPTER_FLAG_HIDDEN: u32 = 0x98;
+pub(crate) const CHAPTER_DISPLAY: u32 = 0x80;
+pub(crate) const CHAP_STRING: u32 = 0x85;
+pub(crate) const CHAP_LANGUAGE: u32 = 0x437C;
+pub(crate) const CHAP_LANGUAGE_BCP47: u32 = 0x437D;
+
+// Tags (section 5.1.8).
+pub(crate) const TAG: u32 = 0x7373;
+pub(crate) const TARGETS: u32 = 0x63C0;
+pub(crate) const TARGET_TYPE_VALUE: u32 = 0x68CA;
+pub(crate) const TAG_TRACK_UID: u32 = 0x63C5;
+pub(crate) const TAG_EDITION_UID: u32 = 0x63C9;
+pub(crate) const TAG_CHAPTER_UID: u32 = 0x63C4;
+pub(crate) const TAG_ATTACHMENT_UID: u32 = 0x63C6;
+pub(crate) const SIMPLE_TAG: u32 = 0x67C8;
+pub(crate) const TAG_NAME: u32 = 0x45A3;
+pub(crate) const TAG_LANGUAGE: u32 = 0x447A;
+pub(crate) const TAG_LANGUAGE_BCP47: u32 = 0x447B;
+pub(crate) const TAG_DEFAULT: u32 = 0x4484;
+pub(crate) const TAG_STRING: u32 = 0x4487;
+pub(crate) const TAG_BINARY: u32 = 0x4485;
