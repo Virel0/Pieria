@@ -34,7 +34,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [bit_reader, core, mkv]
+        target: [bit_reader, core, mkv, mp4]
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -65,11 +65,13 @@ jobs:
           restore-keys: fuzz-corpus-${{ matrix.target }}-
 
       - name: Seed the corpus with the test files
-        # The Matroska target starts from real files, so it reaches deep into them at once.
-        if: matrix.target == 'mkv'
+        # The container targets start from real files, so they reach deep into them at once.
+        if: matrix.target == 'mkv' || matrix.target == 'mp4'
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
-          mkdir -p fuzz/corpus/mkv
-          cp crates/pieria-mkv/tests/files/*.mkv crates/pieria-mkv/tests/files/*.webm fuzz/corpus/mkv/
+          mkdir -p "fuzz/corpus/$TARGET"
+          find "crates/pieria-$TARGET/tests/files" -type f ! -name '*.sh' -exec cp {} "fuzz/corpus/$TARGET/" \;
 
       - name: Fuzz
         env:
