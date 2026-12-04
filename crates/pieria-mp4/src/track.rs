@@ -5,6 +5,7 @@ use pieria_core::{Error, Limits};
 
 use crate::atom::{FourCc, Reader, children};
 use crate::entry::{self, Entry};
+use crate::tables::{self, SampleTables};
 
 /// One track of an MP4 or QuickTime file.
 #[derive(Debug, Clone, PartialEq)]
@@ -39,6 +40,8 @@ pub struct Track {
     pub handler_name: Option<String>,
     /// How the samples are coded, one entry per description.
     pub entries: Vec<Entry>,
+    /// When each sample plays and where it is; [`keyframes`](crate::keyframes) walks them.
+    pub sample_tables: SampleTables,
 }
 
 /// An edit: a stretch of the movie's time and the media it shows.
@@ -79,6 +82,7 @@ pub(crate) fn parse(body: &[u8], at: u64, limits: &Limits) -> Result<Track, Erro
         handler: FourCc(*b"    "),
         handler_name: None,
         entries: Vec::new(),
+        sample_tables: SampleTables::default(),
     };
     let mut seen = (false, false);
     for child in children(body, at) {
@@ -174,12 +178,14 @@ fn media(t: &mut Track, body: &[u8], at: u64, limits: &Limits) -> Result<(), Err
     Ok(())
 }
 
-/// The sample descriptions in the media information's sample table (`minf` holding `stbl`).
+/// The sample descriptions and tables in the media information's sample table (`minf` holding
+/// `stbl`).
 fn sample_table(t: &mut Track, body: &[u8], at: u64, limits: &Limits) -> Result<(), Error> {
     for child in children(body, at) {
         let child = child?;
         if &child.kind == b"stbl" {
             t.entries = entry::descriptions(child.body, child.at, t.handler, limits)?;
+            t.sample_tables = tables::parse(child.body, child.at, limits)?;
         }
     }
     Ok(())

@@ -8,7 +8,7 @@
 )]
 
 use pieria_core::Limits;
-use pieria_mp4::{Entry, EntryKind, FourCc, Language, Movie, read};
+use pieria_mp4::{Entry, EntryKind, FourCc, Keyframe, Language, Movie, keyframes, read};
 
 fn path(name: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -153,4 +153,62 @@ fn a_file_cut_anywhere_reads_or_fails_without_panicking() {
             assert!(result.is_err(), "cut at {len}");
         }
     }
+}
+
+#[test]
+fn key_frames_sit_where_ffprobe_finds_them() {
+    // ffprobe packets (pts, dts, size, pos): the video's only key frame is 0,0,1239,132; every
+    // AAC packet is a key frame, 48 of them, the first -1024,-1024,84,48 (its pts and dts are
+    // shifted by the edit list's 1024-tick start).
+    let movie = open("h264-aac-text.mp4");
+    let video = keyframes(&movie.tracks[0].sample_tables, &Limits::default()).unwrap();
+    assert_eq!(
+        video,
+        [Keyframe {
+            sample: 1,
+            decode_time: 0,
+            presentation_time: 0,
+            offset: 132,
+            size: 1239
+        }]
+    );
+    let audio = keyframes(&movie.tracks[1].sample_tables, &Limits::default()).unwrap();
+    assert_eq!(audio.len(), 48);
+    assert_eq!(
+        (audio[0].offset, audio[0].size, audio[0].decode_time),
+        (48, 84, 0)
+    );
+    assert_eq!(movie.tracks[1].edits[0].media_time, Some(1024));
+}
+
+#[test]
+fn hevc_key_frames_come_with_their_composition_offset_and_edit() {
+    // ffprobe: the key frame is pts 0, dts -1024, size 424, at 4174, after the edit list moves
+    // the media's time 1024 ticks earlier. Before the edit: decoded at 0, shown at 1024.
+    let movie = open("hevc-eac3.mp4");
+    let track = &movie.tracks[0];
+    assert_eq!(track.edits[0].media_time, Some(1024));
+    let keys = keyframes(&track.sample_tables, &Limits::default()).unwrap();
+    assert_eq!(
+        (
+            keys[0].decode_time,
+            keys[0].presentation_time,
+            keys[0].offset,
+            keys[0].size
+        ),
+        (0, 1024, 4174, 424)
+    );
+    // ffprobe: 24 video packets, one of them a key frame.
+    assert_eq!(track.sample_tables.sizes.count(), 24);
+    assert_eq!(keys.len(), 1);
+}
+
+#[test]
+fn a_fragmented_files_tables_are_empty() {
+    let movie = open("av1-opus-fragmented.mp4");
+    assert!(
+        keyframes(&movie.tracks[0].sample_tables, &Limits::default())
+            .unwrap()
+            .is_empty()
+    );
 }
