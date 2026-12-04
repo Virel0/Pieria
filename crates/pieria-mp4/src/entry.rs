@@ -1,0 +1,192 @@
+//! Sample descriptions (`stsd`): how a track's samples are coded. A video entry's fixed fields
+//! follow 3GPP TS 26.244 (table 6.2), an audio entry's ETSI TS 102 366 (annex F.3), which gives
+//! them as identical to ISO's AudioSampleEntry. Atoms after the fixed fields, such as a codec's
+//! configuration, are kept as they are.
+
+use pieria_core::{Error, Limits};
+
+use crate::atom::{FourCc, Reader, as_u64, children};
+
+/// One sample description.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    /// The coding format: `avc1`, `hvc1`, `dvh1`, `av01`, `mp4a`, `ac-3`, `ec-3`, `Opus`,
+    /// `fLaC`, `alac`, `tx3g`…
+    pub format: FourCc,
+    /// Which data reference holds the samples.
+    pub data_reference_index: u16,
+    /// The fixed fields, by kind of media.
+    pub kind: EntryKind,
+    /// The atoms after the fixed fields, such as `avcC`, `hvcC`, `av1C`, `dvcC`, `esds`,
+    /// `dOps`, `dfLa`, `dac3`, `dec3`, `colr` or `pasp`.
+    pub extra: Vec<ExtraAtom>,
+}
+
+/// A sample description's fixed fields.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EntryKind {
+    /// A video track's.
+    Video {
+        /// Width in pixels.
+        width: u16,
+        /// Height in pixels.
+        height: u16,
+        /// The compressor's name, if one is given.
+        compressor: Option<String>,
+        /// Bits per pixel (24 for colour with no alpha).
+        depth: u16,
+    },
+    /// An audio track's.
+    Audio {
+        /// How many channels (some formats, AC-3 among them, say to ignore this).
+        channels: u16,
+        /// Bits per sample.
+        sample_size: u16,
+        /// Samples per second; rates above 65,535 Hz don't fit and are given by the media's
+        /// time scale instead.
+        sample_rate: u32,
+    },
+    /// Another kind of track's (subtitles, timecode…): everything after the common fields.
+    Other {
+        /// The description's data.
+        data: Vec<u8>,
+    },
+}
+
+/// An atom inside a sample description.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtraAtom {
+    /// Its type.
+    pub kind: FourCc,
+    /// Its data, without its header.
+    pub data: Vec<u8>,
+}
+
+/// The sample descriptions in a sample table's `body`, read by the layout `handler` calls for.
+pub(crate) fn descriptions(
+    body: &[u8],
+    at: u64,
+    handler: FourCc,
+    limits: &Limits,
+) -> Result<Vec<Entry>, Error> {
+    let mut found = None;
+    for child in children(body, at) {
+        let child = child?;
+        if &child.kind == b"stsd" {
+            found = Some(child);
+            break;
+        }
+    }
+    let Some(stsd) = found else {
+        return Ok(Vec::new());
+    };
+    let mut r = Reader::new(stsd.body, stsd.at);
+    r.version_and_flags()?;
+    let count = r.u32()?;
+    limits.elements(u64::from(count), stsd.at)?;
+    let (rest, rest_at) = r.rest();
+    let mut entries = Vec::new();
+    for child in children(rest, rest_at).take(usize::try_from(count).unwrap_or(usize::MAX)) {
+        let child = child?;
+        entries.push(entry(
+            FourCc(child.kind),
+            child.body,
+            child.at,
+            handler,
+            limits,
+        )?);
+    }
+    Ok(entries)
+}
+
+fn entry(
+    format: FourCc,
+    body: &[u8],
+    at: u64,
+    handler: FourCc,
+    limits: &Limits,
+) -> Result<Entry, Error> {
+    let mut r = Reader::new(body, at);
+    r.skip(6)?; // reserved
+    let data_reference_index = r.u16()?;
+    let kind = match &handler.bytes() {
+        b"vide" => video(&mut r)?,
+        b"soun" => audio(&mut r, at)?,
+        _ => {
+            let (data, _) = r.rest();
+            return Ok(Entry {
+                format,
+                data_reference_index,
+                kind: EntryKind::Other {
+                    data: data.to_vec(),
+                },
+                extra: Vec::new(),
+            });
+        }
+    };
+    let (rest, rest_at) = r.rest();
+    let mut extra = Vec::new();
+    for child in children(rest, rest_at) {
+        let child = child?;
+        limits.elements(as_u64(extra.len()).saturating_add(1), child.at)?;
+        extra.push(ExtraAtom {
+            kind: FourCc(child.kind),
+            data: child.body.to_vec(),
+        });
+    }
+    Ok(Entry {
+        format,
+        data_reference_index,
+        kind,
+        extra,
+    })
+}
+
+/// A video entry's fixed fields (3GPP TS 26.244, table 6.2).
+fn video(r: &mut Reader<'_>) -> Result<EntryKind, Error> {
+    r.skip(16)?; // reserved
+    let width = r.u16()?;
+    let height = r.u16()?;
+    r.skip(4 + 4 + 4 + 2)?; // horizontal and vertical resolution, reserved, frame count
+    let name = r.bytes::<32>()?;
+    let depth = r.u16()?;
+    r.skip(2)?; // -1
+    // The compressor's name is a counted string: a length byte, then up to 31 bytes.
+    let compressor = name
+        .split_first()
+        .and_then(|(n, text)| text.get(..usize::from(*n)))
+        .and_then(|text| std::str::from_utf8(text).ok())
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned);
+    Ok(EntryKind::Video {
+        width,
+        height,
+        compressor,
+        depth,
+    })
+}
+
+/// An audio entry's fixed fields (ETSI TS 102 366, annex F.3). Where ISO reserves the first
+/// eight bytes, QuickTime keeps a sound description version there; versions 1 and 2 add fields
+/// no free specification describes, so they're refused.
+fn audio(r: &mut Reader<'_>, at: u64) -> Result<EntryKind, Error> {
+    if r.u16()? != 0 {
+        return Err(Error::Unsupported {
+            at,
+            what: "a QuickTime version 1 or 2 sound description",
+        });
+    }
+    r.skip(6)?; // revision and vendor, reserved in MP4
+    let channels = r.u16()?;
+    let sample_size = r.u16()?;
+    r.skip(4)?; // reserved
+    let sample_rate = r.u32()? >> 16;
+    Ok(EntryKind::Audio {
+        channels,
+        sample_size,
+        sample_rate,
+    })
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,15 @@
+[package]
+name = "pieria-mp4"
+description = "Reading MP4 and QuickTime files, from Apple's QuickTime File Format specification, 3GPP TS 26.244 and ETSI TS 102 366."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+pieria-core = { path = "../pieria-core" }
+
+[lints]
+workspace = true
