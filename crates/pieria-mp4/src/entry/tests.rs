@@ -132,3 +132,17 @@ fn a_cut_or_overlong_description_is_an_error() {
         Err(Error::TooLarge { .. })
     ));
 }
+
+#[test]
+fn takes_apples_four_zero_bytes_as_the_end_of_an_entrys_atoms() {
+    // As Apple's muxer writes them: the configuration and colour atoms, then 00 00 00 00.
+    let terminated = [atom(b"avcC", &[1, 2]), atom(b"colr", &[3]), vec![0; 4]].concat();
+    let body = stbl(&[visual(b"avc1", 64, 48, "", &[terminated])]);
+    let e = &descriptions(&body, 0, FourCc(*b"vide"), &Limits::default()).unwrap()[0];
+    let kinds: Vec<FourCc> = e.extra.iter().map(|a| a.kind).collect();
+    assert_eq!(kinds, [FourCc(*b"avcC"), FourCc(*b"colr")]);
+    // Trailing bytes that aren't all zero are still an atom cut short.
+    let garbage = [atom(b"avcC", &[1]), vec![0, 0, 0, 9]].concat();
+    let body = stbl(&[visual(b"avc1", 64, 48, "", &[garbage])]);
+    assert!(descriptions(&body, 0, FourCc(*b"vide"), &Limits::default()).is_err());
+}

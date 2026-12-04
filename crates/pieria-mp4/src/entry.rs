@@ -126,7 +126,7 @@ fn entry(
     };
     let (rest, rest_at) = r.rest();
     let mut extra = Vec::new();
-    for child in children(rest, rest_at) {
+    for child in children(without_terminator(rest), rest_at) {
         let child = child?;
         limits.elements(as_u64(extra.len()).saturating_add(1), child.at)?;
         extra.push(ExtraAtom {
@@ -140,6 +140,28 @@ fn entry(
         kind,
         extra,
     })
+}
+
+/// `atoms` without the zero bytes Apple's QuickTime muxer ends a sample entry's atoms with:
+/// four of them, observed in its H.264 and HEVC files, too few to be an atom. Fewer than eight
+/// trailing zero bytes are taken as that end.
+fn without_terminator(atoms: &[u8]) -> &[u8] {
+    let mut end = atoms.len();
+    let mut at = 0;
+    while let Some(&head) = atoms.get(at..).and_then(<[u8]>::first_chunk::<4>) {
+        let size = u32::from_be_bytes(head);
+        if size < 8 {
+            break;
+        }
+        at = at.saturating_add(usize::try_from(size).unwrap_or(usize::MAX));
+    }
+    if let Some(tail) = atoms.get(at..)
+        && tail.len() < 8
+        && tail.iter().all(|&b| b == 0)
+    {
+        end = at;
+    }
+    atoms.get(..end).unwrap_or(atoms)
 }
 
 /// A video entry's fixed fields (3GPP TS 26.244, table 6.2).
