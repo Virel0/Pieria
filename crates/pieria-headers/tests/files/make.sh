@@ -52,3 +52,28 @@ ffmpeg $quiet -f lavfi -i "$(frame 64x48)" -frames:v 1 -vf setsar=4/3 \
 ffmpeg $quiet -f lavfi -i "$(frame 64x48)" -frames:v 1 \
   -c:v libx265 -preset medium -crf 51 -x265-params log-level=error:temporal-layers=3 \
   hevc-sublayers.h265
+
+# Configuration records, as ffmpeg's MP4 and Matroska muxers and Apple's write them. The tests
+# read them out with Pieria's own container readers.
+short='testsrc2=size=128x96:rate=24:duration=0.25'
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$short" -c:v libx264 -preset ultrafast -crf 40 -profile:v baseline avc-baseline.mp4
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$short" -c:v libx264 -preset medium -crf 40 -pix_fmt yuv420p10le avc-high10.mp4
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$short" -c:v libx264 -preset medium -crf 40 -pix_fmt yuv422p avc-high422.mkv
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$short" -c:v libx265 -preset medium -crf 40 -tag:v hvc1 \
+  -x265-params log-level=error:temporal-layers=3 hevc-sublayers.mp4
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$short" -c:v libx265 -preset medium -crf 40 -pix_fmt yuv444p \
+  -x265-params log-level=error hevc-444.mkv
+# Apple's encoders and muxer, through avconvert: macOS only.
+if command -v avconvert > /dev/null; then
+  source="$(mktemp -d)/source.mov"
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -f lavfi -i "$short" -c:v prores_ks "$source"
+  avconvert -s "$source" -p PresetHighestQuality -o avc-apple.mov --replace > /dev/null 2>&1
+  avconvert -s "$source" -p PresetHEVCHighestQuality -o hevc-apple.mov --replace > /dev/null 2>&1
+  rm -r "$(dirname "$source")"
+fi

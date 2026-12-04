@@ -4,12 +4,13 @@
 //!   (ITU-T H.264 and H.265).
 //! - [`h264`]: H.264 sequence parameter sets (ITU-T H.264, 7.3.2.1.1 and annex E).
 //! - [`hevc`]: HEVC sequence parameter sets (ITU-T H.265, 7.3.2.2.1 and annex E).
-//!
-//! H.264's and HEVC's configuration records in MP4 and Matroska (`avcC`, `hvcC`) are defined in
-//! a paid ISO standard and aren't read here; their parameter sets are, once found.
+//! - [`config`]: H.264's and HEVC's configuration records in MP4 and Matroska (`avcC`, `hvcC`),
+//!   whose layout was learned by observation (`docs/observations/`), as the standard defining
+//!   them is paid.
 
 #![forbid(unsafe_code)]
 
+pub mod config;
 pub mod h264;
 pub mod hevc;
 pub mod nal;
