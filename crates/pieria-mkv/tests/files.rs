@@ -8,7 +8,7 @@
 )]
 
 use pieria_core::Limits;
-use pieria_mkv::{DocType, Interlacing, Matroska, TrackKind, read};
+use pieria_mkv::{DocType, Interlacing, Matroska, TagValue, TrackKind, read, read_cues};
 
 fn open(name: &str) -> Matroska {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -120,5 +120,66 @@ fn a_file_cut_anywhere_reads_or_fails_without_panicking() {
         if len < 100 {
             assert!(result.is_err(), "cut at {len}");
         }
+    }
+}
+
+#[test]
+fn chapters_an_attachment_and_duration_tags() {
+    let mkv = open("h264-aac-srt.mkv");
+    // ffprobe: chapter 1 0.000000–0.500000 "Opening", chapter 2 0.500000–1.000000 "Ending"
+    let chapters = &mkv.chapters[0].chapters;
+    assert_eq!(chapters.len(), 2);
+    assert_eq!(
+        (chapters[0].start_ns, chapters[0].end_ns),
+        (0, Some(500_000_000))
+    );
+    assert_eq!(chapters[0].titles[0].text, "Opening");
+    assert_eq!(
+        (chapters[1].start_ns, chapters[1].end_ns),
+        (500_000_000, Some(1_000_000_000))
+    );
+    assert_eq!(chapters[1].titles[0].text, "Ending");
+
+    // ffprobe: an attachment stream with filename=notes.txt, mimetype=text/plain
+    let notes = &mkv.attachments[0];
+    assert_eq!(
+        (notes.name.as_str(), notes.media_type.as_str()),
+        ("notes.txt", "text/plain")
+    );
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files/h264-aac-srt.mkv");
+    let file = std::fs::File::open(path).unwrap();
+    let bytes = pieria_mkv::read_attachment(&file, notes, &Limits::default()).unwrap();
+    assert_eq!(bytes, b"A made-up attachment.\n");
+
+    // ffprobe: DURATION=00:00:01.000000000 for the video, 00:00:01.021000000 for the audio
+    let duration_of = |uid: Option<u64>| {
+        mkv.tags
+            .iter()
+            .filter(|t| uid.is_some_and(|uid| t.track_uids.contains(&uid)))
+            .flat_map(|t| &t.simple_tags)
+            .find(|s| s.name == "DURATION")
+            .map(|s| s.value.clone())
+    };
+    let text = |s: &str| Some(TagValue::String(s.to_owned()));
+    assert_eq!(duration_of(mkv.tracks[0].uid), text("00:00:01.000000000"));
+    assert_eq!(duration_of(mkv.tracks[1].uid), text("00:00:01.021000000"));
+}
+
+#[test]
+fn every_cue_points_at_a_cluster_holding_its_track() {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files/h264-aac-srt.mkv");
+    let file = std::fs::File::open(path).unwrap();
+    let mkv = read(&file, &Limits::default()).unwrap();
+    let cues = read_cues(&file, &mkv, &Limits::default()).unwrap();
+    assert!(!cues.is_empty());
+    assert_eq!(cues[0].time, 0, "the first keyframe starts the file");
+    let mut header = [0; 4];
+    for cue in &cues {
+        pieria_core::read_exact_at(&file, cue.cluster_at, &mut header).unwrap();
+        // A cluster's ID: 0x1F43B675.
+        assert_eq!(header, [0x1F, 0x43, 0xB6, 0x75], "cue at {}", cue.time);
+        assert!(mkv.tracks.iter().any(|t| t.number == cue.track));
     }
 }

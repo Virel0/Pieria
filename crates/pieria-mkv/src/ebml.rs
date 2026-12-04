@@ -142,11 +142,13 @@ pub(crate) fn read_body<S: Source + ?Sized>(
 }
 
 /// An element ID at the start of `buf` (byte `at` of the file), and how many bytes it takes.
-/// IDs keep their length marker; Matroska's are one to four bytes long.
+/// IDs keep their length marker; Matroska's are one to four bytes long. An ID's data bits may
+/// not all be ones, nor all zeros except in 0x80, which RFC 9559 (section 4.2) made legal
+/// because deployed Matroska files use it.
 fn element_id(buf: &[u8], at: u64) -> Result<(u32, usize), Error> {
     let (value, width) = vint(buf, at, 4, "an element ID longer than four bytes")?;
     let data = value & data_mask(width);
-    if data == 0 || data == data_mask(width) {
+    if (data == 0 && value != 0x80) || data == data_mask(width) {
         return Err(Error::Invalid {
             at,
             what: "a reserved element ID",

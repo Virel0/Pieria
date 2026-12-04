@@ -1,0 +1,148 @@
+//! Tags (RFC 9559, section 5.1.8): named values about the whole file, a track, an edition, a
+//! chapter or an attachment.
+
+use pieria_core::{Error, Limits};
+
+use crate::ebml::{Child, children, flag, string, uint, utf8};
+use crate::ids;
+
+/// A set of tags and what they're about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tag {
+    /// How broad a thing they describe: 50 an album, movie or episode (the default), 30 a
+    /// track, song or chapter, and so on.
+    pub target_type_value: u64,
+    /// The tracks they're about, by UID; empty for all of them.
+    pub track_uids: Vec<u64>,
+    /// The editions they're about, by UID.
+    pub edition_uids: Vec<u64>,
+    /// The chapters they're about, by UID.
+    pub chapter_uids: Vec<u64>,
+    /// The attachments they're about, by UID.
+    pub attachment_uids: Vec<u64>,
+    /// The tags themselves.
+    pub simple_tags: Vec<SimpleTag>,
+}
+
+/// One named value, maybe with tags about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SimpleTag {
+    /// Its name, such as `TITLE` or `DURATION`.
+    pub name: String,
+    /// Its language as a BCP 47 tag, or Matroska's older code ("und" when unset).
+    pub language: String,
+    /// Whether it's the value to use when no language is preferred.
+    pub default: bool,
+    /// Its value.
+    pub value: TagValue,
+    /// Tags about this one.
+    pub children: Vec<SimpleTag>,
+}
+
+/// A tag's value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TagValue {
+    /// Text.
+    String(String),
+    /// Bytes.
+    Binary(Vec<u8>),
+    /// No value.
+    None,
+}
+
+/// The tags in a Tags element's `body`.
+pub(crate) fn parse(body: &[u8], at: u64, limits: &Limits) -> Result<Vec<Tag>, Error> {
+    let mut count = 0;
+    let mut tags = Vec::new();
+    for tag in children(body, at) {
+        let tag = tag?;
+        if tag.id != ids::TAG {
+            continue;
+        }
+        let mut t = Tag {
+            target_type_value: 50,
+            track_uids: Vec::new(),
+            edition_uids: Vec::new(),
+            chapter_uids: Vec::new(),
+            attachment_uids: Vec::new(),
+            simple_tags: Vec::new(),
+        };
+        for child in children(tag.body, tag.at) {
+            let child = child?;
+            match child.id {
+                ids::TARGETS => targets(&mut t, child.body, child.at)?,
+                ids::SIMPLE_TAG => t.simple_tags.push(simple(&child, 1, &mut count, limits)?),
+                _ => {}
+            }
+        }
+        tags.push(t);
+    }
+    Ok(tags)
+}
+
+/// Reads a tag's targets into `t`. A UID of zero means "all", so it isn't kept.
+fn targets(t: &mut Tag, body: &[u8], at: u64) -> Result<(), Error> {
+    for child in children(body, at) {
+        let Child { id, body: b, at } = child?;
+        let list = match id {
+            ids::TARGET_TYPE_VALUE => {
+                t.target_type_value = uint(b, at)?;
+                continue;
+            }
+            ids::TAG_TRACK_UID => &mut t.track_uids,
+            ids::TAG_EDITION_UID => &mut t.edition_uids,
+            ids::TAG_CHAPTER_UID => &mut t.chapter_uids,
+            ids::TAG_ATTACHMENT_UID => &mut t.attachment_uids,
+            _ => continue,
+        };
+        let uid = uint(b, at)?;
+        if uid != 0 {
+            list.push(uid);
+        }
+    }
+    Ok(())
+}
+
+/// A simple tag at nesting `depth`, counting it and every tag inside it against the limits.
+fn simple(
+    child: &Child<'_>,
+    depth: u32,
+    count: &mut u64,
+    limits: &Limits,
+) -> Result<SimpleTag, Error> {
+    limits.depth(depth, child.at)?;
+    *count = count.saturating_add(1);
+    limits.elements(*count, child.at)?;
+    let mut s = SimpleTag {
+        name: String::new(),
+        language: "und".to_owned(),
+        default: true,
+        value: TagValue::None,
+        children: Vec::new(),
+    };
+    let mut bcp47 = None;
+    for inner in children(child.body, child.at) {
+        let inner = inner?;
+        let (b, at) = (inner.body, inner.at);
+        match inner.id {
+            ids::TAG_NAME => s.name = utf8(b, at)?,
+            ids::TAG_LANGUAGE => s.language = string(b, at)?,
+            ids::TAG_LANGUAGE_BCP47 => bcp47 = Some(string(b, at)?),
+            ids::TAG_DEFAULT => s.default = flag(b, at)?,
+            ids::TAG_STRING => s.value = TagValue::String(utf8(b, at)?),
+            ids::TAG_BINARY => s.value = TagValue::Binary(b.to_vec()),
+            ids::SIMPLE_TAG => {
+                let nested = simple(&inner, depth.saturating_add(1), count, limits)?;
+                s.children.push(nested);
+            }
+            _ => {}
+        }
+    }
+    if let Some(tag) = bcp47 {
+        s.language = tag;
+    }
+    Ok(s)
+}
+
+#[cfg(test)]
+mod tests;
