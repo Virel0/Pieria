@@ -25,6 +25,8 @@ allow = [
     "0BSD",
     "CC0-1.0",
     "Unicode-3.0",
+    # LLVM's libFuzzer, built into the fuzz targets only (BSD-style).
+    "NCSA",
 ]
 confidence-threshold = 0.93
 # The list is the policy, so a licence nobody uses yet is fine.
@@ -39,6 +41,8 @@ ignore = true
 [bans]
 multiple-versions = "allow"
 wildcards = "deny"
+# Pieria's own crates depend on each other by path, never published, so that isn't a wildcard.
+allow-wildcard-paths = true
 deny = [
     { crate = "reqwest", reason = "HTTP client: Pieria has no network code" },
     { crate = "hyper", reason = "HTTP: Pieria has no network code" },

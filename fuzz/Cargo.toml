@@ -1,0 +1,32 @@
+# Fuzz targets for cargo-fuzz, on nightly Rust. A workspace of its own, so its nightly-only
+# dependencies never enter Pieria's build; its lock file is committed like the main one.
+[package]
+name = "pieria-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "=0.4.13"
+pieria-bits = { path = "../crates/pieria-bits" }
+pieria-core = { path = "../crates/pieria-core" }
+
+[[bin]]
+name = "bit_reader"
+path = "fuzz_targets/bit_reader.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "core"
+path = "fuzz_targets/core.rs"
+test = false
+doc = false
+bench = false

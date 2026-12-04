@@ -1,0 +1,12 @@
+[package]
+name = "pieria-core"
+description = "What every part of Pieria shares: where bytes come from, the limits a file may not exceed, errors, and time."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
