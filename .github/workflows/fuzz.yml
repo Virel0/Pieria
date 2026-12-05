@@ -1,12 +1,10 @@
 name: Fuzz
 
 on:
-  # A short run on each pull request that touches code, so a new crash shows up before merging.
+  # A short run on every pull request, so a new crash shows up before merging. Every one, not
+  # just those touching code: the runs are required checks, and a filtered-out run would leave a
+  # pull request waiting for checks that never start.
   pull_request:
-    paths:
-      - "crates/**"
-      - "fuzz/**"
-      - ".github/workflows/fuzz.yml"
   # A long run every night on main, growing the corpus each target keeps between runs.
   schedule:
     - cron: "41 2 * * *"
