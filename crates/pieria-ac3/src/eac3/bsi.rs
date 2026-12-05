@@ -9,7 +9,7 @@ use pieria_headers::eac3::Eac3Frame;
 use crate::bits::Bits;
 use crate::bsi::Header;
 use crate::layout::Layout;
-use crate::state::MAX_FULL;
+use crate::state::{CPL, LFE, MAX_FULL, SETS};
 
 /// The most audio blocks in a frame.
 pub(crate) const MAX_BLOCKS: usize = 6;
@@ -58,8 +58,10 @@ pub(crate) struct Audfrm {
     pub(crate) stream_type: u8,
     /// Audio blocks in the frame: 1, 2, 3 or 6.
     pub(crate) blocks: usize,
-    /// `ahte`: whether any channel uses the adaptive hybrid transform.
+    /// `ahte`: whether any channel uses the adaptive hybrid transform; and which do, by set
+    /// (`chahtinu`, `cplahtinu` and `lfeahtinu`).
     pub(crate) aht: bool,
+    pub(crate) aht_sets: [bool; SETS],
     /// `snroffststr`, 0 to 2.
     pub(crate) snr_strategy: u8,
     /// `blkswe`, `dithflage`, `bamode`, `frmfgaincode`, `dbaflde` and `skipflde`: whether the
@@ -266,10 +268,7 @@ fn audio_frame(r: &mut Bits<'_>, frame: &Eac3Frame) -> Result<Audfrm, Error> {
         r.skip(5 * full)?; // convexpstr
     }
     if f.aht {
-        return Err(Error::Unsupported {
-            at: r.at(),
-            what: "E-AC-3's adaptive hybrid transform, which this decoder doesn't decode yet",
-        });
+        aht_in_use(r, &mut f, full, frame.lfe)?;
     }
     if f.snr_strategy == 0 {
         f.frame_snr = (r.byte(6)?, r.byte(4)?);
@@ -297,6 +296,39 @@ fn audio_frame(r: &mut Bits<'_>, frame: &Eac3Frame) -> Result<Audfrm, Error> {
         r.skip((blocks - 1) * (4 + log as usize))?;
     }
     Ok(f)
+}
+
+/// Which channels use the adaptive hybrid transform: those whose exponents come once in the
+/// frame may (E.2.4.2's `nchregs`, `ncplregs` and `nlferegs`), the coupling channel only if
+/// coupling is in use in every block.
+fn aht_in_use(r: &mut Bits<'_>, f: &mut Audfrm, full: usize, lfe: bool) -> Result<(), Error> {
+    let cpl_blocks = f.cpl_in_use.iter().filter(|&&c| c).count();
+    let cpl_regions = (0..MAX_BLOCKS)
+        .filter(|&b| {
+            f.cpl_strategy.get(b).copied().unwrap_or(false)
+                || f.cpl_exponents.get(b).is_some_and(|&s| s != 0)
+        })
+        .count();
+    if let Some(cpl) = f.aht_sets.get_mut(CPL) {
+        *cpl = cpl_blocks == MAX_BLOCKS && cpl_regions == 1 && r.flag()?;
+    }
+    for ch in 0..full {
+        let regions = f
+            .exponents
+            .iter()
+            .filter(|row| row.get(ch).is_some_and(|&s| s != 0));
+        let once = regions.count() == 1;
+        if let Some(aht) = f.aht_sets.get_mut(ch) {
+            *aht = once && r.flag()?;
+        }
+    }
+    if lfe {
+        let once = f.lfe_exponents.iter().filter(|&&e| e).count() == 1;
+        if let Some(aht) = f.aht_sets.get_mut(LFE) {
+            *aht = once && r.flag()?;
+        }
+    }
+    Ok(())
 }
 
 /// The coupling and full-bandwidth channels' exponent strategies in every block, sent for each

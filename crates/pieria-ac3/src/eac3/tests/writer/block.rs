@@ -2,8 +2,9 @@
 
 use super::{Rng, Spec, Writer, strategy};
 use crate::allocation::{self, BINS, Delta, Params};
+use crate::eac3::aht::HEBAP;
 use crate::exponents::{channel_groups, group_size};
-use crate::tables::FAST_GAIN;
+use crate::tables::{BAP, FAST_GAIN};
 
 /// The coupling channel's set and the LFE channel's.
 const CPL: usize = 5;
@@ -80,7 +81,7 @@ pub(crate) fn block(
             w.flag(false); // rematstr
         }
     }
-    if strategy(blk) != 0 {
+    if strategy(spec, blk) != 0 {
         exponent_fields(w, spec, rng, state, blk, full);
     }
     if spec.stream_type == 0 {
@@ -96,7 +97,7 @@ pub(crate) fn block(
             w.flag(false); // cplleake
         }
     }
-    mantissas(w, spec, rng, state, full);
+    mantissas(w, spec, rng, state, full, blk);
 }
 
 /// The coupling strategy in block 0, and coordinates in blocks 0 and 3.
@@ -155,7 +156,7 @@ fn exponent_fields(
     blk: usize,
     full: usize,
 ) {
-    let size = group_size(strategy(blk)).unwrap_or(1);
+    let size = group_size(strategy(spec, blk)).unwrap_or(1);
     let cpl = spec
         .coupling
         .map(|(begin, end, _)| (37 + 12 * begin, 37 + 12 * (end + 3)));
@@ -163,12 +164,12 @@ fn exponent_fields(
         (0..full).for_each(|_| w.put(u32::from(spec.bandwidth), 6));
     }
     if let Some((start, end)) = cpl {
-        let abs = 6 + rng.below(4);
+        let abs = (6 + rng.below(4)).min(u32::from(spec.quietest) / 2);
         w.put(abs, 4);
         state.sets[CPL] = exponents(
             w,
             rng,
-            abs as u8 * 2,
+            (abs as u8 * 2, spec.quietest),
             start,
             (end - start) / (3 * size),
             size,
@@ -179,7 +180,14 @@ fn exponent_fields(
     for set in state.sets.iter_mut().take(full) {
         let abs = 2 + rng.below(6);
         w.put(abs, 4);
-        *set = exponents(w, rng, abs as u8, 1, channel_groups(end, size), size);
+        *set = exponents(
+            w,
+            rng,
+            (abs as u8, spec.quietest),
+            1,
+            channel_groups(end, size),
+            size,
+        );
         (set.values[0], set.start, set.end) = (abs as u8, 0, end);
         w.put(rng.below(4), 2); // gainrng
     }
@@ -187,16 +195,17 @@ fn exponent_fields(
         let abs = 3 + rng.below(4);
         w.put(abs, 4);
         let lfe = &mut state.sets[LFE];
-        *lfe = exponents(w, rng, abs as u8, 1, 2, 1);
+        *lfe = exponents(w, rng, (abs as u8, spec.quietest), 1, 2, 1);
         (lfe.values[0], lfe.start, lfe.end) = (abs as u8, 0, 7);
     }
 }
 
-/// Writes `groups` groups of exponent differences from `first`, from bin `start` on.
+/// Writes `groups` groups of exponent differences from `first`, from bin `start` on, none past
+/// `quietest`.
 pub(crate) fn exponents(
     w: &mut Writer,
     rng: &mut Rng,
-    first: u8,
+    (first, quietest): (u8, u8),
     start: usize,
     groups: usize,
     size: usize,
@@ -210,9 +219,9 @@ pub(crate) fn exponents(
     for _ in 0..groups {
         let mut code = 0;
         for _ in 0..3 {
-            // A walk that drifts towards quieter bins and stays from 0 to 24.
+            // A walk that drifts towards quieter bins and stays from 0 to `quietest`.
             let mut diff = (rng.below(5) as i32 - 2 + i32::from(rng.below(3) == 0)).min(2);
-            if !(0..=24).contains(&(value + diff)) {
+            if !(0..=i32::from(quietest)).contains(&(value + diff)) {
                 diff = -diff;
             }
             value += diff;
@@ -227,8 +236,9 @@ pub(crate) fn exponents(
     e
 }
 
-/// A set's bit allocation pointers, from its exponents and the frame's parameters.
-pub(crate) fn baps(spec: &Spec, e: &Exps, leak: Option<(i32, i32)>) -> [u8; BINS] {
+/// A set's bit allocation pointers, from its exponents and the frame's parameters: AC-3's, or
+/// high-efficiency ones for the adaptive hybrid transform.
+pub(crate) fn baps(spec: &Spec, e: &Exps, leak: Option<(i32, i32)>, hebap: bool) -> [u8; BINS] {
     let params = Params::new([2, 1, 1, 2, 7], spec.fscod);
     let channel = allocation::Channel {
         exponents: &e.values,
@@ -240,13 +250,14 @@ pub(crate) fn baps(spec: &Spec, e: &Exps, leak: Option<(i32, i32)>) -> [u8; BINS
         delta: &Delta::default(),
     };
     let mut bap = [0u8; BINS];
-    allocation::allocate(&params, &channel, &mut bap).unwrap();
+    let table = if hebap { &HEBAP } else { &BAP };
+    allocation::allocate_with(&params, &channel, table, &mut bap).unwrap();
     bap
 }
 
 /// Random mantissas for every channel in the stream's order: each full-bandwidth channel, the
 /// coupling channel after the first, then LFE; grouped as 6.3.5 says.
-fn mantissas(w: &mut Writer, spec: &Spec, rng: &mut Rng, state: &State, full: usize) {
+fn mantissas(w: &mut Writer, spec: &Spec, rng: &mut Rng, state: &State, full: usize, blk: usize) {
     let mut pending: [Option<Pending>; 3] = [None, None, None];
     let mut order: Vec<usize> = (0..full).collect();
     if spec.coupling.is_some() {
@@ -257,7 +268,14 @@ fn mantissas(w: &mut Writer, spec: &Spec, rng: &mut Rng, state: &State, full: us
     }
     for set in order {
         let e = &state.sets[set];
-        let bap = baps(spec, e, (set == CPL).then_some(state.leak));
+        let bap = baps(spec, e, (set == CPL).then_some(state.leak), spec.aht[set]);
+        if spec.aht[set] {
+            // All six blocks' mantissas come in block 0.
+            if blk == 0 {
+                super::aht::mantissas(w, rng, &bap[e.start..e.end], spec.for_ffmpeg);
+            }
+            continue;
+        }
         for &b in &bap[e.start..e.end] {
             mantissa(w, rng, &mut pending, b);
         }

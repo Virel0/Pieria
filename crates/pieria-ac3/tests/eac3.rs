@@ -86,10 +86,16 @@ fn matches_ffmpeg() {
             .or_insert_with(|| decode(&bytes(name), options(choice)));
         let samples = &d.channels[channel.parse::<usize>().unwrap()];
         let n = picks.len();
+        // The writer's streams with the adaptive hybrid transform are loud (an RMS of up to 17)
+        // so that every bin has bits; the difference grows with the level.
+        let level = rms.parse::<f32>().unwrap().max(1.0);
         for (k, want) in picks.iter().enumerate() {
             let got = samples[k * (samples.len() - 1) / (n - 1)];
             let want: f32 = want.parse().unwrap();
-            assert!((got - want).abs() < 2e-5, "{line}: sample {k} is {got}");
+            assert!(
+                (got - want).abs() < 2e-5 * level,
+                "{line}: sample {k} is {got}"
+            );
         }
         let ours = (samples.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>()
             / samples.len() as f64)
@@ -102,7 +108,7 @@ fn matches_ffmpeg() {
         lines += 1;
     }
     // Every file, under each choice, every channel.
-    assert_eq!(lines, 162);
+    assert_eq!(lines, 178);
 }
 
 #[test]

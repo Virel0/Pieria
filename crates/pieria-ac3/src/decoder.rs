@@ -8,13 +8,14 @@ pub use pieria_core::audio::FloatBlock;
 use crate::allocation::{self, BINS};
 use crate::bits::Bits;
 use crate::bsi::Header;
+use crate::eac3::aht::{self, HEBAP, Planes};
 use crate::eac3::{Audfrm, Extra};
 use crate::imdct::{BLOCK, Imdct};
 use crate::layout::Layout;
 use crate::mantissa::{self, Dither, Groups};
 use crate::side::{self, Context};
 use crate::state::{CPL, LFE, MAX_FULL, SETS, State};
-use crate::tables::FAST_GAIN;
+use crate::tables::{BAP, FAST_GAIN};
 use unit::Unit;
 
 /// The most blocks in a frame.
@@ -88,6 +89,8 @@ pub struct Decoder {
     frame: Vec<u8>,
     /// Each set's coefficients for the block being decoded.
     coefficients: Box<[[f32; BINS]; SETS]>,
+    /// The mantissas of every block of the sets that use E-AC-3's adaptive hybrid transform.
+    planes: Box<[Planes; SETS]>,
     /// Each output channel's second half of its last transform.
     delay: Box<[[f32; BLOCK]; MAX_CHANNELS]>,
     /// The channels `delay` belongs to, as a location mask.
@@ -113,6 +116,7 @@ impl Decoder {
             state: Box::default(),
             frame: Vec::new(),
             coefficients: Box::new([[0.0; BINS]; SETS]),
+            planes: Box::new([[[0.0; BINS]; aht::BLOCKS]; SETS]),
             delay: Box::new([[0.0; BLOCK]; MAX_CHANNELS]),
             locations: None,
             samples: Vec::new(),
@@ -161,6 +165,7 @@ struct Blocks<'a> {
     eac3: Option<(&'a Audfrm, Extra)>,
     state: &'a mut State,
     coefficients: &'a mut [[f32; BINS]; SETS],
+    planes: &'a mut [Planes; SETS],
     dither: Dither,
     /// The gains to apply in place of the frame's own, from the dependent substream whose
     /// `dynrng` governs a programme (E.2.8.5); and the gains each block applied.
@@ -194,8 +199,18 @@ impl Blocks<'_> {
         Ok(())
     }
 
-    /// Recomputes the bit allocation of every set whose inputs changed (6.2).
+    /// Which sets use E-AC-3's adaptive hybrid transform.
+    fn aht(&self) -> [bool; SETS] {
+        self.eac3
+            .as_ref()
+            .map(|(a, _)| a.aht_sets)
+            .unwrap_or_default()
+    }
+
+    /// Recomputes the bit allocation of every set whose inputs changed (6.2); a set using the
+    /// adaptive hybrid transform takes high-efficiency pointers, once, in block 0 (E.2.4.3).
     fn allocate(&mut self, cx: &Context) -> Result<(), &'static str> {
+        let aht = self.aht();
         let s = &mut *self.state;
         let active = |set: usize| match set {
             CPL => s.coupling.in_use,
@@ -209,7 +224,8 @@ impl Blocks<'_> {
                 .all(|i| s.sets.get(i).is_some_and(|set| set.fine_snr == 0));
         let in_use: [bool; SETS] = std::array::from_fn(active);
         for (i, set) in s.sets.iter_mut().enumerate() {
-            if !set.stale || !in_use.get(i).copied().unwrap_or(false) {
+            let hybrid = aht.get(i).copied().unwrap_or(false);
+            if !set.stale || !in_use.get(i).copied().unwrap_or(false) || hybrid && cx.block > 0 {
                 continue;
             }
             set.stale = false;
@@ -230,7 +246,8 @@ impl Blocks<'_> {
                 delta: &set.delta,
             };
             let mut bap = set.bap;
-            allocation::allocate(&s.params, &channel, &mut bap)?;
+            let table = if hybrid { &HEBAP } else { &BAP };
+            allocation::allocate_with(&s.params, &channel, table, &mut bap)?;
             set.bap = bap;
         }
         Ok(())
@@ -239,27 +256,53 @@ impl Blocks<'_> {
     /// Reads every channel's mantissas, in the bit stream's order: each full-bandwidth channel,
     /// the coupling channel after the first coupled one, then LFE.
     fn mantissas(&mut self, r: &mut Bits<'_>, cx: &Context) -> Result<(), Error> {
-        let s = &*self.state;
+        let aht = self.aht();
         let mut groups = Groups::default();
         let mut coupled = false;
-        let dither = self.options.dither;
         let order = (0..cx.full.min(MAX_FULL)).chain(cx.lfe.then_some(LFE));
         for ch in order {
-            let (Some(set), Some(out)) = (s.sets.get(ch), self.coefficients.get_mut(ch)) else {
-                continue;
-            };
-            let on = dither && ch != LFE && s.dither.get(ch).copied().unwrap_or(false);
-            mantissa::read(r, set, &mut groups, on.then_some(&mut self.dither), out)?;
+            let s = &*self.state;
+            let on = self.options.dither && ch != LFE && s.dither.get(ch).copied().unwrap_or(false);
+            let hybrid = aht.get(ch).copied().unwrap_or(false);
+            self.channel(r, ch, hybrid, &mut groups, on, cx.block)?;
+            let s = &*self.state;
             if !coupled
                 && s.coupling.in_use
                 && s.coupling.channels.get(ch).copied().unwrap_or(false)
             {
                 coupled = true;
-                if let (Some(set), Some(out)) = (s.sets.get(CPL), self.coefficients.get_mut(CPL)) {
-                    mantissa::read(r, set, &mut groups, None, out)?;
-                }
+                let hybrid = aht.get(CPL).copied().unwrap_or(false);
+                self.channel(r, CPL, hybrid, &mut groups, false, cx.block)?;
             }
         }
+        Ok(())
+    }
+
+    /// Reads set `i`'s mantissas into its coefficients: AC-3's, or with the adaptive hybrid
+    /// transform all six blocks' in block 0, then each block's from those.
+    fn channel(
+        &mut self,
+        r: &mut Bits<'_>,
+        i: usize,
+        hybrid: bool,
+        groups: &mut Groups,
+        dither: bool,
+        block: usize,
+    ) -> Result<(), Error> {
+        let (Some(set), Some(out)) = (self.state.sets.get(i), self.coefficients.get_mut(i)) else {
+            return Ok(());
+        };
+        let dither = dither.then_some(&mut self.dither);
+        if !hybrid {
+            return mantissa::read(r, set, groups, dither, out);
+        }
+        let Some(planes) = self.planes.get_mut(i) else {
+            return Ok(());
+        };
+        if block == 0 {
+            aht::read(r, set, planes)?;
+        }
+        aht::coefficients(planes, set, block, dither, out);
         Ok(())
     }
 }

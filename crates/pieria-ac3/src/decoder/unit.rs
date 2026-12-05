@@ -192,6 +192,7 @@ impl Decoder {
             eac3: audfrm.as_ref().map(|a| (a, Extra::default())),
             state: &mut self.state,
             coefficients: &mut self.coefficients,
+            planes: &mut self.planes,
             dither: Dither::new(seed),
             imposed,
             applied: [[1.0; 2]; BLOCKS],
