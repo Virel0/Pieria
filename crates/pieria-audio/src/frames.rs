@@ -28,6 +28,9 @@ pub(crate) enum Frames {
     Dts(Box<pieria_dts::Decoder>, Option<(u16, Vec<u32>)>),
     /// Vorbis packets, each overlapped with the one before.
     Vorbis(Box<pieria_vorbis::Decoder>, Vec<u32>),
+    /// MP3 frames, with the bit reservoir and overlap between them, and the speakers of the
+    /// channels last decoded.
+    Mp3(Box<pieria_mp3::Decoder>, Vec<u32>),
 }
 
 /// What sending a decoded frame on gave: whether to go on and the bytes the frame took, or the
@@ -69,6 +72,11 @@ impl Frames {
     /// A DTS core decoder, likewise.
     pub(crate) fn dts() -> Self {
         Self::Dts(Box::default(), None)
+    }
+
+    /// An MP3 decoder.
+    pub(crate) fn mp3() -> Self {
+        Self::Mp3(Box::default(), Vec::new())
     }
 
     /// Decodes the frames one container packet holds and sends them on. A frame that doesn't
@@ -161,6 +169,15 @@ impl Frames {
                 let order = cached(layout, frame.locations);
                 Ok(sink
                     .send(&Audio::Float(frame.audio), order)
+                    .map(|flow| (flow, used)))
+            }
+            Self::Mp3(decoder, speakers) => {
+                let (block, used) = decoder.decode(data)?;
+                if speakers.len() != usize::from(block.channels) {
+                    *speakers = speakers::xiph(block.channels);
+                }
+                Ok(sink
+                    .send(&Audio::Float(block), speakers)
                     .map(|flow| (flow, used)))
             }
             Self::Vorbis(decoder, speakers) => {

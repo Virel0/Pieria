@@ -21,6 +21,6 @@ fn looks_past_an_id3_tag_for_flacs_marker() {
     let flac = [&tag[..], b"fLaC"].concat();
     let mp3 = [&tag[..], &[0xFF, 0xFB, 0x90, 0x00]].concat();
     assert_eq!(Native::sniff(flac.as_slice()), Ok(Some(Native::Flac)));
-    assert_eq!(Native::sniff(mp3.as_slice()), Ok(None));
+    assert_eq!(Native::sniff(mp3.as_slice()), Ok(Some(Native::Mp3)));
     assert_eq!(Native::sniff(&tag[..4]), Ok(None));
 }

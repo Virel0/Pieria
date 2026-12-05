@@ -57,6 +57,9 @@ oggenc -Q --serial 5 -q 3 -o vorbis.ogg vorbis.wav
 rm vorbis.wav
 ffmpeg $quiet -i vorbis.ogg -c copy -bitexact vorbis.mka
 make flac.oga 0.5 8000 stereo "$stereo" -c:a flac -sample_fmt s16 -bitexact
+make mp3.mp3 0.5 32000 stereo "$stereo" -c:a libmp3lame -b:a 64k
+make mp3.mka 0.5 32000 stereo "$stereo" -c:a libmp3lame -b:a 64k
+make mp3.mp4 0.5 32000 stereo "$stereo" -c:a libmp3lame -b:a 64k
 # Stereo after ac3.ac3's 5.1: a stream whose layout changes, put together by the tests.
 make ac3-stereo.ac3 0.5 32000 stereo "$stereo" -c:a ac3 -b:a 64k
 # Codecs Pieria doesn't decode, and PCM in MP4's own sample entry: refused.
@@ -69,7 +72,8 @@ make pcm.mp4 0.5 8000 stereo "$stereo" -c:a pcm_s16le
 : > reference.txt
 for file in flac.flac flac.mka flac.mp4 pcm.wav pcm-rf64.wav pcm.aiff pcm-float.aifc pcm.mka \
   pcm-four.mka pcm.mov pcm-in24.mov pcm.m2ts ac3.ac3 ac3.mka ac3.mp4 ac3.ts eac3.eac3 \
-  eac3.mka eac3.mp4 eac3.ts dts.dts dts.mka dts.mp4 dts.ts vorbis.ogg vorbis.mka flac.oga; do
+  eac3.mka eac3.mp4 eac3.ts dts.dts dts.mka dts.mp4 dts.ts vorbis.ogg vorbis.mka flac.oga \
+  mp3.mp3 mp3.mka mp3.mp4; do
   samples=$(ffmpeg -hide_banner -loglevel error -i "$file" -map 0:a:0 -f s32le - | wc -c)
   channels=$(ffprobe -v error -select_streams a:0 -show_entries stream=channels -of default=nw=1:nk=1 "$file" | head -n 1)
   ebur128=$(ffmpeg -hide_banner -nostats -loglevel error -i "$file" -map 0:a:0 \
