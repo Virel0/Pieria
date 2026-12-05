@@ -1,6 +1,6 @@
-//! Reads the AC-3 and E-AC-3 streams and MP4 files `tests/files/make.sh` made with ffmpeg: every
-//! frame's header against ffprobe, frame sizes chained to the file's end, and the `dac3` and
-//! `dec3` boxes against the first frame they describe.
+//! Reads the AC-3, E-AC-3 and DTS streams and MP4 files `tests/files/make.sh` made with ffmpeg:
+//! every frame's header against ffprobe, frame sizes chained to the file's end, and the `dac3`
+//! and `dec3` boxes against the first frame they describe.
 
 #![allow(
     clippy::unwrap_used,
@@ -10,6 +10,7 @@
 
 use pieria_core::Limits;
 use pieria_headers::ac3::{SyncFrame, channel_count, parse_dac3, parse_syncframe};
+use pieria_headers::dts::{DtsKind, describe};
 use pieria_headers::eac3::{parse_dec3, program};
 
 fn read(name: &str) -> Vec<u8> {
@@ -113,4 +114,34 @@ fn dec3_agrees_with_the_frames_it_describes() {
     );
     assert_eq!((s.dependents, s.chan_loc), (0, None));
     assert_eq!(channel_count(s.locations()), 6);
+}
+
+#[test]
+fn dts_5_1_core_frames_agree_with_ffprobe() {
+    // ffprobe: dts, profile DTS, 48000 Hz, 6 channels, 5.1(side), 768000 b/s
+    let data = read("dts-5.1.dts");
+    let mut pos = 0;
+    while pos < data.len() {
+        let f = describe(&data[pos..]).unwrap();
+        assert_eq!((f.kind(), f.substream.is_none()), (DtsKind::Core, true));
+        let c = f.core.unwrap();
+        assert_eq!(
+            (c.sample_rate, c.bit_rate, c.samples),
+            (48_000, Some(768), 512)
+        );
+        assert_eq!((c.amode, c.lfe, c.channels), (9, true, Some(6)));
+        pos += f.size();
+    }
+    assert_eq!(pos, data.len(), "frame sizes chain to the end");
+}
+
+#[test]
+fn dts_stereo_in_mp4_agrees_with_ffprobe() {
+    // ffprobe: dts in an mp4a entry, profile DTS, 44100 Hz, stereo, 384000 b/s
+    let data = read("dts-stereo.mp4");
+    let movie = pieria_mp4::read(&data, &Limits::default()).unwrap();
+    let first = usize::try_from(movie.tracks[0].sample_tables.chunk_offsets[0]).unwrap();
+    let c = describe(&data[first..]).unwrap().core.unwrap();
+    assert_eq!((c.sample_rate, c.bit_rate), (44_100, Some(384)));
+    assert_eq!((c.amode, c.lfe, c.channels), (2, false, Some(2)));
 }
