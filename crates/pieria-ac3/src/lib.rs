@@ -6,8 +6,10 @@
 //! samples per channel for each of its blocks (1536 for AC-3) as a planar `f32` [`FloatBlock`]
 //! (`pieria_core`'s), full scale at 1, in the order its locations give: for AC-3, the stream's
 //! own, which its [`Layout`] gives. [`Options`] choose how much dynamic range control to apply
-//! and whether zero-bit mantissas get dither. `docs/decisions/ac3-decoder.md` says what is
-//! decoded and why.
+//! and whether zero-bit mantissas get dither. [`decode_threaded`] decodes frames ahead on
+//! several threads, giving through [`Threaded::decode`] what a `Decoder` gives, call for call;
+//! [`frame_len`] splits a raw stream into what each call takes, for its reading thread.
+//! `docs/decisions/ac3-decoder.md` says what is decoded and why.
 
 #![forbid(unsafe_code)]
 
@@ -25,6 +27,8 @@ mod mantissa;
 mod side;
 mod state;
 mod tables;
+mod threaded;
 
-pub use decoder::{Decoder, FRAME_SAMPLES, FloatBlock, Frame, Options};
+pub use decoder::{Decoder, FRAME_SAMPLES, FloatBlock, Frame, Options, frame_len};
 pub use layout::Layout;
+pub use threaded::{Threaded, decode_threaded};
