@@ -42,7 +42,9 @@ fn a_changed_byte_changes_the_crc() {
 
 #[test]
 fn oggs_crc_eight_bytes_at_a_time_matches_a_byte_at_a_time() {
-    let data: Vec<u8> = (0..1000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+    let data: Vec<u8> = (0..1000u32)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+        .collect();
     let bytewise = |crc: u32, data: &[u8]| {
         data.iter().fold(crc, |crc, &byte| {
             let i = usize::from(((crc >> 24) as u8) ^ byte);
@@ -51,7 +53,11 @@ fn oggs_crc_eight_bytes_at_a_time_matches_a_byte_at_a_time() {
     };
     for len in [0, 1, 7, 8, 9, 15, 16, 17, 100, 1000] {
         for start in [0, 0xDEAD_BEEF] {
-            assert_eq!(crc32_ogg(start, &data[..len]), bytewise(start, &data[..len]), "{len}");
+            assert_eq!(
+                crc32_ogg(start, &data[..len]),
+                bytewise(start, &data[..len]),
+                "{len}"
+            );
         }
     }
 }
