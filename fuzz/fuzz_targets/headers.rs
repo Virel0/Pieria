@@ -1,12 +1,13 @@
-//! Reads any bytes as H.264, HEVC and AV1 configuration records and as Dolby Vision's record and
-//! descriptor, splits them into NAL units read as H.264 and HEVC sequence parameter sets, and
-//! into OBUs whose sequence headers are read: nothing panics, a record that reads has 1 to 4 byte
-//! length prefixes, and a header that reads describes a picture with some size.
+//! Reads any bytes as H.264, HEVC and AV1 configuration records, Dolby Vision's record and
+//! descriptor, `dac3` and `dec3` boxes, and AC-3 and E-AC-3 frames and programs; splits them into
+//! NAL units read as H.264 and HEVC sequence parameter sets, and into OBUs whose sequence headers
+//! are read. Nothing panics, a record that reads has 1 to 4 byte length prefixes, a header that
+//! reads describes a picture with some size, and an audio frame that reads has some size.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use pieria_headers::{av1, config, dolby_vision, h264, hevc, nal};
+use pieria_headers::{ac3, av1, config, dolby_vision, eac3, h264, hevc, nal};
 
 fuzz_target!(|data: &[u8]| {
     if let Ok(c) = config::parse_avc_config(data) {
@@ -20,6 +21,14 @@ fuzz_target!(|data: &[u8]| {
     }
     let _ = dolby_vision::parse_config(data);
     let _ = dolby_vision::parse_ts_descriptor(data);
+    let _ = ac3::parse_dac3(data);
+    let _ = eac3::parse_dec3(data);
+    if let Ok(frame) = ac3::parse_syncframe(data) {
+        assert!(frame.size() >= 2);
+    }
+    if let Ok(p) = eac3::program(data) {
+        assert!(ac3::channel_count(p.locations) > 0);
+    }
     if let Ok(obus) = av1::obus(data) {
         for obu in obus {
             if let Ok(s) = av1::parse_sequence_header(obu.payload) {

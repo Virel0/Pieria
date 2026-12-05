@@ -9,7 +9,9 @@ never from ISO's text or anyone's transcription of it. AV1's sequence headers an
 configuration record (av1C) come from the Alliance for Open Media's free specifications, and
 Dolby Vision's configuration record and transport stream descriptor from Dolby's, which Dolby
 publishes on its professional support site. Matroska's registry doesn't list the block addition
-mapping that carries Dolby Vision's record; its type was observed in ffmpeg's files.
+mapping that carries Dolby Vision's record; its type was observed in ffmpeg's files. AC-3 and
+E-AC-3 come from ETSI TS 102 366, and Dolby Atmos's signalling in them (joint object coding)
+from ETSI TS 103 420, both free from ETSI.
 
 Why: The project uses free specifications only. A file format's layout isn't protected by
 copyright, only the standard's text, so observing files is a fair way to learn the paid ones, as

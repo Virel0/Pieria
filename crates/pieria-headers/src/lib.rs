@@ -7,6 +7,8 @@
 //! - [`config`]: H.264's and HEVC's configuration records in MP4 and Matroska (`avcC`, `hvcC`),
 //!   whose layout was learned by observation (`docs/observations/`), as the standard defining
 //!   them is paid.
+//! - [`ac3`] and [`eac3`]: AC-3 and E-AC-3 sync frame headers and MP4's `dac3` and `dec3` boxes
+//!   (ETSI TS 102 366), with Dolby Atmos's joint object coding signalled in both (ETSI TS 103 420).
 //! - [`av1`]: AV1 OBUs, sequence headers and the `av1C` configuration record (the AV1
 //!   specification and its ISO media file format binding, from the Alliance for Open Media).
 //! - [`dolby_vision`]: Dolby Vision's configuration record and transport stream descriptor
@@ -14,12 +16,16 @@
 
 #![forbid(unsafe_code)]
 
+pub mod ac3;
 pub mod av1;
 pub mod config;
 pub mod dolby_vision;
+pub mod eac3;
 pub mod h264;
 pub mod hevc;
 pub mod nal;
+#[cfg(test)]
+mod test_bits;
 mod vui;
 
 use pieria_bits::BitReader;
