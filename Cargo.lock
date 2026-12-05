@@ -44,6 +44,16 @@ name = "pieria-core"
 version = "0.0.0"
 
 [[package]]
+name = "pieria-flac"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
+ "pieria-headers",
+ "pieria-mkv",
+ "pieria-mp4",
+]
+
+[[package]]
 name = "pieria-fmp4"
 version = "0.0.0"
 dependencies = [

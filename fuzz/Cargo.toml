@@ -16,6 +16,7 @@ cargo-fuzz = true
 libfuzzer-sys = "=0.4.13"
 pieria-bits = { path = "../crates/pieria-bits" }
 pieria-core = { path = "../crates/pieria-core" }
+pieria-flac = { path = "../crates/pieria-flac" }
 pieria-fmp4 = { path = "../crates/pieria-fmp4" }
 pieria-headers = { path = "../crates/pieria-headers" }
 pieria-inflate = { path = "../crates/pieria-inflate" }
@@ -65,6 +66,13 @@ bench = false
 [[bin]]
 name = "ts"
 path = "fuzz_targets/ts.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "flac"
+path = "fuzz_targets/flac.rs"
 test = false
 doc = false
 bench = false

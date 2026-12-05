@@ -93,6 +93,14 @@ name = "pieria-core"
 version = "0.0.0"
 
 [[package]]
+name = "pieria-flac"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
+ "pieria-headers",
+]
+
+[[package]]
 name = "pieria-fmp4"
 version = "0.0.0"
 dependencies = [
@@ -107,6 +115,7 @@ dependencies = [
  "libfuzzer-sys",
  "pieria-bits",
  "pieria-core",
+ "pieria-flac",
  "pieria-fmp4",
  "pieria-headers",
  "pieria-inflate",
