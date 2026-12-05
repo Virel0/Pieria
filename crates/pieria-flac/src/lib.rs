@@ -13,6 +13,8 @@
 //! samples together (planar); [`Block::interleave`] and [`Block::channel_f32`] give the other
 //! shapes jobs ask for. `docs/decisions/pcm-output.md` says why.
 //!
+//! [`each_ogg_block`] decodes FLAC carried in Ogg the same way, a frame per packet.
+//!
 //! An [`Encoder`] takes such blocks and hands out FLAC frames, for a native file whose start
 //! [`file_header`] writes, or for a container track whose setup [`codec_private`] gives.
 
@@ -25,6 +27,7 @@ mod file;
 mod frame;
 mod header;
 mod md5;
+mod ogg;
 mod parallel;
 mod predict;
 #[allow(unsafe_code)]
@@ -43,4 +46,5 @@ pub use encoder::{
 pub use file::{Decoded, FlacFile, Md5Check, Metadata, each_block, read};
 pub use frame::{Block, FrameDecoder};
 pub use md5::{BlockMd5, Md5};
+pub use ogg::each_ogg_block;
 pub use parallel::each_block_threaded;

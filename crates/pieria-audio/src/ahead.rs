@@ -54,7 +54,7 @@ pub fn each_block_threaded<S: Source + Sync + ?Sized>(
                     ControlFlow::Break(())
                 })
             };
-            decode(source, stream, limits, &mut found, &mut send).map(|_| ())
+            decode(source, stream, limits, threads, &mut found, &mut send).map(|_| ())
         },
         |blocks| -> Result<(), Error> {
             for owned in blocks {

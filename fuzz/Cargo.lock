@@ -202,6 +202,7 @@ dependencies = [
  "pieria-pcm",
  "pieria-probe",
  "pieria-ts",
+ "pieria-vorbis",
 ]
 
 [[package]]
@@ -229,6 +230,7 @@ version = "0.0.0"
 dependencies = [
  "pieria-core",
  "pieria-headers",
+ "pieria-ogg",
 ]
 
 [[package]]
@@ -264,6 +266,7 @@ dependencies = [
  "pieria-resample",
  "pieria-subs",
  "pieria-ts",
+ "pieria-vorbis",
  "serde_json",
 ]
 
@@ -379,6 +382,15 @@ dependencies = [
  "pieria-bits",
  "pieria-core",
  "pieria-headers",
+]
+
+[[package]]
+name = "pieria-vorbis"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
+ "pieria-headers",
+ "pieria-ogg",
 ]
 
 [[package]]

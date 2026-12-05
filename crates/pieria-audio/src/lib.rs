@@ -12,6 +12,8 @@
 //! - **AC-3 and E-AC-3** (`pieria-ac3`): raw streams, and in Matroska, MP4 and transport
 //!   streams.
 //! - **DTS** (`pieria-dts`): the core alone, raw and in Matroska, MP4 and transport streams.
+//! - **Vorbis** (`pieria-vorbis`): in Ogg, chained links included, and in Matroska.
+//! - FLAC in Ogg, through `pieria-flac` too.
 //!
 //! Anything else is refused as [`Error::Unsupported`], so a host can hand the file to another
 //! tool: other codecs, DTS with extensions to its core, which ffmpeg decodes to other audio,
@@ -27,6 +29,7 @@ mod frames;
 mod matroska;
 mod mp4;
 mod native;
+mod ogg;
 mod sink;
 mod speakers;
 mod ts;
@@ -34,7 +37,7 @@ mod ts;
 use std::ops::ControlFlow;
 
 pub use ahead::each_block_threaded;
-use pieria_core::{Error, Limits, Source};
+use pieria_core::{Error, Limits, Source, Threads};
 pub use pieria_pcm::Audio;
 use pieria_probe::{AudioProfile, Codec, Container, Details};
 
@@ -56,21 +59,22 @@ pub struct Decoded {
 /// come the speakers of its channels, one `pieria_probe::speakers` bit each, or 0 where the
 /// stream doesn't say. A frame that doesn't decode is stepped over, as ffmpeg steps over it;
 /// a stream in which none decodes is an error.
-pub fn each_block<S: Source + ?Sized>(
+pub fn each_block<S: Source + Sync + ?Sized>(
     source: &S,
     stream: Option<usize>,
     limits: &Limits,
     mut each: impl FnMut(&Audio<'_>, &[u32]) -> Result<ControlFlow<()>, Error>,
 ) -> Result<Decoded, Error> {
-    decode(source, stream, limits, &mut |_| {}, &mut each)
+    decode(source, stream, limits, Threads::ONE, &mut |_| {}, &mut each)
 }
 
 /// [`each_block`], calling `found` with the stream's codec once it is known, before the first
-/// block.
-fn decode<S: Source + ?Sized>(
+/// block. Decoders that split their own work, as Ogg's Vorbis and FLAC do, use `threads`.
+fn decode<S: Source + Sync + ?Sized>(
     source: &S,
     stream: Option<usize>,
     limits: &Limits,
+    threads: Threads,
     found: &mut dyn FnMut(&Codec),
     mut each: &mut sink::Each<'_>,
 ) -> Result<Decoded, Error> {
@@ -105,7 +109,7 @@ fn decode<S: Source + ?Sized>(
         return Err(unsupported("a stream that isn't audio"));
     };
     let decodes = match chosen.codec {
-        Codec::Flac | Codec::Pcm | Codec::Ac3 | Codec::Eac3 => true,
+        Codec::Flac | Codec::Pcm | Codec::Ac3 | Codec::Eac3 | Codec::Vorbis => true,
         Codec::Dts => audio.profile.is_none_or(|p| p == AudioProfile::Dts),
         _ => false,
     };
@@ -118,9 +122,7 @@ fn decode<S: Source + ?Sized>(
         Container::Matroska | Container::WebM => matroska::decode(source, id, codec, limits, each),
         Container::Mp4 | Container::QuickTime => mp4::decode(source, id, codec, limits, each),
         Container::MpegTs => ts::decode(source, id, codec, limits, each),
-        Container::Ogg => Err(unsupported(
-            "audio in Ogg, which this crate doesn't decode yet",
-        )),
+        Container::Ogg => ogg::decode(source, &report, chosen.index, limits, threads, each),
     }?;
     Ok(Decoded {
         codec: chosen.codec.clone(),

@@ -137,6 +137,7 @@ dependencies = [
  "pieria-pcm",
  "pieria-probe",
  "pieria-ts",
+ "pieria-vorbis",
 ]
 
 [[package]]
@@ -188,6 +189,7 @@ dependencies = [
  "pieria-headers",
  "pieria-mkv",
  "pieria-mp4",
+ "pieria-ogg",
 ]
 
 [[package]]
@@ -325,6 +327,16 @@ dependencies = [
  "pieria-core",
  "pieria-headers",
  "pieria-mp4",
+]
+
+[[package]]
+name = "pieria-vorbis"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
+ "pieria-headers",
+ "pieria-mkv",
+ "pieria-ogg",
 ]
 
 [[package]]

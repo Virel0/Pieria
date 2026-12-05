@@ -78,6 +78,11 @@ fn frames(track: &Track, codec: &Codec, limits: &Limits) -> Result<(Frames, u32)
             Frames::Pcm(decoder, speakers::unknown(channels))
         }
         Codec::Ac3 | Codec::Eac3 => Frames::ac3(),
+        Codec::Vorbis => {
+            let decoder = pieria_vorbis::Decoder::from_codec_private(&track.codec_private, limits)?;
+            let order = speakers::vorbis(decoder.identification().channels);
+            Frames::Vorbis(Box::new(decoder), order)
+        }
         Codec::Dts => Frames::dts(),
         _ => return Err(unsupported("a codec Pieria doesn't decode")),
     };

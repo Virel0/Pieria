@@ -40,6 +40,23 @@ pub(crate) fn xiph(channels: u8) -> Vec<u32> {
     order.to_vec()
 }
 
+/// The speakers of Vorbis's channel order for `channels` channels (Vorbis I, 4.3.9), named as
+/// [`xiph`] names FLAC's; unknown past eight.
+pub(crate) fn vorbis(channels: u8) -> Vec<u32> {
+    let order: &[u32] = match channels {
+        1 => &[C],
+        2 => &[L, R],
+        3 => &[L, C, R],
+        4 => &[L, R, LS, RS],
+        5 => &[L, C, R, LS, RS],
+        6 => &[L, C, R, LS, RS, LFE1],
+        7 => &[L, C, R, LSS, RSS, CS, LFE1],
+        8 => &[L, C, R, LSS, RSS, LSR, RSR, LFE1],
+        _ => return unknown(channels),
+    };
+    order.to_vec()
+}
+
 /// The speakers of a Blu-ray LPCM stream's channels, as stored, by its channel code: the
 /// orders `docs/observations/pcm-in-containers.md` records. `None` for 7.1 (code 11), whose
 /// order wasn't observed.
