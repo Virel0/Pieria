@@ -1,7 +1,8 @@
-//! The two 32-bit CRCs Pieria's containers use, from their parameters in the specifications:
-//! the reflected CRC-32 of ISO 3309 (ITU-T V.42) that Matroska's CRC-32 element holds (RFC 9559),
-//! and the unreflected CRC-32/MPEG-2 that protects MPEG-TS program tables (ITU-T H.222.0, annex
-//! A). Both use the polynomial 0x04C11DB7.
+//! The 32-bit CRCs Pieria's containers use, from their parameters in the specifications: the
+//! reflected CRC-32 of ISO 3309 (ITU-T V.42) that Matroska's CRC-32 element holds (RFC 9559),
+//! the unreflected CRC-32/MPEG-2 that protects MPEG-TS program tables (ITU-T H.222.0, annex A),
+//! and Ogg's page checksum (RFC 3533, 6), unreflected from zero. All use the polynomial
+//! 0x04C11DB7.
 
 const POLY: u32 = 0x04C1_1DB7;
 
@@ -23,6 +24,15 @@ pub fn crc32_ieee(data: &[u8]) -> u32 {
 /// its own CRC field included, it comes to zero.
 pub fn crc32_mpeg2(data: &[u8]) -> u32 {
     data.iter().fold(u32::MAX, |crc, &byte| {
+        let i = usize::from(((crc >> 24) as u8) ^ byte);
+        (crc << 8) ^ MPEG2.get(i).copied().unwrap_or(0)
+    })
+}
+
+/// Ogg's page checksum (RFC 3533, 6): unreflected, starting at zero, not inverted. `crc` is the
+/// checksum of the bytes before `data`, 0 for none, so a page can be checked in pieces.
+pub fn crc32_ogg(crc: u32, data: &[u8]) -> u32 {
+    data.iter().fold(crc, |crc, &byte| {
         let i = usize::from(((crc >> 24) as u8) ^ byte);
         (crc << 8) ^ MPEG2.get(i).copied().unwrap_or(0)
     })

@@ -1,9 +1,9 @@
 //! An audio stream's details from its codec's own headers: AAC's AudioSpecificConfig, AC-3 and
 //! E-AC-3 frames or MP4's `dac3` and `dec3`, DTS frames with their DTS-HD substream, DTS-UHD's
-//! `udts`, TrueHD's major sync, Opus's identification header or `dOps`, and FLAC's STREAMINFO
-//! however it's carried. What a codec's headers don't give comes from the container.
+//! `udts`, TrueHD's major sync, Opus's identification header or `dOps`, Vorbis's identification
+//! header, and FLAC's STREAMINFO however it's carried. What a codec's headers don't give comes from the container.
 
-use pieria_headers::{aac, ac3, dts, dts_uhd, eac3, flac, lpcm_bluray, opus, truehd};
+use pieria_headers::{aac, ac3, dts, dts_uhd, eac3, flac, lpcm_bluray, opus, truehd, vorbis};
 
 use crate::Codec;
 use crate::report::{Audio, AudioProfile};
@@ -28,6 +28,8 @@ pub(crate) enum Setup<'a> {
     OpusHead(&'a [u8]),
     /// MP4's `dOps`.
     Dops(&'a [u8]),
+    /// Vorbis's identification header.
+    VorbisIdentification(&'a [u8]),
     /// FLAC's marker and metadata blocks, as Matroska carries them.
     FlacStream(&'a [u8]),
     /// MP4's `dfLa`.
@@ -58,6 +60,9 @@ pub(crate) fn audio(codec: &Codec, setup: Setup<'_>, frames: &[&[u8]], c: Contai
         (Codec::TrueHd, _) => frame.and_then(truehd_details),
         (Codec::Opus, Setup::OpusHead(d)) => opus_details(opus::parse_opus_head(d).ok()),
         (Codec::Opus, Setup::Dops(d)) => opus_details(opus::parse_dops(d).ok()),
+        (Codec::Vorbis, Setup::VorbisIdentification(d)) => {
+            vorbis_details(vorbis::parse_identification(d).ok())
+        }
         (Codec::Flac, Setup::FlacStream(d)) => flac_details(flac::parse_header(d).ok()),
         (Codec::Flac, Setup::Dfla(d)) => flac_details(flac::parse_dfla(d).ok()),
         _ => None,
@@ -68,6 +73,7 @@ pub(crate) fn audio(codec: &Codec, setup: Setup<'_>, frames: &[&[u8]], c: Contai
         speakers: None,
         bit_depth: None,
         profile: None,
+        encoder_delay: None,
         atmos: None,
         dts_x: None,
     });
@@ -147,6 +153,7 @@ fn aac_audio(
         speakers: None,
         bit_depth: None,
         profile,
+        encoder_delay: None,
         atmos: Some(false),
         dts_x: None,
     })
@@ -162,6 +169,7 @@ fn lpcm_bluray_details(packet: &[u8]) -> Option<Audio> {
         speakers: None,
         bit_depth: Some(h.bits),
         profile: None,
+        encoder_delay: None,
         atmos: Some(false),
         dts_x: None,
     })
@@ -181,6 +189,7 @@ fn dolby(frame: &[u8]) -> Option<Audio> {
         speakers: Some(speakers::from_ac3(p.locations)),
         bit_depth: None,
         profile: None,
+        encoder_delay: None,
         atmos,
         dts_x: None,
     })
@@ -195,6 +204,7 @@ fn dac3_details(box_body: &[u8]) -> Option<Audio> {
         speakers: Some(speakers::from_ac3(c.locations())),
         bit_depth: None,
         profile: None,
+        encoder_delay: None,
         atmos: Some(false),
         dts_x: None,
     })
@@ -211,6 +221,7 @@ fn dec3_details(box_body: &[u8]) -> Option<Audio> {
         speakers: Some(speakers::from_ac3(s.locations())),
         bit_depth: None,
         profile: None,
+        encoder_delay: None,
         atmos: Some(c.joc.is_some()),
         dts_x: None,
     })
@@ -226,6 +237,7 @@ fn udts_details(box_body: &[u8]) -> Option<Audio> {
         speakers: (layout.channel_mask != 0).then_some(layout.channel_mask),
         bit_depth: None,
         profile: None,
+        encoder_delay: None,
         atmos: Some(false),
         dts_x: None,
     })
@@ -264,6 +276,7 @@ fn dts_details(frame: &[u8]) -> Option<Audio> {
         speakers,
         bit_depth,
         profile: Some(profile),
+        encoder_delay: None,
         atmos: Some(false),
         dts_x,
     })
@@ -278,6 +291,7 @@ fn truehd_details(frame: &[u8]) -> Option<Audio> {
         speakers: None,
         bit_depth: None,
         profile: None,
+        encoder_delay: None,
         atmos: sync.atmos,
         dts_x: None,
     })
@@ -294,6 +308,22 @@ fn opus_details(header: Option<opus::OpusConfig>) -> Option<Audio> {
         speakers,
         bit_depth: None,
         profile: None,
+        encoder_delay: Some(h.pre_skip.into()),
+        atmos: Some(false),
+        dts_x: None,
+    })
+}
+
+/// Vorbis: its channels feed the speakers of the order Vorbis I defines (4.3.9) for up to eight.
+fn vorbis_details(header: Option<vorbis::Identification>) -> Option<Audio> {
+    let h = header?;
+    Some(Audio {
+        sample_rate: Some(h.sample_rate),
+        channels: Some(h.channels.into()),
+        speakers: speakers::from_xiph(h.channels.into()),
+        bit_depth: None,
+        profile: None,
+        encoder_delay: None,
         atmos: Some(false),
         dts_x: None,
     })
@@ -307,6 +337,7 @@ fn flac_details(info: Option<flac::StreamInfo>) -> Option<Audio> {
         speakers: speakers::from_xiph(s.channels.into()),
         bit_depth: Some(s.bits_per_sample),
         profile: None,
+        encoder_delay: None,
         atmos: Some(false),
         dts_x: None,
     })
