@@ -58,6 +58,10 @@ name = "pieria-dts"
 version = "0.0.0"
 dependencies = [
  "pieria-core",
+ "pieria-headers",
+ "pieria-mkv",
+ "pieria-mp4",
+ "pieria-ts",
 ]
 
 [[package]]

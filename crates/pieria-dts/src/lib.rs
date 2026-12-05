@@ -1,16 +1,24 @@
-//! Decoding DTS Coherent Acoustics audio to PCM, written from ETSI TS 102 114 v1.6.1. So far
-//! the parts the frame decoder is built from: the Huffman code books of D.5, the scalar tables
-//! of D.1 to D.3, the 32-band synthesis filter bank and the LFE channel's interpolation of C.3.6,
-//! C.3.7 and D.8, and a bit reader, each tested against the specification.
+//! Decoding DTS Coherent Acoustics audio to PCM, written from ETSI TS 102 114 v1.6.1.
+//!
+//! A [`Decoder`] decodes one core frame at a time, from a raw stream, a Matroska block or an
+//! MP4 sample, keeping the filter banks' history between frames. Each [`Frame`] holds 32
+//! samples per channel for each of the frame's blocks as a planar `f32` [`FloatBlock`]
+//! (`pieria_core`'s), full scale at 1, in the order its [`Layout`] gives. The extensions a core
+//! frame may carry (XCH, X96, XXCH) and a DTS-HD extension substream after it are stepped
+//! over: the core is a whole 5.1 mix of its own. `docs/decisions/dts-decoder.md` says what is
+//! decoded and why.
 
 #![forbid(unsafe_code)]
-#![allow(
-    dead_code,
-    reason = "the frame decoder that uses these parts comes in the next pull request"
-)]
 
 mod bits;
+mod decoder;
 mod filter;
+mod header;
 mod huffman;
+mod layout;
 mod lfe;
+mod subframe;
 mod tables;
+
+pub use decoder::{Decoder, FloatBlock, Frame, Options};
+pub use layout::Layout;

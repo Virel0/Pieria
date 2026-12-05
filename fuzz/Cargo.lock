@@ -101,6 +101,14 @@ name = "pieria-core"
 version = "0.0.0"
 
 [[package]]
+name = "pieria-dts"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
+ "pieria-headers",
+]
+
+[[package]]
 name = "pieria-flac"
 version = "0.0.0"
 dependencies = [
@@ -124,6 +132,7 @@ dependencies = [
  "pieria-ac3",
  "pieria-bits",
  "pieria-core",
+ "pieria-dts",
  "pieria-flac",
  "pieria-fmp4",
  "pieria-headers",
