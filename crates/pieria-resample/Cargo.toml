@@ -1,0 +1,17 @@
+[package]
+name = "pieria-resample"
+description = "Changing decoded audio's sample rate, through rubato's FFT resampler."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+pieria-core = { path = "../pieria-core" }
+# Vetted in docs/decisions/resampling.md; its asynchronous resamplers aren't used.
+rubato = "=5.1.0"
+
+[lints]
+workspace = true
