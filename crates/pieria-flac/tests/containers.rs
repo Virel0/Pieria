@@ -12,7 +12,7 @@ use std::ops::ControlFlow;
 use std::path::Path;
 
 use pieria_core::Limits;
-use pieria_flac::{Block, FrameDecoder, Md5};
+use pieria_flac::{Block, BlockMd5, FrameDecoder, Md5};
 use pieria_headers::flac;
 
 fn bytes(name: &str) -> Vec<u8> {

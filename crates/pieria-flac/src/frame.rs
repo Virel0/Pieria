@@ -1,19 +1,23 @@
 //! Decoding whole frames (RFC 9639, 9): the header, a subframe per channel, the stereo coding
-//! undone, and the CRC-16 of the footer; and [`Block`], the audio a frame decodes to.
+//! undone, and the CRC-16 of the footer.
 
+pub use pieria_core::audio::Block;
 use pieria_core::{Error, Limits};
 use pieria_headers::flac::StreamInfo;
 
 use crate::bits::Bits;
 use crate::crc::crc16;
 use crate::header::{FrameHeader, Stereo, parse_header};
-use crate::md5::Md5;
 use crate::predict::Range;
 use crate::stereo;
 use crate::subframe::decode_subframe;
 
 /// Decodes FLAC frames one at a time, reusing its buffers from frame to frame. Frames come from
 /// a FLAC file or a container: a Matroska block or an MP4 sample holds exactly one.
+///
+/// Each frame decodes to a [`Block`] of 1 to 8 channels of 4 to 32 bits, in FLAC's order (RFC
+/// 9639, 9.1.3): left and right for stereo, and for 5.1 front left, front right, front center,
+/// LFE, back left, back right.
 #[derive(Debug, Clone)]
 pub struct FrameDecoder {
     info: Option<StreamInfo>,
@@ -25,23 +29,6 @@ pub struct FrameDecoder {
     wide: Vec<i64>,
     /// The decoded block, planar.
     samples: Vec<i32>,
-}
-
-/// The audio of one frame: `len` samples for each channel, planar, as signed integers of
-/// `bits_per_sample` bits. Channels are in FLAC's order (RFC 9639, 9.1.3): left and right for
-/// stereo, and for 5.1 front left, front right, front center, LFE, back left, back right.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Block<'a> {
-    /// Samples per second, from the frame or the stream's STREAMINFO; 0 for content that isn't
-    /// audio.
-    pub sample_rate: u32,
-    /// Bits per sample, 4 to 32: every sample lies from −2^(bits − 1) to 2^(bits − 1) − 1.
-    pub bits_per_sample: u8,
-    /// How many channels, 1 to 8.
-    pub channels: u8,
-    /// Samples per channel.
-    pub len: usize,
-    samples: &'a [i32],
 }
 
 impl FrameDecoder {
@@ -174,62 +161,6 @@ pub(crate) fn shifted(e: Error, by: usize) -> Error {
             kind,
         },
         other => other,
-    }
-}
-
-impl<'a> Block<'a> {
-    /// Channel `index`'s samples.
-    pub fn channel(&self, index: usize) -> Option<&'a [i32]> {
-        let start = index.checked_mul(self.len)?;
-        self.samples.get(start..start.checked_add(self.len)?)
-    }
-
-    /// Channel `index`'s samples as numbers from −1 to just under 1, for analysis such as
-    /// loudness. 32-bit samples lose their lowest bits to `f32`'s precision.
-    pub fn channel_f32(&self, index: usize) -> Option<impl Iterator<Item = f32> + 'a> {
-        let scale = (1.0 / f64::from(1u32 << (self.bits_per_sample - 1))) as f32;
-        Some(self.channel(index)?.iter().map(move |&s| s as f32 * scale))
-    }
-
-    /// Appends the block's samples to `out`, interleaved: the first sample of every channel, then
-    /// the second, and so on.
-    pub fn interleave(&self, out: &mut Vec<i32>) {
-        let channels = usize::from(self.channels);
-        let start = out.len();
-        out.resize(start + self.len * channels, 0);
-        let to = out.get_mut(start..).unwrap_or_default();
-        for c in 0..channels {
-            let from = self.channel(c).unwrap_or_default();
-            let slots = to.iter_mut().skip(c).step_by(channels);
-            for (slot, &s) in slots.zip(from) {
-                *slot = s;
-            }
-        }
-    }
-
-    /// Adds the block to `md5` as RFC 9639, 8.2 says STREAMINFO's checksum covers it: samples
-    /// interleaved, little-endian, each in as many whole bytes as its bit depth needs.
-    pub fn update_md5(&self, md5: &mut Md5) {
-        let width = usize::from(self.bits_per_sample).div_ceil(8);
-        let channels = usize::from(self.channels);
-        let mut bytes = [0u8; 4096];
-        let mut held = 0;
-        for i in 0..self.len {
-            for c in 0..channels {
-                let s = self.samples.get(c * self.len + i).copied().unwrap_or(0);
-                let le = s.to_le_bytes();
-                if let (Some(to), Some(from)) = (bytes.get_mut(held..held + width), le.get(..width))
-                {
-                    to.copy_from_slice(from);
-                }
-                held += width;
-                if held + 4 > bytes.len() {
-                    md5.update(bytes.get(..held).unwrap_or_default());
-                    held = 0;
-                }
-            }
-        }
-        md5.update(bytes.get(..held).unwrap_or_default());
     }
 }
 

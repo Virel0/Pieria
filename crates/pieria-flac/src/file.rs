@@ -8,7 +8,7 @@ use pieria_core::{Error, Limits, Source, read_exact_at};
 use pieria_headers::flac::{MARKER, STREAMINFO, StreamInfo, parse_stream_info};
 
 use crate::frame::{Block, FrameDecoder, shifted};
-use crate::md5::Md5;
+use crate::md5::{BlockMd5, Md5};
 use crate::window::Window;
 
 /// What a FLAC file's start says.
