@@ -15,6 +15,9 @@
 //! output, in forms `pieria-mp4` reads: `docs/observations/fmp4-writing.md` records what was
 //! observed, `docs/decisions/fmp4-writer.md` the rules.
 //!
+//! [`setup`] builds the configuration boxes the sample descriptions take from what Matroska
+//! and AC-3 frames carry instead.
+//!
 //! Only bytes are made here: what to put in each fragment, and where to write it, is the
 //! caller's.
 
@@ -24,6 +27,7 @@ mod boxes;
 mod entry;
 mod fragment;
 mod init;
+pub mod setup;
 
 pub use entry::{AudioCodec, DolbyVision, ExtraBox, SampleEntry, VideoCodec};
 pub use fragment::{Sample, TrackRun, fragment};

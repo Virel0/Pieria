@@ -88,3 +88,30 @@ ffmpeg's bodies, but for four differences kept on purpose:
 ffprobe lists the same 388 packets in ffmpeg's files and Pieria's: the same presentation and
 decode times, durations, flags, sizes and MD5 checksums. It lists the same streams, with only
 the encoder tag and source handler name missing.
+
+## The configuration boxes, from Matroska and the frames
+
+Matroska keeps some codecs' setup in another form than MP4, and AC-3 and E-AC-3 carry theirs in
+every frame. `pieria-fmp4`'s `setup` builds each box from the free specifications where they
+define it (ETSI TS 102 366 for `dac3` and `dec3`, the Opus and FLAC encapsulations for `dOps`
+and `dfLa`), and was checked against the box ffmpeg wrote for the same stream:
+- `dac3` and `dec3` from the stream's first frame;
+- `dOps` from Matroska's `OpusHead`;
+- `dfLa` from Matroska's `fLaC` marker and metadata blocks. ffmpeg keeps the STREAMINFO block
+  alone and marks it as the last, though Matroska's data may hold more blocks;
+- `alac` from Matroska's 24-byte magic cookie: ffmpeg writes a version and flags of 0, then
+  the cookie as it is;
+- `esds` from Matroska's AudioSpecificConfig, with the layout in `aac-setup-data.md`. ffmpeg
+  gives the track's ID as the ES ID, writes the stream type byte as 0x15 and a buffer size of 0,
+  and gives a peak and average bit rate of 0 when the source doesn't state one (Matroska's
+  AAC). For MP3 it gave the source's bit rate for both, with no decoder-specific information.
+
+Every box built was ffmpeg's, byte for byte, for 18 streams:
+- the seven in `crates/pieria-fmp4/tests/files`;
+- 11 made for this check only: Opus in stereo and 5.1 (mapping family 1), FLAC in 5.1 and at
+  96 kHz in 24 bits, ALAC in stereo, AAC in 5.1 and 7.1, AC-3 in stereo at 44.1 kHz and in 5.1
+  at 448 kbit/s, and E-AC-3 in stereo at 32 kHz and in 5.1 at 640 kbit/s.
+
+ffmpeg's `dec3` data rate was the frame's bit rate in kbit/s in each of these. With dependent
+substreams, which ffmpeg's encoder doesn't make, Pieria sums the access unit's frames: the
+stream's rate, as F.6 asks.

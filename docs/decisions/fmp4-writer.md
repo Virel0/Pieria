@@ -12,10 +12,16 @@ its box, as `pieria-mp4` hands it out, and any other box the caller gives (`colr
 it. A track run whose samples after the first aren't all key frames or all not is refused: it
 would need per-sample flags, which only one writer was seen using, and HLS chunks start at each
 key frame. A composition offset below zero makes its run version 1, as ffmpeg's CMAF files have
-it. Nothing that would need a box or offset past 32 bits is written.
+it. Nothing that would need a box or offset past 32 bits is written. The configuration boxes
+other containers don't carry in MP4's form are built as ffmpeg builds them: `dac3` and `dec3`
+from the first access unit's frames (E-AC-3's data rate the sum of its frames' rates, every
+substream a main service), `dOps` from an `OpusHead`, `dfLa` with the STREAMINFO block alone,
+`alac` from the magic cookie, and `esds` with the track's ID and the bit rates given, 0 where
+unknown.
 
 Why: Players already accept ffmpeg's output from this job, so matching it byte for byte where it
-can be matched is the safest way to stop running ffmpeg for it. Every chunk of the nine
+can be matched is the safest way to stop running ffmpeg for it. The built boxes equal ffmpeg's
+for all 18 streams compared. Every chunk of the nine
 test files comes out identical to ffmpeg's. The differences are values ffmpeg copies from its
 input or gets wrong, which would make Pieria's output depend on more than the frames.
 

@@ -44,6 +44,8 @@ name = "pieria-fmp4"
 version = "0.0.0"
 dependencies = [
  "pieria-core",
+ "pieria-headers",
+ "pieria-mkv",
  "pieria-mp4",
 ]
 

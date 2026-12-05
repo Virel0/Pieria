@@ -96,6 +96,26 @@ fn steps_over_mixing_and_informational_metadata() {
 }
 
 #[test]
+fn keeps_the_service_type_from_the_informational_metadata() {
+    let mut f = start(0, 768, 2, 0);
+    f.extend_from_slice(&[
+        (0, 1), // no mixing metadata
+        (1, 1), // infomdate
+        (2, 3), // bsmod: visually impaired
+        (0, 2), // copyrightb, origbs
+        (0, 4), // dsurmod, dheadphonmod
+        (0, 1), // no audprodie
+        (0, 1), // sourcefscod
+    ]);
+    f.extend_from_slice(&JOC_16);
+    let e = eac3(&frame(768, &f));
+    assert_eq!((e.bsmod, e.joc), (2, Some(16)));
+    let mut without = start(0, 768, 2, 0);
+    without.extend_from_slice(&[(0, 1), (0, 1)]);
+    assert_eq!(eac3(&frame(768, &without)).bsmod, 0);
+}
+
+#[test]
 fn stops_before_variable_length_mixing_data() {
     let mut f = start(0, 768, 2, 0);
     f.extend_from_slice(&[(1, 1), (0, 1), (0, 1), (3, 2), (5, 5)]);
