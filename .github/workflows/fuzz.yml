@@ -71,7 +71,7 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           mkdir -p "fuzz/corpus/$TARGET"
-          find "crates/pieria-$TARGET/tests/files" -type f ! -name '*.sh' -exec cp {} "fuzz/corpus/$TARGET/" \;
+          find "crates/pieria-$TARGET/tests/files" -type f ! -name '*.sh' ! -name '*.swift' -exec cp {} "fuzz/corpus/$TARGET/" \;
 
       - name: Fuzz
         env:

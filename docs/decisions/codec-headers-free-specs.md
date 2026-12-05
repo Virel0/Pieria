@@ -5,7 +5,11 @@ H.264's and HEVC's configuration records in MP4 and Matroska (avcC, hvcC) and AA
 are defined only in paid ISO standards; their layouts are to be learned by observation instead,
 clean-room: from files that independent encoders (ffmpeg's x264, x265 and AAC, and Apple's own)
 make as black boxes, each field cross-checked against values the free specifications give, and
-never from ISO's text or anyone's transcription of it.
+never from ISO's text or anyone's transcription of it. AV1's sequence headers and its
+configuration record (av1C) come from the Alliance for Open Media's free specifications, and
+Dolby Vision's configuration record and transport stream descriptor from Dolby's, which Dolby
+publishes on its professional support site. Matroska's registry doesn't list the block addition
+mapping that carries Dolby Vision's record; its type was observed in ffmpeg's files.
 
 Why: The project uses free specifications only. A file format's layout isn't protected by
 copyright, only the standard's text, so observing files is a fair way to learn the paid ones, as
