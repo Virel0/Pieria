@@ -45,4 +45,11 @@ band (48 to 8 kHz lost 25 dB at 95 % with 172-sample output blocks); longer ones
 better and ran slower. The FFT resampler is the crate's fastest high-quality one for a fixed
 ratio, which is all Melete needs: 48 kHz for levelled and Opus audio, 8 kHz for fingerprints.
 
+The speed rule (`speed-and-memory.md`) holds resampling to ffmpeg's speed at matched quality,
+not to its default. ffmpeg's default `aresample` is faster (0.18 s against 0.27 s for 44.1 to
+48 kHz) because it filters less: it loses up to 4 dB below the new Nyquist frequency and lets
+tones above it through 31 to 42 dB down. With `filter_size=128`, which comes closer to
+`rubato`'s response, ffmpeg took 0.50 s against Pieria's 0.27 s. A job moves only if Pieria is
+at least as fast as ffmpeg set to a quality no worse than Pieria's, and uses no more memory.
+
 Date: 2026-12-05
