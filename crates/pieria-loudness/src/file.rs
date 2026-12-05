@@ -4,7 +4,7 @@
 use std::ops::ControlFlow;
 
 use pieria_audio::Audio;
-use pieria_core::{Error, Limits, Source};
+use pieria_core::{Error, Limits, Source, Threads};
 use pieria_probe::speakers::{CHR, CS, LFE1, LFE2, LHR, LS, LSR, LSS, LTR, RHR, RS, RSR, RSS, RTR};
 
 use crate::{Meter, Role};
@@ -18,9 +18,37 @@ pub fn measure_file<S: Source + ?Sized>(
     stream: Option<usize>,
     limits: &Limits,
 ) -> Result<Option<Meter>, Error> {
+    measure(limits, |each| {
+        pieria_audio::each_block(source, stream, limits, each)?;
+        Ok(())
+    })
+}
+
+/// [`measure_file`], decoding on a thread of its own while the calling thread measures, where
+/// `threads` is more than one (`pieria_audio::each_block_threaded`): the same measurement.
+pub fn measure_file_threaded<S: Source + Sync + ?Sized>(
+    source: &S,
+    stream: Option<usize>,
+    limits: &Limits,
+    threads: Threads,
+) -> Result<Option<Meter>, Error> {
+    measure(limits, |each| {
+        pieria_audio::each_block_threaded(source, stream, limits, threads, each)?;
+        Ok(())
+    })
+}
+
+/// The function a decode calls with each block.
+type Each<'a> = dyn FnMut(&Audio<'_>, &[u32]) -> Result<ControlFlow<()>, Error> + 'a;
+
+/// Measures what `decode` hands its function, within `limits`.
+fn measure(
+    limits: &Limits,
+    decode: impl FnOnce(&mut Each<'_>) -> Result<(), Error>,
+) -> Result<Option<Meter>, Error> {
     // The meter, and the rate and speakers it was made for.
     let mut measuring: Option<(Meter, u32, Vec<u32>)> = None;
-    pieria_audio::each_block(source, stream, limits, |audio, speakers| {
+    decode(&mut |audio, speakers| {
         let rate = match audio {
             Audio::Int(block) => block.sample_rate,
             Audio::Float(block) => block.sample_rate,
