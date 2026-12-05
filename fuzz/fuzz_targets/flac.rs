@@ -9,7 +9,7 @@ use std::ops::ControlFlow;
 
 use libfuzzer_sys::fuzz_target;
 use pieria_core::Limits;
-use pieria_flac::{Block, FrameDecoder, Md5, each_block, read};
+use pieria_flac::{Block, BlockMd5, FrameDecoder, Md5, each_block, read};
 use pieria_headers::flac::StreamInfo;
 
 /// Checks what every block promises.

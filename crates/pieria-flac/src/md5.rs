@@ -2,6 +2,8 @@
 //! FLAC stream's STREAMINFO carries. Not for anything that needs a secure hash: MD5 has long been
 //! broken for that, and here it only catches decoding mistakes and damaged files.
 
+use pieria_core::audio::Block;
+
 /// The sine table of RFC 1321, 3.4: the integer part of 2^32 × |sin(i)| for i = 1 to 64.
 const T: [u32; 64] = [
     0xd76a_a478,
@@ -202,6 +204,38 @@ fn step(r: &mut [u32; 4], f: u32, word: u32, round: usize, j: usize) {
         .unwrap_or(0);
     let sum = a.wrapping_add(f).wrapping_add(word).wrapping_add(t);
     *r = [d, b.wrapping_add(sum.rotate_left(shift)), b, c];
+}
+
+/// Feeding decoded audio to an [`Md5`] the way a FLAC stream's checksum covers it.
+pub trait BlockMd5 {
+    /// Adds the block to `md5` as RFC 9639, 8.2 says STREAMINFO's checksum covers it: samples
+    /// interleaved, little-endian, each in as many whole bytes as its bit depth needs.
+    fn update_md5(&self, md5: &mut Md5);
+}
+
+impl BlockMd5 for Block<'_> {
+    fn update_md5(&self, md5: &mut Md5) {
+        let width = usize::from(self.bits_per_sample).div_ceil(8);
+        let channels = usize::from(self.channels);
+        let mut bytes = [0u8; 4096];
+        let mut held = 0;
+        for i in 0..self.len {
+            for c in 0..channels {
+                let s = self.samples.get(c * self.len + i).copied().unwrap_or(0);
+                let le = s.to_le_bytes();
+                if let (Some(to), Some(from)) = (bytes.get_mut(held..held + width), le.get(..width))
+                {
+                    to.copy_from_slice(from);
+                }
+                held += width;
+                if held + 4 > bytes.len() {
+                    md5.update(bytes.get(..held).unwrap_or_default());
+                    held = 0;
+                }
+            }
+        }
+        md5.update(bytes.get(..held).unwrap_or_default());
+    }
 }
 
 #[cfg(test)]

@@ -1,4 +1,5 @@
 use super::*;
+use crate::md5::{BlockMd5, Md5};
 use crate::testing::{BitWriter, frame, header};
 
 /// A verbatim subframe of `samples` in `bits` bits.
@@ -141,7 +142,7 @@ fn a_block_past_the_allocation_limit_is_refused() {
 }
 
 #[test]
-fn interleaving_scaling_and_the_md5_of_rfc_9639s_first_example() {
+fn the_md5_of_rfc_9639s_first_example() {
     // RFC 9639, D.1: one stereo sample, 25588 and 10416, whose MD5 STREAMINFO gives.
     let samples = [25588, 10416];
     let block = Block {
@@ -158,21 +159,6 @@ fn interleaving_scaling_and_the_md5_of_rfc_9639s_first_example() {
         0x0f,
     ];
     assert_eq!(md5.finish(), want);
-    let samples = [1, 2, 3, -4, -5, -6];
-    let block = Block {
-        len: 3,
-        bits_per_sample: 4,
-        ..block
-    };
-    let block = Block {
-        samples: &samples,
-        ..block
-    };
-    let mut out = vec![9];
-    block.interleave(&mut out);
-    assert_eq!(out, [9, 1, -4, 2, -5, 3, -6]);
-    let scaled: Vec<f32> = block.channel_f32(1).unwrap().collect();
-    assert_eq!(scaled, [-0.5, -0.625, -0.75]);
 }
 
 #[test]
