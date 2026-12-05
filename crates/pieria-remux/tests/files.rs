@@ -1,0 +1,160 @@
+//! Copies the files `tests/files/make.sh` made, from the start and from their second segment,
+//! and checks where each frame goes against ffmpeg's copies of the same files with Melete's
+//! command lines (MPEG-TS for H.264, fMP4 for HEVC): every frame's segment, presentation time
+//! and decode time matched there, apart from the HEVC Matroska file's copy from its second
+//! segment, where ffmpeg moves the open group of pictures' leading frames; there, Pieria's copy
+//! equals ffmpeg's copy from the start.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    reason = "a test stops at the first surprise"
+)]
+
+use std::ops::ControlFlow;
+
+use pieria_core::Limits;
+use pieria_probe::Details;
+use pieria_remux::{File, Role, Segmenter, Tracks, clocks, each_packet, start_at};
+
+/// Each frame's segment, track, presentation time and decode time, in the order placed.
+type Placed = Vec<(usize, Role, i64, i64)>;
+
+fn copy(name: &str, first: usize) -> (Placed, u32) {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/files")
+        .join(name);
+    let source = std::fs::File::open(path).unwrap();
+    let limits = Limits::default();
+    let report = pieria_probe::probe(&source, &limits).unwrap();
+    let Details::Video(video) = &report.streams[0].details else {
+        panic!("the first stream is the video");
+    };
+    let tracks = Tracks {
+        video: report.streams[0].id,
+        audio: Some(report.streams[1].id),
+        reorder_frames: video.reorder_frames.unwrap(),
+        frame_rate: video.frame_rate.unwrap(),
+    };
+    let (mkv, movie);
+    let file = if name.ends_with(".mkv") {
+        mkv = pieria_mkv::read(&source, &limits).unwrap();
+        File::Matroska(&mkv)
+    } else {
+        movie = pieria_mp4::read(&source, &limits).unwrap();
+        File::Mp4(&movie)
+    };
+    let clocks = clocks(&file, &tracks).unwrap();
+    let scale = i128::from(clocks.0.timescale);
+    let starts: Vec<i64> = pieria_probe::keyframes(&source, &limits, Some(0))
+        .unwrap()
+        .keyframes
+        .iter()
+        .map(|k| i64::try_from(i128::from(k.pts_ns) * scale / 1_000_000_000).unwrap())
+        .collect();
+    let start = (first > 0)
+        .then(|| start_at(&source, &file, tracks.video, starts[first], &limits).unwrap());
+    let mut segmenter = Segmenter::new(starts, first, clocks);
+    let mut out = Vec::new();
+    each_packet(&source, &file, &tracks, start, &limits, |p| {
+        out.extend(segmenter.push(p));
+        Ok(ControlFlow::Continue(()))
+    })
+    .unwrap();
+    out.extend(segmenter.finish());
+    let placed = out
+        .into_iter()
+        .map(|(s, p)| (s, p.role, p.pts, p.dts))
+        .collect();
+    (placed, clocks.0.timescale)
+}
+
+fn count(placed: &Placed, segment: usize, role: Role) -> usize {
+    placed
+        .iter()
+        .filter(|(s, r, ..)| *s == segment && *r == role)
+        .count()
+}
+
+/// The decode time of segment `segment`'s first video frame, and the presentation time of its
+/// first audio frame.
+fn firsts(placed: &Placed, segment: usize) -> (i64, i64) {
+    let first = |role| {
+        placed
+            .iter()
+            .find(|(s, r, ..)| *s == segment && *r == role)
+            .unwrap()
+    };
+    (first(Role::Video).3, first(Role::Audio).2)
+}
+
+fn check(name: &str, counts: [usize; 4], second: (i64, i64)) {
+    let (placed, _) = copy(name, 0);
+    assert_eq!(
+        [
+            count(&placed, 0, Role::Video),
+            count(&placed, 0, Role::Audio),
+            count(&placed, 1, Role::Video),
+            count(&placed, 1, Role::Audio),
+        ],
+        counts,
+        "{name}: frames in each segment"
+    );
+    assert_eq!(
+        firsts(&placed, 1),
+        second,
+        "{name}: the second segment's start"
+    );
+    // Video comes in decode order, its decode times rising.
+    let video: Vec<i64> = placed
+        .iter()
+        .filter(|(_, r, ..)| *r == Role::Video)
+        .map(|p| p.3)
+        .collect();
+    assert!(
+        video.windows(2).all(|w| w[0] < w[1]),
+        "{name}: decode order"
+    );
+    // A copy from the second segment gives that segment exactly as the copy from the start.
+    let (restart, _) = copy(name, 1);
+    let mut from_start: Placed = placed.into_iter().filter(|p| p.0 == 1).collect();
+    let mut restart = restart;
+    from_start.sort_by_key(|p| (p.2, p.3, p.1 == Role::Audio));
+    restart.sort_by_key(|p| (p.2, p.3, p.1 == Role::Audio));
+    assert_eq!(restart, from_start, "{name}: the restart");
+}
+
+#[test]
+fn h264_with_b_frames_from_matroska_works_its_decode_times_out() {
+    // Milliseconds: the keyframe at 2 s is decoded 2 frames of 1/12 s earlier; the first
+    // audio of the second segment is AAC's frame at 1.835 s, after the encoder delay.
+    check("h264-bframes.mkv", [24, 87, 24, 102], (1833, 1835));
+}
+
+#[test]
+fn h264_with_b_frames_from_mp4_uses_its_stored_decode_times() {
+    // Ticks of 1/16000 s for the video and 1/48000 s for the audio.
+    check("h264-bframes.mp4", [24, 87, 24, 102], (29_328, 88_072));
+}
+
+#[test]
+fn hevc_with_open_groups_of_pictures_from_matroska() {
+    check("hevc-open-gop.mkv", [21, 50, 27, 75], (1583, 1595));
+}
+
+#[test]
+fn hevc_with_open_groups_of_pictures_from_mp4() {
+    check("hevc-open-gop.mp4", [21, 50, 27, 75], (25_328, 76_560));
+}
+
+#[test]
+fn a_start_that_isnt_an_indexed_keyframe_is_refused() {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files/h264-bframes.mkv");
+    let source = std::fs::File::open(path).unwrap();
+    let limits = Limits::default();
+    let mkv = pieria_mkv::read(&source, &limits).unwrap();
+    assert!(start_at(&source, &File::Matroska(&mkv), 1, 1000, &limits).is_err());
+    assert!(start_at(&source, &File::Matroska(&mkv), 1, 2000, &limits).is_ok());
+}

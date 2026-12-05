@@ -103,6 +103,7 @@ dependencies = [
  "pieria-mkv",
  "pieria-mp4",
  "pieria-probe",
+ "pieria-remux",
  "pieria-ts",
  "serde_json",
 ]
@@ -139,6 +140,16 @@ dependencies = [
  "pieria-mp4",
  "pieria-ts",
  "serde",
+]
+
+[[package]]
+name = "pieria-remux"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
+ "pieria-mkv",
+ "pieria-mp4",
+ "pieria-probe",
 ]
 
 [[package]]

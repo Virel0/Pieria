@@ -1,0 +1,18 @@
+[package]
+name = "pieria-remux"
+description = "Copying a file's video and audio into HLS segments, as Melete's copy job does."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+pieria-core = { path = "../pieria-core" }
+pieria-mkv = { path = "../pieria-mkv" }
+pieria-mp4 = { path = "../pieria-mp4" }
+pieria-probe = { path = "../pieria-probe" }
+
+[lints]
+workspace = true
