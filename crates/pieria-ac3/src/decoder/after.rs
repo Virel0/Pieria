@@ -89,7 +89,7 @@ impl Blocks<'_> {
     /// `compr` when heavy compression is asked for and the frame has it.
     pub(super) fn dynamic_range(&mut self, cx: &Context) {
         let o = self.options;
-        let gains: [f32; 2] = std::array::from_fn(|i| {
+        let own: [f32; 2] = std::array::from_fn(|i| {
             let heavy = self.header.compr.get(i).copied().flatten();
             match heavy {
                 Some(code) if o.heavy_compression => compr_gain(code),
@@ -106,6 +106,13 @@ impl Blocks<'_> {
                 }
             }
         });
+        let gains = match &self.imposed {
+            Some(imposed) => imposed.get(cx.block).copied().unwrap_or([1.0; 2]),
+            None => own,
+        };
+        if let Some(slot) = self.applied.get_mut(cx.block) {
+            *slot = gains;
+        }
         for (ch, out) in self.coefficients.iter_mut().enumerate() {
             let gain = if cx.acmod == 0 && ch == 1 {
                 gains[1]

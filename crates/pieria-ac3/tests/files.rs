@@ -225,8 +225,14 @@ fn a_damaged_frame_is_an_error_the_next_decodes_after() {
 }
 
 #[test]
-fn e_ac3_is_refused() {
-    let data = bytes("eac3.eac3");
-    let err = Decoder::default().decode(&data).unwrap_err();
-    assert!(matches!(err, Error::Unsupported { .. }), "{err:?}");
+fn reserved_versions_are_refused() {
+    // E-AC-3 decodes (`tests/eac3.rs`); the bit stream identifications decoders mute, 9, 10
+    // and those past 16 (E.1.3.1.6), are refused.
+    let mut data = bytes("eac3.eac3");
+    assert!(Decoder::default().decode(&data).is_ok());
+    for bsid in [9, 10, 17, 31] {
+        data[5] = bsid << 3 | data[5] & 7;
+        let err = Decoder::default().decode(&data).unwrap_err();
+        assert!(matches!(err, Error::Unsupported { .. }), "{err:?}");
+    }
 }

@@ -259,3 +259,27 @@ fn takes_an_ac3_frame_as_the_programs_independent_substream() {
     assert_eq!((p.sample_rate, p.dependents, p.joc), (48_000, 1, Some(16)));
     assert_eq!(channel_count(p.locations), 8);
 }
+
+#[test]
+fn reads_a_reduced_sample_rate() {
+    // fscod 3, then fscod2 where numblkscod would be: 0, 1 and 2 are 24, 22.05 and 16 kHz.
+    for (fscod2, rate) in [(0, 24_000), (1, 22_050), (2, 16_000)] {
+        let mut f = start(0, 384, 2, 0);
+        f[3] = (3, 2);
+        f[4] = (fscod2, 2);
+        // No mixing metadata; informational metadata: bsmod, two flags, 2/0 modes, audprodie.
+        f.extend_from_slice(&[(0, 1), (1, 1), (0, 3), (0, 2), (0, 4), (0, 1)]);
+        f.extend_from_slice(&JOC_16);
+        let e = eac3(&frame(384, &f));
+        assert_eq!((e.sample_rate, e.blocks, e.acmod), (rate, 6, 2));
+        // No sourcefscod at a reduced rate, so the additional information is where it should be.
+        assert_eq!((e.joc, e.additional_info_read), (Some(16), true));
+    }
+    let mut f = start(0, 384, 2, 0);
+    f[3] = (3, 2);
+    f[4] = (3, 2);
+    assert!(matches!(
+        parse_syncframe(&frame(384, &f)),
+        Err(Error::Unsupported { .. })
+    ));
+}

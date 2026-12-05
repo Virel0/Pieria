@@ -53,10 +53,14 @@ pub(crate) struct Coupling {
     /// `chincpl` of each full-bandwidth channel.
     pub(crate) channels: [bool; MAX_FULL],
     pub(crate) phase_in_use: bool,
-    /// `cplbegf` and `cplendf`.
+    /// `cplbegf`, and the sub-band after the last, `cplendf` + 3 (at least 1: E-AC-3's
+    /// `cplendf` can be as low as −2).
     pub(crate) begin: usize,
     pub(crate) end: usize,
-    /// How many sub-bands, and the band each is in (from `cplbndstrc`).
+    /// `cplbndstrc` of each sub-band, numbered from the lowest there can be (table E.1.12):
+    /// whether it joins the band before.
+    pub(crate) structure: [bool; SUB_BANDS],
+    /// How many sub-bands, and the band each is in (from `structure`).
     pub(crate) sub_bands: usize,
     pub(crate) band_of: [u8; SUB_BANDS],
     pub(crate) bands: usize,
@@ -71,7 +75,26 @@ pub(crate) struct Coupling {
 impl Coupling {
     /// The coupling channel's first bin and the bin after its last.
     pub(crate) fn bins(&self) -> (usize, usize) {
-        (37 + 12 * self.begin, 37 + 12 * (self.end + 3))
+        (37 + 12 * self.begin, 37 + 12 * self.end)
+    }
+
+    /// Works out the sub-bands and the band each is in from `begin`, `end` and `structure`.
+    pub(crate) fn group_bands(&mut self) {
+        self.sub_bands = self.end.saturating_sub(self.begin).min(SUB_BANDS);
+        self.bands = 1;
+        for sub in 1..self.sub_bands {
+            if !self
+                .structure
+                .get(self.begin + sub)
+                .copied()
+                .unwrap_or(false)
+            {
+                self.bands += 1;
+            }
+            if let Some(b) = self.band_of.get_mut(sub) {
+                *b = (self.bands - 1) as u8;
+            }
+        }
     }
 }
 

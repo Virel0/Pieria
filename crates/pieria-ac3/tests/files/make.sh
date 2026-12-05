@@ -72,17 +72,47 @@ $craft 5.1.ac3 short-5.1.ac3 short=100111
 $craft annex-d.ac3 dynrng.ac3 dynrng=7f,10,e0,80,c5
 $craft annex-d.ac3 compr.ac3 dynrng=e0 compr=c0
 
-# AC-3 in Matroska and MP4, and an E-AC-3 frame the decoder refuses.
+# AC-3 in Matroska and MP4, and a short E-AC-3 stream.
 # shellcheck disable=SC2086
 ffmpeg $quiet -i stereo.ac3 -c copy -bitexact stereo.mkv
 # shellcheck disable=SC2086
 ffmpeg $quiet -i 5.1.ac3 -c copy -bitexact 5.1.mp4
 encode eac3.eac3 2 stereo 48000 -c:a eac3 -b:a 96k
 
-# The references, from copies with dither cleared.
+# E-AC-3 from ffmpeg's encoder, which writes six-block frames with one exponent strategy for the
+# frame, dither everywhere and none of annex E's tools: modes with and without LFE, the three
+# sample rates, from 24 to 1024 kbit/s, and coupling forced on and off.
+encode mono.eac3 1 mono 48000 -c:a eac3 -b:a 32k
+encode mono-lfe.eac3 2 FC+LFE 48000 -c:a eac3 -b:a 96k
+encode stereo.eac3 2 stereo 44100 -c:a eac3 -b:a 192k
+encode stereo-32k.eac3 2 stereo 32000 -c:a eac3 -b:a 24k
+encode 2.1.eac3 3 2.1 48000 -c:a eac3 -b:a 192k
+encode 2-1.eac3 3 '3.0(back)' 48000 -c:a eac3 -b:a 192k
+encode 3-1.eac3 4 4.0 48000 -c:a eac3 -b:a 256k
+encode 2-2.eac3 4 'quad(side)' 48000 -c:a eac3 -b:a 256k
+encode 5.1.eac3 6 '5.1(side)' 48000 -c:a eac3 -b:a 640k
+encode 5.1-1024.eac3 6 '5.1(side)' 48000 -c:a eac3 -b:a 1024k
+encode 5.1-44k.eac3 6 '5.1(side)' 44100 -c:a eac3 -b:a 192k
+encode coupling-1.eac3 2 stereo 48000 -c:a eac3 -b:a 128k -channel_coupling 1 -cpl_start_band 1
+encode coupling-5.eac3 6 '5.1(side)' 48000 -c:a eac3 -b:a 384k -channel_coupling 1 -cpl_start_band 5
+encode no-coupling.eac3 2 stereo 48000 -c:a eac3 -b:a 96k -channel_coupling 0
+# What ffmpeg's encoder doesn't write, from the crate's own frame writer (its tests): frames of
+# one, two and three blocks with every kind of metadata, block switching and per-block exponent
+# strategies; 7.1 as a 5.1 substream and a dependent substream for the back channels; and the
+# same with dynamic range words that differ between the two.
+PIERIA_WRITE_CRAFTED="$PWD" cargo test --quiet -p pieria-ac3 --lib crafted_files_are_current
+# E-AC-3 in Matroska and MP4.
+# shellcheck disable=SC2086
+ffmpeg $quiet -i 5.1.eac3 -c copy -bitexact 5.1-eac3.mp4
+# shellcheck disable=SC2086
+ffmpeg $quiet -f eac3 -i crafted-7.1.eac3 -c copy -bitexact 7.1.mkv
+
+# The references, from copies with dither cleared; the writer's frames have none.
 work="$(mktemp -d)"
-for f in *.ac3; do
+for f in *.ac3 [!c]*.eac3 coupling-*.eac3; do
   $craft "$f" "$work/$f" nodither
 done
+cp crafted-*.eac3 "$work"
 python3 reference.py "$work" > reference.txt
+python3 reference.py "$work" eac3 > reference-eac3.txt
 rm -r "$work"

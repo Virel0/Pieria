@@ -31,13 +31,7 @@ pub(crate) fn parse(r: &mut Bits<'_>, s: &mut State, cx: &Context) -> Result<(),
     for dither in s.dither.iter_mut().take(full) {
         *dither = r.flag()?;
     }
-    for dynrng in s.dynrng.iter_mut().take(if cx.acmod == 0 { 2 } else { 1 }) {
-        if r.flag()? {
-            *dynrng = r.byte(8)?;
-        } else if cx.block == 0 {
-            *dynrng = 0;
-        }
-    }
+    dynamic_range(r, s, cx)?;
     let before = s.coupling.clone();
     coupling_strategy(r, &mut s.coupling, cx)?;
     let newly = s.coupling.in_use && (cx.block == 0 || !before.in_use);
@@ -53,6 +47,18 @@ pub(crate) fn parse(r: &mut Bits<'_>, s: &mut State, cx: &Context) -> Result<(),
     if r.flag()? {
         let len = r.read(9)? as usize;
         r.skip(8 * len)?; // skipfld
+    }
+    Ok(())
+}
+
+/// `dynrng`, and `dynrng2` in dual mono; a block 0 without them has a gain of 1.
+pub(crate) fn dynamic_range(r: &mut Bits<'_>, s: &mut State, cx: &Context) -> Result<(), Error> {
+    for dynrng in s.dynrng.iter_mut().take(if cx.acmod == 0 { 2 } else { 1 }) {
+        if r.flag()? {
+            *dynrng = r.byte(8)?;
+        } else if cx.block == 0 {
+            *dynrng = 0;
+        }
     }
     Ok(())
 }
@@ -77,20 +83,14 @@ fn coupling_strategy(r: &mut Bits<'_>, c: &mut Coupling, cx: &Context) -> Result
     }
     c.phase_in_use = cx.acmod == 2 && r.flag()?;
     c.begin = r.read(4)? as usize;
-    c.end = r.read(4)? as usize;
-    if c.begin > c.end + 2 {
+    c.end = r.read(4)? as usize + 3;
+    if c.begin >= c.end {
         return Err(invalid(r, "coupling that ends before it begins"));
     }
-    c.sub_bands = 3 + c.end - c.begin;
-    c.bands = 1;
-    for sub in 1..c.sub_bands {
-        if !r.flag()? {
-            c.bands += 1;
-        }
-        if let Some(b) = c.band_of.get_mut(sub) {
-            *b = (c.bands - 1) as u8;
-        }
+    for strc in c.structure.iter_mut().take(c.end).skip(c.begin + 1) {
+        *strc = r.flag()?;
     }
+    c.group_bands();
     if c.channels.iter().filter(|&&on| on).count() < 2 {
         return Err(invalid(r, "coupling with fewer than two channels"));
     }
@@ -120,20 +120,39 @@ fn coordinates(
         if let Some(s) = sent.get_mut(ch) {
             *s = true;
         }
-        let master = 3 * r.read(2)? as i32;
-        let coordinates = c.coordinates.get_mut(ch).map(|c| c.as_mut_slice());
-        for slot in coordinates.unwrap_or_default().iter_mut().take(c.bands) {
-            let exponent = r.read(4)? as i32;
-            let mantissa = r.read(4)? as f32;
-            let value = if exponent == 15 {
-                mantissa / 16.0
-            } else {
-                (mantissa + 16.0) / 32.0
-            };
-            // 6.4.3's factor of 8, folded into the exponent.
-            *slot = value * 2f32.powi(3 - exponent - master);
-        }
+        channel_coordinates(r, c, ch)?;
     }
+    phase_flags(r, c, sent)
+}
+
+/// One channel's `mstrcplco` and coordinates (6.4.3).
+pub(crate) fn channel_coordinates(
+    r: &mut Bits<'_>,
+    c: &mut Coupling,
+    ch: usize,
+) -> Result<(), Error> {
+    let master = 3 * r.read(2)? as i32;
+    let coordinates = c.coordinates.get_mut(ch).map(|c| c.as_mut_slice());
+    for slot in coordinates.unwrap_or_default().iter_mut().take(c.bands) {
+        let exponent = r.read(4)? as i32;
+        let mantissa = r.read(4)? as f32;
+        let value = if exponent == 15 {
+            mantissa / 16.0
+        } else {
+            (mantissa + 16.0) / 32.0
+        };
+        // 6.4.3's factor of 8, folded into the exponent.
+        *slot = value * 2f32.powi(3 - exponent - master);
+    }
+    Ok(())
+}
+
+/// The phase flags, in 2/0 mode when either channel has new coordinates (`sent`).
+pub(crate) fn phase_flags(
+    r: &mut Bits<'_>,
+    c: &mut Coupling,
+    sent: [bool; MAX_FULL],
+) -> Result<(), Error> {
     if c.phase_in_use && (sent[0] || sent[1]) {
         for phase in c.phase.iter_mut().take(c.bands) {
             *phase = r.flag()?;
@@ -159,6 +178,11 @@ fn rematrixing(r: &mut Bits<'_>, s: &mut State, cx: &Context) -> Result<(), Erro
         (true, 1..=2) => 3,
         (true, 0) => 2,
     };
+    rematrix_flags(r, s, bands)
+}
+
+/// The first `bands` rematrixing flags; the others are cleared.
+pub(crate) fn rematrix_flags(r: &mut Bits<'_>, s: &mut State, bands: usize) -> Result<(), Error> {
     for (i, flag) in s.rematrix.iter_mut().enumerate() {
         *flag = i < bands && r.flag()?;
     }
@@ -173,20 +197,51 @@ fn exponent_sets(
     newly: bool,
     cx: &Context,
 ) -> Result<(), Error> {
-    let c = &s.coupling;
-    let cpl_strategy = if c.in_use { r.read(2)? as u8 } else { 0 };
-    let mut strategies = [0u8; MAX_FULL];
-    for st in strategies.iter_mut().take(cx.full) {
-        *st = r.read(2)? as u8;
+    let mut st = Strategies {
+        cpl: if s.coupling.in_use { r.byte(2)? } else { 0 },
+        ..Strategies::default()
+    };
+    for ch in st.channels.iter_mut().take(cx.full) {
+        *ch = r.byte(2)?;
     }
-    let lfe_strategy = if cx.lfe { r.read(1)? as u8 } else { 0 };
+    st.lfe = cx.lfe && r.flag()?;
+    exponents(r, s, before, newly, cx, &st)
+}
+
+/// A block's exponent strategies (table 6.4's codes, 0 for reuse), and where channels using
+/// spectral extension end.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Strategies {
+    pub(crate) cpl: u8,
+    pub(crate) channels: [u8; MAX_FULL],
+    /// Whether the LFE channel has new exponents.
+    pub(crate) lfe: bool,
+    /// The first bin spectral extension makes for each channel that uses it, where its
+    /// exponents end.
+    pub(crate) extension: [Option<usize>; MAX_FULL],
+}
+
+/// The bandwidths and exponents of every channel, from the strategies (4.3.3, 6.1.3).
+pub(crate) fn exponents(
+    r: &mut Bits<'_>,
+    s: &mut State,
+    before: &Coupling,
+    newly: bool,
+    cx: &Context,
+    st: &Strategies,
+) -> Result<(), Error> {
+    let c = &s.coupling;
+    let (cpl_strategy, strategies, lfe_strategy) = (st.cpl, st.channels, st.lfe);
     let (cpl_start, cpl_end) = c.bins();
     let mut ends = [0usize; MAX_FULL];
     for ((end, &strategy), ch) in ends.iter_mut().zip(&strategies).zip(0..cx.full) {
         let coupled = c.in_use && c.channels.get(ch).copied().unwrap_or(false);
         let previous = s.sets.get(ch).map_or(0, |set| set.end);
+        let extension = st.extension.get(ch).copied().flatten();
         *end = if coupled {
             cpl_start
+        } else if let Some(start) = extension {
+            start
         } else if strategy != 0 {
             let code = r.read(6)? as usize;
             if code > 60 {
@@ -227,7 +282,7 @@ fn exponent_sets(
     }
     if cx.lfe {
         let set = s.sets.get_mut(LFE).ok_or(invalid(r, "no LFE set"))?;
-        if lfe_strategy == 1 {
+        if lfe_strategy {
             let absolute = r.byte(4)?;
             channel_exponents(r, set, absolute, 2, 1)?;
             set.end = 7;
@@ -239,7 +294,7 @@ fn exponent_sets(
 }
 
 /// A full-bandwidth or LFE channel's exponents: the absolute one for bin 0, then the groups.
-fn channel_exponents(
+pub(crate) fn channel_exponents(
     r: &mut Bits<'_>,
     set: &mut crate::state::Set,
     absolute: u8,
@@ -305,7 +360,7 @@ fn allocation_params(
 
 /// Delta bit allocation (4.3.3, 6.2.2.6): for the coupling channel and each full-bandwidth
 /// channel, keep what was sent before, take new segments, or have none.
-fn delta_allocation(r: &mut Bits<'_>, s: &mut State, cx: &Context) -> Result<(), Error> {
+pub(crate) fn delta_allocation(r: &mut Bits<'_>, s: &mut State, cx: &Context) -> Result<(), Error> {
     if !r.flag()? {
         return Ok(());
     }
@@ -353,6 +408,6 @@ fn segments(r: &mut Bits<'_>) -> Result<Delta, Error> {
     Ok(delta)
 }
 
-fn invalid(r: &Bits<'_>, what: &'static str) -> Error {
+pub(crate) fn invalid(r: &Bits<'_>, what: &'static str) -> Error {
     Error::Invalid { at: r.at(), what }
 }

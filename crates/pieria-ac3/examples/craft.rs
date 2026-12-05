@@ -1,5 +1,6 @@
-//! Edits an AC-3 stream's fields for the test files, where no encoder at hand writes what a
-//! test needs: `craft IN OUT EDIT...` rewrites each frame and recomputes both CRCs. ffmpeg's
+//! Edits an AC-3 or E-AC-3 stream's fields for the test files, where no encoder at hand writes
+//! what a test needs: `craft IN OUT EDIT...` rewrites each frame and recomputes its CRCs. The
+//! E-AC-3 edits are in `craft/eac3.rs`; those for AC-3 follow. ffmpeg's
 //! encoder sets dither in every block, never switches blocks and sends no dynamic range words.
 //! The edits:
 //!
@@ -21,6 +22,9 @@
 
 use pieria_ac3::Decoder;
 
+#[path = "craft/eac3.rs"]
+mod eac3;
+
 type Edits<'a> = &'a [String];
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -38,7 +42,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let (full, acmod) = (frame.layout.full_bandwidth(), frame.layout.acmod);
         let blocks = decoder.block_bits();
         let bytes = rest.get(..size).ok_or("short frame")?;
-        out.extend(edit(bytes, edits, index, full, acmod, &blocks)?);
+        if bytes.get(5).is_some_and(|b| b >> 3 > 10) {
+            out.extend(eac3::edit(bytes, edits, full, &blocks)?);
+        } else {
+            out.extend(edit(bytes, edits, index, full, acmod, &blocks)?);
+        }
         at += size;
         index += 1;
     }
