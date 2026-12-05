@@ -108,3 +108,19 @@ if command -v avconvert > /dev/null && command -v swiftc > /dev/null; then
     -strict unofficial dv-av1.mp4
   rm -r "$work"
 fi
+
+# AC-3 and E-AC-3 from ffmpeg's encoders: raw streams, and dac3 and dec3 boxes in MP4. A tenth
+# of a second each, a few frames.
+six='aevalsrc=exprs=sin(440*2*PI*t)|sin(550*2*PI*t)|sin(660*2*PI*t)|sin(110*2*PI*t)|sin(770*2*PI*t)|sin(880*2*PI*t):c=5.1:s=48000:d=0.1'
+two='aevalsrc=exprs=sin(440*2*PI*t)|sin(550*2*PI*t):c=stereo:s=44100:d=0.1'
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$six" -c:a ac3 -b:a 384k ac3-5.1.ac3
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$two" -c:a ac3 -b:a 192k ac3-stereo.mp4
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$six" -c:a eac3 -b:a 384k eac3-5.1.mp4
+# With mixing and informational metadata in every frame's header.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$six" -c:a eac3 -b:a 384k -dmix_mode ltrt -ltrt_cmixlev 0.5 \
+  -loro_surmixlev 0.5 -room_type large -mixing_level 100 -ad_conv_type standard \
+  eac3-metadata.eac3

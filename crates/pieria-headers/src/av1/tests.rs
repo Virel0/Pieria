@@ -1,22 +1,5 @@
 use super::*;
-
-/// Packs (value, width) fields most significant bit first, padding the last byte with zeros.
-fn pack(fields: &[(u64, u32)]) -> Vec<u8> {
-    let mut out = Vec::new();
-    let mut used = 0u32;
-    for &(value, width) in fields {
-        for i in (0..width).rev() {
-            if used.is_multiple_of(8) {
-                out.push(0);
-            }
-            if let Some(last) = out.last_mut() {
-                *last |= u8::from((value >> i) & 1 == 1) << (7 - used % 8);
-            }
-            used += 1;
-        }
-    }
-    out
-}
+use crate::test_bits::pack;
 
 /// A sequence header for a 1920x1080 picture: the profile, then `points` (the timing and
 /// operating points, or the level alone when `reduced`), the coding tools and then `colour`.
