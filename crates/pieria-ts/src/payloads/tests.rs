@@ -120,3 +120,70 @@ fn reads_real_h264_and_aac_payloads() {
     assert_eq!(video.pts, streams[0].first_pts);
     assert_eq!(got.iter().filter(|p| p.pid == audio.pid).count(), 2);
 }
+
+#[test]
+fn hands_every_packet_of_one_stream_and_the_last_at_the_end() {
+    let mut file = Vec::new();
+    // Bounded, across two transport packets, then one cut short by the next start.
+    let mut start = pes_start(0xBD, 8 + 200);
+    start.extend(std::iter::repeat_n(1, 100));
+    file.extend(packet(0x101, true, false, &start));
+    file.extend(packet(0x100, true, false, &pes_start(0xE0, 0)));
+    file.extend(packet(0x101, false, false, &[1; 100]));
+    let mut cut = pes_start(0xBD, 8 + 500);
+    cut.extend([2; 10]);
+    file.extend(packet(0x101, true, false, &cut));
+    // Scrambled data is left out; an unbounded packet ends with the file.
+    file.extend(packet(
+        0x101,
+        true,
+        false,
+        &[pes_start(0xBD, 0), vec![3; 4]].concat(),
+    ));
+    file.extend(packet(0x101, false, true, &[9; 30]));
+    file.extend(packet(0x101, false, false, &[3; 6]));
+    let mut got = Vec::new();
+    each_payload(
+        &file,
+        &ts(&[0x100, 0x101]),
+        0x101,
+        &Limits::default(),
+        |p| {
+            got.push((p.offset, p.data.clone()));
+            Ok(ControlFlow::Continue(()))
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        got,
+        [
+            (0, vec![1; 200]),
+            (3 * 188, vec![2; 10]),
+            (4 * 188, vec![3; 10])
+        ]
+    );
+}
+
+#[test]
+fn stops_when_asked() {
+    let mut file = Vec::new();
+    for i in 0..4u8 {
+        file.extend(packet(
+            0x101,
+            true,
+            false,
+            &[pes_start(0xC0, 9), vec![i]].concat(),
+        ));
+    }
+    let mut got = Vec::new();
+    each_payload(&file, &ts(&[0x101]), 0x101, &Limits::default(), |p| {
+        got.push(p.data.clone());
+        Ok(if got.len() == 2 {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        })
+    })
+    .unwrap();
+    assert_eq!(got, [vec![0], vec![1]]);
+}

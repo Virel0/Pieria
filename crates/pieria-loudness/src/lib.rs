@@ -8,7 +8,8 @@
 //! Each channel counts by its [`Role`]: front channels at weight 1, surrounds at 1.41, the LFE
 //! channel not at all. [`standard_roles`] gives the roles of FLAC's, WAV's and Vorbis's default
 //! channel orders. [`Meter::album`] measures several tracks as one, and [`ReplayGain`] turns a
-//! measurement into a gain and peak.
+//! measurement into a gain and peak. [`measure_file`] measures an audio stream of any file
+//! `pieria-audio` decodes, each channel weighed by its speaker as [`roles`] says.
 //!
 //! The K-weighting, gating, momentary and short-term windows and the true-peak oversampling are
 //! the `ebur128` crate's; the loudness range is worked out here from its short-term loudness,
@@ -16,9 +17,11 @@
 
 #![forbid(unsafe_code)]
 
+mod file;
 mod gain;
 mod meter;
 mod range;
 
+pub use file::{measure_file, roles};
 pub use gain::{REFERENCE_LUFS, ReplayGain};
 pub use meter::{Loudness, MAX_CHANNELS, Meter, Role, standard_roles};

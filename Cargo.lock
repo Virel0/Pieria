@@ -124,6 +124,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "pieria-audio"
+version = "0.0.0"
+dependencies = [
+ "pieria-ac3",
+ "pieria-core",
+ "pieria-dts",
+ "pieria-flac",
+ "pieria-headers",
+ "pieria-mkv",
+ "pieria-mp4",
+ "pieria-pcm",
+ "pieria-probe",
+ "pieria-ts",
+]
+
+[[package]]
 name = "pieria-bits"
 version = "0.0.0"
 dependencies = [
@@ -139,6 +155,7 @@ name = "pieria-cli"
 version = "0.0.0"
 dependencies = [
  "pieria-core",
+ "pieria-loudness",
  "pieria-mkv",
  "pieria-mp4",
  "pieria-probe",
@@ -206,10 +223,12 @@ version = "0.0.0"
 dependencies = [
  "ebur128",
  "pieria-ac3",
+ "pieria-audio",
  "pieria-core",
  "pieria-flac",
  "pieria-headers",
  "pieria-pcm",
+ "pieria-probe",
 ]
 
 [[package]]
