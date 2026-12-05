@@ -27,8 +27,8 @@ So the crate's `craft` example clears dither in copies of ffmpeg's streams for t
 (setting `dithflage` and a zero `dithflag` for each channel, the frame grown by the words that
 takes), and the tests' writer makes what the encoder doesn't: frames of one to three blocks,
 dependent substreams, other programmes, every kind of metadata, block switching, per-block
-exponent strategies, the default coupling band structure, reduced rates and the adaptive hybrid
-transform.
+exponent strategies, the default coupling band structure, reduced rates, the adaptive hybrid
+transform, spectral extension and enhanced coupling.
 
 ## The decoder: `eac3`
 
@@ -70,6 +70,17 @@ ffmpeg's output with an SNR of 133 dB. Two differences remain:
   though every `dithflag` is 0: its output there changes with `-cons_noisegen`. It doesn't in the
   coupling channel. So the writer's committed streams of the transform are loud enough that
   their full-bandwidth channels have bits in every bin.
+
+**Spectral extension.** ffmpeg decodes it, and agrees with `pieria-ac3` within 1.2e-5 on the
+writer's streams whose blending factors leave no noise (`spxblnd` 31 and a last band of two
+sub-bands): stereo with rematrixing, which shows both rematrix before the bins are copied up,
+and 5.1 with coupling up to where the extension begins, the default band structure and the notch
+filter of `spxattencod` 9. With noise, the two decoders' noise differs, as the annex names no
+generator; over 2,398 blocks of a mono stream with `spxblnd` 0, the energy of the bins made from
+bin 73 to 181 was within 5% between the two, ffmpeg's the higher.
+
+**Enhanced coupling.** ffmpeg refuses it ("Enhanced coupling is not implemented"), so it is
+checked only by `pieria-ac3`'s own tests.
 
 **Reduced sample rates.** ffmpeg refuses frames whose `fscod` is 3 ("Reduced sampling rate is
 not implemented"), so nothing could be compared. The annex doesn't say which hearing threshold

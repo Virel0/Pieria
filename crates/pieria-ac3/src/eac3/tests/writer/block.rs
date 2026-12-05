@@ -1,6 +1,6 @@
 //! The writer's audio blocks: side information, exponents and random mantissas.
 
-use super::{Rng, Spec, Writer, strategy};
+use super::{Rng, Spec, Writer, ext, strategy};
 use crate::allocation::{self, BINS, Delta, Params};
 use crate::eac3::aht::HEBAP;
 use crate::exponents::{channel_groups, group_size};
@@ -66,16 +66,15 @@ pub(crate) fn block(
     if spec.acmod == 0 {
         w.flag(false);
     }
-    w.flag(false); // spxinu in block 0, spxstre after
-    coupling(w, spec, rng, blk, full);
+    ext::spx(w, spec, rng, blk, full);
+    if spec.ecpl.is_some() {
+        ext::ecpl(w, spec, rng, blk, full);
+    } else {
+        coupling(w, spec, rng, blk, full);
+    }
     if spec.acmod == 2 {
         if blk == 0 {
-            let n = match spec.coupling {
-                None => 4,
-                Some((0, ..)) => 2,
-                Some((1 | 2, ..)) => 3,
-                Some(_) => 4,
-            };
+            let n = ext::rematrix_bands(spec);
             (0..n).for_each(|_| w.flag(rng.below(2) == 1));
         } else {
             w.flag(false); // rematstr
@@ -113,15 +112,17 @@ fn coupling(w: &mut Writer, spec: &Spec, rng: &mut Rng, blk: usize, full: usize)
             (0..full).for_each(|_| w.flag(true));
         }
         w.put(begin as u32, 4);
-        w.put(end as u32, 4);
+        if spec.spx.is_none() {
+            w.put(end as u32, 4);
+        }
         w.flag(!default);
         if !default {
-            for sub in begin + 1..end + 3 {
+            for sub in begin + 1..ext::cpl_end(spec, end) {
                 w.flag(sub % 3 != 0);
             }
         }
     }
-    let bands = bands(begin, end + 3, default);
+    let bands = bands(begin, ext::cpl_end(spec, end), default);
     for _ in 0..full {
         if blk != 0 {
             w.flag(blk == 3); // cplcoe
@@ -157,10 +158,8 @@ fn exponent_fields(
     full: usize,
 ) {
     let size = group_size(strategy(spec, blk)).unwrap_or(1);
-    let cpl = spec
-        .coupling
-        .map(|(begin, end, _)| (37 + 12 * begin, 37 + 12 * (end + 3)));
-    if cpl.is_none() {
+    let cpl = ext::cpl_bins(spec);
+    if cpl.is_none() && spec.spx.is_none() {
         (0..full).for_each(|_| w.put(u32::from(spec.bandwidth), 6));
     }
     if let Some((start, end)) = cpl {
@@ -176,7 +175,11 @@ fn exponent_fields(
         );
         state.sets[CPL].end = end;
     }
-    let end = cpl.map_or(37 + 3 * (usize::from(spec.bandwidth) + 12), |b| b.0);
+    let end = match (cpl, spec.spx) {
+        (Some(b), _) => b.0,
+        (None, Some(s)) => s.begin_bin(),
+        (None, None) => 37 + 3 * (usize::from(spec.bandwidth) + 12),
+    };
     for set in state.sets.iter_mut().take(full) {
         let abs = 2 + rng.below(6);
         w.put(abs, 4);

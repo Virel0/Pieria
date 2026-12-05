@@ -11,7 +11,7 @@ use pieria_core::Error;
 use pieria_headers::ac3::location;
 
 use crate::{Decoder, Options};
-use writer::{Spec, frame};
+use writer::{Spec, SpxSpec, frame};
 
 mod writer;
 
@@ -81,6 +81,68 @@ fn decodes_the_adaptive_hybrid_transform() {
         let mut d = Decoder::new(quiet());
         let (f, len) = d.decode(&data).unwrap();
         assert_eq!((len, f.audio.channels), (data.len(), 6));
+        assert!(f.audio.samples.iter().any(|&s| s != 0.0));
+        assert_eq!(&d.block_bits()[..], starts.as_slice());
+    }
+}
+
+/// Spectral extension from bin 73 to 181 in bands of 12 and 24, copied from bin 25, blended
+/// with no noise (`spxblnd` 31 and a last band of 24).
+const SPX: SpxSpec = SpxSpec {
+    copy: 0,
+    begf: 2,
+    endf: 5,
+    own_structure: true,
+    blend: 31,
+    attenuation: None,
+};
+
+#[test]
+fn decodes_spectral_extension_and_enhanced_coupling() {
+    let cpl = Some((0, 0, false));
+    for spec in [
+        Spec {
+            acmod: 1,
+            spx: Some(SpxSpec { blend: 0, ..SPX }),
+            ..Spec::default()
+        },
+        Spec {
+            spx: Some(SpxSpec {
+                attenuation: Some(31),
+                own_structure: false,
+                ..SPX
+            }),
+            ..Spec::default()
+        },
+        Spec {
+            acmod: 7,
+            lfe: true,
+            coupling: Some((1, 0, true)),
+            spx: Some(SpxSpec { begf: 6, ..SPX }),
+            ..Spec::default()
+        },
+        Spec {
+            coupling: cpl,
+            ecpl: Some((0, 15)),
+            ..Spec::default()
+        },
+        Spec {
+            acmod: 6,
+            coupling: cpl,
+            ecpl: Some((10, 0)),
+            spx: Some(SpxSpec {
+                begf: 7,
+                endf: 7,
+                ..SPX
+            }),
+            aht: [true, false, true, false, false, true, false],
+            ..Spec::default()
+        },
+    ] {
+        let (data, starts) = writer::written(&spec);
+        let mut d = Decoder::new(quiet());
+        let (f, len) = d.decode(&data).unwrap();
+        assert_eq!(len, data.len());
         assert!(f.audio.samples.iter().any(|&s| s != 0.0));
         assert_eq!(&d.block_bits()[..], starts.as_slice());
     }
@@ -308,6 +370,72 @@ fn crafted(for_ffmpeg: bool) -> Vec<(&'static str, Vec<u8>)> {
             programme(&core, std::slice::from_ref(&back), 5),
         ),
         (
+            "crafted-7.1-dynrng.eac3",
+            programme(
+                &Spec {
+                    dynrng: Some(0x40),
+                    ..core.clone()
+                },
+                &[Spec {
+                    dynrng: Some(0xe0),
+                    ..back
+                }],
+                5,
+            ),
+        ),
+    ]
+    .into_iter()
+    .chain(tool_streams(&core, for_ffmpeg))
+    .collect()
+}
+
+/// The crafted streams of annex E's coding tools: spectral extension, enhanced coupling and the
+/// adaptive hybrid transform.
+fn tool_streams(core: &Spec, for_ffmpeg: bool) -> Vec<(&'static str, Vec<u8>)> {
+    vec![
+        (
+            "crafted-spx.eac3",
+            stream(
+                &Spec {
+                    spx: Some(SPX),
+                    seed: 80,
+                    ..Spec::default()
+                },
+                5,
+            ),
+        ),
+        (
+            "crafted-spx-5.1.eac3",
+            stream(
+                &Spec {
+                    coupling: Some((0, 0, false)),
+                    spx: Some(SpxSpec {
+                        begf: 4,
+                        endf: 7,
+                        own_structure: false,
+                        attenuation: Some(9),
+                        ..SPX
+                    }),
+                    seed: 90,
+                    ..core.clone()
+                },
+                5,
+            ),
+        ),
+        (
+            "crafted-ecpl.eac3",
+            stream(
+                &Spec {
+                    coupling: Some((0, 0, false)),
+                    ecpl: Some((2, 0)),
+                    spx: Some(SpxSpec { begf: 4, ..SPX }),
+                    seed: 100,
+                    ..core.clone()
+                },
+                5,
+            ),
+        ),
+        (
             "crafted-aht.eac3",
             stream(
                 &Spec {
@@ -331,20 +459,6 @@ fn crafted(for_ffmpeg: bool) -> Vec<(&'static str, Vec<u8>)> {
                     seed: 70,
                     ..core.clone()
                 },
-                5,
-            ),
-        ),
-        (
-            "crafted-7.1-dynrng.eac3",
-            programme(
-                &Spec {
-                    dynrng: Some(0x40),
-                    ..core.clone()
-                },
-                &[Spec {
-                    dynrng: Some(0xe0),
-                    ..back
-                }],
                 5,
             ),
         ),

@@ -89,7 +89,8 @@ def main():
     folder = sys.argv[1]
     fmt = sys.argv[2] if len(sys.argv) > 2 else "ac3"
     for name in sorted(os.listdir(folder)):
-        if not name.endswith("." + fmt):
+        # ffmpeg doesn't decode enhanced coupling ("not implemented").
+        if not name.endswith("." + fmt) or "ecpl" in name:
             continue
         path = os.path.join(folder, name)
         names = eac3_channels(path) if fmt == "eac3" else channels(path)

@@ -191,10 +191,15 @@ impl Blocks<'_> {
         self.allocate(&cx)
             .map_err(|what| Error::Invalid { at: r.at(), what })?;
         self.mantissas(r, &cx)?;
-        self.decouple(&cx);
+        if self.state.coupling.enhanced.is_some() {
+            self.enhanced_decouple(&cx);
+        } else {
+            self.decouple(&cx);
+        }
         if layout.acmod == 2 {
             self.rematrix();
         }
+        self.spectral_extension(&cx);
         self.dynamic_range(&cx);
         Ok(())
     }
@@ -308,4 +313,5 @@ impl Blocks<'_> {
 }
 
 mod after;
+mod extension;
 mod unit;
