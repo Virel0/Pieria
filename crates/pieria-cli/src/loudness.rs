@@ -1,9 +1,10 @@
-//! `pieria loudness FILE [STREAM]` and `pieria loudness --album FILE...`: how loud an audio
-//! stream is, by EBU R 128, and the ReplayGain 2.0 gain and peak it gives, as one line of JSON.
+//! `pieria loudness [--threads N] FILE [STREAM]` and `pieria loudness [--threads N] --album
+//! FILE...`: how loud an audio stream is, by EBU R 128, and the ReplayGain 2.0 gain and peak it
+//! gives, as one line of JSON.
 
 use std::ffi::OsString;
 
-use pieria_core::Limits;
+use pieria_core::{Limits, Threads};
 use pieria_loudness::{Loudness, Meter, ReplayGain};
 use serde::Serialize;
 
@@ -60,37 +61,51 @@ const NOTHING: Loudness = Loudness {
     samples: 0,
 };
 
-/// Runs the command on its arguments (those after `loudness`).
+/// Runs the command on its arguments (those after `loudness`). With `--threads` above 1, the
+/// default where the processor has more than one core, the audio is decoded on a thread of its
+/// own while the calling thread measures it; `--threads 1` does both on one thread, with the same
+/// result.
 pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
     let usage = || Failure::new(2, USAGE.trim_end());
+    let (threads, args) = match args {
+        [flag, count, rest @ ..] if flag == "--threads" => {
+            let count = count
+                .to_str()
+                .and_then(|s| s.parse().ok())
+                .filter(|&n| n > 0)
+                .ok_or_else(usage)?;
+            (Threads::new(count), rest)
+        }
+        _ => (Threads::default(), args),
+    };
     match args {
         [flag, files @ ..] if flag == "--album" => match files {
             [] => Err(usage()),
-            _ => album(files),
+            _ => album(files, threads),
         },
-        [path] => track(path, None),
+        [path] => track(path, None, threads),
         [path, stream] => {
             let stream = stream
                 .to_str()
                 .and_then(|s| s.parse().ok())
                 .ok_or_else(usage)?;
-            track(path, Some(stream))
+            track(path, Some(stream), threads)
         }
         _ => Err(usage()),
     }
 }
 
-fn track(path: &OsString, stream: Option<usize>) -> Result<(), Failure> {
-    let meter = measure(path, stream)?;
+fn track(path: &OsString, stream: Option<usize>, threads: Threads) -> Result<(), Failure> {
+    let meter = measure(path, stream, threads)?;
     let loudness = meter.as_ref().map_or(NOTHING, Meter::loudness);
     print_json(&Measured::from(&loudness))
 }
 
 /// Each file's first audio stream, and all of them as one album.
-fn album(paths: &[OsString]) -> Result<(), Failure> {
+fn album(paths: &[OsString], threads: Threads) -> Result<(), Failure> {
     let mut meters = Vec::with_capacity(paths.len());
     for path in paths {
-        meters.push(measure(path, None)?);
+        meters.push(measure(path, None, threads)?);
     }
     let tracks = meters
         .iter()
@@ -103,7 +118,12 @@ fn album(paths: &[OsString]) -> Result<(), Failure> {
     })
 }
 
-fn measure(path: &OsString, stream: Option<usize>) -> Result<Option<Meter>, Failure> {
+fn measure(
+    path: &OsString,
+    stream: Option<usize>,
+    threads: Threads,
+) -> Result<Option<Meter>, Failure> {
     let file = open(path)?;
-    pieria_loudness::measure_file(&file, stream, &Limits::default()).map_err(failure)
+    pieria_loudness::measure_file_threaded(&file, stream, &Limits::default(), threads)
+        .map_err(failure)
 }
