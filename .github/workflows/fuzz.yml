@@ -77,7 +77,7 @@ jobs:
               -o -name '*.ts' -o -name '*.m2ts' \) \
               -exec cp {} fuzz/corpus/probe/ \;
           else
-            find "crates/pieria-$TARGET/tests/files" -type f ! -name '*.sh' ! -name '*.swift' -exec cp {} "fuzz/corpus/$TARGET/" \;
+            find "crates/pieria-$TARGET/tests/files" -type f ! -name '*.sh' ! -name '*.swift' ! -name '*.py' -exec cp {} "fuzz/corpus/$TARGET/" \;
           fi
 
       - name: Fuzz
