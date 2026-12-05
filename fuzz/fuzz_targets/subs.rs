@@ -63,4 +63,9 @@ fuzz_target!(|data: &[u8]| {
     if let Ok(subtitles) = from_tx3g(head, samples, &limits) {
         write(&subtitles);
     }
+    let names: Vec<String> = parts.iter().map(|(_, p)| String::from_utf8_lossy(p).into_owned()).collect();
+    let fonts = pieria_subs::fonts::fonts(
+        names.iter().enumerate().map(|(i, n)| (i, n.as_str(), n.as_str(), 0)),
+    );
+    assert!(fonts.iter().all(|f| pieria_subs::fonts::FONT_TYPES.contains(&f.mime_type)));
 });

@@ -15,8 +15,16 @@ older mkvmerge wrote subtitles) or encrypted, QuickTime `text` and MP4 `wvtt` tr
 subtitles in transport streams, SubRip's coordinates, and `tx3g`'s highlighting, karaoke,
 links, text boxes, blinking and wrapping.
 
+An attachment is a font when its stored media type mentions "font" or its name ends in `.ttf`,
+`.otf`, `.ttc`, `.woff` or `.woff2`; at most 200 are taken. Each is listed with its stream index
+(after the file's streams, as ffprobe numbers attachments), its stored name without folders or
+control characters, a media type from a fixed list, and its size, and is saved as
+`font{index}`, never under its stored name. A font larger than one allocation may be (64 MiB by
+default, the largest Melete offers players) is listed but not saved.
+
 Why: Melete serves these conversions to players that already show ffmpeg's output, and renders
 the ASS with libass; giving the same output keeps what players show unchanged, and the
-differences fix text players would garble or drop.
+differences fix text players would garble or drop. The font rules are Melete's own, moved here
+so the engine that reads the file decides what in it may become a file on disk.
 
 Date: 2026-12-05

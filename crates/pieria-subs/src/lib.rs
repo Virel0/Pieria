@@ -10,12 +10,14 @@
 //! - [`read_file`] reads a subtitle file, telling its format from its first line.
 //! - [`from_matroska`] reads a Matroska track's blocks, [`from_tx3g`] an MP4 track's samples.
 //! - [`to_webvtt`] and [`to_ass`] write them out.
+//! - [`fonts`] picks the fonts among a video's attachments.
 
 #![forbid(unsafe_code)]
 
 mod ass;
 mod ass_out;
 mod colours;
+pub mod fonts;
 mod lines;
 mod matroska;
 mod srt;
