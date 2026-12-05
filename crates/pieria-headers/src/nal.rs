@@ -1,6 +1,10 @@
 //! NAL units, as H.264 and H.265 both define them: split out of an Annex B byte stream by their
-//! start codes, and with the emulation prevention bytes taken out of their payload (H.264
-//! clause 7.3.1, H.265 clause 7.3.1.1).
+//! start codes, or out of a sample whose units each follow their length (as MP4 and Matroska
+//! store them, the length's size given by the configuration record, [`crate::config`]), and with
+//! the emulation prevention bytes taken out of their payload (H.264 clause 7.3.1, H.265 clause
+//! 7.3.1.1).
+
+use pieria_core::Error;
 
 /// The NAL units in an Annex B byte stream (H.264 annex B, H.265 annex B): each starts after a
 /// `00 00 01` start code and runs to the next, less the zero bytes before that one. Emulation
@@ -22,6 +26,37 @@ pub fn annex_b(data: &[u8]) -> Vec<&[u8]> {
         }
     }
     units
+}
+
+/// The NAL units of a sample in which each follows its length, a big-endian number of
+/// `length_size` bytes (1 to 4). A length running past the end of the sample is refused, and so
+/// is a length of zero, as it gives no unit.
+pub fn length_prefixed(data: &[u8], length_size: u8) -> Result<Vec<&[u8]>, Error> {
+    if !(1..=4).contains(&length_size) {
+        return Err(crate::invalid(
+            "a NAL unit length size other than 1 to 4 bytes",
+        ));
+    }
+    let size = usize::from(length_size);
+    let mut units = Vec::new();
+    let mut rest = data;
+    while !rest.is_empty() {
+        let at = u64::try_from(data.len() - rest.len()).unwrap_or(u64::MAX);
+        let (head, tail) = rest.split_at_checked(size).ok_or(Error::Truncated { at })?;
+        let length = head.iter().fold(0usize, |n, &b| (n << 8) | usize::from(b));
+        if length == 0 {
+            return Err(Error::Invalid {
+                at,
+                what: "a NAL unit length of zero",
+            });
+        }
+        let (unit, after) = tail
+            .split_at_checked(length)
+            .ok_or(Error::Truncated { at })?;
+        units.push(unit);
+        rest = after;
+    }
+    Ok(units)
 }
 
 /// `payload` with its emulation prevention bytes taken out: the `03` in each `00 00 03`.

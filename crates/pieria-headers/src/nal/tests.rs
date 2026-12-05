@@ -28,3 +28,36 @@ fn takes_out_emulation_prevention_bytes_and_nothing_else() {
         "a 03 after one zero stays"
     );
 }
+
+#[test]
+fn splits_units_that_follow_their_lengths() {
+    let sample = [0, 0, 0, 2, 0x09, 0xF0, 0, 0, 0, 1, 0x65];
+    assert_eq!(
+        length_prefixed(&sample, 4).unwrap(),
+        [&[0x09, 0xF0][..], &[0x65]]
+    );
+    assert_eq!(
+        length_prefixed(&[1, 0x41, 2, 0x41, 0x42], 1).unwrap(),
+        [&[0x41][..], &[0x41, 0x42]]
+    );
+    assert!(length_prefixed(&[], 4).unwrap().is_empty());
+}
+
+#[test]
+fn refuses_lengths_past_the_end_zero_lengths_and_odd_sizes() {
+    assert_eq!(
+        length_prefixed(&[0, 0, 0, 5, 1, 2], 4),
+        Err(Error::Truncated { at: 0 })
+    );
+    assert_eq!(
+        length_prefixed(&[0, 1, 0x41, 0], 2),
+        Err(Error::Truncated { at: 3 }),
+        "a length cut short"
+    );
+    assert!(matches!(
+        length_prefixed(&[0, 0, 0x41], 2),
+        Err(Error::Invalid { at: 0, .. })
+    ));
+    assert!(length_prefixed(&[1, 0x41], 0).is_err());
+    assert!(length_prefixed(&[1, 0x41], 5).is_err());
+}
