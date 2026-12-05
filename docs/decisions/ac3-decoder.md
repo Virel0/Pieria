@@ -54,6 +54,15 @@ is bounded by the format: an AC-3 frame is at most 3840 bytes and an E-AC-3 fram
 programme at most nine substreams of six channels and 16 channels in all, and every array has a
 fixed size, so no allocation depends on the input.
 
+Frames may also be decoded on several threads (`threads.md`), with the same output, bit for bit,
+as one. A frame's blocks start afresh and its dither starts from its own CRC words; only the
+transform's overlap carries over, and it is the second half of the last block's transform alone.
+So a worker decodes a run of 16 frames after decoding the frame before them, audio thrown away.
+The calling thread finds the frames at each place it decodes, as one thread does, and takes a
+worker's frame only where the worker decoded the same bytes right after a frame that the calling
+thread's own last decode also decoded without an error; anything else, damaged frames and what
+follows them included, it decodes itself, after bringing its own decoder up to date.
+
 Why: Melete's audio jobs (loudness, analysis, intro and credit detection) need films' AC-3 and
 E-AC-3 decoded, and the specification is free and AC-3's patents have expired. Floats in the
 planar form of `docs/decisions/pcm-output.md` are what the transform produces and what analysis
