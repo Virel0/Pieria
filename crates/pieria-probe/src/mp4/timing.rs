@@ -8,6 +8,10 @@ use pieria_mp4::{Movie, Sample, Track};
 /// The most distinct sample durations kept per track; a frame rate needs only the commonest.
 const MAX_DURATIONS: usize = 64;
 
+/// How many of a track's first samples are looked at for its earliest presentation time: more
+/// than any B-frame reordering spans.
+const FIRST_SAMPLES: usize = 16;
+
 /// One track's timing.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct Timing {
@@ -17,6 +21,10 @@ pub(super) struct Timing {
     pub durations: Vec<(u32, u64)>,
     /// Where its first sample is, and its size.
     pub first: Option<(u64, u32)>,
+    /// The earliest presentation time among its first samples, in the media's ticks.
+    pub earliest: Option<i64>,
+    /// How many of its first samples have been looked at for that.
+    pub looked_at: usize,
 }
 
 impl Timing {
@@ -30,6 +38,11 @@ impl Timing {
 
     fn first(&mut self, sample: &Sample) {
         self.first.get_or_insert((sample.offset, sample.size));
+        if self.looked_at < FIRST_SAMPLES {
+            self.looked_at += 1;
+            let t = sample.presentation_time;
+            self.earliest = Some(self.earliest.map_or(t, |e| e.min(t)));
+        }
     }
 
     /// The commonest sample duration.
@@ -78,8 +91,8 @@ fn tables(t: &Track) -> Result<Timing, Error> {
             .end
             .saturating_add(u64::from(run.count) * u64::from(run.duration));
     }
-    if let Some(sample) = pieria_mp4::samples(&t.sample_tables)?.next().transpose()? {
-        timing.first(&sample);
+    for sample in pieria_mp4::samples(&t.sample_tables)?.take(FIRST_SAMPLES) {
+        timing.first(&sample?);
     }
     Ok(timing)
 }

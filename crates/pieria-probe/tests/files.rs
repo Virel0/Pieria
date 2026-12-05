@@ -23,6 +23,8 @@ fn h264_aac_and_subrip() {
     assert_eq!(r.container, Container::Matroska);
     assert_eq!(r.duration_ns, Some(1_021_000_000));
     assert!(r.bit_rate.unwrap().abs_diff(65_598) <= 1);
+    // ffprobe: start_time 0
+    assert_eq!(r.start_ns, Some(0));
     // ffprobe: h264, Constrained Baseline, level 10, 64x48, yuv420p, progressive, 24/1
     let v = video(&r, 0);
     assert_eq!(r.streams[0].codec, Codec::H264);

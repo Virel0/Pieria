@@ -1,14 +1,16 @@
 Decision: A transport stream's codecs are named from free sources only. Stream types that
 ITU-T H.222.0 assigns (table 2-34) name their codec: MPEG-1 and MPEG-2 video, MPEG-4 Part 2,
 H.264, HEVC, and AAC in ADTS. A registration descriptor names Opus or HEVC by its format
-identifier. DTS-UHD is named by its descriptor (ETSI TS 103 491, annex C). Every other stream
+identifier. DTS-UHD is named by its descriptor (ETSI TS 103 491, annex C). On private data
+(type 0x06), DVB's descriptors name DVB subtitles, AC-3, E-AC-3, DTS and AAC (ETSI EN 300 468
+v1.18.1, tables 12 and 109). Every other stream
 type, Blu-ray's private ones and DVB's private data among them, is named by its first PES
 packets, each codec by the sync word and header its own specification defines: AC-3 and E-AC-3
 (ETSI TS 102 366, E-AC-3 when any of the first frames is), DTS and DTS-HD (ETSI TS 102 114),
 DTS-UHD (ETSI TS 103 491), TrueHD by its observed major sync (`docs/observations/truehd-atmos.md`)
 and ADTS by its observed header (`docs/observations/aac-setup-data.md`). Stream type 0x80 is
 LPCM in a Blu-ray stream (192-byte packets, or a stream registered as `HDMV`), as in every
-such file observed. MPEG-1 and MPEG-2 audio (types 0x03 and 0x04) aren't named by layer, as
+such file observed; its header is read as observed (`docs/observations/bluray-lpcm.md`). MPEG-1 and MPEG-2 audio (types 0x03 and 0x04) aren't named by layer, as
 nothing free defines the layer field. What isn't named so is reported as `ts.` and its stream
 type in hex, for Melete's fallback to read with ffprobe. A Blu-ray TrueHD stream's packets also
 carry AC-3 frames: that AC-3 stream is listed right after the TrueHD one, with the same packet

@@ -1,5 +1,7 @@
 use super::*;
 use crate::report::Colour;
+use pieria_mp4::{Movie, Track};
+use timing::Timing;
 
 #[test]
 fn reads_colr_nclc_and_nclx_codes() {
@@ -79,4 +81,63 @@ fn tells_mp4_files_by_their_first_atom() {
         crate::probe(&b"\0\0\0\x08abcd"[..], &limits),
         Err(Error::Unsupported { what, .. }) if what.contains("doesn't describe")
     ));
+}
+
+fn track(edits: Vec<pieria_mp4::Edit>) -> Track {
+    Track {
+        id: 1,
+        enabled: true,
+        in_movie: true,
+        duration: 0,
+        width: 0,
+        height: 0,
+        edits,
+        references: Vec::new(),
+        timescale: 48_000,
+        media_duration: 0,
+        language: pieria_mp4::Language::Unspecified,
+        language_tag: None,
+        handler: pieria_mp4::FourCc(*b"soun"),
+        handler_name: None,
+        entries: Vec::new(),
+        sample_tables: pieria_mp4::SampleTables::default(),
+    }
+}
+
+#[test]
+fn starts_a_track_where_its_edit_list_says() {
+    let movie = Movie {
+        major_brand: None,
+        compatible_brands: Vec::new(),
+        timescale: 1000,
+        duration: 0,
+        fragmented: false,
+        tracks: Vec::new(),
+        fragment_defaults: Vec::new(),
+    };
+    let edit = |duration, media_time| pieria_mp4::Edit {
+        duration,
+        media_time,
+        rate: 0x10000,
+    };
+    let timing = |earliest| Timing {
+        earliest: Some(earliest),
+        ..Timing::default()
+    };
+    // No edit list: at its earliest sample's time, 4800 ticks of 48 kHz.
+    assert_eq!(
+        track_start(&movie, &track(vec![]), &timing(4800)),
+        Some(100_000_000)
+    );
+    // An empty edit of 10 s, then the media from its start.
+    let t = track(vec![edit(10_000, None), edit(1000, Some(0))]);
+    assert_eq!(track_start(&movie, &t, &timing(0)), Some(10_000_000_000));
+    // Encoder delay skipped by the edit: the samples before 1024 aren't shown.
+    let t = track(vec![edit(1000, Some(1024))]);
+    assert_eq!(track_start(&movie, &t, &timing(0)), Some(0));
+    // A first frame shown 4800 ticks after the edit's media time starts the track that late.
+    let t = track(vec![edit(1000, Some(0))]);
+    assert_eq!(track_start(&movie, &t, &timing(4800)), Some(100_000_000));
+    // No samples, no start.
+    assert_eq!(track_start(&movie, &t, &Timing::default()), None);
 }

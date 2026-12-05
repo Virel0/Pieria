@@ -12,7 +12,9 @@ use pieria_headers::{ac3, dolby_vision, dts, dts_hd, dts_uhd, nal, truehd};
 use pieria_ts::{Payload, Stream as TsStream, TransportStream};
 
 use crate::mkv::{bit_rate, snap};
-use crate::report::{Container, Details, DolbyVision, Hdr, Report, SCHEMA, Stream, Video};
+use crate::report::{
+    AudioProfile, Container, Details, DolbyVision, Hdr, Report, SCHEMA, Stream, Subtitle, Video,
+};
 use crate::{Codec, audio, video};
 
 /// How many of each stream's first PES packets are read: enough for a video stream's frame
@@ -37,6 +39,7 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
     let mut video = Vec::new();
     for s in &listed {
         let own: Vec<&Payload> = payloads.iter().filter(|p| p.pid == s.pid).collect();
+        let purpose = dvb::purpose(s);
         for (codec, details) in describe(&ts, s, &own) {
             if matches!(details, Details::Video(_)) {
                 video.push(s.pid);
@@ -45,22 +48,31 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
                 index: streams.len(),
                 id: u64::from(s.pid),
                 codec,
-                language: s.language.clone().filter(|l| !l.is_empty() && l != "und"),
+                language: s
+                    .language
+                    .clone()
+                    .or_else(|| dvb::subtitle_language(s))
+                    .filter(|l| !l.is_empty() && l != "und"),
                 title: None,
                 default: false,
                 forced: false,
-                hearing_impaired: None,
-                visual_impaired: None,
-                commentary: None,
+                hearing_impaired: purpose.hearing_impaired,
+                visual_impaired: purpose.visual_impaired,
+                commentary: purpose.commentary,
                 details,
             });
         }
     }
     let duration_ns = duration_ns(&listed, &payloads, &video);
+    // Every stream counts, as their times share one clock and ffprobe counts them all.
+    let start_ns = listed.iter().filter_map(|s| s.first_pts).min().map(|t| {
+        i64::try_from(u128::from(t) * 1_000_000_000 / u128::from(CLOCK)).unwrap_or(i64::MAX)
+    });
     Ok(Report {
         schema: SCHEMA,
         container: Container::MpegTs,
         duration_ns,
+        start_ns,
         bit_rate: bit_rate(source.size(), duration_ns),
         streams,
         chapters: Vec::new(),
@@ -106,13 +118,11 @@ fn describe(ts: &TransportStream, s: &TsStream, own: &[&Payload]) -> Vec<(Codec,
             }
             out
         }
-        Codec::Aac
-        | Codec::Ac3
-        | Codec::Eac3
-        | Codec::Dts
-        | Codec::DtsUhd
-        | Codec::Opus
-        | Codec::Pcm => {
+        Codec::Pcm => {
+            let a = audio::audio(&codec, audio::Setup::BluRayLpcm(first), None, none());
+            vec![(codec, Details::Audio(a))]
+        }
+        Codec::Aac | Codec::Ac3 | Codec::Eac3 | Codec::Dts | Codec::DtsUhd | Codec::Opus => {
             // An audio stream's first frames may span its first two packets, as DTS-HD's
             // extension does on Blu-ray.
             let joined: Vec<u8> = own
@@ -120,9 +130,14 @@ fn describe(ts: &TransportStream, s: &TsStream, own: &[&Payload]) -> Vec<(Codec,
                 .take(2)
                 .flat_map(|p| p.data.iter().copied())
                 .collect();
-            let a = audio::audio(&codec, audio::Setup::None, Some(&joined), none());
+            let mut a = audio::audio(&codec, audio::Setup::None, Some(&joined), none());
+            if codec == Codec::Aac && dvb::he_aac_v2(s) {
+                a.profile = Some(AudioProfile::HeAacV2);
+                a.channels = Some(2);
+            }
             vec![(codec, Details::Audio(a))]
         }
+        Codec::DvbSub => vec![(codec, Details::Subtitle(Subtitle { text: false }))],
         _ => vec![(codec, Details::Other)],
     }
 }
@@ -158,6 +173,9 @@ fn codec(ts: &TransportStream, s: &TsStream, own: &[&Payload]) -> Codec {
         .any(|d| d.tag == 0x7F && d.data.first() == Some(&dts_uhd::TS_DESCRIPTOR_TAG.1))
     {
         return Codec::DtsUhd;
+    }
+    if let Some(named) = dvb::codec(s) {
+        return named;
     }
     let blu_ray = ts.packet_size == 192 || s.registration.as_ref() == Some(b"HDMV");
     if s.stream_type == 0x80 && blu_ray {
@@ -339,5 +357,6 @@ fn duration_ns(listed: &[&TsStream], payloads: &[Payload], video: &[u16]) -> Opt
     (end > 0).then(|| u64::try_from(u128::from(end) * 1_000_000_000 / u128::from(CLOCK)).ok())?
 }
 
+mod dvb;
 #[cfg(test)]
 mod tests;

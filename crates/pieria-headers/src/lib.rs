@@ -23,6 +23,8 @@
 //!   specification and its ISO media file format binding, from the Alliance for Open Media).
 //! - [`dolby_vision`]: Dolby Vision's configuration record and transport stream descriptor
 //!   (Dolby's specifications for ISO media files and MPEG-2 transport streams).
+//! - [`lpcm_bluray`]: the header before Blu-ray's LPCM samples, learned by observation, as its
+//!   specification isn't free.
 
 #![forbid(unsafe_code)]
 
@@ -39,6 +41,7 @@ pub mod esds;
 pub mod flac;
 pub mod h264;
 pub mod hevc;
+pub mod lpcm_bluray;
 pub mod nal;
 pub mod opus;
 #[cfg(test)]

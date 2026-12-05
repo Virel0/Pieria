@@ -18,10 +18,15 @@ const FRAMES: usize = 1;
 /// Describes the Matroska or WebM file in `source`, within `limits`.
 pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Report, Error> {
     let mkv = pieria_mkv::read(source, limits)?;
+    // Every audio and video track's first frame: for the start time, and for the codecs that
+    // describe themselves only in their frames.
     let wanted: Vec<u64> = mkv
         .tracks
         .iter()
-        .filter(|t| needs_frames(&Codec::from_matroska(&t.codec_id)))
+        .filter(|t| {
+            matches!(t.kind, TrackKind::Video | TrackKind::Audio)
+                || needs_frames(&Codec::from_matroska(&t.codec_id))
+        })
         .map(|t| t.number)
         .collect();
     let frames = if wanted.is_empty() {
@@ -42,6 +47,11 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
         })
         .collect();
     let duration_ns = mkv.info.duration_ns;
+    let scale = i64::try_from(mkv.info.timestamp_scale).unwrap_or(i64::MAX);
+    let start_ns = frames
+        .iter()
+        .map(|f| f.timestamp.saturating_mul(scale))
+        .min();
     Ok(Report {
         schema: SCHEMA,
         container: match mkv.doc_type {
@@ -49,6 +59,7 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
             _ => Container::Matroska,
         },
         duration_ns,
+        start_ns,
         bit_rate: bit_rate(source.size(), duration_ns),
         streams,
         chapters: chapters(&mkv),
