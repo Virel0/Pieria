@@ -132,6 +132,28 @@ fn measures_loudness_of_files_it_decodes_and_hands_back_the_rest() {
 }
 
 #[test]
+fn reads_how_many_threads_loudness_may_use() {
+    for bad in [
+        &["loudness", "--threads", "0", "a"][..],
+        &["loudness", "--threads", "two", "a"],
+        &["loudness", "--threads", "2"],
+        &["loudness", "--threads", "2", "--album"],
+    ] {
+        assert_eq!(run(&args(bad)).map_err(|f| f.code), Err(2), "{bad:?}");
+    }
+    let files =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../pieria-audio/tests/files");
+    let missing = files.join("missing.flac").into_os_string();
+    let refused = run(&[
+        OsString::from("loudness"),
+        OsString::from("--threads"),
+        OsString::from("3"),
+        missing,
+    ]);
+    assert_eq!(refused.map_err(|f| f.code), Err(3));
+}
+
+#[test]
 fn prints_loudness_with_its_units_and_nulls_for_what_silence_lacks() {
     let measured = loudness::Measured::from(&pieria_loudness::Loudness {
         integrated: Some(-20.0),
