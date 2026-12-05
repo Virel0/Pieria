@@ -5,12 +5,17 @@ interpolation factor, up to 16 subframes of up to four subsubframes, transient m
 Huffman code book of D.5 for bit allocation, transient modes, scale factors and subband samples,
 the block codes of D.6, plain words up to `ABITS` 26, both scale factor tables, scale factor
 adjustments, joint intensity coding, sum and difference coding (`SUMF`, `SUMS` and `AMODE` 3),
-both 32-band filter banks and the LFE interpolation of D.8. Two tools are refused as
-unsupported, frame by frame: ADPCM prediction (`PMODE` 1) and high-frequency vector
-quantization (`VQSUB` below `SUBS`), because D.10 doesn't print their code books ("Due to its
-extensive size, this table is not included here"), in v1.6.1 nor in the earlier versions
-ETSI publishes. So are channel arrangements past 3/2, encoder revisions past 7 (table 5-16
-says to mute them) and termination frames that end on a partial subsubframe.
+both 32-band filter banks and the LFE interpolation of D.8, ADPCM prediction (`PMODE` 1, C.3.3)
+and high-frequency vector quantization (`VQSUB` below `SUBS`). D.10 doesn't print the code books
+of the last two ("Due to its extensive size, this table is not included here"); they were
+measured from ffmpeg's decoder (`dts-code-books.md`). Prediction runs in every subband with
+`PMODE` 1 below `VQSUB`, from bits or none, and carries on from the frame before where `HFLAG`
+is set, from the samples before sum and difference decoding; a vector-quantized subband isn't
+predicted, as the specification's pseudo-code has it, though ffmpeg's decoder predicts one whose
+`PMODE` is 1. Predicted samples are kept to 24 bits, −2^23 to 2^23 − 1 at the filter bank's
+input scale, as ffmpeg keeps every subband sample. Channel arrangements past 3/2 are refused as
+unsupported, frame by frame, as are encoder revisions past 7 (table 5-16 says to mute them) and
+termination frames that end on a partial subsubframe.
 
 A call decodes one core frame: its blocks of 32 samples per channel (512 in most streams) as a
 planar `f32` `FloatBlock`, full scale at 1, ordered by location as the AC-3 decoder orders them
@@ -39,10 +44,10 @@ has no zero. Lossless quantization's step sizes (D.2.2) aren't used: 5.6 chooses
 
 Why: Melete's audio jobs (loudness, analysis, intro and credit detection) need films' DTS
 decoded, and the core is what every DTS stream carries: DTS ES, 96/24 and DTS-HD streams carry
-a core for decoders that don't know their extensions. ETSI TS 102 114 is free. Decoding ADPCM
-or vector-quantized subbands without their code books would turn them into wrong audio, so
-those frames are errors instead, and the code books would have to come from somewhere other
-than the specification. Ordering channels by location as the AC-3 decoder does lets a host
+a core for decoders that don't know their extensions. ETSI TS 102 114 is free. The specification
+sets no bound on predicted samples, but a code book vector that isn't stable would let a hostile
+stream grow them from frame to frame without one; 24 bits is the bound ffmpeg's decoder keeps,
+so streams within it decode the same. Ordering channels by location as the AC-3 decoder does lets a host
 treat both the same. Leaving dynamic range control off by default keeps the full range for
 loudness jobs; the specification leaves it to the decoder, and ffmpeg's decoder never applies
 it. The output scale and the reading of the two flawed books were checked against ffmpeg's

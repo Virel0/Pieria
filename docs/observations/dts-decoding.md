@@ -58,5 +58,9 @@ within 4.5e-6, f32's rounding; ffmpeg's filter isn't the printed one to that pre
 **Dynamic range.** ffmpeg has no option for `DYNF`'s coefficients and doesn't apply them: on
 the writer's frames that carry them, its output matches this decoder's with them off.
 
-**ADPCM.** ffmpeg decodes ADPCM prediction and vector-quantized subbands with code books of its
-own, which the specification doesn't print.
+**ADPCM and vector quantization.** ffmpeg decodes ADPCM prediction and vector-quantized subbands
+with the code books the specification doesn't print; `dts-tables.md` records how they were
+measured from it and how it uses them. On its encodes with `-dca_adpcm 1` (mono, stereo at
+44.1 kHz, 5.0 and 5.1, ten seconds each, and three minutes of 5.1 at 1509 kbit/s), the two
+decoders differ by up to 5.1e-6, an SNR of 101.8 dB or more for every channel but the quiet LFE
+channel (92 dB at an RMS of 0.004).

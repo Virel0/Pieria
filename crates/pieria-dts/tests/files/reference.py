@@ -5,8 +5,8 @@ surrounds, then LFE), as the decoder hands them out:
 
     FILE CHANNEL RMS SAMPLE...
 
-RMS is over the whole channel; the samples are 24 taken evenly from first to last. Files ffmpeg
-can't decode, and those the decoder refuses (ADPCM), are left out. Standard library only.
+RMS is over the whole channel; the samples are 24 taken evenly from first to last. Standard
+library only.
 """
 
 import array
@@ -41,7 +41,7 @@ def channels(path):
 def main():
     folder = sys.argv[1]
     for name in sorted(os.listdir(folder)):
-        if not name.endswith(".dts") or name.startswith("adpcm"):
+        if not name.endswith(".dts"):
             continue
         path = os.path.join(folder, name)
         n = channels(path)

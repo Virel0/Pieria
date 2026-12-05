@@ -45,13 +45,15 @@ encode 5.0.dts 5 '5.0(side)' 48000 768k
 encode 5.1-768.dts 6 '5.1(side)' 48000 768k
 encode 5.1-44k.dts 6 '5.1(side)' 44100 1509k
 encode 5.1-1509.dts 6 '5.1(side)' 48000 1509k
-# ADPCM prediction, which the decoder refuses.
+# ADPCM prediction, which the encoder uses only when asked.
 encode adpcm.dts 2 stereo 48000 768k -dca_adpcm 1
 
 # What the encoder doesn't write, from the crate's own frame writer (its tests): transients,
 # several subframes, every Huffman code book with scale factor adjustments, plain words up to
 # 23 bits, joint intensity, sum and difference coding, dynamic range and CRC words, a DSYNC
-# word after every subsubframe, the perfect reconstruction filter and both LFE filters.
+# word after every subsubframe, the perfect reconstruction filter, both LFE filters, ADPCM
+# prediction with and without the frame before's history, and high-frequency vector
+# quantization.
 PIERIA_WRITE_CRAFTED="$PWD" cargo test --quiet -p pieria-dts --lib crafted_files_are_current
 
 # The 5.1 stream in Matroska, MP4 and MPEG-TS.

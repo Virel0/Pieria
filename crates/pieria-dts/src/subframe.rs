@@ -1,5 +1,6 @@
-//! One subframe (ETSI TS 102 114, 5.5 and 5.6): its side information, the LFE channel's
-//! decimated samples, then up to four subsubframes of eight samples for every subband.
+//! One subframe (ETSI TS 102 114, 5.5 and 5.6): its side information, the vector-quantized
+//! subbands, the LFE channel's decimated samples, then up to four subsubframes of eight samples
+//! for every other subband, ADPCM-predicted where the side information says.
 
 use pieria_core::Error;
 
@@ -7,6 +8,8 @@ use crate::bits::Bits;
 use crate::header::{BANDS, CHANNELS, Header};
 use crate::huffman;
 use crate::tables::{JOINT, RMS_6, RMS_7, STEP};
+
+pub(crate) use prediction::{History, keep};
 
 /// Subband samples per subband in a frame at most: 128 blocks of 32 PCM samples.
 pub(crate) const SLOTS: usize = 128;
@@ -27,6 +30,8 @@ pub(crate) type Subbands = [[[f32; BANDS]; SLOTS]; CHANNELS];
 struct Side {
     /// Subsubframes, `SSC` + 1.
     subsubframes: usize,
+    /// Each subband's ADPCM code book index, `PVQ`, where it is predicted (`PMODE` 1).
+    pvq: [[Option<u16>; BANDS]; CHANNELS],
     /// Each subband's quantizer, `ABITS`.
     abits: [[u8; BANDS]; CHANNELS],
     /// Each subband's transient mode, `TMODE`: the subsubframe its second scale factor starts.
@@ -46,12 +51,14 @@ pub(crate) struct Decoded {
     pub(crate) range: Option<u8>,
 }
 
-/// Decodes the subframe `r` is at into `out` from slot `at`, and its LFE samples onto `lfe`.
+/// Decodes the subframe `r` is at into `out` from slot `at`, and its LFE samples onto `lfe`;
+/// ADPCM prediction takes the frame's first slots from `before`.
 pub(crate) fn decode(
     r: &mut Bits<'_>,
     h: &Header,
     at: usize,
     out: &mut Subbands,
+    before: &History,
     lfe: &mut Vec<f32>,
 ) -> Result<Decoded, Error> {
     let side = side(r, h)?;
@@ -67,11 +74,12 @@ pub(crate) fn decode(
     if at + slots > h.blocks {
         return Err(r.invalid("DTS subframes with more samples than the frame"));
     }
+    vectors(r, h, &side, at..at + slots, out)?;
     if h.lff > 0 {
         read_lfe(r, h, side.subsubframes, lfe)?;
     }
     for sub in 0..side.subsubframes {
-        audio(r, h, &side, sub, at + sub * PER_SUBSUBFRAME, out)?;
+        audio(r, h, &side, sub, at + sub * PER_SUBSUBFRAME, out, before)?;
         if (sub + 1 == side.subsubframes || h.sync_each) && r.read(16)? != 0xffff {
             return Err(r.invalid("a DTS subsubframe without its DSYNC word"));
         }
@@ -86,20 +94,15 @@ fn side(r: &mut Bits<'_>, h: &Header) -> Result<Side, Error> {
     if r.read(3)? != 0 {
         return Err(r.unsupported("a DTS termination frame with a partial subsubframe"));
     }
-    for &bands in h.subbands.iter().take(h.channels) {
-        if r.read(bands as u32)? != 0 {
-            return Err(r.unsupported(
-                "DTS ADPCM prediction, whose code book ETSI TS 102 114 doesn't print",
-            ));
-        }
-    }
     let mut side = Side {
         subsubframes,
+        pvq: [[None; BANDS]; CHANNELS],
         abits: [[0; BANDS]; CHANNELS],
         tmode: [[0; BANDS]; CHANNELS],
         scales: [[[0.0; 2]; BANDS]; CHANNELS],
         joint: [[0.0; BANDS]; CHANNELS],
     };
+    predictors(r, h, &mut side)?;
     for ch in 0..h.channels {
         allocation(r, h, ch, &mut side)?;
     }
@@ -113,6 +116,22 @@ fn side(r: &mut Bits<'_>, h: &Header) -> Result<Side, Error> {
     }
     joint_scales(r, h, &mut side)?;
     Ok(side)
+}
+
+/// Reads which subbands are predicted, `PMODE`, then the code book index of each, `PVQ`.
+fn predictors(r: &mut Bits<'_>, h: &Header, side: &mut Side) -> Result<(), Error> {
+    for (pvq, &bands) in side.pvq.iter_mut().zip(&h.subbands).take(h.channels) {
+        for p in pvq.iter_mut().take(bands) {
+            // A placeholder until PVQ is read.
+            *p = r.flag()?.then_some(0);
+        }
+    }
+    for p in side.pvq.iter_mut().take(h.channels).flatten() {
+        if p.is_some() {
+            *p = Some(r.read(12)? as u16);
+        }
+    }
+    Ok(())
 }
 
 /// The coded subbands of channel `ch`: those below its first vector-quantized one.
@@ -184,18 +203,26 @@ fn scale_factors(r: &mut Bits<'_>, h: &Header, ch: usize, side: &mut Side) -> Re
     ) else {
         return Ok(());
     };
-    let mut sum = 0;
-    let bands = abits
+    let Some((low, high)) = scales.split_at_mut_checked(coded(h, ch)) else {
+        return Ok(());
+    };
+    let coded_bands = abits
         .iter()
         .zip(tmode)
-        .zip(scales.iter_mut())
-        .take(coded(h, ch));
-    for ((_, &t), pair) in bands.filter(|((a, _), _)| **a > 0) {
-        for scale in pair.iter_mut().take(if t > 0 { 2 } else { 1 }) {
-            sum = scale_index(r, shuff, sum)?;
-            let level = usize::try_from(sum).ok().and_then(|s| table.get(s));
-            *scale = *level.ok_or(r.invalid("a DTS scale factor index past its table"))? as f32;
-        }
+        .zip(low)
+        .filter(|((a, _), _)| **a > 0)
+        .flat_map(|((_, &t), pair)| pair.iter_mut().take(if t > 0 { 2 } else { 1 }));
+    // Then one for each vector-quantized subband, the sum running on.
+    let active = h.subbands.get(ch).copied().unwrap_or(0);
+    let vq_bands = high
+        .iter_mut()
+        .take(active.saturating_sub(coded(h, ch)))
+        .filter_map(|pair| pair.first_mut());
+    let mut sum = 0;
+    for scale in coded_bands.chain(vq_bands) {
+        sum = scale_index(r, shuff, sum)?;
+        let level = usize::try_from(sum).ok().and_then(|s| table.get(s));
+        *scale = *level.ok_or(r.invalid("a DTS scale factor index past its table"))? as f32;
     }
     Ok(())
 }
@@ -270,7 +297,8 @@ const BLOCK_CODES: [(u32, u32); 7] = [
 ];
 
 /// Reads one subsubframe's eight samples of every coded subband of every channel into slot `at`
-/// on, scaled by their quantizers' steps and their scale factors (table 5-29).
+/// on, scaled by their quantizers' steps and their scale factors (table 5-29), then undoes ADPCM
+/// where it was used, the frame's first slots predicted from `before`.
 fn audio(
     r: &mut Bits<'_>,
     h: &Header,
@@ -278,13 +306,16 @@ fn audio(
     sub: usize,
     at: usize,
     out: &mut Subbands,
+    before: &History,
 ) -> Result<(), Error> {
     for ch in 0..h.channels {
-        let (Some(abits), Some(tmode), Some(scales), Some(bands)) = (
+        let (Some(abits), Some(tmode), Some(scales), Some(pvq), Some(bands), Some(before)) = (
             side.abits.get(ch),
             side.tmode.get(ch),
             side.scales.get(ch),
+            side.pvq.get(ch),
             out.get_mut(ch),
+            before.get(ch),
         ) else {
             continue;
         };
@@ -317,6 +348,35 @@ fn audio(
             for (x, &q) in slots.filter_map(|slot| slot.get_mut(n)).zip(&q) {
                 *x = q as f32 * scale;
             }
+            // Predicted even with no bits: the residual is then zero (5.6).
+            if let Some(index) = pvq.get(n).copied().flatten() {
+                let c = prediction::coefficients(index);
+                prediction::inverse(bands, before, n, at, PER_SUBSUBFRAME, c);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Reads each channel's vector-quantized subbands' code book indexes, `HFREQ`, and fills their
+/// samples at `slots` from the vectors, scaled by their scale factors (table 5-29).
+fn vectors(
+    r: &mut Bits<'_>,
+    h: &Header,
+    side: &Side,
+    slots: std::ops::Range<usize>,
+    out: &mut Subbands,
+) -> Result<(), Error> {
+    for ch in 0..h.channels {
+        let (Some(scales), Some(bands)) = (side.scales.get(ch), out.get_mut(ch)) else {
+            continue;
+        };
+        let active = h.subbands.get(ch).copied().unwrap_or(0);
+        for n in coded(h, ch)..active {
+            let index = r.read(10)? as u16;
+            let scale = scales.get(n).and_then(|p| p.first()).copied();
+            let scale = scale.unwrap_or(0.0);
+            prediction::vector(bands, n, slots.start, slots.len(), index, scale);
         }
     }
     Ok(())
@@ -391,6 +451,8 @@ fn joint(h: &Header, side: &Side, range: std::ops::Range<usize>, out: &mut Subba
         }
     }
 }
+
+mod prediction;
 
 #[cfg(test)]
 mod tests;

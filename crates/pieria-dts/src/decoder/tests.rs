@@ -43,6 +43,9 @@ fn five_one() -> Spec {
             [1, 2, 3, 0, 1, 2, 3, 0, 1, 2],
         ],
         top: 12,
+        vq_start: vec![32; 5],
+        predict: false,
+        history: true,
     }
 }
 
@@ -77,10 +80,30 @@ fn crafted() -> Vec<(&'static str, Vec<u8>)> {
     tools.sync_each = true;
     tools.perfect = true;
     tools.subframes = vec![2, 4, 1, 1];
+    // ADPCM prediction carried from frame to frame, with transients, sum and difference
+    // coding and joint intensity; no scale factor adjustments, which ffmpeg rounds (the other
+    // files have them).
+    let mut adpcm = five_one();
+    adpcm.predict = true;
+    adpcm.adj = vec![[0; 10]; 5];
+    adpcm.sum_front = true;
+    adpcm.sum_surround = true;
+    adpcm.subbands = vec![32, 28, 20, 20, 16];
+    adpcm.joinx = vec![0, 0, 2, 0, 0];
+    // High-frequency vector quantization from a different subband in each channel but one,
+    // with prediction below it that starts afresh each frame, and subframes of every length.
+    let mut vq = five_one();
+    vq.predict = true;
+    vq.adj = vec![[0; 10]; 5];
+    vq.history = false;
+    vq.vq_start = vec![20, 12, 32, 2, 27];
+    vq.subframes = vec![2, 4, 1, 3, 2, 4];
     vec![
         ("crafted-codes.dts", stream(&codes, 2, 1)),
         ("crafted-books.dts", stream(&books, 2, 2)),
         ("crafted-tools.dts", stream(&tools, 2, 3)),
+        ("crafted-adpcm.dts", stream(&adpcm, 3, 4)),
+        ("crafted-vq.dts", stream(&vq, 3, 5)),
     ]
 }
 
