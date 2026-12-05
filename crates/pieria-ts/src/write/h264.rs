@@ -24,6 +24,8 @@ pub(super) struct AnnexB {
     length_size: u8,
     /// The record's sequence and picture parameter sets, each after a 4-byte start code.
     parameter_sets: Vec<u8>,
+    /// The access unit being put together, kept between frames so its memory is reused.
+    body: Vec<u8>,
 }
 
 impl AnnexB {
@@ -38,6 +40,7 @@ impl AnnexB {
         Ok(Self {
             length_size: record.nal_length_size,
             parameter_sets,
+            body: Vec::new(),
         })
     }
 
@@ -47,7 +50,12 @@ impl AnnexB {
     /// - the frame's NAL units, with the record's parameter sets before its first IDR slice
     ///   when the frame has no parameter sets of its own before it. The first unit written for
     ///   the frame and every parameter set get a 4-byte start code, the others a 3-byte one.
-    pub fn convert(&self, frame: &[u8], keyframe: bool, out: &mut Vec<u8>) -> Result<(), Error> {
+    pub fn convert(
+        &mut self,
+        frame: &[u8],
+        keyframe: bool,
+        out: &mut Vec<u8>,
+    ) -> Result<(), Error> {
         let units = nal::length_prefixed(frame, self.length_size)?;
         if units.is_empty() {
             return Err(Error::Invalid {
@@ -56,7 +64,9 @@ impl AnnexB {
             });
         }
         let kind = |unit: &[u8]| unit.first().map_or(0, |b| b & 0x1F);
-        let mut body = Vec::with_capacity(frame.len() + self.parameter_sets.len() + 16);
+        let body = &mut self.body;
+        body.clear();
+        body.reserve(frame.len() + self.parameter_sets.len() + 16);
         let (mut sps, mut pps, mut inserted) = (false, false, false);
         for &unit in &units {
             let t = kind(unit);
@@ -79,7 +89,7 @@ impl AnnexB {
         if keyframe && !body.starts_with(&self.parameter_sets) {
             out.extend_from_slice(&self.parameter_sets);
         }
-        out.append(&mut body);
+        out.extend_from_slice(body);
         Ok(())
     }
 }

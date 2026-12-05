@@ -98,6 +98,9 @@ pub struct Writer {
     pmt: Vec<u8>,
     pat_counter: u8,
     pmt_counter: u8,
+    /// A video frame's PES packet being put together, kept between frames so its memory is
+    /// reused.
+    pes: Vec<u8>,
 }
 
 #[derive(Debug, Clone)]
@@ -163,6 +166,7 @@ impl Writer {
             pmt,
             pat_counter: 0,
             pmt_counter: 0,
+            pes: Vec::new(),
         })
     }
 
@@ -182,8 +186,10 @@ impl Writer {
         ))?;
         match &mut stream.kind {
             Kind::Video(annex_b) => {
-                let mut pes = pes_header(packets::VIDEO_ID, frame.pts, frame.dts, None);
-                annex_b.convert(frame.data, frame.keyframe, &mut pes)?;
+                let pes = &mut self.pes;
+                pes.clear();
+                pes.extend_from_slice(&pes_header(packets::VIDEO_ID, frame.pts, frame.dts, None));
+                annex_b.convert(frame.data, frame.keyframe, pes)?;
                 // A clock reference starts each frame's packet, except before the source's
                 // zero time, where ffmpeg writes one only at a keyframe.
                 let pcr = (clock && (frame.keyframe || frame.dts >= 0))
@@ -192,7 +198,7 @@ impl Writer {
                     random_access: frame.keyframe,
                     pcr,
                 };
-                packets::pes(out, stream.pid, &mut stream.counter, &pes, start);
+                packets::pes(out, stream.pid, &mut stream.counter, pes, start);
             }
             Kind::Audio(audio) => audio.push(frame, stream.pid, &mut stream.counter, out)?,
         }

@@ -3,7 +3,12 @@ prints the file's report as one line of JSON on standard output: `pieria-probe`'
 serialized with serde through that crate's optional `serde` feature, so a host can read them back
 into the same types. Codecs, containers and stream kinds are lower-case names (`h264`,
 `matroska`, `"kind": "video"`), profiles snake_case (`aac_lc`), a codec Pieria doesn't name is
-`{"other": "…"}`, times are whole nanoseconds, and what isn't known is `null`. The exit status
+`{"other": "…"}`, times are whole nanoseconds, and what isn't known is `null`. `pieria remux
+FILE DIR --video N [--audio N] --starts NS,... [--from SEGMENT] [--format fmp4|ts]
+[--offset-ms MS] [--dolby-vision]` copies a video stream and one audio stream, chosen by their
+places in the report, into HLS segments in DIR that start at the keyframes shown at `--starts`
+(nanoseconds, as `pieria keyframes` prints them), from segment `--from` on
+(`docs/decisions/remux.md`). The exit status
 tells a file to hand to another tool from one nothing can read: 2 for arguments not understood,
 3 for a file that can't be read, 4 for one Pieria doesn't describe, 5 for one it reads but finds
 damaged or past its limits, 1 for output that can't be written. A one-line message on standard

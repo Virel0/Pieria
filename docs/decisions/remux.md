@@ -11,6 +11,28 @@ Matroska), Pieria follows ffmpeg's copy from the start. Matroska tracks whose la
 default duration, or whose timestamp scale isn't a whole fraction of a second, are refused, so the
 host falls back to ffmpeg.
 
+`pieria remux` writes the segments into a folder as Melete's copy job expects them, with every
+packet's times, size and bytes equal to ffmpeg's copy (ffprobe's listing) apart from the
+containers' own framing:
+- H.264 into MPEG-TS (`seg{n}.ts`) and HEVC into fMP4 (`init.mp4`, `seg{n}.m4s`) unless
+  `--format` says otherwise, as Melete chooses; `pieria-ts`'s and `pieria-fmp4`'s writers make
+  the bytes. A segment holds one fragment, or one run of transport packets, per keyframe, as
+  ffmpeg's chunks put together do.
+- fMP4 keeps an MP4 source's time scales and writes a Matroska source's video in 90 kHz ticks,
+  which hold its milliseconds exactly, and its audio in its sample rate. Times can't go below
+  zero there, so a copy whose audio starts before zero needs Melete's 10 s `--offset-ms`.
+- Each segment is written under a temporary name and renamed once whole, and `segments.m3u8`
+  lists the finished ones in HLS's form, ending with `#EXT-X-ENDLIST`, so a host can follow
+  the copy as it follows ffmpeg's playlist. Neither is synced to disk: a copy that's cut short
+  is made again.
+- Frames' buffers are handed back to `pieria_core::buffers` once written and reused for the
+  next frames read, and the writers reuse their output buffers: the static Linux build's
+  allocator otherwise maps every large buffer afresh, which made the copy slower than ffmpeg's.
+
+A segment made by Pieria and one made by ffmpeg don't share an init segment (time scales and a
+few header fields differ), so a host should make all of one session's segments with the same
+tool.
+
 Why: Melete serves a session's segments from whichever copy made them, so a segment has to be the
 same whether the copy started with the file or at a seek. ffmpeg's restart breaks that for open
 groups of pictures; Pieria doesn't.

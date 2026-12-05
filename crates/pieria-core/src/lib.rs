@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 mod buffered;
+pub mod buffers;
 mod error;
 mod limits;
 mod source;

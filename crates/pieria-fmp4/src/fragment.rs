@@ -56,6 +56,16 @@ const COMPOSITION: u32 = 0x800;
 /// fragment at each key frame, and a run that changes after its first sample would need
 /// per-sample flags, a form `pieria-mp4` doesn't read.
 pub fn fragment(sequence_number: u32, runs: &[TrackRun<'_>]) -> Result<Vec<u8>, Error> {
+    fragment_into(sequence_number, runs, Vec::new())
+}
+
+/// [`fragment`], written into `buffer` (emptied first) and given back, so a caller writing many
+/// fragments can reuse one buffer's memory.
+pub fn fragment_into(
+    sequence_number: u32,
+    runs: &[TrackRun<'_>],
+    buffer: Vec<u8>,
+) -> Result<Vec<u8>, Error> {
     let runs: Vec<Run<'_>> = runs
         .iter()
         .filter(|r| !r.samples.is_empty())
@@ -67,7 +77,7 @@ pub fn fragment(sequence_number: u32, runs: &[TrackRun<'_>]) -> Result<Vec<u8>, 
         .try_fold(0u64, |sum, r| sum.checked_add(r.data_size));
     let data_size = data_size.ok_or_else(too_large)?;
     let capacity = usize::try_from(data_size).map_err(|_| too_large())?;
-    let mut w = Writer::with_capacity(capacity.saturating_add(1024));
+    let mut w = Writer::reusing(buffer, capacity.saturating_add(1024));
     w.boxed(b"styp", |w| {
         w.bytes(b"msdh");
         w.u32(0);

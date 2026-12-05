@@ -30,7 +30,7 @@ mod init;
 pub mod setup;
 
 pub use entry::{AudioCodec, DolbyVision, ExtraBox, SampleEntry, VideoCodec};
-pub use fragment::{Sample, TrackRun, fragment};
+pub use fragment::{Sample, TrackRun, fragment, fragment_into};
 pub use init::{TrackSetup, init_segment};
 
 #[cfg(test)]

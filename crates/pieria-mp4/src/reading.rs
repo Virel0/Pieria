@@ -50,7 +50,7 @@ pub fn each_sample<S: Source + ?Sized>(
     }
     let mut read = |track: u32, sample: Sample, duration: u32| {
         let len = limits.allocation(u64::from(sample.size), sample.offset)?;
-        let mut data = vec![0; len];
+        let mut data = pieria_core::buffers::take(len);
         read_exact_at(source, sample.offset, &mut data)?;
         each(TrackSample {
             track,

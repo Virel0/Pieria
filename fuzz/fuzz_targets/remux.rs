@@ -1,7 +1,8 @@
 //! Reads any bytes as a Matroska or MP4 file and copies its first video stream and the audio
-//! after it into segments at its keyframes, from the start and from its second keyframe: nothing
-//! panics, segments never go back, and a copy from a later keyframe never places a frame in an
-//! earlier segment.
+//! after it into segments at its keyframes, from the start and from its second keyframe, and
+//! writes the chunks as fMP4 and MPEG-TS where the streams allow: nothing panics, segments never
+//! go back, a copy from a later keyframe never places a frame in an earlier segment, and every
+//! frame placed comes out of the chunks.
 
 #![no_main]
 
@@ -10,7 +11,9 @@ use std::ops::ControlFlow;
 use libfuzzer_sys::fuzz_target;
 use pieria_core::Limits;
 use pieria_probe::{Container, Details};
-use pieria_remux::{File, Segmenter, Tracks, clocks, each_packet, start_at};
+use pieria_remux::{
+    Chunker, File, Fmp4, Segmenter, Streams, Tracks, Ts, clocks, each_packet, start_at,
+};
 
 fuzz_target!(|data: &[u8]| {
     let limits = Limits::default();
@@ -29,11 +32,11 @@ fuzz_target!(|data: &[u8]| {
     else {
         return;
     };
-    let audio = report
+    let audio_stream = report
         .streams
         .iter()
-        .find(|s| matches!(s.details, Details::Audio(_)))
-        .map(|s| s.id);
+        .find(|s| matches!(s.details, Details::Audio(_)));
+    let audio = audio_stream.map(|s| s.id);
     let tracks = Tracks {
         video: report.streams[index].id,
         audio,
@@ -70,6 +73,16 @@ fuzz_target!(|data: &[u8]| {
         .iter()
         .map(|k| i64::try_from(i128::from(k.pts_ns) * scale / 1_000_000_000).unwrap_or(0))
         .collect();
+    let streams = Streams {
+        video: &report.streams[index],
+        audio: audio_stream,
+        dolby_vision: true,
+    };
+    let mut fmp4 = Fmp4::new(data, &file, &tracks, &streams, 10_000_000_000, &limits).ok();
+    let mut ts = Ts::new(data, &file, &tracks, &streams, 0, &limits).ok();
+    if let Some(f) = &fmp4 {
+        let _ = f.init();
+    }
     for first in [0, 1] {
         let start = match first {
             0 => None,
@@ -82,12 +95,27 @@ fuzz_target!(|data: &[u8]| {
             },
         };
         let mut segmenter = Segmenter::new(starts.clone(), first, clocks);
+        let mut chunker = Chunker::new();
+        let (mut placed, mut chunked) = (0usize, 0usize);
         let mut last = first;
         let mut seen = 0u32;
+        let mut write = |chunks: Vec<pieria_remux::Chunk>| {
+            for chunk in chunks {
+                chunked += chunk.video.len() + chunk.audio.len();
+                if let Some(f) = fmp4.as_mut() {
+                    let _ = f.fragment(&chunk);
+                }
+                if let Some(t) = ts.as_mut() {
+                    let _ = t.chunk(&chunk);
+                }
+            }
+        };
         let _ = each_packet(data, &file, &tracks, start, &limits, |p| {
-            for (segment, _) in segmenter.push(p) {
+            for (segment, packet) in segmenter.push(p) {
                 assert!(segment >= last);
                 last = segment;
+                placed += 1;
+                write(chunker.push(segment, packet));
             }
             seen += 1;
             Ok(if seen < 100_000 {
@@ -96,9 +124,13 @@ fuzz_target!(|data: &[u8]| {
                 ControlFlow::Break(())
             })
         });
-        for (segment, _) in segmenter.finish() {
+        for (segment, packet) in segmenter.finish() {
             assert!(segment >= last);
             last = segment;
+            placed += 1;
+            write(chunker.push(segment, packet));
         }
+        write(chunker.finish());
+        assert_eq!(placed, chunked);
     }
 });
