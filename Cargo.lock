@@ -42,6 +42,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pieria-probe"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
+ "pieria-headers",
+ "pieria-mkv",
+]
+
+[[package]]
 name = "pieria-ts"
 version = "0.0.0"
 dependencies = [

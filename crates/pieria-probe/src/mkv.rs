@@ -1,0 +1,271 @@
+//! Describing a Matroska or WebM file: its tracks with their codecs' headers, its timing, the
+//! default edition's chapters and its attachments.
+
+use pieria_core::{Error, Limits, Source};
+use pieria_headers::dolby_vision;
+use pieria_mkv::{Interlacing, Matroska, Track, TrackKind};
+
+use crate::report::{
+    Attachment, Chapter, Colour, Container, Details, DolbyVision, Hdr, Report, SCHEMA, Stream,
+    Subtitle, Video,
+};
+use crate::{Codec, audio, video};
+
+/// How many frames of each audio track to read, for the codecs that describe themselves only
+/// in their frames.
+const FRAMES: usize = 1;
+
+/// Describes the Matroska or WebM file in `source`, within `limits`.
+pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Report, Error> {
+    let mkv = pieria_mkv::read(source, limits)?;
+    let wanted: Vec<u64> = mkv
+        .tracks
+        .iter()
+        .filter(|t| needs_frames(&Codec::from_matroska(&t.codec_id)))
+        .map(|t| t.number)
+        .collect();
+    let frames = if wanted.is_empty() {
+        Vec::new()
+    } else {
+        pieria_mkv::first_frames(source, &mkv, &wanted, FRAMES, limits)?
+    };
+    let streams = mkv
+        .tracks
+        .iter()
+        .enumerate()
+        .map(|(index, t)| {
+            let frame = frames
+                .iter()
+                .find(|f| f.track == t.number)
+                .map(|f| f.data.as_slice());
+            stream(index, t, frame)
+        })
+        .collect();
+    let duration_ns = mkv.info.duration_ns;
+    Ok(Report {
+        schema: SCHEMA,
+        container: match mkv.doc_type {
+            pieria_mkv::DocType::WebM => Container::WebM,
+            _ => Container::Matroska,
+        },
+        duration_ns,
+        bit_rate: bit_rate(source.size(), duration_ns),
+        streams,
+        chapters: chapters(&mkv),
+        attachments: mkv
+            .attachments
+            .iter()
+            .map(|a| Attachment {
+                name: a.name.clone(),
+                media_type: a.media_type.clone(),
+                size: a.size,
+            })
+            .collect(),
+    })
+}
+
+/// Whether a codec keeps its description in its frames rather than its setup data.
+fn needs_frames(codec: &Codec) -> bool {
+    matches!(codec, Codec::Ac3 | Codec::Eac3 | Codec::Dts | Codec::Av1)
+}
+
+fn stream(index: usize, t: &Track, frame: Option<&[u8]>) -> Stream {
+    let codec = Codec::from_matroska(&t.codec_id);
+    let details = match t.kind {
+        TrackKind::Video => Details::Video(video_details(&codec, t, frame)),
+        TrackKind::Audio => {
+            let a = t.audio.as_ref();
+            let container = audio::Container {
+                sample_rate: a
+                    .map(|a| a.output_sampling_frequency.unwrap_or(a.sampling_frequency))
+                    .filter(|r| r.is_finite() && *r >= 1.0 && *r <= f64::from(u32::MAX))
+                    .map(|r| r.round() as u32),
+                channels: a.and_then(|a| u32::try_from(a.channels).ok()),
+                bit_depth: a
+                    .and_then(|a| a.bit_depth)
+                    .and_then(|b| u8::try_from(b).ok()),
+            };
+            Details::Audio(audio::audio(&codec, &t.codec_private, frame, container))
+        }
+        TrackKind::Subtitle => Details::Subtitle(Subtitle {
+            text: codec.is_text(),
+        }),
+        _ => Details::Other,
+    };
+    Stream {
+        index,
+        id: t.number,
+        language: Some(t.language.clone()).filter(|l| !l.is_empty() && l != "und"),
+        title: t.name.clone(),
+        default: t.default,
+        forced: t.forced,
+        hearing_impaired: t.hearing_impaired,
+        visual_impaired: t.visual_impaired,
+        commentary: t.commentary,
+        codec,
+        details,
+    }
+}
+
+fn video_details(codec: &Codec, t: &Track, frame: Option<&[u8]>) -> Video {
+    let facts = match codec {
+        Codec::H264 => video::h264(&t.codec_private),
+        Codec::Hevc => video::hevc(&t.codec_private),
+        Codec::Av1 => video::av1(&t.codec_private, frame),
+        _ => None,
+    }
+    .unwrap_or_default();
+    let v = t.video.as_ref();
+    let pixels = |p: Option<u64>| p.and_then(|p| u32::try_from(p).ok());
+    // The stream's colour description where it gives one, else the container's.
+    let container_colour = v.and_then(|v| v.colour.as_ref()).map(|c| Colour {
+        primaries: code(c.primaries),
+        transfer: code(c.transfer_characteristics),
+        matrix: code(c.matrix_coefficients),
+        full_range: match c.range {
+            1 => Some(false),
+            2 => Some(true),
+            _ => None,
+        },
+    });
+    let colour = facts
+        .colour
+        .filter(|c| (c.primaries, c.transfer, c.matrix) != (2, 2, 2))
+        .or(container_colour)
+        .or(facts.colour);
+    let hdr = colour.and_then(|c| match c.transfer {
+        16 => Some(Hdr::Pq),
+        18 => Some(Hdr::Hlg),
+        _ => None,
+    });
+    Video {
+        width: facts
+            .width
+            .or(pixels(v.map(|v| v.pixel_width)))
+            .unwrap_or(0),
+        height: facts
+            .height
+            .or(pixels(v.map(|v| v.pixel_height)))
+            .unwrap_or(0),
+        sample_aspect_ratio: facts.sample_aspect_ratio,
+        frame_rate: t
+            .default_duration_ns
+            .filter(|d| *d > 0)
+            .map(|d| snap(1_000_000_000, d))
+            .or(facts.frame_rate.map(|(n, d)| snap(n, d))),
+        profile: facts.profile,
+        profile_name: facts.profile_name,
+        level: facts.level,
+        bit_depth: facts.bit_depth.or(v
+            .and_then(|v| v.colour.as_ref())
+            .and_then(|c| u8::try_from(c.bits_per_channel).ok())
+            .filter(|b| *b > 0)),
+        chroma: facts.chroma,
+        colour,
+        hdr,
+        dolby_vision: dolby_vision_of(t),
+        interlaced: facts.interlaced.or(v.and_then(|v| match v.interlacing {
+            Interlacing::Interlaced => Some(true),
+            Interlacing::Progressive => Some(false),
+            _ => None,
+        })),
+        parameter_sets_in_stream_only: facts.parameter_sets_in_stream_only,
+    }
+}
+
+/// Dolby Vision's record from the track's block addition mappings, typed `dvcC` or `dvvC`.
+fn dolby_vision_of(t: &Track) -> Option<DolbyVision> {
+    let types = [*b"dvcC", *b"dvvC"].map(|b| u64::from(u32::from_be_bytes(b)));
+    let mapping = t
+        .block_additions
+        .iter()
+        .find(|a| types.contains(&a.id_type))?;
+    let c = dolby_vision::parse_config(&mapping.extra_data).ok()?;
+    Some(DolbyVision {
+        profile: c.profile,
+        level: c.level,
+        compatibility: c.bl_signal_compatibility_id,
+    })
+}
+
+/// The default edition's chapters (or the first edition's), leaving out hidden ones.
+fn chapters(mkv: &Matroska) -> Vec<Chapter> {
+    let edition = mkv
+        .chapters
+        .iter()
+        .find(|e| e.default)
+        .or(mkv.chapters.first());
+    edition
+        .map(|e| {
+            e.chapters
+                .iter()
+                .filter(|c| !c.hidden)
+                .map(|c| Chapter {
+                    start_ns: c.start_ns,
+                    end_ns: c.end_ns,
+                    title: c.titles.first().map(|t| t.text.clone()),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A Matroska colour value as an H.273 code point; 2 (unspecified) if it doesn't fit.
+fn code(value: u64) -> u8 {
+    u8::try_from(value).unwrap_or(2)
+}
+
+/// The file's size over its duration, in bits per second.
+pub(crate) fn bit_rate(size: Option<u64>, duration_ns: Option<u64>) -> Option<u64> {
+    let (size, ns) = (
+        u128::from(size?),
+        u128::from(duration_ns.filter(|d| *d > 0)?),
+    );
+    u64::try_from(size * 8 * 1_000_000_000 / ns).ok()
+}
+
+/// The standard video frame rates. A frame duration in whole nanoseconds, as Matroska stores
+/// it, can't give these exactly.
+const STANDARD_RATES: [(u64, u64); 14] = [
+    (12, 1),
+    (15, 1),
+    (24_000, 1001),
+    (24, 1),
+    (25, 1),
+    (30_000, 1001),
+    (30, 1),
+    (48_000, 1001),
+    (48, 1),
+    (50, 1),
+    (60_000, 1001),
+    (60, 1),
+    (100, 1),
+    (120, 1),
+];
+
+/// The frame rate `n / d`, as the standard rate within 0.01% of it if there is one, else in
+/// lowest terms.
+pub(crate) fn snap(n: u64, d: u64) -> (u64, u64) {
+    let close = STANDARD_RATES.iter().find(|&&(sn, sd)| {
+        // |n/d - sn/sd| <= sn/sd / 10_000, without division.
+        let (a, b) = (
+            u128::from(n) * u128::from(sd),
+            u128::from(sn) * u128::from(d),
+        );
+        a.abs_diff(b) * 10_000 <= b
+    });
+    close.copied().unwrap_or_else(|| reduce(n, d))
+}
+
+/// `n / d` in lowest terms.
+pub(crate) fn reduce(n: u64, d: u64) -> (u64, u64) {
+    let (mut a, mut b) = (n, d);
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    let g = a.max(1);
+    (n / g, d / g)
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,154 @@
+//! A video stream's details from its codec's own headers: the parameter sets in an H.264 or
+//! HEVC configuration record, or AV1's sequence header.
+
+use pieria_headers::{Colour as HeaderColour, av1, config, h264, hevc};
+
+use crate::report::{Chroma, Colour};
+
+/// What a video codec's headers say.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Facts {
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub sample_aspect_ratio: Option<(u32, u32)>,
+    pub frame_rate: Option<(u64, u64)>,
+    pub profile: Option<u32>,
+    pub profile_name: Option<&'static str>,
+    pub level: Option<u32>,
+    pub bit_depth: Option<u8>,
+    pub chroma: Option<Chroma>,
+    pub colour: Option<Colour>,
+    pub interlaced: Option<bool>,
+    pub parameter_sets_in_stream_only: bool,
+}
+
+/// An H.264 configuration record's first sequence parameter set.
+pub(crate) fn h264(record: &[u8]) -> Option<Facts> {
+    let c = config::parse_avc_config(record).ok()?;
+    let sps = h264::parse_sps(c.sps.first()?).ok()?;
+    let constrained = sps.constraint_flags & 0x40 != 0;
+    Some(Facts {
+        width: Some(sps.width),
+        height: Some(sps.height),
+        sample_aspect_ratio: sps.sample_aspect_ratio.map(|(w, h)| (w.into(), h.into())),
+        frame_rate: sps
+            .timing
+            .filter(|(units, scale)| *units > 0 && *scale > 0)
+            .map(|(units, scale)| (u64::from(scale), 2 * u64::from(units))),
+        profile: Some(sps.profile_idc.into()),
+        profile_name: h264_profile(sps.profile_idc, constrained),
+        level: Some(sps.level_idc.into()),
+        bit_depth: u8::try_from(sps.bit_depth_luma).ok(),
+        chroma: chroma(sps.chroma_format_idc),
+        colour: sps.colour.map(colour),
+        interlaced: Some(!sps.frames_only),
+        parameter_sets_in_stream_only: false,
+    })
+}
+
+/// An HEVC configuration record's first sequence parameter set; a record with none leaves its
+/// parameter sets to the stream.
+pub(crate) fn hevc(record: &[u8]) -> Option<Facts> {
+    let c = config::parse_hevc_config(record).ok()?;
+    let Some(unit) = c.units(33).next() else {
+        return Some(Facts {
+            parameter_sets_in_stream_only: true,
+            ..Facts::default()
+        });
+    };
+    let sps = hevc::parse_sps(unit).ok()?;
+    Some(Facts {
+        width: Some(sps.width),
+        height: Some(sps.height),
+        sample_aspect_ratio: sps.sample_aspect_ratio.map(|(w, h)| (w.into(), h.into())),
+        frame_rate: None,
+        profile: Some(sps.profile_idc.into()),
+        profile_name: hevc_profile(sps.profile_idc),
+        level: Some(sps.level_idc.into()),
+        bit_depth: u8::try_from(sps.bit_depth_luma).ok(),
+        chroma: chroma(sps.chroma_format_idc),
+        colour: sps.colour.map(colour),
+        interlaced: (sps.interlaced_source || sps.progressive_source)
+            .then_some(sps.interlaced_source && !sps.progressive_source),
+        parameter_sets_in_stream_only: false,
+    })
+}
+
+/// AV1's sequence header: from the configuration record's OBUs, else from `frame`'s.
+pub(crate) fn av1(record: &[u8], frame: Option<&[u8]>) -> Option<Facts> {
+    let from_record = av1::parse_av1_config(record)
+        .ok()
+        .and_then(|c| av1::find_sequence_header(&c.config_obus).ok().flatten());
+    let s = from_record.or_else(|| av1::find_sequence_header(frame?).ok().flatten())?;
+    let chroma = match (s.monochrome, s.subsampling_x, s.subsampling_y) {
+        (true, ..) => Chroma::Monochrome,
+        (_, true, true) => Chroma::Yuv420,
+        (_, true, false) => Chroma::Yuv422,
+        _ => Chroma::Yuv444,
+    };
+    Some(Facts {
+        width: Some(s.width),
+        height: Some(s.height),
+        sample_aspect_ratio: None,
+        frame_rate: s
+            .timing
+            .filter(|(units, scale)| *units > 0 && *scale > 0)
+            .map(|(units, scale)| (u64::from(scale), u64::from(units))),
+        profile: Some(s.profile.into()),
+        profile_name: ["Main", "High", "Professional"]
+            .get(usize::from(s.profile))
+            .copied(),
+        level: Some(s.level.into()),
+        bit_depth: Some(s.bit_depth),
+        chroma: Some(chroma),
+        colour: Some(colour(s.colour)),
+        interlaced: Some(false),
+        parameter_sets_in_stream_only: false,
+    })
+}
+
+/// H.264's profile names (ITU-T H.264, annex A).
+fn h264_profile(idc: u8, constrained: bool) -> Option<&'static str> {
+    Some(match (idc, constrained) {
+        (66, true) => "Constrained Baseline",
+        (66, false) => "Baseline",
+        (77, _) => "Main",
+        (88, _) => "Extended",
+        (100, _) => "High",
+        (110, _) => "High 10",
+        (122, _) => "High 4:2:2",
+        (244, _) => "High 4:4:4 Predictive",
+        (44, _) => "CAVLC 4:4:4 Intra",
+        _ => return None,
+    })
+}
+
+/// HEVC's profile names (ITU-T H.265, annex A).
+fn hevc_profile(idc: u8) -> Option<&'static str> {
+    Some(match idc {
+        1 => "Main",
+        2 => "Main 10",
+        3 => "Main Still Picture",
+        4 => "Format range extensions",
+        _ => return None,
+    })
+}
+
+fn chroma(idc: u32) -> Option<Chroma> {
+    Some(match idc {
+        0 => Chroma::Monochrome,
+        1 => Chroma::Yuv420,
+        2 => Chroma::Yuv422,
+        3 => Chroma::Yuv444,
+        _ => return None,
+    })
+}
+
+fn colour(c: HeaderColour) -> Colour {
+    Colour {
+        primaries: c.primaries,
+        transfer: c.transfer,
+        matrix: c.matrix,
+        full_range: Some(c.full_range),
+    }
+}

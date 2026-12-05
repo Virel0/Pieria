@@ -1,0 +1,232 @@
+//! The description of a file: Pieria's own types, versioned by [`SCHEMA`].
+
+use crate::Codec;
+
+/// The version of these types. It goes up when a field changes meaning or goes away; new fields
+/// don't change it.
+pub const SCHEMA: u32 = 1;
+
+/// What a file holds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Report {
+    /// [`SCHEMA`], the version of these types.
+    pub schema: u32,
+    /// The container.
+    pub container: Container,
+    /// How long the file plays, in nanoseconds, if it says.
+    pub duration_ns: Option<u64>,
+    /// The file's size over its duration, in bits per second.
+    pub bit_rate: Option<u64>,
+    /// The streams, in the order the file lists them.
+    pub streams: Vec<Stream>,
+    /// The chapters of the default edition (or the first), in order.
+    pub chapters: Vec<Chapter>,
+    /// The attached files, such as fonts and cover art, without their bytes.
+    pub attachments: Vec<Attachment>,
+}
+
+/// The kind of container.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Container {
+    /// Matroska (`.mkv`, `.mka`, `.mks`).
+    Matroska,
+    /// WebM, Matroska's subset for the web.
+    WebM,
+}
+
+/// One stream.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stream {
+    /// Its place in [`Report::streams`], from 0.
+    pub index: usize,
+    /// The container's own number for it: Matroska's track number.
+    pub id: u64,
+    /// Its codec.
+    pub codec: Codec,
+    /// Its language as the file gives it: a BCP 47 tag or an ISO 639-2 code.
+    pub language: Option<String>,
+    /// Its name, if it has one.
+    pub title: Option<String>,
+    /// Whether it's a default choice.
+    pub default: bool,
+    /// Whether it must be shown (forced subtitles).
+    pub forced: bool,
+    /// For the hard of hearing, if the file says.
+    pub hearing_impaired: Option<bool>,
+    /// For the visually impaired (audio description), if the file says.
+    pub visual_impaired: Option<bool>,
+    /// Commentary, if the file says.
+    pub commentary: Option<bool>,
+    /// What kind of stream it is, and its details.
+    pub details: Details,
+}
+
+/// What kind of stream, and what's known about it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Details {
+    /// Pictures.
+    Video(Video),
+    /// Sound.
+    Audio(Audio),
+    /// Subtitles.
+    Subtitle(Subtitle),
+    /// Anything else, such as buttons or data.
+    Other,
+}
+
+/// A video stream.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Video {
+    /// Width of the pictures shown, after any cropping, in samples.
+    pub width: u32,
+    /// Height of the pictures shown, after any cropping, in samples.
+    pub height: u32,
+    /// The shape of each sample, width to height, if the stream or file says.
+    pub sample_aspect_ratio: Option<(u32, u32)>,
+    /// Frames per second as a fraction, if the file or stream says.
+    pub frame_rate: Option<(u64, u64)>,
+    /// The codec's profile number: H.264's `profile_idc`, HEVC's `general_profile_idc`, AV1's
+    /// `seq_profile`.
+    pub profile: Option<u32>,
+    /// The profile's name, for the profiles the codec's specification names.
+    pub profile_name: Option<&'static str>,
+    /// The codec's level number: H.264's and HEVC's `level_idc`, AV1's `seq_level_idx`.
+    pub level: Option<u32>,
+    /// Bits per luma sample.
+    pub bit_depth: Option<u8>,
+    /// How chroma is sampled.
+    pub chroma: Option<Chroma>,
+    /// The colour description, in ITU-T H.273's code points.
+    pub colour: Option<Colour>,
+    /// The high dynamic range transfer, if the colour description names one.
+    pub hdr: Option<Hdr>,
+    /// Dolby Vision's configuration, if the file carries it.
+    pub dolby_vision: Option<DolbyVision>,
+    /// Whether the stream is interlaced, if it or the file says.
+    pub interlaced: Option<bool>,
+    /// Whether the configuration record carries no parameter sets, leaving them to the stream:
+    /// some players won't start such a stream.
+    pub parameter_sets_in_stream_only: bool,
+}
+
+/// How chroma is sampled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Chroma {
+    /// Luma only.
+    Monochrome,
+    /// Chroma halved across and down.
+    Yuv420,
+    /// Chroma halved across.
+    Yuv422,
+    /// Chroma at full resolution.
+    Yuv444,
+}
+
+/// A colour description, in ITU-T H.273's code points (2 is unspecified).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Colour {
+    /// Colour primaries: 1 BT.709, 9 BT.2020.
+    pub primaries: u8,
+    /// Transfer characteristics: 1 BT.709, 16 PQ, 18 HLG.
+    pub transfer: u8,
+    /// Matrix coefficients: 1 BT.709, 9 BT.2020 non-constant.
+    pub matrix: u8,
+    /// Whether samples use the full range, if known.
+    pub full_range: Option<bool>,
+}
+
+/// A high dynamic range transfer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hdr {
+    /// SMPTE ST 2084, the perceptual quantizer: HDR10 and its relatives.
+    Pq,
+    /// Hybrid log-gamma.
+    Hlg,
+}
+
+/// Dolby Vision's configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DolbyVision {
+    /// The profile: 5, 7, 8, 9, 10…
+    pub profile: u8,
+    /// The level.
+    pub level: u8,
+    /// What a player without Dolby Vision gets from the base layer: 0 nothing it can show
+    /// right, 1 HDR10, 2 SDR, 4 HLG…
+    pub compatibility: u8,
+}
+
+/// An audio stream.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Audio {
+    /// Samples per second, as decoded.
+    pub sample_rate: Option<u32>,
+    /// Channels, as decoded.
+    pub channels: Option<u32>,
+    /// Which speakers the channels feed, as a [`crate::speakers`] mask, where the codec's
+    /// specification says.
+    pub speakers: Option<u32>,
+    /// Bits per sample, for codecs that have a set depth.
+    pub bit_depth: Option<u8>,
+    /// The codec's profile or kind.
+    pub profile: Option<AudioProfile>,
+    /// Whether it carries Dolby Atmos: known for E-AC-3; `None` where it can't be told yet,
+    /// as for TrueHD.
+    pub atmos: Option<bool>,
+}
+
+/// The kinds of the audio codecs that have them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioProfile {
+    /// AAC LC.
+    AacLc,
+    /// HE-AAC: AAC with SBR.
+    HeAac,
+    /// HE-AACv2: HE-AAC with parametric stereo.
+    HeAacV2,
+    /// AAC LD.
+    AacLd,
+    /// AAC ELD.
+    AacEld,
+    /// DTS's core alone.
+    Dts,
+    /// DTS ES.
+    DtsEs,
+    /// DTS 96/24.
+    Dts96,
+    /// DTS-HD High Resolution.
+    DtsHdHra,
+    /// DTS-HD Master Audio. DTS:X inside it isn't told apart yet.
+    DtsHdMa,
+    /// DTS Express.
+    DtsExpress,
+}
+
+/// A subtitle stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Subtitle {
+    /// Whether it's text, rather than pictures.
+    pub text: bool,
+}
+
+/// A chapter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chapter {
+    /// Where it starts, in nanoseconds.
+    pub start_ns: u64,
+    /// Where it ends, in nanoseconds, if the file says.
+    pub end_ns: Option<u64>,
+    /// Its title, if it has one.
+    pub title: Option<String>,
+}
+
+/// An attached file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attachment {
+    /// Its file name.
+    pub name: String,
+    /// Its media type, such as `font/ttf` or `image/jpeg`.
+    pub media_type: String,
+    /// Its size in bytes.
+    pub size: u64,
+}
