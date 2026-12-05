@@ -25,6 +25,8 @@
 //!   (Dolby's specifications for ISO media files and MPEG-2 transport streams).
 //! - [`lpcm_bluray`]: the header before Blu-ray's LPCM samples, learned by observation, as its
 //!   specification isn't free.
+//! - [`mpeg2`]: MPEG-2 video's sequence header and extensions, learned by observation, as
+//!   ITU-T H.262 is available only behind an account.
 
 #![forbid(unsafe_code)]
 
@@ -42,6 +44,7 @@ pub mod flac;
 pub mod h264;
 pub mod hevc;
 pub mod lpcm_bluray;
+pub mod mpeg2;
 pub mod nal;
 pub mod opus;
 #[cfg(test)]

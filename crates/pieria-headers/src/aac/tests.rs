@@ -274,3 +274,92 @@ fn leaves_unobserved_program_forms_unknown() {
     f.extend([(0, 4), (0, 1), (0, 1), (0, 1), (1, 5), (1, 5), (0, 8)]);
     assert!(parse_audio_specific_config(&fields(&f)).is_err());
 }
+
+#[test]
+fn reads_he_aac_v2s_explicit_form() {
+    // Object type 29, a 22050 core in mono, the output rate 44100, the core's type 2.
+    let c =
+        parse_audio_specific_config(&fields(&[(29, 5), (7, 4), (1, 4), (4, 4), (2, 5), (0, 3)]))
+            .unwrap();
+    assert_eq!(
+        (c.object_type, c.sample_rate, c.sbr_sample_rate, c.ps, c.sbr),
+        (2, 22_050, Some(44_100), true, Some(true))
+    );
+}
+
+#[test]
+fn says_whether_the_config_signals_sbr() {
+    // ffmpeg's LC config says no; Apple's HE-AAC says yes; Apple's LC config says nothing.
+    assert_eq!(config("118856e500").sbr, Some(false));
+    assert_eq!(config("131056e598").sbr, Some(true));
+    assert_eq!(config("1190").sbr, None);
+}
+
+/// A frame's raw data: `audio` bits standing for its audio, then `fills` (each a 4-bit
+/// extension type and its payload bytes), then the end element and the padding to a byte,
+/// all ones if `ones`.
+fn raw_frame(audio: u32, fills: &[(u64, usize)], ones: bool) -> Vec<u8> {
+    let mut f: Vec<(u64, u32)> = vec![(0b0110_1001_1011_0011 & ((1 << audio) - 1), audio)];
+    let mut used = audio;
+    for &(kind, bytes) in fills {
+        f.push((0b110, 3));
+        f.push((u64::try_from(bytes).unwrap(), 4));
+        f.push((kind, 4));
+        f.push((
+            0xA5A5_A5A5 & ((1 << (8 * bytes - 4)) - 1),
+            u32::try_from(8 * bytes - 4).unwrap(),
+        ));
+        used += 7 + 8 * u32::try_from(bytes).unwrap();
+    }
+    f.push((0b111, 3));
+    used += 3;
+    let pad = (8 - used % 8) % 8;
+    f.push((if ones { (1 << pad) - 1 } else { 0 }, pad));
+    fields(&f)
+}
+
+#[test]
+fn finds_sbr_data_at_a_frames_end() {
+    // SBR data (13) or SBR data with a CRC (14) right before the end element, with every
+    // amount of padding after it, zero as Apple's encoder writes it or not as Fraunhofer's.
+    for audio in 8..16 {
+        assert!(sbr_at_end(&raw_frame(audio, &[(13, 3)], false)), "{audio}");
+        assert!(sbr_at_end(&raw_frame(audio, &[(14, 3)], true)), "{audio}");
+    }
+    // A padding fill element after the SBR data.
+    assert!(sbr_at_end(&raw_frame(12, &[(13, 3), (1, 2)], false)));
+    // Only a padding fill element, or none.
+    assert!(!sbr_at_end(&raw_frame(12, &[(1, 3)], false)));
+    assert!(!sbr_at_end(&raw_frame(12, &[], false)));
+    assert!(!sbr_at_end(&[]));
+    // An end element in a frame's first bits, as fuzzing found: nothing comes before it.
+    assert!(!sbr_at_end(&[0xE0]));
+}
+
+#[test]
+fn tells_sbr_from_most_frames_only_for_mono_and_stereo() {
+    let with = raw_frame(12, &[(13, 3)], false);
+    let without = raw_frame(12, &[(1, 3)], false);
+    let stream = |hits: usize, total: usize| -> Vec<&[u8]> {
+        (0..total)
+            .map(|i| {
+                if i < hits {
+                    with.as_slice()
+                } else {
+                    without.as_slice()
+                }
+            })
+            .collect()
+    };
+    assert_eq!(sbr_in_frames(2, stream(8, 16)), Some(true));
+    assert_eq!(sbr_in_frames(1, stream(16, 16)), Some(true));
+    assert_eq!(sbr_in_frames(2, stream(2, 16)), Some(false));
+    assert_eq!(sbr_in_frames(2, stream(4, 16)), None, "between");
+    assert_eq!(sbr_in_frames(2, stream(7, 7)), None, "too few frames");
+    assert_eq!(sbr_in_frames(6, stream(16, 16)), None, "5.1");
+    // Only the first 16 count.
+    assert_eq!(
+        sbr_in_frames(2, stream(0, 40).into_iter().chain(stream(40, 40))),
+        Some(false)
+    );
+}

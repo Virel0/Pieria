@@ -44,10 +44,11 @@ pub(crate) enum Setup<'a> {
 
 /// The details of an audio stream of `codec`, from its `setup` data, its first `frame` if the
 /// codec keeps its description there, and what the container says.
-pub(crate) fn audio(codec: &Codec, setup: Setup<'_>, frame: Option<&[u8]>, c: Container) -> Audio {
+pub(crate) fn audio(codec: &Codec, setup: Setup<'_>, frames: &[&[u8]], c: Container) -> Audio {
+    let frame = frames.first().copied();
     let from_codec = match (codec, setup) {
-        (Codec::Aac, Setup::AacConfig(d)) => aac_details(d),
-        (Codec::Aac, Setup::None) => frame.and_then(adts_details),
+        (Codec::Aac, Setup::AacConfig(d)) => aac_details(d, frames),
+        (Codec::Aac, Setup::None) => adts_details(frames),
         (Codec::Pcm, Setup::BluRayLpcm(d)) => lpcm_bluray_details(d),
         (Codec::Ac3, Setup::Dac3(d)) => dac3_details(d).or_else(|| frame.and_then(dolby)),
         (Codec::Eac3, Setup::Dec3(d)) => dec3_details(d).or_else(|| frame.and_then(dolby)),
@@ -85,42 +86,67 @@ pub(crate) fn audio(codec: &Codec, setup: Setup<'_>, frame: Option<&[u8]>, c: Co
     a
 }
 
-fn aac_details(private: &[u8]) -> Option<Audio> {
+fn aac_details(private: &[u8], frames: &[&[u8]]) -> Option<Audio> {
     let c = aac::parse_audio_specific_config(private).ok()?;
-    let profile = match (c.object_type, c.sbr_sample_rate, c.ps) {
-        (2, Some(_), true) => AudioProfile::HeAacV2,
-        (2, Some(_), false) => AudioProfile::HeAac,
-        (2, None, _) => AudioProfile::AacLc,
-        (23, ..) => AudioProfile::AacLd,
-        (39, ..) => AudioProfile::AacEld,
+    // Without a signal in the config, a stream may still carry SBR in its frames alone.
+    let sbr = c
+        .sbr
+        .or_else(|| aac::sbr_in_frames(c.channels?, frames.iter().copied()));
+    aac_audio(
+        c.object_type,
+        c.sample_rate,
+        c.channels,
+        sbr,
+        c.sbr_sample_rate,
+        c.ps,
+    )
+}
+
+/// AAC from ADTS frames: the header describes only the core, and the frames' raw data tells
+/// whether SBR is there.
+fn adts_details(frames: &[&[u8]]) -> Option<Audio> {
+    let h = aac::parse_adts(frames.first()?).ok()?;
+    let raw = frames.iter().filter_map(|f| {
+        let h = aac::parse_adts(f).ok()?;
+        f.get(h.header_size..h.frame_length)
+    });
+    let sbr = h.channels.and_then(|ch| aac::sbr_in_frames(ch, raw));
+    aac_audio(h.object_type, h.sample_rate, h.channels, sbr, None, false)
+}
+
+/// AAC's details from its object type, core and SBR, signalled or found in its frames.
+/// - With SBR the output rate is the signalled one, else twice the core's for cores up to
+///   24 kHz, as in every such file observed; above that it isn't told.
+/// - A mono core with SBR may carry parametric stereo without signalling it, as one observed
+///   file did, so unless the config signals it, the profile and channels aren't told.
+/// - Without knowing about SBR, only a count of two channels or more is told, as only a mono
+///   core can become stereo.
+fn aac_audio(
+    object_type: u8,
+    core_rate: u32,
+    core_channels: Option<u8>,
+    sbr: Option<bool>,
+    sbr_rate: Option<u32>,
+    ps: bool,
+) -> Option<Audio> {
+    let output_rate = sbr_rate.or((core_rate <= 24_000).then(|| core_rate.saturating_mul(2)));
+    let channels = core_channels.map(u32::from);
+    let (profile, sample_rate, channels) = match (object_type, sbr, ps) {
+        (2, Some(true), true) => (Some(AudioProfile::HeAacV2), output_rate, Some(2)),
+        (2, Some(true), false) if core_channels == Some(1) => (None, output_rate, None),
+        (2, Some(true), false) => (Some(AudioProfile::HeAac), output_rate, channels),
+        (2, Some(false), _) => (Some(AudioProfile::AacLc), Some(core_rate), channels),
+        (2, None, _) => (None, None, channels.filter(|c| *c >= 2)),
+        (23, ..) => (Some(AudioProfile::AacLd), Some(core_rate), channels),
+        (39, ..) => (Some(AudioProfile::AacEld), Some(core_rate), channels),
         _ => return None,
     };
     Some(Audio {
-        sample_rate: Some(c.sbr_sample_rate.unwrap_or(c.sample_rate)),
-        channels: if c.ps {
-            Some(2)
-        } else {
-            c.channels.map(u32::from)
-        },
+        sample_rate,
+        channels,
         speakers: None,
         bit_depth: None,
-        profile: Some(profile),
-        atmos: Some(false),
-        dts_x: None,
-    })
-}
-
-/// AAC from an ADTS frame header, which describes only the core: HE-AAC's SBR and PS aren't
-/// in it, so neither the profile nor the output rate can be told, and a mono core may be
-/// HE-AACv2's stereo. Only a count of two channels or more is given.
-fn adts_details(frame: &[u8]) -> Option<Audio> {
-    let h = aac::parse_adts(frame).ok()?;
-    Some(Audio {
-        sample_rate: None,
-        channels: h.channels.filter(|c| *c >= 2).map(u32::from),
-        speakers: None,
-        bit_depth: None,
-        profile: None,
+        profile,
         atmos: Some(false),
         dts_x: None,
     })

@@ -2,7 +2,7 @@
 //! default edition's chapters and its attachments.
 
 use pieria_core::{Error, Limits, Source};
-use pieria_headers::dolby_vision;
+use pieria_headers::{aac, dolby_vision};
 use pieria_mkv::{Interlacing, Matroska, Track, TrackKind};
 
 use crate::report::{
@@ -29,21 +29,31 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
         })
         .map(|t| t.number)
         .collect();
-    let frames = if wanted.is_empty() {
-        Vec::new()
-    } else {
-        pieria_mkv::first_frames(source, &mkv, &wanted, FRAMES, limits)?
-    };
+    // AAC tracks get more, as whether they carry SBR may show only in their frames.
+    let (aac, others): (Vec<u64>, Vec<u64>) = wanted.into_iter().partition(|&n| {
+        mkv.tracks
+            .iter()
+            .any(|t| t.number == n && Codec::from_matroska(&t.codec_id) == Codec::Aac)
+    });
+    let mut frames = Vec::new();
+    for (tracks, count) in [(others, FRAMES), (aac, aac::SBR_FRAMES)] {
+        if !tracks.is_empty() {
+            frames.extend(pieria_mkv::first_frames(
+                source, &mkv, &tracks, count, limits,
+            )?);
+        }
+    }
     let streams = mkv
         .tracks
         .iter()
         .enumerate()
         .map(|(index, t)| {
-            let frame = frames
+            let own: Vec<&[u8]> = frames
                 .iter()
-                .find(|f| f.track == t.number)
-                .map(|f| f.data.as_slice());
-            stream(index, t, frame)
+                .filter(|f| f.track == t.number)
+                .map(|f| f.data.as_slice())
+                .collect();
+            stream(index, t, &own)
         })
         .collect();
     let duration_ns = mkv.info.duration_ns;
@@ -83,8 +93,9 @@ fn needs_frames(codec: &Codec) -> bool {
     )
 }
 
-fn stream(index: usize, t: &Track, frame: Option<&[u8]>) -> Stream {
+fn stream(index: usize, t: &Track, frames: &[&[u8]]) -> Stream {
     let codec = Codec::from_matroska(&t.codec_id);
+    let frame = frames.first().copied();
     let details = match t.kind {
         TrackKind::Video => Details::Video(video_details(&codec, t, frame)),
         TrackKind::Audio => {
@@ -106,7 +117,7 @@ fn stream(index: usize, t: &Track, frame: Option<&[u8]>) -> Stream {
                 Codec::Flac => audio::Setup::FlacStream(private),
                 _ => audio::Setup::None,
             };
-            Details::Audio(audio::audio(&codec, setup, frame, container))
+            Details::Audio(audio::audio(&codec, setup, frames, container))
         }
         TrackKind::Subtitle => Details::Subtitle(Subtitle {
             text: codec.is_text(),
@@ -133,6 +144,9 @@ fn video_details(codec: &Codec, t: &Track, frame: Option<&[u8]>) -> Video {
         Codec::H264 => video::h264(&t.codec_private),
         Codec::Hevc => video::hevc(&t.codec_private),
         Codec::Av1 => video::av1(&t.codec_private, frame),
+        Codec::Mpeg2Video => {
+            video::mpeg2(&[t.codec_private.as_slice(), frame.unwrap_or_default()].concat())
+        }
         _ => None,
     }
     .unwrap_or_default();

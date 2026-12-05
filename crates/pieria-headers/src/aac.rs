@@ -20,8 +20,9 @@ pub const SAMPLE_RATES: [u32; 13] = [
 const SBR_EXTENSION: u64 = 0x2B7;
 const PS_EXTENSION: u64 = 0x548;
 
-/// The object type that starts the explicit form of HE-AAC's signal.
+/// The object types that start the explicit form of HE-AAC's signal, and HE-AACv2's.
 const EXPLICIT_SBR: u8 = 5;
+const EXPLICIT_PS: u8 = 29;
 
 /// What an AudioSpecificConfig says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +45,10 @@ pub struct AacConfig {
     pub sbr_sample_rate: Option<u32>,
     /// HE-AACv2: whether parametric stereo makes stereo from a mono core.
     pub ps: bool,
+    /// Whether the config signals SBR (HE-AAC): yes in the explicit forms and when its SBR
+    /// extension says so, no when that extension says no, and unknown when it says nothing, as
+    /// a stream may then carry SBR in its frames alone ([`sbr_in_frames`]).
+    pub sbr: Option<bool>,
 }
 
 /// What an ADTS frame header says.
@@ -73,10 +78,11 @@ pub fn parse_audio_specific_config(data: &[u8]) -> Result<AacConfig, Error> {
     let mut object_type = read_object_type(&mut r)?;
     let sample_rate = rate(bits(&mut r, 4)?)?;
     let channel_configuration = bits(&mut r, 4)?;
-    // The explicit form of HE-AAC: object type 5, the core's rate and channels, the output
-    // rate, then the core's own object type.
+    // The explicit form of HE-AAC: object type 5 (29 for HE-AACv2), the core's rate and
+    // channels, the output rate, then the core's own object type.
     let mut explicit_sbr = None;
-    if object_type == EXPLICIT_SBR {
+    let explicit_ps = object_type == EXPLICIT_PS;
+    if object_type == EXPLICIT_SBR || explicit_ps {
         explicit_sbr = Some(rate(bits(&mut r, 4)?)?);
         object_type = read_object_type(&mut r)?;
     }
@@ -86,7 +92,8 @@ pub fn parse_audio_specific_config(data: &[u8]) -> Result<AacConfig, Error> {
         channel_configuration,
         channels: channels(channel_configuration),
         sbr_sample_rate: explicit_sbr,
-        ps: false,
+        ps: explicit_ps,
+        sbr: explicit_sbr.map(|_| true),
     };
     // Only AAC LC configs were observed with anything after the channels: 3 bits always 0, a
     // program configuration if the channel configuration is 0, then the extensions.
@@ -107,7 +114,9 @@ pub fn parse_audio_specific_config(data: &[u8]) -> Result<AacConfig, Error> {
     {
         return Ok(config);
     }
-    if r.read_bit()? {
+    let signalled = r.read_bit()?;
+    config.sbr = Some(signalled);
+    if signalled {
         config.sbr_sample_rate = Some(rate(bits(&mut r, 4)?)?);
         if r.bits_left() >= 12 && r.read_bits(11)? == PS_EXTENSION {
             config.ps = r.read_bit()?;
@@ -159,6 +168,107 @@ fn program_config(r: &mut BitReader<'_>, config_rate: u32) -> Result<Option<u8>,
     let comment = r.read_bits(8)?;
     r.skip_bits(8 * comment)?;
     Ok(Some(channels))
+}
+
+/// Fill elements of SBR data, by the extension type that starts their payload: SBR data, and
+/// SBR data with a CRC.
+const SBR_FILL_TYPES: [u64; 2] = [13, 14];
+
+/// Whether an AAC frame's raw data ends with SBR data, as HE-AAC's mono and stereo frames were
+/// observed to: an end element (`111`), followed by up to 7 bits of padding, and right before
+/// it a fill element (`110`, a 4-bit count, 8 more bits when that's 15) whose payload, starting
+/// with SBR's extension type, ends exactly at the end element. Padding fill elements of other
+/// types may come between. The frame's audio data before them isn't read.
+pub fn sbr_at_end(raw: &[u8]) -> bool {
+    let total = raw.len().saturating_mul(8);
+    (0..8).any(|pad| {
+        let Some(stop) = total.checked_sub(pad + 3) else {
+            return false;
+        };
+        bits_at(raw, stop, 3) == Some(0b111) && fill_chain_has_sbr(raw, stop)
+    })
+}
+
+/// Whether a chain of up to 3 fill elements ending at bit `stop` includes SBR data.
+fn fill_chain_has_sbr(raw: &[u8], mut stop: usize) -> bool {
+    for _ in 0..3 {
+        let found = fills_ending_at(raw, stop);
+        if found.iter().any(|(_, kind)| SBR_FILL_TYPES.contains(kind)) {
+            return true;
+        }
+        match found.as_slice() {
+            [(start, _)] => stop = *start,
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// The fill elements whose payload ends exactly at bit `stop`: each one's start and the
+/// extension type its payload starts with.
+fn fills_ending_at(raw: &[u8], stop: usize) -> Vec<(usize, u64)> {
+    let mut out = Vec::new();
+    for count in 1..270usize {
+        let escaped = count >= 15;
+        let head = if escaped { 15 } else { 7 };
+        let Some(start) = stop.checked_sub(8 * count + head) else {
+            break;
+        };
+        if bits_at(raw, start, 3) != Some(0b110) {
+            continue;
+        }
+        let written = bits_at(raw, start + 3, 4);
+        let matches = if escaped {
+            written == Some(15) && bits_at(raw, start + 7, 8).map(|e| 14 + e) == Some(count as u64)
+        } else {
+            written == Some(count as u64)
+        };
+        if matches && let Some(kind) = bits_at(raw, start + head, 4) {
+            out.push((start, kind));
+        }
+    }
+    out
+}
+
+/// `n` bits (at most 8) of `data` from bit `at`, most significant first.
+fn bits_at(data: &[u8], at: usize, n: usize) -> Option<u64> {
+    (at..at + n).try_fold(0, |v, i| {
+        let byte = data.get(i / 8)?;
+        Some((v << 1) | u64::from((byte >> (7 - i % 8)) & 1))
+    })
+}
+
+/// How many of a stream's first frames [`sbr_in_frames`] looks at, and needs at least.
+pub const SBR_FRAMES: usize = 16;
+const SBR_MIN_FRAMES: usize = 8;
+
+/// Whether a stream whose core has `core_channels` channels carries SBR, from its first
+/// frames' raw data: yes when at least half end with SBR data (every mono or stereo HE-AAC
+/// stream observed had 10 or more of 16), no when at most one in eight does (no plain AAC
+/// stream had more than 1 of 16), unknown between, or with fewer than 8 frames. Unknown for
+/// more than two channels: their frames put other elements last, so SBR doesn't show there.
+pub fn sbr_in_frames<'a>(
+    core_channels: u8,
+    frames: impl IntoIterator<Item = &'a [u8]>,
+) -> Option<bool> {
+    if !matches!(core_channels, 1 | 2) {
+        return None;
+    }
+    let (mut n, mut hits) = (0, 0);
+    for frame in frames.into_iter().take(SBR_FRAMES) {
+        n += 1;
+        hits += usize::from(sbr_at_end(frame));
+    }
+    if n < SBR_MIN_FRAMES {
+        return None;
+    }
+    if 2 * hits >= n {
+        Some(true)
+    } else if 8 * hits <= n {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 /// Reads the ADTS frame header `data` starts with.
