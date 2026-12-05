@@ -120,6 +120,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "ac3_threads"
+path = "fuzz_targets/ac3_threads.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "flac_encode"
 path = "fuzz_targets/flac_encode.rs"
 test = false
