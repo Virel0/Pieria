@@ -1,0 +1,67 @@
+use super::*;
+
+fn block(start_ms: i64, data: &[u8]) -> Block<'_> {
+    Block {
+        start_ns: start_ms * 1_000_000,
+        duration_ns: 1_000_000_000,
+        data,
+    }
+}
+
+fn texts(subtitles: &Subtitles) -> Vec<(u64, &str)> {
+    subtitles
+        .events
+        .iter()
+        .map(|e| (e.read_order, e.text.as_str()))
+        .collect()
+}
+
+#[test]
+fn reads_subrip_and_webvtt_blocks_by_start_time() {
+    let limits = Limits::default();
+    let blocks = [
+        block(2000, b"<i>b</i>"),
+        block(1000, b"a\r\nline"),
+        block(3000, b"\xFF"),
+    ];
+    let srt = from_matroska("S_TEXT/UTF8", &[], blocks, &limits).unwrap();
+    assert!(srt.script.is_none());
+    assert_eq!(texts(&srt), vec![(0, "a\\Nline"), (1, "{\\i1}b{\\i0}")]);
+    let vtt = from_matroska("S_TEXT/WEBVTT", &[], [block(0, b"&amp;<b>x</b>")], &limits).unwrap();
+    assert_eq!(texts(&vtt), vec![(0, "&{\\b1}x{\\b0}")]);
+    // WebM's form puts the cue's identifier and settings first.
+    let webm = [block(0, b"id\nline:0\n<i>x</i>\ny")];
+    let webm = from_matroska("D_WEBVTT/SUBTITLES", &[], webm, &limits).unwrap();
+    assert_eq!(texts(&webm), vec![(0, "{\\i1}x{\\i0}\\Ny")]);
+}
+
+#[test]
+fn reads_ass_blocks_with_the_codec_privates_script() {
+    let private = b"[Script Info]\r\n[V4+ Styles]\r\n[Events]\r\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\r\n";
+    let blocks = [
+        block(0, b"1,0,Default,,0,0,0,,second"),
+        block(500, b"0,1,Sign,,0,0,0,,first"),
+        block(900, b"no fields"),
+    ];
+    let ass = from_matroska("S_TEXT/ASS", private, blocks, &Limits::default()).unwrap();
+    assert_eq!(texts(&ass), vec![(1, "second"), (0, "first")]);
+    assert_eq!(ass.script.unwrap().header.len(), 4);
+}
+
+#[test]
+fn refuses_other_codecs_and_too_many_blocks() {
+    let limits = Limits::default();
+    assert!(matches!(
+        from_matroska("S_HDMV/PGS", &[], [], &limits),
+        Err(Error::Unsupported { .. })
+    ));
+    let tight = Limits {
+        max_elements: 1,
+        ..limits
+    };
+    let blocks = [block(0, b"a"), block(1, b"b")];
+    assert!(matches!(
+        from_matroska("S_TEXT/UTF8", &[], blocks, &tight),
+        Err(Error::TooLarge { .. })
+    ));
+}

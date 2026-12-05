@@ -96,6 +96,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pieria-subs"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
+]
+
+[[package]]
 name = "pieria-ts"
 version = "0.0.0"
 dependencies = [
