@@ -6,7 +6,8 @@
 //! back into the same types. `pieria keyframes FILE [STREAM]` prints a video stream's
 //! [`KeyframeList`](pieria_probe::KeyframeList) the same way: the stream at that place in the
 //! report's streams, or the first video stream. `pieria remux FILE DIR ...` copies a video and
-//! an audio stream into HLS segments in a folder (see [`remux`]).
+//! an audio stream into HLS segments in a folder (see [`remux`]). `pieria loudness FILE
+//! [STREAM]` measures an audio stream's loudness (see [`loudness`]).
 //!
 //! The exit status says what went wrong, so a host can tell a file it should give to another
 //! tool from one nothing can read:
@@ -23,6 +24,7 @@
 #![forbid(unsafe_code)]
 
 mod fonts;
+mod loudness;
 mod remux;
 mod subtitles;
 mod tracks;
@@ -37,6 +39,8 @@ const USAGE: &str = "usage: pieria probe FILE
        pieria keyframes FILE [STREAM]
        pieria subtitles FILE [STREAM] --to webvtt|ass|original
        pieria fonts FILE [DIR]
+       pieria loudness FILE [STREAM]
+       pieria loudness --album FILE...
        pieria remux FILE DIR --video N [--audio N] --starts NS,NS,... [--from SEGMENT]
                     [--format fmp4|ts] [--offset-ms MS] [--dolby-vision]
        pieria --version
@@ -84,6 +88,7 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
         [command, rest @ ..] if command == "subtitles" => subtitles::run(rest),
         [command, file] if command == "fonts" => fonts::run(file, None),
         [command, file, dir] if command == "fonts" => fonts::run(file, Some(dir)),
+        [command, rest @ ..] if command == "loudness" => loudness::run(rest),
         [command, rest @ ..] if command == "remux" => {
             let options = remux::options(rest).ok_or(Failure::new(2, USAGE.trim_end()))?;
             remux::remux(&options)

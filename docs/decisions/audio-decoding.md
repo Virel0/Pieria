@@ -1,0 +1,49 @@
+Decision: `pieria-audio` decodes one audio stream of a file with the decoder its codec needs and
+hands it out a planar block at a time, with the speaker each channel feeds. It reads FLAC, WAV,
+RF64, BW64, AIFF and AIFF-C files and raw AC-3, E-AC-3 and DTS streams, told by their first bytes,
+and every other file through `pieria_probe`, which names the container and the stream's codec:
+FLAC in Matroska and MP4; PCM in Matroska, QuickTime (`raw `, `twos`, `sowt`, `in24`, `in32`,
+`fl32`, `fl64`) and Blu-ray transport streams; AC-3 and E-AC-3 in Matroska, MP4 and transport
+streams; DTS in Matroska, MP4 and transport streams. A stream is chosen by its place in the probe's
+report, or is the first audio stream, as ffmpeg's `-map 0:a:0` chooses it. A transport stream's
+AC-3, E-AC-3 and DTS are decoded as one run of bytes, whatever PES packets they were cut into
+(`pieria_ts::each_payload`), and its Blu-ray LPCM a packet at a time.
+
+Everything else is refused as unsupported, so a host hands the file to ffmpeg: codecs without a
+Pieria decoder (AAC, MP3, Opus, Vorbis, ALAC, TrueHD and the rest); DTS whose core carries an
+extension (XCH, X96, XXCH) or comes with a DTS-HD substream, as probed (DTS ES, 96/24, HD High
+Resolution, HD Master Audio, Express) or as found in a frame; QuickTime's `lpcm` and MP4's
+`ipcm` and `fpcm` PCM; PCM in a fragmented movie; Blu-ray LPCM 7.1; and a stream whose sample
+rate or channels change part way, which `pieria-loudness` refuses.
+
+Audio is cut as ffmpeg cuts what it decodes before its filters see it
+(`docs/observations/audio-decoding.md`). Matroska: the track's codec delay is dropped from the
+start, and a block's DiscardPadding (RFC 9559, read by `pieria-mkv` as `Frame::discard_padding`)
+from that block's end; padding at a block's start, a negative value, was never seen and isn't
+applied. MP4: the first edit that shows media gives the start, from which samples are dropped,
+and the end, in the sample tables' times: samples that start after it are left out, and the
+part of the last one past it is dropped from what it decodes to. AC-3 and E-AC-3 samples are cut
+to their length in the tables, as ffmpeg knows their frames last 1,536 samples; DTS samples keep
+what they decode to past it, as ffmpeg's do. PCM in QuickTime is cut to the edit exactly. A
+frame that doesn't decode is stepped over, as ffmpeg steps over it: a container's packet whole,
+a raw stream's one byte at a time until a frame decodes; a stream in which no frame decodes is
+an error, and what Pieria doesn't decode stops the stream as unsupported.
+
+Speakers come from the stream where it gives them: AC-3's and DTS's channel locations, a WAV
+file's channel mask, FLAC's default order, AIFF's for one to three channels, and Blu-ray LPCM's
+stored orders by channel code as observed. PCM in Matroska and QuickTime, and files with no mask,
+give none (0 per channel).
+
+Why: Melete's loudness, ReplayGain and analysis jobs decode a file's first audio stream with
+ffmpeg; moving them to Pieria needs the same audio, sample for sample, or the numbers move.
+Matching ffmpeg's cuts, observed on files ffmpeg wrote and on edit lists changed by hand, keeps
+sample counts equal on every file ffmpeg writes. Two of its cuts weren't followed, as they depend
+on how its readers split packets rather than on the file: FLAC in MP4 with an edit starting a
+few thousand samples in (it dropped 1,024 or 3,072 more than the edit says), and PCM in
+QuickTime with an edit ending early (it kept up to 1,023 samples past the end); ffmpeg writes
+neither. Refusing rather than guessing keeps a host's fallback to ffmpeg honest: a DTS core
+decoded where ffmpeg decodes its lossless extension, or a 7.1 order not observed, would give
+other numbers without saying so. Decoding a transport stream's frames as one run of bytes
+doesn't depend on how a muxer cut them into packets.
+
+Date: 2026-12-05

@@ -1,0 +1,67 @@
+//! The speaker each decoded channel feeds, as one bit of a `pieria_probe::speakers` mask, or 0
+//! where the stream doesn't say.
+
+use pieria_probe::speakers::{C, CS, L, LFE1, LS, LSR, LSS, R, RS, RSR, RSS, from_ac3};
+
+/// The speakers of the channels of an AC-3 or DTS frame whose channels are `locations`, a
+/// `pieria_headers::ac3::location` mask, in the order both decoders give them: by location bit,
+/// highest first, a pair's left channel first (the lower speaker bit, in every pair).
+pub(crate) fn from_locations(locations: u16) -> Vec<u32> {
+    let mut order = Vec::with_capacity(16);
+    for bit in (0..16).rev().map(|b| 1u16 << b) {
+        if locations & bit == 0 {
+            continue;
+        }
+        let speakers = from_ac3(bit);
+        let left = speakers.isolate_lowest_one();
+        order.push(left);
+        if speakers != left {
+            order.push(speakers & !left);
+        }
+    }
+    order
+}
+
+/// The speakers of FLAC's default channel assignment for `channels` channels (RFC 9639,
+/// section 9.1.3), in order, as `pieria_probe::speakers::from_xiph` names them; unknown past
+/// eight.
+pub(crate) fn xiph(channels: u8) -> Vec<u32> {
+    let order: &[u32] = match channels {
+        1 => &[C],
+        2 => &[L, R],
+        3 => &[L, R, C],
+        4 => &[L, R, LS, RS],
+        5 => &[L, R, C, LS, RS],
+        6 => &[L, R, C, LFE1, LS, RS],
+        7 => &[L, R, C, LFE1, CS, LSS, RSS],
+        8 => &[L, R, C, LFE1, LSR, RSR, LSS, RSS],
+        _ => return unknown(channels),
+    };
+    order.to_vec()
+}
+
+/// The speakers of a Blu-ray LPCM stream's channels, as stored, by its channel code: the
+/// orders `docs/observations/pcm-in-containers.md` records. `None` for 7.1 (code 11), whose
+/// order wasn't observed.
+pub(crate) fn blu_ray(code: u8) -> Option<Vec<u32>> {
+    let order: &[u32] = match code {
+        1 => &[C],
+        3 => &[L, R],
+        4 => &[L, R, C],
+        6 => &[L, R, C, CS],
+        7 => &[L, R, LS, RS],
+        8 => &[L, R, C, LS, RS],
+        9 => &[L, R, C, LS, RS, LFE1],
+        10 => &[L, R, C, LSS, LSR, RSR, RSS],
+        _ => return None,
+    };
+    Some(order.to_vec())
+}
+
+/// `channels` channels whose speakers aren't known.
+pub(crate) fn unknown(channels: u8) -> Vec<u32> {
+    vec![0; usize::from(channels)]
+}
+
+#[cfg(test)]
+mod tests;

@@ -18,6 +18,13 @@ nine days of audio by default), and the range's bins take a fixed 68 KB. ReplayG
 integrated loudness, its peak the true peak as a fraction of full scale, as Melete writes
 them; an album is measured as its tracks played one after another.
 
+`measure_file` measures a file's audio stream as `pieria-audio` decodes it, each channel by the
+speaker it feeds: LFE channels left out; back, side and top back channels at 1.41; front, wide,
+top front and unnamed ones at 1. A stream that names no speakers counts as ffmpeg's default
+layout for its channel count (3 as 2.1, 4 as 4.0, 5 as 5.0, 6 as 5.1, 7 as 6.1, 8 as 7.1;
+`docs/observations/audio-decoding.md`). The values follow ffmpeg's `ebur128` filter, not the
+`loudnorm` filter Melete runs today, where the two differ.
+
 `ebur128` was vetted before use. Licence: MIT, a port of libebur128 (MIT) with both copyrights
 in its licence; it pulls in `bitflags` 1.3.2, `dasp_frame` and `dasp_sample` 0.11 and
 `smallvec` 1.16.6, all MIT or Apache-2.0. Upkeep: one maintainer, releases from 2020 to
@@ -41,6 +48,9 @@ loudness within 0.01 LU of ffmpeg where the histogram drifted 0.05 LU. The crate
 kept although, on content with energy near the top of the band at 44.1 and 48 kHz, it reads up
 to 0.18 dB under ffmpeg's, itself under the band-limited peak: a flatter oversampling filter
 would be Pieria's own code and cost time, for a value Melete uses only to keep ReplayGain from
-clipping and trailers under −2 dBTP.
+clipping and trailers under −2 dBTP. `loudnorm` measures after resampling to 192 kHz and leaves
+out 7.1's last two channels whatever they are; on music-like audio it agrees with `ebur128`
+within 0.1 LU, but it reads up to 0.2 LU lower on audio with energy near the top of the band or
+at low rates and over 1 LU lower on 7.1, so BS.1770 as `ebur128` applies it is the reference.
 
 Date: 2026-12-05

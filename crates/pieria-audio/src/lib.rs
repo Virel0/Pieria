@@ -1,0 +1,115 @@
+//! Decoding one audio stream of any file Pieria reads, with the decoder its codec needs, for
+//! jobs on decoded audio such as loudness.
+//!
+//! [`each_block`] opens a file, picks an audio stream by its place in `pieria_probe`'s report
+//! (or the first), and hands its audio to the caller a planar block at a time, as Pieria's
+//! decoders give it: integers from FLAC and PCM, floats from AC-3, E-AC-3, DTS and float PCM.
+//! With each block come the speakers its channels feed. The containers and codecs:
+//!
+//! - **FLAC** (`pieria-flac`): FLAC files, and FLAC in Matroska and MP4.
+//! - **PCM** (`pieria-pcm`): WAV, RF64, BW64, AIFF and AIFF-C files, PCM in Matroska and
+//!   QuickTime, and Blu-ray LPCM in transport streams.
+//! - **AC-3 and E-AC-3** (`pieria-ac3`): raw streams, and in Matroska, MP4 and transport
+//!   streams.
+//! - **DTS** (`pieria-dts`): the core alone, raw and in Matroska, MP4 and transport streams.
+//!
+//! Anything else is refused as [`Error::Unsupported`], so a host can hand the file to another
+//! tool: other codecs, DTS with extensions to its core, which ffmpeg decodes to other audio,
+//! and Blu-ray LPCM 7.1, whose channel order wasn't observed. Audio is cut as ffmpeg cuts what
+//! it decodes: Matroska's codec delay and an MP4 edit list's start are dropped, and an edit
+//! list's end ends the stream. `docs/decisions/audio-decoding.md` says why, and
+//! `docs/observations/audio-decoding.md` what was observed.
+
+#![forbid(unsafe_code)]
+
+mod frames;
+mod matroska;
+mod mp4;
+mod native;
+mod sink;
+mod speakers;
+mod ts;
+
+use std::ops::ControlFlow;
+
+use pieria_core::{Error, Limits, Source};
+pub use pieria_pcm::Audio;
+use pieria_probe::{AudioProfile, Codec, Container, Details};
+
+use crate::native::Native;
+use crate::sink::{Sink, Trim};
+
+/// What [`each_block`] decoded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Decoded {
+    /// The stream's codec.
+    pub codec: Codec,
+    /// Samples per channel handed out.
+    pub samples: u64,
+}
+
+/// Decodes audio stream `stream` of the file in `source` (its place in `pieria_probe`'s report;
+/// 0 for a file that is one stream), or its first audio stream, calling `each` with every block
+/// in order, until the stream ends or `each` says to stop, within `limits`. With each block
+/// come the speakers of its channels, one `pieria_probe::speakers` bit each, or 0 where the
+/// stream doesn't say. A frame that doesn't decode is stepped over, as ffmpeg steps over it;
+/// a stream in which none decodes is an error.
+pub fn each_block<S: Source + ?Sized>(
+    source: &S,
+    stream: Option<usize>,
+    limits: &Limits,
+    mut each: impl FnMut(&Audio<'_>, &[u32]) -> Result<ControlFlow<()>, Error>,
+) -> Result<Decoded, Error> {
+    if let Some(native) = Native::sniff(source)? {
+        if stream.is_some_and(|s| s != 0) {
+            return Err(unsupported("a stream the file doesn't have"));
+        }
+        let mut sink = Sink::new(&mut each, Trim::default());
+        native.decode(source, limits, &mut sink)?;
+        let codec = match native {
+            Native::Flac => Codec::Flac,
+            Native::Pcm => Codec::Pcm,
+            Native::Ac3 => Codec::Ac3,
+            Native::Dts => Codec::Dts,
+        };
+        return Ok(Decoded {
+            codec,
+            samples: sink.samples,
+        });
+    }
+    let report = pieria_probe::probe(source, limits)?;
+    let chosen = match stream {
+        Some(index) => report.streams.get(index),
+        None => report
+            .streams
+            .iter()
+            .find(|s| matches!(s.details, Details::Audio(_))),
+    }
+    .ok_or(unsupported("a stream the file doesn't have"))?;
+    let Details::Audio(audio) = &chosen.details else {
+        return Err(unsupported("a stream that isn't audio"));
+    };
+    let decodes = match chosen.codec {
+        Codec::Flac | Codec::Pcm | Codec::Ac3 | Codec::Eac3 => true,
+        Codec::Dts => audio.profile.is_none_or(|p| p == AudioProfile::Dts),
+        _ => false,
+    };
+    if !decodes {
+        return Err(unsupported("a codec Pieria doesn't decode"));
+    }
+    let (id, codec) = (chosen.id, &chosen.codec);
+    let each = &mut each;
+    let samples = match report.container {
+        Container::Matroska | Container::WebM => matroska::decode(source, id, codec, limits, each),
+        Container::Mp4 | Container::QuickTime => mp4::decode(source, id, codec, limits, each),
+        Container::MpegTs => ts::decode(source, id, codec, limits, each),
+    }?;
+    Ok(Decoded {
+        codec: chosen.codec.clone(),
+        samples,
+    })
+}
+
+fn unsupported(what: &'static str) -> Error {
+    Error::Unsupported { at: 0, what }
+}

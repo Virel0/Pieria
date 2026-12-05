@@ -1,0 +1,135 @@
+//! Every container and codec `pieria-audio` decodes, against what ffmpeg decoded from the same
+//! files (`tests/files/make.sh` made both): the same samples per channel, which is what its
+//! filters measure.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "a test stops at the first surprise"
+)]
+
+use std::ops::ControlFlow;
+use std::path::PathBuf;
+
+use pieria_audio::{Audio, Decoded, each_block};
+use pieria_core::{Error, Limits};
+use pieria_probe::Codec;
+
+fn path(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/files")
+        .join(name)
+}
+
+/// Each file's name and the samples per channel ffmpeg decoded from it.
+fn reference() -> Vec<(String, u64)> {
+    let text = std::fs::read_to_string(path("reference.txt")).unwrap();
+    text.lines()
+        .map(|line| {
+            let mut fields = line.split(' ');
+            let name = fields.next().unwrap().to_owned();
+            (name, fields.next().unwrap().parse().unwrap())
+        })
+        .collect()
+}
+
+/// Decodes `name`'s stream `stream`, checking every block as it comes, and says what it
+/// decoded and how many samples per channel came in blocks.
+fn decode(name: &str, stream: Option<usize>) -> Result<(Decoded, u64), Error> {
+    let file = std::fs::File::open(path(name)).unwrap();
+    let mut counted = 0;
+    let decoded = each_block(&file, stream, &Limits::default(), |audio, speakers| {
+        let (channels, len) = match audio {
+            Audio::Int(b) => (b.channels, b.len),
+            Audio::Float(b) => (b.channels, b.len),
+        };
+        assert_eq!(speakers.len(), usize::from(channels), "{name}");
+        assert!(len > 0, "{name}: an empty block");
+        counted += len as u64;
+        Ok(ControlFlow::Continue(()))
+    })?;
+    Ok((decoded, counted))
+}
+
+#[test]
+fn decodes_as_many_samples_as_ffmpeg_from_every_container_and_codec() {
+    let files = reference();
+    assert_eq!(files.len(), 24);
+    for (name, expected) in files {
+        let (decoded, counted) = decode(&name, None).unwrap();
+        assert_eq!((decoded.samples, counted), (expected, expected), "{name}");
+        let codec = match name.split(['.', '-']).next().unwrap() {
+            "flac" => Codec::Flac,
+            "pcm" => Codec::Pcm,
+            "ac3" => Codec::Ac3,
+            "eac3" => Codec::Eac3,
+            _ => Codec::Dts,
+        };
+        // A raw E-AC-3 stream is told from AC-3 only by its frames.
+        if name != "eac3.eac3" {
+            assert_eq!(decoded.codec, codec, "{name}");
+        }
+    }
+}
+
+#[test]
+fn knows_the_speakers_of_a_surround_stream() {
+    use pieria_probe::speakers::{C, L, LFE1, LS, R, RS};
+    let file = std::fs::File::open(path("ac3.ac3")).unwrap();
+    let mut seen = Vec::new();
+    each_block(&file, None, &Limits::default(), |_, speakers| {
+        seen = speakers.to_vec();
+        Ok(ControlFlow::Break(()))
+    })
+    .unwrap();
+    assert_eq!(seen, [L, C, R, LS, RS, LFE1]);
+}
+
+#[test]
+fn stops_when_asked() {
+    let file = std::fs::File::open(path("flac.mka")).unwrap();
+    let mut blocks = 0;
+    let decoded = each_block(&file, Some(0), &Limits::default(), |_, _| {
+        blocks += 1;
+        Ok(ControlFlow::Break(()))
+    })
+    .unwrap();
+    assert_eq!(blocks, 1);
+    assert!(decoded.samples < 4000);
+}
+
+#[test]
+fn refuses_what_it_doesnt_decode_as_unsupported() {
+    // AAC; PCM in MP4's own sample entry; a stream a file doesn't have.
+    for (name, stream) in [("aac.m4a", None), ("pcm.mp4", None), ("flac.flac", Some(1))] {
+        let refused = decode(name, stream).unwrap_err();
+        assert!(
+            matches!(refused, Error::Unsupported { .. }),
+            "{name}: {refused:?}"
+        );
+    }
+    let empty: &[u8] = &[];
+    assert!(matches!(
+        each_block(empty, None, &Limits::default(), |_, _| Ok(
+            ControlFlow::Continue(())
+        )),
+        Err(Error::Unsupported { .. } | Error::Truncated { .. })
+    ));
+}
+
+#[test]
+fn steps_over_damage_in_a_raw_stream() {
+    let clean = std::fs::read(path("ac3.ac3")).unwrap();
+    // The file's frames are 1,152 bytes (192 kbit/s at 32 kHz); junk, with sync words in it,
+    // goes after the second.
+    let mut damaged = clean[..2304].to_vec();
+    damaged.extend([0x0B, 0x77, 0xFF, 0x00, 0x12].repeat(20));
+    damaged.extend(&clean[2304..]);
+    let mut samples = 0;
+    let decoded = each_block(damaged.as_slice(), None, &Limits::default(), |audio, _| {
+        samples += audio.len() as u64;
+        Ok(ControlFlow::Continue(()))
+    })
+    .unwrap();
+    assert_eq!((decoded.samples, samples), (16_896, 16_896));
+}

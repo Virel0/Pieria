@@ -12,7 +12,7 @@ use std::ops::ControlFlow;
 use pieria_core::{Buffered, Error, Limits, Source, read_exact_at};
 
 use crate::compressed::{Restore, restore};
-use crate::ebml::{Header, as_u64, children, number, read_body, read_header, uint};
+use crate::ebml::{Header, as_u64, children, number, read_body, read_header, sint, uint};
 use crate::{Matroska, ids};
 
 /// How far past the first cluster [`first_frames`] looks.
@@ -36,6 +36,10 @@ pub struct Frame {
     /// How long its block lasts, in the same units, where a BlockGroup's BlockDuration says:
     /// subtitles carry one; audio and video usually don't (section 10.2).
     pub duration: Option<u64>,
+    /// Nanoseconds of padding a BlockGroup's DiscardPadding says its audio carries, to be
+    /// dropped after decoding: from the block's end where positive, from its start where
+    /// negative (section 5.1.3.5.6). An encoder's padding at the end of a stream.
+    pub discard_padding: Option<i64>,
     /// The frame, with any stripped header put back or zlib compression undone.
     pub data: Vec<u8>,
 }
@@ -46,6 +50,7 @@ pub(crate) struct Block {
     pub(crate) timestamp: i64,
     pub(crate) keyframe: bool,
     pub(crate) duration: Option<u64>,
+    pub(crate) discard_padding: Option<i64>,
     pub(crate) lacing: u8,
     /// Where the block's lacing and frames start, and how many bytes they take.
     pub(crate) data_at: u64,
@@ -98,6 +103,7 @@ pub fn first_frames<S: Source + ?Sized>(
                     timestamp: b.timestamp,
                     keyframe: b.keyframe,
                     duration: b.duration,
+                    discard_padding: b.discard_padding,
                     data: restore.frame(frame, at, limits)?,
                 });
             }
@@ -255,6 +261,7 @@ fn simple_block<S: Source + ?Sized>(
         timestamp: timestamp(cluster_timestamp, relative, child.data_at)?,
         keyframe: flags & 0x80 != 0,
         duration: None,
+        discard_padding: None,
         lacing: (flags >> 1) & 0x03,
         data_at: child.data_at.saturating_add(as_u64(header_len)),
         data_len: size.saturating_sub(as_u64(header_len)),
@@ -273,12 +280,14 @@ fn block_group<S: Source + ?Sized>(
     let mut found = None;
     let mut references = false;
     let mut duration = None;
+    let mut discard_padding = None;
     for c in children(&body, child.data_at) {
         let c = c?;
         match c.id {
             ids::BLOCK => found = Some(c),
             ids::REFERENCE_BLOCK => references = true,
             ids::BLOCK_DURATION => duration = Some(uint(c.body, c.at)?),
+            ids::DISCARD_PADDING => discard_padding = Some(sint(c.body, c.at)?),
             _ => {}
         }
     }
@@ -291,6 +300,7 @@ fn block_group<S: Source + ?Sized>(
         timestamp: timestamp(cluster_timestamp, relative, c.at)?,
         keyframe: !references,
         duration,
+        discard_padding,
         lacing: (flags >> 1) & 0x03,
         data_at: c.at.saturating_add(as_u64(header_len)),
         data_len: as_u64(c.body.len().saturating_sub(header_len)),

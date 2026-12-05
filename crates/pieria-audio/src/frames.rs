@@ -1,0 +1,224 @@
+//! Decoding a stream's frames, whether a container hands them out a packet at a time or a raw
+//! stream or transport stream runs them together, and sending each block on.
+
+use std::ops::ControlFlow;
+
+use pieria_core::{Error, Limits};
+use pieria_pcm::Audio;
+use pieria_pcm::tracks::BluRayDecoder;
+
+use crate::sink::Sink;
+use crate::speakers;
+
+/// The most bytes a raw stream keeps ahead of the frame being decoded: more than an E-AC-3
+/// frame with its dependent substreams, or a DTS core frame with a DTS-HD substream, can take.
+pub(crate) const AHEAD: usize = 64 * 1024;
+
+/// One stream's decoder, and the speakers of its channels.
+pub(crate) enum Frames {
+    /// FLAC frames, each a whole block.
+    Flac(pieria_flac::FrameDecoder, Vec<u32>),
+    /// Interleaved PCM, any number of whole sample frames at a time.
+    Pcm(pieria_pcm::Decoder, Vec<u32>),
+    /// Blu-ray LPCM packets, and the speakers of the channel code last seen.
+    BluRay(BluRayDecoder, Option<(u8, Vec<u32>)>),
+    /// AC-3 and E-AC-3 sync frames, and the speakers of the channels last decoded.
+    Ac3(Box<pieria_ac3::Decoder>, Option<(u16, Vec<u32>)>),
+    /// DTS core frames, likewise.
+    Dts(Box<pieria_dts::Decoder>, Option<(u16, Vec<u32>)>),
+}
+
+/// What sending a decoded frame on gave: whether to go on and the bytes the frame took, or the
+/// caller's error.
+pub(crate) type Sent = Result<(ControlFlow<()>, usize), Error>;
+
+/// How decoding went: frames decoded, and the first error of a frame that didn't decode.
+#[derive(Debug, Default)]
+pub(crate) struct Tally {
+    pub(crate) decoded: u64,
+    pub(crate) first_error: Option<Error>,
+}
+
+impl Tally {
+    /// The error to give for a stream in which no frame decoded, if any frame failed.
+    pub(crate) fn verdict(self) -> Result<(), Error> {
+        match self.first_error {
+            Some(e) if self.decoded == 0 => Err(e),
+            _ => Ok(()),
+        }
+    }
+
+    fn failed(&mut self, e: Error) -> Result<(), Error> {
+        // Past the limits is never a damaged frame to step over.
+        if matches!(e, Error::TooLarge { .. } | Error::Read { .. }) {
+            return Err(e);
+        }
+        self.first_error.get_or_insert(e);
+        Ok(())
+    }
+}
+
+impl Frames {
+    /// An AC-3 or E-AC-3 decoder with the options ffmpeg's decoder uses by default.
+    pub(crate) fn ac3() -> Self {
+        Self::Ac3(Box::default(), None)
+    }
+
+    /// A DTS core decoder, likewise.
+    pub(crate) fn dts() -> Self {
+        Self::Dts(Box::default(), None)
+    }
+
+    /// Decodes the frames one container packet holds and sends them on. A frame that doesn't
+    /// decode is stepped over with the rest of its packet, as a damaged packet is, and counted;
+    /// one that uses what Pieria doesn't decode stops the stream.
+    pub(crate) fn packet(
+        &mut self,
+        mut data: &[u8],
+        sink: &mut Sink<'_, '_>,
+        tally: &mut Tally,
+    ) -> Result<ControlFlow<()>, Error> {
+        while !data.is_empty() {
+            match self.decode(data, sink) {
+                Ok(sent) => {
+                    let (flow, used) = sent?;
+                    tally.decoded += 1;
+                    if flow.is_break() {
+                        return Ok(flow);
+                    }
+                    data = data.get(used.max(1)..).unwrap_or_default();
+                }
+                Err(e @ Error::Unsupported { .. }) => return Err(e),
+                Err(e) => {
+                    tally.failed(e)?;
+                    break;
+                }
+            }
+        }
+        Ok(ControlFlow::Continue(()))
+    }
+
+    /// Decodes the frame `data` starts with, sends it on, and says how many bytes it took. The
+    /// outer error is the frame's, the inner one the caller's, which ends the stream.
+    pub(crate) fn decode(&mut self, data: &[u8], sink: &mut Sink<'_, '_>) -> Result<Sent, Error> {
+        match self {
+            Self::Flac(decoder, speakers) => {
+                let (block, used) = decoder.decode(data)?;
+                Ok(sink
+                    .send(&Audio::Int(block), speakers)
+                    .map(|flow| (flow, used)))
+            }
+            Self::Pcm(decoder, speakers) => {
+                let audio = decoder.decode(data)?;
+                Ok(sink.send(&audio, speakers).map(|flow| (flow, data.len())))
+            }
+            Self::BluRay(decoder, layout) => {
+                let header = pieria_headers::lpcm_bluray::parse_header(data)?;
+                let code = header.channel_code;
+                if layout.as_ref().is_none_or(|(c, _)| *c != code) {
+                    let order = speakers::blu_ray(code).ok_or(Error::Unsupported {
+                        at: 0,
+                        what: "Blu-ray LPCM 7.1, whose channel order wasn't observed",
+                    })?;
+                    *layout = Some((code, order));
+                }
+                let block = decoder.decode(data)?;
+                let order = layout
+                    .as_ref()
+                    .map(|(_, o)| o.as_slice())
+                    .unwrap_or_default();
+                Ok(sink
+                    .send(&Audio::Int(block), order)
+                    .map(|flow| (flow, data.len())))
+            }
+            Self::Ac3(decoder, layout) => {
+                let (frame, used) = decoder.decode(data)?;
+                let order = cached(layout, frame.locations);
+                Ok(sink
+                    .send(&Audio::Float(frame.audio), order)
+                    .map(|flow| (flow, used)))
+            }
+            Self::Dts(decoder, layout) => {
+                let (frame, used) = decoder.decode(data)?;
+                // ffmpeg decodes these too, to more channels, a higher rate or lossless audio,
+                // so the core alone wouldn't be the same audio.
+                if frame.substream || frame.core.extension.is_some() {
+                    return Err(Error::Unsupported {
+                        at: 0,
+                        what: "DTS with extensions to its core",
+                    });
+                }
+                let order = cached(layout, frame.locations);
+                Ok(sink
+                    .send(&Audio::Float(frame.audio), order)
+                    .map(|flow| (flow, used)))
+            }
+        }
+    }
+}
+
+/// The speakers of `locations`, worked out again only when they change.
+fn cached(layout: &mut Option<(u16, Vec<u32>)>, locations: u16) -> &[u32] {
+    if layout.as_ref().is_none_or(|(l, _)| *l != locations) {
+        *layout = Some((locations, speakers::from_locations(locations)));
+    }
+    layout
+        .as_ref()
+        .map(|(_, o)| o.as_slice())
+        .unwrap_or_default()
+}
+
+/// A raw AC-3, E-AC-3 or DTS stream, as a file or a transport stream's packets run its frames
+/// together: bytes come in, and frames are decoded as soon as enough follow them. Where no frame
+/// decodes, the bytes are stepped over one at a time until one does, as after damage.
+#[derive(Debug, Default)]
+pub(crate) struct ByteStream {
+    data: Vec<u8>,
+    at: usize,
+}
+
+impl ByteStream {
+    /// Takes `bytes` in, within `limits`.
+    pub(crate) fn push(&mut self, bytes: &[u8], limits: &Limits) -> Result<(), Error> {
+        if self.at > 0 {
+            self.data.drain(..self.at);
+            self.at = 0;
+        }
+        let held = self.data.len().saturating_add(bytes.len());
+        limits.allocation(held as u64, 0)?;
+        self.data.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    /// Decodes and sends on every frame with at least [`AHEAD`] bytes after its start, or, at
+    /// the stream's `end`, every frame there is.
+    pub(crate) fn drain(
+        &mut self,
+        frames: &mut Frames,
+        sink: &mut Sink<'_, '_>,
+        tally: &mut Tally,
+        end: bool,
+    ) -> Result<ControlFlow<()>, Error> {
+        loop {
+            let rest = self.data.get(self.at..).unwrap_or_default();
+            if rest.is_empty() || (!end && rest.len() < AHEAD) {
+                return Ok(ControlFlow::Continue(()));
+            }
+            match frames.decode(rest, sink) {
+                Ok(sent) => {
+                    let (flow, used) = sent?;
+                    tally.decoded += 1;
+                    self.at += used.clamp(1, rest.len());
+                    if flow.is_break() {
+                        return Ok(flow);
+                    }
+                }
+                Err(Error::Truncated { .. }) if end => return Ok(ControlFlow::Continue(())),
+                Err(e) => {
+                    tally.failed(e)?;
+                    self.at += 1;
+                }
+            }
+        }
+    }
+}

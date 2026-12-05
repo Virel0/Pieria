@@ -3,8 +3,9 @@
 //! [`read`] finds the packet size, then reads packets from the start of the file until it has
 //! the program association table, every program's map and each stream's first presentation
 //! time, and from the end for each stream's latest. [`random_access_points`] walks the whole file
-//! for one stream's random access points, and [`first_payloads`] puts each stream's first PES
-//! packets together from the start. Scrambled (encrypted) streams are refused.
+//! for one stream's random access points, [`first_payloads`] puts each stream's first PES
+//! packets together from the start, and [`each_payload`] every PES packet of one stream.
+//! Scrambled (encrypted) streams are refused.
 //!
 //! [`Writer`] writes them: the chunks of an HLS stream of copied H.264 video and its audio, as
 //! ffmpeg's HLS muxer writes MPEG-TS segments.
@@ -18,7 +19,7 @@ mod psi;
 mod scan;
 mod write;
 
-pub use payloads::{Payload, first_payloads};
+pub use payloads::{Payload, each_payload, first_payloads};
 pub use scan::{access_points_where, random_access_points, read};
 pub use write::{Codec, Frame, MUX_DELAY, StreamSetup, Writer};
 

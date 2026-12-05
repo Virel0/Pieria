@@ -1,5 +1,6 @@
-//! The first PES packets of each stream, put together from their transport packets (ITU-T
-//! H.222.0, 2.4.3.6): what a reader needs to see each stream's codec headers.
+//! PES packets put together from their transport packets (ITU-T H.222.0, 2.4.3.6): the first
+//! few of each stream, which a reader needs to see each stream's codec headers, or every one of
+//! one stream, which a decoder needs.
 
 use std::collections::HashMap;
 use std::ops::ControlFlow;
@@ -116,6 +117,81 @@ pub fn first_payloads<S: Source + ?Sized>(
     })?;
     done.sort_by_key(|p| p.offset);
     Ok(done)
+}
+
+/// Calls `each` with every PES packet of stream `pid`, in file order, until the file ends or
+/// `each` says to stop, within `limits`. A packet is complete when its declared length is in,
+/// when the stream's next packet starts, or when the file ends. Scrambled transport packets, and
+/// data before the stream's first packet start, are left out. The payload is lent: its buffer is
+/// reused for the next.
+pub fn each_payload<S: Source + ?Sized>(
+    source: &S,
+    ts: &TransportStream,
+    pid: u16,
+    limits: &Limits,
+    mut each: impl FnMut(&Payload) -> Result<ControlFlow<()>, Error>,
+) -> Result<(), Error> {
+    let mut open: Option<Open> = None;
+    let mut spare = Vec::new();
+    let mut stopped = false;
+    // Hands the open packet to `each`, keeping its buffer for the next.
+    let mut finish = |open: &mut Option<Open>, spare: &mut Vec<u8>| {
+        let Some(mut o) = open.take() else {
+            return Ok(ControlFlow::Continue(()));
+        };
+        if o.declared > 0 {
+            // A declared length ends the data; anything after it in the packet is stuffing.
+            let extra = o.received.saturating_sub(o.declared);
+            let keep = o.payload.data.len().saturating_sub(extra);
+            o.payload.data.truncate(keep);
+        }
+        let flow = each(&o.payload);
+        *spare = std::mem::take(&mut o.payload.data);
+        flow
+    };
+    walk(source, Framing::of(ts), 0, u64::MAX, |p, at| {
+        if p.pid != pid || p.scrambled {
+            return Ok(ControlFlow::Continue(()));
+        }
+        if p.unit_start {
+            if finish(&mut open, &mut spare)?.is_break() {
+                stopped = true;
+                return Ok(ControlFlow::Break(()));
+            }
+            if let Some((start, declared)) = pes::data_start(p.payload) {
+                let (pts, dts) = pes::timestamps(p.payload);
+                let mut data = std::mem::take(&mut spare);
+                data.clear();
+                data.extend_from_slice(p.payload.get(start..).unwrap_or_default());
+                open = Some(Open {
+                    payload: Payload {
+                        pid,
+                        offset: at,
+                        pts,
+                        dts,
+                        data,
+                    },
+                    declared,
+                    received: p.payload.len().saturating_sub(6),
+                });
+            }
+        } else if let Some(o) = open.as_mut() {
+            o.payload.data.extend_from_slice(p.payload);
+            o.received = o.received.saturating_add(p.payload.len());
+            let held = u64::try_from(o.payload.data.len()).unwrap_or(u64::MAX);
+            limits.allocation(held, at)?;
+        }
+        if open.as_ref().is_some_and(Open::complete) && finish(&mut open, &mut spare)?.is_break() {
+            stopped = true;
+            return Ok(ControlFlow::Break(()));
+        }
+        Ok(ControlFlow::Continue(()))
+    })?;
+    if !stopped {
+        // The last packet: what `each` says of it changes nothing, as nothing follows.
+        let _ = finish(&mut open, &mut spare)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

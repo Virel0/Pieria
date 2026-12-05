@@ -79,6 +79,11 @@ fn decodes_each_value_type() {
     assert_eq!(uint(&[], 0), Ok(0));
     assert_eq!(uint(&[0x01, 0x00], 0), Ok(256));
     assert!(uint(&[0; 9], 0).is_err());
+    assert_eq!(sint(&[], 0), Ok(0));
+    assert_eq!(sint(&[0x01, 0x6E, 0x36, 0x00], 0), Ok(24_000_000));
+    assert_eq!(sint(&[0xFF, 0x38], 0), Ok(-200));
+    assert_eq!(sint(&[0x80, 0, 0, 0, 0, 0, 0, 0], 0), Ok(i64::MIN));
+    assert!(sint(&[0; 9], 0).is_err());
     assert_eq!(float(&[], 0), Ok(0.0));
     assert_eq!(float(&1.5f32.to_be_bytes(), 0), Ok(1.5));
     assert_eq!(float(&48_000.0f64.to_be_bytes(), 0), Ok(48_000.0));
