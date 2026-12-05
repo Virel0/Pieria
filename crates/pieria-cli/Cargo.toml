@@ -14,6 +14,7 @@ path = "src/main.rs"
 
 [dependencies]
 pieria-core = { path = "../pieria-core" }
+pieria-loudness = { path = "../pieria-loudness" }
 pieria-mkv = { path = "../pieria-mkv" }
 pieria-mp4 = { path = "../pieria-mp4" }
 pieria-probe = { path = "../pieria-probe", features = ["serde"] }

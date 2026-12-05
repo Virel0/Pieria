@@ -65,6 +65,7 @@ pub fn each_frame<S: Source + ?Sized>(
                 timestamp: b.timestamp,
                 keyframe: b.keyframe,
                 duration: b.duration,
+                discard_padding: b.discard_padding,
                 data,
             });
         }
@@ -74,6 +75,7 @@ pub fn each_frame<S: Source + ?Sized>(
                 timestamp: b.timestamp,
                 keyframe: b.keyframe,
                 duration: b.duration,
+                discard_padding: b.discard_padding,
                 data: restore.frame(frame, at, limits)?,
             })?;
             if next.is_break() {

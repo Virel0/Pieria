@@ -189,6 +189,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "pieria-audio"
+version = "0.0.0"
+dependencies = [
+ "pieria-ac3",
+ "pieria-core",
+ "pieria-dts",
+ "pieria-flac",
+ "pieria-headers",
+ "pieria-mkv",
+ "pieria-mp4",
+ "pieria-pcm",
+ "pieria-probe",
+ "pieria-ts",
+]
+
+[[package]]
 name = "pieria-bits"
 version = "0.0.0"
 dependencies = [
@@ -229,6 +245,7 @@ version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
  "pieria-ac3",
+ "pieria-audio",
  "pieria-bits",
  "pieria-core",
  "pieria-dts",
@@ -268,7 +285,9 @@ name = "pieria-loudness"
 version = "0.0.0"
 dependencies = [
  "ebur128",
+ "pieria-audio",
  "pieria-core",
+ "pieria-probe",
 ]
 
 [[package]]
