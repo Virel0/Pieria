@@ -113,7 +113,8 @@ pub(crate) fn remux(o: &Options) -> Result<(), Failure> {
             ));
         }
     };
-    let (tracks, streams) = choose(&report, o)?;
+    let matroska = matches!(file, File::Matroska(_));
+    let (tracks, streams) = choose(&report, o, matroska)?;
     let clocks = clocks(&file, &tracks).map_err(failure)?;
     let scale = clocks.0.timescale;
     let starts: Vec<i64> = o.starts.iter().map(|&ns| rescale_ns(ns, scale)).collect();
@@ -182,7 +183,13 @@ enum Muxer {
 }
 
 /// The tracks to copy and their reports, as the options name them by place in the report.
-fn choose<'r>(report: &'r Report, o: &Options) -> Result<(Tracks, Streams<'r>), Failure> {
+/// Matroska stores no decode times, so its video's frame rate and frames held back must be known
+/// to work them out; MP4 stores them, and needs neither.
+pub(crate) fn choose<'r>(
+    report: &'r Report,
+    o: &Options,
+    matroska: bool,
+) -> Result<(Tracks, Streams<'r>), Failure> {
     let usage = || Failure::new(2, "--video or --audio names a stream the file doesn't have");
     let video = report.streams.get(o.video).ok_or_else(usage)?;
     let Details::Video(v) = &video.details else {
@@ -195,12 +202,15 @@ fn choose<'r>(report: &'r Report, o: &Options) -> Result<(Tracks, Streams<'r>), 
     if audio.is_some_and(|a| !matches!(a.details, Details::Audio(_))) {
         return Err(Failure::new(2, "--audio names a stream that isn't audio"));
     }
-    let frame_rate = v
-        .frame_rate
-        .ok_or(unsupported("video of unknown frame rate"))?;
-    let reorder_frames = v
-        .reorder_frames
-        .ok_or(unsupported("video whose frames held back aren't known"))?;
+    let (frame_rate, reorder_frames) = match (v.frame_rate, v.reorder_frames) {
+        (Some(rate), Some(reorder)) => (rate, reorder),
+        _ if matroska => {
+            return Err(unsupported(
+                "Matroska video whose frame rate or frames held back aren't known",
+            ));
+        }
+        (rate, _) => (rate.unwrap_or((1, 1)), 0),
+    };
     let tracks = Tracks {
         video: video.id,
         audio: audio.map(|a| a.id),

@@ -71,3 +71,25 @@ fn reads_remux_options_and_refuses_ones_it_cant_use() {
         assert_eq!(remux::options(&args(bad)), None, "{bad:?}");
     }
 }
+
+#[test]
+fn needs_the_frames_held_back_only_to_copy_from_matroska() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../pieria-remux/tests/files/h264-bframes.mp4");
+    let source = std::fs::File::open(path).unwrap();
+    let mut report = pieria_probe::probe(&source, &Limits::default()).unwrap();
+    if let Some(pieria_probe::Details::Video(v)) =
+        report.streams.first_mut().map(|s| &mut s.details)
+    {
+        v.reorder_frames = None;
+    }
+    let o = remux::options(&args(&["in", "out", "--video", "0", "--starts", "0"])).unwrap();
+    // MP4 stores decode times, so an unknown count is no obstacle there.
+    let (tracks, _) = remux::choose(&report, &o, false).unwrap();
+    assert_eq!(tracks.reorder_frames, 0);
+    // Matroska doesn't, so the copy is handed back to ffmpeg.
+    assert_eq!(
+        remux::choose(&report, &o, true).err().map(|f| f.code),
+        Some(4)
+    );
+}
