@@ -11,7 +11,8 @@ Dolby Vision's configuration record and transport stream descriptor from Dolby's
 publishes on its professional support site. Matroska's registry doesn't list the block addition
 mapping that carries Dolby Vision's record; its type was observed in ffmpeg's files. AC-3 and
 E-AC-3 come from ETSI TS 102 366, and Dolby Atmos's signalling in them (joint object coding)
-from ETSI TS 103 420, both free from ETSI.
+from ETSI TS 103 420, both free from ETSI. DTS, DTS-HD's extension substream and MP4's ddts
+box come from ETSI TS 102 114; DTS:X isn't in it, so it isn't detected.
 
 Why: The project uses free specifications only. A file format's layout isn't protected by
 copyright, only the standard's text, so observing files is a fair way to learn the paid ones, as

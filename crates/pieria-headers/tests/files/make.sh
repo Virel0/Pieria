@@ -124,3 +124,10 @@ ffmpeg $quiet -f lavfi -i "$six" -c:a eac3 -b:a 384k eac3-5.1.mp4
 ffmpeg $quiet -f lavfi -i "$six" -c:a eac3 -b:a 384k -dmix_mode ltrt -ltrt_cmixlev 0.5 \
   -loro_surmixlev 0.5 -room_type large -mixing_level 100 -ad_conv_type standard \
   eac3-metadata.eac3
+
+# DTS core from ffmpeg's encoder: a raw 5.1 stream and stereo in MP4. ffmpeg encodes neither
+# DTS-HD nor the ddts box.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$six" -c:a dca -strict -2 -b:a 768k dts-5.1.dts
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$two" -c:a dca -strict -2 -b:a 384k dts-stereo.mp4
