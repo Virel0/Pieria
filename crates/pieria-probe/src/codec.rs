@@ -55,6 +55,8 @@ pub enum Codec {
     Ssa,
     /// WebVTT.
     WebVtt,
+    /// 3GPP timed text (`tx3g`), MP4's text subtitles.
+    MovText,
     /// Blu-ray's picture subtitles (PGS).
     Pgs,
     /// DVD's picture subtitles.
@@ -100,8 +102,50 @@ impl Codec {
         }
     }
 
+    /// The codec an MP4 or QuickTime sample description names by its `format`, with the object
+    /// type from its `esds` where the format leaves the codec to it (`mp4a`, `mp4v`). The codes
+    /// are MP4RA's registered ones, Apple's QuickTime File Format's, and those of the codecs'
+    /// own specifications for carriage in MP4.
+    pub fn from_mp4(format: [u8; 4], object_type: Option<u8>) -> Self {
+        match (&format, object_type) {
+            (b"avc1" | b"avc3" | b"dvav" | b"dva1", _) => Self::H264,
+            (b"hvc1" | b"hev1" | b"dvh1" | b"dvhe", _) => Self::Hevc,
+            (b"av01" | b"dav1", _) => Self::Av1,
+            (b"vp09", _) => Self::Vp9,
+            (b"vp08", _) => Self::Vp8,
+            (b"vc-1", _) => Self::Vc1,
+            (b"mp4v", Some(0x20)) => Self::Mpeg4Part2,
+            (b"mp4v", Some(0x60..=0x65)) => Self::Mpeg2Video,
+            (b"mp4v", Some(0x6A)) => Self::Mpeg1Video,
+            (b"mp4a", Some(0x40 | 0x66..=0x68)) => Self::Aac,
+            (b"mp4a", Some(0xA5)) | (b"ac-3", _) => Self::Ac3,
+            (b"mp4a", Some(0xA6)) | (b"ec-3", _) => Self::Eac3,
+            (b"mp4a", Some(0xA9)) | (b"dtsc" | b"dtsh" | b"dtsl" | b"dtse", _) => Self::Dts,
+            (b"dtsx" | b"dtsy", _) => Self::DtsUhd,
+            (b"mlpa", _) => Self::TrueHd,
+            (b".mp3", _) => Self::Mp3,
+            (b"Opus", _) => Self::Opus,
+            (b"fLaC", _) => Self::Flac,
+            (b"alac", _) => Self::Alac,
+            (
+                b"lpcm" | b"sowt" | b"twos" | b"in24" | b"in32" | b"fl32" | b"fl64" | b"raw "
+                | b"ipcm" | b"fpcm",
+                _,
+            ) => Self::Pcm,
+            (b"tx3g" | b"text", _) => Self::MovText,
+            (b"wvtt", _) => Self::WebVtt,
+            (b"mp4a" | b"mp4v", Some(oti)) => {
+                Self::Other(format!("{}.{oti:02X}", String::from_utf8_lossy(&format)))
+            }
+            _ => Self::Other(String::from_utf8_lossy(&format).into_owned()),
+        }
+    }
+
     /// Whether subtitles of this codec are text, rather than pictures.
     pub fn is_text(&self) -> bool {
-        matches!(self, Self::SubRip | Self::Ass | Self::Ssa | Self::WebVtt)
+        matches!(
+            self,
+            Self::SubRip | Self::Ass | Self::Ssa | Self::WebVtt | Self::MovText
+        )
     }
 }

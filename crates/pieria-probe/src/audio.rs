@@ -1,9 +1,9 @@
 //! An audio stream's details from its codec's own headers: AAC's AudioSpecificConfig, AC-3 and
-//! E-AC-3 frames, DTS frames with their DTS-HD substream, TrueHD's major sync, Opus's
-//! identification header and FLAC's STREAMINFO. What a codec's headers don't give comes from the
-//! container.
+//! E-AC-3 frames or MP4's `dac3` and `dec3`, DTS frames with their DTS-HD substream, DTS-UHD's
+//! `udts`, TrueHD's major sync, Opus's identification header or `dOps`, and FLAC's STREAMINFO
+//! however it's carried. What a codec's headers don't give comes from the container.
 
-use pieria_headers::{aac, dts, eac3, flac, opus, truehd};
+use pieria_headers::{aac, ac3, dts, dts_uhd, eac3, flac, opus, truehd};
 
 use crate::Codec;
 use crate::report::{Audio, AudioProfile};
@@ -17,16 +17,44 @@ pub(crate) struct Container {
     pub bit_depth: Option<u8>,
 }
 
-/// The details of an audio stream of `codec`, from its setup data `private`, its first `frame`
-/// if the codec keeps its description there, and what the container says.
-pub(crate) fn audio(codec: &Codec, private: &[u8], frame: Option<&[u8]>, c: Container) -> Audio {
-    let from_codec = match codec {
-        Codec::Aac => aac_details(private),
-        Codec::Ac3 | Codec::Eac3 => frame.and_then(dolby),
-        Codec::Dts => frame.and_then(dts_details),
-        Codec::TrueHd => frame.and_then(truehd_details),
-        Codec::Opus => opus_details(private),
-        Codec::Flac => flac_details(private),
+/// A codec's setup data, in the form its container carries it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Setup<'a> {
+    /// None, or none Pieria reads.
+    None,
+    /// AAC's AudioSpecificConfig.
+    AacConfig(&'a [u8]),
+    /// Opus's `OpusHead`, as Matroska carries it.
+    OpusHead(&'a [u8]),
+    /// MP4's `dOps`.
+    Dops(&'a [u8]),
+    /// FLAC's marker and metadata blocks, as Matroska carries them.
+    FlacStream(&'a [u8]),
+    /// MP4's `dfLa`.
+    Dfla(&'a [u8]),
+    /// MP4's `dac3`.
+    Dac3(&'a [u8]),
+    /// MP4's `dec3`.
+    Dec3(&'a [u8]),
+    /// MP4's `udts`.
+    Udts(&'a [u8]),
+}
+
+/// The details of an audio stream of `codec`, from its `setup` data, its first `frame` if the
+/// codec keeps its description there, and what the container says.
+pub(crate) fn audio(codec: &Codec, setup: Setup<'_>, frame: Option<&[u8]>, c: Container) -> Audio {
+    let from_codec = match (codec, setup) {
+        (Codec::Aac, Setup::AacConfig(d)) => aac_details(d),
+        (Codec::Ac3, Setup::Dac3(d)) => dac3_details(d).or_else(|| frame.and_then(dolby)),
+        (Codec::Eac3, Setup::Dec3(d)) => dec3_details(d).or_else(|| frame.and_then(dolby)),
+        (Codec::Ac3 | Codec::Eac3, _) => frame.and_then(dolby),
+        (Codec::Dts, _) => frame.and_then(dts_details),
+        (Codec::DtsUhd, Setup::Udts(d)) => udts_details(d),
+        (Codec::TrueHd, _) => frame.and_then(truehd_details),
+        (Codec::Opus, Setup::OpusHead(d)) => opus_details(opus::parse_opus_head(d).ok()),
+        (Codec::Opus, Setup::Dops(d)) => opus_details(opus::parse_dops(d).ok()),
+        (Codec::Flac, Setup::FlacStream(d)) => flac_details(flac::parse_header(d).ok()),
+        (Codec::Flac, Setup::Dfla(d)) => flac_details(flac::parse_dfla(d).ok()),
         _ => None,
     };
     let mut a = from_codec.unwrap_or(Audio {
@@ -97,6 +125,51 @@ fn dolby(frame: &[u8]) -> Option<Audio> {
     })
 }
 
+/// AC-3, from MP4's `dac3`.
+fn dac3_details(box_body: &[u8]) -> Option<Audio> {
+    let c = ac3::parse_dac3(box_body).ok()?;
+    Some(Audio {
+        sample_rate: Some(c.sample_rate),
+        channels: Some(ac3::channel_count(c.locations())),
+        speakers: Some(speakers::from_ac3(c.locations())),
+        bit_depth: None,
+        profile: None,
+        atmos: Some(false),
+        dts_x: None,
+    })
+}
+
+/// E-AC-3, from MP4's `dec3`: the first independent substream with its dependents' channels,
+/// and the JOC extension if the box signals it.
+fn dec3_details(box_body: &[u8]) -> Option<Audio> {
+    let c = eac3::parse_dec3(box_body).ok()?;
+    let s = c.substreams.first()?;
+    Some(Audio {
+        sample_rate: Some(s.sample_rate),
+        channels: Some(ac3::channel_count(s.locations())),
+        speakers: Some(speakers::from_ac3(s.locations())),
+        bit_depth: None,
+        profile: None,
+        atmos: Some(c.joc.is_some()),
+        dts_x: None,
+    })
+}
+
+/// DTS-UHD, from MP4's `udts`: its channel mask is the speaker mask's own bit order.
+fn udts_details(box_body: &[u8]) -> Option<Audio> {
+    let c = dts_uhd::parse_udts(box_body).ok()?;
+    let layout = c.layout?;
+    Some(Audio {
+        sample_rate: Some(layout.sample_rate),
+        channels: (layout.channel_mask != 0).then(|| layout.channel_mask.count_ones()),
+        speakers: (layout.channel_mask != 0).then_some(layout.channel_mask),
+        bit_depth: None,
+        profile: None,
+        atmos: Some(false),
+        dts_x: None,
+    })
+}
+
 /// DTS: its DTS-HD substream's first asset when there is one, else its core.
 fn dts_details(frame: &[u8]) -> Option<Audio> {
     let f = dts::describe(frame).ok()?;
@@ -149,8 +222,8 @@ fn truehd_details(frame: &[u8]) -> Option<Audio> {
     })
 }
 
-fn opus_details(private: &[u8]) -> Option<Audio> {
-    let h = opus::parse_opus_head(private).ok()?;
+fn opus_details(header: Option<opus::OpusConfig>) -> Option<Audio> {
+    let h = header?;
     let speakers = (h.mapping_family <= 1)
         .then(|| speakers::from_xiph(h.channels.into()))
         .flatten();
@@ -165,8 +238,8 @@ fn opus_details(private: &[u8]) -> Option<Audio> {
     })
 }
 
-fn flac_details(private: &[u8]) -> Option<Audio> {
-    let s = flac::parse_header(private).ok()?;
+fn flac_details(info: Option<flac::StreamInfo>) -> Option<Audio> {
+    let s = info?;
     Some(Audio {
         sample_rate: Some(s.sample_rate),
         channels: Some(s.channels.into()),

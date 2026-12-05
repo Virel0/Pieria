@@ -9,6 +9,15 @@ told (E-AC-3's joint object coding, and TrueHD's two observed fields when they a
 unknown otherwise. DTS:X is told the same way: true or false for DTS-HD Master Audio where
 its observed signal is clear, unknown otherwise.
 
+In MP4 and QuickTime files, a sample description's channel count is used only for codecs whose
+own headers don't give one (PCM, ALAC); AAC files were seen giving 2 there for 5.1 and 7.1, and
+AC-3's carriage says to ignore it. A stream is default when its track is enabled, as ffprobe
+reports it. Macintosh language codes are given as their ISO 639-2/T codes. `colr` gives only its
+three colour codes, as Apple documents them; the range comes from the stream. MPEG-1 and MPEG-2
+audio objects (`mp4a` with object type 0x6B or 0x69) are named by that type, as the type doesn't
+say which layer they are. Chapters, and the samples in a fragmented file's fragments, aren't
+read yet, so such a file's duration and frame rate are unknown.
+
 Why: Melete and Mneme act on these fields, choosing what plays directly and what's converted, so
 a guess presented as a fact would do more harm than a gap. A gap is filled by asking ffprobe for
 that stream, as the plan's fallback does.
