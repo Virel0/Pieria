@@ -10,8 +10,8 @@
 //! from. The media data itself is never read here.
 //!
 //! Version 1 headers (64-bit times, as used for very long files) aren't described by these
-//! specifications, so they're refused as unsupported; so are QuickTime's version 1 and 2 sound
-//! descriptions.
+//! specifications, so they're refused as unsupported. QuickTime's version 1 and 2 sound
+//! descriptions are read as Apple's QuickTime File Format describes them.
 
 #![forbid(unsafe_code)]
 

@@ -70,27 +70,19 @@ fn duration_ns(movie: &Movie) -> Option<u64> {
 /// The object type in an `mp4a` or `mp4v` description's `esds`.
 fn object_type(e: &Entry) -> Option<u8> {
     matches!(&e.format.bytes(), b"mp4a" | b"mp4v")
-        .then(|| esds::parse_esds(extra(e, b"esds")?).ok())
+        .then(|| esds::parse_esds(e.atom(b"esds")?).ok())
         .flatten()
         .map(|d| d.object_type)
-}
-
-/// The body of the description's atom of type `kind`.
-fn extra<'a>(e: &'a Entry, kind: &[u8; 4]) -> Option<&'a [u8]> {
-    e.extra
-        .iter()
-        .find(|a| &a.kind.bytes() == kind)
-        .map(|a| a.data.as_slice())
 }
 
 /// Whether a codec's description is only in its frames, or AV1's record leaves its sequence
 /// header to them.
 fn needs_frame(codec: &Codec, e: &Entry) -> bool {
     match codec {
-        Codec::Ac3 => extra(e, b"dac3").is_none(),
-        Codec::Eac3 => extra(e, b"dec3").is_none(),
+        Codec::Ac3 => e.atom(b"dac3").is_none(),
+        Codec::Eac3 => e.atom(b"dec3").is_none(),
         Codec::Dts | Codec::TrueHd => true,
-        Codec::Av1 => extra(e, b"av1C").is_none_or(|r| r.len() <= 4),
+        Codec::Av1 => e.atom(b"av1C").is_none_or(|r| r.len() <= 4),
         _ => false,
     }
 }
@@ -153,9 +145,9 @@ fn language(t: &Track) -> Option<String> {
 
 fn audio_details(codec: &Codec, t: &Track, e: &Entry, frame: Option<&[u8]>) -> crate::Audio {
     let aac_config = match codec {
-        Codec::Aac => {
-            extra(e, b"esds").and_then(|d| esds::parse_esds(d).ok()?.decoder_specific_info)
-        }
+        Codec::Aac => e
+            .atom(b"esds")
+            .and_then(|d| esds::parse_esds(d).ok()?.decoder_specific_info),
         _ => None,
     };
     let setup = match aac_config.as_deref() {
@@ -192,25 +184,36 @@ fn audio_details(codec: &Codec, t: &Track, e: &Entry, frame: Option<&[u8]>) -> c
     let container = audio::Container {
         sample_rate: (rate > 0).then_some(rate),
         channels: (channels > 0 && !own_channels).then_some(u32::from(channels)),
-        bit_depth: u8::try_from(sample_size).ok().filter(|b| *b > 0),
+        bit_depth: format_bits(e).or(u8::try_from(sample_size).ok().filter(|b| *b > 0)),
     };
     audio::audio(codec, setup, frame, container)
+}
+
+/// The bits per sample QuickTime's uncompressed formats are named for, in Apple's table of
+/// sound formats. A version 1 description's sample size isn't meaningful for these.
+fn format_bits(e: &Entry) -> Option<u8> {
+    match &e.format.bytes() {
+        b"in24" => Some(24),
+        b"in32" | b"fl32" => Some(32),
+        b"fl64" => Some(64),
+        _ => None,
+    }
 }
 
 /// The codec's own setup atom in the description, for the codecs that have one.
 fn setup_atom<'a>(codec: &Codec, e: &'a Entry) -> Option<audio::Setup<'a>> {
     Some(match codec {
-        Codec::Ac3 => audio::Setup::Dac3(extra(e, b"dac3")?),
-        Codec::Eac3 => audio::Setup::Dec3(extra(e, b"dec3")?),
-        Codec::DtsUhd => audio::Setup::Udts(extra(e, b"udts")?),
-        Codec::Opus => audio::Setup::Dops(extra(e, b"dOps")?),
-        Codec::Flac => audio::Setup::Dfla(extra(e, b"dfLa")?),
+        Codec::Ac3 => audio::Setup::Dac3(e.atom(b"dac3")?),
+        Codec::Eac3 => audio::Setup::Dec3(e.atom(b"dec3")?),
+        Codec::DtsUhd => audio::Setup::Udts(e.atom(b"udts")?),
+        Codec::Opus => audio::Setup::Dops(e.atom(b"dOps")?),
+        Codec::Flac => audio::Setup::Dfla(e.atom(b"dfLa")?),
         _ => return None,
     })
 }
 
 fn video_details(codec: &Codec, t: &Track, e: &Entry, frame: Option<&[u8]>) -> Video {
-    let record = |kind| extra(e, kind).unwrap_or_default();
+    let record = |kind| e.atom(kind).unwrap_or_default();
     let facts = match codec {
         Codec::H264 => video::h264(record(b"avcC")),
         Codec::Hevc => video::hevc(record(b"hvcC")),
@@ -226,7 +229,7 @@ fn video_details(codec: &Codec, t: &Track, e: &Entry, frame: Option<&[u8]>) -> V
     let colour = facts
         .colour
         .filter(|c| (c.primaries, c.transfer, c.matrix) != (2, 2, 2))
-        .or(extra(e, b"colr").and_then(colr))
+        .or(e.atom(b"colr").and_then(colr))
         .or(facts.colour);
     let hdr = colour.and_then(|c| match c.transfer {
         16 => Some(Hdr::Pq),
@@ -245,9 +248,7 @@ fn video_details(codec: &Codec, t: &Track, e: &Entry, frame: Option<&[u8]>) -> V
             .or(nonzero(entry_height))
             .or(nonzero(t.height))
             .unwrap_or(0),
-        sample_aspect_ratio: facts
-            .sample_aspect_ratio
-            .or(extra(e, b"pasp").and_then(pasp)),
+        sample_aspect_ratio: facts.sample_aspect_ratio.or(e.atom(b"pasp").and_then(pasp)),
         frame_rate: frame_rate(t).or(facts.frame_rate.map(|(n, d)| snap(n, d))),
         profile: facts.profile,
         profile_name: facts.profile_name,
@@ -258,14 +259,14 @@ fn video_details(codec: &Codec, t: &Track, e: &Entry, frame: Option<&[u8]>) -> V
         hdr,
         dolby_vision: [b"dvcC", b"dvvC", b"dvwC"]
             .iter()
-            .find_map(|k| extra(e, k))
+            .find_map(|k| e.atom(k))
             .and_then(|d| dolby_vision::parse_config(d).ok())
             .map(|c| DolbyVision {
                 profile: c.profile,
                 level: c.level,
                 compatibility: c.bl_signal_compatibility_id,
             }),
-        interlaced: facts.interlaced.or(extra(e, b"fiel").and_then(fiel)),
+        interlaced: facts.interlaced.or(e.atom(b"fiel").and_then(fiel)),
         parameter_sets_in_stream_only: facts.parameter_sets_in_stream_only,
     }
 }

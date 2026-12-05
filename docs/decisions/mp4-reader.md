@@ -2,10 +2,13 @@ Decision: Pieria reads MP4 and QuickTime with its own reader, `pieria-mp4`, writ
 specifications only: Apple's QuickTime File Format for atoms and the movie, track, media and
 handler headers, the edit list and language codes; 3GPP TS 26.244 (table 6.2) for video sample
 entries; and ETSI TS 102 366 (annex F.3) for audio sample entries, which it states are identical
-to ISO's AudioSampleEntry. Version 1 headers (64-bit times) and QuickTime's version 1 and 2
-sound descriptions aren't described in those, so they're refused as unsupported, and Melete
-falls back to ffmpeg for such files. A codec's configuration atoms are kept as they are, for the
-codec headers to read.
+to ISO's AudioSampleEntry. QuickTime's version 1 and 2 sound descriptions, and the `wave`
+atom where QuickTime keeps a codec's configuration, come from Apple's pages on them; the one
+field of version 2 that Apple's field list leaves out, its 64-bit sample rate, was placed by
+observation (`docs/observations/quicktime-sound-v2.md`). Version 1 headers (64-bit times)
+aren't described in these, so they're refused as unsupported, and Melete falls back to ffmpeg
+for such files. A codec's configuration atoms are kept as they are, for the codec headers to
+read.
 
 Why: ISO/IEC 14496-12, the standard that defines the format in full, is paid, and the free
 specifications cover what Pieria needs short of the 64-bit versions. The mp4-atom crate was
