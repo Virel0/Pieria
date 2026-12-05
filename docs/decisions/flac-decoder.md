@@ -1,0 +1,27 @@
+Decision: Pieria decodes FLAC with its own code, written from RFC 9639, in `pieria-flac`. It
+takes every subframe type, predictor order, residual coding (escaped partitions included),
+stereo coding, block size and bit depth the RFC defines, and both blocking strategies. A frame
+is checked as it's decoded: both CRCs must match, every decoded sample must lie within its
+subframe's bit depth before it predicts the next, and stereo decoding must give samples within
+the frame's. What the RFC forbids is refused as invalid (the sample rate code 15, a block size
+of 65536, a coefficient precision of 16 bits, a negative prediction shift, residuals of 2^32 or
+more when folded, wasted bits that leave none), what it reserves as unsupported. One case the RFC
+forbids is taken: a first residual partition with no samples, as long as the predictor order,
+since ffmpeg's encoder writes it and ffmpeg's and libFLAC's decoders take it
+(`docs/observations/flac-partitions.md`).
+
+Arithmetic can't overflow on any input: subframes are held as `i32`, or `i64` for the 33-bit
+side channel of 32-bit audio; residuals are below 2^31; predictions are summed in `i64`, or in
+`i32` when the coefficients' sizes added up times the largest sample of the subframe's depth
+fit 32 bits. A frame's buffers are sized through `Limits::max_allocation`.
+
+Checking the audio against STREAMINFO's MD5 (RFC 1321, implemented in the crate) is the
+caller's choice, as it costs about as much as decoding.
+
+Why: FLAC is free to implement from its RFC, and its MD5 lets every decoded file prove itself
+bit for bit, so it's the first decoder of stage 2: Melete's music analysis, loudness and
+conversion all start from decoded audio. Refusing what can't be right, rather than guessing,
+keeps a damaged file from turning into wrong audio silently; the one exception matches what
+both reference decoders do with files a common encoder writes.
+
+Date: 2026-12-05
