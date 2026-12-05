@@ -318,9 +318,9 @@ fn aac_channel_configurations_agree_with_ffprobe() {
         (c.sample_rate, c.channel_configuration, c.channels),
         (48_000, 12, Some(8))
     );
-    // ffprobe: LC, 48000 Hz, 3 channels, 2.1, from a program configuration in the stream
+    // ffprobe: LC, 48000 Hz, 3 channels, 2.1, from the program configuration that follows
     let c = parse_audio_specific_config(&esds_config("aac-2.1.mp4")).unwrap();
-    assert_eq!((c.channel_configuration, c.channels), (0, None));
+    assert_eq!((c.channel_configuration, c.channels), (0, Some(3)));
 }
 
 #[test]

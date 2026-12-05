@@ -202,10 +202,12 @@ fn aac_profiles_and_apple_languages() {
         (a.profile, a.channels),
         (Some(AudioProfile::AacLc), Some(8))
     );
-    // ffprobe: 3 channels, 2.1. The layout is in a program configuration, which isn't read,
-    // and the sample description's count isn't used for AAC, so the count is left unknown.
+    // ffprobe: aac LC, 3 channels, 2.1, from the program configuration
     let a = audio(&report("pieria-headers", "aac-2.1.mp4"), 0).clone();
-    assert_eq!((a.profile, a.channels), (Some(AudioProfile::AacLc), None));
+    assert_eq!(
+        (a.profile, a.channels),
+        (Some(AudioProfile::AacLc), Some(3))
+    );
 }
 
 #[test]
