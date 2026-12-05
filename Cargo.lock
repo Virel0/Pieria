@@ -96,6 +96,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pieria-pcm"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
+ "pieria-flac",
+ "pieria-headers",
+]
+
+[[package]]
 name = "pieria-probe"
 version = "0.0.0"
 dependencies = [
