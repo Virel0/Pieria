@@ -13,7 +13,9 @@ mod common;
 
 use common::{audio, report, video};
 use pieria_probe::speakers::{C, L, LFE1, LS, R, RS};
-use pieria_probe::{AudioProfile, Codec, Colour, Container, Details, DolbyVision, Hdr, Subtitle};
+use pieria_probe::{
+    AudioProfile, Chapter, Codec, Colour, Container, Details, DolbyVision, Hdr, Subtitle,
+};
 
 #[test]
 fn h264_aac_and_timed_text() {
@@ -237,5 +239,34 @@ fn dolby_dts_flac_and_opus_audio() {
     assert_eq!(
         (a.sample_rate, a.channels, a.speakers),
         (Some(48_000), Some(2), Some(L | R))
+    );
+}
+
+#[test]
+fn chapter_list() {
+    // ffprobe: chapters 0–0.25 "Opening", 0.25–0.6 "Café scene", 0.6–1.0 "Credits"
+    let r = report("pieria-mp4", "chapters.m4a");
+    let chapter = |start_ns, end_ns, title: &str| Chapter {
+        start_ns,
+        end_ns: Some(end_ns),
+        title: Some(title.to_owned()),
+    };
+    assert_eq!(
+        r.chapters,
+        [
+            chapter(0, 250_000_000, "Opening"),
+            chapter(250_000_000, 600_000_000, "Café scene"),
+            chapter(600_000_000, 1_000_000_000, "Credits"),
+        ]
+    );
+    // ffprobe: the chapter list's text track is a data stream, not subtitles.
+    assert_eq!(r.streams.len(), 2);
+    assert_eq!(r.streams[1].details, Details::Other);
+    assert!(!r.streams[1].default, "ffprobe: not default");
+    // A file without a chapter list has none.
+    assert!(
+        report("pieria-mp4", "h264-aac-text.mp4")
+            .chapters
+            .is_empty()
     );
 }

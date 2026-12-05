@@ -1,8 +1,8 @@
 #!/bin/sh
 # Makes the MP4 and QuickTime test files in this folder, with ffmpeg run as a black box. Each
-# holds a second of generated picture or tone and, in one, two made-up subtitle lines: nothing
-# from a real library. Run it from this folder; the files are committed, so this is only needed
-# to change them.
+# holds a second of generated picture or tone and, in two, made-up subtitle lines or chapter
+# titles: nothing from a real library. Run it from this folder; the files are committed, so this
+# is only needed to change them.
 set -eu
 
 work=$(mktemp -d)
@@ -16,6 +16,26 @@ First line
 2
 00:00:00,500 --> 00:00:01,000
 Second line
+EOF
+
+chapters="$work/chapters.txt"
+cat > "$chapters" <<'EOF'
+;FFMETADATA1
+[CHAPTER]
+TIMEBASE=1/1000
+START=0
+END=250
+title=Opening
+[CHAPTER]
+TIMEBASE=1/1000
+START=250
+END=600
+title=Café scene
+[CHAPTER]
+TIMEBASE=1/1000
+START=600
+END=1000
+title=Credits
 EOF
 
 picture='testsrc2=size=64x48:rate=24:duration=1'
@@ -58,3 +78,8 @@ ffmpeg $quiet -f lavfi -i "$short_tone" -c:a alac alac.m4a
 ffmpeg $quiet -f lavfi -i "$picture" -f lavfi -i "$short_tone" \
   -c:v libx264 -preset ultrafast -crf 40 -c:a pcm_s16le \
   h264-pcm.mov
+
+# AAC in an M4A with three chapters, one with an accented title.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$tone" -i "$chapters" -map 0 -map_chapters 1 \
+  -c:a aac -b:a 24k chapters.m4a

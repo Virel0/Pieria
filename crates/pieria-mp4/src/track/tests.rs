@@ -154,3 +154,52 @@ fn keeps_to_the_limit_on_edits() {
         Err(Error::TooLarge { .. })
     ));
 }
+
+#[test]
+fn reads_track_references_by_type() {
+    let tref = atom(
+        b"tref",
+        &[
+            atom(b"chap", &be(&[&3u32.to_be_bytes(), &5u32.to_be_bytes()])),
+            atom(b"tmcd", &0u32.to_be_bytes()),
+        ]
+        .concat(),
+    );
+    let body = [tkhd(1, 1, 0, 0, 0), tref, atom(b"mdia", &mdhd(1, 0, 0))].concat();
+    let t = parse(&body, 0, &Limits::default()).unwrap();
+    assert_eq!(
+        t.references,
+        vec![
+            Reference {
+                kind: FourCc(*b"chap"),
+                tracks: vec![3, 5]
+            },
+            Reference {
+                kind: FourCc(*b"tmcd"),
+                tracks: vec![0]
+            },
+        ]
+    );
+    // Without a tref, none.
+    let body = [tkhd(1, 1, 0, 0, 0), atom(b"mdia", &mdhd(1, 0, 0))].concat();
+    assert!(
+        parse(&body, 0, &Limits::default())
+            .unwrap()
+            .references
+            .is_empty()
+    );
+}
+
+#[test]
+fn keeps_to_the_limit_on_references() {
+    let limits = Limits {
+        max_elements: 1,
+        ..Limits::default()
+    };
+    let tref = atom(b"tref", &atom(b"chap", &[0; 8]));
+    let body = [tkhd(1, 1, 0, 0, 0), tref, atom(b"mdia", &mdhd(1, 0, 0))].concat();
+    assert!(matches!(
+        parse(&body, 0, &limits),
+        Err(Error::TooLarge { .. })
+    ));
+}

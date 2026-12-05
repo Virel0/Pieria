@@ -3,7 +3,7 @@
 
 use pieria_core::{Error, Limits};
 
-use crate::atom::{FourCc, Reader, children};
+use crate::atom::{FourCc, Reader, as_u64, children};
 use crate::entry::{self, Entry};
 use crate::tables::{self, SampleTables};
 
@@ -25,6 +25,9 @@ pub struct Track {
     pub height: u32,
     /// Its edit list: how the media's time maps onto the movie's. Empty if it has none.
     pub edits: Vec<Edit>,
+    /// Its references to other tracks (`tref`), such as `chap` for a chapter list. Empty if it
+    /// has none.
+    pub references: Vec<Reference>,
     /// Ticks per second of the media's own time.
     pub timescale: u32,
     /// How long the media lasts, in its ticks.
@@ -55,6 +58,15 @@ pub struct Edit {
     pub rate: i32,
 }
 
+/// A track's references of one type (QuickTime File Format, "Track reference type atom").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reference {
+    /// The type: `chap` for a chapter list, `tmcd` for time code, `forc` for forced subtitles…
+    pub kind: FourCc,
+    /// The IDs of the tracks referred to; 0 refers to none.
+    pub tracks: Vec<u32>,
+}
+
 /// A media header's language.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Language {
@@ -75,6 +87,7 @@ pub(crate) fn parse(body: &[u8], at: u64, limits: &Limits) -> Result<Track, Erro
         width: 0,
         height: 0,
         edits: Vec::new(),
+        references: Vec::new(),
         timescale: 0,
         media_duration: 0,
         language: Language::Unspecified,
@@ -93,6 +106,7 @@ pub(crate) fn parse(body: &[u8], at: u64, limits: &Limits) -> Result<Track, Erro
                 seen.0 = true;
             }
             b"edts" => t.edits = edits(child.body, child.at, limits)?,
+            b"tref" => t.references = references(child.body, child.at, limits)?,
             b"mdia" => {
                 media(&mut t, child.body, child.at, limits)?;
                 seen.1 = true;
@@ -126,6 +140,27 @@ fn header(t: &mut Track, body: &[u8], at: u64) -> Result<(), Error> {
     t.width = r.u32()? >> 16;
     t.height = r.u32()? >> 16;
     Ok(())
+}
+
+/// The track references (`tref`): one atom per type, holding the referred tracks' IDs.
+fn references(body: &[u8], at: u64, limits: &Limits) -> Result<Vec<Reference>, Error> {
+    let mut out = Vec::new();
+    for child in children(body, at) {
+        let child = child?;
+        limits.elements(as_u64(out.len()).saturating_add(1), child.at)?;
+        let mut r = Reader::new(child.body, child.at);
+        let count = child.body.len() / 4;
+        limits.elements(as_u64(count), child.at)?;
+        let mut tracks = Vec::with_capacity(count);
+        for _ in 0..count {
+            tracks.push(r.u32()?);
+        }
+        out.push(Reference {
+            kind: FourCc(child.kind),
+            tracks,
+        });
+    }
+    Ok(out)
 }
 
 /// The edit list (`edts` holding `elst`), version 0.
