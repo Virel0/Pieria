@@ -85,6 +85,7 @@ fn frames(track: &Track, codec: &Codec, limits: &Limits) -> Result<(Frames, u32)
         }
         Codec::Dts => Frames::dts(),
         Codec::Mp3 => Frames::mp3(),
+        Codec::Aac => Frames::aac(&track.codec_private)?,
         _ => return Err(unsupported("a codec Pieria doesn't decode")),
     };
     Ok((frames, rate))

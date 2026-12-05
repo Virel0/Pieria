@@ -54,7 +54,7 @@ fn decode(name: &str, stream: Option<usize>) -> Result<(Decoded, u64), Error> {
 #[test]
 fn decodes_as_many_samples_as_ffmpeg_from_every_container_and_codec() {
     let files = reference();
-    assert_eq!(files.len(), 30);
+    assert_eq!(files.len(), 35);
     for (name, expected) in files {
         let (decoded, counted) = decode(&name, None).unwrap();
         assert_eq!((decoded.samples, counted), (expected, expected), "{name}");
@@ -65,6 +65,7 @@ fn decodes_as_many_samples_as_ffmpeg_from_every_container_and_codec() {
             "eac3" => Codec::Eac3,
             "vorbis" => Codec::Vorbis,
             "mp3" => Codec::Mp3,
+            "aac" => Codec::Aac,
             _ => Codec::Dts,
         };
         // A raw E-AC-3 stream is told from AC-3 only by its frames; MP4 names MP3 only as
@@ -88,6 +89,14 @@ fn knows_the_speakers_of_a_surround_stream() {
     })
     .unwrap();
     assert_eq!(seen, [L, C, R, LS, RS, LFE1]);
+    // AAC's 5.1, in the order its frames code the channels.
+    let file = std::fs::File::open(path("aac.aac")).unwrap();
+    each_block(&file, None, &Limits::default(), |_, speakers| {
+        seen = speakers.to_vec();
+        Ok(ControlFlow::Break(()))
+    })
+    .unwrap();
+    assert_eq!(seen, [C, L, R, LS, RS, LFE1]);
 }
 
 #[test]
@@ -105,8 +114,12 @@ fn stops_when_asked() {
 
 #[test]
 fn refuses_what_it_doesnt_decode_as_unsupported() {
-    // AAC; PCM in MP4's own sample entry; a stream a file doesn't have.
-    for (name, stream) in [("aac.m4a", None), ("pcm.mp4", None), ("flac.flac", Some(1))] {
+    // HE-AAC; PCM in MP4's own sample entry; a stream a file doesn't have.
+    for (name, stream) in [
+        ("aac-he.m4a", None),
+        ("pcm.mp4", None),
+        ("flac.flac", Some(1)),
+    ] {
         let refused = decode(name, stream).unwrap_err();
         assert!(
             matches!(refused, Error::Unsupported { .. }),
