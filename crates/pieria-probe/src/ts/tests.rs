@@ -1,0 +1,130 @@
+use pieria_ts::{Descriptor, Program};
+
+use super::*;
+
+fn payload(pts: Option<u64>, data: &[u8]) -> Payload {
+    Payload {
+        pid: 0x100,
+        offset: 0,
+        pts,
+        dts: None,
+        data: data.to_vec(),
+    }
+}
+
+fn stream(
+    stream_type: u8,
+    registration: Option<&[u8; 4]>,
+    descriptors: Vec<Descriptor>,
+) -> TsStream {
+    TsStream {
+        pid: 0x100,
+        stream_type,
+        language: None,
+        registration: registration.copied(),
+        descriptors,
+        first_pts: None,
+        last_pts: None,
+    }
+}
+
+fn ts(packet_size: u64) -> TransportStream {
+    TransportStream {
+        packet_size,
+        prefix: if packet_size == 192 { 4 } else { 0 },
+        programs: vec![Program {
+            number: 1,
+            map_pid: 0x1000,
+            clock_pid: 0x100,
+            streams: Vec::new(),
+        }],
+    }
+}
+
+/// The start of an ADTS frame from ffmpeg's AAC encoder, and of its MPEG-1 layer II frame.
+const ADTS: &[u8] = &[0xFF, 0xF1, 0x4C, 0x40, 0x1B, 0x9F, 0xFC, 0xDC, 0x00];
+const LAYER_II: &[u8] = &[0xFF, 0xFD, 0xE4, 0xC4, 0xDB, 0xBC, 0x00, 0x00];
+
+#[test]
+fn takes_the_commonest_gap_between_packets_in_presentation_order() {
+    // Frames of 3750 ticks (24 per second) in decode order, with B-frames.
+    let times = [7500, 0, 3750, 15_000, 11_250, 22_500, 18_750];
+    let packets: Vec<Payload> = times.iter().map(|&t| payload(Some(t), &[])).collect();
+    let own: Vec<&Payload> = packets.iter().collect();
+    assert_eq!(packet_duration(&own), Some(3750));
+    // Across the 33-bit clock's wrap.
+    let packets = [
+        payload(Some(CLOCK_MASK - 1874), &[]),
+        payload(Some(1876), &[]),
+    ];
+    let own: Vec<&Payload> = packets.iter().collect();
+    assert_eq!(packet_duration(&own), Some(3751));
+    // Packets without times, or one alone, give none.
+    let packets = [payload(None, &[]), payload(Some(5), &[])];
+    let own: Vec<&Payload> = packets.iter().collect();
+    assert_eq!(packet_duration(&own), None);
+}
+
+#[test]
+fn names_codecs_by_type_registration_and_first_packets() {
+    let named = |ts: &TransportStream, s: TsStream, data: Option<&[u8]>| {
+        let packets: Vec<Payload> = data.map(|d| payload(Some(0), d)).into_iter().collect();
+        let own: Vec<&Payload> = packets.iter().collect();
+        codec(ts, &s, &own)
+    };
+    let plain = ts(188);
+    // H.222.0's own types.
+    assert_eq!(named(&plain, stream(0x1B, None, vec![]), None), Codec::H264);
+    assert_eq!(named(&plain, stream(0x24, None, vec![]), None), Codec::Hevc);
+    assert_eq!(
+        named(&plain, stream(0x02, None, vec![]), None),
+        Codec::Mpeg2Video
+    );
+    assert_eq!(named(&plain, stream(0x0F, None, vec![]), None), Codec::Aac);
+    // MPEG-1 audio isn't told by layer.
+    assert_eq!(
+        named(&plain, stream(0x03, None, vec![]), Some(LAYER_II)),
+        Codec::Other("ts.03".into())
+    );
+    // Registrations.
+    assert_eq!(
+        named(&plain, stream(0x06, Some(b"Opus"), vec![]), None),
+        Codec::Opus
+    );
+    // DTS-UHD's descriptor.
+    let uhd = Descriptor {
+        tag: 0x7F,
+        data: vec![0x21, 0],
+    };
+    assert_eq!(
+        named(&plain, stream(0x06, None, vec![uhd]), None),
+        Codec::DtsUhd
+    );
+    // Private data told by its first packet: ADTS is AAC; layer II, with the same sync word,
+    // isn't.
+    assert_eq!(
+        named(&plain, stream(0x06, None, vec![]), Some(ADTS)),
+        Codec::Aac
+    );
+    assert_eq!(
+        named(&plain, stream(0x06, None, vec![]), Some(LAYER_II)),
+        Codec::Other("ts.06".into())
+    );
+    assert_eq!(
+        named(&plain, stream(0x06, None, vec![]), None),
+        Codec::Other("ts.06".into())
+    );
+    // Blu-ray's LPCM, by its type in a Blu-ray stream, and not elsewhere.
+    assert_eq!(
+        named(&ts(192), stream(0x80, None, vec![]), None),
+        Codec::Pcm
+    );
+    assert_eq!(
+        named(&plain, stream(0x80, Some(b"HDMV"), vec![]), None),
+        Codec::Pcm
+    );
+    assert_eq!(
+        named(&plain, stream(0x80, None, vec![]), None),
+        Codec::Other("ts.80".into())
+    );
+}

@@ -2,7 +2,7 @@
 //! chapters and attachments, and each stream's codec and details, read from the container and the
 //! codecs' own headers.
 //!
-//! [`probe`] reads Matroska, WebM, MP4 and QuickTime files so far; transport streams follow.
+//! [`probe`] reads Matroska, WebM, MP4, QuickTime and MPEG transport stream files.
 
 #![forbid(unsafe_code)]
 
@@ -12,6 +12,7 @@ mod mkv;
 mod mp4;
 mod report;
 pub mod speakers;
+mod ts;
 mod video;
 
 use pieria_core::{Error, Limits, Source, read_exact_at};
@@ -29,6 +30,8 @@ pub fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Report, 
     match magic {
         [0x1A, 0x45, 0xDF, 0xA3] => mkv::probe(source, limits),
         _ if is_mp4(source) => mp4::probe(source, limits),
+        [0x47, ..] => ts::probe(source, limits),
+        _ if is_m2ts(source) => ts::probe(source, limits),
         _ => Err(Error::Unsupported {
             at: 0,
             what: "a container Pieria doesn't describe yet",
@@ -45,4 +48,11 @@ fn is_mp4<S: Source + ?Sized>(source: &S) -> bool {
             &kind,
             b"ftyp" | b"moov" | b"mdat" | b"free" | b"wide" | b"skip" | b"pnot"
         )
+}
+
+/// Whether the file starts like a Blu-ray transport stream: a 4-byte prefix, then a packet's
+/// sync byte.
+fn is_m2ts<S: Source + ?Sized>(source: &S) -> bool {
+    let mut sync = [0; 1];
+    read_exact_at(source, 4, &mut sync).is_ok() && sync == [0x47]
 }

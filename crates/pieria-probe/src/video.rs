@@ -25,7 +25,12 @@ pub(crate) struct Facts {
 /// An H.264 configuration record's first sequence parameter set.
 pub(crate) fn h264(record: &[u8]) -> Option<Facts> {
     let c = config::parse_avc_config(record).ok()?;
-    let sps = h264::parse_sps(c.sps.first()?).ok()?;
+    h264_sps(c.sps.first()?)
+}
+
+/// An H.264 sequence parameter set: a whole NAL unit with its header.
+pub(crate) fn h264_sps(nal: &[u8]) -> Option<Facts> {
+    let sps = h264::parse_sps(nal).ok()?;
     let constrained = sps.constraint_flags & 0x40 != 0;
     Some(Facts {
         width: Some(sps.width),
@@ -56,7 +61,12 @@ pub(crate) fn hevc(record: &[u8]) -> Option<Facts> {
             ..Facts::default()
         });
     };
-    let sps = hevc::parse_sps(unit).ok()?;
+    hevc_sps(unit)
+}
+
+/// An HEVC sequence parameter set: a whole NAL unit with its header.
+pub(crate) fn hevc_sps(nal: &[u8]) -> Option<Facts> {
+    let sps = hevc::parse_sps(nal).ok()?;
     Some(Facts {
         width: Some(sps.width),
         height: Some(sps.height),

@@ -129,6 +129,9 @@ fn refuses_what_wasnt_observed_in_adts() {
         parse_adts(&hex("fff14c4000dffcdc00")).is_err(),
         "shorter than its header"
     );
+    // The starts of ffmpeg's MPEG-1 layer II and layer III frames, which share the sync word.
+    assert!(parse_adts(&hex("fffde4c4dbbc0000")).is_err(), "layer II");
+    assert!(parse_adts(&hex("fffb54c400000000")).is_err(), "layer III");
     let whole = hex("fff14c401b9ffcdc00");
     for n in 0..6 {
         assert!(parse_adts(&whole[..n]).is_err(), "cut at {n}");

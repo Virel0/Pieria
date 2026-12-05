@@ -45,6 +45,7 @@ pub(crate) enum Setup<'a> {
 pub(crate) fn audio(codec: &Codec, setup: Setup<'_>, frame: Option<&[u8]>, c: Container) -> Audio {
     let from_codec = match (codec, setup) {
         (Codec::Aac, Setup::AacConfig(d)) => aac_details(d),
+        (Codec::Aac, Setup::None) => frame.and_then(adts_details),
         (Codec::Ac3, Setup::Dac3(d)) => dac3_details(d).or_else(|| frame.and_then(dolby)),
         (Codec::Eac3, Setup::Dec3(d)) => dec3_details(d).or_else(|| frame.and_then(dolby)),
         (Codec::Ac3 | Codec::Eac3, _) => frame.and_then(dolby),
@@ -101,6 +102,22 @@ fn aac_details(private: &[u8]) -> Option<Audio> {
         speakers: None,
         bit_depth: None,
         profile: Some(profile),
+        atmos: Some(false),
+        dts_x: None,
+    })
+}
+
+/// AAC from an ADTS frame header, which describes only the core: HE-AAC's SBR and PS aren't
+/// in it, so neither the profile nor the output rate can be told, and a mono core may be
+/// HE-AACv2's stereo. Only a count of two channels or more is given.
+fn adts_details(frame: &[u8]) -> Option<Audio> {
+    let h = aac::parse_adts(frame).ok()?;
+    Some(Audio {
+        sample_rate: None,
+        channels: h.channels.filter(|c| *c >= 2).map(u32::from),
+        speakers: None,
+        bit_depth: None,
+        profile: None,
         atmos: Some(false),
         dts_x: None,
     })

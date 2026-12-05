@@ -168,7 +168,14 @@ pub fn parse_adts(data: &[u8]) -> Result<AdtsHeader, Error> {
         return Err(invalid("an ADTS frame without its sync word"));
     }
     let id = r.read_bit()?;
-    r.skip_bits(2)?; // always 0
+    // Always 0. MPEG audio frames start with the same sync word and set these, so other values
+    // are refused rather than read as AAC.
+    if r.read_bits(2)? != 0 {
+        return Err(Error::Unsupported {
+            at: 1,
+            what: "an ADTS header with the 2 bits observed clear set, as no file had them",
+        });
+    }
     if !r.read_bit()? {
         return Err(Error::Unsupported {
             at: 1,
