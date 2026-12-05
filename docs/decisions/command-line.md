@@ -31,10 +31,26 @@ file as a JSON array of `index`, `file_name`, `mime_type` and `size`, the fields
 list, and with DIR also saves each there as `font{index}`; a file without attachments gives
 `[]`.
 
+`pieria loudness FILE [STREAM]` measures an audio stream by EBU R 128, the stream at that place in
+the report or the first audio stream, as Melete's `-map 0:a:0` picks it, and prints one line of
+JSON: `integrated_lufs`, `range_lu`, `true_peak_dbtp`, `sample_peak_dbfs`, ReplayGain 2.0's
+`replaygain_gain_db` and `replaygain_peak` (the true peak as a fraction of full scale), and
+`samples`, the samples per channel measured; a value the audio doesn't have, such as silence's
+loudness, is `null`. `pieria loudness --album FILE...` measures each file's first audio stream
+and prints `{"tracks": [...], "album": {...}}`, the album measured as its tracks played one after
+another (`Meter::album`), for ReplayGain's album gain. A stream Pieria doesn't decode
+(`docs/decisions/audio-decoding.md`) gives status 4, so the host runs ffmpeg instead; in an
+album, any file that fails stops the whole with its status, as an album gain from some of its
+tracks would be wrong for all of them.
+
 Why: Melete starts Pieria as a separate process, as it does ffmpeg, so a crash or a hostile file
 can't take the server down, and it needs to tell from the status alone whether to fall back to
 ffprobe or ffmpeg. The subtitle and font commands take the places of Melete's ffmpeg runs one
-for one, so their output is what Melete already stores and serves. Writing JSON by hand for
+for one, so their output is what Melete already stores and serves. The loudness command takes
+the place of Melete's `loudnorm` run for ReplayGain at import, and gives what Melete reads from
+it (integrated loudness and true peak) with the gain and peak Melete writes, in units a host
+needn't guess; the album form measures what Melete approximates from its tracks' loudness and
+lengths. Writing JSON by hand for
 every type would duplicate serde, which Melete already depends on, and the same types on both
 sides keep the server and the engine agreeing on one description.
 

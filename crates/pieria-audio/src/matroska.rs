@@ -1,0 +1,91 @@
+//! An audio track of a Matroska or WebM file, its blocks' frames decoded in file order, with its
+//! codec delay dropped from the start and a block's DiscardPadding from its end, as ffmpeg drops
+//! them (`docs/observations/audio-decoding.md`).
+
+use pieria_core::{Error, Limits, Source};
+use pieria_mkv::Track;
+use pieria_probe::Codec;
+
+use crate::frames::{Frames, Tally};
+use crate::sink::{Each, Sink, Trim};
+use crate::{speakers, unsupported};
+
+/// Decodes track `number` of the Matroska file in `source`, whose codec is `codec`, and says
+/// how many samples per channel it handed out.
+pub(crate) fn decode<S: Source + ?Sized>(
+    source: &S,
+    number: u64,
+    codec: &Codec,
+    limits: &Limits,
+    each: &mut Each<'_>,
+) -> Result<u64, Error> {
+    let mkv = pieria_mkv::read(source, limits)?;
+    let track = mkv
+        .tracks
+        .iter()
+        .find(|t| t.number == number)
+        .ok_or(Error::Invalid {
+            at: 0,
+            what: "a track the file doesn't have",
+        })?;
+    let (mut frames, rate) = frames(track, codec, limits)?;
+    let trim = Trim {
+        skip: samples_in(track.codec_delay_ns, rate),
+        keep: None,
+    };
+    let mut sink = Sink::new(each, trim);
+    let mut tally = Tally::default();
+    pieria_mkv::each_frame(source, &mkv, &[number], None, limits, |frame| {
+        // Padding at a block's start (a negative value) wasn't seen from any writer: only the
+        // end's is dropped.
+        let padding = frame.discard_padding.and_then(|ns| u64::try_from(ns).ok());
+        sink.cut_next(padding.map_or(0, |ns| samples_in(ns, rate)), None);
+        let flow = frames.packet(&frame.data, &mut sink, &mut tally);
+        sink.cut_next(0, None);
+        pieria_core::buffers::give(frame.data);
+        flow
+    })?;
+    tally.verdict()?;
+    Ok(sink.samples)
+}
+
+/// The decoder for `track`, and its sample rate as the track gives it.
+fn frames(track: &Track, codec: &Codec, limits: &Limits) -> Result<(Frames, u32), Error> {
+    let audio = track
+        .audio
+        .as_ref()
+        .ok_or(unsupported("an audio track without its audio settings"))?;
+    let rate = audio
+        .output_sampling_frequency
+        .unwrap_or(audio.sampling_frequency);
+    // Rates are whole numbers of hertz; `as` saturates anything a file makes of them.
+    let rate = rate.round() as u32;
+    let frames = match codec {
+        Codec::Flac => {
+            let info = pieria_headers::flac::parse_header(&track.codec_private)?;
+            let order = speakers::xiph(info.channels);
+            Frames::Flac(pieria_flac::FrameDecoder::new(Some(info), *limits), order)
+        }
+        Codec::Pcm => {
+            let bits = audio.bit_depth.unwrap_or(0);
+            let encoding = pieria_pcm::tracks::matroska(&track.codec_id, bits)
+                .ok_or(unsupported("a Matroska PCM encoding Pieria doesn't read"))?;
+            let channels = u8::try_from(audio.channels)
+                .ok()
+                .filter(|&c| c > 0)
+                .ok_or(unsupported("a PCM track's channel count"))?;
+            let decoder = pieria_pcm::Decoder::new(encoding, channels, rate, *limits);
+            Frames::Pcm(decoder, speakers::unknown(channels))
+        }
+        Codec::Ac3 | Codec::Eac3 => Frames::ac3(),
+        Codec::Dts => Frames::dts(),
+        _ => return Err(unsupported("a codec Pieria doesn't decode")),
+    };
+    Ok((frames, rate))
+}
+
+/// The whole samples at `rate` nearest to `ns` nanoseconds.
+pub(crate) fn samples_in(ns: u64, rate: u32) -> u64 {
+    let samples = (u128::from(ns) * u128::from(rate) + 500_000_000) / 1_000_000_000;
+    u64::try_from(samples).unwrap_or(u64::MAX)
+}

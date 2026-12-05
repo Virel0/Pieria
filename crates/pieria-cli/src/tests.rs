@@ -93,3 +93,47 @@ fn needs_the_frames_held_back_only_to_copy_from_matroska() {
         Some(4)
     );
 }
+
+#[test]
+fn measures_loudness_of_files_it_decodes_and_hands_back_the_rest() {
+    for bad in [
+        &["loudness"][..],
+        &["loudness", "a", "b", "c"],
+        &["loudness", "a", "first"],
+        &["loudness", "--album"],
+    ] {
+        assert_eq!(run(&args(bad)).map_err(|f| f.code), Err(2), "{bad:?}");
+    }
+    let files =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../pieria-audio/tests/files");
+    let aac = files.join("aac.m4a").into_os_string();
+    let refused = run(&[OsString::from("loudness"), aac]).map_err(|f| f.code);
+    assert_eq!(refused, Err(4));
+    let missing = files.join("missing.flac").into_os_string();
+    let refused = run(&[OsString::from("loudness"), missing]).map_err(|f| f.code);
+    assert_eq!(refused, Err(3));
+}
+
+#[test]
+fn prints_loudness_with_its_units_and_nulls_for_what_silence_lacks() {
+    let measured = loudness::Measured::from(&pieria_loudness::Loudness {
+        integrated: Some(-20.0),
+        range: Some(5.5),
+        true_peak: Some(-1.0),
+        sample_peak: Some(-1.5),
+        samples: 48_000,
+    });
+    let json = serde_json::to_value(&measured).unwrap();
+    assert_eq!(json["integrated_lufs"], -20.0);
+    assert_eq!(json["replaygain_gain_db"], 2.0);
+    assert_eq!(json["samples"], 48_000);
+    let silent = loudness::Measured::from(&pieria_loudness::Loudness {
+        integrated: None,
+        range: None,
+        true_peak: None,
+        sample_peak: None,
+        samples: 100,
+    });
+    let json = serde_json::to_value(&silent).unwrap();
+    assert!(json["integrated_lufs"].is_null() && json["replaygain_peak"].is_null());
+}
