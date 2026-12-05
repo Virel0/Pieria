@@ -1,10 +1,35 @@
-//! AAC, the format ISO/IEC 14496-3 defines and sells, learned without it: its tables were
-//! measured with crafted frames decoded by two independent black-box decoders, ffmpeg's and
-//! Apple's AudioToolbox, and taken only where both agree
-//! (`docs/decisions/mp3-and-aac-sources.md`). [`tables`] holds them; the decoder that uses them
-//! follows. `docs/observations/aac-tables.md` says how each table was found, and
-//! `docs/observations/aac-syntax.md` how the frames that measured them were built.
+//! Decoding AAC LC audio to PCM, learned without the standard that defines it: ISO/IEC 14496-3
+//! is paid, so the layout of its frames was observed in what independent encoders write, and its
+//! tables were measured with crafted frames decoded by two independent black-box decoders,
+//! ffmpeg's and Apple's AudioToolbox, taken only where both agree
+//! (`docs/decisions/mp3-and-aac-sources.md`).
+//!
+//! A [`Decoder`] takes a stream's setup (an AudioSpecificConfig, as MP4 and Matroska carry it,
+//! or an ADTS header) and decodes its frames one at a time: long, start, short and stop
+//! windows, both window shapes, M/S and intensity stereo, noise bands, temporal noise shaping
+//! and pulses, for channel configurations 1 to 7 (one to eight channels). Each frame gives a
+//! planar `f32` [`FloatBlock`] of 1024 samples a channel, full scale at 1, in the order the
+//! frame codes its channels. HE-AAC (SBR and parametric stereo), coupling channels, program
+//! configurations and 7350 Hz are refused as unsupported.
+//!
+//! - `docs/observations/aac-tables.md`: how each table was found ([`tables`]).
+//! - `docs/observations/aac-syntax.md`: the frames' layout.
+//! - `docs/observations/aac-decoding.md`: what each tool does to the audio.
+//! - `docs/decisions/aac-decoder.md`: what is decoded, and where the two decoders differ.
 
 #![forbid(unsafe_code)]
 
+mod bits;
+mod decoder;
+mod huffman;
+mod ics;
+mod spectrum;
+mod stereo;
+mod synth;
 pub mod tables;
+#[cfg(test)]
+mod testing;
+mod tns;
+
+pub use decoder::{Decoder, FRAME};
+pub use pieria_core::audio::FloatBlock;

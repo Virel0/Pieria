@@ -12,7 +12,7 @@ use crate::fft::Fft;
 
 /// The transform for one block size.
 #[derive(Debug, Clone)]
-pub(crate) struct Imdct {
+pub struct Imdct {
     /// N, the block size.
     n: usize,
     /// The rotation before the FFT, e^(i pi j / M) for j below N/4, M = N/2.
@@ -27,14 +27,14 @@ pub(crate) struct Imdct {
 
 /// What a transform works in, reused from block to block.
 #[derive(Debug, Default, Clone)]
-pub(crate) struct Work {
+pub struct Work {
     re: Vec<f32>,
     im: Vec<f32>,
 }
 
 impl Imdct {
     /// The transform of block size `n`, a power of two from 64 up.
-    pub(crate) fn new(n: usize) -> Self {
+    pub fn new(n: usize) -> Self {
         let m = n / 2;
         let l = n / 4;
         let angle = |a: f64| (a.cos() as f32, a.sin() as f32);
@@ -56,7 +56,7 @@ impl Imdct {
     }
 
     /// Transforms the N/2 coefficients `input` into the N samples `output`.
-    pub(crate) fn inverse(&self, input: &[f32], output: &mut [f32], work: &mut Work) {
+    pub fn inverse(&self, input: &[f32], output: &mut [f32], work: &mut Work) {
         let m = self.n / 2;
         let l = self.n / 4;
         work.re.resize(l, 0.0);
