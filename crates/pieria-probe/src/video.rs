@@ -1,7 +1,7 @@
 //! A video stream's details from its codec's own headers: the parameter sets in an H.264 or
 //! HEVC configuration record, or AV1's sequence header.
 
-use pieria_headers::{Colour as HeaderColour, av1, config, h264, hevc};
+use pieria_headers::{Colour as HeaderColour, av1, config, h264, hevc, mpeg2};
 
 use crate::report::{Chroma, Colour};
 
@@ -115,6 +115,39 @@ pub(crate) fn av1(record: &[u8], frame: Option<&[u8]>) -> Option<Facts> {
     })
 }
 
+/// MPEG-2 video's sequence header and extensions, and its first picture's coding extension,
+/// wherever `data` has them: a transport stream's first packet, or Matroska's or MP4's setup
+/// data followed by the first frame. MPEG-2 has no range flag, so the range isn't told.
+pub(crate) fn mpeg2(data: &[u8]) -> Option<Facts> {
+    let s = mpeg2::find_sequence(data).ok()??;
+    let pl = s.profile_and_level;
+    Some(Facts {
+        width: Some(s.width),
+        height: Some(s.height),
+        sample_aspect_ratio: s.sample_aspect_ratio(),
+        frame_rate: s.frame_rate.map(|(n, d)| (u64::from(n), u64::from(d))),
+        profile: pl
+            .filter(|p| p & 0x80 == 0)
+            .map(|p| u32::from((p >> 4) & 7)),
+        profile_name: pl.and_then(mpeg2::profile_name),
+        level: pl.map(|p| u32::from(p & 0x0F)),
+        bit_depth: None,
+        chroma: match s.chroma_format {
+            Some(1) => Some(Chroma::Yuv420),
+            Some(2) => Some(Chroma::Yuv422),
+            _ => None,
+        },
+        colour: s.colour.map(|(primaries, transfer, matrix)| Colour {
+            primaries,
+            transfer,
+            matrix,
+            full_range: None,
+        }),
+        interlaced: s.interlaced(),
+        parameter_sets_in_stream_only: false,
+    })
+}
+
 /// AV1's profile names, by its `seq_profile` (the AV1 specification, annex A).
 const AV1_PROFILES: [&str; 3] = ["Main", "High", "Professional"];
 
@@ -164,9 +197,10 @@ fn colour(c: HeaderColour) -> Colour {
     }
 }
 
-/// Every profile name the functions above give: H.264's and HEVC's (annex A) and AV1's.
+/// Every profile name the functions above give: H.264's and HEVC's (annex A), AV1's, and
+/// MPEG-2's as observed.
 #[cfg(any(feature = "serde", test))]
-pub(crate) const PROFILE_NAMES: [&str; 13] = [
+pub(crate) const PROFILE_NAMES: [&str; 15] = [
     "Constrained Baseline",
     "Baseline",
     "Main",
@@ -180,6 +214,8 @@ pub(crate) const PROFILE_NAMES: [&str; 13] = [
     "Main Still Picture",
     "Format range extensions",
     "Professional",
+    "Simple",
+    "4:2:2",
 ];
 
 /// A profile name read back from a report: the same name from [`PROFILE_NAMES`], as only those
@@ -207,7 +243,8 @@ mod tests {
                 ]
             })
             .flatten()
-            .chain(AV1_PROFILES);
+            .chain(AV1_PROFILES)
+            .chain((0..=u8::MAX).filter_map(mpeg2::profile_name));
         for name in given {
             assert!(PROFILE_NAMES.contains(&name), "{name}");
         }

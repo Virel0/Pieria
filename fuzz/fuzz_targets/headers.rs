@@ -12,7 +12,7 @@
 use libfuzzer_sys::fuzz_target;
 use pieria_headers::{
     aac, ac3, av1, config, dolby_vision, dts, dts_hd, dts_uhd, eac3, esds, flac, h264, hevc,
-    lpcm_bluray, nal, opus, truehd,
+    lpcm_bluray, mpeg2, nal, opus, truehd,
 };
 
 fuzz_target!(|data: &[u8]| {
@@ -64,6 +64,15 @@ fuzz_target!(|data: &[u8]| {
     if let Ok(h) = aac::parse_adts(data) {
         assert!(h.frame_length >= h.header_size);
     }
+    if let Ok(Some(s)) = mpeg2::find_sequence(data) {
+        assert!(s.width > 0 && s.height > 0);
+        let _ = (s.sample_aspect_ratio(), s.interlaced());
+        if let Some(pl) = s.profile_and_level {
+            let _ = mpeg2::profile_name(pl);
+        }
+    }
+    let _ = aac::sbr_at_end(data);
+    let _ = aac::sbr_in_frames(2, data.chunks(64));
     if let Ok(h) = lpcm_bluray::parse_header(data) {
         assert!((1..=8).contains(&h.channels));
         assert_eq!(usize::from(h.size) % h.frame_bytes(), 0);

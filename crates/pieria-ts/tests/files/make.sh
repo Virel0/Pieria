@@ -37,3 +37,14 @@ ffmpeg $quiet -f lavfi -i 'sine=frequency=440:duration=0.5' \
 # shellcheck disable=SC2086
 ffmpeg $quiet -f lavfi -i 'sine=frequency=440:sample_rate=96000:duration=0.05' \
   -af aformat=sample_fmts=s32 -c:a pcm_bluray -f mpegts -mpegts_m2ts_mode 1 lpcm.m2ts
+
+# Stereo HE-AAC from Apple's encoder, through ffmpeg's AudioToolbox wrapper (macOS only): its
+# frames end with SBR data, as ADTS's header says nothing of it.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i 'sine=frequency=440:sample_rate=48000:duration=1' -ac 2 \
+  -c:a aac_at -profile:a 4 he-aac.ts
+
+# Interlaced MPEG-2 video, top field first, for a 16:9 picture.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i 'testsrc2=size=64x48:rate=25:duration=0.5' -vf setfield=tff \
+  -flags +ilme+ildct -aspect 16:9 -c:v mpeg2video -g 12 mpeg2-interlaced.ts

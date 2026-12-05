@@ -12,7 +12,7 @@
 mod common;
 
 use common::{audio, report, video};
-use pieria_probe::{Codec, Container};
+use pieria_probe::{AudioProfile, Codec, Container};
 
 #[test]
 fn h264_and_aac() {
@@ -39,14 +39,14 @@ fn h264_and_aac() {
             Some(10)
         )
     );
-    // ffprobe: id 0x101, aac, LC, 48000, stereo, language fra. ADTS describes only the core,
-    // so the profile and rate are left unknown.
+    // ffprobe: id 0x101, aac, LC, 48000, stereo, language fra. ADTS describes only the core;
+    // no frame ends with SBR data, so it's plain AAC at the core's rate.
     assert_eq!((r.streams[1].id, &r.streams[1].codec), (0x101, &Codec::Aac));
     assert_eq!(r.streams[1].language.as_deref(), Some("fra"));
     let a = audio(&r, 1);
     assert_eq!(
         (a.channels, a.sample_rate, a.profile),
-        (Some(2), None, None)
+        (Some(2), Some(48_000), Some(AudioProfile::AacLc))
     );
     // ffprobe: no stream is default.
     assert!(r.streams.iter().all(|s| !s.default));
@@ -114,4 +114,30 @@ fn blu_ray_lpcm() {
         (Some(96_000), Some(1), Some(24))
     );
     assert_eq!(r.start_ns, Some(1_400_000_000));
+}
+
+#[test]
+fn he_aac_told_by_its_frames() {
+    // ffprobe: aac, HE-AAC, 48000, stereo. ADTS's header gives the core, 24 kHz; the frames end
+    // with SBR data.
+    let r = report("pieria-ts", "he-aac.ts");
+    let a = audio(&r, 0);
+    assert_eq!(
+        (a.profile, a.sample_rate, a.channels),
+        (Some(AudioProfile::HeAac), Some(48_000), Some(2))
+    );
+}
+
+#[test]
+fn interlaced_mpeg2_video() {
+    // ffprobe: mpeg2video, Main, level 8, 64x48, sample aspect ratio 4:3 (a 16:9 picture),
+    // 25/1, field order tt
+    let r = report("pieria-ts", "mpeg2-interlaced.ts");
+    assert_eq!(r.streams[0].codec, Codec::Mpeg2Video);
+    let v = video(&r, 0);
+    assert_eq!((v.width, v.height), (64, 48));
+    assert_eq!(v.sample_aspect_ratio, Some((4, 3)));
+    assert_eq!(v.frame_rate, Some((25, 1)));
+    assert_eq!((v.profile_name, v.level), (Some("Main"), Some(8)));
+    assert_eq!(v.interlaced, Some(true));
 }

@@ -95,13 +95,15 @@ fn describe(ts: &TransportStream, s: &TsStream, own: &[&Payload]) -> Vec<(Codec,
             let thd = own
                 .iter()
                 .map(|p| ac3_frames(&p.data).1)
-                .find(|rest| truehd::find_major_sync(rest).ok().flatten().is_some());
+                .find(|rest| truehd::find_major_sync(rest).ok().flatten().is_some())
+                .into_iter()
+                .collect::<Vec<_>>();
             let mut out = vec![(
                 Codec::TrueHd,
                 Details::Audio(audio::audio(
                     &Codec::TrueHd,
                     audio::Setup::None,
-                    thd,
+                    thd.as_slice(),
                     none(),
                 )),
             )];
@@ -111,7 +113,7 @@ fn describe(ts: &TransportStream, s: &TsStream, own: &[&Payload]) -> Vec<(Codec,
                     Details::Audio(audio::audio(
                         &Codec::Ac3,
                         audio::Setup::None,
-                        Some(core),
+                        &[core],
                         none(),
                     )),
                 ));
@@ -119,7 +121,7 @@ fn describe(ts: &TransportStream, s: &TsStream, own: &[&Payload]) -> Vec<(Codec,
             out
         }
         Codec::Pcm => {
-            let a = audio::audio(&codec, audio::Setup::BluRayLpcm(first), None, none());
+            let a = audio::audio(&codec, audio::Setup::BluRayLpcm(first), &[], none());
             vec![(codec, Details::Audio(a))]
         }
         Codec::Aac | Codec::Ac3 | Codec::Eac3 | Codec::Dts | Codec::DtsUhd | Codec::Opus => {
@@ -130,7 +132,16 @@ fn describe(ts: &TransportStream, s: &TsStream, own: &[&Payload]) -> Vec<(Codec,
                 .take(2)
                 .flat_map(|p| p.data.iter().copied())
                 .collect();
-            let mut a = audio::audio(&codec, audio::Setup::None, Some(&joined), none());
+            // AAC's ADTS frames, one by one, from all the first packets: whether SBR is there
+            // shows only across several.
+            let adts: Vec<u8>;
+            let frames: Vec<&[u8]> = if codec == Codec::Aac {
+                adts = own.iter().flat_map(|p| p.data.iter().copied()).collect();
+                adts_frames(&adts)
+            } else {
+                vec![joined.as_slice()]
+            };
+            let mut a = audio::audio(&codec, audio::Setup::None, &frames, none());
             if codec == Codec::Aac && dvb::he_aac_v2(s) {
                 a.profile = Some(AudioProfile::HeAacV2);
                 a.channels = Some(2);
@@ -140,6 +151,20 @@ fn describe(ts: &TransportStream, s: &TsStream, own: &[&Payload]) -> Vec<(Codec,
         Codec::DvbSub => vec![(codec, Details::Subtitle(Subtitle { text: false }))],
         _ => vec![(codec, Details::Other)],
     }
+}
+
+/// The ADTS frames `data` holds one after another, as far as their lengths lead.
+fn adts_frames(data: &[u8]) -> Vec<&[u8]> {
+    let mut frames = Vec::new();
+    let mut rest = data;
+    while let Ok(h) = pieria_headers::aac::parse_adts(rest) {
+        let Some((frame, after)) = rest.split_at_checked(h.frame_length) else {
+            break;
+        };
+        frames.push(frame);
+        rest = after;
+    }
+    frames
 }
 
 /// No container facts: a transport stream's tables carry none for audio.
@@ -268,6 +293,7 @@ fn video_details(codec: &Codec, s: &TsStream, own: &[&Payload], first: &[u8]) ->
             .iter()
             .find(|u| u.first().is_some_and(|b| (b >> 1) & 0x3F == 33))
             .and_then(|u| video::hevc_sps(u)),
+        Codec::Mpeg2Video => video::mpeg2(first),
         _ => None,
     }
     .unwrap_or_default();

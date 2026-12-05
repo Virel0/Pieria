@@ -29,14 +29,16 @@ Format describes edit lists. Where an MP4 edit list skips encoder delay, ffprobe
 handling and can differ by that delay, 5 to 44 ms in the files checked.
 
 In transport streams, a stream's ID is its packet ID. Codecs are named as `ts-codecs.md` records.
-AAC in ADTS gives only a channel count, and only from two up: ADTS describes the core alone,
-so HE-AAC's profile and output rate, and HE-AACv2's stereo from a mono core, can't be told
-without decoding the audio, which the free specifications don't allow. DVB's AAC descriptor
-tells HE-AACv2 by its AAC type, and the report gives it; its other types name HE-AAC for plain
-AAC too (EN 300 468, table 26, note 7), so they don't tell the profile. Who a stream is for comes
-from DVB's subtitling and AAC types and from H.222.0's audio type, and is unknown where they
-don't say. MPEG-2 video's size and profile aren't read: ITU-T H.262 is available only behind an
-ITU account, and ffmpeg is the only MPEG-2 encoder at hand to observe.
+AAC's profile, rate and channels come from its config and, where the config doesn't say
+whether SBR is there, or in ADTS, from its first frames, for mono and stereo cores, as
+`docs/observations/aac-setup-data.md` records. A mono core with SBR and no PS signal may still
+be HE-AACv2's stereo, so its profile and channels are left unknown, as is anything the config
+and frames don't settle. DVB's AAC descriptor tells HE-AACv2 by its AAC type, and the report
+gives it; its other types name HE-AAC for plain AAC too (EN 300 468, table 26, note 7). Who a
+stream is for comes from DVB's subtitling and AAC types and from H.222.0's audio type, and is
+unknown where they don't say. MPEG-2 video's size, rate, pixel shape, profile, chroma, colour and
+interlacing come from its sequence header, as observed (`docs/observations/mpeg2-video.md`);
+MPEG-1 video's aren't read.
 Video's frame rate is the commonest gap between its first packets' presentation times, one
 frame each; for interlaced video that's the frame rate, which ffprobe reports as
 `avg_frame_rate` and sometimes doubles in `r_frame_rate`. A file lasts from its earliest

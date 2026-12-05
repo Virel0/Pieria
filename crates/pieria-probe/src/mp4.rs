@@ -5,7 +5,7 @@
 //! read as Apple's QuickTime File Format documents them.
 
 use pieria_core::{Error, Limits, Source, read_exact_at};
-use pieria_headers::{dolby_vision, esds};
+use pieria_headers::{aac, dolby_vision, esds};
 use pieria_mp4::{Entry, EntryKind, Movie, Track};
 
 use crate::mkv::{bit_rate, snap};
@@ -31,11 +31,15 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
         let codec = entry.map_or(Codec::Other(String::new()), |e| {
             Codec::from_mp4(e.format.bytes(), object_type(e))
         });
-        let frame = match entry {
-            Some(e) if needs_frame(&codec, e) => first_sample(source, timing, limits)?,
-            _ => None,
+        let frames = match entry {
+            Some(_) if codec == Codec::Aac => first_samples(source, t, aac::SBR_FRAMES, limits)?,
+            Some(e) if needs_frame(&codec, e) => {
+                first_sample(source, timing, limits)?.into_iter().collect()
+            }
+            _ => Vec::new(),
         };
-        let mut stream = stream(index, t, timing, entry, codec, frame.as_deref());
+        let frames: Vec<&[u8]> = frames.iter().map(Vec::as_slice).collect();
+        let mut stream = stream(index, t, timing, entry, codec, &frames);
         // A chapter list's text track is data, not subtitles.
         if chapter_track.is_some_and(|c| c.id == t.id) {
             stream.details = Details::Other;
@@ -128,10 +132,31 @@ fn needs_frame(codec: &Codec, e: &Entry) -> bool {
     match codec {
         Codec::Ac3 => e.atom(b"dac3").is_none(),
         Codec::Eac3 => e.atom(b"dec3").is_none(),
-        Codec::Dts | Codec::TrueHd => true,
+        Codec::Dts | Codec::TrueHd | Codec::Mpeg2Video => true,
         Codec::Av1 => e.atom(b"av1C").is_none_or(|r| r.len() <= 4),
         _ => false,
     }
+}
+
+/// The track's first `count` samples from its sample tables, each of a sensible size. A
+/// fragmented track's fragments aren't read for this.
+fn first_samples<S: Source + ?Sized>(
+    source: &S,
+    t: &Track,
+    count: usize,
+    limits: &Limits,
+) -> Result<Vec<Vec<u8>>, Error> {
+    let mut out = Vec::new();
+    for sample in pieria_mp4::samples(&t.sample_tables)?.take(count) {
+        let sample = sample?;
+        if sample.size == 0 || sample.size > MAX_SAMPLE {
+            break;
+        }
+        let mut data = vec![0; limits.allocation(u64::from(sample.size), sample.offset)?];
+        read_exact_at(source, sample.offset, &mut data)?;
+        out.push(data);
+    }
+    Ok(out)
 }
 
 /// The track's first sample, from its tables or its first fragment, if it has one of a
@@ -158,11 +183,12 @@ fn stream(
     timing: &Timing,
     entry: Option<&Entry>,
     codec: Codec,
-    frame: Option<&[u8]>,
+    frames: &[&[u8]],
 ) -> Stream {
+    let frame = frames.first().copied();
     let details = match (&t.handler.bytes(), entry) {
         (b"vide", Some(e)) => Details::Video(video_details(&codec, t, timing, e, frame)),
-        (b"soun", Some(e)) => Details::Audio(audio_details(&codec, t, e, frame)),
+        (b"soun", Some(e)) => Details::Audio(audio_details(&codec, t, e, frames)),
         (b"sbtl" | b"text" | b"subt", _) => Details::Subtitle(Subtitle {
             text: codec.is_text(),
         }),
@@ -192,7 +218,7 @@ fn language(t: &Track) -> Option<String> {
         .filter(|l| !l.is_empty() && l != "und")
 }
 
-fn audio_details(codec: &Codec, t: &Track, e: &Entry, frame: Option<&[u8]>) -> crate::Audio {
+fn audio_details(codec: &Codec, t: &Track, e: &Entry, frames: &[&[u8]]) -> crate::Audio {
     let aac_config = match codec {
         Codec::Aac => e
             .atom(b"esds")
@@ -235,7 +261,7 @@ fn audio_details(codec: &Codec, t: &Track, e: &Entry, frame: Option<&[u8]>) -> c
         channels: (channels > 0 && !own_channels).then_some(u32::from(channels)),
         bit_depth: format_bits(e).or(u8::try_from(sample_size).ok().filter(|b| *b > 0)),
     };
-    audio::audio(codec, setup, frame, container)
+    audio::audio(codec, setup, frames, container)
 }
 
 /// The bits per sample QuickTime's uncompressed formats are named for, in Apple's table of
@@ -273,6 +299,13 @@ fn video_details(
         Codec::H264 => video::h264(record(b"avcC")),
         Codec::Hevc => video::hevc(record(b"hvcC")),
         Codec::Av1 => video::av1(record(b"av1C"), frame),
+        Codec::Mpeg2Video => {
+            let setup = e
+                .atom(b"esds")
+                .and_then(|d| esds::parse_esds(d).ok()?.decoder_specific_info)
+                .unwrap_or_default();
+            video::mpeg2(&[setup.as_slice(), frame.unwrap_or_default()].concat())
+        }
         _ => None,
     }
     .unwrap_or_default();

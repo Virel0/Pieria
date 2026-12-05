@@ -29,6 +29,8 @@ Each file holds a third of a second or less of generated tone, made with ffmpeg 
   - Apple's encoder through ffmpeg's AudioToolbox wrapper and MP4 muxer, in LC, HE-AAC and HE-AACv2, from stereo to octagonal;
   - two HE-AAC files in 5.1 and 7.1 from an unknown encoder, linked from the Kodi wiki's samples page. They're used locally only: none of their bytes is in the repository, and the tests build this form field by field.
 
+- **Later still, for HE-AAC's frames:** 23 ADTS files from ffmpeg's, Apple's and Apple's-through-ffmpeg encoders, in LC, HE-AAC and HE-AACv2, mono to 5.1; and 9 MP4 files from Fraunhofer IIS's encoder (by its own tag), a third independent implementation, in LC, HE-AAC and HE-AACv2 with every form of signalling, used locally only like the Kodi files.
+
 ffprobe, used as a black box, reported each file's profile, sample rate and channels. The scripts that read the bytes and checked every claim below live outside the repository; the test files `tests/files/make.sh` makes are a subset of these.
 
 ## `esds`
@@ -57,7 +59,9 @@ ffprobe, used as a black box, reported each file's profile, sample rate and chan
 
 Nothing after the channel configuration is interpreted for object types other than 2. Apple's LD and ELD configs continue with fields that couldn't be checked against anything.
 
-**Mono HE-AAC:** ffprobe reports 2 channels for Apple's mono HE-AAC files, while their config, and Apple's own `afinfo`, say mono. ffmpeg's decoder gives stereo, allowing for parametric stereo the config doesn't signal. Pieria reports the stream's own count.
+**Mono HE-AAC:** ffprobe reports 2 channels for Apple's mono HE-AAC files, while their config, and Apple's own `afinfo`, say mono. Fraunhofer's files showed why that can't be settled from the config: one signals HE-AAC with a mono core and no PS, and decodes as HE-AACv2 stereo, its parametric stereo signalled only in the frames. So a mono core with SBR and no PS signal leaves the profile and channels unknown.
+
+**Whether a config signals SBR:** yes in the explicit forms and when the SBR extension's flag is 1; no when the extension is there with its flag 0 (ffmpeg writes this); unknown when the config ends without it (Apple's LC and Fraunhofer's implicit HE-AAC alike). Fraunhofer's implicit HE-AACv2 file has a config reading as plain mono AAC at 22050 Hz, and ffprobe calls it HE-AACv2 at 44100 Hz in stereo; only its frames tell (below).
 
 ### Program configuration
 
@@ -94,7 +98,28 @@ The unknown encoder's two files start with object type 5, not 2, and ffprobe cal
 - 4 bits: a second rate index, 44100 and 48000: ffprobe's rates, each twice the first;
 - 5 bits: 2, then the same 3 zero bits and program configuration as for object type 2.
 
-Pieria reads such a config as the core's object type, 2, with SBR at the second rate. No SBR extension was seen after it. Object type 29, the same form for HE-AACv2, wasn't observed.
+Pieria reads such a config as the core's object type, 2, with SBR at the second rate. No SBR extension was seen after it.
+
+Fraunhofer's HE-AACv2 file in this form starts with object type 29, then the same fields: a 22050 Hz rate, mono, 44100 Hz, object type 2. ffprobe calls it HE-AACv2 at 44100 Hz in stereo. Pieria reads it as object type 5's form with parametric stereo.
+
+Fraunhofer's high-bit-rate file signals SBR with its second rate equal to the first, 48000 Hz, and ffprobe gives 48000 Hz for it in MP4.
+
+### SBR in the frames
+
+When the config doesn't say, or in ADTS, which never does, whether a stream carries SBR is read from its frames. Decoding a frame's audio needs tables only the paid standard gives, so nothing before its last elements is read. In every HE-AAC frame observed with a mono or stereo core, the raw data ends:
+- with an end element, `111`, followed by up to 7 padding bits (zero from Apple's encoder, not from Fraunhofer's);
+- right before it, a fill element: `110`, a 4-bit count (15 adds 8 bits, count = 15 + those − 1), and that many payload bytes, ending exactly where the end element starts, its payload starting with the extension type 13 (SBR data) or 14 (with a CRC);
+- sometimes a padding fill element of another type between them.
+
+| Files, mono and stereo cores | Frames matching |
+|---|---|
+| HE-AAC and HE-AACv2 from Apple's encoder, 10 files | 81 to 100% each; at least 14 of the first 16 |
+| HE-AAC and HE-AACv2 from Fraunhofer's encoder, 7 files | 80 to 88% each; at least 10 of the first 16 |
+| LC from ffmpeg's, Apple's and Fraunhofer's encoders, 9 files | 0 to 4% each; at most 1 of the first 16 |
+
+So a stream carries SBR when at least half of its first 16 frames match, doesn't when at most 2 do, and is unknown between or with fewer than 8. Multichannel streams can't be told: their last element before the end is another channel's (the LFE's, in 5.1), so SBR never shows at the end, in HE-AAC (4 files from Apple's, Fraunhofer's and the unknown encoder) or LC alike.
+
+With SBR and no rate in a config, the output rate is twice the core's: every such file with a core of 22050 or 24000 Hz gave ffprobe that rate. Fraunhofer's high-bit-rate file shows a 48000 Hz core needn't double, so above 24000 Hz the rate isn't told.
 
 ## ADTS frame header
 

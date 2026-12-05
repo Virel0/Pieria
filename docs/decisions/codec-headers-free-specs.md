@@ -18,6 +18,10 @@ Opus's identification header comes from RFC 7845 and its dOps box from the Opus 
 Media File Format encapsulation; FLAC's metadata from RFC 9639 and its dfLa box from the FLAC in
 ISO Base Media File Format encapsulation. AAC's AudioSpecificConfig, its ADTS header and MP4's
 esds box were learned by observation, as planned above: docs/observations/aac-setup-data.md.
+MPEG-2 video's sequence header and extensions were learned by observation too
+(docs/observations/mpeg2-video.md), as ITU-T H.262 is available only behind an ITU account.
+Decided 2026-12-05: there, ffmpeg's encoder, the only MPEG-2 encoder at hand, is enough, as every
+field was checked against the values each encode was asked for as well as against ffprobe.
 TrueHD has no free specification at all; its access units and Atmos signal were learned by
 observation too: docs/observations/truehd-atmos.md.
 DTS:X inside DTS-HD isn't in ETSI TS 102 114 or any free specification; how to tell it was
