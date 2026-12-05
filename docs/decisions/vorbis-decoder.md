@@ -23,8 +23,24 @@ its printed values follow, rounded as printed. The inverse MDCT is the unscaled 
 specification's reference, computed through a complex FFT of a quarter of the block; it gives the
 same samples as ffmpeg's decoder to within 2.4e-7 on every libvorbis file checked.
 
+In Ogg, `pieria_vorbis::ogg::each_block` decodes the file's first Vorbis stream and the
+Vorbis streams chained after it, passing over other streams. The granule positions trim the
+audio as Vorbis I's appendix A says: samples decoded through the first audio page beyond its
+granule position are dropped from the start, and samples past the last page's granule position
+from the end. When the first audio page is also the last, its shortfall is taken as padding at
+the end, as libvorbis takes it. A stream's first page in the middle of another's audio starts a
+chained link, the stream before having lost its last page.
+
+Packets are decoded a batch at a time, up to a page's end after 128 packets: each packet's
+spectra and windowed transform depend only on the packet, so the batch is shared among up to
+eight threads (as many as the machine runs at once), then overlapped in order on the calling
+thread, giving the same samples as one packet at a time. A batch's blocks count against the
+limits.
+
 Why: Vorbis is still common in music libraries, and `lewton` failed vetting, so Pieria decodes it
 itself; the specification is free and complete. Following the specification and libvorbis where
-ffmpeg departs from them keeps Pieria's output what the encoder meant.
+ffmpeg departs from them keeps Pieria's output what the encoder meant. A packet's transform is most of its cost, and
+nothing about it waits on the packet before, so threads take decoding a file below ffmpeg's
+time on every machine checked, where one thread was slower on the smaller one.
 
 Date: 2026-12-05

@@ -1,45 +1,100 @@
-//! A block's samples (Vorbis I, 4.3.7 and 4.3.8): each channel's inverse MDCT, windowed, then
-//! overlapped and added with the block before, from the middle of that block to the middle of
-//! this one.
+//! A packet's windowed block (Vorbis I, 4.3.1 and 4.3.7): its mode and window, its spectra, and
+//! each channel's inverse MDCT times the window; then the overlap-add with the block before
+//! (4.3.8), from the middle of that block to the middle of this one.
 
-use super::{Decoder, Shape};
+use pieria_core::Error;
 
-impl Decoder {
-    /// Turns the spectra of a block of `n` into samples in `self.out`, `silent` if every channel
-    /// is.
-    pub(super) fn synthesize(&mut self, n: usize, shape: Shape, silent: bool) {
+use super::{Codec, Decoder, Shape, Worker};
+use crate::bits::{Bits, ilog};
+use crate::setup::invalid;
+
+impl Worker {
+    /// Decodes `packet` into its windowed block in `out`, each channel's `n` samples together,
+    /// and gives `n`.
+    pub(super) fn windowed(
+        &mut self,
+        codec: &Codec,
+        packet: &[u8],
+        out: &mut Vec<f32>,
+    ) -> Result<usize, Error> {
+        let mut b = Bits::new(packet);
+        let truncated = Error::Truncated {
+            at: packet.len() as u64,
+        };
+        if b.read(1).ok_or(truncated.clone())? != 0 {
+            return Err(invalid("a Vorbis packet that isn't audio"));
+        }
+        let bits = ilog(codec.setup.modes.len() as u32 - 1);
+        let number = b.read(bits).ok_or(truncated.clone())? as usize;
+        let mode = *codec
+            .setup
+            .modes
+            .get(number)
+            .ok_or(invalid("a Vorbis packet of a mode the setup doesn't have"))?;
+        let short = codec.sizes[0];
+        let n = if mode.long { codec.sizes[1] } else { short };
+        let (previous, next) = if mode.long {
+            let previous = b.flag().ok_or(truncated.clone())?;
+            (previous, b.flag().ok_or(truncated)?)
+        } else {
+            (false, false)
+        };
+        let silent = !self.spectra(codec, &mut b, mode.mapping, n)?;
+        let shape = Shape::new(n, short, mode.long && !previous, mode.long && !next);
         let half = n / 2;
-        let channels = self.channels;
-        let long = usize::from(n != self.sizes[0] || self.sizes[0] == self.sizes[1]);
-        let previous = self.last.replace(n).map(|p| p / 2);
-        let len = previous.map_or(0, |p| p / 2 + half / 2);
-        self.len = len;
-        self.out.resize(channels * len, 0.0);
-        let stride = self.sizes[1] / 2;
-        for ch in 0..channels {
-            let time = self.time.get_mut(..n).unwrap_or_default();
+        out.resize(codec.channels * n, 0.0);
+        let imdct = if mode.long {
+            &codec.imdct[1]
+        } else {
+            &codec.imdct[0]
+        };
+        for (ch, time) in out.chunks_exact_mut(n).enumerate() {
             let spectrum = self
                 .spectrum
                 .get(ch * half..(ch + 1) * half)
                 .unwrap_or_default();
             if silent || spectrum.iter().all(|&v| v == 0.0) {
                 time.fill(0.0);
-            } else if let Some(imdct) = self.imdct.get(long) {
+            } else {
                 imdct.inverse(spectrum, time, &mut self.work);
-                window(time, shape, &self.slopes, self.sizes[0] / 2);
+                window(time, shape, &codec.slopes, short / 2);
             }
+        }
+        Ok(n)
+    }
+}
+
+impl Decoder {
+    /// Overlaps the windowed block of `n` in the first scratch block, or `block` of the batch,
+    /// with the block before, of `previous`, writing the `len` samples per channel it finishes
+    /// into `out` from `at`, each channel `stride` samples after the last, and keeps its second
+    /// half for the next.
+    pub(super) fn overlap_into(
+        &mut self,
+        n: usize,
+        previous: Option<usize>,
+        block: usize,
+        stride: usize,
+        out: &mut [f32],
+        at: usize,
+    ) {
+        let half = n / 2;
+        let keep = self.codec.sizes[1] / 2;
+        let Some(windowed) = self.blocks.get(block) else {
+            return;
+        };
+        for (ch, time) in windowed.chunks_exact(n).enumerate() {
             let overlap = self
                 .overlap
-                .get_mut(ch * stride..(ch + 1) * stride)
+                .get_mut(ch * keep..(ch + 1) * keep)
                 .unwrap_or_default();
             if let Some(p) = previous {
-                let out = self
-                    .out
-                    .get_mut(ch * len..(ch + 1) * len)
-                    .unwrap_or_default();
+                let len = p / 4 + n / 4;
+                let start = ch * stride + at;
+                let to = out.get_mut(start..start + len).unwrap_or_default();
                 overlap_add(
-                    out,
-                    overlap.get(..p).unwrap_or_default(),
+                    to,
+                    overlap.get(..p / 2).unwrap_or_default(),
                     time.get(..half).unwrap_or_default(),
                 );
             }
@@ -62,20 +117,12 @@ fn window(time: &mut [f32], shape: Shape, slopes: &[Vec<f32>; 2], short_half: us
     if let Some(before) = time.get_mut(..shape.left) {
         before.fill(0.0);
     }
-    for (t, &w) in time
-        .get_mut(shape.left..left_end)
-        .unwrap_or_default()
-        .iter_mut()
-        .zip(slope(shape.left_len))
-    {
+    let rising = time.get_mut(shape.left..left_end).unwrap_or_default();
+    for (t, &w) in rising.iter_mut().zip(slope(shape.left_len)) {
         *t *= w;
     }
-    for (t, &w) in time
-        .get_mut(shape.right..right_end)
-        .unwrap_or_default()
-        .iter_mut()
-        .zip(slope(shape.right_len).iter().rev())
-    {
+    let falling = time.get_mut(shape.right..right_end).unwrap_or_default();
+    for (t, &w) in falling.iter_mut().zip(slope(shape.right_len).iter().rev()) {
         *t *= w;
     }
     if let Some(after) = time.get_mut(right_end.min(n)..) {
@@ -91,13 +138,9 @@ fn overlap_add(out: &mut [f32], previous: &[f32], current: &[f32]) {
     let o = p.min(c);
     let (flat_p, flat_c) = (p / 2 - o / 2, c / 2 - o / 2);
     let (head, rest) = out.split_at_mut(flat_p.min(out.len()));
-    head.copy_from_slice(
-        previous
-            .get(..flat_p)
-            .unwrap_or_default()
-            .get(..head.len())
-            .unwrap_or_default(),
-    );
+    for (slot, &v) in head.iter_mut().zip(previous) {
+        *slot = v;
+    }
     let (middle, tail) = rest.split_at_mut(o.min(rest.len()));
     let from_p = previous.get(flat_p..flat_p + o).unwrap_or_default();
     let from_c = current.get(flat_c..flat_c + o).unwrap_or_default();

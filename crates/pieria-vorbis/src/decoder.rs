@@ -6,13 +6,13 @@ use pieria_core::audio::FloatBlock;
 use pieria_core::{Error, Limits};
 use pieria_headers::vorbis::{Identification, parse_identification};
 
-use crate::bits::{Bits, ilog};
 use crate::floor::{Decoded, db_table};
 use crate::imdct::{Imdct, Work};
 use crate::residue::Scratch;
 use crate::setup::{Setup, invalid};
 
-/// Decodes a Vorbis stream's audio packets one at a time, keeping the overlap between them.
+/// Decodes a Vorbis stream's audio packets, one at a time or a batch at a time, keeping the
+/// overlap between them.
 ///
 /// Each packet gives the samples from the middle of the block before to the middle of its own:
 /// a quarter of each block's size, so nothing for the first packet. They are planar `f32`, full
@@ -22,38 +22,68 @@ use crate::setup::{Setup, invalid};
 /// left, centre, front right, side left, side right, rear centre, LFE) and 7.1 (front left,
 /// centre, front right, side left, side right, rear left, rear right, LFE). More channels have
 /// no defined order.
+///
+/// A batch's packets are decoded on several threads up to their windowed blocks, which don't
+/// depend on each other, then overlapped in order on the calling thread.
 #[derive(Debug, Clone)]
 pub struct Decoder {
-    id: Identification,
-    channels: usize,
-    setup: Setup,
-    /// Block sizes, short then long.
-    sizes: [usize; 2],
-    imdct: [Imdct; 2],
-    /// The window's rising slope for each block size's half: sin(π/2 sin²((i + ½)/len · π/2)).
-    slopes: [Vec<f32>; 2],
-    db: Box<[f32; 256]>,
-    /// Each channel's spectrum: residue, then times its floor; `sizes[1] / 2` each.
-    spectrum: Vec<f32>,
+    codec: Codec,
+    /// The scratch space of the calling thread, then of each other thread a batch uses.
+    workers: Vec<Worker>,
     /// Each channel's windowed second half of the last block, `sizes[1] / 2` each.
     overlap: Vec<f32>,
     /// The last block's size, if there was one.
     last: Option<usize>,
-    /// One block's samples, from the inverse MDCT.
-    time: Vec<f32>,
-    /// Each channel's floor, as decoded, until the curve is drawn.
-    floors: Vec<(Decoded, Vec<i32>, Vec<f32>)>,
     /// The decoded audio, planar.
     out: Vec<f32>,
     len: usize,
-    work: Work,
-    scratch: Scratch,
+    /// The last batch's windowed blocks and how each of its packets went.
+    blocks: Vec<Vec<f32>>,
+    results: Vec<Result<usize, Error>>,
+    threads: usize,
+    limits: Limits,
+}
+
+/// What every packet's decode reads and none changes: the headers and the tables made from them.
+#[derive(Debug, Clone)]
+pub(crate) struct Codec {
+    pub(crate) id: Identification,
+    pub(crate) channels: usize,
+    pub(crate) setup: Setup,
+    /// Block sizes, short then long.
+    pub(crate) sizes: [usize; 2],
+    pub(crate) imdct: [Imdct; 2],
+    /// The window's rising slope for each block size's half: sin(π/2 sin²((i + ½)/len · π/2)).
+    pub(crate) slopes: [Vec<f32>; 2],
+    pub(crate) db: Box<[f32; 256]>,
+}
+
+/// One thread's scratch space for decoding a packet up to its windowed block.
+#[derive(Debug, Clone)]
+pub(crate) struct Worker {
+    /// Each channel's spectrum: residue, then times its floor; `sizes[1] / 2` each.
+    pub(crate) spectrum: Vec<f32>,
+    /// Each channel's floor, as decoded, until the curve is drawn.
+    pub(crate) floors: Vec<(Decoded, Vec<i32>, Vec<f32>)>,
+    pub(crate) work: Work,
+    pub(crate) scratch: Scratch,
+}
+
+impl Worker {
+    fn new(codec: &Codec) -> Self {
+        Self {
+            spectrum: vec![0.0; codec.channels * codec.sizes[1] / 2],
+            floors: vec![(Decoded::Unused, Vec::new(), Vec::new()); codec.channels],
+            work: Work::default(),
+            scratch: Scratch::default(),
+        }
+    }
 }
 
 impl Decoder {
     /// A decoder of the stream whose three header packets these are, within `limits`: the
     /// identification header, the comment header (whose comments aren't read) and the setup
-    /// header.
+    /// header. It decodes batches on as many threads as the machine runs at once, up to eight.
     pub fn new(
         identification: &[u8],
         comment: &[u8],
@@ -67,8 +97,7 @@ impl Decoder {
         let channels = usize::from(id.channels);
         let setup = Setup::read(setup, channels, limits)?;
         let sizes = [usize::from(id.blocksize_0), usize::from(id.blocksize_1)];
-        let half = sizes[1] / 2;
-        limits.allocation((channels * half * 2 * 4 + sizes[1] * 4) as u64, 0)?;
+        limits.allocation((channels * sizes[1] * 2 * 4) as u64, 0)?;
         let slope = |len: usize| -> Vec<f32> {
             (0..len)
                 .map(|i| {
@@ -77,7 +106,7 @@ impl Decoder {
                 })
                 .collect()
         };
-        Ok(Self {
+        let codec = Codec {
             id,
             channels,
             setup,
@@ -85,15 +114,19 @@ impl Decoder {
             imdct: [Imdct::new(sizes[0]), Imdct::new(sizes[1])],
             slopes: [slope(sizes[0] / 2), slope(sizes[1] / 2)],
             db: Box::new(db_table()),
-            spectrum: vec![0.0; channels * half],
-            overlap: vec![0.0; channels * half],
+        };
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+        Ok(Self {
+            workers: vec![Worker::new(&codec)],
+            overlap: vec![0.0; channels * sizes[1] / 2],
             last: None,
-            time: vec![0.0; sizes[1]],
-            floors: vec![(Decoded::Unused, Vec::new(), Vec::new()); channels],
             out: Vec::new(),
             len: 0,
-            work: Work::default(),
-            scratch: Scratch::default(),
+            blocks: vec![Vec::new()],
+            results: Vec::new(),
+            threads,
+            limits: *limits,
+            codec,
         })
     }
 
@@ -106,7 +139,12 @@ impl Decoder {
 
     /// The stream's identification header.
     pub fn identification(&self) -> &Identification {
-        &self.id
+        &self.codec.id
+    }
+
+    /// Decodes batches on at most `threads` threads, 1 for the calling thread alone.
+    pub fn set_threads(&mut self, threads: usize) {
+        self.threads = threads.max(1);
     }
 
     /// Forgets the block before, as after a seek: the next packet gives no samples.
@@ -119,43 +157,26 @@ impl Decoder {
     /// the overlap as it was. A packet that ends later gives silence or what it held, as the
     /// specification says.
     pub fn decode(&mut self, packet: &[u8]) -> Result<FloatBlock<'_>, Error> {
-        let mut b = Bits::new(packet);
-        let truncated = Error::Truncated {
-            at: packet.len() as u64,
+        let (Some(worker), Some(block)) = (self.workers.first_mut(), self.blocks.first_mut())
+        else {
+            return Err(invalid("a Vorbis decoder without its scratch space"));
         };
-        if b.read(1).ok_or(truncated.clone())? != 0 {
-            return Err(invalid("a Vorbis packet that isn't audio"));
-        }
-        let bits = ilog(self.setup.modes.len() as u32 - 1);
-        let number = b.read(bits).ok_or(truncated.clone())? as usize;
-        let mode = *self
-            .setup
-            .modes
-            .get(number)
-            .ok_or(invalid("a Vorbis packet of a mode the setup doesn't have"))?;
-        let n = if mode.long {
-            self.sizes[1]
-        } else {
-            self.sizes[0]
-        };
-        let (previous, next) = if mode.long {
-            let previous = b.flag().ok_or(truncated.clone())?;
-            (previous, b.flag().ok_or(truncated)?)
-        } else {
-            (false, false)
-        };
-        let silent = !self.spectra(&mut b, mode.mapping, n)?;
-        let shape = Shape::new(n, self.sizes[0], mode.long && !previous, mode.long && !next);
-        self.synthesize(n, shape, silent);
+        let n = worker.windowed(&self.codec, packet, block)?;
+        let previous = self.last.replace(n);
+        self.len = previous.map_or(0, |p| p / 4 + n / 4);
+        let mut out = std::mem::take(&mut self.out);
+        out.resize(self.codec.channels * self.len, 0.0);
+        self.overlap_into(n, previous, 0, self.len, &mut out, 0);
+        self.out = out;
         Ok(self.block())
     }
 
-    /// Keeps `keep` samples per channel of the last block decoded, from its `skip`th on, as the
-    /// container's granule positions or timestamps ask at a stream's start and end.
+    /// Keeps `keep` samples per channel of the last packet or batch decoded, from its `skip`th
+    /// on, as the container's granule positions or timestamps ask at a stream's start and end.
     pub fn trim(&mut self, skip: usize, keep: usize) -> FloatBlock<'_> {
         let skip = skip.min(self.len);
         let keep = keep.min(self.len - skip);
-        for c in 0..self.channels {
+        for c in 0..self.codec.channels {
             let from = c * self.len + skip;
             self.out.copy_within(from..from + keep, c * keep);
         }
@@ -165,10 +186,13 @@ impl Decoder {
 
     fn block(&self) -> FloatBlock<'_> {
         FloatBlock {
-            sample_rate: self.id.sample_rate,
-            channels: self.id.channels,
+            sample_rate: self.codec.id.sample_rate,
+            channels: self.codec.id.channels,
             len: self.len,
-            samples: self.out.get(..self.channels * self.len).unwrap_or_default(),
+            samples: self
+                .out
+                .get(..self.codec.channels * self.len)
+                .unwrap_or_default(),
         }
     }
 }
@@ -230,6 +254,7 @@ impl Shape {
     }
 }
 
+mod batch;
 mod spectra;
 mod synthesis;
 #[cfg(test)]

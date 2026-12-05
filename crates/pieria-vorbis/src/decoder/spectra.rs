@@ -3,30 +3,34 @@
 
 use pieria_core::Error;
 
-use super::Decoder;
+use super::{Codec, Worker};
 use crate::bits::Bits;
 use crate::floor::{Decoded, Floor};
 
-impl Decoder {
-    /// Decodes the spectra of a block of `n` with mapping `mapping` into `self.spectrum`, `n / 2`
-    /// values per channel. Gives `false` when the packet ended in the floors, so every channel
+impl Worker {
+    /// Decodes the spectra of a block of `n` of `codec`'s stream with mapping `mapping` into
+    /// `self.spectrum`, `n / 2` values per channel. Gives `false` when the packet ended in the floors, so every channel
     /// is silent; an error when a floor 0 names a book it doesn't have.
     pub(super) fn spectra(
         &mut self,
+        codec: &Codec,
         b: &mut Bits<'_>,
         mapping: usize,
         n: usize,
     ) -> Result<bool, Error> {
         let half = n / 2;
         let Self {
-            setup,
             spectrum,
             floors,
             scratch,
+            ..
+        } = self;
+        let Codec {
+            setup,
             channels,
             db,
             ..
-        } = self;
+        } = codec;
         let channels = *channels;
         let Some(map) = setup.mappings.get(mapping) else {
             return Ok(false);

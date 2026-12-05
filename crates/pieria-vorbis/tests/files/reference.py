@@ -1,7 +1,10 @@
 """Writes reference.txt: each Vorbis file's decode by another decoder, sampled, which the tests
-compare with theirs. ffmpeg's decode for the files libvorbis encoded; for the one ffmpeg's own
-encoder made, libvorbis's own decoder (oggdec, 16-bit only), as ffmpeg's decoder departs from
-Vorbis I there (docs/observations/vorbis-decoding.md).
+compare with theirs. ffmpeg's decode of the first Vorbis stream for the files libvorbis encoded;
+for the one ffmpeg's own encoder made, libvorbis's own decoder (oggdec, 16-bit only), as
+ffmpeg's decoder departs from Vorbis I there (docs/observations/vorbis-decoding.md). With
+arguments PATH=LABEL, the files given instead, each under its label and decoded by oggdec: the
+links of a chained file, which ffmpeg won't decode past a change of rate or channels, and whose
+single audio page ffmpeg trims differently from libvorbis.
 
 One line per channel, in Vorbis's channel order:
 
@@ -24,16 +27,21 @@ POINTS = 48
 FFMPEG_51 = [0, 2, 1, 5, 3, 4]
 
 
-def channels(path):
-    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries",
-                          "stream=channels", "-of", "csv=p=0", path],
+def vorbis_stream(path):
+    """The index and channel count of the file's first Vorbis stream."""
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries",
+                          "stream=index,codec_name,channels", "-of", "csv=p=0", path],
                          capture_output=True, check=True, text=True).stdout
-    return int(out)
+    for line in out.splitlines():
+        index, codec, channels = line.split(",")[:3]
+        if codec == "vorbis":
+            return int(index), int(channels)
+    raise SystemExit(f"no Vorbis stream in {path}")
 
 
-def ffmpeg(path):
-    out = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-f", "f32le", "-"],
-                         capture_output=True, check=True).stdout
+def ffmpeg(path, index):
+    out = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-map", f"0:{index}", "-f",
+                          "f32le", "-"], capture_output=True, check=True).stdout
     samples = array.array("f")
     samples.frombytes(out)
     if sys.byteorder != "little":
@@ -43,9 +51,11 @@ def ffmpeg(path):
 
 def oggdec(path):
     with tempfile.TemporaryDirectory() as tmp:
-        ogg = os.path.join(tmp, "copy.ogg")
+        # An Ogg file as it is; Matroska's packets copied into Ogg by ffmpeg.
+        ogg = path if path.endswith(".ogg") else os.path.join(tmp, "copy.ogg")
         raw = os.path.join(tmp, "out.raw")
-        subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-c", "copy", ogg], check=True)
+        if ogg != path:
+            subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-c", "copy", ogg], check=True)
         subprocess.run(["oggdec", "-Q", "-R", "-b", "16", "-o", raw, ogg], check=True)
         pcm = array.array("h")
         with open(raw, "rb") as f:
@@ -56,14 +66,19 @@ def oggdec(path):
 
 
 def main():
-    for name in sorted(os.listdir(".")):
-        if not name.endswith(".mka"):
-            continue
-        n = channels(name)
-        if name.startswith("ffmpeg-native"):
-            decoder, samples, order = "oggdec", oggdec(name), list(range(n))
+    if len(sys.argv) > 1:
+        files = [arg.split("=", 1) for arg in sys.argv[1:]]
+    else:
+        names = sorted(os.listdir("."))
+        files = [(name, name) for name in names
+                 if name.endswith(".mka") or name.endswith(".ogg") and name != "chained.ogg"]
+    for path, name in files:
+        index, n = vorbis_stream(path)
+        if name.startswith("ffmpeg-native") or len(sys.argv) > 1:
+            decoder, samples, order = "oggdec", oggdec(path), list(range(n))
         else:
-            decoder, samples, order = "ffmpeg", ffmpeg(name), FFMPEG_51 if n == 6 else list(range(n))
+            order = FFMPEG_51 if n == 6 else list(range(n))
+            decoder, samples = "ffmpeg", ffmpeg(path, index)
         length = len(samples) // n
         lines = {}
         for j, i in enumerate(order):

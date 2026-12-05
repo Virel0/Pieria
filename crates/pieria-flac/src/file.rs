@@ -231,7 +231,7 @@ fn shifted_to(e: Error, at: u64) -> Error {
 
 /// Whether `block` has STREAMINFO's channels, bit depth and sample rate, as Pieria asks of every
 /// frame of a file.
-fn matches_stream(block: &Block, info: &StreamInfo) -> Result<(), Error> {
+pub(crate) fn matches_stream(block: &Block, info: &StreamInfo) -> Result<(), Error> {
     let rate_matches = info.sample_rate == 0 || block.sample_rate == info.sample_rate;
     if block.channels != info.channels || block.bits_per_sample != info.bits_per_sample {
         return Err(Error::Unsupported {

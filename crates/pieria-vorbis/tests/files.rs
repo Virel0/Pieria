@@ -1,10 +1,11 @@
-//! Decodes the Matroska files `tests/files/make.sh` made (libvorbis's encoder at several
+//! Decodes the Matroska and Ogg files `tests/files/make.sh` made (libvorbis's encoder at several
 //! qualities, rates and channel counts, and ffmpeg's own) and compares the audio with another
 //! decoder's, sampled in `tests/files/reference.txt`: ffmpeg's float decode, which this decoder
-//! matches to float rounding, or for ffmpeg's own encoder's file libvorbis's 16-bit decode, as
-//! ffmpeg's decoder departs from Vorbis I there (`docs/observations/vorbis-decoding.md`).
-//! ffmpeg stops where the Matroska file's timestamps end, a few dozen samples before the last
-//! packet's end, so only that much is compared.
+//! matches to float rounding, or libvorbis's 16-bit decode for ffmpeg's own encoder's file and
+//! a chained file's links, where ffmpeg's decoder departs from Vorbis I and libvorbis
+//! (`docs/observations/vorbis-decoding.md`). In Matroska, ffmpeg stops where the file's
+//! timestamps end, a few dozen samples before the last packet's end, so only that much is
+//! compared; in Ogg the granule positions decide, and the lengths must match.
 
 #![allow(
     clippy::unwrap_used,
@@ -18,7 +19,7 @@ use std::ops::ControlFlow;
 use std::path::Path;
 
 use pieria_core::Limits;
-use pieria_vorbis::Decoder;
+use pieria_vorbis::{Decoder, ogg};
 
 fn bytes(name: &str) -> Vec<u8> {
     std::fs::read(
@@ -37,6 +38,12 @@ struct Decoded {
 }
 
 fn decode(name: &str) -> Decoded {
+    if let Some((file, link)) = name.split_once('#') {
+        return decode_ogg(file).swap_remove(link.parse::<usize>().unwrap() - 1);
+    }
+    if name.ends_with(".ogg") {
+        return decode_ogg(name).swap_remove(0);
+    }
     let data = bytes(name);
     let limits = Limits::default();
     let mkv = pieria_mkv::read(&data[..], &limits).unwrap();
@@ -65,6 +72,33 @@ fn decode(name: &str) -> Decoded {
     out
 }
 
+/// Each link of an Ogg file decoded, a link ending where the rate or channels change.
+fn decode_ogg(name: &str) -> Vec<Decoded> {
+    let data = bytes(name);
+    let mut links: Vec<Decoded> = Vec::new();
+    let done = ogg::each_block(&data[..], &Limits::default(), None, |block| {
+        let n = usize::from(block.channels);
+        let same = links
+            .last()
+            .is_some_and(|l| (l.channels.len(), l.sample_rate) == (n, block.sample_rate));
+        if !same {
+            links.push(Decoded {
+                channels: vec![Vec::new(); n],
+                sample_rate: block.sample_rate,
+                packets: 0,
+            });
+        }
+        let link = links.last_mut().unwrap();
+        for (c, channel) in link.channels.iter_mut().enumerate() {
+            channel.extend_from_slice(block.channel(c).unwrap());
+        }
+        Ok(ControlFlow::Continue(()))
+    })
+    .unwrap();
+    assert_eq!((done.refused, done.skipped), (0, 0), "{name}");
+    links
+}
+
 #[test]
 fn matches_the_reference_decoders() {
     let text = String::from_utf8(bytes("reference.txt")).unwrap();
@@ -80,6 +114,9 @@ fn matches_the_reference_decoders() {
             .or_insert_with(|| decode(name));
         let length: usize = length.parse().unwrap();
         let samples = &d.channels[channel.parse::<usize>().unwrap()];
+        if name.contains(".ogg") {
+            assert_eq!(samples.len(), length, "{name}");
+        }
         assert!(samples.len() >= length, "{name}: {} samples", samples.len());
         let samples = &samples[..length];
         // ffmpeg's float output to float rounding; oggdec's rounded to 16 bits.
@@ -103,7 +140,7 @@ fn matches_the_reference_decoders() {
         lines += 1;
     }
     // Every file, every channel.
-    assert_eq!(lines, 17);
+    assert_eq!(lines, 30);
 }
 
 #[test]
@@ -189,4 +226,87 @@ fn a_header_or_damaged_packet_is_refused_and_decoding_goes_on() {
             }
         }
     }
+}
+
+#[test]
+fn a_batch_decodes_as_its_packets_do_one_at_a_time() {
+    for name in ["stereo-clicks.mka", "surround-q3.mka", "mono-q0.mka"] {
+        let data = bytes(name);
+        let limits = Limits::default();
+        let mkv = pieria_mkv::read(&data[..], &limits).unwrap();
+        let track = &mkv.tracks[0];
+        let mut frames = Vec::new();
+        pieria_mkv::each_frame(&data[..], &mkv, &[track.number], None, &limits, |f| {
+            frames.push(f.data);
+            Ok(ControlFlow::Continue(()))
+        })
+        .unwrap();
+        let whole = decode(name);
+        for threads in [1, 3, 8] {
+            let mut decoder = Decoder::from_codec_private(&track.codec_private, &limits).unwrap();
+            decoder.set_threads(threads);
+            let mut channels = vec![Vec::new(); whole.channels.len()];
+            // Batches of 7, with a header in one to be refused and skipped.
+            let mut packets: Vec<&[u8]> = frames.iter().map(Vec::as_slice).collect();
+            packets.insert(10, b"\x05vorbis");
+            for batch in packets.chunks(7) {
+                let block = decoder.decode_batch(batch).unwrap();
+                for (c, channel) in channels.iter_mut().enumerate() {
+                    channel.extend_from_slice(block.channel(c).unwrap());
+                }
+            }
+            assert_eq!(channels, whole.channels, "{name}, {threads} threads");
+        }
+    }
+}
+
+#[test]
+fn ogg_links_and_streams() {
+    // The chained file's two links, at their own rates and channels; the grouped file's Vorbis
+    // stream, beside an Opus one that is passed over.
+    let links = decode_ogg("chained.ogg");
+    let shape: Vec<_> = links
+        .iter()
+        .map(|l| (l.sample_rate, l.channels.len(), l.channels[0].len()))
+        .collect();
+    assert_eq!(shape, [(44_100, 2, 13_230), (32_000, 1, 6_400)]);
+    let data = bytes("chained.ogg");
+    let done = ogg::each_block(&data[..], &Limits::default(), Some(1), |_| {
+        Ok(ControlFlow::Continue(()))
+    })
+    .unwrap();
+    assert_eq!((done.links, done.samples), (2, 19_630));
+    let grouped = decode_ogg("grouped.ogg");
+    assert_eq!((grouped.len(), grouped[0].channels.len()), (1, 2));
+    // Stopping after the first block.
+    let mut blocks = 0;
+    let done = ogg::each_block(&data[..], &Limits::default(), None, |_| {
+        blocks += 1;
+        Ok(ControlFlow::Break(()))
+    })
+    .unwrap();
+    assert_eq!((blocks, done.links), (1, 1));
+}
+
+#[test]
+fn a_damaged_ogg_file_decodes_what_it_can() {
+    let data = bytes("stereo-clicks.ogg");
+    let whole = decode_ogg("stereo-clicks.ogg").swap_remove(0);
+    // A byte changed in the middle: its page fails its CRC and is skipped with its packets.
+    let mut damaged = data.clone();
+    damaged[data.len() / 2] ^= 0x20;
+    let mut samples = 0;
+    let done = ogg::each_block(&damaged[..], &Limits::default(), None, |b| {
+        samples += b.len;
+        Ok(ControlFlow::Continue(()))
+    })
+    .unwrap();
+    assert!(done.skipped > 0 && samples < whole.channels[0].len());
+    // Cut short: what came before the cut.
+    let cut = &data[..data.len() * 2 / 3];
+    let done = ogg::each_block(cut, &Limits::default(), None, |_| {
+        Ok(ControlFlow::Continue(()))
+    })
+    .unwrap();
+    assert!(done.samples > 0 && (done.samples as usize) < whole.channels[0].len());
 }

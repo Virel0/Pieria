@@ -171,6 +171,7 @@ dependencies = [
  "pieria-headers",
  "pieria-mkv",
  "pieria-mp4",
+ "pieria-ogg",
 ]
 
 [[package]]
@@ -305,6 +306,7 @@ dependencies = [
  "pieria-core",
  "pieria-headers",
  "pieria-mkv",
+ "pieria-ogg",
 ]
 
 [[package]]

@@ -28,3 +28,14 @@ track runs to the end of the last packet: 22144 samples for half a second at 44.
 stops where the track's timestamps say the audio ends, 22050 samples there, and `oggdec`, on the
 same packets copied to Ogg by ffmpeg, gives all 22144. Trimming is the container's business:
 Ogg's granule positions say how much of the last packet to keep.
+
+## How long an Ogg stream decodes
+
+On the Ogg files libvorbis's encoder wrote, Pieria gives as many samples as the granule
+positions say, as ffmpeg and libvorbis do, for files whose audio spans several pages. Two
+streams of one page of audio each, both first and last page, differ: libvorbis trims the
+shortfall from the end (13230 samples of 13312 decoded for 0.3 s at 44.1 kHz, and 6400 for 0.2 s
+at 32 kHz, the lengths of the input), while ffmpeg gives all 13312 of the first and drops 128
+samples from the second, leaving 6272. Pieria follows libvorbis. ffmpeg also stops at a chained
+link whose rate or channels differ from the first ("Channel change is not supported"), where
+Pieria and libvorbis go on.

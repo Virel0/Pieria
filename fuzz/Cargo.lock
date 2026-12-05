@@ -213,6 +213,7 @@ version = "0.0.0"
 dependencies = [
  "pieria-core",
  "pieria-headers",
+ "pieria-ogg",
 ]
 
 [[package]]
@@ -360,6 +361,7 @@ version = "0.0.0"
 dependencies = [
  "pieria-core",
  "pieria-headers",
+ "pieria-ogg",
 ]
 
 [[package]]

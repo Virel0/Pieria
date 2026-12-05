@@ -32,6 +32,12 @@ documents); a header out of shape is an error.
 Checking the audio against STREAMINFO's MD5 (RFC 1321, implemented in the crate) is the
 caller's choice, as it costs about as much as decoding.
 
+FLAC in Ogg is read as RFC 9639, 10.1 maps it: the first FLAC stream's first packet gives
+STREAMINFO, the metadata block packets after it are passed over up to the first packet that
+starts with a frame's 0xFF, and each packet after is one frame, held to the same checks as a
+native file's. Frames are decoded a batch of 64 at a time, shared among up to eight threads,
+and handed out in order.
+
 Why: FLAC is free to implement from its RFC, and its MD5 lets every decoded file prove itself
 bit for bit, so it's the first decoder of stage 2: Melete's music analysis, loudness and
 conversion all start from decoded audio. Refusing what can't be right, rather than guessing,
