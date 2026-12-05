@@ -83,3 +83,11 @@ ffmpeg $quiet -f lavfi -i "$picture" -f lavfi -i "$short_tone" \
 # shellcheck disable=SC2086
 ffmpeg $quiet -f lavfi -i "$tone" -i "$chapters" -map 0 -map_chapters 1 \
   -c:a aac -b:a 24k chapters.m4a
+
+# QuickTime with AAC, which ffmpeg writes with a version 1 sound description and its esds in
+# a wave atom, and 24-bit PCM at 96 kHz, which it writes with a version 2 description.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$tone" \
+  -f lavfi -i 'sine=frequency=440:sample_rate=96000:duration=0.1' \
+  -map 0 -map 1 -c:a:0 aac -b:a:0 32k -c:a:1 pcm_s24le \
+  sound-descriptions.mov

@@ -270,3 +270,26 @@ fn chapter_list() {
             .is_empty()
     );
 }
+
+#[test]
+fn quicktime_sound_descriptions_1_and_2() {
+    // ffprobe: aac, LC, 48000, mono, from a version 1 description with its esds in a wave
+    // atom; pcm_s24le, 96000, mono, 24 bits, from a version 2 description.
+    let r = report("pieria-mp4", "sound-descriptions.mov");
+    assert_eq!(r.container, Container::QuickTime);
+    let a = audio(&r, 0);
+    assert_eq!(r.streams[0].codec, Codec::Aac);
+    assert_eq!(
+        (a.profile, a.sample_rate, a.channels),
+        (Some(AudioProfile::AacLc), Some(48_000), Some(1))
+    );
+    let a = audio(&r, 1);
+    assert_eq!(r.streams[1].codec, Codec::Pcm);
+    assert_eq!(
+        (a.sample_rate, a.channels, a.bit_depth),
+        (Some(96_000), Some(1), Some(24))
+    );
+    // ffprobe: duration 1.000000, bit_rate 276496
+    assert_eq!(r.duration_ns, Some(1_000_000_000));
+    assert_eq!(r.bit_rate, Some(276_496));
+}

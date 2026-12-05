@@ -22,6 +22,24 @@ pub struct Entry {
     pub extra: Vec<ExtraAtom>,
 }
 
+impl Entry {
+    /// The body of the description's atom of type `kind`, among its own atoms or, in a
+    /// QuickTime sound description, inside its `wave` atom (Apple's "siDecompressionParam
+    /// atom"), where QuickTime keeps a codec's configuration such as `esds`.
+    pub fn atom(&self, kind: &[u8; 4]) -> Option<&[u8]> {
+        let own = self.extra.iter().find(|a| &a.kind.0 == kind);
+        if let Some(a) = own {
+            return Some(&a.data);
+        }
+        self.extra
+            .iter()
+            .filter(|a| &a.kind.0 == b"wave")
+            .flat_map(|wave| children(&wave.data, 0).map_while(Result::ok))
+            .find(|child| &child.kind == kind)
+            .map(|child| child.body)
+    }
+}
+
 /// A sample description's fixed fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EntryKind {
@@ -36,14 +54,14 @@ pub enum EntryKind {
         /// Bits per pixel (24 for colour with no alpha).
         depth: u16,
     },
-    /// An audio track's.
+    /// An audio track's, from a version 2 QuickTime description's own fields when it has them.
     Audio {
         /// How many channels (some formats, AC-3 among them, say to ignore this).
         channels: u16,
         /// Bits per sample.
         sample_size: u16,
-        /// Samples per second; rates above 65,535 Hz don't fit and are given by the media's
-        /// time scale instead.
+        /// Samples per second; in versions 0 and 1, rates above 65,535 Hz don't fit and are
+        /// given by the media's time scale instead.
         sample_rate: u32,
     },
     /// Another kind of track's (subtitles, timecode…): everything after the common fields.
@@ -191,22 +209,67 @@ fn video(r: &mut Reader<'_>) -> Result<EntryKind, Error> {
 /// An audio entry's fixed fields (ETSI TS 102 366, annex F.3). Where ISO reserves the first
 /// eight bytes, QuickTime keeps a sound description version there; versions 1 and 2 add fields
 /// no free specification describes, so they're refused.
+/// A sound description: version 0 as MP4 has it, or QuickTime's versions 1 and 2 as Apple's
+/// QuickTime File Format describes them.
 fn audio(r: &mut Reader<'_>, at: u64) -> Result<EntryKind, Error> {
-    if r.u16()? != 0 {
-        return Err(Error::Unsupported {
-            at,
-            what: "a QuickTime version 1 or 2 sound description",
-        });
-    }
+    let version = r.u16()?;
     r.skip(6)?; // revision and vendor, reserved in MP4
     let channels = r.u16()?;
     let sample_size = r.u16()?;
-    r.skip(4)?; // reserved
+    r.skip(4)?; // compression ID and packet size, reserved in MP4
     let sample_rate = r.u32()? >> 16;
+    match version {
+        0 => {}
+        // Samples per packet, and bytes per packet, frame and sample.
+        1 => r.skip(16)?,
+        2 => return version_2(r, at),
+        _ => {
+            return Err(Error::Unsupported {
+                at,
+                what: "a sound description version other than 0, 1 and 2",
+            });
+        }
+    }
     Ok(EntryKind::Audio {
         channels,
         sample_size,
         sample_rate,
+    })
+}
+
+/// Where a version 2 description's own fields end: its 8-byte header, the common fields and
+/// version 0's, then 36 bytes of its own.
+const VERSION_2_END: u32 = 72;
+
+/// Version 2's own fields, which replace version 0's channels, sample size and rate. Apple's
+/// field list leaves out the 64-bit sample rate (`audioSampleRate`) its text names; its place,
+/// right after `sizeOfStructOnly`, was observed (`docs/observations/quicktime-sound-v2.md`).
+fn version_2(r: &mut Reader<'_>, at: u64) -> Result<EntryKind, Error> {
+    let extensions_at = r.u32()?; // sizeOfStructOnly
+    let rate = f64::from_bits(r.u64()?);
+    let channels = r.u32()?;
+    r.skip(4)?; // always 0x7F000000
+    let bits = r.u32()?;
+    r.skip(12)?; // format flags, and bytes and frames per packet
+    let past = extensions_at
+        .checked_sub(VERSION_2_END)
+        .ok_or(Error::Invalid {
+            at,
+            what: "a version 2 sound description whose extensions start inside its fields",
+        })?;
+    r.skip(usize::try_from(past).unwrap_or(usize::MAX))?;
+    let too_wide = Error::Invalid {
+        at,
+        what: "a version 2 sound description with more channels or bits than fit 16 bits",
+    };
+    Ok(EntryKind::Audio {
+        channels: u16::try_from(channels).map_err(|_| too_wide.clone())?,
+        sample_size: u16::try_from(bits).map_err(|_| too_wide)?,
+        sample_rate: if rate.is_finite() && (1.0..=f64::from(u32::MAX)).contains(&rate) {
+            rate.round() as u32
+        } else {
+            0
+        },
     })
 }
 
