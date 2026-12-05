@@ -94,3 +94,40 @@ stride; the interleaving takes 1 to 7 ms of the times above.
   processor time on the x86-64 machine (0.69 s for 0.29 s on `cd-lib`), about what it uses on
   one thread. On ffmpeg's own files, with frames a quarter as long, its threads gain less, and
   Pieria is faster than it on both machines but for `hires` on x86-64, 2 % slower.
+
+## On several threads
+
+`each_block_threaded` (`docs/decisions/threads.md`) through the same example, `decode FILE`,
+on its default of 4 decoding threads on both machines, against `threads 1`, which is
+`each_block` as above, and ffmpeg as above. Each command ran 7 times, the four taking turns; the
+tables give the median wall time, the median processor time (user and system), and the largest
+peak memory. The output of every command was the same, byte for byte, on every file.
+
+### Low-power x86-64, Linux, ffmpeg 9.1
+
+| File | One thread | Threads | ffmpeg, one thread | ffmpeg, threads | Peak: threads / ffmpeg |
+|---|---|---|---|---|---|
+| cd | 303.9 ms (303 CPU) | 126.5 ms (417 CPU) | 502.8 ms (855 CPU) | 370.9 ms (908 CPU) | 6.7 / 54.1 MiB |
+| cd-lib | 337.3 ms (336 CPU) | 134.2 ms (444 CPU) | 530.6 ms (678 CPU) | 294.4 ms (704 CPU) | 7.1 / 54.5 MiB |
+| hires | 325.0 ms (324 CPU) | 149.2 ms (461 CPU) | 437.2 ms (743 CPU) | 315.5 ms (800 CPU) | 6.2 / 53.7 MiB |
+| hires-lib | 319.6 ms (318 CPU) | 148.9 ms (456 CPU) | 442.4 ms (583 CPU) | 258.8 ms (605 CPU) | 6.6 / 54.4 MiB |
+
+### arm64 desktop, ffmpeg 9.0.2
+
+Other programs were running, as above.
+
+| File | One thread | Threads | ffmpeg, one thread | ffmpeg, threads | Peak: threads / ffmpeg |
+|---|---|---|---|---|---|
+| cd | 94.6 ms (93 CPU) | 26.1 ms (122 CPU) | 310.0 ms (577 CPU) | 162.7 ms (801 CPU) | 7.8 / 15.9 MiB |
+| cd-lib | 93.9 ms (92 CPU) | 26.4 ms (119 CPU) | 279.7 ms (377 CPU) | 73.1 ms (441 CPU) | 8.0 / 17.3 MiB |
+| hires | 87.8 ms (86 CPU) | 36.6 ms (139 CPU) | 270.7 ms (507 CPU) | 141.0 ms (688 CPU) | 6.9 / 15.8 MiB |
+| hires-lib | 97.0 ms (96 CPU) | 34.2 ms (135 CPU) | 239.2 ms (332 CPU) | 70.0 ms (394 CPU) | 7.8 / 17.7 MiB |
+
+- With threads, Pieria takes less wall time than ffmpeg with its threads on every file on both
+  machines: on libFLAC's 4096-sample files, where ffmpeg's threads gained most, 134.2 against
+  294.4 ms on the x86-64 machine and 26.4 against 73.1 ms on the desktop for `cd-lib`. It also
+  uses less processor time than ffmpeg on every file, and under half its peak memory.
+- Against one thread, threads take 53 to 72 % less wall time, for 29 to 62 % more processor
+  time: the reading thread reads and checks every frame's CRC-16 once more, the calling thread
+  reads the file again, and frames are handed between threads. Peak memory rises by 3 to 4 MiB,
+  for the frames in flight.

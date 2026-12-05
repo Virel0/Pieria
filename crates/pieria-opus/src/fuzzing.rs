@@ -3,6 +3,7 @@
 
 use crate::celt::{BANDS, CeltDecoder, MAX_FRAME};
 use crate::range::RangeDecoder;
+use crate::silk::{Request, SilkDecoder};
 
 /// A distribution for [`range`] to read with.
 const ICDF: [u8; 6] = [250, 200, 120, 40, 3, 0];
@@ -61,5 +62,33 @@ pub fn celt(frames: &[&[u8]], n: usize, channels: usize, stream: usize, end: usi
         let mut rd = RangeDecoder::new(frame);
         celt.decode(&mut rd, n, &mut out, MAX_FRAME);
         assert!(out.iter().all(|s| s.is_finite()));
+    }
+}
+
+/// Decodes `frames` in turn as SILK packets of `ms` milliseconds (10, 20, 40 or 60) at
+/// `fs_khz` (8, 12 or 16) in `stream` coded channels for two output channels, concealing those
+/// that are empty, and checks each call gives the samples it says.
+pub fn silk(frames: &[&[u8]], fs_khz: i32, ms: usize, stream: usize) {
+    let mut silk = SilkDecoder::default();
+    let mut out = [vec![0i16; 2880], vec![0i16; 2880]];
+    let req = Request {
+        fs_khz,
+        payload_ms: ms,
+        stream_channels: stream,
+        api_channels: 2,
+    };
+    for frame in frames {
+        let mut rd = RangeDecoder::new(frame);
+        let mut done = 0;
+        while done < ms * 48 {
+            let [a, b] = &mut out;
+            let outs = [
+                a.get_mut(done..).unwrap_or_default(),
+                b.get_mut(done..).unwrap_or_default(),
+            ];
+            let n = silk.decode(&mut rd, &req, done == 0, frame.is_empty(), outs);
+            assert_eq!(n, ms.min(20) * 48);
+            done += n;
+        }
     }
 }
