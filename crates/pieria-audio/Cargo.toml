@@ -15,6 +15,7 @@ pieria-dts = { path = "../pieria-dts" }
 pieria-flac = { path = "../pieria-flac" }
 pieria-headers = { path = "../pieria-headers" }
 pieria-mkv = { path = "../pieria-mkv" }
+pieria-mp3 = { path = "../pieria-mp3" }
 pieria-mp4 = { path = "../pieria-mp4" }
 pieria-pcm = { path = "../pieria-pcm" }
 pieria-probe = { path = "../pieria-probe" }

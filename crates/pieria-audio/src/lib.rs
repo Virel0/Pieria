@@ -13,6 +13,8 @@
 //!   streams.
 //! - **DTS** (`pieria-dts`): the core alone, raw and in Matroska, MP4 and transport streams.
 //! - **Vorbis** (`pieria-vorbis`): in Ogg, chained links included, and in Matroska.
+//! - **MP3** (`pieria-mp3`): MP3 files, trimmed as their Xing or Info frame says, and in
+//!   Matroska and MP4.
 //! - FLAC in Ogg, through `pieria-flac` too.
 //!
 //! Anything else is refused as [`Error::Unsupported`], so a host can hand the file to another
@@ -42,7 +44,7 @@ pub use pieria_pcm::Audio;
 use pieria_probe::{AudioProfile, Codec, Container, Details};
 
 use crate::native::Native;
-use crate::sink::{Sink, Trim};
+use crate::sink::Sink;
 
 /// What [`each_block`] decoded.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,10 +89,12 @@ fn decode<S: Source + Sync + ?Sized>(
             Native::Pcm => Codec::Pcm,
             Native::Ac3 => Codec::Ac3,
             Native::Dts => Codec::Dts,
+            Native::Mp3 => Codec::Mp3,
         };
         found(&codec);
-        let mut sink = Sink::new(&mut each, Trim::default());
-        native.decode(source, limits, &mut sink)?;
+        let (start, trim) = native.start(source)?;
+        let mut sink = Sink::new(&mut each, trim);
+        native.decode(source, start, limits, &mut sink)?;
         return Ok(Decoded {
             codec,
             samples: sink.samples,
@@ -108,8 +112,11 @@ fn decode<S: Source + Sync + ?Sized>(
     let Details::Audio(audio) = &chosen.details else {
         return Err(unsupported("a stream that isn't audio"));
     };
-    let decodes = match chosen.codec {
-        Codec::Flac | Codec::Pcm | Codec::Ac3 | Codec::Eac3 | Codec::Vorbis => true,
+    let decodes = match &chosen.codec {
+        Codec::Flac | Codec::Pcm | Codec::Ac3 | Codec::Eac3 | Codec::Vorbis | Codec::Mp3 => true,
+        // MP4's MPEG-1 audio object, which can be any layer: the MP3 decoder refuses the
+        // others as unsupported.
+        Codec::Other(name) => name.as_str() == mp4::MPEG1_AUDIO,
         Codec::Dts => audio.profile.is_none_or(|p| p == AudioProfile::Dts),
         _ => false,
     };
