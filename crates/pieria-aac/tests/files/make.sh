@@ -1,0 +1,52 @@
+#!/bin/sh
+# Makes the AAC files the tests decode: synthetic tones, noise, chirps and clicks from ffmpeg, a
+# third of a second each, nothing from a real library, encoded as ADTS by two independent
+# encoders: ffmpeg's own (`aac`) and Apple's AudioToolbox through ffmpeg (`aac_at`). Clicks make
+# the encoders switch to short windows. ffmpeg's encoder is told not to use noise bands except in
+# one file, as noise can't be compared sample by sample. Run it from this folder; the files are
+# committed, so this is only needed to change them.
+set -eu
+
+quiet='-hide_banner -loglevel error -y'
+
+# A signal of kind $1 at $2 Hz in ffmpeg's channel layout $3, each channel a little different.
+signal() {
+  case $1 in
+    sine) e='0.3*sin((440+110*CH)*2*PI*t)' ;;
+    noise) e='0.2*(random(CH)*2-1)' ;;
+    chirp) e='0.3*sin(2*PI*(100+3000*t+200*CH)*t)' ;;
+    clicks) e='0.05*sin((330+55*CH)*2*PI*t)+0.7*lt(mod(t+0.01*CH\,0.1)\,0.002)*sin(7000*2*PI*t)' ;;
+  esac
+  n=$(ffprobe -v error -f lavfi -i "anullsrc=cl=$3" -show_entries stream=channels -of csv=p=0)
+  exprs=''
+  c=0
+  while [ "$c" -lt "$n" ]; do
+    exprs="$exprs${exprs:+|}$(echo "$e" | sed "s/CH/$c/g")"
+    c=$((c + 1))
+  done
+  printf 'aevalsrc=exprs=%s:c=%s:s=%s:d=0.33' "$exprs" "$3" "$2"
+}
+
+# $1 name, $2 encoder, $3 bit rate, then signal's arguments, then options for the encoder.
+encode() {
+  name=$1 encoder=$2 rate=$3
+  shift 3
+  src=$(signal "$1" "$2" "$3")
+  shift 3
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -f lavfi -i "$src" -c:a "$encoder" -b:a "$rate" "$@" "$name.aac"
+}
+
+encode ff-mono-8k-sine aac 24k sine 8000 mono -aac_pns 0
+encode ff-mono-16k-clicks aac 32k clicks 16000 mono -aac_pns 0
+encode ff-stereo-44k-clicks aac 128k clicks 44100 stereo -aac_pns 0
+encode ff-stereo-96k-noise aac 160k noise 96000 stereo -aac_pns 0
+encode ff-quad-32k-chirp aac 96k chirp 32000 4.0 -aac_pns 0
+encode ff-5.1-48k-chirp aac 192k chirp 48000 5.1 -aac_pns 0
+encode ff-stereo-22k-noise-bands aac 40k clicks 22050 stereo
+encode at-stereo-48k-clicks aac_at 96k clicks 48000 stereo
+encode at-mono-12k-chirp aac_at 24k chirp 12000 mono
+encode at-stereo-24k-sine aac_at 48k sine 24000 stereo
+encode at-3.0-32k-sine aac_at 96k sine 32000 3.0
+encode at-5.0-44k-noise aac_at 192k noise 44100 5.0
+encode at-7.1-48k-clicks aac_at 256k clicks 48000 '7.1(wide)'

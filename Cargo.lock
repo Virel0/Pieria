@@ -116,6 +116,11 @@ dependencies = [
 [[package]]
 name = "pieria-aac"
 version = "0.0.0"
+dependencies = [
+ "pieria-core",
+ "pieria-headers",
+ "pieria-vorbis",
+]
 
 [[package]]
 name = "pieria-ac3"
