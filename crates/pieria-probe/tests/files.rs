@@ -9,35 +9,12 @@
     reason = "a test stops at the first surprise"
 )]
 
+mod common;
+
+use common::{audio, report, video};
 use pieria_core::Limits;
 use pieria_probe::speakers::{C, L, LFE1, LS, R, RS};
-use pieria_probe::{
-    Audio, AudioProfile, Chroma, Codec, Container, Details, DolbyVision, Hdr, Report, Video, probe,
-};
-
-fn report(crate_name: &str, name: &str) -> Report {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join(crate_name)
-        .join("tests/files")
-        .join(name);
-    let file = std::fs::File::open(path).unwrap();
-    probe(&file, &Limits::default()).unwrap()
-}
-
-fn video(r: &Report, i: usize) -> &Video {
-    match &r.streams[i].details {
-        Details::Video(v) => v,
-        other => panic!("not video: {other:?}"),
-    }
-}
-
-fn audio(r: &Report, i: usize) -> &Audio {
-    match &r.streams[i].details {
-        Details::Audio(a) => a,
-        other => panic!("not audio: {other:?}"),
-    }
-}
+use pieria_probe::{AudioProfile, Chroma, Codec, Container, DolbyVision, Hdr, probe};
 
 #[test]
 fn h264_aac_and_subrip() {

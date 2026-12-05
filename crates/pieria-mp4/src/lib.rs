@@ -18,6 +18,7 @@
 mod atom;
 mod entry;
 mod keyframes;
+mod language;
 mod movie;
 mod samples;
 mod tables;

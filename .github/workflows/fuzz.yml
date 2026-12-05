@@ -64,15 +64,16 @@ jobs:
 
       - name: Seed the corpus with the test files
         # Targets with test files start from them, so they reach deep into real data at once.
-        # The probe has none of its own, so it starts from the Matroska files of the crates it reads with.
+        # The probe has none of its own, so it starts from the Matroska and MP4 files of the crates it reads with.
         if: contains(fromJSON('["headers", "mkv", "mp4", "probe", "ts"]'), matrix.target)
         env:
           TARGET: ${{ matrix.target }}
         run: |
           mkdir -p "fuzz/corpus/$TARGET"
           if [ "$TARGET" = probe ]; then
-            find crates/pieria-mkv/tests/files crates/pieria-headers/tests/files -type f \
-              \( -name '*.mkv' -o -name '*.webm' \) -exec cp {} fuzz/corpus/probe/ \;
+            find crates/pieria-mkv/tests/files crates/pieria-mp4/tests/files crates/pieria-headers/tests/files -type f \
+              \( -name '*.mkv' -o -name '*.webm' -o -name '*.mp4' -o -name '*.mov' -o -name '*.m4a' \) \
+              -exec cp {} fuzz/corpus/probe/ \;
           else
             find "crates/pieria-$TARGET/tests/files" -type f ! -name '*.sh' ! -name '*.swift' -exec cp {} "fuzz/corpus/$TARGET/" \;
           fi

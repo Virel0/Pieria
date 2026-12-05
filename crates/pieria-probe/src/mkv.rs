@@ -88,7 +88,14 @@ fn stream(index: usize, t: &Track, frame: Option<&[u8]>) -> Stream {
                     .and_then(|a| a.bit_depth)
                     .and_then(|b| u8::try_from(b).ok()),
             };
-            Details::Audio(audio::audio(&codec, &t.codec_private, frame, container))
+            let private = t.codec_private.as_slice();
+            let setup = match codec {
+                Codec::Aac => audio::Setup::AacConfig(private),
+                Codec::Opus => audio::Setup::OpusHead(private),
+                Codec::Flac => audio::Setup::FlacStream(private),
+                _ => audio::Setup::None,
+            };
+            Details::Audio(audio::audio(&codec, setup, frame, container))
         }
         TrackKind::Subtitle => Details::Subtitle(Subtitle {
             text: codec.is_text(),

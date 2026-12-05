@@ -48,6 +48,7 @@ dependencies = [
  "pieria-core",
  "pieria-headers",
  "pieria-mkv",
+ "pieria-mp4",
 ]
 
 [[package]]

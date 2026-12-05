@@ -32,6 +32,10 @@ pub enum Container {
     Matroska,
     /// WebM, Matroska's subset for the web.
     WebM,
+    /// MP4 (`.mp4`, `.m4v`, `.m4a`) or another brand of the ISO base media file format.
+    Mp4,
+    /// QuickTime (`.mov`): a file whose major brand is `qt  `, or with no file type atom.
+    QuickTime,
 }
 
 /// One stream.
@@ -39,7 +43,7 @@ pub enum Container {
 pub struct Stream {
     /// Its place in [`Report::streams`], from 0.
     pub index: usize,
-    /// The container's own number for it: Matroska's track number.
+    /// The container's own number for it: Matroska's track number, or MP4's track ID.
     pub id: u64,
     /// Its codec.
     pub codec: Codec,

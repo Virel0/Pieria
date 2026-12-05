@@ -1,0 +1,278 @@
+//! Describing an MP4 or QuickTime file: its tracks with their codecs' headers and its timing.
+//! Chapters aren't read yet.
+//!
+//! The atoms a sample description carries besides a codec's own (`colr`, `pasp`, `fiel`) are
+//! read as Apple's QuickTime File Format documents them.
+
+use pieria_core::{Error, Limits, Source, read_exact_at};
+use pieria_headers::{dolby_vision, esds};
+use pieria_mp4::{Entry, EntryKind, Movie, Track};
+
+use crate::mkv::{bit_rate, snap};
+use crate::report::{
+    Container, Details, DolbyVision, Hdr, Report, SCHEMA, Stream, Subtitle, Video,
+};
+use crate::{Codec, audio, video};
+use atoms::{colr, fiel, pasp};
+
+/// The most bytes of a first sample read, for the codecs that describe themselves only in
+/// their frames. A first frame of any of them fits well within it.
+const MAX_SAMPLE: u32 = 1 << 20;
+
+/// Describes the MP4 or QuickTime file in `source`, within `limits`.
+pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Report, Error> {
+    let movie = pieria_mp4::read(source, limits)?;
+    let mut streams = Vec::with_capacity(movie.tracks.len());
+    for (index, t) in movie.tracks.iter().enumerate() {
+        let entry = t.entries.first();
+        let codec = entry.map_or(Codec::Other(String::new()), |e| {
+            Codec::from_mp4(e.format.bytes(), object_type(e))
+        });
+        let frame = match entry {
+            Some(e) if needs_frame(&codec, e) => first_sample(source, t, limits)?,
+            _ => None,
+        };
+        streams.push(stream(index, t, entry, codec, frame.as_deref()));
+    }
+    let duration_ns = duration_ns(&movie);
+    Ok(Report {
+        schema: SCHEMA,
+        container: match movie.major_brand.map(|b| b.bytes()) {
+            Some(brand) if &brand != b"qt  " => Container::Mp4,
+            _ => Container::QuickTime,
+        },
+        duration_ns,
+        bit_rate: bit_rate(source.size(), duration_ns),
+        streams,
+        chapters: Vec::new(),
+        attachments: Vec::new(),
+    })
+}
+
+/// The movie's duration in nanoseconds; none for a fragmented file whose movie atom gives 0.
+fn duration_ns(movie: &Movie) -> Option<u64> {
+    let ticks = u128::from(movie.duration);
+    let scale = u128::from(movie.timescale);
+    (ticks > 0 && scale > 0)
+        .then(|| u64::try_from(ticks * 1_000_000_000 / scale).ok())
+        .flatten()
+}
+
+/// The object type in an `mp4a` or `mp4v` description's `esds`.
+fn object_type(e: &Entry) -> Option<u8> {
+    matches!(&e.format.bytes(), b"mp4a" | b"mp4v")
+        .then(|| esds::parse_esds(extra(e, b"esds")?).ok())
+        .flatten()
+        .map(|d| d.object_type)
+}
+
+/// The body of the description's atom of type `kind`.
+fn extra<'a>(e: &'a Entry, kind: &[u8; 4]) -> Option<&'a [u8]> {
+    e.extra
+        .iter()
+        .find(|a| &a.kind.bytes() == kind)
+        .map(|a| a.data.as_slice())
+}
+
+/// Whether a codec's description is only in its frames, or AV1's record leaves its sequence
+/// header to them.
+fn needs_frame(codec: &Codec, e: &Entry) -> bool {
+    match codec {
+        Codec::Ac3 => extra(e, b"dac3").is_none(),
+        Codec::Eac3 => extra(e, b"dec3").is_none(),
+        Codec::Dts | Codec::TrueHd => true,
+        Codec::Av1 => extra(e, b"av1C").is_none_or(|r| r.len() <= 4),
+        _ => false,
+    }
+}
+
+/// The track's first sample, if its tables give one of a sensible size.
+fn first_sample<S: Source + ?Sized>(
+    source: &S,
+    t: &Track,
+    limits: &Limits,
+) -> Result<Option<Vec<u8>>, Error> {
+    let Some(sample) = pieria_mp4::samples(&t.sample_tables)?.next().transpose()? else {
+        return Ok(None);
+    };
+    if sample.size == 0 || sample.size > MAX_SAMPLE {
+        return Ok(None);
+    }
+    let mut data = vec![0; limits.allocation(u64::from(sample.size), sample.offset)?];
+    read_exact_at(source, sample.offset, &mut data)?;
+    Ok(Some(data))
+}
+
+fn stream(
+    index: usize,
+    t: &Track,
+    entry: Option<&Entry>,
+    codec: Codec,
+    frame: Option<&[u8]>,
+) -> Stream {
+    let details = match (&t.handler.bytes(), entry) {
+        (b"vide", Some(e)) => Details::Video(video_details(&codec, t, e, frame)),
+        (b"soun", Some(e)) => Details::Audio(audio_details(&codec, t, e, frame)),
+        (b"sbtl" | b"text" | b"subt", _) => Details::Subtitle(Subtitle {
+            text: codec.is_text(),
+        }),
+        _ => Details::Other,
+    };
+    Stream {
+        index,
+        id: u64::from(t.id),
+        codec,
+        language: language(t),
+        title: None,
+        default: t.enabled,
+        forced: false,
+        hearing_impaired: None,
+        visual_impaired: None,
+        commentary: None,
+        details,
+    }
+}
+
+/// The extended language tag if the track has one, else its ISO 639-2 code, Macintosh codes
+/// included.
+fn language(t: &Track) -> Option<String> {
+    t.language_tag
+        .clone()
+        .or(t.language.iso639().map(str::to_owned))
+        .filter(|l| !l.is_empty() && l != "und")
+}
+
+fn audio_details(codec: &Codec, t: &Track, e: &Entry, frame: Option<&[u8]>) -> crate::Audio {
+    let aac_config = match codec {
+        Codec::Aac => {
+            extra(e, b"esds").and_then(|d| esds::parse_esds(d).ok()?.decoder_specific_info)
+        }
+        _ => None,
+    };
+    let setup = match aac_config.as_deref() {
+        Some(c) => audio::Setup::AacConfig(c),
+        None => setup_atom(codec, e).unwrap_or(audio::Setup::None),
+    };
+    let (channels, sample_size, sample_rate) = match e.kind {
+        EntryKind::Audio {
+            channels,
+            sample_size,
+            sample_rate,
+        } => (channels, sample_size, sample_rate),
+        _ => (0, 0, 0),
+    };
+    // A rate above 65,535 Hz doesn't fit the entry's field; the media's time scale gives it.
+    let rate = if sample_rate == 0 {
+        t.timescale
+    } else {
+        sample_rate
+    };
+    // The entry's channel count isn't used for codecs whose own headers give theirs: AC-3's
+    // carriage says to ignore it, and AAC files were seen giving 2 for 5.1 and 7.1.
+    let own_channels = matches!(
+        codec,
+        Codec::Aac
+            | Codec::Ac3
+            | Codec::Eac3
+            | Codec::Dts
+            | Codec::DtsUhd
+            | Codec::TrueHd
+            | Codec::Opus
+            | Codec::Flac
+    );
+    let container = audio::Container {
+        sample_rate: (rate > 0).then_some(rate),
+        channels: (channels > 0 && !own_channels).then_some(u32::from(channels)),
+        bit_depth: u8::try_from(sample_size).ok().filter(|b| *b > 0),
+    };
+    audio::audio(codec, setup, frame, container)
+}
+
+/// The codec's own setup atom in the description, for the codecs that have one.
+fn setup_atom<'a>(codec: &Codec, e: &'a Entry) -> Option<audio::Setup<'a>> {
+    Some(match codec {
+        Codec::Ac3 => audio::Setup::Dac3(extra(e, b"dac3")?),
+        Codec::Eac3 => audio::Setup::Dec3(extra(e, b"dec3")?),
+        Codec::DtsUhd => audio::Setup::Udts(extra(e, b"udts")?),
+        Codec::Opus => audio::Setup::Dops(extra(e, b"dOps")?),
+        Codec::Flac => audio::Setup::Dfla(extra(e, b"dfLa")?),
+        _ => return None,
+    })
+}
+
+fn video_details(codec: &Codec, t: &Track, e: &Entry, frame: Option<&[u8]>) -> Video {
+    let record = |kind| extra(e, kind).unwrap_or_default();
+    let facts = match codec {
+        Codec::H264 => video::h264(record(b"avcC")),
+        Codec::Hevc => video::hevc(record(b"hvcC")),
+        Codec::Av1 => video::av1(record(b"av1C"), frame),
+        _ => None,
+    }
+    .unwrap_or_default();
+    let (entry_width, entry_height) = match e.kind {
+        EntryKind::Video { width, height, .. } => (u32::from(width), u32::from(height)),
+        _ => (0, 0),
+    };
+    // The stream's colour description where it gives one, else the container's.
+    let colour = facts
+        .colour
+        .filter(|c| (c.primaries, c.transfer, c.matrix) != (2, 2, 2))
+        .or(extra(e, b"colr").and_then(colr))
+        .or(facts.colour);
+    let hdr = colour.and_then(|c| match c.transfer {
+        16 => Some(Hdr::Pq),
+        18 => Some(Hdr::Hlg),
+        _ => None,
+    });
+    let nonzero = |n: u32| (n > 0).then_some(n);
+    Video {
+        width: facts
+            .width
+            .or(nonzero(entry_width))
+            .or(nonzero(t.width))
+            .unwrap_or(0),
+        height: facts
+            .height
+            .or(nonzero(entry_height))
+            .or(nonzero(t.height))
+            .unwrap_or(0),
+        sample_aspect_ratio: facts
+            .sample_aspect_ratio
+            .or(extra(e, b"pasp").and_then(pasp)),
+        frame_rate: frame_rate(t).or(facts.frame_rate.map(|(n, d)| snap(n, d))),
+        profile: facts.profile,
+        profile_name: facts.profile_name,
+        level: facts.level,
+        bit_depth: facts.bit_depth,
+        chroma: facts.chroma,
+        colour,
+        hdr,
+        dolby_vision: [b"dvcC", b"dvvC", b"dvwC"]
+            .iter()
+            .find_map(|k| extra(e, k))
+            .and_then(|d| dolby_vision::parse_config(d).ok())
+            .map(|c| DolbyVision {
+                profile: c.profile,
+                level: c.level,
+                compatibility: c.bl_signal_compatibility_id,
+            }),
+        interlaced: facts.interlaced.or(extra(e, b"fiel").and_then(fiel)),
+        parameter_sets_in_stream_only: facts.parameter_sets_in_stream_only,
+    }
+}
+
+/// The frame rate from the commonest sample duration in the time-to-sample table and the
+/// media's time scale.
+fn frame_rate(t: &Track) -> Option<(u64, u64)> {
+    let run = t
+        .sample_tables
+        .times
+        .iter()
+        .filter(|r| r.duration > 0)
+        .max_by_key(|r| r.count)?;
+    (t.timescale > 0).then(|| snap(u64::from(t.timescale), u64::from(run.duration)))
+}
+
+mod atoms;
+#[cfg(test)]
+mod tests;
