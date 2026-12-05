@@ -5,8 +5,11 @@ use pieria_core::Error;
 pub use pieria_core::audio::FloatBlock;
 
 use crate::celt::CeltDecoder;
+use crate::silk::SilkDecoder;
+
+mod frame;
+
 use crate::packet::{Bandwidth, MAX_PACKET_SAMPLES, Mode, Packet, Toc};
-use crate::range::RangeDecoder;
 
 /// Opus's only output rate.
 pub const SAMPLE_RATE: u32 = 48_000;
@@ -26,6 +29,12 @@ pub struct Decoder {
     frame_samples: usize,
     final_range: u32,
     samples: Vec<f32>,
+    silk: SilkDecoder,
+    /// Whether the last frame ended with a redundant CELT frame for a switch to CELT.
+    prev_redundancy: bool,
+    /// The last packet's table of contents, which a lost packet's concealment follows.
+    toc: Option<Toc>,
+    scratch: frame::Scratch,
 }
 
 impl Decoder {
@@ -45,12 +54,19 @@ impl Decoder {
             frame_samples: 960,
             final_range: 0,
             samples: Vec::new(),
+            silk: SilkDecoder::default(),
+            prev_redundancy: false,
+            toc: None,
+            scratch: frame::Scratch::default(),
         })
     }
 
     /// Forgets everything kept between packets, as after a seek.
     pub fn reset(&mut self) {
         self.celt.reset();
+        self.silk = SilkDecoder::default();
+        self.prev_redundancy = false;
+        self.toc = None;
         self.prev_mode = None;
         self.frame_samples = 960;
         self.final_range = 0;
@@ -63,8 +79,7 @@ impl Decoder {
     }
 
     /// Decodes a packet into 120 to 5760 samples per channel. A packet that breaks the framing
-    /// rules of RFC 6716, 3.4 is an error the caller can skip, as is a frame of a mode this
-    /// decoder doesn't take.
+    /// rules of RFC 6716, 3.4 is an error the caller can skip.
     pub fn decode(&mut self, data: &[u8]) -> Result<FloatBlock<'_>, Error> {
         let packet = Packet::parse(data, false)?;
         self.decode_packet(data, &packet)
@@ -85,7 +100,8 @@ impl Decoder {
         let mut result = Ok(());
         for i in 0..packet.count {
             let out = samples.get_mut(i * frame..).unwrap_or_default();
-            result = self.decode_frame(packet.frame(data, i), packet.toc, out, len);
+            let frame = Some(packet.frame(data, i));
+            result = self.decode_frame(frame, packet.toc, out, len, packet.toc.frame_samples());
             if result.is_err() {
                 break;
             }
@@ -105,17 +121,21 @@ impl Decoder {
         let mut out = std::mem::take(&mut self.samples);
         out.clear();
         out.resize(self.channels * len, 0.0);
-        if let Some(mode) = self.prev_mode {
-            // CELT conceals at most 20 ms at a time; the frames are the last packet's.
+        if let Some(toc) = self.toc {
+            // A frame at a time, as long as the last packet's, CELT's at most 20 ms and
+            // SILK's at least 10 ms.
             let step = self.frame_samples.clamp(120, 960);
             let mut at = 0;
-            while at < len && mode != Mode::Silk {
+            while at < len {
                 let mut n = step;
-                while n > len - at {
+                while n > len - at && n > 120 {
                     n >>= 1;
                 }
                 let buf = out.get_mut(at..).unwrap_or_default();
-                self.conceal_celt(n, buf, len);
+                let n = n.min(len - at);
+                if self.decode_frame(None, toc, buf, len, n).is_err() {
+                    break;
+                }
                 at += n;
             }
         }
@@ -131,50 +151,6 @@ impl Decoder {
             len,
             samples: self.samples.get(..self.channels * len).unwrap_or_default(),
         }
-    }
-
-    /// Decodes one frame into `out`, whose channels are `stride` apart.
-    fn decode_frame(
-        &mut self,
-        data: &[u8],
-        toc: Toc,
-        out: &mut [f32],
-        stride: usize,
-    ) -> Result<(), Error> {
-        let mode = toc.mode();
-        let n = toc.frame_samples();
-        if data.len() <= 1 {
-            if self.prev_mode.is_some() {
-                self.conceal_celt(n, out, stride);
-            }
-            self.final_range = 0;
-            return Ok(());
-        }
-        if mode != Mode::Celt {
-            return Err(Error::Unsupported {
-                at: 0,
-                what: "an Opus frame in SILK or hybrid mode",
-            });
-        }
-        if self.prev_mode.is_some_and(|m| m != Mode::Celt) {
-            self.celt.reset();
-        }
-        self.celt.start = 0;
-        self.celt.end = end_band(toc.bandwidth());
-        self.celt
-            .set_stream_channels(if toc.stereo { 2 } else { 1 });
-        let mut rd = RangeDecoder::new(data);
-        self.celt.decode(&mut rd, n, out, stride);
-        self.final_range = rd.range();
-        self.prev_mode = Some(mode);
-        Ok(())
-    }
-
-    /// Conceals `n` samples with CELT.
-    fn conceal_celt(&mut self, n: usize, out: &mut [f32], stride: usize) {
-        let empty = RangeDecoder::new(&[]);
-        let mut rd = empty;
-        self.celt.decode(&mut rd, n, out, stride);
     }
 }
 

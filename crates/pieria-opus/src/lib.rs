@@ -7,9 +7,8 @@
 //! table of contents and frames.
 //! `docs/decisions/opus-decoder.md` says what is decoded and why.
 //!
-//! RFC 6716 makes its reference decoder's source code the normative specification; the tables
-//! and the fixed-point arithmetic that output depends on follow it, under the notice in
-//! `LICENSE-RFC6716`.
+//! RFC 6716 makes its reference decoder's source code the normative specification; the tables,
+//! and SILK's fixed-point arithmetic, follow it, under the notice in `LICENSE-RFC6716`.
 
 #![forbid(unsafe_code)]
 
@@ -20,6 +19,7 @@ pub mod fuzzing;
 mod multistream;
 pub mod packet;
 mod range;
+mod silk;
 
 pub use decoder::{Decoder, FloatBlock, SAMPLE_RATE};
 pub use multistream::StreamDecoder;
