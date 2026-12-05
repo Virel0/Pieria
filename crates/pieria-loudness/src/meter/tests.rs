@@ -153,6 +153,75 @@ fn ebu_tech_3341_true_peak_tests_15_to_19() {
     assert!((-0.05..0.0).contains(&sample), "{sample} dBFS");
 }
 
+/// EBU Tech 3341's true-peak tests 20 to 23 at `rate`: a 0.5 sine at `rate` / 6 holding one
+/// period of a full-scale sine at `rate` / 4, continuous in phase on both sides, made at four
+/// times the rate, low-pass filtered, and kept every fourth sample from `offset`.
+fn tech_3341_burst(rate: u32, offset: usize) -> Loudness {
+    let up = rate as usize; // a quarter of a second at four times the rate
+    let mut x: Vec<f64> = (0..up)
+        .map(|n| 0.5 * (2.0 * PI * n as f64 / 24.0).sin())
+        .collect();
+    // The burst starts at a rising zero crossing of the slower sine, which carries on after it.
+    let start = up / 2 / 24 * 24;
+    for (n, x) in x.iter_mut().enumerate().skip(start) {
+        let k = (n - start) as f64;
+        *x = if k < 16.0 {
+            (2.0 * PI * k / 16.0).sin()
+        } else {
+            0.5 * (2.0 * PI * (k - 16.0) / 24.0).sin()
+        };
+    }
+    // Faded in and out over 10 ms.
+    let fade = up as f64 / 25.0;
+    for (n, x) in x.iter_mut().enumerate() {
+        *x *= (n.min(up - n) as f64 / fade).min(1.0);
+    }
+    // A 257-tap Blackman-windowed sinc cutting at 98 % of the lower rate's Nyquist.
+    let taps: Vec<f64> = (0..257)
+        .map(|i| {
+            let k = i as f64 - 128.0;
+            let cut = 0.98 / 4.0;
+            let sinc = if k == 0.0 {
+                cut
+            } else {
+                (PI * cut * k).sin() / (PI * k)
+            };
+            let w = 2.0 * PI * i as f64 / 256.0;
+            sinc * (0.42 - 0.5 * w.cos() + 0.08 * (2.0 * w).cos())
+        })
+        .collect();
+    let gain: f64 = taps.iter().sum();
+    let samples: Vec<f64> = (offset..up)
+        .step_by(4)
+        .map(|n| {
+            let sum: f64 = taps
+                .iter()
+                .enumerate()
+                .filter_map(|(i, t)| Some(t * x.get((n + i).checked_sub(128)?)?))
+                .sum();
+            sum / gain
+        })
+        .collect();
+    let seconds = samples.len() as f64 / f64::from(rate);
+    measure(rate, &[Role::Front; 2], seconds, |_, t| {
+        samples[(t * f64::from(rate)).round() as usize]
+    })
+    .loudness()
+}
+
+#[test]
+fn ebu_tech_3341_true_peak_tests_20_to_23() {
+    for rate in [48_000, 44_100] {
+        for offset in 0..4 {
+            let peak = tech_3341_burst(rate, offset).true_peak.unwrap();
+            assert!(
+                (-0.4..=0.2).contains(&peak),
+                "{rate} Hz, offset {offset}: {peak} dBTP"
+            );
+        }
+    }
+}
+
 #[test]
 fn surrounds_count_more_and_lfe_not_at_all() {
     let roles = standard_roles(6);

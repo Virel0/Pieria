@@ -11,15 +11,17 @@
 //! measurement into a gain and peak. [`measure_file`] measures an audio stream of any file
 //! `pieria-audio` decodes, each channel weighed by its speaker as [`roles`] says.
 //!
-//! The K-weighting, gating, momentary and short-term windows and the true-peak oversampling are
-//! the `ebur128` crate's; the loudness range is worked out here from its short-term loudness,
-//! the way ffmpeg's `ebur128` filter does. `docs/decisions/loudness.md` says why.
+//! The K-weighting, gating, momentary and short-term windows are the `ebur128` crate's; the
+//! loudness range is worked out here from its short-term loudness, the way ffmpeg's `ebur128`
+//! filter does, and the true peak by BS.1770's Annex 2 with a filter of Pieria's own.
+//! `docs/decisions/loudness.md` says why.
 
 #![forbid(unsafe_code)]
 
 mod file;
 mod gain;
 mod meter;
+mod peak;
 mod range;
 
 pub use file::{measure_file, measure_file_threaded, roles};
