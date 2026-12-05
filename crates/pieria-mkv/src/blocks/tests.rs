@@ -210,3 +210,30 @@ fn refuses_a_block_before_its_clusters_timestamp() {
     let mkv = read(data.as_slice(), &Limits::default()).unwrap();
     assert!(keyframe_timestamps(data.as_slice(), &mkv, 1, &Limits::default()).is_err());
 }
+
+#[test]
+fn gives_a_block_groups_discard_padding() {
+    let block = el(ids::BLOCK, &[0x82, 0, 10, 0, 0x0B, 0x77]);
+    let padded = master(
+        ids::BLOCK_GROUP,
+        &[block, el(ids::DISCARD_PADDING, &[0x3D, 0x09, 0x00])],
+    );
+    let info = master(ids::INFO, &[u(ids::TIMESTAMP_SCALE, 1_000_000)]);
+    let cluster = master(
+        ids::CLUSTER,
+        &[
+            u(ids::CLUSTER_TIMESTAMP, 0),
+            simple(2, 0, 0x80, &[1]),
+            padded,
+        ],
+    );
+    let data = [
+        ebml_header(),
+        master(ids::SEGMENT, &[info, tracks(), cluster]),
+    ]
+    .concat();
+    let mkv = read(data.as_slice(), &Limits::default()).unwrap();
+    let got = first_frames(data.as_slice(), &mkv, &[2], 2, &Limits::default()).unwrap();
+    let padding: Vec<_> = got.iter().map(|f| f.discard_padding).collect();
+    assert_eq!(padding, [None, Some(4_000_000)]);
+}

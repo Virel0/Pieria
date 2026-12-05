@@ -203,6 +203,14 @@ pub(crate) fn uint(body: &[u8], at: u64) -> Result<u64, Error> {
     Ok(body.iter().fold(0, |v, b| (v << 8) | u64::from(*b)))
 }
 
+/// A signed integer element: zero to eight bytes, big-endian two's complement.
+pub(crate) fn sint(body: &[u8], at: u64) -> Result<i64, Error> {
+    let unsigned = uint(body, at)?;
+    let unused = 64 - 8 * u32::try_from(body.len()).unwrap_or(8);
+    // Shifting the value to the top and back carries its sign bit down.
+    Ok((unsigned << unused.min(63)) as i64 >> unused.min(63))
+}
+
 /// A float element: zero bytes (0.0), or a four- or eight-byte IEEE 754 number, big-endian.
 pub(crate) fn float(body: &[u8], at: u64) -> Result<f64, Error> {
     match body.len() {

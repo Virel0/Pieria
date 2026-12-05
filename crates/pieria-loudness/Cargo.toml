@@ -11,7 +11,9 @@ publish.workspace = true
 [dependencies]
 # Vetted in docs/decisions/loudness.md.
 ebur128 = "=0.1.11"
+pieria-audio = { path = "../pieria-audio" }
 pieria-core = { path = "../pieria-core" }
+pieria-probe = { path = "../pieria-probe" }
 
 [dev-dependencies]
 pieria-ac3 = { path = "../pieria-ac3" }

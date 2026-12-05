@@ -1,6 +1,7 @@
 //! Reads any bytes as an MPEG transport stream, then every stream's random access points and
-//! first payloads: nothing panics, packets are 188 or 192 bytes, every access point lies on a
-//! packet boundary inside the data, and payloads come from listed streams, in file order.
+//! first payloads, and every payload of each stream: nothing panics, packets are 188 or 192
+//! bytes, every access point lies on a packet boundary inside the data, and payloads come from
+//! listed streams, in file order, each no larger than the data.
 //!
 //! Then writes them: the first bytes as an H.264 configuration record and an AAC
 //! AudioSpecificConfig, the rest as frames of each stream with times from the data. Nothing
@@ -11,7 +12,11 @@
 
 use libfuzzer_sys::fuzz_target;
 use pieria_core::Limits;
-use pieria_ts::{Codec, Frame, StreamSetup, Writer, first_payloads, random_access_points, read};
+use std::ops::ControlFlow;
+
+use pieria_ts::{
+    Codec, Frame, StreamSetup, Writer, each_payload, first_payloads, random_access_points, read,
+};
 
 fuzz_target!(|data: &[u8]| {
     write(data);
@@ -31,6 +36,14 @@ fuzz_target!(|data: &[u8]| {
         assert!(payloads.windows(2).all(|w| w[0].offset <= w[1].offset));
     }
     for stream in ts.programs.iter().flat_map(|p| &p.streams) {
+        let mut last = None;
+        let _ = each_payload(data, &ts, stream.pid, &limits, |p| {
+            assert_eq!(p.pid, stream.pid);
+            assert!(last.is_none_or(|at| at < p.offset));
+            assert!(p.offset % ts.packet_size == 0 && p.data.len() <= data.len());
+            last = Some(p.offset);
+            Ok(ControlFlow::Continue(()))
+        });
         if let Ok(points) = random_access_points(data, &ts, stream.pid, &limits) {
             for point in points {
                 assert!(point.offset % ts.packet_size == 0);

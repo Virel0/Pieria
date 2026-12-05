@@ -92,6 +92,7 @@ pub(crate) const BLOCK_GROUP: u32 = 0xA0;
 pub(crate) const BLOCK: u32 = 0xA1;
 pub(crate) const REFERENCE_BLOCK: u32 = 0xFB;
 pub(crate) const BLOCK_DURATION: u32 = 0x9B;
+pub(crate) const DISCARD_PADDING: u32 = 0x75A2;
 pub(crate) const CUES: u32 = 0x1C53_BB6B;
 pub(crate) const ATTACHMENTS: u32 = 0x1941_A469;
 pub(crate) const CHAPTERS: u32 = 0x1043_A770;
