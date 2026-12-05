@@ -113,6 +113,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "flac_threads"
+path = "fuzz_targets/flac_threads.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "flac_encode"
 path = "fuzz_targets/flac_encode.rs"
 test = false
