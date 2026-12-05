@@ -14,6 +14,7 @@
 //! - 2: the arguments weren't understood;
 //! - 3: the file couldn't be read: missing, not allowed, or a read failed;
 //! - 4: not something Pieria describes: an unknown container, or a feature Pieria doesn't handle;
+//!   or a thread the job needed couldn't be started, which another tool may not suffer;
 //! - 5: a file Pieria reads, but damaged, cut short, or past Pieria's limits;
 //! - 1: the output couldn't be written.
 //!
@@ -38,7 +39,7 @@ const USAGE: &str = "usage: pieria probe FILE
        pieria subtitles FILE [STREAM] --to webvtt|ass|original
        pieria fonts FILE [DIR]
        pieria remux FILE DIR --video N [--audio N] --starts NS,NS,... [--from SEGMENT]
-                    [--format fmp4|ts] [--offset-ms MS] [--dolby-vision]
+                    [--format fmp4|ts] [--offset-ms MS] [--dolby-vision] [--threads N]
        pieria --version
 ";
 
@@ -128,7 +129,7 @@ pub(crate) fn print_json(value: &impl serde::Serialize) -> Result<(), Failure> {
 pub(crate) fn failure(e: Error) -> Failure {
     let code = match e {
         Error::Read { .. } => 3,
-        Error::Unsupported { .. } => 4,
+        Error::Unsupported { .. } | Error::Thread => 4,
         _ => 5,
     };
     Failure::new(code, e.to_string())
