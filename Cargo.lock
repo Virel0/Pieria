@@ -137,6 +137,7 @@ dependencies = [
  "pieria-pcm",
  "pieria-probe",
  "pieria-ts",
+ "pieria-vorbis",
 ]
 
 [[package]]
