@@ -11,6 +11,8 @@
 //!   (ETSI TS 102 366), with Dolby Atmos's joint object coding signalled in both (ETSI TS 103 420).
 //! - [`dts`] and [`dts_hd`]: DTS core frame headers, MP4's `ddts` box and DTS-HD's extension
 //!   substream with its audio assets (ETSI TS 102 114).
+//! - [`opus`] and [`flac`]: Opus's identification header and FLAC's metadata blocks, as Ogg,
+//!   Matroska and MP4 (`dOps`, `dfLa`) carry them (RFC 7845, RFC 9639 and their MP4 mappings).
 //! - [`av1`]: AV1 OBUs, sequence headers and the `av1C` configuration record (the AV1
 //!   specification and its ISO media file format binding, from the Alliance for Open Media).
 //! - [`dolby_vision`]: Dolby Vision's configuration record and transport stream descriptor
@@ -25,9 +27,11 @@ pub mod dolby_vision;
 pub mod dts;
 pub mod dts_hd;
 pub mod eac3;
+pub mod flac;
 pub mod h264;
 pub mod hevc;
 pub mod nal;
+pub mod opus;
 #[cfg(test)]
 mod test_bits;
 mod vui;

@@ -131,3 +131,26 @@ ffmpeg $quiet -f lavfi -i "$six" -c:a eac3 -b:a 384k -dmix_mode ltrt -ltrt_cmixl
 ffmpeg $quiet -f lavfi -i "$six" -c:a dca -strict -2 -b:a 768k dts-5.1.dts
 # shellcheck disable=SC2086
 ffmpeg $quiet -f lavfi -i "$two" -c:a dca -strict -2 -b:a 384k dts-stereo.mp4
+
+# Opus and FLAC: ffmpeg's encoders into MP4 (dOps, dfLa), Matroska (the codec private data) and
+# a raw FLAC file; and, on macOS, Apple's encoders and MP4 muxer.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$six" -c:a libopus -b:a 192k opus-5.1.mkv
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$two" -c:a libopus -b:a 96k opus-stereo.mp4
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$six" -c:a flac flac-5.1.mp4
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$two" -c:a flac -sample_fmt s32 -bits_per_raw_sample 24 flac-24.mkv
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$two" -c:a flac -sample_fmt s16 flac-stereo.flac
+if command -v afconvert > /dev/null; then
+  work="$(mktemp -d)"
+  # A quarter of a second: Apple's FLAC encoder writes no audio for less than one 4608-sample
+  # block.
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -f lavfi -i "$(echo "$two" | sed 's/d=0.1/d=0.25/')" -c:a pcm_s16le "$work/two.wav"
+  afconvert -f mp4f -d opus "$work/two.wav" opus-apple.mp4
+  afconvert -f mp4f -d flac "$work/two.wav" flac-apple.mp4
+  rm -r "$work"
+fi
