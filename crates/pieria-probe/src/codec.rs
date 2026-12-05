@@ -2,6 +2,8 @@
 
 /// A codec.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "lowercase"))]
 pub enum Codec {
     /// H.264 (AVC).
     H264,

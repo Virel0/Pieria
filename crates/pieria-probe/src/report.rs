@@ -8,6 +8,7 @@ pub const SCHEMA: u32 = 1;
 
 /// What a file holds.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Report {
     /// [`SCHEMA`], the version of these types.
     pub schema: u32,
@@ -30,8 +31,15 @@ pub struct Report {
     pub attachments: Vec<Attachment>,
 }
 
+/// A name from Pieria's own tables, such as a profile's. Through this alias serde's derive
+/// doesn't see a borrowed string, which would make a report readable only from data that lives
+/// for the whole program; the field's own deserializer gives back the table's name instead.
+type StaticName = &'static str;
+
 /// The kind of container.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "lowercase"))]
 pub enum Container {
     /// Matroska (`.mkv`, `.mka`, `.mks`).
     Matroska,
@@ -47,6 +55,7 @@ pub enum Container {
 
 /// One stream.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Stream {
     /// Its place in [`Report::streams`], from 0.
     pub index: usize,
@@ -76,6 +85,8 @@ pub struct Stream {
 
 /// What kind of stream, and what's known about it.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(tag = "kind", rename_all = "lowercase"))]
 pub enum Details {
     /// Pictures.
     Video(Video),
@@ -89,6 +100,7 @@ pub enum Details {
 
 /// A video stream.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Video {
     /// Width of the pictures shown, after any cropping, in samples.
     pub width: u32,
@@ -102,7 +114,11 @@ pub struct Video {
     /// `seq_profile`.
     pub profile: Option<u32>,
     /// The profile's name, for the profiles the codec's specification names.
-    pub profile_name: Option<&'static str>,
+    #[cfg_attr(
+        feature = "serde",
+        serde(deserialize_with = "crate::video::deserialize_profile_name")
+    )]
+    pub profile_name: Option<StaticName>,
     /// The codec's level number: H.264's and HEVC's `level_idc`, AV1's `seq_level_idx`.
     pub level: Option<u32>,
     /// Bits per luma sample.
@@ -124,6 +140,8 @@ pub struct Video {
 
 /// How chroma is sampled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "lowercase"))]
 pub enum Chroma {
     /// Luma only.
     Monochrome,
@@ -137,6 +155,7 @@ pub enum Chroma {
 
 /// A colour description, in ITU-T H.273's code points (2 is unspecified).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Colour {
     /// Colour primaries: 1 BT.709, 9 BT.2020.
     pub primaries: u8,
@@ -150,6 +169,8 @@ pub struct Colour {
 
 /// A high dynamic range transfer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "lowercase"))]
 pub enum Hdr {
     /// SMPTE ST 2084, the perceptual quantizer: HDR10 and its relatives.
     Pq,
@@ -159,6 +180,7 @@ pub enum Hdr {
 
 /// Dolby Vision's configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DolbyVision {
     /// The profile: 5, 7, 8, 9, 10…
     pub profile: u8,
@@ -171,6 +193,7 @@ pub struct DolbyVision {
 
 /// An audio stream.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Audio {
     /// Samples per second, as decoded.
     pub sample_rate: Option<u32>,
@@ -193,6 +216,8 @@ pub struct Audio {
 
 /// The kinds of the audio codecs that have them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum AudioProfile {
     /// AAC LC.
     AacLc,
@@ -220,6 +245,7 @@ pub enum AudioProfile {
 
 /// A subtitle stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Subtitle {
     /// Whether it's text, rather than pictures.
     pub text: bool,
@@ -227,6 +253,7 @@ pub struct Subtitle {
 
 /// A chapter.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Chapter {
     /// Where it starts, in nanoseconds.
     pub start_ns: u64,
@@ -238,6 +265,7 @@ pub struct Chapter {
 
 /// An attached file.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Attachment {
     /// Its file name.
     pub name: String,
