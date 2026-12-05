@@ -1,23 +1,25 @@
-//! Decodes any bytes as AC-3: as frames one after another, a byte on after each error, as a
-//! raw stream gives them; and the frame they start with, its CRCs first made right, so that
-//! inputs reach the audio blocks rather than stopping at a CRC. Nothing panics, a frame that
-//! decodes takes some of the data and no more, and every block holds 1536 finite samples for
-//! each of its layout's channels.
+//! Decodes any bytes as AC-3 or E-AC-3: as frames one after another, a byte on after each
+//! error, as a raw stream gives them; and the frame they start with, its CRCs first made right,
+//! so that inputs reach the audio blocks rather than stopping at a CRC. An E-AC-3 frame is also
+//! followed by a copy of itself made a dependent substream, CRC fixed, to reach the joining of
+//! substreams. Nothing panics, a frame that decodes takes some of the data and no more, and
+//! every frame holds 256 finite samples per block for each of its channels.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use pieria_ac3::{Decoder, Frame, Options};
-use pieria_headers::ac3::{SyncFrame, parse_syncframe};
+use pieria_headers::ac3::{SyncFrame, channel_count, parse_syncframe};
 
 /// Checks what every frame promises.
 fn check(frame: &Frame) {
     let audio = frame.audio;
-    assert_eq!(usize::from(audio.channels), frame.layout.channels());
-    assert_eq!(audio.len, 1536);
+    assert_eq!(u32::from(audio.channels), channel_count(frame.locations));
+    assert_eq!(frame.locations & frame.layout.mask(), frame.layout.mask());
+    assert!([256, 512, 768, 1536].contains(&audio.len));
     for c in 0..usize::from(audio.channels) {
         let samples = audio.channel(c).unwrap();
-        assert_eq!(samples.len(), 1536);
+        assert_eq!(samples.len(), audio.len);
         // Coefficients are below 8 · 256 (coupling) times a gain of at most 256 (heavy
         // compression), and a transform sums 256 of them.
         assert!(samples.iter().all(|s| s.is_finite() && s.abs() < 1e10));
@@ -102,13 +104,32 @@ fuzz_target!(|data: &[u8]| {
         dither: !data.len().is_multiple_of(3),
     };
     frames(data, options);
-    if let Ok(SyncFrame::Ac3(header)) = parse_syncframe(data)
-        && let Some(bytes) = data.get(..header.size)
-    {
-        let mut frame = bytes.to_vec();
-        fix_crcs(&mut frame);
-        // Twice, so the second overlaps the first.
-        frame.extend_from_slice(&frame.clone());
-        frames(&frame, options);
+    match parse_syncframe(data) {
+        Ok(SyncFrame::Ac3(header)) if header.size <= data.len() => {
+            let mut frame = data[..header.size].to_vec();
+            fix_crcs(&mut frame);
+            // Twice, so the second overlaps the first.
+            frame.extend_from_slice(&frame.clone());
+            frames(&frame, options);
+        }
+        Ok(SyncFrame::Eac3(header)) if header.size >= 4 && header.size <= data.len() => {
+            let mut frame = data[..header.size].to_vec();
+            fix_crc(&mut frame);
+            let mut dependent = frame.clone();
+            dependent[2] = dependent[2] & 0x3f | 0x40; // strmtyp 1
+            fix_crc(&mut dependent);
+            let mut unit = frame.clone();
+            unit.extend_from_slice(&dependent);
+            unit.extend_from_slice(&frame);
+            frames(&unit, options);
+        }
+        _ => {}
     }
 });
+
+/// Makes an E-AC-3 frame's one CRC, `crc2`, which ends it, right (E.2.2).
+fn fix_crc(frame: &mut [u8]) {
+    let size = frame.len();
+    let crc = crc16(&frame[2..size - 2]);
+    frame[size - 2..].copy_from_slice(&crc.to_be_bytes());
+}

@@ -1,28 +1,28 @@
-//! Decoding whole sync frames: the header and both CRCs, then six audio blocks, each through bit
+//! Decoding whole sync frames: the header and CRCs, then the audio blocks, each through bit
 //! allocation, mantissas, decoupling, rematrixing, dynamic range and the inverse transform
-//! (ETSI TS 102 366, clause 5).
+//! (ETSI TS 102 366, clause 5 and annex E).
 
 use pieria_core::Error;
 pub use pieria_core::audio::FloatBlock;
-use pieria_headers::ac3::{SyncFrame, parse_syncframe};
 
 use crate::allocation::{self, BINS};
-use crate::bits::{Bits, PADDING};
-use crate::bsi::{self, Header};
-use crate::crc::{crc16, first_part};
+use crate::bits::Bits;
+use crate::bsi::Header;
+use crate::eac3::{Audfrm, Extra};
 use crate::imdct::{BLOCK, Imdct};
 use crate::layout::Layout;
 use crate::mantissa::{self, Dither, Groups};
 use crate::side::{self, Context};
 use crate::state::{CPL, LFE, MAX_FULL, SETS, State};
 use crate::tables::FAST_GAIN;
+use unit::Unit;
 
-/// Blocks per frame, and samples per channel a frame decodes to.
+/// The most blocks in a frame.
 const BLOCKS: usize = 6;
-/// Samples per channel in a frame.
+/// Samples per channel in an AC-3 frame, and in an E-AC-3 frame of six blocks.
 pub const FRAME_SAMPLES: usize = BLOCKS * BLOCK;
-/// The most channels: five full-bandwidth and LFE.
-const MAX_CHANNELS: usize = 6;
+/// The most channels: a programme of E-AC-3 substreams holds up to 16 (E.2.8.2).
+const MAX_CHANNELS: usize = 16;
 /// Where each rematrixing band starts, and where the last would end (tables 6.25 to 6.28).
 const REMATRIX_EDGES: [usize; 5] = [13, 25, 37, 61, 253];
 
@@ -54,10 +54,16 @@ impl Default for Options {
 /// A decoded frame: its audio and what it says about it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Frame<'a> {
-    /// 1536 samples per channel, planar, in the order of [`Layout::locations`].
+    /// 256 samples per channel for each audio block: 1536 for AC-3 and E-AC-3 frames of six
+    /// blocks. Planar, in the order of the bits of [`locations`](Frame::locations), highest
+    /// first, a pair's two channels left first; for AC-3 and a single E-AC-3 substream that is
+    /// the order of [`Layout::locations`] (table 4.3, then LFE).
     pub audio: FloatBlock<'a>,
-    /// Which channel is which.
+    /// The audio coding mode and LFE flag of the frame, or of E-AC-3's independent substream 0.
     pub layout: Layout,
+    /// Which channels there are, as a `pieria_headers::ac3::location` mask: the layout's, with
+    /// those E-AC-3's dependent substreams add.
+    pub locations: u16,
     /// `dialnorm`: how far below full scale dialogue sits, 1 to 31 dB; the reserved 0 is given
     /// as 31, as 4.4.2.8 says. The decoder doesn't apply it; the host's volume should (6.6).
     pub dialnorm: u8,
@@ -65,9 +71,14 @@ pub struct Frame<'a> {
     pub dialnorm2: Option<u8>,
 }
 
-/// Decodes AC-3 sync frames one at a time, keeping the overlap between them. Frames come from
-/// a raw stream or a container, where a Matroska block or an MP4 sample holds one (annex F);
-/// each call says how many bytes its frame took, so a buffer of several decodes in turn.
+/// Decodes AC-3 and E-AC-3 sync frames one at a time, keeping the overlap between them. Frames
+/// come from a raw stream or a container, where a Matroska block or an MP4 sample holds one
+/// (annex F); each call says how many bytes it took, so a buffer of several decodes in turn.
+///
+/// An E-AC-3 stream may hold several substreams in each stretch of time (E.2.8): independent
+/// substream 0, which an AC-3 frame can stand for, then the dependent substreams that add or
+/// replace channels, then further programmes. A call decodes substream 0 with its dependent
+/// substreams, as one frame of up to 16 channels, and steps over the other programmes.
 #[derive(Debug, Clone)]
 pub struct Decoder {
     options: Options,
@@ -79,8 +90,8 @@ pub struct Decoder {
     coefficients: Box<[[f32; BINS]; SETS]>,
     /// Each output channel's second half of its last transform.
     delay: Box<[[f32; BLOCK]; MAX_CHANNELS]>,
-    /// The layout `delay` belongs to.
-    layout: Option<Layout>,
+    /// The channels `delay` belongs to, as a location mask.
+    locations: Option<u16>,
     /// The decoded frame, planar.
     samples: Vec<f32>,
     /// Where each block of the last frame started, in bits, and where the last ended.
@@ -103,118 +114,34 @@ impl Decoder {
             frame: Vec::new(),
             coefficients: Box::new([[0.0; BINS]; SETS]),
             delay: Box::new([[0.0; BLOCK]; MAX_CHANNELS]),
-            layout: None,
+            locations: None,
             samples: Vec::new(),
             block_bits: [0; BLOCKS + 1],
         }
     }
 
-    /// Where each of the last decoded frame's six audio blocks starts, in bits from the start of
-    /// the frame, and where the last one ends: for tools that inspect or edit a stream's block
-    /// fields, such as the test files' maker.
+    /// Where each of the last decoded frame's audio blocks starts, in bits from the start of the
+    /// frame, and where the last one ends (repeated for the blocks an E-AC-3 frame of fewer than
+    /// six doesn't have): for tools that inspect or edit a stream's block fields, such as the
+    /// test files' maker. For E-AC-3, the frame is independent substream 0's.
     pub fn block_bits(&self) -> [usize; 7] {
         self.block_bits
     }
 
     /// Forgets the overlap with the frame before, as after a seek.
     pub fn reset(&mut self) {
-        self.layout = None;
+        self.locations = None;
     }
 
-    /// Decodes the sync frame `data` starts with and says how many bytes it took. A frame
-    /// whose CRCs don't match, or that breaks the format's rules, is an error the caller can
-    /// skip; running out of data is [`Error::Truncated`]. E-AC-3 frames are
-    /// [`Error::Unsupported`].
+    /// Decodes the sync frame `data` starts with, and for E-AC-3 the substreams that go with it,
+    /// and says how many bytes they took. A frame whose CRCs don't match, or that breaks the
+    /// format's rules, is an error the caller can skip, as is an E-AC-3 substream other than
+    /// independent substream 0 at the start of `data`; running out of data, in the frame or in
+    /// a substream after it, is [`Error::Truncated`]. Bit stream identifications other than 0
+    /// to 8 and 11 to 16 are [`Error::Unsupported`].
     pub fn decode(&mut self, data: &[u8]) -> Result<(Frame<'_>, usize), Error> {
-        let ac3 = match parse_syncframe(data)? {
-            SyncFrame::Ac3(f) => f,
-            SyncFrame::Eac3(_) => {
-                return Err(Error::Unsupported {
-                    at: 5,
-                    what: "E-AC-3, which this decoder doesn't decode",
-                });
-            }
-        };
-        let size = ac3.size;
-        let frame = data.get(..size).ok_or(Error::Truncated {
-            at: data.len() as u64,
-        })?;
-        self.frame.clear();
-        self.frame.extend_from_slice(frame);
-        self.frame.extend_from_slice(&[0; PADDING]);
-        let split = first_part(size);
-        let crc = |range: std::ops::Range<usize>| crc16(self.frame.get(range).unwrap_or_default());
-        if crc(2..split) != 0 {
-            return Err(Error::Invalid {
-                at: 2,
-                what: "an AC-3 frame whose first CRC doesn't match",
-            });
-        }
-        if crc(split..size) != 0 {
-            return Err(Error::Invalid {
-                at: (size - 2) as u64,
-                what: "an AC-3 frame whose second CRC doesn't match",
-            });
-        }
-        let mut r = Bits::new(&self.frame, size);
-        let header = bsi::parse(&ac3, &mut r)?;
-        if self.layout != Some(header.layout) {
-            *self.delay = [[0.0; BLOCK]; MAX_CHANNELS];
-            self.layout = Some(header.layout);
-        }
-        let channels = header.layout.channels();
-        self.samples.resize(channels * FRAME_SAMPLES, 0.0);
-        // Dither starts from the frame's two CRC words.
-        let word = |at: usize| {
-            let bytes = self.frame.get(at..).and_then(<[u8]>::first_chunk::<2>);
-            bytes.map_or(0, |b| u16::from_be_bytes(*b))
-        };
-        let seed = u32::from(word(2)) << 16 | u32::from(word(size - 2));
-        let mut blocks = Blocks {
-            options: &self.options,
-            header: &header,
-            state: &mut self.state,
-            coefficients: &mut self.coefficients,
-            dither: Dither::new(seed),
-        };
-        *blocks.state = State::default();
-        for block in 0..BLOCKS {
-            if let Some(at) = self.block_bits.get_mut(block) {
-                *at = r.position();
-            }
-            blocks.decode(&mut r, block)?;
-            for (ch, delay) in self.delay.iter_mut().enumerate().take(channels) {
-                let set = if ch == header.layout.full_bandwidth() {
-                    LFE
-                } else {
-                    ch
-                };
-                let short = blocks.state.short.get(set).copied().unwrap_or(false);
-                let Some(x) = blocks.coefficients.get(set) else {
-                    continue;
-                };
-                let start = ch * FRAME_SAMPLES + block * BLOCK;
-                let out = self
-                    .samples
-                    .get_mut(start..start + BLOCK)
-                    .unwrap_or_default();
-                self.imdct.run(x, short && set != LFE, delay, out);
-            }
-        }
-        self.block_bits[BLOCKS] = r.position();
-        let audio = FloatBlock {
-            sample_rate: header.sample_rate,
-            channels: channels as u8,
-            len: FRAME_SAMPLES,
-            samples: &self.samples,
-        };
-        let frame = Frame {
-            audio,
-            layout: header.layout,
-            dialnorm: dialogue(header.dialnorm[0]),
-            dialnorm2: (header.layout.acmod == 0).then_some(dialogue(header.dialnorm[1])),
-        };
-        Ok((frame, size))
+        let unit = Unit::find(data)?;
+        self.decode_unit(data, &unit)
     }
 }
 
@@ -223,13 +150,22 @@ fn dialogue(code: u8) -> u8 {
     if code == 0 { 31 } else { code }
 }
 
+/// Each block's dynamic range gains: the first channel's, and dual mono's second channel's.
+type Gains = [[f32; 2]; BLOCKS];
+
 /// One frame's blocks being decoded into coefficients.
 struct Blocks<'a> {
     options: &'a Options,
     header: &'a Header,
+    /// An E-AC-3 frame's audio frame, and what its blocks carry over; `None` for AC-3.
+    eac3: Option<(&'a Audfrm, Extra)>,
     state: &'a mut State,
     coefficients: &'a mut [[f32; BINS]; SETS],
     dither: Dither,
+    /// The gains to apply in place of the frame's own, from the dependent substream whose
+    /// `dynrng` governs a programme (E.2.8.5); and the gains each block applied.
+    imposed: Option<Gains>,
+    applied: Gains,
 }
 
 impl Blocks<'_> {
@@ -243,7 +179,10 @@ impl Blocks<'_> {
             lfe: layout.lfe,
             fscod: self.header.fscod,
         };
-        side::parse(r, self.state, &cx)?;
+        match &mut self.eac3 {
+            Some((audfrm, extra)) => crate::eac3::parse_block(r, self.state, extra, audfrm, &cx)?,
+            None => side::parse(r, self.state, &cx)?,
+        }
         self.allocate(&cx)
             .map_err(|what| Error::Invalid { at: r.at(), what })?;
         self.mantissas(r, &cx)?;
@@ -326,3 +265,4 @@ impl Blocks<'_> {
 }
 
 mod after;
+mod unit;

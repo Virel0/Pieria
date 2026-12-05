@@ -1,16 +1,19 @@
-//! Decodes a raw AC-3 file to PCM on standard output, for comparing with ffmpeg and timing:
-//! `decode FILE [drc SCALE] [heavy] [nodither]` writes interleaved 32-bit float little-endian
-//! samples in the stream's channel order (AC-3's, LFE last), as `ffmpeg -i FILE -f f32le -` does
-//! in its own order. Frames that don't decode are skipped, from the next sync word on, and
-//! counted.
+//! Decodes a raw AC-3 or E-AC-3 file to PCM on standard output, for comparing with ffmpeg and
+//! timing: `decode FILE [drc SCALE] [heavy] [nodither]` writes interleaved 32-bit float
+//! little-endian samples in the decoder's channel order (by location, LFE last), as
+//! `ffmpeg -i FILE -f f32le -` does in its own order. Frames that don't decode are skipped, from
+//! the next sync word on, and counted.
 
 use std::io::{Read, Write};
 
 use pieria_ac3::{Decoder, Options};
 use pieria_core::Error;
 
-/// How much of the file is read at a time; a frame is at most 3840 bytes.
+/// How much of the file is read at a time.
 const WINDOW: usize = 1 << 16;
+/// The most bytes one call can take: an E-AC-3 frame is at most 4096 bytes, and a stretch of
+/// eight programmes of nine substreams each is 72 of them.
+const UNIT: usize = 72 * 4096;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
@@ -35,7 +38,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (mut at, mut ended) = (0, false);
     let mut bytes = Vec::new();
     loop {
-        if !ended && data.len() - at < 2 * 3840 {
+        if !ended && data.len() - at < 2 * 4096 {
             data.drain(..at);
             at = 0;
             let start = data.len();
@@ -65,7 +68,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 at += len;
             }
             Err(Error::Truncated { .. }) if ended => break,
-            Err(Error::Truncated { .. }) if rest.len() < 3840 => {
+            Err(Error::Truncated { .. }) if rest.len() < UNIT => {
                 // The frame's end hasn't been read yet.
                 data.drain(..at);
                 at = 0;

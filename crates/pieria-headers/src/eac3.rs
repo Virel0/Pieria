@@ -150,8 +150,13 @@ pub(crate) fn parse_eac3_frame(data: &[u8]) -> Result<Eac3Frame, Error> {
     let substream_id = field(&mut r, 3)?;
     let words = r.read_bits(11)? + 1;
     let fscod = field(&mut r, 2)?;
-    let sample_rate = sample_rate(fscod)?;
-    let numblkscod = field(&mut r, 2)?;
+    // fscod 3 announces a reduced rate, half of one of the others, in `fscod2` (ETSI TS 102 366
+    // v1.2.1, E.1.3.1.5), always with six blocks; v1.4.1 calls the code reserved.
+    let (sample_rate, numblkscod) = if fscod == 3 {
+        (half_rate(field(&mut r, 2)?)?, 3)
+    } else {
+        (sample_rate(fscod)?, field(&mut r, 2)?)
+    };
     let mut f = Eac3Frame {
         stream_type,
         substream_id,
@@ -182,7 +187,7 @@ pub(crate) fn parse_eac3_frame(data: &[u8]) -> Result<Eac3Frame, Error> {
         return Ok(f);
     }
     if r.read_bit()? {
-        f.bsmod = informational_metadata(&mut r, f.acmod)?;
+        f.bsmod = informational_metadata(&mut r, f.acmod, fscod)?;
     }
     if stream_type == 0 && numblkscod != 3 {
         r.skip_bits(1)?; // convsync
@@ -254,7 +259,7 @@ fn mixing_metadata(r: &mut BitReader<'_>, f: &Eac3Frame, numblkscod: u8) -> Resu
 }
 
 /// Steps over the informational metadata (`infomdate`'s block), returning its service type.
-fn informational_metadata(r: &mut BitReader<'_>, acmod: u8) -> Result<u8, Error> {
+fn informational_metadata(r: &mut BitReader<'_>, acmod: u8, fscod: u8) -> Result<u8, Error> {
     let bsmod = field(r, 3)?;
     r.skip_bits(1 + 1)?; // copyrightb, origbs
     if acmod == 2 {
@@ -267,9 +272,23 @@ fn informational_metadata(r: &mut BitReader<'_>, acmod: u8) -> Result<u8, Error>
     if acmod == 0 {
         skip_if(r, 8)?;
     }
-    // sourcefscod, present unless fscod is 3, which this reader refuses.
-    r.skip_bits(1)?;
+    if fscod < 3 {
+        r.skip_bits(1)?; // sourcefscod
+    }
     Ok(bsmod)
+}
+
+/// The reduced sample rate `fscod2` stands for (ETSI TS 102 366 v1.2.1, table E.4).
+pub fn half_rate(fscod2: u8) -> Result<u32, Error> {
+    match fscod2 {
+        0 => Ok(24_000),
+        1 => Ok(22_050),
+        2 => Ok(16_000),
+        _ => Err(Error::Unsupported {
+            at: 2,
+            what: "an E-AC-3 reduced sample rate code the specification reserves",
+        }),
+    }
 }
 
 /// Reads a `dec3` box's body (F.6, with ETSI TS 103 420's extension in C.3).
