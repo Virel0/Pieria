@@ -91,3 +91,12 @@ ffmpeg $quiet -f lavfi -i "$tone" \
   -f lavfi -i 'sine=frequency=440:sample_rate=96000:duration=0.1' \
   -map 0 -map 1 -c:a:0 aac -b:a:0 32k -c:a:1 pcm_s24le \
   sound-descriptions.mov
+
+# H.264 with B-frames and AAC, fragmented at each key frame: the first fragment's samples are
+# in the movie atom's tables, and the track fragment headers give no base offset.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i 'testsrc2=size=64x48:rate=24:duration=2' \
+  -f lavfi -i 'sine=frequency=440:sample_rate=48000:duration=2' \
+  -c:v libx264 -preset ultrafast -crf 40 -g 24 -bf 2 -c:a aac -b:a 24k \
+  -movflags frag_keyframe+omit_tfhd_offset \
+  h264-aac-fragmented.mp4

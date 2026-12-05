@@ -2,7 +2,7 @@ use super::*;
 use crate::testing::{atom, be, full};
 use crate::track::tests::{hdlr, mdhd, tkhd};
 
-fn mvhd(timescale: u32, duration: u32) -> Vec<u8> {
+pub(crate) fn mvhd(timescale: u32, duration: u32) -> Vec<u8> {
     full(
         b"mvhd",
         0,
@@ -16,7 +16,7 @@ fn mvhd(timescale: u32, duration: u32) -> Vec<u8> {
     )
 }
 
-fn trak(id: u32) -> Vec<u8> {
+pub(crate) fn trak(id: u32) -> Vec<u8> {
     atom(
         b"trak",
         &[
@@ -30,7 +30,7 @@ fn trak(id: u32) -> Vec<u8> {
     )
 }
 
-fn ftyp() -> Vec<u8> {
+pub(crate) fn ftyp() -> Vec<u8> {
     atom(
         b"ftyp",
         &be(&[b"isom", &512u32.to_be_bytes(), b"isom", b"mp41"]),
