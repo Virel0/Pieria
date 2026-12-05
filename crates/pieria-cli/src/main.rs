@@ -22,7 +22,10 @@
 
 #![forbid(unsafe_code)]
 
+mod fonts;
 mod remux;
+mod subtitles;
+mod tracks;
 
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -32,6 +35,8 @@ use pieria_core::{Error, Limits};
 
 const USAGE: &str = "usage: pieria probe FILE
        pieria keyframes FILE [STREAM]
+       pieria subtitles FILE [STREAM] --to webvtt|ass|original
+       pieria fonts FILE [DIR]
        pieria remux FILE DIR --video N [--audio N] --starts NS,NS,... [--from SEGMENT]
                     [--format fmp4|ts] [--offset-ms MS] [--dolby-vision]
        pieria --version
@@ -51,13 +56,13 @@ fn main() -> ExitCode {
 
 /// Why the command stopped: its exit status and a message for standard error.
 #[derive(Debug, PartialEq, Eq)]
-struct Failure {
+pub(crate) struct Failure {
     code: u8,
     message: String,
 }
 
 impl Failure {
-    fn new(code: u8, message: impl Into<String>) -> Self {
+    pub(crate) fn new(code: u8, message: impl Into<String>) -> Self {
         Self {
             code,
             message: message.into(),
@@ -76,6 +81,9 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
                 .ok_or(Failure::new(2, USAGE.trim_end()))?;
             keyframes(file, Some(stream))
         }
+        [command, rest @ ..] if command == "subtitles" => subtitles::run(rest),
+        [command, file] if command == "fonts" => fonts::run(file, None),
+        [command, file, dir] if command == "fonts" => fonts::run(file, Some(dir)),
         [command, rest @ ..] if command == "remux" => {
             let options = remux::options(rest).ok_or(Failure::new(2, USAGE.trim_end()))?;
             remux::remux(&options)
@@ -104,12 +112,12 @@ fn keyframes(path: &OsString, stream: Option<usize>) -> Result<(), Failure> {
     print_json(&list)
 }
 
-fn open(path: &OsString) -> Result<std::fs::File, Failure> {
+pub(crate) fn open(path: &OsString) -> Result<std::fs::File, Failure> {
     std::fs::File::open(path)
         .map_err(|e| Failure::new(3, format!("can't open the file: {}", e.kind())))
 }
 
-fn print_json(value: &impl serde::Serialize) -> Result<(), Failure> {
+pub(crate) fn print_json(value: &impl serde::Serialize) -> Result<(), Failure> {
     write_out(|out| {
         serde_json::to_writer(&mut *out, value).map_err(io::Error::from)?;
         writeln!(out)
@@ -117,7 +125,7 @@ fn print_json(value: &impl serde::Serialize) -> Result<(), Failure> {
 }
 
 /// The exit status and message for an error from Pieria's readers.
-fn failure(e: Error) -> Failure {
+pub(crate) fn failure(e: Error) -> Failure {
     let code = match e {
         Error::Read { .. } => 3,
         Error::Unsupported { .. } => 4,
@@ -127,7 +135,9 @@ fn failure(e: Error) -> Failure {
 }
 
 /// Writes to standard output, mapping a failure (such as a closed pipe) to exit status 1.
-fn write_out(write: impl FnOnce(&mut io::StdoutLock<'_>) -> io::Result<()>) -> Result<(), Failure> {
+pub(crate) fn write_out(
+    write: impl FnOnce(&mut io::StdoutLock<'_>) -> io::Result<()>,
+) -> Result<(), Failure> {
     let mut out = io::stdout().lock();
     write(&mut out)
         .and_then(|()| out.flush())

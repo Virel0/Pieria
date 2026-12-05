@@ -224,3 +224,111 @@ fn refuses_a_copy_it_cant_make_with_status_4() {
     assert_eq!(out.status.code(), Some(4));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn subtitles(path: &Path, stream: Option<&str>, to: &str) -> Output {
+    let mut args: Vec<&std::ffi::OsStr> = vec!["subtitles".as_ref(), path.as_os_str()];
+    args.extend(stream.map(std::ffi::OsStr::new));
+    args.extend([std::ffi::OsStr::new("--to"), std::ffi::OsStr::new(to)]);
+    pieria(&args)
+}
+
+#[test]
+fn converts_subtitle_files_and_embedded_tracks_alike() {
+    let srt = file("pieria-subs", "styled.srt");
+    let mkv = file("pieria-subs", "text-tracks.mkv");
+    let mp4 = file("pieria-subs", "timed-text.mp4");
+    for to in ["webvtt", "ass"] {
+        let from_file = subtitles(&srt, None, to);
+        assert!(from_file.status.success() && from_file.stderr.is_empty());
+        // The SubRip track muxed from the same file gives the same output.
+        assert_eq!(
+            subtitles(&mkv, Some("1"), to).stdout,
+            from_file.stdout,
+            "{to}"
+        );
+        assert_eq!(
+            subtitles(&srt, Some("0"), to).stdout,
+            from_file.stdout,
+            "{to}"
+        );
+    }
+    let vtt = subtitles(&mp4, Some("1"), "webvtt");
+    assert_eq!(vtt.stdout, subtitles(&srt, None, "webvtt").stdout);
+    // Without a stream, a container's first subtitle stream.
+    assert_eq!(subtitles(&mkv, None, "webvtt").stdout, vtt.stdout);
+    let webvtt = subtitles(&mkv, Some("4"), "webvtt");
+    let from_file = subtitles(&file("pieria-subs", "cues.vtt"), None, "webvtt");
+    assert_eq!(webvtt.stdout, from_file.stdout);
+    assert!(webvtt.stdout.starts_with(b"WEBVTT\n"));
+}
+
+#[test]
+fn copies_ass_and_ssa_tracks_out_with_their_scripts() {
+    let mkv = file("pieria-subs", "text-tracks.mkv");
+    for (stream, name) in [("2", "script.ass"), ("3", "old.ssa")] {
+        let original = subtitles(&mkv, Some(stream), "original");
+        assert!(original.status.success(), "{name}");
+        assert_eq!(original.stdout, subtitles(&mkv, Some(stream), "ass").stdout);
+        let from_file = subtitles(&file("pieria-subs", name), None, "original");
+        assert_eq!(original.stdout, from_file.stdout, "{name}");
+        assert!(original.stdout.starts_with(b"[Script Info]\n"));
+    }
+    // Other tracks have no script of their own.
+    assert_eq!(
+        subtitles(&mkv, Some("1"), "original").status.code(),
+        Some(4)
+    );
+}
+
+#[test]
+fn says_why_a_track_cant_be_converted() {
+    let mkv = file("pieria-subs", "text-tracks.mkv");
+    let srt = file("pieria-subs", "styled.srt");
+    let video = subtitles(&mkv, Some("0"), "webvtt");
+    assert_eq!(video.status.code(), Some(4));
+    assert_eq!(subtitles(&mkv, Some("9"), "webvtt").status.code(), Some(4));
+    assert_eq!(subtitles(&srt, Some("1"), "webvtt").status.code(), Some(4));
+    assert_eq!(subtitles(&srt, None, "srt").status.code(), Some(2));
+    assert_eq!(subtitles(&srt, Some("x"), "ass").status.code(), Some(2));
+    let no_format = pieria(&["subtitles".as_ref(), srt.as_os_str()]);
+    assert_eq!(no_format.status.code(), Some(2));
+    let missing = subtitles(Path::new("/nonexistent/a.srt"), None, "ass");
+    assert_eq!(missing.status.code(), Some(3));
+    // Bytes that are neither subtitles nor a container Pieria reads.
+    let junk = file("pieria-subs", "make.sh");
+    assert_eq!(subtitles(&junk, None, "webvtt").status.code(), Some(4));
+}
+
+#[test]
+fn lists_and_saves_a_videos_fonts() {
+    let mkv = file("pieria-subs", "text-tracks.mkv");
+    let out = pieria(&["fonts".as_ref(), mkv.as_os_str()]);
+    assert!(out.status.success());
+    let listed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        listed,
+        serde_json::json!([
+            {"index": 5, "file_name": "Title Font.ttf", "mime_type": "font/ttf", "size": 32},
+            {"index": 6, "file_name": "sign", "mime_type": "font/otf", "size": 33},
+        ])
+    );
+    let dir = std::env::temp_dir().join(format!("pieria-fonts-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let saved = pieria(&["fonts".as_ref(), mkv.as_os_str(), dir.as_os_str()]);
+    assert_eq!(saved.stdout, out.stdout);
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, vec!["font5", "font6"]);
+    assert_eq!(
+        std::fs::read(dir.join("font5")).unwrap(),
+        b"A stand-in for a TrueType font.\n"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+    // A file without attachments has no fonts.
+    let mp4 = file("pieria-subs", "timed-text.mp4");
+    let none = pieria(&["fonts".as_ref(), mp4.as_os_str()]);
+    assert_eq!(none.stdout, b"[]\n");
+}
