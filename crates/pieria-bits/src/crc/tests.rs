@@ -5,6 +5,16 @@ use super::*;
 fn each_crc_gives_its_standard_check_value() {
     assert_eq!(crc32_ieee(b"123456789"), 0xCBF4_3926);
     assert_eq!(crc32_mpeg2(b"123456789"), 0x0376_E6E7);
+    // CRC-32/CKSUM's check is 0x765E7680 with the same polynomial, start and reflection, but
+    // inverted at the end, which Ogg's isn't.
+    assert_eq!(crc32_ogg(0, b"123456789"), !0x765E_7680);
+}
+
+#[test]
+fn oggs_crc_continues_from_the_bytes_before() {
+    let whole = crc32_ogg(0, b"123456789");
+    assert_eq!(crc32_ogg(crc32_ogg(0, b"1234"), b"56789"), whole);
+    assert_eq!(crc32_ogg(0, b""), 0);
 }
 
 #[test]
@@ -28,4 +38,26 @@ fn an_mpeg_ts_section_with_its_own_crc_appended_checks_to_zero() {
 fn a_changed_byte_changes_the_crc() {
     assert_ne!(crc32_ieee(b"123456789"), crc32_ieee(b"123456788"));
     assert_ne!(crc32_mpeg2(b"123456789"), crc32_mpeg2(b"023456789"));
+}
+
+#[test]
+fn oggs_crc_eight_bytes_at_a_time_matches_a_byte_at_a_time() {
+    let data: Vec<u8> = (0..1000u32)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+        .collect();
+    let bytewise = |crc: u32, data: &[u8]| {
+        data.iter().fold(crc, |crc, &byte| {
+            let i = usize::from(((crc >> 24) as u8) ^ byte);
+            (crc << 8) ^ MPEG2[i]
+        })
+    };
+    for len in [0, 1, 7, 8, 9, 15, 16, 17, 100, 1000] {
+        for start in [0, 0xDEAD_BEEF] {
+            assert_eq!(
+                crc32_ogg(start, &data[..len]),
+                bytewise(start, &data[..len]),
+                "{len}"
+            );
+        }
+    }
 }

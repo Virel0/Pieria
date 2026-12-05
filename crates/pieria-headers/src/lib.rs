@@ -19,6 +19,7 @@
 //!   observation, as no free specification describes TrueHD.
 //! - [`opus`] and [`flac`]: Opus's identification header and FLAC's metadata blocks, as Ogg,
 //!   Matroska and MP4 (`dOps`, `dfLa`) carry them (RFC 7845, RFC 9639 and their MP4 mappings).
+//! - [`vorbis`]: Vorbis's identification header (Xiph's Vorbis I specification).
 //! - [`av1`]: AV1 OBUs, sequence headers and the `av1C` configuration record (the AV1
 //!   specification and its ISO media file format binding, from the Alliance for Open Media).
 //! - [`dolby_vision`]: Dolby Vision's configuration record and transport stream descriptor
@@ -50,6 +51,7 @@ pub mod opus;
 #[cfg(test)]
 mod test_bits;
 pub mod truehd;
+pub mod vorbis;
 mod vui;
 
 use pieria_bits::BitReader;

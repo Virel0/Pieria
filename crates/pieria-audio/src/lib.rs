@@ -118,6 +118,9 @@ fn decode<S: Source + ?Sized>(
         Container::Matroska | Container::WebM => matroska::decode(source, id, codec, limits, each),
         Container::Mp4 | Container::QuickTime => mp4::decode(source, id, codec, limits, each),
         Container::MpegTs => ts::decode(source, id, codec, limits, each),
+        Container::Ogg => Err(unsupported(
+            "audio in Ogg, which this crate doesn't decode yet",
+        )),
     }?;
     Ok(Decoded {
         codec: chosen.codec.clone(),

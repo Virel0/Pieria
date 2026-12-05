@@ -26,6 +26,7 @@ pieria-inflate = { path = "../crates/pieria-inflate" }
 pieria-loudness = { path = "../crates/pieria-loudness" }
 pieria-mkv = { path = "../crates/pieria-mkv" }
 pieria-mp4 = { path = "../crates/pieria-mp4" }
+pieria-ogg = { path = "../crates/pieria-ogg" }
 pieria-opus = { path = "../crates/pieria-opus" }
 pieria-pcm = { path = "../crates/pieria-pcm" }
 pieria-probe = { path = "../crates/pieria-probe", features = ["serde"] }
@@ -178,6 +179,13 @@ bench = false
 [[bin]]
 name = "ac3"
 path = "fuzz_targets/ac3.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ogg"
+path = "fuzz_targets/ogg.rs"
 test = false
 doc = false
 bench = false

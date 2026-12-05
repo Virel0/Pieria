@@ -32,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [ac3, ac3_threads, audio, bit_reader, core, dts, flac, flac_encode, flac_simd, flac_threads, headers, inflate, loudness, mkv, mp4, opus_celt, opus_packet, opus_range, opus_silk, pcm, probe, remux, resample, subs, ts]
+        target: [ac3, ac3_threads, audio, bit_reader, core, dts, flac, flac_encode, flac_simd, flac_threads, headers, inflate, loudness, mkv, mp4, ogg, opus_celt, opus_packet, opus_range, opus_silk, pcm, probe, remux, resample, subs, ts]
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -66,16 +66,16 @@ jobs:
         # Targets with test files start from them, so they reach deep into real data at once.
         # The probe has none of its own, so it starts from the files of the crates it reads with;
         # the FLAC encoder starts from the FLAC files, read as PCM, for long inputs at once.
-        if: contains(fromJSON('["ac3", "dts", "flac", "flac_encode", "headers", "inflate", "mkv", "mp4", "pcm", "probe", "remux", "subs", "ts"]'), matrix.target)
+        if: contains(fromJSON('["ac3", "dts", "flac", "flac_encode", "headers", "inflate", "mkv", "mp4", "ogg", "pcm", "probe", "remux", "subs", "ts"]'), matrix.target)
         env:
           TARGET: ${{ matrix.target }}
         run: |
           mkdir -p "fuzz/corpus/$TARGET"
           if [ "$TARGET" = probe ]; then
             find crates/pieria-mkv/tests/files crates/pieria-mp4/tests/files crates/pieria-ts/tests/files \
-              crates/pieria-headers/tests/files -type f \
+              crates/pieria-headers/tests/files crates/pieria-ogg/tests/files -type f \
               \( -name '*.mkv' -o -name '*.webm' -o -name '*.mp4' -o -name '*.mov' -o -name '*.m4a' \
-              -o -name '*.ts' -o -name '*.m2ts' \) \
+              -o -name '*.ts' -o -name '*.m2ts' -o -name '*.ogg' -o -name '*.oga' -o -name '*.opus' \) \
               -exec cp {} fuzz/corpus/probe/ \;
           elif [ "$TARGET" = flac_encode ]; then
             cp crates/pieria-flac/tests/files/*.flac fuzz/corpus/flac_encode/

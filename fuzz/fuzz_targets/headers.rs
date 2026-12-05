@@ -1,7 +1,7 @@
 //! Reads any bytes as H.264, HEVC and AV1 configuration records, Dolby Vision's record and
 //! descriptor, `dac3`, `dec3` and `ddts` boxes, AC-3 and E-AC-3 frames and programs, and DTS
-//! frames with their DTS-HD substreams, DTS-UHD's box, descriptor and frames, Opus headers and
-//! FLAC metadata, AAC's AudioSpecificConfig and ADTS header, MP4's esds box and TrueHD access
+//! frames with their DTS-HD substreams, DTS-UHD's box, descriptor and frames, Opus and Vorbis
+//! headers and FLAC metadata, AAC's AudioSpecificConfig and ADTS header, MP4's esds box and TrueHD access
 //! units; builds MP4's dac3, dec3, dOps, dfLa and esds boxes from them, each of which must read
 //! back as what it was built from; splits them into NAL units, by start codes and by length
 //! prefixes, read as H.264 and HEVC sequence parameter sets, and into OBUs whose sequence headers
@@ -14,7 +14,7 @@ use libfuzzer_sys::fuzz_target;
 use pieria_fmp4::setup;
 use pieria_headers::{
     aac, ac3, av1, config, dolby_vision, dts, dts_hd, dts_uhd, eac3, esds, flac, h264, hevc,
-    lpcm_bluray, mpeg2, nal, opus, truehd,
+    lpcm_bluray, mpeg2, nal, opus, truehd, vorbis,
 };
 
 fuzz_target!(|data: &[u8]| {
@@ -36,6 +36,9 @@ fuzz_target!(|data: &[u8]| {
     }
     if let Ok(p) = eac3::program(data) {
         assert!(ac3::channel_count(p.locations) > 0);
+    }
+    if let Ok(v) = vorbis::parse_identification(data) {
+        assert!(v.channels > 0 && v.sample_rate > 0 && v.blocksize_0 <= v.blocksize_1);
     }
     for c in [opus::parse_opus_head(data), opus::parse_dops(data)]
         .into_iter()

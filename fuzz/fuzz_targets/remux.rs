@@ -59,7 +59,7 @@ fuzz_target!(|data: &[u8]| {
             movie = m;
             File::Mp4(&movie)
         }
-        Container::MpegTs => return,
+        Container::MpegTs | Container::Ogg => return,
     };
     let Ok(clocks) = clocks(&file, &tracks) else {
         return;

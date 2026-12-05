@@ -2,7 +2,7 @@
 //! chapters and attachments, and each stream's codec and details, read from the container and the
 //! codecs' own headers.
 //!
-//! [`probe`] reads Matroska, WebM, MP4, QuickTime and MPEG transport stream files, and
+//! [`probe`] reads Matroska, WebM, MP4, QuickTime, MPEG transport stream and Ogg files, and
 //! [`keyframes`] lists a video stream's keyframes in them.
 
 #![forbid(unsafe_code)]
@@ -12,6 +12,7 @@ mod codec;
 mod keyframes;
 mod mkv;
 mod mp4;
+mod ogg;
 mod report;
 pub mod speakers;
 mod ts;
@@ -32,6 +33,7 @@ pub fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Report, 
     read_exact_at(source, 0, &mut magic)?;
     match magic {
         [0x1A, 0x45, 0xDF, 0xA3] => mkv::probe(source, limits),
+        [b'O', b'g', b'g', b'S'] => ogg::probe(source, limits),
         _ if is_mp4(source) => mp4::probe(source, limits),
         [0x47, ..] => ts::probe(source, limits),
         _ if is_m2ts(source) => ts::probe(source, limits),
