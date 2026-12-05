@@ -1,7 +1,8 @@
 //! Reads any bytes as H.264, HEVC and AV1 configuration records, Dolby Vision's record and
 //! descriptor, `dac3`, `dec3` and `ddts` boxes, AC-3 and E-AC-3 frames and programs, and DTS
 //! frames with their DTS-HD substreams, DTS-UHD's box, descriptor and frames, Opus headers and
-//! FLAC metadata, AAC's AudioSpecificConfig and ADTS header and MP4's esds box; splits them into
+//! FLAC metadata, AAC's AudioSpecificConfig and ADTS header, MP4's esds box and TrueHD access
+//! units; splits them into
 //! NAL units read as H.264 and HEVC sequence parameter sets, and into OBUs whose sequence headers
 //! are read. Nothing panics, a record that reads has 1 to 4 byte length prefixes, a header that
 //! reads describes a picture with some size, and an audio frame that reads has some size.
@@ -11,7 +12,7 @@
 use libfuzzer_sys::fuzz_target;
 use pieria_headers::{
     aac, ac3, av1, config, dolby_vision, dts, dts_hd, dts_uhd, eac3, esds, flac, h264, hevc, nal,
-    opus,
+    opus, truehd,
 };
 
 fuzz_target!(|data: &[u8]| {
@@ -62,6 +63,11 @@ fuzz_target!(|data: &[u8]| {
     }
     if let Ok(h) = aac::parse_adts(data) {
         assert!(h.frame_length >= h.header_size);
+    }
+    let _ = truehd::find_major_sync(data);
+    for unit in truehd::access_units(data).take(10_000) {
+        let Ok(unit) = unit else { break };
+        assert!(unit.len() >= 4);
     }
     let _ = dts_uhd::parse_udts(data);
     let _ = dts_uhd::parse_ts_descriptor(data);

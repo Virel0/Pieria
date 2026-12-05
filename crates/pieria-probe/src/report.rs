@@ -170,8 +170,8 @@ pub struct Audio {
     pub bit_depth: Option<u8>,
     /// The codec's profile or kind.
     pub profile: Option<AudioProfile>,
-    /// Whether it carries Dolby Atmos: known for E-AC-3; `None` where it can't be told yet,
-    /// as for TrueHD.
+    /// Whether it carries Dolby Atmos: told for E-AC-3 and TrueHD; `None` where it can't be
+    /// told, as when TrueHD's two fields disagree.
     pub atmos: Option<bool>,
 }
 

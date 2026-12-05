@@ -1,8 +1,9 @@
 //! An audio stream's details from its codec's own headers: AAC's AudioSpecificConfig, AC-3 and
-//! E-AC-3 frames, DTS frames with their DTS-HD substream, Opus's identification header and
-//! FLAC's STREAMINFO. What a codec's headers don't give comes from the container.
+//! E-AC-3 frames, DTS frames with their DTS-HD substream, TrueHD's major sync, Opus's
+//! identification header and FLAC's STREAMINFO. What a codec's headers don't give comes from the
+//! container.
 
-use pieria_headers::{aac, dts, eac3, flac, opus};
+use pieria_headers::{aac, dts, eac3, flac, opus, truehd};
 
 use crate::Codec;
 use crate::report::{Audio, AudioProfile};
@@ -23,6 +24,7 @@ pub(crate) fn audio(codec: &Codec, private: &[u8], frame: Option<&[u8]>, c: Cont
         Codec::Aac => aac_details(private),
         Codec::Ac3 | Codec::Eac3 => frame.and_then(dolby),
         Codec::Dts => frame.and_then(dts_details),
+        Codec::TrueHd => frame.and_then(truehd_details),
         Codec::Opus => opus_details(private),
         Codec::Flac => flac_details(private),
         _ => None,
@@ -125,6 +127,19 @@ fn dts_details(frame: &[u8]) -> Option<Audio> {
         bit_depth,
         profile: Some(profile),
         atmos: Some(false),
+    })
+}
+
+/// TrueHD: whether it carries Atmos, from its first major sync; the rest from the container.
+fn truehd_details(frame: &[u8]) -> Option<Audio> {
+    let sync = truehd::find_major_sync(frame).ok()??;
+    Some(Audio {
+        sample_rate: None,
+        channels: None,
+        speakers: None,
+        bit_depth: None,
+        profile: None,
+        atmos: sync.atmos,
     })
 }
 

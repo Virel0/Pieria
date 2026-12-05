@@ -184,3 +184,7 @@ if command -v afconvert > /dev/null; then
   afconvert -f adts -d aach "$work/two.wav" aac-he-apple.aac
   rm -r "$work"
 fi
+
+# TrueHD from ffmpeg's encoder, in Matroska: a stream without Atmos.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$six" -c:a truehd -strict -2 truehd-5.1.mkv

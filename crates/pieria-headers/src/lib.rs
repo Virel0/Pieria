@@ -15,6 +15,8 @@
 //!   substream with its audio assets (ETSI TS 102 114).
 //! - [`dts_uhd`]: DTS-UHD, DTS:X's streaming format: MP4's `udts` box, the transport stream
 //!   descriptor and frames' stream parameters (ETSI TS 103 491).
+//! - [`truehd`]: Dolby TrueHD's access units and whether a stream carries Dolby Atmos, learned by
+//!   observation, as no free specification describes TrueHD.
 //! - [`opus`] and [`flac`]: Opus's identification header and FLAC's metadata blocks, as Ogg,
 //!   Matroska and MP4 (`dOps`, `dfLa`) carry them (RFC 7845, RFC 9639 and their MP4 mappings).
 //! - [`av1`]: AV1 OBUs, sequence headers and the `av1C` configuration record (the AV1
@@ -41,6 +43,7 @@ pub mod nal;
 pub mod opus;
 #[cfg(test)]
 mod test_bits;
+pub mod truehd;
 mod vui;
 
 use pieria_bits::BitReader;
