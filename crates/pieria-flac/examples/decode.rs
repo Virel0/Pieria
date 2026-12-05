@@ -25,11 +25,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let shift = 32 - u32::from(block.bits_per_sample);
         let channels = usize::from(block.channels);
         bytes.resize(block.len * channels * 4, 0);
-        let (slots, _) = bytes.as_chunks_mut::<4>();
-        for c in 0..channels {
-            let from = block.channel(c).unwrap_or_default();
-            for (to, &s) in slots.iter_mut().skip(c).step_by(channels).zip(from) {
-                *to = (s << shift).to_le_bytes();
+        if let (2, Some(left), Some(right)) = (channels, block.channel(0), block.channel(1)) {
+            // Stereo, the common case, a pair of samples at a time.
+            let (pairs, _) = bytes.as_chunks_mut::<8>();
+            for ((to, &l), &r) in pairs.iter_mut().zip(left).zip(right) {
+                let ([a, b, c, d], [e, f, g, h]) =
+                    ((l << shift).to_le_bytes(), (r << shift).to_le_bytes());
+                *to = [a, b, c, d, e, f, g, h];
+            }
+        } else {
+            let (slots, _) = bytes.as_chunks_mut::<4>();
+            for c in 0..channels {
+                let from = block.channel(c).unwrap_or_default();
+                for (to, &s) in slots.iter_mut().skip(c).step_by(channels).zip(from) {
+                    *to = (s << shift).to_le_bytes();
+                }
             }
         }
         out.write_all(&bytes).map_err(|e| Error::Read {

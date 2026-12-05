@@ -61,6 +61,65 @@ fn a_side_channel_of_32_bit_audio_takes_33_bits() {
 }
 
 #[test]
+fn every_stereo_coding_at_depths_around_32_bits() {
+    // Samples at the depth's extremes, where the sums and differences of 30-bit and wider
+    // channels are largest, through every stereo coding; 30 bits and less are worked out in
+    // 32 bits, more in 64.
+    for depth in [8u8, 16, 24, 29, 30, 31, 32] {
+        let (low, high) = (-(1i64 << (depth - 1)), (1i64 << (depth - 1)) - 1);
+        let left = [low, high, high, low, 0, -1, high];
+        let right = [high, low, high, low, -1, 0, 1];
+        let side: Vec<i64> = left.iter().zip(right).map(|(l, r)| l - r).collect();
+        let mid: Vec<i64> = left.iter().zip(right).map(|(l, r)| (l + r) >> 1).collect();
+        let codings: [(u8, &[i64], &[i64]); 3] =
+            [(8, &left, &side), (9, &side, &right), (10, &mid, &side)];
+        for (code, first, second) in codings {
+            let bits = u32::from(depth);
+            let data = frame(&header(0, 7, code, 0), |w| {
+                verbatim(w, first, bits + u32::from(code == 9));
+                verbatim(w, second, bits + u32::from(code != 9));
+            });
+            let info = StreamInfo {
+                min_block_size: 16,
+                max_block_size: 16,
+                min_frame_size: None,
+                max_frame_size: None,
+                sample_rate: 44_100,
+                channels: 2,
+                bits_per_sample: depth,
+                total_samples: None,
+                md5: [0; 16],
+            };
+            let mut decoder = FrameDecoder::new(Some(info), Limits::default());
+            let (block, _) = decoder.decode(&data).unwrap();
+            let want = |c: &[i64]| c.iter().map(|&v| v as i32).collect::<Vec<_>>();
+            assert_eq!(block.channel(0), Some(&want(&left)[..]), "{depth} {code}");
+            assert_eq!(block.channel(1), Some(&want(&right)[..]), "{depth} {code}");
+            // One past the depth in each coding's worked-out channel is refused.
+            let (first, second): (Vec<i64>, Vec<i64>) = match code {
+                8 => (vec![low], vec![1]),
+                9 => (vec![-1], vec![low]),
+                _ => (vec![high], vec![2]),
+            };
+            let data = frame(&header(0, 1, code, 0), |w| {
+                verbatim(w, &first, bits + u32::from(code == 9));
+                verbatim(w, &second, bits + u32::from(code != 9));
+            });
+            assert!(
+                matches!(
+                    decoder.decode(&data),
+                    Err(Error::Invalid {
+                        what: "a stereo sample outside the frame's bit depth",
+                        ..
+                    })
+                ),
+                "{depth} {code}"
+            );
+        }
+    }
+}
+
+#[test]
 fn stereo_that_works_out_past_the_bit_depth_is_refused() {
     // Left −32768 and side 1 make right −32769.
     let data = frame(&header(0, 1, 8, 4), |w| {

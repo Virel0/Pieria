@@ -17,6 +17,9 @@ pub(crate) trait Sample: Copy + Default + Into<i64> {
 
     /// `samples` as `i32`s, if that's what they are.
     fn as_i32(samples: &mut [Self]) -> Option<&mut [i32]>;
+
+    /// [`Sample::as_i32`] for samples only read.
+    fn as_i32_ref(samples: &[Self]) -> Option<&[i32]>;
 }
 
 impl Sample for i32 {
@@ -26,6 +29,10 @@ impl Sample for i32 {
     }
 
     fn as_i32(samples: &mut [Self]) -> Option<&mut [i32]> {
+        Some(samples)
+    }
+
+    fn as_i32_ref(samples: &[Self]) -> Option<&[i32]> {
         Some(samples)
     }
 }
@@ -39,6 +46,10 @@ impl Sample for i64 {
     fn as_i32(_: &mut [Self]) -> Option<&mut [i32]> {
         None
     }
+
+    fn as_i32_ref(_: &[Self]) -> Option<&[i32]> {
+        None
+    }
 }
 
 /// The values a signed number of some bits can take.
@@ -46,6 +57,7 @@ impl Sample for i64 {
 pub(crate) struct Range {
     low: i64,
     span: u64,
+    bits: u32,
     /// Where errors are placed.
     at: u64,
 }
@@ -56,8 +68,20 @@ impl Range {
         Self {
             low: -(1i64 << (bits - 1)),
             span: (1u64 << bits) - 1,
+            bits,
             at,
         }
+    }
+
+    /// How many bits the range's numbers have.
+    pub(crate) fn bits(self) -> u32 {
+        self.bits
+    }
+
+    /// The range's lowest number and span, for numbers of at most 32 bits: `v` is in the range
+    /// when `v - low`, wrapping, is at most `span` unsigned.
+    pub(crate) fn narrow(self) -> (i32, u32) {
+        (self.low as i32, self.span as u32)
     }
 
     /// Whether `v` is in the range.
@@ -150,6 +174,106 @@ pub(crate) fn lpc<S: Sample>(
     orders!(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32)
 }
 
+/// One channel's linear predictor, for [`lpc_pair`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Lpc<'a> {
+    /// The coefficients, the oldest sample's first, as many as the order, 1 to 32.
+    pub(crate) coefficients: &'a [i32],
+    /// How far right the sums are shifted.
+    pub(crate) shift: u32,
+    /// The samples' bit depth.
+    pub(crate) depth: u32,
+    /// The range every sample must lie in.
+    pub(crate) range: Range,
+}
+
+impl Lpc<'_> {
+    /// Whether this predictor's sums fit 32 bits (see [`lpc`]).
+    fn narrow(&self) -> bool {
+        let sizes: u64 = self
+            .coefficients
+            .iter()
+            .map(|c| u64::from(c.unsigned_abs()))
+            .sum();
+        sizes << (self.depth - 1) < 1 << 31
+    }
+}
+
+/// [`lpc`] for two channels of a frame, `a` and `b`, as long as each other, predicted by
+/// `pa` and `pb`.
+///
+/// Each channel's samples wait on one another, but the two channels' don't, so working out a
+/// sample of each in turn keeps a processor busy while it waits on either, where it has the
+/// room: with sums in 32 bits. Both are taken as
+/// of the same order, the larger rounded up to a multiple of four, with zeros as the oldest
+/// samples' coefficients; a channel of lower order is first predicted alone up to that order.
+pub(crate) fn lpc_pair(a: &mut [i32], pa: &Lpc, b: &mut [i32], pb: &Lpc) -> Result<(), Error> {
+    let order = pa
+        .coefficients
+        .len()
+        .max(pb.coefficients.len())
+        .next_multiple_of(4);
+    // Sums in 64 bits are slow enough on their own that working out two chains side by side
+    // gains nothing, so those channels are predicted one after the other.
+    if order > 32 || order >= a.len() || a.len() != b.len() || !pa.narrow() || !pb.narrow() {
+        lpc(a, pa.coefficients, pa.shift, pa.depth, pa.range)?;
+        return lpc(b, pb.coefficients, pb.shift, pb.depth, pb.range);
+    }
+    // The padded coefficients, and each channel predicted alone up to `order`.
+    let mut padded = [[0i32; 32]; 2];
+    for ((p, out), to) in [pa, pb]
+        .into_iter()
+        .zip([&mut *a, &mut *b])
+        .zip(&mut padded)
+    {
+        let head = out.get_mut(..order).unwrap_or_default();
+        lpc(head, p.coefficients, p.shift, p.depth, p.range)?;
+        let start = order - p.coefficients.len();
+        for (t, &c) in to.iter_mut().skip(start).zip(p.coefficients) {
+            *t = c;
+        }
+    }
+    let [ca, cb] = padded;
+    macro_rules! orders {
+        ($($n:literal)*) => {
+            match order {
+                $($n => pair_loop::<$n>(a, pa, &ca, b, pb, &cb),)*
+                _ => Ok(()),
+            }
+        };
+    }
+    orders!(4 8 12 16 20 24 28 32)
+}
+
+/// [`lpc_pair`] for order `N`, from sample `N` on: `ca` and `cb` hold the coefficients, padded.
+#[inline(never)]
+fn pair_loop<const N: usize>(
+    a: &mut [i32],
+    pa: &Lpc,
+    ca: &[i32; 32],
+    b: &mut [i32],
+    pb: &Lpc,
+    cb: &[i32; 32],
+) -> Result<(), Error> {
+    let (Some(&ca), Some(&cb)) = (ca.first_chunk::<N>(), cb.first_chunk::<N>()) else {
+        return Ok(());
+    };
+    let mut first = Chain::<i32, N>::new(a, ca, pa.shift, pa.range);
+    let mut second = Chain::<i32, N>::new(b, cb, pb.shift, pb.range);
+    for i in N..a.len().min(b.len()) {
+        let window = i + 1 - N..=i;
+        let (Some((x, before)), Some((y, after))) = (
+            a.get_mut(window.clone()).and_then(|w| w.split_last_mut()),
+            b.get_mut(window).and_then(|w| w.split_last_mut()),
+        ) else {
+            break;
+        };
+        first.step(x, before)?;
+        second.step(y, after)?;
+    }
+    Ok(())
+}
+
 /// What a linear prediction is summed in: `i32` where the sums are known to fit, else `i64`.
 trait Sum: Copy + Default + From<i32> + Into<i64> + std::iter::Sum {
     /// `v`, which the caller knows fits.
@@ -182,13 +306,6 @@ sum!(i32);
 sum!(i64);
 
 /// [`lpc`] for order `N`, summing in `A`.
-///
-/// Each sample waits on the one before it, so the time per sample is the length of that wait:
-/// one multiply-add, the shift and the residual's add. The rest of a sample's prediction is
-/// summed earlier: the four newest samples' terms the iteration before, from samples kept at
-/// hand, and the older samples' two iterations before, read back from `out` long after they
-/// were stored. Carrying that sum from one iteration to the next keeps the compiler from
-/// folding the newest samples into its vector sum, which would put that sum on the wait.
 #[inline(never)]
 fn lpc_loop<S: Sample + Into<A>, A: Sum, const N: usize>(
     out: &mut [S],
@@ -199,35 +316,79 @@ fn lpc_loop<S: Sample + Into<A>, A: Sum, const N: usize>(
     let Ok(c) = <[i32; N]>::try_from(coefficients) else {
         return Ok(());
     };
-    // The coefficient of the sample `j` places back, 1 to 4, and those further back.
-    let tap = |j: usize| A::from(c.get(N.wrapping_sub(j)).copied().unwrap_or(0));
-    let (c1, c2, c3, c4) = (tap(1), tap(2), tap(3), tap(4));
-    let far = c.get(..N.saturating_sub(4)).unwrap_or_default();
-    let sample = |j: usize| -> A { out.get(j).map_or(A::default(), |&s| Into::<A>::into(s)) };
-    // For sample N: the three samples before it, newest first; its prediction without the
-    // newest's term; and the next sample's sum over the samples five or more back.
-    let mut h = [
-        sample(N - 1),
-        sample(N.wrapping_sub(2)),
-        sample(N.wrapping_sub(3)),
-    ];
-    let mut partial: A = dot(out.get(..N - 1).unwrap_or_default(), &c);
-    let mut far_next: A = dot(out.get(1..).unwrap_or_default(), far);
+    let mut chain = Chain::<A, N>::new(out, c, shift, range);
     for i in N..out.len() {
         let Some((x, before)) = out.get_mut(i + 1 - N..=i).and_then(|w| w.split_last_mut()) else {
             break;
         };
-        let prediction: i64 = partial.mul_add(c1, h[0]).shr(shift).into();
-        let v = range.check(Into::<i64>::into(*x) + prediction)?;
+        chain.step(x, before)?;
+    }
+    Ok(())
+}
+
+/// One channel's linear prediction of order `N`, summed in `A`, one sample at a time.
+///
+/// Each sample waits on the one before it, so the time per sample is the length of that wait:
+/// one multiply-add, the shift and the residual's add. The rest of a sample's prediction is
+/// summed earlier: the four newest samples' terms the step before, from samples kept at hand,
+/// and the older samples' two steps before, read back from the channel long after they were
+/// stored. Carrying that sum from one step to the next keeps the compiler from folding the
+/// newest samples into its vector sum, which would put that sum on the wait.
+struct Chain<A, const N: usize> {
+    /// The coefficients, the oldest sample's first.
+    c: [i32; N],
+    /// The coefficients of the samples 1 to 4 places back.
+    near: [A; 4],
+    shift: u32,
+    range: Range,
+    /// The three samples before the next, newest first.
+    h: [A; 3],
+    /// The next sample's prediction without the newest sample's term.
+    partial: A,
+    /// The sample after next's sum over the samples five or more places before it.
+    far_next: A,
+}
+
+impl<A: Sum, const N: usize> Chain<A, N> {
+    /// The chain for a channel whose first `N` samples, of `out`, are known.
+    #[inline(always)]
+    fn new<S: Sample + Into<A>>(out: &[S], c: [i32; N], shift: u32, range: Range) -> Self {
+        let tap = |j: usize| A::from(c.get(N.wrapping_sub(j)).copied().unwrap_or(0));
+        let sample = |j: usize| -> A { out.get(j).map_or(A::default(), |&s| Into::<A>::into(s)) };
+        let far = c.get(..N.saturating_sub(4)).unwrap_or_default();
+        Self {
+            c,
+            near: [tap(1), tap(2), tap(3), tap(4)],
+            shift,
+            range,
+            h: [
+                sample(N - 1),
+                sample(N.wrapping_sub(2)),
+                sample(N.wrapping_sub(3)),
+            ],
+            partial: dot(out.get(..N - 1).unwrap_or_default(), &c),
+            far_next: dot(out.get(1..).unwrap_or_default(), far),
+        }
+    }
+
+    /// Adds its prediction to the residual `x`, given the `N - 1` samples before it.
+    #[inline(always)]
+    fn step<S: Sample + Into<A>>(&mut self, x: &mut S, before: &[S]) -> Result<(), Error> {
+        let [c1, c2, c3, c4] = self.near;
+        let h = self.h;
+        let prediction: i64 = self.partial.mul_add(c1, h[0]).shr(self.shift).into();
+        let v = self.range.check(Into::<i64>::into(*x) + prediction)?;
         *x = S::narrow(v);
-        partial = far_next
+        self.partial = self
+            .far_next
             .mul_add(c2, h[0])
             .mul_add(c3, h[1])
             .mul_add(c4, h[2]);
-        far_next = dot(before.get(1..).unwrap_or_default(), far);
-        h = [A::narrow(v), h[0], h[1]];
+        let far = self.c.get(..N.saturating_sub(4)).unwrap_or_default();
+        self.far_next = dot(before.get(1..).unwrap_or_default(), far);
+        self.h = [A::narrow(v), h[0], h[1]];
+        Ok(())
     }
-    Ok(())
 }
 
 /// The sum of `samples` times `coefficients`, pair by pair, as far as the shorter goes.

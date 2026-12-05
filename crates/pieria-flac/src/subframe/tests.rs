@@ -334,3 +334,42 @@ fn running_out_of_data_is_truncated() {
         assert!(matches!(result, Err(Error::Truncated { .. })), "{len}");
     }
 }
+
+#[test]
+fn the_largest_residuals_of_long_rice_parameters_fit_32_bits_folded() {
+    // A fixed predictor of order 0 at 32 bits, so that samples are the residuals: `pad` zeros
+    // with parameter k, then one code of quotient q and k low bits all ones, placed across the
+    // reader's refills.
+    let subframe = |k: u32, pad: usize, q: u64| {
+        let mut w = BitWriter::new();
+        w.put(0, 1)
+            .put(8, 6)
+            .put(0, 1)
+            .put(1, 2)
+            .put(0, 4)
+            .put(u64::from(k), 5);
+        for _ in 0..pad {
+            w.unary(0).put(0, k);
+        }
+        w.unary(q).put((1 << k) - 1, k);
+        w
+    };
+    let unfold = |folded: u64| (folded >> 1) as i64 ^ -((folded & 1) as i64);
+    for pad in 0..16 {
+        // With k = 26, every code the reader can hold whole stays below 2^32 folded; with
+        // more, the largest quotient below it must be checked.
+        let last = |w: &BitWriter| decode(w, pad + 1, 32).map(|s| s[pad]);
+        assert_eq!(last(&subframe(26, pad, 36)), Ok(unfold((37 << 26) - 1)));
+        for k in 27..=30 {
+            let q = u64::from(u32::MAX) >> k;
+            let folded = (q << k) | ((1 << k) - 1);
+            assert_eq!(last(&subframe(k, pad, q)), Ok(unfold(folded)), "k {k}");
+            fails(
+                &subframe(k, pad, q + 1),
+                pad + 1,
+                32,
+                "a residual too large",
+            );
+        }
+    }
+}

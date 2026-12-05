@@ -15,7 +15,7 @@
 //! An [`Encoder`] takes such blocks and hands out FLAC frames, for a native file whose start
 //! [`file_header`] writes, or for a container track whose setup [`codec_private`] gives.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod bits;
 mod crc;
@@ -25,10 +25,14 @@ mod frame;
 mod header;
 mod md5;
 mod predict;
+#[allow(unsafe_code)]
+mod simd;
 mod stereo;
 mod subframe;
 #[cfg(test)]
 mod testing;
+#[doc(hidden)]
+pub mod twins;
 mod window;
 
 pub use encoder::{
