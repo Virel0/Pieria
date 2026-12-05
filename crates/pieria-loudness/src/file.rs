@@ -13,7 +13,7 @@ use crate::{Meter, Role};
 /// report, or the first audio stream; see `pieria_audio::each_block`), within `limits`. `None`
 /// for a stream that holds no audio. A stream whose sample rate or channels change part way is
 /// refused as unsupported, so a host can hand it to a tool that follows the change.
-pub fn measure_file<S: Source + ?Sized>(
+pub fn measure_file<S: Source + Sync + ?Sized>(
     source: &S,
     stream: Option<usize>,
     limits: &Limits,

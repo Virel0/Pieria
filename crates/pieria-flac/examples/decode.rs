@@ -7,7 +7,7 @@
 use std::io::Write;
 use std::ops::ControlFlow;
 
-use pieria_core::{Error, Limits, read_exact_at};
+use pieria_core::{Error, Limits, Threads, read_exact_at};
 use pieria_flac::{Block, Md5Check, each_block, each_ogg_block, read};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -51,7 +51,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut magic = [0; 4];
     read_exact_at(&source, 0, &mut magic)?;
     let decoded = if magic == *b"OggS" {
-        each_ogg_block(&source, &limits, verify, None, write)?
+        each_ogg_block(&source, &limits, verify, Threads::default(), write)?
     } else {
         each_block(&source, &read(&source, &limits)?, &limits, verify, write)?
     };

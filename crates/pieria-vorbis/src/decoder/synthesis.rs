@@ -4,14 +4,14 @@
 
 use pieria_core::Error;
 
-use super::{Codec, Decoder, Shape, Worker};
+use super::{Codec, Shape, State, Worker};
 use crate::bits::{Bits, ilog};
 use crate::setup::invalid;
 
 impl Worker {
     /// Decodes `packet` into its windowed block in `out`, each channel's `n` samples together,
     /// and gives `n`.
-    pub(super) fn windowed(
+    pub(crate) fn windowed(
         &mut self,
         codec: &Codec,
         packet: &[u8],
@@ -64,34 +64,27 @@ impl Worker {
     }
 }
 
-impl Decoder {
-    /// Overlaps the windowed block of `n` in the first scratch block, or `block` of the batch,
-    /// with the block before, of `previous`, writing the `len` samples per channel it finishes
-    /// into `out` from `at`, each channel `stride` samples after the last, and keeps its second
-    /// half for the next.
-    pub(super) fn overlap_into(
-        &mut self,
-        n: usize,
-        previous: Option<usize>,
-        block: usize,
-        stride: usize,
-        out: &mut [f32],
-        at: usize,
-    ) {
+impl State {
+    /// Overlaps `windowed`, a block of `n` that [`Worker::windowed`] gave, with the block
+    /// before, leaving the samples it finishes in `self.out`, and keeps its second half for the
+    /// next.
+    pub(crate) fn overlap(&mut self, codec: &Codec, n: usize, windowed: &[f32]) {
         let half = n / 2;
-        let keep = self.codec.sizes[1] / 2;
-        let Some(windowed) = self.blocks.get(block) else {
-            return;
-        };
+        let keep = codec.sizes[1] / 2;
+        let previous = self.last.replace(n);
+        let len = previous.map_or(0, |p| p / 4 + n / 4);
+        self.len = len;
+        self.out.resize(codec.channels * len, 0.0);
         for (ch, time) in windowed.chunks_exact(n).enumerate() {
             let overlap = self
                 .overlap
                 .get_mut(ch * keep..(ch + 1) * keep)
                 .unwrap_or_default();
             if let Some(p) = previous {
-                let len = p / 4 + n / 4;
-                let start = ch * stride + at;
-                let to = out.get_mut(start..start + len).unwrap_or_default();
+                let to = self
+                    .out
+                    .get_mut(ch * len..(ch + 1) * len)
+                    .unwrap_or_default();
                 overlap_add(
                     to,
                     overlap.get(..p / 2).unwrap_or_default(),

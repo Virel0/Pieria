@@ -2,13 +2,14 @@
 //! WebM file, to PCM on standard output, for comparing with ffmpeg and timing: `decode FILE
 //! [THREADS]` writes interleaved 32-bit float little-endian samples in Vorbis's channel order,
 //! as `ffmpeg -i FILE -f f32le -` does in its own order. Packets that don't decode are skipped
-//! and counted; Matroska's are decoded one at a time, Ogg's in batches on THREADS threads.
+//! and counted; Matroska's are decoded on one thread, Ogg's on THREADS (by default as many as
+//! `pieria_core::Threads` offers).
 
 use std::io::Write;
 use std::ops::ControlFlow;
 
 use pieria_core::audio::FloatBlock;
-use pieria_core::{Error, Limits, read_exact_at};
+use pieria_core::{Error, Limits, Threads, read_exact_at};
 use pieria_vorbis::{Decoder, ogg};
 
 /// Writes `block` interleaved as little-endian 32-bit floats.
@@ -31,7 +32,10 @@ fn write(out: &mut impl Write, block: &FloatBlock<'_>, buffer: &mut Vec<u8>) -> 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let path = args.next().ok_or("usage: decode FILE [THREADS]")?;
-    let threads: Option<usize> = args.next().map(|t| t.parse()).transpose()?;
+    let threads = match args.next() {
+        Some(t) => Threads::new(t.parse()?),
+        None => Threads::default(),
+    };
     let file = std::fs::File::open(path)?;
     let limits = Limits::default();
     let stdout = std::io::stdout();

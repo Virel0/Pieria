@@ -8,7 +8,7 @@
 use std::ops::ControlFlow;
 
 use libfuzzer_sys::fuzz_target;
-use pieria_core::Limits;
+use pieria_core::{Limits, Threads};
 use pieria_flac::{Block, BlockMd5, FrameDecoder, Md5, each_block, each_ogg_block, read};
 use pieria_headers::flac::StreamInfo;
 
@@ -66,7 +66,7 @@ fuzz_target!(|data: &[u8]| {
         md5: [0; 16],
     };
     frames(data, Some(info), limits);
-    let _ = each_ogg_block(data, &limits, true, Some(2), |block| {
+    let _ = each_ogg_block(data, &limits, true, Threads::new(2), |block| {
         check(block);
         Ok(ControlFlow::Continue(()))
     });

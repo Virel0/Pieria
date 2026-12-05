@@ -1,9 +1,9 @@
 //! Reads any bytes as Vorbis: as Matroska's codec private data, three Xiph-laced headers, then
 //! audio packets; as a setup header for a real stream's identification header, then packets;
-//! as audio packets for a real stream's headers, one at a time and as a batch on two threads;
-//! and as an Ogg file. Packets are cut from the data by a length byte each. Nothing panics, no
-//! packet gives more than two long blocks' quarters, a batch gives what its packets would one
-//! at a time, and an Ogg file's blocks hold what they say.
+//! as audio packets for a real stream's headers; and as an Ogg file, on one thread and on two.
+//! Packets are cut from the data by a length byte each. Nothing panics, no packet gives more than
+//! two long blocks' quarters, and an Ogg file decodes the same, bit for bit, on two threads as
+//! on one.
 
 #![no_main]
 
@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 use std::ops::ControlFlow;
 
 use libfuzzer_sys::fuzz_target;
-use pieria_core::Limits;
+use pieria_core::{Limits, Threads};
 use pieria_vorbis::{Decoder, ogg, split_xiph};
 
 /// A real stream's codec private data, libvorbis's headers for 44.1 kHz stereo at quality 5,
@@ -69,20 +69,16 @@ fuzz_target!(|data: &[u8]| {
         packets(&mut d, rest);
     }
     let mut d = real().1.clone();
-    let mut one = Vec::new();
-    for packet in cut(data) {
-        if let Ok(block) = d.decode(packet) {
-            one.extend(block.channel(0).unwrap().iter().map(|s| s.to_bits()));
-        }
-    }
-    let mut d = real().1.clone();
-    d.set_threads(2);
-    let batch = d.decode_batch(&cut(data)).unwrap();
-    // Bit for bit, as a damaged stream's samples may not be numbers.
-    let bits: Vec<u32> = batch.channel(0).unwrap().iter().map(|s| s.to_bits()).collect();
-    assert_eq!(bits, one);
-    let _ = ogg::each_block(data, &limits, Some(2), |block| {
-        assert_eq!(block.samples.len(), block.len * usize::from(block.channels));
-        Ok(ControlFlow::Continue(()))
-    });
+    packets(&mut d, data);
+    let ogg = |threads: usize| {
+        let mut bits = Vec::new();
+        let result = ogg::each_block(data, &limits, Threads::new(threads), |block| {
+            assert_eq!(block.samples.len(), block.len * usize::from(block.channels));
+            // Bit for bit, as a damaged stream's samples may not be numbers.
+            bits.extend(block.samples.iter().map(|s| s.to_bits()));
+            Ok(ControlFlow::Continue(()))
+        });
+        (result, bits)
+    };
+    assert!(ogg(1) == ogg(2));
 });

@@ -31,11 +31,12 @@ from the end. When the first audio page is also the last, its shortfall is taken
 the end, as libvorbis takes it. A stream's first page in the middle of another's audio starts a
 chained link, the stream before having lost its last page.
 
-Packets are decoded a batch at a time, up to a page's end after 128 packets: each packet's
-spectra and windowed transform depend only on the packet, so the batch is shared among up to
-eight threads (as many as the machine runs at once), then overlapped in order on the calling
-thread, giving the same samples as one packet at a time. A batch's blocks count against the
-limits.
+On more than one thread (`threads.md`), a reading thread hands the stream's audio packets,
+sixteen at a time, to worker threads through `pieria_core::pipeline::ordered`: each packet's
+spectra and windowed transform depend only on the packet, so the workers decode them, and the
+calling thread overlaps the blocks and trims them in order, giving the same samples, bit for
+bit, as one thread. A refused packet is counted where it falls, as on one thread. If the threads
+can't start, the calling thread decodes the stream alone.
 
 Why: Vorbis is still common in music libraries, and `lewton` failed vetting, so Pieria decodes it
 itself; the specification is free and complete. Following the specification and libvorbis where

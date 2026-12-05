@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use std::ops::ControlFlow;
 use std::path::Path;
 
-use pieria_core::Limits;
+use pieria_core::{Limits, Threads};
 use pieria_vorbis::{Decoder, ogg};
 
 fn bytes(name: &str) -> Vec<u8> {
@@ -76,7 +76,7 @@ fn decode(name: &str) -> Decoded {
 fn decode_ogg(name: &str) -> Vec<Decoded> {
     let data = bytes(name);
     let mut links: Vec<Decoded> = Vec::new();
-    let done = ogg::each_block(&data[..], &Limits::default(), None, |block| {
+    let done = ogg::each_block(&data[..], &Limits::default(), Threads::default(), |block| {
         let n = usize::from(block.channels);
         let same = links
             .last()
@@ -229,34 +229,42 @@ fn a_header_or_damaged_packet_is_refused_and_decoding_goes_on() {
 }
 
 #[test]
-fn a_batch_decodes_as_its_packets_do_one_at_a_time() {
-    for name in ["stereo-clicks.mka", "surround-q3.mka", "mono-q0.mka"] {
+fn any_number_of_threads_gives_the_same_audio() {
+    for name in ["stereo-clicks.ogg", "surround-q3.ogg", "chained.ogg"] {
         let data = bytes(name);
-        let limits = Limits::default();
-        let mkv = pieria_mkv::read(&data[..], &limits).unwrap();
-        let track = &mkv.tracks[0];
-        let mut frames = Vec::new();
-        pieria_mkv::each_frame(&data[..], &mkv, &[track.number], None, &limits, |f| {
-            frames.push(f.data);
-            Ok(ControlFlow::Continue(()))
-        })
-        .unwrap();
-        let whole = decode(name);
-        for threads in [1, 3, 8] {
-            let mut decoder = Decoder::from_codec_private(&track.codec_private, &limits).unwrap();
-            decoder.set_threads(threads);
-            let mut channels = vec![Vec::new(); whole.channels.len()];
-            // Batches of 7, with a header in one to be refused and skipped.
-            let mut packets: Vec<&[u8]> = frames.iter().map(Vec::as_slice).collect();
-            packets.insert(10, b"\x05vorbis");
-            for batch in packets.chunks(7) {
-                let block = decoder.decode_batch(batch).unwrap();
-                for (c, channel) in channels.iter_mut().enumerate() {
-                    channel.extend_from_slice(block.channel(c).unwrap());
-                }
-            }
-            assert_eq!(channels, whole.channels, "{name}, {threads} threads");
+        let decode = |threads: usize| {
+            let mut out: Vec<(u32, u8, Vec<u32>)> = Vec::new();
+            let done = ogg::each_block(&data[..], &Limits::default(), Threads::new(threads), |b| {
+                // Bit for bit.
+                out.push((
+                    b.sample_rate,
+                    b.channels,
+                    b.samples.iter().map(|s| s.to_bits()).collect(),
+                ));
+                Ok(ControlFlow::Continue(()))
+            })
+            .unwrap();
+            (out.concat_samples(), done)
+        };
+        let one = decode(1);
+        for threads in [2, 3, 8] {
+            assert!(decode(threads) == one, "{name}, {threads} threads");
         }
+    }
+}
+
+/// A decode's blocks joined: each block's rate, channels and samples one after another.
+trait Joined {
+    fn concat_samples(self) -> Vec<u32>;
+}
+
+impl Joined for Vec<(u32, u8, Vec<u32>)> {
+    fn concat_samples(self) -> Vec<u32> {
+        self.into_iter()
+            .flat_map(|(rate, channels, samples)| {
+                [rate, u32::from(channels)].into_iter().chain(samples)
+            })
+            .collect()
     }
 }
 
@@ -271,7 +279,7 @@ fn ogg_links_and_streams() {
         .collect();
     assert_eq!(shape, [(44_100, 2, 13_230), (32_000, 1, 6_400)]);
     let data = bytes("chained.ogg");
-    let done = ogg::each_block(&data[..], &Limits::default(), Some(1), |_| {
+    let done = ogg::each_block(&data[..], &Limits::default(), Threads::ONE, |_| {
         Ok(ControlFlow::Continue(()))
     })
     .unwrap();
@@ -280,7 +288,7 @@ fn ogg_links_and_streams() {
     assert_eq!((grouped.len(), grouped[0].channels.len()), (1, 2));
     // Stopping after the first block.
     let mut blocks = 0;
-    let done = ogg::each_block(&data[..], &Limits::default(), None, |_| {
+    let done = ogg::each_block(&data[..], &Limits::default(), Threads::default(), |_| {
         blocks += 1;
         Ok(ControlFlow::Break(()))
     })
@@ -296,7 +304,7 @@ fn a_damaged_ogg_file_decodes_what_it_can() {
     let mut damaged = data.clone();
     damaged[data.len() / 2] ^= 0x20;
     let mut samples = 0;
-    let done = ogg::each_block(&damaged[..], &Limits::default(), None, |b| {
+    let done = ogg::each_block(&damaged[..], &Limits::default(), Threads::default(), |b| {
         samples += b.len;
         Ok(ControlFlow::Continue(()))
     })
@@ -304,7 +312,7 @@ fn a_damaged_ogg_file_decodes_what_it_can() {
     assert!(done.skipped > 0 && samples < whole.channels[0].len());
     // Cut short: what came before the cut.
     let cut = &data[..data.len() * 2 / 3];
-    let done = ogg::each_block(cut, &Limits::default(), None, |_| {
+    let done = ogg::each_block(cut, &Limits::default(), Threads::default(), |_| {
         Ok(ControlFlow::Continue(()))
     })
     .unwrap();

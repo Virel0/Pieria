@@ -11,7 +11,7 @@
 use std::ops::ControlFlow;
 use std::path::Path;
 
-use pieria_core::Limits;
+use pieria_core::{Limits, Threads};
 use pieria_flac::{BlockMd5, Md5, Md5Check, each_ogg_block};
 
 fn file() -> Vec<u8> {
@@ -24,15 +24,21 @@ fn decodes_flac_in_ogg_as_ffmpeg_does() {
     let data = file();
     let mut blocks = 0;
     let mut md5 = Md5::new();
-    let done = each_ogg_block(&data[..], &Limits::default(), true, None, |block| {
-        assert_eq!(
-            (block.channels, block.bits_per_sample, block.sample_rate),
-            (1, 16, 48_000)
-        );
-        block.update_md5(&mut md5);
-        blocks += 1;
-        Ok(ControlFlow::Continue(()))
-    })
+    let done = each_ogg_block(
+        &data[..],
+        &Limits::default(),
+        true,
+        Threads::default(),
+        |block| {
+            assert_eq!(
+                (block.channels, block.bits_per_sample, block.sample_rate),
+                (1, 16, 48_000)
+            );
+            block.update_md5(&mut md5);
+            blocks += 1;
+            Ok(ControlFlow::Continue(()))
+        },
+    )
     .unwrap();
     // ffprobe: 15 packets, duration_ts 14400.
     assert_eq!((blocks, done.samples, done.skipped), (15, 14_400, 0));
@@ -46,9 +52,13 @@ fn decodes_flac_in_ogg_as_ffmpeg_does() {
 #[test]
 fn a_damaged_page_is_skipped_and_stopping_leaves_the_md5_unchecked() {
     let data = file();
-    let done = each_ogg_block(&data[..], &Limits::default(), true, None, |_| {
-        Ok(ControlFlow::Break(()))
-    })
+    let done = each_ogg_block(
+        &data[..],
+        &Limits::default(),
+        true,
+        Threads::default(),
+        |_| Ok(ControlFlow::Break(())),
+    )
     .unwrap();
     assert_eq!((done.samples, done.md5), (1024, Md5Check::NotChecked));
     // A byte changed inside a page fails its CRC, so the page is skipped and counted, with the
@@ -56,9 +66,13 @@ fn a_damaged_page_is_skipped_and_stopping_leaves_the_md5_unchecked() {
     let mut damaged = data.clone();
     let at = data.len() / 2;
     damaged[at] ^= 0x40;
-    let done = each_ogg_block(&damaged[..], &Limits::default(), false, None, |_| {
-        Ok(ControlFlow::Continue(()))
-    })
+    let done = each_ogg_block(
+        &damaged[..],
+        &Limits::default(),
+        false,
+        Threads::default(),
+        |_| Ok(ControlFlow::Continue(())),
+    )
     .unwrap();
     assert!(done.skipped > 0 && done.samples < 14_400);
 }
@@ -74,7 +88,7 @@ fn any_number_of_threads_gives_the_same_audio() {
             &data[..],
             &Limits::default(),
             false,
-            Some(threads),
+            Threads::new(threads),
             |block| {
                 block.update_md5(&mut md5);
                 blocks += 1;

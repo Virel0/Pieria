@@ -57,7 +57,7 @@ pub struct Decoded {
 /// come the speakers of its channels, one `pieria_probe::speakers` bit each, or 0 where the
 /// stream doesn't say. A frame that doesn't decode is stepped over, as ffmpeg steps over it;
 /// a stream in which none decodes is an error.
-pub fn each_block<S: Source + ?Sized>(
+pub fn each_block<S: Source + Sync + ?Sized>(
     source: &S,
     stream: Option<usize>,
     limits: &Limits,
