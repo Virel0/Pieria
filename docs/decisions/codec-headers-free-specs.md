@@ -16,7 +16,8 @@ box come from ETSI TS 102 114. DTS:X's streaming format, DTS-UHD, comes from ETS
 DTS:X carried inside DTS-HD, as on Blu-ray, is in neither, so it isn't detected.
 Opus's identification header comes from RFC 7845 and its dOps box from the Opus in ISO Base
 Media File Format encapsulation; FLAC's metadata from RFC 9639 and its dfLa box from the FLAC in
-ISO Base Media File Format encapsulation.
+ISO Base Media File Format encapsulation. AAC's AudioSpecificConfig, its ADTS header and MP4's
+esds box were learned by observation, as planned above: docs/observations/aac-setup-data.md.
 
 Why: The project uses free specifications only. A file format's layout isn't protected by
 copyright, only the standard's text, so observing files is a fair way to learn the paid ones, as

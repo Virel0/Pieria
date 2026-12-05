@@ -4,6 +4,8 @@
 //!   (ITU-T H.264 and H.265).
 //! - [`h264`]: H.264 sequence parameter sets (ITU-T H.264, 7.3.2.1.1 and annex E).
 //! - [`hevc`]: HEVC sequence parameter sets (ITU-T H.265, 7.3.2.2.1 and annex E).
+//! - [`aac`] and [`esds`]: AAC's AudioSpecificConfig and ADTS header, and MP4's `esds` box,
+//!   learned by observation (`docs/observations/`), as the standards defining them are paid.
 //! - [`config`]: H.264's and HEVC's configuration records in MP4 and Matroska (`avcC`, `hvcC`),
 //!   whose layout was learned by observation (`docs/observations/`), as the standard defining
 //!   them is paid.
@@ -22,6 +24,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod aac;
 pub mod ac3;
 pub mod av1;
 pub mod config;
@@ -30,6 +33,7 @@ pub mod dts;
 pub mod dts_hd;
 pub mod dts_uhd;
 pub mod eac3;
+pub mod esds;
 pub mod flac;
 pub mod h264;
 pub mod hevc;

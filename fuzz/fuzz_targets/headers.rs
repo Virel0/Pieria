@@ -1,7 +1,7 @@
 //! Reads any bytes as H.264, HEVC and AV1 configuration records, Dolby Vision's record and
 //! descriptor, `dac3`, `dec3` and `ddts` boxes, AC-3 and E-AC-3 frames and programs, and DTS
 //! frames with their DTS-HD substreams, DTS-UHD's box, descriptor and frames, Opus headers and
-//! FLAC metadata; splits them into
+//! FLAC metadata, AAC's AudioSpecificConfig and ADTS header and MP4's esds box; splits them into
 //! NAL units read as H.264 and HEVC sequence parameter sets, and into OBUs whose sequence headers
 //! are read. Nothing panics, a record that reads has 1 to 4 byte length prefixes, a header that
 //! reads describes a picture with some size, and an audio frame that reads has some size.
@@ -10,7 +10,8 @@
 
 use libfuzzer_sys::fuzz_target;
 use pieria_headers::{
-    ac3, av1, config, dolby_vision, dts, dts_hd, dts_uhd, eac3, flac, h264, hevc, nal, opus,
+    aac, ac3, av1, config, dolby_vision, dts, dts_hd, dts_uhd, eac3, esds, flac, h264, hevc, nal,
+    opus,
 };
 
 fuzz_target!(|data: &[u8]| {
@@ -50,6 +51,17 @@ fuzz_target!(|data: &[u8]| {
     }
     for block in flac::blocks(data) {
         let _ = block.map(|b| flac::parse_stream_info(b.data));
+    }
+    if let Ok(e) = esds::parse_esds(data)
+        && let Some(info) = e.decoder_specific_info
+    {
+        let _ = aac::parse_audio_specific_config(&info);
+    }
+    if let Ok(c) = aac::parse_audio_specific_config(data) {
+        assert!(aac::SAMPLE_RATES.contains(&c.sample_rate));
+    }
+    if let Ok(h) = aac::parse_adts(data) {
+        assert!(h.frame_length >= h.header_size);
     }
     let _ = dts_uhd::parse_udts(data);
     let _ = dts_uhd::parse_ts_descriptor(data);
