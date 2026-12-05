@@ -36,6 +36,8 @@ pub enum Container {
     Mp4,
     /// QuickTime (`.mov`): a file whose major brand is `qt  `, or with no file type atom.
     QuickTime,
+    /// An MPEG transport stream (`.ts`, `.m2ts`).
+    MpegTs,
 }
 
 /// One stream.
@@ -43,7 +45,9 @@ pub enum Container {
 pub struct Stream {
     /// Its place in [`Report::streams`], from 0.
     pub index: usize,
-    /// The container's own number for it: Matroska's track number, or MP4's track ID.
+    /// The container's own number for it: Matroska's track number, MP4's track ID, or a
+    /// transport stream's packet ID (PID), which a Blu-ray TrueHD stream shares with its AC-3
+    /// stream.
     pub id: u64,
     /// Its codec.
     pub codec: Codec,

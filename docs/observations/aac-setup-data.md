@@ -102,7 +102,7 @@ Pieria reads such a config as the core's object type, 2, with SBR at the second 
 |---|---|---|
 | 12 | `111111111111` | at the start of every frame |
 | 1 | 0 in ffmpeg's files, 1 in Apple's | kept as written, not interpreted |
-| 2 | `00` | not interpreted |
+| 2 | `00` | other values are refused: MPEG audio frames, which share the sync word, set them (layer II gave `10`, layer III `01`) |
 | 1 | `1` in every file | other values are refused: what the header holds then wasn't observed |
 | 2 | 1 in every file | plus 1, the object type of the same encode's AudioSpecificConfig: 2 |
 | 4 | the sample rate index | equal to the same encode's config, by the same table. In Apple's HE-AAC and HE-AACv2 files it's the core's 24000 |

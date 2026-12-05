@@ -22,6 +22,16 @@ free specification, isn't read. A fragmented file lasts until its longest track'
 in decode time, or as long as its movie header says if that's longer; ffprobe's duration can
 differ from this by a frame or so (`docs/observations/mp4-fragments.md`).
 
+In transport streams, a stream's ID is its packet ID. Codecs are named as `ts-codecs.md` records.
+AAC in ADTS gives only a channel count, and only from two up: ADTS describes the core alone,
+so HE-AAC's profile and output rate, and HE-AACv2's stereo from a mono core, can't be told.
+Video's frame rate is the commonest gap between its first packets' presentation times, one
+frame each; for interlaced video that's the frame rate, which ffprobe reports as
+`avg_frame_rate` and sometimes doubles in `r_frame_rate`. A file lasts from its earliest
+presentation time to where its last video packet ends, or its last audio packet in a file
+without video; that was within 20 ms of ffprobe's in 26 of 27 files checked, and 42 ms in one
+whose only stream, AV1, isn't named.
+
 Why: Melete and Mneme act on these fields, choosing what plays directly and what's converted, so
 a guess presented as a fact would do more harm than a gap. A gap is filled by asking ffprobe for
 that stream, as the plan's fallback does.
