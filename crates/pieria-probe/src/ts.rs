@@ -328,6 +328,7 @@ fn video_details(codec: &Codec, s: &TsStream, own: &[&Payload], first: &[u8]) ->
             }),
         interlaced: facts.interlaced,
         parameter_sets_in_stream_only: false,
+        reorder_frames: facts.reorder_frames,
     }
 }
 

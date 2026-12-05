@@ -2,12 +2,14 @@
 //! chapters and attachments, and each stream's codec and details, read from the container and the
 //! codecs' own headers.
 //!
-//! [`probe`] reads Matroska, WebM, MP4, QuickTime and MPEG transport stream files.
+//! [`probe`] reads Matroska, WebM, MP4, QuickTime and MPEG transport stream files, and
+//! [`keyframes`] lists a video stream's keyframes in them.
 
 #![forbid(unsafe_code)]
 
 mod audio;
 mod codec;
+mod keyframes;
 mod mkv;
 mod mp4;
 mod report;
@@ -18,6 +20,7 @@ mod video;
 use pieria_core::{Error, Limits, Source, read_exact_at};
 
 pub use codec::Codec;
+pub use keyframes::{Keyframe, KeyframeList, keyframes};
 pub use report::{
     Attachment, Audio, AudioProfile, Chapter, Chroma, Colour, Container, Details, DolbyVision, Hdr,
     Report, SCHEMA, Stream, Subtitle, Video,

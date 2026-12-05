@@ -17,3 +17,21 @@ fn crops_by_the_units_chroma_and_fields_call_for() {
     assert_eq!(size(4, 3, true, 0, [1, 1, 0, 0]), Ok((62, 48)));
     assert!(size(1, 1, true, 1, [8, 0, 0, 0]).is_err(), "nothing left");
 }
+
+#[test]
+fn tells_keyframes_by_idr_slices_and_recovery_points() {
+    // An IDR slice.
+    assert!(starts_keyframe(&[0, 0, 1, 0x65, 0x88, 0x84]));
+    // A recovery point SEI after a picture timing one, before a slice that isn't IDR.
+    assert!(starts_keyframe(&[
+        0, 0, 0, 1, 0x09, 0x10, 0, 0, 1, 0x06, 0x01, 0x02, 0xAA, 0xBB, 0x06, 0x01, 0x84, 0x80, 0,
+        0, 1, 0x41, 0x9A
+    ]));
+    // An access unit delimiter, an SEI without a recovery point, and a non-IDR slice.
+    assert!(!starts_keyframe(&[
+        0, 0, 0, 1, 0x09, 0x30, 0, 0, 1, 0x06, 0x01, 0x02, 0xAA, 0xBB, 0x80, 0, 0, 1, 0x41, 0x9A
+    ]));
+    // An SEI cut short.
+    assert!(!starts_keyframe(&[0, 0, 1, 0x06, 0xFF, 0xFF]));
+    assert!(!starts_keyframe(&[]));
+}

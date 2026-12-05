@@ -71,6 +71,11 @@ fuzz_target!(|data: &[u8]| {
             let _ = mpeg2::profile_name(pl);
         }
     }
+    let _ = (
+        h264::starts_keyframe(data),
+        hevc::starts_keyframe(data),
+        mpeg2::starts_keyframe(data),
+    );
     let _ = aac::sbr_at_end(data);
     let _ = aac::sbr_in_frames(2, data.chunks(64));
     if let Ok(h) = lpcm_bluray::parse_header(data) {

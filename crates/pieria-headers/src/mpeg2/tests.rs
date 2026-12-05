@@ -96,3 +96,13 @@ fn leaves_unobserved_codes_unknown_and_refuses_what_it_cant_read() {
     assert!(find_sequence(&hex("000001b32d024013ffffe018000001b5148a40010000")).is_err());
     assert!(find_sequence(&hex("000001b32d02")).is_err());
 }
+
+#[test]
+fn tells_i_pictures() {
+    // The first picture of an encode, an I-picture, and a later P-picture's header.
+    assert!(starts_keyframe(&hex(&format!(
+        "000001b32d024013ffffe018000001b800080040{PICTURE}"
+    ))));
+    assert!(!starts_keyframe(&hex("0000010000570000")));
+    assert!(!starts_keyframe(&hex("000001b800080040")));
+}

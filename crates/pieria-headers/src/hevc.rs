@@ -43,6 +43,18 @@ pub struct HevcSps {
     pub sample_aspect_ratio: Option<(u16, u16)>,
     /// Colour description and range, if the VUI gives them.
     pub colour: Option<Colour>,
+    /// How many pictures may come before another in decoding but after it in output, for the
+    /// highest sub-layer: `sps_max_num_reorder_pics`.
+    pub max_num_reorder_pics: u32,
+}
+
+/// Whether the Annex B data `start` begins a picture decoding can start from: an IRAP picture,
+/// whose NAL unit types are 16 to 21 (BLA, IDR and CRA, table 7-1).
+pub fn starts_keyframe(start: &[u8]) -> bool {
+    crate::nal::annex_b(start).iter().any(|unit| {
+        unit.first()
+            .is_some_and(|b| (16..=21).contains(&((b >> 1) & 0x3F)))
+    })
 }
 
 /// Reads the sequence parameter set in `nal`, a whole NAL unit with its two-byte header.
@@ -78,7 +90,7 @@ pub fn parse_sps(nal: &[u8]) -> Result<HevcSps, Error> {
     s.bit_depth_luma = small(r.read_ue()?)?.saturating_add(8);
     s.bit_depth_chroma = small(r.read_ue()?)?.saturating_add(8);
     let poc_lsb_bits = small(r.read_ue()?)?.saturating_add(4);
-    skip_to_vui(&mut r, sub_layers, poc_lsb_bits)?;
+    s.max_num_reorder_pics = skip_to_vui(&mut r, sub_layers, poc_lsb_bits)?;
     if r.read_bit()? {
         (s.sample_aspect_ratio, s.colour) = vui::picture(&mut r)?;
     }
@@ -123,6 +135,7 @@ fn profile_tier_level(r: &mut BitReader<'_>, sub_layers: u32) -> Result<HevcSps,
         height: 0,
         sample_aspect_ratio: None,
         colour: None,
+        max_num_reorder_pics: 0,
     })
 }
 
@@ -149,12 +162,14 @@ fn conformance(
     Ok((fit(width, sub_width, l, r)?, fit(height, sub_height, t, b)?))
 }
 
-/// Steps over everything between the bit depths and the VUI flag.
-fn skip_to_vui(r: &mut BitReader<'_>, sub_layers: u32, poc_lsb_bits: u32) -> Result<(), Error> {
+/// Steps over everything between the bit depths and the VUI flag, keeping the highest
+/// sub-layer's `sps_max_num_reorder_pics`.
+fn skip_to_vui(r: &mut BitReader<'_>, sub_layers: u32, poc_lsb_bits: u32) -> Result<u32, Error> {
     let ordering_for_all = r.read_bit()?;
+    let mut reorder = 0;
     for _ in if ordering_for_all { 0 } else { sub_layers }..=sub_layers {
         r.read_ue()?; // sps_max_dec_pic_buffering_minus1
-        r.read_ue()?; // sps_max_num_reorder_pics
+        reorder = small(r.read_ue()?)?;
         r.read_ue()?; // sps_max_latency_increase_plus1
     }
     for _ in 0..6 {
@@ -180,7 +195,7 @@ fn skip_to_vui(r: &mut BitReader<'_>, sub_layers: u32, poc_lsb_bits: u32) -> Res
         r.skip_bits(count * (u64::from(poc_lsb_bits) + 1))?;
     }
     r.skip_bits(2)?; // sps_temporal_mvp_enabled_flag, strong_intra_smoothing_enabled_flag
-    Ok(())
+    Ok(reorder)
 }
 
 /// Steps over the scaling lists (7.3.4).

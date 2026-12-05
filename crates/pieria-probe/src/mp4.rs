@@ -5,7 +5,7 @@
 //! read as Apple's QuickTime File Format documents them.
 
 use pieria_core::{Error, Limits, Source, read_exact_at};
-use pieria_headers::{aac, dolby_vision, esds};
+use pieria_headers::{aac, config, dolby_vision, esds};
 use pieria_mp4::{Entry, EntryKind, Movie, Track};
 
 use crate::mkv::{bit_rate, snap};
@@ -133,6 +133,11 @@ fn needs_frame(codec: &Codec, e: &Entry) -> bool {
         Codec::Ac3 => e.atom(b"dac3").is_none(),
         Codec::Eac3 => e.atom(b"dec3").is_none(),
         Codec::Dts | Codec::TrueHd | Codec::Mpeg2Video => true,
+        // A record with no parameter sets leaves them to the first frame.
+        Codec::Hevc => e
+            .atom(b"hvcC")
+            .and_then(|r| config::parse_hevc_config(r).ok())
+            .is_some_and(|c| c.units(33).next().is_none()),
         Codec::Av1 => e.atom(b"av1C").is_none_or(|r| r.len() <= 4),
         _ => false,
     }
@@ -297,7 +302,7 @@ fn video_details(
     let record = |kind| e.atom(kind).unwrap_or_default();
     let facts = match codec {
         Codec::H264 => video::h264(record(b"avcC")),
-        Codec::Hevc => video::hevc(record(b"hvcC")),
+        Codec::Hevc => video::hevc(record(b"hvcC"), frame),
         Codec::Av1 => video::av1(record(b"av1C"), frame),
         Codec::Mpeg2Video => {
             let setup = e
@@ -356,6 +361,7 @@ fn video_details(
             }),
         interlaced: facts.interlaced.or(e.atom(b"fiel").and_then(fiel)),
         parameter_sets_in_stream_only: facts.parameter_sets_in_stream_only,
+        reorder_frames: facts.reorder_frames,
     }
 }
 

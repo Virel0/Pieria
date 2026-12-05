@@ -34,7 +34,8 @@ Some were also muxed into Matroska, MP4 and transport streams.
 | 1 | progressive sequence | 1 in every progressive encode, 0 in both interlaced ones |
 | 2 | chroma format | 1 for 4:2:0, 2 for 4:2:2, as asked |
 | 2, 2 | size extensions | always 0; other values are refused, as no size above 4095 was made |
-| 12, 1, 8, 1 | bit rate and buffer extensions, a marker, low delay | not read |
+| 12, 1, 8 | bit rate and buffer extensions, a marker | not read |
+| 1 | low delay | 0 in every encode, where ffprobe reported one frame held back for B-pictures (`has_b_frames` 1); read as a reorder count of 1, and 1 isn't interpreted |
 | 2, 5 | frame rate n and d | the rate is the code's × (n + 1) / (d + 1): 12 fps was 24 × 1/2, 15 was 25 × 3/5; 0 and 0 otherwise |
 
 ## Sequence display extension (`0010`)
@@ -51,6 +52,12 @@ orders `tt` and `bb`. Video is reported interlaced when neither the sequence nor
 picture is progressive, progressive when the sequence is, and unknown when the sequence isn't
 but the first picture is, or isn't at hand: Matroska and MP4 carry the sequence header and its
 extensions as setup data, so the first frame is read for the picture.
+
+## Picture header (`00 00 01 00`)
+
+10 bits of temporal reference, then 3 bits of coding type: 1 in every picture ffprobe called an
+I-picture and flagged as a keyframe, 2 in every P-picture, across the encodes' 39 pictures
+compared. A transport stream's keyframes are its I-pictures, where its packets don't mark them.
 
 ## Not read
 
