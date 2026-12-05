@@ -54,6 +54,13 @@ name = "pieria-core"
 version = "0.0.0"
 
 [[package]]
+name = "pieria-dts"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
+]
+
+[[package]]
 name = "pieria-flac"
 version = "0.0.0"
 dependencies = [
