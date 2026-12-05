@@ -6,10 +6,12 @@ parametric bit allocation with delta bit allocation, every quantizer, grouped ma
 transform lengths. It takes E-AC-3 frames (11 to 16) of one, two, three and six blocks, at the
 three sample rates and the three reduced ones `fscod2` gives (v1.2.1 of the specification;
 v1.4.1 calls the code reserved), with the frame's exponent strategies, its defaults for the bit
-allocation, SNR offsets and fast gains, every kind of metadata stepped over, and the adaptive
-hybrid transform (E.2.4: high-efficiency bit allocation, vector and gain-adaptive quantization,
-the DCT across six blocks) for any channel. E-AC-3 frames that use spectral extension or
-enhanced coupling are refused as unsupported for now. Bit stream identifications 9, 10 and past 16 are refused, as E.1.3.1.6 says
+allocation, SNR offsets and fast gains, every kind of metadata stepped over, the adaptive hybrid
+transform (E.2.4: high-efficiency bit allocation, vector and gain-adaptive quantization, the DCT
+across six blocks) for any channel, spectral extension (E.2.6: translation, noise blending, the
+notch filter of its attenuation, scaling) and enhanced coupling (E.2.5). Enhanced coupling is
+decoded as the annex defines it, from amplitudes alone: the fields it reserves for every coupled
+channel but the first are stepped over. Bit stream identifications 9, 10 and past 16 are refused, as E.1.3.1.6 says
 decoders mute them.
 
 A call decodes one frame: an AC-3 frame, or E-AC-3's independent substream 0 (or the AC-3 frame
@@ -35,7 +37,9 @@ before it). The specification names no generator, so no decoder's noise matches 
 one makes a frame decode to the same samples every time, wherever decoding starts. The host can
 turn dither off. The LFE channel has no `dithflag` and gets none. Bins without bits in a channel
 coded with the adaptive hybrid transform follow the same rule, by block, where ffmpeg fills them
-with noise whatever `dithflag` says. Transient pre-noise processing
+with noise whatever `dithflag` says. Spectral extension's noise (E.2.6.4.2.4), part of the
+signal rather than dither, comes from the same generator, scaled to unit variance, whatever the
+host says of dither. Transient pre-noise processing
 (E.2.7) is read and not applied: it reworks the output after the transform with windows the
 annex leaves to the decoder, so there is no one right result to match.
 

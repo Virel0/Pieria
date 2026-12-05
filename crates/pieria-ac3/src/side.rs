@@ -256,7 +256,7 @@ pub(crate) fn exponents(
         }
     }
     if c.in_use {
-        let moved = c.begin != before.begin || c.end != before.end;
+        let moved = c.bins() != before.bins();
         let set = s.sets.get_mut(CPL).ok_or(invalid(r, "no coupling set"))?;
         match group_size(cpl_strategy) {
             Some(size) => {
