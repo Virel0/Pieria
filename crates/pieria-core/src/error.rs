@@ -41,6 +41,9 @@ pub enum Error {
         /// What kind of failure the source reported.
         kind: std::io::ErrorKind,
     },
+    /// A thread Pieria started for the job couldn't be started, or stopped before its work was
+    /// done: a fault of the machine or of Pieria, not of the data (`docs/decisions/threads.md`).
+    Thread,
 }
 
 /// Which of the [`Limits`](crate::Limits) a file went past.
@@ -70,6 +73,7 @@ impl fmt::Display for Error {
                 write!(f, "the data at byte {at} goes past {limit}")
             }
             Self::Read { at, kind } => write!(f, "reading at byte {at} failed: {kind}"),
+            Self::Thread => f.write_str("a thread of the job couldn't start or stopped early"),
         }
     }
 }

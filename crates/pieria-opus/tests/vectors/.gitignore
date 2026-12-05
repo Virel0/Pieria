@@ -1,0 +1,3 @@
+# The test vectors fetch.sh downloads.
+/opus_newvectors/
+/*.tar.gz
