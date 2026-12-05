@@ -17,15 +17,34 @@ an error the caller can skip. The range decoder (4.1) never fails: past a frame'
 zeros and a value out of range is clamped, as the RFC has it. The range coder's final state is
 exposed, so a test can check every frame decoded as it was coded.
 
-This first version decodes CELT frames (4.3) whole: band energies, allocation, PVQ shapes with
-time-frequency changes and spreading, folding (with RFC 8251's change for hybrid frames), stereo,
+CELT frames (4.3) are decoded whole: band energies, allocation, PVQ shapes with time-frequency
+changes and spreading, folding (with RFC 8251's change for hybrid frames), stereo,
 anti-collapse, the inverse MDCT, the post-filter and de-emphasis, and the band energy cap of RFC
-8251. A SILK or hybrid frame is refused as unsupported until SILK is added. A lost packet, or a
-frame of one byte or less, is concealed with noise shaped by the last band energies, fading 1.5 dB
-then 0.5 dB a frame and holding the background level after five losses: the reference's simpler
-concealment, used here for every loss. Concealment isn't normative; pitch-based concealment is
-left out. The header's pre-skip and output gain are not applied by `Decoder`; the caller drops
-the pre-skip.
+8251. SILK frames (4.2) are decoded whole too, in the reference's fixed-point arithmetic, so
+their output is exact: the packet's voice activity and redundancy flags (the redundant frames
+are read past, not used), side information, the shell-coded excitation, the line spectral
+frequencies and their conversion to a stable filter (with RFC 8251's fixes for wrap-around), long-
+and short-term synthesis, stereo prediction and unmixing (with RFC 8251's reset of the stereo
+state), and the reference's resampler to 48 kHz (with RFC 8251's buffer fix). Hybrid frames add
+CELT above band 17. A switch between modes is smoothed as 4.5 says: the redundant CELT frames,
+the cross-fades of 2.5 ms and the concealed transition frame.
+
+A lost packet, or a frame of one byte or less, is concealed with the mode of the frame before.
+CELT conceals with noise shaped by the last band energies, fading 1.5 dB then 0.5 dB a frame and
+holding the background level after five losses: the reference's simpler concealment, used here
+for every loss. SILK conceals with silence, counting the loss so the next frame's filters ease
+back in as the reference's do. Concealment isn't normative; pitch-based concealment, SILK's
+concealment and comfort noise, and decoding the redundant frames in place of lost ones (forward
+error correction) are left out.
+
+A `StreamDecoder` decodes a track as a container gives it (RFC 7845): each packet's streams, all
+but the last self-delimited, mapped to the output channels by the header's mapping for families
+0, 1 and 255 (5.1.1), in the mapping's order (Vorbis's for family 1); a channel mapped to 255 is
+silent, and streams of different lengths in one packet are an error. It applies the header's
+output gain and drops its pre-skip from the start, and again after a reset, as 4.6 asks after a
+seek. Ambisonics (family 2 and 3) are unsupported. Trimming the padding at a stream's end is left
+to the host, which knows it from the container (Matroska's `DiscardPadding`, MP4's edit list,
+Ogg's granule positions).
 
 The 12 test vectors of RFC 8251 are fetched by `crates/pieria-opus/tests/vectors/fetch.sh` into
 an ignored folder, pinned by the archive's SHA-256, and checked with RFC 6716's quality measure
