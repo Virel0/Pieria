@@ -6,6 +6,8 @@
 use pieria_core::Error;
 
 use super::bsi::Audfrm;
+use super::ecpl::Ecpl;
+use super::spx::Spx;
 use crate::allocation::Params;
 use crate::bits::Bits;
 use crate::side::{self, Context, Strategies, invalid};
@@ -19,7 +21,7 @@ const DEFAULT_STRUCTURE: [bool; SUB_BANDS] = [
 
 /// What E-AC-3 carries from one block of a frame to the next beyond AC-3's [`State`]: the
 /// "first" states of E.1.2.3, which say when coordinates and leak values must be sent.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct Extra {
     /// `firstcplcos` of each channel.
     pub(crate) first_coordinates: [bool; MAX_FULL],
@@ -28,6 +30,9 @@ pub(crate) struct Extra {
     /// Whether a block of the frame has used coupling, after which a block without a band
     /// structure reuses the last one rather than the default.
     pub(crate) coupled: bool,
+    /// Spectral extension and enhanced coupling.
+    pub(crate) spx: Spx,
+    pub(crate) ecpl: Ecpl,
 }
 
 impl Default for Extra {
@@ -36,6 +41,8 @@ impl Default for Extra {
             first_coordinates: [true; MAX_FULL],
             first_leak: true,
             coupled: false,
+            spx: Spx::default(),
+            ecpl: Ecpl::default(),
         }
     }
 }
@@ -57,12 +64,8 @@ pub(crate) fn parse(
         *dither = !f.dither_flags || r.flag()?;
     }
     side::dynamic_range(r, s, cx)?;
-    if (blk == 0 || r.flag()?) && r.flag()? {
-        return Err(Error::Unsupported {
-            at: r.at(),
-            what: "E-AC-3's spectral extension, which this decoder doesn't decode yet",
-        });
-    }
+    x.spx.strategy(r, cx)?;
+    x.spx.coordinates(r, cx)?;
     let before = s.coupling.clone();
     let in_use = f.cpl_in_use.get(blk).copied().unwrap_or(false);
     if f.cpl_strategy.get(blk).copied().unwrap_or(false) {
@@ -74,10 +77,14 @@ pub(crate) fn parse(
         coordinates(r, s, x, cx)?;
     }
     if cx.acmod == 2 && (blk == 0 || r.flag()?) {
+        // E.2.3.2.
         let bands = match (in_use, s.coupling.begin) {
-            (false, _) | (true, 3..) => 4,
-            (true, 1..=2) => 3,
+            (true, _) if s.coupling.enhanced.is_some() => x.ecpl.rematrix_bands(),
             (true, 0) => 2,
+            (true, 1..=2) => 3,
+            (true, _) => 4,
+            (false, _) if x.spx.in_use && x.spx.begf < 2 => 3,
+            (false, _) => 4,
         };
         side::rematrix_flags(r, s, bands)?;
     }
@@ -89,7 +96,7 @@ pub(crate) fn parse(
         },
         channels: f.exponents.get(blk).copied().unwrap_or_default(),
         lfe: cx.lfe && f.lfe_exponents.get(blk).copied().unwrap_or(false),
-        extension: [None; MAX_FULL],
+        extension: std::array::from_fn(|ch| x.spx.has(ch).then(|| x.spx.begin_bin())),
     };
     side::exponents(r, s, &before, newly, cx, &st)?;
     allocation(r, s, f, cx)?;
@@ -122,18 +129,25 @@ fn coupling_strategy(
         x.first_leak = true;
         return Ok(());
     }
-    if r.flag()? {
-        return Err(Error::Unsupported {
-            at: r.at(),
-            what: "E-AC-3's enhanced coupling, which this decoder doesn't decode yet",
-        });
-    }
+    let enhanced = r.flag()?;
     for (ch, slot) in c.channels.iter_mut().enumerate() {
         *slot = ch < cx.full && (cx.acmod == 2 || r.flag()?);
     }
+    c.enhanced = None;
+    if enhanced {
+        c.phase_in_use = false;
+        x.ecpl.strategy(r, c, &x.spx)?;
+        return enough_channels(r, c);
+    }
     c.phase_in_use = cx.acmod == 2 && r.flag()?;
     c.begin = r.read(4)? as usize;
-    c.end = r.read(4)? as usize + 3;
+    // With spectral extension, coupling ends where it begins (E.2.3.1): `cplendf` is
+    // `spxbegf` − 2, or 2 · `spxbegf` − 7, and can be as low as −2.
+    c.end = match (x.spx.in_use, x.spx.begf) {
+        (false, _) => r.read(4)? as usize + 3,
+        (true, begf @ 0..6) => begf + 1,
+        (true, begf) => 2 * begf - 4,
+    };
     if c.begin >= c.end {
         return Err(invalid(r, "coupling that ends before it begins"));
     }
@@ -146,6 +160,11 @@ fn coupling_strategy(
     }
     c.group_bands();
     x.coupled = true;
+    enough_channels(r, c)
+}
+
+/// Coupling needs two channels or more.
+fn enough_channels(r: &Bits<'_>, c: &crate::state::Coupling) -> Result<(), Error> {
     if c.channels.iter().filter(|&&on| on).count() < 2 {
         return Err(invalid(r, "coupling with fewer than two channels"));
     }
@@ -156,6 +175,9 @@ fn coupling_strategy(
 /// a channel's first block in coupling always has them.
 fn coordinates(r: &mut Bits<'_>, s: &mut State, x: &mut Extra, cx: &Context) -> Result<(), Error> {
     let c = &mut s.coupling;
+    if c.enhanced.is_some() {
+        return x.ecpl.coordinates(r, c, &mut x.first_coordinates, cx);
+    }
     let mut sent = [false; MAX_FULL];
     for ch in 0..cx.full.min(MAX_FULL) {
         let first = x.first_coordinates.get_mut(ch);

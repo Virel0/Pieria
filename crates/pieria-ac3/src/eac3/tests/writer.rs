@@ -8,6 +8,9 @@ use crate::layout::Layout;
 
 mod aht;
 mod block;
+mod ext;
+
+pub(crate) use ext::SpxSpec;
 
 /// Bits, most significant first.
 #[derive(Default)]
@@ -88,6 +91,11 @@ pub(crate) struct Spec {
     pub(crate) aht: [bool; 7],
     /// Whether to write the copy ffmpeg decodes for the references (see `aht::mantissas`).
     pub(crate) for_ffmpeg: bool,
+    /// Spectral extension for every full-bandwidth channel.
+    pub(crate) spx: Option<SpxSpec>,
+    /// Enhanced coupling, `ecplbegf` and `ecplendf`, in place of `coupling`'s bands (which
+    /// must be there for coupling to be in use).
+    pub(crate) ecpl: Option<(usize, usize)>,
     pub(crate) seed: u32,
 }
 
@@ -111,6 +119,8 @@ impl Default for Spec {
             quietest: 24,
             aht: [false; 7],
             for_ffmpeg: false,
+            spx: None,
+            ecpl: None,
             seed: 1,
         }
     }
@@ -272,7 +282,8 @@ fn audfrm(w: &mut Writer, spec: &Spec, full: usize) {
     w.flag(false); // transproce
     w.flag(spec.short);
     w.flag(true); // dithflage
-    w.put(0, 5); // bamode, frmfgaincode, dbaflde, skipflde, spxattene
+    w.put(0, 4); // bamode, frmfgaincode, dbaflde, skipflde
+    w.flag(spec.spx.is_some_and(|s| s.attenuation.is_some())); // spxattene
     if spec.acmod > 1 {
         w.flag(spec.coupling.is_some());
         for _ in 1..spec.blocks {
@@ -309,6 +320,7 @@ fn audfrm(w: &mut Writer, spec: &Spec, full: usize) {
     }
     w.put(u32::from(spec.snr.0), 6);
     w.put(u32::from(spec.snr.1), 4);
+    ext::attenuation(w, spec, full);
     if spec.blocks > 1 {
         w.flag(false); // blkstrtinfoe
     }

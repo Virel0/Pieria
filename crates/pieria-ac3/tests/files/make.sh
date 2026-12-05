@@ -99,8 +99,10 @@ encode no-coupling.eac3 2 stereo 48000 -c:a eac3 -b:a 96k -channel_coupling 0
 # What ffmpeg's encoder doesn't write, from the crate's own frame writer (its tests): frames of
 # one, two and three blocks with every kind of metadata, block switching and per-block exponent
 # strategies; 7.1 as a 5.1 substream and a dependent substream for the back channels; the same
-# with dynamic range words that differ between the two; and the adaptive hybrid transform, in
-# stereo and in 5.1 with coupling and LFE.
+# with dynamic range words that differ between the two; the adaptive hybrid transform, in
+# stereo and in 5.1 with coupling and LFE; spectral extension, in stereo and in 5.1 with
+# coupling and attenuation; and enhanced coupling with spectral extension, which ffmpeg doesn't
+# decode, so it has no reference.
 PIERIA_WRITE_CRAFTED="$PWD" cargo test --quiet -p pieria-ac3 --lib crafted_files_are_current
 # E-AC-3 in Matroska and MP4.
 # shellcheck disable=SC2086

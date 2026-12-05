@@ -70,12 +70,16 @@ pub(crate) struct Coupling {
     pub(crate) phase: [bool; SUB_BANDS],
     /// The fast and slow leak the coupling channel's excitation starts from.
     pub(crate) leak: (i32, i32),
+    /// E-AC-3's enhanced coupling (E.2.5): its first bin and the bin after its last, in place
+    /// of those `begin` and `end` give.
+    pub(crate) enhanced: Option<(usize, usize)>,
 }
 
 impl Coupling {
     /// The coupling channel's first bin and the bin after its last.
     pub(crate) fn bins(&self) -> (usize, usize) {
-        (37 + 12 * self.begin, 37 + 12 * self.end)
+        self.enhanced
+            .unwrap_or((37 + 12 * self.begin, 37 + 12 * self.end))
     }
 
     /// Works out the sub-bands and the band each is in from `begin`, `end` and `structure`.

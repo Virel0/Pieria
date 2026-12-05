@@ -108,7 +108,7 @@ fn matches_ffmpeg() {
         lines += 1;
     }
     // Every file, under each choice, every channel.
-    assert_eq!(lines, 178);
+    assert_eq!(lines, 194);
 }
 
 #[test]
@@ -158,6 +158,8 @@ fn layouts_rates_and_lengths() {
             5,
             1536,
         ),
+        // Enhanced coupling, which ffmpeg doesn't decode, so not in the references.
+        ("crafted-ecpl.eac3", 7, true, fbw(7, true), 48_000, 5, 1536),
     ];
     for (name, acmod, lfe, locations, rate, frames, len) in files {
         let d = decode(&bytes(name), Options::default());
