@@ -25,6 +25,7 @@ pieria-headers = { path = "../crates/pieria-headers" }
 pieria-inflate = { path = "../crates/pieria-inflate" }
 pieria-loudness = { path = "../crates/pieria-loudness" }
 pieria-mkv = { path = "../crates/pieria-mkv" }
+pieria-mp3 = { path = "../crates/pieria-mp3" }
 pieria-mp4 = { path = "../crates/pieria-mp4" }
 pieria-ogg = { path = "../crates/pieria-ogg" }
 pieria-opus = { path = "../crates/pieria-opus" }
@@ -75,6 +76,13 @@ bench = false
 [[bin]]
 name = "mkv"
 path = "fuzz_targets/mkv.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mp3"
+path = "fuzz_targets/mp3.rs"
 test = false
 doc = false
 bench = false

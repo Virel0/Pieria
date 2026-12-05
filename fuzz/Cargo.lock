@@ -257,6 +257,7 @@ dependencies = [
  "pieria-inflate",
  "pieria-loudness",
  "pieria-mkv",
+ "pieria-mp3",
  "pieria-mp4",
  "pieria-ogg",
  "pieria-opus",
@@ -301,6 +302,13 @@ version = "0.0.0"
 dependencies = [
  "pieria-core",
  "pieria-inflate",
+]
+
+[[package]]
+name = "pieria-mp3"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
 ]
 
 [[package]]

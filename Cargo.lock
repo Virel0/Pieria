@@ -242,6 +242,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pieria-mp3"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
+]
+
+[[package]]
 name = "pieria-mp4"
 version = "0.0.0"
 dependencies = [
