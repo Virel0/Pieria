@@ -1,0 +1,201 @@
+//! A writer of DTS core frames for the tests, for what ffmpeg's encoder doesn't write:
+//! transients, several subframes, Huffman-coded scale factors and bit allocation with every
+//! book, every sample code book with scale factor adjustments, joint intensity and sum and
+//! difference coding, dynamic range coefficients, CRC words, a DSYNC after every subsubframe,
+//! the perfect reconstruction filter and the LFE channel at both factors. Its frames carry
+//! random samples from a fixed seed, so the files it writes are the same on every run.
+
+use crate::huffman::Code;
+
+/// Fields most significant bit first.
+#[derive(Default)]
+pub(super) struct Writer {
+    bytes: Vec<u8>,
+    bits: usize,
+}
+
+impl Writer {
+    fn put(&mut self, value: u32, n: usize) {
+        for i in (0..n).rev() {
+            if self.bits.is_multiple_of(8) {
+                self.bytes.push(0);
+            }
+            let bit = (value >> i) & 1;
+            *self.bytes.last_mut().unwrap() |= (bit as u8) << (7 - self.bits % 8);
+            self.bits += 1;
+        }
+    }
+
+    fn code(&mut self, (len, code): Code) {
+        assert!(len > 0, "a level the book has no code for");
+        self.put(u32::from(code), usize::from(len));
+    }
+
+    fn signed(&mut self, value: i32, n: usize) {
+        self.put((value as u32) & ((1 << n) - 1), n);
+    }
+}
+
+/// A book's index of a signed level: 0, 1, −1, 2, −2 and so on.
+fn index(level: i32) -> usize {
+    if level > 0 {
+        2 * level as usize - 1
+    } else {
+        2 * (-level) as usize
+    }
+}
+
+/// A small deterministic generator.
+pub(super) struct Random(u64);
+
+impl Random {
+    pub(super) fn new(seed: u64) -> Self {
+        Self(seed)
+    }
+
+    /// A number from 0 to `n` − 1.
+    pub(super) fn below(&mut self, n: u32) -> u32 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((self.0 >> 33) % u64::from(n)) as u32
+    }
+
+    /// A number from −`m` to `m`.
+    pub(super) fn around(&mut self, m: i32) -> i32 {
+        self.below(2 * m as u32 + 1) as i32 - m
+    }
+}
+
+/// What a crafted stream uses.
+#[derive(Clone)]
+pub(super) struct Spec {
+    pub(super) amode: u8,
+    pub(super) channels: usize,
+    pub(super) lff: u8,
+    pub(super) perfect: bool,
+    pub(super) sum_front: bool,
+    pub(super) sum_surround: bool,
+    pub(super) dynamic_range: bool,
+    pub(super) crc: bool,
+    pub(super) sync_each: bool,
+    /// Subsubframes of each subframe.
+    pub(super) subframes: Vec<usize>,
+    /// Active subbands, joint source (`JOINX`), `THUFF`, `SHUFF`, `BHUFF` by channel.
+    pub(super) subbands: Vec<usize>,
+    pub(super) joinx: Vec<u8>,
+    pub(super) thuff: Vec<u8>,
+    pub(super) shuff: Vec<u8>,
+    pub(super) bhuff: Vec<u8>,
+    /// `SEL` by channel and quantizer, and the `ADJ` index for each Huffman book chosen.
+    pub(super) sel: Vec<[u8; 10]>,
+    pub(super) adj: Vec<[u8; 10]>,
+    /// The highest `ABITS` a subband may take.
+    pub(super) top: u8,
+}
+
+/// The largest index a quantizer's samples may take: its Huffman or block levels, or its words.
+fn reach(abits: u8, sel: u8) -> i32 {
+    const LEVELS: [i32; 10] = [3, 5, 7, 9, 13, 17, 25, 33, 65, 129];
+    let huffman =
+        abits <= 10 && usize::from(sel) < [1, 3, 3, 3, 3, 7, 7, 7, 7, 7][usize::from(abits) - 1];
+    if abits <= 7 || huffman {
+        let r = (LEVELS[usize::from(abits) - 1] - 1) / 2;
+        // D65 has no codes for ±31 and ±32.
+        if abits == 9 && sel == 3 { 30 } else { r }
+    } else {
+        (1 << (abits - 4)) - 1
+    }
+}
+
+impl Spec {
+    /// One frame from `rng`.
+    pub(super) fn frame(&self, rng: &mut Random) -> Vec<u8> {
+        let mut w = Writer::default();
+        let blocks: usize = self.subframes.iter().sum::<usize>() * 8;
+        w.put(0x7ffe_8001, 32);
+        w.put(1, 1);
+        w.put(31, 5);
+        w.put(u32::from(self.crc), 1);
+        w.put(blocks as u32 - 1, 7);
+        w.put(0, 14); // FSIZE, set at the end
+        w.put(u32::from(self.amode), 6);
+        w.put(13, 4); // 48 kHz
+        w.put(15, 5); // 768 kbit/s
+        w.put(0, 1);
+        w.put(u32::from(self.dynamic_range), 1);
+        w.put(0, 3); // TIMEF, AUXF, HDCD
+        w.put(0, 4); // no extension
+        w.put(u32::from(self.sync_each), 1);
+        w.put(u32::from(self.lff), 2);
+        w.put(1, 1); // HFLAG
+        if self.crc {
+            w.put(0, 16);
+        }
+        w.put(u32::from(self.perfect), 1);
+        w.put(7, 4);
+        w.put(0, 2 + 3);
+        w.put(u32::from(self.sum_front), 1);
+        w.put(u32::from(self.sum_surround), 1);
+        w.put(0, 4);
+        self.coding_header(&mut w);
+        for &ssc in &self.subframes {
+            self.subframe(&mut w, rng, ssc);
+        }
+        let mut bytes = w.bytes;
+        bytes.resize(bytes.len().max(96).next_multiple_of(4), 0);
+        let size = bytes.len() as u32 - 1;
+        // FSIZE sits at bits 46 to 59.
+        let word = u32::from_be_bytes(bytes[4..8].try_into().unwrap());
+        let word = word & !(0x3fff << 4) | size << 4;
+        bytes[4..8].copy_from_slice(&word.to_be_bytes());
+        bytes
+    }
+
+    fn coding_header(&self, w: &mut Writer) {
+        let n = self.channels;
+        w.put(self.subframes.len() as u32 - 1, 4);
+        w.put(n as u32 - 1, 3);
+        for &s in &self.subbands {
+            w.put(s as u32 - 2, 5);
+        }
+        for _ in 0..n {
+            w.put(31, 5); // no vector quantization
+        }
+        for &j in &self.joinx {
+            w.put(u32::from(j), 3);
+        }
+        for &t in &self.thuff {
+            w.put(u32::from(t), 2);
+        }
+        for &s in &self.shuff {
+            w.put(u32::from(s), 3);
+        }
+        for &b in &self.bhuff {
+            w.put(u32::from(b), 3);
+        }
+        let width = |q: usize| match q {
+            0 => 1,
+            1..=4 => 2,
+            _ => 3,
+        };
+        for q in 0..10 {
+            for sel in &self.sel {
+                w.put(u32::from(sel[q]), width(q));
+            }
+        }
+        for q in 0..10 {
+            for (sel, adj) in self.sel.iter().zip(&self.adj) {
+                if sel[q] < (1 << width(q)) - 1 {
+                    w.put(u32::from(adj[q]), 2);
+                }
+            }
+        }
+        if self.crc {
+            w.put(0, 16);
+        }
+    }
+}
+
+mod subframe;

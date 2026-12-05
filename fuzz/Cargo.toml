@@ -17,6 +17,7 @@ libfuzzer-sys = "=0.4.13"
 pieria-ac3 = { path = "../crates/pieria-ac3" }
 pieria-bits = { path = "../crates/pieria-bits" }
 pieria-core = { path = "../crates/pieria-core" }
+pieria-dts = { path = "../crates/pieria-dts" }
 pieria-flac = { path = "../crates/pieria-flac" }
 pieria-fmp4 = { path = "../crates/pieria-fmp4" }
 pieria-headers = { path = "../crates/pieria-headers" }
@@ -68,6 +69,13 @@ bench = false
 [[bin]]
 name = "ts"
 path = "fuzz_targets/ts.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dts"
+path = "fuzz_targets/dts.rs"
 test = false
 doc = false
 bench = false

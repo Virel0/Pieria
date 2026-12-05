@@ -1,0 +1,65 @@
+#!/bin/sh
+# Makes the DTS files the tests decode, with ffmpeg's DTS encoder (`dca`, which writes the core
+# only) run as a black box on tones with a little noise, a tenth of a second, nothing from a
+# real library, and with the crate's own frame writer; then reference.txt, ffmpeg's decode of
+# each file, which the tests compare with theirs. Run it from this folder; the files are committed, so this is only needed to change
+# them.
+set -eu
+
+quiet='-hide_banner -loglevel error -y'
+
+# A signal of $1 channels in ffmpeg's layout $2, at $3 Hz: a different pair of tones on each
+# channel, and quiet noise, so that every quantizer is used; the LFE channel, fourth in
+# ffmpeg's 5.1, gets a low tone.
+signal() {
+  exprs=''
+  c=0
+  while [ "$c" -lt "$1" ]; do
+    if [ "$1" -eq 6 ] && [ "$c" -eq 3 ]; then
+      exprs="$exprs${exprs:+|}0.3*sin(50*2*PI*t)+0.01*(random($c)*2-1)"
+    else
+      exprs="$exprs${exprs:+|}0.2*sin($((440 + 110 * c))*2*PI*t)+0.05*sin($((3001 + 1700 * c))*2*PI*t)+0.01*(random($c)*2-1)"
+    fi
+    c=$((c + 1))
+  done
+  printf 'aevalsrc=exprs=%s:c=%s:s=%s:d=0.1' "$exprs" "$2" "$3"
+}
+
+# $1 file, $2 channels, $3 layout, $4 rate, $5 bit rate, then encoder options.
+encode() {
+  out=$1 n=$2 layout=$3 rate=$4 bits=$5
+  shift 5
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -f lavfi -i "$(signal "$n" "$layout" "$rate")" -bitexact -c:a dca -strict -2 \
+    -b:a "$bits" "$@" "$out"
+}
+
+# Every layout the encoder takes, the three sample rates, from 320 to 1509 kbit/s (the encoder
+# rounds the rate up to a code of table 5-7).
+encode mono.dts 1 mono 48000 320k
+encode stereo-44k.dts 2 stereo 44100 320k
+encode stereo-48k.dts 2 stereo 48000 768k
+encode stereo-32k.dts 2 stereo 32000 512k
+encode quad.dts 4 'quad(side)' 48000 640k
+encode 5.0.dts 5 '5.0(side)' 48000 768k
+encode 5.1-768.dts 6 '5.1(side)' 48000 768k
+encode 5.1-44k.dts 6 '5.1(side)' 44100 1509k
+encode 5.1-1509.dts 6 '5.1(side)' 48000 1509k
+# ADPCM prediction, which the decoder refuses.
+encode adpcm.dts 2 stereo 48000 768k -dca_adpcm 1
+
+# What the encoder doesn't write, from the crate's own frame writer (its tests): transients,
+# several subframes, every Huffman code book with scale factor adjustments, plain words up to
+# 23 bits, joint intensity, sum and difference coding, dynamic range and CRC words, a DSYNC
+# word after every subsubframe, the perfect reconstruction filter and both LFE filters.
+PIERIA_WRITE_CRAFTED="$PWD" cargo test --quiet -p pieria-dts --lib crafted_files_are_current
+
+# The 5.1 stream in Matroska, MP4 and MPEG-TS.
+# shellcheck disable=SC2086
+ffmpeg $quiet -i 5.1-768.dts -c copy -bitexact 5.1.mkv
+# shellcheck disable=SC2086
+ffmpeg $quiet -i 5.1-768.dts -c copy -bitexact 5.1.mp4
+# shellcheck disable=SC2086
+ffmpeg $quiet -i 5.1-768.dts -c copy -bitexact 5.1.ts
+
+python3 reference.py . > reference.txt

@@ -17,7 +17,7 @@ use scales::*;
 use small::*;
 
 /// A level's code: its length in bits, 0 where the book has none, and its bits.
-type Code = (u8, u16);
+pub(crate) type Code = (u8, u16);
 
 /// A child in a tree: a leaf if this bit is set, holding the level's index.
 const LEAF: u16 = 0x8000;
@@ -214,6 +214,44 @@ pub(crate) fn scales(shuff: u8) -> Option<Book> {
 pub(crate) fn audio(abits: u8, sel: u8) -> Option<Book> {
     let group = built::AUDIO.get(usize::from(abits).checked_sub(1)?)?;
     group.get(usize::from(sel)).copied()
+}
+
+/// The printed tables, for the tests' frame writer: the same books by the same selectors.
+#[cfg(test)]
+pub(crate) mod printed {
+    use super::*;
+
+    /// The codes for transient modes that `THUFF` names.
+    pub(crate) fn tmode(thuff: u8) -> &'static [Code] {
+        [&A4, &B4, &C4, &D4][usize::from(thuff)]
+    }
+
+    /// The codes for bit allocation indexes 1 to 12 that `BHUFF` names.
+    pub(crate) fn abits(bhuff: u8) -> &'static [Code] {
+        [&A12, &B12, &C12, &D12, &E12][usize::from(bhuff)]
+    }
+
+    /// The codes for scale factor differences that `SHUFF` names.
+    pub(crate) fn scales(shuff: u8) -> &'static [Code] {
+        [&SA129, &SB129, &SC129, &SD129, &SE129][usize::from(shuff)]
+    }
+
+    /// The codes for subband samples of quantizer `abits` that `sel` names.
+    pub(crate) fn audio(abits: u8, sel: u8) -> &'static [Code] {
+        let groups: [&[&[Code]]; 10] = [
+            &[&A3],
+            &[&A5, &B5, &C5],
+            &[&A7, &B7, &C7],
+            &[&A9, &B9, &C9],
+            &[&A13, &B13, &C13],
+            &[&A17, &B17, &C17, &D17, &E17, &F17, &G17],
+            &[&A25, &B25, &C25, &D25, &E25, &F25, &G25],
+            &[&A33, &B33, &C33, &D33, &E33, &F33, &G33],
+            &[&A65, &B65, &C65, &D65, &E65, &F65, &G65],
+            &[&A129, &B129, &C129, &D129, &E129, &F129, &G129],
+        ];
+        groups[usize::from(abits) - 1][usize::from(sel)]
+    }
 }
 
 #[cfg(test)]
