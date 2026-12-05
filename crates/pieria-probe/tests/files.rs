@@ -194,3 +194,16 @@ fn refuses_what_it_cant_describe_yet() {
     assert!(probe(&b"\0\0\0\x18ftypisom"[..], &Limits::default()).is_err());
     assert!(probe(&b"\x1A\x45"[..], &Limits::default()).is_err());
 }
+
+#[test]
+fn truehd_without_atmos() {
+    // ffprobe: truehd, profile unknown (no Atmos), 48000 Hz, 6 channels, 24 bits
+    let r = report("pieria-headers", "truehd-5.1.mkv");
+    assert_eq!(r.streams[0].codec, Codec::TrueHd);
+    let a = audio(&r, 0);
+    assert_eq!(
+        (a.sample_rate, a.channels, a.bit_depth),
+        (Some(48_000), Some(6), Some(24))
+    );
+    assert_eq!(a.atmos, Some(false));
+}

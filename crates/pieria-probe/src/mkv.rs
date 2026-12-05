@@ -66,7 +66,10 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
 
 /// Whether a codec keeps its description in its frames rather than its setup data.
 fn needs_frames(codec: &Codec) -> bool {
-    matches!(codec, Codec::Ac3 | Codec::Eac3 | Codec::Dts | Codec::Av1)
+    matches!(
+        codec,
+        Codec::Ac3 | Codec::Eac3 | Codec::Dts | Codec::TrueHd | Codec::Av1
+    )
 }
 
 fn stream(index: usize, t: &Track, frame: Option<&[u8]>) -> Stream {

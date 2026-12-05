@@ -18,6 +18,8 @@ Opus's identification header comes from RFC 7845 and its dOps box from the Opus 
 Media File Format encapsulation; FLAC's metadata from RFC 9639 and its dfLa box from the FLAC in
 ISO Base Media File Format encapsulation. AAC's AudioSpecificConfig, its ADTS header and MP4's
 esds box were learned by observation, as planned above: docs/observations/aac-setup-data.md.
+TrueHD has no free specification at all; its access units and Atmos signal were learned by
+observation too: docs/observations/truehd-atmos.md.
 
 Why: The project uses free specifications only. A file format's layout isn't protected by
 copyright, only the standard's text, so observing files is a fair way to learn the paid ones, as

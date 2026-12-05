@@ -16,7 +16,7 @@ use pieria_headers::ac3::{SyncFrame, channel_count, parse_dac3, parse_syncframe}
 use pieria_headers::dts::{DtsKind, describe};
 use pieria_headers::eac3::{parse_dec3, program};
 use pieria_headers::esds::parse_esds;
-use pieria_headers::{flac, opus};
+use pieria_headers::{flac, opus, truehd};
 use pieria_mp4::SampleSizes;
 
 fn read(name: &str) -> Vec<u8> {
@@ -367,4 +367,21 @@ fn esds_also_wraps_dts() {
         (e.object_type, e.stream_type, e.decoder_specific_info),
         (0xA9, 5, None)
     );
+}
+
+#[test]
+fn truehd_frames_are_access_units_and_say_no_atmos() {
+    // ffprobe: truehd, no Atmos in its profile, 48000 Hz, 6 channels. Each Matroska frame ffmpeg
+    // writes is one access unit, and the first starts with a major sync.
+    let data = read("truehd-5.1.mkv");
+    let mkv = pieria_mkv::read(&data, &Limits::default()).unwrap();
+    let track = mkv.tracks[0].number;
+    let frames = pieria_mkv::first_frames(&data, &mkv, &[track], 1000, &Limits::default()).unwrap();
+    assert!(frames.len() > 10);
+    for f in &frames {
+        let units: Vec<_> = truehd::access_units(&f.data).map(Result::unwrap).collect();
+        assert_eq!(units.len(), 1, "one access unit, ending at the frame's end");
+    }
+    let sync = truehd::find_major_sync(&frames[0].data).unwrap().unwrap();
+    assert_eq!(sync.atmos, Some(false));
 }
