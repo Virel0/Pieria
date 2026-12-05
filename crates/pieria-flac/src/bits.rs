@@ -9,6 +9,11 @@ use pieria_core::Error;
 /// the data ends first.
 pub(crate) const MAX_READ: u32 = 56;
 
+/// The largest Rice parameter for which every code that fits the 63 bits a reader can hold
+/// unfolds to less than 2^32: a quotient of at most 62 - k, times 2^k, plus 2^k - 1, is below
+/// 2^32 for k = 26 (37 times 2^26) and not for k = 27 (36 times 2^27).
+const SHORT_RICE: u32 = 26;
+
 /// Reads `data` most significant bit first.
 #[derive(Debug, Clone)]
 pub(crate) struct Bits<'a> {
@@ -146,6 +151,22 @@ impl<'a> Bits<'a> {
         out: &mut [T],
         put: impl Fn(i64) -> T,
     ) -> Result<(), Error> {
+        if k <= SHORT_RICE {
+            self.read_rice_as::<T, false>(k, out, put)
+        } else {
+            self.read_rice_as::<T, true>(k, out, put)
+        }
+    }
+
+    /// [`Bits::read_rice`], checking each quotient against the largest a residual allows if
+    /// `CHECK`: with `k` up to [`SHORT_RICE`], a code that fits the bits held can't exceed it.
+    #[inline(always)]
+    fn read_rice_as<T, const CHECK: bool>(
+        &mut self,
+        k: u32,
+        out: &mut [T],
+        put: impl Fn(i64) -> T,
+    ) -> Result<(), Error> {
         let max_quotient = u64::from(u32::MAX) >> k;
         let mut state = (self.next, self.cache, self.held);
         for x in out.iter_mut() {
@@ -157,7 +178,7 @@ impl<'a> Bits<'a> {
             let (_, cache, held) = state;
             let zeros = cache.leading_zeros();
             let len = zeros + 1 + k;
-            let folded = if len <= held && u64::from(zeros) <= max_quotient {
+            let folded = if len <= held && (!CHECK || u64::from(zeros) <= max_quotient) {
                 // The code starts with the unary count's ending one bit at the top, then its k
                 // low bits.
                 let code = cache << zeros;

@@ -10,7 +10,7 @@ use crate::crc::crc16;
 use crate::header::{FrameHeader, Stereo, parse_header};
 use crate::predict::Range;
 use crate::stereo;
-use crate::subframe::decode_subframe;
+use crate::subframe::{finish, finish_pair, read_subframe};
 
 /// Decodes FLAC frames one at a time, reusing its buffers from frame to frame. Frames come from
 /// a FLAC file or a container: a Matroska block or an MP4 sample holds exactly one.
@@ -62,22 +62,42 @@ impl FrameDecoder {
         let body = data.get(header.len..).unwrap_or_default();
         let mut r = Bits::new(body);
         let at = |e| shifted(e, header.len);
-        if let Stereo::Independent(_) = header.stereo {
-            for out in self.samples.chunks_exact_mut(n) {
-                decode_subframe(&mut r, out, u32::from(bits)).map_err(at)?;
+        let mut pending = [None; 8];
+        // A 32-bit stereo frame's side channel takes 33 bits, so it's held apart, as `i64`s.
+        let wide = |index| header.stereo.is_side(index) && bits == 32;
+        let subframes = match header.stereo {
+            Stereo::Independent(_) => &mut self.samples,
+            _ => {
+                self.work.resize(total, 0);
+                &mut self.work
             }
-        } else {
-            self.work.resize(total, 0);
-            for (index, out) in self.work.chunks_exact_mut(n).enumerate() {
-                if !header.stereo.is_side(index) {
-                    decode_subframe(&mut r, out, u32::from(bits)).map_err(at)?;
-                } else if bits < 32 {
-                    decode_subframe(&mut r, out, u32::from(bits) + 1).map_err(at)?;
-                } else {
+        };
+        // Every subframe's bits are read, then their predictions worked out, two at a time.
+        for (index, (out, p)) in subframes.chunks_exact_mut(n).zip(&mut pending).enumerate() {
+            let bits = u32::from(bits) + u32::from(header.stereo.is_side(index));
+            *p = Some(
+                if wide(index) {
                     self.wide.resize(n, 0);
-                    decode_subframe(&mut r, &mut self.wide, 33).map_err(at)?;
+                    read_subframe(&mut r, &mut self.wide, bits)
+                } else {
+                    read_subframe(&mut r, out, bits)
                 }
+                .map_err(at)?,
+            );
+        }
+        let mut channels = subframes.chunks_exact_mut(n).zip(pending.iter().flatten());
+        let mut index = 0;
+        while let Some((a, pa)) = channels.next() {
+            match channels.next() {
+                Some((b, pb)) if !wide(index) && !wide(index + 1) => finish_pair(a, pa, b, pb),
+                Some((b, pb)) if wide(index) => {
+                    finish(&mut self.wide, pa).and_then(|()| finish(b, pb))
+                }
+                Some((_, pb)) => finish(a, pa).and_then(|()| finish(&mut self.wide, pb)),
+                None => finish(a, pa),
             }
+            .map_err(at)?;
+            index += 2;
         }
         r.align();
         let end = header.len + r.bytes_read();
