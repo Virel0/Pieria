@@ -1,14 +1,20 @@
 //! Reads any bytes as an MPEG transport stream, then every stream's random access points and
 //! first payloads: nothing panics, packets are 188 or 192 bytes, every access point lies on a
 //! packet boundary inside the data, and payloads come from listed streams, in file order.
+//!
+//! Then writes them: the first bytes as an H.264 configuration record and an AAC
+//! AudioSpecificConfig, the rest as frames of each stream with times from the data. Nothing
+//! panics, and what's written is whole packets that, three or more, read back as a transport
+//! stream.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use pieria_core::Limits;
-use pieria_ts::{first_payloads, random_access_points, read};
+use pieria_ts::{Codec, Frame, StreamSetup, Writer, first_payloads, random_access_points, read};
 
 fuzz_target!(|data: &[u8]| {
+    write(data);
     let limits = Limits::default();
     let Ok(ts) = read(data, &limits) else {
         return;
@@ -33,3 +39,64 @@ fuzz_target!(|data: &[u8]| {
         }
     }
 });
+
+/// Writes `data` as described above. Its first byte gives the record's length and its second
+/// the config's, both taken from what follows; each frame after them is a stream number, a
+/// keyframe flag, a time and a 2-byte length.
+fn write(data: &[u8]) {
+    let [record_len, config_len, rest @ ..] = data else {
+        return;
+    };
+    let (record, rest) = rest.split_at(usize::from(*record_len).min(rest.len()));
+    let (config, mut rest) = rest.split_at(usize::from(*config_len).min(rest.len()));
+    let setups = [
+        StreamSetup {
+            pid: 0x100,
+            codec: Codec::H264 {
+                record: record.to_vec(),
+            },
+            language: None,
+        },
+        StreamSetup {
+            pid: 0x101,
+            codec: Codec::Aac {
+                config: config.to_vec(),
+            },
+            language: Some(*b"fra"),
+        },
+        StreamSetup {
+            pid: 0x102,
+            codec: Codec::Ac3,
+            language: None,
+        },
+    ];
+    let Ok(mut writer) = Writer::new(&setups) else {
+        return;
+    };
+    let mut out = Vec::new();
+    writer.start_chunk(&mut out);
+    while let [stream, key, t0, t1, t2, t3, l0, l1, tail @ ..] = rest {
+        let len = usize::from(u16::from_be_bytes([*l0, *l1])).min(tail.len());
+        let (body, after) = tail.split_at(len);
+        let time = i64::from(i32::from_be_bytes([*t0, *t1, *t2, *t3])) << 2;
+        let frame = Frame {
+            stream: usize::from(*stream % 4),
+            pts: time,
+            dts: time,
+            keyframe: *key & 1 == 1,
+            data: body,
+        };
+        let _ = writer.write_frame(&frame, &mut out);
+        if *key & 2 == 2 {
+            writer.end_chunk(&mut out);
+            writer.start_chunk(&mut out);
+        }
+        rest = after;
+    }
+    writer.end_chunk(&mut out);
+    assert_eq!(out.len() % 188, 0);
+    // The reader wants three packets in a row to know the stream; the tables are two.
+    if out.len() >= 3 * 188 {
+        assert!(read(&out[..], &Limits::default()).is_ok());
+    }
+}

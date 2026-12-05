@@ -1,6 +1,6 @@
 [package]
 name = "pieria-ts"
-description = "Reading MPEG transport streams (.ts, .m2ts), from ITU-T H.222.0."
+description = "Reading and writing MPEG transport streams (.ts, .m2ts), from ITU-T H.222.0."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,6 +11,10 @@ publish.workspace = true
 [dependencies]
 pieria-bits = { path = "../pieria-bits" }
 pieria-core = { path = "../pieria-core" }
+pieria-headers = { path = "../pieria-headers" }
+
+[dev-dependencies]
+pieria-mp4 = { path = "../pieria-mp4" }
 
 [lints]
 workspace = true
