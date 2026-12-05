@@ -67,6 +67,25 @@ fn stats(part: &[i32]) -> (u64, u32) {
     (sum, peak)
 }
 
+/// About how many bits coding `residual` (from index `order` on) takes, at one partition
+/// order, up to 4 and `max_order`: a quick way to compare predictors before choosing the
+/// partitions of the best.
+pub(crate) fn quick(residual: &[i32], order: usize, max_order: u32) -> u64 {
+    let n = residual.len();
+    let level = top_order(n, order, max_order.min(4));
+    let per = n >> level;
+    (0..1usize << level)
+        .map(|i| {
+            let from = if i == 0 { order } else { i * per };
+            let part = residual.get(from..(i + 1) * per).unwrap_or_default();
+            let (sum, peak) = stats(part);
+            let count = part.len() as u64;
+            let narrow = partition(count, sum, peak, 0).0;
+            narrow.min(partition(count, sum, peak, 1).0)
+        })
+        .sum()
+}
+
 /// The highest partition order up to `max_order` for a block of `n` and a predictor of
 /// `order`: the partitions must divide the block, and each must be longer than the warm-up,
 /// which the first leaves out (RFC 9639, 9.2.7).

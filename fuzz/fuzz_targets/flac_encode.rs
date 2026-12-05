@@ -27,9 +27,9 @@ fuzz_target!(|data: &[u8]| {
     let bits = 4 + b % 29;
     let mut settings = Settings::new(RATES[usize::from(c % 6)], channels, bits);
     settings.block_size = BLOCK_SIZES[usize::from(c / 6 % 8)];
-    settings.level = d % 3;
+    settings.level = d % 9;
     // How long each pushed block is, from the high bits.
-    let chunk = 1 + usize::from(d / 3) * 13;
+    let chunk = 1 + usize::from(d / 9) * 37;
     let count = usize::from(channels);
     let samples: Vec<i32> = pcm
         .as_chunks::<4>()

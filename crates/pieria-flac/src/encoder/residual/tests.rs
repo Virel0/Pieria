@@ -64,9 +64,65 @@ fn residuals_too_large_for_a_subframe_are_refused() {
     let mut out = vec![0; x.len()];
     assert!(!fixed(&x, 0, &mut out), "−2^31 itself isn't taken");
     assert!(!fixed(&x, 1, &mut out));
+    assert!(!lpc(&x, &[1], 0, u32::MAX >> 1, &mut out));
     // Within range they're taken.
     let x: Vec<i32> = (0..64)
         .map(|i| if i % 2 == 0 { 1000 } else { -1000 })
         .collect();
     assert!(fixed(&x, 4, &mut out));
+}
+
+/// A linear predictor's residual at `i`, summed one product at a time in 64 bits.
+fn lpc_at(x: &[i32], coefficients: &[i32], shift: u32, i: usize) -> i64 {
+    let sum: i64 = coefficients
+        .iter()
+        .enumerate()
+        .map(|(j, &c)| i64::from(c) * i64::from(x[i - 1 - j]))
+        .sum();
+    i64::from(x[i]) - (sum >> shift)
+}
+
+#[test]
+fn lpc_residuals_match_the_sum_of_products_however_summed() {
+    // 32-bit sums at 8 bits, split ones at 24, 64-bit ones at 31 and 32.
+    for bits in [8, 16, 24, 31, 32] {
+        let x = tone(300, bits);
+        let peak = x.iter().map(|s| s.unsigned_abs()).max().unwrap();
+        for order in 1..=32 {
+            // Alternating signs, so the sums stay near the samples' size, and large enough that
+            // the wider samples need the wider ways of summing.
+            let coefficients: Vec<i32> = (0..order)
+                .map(|j| {
+                    if j % 2 == 0 {
+                        3000 - 50 * j as i32
+                    } else {
+                        -1500
+                    }
+                })
+                .collect();
+            let mut out = vec![0; x.len()];
+            let ok = lpc(&x, &coefficients, 11, peak, &mut out);
+            let want: Vec<i64> = (order..x.len())
+                .map(|i| lpc_at(&x, &coefficients, 11, i))
+                .collect();
+            let fits = want
+                .iter()
+                .all(|&e| e > i64::from(i32::MIN) && e <= i64::from(i32::MAX));
+            assert_eq!(ok, fits, "{bits} bits, order {order}");
+            if fits {
+                let got: Vec<i64> = out[order..].iter().map(|&e| i64::from(e)).collect();
+                assert_eq!(got, want, "{bits} bits, order {order}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_order_the_block_cant_hold_is_refused() {
+    let x = [1, 2, 3];
+    let mut out = [0; 3];
+    assert!(!lpc(&x, &[1, 2, 3], 0, 3, &mut out));
+    assert!(!lpc(&x, &[], 0, 3, &mut out));
+    assert!(lpc(&x, &[1, 1], 0, 3, &mut out));
+    assert_eq!(out[2], 3 - (2 + 1));
 }

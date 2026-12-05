@@ -1,7 +1,7 @@
-//! Prediction residuals (RFC 9639, 9.2.5): each sample less what a fixed predictor makes of
-//! the samples before it. They're worked out exactly, in 64 bits or in 32 where they're known to
-//! fit; a residual that doesn't fit what a subframe may hold makes the predictor unusable for
-//! that subframe.
+//! Prediction residuals (RFC 9639, 9.2.5 and 9.2.6): each sample less what a fixed or linear
+//! predictor makes of the samples before it. They're worked out exactly, in 64 bits or in 32
+//! where they're known to fit; a residual that doesn't fit what a subframe may hold makes the
+//! predictor unusable for that subframe.
 
 /// Whether `e` is a residual a subframe may hold: within 32 bits, and above −2^31 so that its
 /// folded Rice value and its size fit 32 bits too.
@@ -109,6 +109,158 @@ pub(crate) fn fixed(x: &[i32], order: usize, out: &mut [i32]) -> bool {
             }),
     }
     ok
+}
+
+/// The residuals of a linear predictor into `out` from index `order` on, `out` as long as `x`:
+/// `coefficients` (newest sample's first, as many as the order, 1 to 32) times the samples
+/// before, summed, shifted right by `shift`, and taken from each sample. `peak` is the largest
+/// sample's size in `x`. False if a residual doesn't fit a subframe.
+///
+/// Each order has its own loop, its sum unrolled, so vector units work out several residuals
+/// at once. Vector units multiply 32-bit numbers far faster than 64-bit ones, so the sums are
+/// done in 32 bits wherever they're known to fit: whole, when the coefficients' sizes added up
+/// times the peak fit, as for most 16-bit audio; else split, each sample's low 12 bits and the
+/// rest summed apart, as for 24-bit audio. Only what fits neither way is summed in 64 bits.
+pub(crate) fn lpc(x: &[i32], coefficients: &[i32], shift: u32, peak: u32, out: &mut [i32]) -> bool {
+    let order = coefficients.len();
+    if order == 0 || order >= x.len() {
+        return false;
+    }
+    let sizes: u64 = coefficients
+        .iter()
+        .map(|c| u64::from(c.unsigned_abs()))
+        .sum();
+    let fit = |most: u64| sizes * most < 1 << 31;
+    let mode = if fit(u64::from(peak)) {
+        WHOLE
+    } else if fit(LOW as u64) && fit(u64::from(peak >> SPLIT) + 1) {
+        SPLIT_SUMS
+    } else {
+        WIDE
+    };
+    // Oldest sample's coefficient first, to match the samples in each window.
+    let mut oldest = [0i32; 32];
+    for (to, &c) in oldest.iter_mut().zip(coefficients.iter().rev()) {
+        *to = c;
+    }
+    macro_rules! orders {
+        ($($n:literal)*) => {
+            match order {
+                $($n => {
+                    let c = oldest.first_chunk::<$n>().copied().unwrap_or([0; $n]);
+                    match mode {
+                        WHOLE => lpc_loop::<WHOLE, $n>(x, &c, shift, out),
+                        SPLIT_SUMS => lpc_loop::<SPLIT_SUMS, $n>(x, &c, shift, out),
+                        _ => lpc_loop::<WIDE, $n>(x, &c, shift, out),
+                    }
+                })*
+                _ => false,
+            }
+        };
+    }
+    orders!(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32)
+}
+
+/// Sums in 32 bits.
+const WHOLE: u8 = 0;
+/// Sums of each sample's low [`SPLIT`] bits and of the rest, apart, in 32 bits each.
+const SPLIT_SUMS: u8 = 1;
+/// Sums in 64 bits.
+const WIDE: u8 = 2;
+
+/// Where samples are split for [`SPLIT_SUMS`].
+const SPLIT: u32 = 12;
+
+/// The largest low part.
+const LOW: i32 = (1 << SPLIT) - 1;
+
+/// [`lpc`] for order `N`, summing as `MODE` says: `c` holds the coefficients, the oldest
+/// sample's first.
+///
+/// Residuals are worked out eight at a time: each coefficient multiplies a run of eight samples
+/// into eight sums, which vector units take whole, rather than each residual's products being
+/// summed across, which would leave a vector unit adding up its own lanes for every sample.
+#[inline(never)]
+fn lpc_loop<const MODE: u8, const N: usize>(
+    x: &[i32],
+    c: &[i32; N],
+    shift: u32,
+    out: &mut [i32],
+) -> bool {
+    let to = out.get_mut(N..x.len()).unwrap_or_default();
+    let (chunks, rest) = to.as_chunks_mut::<8>();
+    let mut ok = true;
+    let mut put = |o: &mut i32, s: i32, sum: i64| {
+        let e = i64::from(s) - (sum >> shift);
+        ok &= fits(e);
+        *o = e as i32;
+    };
+    for (index, chunk) in chunks.iter_mut().enumerate() {
+        // The N samples before the chunk's eight, and those eight.
+        let Some(span) = x.get(index * 8..index * 8 + N + 8) else {
+            break;
+        };
+        let sums: [i64; 8] = match MODE {
+            WHOLE => sums32(span, c).map(i64::from),
+            SPLIT_SUMS => {
+                let mut high = [0i32; 40];
+                let mut low = [0i32; 40];
+                for ((h, l), &v) in high.iter_mut().zip(low.iter_mut()).zip(span) {
+                    (*h, *l) = (v >> SPLIT, v & LOW);
+                }
+                let high = sums32(high.get(..span.len()).unwrap_or_default(), c);
+                let low = sums32(low.get(..span.len()).unwrap_or_default(), c);
+                let mut sums = [0i64; 8];
+                for ((s, h), l) in sums.iter_mut().zip(high).zip(low) {
+                    *s = (i64::from(h) << SPLIT) + i64::from(l);
+                }
+                sums
+            }
+            _ => sums64(span, c),
+        };
+        let now = span.get(N..).unwrap_or_default();
+        for ((o, &s), sum) in chunk.iter_mut().zip(now).zip(sums) {
+            put(o, s, sum);
+        }
+    }
+    // The last few, one at a time in 64 bits.
+    let done = chunks.len() * 8;
+    let windows = x.get(done..).unwrap_or_default().windows(N + 1);
+    for (o, w) in rest.iter_mut().zip(windows) {
+        let (&s, before) = w.split_last().unwrap_or((&0, &[]));
+        let sum = c
+            .iter()
+            .zip(before)
+            .map(|(&c, &b)| i64::from(c) * i64::from(b))
+            .sum();
+        put(o, s, sum);
+    }
+    ok
+}
+
+/// For each of the eight windows of `N` samples starting at the first eight of `span`, the sum
+/// of `c` times them, in 32 bits; the caller knows the sums fit.
+#[inline(always)]
+fn sums32<const N: usize>(span: &[i32], c: &[i32; N]) -> [i32; 8] {
+    let mut sums = [0i32; 8];
+    for (&c, run) in c.iter().zip(span.windows(8)) {
+        for (sum, &v) in sums.iter_mut().zip(run) {
+            *sum = sum.wrapping_add(c.wrapping_mul(v));
+        }
+    }
+    sums
+}
+
+/// [`sums32`] in 64 bits.
+#[inline(always)]
+fn sums64<const N: usize>(span: &[i32], c: &[i32; N]) -> [i64; 8] {
+    let mut sums = [0i64; 8];
+    for (&c, run) in c.iter().zip(span.windows(8)) {
+        for (sum, &v) in sums.iter_mut().zip(run) {
+            *sum += i64::from(c) * i64::from(v);
+        }
+    }
+    sums
 }
 
 #[cfg(test)]

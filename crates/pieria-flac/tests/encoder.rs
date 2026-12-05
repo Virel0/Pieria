@@ -95,7 +95,7 @@ fn every_test_file_encodes_and_decodes_back_to_the_same_audio() {
     for name in names {
         let original = std::fs::read(folder().join(&name)).unwrap();
         let (info, blocks, _) = decode(&original);
-        for (level, block_size) in [(0, 4096), (2, 4096), (1, 1000), (2, 16)] {
+        for (level, block_size) in [(0, 4096), (5, 4096), (8, 4096), (5, 1000), (8, 16)] {
             let encoded = encode(&info, &blocks, level, block_size);
             let (back, decoded, md5) = decode(&encoded);
             let what = format!("{name} at level {level}, blocks of {block_size}");
@@ -129,6 +129,23 @@ fn higher_levels_make_files_no_larger() {
         size(2) <= audio(&original),
         "{} {}",
         size(2),
+        audio(&original)
+    );
+}
+
+#[test]
+fn linear_prediction_makes_files_smaller() {
+    let original = std::fs::read(folder().join("level-5.flac")).unwrap();
+    let (info, blocks, _) = decode(&original);
+    let audio = |data: &[u8]| data.len() as u64 - read(data, &Limits::default()).unwrap().audio_at;
+    let size = |level| audio(&encode(&info, &blocks, level, 4096));
+    assert!(size(2) > size(3));
+    assert!(size(3) > size(8));
+    // No larger than ffmpeg's own encode of the same audio at its level 5.
+    assert!(
+        size(5) <= audio(&original),
+        "{} {}",
+        size(5),
         audio(&original)
     );
 }
