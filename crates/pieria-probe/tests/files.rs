@@ -1,0 +1,196 @@
+//! Describes the Matroska and WebM test files other crates' `tests/files/make.sh` made with
+//! ffmpeg (and, for Dolby Vision, Apple's encoder), and checks each field against what ffprobe
+//! reports for the same file, noted beside each check.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    reason = "a test stops at the first surprise"
+)]
+
+use pieria_core::Limits;
+use pieria_probe::speakers::{C, L, LFE1, LS, R, RS};
+use pieria_probe::{
+    Audio, AudioProfile, Chroma, Codec, Container, Details, DolbyVision, Hdr, Report, Video, probe,
+};
+
+fn report(crate_name: &str, name: &str) -> Report {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join(crate_name)
+        .join("tests/files")
+        .join(name);
+    let file = std::fs::File::open(path).unwrap();
+    probe(&file, &Limits::default()).unwrap()
+}
+
+fn video(r: &Report, i: usize) -> &Video {
+    match &r.streams[i].details {
+        Details::Video(v) => v,
+        other => panic!("not video: {other:?}"),
+    }
+}
+
+fn audio(r: &Report, i: usize) -> &Audio {
+    match &r.streams[i].details {
+        Details::Audio(a) => a,
+        other => panic!("not audio: {other:?}"),
+    }
+}
+
+#[test]
+fn h264_aac_and_subrip() {
+    // ffprobe: duration 1.021, bit_rate 65598
+    let r = report("pieria-mkv", "h264-aac-srt.mkv");
+    assert_eq!(r.container, Container::Matroska);
+    assert_eq!(r.duration_ns, Some(1_021_000_000));
+    assert!(r.bit_rate.unwrap().abs_diff(65_598) <= 1);
+    // ffprobe: h264, Constrained Baseline, level 10, 64x48, yuv420p, progressive, 24/1
+    let v = video(&r, 0);
+    assert_eq!(r.streams[0].codec, Codec::H264);
+    assert_eq!((v.width, v.height, v.frame_rate), (64, 48, Some((24, 1))));
+    assert_eq!(
+        (v.profile_name, v.level, v.bit_depth, v.chroma),
+        (
+            Some("Constrained Baseline"),
+            Some(10),
+            Some(8),
+            Some(Chroma::Yuv420)
+        )
+    );
+    assert_eq!((v.interlaced, v.hdr), (Some(false), None));
+    // ffprobe: aac, LC, 48000 Hz, 2 channels, language fra, title Stereo
+    let a = audio(&r, 1);
+    assert_eq!(r.streams[1].codec, Codec::Aac);
+    assert_eq!(
+        (a.profile, a.sample_rate, a.channels),
+        (Some(AudioProfile::AacLc), Some(48_000), Some(2))
+    );
+    assert_eq!(a.bit_depth, None);
+    assert_eq!(r.streams[1].language.as_deref(), Some("fra"));
+    assert_eq!(r.streams[1].title.as_deref(), Some("Stereo"));
+    // ffprobe: subrip, forced, language jpn
+    assert_eq!(r.streams[2].codec, Codec::SubRip);
+    assert!(r.streams[2].forced);
+    assert_eq!(r.streams[2].language.as_deref(), Some("jpn"));
+    // ffprobe lists the attached file as a fourth stream (codec unknown); the report keeps
+    // attachments apart from the three tracks.
+    assert_eq!((r.streams.len(), r.attachments.len()), (3, 1));
+}
+
+#[test]
+fn hevc_hdr10() {
+    // ffprobe: hevc, Main 10, level 30, yuv420p10le, smpte2084, bt2020, tv, 24/1
+    let r = report("pieria-mkv", "hevc-hdr10.mkv");
+    let v = video(&r, 0);
+    assert_eq!(
+        (v.profile_name, v.level, v.bit_depth),
+        (Some("Main 10"), Some(30), Some(10))
+    );
+    assert_eq!((v.hdr, v.frame_rate), (Some(Hdr::Pq), Some((24, 1))));
+    let c = v.colour.unwrap();
+    assert_eq!(
+        (c.primaries, c.transfer, c.full_range),
+        (9, 16, Some(false))
+    );
+}
+
+#[test]
+fn av1_and_opus_in_webm() {
+    // ffprobe: av1, Main, level 0, 64x48, yuv420p, no colour description; opus, 48000, mono
+    let r = report("pieria-mkv", "av1-opus.webm");
+    assert_eq!(r.container, Container::WebM);
+    let v = video(&r, 0);
+    assert_eq!(
+        (v.profile_name, v.level, v.width, v.height),
+        (Some("Main"), Some(0), 64, 48)
+    );
+    assert_eq!(
+        (v.bit_depth, v.chroma, v.hdr),
+        (Some(8), Some(Chroma::Yuv420), None)
+    );
+    let a = audio(&r, 1);
+    assert_eq!(
+        (a.sample_rate, a.channels, a.speakers),
+        (Some(48_000), Some(1), Some(C))
+    );
+}
+
+#[test]
+fn av1_in_full_range_bt709() {
+    // ffprobe: av1, 128x96, bt709, pc range
+    let r = report("pieria-headers", "av1-full-range.mkv");
+    let c = video(&r, 0).colour.unwrap();
+    assert_eq!(
+        (c.primaries, c.transfer, c.matrix, c.full_range),
+        (1, 1, 1, Some(true))
+    );
+}
+
+#[test]
+fn h264_high_4_2_2_and_hevc_4_4_4() {
+    // ffprobe: h264, High 4:2:2, level 10, yuv422p
+    let r = report("pieria-headers", "avc-high422.mkv");
+    let v = video(&r, 0);
+    assert_eq!(
+        (v.profile_name, v.level, v.chroma),
+        (Some("High 4:2:2"), Some(10), Some(Chroma::Yuv422))
+    );
+    // ffprobe: hevc, Rext (H.265's format range extensions profile), level 30, yuv444p
+    let r = report("pieria-headers", "hevc-444.mkv");
+    let v = video(&r, 0);
+    assert_eq!(
+        (v.profile, v.profile_name),
+        (Some(4), Some("Format range extensions"))
+    );
+    assert_eq!((v.level, v.chroma), (Some(30), Some(Chroma::Yuv444)));
+}
+
+#[test]
+fn dolby_vision_8_4_over_hlg() {
+    // ffprobe: hevc, Main 10, arib-std-b67, bt2020; DOVI profile 8, level 1, compatibility 4
+    let r = report("pieria-headers", "dv-hevc.mkv");
+    let v = video(&r, 0);
+    assert_eq!(v.hdr, Some(Hdr::Hlg));
+    assert_eq!(
+        v.dolby_vision,
+        Some(DolbyVision {
+            profile: 8,
+            level: 1,
+            compatibility: 4
+        })
+    );
+    assert!(r.streams[0].default, "ffprobe: default");
+}
+
+#[test]
+fn aac_flac_and_opus_audio() {
+    // ffprobe: aac, LC, 44100, stereo
+    let r = report("pieria-headers", "aac-stereo.mkv");
+    let a = audio(&r, 0);
+    assert_eq!(
+        (a.profile, a.sample_rate, a.channels),
+        (Some(AudioProfile::AacLc), Some(44_100), Some(2))
+    );
+    // ffprobe: flac, 44100, stereo, 24 bits
+    let r = report("pieria-headers", "flac-24.mkv");
+    let a = audio(&r, 0);
+    assert_eq!(
+        (a.sample_rate, a.channels, a.bit_depth, a.speakers),
+        (Some(44_100), Some(2), Some(24), Some(L | R))
+    );
+    // ffprobe: opus, 48000, 6 channels, 5.1
+    let r = report("pieria-headers", "opus-5.1.mkv");
+    let a = audio(&r, 0);
+    assert_eq!(
+        (a.channels, a.speakers),
+        (Some(6), Some(L | R | C | LS | RS | LFE1))
+    );
+}
+
+#[test]
+fn refuses_what_it_cant_describe_yet() {
+    assert!(probe(&b"\0\0\0\x18ftypisom"[..], &Limits::default()).is_err());
+    assert!(probe(&b"\x1A\x45"[..], &Limits::default()).is_err());
+}

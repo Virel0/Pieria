@@ -19,6 +19,7 @@ pieria-core = { path = "../crates/pieria-core" }
 pieria-headers = { path = "../crates/pieria-headers" }
 pieria-mkv = { path = "../crates/pieria-mkv" }
 pieria-mp4 = { path = "../crates/pieria-mp4" }
+pieria-probe = { path = "../crates/pieria-probe" }
 pieria-ts = { path = "../crates/pieria-ts" }
 
 [[bin]]
@@ -59,6 +60,13 @@ bench = false
 [[bin]]
 name = "headers"
 path = "fuzz_targets/headers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "probe"
+path = "fuzz_targets/probe.rs"
 test = false
 doc = false
 bench = false
