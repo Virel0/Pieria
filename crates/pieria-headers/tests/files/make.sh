@@ -77,3 +77,34 @@ if command -v avconvert > /dev/null; then
   avconvert -s "$source" -p PresetHEVCHighestQuality -o hevc-apple.mov --replace > /dev/null 2>&1
   rm -r "$(dirname "$source")"
 fi
+
+# AV1 from SVT-AV1: a raw OBU stream, and configuration records in MP4 and Matroska.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$(frame 1920x1080)" -frames:v 1 \
+  -c:v libsvtav1 -preset 12 -crf 63 -svtav1-params enable-tf=0 -f obu av1-1080p.obu
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$short" \
+  -vf setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:range=tv \
+  -c:v libsvtav1 -preset 12 -crf 60 -pix_fmt yuv420p10le av1-hdr10.mp4
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$short" \
+  -vf setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=pc \
+  -c:v libsvtav1 -preset 12 -crf 60 av1-full-range.mkv
+
+# Dolby Vision 8.4 from Apple's encoder and muxer, given an HLG source; then ffmpeg's Matroska
+# muxer, and ffmpeg with SVT-AV1 for profile 10. macOS only.
+if command -v avconvert > /dev/null && command -v swiftc > /dev/null; then
+  work="$(mktemp -d)"
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -f lavfi -i "$short" \
+    -vf setparams=color_primaries=bt2020:color_trc=arib-std-b67:colorspace=bt2020nc:range=tv,format=yuv422p10le \
+    -c:v prores_ks -color_primaries bt2020 -color_trc arib-std-b67 -colorspace bt2020nc "$work/hlg.mov"
+  swiftc -O -o "$work/dolby-vision" dolby-vision.swift
+  "$work/dolby-vision" "$work/hlg.mov" dv-apple.mov
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -i dv-apple.mov -c copy dv-hevc.mkv
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -i dv-apple.mov -c:v libsvtav1 -preset 12 -crf 60 -dolbyvision 1 \
+    -strict unofficial dv-av1.mp4
+  rm -r "$work"
+fi

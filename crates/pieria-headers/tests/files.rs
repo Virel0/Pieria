@@ -142,3 +142,27 @@ fn hevc_with_temporal_sub_layers() {
     );
     assert_eq!(s.colour.map(|c| c.full_range), Some(false));
 }
+
+#[test]
+fn av1_1080p_from_a_raw_obu_stream() {
+    // ffprobe: Main, level 8, 1920x1080, yuv420p, tv range, no colour description
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files/av1-1080p.obu");
+    let stream = std::fs::read(path).unwrap();
+    let s = pieria_headers::av1::find_sequence_header(&stream)
+        .unwrap()
+        .unwrap();
+    assert_eq!((s.profile, s.level, s.tier), (0, 8, 0));
+    assert_eq!((s.width, s.height, s.bit_depth), (1920, 1080, 8));
+    assert_eq!(
+        (s.subsampling_x, s.subsampling_y, s.monochrome),
+        (true, true, false)
+    );
+    let unspecified = Colour {
+        primaries: 2,
+        transfer: 2,
+        matrix: 2,
+        full_range: false,
+    };
+    assert_eq!(s.colour, unspecified);
+    assert!(!s.still_picture && !s.reduced_still_picture_header);
+}

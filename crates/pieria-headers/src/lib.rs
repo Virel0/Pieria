@@ -7,10 +7,16 @@
 //! - [`config`]: H.264's and HEVC's configuration records in MP4 and Matroska (`avcC`, `hvcC`),
 //!   whose layout was learned by observation (`docs/observations/`), as the standard defining
 //!   them is paid.
+//! - [`av1`]: AV1 OBUs, sequence headers and the `av1C` configuration record (the AV1
+//!   specification and its ISO media file format binding, from the Alliance for Open Media).
+//! - [`dolby_vision`]: Dolby Vision's configuration record and transport stream descriptor
+//!   (Dolby's specifications for ISO media files and MPEG-2 transport streams).
 
 #![forbid(unsafe_code)]
 
+pub mod av1;
 pub mod config;
+pub mod dolby_vision;
 pub mod h264;
 pub mod hevc;
 pub mod nal;

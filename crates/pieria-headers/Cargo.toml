@@ -1,6 +1,6 @@
 [package]
 name = "pieria-headers"
-description = "Reading codec headers: H.264 and HEVC parameter sets, from ITU-T H.264 and H.265."
+description = "Reading codec headers: H.264, HEVC and AV1 sequence headers and configuration records, and Dolby Vision configuration."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
