@@ -31,19 +31,23 @@ pub struct Frame {
     /// Whether playback can start at its block: from a SimpleBlock's flag, or for a BlockGroup,
     /// whether it references no other block.
     pub keyframe: bool,
+    /// How long its block lasts, in the same units, where a BlockGroup's BlockDuration says:
+    /// subtitles carry one; audio and video usually don't (section 10.2).
+    pub duration: Option<u64>,
     /// The frame, with any stripped header put back.
     pub data: Vec<u8>,
 }
 
 /// A block's header, as the cluster walk finds it.
-struct Block {
-    track: u64,
-    timestamp: i64,
-    keyframe: bool,
-    lacing: u8,
+pub(crate) struct Block {
+    pub(crate) track: u64,
+    pub(crate) timestamp: i64,
+    pub(crate) keyframe: bool,
+    pub(crate) duration: Option<u64>,
+    pub(crate) lacing: u8,
     /// Where the block's lacing and frames start, and how many bytes they take.
-    data_at: u64,
-    data_len: u64,
+    pub(crate) data_at: u64,
+    pub(crate) data_len: u64,
 }
 
 /// The first `per_track` frames of each of `tracks`, in the order they're stored, looking no
@@ -59,13 +63,9 @@ pub fn first_frames<S: Source + ?Sized>(
     let source = Buffered::new(source);
     let mut wanted: HashMap<u64, (usize, &[u8])> = HashMap::new();
     for t in mkv.tracks.iter().filter(|t| tracks.contains(&t.number)) {
-        let stripped = match &t.compression {
-            None => &[][..],
-            Some(c) if c.scope & 1 == 0 => &[][..],
-            Some(c) if c.algorithm == 3 => c.settings.as_slice(),
-            Some(_) => continue,
-        };
-        if !t.encrypted && per_track > 0 {
+        if let Some(stripped) = stripped_header(t)
+            && per_track > 0
+        {
             wanted.insert(t.number, (per_track, stripped));
         }
     }
@@ -98,6 +98,7 @@ pub fn first_frames<S: Source + ?Sized>(
                     track: b.track,
                     timestamp: b.timestamp,
                     keyframe: b.keyframe,
+                    duration: b.duration,
                     data: whole,
                 });
             }
@@ -110,6 +111,20 @@ pub fn first_frames<S: Source + ?Sized>(
         },
     )?;
     Ok(out)
+}
+
+/// The bytes stripped from the start of each of a track's frames (section 5.1.4.1.31), none
+/// for most; None when its frames can't be read as stored: compressed otherwise, or encrypted.
+pub(crate) fn stripped_header(t: &crate::Track) -> Option<&[u8]> {
+    if t.encrypted {
+        return None;
+    }
+    match &t.compression {
+        None => Some(&[][..]),
+        Some(c) if c.scope & 1 == 0 => Some(&[][..]),
+        Some(c) if c.algorithm == 3 => Some(c.settings.as_slice()),
+        Some(_) => None,
+    }
 }
 
 /// The timestamps of every keyframe block of `track`, in the order they're stored, found by
@@ -137,7 +152,7 @@ pub fn keyframe_timestamps<S: Source + ?Sized>(
 
 /// Calls `each` with every block in the clusters from `from` up to `to` (or the segment's end),
 /// until it says to stop.
-fn walk<S: Source + ?Sized>(
+pub(crate) fn walk<S: Source + ?Sized>(
     source: &S,
     mkv: &Matroska,
     from: u64,
@@ -238,6 +253,7 @@ fn simple_block<S: Source + ?Sized>(
         track,
         timestamp: timestamp(cluster_timestamp, relative, child.data_at)?,
         keyframe: flags & 0x80 != 0,
+        duration: None,
         lacing: (flags >> 1) & 0x03,
         data_at: child.data_at.saturating_add(as_u64(header_len)),
         data_len: size.saturating_sub(as_u64(header_len)),
@@ -255,11 +271,13 @@ fn block_group<S: Source + ?Sized>(
     let body = read_body(source, child, limits)?;
     let mut found = None;
     let mut references = false;
+    let mut duration = None;
     for c in children(&body, child.data_at) {
         let c = c?;
         match c.id {
             ids::BLOCK => found = Some(c),
             ids::REFERENCE_BLOCK => references = true,
+            ids::BLOCK_DURATION => duration = Some(uint(c.body, c.at)?),
             _ => {}
         }
     }
@@ -271,6 +289,7 @@ fn block_group<S: Source + ?Sized>(
         track,
         timestamp: timestamp(cluster_timestamp, relative, c.at)?,
         keyframe: !references,
+        duration,
         lacing: (flags >> 1) & 0x03,
         data_at: c.at.saturating_add(as_u64(header_len)),
         data_len: as_u64(c.body.len().saturating_sub(header_len)),
@@ -304,7 +323,7 @@ fn timestamp(cluster: Option<u64>, relative: i16, at: u64) -> Result<i64, Error>
 
 /// The frames in a block's data after its header, by its lacing (section 10.3): 0 none,
 /// 1 Xiph, 2 fixed-size, 3 EBML.
-fn frames(data: &[u8], lacing: u8, at: u64) -> Result<Vec<&[u8]>, Error> {
+pub(crate) fn frames(data: &[u8], lacing: u8, at: u64) -> Result<Vec<&[u8]>, Error> {
     if lacing == 0 {
         return Ok(vec![data]);
     }
@@ -400,4 +419,4 @@ fn is_top_level(id: u32) -> bool {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

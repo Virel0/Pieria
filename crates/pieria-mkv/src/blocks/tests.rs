@@ -65,7 +65,7 @@ fn reads_block_headers_with_one_and_two_byte_track_numbers() {
     assert!(block_header(&[0x81, 0x00], 0).is_err());
 }
 
-fn ebml_header() -> Vec<u8> {
+pub(crate) fn ebml_header() -> Vec<u8> {
     master(
         ids::EBML,
         &[text(ids::DOC_TYPE, "matroska"), u(ids::DOC_TYPE_VERSION, 4)],
@@ -73,7 +73,7 @@ fn ebml_header() -> Vec<u8> {
 }
 
 /// Track 1, video; track 2, audio whose frames had the bytes `0B 77` stripped from their start.
-fn tracks() -> Vec<u8> {
+pub(crate) fn tracks() -> Vec<u8> {
     let video = master(
         ids::TRACK_ENTRY,
         &[
@@ -111,7 +111,7 @@ fn tracks() -> Vec<u8> {
     master(ids::TRACKS, &[video, audio])
 }
 
-fn simple(track: u8, relative: i16, flags: u8, data: &[u8]) -> Vec<u8> {
+pub(crate) fn simple(track: u8, relative: i16, flags: u8, data: &[u8]) -> Vec<u8> {
     let t = relative.to_be_bytes();
     el(
         ids::SIMPLE_BLOCK,
@@ -119,7 +119,7 @@ fn simple(track: u8, relative: i16, flags: u8, data: &[u8]) -> Vec<u8> {
     )
 }
 
-fn group(track: u8, relative: i16, references: bool, data: &[u8]) -> Vec<u8> {
+pub(crate) fn group(track: u8, relative: i16, references: bool, data: &[u8]) -> Vec<u8> {
     let t = relative.to_be_bytes();
     let block = el(
         ids::BLOCK,
@@ -134,7 +134,7 @@ fn group(track: u8, relative: i16, references: bool, data: &[u8]) -> Vec<u8> {
 
 /// A file with two clusters, the second of unknown size as a live recording writes it, and
 /// after the segment's end: [`open_file`] puts it inside.
-fn file() -> Vec<u8> {
+pub(crate) fn file() -> Vec<u8> {
     let info = master(ids::INFO, &[u(ids::TIMESTAMP_SCALE, 1_000_000)]);
     let first = master(
         ids::CLUSTER,
@@ -156,7 +156,7 @@ fn file() -> Vec<u8> {
 }
 
 /// [`file`] with its segment's size made unknown, so the second cluster belongs to it.
-fn open_file() -> Vec<u8> {
+pub(crate) fn open_file() -> Vec<u8> {
     let full = file();
     let at = full
         .windows(4)

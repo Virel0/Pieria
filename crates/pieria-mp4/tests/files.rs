@@ -258,3 +258,91 @@ fn samples_in_the_movie_atom_then_in_fragments() {
         (95, 99_232, 73, 12_442)
     );
 }
+
+/// Every sample of the given tracks through `each_sample`.
+fn all_samples(name: &str, tracks: &[u32], from: Option<u64>) -> Vec<pieria_mp4::TrackSample> {
+    let file = std::fs::File::open(path(name)).unwrap();
+    let movie = read(&file, &Limits::default()).unwrap();
+    let mut out = Vec::new();
+    pieria_mp4::each_sample(&file, &movie, tracks, from, &Limits::default(), |s| {
+        out.push(s);
+        Ok(std::ops::ControlFlow::Continue(()))
+    })
+    .unwrap();
+    out
+}
+
+#[test]
+fn reads_every_samples_data_in_file_order_from_the_tables() {
+    // ffprobe lists 24 HEVC and 8 E-AC-3 packets; every size, keyframe flag, Adler-32 of the
+    // data and duration matched, apart from the last E-AC-3 frame's duration, which the
+    // file's time table gives as 1504 ticks where ffprobe says 1536.
+    let got = all_samples("hevc-eac3.mp4", &[1, 2], None);
+    let count = |t: u32| got.iter().filter(|s| s.track == t).count();
+    assert_eq!((count(1), count(2)), (24, 8));
+    assert!(
+        got.windows(2)
+            .all(|w| w[0].sample.offset < w[1].sample.offset)
+    );
+    assert!(got.iter().all(|s| s.data.len() == s.sample.size as usize));
+    let audio: Vec<_> = got.iter().filter(|s| s.track == 2).collect();
+    assert_eq!(audio.last().unwrap().duration, 1504);
+    assert!(audio[..7].iter().all(|s| s.duration == 1536));
+    let movie = open("hevc-eac3.mp4");
+    let total: u64 = got
+        .iter()
+        .filter(|s| s.track == 1)
+        .map(|s| u64::from(s.duration))
+        .sum();
+    let tables: u64 = movie.tracks[0]
+        .sample_tables
+        .times
+        .iter()
+        .map(|r| u64::from(r.count) * u64::from(r.duration))
+        .sum();
+    assert_eq!(total, tables);
+    // The first sample's data is the file's bytes at its offset.
+    let bytes = std::fs::read(path("hevc-eac3.mp4")).unwrap();
+    let first = &got[0];
+    let at = first.sample.offset as usize;
+    assert_eq!(first.data, bytes[at..at + first.data.len()]);
+}
+
+#[test]
+fn reads_fragments_samples_and_starts_where_asked() {
+    // ffprobe lists 48 H.264 and 95 AAC packets, all matching as above.
+    let got = all_samples("h264-aac-fragmented.mp4", &[1, 2], None);
+    let count = |t: u32| got.iter().filter(|s| s.track == t).count();
+    assert_eq!((count(1), count(2)), (48, 95));
+    // From the second video keyframe's offset: only what's stored from there on.
+    let keys: Vec<_> = got
+        .iter()
+        .filter(|s| s.track == 1 && s.sample.sync)
+        .collect();
+    let from = keys[1].sample.offset;
+    let rest = all_samples("h264-aac-fragmented.mp4", &[1, 2], Some(from));
+    assert_eq!(rest[0].sample, keys[1].sample);
+    assert_eq!(
+        rest.len(),
+        got.iter().filter(|s| s.sample.offset >= from).count()
+    );
+    // One track only, and a stop after the first sample.
+    assert!(
+        all_samples("h264-aac-fragmented.mp4", &[2], None)
+            .iter()
+            .all(|s| s.track == 2)
+    );
+    let file = std::fs::File::open(path("h264-aac-fragmented.mp4")).unwrap();
+    let movie = read(&file, &Limits::default()).unwrap();
+    let mut seen = 0;
+    pieria_mp4::each_sample(&file, &movie, &[1, 2], None, &Limits::default(), |_| {
+        seen += 1;
+        Ok(std::ops::ControlFlow::Break(()))
+    })
+    .unwrap();
+    assert_eq!(seen, 1);
+    let missing = pieria_mp4::each_sample(&file, &movie, &[9], None, &Limits::default(), |_| {
+        Ok(std::ops::ControlFlow::Continue(()))
+    });
+    assert!(missing.is_err());
+}

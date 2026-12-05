@@ -2,13 +2,16 @@
 //! then the samples in its fragments: nothing panics, a file that reads has nonzero time scales,
 //! samples come numbered in order, key frames come in increasing sample order, each within its
 //! track's samples, and each fragment sample belongs to a track the movie has, numbered on from
-//! that track's last.
+//! that track's last. Reading every sample's data gives each the size its tables or fragment
+//! say, from the tracks asked for.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use pieria_core::Limits;
-use pieria_mp4::{fragments, keyframes, read, samples};
+use std::ops::ControlFlow;
+
+use pieria_mp4::{each_sample, fragments, keyframes, read, samples};
 
 fuzz_target!(|data: &[u8]| {
     let Ok(movie) = read(data, &Limits::default()) else {
@@ -51,4 +54,16 @@ fuzz_target!(|data: &[u8]| {
         assert_eq!(sample.sample.number, number.saturating_add(1));
         *number = sample.sample.number;
     }
+    let ids: Vec<u32> = movie.tracks.iter().map(|t| t.id).collect();
+    let mut seen = 0u32;
+    let _ = each_sample(data, &movie, &ids, None, &Limits::default(), |s| {
+        assert!(ids.contains(&s.track));
+        assert_eq!(s.data.len() as u64, u64::from(s.sample.size));
+        seen += 1;
+        Ok(if seen < 100_000 {
+            ControlFlow::Continue(())
+        } else {
+            ControlFlow::Break(())
+        })
+    });
 });
