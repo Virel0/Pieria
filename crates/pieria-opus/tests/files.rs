@@ -110,7 +110,7 @@ fn matches_ffmpeg() {
         }
         checked += 1;
     }
-    assert_eq!(checked, 22, "every channel of every file");
+    assert_eq!(checked, 34, "every channel of every file");
 }
 
 #[test]

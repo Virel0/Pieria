@@ -18,3 +18,10 @@ and with `-c:a libopus`, both writing `-f f32le`.
 - On the 5.1 MP4 of 10 ms frames, ffmpeg's two decoders differ from each other by up to 0.012
   (an SNR of 53 dB); Pieria's decode agrees with the `libopus` one to its 16-bit grid (86 dB),
   and with the `opus` one to 109 dB on the 20 ms 5.1 Matroska file.
+- On SILK and hybrid frames, ffmpeg's two decoders part ways: the `opus` decoder's output differs
+  from the `libopus` one by SNRs of 8 to 18 dB on the SILK test files, while Pieria's SILK output
+  equals the `libopus` one sample for sample and its hybrid output agrees to the 16-bit grid.
+  The tests compare with `libopus`.
+- The `libopus` encoder's VoIP application writes SILK frames at low rates and hybrid frames
+  above; `-cutoff 6000` and `-cutoff 8000` keep it to medium and wideband SILK, and stereo at
+  40 kbit/s and up gives CELT frames.

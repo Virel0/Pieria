@@ -36,6 +36,17 @@ encode celt-2.5ms.mkv 2 stereo -application lowdelay -b:a 96k -frame_duration 2.
 encode celt-5ms.mp4 2 stereo -application lowdelay -b:a 64k -frame_duration 5
 encode celt-60ms.mkv 2 stereo -application lowdelay -b:a 48k -frame_duration 60
 encode celt-narrow.mkv 1 mono -application lowdelay -b:a 32k -cutoff 4000 -vbr off
+# SILK (the VoIP application at low rates): narrow, medium and wideband, mono and stereo, 10,
+# 20, 40 and 60 ms; then hybrid, SILK with CELT above 8 kHz, in super-wide and fullband.
+encode silk-nb.mkv 1 mono -application voip -b:a 8k
+encode silk-mb.mp4 1 mono -application voip -b:a 12k -cutoff 6000 -frame_duration 10
+encode silk-wb-stereo.mkv 2 stereo -application voip -b:a 24k -cutoff 8000
+encode silk-wb-60ms.mkv 1 mono -application voip -b:a 16k -cutoff 8000 -frame_duration 60
+encode silk-wb-40ms.mp4 2 stereo -application voip -b:a 20k -cutoff 8000 -frame_duration 40
+encode hybrid-swb.mkv 1 mono -application voip -b:a 20k -cutoff 12000
+encode hybrid-fb-stereo.mp4 2 stereo -application voip -b:a 32k
+encode hybrid-10ms.mkv 2 stereo -application voip -b:a 32k -frame_duration 10
+
 # Surround: mapping family 1, two coupled streams and two mono ones for 5.1, in both
 # containers.
 encode celt-5.1.mkv 6 5.1 -application lowdelay -b:a 256k
