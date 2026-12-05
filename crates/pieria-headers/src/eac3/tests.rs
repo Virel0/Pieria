@@ -212,3 +212,30 @@ fn reads_a_dec3_box() {
     );
     assert!(parse_dec3(&plain[..4]).is_err());
 }
+
+#[test]
+fn takes_an_ac3_frame_as_the_programs_independent_substream() {
+    // As a Blu-ray carries E-AC-3: an AC-3 frame (48 kHz, 64 words, bsid 6, 3/2 with LFE),
+    // then a dependent E-AC-3 substream adding the rear surrounds with the JOC extension.
+    let mut ac3 = pack(&[
+        (u64::from(SYNC_WORD), 16),
+        (0, 16),
+        (0, 2),
+        (0, 6),
+        (6, 5),
+        (0, 3),
+        (7, 3),
+        (0, 2),
+        (0, 2),
+        (1, 1),
+    ]);
+    ac3.resize(128, 0);
+    let mut dependent = start(1, 64, 6, 0);
+    let chanmap = location::LS | location::RS | location::LRS_RRS;
+    dependent.extend_from_slice(&[(1, 1), (u64::from(chanmap), 16), (0, 1), (0, 1)]);
+    dependent.extend_from_slice(&JOC_16);
+    let data = [ac3.clone(), frame(64, &dependent), ac3].concat();
+    let p = program(&data).unwrap();
+    assert_eq!((p.sample_rate, p.dependents, p.joc), (48_000, 1, Some(16)));
+    assert_eq!(channel_count(p.locations), 8);
+}

@@ -54,10 +54,7 @@ pub fn random_access_points<S: Source + ?Sized>(
     pid: u16,
     limits: &Limits,
 ) -> Result<Vec<AccessPoint>, Error> {
-    let framing = Framing {
-        size: usize::try_from(ts.packet_size).unwrap_or(PACKET),
-        prefix: usize::try_from(ts.prefix).unwrap_or(0),
-    };
+    let framing = Framing::of(ts);
     let mut points = Vec::new();
     walk(source, framing, 0, u64::MAX, |p, at| {
         if p.pid == pid && p.unit_start && p.random_access {
@@ -78,15 +75,25 @@ pub fn random_access_points<S: Source + ?Sized>(
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Framing {
+pub(crate) struct Framing {
     size: usize,
     prefix: usize,
+}
+
+impl Framing {
+    /// The framing of a stream already read.
+    pub(crate) fn of(ts: &TransportStream) -> Self {
+        Self {
+            size: usize::try_from(ts.packet_size).unwrap_or(PACKET),
+            prefix: usize::try_from(ts.prefix).unwrap_or(0),
+        }
+    }
 }
 
 /// Calls `each` with every packet whose start lies between `from` and `to` (and the offset of
 /// its first byte, prefix included), until it says to stop. Packets that have lost their sync
 /// byte are stepped over, as a damaged recording may hold some.
-fn walk<S: Source + ?Sized>(
+pub(crate) fn walk<S: Source + ?Sized>(
     source: &S,
     framing: Framing,
     from: u64,

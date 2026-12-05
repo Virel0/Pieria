@@ -1,5 +1,5 @@
 use super::*;
-use crate::tables::{ChunkRun, OffsetRun, TimeRun};
+use crate::tables::{ChunkRun, OffsetRun, SampleSizes, TimeRun};
 
 /// Six samples of 512 ticks: two in a chunk at byte 1000, four in a chunk at byte 5000; the
 /// first shown 1024 ticks after it's decoded; samples 1 and 4 are key frames.

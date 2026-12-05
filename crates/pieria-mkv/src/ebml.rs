@@ -180,6 +180,13 @@ fn vint(buf: &[u8], at: u64, max: usize, too_long: &'static str) -> Result<(u64,
     Ok((bytes.iter().fold(0, |v, b| (v << 8) | u64::from(*b)), width))
 }
 
+/// A variable-size integer's value at the start of `buf`, marker removed, and its width in bytes
+/// (up to eight), as a block's track number and lace sizes are coded.
+pub(crate) fn number(buf: &[u8], at: u64) -> Result<(u64, usize), Error> {
+    let (value, width) = vint(buf, at, 8, "a number longer than eight bytes")?;
+    Ok((value & data_mask(width), width))
+}
+
 /// The bits of a `width`-byte variable-size integer that hold its value.
 fn data_mask(width: usize) -> u64 {
     (1u64 << (7 * width.min(8))) - 1

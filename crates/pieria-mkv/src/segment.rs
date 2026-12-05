@@ -50,6 +50,8 @@ pub(crate) fn read<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Ma
         attachments,
         tags,
         segment_at: segment.data_at,
+        segment_end: segment.end(),
+        first_cluster: found.first_cluster,
         cues: found.cues,
     })
 }
@@ -87,6 +89,8 @@ struct Found {
     chapters: Option<Header>,
     attachments: Option<Header>,
     tags: Option<Header>,
+    /// Where the first cluster's header starts.
+    first_cluster: Option<u64>,
 }
 
 impl Found {
@@ -116,8 +120,11 @@ fn walk<S: Source + ?Sized>(source: &S, segment: &Header, limits: &Limits) -> Re
         step += 1;
         limits.elements(step, at)?;
         let header = read_header(source, at)?;
-        if header.id == ids::CLUSTER && found.info.is_some() && found.tracks.is_some() {
-            break;
+        if header.id == ids::CLUSTER {
+            found.first_cluster.get_or_insert(at);
+            if found.info.is_some() && found.tracks.is_some() {
+                break;
+            }
         }
         if header.id == ids::SEEK_HEAD {
             seeks.extend(seek_head(source, &header, segment, limits)?);

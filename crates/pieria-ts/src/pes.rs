@@ -27,6 +27,21 @@ pub(crate) fn timestamps(payload: &[u8]) -> (Option<u64>, Option<u64>) {
     }
 }
 
+/// Where the elementary stream's data starts in the PES packet starting `payload`, and the
+/// packet's declared length after its 6-byte start (0 when unbounded, as video's often is);
+/// None if `payload` doesn't start a PES packet.
+pub(crate) fn data_start(payload: &[u8]) -> Option<(usize, usize)> {
+    let [0, 0, 1, stream_id, l0, l1] = payload.first_chunk::<6>().copied()? else {
+        return None;
+    };
+    let length = usize::from(u16::from_be_bytes([l0, l1]));
+    if NO_HEADER.contains(&stream_id) {
+        return Some((6, length));
+    }
+    let header = usize::from(*payload.get(8)?);
+    Some((9 + header, length))
+}
+
 /// A 33-bit time split around marker bits: 3 bits, 15 bits, 15 bits.
 fn time([b0, b1, b2, b3, b4]: [u8; 5]) -> u64 {
     (u64::from((b0 >> 1) & 0x07) << 30)
