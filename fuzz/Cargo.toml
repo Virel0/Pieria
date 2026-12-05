@@ -88,6 +88,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "flac_encode"
+path = "fuzz_targets/flac_encode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "headers"
 path = "fuzz_targets/headers.rs"
 test = false

@@ -1,5 +1,5 @@
-//! Decoding FLAC audio to PCM, written from RFC 9639, and checking it against the MD5 checksum a
-//! stream carries, with MD5 written from RFC 1321.
+//! Decoding FLAC audio to PCM and encoding it, written from RFC 9639, and checking it against the
+//! MD5 checksum a stream carries, with MD5 written from RFC 1321.
 //!
 //! [`read`] reads a FLAC file's marker and metadata blocks, and [`each_block`] decodes its frames
 //! in order, handing each [`Block`] of audio (`pieria_core`'s) to the caller and checking the
@@ -11,11 +11,15 @@
 //! Every decoded sample is an `i32` at the stream's bit depth, 4 to 32 bits, each channel's
 //! samples together (planar); [`Block::interleave`] and [`Block::channel_f32`] give the other
 //! shapes jobs ask for. `docs/decisions/pcm-output.md` says why.
+//!
+//! An [`Encoder`] takes such blocks and hands out FLAC frames, for a native file whose start
+//! [`file_header`] writes, or for a container track whose setup [`codec_private`] gives.
 
 #![forbid(unsafe_code)]
 
 mod bits;
 mod crc;
+mod encoder;
 mod file;
 mod frame;
 mod header;
@@ -27,6 +31,9 @@ mod subframe;
 mod testing;
 mod window;
 
+pub use encoder::{
+    Encoder, Frame, STREAMINFO_AT, Settings, codec_private, file_header, stream_info_block,
+};
 pub use file::{Decoded, FlacFile, Md5Check, Metadata, each_block, read};
 pub use frame::{Block, FrameDecoder};
 pub use md5::{BlockMd5, Md5};
