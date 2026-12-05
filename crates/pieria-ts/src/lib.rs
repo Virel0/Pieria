@@ -3,15 +3,18 @@
 //! [`read`] finds the packet size, then reads packets from the start of the file until it has
 //! the program association table, every program's map and each stream's first presentation
 //! time, and from the end for each stream's latest. [`random_access_points`] walks the whole file
-//! for one stream's random access points. Scrambled (encrypted) streams are refused.
+//! for one stream's random access points, and [`first_payloads`] puts each stream's first PES
+//! packets together from the start. Scrambled (encrypted) streams are refused.
 
 #![forbid(unsafe_code)]
 
 mod packet;
+mod payloads;
 mod pes;
 mod psi;
 mod scan;
 
+pub use payloads::{Payload, first_payloads};
 pub use scan::{random_access_points, read};
 
 #[cfg(test)]

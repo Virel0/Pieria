@@ -1,11 +1,12 @@
-//! Time rescaling and reading from a byte slice, with every value taken from the input: nothing
-//! panics, a time base rescaled to itself is unchanged, and an exact read succeeds exactly when
-//! the slice holds the bytes asked for.
+//! Time rescaling and reading from a byte slice, directly and through a buffered window, with
+//! every value taken from the input: nothing panics, a time base rescaled to itself is
+//! unchanged, an exact read succeeds exactly when the slice holds the bytes asked for, and a
+//! buffered read gives the same bytes as a direct one.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use pieria_core::{Error, TimeBase, read_exact_at};
+use pieria_core::{Buffered, Error, Source, TimeBase, read_exact_at};
 
 fn u32_at(input: &[u8], at: usize) -> u32 {
     let mut bytes = [0; 4];
@@ -35,5 +36,15 @@ fuzz_target!(|input: &[u8]| {
             assert!(!fits && at <= data.len().max(offset as usize) as u64)
         }
         Err(e) => panic!("a byte slice can only run out: {e}"),
+    }
+
+    let buffered = Buffered::new(data);
+    for i in 0..8 {
+        let at = u64::from(u32_at(input, 24 + 4 * i) % 200_000);
+        let mut direct = vec![0; (i * 37) % 300];
+        let mut through = direct.clone();
+        let n = data.read_at(at, &mut direct).unwrap();
+        let m = buffered.read_at(at, &mut through).unwrap();
+        assert_eq!(direct[..n], through[..m]);
     }
 });

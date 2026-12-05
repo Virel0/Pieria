@@ -312,27 +312,43 @@ pub fn parse_dec3(data: &[u8]) -> Result<Eac3Config, Error> {
 }
 
 /// Puts together the program whose independent substream starts `data`, from the dependent
-/// frames that follow it up to the next independent one or the end of `data`.
+/// frames that follow it up to the next independent one or the end of `data`. An AC-3 frame
+/// counts as independent substream 0 (E.1.3.1.2), as Blu-ray discs carry E-AC-3: an AC-3 frame,
+/// then the dependent substreams that add to it.
 pub fn program(data: &[u8]) -> Result<Eac3Program, Error> {
-    let first = eac3_at(data, 0)?;
-    if !first.independent() {
-        return Err(invalid(
-            "an E-AC-3 program starting with a dependent substream",
-        ));
-    }
-    let mut p = Eac3Program {
-        sample_rate: first.sample_rate,
-        locations: first.locations(),
-        dependents: 0,
-        joc: first.joc,
-        additional_info_read: first.additional_info_read,
-    };
-    let mut pos = first.size;
-    while pos < data.len() {
-        let f = eac3_at(data, pos)?;
-        if f.independent() {
-            break;
+    let (mut p, first_size) = match parse_syncframe(data)? {
+        SyncFrame::Ac3(f) => (
+            Eac3Program {
+                sample_rate: f.sample_rate,
+                locations: f.locations(),
+                dependents: 0,
+                joc: None,
+                additional_info_read: true,
+            },
+            f.size,
+        ),
+        SyncFrame::Eac3(f) if f.independent() => (
+            Eac3Program {
+                sample_rate: f.sample_rate,
+                locations: f.locations(),
+                dependents: 0,
+                joc: f.joc,
+                additional_info_read: f.additional_info_read,
+            },
+            f.size,
+        ),
+        SyncFrame::Eac3(_) => {
+            return Err(invalid(
+                "an E-AC-3 program starting with a dependent substream",
+            ));
         }
+    };
+    let mut pos = first_size;
+    while let Some(rest) = data.get(pos..).filter(|r| !r.is_empty()) {
+        let f = match parse_syncframe(rest)? {
+            SyncFrame::Eac3(f) if !f.independent() => f,
+            _ => break,
+        };
         p.locations |= f.locations();
         p.dependents = p.dependents.saturating_add(1);
         p.joc = f.joc.or(p.joc);
@@ -340,19 +356,6 @@ pub fn program(data: &[u8]) -> Result<Eac3Program, Error> {
         pos = pos.saturating_add(f.size);
     }
     Ok(p)
-}
-
-/// The E-AC-3 frame at `pos` in `data`.
-fn eac3_at(data: &[u8], pos: usize) -> Result<Eac3Frame, Error> {
-    let at = u64::try_from(pos).unwrap_or(u64::MAX);
-    match parse_syncframe(data.get(pos..).unwrap_or_default()) {
-        Ok(SyncFrame::Eac3(f)) => Ok(f),
-        Ok(SyncFrame::Ac3(_)) => Err(Error::Invalid {
-            at,
-            what: "an AC-3 frame among E-AC-3 frames",
-        }),
-        Err(e) => Err(e),
-    }
 }
 
 /// Reads a flag and, if it's set, steps over the `n` bits it announces.

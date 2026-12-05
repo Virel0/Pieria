@@ -1,0 +1,122 @@
+use super::*;
+use crate::{Program, Stream};
+
+/// A transport packet of `pid` carrying `payload` (up to 184 bytes), padded to 188 bytes with
+/// an adaptation field of stuffing in front of it when the payload is shorter.
+fn packet(pid: u16, unit_start: bool, scrambled: bool, payload: &[u8]) -> Vec<u8> {
+    let full = payload.len() == 184;
+    let mut p = vec![
+        0x47,
+        (u8::from(unit_start) << 6) | u8::try_from(pid >> 8).unwrap(),
+        u8::try_from(pid & 0xFF).unwrap(),
+        if scrambled { 0x80 } else { 0 } | if full { 0x10 } else { 0x30 },
+    ];
+    if !full {
+        let field = 183 - payload.len();
+        p.push(u8::try_from(field).unwrap());
+        if field > 0 {
+            p.push(0);
+            p.extend(std::iter::repeat_n(0xFF, field - 1));
+        }
+    }
+    p.extend_from_slice(payload);
+    assert_eq!(p.len(), 188);
+    p
+}
+
+/// The start of a PES packet of `stream_id` declaring `length`, with a PTS of 90000.
+fn pes_start(stream_id: u8, length: u16) -> Vec<u8> {
+    let l = length.to_be_bytes();
+    vec![
+        0, 0, 1, stream_id, l[0], l[1], 0x80, 0x80, 5, 0x21, 0, 0x05, 0xBF, 0x21,
+    ]
+}
+
+fn stream(pid: u16) -> Stream {
+    Stream {
+        pid,
+        stream_type: 0x1B,
+        language: None,
+        registration: None,
+        descriptors: Vec::new(),
+        first_pts: None,
+        last_pts: None,
+    }
+}
+
+fn ts(pids: &[u16]) -> TransportStream {
+    TransportStream {
+        packet_size: 188,
+        prefix: 0,
+        programs: vec![Program {
+            number: 1,
+            map_pid: 0x1000,
+            clock_pid: pids[0],
+            streams: pids.iter().map(|&p| stream(p)).collect(),
+        }],
+    }
+}
+
+#[test]
+fn puts_packets_together_and_ends_them_by_length_or_the_next_start() {
+    let mut file = Vec::new();
+    // Audio: declared length 8 (3 header bytes, 5 timestamp bytes) plus 300 bytes of data,
+    // across three packets.
+    let mut start = pes_start(0xC0, 8 + 300);
+    start.extend(std::iter::repeat_n(0xAA, 100));
+    file.extend(packet(0x101, true, false, &start));
+    file.extend(packet(0x101, false, false, &[0xAA; 184]));
+    file.extend(packet(0x101, false, false, &[0xAA; 16]));
+    // Video: unbounded, ended by the next start; a scrambled packet between is left out.
+    let mut video = pes_start(0xE0, 0);
+    video.extend_from_slice(&[0, 0, 0, 1, 0x09, 0xF0]);
+    file.extend(packet(0x100, true, false, &video));
+    file.extend(packet(0x100, false, true, &[0xEE; 50]));
+    file.extend(packet(0x100, false, false, &[0x65; 20]));
+    file.extend(packet(0x100, true, false, &pes_start(0xE0, 0)));
+    file.extend(packet(0x101, true, false, &pes_start(0xC0, 8)));
+
+    let got = first_payloads(&file, &ts(&[0x100, 0x101]), 1, &Limits::default()).unwrap();
+    assert_eq!(got.len(), 2);
+    let audio = &got[0];
+    assert_eq!(
+        (audio.pid, audio.offset, audio.pts),
+        (0x101, 0, Some(90_000))
+    );
+    assert_eq!(audio.data, vec![0xAA; 300]);
+    let video = &got[1];
+    assert_eq!((video.pid, video.offset), (0x100, 3 * 188));
+    assert_eq!(video.data.len(), 6 + 20);
+    assert_eq!(&video.data[..6], &[0, 0, 0, 1, 0x09, 0xF0]);
+}
+
+#[test]
+fn keeps_as_many_per_stream_as_asked() {
+    let mut file = Vec::new();
+    for i in 0..4u8 {
+        let mut start = pes_start(0xC0, 9);
+        start.push(i);
+        file.extend(packet(0x101, true, false, &start));
+    }
+    let got = first_payloads(&file, &ts(&[0x101]), 3, &Limits::default()).unwrap();
+    let firsts: Vec<_> = got.iter().map(|p| p.data.clone()).collect();
+    assert_eq!(firsts, [vec![0], vec![1], vec![2]]);
+}
+
+#[test]
+fn reads_real_h264_and_aac_payloads() {
+    let file = std::fs::File::open(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files/h264-aac.ts"),
+    )
+    .unwrap();
+    let ts = crate::read(&file, &Limits::default()).unwrap();
+    let got = first_payloads(&file, &ts, 2, &Limits::default()).unwrap();
+    let streams = &ts.programs[0].streams;
+    let video = got.iter().find(|p| p.pid == streams[0].pid).unwrap();
+    let audio = got.iter().find(|p| p.pid == streams[1].pid).unwrap();
+    // H.264 in Annex B form starts with a start code; AAC in ADTS with its sync word.
+    assert!(video.data.starts_with(&[0, 0, 0, 1]) || video.data.starts_with(&[0, 0, 1]));
+    assert_eq!(audio.data[0..2], [0xFF, 0xF1]);
+    assert_eq!(video.pts, streams[0].first_pts);
+    assert_eq!(got.iter().filter(|p| p.pid == audio.pid).count(), 2);
+}

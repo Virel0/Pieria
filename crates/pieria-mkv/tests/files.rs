@@ -8,7 +8,10 @@
 )]
 
 use pieria_core::Limits;
-use pieria_mkv::{DocType, Interlacing, Matroska, TagValue, TrackKind, read, read_cues};
+use pieria_mkv::{
+    DocType, Interlacing, Matroska, TagValue, TrackKind, first_frames, keyframe_timestamps, read,
+    read_cues,
+};
 
 fn open(name: &str) -> Matroska {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -182,4 +185,66 @@ fn every_cue_points_at_a_cluster_holding_its_track() {
         assert_eq!(header, [0x1F, 0x43, 0xB6, 0x75], "cue at {}", cue.time);
         assert!(mkv.tracks.iter().any(|t| t.number == cue.track));
     }
+}
+
+fn file(name: &str) -> std::fs::File {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/files")
+        .join(name);
+    std::fs::File::open(path).unwrap()
+}
+
+#[test]
+fn frames_agree_with_ffprobes_packets() {
+    // ffprobe's first packets: audio pts -21 size 84, video pts 0 size 1239 key, audio pts 0
+    // size 124, video pts 42 size 9 (milliseconds). ffprobe takes each track's CodecDelay off
+    // its blocks' timestamps; the frames keep the timestamps as stored, so the audio's are
+    // ffprobe's plus the AAC encoder's 21.333 ms, rounded as ffprobe rounds them.
+    let f = file("h264-aac-srt.mkv");
+    let mkv = read(&f, &Limits::default()).unwrap();
+    let (video, audio) = (mkv.tracks[0].number, mkv.tracks[1].number);
+    assert_eq!(mkv.tracks[1].codec_delay_ns, 21_333_333);
+    let got = first_frames(&f, &mkv, &[video, audio], 2, &Limits::default()).unwrap();
+    let summary: Vec<_> = got
+        .iter()
+        .map(|f| (f.track == video, f.timestamp, f.data.len(), f.keyframe))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            (false, -21 + 21, 84, true),
+            (true, 0, 1239, true),
+            (false, 21, 124, true),
+            (true, 42, 9, false),
+        ]
+    );
+    // The video frame is length-prefixed H.264: its NAL units end exactly at its end.
+    let frame = &got[1].data;
+    let mut at = 0;
+    while at < frame.len() {
+        at += 4 + u32::from_be_bytes(frame[at..at + 4].try_into().unwrap()) as usize;
+    }
+    assert_eq!(at, frame.len());
+
+    // ffprobe: 48 audio packets, every one a keyframe.
+    let all = first_frames(&f, &mkv, &[audio], 1000, &Limits::default()).unwrap();
+    assert_eq!(all.len(), 48);
+}
+
+#[test]
+fn keyframes_agree_with_ffprobes_packets() {
+    // ffprobe: one keyframe in each video stream, at 0; every Opus packet a keyframe.
+    for name in ["h264-aac-srt.mkv", "av1-opus.webm", "hevc-hdr10.mkv"] {
+        let f = file(name);
+        let mkv = read(&f, &Limits::default()).unwrap();
+        let video = mkv.tracks[0].number;
+        let keys = keyframe_timestamps(&f, &mkv, video, &Limits::default()).unwrap();
+        assert_eq!(keys, [0], "{name}");
+    }
+    // The first Opus packet's pts is -7 to ffprobe: 0 as stored, less the 6.5 ms CodecDelay.
+    let f = file("av1-opus.webm");
+    let mkv = read(&f, &Limits::default()).unwrap();
+    assert_eq!(mkv.tracks[1].codec_delay_ns, 6_500_000);
+    let opus = keyframe_timestamps(&f, &mkv, mkv.tracks[1].number, &Limits::default()).unwrap();
+    assert_eq!((opus.len(), opus[0]), (51, 0));
 }

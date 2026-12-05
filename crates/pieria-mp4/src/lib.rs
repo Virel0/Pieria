@@ -5,8 +5,9 @@
 //! [`read`] walks the file's top-level atoms by their headers, reads the movie atom whole within
 //! the [`Limits`], and returns its tracks: their timing, edits, language, handler and sample
 //! descriptions, with each codec's configuration atoms (such as `avcC`, `hvcC`, `dvcC` or
-//! `dOps`) kept as they are, and their sample tables. [`keyframes`] works out where playback
-//! can start from those tables. The media data is never read.
+//! `dOps`) kept as they are, and their sample tables. [`samples`] walks those tables to each
+//! sample's times and place in the file, and [`keyframes`] keeps the ones playback can start
+//! from. The media data itself is never read here.
 //!
 //! Version 1 headers (64-bit times, as used for very long files) aren't described by these
 //! specifications, so they're refused as unsupported; so are QuickTime's version 1 and 2 sound
@@ -18,6 +19,7 @@ mod atom;
 mod entry;
 mod keyframes;
 mod movie;
+mod samples;
 mod tables;
 mod track;
 
@@ -26,6 +28,7 @@ pub use entry::{Entry, EntryKind, ExtraAtom};
 pub use keyframes::{Keyframe, keyframes};
 pub use movie::Movie;
 use pieria_core::{Error, Limits, Source};
+pub use samples::{Sample, Samples, samples};
 pub use tables::{ChunkRun, OffsetRun, SampleSizes, SampleTables, TimeRun};
 pub use track::{Edit, Language, Track};
 

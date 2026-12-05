@@ -4,11 +4,14 @@
 //! tracks, chapters, tags, and the list of attached files. Only the elements that hold those are
 //! read whole, within the [`Limits`]; everything else, the clusters of audio and video above
 //! all, is stepped over by its size. The cues ([`read_cues`]) and an attachment's bytes
-//! ([`read_attachment`]) are read only when asked for.
+//! ([`read_attachment`]) are read only when asked for, and so are the clusters' frames: the
+//! first few of chosen tracks ([`first_frames`]), or every keyframe's timestamp for a file
+//! without cues ([`keyframe_timestamps`]).
 
 #![forbid(unsafe_code)]
 
 mod attachments;
+mod blocks;
 mod chapters;
 mod cues;
 mod ebml;
@@ -21,6 +24,7 @@ mod tags;
 mod tracks;
 
 pub use attachments::{Attachment, read_attachment};
+pub use blocks::{Frame, first_frames, keyframe_timestamps};
 pub use chapters::{Chapter, ChapterTitle, Edition};
 pub use cues::CuePoint;
 pub use header::DocType;
@@ -49,6 +53,10 @@ pub struct Matroska {
     pub tags: Vec<Tag>,
     /// Where the segment's data starts: positions inside the segment count from here.
     segment_at: u64,
+    /// Where the segment ends, if its size is known.
+    segment_end: Option<u64>,
+    /// Where the first cluster starts, if the walk reached one.
+    first_cluster: Option<u64>,
     /// Where the cues are, if the file has them.
     cues: Option<ebml::Header>,
 }

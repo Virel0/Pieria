@@ -84,6 +84,13 @@ pub(crate) const BIT_DEPTH: u32 = 0x6264;
 
 // More top-level elements (section 5.1).
 pub(crate) const CLUSTER: u32 = 0x1F43_B675;
+
+// A cluster's children (section 5.1.3).
+pub(crate) const CLUSTER_TIMESTAMP: u32 = 0xE7;
+pub(crate) const SIMPLE_BLOCK: u32 = 0xA3;
+pub(crate) const BLOCK_GROUP: u32 = 0xA0;
+pub(crate) const BLOCK: u32 = 0xA1;
+pub(crate) const REFERENCE_BLOCK: u32 = 0xFB;
 pub(crate) const CUES: u32 = 0x1C53_BB6B;
 pub(crate) const ATTACHMENTS: u32 = 0x1941_A469;
 pub(crate) const CHAPTERS: u32 = 0x1043_A770;
