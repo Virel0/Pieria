@@ -9,6 +9,8 @@
 
 use pieria_core::Error;
 
+use crate::simd::Far;
+
 /// What a subframe's samples are held as: `i32`, or `i64` for the 33 bits of a 32-bit stream's
 /// side channel.
 pub(crate) trait Sample: Copy + Default + Into<i64> {
@@ -260,22 +262,25 @@ fn pair_loop<const N: usize>(
     };
     let mut first = Chain::<i32, N>::new(a, ca, pa.shift, pa.range);
     let mut second = Chain::<i32, N>::new(b, cb, pb.shift, pb.range);
+    let (fa, fb) = (
+        ca.get(..N.saturating_sub(4)).unwrap_or_default(),
+        cb.get(..N.saturating_sub(4)).unwrap_or_default(),
+    );
     for i in N..a.len().min(b.len()) {
-        let window = i + 1 - N..=i;
-        let (Some((x, before)), Some((y, after))) = (
-            a.get_mut(window.clone()).and_then(|w| w.split_last_mut()),
-            b.get_mut(window).and_then(|w| w.split_last_mut()),
-        ) else {
+        let ((ha, ra), (hb, rb)) = (a.split_at_mut(i), b.split_at_mut(i));
+        let (Some(x), Some(y)) = (ra.first_mut(), rb.first_mut()) else {
             break;
         };
-        first.step(x, before)?;
-        second.step(y, after)?;
+        first.step(x, far_sum(ha, fa))?;
+        second.step(y, far_sum(hb, fb))?;
     }
     Ok(())
 }
 
 /// What a linear prediction is summed in: `i32` where the sums are known to fit, else `i64`.
 trait Sum: Copy + Default + From<i32> + Into<i64> + std::iter::Sum {
+    /// Whether this is `i32`.
+    const NARROW: bool;
     /// `v`, which the caller knows fits.
     fn narrow(v: i64) -> Self;
     /// `self + a * b`.
@@ -287,6 +292,7 @@ trait Sum: Copy + Default + From<i32> + Into<i64> + std::iter::Sum {
 macro_rules! sum {
     ($t:ty) => {
         impl Sum for $t {
+            const NARROW: bool = size_of::<$t>() == 4;
             #[inline(always)]
             fn narrow(v: i64) -> Self {
                 v as $t
@@ -317,13 +323,53 @@ fn lpc_loop<S: Sample + Into<A>, A: Sum, const N: usize>(
         return Ok(());
     };
     let mut chain = Chain::<A, N>::new(out, c, shift, range);
-    for i in N..out.len() {
-        let Some((x, before)) = out.get_mut(i + 1 - N..=i).and_then(|w| w.split_last_mut()) else {
-            break;
-        };
-        chain.step(x, before)?;
+    let far = c.get(..N.saturating_sub(4)).unwrap_or_default();
+    // Where vector units take them, the far sums of all but the first few samples are worked
+    // out on them, from a window of samples a little wider than the far ones.
+    let simd = S::as_i32_ref(out).and(Far::new(far, range.bits(), A::NARROW));
+    let width = far.len().next_multiple_of(8);
+    let start = simd.map_or(out.len(), |_| (width + 2).clamp(N, out.len()));
+    for i in N..start {
+        let (head, rest) = out.split_at_mut(i);
+        let Some(x) = rest.first_mut() else { break };
+        chain.step(x, far_sum(head, far))?;
+    }
+    match (simd, S::as_i32(out)) {
+        (Some(simd), Some(out)) if simd.split() => far_loop::<A, N, true>(chain, out, start, simd),
+        (Some(simd), Some(out)) => far_loop::<A, N, false>(chain, out, start, simd),
+        _ => Ok(()),
+    }
+}
+
+/// The rest of [`lpc_loop`], from sample `start` on, with far sums from the vector units, the
+/// samples split if `HALVES`.
+#[inline(always)]
+fn far_loop<A: Sum, const N: usize, const HALVES: bool>(
+    mut chain: Chain<A, N>,
+    out: &mut [i32],
+    start: usize,
+    simd: Far,
+) -> Result<(), Error> {
+    let width = N.saturating_sub(4).next_multiple_of(8);
+    for i in start..out.len() {
+        let (head, rest) = out.split_at_mut(i);
+        let Some(x) = rest.first_mut() else { break };
+        let window = head.get(i - 2 - width..i - 2).unwrap_or_default();
+        chain.step(x, A::narrow(simd.sum::<HALVES>(window)))?;
     }
     Ok(())
+}
+
+/// The sum over the samples 5 to `N` places before the sample after next, for a channel whose
+/// samples before the next are `head`: `far` holds those samples' coefficients.
+#[inline(always)]
+fn far_sum<S: Copy + Into<A>, A: Sum>(head: &[S], far: &[i32]) -> A {
+    let end = head.len().saturating_sub(2);
+    dot(
+        head.get(end.saturating_sub(far.len())..end)
+            .unwrap_or_default(),
+        far,
+    )
 }
 
 /// One channel's linear prediction of order `N`, summed in `A`, one sample at a time.
@@ -335,8 +381,6 @@ fn lpc_loop<S: Sample + Into<A>, A: Sum, const N: usize>(
 /// stored. Carrying that sum from one step to the next keeps the compiler from folding the
 /// newest samples into its vector sum, which would put that sum on the wait.
 struct Chain<A, const N: usize> {
-    /// The coefficients, the oldest sample's first.
-    c: [i32; N],
     /// The coefficients of the samples 1 to 4 places back.
     near: [A; 4],
     shift: u32,
@@ -357,7 +401,6 @@ impl<A: Sum, const N: usize> Chain<A, N> {
         let sample = |j: usize| -> A { out.get(j).map_or(A::default(), |&s| Into::<A>::into(s)) };
         let far = c.get(..N.saturating_sub(4)).unwrap_or_default();
         Self {
-            c,
             near: [tap(1), tap(2), tap(3), tap(4)],
             shift,
             range,
@@ -371,9 +414,10 @@ impl<A: Sum, const N: usize> Chain<A, N> {
         }
     }
 
-    /// Adds its prediction to the residual `x`, given the `N - 1` samples before it.
+    /// Adds its prediction to the residual `x`, given the far sum of the sample after next
+    /// (see [`far_sum`]).
     #[inline(always)]
-    fn step<S: Sample + Into<A>>(&mut self, x: &mut S, before: &[S]) -> Result<(), Error> {
+    fn step<S: Sample>(&mut self, x: &mut S, far: A) -> Result<(), Error> {
         let [c1, c2, c3, c4] = self.near;
         let h = self.h;
         let prediction: i64 = self.partial.mul_add(c1, h[0]).shr(self.shift).into();
@@ -384,8 +428,7 @@ impl<A: Sum, const N: usize> Chain<A, N> {
             .mul_add(c2, h[0])
             .mul_add(c3, h[1])
             .mul_add(c4, h[2]);
-        let far = self.c.get(..N.saturating_sub(4)).unwrap_or_default();
-        self.far_next = dot(before.get(1..).unwrap_or_default(), far);
+        self.far_next = far;
         self.h = [A::narrow(v), h[0], h[1]];
         Ok(())
     }

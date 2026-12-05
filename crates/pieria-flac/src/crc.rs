@@ -17,9 +17,18 @@ pub(crate) fn crc8(data: &[u8]) -> u8 {
     })
 }
 
-/// The CRC-16 of `data`.
+/// The CRC-16 of `data`: by carry-less multiplication where the processor has it and `data`
+/// is long enough (see [`crate::simd`]), else by the tables.
 pub(crate) fn crc16(data: &[u8]) -> u16 {
-    let mut crc = 0u16;
+    match crate::simd::fold_crc16(data) {
+        Some((folded, tail)) => crc16_by_table(tail, crc16_by_table(&folded, 0)),
+        None => crc16_by_table(data, 0),
+    }
+}
+
+/// The CRC-16 of `data` by the tables, starting from `crc`, as if the data before it had left
+/// that.
+pub(crate) fn crc16_by_table(data: &[u8], mut crc: u16) -> u16 {
     let (chunks, rest) = data.as_chunks::<16>();
     let table = |k: usize, v: u8| {
         CRC16

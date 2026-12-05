@@ -13,7 +13,11 @@ since ffmpeg's encoder writes it and ffmpeg's and libFLAC's decoders take it
 Arithmetic can't overflow on any input: subframes are held as `i32`, or `i64` for the 33-bit
 side channel of 32-bit audio; residuals are below 2^31; predictions are summed in `i64`, or in
 `i32` when the coefficients' sizes added up times the largest sample of the subframe's depth
-fit 32 bits. A frame's buffers are sized through `Limits::max_allocation`.
+fit 32 bits. A frame's buffers are sized through `Limits::max_allocation`. All of a frame's
+subframes are read before any is predicted, so two channels' predictions run side by side.
+The frame CRC and the terms of each prediction five or more samples back use vector or
+carry-less multiply instructions where the processor has them, giving the same numbers as the
+scalar code (`simd.md`).
 
 A FLAC file is read as the RFC lays it out: the `fLaC` marker, STREAMINFO first, then any other
 metadata blocks, which are listed by type and place (padding aside) for the host to read, then
