@@ -95,7 +95,8 @@ impl Codec {
             "S_TEXT/UTF8" | "S_TEXT/ASCII" => Self::SubRip,
             "S_TEXT/ASS" | "S_ASS" => Self::Ass,
             "S_TEXT/SSA" | "S_SSA" => Self::Ssa,
-            "S_TEXT/WEBVTT" => Self::WebVtt,
+            // WebM's name for WebVTT, which ffmpeg writes.
+            "S_TEXT/WEBVTT" | "D_WEBVTT/SUBTITLES" | "D_WEBVTT/CAPTIONS" => Self::WebVtt,
             "S_HDMV/PGS" => Self::Pgs,
             "S_VOBSUB" => Self::VobSub,
             "S_DVBSUB" => Self::DvbSub,
@@ -149,5 +150,18 @@ impl Codec {
             self,
             Self::SubRip | Self::Ass | Self::Ssa | Self::WebVtt | Self::MovText
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_webms_webvtt_as_webvtt() {
+        for id in ["S_TEXT/WEBVTT", "D_WEBVTT/SUBTITLES", "D_WEBVTT/CAPTIONS"] {
+            assert_eq!(Codec::from_matroska(id), Codec::WebVtt, "{id}");
+            assert!(Codec::from_matroska(id).is_text());
+        }
     }
 }

@@ -14,9 +14,23 @@ long-standing maintainer with releases through 2026, no network, file or environ
 their code, build scripts that only read Cargo's variables and the compiler's version, and unsafe
 code only in number formatting, byte search (memchr) and the macro parser (syn).
 
+`pieria subtitles FILE [STREAM] --to webvtt|ass|original` writes a text subtitle track to
+standard output as WebVTT, as ASS, or, for an ASS or SSA track, as its own script (what Melete
+gets from ffmpeg's `-c:s copy -f ass`). FILE is a subtitle file (SubRip, ASS, SSA or WebVTT,
+told by its first lines), whose only stream is 0, or a Matroska or MP4 file, where STREAM is the
+stream's place in the probe's report, as `keyframes` takes it, and by default its first
+subtitle stream; its times count from the file's start (`Report::start_ns`), as ffmpeg's
+conversion gives them. A stream that isn't text subtitles, or `original` for a track that isn't
+ASS or SSA, gives status 4. `pieria fonts FILE [DIR]` prints the fonts attached to a Matroska
+file as a JSON array of `index`, `file_name`, `mime_type` and `size`, the fields of Melete's own
+list, and with DIR also saves each there as `font{index}`; a file without attachments gives
+`[]`.
+
 Why: Melete starts Pieria as a separate process, as it does ffmpeg, so a crash or a hostile file
 can't take the server down, and it needs to tell from the status alone whether to fall back to
-ffprobe. Writing JSON by hand for every type would duplicate serde, which Melete already depends
-on, and the same types on both sides keep the server and the engine agreeing on one description.
+ffprobe or ffmpeg. The subtitle and font commands take the places of Melete's ffmpeg runs one
+for one, so their output is what Melete already stores and serves. Writing JSON by hand for
+every type would duplicate serde, which Melete already depends on, and the same types on both
+sides keep the server and the engine agreeing on one description.
 
 Date: 2026-12-05

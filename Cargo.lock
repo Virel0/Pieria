@@ -30,7 +30,10 @@ name = "pieria-cli"
 version = "0.0.0"
 dependencies = [
  "pieria-core",
+ "pieria-mkv",
+ "pieria-mp4",
  "pieria-probe",
+ "pieria-subs",
  "serde",
  "serde_json",
 ]
