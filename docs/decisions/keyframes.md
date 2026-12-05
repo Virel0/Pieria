@@ -20,6 +20,12 @@ by the largest negative offset (83 ms in a test file), and fragmented files with
 get presentation times later by it (42 ms). Pieria gives the file's own times, so a host
 comparing with ffprobe must allow for that shift.
 
+ffmpeg also flags as keyframes, in MP4, pictures the sync samples leave out: in a public 720p
+H.264 encode, 22 non-IDR pictures made only of I-slices, on top of the 143 sync samples. Pieria
+keeps to the sync samples, the encoder's own list, which it reads without touching the media
+data. A file ffmpeg remuxes to a transport stream marks all 165 as random access points, and
+Pieria lists all 165 there.
+
 Why: Melete cuts copied video at keyframes and needs their times on one timeline with the
 file's start. Listing them from the index is what makes it fast: on every sample file and test
 file checked, the lists matched ffprobe's keyframe packets, apart from the cases above, in about
