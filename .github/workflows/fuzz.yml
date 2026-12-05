@@ -32,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [ac3, bit_reader, core, flac, headers, inflate, mkv, mp4, pcm, probe, remux, subs, ts]
+        target: [ac3, bit_reader, core, dts, flac, headers, inflate, mkv, mp4, pcm, probe, remux, subs, ts]
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -65,7 +65,7 @@ jobs:
       - name: Seed the corpus with the test files
         # Targets with test files start from them, so they reach deep into real data at once.
         # The probe has none of its own, so it starts from the files of the crates it reads with.
-        if: contains(fromJSON('["ac3", "flac", "headers", "inflate", "mkv", "mp4", "pcm", "probe", "remux", "subs", "ts"]'), matrix.target)
+        if: contains(fromJSON('["ac3", "dts", "flac", "headers", "inflate", "mkv", "mp4", "pcm", "probe", "remux", "subs", "ts"]'), matrix.target)
         env:
           TARGET: ${{ matrix.target }}
         run: |
