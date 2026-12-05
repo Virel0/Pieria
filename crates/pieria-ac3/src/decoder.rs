@@ -16,7 +16,7 @@ use crate::mantissa::{self, Dither, Groups};
 use crate::side::{self, Context};
 use crate::state::{CPL, LFE, MAX_FULL, SETS, State};
 use crate::tables::{BAP, FAST_GAIN};
-use unit::Unit;
+pub(crate) use unit::Unit;
 
 /// The most blocks in a frame.
 const BLOCKS: usize = 6;
@@ -147,6 +147,29 @@ impl Decoder {
         let unit = Unit::find(data)?;
         self.decode_unit(data, &unit)
     }
+
+    /// Decodes the frames `unit` found at the start of `data`, as [`Decoder::decode`] does
+    /// after finding them.
+    pub(crate) fn decode_found(
+        &mut self,
+        data: &[u8],
+        unit: &Unit,
+    ) -> Result<(Frame<'_>, usize), Error> {
+        self.decode_unit(data, unit)
+    }
+
+    /// Trades the buffer the last decoded frame's samples are in for `other`, so they can be
+    /// kept without a copy; the next frame decodes into what was `other`.
+    pub(crate) fn swap_samples(&mut self, other: &mut Vec<f32>) {
+        std::mem::swap(&mut self.samples, other);
+    }
+}
+
+/// How many bytes [`Decoder::decode`] would take from the start of `data` if it decoded: the
+/// sync frame there and, for E-AC-3, the substreams that go with it, found from their headers
+/// alone. For splitting a raw stream into what each call decodes, as reading ahead does.
+pub fn frame_len(data: &[u8]) -> Result<usize, Error> {
+    Ok(Unit::find(data)?.len)
 }
 
 /// A `dialnorm` code as decibels below full scale: the reserved 0 stands for 31 (4.4.2.8).

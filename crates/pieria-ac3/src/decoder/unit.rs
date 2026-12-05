@@ -24,17 +24,17 @@ const CODED: usize = 6;
 type Slots = [Option<usize>; CODED];
 
 /// The frames one call decodes.
-pub(super) struct Unit {
+pub(crate) struct Unit {
     /// Each substream of programme 0: where it starts in the data, and its header.
     parts: [Option<(usize, SyncFrame)>; PARTS],
     /// The bytes all the frames take, other programmes' included.
-    len: usize,
+    pub(crate) len: usize,
 }
 
 impl Unit {
     /// Finds the frames that start `data`: a whole AC-3 or E-AC-3 frame, then any E-AC-3
     /// substreams that go with it, up to the next independent substream 0.
-    pub(super) fn find(data: &[u8]) -> Result<Self, Error> {
+    pub(crate) fn find(data: &[u8]) -> Result<Self, Error> {
         let first = parse_syncframe(data)?;
         if let SyncFrame::Eac3(f) = first
             && (f.stream_type == 1 || f.substream_id != 0)
