@@ -1,4 +1,5 @@
 use super::*;
+use pieria_core::Threads;
 
 fn args(list: &[&str]) -> Vec<OsString> {
     list.iter().map(OsString::from).collect()
@@ -70,6 +71,22 @@ fn reads_remux_options_and_refuses_ones_it_cant_use() {
     ] {
         assert_eq!(remux::options(&args(bad)), None, "{bad:?}");
     }
+}
+
+#[test]
+fn a_thread_that_fails_hands_the_job_to_another_tool() {
+    assert_eq!(failure(Error::Thread).code, 4);
+}
+
+#[test]
+fn reads_how_many_threads_a_remux_may_use() {
+    let base = ["in", "out", "--video", "0", "--starts", "0"];
+    let with = |extra: &[&str]| remux::options(&args(&[&base[..], extra].concat()));
+    assert_eq!(with(&[]).unwrap().threads, Threads::default());
+    assert_eq!(with(&["--threads", "1"]).unwrap().threads, Threads::ONE);
+    assert_eq!(with(&["--threads", "3"]).unwrap().threads.get(), 3);
+    assert_eq!(with(&["--threads", "0"]), None);
+    assert_eq!(with(&["--threads", "many"]), None);
 }
 
 #[test]

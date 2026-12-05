@@ -27,6 +27,7 @@ pieria-loudness = { path = "../crates/pieria-loudness" }
 pieria-mkv = { path = "../crates/pieria-mkv" }
 pieria-mp4 = { path = "../crates/pieria-mp4" }
 pieria-ogg = { path = "../crates/pieria-ogg" }
+pieria-opus = { path = "../crates/pieria-opus" }
 pieria-pcm = { path = "../crates/pieria-pcm" }
 pieria-probe = { path = "../crates/pieria-probe", features = ["serde"] }
 pieria-remux = { path = "../crates/pieria-remux" }
@@ -171,6 +172,27 @@ bench = false
 [[bin]]
 name = "ogg"
 path = "fuzz_targets/ogg.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "opus_celt"
+path = "fuzz_targets/opus_celt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "opus_packet"
+path = "fuzz_targets/opus_packet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "opus_range"
+path = "fuzz_targets/opus_range.rs"
 test = false
 doc = false
 bench = false

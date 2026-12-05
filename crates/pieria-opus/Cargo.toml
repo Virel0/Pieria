@@ -1,0 +1,20 @@
+[package]
+name = "pieria-opus"
+description = "Decoding Opus audio to PCM, from RFC 6716 and RFC 8251."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+pieria-core = { path = "../pieria-core" }
+
+[dev-dependencies]
+pieria-headers = { path = "../pieria-headers" }
+pieria-mkv = { path = "../pieria-mkv" }
+pieria-mp4 = { path = "../pieria-mp4" }
+
+[lints]
+workspace = true

@@ -207,6 +207,61 @@ fn copies_h264_into_ts_segments_and_hevc_into_fmp4_ones() {
     }
 }
 
+/// Every file in `dir`, by name, with its bytes.
+fn files_in(dir: &Path) -> Vec<(std::ffi::OsString, Vec<u8>)> {
+    let mut files: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| {
+            let e = e.unwrap();
+            (e.file_name(), std::fs::read(e.path()).unwrap())
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+#[test]
+fn copies_the_same_bytes_on_one_thread_as_on_several() {
+    for (name, format) in [
+        ("h264-bframes.mkv", "ts"),
+        ("h264-bframes.mp4", "fmp4"),
+        ("hevc-open-gop.mkv", "fmp4"),
+        ("hevc-open-gop.mp4", "fmp4"),
+    ] {
+        let path = file("pieria-remux", name);
+        let copies: Vec<_> = ["1", "2", "4"]
+            .iter()
+            .map(|threads| {
+                let dir = scratch(&format!("{name}-threads-{threads}"));
+                let out = pieria(&[
+                    "remux".as_ref(),
+                    path.as_os_str(),
+                    dir.as_os_str(),
+                    "--video".as_ref(),
+                    "0".as_ref(),
+                    "--audio".as_ref(),
+                    "1".as_ref(),
+                    "--starts".as_ref(),
+                    "0,2000000000".as_ref(),
+                    "--format".as_ref(),
+                    format.as_ref(),
+                    "--offset-ms".as_ref(),
+                    "10000".as_ref(),
+                    "--threads".as_ref(),
+                    threads.as_ref(),
+                ]);
+                assert!(out.status.success(), "{name}: {:?}", out.stderr);
+                let files = files_in(&dir);
+                let _ = std::fs::remove_dir_all(&dir);
+                files
+            })
+            .collect();
+        assert!(copies[0].len() >= 3, "{name}");
+        assert_eq!(copies[0], copies[1], "{name}");
+        assert_eq!(copies[0], copies[2], "{name}");
+    }
+}
+
 #[test]
 fn refuses_a_copy_it_cant_make_with_status_4() {
     // Transport streams have no index to start a copy from.

@@ -255,6 +255,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pieria-opus"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
+ "pieria-headers",
+ "pieria-mkv",
+ "pieria-mp4",
+]
+
+[[package]]
 name = "pieria-pcm"
 version = "0.0.0"
 dependencies = [
