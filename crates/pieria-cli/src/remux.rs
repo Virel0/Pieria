@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! pieria remux FILE DIR --video N [--audio N] --starts NS,NS,... [--from SEGMENT]
-//!              [--format fmp4|ts] [--offset-ms MS] [--dolby-vision]
+//!              [--format fmp4|ts] [--offset-ms MS] [--dolby-vision] [--threads N]
 //! ```
 //!
 //! Segment n starts at the video keyframe shown at the n-th of `--starts` (nanoseconds on the
@@ -12,7 +12,9 @@
 //! without it, as Melete chooses, MPEG-TS for H.264 and fMP4 for HEVC. Each is written under a
 //! temporary name and renamed once complete. `segments.m3u8` lists the finished segments in HLS's form, rewritten
 //! after each, and ends with `#EXT-X-ENDLIST` when the copy is done. Every time moves on by
-//! `--offset-ms`.
+//! `--offset-ms`. With `--threads` above 1, the default where the processor has more than one
+//! core, packets are read on a thread of their own while the segments are written; `--threads 1`
+//! does both on one thread, with the same output.
 
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
@@ -20,13 +22,21 @@ use std::io::Write as _;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
-use pieria_core::{Error, Limits};
+use pieria_core::{Error, Limits, Threads, pipeline};
 use pieria_probe::{Details, Report};
 use pieria_remux::{
-    Chunk, Chunker, File, Fmp4, Segmenter, Streams, Tracks, Ts, clocks, each_packet, start_at,
+    Chunk, Chunker, File, Fmp4, Packet, Segmenter, Streams, Tracks, Ts, clocks, each_packet,
+    start_at,
 };
 
 use crate::{Failure, failure, open};
+
+/// How many packets, and how many of their bytes, the reading thread hands over at a time: up to
+/// a few seconds of a film's frames. Handing them over one at a time wakes a thread per packet,
+/// which cost more than reading apart saved; `docs/benchmarks/2026-12-05-remux.md` has the
+/// timings.
+const BATCH_PACKETS: usize = 256;
+const BATCH_BYTES: usize = 1 << 20;
 
 /// What `pieria remux` was asked to do.
 #[derive(Debug, PartialEq, Eq)]
@@ -41,6 +51,8 @@ pub(crate) struct Options {
     pub(crate) dolby_vision: bool,
     /// fMP4 when true, MPEG-TS when false, by the video's codec when not given.
     pub(crate) fmp4: Option<bool>,
+    /// With more than one, packets are read on a thread of their own.
+    pub(crate) threads: Threads,
 }
 
 /// Reads `pieria remux`'s arguments, after the command's name.
@@ -57,6 +69,7 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
         offset_ms: 0,
         dolby_vision: false,
         fmp4: None,
+        threads: Threads::default(),
     };
     while let Some((flag, after)) = rest.split_first() {
         if flag == "--dolby-vision" {
@@ -71,6 +84,7 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
             "--audio" => o.audio = Some(value.parse().ok()?),
             "--from" => o.from = value.parse().ok()?,
             "--offset-ms" => o.offset_ms = value.parse().ok()?,
+            "--threads" => o.threads = Threads::new(value.parse().ok().filter(|&n| n > 0)?),
             "--format" => {
                 o.fmp4 = Some(match value {
                     "fmp4" => true,
@@ -128,7 +142,7 @@ pub(crate) fn remux(o: &Options) -> Result<(), Failure> {
     let fmp4 = o
         .fmp4
         .unwrap_or(streams.video.codec == pieria_probe::Codec::Hevc);
-    let mut muxer = if fmp4 {
+    let muxer = if fmp4 {
         Muxer::Fmp4(
             Fmp4::new(&source, &file, &tracks, &streams, offset_ns, &limits).map_err(failure)?,
         )
@@ -139,41 +153,115 @@ pub(crate) fn remux(o: &Options) -> Result<(), Failure> {
     if let Muxer::Fmp4(f) = &muxer {
         write_atomically(&o.dir.join("init.mp4"), &f.init().map_err(failure)?)?;
     }
-    let mut out = Output::new(&o.dir, o.from, &o.starts, scale, fmp4);
-    let mut segmenter = Segmenter::new(starts, o.from, clocks);
-    let mut chunker = Chunker::new();
-    let mut failed: Option<Failure> = None;
-    let mut handle = |chunks: Vec<Chunk>, muxer: &mut Muxer| -> Result<(), Failure> {
-        for chunk in chunks {
-            match muxer {
-                Muxer::Fmp4(f) => out.add(&chunk, f.fragment(&chunk).map_err(failure)?)?,
-                Muxer::Ts(t) => out.add(&chunk, t.chunk(&chunk).map_err(failure)?)?,
-            }
-            // The frames' buffers go back for the reader to reuse.
-            for frame in chunk.video.into_iter().chain(chunk.audio) {
-                pieria_core::buffers::give(frame.data);
-            }
-        }
-        Ok(())
+    let copy = Copy {
+        out: Output::new(&o.dir, o.from, &o.starts, scale, fmp4),
+        segmenter: Segmenter::new(starts, o.from, clocks),
+        chunker: Chunker::new(),
+        muxer,
     };
-    each_packet(&source, &file, &tracks, start, &limits, |packet| {
-        for (segment, placed) in segmenter.push(packet) {
-            if let Err(f) = handle(chunker.push(segment, placed), &mut muxer) {
+    let read = |each: &mut dyn FnMut(Packet) -> bool| {
+        each_packet(&source, &file, &tracks, start, &limits, |packet| {
+            Ok(if each(packet) {
+                ControlFlow::Continue(())
+            } else {
+                ControlFlow::Break(())
+            })
+        })
+    };
+    if o.threads.get() > 1 {
+        read_ahead(copy, read)
+    } else {
+        on_one_thread(copy, read)
+    }
+}
+
+/// Reads the packets and copies them on the calling thread.
+fn on_one_thread(
+    mut copy: Copy<'_>,
+    read: impl FnOnce(&mut dyn FnMut(Packet) -> bool) -> Result<(), Error>,
+) -> Result<(), Failure> {
+    let mut failed: Option<Failure> = None;
+    read(
+        &mut |packet| match copy.packet(packet, &mut pieria_core::buffers::give) {
+            Ok(()) => true,
+            Err(f) => {
                 failed = Some(f);
-                return Ok(ControlFlow::Break(()));
+                false
             }
-        }
-        Ok(ControlFlow::Continue(()))
-    })
+        },
+    )
     .map_err(failure)?;
     if let Some(f) = failed {
         return Err(f);
     }
-    for (segment, placed) in segmenter.finish() {
-        handle(chunker.push(segment, placed), &mut muxer)?;
+    copy.finish(&mut pieria_core::buffers::give)
+}
+
+/// Reads the packets on a thread of its own while the calling thread copies them, so reading
+/// and writing overlap; the frames' buffers go back to the reading thread for reuse.
+fn read_ahead(
+    mut copy: Copy<'_>,
+    read: impl FnOnce(&mut dyn FnMut(Packet) -> bool) -> Result<(), Error> + Send,
+) -> Result<(), Failure> {
+    let batch = pipeline::Batch {
+        items: BATCH_PACKETS,
+        bytes: BATCH_BYTES,
+        weigh: |p: &Packet| p.data.len(),
+    };
+    pipeline::read_ahead(
+        batch,
+        |feed| read(&mut |packet| feed.send(packet)),
+        |packets| {
+            while let Some(packet) = packets.next() {
+                copy.packet(packet.map_err(failure)?, &mut |b| packets.give(b))?;
+            }
+            copy.finish(&mut |b| packets.give(b))
+        },
+    )
+    .map_err(failure)?
+}
+
+/// A copy under way: where each packet goes, and what writes it there.
+struct Copy<'a> {
+    out: Output<'a>,
+    segmenter: Segmenter,
+    chunker: Chunker,
+    muxer: Muxer,
+}
+
+impl Copy<'_> {
+    /// Places `packet`, writing the chunks it completes; `give` takes their frames' buffers.
+    fn packet(&mut self, packet: Packet, give: &mut impl FnMut(Vec<u8>)) -> Result<(), Failure> {
+        for (segment, placed) in self.segmenter.push(packet) {
+            let chunks = self.chunker.push(segment, placed);
+            self.write(chunks, give)?;
+        }
+        Ok(())
     }
-    handle(chunker.finish(), &mut muxer)?;
-    out.finish()
+
+    /// Writes the chunks still held, then the finished list.
+    fn finish(mut self, give: &mut impl FnMut(Vec<u8>)) -> Result<(), Failure> {
+        for (segment, placed) in self.segmenter.finish() {
+            let chunks = self.chunker.push(segment, placed);
+            self.write(chunks, give)?;
+        }
+        let chunks = self.chunker.finish();
+        self.write(chunks, give)?;
+        self.out.finish()
+    }
+
+    fn write(&mut self, chunks: Vec<Chunk>, give: &mut impl FnMut(Vec<u8>)) -> Result<(), Failure> {
+        for chunk in chunks {
+            match &mut self.muxer {
+                Muxer::Fmp4(f) => self.out.add(&chunk, f.fragment(&chunk).map_err(failure)?)?,
+                Muxer::Ts(t) => self.out.add(&chunk, t.chunk(&chunk).map_err(failure)?)?,
+            }
+            for frame in chunk.video.into_iter().chain(chunk.audio) {
+                give(frame.data);
+            }
+        }
+        Ok(())
+    }
 }
 
 /// What writes the segments.

@@ -26,6 +26,7 @@ pieria-inflate = { path = "../crates/pieria-inflate" }
 pieria-loudness = { path = "../crates/pieria-loudness" }
 pieria-mkv = { path = "../crates/pieria-mkv" }
 pieria-mp4 = { path = "../crates/pieria-mp4" }
+pieria-opus = { path = "../crates/pieria-opus" }
 pieria-pcm = { path = "../crates/pieria-pcm" }
 pieria-probe = { path = "../crates/pieria-probe", features = ["serde"] }
 pieria-remux = { path = "../crates/pieria-remux" }
@@ -171,6 +172,27 @@ bench = false
 [[bin]]
 name = "vorbis"
 path = "fuzz_targets/vorbis.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "opus_celt"
+path = "fuzz_targets/opus_celt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "opus_packet"
+path = "fuzz_targets/opus_packet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "opus_range"
+path = "fuzz_targets/opus_range.rs"
 test = false
 doc = false
 bench = false

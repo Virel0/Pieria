@@ -1,0 +1,44 @@
+Decision: Pieria decodes Opus with its own code, written from RFC 6716 and the updates of RFC
+8251, in `pieria-opus`. RFC 6716 makes its reference decoder's source code (section 8, carried
+in appendix A) the normative specification, so the decoder follows that code where the prose
+leaves a detail open: the constant tables are copied from it number for number, under the
+Simplified BSD notice they came with (`crates/pieria-opus/LICENSE-RFC6716`), and CELT's
+arithmetic follows the reference's floating-point build. No other implementation is read.
+
+A `Decoder` takes one Opus stream a packet at a time and gives the packet's audio as one planar
+`f32` `FloatBlock` at 48 kHz, full scale at 1, in the channel count asked for: 1 or 2, whatever
+each packet codes. A stereo packet decoded to mono is mixed down, without CELT's 180° phase
+inversion of intensity-stereo bands, which RFC 8251 (section 10) allows so that the mix doesn't
+cancel those bands; a mono packet decoded to stereo is given to both channels. The packet is
+split into frames as RFC 6716, section 3 says, with the self-delimiting form of appendix B for
+multistream packets; a self-delimited packet must also end within the data, which the
+reference's check of the last length doesn't ensure. A packet that breaks section 3.4's rules is
+an error the caller can skip. The range decoder (4.1) never fails: past a frame's end it reads
+zeros and a value out of range is clamped, as the RFC has it. The range coder's final state is
+exposed, so a test can check every frame decoded as it was coded.
+
+This first version decodes CELT frames (4.3) whole: band energies, allocation, PVQ shapes with
+time-frequency changes and spreading, folding (with RFC 8251's change for hybrid frames), stereo,
+anti-collapse, the inverse MDCT, the post-filter and de-emphasis, and the band energy cap of RFC
+8251. A SILK or hybrid frame is refused as unsupported until SILK is added. A lost packet, or a
+frame of one byte or less, is concealed with noise shaped by the last band energies, fading 1.5 dB
+then 0.5 dB a frame and holding the background level after five losses: the reference's simpler
+concealment, used here for every loss. Concealment isn't normative; pitch-based concealment is
+left out. The header's pre-skip and output gain are not applied by `Decoder`; the caller drops
+the pre-skip.
+
+The 12 test vectors of RFC 8251 are fetched by `crates/pieria-opus/tests/vectors/fetch.sh` into
+an ignored folder, pinned by the archive's SHA-256, and checked with RFC 6716's quality measure
+(`opus_compare`, reimplemented in the tests) in stereo against the `.dec` outputs and in mono
+against the `m.dec` outputs, which leave the phase inversion out.
+
+Why: Melete's audio jobs need Opus decoded, and the crates that decode it failed vetting: one
+reads an environment variable and writes files and fails test vector 07, another writes debug
+files. Opus is fully specified by free RFCs. Following the normative code where it is the
+specification is the only way to decode bit-exactly where the stream depends on it (the range
+coder, allocation and PVQ), which the vectors' final ranges confirm; the floating-point build's
+arithmetic is what the reference's own float decoder passes the vectors with. Planar `f32` is
+what `docs/decisions/pcm-output.md` asks of lossy decoders. Leaving the phase inversion out of a
+mono mix avoids holes in bands that intensity stereo codes out of phase, as RFC 8251 explains.
+
+Date: 2026-12-05
