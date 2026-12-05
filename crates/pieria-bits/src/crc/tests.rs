@@ -5,6 +5,16 @@ use super::*;
 fn each_crc_gives_its_standard_check_value() {
     assert_eq!(crc32_ieee(b"123456789"), 0xCBF4_3926);
     assert_eq!(crc32_mpeg2(b"123456789"), 0x0376_E6E7);
+    // CRC-32/CKSUM's check is 0x765E7680 with the same polynomial, start and reflection, but
+    // inverted at the end, which Ogg's isn't.
+    assert_eq!(crc32_ogg(0, b"123456789"), !0x765E_7680);
+}
+
+#[test]
+fn oggs_crc_continues_from_the_bytes_before() {
+    let whole = crc32_ogg(0, b"123456789");
+    assert_eq!(crc32_ogg(crc32_ogg(0, b"1234"), b"56789"), whole);
+    assert_eq!(crc32_ogg(0, b""), 0);
 }
 
 #[test]

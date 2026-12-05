@@ -45,6 +45,10 @@ pub enum Codec {
     Vorbis,
     /// FLAC.
     Flac,
+    /// Speex, named in Ogg files but not described.
+    Speex,
+    /// Theora video, named in Ogg files but not described.
+    Theora,
     /// ALAC (Apple Lossless).
     Alac,
     /// Uncompressed PCM.

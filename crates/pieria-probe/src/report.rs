@@ -51,6 +51,8 @@ pub enum Container {
     QuickTime,
     /// An MPEG transport stream (`.ts`, `.m2ts`).
     MpegTs,
+    /// Ogg (`.ogg`, `.oga`, `.opus`).
+    Ogg,
 }
 
 /// One stream.
@@ -211,6 +213,9 @@ pub struct Audio {
     pub bit_depth: Option<u8>,
     /// The codec's profile or kind.
     pub profile: Option<AudioProfile>,
+    /// Samples at the start of the decoded audio that are the encoder's priming, to be dropped
+    /// for gapless playback, where the codec's headers say: Opus's pre-skip, at 48 kHz.
+    pub encoder_delay: Option<u32>,
     /// Whether it carries Dolby Atmos: told for E-AC-3 and TrueHD; `None` where it can't be
     /// told, as when TrueHD's two fields disagree.
     pub atmos: Option<bool>,
