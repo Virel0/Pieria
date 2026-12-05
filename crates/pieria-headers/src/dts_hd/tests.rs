@@ -75,6 +75,11 @@ fn lossless_7_1() -> Fields {
         (0, 1),
         (0, 2), // coding mode 0
         (u64::from(components::XLL), 12),
+        (99, 16), // nuExSSXLLFsize
+        (0, 1),   // no XLL sync fields
+        (0, 3),   // nuDTSHDStreamID
+        (0, 1),   // not for a secondary decoder
+        (0, 1),   // no Rev2 DRC
     ]);
     descriptor(&f, 0)
 }
@@ -93,11 +98,9 @@ fn reads_a_lossless_7_1_asset() {
     assert_eq!((a.coding_mode, a.components), (0, components::XLL));
 }
 
-#[test]
-fn steps_over_mixing_metadata_and_speaker_remapping() {
-    // Mixing on, one output configuration of C and L/R (3 speakers). A stereo asset coded at
-    // low bit rate: remapped to L/R from 2 decoded channels, then mixing metadata with a
-    // custom DRC code, per-channel scales and a coefficient map per decoded channel.
+/// A stereo asset coded at low bit rate: remapped to L/R from 2 decoded channels, then mixing
+/// metadata with a custom DRC code, per-channel scales and a coefficient map per decoded channel.
+fn lbr_asset() -> Fields {
     let mut f = header(1, 16, 12, 2);
     f.extend_from_slice(&[
         (1, 1),
@@ -124,8 +127,21 @@ fn steps_over_mixing_metadata_and_speaker_remapping() {
         (0, 12),
         (0b010, 3), // channel 2 to one
         (0, 6),
-        (2, 2), // low bit rate coding
+        (2, 2),   // low bit rate coding
+        (99, 14), // nuExSSLBRFsize
+        (0, 1),
+        (0, 1), // not for a secondary decoder
+        (0, 1), // no Rev2 DRC
     ]);
+    f
+}
+
+#[test]
+fn steps_over_mixing_metadata_and_speaker_remapping() {
+    // Mixing on, one output configuration of C and L/R (3 speakers). A stereo asset coded at
+    // low bit rate: remapped to L/R from 2 decoded channels, then mixing metadata with a
+    // custom DRC code, per-channel scales and a coefficient map per decoded channel.
+    let f = lbr_asset();
     let s = parse_substream(&substream(&[0x3], &[descriptor(&f, 0)])).unwrap();
     let a = s.assets[0];
     assert_eq!(
@@ -148,6 +164,11 @@ fn finds_each_asset_by_its_size() {
         (0, 1),
         (0, 2),
         (u64::from(components::XBR | components::EXSS_CORE), 12),
+        (99, 14), // nuExSSCoreFsize
+        (0, 1),
+        (99, 14), // nuExSSXBRFsize
+        (0, 1),
+        (0, 1),
     ]);
     let mut first = lossless_7_1();
     let pad = first.pop().unwrap();
@@ -174,12 +195,15 @@ fn reads_assets_without_static_fields() {
         (4095, 20),
         (0, 1),  // no static fields: one asset
         (9, 20), // its size
-        (3, 9),  // a 4-byte descriptor: 28 bits, padded
+        (5, 9),  // a 6-byte descriptor: 44 bits, padded
         (0, 3),
         (0, 1),
         (0, 1),
         (0, 2),
         (u64::from(components::XBR), 12),
+        (99, 14), // nuExSSXBRFsize
+        (0, 1),
+        (0, 1),
     ]);
     let s = parse_substream(&fields).unwrap();
     assert_eq!(
@@ -212,4 +236,98 @@ fn refuses_broken_substreams() {
     let mut remap_without_mask = header(0, 16, 12, 2);
     remap_without_mask.extend_from_slice(&[(1, 1), (0, 1), (1, 3), (0, 8)]);
     assert!(parse_substream(&substream(&[], &[descriptor(&remap_without_mask, 0)])).is_err());
+}
+
+/// A lossless 7.1 asset whose descriptor's reserved area holds `reserved` bits after its fields,
+/// with Rev2 DRC of `rev2`'s version if any.
+fn lossless_with(reserved: &[(u64, u32)], rev2: Option<u64>) -> Fields {
+    let mut f = header(0, 24, 12, 8);
+    f.extend_from_slice(&[
+        (0, 1), // not speaker feeds
+        (0, 3),
+        (0, 1),
+        (0, 1),
+        (0, 2),
+        (u64::from(components::XLL), 12),
+        (99, 16),
+        (1, 1), // XLL sync fields: buffer size, delay width 1, a delay, an offset
+        (0, 4),
+        (0, 5),
+        (0, 1),
+        (0, 16),
+        (0, 3),
+        (0, 1),
+        (u64::from(rev2.is_some()), 1),
+    ]);
+    if let Some(version) = rev2 {
+        // Version 1 has one value per 256 periods of the 2048-period frame; the specification
+        // gives no layout for other versions, so nothing more is built for them.
+        f.push((version, 4));
+        if version == 1 {
+            f.extend(std::iter::repeat_n((0x80, 8), 8));
+        }
+    }
+    f.extend_from_slice(reserved);
+    descriptor(&f, 0)
+}
+
+#[test]
+fn tells_dts_x_by_what_follows_the_descriptors_fields() {
+    let x = |reserved: &[(u64, u32)], rev2| {
+        parse_substream(&substream(&[], &[lossless_with(reserved, rev2)]))
+            .unwrap()
+            .assets[0]
+            .dts_x
+    };
+    // The 11 bits every DTS:X descriptor observed started with, then 53 more: 64 in all.
+    let observed = [(DTS_X_START, 11), (0x0015_5000_0000_0000 >> 11, 53)];
+    assert_eq!(x(&observed, None), Some(true));
+    assert_eq!(x(&observed, Some(1)), Some(true), "after Rev2 DRC values");
+    assert_eq!(x(&[], None), Some(false), "only the padding to a byte");
+    assert_eq!(
+        x(&[(0xABCD, 16)], None),
+        None,
+        "something else in the reserved area"
+    );
+    assert_eq!(
+        x(&[(0, 64)], None),
+        None,
+        "64 bits that don't start as observed"
+    );
+    for version in [0, 2] {
+        assert_eq!(
+            x(&observed, Some(version)),
+            None,
+            "a Rev2 DRC version of unknown length"
+        );
+    }
+    // An asset without the lossless extension isn't told either way.
+    let s = parse_substream(&substream(&[0x3], &[descriptor(&lbr_asset(), 0)])).unwrap();
+    assert_eq!(s.assets[0].dts_x, None);
+}
+
+#[test]
+fn reads_descriptors_that_end_after_the_secondary_decoder_flag() {
+    // As older encoders write them: no Rev2 DRC flag, the descriptor ending right after the
+    // secondary decoder flag. Built to end exactly there: 9 + 3 + 21 + 1 + 3 + 1 + 1 + 2 + 2 +
+    // 12 + 16 + 1 + 3 + 1 = 76 bits, then 4 bits of padding.
+    let mut f = header(0, 24, 12, 8);
+    f.extend_from_slice(&[
+        (0, 1),
+        (0, 3),
+        (0, 1),
+        (0, 1),
+        (0, 2),
+        (u64::from(components::XLL), 12),
+        (99, 16),
+        (0, 1),
+        (0, 3), // nuDTSHDStreamID
+        (0, 1), // bDecodeAssetInSecondaryDecoder, the last field
+    ]);
+    let d = descriptor(&f, 0);
+    // The substream's next bytes start with a set bit, which mustn't be read as the Rev2 flag.
+    let mut bytes = substream(&[], &[d]);
+    bytes.push(0xFF);
+    let a = parse_substream(&bytes).unwrap().assets[0];
+    assert_eq!((a.components, a.dts_x), (components::XLL, Some(false)));
 }

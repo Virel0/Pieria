@@ -173,6 +173,9 @@ pub struct Audio {
     /// Whether it carries Dolby Atmos: told for E-AC-3 and TrueHD; `None` where it can't be
     /// told, as when TrueHD's two fields disagree.
     pub atmos: Option<bool>,
+    /// Whether it carries DTS:X: told for DTS-HD Master Audio; `None` otherwise, and where its
+    /// descriptor holds something not observed.
+    pub dts_x: Option<bool>,
 }
 
 /// The kinds of the audio codecs that have them.
@@ -196,7 +199,7 @@ pub enum AudioProfile {
     Dts96,
     /// DTS-HD High Resolution.
     DtsHdHra,
-    /// DTS-HD Master Audio. DTS:X inside it isn't told apart yet.
+    /// DTS-HD Master Audio, with or without DTS:X ([`Audio::dts_x`]).
     DtsHdMa,
     /// DTS Express.
     DtsExpress,

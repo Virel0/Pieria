@@ -20,6 +20,8 @@ ISO Base Media File Format encapsulation. AAC's AudioSpecificConfig, its ADTS he
 esds box were learned by observation, as planned above: docs/observations/aac-setup-data.md.
 TrueHD has no free specification at all; its access units and Atmos signal were learned by
 observation too: docs/observations/truehd-atmos.md.
+DTS:X inside DTS-HD isn't in ETSI TS 102 114 or any free specification; how to tell it was
+learned by observation: docs/observations/dts-x.md.
 
 Why: The project uses free specifications only. A file format's layout isn't protected by
 copyright, only the standard's text, so observing files is a fair way to learn the paid ones, as
