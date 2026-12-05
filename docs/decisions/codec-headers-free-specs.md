@@ -12,7 +12,8 @@ publishes on its professional support site. Matroska's registry doesn't list the
 mapping that carries Dolby Vision's record; its type was observed in ffmpeg's files. AC-3 and
 E-AC-3 come from ETSI TS 102 366, and Dolby Atmos's signalling in them (joint object coding)
 from ETSI TS 103 420, both free from ETSI. DTS, DTS-HD's extension substream and MP4's ddts
-box come from ETSI TS 102 114; DTS:X isn't in it, so it isn't detected.
+box come from ETSI TS 102 114. DTS:X's streaming format, DTS-UHD, comes from ETSI TS 103 491;
+DTS:X carried inside DTS-HD, as on Blu-ray, is in neither, so it isn't detected.
 Opus's identification header comes from RFC 7845 and its dOps box from the Opus in ISO Base
 Media File Format encapsulation; FLAC's metadata from RFC 9639 and its dfLa box from the FLAC in
 ISO Base Media File Format encapsulation.
