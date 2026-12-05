@@ -20,6 +20,7 @@ pub(crate) struct Facts {
     pub colour: Option<Colour>,
     pub interlaced: Option<bool>,
     pub parameter_sets_in_stream_only: bool,
+    pub reorder_frames: Option<u32>,
 }
 
 /// An H.264 configuration record's first sequence parameter set.
@@ -48,20 +49,45 @@ pub(crate) fn h264_sps(nal: &[u8]) -> Option<Facts> {
         colour: sps.colour.map(colour),
         interlaced: Some(!sps.frames_only),
         parameter_sets_in_stream_only: false,
+        reorder_frames: sps.max_num_reorder_frames,
     })
 }
 
 /// An HEVC configuration record's first sequence parameter set; a record with none leaves its
 /// parameter sets to the stream.
-pub(crate) fn hevc(record: &[u8]) -> Option<Facts> {
+pub(crate) fn hevc(record: &[u8], frame: Option<&[u8]>) -> Option<Facts> {
     let c = config::parse_hevc_config(record).ok()?;
-    let Some(unit) = c.units(33).next() else {
-        return Some(Facts {
-            parameter_sets_in_stream_only: true,
-            ..Facts::default()
-        });
-    };
-    hevc_sps(unit)
+    if let Some(unit) = c.units(33).next() {
+        return hevc_sps(unit);
+    }
+    // A record with no parameter sets leaves them to the stream: the first frame has them, as
+    // NAL units each after a length of the record's size.
+    let from_frame = frame.and_then(|f| {
+        length_prefixed(f, usize::from(c.nal_length_size))
+            .find(|u| u.first().is_some_and(|b| (b >> 1) & 0x3F == 33))
+            .and_then(hevc_sps)
+    });
+    Some(Facts {
+        parameter_sets_in_stream_only: true,
+        ..from_frame.unwrap_or_default()
+    })
+}
+
+/// The NAL units in `data`, each after a big-endian length of `size` bytes, as far as the
+/// lengths lead.
+fn length_prefixed(data: &[u8], size: usize) -> impl Iterator<Item = &[u8]> {
+    let mut rest = data;
+    std::iter::from_fn(move || {
+        let (length, after) = rest
+            .split_at_checked(size)
+            .filter(|_| (1..=4).contains(&size))?;
+        let n = length
+            .iter()
+            .fold(0usize, |n, &b| (n << 8) | usize::from(b));
+        let (unit, after) = after.split_at_checked(n)?;
+        rest = after;
+        Some(unit)
+    })
 }
 
 /// An HEVC sequence parameter set: a whole NAL unit with its header.
@@ -81,6 +107,7 @@ pub(crate) fn hevc_sps(nal: &[u8]) -> Option<Facts> {
         interlaced: (sps.interlaced_source || sps.progressive_source)
             .then_some(sps.interlaced_source && !sps.progressive_source),
         parameter_sets_in_stream_only: false,
+        reorder_frames: Some(sps.max_num_reorder_pics),
     })
 }
 
@@ -112,6 +139,7 @@ pub(crate) fn av1(record: &[u8], frame: Option<&[u8]>) -> Option<Facts> {
         colour: Some(colour(s.colour)),
         interlaced: Some(false),
         parameter_sets_in_stream_only: false,
+        reorder_frames: None,
     })
 }
 
@@ -145,6 +173,8 @@ pub(crate) fn mpeg2(data: &[u8]) -> Option<Facts> {
         }),
         interlaced: s.interlaced(),
         parameter_sets_in_stream_only: false,
+        // Every encode observed had low delay clear and ffprobe's one frame held back.
+        reorder_frames: (s.low_delay == Some(false)).then_some(1),
     })
 }
 

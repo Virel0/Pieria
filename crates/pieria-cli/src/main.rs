@@ -3,7 +3,9 @@
 //!
 //! `pieria probe FILE` prints the file's [`Report`](pieria_probe::Report) as one line of JSON,
 //! in the shape `pieria_probe`'s types give with their `serde` feature, so a host can read it
-//! back into the same types.
+//! back into the same types. `pieria keyframes FILE [STREAM]` prints a video stream's
+//! [`KeyframeList`](pieria_probe::KeyframeList) the same way: the stream at that place in the
+//! report's streams, or the first video stream.
 //!
 //! The exit status says what went wrong, so a host can tell a file it should give to another
 //! tool from one nothing can read:
@@ -25,7 +27,8 @@ use std::process::ExitCode;
 
 use pieria_core::{Error, Limits};
 
-const USAGE: &str = "usage: pieria probe FILE\n       pieria --version\n";
+const USAGE: &str =
+    "usage: pieria probe FILE\n       pieria keyframes FILE [STREAM]\n       pieria --version\n";
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -58,6 +61,14 @@ impl Failure {
 fn run(args: &[OsString]) -> Result<(), Failure> {
     match args {
         [command, file] if command == "probe" => probe(file),
+        [command, file] if command == "keyframes" => keyframes(file, None),
+        [command, file, stream] if command == "keyframes" => {
+            let stream = stream
+                .to_str()
+                .and_then(|s| s.parse().ok())
+                .ok_or(Failure::new(2, USAGE.trim_end()))?;
+            keyframes(file, Some(stream))
+        }
         [flag] if flag == "--version" => {
             write_out(|out| writeln!(out, "pieria {}", env!("CARGO_PKG_VERSION")))
         }
@@ -70,11 +81,26 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
 
 /// Describes the file at `path` and prints its report.
 fn probe(path: &OsString) -> Result<(), Failure> {
-    let file = std::fs::File::open(path)
-        .map_err(|e| Failure::new(3, format!("can't open the file: {}", e.kind())))?;
+    let file = open(path)?;
     let report = pieria_probe::probe(&file, &Limits::default()).map_err(failure)?;
+    print_json(&report)
+}
+
+/// Lists the keyframes of a video stream in the file at `path` and prints them.
+fn keyframes(path: &OsString, stream: Option<usize>) -> Result<(), Failure> {
+    let file = open(path)?;
+    let list = pieria_probe::keyframes(&file, &Limits::default(), stream).map_err(failure)?;
+    print_json(&list)
+}
+
+fn open(path: &OsString) -> Result<std::fs::File, Failure> {
+    std::fs::File::open(path)
+        .map_err(|e| Failure::new(3, format!("can't open the file: {}", e.kind())))
+}
+
+fn print_json(value: &impl serde::Serialize) -> Result<(), Failure> {
     write_out(|out| {
-        serde_json::to_writer(&mut *out, &report).map_err(io::Error::from)?;
+        serde_json::to_writer(&mut *out, value).map_err(io::Error::from)?;
         writeln!(out)
     })
 }

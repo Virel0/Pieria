@@ -47,3 +47,37 @@ fn an_explicit_set_counts_out_from_the_current_picture() {
     let mut r = BitReader::new(&data);
     assert_eq!(explicit_set(&mut r).unwrap(), (vec![-1, -3], vec![2]));
 }
+
+#[test]
+fn tells_keyframes_by_irap_pictures() {
+    // CRA (21), IDR_W_RADL (19) and BLA_W_LP (16) are entry points; TRAIL_R (1) isn't.
+    for nal_type in [16u8, 19, 21] {
+        assert!(starts_keyframe(&[
+            0,
+            0,
+            1,
+            0x46,
+            1,
+            0,
+            0,
+            1,
+            nal_type << 1,
+            1,
+            0xAF
+        ]));
+    }
+    assert!(!starts_keyframe(&[
+        0,
+        0,
+        1,
+        0x46,
+        1,
+        0,
+        0,
+        1,
+        1 << 1,
+        1,
+        0xAF
+    ]));
+    assert!(!starts_keyframe(&[0, 0, 1, 22 << 1, 1]));
+}

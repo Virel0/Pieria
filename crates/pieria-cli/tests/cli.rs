@@ -94,3 +94,30 @@ fn says_by_its_status_why_it_couldnt_describe_a_file() {
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn prints_a_video_streams_keyframes() {
+    let path = file("pieria-ts", "hevc-ac3.m2ts");
+    let out = pieria(&["keyframes".as_ref(), path.as_os_str()]);
+    assert!(out.status.success());
+    let printed: pieria_probe::KeyframeList = serde_json::from_slice(&out.stdout).unwrap();
+    let direct = pieria_probe::keyframes(
+        &std::fs::File::open(&path).unwrap(),
+        &Limits::default(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(printed, direct);
+    assert_eq!(printed.keyframes.len(), 2);
+    // A stream by its place, and one that isn't video: 4.
+    let out = pieria(&["keyframes".as_ref(), path.as_os_str(), "0".as_ref()]);
+    assert!(out.status.success());
+    let out = pieria(&["keyframes".as_ref(), path.as_os_str(), "1".as_ref()]);
+    assert_eq!(out.status.code(), Some(4));
+    assert_eq!(
+        pieria(&["keyframes".as_ref(), path.as_os_str(), "x".as_ref()])
+            .status
+            .code(),
+        Some(2)
+    );
+}

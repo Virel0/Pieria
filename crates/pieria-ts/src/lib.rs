@@ -15,7 +15,7 @@ mod psi;
 mod scan;
 
 pub use payloads::{Payload, first_payloads};
-pub use scan::{random_access_points, read};
+pub use scan::{access_points_where, random_access_points, read};
 
 #[cfg(test)]
 mod testing;

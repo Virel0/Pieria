@@ -42,6 +42,63 @@ pub struct H264Sps {
     pub colour: Option<Colour>,
     /// The VUI's `num_units_in_tick` and `time_scale`, if it gives them.
     pub timing: Option<(u32, u32)>,
+    /// How many frames may come before another in decoding but after it in output: the VUI's
+    /// `max_num_reorder_frames`, if its bitstream restriction gives it.
+    pub max_num_reorder_frames: Option<u32>,
+}
+
+/// NAL unit types (table 7-1): an IDR picture's slice, and supplemental enhancement
+/// information.
+const IDR: u8 = 5;
+const SEI: u8 = 6;
+/// The SEI payload type of a recovery point (annex D.1.8).
+const RECOVERY_POINT: u64 = 6;
+
+/// Whether the Annex B data `start` begins a picture decoding can start from: one with an IDR
+/// slice, or with an SEI recovery point, as open-GOP streams mark their entry points. Only
+/// the NAL units in `start` are looked at, so it should reach the picture's first slice.
+pub fn starts_keyframe(start: &[u8]) -> bool {
+    crate::nal::annex_b(start)
+        .iter()
+        .any(|unit| match unit.split_first() {
+            Some((header, _)) if header & 0x1F == IDR => true,
+            Some((header, payload)) if header & 0x1F == SEI => has_recovery_point(payload),
+            _ => false,
+        })
+}
+
+/// Whether an SEI NAL unit's payload holds a recovery point message (clause 7.3.2.3.1): each
+/// message's type and size are runs of 255 then a last byte, summed.
+fn has_recovery_point(payload: &[u8]) -> bool {
+    let rbsp = crate::nal::rbsp(payload);
+    let mut rest = rbsp.as_slice();
+    while let Some(&first) = rest.first() {
+        if first == 0x80 && rest.len() == 1 {
+            return false; // the RBSP's trailing bits
+        }
+        let mut field = || {
+            let mut value = 0u64;
+            loop {
+                let (&b, after) = rest.split_first()?;
+                rest = after;
+                value += u64::from(b);
+                if b != 0xFF {
+                    return Some(value);
+                }
+            }
+        };
+        let (Some(kind), Some(size)) = (field(), field()) else {
+            return false;
+        };
+        if kind == RECOVERY_POINT {
+            return true;
+        }
+        let Some(after) = usize::try_from(size).ok().and_then(|n| rest.get(n..)) else {
+            return false;
+        };
+        rest = after;
+    }
+    false
 }
 
 /// Reads the sequence parameter set in `nal`, a whole NAL unit with its one-byte header.
@@ -117,6 +174,7 @@ pub fn parse_sps(nal: &[u8]) -> Result<H264Sps, Error> {
         sample_aspect_ratio: vui.sample_aspect_ratio,
         colour: vui.colour,
         timing: vui.timing,
+        max_num_reorder_frames: vui.max_num_reorder_frames,
     })
 }
 
@@ -204,15 +262,18 @@ struct Vui {
     sample_aspect_ratio: Option<(u16, u16)>,
     colour: Option<Colour>,
     timing: Option<(u32, u32)>,
+    max_num_reorder_frames: Option<u32>,
 }
 
-/// The VUI fields up to the timing information (annex E.1.1).
+/// The VUI's fields (annex E.1.1). Those after the timing are read only as far as they go: a
+/// VUI cut short there still gives what comes before.
 fn vui(r: &mut BitReader<'_>) -> Result<Vui, Error> {
     let (sample_aspect_ratio, colour) = vui::picture(r)?;
     let mut v = Vui {
         sample_aspect_ratio,
         colour,
         timing: None,
+        max_num_reorder_frames: None,
     };
     if r.read_bit()? {
         r.read_ue()?; // chroma_sample_loc_type_top_field
@@ -222,8 +283,50 @@ fn vui(r: &mut BitReader<'_>) -> Result<Vui, Error> {
         let units = u32::try_from(r.read_bits(32)?).unwrap_or(0);
         let scale = u32::try_from(r.read_bits(32)?).unwrap_or(0);
         v.timing = Some((units, scale));
+        r.skip_bits(1)?; // fixed_frame_rate_flag
     }
+    v.max_num_reorder_frames = reorder(r).ok().flatten();
     Ok(v)
+}
+
+/// The rest of the VUI as far as `max_num_reorder_frames`, if its bitstream restriction is
+/// there: the NAL and VCL HRD parameters (annex E.1.2) are stepped over.
+fn reorder(r: &mut BitReader<'_>) -> Result<Option<u32>, Error> {
+    let nal_hrd = r.read_bit()?;
+    if nal_hrd {
+        hrd(r)?;
+    }
+    let vcl_hrd = r.read_bit()?;
+    if vcl_hrd {
+        hrd(r)?;
+    }
+    if nal_hrd || vcl_hrd {
+        r.skip_bits(1)?; // low_delay_hrd_flag
+    }
+    r.skip_bits(1)?; // pic_struct_present_flag
+    if !r.read_bit()? {
+        return Ok(None);
+    }
+    r.skip_bits(1)?; // motion_vectors_over_pic_boundaries_flag
+    for _ in 0..4 {
+        r.read_ue()?; // byte, bit and motion vector length limits
+    }
+    Ok(Some(small(r.read_ue()?)?))
+}
+
+/// Steps over HRD parameters (annex E.1.2).
+fn hrd(r: &mut BitReader<'_>) -> Result<(), Error> {
+    let count = r.read_ue()?; // cpb_cnt_minus1, at most 31
+    if count > 31 {
+        return Err(invalid("more than 32 HRD schedules"));
+    }
+    r.skip_bits(8)?; // bit_rate_scale, cpb_size_scale
+    for _ in 0..=count {
+        r.read_ue()?; // bit_rate_value_minus1
+        r.read_ue()?; // cpb_size_value_minus1
+        r.skip_bits(1)?; // cbr_flag
+    }
+    r.skip_bits(20) // four lengths
 }
 
 #[cfg(test)]

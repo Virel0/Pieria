@@ -74,6 +74,71 @@ pub fn random_access_points<S: Source + ?Sized>(
     Ok(points)
 }
 
+/// Every access point of stream `pid` where its PES packets show one: those whose packet marks
+/// a random access point, and those whose first `head` bytes of data `is_key` says start one, as
+/// a codec's own headers tell. Each packet's head is looked at once and dropped, so only the
+/// points are kept, within `limits`. Walks the whole file.
+pub fn access_points_where<S: Source + ?Sized>(
+    source: &S,
+    ts: &TransportStream,
+    pid: u16,
+    head: usize,
+    limits: &Limits,
+    mut is_key: impl FnMut(&[u8]) -> bool,
+) -> Result<Vec<AccessPoint>, Error> {
+    let mut points = Vec::new();
+    // The packet being gathered: its point, whether its transport packet marked it, its head.
+    let mut open: Option<(AccessPoint, bool, Vec<u8>)> = None;
+    let mut finish = |open: &mut Option<(AccessPoint, bool, Vec<u8>)>,
+                      points: &mut Vec<AccessPoint>,
+                      at: u64|
+     -> Result<(), Error> {
+        if let Some((point, marked, data)) = open.take()
+            && (marked || is_key(&data))
+        {
+            let count = u64::try_from(points.len()).unwrap_or(u64::MAX);
+            limits.elements(count.saturating_add(1), at)?;
+            points.push(point);
+        }
+        Ok(())
+    };
+    walk(source, Framing::of(ts), 0, u64::MAX, |p, at| {
+        if p.pid != pid || p.scrambled {
+            return Ok(ControlFlow::Continue(()));
+        }
+        if p.unit_start {
+            finish(&mut open, &mut points, at)?;
+            let (pts, dts) = start_times(&p);
+            let data = pes::data_start(p.payload)
+                .and_then(|(start, _)| p.payload.get(start..))
+                .unwrap_or_default();
+            let mut gathered = Vec::with_capacity(head);
+            gathered.extend_from_slice(data.get(..head.min(data.len())).unwrap_or_default());
+            open = Some((
+                AccessPoint {
+                    offset: at,
+                    pts,
+                    dts,
+                },
+                p.random_access,
+                gathered,
+            ));
+        } else if let Some((_, _, gathered)) = open.as_mut()
+            && gathered.len() < head
+        {
+            let room = head - gathered.len();
+            gathered.extend_from_slice(
+                p.payload
+                    .get(..room.min(p.payload.len()))
+                    .unwrap_or_default(),
+            );
+        }
+        Ok(ControlFlow::Continue(()))
+    })?;
+    finish(&mut open, &mut points, u64::MAX)?;
+    Ok(points)
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Framing {
     size: usize,

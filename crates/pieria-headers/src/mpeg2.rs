@@ -30,6 +30,8 @@ pub struct Mpeg2Sequence {
     pub colour: Option<(u8, u8, u8)>,
     /// Whether the first picture's coding extension says it's a progressive frame.
     pub progressive_frame: Option<bool>,
+    /// The sequence extension's low delay flag: clear when B-pictures may come.
+    pub low_delay: Option<bool>,
 }
 
 impl Mpeg2Sequence {
@@ -144,6 +146,7 @@ fn sequence_header(body: &[u8]) -> Result<Mpeg2Sequence, Error> {
         chroma_format: None,
         colour: None,
         progressive_frame: None,
+        low_delay: None,
     })
 }
 
@@ -160,7 +163,8 @@ fn sequence_extension(r: &mut BitReader<'_>, s: &mut Mpeg2Sequence) -> Result<()
             what: "an MPEG-2 size of 4096 or more, as no file observed had",
         });
     }
-    r.skip_bits(12 + 1 + 8 + 1)?; // bit rate and buffer extensions, a marker, low delay
+    r.skip_bits(12 + 1 + 8)?; // bit rate and buffer extensions, a marker
+    s.low_delay = Some(r.read_bit()?);
     let n = u32::try_from(r.read_bits(2)?).unwrap_or(0) + 1;
     let d = u32::try_from(r.read_bits(5)?).unwrap_or(0) + 1;
     s.frame_rate = s.frame_rate.map(|(num, den)| (num * n, den * d));
@@ -185,6 +189,16 @@ fn progressive_frame(r: &mut BitReader<'_>) -> Result<bool, Error> {
     // alternate scan, repeat first field, chroma 4:2:0 type.
     r.skip_bits(16 + 2 + 2 + 8)?;
     r.read_bit()
+}
+
+/// Whether `start` holds an I-picture's header: after the picture start code, 10 bits of
+/// temporal reference, then the coding type, 1 in every picture ffprobe marked as a keyframe
+/// and 2 in the others (`docs/observations/mpeg2-video.md`).
+pub fn starts_keyframe(start: &[u8]) -> bool {
+    start_codes(start)
+        .find(|&(code, _)| code == PICTURE)
+        .and_then(|(_, at)| start.get(at + 1))
+        .is_some_and(|b| (b >> 3) & 7 == 1)
 }
 
 /// The profile's name, for the profile and level bytes observed.

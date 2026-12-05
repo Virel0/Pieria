@@ -136,6 +136,11 @@ pub struct Video {
     /// Whether the configuration record carries no parameter sets, leaving them to the stream:
     /// some players won't start such a stream.
     pub parameter_sets_in_stream_only: bool,
+    /// How many frames the decoder holds back to put them in output order, as ffprobe's
+    /// `has_b_frames`: H.264's `max_num_reorder_frames` where its VUI gives it, HEVC's
+    /// `sps_max_num_reorder_pics`. A keyframe's decode time comes this many frames before its
+    /// presentation time where the container stores no decode times, as Matroska doesn't.
+    pub reorder_frames: Option<u32>,
 }
 
 /// How chroma is sampled.

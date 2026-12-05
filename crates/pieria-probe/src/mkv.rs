@@ -142,7 +142,7 @@ fn stream(index: usize, t: &Track, frames: &[&[u8]]) -> Stream {
 fn video_details(codec: &Codec, t: &Track, frame: Option<&[u8]>) -> Video {
     let facts = match codec {
         Codec::H264 => video::h264(&t.codec_private),
-        Codec::Hevc => video::hevc(&t.codec_private),
+        Codec::Hevc => video::hevc(&t.codec_private, frame),
         Codec::Av1 => video::av1(&t.codec_private, frame),
         Codec::Mpeg2Video => {
             video::mpeg2(&[t.codec_private.as_slice(), frame.unwrap_or_default()].concat())
@@ -205,6 +205,7 @@ fn video_details(codec: &Codec, t: &Track, frame: Option<&[u8]>) -> Video {
             _ => None,
         })),
         parameter_sets_in_stream_only: facts.parameter_sets_in_stream_only,
+        reorder_frames: facts.reorder_frames,
     }
 }
 
