@@ -1,5 +1,5 @@
-//! Describing an MP4 or QuickTime file: its tracks with their codecs' headers and its timing.
-//! Chapters aren't read yet.
+//! Describing an MP4 or QuickTime file: its tracks with their codecs' headers, its timing and
+//! its chapter list.
 //!
 //! The atoms a sample description carries besides a codec's own (`colr`, `pasp`, `fiel`) are
 //! read as Apple's QuickTime File Format documents them.
@@ -22,6 +22,7 @@ const MAX_SAMPLE: u32 = 1 << 20;
 /// Describes the MP4 or QuickTime file in `source`, within `limits`.
 pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Report, Error> {
     let movie = pieria_mp4::read(source, limits)?;
+    let chapter_track = chapters::chapter_track(&movie);
     let mut streams = Vec::with_capacity(movie.tracks.len());
     for (index, t) in movie.tracks.iter().enumerate() {
         let entry = t.entries.first();
@@ -32,7 +33,12 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
             Some(e) if needs_frame(&codec, e) => first_sample(source, t, limits)?,
             _ => None,
         };
-        streams.push(stream(index, t, entry, codec, frame.as_deref()));
+        let mut stream = stream(index, t, entry, codec, frame.as_deref());
+        // A chapter list's text track is data, not subtitles.
+        if chapter_track.is_some_and(|c| c.id == t.id) {
+            stream.details = Details::Other;
+        }
+        streams.push(stream);
     }
     let duration_ns = duration_ns(&movie);
     Ok(Report {
@@ -44,7 +50,10 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
         duration_ns,
         bit_rate: bit_rate(source.size(), duration_ns),
         streams,
-        chapters: Vec::new(),
+        chapters: match chapter_track {
+            Some(t) => chapters::chapters(source, t, limits)?,
+            None => Vec::new(),
+        },
         attachments: Vec::new(),
     })
 }
@@ -274,5 +283,6 @@ fn frame_rate(t: &Track) -> Option<(u64, u64)> {
 }
 
 mod atoms;
+mod chapters;
 #[cfg(test)]
 mod tests;

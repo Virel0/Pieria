@@ -3,7 +3,7 @@
 //! entries; ETSI TS 102 366, annex F, for audio sample entries.
 //!
 //! [`read`] walks the file's top-level atoms by their headers, reads the movie atom whole within
-//! the [`Limits`], and returns its tracks: their timing, edits, language, handler and sample
+//! the [`Limits`], and returns its tracks: their timing, edits, references, language, handler and sample
 //! descriptions, with each codec's configuration atoms (such as `avcC`, `hvcC`, `dvcC` or
 //! `dOps`) kept as they are, and their sample tables. [`samples`] walks those tables to each
 //! sample's times and place in the file, and [`keyframes`] keeps the ones playback can start
@@ -31,7 +31,7 @@ pub use movie::Movie;
 use pieria_core::{Error, Limits, Source};
 pub use samples::{Sample, Samples, samples};
 pub use tables::{ChunkRun, OffsetRun, SampleSizes, SampleTables, TimeRun};
-pub use track::{Edit, Language, Track};
+pub use track::{Edit, Language, Reference, Track};
 
 /// Reads the MP4 or QuickTime file in `source`, within `limits`.
 pub fn read<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Movie, Error> {
