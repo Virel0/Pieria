@@ -15,6 +15,13 @@ side channel of 32-bit audio; residuals are below 2^31; predictions are summed i
 `i32` when the coefficients' sizes added up times the largest sample of the subframe's depth
 fit 32 bits. A frame's buffers are sized through `Limits::max_allocation`.
 
+A FLAC file is read as the RFC lays it out: the `fLaC` marker, STREAMINFO first, then any other
+metadata blocks, which are listed by type and place (padding aside) for the host to read, then
+frames one after another. Bytes where a frame should start but doesn't are skipped up to the
+next sync code whose frame decodes with both CRCs, and counted. A frame where one was due that
+starts with a sync code but doesn't decode is an error, as is a frame whose channels, bit depth
+or sample rate differ from STREAMINFO's: the RFC lets a decoder stop there, and a host writing
+PCM couldn't follow the change. Decoding stops at STREAMINFO's sample count, when it gives one.
 Checking the audio against STREAMINFO's MD5 (RFC 1321, implemented in the crate) is the
 caller's choice, as it costs about as much as decoding.
 

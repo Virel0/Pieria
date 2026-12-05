@@ -1,12 +1,15 @@
-//! Reads any bytes as FLAC frames one after another, with and without a STREAMINFO, as a
-//! container's track gives them. Nothing panics, a frame that decodes takes some of the data and
-//! no more, and every sample of every block lies within the block's bit depth.
+//! Reads any bytes as FLAC: as frames one after another, with and without a STREAMINFO, as a
+//! container's track gives them; and as a FLAC file, decoding all its frames with the MD5
+//! check. Nothing panics, a frame that decodes takes some of the data and no more, and every
+//! sample of every block lies within the block's bit depth.
 
 #![no_main]
 
+use std::ops::ControlFlow;
+
 use libfuzzer_sys::fuzz_target;
 use pieria_core::Limits;
-use pieria_flac::{Block, FrameDecoder, Md5};
+use pieria_flac::{Block, FrameDecoder, Md5, each_block, read};
 use pieria_headers::flac::StreamInfo;
 
 /// Checks what every block promises.
@@ -63,4 +66,16 @@ fuzz_target!(|data: &[u8]| {
         md5: [0; 16],
     };
     frames(data, Some(info), limits);
+    if let Ok(file) = read(data, &limits) {
+        let mut blocks = 0u32;
+        let _ = each_block(data, &file, &limits, true, |block| {
+            check(block);
+            blocks += 1;
+            Ok(if blocks < 1000 {
+                ControlFlow::Continue(())
+            } else {
+                ControlFlow::Break(())
+            })
+        });
+    }
 });
