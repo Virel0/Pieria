@@ -154,3 +154,33 @@ if command -v afconvert > /dev/null; then
   afconvert -f mp4f -d flac "$work/two.wav" flac-apple.mp4
   rm -r "$work"
 fi
+
+# AAC: ffmpeg's LC encoder into MP4, ADTS and Matroska with the same settings, so the three can
+# be compared; 7.1 (channel configuration 12) and 2.1 (a program configuration). Then, on macOS,
+# Apple's HE-AAC, HE-AACv2 and ELD encoders and MP4 muxer, and HE-AAC as ADTS.
+for container in mp4 aac mkv; do
+  case $container in
+    aac) format=adts ;;
+    mkv) format=matroska ;;
+    *) format=$container ;;
+  esac
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -f lavfi -i "$two" -c:a aac -f $format aac-stereo.$container
+done
+eight='aevalsrc=exprs=sin(440*2*PI*t)|sin(550*2*PI*t)|sin(660*2*PI*t)|sin(110*2*PI*t)|sin(770*2*PI*t)|sin(880*2*PI*t)|sin(990*2*PI*t)|sin(330*2*PI*t):c=7.1:s=48000:d=0.1'
+three='aevalsrc=exprs=sin(440*2*PI*t)|sin(550*2*PI*t)|sin(110*2*PI*t):c=2.1:s=48000:d=0.1'
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$eight" -c:a aac aac-7.1.mp4
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$three" -c:a aac aac-2.1.mp4
+if command -v afconvert > /dev/null; then
+  work="$(mktemp -d)"
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -f lavfi -i 'aevalsrc=exprs=sin(440*2*PI*t)|sin(550*2*PI*t):c=stereo:s=48000:d=0.25' \
+    -c:a pcm_s16le "$work/two.wav"
+  afconvert -f mp4f -d aach "$work/two.wav" aac-he-apple.mp4
+  afconvert -f mp4f -d aacp "$work/two.wav" aac-hev2-apple.mp4
+  afconvert -f mp4f -d aace "$work/two.wav" aac-eld-apple.mp4
+  afconvert -f adts -d aach "$work/two.wav" aac-he-apple.aac
+  rm -r "$work"
+fi
