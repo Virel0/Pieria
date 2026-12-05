@@ -1,0 +1,18 @@
+[package]
+name = "pieria-fmp4"
+description = "Writing fragmented MP4 for HLS: an init segment and media fragments, laid out as observed in ffmpeg's HLS fMP4 output."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+pieria-core = { path = "../pieria-core" }
+
+[dev-dependencies]
+pieria-mp4 = { path = "../pieria-mp4" }
+
+[lints]
+workspace = true
