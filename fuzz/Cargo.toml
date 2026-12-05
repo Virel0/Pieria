@@ -27,6 +27,7 @@ pieria-mp4 = { path = "../crates/pieria-mp4" }
 pieria-pcm = { path = "../crates/pieria-pcm" }
 pieria-probe = { path = "../crates/pieria-probe", features = ["serde"] }
 pieria-remux = { path = "../crates/pieria-remux" }
+pieria-resample = { path = "../crates/pieria-resample" }
 pieria-subs = { path = "../crates/pieria-subs" }
 pieria-ts = { path = "../crates/pieria-ts" }
 serde_json = "=1.0.154"
@@ -111,6 +112,13 @@ bench = false
 [[bin]]
 name = "remux"
 path = "fuzz_targets/remux.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "resample"
+path = "fuzz_targets/resample.rs"
 test = false
 doc = false
 bench = false
