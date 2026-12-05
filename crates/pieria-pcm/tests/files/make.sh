@@ -4,6 +4,7 @@
 # expected.txt gives each file's samples per channel and the MD5 of ffmpeg's own decode of it,
 # as interleaved 32-bit little-endian integers (`-f s32le`, each sample shifted up to fill 32
 # bits) or floats (`-f f32le`), which the tests check Pieria's decode against byte for byte.
+# The same for PCM in Matroska, QuickTime and Blu-ray transport streams, in expected-tracks.txt.
 # Run it from this folder; the files are committed, so this is only needed to change them.
 set -eu
 
@@ -53,6 +54,26 @@ make sowt.aifc 2 stereo 44100 pcm_s16le -f aiff
 make fl32.aifc 2 stereo 48000 pcm_f32be -f aiff
 make fl64.aifc 1 mono 32000 pcm_f64be -f aiff
 
+# PCM in other containers, for the tracks module. QuickTime above 65535 Hz takes a version 2
+# description, where ffmpeg writes `lpcm`, which isn't read yet.
+make s16.mkv 2 stereo 44100 pcm_s16le
+make u8.mkv 1 mono 22050 pcm_u8
+make s24.mkv 6 5.1 48000 pcm_s24le
+make s32be.mkv 2 stereo 48000 pcm_s32be
+make f64.mkv 2 stereo 48000 pcm_f64le
+make sowt.mov 2 stereo 44100 pcm_s16le
+make sowt8.mov 1 mono 22050 pcm_s8
+make raw.mov 1 mono 22050 pcm_u8
+make twos.mov 2 stereo 44100 pcm_s16be
+make in24.mov 2 stereo 48000 pcm_s24le
+make in24be.mov 2 stereo 48000 pcm_s24be
+make in32.mov 2 stereo 48000 pcm_s32be
+make fl32.mov 2 stereo 48000 pcm_f32le
+make fl64.mov 1 mono 48000 pcm_f64be
+make bluray-mono.m2ts 1 mono 48000 pcm_bluray -sample_fmt s16 -f mpegts -mpegts_m2ts_mode 1
+make bluray-stereo.m2ts 2 stereo 96000 pcm_bluray -f mpegts -mpegts_m2ts_mode 1
+make bluray-5.1.m2ts 6 5.1 48000 pcm_bluray -sample_fmt s16 -f mpegts -mpegts_m2ts_mode 1
+
 : > expected.txt
 if command -v md5sum > /dev/null; then hash=md5sum; else hash='md5 -r'; fi
 for f in *.wav *.aiff *.aifc; do
@@ -64,4 +85,21 @@ for f in *.wav *.aiff *.aifc; do
   sum=$(ffmpeg $quiet -i "$f" -f "$format" - | $hash | cut -d' ' -f1)
   frames=$(ffprobe -v error -select_streams a:0 -show_entries stream=duration_ts -of csv=p=0 "$f")
   echo "$f $format $frames $sum" >> expected.txt
+done
+
+# ffmpeg's decode of the other containers. It gives Blu-ray's 5.1 as FL FR FC LFE SL SR; the
+# channel map puts it in the order stored (docs/observations/pcm-in-containers.md).
+: > expected-tracks.txt
+for f in *.mkv *.mov *.m2ts; do
+  case $(ffprobe -v error -select_streams a:0 -show_entries stream=codec_name -of csv=p=0 "$f") in
+    pcm_f*) format=f32le ;;
+    *) format=s32le ;;
+  esac
+  map=''
+  [ "$f" = bluray-5.1.m2ts ] && map='-af channelmap=map=0|1|2|4|5|3'
+  # shellcheck disable=SC2086
+  sum=$(ffmpeg $quiet -i "$f" $map -f "$format" - | $hash | cut -d' ' -f1)
+  samples=$(ffmpeg $quiet -i "$f" -f "$format" - | wc -c)
+  channels=$(ffprobe -v error -select_streams a:0 -show_entries stream=channels -of csv=p=0 "$f" | head -n 1)
+  echo "$f $format $((samples / 4 / channels)) $sum" >> expected-tracks.txt
 done
