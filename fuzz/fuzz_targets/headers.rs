@@ -2,7 +2,8 @@
 //! descriptor, `dac3`, `dec3` and `ddts` boxes, AC-3 and E-AC-3 frames and programs, and DTS
 //! frames with their DTS-HD substreams, DTS-UHD's box, descriptor and frames, Opus headers and
 //! FLAC metadata, AAC's AudioSpecificConfig and ADTS header, MP4's esds box and TrueHD access
-//! units; splits them into
+//! units; builds MP4's dac3, dec3, dOps, dfLa and esds boxes from them, each of which must read
+//! back as what it was built from; splits them into
 //! NAL units read as H.264 and HEVC sequence parameter sets, and into OBUs whose sequence headers
 //! are read. Nothing panics, a record that reads has 1 to 4 byte length prefixes, a header that
 //! reads describes a picture with some size, and an audio frame that reads has some size.
@@ -10,6 +11,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
+use pieria_fmp4::setup;
 use pieria_headers::{
     aac, ac3, av1, config, dolby_vision, dts, dts_hd, dts_uhd, eac3, esds, flac, h264, hevc,
     lpcm_bluray, mpeg2, nal, opus, truehd,
@@ -110,6 +112,7 @@ fuzz_target!(|data: &[u8]| {
             }
         }
     }
+    built_boxes(data);
     let _ = nal::rbsp(data);
     for unit in nal::annex_b(data).into_iter().chain([data]) {
         if let Ok(sps) = h264::parse_sps(unit) {
@@ -120,3 +123,37 @@ fuzz_target!(|data: &[u8]| {
         }
     }
 });
+
+/// The boxes `pieria-fmp4` builds from `data`, read back with the readers above.
+fn built_boxes(data: &[u8]) {
+    if let Ok(b) = setup::dac3(data) {
+        let (c, Ok(ac3::SyncFrame::Ac3(f))) =
+            (ac3::parse_dac3(&b).unwrap(), ac3::parse_syncframe(data))
+        else {
+            panic!("a dac3 built from something other than an AC-3 frame");
+        };
+        assert_eq!(
+            (c.sample_rate, c.bit_rate, c.acmod, c.lfe),
+            (f.sample_rate, f.bit_rate, f.acmod, f.lfe)
+        );
+    }
+    if let Ok(b) = setup::dec3(data) {
+        let c = eac3::parse_dec3(&b).unwrap();
+        assert!((1..=8).contains(&c.substreams.len()));
+    }
+    if let Ok(b) = setup::dops(data) {
+        assert_eq!(
+            opus::parse_dops(&b).unwrap(),
+            opus::parse_opus_head(data).unwrap()
+        );
+    }
+    if let Ok(b) = setup::dfla(data) {
+        assert_eq!(
+            flac::parse_dfla(&b).unwrap(),
+            flac::parse_header(data).unwrap()
+        );
+    }
+    let built = setup::esds(1, setup::object_type::AAC, 2, 3, Some(data)).unwrap();
+    let e = esds::parse_esds(&built).unwrap();
+    assert_eq!(e.decoder_specific_info.as_deref(), Some(data));
+}

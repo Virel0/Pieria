@@ -93,12 +93,21 @@ name = "pieria-core"
 version = "0.0.0"
 
 [[package]]
+name = "pieria-fmp4"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
+ "pieria-headers",
+]
+
+[[package]]
 name = "pieria-fuzz"
 version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
  "pieria-bits",
  "pieria-core",
+ "pieria-fmp4",
  "pieria-headers",
  "pieria-mkv",
  "pieria-mp4",

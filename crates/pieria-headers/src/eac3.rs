@@ -30,6 +30,9 @@ pub struct Eac3Frame {
     pub lfe: bool,
     /// The bit stream identification, 11 to 16.
     pub bsid: u8,
+    /// The service type, as in AC-3 (table 4.2), from the informational metadata; 0, main
+    /// audio, when the frame has none or the header wasn't read that far.
+    pub bsmod: u8,
     /// A dependent substream's custom channel map, if it has one, as a
     /// [`location`](crate::ac3::location) mask.
     pub chanmap: Option<u16>,
@@ -161,6 +164,7 @@ pub(crate) fn parse_eac3_frame(data: &[u8]) -> Result<Eac3Frame, Error> {
         acmod: field(&mut r, 3)?,
         lfe: r.read_bit()?,
         bsid: field(&mut r, 5)?,
+        bsmod: 0,
         chanmap: None,
         joc: None,
         additional_info_read: false,
@@ -178,7 +182,7 @@ pub(crate) fn parse_eac3_frame(data: &[u8]) -> Result<Eac3Frame, Error> {
         return Ok(f);
     }
     if r.read_bit()? {
-        informational_metadata(&mut r, f.acmod)?;
+        f.bsmod = informational_metadata(&mut r, f.acmod)?;
     }
     if stream_type == 0 && numblkscod != 3 {
         r.skip_bits(1)?; // convsync
@@ -249,9 +253,10 @@ fn mixing_metadata(r: &mut BitReader<'_>, f: &Eac3Frame, numblkscod: u8) -> Resu
     Ok(true)
 }
 
-/// Steps over the informational metadata (`infomdate`'s block).
-fn informational_metadata(r: &mut BitReader<'_>, acmod: u8) -> Result<(), Error> {
-    r.skip_bits(3 + 1 + 1)?; // bsmod, copyrightb, origbs
+/// Steps over the informational metadata (`infomdate`'s block), returning its service type.
+fn informational_metadata(r: &mut BitReader<'_>, acmod: u8) -> Result<u8, Error> {
+    let bsmod = field(r, 3)?;
+    r.skip_bits(1 + 1)?; // copyrightb, origbs
     if acmod == 2 {
         r.skip_bits(4)?; // dsurmod, dheadphonmod
     }
@@ -263,7 +268,8 @@ fn informational_metadata(r: &mut BitReader<'_>, acmod: u8) -> Result<(), Error>
         skip_if(r, 8)?;
     }
     // sourcefscod, present unless fscod is 3, which this reader refuses.
-    r.skip_bits(1)
+    r.skip_bits(1)?;
+    Ok(bsmod)
 }
 
 /// Reads a `dec3` box's body (F.6, with ETSI TS 103 420's extension in C.3).
