@@ -13,6 +13,9 @@ mapping that carries Dolby Vision's record; its type was observed in ffmpeg's fi
 E-AC-3 come from ETSI TS 102 366, and Dolby Atmos's signalling in them (joint object coding)
 from ETSI TS 103 420, both free from ETSI. DTS, DTS-HD's extension substream and MP4's ddts
 box come from ETSI TS 102 114; DTS:X isn't in it, so it isn't detected.
+Opus's identification header comes from RFC 7845 and its dOps box from the Opus in ISO Base
+Media File Format encapsulation; FLAC's metadata from RFC 9639 and its dfLa box from the FLAC in
+ISO Base Media File Format encapsulation.
 
 Why: The project uses free specifications only. A file format's layout isn't protected by
 copyright, only the standard's text, so observing files is a fair way to learn the paid ones, as

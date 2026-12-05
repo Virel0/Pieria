@@ -1,6 +1,7 @@
-//! Reads the AC-3, E-AC-3 and DTS streams and MP4 files `tests/files/make.sh` made with ffmpeg:
-//! every frame's header against ffprobe, frame sizes chained to the file's end, and the `dac3`
-//! and `dec3` boxes against the first frame they describe.
+//! Reads the audio files `tests/files/make.sh` made with ffmpeg and Apple's encoders: AC-3,
+//! E-AC-3 and DTS frame headers against ffprobe, with frame sizes chained to the file's end; the
+//! `dac3` and `dec3` boxes against the first frame they describe; and Opus's and FLAC's headers
+//! from MP4, Matroska and a FLAC file against ffprobe.
 
 #![allow(
     clippy::unwrap_used,
@@ -12,6 +13,7 @@ use pieria_core::Limits;
 use pieria_headers::ac3::{SyncFrame, channel_count, parse_dac3, parse_syncframe};
 use pieria_headers::dts::{DtsKind, describe};
 use pieria_headers::eac3::{parse_dec3, program};
+use pieria_headers::{flac, opus};
 
 fn read(name: &str) -> Vec<u8> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -32,6 +34,12 @@ fn frames(data: &[u8]) -> Vec<SyncFrame> {
     }
     assert_eq!(pos, data.len(), "frame sizes chain to the end");
     out
+}
+
+/// A Matroska file's first track's codec private data.
+fn codec_private(name: &str) -> Vec<u8> {
+    let mkv = pieria_mkv::read(&read(name), &Limits::default()).unwrap();
+    mkv.tracks[0].codec_private.clone()
 }
 
 /// An MP4 file's audio sample entry atom of `kind`, and the first sample's bytes onwards.
@@ -144,4 +152,73 @@ fn dts_stereo_in_mp4_agrees_with_ffprobe() {
     let c = describe(&data[first..]).unwrap().core.unwrap();
     assert_eq!((c.sample_rate, c.bit_rate), (44_100, Some(384)));
     assert_eq!((c.amode, c.lfe, c.channels), (2, false, Some(2)));
+}
+
+#[test]
+fn opus_headers_from_matroska_ffmpeg_and_apple_agree_with_ffprobe() {
+    // ffprobe: opus, 48000 Hz, 6 channels, 5.1. Matroska's codec private data is OpusHead.
+    let c = opus::parse_opus_head(&codec_private("opus-5.1.mkv")).unwrap();
+    let m = c.mapping.unwrap();
+    assert_eq!((c.channels, c.mapping_family, c.pre_skip), (6, 1, 312));
+    assert_eq!(
+        (m.streams, m.coupled, m.map),
+        (4, 2, vec![0, 4, 1, 2, 3, 5])
+    );
+
+    // ffprobe: opus, 48000 Hz, stereo, from ffmpeg's and Apple's MP4 muxers.
+    for name in ["opus-stereo.mp4", "opus-apple.mp4"] {
+        let (atom, _) = mp4(name, *b"dOps");
+        let c = opus::parse_dops(&atom).unwrap();
+        assert_eq!(
+            (c.channels, c.mapping_family, c.mapping),
+            (2, 0, None),
+            "{name}"
+        );
+        assert_eq!((c.pre_skip, c.output_gain), (312, 0), "{name}");
+    }
+}
+
+#[test]
+fn a_flac_files_metadata_ends_where_its_first_frame_starts() {
+    // ffprobe: flac, 44100 Hz, stereo, 16 bits, 0.1 s
+    let data = read("flac-stereo.flac");
+    let s = flac::parse_header(&data).unwrap();
+    assert_eq!(
+        (s.sample_rate, s.channels, s.bits_per_sample),
+        (44_100, 2, 16)
+    );
+    assert_eq!(s.total_samples, Some(4410));
+    let mut end = 4;
+    let mut kinds = Vec::new();
+    for b in flac::blocks(&data[4..]) {
+        let b = b.unwrap();
+        kinds.push(b.kind);
+        end += 4 + b.data.len();
+    }
+    assert_eq!(kinds[0], flac::STREAMINFO);
+    // A frame starts with the 15-bit sync code 0b111111111111100 (RFC 9639, 9.1).
+    assert_eq!(u16::from_be_bytes([data[end], data[end + 1]]) >> 1, 0x7FFC);
+}
+
+#[test]
+fn flac_headers_from_matroska_ffmpeg_and_apple_agree_with_ffprobe() {
+    // ffprobe: flac, 44100 Hz, stereo, 24 bits
+    let s = flac::parse_header(&codec_private("flac-24.mkv")).unwrap();
+    assert_eq!(
+        (s.sample_rate, s.channels, s.bits_per_sample),
+        (44_100, 2, 24)
+    );
+    // ffprobe: flac, 48000 Hz, 6 channels, 24 bits, 4800 samples
+    let s = flac::parse_dfla(&mp4("flac-5.1.mp4", *b"dfLa").0).unwrap();
+    assert_eq!(
+        (s.sample_rate, s.channels, s.bits_per_sample),
+        (48_000, 6, 24)
+    );
+    assert_eq!(s.total_samples, Some(4800));
+    // ffprobe: flac, 44100 Hz, stereo, 16 bits, from Apple's encoder and muxer
+    let s = flac::parse_dfla(&mp4("flac-apple.mp4", *b"dfLa").0).unwrap();
+    assert_eq!(
+        (s.sample_rate, s.channels, s.bits_per_sample),
+        (44_100, 2, 16)
+    );
 }
