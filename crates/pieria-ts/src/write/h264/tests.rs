@@ -111,7 +111,7 @@ fn keeps_each_unit_whole_after_its_start_code() {
 
 #[test]
 fn reads_shorter_lengths() {
-    let annex_b = AnnexB::new(&record(2)).unwrap();
+    let mut annex_b = AnnexB::new(&record(2)).unwrap();
     let mut out = Vec::new();
     annex_b
         .convert(&[0, 3, 0x41, 0x9E, 0x01], false, &mut out)
@@ -121,7 +121,7 @@ fn reads_shorter_lengths() {
 
 #[test]
 fn refuses_empty_and_broken_frames_and_records() {
-    let annex_b = AnnexB::new(&record(4)).unwrap();
+    let mut annex_b = AnnexB::new(&record(4)).unwrap();
     let mut out = Vec::new();
     assert!(annex_b.convert(&[], true, &mut out).is_err());
     assert!(

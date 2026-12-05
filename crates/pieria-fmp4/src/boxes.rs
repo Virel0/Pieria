@@ -13,9 +13,15 @@ pub(crate) struct Writer {
 impl Writer {
     /// A writer with room for `capacity` bytes.
     pub(crate) fn with_capacity(capacity: usize) -> Self {
-        Self {
-            out: Vec::with_capacity(capacity),
-        }
+        Self::reusing(Vec::new(), capacity)
+    }
+
+    /// A writer into `out`, emptied first, with room for `capacity` bytes: a buffer kept from
+    /// an earlier write, so its memory is reused.
+    pub(crate) fn reusing(mut out: Vec<u8>, capacity: usize) -> Self {
+        out.clear();
+        out.reserve(capacity);
+        Self { out }
     }
 
     /// What has been written.

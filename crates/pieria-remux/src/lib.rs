@@ -5,10 +5,17 @@
 
 #![forbid(unsafe_code)]
 
+mod chunks;
 mod decode_times;
+mod fmp4;
 mod input;
 mod segments;
+mod time;
+mod ts;
 
+pub use chunks::{Chunk, Chunker, Frame};
 pub use decode_times::DecodeTimes;
+pub use fmp4::{Fmp4, Streams};
 pub use input::{Clock, File, Packet, Role, Start, Tracks, clocks, each_packet, start_at};
 pub use segments::Segmenter;
+pub use ts::Ts;

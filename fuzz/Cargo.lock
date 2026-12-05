@@ -156,9 +156,12 @@ name = "pieria-remux"
 version = "0.0.0"
 dependencies = [
  "pieria-core",
+ "pieria-fmp4",
+ "pieria-headers",
  "pieria-mkv",
  "pieria-mp4",
  "pieria-probe",
+ "pieria-ts",
 ]
 
 [[package]]

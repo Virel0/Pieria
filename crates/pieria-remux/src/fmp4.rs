@@ -1,0 +1,341 @@
+//! A copy's chunks as fMP4: the init segment from the source's codec setup, and a fragment per
+//! chunk, through `pieria-fmp4`.
+
+use pieria_core::{Error, Limits, Source};
+use pieria_fmp4::{AudioCodec, DolbyVision, SampleEntry, TrackRun, TrackSetup, VideoCodec, setup};
+use pieria_probe::{Codec, Details, Stream};
+
+use crate::time::rescale;
+use crate::{Chunk, Clock, File, Frame, Tracks};
+
+/// The track IDs the copy's tracks get.
+const VIDEO_ID: u32 = 1;
+const AUDIO_ID: u32 = 2;
+
+/// Writes a copy's init segment and fragments.
+#[derive(Debug)]
+pub struct Fmp4 {
+    tracks: Vec<TrackSetup>,
+    /// Each track's clock in the source and in the output: video, then audio.
+    clocks: [(Clock, u32); 2],
+    /// How far every time moves, in nanoseconds: Melete's copies start their timeline 10 s on.
+    offset_ns: i64,
+    /// The next fragment's sequence number.
+    sequence: u32,
+    /// The fragment being written, kept between fragments so its memory is reused.
+    out: Vec<u8>,
+}
+
+/// What the copy's tracks are, from the probe report and the source.
+pub struct Streams<'a> {
+    /// The video stream's report.
+    pub video: &'a Stream,
+    /// The audio stream's report.
+    pub audio: Option<&'a Stream>,
+    /// Whether to keep Dolby Vision's configuration, which makes the track `dvh1`.
+    pub dolby_vision: bool,
+}
+
+impl Fmp4 {
+    /// Sets up the copy of `tracks` from `file`, its times moved by `offset_ns`.
+    pub fn new<S: Source + ?Sized>(
+        source: &S,
+        file: &File<'_>,
+        tracks: &Tracks,
+        streams: &Streams<'_>,
+        offset_ns: i64,
+        limits: &Limits,
+    ) -> Result<Self, Error> {
+        let (video_clock, audio_clock) = crate::clocks(file, tracks)?;
+        let mut setups = vec![video_setup(file, tracks.video, streams)?];
+        let mut audio_out = audio_clock.map_or(1, |c| c.timescale);
+        if let (Some(id), Some(stream)) = (tracks.audio, streams.audio) {
+            let setup = audio_setup(source, file, id, stream, limits)?;
+            audio_out = setup.timescale;
+            setups.push(setup);
+        }
+        let video_out = match file {
+            // Matroska counts in milliseconds or the like; 90 kHz holds them exactly.
+            File::Matroska(_) => 90_000,
+            File::Mp4(_) => video_clock.timescale,
+        };
+        if let Some(v) = setups.first_mut() {
+            v.timescale = video_out;
+        }
+        Ok(Self {
+            tracks: setups,
+            clocks: [
+                (video_clock, video_out),
+                (audio_clock.unwrap_or(video_clock), audio_out),
+            ],
+            offset_ns,
+            sequence: 1,
+            out: Vec::new(),
+        })
+    }
+
+    /// The init segment.
+    pub fn init(&self) -> Result<Vec<u8>, Error> {
+        pieria_fmp4::init_segment(&self.tracks)
+    }
+
+    /// The fragment for `chunk`.
+    pub fn fragment(&mut self, chunk: &Chunk) -> Result<&[u8], Error> {
+        let video = self.samples(0, &chunk.video)?;
+        let audio = self.samples(1, &chunk.audio)?;
+        let mut runs = Vec::with_capacity(2);
+        for (id, (base, samples)) in [(VIDEO_ID, &video), (AUDIO_ID, &audio)] {
+            if !samples.is_empty() {
+                runs.push(TrackRun {
+                    track_id: id,
+                    base_decode_time: *base,
+                    samples,
+                });
+            }
+        }
+        self.out = pieria_fmp4::fragment_into(self.sequence, &runs, std::mem::take(&mut self.out))?;
+        self.sequence = self.sequence.saturating_add(1);
+        Ok(&self.out)
+    }
+
+    /// A track's frames as samples in the output's ticks, with the first one's decode time.
+    fn samples<'f>(
+        &self,
+        track: usize,
+        frames: &'f [Frame],
+    ) -> Result<(u64, Vec<pieria_fmp4::Sample<'f>>), Error> {
+        let Some(&(clock, out)) = self.clocks.get(track) else {
+            return Ok((0, Vec::new()));
+        };
+        let offset = rescale(self.offset_ns, 1_000_000_000, out);
+        let at = |t: i64| rescale(t, clock.timescale, out).saturating_add(offset);
+        let mut samples = Vec::with_capacity(frames.len());
+        for f in frames {
+            let dts = at(f.dts);
+            let end = at(f
+                .dts
+                .saturating_add(i64::try_from(f.duration).unwrap_or(i64::MAX)));
+            samples.push(pieria_fmp4::Sample {
+                data: &f.data,
+                duration: u32::try_from(end.saturating_sub(dts)).map_err(|_| out_of_range())?,
+                composition_offset: i32::try_from(at(f.pts).saturating_sub(dts))
+                    .map_err(|_| out_of_range())?,
+                sync: f.keyframe,
+            });
+        }
+        let base = frames.first().map_or(0, |f| at(f.dts));
+        Ok((u64::try_from(base).map_err(|_| out_of_range())?, samples))
+    }
+}
+
+fn out_of_range() -> Error {
+    Error::Unsupported {
+        at: 0,
+        what: "a time an fMP4 fragment can't hold",
+    }
+}
+
+fn unsupported(what: &'static str) -> Error {
+    Error::Unsupported { at: 0, what }
+}
+
+fn video_setup(file: &File<'_>, id: u64, streams: &Streams<'_>) -> Result<TrackSetup, Error> {
+    let Details::Video(v) = &streams.video.details else {
+        return Err(unsupported("copying a stream that isn't video as video"));
+    };
+    let (config, dolby_vision) = match file {
+        File::Matroska(mkv) => {
+            let track = mkv
+                .tracks
+                .iter()
+                .find(|t| t.number == id)
+                .ok_or(unsupported("a track the file doesn't have"))?;
+            let dv = track.block_additions.iter().find_map(|a| {
+                let kind = u32::try_from(a.id_type).ok()?.to_be_bytes();
+                matches!(&kind, b"dvcC" | b"dvvC" | b"dvwC").then(|| DolbyVision {
+                    kind,
+                    record: a.extra_data.clone(),
+                })
+            });
+            (track.codec_private.clone(), dv)
+        }
+        File::Mp4(movie) => {
+            let entry = movie
+                .tracks
+                .iter()
+                .find(|t| u64::from(t.id) == id)
+                .and_then(|t| t.entries.first())
+                .ok_or(unsupported("a track without a sample description"))?;
+            let name = if streams.video.codec == Codec::Hevc {
+                b"hvcC"
+            } else {
+                b"avcC"
+            };
+            let config = entry.atom(name).map(<[u8]>::to_vec).unwrap_or_default();
+            let dv = [b"dvcC", b"dvvC", b"dvwC"].into_iter().find_map(|k| {
+                entry.atom(k).map(|r| DolbyVision {
+                    kind: *k,
+                    record: r.to_vec(),
+                })
+            });
+            (config, dv)
+        }
+    };
+    if config.is_empty() {
+        return Err(unsupported("video without its configuration record"));
+    }
+    let codec = match streams.video.codec {
+        Codec::Hevc => VideoCodec::Hevc {
+            config,
+            dolby_vision: dolby_vision.filter(|_| streams.dolby_vision),
+        },
+        Codec::H264 => VideoCodec::Avc { config },
+        _ => return Err(unsupported("copying video other than H.264 or HEVC")),
+    };
+    let size = |n: u32| u16::try_from(n).map_err(|_| unsupported("a picture too large"));
+    Ok(TrackSetup {
+        id: VIDEO_ID,
+        timescale: 1,
+        language: None,
+        entry: SampleEntry::Video {
+            width: size(v.width)?,
+            height: size(v.height)?,
+            codec,
+        },
+        extra: Vec::new(),
+    })
+}
+
+fn audio_setup<S: Source + ?Sized>(
+    source: &S,
+    file: &File<'_>,
+    id: u64,
+    stream: &Stream,
+    limits: &Limits,
+) -> Result<TrackSetup, Error> {
+    let Details::Audio(a) = &stream.details else {
+        return Err(unsupported("copying a stream that isn't audio as audio"));
+    };
+    let sample_rate = a
+        .sample_rate
+        .ok_or(unsupported("audio of unknown sample rate"))?;
+    let channels = a
+        .channels
+        .and_then(|c| u16::try_from(c).ok())
+        .ok_or(unsupported("audio of unknown channels"))?;
+    let codec = match file {
+        File::Matroska(mkv) => {
+            let track = mkv
+                .tracks
+                .iter()
+                .find(|t| t.number == id)
+                .ok_or(unsupported("a track the file doesn't have"))?;
+            let first = || -> Result<Vec<u8>, Error> {
+                pieria_mkv::first_frames(source, mkv, &[id], 1, limits)?
+                    .into_iter()
+                    .next()
+                    .map(|f| f.data)
+                    .ok_or(unsupported("audio without frames"))
+            };
+            matroska_audio(&stream.codec, &track.codec_private, first)?
+        }
+        File::Mp4(movie) => {
+            let entry = movie
+                .tracks
+                .iter()
+                .find(|t| u64::from(t.id) == id)
+                .and_then(|t| t.entries.first())
+                .ok_or(unsupported("a track without a sample description"))?;
+            mp4_audio(&stream.codec, entry)?
+        }
+    };
+    let sample_size = match &codec {
+        AudioCodec::Flac { .. } | AudioCodec::Alac { .. } => u16::from(a.bit_depth.unwrap_or(16)),
+        _ => 16,
+    };
+    Ok(TrackSetup {
+        id: AUDIO_ID,
+        timescale: sample_rate,
+        language: stream.language.as_deref().and_then(language),
+        entry: SampleEntry::Audio {
+            sample_rate,
+            channels,
+            sample_size,
+            codec,
+        },
+        extra: Vec::new(),
+    })
+}
+
+/// A three-letter language code as the init segment takes it.
+pub(crate) fn language(code: &str) -> Option<[u8; 3]> {
+    let bytes: [u8; 3] = code.as_bytes().try_into().ok()?;
+    bytes.iter().all(u8::is_ascii_lowercase).then_some(bytes)
+}
+
+fn matroska_audio(
+    codec: &Codec,
+    private: &[u8],
+    first: impl FnOnce() -> Result<Vec<u8>, Error>,
+) -> Result<AudioCodec, Error> {
+    Ok(match codec {
+        Codec::Aac => AudioCodec::Mp4a {
+            esds: setup::esds(
+                u16::try_from(AUDIO_ID).unwrap_or(2),
+                setup::object_type::AAC,
+                0,
+                0,
+                Some(private),
+            )?,
+        },
+        Codec::Mp3 => AudioCodec::Mp4a {
+            esds: setup::esds(2, setup::object_type::MP3, 0, 0, None)?,
+        },
+        Codec::Ac3 => AudioCodec::Ac3 {
+            dac3: setup::dac3(&first()?)?,
+        },
+        Codec::Eac3 => AudioCodec::Eac3 {
+            dec3: setup::dec3(&first()?)?,
+        },
+        Codec::Opus => AudioCodec::Opus {
+            dops: setup::dops(private)?,
+        },
+        Codec::Flac => AudioCodec::Flac {
+            dfla: setup::dfla(private)?,
+        },
+        Codec::Alac => AudioCodec::Alac {
+            config: setup::alac(private)?,
+        },
+        _ => return Err(unsupported("copying audio fMP4 can't carry")),
+    })
+}
+
+fn mp4_audio(codec: &Codec, entry: &pieria_mp4::Entry) -> Result<AudioCodec, Error> {
+    let atom = |name: &[u8; 4]| {
+        entry
+            .atom(name)
+            .map(<[u8]>::to_vec)
+            .ok_or(unsupported("audio without its configuration box"))
+    };
+    Ok(match codec {
+        Codec::Aac | Codec::Mp3 => AudioCodec::Mp4a {
+            esds: atom(b"esds")?,
+        },
+        Codec::Ac3 => AudioCodec::Ac3 {
+            dac3: atom(b"dac3")?,
+        },
+        Codec::Eac3 => AudioCodec::Eac3 {
+            dec3: atom(b"dec3")?,
+        },
+        Codec::Opus => AudioCodec::Opus {
+            dops: atom(b"dOps")?,
+        },
+        Codec::Flac => AudioCodec::Flac {
+            dfla: atom(b"dfLa")?,
+        },
+        Codec::Alac => AudioCodec::Alac {
+            config: atom(b"alac")?,
+        },
+        _ => return Err(unsupported("copying audio fMP4 can't carry")),
+    })
+}
