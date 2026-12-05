@@ -58,16 +58,17 @@ pub(crate) fn decode<S: Source + ?Sized>(
         }
         None => {
             let mut sink = Sink::new(each, Trim { skip, keep: None });
-            let cut_to_tables = matches!(codec, Codec::Ac3 | Codec::Eac3);
+            let cut_to_tables = matches!(codec, Codec::Ac3 | Codec::Eac3 | Codec::Aac);
             pieria_mp4::each_sample(&source, &movie, &[track.id], None, limits, |s| {
                 let from = s.sample.decode_time;
                 if edit.end.is_some_and(|end| from >= end) {
                     return Ok(ControlFlow::Break(()));
                 }
                 // The part of the sample past the edit's end, by the tables' times, is dropped
-                // from what it decodes to. AC-3's frames last 1,536 samples, which ffmpeg knows
-                // from the codec: one the tables say is shorter, as an encoder's last, is cut to
-                // that. Other codecs keep what a frame decodes to past its time in the tables.
+                // from what it decodes to. AC-3's frames last 1,536 samples and AAC's 1,024, which
+                // ffmpeg knows from the codec: one the tables say is shorter, as an encoder's
+                // last, is cut to that. Other codecs keep what a frame decodes to past its time
+                // in the tables.
                 let to = from.saturating_add(u64::from(s.duration));
                 let past = samples(edit.end.map_or(0, |end| to.saturating_sub(end)));
                 let most =
@@ -140,6 +141,15 @@ fn frames(
         }
         Codec::Ac3 | Codec::Eac3 => Frames::ac3(),
         Codec::Dts => Frames::dts(),
+        Codec::Aac => {
+            let esds = entry
+                .atom(b"esds")
+                .ok_or(unsupported("AAC without its esds atom"))?;
+            let config = pieria_headers::esds::parse_esds(esds)?
+                .decoder_specific_info
+                .ok_or(unsupported("AAC without its setup data"))?;
+            Frames::aac(&config)?
+        }
         _ => return Err(unsupported("a codec Pieria doesn't decode")),
     };
     Ok((frames, rate, None))

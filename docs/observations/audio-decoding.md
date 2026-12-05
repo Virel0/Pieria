@@ -27,6 +27,8 @@ BlockGroup:
 | AC-3, 32 kHz, 0.5 s | 16,896 | 16,000 | 8 ms (256) | 20 ms (640) |
 | E-AC-3, 32 kHz, 0.5 s | 16,896 | 16,000 | 8 ms (256) | 20 ms (640) |
 | DTS, 8 kHz, 0.5 s | 4,096 | 4,000 | none | 12 ms (96) |
+| AAC (ffmpeg's encoder), 44.1 kHz, 0.5 s | 23,552 | 22,528 | 23.22 ms (1,024) | none |
+| AAC (Apple's encoder), 44.1 kHz, 0.5 s | 25,600 | 23,488 | 47.89 ms (2,112) | none |
 
 The counts are the raw stream's less the codec delay at the start and the padding at the end,
 each in samples at the track's rate, rounded to the nearest. A block's BlockDuration doesn't cut
@@ -38,7 +40,8 @@ block's start. FLAC and PCM tracks carried neither element.
 ffmpeg's MP4 muxer writes AC-3's and E-AC-3's delay as the edit's media time (256) and the
 stream's true length as its duration, with the last sample's duration in the sample tables
 shortened to end where the edit does. FLAC, DTS and PCM get an edit from 0 for the whole length,
-DTS with its last sample shortened too.
+DTS with its last sample shortened too. AAC's edit starts at its encoder's delay, 1,024 samples
+from ffmpeg's encoder and 2,112 from Apple's, with the last sample shortened to the edit's end.
 
 Counts with the files' own edits, and with each changed by hand:
 
@@ -64,12 +67,21 @@ Counts with the files' own edits, and with each changed by hand:
 | FLAC 192,000 | 4,608, 150,000 | 146,928 | 150,000 |
 | PCM (`sowt`) 192,000 | 0, 150,000 | 150,528 | 150,000 |
 | PCM (`sowt`) 192,000 | 100, 150,000 | 150,428 | 150,000 |
+| AAC, ffmpeg's encoder, 23,074 | 1,024, 22,050 (as written) | 22,050 | same |
+| AAC, ffmpeg's encoder, 23,074 | 1,024, 15,000 | 15,000 | same |
+| AAC, ffmpeg's encoder, 23,074 | 3,000, 15,000 | 15,000 | same |
+| AAC, ffmpeg's encoder, 23,074 | 0, 22,050 | 22,050 | same |
+| AAC, ffmpeg's encoder, 23,074 | 1,024, 30,000 | 22,050 | same |
+| AAC, ffmpeg's encoder, 23,074 | no edit list | 23,074 | same |
+| AAC, Apple's encoder, 24,640 | 2,112, 22,528 (as written) | 22,528 | same |
+| AAC, Apple's encoder, 24,640 | 2,112, 20,000 | 20,000 | same |
+| AAC, Apple's encoder, 24,640 | no edit list | 24,640 | same |
 
 So ffmpeg drops the edit's media time from the start, leaves out samples that start after its
 end, and drops the part of the last sample that lies past its end, by the tables' times, from
 what that sample decodes to. A DTS sample that decodes to more than the tables give it keeps the
-rest; an AC-3 or E-AC-3 sample is cut to its time in the tables even with no edit list, as if
-ffmpeg knew its frames last 1,536 samples. Pieria follows all of that. It doesn't follow two
+rest; an AC-3, E-AC-3 or AAC sample is cut to its time in the tables even with no edit list, as
+if ffmpeg knew their frames last 1,536 and 1,024 samples. Pieria follows all of that. It doesn't follow two
 cuts that look like how ffmpeg splits packets rather than anything in the file: FLAC from an edit
 a few thousand samples in, where ffmpeg dropped 1,024 or 3,072 samples more, and PCM, whose end
 ffmpeg rounded up to a multiple of 1,024 samples from the media's start. ffmpeg's own files have
@@ -77,7 +89,7 @@ neither edit.
 
 ## Transport streams and raw streams
 
-ffmpeg cuts nothing in a transport stream or a raw AC-3, E-AC-3 or DTS stream: every frame
+ffmpeg cuts nothing in a transport stream or a raw AC-3, E-AC-3, DTS or AAC (ADTS) stream: every frame
 decodes whole, the encoder's delay included. Blu-ray LPCM decodes to every sample its packets
 hold, past the source's end where the last packet is padded (20,160 samples from 0.42 s at
 48 kHz). ffmpeg's transport stream of 8 kHz DTS was read back by ffmpeg as MP3 and not decoded;

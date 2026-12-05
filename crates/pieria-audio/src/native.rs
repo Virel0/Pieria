@@ -1,5 +1,5 @@
 //! Files that are one audio stream with no container around it: FLAC, WAV and AIFF files, and
-//! raw AC-3, E-AC-3 and DTS streams.
+//! raw AC-3, E-AC-3, DTS and AAC (ADTS) streams.
 
 use pieria_core::{Error, Limits, Source};
 use pieria_pcm::Audio;
@@ -35,7 +35,7 @@ pub(crate) fn pcm<S: Source + ?Sized>(
     Ok(())
 }
 
-/// A raw AC-3, E-AC-3 or DTS stream, read a window at a time.
+/// A raw AC-3, E-AC-3, DTS or ADTS stream, read a window at a time.
 pub(crate) fn raw<S: Source + ?Sized>(
     source: &S,
     mut frames: Frames,
@@ -69,6 +69,8 @@ pub(crate) enum Native {
     Ac3,
     /// A DTS core frame (big-endian, 16-bit words), or a DTS-HD substream.
     Dts,
+    /// An ADTS frame: AAC with a header on each frame.
+    Aac,
 }
 
 impl Native {
@@ -101,6 +103,9 @@ impl Native {
             | [b'F', b'O', b'R', b'M', ..] => Some(Self::Pcm),
             [0x0B, 0x77, ..] => Some(Self::Ac3),
             [0x7F, 0xFE, 0x80, 0x01, ..] | [0x64, 0x58, 0x20, 0x25, ..] => Some(Self::Dts),
+            // ADTS's sync word and its two bits after the ID clear; MPEG audio sets them
+            // (`docs/observations/aac-setup-data.md`).
+            [0xFF, b, ..] if b & 0xF6 == 0xF0 => Some(Self::Aac),
             _ => None,
         }
     }
@@ -117,6 +122,7 @@ impl Native {
             Self::Pcm => pcm(source, limits, sink),
             Self::Ac3 => raw(source, Frames::ac3(), limits, sink),
             Self::Dts => raw(source, Frames::dts(), limits, sink),
+            Self::Aac => raw(source, Frames::adts(), limits, sink),
         }
     }
 }

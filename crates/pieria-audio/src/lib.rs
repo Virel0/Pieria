@@ -13,10 +13,11 @@
 //!   streams.
 //! - **DTS** (`pieria-dts`): the core alone, raw and in Matroska, MP4 and transport streams.
 //! - **Vorbis** (`pieria-vorbis`): in Ogg, chained links included, and in Matroska.
+//! - **AAC LC** (`pieria-aac`): raw (ADTS), and in Matroska, MP4 and transport streams.
 //! - FLAC in Ogg, through `pieria-flac` too.
 //!
 //! Anything else is refused as [`Error::Unsupported`], so a host can hand the file to another
-//! tool: other codecs, DTS with extensions to its core, which ffmpeg decodes to other audio,
+//! tool: other codecs, HE-AAC, DTS with extensions to its core, which ffmpeg decodes to other audio,
 //! and Blu-ray LPCM 7.1, whose channel order wasn't observed. Audio is cut as ffmpeg cuts what
 //! it decodes: Matroska's codec delay and an MP4 edit list's start are dropped, and an edit
 //! list's end ends the stream. `docs/decisions/audio-decoding.md` says why, and
@@ -87,6 +88,7 @@ fn decode<S: Source + Sync + ?Sized>(
             Native::Pcm => Codec::Pcm,
             Native::Ac3 => Codec::Ac3,
             Native::Dts => Codec::Dts,
+            Native::Aac => Codec::Aac,
         };
         found(&codec);
         let mut sink = Sink::new(&mut each, Trim::default());
@@ -111,6 +113,9 @@ fn decode<S: Source + Sync + ?Sized>(
     let decodes = match chosen.codec {
         Codec::Flac | Codec::Pcm | Codec::Ac3 | Codec::Eac3 | Codec::Vorbis => true,
         Codec::Dts => audio.profile.is_none_or(|p| p == AudioProfile::Dts),
+        // HE-AAC's SBR and parametric stereo aren't decoded yet; the decoder also refuses a
+        // stream whose frames carry SBR where the setup doesn't say.
+        Codec::Aac => audio.profile.is_none_or(|p| p == AudioProfile::AacLc),
         _ => false,
     };
     if !decodes {
