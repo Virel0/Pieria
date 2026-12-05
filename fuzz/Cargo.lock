@@ -82,6 +82,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
+name = "pieria-ac3"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
+ "pieria-headers",
+]
+
+[[package]]
 name = "pieria-bits"
 version = "0.0.0"
 dependencies = [
@@ -113,6 +121,7 @@ name = "pieria-fuzz"
 version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
+ "pieria-ac3",
  "pieria-bits",
  "pieria-core",
  "pieria-flac",

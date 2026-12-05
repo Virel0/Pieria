@@ -14,6 +14,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "=0.4.13"
+pieria-ac3 = { path = "../crates/pieria-ac3" }
 pieria-bits = { path = "../crates/pieria-bits" }
 pieria-core = { path = "../crates/pieria-core" }
 pieria-flac = { path = "../crates/pieria-flac" }
@@ -109,6 +110,13 @@ bench = false
 [[bin]]
 name = "pcm"
 path = "fuzz_targets/pcm.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ac3"
+path = "fuzz_targets/ac3.rs"
 test = false
 doc = false
 bench = false
