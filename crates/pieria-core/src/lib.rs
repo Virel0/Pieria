@@ -1,9 +1,10 @@
 //! What every part of Pieria shares: where the bytes come from ([`Source`], and [`Buffered`] for
 //! many small reads), how much a file may make Pieria do ([`Limits`]), what goes wrong
-//! ([`Error`]), and time ([`TimeBase`]).
+//! ([`Error`]), time ([`TimeBase`]), and decoded audio ([`audio`]).
 
 #![forbid(unsafe_code)]
 
+pub mod audio;
 mod buffered;
 pub mod buffers;
 mod error;
