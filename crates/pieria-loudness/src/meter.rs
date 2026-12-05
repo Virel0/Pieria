@@ -5,6 +5,7 @@ use ebur128::{Channel, EbuR128, Mode};
 use pieria_core::audio::{Block, FloatBlock};
 use pieria_core::{Error, Limit, Limits};
 
+use crate::peak::TruePeak;
 use crate::range::ShortTerm;
 
 /// The most channels a meter takes, as many as `ebur128` measures.
@@ -73,9 +74,9 @@ pub struct Loudness {
     /// Loudness range in LU, by EBU Tech 3342. None with less than 3 s of audio or no short-term
     /// loudness above −70 LUFS, where ffmpeg prints 0.
     pub range: Option<f64>,
-    /// True peak in dBTP, the highest of every channel's, LFE included: the samples oversampled
-    /// four times below 96 kHz and twice below 192 kHz, and never below the sample peak. None
-    /// for digital silence.
+    /// True peak in dBTP, the highest of every channel's, LFE included, by BS.1770's Annex 2
+    /// with a longer filter than its example: the samples oversampled to 192 kHz or more (twice
+    /// at 96 kHz and above), and never below the sample peak. None for digital silence.
     pub true_peak: Option<f64>,
     /// Sample peak in dBFS, the highest of every channel's. None for digital silence.
     pub sample_peak: Option<f64>,
@@ -86,6 +87,7 @@ pub struct Loudness {
 /// Measures one stream's loudness, a block at a time.
 pub struct Meter {
     meter: EbuR128,
+    peaks: TruePeak,
     short_term: ShortTerm,
     /// The energy of each of the last 30 steps of 100 ms, the newest at `steps % 30`: their mean
     /// is the short-term loudness's, without summing 3 s of samples every 100 ms.
@@ -129,7 +131,7 @@ impl Meter {
         }
         let window = u64::from(sample_rate) * WINDOW_TENTHS / 10 * u64::from(channels) * 8;
         limits.allocation(window, 0)?;
-        let mode = Mode::I | Mode::SAMPLE_PEAK | Mode::TRUE_PEAK;
+        let mode = Mode::I | Mode::SAMPLE_PEAK;
         let mut meter = EbuR128::new(u32::from(channels), sample_rate, mode)
             .map_err(|_| unsupported("a layout the meter doesn't take"))?;
         let map: Vec<Channel> = roles.iter().map(|&role| channel(role)).collect();
@@ -138,6 +140,7 @@ impl Meter {
             .map_err(|_| unsupported("a layout the meter doesn't take"))?;
         Ok(Self {
             meter,
+            peaks: TruePeak::new(sample_rate, roles.len()),
             short_term: ShortTerm::new(),
             steps: [0.0; WINDOW_STEPS],
             sample_rate,
@@ -193,7 +196,7 @@ impl Meter {
         Loudness {
             integrated: self.meter.loudness_global().ok().filter(|l| l.is_finite()),
             range: self.short_term.range(),
-            true_peak: peak(EbuR128::true_peak),
+            true_peak: decibels(self.peaks.peak()),
             sample_peak: peak(EbuR128::sample_peak),
             samples: self.samples,
         }
@@ -256,6 +259,7 @@ impl Meter {
     /// start so the short-term loudness can be read there.
     fn feed(&mut self, samples: &[f32], len: usize) -> Result<(), Error> {
         let channels = usize::from(self.channels);
+        self.peaks.add(samples, len);
         let mut done = 0;
         while done < len {
             let into = (self.samples % self.step) as usize;
