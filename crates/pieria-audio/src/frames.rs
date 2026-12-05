@@ -26,6 +26,8 @@ pub(crate) enum Frames {
     Ac3(Box<pieria_ac3::Decoder>, Option<(u16, Vec<u32>)>),
     /// DTS core frames, likewise.
     Dts(Box<pieria_dts::Decoder>, Option<(u16, Vec<u32>)>),
+    /// Vorbis packets, each overlapped with the one before.
+    Vorbis(Box<pieria_vorbis::Decoder>, Vec<u32>),
 }
 
 /// What sending a decoded frame on gave: whether to go on and the bytes the frame took, or the
@@ -152,6 +154,16 @@ impl Frames {
                 Ok(sink
                     .send(&Audio::Float(frame.audio), order)
                     .map(|flow| (flow, used)))
+            }
+            Self::Vorbis(decoder, speakers) => {
+                let block = decoder.decode(data)?;
+                // The first packet only primes the overlap.
+                if block.len == 0 {
+                    return Ok(Ok((ControlFlow::Continue(()), data.len())));
+                }
+                Ok(sink
+                    .send(&Audio::Float(block), speakers)
+                    .map(|flow| (flow, data.len())))
             }
         }
     }

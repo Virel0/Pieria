@@ -37,6 +37,13 @@ each; the calling thread runs the same loop as on one thread, taking a worker's 
 frame starts at the place the loop has reached and decoding anything else itself, so the output,
 the bytes skipped and the errors are those of one thread.
 
+FLAC in Ogg is read as RFC 9639, 10.1 maps it: the first FLAC stream's first packet gives
+STREAMINFO, the metadata block packets after it are passed over up to the first packet that
+starts with a frame's 0xFF, and each packet after is one frame, held to the same checks as a
+native file's. On more than one thread (`threads.md`), worker threads decode the frames a
+reading thread hands them, and the calling thread hands the blocks out in order, so errors and
+the MD5 come out as on one thread.
+
 Why: FLAC is free to implement from its RFC, and its MD5 lets every decoded file prove itself
 bit for bit, so it's the first decoder of stage 2: Melete's music analysis, loudness and
 conversion all start from decoded audio. Refusing what can't be right, rather than guessing,

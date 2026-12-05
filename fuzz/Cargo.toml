@@ -34,6 +34,7 @@ pieria-remux = { path = "../crates/pieria-remux" }
 pieria-resample = { path = "../crates/pieria-resample" }
 pieria-subs = { path = "../crates/pieria-subs" }
 pieria-ts = { path = "../crates/pieria-ts" }
+pieria-vorbis = { path = "../crates/pieria-vorbis" }
 serde_json = "=1.0.154"
 
 [[bin]]
@@ -186,6 +187,13 @@ bench = false
 [[bin]]
 name = "ogg"
 path = "fuzz_targets/ogg.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vorbis"
+path = "fuzz_targets/vorbis.rs"
 test = false
 doc = false
 bench = false

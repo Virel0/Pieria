@@ -4,13 +4,17 @@ RF64, BW64, AIFF and AIFF-C files and raw AC-3, E-AC-3 and DTS streams, told by 
 and every other file through `pieria_probe`, which names the container and the stream's codec:
 FLAC in Matroska and MP4; PCM in Matroska, QuickTime (`raw `, `twos`, `sowt`, `in24`, `in32`,
 `fl32`, `fl64`) and Blu-ray transport streams; AC-3 and E-AC-3 in Matroska, MP4 and transport
-streams; DTS in Matroska, MP4 and transport streams. A stream is chosen by its place in the probe's
+streams; DTS in Matroska, MP4 and transport streams; Vorbis in Matroska; and Vorbis and FLAC in
+Ogg, through their decoders' own Ogg readers, which take the file's first stream of the codec
+(a second beside it is refused) and trim Vorbis by its granule positions; they decode on the
+threads `each_block_threaded` is given, and on the calling thread for `each_block`. A stream is
+chosen by its place in the probe's
 report, or is the first audio stream, as ffmpeg's `-map 0:a:0` chooses it. A transport stream's
 AC-3, E-AC-3 and DTS are decoded as one run of bytes, whatever PES packets they were cut into
 (`pieria_ts::each_payload`), and its Blu-ray LPCM a packet at a time.
 
 Everything else is refused as unsupported, so a host hands the file to ffmpeg: codecs without a
-Pieria decoder (AAC, MP3, Opus, Vorbis, ALAC, TrueHD and the rest); DTS whose core carries an
+Pieria decoder (AAC, MP3, Opus, ALAC, TrueHD and the rest); DTS whose core carries an
 extension (XCH, X96, XXCH) or comes with a DTS-HD substream, as probed (DTS ES, 96/24, HD High
 Resolution, HD Master Audio, Express) or as found in a frame; QuickTime's `lpcm` and MP4's
 `ipcm` and `fpcm` PCM; PCM in a fragmented movie; Blu-ray LPCM 7.1; and a stream whose sample
@@ -31,7 +35,7 @@ an error, and what Pieria doesn't decode stops the stream as unsupported.
 
 Speakers come from the stream where it gives them: AC-3's and DTS's channel locations, a WAV
 file's channel mask, FLAC's default order, AIFF's for one to three channels, and Blu-ray LPCM's
-stored orders by channel code as observed. PCM in Matroska and QuickTime, and files with no mask,
+stored orders by channel code as observed, and Vorbis's order (Vorbis I, 4.3.9). PCM in Matroska and QuickTime, and files with no mask,
 give none (0 per channel).
 
 `each_block_threaded` decodes on a thread of its own and hands copies of the blocks, in batches,

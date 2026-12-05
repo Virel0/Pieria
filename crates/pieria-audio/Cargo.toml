@@ -19,6 +19,7 @@ pieria-mp4 = { path = "../pieria-mp4" }
 pieria-pcm = { path = "../pieria-pcm" }
 pieria-probe = { path = "../pieria-probe" }
 pieria-ts = { path = "../pieria-ts" }
+pieria-vorbis = { path = "../pieria-vorbis" }
 
 [lints]
 workspace = true
