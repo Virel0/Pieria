@@ -5,7 +5,8 @@
 //! in the shape `pieria_probe`'s types give with their `serde` feature, so a host can read it
 //! back into the same types. `pieria keyframes FILE [STREAM]` prints a video stream's
 //! [`KeyframeList`](pieria_probe::KeyframeList) the same way: the stream at that place in the
-//! report's streams, or the first video stream.
+//! report's streams, or the first video stream. `pieria remux FILE DIR ...` copies a video and
+//! an audio stream into HLS segments in a folder (see [`remux`]).
 //!
 //! The exit status says what went wrong, so a host can tell a file it should give to another
 //! tool from one nothing can read:
@@ -21,14 +22,20 @@
 
 #![forbid(unsafe_code)]
 
+mod remux;
+
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::process::ExitCode;
 
 use pieria_core::{Error, Limits};
 
-const USAGE: &str =
-    "usage: pieria probe FILE\n       pieria keyframes FILE [STREAM]\n       pieria --version\n";
+const USAGE: &str = "usage: pieria probe FILE
+       pieria keyframes FILE [STREAM]
+       pieria remux FILE DIR --video N [--audio N] --starts NS,NS,... [--from SEGMENT]
+                    [--format fmp4|ts] [--offset-ms MS] [--dolby-vision]
+       pieria --version
+";
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -68,6 +75,10 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
                 .and_then(|s| s.parse().ok())
                 .ok_or(Failure::new(2, USAGE.trim_end()))?;
             keyframes(file, Some(stream))
+        }
+        [command, rest @ ..] if command == "remux" => {
+            let options = remux::options(rest).ok_or(Failure::new(2, USAGE.trim_end()))?;
+            remux::remux(&options)
         }
         [flag] if flag == "--version" => {
             write_out(|out| writeln!(out, "pieria {}", env!("CARGO_PKG_VERSION")))

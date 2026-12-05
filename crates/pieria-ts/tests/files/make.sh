@@ -48,3 +48,35 @@ ffmpeg $quiet -f lavfi -i 'sine=frequency=440:sample_rate=48000:duration=1' -ac 
 # shellcheck disable=SC2086
 ffmpeg $quiet -f lavfi -i 'testsrc2=size=64x48:rate=25:duration=0.5' -vf setfield=tff \
   -flags +ilme+ildct -aspect 16:9 -c:v mpeg2video -g 12 mpeg2-interlaced.ts
+
+# For the writer: one second of H.264 with a keyframe every half second and B-frames, in MP4,
+# with AAC in French, AC-3 (the video's second keyframe an open-GOP one), E-AC-3 and MP3; and
+# the chunks ffmpeg's HLS muxer makes of each with the options Melete's copy job passes it,
+# named NAME.0.ts, NAME.1.ts.
+picture='testsrc2=size=64x48:rate=24:duration=1'
+tone='sine=frequency=440:sample_rate=48000:duration=1'
+video='-c:v libx264 -preset fast -crf 40 -x264-params keyint=12:min-keyint=12:scenecut=0'
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$picture" -f lavfi -i "$tone" $video \
+  -c:a aac -b:a 32k -metadata:s:a:0 language=fra copy-aac.mp4
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$picture" -f lavfi -i "$tone" $video:open-gop=1 \
+  -c:a ac3 -b:a 32k copy-ac3.mp4
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$picture" -f lavfi -i "$tone" $video -c:a eac3 -b:a 32k copy-eac3.mp4
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$picture" -f lavfi -i "$tone" $video -c:a libmp3lame -b:a 32k \
+  copy-mp3.mp4
+for name in copy-aac copy-ac3 copy-eac3 copy-mp3; do
+  mkdir hls
+  ffmpeg -hide_banner -nostdin -v error -y -copyts -i "file:$name.mp4" -map 0:0 -map 0:1 \
+    -sn -dn -max_muxing_queue_size 2048 -c:v copy \
+    -bsf:v h264_mp4toannexb,dump_extra=freq=keyframe -c:a copy -avoid_negative_ts disabled \
+    -hls_segment_options avoid_negative_ts=disabled -f hls -hls_time 0.001 -hls_list_size 0 \
+    -hls_segment_type mpegts -start_number 0 -hls_segment_filename 'hls/c%d.ts' hls/ffmpeg.m3u8
+  for chunk in hls/c*.ts; do
+    n=${chunk#hls/c}
+    mv "$chunk" "$name.${n%.ts}.ts"
+  done
+  rm -r hls
+done

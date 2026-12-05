@@ -3,8 +3,8 @@
 //! frames with their DTS-HD substreams, DTS-UHD's box, descriptor and frames, Opus headers and
 //! FLAC metadata, AAC's AudioSpecificConfig and ADTS header, MP4's esds box and TrueHD access
 //! units; builds MP4's dac3, dec3, dOps, dfLa and esds boxes from them, each of which must read
-//! back as what it was built from; splits them into
-//! NAL units read as H.264 and HEVC sequence parameter sets, and into OBUs whose sequence headers
+//! back as what it was built from; splits them into NAL units, by start codes and by length
+//! prefixes, read as H.264 and HEVC sequence parameter sets, and into OBUs whose sequence headers
 //! are read. Nothing panics, a record that reads has 1 to 4 byte length prefixes, a header that
 //! reads describes a picture with some size, and an audio frame that reads has some size.
 
@@ -114,6 +114,12 @@ fuzz_target!(|data: &[u8]| {
     }
     built_boxes(data);
     let _ = nal::rbsp(data);
+    for size in 1..=4 {
+        if let Ok(units) = nal::length_prefixed(data, size) {
+            let held: usize = units.iter().map(|u| u.len() + usize::from(size)).sum();
+            assert!(units.iter().all(|u| !u.is_empty()) && held == data.len());
+        }
+    }
     for unit in nal::annex_b(data).into_iter().chain([data]) {
         if let Ok(sps) = h264::parse_sps(unit) {
             assert!(sps.width > 0 && sps.height > 0);

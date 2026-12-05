@@ -55,8 +55,18 @@ pub fn each_frame<S: Source + ?Sized>(
             return Ok(ControlFlow::Continue(()));
         };
         let len = limits.allocation(b.data_len, b.data_at)?;
-        let mut data = vec![0; len];
+        let mut data = pieria_core::buffers::take(len);
         read_exact_at(&source, b.data_at, &mut data)?;
+        // Most blocks hold one frame, stored whole: handed on as read, without a copy.
+        if b.lacing == 0 && stripped.is_empty() {
+            return each(Frame {
+                track: b.track,
+                timestamp: b.timestamp,
+                keyframe: b.keyframe,
+                duration: b.duration,
+                data,
+            });
+        }
         for frame in frames(&data, b.lacing, b.data_at)? {
             let mut whole = Vec::with_capacity(stripped.len().saturating_add(frame.len()));
             whole.extend_from_slice(stripped);

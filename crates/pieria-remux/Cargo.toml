@@ -10,9 +10,12 @@ publish.workspace = true
 
 [dependencies]
 pieria-core = { path = "../pieria-core" }
+pieria-fmp4 = { path = "../pieria-fmp4" }
+pieria-headers = { path = "../pieria-headers" }
 pieria-mkv = { path = "../pieria-mkv" }
 pieria-mp4 = { path = "../pieria-mp4" }
 pieria-probe = { path = "../pieria-probe" }
+pieria-ts = { path = "../pieria-ts" }
 
 [lints]
 workspace = true

@@ -1,0 +1,143 @@
+//! Frames grouped into chunks, a video keyframe and what follows it up to the next, each frame
+//! with its duration: what one fMP4 fragment holds, and how ffmpeg's HLS copies Melete makes
+//! split a stream (`docs/observations/remux-timing.md`).
+
+use std::collections::VecDeque;
+
+use crate::{Packet, Role};
+
+/// A frame ready to write.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Frame {
+    /// When it's shown, in its track's ticks.
+    pub pts: i64,
+    /// When it's decoded, in its track's ticks.
+    pub dts: i64,
+    /// How long it lasts in ticks: up to the next frame of its track (by decode time for
+    /// video, presentation time for audio), or for a track's last frame, as the file says or
+    /// as long as the frame before it.
+    pub duration: u64,
+    /// Whether playback can start at it.
+    pub keyframe: bool,
+    /// Its bytes, as stored.
+    pub data: Vec<u8>,
+}
+
+/// A video keyframe and the frames after it up to the next, with the audio placed among them.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Chunk {
+    /// The segment it's in.
+    pub segment: usize,
+    /// Its video frames, in decode order.
+    pub video: Vec<Frame>,
+    /// Its audio frames, in order.
+    pub audio: Vec<Frame>,
+}
+
+/// Groups placed frames into chunks.
+#[derive(Debug, Default)]
+pub struct Chunker {
+    /// Chunks still taking frames, the newest last, with their numbers.
+    open: VecDeque<(usize, Chunk)>,
+    /// Chunks made so far.
+    made: usize,
+    /// Each track's last frame, waiting for the next to give its duration, with its chunk.
+    waiting: [Option<(usize, Packet)>; 2],
+    /// Each track's last duration, for a last frame the file gives none.
+    last_duration: [u64; 2],
+}
+
+impl Chunker {
+    /// An empty chunker.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Takes the next placed frame, as the [`Segmenter`](crate::Segmenter) gives them, and
+    /// gives back the chunks now complete.
+    pub fn push(&mut self, segment: usize, packet: Packet) -> Vec<Chunk> {
+        let starts_chunk = self.open.is_empty()
+            || (packet.role == Role::Video && packet.keyframe)
+            || self.open.back().is_some_and(|(_, c)| c.segment != segment);
+        if starts_chunk {
+            self.open.push_back((
+                self.made,
+                Chunk {
+                    segment,
+                    ..Chunk::default()
+                },
+            ));
+            self.made = self.made.saturating_add(1);
+        }
+        let current = self.made.saturating_sub(1);
+        let track = usize::from(packet.role == Role::Audio);
+        let time = |p: &Packet| if p.role == Role::Video { p.dts } else { p.pts };
+        if let Some(slot) = self.waiting.get_mut(track)
+            && let Some((chunk, previous)) = slot.replace((current, packet))
+        {
+            let next = slot.as_ref().map_or(time(&previous), |(_, p)| time(p));
+            let duration = u64::try_from(next.saturating_sub(time(&previous))).unwrap_or(0);
+            if let Some(last) = self.last_duration.get_mut(track) {
+                *last = duration;
+            }
+            self.file(chunk, previous, duration);
+        }
+        self.complete()
+    }
+
+    /// Gives back the chunks still open, at the end of the copy.
+    pub fn finish(&mut self) -> Vec<Chunk> {
+        for track in 0..2 {
+            let last = self.last_duration.get(track).copied().unwrap_or(0);
+            if let Some((chunk, packet)) = self.waiting.get_mut(track).and_then(Option::take) {
+                let duration = packet.duration.unwrap_or(last);
+                self.file(chunk, packet, duration);
+            }
+        }
+        self.open.drain(..).map(|(_, c)| c).collect()
+    }
+
+    /// Puts a frame, its duration now known, in its chunk.
+    fn file(&mut self, chunk: usize, packet: Packet, duration: u64) {
+        let Some((_, c)) = self.open.iter_mut().find(|(n, _)| *n == chunk) else {
+            return;
+        };
+        let frame = Frame {
+            pts: packet.pts,
+            dts: packet.dts,
+            duration,
+            keyframe: packet.keyframe,
+            data: packet.data,
+        };
+        match packet.role {
+            Role::Video => c.video.push(frame),
+            Role::Audio => c.audio.push(frame),
+        }
+    }
+
+    /// The chunks before the newest that no waiting frame still belongs to.
+    fn complete(&mut self) -> Vec<Chunk> {
+        let oldest_waiting = self
+            .waiting
+            .iter()
+            .flatten()
+            .map(|(chunk, _)| *chunk)
+            .min()
+            .unwrap_or(usize::MAX);
+        let mut out = Vec::new();
+        while self.open.len() > 1 {
+            match self.open.front() {
+                Some((n, _)) if *n < oldest_waiting => {
+                    if let Some((_, c)) = self.open.pop_front() {
+                        out.push(c);
+                    }
+                }
+                _ => break,
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,154 @@
+//! A copy's chunks as MPEG-TS, through `pieria-ts`'s writer: H.264 with its audio, each chunk a
+//! transport stream of its own that joins the next.
+
+use pieria_core::{Error, Limits, Source};
+use pieria_probe::Codec;
+use pieria_ts::{Codec as TsCodec, StreamSetup, Writer};
+
+use crate::time::rescale;
+use crate::{Chunk, Clock, File, Frame, Streams, Tracks};
+
+/// The 90 kHz clock MPEG-TS counts in.
+const CLOCK: u32 = 90_000;
+
+/// The packet IDs ffmpeg gives a program's first two streams.
+const VIDEO_PID: u16 = 0x100;
+const AUDIO_PID: u16 = 0x101;
+
+/// Writes a copy's chunks as MPEG-TS.
+#[derive(Debug)]
+pub struct Ts {
+    writer: Writer,
+    /// Each track's clock: video, then audio.
+    clocks: [Clock; 2],
+    /// How far every time moves, in nanoseconds.
+    offset_ns: i64,
+    /// The chunk being written, kept between chunks so its memory is reused.
+    out: Vec<u8>,
+}
+
+impl Ts {
+    /// Sets up the copy of `tracks` from `file`, its times moved by `offset_ns` (on top of the
+    /// 1.4 s the writer adds, as ffmpeg's muxer does).
+    pub fn new<S: Source + ?Sized>(
+        _source: &S,
+        file: &File<'_>,
+        tracks: &Tracks,
+        streams: &Streams<'_>,
+        offset_ns: i64,
+        _limits: &Limits,
+    ) -> Result<Self, Error> {
+        let (video_clock, audio_clock) = crate::clocks(file, tracks)?;
+        if streams.video.codec != Codec::H264 {
+            return Err(unsupported("MPEG-TS copies of video other than H.264"));
+        }
+        let mut setups = vec![StreamSetup {
+            pid: VIDEO_PID,
+            codec: TsCodec::H264 {
+                record: config(file, tracks.video, b"avcC")?,
+            },
+            language: None,
+        }];
+        if let (Some(id), Some(stream)) = (tracks.audio, streams.audio) {
+            setups.push(StreamSetup {
+                pid: AUDIO_PID,
+                codec: audio(file, id, stream)?,
+                language: stream.language.as_deref().and_then(crate::fmp4::language),
+            });
+        }
+        Ok(Self {
+            writer: Writer::new(&setups)?,
+            clocks: [video_clock, audio_clock.unwrap_or(video_clock)],
+            offset_ns,
+            out: Vec::new(),
+        })
+    }
+
+    /// The transport stream for `chunk`: its frames in decode-time order across the tracks.
+    pub fn chunk(&mut self, chunk: &Chunk) -> Result<&[u8], Error> {
+        let offset = rescale(self.offset_ns, 1_000_000_000, CLOCK);
+        let [video_clock, audio_clock] = self.clocks;
+        let at = |t: i64, c: Clock| rescale(t, c.timescale, CLOCK).saturating_add(offset);
+        let mut frames: Vec<(usize, i64, i64, &Frame)> = Vec::new();
+        for (stream, clock, list) in [
+            (0, video_clock, &chunk.video),
+            (1, audio_clock, &chunk.audio),
+        ] {
+            frames.extend(
+                list.iter()
+                    .map(|f| (stream, at(f.pts, clock), at(f.dts, clock), f)),
+            );
+        }
+        // A stable sort keeps each track's own order; a tie puts the video first.
+        frames.sort_by_key(|&(stream, _, dts, _)| (dts, stream));
+        let size: usize = frames.iter().map(|(.., f)| f.data.len()).sum();
+        let out = &mut self.out;
+        out.clear();
+        out.reserve(size.saturating_add(size / 8).saturating_add(1024));
+        self.writer.start_chunk(out);
+        for (stream, pts, dts, f) in frames {
+            self.writer.write_frame(
+                &pieria_ts::Frame {
+                    stream,
+                    pts,
+                    dts,
+                    keyframe: f.keyframe,
+                    data: &f.data,
+                },
+                out,
+            )?;
+        }
+        self.writer.end_chunk(out);
+        Ok(out)
+    }
+}
+
+fn unsupported(what: &'static str) -> Error {
+    Error::Unsupported { at: 0, what }
+}
+
+/// A track's configuration: Matroska's codec private data, or MP4's box `name`.
+fn config(file: &File<'_>, id: u64, name: &[u8; 4]) -> Result<Vec<u8>, Error> {
+    let found = match file {
+        File::Matroska(mkv) => mkv
+            .tracks
+            .iter()
+            .find(|t| t.number == id)
+            .map(|t| t.codec_private.clone()),
+        File::Mp4(movie) => movie
+            .tracks
+            .iter()
+            .find(|t| u64::from(t.id) == id)
+            .and_then(|t| t.entries.first())
+            .and_then(|e| e.atom(name))
+            .map(<[u8]>::to_vec),
+    };
+    found
+        .filter(|c| !c.is_empty())
+        .ok_or(unsupported("a track without its configuration"))
+}
+
+fn audio(file: &File<'_>, id: u64, stream: &pieria_probe::Stream) -> Result<TsCodec, Error> {
+    Ok(match stream.codec {
+        Codec::Aac => {
+            let config = match file {
+                File::Matroska(_) => config(file, id, b"esds")?,
+                File::Mp4(_) => pieria_headers::esds::parse_esds(&config(file, id, b"esds")?)?
+                    .decoder_specific_info
+                    .ok_or(unsupported("AAC without its AudioSpecificConfig"))?,
+            };
+            TsCodec::Aac { config }
+        }
+        Codec::Ac3 => TsCodec::Ac3,
+        Codec::Eac3 => TsCodec::Eac3,
+        Codec::Mp3 => {
+            let pieria_probe::Details::Audio(a) = &stream.details else {
+                return Err(unsupported("audio without its details"));
+            };
+            TsCodec::Mp3 {
+                sample_rate: a.sample_rate.ok_or(unsupported("MP3 of unknown rate"))?,
+            }
+        }
+        _ => return Err(unsupported("copying audio MPEG-TS can't carry")),
+    })
+}
