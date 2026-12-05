@@ -61,6 +61,31 @@ fn decodes_every_number_of_blocks_and_rate() {
     }
 }
 
+#[test]
+fn decodes_the_adaptive_hybrid_transform() {
+    // Every set, or some: the coupling channel and LFE alone, or full-bandwidth channels.
+    for aht in [
+        [true; 7],
+        [true, false, true, false, false, false, false],
+        [false, false, false, false, false, true, true],
+    ] {
+        let spec = Spec {
+            acmod: 7,
+            lfe: true,
+            coupling: Some((2, 10, false)),
+            aht,
+            seed: 5,
+            ..Spec::default()
+        };
+        let (data, starts) = writer::written(&spec);
+        let mut d = Decoder::new(quiet());
+        let (f, len) = d.decode(&data).unwrap();
+        assert_eq!((len, f.audio.channels), (data.len(), 6));
+        assert!(f.audio.samples.iter().any(|&s| s != 0.0));
+        assert_eq!(&d.block_bits()[..], starts.as_slice());
+    }
+}
+
 /// Each unit of `data` decoded: the channels, in the decoder's order.
 fn channels(data: &[u8]) -> Vec<Vec<f32>> {
     let mut decoder = Decoder::new(quiet());
@@ -250,11 +275,12 @@ fn programme(independent: &Spec, dependents: &[Spec], frames: u32) -> Vec<u8> {
 
 /// The streams `tests/files/make.sh` asks for, by name: what the writer makes that ffmpeg's
 /// encoder doesn't.
-fn crafted() -> Vec<(&'static str, Vec<u8>)> {
+fn crafted(for_ffmpeg: bool) -> Vec<(&'static str, Vec<u8>)> {
     let core = Spec {
         acmod: 7,
         lfe: true,
         coupling: Some((3, 9, false)),
+        for_ffmpeg,
         seed: 10,
         ..Spec::default()
     };
@@ -282,6 +308,33 @@ fn crafted() -> Vec<(&'static str, Vec<u8>)> {
             programme(&core, std::slice::from_ref(&back), 5),
         ),
         (
+            "crafted-aht.eac3",
+            stream(
+                &Spec {
+                    aht: [true, true, false, false, false, false, false],
+                    // Every bin has bits: ffmpeg fills those without with noise.
+                    snr: (20, 0),
+                    quietest: 6,
+                    for_ffmpeg,
+                    seed: 60,
+                    ..Spec::default()
+                },
+                5,
+            ),
+        ),
+        (
+            "crafted-aht-5.1.eac3",
+            stream(
+                &Spec {
+                    aht: [true, false, true, false, true, true, true],
+                    quietest: 8,
+                    seed: 70,
+                    ..core.clone()
+                },
+                5,
+            ),
+        ),
+        (
             "crafted-7.1-dynrng.eac3",
             programme(
                 &Spec {
@@ -298,12 +351,13 @@ fn crafted() -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
-/// Writes the crafted streams into the folder `PIERIA_WRITE_CRAFTED` names, for `make.sh`; and
-/// checks that those committed are what the writer makes.
+/// Writes the crafted streams into the folder `PIERIA_WRITE_CRAFTED` names, for `make.sh`, and
+/// the copies ffmpeg decodes for the references into the one `PIERIA_WRITE_FOR_FFMPEG` names;
+/// and checks that those committed are what the writer makes.
 #[test]
 fn crafted_files_are_current() {
     let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files");
-    for (name, data) in crafted() {
+    for (name, data) in crafted(false) {
         if let Some(out) = std::env::var_os("PIERIA_WRITE_CRAFTED") {
             std::fs::write(std::path::Path::new(&out).join(name), &data).unwrap();
         } else if let Ok(committed) = std::fs::read(folder.join(name)) {
@@ -311,6 +365,11 @@ fn crafted_files_are_current() {
                 committed == data,
                 "{name} differs from what the writer makes"
             );
+        }
+    }
+    if let Some(out) = std::env::var_os("PIERIA_WRITE_FOR_FFMPEG") {
+        for (name, data) in crafted(true) {
+            std::fs::write(std::path::Path::new(&out).join(name), &data).unwrap();
         }
     }
 }

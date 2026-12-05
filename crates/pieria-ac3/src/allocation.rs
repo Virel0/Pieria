@@ -4,8 +4,8 @@
 //! specification's pseudo code does, one channel at a time ("vertical execution").
 
 use crate::tables::{
-    BAND_OF_BIN, BAND_START, BANDS, BAP, DB_PER_BIT, FAST_DECAY, FLOOR, HEARING, LOG_ADD,
-    SLOW_DECAY, SLOW_GAIN,
+    BAND_OF_BIN, BAND_START, BANDS, DB_PER_BIT, FAST_DECAY, FLOOR, HEARING, LOG_ADD, SLOW_DECAY,
+    SLOW_GAIN,
 };
 
 /// The bins a channel can have, rounded up.
@@ -72,9 +72,23 @@ pub(crate) const DELTA_PAST_BANDS: &str = "delta bit allocation past the last ba
 
 /// Computes the bit allocation pointers of `ch`'s bins into `bap`; bins outside the channel's
 /// range are left as they are.
+#[cfg(test)]
 pub(crate) fn allocate(
     p: &Params,
     ch: &Channel<'_>,
+    bap: &mut [u8; BINS],
+) -> Result<(), &'static str> {
+    allocate_with(p, ch, &crate::tables::BAP, bap)
+}
+
+/// The bit allocation pointers of `ch`'s bins, into `bap`, through `table` from address to
+/// pointer: table 6.16's (`tables::BAP`), or E-AC-3's
+/// high-efficiency pointers (table E.2.1) for channels that use the adaptive hybrid transform
+/// (E.2.4.3.1).
+pub(crate) fn allocate_with(
+    p: &Params,
+    ch: &Channel<'_>,
+    table: &[u8; 64],
     bap: &mut [u8; BINS],
 ) -> Result<(), &'static str> {
     let end = ch.end.min(BAND_OF_BIN.len());
@@ -123,7 +137,7 @@ pub(crate) fn allocate(
         let out = bap.get_mut(lo..hi).unwrap_or_default();
         for (b, &v) in out.iter_mut().zip(psd.get(lo..hi).unwrap_or_default()) {
             let address = ((v - m) >> 5).clamp(0, 63);
-            *b = BAP.get(address as usize).copied().unwrap_or(0);
+            *b = table.get(address as usize).copied().unwrap_or(0);
         }
     }
     Ok(())

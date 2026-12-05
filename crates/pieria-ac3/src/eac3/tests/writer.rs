@@ -6,6 +6,7 @@
 
 use crate::layout::Layout;
 
+mod aht;
 mod block;
 
 /// Bits, most significant first.
@@ -80,6 +81,13 @@ pub(crate) struct Spec {
     pub(crate) snr: (u8, u8),
     /// `chbwcod` of channels that aren't coupled.
     pub(crate) bandwidth: u8,
+    /// The largest exponent written (the quietest bins): 24, or less for a loud spectrum.
+    pub(crate) quietest: u8,
+    /// Which sets use the adaptive hybrid transform: full-bandwidth channels 0 to 4, coupling,
+    /// LFE. Frames with any have exponents in block 0 only.
+    pub(crate) aht: [bool; 7],
+    /// Whether to write the copy ffmpeg decodes for the references (see `aht::mantissas`).
+    pub(crate) for_ffmpeg: bool,
     pub(crate) seed: u32,
 }
 
@@ -100,6 +108,9 @@ impl Default for Spec {
             short: false,
             snr: (20, 4),
             bandwidth: 40,
+            quietest: 24,
+            aht: [false; 7],
+            for_ffmpeg: false,
             seed: 1,
         }
     }
@@ -255,7 +266,7 @@ fn audfrm(w: &mut Writer, spec: &Spec, full: usize) {
     let six = spec.blocks == 6;
     if six {
         w.flag(true); // expstre
-        w.flag(false); // ahte
+        w.flag(spec.aht.contains(&true)); // ahte
     }
     w.put(0, 2); // snroffststr
     w.flag(false); // transproce
@@ -270,15 +281,15 @@ fn audfrm(w: &mut Writer, spec: &Spec, full: usize) {
     }
     for blk in 0..spec.blocks {
         if spec.coupling.is_some() {
-            w.put(u32::from(strategy(blk)), 2);
+            w.put(u32::from(strategy(spec, blk)), 2);
         }
         for _ in 0..full {
-            w.put(u32::from(strategy(blk)), 2);
+            w.put(u32::from(strategy(spec, blk)), 2);
         }
     }
     if spec.lfe {
         for blk in 0..spec.blocks {
-            w.flag(strategy(blk) != 0);
+            w.flag(strategy(spec, blk) != 0);
         }
     }
     if spec.stream_type == 0 {
@@ -287,6 +298,15 @@ fn audfrm(w: &mut Writer, spec: &Spec, full: usize) {
         }
         w.put(0, 5 * full as u32); // convexpstr
     }
+    if spec.aht.contains(&true) {
+        if spec.coupling.is_some() {
+            w.flag(spec.aht[5]);
+        }
+        (0..full).for_each(|ch| w.flag(spec.aht[ch]));
+        if spec.lfe {
+            w.flag(spec.aht[6]);
+        }
+    }
     w.put(u32::from(spec.snr.0), 6);
     w.put(u32::from(spec.snr.1), 4);
     if spec.blocks > 1 {
@@ -294,11 +314,12 @@ fn audfrm(w: &mut Writer, spec: &Spec, full: usize) {
     }
 }
 
-/// The exponent strategy of each block: D15 in block 0, D45 in block 3, reuse elsewhere.
-pub(crate) fn strategy(blk: usize) -> u8 {
+/// The exponent strategy of each block: D15 in block 0, D45 in block 3 unless a channel uses the
+/// adaptive hybrid transform, reuse elsewhere.
+pub(crate) fn strategy(spec: &Spec, blk: usize) -> u8 {
     match blk {
         0 => 1,
-        3 => 3,
+        3 if !spec.aht.contains(&true) => 3,
         _ => 0,
     }
 }

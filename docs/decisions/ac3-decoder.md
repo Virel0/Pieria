@@ -6,9 +6,10 @@ parametric bit allocation with delta bit allocation, every quantizer, grouped ma
 transform lengths. It takes E-AC-3 frames (11 to 16) of one, two, three and six blocks, at the
 three sample rates and the three reduced ones `fscod2` gives (v1.2.1 of the specification;
 v1.4.1 calls the code reserved), with the frame's exponent strategies, its defaults for the bit
-allocation, SNR offsets and fast gains, and every kind of metadata stepped over. E-AC-3 frames
-that use the adaptive hybrid transform, spectral extension or enhanced coupling are refused as
-unsupported for now. Bit stream identifications 9, 10 and past 16 are refused, as E.1.3.1.6 says
+allocation, SNR offsets and fast gains, every kind of metadata stepped over, and the adaptive
+hybrid transform (E.2.4: high-efficiency bit allocation, vector and gain-adaptive quantization,
+the DCT across six blocks) for any channel. E-AC-3 frames that use spectral extension or
+enhanced coupling are refused as unsupported for now. Bit stream identifications 9, 10 and past 16 are refused, as E.1.3.1.6 says
 decoders mute them.
 
 A call decodes one frame: an AC-3 frame, or E-AC-3's independent substream 0 (or the AC-3 frame
@@ -32,7 +33,9 @@ Zero-bit mantissas of channels whose `dithflag` is set get dither: uniform noise
 started afresh in each frame from the frame's CRC words (AC-3's two; E-AC-3's one and the word
 before it). The specification names no generator, so no decoder's noise matches another's; this
 one makes a frame decode to the same samples every time, wherever decoding starts. The host can
-turn dither off. The LFE channel has no `dithflag` and gets none. Transient pre-noise processing
+turn dither off. The LFE channel has no `dithflag` and gets none. Bins without bits in a channel
+coded with the adaptive hybrid transform follow the same rule, by block, where ffmpeg fills them
+with noise whatever `dithflag` says. Transient pre-noise processing
 (E.2.7) is read and not applied: it reworks the output after the transform with windows the
 annex leaves to the decoder, so there is no one right result to match.
 
@@ -63,6 +66,9 @@ ffmpeg, decoding the same stream with dither off on both sides gives the same au
 1.4e-5 at unity gain (an SNR of 99.9 dB or more): ffmpeg holds each coefficient on a grid of
 2^−23 before its transform, which this decoder doesn't. The reduced rates' hearing threshold is
 the one of the rate each halves, which the specification leaves open and ffmpeg doesn't decode
-(`docs/observations/eac3-decoding.md`).
+(`docs/observations/eac3-decoding.md`). The vector tables are table E.3.1 to E.3.7 as printed,
+where ffmpeg's decoder takes each vector of `hebap` 4 from the row after the one its index
+names: the specification is the reference, and the two agree on everything else the transform
+codes.
 
 Date: 2026-12-05
