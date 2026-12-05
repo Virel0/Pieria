@@ -1,0 +1,18 @@
+WEBVTT - made by hand
+
+NOTE a note
+that runs on
+
+STYLE
+::cue { color: yellow }
+
+first
+00:01.000 --> 00:02.000 align:start line:0
+<v Ann>Hello</v> <c.loud>there</c>, <i>quietly</i> &amp; <b>firmly</b>
+&lt;not a tag&gt; and&nbsp;a hard space
+
+00:00:00.500 --> 00:00:00.900
+Earlier {braces} and a \N backslash
+
+01:00:00.000 --> 01:00:01.250
+An hour in

@@ -22,6 +22,7 @@ pieria-mkv = { path = "../crates/pieria-mkv" }
 pieria-mp4 = { path = "../crates/pieria-mp4" }
 pieria-probe = { path = "../crates/pieria-probe", features = ["serde"] }
 pieria-remux = { path = "../crates/pieria-remux" }
+pieria-subs = { path = "../crates/pieria-subs" }
 pieria-ts = { path = "../crates/pieria-ts" }
 serde_json = "=1.0.154"
 
@@ -77,6 +78,13 @@ bench = false
 [[bin]]
 name = "remux"
 path = "fuzz_targets/remux.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "subs"
+path = "fuzz_targets/subs.rs"
 test = false
 doc = false
 bench = false

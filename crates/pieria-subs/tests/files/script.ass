@@ -1,0 +1,20 @@
+[Script Info]
+; Made by hand for Pieria's tests
+Title: Test script
+ScriptType: v4.00+
+WrapStyle: 0
+PlayResX: 640
+PlayResY: 360
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,2,2,10,10,10,1
+Style: Sign,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,-1,-1,0,0,100,100,0,0,1,2,2,8,10,10,10,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:05.00,0:00:06.00,Default,Ann,0,0,0,,Written first, shown last
+Dialogue: 1,0:00:01.00,0:00:02.50,Sign,,10,20,30,,Sign {\i1}text{\i0} with {\b1}bold{\b0}\Nand a hard\hspace
+Comment: 0,0:00:02.00,0:00:03.00,Default,,0,0,0,,a note to the typesetter
+Dialogue: 0,0:00:02.00,0:00:03.00,Default,,0000,0000,0000,,{\pos(10,10)\c&H00FF00&}Placed {\p1}m 0 0 l 10 10{\p0}words
+Dialogue: 0,0:00:02.00,0:00:03.00,Default,,0,0,0,,{a comment}Tom & Jerry <3
