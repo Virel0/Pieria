@@ -1,8 +1,10 @@
 //! Decoding Opus audio to PCM, written from RFC 6716 (with the updates of RFC 8251).
 //!
-//! A [`Decoder`] decodes one Opus stream a packet at a time, from a Matroska block or an MP4
-//! sample (or an Ogg packet), into 48 kHz planar `f32` samples, full scale at 1, as a
-//! [`FloatBlock`] (`pieria_core`'s). [`packet`] reads a packet's table of contents and frames.
+//! A [`StreamDecoder`] decodes an Opus track as a Matroska block, an MP4 sample or an Ogg
+//! packet gives it, with the header's channel mapping, pre-skip and output gain (RFC 7845), into
+//! 48 kHz planar `f32` samples, full scale at 1, as a [`FloatBlock`] (`pieria_core`'s). A
+//! [`Decoder`] decodes one elementary stream (RFC 6716) alone. [`packet`] reads a packet's
+//! table of contents and frames.
 //! `docs/decisions/opus-decoder.md` says what is decoded and why.
 //!
 //! RFC 6716 makes its reference decoder's source code the normative specification; the tables
@@ -15,7 +17,9 @@ mod celt;
 mod decoder;
 #[doc(hidden)]
 pub mod fuzzing;
+mod multistream;
 pub mod packet;
 mod range;
 
 pub use decoder::{Decoder, FloatBlock, SAMPLE_RATE};
+pub use multistream::StreamDecoder;

@@ -13,3 +13,8 @@ and with `-c:a libopus`, both writing `-f f32le`.
   doesn't.
 - The `libopus` encoder with `-application lowdelay` writes CELT frames only; `-cutoff 4000`
   makes them narrowband, and `-frame_duration 60` makes code 3 packets of three 20 ms frames.
+- Both decoders give mapping family 1 in ffmpeg's channel order (front left, right, centre, LFE,
+  then the rest), not Vorbis's order that the stream uses; the tests reorder theirs to compare.
+- On the 5.1 MP4 of 10 ms frames, ffmpeg's two decoders differ from each other by up to 0.012
+  (an SNR of 53 dB); Pieria's decode agrees with the `libopus` one to its 16-bit grid (86 dB),
+  and with the `opus` one to 109 dB on the 20 ms 5.1 Matroska file.
