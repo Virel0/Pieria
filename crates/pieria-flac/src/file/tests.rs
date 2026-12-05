@@ -169,3 +169,70 @@ fn too_many_metadata_blocks_go_past_the_element_limit() {
         11
     );
 }
+
+/// An ID3v2 tag of version `major` with `flags` and `len` bytes after its header, with ID3v2.4's
+/// footer when its flag is set.
+fn id3v2(major: u8, flags: u8, len: u32) -> Vec<u8> {
+    let size = [21, 14, 7, 0].map(|shift| (len >> shift) as u8 & 0x7F);
+    let mut tag = [&[b'I', b'D', b'3', major, 0, flags][..], &size].concat();
+    tag.extend(vec![0x55; len as usize]);
+    if major == 4 && flags & 0x10 != 0 {
+        tag.extend([b'3', b'D', b'I', major, 0, flags]);
+        tag.extend(size);
+    }
+    tag
+}
+
+#[test]
+fn id3v2_tags_before_the_marker_are_stepped_over() {
+    // A size over 127 takes more than one of the 7-bit bytes. ID3v2.3 has no footer, even with
+    // the bit that is ID3v2.4's footer flag set.
+    for (tags, len) in [
+        (id3v2(3, 0, 300), 310),
+        (id3v2(4, 0x10, 200), 220),
+        (id3v2(3, 0x10, 5), 15),
+        ([id3v2(4, 0, 1), id3v2(2, 0, 0)].concat(), 21),
+    ] {
+        assert_eq!(tags.len(), len);
+        let data = [tags, D1.to_vec()].concat();
+        let file = read(&data[..], &Limits::default()).unwrap();
+        assert_eq!(file.audio_at, len as u64 + 42);
+        assert_eq!(
+            decode(&data, true).unwrap(),
+            (vec![25588, 10416], matched(1))
+        );
+    }
+}
+
+#[test]
+fn id3v2_tags_that_cant_be_stepped_over() {
+    let mut tag = id3v2(4, 0, 0);
+    tag[9] = 0x80;
+    let data = [tag, D1.to_vec()].concat();
+    assert!(matches!(
+        read(&data[..], &Limits::default()),
+        Err(Error::Invalid { at: 0, .. })
+    ));
+    // A tag that runs past the end leaves no marker to find.
+    let data = [&id3v2(4, 0, 1000)[..20], &D1[..]].concat();
+    assert!(matches!(
+        read(&data[..], &Limits::default()),
+        Err(Error::Truncated { .. })
+    ));
+    // Not a FLAC file after the tag.
+    let data = [id3v2(3, 0, 4), b"RIFF".to_vec()].concat();
+    assert!(matches!(
+        read(&data[..], &Limits::default()),
+        Err(Error::Invalid { at: 14, .. })
+    ));
+    // Tags count toward the element limit.
+    let data = [id3v2(3, 0, 0).repeat(3), D1.to_vec()].concat();
+    let limits = Limits {
+        max_elements: 2,
+        ..Limits::default()
+    };
+    assert!(matches!(
+        read(&data[..], &limits),
+        Err(Error::TooLarge { .. })
+    ));
+}

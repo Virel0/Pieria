@@ -1,5 +1,6 @@
 //! Native FLAC files (RFC 9639, 6 and 8): the `fLaC` marker, the metadata blocks with
-//! STREAMINFO first, then frames, found by their sync code and checked by their CRCs.
+//! STREAMINFO first, then frames, found by their sync code and checked by their CRCs. ID3v2 tags
+//! before the marker are stepped over.
 
 use std::ops::ControlFlow;
 
@@ -60,14 +61,15 @@ pub enum Md5Check {
 
 /// Reads a FLAC file's marker and metadata blocks, within `limits`.
 pub fn read<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<FlacFile, Error> {
+    let start = after_id3v2(source, limits)?;
     let mut marker = [0u8; 4];
-    read_exact_at(source, 0, &mut marker)?;
+    read_exact_at(source, start, &mut marker)?;
     if marker != MARKER {
-        return Err(invalid(0, "a FLAC file without its marker"));
+        return Err(invalid(start, "a FLAC file without its marker"));
     }
     let mut info = None;
     let mut metadata = Vec::new();
-    let mut at = 4u64;
+    let mut at = start + 4;
     loop {
         let mut header = [0u8; 4];
         read_exact_at(source, at, &mut header)?;
@@ -101,6 +103,37 @@ pub fn read<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<FlacFile,
         metadata,
         audio_at: at,
     })
+}
+
+/// Where a FLAC file's marker should be: after the ID3v2 tags some taggers put before it,
+/// though RFC 9639 doesn't allow them. Each tag (ID3v2.4, 3.1, and ID3v2.3, 3.1) is a 10-byte
+/// header, `ID3`, two version bytes, flags and a size of 28 bits in 4 bytes of 7 each, then that
+/// many bytes, then a 10-byte footer if ID3v2.4's footer flag is set.
+fn after_id3v2<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<u64, Error> {
+    let (mut at, mut tags) = (0u64, 0u64);
+    loop {
+        let mut header = [0u8; 10];
+        match read_exact_at(source, at, &mut header) {
+            Ok(()) => {}
+            Err(Error::Truncated { .. }) => return Ok(at),
+            Err(e) => return Err(e),
+        }
+        let [b'I', b'D', b'3', major, minor, flags, size @ ..] = header else {
+            return Ok(at);
+        };
+        if major == 0xFF || minor == 0xFF || size.iter().any(|b| b & 0x80 != 0) {
+            return Err(invalid(at, "an ID3v2 tag header out of shape"));
+        }
+        tags += 1;
+        limits.elements(tags, at)?;
+        let len = size.iter().fold(0u64, |len, &b| len << 7 | u64::from(b));
+        let footer = if major >= 4 && flags & 0x10 != 0 {
+            10
+        } else {
+            0
+        };
+        at += 10 + len + footer;
+    }
 }
 
 /// The STREAMINFO block of `len` bytes whose contents start at byte `at`.
