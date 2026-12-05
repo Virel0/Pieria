@@ -133,6 +133,12 @@ impl FrameDecoder {
         Ok((block, end + 2))
     }
 
+    /// Trades the buffer the last decoded block's samples are in for `other`, so the block's
+    /// samples can be kept without a copy; the next frame decodes into what was `other`.
+    pub(crate) fn swap_samples(&mut self, other: &mut Vec<i32>) {
+        std::mem::swap(&mut self.samples, other);
+    }
+
     /// The frame's sample rate and bit depth, from its header or else STREAMINFO.
     fn rate_and_depth(&self, header: &FrameHeader) -> Result<(u32, u8), Error> {
         let missing = Error::Invalid {

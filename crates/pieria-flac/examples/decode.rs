@@ -1,27 +1,38 @@
 //! Decodes a FLAC file to raw PCM on standard output, for comparing with ffmpeg and timing:
-//! `decode FILE [md5]` writes interleaved signed 32-bit little-endian samples, each shifted up to
-//! fill 32 bits, as `ffmpeg -i FILE -f s32le -` does. With `md5`, it also checks the audio
-//! against STREAMINFO's checksum and fails if they differ.
+//! `decode FILE [md5] [threads N]` writes interleaved signed 32-bit little-endian samples, each
+//! shifted up to fill 32 bits, as `ffmpeg -i FILE -f s32le -` does. With `md5`, it also checks
+//! the audio against STREAMINFO's checksum and fails if they differ. Frames decode on as many
+//! threads as `Threads::default` gives, or `N`.
 
 use std::io::Write;
 use std::ops::ControlFlow;
 
-use pieria_core::{Error, Limits};
-use pieria_flac::{Md5Check, each_block, read};
+use pieria_core::{Error, Limits, Threads};
+use pieria_flac::{Md5Check, each_block_threaded, read};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     let Some(path) = args.next() else {
-        return Err("usage: decode FILE [md5]".into());
+        return Err("usage: decode FILE [md5] [threads N]".into());
     };
-    let verify = args.next().is_some_and(|a| a == "md5");
+    let (mut verify, mut threads) = (false, Threads::default());
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("md5") => verify = true,
+            Some("threads") => {
+                let n = args.next().and_then(|n| n.to_str()?.parse().ok());
+                threads = Threads::new(n.ok_or("threads needs a number")?);
+            }
+            _ => return Err("usage: decode FILE [md5] [threads N]".into()),
+        }
+    }
     let source = std::fs::File::open(path)?;
     let limits = Limits::default();
     let file = read(&source, &limits)?;
     let stdout = std::io::stdout();
     let mut out = std::io::BufWriter::with_capacity(1 << 20, stdout.lock());
     let mut bytes = Vec::new();
-    let decoded = each_block(&source, &file, &limits, verify, |block| {
+    let decoded = each_block_threaded(&source, &file, &limits, threads, verify, |block| {
         let shift = 32 - u32::from(block.bits_per_sample);
         let channels = usize::from(block.channels);
         bytes.resize(block.len * channels * 4, 0);
