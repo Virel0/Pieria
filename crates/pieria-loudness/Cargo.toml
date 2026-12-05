@@ -1,0 +1,23 @@
+[package]
+name = "pieria-loudness"
+description = "Loudness, loudness range and true peak by ITU-R BS.1770 and EBU R 128, and ReplayGain."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Vetted in docs/decisions/loudness.md.
+ebur128 = "=0.1.11"
+pieria-core = { path = "../pieria-core" }
+
+[dev-dependencies]
+pieria-ac3 = { path = "../pieria-ac3" }
+pieria-flac = { path = "../pieria-flac" }
+pieria-headers = { path = "../pieria-headers" }
+pieria-pcm = { path = "../pieria-pcm" }
+
+[lints]
+workspace = true
