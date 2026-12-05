@@ -9,8 +9,9 @@ Jobs that copy a whole file, or the rest of it from a keyframe, walk every frame
 file. Both hand frames to a callback one at a time, in the order the file stores them, so a
 film is never held in memory, and the callback can stop the walk. Matroska's laced frames come
 one after another with their block's timestamp; a BlockGroup's BlockDuration comes with its
-frames, as subtitles need. Matroska tracks compressed other than by header stripping, or
-encrypted, are refused, as copying them would give wrong bytes. MP4 samples come with their
+frames, as subtitles need. Matroska frames come with header stripping and zlib compression
+undone; tracks compressed with bzip2 or LZO, or encrypted, are refused, as copying them would
+give wrong bytes. MP4 samples come with their
 duration from the time table, the last one's up to the track's end. QuickTime's uncompressed
 sound has a sample per audio frame in its tables, and each comes on its own; ffmpeg groups them
 into packets.

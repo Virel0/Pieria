@@ -13,6 +13,7 @@
 mod attachments;
 mod blocks;
 mod chapters;
+mod compressed;
 mod cues;
 mod ebml;
 mod frames;

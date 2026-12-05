@@ -1,5 +1,6 @@
 //! The frames in a file's clusters (RFC 9559, sections 5.1.3 and 10): SimpleBlocks and
-//! BlockGroups, their headers, the three kinds of lacing, and header stripping (section 5.1.4.1.31).
+//! BlockGroups, their headers, and the three kinds of lacing; [`crate::compressed`] restores
+//! frames compressed in the file.
 //!
 //! Clusters are walked by their element headers through a [`Buffered`] source, so stepping over
 //! the blocks of other tracks costs a few reads per 64 KiB, not one each; only the frames wanted
@@ -10,6 +11,7 @@ use std::ops::ControlFlow;
 
 use pieria_core::{Buffered, Error, Limits, Source, read_exact_at};
 
+use crate::compressed::{Restore, restore};
 use crate::ebml::{Header, as_u64, children, number, read_body, read_header, uint};
 use crate::{Matroska, ids};
 
@@ -34,7 +36,7 @@ pub struct Frame {
     /// How long its block lasts, in the same units, where a BlockGroup's BlockDuration says:
     /// subtitles carry one; audio and video usually don't (section 10.2).
     pub duration: Option<u64>,
-    /// The frame, with any stripped header put back.
+    /// The frame, with any stripped header put back or zlib compression undone.
     pub data: Vec<u8>,
 }
 
@@ -52,7 +54,7 @@ pub(crate) struct Block {
 
 /// The first `per_track` frames of each of `tracks`, in the order they're stored, looking no
 /// further than 32 MiB past the first cluster, within `limits`. Tracks whose frames are
-/// compressed (other than by header stripping) or encrypted give none.
+/// compressed other than by header stripping or zlib, or encrypted, give none.
 pub fn first_frames<S: Source + ?Sized>(
     source: &S,
     mkv: &Matroska,
@@ -61,12 +63,12 @@ pub fn first_frames<S: Source + ?Sized>(
     limits: &Limits,
 ) -> Result<Vec<Frame>, Error> {
     let source = Buffered::new(source);
-    let mut wanted: HashMap<u64, (usize, &[u8])> = HashMap::new();
+    let mut wanted: HashMap<u64, (usize, Restore<'_>)> = HashMap::new();
     for t in mkv.tracks.iter().filter(|t| tracks.contains(&t.number)) {
-        if let Some(stripped) = stripped_header(t)
+        if let Some(restore) = restore(t)
             && per_track > 0
         {
-            wanted.insert(t.number, (per_track, stripped));
+            wanted.insert(t.number, (per_track, restore));
         }
     }
     let Some(start) = mkv.first_cluster else {
@@ -80,26 +82,23 @@ pub fn first_frames<S: Source + ?Sized>(
         start.saturating_add(SCAN),
         limits,
         |b| {
-            let Some((left, stripped)) = wanted.get_mut(&b.track).filter(|(l, _)| *l > 0) else {
+            let Some((left, restore)) = wanted.get_mut(&b.track).filter(|(l, _)| *l > 0) else {
                 return Ok(ControlFlow::Continue(()));
             };
             let len = limits.allocation(b.data_len, b.data_at)?;
             let mut data = vec![0; len];
             read_exact_at(&source, b.data_at, &mut data)?;
-            for frame in frames(&data, b.lacing, b.data_at)? {
+            for (frame, at) in placed(frames(&data, b.lacing, b.data_at)?, b.data_at, data.len()) {
                 if *left == 0 {
                     break;
                 }
                 *left -= 1;
-                let mut whole = Vec::with_capacity(stripped.len() + frame.len());
-                whole.extend_from_slice(stripped);
-                whole.extend_from_slice(frame);
                 out.push(Frame {
                     track: b.track,
                     timestamp: b.timestamp,
                     keyframe: b.keyframe,
                     duration: b.duration,
-                    data: whole,
+                    data: restore.frame(frame, at, limits)?,
                 });
             }
             let done = wanted.values().all(|(l, _)| *l == 0);
@@ -113,18 +112,20 @@ pub fn first_frames<S: Source + ?Sized>(
     Ok(out)
 }
 
-/// The bytes stripped from the start of each of a track's frames (section 5.1.4.1.31), none
-/// for most; None when its frames can't be read as stored: compressed otherwise, or encrypted.
-pub(crate) fn stripped_header(t: &crate::Track) -> Option<&[u8]> {
-    if t.encrypted {
-        return None;
-    }
-    match &t.compression {
-        None => Some(&[][..]),
-        Some(c) if c.scope & 1 == 0 => Some(&[][..]),
-        Some(c) if c.algorithm == 3 => Some(c.settings.as_slice()),
-        Some(_) => None,
-    }
+/// `frames`, each with the byte of the file it starts at: they fill the end of a block's
+/// `len` bytes of data, which start at `data_at`.
+pub(crate) fn placed(
+    frames: Vec<&[u8]>,
+    data_at: u64,
+    len: usize,
+) -> impl Iterator<Item = (&[u8], u64)> {
+    let laces = len.saturating_sub(frames.iter().map(|f| f.len()).sum());
+    let mut at = data_at.saturating_add(as_u64(laces));
+    frames.into_iter().map(move |f| {
+        let start = at;
+        at = at.saturating_add(as_u64(f.len()));
+        (f, start)
+    })
 }
 
 /// The timestamps of every keyframe block of `track`, in the order they're stored, found by
