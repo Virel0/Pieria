@@ -19,6 +19,7 @@ use crate::md5::{BlockMd5, Md5};
 
 mod frame;
 mod header;
+mod lpc;
 mod metadata;
 mod residual;
 mod rice;
@@ -69,10 +70,11 @@ impl Encoder {
         settings.check()?;
         let block = u64::from(settings.block_size);
         // Blocks of 4-byte samples: the pending one, a signal and a residual for each channel
-        // (for stereo, each of left, right, mid and side), and two to try predictors in.
+        // (for stereo, each of left, right, mid and side), and three to try predictors in; and
+        // two of 8-byte numbers, the window and the windowed block.
         let channels = u64::from(settings.channels);
-        let blocks = channels + 2 * channels.max(4) + 2;
-        limits.allocation(block * 4 * blocks, 0)?;
+        let blocks = channels + 2 * channels.max(4) + 3;
+        limits.allocation(block * 4 * blocks + block * 16, 0)?;
         Ok(Self {
             settings,
             tools: Tools::level(settings.level),

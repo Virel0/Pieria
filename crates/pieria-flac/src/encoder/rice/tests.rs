@@ -99,3 +99,12 @@ fn large_residuals_take_five_bit_parameters_and_silence_an_escape() {
     let parts = round_trip(&vec![0; 1024], 0, 0);
     assert_eq!(parts.codes[0], ESCAPED);
 }
+
+#[test]
+fn the_quick_look_is_close_to_the_full_search() {
+    let residual = noise(4096, 500, 9);
+    let mut parts = Partitions::default();
+    let full = choose(&residual, 2, 6, &mut parts);
+    let quick = quick(&residual, 2, 6);
+    assert!(quick.abs_diff(full) < 200, "{quick} {full}");
+}

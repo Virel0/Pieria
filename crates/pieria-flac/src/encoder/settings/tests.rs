@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn settings_a_stream_cant_carry_are_refused() {
     let good = Settings::new(44_100, 2, 16);
-    assert_eq!((good.block_size, good.level), (4096, 2));
+    assert_eq!((good.block_size, good.level), (4096, 5));
     assert!(good.check().is_ok());
     let bad = [
         Settings {
@@ -34,7 +34,7 @@ fn settings_a_stream_cant_carry_are_refused() {
             block_size: 15,
             ..good
         },
-        Settings { level: 3, ..good },
+        Settings { level: 9, ..good },
     ];
     for s in bad {
         assert!(s.check().is_err(), "{s:?}");
@@ -70,9 +70,18 @@ fn settings_a_stream_cant_carry_are_refused() {
 
 #[test]
 fn levels_stay_within_the_streamable_subset_and_work_harder_as_they_rise() {
-    let orders: Vec<u32> = (0..=2)
-        .map(|l| Tools::level(l).max_partition_order)
-        .collect();
-    assert_eq!(orders, [3, 4, 5]);
-    assert_eq!(Tools::level(200), Tools::level(2));
+    let mut last = Tools::level(0);
+    for level in 0..=8 {
+        let t = Tools::level(level);
+        assert!(
+            t.max_lpc_order <= 12 && t.max_partition_order <= 8,
+            "level {level}"
+        );
+        assert!(t.max_lpc_order >= last.max_lpc_order);
+        assert!(t.orders >= last.orders);
+        assert!(t.precisions.iter().all(|p| (1..=15).contains(p)));
+        assert_eq!(t.max_lpc_order == 0, t.precisions.is_empty());
+        last = t;
+    }
+    assert_eq!(Tools::level(200), Tools::level(8));
 }

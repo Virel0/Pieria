@@ -5,7 +5,7 @@ use crate::crc::crc16;
 use crate::encoder::header::{self, Header};
 use crate::encoder::residual;
 use crate::encoder::settings::Tools;
-use crate::encoder::subframe::{self, Analyzer};
+use crate::encoder::subframe::{self, Analyzer, Plan};
 use crate::encoder::writer::BitWriter;
 
 /// One signal to code: a channel, or a stereo pair's mid or side.
@@ -13,6 +13,7 @@ use crate::encoder::writer::BitWriter;
 struct Slot {
     signal: Vec<i32>,
     residual: Vec<i32>,
+    plan: Option<Plan>,
 }
 
 /// Writes frames, reusing its buffers from one to the next.
@@ -42,12 +43,15 @@ impl FrameWriter {
         let stereo = channels == 2 && depth < 32;
         self.slots
             .resize_with(if stereo { 4 } else { channels }, Slot::default);
+        for slot in &mut self.slots {
+            slot.plan = None;
+        }
         for (slot, from) in self.slots.iter_mut().zip(samples.chunks_exact(n.max(1))) {
             slot.signal.clear();
             slot.signal.extend_from_slice(from);
         }
         let (code, chosen) = if stereo {
-            self.stereo(n, depth)
+            self.stereo(n, depth, tools)
         } else {
             ((channels - 1) as u8, [usize::MAX; 2])
         };
@@ -72,13 +76,16 @@ impl FrameWriter {
                 continue;
             };
             let bits = depth + u32::from(stereo && index == SIDE);
-            let plan = subframe::plan(
-                &slot.signal,
-                bits,
-                tools,
-                &mut self.analyzer,
-                &mut slot.residual,
-            );
+            let plan = match slot.plan {
+                Some(plan) => plan,
+                None => subframe::plan(
+                    &slot.signal,
+                    bits,
+                    tools,
+                    &mut self.analyzer,
+                    &mut slot.residual,
+                ),
+            };
             subframe::write(w, &slot.signal, &plan, &slot.residual);
         }
         w.align();
@@ -88,8 +95,8 @@ impl FrameWriter {
     }
 
     /// Fills the mid and side slots from left and right, and chooses the stereo coding: its
-    /// channel code and its two slots.
-    fn stereo(&mut self, n: usize, depth: u32) -> (u8, [usize; 2]) {
+    /// channel code and its two slots. With a full search, every slot is planned.
+    fn stereo(&mut self, n: usize, depth: u32, tools: &Tools) -> (u8, [usize; 2]) {
         let [left, right, mid, side] = self.slots.as_mut_slice() else {
             return (1, [0, 1]);
         };
@@ -102,8 +109,21 @@ impl FrameWriter {
             side.signal.push((l - r) as i32);
         }
         let mut cost = [0u64; 4];
-        for (index, (slot, cost)) in self.slots.iter().zip(cost.iter_mut()).enumerate() {
-            *cost = estimate(&slot.signal, n, depth + u32::from(index == SIDE));
+        for (index, (slot, cost)) in self.slots.iter_mut().zip(cost.iter_mut()).enumerate() {
+            let bits = depth + u32::from(index == SIDE);
+            *cost = if tools.full_stereo {
+                let plan = subframe::plan(
+                    &slot.signal,
+                    bits,
+                    tools,
+                    &mut self.analyzer,
+                    &mut slot.residual,
+                );
+                slot.plan = Some(plan);
+                plan.bits
+            } else {
+                estimate(&slot.signal, n, bits)
+            };
         }
         let total = |[a, b]: [usize; 2]| {
             cost.get(a)
