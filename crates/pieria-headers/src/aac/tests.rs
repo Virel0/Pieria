@@ -28,11 +28,12 @@ fn reads_ffmpegs_lc_configs() {
     // 7.1 is configuration 12.
     let c = config("11e056e500");
     assert_eq!((c.channel_configuration, c.channels), (12, Some(8)));
-    // 2.1: configuration 0, and a program configuration follows.
+    // 2.1: configuration 0, and a program configuration follows: one pair in front and an
+    // LFE channel, then ffmpeg's version as a comment, then the SBR extension saying no SBR.
     let c = config("118004c4010020000c4c61766336332e312e31303256e500");
     assert_eq!(
         (c.channel_configuration, c.channels, c.sbr_sample_rate),
-        (0, None, None)
+        (0, Some(3), None)
     );
     // Every rate index, as the observed files at each rate gave them.
     for (i, &rate) in SAMPLE_RATES.iter().enumerate() {
@@ -132,4 +133,141 @@ fn refuses_what_wasnt_observed_in_adts() {
     for n in 0..6 {
         assert!(parse_adts(&whole[..n]).is_err(), "cut at {n}");
     }
+}
+
+/// Writes fields of the given widths, most significant bit first, padded to a byte with zeros.
+fn fields(f: &[(u64, u32)]) -> Vec<u8> {
+    let mut bits = Vec::new();
+    for &(value, width) in f {
+        bits.extend((0..width).rev().map(|i| (value >> i) & 1 == 1));
+    }
+    bits.chunks(8)
+        .map(|c| {
+            (0..8).fold(0, |b, i| {
+                (b << 1) | u8::from(c.get(i).copied().unwrap_or(false))
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn reads_program_configurations() {
+    // ffmpeg's: 6.1 (a single and a pair in front, a pair and a single at the back, an LFE),
+    // 7.1 wide, octagonal and quad, each with its version as a comment.
+    for (hex_config, channels) in [
+        ("118004c80900010884000c4c61766336332e312e31303256e500", 7),
+        ("118004cc05000108c8000c4c61766336332e312e31303256e500", 8),
+        ("118004c80c000108c8200c4c61766336332e312e31303256e500", 8),
+        ("118004c4040021100c4c61766336332e312e31303256e500", 4),
+        ("118004c8080001088400", 6),
+    ] {
+        let c = config(hex_config);
+        assert_eq!(
+            (c.channels, c.sbr_sample_rate),
+            (Some(channels), None),
+            "{hex_config}"
+        );
+    }
+    // Apple's: octagonal, and HE-AAC quad, whose SBR extension follows the program.
+    assert_eq!(config("118004c848000108c82000").channels, Some(8));
+    let c = config("13000584040021100056e598");
+    assert_eq!(
+        (c.sample_rate, c.channels, c.sbr_sample_rate),
+        (24_000, Some(4), Some(48_000))
+    );
+}
+
+#[test]
+fn reads_apples_configurations_7_and_11() {
+    assert_eq!(config("11b8").channels, Some(8));
+    assert_eq!(config("11d8").channels, Some(7));
+    let c = config("133856e598");
+    assert_eq!((c.channels, c.sbr_sample_rate), (Some(8), Some(48_000)));
+}
+
+#[test]
+fn reads_he_aacs_explicit_form() {
+    // Object type 5, the core's rate (24000) and channels (stereo), the output rate (48000),
+    // the core's object type 2, then 3 zero bits.
+    let c = parse_audio_specific_config(&fields(&[(5, 5), (6, 4), (2, 4), (3, 4), (2, 5), (0, 3)]))
+        .unwrap();
+    assert_eq!(
+        (
+            c.object_type,
+            c.sample_rate,
+            c.channels,
+            c.sbr_sample_rate,
+            c.ps
+        ),
+        (2, 24_000, Some(2), Some(48_000), false)
+    );
+    // The same with a program configuration: two fronts, two backs and an LFE, a matrix
+    // mixdown and an associated data element, as the one such file observed had.
+    let program = [
+        (0, 4),
+        (1, 2),
+        (6, 4),
+        (2, 4),
+        (0, 4),
+        (2, 4),
+        (1, 2),
+        (1, 3),
+        (0, 4),
+        (0, 1),
+        (0, 1),
+        (1, 1),
+        (3, 3),
+        (0, 1),
+        (0, 4),
+        (1, 1),
+        (0, 4),
+        (1, 1),
+        (1, 4),
+        (1, 1),
+        (2, 4),
+        (0, 4),
+        (0, 4),
+    ];
+    let mut f = vec![(5, 5), (6, 4), (0, 4), (3, 4), (2, 5), (0, 3)];
+    f.extend(program);
+    let mut bytes = fields(&f);
+    bytes.push(0); // no comment
+    let c = parse_audio_specific_config(&bytes).unwrap();
+    assert_eq!((c.channels, c.sbr_sample_rate), (Some(8), Some(48_000)));
+}
+
+#[test]
+fn leaves_unobserved_program_forms_unknown() {
+    let head = [
+        (2, 5),
+        (3, 4),
+        (0, 4),
+        (0, 3),
+        (0, 4),
+        (1, 2),
+        (3, 4),
+        (1, 4),
+        (0, 4),
+        (1, 4),
+        (0, 2),
+        (0, 3),
+    ];
+    // A mono mixdown, then a coupling channel element: neither was observed.
+    for tail in [
+        vec![(0, 4), (1, 1), (0, 4), (0, 1), (0, 1)],
+        vec![(1, 4), (0, 1), (0, 1), (0, 1)],
+    ] {
+        let mut f = head.to_vec();
+        f.extend(tail);
+        f.extend([(1, 5), (1, 5), (0, 8)]);
+        let c = parse_audio_specific_config(&fields(&f)).unwrap();
+        assert_eq!(c.channels, None);
+    }
+    // A program whose rate differs from its config's is refused.
+    let mut f = head.to_vec();
+    if let Some(rate) = f.get_mut(6) {
+        *rate = (4, 4);
+    }
+    f.extend([(0, 4), (0, 1), (0, 1), (0, 1), (1, 5), (1, 5), (0, 8)]);
+    assert!(parse_audio_specific_config(&fields(&f)).is_err());
 }

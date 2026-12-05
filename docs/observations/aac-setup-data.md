@@ -23,6 +23,12 @@ Each file holds a third of a second or less of generated tone, made with ffmpeg 
   - ADTS for LC, HE-AAC and HE-AACv2. Apple writes LD and ELD only into MP4.
 - **For `esds` beyond AAC:** ffmpeg's MP3 (LAME) and DTS in MP4.
 
+- **Later, for channel layouts and HE-AAC's other form:**
+  - ffmpeg's encoder again in quad, hexagonal and octagonal;
+  - Apple's LC encoder in mono, stereo and 9 named multichannel layouts, its HE-AAC in mono, stereo, quad and 7.1, and HE-AACv2;
+  - Apple's encoder through ffmpeg's AudioToolbox wrapper and MP4 muxer, in LC, HE-AAC and HE-AACv2, from stereo to octagonal;
+  - two HE-AAC files in 5.1 and 7.1 from an unknown encoder, linked from the Kodi wiki's samples page. They're used locally only: none of their bytes is in the repository, and the tests build this form field by field.
+
 ffprobe, used as a black box, reported each file's profile, sample rate and channels. The scripts that read the bytes and checked every claim below live outside the repository; the test files `tests/files/make.sh` makes are a subset of these.
 
 ## `esds`
@@ -42,13 +48,53 @@ ffprobe, used as a black box, reported each file's profile, sample rate and chan
 |---|---|---|
 | 5 | the object type | 2 in every file ffprobe calls LC, HE-AAC or HE-AACv2; 23 in the one it calls LD. 31 in ELD, followed by 6 more bits: 7, read as 32 + 7 = 39. Apple's `aacf` gave 39 as well; ffprobe couldn't read it |
 | 4 | the sample rate index | each index 0 to 12 was seen in the files at exactly one rate: 96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350. Indices 13 to 15 weren't observed and are refused |
-| 4 | the channel configuration | 1 to 6 gave that many channels; 7.1 gave 12. 2.1, 6.1 and 7.1 wide gave 0, with more bytes following (ffmpeg's included its library version in text), not interpreted: the channels aren't known from the config then. Other values weren't observed |
+| 4 | the channel configuration | 1 to 6 gave that many channels. ffmpeg's 7.1 gave 12; Apple's gave 7, and its 6.1 gave 11 (7 channels). 2.1, quad, hexagonal, 6.1 from ffmpeg, 7.1 wide and octagonal gave 0, with a program configuration following (below). Other values weren't observed |
 | 3, for object type 2 | always `000` | not interpreted |
+| a program configuration, for configuration 0 | see below | |
 | 11, for object type 2 | `01010110111` (0x2B7) in every one of ffmpeg's configs with a channel configuration, and in Apple's HE-AAC and HE-AACv2 configs; Apple's plain LC configs end after the 3 bits above | then 5 bits, always 5, then 1 bit: 0 in every file ffprobe calls LC, 1 in every file it calls HE-AAC or HE-AACv2. After a 1, 4 bits give a second rate index: always 48000, ffprobe's rate for those files, whose first index gave 24000. This is the SBR signal, read only in this form |
 | 11, after that | `10101001000` (0x548) in the HE-AACv2 file only | then 1 bit, 1: the file ffprobe calls HE-AACv2 and stereo, whose channel configuration says mono. This is the PS signal |
 | the rest | zero bits to the byte's end | |
 
-Nothing after the channel configuration is interpreted for object types other than 2, or for channel configuration 0. Apple's LD and ELD configs continue with fields that couldn't be checked against anything.
+Nothing after the channel configuration is interpreted for object types other than 2. Apple's LD and ELD configs continue with fields that couldn't be checked against anything.
+
+**Mono HE-AAC:** ffprobe reports 2 channels for Apple's mono HE-AAC files, while their config, and Apple's own `afinfo`, say mono. ffmpeg's decoder gives stereo, allowing for parametric stereo the config doesn't signal. Pieria reports the stream's own count.
+
+### Program configuration
+
+Fourteen configs with channel configuration 0, from ffmpeg, Apple's encoder and the unknown one, were read with this layout. In every one:
+- the channels it gives equal ffprobe's;
+- its own profile and rate fields repeat the config's;
+- each kind of element numbers its tags from 0;
+- the padding is zero;
+- the comment field's length leads exactly to the end of ffmpeg's library version text, and the SBR extension marker follows at once, in ffmpeg's configs and Apple's HE-AAC quad.
+
+| Bits | Observed | Confirmed by |
+|---|---|---|
+| 4 | 0 | not interpreted |
+| 2 | 1 | plus 1, the config's object type, 2; other values are refused |
+| 4 | a rate index | equal to the config's; other values are refused |
+| 4, 4, 4 | the front, side and back element counts | with the elements below, the channels: up to 3 front and back elements were seen, and up to 1 side |
+| 2 | the LFE count | 0 or 1: 1 in each layout ffprobe gives an LFE channel (2.1, 6.1, 7.1 wide and the unknown encoder's 7.1) |
+| 3 | the associated data element count | 0, except 1 in the unknown encoder's 7.1 |
+| 4 | the coupling channel element count | always 0; a program with any is left unknown |
+| 1, 1 | mono and stereo mixdown flags | always 0; a program with either set is left unknown |
+| 1, then 3 if set | the matrix mixdown flag | set once, in the unknown encoder's 7.1, with 3 bits after it; the rest of that program read as in every other file |
+| 5 per front, side and back element | a pair flag, then a 4-bit tag | a set flag counts 2 channels, a clear one 1 |
+| 4 per LFE and associated element | a tag | not interpreted |
+| to the byte | zero bits, counted from the config's start | |
+| 8 | the comment's length in bytes | then the comment: ffmpeg's library version, or nothing from Apple's encoder |
+
+After the comment, the config goes on as with any other channel configuration: the SBR extension, when there is one.
+
+### HE-AAC's explicit form
+
+The unknown encoder's two files start with object type 5, not 2, and ffprobe calls both HE-AAC. After the 5:
+- 4 bits: a rate index, 22050 and 24000;
+- 4 bits: the channel configuration, 6 (5.1) and 0, followed by a program configuration giving 8 (7.1);
+- 4 bits: a second rate index, 44100 and 48000: ffprobe's rates, each twice the first;
+- 5 bits: 2, then the same 3 zero bits and program configuration as for object type 2.
+
+Pieria reads such a config as the core's object type, 2, with SBR at the second rate. No SBR extension was seen after it. Object type 29, the same form for HE-AACv2, wasn't observed.
 
 ## ADTS frame header
 
