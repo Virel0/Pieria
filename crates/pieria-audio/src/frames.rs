@@ -106,6 +106,14 @@ impl Frames {
         match self {
             Self::Flac(decoder, speakers) => {
                 let (block, used) = decoder.decode(data)?;
+                // A frame's own header gives its channels; a stream's are fixed by its
+                // STREAMINFO, which the speakers come from. A frame that differs is damaged.
+                if usize::from(block.channels) != speakers.len() {
+                    return Err(Error::Invalid {
+                        at: 0,
+                        what: "a FLAC frame whose channels differ from its stream's",
+                    });
+                }
                 Ok(sink
                     .send(&Audio::Int(block), speakers)
                     .map(|flow| (flow, used)))
@@ -234,3 +242,6 @@ impl ByteStream {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
