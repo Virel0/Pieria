@@ -8,7 +8,10 @@
 )]
 
 use pieria_core::Limits;
-use pieria_mp4::{Entry, EntryKind, FourCc, Keyframe, Language, Movie, keyframes, read};
+use pieria_mp4::{
+    Entry, EntryKind, FourCc, FragmentSample, Keyframe, Language, Movie, Sample, fragments,
+    keyframes, read, samples,
+};
 
 fn path(name: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -210,5 +213,48 @@ fn a_fragmented_files_tables_are_empty() {
         keyframes(&movie.tracks[0].sample_tables, &Limits::default())
             .unwrap()
             .is_empty()
+    );
+}
+
+#[test]
+fn samples_in_the_movie_atom_then_in_fragments() {
+    let file = std::fs::File::open(path("h264-aac-fragmented.mp4")).unwrap();
+    let limits = Limits::default();
+    let movie = read(&file, &limits).unwrap();
+    assert!(movie.fragmented);
+    let walked: Vec<FragmentSample> = fragments(&file, &movie, &limits)
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let count = |track| walked.iter().filter(|s| s.track == track).count();
+    let in_tables = |i: usize| samples(&movie.tracks[i].sample_tables).unwrap().count();
+    // ffprobe: 48 video packets and 95 audio packets in all; the first fragment's 24 and 44
+    // are in the movie atom's tables.
+    assert_eq!((in_tables(0), count(1)), (24, 24));
+    assert_eq!((in_tables(1), count(2)), (44, 51));
+    // ffprobe's 25th video packet: dts 12288, pts 13312, size 989, pos 7741, a key frame. It
+    // carries on from the tables' 24 samples of 512 ticks, with no base offset in its header.
+    let first = walked.iter().find(|s| s.track == 1).unwrap();
+    assert_eq!(
+        first.sample,
+        Sample {
+            number: 25,
+            decode_time: 12_288,
+            presentation_time: 13_312,
+            offset: 7741,
+            size: 989,
+            sync: true,
+        }
+    );
+    assert_eq!(first.duration, 512);
+    // ffprobe's last audio packet: dts 99232, size 73, pos 12442.
+    let last = walked.iter().rev().find(|s| s.track == 2).unwrap();
+    assert_eq!(
+        (
+            last.sample.number,
+            last.sample.decode_time,
+            last.sample.size,
+            last.sample.offset
+        ),
+        (95, 99_232, 73, 12_442)
     );
 }

@@ -18,8 +18,9 @@ audio objects (`mp4a` with object type 0x6B or 0x69) are named by that type, as 
 say which layer they are. Chapters come from the chapter list Apple's QuickTime File Format
 describes, a text track named by a `chap` reference, with times as the track stores them; that
 track is reported as data, as ffprobe does, not as subtitles. Nero's `chpl` atom, which has no
-free specification, isn't read. The samples in a fragmented file's fragments aren't read yet,
-so such a file's duration and frame rate are unknown.
+free specification, isn't read. A fragmented file lasts until its longest track's samples end
+in decode time, or as long as its movie header says if that's longer; ffprobe's duration can
+differ from this by a frame or so (`docs/observations/mp4-fragments.md`).
 
 Why: Melete and Mneme act on these fields, choosing what plays directly and what's converted, so
 a guess presented as a fact would do more harm than a gap. A gap is filled by asking ffprobe for

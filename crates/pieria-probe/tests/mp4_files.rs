@@ -105,15 +105,16 @@ fn alac() {
 }
 
 #[test]
-fn fragmented_file_without_its_fragments() {
-    // ffprobe: duration 1.006510 and 24/1, from the fragments, which aren't read; av1, Main,
-    // 64x48; opus, 48000, mono
+fn fragmented_file() {
+    // ffprobe: duration 1.006510, bit_rate 55184, both from the fragments; av1, Main, 64x48,
+    // 24/1; opus, 48000, mono
     let r = report("pieria-mp4", "av1-opus-fragmented.mp4");
-    assert_eq!((r.duration_ns, r.bit_rate), (None, None));
+    assert_eq!(r.duration_ns, Some(1_006_510_416));
+    assert_eq!(r.bit_rate, Some(55_184));
     let v = video(&r, 0);
     assert_eq!(
         (v.width, v.height, v.profile_name, v.frame_rate),
-        (64, 48, Some("Main"), None)
+        (64, 48, Some("Main"), Some((24, 1)))
     );
     let a = audio(&r, 1);
     assert_eq!((a.sample_rate, a.channels), (Some(48_000), Some(1)));
@@ -292,4 +293,14 @@ fn quicktime_sound_descriptions_1_and_2() {
     // ffprobe: duration 1.000000, bit_rate 276496
     assert_eq!(r.duration_ns, Some(1_000_000_000));
     assert_eq!(r.bit_rate, Some(276_496));
+}
+
+#[test]
+fn fragmented_after_samples_in_the_movie_atom() {
+    // ffprobe: duration 2.083333, bit_rate 48480; h264 24/1. The movie header counts only the
+    // samples in the movie atom, 1 second.
+    let r = report("pieria-mp4", "h264-aac-fragmented.mp4");
+    assert_eq!(r.duration_ns, Some(2_083_333_333));
+    assert_eq!(r.bit_rate, Some(48_480));
+    assert_eq!(video(&r, 0).frame_rate, Some((24, 1)));
 }

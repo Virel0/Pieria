@@ -14,6 +14,7 @@ use crate::report::{
 };
 use crate::{Codec, audio, video};
 use atoms::{colr, fiel, pasp};
+use timing::Timing;
 
 /// The most bytes of a first sample read, for the codecs that describe themselves only in
 /// their frames. A first frame of any of them fits well within it.
@@ -23,24 +24,25 @@ const MAX_SAMPLE: u32 = 1 << 20;
 pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Report, Error> {
     let movie = pieria_mp4::read(source, limits)?;
     let chapter_track = chapters::chapter_track(&movie);
+    let timings = timing::timings(source, &movie, limits)?;
     let mut streams = Vec::with_capacity(movie.tracks.len());
-    for (index, t) in movie.tracks.iter().enumerate() {
+    for (index, (t, timing)) in movie.tracks.iter().zip(&timings).enumerate() {
         let entry = t.entries.first();
         let codec = entry.map_or(Codec::Other(String::new()), |e| {
             Codec::from_mp4(e.format.bytes(), object_type(e))
         });
         let frame = match entry {
-            Some(e) if needs_frame(&codec, e) => first_sample(source, t, limits)?,
+            Some(e) if needs_frame(&codec, e) => first_sample(source, timing, limits)?,
             _ => None,
         };
-        let mut stream = stream(index, t, entry, codec, frame.as_deref());
+        let mut stream = stream(index, t, timing, entry, codec, frame.as_deref());
         // A chapter list's text track is data, not subtitles.
         if chapter_track.is_some_and(|c| c.id == t.id) {
             stream.details = Details::Other;
         }
         streams.push(stream);
     }
-    let duration_ns = duration_ns(&movie);
+    let duration_ns = duration_ns(&movie, &timings);
     Ok(Report {
         schema: SCHEMA,
         container: match movie.major_brand.map(|b| b.bytes()) {
@@ -58,13 +60,26 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
     })
 }
 
-/// The movie's duration in nanoseconds; none for a fragmented file whose movie atom gives 0.
-fn duration_ns(movie: &Movie) -> Option<u64> {
-    let ticks = u128::from(movie.duration);
-    let scale = u128::from(movie.timescale);
-    (ticks > 0 && scale > 0)
-        .then(|| u64::try_from(ticks * 1_000_000_000 / scale).ok())
-        .flatten()
+/// The movie's duration in nanoseconds: its header's, or, in a fragmented file, where its
+/// longest track's samples end in decode time if that's later, as the header may count only
+/// the samples in the movie atom, or none.
+fn duration_ns(movie: &Movie, timings: &[Timing]) -> Option<u64> {
+    let ns = |ticks: u64, scale: u32| {
+        (ticks > 0 && scale > 0)
+            .then(|| u64::try_from(u128::from(ticks) * 1_000_000_000 / u128::from(scale)).ok())
+            .flatten()
+    };
+    let header = ns(movie.duration, movie.timescale);
+    if !movie.fragmented {
+        return header;
+    }
+    let tracks = movie
+        .tracks
+        .iter()
+        .zip(timings)
+        .filter_map(|(t, timing)| ns(timing.end, t.timescale))
+        .max();
+    header.max(tracks)
 }
 
 /// The object type in an `mp4a` or `mp4v` description's `esds`.
@@ -87,32 +102,34 @@ fn needs_frame(codec: &Codec, e: &Entry) -> bool {
     }
 }
 
-/// The track's first sample, if its tables give one of a sensible size.
+/// The track's first sample, from its tables or its first fragment, if it has one of a
+/// sensible size.
 fn first_sample<S: Source + ?Sized>(
     source: &S,
-    t: &Track,
+    timing: &Timing,
     limits: &Limits,
 ) -> Result<Option<Vec<u8>>, Error> {
-    let Some(sample) = pieria_mp4::samples(&t.sample_tables)?.next().transpose()? else {
+    let Some((offset, size)) = timing.first else {
         return Ok(None);
     };
-    if sample.size == 0 || sample.size > MAX_SAMPLE {
+    if size == 0 || size > MAX_SAMPLE {
         return Ok(None);
     }
-    let mut data = vec![0; limits.allocation(u64::from(sample.size), sample.offset)?];
-    read_exact_at(source, sample.offset, &mut data)?;
+    let mut data = vec![0; limits.allocation(u64::from(size), offset)?];
+    read_exact_at(source, offset, &mut data)?;
     Ok(Some(data))
 }
 
 fn stream(
     index: usize,
     t: &Track,
+    timing: &Timing,
     entry: Option<&Entry>,
     codec: Codec,
     frame: Option<&[u8]>,
 ) -> Stream {
     let details = match (&t.handler.bytes(), entry) {
-        (b"vide", Some(e)) => Details::Video(video_details(&codec, t, e, frame)),
+        (b"vide", Some(e)) => Details::Video(video_details(&codec, t, timing, e, frame)),
         (b"soun", Some(e)) => Details::Audio(audio_details(&codec, t, e, frame)),
         (b"sbtl" | b"text" | b"subt", _) => Details::Subtitle(Subtitle {
             text: codec.is_text(),
@@ -212,7 +229,13 @@ fn setup_atom<'a>(codec: &Codec, e: &'a Entry) -> Option<audio::Setup<'a>> {
     })
 }
 
-fn video_details(codec: &Codec, t: &Track, e: &Entry, frame: Option<&[u8]>) -> Video {
+fn video_details(
+    codec: &Codec,
+    t: &Track,
+    timing: &Timing,
+    e: &Entry,
+    frame: Option<&[u8]>,
+) -> Video {
     let record = |kind| e.atom(kind).unwrap_or_default();
     let facts = match codec {
         Codec::H264 => video::h264(record(b"avcC")),
@@ -249,7 +272,7 @@ fn video_details(codec: &Codec, t: &Track, e: &Entry, frame: Option<&[u8]>) -> V
             .or(nonzero(t.height))
             .unwrap_or(0),
         sample_aspect_ratio: facts.sample_aspect_ratio.or(e.atom(b"pasp").and_then(pasp)),
-        frame_rate: frame_rate(t).or(facts.frame_rate.map(|(n, d)| snap(n, d))),
+        frame_rate: frame_rate(t, timing).or(facts.frame_rate.map(|(n, d)| snap(n, d))),
         profile: facts.profile,
         profile_name: facts.profile_name,
         level: facts.level,
@@ -271,19 +294,15 @@ fn video_details(codec: &Codec, t: &Track, e: &Entry, frame: Option<&[u8]>) -> V
     }
 }
 
-/// The frame rate from the commonest sample duration in the time-to-sample table and the
-/// media's time scale.
-fn frame_rate(t: &Track) -> Option<(u64, u64)> {
-    let run = t
-        .sample_tables
-        .times
-        .iter()
-        .filter(|r| r.duration > 0)
-        .max_by_key(|r| r.count)?;
-    (t.timescale > 0).then(|| snap(u64::from(t.timescale), u64::from(run.duration)))
+/// The frame rate from the commonest sample duration, in the sample tables and any fragments,
+/// and the media's time scale.
+fn frame_rate(t: &Track, timing: &Timing) -> Option<(u64, u64)> {
+    let duration = timing.commonest()?;
+    (t.timescale > 0).then(|| snap(u64::from(t.timescale), u64::from(duration)))
 }
 
 mod atoms;
 mod chapters;
 #[cfg(test)]
 mod tests;
+mod timing;

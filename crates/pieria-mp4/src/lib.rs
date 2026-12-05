@@ -17,6 +17,7 @@
 
 mod atom;
 mod entry;
+mod fragments;
 mod keyframes;
 mod language;
 mod movie;
@@ -26,6 +27,7 @@ mod track;
 
 pub use atom::FourCc;
 pub use entry::{Entry, EntryKind, ExtraAtom};
+pub use fragments::{FragmentDefaults, FragmentSample, Fragments, fragments};
 pub use keyframes::{Keyframe, keyframes};
 pub use movie::Movie;
 use pieria_core::{Error, Limits, Source};

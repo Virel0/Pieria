@@ -3,6 +3,7 @@
 use pieria_core::{Error, Limits, Source};
 
 use crate::atom::{FourCc, Header, Reader, children, read_body, read_header};
+use crate::fragments::{self, FragmentDefaults};
 use crate::track::{self, Track};
 
 /// What an MP4 or QuickTime file holds, as far as Pieria reads it.
@@ -20,6 +21,8 @@ pub struct Movie {
     pub fragmented: bool,
     /// The tracks, in the order the file lists them.
     pub tracks: Vec<Track>,
+    /// What each track's fragments default to, from the movie extends atom.
+    pub fragment_defaults: Vec<FragmentDefaults>,
 }
 
 pub(crate) fn read<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Movie, Error> {
@@ -40,6 +43,7 @@ pub(crate) fn read<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Mo
         duration: 0,
         fragmented: false,
         tracks: Vec::new(),
+        fragment_defaults: Vec::new(),
     };
     let mut header_seen = false;
     for child in children(&body, moov.data_at) {
@@ -56,7 +60,10 @@ pub(crate) fn read<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Mo
                     .tracks
                     .push(track::parse(child.body, child.at, limits)?);
             }
-            b"mvex" => movie.fragmented = true,
+            b"mvex" => {
+                movie.fragmented = true;
+                movie.fragment_defaults = fragments::defaults(child.body, child.at, limits)?;
+            }
             _ => {}
         }
     }
@@ -127,4 +134,4 @@ fn movie_header(body: &[u8], at: u64) -> Result<(u32, u64), Error> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
