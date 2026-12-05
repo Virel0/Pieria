@@ -34,6 +34,11 @@ file's channel mask, FLAC's default order, AIFF's for one to three channels, and
 stored orders by channel code as observed. PCM in Matroska and QuickTime, and files with no mask,
 give none (0 per channel).
 
+`each_block_threaded` decodes on a thread of its own and hands copies of the blocks, in batches,
+to the calling thread, which runs the caller's function on them while decoding goes on
+(`threads.md`): the same blocks in the same order and the same result as `each_block`, which a
+caller stopping or failing partway doesn't change. `pieria loudness` measures that way by default.
+
 Why: Melete's loudness, ReplayGain and analysis jobs decode a file's first audio stream with
 ffmpeg; moving them to Pieria needs the same audio, sample for sample, or the numbers move.
 Matching ffmpeg's cuts, observed on files ffmpeg wrote and on edit lists changed by hand, keeps
