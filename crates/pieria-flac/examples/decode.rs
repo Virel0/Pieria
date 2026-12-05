@@ -1,0 +1,53 @@
+//! Decodes a FLAC file to raw PCM on standard output, for comparing with ffmpeg and timing:
+//! `decode FILE [md5]` writes interleaved signed 32-bit little-endian samples, each shifted up to
+//! fill 32 bits, as `ffmpeg -i FILE -f s32le -` does. With `md5`, it also checks the audio
+//! against STREAMINFO's checksum and fails if they differ.
+
+use std::io::Write;
+use std::ops::ControlFlow;
+
+use pieria_core::{Error, Limits};
+use pieria_flac::{Md5Check, each_block, read};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut args = std::env::args_os().skip(1);
+    let Some(path) = args.next() else {
+        return Err("usage: decode FILE [md5]".into());
+    };
+    let verify = args.next().is_some_and(|a| a == "md5");
+    let source = std::fs::File::open(path)?;
+    let limits = Limits::default();
+    let file = read(&source, &limits)?;
+    let stdout = std::io::stdout();
+    let mut out = std::io::BufWriter::with_capacity(1 << 20, stdout.lock());
+    let mut bytes = Vec::new();
+    let decoded = each_block(&source, &file, &limits, verify, |block| {
+        let shift = 32 - u32::from(block.bits_per_sample);
+        let channels = usize::from(block.channels);
+        bytes.resize(block.len * channels * 4, 0);
+        let (slots, _) = bytes.as_chunks_mut::<4>();
+        for c in 0..channels {
+            let from = block.channel(c).unwrap_or_default();
+            for (to, &s) in slots.iter_mut().skip(c).step_by(channels).zip(from) {
+                *to = (s << shift).to_le_bytes();
+            }
+        }
+        out.write_all(&bytes).map_err(|e| Error::Read {
+            at: 0,
+            kind: e.kind(),
+        })?;
+        Ok(ControlFlow::Continue(()))
+    })?;
+    out.flush()?;
+    if decoded.md5 == Md5Check::Differs {
+        return Err("the decoded audio's MD5 differs from STREAMINFO's".into());
+    }
+    writeln!(
+        std::io::stderr(),
+        "{} samples per channel, {} bytes skipped, MD5 {:?}",
+        decoded.samples,
+        decoded.skipped,
+        decoded.md5
+    )?;
+    Ok(())
+}
