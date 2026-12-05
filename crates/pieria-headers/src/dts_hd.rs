@@ -41,6 +41,9 @@ const ASSET_RATES: [u32; 16] = [
     24_000, 48_000, 96_000, 192_000, 384_000,
 ];
 
+/// The first 11 bits of the reserved area of every DTS:X asset descriptor observed.
+pub const DTS_X_START: u64 = 0b000_1100_0000;
+
 /// What an extension substream's header says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DtsHdSubstream {
@@ -78,6 +81,10 @@ pub struct DtsHdAsset {
     pub coding_mode: u8,
     /// The coding components, as a [`components`] mask.
     pub components: u16,
+    /// Whether a lossless asset carries DTS:X: learned by observation, as no free
+    /// specification says (`docs/observations/dts-x.md`). `None` for other assets, and where the
+    /// descriptor holds something not observed.
+    pub dts_x: Option<bool>,
 }
 
 /// What the substream header says that its asset descriptors depend on.
@@ -85,6 +92,10 @@ struct Context {
     static_fields: bool,
     /// The speaker count of each mixing output configuration, if mixing metadata is enabled.
     mix_outputs: Vec<u32>,
+    /// The width of the substream's size fields: 16 or 20 bits.
+    size_bits: u32,
+    /// The frame duration in reference clock periods, if the static fields give it.
+    frame_duration: Option<u32>,
 }
 
 /// Reads an extension substream's header and its assets' descriptors (table 7-2).
@@ -101,11 +112,14 @@ pub fn parse_substream(data: &[u8]) -> Result<DtsHdSubstream, Error> {
     let mut ctx = Context {
         static_fields: r.read_bit()?,
         mix_outputs: Vec::new(),
+        size_bits,
+        frame_duration: None,
     };
     let (mut frame_duration, mut asset_count) = (None, 1);
     if ctx.static_fields {
         r.skip_bits(2)?; // nuRefClockCode
         frame_duration = Some(512 * (small(&mut r, 3)? + 1));
+        ctx.frame_duration = frame_duration;
         if r.read_bit()? {
             r.skip_bits(36)?; // time stamp
         }
@@ -154,6 +168,7 @@ struct Static {
     channels: Option<u16>,
     speakers: Option<u16>,
     representation_type: Option<u8>,
+    one_to_one: bool,
     stereo_downmix: bool,
     six_channel_downmix: bool,
 }
@@ -168,15 +183,15 @@ fn asset(r: &mut BitReader<'_>, ctx: &Context) -> Result<DtsHdAsset, Error> {
     } else {
         Static::default()
     };
-    dynamic_metadata(r, ctx, &s)?;
+    let mixing = dynamic_metadata(r, ctx, &s)?;
     let coding_mode = byte(r, 2)?;
-    let components = match coding_mode {
-        0 => u16::try_from(r.read_bits(12)?).unwrap_or(0),
-        1 => components::XLL,
-        2 => components::LBR,
-        _ => 0,
-    };
+    let components = navigation(r, coding_mode, ctx.size_bits)?;
     let end = start.saturating_add(size * 8);
+    let dts_x = if decoder_settings(r, end, ctx, &s, mixing, components)? {
+        dts_x(r, end, components)?
+    } else {
+        None
+    };
     let to_end = end
         .checked_sub(r.position())
         .ok_or(invalid("a DTS-HD asset descriptor longer than its size"))?;
@@ -190,7 +205,121 @@ fn asset(r: &mut BitReader<'_>, ctx: &Context) -> Result<DtsHdAsset, Error> {
         representation_type: s.representation_type,
         coding_mode,
         components,
+        dts_x,
     })
+}
+
+/// Reads the coding components and their navigation fields (table 7-7, by `nuCodingMode`).
+fn navigation(r: &mut BitReader<'_>, coding_mode: u8, size_bits: u32) -> Result<u16, Error> {
+    let components = match coding_mode {
+        0 => u16::try_from(r.read_bits(12)?).unwrap_or(0),
+        1 => components::XLL,
+        2 => components::LBR,
+        _ => 0,
+    };
+    let has = |c: u16| components & c != 0;
+    if coding_mode == 0 && has(components::EXSS_CORE) {
+        r.skip_bits(14)?; // nuExSSCoreFsize
+        skip_if(r, 2)?; // nuExSSCoreSyncDistInFrames
+    }
+    if coding_mode == 0 && has(components::XBR) {
+        r.skip_bits(14)?;
+    }
+    if coding_mode == 0 && has(components::XXCH) {
+        r.skip_bits(14)?;
+    }
+    if coding_mode == 0 && has(components::X96) {
+        r.skip_bits(12)?;
+    }
+    if has(components::LBR) {
+        r.skip_bits(14)?; // nuExSSLBRFsize
+        skip_if(r, 2)?;
+    }
+    if has(components::XLL) {
+        r.skip_bits(u64::from(size_bits))?; // nuExSSXLLFsize
+        if r.read_bit()? {
+            r.skip_bits(4)?; // nuPeakBRCntrlBuffSzkB
+            let delay_bits = small(r, 5)? + 1;
+            r.skip_bits(u64::from(delay_bits) + u64::from(size_bits))?;
+        }
+    }
+    if coding_mode == 0 {
+        r.skip_bits(16 * u64::from((components >> 10).count_ones()))?; // RESERVED_1, RESERVED_2
+    }
+    if coding_mode == 3 {
+        r.skip_bits(14 + 8)?; // nuExSSAuxFsize, nuAuxCodecID
+        skip_if(r, 3)?;
+    }
+    Ok(components)
+}
+
+/// Steps over the fields after the navigation data (table 7-7): the DTS-HD stream ID,
+/// one-to-one mixing, the secondary decoder flag and Rev2 DRC. A descriptor may end before the
+/// later of them: in files observed, older descriptors ended right after the secondary decoder
+/// flag, and the specification has decoders find the end from the descriptor's size. Says
+/// false if Rev2 DRC is there in a form whose length isn't known.
+fn decoder_settings(
+    r: &mut BitReader<'_>,
+    end: u64,
+    ctx: &Context,
+    s: &Static,
+    mixing: bool,
+    components: u16,
+) -> Result<bool, Error> {
+    if components & components::XLL != 0 {
+        r.skip_bits(3)?; // nuDTSHDStreamID
+    }
+    let more = |r: &BitReader<'_>| r.position() < end;
+    if s.one_to_one && !ctx.mix_outputs.is_empty() && !mixing && more(r) && r.read_bit()? {
+        let per_channel = r.read_bit()?;
+        for &outputs in &ctx.mix_outputs {
+            r.skip_bits(6 * if per_channel { u64::from(outputs) } else { 1 })?;
+        }
+    }
+    if more(r) {
+        r.skip_bits(1)?; // bDecodeAssetInSecondaryDecoder
+    }
+    if more(r) && r.read_bit()? {
+        // DRCversion_Rev2, then for version 1, as table 7-7's syntax assumes, one value per 256
+        // periods of the frame. Other versions leave the rest of the layout unknown.
+        if r.read_bits(4)? != 1 {
+            return Ok(false);
+        }
+        let Some(duration) = ctx.frame_duration else {
+            return Ok(false);
+        };
+        r.skip_bits(8 * u64::from(duration / 256))?;
+    }
+    Ok(true)
+}
+
+/// Whether a lossless asset carries DTS:X, from its descriptor's reserved area, between `r` and
+/// `end`. In the files observed (`docs/observations/dts-x.md`), DTS:X assets held at least 64
+/// bits there starting with the 11 bits [`DTS_X_START`]; the others held only the zero bits
+/// that pad a descriptor to a whole byte. Anything else is `None`.
+fn dts_x(r: &mut BitReader<'_>, end: u64, components: u16) -> Result<Option<bool>, Error> {
+    if components & components::XLL == 0 {
+        return Ok(None);
+    }
+    let Some(reserved) = end.checked_sub(r.position()) else {
+        return Ok(None);
+    };
+    Ok(if reserved < 8 {
+        let bits = u32::try_from(reserved).unwrap_or(0);
+        (r.peek_bits(bits)? == 0).then_some(false)
+    } else if reserved >= 64 && r.peek_bits(11)? == DTS_X_START {
+        Some(true)
+    } else {
+        None
+    })
+}
+
+/// Reads a flag and, if it's set, steps over the `n` bits it announces.
+fn skip_if(r: &mut BitReader<'_>, n: u64) -> Result<(), Error> {
+    if r.read_bit()? {
+        r.skip_bits(n)?;
+    }
+    Ok(())
 }
 
 /// Reads an asset's static metadata (table 7-5).
@@ -216,6 +345,7 @@ fn static_metadata(r: &mut BitReader<'_>) -> Result<Static, Error> {
         s.representation_type = Some(byte(r, 3)?);
         return Ok(s);
     }
+    s.one_to_one = true;
     s.stereo_downmix = channels > 2 && r.read_bit()?;
     s.six_channel_downmix = channels > 6 && r.read_bit()?;
     let mask_bits = if r.read_bit()? {
@@ -243,8 +373,8 @@ fn static_metadata(r: &mut BitReader<'_>) -> Result<Static, Error> {
     Ok(s)
 }
 
-/// Steps over an asset's dynamic metadata (table 7-6).
-fn dynamic_metadata(r: &mut BitReader<'_>, ctx: &Context, s: &Static) -> Result<(), Error> {
+/// Steps over an asset's dynamic metadata (table 7-6), saying whether it held mixing metadata.
+fn dynamic_metadata(r: &mut BitReader<'_>, ctx: &Context, s: &Static) -> Result<bool, Error> {
     let drc = r.read_bit()?;
     if drc {
         r.skip_bits(8)?; // nuDRCCode
@@ -256,7 +386,7 @@ fn dynamic_metadata(r: &mut BitReader<'_>, ctx: &Context, s: &Static) -> Result<
         r.skip_bits(8)?; // nuDRC2ChDmixCode
     }
     if ctx.mix_outputs.is_empty() || !r.read_bit()? {
-        return Ok(());
+        return Ok(false);
     }
     r.skip_bits(1 + 6)?; // bExternalMixFlag, nuPostMixGainAdjCode
     let control = r.read_bits(2)?;
@@ -280,7 +410,7 @@ fn dynamic_metadata(r: &mut BitReader<'_>, ctx: &Context, s: &Static) -> Result<
             }
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]

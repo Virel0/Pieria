@@ -36,6 +36,7 @@ pub(crate) fn audio(codec: &Codec, private: &[u8], frame: Option<&[u8]>, c: Cont
         bit_depth: None,
         profile: None,
         atmos: None,
+        dts_x: None,
     });
     a.sample_rate = a.sample_rate.or(c.sample_rate);
     a.channels = a.channels.or(c.channels);
@@ -73,6 +74,7 @@ fn aac_details(private: &[u8]) -> Option<Audio> {
         bit_depth: None,
         profile: Some(profile),
         atmos: Some(false),
+        dts_x: None,
     })
 }
 
@@ -91,6 +93,7 @@ fn dolby(frame: &[u8]) -> Option<Audio> {
         bit_depth: None,
         profile: None,
         atmos,
+        dts_x: None,
     })
 }
 
@@ -110,6 +113,7 @@ fn dts_details(frame: &[u8]) -> Option<Audio> {
         .as_ref()
         .and_then(|s| s.assets.first().copied())
         .filter(|a| a.channels.is_some());
+    let dts_x = asset.and_then(|a| a.dts_x);
     let (sample_rate, channels, bit_depth, speakers) = match (asset, f.core) {
         (Some(a), _) => (
             a.sample_rate,
@@ -127,6 +131,7 @@ fn dts_details(frame: &[u8]) -> Option<Audio> {
         bit_depth,
         profile: Some(profile),
         atmos: Some(false),
+        dts_x,
     })
 }
 
@@ -140,6 +145,7 @@ fn truehd_details(frame: &[u8]) -> Option<Audio> {
         bit_depth: None,
         profile: None,
         atmos: sync.atmos,
+        dts_x: None,
     })
 }
 
@@ -155,6 +161,7 @@ fn opus_details(private: &[u8]) -> Option<Audio> {
         bit_depth: None,
         profile: None,
         atmos: Some(false),
+        dts_x: None,
     })
 }
 
@@ -167,5 +174,6 @@ fn flac_details(private: &[u8]) -> Option<Audio> {
         bit_depth: Some(s.bits_per_sample),
         profile: None,
         atmos: Some(false),
+        dts_x: None,
     })
 }
