@@ -15,10 +15,11 @@ use crate::invalid;
 pub const SYNC_WORD: u16 = 0x0B77;
 
 /// Sample rates by `fscod` (tables 4.1 and E.1.2); 3 is reserved.
-pub(crate) const SAMPLE_RATES: [u32; 3] = [48_000, 44_100, 32_000];
+pub const SAMPLE_RATES: [u32; 3] = [48_000, 44_100, 32_000];
 
-/// Nominal bit rates in kbit/s by half the frame size code (table 4.13).
-const BIT_RATES: [u32; 19] = [
+/// Nominal bit rates in kbit/s by half the frame size code (table 4.13), which is also the
+/// `dac3` box's bit rate code (F.4).
+pub const BIT_RATES: [u32; 19] = [
     32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 448, 512, 576, 640,
 ];
 

@@ -44,6 +44,12 @@ for audio in 'aac -b:a 32k' 'ac3 -b:a 96k' 'eac3 -b:a 96k' flac libopus 'alac' '
   # shellcheck disable=SC2086
   ffmpeg $quiet -f lavfi -i "$picture" -f lavfi -i "$tone" $hevc -c:a $audio "$work/src.mkv"
   hls "$work/src.mkv" '-tag:v hvc1' '-map 0:a:0' "hevc-$name.mp4"
+  # The audio's first frames in Matroska too, for codecs whose setup Matroska keeps in another
+  # form than MP4: its codec private data is the source's.
+  case $name in aac | flac | opus | alac)
+    # shellcheck disable=SC2086
+    ffmpeg $quiet -i "$work/src.mkv" -map 0:a -c copy -t 0.05 "audio-$name.mkv" ;;
+  esac
 done
 
 # H.264 with AAC.
