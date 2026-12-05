@@ -109,6 +109,7 @@ dependencies = [
  "pieria-core",
  "pieria-fmp4",
  "pieria-headers",
+ "pieria-inflate",
  "pieria-mkv",
  "pieria-mp4",
  "pieria-probe",
@@ -127,10 +128,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "pieria-inflate"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
+]
+
+[[package]]
 name = "pieria-mkv"
 version = "0.0.0"
 dependencies = [
  "pieria-core",
+ "pieria-inflate",
 ]
 
 [[package]]

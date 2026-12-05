@@ -2,12 +2,17 @@ Decision: Pieria reads Matroska and WebM with its own reader, `pieria-mkv`, writ
 9559 and RFC 8794, rather than the matroska-demuxer crate. It reads only the elements that
 describe a file whole, each within the limits and only after checking the file is long enough to
 hold it; clusters and the rest are stepped over by their size, and the seek head finds what a
-cluster of unknown size hides.
+cluster of unknown size hides. Frames are handed out as their codec expects them: header
+stripping is undone, and frames and codec private data compressed with zlib are decompressed
+with `pieria-inflate`; tracks compressed with bzip2 or LZO, which RFC 9559 advises writers
+against, or encrypted, are refused.
 
 Why: matroska-demuxer is careful code (no unsafe, no unwrap, no panics) and permissively
 licensed, but vetted against Pieria's rules it fell short. It doesn't read attachments, which
 Melete's subtitle fonts need, or the block addition mappings that carry Dolby Vision's
 configuration. It sizes allocations by the file alone, with no limits. Some of its errors carry
-text from the file. It isn't fuzzed and has one maintainer.
+text from the file. It isn't fuzzed and has one maintainer. Undoing the compression in the
+reader gives every job that reads frames (probe, remux, subtitles) the frames their codec
+expects, as ffmpeg's Matroska reader does.
 
-Date: 2026-12-04
+Date: 2026-12-05

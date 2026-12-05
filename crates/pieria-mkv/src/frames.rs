@@ -7,14 +7,15 @@ use std::ops::ControlFlow;
 use pieria_core::{Buffered, Error, Limits, Source, read_exact_at};
 
 use crate::Matroska;
-use crate::blocks::{Frame, frames, stripped_header, walk};
+use crate::blocks::{Frame, frames, placed, walk};
+use crate::compressed::{Restore, restore};
 
 /// Calls `each` with every frame of `tracks`, in the order they're stored, from the cluster
 /// starting at byte `from` of the file (a [`CuePoint::cluster_at`](crate::CuePoint)), or from
 /// the first cluster, until the segment ends or `each` says to stop. Frames laced into one
-/// block come one after another and share its timestamp. Tracks whose frames can't be read as
-/// stored (compressed other than by header stripping, or encrypted) are refused, as copying
-/// them would give wrong data. Within `limits`.
+/// block come one after another and share its timestamp. Frames compressed by header stripping
+/// or zlib come restored; tracks whose frames can't be (compressed otherwise, or encrypted) are
+/// refused, as copying them would give wrong data. Within `limits`.
 pub fn each_frame<S: Source + ?Sized>(
     source: &S,
     mkv: &Matroska,
@@ -24,7 +25,7 @@ pub fn each_frame<S: Source + ?Sized>(
     mut each: impl FnMut(Frame) -> Result<ControlFlow<()>, Error>,
 ) -> Result<(), Error> {
     let source = Buffered::new(source);
-    let mut wanted: HashMap<u64, &[u8]> = HashMap::new();
+    let mut wanted: HashMap<u64, Restore<'_>> = HashMap::new();
     for &number in tracks {
         let track = mkv
             .tracks
@@ -34,11 +35,11 @@ pub fn each_frame<S: Source + ?Sized>(
                 at: 0,
                 what: "a track the file doesn't have",
             })?;
-        let stripped = stripped_header(track).ok_or(Error::Unsupported {
+        let restore = restore(track).ok_or(Error::Unsupported {
             at: 0,
             what: "frames compressed or encrypted in the file",
         })?;
-        wanted.insert(number, stripped);
+        wanted.insert(number, restore);
     }
     let Some(first) = mkv.first_cluster else {
         return Ok(());
@@ -51,14 +52,14 @@ pub fn each_frame<S: Source + ?Sized>(
         });
     }
     walk(&source, mkv, start, u64::MAX, limits, |b| {
-        let Some(stripped) = wanted.get(&b.track) else {
+        let Some(restore) = wanted.get(&b.track) else {
             return Ok(ControlFlow::Continue(()));
         };
         let len = limits.allocation(b.data_len, b.data_at)?;
         let mut data = pieria_core::buffers::take(len);
         read_exact_at(&source, b.data_at, &mut data)?;
         // Most blocks hold one frame, stored whole: handed on as read, without a copy.
-        if b.lacing == 0 && stripped.is_empty() {
+        if b.lacing == 0 && matches!(restore, Restore::Prefix([])) {
             return each(Frame {
                 track: b.track,
                 timestamp: b.timestamp,
@@ -67,16 +68,13 @@ pub fn each_frame<S: Source + ?Sized>(
                 data,
             });
         }
-        for frame in frames(&data, b.lacing, b.data_at)? {
-            let mut whole = Vec::with_capacity(stripped.len().saturating_add(frame.len()));
-            whole.extend_from_slice(stripped);
-            whole.extend_from_slice(frame);
+        for (frame, at) in placed(frames(&data, b.lacing, b.data_at)?, b.data_at, data.len()) {
             let next = each(Frame {
                 track: b.track,
                 timestamp: b.timestamp,
                 keyframe: b.keyframe,
                 duration: b.duration,
-                data: whole,
+                data: restore.frame(frame, at, limits)?,
             })?;
             if next.is_break() {
                 return Ok(ControlFlow::Break(()));

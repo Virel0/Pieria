@@ -109,14 +109,14 @@ fn reads_a_block_groups_duration() {
 fn refuses_tracks_it_cant_copy() {
     let data = open_file();
     assert!(matches!(all(&data, &[3], None), Err(Error::Invalid { .. })));
-    // Track 1 compressed with zlib (algorithm 0).
-    let zlib = master(
+    // Track 1 compressed with bzip2 (algorithm 1).
+    let bzip2 = master(
         ids::CONTENT_ENCODINGS,
         &[master(
             ids::CONTENT_ENCODING,
             &[
                 u(ids::CONTENT_ENCODING_SCOPE, 1),
-                master(ids::CONTENT_COMPRESSION, &[u(ids::CONTENT_COMP_ALGO, 0)]),
+                master(ids::CONTENT_COMPRESSION, &[u(ids::CONTENT_COMP_ALGO, 1)]),
             ],
         )],
     );
@@ -126,7 +126,7 @@ fn refuses_tracks_it_cant_copy() {
             u(ids::TRACK_NUMBER, 1),
             u(ids::TRACK_TYPE, 1),
             text(ids::CODEC_ID, "V_AV1"),
-            zlib,
+            bzip2,
         ],
     );
     let info = master(ids::INFO, &[u(ids::TIMESTAMP_SCALE, 1_000_000)]);
