@@ -301,6 +301,8 @@ fn fragmented_after_samples_in_the_movie_atom() {
     // samples in the movie atom, 1 second.
     let r = report("pieria-mp4", "h264-aac-fragmented.mp4");
     assert_eq!(r.duration_ns, Some(2_083_333_333));
+    // ffprobe: start_time 0, the audio's; the video's first frame is shown at 0.083333.
+    assert_eq!(r.start_ns, Some(0));
     assert_eq!(r.bit_rate, Some(48_480));
     assert_eq!(video(&r, 0).frame_rate, Some((24, 1)));
 }

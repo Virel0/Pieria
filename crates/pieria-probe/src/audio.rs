@@ -3,7 +3,7 @@
 //! `udts`, TrueHD's major sync, Opus's identification header or `dOps`, and FLAC's STREAMINFO
 //! however it's carried. What a codec's headers don't give comes from the container.
 
-use pieria_headers::{aac, ac3, dts, dts_uhd, eac3, flac, opus, truehd};
+use pieria_headers::{aac, ac3, dts, dts_uhd, eac3, flac, lpcm_bluray, opus, truehd};
 
 use crate::Codec;
 use crate::report::{Audio, AudioProfile};
@@ -38,6 +38,8 @@ pub(crate) enum Setup<'a> {
     Dec3(&'a [u8]),
     /// MP4's `udts`.
     Udts(&'a [u8]),
+    /// The header before a Blu-ray LPCM packet's samples, and what follows it.
+    BluRayLpcm(&'a [u8]),
 }
 
 /// The details of an audio stream of `codec`, from its `setup` data, its first `frame` if the
@@ -46,6 +48,7 @@ pub(crate) fn audio(codec: &Codec, setup: Setup<'_>, frame: Option<&[u8]>, c: Co
     let from_codec = match (codec, setup) {
         (Codec::Aac, Setup::AacConfig(d)) => aac_details(d),
         (Codec::Aac, Setup::None) => frame.and_then(adts_details),
+        (Codec::Pcm, Setup::BluRayLpcm(d)) => lpcm_bluray_details(d),
         (Codec::Ac3, Setup::Dac3(d)) => dac3_details(d).or_else(|| frame.and_then(dolby)),
         (Codec::Eac3, Setup::Dec3(d)) => dec3_details(d).or_else(|| frame.and_then(dolby)),
         (Codec::Ac3 | Codec::Eac3, _) => frame.and_then(dolby),
@@ -117,6 +120,21 @@ fn adts_details(frame: &[u8]) -> Option<Audio> {
         channels: h.channels.filter(|c| *c >= 2).map(u32::from),
         speakers: None,
         bit_depth: None,
+        profile: None,
+        atmos: Some(false),
+        dts_x: None,
+    })
+}
+
+/// Blu-ray's LPCM, from the header before its samples. Its channel codes were observed with
+/// their counts, not their speakers, so no speakers are given.
+fn lpcm_bluray_details(packet: &[u8]) -> Option<Audio> {
+    let h = lpcm_bluray::parse_header(packet).ok()?;
+    Some(Audio {
+        sample_rate: Some(h.sample_rate),
+        channels: Some(u32::from(h.channels)),
+        speakers: None,
+        bit_depth: Some(h.bits),
         profile: None,
         atmos: Some(false),
         dts_x: None,

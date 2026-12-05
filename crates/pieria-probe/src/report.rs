@@ -15,6 +15,11 @@ pub struct Report {
     pub container: Container,
     /// How long the file plays, in nanoseconds, if it says.
     pub duration_ns: Option<u64>,
+    /// When the file starts, in nanoseconds on its own timeline, as ffprobe's `start_time`: a
+    /// transport stream's earliest presentation time, Matroska's earliest first audio or video
+    /// frame, or the earliest audio or video track's start after its MP4 edit list. It may be
+    /// far from zero in a transport stream, and below zero where an edit list says so.
+    pub start_ns: Option<i64>,
     /// The file's size over its duration, in bits per second.
     pub bit_rate: Option<u64>,
     /// The streams, in the order the file lists them.

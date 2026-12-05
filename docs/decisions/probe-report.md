@@ -22,14 +22,27 @@ free specification, isn't read. A fragmented file lasts until its longest track'
 in decode time, or as long as its movie header says if that's longer; ffprobe's duration can
 differ from this by a frame or so (`docs/observations/mp4-fragments.md`).
 
+A file's start time is ffprobe's `start_time`, which Melete subtracts from packet times: a
+transport stream's earliest presentation time, Matroska's earliest first audio or video frame,
+or the earliest audio or video track's start after its MP4 edit list, as Apple's QuickTime File
+Format describes edit lists. Where an MP4 edit list skips encoder delay, ffprobe applies its own
+handling and can differ by that delay, 5 to 44 ms in the files checked.
+
 In transport streams, a stream's ID is its packet ID. Codecs are named as `ts-codecs.md` records.
 AAC in ADTS gives only a channel count, and only from two up: ADTS describes the core alone,
-so HE-AAC's profile and output rate, and HE-AACv2's stereo from a mono core, can't be told.
+so HE-AAC's profile and output rate, and HE-AACv2's stereo from a mono core, can't be told
+without decoding the audio, which the free specifications don't allow. DVB's AAC descriptor
+tells HE-AACv2 by its AAC type, and the report gives it; its other types name HE-AAC for plain
+AAC too (EN 300 468, table 26, note 7), so they don't tell the profile. Who a stream is for comes
+from DVB's subtitling and AAC types and from H.222.0's audio type, and is unknown where they
+don't say. MPEG-2 video's size and profile aren't read: ITU-T H.262 is available only behind an
+ITU account, and ffmpeg is the only MPEG-2 encoder at hand to observe.
 Video's frame rate is the commonest gap between its first packets' presentation times, one
 frame each; for interlaced video that's the frame rate, which ffprobe reports as
 `avg_frame_rate` and sometimes doubles in `r_frame_rate`. A file lasts from its earliest
 presentation time to where its last video packet ends, or its last audio packet in a file
-without video; that was within 20 ms of ffprobe's in 26 of 27 files checked, and 42 ms in one
+without video, counted as a whole packet, which can overshoot by most of one (ffmpeg's audio
+packets hold about a third of a second); that was within 20 ms of ffprobe's in 26 of 27 files checked, and 42 ms in one
 whose only stream, AV1, isn't named.
 
 Why: Melete and Mneme act on these fields, choosing what plays directly and what's converted, so

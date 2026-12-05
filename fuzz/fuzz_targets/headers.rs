@@ -11,8 +11,8 @@
 
 use libfuzzer_sys::fuzz_target;
 use pieria_headers::{
-    aac, ac3, av1, config, dolby_vision, dts, dts_hd, dts_uhd, eac3, esds, flac, h264, hevc, nal,
-    opus, truehd,
+    aac, ac3, av1, config, dolby_vision, dts, dts_hd, dts_uhd, eac3, esds, flac, h264, hevc,
+    lpcm_bluray, nal, opus, truehd,
 };
 
 fuzz_target!(|data: &[u8]| {
@@ -63,6 +63,10 @@ fuzz_target!(|data: &[u8]| {
     }
     if let Ok(h) = aac::parse_adts(data) {
         assert!(h.frame_length >= h.header_size);
+    }
+    if let Ok(h) = lpcm_bluray::parse_header(data) {
+        assert!((1..=8).contains(&h.channels));
+        assert_eq!(usize::from(h.size) % h.frame_bytes(), 0);
     }
     let _ = truehd::find_major_sync(data);
     for unit in truehd::access_units(data).take(10_000) {

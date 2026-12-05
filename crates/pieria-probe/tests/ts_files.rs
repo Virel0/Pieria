@@ -21,6 +21,8 @@ fn h264_and_aac() {
     assert_eq!(r.container, Container::MpegTs);
     assert_eq!(r.duration_ns, Some(2_021_333_333));
     assert_eq!(r.bit_rate, Some(113_841));
+    // ffprobe: start_time 1.400000, the audio's first presentation time
+    assert_eq!(r.start_ns, Some(1_400_000_000));
     // ffprobe: id 0x100, h264, Constrained Baseline, level 10, 64x48, 24/1
     assert_eq!(
         (r.streams[0].id, &r.streams[0].codec),
@@ -57,6 +59,8 @@ fn blu_ray_style_hevc_and_ac3() {
     let r = report("pieria-ts", "hevc-ac3.m2ts");
     assert_eq!(r.duration_ns, Some(2_005_333_333));
     assert_eq!(r.bit_rate, Some(196_085));
+    // ffprobe: start_time 1.478000
+    assert_eq!(r.start_ns, Some(1_478_000_000));
     assert_eq!(
         (r.streams[0].id, &r.streams[0].codec),
         (0x1011, &Codec::Hevc)
@@ -72,4 +76,42 @@ fn blu_ray_style_hevc_and_ac3() {
     );
     let a = audio(&r, 1);
     assert_eq!((a.sample_rate, a.channels), (Some(48_000), Some(1)));
+}
+
+#[test]
+fn who_audio_is_for() {
+    // ffprobe: three AAC streams; eng hearing_impaired, deu visual_impaired, fra neither.
+    // ffmpeg writes ISO 639 audio types 2, 3 and 0 (undefined) for them.
+    let r = report("pieria-ts", "aac-purposes.ts");
+    let flags: Vec<_> = r
+        .streams
+        .iter()
+        .map(|s| (s.language.as_deref(), s.hearing_impaired, s.visual_impaired))
+        .collect();
+    assert_eq!(
+        flags,
+        [
+            (Some("eng"), Some(true), Some(false)),
+            (Some("deu"), Some(false), Some(true)),
+            (Some("fra"), None, None),
+        ]
+    );
+    // ffprobe: start_time 1.400000. Its duration, 0.394733, and the tone's own 0.5 s both
+    // differ from the report's: without video, the end is the last packet's start plus a whole
+    // packet's length, and ffmpeg's audio packets hold about a third of a second.
+    assert_eq!(r.start_ns, Some(1_400_000_000));
+    assert_eq!(r.duration_ns, Some(743_044_444));
+}
+
+#[test]
+fn blu_ray_lpcm() {
+    // ffprobe: pcm_bluray, 96000, mono, 24 bits; start_time 1.400000, duration 0.052500
+    let r = report("pieria-ts", "lpcm.m2ts");
+    assert_eq!(r.streams[0].codec, Codec::Pcm);
+    let a = audio(&r, 0);
+    assert_eq!(
+        (a.sample_rate, a.channels, a.bit_depth),
+        (Some(96_000), Some(1), Some(24))
+    );
+    assert_eq!(r.start_ns, Some(1_400_000_000));
 }

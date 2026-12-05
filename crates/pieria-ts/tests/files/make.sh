@@ -21,3 +21,19 @@ ffmpeg $quiet -f lavfi -i "$picture" -f lavfi -i "$tone" \
   -c:v libx265 -preset ultrafast -crf 40 -g 24 -x265-params log-level=error \
   -c:a ac3 -b:a 96k \
   -f mpegts -mpegts_m2ts_mode 1 hevc-ac3.m2ts
+
+# Three AAC streams marked for the hard of hearing, for the visually impaired, and neither, in
+# their ISO 639 language descriptors.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i 'sine=frequency=440:duration=0.5' \
+  -f lavfi -i 'sine=frequency=660:duration=0.5' -f lavfi -i 'sine=frequency=880:duration=0.5' \
+  -map 0 -map 1 -map 2 -c:a aac -b:a 24k \
+  -metadata:s:a:0 language=eng -disposition:a:0 hearing_impaired \
+  -metadata:s:a:1 language=deu -disposition:a:1 visual_impaired \
+  -metadata:s:a:2 language=fra \
+  aac-purposes.ts
+
+# Blu-ray LPCM: mono, 96 kHz, 24 bits.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i 'sine=frequency=440:sample_rate=96000:duration=0.05' \
+  -af aformat=sample_fmts=s32 -c:a pcm_bluray -f mpegts -mpegts_m2ts_mode 1 lpcm.m2ts

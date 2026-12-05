@@ -43,6 +43,13 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
         streams.push(stream);
     }
     let duration_ns = duration_ns(&movie, &timings);
+    let start_ns = movie
+        .tracks
+        .iter()
+        .zip(&timings)
+        .filter(|(t, _)| matches!(&t.handler.bytes(), b"vide" | b"soun"))
+        .filter_map(|(t, timing)| track_start(&movie, t, timing))
+        .min();
     Ok(Report {
         schema: SCHEMA,
         container: match movie.major_brand.map(|b| b.bytes()) {
@@ -50,6 +57,7 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
             _ => Container::QuickTime,
         },
         duration_ns,
+        start_ns,
         bit_rate: bit_rate(source.size(), duration_ns),
         streams,
         chapters: match chapter_track {
@@ -80,6 +88,30 @@ fn duration_ns(movie: &Movie, timings: &[Timing]) -> Option<u64> {
         .filter_map(|(t, timing)| ns(timing.end, t.timescale))
         .max();
     header.max(tracks)
+}
+
+/// When a track starts on the movie's timeline, in nanoseconds, as Apple's QuickTime File
+/// Format describes edit lists: after its leading empty edits, at the first edit's media time.
+/// Samples before that time aren't shown; a first sample shown after it starts the track that
+/// much later. Without an edit list, at its earliest sample's time.
+fn track_start(movie: &Movie, t: &Track, timing: &Timing) -> Option<i64> {
+    let earliest = timing.earliest?;
+    let empty: u64 = t
+        .edits
+        .iter()
+        .take_while(|e| e.media_time.is_none())
+        .map(|e| e.duration)
+        .fold(0, u64::saturating_add);
+    let media_time = t
+        .edits
+        .iter()
+        .find_map(|e| e.media_time)
+        .map_or(0, |m| i64::try_from(m).unwrap_or(i64::MAX));
+    let ns = |ticks: i128, scale: u32| {
+        i64::try_from(ticks * 1_000_000_000 / i128::from(scale.max(1))).unwrap_or(i64::MAX)
+    };
+    let late = (i128::from(earliest) - i128::from(media_time)).max(0);
+    Some(ns(i128::from(empty), movie.timescale).saturating_add(ns(late, t.timescale)))
 }
 
 /// The object type in an `mp4a` or `mp4v` description's `esds`.
