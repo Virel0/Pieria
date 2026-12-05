@@ -245,6 +245,7 @@ dependencies = [
  "pieria-resample",
  "pieria-subs",
  "pieria-ts",
+ "pieria-vorbis",
  "serde_json",
 ]
 
@@ -339,6 +340,14 @@ name = "pieria-ts"
 version = "0.0.0"
 dependencies = [
  "pieria-bits",
+ "pieria-core",
+ "pieria-headers",
+]
+
+[[package]]
+name = "pieria-vorbis"
+version = "0.0.0"
+dependencies = [
  "pieria-core",
  "pieria-headers",
 ]

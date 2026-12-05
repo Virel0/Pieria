@@ -290,6 +290,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pieria-vorbis"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
+ "pieria-headers",
+ "pieria-mkv",
+]
+
+[[package]]
 name = "primal-check"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
