@@ -215,26 +215,49 @@ pub trait BlockMd5 {
 
 impl BlockMd5 for Block<'_> {
     fn update_md5(&self, md5: &mut Md5) {
-        let width = usize::from(self.bits_per_sample).div_ceil(8);
-        let channels = usize::from(self.channels);
-        let mut bytes = [0u8; 4096];
-        let mut held = 0;
-        for i in 0..self.len {
+        let width = usize::from(self.bits_per_sample).div_ceil(8).clamp(1, 4);
+        let channels = usize::from(self.channels).max(1);
+        // A piece of the block at a time: its samples interleaved, then each cut to its bytes,
+        // in loops of one width each, which vector units take several samples at a time.
+        let mut interleaved = [0i32; PIECE];
+        let mut bytes = [0u8; PIECE * 4];
+        let per = PIECE / channels;
+        let mut from = 0;
+        while from < self.len {
+            let n = per.min(self.len - from);
             for c in 0..channels {
-                let s = self.samples.get(c * self.len + i).copied().unwrap_or(0);
-                let le = s.to_le_bytes();
-                if let (Some(to), Some(from)) = (bytes.get_mut(held..held + width), le.get(..width))
-                {
-                    to.copy_from_slice(from);
-                }
-                held += width;
-                if held + 4 > bytes.len() {
-                    md5.update(bytes.get(..held).unwrap_or_default());
-                    held = 0;
+                let at = c * self.len + from;
+                let samples = self.samples.get(at..at + n).unwrap_or_default();
+                let slots = interleaved.iter_mut().skip(c).step_by(channels);
+                for (slot, &s) in slots.zip(samples) {
+                    *slot = s;
                 }
             }
+            let count = n * channels;
+            let used = interleaved.get(..count).unwrap_or_default();
+            match width {
+                1 => bytes.iter_mut().zip(used).for_each(|(b, &s)| *b = s as u8),
+                2 => cut(&mut bytes, used, |s| (s as i16).to_le_bytes()),
+                3 => cut(&mut bytes, used, |s| {
+                    let [a, b, c, _] = s.to_le_bytes();
+                    [a, b, c]
+                }),
+                _ => cut(&mut bytes, used, i32::to_le_bytes),
+            }
+            md5.update(bytes.get(..count * width).unwrap_or_default());
+            from += n;
         }
-        md5.update(bytes.get(..held).unwrap_or_default());
+    }
+}
+
+/// Samples interleaved at a time by [`BlockMd5::update_md5`].
+const PIECE: usize = 1024;
+
+/// Each of `samples` as `W` bytes, `to_bytes` says how, into the start of `bytes`.
+#[inline(always)]
+fn cut<const W: usize>(bytes: &mut [u8], samples: &[i32], to_bytes: impl Fn(i32) -> [u8; W]) {
+    for (b, &s) in bytes.as_chunks_mut::<W>().0.iter_mut().zip(samples) {
+        *b = to_bytes(s);
     }
 }
 
