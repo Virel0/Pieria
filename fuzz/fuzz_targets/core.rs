@@ -79,9 +79,13 @@ fn pipeline(input: &[u8]) {
     });
     assert_eq!(ahead, Ok(Ok(input.iter().copied().take(stop).collect())));
     let threads = Threads::new(usize::from(workers % 5));
-    let doubled = ordered(threads, send, || (), |(), b| u16::from(b) * 2, |results| {
-        results.take(stop).collect::<Result<Vec<_>, _>>()
-    });
+    let doubled = ordered(
+        threads,
+        send,
+        || (),
+        |(), b| u16::from(b) * 2,
+        |results| results.take(stop).collect::<Result<Vec<_>, _>>(),
+    );
     let expected = input.iter().map(|&b| u16::from(b) * 2).take(stop).collect();
     assert_eq!(doubled, Ok(Ok(expected)));
 }
