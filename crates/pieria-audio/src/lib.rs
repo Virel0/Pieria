@@ -24,6 +24,7 @@
 
 #![forbid(unsafe_code)]
 
+mod ahead;
 mod frames;
 mod matroska;
 mod mp4;
@@ -35,7 +36,8 @@ mod ts;
 
 use std::ops::ControlFlow;
 
-use pieria_core::{Error, Limits, Source};
+pub use ahead::each_block_threaded;
+use pieria_core::{Error, Limits, Source, Threads};
 pub use pieria_pcm::Audio;
 use pieria_probe::{AudioProfile, Codec, Container, Details};
 
@@ -63,18 +65,32 @@ pub fn each_block<S: Source + Sync + ?Sized>(
     limits: &Limits,
     mut each: impl FnMut(&Audio<'_>, &[u32]) -> Result<ControlFlow<()>, Error>,
 ) -> Result<Decoded, Error> {
+    decode(source, stream, limits, Threads::ONE, &mut |_| {}, &mut each)
+}
+
+/// [`each_block`], calling `found` with the stream's codec once it is known, before the first
+/// block. Decoders that split their own work, as Ogg's Vorbis and FLAC do, use `threads`.
+fn decode<S: Source + Sync + ?Sized>(
+    source: &S,
+    stream: Option<usize>,
+    limits: &Limits,
+    threads: Threads,
+    found: &mut dyn FnMut(&Codec),
+    mut each: &mut sink::Each<'_>,
+) -> Result<Decoded, Error> {
     if let Some(native) = Native::sniff(source)? {
         if stream.is_some_and(|s| s != 0) {
             return Err(unsupported("a stream the file doesn't have"));
         }
-        let mut sink = Sink::new(&mut each, Trim::default());
-        native.decode(source, limits, &mut sink)?;
         let codec = match native {
             Native::Flac => Codec::Flac,
             Native::Pcm => Codec::Pcm,
             Native::Ac3 => Codec::Ac3,
             Native::Dts => Codec::Dts,
         };
+        found(&codec);
+        let mut sink = Sink::new(&mut each, Trim::default());
+        native.decode(source, limits, &mut sink)?;
         return Ok(Decoded {
             codec,
             samples: sink.samples,
@@ -101,12 +117,12 @@ pub fn each_block<S: Source + Sync + ?Sized>(
         return Err(unsupported("a codec Pieria doesn't decode"));
     }
     let (id, codec) = (chosen.id, &chosen.codec);
-    let each = &mut each;
+    found(codec);
     let samples = match report.container {
         Container::Matroska | Container::WebM => matroska::decode(source, id, codec, limits, each),
         Container::Mp4 | Container::QuickTime => mp4::decode(source, id, codec, limits, each),
         Container::MpegTs => ts::decode(source, id, codec, limits, each),
-        Container::Ogg => ogg::decode(source, &report, chosen.index, limits, each),
+        Container::Ogg => ogg::decode(source, &report, chosen.index, limits, threads, each),
     }?;
     Ok(Decoded {
         codec: chosen.codec.clone(),

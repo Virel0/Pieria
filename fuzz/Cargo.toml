@@ -115,6 +115,20 @@ doc = false
 bench = false
 
 [[bin]]
+name = "flac_threads"
+path = "fuzz_targets/flac_threads.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ac3_threads"
+path = "fuzz_targets/ac3_threads.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "flac_encode"
 path = "fuzz_targets/flac_encode.rs"
 test = false
@@ -201,6 +215,13 @@ bench = false
 [[bin]]
 name = "opus_range"
 path = "fuzz_targets/opus_range.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "opus_silk"
+path = "fuzz_targets/opus_silk.rs"
 test = false
 doc = false
 bench = false

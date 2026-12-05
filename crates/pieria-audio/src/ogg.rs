@@ -8,14 +8,15 @@ use pieria_probe::{Codec, Report};
 use crate::sink::{Each, Sink, Trim};
 use crate::{speakers, unsupported};
 
-/// Decodes stream `index` of `report`, an Ogg file's, and says how many samples per channel it
-/// handed out. Only the first stream of its codec is decoded, as the decoders' readers take
-/// the first; a second beside it is refused.
+/// Decodes stream `index` of `report`, an Ogg file's, on `threads` threads, and says how many
+/// samples per channel it handed out. Only the first stream of its codec is decoded, as the
+/// decoders' readers take the first; a second beside it is refused.
 pub(crate) fn decode<S: Source + Sync + ?Sized>(
     source: &S,
     report: &Report,
     index: usize,
     limits: &Limits,
+    threads: Threads,
     each: &mut Each<'_>,
 ) -> Result<u64, Error> {
     let codec = report
@@ -30,7 +31,7 @@ pub(crate) fn decode<S: Source + Sync + ?Sized>(
     match codec {
         Codec::Vorbis => {
             let mut order = Vec::new();
-            pieria_vorbis::ogg::each_block(source, limits, Threads::default(), |block| {
+            pieria_vorbis::ogg::each_block(source, limits, threads, |block| {
                 if order.len() != usize::from(block.channels) {
                     order = speakers::vorbis(block.channels);
                 }
@@ -39,7 +40,7 @@ pub(crate) fn decode<S: Source + Sync + ?Sized>(
         }
         Codec::Flac => {
             let mut order = Vec::new();
-            pieria_flac::each_ogg_block(source, limits, false, Threads::default(), |block| {
+            pieria_flac::each_ogg_block(source, limits, false, threads, |block| {
                 if order.len() != usize::from(block.channels) {
                     order = speakers::xiph(block.channels);
                 }

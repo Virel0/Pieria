@@ -234,6 +234,12 @@ impl<'a> RangeDecoder<'a> {
         self.nbits_total += total - self.tell();
     }
 
+    /// Ends the frame `bytes` earlier: Opus's redundant CELT frame sits at the end of a SILK or
+    /// hybrid frame, after the bits the main frame reads (RFC 6716, 4.5.1).
+    pub(crate) fn shrink(&mut self, bytes: usize) {
+        self.storage = self.storage.saturating_sub(bytes);
+    }
+
     /// The final range, which encoders report so a decoder can check it decoded a frame as they
     /// coded it.
     pub(crate) fn range(&self) -> u32 {

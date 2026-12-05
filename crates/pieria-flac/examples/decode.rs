@@ -1,21 +1,32 @@
 //! Decodes a FLAC file, native or in Ogg, to raw PCM on standard output, for comparing with
 //! ffmpeg and timing:
-//! `decode FILE [md5]` writes interleaved signed 32-bit little-endian samples, each shifted up to
-//! fill 32 bits, as `ffmpeg -i FILE -f s32le -` does. With `md5`, it also checks the audio
-//! against STREAMINFO's checksum and fails if they differ.
+//! `decode FILE [md5] [threads N]` writes interleaved signed 32-bit little-endian samples, each
+//! shifted up to fill 32 bits, as `ffmpeg -i FILE -f s32le -` does. With `md5`, it also checks
+//! the audio against STREAMINFO's checksum and fails if they differ. Frames decode on as many
+//! threads as `Threads::default` gives, or `N`.
 
 use std::io::Write;
 use std::ops::ControlFlow;
 
 use pieria_core::{Error, Limits, Threads, read_exact_at};
-use pieria_flac::{Block, Md5Check, each_block, each_ogg_block, read};
+use pieria_flac::{Block, Md5Check, each_block_threaded, each_ogg_block, read};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     let Some(path) = args.next() else {
-        return Err("usage: decode FILE [md5]".into());
+        return Err("usage: decode FILE [md5] [threads N]".into());
     };
-    let verify = args.next().is_some_and(|a| a == "md5");
+    let (mut verify, mut threads) = (false, Threads::default());
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("md5") => verify = true,
+            Some("threads") => {
+                let n = args.next().and_then(|n| n.to_str()?.parse().ok());
+                threads = Threads::new(n.ok_or("threads needs a number")?);
+            }
+            _ => return Err("usage: decode FILE [md5] [threads N]".into()),
+        }
+    }
     let source = std::fs::File::open(path)?;
     let limits = Limits::default();
     let stdout = std::io::stdout();
@@ -51,9 +62,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut magic = [0; 4];
     read_exact_at(&source, 0, &mut magic)?;
     let decoded = if magic == *b"OggS" {
-        each_ogg_block(&source, &limits, verify, Threads::default(), write)?
+        each_ogg_block(&source, &limits, verify, threads, write)?
     } else {
-        each_block(&source, &read(&source, &limits)?, &limits, verify, write)?
+        let file = read(&source, &limits)?;
+        each_block_threaded(&source, &file, &limits, threads, verify, write)?
     };
     out.flush()?;
     if decoded.md5 == Md5Check::Differs {

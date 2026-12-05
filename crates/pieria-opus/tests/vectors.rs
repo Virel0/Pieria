@@ -90,3 +90,19 @@ fn celt_vectors() {
         check(n);
     }
 }
+
+#[test]
+#[ignore = "needs the RFC 8251 vectors: run tests/vectors/fetch.sh"]
+fn silk_vectors() {
+    for n in [2, 3, 4] {
+        check(n);
+    }
+}
+
+#[test]
+#[ignore = "needs the RFC 8251 vectors: run tests/vectors/fetch.sh"]
+fn hybrid_and_mixed_vectors() {
+    for n in [5, 6, 8, 9, 10, 12] {
+        check(n);
+    }
+}

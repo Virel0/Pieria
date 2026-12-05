@@ -162,6 +162,38 @@ pub fn each_block<S: Source + ?Sized>(
     verify_md5: bool,
     mut each: impl FnMut(&Block) -> Result<ControlFlow<()>, Error>,
 ) -> Result<Decoded, Error> {
+    run(source, file, limits, verify_md5, &mut NoneAhead, &mut each)
+}
+
+/// Frames other threads decoded ahead of the loop in [`run`], which it takes in place of
+/// decoding them itself where they fit.
+pub(crate) trait Ahead {
+    /// The frame decoded from byte `at` of the file on, and how many bytes it took, if one was
+    /// and it decoded and matched the stream.
+    fn frame(&mut self, at: u64) -> Option<(Block<'_>, usize)>;
+}
+
+/// No frames decoded ahead: everything is decoded in the loop.
+pub(crate) struct NoneAhead;
+
+impl Ahead for NoneAhead {
+    fn frame(&mut self, _: u64) -> Option<(Block<'_>, usize)> {
+        None
+    }
+}
+
+/// [`each_block`]'s loop, taking frames from `ahead` where it has them. A frame decoded ahead
+/// from the bytes at `at` is what decoding the window there would give, as a frame that decodes
+/// depends on its own bytes alone; one the window doesn't yet hold in full is decoded here, so
+/// the window grows, or fails to, as it would without threads.
+pub(crate) fn run<S: Source + ?Sized>(
+    source: &S,
+    file: &FlacFile,
+    limits: &Limits,
+    verify_md5: bool,
+    ahead: &mut impl Ahead,
+    each: &mut impl FnMut(&Block) -> Result<ControlFlow<()>, Error>,
+) -> Result<Decoded, Error> {
     let info = file.info;
     let mut decoder = FrameDecoder::new(Some(info), *limits);
     let mut window = Window::new(source, file.audio_at, limits);
@@ -176,9 +208,12 @@ pub fn each_block<S: Source + ?Sized>(
             break;
         }
         let at = window.position();
-        let result = decoder
-            .decode(data)
-            .and_then(|(block, len)| matches_stream(&block, &info).map(|()| (block, len)));
+        let result = match ahead.frame(at) {
+            Some((block, len)) if len <= data.len() => Ok((block, len)),
+            _ => decoder
+                .decode(data)
+                .and_then(|(block, len)| matches_stream(&block, &info).map(|()| (block, len))),
+        };
         match result {
             Ok((block, len)) => {
                 if let Some(md5) = md5.as_mut() {
@@ -220,7 +255,7 @@ pub fn each_block<S: Source + ?Sized>(
 }
 
 /// Whether `data` starts with a frame's sync code (RFC 9639, 9.1).
-fn starts_frame(data: &[u8]) -> bool {
+pub(crate) fn starts_frame(data: &[u8]) -> bool {
     matches!(data, [0xFF, second, ..] if second & 0xFE == 0xF8)
 }
 
@@ -250,7 +285,7 @@ pub(crate) fn matches_stream(block: &Block, info: &StreamInfo) -> Result<(), Err
 
 /// How far to step through `data` to the next byte that could start a frame: a 0xFF after the
 /// first byte, or the end.
-fn next_sync(data: &[u8]) -> usize {
+pub(crate) fn next_sync(data: &[u8]) -> usize {
     data.iter()
         .skip(1)
         .position(|&b| b == 0xFF)

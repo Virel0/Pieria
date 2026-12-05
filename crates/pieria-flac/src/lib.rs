@@ -3,7 +3,8 @@
 //!
 //! [`read`] reads a FLAC file's marker and metadata blocks, and [`each_block`] decodes its frames
 //! in order, handing each [`Block`] of audio (`pieria_core`'s) to the caller and checking the
-//! whole against STREAMINFO's MD5 if asked. Frames from a container, one per Matroska block or
+//! whole against STREAMINFO's MD5 if asked; [`each_block_threaded`] does the same with frames
+//! decoded on several threads at once. Frames from a container, one per Matroska block or
 //! MP4 sample, go through a [`FrameDecoder`] instead, given the STREAMINFO from the track's setup
 //! data (`pieria_headers::flac`); [`BlockMd5::update_md5`] feeds an [`Md5`] the way STREAMINFO's
 //! checksum covers the audio.
@@ -27,6 +28,7 @@ mod frame;
 mod header;
 mod md5;
 mod ogg;
+mod parallel;
 mod predict;
 #[allow(unsafe_code)]
 mod simd;
@@ -45,3 +47,4 @@ pub use file::{Decoded, FlacFile, Md5Check, Metadata, each_block, read};
 pub use frame::{Block, FrameDecoder};
 pub use md5::{BlockMd5, Md5};
 pub use ogg::each_ogg_block;
+pub use parallel::each_block_threaded;

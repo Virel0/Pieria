@@ -17,6 +17,10 @@ import subprocess
 import sys
 
 POINTS = 24
+# Where ffmpeg puts each channel of Opus's Vorbis order (RFC 7845, 5.1.1.2), by channel count:
+# ffmpeg orders channels by its own numbering, front left, right, centre, LFE, then the rest.
+FFMPEG_ORDER = {3: [0, 2, 1], 5: [0, 2, 1, 3, 4], 6: [0, 2, 1, 4, 5, 3],
+                7: [0, 2, 1, 5, 6, 4, 3], 8: [0, 2, 1, 6, 7, 4, 5, 3]}
 
 
 def decode(path):
@@ -40,8 +44,9 @@ def main():
             continue
         samples, channels = decode(os.path.join(folder, name))
         length = len(samples) // channels
+        order = FFMPEG_ORDER.get(channels, list(range(channels)))
         for c in range(channels):
-            ch = samples[c::channels]
+            ch = samples[order[c]::channels]
             rms = math.sqrt(sum(x * x for x in ch) / len(ch))
             picks = [ch[i * (length - 1) // (POINTS - 1)] for i in range(POINTS)]
             print(name, c, length, f"{rms:.9g}", " ".join(f"{x:.9g}" for x in picks))

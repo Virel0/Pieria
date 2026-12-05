@@ -6,8 +6,8 @@
 //! back into the same types. `pieria keyframes FILE [STREAM]` prints a video stream's
 //! [`KeyframeList`](pieria_probe::KeyframeList) the same way: the stream at that place in the
 //! report's streams, or the first video stream. `pieria remux FILE DIR ...` copies a video and
-//! an audio stream into HLS segments in a folder (see [`remux`]). `pieria loudness FILE
-//! [STREAM]` measures an audio stream's loudness (see [`loudness`]).
+//! an audio stream into HLS segments in a folder (see [`remux`]). `pieria loudness [--threads N]
+//! FILE [STREAM]` measures an audio stream's loudness (see [`loudness`]).
 //!
 //! The exit status says what went wrong, so a host can tell a file it should give to another
 //! tool from one nothing can read:
@@ -40,8 +40,8 @@ const USAGE: &str = "usage: pieria probe FILE
        pieria keyframes FILE [STREAM]
        pieria subtitles FILE [STREAM] --to webvtt|ass|original
        pieria fonts FILE [DIR]
-       pieria loudness FILE [STREAM]
-       pieria loudness --album FILE...
+       pieria loudness [--threads N] FILE [STREAM]
+       pieria loudness [--threads N] --album FILE...
        pieria remux FILE DIR --video N [--audio N] --starts NS,NS,... [--from SEGMENT]
                     [--format fmp4|ts] [--offset-ms MS] [--dolby-vision] [--threads N]
        pieria --version

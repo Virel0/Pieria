@@ -30,7 +30,12 @@ ID3v2 tags before the marker, which the RFC doesn't allow but some taggers write
 over, one after another, by the size in their headers (from the free ID3v2.3 and ID3v2.4
 documents); a header out of shape is an error.
 Checking the audio against STREAMINFO's MD5 (RFC 1321, implemented in the crate) is the
-caller's choice, as it costs about as much as decoding.
+caller's choice, as it costs about as much as decoding. A file's frames may also be decoded on
+several threads (`threads.md`): a reading thread finds where each frame ends without decoding it,
+at the next frame header whose CRC-16 closes the bytes before it, and workers decode a few frames
+each; the calling thread runs the same loop as on one thread, taking a worker's block where a
+frame starts at the place the loop has reached and decoding anything else itself, so the output,
+the bytes skipped and the errors are those of one thread.
 
 FLAC in Ogg is read as RFC 9639, 10.1 maps it: the first FLAC stream's first packet gives
 STREAMINFO, the metadata block packets after it are passed over up to the first packet that

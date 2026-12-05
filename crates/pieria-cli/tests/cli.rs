@@ -263,6 +263,50 @@ fn copies_the_same_bytes_on_one_thread_as_on_several() {
 }
 
 #[test]
+fn measures_the_same_loudness_on_one_thread_as_on_several() {
+    let folder = file("pieria-audio", "");
+    let mut names: Vec<String> = std::fs::read_dir(&folder)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| !n.ends_with(".txt") && !n.ends_with(".sh"))
+        .collect();
+    names.sort();
+    for name in &names {
+        let path = folder.join(name);
+        let run = |threads: &str| {
+            pieria(&[
+                "loudness".as_ref(),
+                "--threads".as_ref(),
+                threads.as_ref(),
+                path.as_os_str(),
+            ])
+        };
+        let one = run("1");
+        for threads in ["2", "4"] {
+            let many = run(threads);
+            assert_eq!(one.status.code(), many.status.code(), "{name}");
+            assert_eq!(one.stdout, many.stdout, "{name}");
+        }
+    }
+    let all: Vec<PathBuf> = ["flac.flac", "ac3.mka", "dts.mp4"]
+        .iter()
+        .map(|n| folder.join(n))
+        .collect();
+    let album = |threads: &str| {
+        let mut args: Vec<&std::ffi::OsStr> = vec![
+            "loudness".as_ref(),
+            "--threads".as_ref(),
+            threads.as_ref(),
+            "--album".as_ref(),
+        ];
+        args.extend(all.iter().map(|p| p.as_os_str()));
+        pieria(&args).stdout
+    };
+    assert!(!album("1").is_empty());
+    assert_eq!(album("1"), album("3"));
+}
+
+#[test]
 fn refuses_a_copy_it_cant_make_with_status_4() {
     // Transport streams have no index to start a copy from.
     let path = file("pieria-ts", "hevc-ac3.m2ts");

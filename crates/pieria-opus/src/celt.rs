@@ -110,6 +110,11 @@ impl CeltDecoder {
         self.background = [[0.0; BANDS]; 2];
     }
 
+    /// CELT's window: its rising half, over the overlap.
+    pub(crate) fn window(&self) -> [f32; OVERLAP] {
+        self.mdct.window
+    }
+
     /// Sets how many channels the next frames code.
     pub(crate) fn set_stream_channels(&mut self, channels: usize) {
         self.stream_channels = channels.clamp(1, 2);

@@ -6,7 +6,9 @@ FLAC in Matroska and MP4; PCM in Matroska, QuickTime (`raw `, `twos`, `sowt`, `i
 `fl32`, `fl64`) and Blu-ray transport streams; AC-3 and E-AC-3 in Matroska, MP4 and transport
 streams; DTS in Matroska, MP4 and transport streams; Vorbis in Matroska; and Vorbis and FLAC in
 Ogg, through their decoders' own Ogg readers, which take the file's first stream of the codec
-(a second beside it is refused) and trim Vorbis by its granule positions. A stream is chosen by its place in the probe's
+(a second beside it is refused) and trim Vorbis by its granule positions; they decode on the
+threads `each_block_threaded` is given, and on the calling thread for `each_block`. A stream is
+chosen by its place in the probe's
 report, or is the first audio stream, as ffmpeg's `-map 0:a:0` chooses it. A transport stream's
 AC-3, E-AC-3 and DTS are decoded as one run of bytes, whatever PES packets they were cut into
 (`pieria_ts::each_payload`), and its Blu-ray LPCM a packet at a time.
@@ -35,6 +37,11 @@ Speakers come from the stream where it gives them: AC-3's and DTS's channel loca
 file's channel mask, FLAC's default order, AIFF's for one to three channels, and Blu-ray LPCM's
 stored orders by channel code as observed, and Vorbis's order (Vorbis I, 4.3.9). PCM in Matroska and QuickTime, and files with no mask,
 give none (0 per channel).
+
+`each_block_threaded` decodes on a thread of its own and hands copies of the blocks, in batches,
+to the calling thread, which runs the caller's function on them while decoding goes on
+(`threads.md`): the same blocks in the same order and the same result as `each_block`, which a
+caller stopping or failing partway doesn't change. `pieria loudness` measures that way by default.
 
 Why: Melete's loudness, ReplayGain and analysis jobs decode a file's first audio stream with
 ffmpeg; moving them to Pieria needs the same audio, sample for sample, or the numbers move.
