@@ -1,0 +1,33 @@
+//! The tables AAC's format fixes, as `tables/measure.py` measured them and wrote them: the
+//! Huffman code books, the scale factor bands of each sample rate, the bands temporal noise
+//! shaping (TNS) reaches, TNS's coefficients, and the windows' parameters. Nothing here was
+//! typed from the standard or from another decoder (`docs/observations/aac-tables.md`).
+//!
+//! The constants measure.py checked rather than tabled are here too, as the forms they take.
+
+mod bands;
+mod books;
+mod tools;
+
+pub use bands::{LONG, SHORT, TNS_LONG, TNS_SHORT};
+pub use books::{
+    BOOK_1, BOOK_2, BOOK_3, BOOK_4, BOOK_5, BOOK_6, BOOK_7, BOOK_8, BOOK_9, BOOK_10, BOOK_11,
+    SCALE_FACTORS,
+};
+pub use tools::{KBD_ALPHA, TNS_3, TNS_4};
+
+/// The scale factor at which a quantized 1 decodes as a line of 1.0 in a long window, the
+/// transform unscaled and full scale at 1; each step of 1 multiplies by 2^(1/4), and a quantized
+/// value q gives |q|^(4/3) times that, with q's sign.
+pub const UNIT_SCALE_FACTOR: i32 = 200;
+
+/// How much larger a short window's lines are than a long window's, for the same quantized
+/// value and scale factor.
+pub const SHORT_GAIN: f32 = 8.0;
+
+/// The largest escape in book 11: N ones before the zero, then N + 4 bits; a run of nine ones
+/// is refused by both decoders.
+pub const MAX_ESCAPE_ONES: u32 = 8;
+
+#[cfg(test)]
+mod tests;
