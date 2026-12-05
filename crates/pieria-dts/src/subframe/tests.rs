@@ -57,6 +57,7 @@ fn joint_intensity_copies_the_source_scaled() {
     h.subbands[1] = 20;
     let mut side = Side {
         subsubframes: 1,
+        pvq: [[None; BANDS]; CHANNELS],
         abits: [[0; BANDS]; CHANNELS],
         tmode: [[0; BANDS]; CHANNELS],
         scales: [[[0.0; 2]; BANDS]; CHANNELS],

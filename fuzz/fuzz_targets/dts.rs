@@ -1,8 +1,10 @@
 //! Decodes any bytes as DTS core frames one after another, a byte on after each error, as a
 //! raw stream gives them, then the frame the data starts with twice over, so that the second
-//! runs on the first's filter history. The core has no CRC a decoder tests, so inputs reach the
-//! subframes without help. Nothing panics, a frame that decodes takes some of the data and no
-//! more, and every frame holds 32 finite samples per block for each of its channels.
+//! runs on the first's filter and ADPCM history, and twice more with its `HFLAG` turned over,
+//! so that prediction takes the other path. The core has no CRC a decoder tests, so inputs
+//! reach the subframes without help. Nothing panics, a frame that decodes takes some of the
+//! data and no more, and every frame holds 32 finite samples per block for each of its
+//! channels.
 
 #![no_main]
 
@@ -19,8 +21,9 @@ fn check(frame: &Frame) {
         let samples = audio.channel(c).unwrap();
         assert_eq!(samples.len(), audio.len);
         // Subband samples stay under 25 times the largest scale factor (8317638), times 1.44
-        // for an adjustment, 40 for joint intensity and 4 for sum and difference; the filter
-        // bank and a range gain of at most 40 keep it far below this.
+        // for an adjustment, or 2^23 where predicted, or 89/16 of it where vector-quantized;
+        // then times 40 for joint intensity and 4 for sum and difference; the filter bank and
+        // a range gain of at most 40 keep it far below this.
         assert!(samples.iter().all(|s| s.is_finite() && s.abs() < 1e12));
     }
     assert!(audio.channel(usize::from(audio.channels)).is_none());
@@ -56,5 +59,11 @@ fuzz_target!(|data: &[u8]| {
         let mut twice = data[..core.size].to_vec();
         twice.extend_from_slice(&data[..core.size]);
         frames(&twice, options);
+        // HFLAG is bit 87 of a core frame.
+        if core.size > 10 {
+            twice[10] ^= 1;
+            twice[core.size + 10] ^= 1;
+            frames(&twice, options);
+        }
     }
 });

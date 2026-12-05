@@ -57,6 +57,14 @@ fn dialogue_normalisation_by_revision() {
 }
 
 #[test]
+fn reads_where_vector_quantization_starts() {
+    // VQSUB 20: the first channel's subbands from 21 on are vector-quantized.
+    let mut data = frame();
+    set(&mut data, 121, 5, 20);
+    assert_eq!(read(&data).unwrap().vq_start[..2], [21, 32]);
+}
+
+#[test]
 fn refuses_what_it_cant_decode() {
     let unsupported = |at, bits, value| {
         let mut data = frame();
@@ -70,10 +78,6 @@ fn refuses_what_it_cant_decode() {
     };
     assert!(unsupported(89, 4, 8), "an encoder revision past 7");
     assert!(unsupported(60, 6, 10), "six channels and more");
-    assert!(
-        unsupported(121, 5, 20),
-        "high-frequency vector quantization"
-    );
     assert!(
         invalid(108, 3, 0),
         "a channel count the arrangement doesn't have"

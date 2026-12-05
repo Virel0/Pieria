@@ -104,8 +104,8 @@ fn matches_ffmpeg() {
         );
         lines += 1;
     }
-    // Every channel of every raw file but the one with ADPCM.
-    assert_eq!(lines, 52);
+    // Every channel of every raw file.
+    assert_eq!(lines, 66);
 }
 
 #[test]
@@ -125,6 +125,9 @@ fn layouts_rates_and_lengths() {
         ("crafted-codes.dts", 9, true, 48_000, 2, 2048),
         ("crafted-books.dts", 9, true, 48_000, 2, 2048),
         ("crafted-tools.dts", 9, true, 48_000, 2, 2048),
+        ("crafted-adpcm.dts", 9, true, 48_000, 3, 2048),
+        ("crafted-vq.dts", 9, true, 48_000, 3, 4096),
+        ("adpcm.dts", 2, false, 48_000, 10, 512),
     ];
     for (name, amode, lfe, rate, frames, len) in files {
         let d = decode(&bytes(name));
@@ -135,17 +138,6 @@ fn layouts_rates_and_lengths() {
         );
         assert_eq!(d.channels.len(), d.layout.channels());
         assert!(d.channels.iter().all(|c| c.len() == frames * len));
-    }
-}
-
-#[test]
-fn adpcm_prediction_is_refused() {
-    // Its code book isn't in the specification; every frame of this file predicts somewhere.
-    let data = bytes("adpcm.dts");
-    let size = pieria_headers::dts::parse_core(&data).unwrap().size;
-    for frame in data.chunks(size) {
-        let err = Decoder::default().decode(frame).unwrap_err();
-        assert!(matches!(err, Error::Unsupported { .. }), "{err:?}");
     }
 }
 

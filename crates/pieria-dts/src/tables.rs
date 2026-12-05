@@ -1,5 +1,12 @@
 //! The scalar tables of ETSI TS 102 114, annex D: scale factors, quantizer step sizes and the
-//! scale factors of joint intensity coding.
+//! scale factors of joint intensity coding; and the two code books of D.10 the specification
+//! leaves out, measured from ffmpeg's decoder by `tables/measure.py`.
+
+mod adpcm;
+mod high_frequency;
+
+pub(crate) use adpcm::ADPCM;
+pub(crate) use high_frequency::HIGH_FREQUENCY;
 
 /// The 6-bit square root table of scale factors (D.1.1); index 63 is invalid.
 pub(crate) const RMS_6: [u32; 63] = [

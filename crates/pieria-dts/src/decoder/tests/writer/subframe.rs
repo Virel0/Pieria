@@ -13,9 +13,7 @@ impl Spec {
     pub(super) fn subframe(&self, w: &mut Writer, rng: &mut Random, ssc: usize) {
         w.put(ssc as u32 - 1, 2);
         w.put(0, 3);
-        for &s in &self.subbands {
-            w.put(0, s); // no prediction
-        }
+        self.prediction(w, rng);
         let mut chosen: Vec<Channel> = (0..self.channels)
             .map(|ch| self.allocation(w, rng, ch))
             .collect();
@@ -39,6 +37,9 @@ impl Spec {
                     }
                 }
             }
+            for _ in self.vq_start[ch]..self.subbands[ch] {
+                sum = self.scale(w, rng, self.shuff[ch], sum);
+            }
         }
         self.joint(w, rng);
         if self.dynamic_range {
@@ -46,6 +47,11 @@ impl Spec {
         }
         if self.crc {
             w.put(0, 16);
+        }
+        for ch in 0..self.channels {
+            for _ in self.vq_start[ch]..self.subbands[ch] {
+                w.put(rng.below(1024), 10); // HFREQ
+            }
         }
         if self.lff > 0 {
             for _ in 0..2 * usize::from(self.lff) * ssc {
@@ -65,6 +71,25 @@ impl Spec {
         }
     }
 
+    /// Writes `PMODE` for every active subband, then `PVQ` for those predicted: a third of
+    /// those below the vector-quantized ones, with random code book indexes, if the spec
+    /// predicts.
+    fn prediction(&self, w: &mut Writer, rng: &mut Random) {
+        let mut predicted = Vec::new();
+        for (&s, &v) in self.subbands.iter().zip(&self.vq_start) {
+            for n in 0..s {
+                let on = self.predict && n < v && rng.below(3) == 0;
+                w.put(u32::from(on), 1);
+                if on {
+                    predicted.push(rng.below(4096));
+                }
+            }
+        }
+        for pvq in predicted {
+            w.put(pvq, 12);
+        }
+    }
+
     /// Writes channel `ch`'s bit allocation indexes: 0 past its active subbands where the code
     /// allows, else 1 (with zero samples).
     fn allocation(&self, w: &mut Writer, rng: &mut Random, ch: usize) -> Channel {
@@ -73,7 +98,7 @@ impl Spec {
             abits: [0; 32],
             tmode: [0; 32],
         };
-        for n in 0..32 {
+        for n in 0..self.vq_start[ch] {
             let top = match bhuff {
                 0..=4 => self.top.min(12),
                 5 => self.top.min(15),

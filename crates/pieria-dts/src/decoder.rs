@@ -11,7 +11,7 @@ use crate::filter::{self, Modulation, Synthesis};
 use crate::header::{BANDS, CHANNELS, Header};
 use crate::layout::Layout;
 use crate::lfe::Interpolator;
-use crate::subframe::{self, LFE_SAMPLES, SLOTS, Subbands};
+use crate::subframe::{self, History, LFE_SAMPLES, SLOTS, Subbands};
 
 /// What the host asks of the decoder.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -59,6 +59,8 @@ pub struct Decoder {
     synthesis: [Synthesis; CHANNELS],
     lfe: Interpolator,
     subbands: Box<Subbands>,
+    /// The last subband samples of the frame before, for ADPCM prediction.
+    history: Box<History>,
     /// The frame's decimated LFE samples.
     decimated: Vec<f32>,
     /// The decoded frame, planar.
@@ -96,6 +98,7 @@ impl Decoder {
             synthesis: Default::default(),
             lfe: Interpolator::default(),
             subbands: Box::new([[[0.0; BANDS]; SLOTS]; CHANNELS]),
+            history: Box::new([[[0.0; 4]; BANDS]; CHANNELS]),
             decimated: Vec::with_capacity(LFE_SAMPLES),
             samples: Vec::new(),
             layout: None,
@@ -110,9 +113,8 @@ impl Decoder {
     /// Decodes the core frame `data` starts with, and says how many bytes it took with the
     /// DTS-HD extension substream after it, if any. A frame that breaks the format's rules is
     /// an error the caller can skip; running out of data is [`Error::Truncated`]. What this
-    /// decoder can't decode is [`Error::Unsupported`]: channel arrangements past 3/2, ADPCM
-    /// prediction and high-frequency vector quantization (whose code books the specification
-    /// doesn't print), and a frame with no core.
+    /// decoder can't decode is [`Error::Unsupported`]: channel arrangements past 3/2, encoder
+    /// revisions past 7, a termination frame's partial subsubframe, and a frame with no core.
     pub fn decode(&mut self, data: &[u8]) -> Result<(Frame<'_>, usize), Error> {
         let whole = describe(data)?;
         let Some(core) = whole.core else {
@@ -130,7 +132,13 @@ impl Decoder {
             amode: core.amode,
             lfe: h.lff > 0,
         };
+        // Prediction carries on from the frame before only where HFLAG says, and only from
+        // the same channels.
+        if self.layout != Some(layout) || !h.history {
+            *self.history = [[[0.0; 4]; BANDS]; CHANNELS];
+        }
         let ranges = self.subframes(&mut r, &h)?;
+        subframe::keep(&self.subbands, h.blocks, &mut self.history);
         if self.layout != Some(layout) {
             self.synthesis = Default::default();
             self.lfe = Interpolator::default();
@@ -167,7 +175,14 @@ impl Decoder {
         let mut ranges = Ranges::default();
         let mut at = 0;
         for _ in 0..h.subframes {
-            let d = subframe::decode(r, h, at, &mut self.subbands, &mut self.decimated)?;
+            let d = subframe::decode(
+                r,
+                h,
+                at,
+                &mut self.subbands,
+                &self.history,
+                &mut self.decimated,
+            )?;
             if let Some(slot) = ranges.0.get_mut(ranges.1) {
                 *slot = (at, d.slots, d.range);
                 ranges.1 += 1;

@@ -33,6 +33,8 @@ pub(crate) struct Header {
     pub(crate) sync_each: bool,
     /// The LFE flag, `LFF`: 0 none, 1 interpolated 128 times, 2 64 times.
     pub(crate) lff: u8,
+    /// Whether ADPCM prediction carries on from the frame before (`HFLAG`).
+    pub(crate) history: bool,
     /// Whether the perfect reconstruction filter is used (`FILTS`).
     pub(crate) perfect: bool,
     /// Whether the front and the surround pairs are coded as sum and difference (`SUMF`,
@@ -74,7 +76,10 @@ impl Header {
         r.skip(1 + 1 + 1 + 3 + 1)?; // TIMEF, AUXF, HDCD, EXT_AUDIO_ID, EXT_AUDIO
         let sync_each = r.flag()?;
         let lff = r.read(2)? as u8;
-        r.skip(1 + if crc_present { 16 } else { 0 })?; // HFLAG, HCRC
+        let history = r.flag()?;
+        if crc_present {
+            r.skip(16)?; // HCRC, which 5.4.2 says not to test
+        }
         let perfect = r.flag()?;
         let vernum = r.read(4)?;
         r.skip(2 + 3)?; // CHIST, PCMR
@@ -94,6 +99,7 @@ impl Header {
             crc_present,
             sync_each,
             lff,
+            history,
             perfect,
             sum_front: sum_front || core.amode == 3,
             sum_surround,
@@ -125,14 +131,8 @@ impl Header {
                 return Err(r.invalid("more DTS subbands than there are"));
             }
         }
-        for (v, &active) in self.vq_start.iter_mut().zip(&self.subbands).take(n) {
+        for v in self.vq_start.iter_mut().take(n) {
             *v = r.read(5)? as usize + 1;
-            if *v < active {
-                return Err(r.unsupported(
-                    "DTS high-frequency vector quantization, whose code book ETSI TS 102 114 \
-                     doesn't print",
-                ));
-            }
         }
         for (ch, j) in self.joint.iter_mut().enumerate().take(n) {
             let code = r.read(3)? as usize;

@@ -2,7 +2,9 @@
 //! transients, several subframes, Huffman-coded scale factors and bit allocation with every
 //! book, every sample code book with scale factor adjustments, joint intensity and sum and
 //! difference coding, dynamic range coefficients, CRC words, a DSYNC after every subsubframe,
-//! the perfect reconstruction filter and the LFE channel at both factors. Its frames carry
+//! the perfect reconstruction filter, the LFE channel at both factors, ADPCM prediction with
+//! and without the history of the frame before, and high-frequency vector quantization. Its
+//! frames carry
 //! random samples from a fixed seed, so the files it writes are the same on every run.
 
 use crate::huffman::Code;
@@ -93,6 +95,12 @@ pub(super) struct Spec {
     pub(super) adj: Vec<[u8; 10]>,
     /// The highest `ABITS` a subband may take.
     pub(super) top: u8,
+    /// Each channel's first vector-quantized subband, `VQSUB` + 1: 32 for none.
+    pub(super) vq_start: Vec<usize>,
+    /// Whether subbands below `vq_start` are predicted, a third of them at random.
+    pub(super) predict: bool,
+    /// Whether prediction carries on from the frame before (`HFLAG`).
+    pub(super) history: bool,
 }
 
 /// The largest index a quantizer's samples may take: its Huffman or block levels, or its words.
@@ -129,7 +137,7 @@ impl Spec {
         w.put(0, 4); // no extension
         w.put(u32::from(self.sync_each), 1);
         w.put(u32::from(self.lff), 2);
-        w.put(1, 1); // HFLAG
+        w.put(u32::from(self.history), 1);
         if self.crc {
             w.put(0, 16);
         }
@@ -160,8 +168,8 @@ impl Spec {
         for &s in &self.subbands {
             w.put(s as u32 - 2, 5);
         }
-        for _ in 0..n {
-            w.put(31, 5); // no vector quantization
+        for &v in &self.vq_start {
+            w.put(v as u32 - 1, 5);
         }
         for &j in &self.joinx {
             w.put(u32::from(j), 3);
