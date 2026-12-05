@@ -52,16 +52,16 @@ fn tone(n: usize, bits: u32) -> Vec<i32> {
 
 #[test]
 fn one_value_repeated_is_a_constant() {
-    assert_eq!(round_trip(&[-7; 100], 16, 2).kind, Kind::Constant(-7));
+    assert_eq!(round_trip(&[-7; 100], 16, 5).kind, Kind::Constant(-7));
     assert_eq!(round_trip(&[0; 4096], 24, 0).kind, Kind::Constant(0));
-    assert_eq!(round_trip(&[5], 8, 2).kind, Kind::Constant(5));
+    assert_eq!(round_trip(&[5], 8, 8).kind, Kind::Constant(5));
 }
 
 #[test]
 fn noise_at_full_scale_is_verbatim() {
     for bits in [8, 16, 24, 32] {
         assert_eq!(
-            round_trip(&noise(4096, bits, 3), bits, 2).kind,
+            round_trip(&noise(4096, bits, 3), bits, 8).kind,
             Kind::Verbatim
         );
     }
@@ -88,15 +88,36 @@ fn tones_take_a_fixed_predictor_at_every_level() {
 }
 
 #[test]
+fn tones_take_a_linear_predictor() {
+    for bits in [8, 16, 24] {
+        let plan = round_trip(&tone(4096, bits), bits, 5);
+        assert!(
+            matches!(plan.kind, Kind::Lpc(p) if p.order <= 12),
+            "{:?}",
+            plan.kind
+        );
+    }
+    // Every level from 3 up.
+    for level in 0..=8 {
+        let plan = round_trip(&tone(4096, 16), 16, level);
+        assert_eq!(
+            matches!(plan.kind, Kind::Lpc(_)),
+            level >= 3,
+            "level {level}"
+        );
+    }
+}
+
+#[test]
 fn low_bits_zero_in_every_sample_are_taken_off() {
     let x: Vec<i32> = tone(4096, 11).iter().map(|s| s * 32).collect();
-    let plan = round_trip(&x, 16, 2);
+    let plan = round_trip(&x, 16, 5);
     assert_eq!((plan.wasted, plan.depth), (5, 11));
     // A square wave of a single bit above them.
     let x: Vec<i32> = (0..1000)
         .map(|i| if i / 50 % 2 == 0 { 1 << 20 } else { -(1 << 20) })
         .collect();
-    let plan = round_trip(&x, 24, 2);
+    let plan = round_trip(&x, 24, 8);
     assert_eq!(plan.wasted, 20);
 }
 
@@ -106,16 +127,16 @@ fn full_scale_32_bit_samples_that_no_predictor_can_hold_are_verbatim() {
         .iter()
         .map(|&s| if s < 0 { i32::MIN } else { i32::MAX })
         .collect();
-    assert_eq!(round_trip(&x, 32, 2).kind, Kind::Verbatim);
+    assert_eq!(round_trip(&x, 32, 8).kind, Kind::Verbatim);
     // A side channel of 24-bit audio, 25 bits.
     let side: Vec<i32> = tone(2000, 24).iter().map(|s| s * 2 - 3).collect();
-    round_trip(&side, 25, 2);
+    round_trip(&side, 25, 8);
 }
 
 #[test]
 fn blocks_of_a_few_samples() {
     for n in 1..=40 {
-        for level in [0, 1, 2] {
+        for level in [0, 5, 8] {
             round_trip(&tone(n, 16), 16, level);
             round_trip(&noise(n, 12, n as u64), 12, level);
         }
