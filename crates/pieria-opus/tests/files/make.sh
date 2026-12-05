@@ -36,6 +36,11 @@ encode celt-2.5ms.mkv 2 stereo -application lowdelay -b:a 96k -frame_duration 2.
 encode celt-5ms.mp4 2 stereo -application lowdelay -b:a 64k -frame_duration 5
 encode celt-60ms.mkv 2 stereo -application lowdelay -b:a 48k -frame_duration 60
 encode celt-narrow.mkv 1 mono -application lowdelay -b:a 32k -cutoff 4000 -vbr off
+# Surround: mapping family 1, two coupled streams and two mono ones for 5.1, in both
+# containers.
+encode celt-5.1.mkv 6 5.1 -application lowdelay -b:a 256k
+encode celt-5.1.mp4 6 5.1 -application lowdelay -b:a 192k -frame_duration 10
+
 # The same stream copied into MP4, to check both containers give the same packets. ffmpeg's
 # copy keeps no edit list, so its decode isn't a reference: the name keeps it out of those.
 ffmpeg $quiet -i celt-stereo.mkv -c copy -bitexact -f mp4 celt-stereo-copy.m4a

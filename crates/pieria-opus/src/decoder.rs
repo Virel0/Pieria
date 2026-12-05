@@ -67,6 +67,16 @@ impl Decoder {
     /// decoder doesn't take.
     pub fn decode(&mut self, data: &[u8]) -> Result<FloatBlock<'_>, Error> {
         let packet = Packet::parse(data, false)?;
+        self.decode_packet(data, &packet)
+    }
+
+    /// Decodes `packet`, already split from `data`: for multistream packets, whose streams
+    /// but the last are self-delimited.
+    pub(crate) fn decode_packet(
+        &mut self,
+        data: &[u8],
+        packet: &Packet,
+    ) -> Result<FloatBlock<'_>, Error> {
         let len = packet.samples();
         let mut samples = std::mem::take(&mut self.samples);
         samples.clear();

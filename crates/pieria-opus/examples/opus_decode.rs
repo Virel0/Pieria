@@ -1,6 +1,6 @@
 //! Decodes the Opus track of a Matroska or MP4 file to raw 32-bit float PCM at 48 kHz,
-//! interleaved, with the header's pre-skip dropped: for comparing with other decoders and
-//! timing.
+//! interleaved, with the header's channel mapping, pre-skip and gain: for comparing with other
+//! decoders and timing.
 //!
 //! Usage: `cargo run --release -p pieria-opus --example opus_decode -- IN.mkv|IN.mp4 OUT.f32`
 
@@ -17,7 +17,7 @@ use pieria_core::Limits;
 use pieria_headers::opus::{OpusConfig, parse_dops, parse_opus_head};
 use std::sync::mpsc::{SyncSender, sync_channel};
 
-use pieria_opus::{Decoder, FloatBlock};
+use pieria_opus::{FloatBlock, StreamDecoder};
 
 /// Sends the track's packets to `send`, after giving its header.
 fn packets(data: &[u8], header: SyncSender<OpusConfig>, send: &SyncSender<Vec<u8>>) {
@@ -59,10 +59,10 @@ fn main() {
         packets(&data, header, &send_packet);
     });
     let config: OpusConfig = config.recv().unwrap();
-    let channels = config.channels;
+    let mut decoder = StreamDecoder::new(&config).unwrap();
+    let channels = u8::try_from(decoder.channels()).unwrap();
     let (send_block, blocks_in) = sync_channel::<Vec<f32>>(64);
     let writer = std::thread::spawn(move || {
-        let mut skip = usize::from(config.pre_skip);
         let (mut interleaved, mut bytes) = (Vec::new(), Vec::new());
         for planar in blocks_in {
             let len = planar.len() / usize::from(channels);
@@ -74,14 +74,11 @@ fn main() {
             };
             interleaved.clear();
             block.interleave(&mut interleaved);
-            let from = (skip * usize::from(channels)).min(interleaved.len());
-            skip -= from / usize::from(channels);
             bytes.clear();
-            bytes.extend(interleaved[from..].iter().flat_map(|s| s.to_le_bytes()));
+            bytes.extend(interleaved.iter().flat_map(|s| s.to_le_bytes()));
             out.write_all(&bytes).unwrap();
         }
     });
-    let mut decoder = Decoder::new(channels).unwrap();
     for packet in packets_in {
         let block = decoder.decode(&packet).unwrap();
         send_block.send(block.samples.to_vec()).unwrap();
