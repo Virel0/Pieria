@@ -102,6 +102,9 @@ dependencies = [
  "pieria-core",
  "pieria-flac",
  "pieria-headers",
+ "pieria-mkv",
+ "pieria-mp4",
+ "pieria-ts",
 ]
 
 [[package]]

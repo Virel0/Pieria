@@ -14,6 +14,9 @@ pieria-headers = { path = "../pieria-headers" }
 
 [dev-dependencies]
 pieria-flac = { path = "../pieria-flac" }
+pieria-mkv = { path = "../pieria-mkv" }
+pieria-mp4 = { path = "../pieria-mp4" }
+pieria-ts = { path = "../pieria-ts" }
 
 [lints]
 workspace = true

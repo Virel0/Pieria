@@ -7,7 +7,9 @@
 //! caller a block at a time, planar, as every Pieria decoder does: integers as a
 //! `pieria_core::audio::Block` of `i32` at the stored width (8, 16, 24 or 32 bits), floats as a
 //! `pieria_core::audio::FloatBlock` of `f32`. A [`Decoder`] does the same for PCM from a
-//! container, given its encoding. `docs/decisions/pcm-files.md` says why.
+//! container, given its encoding, which [`tracks`] finds for Matroska and QuickTime tracks;
+//! [`tracks::BluRayDecoder`] decodes Blu-ray's LPCM packets. `docs/decisions/pcm-files.md` says
+//! why.
 
 #![forbid(unsafe_code)]
 
@@ -15,6 +17,7 @@ mod aiff;
 mod chunks;
 mod format;
 mod samples;
+pub mod tracks;
 mod wave;
 
 use std::ops::ControlFlow;

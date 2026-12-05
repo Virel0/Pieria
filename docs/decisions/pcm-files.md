@@ -20,11 +20,22 @@ and AIFF's three channels left, right and centre, as AIFF 1.3 lists them; other 
 unassigned. A `Decoder` turns interleaved PCM of a given encoding into blocks for readers of
 other containers.
 
+PCM in other containers is decoded frame by frame, as their readers hand it out. Matroska's
+`A_PCM/INT/LIT`, `A_PCM/INT/BIG` and `A_PCM/FLOAT/IEEE` and QuickTime's `raw `, `twos`, `sowt`,
+`in24`, `in32`, `fl32` and `fl64` (with the `enda` atom's byte order) map to an encoding; 8-bit
+`A_PCM/INT/LIT` is unsigned and 8-bit `A_PCM/INT/BIG` is refused, as observed
+(`docs/observations/pcm-in-containers.md`). QuickTime's `lpcm`, whose layout is in a version 2
+description's flags, isn't taken yet. Blu-ray's LPCM packets are decoded after their header,
+big-endian, with the extra channel of an odd count dropped and the rest in the stored order,
+without speakers, as observed.
+
 Why: WAV and AIFF hold most uncompressed music, and Melete's analysis and conversion start from
 their samples. The stored width keeps every sample exact and matches what ffmpeg decodes; the
 significant bits tell an encoder what it can drop. Reading a cut file to its end matches what
 players do with a recording that stopped early, and a source of unknown size still fails
 rather than guessing. AIFF's four and six-channel layouts are left out because AIFF 1.3 gives
-two readings of four channels and writers don't follow its six.
+two readings of four channels and writers don't follow its six. Blu-ray's channel order was
+seen only from ffmpeg's encoder, which says how ffmpeg pairs with itself, not what a disc
+means, so no speakers are claimed for it.
 
 Date: 2026-12-05
