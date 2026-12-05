@@ -7,10 +7,12 @@
     reason = "a test stops at the first surprise"
 )]
 
+use std::ops::ControlFlow;
+
 use pieria_core::Limits;
 use pieria_mkv::{
-    DocType, Interlacing, Matroska, TagValue, TrackKind, first_frames, keyframe_timestamps, read,
-    read_cues,
+    DocType, Interlacing, Matroska, TagValue, TrackKind, each_frame, first_frames,
+    keyframe_timestamps, read, read_cues,
 };
 
 fn open(name: &str) -> Matroska {
@@ -247,4 +249,36 @@ fn keyframes_agree_with_ffprobes_packets() {
     assert_eq!(mkv.tracks[1].codec_delay_ns, 6_500_000);
     let opus = keyframe_timestamps(&f, &mkv, mkv.tracks[1].number, &Limits::default()).unwrap();
     assert_eq!((opus.len(), opus[0]), (51, 0));
+}
+
+#[test]
+fn zlib_compressed_subtitles_agree_with_ffprobes_packets() {
+    let f = file("zlib-subs.mkv");
+    let mkv = read(&f, &Limits::default()).unwrap();
+    // ffprobe: extradata_size=492 for the ASS track, its header decompressed.
+    let ass = &mkv.tracks[1];
+    assert_eq!(ass.codec_private.len(), 492);
+    assert!(ass.codec_private.starts_with(b"[Script Info]\n"));
+    assert!(mkv.tracks[0].codec_private.is_empty());
+    let mut got = Vec::new();
+    each_frame(&f, &mkv, &[1, 2], None, &Limits::default(), |frame| {
+        got.push((frame.track, frame.timestamp, frame.duration, frame.data));
+        Ok(ControlFlow::Continue(()))
+    })
+    .unwrap();
+    // ffprobe -show_packets -show_data: each packet's data, decompressed.
+    let want: [(u64, i64, Option<u64>, &[u8]); 4] = [
+        (1, 0, Some(500), b"First line"),
+        (2, 0, Some(500), b"0,0,Default,,0,0,0,,First line"),
+        (1, 500, Some(500), b"Second line"),
+        (2, 500, Some(500), b"1,0,Default,,0,0,0,,Second line"),
+    ];
+    let want: Vec<_> = want
+        .into_iter()
+        .map(|(t, ts, d, data)| (t, ts, d, data.to_vec()))
+        .collect();
+    assert_eq!(got, want);
+    let first = first_frames(&f, &mkv, &[1], 5, &Limits::default()).unwrap();
+    assert_eq!(first.len(), 2);
+    assert_eq!(first[1].data, b"Second line");
 }

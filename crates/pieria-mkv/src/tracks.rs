@@ -3,8 +3,8 @@
 use pieria_core::{Error, Limits};
 
 use crate::ebml::{Child, as_u64, children, flag, string, uint, utf8};
-use crate::ids;
 use crate::media::{self, Audio, Video};
+use crate::{compressed, ids};
 
 /// One track of a Matroska file.
 #[derive(Debug, Clone, PartialEq)]
@@ -17,7 +17,8 @@ pub struct Track {
     pub kind: TrackKind,
     /// The codec, as Matroska names it, e.g. `V_MPEGH/ISO/HEVC` or `A_OPUS`.
     pub codec_id: String,
-    /// What the decoder needs before the first frame (e.g. H.264's parameter sets).
+    /// What the decoder needs before the first frame (e.g. H.264's parameter sets), with any
+    /// zlib compression the track's encodings give it undone.
     pub codec_private: Vec<u8>,
     /// Its name, if it has one.
     pub name: Option<String>,
@@ -49,7 +50,8 @@ pub struct Track {
     pub video: Option<Video>,
     /// The samples, for an audio track.
     pub audio: Option<Audio>,
-    /// How the frames are compressed inside the file, if they are.
+    /// How the frames (or codec private data) are compressed inside the file, if they are: the
+    /// frame readers undo header stripping and zlib.
     pub compression: Option<Compression>,
     /// Whether the frames are encrypted.
     pub encrypted: bool,
@@ -110,7 +112,7 @@ pub(crate) fn parse(body: &[u8], at: u64, limits: &Limits) -> Result<Vec<Track>,
             continue;
         }
         limits.elements(as_u64(tracks.len()).saturating_add(1), child.at)?;
-        let track = entry(child.body, child.at)?;
+        let track = entry(child.body, child.at, limits)?;
         if tracks.iter().any(|t| t.number == track.number) {
             return Err(Error::Invalid {
                 at: child.at,
@@ -122,7 +124,7 @@ pub(crate) fn parse(body: &[u8], at: u64, limits: &Limits) -> Result<Vec<Track>,
     Ok(tracks)
 }
 
-fn entry(body: &[u8], at: u64) -> Result<Track, Error> {
+fn entry(body: &[u8], at: u64, limits: &Limits) -> Result<Track, Error> {
     let mut t = Track {
         number: 0,
         uid: None,
@@ -149,17 +151,22 @@ fn entry(body: &[u8], at: u64) -> Result<Track, Error> {
         block_additions: Vec::new(),
     };
     let mut bcp47 = None;
+    let mut private_at = at;
     for child in children(body, at) {
         let child = child?;
         if child.id == ids::LANGUAGE_BCP47 {
             bcp47 = Some(string(child.body, child.at)?);
         } else {
+            if child.id == ids::CODEC_PRIVATE {
+                private_at = child.at;
+            }
             set(&mut t, &child)?;
         }
     }
     if let Some(tag) = bcp47 {
         t.language = tag;
     }
+    compressed::codec_private(&mut t, private_at, limits)?;
     if t.number == 0 || t.kind == TrackKind::Other(0) || t.codec_id.is_empty() {
         return Err(Error::Invalid {
             at,

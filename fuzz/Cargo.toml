@@ -18,6 +18,7 @@ pieria-bits = { path = "../crates/pieria-bits" }
 pieria-core = { path = "../crates/pieria-core" }
 pieria-fmp4 = { path = "../crates/pieria-fmp4" }
 pieria-headers = { path = "../crates/pieria-headers" }
+pieria-inflate = { path = "../crates/pieria-inflate" }
 pieria-mkv = { path = "../crates/pieria-mkv" }
 pieria-mp4 = { path = "../crates/pieria-mp4" }
 pieria-probe = { path = "../crates/pieria-probe", features = ["serde"] }
@@ -36,6 +37,13 @@ bench = false
 [[bin]]
 name = "core"
 path = "fuzz_targets/core.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "inflate"
+path = "fuzz_targets/inflate.rs"
 test = false
 doc = false
 bench = false

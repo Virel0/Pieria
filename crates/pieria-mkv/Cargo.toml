@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 pieria-core = { path = "../pieria-core" }
+pieria-inflate = { path = "../pieria-inflate" }
 
 [lints]
 workspace = true
