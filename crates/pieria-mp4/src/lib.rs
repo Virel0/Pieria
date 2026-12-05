@@ -7,7 +7,7 @@
 //! descriptions, with each codec's configuration atoms (such as `avcC`, `hvcC`, `dvcC` or
 //! `dOps`) kept as they are, and their sample tables. [`samples`] walks those tables to each
 //! sample's times and place in the file, and [`keyframes`] keeps the ones playback can start
-//! from. The media data itself is never read here.
+//! from. [`each_sample`] reads the samples' data, for jobs that copy it.
 //!
 //! Version 1 headers (64-bit times, as used for very long files) aren't described by these
 //! specifications, so they're refused as unsupported. QuickTime's version 1 and 2 sound
@@ -21,6 +21,7 @@ mod fragments;
 mod keyframes;
 mod language;
 mod movie;
+mod reading;
 mod samples;
 mod tables;
 mod track;
@@ -31,6 +32,7 @@ pub use fragments::{FragmentDefaults, FragmentSample, Fragments, fragments};
 pub use keyframes::{Keyframe, keyframes};
 pub use movie::Movie;
 use pieria_core::{Error, Limits, Source};
+pub use reading::{TrackSample, each_sample};
 pub use samples::{Sample, Samples, samples};
 pub use tables::{ChunkRun, OffsetRun, SampleSizes, SampleTables, TimeRun};
 pub use track::{Edit, Language, Reference, Track};

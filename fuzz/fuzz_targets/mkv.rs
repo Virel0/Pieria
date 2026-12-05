@@ -1,12 +1,17 @@
 //! Reads any bytes as a Matroska file, its cues, attachments and blocks: nothing panics, a file
 //! that reads has tracks that each have a number, a type and a codec, every cue and attachment
-//! it gives lies inside the data, and frames come only from the tracks asked for.
+//! it gives lies inside the data, and frames come only from the tracks asked for, whether the
+//! first few or a walk of every block.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use pieria_core::Limits;
-use pieria_mkv::{TrackKind, first_frames, keyframe_timestamps, read, read_attachment, read_cues};
+use std::ops::ControlFlow;
+
+use pieria_mkv::{
+    TrackKind, each_frame, first_frames, keyframe_timestamps, read, read_attachment, read_cues,
+};
 
 fuzz_target!(|data: &[u8]| {
     let limits = Limits::default();
@@ -27,6 +32,16 @@ fuzz_target!(|data: &[u8]| {
     if let Ok(frames) = first_frames(data, &mkv, &numbers, 3, &limits) {
         assert!(frames.iter().all(|f| numbers.contains(&f.track)));
     }
+    let mut seen = 0u32;
+    let _ = each_frame(data, &mkv, &numbers, None, &limits, |f| {
+        assert!(numbers.contains(&f.track));
+        seen += 1;
+        Ok(if seen < 100_000 {
+            ControlFlow::Continue(())
+        } else {
+            ControlFlow::Break(())
+        })
+    });
     if let Some(&first) = numbers.first() {
         let _ = keyframe_timestamps(data, &mkv, first, &limits);
     }
