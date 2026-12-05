@@ -31,6 +31,17 @@ pub(crate) enum Frames {
     /// MP3 frames, with the bit reservoir and overlap between them, and the speakers of the
     /// channels last decoded.
     Mp3(Box<pieria_mp3::Decoder>, Vec<u32>),
+    /// AAC frames, each overlapped with the one before: raw ones from MP4 or Matroska, whose
+    /// decoder the setup data made, or ADTS frames, whose decoder their first header makes.
+    Aac(Box<AacFrames>),
+}
+
+/// An AAC stream's decoder, once made, whether its frames are ADTS, and the speakers of its
+/// channels.
+pub(crate) struct AacFrames {
+    decoder: Option<pieria_aac::Decoder>,
+    adts: bool,
+    speakers: Vec<u32>,
 }
 
 /// What sending a decoded frame on gave: whether to go on and the bytes the frame took, or the
@@ -77,6 +88,26 @@ impl Frames {
     /// An MP3 decoder.
     pub(crate) fn mp3() -> Self {
         Self::Mp3(Box::default(), Vec::new())
+    }
+
+    /// A decoder of ADTS frames, made from the first frame's header.
+    pub(crate) fn adts() -> Self {
+        Self::Aac(Box::new(AacFrames {
+            decoder: None,
+            adts: true,
+            speakers: Vec::new(),
+        }))
+    }
+
+    /// A decoder of raw AAC frames, for the stream the AudioSpecificConfig `config` describes.
+    pub(crate) fn aac(config: &[u8]) -> Result<Self, Error> {
+        let config = pieria_headers::aac::parse_audio_specific_config(config)?;
+        let decoder = pieria_aac::Decoder::from_config(&config)?;
+        Ok(Self::Aac(Box::new(AacFrames {
+            speakers: speakers::aac(decoder.configuration()),
+            decoder: Some(decoder),
+            adts: false,
+        })))
     }
 
     /// Decodes the frames one container packet holds and sends them on. A frame that doesn't
@@ -189,6 +220,31 @@ impl Frames {
                 Ok(sink
                     .send(&Audio::Float(block), speakers)
                     .map(|flow| (flow, data.len())))
+            }
+            Self::Aac(aac) => {
+                let AacFrames {
+                    decoder,
+                    adts,
+                    speakers,
+                } = &mut **aac;
+                let decoder = match decoder {
+                    Some(d) => d,
+                    None => {
+                        let d = pieria_aac::Decoder::from_adts(&pieria_headers::aac::parse_adts(
+                            data,
+                        )?)?;
+                        *speakers = speakers::aac(d.configuration());
+                        decoder.insert(d)
+                    }
+                };
+                let (block, used) = if *adts {
+                    decoder.decode_adts(data)?
+                } else {
+                    (decoder.decode(data)?, data.len())
+                };
+                Ok(sink
+                    .send(&Audio::Float(block), speakers)
+                    .map(|flow| (flow, used)))
             }
         }
     }
