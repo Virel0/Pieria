@@ -22,6 +22,9 @@ next sync code whose frame decodes with both CRCs, and counted. A frame where on
 starts with a sync code but doesn't decode is an error, as is a frame whose channels, bit depth
 or sample rate differ from STREAMINFO's: the RFC lets a decoder stop there, and a host writing
 PCM couldn't follow the change. Decoding stops at STREAMINFO's sample count, when it gives one.
+ID3v2 tags before the marker, which the RFC doesn't allow but some taggers write, are stepped
+over, one after another, by the size in their headers (from the free ID3v2.3 and ID3v2.4
+documents); a header out of shape is an error.
 Checking the audio against STREAMINFO's MD5 (RFC 1321, implemented in the crate) is the
 caller's choice, as it costs about as much as decoding.
 
@@ -29,6 +32,7 @@ Why: FLAC is free to implement from its RFC, and its MD5 lets every decoded file
 bit for bit, so it's the first decoder of stage 2: Melete's music analysis, loudness and
 conversion all start from decoded audio. Refusing what can't be right, rather than guessing,
 keeps a damaged file from turning into wrong audio silently; the one exception matches what
-both reference decoders do with files a common encoder writes.
+both reference decoders do with files a common encoder writes. An ID3v2 tag says how long it
+is, so stepping over one guesses nothing, and reads files that ffmpeg plays and taggers leave.
 
 Date: 2026-12-05
