@@ -1,0 +1,21 @@
+[package]
+name = "pieria-cli"
+description = "The pieria command: describes a media file as JSON for Melete and other hosts."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "pieria"
+path = "src/main.rs"
+
+[dependencies]
+pieria-core = { path = "../pieria-core" }
+pieria-probe = { path = "../pieria-probe", features = ["serde"] }
+serde_json = "=1.0.154"
+
+[lints]
+workspace = true

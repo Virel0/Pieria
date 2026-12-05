@@ -19,8 +19,9 @@ pieria-core = { path = "../crates/pieria-core" }
 pieria-headers = { path = "../crates/pieria-headers" }
 pieria-mkv = { path = "../crates/pieria-mkv" }
 pieria-mp4 = { path = "../crates/pieria-mp4" }
-pieria-probe = { path = "../crates/pieria-probe" }
+pieria-probe = { path = "../crates/pieria-probe", features = ["serde"] }
 pieria-ts = { path = "../crates/pieria-ts" }
+serde_json = "=1.0.154"
 
 [[bin]]
 name = "bit_reader"

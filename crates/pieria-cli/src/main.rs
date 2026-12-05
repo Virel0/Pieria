@@ -1,0 +1,101 @@
+//! The `pieria` command, which Melete and other hosts run: it describes a media file as JSON on
+//! standard output.
+//!
+//! `pieria probe FILE` prints the file's [`Report`](pieria_probe::Report) as one line of JSON,
+//! in the shape `pieria_probe`'s types give with their `serde` feature, so a host can read it
+//! back into the same types.
+//!
+//! The exit status says what went wrong, so a host can tell a file it should give to another
+//! tool from one nothing can read:
+//! - 0: done;
+//! - 2: the arguments weren't understood;
+//! - 3: the file couldn't be read: missing, not allowed, or a read failed;
+//! - 4: not something Pieria describes: an unknown container, or a feature Pieria doesn't handle;
+//! - 5: a file Pieria reads, but damaged, cut short, or past Pieria's limits;
+//! - 1: the output couldn't be written.
+//!
+//! A one-line message on standard error says what happened, never the file's path or anything
+//! the file contains.
+
+#![forbid(unsafe_code)]
+
+use std::ffi::OsString;
+use std::io::{self, Write};
+use std::process::ExitCode;
+
+use pieria_core::{Error, Limits};
+
+const USAGE: &str = "usage: pieria probe FILE\n       pieria --version\n";
+
+fn main() -> ExitCode {
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    match run(&args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(failure) => {
+            // Nothing more can be done if standard error can't be written either.
+            let _ = writeln!(io::stderr().lock(), "pieria: {}", failure.message);
+            ExitCode::from(failure.code)
+        }
+    }
+}
+
+/// Why the command stopped: its exit status and a message for standard error.
+#[derive(Debug, PartialEq, Eq)]
+struct Failure {
+    code: u8,
+    message: String,
+}
+
+impl Failure {
+    fn new(code: u8, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+fn run(args: &[OsString]) -> Result<(), Failure> {
+    match args {
+        [command, file] if command == "probe" => probe(file),
+        [flag] if flag == "--version" => {
+            write_out(|out| writeln!(out, "pieria {}", env!("CARGO_PKG_VERSION")))
+        }
+        [flag] if flag == "--help" || flag == "-h" => {
+            write_out(|out| out.write_all(USAGE.as_bytes()))
+        }
+        _ => Err(Failure::new(2, USAGE.trim_end())),
+    }
+}
+
+/// Describes the file at `path` and prints its report.
+fn probe(path: &OsString) -> Result<(), Failure> {
+    let file = std::fs::File::open(path)
+        .map_err(|e| Failure::new(3, format!("can't open the file: {}", e.kind())))?;
+    let report = pieria_probe::probe(&file, &Limits::default()).map_err(failure)?;
+    write_out(|out| {
+        serde_json::to_writer(&mut *out, &report).map_err(io::Error::from)?;
+        writeln!(out)
+    })
+}
+
+/// The exit status and message for an error from Pieria's readers.
+fn failure(e: Error) -> Failure {
+    let code = match e {
+        Error::Read { .. } => 3,
+        Error::Unsupported { .. } => 4,
+        _ => 5,
+    };
+    Failure::new(code, e.to_string())
+}
+
+/// Writes to standard output, mapping a failure (such as a closed pipe) to exit status 1.
+fn write_out(write: impl FnOnce(&mut io::StdoutLock<'_>) -> io::Result<()>) -> Result<(), Failure> {
+    let mut out = io::stdout().lock();
+    write(&mut out)
+        .and_then(|()| out.flush())
+        .map_err(|e| Failure::new(1, format!("can't write the output: {}", e.kind())))
+}
+
+#[cfg(test)]
+mod tests;

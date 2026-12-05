@@ -14,6 +14,12 @@ pieria-headers = { path = "../pieria-headers" }
 pieria-mkv = { path = "../pieria-mkv" }
 pieria-mp4 = { path = "../pieria-mp4" }
 pieria-ts = { path = "../pieria-ts" }
+serde = { version = "=1.0.229", features = ["derive"], optional = true }
+
+[features]
+# Serialize and Deserialize on the report's types, for the command line's JSON and for hosts
+# that read it.
+serde = ["dep:serde"]
 
 [lints]
 workspace = true

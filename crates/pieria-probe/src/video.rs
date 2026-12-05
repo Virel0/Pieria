@@ -105,9 +105,7 @@ pub(crate) fn av1(record: &[u8], frame: Option<&[u8]>) -> Option<Facts> {
             .filter(|(units, scale)| *units > 0 && *scale > 0)
             .map(|(units, scale)| (u64::from(scale), u64::from(units))),
         profile: Some(s.profile.into()),
-        profile_name: ["Main", "High", "Professional"]
-            .get(usize::from(s.profile))
-            .copied(),
+        profile_name: AV1_PROFILES.get(usize::from(s.profile)).copied(),
         level: Some(s.level.into()),
         bit_depth: Some(s.bit_depth),
         chroma: Some(chroma),
@@ -116,6 +114,9 @@ pub(crate) fn av1(record: &[u8], frame: Option<&[u8]>) -> Option<Facts> {
         parameter_sets_in_stream_only: false,
     })
 }
+
+/// AV1's profile names, by its `seq_profile` (the AV1 specification, annex A).
+const AV1_PROFILES: [&str; 3] = ["Main", "High", "Professional"];
 
 /// H.264's profile names (ITU-T H.264, annex A).
 fn h264_profile(idc: u8, constrained: bool) -> Option<&'static str> {
@@ -160,5 +161,55 @@ fn colour(c: HeaderColour) -> Colour {
         transfer: c.transfer,
         matrix: c.matrix,
         full_range: Some(c.full_range),
+    }
+}
+
+/// Every profile name the functions above give: H.264's and HEVC's (annex A) and AV1's.
+#[cfg(any(feature = "serde", test))]
+pub(crate) const PROFILE_NAMES: [&str; 13] = [
+    "Constrained Baseline",
+    "Baseline",
+    "Main",
+    "Extended",
+    "High",
+    "High 10",
+    "High 4:2:2",
+    "High 4:4:4 Predictive",
+    "CAVLC 4:4:4 Intra",
+    "Main 10",
+    "Main Still Picture",
+    "Format range extensions",
+    "Professional",
+];
+
+/// A profile name read back from a report: the same name from [`PROFILE_NAMES`], as only those
+/// are written; any other gives none.
+#[cfg(feature = "serde")]
+pub(crate) fn deserialize_profile_name<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<&'static str>, D::Error> {
+    let name: Option<String> = serde::Deserialize::deserialize(d)?;
+    Ok(name.and_then(|n| PROFILE_NAMES.iter().find(|&&known| known == n).copied()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_profile_name_given_is_listed() {
+        let given = (0..=u8::MAX)
+            .flat_map(|idc| {
+                [
+                    h264_profile(idc, true),
+                    h264_profile(idc, false),
+                    hevc_profile(idc),
+                ]
+            })
+            .flatten()
+            .chain(AV1_PROFILES);
+        for name in given {
+            assert!(PROFILE_NAMES.contains(&name), "{name}");
+        }
     }
 }
