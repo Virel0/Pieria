@@ -98,8 +98,9 @@ encode coupling-5.eac3 6 '5.1(side)' 48000 -c:a eac3 -b:a 384k -channel_coupling
 encode no-coupling.eac3 2 stereo 48000 -c:a eac3 -b:a 96k -channel_coupling 0
 # What ffmpeg's encoder doesn't write, from the crate's own frame writer (its tests): frames of
 # one, two and three blocks with every kind of metadata, block switching and per-block exponent
-# strategies; 7.1 as a 5.1 substream and a dependent substream for the back channels; and the
-# same with dynamic range words that differ between the two.
+# strategies; 7.1 as a 5.1 substream and a dependent substream for the back channels; the same
+# with dynamic range words that differ between the two; and the adaptive hybrid transform, in
+# stereo and in 5.1 with coupling and LFE.
 PIERIA_WRITE_CRAFTED="$PWD" cargo test --quiet -p pieria-ac3 --lib crafted_files_are_current
 # E-AC-3 in Matroska and MP4.
 # shellcheck disable=SC2086
@@ -107,12 +108,14 @@ ffmpeg $quiet -i 5.1.eac3 -c copy -bitexact 5.1-eac3.mp4
 # shellcheck disable=SC2086
 ffmpeg $quiet -f eac3 -i crafted-7.1.eac3 -c copy -bitexact 7.1.mkv
 
-# The references, from copies with dither cleared; the writer's frames have none.
+# The references, from copies with dither cleared. The writer's frames have none; it writes its
+# streams again for ffmpeg, whose decoder takes each hebap 4 vector from the row after the one
+# the specification's index names.
 work="$(mktemp -d)"
 for f in *.ac3 [!c]*.eac3 coupling-*.eac3; do
   $craft "$f" "$work/$f" nodither
 done
-cp crafted-*.eac3 "$work"
+PIERIA_WRITE_FOR_FFMPEG="$work" cargo test --quiet -p pieria-ac3 --lib crafted_files_are_current
 python3 reference.py "$work" > reference.txt
 python3 reference.py "$work" eac3 > reference-eac3.txt
 rm -r "$work"
