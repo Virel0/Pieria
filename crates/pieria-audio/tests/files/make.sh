@@ -60,6 +60,10 @@ make flac.oga 0.5 8000 stereo "$stereo" -c:a flac -sample_fmt s16 -bitexact
 make mp3.mp3 0.5 32000 stereo "$stereo" -c:a libmp3lame -b:a 64k
 make mp3.mka 0.5 32000 stereo "$stereo" -c:a libmp3lame -b:a 64k
 make mp3.mp4 0.5 32000 stereo "$stereo" -c:a libmp3lame -b:a 64k
+# MP3 in transport streams: MPEG-1 audio (stream type 0x03) at 32 kHz, MPEG-2 audio (0x04) at
+# 22.05 kHz, as ffmpeg's muxer types them.
+make mp3.ts 0.5 32000 stereo "$stereo" -c:a libmp3lame -b:a 64k
+make mp3-22k.ts 0.5 22050 mono "$(tone 440 0.5)" -c:a libmp3lame -b:a 32k
 # AAC LC: raw (ADTS) in 5.1, and stereo in MP4 (ffmpeg's encoder and Apple's AudioToolbox
 # through ffmpeg, whose edit lists start 1,024 and 2,112 samples in), Matroska and a transport
 # stream.
@@ -82,7 +86,7 @@ make pcm.mp4 0.5 8000 stereo "$stereo" -c:a pcm_s16le
 for file in flac.flac flac.mka flac.mp4 pcm.wav pcm-rf64.wav pcm.aiff pcm-float.aifc pcm.mka \
   pcm-four.mka pcm.mov pcm-in24.mov pcm.m2ts ac3.ac3 ac3.mka ac3.mp4 ac3.ts eac3.eac3 \
   eac3.mka eac3.mp4 eac3.ts dts.dts dts.mka dts.mp4 dts.ts vorbis.ogg vorbis.mka flac.oga \
-  mp3.mp3 mp3.mka mp3.mp4 aac.aac aac.m4a aac-apple.m4a aac.mka aac.ts; do
+  mp3.mp3 mp3.mka mp3.mp4 mp3.ts mp3-22k.ts aac.aac aac.m4a aac-apple.m4a aac.mka aac.ts; do
   samples=$(ffmpeg -hide_banner -loglevel error -i "$file" -map 0:a:0 -f s32le - | wc -c)
   channels=$(ffprobe -v error -select_streams a:0 -show_entries stream=channels -of default=nw=1:nk=1 "$file" | head -n 1)
   ebur128=$(ffmpeg -hide_banner -nostats -loglevel error -i "$file" -map 0:a:0 \
