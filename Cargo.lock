@@ -137,6 +137,7 @@ name = "pieria-alac"
 version = "0.0.0"
 dependencies = [
  "pieria-core",
+ "pieria-fmp4",
  "pieria-mkv",
  "pieria-mp4",
 ]

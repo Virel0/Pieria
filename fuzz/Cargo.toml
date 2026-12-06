@@ -56,6 +56,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "alac_encode"
+path = "fuzz_targets/alac_encode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "audio"
 path = "fuzz_targets/audio.rs"
 test = false

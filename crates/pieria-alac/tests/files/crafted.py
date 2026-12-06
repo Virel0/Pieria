@@ -209,6 +209,20 @@ def cases():
                                                               shift=3, low=low)]
     yield "pair-of-33-bits", 32, 2, "refused", [lambda w: element(w, 32, [s, t])]
     yield "mono-32-bits", 32, 1, "both", [lambda w: element(w, 32, [small(N, 2**30)])]
+    edge = [(0, 15, [32767, -32768, 32767, -32768])]
+    yield "coefficients-wrap-at-16-bits", 16, 1, "both", [single(predictors=edge)]
+    # Escaped elements whose low bytes are set: pairs decode alike, single channels don't, and
+    # ffmpeg's decoder refuses an escaped 32-bit pair without them.
+    for depth, channels, shift, expect in ((16, 1, 1, "refused"), (24, 1, 1, "refused"),
+                                           (32, 1, 2, "refused"), (16, 2, 2, "both"),
+                                           (24, 2, 1, "both"), (24, 2, 2, "both"),
+                                           (32, 2, 2, "both"), (32, 2, 0, "refused")):
+        samples = [random.randint(-(1 << (depth - 1)), (1 << (depth - 1)) - 1)
+                   for _ in range(channels * N)]
+        yield ("escaped-%d-bits-%d-channels-low-bytes-%d" % (depth, channels, shift), depth,
+               channels, expect,
+               [lambda w, d=depth, c=channels, sh=shift, e=samples:
+                element(w, d, tag=c - 1, shift=sh, escaped=e)])
 
 
 def main():

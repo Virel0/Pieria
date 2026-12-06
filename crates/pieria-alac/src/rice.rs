@@ -7,18 +7,18 @@ use pieria_core::Error;
 use crate::bits::Bits;
 
 /// The longest prefix of ones a value has; one this long is followed by the value whole.
-const PREFIX_LIMIT: u32 = 9;
+pub(crate) const PREFIX_LIMIT: u32 = 9;
 /// The history's fractional bits: it decays by `pb / 2^HISTORY_SHIFT` of itself a value, and
 /// a parameter is chosen from it shifted down by as much.
-const HISTORY_SHIFT: u32 = 9;
+pub(crate) const HISTORY_SHIFT: u32 = 9;
 /// Added to the shifted history before the parameter is its base-2 logarithm.
-const PARAMETER_BIAS: u32 = 3;
+pub(crate) const PARAMETER_BIAS: u32 = 3;
 /// Values above this saturate the history at it.
-const HISTORY_CEILING: u32 = 0xFFFF;
+pub(crate) const HISTORY_CEILING: u32 = 0xFFFF;
 /// A history below this after a value means a run of zeros follows.
-const ZERO_RUN_BELOW: u32 = 128;
+pub(crate) const ZERO_RUN_BELOW: u32 = 128;
 /// A zero run's count is written whole in this many bits after a full prefix.
-const ZERO_RUN_BITS: u32 = 16;
+pub(crate) const ZERO_RUN_BITS: u32 = 16;
 
 /// The coder's settings for one channel: the cookie's `pb` scaled by the channel's factor, and
 /// its `mb` and `kb`.
@@ -82,7 +82,7 @@ pub(crate) fn residuals(
 
 /// The base-2 logarithm of `x`, at least 1, rounded down.
 #[inline(always)]
-fn log2(x: u32) -> u32 {
+pub(crate) fn log2(x: u32) -> u32 {
     31 - x.leading_zeros()
 }
 

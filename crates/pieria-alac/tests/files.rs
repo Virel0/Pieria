@@ -11,8 +11,8 @@
 use std::ops::ControlFlow;
 use std::path::PathBuf;
 
-use pieria_alac::{Block, Config, Decoder};
-use pieria_core::{Error, Limits};
+use pieria_alac::{Block, Config, Decoder, Encoder, Frame, Settings};
+use pieria_core::{Error, Limits, Threads};
 
 fn folder() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/files")
@@ -41,35 +41,39 @@ impl Hash {
     }
 }
 
-/// What decoding a file's ALAC track gave: channels, bit depth, samples per channel, the hash,
-/// and how many frames were refused.
-fn decode(name: &str) -> (u8, u8, usize, u64, usize) {
+/// A file's ALAC setup and frames.
+fn frames(name: &str) -> (Config, Vec<Vec<u8>>) {
     let file = std::fs::File::open(folder().join(name)).unwrap();
     let limits = Limits::default();
-    let (mut decoder, frames) = if name.ends_with(".mka") {
+    let mut frames = Vec::new();
+    if name.ends_with(".mka") {
         let mkv = pieria_mkv::read(&file, &limits).unwrap();
         let track = &mkv.tracks[0];
         assert_eq!(track.codec_id, "A_ALAC");
-        let mut frames = Vec::new();
         pieria_mkv::each_frame(&file, &mkv, &[track.number], None, &limits, |f| {
             frames.push(f.data);
             Ok(ControlFlow::Continue(()))
         })
         .unwrap();
-        let config = Config::parse(&track.codec_private).unwrap();
-        (Decoder::new(config, limits), frames)
+        (Config::parse(&track.codec_private).unwrap(), frames)
     } else {
         let movie = pieria_mp4::read(&file, &limits).unwrap();
         let track = &movie.tracks[0];
         let config = Config::from_atom(track.entries[0].atom(b"alac").unwrap()).unwrap();
-        let mut frames = Vec::new();
         pieria_mp4::each_sample(&file, &movie, &[track.id], None, &limits, |s| {
             frames.push(s.data);
             Ok(ControlFlow::Continue(()))
         })
         .unwrap();
-        (Decoder::new(config, limits), frames)
-    };
+        (config, frames)
+    }
+}
+
+/// What decoding a file's ALAC track gave: channels, bit depth, samples per channel, the hash,
+/// and how many frames were refused.
+fn decode(name: &str) -> (u8, u8, usize, u64, usize) {
+    let (config, frames) = frames(name);
+    let mut decoder = Decoder::new(config, Limits::default());
     let config = *decoder.config();
     let mut hash = Hash::new();
     let (mut samples, mut refused) = (0, 0);
@@ -134,5 +138,55 @@ fn crafted_frames_decode_as_the_decoders_decide() {
         }
         checked += 1;
     }
-    assert_eq!(checked, 21);
+    assert_eq!(checked, 30);
+}
+
+/// Every channel of every frame of a file that decodes, one channel's samples after another's.
+fn planar(config: Config, frames: &[Vec<u8>]) -> Vec<Vec<i32>> {
+    let mut decoder = Decoder::new(config, Limits::default());
+    let mut channels = vec![Vec::new(); usize::from(config.channels)];
+    for frame in frames {
+        if let Ok(block) = decoder.decode(frame) {
+            for (c, to) in channels.iter_mut().enumerate() {
+                to.extend_from_slice(block.channel(c).unwrap());
+            }
+        }
+    }
+    channels
+}
+
+#[test]
+fn every_file_encodes_back_to_its_samples_in_fewer_bytes() {
+    let reference = std::fs::read_to_string(folder().join("reference.txt")).unwrap();
+    for line in reference.lines() {
+        let name = line.split(' ').next().unwrap();
+        let (config, frames) = frames(name);
+        let source = planar(config, &frames);
+        let settings = Settings {
+            frame_length: config.frame_length,
+            ..Settings::new(config.sample_rate, config.channels, config.bit_depth)
+        };
+        let len = source[0].len();
+        let all: Vec<i32> = source.concat();
+        let block = Block {
+            sample_rate: config.sample_rate,
+            bits_per_sample: config.bit_depth,
+            channels: config.channels,
+            len,
+            samples: &all,
+        };
+        let mut encoder =
+            Encoder::with_threads(settings, Threads::new(2), &Limits::default()).unwrap();
+        let mut ours = Vec::new();
+        let mut keep = |f: Frame<'_>| {
+            ours.push(f.data.to_vec());
+            Ok(())
+        };
+        encoder.push(&block, &mut keep).unwrap();
+        let cookie = encoder.finish(&mut keep).unwrap().cookie();
+        let back = planar(Config::parse(&cookie).unwrap(), &ours);
+        assert_eq!(back, source, "{name}");
+        let size = |f: &[Vec<u8>]| f.iter().map(Vec::len).sum::<usize>();
+        assert!(size(&ours) <= size(&frames), "{name}");
+    }
 }

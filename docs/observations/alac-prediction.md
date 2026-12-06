@@ -35,6 +35,14 @@ sign of `d` and loses `(|d| >> s) · (n - j)`, until it is 0 or below; a negativ
 `c[j]` by the sign of `d` and loses `(-|d| >> s) · (n - j)`, until it is 0 or above. The rest of
 the coefficients keep their values for the next sample.
 
+The coefficients are 16-bit numbers in both decoders: a step past 32,767 wraps to −32,768, and
+one past −32,768 to 32,767. No encoder observed writes coefficients near those ends, so the
+files couldn't show it. Frames from Pieria's encoder did, where its coefficients started at
+32,767 at shift 15 (16-bit stereo sines, and samples alternating between the two ends of their
+range): ffmpeg's and Apple's decoders gave the samples the wrapped coefficients give and not
+the others. A crafted frame whose four coefficients start at 32,767 and −32,768
+(`coefficients-wrap-at-16-bits` in `crafted.py`) confirms it in both.
+
 Order 31 is the exception: both decoders read its 31 coefficients and use none, every sample
 from the second being `e[i] + x[i - 1]` (a crafted frame with 31 random coefficients). Order 0
 leaves the residuals as they are.
