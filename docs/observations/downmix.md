@@ -57,3 +57,15 @@ in place of its defaults and of the levels asked for: a 5.1 AC-3 stream whose fr
 for the centre and −6 dB for the surrounds came out of `-ac 2` with weights 0.5946 and 0.5, and
 out of Melete's downmix with 0.28387 and 0.23871 against 0.47742 for the fronts, its
 low-frequency channel left out: the stream's levels, scaled down, not the ones Melete asks for.
+
+## Folding into E-AC-3
+
+ffmpeg's E-AC-3 encoder takes at most 5.1, and ffmpeg folds anything wider into 5.1 with the
+side pair (5.0 (side) where the source has no low-frequency channel) before encoding: each input
+channel of 7.1, 6.1, 6.1 (back), 7.1 (wide), 7.0 and hexagonal carrying a constant alone, through
+`-c:a eac3`, decoded back. The front, centre and low-frequency channels went to their own; a
+side pair to the sides at 1; a back pair to the sides at `h` where there was a side pair, else
+at 1; a back centre to each side at `h`; the front pair beside the centre to the front pair at
+1. Nothing was scaled down. `-af aresample=ochl=5.1(side)` before the encoder gave the same
+bytes, so the reference files use it.
+

@@ -59,3 +59,33 @@ fn refuses_speakers_it_doesnt_place() {
     assert!(weights(&[L, R, LH], Layout::Stereo, Levels::DEFAULT, false).is_err());
     assert!(assumed(3).is_none());
 }
+
+#[test]
+fn the_side_layouts_take_back_pairs_into_the_sides() {
+    let h = (HALF * 1e5).round() / 1e5;
+    // ffmpeg's fold of 7.1 into E-AC-3's 5.1 (side): the back pair at 3 dB down.
+    let r = rows(
+        &[L, R, C, LFE1, LSR, RSR, LSS, RSS],
+        Layout::Side51,
+        Levels::DEFAULT,
+        false,
+    );
+    assert_eq!(r[4], [0.0, 0.0, 0.0, 0.0, h, 0.0, 1.0, 0.0]);
+    // 6.1: the back centre into both sides.
+    let r = rows(
+        &[L, R, C, LFE1, CS, LSS, RSS],
+        Layout::Side51,
+        Levels::DEFAULT,
+        false,
+    );
+    assert_eq!(r[5], [0.0, 0.0, 0.0, 0.0, h, 0.0, 1.0]);
+    // 7.0 into 5.0 (side).
+    let r = rows(
+        &[L, R, C, LSR, RSR, LSS, RSS],
+        Layout::Side50,
+        Levels::DEFAULT,
+        false,
+    );
+    assert_eq!(r.len(), 5);
+    assert_eq!(r[3], [0.0, 0.0, 0.0, h, 0.0, 1.0, 0.0]);
+}

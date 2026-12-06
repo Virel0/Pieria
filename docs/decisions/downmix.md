@@ -17,6 +17,12 @@ holds integers. The same weights apply to every source. Decided 2026-12-06: Mele
 to AC-3 and E-AC-3 too; ffmpeg used the stream's cmixlev/surmixlev and dropped the LFE there, so
 these downmixes change when Melete moves to Pieria.
 
+`pieria convert --to eac3|ac3` folds a source AC-3 has no layout for (7.1, 6.1, 7.0 and the like)
+into 5.1 with the side pair, or 5.0 without a low-frequency channel, as ffmpeg folds them when
+encoding: the side pair kept, a back pair 3 dB down into the sides where there is a side pair
+(else in their place), a back centre 3 dB down into each side, the front pair beside the centre
+into the front pair, nothing scaled down; E-AC-3's encoder takes floats.
+
 Why: a host that switches from ffmpeg should get the same sound, so the weights are ffmpeg's,
 measured, and the levels Melete sets mean what they mean to ffmpeg. Against ffmpeg, on 5.1, 6.1,
 7.1 and 4.0 sources of 16 and 24 bits and floats, for Melete's four uses: the 5.1 fold-downs of

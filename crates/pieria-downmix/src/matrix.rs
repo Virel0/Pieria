@@ -12,6 +12,11 @@ pub enum Layout {
     Stereo,
     /// Left, right, centre, low-frequency, and the back pair: ffmpeg's six-channel layout.
     Surround51,
+    /// Left, right, centre, low-frequency, and the side pair: the 5.1 ffmpeg folds sources AC-3
+    /// has no layout for into, for E-AC-3 and AC-3.
+    Side51,
+    /// The same without the low-frequency channel, for sources without one.
+    Side50,
 }
 
 impl Layout {
@@ -21,6 +26,8 @@ impl Layout {
             Self::Mono => &[C],
             Self::Stereo => &[L, R],
             Self::Surround51 => &[L, R, C, LFE1, LSR, RSR],
+            Self::Side51 => &[L, R, C, LFE1, LSS, RSS],
+            Self::Side50 => &[L, R, C, LSS, RSS],
         }
     }
 }
@@ -123,6 +130,9 @@ pub(crate) fn weights(
     let roles = roles(speakers)?;
     let half = std::f64::consts::FRAC_1_SQRT_2;
     let back = roles.contains(&Role::BackLeft);
+    let side = roles.contains(&Role::SideLeft);
+    // The side layouts' surround pair, after the low-frequency channel where they have one.
+    let (sl, sr) = if to == Layout::Side51 { (4, 5) } else { (3, 4) };
     let outputs = to.speakers().len();
     let mut w = vec![0.0; outputs * roles.len()];
     for (i, role) in roles.iter().enumerate() {
@@ -152,6 +162,20 @@ pub(crate) fn weights(
             (Layout::Surround51, Role::SideLeft) => vec![(4, if back { half } else { 1.0 })],
             (Layout::Surround51, Role::SideRight) => vec![(5, if back { half } else { 1.0 })],
             (Layout::Surround51, Role::BackCentre) => vec![(4, half), (5, half)],
+            (Layout::Side51 | Layout::Side50, Role::Left | Role::InnerLeft) => vec![(0, 1.0)],
+            (Layout::Side51 | Layout::Side50, Role::Right | Role::InnerRight) => vec![(1, 1.0)],
+            (Layout::Side51 | Layout::Side50, Role::Centre) => vec![(2, 1.0)],
+            (Layout::Side51, Role::Lfe) => vec![(3, 1.0)],
+            (Layout::Side50, Role::Lfe) => vec![],
+            (Layout::Side51 | Layout::Side50, Role::SideLeft) => vec![(sl, 1.0)],
+            (Layout::Side51 | Layout::Side50, Role::SideRight) => vec![(sr, 1.0)],
+            (Layout::Side51 | Layout::Side50, Role::BackLeft) => {
+                vec![(sl, if side { half } else { 1.0 })]
+            }
+            (Layout::Side51 | Layout::Side50, Role::BackRight) => {
+                vec![(sr, if side { half } else { 1.0 })]
+            }
+            (Layout::Side51 | Layout::Side50, Role::BackCentre) => vec![(sl, half), (sr, half)],
         };
         for &(o, weight) in feeds {
             if let Some(slot) = w.get_mut(o * roles.len() + i) {

@@ -65,12 +65,13 @@ impl Downmix {
         let n = input.len;
         out.clear();
         out.resize(self.channels() * n, 0.0);
+        let mut sums = vec![0f64; n];
         for (row, to) in self
             .floats
             .chunks(self.inputs)
             .zip(out.chunks_mut(n.max(1)))
         {
-            let mut sums = vec![0f64; n];
+            sums.fill(0.0);
             for (c, &w) in row.iter().enumerate() {
                 if w == 0.0 {
                     continue;
@@ -80,7 +81,7 @@ impl Downmix {
                     *s += f64::from(x * w);
                 }
             }
-            for (o, s) in to.iter_mut().zip(sums) {
+            for (o, &s) in to.iter_mut().zip(&sums) {
                 *o = s as f32;
             }
         }

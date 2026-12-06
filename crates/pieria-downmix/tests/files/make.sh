@@ -36,3 +36,6 @@ ffmpeg $q -i s16-51.wav -ac 1 -f f32le s16-51.ac1
 ffmpeg $q -i f32-71.wav -ac 1 -f f32le f32-71.ac1
 ffmpeg $q -i f32-51.wav -af "$melete" -f f32le f32-51.melete
 ffmpeg $q -i f32-71.wav -af "$melete" -f f32le f32-71.melete
+# The 5.1 with the side pair ffmpeg folds layouts AC-3 lacks into, when encoding E-AC-3.
+ffmpeg $q -i f32-71.wav -af 'aresample=ochl=5.1(side)' -f f32le f32-71.side51
+ffmpeg $q -i f32-61.wav -af 'aresample=ochl=5.1(side)' -f f32le f32-61.side51

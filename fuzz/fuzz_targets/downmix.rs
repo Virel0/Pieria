@@ -8,7 +8,13 @@ use libfuzzer_sys::fuzz_target;
 use pieria_core::audio::{Block, FloatBlock};
 use pieria_downmix::{Downmix, Layout, Levels};
 
-const LAYOUTS: [Layout; 3] = [Layout::Mono, Layout::Stereo, Layout::Surround51];
+const LAYOUTS: [Layout; 5] = [
+    Layout::Mono,
+    Layout::Stereo,
+    Layout::Surround51,
+    Layout::Side51,
+    Layout::Side50,
+];
 
 fuzz_target!(|data: &[u8]| {
     let Some((&[a, b, c, d], rest)) = data.split_first_chunk::<4>() else {
@@ -28,7 +34,7 @@ fuzz_target!(|data: &[u8]| {
         surround: f64::from(c) / 255.0,
         lfe: f64::from(d % 128) / 127.0,
     };
-    let to = LAYOUTS[usize::from(a / 8 % 3)];
+    let to = LAYOUTS[usize::from(a / 8 % 5)];
     let Ok(mix) = Downmix::new(&speakers, to, levels, d >= 128) else {
         return;
     };

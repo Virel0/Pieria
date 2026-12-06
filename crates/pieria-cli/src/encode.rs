@@ -11,6 +11,8 @@ use pieria_ac3::{Encoder, Kind, Settings};
 use pieria_audio::Audio;
 use pieria_core::audio::FloatBlock;
 use pieria_core::{Error, Limits, Threads};
+use pieria_downmix::{Downmix, Layout as DownmixLayout, Levels};
+use pieria_probe::speakers::LFE1;
 use pieria_resample::Resampler;
 
 use crate::m4a::M4a;
@@ -216,6 +218,11 @@ struct Job {
     resampler: Option<Resampler>,
     /// The source's channels in the encoder's order, planar.
     planar: Vec<f32>,
+    /// The fold into 5.1 a source AC-3 has no layout for takes, and room for its input and
+    /// output, planar.
+    fold: Option<Downmix>,
+    folded: Vec<f32>,
+    all: Vec<f32>,
 }
 
 impl Job {
@@ -226,10 +233,34 @@ impl Job {
         limits: &Limits,
         out: &mut Output,
     ) -> Result<Self, Refused> {
-        let (layout, order) = layout::of(speakers).ok_or(Refused {
+        let refused_layout = Refused {
             code: 4,
-            what: "channels other than mono to 5.1",
-        })?;
+            what: "channels other than mono to 5.1, or ones that don't fold into 5.1",
+        };
+        // Sources AC-3 has no layout for fold into 5.1 with the side pair, as ffmpeg folds them.
+        let (layout, order, fold) = match layout::of(speakers) {
+            Some((layout, order)) => (layout, order, None),
+            None => {
+                // Without speakers, only 7 and 8 channels fold, taken as 6.1 and 7.1, as ffmpeg
+                // takes them; other counts it takes as layouts AC-3 has.
+                let unknown = speakers.iter().all(|&s| s == 0);
+                if unknown && !(7..=8).contains(&speakers.len()) {
+                    return Err(refused_layout);
+                }
+                let to = if speakers.contains(&LFE1) || (unknown && speakers.len() >= 7) {
+                    DownmixLayout::Side51
+                } else {
+                    DownmixLayout::Side50
+                };
+                let fold = Downmix::new(speakers, to, Levels::DEFAULT, false)
+                    .map_err(|_| refused_layout)?;
+                let (layout, order) = layout::of(fold.speakers()).ok_or(Refused {
+                    code: 4,
+                    what: "channels that don't fold into 5.1",
+                })?;
+                (layout, order, Some(fold))
+            }
+        };
         let rate = rate_of(audio);
         let target = layout::rate_for(rate);
         let mut settings = Settings::new(o.kind, target, layout);
@@ -260,6 +291,9 @@ impl Job {
             order,
             resampler,
             planar: Vec::new(),
+            fold,
+            folded: Vec::new(),
+            all: Vec::new(),
         })
     }
 
@@ -267,14 +301,41 @@ impl Job {
     fn push(&mut self, audio: &Audio<'_>, out: &mut Output) -> Result<(), Error> {
         let len = audio.len();
         self.planar.clear();
-        for &source in &self.order {
-            match audio {
-                Audio::Int(b) => self
-                    .planar
-                    .extend(b.channel_f32(source).into_iter().flatten()),
-                Audio::Float(b) => self
-                    .planar
-                    .extend_from_slice(b.channel(source).unwrap_or_default()),
+        if let Some(fold) = &self.fold {
+            // Every channel as floats, folded, then in the encoder's order.
+            let channels = match audio {
+                Audio::Int(b) => b.channels,
+                Audio::Float(b) => b.channels,
+            };
+            self.all.clear();
+            for c in 0..usize::from(channels) {
+                match audio {
+                    Audio::Int(b) => self.all.extend(b.channel_f32(c).into_iter().flatten()),
+                    Audio::Float(b) => self.all.extend_from_slice(b.channel(c).unwrap_or_default()),
+                }
+            }
+            let all = FloatBlock {
+                sample_rate: rate_of(audio),
+                channels,
+                len,
+                samples: &self.all,
+            };
+            fold.floats(&all, &mut self.folded);
+            for &source in &self.order {
+                let at = source * len;
+                self.planar
+                    .extend_from_slice(self.folded.get(at..at + len).unwrap_or_default());
+            }
+        } else {
+            for &source in &self.order {
+                match audio {
+                    Audio::Int(b) => self
+                        .planar
+                        .extend(b.channel_f32(source).into_iter().flatten()),
+                    Audio::Float(b) => self
+                        .planar
+                        .extend_from_slice(b.channel(source).unwrap_or_default()),
+                }
             }
         }
         if self.planar.len() != len * self.order.len() {
