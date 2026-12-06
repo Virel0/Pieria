@@ -187,3 +187,27 @@ fn tells_why_it_stopped() {
         Some(1)
     );
 }
+
+#[test]
+fn folds_sources_ac3_has_no_layout_for_into_5_1() {
+    let dir = Scratch::new("fold");
+    let flac = |name: &str| {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../pieria-flac/tests/files");
+        dir.join(name).to_string_lossy().into_owned()
+    };
+    // 7.1 and 6.1 FLAC: 5.1 with the side pair, as ffmpeg makes them.
+    for name in ["channels-8.flac", "channels-7.flac"] {
+        let out = dir.path(&format!("{name}.eac3"));
+        run(&args(&[&flac(name), &out, "--to", "eac3"])).unwrap();
+        let (layouts, samples) = decode_raw(&out);
+        assert!(samples > 0, "{name}");
+        assert!(
+            layouts.iter().all(|l| *l
+                == Layout {
+                    acmod: 7,
+                    lfe: true
+                }),
+            "{name}"
+        );
+    }
+}

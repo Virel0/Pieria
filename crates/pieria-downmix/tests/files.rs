@@ -178,4 +178,18 @@ fn floats_fold_down_as_ffmpeg_folds_them() {
     );
     floats("f32-51.wav", "f32-51.melete", Layout::Stereo, melete, true);
     floats("f32-71.wav", "f32-71.melete", Layout::Stereo, melete, true);
+    floats(
+        "f32-71.wav",
+        "f32-71.side51",
+        Layout::Side51,
+        Levels::DEFAULT,
+        false,
+    );
+    floats(
+        "f32-61.wav",
+        "f32-61.side51",
+        Layout::Side51,
+        Levels::DEFAULT,
+        false,
+    );
 }

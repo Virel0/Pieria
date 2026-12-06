@@ -59,8 +59,10 @@ bit rate is in kbit/s, ffmpeg's default for the channels when not given, and `--
 dialogue level from 1 to 31 dB below full scale, 31 by default. Channels are put in AC-3's order
 by the speakers the stream names; without names, one channel is mono, two stereo and six 5.1 in
 WAV's order. A rate other than 32, 44.1 or 48 kHz is resampled to the lowest of those above it,
-or to 48 kHz, as ffmpeg picked for every rate tried. A layout AC-3 has no place for, such as 7.1,
-gives status 4, and settings the encoder refuses, such as a bit rate AC-3 doesn't have, status 2.
+or to 48 kHz, as ffmpeg picked for every rate tried. A layout AC-3 has no place for, such as
+7.1, 6.1 or 7.0, is folded into 5.1 or 5.0 with the side pair as ffmpeg folds it (`downmix.md`),
+as are 7 and 8 channels whose speakers aren't named, taken as 6.1 and 7.1; anything that doesn't
+fold gives status 4, and settings the encoder refuses, such as a bit rate AC-3 doesn't have, status 2.
 Frames are made on the threads given (`threads.md`), with the same bytes as on one. Transport
 streams aren't written: `pieria-ts` writes HLS chunks whose program clock rides on H.264 video.
 
