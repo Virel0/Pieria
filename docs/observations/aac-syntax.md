@@ -74,14 +74,14 @@ In order:
 3. **Sections**, for each group: until max_sfb bands are covered, a 4-bit code book, then a
    length. The length is a 5-bit field (3-bit in short windows). Its largest value, 31 (7),
    adds itself, and another field follows. Book 0 bands hold nothing. Books 13, 14 and 15 are
-   noise and intensity bands. Book 12 was never seen.
+   noise and intensity bands (`aac-decoding.md` says what they do). Book 12 was never seen.
 4. **Scale factors**, for each group and band in order:
    - nothing for book 0;
    - for the first noise band, 9 bits;
    - for every other band but book 0, a codeword of the scale factor book.
 5. **Pulse data**: a flag. When set: 2 bits (pulses less one), a 6-bit band, and for each pulse
-   a 5-bit offset and 4-bit amplitude. Neither encoder wrote it, so this layout is unconfirmed
-   here.
+   a 5-bit offset and 4-bit amplitude. Neither encoder wrote it; crafted frames confirm the
+   layout in both decoders (`aac-decoding.md`, "Pulses").
 6. **TNS data**: a flag. When set, for each window (one, or eight in a short frame):
    - a filter count, 2 bits (1 bit in short windows);
    - if any filter, 1 bit of coefficient resolution, 3- or 4-bit indexes.

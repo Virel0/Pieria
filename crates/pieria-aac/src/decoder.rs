@@ -1,0 +1,316 @@
+//! The decoder: a stream's setup, each frame's elements, and the channels they make.
+
+use pieria_core::Error;
+use pieria_core::audio::FloatBlock;
+use pieria_headers::aac::{AacConfig, AdtsHeader, SAMPLE_RATES, parse_adts};
+
+use crate::bits::Bits;
+use crate::ics::{Channel, Info, Rate};
+use crate::spectrum::Noise;
+use crate::stereo::{MidSide, joint};
+use crate::synth::Synth;
+
+/// Samples a frame gives per channel.
+pub const FRAME: usize = 1024;
+
+/// What each configuration's frames hold, in order: single channels, channel pairs and
+/// low-frequency channels (`docs/observations/aac-decoding.md`, "Channel configurations").
+const LAYOUTS: [&[Element]; 7] = [
+    &[Element::Single],
+    &[Element::Pair],
+    &[Element::Single, Element::Pair],
+    &[Element::Single, Element::Pair, Element::Single],
+    &[Element::Single, Element::Pair, Element::Pair],
+    &[Element::Single, Element::Pair, Element::Pair, Element::Low],
+    &[
+        Element::Single,
+        Element::Pair,
+        Element::Pair,
+        Element::Pair,
+        Element::Low,
+    ],
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Element {
+    Single,
+    Pair,
+    Low,
+}
+
+/// Decodes one AAC LC stream's frames to planar `f32` samples, full scale at 1, in the order
+/// the frame codes its channels.
+#[derive(Debug)]
+pub struct Decoder {
+    rate: Rate,
+    sample_rate: u32,
+    configuration: u8,
+    layout: &'static [Element],
+    channels: Vec<Channel>,
+    /// Each pair's M/S bands, by pair in the frame.
+    mid_side: Vec<MidSide>,
+    synth: Vec<Synth>,
+    noise: Noise,
+    out: Vec<f32>,
+}
+
+impl Decoder {
+    /// A decoder for AAC LC at `sample_rate` with channel configuration `configuration`, 1 to
+    /// 7. 7350 Hz, which only one of the two decoders measured takes, and the configurations
+    /// whose layout wasn't observed, are refused.
+    pub fn new(sample_rate: u32, configuration: u8) -> Result<Self, Error> {
+        let unsupported = |what| Error::Unsupported { at: 0, what };
+        let index = SAMPLE_RATES
+            .iter()
+            .position(|&r| r == sample_rate)
+            .ok_or(unsupported("an AAC sample rate not measured"))?;
+        let rate = Rate::new(index).ok_or(unsupported("AAC at 7350 Hz, not measured"))?;
+        let layout = configuration
+            .checked_sub(1)
+            .and_then(|i| LAYOUTS.get(usize::from(i)))
+            .copied()
+            .ok_or(unsupported(
+                "an AAC channel configuration other than 1 to 7",
+            ))?;
+        let count = layout
+            .iter()
+            .map(|e| if *e == Element::Pair { 2 } else { 1 })
+            .sum();
+        let pairs = layout.iter().filter(|e| **e == Element::Pair).count();
+        Ok(Self {
+            rate,
+            sample_rate,
+            configuration,
+            layout,
+            channels: vec![Channel::default(); count],
+            mid_side: vec![MidSide::default(); pairs],
+            synth: vec![Synth::default(); count],
+            noise: Noise::default(),
+            out: vec![0.0; count * FRAME],
+        })
+    }
+
+    /// A decoder for the stream an AudioSpecificConfig describes (MP4's `esds`, Matroska's
+    /// codec private data). HE-AAC, whose SBR and parametric stereo Pieria doesn't decode yet,
+    /// and object types other than AAC LC are refused.
+    pub fn from_config(config: &AacConfig) -> Result<Self, Error> {
+        if config.sbr == Some(true) || config.ps {
+            return Err(Error::Unsupported {
+                at: 0,
+                what: "HE-AAC (SBR or parametric stereo)",
+            });
+        }
+        if config.object_type != 2 {
+            return Err(Error::Unsupported {
+                at: 0,
+                what: "an AAC object type other than LC",
+            });
+        }
+        Self::new(config.sample_rate, config.channel_configuration)
+    }
+
+    /// A decoder for the stream an ADTS header starts.
+    pub fn from_adts(header: &AdtsHeader) -> Result<Self, Error> {
+        if header.object_type != 2 {
+            return Err(Error::Unsupported {
+                at: 2,
+                what: "an AAC object type other than LC",
+            });
+        }
+        Self::new(header.sample_rate, header.channel_configuration)
+    }
+
+    /// The channel configuration decoded.
+    pub fn configuration(&self) -> u8 {
+        self.configuration
+    }
+
+    /// Samples per second.
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    /// Decodes the ADTS frame `data` starts with, and says how many bytes it took.
+    pub fn decode_adts(&mut self, data: &[u8]) -> Result<(FloatBlock<'_>, usize), Error> {
+        let header = parse_adts(data)?;
+        if header.sample_rate != self.sample_rate
+            || header.channel_configuration != self.configuration
+        {
+            return Err(Error::Invalid {
+                at: 0,
+                what: "an ADTS frame whose rate or channels differ from the stream's",
+            });
+        }
+        let payload =
+            data.get(header.header_size..header.frame_length)
+                .ok_or(Error::Truncated {
+                    at: data.len() as u64,
+                })?;
+        let used = header.frame_length;
+        Ok((self.decode(payload)?, used))
+    }
+
+    /// Decodes one frame: an ADTS frame's payload, an MP4 sample or a Matroska block. A frame
+    /// that doesn't decode leaves the decoder as it was.
+    pub fn decode(&mut self, frame: &[u8]) -> Result<FloatBlock<'_>, Error> {
+        let mut bits = Bits::new(frame);
+        self.read_frame(&mut bits)?;
+        let rate = self.rate;
+        let mut channel = 0;
+        let mut pair = 0;
+        for element in self.layout {
+            let n = if *element == Element::Pair { 2 } else { 1 };
+            let chans = self
+                .channels
+                .get_mut(channel..channel + n)
+                .unwrap_or_default();
+            for ch in chans.iter_mut() {
+                ch.dequantize(&rate, &mut self.noise);
+            }
+            if let [left, right] = chans {
+                if let Some(ms) = self.mid_side.get(pair) {
+                    joint(left, right, ms, &rate);
+                }
+                pair += 1;
+            }
+            channel += n;
+        }
+        for ((ch, synth), out) in self
+            .channels
+            .iter_mut()
+            .zip(&mut self.synth)
+            .zip(self.out.chunks_mut(FRAME))
+        {
+            ch.tns.apply(&mut ch.spectrum, &ch.info, &rate);
+            synth.run(&ch.spectrum, ch.info.sequence, ch.info.shape, out);
+        }
+        Ok(FloatBlock {
+            sample_rate: self.sample_rate,
+            channels: self.channels.len() as u8,
+            len: FRAME,
+            samples: &self.out,
+        })
+    }
+
+    /// Reads a frame's elements into the channels, checking they are the configuration's.
+    fn read_frame(&mut self, bits: &mut Bits<'_>) -> Result<(), Error> {
+        let rate = self.rate;
+        let (mut next, mut channel, mut pair) = (0, 0, 0);
+        loop {
+            let id = bits.read(3)?;
+            if id == 7 {
+                break;
+            }
+            let tag = bits.read(4)?;
+            let element = match id {
+                0 => Element::Single,
+                1 => Element::Pair,
+                3 => Element::Low,
+                4 => {
+                    skip_data(bits)?;
+                    continue;
+                }
+                6 => {
+                    fill(bits, tag)?;
+                    continue;
+                }
+                2 => return Err(bits.unsupported("AAC coupling channels")),
+                _ => return Err(bits.unsupported("an AAC program configuration in a frame")),
+            };
+            if self.layout.get(next) != Some(&element) {
+                return Err(bits.invalid("an element the channel configuration doesn't have"));
+            }
+            next += 1;
+            if element == Element::Pair {
+                let ms = self.mid_side.get_mut(pair).ok_or(bits.invalid("a pair"))?;
+                let chans = self.channels.get_mut(channel..channel + 2);
+                let Some([left, right]) = chans else {
+                    return Err(bits.invalid("a pair"));
+                };
+                read_pair(bits, &rate, left, right, ms)?;
+                pair += 1;
+                channel += 2;
+            } else {
+                let ch = self
+                    .channels
+                    .get_mut(channel)
+                    .ok_or(bits.invalid("a channel"))?;
+                ch.read(bits, &rate, None)?;
+                channel += 1;
+            }
+        }
+        if next != self.layout.len() {
+            return Err(bits.invalid("a frame without every channel of its configuration"));
+        }
+        Ok(())
+    }
+}
+
+/// Reads a channel pair: its common window information and M/S flags, if any, then both
+/// channels.
+fn read_pair(
+    bits: &mut Bits<'_>,
+    rate: &Rate,
+    left: &mut Channel,
+    right: &mut Channel,
+    ms: &mut MidSide,
+) -> Result<(), Error> {
+    *ms = MidSide::default();
+    let mut common = None;
+    if bits.bit()? {
+        let info = Info::read(bits, rate)?;
+        match bits.read(2)? {
+            0 => {}
+            1 => {
+                for flags in ms.flags.iter_mut().take(info.group_count) {
+                    for f in flags.iter_mut().take(info.max_sfb) {
+                        *f = bits.bit()?;
+                    }
+                }
+            }
+            2 => {
+                for flags in ms.flags.iter_mut().take(info.group_count) {
+                    flags.fill(true);
+                }
+            }
+            _ => return Err(bits.invalid("M/S mask 3")),
+        }
+        common = Some(info);
+    }
+    left.read(bits, rate, common)?;
+    right.read(bits, rate, common)?;
+    if common.is_none() {
+        *ms = MidSide::default();
+    }
+    Ok(())
+}
+
+/// Steps over a data stream element: an align flag, a count (255 adds a second), the bytes.
+fn skip_data(bits: &mut Bits<'_>) -> Result<(), Error> {
+    let align = bits.bit()?;
+    let mut count = bits.read(8)? as usize;
+    if count == 255 {
+        count += bits.read(8)? as usize;
+    }
+    if align {
+        bits.align()?;
+    }
+    bits.skip(8 * count)
+}
+
+/// Steps over a fill element, refusing one that carries SBR (extension types 13 and 14,
+/// `docs/observations/aac-setup-data.md`): HE-AAC, which Pieria doesn't decode yet.
+fn fill(bits: &mut Bits<'_>, tag: u32) -> Result<(), Error> {
+    let mut count = tag as usize;
+    if count == 15 {
+        count += bits.read(8)? as usize;
+        count -= 1;
+    }
+    if count > 0 && matches!(bits.peek(4), 13 | 14) && bits.left() >= 8 * count {
+        return Err(bits.unsupported("HE-AAC's SBR"));
+    }
+    bits.skip(8 * count)
+}
+
+#[cfg(test)]
+mod tests;
