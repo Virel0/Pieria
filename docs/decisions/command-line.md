@@ -64,6 +64,9 @@ gives status 4, and settings the encoder refuses, such as a bit rate AC-3 doesn'
 Frames are made on the threads given (`threads.md`), with the same bytes as on one. Transport
 streams aren't written: `pieria-ts` writes HLS chunks whose program clock rides on H.264 video.
 
+`pieria silence [--threads N] [--noise LEVEL] [--duration SECONDS] FILE [STREAM]` prints an audio
+stream's silences as ffmpeg's `silencedetect` finds them, as one line of JSON (`silence.md`).
+
 Why: Melete starts Pieria as a separate process, as it does ffmpeg, so a crash or a hostile file
 can't take the server down, and it needs to tell from the status alone whether to fall back to
 ffprobe or ffmpeg. The subtitle and font commands take the places of Melete's ffmpeg runs one

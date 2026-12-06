@@ -32,6 +32,7 @@ mod fonts;
 mod loudness;
 mod m4a;
 mod remux;
+mod silence;
 mod subtitles;
 mod tracks;
 
@@ -47,6 +48,7 @@ const USAGE: &str = "usage: pieria probe FILE
        pieria fonts FILE [DIR]
        pieria loudness [--threads N] FILE [STREAM]
        pieria loudness [--threads N] --album FILE...
+       pieria silence [--threads N] [--noise LEVEL] [--duration SECONDS] FILE [STREAM]
        pieria convert [--threads N] FILE OUT --to alac [--channels 1|2|6]
                       [--levels CENTRE,SURROUND,LFE] [--compress OPTIONS] [--tag KEY=VALUE]...
        pieria convert [--threads N] FILE OUT --to eac3|ac3 [--stream N] [--bitrate KBPS]
@@ -99,6 +101,7 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
         [command, file] if command == "fonts" => fonts::run(file, None),
         [command, file, dir] if command == "fonts" => fonts::run(file, Some(dir)),
         [command, rest @ ..] if command == "loudness" => loudness::run(rest),
+        [command, rest @ ..] if command == "silence" => silence::run(rest),
         [command, rest @ ..] if command == "convert" && encode::wanted(rest) => encode::run(rest),
         [command, rest @ ..] if command == "convert" => convert::run(rest),
         [command, rest @ ..] if command == "remux" => {
