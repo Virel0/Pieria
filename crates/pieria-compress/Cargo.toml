@@ -1,0 +1,15 @@
+[package]
+name = "pieria-compress"
+description = "A dynamic range compressor for decoded audio, as ffmpeg's acompressor behaves."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+pieria-core = { path = "../pieria-core" }
+
+[lints]
+workspace = true

@@ -264,3 +264,28 @@ fn folds_channels_down_where_asked() {
         assert_eq!(ran.status.code(), Some(code), "{source:?} {extra:?}");
     }
 }
+
+#[test]
+fn compresses_where_asked() {
+    let dir = scratch("compress");
+    let source = file("pieria-flac", "level-5.flac");
+    let plain = dir.join("plain.m4a");
+    let compressed = dir.join("compressed.m4a");
+    let dialogue = "threshold=0.063:ratio=3:attack=10:release=250:makeup=2";
+    assert!(convert(&source, &plain, &[]).status.success());
+    let ran = convert(&source, &compressed, &["|", "--compress", dialogue]);
+    assert!(ran.status.success(), "{ran:?}");
+    // Compressed audio is encoded as floats are, at 24 bits, and differs from the source.
+    let (got, depth, _) = decoded(&compressed);
+    let (want, _, _) = decoded(&plain);
+    assert_eq!(depth, 24);
+    assert_eq!(got.len(), want.len());
+    assert_ne!(
+        got[0].1.iter().map(|x| x >> 8).collect::<Vec<_>>(),
+        want[0].1
+    );
+    let bad = convert(&source, &compressed, &["|", "--compress", "mode=upward"]);
+    assert_eq!(bad.status.code(), Some(2));
+    let bad = convert(&source, &compressed, &["|", "--compress", "ratio=50"]);
+    assert_eq!(bad.status.code(), Some(5));
+}

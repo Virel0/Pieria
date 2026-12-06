@@ -181,6 +181,7 @@ dependencies = [
  "pieria-ac3",
  "pieria-alac",
  "pieria-audio",
+ "pieria-compress",
  "pieria-core",
  "pieria-downmix",
  "pieria-fmp4",
@@ -193,6 +194,13 @@ dependencies = [
  "pieria-subs",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "pieria-compress"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
 ]
 
 [[package]]
