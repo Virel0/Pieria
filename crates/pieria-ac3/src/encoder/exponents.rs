@@ -25,12 +25,46 @@ pub(crate) fn extract(coefficients: &[f32], out: &mut [u8]) {
 /// rounded up.
 pub(crate) const MAX_SLOTS: usize = 256;
 
+/// What an exponent set belongs to, which decides what is sent with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Role {
+    /// A full-bandwidth channel out of coupling: `chbwcod` and `gainrng` are sent with a set.
+    Full,
+    /// A full-bandwidth channel in coupling, whose bins end where coupling starts: `gainrng`
+    /// only.
+    Coupled,
+    /// The LFE channel: two groups, nothing else.
+    Lfe,
+    /// The coupling channel (6.1.3): its values start from an even reference (`cplabsexp`, sent
+    /// halved) that no bin takes, then one value for every one, two or four of its bins, which
+    /// come shifted down to start at 1.
+    Coupling,
+}
+
+impl Role {
+    /// The bits a set sends besides its absolute exponent and groups.
+    pub(crate) fn extra_bits(self) -> u32 {
+        match self {
+            Self::Full => 8,
+            Self::Coupled => 2,
+            Self::Lfe | Self::Coupling => 0,
+        }
+    }
+
+    /// The first value that stands for a bin: 1 for the coupling channel, whose first value is
+    /// only a reference.
+    pub(crate) fn first_bin(self) -> usize {
+        usize::from(self == Self::Coupling)
+    }
+}
+
 /// The values a channel's set takes for bins `0` to `end` under strategy `strategy` (1 to 3,
 /// D15 to D45), from `raw`, the smallest of the blocks' own exponents: the absolute exponent,
 /// then one value for every one, two or four bins, each the smallest of its bins, then held to
 /// ±2 of its neighbours. Values past the last bin repeat the last one. Gives how many groups of
 /// three follow the absolute exponent (the LFE channel's fixed two for `lfe`), and fills
 /// `values` with them.
+#[cfg(test)]
 pub(crate) fn slots(
     raw: &[u8; BINS],
     end: usize,
@@ -38,13 +72,34 @@ pub(crate) fn slots(
     lfe: bool,
     values: &mut [u8; MAX_SLOTS],
 ) -> usize {
+    let role = if lfe { Role::Lfe } else { Role::Full };
+    slots_as(raw, end, strategy, role, values)
+}
+
+/// [`slots`] for a set of any [`Role`]. For the coupling channel, `raw[0]` is left out and the
+/// reference is the first value rounded down to even, so the first difference is 0 or 1.
+pub(crate) fn slots_as(
+    raw: &[u8; BINS],
+    end: usize,
+    strategy: u8,
+    role: Role,
+    values: &mut [u8; MAX_SLOTS],
+) -> usize {
     let size = group_size(strategy).unwrap_or(1);
-    let groups = if lfe { 2 } else { channel_groups(end, size) };
+    let groups = if role == Role::Lfe {
+        2
+    } else {
+        channel_groups(end, size)
+    };
     let count = (3 * groups + 1).min(MAX_SLOTS);
     let end = end.clamp(1, BINS);
     let (first, rest) = values.split_at_mut(1);
     if let Some(f) = first.first_mut() {
-        *f = raw[0].min(MAX_ABSOLUTE);
+        // The coupling channel's reference lowers nothing before it is chosen.
+        *f = match role {
+            Role::Coupling => MAX_EXPONENT,
+            _ => raw[0].min(MAX_ABSOLUTE),
+        };
     }
     let bins = raw.get(1..end).unwrap_or_default();
     let real = bins.len().div_ceil(size);
@@ -70,6 +125,9 @@ pub(crate) fn slots(
         1 => limit_rises::<MAX_SLOTS>(values),
         2 => values.first_chunk_mut::<128>().map_or((), limit_rises),
         _ => values.first_chunk_mut::<64>().map_or((), limit_rises),
+    }
+    if role == Role::Coupling {
+        values[0] = values[1] & !1;
     }
     groups
 }
@@ -157,6 +215,7 @@ pub(crate) fn expanded_sum(values: &[u8; MAX_SLOTS], end: usize, strategy: u8) -
 
 /// The exponents a channel's bins get under strategy `strategy` from `raw` ([`slots`] then
 /// [`expand`]); gives the groups.
+#[cfg(test)]
 pub(crate) fn shape(
     raw: &[u8; BINS],
     end: usize,
@@ -164,8 +223,20 @@ pub(crate) fn shape(
     lfe: bool,
     out: &mut [u8; BINS],
 ) -> usize {
+    let role = if lfe { Role::Lfe } else { Role::Full };
+    shape_as(raw, end, strategy, role, out)
+}
+
+/// [`shape`] for a set of any [`Role`].
+pub(crate) fn shape_as(
+    raw: &[u8; BINS],
+    end: usize,
+    strategy: u8,
+    role: Role,
+    out: &mut [u8; BINS],
+) -> usize {
     let mut values = [0u8; MAX_SLOTS];
-    let groups = slots(raw, end, strategy, lfe, &mut values);
+    let groups = slots_as(raw, end, strategy, role, &mut values);
     expand(&values, groups, strategy, out);
     groups
 }

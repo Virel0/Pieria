@@ -10,15 +10,16 @@
 //!
 //! Each frame goes through 7.2's steps: transient detection and block switching, the forward
 //! transform, rematrixing in 2/0 mode, exponents with a strategy chosen by counting bits,
-//! the parametric bit allocation with its SNR offset searched to fill the frame, and the
-//! quantized mantissas. Coupling, spectral extension and the adaptive hybrid transform aren't
-//! used. A frame depends on its own samples alone. `docs/decisions/ac3-encoder.md` says what is
-//! chosen and why.
+//! channel coupling where the channels share their high bands, the parametric bit allocation
+//! with its SNR offset searched to fill the frame, and the quantized mantissas. Enhanced
+//! coupling, spectral extension and the adaptive hybrid transform aren't used. A frame depends
+//! on its own samples alone. `docs/decisions/ac3-encoder.md` says what is chosen and why.
 
 use pieria_core::audio::FloatBlock;
 use pieria_core::{Error, Limits, Threads};
 
 mod allocate;
+mod coupling;
 mod exponents;
 mod fill;
 mod frame;
