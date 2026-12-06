@@ -1,0 +1,219 @@
+//! `pieria convert [--threads N] FILE OUT --to alac [--tag KEY=VALUE]...`: the file's first
+//! audio stream as ALAC in an M4A file, as Melete's music conversion has ffmpeg make it
+//! (`-map 0:a:0 -map_metadata 0 -vn -c:a alac -movflags +faststart -f ipod`), with the tags the
+//! host gives (`docs/decisions/audio-conversion.md`).
+
+use std::ffi::OsString;
+use std::fs::File;
+use std::ops::ControlFlow;
+
+use pieria_alac::{Encoder, FRAME_LENGTH, Settings};
+use pieria_audio::Audio;
+use pieria_core::audio::Block;
+use pieria_core::{Error, Limits, Threads};
+use pieria_fmp4::{AudioCodec, SampleEntry, Tag, TrackSetup};
+
+use crate::m4a::M4a;
+use crate::{Failure, USAGE, failure, open};
+
+mod samples;
+mod tags;
+
+use samples::{Shape, convert};
+
+/// What to do, from the arguments.
+struct Options {
+    input: OsString,
+    output: OsString,
+    threads: Threads,
+    tags: Vec<Tag>,
+}
+
+/// Runs the command on its arguments (those after `convert`).
+pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
+    let options = parse(args)?;
+    let source = open(&options.input)?;
+    // Read too, as the frames move up once the movie box is known.
+    let out = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&options.output)
+        .map_err(|e| Failure::new(1, format!("can't create the output: {}", e.kind())))?;
+    let mut job = Job {
+        m4a: M4a::new(out)?,
+        threads: options.threads,
+        started: None,
+        failed: None,
+        planar: Vec::new(),
+    };
+    let limits = Limits::default();
+    pieria_audio::each_block_threaded(
+        &source,
+        None,
+        &limits,
+        options.threads,
+        |audio, speakers| {
+            Ok(match job.block(audio, speakers) {
+                Ok(()) => ControlFlow::Continue(()),
+                Err(f) => {
+                    job.failed = Some(f);
+                    ControlFlow::Break(())
+                }
+            })
+        },
+    )
+    .map_err(failure)?;
+    job.finish(&options.tags)
+}
+
+fn parse(args: &[OsString]) -> Result<Options, Failure> {
+    let usage = || Failure::new(2, USAGE.trim_end());
+    let mut threads = Threads::default();
+    let mut rest = args;
+    if let [flag, count, more @ ..] = rest
+        && flag == "--threads"
+    {
+        let count = count
+            .to_str()
+            .and_then(|s| s.parse().ok())
+            .filter(|&n| n > 0)
+            .ok_or_else(usage)?;
+        threads = Threads::new(count);
+        rest = more;
+    }
+    let [input, output, to, format, more @ ..] = rest else {
+        return Err(usage());
+    };
+    if to != "--to" {
+        return Err(usage());
+    }
+    if format != "alac" {
+        return Err(Failure::new(4, "pieria converts to alac only"));
+    }
+    let mut given = Vec::new();
+    let mut more = more;
+    while let [flag, pair, after @ ..] = more {
+        if flag != "--tag" {
+            return Err(usage());
+        }
+        let (key, value) = pair
+            .to_str()
+            .and_then(|p| p.split_once('='))
+            .ok_or_else(usage)?;
+        given.push((key.to_owned(), value.to_owned()));
+        more = after;
+    }
+    if !more.is_empty() {
+        return Err(usage());
+    }
+    Ok(Options {
+        input: input.clone(),
+        output: output.clone(),
+        threads,
+        tags: tags::tags(&given),
+    })
+}
+
+/// The stream's shape and its encoder, once the first block has come.
+struct Started {
+    shape: Shape,
+    encoder: Encoder,
+}
+
+/// The conversion as it goes.
+struct Job {
+    m4a: M4a,
+    threads: Threads,
+    started: Option<Started>,
+    failed: Option<Failure>,
+    /// The block in ALAC's channel order and bit depth.
+    planar: Vec<i32>,
+}
+
+impl Job {
+    /// Converts and encodes one decoded block, writing the frames it completes.
+    fn block(&mut self, audio: &Audio<'_>, speakers: &[u32]) -> Result<(), Failure> {
+        let shape = Shape::of(audio, speakers)?;
+        let started = match &mut self.started {
+            Some(started) if started.shape == shape => started,
+            Some(_) => {
+                return Err(unsupported("audio whose channels or rate change midway"));
+            }
+            None => {
+                let settings = Settings::new(shape.sample_rate, shape.channels, shape.depth);
+                let encoder = Encoder::with_threads(settings, self.threads, &Limits::default())
+                    .map_err(failure)?;
+                self.started.insert(Started { shape, encoder })
+            }
+        };
+        convert(audio, &started.shape, &mut self.planar);
+        let shape = &started.shape;
+        let block = Block {
+            sample_rate: shape.sample_rate,
+            bits_per_sample: shape.depth,
+            channels: shape.channels,
+            len: audio.len(),
+            samples: &self.planar,
+        };
+        let m4a = &mut self.m4a;
+        let mut failed = None;
+        let pushed = started.encoder.push(&block, |frame| {
+            m4a.frame(frame.data).map_err(|f| {
+                failed = Some(f);
+                Error::Thread
+            })
+        });
+        match (failed, pushed) {
+            (Some(f), _) => Err(f),
+            (None, result) => result.map_err(failure),
+        }
+    }
+
+    /// Encodes the last frame and writes the movie box.
+    fn finish(mut self, tags: &[Tag]) -> Result<(), Failure> {
+        if let Some(f) = self.failed {
+            return Err(f);
+        }
+        let Some(Started { shape, encoder }) = self.started else {
+            return Err(failure(Error::Unsupported {
+                at: 0,
+                what: "an audio stream without samples",
+            }));
+        };
+        let m4a = &mut self.m4a;
+        let mut last = FRAME_LENGTH;
+        let mut failed = None;
+        let config = encoder.finish(|frame| {
+            last = frame.samples;
+            m4a.frame(frame.data).map_err(|f| {
+                failed = Some(f);
+                Error::Thread
+            })
+        });
+        let config = match (failed, config) {
+            (Some(f), _) => return Err(f),
+            (None, result) => result.map_err(failure)?,
+        };
+        let track = TrackSetup {
+            id: 1,
+            timescale: shape.sample_rate,
+            language: None,
+            entry: SampleEntry::Audio {
+                sample_rate: shape.sample_rate,
+                channels: u16::from(shape.channels),
+                sample_size: u16::from(shape.depth),
+                codec: AudioCodec::Alac {
+                    config: config.atom().to_vec(),
+                },
+            },
+            extra: Vec::new(),
+        };
+        self.m4a.finish(&track, FRAME_LENGTH, last, tags)
+    }
+}
+
+fn unsupported(what: &'static str) -> Failure {
+    failure(Error::Unsupported { at: 0, what })
+}

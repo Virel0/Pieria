@@ -1,0 +1,202 @@
+//! Runs `pieria convert` on test files from the other crates, as a host would, and reads what
+//! it wrote back with Pieria's own MP4 reader and ALAC decoder.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    reason = "a test stops at the first surprise"
+)]
+
+use std::ops::ControlFlow;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use pieria_audio::Audio;
+use pieria_core::Limits;
+use pieria_probe::speakers::{LS, LSR, LSS, RS, RSR, RSS};
+
+fn file(crate_name: &str, name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join(crate_name)
+        .join("tests/files")
+        .join(name)
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("pieria-convert-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn pieria(args: &[&std::ffi::OsStr]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_pieria"))
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn convert(source: &Path, out: &Path, extra: &[&str]) -> Output {
+    let mut args: Vec<&std::ffi::OsStr> = vec!["convert".as_ref()];
+    let (before, after) = extra.split_at(extra.iter().position(|a| *a == "|").unwrap_or(0));
+    args.extend(before.iter().map(std::ffi::OsStr::new));
+    args.extend([
+        source.as_os_str(),
+        out.as_os_str(),
+        "--to".as_ref(),
+        "alac".as_ref(),
+    ]);
+    args.extend(after.iter().skip(1).map(std::ffi::OsStr::new));
+    pieria(&args)
+}
+
+/// Every channel of a file's first audio stream, by speaker where known, as integers moved up
+/// to `depth` bits, and the stream's bit depth and rate.
+fn decoded(path: &Path) -> (Vec<(u32, Vec<i64>)>, u8, u32) {
+    let file = std::fs::File::open(path).unwrap();
+    let mut channels: Vec<(u32, Vec<i64>)> = Vec::new();
+    let (mut depth, mut rate) = (0, 0);
+    pieria_audio::each_block(&file, None, &Limits::default(), |audio, speakers| {
+        let Audio::Int(b) = audio else {
+            panic!("integer audio")
+        };
+        (depth, rate) = (b.bits_per_sample, b.sample_rate);
+        channels.resize(usize::from(b.channels), (0, Vec::new()));
+        for (c, (speaker, to)) in channels.iter_mut().enumerate() {
+            // ALAC's one surround pair takes the side or the back pair.
+            *speaker = match speakers.get(c).copied().unwrap_or(0) {
+                LSS | LSR => LS,
+                RSS | RSR => RS,
+                s => s,
+            };
+            to.extend(b.channel(c).unwrap().iter().map(|&s| i64::from(s)));
+        }
+        Ok(ControlFlow::Continue(()))
+    })
+    .unwrap();
+    channels.sort_by_key(|c| c.0);
+    (channels, depth, rate)
+}
+
+#[test]
+fn converts_lossless_files_to_alac_that_decodes_to_the_same_samples() {
+    let dir = scratch("lossless");
+    for (crate_name, name, depth) in [
+        ("pieria-flac", "rate-48000.flac", 16),
+        ("pieria-flac", "bits-24.flac", 24),
+        ("pieria-flac", "bits-12.flac", 16),
+        ("pieria-flac", "bits-20.flac", 24),
+        ("pieria-flac", "bits-32.flac", 32),
+        ("pieria-flac", "channels-1.flac", 16),
+        ("pieria-flac", "channels-3.flac", 16),
+        ("pieria-flac", "channels-6.flac", 16),
+        ("pieria-flac", "channels-7.flac", 16),
+        ("pieria-pcm", "s24.mkv", 24),
+        ("pieria-audio", "pcm-four.mka", 16),
+        ("pieria-audio", "alac.m4a", 24),
+    ] {
+        let source = file(crate_name, name);
+        let out = dir.join(format!("{name}.m4a"));
+        let ran = convert(&source, &out, &[]);
+        assert!(ran.status.success(), "{name}: {ran:?}");
+        let (want, from, rate) = decoded(&source);
+        let (got, to, out_rate) = decoded(&out);
+        assert_eq!((to, out_rate), (depth, rate), "{name}");
+        let up = u32::from(to - from.min(to));
+        let want: Vec<(u32, Vec<i64>)> = want
+            .into_iter()
+            .map(|(s, c)| (s, c.into_iter().map(|x| x << up).collect()))
+            .collect();
+        // Speakers unknown in the source are known in ALAC: compare the samples alone there.
+        if want.iter().any(|c| c.0 == 0) {
+            let mut a: Vec<_> = want.into_iter().map(|c| c.1).collect();
+            let mut b: Vec<_> = got.into_iter().map(|c| c.1).collect();
+            a.sort();
+            b.sort();
+            assert_eq!(a, b, "{name}");
+        } else {
+            assert_eq!(want, got, "{name}");
+        }
+    }
+}
+
+#[test]
+fn writes_the_movie_first_with_the_tags_given() {
+    let dir = scratch("tags");
+    let out = dir.join("tagged.m4a");
+    let ran = convert(
+        &file("pieria-flac", "level-5.flac"),
+        &out,
+        &[
+            "|",
+            "--tag",
+            "title=Tone",
+            "--tag",
+            "track=3/12",
+            "--tag",
+            "unknown=x",
+        ],
+    );
+    assert!(ran.status.success(), "{ran:?}");
+    let bytes = std::fs::read(&out).unwrap();
+    let at = |kind: &[u8]| bytes.windows(kind.len()).position(|w| w == kind).unwrap();
+    assert_eq!(&bytes[4..12], b"ftypM4A ");
+    assert!(at(b"moov") < at(b"mdat"));
+    assert!(at(b"\xA9nam\x00\x00\x00\x14data\x00\x00\x00\x01\x00\x00\x00\x00Tone") > 0);
+    assert!(at(b"\xA9too\x00\x00\x00\x16data\x00\x00\x00\x01\x00\x00\x00\x00Pieria") > 0);
+    assert!(
+        at(b"trkn\x00\x00\x00\x18data\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x03\x00\x0c") > 0
+    );
+    assert!(!bytes.windows(7).any(|w| w == b"unknown"));
+    let movie = pieria_mp4::read(&bytes[..], &Limits::default()).unwrap();
+    assert!(!movie.fragmented);
+    assert_eq!(movie.tracks[0].entries[0].format.0, *b"alac");
+}
+
+#[test]
+fn makes_the_same_file_on_one_thread_as_on_several() {
+    let dir = scratch("threads");
+    let source = file("pieria-flac", "channels-6.flac");
+    let one = dir.join("one.m4a");
+    let four = dir.join("four.m4a");
+    assert!(
+        convert(&source, &one, &["--threads", "1", "|"])
+            .status
+            .success()
+    );
+    assert!(
+        convert(&source, &four, &["--threads", "4", "|"])
+            .status
+            .success()
+    );
+    assert_eq!(std::fs::read(one).unwrap(), std::fs::read(four).unwrap());
+}
+
+#[test]
+fn says_by_its_status_what_it_cant_convert() {
+    let dir = scratch("refused");
+    let out = dir.join("out.m4a");
+    let flac = file("pieria-flac", "level-5.flac");
+    for (source, extra, code) in [
+        // ffmpeg mixes 7.1 and quad into other speakers for ALAC.
+        (file("pieria-flac", "channels-8.flac"), &[][..], 4),
+        (file("pieria-flac", "channels-4.flac"), &[], 4),
+        (file("pieria-audio", "aac-he.m4a"), &[], 4),
+        (dir.join("missing.flac"), &[], 3),
+        (flac.clone(), &["|", "--tag", "no-equals"], 2),
+        (flac.clone(), &["|", "--loud"], 2),
+    ] {
+        let ran = convert(&source, &out, extra);
+        assert_eq!(ran.status.code(), Some(code), "{source:?} {extra:?}");
+    }
+    let ran = pieria(&[
+        "convert".as_ref(),
+        flac.as_os_str(),
+        out.as_os_str(),
+        "--to".as_ref(),
+        "mp3".as_ref(),
+    ]);
+    assert_eq!(ran.status.code(), Some(4));
+}

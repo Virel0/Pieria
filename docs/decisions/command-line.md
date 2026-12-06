@@ -43,6 +43,11 @@ another (`Meter::album`), for ReplayGain's album gain. A stream Pieria doesn't d
 album, any file that fails stops the whole with its status, as an album gain from some of its
 tracks would be wrong for all of them.
 
+`pieria convert [--threads N] FILE OUT --to alac [--tag KEY=VALUE]...` writes the first audio
+stream as ALAC in an M4A file at OUT, with the tags given (`audio-conversion.md`); a format other
+than `alac`, a stream Pieria doesn't decode or a layout ALAC can't take without mixing gives
+status 4. The output is left as far as it got when the conversion fails.
+
 Why: Melete starts Pieria as a separate process, as it does ffmpeg, so a crash or a hostile file
 can't take the server down, and it needs to tell from the status alone whether to fall back to
 ffprobe or ffmpeg. The subtitle and font commands take the places of Melete's ffmpeg runs one
@@ -54,4 +59,4 @@ lengths. Writing JSON by hand for
 every type would duplicate serde, which Melete already depends on, and the same types on both
 sides keep the server and the engine agreeing on one description.
 
-Date: 2026-12-05
+Date: 2026-12-06

@@ -78,11 +78,20 @@ pub(crate) fn aac(configuration: u8) -> Vec<u32> {
 
 /// The speakers of an ALAC stream's channels, in the order its frames code them: the order
 /// Apple's cookie description gives for the channel count, where the cookie carries no
-/// channel layout or the one the description lists for the count; unknown otherwise. The
-/// description's surrounds (Ls, Rs) are taken as the surround pair, its Cs as the back centre,
-/// and its Lc and Rc as the pair between the front centre and the front left and right.
+/// channel layout or the one the description lists for the count; unknown otherwise.
 pub(crate) fn alac(config: &pieria_alac::Config) -> Vec<u32> {
-    let order: &[u32] = match config.channels {
+    match alac_order(config.channels) {
+        Some(order) if config.default_order() => order.to_vec(),
+        _ => unknown(config.channels),
+    }
+}
+
+/// The speakers ALAC's frames code for `channels` channels, 1 to 8, in order, as Apple's
+/// cookie description gives them; none for other counts. The description's surrounds (Ls,
+/// Rs) are taken as the surround pair, its Cs as the back centre, and its Lc and Rc as the pair
+/// between the front centre and the front left and right.
+pub fn alac_order(channels: u8) -> Option<&'static [u32]> {
+    Some(match channels {
         1 => &[C],
         2 => &[L, R],
         3 => &[C, L, R],
@@ -91,12 +100,8 @@ pub(crate) fn alac(config: &pieria_alac::Config) -> Vec<u32> {
         6 => &[C, L, R, LS, RS, LFE1],
         7 => &[C, L, R, LS, RS, CS, LFE1],
         8 => &[C, LC, RC, L, R, LS, RS, LFE1],
-        _ => &[],
-    };
-    if !config.default_order() || order.is_empty() {
-        return unknown(config.channels);
-    }
-    order.to_vec()
+        _ => return None,
+    })
 }
 
 /// The speakers of a Blu-ray LPCM stream's channels, as stored, by its channel code: the
