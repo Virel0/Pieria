@@ -5,7 +5,7 @@ use pieria_core::{Error, Limits, Source};
 use pieria_pcm::Audio;
 
 use crate::frames::{AHEAD, ByteStream, Frames, Tally};
-use crate::sink::Sink;
+use crate::sink::{Sink, Trim};
 use crate::speakers;
 
 /// A native FLAC file, in the order RFC 9639 gives its channels.
@@ -39,13 +39,14 @@ pub(crate) fn pcm<S: Source + ?Sized>(
 pub(crate) fn raw<S: Source + ?Sized>(
     source: &S,
     mut frames: Frames,
+    start: u64,
     limits: &Limits,
     sink: &mut Sink<'_, '_>,
 ) -> Result<(), Error> {
     let mut stream = ByteStream::default();
     let mut tally = Tally::default();
     let mut chunk = vec![0u8; AHEAD];
-    let mut at = 0u64;
+    let mut at = start;
     loop {
         let got = read_at(source, at, &mut chunk)?;
         let end = got < chunk.len();
@@ -69,6 +70,8 @@ pub(crate) enum Native {
     Ac3,
     /// A DTS core frame (big-endian, 16-bit words), or a DTS-HD substream.
     Dts,
+    /// An MP3 frame, perhaps after an ID3v2 tag.
+    Mp3,
 }
 
 impl Native {
@@ -88,7 +91,13 @@ impl Native {
         let footer = if flags & 0x10 != 0 { 10 } else { 0 };
         let mut marker = [0u8; 4];
         let got = read_at(source, 10 + size + footer, &mut marker)?;
-        Ok((marker.get(..got) == Some(b"fLaC")).then_some(Self::Flac))
+        let marker = marker.get(..got).unwrap_or_default();
+        if marker == b"fLaC" {
+            return Ok(Some(Self::Flac));
+        }
+        Ok(pieria_mp3::Header::parse(marker)
+            .is_ok()
+            .then_some(Self::Mp3))
     }
 
     /// The kind of file `head`, its first bytes, starts.
@@ -101,22 +110,65 @@ impl Native {
             | [b'F', b'O', b'R', b'M', ..] => Some(Self::Pcm),
             [0x0B, 0x77, ..] => Some(Self::Ac3),
             [0x7F, 0xFE, 0x80, 0x01, ..] | [0x64, 0x58, 0x20, 0x25, ..] => Some(Self::Dts),
+            _ if pieria_mp3::Header::parse(head).is_ok() => Some(Self::Mp3),
             _ => None,
         }
     }
 
     /// Decodes the file's one stream.
+    /// Where the stream's frames start and how to trim them: for MP3, past an ID3v2 tag and a
+    /// Xing or Info frame, trimmed as that frame says.
+    pub(crate) fn start<S: Source + ?Sized>(self, source: &S) -> Result<(u64, Trim), Error> {
+        if self != Self::Mp3 {
+            return Ok((0, Trim::default()));
+        }
+        let mut head = [0u8; 10];
+        let got = read_at(source, 0, &mut head)?;
+        let mut at = 0;
+        if let Some(&[b'I', b'D', b'3', _, _, flags, a, b, c, d]) = head.get(..got) {
+            let size = [a, b, c, d]
+                .iter()
+                .fold(0u64, |n, &x| (n << 7) | u64::from(x & 0x7F));
+            at = 10 + size + if flags & 0x10 != 0 { 10 } else { 0 };
+        }
+        let mut frame = vec![0u8; 2881];
+        let got = read_at(source, at, &mut frame)?;
+        let frame = frame.get(..got).unwrap_or_default();
+        let Ok(header) = pieria_mp3::Header::parse(frame) else {
+            return Ok((at, Trim::default()));
+        };
+        let length = header.frame_length();
+        let Some(info) = frame.get(..length).and_then(pieria_mp3::Info::parse) else {
+            return Ok((at, Trim::default()));
+        };
+        // The Info frame holds no audio; its frame count, or the file's length, gives the
+        // stream's.
+        let frames = source
+            .size()
+            .map_or(0, |len| len.saturating_sub(at) / length as u64);
+        let trim = info.trim(frames, header.samples() as u64).map_or_else(
+            Trim::default,
+            |(skip, keep)| Trim {
+                skip,
+                keep: Some(keep),
+            },
+        );
+        Ok((at + length as u64, trim))
+    }
+
     pub(crate) fn decode<S: Source + ?Sized>(
         self,
         source: &S,
+        start: u64,
         limits: &Limits,
         sink: &mut Sink<'_, '_>,
     ) -> Result<(), Error> {
         match self {
             Self::Flac => flac(source, limits, sink),
             Self::Pcm => pcm(source, limits, sink),
-            Self::Ac3 => raw(source, Frames::ac3(), limits, sink),
-            Self::Dts => raw(source, Frames::dts(), limits, sink),
+            Self::Ac3 => raw(source, Frames::ac3(), start, limits, sink),
+            Self::Dts => raw(source, Frames::dts(), start, limits, sink),
+            Self::Mp3 => raw(source, Frames::mp3(), start, limits, sink),
         }
     }
 }

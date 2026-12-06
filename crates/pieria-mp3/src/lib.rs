@@ -21,6 +21,7 @@ mod decoder;
 mod header;
 mod huffman;
 mod hybrid;
+mod info;
 mod polyphase;
 mod scalefactors;
 mod side;
@@ -30,4 +31,5 @@ mod tables;
 
 pub use decoder::Decoder;
 pub use header::{Header, Version};
+pub use info::{DECODER_DELAY, Info};
 pub use pieria_core::audio::FloatBlock;
