@@ -119,12 +119,10 @@ impl CeltDecoder {
             };
             h.copy_within(n..HISTORY, 0);
             // The frame starts n before the end of the history; the overlap kept from the
-            // frame before sits at its start and is added to.
+            // frame before, just past the end, moves to its start and is added to.
             let frame = HISTORY - n;
-            let mut x = [0f32; 960 + OVERLAP];
-            if let (Some(dst), Some(src)) = (x.get_mut(..OVERLAP), h.get(HISTORY..)) {
-                dst.copy_from_slice(src);
-            }
+            h.copy_within(HISTORY..HISTORY + OVERLAP, frame);
+            let x = h.get_mut(frame..).unwrap_or_default();
             let input = self.freq.get(ch * n..).unwrap_or_default();
             for b in 0..blocks {
                 let at = n2 * b;
@@ -132,9 +130,6 @@ impl CeltDecoder {
                     continue;
                 };
                 self.mdct.backward(src, dst, shift, blocks);
-            }
-            if let (Some(dst), Some(src)) = (h.get_mut(frame..), x.get(..n + OVERLAP)) {
-                dst.copy_from_slice(src);
             }
         }
     }
