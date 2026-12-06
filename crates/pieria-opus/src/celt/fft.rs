@@ -91,7 +91,7 @@ struct Stage {
 
 /// The stages of the inverse FFT of one size.
 #[derive(Debug, Clone)]
-pub(super) struct Plan {
+pub(crate) struct Plan {
     n: usize,
     /// For each place of [`inverse`]'s input, the input it holds: the last stage's 4-point
     /// transforms run four at a time, so input `j` of transform `4 g + l` sits at
@@ -102,7 +102,7 @@ pub(super) struct Plan {
 }
 
 /// The stages of the inverse FFT of `n` points, `n` being 60 times a power of two up to 480.
-pub(super) fn plan(n: usize) -> Plan {
+pub(crate) fn plan(n: usize) -> Plan {
     let mut factors = vec![3, 5];
     let mut rest = n / 15;
     if (rest.trailing_zeros()) % 2 == 1 {
@@ -162,14 +162,14 @@ pub(super) fn plan(n: usize) -> Plan {
 
 /// The length of the buffers [`inverse`] works in: `n` rounded up to whole groups of four
 /// 4-point transforms.
-pub(super) const fn scratch_len(n: usize) -> usize {
+pub(crate) const fn scratch_len(n: usize) -> usize {
     n.div_ceil(16) * 16
 }
 
 impl Plan {
     /// For each place of [`inverse`]'s input, [`scratch_len`] of them, the input it holds, or
     /// `n` for a place none fills, which is never read into the outputs.
-    pub(super) fn inputs(&self) -> &[usize] {
+    pub(crate) fn inputs(&self) -> &[usize] {
         &self.inputs
     }
 }
@@ -177,7 +177,7 @@ impl Plan {
 /// The unscaled inverse FFT, X(k) = sum of x(j) e^(2 pi i j k / n), of the `n` values of
 /// `input`, a pair of real and imaginary arrays of [`scratch_len`] values each, holding them in
 /// the places [`Plan::inputs`] says, into the first `n` values of `out`.
-pub(super) fn inverse(plan: &Plan, input: (&[f32], &[f32]), out: (&mut [f32], &mut [f32])) {
+pub(crate) fn inverse(plan: &Plan, input: (&[f32], &[f32]), out: (&mut [f32], &mut [f32])) {
     let n = plan.n;
     let len = scratch_len(n);
     let (Some(w_re), Some(w_im)) = (input.0.get(..len), input.1.get(..len)) else {

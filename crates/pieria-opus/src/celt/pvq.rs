@@ -87,23 +87,29 @@ fn sign_bounds() -> &'static [(u32, u32)] {
 /// Decodes a codeword of `k` pulses in `y.len()` dimensions into `y` (4.3.4.2). Gives false if
 /// the codebook is too large to code, which the allocation never asks for; `y` is then left at
 /// zero.
+pub(super) fn decode_pulses(rd: &mut RangeDecoder<'_>, y: &mut [i32], k: usize) -> bool {
+    let total = v(y.len(), k);
+    if total < 2 || total == u32::MAX {
+        y.fill(0);
+        return false;
+    }
+    pulses(y, k, rd.uint(total));
+    true
+}
+
+/// Codeword `i` of `k` pulses in `y.len()` dimensions, into `y`; `i` is below V(n, k), which
+/// is below 2^32.
 ///
 /// Each dimension takes its sign from where the index falls against U(rest + 1, k + 1), the
 /// codewords whose dimension is positive or zero, and its magnitude by walking down
 /// V(rest, k) from the pulses left, `rest` being the dimensions after it. Once one pulse or
 /// none is left, or two dimensions, what remains has a closed form: the walk would take a step
 /// per dimension or per pulse there.
-pub(super) fn decode_pulses(rd: &mut RangeDecoder<'_>, y: &mut [i32], k: usize) -> bool {
+pub(crate) fn pulses(y: &mut [i32], k: usize, mut i: u32) {
     let n = y.len();
-    let total = v(n, k);
-    if total < 2 || total == u32::MAX {
-        y.fill(0);
-        return false;
-    }
     // Every V below is at most V(n, k), so none is saturated.
     let table = codebook_sizes();
     let bounds = sign_bounds();
-    let mut i = rd.uint(total);
     let mut k = k;
     let mut j = 0;
     while j + 2 < n && k > 1 {
@@ -158,7 +164,6 @@ pub(super) fn decode_pulses(rd: &mut RangeDecoder<'_>, y: &mut [i32], k: usize) 
         1 => one_pulse(rest, i),
         _ => last_two(rest, k, i),
     }
-    true
 }
 
 /// The rest of a codeword with one pulse left, from index `i`: at each dimension, index 0 is
@@ -177,6 +182,37 @@ fn one_pulse(y: &mut [i32], i: u32) {
     if let Some(v) = y.get_mut(at) {
         *v = pulse;
     }
+}
+
+/// [`pulses`]' plain twin: codeword `i` of `k` pulses in `y.len()` dimensions, walking down
+/// V(rest, k) one step per pulse in every dimension, as 4.3.4.2 describes it.
+pub(crate) fn pulses_plainly(y: &mut [i32], k: usize, mut i: u32) {
+    let n = y.len();
+    let mut k = k;
+    for (j, out) in y.iter_mut().enumerate() {
+        let rest = n - j - 1;
+        let here = v(rest, k);
+        let mut p = ((u64::from(here) + u64::from(v(rest + 1, k))) >> 1) as u32;
+        let negative = i >= p;
+        if negative {
+            i -= p;
+        }
+        let k0 = k;
+        p = p.wrapping_sub(here);
+        while p > i && k > 0 {
+            k -= 1;
+            p = p.wrapping_sub(v(rest, k));
+        }
+        let mag = (k0 - k) as i32;
+        *out = if negative { -mag } else { mag };
+        i = i.wrapping_sub(p);
+    }
+}
+
+/// The number of codewords of `k` pulses in `n` dimensions, if a frame can code that many.
+pub(crate) fn codewords(n: usize, k: usize) -> Option<u32> {
+    let total = v(n, k);
+    (total != u32::MAX).then_some(total)
 }
 
 /// The last one or two dimensions of a codeword of `k` pulses from index `i` (`cwrsi2`,
@@ -273,45 +309,65 @@ pub(super) fn renormalise(x: &mut [f32], gain: f32) {
 }
 
 /// One pass of rotations of pairs `stride` apart, forwards then backwards (`exp_rotation1`).
-/// Each pass runs along the chains of samples `stride` apart, carrying the sample just rotated
-/// into the next pair.
+/// Each pair takes the sample its neighbour `stride` below just rotated, so with a stride of 1
+/// the pass runs along the samples carrying the one just rotated; with more, it runs a block
+/// of `stride` pairs at a time, whose pairs are independent, in the order the reference runs
+/// them otherwise.
 fn rotate_pairs(x: &mut [f32], stride: usize, c: f32, s: f32) {
     let len = x.len();
     if stride == 0 || len <= stride {
         return;
     }
-    for r in 0..stride {
-        let mut chain = x.iter_mut().skip(r).step_by(stride);
-        let Some(mut prev) = chain.next() else {
-            continue;
-        };
-        let mut carry = *prev;
-        for slot in chain {
-            let x2 = *slot;
-            *prev = c * carry - s * x2;
-            carry = c * x2 + s * carry;
-            prev = slot;
+    let pair = |p: &mut f32, q: &mut f32| {
+        let (x1, x2) = (*p, *q);
+        *q = c * x2 + s * x1;
+        *p = c * x1 - s * x2;
+    };
+    if stride == 1 {
+        let mut slots = x.iter_mut();
+        if let Some(mut prev) = slots.next() {
+            let mut carry = *prev;
+            for slot in slots {
+                let x2 = *slot;
+                *prev = c * carry - s * x2;
+                carry = c * x2 + s * carry;
+                prev = slot;
+            }
+            *prev = carry;
         }
-        *prev = carry;
+        let mut slots = x.get_mut(..len - 1).unwrap_or_default().iter_mut().rev();
+        if let Some(mut top) = slots.next() {
+            let mut carry = *top;
+            for slot in slots {
+                let x1 = *slot;
+                *top = c * carry + s * x1;
+                carry = c * x1 - s * carry;
+                top = slot;
+            }
+            *top = carry;
+        }
+        return;
     }
-    for r in 0..stride {
-        let mut chain = x
+    let mut at = 0;
+    while at + stride < len {
+        let (head, tail) = x.split_at_mut(at + stride);
+        let firsts = head.get_mut(at..).unwrap_or_default();
+        firsts
             .iter_mut()
-            .take(len - stride)
-            .skip(r)
-            .step_by(stride)
-            .rev();
-        let Some(mut top) = chain.next() else {
-            continue;
-        };
-        let mut carry = *top;
-        for slot in chain {
-            let x1 = *slot;
-            *top = c * carry + s * x1;
-            carry = c * x1 - s * carry;
-            top = slot;
-        }
-        *top = carry;
+            .zip(tail.iter_mut())
+            .for_each(|(p, q)| pair(p, q));
+        at += stride;
+    }
+    let mut hi = len.saturating_sub(2 * stride);
+    while hi > 0 {
+        let lo = hi.saturating_sub(stride);
+        let (head, tail) = x.split_at_mut(lo + stride);
+        let firsts = head.get_mut(lo..hi).unwrap_or_default();
+        firsts
+            .iter_mut()
+            .zip(tail.iter_mut())
+            .for_each(|(p, q)| pair(p, q));
+        hi = lo;
     }
 }
 

@@ -128,12 +128,17 @@ impl Mdct {
 
 /// The inputs of the pre-rotation in the order the FFT reads them, place `p` of `x` from
 /// pre-rotation `i = inputs[p]`: the even coefficient `input[2 i stride]` from the start, and
-/// the odd one `input[(n2 - 1 - 2 i) stride]` from the end backwards.
+/// the odd one `input[(n2 - 1 - 2 i) stride]` from the end backwards. A place no input fills
+/// gets zeros.
 fn gather(input: &[f32], stride: usize, n2: usize, inputs: &[usize], x: (&mut [f32], &mut [f32])) {
     let at = |i: usize| input.get(i * stride).copied().unwrap_or(0.0);
     for ((x1, x2), &i) in x.0.iter_mut().zip(x.1.iter_mut()).zip(inputs) {
+        let Some(odd) = n2.checked_sub(1 + 2 * i) else {
+            (*x1, *x2) = (0.0, 0.0);
+            continue;
+        };
         *x1 = at(2 * i);
-        *x2 = at(n2 - 1 - 2 * i);
+        *x2 = at(odd);
     }
 }
 
