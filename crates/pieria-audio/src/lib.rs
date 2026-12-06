@@ -3,7 +3,7 @@
 //!
 //! [`each_block`] opens a file, picks an audio stream by its place in `pieria_probe`'s report
 //! (or the first), and hands its audio to the caller a planar block at a time, as Pieria's
-//! decoders give it: integers from FLAC, ALAC and PCM, floats from AC-3, E-AC-3, DTS and float PCM.
+//! decoders give it: integers from FLAC, ALAC, WavPack and PCM, floats from AC-3, E-AC-3, DTS and float PCM.
 //! With each block come the speakers its channels feed. The containers and codecs:
 //!
 //! - **FLAC** (`pieria-flac`): FLAC files, and FLAC in Matroska and MP4.
@@ -17,6 +17,7 @@
 //!   Matroska, MP4 and transport streams; MP2 and MP1 (layers II and I) likewise.
 //! - **AAC LC** (`pieria-aac`): raw (ADTS), and in Matroska, MP4 and transport streams.
 //! - **ALAC** (`pieria-alac`): in MP4 and Matroska.
+//! - **WavPack** (`pieria-wavpack`): WavPack files, and in Matroska; not its hybrid mode.
 //! - FLAC in Ogg, through `pieria-flac` too.
 //!
 //! Anything else is refused as [`Error::Unsupported`], so a host can hand the file to another
@@ -73,7 +74,8 @@ pub fn each_block<S: Source + Sync + ?Sized>(
 }
 
 /// [`each_block`], calling `found` with the stream's codec once it is known, before the first
-/// block. Decoders that split their own work, as Ogg's Vorbis and FLAC do, use `threads`.
+/// block. Decoders that split their own work, as Ogg's Vorbis and FLAC and WavPack files do,
+/// use `threads`.
 fn decode<S: Source + Sync + ?Sized>(
     source: &S,
     stream: Option<usize>,
@@ -95,11 +97,12 @@ fn decode<S: Source + Sync + ?Sized>(
             Native::Mp2 => Codec::Mp2,
             Native::Mp1 => Codec::Mp1,
             Native::Aac => Codec::Aac,
+            Native::WavPack => Codec::WavPack,
         };
         found(&codec);
         let (start, trim) = native.start(source)?;
         let mut sink = Sink::new(&mut each, trim);
-        native.decode(source, start, limits, &mut sink)?;
+        native.decode(source, start, limits, threads, &mut sink)?;
         return Ok(Decoded {
             codec,
             samples: sink.samples,
@@ -126,7 +129,8 @@ fn decode<S: Source + Sync + ?Sized>(
         | Codec::Mp3
         | Codec::Mp2
         | Codec::Mp1
-        | Codec::Alac => true,
+        | Codec::Alac
+        | Codec::WavPack => true,
         // MP4's MPEG-1 audio object, which can be any layer: the MP3 decoder refuses the
         // others as unsupported.
         Codec::Other(name) => name.as_str() == mp4::MPEG1_AUDIO,

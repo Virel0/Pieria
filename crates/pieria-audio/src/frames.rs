@@ -36,6 +36,9 @@ pub(crate) enum Frames {
     Aac(Box<AacFrames>),
     /// ALAC frames, each whole in a packet.
     Alac(Box<pieria_alac::Decoder>, Vec<u32>),
+    /// WavPack blocks from Matroska, a frame's to a packet, the format version the track's
+    /// setup gives, and the speakers of the channel mask last seen.
+    WavPack(Box<pieria_wavpack::Decoder>, u16, Option<(u32, Vec<u32>)>),
 }
 
 /// An AAC stream's decoder, once made, whether its frames are ADTS, and the speakers of its
@@ -116,6 +119,20 @@ impl Frames {
     pub(crate) fn alac(config: pieria_alac::Config, limits: &Limits) -> Self {
         let order = speakers::alac(&config);
         Self::Alac(Box::new(pieria_alac::Decoder::new(config, *limits)), order)
+    }
+
+    /// A decoder of WavPack blocks from Matroska, whose codec private data holds the format
+    /// version (observed: ffmpeg writes 0x410 there).
+    pub(crate) fn wavpack(private: &[u8], limits: &Limits) -> Self {
+        let version = match private {
+            [a, b, ..] => u16::from_le_bytes([*a, *b]),
+            _ => 0x410,
+        };
+        Self::WavPack(
+            Box::new(pieria_wavpack::Decoder::new(*limits)),
+            version,
+            None,
+        )
     }
 
     /// Decodes the frames one container packet holds and sends them on. A frame that doesn't
@@ -236,6 +253,17 @@ impl Frames {
                     .send(&Audio::Float(block), speakers)
                     .map(|flow| (flow, used)))
             }
+            Self::WavPack(decoder, version, layout) => {
+                let mut sent = Ok(ControlFlow::Continue(()));
+                for block in pieria_wavpack::matroska_blocks(data, *version) {
+                    let (header, body) = block?;
+                    if let Some(frame) = decoder.block(&header, body)? {
+                        let (audio, order) = wavpack_audio(&frame, layout);
+                        sent = sink.send(&audio, order);
+                    }
+                }
+                Ok(sent.map(|flow| (flow, data.len())))
+            }
             Self::Alac(decoder, speakers) => {
                 let block = decoder.decode(data)?;
                 Ok(sink
@@ -271,6 +299,29 @@ fn blu_ray(
     Ok(sink
         .send(&Audio::Int(block), order)
         .map(|flow| (flow, data.len())))
+}
+
+/// A WavPack frame as audio, and the speakers of its channels from its mask, worked out again
+/// only when the mask changes.
+pub(crate) fn wavpack_audio<'a, 'b>(
+    frame: &pieria_wavpack::Frame<'a>,
+    layout: &'b mut Option<(u32, Vec<u32>)>,
+) -> (Audio<'a>, &'b [u32]) {
+    let (audio, channels) = match frame.samples {
+        pieria_wavpack::Samples::Int(b) => (Audio::Int(b), b.channels),
+        pieria_wavpack::Samples::Float(b) => (Audio::Float(b), b.channels),
+    };
+    let stale = layout
+        .as_ref()
+        .is_none_or(|(m, o)| *m != frame.mask || o.len() != usize::from(channels));
+    if stale {
+        *layout = Some((frame.mask, speakers::wavpack(frame.mask, channels)));
+    }
+    let order = layout
+        .as_ref()
+        .map(|(_, o)| o.as_slice())
+        .unwrap_or_default();
+    (audio, order)
 }
 
 /// The speakers of `locations`, worked out again only when they change.

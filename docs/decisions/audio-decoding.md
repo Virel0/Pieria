@@ -1,6 +1,6 @@
 Decision: `pieria-audio` decodes one audio stream of a file with the decoder its codec needs and
 hands it out a planar block at a time, with the speaker each channel feeds. It reads FLAC, WAV,
-RF64, BW64, AIFF and AIFF-C files, raw AC-3, E-AC-3, DTS and AAC (ADTS) streams and MP3, MP2
+RF64, BW64, AIFF, AIFF-C and WavPack files, raw AC-3, E-AC-3, DTS and AAC (ADTS) streams and MP3, MP2
 and MP1 files (after an ID3v2 tag; MP3 trimmed as its Xing or Info frame says,
 `docs/observations/mp3-gapless.md`),
 told by their first bytes, and every other file through `pieria_probe`, which names the container
@@ -11,18 +11,19 @@ streams; DTS in Matroska, MP4 and transport streams; MP3 in Matroska, MP4 (whose
 object, `mp4a.6B`, is decoded as MP3, the decoder refusing other layers, and cut to the sample
 tables as AC-3 is) and transport streams (every frame, as ffmpeg decodes them there); MP2 and
 MP1 in the same, MP4's MPEG-1 audio object decoded by its layer; AAC LC in Matroska, MP4 and transport streams; ALAC in Matroska and MP4
-(`alac-decoder.md`); Vorbis in Matroska; and
+(`alac-decoder.md`); WavPack in Matroska (`wavpack-decoder.md`); Vorbis in Matroska; and
 Vorbis and FLAC in
 Ogg, through their decoders' own Ogg readers, which take the file's first stream of the codec
 (a second beside it is refused) and trim Vorbis by its granule positions; they decode on the
-threads `each_block_threaded` is given, and on the calling thread for `each_block`. A stream is
+threads `each_block_threaded` is given, and on the calling thread for `each_block`; WavPack
+files likewise. A stream is
 chosen by its place in the probe's
 report, or is the first audio stream, as ffmpeg's `-map 0:a:0` chooses it. A transport stream's
 AC-3, E-AC-3, DTS, AAC and MPEG audio are decoded as one run of bytes, whatever PES packets they were cut into
 (`pieria_ts::each_payload`), and its Blu-ray LPCM a packet at a time.
 
 Everything else is refused as unsupported, so a host hands the file to ffmpeg: codecs without a
-Pieria decoder (Opus, TrueHD and the rest); HE-AAC, whose SBR and parametric stereo
+Pieria decoder (Opus, TrueHD and the rest); WavPack's hybrid mode; HE-AAC, whose SBR and parametric stereo
 `pieria-aac` doesn't decode yet; DTS whose core carries an extension (XCH, X96, XXCH) or comes with
 a DTS-HD substream, as probed (DTS ES, 96/24, HD High Resolution, HD Master Audio, Express) or as
 found in a frame; QuickTime's `lpcm` and MP4's `ipcm` and `fpcm` PCM; PCM in a fragmented movie;
@@ -46,8 +47,9 @@ an error, and what Pieria doesn't decode stops the stream as unsupported.
 Speakers come from the stream where it gives them: AC-3's and DTS's channel locations, a WAV
 file's channel mask, FLAC's default order, AIFF's for one to three channels, and Blu-ray LPCM's
 stored orders by channel code as observed, Vorbis's order (Vorbis I, 4.3.9), AAC's
-channel configurations as `docs/observations/aac-decoding.md` observed them, and ALAC's order
-for its channel count, from Apple's cookie description, where the cookie names no other layout. PCM in Matroska and
+channel configurations as `docs/observations/aac-decoding.md` observed them, ALAC's order
+for its channel count, from Apple's cookie description, where the cookie names no other layout,
+and WavPack's channel mask. PCM in Matroska and
 QuickTime, and files with no mask, give none (0 per channel).
 
 `each_block_threaded` decodes on a thread of its own and hands copies of the blocks, in batches,

@@ -53,6 +53,8 @@ pub enum Codec {
     Theora,
     /// ALAC (Apple Lossless).
     Alac,
+    /// WavPack.
+    WavPack,
     /// Uncompressed PCM.
     Pcm,
     /// SubRip text subtitles.
@@ -98,6 +100,7 @@ impl Codec {
             "A_VORBIS" => Self::Vorbis,
             "A_FLAC" => Self::Flac,
             "A_ALAC" => Self::Alac,
+            "A_WAVPACK4" => Self::WavPack,
             "A_PCM/INT/LIT" | "A_PCM/INT/BIG" | "A_PCM/FLOAT/IEEE" => Self::Pcm,
             "S_TEXT/UTF8" | "S_TEXT/ASCII" => Self::SubRip,
             "S_TEXT/ASS" | "S_ASS" => Self::Ass,

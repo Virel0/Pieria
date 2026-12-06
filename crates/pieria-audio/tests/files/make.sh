@@ -82,6 +82,11 @@ make aac.ts 0.5 44100 stereo "$stereo" -c:a aac -b:a 64k
 make alac.m4a 0.5 8000 5.1 "$surround" -c:a alac
 make alac.mka 0.5 8000 stereo "$stereo" -c:a alac
 make alac-apple.m4a 0.5 8000 stereo "$stereo" -c:a alac_at
+# WavPack from ffmpeg's encoder: 16-bit 5.1 in its own file, a run of blocks a frame; stereo in
+# Matroska; and stereo floats.
+make wavpack.wv 0.5 8000 5.1 "$surround" -c:a wavpack -sample_fmt s16p
+make wavpack.mka 0.5 8000 stereo "$stereo" -c:a wavpack -sample_fmt s16p
+make wavpack-float.wv 0.5 8000 stereo "$stereo" -c:a wavpack
 # Stereo after ac3.ac3's 5.1: a stream whose layout changes, put together by the tests.
 make ac3-stereo.ac3 0.5 32000 stereo "$stereo" -c:a ac3 -b:a 64k
 # What Pieria doesn't decode, HE-AAC (Apple's encoder; ffmpeg's has no SBR), and PCM in MP4's
@@ -97,7 +102,7 @@ for file in flac.flac flac.mka flac.mp4 pcm.wav pcm-rf64.wav pcm.aiff pcm-float.
   pcm-four.mka pcm.mov pcm-in24.mov pcm.m2ts ac3.ac3 ac3.mka ac3.mp4 ac3.ts eac3.eac3 \
   eac3.mka eac3.mp4 eac3.ts dts.dts dts.mka dts.mp4 dts.ts vorbis.ogg vorbis.mka flac.oga \
   mp3.mp3 mp3.mka mp3.mp4 mp3.ts mp3-22k.ts mp2.mp2 mp2.mka mp2.mp4 mp2.ts aac.aac aac.m4a aac-apple.m4a aac.mka aac.ts \
-  alac.m4a alac.mka alac-apple.m4a; do
+  alac.m4a alac.mka alac-apple.m4a wavpack.wv wavpack.mka wavpack-float.wv; do
   samples=$(ffmpeg -hide_banner -loglevel error -i "$file" -map 0:a:0 -f s32le - | wc -c)
   channels=$(ffprobe -v error -select_streams a:0 -show_entries stream=channels -of default=nw=1:nk=1 "$file" | head -n 1)
   ebur128=$(ffmpeg -hide_banner -nostats -loglevel error -i "$file" -map 0:a:0 \

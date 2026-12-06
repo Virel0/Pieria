@@ -82,7 +82,7 @@ pub(crate) fn audio(codec: &Codec, setup: Setup<'_>, frames: &[&[u8]], c: Contai
     // Lossy codecs have no bit depth, whatever the container's field says.
     if matches!(
         codec,
-        Codec::Pcm | Codec::Flac | Codec::Alac | Codec::TrueHd | Codec::Dts
+        Codec::Pcm | Codec::Flac | Codec::Alac | Codec::WavPack | Codec::TrueHd | Codec::Dts
     ) {
         a.bit_depth = a.bit_depth.or(c.bit_depth);
     }

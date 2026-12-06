@@ -38,6 +38,7 @@ pieria-resample = { path = "../crates/pieria-resample" }
 pieria-subs = { path = "../crates/pieria-subs" }
 pieria-ts = { path = "../crates/pieria-ts" }
 pieria-vorbis = { path = "../crates/pieria-vorbis" }
+pieria-wavpack = { path = "../crates/pieria-wavpack" }
 serde_json = "=1.0.154"
 
 [[bin]]
@@ -253,6 +254,13 @@ bench = false
 [[bin]]
 name = "opus_silk"
 path = "fuzz_targets/opus_silk.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wavpack"
+path = "fuzz_targets/wavpack.rs"
 test = false
 doc = false
 bench = false

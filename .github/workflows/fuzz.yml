@@ -32,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [aac, ac3, ac3_threads, alac, audio, bit_reader, core, dts, flac, flac_encode, flac_simd, flac_threads, headers, inflate, loudness, mkv, mp3, mp3_twins, mp4, ogg, opus_celt, opus_packet, opus_range, opus_silk, pcm, probe, remux, resample, subs, ts, vorbis]
+        target: [aac, ac3, ac3_threads, alac, audio, bit_reader, core, dts, flac, flac_encode, flac_simd, flac_threads, headers, inflate, loudness, mkv, mp3, mp3_twins, mp4, ogg, opus_celt, opus_packet, opus_range, opus_silk, pcm, probe, remux, resample, subs, ts, vorbis, wavpack]
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -66,7 +66,7 @@ jobs:
         # Targets with test files start from them, so they reach deep into real data at once.
         # The probe has none of its own, so it starts from the files of the crates it reads with;
         # the FLAC encoder starts from the FLAC files, read as PCM, for long inputs at once.
-        if: contains(fromJSON('["aac", "alac", "audio", "ac3", "dts", "flac", "flac_encode", "headers", "inflate", "mkv", "mp3", "mp4", "ogg", "pcm", "probe", "remux", "subs", "ts", "vorbis"]'), matrix.target)
+        if: contains(fromJSON('["aac", "alac", "audio", "ac3", "dts", "flac", "flac_encode", "headers", "inflate", "mkv", "mp3", "mp4", "ogg", "pcm", "probe", "remux", "subs", "ts", "vorbis", "wavpack"]'), matrix.target)
         env:
           TARGET: ${{ matrix.target }}
         run: |

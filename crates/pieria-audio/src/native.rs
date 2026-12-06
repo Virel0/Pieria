@@ -1,7 +1,7 @@
-//! Files that are one audio stream with no container around it: FLAC, WAV and AIFF files, and
-//! raw AC-3, E-AC-3, DTS and AAC (ADTS) streams.
+//! Files that are one audio stream with no container around it: FLAC, WAV, AIFF and WavPack
+//! files, and raw AC-3, E-AC-3, DTS and AAC (ADTS) streams.
 
-use pieria_core::{Error, Limits, Source};
+use pieria_core::{Error, Limits, Source, Threads};
 use pieria_pcm::Audio;
 
 use crate::frames::{AHEAD, ByteStream, Frames, Tally};
@@ -32,6 +32,22 @@ pub(crate) fn pcm<S: Source + ?Sized>(
     let mut order = file.order.clone();
     order.resize(usize::from(file.channels), 0);
     pieria_pcm::each_block(source, &file, limits, |audio| sink.send(audio, &order))?;
+    Ok(())
+}
+
+/// A WavPack file, its frames decoded on `threads` threads, its speakers as its channel mask
+/// gives them.
+pub(crate) fn wavpack<S: Source + Sync + ?Sized>(
+    source: &S,
+    limits: &Limits,
+    threads: Threads,
+    sink: &mut Sink<'_, '_>,
+) -> Result<(), Error> {
+    let mut layout = None;
+    pieria_wavpack::each_frame_threaded(source, limits, threads, |frame| {
+        let (audio, order) = crate::frames::wavpack_audio(frame, &mut layout);
+        sink.send(&audio, order)
+    })?;
     Ok(())
 }
 
@@ -78,6 +94,8 @@ pub(crate) enum Native {
     Mp1,
     /// An ADTS frame: AAC with a header on each frame.
     Aac,
+    /// A WavPack block.
+    WavPack,
 }
 
 impl Native {
@@ -113,6 +131,7 @@ impl Native {
             | [b'B', b'W', b'6', b'4', ..]
             | [b'F', b'O', b'R', b'M', ..] => Some(Self::Pcm),
             [0x0B, 0x77, ..] => Some(Self::Ac3),
+            [b'w', b'v', b'p', b'k', ..] => Some(Self::WavPack),
             [0x7F, 0xFE, 0x80, 0x01, ..] | [0x64, 0x58, 0x20, 0x25, ..] => Some(Self::Dts),
             // ADTS's sync word and its two bits after the ID clear; MPEG audio sets them
             // (`docs/observations/aac-setup-data.md`).
@@ -171,11 +190,12 @@ impl Native {
         Ok((at + length as u64, trim))
     }
 
-    pub(crate) fn decode<S: Source + ?Sized>(
+    pub(crate) fn decode<S: Source + Sync + ?Sized>(
         self,
         source: &S,
         start: u64,
         limits: &Limits,
+        threads: Threads,
         sink: &mut Sink<'_, '_>,
     ) -> Result<(), Error> {
         match self {
@@ -185,6 +205,7 @@ impl Native {
             Self::Dts => raw(source, Frames::dts(), start, limits, sink),
             Self::Mp3 | Self::Mp2 | Self::Mp1 => raw(source, Frames::mp3(), start, limits, sink),
             Self::Aac => raw(source, Frames::adts(), start, limits, sink),
+            Self::WavPack => wavpack(source, limits, threads, sink),
         }
     }
 }

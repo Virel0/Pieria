@@ -52,3 +52,12 @@ fn alac_names_its_speakers_only_in_the_described_order() {
     let config = pieria_alac::Config::parse(&cookie).unwrap();
     assert_eq!(alac(&config), unknown(8));
 }
+
+#[test]
+fn wavpack_names_speakers_by_its_mask() {
+    use pieria_probe::speakers::LFE1;
+    assert_eq!(wavpack(0x3F, 6), [L, R, C, LFE1, LS, RS]);
+    assert_eq!(wavpack(0, 1), [C]);
+    assert_eq!(wavpack(0, 2), [L, R]);
+    assert_eq!(wavpack(0, 3), unknown(3));
+}
