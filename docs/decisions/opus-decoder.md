@@ -40,11 +40,23 @@ error correction) are left out.
 A `StreamDecoder` decodes a track as a container gives it (RFC 7845): each packet's streams, all
 but the last self-delimited, mapped to the output channels by the header's mapping for families
 0, 1 and 255 (5.1.1), in the mapping's order (Vorbis's for family 1); a channel mapped to 255 is
-silent, and streams of different lengths in one packet are an error. It applies the header's
+silent, and streams of different lengths in one packet are an error. A packet is split into its
+streams' parts before any stream decodes, so a packet that doesn't split is an error no stream
+decodes; a stream that fails to decode its part is an error too, after every stream has decoded
+its own. `decode_threaded` decodes the streams of a track on several threads at once
+(`threads.md`). It applies the header's
 output gain and drops its pre-skip from the start, and again after a reset, as 4.6 asks after a
 seek. Ambisonics (family 2 and 3) are unsupported. Trimming the padding at a stream's end is left
 to the host, which knows it from the container (Matroska's `DiscardPadding`, MP4's edit list,
 Ogg's granule positions).
+
+The arithmetic is laid out for speed where the result stays what the reference computes: the
+PVQ walk from a codeword index to pulses (4.3.4.2) takes four steps at a time against sums of
+the codebook table and uses the reference's closed forms once two dimensions, one pulse or none
+are left, decoding exactly what one step at a time does (a test and the `opus_twins` fuzz target
+compare the two); the inverse MDCT's FFT splits its 60 times a power of two points as 3 by 5 by
+twos and fours, outermost first, and works on four values at a time. The FFT's different order
+of operations moves the output by at most 1.8e-7 from the one-at-a-time FFT's.
 
 The 12 test vectors of RFC 8251 are fetched by `crates/pieria-opus/tests/vectors/fetch.sh` into
 an ignored folder, pinned by the archive's SHA-256, and checked with RFC 6716's quality measure
@@ -59,5 +71,9 @@ coder, allocation and PVQ), which the vectors' final ranges confirm; the floatin
 arithmetic is what the reference's own float decoder passes the vectors with. Planar `f32` is
 what `docs/decisions/pcm-output.md` asks of lossy decoders. Leaving the phase inversion out of a
 mono mix avoids holes in bands that intensity stereo codes out of phase, as RFC 8251 explains.
+The speed rule (`speed-and-memory.md`) asks for ffmpeg's speed: the walk and the FFT were most of
+the decoding time, and a surround track's streams can only all go at once on threads of their
+own. Splitting a packet before any stream decodes it, and letting every stream decode its part
+when one fails, is what lets one thread and several decode alike.
 
-Date: 2026-12-05
+Date: 2026-12-06

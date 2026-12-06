@@ -11,6 +11,7 @@
     reason = "a command-line tool for tests"
 )]
 
+use std::fs::File;
 use std::io::Write;
 use std::ops::ControlFlow;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
@@ -37,9 +38,11 @@ enum Track {
     Mkv(pieria_mkv::Matroska),
 }
 
-fn open(data: &[u8]) -> (OpusConfig, Track) {
+fn open(data: &File) -> (OpusConfig, Track) {
     let limits = Limits::default();
-    if data.get(4..8) == Some(b"ftyp") {
+    let mut head = [0; 8];
+    pieria_core::read_exact_at(data, 0, &mut head).unwrap();
+    if &head[4..] == b"ftyp" {
         let movie = pieria_mp4::read(data, &limits).unwrap();
         let config = parse_dops(movie.tracks[0].entries[0].atom(b"dOps").unwrap()).unwrap();
         (config, Track::Mp4(movie))
@@ -51,7 +54,7 @@ fn open(data: &[u8]) -> (OpusConfig, Track) {
 }
 
 /// Hands each packet of `track` to `put`, until it says to stop.
-fn read(data: &[u8], track: &Track, put: &mut dyn FnMut(Vec<u8>) -> bool) -> Result<(), Error> {
+fn read(data: &File, track: &Track, put: &mut dyn FnMut(Vec<u8>) -> bool) -> Result<(), Error> {
     let limits = Limits::default();
     let mut give = |packet| {
         Ok(if put(packet) {
@@ -105,7 +108,8 @@ fn write(
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let data = std::fs::read(&args[1]).unwrap();
+    // Read from the file as the container readers ask, as a host would.
+    let data = File::open(&args[1]).unwrap();
     let out = std::fs::File::create(&args[2]).unwrap();
     let threads = args
         .get(3)
