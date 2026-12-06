@@ -64,6 +64,26 @@ fn v(n: usize, k: usize) -> u32 {
         .unwrap_or(u32::MAX)
 }
 
+/// For each `rest` below [`MAX_N`] and `k` up to [`MAX_K`], in rows of `MAX_K + 1`: the
+/// codewords whose next dimension is positive or zero, U(rest + 1, k + 1) = (V(rest, k) +
+/// V(rest + 1, k)) / 2, and where the walk for its magnitude starts, that less V(rest, k).
+/// Built once, from [`codebook_sizes`]; entries past the codebooks a frame can code are
+/// meaningless but never read.
+fn sign_bounds() -> &'static [(u32, u32)] {
+    static TABLE: std::sync::OnceLock<Vec<(u32, u32)>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let v = codebook_sizes();
+        let at = |n: usize, k: usize| u64::from(v.get(n * ROW + PAD + k).copied().unwrap_or(0));
+        (0..MAX_N)
+            .flat_map(|rest| (0..=MAX_K).map(move |k| (rest, k)))
+            .map(|(rest, k)| {
+                let u = ((at(rest, k) + at(rest + 1, k)) >> 1) as u32;
+                (u, u.wrapping_sub(at(rest, k) as u32))
+            })
+            .collect()
+    })
+}
+
 /// Decodes a codeword of `k` pulses in `y.len()` dimensions into `y` (4.3.4.2). Gives false if
 /// the codebook is too large to code, which the allocation never asks for; `y` is then left at
 /// zero.
@@ -82,6 +102,7 @@ pub(super) fn decode_pulses(rd: &mut RangeDecoder<'_>, y: &mut [i32], k: usize) 
     }
     // Every V below is at most V(n, k), so none is saturated.
     let table = codebook_sizes();
+    let bounds = sign_bounds();
     let mut i = rd.uint(total);
     let mut k = k;
     let mut j = 0;
@@ -91,11 +112,10 @@ pub(super) fn decode_pulses(rd: &mut RangeDecoder<'_>, y: &mut [i32], k: usize) 
         };
         let rest = n - j - 1;
         let at = rest * ROW + PAD;
-        // V(rest + 1, k) and V(rest, k): the codewords with this dimension positive or zero
-        // number half their sum.
-        let up = table.get(at + ROW + k).copied().unwrap_or(0);
-        let here = table.get(at + k).copied().unwrap_or(0);
-        let p = ((u64::from(here) + u64::from(up)) >> 1) as u32;
+        let (p, start) = bounds
+            .get(rest * (MAX_K + 1) + k)
+            .copied()
+            .unwrap_or((0, 0));
         let negative = i >= p;
         if negative {
             i -= p;
@@ -107,7 +127,7 @@ pub(super) fn decode_pulses(rd: &mut RangeDecoder<'_>, y: &mut [i32], k: usize) 
         // a time without a branch each, from the four values below k: the sums only grow, so
         // the steps taken are the sums below the gap. A valid index ends the walk by k = 0, so
         // the zeros before the row change nothing.
-        let mut gap = i64::from(p - here) - i64::from(i);
+        let mut gap = i64::from(start) - i64::from(i);
         while let Some(&[v4, v3, v2, v1, _]) = table
             .get(at + k - PAD..=at + k)
             .and_then(|w| <&[u32; 5]>::try_from(w).ok())
@@ -149,7 +169,11 @@ fn one_pulse(y: &mut [i32], i: u32) {
     let d = y.len();
     y.fill(0);
     let i = i as usize;
-    let (at, pulse) = if i < d { (i, 1) } else { ((2 * d).saturating_sub(1 + i), -1) };
+    let (at, pulse) = if i < d {
+        (i, 1)
+    } else {
+        ((2 * d).saturating_sub(1 + i), -1)
+    };
     if let Some(v) = y.get_mut(at) {
         *v = pulse;
     }
@@ -237,9 +261,7 @@ pub(super) struct Scratch {
 
 impl Default for Scratch {
     fn default() -> Self {
-        Self {
-            pulses: [0; MAX_N],
-        }
+        Self { pulses: [0; MAX_N] }
     }
 }
 
