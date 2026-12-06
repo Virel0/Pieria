@@ -19,8 +19,9 @@ gives for them.
   AudioToolbox's output runs ahead of ffmpeg's untrimmed output (`mp3-layout.md`): both leave
   out the same decoder delay.
 
-Pieria trims the same way where the name starts `LAME` or `Lavc`; other names' bytes there
-weren't observed, so their files aren't trimmed. In Matroska and MP4, `pieria-audio` cuts MP3 as
+Pieria trims the same way where the name starts `LAME` or `Lavc`, and where it is `Pieria`, its
+own encoder's, which writes these fields in the same places (`mp3-writing.md`); other names' bytes
+there weren't observed, so their files aren't trimmed. In Matroska and MP4, `pieria-audio` cuts MP3 as
 it cuts other codecs there, MP4's last frame to the sample tables' time as for AC-3, and gives the
 same sample counts as ffmpeg (its file tests, 16,000 samples from each of ffmpeg's MP3 file,
 Matroska and MP4 of the same 0.5 s at 32 kHz).

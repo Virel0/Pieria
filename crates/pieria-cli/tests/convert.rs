@@ -196,7 +196,7 @@ fn says_by_its_status_what_it_cant_convert() {
         flac.as_os_str(),
         out.as_os_str(),
         "--to".as_ref(),
-        "mp3".as_ref(),
+        "wma".as_ref(),
     ]);
     assert_eq!(ran.status.code(), Some(4));
 }

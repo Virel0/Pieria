@@ -68,6 +68,14 @@ settings the encoder refuses, such as a bit rate AC-3 doesn't have, status 2. Fr
 the threads given (`threads.md`), with the same bytes as on one. Transport streams aren't written:
 `pieria-ts` writes HLS chunks whose program clock rides on H.264 video.
 
+`pieria convert [--threads N] FILE OUT --to mp3 [--bitrate KBPS] [--channels 1|2] [--tag
+KEY=VALUE]...` writes the first audio stream as an MP3 file at OUT (`mp3-conversion.md`): its rate
+the nearest MP3 has, its bit rate in kbit/s the nearest the rate takes (LAME's default when not
+given), more than two channels folded into stereo, an ID3v2.4 tag with the tags given and an Info
+frame with the encoder's delay and padding. Frames are made on the threads given, with the same
+bytes as on one. A stream Pieria doesn't decode, or fewer channels than `--channels` asks for,
+gives status 4.
+
 `pieria silence [--threads N] [--noise LEVEL] [--duration SECONDS] FILE [STREAM]` prints an audio
 stream's silences as ffmpeg's `silencedetect` finds them, as one line of JSON (`silence.md`).
 

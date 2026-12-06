@@ -3,15 +3,17 @@
 //! quality, how the input is cut into blocks, how many threads), and decodes every frame with
 //! the crate's decoder: nothing panics, every frame decodes to the settings' rate and channels,
 //! a constant bit rate's frames have its bytes, there are as many frames as the samples and the
-//! delay need, the samples come out finite, and several threads make the same frames as one.
+//! delay need, the samples come out finite, several threads make the same frames as one, and the
+//! Info frame for the stream reads back as trimming it to the samples given.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use pieria_core::audio::FloatBlock;
 use pieria_core::{Limits, Threads};
+use pieria_mp3::encoder::info::{self, Stream};
 use pieria_mp3::encoder::{DELAY, Rate, Settings, Stereo};
-use pieria_mp3::{Decoder, Encoder, Header};
+use pieria_mp3::{Decoder, Encoder, Header, Info};
 
 const RATES: [u32; 9] = [44_100, 48_000, 32_000, 22_050, 24_000, 16_000, 11_025, 12_000, 8000];
 
@@ -91,4 +93,14 @@ fuzz_target!(|data: &[u8]| {
         assert_eq!(decoded.len, step);
         assert!(decoded.samples.iter().all(|s| s.is_finite()));
     }
+    let stream = Stream {
+        frames: frames.iter().map(|f| f.len() as u32).collect(),
+        samples: len as u64,
+    };
+    let frame = info::frame(&settings, &stream);
+    assert_eq!(frame.len(), info::length(&settings));
+    assert_eq!(Header::parse(&frame).unwrap().frame_length(), frame.len());
+    let read = Info::parse(&frame).unwrap();
+    assert_eq!(read.frames, Some(frames.len() as u32));
+    assert_eq!(read.trim(frames.len() as u64, step as u64), Some((DELAY as u64, len as u64)));
 });

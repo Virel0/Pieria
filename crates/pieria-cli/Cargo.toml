@@ -22,6 +22,7 @@ pieria-downmix = { path = "../pieria-downmix" }
 pieria-fmp4 = { path = "../pieria-fmp4" }
 pieria-loudness = { path = "../pieria-loudness" }
 pieria-mkv = { path = "../pieria-mkv" }
+pieria-mp3 = { path = "../pieria-mp3" }
 pieria-mp4 = { path = "../pieria-mp4" }
 pieria-probe = { path = "../pieria-probe", features = ["serde"] }
 pieria-remux = { path = "../pieria-remux" }
