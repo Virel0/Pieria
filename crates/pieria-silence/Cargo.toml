@@ -1,0 +1,18 @@
+[package]
+name = "pieria-silence"
+description = "Finding stretches of silence in decoded audio, as ffmpeg's silencedetect does."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+pieria-core = { path = "../pieria-core" }
+
+[dev-dependencies]
+pieria-audio = { path = "../pieria-audio" }
+
+[lints]
+workspace = true

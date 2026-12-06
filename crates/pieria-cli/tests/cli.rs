@@ -431,3 +431,42 @@ fn lists_and_saves_a_videos_fonts() {
     let none = pieria(&["fonts".as_ref(), mp4.as_os_str()]);
     assert_eq!(none.stdout, b"[]\n");
 }
+
+#[test]
+fn prints_the_silences_silencedetect_finds() {
+    let path = file("pieria-silence", "s16.wav");
+    let out = pieria(&[
+        "silence".as_ref(),
+        "--noise".as_ref(),
+        "-30dB".as_ref(),
+        "--duration".as_ref(),
+        "0.05".as_ref(),
+        path.as_os_str(),
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    // ffmpeg's: silences from 0.15 to 0.65025, 0.75 to 0.95025 and 1.05 to the end, 1.3 s.
+    let starts: Vec<f64> = json["silences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["start"].as_f64().unwrap())
+        .collect();
+    assert_eq!(starts, [0.15, 0.75, 1.05]);
+    assert_eq!(json["silences"][0]["end"].as_f64(), Some(0.65025));
+    assert_eq!(json["silences"][2]["end"].as_f64(), Some(1.3));
+    assert_eq!(
+        (json["samples"].as_u64(), json["sample_rate"].as_u64()),
+        (Some(5200), Some(4000))
+    );
+    for bad in [
+        &["--noise", "0"][..],
+        &["--duration", "0"],
+        &["--noise", "loud"],
+    ] {
+        let mut args: Vec<&std::ffi::OsStr> = vec!["silence".as_ref()];
+        args.extend(bad.iter().map(std::ffi::OsStr::new));
+        args.push(path.as_os_str());
+        assert_eq!(pieria(&args).status.code(), Some(2), "{bad:?}");
+    }
+}

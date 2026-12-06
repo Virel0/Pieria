@@ -191,6 +191,7 @@ dependencies = [
  "pieria-probe",
  "pieria-remux",
  "pieria-resample",
+ "pieria-silence",
  "pieria-subs",
  "serde",
  "serde_json",
@@ -364,6 +365,14 @@ version = "0.0.0"
 dependencies = [
  "pieria-core",
  "rubato",
+]
+
+[[package]]
+name = "pieria-silence"
+version = "0.0.0"
+dependencies = [
+ "pieria-audio",
+ "pieria-core",
 ]
 
 [[package]]
