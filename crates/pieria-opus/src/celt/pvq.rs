@@ -68,11 +68,11 @@ fn v(n: usize, k: usize) -> u32 {
 /// the codebook is too large to code, which the allocation never asks for; `y` is then left at
 /// zero.
 ///
-/// Each dimension but the last two takes its sign from where the index falls against
-/// U(rest + 1, k + 1), the codewords whose dimension is positive or zero, and its magnitude
-/// by walking down V(rest, k) from the pulses left, `rest` being the dimensions after it. The
-/// last two dimensions have closed forms, as the reference's `cwrsi2` and `cwrsi1` decode
-/// them: the walk would take one step per pulse there.
+/// Each dimension takes its sign from where the index falls against U(rest + 1, k + 1), the
+/// codewords whose dimension is positive or zero, and its magnitude by walking down
+/// V(rest, k) from the pulses left, `rest` being the dimensions after it. Once one pulse or
+/// none is left, or two dimensions, what remains has a closed form: the walk would take a step
+/// per dimension or per pulse there.
 pub(super) fn decode_pulses(rd: &mut RangeDecoder<'_>, y: &mut [i32], k: usize) -> bool {
     let n = y.len();
     let total = v(n, k);
@@ -84,41 +84,43 @@ pub(super) fn decode_pulses(rd: &mut RangeDecoder<'_>, y: &mut [i32], k: usize) 
     let table = codebook_sizes();
     let mut i = rd.uint(total);
     let mut k = k;
-    let (head, tail) = y.split_at_mut(n.saturating_sub(2));
-    for (j, out) in head.iter_mut().enumerate() {
+    let mut j = 0;
+    while j + 2 < n && k > 1 {
+        let Some(out) = y.get_mut(j) else {
+            break;
+        };
         let rest = n - j - 1;
         let at = rest * ROW + PAD;
         // V(rest + 1, k) and V(rest, k): the codewords with this dimension positive or zero
         // number half their sum.
         let up = table.get(at + ROW + k).copied().unwrap_or(0);
         let here = table.get(at + k).copied().unwrap_or(0);
-        let mut p = ((u64::from(here) + u64::from(up)) >> 1) as u32;
+        let p = ((u64::from(here) + u64::from(up)) >> 1) as u32;
         let negative = i >= p;
         if negative {
             i -= p;
         }
         let k0 = k;
-        p -= here;
-        // The walk four steps at a time, without a branch each: the bounds fall while they are
-        // above the index, and once one isn't, those after aren't either (they only fall, and
-        // saturate at 0), so the steps taken are the bounds above it. A valid index ends the
-        // walk by k = 0, so the zeros before the row change nothing.
+        // The walk down V(rest, k - 1), V(rest, k - 2), ... takes a step while the bound,
+        // starting at p - V(rest, k) and less each value in turn, is above the index: while
+        // `gap`, the bound less the index, is above the sum of the values passed. Four steps at
+        // a time without a branch each, from the four values below k: the sums only grow, so
+        // the steps taken are the sums below the gap. A valid index ends the walk by k = 0, so
+        // the zeros before the row change nothing.
+        let mut gap = i64::from(p - here) - i64::from(i);
         while let Some(&[v4, v3, v2, v1, _]) = table
             .get(at + k - PAD..=at + k)
             .and_then(|w| <&[u32; 5]>::try_from(w).ok())
         {
-            let q1 = p.saturating_sub(v1);
-            let q2 = q1.saturating_sub(v2);
-            let q3 = q2.saturating_sub(v3);
-            let q4 = q3.saturating_sub(v4);
-            let mut steps = 0;
-            let mut next = p;
-            for (from, to) in [(p, q1), (q1, q2), (q2, q3), (q3, q4)] {
-                let more = from > i;
-                steps += usize::from(more);
-                next = if more { to } else { next };
-            }
-            p = next;
+            let (v1, v2, v3, v4) = (i64::from(v1), i64::from(v2), i64::from(v3), i64::from(v4));
+            let (s1, s2) = (v1, v1 + v2);
+            let s3 = s2 + v3;
+            let taken = [(0, v1), (s1, v2), (s2, v3), (s3, v4)].map(|(sum, v)| (gap > sum, v));
+            let steps = taken.iter().filter(|(more, _)| *more).count();
+            gap -= taken
+                .iter()
+                .map(|&(more, v)| if more { v } else { 0 })
+                .sum::<i64>();
             k = k.saturating_sub(steps);
             if steps < 4 {
                 break;
@@ -126,10 +128,31 @@ pub(super) fn decode_pulses(rd: &mut RangeDecoder<'_>, y: &mut [i32], k: usize) 
         }
         let mag = (k0 - k) as i32;
         *out = if negative { -mag } else { mag };
-        i -= p;
+        // The index left: what the steps passed, less the gap.
+        i = u32::try_from(-gap).unwrap_or(0);
+        j += 1;
     }
-    last_two(tail, k, i);
+    let rest = y.get_mut(j..).unwrap_or_default();
+    match k {
+        0 => rest.fill(0),
+        1 => one_pulse(rest, i),
+        _ => last_two(rest, k, i),
+    }
     true
+}
+
+/// The rest of a codeword with one pulse left, from index `i`: at each dimension, index 0 is
+/// the pulse there, positive, and the last index, 2 d - 1 for `d` dimensions left, the pulse
+/// there, negative (V(d, 1) = 2 d); the others go on to the next dimension, one less. So the
+/// pulse is positive at `i` below `d`, and negative at `2 d - 1 - i` from there.
+fn one_pulse(y: &mut [i32], i: u32) {
+    let d = y.len();
+    y.fill(0);
+    let i = i as usize;
+    let (at, pulse) = if i < d { (i, 1) } else { ((2 * d).saturating_sub(1 + i), -1) };
+    if let Some(v) = y.get_mut(at) {
+        *v = pulse;
+    }
 }
 
 /// The last one or two dimensions of a codeword of `k` pulses from index `i` (`cwrsi2`,
@@ -169,11 +192,15 @@ pub(super) fn unquant(
     scratch: &mut Scratch,
 ) -> u32 {
     let n = x.len();
-    let iy = &mut scratch.pulses;
-    iy.clear();
-    iy.resize(n, 0);
+    let Some(iy) = scratch.pulses.get_mut(..n) else {
+        // No band is this wide: as a codebook too large to code, a shape of zeros.
+        x.fill(0.0);
+        return collapse_mask(&[], b);
+    };
     decode_pulses(rd, iy, k);
-    let ryy: f32 = iy.iter().map(|&v| (v * v) as f32).sum();
+    // A sum of squared pulses is an integer below 2^24 (at most 128 pulses), so summing in
+    // integers gives exactly the float sum, in any order.
+    let ryy = iy.iter().map(|&v| v * v).sum::<i32>() as f32;
     let g = if ryy > 0.0 {
         (1.0 / ryy.sqrt()) * gain
     } else {
@@ -202,9 +229,18 @@ fn collapse_mask(iy: &[i32], b: usize) -> u32 {
 }
 
 /// Buffers [`unquant`] reuses.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub(super) struct Scratch {
-    pulses: Vec<i32>,
+    /// A codeword's pulses, as many as the widest band has dimensions.
+    pulses: [i32; MAX_N],
+}
+
+impl Default for Scratch {
+    fn default() -> Self {
+        Self {
+            pulses: [0; MAX_N],
+        }
+    }
 }
 
 /// Scales `x` to the norm `gain` (`renormalise_vector`).
