@@ -233,6 +233,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pieria-compress"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
+]
+
+[[package]]
 name = "pieria-core"
 version = "0.0.0"
 
@@ -279,6 +286,7 @@ dependencies = [
  "pieria-alac",
  "pieria-audio",
  "pieria-bits",
+ "pieria-compress",
  "pieria-core",
  "pieria-downmix",
  "pieria-dts",

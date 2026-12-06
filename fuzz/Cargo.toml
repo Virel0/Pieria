@@ -19,6 +19,7 @@ pieria-ac3 = { path = "../crates/pieria-ac3" }
 pieria-alac = { path = "../crates/pieria-alac" }
 pieria-audio = { path = "../crates/pieria-audio" }
 pieria-bits = { path = "../crates/pieria-bits" }
+pieria-compress = { path = "../crates/pieria-compress" }
 pieria-core = { path = "../crates/pieria-core" }
 pieria-downmix = { path = "../crates/pieria-downmix" }
 pieria-dts = { path = "../crates/pieria-dts" }
@@ -73,6 +74,13 @@ bench = false
 [[bin]]
 name = "bit_reader"
 path = "fuzz_targets/bit_reader.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "compress"
+path = "fuzz_targets/compress.rs"
 test = false
 doc = false
 bench = false
