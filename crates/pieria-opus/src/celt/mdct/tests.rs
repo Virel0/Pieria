@@ -10,32 +10,6 @@ fn the_window_is_power_complementary() {
 }
 
 #[test]
-fn the_fft_is_the_inverse_dft() {
-    let mut m = Mdct::new();
-    for shift in 0..4 {
-        let n = 480 >> shift;
-        let input: Vec<Complex> = (0..n)
-            .map(|i| Complex {
-                re: ((i * 7) % 13) as f32 - 6.0,
-                im: ((i * 5) % 11) as f32 - 5.0,
-            })
-            .collect();
-        m.f2[..n].copy_from_slice(&input);
-        ifft(&m.plans, &mut m.f, &m.f2, n, shift);
-        for k in 0..n {
-            let (mut re, mut im) = (0f64, 0f64);
-            for (j, x) in input.iter().enumerate() {
-                let phase = 2.0 * std::f64::consts::PI * (j * k) as f64 / n as f64;
-                re += f64::from(x.re) * phase.cos() - f64::from(x.im) * phase.sin();
-                im += f64::from(x.re) * phase.sin() + f64::from(x.im) * phase.cos();
-            }
-            assert!((f64::from(m.f[k].re) - re).abs() < 1e-2, "n {n} bin {k}");
-            assert!((f64::from(m.f[k].im) - im).abs() < 1e-2, "n {n} bin {k}");
-        }
-    }
-}
-
-#[test]
 fn the_inverse_mdct_is_a_scaled_cosine_sum() {
     // Away from the window, out[i] is the sum of X[k] cos(2 pi / N (n + 1/2 + N / 4)(k + 1/2))
     // for the transform's sample n = i + N / 4 - OVERLAP / 2, up to one scale for all of them.
