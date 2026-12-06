@@ -198,11 +198,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "pieria-alac"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
+]
+
+[[package]]
 name = "pieria-audio"
 version = "0.0.0"
 dependencies = [
  "pieria-aac",
  "pieria-ac3",
+ "pieria-alac",
  "pieria-core",
  "pieria-dts",
  "pieria-flac",
@@ -259,6 +267,7 @@ dependencies = [
  "libfuzzer-sys",
  "pieria-aac",
  "pieria-ac3",
+ "pieria-alac",
  "pieria-audio",
  "pieria-bits",
  "pieria-core",

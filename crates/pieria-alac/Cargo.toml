@@ -1,0 +1,19 @@
+[package]
+name = "pieria-alac"
+description = "Decoding ALAC (Apple Lossless) audio to PCM, from Apple's setup data description and observation."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+pieria-core = { path = "../pieria-core" }
+
+[dev-dependencies]
+pieria-mkv = { path = "../pieria-mkv" }
+pieria-mp4 = { path = "../pieria-mp4" }
+
+[lints]
+workspace = true

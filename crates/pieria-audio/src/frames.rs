@@ -34,6 +34,8 @@ pub(crate) enum Frames {
     /// AAC frames, each overlapped with the one before: raw ones from MP4 or Matroska, whose
     /// decoder the setup data made, or ADTS frames, whose decoder their first header makes.
     Aac(Box<AacFrames>),
+    /// ALAC frames, each whole in a packet.
+    Alac(Box<pieria_alac::Decoder>, Vec<u32>),
 }
 
 /// An AAC stream's decoder, once made, whether its frames are ADTS, and the speakers of its
@@ -110,6 +112,12 @@ impl Frames {
         })))
     }
 
+    /// A decoder of ALAC frames, for the stream the cookie `config` describes.
+    pub(crate) fn alac(config: pieria_alac::Config, limits: &Limits) -> Self {
+        let order = speakers::alac(&config);
+        Self::Alac(Box::new(pieria_alac::Decoder::new(config, *limits)), order)
+    }
+
     /// Decodes the frames one container packet holds and sends them on. A frame that doesn't
     /// decode is stepped over with the rest of its packet, as a damaged packet is, and counted;
     /// one that uses what Pieria doesn't decode stops the stream.
@@ -161,25 +169,7 @@ impl Frames {
                 let audio = decoder.decode(data)?;
                 Ok(sink.send(&audio, speakers).map(|flow| (flow, data.len())))
             }
-            Self::BluRay(decoder, layout) => {
-                let header = pieria_headers::lpcm_bluray::parse_header(data)?;
-                let code = header.channel_code;
-                if layout.as_ref().is_none_or(|(c, _)| *c != code) {
-                    let order = speakers::blu_ray(code).ok_or(Error::Unsupported {
-                        at: 0,
-                        what: "Blu-ray LPCM 7.1, whose channel order wasn't observed",
-                    })?;
-                    *layout = Some((code, order));
-                }
-                let block = decoder.decode(data)?;
-                let order = layout
-                    .as_ref()
-                    .map(|(_, o)| o.as_slice())
-                    .unwrap_or_default();
-                Ok(sink
-                    .send(&Audio::Int(block), order)
-                    .map(|flow| (flow, data.len())))
-            }
+            Self::BluRay(decoder, layout) => blu_ray(decoder, layout, data, sink),
             Self::Ac3(decoder, layout) => {
                 let (frame, used) = decoder.decode(data)?;
                 let order = cached(layout, frame.locations);
@@ -246,8 +236,41 @@ impl Frames {
                     .send(&Audio::Float(block), speakers)
                     .map(|flow| (flow, used)))
             }
+            Self::Alac(decoder, speakers) => {
+                let block = decoder.decode(data)?;
+                Ok(sink
+                    .send(&Audio::Int(block), speakers)
+                    .map(|flow| (flow, data.len())))
+            }
         }
     }
+}
+
+/// Decodes a Blu-ray LPCM packet and sends it on, with the speakers of its channel code, worked
+/// out again only when the code changes.
+fn blu_ray(
+    decoder: &mut BluRayDecoder,
+    layout: &mut Option<(u8, Vec<u32>)>,
+    data: &[u8],
+    sink: &mut Sink<'_, '_>,
+) -> Result<Sent, Error> {
+    let header = pieria_headers::lpcm_bluray::parse_header(data)?;
+    let code = header.channel_code;
+    if layout.as_ref().is_none_or(|(c, _)| *c != code) {
+        let order = speakers::blu_ray(code).ok_or(Error::Unsupported {
+            at: 0,
+            what: "Blu-ray LPCM 7.1, whose channel order wasn't observed",
+        })?;
+        *layout = Some((code, order));
+    }
+    let block = decoder.decode(data)?;
+    let order = layout
+        .as_ref()
+        .map(|(_, o)| o.as_slice())
+        .unwrap_or_default();
+    Ok(sink
+        .send(&Audio::Int(block), order)
+        .map(|flow| (flow, data.len())))
 }
 
 /// The speakers of `locations`, worked out again only when they change.

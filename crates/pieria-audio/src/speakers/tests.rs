@@ -31,3 +31,24 @@ fn every_order_has_its_channel_count() {
     }
     assert_eq!(blu_ray(11), None);
 }
+
+#[test]
+fn alac_names_its_speakers_only_in_the_described_order() {
+    let mut cookie = [
+        0, 0, 0x10, 0, 0, 16, 40, 10, 14, 8, 0, 0xFF, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xAC, 0x44,
+    ]
+    .to_vec();
+    for channels in 1..=8u8 {
+        cookie[9] = channels;
+        let config = pieria_alac::Config::parse(&cookie).unwrap();
+        let order = alac(&config);
+        assert_eq!(order.len(), usize::from(channels));
+        assert!(order.iter().all(|&s| s != 0));
+    }
+    // A layout other than the description's for 8 channels (MPEG_7_1_B).
+    cookie.extend([0, 0, 0, 24]);
+    cookie.extend(b"chan");
+    cookie.extend([0, 0, 0, 0, 0, 0x80, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0]);
+    let config = pieria_alac::Config::parse(&cookie).unwrap();
+    assert_eq!(alac(&config), unknown(8));
+}

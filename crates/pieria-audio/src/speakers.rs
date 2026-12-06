@@ -1,7 +1,7 @@
 //! The speaker each decoded channel feeds, as one bit of a `pieria_probe::speakers` mask, or 0
 //! where the stream doesn't say.
 
-use pieria_probe::speakers::{C, CS, L, LFE1, LS, LSR, LSS, R, RS, RSR, RSS, from_ac3};
+use pieria_probe::speakers::{C, CS, L, LC, LFE1, LS, LSR, LSS, R, RC, RS, RSR, RSS, from_ac3};
 
 /// The speakers of the channels of an AC-3 or DTS frame whose channels are `locations`, a
 /// `pieria_headers::ac3::location` mask, in the order both decoders give them: by location bit,
@@ -73,6 +73,29 @@ pub(crate) fn aac(configuration: u8) -> Vec<u32> {
         7 => &[C, L, R, LSS, RSS, LSR, RSR, LFE1],
         _ => &[],
     };
+    order.to_vec()
+}
+
+/// The speakers of an ALAC stream's channels, in the order its frames code them: the order
+/// Apple's cookie description gives for the channel count, where the cookie carries no
+/// channel layout or the one the description lists for the count; unknown otherwise. The
+/// description's surrounds (Ls, Rs) are taken as the surround pair, its Cs as the back centre,
+/// and its Lc and Rc as the pair between the front centre and the front left and right.
+pub(crate) fn alac(config: &pieria_alac::Config) -> Vec<u32> {
+    let order: &[u32] = match config.channels {
+        1 => &[C],
+        2 => &[L, R],
+        3 => &[C, L, R],
+        4 => &[C, L, R, CS],
+        5 => &[C, L, R, LS, RS],
+        6 => &[C, L, R, LS, RS, LFE1],
+        7 => &[C, L, R, LS, RS, CS, LFE1],
+        8 => &[C, LC, RC, L, R, LS, RS, LFE1],
+        _ => &[],
+    };
+    if !config.default_order() || order.is_empty() {
+        return unknown(config.channels);
+    }
     order.to_vec()
 }
 

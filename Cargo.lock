@@ -133,11 +133,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "pieria-alac"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
+ "pieria-mkv",
+ "pieria-mp4",
+]
+
+[[package]]
 name = "pieria-audio"
 version = "0.0.0"
 dependencies = [
  "pieria-aac",
  "pieria-ac3",
+ "pieria-alac",
  "pieria-core",
  "pieria-dts",
  "pieria-flac",
