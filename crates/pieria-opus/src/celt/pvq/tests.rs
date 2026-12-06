@@ -68,3 +68,58 @@ fn collapse_masks_mark_blocks_with_pulses() {
     assert_eq!(collapse_mask(&[1, 0, 0, 0, 0, 0, 0, 2], 4), 0b1001);
     assert_eq!(collapse_mask(&[0, 0], 1), 1);
 }
+
+#[test]
+fn the_walk_matches_its_plain_twin() {
+    // Every index of the small codebooks, and four thousand spread over each larger one with
+    // the last, for up to 40 dimensions and 40 pulses.
+    let mut checked = 0u64;
+    for n in 1..=40 {
+        for k in 0..=40 {
+            let Some(total) = codewords(n, k) else {
+                continue;
+            };
+            let step = u64::from(total / 4096).max(1);
+            let indices = (0..u64::from(total)).step_by(step as usize);
+            for i in indices.chain([u64::from(total) - 1]) {
+                let i = i as u32;
+                let (mut fast, mut plain) = (vec![0; n], vec![0; n]);
+                pulses(&mut fast, k, i);
+                pulses_plainly(&mut plain, k, i);
+                assert_eq!(fast, plain, "n {n} k {k} index {i}");
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 1_000_000, "{checked}");
+}
+
+/// `exp_rotation1` as the reference writes it: each pair in turn, forwards then backwards.
+fn rotate_pairs_in_turn(x: &mut [f32], stride: usize, c: f32, s: f32) {
+    let len = x.len();
+    for i in 0..len.saturating_sub(stride) {
+        let (x1, x2) = (x[i], x[i + stride]);
+        x[i + stride] = c * x2 + s * x1;
+        x[i] = c * x1 - s * x2;
+    }
+    for i in (0..len.saturating_sub(2 * stride)).rev() {
+        let (x1, x2) = (x[i], x[i + stride]);
+        x[i + stride] = c * x2 + s * x1;
+        x[i] = c * x1 - s * x2;
+    }
+}
+
+#[test]
+fn rotation_passes_match_the_pairs_in_turn() {
+    let (c, s) = (0.8f32, 0.6f32);
+    for len in 1..60 {
+        for stride in 1..9 {
+            let original: Vec<f32> = (0..len).map(|i| ((i * 37) % 11) as f32 - 5.3).collect();
+            let (mut fast, mut plain) = (original.clone(), original);
+            rotate_pairs(&mut fast, stride, c, s);
+            rotate_pairs_in_turn(&mut plain, stride, c, s);
+            let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+            assert_eq!(bits(&fast), bits(&plain), "length {len}, stride {stride}");
+        }
+    }
+}
