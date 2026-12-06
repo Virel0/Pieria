@@ -117,9 +117,8 @@ class Prober:
         """The codes' sum in steps, per decoder, with whether the ruler landed: None for a
         decoder that dropped the frame."""
         if base not in self.calib:
-            self.calib[base] = read(self.book, self.zero_codes(), base, self.fzero, self.tzero,
-                                    self.ruler)
-        got = read(self.book, codes, base, self.fzero, self.tzero, self.ruler)
+            self.calib[base] = self.read(self.zero_codes(), base)
+        got = self.read(codes, base)
         out = {}
         for d, g in got.items():
             c = self.calib[base][d]
@@ -128,6 +127,10 @@ class Prober:
                 continue
             out[d] = ((g[0] - c[0]) / self.book.step, abs(g[1] - c[1]) / self.book.step < 1)
         return out
+
+    def read(self, codes, base):
+        """Each decoder's (last band, ruler) levels in dB (`read`)."""
+        return read(self.book, codes, base, self.fzero, self.tzero, self.ruler)
 
     def place(self, code):
         """The codes putting `code` in the last band, all others the all-zeros codeword."""
@@ -150,13 +153,15 @@ class Prober:
 def verdict(results):
     """'missed' when no decoder landed the ruler (one that dropped the frame didn't); None
     when only one did; otherwise the whole step both decoders read, or 'landed' when their
-    readings aren't the same whole step."""
+    readings aren't the same whole step or a prober couldn't read one (None)."""
     landed = [r is not None and r[1] for r in results.values()]
     if not any(landed):
         return "missed"
     if not all(landed):
         return None
     values = [r[0] for r in results.values()]
+    if any(v is None for v in values):
+        return "landed"
     whole = round(values[0])
     if all(abs(v - whole) < TOLERANCE for v in values):
         return whole
@@ -191,7 +196,7 @@ def estimate(prober, code, bases):
     """ffmpeg's reading of a codeword alone, at the first base where its ruler lands."""
     for base in bases:
         r = prober.sum(prober.place(code), base).get("aac")
-        if r is not None and r[1]:
+        if r is not None and r[1] and r[0] is not None:
             return round(r[0])
     return None
 
@@ -218,9 +223,12 @@ def chain(prober, code, guess, known):
     next envelope then cancels. Returns the value both decoders read, or None."""
     top, low = prober.top, prober.low
     after = bring_back(known, -guess)
-    base = min(max(-guess, low) + 2, top) if guess < 0 else max(top - guess - 1, low)
+    if hasattr(prober, "chain_base"):
+        base = prober.chain_base(guess)
+    else:
+        base = min(max(-guess, low) + 2, top) if guess < 0 else max(top - guess - 1, low)
     codes = prober.chain_codes(code, after) if after else None
-    if codes is None or base > top:
+    if codes is None or base is None or base > top:
         return None
     got = prober.sum(codes, base)
     sum_after = sum(known[c] for c in after)

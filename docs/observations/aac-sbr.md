@@ -73,19 +73,21 @@ After the header, or the 0 bit saying there's none:
    high.
 3. **Delta directions:** 1 bit per envelope, then 1 bit per noise floor. 0 codes the values
    across frequency, 1 across time from the one before. The crafted frames, of two and four
-   envelopes, have two noise floors.
+   envelopes, have two noise floors; those of one envelope have one.
 4. **Inverse filtering:** 2 bits per noise floor band.
 5. **Envelopes,** in order. Across frequency: the first band's value as a raw number, 7 bits in
    1.5 dB steps or 6 bits in 3 dB steps, then one codeword per further band. Across time: one
-   codeword per band.
-6. **Noise floors,** in order, across frequency in every crafted frame: 5 raw bits, then one
-   codeword per further noise band. With more than one band the frames used `0` for each, and
-   their envelopes landed; the noise floors' code books are for a later change.
-7. **Sinusoids:** a flag, 0 in every crafted frame.
+   codeword per band. A frame of class 0 with a single envelope is in 1.5 dB steps even when
+   the header says 3 dB: the noise floor probes use such frames, with a 7-bit raw value and
+   `00` for each further band, and land.
+6. **Noise floors,** in order. Across frequency: 5 raw bits, then one codeword per further
+   noise band. Across time: one codeword per band.
+7. **Sinusoids:** a flag; when set, one bit per high-resolution band, each adding a sinusoid
+   in its band. The noise floor probes set two.
 8. **Extended data:** a flag, 0 in every crafted frame.
 
-What follows the last two flags when they're set, the other frame classes, and a channel
-pair's data are for the changes that decode them.
+What follows the extended data flag when it's set is for the change that decodes parametric
+stereo.
 
 ### How the layout was confirmed
 
@@ -100,6 +102,61 @@ decoders, to within 0.3 of a step:
 AudioToolbox's rule on unread bytes checks the rest: every crafted frame's data, sized as
 recorded here, was taken.
 
+## Time grids
+
+Frame classes 1 to 3 were read in Apple's frames (below), with these fields after the class:
+
+- **Class 1:** 2 bits, then a 2-bit count n, n 2-bit fields, a pointer, and one frequency
+  resolution bit per envelope, n + 1 envelopes. The resolutions come from the last envelope
+  back: read first to last, 5 of Apple's frames overran or ended short.
+- **Class 2:** the same fields, the resolutions first envelope first.
+- **Class 3:** 2 bits, 2 bits, two 2-bit counts n0 and n1, n0 + n1 2-bit fields, a pointer and
+  a resolution bit for each of n0 + n1 + 1 envelopes.
+
+The pointer is as wide as the bits needed to write the envelope count. What the 2-bit fields
+and the pointer do to the envelopes' borders is for the change that decodes SBR.
+
+## Apple's frames
+
+`crates/pieria-aac/src/tables/sbr_syntax.py` makes mono HE-AAC ADTS files with Apple's encoder
+through ffmpeg (`-c:a aac_at -profile:a 4`): sine, noise, chirp and click sources, at output
+rates from 16000 to 96000 Hz but 64000, which it refuses, at 16, 32 and 64 kbit/s. It reads
+each frame's SBR data with the layout here, the code books in `aac-sbr-tables.md`, and band
+counts measured for each header it meets with the probes above. All 1,644 frames of the 96
+files end in their fill element's last byte:
+
+| Seen | Count |
+|---|---|
+| headers | 108 |
+| frame classes 0, 1, 2, 3 | 1,221, 192, 186, 45 |
+| envelopes across frequency, 1.5 dB and 3 dB steps | 921, 1,021 |
+| envelopes across time, 1.5 dB and 3 dB steps | 27, 776 |
+| frames with sinusoids | 186 |
+
+Apple's encoder sends a header in the first frame and again later; no frame had extended
+data.
+
+## A coupled channel pair
+
+A channel pair's SBR data starts with the same 1 bit, 0 here, then a coupling bit. With it set,
+as in every probe:
+
+1. one time grid, for both channels;
+2. the delta directions of the first channel, then of the second;
+3. one set of inverse filtering bits;
+4. the first channel's envelopes and noise floors, as a single channel's;
+5. the second channel's envelopes: each a balance, its raw value 5 bits in 3 dB steps or 6 in
+   1.5 dB steps, then codewords from the balance books (`aac-sbr-tables.md`), `0` for each
+   further band in the probes;
+6. the second channel's noise floors, 5 raw bits each here;
+7. each channel's sinusoid flag, then the extended data flag.
+
+**Balance.** Both channels take their level from the first channel's envelope. A balance raw
+value of 6 in 3 dB steps, or 12 in 1.5 dB steps, gives both channels the same level. Each step
+up raises the left channel over the right by 6.02 dB in 3 dB steps and by 3.01 dB in 1.5 dB
+steps, in both decoders within 0.1 dB, from 0 to 16 in 3 dB steps. AudioToolbox drops frames at
+24 and above in 3 dB steps (72 dB apart); ffmpeg decodes them.
+
 ## Envelope values
 
 - **Levels:** an envelope value raises its band's output by 3.0103 dB a step in 3 dB steps and
@@ -108,6 +165,9 @@ recorded here, was taken.
 - **Range:** ffmpeg drops SBR for a frame with a band below 0. AudioToolbox decodes such a band
   as 0. AudioToolbox drops a frame whose output peaks far above full scale, from about 35 steps
   of 3 dB on in these frames; ffmpeg doesn't.
+- **Noise floors:** in a band holding a sinusoid, the sinusoid stands above the rest of the band
+  by 3.01 dB more for each step the noise floor's value rises, from 11 to 30, in both decoders
+  within 0.05 dB. Below about 11 the sinusoid sinks into the band and a step reads short.
 
 ## Frequency bands
 
