@@ -16,7 +16,7 @@ use crate::tables::scale::{LONG_EDGES, PRETAB, SHORT_WIDTHS, SWITCHED_REGION0};
 const MOST: usize = 15 + 8191;
 
 /// |q|^(4/3) for every value.
-fn powers() -> &'static [f32] {
+pub(crate) fn powers() -> &'static [f32] {
     static POWERS: OnceLock<Vec<f32>> = OnceLock::new();
     POWERS.get_or_init(|| {
         (0..=MOST)

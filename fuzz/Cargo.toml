@@ -122,6 +122,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "mp3_encode"
+path = "fuzz_targets/mp3_encode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "mp3_twins"
 path = "fuzz_targets/mp3_twins.rs"
 test = false

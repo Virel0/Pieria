@@ -1,5 +1,5 @@
 //! Decoding MPEG audio to PCM: MP3 (MPEG-1, MPEG-2 and MPEG-2.5 Layer III), and MP2 and MP1
-//! (layers II and I at MPEG-1's and MPEG-2's rates).
+//! (layers II and I at MPEG-1's and MPEG-2's rates); and encoding MP3 ([`encoder`]).
 //!
 //! Only paid ISO standards define MP3, so this decoder is written from observation
 //! (`docs/decisions/mp3-and-aac-sources.md`): the layout of each syntax element from LAME's
@@ -20,6 +20,7 @@
 
 mod bits;
 mod decoder;
+pub mod encoder;
 mod header;
 mod huffman;
 mod hybrid;
@@ -36,6 +37,7 @@ mod tables;
 pub mod twins;
 
 pub use decoder::Decoder;
+pub use encoder::Encoder;
 pub use header::{Header, Version};
 pub use info::{DECODER_DELAY, Info};
 pub use pieria_core::audio::FloatBlock;
