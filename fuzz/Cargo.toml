@@ -283,6 +283,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "opus_containers"
+path = "fuzz_targets/opus_containers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "opus_packet"
 path = "fuzz_targets/opus_packet.rs"
 test = false

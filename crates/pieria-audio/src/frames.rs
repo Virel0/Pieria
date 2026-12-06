@@ -4,6 +4,7 @@
 use std::ops::ControlFlow;
 
 use pieria_core::{Error, Limits};
+use pieria_headers::opus::OpusConfig;
 use pieria_pcm::Audio;
 use pieria_pcm::tracks::BluRayDecoder;
 
@@ -28,6 +29,8 @@ pub(crate) enum Frames {
     Dts(Box<pieria_dts::Decoder>, Option<(u16, Vec<u32>)>),
     /// Vorbis packets, each overlapped with the one before.
     Vorbis(Box<pieria_vorbis::Decoder>, Vec<u32>),
+    /// Opus packets, each holding a packet of every stream of the track, at 48 kHz.
+    Opus(Box<pieria_opus::StreamDecoder>, Vec<u32>),
     /// MPEG audio frames of any layer (MP3's with the bit reservoir and overlap between them),
     /// and the speakers of the channels last decoded.
     Mp3(Box<pieria_mp3::Decoder>, Vec<u32>),
@@ -113,6 +116,17 @@ impl Frames {
             decoder: Some(decoder),
             adts: false,
         })))
+    }
+
+    /// A decoder of the Opus track `config` describes, which leaves its pre-skip to the
+    /// container's trim: containers say where the audio starts in their own ways.
+    pub(crate) fn opus(config: &OpusConfig) -> Result<Self, Error> {
+        let decoder = pieria_opus::StreamDecoder::new(&OpusConfig {
+            pre_skip: 0,
+            ..config.clone()
+        })?;
+        let order = speakers::opus(config.mapping_family, config.channels);
+        Ok(Self::Opus(Box::new(decoder), order))
     }
 
     /// A decoder of ALAC frames, for the stream the cookie `config` describes.
@@ -228,6 +242,7 @@ impl Frames {
                     .send(&Audio::Float(block), speakers)
                     .map(|flow| (flow, data.len())))
             }
+            Self::Opus(decoder, speakers) => opus(decoder, speakers, data, sink),
             Self::Aac(aac) => {
                 let AacFrames {
                     decoder,
@@ -298,6 +313,19 @@ fn blu_ray(
         .unwrap_or_default();
     Ok(sink
         .send(&Audio::Int(block), order)
+        .map(|flow| (flow, data.len())))
+}
+
+/// Decodes an Opus packet, a packet of every stream of the track, and sends it on.
+fn opus(
+    decoder: &mut pieria_opus::StreamDecoder,
+    speakers: &[u32],
+    data: &[u8],
+    sink: &mut Sink<'_, '_>,
+) -> Result<Sent, Error> {
+    let block = decoder.decode(data)?;
+    Ok(sink
+        .send(&Audio::Float(block), speakers)
         .map(|flow| (flow, data.len())))
 }
 

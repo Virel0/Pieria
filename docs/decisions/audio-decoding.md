@@ -11,23 +11,25 @@ streams; DTS in Matroska, MP4 and transport streams; MP3 in Matroska, MP4 (whose
 object, `mp4a.6B`, is decoded as MP3, the decoder refusing other layers, and cut to the sample
 tables as AC-3 is) and transport streams (every frame, as ffmpeg decodes them there); MP2 and
 MP1 in the same, MP4's MPEG-1 audio object decoded by its layer; AAC LC in Matroska, MP4 and transport streams; ALAC in Matroska and MP4
-(`alac-decoder.md`); WavPack in Matroska (`wavpack-decoder.md`); Vorbis in Matroska; and
-Vorbis and FLAC in
+(`alac-decoder.md`); WavPack in Matroska (`wavpack-decoder.md`); Vorbis in Matroska; Opus in
+Matroska, WebM, MP4 and transport streams (`opus-decoder.md`); and Vorbis, Opus and FLAC in
 Ogg, through their decoders' own Ogg readers, which take the file's first stream of the codec
-(a second beside it is refused) and trim Vorbis by its granule positions; they decode on the
+(a second beside it is refused) and trim Vorbis and Opus by their granule positions; they decode on the
 threads `each_block_threaded` is given, and on the calling thread for `each_block`; WavPack
 files likewise. A stream is
 chosen by its place in the probe's
 report, or is the first audio stream, as ffmpeg's `-map 0:a:0` chooses it. A transport stream's
 AC-3, E-AC-3, DTS, AAC and MPEG audio are decoded as one run of bytes, whatever PES packets they were cut into
-(`pieria_ts::each_payload`), and its Blu-ray LPCM a packet at a time.
+(`pieria_ts::each_payload`), its Opus likewise as a run of access units, each after its control
+header, and its Blu-ray LPCM a packet at a time.
 
 Everything else is refused as unsupported, so a host hands the file to ffmpeg: codecs without a
-Pieria decoder (Opus, TrueHD and the rest); WavPack's hybrid mode; HE-AAC, whose SBR and parametric stereo
+Pieria decoder (TrueHD and the rest); WavPack's hybrid mode; HE-AAC, whose SBR and parametric stereo
 `pieria-aac` doesn't decode yet; DTS whose core carries an extension (XCH, X96, XXCH) or comes with
 a DTS-HD substream, as probed (DTS ES, 96/24, HD High Resolution, HD Master Audio, Express) or as
 found in a frame; QuickTime's `lpcm` and MP4's `ipcm` and `fpcm` PCM; PCM in a fragmented movie;
-Blu-ray LPCM 7.1; and a stream whose sample rate or channels change part way, which
+Blu-ray LPCM 7.1; Opus of a channel mapping family other than 0, 1 and 255, and Opus in a
+transport stream with a channel configuration code other than 1 to 6 and 8; and a stream whose sample rate or channels change part way, which
 `pieria-loudness` refuses.
 
 Audio is cut as ffmpeg cuts what it decodes before its filters see it
@@ -38,8 +40,14 @@ applied. MP4: the first edit that shows media gives the start, from which sample
 and the end, in the sample tables' times: samples that start after it are left out, and the
 part of the last one past it is dropped from what it decodes to. AC-3, E-AC-3 and AAC samples
 are cut to their length in the tables, as ffmpeg knows their frames last 1,536 and 1,024
-samples; DTS and ALAC samples keep
-what they decode to past it, as ffmpeg's do. PCM in QuickTime is cut to the edit exactly. A
+samples; DTS, ALAC and Opus samples keep
+what they decode to past it, as ffmpeg's do. PCM in QuickTime is cut to the edit exactly. Opus
+is cut as `docs/observations/opus-in-containers.md` observed: the header's pre-skip is dropped
+where the container doesn't say where the audio starts (a Matroska track with no CodecDelay or
+a CodecDelay of 0, an MP4 track with no edit list), and in Ogg it is always dropped, the
+stream's last page cut to end at its granule position as counted from the page before's, and
+the first audio page's granule position ignored; a transport stream's trims aren't applied, as
+ffmpeg doesn't apply them. A
 frame that doesn't decode is stepped over, as ffmpeg steps over it: a container's packet whole,
 a raw stream's one byte at a time until a frame decodes; a stream in which no frame decodes is
 an error, and what Pieria doesn't decode stops the stream as unsupported.
@@ -47,7 +55,8 @@ an error, and what Pieria doesn't decode stops the stream as unsupported.
 Speakers come from the stream where it gives them: AC-3's and DTS's channel locations, a WAV
 file's channel mask, FLAC's default order, AIFF's for one to three channels, and Blu-ray LPCM's
 stored orders by channel code as observed, Vorbis's order (Vorbis I, 4.3.9), AAC's
-channel configurations as `docs/observations/aac-decoding.md` observed them, ALAC's order
+channel configurations as `docs/observations/aac-decoding.md` observed them, Opus's
+mapping families 0 and 1 in Vorbis's order (none for family 255), ALAC's order
 for its channel count, from Apple's cookie description, where the cookie names no other layout,
 and WavPack's channel mask. PCM in Matroska and
 QuickTime, and files with no mask, give none (0 per channel).
@@ -67,6 +76,10 @@ QuickTime with an edit ending early (it kept up to 1,023 samples past the end); 
 neither. Refusing rather than guessing keeps a host's fallback to ffmpeg honest: a DTS core
 decoded where ffmpeg decodes its lossless extension, or a 7.1 order not observed, would give
 other numbers without saying so. Decoding a transport stream's frames as one run of bytes
-doesn't depend on how a muxer cut them into packets.
+doesn't depend on how a muxer cut them into packets. Opus follows ffmpeg's cuts even where
+ffmpeg reads less of the file than RFC 7845 and the transport stream mapping describe (the first
+Ogg page's granule position, a transport stream's trims), since the counts would differ
+otherwise; one place it doesn't follow ffmpeg is a chained Ogg file, whose links ffmpeg decodes
+with one decoder's state running on, which changes samples but not their count.
 
-Date: 2026-12-05
+Date: 2026-12-06

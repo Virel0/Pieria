@@ -3,7 +3,8 @@
 //!
 //! [`each_block`] opens a file, picks an audio stream by its place in `pieria_probe`'s report
 //! (or the first), and hands its audio to the caller a planar block at a time, as Pieria's
-//! decoders give it: integers from FLAC, ALAC, WavPack and PCM, floats from AC-3, E-AC-3, DTS and float PCM.
+//! decoders give it: integers from FLAC, ALAC, WavPack and PCM, floats from AC-3, E-AC-3, DTS,
+//! Opus and float PCM.
 //! With each block come the speakers its channels feed. The containers and codecs:
 //!
 //! - **FLAC** (`pieria-flac`): FLAC files, and FLAC in Matroska and MP4.
@@ -13,6 +14,8 @@
 //!   streams.
 //! - **DTS** (`pieria-dts`): the core alone, raw and in Matroska, MP4 and transport streams.
 //! - **Vorbis** (`pieria-vorbis`): in Ogg, chained links included, and in Matroska.
+//! - **Opus** (`pieria-opus`): in Ogg, chained links included, and in Matroska, WebM, MP4 and
+//!   transport streams; channel mapping families 0, 1 and 255.
 //! - **MP3** (`pieria-mp3`): MP3 files, trimmed as their Xing or Info frame says, and in
 //!   Matroska, MP4 and transport streams; MP2 and MP1 (layers II and I) likewise.
 //! - **AAC LC** (`pieria-aac`): raw (ADTS), and in Matroska, MP4 and transport streams.
@@ -24,8 +27,10 @@
 //! tool: other codecs, HE-AAC, DTS with extensions to its core, which ffmpeg decodes to other audio,
 //! and Blu-ray LPCM 7.1, whose channel order wasn't observed. Audio is cut as ffmpeg cuts what
 //! it decodes: Matroska's codec delay and an MP4 edit list's start are dropped, and an edit
-//! list's end ends the stream. `docs/decisions/audio-decoding.md` says why, and
-//! `docs/observations/audio-decoding.md` what was observed.
+//! list's end ends the stream; Opus drops its header's pre-skip where the container doesn't say
+//! where its audio starts. `docs/decisions/audio-decoding.md` says why, and
+//! `docs/observations/audio-decoding.md` and `docs/observations/opus-in-containers.md` what was
+//! observed.
 
 #![forbid(unsafe_code)]
 
@@ -127,6 +132,7 @@ fn decode<S: Source + Sync + ?Sized>(
         | Codec::Ac3
         | Codec::Eac3
         | Codec::Vorbis
+        | Codec::Opus
         | Codec::Mp3
         | Codec::Mp2
         | Codec::Mp1
