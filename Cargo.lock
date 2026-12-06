@@ -136,6 +136,7 @@ dependencies = [
 name = "pieria-audio"
 version = "0.0.0"
 dependencies = [
+ "pieria-aac",
  "pieria-ac3",
  "pieria-core",
  "pieria-dts",
