@@ -237,6 +237,14 @@ name = "pieria-core"
 version = "0.0.0"
 
 [[package]]
+name = "pieria-downmix"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
+ "pieria-headers",
+]
+
+[[package]]
 name = "pieria-dts"
 version = "0.0.0"
 dependencies = [
@@ -272,6 +280,7 @@ dependencies = [
  "pieria-audio",
  "pieria-bits",
  "pieria-core",
+ "pieria-downmix",
  "pieria-dts",
  "pieria-flac",
  "pieria-fmp4",

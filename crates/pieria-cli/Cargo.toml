@@ -16,6 +16,7 @@ path = "src/main.rs"
 pieria-alac = { path = "../pieria-alac" }
 pieria-audio = { path = "../pieria-audio" }
 pieria-core = { path = "../pieria-core" }
+pieria-downmix = { path = "../pieria-downmix" }
 pieria-fmp4 = { path = "../pieria-fmp4" }
 pieria-loudness = { path = "../pieria-loudness" }
 pieria-mkv = { path = "../pieria-mkv" }

@@ -43,10 +43,12 @@ another (`Meter::album`), for ReplayGain's album gain. A stream Pieria doesn't d
 album, any file that fails stops the whole with its status, as an album gain from some of its
 tracks would be wrong for all of them.
 
-`pieria convert [--threads N] FILE OUT --to alac [--tag KEY=VALUE]...` writes the first audio
-stream as ALAC in an M4A file at OUT, with the tags given (`audio-conversion.md`); a format other
-than `alac`, a stream Pieria doesn't decode or a layout ALAC can't take without mixing gives
-status 4. The output is left as far as it got when the conversion fails.
+`pieria convert [--threads N] FILE OUT --to alac [--channels 1|2|6] [--levels
+CENTRE,SURROUND,LFE] [--tag KEY=VALUE]...` writes the first audio stream as ALAC in an M4A file
+at OUT, with the tags given (`audio-conversion.md`), folded down to 1, 2 or 6 channels as
+ffmpeg's `-ac` does, or to stereo at the levels given as Melete's `aresample` downmix does
+(`downmix.md`); a format other than `alac`, a stream Pieria doesn't decode or a layout ALAC can't
+take without mixing gives status 4. The output is left as far as it got when the conversion fails.
 
 Why: Melete starts Pieria as a separate process, as it does ffmpeg, so a crash or a hostile file
 can't take the server down, and it needs to tell from the status alone whether to fall back to

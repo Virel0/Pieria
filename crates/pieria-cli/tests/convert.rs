@@ -200,3 +200,67 @@ fn says_by_its_status_what_it_cant_convert() {
     ]);
     assert_eq!(ran.status.code(), Some(4));
 }
+
+/// How many channels a file's first audio stream has.
+fn decoded_channels(path: &Path) -> u8 {
+    let file = std::fs::File::open(path).unwrap();
+    let mut channels = 0;
+    pieria_audio::each_block(&file, None, &Limits::default(), |audio, _| {
+        channels = match audio {
+            Audio::Int(b) => b.channels,
+            Audio::Float(b) => b.channels,
+        };
+        Ok(ControlFlow::Break(()))
+    })
+    .unwrap();
+    channels
+}
+
+#[test]
+fn folds_channels_down_where_asked() {
+    let dir = scratch("downmix");
+    for (name, extra, channels) in [
+        ("channels-6.flac", &["|", "--channels", "2"][..], 2),
+        ("channels-8.flac", &["|", "--channels", "6"], 6),
+        ("channels-7.flac", &["|", "--levels", "1,0.707,0.316"], 2),
+        ("channels-6.flac", &["|", "--channels", "1"], 1),
+        // Already stereo: nothing to fold.
+        ("stereo-indep.flac", &["|", "--channels", "2"], 2),
+    ] {
+        let out = dir.join(format!("{name}-{channels}.m4a"));
+        let ran = convert(&file("pieria-flac", name), &out, extra);
+        assert!(ran.status.success(), "{name}: {ran:?}");
+        let (got, depth, _) = decoded(&out);
+        assert_eq!((got.len(), depth), (channels, 16), "{name}");
+    }
+    // AC-3 folds down at the levels asked for like any other source.
+    let out = dir.join("ac3.m4a");
+    let ran = convert(
+        &file("pieria-audio", "ac3.ac3"),
+        &out,
+        &["|", "--levels", "1,0.707,0.316"],
+    );
+    assert!(ran.status.success(), "{ran:?}");
+    assert_eq!(decoded_channels(&out), 2);
+    let out = dir.join("refused.m4a");
+    for (source, extra, code) in [
+        (
+            file("pieria-flac", "channels-6.flac"),
+            &["|", "--channels", "3"][..],
+            2,
+        ),
+        (
+            file("pieria-flac", "channels-6.flac"),
+            &["|", "--levels", "1,2,0"],
+            2,
+        ),
+        (
+            file("pieria-flac", "channels-1.flac"),
+            &["|", "--channels", "2"],
+            4,
+        ),
+    ] {
+        let ran = convert(&source, &out, extra);
+        assert_eq!(ran.status.code(), Some(code), "{source:?} {extra:?}");
+    }
+}
