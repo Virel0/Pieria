@@ -80,7 +80,7 @@ def count(hdr, freq_res, invf="00", rate=sp.CORE_RATE, first=(), most=64):
     return None
 
 
-def counts(rate, start, stop, xover, freq_scale, alter, noise_bands):
+def counts(rate, start, stop, xover, freq_scale, alter, noise_bands, most=64):
     """(low bands, high bands, noise bands, the output bands SBR covers) for a header at a
     core rate index, or None where the decoders don't take it. The band counts are found
     with one noise band (noise bands 0 in the header), then the noise band count from the
@@ -88,10 +88,10 @@ def counts(rate, start, stop, xover, freq_scale, alter, noise_bands):
     def hdr(nb):
         return sp.header(amp=1, start=start, stop=stop, xover=xover,
                          extra1=(freq_scale, alter, nb), extra2=(2, 3, 1, 1))
-    low = count(hdr(0), 0, rate=rate)
+    low = count(hdr(0), 0, rate=rate, most=most)
     if low is None:
         return None
-    high = count(hdr(0), 1, rate=rate, first=(2 * low[0], 2 * low[0] - 1))
+    high = count(hdr(0), 1, rate=rate, first=(2 * low[0], 2 * low[0] - 1), most=most)
     if high is None:
         return None
     for nq in range(1, 8):
@@ -100,14 +100,15 @@ def counts(rate, start, stop, xover, freq_scale, alter, noise_bands):
     return None
 
 
-def edges(hdr, freq_res, n, cover, invf="00"):
+def edges(hdr, freq_res, n, cover, invf="00", rate=sp.CORE_RATE):
     """The bands' edges in 64ths of the output rate: every other band 8 steps up, read over
     four frames of it against a flat frame, within the output bands SBR covers (`cover`).
     Returns the edges per decoder."""
     up, down = CODES[8], CODES[-8]
     codes = [up if i % 2 == 0 else down for i in range(n - 1)]
-    o = sp.run(frame(hdr, codes, codes, invf, n=6, freq_res=freq_res))
-    flat = sp.run(frame(hdr, ["0"] * (n - 1), ["0"] * (n - 1), invf, n=6, freq_res=freq_res))
+    o = sp.run(frame(hdr, codes, codes, invf, n=6, freq_res=freq_res), rate_index=rate)
+    flat = sp.run(frame(hdr, ["0"] * (n - 1), ["0"] * (n - 1), invf, n=6, freq_res=freq_res),
+                  rate_index=rate)
     out = {}
     for d in DECODERS:
         if o[d] is None or flat[d] is None:

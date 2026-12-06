@@ -126,6 +126,10 @@ fn sbr_envelope_books_are_complete_and_cover_their_steps() {
         (&ENVELOPE_1_5_TIME[..], 60),
         (&ENVELOPE_3_FREQUENCY[..], 31),
         (&ENVELOPE_3_TIME[..], 31),
+        (&BALANCE_1_5_FREQUENCY[..], 24),
+        (&BALANCE_1_5_TIME[..], 24),
+        (&BALANCE_3_FREQUENCY[..], 12),
+        (&BALANCE_3_TIME[..], 12),
     ] {
         let codes: Vec<(u32, u8)> = book.iter().map(|&(c, l, _)| (c, l)).collect();
         complete_prefix_code(&codes);
@@ -140,5 +144,20 @@ fn sbr_envelope_books_are_complete_and_cover_their_steps() {
     }
     for book in [&ENVELOPE_1_5_FREQUENCY[..], &ENVELOPE_1_5_TIME[..]] {
         assert!(book.contains(&(0, 2, 0)));
+    }
+}
+
+#[test]
+fn sbr_noise_books_are_complete_with_their_unread_codewords() {
+    for (book, unread) in [
+        (&NOISE_FREQUENCY[..], &NOISE_FREQUENCY_UNREAD[..]),
+        (&NOISE_TIME[..], &NOISE_TIME_UNREAD[..]),
+    ] {
+        let mut codes: Vec<(u32, u8)> = book.iter().map(|&(c, l, _)| (c, l)).collect();
+        codes.extend_from_slice(unread);
+        complete_prefix_code(&codes);
+        let mut values: Vec<i8> = book.iter().map(|&(_, _, v)| v).collect();
+        values.sort_unstable();
+        assert_eq!(values, (-30..=30).collect::<Vec<i8>>());
     }
 }

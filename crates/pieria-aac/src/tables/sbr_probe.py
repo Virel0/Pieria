@@ -209,3 +209,35 @@ def single(grid, dtdf, invf, env, noise, harm=None, ext=None, extra=None):
 def frames(hdr, data, n=4):
     """n frames of the same SBR data, the first with the header, the rest flagged without."""
     return [hdr + data] + ["0" + data] * (n - 1)
+
+
+def pair(seed, gg=140, rate_index=CORE_RATE, top=512):
+    """A channel pair element without a common window, both channels the `core` lines."""
+    one = core(seed, gg, rate_index, top).bits[7:]
+    x = Bits()
+    x.put(1, 3).put(0, 4).put(0, 1)
+    x.bits.extend(one)
+    x.bits.extend(one)
+    return x
+
+
+def stereo(payloads, gg=140, rate_index=CORE_RATE, seed=0):
+    """ADTS frames of a channel pair, then the SBR payload given."""
+    out = []
+    for i, p in enumerate(payloads):
+        x = pair(seed + i, gg, rate_index)
+        if p is not None:
+            fill(x, p)
+        x.put(7, 3)
+        out.append(adts(x.bytes(), rate_index, 2))
+    return b"".join(out)
+
+
+def run_pair(payloads, **kw):
+    """As `run`, for channel pairs: (left, right) per decoder, or None."""
+    data = stereo(payloads, **kw)
+    out = {}
+    for d in DECODERS:
+        ch = decode(data, d)
+        out[d] = tuple(ch) if ch and len(ch[0]) >= FRAME * len(payloads) else None
+    return out
