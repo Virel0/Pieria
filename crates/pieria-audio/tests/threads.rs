@@ -11,7 +11,7 @@
 use std::ops::ControlFlow;
 use std::path::PathBuf;
 
-use pieria_audio::{Audio, Decoded, each_block, each_block_threaded};
+use pieria_audio::{Audio, Decoded, each_block, each_block_threaded, each_block_with_codec};
 use pieria_core::{Error, Limits, Threads};
 
 /// A block as the caller saw it: its rate, depth (none for floats), samples as bits, speakers.
@@ -89,5 +89,31 @@ fn every_file_decodes_the_same_with_decoding_on_its_own_thread() {
                 assert!(one.0 == many.0, "{name}, {threads} threads: blocks differ");
             }
         }
+    }
+}
+
+#[test]
+fn the_codec_comes_once_before_the_first_block_on_any_number_of_threads() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/files/opus-255-four.opus");
+    let file = std::fs::File::open(path).unwrap();
+    for threads in [1, 2] {
+        // What came, in order: the codec, or a block's speakers.
+        let calls = std::cell::RefCell::new(Vec::new());
+        each_block_with_codec(
+            &file,
+            None,
+            &Limits::default(),
+            Threads::new(threads),
+            |codec| calls.borrow_mut().push(Err(codec.clone())),
+            |_, speakers| {
+                calls.borrow_mut().push(Ok(speakers.to_vec()));
+                Ok(ControlFlow::Continue(()))
+            },
+        )
+        .unwrap();
+        let calls = calls.take();
+        assert_eq!(calls[0], Err(pieria_probe::Codec::Opus), "{threads}");
+        assert!(calls[1..].iter().all(|c| *c == Ok(vec![0; 4])), "{threads}");
+        assert!(calls.len() >= 2, "{threads}");
     }
 }

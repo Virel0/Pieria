@@ -110,11 +110,12 @@ channel at a time, as there:
 
 Front, wide and top front channels count at 1; back, side and top back ones at 1.41.
 
-A stream whose file names no layout (PCM in Matroska, which ffmpeg reads with an unknown
-layout) is weighed as ffmpeg's default layout for its channel count: three channels as 2.1 (the
-third left out), four as 4.0 (the fourth at 1.41), five as 5.0, six as 5.1, seven as 6.1 and
-eight as 7.1. The same counts from FLAC, and from WAV with a channel mask, follow the file's own
-layout: three channels as 3.0, four as quad.
+A stream whose file names no layout (PCM in Matroska, and WAV without a channel mask, which
+ffmpeg reads with an unknown layout) is weighed as ffmpeg's default layout for its channel
+count: three channels as 2.1 (the third left out), four as 4.0 (the fourth at 1.41), five as
+5.0, six as 5.1, seven as 6.1 and eight as 7.1. Opus of mapping family 255 is the exception
+(`opus-in-containers.md`). The same counts from FLAC, and from WAV with a channel mask, follow
+the file's own layout: three channels as 3.0, four as quad.
 
 Blu-ray LPCM in 3.0, 4.0, quad, 5.1 and 7.0, from ffmpeg's encoder, measured within 0.01 LU of
 ffmpeg with the stored orders `docs/observations/pcm-in-containers.md` records.

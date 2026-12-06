@@ -109,8 +109,41 @@ On these files Pieria's samples are within 3.1e-6 of ffmpeg's `opus` decoder for
 one or two channels, and within 1.8e-5 of its `libopus` decoder (whose output sits on a 16-bit
 grid) everywhere. On surround and mapping family 255 tracks, ffmpeg's `opus` decoder differs from
 its `libopus` one by up to 0.075 on the mono streams after the first, which Pieria doesn't
-follow. ffmpeg gives a track of mapping family 255 an unknown channel layout, and its `ebur128`
-filter then counts every channel at weight 1; Pieria names no speakers for those channels, and
-`pieria-loudness` weighs three or more unnamed channels as ffmpeg's default layout for their
-number, so on a four-channel track of family 255 the two measured -7.29 and -7.58 LUFS. Two
-channels count alike either way.
+follow.
+
+## Channels that name no speakers
+
+Mapping family 255 gives its channels no speakers. ffprobe gives such a track an unknown
+channel layout, as it does WAV without a channel mask and PCM in Matroska, but ffmpeg's
+`ebur128` filter weighs the two kinds differently. Four 0.5 s tones at 48 kHz (those of
+`crates/pieria-audio/tests/files/make.sh`) were written in each form below and measured with
+`ffmpeg -i FILE -af ebur128 -f null -`; the WAV files without a mask were written by hand around
+the same raw samples, one with format tag 1, one extensible with a mask of 0.
+
+| File, four channels | ffprobe's layout | Integrated (LUFS) |
+|---|---|---|
+| Opus, family 255, in Ogg, Matroska or MP4 | unknown | -7.589 |
+| The same, decoded by `-c:a libopus` | unknown | -6.654 |
+| WAV, format tag 1 | unknown | -7.294 |
+| WAV, extensible, mask 0 | unknown | -7.294 |
+| PCM in Matroska | unknown | -7.294 |
+| Raw PCM, `-ac 4` | none given | -7.294 |
+| WAV with a mask, AIFF, QuickTime, FLAC | 4.0 | -7.294 |
+| Raw PCM, `-ch_layout 4.0` | 4.0 | -7.294 |
+| Raw PCM, `-ch_layout quad` | quad | -6.634 |
+| Raw PCM, `-ch_layout FL+FR+FC+FLC` (each at 1) | 4 front | -7.584 |
+
+So ffmpeg weighs unnamed PCM channels as its default layout for their number (4.0, the fourth
+at 1.41), and the channels its `opus` decoder gives for family 255 at 1 each; the small gap to
+-7.584 is the codec's loss. Its log says "Guessed Channel Layout: 4.0" for both the Opus and the
+PCM in Matroska input. ffmpeg's `libopus` decoder measures as quad instead; Pieria follows the
+`opus` one, ffmpeg's default. Three and six channels agree: family 255 gave -8.374 and -6.170,
+the same samples as raw PCM with only a channel count -11.494 (2.1, the third left out) and
+-6.854 (5.1), and with three or six front channels -8.364 and -6.170. Two channels count alike
+either way.
+
+`pieria-audio` hands out speaker 0 for both kinds, and the codec before the first block;
+`pieria-loudness` weighs an Opus stream's unnamed channels at 1 and every other stream's as
+ffmpeg's default layout. On the four-channel test file, `opus-255-four.opus`, it measured
+-7.310 LUFS before and -7.593 after, against ffmpeg's -7.589; on the three- and six-channel
+files, -8.362 and -6.164.
