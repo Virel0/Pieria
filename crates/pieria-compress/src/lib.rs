@@ -102,8 +102,7 @@ impl Compressor {
         if square <= self.below {
             return 1.0;
         }
-        // Held within floats' range, so a level past it can't make the logarithm infinite.
-        let x = f64::from(0.5 * (square.min(f64::from(f32::MAX)) as f32).ln());
+        let x = 0.5 * square.ln();
         if x < self.knee_start {
             return 1.0;
         }
@@ -115,7 +114,7 @@ impl Compressor {
             let over = x - self.knee_start;
             slope * over * over / (2.0 * (self.knee_end - self.knee_start))
         };
-        f64::from((reduction as f32).exp())
+        reduction.exp()
     }
 
     /// Compresses `samples`, `channels` planar channels of `len` samples each, in place.

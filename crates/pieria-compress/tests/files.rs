@@ -1,5 +1,6 @@
 //! Compresses the source `tests/files/make.sh` makes and checks the result against what
-//! ffmpeg's `acompressor` made of it, sample for sample, within float rounding.
+//! ffmpeg's `acompressor` made of it, sample for sample, within two units in the last place of
+//! an `f32` (or of 0.001, for samples smaller than that).
 
 #![allow(
     clippy::unwrap_used,
@@ -24,6 +25,11 @@ fn floats(name: &str) -> Vec<f32> {
         .collect()
 }
 
+/// The gap between `x`, a positive float, and the next float up.
+fn ulp(x: f32) -> f32 {
+    f32::from_bits(x.to_bits() + 1) - x
+}
+
 fn check(options: &str, expected: &str) {
     let source = floats("source.f32");
     let want = floats(expected);
@@ -40,11 +46,11 @@ fn check(options: &str, expected: &str) {
             for ch in 0..2 {
                 let w = want[(b * 500 + i) * 2 + ch];
                 let g = planar[ch * len + i];
-                worst = worst.max((g - w).abs() / w.abs().max(1e-3));
+                worst = worst.max((g - w).abs() / ulp(w.abs().max(1e-3)));
             }
         }
     }
-    assert!(worst < 2e-7, "{expected}: {worst}");
+    assert!(worst <= 2.0, "{expected}: {worst} units in the last place");
 }
 
 #[test]
