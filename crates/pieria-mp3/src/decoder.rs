@@ -1,0 +1,180 @@
+//! Decoding frames: the bit reservoir, each granule and channel's scale factors and spectrum,
+//! joint stereo, and the synthesis into PCM.
+
+use pieria_core::Error;
+use pieria_core::audio::FloatBlock;
+
+use crate::bits::Bits;
+use crate::header::Header;
+use crate::hybrid::{Hybrid, alias};
+use crate::polyphase::Polyphase;
+use crate::scalefactors::{self, ScaleFactors};
+use crate::side::{Granule, SideInfo};
+use crate::spectrum::{self, Bands};
+use crate::stereo;
+
+/// The most main data bytes a frame can reach back for (`main_data_begin` has 9 bits).
+const RESERVOIR: usize = 511;
+
+/// Decodes a stream's frames in order, keeping the bit reservoir and each channel's overlap
+/// and filter bank history between them.
+///
+/// Each frame gives its 1152 (MPEG-1) or 576 samples per channel, planar `f32`, full scale at
+/// 1, left then right for stereo. A frame whose main data starts in bytes the decoder never
+/// saw (the first frames after a cut) gives silence.
+#[derive(Debug, Clone, Default)]
+pub struct Decoder {
+    reservoir: Vec<u8>,
+    channels: [Channel; 2],
+    out: Vec<f32>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Channel {
+    hybrid: Hybrid,
+    polyphase: Polyphase,
+}
+
+/// One granule's work space.
+struct Work {
+    values: [i32; 576],
+    lines: [[f32; 576]; 2],
+    tops: [usize; 2],
+    factors: [ScaleFactors; 2],
+    slots: [[f32; 32]; 18],
+}
+
+impl Decoder {
+    /// A decoder at the start of a stream.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Forgets the reservoir and the overlap, as after a seek.
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Decodes the frame `data` starts with, and gives its samples and the bytes it took.
+    pub fn decode(&mut self, data: &[u8]) -> Result<(FloatBlock<'_>, usize), Error> {
+        let header = Header::parse(data)?;
+        let length = header.frame_length();
+        let frame = data.get(..length).ok_or(Error::Truncated {
+            at: data.len() as u64,
+        })?;
+        let side_at = header.side_start();
+        let side = SideInfo::parse(&header, frame.get(side_at..).unwrap_or_default())?;
+        let area = frame
+            .get(side_at + header.side_length()..)
+            .unwrap_or_default();
+        let begin = usize::from(side.main_data_begin);
+        let main = self
+            .reservoir
+            .len()
+            .checked_sub(begin)
+            .and_then(|start| self.reservoir.get(start..))
+            .map(|earlier| [earlier, area].concat());
+        // The reservoir for the next frame: the last bytes of the main data areas so far.
+        self.reservoir.extend_from_slice(area);
+        let excess = self.reservoir.len().saturating_sub(RESERVOIR);
+        self.reservoir.drain(..excess);
+        let channels = header.channels();
+        let samples = header.samples();
+        self.out.clear();
+        self.out.resize(channels * samples, 0.0);
+        if let Some(main) = main {
+            self.granules(&header, &side, &main)?;
+        }
+        let block = FloatBlock {
+            sample_rate: header.sample_rate(),
+            channels: channels as u8,
+            len: samples,
+            samples: &self.out,
+        };
+        Ok((block, length))
+    }
+
+    fn granules(&mut self, header: &Header, side: &SideInfo, main: &[u8]) -> Result<(), Error> {
+        let bands = Bands::of(header.rate_table());
+        let channels = header.channels();
+        let samples = header.samples();
+        let intensity = header.mode == 1 && header.mode_extension & 1 == 1;
+        let mut work = Work {
+            values: [0; 576],
+            lines: [[0.0; 576]; 2],
+            tops: [0; 2],
+            factors: [ScaleFactors::default(); 2],
+            slots: [[0.0; 32]; 18],
+        };
+        let mut first = [ScaleFactors::default(); 2];
+        let mut pos = 0usize;
+        for (gr, granule) in side.granules.iter().enumerate().take(header.granules()) {
+            let channel_work = work
+                .lines
+                .iter_mut()
+                .zip(work.tops.iter_mut())
+                .zip(work.factors.iter_mut())
+                .zip(first.iter_mut());
+            for (ch, (g, (((lines, top), factors), first))) in
+                granule.iter().zip(channel_work).enumerate().take(channels)
+            {
+                let end = pos + usize::from(g.part2_3_length);
+                let mut bits = Bits::new(main, pos);
+                let sf = if header.lsf() {
+                    scalefactors::lsf(&mut bits, g, intensity && ch == 1, bands.mixed_long())
+                } else {
+                    // scfsi only covers long blocks' bands (mp3-scale.md).
+                    let scfsi = side
+                        .scfsi
+                        .get(ch)
+                        .copied()
+                        .filter(|_| gr == 1 && g.block_type != 2);
+                    scalefactors::mpeg1(&mut bits, g, scfsi, first)
+                };
+                if gr == 0 {
+                    *first = sf;
+                }
+                *top = spectrum::huffman(&mut bits, end, g, &bands, &mut work.values)?;
+                spectrum::dequantize(&work.values, *top, g, &sf, &bands, lines);
+                *factors = sf;
+                pos = end;
+            }
+            if header.mode == 1 && channels == 2 {
+                let [_, right] = granule;
+                let [_, factors] = &work.factors;
+                stereo::joint(header, right, factors, &bands, &mut work.lines)?;
+            }
+            for (ch, g) in granule.iter().enumerate().take(channels) {
+                self.synthesize(g, &bands, &mut work, ch, gr * 576 + ch * samples);
+            }
+        }
+        Ok(())
+    }
+
+    fn synthesize(&mut self, g: &Granule, bands: &Bands, work: &mut Work, ch: usize, at: usize) {
+        let Some(lines) = work.lines.get_mut(ch) else {
+            return;
+        };
+        let long_subbands = match (g.block_type, g.mixed) {
+            (2, false) => 0,
+            (2, true) => 2,
+            _ => 32,
+        };
+        if g.block_type == 2 {
+            spectrum::reorder(lines, bands, if g.mixed { 36 } else { 0 });
+        }
+        alias(lines, long_subbands);
+        let Some(state) = self.channels.get_mut(ch) else {
+            return;
+        };
+        state
+            .hybrid
+            .granule(lines, g.block_type, long_subbands, &mut work.slots);
+        let Some(out) = self.out.get_mut(at..at + 576) else {
+            return;
+        };
+        for (slot, chunk) in work.slots.iter().zip(out.as_chunks_mut::<32>().0) {
+            state.polyphase.slot(slot, chunk);
+        }
+    }
+}
