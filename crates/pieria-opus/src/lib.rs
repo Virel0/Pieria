@@ -4,7 +4,8 @@
 //! packet gives it, with the header's channel mapping, pre-skip and output gain (RFC 7845), into
 //! 48 kHz planar `f32` samples, full scale at 1, as a [`FloatBlock`] (`pieria_core`'s). A
 //! [`Decoder`] decodes one elementary stream (RFC 6716) alone. [`packet`] reads a packet's
-//! table of contents and frames.
+//! table of contents and frames. [`ogg::each_block`] decodes an Ogg file's Opus streams, and
+//! [`ts`] reads Opus's framing in MPEG transport streams.
 //! `docs/decisions/opus-decoder.md` says what is decoded and why.
 //!
 //! RFC 6716 makes its reference decoder's source code the normative specification; the tables,
@@ -17,9 +18,11 @@ mod decoder;
 #[doc(hidden)]
 pub mod fuzzing;
 mod multistream;
+pub mod ogg;
 pub mod packet;
 mod range;
 mod silk;
+pub mod ts;
 
 pub use decoder::{Decoder, FloatBlock, SAMPLE_RATE};
 pub use multistream::StreamDecoder;

@@ -54,7 +54,7 @@ fn decode(name: &str, stream: Option<usize>) -> Result<(Decoded, u64), Error> {
 #[test]
 fn decodes_as_many_samples_as_ffmpeg_from_every_container_and_codec() {
     let files = reference();
-    assert_eq!(files.len(), 47);
+    assert_eq!(files.len(), 54);
     for (name, expected) in files {
         let (decoded, counted) = decode(&name, None).unwrap();
         assert_eq!((decoded.samples, counted), (expected, expected), "{name}");
@@ -69,6 +69,7 @@ fn decodes_as_many_samples_as_ffmpeg_from_every_container_and_codec() {
             "aac" => Codec::Aac,
             "alac" => Codec::Alac,
             "wavpack" => Codec::WavPack,
+            "opus" => Codec::Opus,
             _ => Codec::Dts,
         };
         // A raw E-AC-3 stream is told from AC-3 only by its frames; MP4 names MP3 only as
@@ -118,6 +119,24 @@ fn knows_the_speakers_of_a_surround_stream() {
     })
     .unwrap();
     assert_eq!(seen, [C, L, R, LS, RS, LFE1]);
+    // Opus's 5.1, mapping family 1, in Vorbis's order in Ogg and a transport stream; mapping
+    // family 255 names none.
+    for name in ["opus-5.1.opus", "opus-5.1.ts"] {
+        let file = std::fs::File::open(path(name)).unwrap();
+        each_block(&file, None, &Limits::default(), |_, speakers| {
+            seen = speakers.to_vec();
+            Ok(ControlFlow::Break(()))
+        })
+        .unwrap();
+        assert_eq!(seen, [L, C, R, LS, RS, LFE1], "{name}");
+    }
+    let file = std::fs::File::open(path("opus-255.mka")).unwrap();
+    each_block(&file, None, &Limits::default(), |_, speakers| {
+        seen = speakers.to_vec();
+        Ok(ControlFlow::Break(()))
+    })
+    .unwrap();
+    assert_eq!(seen, [0, 0]);
 }
 
 #[test]
@@ -154,6 +173,26 @@ fn refuses_what_it_doesnt_decode_as_unsupported() {
         )),
         Err(Error::Unsupported { .. } | Error::Truncated { .. })
     ));
+}
+
+#[test]
+fn refuses_opus_mapping_families_it_doesnt_decode() {
+    // The family-255 file's header, its family made 2 (ambisonics) and 3, in Matroska's codec
+    // private data.
+    let clean = std::fs::read(path("opus-255.mka")).unwrap();
+    let head = clean.windows(8).position(|w| w == b"OpusHead").unwrap();
+    for family in [2, 3] {
+        let mut data = clean.clone();
+        data[head + 18] = family;
+        let refused = each_block(data.as_slice(), None, &Limits::default(), |_, _| {
+            Ok(ControlFlow::Continue(()))
+        })
+        .unwrap_err();
+        assert!(
+            matches!(refused, Error::Unsupported { .. }),
+            "{family}: {refused:?}"
+        );
+    }
 }
 
 #[test]

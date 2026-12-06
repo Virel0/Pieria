@@ -47,8 +47,15 @@ its own. `decode_threaded` decodes the streams of a track on several threads at 
 (`threads.md`). It applies the header's
 output gain and drops its pre-skip from the start, and again after a reset, as 4.6 asks after a
 seek. Ambisonics (family 2 and 3) are unsupported. Trimming the padding at a stream's end is left
-to the host, which knows it from the container (Matroska's `DiscardPadding`, MP4's edit list,
-Ogg's granule positions).
+to the host, which knows it from the container (Matroska's `DiscardPadding`, MP4's edit list),
+but for Ogg: `ogg::each_block` reads an Ogg file's first Opus stream and the links chained after
+it, each with a decoder of its own, and trims them as ffmpeg does
+(`docs/observations/opus-in-containers.md`): the header's pre-skip from the start, and the
+stream's last page to its granule position, counted from the page before's. It reads packets and
+decodes streams on the threads it is given, through `decode_threaded`. `ts` reads Opus's framing
+in transport streams, as the mapping published at opus-codec.org lays it out: each access unit's
+control header (its size, its trims, which are read but not applied, and any extension) and the
+channel configuration codes ffmpeg writes, 1 to 6 and 8; others are unsupported.
 
 The arithmetic is laid out for speed where the result stays what the reference computes: the
 PVQ walk from a codeword index to pulses (4.3.4.2) takes four steps at a time against sums of

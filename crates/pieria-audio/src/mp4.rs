@@ -1,6 +1,7 @@
 //! An audio track of an MP4 or QuickTime file, its samples decoded in file order, cut to its
 //! edit list as ffmpeg cuts decoded audio (`docs/observations/audio-decoding.md`): from the
-//! edit's start, and to its end by the sample tables' times.
+//! edit's start, and to its end by the sample tables' times. Opus without an edit list starts
+//! after its header's pre-skip (`docs/observations/opus-in-containers.md`).
 
 use std::ops::ControlFlow;
 
@@ -43,7 +44,11 @@ pub(crate) fn decode<S: Source + ?Sized>(
     let (mut frames, rate, pcm_frame) = frames(track, codec, limits)?;
     let edit = Edit::of(&movie, track);
     let samples = |ticks: u64| in_samples(ticks, rate, track.timescale);
-    let skip = samples(edit.start);
+    let skip = match opus_pre_skip(track, codec)? {
+        // Opus's pre-skip counts only where no edit says where the audio starts.
+        Some(pre_skip) if edit.end.is_none() => pre_skip,
+        _ => samples(edit.start),
+    };
     let source = Buffered::new(source);
     let mut tally = Tally::default();
     let handed_out = match pcm_frame {
@@ -158,6 +163,13 @@ fn frames(
             let config = pieria_alac::Config::from_atom(atom)?;
             return Ok((Frames::alac(config, limits), config.sample_rate, None));
         }
+        Codec::Opus => {
+            let dops = entry
+                .atom(b"dOps")
+                .ok_or(unsupported("Opus without its dOps atom"))?;
+            let frames = Frames::opus(&pieria_headers::opus::parse_dops(dops)?)?;
+            return Ok((frames, pieria_opus::SAMPLE_RATE, None));
+        }
         Codec::Aac => {
             let esds = entry
                 .atom(b"esds")
@@ -170,6 +182,18 @@ fn frames(
         _ => return Err(unsupported("a codec Pieria doesn't decode")),
     };
     Ok((frames, rate, None))
+}
+
+/// The pre-skip of an Opus track's `dOps` atom; `None` for other codecs.
+fn opus_pre_skip(track: &Track, codec: &Codec) -> Result<Option<u64>, Error> {
+    if *codec != Codec::Opus {
+        return Ok(None);
+    }
+    let dops = track.entries.first().and_then(|e| e.atom(b"dOps"));
+    let dops = dops.ok_or(unsupported("Opus without its dOps atom"))?;
+    Ok(Some(u64::from(
+        pieria_headers::opus::parse_dops(dops)?.pre_skip,
+    )))
 }
 
 /// What a track's edit list keeps, in the media's ticks: its first edit that shows media,

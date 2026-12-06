@@ -57,6 +57,15 @@ pub(crate) fn vorbis(channels: u8) -> Vec<u32> {
     order.to_vec()
 }
 
+/// The speakers of an Opus track's `channels` channels in its mapping `family`'s order: for 0
+/// and 1, Vorbis's (RFC 7845, 5.1.1); unknown for 255, which names none.
+pub(crate) fn opus(family: u8, channels: u8) -> Vec<u32> {
+    match family {
+        0 | 1 => vorbis(channels),
+        _ => unknown(channels),
+    }
+}
+
 /// The speakers of an AAC stream's channels, in the order its frames code them, by channel
 /// configuration (`docs/observations/aac-decoding.md`): the single channel is the centre and the
 /// first pair the front; the pair of 5 and 6, which ffmpeg calls the back pair and AudioToolbox

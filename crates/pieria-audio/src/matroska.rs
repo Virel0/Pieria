@@ -1,8 +1,10 @@
 //! An audio track of a Matroska or WebM file, its blocks' frames decoded in file order, with its
 //! codec delay dropped from the start and a block's DiscardPadding from its end, as ffmpeg drops
-//! them (`docs/observations/audio-decoding.md`).
+//! them (`docs/observations/audio-decoding.md`); for Opus, the header's pre-skip where the track
+//! gives no codec delay (`docs/observations/opus-in-containers.md`).
 
 use pieria_core::{Error, Limits, Source};
+use pieria_headers::opus::parse_opus_head;
 use pieria_mkv::Track;
 use pieria_probe::Codec;
 
@@ -29,10 +31,11 @@ pub(crate) fn decode<S: Source + ?Sized>(
             what: "a track the file doesn't have",
         })?;
     let (mut frames, rate) = frames(track, codec, limits)?;
-    let trim = Trim {
-        skip: samples_in(track.codec_delay_ns, rate),
-        keep: None,
-    };
+    let mut skip = samples_in(track.codec_delay_ns, rate);
+    if skip == 0 && *codec == Codec::Opus {
+        skip = u64::from(parse_opus_head(&track.codec_private)?.pre_skip);
+    }
+    let trim = Trim { skip, keep: None };
     let mut sink = Sink::new(each, trim);
     let mut tally = Tally::default();
     pieria_mkv::each_frame(source, &mkv, &[number], None, limits, |frame| {
@@ -85,6 +88,11 @@ fn frames(track: &Track, codec: &Codec, limits: &Limits) -> Result<(Frames, u32)
         }
         Codec::Dts => Frames::dts(),
         Codec::Mp3 | Codec::Mp2 | Codec::Mp1 => Frames::mp3(),
+        // Opus decodes at 48 kHz, whatever rate the track gives.
+        Codec::Opus => {
+            let config = parse_opus_head(&track.codec_private)?;
+            return Ok((Frames::opus(&config)?, pieria_opus::SAMPLE_RATE));
+        }
         Codec::Aac => Frames::aac(&track.codec_private)?,
         Codec::Alac => Frames::alac(pieria_alac::Config::parse(&track.codec_private)?, limits),
         Codec::WavPack => Frames::wavpack(&track.codec_private, limits),

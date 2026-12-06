@@ -218,6 +218,7 @@ dependencies = [
  "pieria-mkv",
  "pieria-mp3",
  "pieria-mp4",
+ "pieria-opus",
  "pieria-pcm",
  "pieria-probe",
  "pieria-ts",
@@ -373,6 +374,7 @@ version = "0.0.0"
 dependencies = [
  "pieria-core",
  "pieria-headers",
+ "pieria-ogg",
 ]
 
 [[package]]

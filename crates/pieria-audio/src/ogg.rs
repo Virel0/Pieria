@@ -1,5 +1,5 @@
-//! An Ogg file's first Vorbis or FLAC stream, through the decoders' own Ogg readers, which trim
-//! the audio by its granule positions as ffmpeg and libvorbis do.
+//! An Ogg file's first Vorbis, Opus or FLAC stream, through the decoders' own Ogg readers,
+//! which trim the audio by its granule positions as ffmpeg does, and libvorbis for Vorbis.
 
 use pieria_core::{Error, Limits, Source, Threads};
 use pieria_pcm::Audio;
@@ -36,6 +36,17 @@ pub(crate) fn decode<S: Source + Sync + ?Sized>(
                     order = speakers::vorbis(block.channels);
                 }
                 sink.send(&Audio::Float(*block), &order)
+            })?;
+        }
+        Codec::Opus => {
+            // A chained link may map its channels another way.
+            let mut layout = (0, Vec::new());
+            pieria_opus::ogg::each_block(source, limits, threads, |block, config| {
+                let family = config.mapping_family;
+                if layout.0 != family || layout.1.len() != usize::from(block.channels) {
+                    layout = (family, speakers::opus(family, block.channels));
+                }
+                sink.send(&Audio::Float(*block), &layout.1)
             })?;
         }
         Codec::Flac => {
