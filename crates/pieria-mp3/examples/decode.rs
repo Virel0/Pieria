@@ -17,7 +17,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .fold(0usize, |a, b| a << 7 | usize::from(b & 0x7F));
     }
     let mut decoder = Decoder::new();
-    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    let mut out = std::io::BufWriter::with_capacity(1 << 20, std::io::stdout().lock());
     let mut first = true;
     let mut bytes = Vec::new();
     while pos + 4 <= data.len() {
@@ -32,11 +32,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 first = false;
                 if !tagged {
                     let channels = usize::from(block.channels);
-                    bytes.clear();
-                    for i in 0..block.len {
-                        for c in 0..channels {
-                            let v = block.samples.get(c * block.len + i).copied().unwrap_or(0.0);
-                            bytes.extend_from_slice(&v.to_le_bytes());
+                    bytes.resize(block.len * channels * 4, 0);
+                    let (slots, _) = bytes.as_chunks_mut::<4>();
+                    for (c, from) in block.samples.chunks(block.len.max(1)).enumerate() {
+                        for (to, s) in slots.iter_mut().skip(c).step_by(channels).zip(from) {
+                            *to = s.to_le_bytes();
                         }
                     }
                     out.write_all(&bytes)?;

@@ -10,7 +10,12 @@ right channel with MPEG-2 intensity stereo takes no preflag and positions 16 and
 intensity stereo. Not decoded: layers I and II, free format, mixed blocks at 8 kHz (the decoders
 disagree on their lines) and intensity stereo in mixed blocks (not measured): the first two are
 `Unsupported` at the header, the others for the frame. The CRC isn't checked. A frame whose main
-data starts before the first frame decoded gives silence.
+data starts before the first frame decoded gives silence. For speed, Huffman tables hold each
+codeword with the sign bits after it, the long-block inverse MDCT runs four subbands at a time
+through a nine-point FFT, and the filter bank's DCT-II halves down to small DCT-IV matrices, in
+safe Rust; these change the output only by the order of floating-point operations (by at most
+4.2e-7 on the test files), and the `mp3_twins` fuzz target checks them against their plain
+forms.
 
 Why: MP3 has no free specification, and a decoder of Pieria's own was needed to take over
 decoding MP3 from ffmpeg. Measuring from two decoders keeps one decoder's quirks out of the

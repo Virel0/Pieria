@@ -33,14 +33,14 @@ enum Place {
 /// The positions of a granule's scale factors in stream order: long bands below 21; short
 /// bands below 12, each band's three windows in turn; or a mixed block's `mixed_long` long
 /// bands then short bands from `mixed_short` on.
-fn places(g: &Granule, mixed_long: usize, mixed_short: usize) -> Vec<Place> {
-    if g.block_type != 2 {
-        return (0..21).map(Place::Long).collect();
-    }
-    let first = if g.mixed { mixed_short } else { 0 };
-    let longs = if g.mixed { mixed_long } else { 0 };
+fn places(g: &Granule, mixed_long: usize, mixed_short: usize) -> impl Iterator<Item = Place> {
+    let (longs, first) = match (g.block_type, g.mixed) {
+        (2, true) => (mixed_long, mixed_short),
+        (2, false) => (0, 0),
+        _ => (21, 12),
+    };
     let shorts = (first..12).flat_map(|b| (0..3).map(move |w| Place::Short(b, w)));
-    (0..longs).map(Place::Long).chain(shorts).collect()
+    (0..longs).map(Place::Long).chain(shorts)
 }
 
 fn set(sf: &mut ScaleFactors, place: Place, value: u8) {
@@ -71,7 +71,7 @@ pub(crate) fn mpeg1(
         _ => &MPEG1_LONG,
     };
     let mut sf = ScaleFactors::default();
-    for (place, &w) in places(g, 8, 3).into_iter().zip(which) {
+    for (place, &w) in places(g, 8, 3).zip(which) {
         let len = u32::from(if w == 1 { slen1 } else { slen2 });
         if let (Some(flags), Place::Long(b)) = (scfsi, place) {
             let group = SCFSI_BANDS
@@ -117,7 +117,7 @@ pub(crate) fn lsf(
         preflag: preflags.get(c / 64).is_some_and(|m| m >> (c % 64) & 1 == 1),
         ..ScaleFactors::default()
     };
-    for (place, len) in places(g, mixed_long, 3).into_iter().zip(lengths) {
+    for (place, len) in places(g, mixed_long, 3).zip(lengths) {
         let v = bits.read(len) as u8;
         set(&mut sf, place, v);
     }

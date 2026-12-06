@@ -54,10 +54,10 @@ impl Bands {
     }
 }
 
-/// Reads the Huffman data from `bits` up to bit `end` into `values`, and gives the line after
+/// Reads the Huffman data from `reader` up to bit `end` into `values`, and gives the line after
 /// the last value that can be nonzero.
 pub(crate) fn huffman(
-    bits: &mut Bits<'_>,
+    reader: &mut Bits<'_>,
     end: usize,
     g: &Granule,
     bands: &Bands,
@@ -88,6 +88,9 @@ pub(crate) fn huffman(
         (r1, 576)
     };
     let book = books();
+    // A reader of its own, which the compiler can keep in registers.
+    let mut bits = reader.clone();
+    let bits = &mut bits;
     let mut line = 0;
     for (region_end, table) in [
         (r1.min(big), g.tables[0]),
@@ -106,6 +109,7 @@ pub(crate) fn huffman(
         }
     }
     let Some(count1) = book.quads.get(usize::from(g.count1_table)) else {
+        *reader = bits.clone();
         return Ok(line);
     };
     let mut quad_values = [0i32; 4];
@@ -121,12 +125,28 @@ pub(crate) fn huffman(
         }
         line += 4;
     }
+    *reader = bits.clone();
     Ok(line)
 }
 
-/// 2^(e/4).
+/// The lowest exponent `quarter_power` keeps in its table, and how many it keeps: gains and scale
+/// factors reach from about -430 to 45.
+const LOWEST: i32 = -640;
+const POWERS: usize = 768;
+
+/// 2^(e/4), from a table made once with the same arithmetic where e is in it.
 fn quarter_power(e: i32) -> f32 {
-    (e as f32 / 4.0).exp2()
+    static TABLE: OnceLock<Vec<f32>> = OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        (LOWEST..LOWEST + POWERS as i32)
+            .map(|e| (e as f32 / 4.0).exp2())
+            .collect()
+    });
+    usize::try_from(e - LOWEST)
+        .ok()
+        .and_then(|i| table.get(i))
+        .copied()
+        .unwrap_or_else(|| (e as f32 / 4.0).exp2())
 }
 
 /// Dequantizes `values` below line `top` into `lines`, in the stream's order.
@@ -142,21 +162,21 @@ pub(crate) fn dequantize(
     let gain = i32::from(g.global_gain) - 210;
     let step = if g.scalefac_scale { 4 } else { 2 };
     let preflag = g.preflag || sf.preflag;
+    let powers = powers();
     let mut apply = |from: usize, to: usize, e: i32| {
         let to = to.min(top);
-        if from >= to {
+        let (Some(out), Some(qs)) = (lines.get_mut(from..to), values.get(from..to)) else {
             return;
-        }
+        };
         let scale = quarter_power(e);
-        let powers = powers();
-        for (out, &q) in lines.iter_mut().zip(values).take(to).skip(from) {
-            if q != 0 {
-                let p = powers
-                    .get(q.unsigned_abs() as usize)
-                    .copied()
-                    .unwrap_or(0.0);
-                *out = if q < 0 { -p * scale } else { p * scale };
-            }
+        for (out, &q) in out.iter_mut().zip(qs) {
+            // powers(0) is 0, and a sign carried by copysign multiplies out as negating would,
+            // so zeros and signs need no branch.
+            let p = powers
+                .get(q.unsigned_abs() as usize)
+                .copied()
+                .unwrap_or(0.0);
+            *out = p.copysign(q as f32) * scale;
         }
     };
     let long_bands = match (g.block_type, g.mixed) {

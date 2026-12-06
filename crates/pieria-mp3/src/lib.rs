@@ -22,12 +22,15 @@ mod header;
 mod huffman;
 mod hybrid;
 mod info;
+mod lanes;
 mod polyphase;
 mod scalefactors;
 mod side;
 mod spectrum;
 mod stereo;
 mod tables;
+#[doc(hidden)]
+pub mod twins;
 
 pub use decoder::Decoder;
 pub use header::{Header, Version};
