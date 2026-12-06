@@ -118,3 +118,27 @@ fn tns_coefficients_rise_through_zero() {
         assert!(table.iter().all(|k| k.abs() < 1.0));
     }
 }
+
+#[test]
+fn sbr_envelope_books_are_complete_and_cover_their_steps() {
+    for (book, reach) in [
+        (&ENVELOPE_1_5_FREQUENCY[..], 60),
+        (&ENVELOPE_1_5_TIME[..], 60),
+        (&ENVELOPE_3_FREQUENCY[..], 31),
+        (&ENVELOPE_3_TIME[..], 31),
+    ] {
+        let codes: Vec<(u32, u8)> = book.iter().map(|&(c, l, _)| (c, l)).collect();
+        complete_prefix_code(&codes);
+        let mut values: Vec<i8> = book.iter().map(|&(_, _, v)| v).collect();
+        values.sort_unstable();
+        assert_eq!(values, (-reach..=reach).collect::<Vec<i8>>());
+    }
+    // The all-zeros codewords the probes filled bands with: "0" in 3 dB steps and "00" in
+    // 1.5 dB steps, each a step of 0.
+    for book in [&ENVELOPE_3_FREQUENCY[..], &ENVELOPE_3_TIME[..]] {
+        assert!(book.contains(&(0, 1, 0)));
+    }
+    for book in [&ENVELOPE_1_5_FREQUENCY[..], &ENVELOPE_1_5_TIME[..]] {
+        assert!(book.contains(&(0, 2, 0)));
+    }
+}

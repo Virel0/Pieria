@@ -1,18 +1,24 @@
 //! The tables AAC's format fixes, as `tables/measure.py` measured them and wrote them: the
 //! Huffman code books, the scale factor bands of each sample rate, the bands temporal noise
-//! shaping (TNS) reaches, TNS's coefficients, and the windows' parameters. Nothing here was
-//! typed from the standard or from another decoder (`docs/observations/aac-tables.md`).
+//! shaping (TNS) reaches, TNS's coefficients, and the windows' parameters; and, as
+//! `tables/sbr_measure.py` measured them, SBR's code books for envelopes.
+//! Nothing here was typed from the standard or from another decoder
+//! (`docs/observations/aac-tables.md`, `docs/observations/aac-sbr-tables.md`).
 //!
 //! The constants measure.py checked rather than tabled are here too, as the forms they take.
 
 mod bands;
 mod books;
+mod sbr_books;
 mod tools;
 
 pub use bands::{LONG, SHORT, TNS_LONG, TNS_SHORT};
 pub use books::{
     BOOK_1, BOOK_2, BOOK_3, BOOK_4, BOOK_5, BOOK_6, BOOK_7, BOOK_8, BOOK_9, BOOK_10, BOOK_11,
     SCALE_FACTORS,
+};
+pub use sbr_books::{
+    ENVELOPE_1_5_FREQUENCY, ENVELOPE_1_5_TIME, ENVELOPE_3_FREQUENCY, ENVELOPE_3_TIME,
 };
 pub use tools::{KBD_ALPHA, TNS_3, TNS_4};
 
