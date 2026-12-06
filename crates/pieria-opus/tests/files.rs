@@ -13,9 +13,10 @@
 use std::ops::ControlFlow;
 use std::path::Path;
 
-use pieria_core::Limits;
+use pieria_core::{Error, Limits, Threads};
 use pieria_headers::opus::{OpusConfig, parse_dops, parse_opus_head};
 use pieria_opus::StreamDecoder;
+use pieria_opus::packet::Packet;
 
 fn bytes(name: &str) -> Vec<u8> {
     std::fs::read(
@@ -149,4 +150,92 @@ fn a_reset_drops_the_pre_skip_again() {
     assert_eq!(decoder.decode(&packets[1]).unwrap().len, 960);
     decoder.reset();
     assert_eq!(decoder.decode(&packets[2]).unwrap().len, first);
+}
+
+/// What each packet decodes to with `threads`, through [`StreamDecoder::decode_threaded`]: its
+/// samples, or its error; then how the decoding ended.
+type Decoded = (Vec<Result<Vec<f32>, Error>>, Result<(), Error>);
+
+fn threaded(config: &OpusConfig, packets: &[Vec<u8>], threads: Threads, stop: usize) -> Decoded {
+    let mut decoder = StreamDecoder::new(config).unwrap();
+    let mut results = Vec::new();
+    let ended = decoder.decode_threaded(
+        threads,
+        |put| {
+            for packet in packets {
+                if !put(packet.clone()) {
+                    return Ok(());
+                }
+            }
+            Err(Error::Truncated { at: 7 })
+        },
+        |block| {
+            results.push(block.map(|b| b.samples.to_vec()));
+            if results.len() == stop {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        },
+    );
+    (results, ended)
+}
+
+/// The packets of `name` five times over, with broken ones among them: one cut short, one
+/// empty, and one whose last stream says another length than the others (or, with one stream,
+/// a packet that says so).
+fn with_broken_packets(name: &str) -> (OpusConfig, Vec<Vec<u8>>) {
+    let (config, packets) = packets(name);
+    let streams = config
+        .mapping
+        .as_ref()
+        .map_or(1, |m| usize::from(m.streams));
+    let mut all: Vec<Vec<u8>> = (0..5).flat_map(|_| packets.iter().cloned()).collect();
+    all.insert(5, all[4][..3].to_vec());
+    all.insert(20, Vec::new());
+    let mut shorter = all[30].clone();
+    let mut at = 0;
+    for _ in 1..streams {
+        at += Packet::parse(&shorter[at..], true).unwrap().len;
+    }
+    let config_now = shorter[at] >> 3;
+    shorter[at] = (shorter[at] & 7) | (if config_now == 30 { 29 } else { 30 } << 3);
+    all.insert(31, shorter);
+    (config, all)
+}
+
+#[test]
+fn every_thread_count_decodes_alike() {
+    for name in [
+        "celt-5.1.mkv",
+        "celt-5.1.mp4",
+        "celt-stereo.mkv",
+        "hybrid-10ms.mkv",
+    ] {
+        let (config, packets) = with_broken_packets(name);
+        let mut decoder = StreamDecoder::new(&config).unwrap();
+        let plain: Vec<_> = packets
+            .iter()
+            .map(|p| decoder.decode(p).map(|b| b.samples.to_vec()))
+            .collect();
+        assert!(
+            plain.iter().any(Result::is_err),
+            "{name}: some packets fail"
+        );
+        let reading = Err(Error::Truncated { at: 7 });
+        for threads in [1, 2, 3, 4, 8] {
+            let (results, ended) = threaded(&config, &packets, Threads::new(threads), 0);
+            assert!(results == plain, "{name} on {threads} threads");
+            assert_eq!(ended, reading, "{name} on {threads} threads");
+        }
+    }
+}
+
+#[test]
+fn threaded_decoding_stops_when_asked() {
+    let (config, packets) = with_broken_packets("celt-5.1.mkv");
+    for threads in [1, 4] {
+        let (results, ended) = threaded(&config, &packets, Threads::new(threads), 23);
+        assert_eq!((results.len(), ended), (23, Ok(())), "{threads} threads");
+    }
 }

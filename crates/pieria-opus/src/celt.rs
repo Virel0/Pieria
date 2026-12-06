@@ -6,8 +6,9 @@ mod alloc;
 mod band;
 mod bands;
 mod energy;
+pub(crate) mod fft;
 mod mdct;
-mod pvq;
+pub(crate) mod pvq;
 
 mod split;
 mod synthesis;

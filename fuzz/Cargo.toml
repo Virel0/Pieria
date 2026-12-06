@@ -304,6 +304,20 @@ doc = false
 bench = false
 
 [[bin]]
+name = "opus_threads"
+path = "fuzz_targets/opus_threads.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "opus_twins"
+path = "fuzz_targets/opus_twins.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "wavpack"
 path = "fuzz_targets/wavpack.rs"
 test = false

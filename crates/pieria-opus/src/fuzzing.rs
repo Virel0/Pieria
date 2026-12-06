@@ -92,3 +92,49 @@ pub fn silk(frames: &[&[u8]], fs_khz: i32, ms: usize, stream: usize) {
         }
     }
 }
+
+/// The same transform two ways: single precision as decoded, and double from its definition.
+pub type Transforms = (Vec<(f32, f32)>, Vec<(f64, f64)>);
+
+/// Codeword `index`, taken modulo the codebook's size, of `k` pulses in `n` dimensions:
+/// through the decoder's walk, and through its plain twin that walks one step per pulse in
+/// every dimension. `None` for a codebook no frame can code.
+pub fn pulses(n: usize, k: usize, index: u32) -> Option<[Vec<i32>; 2]> {
+    let total = crate::celt::pvq::codewords(n, k)?;
+    let index = index % total.max(1);
+    let (mut fast, mut plain) = (vec![0; n], vec![0; n]);
+    crate::celt::pvq::pulses(&mut fast, k, index);
+    crate::celt::pvq::pulses_plainly(&mut plain, k, index);
+    Some([fast, plain])
+}
+
+/// The inverse FFT of the first `480 >> (shift % 4)` complex values of `values` (real and
+/// imaginary parts in turn, zero past their end): through the decoder's FFT, and from the
+/// definition, X(k) = sum of x(j) e^(2 pi i j k / n), in `f64`.
+pub fn fft(shift: usize, values: &[f32]) -> Transforms {
+    use crate::celt::fft::{inverse, plan, scratch_len};
+    let n = 480 >> (shift % 4);
+    let at = |i: usize| values.get(i).copied().unwrap_or(0.0);
+    let x: Vec<(f32, f32)> = (0..n).map(|j| (at(2 * j), at(2 * j + 1))).collect();
+    let plan = plan(n);
+    let (mut in_re, mut in_im) = (vec![0.0; scratch_len(n)], vec![0.0; scratch_len(n)]);
+    for ((re, im), &j) in in_re.iter_mut().zip(in_im.iter_mut()).zip(plan.inputs()) {
+        (*re, *im) = x.get(j).copied().unwrap_or((0.0, 0.0));
+    }
+    let (mut re, mut im) = (vec![0.0; n], vec![0.0; n]);
+    inverse(&plan, (&in_re, &in_im), (&mut re, &mut im));
+    let fast = re.into_iter().zip(im).collect();
+    let direct = (0..n)
+        .map(|k| {
+            x.iter()
+                .enumerate()
+                .fold((0.0, 0.0), |(sr, si), (j, &(xr, xi))| {
+                    let phase = 2.0 * std::f64::consts::PI * ((j * k) % n) as f64 / n as f64;
+                    let (c, s) = (phase.cos(), phase.sin());
+                    let (xr, xi) = (f64::from(xr), f64::from(xi));
+                    (sr + xr * c - xi * s, si + xr * s + xi * c)
+                })
+        })
+        .collect();
+    (fast, direct)
+}
