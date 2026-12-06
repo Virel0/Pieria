@@ -72,6 +72,10 @@ pub(crate) enum Native {
     Dts,
     /// An MP3 frame, perhaps after an ID3v2 tag.
     Mp3,
+    /// An MPEG audio Layer II frame (MP2), likewise.
+    Mp2,
+    /// An MPEG audio Layer I frame (MP1), likewise.
+    Mp1,
     /// An ADTS frame: AAC with a header on each frame.
     Aac,
 }
@@ -97,9 +101,7 @@ impl Native {
         if marker == b"fLaC" {
             return Ok(Some(Self::Flac));
         }
-        Ok(pieria_mp3::Header::parse(marker)
-            .is_ok()
-            .then_some(Self::Mp3))
+        Ok(Self::mpeg(marker))
     }
 
     /// The kind of file `head`, its first bytes, starts.
@@ -115,8 +117,16 @@ impl Native {
             // ADTS's sync word and its two bits after the ID clear; MPEG audio sets them
             // (`docs/observations/aac-setup-data.md`).
             [0xFF, b, ..] if b & 0xF6 == 0xF0 => Some(Self::Aac),
-            _ if pieria_mp3::Header::parse(head).is_ok() => Some(Self::Mp3),
-            _ => None,
+            _ => Self::mpeg(head),
+        }
+    }
+
+    /// MPEG audio of the layer the frame header `head` starts with gives.
+    fn mpeg(head: &[u8]) -> Option<Self> {
+        match pieria_mp3::Header::parse(head).ok()?.layer {
+            1 => Some(Self::Mp1),
+            2 => Some(Self::Mp2),
+            _ => Some(Self::Mp3),
         }
     }
 
@@ -173,7 +183,7 @@ impl Native {
             Self::Pcm => pcm(source, limits, sink),
             Self::Ac3 => raw(source, Frames::ac3(), start, limits, sink),
             Self::Dts => raw(source, Frames::dts(), start, limits, sink),
-            Self::Mp3 => raw(source, Frames::mp3(), start, limits, sink),
+            Self::Mp3 | Self::Mp2 | Self::Mp1 => raw(source, Frames::mp3(), start, limits, sink),
             Self::Aac => raw(source, Frames::adts(), start, limits, sink),
         }
     }

@@ -30,7 +30,7 @@ pub(crate) fn decode<S: Source + ?Sized>(
         Codec::Ac3 | Codec::Eac3 => Frames::ac3(),
         Codec::Dts => Frames::dts(),
         Codec::Aac => Frames::adts(),
-        Codec::Mp3 => Frames::mp3(),
+        Codec::Mp3 | Codec::Mp2 | Codec::Mp1 => Frames::mp3(),
         Codec::Pcm => Frames::BluRay(BluRayDecoder::new(*limits), None),
         _ => return Err(unsupported("a codec Pieria doesn't decode")),
     };

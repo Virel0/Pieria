@@ -29,8 +29,9 @@ fn frame_lengths_follow_the_bit_rate() {
 
 #[test]
 fn refuses_what_it_does_not_decode() {
+    // Layer II at MPEG-2.5's rates, which the decoders measured don't take.
     assert!(matches!(
-        Header::parse(&[0xFF, 0xFD, 0x50, 0xC4]),
+        Header::parse(&[0xFF, 0xE5, 0x50, 0xC4]),
         Err(Error::Unsupported { .. })
     ));
     assert!(matches!(
@@ -41,4 +42,22 @@ fn refuses_what_it_does_not_decode() {
     assert!(Header::parse(&[0xFF, 0xFB, 0x5C, 0xC4]).is_err());
     assert!(Header::parse(&[0xFF, 0xEB, 0x50, 0xC4]).is_err());
     assert!(Header::parse(&[0xFF, 0xFB]).is_err());
+}
+
+#[test]
+fn reads_layers_i_and_ii() {
+    // ffmpeg's mp2 encoder: MPEG-1 Layer II, 128 kbit/s, 44.1 kHz, padded or not, mono.
+    let h = Header::parse(&[0xFF, 0xFD, 0x80, 0xC4]).unwrap();
+    assert_eq!(
+        (h.layer, h.bitrate(), h.frame_length(), h.samples()),
+        (2, 128_000, 417, 1152)
+    );
+    let h = Header::parse(&[0xFF, 0xFD, 0x82, 0xC4]).unwrap();
+    assert_eq!(h.frame_length(), 418);
+    // MPEG-2 Layer II, 64 kbit/s, 24 kHz: 144 bytes per bit a second, as MPEG-1's.
+    let h = Header::parse(&[0xFF, 0xF5, 0x84, 0xC4]).unwrap();
+    assert_eq!((h.bitrate(), h.frame_length()), (64_000, 384));
+    // Layer I, 256 kbit/s, 44.1 kHz: four-byte slots.
+    let h = Header::parse(&[0xFF, 0xFF, 0x80, 0xC4]).unwrap();
+    assert_eq!((h.layer, h.frame_length(), h.samples()), (1, 276, 384));
 }
