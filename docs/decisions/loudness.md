@@ -32,8 +32,11 @@ filters ring into. Its memory is fixed: about 560 bytes per channel and under 80
 speaker it feeds: LFE channels left out; back, side and top back channels at 1.41; front, wide,
 top front and unnamed ones at 1. A stream that names no speakers counts as ffmpeg's default
 layout for its channel count (3 as 2.1, 4 as 4.0, 5 as 5.0, 6 as 5.1, 7 as 6.1, 8 as 7.1;
-`docs/observations/audio-decoding.md`). The values follow ffmpeg's `ebur128` filter, not the
-`loudnorm` filter Melete runs today, where the two differ.
+`docs/observations/audio-decoding.md`), save Opus of mapping family 255, whose channels have no
+speakers and count at 1 each, as ffmpeg's `ebur128` filter weighs them after its `opus` decoder
+(`docs/observations/opus-in-containers.md`); `pieria-audio` hands out the codec before the first
+block, so the meter is made with the right weights. The values follow ffmpeg's `ebur128` filter,
+not the `loudnorm` filter Melete runs today, where the two differ.
 
 `ebur128` was vetted before use. Licence: MIT, a port of libebur128 (MIT) with both copyrights
 in its licence; it pulls in `bitflags` 1.3.2, `dasp_frame` and `dasp_sample` 0.11 and `smallvec`
@@ -80,5 +83,11 @@ to 192 kHz and leaves out 7.1's last two channels whatever they are; on music-li
 agrees with `ebur128` within 0.1 LU, but it reads up to 0.2 LU lower on audio with energy near
 the top of the band or at low rates and over 1 LU lower on 7.1, so BS.1770 as `ebur128` applies
 it is the reference.
+
+ffmpeg weighs unnamed channels as its default layout in every format tried but Opus: WAV
+without a channel mask, PCM in Matroska and raw PCM read with only a channel count all measured
+as 4.0 on four channels; an Opus track of mapping family 255, in Ogg, Matroska or MP4, at 1
+each. The codec, not a new speaker value, says which: speaker 0 keeps one meaning for the
+downmix and the converters, whose handling of family 255 this leaves as it was.
 
 Date: 2026-12-05

@@ -46,7 +46,7 @@ mod ts;
 
 use std::ops::ControlFlow;
 
-pub use ahead::each_block_threaded;
+pub use ahead::{each_block_threaded, each_block_with_codec};
 use pieria_core::{Error, Limits, Source, Threads};
 pub use pieria_pcm::Audio;
 use pieria_probe::{AudioProfile, Codec, Container, Details};

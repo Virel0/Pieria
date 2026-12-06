@@ -91,9 +91,9 @@ make wavpack-float.wv 0.5 8000 stereo "$stereo" -c:a wavpack
 make ac3-stereo.ac3 0.5 32000 stereo "$stereo" -c:a ac3 -b:a 64k
 # Opus from libopus's encoder through ffmpeg: stereo in Ogg, Matroska and MP4, mono in WebM,
 # 5.1 (mapping family 1) in Ogg and a transport stream, and stereo as two mono streams of
-# mapping family 255 in Matroska. (ffmpeg's ebur128 counts every channel of a family 255 track at
-# weight 1, where Pieria weighs three or more unnamed channels as ffmpeg's default layout for
-# their number: docs/observations/opus-in-containers.md.)
+# mapping family 255 in Matroska and four in Ogg. (ffmpeg's ebur128 counts every channel of a
+# family 255 track at weight 1, not as its default layout for their number:
+# docs/observations/opus-in-containers.md.)
 make opus.opus 0.5 48000 stereo "$stereo" -c:a libopus -b:a 64k
 make opus.mka 0.5 48000 stereo "$stereo" -c:a libopus -b:a 64k
 make opus.mp4 0.5 48000 stereo "$stereo" -c:a libopus -b:a 64k
@@ -101,6 +101,7 @@ make opus.webm 0.5 48000 mono "$(tone 440 0.5)" -c:a libopus -b:a 32k
 make opus-5.1.opus 0.5 48000 5.1 "$surround" -c:a libopus -b:a 128k
 make opus-5.1.ts 0.5 48000 5.1 "$surround" -c:a libopus -b:a 128k
 make opus-255.mka 0.5 48000 stereo "$stereo" -c:a libopus -mapping_family 255 -b:a 64k
+make opus-255-four.opus 0.5 48000 4.0 "$four" -c:a libopus -mapping_family 255 -b:a 64k
 # What Pieria doesn't decode, HE-AAC (Apple's encoder; ffmpeg's has no SBR), and PCM in MP4's
 # own sample entry: refused.
 make aac-he.m4a 0.5 44100 stereo "$stereo" -c:a aac_at -profile:a 4 -b:a 32k
@@ -115,7 +116,7 @@ for file in flac.flac flac.mka flac.mp4 pcm.wav pcm-rf64.wav pcm.aiff pcm-float.
   eac3.mka eac3.mp4 eac3.ts dts.dts dts.mka dts.mp4 dts.ts vorbis.ogg vorbis.mka flac.oga \
   mp3.mp3 mp3.mka mp3.mp4 mp3.ts mp3-22k.ts mp2.mp2 mp2.mka mp2.mp4 mp2.ts aac.aac aac.m4a aac-apple.m4a aac.mka aac.ts \
   alac.m4a alac.mka alac-apple.m4a wavpack.wv wavpack.mka wavpack-float.wv opus.opus opus.mka \
-  opus.mp4 opus.webm opus-5.1.opus opus-5.1.ts opus-255.mka; do
+  opus.mp4 opus.webm opus-5.1.opus opus-5.1.ts opus-255.mka opus-255-four.opus; do
   samples=$(ffmpeg -hide_banner -loglevel error -i "$file" -map 0:a:0 -f s32le - | wc -c)
   channels=$(ffprobe -v error -select_streams a:0 -show_entries stream=channels -of default=nw=1:nk=1 "$file" | head -n 1)
   ebur128=$(ffmpeg -hide_banner -nostats -loglevel error -i "$file" -map 0:a:0 \
