@@ -1,7 +1,7 @@
 //! Files that are one audio stream with no container around it: FLAC, WAV, AIFF and WavPack
 //! files, and raw AC-3, E-AC-3, DTS and AAC (ADTS) streams.
 
-use pieria_core::{Error, Limits, Source};
+use pieria_core::{Error, Limits, Source, Threads};
 use pieria_pcm::Audio;
 
 use crate::frames::{AHEAD, ByteStream, Frames, Tally};
@@ -35,14 +35,16 @@ pub(crate) fn pcm<S: Source + ?Sized>(
     Ok(())
 }
 
-/// A WavPack file, its speakers as its channel mask gives them.
-pub(crate) fn wavpack<S: Source + ?Sized>(
+/// A WavPack file, its frames decoded on `threads` threads, its speakers as its channel mask
+/// gives them.
+pub(crate) fn wavpack<S: Source + Sync + ?Sized>(
     source: &S,
     limits: &Limits,
+    threads: Threads,
     sink: &mut Sink<'_, '_>,
 ) -> Result<(), Error> {
     let mut layout = None;
-    pieria_wavpack::each_frame(source, limits, |frame| {
+    pieria_wavpack::each_frame_threaded(source, limits, threads, |frame| {
         let (audio, order) = crate::frames::wavpack_audio(frame, &mut layout);
         sink.send(&audio, order)
     })?;
@@ -188,11 +190,12 @@ impl Native {
         Ok((at + length as u64, trim))
     }
 
-    pub(crate) fn decode<S: Source + ?Sized>(
+    pub(crate) fn decode<S: Source + Sync + ?Sized>(
         self,
         source: &S,
         start: u64,
         limits: &Limits,
+        threads: Threads,
         sink: &mut Sink<'_, '_>,
     ) -> Result<(), Error> {
         match self {
@@ -202,7 +205,7 @@ impl Native {
             Self::Dts => raw(source, Frames::dts(), start, limits, sink),
             Self::Mp3 | Self::Mp2 | Self::Mp1 => raw(source, Frames::mp3(), start, limits, sink),
             Self::Aac => raw(source, Frames::adts(), start, limits, sink),
-            Self::WavPack => wavpack(source, limits, sink),
+            Self::WavPack => wavpack(source, limits, threads, sink),
         }
     }
 }

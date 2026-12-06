@@ -1,14 +1,15 @@
-//! Reads any bytes as WavPack: as a WavPack file, and as Matroska blocks of a WavPack track (the
-//! first two bytes the track's version). Nothing panics, and every frame holds its channels'
-//! samples, integers within their bit depth.
+//! Reads any bytes as WavPack: as a WavPack file, on one thread and on two, and as Matroska
+//! blocks of a WavPack track (the first two bytes the track's version). Nothing panics, every
+//! frame holds its channels' samples, integers within their bit depth, and the threads give the
+//! same frames as one.
 
 #![no_main]
 
 use std::ops::ControlFlow;
 
 use libfuzzer_sys::fuzz_target;
-use pieria_core::Limits;
-use pieria_wavpack::{Decoder, Frame, Samples, each_frame, matroska_blocks};
+use pieria_core::{Limits, Threads};
+use pieria_wavpack::{Decoder, Frame, Samples, each_frame, each_frame_threaded, matroska_blocks};
 
 /// Checks what every frame promises.
 fn check(frame: &Frame<'_>) {
@@ -27,12 +28,29 @@ fn check(frame: &Frame<'_>) {
     }
 }
 
+/// A frame's samples per channel.
+fn length(frame: &Frame<'_>) -> usize {
+    match frame.samples {
+        Samples::Int(b) => b.len,
+        Samples::Float(b) => b.len,
+    }
+}
+
 fuzz_target!(|data: &[u8]| {
     let limits = Limits::default();
-    let _ = each_frame(data, &limits, |frame| {
+    let mut lengths = Vec::new();
+    let one = each_frame(data, &limits, |frame| {
         check(frame);
+        lengths.push(length(frame));
         Ok(ControlFlow::Continue(()))
     });
+    let mut threaded = Vec::new();
+    let two = each_frame_threaded(data, &limits, Threads::new(2), |frame| {
+        threaded.push(length(frame));
+        Ok(ControlFlow::Continue(()))
+    });
+    assert_eq!(one.is_ok(), two.is_ok());
+    assert_eq!(lengths, threaded);
     let Some((&[a, b], rest)) = data.split_first_chunk::<2>() else {
         return;
     };

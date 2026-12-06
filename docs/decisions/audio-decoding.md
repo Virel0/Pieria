@@ -15,7 +15,8 @@ MP1 in the same, MP4's MPEG-1 audio object decoded by its layer; AAC LC in Matro
 Vorbis and FLAC in
 Ogg, through their decoders' own Ogg readers, which take the file's first stream of the codec
 (a second beside it is refused) and trim Vorbis by its granule positions; they decode on the
-threads `each_block_threaded` is given, and on the calling thread for `each_block`. A stream is
+threads `each_block_threaded` is given, and on the calling thread for `each_block`; WavPack
+files likewise. A stream is
 chosen by its place in the probe's
 report, or is the first audio stream, as ffmpeg's `-map 0:a:0` chooses it. A transport stream's
 AC-3, E-AC-3, DTS, AAC and MPEG audio are decoded as one run of bytes, whatever PES packets they were cut into

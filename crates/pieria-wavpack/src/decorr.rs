@@ -35,16 +35,12 @@ pub(crate) fn apply(weight: i32, sample: i32) -> i32 {
 }
 
 /// Moves `weight` by `delta` towards agreement of `source`'s and `result`'s signs.
+/// Without branches on the data: where the signs go is hard to foresee.
 #[inline(always)]
 fn update(weight: i32, delta: i32, source: i32, result: i32) -> i32 {
-    if source == 0 || result == 0 {
-        return weight;
-    }
-    if (source ^ result) < 0 {
-        weight.wrapping_sub(delta)
-    } else {
-        weight.wrapping_add(delta)
-    }
+    let direction = ((source ^ result) >> 31) | 1;
+    let both = -i32::from(source != 0 && result != 0);
+    weight.wrapping_add(direction.wrapping_mul(delta) & both)
 }
 
 /// [`update`], the weight kept within ±1024.
@@ -91,7 +87,7 @@ pub(crate) fn own(samples: &mut [i32], stride: usize, first: usize, pass: &Pass,
             let mut m = 0usize;
             let ahead = term as usize;
             for slot in slots {
-                let prediction = ring.get(m).copied().unwrap_or(0);
+                let prediction = ring.get(m & 7).copied().unwrap_or(0);
                 let residual = *slot;
                 let sample = residual.wrapping_add(apply(weight, prediction));
                 if let Some(r) = ring.get_mut((m + ahead) & 7) {

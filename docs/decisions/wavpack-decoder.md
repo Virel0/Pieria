@@ -15,7 +15,9 @@ missing a sub-block ffmpeg's decoder needs). A block whose checksum, or whose ex
 checksum, doesn't match is refused too. Hybrid (lossy) mode is refused as unsupported: ffmpeg's
 encoder doesn't make it, so it couldn't be observed; its correction files, and DSD audio, are
 out of scope. Speakers come from the frame's WAV channel mask, as WAV's do; mono and stereo
-without one are the centre and the front pair.
+without one are the centre and the front pair. Every block carries all it needs, so
+`each_frame_threaded` decodes a file's frames on worker threads (`threads.md`), giving the
+frames, errors and stopping point one thread gives; `pieria-audio` decodes WavPack files so.
 
 Why: WavPack's document describes its blocks but not how their audio is coded, and
 `alac-and-wavpack-sources.md` has the rest learned by observation where the document isn't

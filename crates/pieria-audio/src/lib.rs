@@ -74,7 +74,8 @@ pub fn each_block<S: Source + Sync + ?Sized>(
 }
 
 /// [`each_block`], calling `found` with the stream's codec once it is known, before the first
-/// block. Decoders that split their own work, as Ogg's Vorbis and FLAC do, use `threads`.
+/// block. Decoders that split their own work, as Ogg's Vorbis and FLAC and WavPack files do,
+/// use `threads`.
 fn decode<S: Source + Sync + ?Sized>(
     source: &S,
     stream: Option<usize>,
@@ -101,7 +102,7 @@ fn decode<S: Source + Sync + ?Sized>(
         found(&codec);
         let (start, trim) = native.start(source)?;
         let mut sink = Sink::new(&mut each, trim);
-        native.decode(source, start, limits, &mut sink)?;
+        native.decode(source, start, limits, threads, &mut sink)?;
         return Ok(Decoded {
             codec,
             samples: sink.samples,

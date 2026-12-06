@@ -22,11 +22,64 @@ pub fn each_frame<S: Source + ?Sized>(
     mut each: impl FnMut(&Frame<'_>) -> Result<ControlFlow<()>, Error>,
 ) -> Result<u64, Error> {
     let mut decoder = Decoder::new(*limits);
+    let mut tally = Tally::default();
+    walk(source, limits, |header, body| {
+        let decoded = decoder.block(header, body);
+        tally.frame(decoded, &mut each)
+    })?;
+    tally.verdict()
+}
+
+/// Frames handed on, and the first error of a block that didn't decode.
+#[derive(Debug, Default)]
+pub(crate) struct Tally {
+    decoded: u64,
+    first_error: Option<Error>,
+}
+
+impl Tally {
+    /// Hands a block's frame, if it completed one, to `each`; keeps a damaged block's error,
+    /// and gives up on what Pieria can't go on past.
+    pub(crate) fn frame<'a>(
+        &mut self,
+        decoded: Result<Option<Frame<'a>>, Error>,
+        each: &mut impl FnMut(&Frame<'a>) -> Result<ControlFlow<()>, Error>,
+    ) -> Result<ControlFlow<()>, Error> {
+        match decoded {
+            Ok(Some(frame)) => {
+                self.decoded += 1;
+                each(&frame)
+            }
+            Ok(None) => Ok(ControlFlow::Continue(())),
+            Err(e @ (Error::TooLarge { .. } | Error::Unsupported { .. } | Error::Read { .. })) => {
+                Err(e)
+            }
+            Err(e) => {
+                self.first_error.get_or_insert(e);
+                Ok(ControlFlow::Continue(()))
+            }
+        }
+    }
+
+    /// The frames decoded, or the first error where none did.
+    pub(crate) fn verdict(self) -> Result<u64, Error> {
+        match self.first_error {
+            Some(e) if self.decoded == 0 => Err(e),
+            _ => Ok(self.decoded),
+        }
+    }
+}
+
+/// Calls `each` with every block of the file in `source`, its header and body, in order, until
+/// the file ends or `each` says to stop, stepping over data that isn't a block.
+pub(crate) fn walk<S: Source + ?Sized>(
+    source: &S,
+    limits: &Limits,
+    mut each: impl FnMut(&Header, &[u8]) -> Result<ControlFlow<()>, Error>,
+) -> Result<(), Error> {
     let mut body = Vec::new();
     let mut head = [0u8; HEADER];
     let mut at = 0u64;
-    let mut decoded = 0;
-    let mut first_error = None;
     while let Some(start) = next_block(source, at, &mut head)? {
         let header = match Header::parse(&head) {
             Ok(h) => h,
@@ -42,26 +95,11 @@ pub fn each_frame<S: Source + ?Sized>(
             break;
         }
         at = start + header.size as u64;
-        match decoder.block(&header, &body) {
-            Ok(Some(frame)) => {
-                decoded += 1;
-                if each(&frame)?.is_break() {
-                    break;
-                }
-            }
-            Ok(None) => {}
-            Err(e @ (Error::TooLarge { .. } | Error::Unsupported { .. } | Error::Read { .. })) => {
-                return Err(e);
-            }
-            Err(e) => {
-                first_error.get_or_insert(e);
-            }
+        if each(&header, &body)?.is_break() {
+            break;
         }
     }
-    match first_error {
-        Some(e) if decoded == 0 => Err(e),
-        _ => Ok(decoded),
-    }
+    Ok(())
 }
 
 /// Where the next block's marker is, from `at` on, its header read into `head`; `None` at the

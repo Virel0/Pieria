@@ -11,8 +11,10 @@
 use std::ops::ControlFlow;
 use std::path::PathBuf;
 
-use pieria_core::{Error, Limits};
-use pieria_wavpack::{Decoder, Frame, Header, Samples, each_frame, matroska_blocks};
+use pieria_core::{Error, Limits, Threads};
+use pieria_wavpack::{
+    Decoder, Frame, Header, Samples, each_frame, each_frame_threaded, matroska_blocks,
+};
 
 fn folder() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/files")
@@ -109,6 +111,67 @@ fn files_match_ffmpegs_decode_and_their_sources() {
     assert_eq!(checked, 16);
 }
 
+#[test]
+fn frames_decoded_on_threads_are_the_same_frames() {
+    let reference = std::fs::read_to_string(folder().join("reference.txt")).unwrap();
+    for name in reference.lines().filter_map(|l| l.split(' ').next()) {
+        if name.ends_with(".mka") {
+            continue;
+        }
+        let file = std::fs::File::open(folder().join(name)).unwrap();
+        let mut threaded = Summary::new();
+        let frames = each_frame_threaded(&file, &Limits::default(), Threads::new(3), |frame| {
+            threaded.add(frame);
+            Ok(ControlFlow::Continue(()))
+        })
+        .unwrap();
+        assert!(frames > 0);
+        assert_eq!(threaded, decode(name), "{name}");
+    }
+}
+
+#[test]
+fn threads_fail_a_frame_the_file_never_finishes_as_one_thread_does() {
+    // mono8.wv's first block alone, in hybrid mode and not its frame's last.
+    let data = std::fs::read(folder().join("mono8.wv")).unwrap();
+    let size = Header::parse(&data).unwrap().size;
+    let mut block = data[..size].to_vec();
+    let flags = u32::from_le_bytes(block[24..28].try_into().unwrap());
+    block[24..28].copy_from_slice(&((flags | 1 << 3) & !(1 << 12)).to_le_bytes());
+    let limits = Limits::default();
+    let one = each_frame(block.as_slice(), &limits, |_| Ok(ControlFlow::Continue(())));
+    let two = each_frame_threaded(block.as_slice(), &limits, Threads::new(2), |_| {
+        Ok(ControlFlow::Continue(()))
+    });
+    assert!(matches!(one, Err(Error::Unsupported { .. })));
+    assert_eq!(one, two);
+}
+
+#[test]
+fn threads_hand_on_the_frames_before_an_error_in_the_file() {
+    // mono8.wv's first block, then a block of a version Pieria doesn't take.
+    let data = std::fs::read(folder().join("mono8.wv")).unwrap();
+    let size = Header::parse(&data).unwrap().size;
+    let mut file = data[..size].to_vec();
+    let mut other = data[..size].to_vec();
+    other[8] = 0x01;
+    file.extend(other);
+    let limits = Limits::default();
+    let mut lengths = [Vec::new(), Vec::new()];
+    for (threads, lengths) in [1, 2].into_iter().zip(lengths.iter_mut()) {
+        let decoded = each_frame_threaded(file.as_slice(), &limits, Threads::new(threads), |f| {
+            lengths.push(match f.samples {
+                Samples::Int(b) => b.len,
+                Samples::Float(b) => b.len,
+            });
+            Ok(ControlFlow::Continue(()))
+        });
+        assert!(matches!(decoded, Err(Error::Unsupported { .. })));
+    }
+    assert_eq!(lengths[0], [512]);
+    assert_eq!(lengths[0], lengths[1]);
+}
+
 fn hex(text: &str) -> Vec<u8> {
     (0..text.len())
         .step_by(2)
@@ -144,4 +207,30 @@ fn crafted_blocks_decode_as_ffmpeg_decodes_them_or_are_refused() {
         checked += 1;
     }
     assert_eq!(checked, 64);
+}
+
+#[test]
+fn threads_go_on_past_a_damaged_block_to_one_that_ends_the_file() {
+    // mono8.wv's first block twice, neither first nor last of a frame: the first fails as
+    // damage, the second, in hybrid mode, ends decoding, on threads as on one.
+    let data = std::fs::read(folder().join("mono8.wv")).unwrap();
+    let size = Header::parse(&data).unwrap().size;
+    let mut file = Vec::new();
+    for extra in [0, 1 << 3] {
+        let mut block = data[..size].to_vec();
+        let flags = u32::from_le_bytes(block[24..28].try_into().unwrap());
+        let flags = (flags | extra) & !(1 << 11 | 1 << 12);
+        block[24..28].copy_from_slice(&flags.to_le_bytes());
+        file.extend(block);
+    }
+    let limits = Limits::default();
+    for threads in [1, 2] {
+        let decoded = each_frame_threaded(file.as_slice(), &limits, Threads::new(threads), |_| {
+            Ok(ControlFlow::Continue(()))
+        });
+        assert!(
+            matches!(decoded, Err(Error::Unsupported { .. })),
+            "{threads}"
+        );
+    }
 }
