@@ -19,6 +19,7 @@ mod analysis;
 mod codes;
 mod frame;
 mod granule;
+pub mod info;
 mod layout;
 mod packer;
 mod parallel;

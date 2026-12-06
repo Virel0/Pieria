@@ -9,7 +9,8 @@
 //! an audio stream into HLS segments in a folder (see [`remux`]). `pieria loudness [--threads N]
 //! FILE [STREAM]` measures an audio stream's loudness (see [`loudness`]). `pieria convert FILE
 //! OUT --to alac` writes the first audio stream as ALAC in an M4A file (see [`convert`]), and
-//! `--to eac3` or `--to ac3` an audio stream as E-AC-3 or AC-3, raw or in MP4 (see [`encode`]).
+//! `--to eac3` or `--to ac3` an audio stream as E-AC-3 or AC-3, raw or in MP4 (see [`encode`]),
+//! and `--to mp3` the first audio stream as an MP3 file (see [`mp3`]).
 //!
 //! The exit status says what went wrong, so a host can tell a file it should give to another
 //! tool from one nothing can read:
@@ -31,6 +32,7 @@ mod encode;
 mod fonts;
 mod loudness;
 mod m4a;
+mod mp3;
 mod remux;
 mod silence;
 mod subtitles;
@@ -53,6 +55,8 @@ const USAGE: &str = "usage: pieria probe FILE
                       [--levels CENTRE,SURROUND,LFE] [--compress OPTIONS] [--tag KEY=VALUE]...
        pieria convert [--threads N] FILE OUT --to eac3|ac3 [--stream N] [--bitrate KBPS]
                       [--dialnorm DB] [--format raw|mp4]
+       pieria convert [--threads N] FILE OUT --to mp3 [--bitrate KBPS] [--channels 1|2]
+                      [--tag KEY=VALUE]...
        pieria remux FILE DIR --video N [--audio N] --starts NS,NS,... [--from SEGMENT]
                     [--format fmp4|ts] [--offset-ms MS] [--dolby-vision] [--threads N]
        pieria --version
@@ -103,6 +107,7 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
         [command, rest @ ..] if command == "loudness" => loudness::run(rest),
         [command, rest @ ..] if command == "silence" => silence::run(rest),
         [command, rest @ ..] if command == "convert" && encode::wanted(rest) => encode::run(rest),
+        [command, rest @ ..] if command == "convert" && mp3::wanted(rest) => mp3::run(rest),
         [command, rest @ ..] if command == "convert" => convert::run(rest),
         [command, rest @ ..] if command == "remux" => {
             let options = remux::options(rest).ok_or(Failure::new(2, USAGE.trim_end()))?;

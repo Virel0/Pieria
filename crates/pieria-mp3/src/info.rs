@@ -2,7 +2,7 @@
 //! of no audio whose main data starts with `Xing` or `Info`, then flags saying which of the
 //! frame count, byte count, seek table and quality follow; then, from LAME and ffmpeg, a nine
 //! byte encoder name and, 21 bytes after its start, the encoder's delay and padding in 12 bits
-//! each.
+//! each. Pieria's encoder writes the same (`encoder::info`).
 
 use crate::header::Header;
 
@@ -46,7 +46,9 @@ impl Info {
             }
         }
         let name = frame.get(next..next + 4)?;
-        let gapless = if name == b"LAME" || name == b"Lavc" {
+        // Pieria's encoder writes the same fields after its own name.
+        let ours = frame.get(next..next + 6) == Some(b"Pieria".as_slice());
+        let gapless = if name == b"LAME" || name == b"Lavc" || ours {
             let bytes = frame.get(next + 21..next + 24)?;
             let v = bytes.iter().fold(0u32, |a, &b| a << 8 | u32::from(b));
             Some((v >> 12, v & 0xFFF))

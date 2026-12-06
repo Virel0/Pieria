@@ -187,6 +187,7 @@ dependencies = [
  "pieria-fmp4",
  "pieria-loudness",
  "pieria-mkv",
+ "pieria-mp3",
  "pieria-mp4",
  "pieria-probe",
  "pieria-remux",
