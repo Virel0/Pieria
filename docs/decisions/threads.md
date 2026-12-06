@@ -16,6 +16,16 @@ afterwards. Threads are used in two ways:
   prediction history) is shown to be rewritten entirely by one frame; until then it decodes on
   one thread. PCM isn't split: decoding it turns bytes into samples, so only its reading is
   pipelined.
+- **Stream-parallel decoding,** where a track is several independent decoders: an Opus
+  multistream track's streams (RFC 7845, 5.1.1) each decode their own part of every packet, so
+  `StreamDecoder::decode_threaded` shares them between its threads, the calling thread splitting
+  each packet into the streams' parts and putting their blocks together in order. A batch of
+  16 packets goes to the workers at a time, two batches ahead. A packet whose parts don't split
+  is an error no stream decodes, and a stream that fails gives the first error in stream order
+  after every stream has decoded its part, on one thread as on several, so the results match
+  for every thread count. A worker holds its streams' state, so one that stops unexpectedly
+  ends the job with `Error::Thread` instead of being stood in for. A track of one stream only
+  has its reading pipelined: its packets depend on the ones before.
 - **Frame-parallel encoding,** where a codec's frames are made from their own samples: the AC-3
   and E-AC-3 encoder gathers eight frames' samples for each thread, each worker makes an equal
   run of them, and the calling thread hands the frames out in order (`ac3-encoder.md`).
