@@ -25,7 +25,7 @@ pub const FRAME_SAMPLES: usize = BLOCKS * BLOCK;
 /// The most channels: a programme of E-AC-3 substreams holds up to 16 (E.2.8.2).
 const MAX_CHANNELS: usize = 16;
 /// Where each rematrixing band starts, and where the last would end (tables 6.25 to 6.28).
-const REMATRIX_EDGES: [usize; 5] = [13, 25, 37, 61, 253];
+pub(crate) const REMATRIX_EDGES: [usize; 5] = [13, 25, 37, 61, 253];
 
 /// What the host asks of the decoder.
 #[derive(Debug, Clone, Copy, PartialEq)]

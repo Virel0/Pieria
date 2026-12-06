@@ -161,6 +161,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "ac3_encode"
+path = "fuzz_targets/ac3_encode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "ac3_threads"
 path = "fuzz_targets/ac3_threads.rs"
 test = false

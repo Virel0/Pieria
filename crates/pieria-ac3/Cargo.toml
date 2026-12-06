@@ -1,6 +1,6 @@
 [package]
 name = "pieria-ac3"
-description = "Decoding AC-3 audio to PCM, from ETSI TS 102 366."
+description = "Decoding AC-3 and E-AC-3 audio to PCM and encoding PCM to them, from ETSI TS 102 366."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

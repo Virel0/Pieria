@@ -1,4 +1,5 @@
-//! Decoding AC-3 and E-AC-3 audio to PCM, written from ETSI TS 102 366 v1.4.1 and its annex E.
+//! Decoding AC-3 and E-AC-3 audio to PCM, and encoding PCM to them, written from ETSI TS 102 366
+//! v1.4.1 and its annex E.
 //!
 //! A [`Decoder`] decodes one sync frame at a time, from a raw stream, a Matroska block or an
 //! MP4 sample, keeping the overlap between frames; for E-AC-3, a frame is independent
@@ -10,6 +11,9 @@
 //! several threads, giving through [`Threaded::decode`] what a `Decoder` gives, call for call;
 //! [`frame_len`] splits a raw stream into what each call takes, for its reading thread.
 //! `docs/decisions/ac3-decoder.md` says what is decoded and why.
+//!
+//! An [`Encoder`] does the reverse: planar `f32` blocks in, in the same channel order, AC-3 or
+//! E-AC-3 frames out, as its [`Settings`] say (`docs/decisions/ac3-encoder.md`).
 
 #![forbid(unsafe_code)]
 
@@ -19,6 +23,7 @@ mod bsi;
 mod crc;
 mod decoder;
 mod eac3;
+mod encoder;
 mod exponents;
 mod fft;
 mod imdct;
@@ -30,5 +35,6 @@ mod tables;
 mod threaded;
 
 pub use decoder::{Decoder, FRAME_SAMPLES, FloatBlock, Frame, Options, frame_len};
+pub use encoder::{AC3_BIT_RATES, Encoder, Kind, MIN_BIT_RATE, PRIMING, Settings};
 pub use layout::Layout;
 pub use threaded::{Threaded, decode_threaded};
