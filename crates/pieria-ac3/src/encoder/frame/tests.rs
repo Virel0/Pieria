@@ -14,9 +14,9 @@ fn a_frame_depends_on_its_samples_alone() {
     settings.bit_rate = 384_000;
     let samples = audio(layout, 3 * SPAN, 44_100, 2);
     let len = 3 * SPAN;
-    let span = |at: usize| -> Vec<f32> {
+    let span = |at: usize| -> Vec<&[f32]> {
         (0..6)
-            .flat_map(|c| samples[c * len + at..c * len + at + SPAN].to_vec())
+            .map(|c| &samples[c * len + at..c * len + at + SPAN])
             .collect()
     };
     let mut used = FrameEncoder::new(settings);

@@ -46,16 +46,16 @@ impl Detector {
     }
 
     /// Which of a frame's blocks switch in each full-bandwidth channel, from `pcm`: each
-    /// channel's [`SPAN`] samples one after another, from [`LOOKBACK`] before the first block's
-    /// window to the end of the last block's, `channels` of them. The filter starts [`WARM_UP`]
+    /// channel's [`SPAN`] samples, from [`LOOKBACK`] before the first block's window to the end
+    /// of the last block's, the first `channels` of them. The filter starts [`WARM_UP`]
     /// samples before the first window, its output there thrown away. The channels are
     /// filtered side by side, each a lane of the same arithmetic.
-    pub(crate) fn run(&self, pcm: &[f32], channels: usize) -> [[bool; BLOCKS]; LANES] {
+    pub(crate) fn run(&self, pcm: &[&[f32]], channels: usize) -> [[bool; BLOCKS]; LANES] {
         let start = LOOKBACK - WARM_UP;
         let zeros = [0f32; SPAN];
         let lane = |c: usize| {
             let samples = if c < channels {
-                pcm.get(c * SPAN..(c + 1) * SPAN)
+                pcm.get(c).and_then(|s| s.get(..SPAN))
             } else {
                 None
             };

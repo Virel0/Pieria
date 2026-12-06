@@ -40,11 +40,12 @@ Each frame follows clause 7's steps:
   the asymmetric ones rounded; `crc1` is solved so the first 5/8 checks to zero, and the reserved
   bit before `crc2` is set when `crc2` would read as a sync word.
 
-A stream starts with 256 samples of silence, the transform's overlap (`PRIMING`), and `finish`
-pads the end with silence until every sample given is in a frame. A frame is made from its own
-samples alone, the transient filter starting afresh 64 samples before them, so frames can be
-made in any order with the same bytes. Coupling, spectral extension, the adaptive hybrid
-transform, delta bit allocation and dynamic range words aren't written.
+A stream starts with 256 samples of silence, the transform's overlap (`PRIMING`), and `finish` pads
+the end with silence until every sample given is in a frame. A frame is made from its own samples
+alone, the transient filter starting afresh 64 samples before them, so frames can be made in any
+order with the same bytes. With more than one thread, the encoder gathers eight frames' samples per
+thread and makes them on all at once (`threads.md`). Coupling, spectral extension, the adaptive
+hybrid transform, delta bit allocation and dynamic range words aren't written.
 
 Why: Mneme converts TrueHD, DTS, Opus, MP3 and PCM to E-AC-3 5.1 for Apple's players, which
 decode E-AC-3 but can't make it, and the specification is free. Clause 7 describes an encoder

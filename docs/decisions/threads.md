@@ -16,6 +16,9 @@ afterwards. Threads are used in two ways:
   prediction history) is shown to be rewritten entirely by one frame; until then it decodes on
   one thread. PCM isn't split: decoding it turns bytes into samples, so only its reading is
   pipelined.
+- **Frame-parallel encoding,** where a codec's frames are made from their own samples: the AC-3
+  and E-AC-3 encoder gathers eight frames' samples for each thread, each worker makes an equal
+  run of them, and the calling thread hands the frames out in order (`ac3-encoder.md`).
 
 How many threads is the host's choice, through `pieria_core::Threads`, beside `Limits`: the
 number of threads that decode at once, 1 to 64. The default is what the processor offers
@@ -54,4 +57,4 @@ many jobs at once turn them off. The cap of 4 keeps a single job from taking eve
 large machine. Having the calling thread decide, and decode anything in doubt itself, means
 threads can change how fast a result comes, never what it is.
 
-Date: 2026-12-05
+Date: 2026-12-06

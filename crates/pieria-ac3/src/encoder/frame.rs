@@ -96,11 +96,11 @@ impl FrameEncoder {
         }
     }
 
-    /// Encodes frame `index` from `pcm`, each channel's [`SPAN`] samples one after another in
-    /// the layout's order, into `out`'s allocation.
+    /// Encodes frame `index` from `pcm`, each channel's [`SPAN`] samples, in the layout's order,
+    /// into `out`'s allocation.
     pub(crate) fn encode(
         &mut self,
-        pcm: &[f32],
+        pcm: &[&[f32]],
         index: u64,
         out: Vec<u8>,
     ) -> Result<Vec<u8>, Error> {
@@ -139,7 +139,7 @@ impl FrameEncoder {
 
     /// Decides block switching, transforms the channels, rematrixes them and takes each
     /// coefficient's exponent, for full-bandwidth channels ending at `end`.
-    fn transform(&mut self, pcm: &[f32], end: usize) {
+    fn transform(&mut self, pcm: &[&[f32]], end: usize) {
         let shape = self.shape;
         let a = &mut *self.a;
         a.blksw = self.detector.run(pcm, shape.full);
@@ -152,12 +152,7 @@ impl FrameEncoder {
                 *r = *l;
             }
         }
-        let channels = pcm
-            .as_chunks::<SPAN>()
-            .0
-            .iter()
-            .take(shape.channels())
-            .enumerate();
+        let channels = pcm.iter().take(shape.channels()).enumerate();
         for (ch, samples) in channels {
             let switch = a.blksw.get(ch).copied().unwrap_or([false; BLOCKS]);
             let Some(coefficients) = a.coefficients.get_mut(ch) else {
