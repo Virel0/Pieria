@@ -12,7 +12,9 @@ it as invalid (decorrelation terms other than 1 to 8, 17, 18 and the negative on
 negative terms in mono, more than 16 passes, two kinds of bits shifted into 32-bit integers, a
 block without passes that isn't silent, numbers of 32 bits or more in the bitstream, and blocks
 missing a sub-block ffmpeg's decoder needs). A block whose checksum, or whose extra bitstream's
-checksum, doesn't match is refused too. Hybrid (lossy) mode is refused as unsupported: ffmpeg's
+checksum, doesn't match is refused too, as is a block whose header's float flag and float
+details disagree (decided 2026-12-06, after fuzzing found such a block giving float bit patterns
+as 16-bit samples; ffmpeg's encoder writes both or neither). Hybrid (lossy) mode is refused as unsupported: ffmpeg's
 encoder doesn't make it, so it couldn't be observed; its correction files, and DSD audio, are
 out of scope. Speakers come from the frame's WAV channel mask, as WAV's do; mono and stereo
 without one are the centre and the front pair. Every block carries all it needs, so

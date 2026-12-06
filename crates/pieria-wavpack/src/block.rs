@@ -104,6 +104,13 @@ fn finish(header: &Header, setup: &Setup<'_>, out: &mut [i32]) -> Result<(), Err
             *s = s.wrapping_shl(shift);
         }
     }
+    // A block's samples are floats only if its header says so and it carries their details;
+    // with one and not the other, floats would land in an integer frame or the reverse.
+    if setup.float.is_some() != header.float() {
+        return Err(invalid(
+            "a WavPack block whose float flag and float details disagree",
+        ));
+    }
     let mut extra = setup.extra.map(split_extra).transpose()?;
     if let Some(info) = setup.float {
         let info = FloatInfo::from(info);
@@ -184,3 +191,6 @@ fn check_extra(extra: Option<&(u32, Bits<'_>)>, crc: u32) -> Result<(), Error> {
 fn invalid(what: &'static str) -> Error {
     Error::Invalid { at: 0, what }
 }
+
+#[cfg(test)]
+mod tests;
