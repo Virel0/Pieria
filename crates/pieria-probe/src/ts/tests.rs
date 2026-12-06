@@ -44,6 +44,24 @@ fn ts(packet_size: u64) -> TransportStream {
 /// The start of an ADTS frame from ffmpeg's AAC encoder, and of its MPEG-1 layer II frame.
 const ADTS: &[u8] = &[0xFF, 0xF1, 0x4C, 0x40, 0x1B, 0x9F, 0xFC, 0xDC, 0x00];
 const LAYER_II: &[u8] = &[0xFF, 0xFD, 0xE4, 0xC4, 0xDB, 0xBC, 0x00, 0x00];
+/// The first frame headers of LAME's MP3 in ffmpeg's transport streams: MPEG-1 at 32 kHz, and
+/// MPEG-2 at 22.05 kHz.
+const LAYER_III: &[u8] = &[0xFF, 0xFB, 0x58, 0x64];
+const LAYER_III_LSF: &[u8] = &[0xFF, 0xF3, 0x40, 0xC4];
+
+#[test]
+fn names_mpeg_audio_layer_iii_by_its_frame_header() {
+    let named = |stream_type: u8, data: &[u8]| {
+        let packets = [payload(Some(0), data)];
+        let own: Vec<&Payload> = packets.iter().collect();
+        codec(&ts(188), &stream(stream_type, None, vec![]), &own)
+    };
+    assert_eq!(named(0x03, LAYER_III), Codec::Mp3);
+    assert_eq!(named(0x04, LAYER_III_LSF), Codec::Mp3);
+    // Without a frame header at the start of the first packet, it isn't told.
+    assert_eq!(named(0x03, &[0, 0, 0, 0]), Codec::Other("ts.03".into()));
+    assert_eq!(named(0x04, &[]), Codec::Other("ts.04".into()));
+}
 
 #[test]
 fn takes_the_commonest_gap_between_packets_in_presentation_order() {

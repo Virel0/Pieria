@@ -1,6 +1,6 @@
 //! An audio stream of an MPEG transport stream, its PES packets decoded in file order: AC-3,
-//! E-AC-3, DTS and AAC (ADTS) as one run of frames, whatever packets they were cut into, and Blu-ray LPCM a
-//! packet at a time.
+//! E-AC-3, DTS, AAC (ADTS) and MP3 as one run of frames, whatever packets they were cut into,
+//! and Blu-ray LPCM a packet at a time.
 
 use pieria_core::{Error, Limits, Source};
 use pieria_pcm::tracks::BluRayDecoder;
@@ -30,6 +30,7 @@ pub(crate) fn decode<S: Source + ?Sized>(
         Codec::Ac3 | Codec::Eac3 => Frames::ac3(),
         Codec::Dts => Frames::dts(),
         Codec::Aac => Frames::adts(),
+        Codec::Mp3 => Frames::mp3(),
         Codec::Pcm => Frames::BluRay(BluRayDecoder::new(*limits), None),
         _ => return Err(unsupported("a codec Pieria doesn't decode")),
     };
