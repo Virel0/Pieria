@@ -149,7 +149,7 @@ fn frames(
         }
         Codec::Ac3 | Codec::Eac3 => Frames::ac3(),
         Codec::Dts => Frames::dts(),
-        Codec::Mp3 => Frames::mp3(),
+        Codec::Mp3 | Codec::Mp2 | Codec::Mp1 => Frames::mp3(),
         other if is_mpeg1_audio(other) => Frames::mp3(),
         Codec::Aac => {
             let esds = entry

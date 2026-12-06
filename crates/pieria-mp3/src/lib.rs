@@ -1,4 +1,5 @@
-//! Decoding MP3 (MPEG-1, MPEG-2 and MPEG-2.5 Layer III) audio to PCM.
+//! Decoding MPEG audio to PCM: MP3 (MPEG-1, MPEG-2 and MPEG-2.5 Layer III), and MP2 and MP1
+//! (layers II and I at MPEG-1's and MPEG-2's rates).
 //!
 //! Only paid ISO standards define MP3, so this decoder is written from observation
 //! (`docs/decisions/mp3-and-aac-sources.md`): the layout of each syntax element from LAME's
@@ -12,7 +13,8 @@
 //! full scale at 1: mono, or left then right. Every sample rate, mono, stereo, dual channel
 //! and joint stereo (mid/side and intensity), and long, short and mixed blocks decode, except
 //! mixed blocks at 8 kHz and intensity stereo in mixed blocks, where the two decoders measured
-//! disagree or weren't measured.
+//! disagree or weren't measured. Layers I and II (`layers.rs`) share the filter bank, with
+//! their tables measured by `tables/measure_layers.py` (`docs/observations/mp2-layout.md`).
 
 #![forbid(unsafe_code)]
 
@@ -23,6 +25,7 @@ mod huffman;
 mod hybrid;
 mod info;
 mod lanes;
+mod layers;
 mod polyphase;
 mod scalefactors;
 mod side;

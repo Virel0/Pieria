@@ -99,10 +99,10 @@ fn names_codecs_by_type_registration_and_first_packets() {
         Codec::Mpeg2Video
     );
     assert_eq!(named(&plain, stream(0x0F, None, vec![]), None), Codec::Aac);
-    // MPEG-1 audio isn't told by layer.
+    // MPEG-1 audio by its layer.
     assert_eq!(
         named(&plain, stream(0x03, None, vec![]), Some(LAYER_II)),
-        Codec::Other("ts.03".into())
+        Codec::Mp2
     );
     // Registrations.
     assert_eq!(

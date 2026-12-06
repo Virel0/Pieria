@@ -2,6 +2,7 @@
 //! which wrote these files: `docs/observations/mp3-*.md` say how.
 
 pub(crate) mod huffman;
+pub(crate) mod layers;
 pub(crate) mod lsf;
 pub(crate) mod lsf_intensity;
 pub(crate) mod scale;

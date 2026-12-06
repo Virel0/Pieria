@@ -47,7 +47,20 @@ fn decode(data: &[u8]) -> Vec<Vec<f32>> {
 
 #[test]
 fn files_match_ffmpegs_decode() {
-    let reference = std::fs::read_to_string(folder().join("reference.txt")).unwrap();
+    assert_eq!(check("reference.txt"), 17);
+}
+
+#[test]
+fn layers_i_and_ii_match_ffmpegs_decode() {
+    assert_eq!(check("reference-layers.txt"), LAYER_FILES);
+}
+
+/// The layers I and II test files `make.sh` makes.
+const LAYER_FILES: usize = 10;
+
+/// Checks every file `reference` lists against it and says how many there were.
+fn check(reference: &str) -> usize {
+    let reference = std::fs::read_to_string(folder().join(reference)).unwrap();
     let mut checked = 0;
     for line in reference.lines() {
         let fields: Vec<&str> = line.split(' ').collect();
@@ -82,7 +95,7 @@ fn files_match_ffmpegs_decode() {
         }
         checked += 1;
     }
-    assert_eq!(checked, 17);
+    checked
 }
 
 #[test]
