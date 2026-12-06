@@ -20,6 +20,7 @@ pieria-alac = { path = "../crates/pieria-alac" }
 pieria-audio = { path = "../crates/pieria-audio" }
 pieria-bits = { path = "../crates/pieria-bits" }
 pieria-core = { path = "../crates/pieria-core" }
+pieria-downmix = { path = "../crates/pieria-downmix" }
 pieria-dts = { path = "../crates/pieria-dts" }
 pieria-flac = { path = "../crates/pieria-flac" }
 pieria-fmp4 = { path = "../crates/pieria-fmp4" }
@@ -128,6 +129,13 @@ bench = false
 [[bin]]
 name = "ts"
 path = "fuzz_targets/ts.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "downmix"
+path = "fuzz_targets/downmix.rs"
 test = false
 doc = false
 bench = false

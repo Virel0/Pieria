@@ -47,7 +47,8 @@ const USAGE: &str = "usage: pieria probe FILE
        pieria fonts FILE [DIR]
        pieria loudness [--threads N] FILE [STREAM]
        pieria loudness [--threads N] --album FILE...
-       pieria convert [--threads N] FILE OUT --to alac [--tag KEY=VALUE]...
+       pieria convert [--threads N] FILE OUT --to alac [--channels 1|2|6]
+                      [--levels CENTRE,SURROUND,LFE] [--tag KEY=VALUE]...
        pieria convert [--threads N] FILE OUT --to eac3|ac3 [--stream N] [--bitrate KBPS]
                       [--dialnorm DB] [--format raw|mp4]
        pieria remux FILE DIR --video N [--audio N] --starts NS,NS,... [--from SEGMENT]
