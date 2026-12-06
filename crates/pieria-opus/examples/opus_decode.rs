@@ -48,8 +48,7 @@ fn packets(data: &[u8], header: SyncSender<OpusConfig>, send: &SyncSender<Vec<Ve
         let track = &movie.tracks[0];
         let config = parse_dops(track.entries[0].atom(b"dOps").unwrap()).unwrap();
         header.send(config).unwrap();
-        pieria_mp4::each_sample(data, &movie, &[track.id], None, &limits, |s| add(s.data))
-            .unwrap();
+        pieria_mp4::each_sample(data, &movie, &[track.id], None, &limits, |s| add(s.data)).unwrap();
     } else {
         let mkv = pieria_mkv::read(data, &limits).unwrap();
         let track = &mkv.tracks[0];

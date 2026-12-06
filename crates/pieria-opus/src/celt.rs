@@ -6,6 +6,7 @@ mod alloc;
 mod band;
 mod bands;
 mod energy;
+mod fft;
 mod mdct;
 mod pvq;
 
