@@ -72,3 +72,14 @@ surround pair taking whichever pair the source had; a mono stream marked as fron
 ALAC's order, each output channel held one source channel's constant in every reordered case.
 Streams of 4, 5, 6 and 7 channels whose speakers weren't known (PCM in Matroska) were taken as
 4.0, 5.0, 5.1 and 6.1; one of 3 channels came out as stereo.
+
+## Priming
+
+ffmpeg's E-AC-3 and AAC in MP4 start with samples the encoder put before the audio: 256 for
+E-AC-3, 1,024 for AAC. A second of 48 kHz sine through `-c:a eac3` into MP4 came out with an
+edit list of one edit from media time 256 lasting 48,000 ticks, the media 48,256 long (31 frames
+of 1,536 and a last one of 640), and the movie and track headers lasting 48,000; AAC the same
+with 1,024 (and a `roll` sample group). A source at 22.05 kHz, resampled to 32 kHz, gave the
+edit and the last frame's length for the resampled audio. ffmpeg's decoder skips the priming and
+stops at the edit's end. Apple's `afconvert` writes AAC without an edit list.
+

@@ -30,6 +30,7 @@ fn file(sizes: &[u32], tags: &[Tag]) -> Vec<u8> {
         sizes,
         frame_length: 4096,
         last_length: 1000,
+        priming: 0,
     };
     let data: Vec<u8> = sizes
         .iter()
@@ -107,6 +108,7 @@ fn offsets_past_32_bits_take_64() {
         sizes: &[10, 10],
         frame_length: 4096,
         last_length: 4096,
+        priming: 0,
     };
     let narrow = audio_movie(&track(), &samples, u64::from(u32::MAX), &[]).unwrap();
     let wide = audio_movie(&track(), &samples, u64::from(u32::MAX) + 1, &[]).unwrap();
@@ -129,6 +131,7 @@ fn tags_are_laid_out_as_ffmpeg_writes_them() {
             sizes: &[1],
             frame_length: 4096,
             last_length: 1,
+            priming: 0,
         },
         0,
         &tags,
@@ -156,6 +159,45 @@ fn refuses_a_track_it_cant_write() {
         sizes: &[],
         frame_length: 4096,
         last_length: 0,
+        priming: 0,
     };
     assert!(audio_movie(&bad, &samples, 0, &[]).is_err());
+}
+
+#[test]
+fn an_encoders_priming_is_edited_out() {
+    // ffmpeg's E-AC-3 in MP4: a second at 48 kHz after 256 samples of priming, the last frame
+    // cut to make the media 48,256 samples long; the movie and the track last 48,000.
+    let samples = Samples {
+        sizes: &[100; 32],
+        frame_length: 1536,
+        last_length: 640,
+        priming: 256,
+    };
+    let mut t = track();
+    t.timescale = 48_000;
+    let moov = audio_movie(&t, &samples, 0, &[]).unwrap();
+    let mut file = audio_file_type();
+    file.extend_from_slice(&moov);
+    file.extend_from_slice(&(3208u32).to_be_bytes());
+    file.extend_from_slice(b"mdat");
+    file.extend(std::iter::repeat_n(0u8, 3200));
+    let movie = pieria_mp4::read(&file[..], &Limits::default()).unwrap();
+    assert_eq!(movie.duration, 48_000);
+    let track = &movie.tracks[0];
+    assert_eq!((track.duration, track.media_duration), (48_000, 48_256));
+    assert_eq!(
+        track.edits,
+        [Edit {
+            duration: 48_000,
+            media_time: Some(256),
+            rate: 0x10000
+        }]
+    );
+    // The edit list's bytes as ffmpeg wrote them.
+    let at = moov.windows(4).position(|w| w == b"elst").unwrap() - 4;
+    assert_eq!(
+        &moov[at..at + 28],
+        b"\x00\x00\x00\x1celst\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\xbb\x80\x00\x00\x01\x00\x00\x01\x00\x00"
+    );
 }

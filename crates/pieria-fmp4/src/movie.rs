@@ -30,7 +30,8 @@ pub enum Tag {
 }
 
 /// An audio file's samples: each one's size, all lasting `frame_length` ticks of the track's
-/// time scale but the last, which lasts `last_length`.
+/// time scale but the last, which lasts `last_length`, the first `priming` ticks of them an
+/// encoder's priming, which the file's edit list skips.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Samples<'a> {
     /// Each sample's size in bytes, in order.
@@ -39,6 +40,8 @@ pub struct Samples<'a> {
     pub frame_length: u32,
     /// How long the last lasts.
     pub last_length: u32,
+    /// Ticks at the start that aren't the audio: an encoder's priming, 0 for none.
+    pub priming: u32,
 }
 
 impl Samples<'_> {
@@ -67,7 +70,7 @@ pub fn audio_file_type() -> Vec<u8> {
 
 /// The movie box (`moov`) of an audio file of one `track`, whose `samples` lie one after
 /// another from the file's byte `data_at`, with `tags`. The movie's time scale is the track's,
-/// as ffmpeg writes it.
+/// as ffmpeg writes it, and the movie lasts as long as the audio after its priming.
 pub fn audio_movie(
     track: &TrackSetup,
     samples: &Samples<'_>,
@@ -76,10 +79,16 @@ pub fn audio_movie(
 ) -> Result<Vec<u8>, Error> {
     check(std::slice::from_ref(track))?;
     let duration = samples.duration();
+    let skip = u64::from(samples.priming).min(duration);
     let mut w = Writer::with_capacity(1024 + samples.sizes.len() * 4);
     w.boxed(b"moov", |w| {
-        movie_header(w, std::slice::from_ref(track), track.timescale, duration)?;
-        trak(w, track, duration, |w| tables(w, samples, data_at))?;
+        movie_header(
+            w,
+            std::slice::from_ref(track),
+            track.timescale,
+            duration - skip,
+        )?;
+        trak(w, track, duration, skip, |w| tables(w, samples, data_at))?;
         if tags.is_empty() {
             return Ok(());
         }

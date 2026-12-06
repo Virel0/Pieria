@@ -251,7 +251,7 @@ impl Job {
             },
             extra: Vec::new(),
         };
-        self.m4a.finish(&track, FRAME_LENGTH, last, tags)
+        self.m4a.finish(&track, FRAME_LENGTH, last, 0, tags)
     }
 }
 

@@ -54,17 +54,19 @@ mixing gives status 4. The output is left as far as it got when the conversion f
 `pieria convert [--threads N] FILE OUT --to eac3|ac3 [--stream N] [--bitrate KBPS] [--dialnorm DB]
 [--format raw|mp4]` encodes an audio stream, the one at `--stream`'s place in the report or the
 first, to E-AC-3 or AC-3 (`ac3-encoder.md`): a raw stream by default, or with `--format mp4` an
-MP4 file made by the same writer as ALAC's M4A, its sample description from the first frame. The
-bit rate is in kbit/s, ffmpeg's default for the channels when not given, and `--dialnorm` the
-dialogue level from 1 to 31 dB below full scale, 31 by default. Channels are put in AC-3's order
-by the speakers the stream names; without names, one channel is mono, two stereo and six 5.1 in
-WAV's order. A rate other than 32, 44.1 or 48 kHz is resampled to the lowest of those above it,
-or to 48 kHz, as ffmpeg picked for every rate tried. A layout AC-3 has no place for, such as
-7.1, 6.1 or 7.0, is folded into 5.1 or 5.0 with the side pair as ffmpeg folds it (`downmix.md`),
-as are 7 and 8 channels whose speakers aren't named, taken as 6.1 and 7.1; anything that doesn't
-fold gives status 4, and settings the encoder refuses, such as a bit rate AC-3 doesn't have, status 2.
-Frames are made on the threads given (`threads.md`), with the same bytes as on one. Transport
-streams aren't written: `pieria-ts` writes HLS chunks whose program clock rides on H.264 video.
+MP4 file made by the same writer as ALAC's M4A, its sample description from the first frame, an
+edit list skipping the encoder's 256 samples of priming and the last frame only as long as the
+audio left, as ffmpeg writes them (`docs/observations/m4a-writing.md`). The bit rate is in kbit/s,
+ffmpeg's default for the channels when not given, and `--dialnorm` the dialogue level from 1 to 31
+dB below full scale, 31 by default. Channels are put in AC-3's order by the speakers the stream
+names; without names, one channel is mono, two stereo and six 5.1 in WAV's order. A rate other
+than 32, 44.1 or 48 kHz is resampled to the lowest of those above it, or to 48 kHz, as ffmpeg
+picked for every rate tried. A layout AC-3 has no place for, such as 7.1, 6.1 or 7.0, is folded
+into 5.1 or 5.0 with the side pair as ffmpeg folds it (`downmix.md`), as are 7 and 8 channels
+whose speakers aren't named, taken as 6.1 and 7.1; anything that doesn't fold gives status 4, and
+settings the encoder refuses, such as a bit rate AC-3 doesn't have, status 2. Frames are made on
+the threads given (`threads.md`), with the same bytes as on one. Transport streams aren't written:
+`pieria-ts` writes HLS chunks whose program clock rides on H.264 video.
 
 `pieria silence [--threads N] [--noise LEVEL] [--duration SECONDS] FILE [STREAM]` prints an audio
 stream's silences as ffmpeg's `silencedetect` finds them, as one line of JSON (`silence.md`).

@@ -211,3 +211,31 @@ fn folds_sources_ac3_has_no_layout_for_into_5_1() {
         );
     }
 }
+
+#[test]
+fn an_mp4_skips_the_priming_and_ends_with_the_audio() {
+    let dir = Scratch::new("edit");
+    let out = dir.path("out.mp4");
+    // At 48 kHz, which E-AC-3 has, so nothing is resampled.
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../pieria-flac/tests/files/rate-48000.flac")
+        .to_string_lossy()
+        .into_owned();
+    run(&args(&[&source, &out, "--to", "eac3", "--format", "mp4"])).unwrap();
+    let samples = |path: &str| {
+        pieria_audio::each_block(
+            &open(&path.into()).unwrap(),
+            None,
+            &Limits::default(),
+            |_, _| Ok(ControlFlow::Continue(())),
+        )
+        .unwrap()
+        .samples
+    };
+    // Through the edit list, as many samples as the source has.
+    assert_eq!(samples(&out), samples(&source));
+    let movie = pieria_mp4::read(&open(&out.into()).unwrap(), &Limits::default()).unwrap();
+    let edit = movie.tracks[0].edits[0];
+    assert_eq!(edit.media_time, Some(pieria_ac3::PRIMING as u64));
+    assert_eq!(edit.duration, samples(&source));
+}

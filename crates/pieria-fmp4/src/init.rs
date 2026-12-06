@@ -49,7 +49,7 @@ pub fn init_segment(tracks: &[TrackSetup]) -> Result<Vec<u8>, Error> {
     w.boxed(b"moov", |w| {
         movie_header(w, tracks, MOVIE_TIMESCALE, 0)?;
         for track in tracks {
-            trak(w, track, 0, empty_tables)?;
+            trak(w, track, 0, 0, empty_tables)?;
         }
         w.boxed(b"mvex", |w| {
             for track in tracks {
@@ -143,18 +143,21 @@ fn matrix(w: &mut Writer) {
 
 /// A track (`trak`) whose media lasts `duration` ticks of its own time scale, with the sample
 /// tables `tables` writes; 0 for a fragmented movie's tracks. A track that lasts adds an edit
-/// list (`edts`) playing the whole of its media from its start, as ffmpeg writes one, its
-/// times in the movie's time scale, which is the track's here.
+/// list (`edts`) of one edit, as ffmpeg writes one: the media from `skip` ticks in, the priming
+/// an encoder put before the audio, to its end. The track lasts as long as the edit, in the
+/// movie's time scale, which is the track's here.
 pub(crate) fn trak(
     w: &mut Writer,
     track: &TrackSetup,
     duration: u64,
+    skip: u64,
     tables: impl FnOnce(&mut Writer) -> Result<(), Error>,
 ) -> Result<(), Error> {
+    let shown = duration.saturating_sub(skip);
     w.boxed(b"trak", |w| {
-        track_header(w, track, duration)?;
+        track_header(w, track, shown)?;
         if duration > 0 {
-            edit_list(w, duration)?;
+            edit_list(w, shown, skip)?;
         }
         w.boxed(b"mdia", |w| {
             let version = u8::from(duration > u64::from(u32::MAX));
@@ -170,18 +173,18 @@ pub(crate) fn trak(
     })
 }
 
-/// An edit list of one edit: `duration` ticks of the media from its time 0, at rate 1.0.
-fn edit_list(w: &mut Writer, duration: u64) -> Result<(), Error> {
+/// An edit list of one edit: `duration` ticks of the media from its time `from`, at rate 1.0.
+fn edit_list(w: &mut Writer, duration: u64, from: u64) -> Result<(), Error> {
     w.boxed(b"edts", |w| {
-        let version = u8::from(duration > u64::from(u32::MAX));
+        let version = u8::from(duration.max(from) > u64::from(u32::MAX));
         w.full(b"elst", version, 0, |w| {
             w.u32(1);
             if version == 1 {
                 w.u64(duration);
-                w.u64(0);
+                w.u64(from);
             } else {
                 w.u32(duration as u32);
-                w.u32(0);
+                w.u32(from as u32);
             }
             w.u32(0x0001_0000);
             Ok(())
