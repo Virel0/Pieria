@@ -2,10 +2,11 @@
 //! the program maps and each stream's first PES packets, and its timing from their
 //! presentation times.
 //!
-//! A stream's codec comes from its stream type where ITU-T H.222.0 names one. Other types, as
-//! Blu-ray's private ones and DVB's private data, are told by their first packets, each codec
-//! by its own specification's sync word and header, or by a registration descriptor's format
-//! identifier. What can't be told so is named by its stream type, for the fallback to read.
+//! A stream's codec comes from its stream type where ITU-T H.222.0 names one, MPEG audio's with
+//! the layer its first frame header gives. Other types, as Blu-ray's private ones and DVB's
+//! private data, are told by their first packets, each codec by its own specification's sync
+//! word and header, or by a registration descriptor's format identifier. What can't be told so
+//! is named by its stream type, for the fallback to read.
 
 use pieria_core::{Error, Limits, Source};
 use pieria_headers::{ac3, dolby_vision, dts, dts_hd, dts_uhd, nal, truehd};
@@ -124,7 +125,13 @@ fn describe(ts: &TransportStream, s: &TsStream, own: &[&Payload]) -> Vec<(Codec,
             let a = audio::audio(&codec, audio::Setup::BluRayLpcm(first), &[], none());
             vec![(codec, Details::Audio(a))]
         }
-        Codec::Aac | Codec::Ac3 | Codec::Eac3 | Codec::Dts | Codec::DtsUhd | Codec::Opus => {
+        Codec::Aac
+        | Codec::Ac3
+        | Codec::Eac3
+        | Codec::Dts
+        | Codec::DtsUhd
+        | Codec::Opus
+        | Codec::Mp3 => {
             // An audio stream's first frames may span its first two packets, as DTS-HD's
             // extension does on Blu-ray.
             let joined: Vec<u8> = own
@@ -207,9 +214,18 @@ fn codec(ts: &TransportStream, s: &TsStream, own: &[&Payload]) -> Codec {
         return Codec::Pcm;
     }
     let other = Codec::Other(format!("ts.{:02X}", s.stream_type));
-    // Private and user types: the first packets tell, by the codecs' own sync words. MPEG-1
-    // and MPEG-2 audio (types 0x03, 0x04) aren't told by layer, as nothing free defines it.
-    if matches!(s.stream_type, 0x03 | 0x04) || own.is_empty() {
+    // MPEG-1 and MPEG-2 audio (types 0x03, 0x04): the layer of the first packet's frame
+    // header, as observed (`docs/observations/mp3-layout.md`); other layers aren't told.
+    if matches!(s.stream_type, 0x03 | 0x04) {
+        let first = own.first().map(|p| p.data.as_slice()).unwrap_or_default();
+        return if pieria_mp3::Header::parse(first).is_ok() {
+            Codec::Mp3
+        } else {
+            other
+        };
+    }
+    // Private and user types: the first packets tell, by the codecs' own sync words.
+    if own.is_empty() {
         return other;
     }
     sniff(own).unwrap_or(other)
