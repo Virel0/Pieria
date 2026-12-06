@@ -21,14 +21,29 @@ Each frame follows clause 7's steps:
   into a DCT-IV through the decoder's FFT; the decoder's inverse gives the samples back within
   1e-5.
 - **Rematrixing** in 2/0 mode, per band and block, where the product of the powers of sum and
-  difference is below four times that of left and right.
+  difference is below four times that of left and right, below coupling when a frame couples.
+- **Coupling** (7.2.4, 7.2.5, 6.4), decided for each frame and kept for its six blocks:
+  - the channels: the most full-bandwidth channels that switch to short blocks in the same
+    blocks, two or more, those that never switch winning a tie;
+  - the range: from the lowest sub-band, down to sub-band 2 (5.7 kHz at 48 kHz), from which every
+    band loses at most `1 − 1/√n` of each of the `n` channels' power over the frame, half what
+    unrelated channels lose, up to the bandwidth (below) rounded up to a sub-band; none if not
+    even the top band passes. The bands are table E.1.12's;
+  - the coupling channel: the channels' average, each band's channels signed so they don't
+    cancel, the right channel's sign sent as the phase flag in 2/0 mode (in other modes a band
+    needing a sign fails the test above);
+  - coordinates measured over the frame and sent once, in block 0, with the largest master that
+    keeps every exponent at 0 or more and mantissas rounded to the nearest; leak codes 0 and 0;
+  - the coupling channel's exponents planned as a channel's are, and its bits from the frame's
+    one SNR offset.
 - **Exponents** (7.2.7 to 7.2.10): a set sent for several blocks takes their smallest exponent
   in each bin; D25 and D45 share the smallest of two or four bins; differences are held to ±2 by
   lowering exponents only. The **strategy** of each channel is the cheapest way to cut the six
   blocks into runs, each run sending one set as D15, D25 or D45 in its first block, counting the
   set's bits and one bit for each step a block's exponent is lowered.
 - **Bandwidth** by bit rate per full-bandwidth channel: 7 kHz below 32 kbit/s, then 9, 12, 15, 17
-  and 18.5 kHz, and 20 kHz from 128 kbit/s; the LFE channel's seven bins.
+  and 18.5 kHz, and 20 kHz from 128 kbit/s; the LFE channel's seven bins. A coupled frame ends at
+  the next sub-band edge, up to 11 bins higher.
 - **Bit allocation** (7.2.12): the parametric model with E-AC-3's default parameters (decay codes
   2 and 1, slow gain 1, knee 2, floor 7, fast gain 4) for both kinds, and one SNR offset found by
   a binary search for the largest that fits the frame. When every offset is zero no mantissa has
@@ -44,8 +59,8 @@ A stream starts with 256 samples of silence, the transform's overlap (`PRIMING`)
 the end with silence until every sample given is in a frame. A frame is made from its own samples
 alone, the transient filter starting afresh 64 samples before them, so frames can be made in any
 order with the same bytes. With more than one thread, the encoder gathers eight frames' samples per
-thread and makes them on all at once (`threads.md`). Coupling, spectral extension, the adaptive
-hybrid transform, delta bit allocation and dynamic range words aren't written.
+thread and makes them on all at once (`threads.md`). Enhanced coupling, spectral extension, the
+adaptive hybrid transform, delta bit allocation and dynamic range words aren't written.
 
 Why: Mneme converts TrueHD, DTS, Opus, MP3 and PCM to E-AC-3 5.1 for Apple's players, which
 decode E-AC-3 but can't make it, and the specification is free. Clause 7 describes an encoder
@@ -55,21 +70,40 @@ replaced where they don't:
 - Its rematrixing rule, read as "the largest of the four powers", would rematrix any two
   unrelated channels, whose sum is always the strongest; the coding-gain rule above raised the
   segmental SNR (256-sample segments) of a stereo music-like signal by 4 dB at 192 kbit/s.
-- Coupling was left out: it trades the waveform of the high bands for bits, and ffmpeg's
-  encoder, which couples above 12.5 kHz at 192 kbit/s stereo and above 17 kHz at 448 kbit/s
-  5.1 (`docs/observations/ac3-encoding.md`), still came out behind on the noise-to-mask measure
-  there.
+- Coupling trades the waveform of the high bands for bits. ffmpeg's encoder couples every
+  channel from a fixed frequency (`docs/observations/ac3-encoding.md`), which on the comparison's
+  signals gained it 0.08 dB of SNR on average and cost 0.18 dB of noise-to-mask ratio: their
+  channels share little, and coupling unrelated channels loses as much as it saves. Measuring
+  what coupling would lose, frame by frame, couples only what it can rebuild. The values were
+  measured on the comparison's 20 streams and on a signal whose channels share panned sources:
+  allowing all that unrelated channels lose (`2(1 − 1/√n)`) lost the noise-to-mask lead on 4
+  streams, 1.4 times the share chosen kept it by less, and 0.6 times gained less on the panned
+  signal; beginning at sub-band 0 or 4 rather than 2, and leak codes of 2 or 4, changed the
+  average SNR by under 0.05 dB; coordinates sent again in block 3, or whenever a block's own
+  moved by 1 to 6 dB from those sent, gave 0.01 to 0.3 dB less; one band for the whole range
+  made the tones 5 to 11 dB worse; ending at the sub-band edge below the bandwidth rather than
+  above gave 0.16 dB less.
+- Enhanced coupling (E.2.5) isn't written: ffmpeg's decoder refuses it
+  (`docs/observations/eac3-decoding.md`).
 - Block switching was kept although ffmpeg's encoder never switched on the test signals, and it
   costs SNR: it lowers the noise-to-mask ratio, which is what pre-echo raises.
 
 Against ffmpeg 9.0.2's encoder at the same bit rates (stereo AC-3 at 192 and 256 kbit/s, 5.1 E-AC-3
 at 384, 448 and 640 kbit/s; a music-like signal, noise bursts, tones and pink noise; both decoded by
-ffmpeg), Pieria's streams had a lower noise-to-mask ratio in 19 of the 20 cases and the same in one,
-1.0 dB lower on average (up to 2.2), and an SNR 1.2 dB lower on average (from 5.9 dB lower to 1.0 dB
-higher; lowest on tones that start from digital silence, whose first frame Pieria codes with short
-blocks). The measures are in the pull request that added the encoder. Encoding 5.1 at 640 kbit/s on
-one thread took 0.97 s of processor time for 5 minutes on an ARM64 machine, where ffmpeg took 1.55
-s, but 1.46 s for 2 minutes on a low-power x86-64 one, where ffmpeg took 0.94 s; peak memory was 2
-to 3 MB against ffmpeg's 17 to 56 MB.
+ffmpeg), Pieria's streams have a lower noise-to-mask ratio (in 256-sample frames, against a mask
+12 dB below each third-octave band's spread energy) in 19 of the 20 cases and the same in one, 0.97
+dB lower on average, and an SNR 0.89 dB lower on average (1.20 before coupling), from 5.3 dB lower
+to 1.9 dB higher. Coupling raised it on the music-like signal and the tones, by up to 1.7 dB; the
+noise and the bursts, whose channels share nothing, don't couple. Where Pieria is still behind,
+most of the error is in the frames where notes or tones start: Pieria codes them with short
+blocks, and the frame's one SNR offset gives every block and channel fewer bits. Without block
+switching the music-like signal's SNR rose 1.6 dB (stereo, 192 kbit/s) and 2.5 dB (5.1, 448) and
+the tones' 5 dB (stereo, 256), the noise-to-mask ratio moving under 0.25 dB. On the panned signal,
+coupling raised the SNR by 0.2 to 1.6 dB and lowered the noise-to-mask ratio by 0.3 to 1.8 dB:
+ahead of ffmpeg on both in 5.1, behind it on SNR in stereo. The measures are in the pull requests
+that added the encoder and coupling. Encoding 5.1 at 640 kbit/s on one thread took 0.97 s of
+processor time for 5 minutes on an ARM64 machine, where ffmpeg took 1.55 s, but 1.46 s for 2
+minutes on a low-power x86-64 one, where ffmpeg took 0.94 s; peak memory was 2 to 3 MB against
+ffmpeg's 17 to 56 MB. Coupling changed the time of `pieria convert` by under 7 % either way.
 
 Date: 2026-12-06

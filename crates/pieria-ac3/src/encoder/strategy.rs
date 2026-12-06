@@ -8,7 +8,7 @@
 //! that a bin's shared exponent falls below the block's own, since a mantissa left with a
 //! leading zero spends a bit on nothing.
 
-use super::exponents::{MAX_SLOTS, expanded_sum, shape, slots};
+use super::exponents::{MAX_SLOTS, Role, expanded_sum, shape_as, slots_as};
 use super::frame::BLOCKS;
 use crate::allocation::BINS;
 use crate::exponents::{channel_groups, group_size};
@@ -34,6 +34,7 @@ impl Default for Plan {
     }
 }
 
+#[cfg(test)]
 /// Plans a channel's exponents from `raw`, each block's own, for bins up to `end`, as `choice`
 /// allows; the LFE channel (`lfe`) has only D15.
 pub(crate) fn plan(
@@ -43,6 +44,21 @@ pub(crate) fn plan(
     choice: Choice,
     out: &mut Plan,
 ) {
+    let role = if lfe { Role::Lfe } else { Role::Full };
+    plan_as(raw, end, role, choice, out);
+}
+
+/// [`plan`] for a set of any [`Role`]; the coupling channel's `raw` has its bins shifted down
+/// to start at 1, as [`slots_as`] takes them, and `end` counts from there.
+pub(crate) fn plan_as(
+    raw: &[[u8; BINS]; BLOCKS],
+    end: usize,
+    role: Role,
+    choice: Choice,
+    out: &mut Plan,
+) {
+    let lfe = role == Role::Lfe;
+    let first = role.first_bin();
     let strategies: &[u8] = match (lfe, choice) {
         (true, _) => &[1],
         (false, Choice::Any) => &[1, 2, 3],
@@ -54,7 +70,10 @@ pub(crate) fn plan(
     best[0].0 = 0;
     // Each block's exponents summed: what a run loses is the sum of its blocks' less the sum
     // of the shared set's, once per block, as no shared exponent is above a block's own.
-    let own: [u32; BLOCKS] = raw.map(|block| block.iter().take(end).map(|&e| u32::from(e)).sum());
+    let own: [u32; BLOCKS] = raw.map(|block| {
+        let bins = block.iter().take(end).skip(first);
+        bins.map(|&e| u32::from(e)).sum()
+    });
     let mut values = [0u8; MAX_SLOTS];
     for start in 0..BLOCKS {
         let mut shared = [crate::exponents::MAX_EXPONENT; BINS];
@@ -77,7 +96,13 @@ pub(crate) fn plan(
             let blocks = (stop - start) as u32;
             // Shaping only lowers the shared set, so it loses at least this much.
             let at_least = owned.saturating_sub(
-                blocks * shared.iter().take(end).map(|&e| u32::from(e)).sum::<u32>(),
+                blocks
+                    * shared
+                        .iter()
+                        .take(end)
+                        .skip(first)
+                        .map(|&e| u32::from(e))
+                        .sum::<u32>(),
             );
             for &strategy in strategies {
                 // The absolute exponent and the groups; a full-bandwidth channel's `gainrng`
@@ -87,13 +112,15 @@ pub(crate) fn plan(
                 } else {
                     channel_groups(end, group_size(strategy).unwrap_or(1))
                 };
-                let bits = 4 + 7 * groups as u32 + if lfe { 0 } else { 8 };
+                let bits = 4 + 7 * groups as u32 + role.extra_bits();
                 let known = best.get(stop).map_or(0, |b| b.0);
                 if before.saturating_add(bits + at_least) >= known {
                     continue;
                 }
-                slots(&shared, end, strategy, lfe, &mut values);
-                let kept = expanded_sum(&values, end, strategy) * blocks;
+                slots_as(&shared, end, strategy, role, &mut values);
+                // The coupling channel's reference stands for no bin.
+                let reference = if first == 1 { u32::from(values[0]) } else { 0 };
+                let kept = (expanded_sum(&values, end, strategy) - reference) * blocks;
                 let cost = before.saturating_add(bits + owned.saturating_sub(kept));
                 if let Some(slot) = best.get_mut(stop)
                     && cost < slot.0
@@ -103,7 +130,7 @@ pub(crate) fn plan(
             }
         }
     }
-    write_plan(raw, end, lfe, &best, out);
+    write_plan(raw, end, role, &best, out);
 }
 
 /// What strategies a plan may use.
@@ -119,7 +146,7 @@ pub(crate) enum Choice {
 fn write_plan(
     raw: &[[u8; BINS]; BLOCKS],
     end: usize,
-    lfe: bool,
+    role: Role,
     best: &[(u32, usize, u8); BLOCKS + 1],
     out: &mut Plan,
 ) {
@@ -133,7 +160,7 @@ fn write_plan(
             }
         }
         let mut shaped = [0u8; BINS];
-        let groups = shape(&shared, end, strategy, lfe, &mut shaped);
+        let groups = shape_as(&shared, end, strategy, role, &mut shaped);
         for b in start..stop {
             if let (Some(s), Some(g), Some(e)) = (
                 out.strategy.get_mut(b),

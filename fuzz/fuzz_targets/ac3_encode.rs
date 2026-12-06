@@ -1,9 +1,10 @@
 //! Encodes any bytes as float PCM with `pieria-ac3`'s encoder, AC-3 or E-AC-3 at settings the
 //! first bytes choose (layout, sample rate, bit rate from the lowest to the highest, dialogue
-//! level, how the input is cut into blocks, how many threads), and decodes every frame with its
-//! decoder: nothing panics, every frame has the size its bit rate gives and decodes, CRCs and
-//! all, to the layout encoded, there are as many frames as the samples and the priming need,
-//! and several threads make the same frames as one.
+//! level, how the input is cut into blocks, how many threads, and how the channels relate, so
+//! that coupling, its phase flags and signs are reached as often as independent channels), and
+//! decodes every frame with its decoder: nothing panics, every frame has the size its bit rate
+//! gives and decodes, CRCs and all, to the layout encoded, there are as many frames as the
+//! samples and the priming need, and several threads make the same frames as one.
 
 #![no_main]
 
@@ -18,7 +19,7 @@ use pieria_core::audio::FloatBlock;
 const RATES: [u32; 3] = [32_000, 44_100, 48_000];
 
 fuzz_target!(|data: &[u8]| {
-    let Some((&[a, b, c, d, e], pcm)) = data.split_first_chunk::<5>() else {
+    let Some((&[a, b, c, d, e, f], pcm)) = data.split_first_chunk::<6>() else {
         return;
     };
     let kind = if a & 1 == 0 { Kind::Ac3 } else { Kind::Eac3 };
@@ -51,6 +52,7 @@ fuzz_target!(|data: &[u8]| {
             v => f32::from(v) / 32768.0,
         })
         .collect();
+    let samples = relate(samples, channels, f);
     let len = samples.len() / channels;
     let encode = |threads: Threads| {
         let mut encoder = Encoder::with_threads(settings, &Limits::default(), threads).unwrap();
@@ -100,3 +102,25 @@ fuzz_target!(|data: &[u8]| {
         }
     }
 });
+
+/// Turns interleaved `samples` into channels that share what coupling looks for, as `mode`
+/// says: left as they are; each the first channel at a gain of its own, some turned over; half
+/// the first channel's and half their own; or the first channel's with the second silent.
+fn relate(mut samples: Vec<f32>, channels: usize, mode: u8) -> Vec<f32> {
+    const GAINS: [f32; 6] = [1.0, -0.7, 0.5, -0.3, 0.9, 1.0];
+    if mode % 4 == 0 {
+        return samples;
+    }
+    for frame in samples.chunks_exact_mut(channels) {
+        let first = frame[0];
+        for (ch, (s, g)) in frame.iter_mut().zip(GAINS).enumerate().skip(1) {
+            *s = match mode % 4 {
+                1 => g * first,
+                2 => 0.5 * (g * first + *s),
+                _ if ch == 1 => 0.0,
+                _ => g * first,
+            };
+        }
+    }
+    samples
+}

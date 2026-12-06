@@ -1,7 +1,7 @@
 //! Writing a frame's fields: AC-3's syntax (ETSI TS 102 366, 4.3) and E-AC-3's (E.1.2), with
-//! what this encoder doesn't use (coupling, spectral extension, the adaptive hybrid transform,
-//! delta bit allocation, dynamic range words, mixing metadata) switched off. The same code
-//! writes and counts, through [`Sink`].
+//! what this encoder doesn't use (enhanced coupling, spectral extension, the adaptive hybrid
+//! transform, delta bit allocation, dynamic range words, mixing metadata) switched off. The
+//! same code writes and counts, through [`Sink`].
 
 use super::allocate::{self, CODES, FGAINCOD};
 use super::fill::{CLOSING, Fill};
@@ -11,6 +11,8 @@ use super::settings::{Kind, Settings};
 use super::writer::{Sink, Writer};
 use crate::allocation::{BINS, Curve, Params};
 use crate::crc::{crc16, first_part};
+
+mod coupling;
 
 /// The lowest end bin a full-bandwidth channel can have (`chbwcod` 0).
 pub(crate) const NARROWEST: usize = 73;
@@ -57,6 +59,11 @@ pub(crate) struct Frame<'a> {
 impl Frame<'_> {
     fn ac3(&self) -> bool {
         self.settings.kind == Kind::Ac3
+    }
+
+    /// Whether the frame couples.
+    fn coupled(&self) -> bool {
+        self.a.cpl.in_use
     }
 
     /// Channel `ch`'s exponent strategy in block `b`.
@@ -126,9 +133,14 @@ fn audio_frame(s: &mut impl Sink, cx: &Frame<'_>) {
     s.flag(a.dither.iter().take(shape.full).flatten().any(|&d| !d)); // dithflage
     s.put(0, 5); // bamode, frmfgaincode, dbaflde, skipflde, spxattene
     if shape.acmod > 1 {
-        s.put(0, BLOCKS as u32); // cplinu in block 0, cplstre in the rest
+        s.flag(cx.coupled()); // cplinu in block 0
+        s.put(0, BLOCKS as u32 - 1); // cplstre in the rest
     }
     for b in 0..BLOCKS {
+        if cx.coupled() {
+            let strategy = a.cpl.plan.strategy.get(b).copied().unwrap_or(0);
+            s.put(u32::from(strategy), 2); // cplexpstr
+        }
         for ch in 0..shape.full {
             s.put(u32::from(cx.strategy(ch, b)), 2);
         }
@@ -227,10 +239,16 @@ pub(crate) fn block(s: &mut impl Sink, cx: &Frame<'_>, b: usize) {
     if ac3 {
         s.flag(b == 0); // cplstre
         if b == 0 {
-            s.flag(false); // cplinu
+            s.flag(cx.coupled()); // cplinu
         }
     } else {
         s.flag(false); // spxinu in block 0, spxstre after
+    }
+    if b == 0 && cx.coupled() {
+        coupling::strategy(s, cx);
+    }
+    if cx.coupled() {
+        coupling::coordinates(s, cx, b);
     }
     if shape.acmod == 2 {
         let flags = a.rematrix.get(b).copied().unwrap_or_default();
@@ -239,10 +257,17 @@ pub(crate) fn block(s: &mut impl Sink, cx: &Frame<'_>, b: usize) {
             s.flag(changed); // rematstr
         }
         if changed {
-            flags.iter().for_each(|&f| s.flag(f));
+            flags
+                .iter()
+                .take(rematrix_bands(cx))
+                .for_each(|&f| s.flag(f));
         }
     }
     if ac3 {
+        if cx.coupled() {
+            let strategy = a.cpl.plan.strategy.get(b).copied().unwrap_or(0);
+            s.put(u32::from(strategy), 2); // cplexpstr
+        }
         for ch in 0..shape.full {
             s.put(u32::from(cx.strategy(ch, b)), 2);
         }
@@ -251,12 +276,25 @@ pub(crate) fn block(s: &mut impl Sink, cx: &Frame<'_>, b: usize) {
         }
     }
     for ch in 0..shape.full {
-        if cx.strategy(ch, b) != 0 {
+        if cx.strategy(ch, b) != 0 && !a.cpl.has(ch) {
             s.put(cx.chbwcod(), 6);
         }
     }
+    if cx.coupled() {
+        coupling::exponents(s, cx, b);
+    }
     exponents(s, cx, b);
     tail(s, cx, b);
+}
+
+/// How many rematrixing flags a block has (table 4.10): four, or fewer when coupling starts
+/// below the fourth band.
+fn rematrix_bands(cx: &Frame<'_>) -> usize {
+    match (cx.coupled(), cx.a.cpl.range.begin) {
+        (true, 0) => 2,
+        (true, 1..=2) => 3,
+        _ => 4,
+    }
 }
 
 /// The exponents of every channel with new ones in block `b`.
@@ -284,6 +322,9 @@ fn tail(s: &mut impl Sink, cx: &Frame<'_>, b: usize) {
     let shape = cx.shape;
     if !cx.ac3() {
         s.flag(false); // convsnroffste
+        if cx.coupled() {
+            coupling::leak(s, cx, b);
+        }
         return;
     }
     s.flag(b == 0); // baie
@@ -300,10 +341,13 @@ fn tail(s: &mut impl Sink, cx: &Frame<'_>, b: usize) {
     s.flag(send); // snroffste
     if send {
         s.put(u32::from(v >> 4), 6);
-        for _ in 0..shape.channels() {
+        for _ in 0..shape.channels() + usize::from(cx.coupled()) {
             s.put(u32::from(v & 15), 4);
             s.put(u32::from(FGAINCOD), 3);
         }
+    }
+    if cx.coupled() {
+        coupling::leak(s, cx, b);
     }
     s.flag(false); // deltbaie
     let skip = cx.fill.skip.get(b).copied().unwrap_or(0);
@@ -316,7 +360,8 @@ fn tail(s: &mut impl Sink, cx: &Frame<'_>, b: usize) {
     }
 }
 
-/// Block `b`'s mantissas, every channel's in order, from `curves`, each channel's in block `b`.
+/// Block `b`'s mantissas, every channel's in order, the coupling channel's after the first
+/// coupled one's, from `curves`, each channel's in block `b` and then the coupling channel's.
 pub(crate) fn mantissas(
     s: &mut impl Sink,
     cx: &Frame<'_>,
@@ -327,9 +372,25 @@ pub(crate) fn mantissas(
 ) {
     let v = cx.fill.offsets.get(b).copied().unwrap_or(0);
     let mut bap = [0u8; BINS];
-    for (ch, curve) in curves.iter().enumerate().take(cx.shape.channels()) {
-        let coefficients = cx.a.coefficients.get(ch).and_then(|c| c.get(b));
-        let exponents = cx.a.plans.get(ch).and_then(|p| p.exponents.get(b));
+    let cpl = &cx.a.cpl;
+    let channels = cx.shape.channels();
+    let coupling = cpl.in_use.then_some(channels);
+    let first = cpl.first();
+    let order = (0..channels).flat_map(|ch| {
+        let after = (Some(ch) == first).then_some(coupling).flatten();
+        std::iter::once(ch).chain(after)
+    });
+    for ch in order {
+        let Some(curve) = curves.get(ch) else {
+            continue;
+        };
+        let (coefficients, exponents) = if ch == channels {
+            (cpl.coefficients.get(b), cpl.exponents.get(b))
+        } else {
+            let plan = cx.a.plans.get(ch);
+            let coefficients = cx.a.coefficients.get(ch).and_then(|c| c.get(b));
+            (coefficients, plan.and_then(|p| p.exponents.get(b)))
+        };
         let (Some(coefficients), Some(exponents)) = (coefficients, exponents) else {
             continue;
         };

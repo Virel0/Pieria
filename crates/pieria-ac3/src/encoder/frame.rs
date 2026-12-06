@@ -5,7 +5,8 @@
 use pieria_core::Error;
 
 use super::allocate::{self, CODES};
-use super::exponents::extract;
+use super::coupling::{self, Coupling};
+use super::exponents::{Role, extract};
 use super::fill::Fill;
 use super::mantissas::Mantissas;
 use super::mdct::{Mdct, WINDOW};
@@ -47,6 +48,20 @@ pub(crate) struct Analysis {
     pub(crate) end: usize,
     /// Each channel's exponents by block, as its coefficients have them.
     pub(crate) raw: [[[u8; BINS]; BLOCKS]; CHANNELS],
+    pub(crate) cpl: Coupling,
+}
+
+impl Analysis {
+    /// Channel `ch`'s role and the bin after its last, of the `full` full-bandwidth channels.
+    pub(crate) fn role(&self, ch: usize, full: usize) -> (Role, usize) {
+        if ch == full {
+            (Role::Lfe, LFE_END)
+        } else if self.cpl.has(ch) {
+            (Role::Coupled, self.cpl.range.start_bin())
+        } else {
+            (Role::Full, self.end)
+        }
+    }
 }
 
 impl Default for Analysis {
@@ -59,6 +74,7 @@ impl Default for Analysis {
             rematrix: [[false; 4]; BLOCKS],
             end: NARROWEST,
             raw: [[[0; BINS]; BLOCKS]; CHANNELS],
+            cpl: Coupling::new(None),
         }
     }
 }
@@ -76,6 +92,8 @@ pub(crate) struct FrameEncoder {
     curves: Vec<Vec<Curve>>,
     /// The full-bandwidth channels' end bin for the bit rate.
     end: usize,
+    /// Whether frames may couple.
+    couple: bool,
     mantissas: Mantissas,
 }
 
@@ -83,13 +101,21 @@ impl FrameEncoder {
     /// An encoder for `settings`, which have been checked.
     pub(crate) fn new(settings: Settings) -> Self {
         let shape = Shape::new(&settings);
+        let end = bandwidth(&settings, shape.full);
+        let mut a = Box::<Analysis>::default();
+        // Coupling needs two channels, and ends with them, rounded up to a sub-band.
+        if shape.full >= 2 {
+            a.cpl = Coupling::new(Some(coupling::end_for(end)));
+        }
+        let couple = a.cpl.end.is_some();
         Self {
             params: Params::new(CODES, settings.fscod()),
             mdct: Mdct::new(),
             detector: Detector::new(settings.sample_rate),
-            a: Box::default(),
+            a,
             curves: vec![Vec::new(); BLOCKS],
-            end: bandwidth(&settings, shape.full),
+            end,
+            couple,
             mantissas: Mantissas::default(),
             settings,
             shape,
@@ -106,13 +132,13 @@ impl FrameEncoder {
     ) -> Result<Vec<u8>, Error> {
         let words = self.settings.frame_words(index);
         let total = words * 16;
-        self.transform(pcm, self.end);
+        self.transform(pcm, self.end, self.couple);
         self.plan_exponents(Choice::Any);
         let mut fill = self.fill(total);
         if fill.is_none() {
             // Too few bits for the exponents chosen: the fewest exponents there can be, at
-            // the narrowest bandwidth.
-            self.transform(pcm, NARROWEST);
+            // the narrowest bandwidth, without coupling.
+            self.transform(pcm, NARROWEST, false);
             self.plan_exponents(Choice::Cheapest);
             fill = self.fill(total);
         }
@@ -137,9 +163,10 @@ impl FrameEncoder {
         Ok(syntax::finish(w, &cx))
     }
 
-    /// Decides block switching, transforms the channels, rematrixes them and takes each
-    /// coefficient's exponent, for full-bandwidth channels ending at `end`.
-    fn transform(&mut self, pcm: &[&[f32]], end: usize) {
+    /// Decides block switching, transforms the channels, couples them if `couple` and the
+    /// blocks allow, rematrixes them and takes each coefficient's exponent, for full-bandwidth
+    /// channels out of coupling ending at `end`.
+    fn transform(&mut self, pcm: &[&[f32]], end: usize, couple: bool) {
         let shape = self.shape;
         let a = &mut *self.a;
         a.blksw = self.detector.run(pcm, shape.full);
@@ -177,8 +204,18 @@ impl FrameEncoder {
                 before = s;
             }
         }
+        coupling::choose(a, &shape, couple);
         if shape.acmod == 2 {
-            super::rematrix::apply(a, end);
+            // Rematrixing stops where coupling starts.
+            let limit = if a.cpl.in_use {
+                a.cpl.range.start_bin()
+            } else {
+                end
+            };
+            super::rematrix::apply(a, limit);
+        }
+        if a.cpl.in_use {
+            coupling::form(a, shape.acmod == 2);
         }
         a.end = end;
         for (raw, coefficients) in a.raw.iter_mut().zip(&a.coefficients).take(shape.channels()) {
@@ -192,46 +229,67 @@ impl FrameEncoder {
     fn plan_exponents(&mut self, choice: Choice) {
         let shape = self.shape;
         let a = &mut *self.a;
-        let channels = a.raw.iter().zip(a.plans.iter_mut());
-        for (ch, (raw, plan)) in channels.enumerate().take(shape.channels()) {
-            let lfe = ch == shape.full;
-            let end = if lfe { LFE_END } else { a.end };
-            strategy::plan(raw, end, lfe, choice, plan);
+        for ch in 0..shape.channels() {
+            let (role, end) = a.role(ch, shape.full);
+            if let (Some(raw), Some(plan)) = (a.raw.get(ch), a.plans.get_mut(ch)) {
+                strategy::plan_as(raw, end, role, choice, plan);
+            }
+        }
+        if a.cpl.in_use {
+            coupling::plan(&mut a.cpl, choice);
         }
         self.make_curves();
     }
 
-    /// Works out every channel's masking curve in every block.
+    /// Works out every channel's masking curve in every block, then the coupling channel's
+    /// after them when it is in use.
     fn make_curves(&mut self) {
-        let end = self.a.end;
         let shape = self.shape;
+        let a = &*self.a;
+        let cpl = &a.cpl;
+        let fast_gain = FAST_GAIN
+            .get(usize::from(allocate::FGAINCOD))
+            .copied()
+            .unwrap_or(0);
+        let (fleak, sleak) = coupling::LEAK;
+        let leak = ((i32::from(fleak) << 8) + 768, (i32::from(sleak) << 8) + 768);
+        let range = cpl.range;
         for b in 0..BLOCKS {
             let (before, rest) = self.curves.split_at_mut(b);
             let (Some(block), previous) = (rest.first_mut(), before.last()) else {
                 continue;
             };
             block.clear();
-            for (ch, plan) in self.a.plans.iter().enumerate().take(shape.channels()) {
+            let channels = a.plans.iter().take(shape.channels()).enumerate();
+            let coupling = cpl.in_use.then_some(&cpl.plan);
+            for (ch, plan) in channels.chain(coupling.map(|p| (shape.channels(), p))) {
                 // A block that reuses its channel's exponents has the block before's curve.
                 let reused = plan.strategy.get(b) == Some(&0);
                 if let Some(curve) = previous.and_then(|p| p.get(ch)).filter(|_| reused) {
                     block.push(curve.clone());
                     continue;
                 }
-                let lfe = ch == shape.full;
-                let Some(exponents) = plan.exponents.get(b) else {
+                let is_cpl = ch == shape.channels();
+                let exponents = if is_cpl {
+                    cpl.exponents.get(b)
+                } else {
+                    plan.exponents.get(b)
+                };
+                let Some(exponents) = exponents else {
                     continue;
+                };
+                let (start, end) = if is_cpl {
+                    (range.start_bin(), range.end_bin())
+                } else {
+                    (0, a.role(ch, shape.full).1)
                 };
                 let channel = allocation::Channel {
                     exponents,
-                    start: 0,
-                    end: if lfe { LFE_END } else { end },
-                    fast_gain: FAST_GAIN
-                        .get(usize::from(allocate::FGAINCOD))
-                        .copied()
-                        .unwrap_or(0),
+                    start,
+                    end,
+                    fast_gain,
                     snr_offset: 0,
-                    leak: None,
+                    leak: is_cpl.then_some(leak),
                     delta: &Delta::default(),
                 };
                 if let Ok(curve) = allocation::curve(&self.params, &channel) {
@@ -247,7 +305,10 @@ impl FrameEncoder {
         let mut same = [false; BLOCKS];
         for (b, s) in same.iter_mut().enumerate().skip(1) {
             let plans = self.a.plans.iter().take(self.shape.channels());
+            let cpl = &self.a.cpl;
+            let coupling = cpl.in_use.then_some(&cpl.plan);
             *s = plans
+                .chain(coupling)
                 .map(|p| p.strategy.get(b).copied())
                 .all(|s| s == Some(0));
         }
