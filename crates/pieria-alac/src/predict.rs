@@ -5,7 +5,7 @@
 
 /// The order whose coefficients are read but not used: each sample is the one before plus its
 /// residual.
-const FIRST_DIFFERENCE: usize = 31;
+pub(crate) const FIRST_DIFFERENCE: usize = 31;
 
 /// A channel's predictor, as its element's header gives it.
 #[derive(Debug, Clone, Copy, Default)]
@@ -130,7 +130,13 @@ fn any(samples: &mut [i32], predictor: &mut Predictor, bits: u32) {
 /// Written without branches on the data, as where the steps stop is hard to foresee: once the
 /// sign turns, a mask keeps the remaining coefficients as they are.
 #[inline(always)]
-fn adapt(coefficients: &mut [i32], earlier: &[i32], top: i32, mut error: i32, shift: u32) {
+pub(crate) fn adapt(
+    coefficients: &mut [i32],
+    earlier: &[i32],
+    top: i32,
+    mut error: i32,
+    shift: u32,
+) {
     if error == 0 {
         return;
     }
@@ -142,7 +148,7 @@ fn adapt(coefficients: &mut [i32], earlier: &[i32], top: i32, mut error: i32, sh
         let difference = top.wrapping_sub(s);
         let sign = difference.signum();
         let magnitude = sign.wrapping_mul(difference);
-        *c = c.wrapping_sub(((sign ^ flip).wrapping_sub(flip)) & on);
+        *c = i32::from(c.wrapping_sub(((sign ^ flip).wrapping_sub(flip)) & on) as i16);
         let step = ((magnitude ^ flip).wrapping_sub(flip) >> shift).wrapping_mul(weight);
         error = error.wrapping_sub(step & on);
         let going = if positive { error > 0 } else { error < 0 };

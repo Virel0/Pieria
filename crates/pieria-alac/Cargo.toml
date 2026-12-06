@@ -1,6 +1,6 @@
 [package]
 name = "pieria-alac"
-description = "Decoding ALAC (Apple Lossless) audio to PCM, from Apple's setup data description and observation."
+description = "Decoding and encoding ALAC (Apple Lossless) audio, from Apple's setup data description and observation."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,6 +12,7 @@ publish.workspace = true
 pieria-core = { path = "../pieria-core" }
 
 [dev-dependencies]
+pieria-fmp4 = { path = "../pieria-fmp4" }
 pieria-mkv = { path = "../pieria-mkv" }
 pieria-mp4 = { path = "../pieria-mp4" }
 

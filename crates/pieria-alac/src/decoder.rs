@@ -158,6 +158,15 @@ impl Decoder {
             .get_mut(first * n..(first + width) * n)
             .ok_or(invalid("an ALAC element past its frame's channels"))?;
         if element.escaped {
+            // With low bytes set, ffmpeg's and Apple's decoders read a single channel's
+            // samples differently, and ffmpeg's refuses a 32-bit pair without them.
+            if (width == 1 && element.shift != 0)
+                || (width == 2 && depth == 32 && element.shift == 0)
+            {
+                return Err(invalid(
+                    "an escaped ALAC channel with low bytes, or a 32-bit pair without",
+                ));
+            }
             interleaved(bits, out, n, |bits| bits.signed(depth));
             return Ok(());
         }

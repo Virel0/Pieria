@@ -8,6 +8,9 @@ use pieria_core::Error;
 /// The cookie's size without a channel layout.
 const COOKIE: usize = 24;
 
+/// The maximum run the cookie carries: unused, 255 as Apple's encoder writes it.
+const MAX_RUN: u16 = 255;
+
 /// The channel layout's size, and its identifier, `'chan'`.
 const LAYOUT: usize = 24;
 const CHAN: [u8; 4] = *b"chan";
@@ -112,6 +115,40 @@ impl Config {
                 at: body.len() as u64,
             }),
         }
+    }
+
+    /// The cookie's 24 bytes, as Matroska's codec private data and CAF's `kuki` chunk hold
+    /// it, without a channel layout. The description's maximum run, which neither decoder
+    /// observed reads, is 255, as Apple's encoder writes it.
+    pub fn cookie(&self) -> [u8; COOKIE] {
+        let mut out = [0u8; COOKIE];
+        let fields: [(usize, &[u8]); 10] = [
+            (0, &self.frame_length.to_be_bytes()),
+            (5, &[self.bit_depth]),
+            (6, &[self.pb]),
+            (7, &[self.mb]),
+            (8, &[self.kb]),
+            (9, &[self.channels]),
+            (10, &MAX_RUN.to_be_bytes()),
+            (12, &self.max_frame_bytes.to_be_bytes()),
+            (16, &self.average_bit_rate.to_be_bytes()),
+            (20, &self.sample_rate.to_be_bytes()),
+        ];
+        for (at, bytes) in fields {
+            if let Some(to) = out.get_mut(at..at + bytes.len()) {
+                to.copy_from_slice(bytes);
+            }
+        }
+        out
+    }
+
+    /// The body of MP4's `alac` atom: version and flags, all 0, then the cookie.
+    pub fn atom(&self) -> [u8; COOKIE + 4] {
+        let mut out = [0u8; COOKIE + 4];
+        if let Some(to) = out.get_mut(4..) {
+            to.copy_from_slice(&self.cookie());
+        }
+        out
     }
 
     /// Whether the channels are in the order the description gives for their count: when the

@@ -80,3 +80,18 @@ fn refuses_what_it_doesnt_decode() {
         );
     }
 }
+
+#[test]
+fn writes_cookies_it_reads_back() {
+    // Apple's encoder's cookie for 16-bit stereo at 44.1 kHz, largest frame 12,806 bytes,
+    // 771,383 bits per second.
+    let apple = [
+        0, 0, 0x10, 0, 0, 16, 40, 10, 14, 2, 0, 0xFF, 0, 0, 0x32, 0x06, 0, 0x0B, 0xC5, 0x37, 0, 0,
+        0xAC, 0x44,
+    ];
+    let config = Config::parse(&apple).unwrap();
+    assert_eq!(config.cookie(), apple);
+    let atom = config.atom();
+    assert_eq!(atom[..4], [0; 4]);
+    assert_eq!(Config::from_atom(&atom).unwrap(), config);
+}

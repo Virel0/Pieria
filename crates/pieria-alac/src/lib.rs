@@ -1,4 +1,4 @@
-//! Decoding ALAC (Apple Lossless) audio to PCM.
+//! Decoding ALAC (Apple Lossless) audio to PCM, and encoding it.
 //!
 //! Apple publishes only the layout of ALAC's setup data, the "magic cookie"
 //! (`ALACMagicCookieDescription.txt`, beside its open-source codec), which [`Config`] reads.
@@ -11,15 +11,18 @@
 //!
 //! A [`Decoder`] takes frames, each independent of the others, and gives each as a planar `i32`
 //! [`Block`] (`pieria_core`'s) at the stream's bit depth: 16, 20, 24 or 32 bits, 1 to 8
-//! channels.
+//! channels. An [`Encoder`] takes such blocks and makes frames of only the forms both decoders
+//! observed read alike (`docs/decisions/alac-encoder.md`), with the [`Config`] a track carries.
 
 #![forbid(unsafe_code)]
 
 mod bits;
 mod config;
 mod decoder;
+mod encoder;
 mod predict;
 mod rice;
 
 pub use config::Config;
 pub use decoder::{Block, Decoder};
+pub use encoder::{Encoder, FRAME_LENGTH, Frame, Settings};

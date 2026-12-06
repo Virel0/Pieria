@@ -54,8 +54,12 @@ input.
 ## Escaped elements
 
 After the header, each sample at the cookie's bit depth, two's complement, a sample of every
-channel at a time (left, right, left, ...). The low-bytes field is ignored: a crafted escaped
-pair with it set to 1 decodes the same in both decoders.
+channel at a time (left, right, left, ...). Both encoders write the low-bytes field as 0 there.
+In a pair, the field is ignored: crafted escaped pairs with it set to 1 or 2, at 16, 24 and 32
+bits, decode the same in both decoders. A crafted 32-bit escaped pair with it 0 is refused by
+ffmpeg's decoder, though Apple's decodes it. In a single channel the two decoders part: crafted
+escaped channels of 16, 24 and 32 bits with it set decode to different samples in each
+(`escaped-*` in `crafted.py`).
 
 ## Compressed elements
 
