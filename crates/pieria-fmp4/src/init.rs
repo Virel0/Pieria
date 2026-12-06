@@ -47,9 +47,9 @@ pub fn init_segment(tracks: &[TrackSetup]) -> Result<Vec<u8>, Error> {
         Ok(())
     })?;
     w.boxed(b"moov", |w| {
-        movie_header(w, tracks)?;
+        movie_header(w, tracks, MOVIE_TIMESCALE, 0)?;
         for track in tracks {
-            trak(w, track)?;
+            trak(w, track, 0, empty_tables)?;
         }
         w.boxed(b"mvex", |w| {
             for track in tracks {
@@ -68,7 +68,7 @@ pub fn init_segment(tracks: &[TrackSetup]) -> Result<Vec<u8>, Error> {
     Ok(w.into_bytes())
 }
 
-fn check(tracks: &[TrackSetup]) -> Result<(), Error> {
+pub(crate) fn check(tracks: &[TrackSetup]) -> Result<(), Error> {
     let invalid = |what| Err(Error::Invalid { at: 0, what });
     if tracks.is_empty() {
         return invalid("an init segment without tracks");
@@ -94,18 +94,24 @@ fn check(tracks: &[TrackSetup]) -> Result<(), Error> {
     Ok(())
 }
 
-/// The movie header (`mvhd`), version 0: no times, as a live stream has none to give.
-fn movie_header(w: &mut Writer, tracks: &[TrackSetup]) -> Result<(), Error> {
+/// The movie header (`mvhd`): no creation or modification times, and the movie's `duration`
+/// in `timescale` ticks, 0 for a fragmented movie; version 1, with 64-bit times, only where the
+/// duration needs it.
+pub(crate) fn movie_header(
+    w: &mut Writer,
+    tracks: &[TrackSetup],
+    timescale: u32,
+    duration: u64,
+) -> Result<(), Error> {
     let next_id = tracks
         .iter()
         .map(|t| t.id)
         .max()
         .unwrap_or(0)
         .saturating_add(1);
-    w.full(b"mvhd", 0, 0, |w| {
-        w.zeros(8); // creation and modification times
-        w.u32(MOVIE_TIMESCALE);
-        w.u32(0); // duration
+    let version = u8::from(duration > u64::from(u32::MAX));
+    w.full(b"mvhd", version, 0, |w| {
+        times(w, version, timescale, duration);
         w.u32(0x0001_0000); // preferred rate, 1.0
         w.u16(0x0100); // preferred volume, 1.0
         w.zeros(10); // reserved
@@ -116,42 +122,92 @@ fn movie_header(w: &mut Writer, tracks: &[TrackSetup]) -> Result<(), Error> {
     })
 }
 
+/// Creation and modification times (none), a time scale where one goes, and a duration: in 32
+/// bits for version 0, 64 for version 1.
+fn times(w: &mut Writer, version: u8, timescale: u32, duration: u64) {
+    let wide = version == 1;
+    w.zeros(if wide { 16 } else { 8 });
+    w.u32(timescale);
+    if wide {
+        w.u64(duration);
+    } else {
+        w.u32(duration as u32);
+    }
+}
+
 fn matrix(w: &mut Writer) {
     for value in MATRIX {
         w.u32(value);
     }
 }
 
-fn trak(w: &mut Writer, track: &TrackSetup) -> Result<(), Error> {
+/// A track (`trak`) whose media lasts `duration` ticks of its own time scale, with the sample
+/// tables `tables` writes; 0 for a fragmented movie's tracks. A track that lasts adds an edit
+/// list (`edts`) playing the whole of its media from its start, as ffmpeg writes one, its
+/// times in the movie's time scale, which is the track's here.
+pub(crate) fn trak(
+    w: &mut Writer,
+    track: &TrackSetup,
+    duration: u64,
+    tables: impl FnOnce(&mut Writer) -> Result<(), Error>,
+) -> Result<(), Error> {
     w.boxed(b"trak", |w| {
-        track_header(w, track)?;
+        track_header(w, track, duration)?;
+        if duration > 0 {
+            edit_list(w, duration)?;
+        }
         w.boxed(b"mdia", |w| {
-            w.full(b"mdhd", 0, 0, |w| {
-                w.zeros(8); // creation and modification times
-                w.u32(track.timescale);
-                w.u32(0); // duration
+            let version = u8::from(duration > u64::from(u32::MAX));
+            w.full(b"mdhd", version, 0, |w| {
+                times(w, version, track.timescale, duration);
                 w.u16(language(track.language));
                 w.u16(0); // quality
                 Ok(())
             })?;
             handler(w, &track.entry)?;
-            media_information(w, track)
+            media_information(w, track, tables)
         })
     })
 }
 
-/// The track header (`tkhd`), version 0, enabled and in the movie. Audio goes in alternate
-/// group 1 at full volume, as ffmpeg writes it.
-fn track_header(w: &mut Writer, track: &TrackSetup) -> Result<(), Error> {
+/// An edit list of one edit: `duration` ticks of the media from its time 0, at rate 1.0.
+fn edit_list(w: &mut Writer, duration: u64) -> Result<(), Error> {
+    w.boxed(b"edts", |w| {
+        let version = u8::from(duration > u64::from(u32::MAX));
+        w.full(b"elst", version, 0, |w| {
+            w.u32(1);
+            if version == 1 {
+                w.u64(duration);
+                w.u64(0);
+            } else {
+                w.u32(duration as u32);
+                w.u32(0);
+            }
+            w.u32(0x0001_0000);
+            Ok(())
+        })
+    })
+}
+
+/// The track header (`tkhd`), enabled and in the movie, lasting `duration` ticks of the movie's
+/// time scale. Audio goes in alternate group 1 at full volume, as ffmpeg writes it.
+fn track_header(w: &mut Writer, track: &TrackSetup, duration: u64) -> Result<(), Error> {
     let (group, volume, width, height) = match track.entry {
         SampleEntry::Video { width, height, .. } => (0, 0, width, height),
         SampleEntry::Audio { .. } => (1, 0x0100, 0, 0),
     };
-    w.full(b"tkhd", 0, 0x3, |w| {
-        w.zeros(8); // creation and modification times
+    let version = u8::from(duration > u64::from(u32::MAX));
+    w.full(b"tkhd", version, 0x3, |w| {
+        // Creation and modification times, the track ID, a reserved word and the duration.
+        let wide = version == 1;
+        w.zeros(if wide { 16 } else { 8 });
         w.u32(track.id);
-        w.zeros(4); // reserved
-        w.u32(0); // duration
+        w.zeros(4);
+        if wide {
+            w.u64(duration);
+        } else {
+            w.u32(duration as u32);
+        }
         w.zeros(8); // reserved
         w.u16(0); // layer
         w.u16(group);
@@ -180,8 +236,12 @@ fn handler(w: &mut Writer, entry: &SampleEntry) -> Result<(), Error> {
 }
 
 /// The media information (`minf`): the media's own header, a data reference to this file, and
-/// the sample table with its description and empty tables.
-fn media_information(w: &mut Writer, track: &TrackSetup) -> Result<(), Error> {
+/// the sample table with its description and the tables `tables` writes.
+fn media_information(
+    w: &mut Writer,
+    track: &TrackSetup,
+    tables: impl FnOnce(&mut Writer) -> Result<(), Error>,
+) -> Result<(), Error> {
     w.boxed(b"minf", |w| {
         match track.entry {
             SampleEntry::Video { .. } => w.full(b"vmhd", 0, 0x1, |w| {
@@ -205,21 +265,26 @@ fn media_information(w: &mut Writer, track: &TrackSetup) -> Result<(), Error> {
                 w.u32(1);
                 track.entry.write(w, &track.extra)
             })?;
-            for kind in [b"stts", b"stsc"] {
-                w.full(kind, 0, 0, |w| {
-                    w.u32(0);
-                    Ok(())
-                })?;
-            }
-            w.full(b"stsz", 0, 0, |w| {
-                w.zeros(8); // no common size, no samples
-                Ok(())
-            })?;
-            w.full(b"stco", 0, 0, |w| {
-                w.u32(0);
-                Ok(())
-            })
+            tables(w)
         })
+    })
+}
+
+/// A fragmented track's sample tables: all empty.
+fn empty_tables(w: &mut Writer) -> Result<(), Error> {
+    for kind in [b"stts", b"stsc"] {
+        w.full(kind, 0, 0, |w| {
+            w.u32(0);
+            Ok(())
+        })?;
+    }
+    w.full(b"stsz", 0, 0, |w| {
+        w.zeros(8); // no common size, no samples
+        Ok(())
+    })?;
+    w.full(b"stco", 0, 0, |w| {
+        w.u32(0);
+        Ok(())
     })
 }
 

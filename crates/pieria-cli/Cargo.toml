@@ -13,7 +13,10 @@ name = "pieria"
 path = "src/main.rs"
 
 [dependencies]
+pieria-alac = { path = "../pieria-alac" }
+pieria-audio = { path = "../pieria-audio" }
 pieria-core = { path = "../pieria-core" }
+pieria-fmp4 = { path = "../pieria-fmp4" }
 pieria-loudness = { path = "../pieria-loudness" }
 pieria-mkv = { path = "../pieria-mkv" }
 pieria-mp4 = { path = "../pieria-mp4" }

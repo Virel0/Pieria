@@ -178,7 +178,10 @@ version = "0.0.0"
 name = "pieria-cli"
 version = "0.0.0"
 dependencies = [
+ "pieria-alac",
+ "pieria-audio",
  "pieria-core",
+ "pieria-fmp4",
  "pieria-loudness",
  "pieria-mkv",
  "pieria-mp4",

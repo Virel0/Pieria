@@ -45,6 +45,7 @@ pub use ahead::each_block_threaded;
 use pieria_core::{Error, Limits, Source, Threads};
 pub use pieria_pcm::Audio;
 use pieria_probe::{AudioProfile, Codec, Container, Details};
+pub use speakers::alac_order;
 
 use crate::native::Native;
 use crate::sink::Sink;
