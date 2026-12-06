@@ -222,6 +222,7 @@ dependencies = [
  "pieria-probe",
  "pieria-ts",
  "pieria-vorbis",
+ "pieria-wavpack",
 ]
 
 [[package]]
@@ -289,6 +290,7 @@ dependencies = [
  "pieria-subs",
  "pieria-ts",
  "pieria-vorbis",
+ "pieria-wavpack",
  "serde_json",
 ]
 
@@ -421,6 +423,13 @@ dependencies = [
  "pieria-core",
  "pieria-headers",
  "pieria-ogg",
+]
+
+[[package]]
+name = "pieria-wavpack"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
 ]
 
 [[package]]

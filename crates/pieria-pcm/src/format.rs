@@ -105,7 +105,7 @@ const WAVE_SIDE: u32 = 0x600;
 
 /// The speaker of each of `channels` channels a WAV channel mask assigns, in order; `None` for
 /// a mask of 0, which assigns none.
-pub(crate) fn wave_order(mask: u32, channels: u8) -> Option<Vec<u32>> {
+pub fn wave_order(mask: u32, channels: u8) -> Option<Vec<u32>> {
     if mask == 0 {
         return None;
     }

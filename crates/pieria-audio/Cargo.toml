@@ -23,6 +23,7 @@ pieria-pcm = { path = "../pieria-pcm" }
 pieria-probe = { path = "../pieria-probe" }
 pieria-ts = { path = "../pieria-ts" }
 pieria-vorbis = { path = "../pieria-vorbis" }
+pieria-wavpack = { path = "../pieria-wavpack" }
 
 [lints]
 workspace = true

@@ -24,7 +24,7 @@ use std::ops::ControlFlow;
 
 use pieria_core::{Error, Limits, Source, read_exact_at};
 
-pub use format::{Container, Encoding, PcmFile};
+pub use format::{Container, Encoding, PcmFile, wave_order};
 pub use samples::{Audio, Decoder};
 
 /// How many bytes of samples to read at once: enough that reading costs little per sample,

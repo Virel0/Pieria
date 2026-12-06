@@ -1,0 +1,16 @@
+mono8.wv 1 8 1600 fd4f7e9f33a6e325
+stereo16-0.wv 2 16 4410 9d8fd656402bb2d0
+stereo16-3.wv 2 16 4410 9d8fd656402bb2d0
+stereo16-8.wv 2 16 4410 9d8fd656402bb2d0
+stereo24.wv 2 32 2880 a62923ff2176299f
+stereo32.wv 2 32 1920 19d51e8eb7e8cfbd
+float.wv 2 float 1600 493345ee61391bb2
+float-special.wv 1 float 1600 9f4cc0324d1c617c
+float-whole.wv 1 float 1600 5ac8554018cadfa6
+clicks.wv 2 16 13230 ff17a8dc945c1f0f
+surround.wv 6 16 800 2d8a393046b972a5
+wide.wv 8 16 400 fe7e6ab6be243d84
+false-stereo.wv 2 16 2205 18db66f21ddec8a1
+odd-rate.wv 2 16 1235 282a49acf5a7a958
+stereo16.mka 2 16 4410 9d8fd656402bb2d0
+surround.mka 6 16 800 2d8a393046b972a5
