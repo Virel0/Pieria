@@ -46,19 +46,27 @@ impl M4a {
         Ok(())
     }
 
+    /// Frames written so far.
+    pub(crate) fn frames(&self) -> usize {
+        self.sizes.len()
+    }
+
     /// Ends the file: the movie box for `track`, whose frames last `frame_length` ticks each
-    /// but the last, which lasts `last_length`, with `tags`, before the frames.
+    /// but the last, which lasts `last_length`, the first `priming` ticks an encoder's priming
+    /// the edit list skips, with `tags`, before the frames.
     pub(crate) fn finish(
         mut self,
         track: &TrackSetup,
         frame_length: u32,
         last_length: u32,
+        priming: u32,
         tags: &[Tag],
     ) -> Result<(), Failure> {
         let samples = Samples {
             sizes: &self.sizes,
             frame_length,
             last_length,
+            priming,
         };
         let ftyp = self.data_at - 8;
         // A media data box past 4 GiB takes a 64-bit size, and 8 more bytes of header.

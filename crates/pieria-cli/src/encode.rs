@@ -150,8 +150,8 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
     if let Some(Refused { code, what }) = refused {
         return Err(Failure::new(code, format!("can't encode: {what}")));
     }
-    finished.map_err(failure)?;
-    out.end()
+    let fed = finished.map_err(failure)?;
+    out.end(fed)
 }
 
 /// Where the frames go: a raw stream, with why writing it failed if it did, or an MP4 file.
@@ -182,13 +182,13 @@ impl Output {
         }
     }
 
-    /// Ends the file.
-    fn end(self) -> Result<(), Failure> {
+    /// Ends the file, whose encoder was given `fed` samples per channel.
+    fn end(self, fed: u64) -> Result<(), Failure> {
         match self {
             Output::Raw(mut file, _) => file
                 .flush()
                 .map_err(|e| Failure::new(1, format!("can't write the output: {}", e.kind()))),
-            Output::Mp4(w) => w.finish(),
+            Output::Mp4(w) => w.finish(fed),
         }
     }
 }
@@ -223,6 +223,8 @@ struct Job {
     fold: Option<Downmix>,
     folded: Vec<f32>,
     all: Vec<f32>,
+    /// Samples per channel given to the encoder, after any resampling.
+    fed: u64,
 }
 
 impl Job {
@@ -294,6 +296,7 @@ impl Job {
             fold,
             folded: Vec::new(),
             all: Vec::new(),
+            fed: 0,
         })
     }
 
@@ -351,21 +354,33 @@ impl Job {
             samples: &self.planar,
         };
         let encoder = &mut self.encoder;
+        let fed = &mut self.fed;
         let mut each = |frame: &[u8]| out.write(frame);
         match &mut self.resampler {
-            Some(r) => r.push(&block, &mut |b| encoder.push(&b, &mut each)),
-            None => encoder.push(&block, &mut each),
+            Some(r) => r.push(&block, &mut |b| {
+                *fed += b.len as u64;
+                encoder.push(&b, &mut each)
+            }),
+            None => {
+                *fed += block.len as u64;
+                encoder.push(&block, &mut each)
+            }
         }
     }
 
-    /// Encodes what the resampler and the encoder still hold.
-    fn finish(mut self, out: &mut Output) -> Result<(), Error> {
+    /// Encodes what the resampler and the encoder still hold, and gives the samples per
+    /// channel the encoder was given.
+    fn finish(mut self, out: &mut Output) -> Result<u64, Error> {
         let encoder = &mut self.encoder;
+        let fed = &mut self.fed;
         if let Some(r) = &mut self.resampler {
-            r.finish(&mut |b| encoder.push(&b, |frame| out.write(frame)))?;
+            r.finish(&mut |b| {
+                *fed += b.len as u64;
+                encoder.push(&b, |frame| out.write(frame))
+            })?;
         }
         self.encoder.finish(|frame| out.write(frame))?;
-        Ok(())
+        Ok(self.fed)
     }
 }
 
