@@ -1,8 +1,9 @@
-//! Decodes any bytes as MP3 frames one after another, a byte on after each error, as a raw
-//! stream gives them, with one decoder throughout so that later frames reach into the bit
-//! reservoir and overlap the earlier ones leave. Nothing panics, a frame that decodes takes
-//! some of the data and no more, and every frame holds 576 or 1152 finite samples for each of
-//! its one or two channels.
+//! Decodes any bytes as MPEG audio frames of any layer one after another, a byte on after each
+//! error, as a raw stream gives them, with one decoder throughout so that later frames reach
+//! into the bit reservoir and overlap the earlier ones leave, and layers follow each other
+//! through one filter bank. Nothing panics, a frame that decodes takes some of the data and no
+//! more, and every frame holds 384, 576 or 1152 finite samples for each of its one or two
+//! channels.
 
 #![no_main]
 
@@ -19,7 +20,7 @@ fuzz_target!(|data: &[u8]| {
         match decoder.decode(rest) {
             Ok((block, used)) => {
                 assert!(used > 0 && used <= rest.len());
-                assert!(block.len == 576 || block.len == 1152);
+                assert!(matches!(block.len, 384 | 576 | 1152));
                 assert!((1..=2).contains(&block.channels));
                 assert_eq!(block.samples.len(), block.len * usize::from(block.channels));
                 // Values reach at most 8206^(4/3) 2^(45/4), a little over 3.9e8, before the

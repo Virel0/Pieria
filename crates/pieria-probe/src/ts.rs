@@ -131,7 +131,9 @@ fn describe(ts: &TransportStream, s: &TsStream, own: &[&Payload]) -> Vec<(Codec,
         | Codec::Dts
         | Codec::DtsUhd
         | Codec::Opus
-        | Codec::Mp3 => {
+        | Codec::Mp3
+        | Codec::Mp2
+        | Codec::Mp1 => {
             // An audio stream's first frames may span its first two packets, as DTS-HD's
             // extension does on Blu-ray.
             let joined: Vec<u8> = own
@@ -215,13 +217,14 @@ fn codec(ts: &TransportStream, s: &TsStream, own: &[&Payload]) -> Codec {
     }
     let other = Codec::Other(format!("ts.{:02X}", s.stream_type));
     // MPEG-1 and MPEG-2 audio (types 0x03, 0x04): the layer of the first packet's frame
-    // header, as observed (`docs/observations/mp3-layout.md`); other layers aren't told.
+    // header, as observed (`docs/observations/mp3-layout.md`, `mp2-layout.md`).
     if matches!(s.stream_type, 0x03 | 0x04) {
         let first = own.first().map(|p| p.data.as_slice()).unwrap_or_default();
-        return if pieria_mp3::Header::parse(first).is_ok() {
-            Codec::Mp3
-        } else {
-            other
+        return match pieria_mp3::Header::parse(first).map(|h| h.layer) {
+            Ok(1) => Codec::Mp1,
+            Ok(2) => Codec::Mp2,
+            Ok(_) => Codec::Mp3,
+            Err(_) => other,
         };
     }
     // Private and user types: the first packets tell, by the codecs' own sync words.

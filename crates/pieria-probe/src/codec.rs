@@ -39,6 +39,8 @@ pub enum Codec {
     Mp3,
     /// MPEG-1 Layer II audio.
     Mp2,
+    /// MPEG-1 Layer I audio.
+    Mp1,
     /// Opus.
     Opus,
     /// Vorbis.
@@ -91,6 +93,7 @@ impl Codec {
             "A_DTS" | "A_DTS/EXPRESS" | "A_DTS/LOSSLESS" => Self::Dts,
             "A_MPEG/L3" => Self::Mp3,
             "A_MPEG/L2" => Self::Mp2,
+            "A_MPEG/L1" => Self::Mp1,
             "A_OPUS" => Self::Opus,
             "A_VORBIS" => Self::Vorbis,
             "A_FLAC" => Self::Flac,

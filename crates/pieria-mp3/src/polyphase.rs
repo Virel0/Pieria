@@ -59,8 +59,9 @@ impl Polyphase {
         self.window(&c, out);
     }
 
-    /// Filters a granule's 18 slots of 32 subband samples into 576 output samples.
-    pub(crate) fn granule(&mut self, slots: &[[f32; 32]; 18], out: &mut [f32; 576]) {
+    /// Filters slots of 32 subband samples (a Layer III granule's 18, or layers I and II's
+    /// frame's 12 or 36) into 32 output samples each.
+    pub(crate) fn granule(&mut self, slots: &[[f32; 32]], out: &mut [f32]) {
         for (slot, out) in slots.iter().zip(out.as_chunks_mut::<32>().0) {
             let mut c = *slot;
             dct32(&mut c);

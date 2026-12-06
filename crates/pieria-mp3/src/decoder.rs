@@ -7,6 +7,7 @@ use pieria_core::audio::FloatBlock;
 use crate::bits::Bits;
 use crate::header::Header;
 use crate::hybrid::{Hybrid, alias};
+use crate::layers::{self, Slots};
 use crate::polyphase::Polyphase;
 use crate::scalefactors::{self, ScaleFactors};
 use crate::side::{Granule, SideInfo};
@@ -20,7 +21,7 @@ const RESERVOIR: usize = 511;
 /// and filter bank history between them.
 ///
 /// Each frame gives its 1152 (MPEG-1) or 576 samples per channel, planar `f32`, full scale at
-/// 1, left then right for stereo. A frame whose main data starts in bytes the decoder never
+/// 1, left then right for stereo; a Layer II frame 1152, a Layer I frame 384. A frame whose main data starts in bytes the decoder never
 /// saw (the first frames after a cut) gives silence.
 #[derive(Debug, Clone, Default)]
 pub struct Decoder {
@@ -64,6 +65,9 @@ impl Decoder {
         let frame = data.get(..length).ok_or(Error::Truncated {
             at: data.len() as u64,
         })?;
+        if header.layer != 3 {
+            return self.layers(&header, frame, length);
+        }
         let side_at = header.side_start();
         let side = SideInfo::parse(&header, frame.get(side_at..).unwrap_or_default())?;
         let area = frame
@@ -98,6 +102,35 @@ impl Decoder {
         };
         self.main = main;
         decoded?;
+        let block = FloatBlock {
+            sample_rate: header.sample_rate(),
+            channels: channels as u8,
+            len: samples,
+            samples: &self.out,
+        };
+        Ok((block, length))
+    }
+
+    /// Decodes a layer I or II frame: its subband samples through each channel's filter bank.
+    fn layers(
+        &mut self,
+        header: &Header,
+        frame: &[u8],
+        length: usize,
+    ) -> Result<(FloatBlock<'_>, usize), Error> {
+        let mut slots: Slots = [[[0.0; 32]; 36]; 2];
+        let data = frame.get(header.side_start()..).unwrap_or_default();
+        let count = layers::decode(header, data, &mut slots)?;
+        let channels = header.channels();
+        let samples = header.samples();
+        self.out.clear();
+        self.out.resize(channels * samples, 0.0);
+        let outs = self.out.chunks_mut(samples.max(1));
+        for ((state, slots), out) in self.channels.iter_mut().zip(&slots).zip(outs) {
+            state
+                .polyphase
+                .granule(slots.get(..count).unwrap_or_default(), out);
+        }
         let block = FloatBlock {
             sample_rate: header.sample_rate(),
             channels: channels as u8,
@@ -183,11 +216,7 @@ impl Decoder {
         state
             .hybrid
             .granule(lines, g.block_type, long_subbands, &mut work.slots);
-        let Some(out) = self
-            .out
-            .get_mut(at..at + 576)
-            .and_then(|o| <&mut [f32; 576]>::try_from(o).ok())
-        else {
+        let Some(out) = self.out.get_mut(at..at + 576) else {
             return;
         };
         state.polyphase.granule(&work.slots, out);

@@ -26,3 +26,18 @@ lame joint-12k-cbr24.mp3 "$chirp" 12000 2 -b:a 24k
 lame clicks-8k-cbr8.mp3 "$clicks" 8000 1 -b:a 8k
 python3 crafted.py
 python3 reference.py > reference.txt
+# MPEG audio layers I and II: ffmpeg's mp2 encoder at MPEG-1 and MPEG-2 rates, mono and
+# stereo, at bit rates that pick each allocation layout; then crafted_layers.py's Layer I and
+# joint stereo streams, which no encoder at hand writes.
+mp2() {
+    out=$1; src=$2; rate=$3; ch=$4; shift 4
+    ffmpeg -v error -y -f lavfi -i "$src" -ac "$ch" -ar "$rate" -c:a mp2 "$@" "$out"
+}
+mp2 mp2-48k-stereo-384.mp2 "$chirp" 48000 2 -b:a 384k
+mp2 mp2-44k-mono-192.mp2 "$noise" 44100 1 -b:a 192k
+mp2 mp2-48k-mono-48.mp2 "$clicks" 48000 1 -b:a 48k
+mp2 mp2-32k-stereo-64.mp2 "$chirp" 32000 2 -b:a 64k
+mp2 mp2-24k-stereo-96.mp2 "$noise" 24000 2 -b:a 96k
+mp2 mp2-16k-mono-32.mp2 "$sine" 16000 1 -b:a 32k
+python3 crafted_layers.py
+python3 reference_layers.py > reference-layers.txt

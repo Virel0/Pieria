@@ -14,7 +14,7 @@
 //! - **DTS** (`pieria-dts`): the core alone, raw and in Matroska, MP4 and transport streams.
 //! - **Vorbis** (`pieria-vorbis`): in Ogg, chained links included, and in Matroska.
 //! - **MP3** (`pieria-mp3`): MP3 files, trimmed as their Xing or Info frame says, and in
-//!   Matroska, MP4 and transport streams.
+//!   Matroska, MP4 and transport streams; MP2 and MP1 (layers II and I) likewise.
 //! - **AAC LC** (`pieria-aac`): raw (ADTS), and in Matroska, MP4 and transport streams.
 //! - FLAC in Ogg, through `pieria-flac` too.
 //!
@@ -91,6 +91,8 @@ fn decode<S: Source + Sync + ?Sized>(
             Native::Ac3 => Codec::Ac3,
             Native::Dts => Codec::Dts,
             Native::Mp3 => Codec::Mp3,
+            Native::Mp2 => Codec::Mp2,
+            Native::Mp1 => Codec::Mp1,
             Native::Aac => Codec::Aac,
         };
         found(&codec);
@@ -115,7 +117,14 @@ fn decode<S: Source + Sync + ?Sized>(
         return Err(unsupported("a stream that isn't audio"));
     };
     let decodes = match &chosen.codec {
-        Codec::Flac | Codec::Pcm | Codec::Ac3 | Codec::Eac3 | Codec::Vorbis | Codec::Mp3 => true,
+        Codec::Flac
+        | Codec::Pcm
+        | Codec::Ac3
+        | Codec::Eac3
+        | Codec::Vorbis
+        | Codec::Mp3
+        | Codec::Mp2
+        | Codec::Mp1 => true,
         // MP4's MPEG-1 audio object, which can be any layer: the MP3 decoder refuses the
         // others as unsupported.
         Codec::Other(name) => name.as_str() == mp4::MPEG1_AUDIO,

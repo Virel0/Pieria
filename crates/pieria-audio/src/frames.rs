@@ -28,8 +28,8 @@ pub(crate) enum Frames {
     Dts(Box<pieria_dts::Decoder>, Option<(u16, Vec<u32>)>),
     /// Vorbis packets, each overlapped with the one before.
     Vorbis(Box<pieria_vorbis::Decoder>, Vec<u32>),
-    /// MP3 frames, with the bit reservoir and overlap between them, and the speakers of the
-    /// channels last decoded.
+    /// MPEG audio frames of any layer (MP3's with the bit reservoir and overlap between them),
+    /// and the speakers of the channels last decoded.
     Mp3(Box<pieria_mp3::Decoder>, Vec<u32>),
     /// AAC frames, each overlapped with the one before: raw ones from MP4 or Matroska, whose
     /// decoder the setup data made, or ADTS frames, whose decoder their first header makes.
@@ -85,7 +85,7 @@ impl Frames {
         Self::Dts(Box::default(), None)
     }
 
-    /// An MP3 decoder.
+    /// An MPEG audio decoder, for layers I, II and III.
     pub(crate) fn mp3() -> Self {
         Self::Mp3(Box::default(), Vec::new())
     }

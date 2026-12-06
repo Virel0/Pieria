@@ -54,7 +54,7 @@ fn decode(name: &str, stream: Option<usize>) -> Result<(Decoded, u64), Error> {
 #[test]
 fn decodes_as_many_samples_as_ffmpeg_from_every_container_and_codec() {
     let files = reference();
-    assert_eq!(files.len(), 37);
+    assert_eq!(files.len(), 41);
     for (name, expected) in files {
         let (decoded, counted) = decode(&name, None).unwrap();
         assert_eq!((decoded.samples, counted), (expected, expected), "{name}");
@@ -65,6 +65,7 @@ fn decodes_as_many_samples_as_ffmpeg_from_every_container_and_codec() {
             "eac3" => Codec::Eac3,
             "vorbis" => Codec::Vorbis,
             "mp3" => Codec::Mp3,
+            "mp2" => Codec::Mp2,
             "aac" => Codec::Aac,
             _ => Codec::Dts,
         };
@@ -72,7 +73,9 @@ fn decodes_as_many_samples_as_ffmpeg_from_every_container_and_codec() {
         // MPEG-1 audio, of any layer.
         match name.as_str() {
             "eac3.eac3" => {}
-            "mp3.mp4" => assert_eq!(decoded.codec, Codec::Other("mp4a.6B".into())),
+            "mp3.mp4" | "mp2.mp4" => {
+                assert_eq!(decoded.codec, Codec::Other("mp4a.6B".into()));
+            }
             _ => assert_eq!(decoded.codec, codec, "{name}"),
         }
     }
