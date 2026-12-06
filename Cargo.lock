@@ -182,6 +182,7 @@ dependencies = [
  "pieria-alac",
  "pieria-audio",
  "pieria-core",
+ "pieria-downmix",
  "pieria-fmp4",
  "pieria-loudness",
  "pieria-mkv",
@@ -197,6 +198,15 @@ dependencies = [
 [[package]]
 name = "pieria-core"
 version = "0.0.0"
+
+[[package]]
+name = "pieria-downmix"
+version = "0.0.0"
+dependencies = [
+ "pieria-audio",
+ "pieria-core",
+ "pieria-headers",
+]
 
 [[package]]
 name = "pieria-dts"

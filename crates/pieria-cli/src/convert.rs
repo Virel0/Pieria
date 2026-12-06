@@ -11,14 +11,17 @@ use pieria_alac::{Encoder, FRAME_LENGTH, Settings};
 use pieria_audio::Audio;
 use pieria_core::audio::Block;
 use pieria_core::{Error, Limits, Threads};
+use pieria_downmix::{Layout, Levels};
 use pieria_fmp4::{AudioCodec, SampleEntry, Tag, TrackSetup};
 
 use crate::m4a::M4a;
 use crate::{Failure, USAGE, failure, open};
 
+mod mixing;
 mod samples;
 mod tags;
 
+use mixing::Mixing;
 use samples::{Shape, convert};
 
 /// What to do, from the arguments.
@@ -27,6 +30,7 @@ struct Options {
     output: OsString,
     threads: Threads,
     tags: Vec<Tag>,
+    mixing: Option<Mixing>,
 }
 
 /// Runs the command on its arguments (those after `convert`).
@@ -47,6 +51,7 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
         started: None,
         failed: None,
         planar: Vec::new(),
+        mixing: options.mixing,
     };
     let limits = Limits::default();
     pieria_audio::each_block_threaded(
@@ -93,18 +98,28 @@ fn parse(args: &[OsString]) -> Result<Options, Failure> {
         return Err(Failure::new(4, "pieria converts to alac only"));
     }
     let mut given = Vec::new();
+    let (mut to, mut levels) = (None, None);
     let mut more = more;
-    while let [flag, pair, after @ ..] = more {
-        if flag != "--tag" {
+    while let [flag, value, after @ ..] = more {
+        let value = value.to_str().ok_or_else(usage)?;
+        if flag == "--tag" {
+            let (key, value) = value.split_once('=').ok_or_else(usage)?;
+            given.push((key.to_owned(), value.to_owned()));
+        } else if flag == "--channels" {
+            to = Some(mixing::layout(value).ok_or_else(usage)?);
+        } else if flag == "--levels" {
+            levels = Some(mixing::levels(value).ok_or_else(usage)?);
+        } else {
             return Err(usage());
         }
-        let (key, value) = pair
-            .to_str()
-            .and_then(|p| p.split_once('='))
-            .ok_or_else(usage)?;
-        given.push((key.to_owned(), value.to_owned()));
         more = after;
     }
+    // Levels set the stereo downmix's.
+    let mixing = match (to, levels) {
+        (None, None) => None,
+        (Some(to), levels) => Some(Mixing::new(to, levels.unwrap_or(Levels::DEFAULT))),
+        (None, Some(levels)) => Some(Mixing::new(Layout::Stereo, levels)),
+    };
     if !more.is_empty() {
         return Err(usage());
     }
@@ -113,6 +128,7 @@ fn parse(args: &[OsString]) -> Result<Options, Failure> {
         output: output.clone(),
         threads,
         tags: tags::tags(&given),
+        mixing,
     })
 }
 
@@ -130,11 +146,21 @@ struct Job {
     failed: Option<Failure>,
     /// The block in ALAC's channel order and bit depth.
     planar: Vec<i32>,
+    /// The fold-down asked for.
+    mixing: Option<Mixing>,
 }
 
 impl Job {
     /// Converts and encodes one decoded block, writing the frames it completes.
     fn block(&mut self, audio: &Audio<'_>, speakers: &[u32]) -> Result<(), Failure> {
+        let mixed = match &mut self.mixing {
+            Some(mixing) => mixing.apply(audio, speakers)?,
+            None => None,
+        };
+        let (audio, speakers) = match &mixed {
+            Some((mixed, out)) => (mixed, *out),
+            None => (audio, speakers),
+        };
         let shape = Shape::of(audio, speakers)?;
         let started = match &mut self.started {
             Some(started) if started.shape == shape => started,
