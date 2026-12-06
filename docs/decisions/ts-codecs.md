@@ -10,8 +10,11 @@ packets, each codec by the sync word and header its own specification defines: A
 DTS-UHD (ETSI TS 103 491), TrueHD by its observed major sync (`docs/observations/truehd-atmos.md`)
 and ADTS by its observed header (`docs/observations/aac-setup-data.md`). Stream type 0x80 is
 LPCM in a Blu-ray stream (192-byte packets, or a stream registered as `HDMV`), as in every
-such file observed; its header is read as observed (`docs/observations/bluray-lpcm.md`). MPEG-1 and MPEG-2 audio (types 0x03 and 0x04) aren't named by layer, as
-nothing free defines the layer field. What isn't named so is reported as `ts.` and its stream
+such file observed; its header is read as observed (`docs/observations/bluray-lpcm.md`). MPEG-1 and MPEG-2 audio (types 0x03 and 0x04) are
+named by the layer field of the frame header their first PES packet starts with, as observed
+in encoders' files (`docs/observations/mp3-layout.md`): MP3 where it is Layer III's, as
+`pieria-mp3` reads the header; other layers, or a packet not starting with a frame, aren't
+named. What isn't named so is reported as `ts.` and its stream
 type in hex, for Melete's fallback to read with ffprobe. A Blu-ray TrueHD stream's packets also
 carry AC-3 frames: that AC-3 stream is listed right after the TrueHD one, with the same packet
 ID, as ffmpeg lists it, so stream numbers match ffmpeg's.
@@ -22,4 +25,4 @@ sync word and header are defined in free ones the project already reads. A strea
 its own frames can't be misnamed by a muxer's stream type. Melete builds ffmpeg's stream maps
 from stream numbers, so they must match ffmpeg's.
 
-Date: 2026-12-04
+Date: 2026-12-05

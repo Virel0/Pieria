@@ -6,16 +6,16 @@ told by their first bytes, and every other file through `pieria_probe`, which na
 and the stream's codec:
 FLAC in Matroska and MP4; PCM in Matroska, QuickTime (`raw `, `twos`, `sowt`, `in24`, `in32`,
 `fl32`, `fl64`) and Blu-ray transport streams; AC-3 and E-AC-3 in Matroska, MP4 and transport
-streams; DTS in Matroska, MP4 and transport streams; MP3 in Matroska and MP4 (whose MPEG-1 audio
+streams; DTS in Matroska, MP4 and transport streams; MP3 in Matroska, MP4 (whose MPEG-1 audio
 object, `mp4a.6B`, is decoded as MP3, the decoder refusing other layers, and cut to the sample
-tables as AC-3 is); AAC LC in Matroska, MP4 and transport streams; Vorbis in Matroska; and
+tables as AC-3 is) and transport streams (every frame, as ffmpeg decodes them there); AAC LC in Matroska, MP4 and transport streams; Vorbis in Matroska; and
 Vorbis and FLAC in
 Ogg, through their decoders' own Ogg readers, which take the file's first stream of the codec
 (a second beside it is refused) and trim Vorbis by its granule positions; they decode on the
 threads `each_block_threaded` is given, and on the calling thread for `each_block`. A stream is
 chosen by its place in the probe's
 report, or is the first audio stream, as ffmpeg's `-map 0:a:0` chooses it. A transport stream's
-AC-3, E-AC-3, DTS and AAC are decoded as one run of bytes, whatever PES packets they were cut into
+AC-3, E-AC-3, DTS, AAC and MP3 are decoded as one run of bytes, whatever PES packets they were cut into
 (`pieria_ts::each_payload`), and its Blu-ray LPCM a packet at a time.
 
 Everything else is refused as unsupported, so a host hands the file to ffmpeg: codecs without a

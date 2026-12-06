@@ -14,7 +14,7 @@
 //! - **DTS** (`pieria-dts`): the core alone, raw and in Matroska, MP4 and transport streams.
 //! - **Vorbis** (`pieria-vorbis`): in Ogg, chained links included, and in Matroska.
 //! - **MP3** (`pieria-mp3`): MP3 files, trimmed as their Xing or Info frame says, and in
-//!   Matroska and MP4.
+//!   Matroska, MP4 and transport streams.
 //! - **AAC LC** (`pieria-aac`): raw (ADTS), and in Matroska, MP4 and transport streams.
 //! - FLAC in Ogg, through `pieria-flac` too.
 //!

@@ -66,13 +66,13 @@ jobs:
         # Targets with test files start from them, so they reach deep into real data at once.
         # The probe has none of its own, so it starts from the files of the crates it reads with;
         # the FLAC encoder starts from the FLAC files, read as PCM, for long inputs at once.
-        if: contains(fromJSON('["aac", "ac3", "dts", "flac", "flac_encode", "headers", "inflate", "mkv", "mp3", "mp4", "ogg", "pcm", "probe", "remux", "subs", "ts", "vorbis"]'), matrix.target)
+        if: contains(fromJSON('["aac", "audio", "ac3", "dts", "flac", "flac_encode", "headers", "inflate", "mkv", "mp3", "mp4", "ogg", "pcm", "probe", "remux", "subs", "ts", "vorbis"]'), matrix.target)
         env:
           TARGET: ${{ matrix.target }}
         run: |
           mkdir -p "fuzz/corpus/$TARGET"
           if [ "$TARGET" = probe ]; then
-            find crates/pieria-mkv/tests/files crates/pieria-mp4/tests/files crates/pieria-ts/tests/files \
+            find crates/pieria-mkv/tests/files crates/pieria-mp4/tests/files crates/pieria-ts/tests/files crates/pieria-audio/tests/files \
               crates/pieria-headers/tests/files crates/pieria-ogg/tests/files -type f \
               \( -name '*.mkv' -o -name '*.webm' -o -name '*.mp4' -o -name '*.mov' -o -name '*.m4a' \
               -o -name '*.ts' -o -name '*.m2ts' -o -name '*.ogg' -o -name '*.oga' -o -name '*.opus' \) \
