@@ -1,6 +1,6 @@
 [package]
 name = "pieria-mp3"
-description = "Decoding MPEG audio (MP3, MP2 and MP1) to PCM, from observation."
+description = "Decoding MPEG audio (MP3, MP2 and MP1) to PCM, and encoding MP3, from observation."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

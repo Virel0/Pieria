@@ -7,7 +7,7 @@ use pieria_core::Error;
 use crate::tables::layers::{LAYER1_BITRATES, LAYER2_BITRATES};
 
 /// Bit rates in kbit/s by index: MPEG-1, then MPEG-2 and 2.5 (mp3-layout.md).
-const BITRATES: [[u16; 15]; 2] = [
+pub(crate) const BITRATES: [[u16; 15]; 2] = [
     [
         0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320,
     ],
@@ -15,7 +15,7 @@ const BITRATES: [[u16; 15]; 2] = [
 ];
 
 /// Sample rates by index, MPEG-1's; MPEG-2 halves them and MPEG-2.5 quarters them.
-const RATES: [u32; 3] = [44100, 48000, 32000];
+pub(crate) const RATES: [u32; 3] = [44100, 48000, 32000];
 
 /// Which MPEG audio version a frame is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

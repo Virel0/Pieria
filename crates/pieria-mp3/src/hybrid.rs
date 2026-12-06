@@ -86,6 +86,18 @@ fn shapes() -> &'static Shapes {
     })
 }
 
+/// The long windows of block types 0 to 3 and the short window, for the encoder's forward
+/// transform.
+pub(crate) fn windows() -> (&'static [[f32; 36]; 4], &'static [f32; 12]) {
+    let s = shapes();
+    (&s.long, &s.short)
+}
+
+/// The alias butterflies' (cs, ca), for the encoder to undo them.
+pub(crate) fn butterflies() -> &'static [(f32, f32); 8] {
+    &shapes().alias
+}
+
 /// Alias reduction across the subband edges below `subbands` (all 32 for long blocks, the
 /// first two of a mixed block).
 pub(crate) fn alias(lines: &mut [f32; 576], subbands: usize) {
