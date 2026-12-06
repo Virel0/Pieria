@@ -4,8 +4,17 @@ use super::*;
 fn long_transform_matches_its_definition() {
     let x: Vec<f32> = (0..18).map(|m| ((m * 5 + 1) % 7) as f32 - 3.0).collect();
     let ones = [1.0f32; 36];
-    let mut y = [0.0f32; 36];
-    imdct36(&x, &ones, &mut y);
+    // The same lines in every lane, from no overlap: the first half, then the second.
+    let lanes: [V; 18] = std::array::from_fn(|m| [x[m]; 4]);
+    let (mut first, mut tail) = ([[0.0f32; 4]; 18], [[0.0f32; 4]; 18]);
+    imdct36(&lanes, &ones, &mut first, &mut tail);
+    for lane in 0..4 {
+        let y: Vec<f32> = first.iter().chain(&tail).map(|v| v[lane]).collect();
+        check_long(&x, &y);
+    }
+}
+
+fn check_long(x: &[f32], y: &[f32]) {
     for (t, got) in y.iter().enumerate() {
         let want: f64 = x
             .iter()

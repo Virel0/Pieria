@@ -25,6 +25,8 @@ const RESERVOIR: usize = 511;
 #[derive(Debug, Clone, Default)]
 pub struct Decoder {
     reservoir: Vec<u8>,
+    /// The frame being decoded's main data, kept to reuse its memory.
+    main: Vec<u8>,
     channels: [Channel; 2],
     out: Vec<f32>,
 }
@@ -68,12 +70,19 @@ impl Decoder {
             .get(side_at + header.side_length()..)
             .unwrap_or_default();
         let begin = usize::from(side.main_data_begin);
-        let main = self
+        // The main data: the reservoir's last `begin` bytes, then this frame's.
+        let mut main = std::mem::take(&mut self.main);
+        main.clear();
+        let earlier = self
             .reservoir
             .len()
             .checked_sub(begin)
-            .and_then(|start| self.reservoir.get(start..))
-            .map(|earlier| [earlier, area].concat());
+            .and_then(|start| self.reservoir.get(start..));
+        let whole = earlier.is_some();
+        if let Some(earlier) = earlier {
+            main.extend_from_slice(earlier);
+            main.extend_from_slice(area);
+        }
         // The reservoir for the next frame: the last bytes of the main data areas so far.
         self.reservoir.extend_from_slice(area);
         let excess = self.reservoir.len().saturating_sub(RESERVOIR);
@@ -82,9 +91,13 @@ impl Decoder {
         let samples = header.samples();
         self.out.clear();
         self.out.resize(channels * samples, 0.0);
-        if let Some(main) = main {
-            self.granules(&header, &side, &main)?;
-        }
+        let decoded = if whole {
+            self.granules(&header, &side, &main)
+        } else {
+            Ok(())
+        };
+        self.main = main;
+        decoded?;
         let block = FloatBlock {
             sample_rate: header.sample_rate(),
             channels: channels as u8,
@@ -170,11 +183,13 @@ impl Decoder {
         state
             .hybrid
             .granule(lines, g.block_type, long_subbands, &mut work.slots);
-        let Some(out) = self.out.get_mut(at..at + 576) else {
+        let Some(out) = self
+            .out
+            .get_mut(at..at + 576)
+            .and_then(|o| <&mut [f32; 576]>::try_from(o).ok())
+        else {
             return;
         };
-        for (slot, chunk) in work.slots.iter().zip(out.as_chunks_mut::<32>().0) {
-            state.polyphase.slot(slot, chunk);
-        }
+        state.polyphase.granule(&work.slots, out);
     }
 }

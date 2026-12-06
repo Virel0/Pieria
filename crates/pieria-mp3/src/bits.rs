@@ -1,42 +1,72 @@
 //! A most-significant-bit-first reader over a byte slice that reads zeros past its end, so that
 //! a codeword cut off by damaged data decodes to something instead of failing.
+//!
+//! It keeps the next bits in a 64-bit word, topped up 32 bits at a time from the bytes after
+//! them, so taking bits shifts a register rather than loading from memory: Huffman decoding
+//! takes a few bits at a time, each codeword's length known only once the one before is read.
 
 /// Reads bits from a byte slice.
 #[derive(Debug, Clone)]
 pub(crate) struct Bits<'a> {
     data: &'a [u8],
-    /// The bit position.
-    pos: usize,
+    /// The byte the next top-up starts at.
+    next: usize,
+    /// The next `avail` bits, highest first, zeros below them.
+    word: u64,
+    avail: u32,
 }
 
 impl<'a> Bits<'a> {
     /// A reader at bit `pos` of `data`.
     pub(crate) fn new(data: &'a [u8], pos: usize) -> Self {
-        Self { data, pos }
+        let mut bits = Self {
+            data,
+            next: pos >> 3,
+            word: 0,
+            avail: 0,
+        };
+        bits.refill();
+        bits.take((pos & 7) as u32);
+        bits
     }
 
     /// The bit position.
     pub(crate) fn pos(&self) -> usize {
-        self.pos
+        self.next * 8 - self.avail as usize
     }
 
-    /// The next 32 bits, without moving.
-    pub(crate) fn peek32(&self) -> u32 {
-        let byte = self.pos >> 3;
-        let mut word = 0u64;
-        match self.data.get(byte..byte + 8) {
-            Some(eight) => {
-                let mut buf = [0u8; 8];
-                buf.copy_from_slice(eight);
-                word = u64::from_be_bytes(buf);
-            }
-            None => {
-                for (i, b) in self.data.iter().skip(byte).take(8).enumerate() {
-                    word |= u64::from(*b) << (56 - 8 * i);
-                }
-            }
+    /// Tops the word up to at least 32 bits.
+    #[inline(always)]
+    pub(crate) fn refill(&mut self) {
+        if self.avail < 32 {
+            let four = match self.data.get(self.next..self.next + 4) {
+                Some(&[a, b, c, d]) => u32::from_be_bytes([a, b, c, d]),
+                _ => self
+                    .data
+                    .iter()
+                    .skip(self.next)
+                    .take(4)
+                    .enumerate()
+                    .fold(0u32, |w, (i, b)| w | u32::from(*b) << (24 - 8 * i)),
+            };
+            self.word |= u64::from(four) << (32 - self.avail);
+            self.avail += 32;
+            self.next += 4;
         }
-        ((word << (self.pos & 7)) >> 32) as u32
+    }
+
+    /// The next bits, highest first, at least 32 of them the stream's after a `refill`.
+    #[inline(always)]
+    pub(crate) fn word(&self) -> u64 {
+        self.word
+    }
+
+    /// Moves on `n` bits, at most those in the word.
+    #[inline(always)]
+    pub(crate) fn take(&mut self, n: u32) {
+        let n = n.min(self.avail);
+        self.word = self.word.checked_shl(n).unwrap_or(0);
+        self.avail -= n;
     }
 
     /// Reads `n` bits, at most 32.
@@ -44,8 +74,10 @@ impl<'a> Bits<'a> {
         if n == 0 {
             return 0;
         }
-        let v = self.peek32() >> (32 - n);
-        self.pos += n as usize;
+        self.refill();
+        let n = n.min(32);
+        let v = (self.word >> (64 - n)) as u32;
+        self.take(n);
         v
     }
 
@@ -56,7 +88,7 @@ impl<'a> Bits<'a> {
 
     /// Moves on `n` bits.
     pub(crate) fn skip(&mut self, n: usize) {
-        self.pos += n;
+        *self = Self::new(self.data, self.pos() + n);
     }
 }
 
@@ -73,5 +105,17 @@ mod tests {
         assert_eq!(b.read(13), 0b1_0011_1111_1111);
         assert_eq!(b.read(8), 0);
         assert_eq!(b.pos(), 32);
+    }
+
+    #[test]
+    fn starts_mid_byte_and_reads_whole_words() {
+        let data = [0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0, 0x11];
+        let mut b = Bits::new(&data, 4);
+        assert_eq!(b.read(32), 0x2345_6789);
+        assert_eq!(b.read(32), 0xABCD_EF01);
+        assert_eq!(b.pos(), 68);
+        b.skip(4);
+        assert_eq!(b.read(8), 0);
+        assert_eq!(b.pos(), 80);
     }
 }

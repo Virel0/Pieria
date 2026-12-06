@@ -94,8 +94,12 @@ pub(crate) fn joint(
 
 /// Lines `from` to `to`: intensity stereo with `pair`, else mid/side if it's on.
 fn apply(lines: &mut [[f32; 576]; 2], from: usize, to: usize, pair: Option<(f32, f32)>, ms: bool) {
+    let to = to.min(576);
     let [left, right] = lines;
-    let span = left.iter_mut().zip(right.iter_mut()).take(to).skip(from);
+    let (Some(left), Some(right)) = (left.get_mut(from..to), right.get_mut(from..to)) else {
+        return;
+    };
+    let span = left.iter_mut().zip(right.iter_mut());
     match pair {
         Some((kl, kr)) => {
             for (l, r) in span {
@@ -116,8 +120,12 @@ fn apply(lines: &mut [[f32; 576]; 2], from: usize, to: usize, pair: Option<(f32,
 }
 
 fn mid_side(lines: &mut [[f32; 576]; 2], from: usize, to: usize) {
+    let to = to.min(576);
     let [left, right] = lines;
-    for (l, r) in left.iter_mut().zip(right.iter_mut()).take(to).skip(from) {
+    let (Some(left), Some(right)) = (left.get_mut(from..to), right.get_mut(from..to)) else {
+        return;
+    };
+    for (l, r) in left.iter_mut().zip(right.iter_mut()) {
         let (m, s) = (*l, *r);
         *l = (m + s) * MID_SIDE as f32;
         *r = (m - s) * MID_SIDE as f32;
