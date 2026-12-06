@@ -48,7 +48,18 @@ pub(crate) fn encode(
     len: usize,
     chunk: usize,
 ) -> Vec<Vec<u8>> {
-    let mut encoder = Encoder::new(settings, &Limits::default()).unwrap();
+    encode_on(settings, samples, len, chunk, Threads::ONE)
+}
+
+/// [`encode`] on `threads` threads.
+pub(crate) fn encode_on(
+    settings: Settings,
+    samples: &[f32],
+    len: usize,
+    chunk: usize,
+    threads: Threads,
+) -> Vec<Vec<u8>> {
+    let mut encoder = Encoder::with_threads(settings, &Limits::default(), threads).unwrap();
     let channels = settings.layout.channels();
     let mut frames = Vec::new();
     let mut at = 0;
@@ -224,6 +235,21 @@ fn extreme_input_makes_valid_frames() {
             .collect();
         for samples in [silence, square, odd] {
             decode(&s, &encode(s, &samples, len, len));
+        }
+    }
+}
+
+/// Every thread count gives the same frames as one thread, however the input is cut.
+#[test]
+fn threads_give_the_same_frames() {
+    let s = settings(Kind::Eac3, 48_000, 7, true, 448_000);
+    let len = 3 * 32 * FRAME_SAMPLES + 700;
+    let samples = audio(s.layout, len, 48_000, 4);
+    let one = encode(s, &samples, len, 4096);
+    for threads in [2, 3, 4, 7] {
+        for chunk in [1000, 50_000] {
+            let many = encode_on(s, &samples, len, chunk, Threads::new(threads));
+            assert_eq!(many, one, "{threads} {chunk}");
         }
     }
 }

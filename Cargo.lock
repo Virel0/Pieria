@@ -178,6 +178,7 @@ version = "0.0.0"
 name = "pieria-cli"
 version = "0.0.0"
 dependencies = [
+ "pieria-ac3",
  "pieria-alac",
  "pieria-audio",
  "pieria-core",
@@ -187,6 +188,7 @@ dependencies = [
  "pieria-mp4",
  "pieria-probe",
  "pieria-remux",
+ "pieria-resample",
  "pieria-subs",
  "serde",
  "serde_json",

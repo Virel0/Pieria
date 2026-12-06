@@ -48,6 +48,19 @@ stream as ALAC in an M4A file at OUT, with the tags given (`audio-conversion.md`
 than `alac`, a stream Pieria doesn't decode or a layout ALAC can't take without mixing gives
 status 4. The output is left as far as it got when the conversion fails.
 
+`pieria convert [--threads N] FILE OUT --to eac3|ac3 [--stream N] [--bitrate KBPS] [--dialnorm DB]
+[--format raw|mp4]` encodes an audio stream, the one at `--stream`'s place in the report or the
+first, to E-AC-3 or AC-3 (`ac3-encoder.md`): a raw stream by default, or with `--format mp4` an
+MP4 file made by the same writer as ALAC's M4A, its sample description from the first frame. The
+bit rate is in kbit/s, ffmpeg's default for the channels when not given, and `--dialnorm` the
+dialogue level from 1 to 31 dB below full scale, 31 by default. Channels are put in AC-3's order
+by the speakers the stream names; without names, one channel is mono, two stereo and six 5.1 in
+WAV's order. A rate other than 32, 44.1 or 48 kHz is resampled to the lowest of those above it,
+or to 48 kHz, as ffmpeg picked for every rate tried. A layout AC-3 has no place for, such as 7.1,
+gives status 4, and settings the encoder refuses, such as a bit rate AC-3 doesn't have, status 2.
+Frames are made on the threads given (`threads.md`), with the same bytes as on one. Transport
+streams aren't written: `pieria-ts` writes HLS chunks whose program clock rides on H.264 video.
+
 Why: Melete starts Pieria as a separate process, as it does ffmpeg, so a crash or a hostile file
 can't take the server down, and it needs to tell from the status alone whether to fall back to
 ffprobe or ffmpeg. The subtitle and font commands take the places of Melete's ffmpeg runs one

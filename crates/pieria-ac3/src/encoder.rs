@@ -16,7 +16,7 @@
 //! chosen and why.
 
 use pieria_core::audio::FloatBlock;
-use pieria_core::{Error, Limits};
+use pieria_core::{Error, Limits, Threads};
 
 mod allocate;
 mod exponents;
@@ -24,6 +24,7 @@ mod fill;
 mod frame;
 mod mantissas;
 mod mdct;
+mod parallel;
 mod rematrix;
 mod settings;
 mod strategy;
@@ -33,7 +34,7 @@ mod writer;
 
 pub use settings::{AC3_BIT_RATES, Kind, MIN_BIT_RATE, Settings};
 
-use frame::{FrameEncoder, LOOKBACK, SPAN};
+use frame::{FrameEncoder, LOOKBACK};
 
 use crate::decoder::FRAME_SAMPLES;
 use crate::imdct::BLOCK;
@@ -46,38 +47,67 @@ pub const PRIMING: usize = BLOCK;
 /// the half window before them.
 const NEW: usize = LOOKBACK + BLOCK;
 
+/// How many frames each thread is given at a time: enough that starting the threads costs little
+/// against the work, few enough that the samples held stay small (about 1.2 MB for 5.1 on four
+/// threads).
+const FRAMES_PER_THREAD: usize = 8;
+
 /// Encodes audio to AC-3 or E-AC-3 frames, a block at a time.
 #[derive(Debug)]
 pub struct Encoder {
-    frames: FrameEncoder,
+    /// One frame encoder for each thread.
+    workers: Vec<FrameEncoder>,
     settings: Settings,
-    /// Each channel's [`SPAN`] samples, one after another: what the next frame is made from.
-    pcm: Vec<f32>,
-    /// New samples per channel waiting in `pcm`.
+    /// Each channel's samples: the look-back and half window before the first frame held, then
+    /// the new samples of up to `batch` frames.
+    pcm: Vec<Vec<f32>>,
+    /// New samples per channel held.
     held: usize,
+    /// How many frames are encoded together: one, or a few for each thread.
+    batch: usize,
     /// The next frame's number.
     index: u64,
     /// Samples per channel given so far.
     given: u64,
-    /// The last frame's bytes, reused.
-    out: Vec<u8>,
+    /// The bytes of each frame of a batch, reused.
+    out: Vec<Vec<u8>>,
 }
 
 impl Encoder {
-    /// An encoder for the stream `settings` describe. Its memory is fixed, about 200 KB,
-    /// checked against `limits`.
+    /// An encoder for the stream `settings` describe, on the calling thread. Its memory is
+    /// fixed, about 200 KB, checked against `limits`.
     pub fn new(settings: Settings, limits: &Limits) -> Result<Self, Error> {
+        Self::with_threads(settings, limits, Threads::ONE)
+    }
+
+    /// An encoder that makes frames on `threads` threads at once, a batch of a few frames each
+    /// at a time, with the same bytes as on one (`docs/decisions/threads.md`). Its memory, about
+    /// 200 KB and 50 KB per frame of a batch for 5.1, is checked against `limits`.
+    pub fn with_threads(
+        settings: Settings,
+        limits: &Limits,
+        threads: Threads,
+    ) -> Result<Self, Error> {
         settings.check()?;
         let channels = settings.layout.channels();
-        limits.allocation(200 * 1024, 0)?;
+        let count = threads.get();
+        let batch = if count == 1 {
+            1
+        } else {
+            count * FRAMES_PER_THREAD
+        };
+        let samples = NEW + batch * FRAME_SAMPLES;
+        let bytes = 200 * 1024 * count + 4 * channels * samples + 4096 * batch;
+        limits.allocation(bytes as u64, 0)?;
         Ok(Self {
-            frames: FrameEncoder::new(settings),
+            workers: (0..count).map(|_| FrameEncoder::new(settings)).collect(),
             settings,
-            pcm: vec![0.0; channels * SPAN],
+            pcm: vec![vec![0.0; samples]; channels],
             held: 0,
+            batch,
             index: 0,
             given: 0,
-            out: Vec::with_capacity(4096),
+            out: vec![Vec::with_capacity(4096); batch],
         })
     }
 
@@ -108,10 +138,11 @@ impl Encoder {
                 what: "a block with fewer samples than it says",
             });
         }
+        let room = self.batch * FRAME_SAMPLES;
         let mut done = 0;
         while done < block.len {
-            let take = (FRAME_SAMPLES - self.held).min(block.len - done);
-            for (c, to) in self.pcm.as_chunks_mut::<SPAN>().0.iter_mut().enumerate() {
+            let take = (room - self.held).min(block.len - done);
+            for (c, to) in self.pcm.iter_mut().enumerate() {
                 let from = block
                     .samples
                     .get(c * block.len + done..c * block.len + done + take);
@@ -125,8 +156,8 @@ impl Encoder {
             self.held += take;
             done += take;
             self.given += take as u64;
-            if self.held == FRAME_SAMPLES {
-                self.flush(&mut each)?;
+            if self.held == room {
+                self.flush(self.batch, &mut each)?;
             }
         }
         Ok(())
@@ -141,27 +172,36 @@ impl Encoder {
     ) -> Result<u64, Error> {
         let needed = (self.given + PRIMING as u64).div_ceil(FRAME_SAMPLES as u64);
         while self.index < needed {
-            for to in self.pcm.as_chunks_mut::<SPAN>().0 {
-                if let Some(rest) = to.get_mut(NEW + self.held..) {
+            for channel in &mut self.pcm {
+                if let Some(rest) = channel.get_mut(NEW + self.held..) {
                     rest.fill(0.0);
                 }
             }
-            self.flush(&mut each)?;
+            let frames = (needed - self.index).min(self.batch as u64) as usize;
+            self.flush(frames, &mut each)?;
         }
         Ok(self.index)
     }
 
-    /// Encodes the buffer as the next frame, hands it to `each`, and keeps the last half window
-    /// and the look-back for the frame after.
-    fn flush(&mut self, each: &mut impl FnMut(&[u8]) -> Result<(), Error>) -> Result<(), Error> {
-        let out = std::mem::take(&mut self.out);
-        self.out = self.frames.encode(&self.pcm, self.index, out)?;
-        each(&self.out)?;
-        for channel in self.pcm.as_chunks_mut::<SPAN>().0 {
-            channel.copy_within(FRAME_SAMPLES.., 0);
+    /// Encodes the first `frames` frames held, hands them to `each` in order, and keeps the
+    /// look-back and half window before the next.
+    fn flush(
+        &mut self,
+        frames: usize,
+        each: &mut impl FnMut(&[u8]) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let pcm: Vec<&[f32]> = self.pcm.iter().map(Vec::as_slice).collect();
+        let out = self.out.get_mut(..frames).unwrap_or_default();
+        parallel::encode(&mut self.workers, &pcm, self.index, out)?;
+        for frame in out.iter() {
+            each(frame)?;
         }
-        self.held = 0;
-        self.index += 1;
+        let used = frames * FRAME_SAMPLES;
+        for channel in &mut self.pcm {
+            channel.copy_within(used..used + NEW, 0);
+        }
+        self.held = self.held.saturating_sub(used);
+        self.index += frames as u64;
         Ok(())
     }
 }
