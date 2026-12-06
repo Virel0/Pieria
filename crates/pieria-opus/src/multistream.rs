@@ -18,6 +18,12 @@ use crate::packet::{MAX_PACKET_SAMPLES, Packet};
 #[derive(Debug, Clone)]
 pub struct StreamDecoder {
     streams: Vec<Decoder>,
+    out: Output,
+}
+
+/// How the streams' channels become the output's, and the output being made.
+#[derive(Debug, Clone)]
+struct Output {
     /// How many of the streams are stereo: the first ones.
     coupled: usize,
     /// For each output channel, the decoded channel it takes, or 255.
@@ -59,12 +65,14 @@ impl StreamDecoder {
         let gain = 10f32.powf(f32::from(config.output_gain) / (20.0 * 256.0));
         Ok(Self {
             streams,
-            coupled,
-            map,
-            skip: usize::from(config.pre_skip),
-            pre_skip: usize::from(config.pre_skip),
-            gain,
-            samples: Vec::new(),
+            out: Output {
+                coupled,
+                map,
+                skip: usize::from(config.pre_skip),
+                pre_skip: usize::from(config.pre_skip),
+                gain,
+                samples: Vec::new(),
+            },
         })
     }
 
@@ -72,55 +80,38 @@ impl StreamDecoder {
     /// RFC 7845 (4.6) asks a decoder that starts again to discard as much.
     pub fn reset(&mut self) {
         self.streams.iter_mut().for_each(Decoder::reset);
-        self.skip = self.pre_skip;
+        self.out.skip = self.out.pre_skip;
     }
 
     /// The output channel count.
     pub fn channels(&self) -> usize {
-        self.map.len()
+        self.out.map.len()
     }
 
     /// Decodes a packet of every stream. The block holds what is left after the pre-skip,
     /// which may be nothing for the first packets. A packet whose streams break the framing
-    /// rules or differ in length is an error the caller can skip.
+    /// rules or differ in length is an error the caller can skip, and no stream decodes it; a
+    /// stream that fails to decode its part is an error too, after every stream has decoded
+    /// its own.
     pub fn decode(&mut self, data: &[u8]) -> Result<FloatBlock<'_>, Error> {
-        let mut at = 0;
-        let mut len = None;
-        let mut samples = std::mem::take(&mut self.samples);
-        let count = self.streams.len();
+        let (starts, len) = split(data, self.streams.len())?;
+        self.out.start(len);
         let mut result = Ok(());
-        for (s, stream) in self.streams.iter_mut().enumerate() {
+        for (s, (stream, &at)) in self.streams.iter_mut().zip(&starts).enumerate() {
             let rest = data.get(at..).unwrap_or_default();
-            let packet = match Packet::parse(rest, s + 1 < count) {
-                Ok(packet) => packet,
+            let decoded = Packet::parse(rest, s + 1 < starts.len())
+                .and_then(|packet| stream.decode_packet(rest, &packet));
+            match decoded {
+                Ok(block) => self.out.place(s, &block),
                 Err(e) => {
-                    result = Err(e);
-                    break;
-                }
-            };
-            at += packet.len;
-            if *len.get_or_insert(packet.samples()) != packet.samples() {
-                result = Err(Error::Invalid {
-                    at: at as u64,
-                    what: "Opus streams of different lengths in one packet",
-                });
-                break;
-            }
-            if s == 0 {
-                samples.clear();
-                samples.resize(self.map.len() * packet.samples(), 0.0);
-            }
-            match stream.decode_packet(rest, &packet) {
-                Ok(block) => place(&mut samples, &self.map, self.coupled, s, &block),
-                Err(e) => {
-                    result = Err(e);
-                    break;
+                    if result.is_ok() {
+                        result = Err(e);
+                    }
                 }
             }
         }
-        self.samples = samples;
         result?;
-        Ok(self.finish(len.unwrap_or(0)))
+        Ok(self.out.finish(len))
     }
 
     /// Conceals a lost packet of `samples` samples per channel in every stream (at most
@@ -130,15 +121,47 @@ impl StreamDecoder {
             .div_ceil(120)
             .saturating_mul(120)
             .min(MAX_PACKET_SAMPLES);
-        let mut out = std::mem::take(&mut self.samples);
-        out.clear();
-        out.resize(self.map.len() * len, 0.0);
+        self.out.start(len);
         for (s, stream) in self.streams.iter_mut().enumerate() {
             let block = stream.conceal(len);
-            place(&mut out, &self.map, self.coupled, s, &block);
+            self.out.place(s, &block);
         }
-        self.samples = out;
-        self.finish(len)
+        self.out.finish(len)
+    }
+}
+
+/// Where each stream's part of `data` starts, all but the last self-delimited (RFC 6716,
+/// appendix B), and the samples per channel they all hold. A part that breaks the framing
+/// rules, or a length that differs from the first's, is an error.
+fn split(data: &[u8], streams: usize) -> Result<(Vec<usize>, usize), Error> {
+    let mut starts = Vec::with_capacity(streams);
+    let mut at = 0;
+    let mut len = None;
+    for s in 0..streams {
+        let rest = data.get(at..).unwrap_or_default();
+        let packet = Packet::parse(rest, s + 1 < streams)?;
+        starts.push(at);
+        at += packet.len;
+        if *len.get_or_insert(packet.samples()) != packet.samples() {
+            return Err(Error::Invalid {
+                at: at as u64,
+                what: "Opus streams of different lengths in one packet",
+            });
+        }
+    }
+    Ok((starts, len.unwrap_or(0)))
+}
+
+impl Output {
+    /// Clears the output for a packet of `len` samples per channel.
+    fn start(&mut self, len: usize) {
+        self.samples.clear();
+        self.samples.resize(self.map.len() * len, 0.0);
+    }
+
+    /// Copies stream `s`'s block to the output channels that take its channels.
+    fn place(&mut self, s: usize, block: &FloatBlock<'_>) {
+        place(&mut self.samples, &self.map, self.coupled, s, block);
     }
 
     /// Applies the gain and drops what is left of the pre-skip from `len` samples per channel.
@@ -186,6 +209,8 @@ fn place(out: &mut [f32], map: &[u8], coupled: usize, s: usize, block: &FloatBlo
         }
     }
 }
+
+mod threaded;
 
 #[cfg(test)]
 mod tests;

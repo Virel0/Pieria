@@ -2,7 +2,8 @@
 //! interleaved, with the header's channel mapping, pre-skip and gain: for comparing with other
 //! decoders and timing.
 //!
-//! Usage: `cargo run --release -p pieria-opus --example opus_decode -- IN.mkv|IN.mp4 OUT.f32`
+//! Usage: `cargo run --release -p pieria-opus --example opus_decode -- IN.mkv|IN.mp4 OUT.f32
+//! [THREADS]`
 
 #![allow(
     clippy::unwrap_used,
@@ -12,15 +13,14 @@
 
 use std::io::Write;
 use std::ops::ControlFlow;
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
-use pieria_core::Limits;
+use pieria_core::{Error, Limits, Threads};
 use pieria_headers::opus::{OpusConfig, parse_dops, parse_opus_head};
-use std::sync::mpsc::{SyncSender, sync_channel};
-
 use pieria_opus::{FloatBlock, StreamDecoder};
 
-/// Packets handed from thread to thread at once: waking a waiting thread costs about as much
-/// as decoding a packet, so they go in batches.
+/// Decoded packets handed to the writing thread at once: waking a waiting thread costs about
+/// as much as decoding a packet, so they go in batches.
 const BATCH: usize = 32;
 
 /// Decoded packets on their way to be written: their planar samples one after another, and
@@ -31,43 +31,53 @@ struct Decoded {
     lens: Vec<usize>,
 }
 
-/// Sends the track's packets to `send` in batches of [`BATCH`], after giving its header.
-fn packets(data: &[u8], header: SyncSender<OpusConfig>, send: &SyncSender<Vec<Vec<u8>>>) {
+/// The track: its header, and a way to hand its packets over in order.
+enum Track {
+    Mp4(pieria_mp4::Movie),
+    Mkv(pieria_mkv::Matroska),
+}
+
+fn open(data: &[u8]) -> (OpusConfig, Track) {
     let limits = Limits::default();
-    let mut batch = Vec::with_capacity(BATCH);
-    let mut add = |packet: Vec<u8>| {
-        batch.push(packet);
-        if batch.len() == BATCH {
-            send.send(std::mem::replace(&mut batch, Vec::with_capacity(BATCH)))
-                .unwrap();
-        }
-        Ok(ControlFlow::Continue(()))
-    };
     if data.get(4..8) == Some(b"ftyp") {
         let movie = pieria_mp4::read(data, &limits).unwrap();
-        let track = &movie.tracks[0];
-        let config = parse_dops(track.entries[0].atom(b"dOps").unwrap()).unwrap();
-        header.send(config).unwrap();
-        pieria_mp4::each_sample(data, &movie, &[track.id], None, &limits, |s| add(s.data)).unwrap();
+        let config = parse_dops(movie.tracks[0].entries[0].atom(b"dOps").unwrap()).unwrap();
+        (config, Track::Mp4(movie))
     } else {
         let mkv = pieria_mkv::read(data, &limits).unwrap();
-        let track = &mkv.tracks[0];
-        header
-            .send(parse_opus_head(&track.codec_private).unwrap())
-            .unwrap();
-        pieria_mkv::each_frame(data, &mkv, &[track.number], None, &limits, |f| add(f.data))
-            .unwrap();
+        let config = parse_opus_head(&mkv.tracks[0].codec_private).unwrap();
+        (config, Track::Mkv(mkv))
     }
-    if !batch.is_empty() {
-        send.send(batch).unwrap();
+}
+
+/// Hands each packet of `track` to `put`, until it says to stop.
+fn read(data: &[u8], track: &Track, put: &mut dyn FnMut(Vec<u8>) -> bool) -> Result<(), Error> {
+    let limits = Limits::default();
+    let mut give = |packet| {
+        Ok(if put(packet) {
+            ControlFlow::Continue(())
+        } else {
+            ControlFlow::Break(())
+        })
+    };
+    match track {
+        Track::Mp4(movie) => {
+            let id = movie.tracks[0].id;
+            pieria_mp4::each_sample(data, movie, &[id], None, &limits, |s| give(s.data))
+        }
+        Track::Mkv(mkv) => {
+            let number = mkv.tracks[0].number;
+            pieria_mkv::each_frame(data, mkv, &[number], None, &limits, |f| give(f.data))
+        }
     }
+    .map(|_| ())
 }
 
 /// Interleaves each decoded batch and writes it, handing the emptied batch back to `spare`.
 fn write(
     mut out: std::fs::File,
     channels: u8,
-    batches: std::sync::mpsc::Receiver<Decoded>,
+    batches: Receiver<Decoded>,
     spare: &SyncSender<Decoded>,
 ) {
     let (mut interleaved, mut bytes) = (Vec::new(), Vec::new());
@@ -95,35 +105,42 @@ fn write(
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let path = args[1].clone();
+    let data = std::fs::read(&args[1]).unwrap();
     let out = std::fs::File::create(&args[2]).unwrap();
-    // Reading, decoding and writing run side by side: one thread reads the packets, this one
-    // decodes them, and another interleaves the samples and writes them. Emptied batches go
-    // back to be filled again, so decoding doesn't take fresh memory for every packet.
-    let (header, config) = sync_channel(1);
-    let (send_packets, packets_in) = sync_channel::<Vec<Vec<u8>>>(4);
-    let reader = std::thread::spawn(move || {
-        let data = std::fs::read(path).unwrap();
-        packets(&data, header, &send_packets);
-    });
-    let config: OpusConfig = config.recv().unwrap();
+    let threads = args
+        .get(3)
+        .map_or_else(Threads::default, |n| Threads::new(n.parse().unwrap()));
+    let (config, track) = open(&data);
     let mut decoder = StreamDecoder::new(&config).unwrap();
     let channels = u8::try_from(decoder.channels()).unwrap();
+    // Reading, decoding and writing run side by side: the decoder reads the packets on a
+    // thread of its own, and another thread interleaves the samples and writes them. Emptied
+    // batches come back to be filled again, so decoding doesn't take fresh memory each time.
     let (send_decoded, decoded_in) = sync_channel::<Decoded>(4);
     let (send_spare, spares) = sync_channel::<Decoded>(4);
     let writer = std::thread::spawn(move || write(out, channels, decoded_in, &send_spare));
-    for batch in packets_in {
-        let mut decoded = spares.try_recv().unwrap_or_default();
-        decoded.samples.clear();
-        decoded.lens.clear();
-        for packet in &batch {
-            let block = decoder.decode(packet).unwrap();
-            decoded.samples.extend_from_slice(block.samples);
-            decoded.lens.push(block.len);
-        }
-        send_decoded.send(decoded).unwrap();
-    }
+    let mut decoded = Decoded::default();
+    decoder
+        .decode_threaded(
+            threads,
+            |put| read(&data, &track, put),
+            |block| {
+                let block = block.unwrap();
+                decoded.samples.extend_from_slice(block.samples);
+                decoded.lens.push(block.len);
+                if decoded.lens.len() == BATCH {
+                    let mut next = spares.try_recv().unwrap_or_default();
+                    next.samples.clear();
+                    next.lens.clear();
+                    send_decoded
+                        .send(std::mem::replace(&mut decoded, next))
+                        .unwrap();
+                }
+                ControlFlow::Continue(())
+            },
+        )
+        .unwrap();
+    send_decoded.send(decoded).unwrap();
     drop(send_decoded);
-    reader.join().unwrap();
     writer.join().unwrap();
 }
