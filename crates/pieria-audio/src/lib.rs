@@ -3,7 +3,7 @@
 //!
 //! [`each_block`] opens a file, picks an audio stream by its place in `pieria_probe`'s report
 //! (or the first), and hands its audio to the caller a planar block at a time, as Pieria's
-//! decoders give it: integers from FLAC and PCM, floats from AC-3, E-AC-3, DTS and float PCM.
+//! decoders give it: integers from FLAC, ALAC and PCM, floats from AC-3, E-AC-3, DTS and float PCM.
 //! With each block come the speakers its channels feed. The containers and codecs:
 //!
 //! - **FLAC** (`pieria-flac`): FLAC files, and FLAC in Matroska and MP4.
@@ -16,6 +16,7 @@
 //! - **MP3** (`pieria-mp3`): MP3 files, trimmed as their Xing or Info frame says, and in
 //!   Matroska, MP4 and transport streams; MP2 and MP1 (layers II and I) likewise.
 //! - **AAC LC** (`pieria-aac`): raw (ADTS), and in Matroska, MP4 and transport streams.
+//! - **ALAC** (`pieria-alac`): in MP4 and Matroska.
 //! - FLAC in Ogg, through `pieria-flac` too.
 //!
 //! Anything else is refused as [`Error::Unsupported`], so a host can hand the file to another
@@ -124,7 +125,8 @@ fn decode<S: Source + Sync + ?Sized>(
         | Codec::Vorbis
         | Codec::Mp3
         | Codec::Mp2
-        | Codec::Mp1 => true,
+        | Codec::Mp1
+        | Codec::Alac => true,
         // MP4's MPEG-1 audio object, which can be any layer: the MP3 decoder refuses the
         // others as unsupported.
         Codec::Other(name) => name.as_str() == mp4::MPEG1_AUDIO,

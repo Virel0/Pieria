@@ -16,6 +16,7 @@ cargo-fuzz = true
 libfuzzer-sys = "=0.4.13"
 pieria-aac = { path = "../crates/pieria-aac" }
 pieria-ac3 = { path = "../crates/pieria-ac3" }
+pieria-alac = { path = "../crates/pieria-alac" }
 pieria-audio = { path = "../crates/pieria-audio" }
 pieria-bits = { path = "../crates/pieria-bits" }
 pieria-core = { path = "../crates/pieria-core" }
@@ -42,6 +43,13 @@ serde_json = "=1.0.154"
 [[bin]]
 name = "aac"
 path = "fuzz_targets/aac.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "alac"
+path = "fuzz_targets/alac.rs"
 test = false
 doc = false
 bench = false

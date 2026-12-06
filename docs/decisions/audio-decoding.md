@@ -10,7 +10,8 @@ FLAC in Matroska and MP4; PCM in Matroska, QuickTime (`raw `, `twos`, `sowt`, `i
 streams; DTS in Matroska, MP4 and transport streams; MP3 in Matroska, MP4 (whose MPEG-1 audio
 object, `mp4a.6B`, is decoded as MP3, the decoder refusing other layers, and cut to the sample
 tables as AC-3 is) and transport streams (every frame, as ffmpeg decodes them there); MP2 and
-MP1 in the same, MP4's MPEG-1 audio object decoded by its layer; AAC LC in Matroska, MP4 and transport streams; Vorbis in Matroska; and
+MP1 in the same, MP4's MPEG-1 audio object decoded by its layer; AAC LC in Matroska, MP4 and transport streams; ALAC in Matroska and MP4
+(`alac-decoder.md`); Vorbis in Matroska; and
 Vorbis and FLAC in
 Ogg, through their decoders' own Ogg readers, which take the file's first stream of the codec
 (a second beside it is refused) and trim Vorbis by its granule positions; they decode on the
@@ -21,7 +22,7 @@ AC-3, E-AC-3, DTS, AAC and MPEG audio are decoded as one run of bytes, whatever 
 (`pieria_ts::each_payload`), and its Blu-ray LPCM a packet at a time.
 
 Everything else is refused as unsupported, so a host hands the file to ffmpeg: codecs without a
-Pieria decoder (Opus, ALAC, TrueHD and the rest); HE-AAC, whose SBR and parametric stereo
+Pieria decoder (Opus, TrueHD and the rest); HE-AAC, whose SBR and parametric stereo
 `pieria-aac` doesn't decode yet; DTS whose core carries an extension (XCH, X96, XXCH) or comes with
 a DTS-HD substream, as probed (DTS ES, 96/24, HD High Resolution, HD Master Audio, Express) or as
 found in a frame; QuickTime's `lpcm` and MP4's `ipcm` and `fpcm` PCM; PCM in a fragmented movie;
@@ -36,7 +37,7 @@ applied. MP4: the first edit that shows media gives the start, from which sample
 and the end, in the sample tables' times: samples that start after it are left out, and the
 part of the last one past it is dropped from what it decodes to. AC-3, E-AC-3 and AAC samples
 are cut to their length in the tables, as ffmpeg knows their frames last 1,536 and 1,024
-samples; DTS samples keep
+samples; DTS and ALAC samples keep
 what they decode to past it, as ffmpeg's do. PCM in QuickTime is cut to the edit exactly. A
 frame that doesn't decode is stepped over, as ffmpeg steps over it: a container's packet whole,
 a raw stream's one byte at a time until a frame decodes; a stream in which no frame decodes is
@@ -44,8 +45,9 @@ an error, and what Pieria doesn't decode stops the stream as unsupported.
 
 Speakers come from the stream where it gives them: AC-3's and DTS's channel locations, a WAV
 file's channel mask, FLAC's default order, AIFF's for one to three channels, and Blu-ray LPCM's
-stored orders by channel code as observed, Vorbis's order (Vorbis I, 4.3.9), and AAC's
-channel configurations as `docs/observations/aac-decoding.md` observed them. PCM in Matroska and
+stored orders by channel code as observed, Vorbis's order (Vorbis I, 4.3.9), AAC's
+channel configurations as `docs/observations/aac-decoding.md` observed them, and ALAC's order
+for its channel count, from Apple's cookie description, where the cookie names no other layout. PCM in Matroska and
 QuickTime, and files with no mask, give none (0 per channel).
 
 `each_block_threaded` decodes on a thread of its own and hands copies of the blocks, in batches,

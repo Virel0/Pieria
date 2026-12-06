@@ -151,6 +151,13 @@ fn frames(
         Codec::Dts => Frames::dts(),
         Codec::Mp3 | Codec::Mp2 | Codec::Mp1 => Frames::mp3(),
         other if is_mpeg1_audio(other) => Frames::mp3(),
+        Codec::Alac => {
+            let atom = entry
+                .atom(b"alac")
+                .ok_or(unsupported("ALAC without its alac atom"))?;
+            let config = pieria_alac::Config::from_atom(atom)?;
+            return Ok((Frames::alac(config, limits), config.sample_rate, None));
+        }
         Codec::Aac => {
             let esds = entry
                 .atom(b"esds")
