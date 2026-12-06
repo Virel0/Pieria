@@ -91,12 +91,39 @@ pub(crate) fn allocate_with(
     table: &[u8; 64],
     bap: &mut [u8; BINS],
 ) -> Result<(), &'static str> {
+    let curve = curve(p, ch)?;
+    pointers(&curve, p.floor, ch.snr_offset, table, bap);
+    Ok(())
+}
+
+/// A channel's power spectral density and masking curve before the SNR offset is taken off:
+/// all of 6.2.2 that doesn't depend on the offset, so an encoder can try many offsets on one
+/// curve.
+#[derive(Debug, Clone)]
+pub(crate) struct Curve {
+    /// Each bin's power spectral density.
+    pub(crate) psd: [i32; BINS],
+    /// Each band's masking curve, delta bit allocation applied.
+    pub(crate) mask: [i32; BANDS],
+    /// The channel's first bin and the bin after its last.
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+}
+
+/// The curve of `ch` (6.2.2.2 to 6.2.2.6); `ch.snr_offset` isn't used.
+pub(crate) fn curve(p: &Params, ch: &Channel<'_>) -> Result<Curve, &'static str> {
     let end = ch.end.min(BAND_OF_BIN.len());
     let start = ch.start;
+    let mut curve = Curve {
+        psd: [0; BINS],
+        mask: [0; BANDS],
+        start,
+        end,
+    };
     if start >= end {
-        return Ok(());
+        return Ok(curve);
     }
-    let mut psd = [0i32; BINS];
+    let psd = &mut curve.psd;
     let bins = psd.get_mut(start..end).unwrap_or_default();
     for (p, &e) in bins
         .iter_mut()
@@ -130,17 +157,55 @@ pub(crate) fn allocate_with(
         }
     }
     apply_delta(ch.delta, &mut mask)?;
-    for band in first..last {
-        let m = mask.get(band).copied().unwrap_or(0) - ch.snr_offset - p.floor;
-        let m = (m.max(0) & 0x1fe0) + p.floor;
+    curve.mask = mask;
+    Ok(curve)
+}
+
+/// The bit allocation pointers of `curve`'s bins at `snr_offset` above the masking floor
+/// `floor` (6.2.2.7), through `table`, into `bap`.
+pub(crate) fn pointers(
+    curve: &Curve,
+    floor: i32,
+    snr_offset: i32,
+    table: &[u8; 64],
+    bap: &mut [u8; BINS],
+) {
+    let (start, end) = (curve.start, curve.end);
+    if start >= end {
+        return;
+    }
+    for band in band_of(start)..band_of(end - 1) + 1 {
+        let m = curve.mask.get(band).copied().unwrap_or(0) - snr_offset - floor;
+        let m = (m.max(0) & 0x1fe0) + floor;
         let (lo, hi) = band_range(band, start, end);
         let out = bap.get_mut(lo..hi).unwrap_or_default();
-        for (b, &v) in out.iter_mut().zip(psd.get(lo..hi).unwrap_or_default()) {
+        for (b, &v) in out
+            .iter_mut()
+            .zip(curve.psd.get(lo..hi).unwrap_or_default())
+        {
             let address = ((v - m) >> 5).clamp(0, 63);
             *b = table.get(address as usize).copied().unwrap_or(0);
         }
     }
-    Ok(())
+}
+
+/// Calls `each` with the address in the bit allocation pointer table of each of `curve`'s bins
+/// at `snr_offset` above the floor `floor`: what [`pointers`] looks up, for a caller that wants
+/// to count rather than keep the pointers.
+#[inline]
+pub(crate) fn addresses(curve: &Curve, floor: i32, snr_offset: i32, mut each: impl FnMut(usize)) {
+    let (start, end) = (curve.start, curve.end);
+    if start >= end {
+        return;
+    }
+    for band in band_of(start)..band_of(end - 1) + 1 {
+        let m = curve.mask.get(band).copied().unwrap_or(0) - snr_offset - floor;
+        let m = (m.max(0) & 0x1fe0) + floor;
+        let (lo, hi) = band_range(band, start, end);
+        for &v in curve.psd.get(lo..hi).unwrap_or_default() {
+            each(((v - m) >> 5).clamp(0, 63) as usize);
+        }
+    }
 }
 
 /// The excitation function (6.2.2.4) of the bands from `first` to before `last`.

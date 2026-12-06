@@ -32,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [aac, ac3, ac3_threads, alac, alac_encode, audio, bit_reader, core, dts, flac, flac_encode, flac_simd, flac_threads, headers, inflate, loudness, mkv, mp3, mp3_twins, mp4, ogg, opus_celt, opus_packet, opus_range, opus_silk, pcm, probe, remux, resample, subs, ts, vorbis, wavpack]
+        target: [aac, ac3, ac3_encode, ac3_threads, alac, alac_encode, audio, bit_reader, core, dts, flac, flac_encode, flac_simd, flac_threads, headers, inflate, loudness, mkv, mp3, mp3_twins, mp4, ogg, opus_celt, opus_packet, opus_range, opus_silk, pcm, probe, remux, resample, subs, ts, vorbis, wavpack]
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -234,7 +234,7 @@ fn second_half(w: &[f32; BLOCK], lo: Half<'_>, hi: Half<'_>, delay: &mut [f32; B
 
 /// The rising half of the 512-point Kaiser-Bessel-derived window with α = 5: the running sums
 /// of a 257-point Kaiser window, normalised and square-rooted.
-fn kbd_window() -> [f64; BLOCK] {
+pub(crate) fn kbd_window() -> [f64; BLOCK] {
     let alpha = 5.0 * std::f64::consts::PI;
     let kaiser: Vec<f64> = (0..=BLOCK)
         .map(|j| {
