@@ -26,7 +26,7 @@ mod tags;
 mod tracks;
 
 pub use attachments::{Attachment, read_attachment};
-pub use blocks::{Frame, first_frames, keyframe_timestamps};
+pub use blocks::{Frame, Lace, first_frames, keyframe_timestamps};
 pub use chapters::{Chapter, ChapterTitle, Edition};
 pub use cues::CuePoint;
 pub use frames::each_frame;

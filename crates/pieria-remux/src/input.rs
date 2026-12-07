@@ -8,6 +8,7 @@ use pieria_mkv::Matroska;
 use pieria_mp4::{Movie, Track};
 
 use crate::DecodeTimes;
+use crate::sample_times::{Counted, counted_clock};
 
 mod laces;
 
@@ -58,6 +59,12 @@ pub struct Tracks {
     pub reorder_frames: u32,
     /// The video's frame rate, as a fraction.
     pub frame_rate: (u64, u64),
+    /// The audio's sample rate and the samples each of its frames holds, where its codec's
+    /// frames all hold the same ([`audio_samples`](crate::audio_samples)). Its times are then
+    /// counted in samples, as ffmpeg's copies count them (`docs/observations/ts-audio-only.md`),
+    /// from the first audio frame read, on a clock holding both its stored ticks and its
+    /// samples. None keeps the stored times.
+    pub audio_samples: Option<(u32, i64)>,
 }
 
 /// The tracks a reading takes: [`Tracks`], or an audio track alone.
@@ -100,22 +107,24 @@ pub enum File<'a> {
     Mp4(&'a Movie),
 }
 
-/// Each track's clock: the video's, then the audio's.
+/// Each track's clock: the video's, then the audio's, which for audio counted in samples
+/// ([`Tracks::audio_samples`]) holds both its stored ticks and its samples.
 pub fn clocks(file: &File<'_>, tracks: &Tracks) -> Result<(Clock, Option<Clock>), Error> {
-    match file {
-        File::Matroska(mkv) => {
-            let clock = matroska_clock(mkv)?;
-            Ok((clock, tracks.audio.map(|_| clock)))
-        }
-        File::Mp4(movie) => {
-            let clock = |id: u64| {
-                mp4_track(movie, id).map(|t| Clock {
-                    timescale: t.timescale,
-                })
-            };
-            Ok((clock(tracks.video)?, tracks.audio.map(clock).transpose()?))
-        }
-    }
+    let video = match file {
+        File::Matroska(mkv) => matroska_clock(mkv)?,
+        File::Mp4(movie) => Clock {
+            timescale: mp4_track(movie, tracks.video)?.timescale,
+        },
+    };
+    let audio = tracks
+        .audio
+        .map(|id| audio_clock(file, id))
+        .transpose()?
+        .map(|stored| Clock {
+            timescale: counted_clock(stored.timescale, tracks.audio_samples)
+                .unwrap_or(stored.timescale),
+        });
+    Ok((video, audio))
 }
 
 /// The clock of the audio track `audio` (Matroska's track number, MP4's track ID).
@@ -177,13 +186,34 @@ pub fn each_packet<S: Source + ?Sized>(
     mut each: impl FnMut(Packet) -> Result<ControlFlow<()>, Error>,
 ) -> Result<(), Error> {
     let wanted = Wanted::from(tracks);
+    let mut counted = counting(file, tracks)?;
     match file {
-        File::Matroska(mkv) => matroska(source, mkv, wanted, start, limits, &mut each),
+        File::Matroska(mkv) => {
+            let counted = counted.as_mut();
+            matroska(source, mkv, wanted, start, limits, counted, &mut each)
+        }
         File::Mp4(movie) => {
             let from = start.map(|s| s.at);
-            mp4(source, movie, wanted, from, limits, &mut each)
+            mp4(
+                source,
+                movie,
+                wanted,
+                from,
+                limits,
+                counted.as_mut(),
+                &mut each,
+            )
         }
     }
+}
+
+/// What counts a copy's audio times in samples, where [`Tracks::audio_samples`] asks, on the
+/// clock [`clocks`] gives.
+fn counting(file: &File<'_>, tracks: &Tracks) -> Result<Option<Counted>, Error> {
+    let (Some(id), Some(samples)) = (tracks.audio, tracks.audio_samples) else {
+        return Ok(None);
+    };
+    Ok(Counted::new(audio_clock(file, id)?.timescale, samples))
 }
 
 /// Calls `each` with every frame of the audio track `audio`, from the file's start, until the
@@ -203,8 +233,8 @@ pub fn each_audio_packet<S: Source + ?Sized>(
         frame_rate: (1, 1),
     };
     match file {
-        File::Matroska(mkv) => matroska(source, mkv, wanted, None, limits, &mut each),
-        File::Mp4(movie) => mp4(source, movie, wanted, None, limits, &mut each),
+        File::Matroska(mkv) => matroska(source, mkv, wanted, None, limits, None, &mut each),
+        File::Mp4(movie) => mp4(source, movie, wanted, None, limits, None, &mut each),
     }
 }
 
@@ -237,6 +267,7 @@ fn matroska<S: Source + ?Sized>(
     tracks: Wanted,
     start: Option<Start>,
     limits: &Limits,
+    mut counted: Option<&mut Counted>,
     each: &mut impl FnMut(Packet) -> Result<ControlFlow<()>, Error>,
 ) -> Result<(), Error> {
     let clock = matroska_clock(mkv)?;
@@ -247,20 +278,10 @@ fn matroska<S: Source + ?Sized>(
             .and_then(|t| t.default_duration_ns)
     };
     let scale = mkv.info.timestamp_scale.max(1);
-    let durations = (
-        tracks.video.and_then(default_ns).map(|ns| ns / scale),
-        tracks.audio.and_then(default_ns).map(|ns| ns / scale),
-    );
-    // Frames laced into one block share its time. An audio-only copy places them through the
-    // block's duration, as ffmpeg does, holding each block until the next frame shows it's
-    // whole. A copy with video hands each frame on as it's read, a DefaultDuration after the
-    // one before: holding blocks back cost the copy with video more than it can spare on the
-    // static build (`docs/benchmarks/2026-12-07-remux-audio.md`).
-    let mut laces = tracks
-        .video
-        .is_none()
-        .then(|| Laces::new(tracks.audio.and_then(default_ns), scale));
-    let mut last_audio: Option<(i64, i64)> = None;
+    let video_duration = tracks.video.and_then(default_ns).map(|ns| ns / scale);
+    // Frames laced into one block share its time; each is placed through the block's
+    // duration by where it sits in the lace, as ffmpeg places them.
+    let laces = Laces::new(tracks.audio.and_then(default_ns), scale);
     let delays = (
         codec_delay(mkv, tracks.video),
         codec_delay(mkv, tracks.audio),
@@ -282,6 +303,11 @@ fn matroska<S: Source + ?Sized>(
         if video && skip_until.is_some() {
             if f.keyframe && skip_until == Some(timestamp) {
                 skip_until = None;
+                // ffmpeg's copy from a later keyframe reads from it on, and counts from the
+                // first audio frame after it.
+                if let Some(c) = counted.as_deref_mut() {
+                    c.restart();
+                }
             } else {
                 return Ok(ControlFlow::Continue(()));
             }
@@ -291,43 +317,32 @@ fn matroska<S: Source + ?Sized>(
                 role: Role::Video,
                 pts: timestamp,
                 dts,
-                duration: durations.0,
+                duration: video_duration,
                 keyframe: f.keyframe,
                 data: Vec::new(),
             };
             let mut ready = decode.push(timestamp, (packet(0), f.data));
             send_ready(&mut ready, each)?
-        } else if let Some(laces) = laces.as_mut() {
-            laces.push((timestamp, f.duration, f.keyframe), f.data, each)?
         } else {
-            let pts = match last_audio {
-                Some((block, previous)) if block == timestamp => {
-                    let step = durations.1.ok_or(Error::Unsupported {
-                        at: 0,
-                        what: "laced audio frames without a default duration",
-                    })?;
-                    previous.saturating_add(i64::try_from(step).unwrap_or(i64::MAX))
-                }
-                _ => timestamp,
-            };
-            last_audio = Some((timestamp, pts));
-            each(Packet {
+            let (at, duration) = laces.place(f.lace, f.duration)?;
+            let pts = timestamp.saturating_add(i64::try_from(at).unwrap_or(i64::MAX));
+            let mut packet = Packet {
                 role: Role::Audio,
                 pts,
                 dts: pts,
-                duration: durations.1,
+                duration,
                 keyframe: f.keyframe,
                 data: f.data,
-            })?
+            };
+            if let Some(c) = counted.as_deref_mut() {
+                c.count(&mut packet);
+            }
+            each(packet)?
         };
         stopped = flow.is_break();
         Ok(flow)
     })?;
     if stopped {
-        return Ok(());
-    }
-    let held = laces.as_mut().map(|l| l.finish(each)).transpose()?;
-    if held.is_some_and(|flow| flow.is_break()) {
         return Ok(());
     }
     let mut ready = decode.finish();
@@ -382,6 +397,7 @@ fn mp4<S: Source + ?Sized>(
     tracks: Wanted,
     from: Option<u64>,
     limits: &Limits,
+    mut counted: Option<&mut Counted>,
     each: &mut impl FnMut(Packet) -> Result<ControlFlow<()>, Error>,
 ) -> Result<(), Error> {
     let id = |n: u64| {
@@ -405,13 +421,17 @@ fn mp4<S: Source + ?Sized>(
             (Role::Audio, shifts.1)
         };
         let dts = i64::try_from(s.sample.decode_time).unwrap_or(i64::MAX);
-        each(Packet {
+        let mut packet = Packet {
             role,
             pts: s.sample.presentation_time.saturating_add(shift),
             dts: dts.saturating_add(shift),
             duration: Some(u64::from(s.duration)),
             keyframe: s.sample.sync,
             data: s.data,
-        })
+        };
+        if let (Role::Audio, Some(c)) = (role, counted.as_deref_mut()) {
+            c.count(&mut packet);
+        }
+        each(packet)
     })
 }

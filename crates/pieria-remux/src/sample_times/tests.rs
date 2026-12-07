@@ -74,3 +74,46 @@ fn a_track_counting_samples_moves_a_frame_a_sample_at_most() {
     let ticks = |s: i64| rescale(s, 44_100, 90_000);
     assert_eq!(got, [ticks(0), ticks(1024), ticks(2048), ticks(3080)]);
 }
+
+#[test]
+fn counts_on_a_clock_holding_both_milliseconds_and_samples() {
+    assert_eq!(counted_clock(1000, Some((44_100, 1024))), Some(441_000));
+    assert_eq!(counted_clock(1000, Some((48_000, 1024))), Some(48_000));
+    assert_eq!(counted_clock(48_000, Some((48_000, 1024))), Some(48_000));
+    assert_eq!(counted_clock(1000, None), None);
+    // No such clock fits 32 bits.
+    assert_eq!(counted_clock(4_000_000_007, Some((44_100, 1024))), None);
+}
+
+#[test]
+fn moves_a_copys_audio_onto_the_counted_clock_and_counts_again_after_a_restart() {
+    // AAC at 44.1 kHz in milliseconds: -23 ms keeps its stored time, -1,014.3 samples on a
+    // clock of 441,000 ticks; the frame stored at 0 is counted 1,024 samples on, at 10.
+    let mut counted = Counted::new(1000, (44_100, 1024)).unwrap();
+    let mut packet = |pts: i64| {
+        let mut p = Packet {
+            role: crate::Role::Audio,
+            pts,
+            dts: pts,
+            duration: Some(23),
+            keyframe: true,
+            data: Vec::new(),
+        };
+        counted.count(&mut p);
+        (p.pts, p.dts, p.duration)
+    };
+    assert_eq!(packet(-23), (-10_143, -10_143, Some(10_143)));
+    assert_eq!(packet(0), (100, 100, Some(10_143)));
+    drop(packet);
+    counted.restart();
+    let mut p = Packet {
+        role: crate::Role::Audio,
+        pts: 23,
+        dts: 23,
+        duration: None,
+        keyframe: true,
+        data: Vec::new(),
+    };
+    counted.count(&mut p);
+    assert_eq!(p.pts, 10_143);
+}

@@ -20,7 +20,7 @@ use pieria_probe::{Container, Details};
 use pieria_probe::Report;
 use pieria_remux::{
     AudioTs, Chunker, HELD_AT_MOST, File, Fmp4, Segmenter, Streams, To81, Tracks, Ts, clocks, each_audio_packet,
-    each_packet, start_at,
+    each_packet, start_at, audio_samples,
 };
 
 fuzz_target!(|data: &[u8]| {
@@ -51,6 +51,7 @@ fuzz_target!(|data: &[u8]| {
         audio,
         reorder_frames: video.reorder_frames.unwrap_or(0).min(16),
         frame_rate: video.frame_rate.unwrap_or((24, 1)),
+        audio_samples: audio_stream.and_then(audio_samples),
     };
     let (mkv, movie);
     let file = match report.container {

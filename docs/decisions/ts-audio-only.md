@@ -15,10 +15,10 @@ ffmpeg's output (`docs/observations/ts-audio-only.md`); `pieria-ts`'s writer
 - For codecs whose frames hold a fixed number of samples, AAC, AC-3 and MP3, frames are timed by
   counting samples from the stored times, as ffmpeg does. Matroska's codec delay is rounded to
   the nearest tick, in copies with video too, and in finding a later keyframe's cue.
-- Laced Matroska frames are placed through their block's duration, as ffmpeg places them. The
-  copy with video keeps placing them a DefaultDuration apart: placing them needs each block held
-  until the next frame is read, which cost a 4-minute AC-3 file 12 ms (23%) on the static x86-64
-  build, more than copies with video can spare against ffmpeg.
+- Laced Matroska frames are placed through their block's duration, as ffmpeg places them, in
+  copies with video too. `pieria-mkv` says where each frame sits in its block's lace, so no block
+  is held until the next frame is read: holding them had cost a 4-minute AC-3 file 23% on the
+  static x86-64 build (`docs/benchmarks/2026-12-07-remux-gaps.md`).
 - The list gives each segment's length as ffmpeg's list does.
 - Inputs are Matroska and MP4; the codecs are those the writer carries, AAC, AC-3, E-AC-3 and
   MP3. fMP4 output isn't offered.

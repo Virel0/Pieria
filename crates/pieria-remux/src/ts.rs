@@ -55,7 +55,7 @@ impl Ts {
             setups.push(StreamSetup {
                 pid: AUDIO_PID,
                 codec: audio(file, id, stream)?,
-                language: stream.language.as_deref().and_then(crate::fmp4::language),
+                language: language(file, id, stream),
             });
         }
         Ok(Self {
@@ -158,4 +158,18 @@ pub(crate) fn audio(
         }
         _ => return Err(unsupported("copying audio MPEG-TS can't carry")),
     })
+}
+
+/// The language the program map gives: the report's, or `und` where an MP4 track says so, as
+/// ffmpeg writes it (`docs/observations/ts-writing.md`); the report leaves `und` out.
+pub(crate) fn language(file: &File<'_>, id: u64, stream: &pieria_probe::Stream) -> Option<[u8; 3]> {
+    let reported = stream.language.as_deref().and_then(crate::fmp4::language);
+    let File::Mp4(movie) = file else {
+        return reported;
+    };
+    let und = movie
+        .tracks
+        .iter()
+        .any(|t| u64::from(t.id) == id && t.language == pieria_mp4::Language::Iso639("und".into()));
+    reported.or(und.then_some(*b"und"))
 }

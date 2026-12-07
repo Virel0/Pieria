@@ -7,15 +7,16 @@ use std::ops::ControlFlow;
 use pieria_core::{Buffered, Error, Limits, Source, read_exact_at};
 
 use crate::Matroska;
-use crate::blocks::{Frame, frames, placed, walk};
+use crate::blocks::{Frame, Lace, frames, placed, walk};
 use crate::compressed::{Restore, restore};
 
 /// Calls `each` with every frame of `tracks`, in the order they're stored, from the cluster
 /// starting at byte `from` of the file (a [`CuePoint::cluster_at`](crate::CuePoint)), or from
 /// the first cluster, until the segment ends or `each` says to stop. Frames laced into one
-/// block come one after another and share its timestamp. Frames compressed by header stripping
-/// or zlib come restored; tracks whose frames can't be (compressed otherwise, or encrypted) are
-/// refused, as copying them would give wrong data. Within `limits`.
+/// block come one after another, share its timestamp, and each says where it sits in the lace.
+/// Frames compressed by header stripping or zlib come restored; tracks whose frames can't be
+/// (compressed otherwise, or encrypted) are refused, as copying them would give wrong data.
+/// Within `limits`.
 pub fn each_frame<S: Source + ?Sized>(
     source: &S,
     mkv: &Matroska,
@@ -65,16 +66,20 @@ pub fn each_frame<S: Source + ?Sized>(
                 timestamp: b.timestamp,
                 keyframe: b.keyframe,
                 duration: b.duration,
+                lace: Lace::ALONE,
                 discard_padding: b.discard_padding,
                 data,
             });
         }
-        for (frame, at) in placed(frames(&data, b.lacing, b.data_at)?, b.data_at, data.len()) {
+        let laced = frames(&data, b.lacing, b.data_at)?;
+        let laces = Lace::all(laced.len());
+        for ((frame, at), lace) in placed(laced, b.data_at, data.len()).zip(laces) {
             let next = each(Frame {
                 track: b.track,
                 timestamp: b.timestamp,
                 keyframe: b.keyframe,
                 duration: b.duration,
+                lace,
                 discard_padding: b.discard_padding,
                 data: restore.frame(frame, at, limits)?,
             })?;

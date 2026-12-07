@@ -36,12 +36,35 @@ pub struct Frame {
     /// How long its block lasts, in the same units, where a BlockGroup's BlockDuration says:
     /// subtitles carry one; audio and video usually don't (section 10.2).
     pub duration: Option<u64>,
+    /// Where it sits among the frames laced into its block.
+    pub lace: Lace,
     /// Nanoseconds of padding a BlockGroup's DiscardPadding says its audio carries, to be
     /// dropped after decoding: from the block's end where positive, from its start where
     /// negative (section 5.1.3.5.6). An encoder's padding at the end of a stream.
     pub discard_padding: Option<i64>,
     /// The frame, with any stripped header put back or zlib compression undone.
     pub data: Vec<u8>,
+}
+
+/// Where a frame sits among the frames laced into its block (RFC 9559, section 10.3), so a
+/// reader can place each within the block's duration without holding the block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Lace {
+    /// Its place in the block, from 0.
+    pub index: u16,
+    /// How many frames the block holds: 1 without lacing, at most 256.
+    pub count: u16,
+}
+
+impl Lace {
+    /// A block's only frame.
+    pub(crate) const ALONE: Self = Self { index: 0, count: 1 };
+
+    /// Each of a block's `count` frames, in order.
+    pub(crate) fn all(count: usize) -> impl Iterator<Item = Self> {
+        let count = u16::try_from(count).unwrap_or(u16::MAX);
+        (0..count).map(move |index| Self { index, count })
+    }
 }
 
 /// A block's header, as the cluster walk finds it.
@@ -93,7 +116,9 @@ pub fn first_frames<S: Source + ?Sized>(
             let len = limits.allocation(b.data_len, b.data_at)?;
             let mut data = vec![0; len];
             read_exact_at(&source, b.data_at, &mut data)?;
-            for (frame, at) in placed(frames(&data, b.lacing, b.data_at)?, b.data_at, data.len()) {
+            let laced = frames(&data, b.lacing, b.data_at)?;
+            let laces = Lace::all(laced.len());
+            for ((frame, at), lace) in placed(laced, b.data_at, data.len()).zip(laces) {
                 if *left == 0 {
                     break;
                 }
@@ -103,6 +128,7 @@ pub fn first_frames<S: Source + ?Sized>(
                     timestamp: b.timestamp,
                     keyframe: b.keyframe,
                     duration: b.duration,
+                    lace,
                     discard_padding: b.discard_padding,
                     data: restore.frame(frame, at, limits)?,
                 });

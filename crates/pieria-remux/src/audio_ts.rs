@@ -7,16 +7,18 @@
 
 mod durations;
 
+pub(crate) use durations::samples_per_frame;
+
 use pieria_core::Error;
 use pieria_probe::{Details, Stream};
 use pieria_ts::{StreamSetup, Writer};
 
 use crate::sample_times::SampleTimes;
 use crate::time::rescale;
-use crate::ts::{CLOCK, FIRST_PID, audio};
+use crate::ts::{CLOCK, FIRST_PID, audio, language};
 use crate::{File, Packet};
 
-use durations::{Durations, samples_per_frame};
+use durations::Durations;
 
 /// How many bytes gather before they're handed on.
 pub const HAND_ON: usize = 64 * 1024;
@@ -213,20 +215,6 @@ fn empty() -> Error {
         at: 0,
         what: "a start time no frame of the stream is shown from before the next start",
     }
-}
-
-/// The language the program map gives: the report's, or `und` where an MP4 track says so, as
-/// ffmpeg writes it (`docs/observations/ts-writing.md`); the report leaves `und` out.
-fn language(file: &File<'_>, id: u64, stream: &Stream) -> Option<[u8; 3]> {
-    let reported = stream.language.as_deref().and_then(crate::fmp4::language);
-    let File::Mp4(movie) = file else {
-        return reported;
-    };
-    let und = movie
-        .tracks
-        .iter()
-        .any(|t| u64::from(t.id) == id && t.language == pieria_mp4::Language::Iso639("und".into()));
-    reported.or(und.then_some(*b"und"))
 }
 
 #[cfg(test)]

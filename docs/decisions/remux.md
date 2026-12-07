@@ -5,11 +5,12 @@ times on the file's timeline after Matroska's codec delay and MP4's edit list; d
 MP4 stores them, or for Matroska worked out from the frames held back; frames placed in
 decode-time order, a segment starting at its keyframe. Inputs are Matroska and MP4, the only
 files Melete copies from, as their index says where each keyframe is. A copy that starts at a
-later segment reads from that keyframe's cluster or sample, and gives the segment exactly as a
-copy from the start does. Where ffmpeg's own restart doesn't (open groups of pictures in
-Matroska), Pieria follows ffmpeg's copy from the start. Matroska tracks whose laced frames have no
-default duration, or whose timestamp scale isn't a whole fraction of a second, are refused, so the
-host falls back to ffmpeg. A start that isn't the time of a keyframe the copy meets fails the
+later segment reads from that keyframe's cluster or sample, and gives the segment the frames a
+copy from the start does, with the same times but for counted audio (below). Where ffmpeg's own
+restart doesn't (open groups of pictures in Matroska), Pieria follows ffmpeg's copy from the
+start. Matroska audio laced into blocks that last no known time (no BlockDuration and no
+DefaultDuration), and files whose timestamp scale isn't a whole fraction of a second, are
+refused, so the host falls back to ffmpeg. A start that isn't the time of a keyframe the copy meets fails the
 copy (status 5), its list not marked ended, as the host waits for every segment its starts name
 (`docs/decisions/ts-audio-only.md`).
 
@@ -30,6 +31,23 @@ containers' own framing:
 - Frames' buffers are handed back to `pieria_core::buffers` once written and reused for the
   next frames read, and the writers reuse their output buffers: the static Linux build's
   allocator otherwise maps every large buffer afresh, which made the copy slower than ffmpeg's.
+
+Audio is timed as ffmpeg's copies time it (`docs/observations/ts-audio-only.md`):
+- Into MPEG-TS, audio whose frames all hold the same number of samples (AAC, AC-3, MP3) is
+  counted in samples from the first frame read, on a clock whose ticks hold both the stored
+  times and the samples, so each is rounded to 90 kHz as ffmpeg rounds it. fMP4 copies keep the
+  stored times.
+- Laced Matroska frames are placed through their block's duration, each by where `pieria-mkv`
+  says it sits in the lace.
+- The program map gives `und` for an MP4 track whose language is `und`.
+
+Decided 2026-12-07 (owner): a copy from a later keyframe counts audio samples from the first
+audio frame after that keyframe, as ffmpeg's own copy from there (`-noaccurate_seek -ss`) does,
+rather than giving the times a copy from the start gives. Those differ by 8 to 45 ticks of
+90 kHz in the audio PES packets measured (AAC at 44.1 and 48 kHz in Matroska, at the 4 s
+keyframe), under a frame of audio. Video and every frame's segment stay as in the copy from the
+start. Giving the from-start times would mean reading every cluster from the file's start up to
+the keyframe, most of a long file for each seek.
 
 A segment made by Pieria and one made by ffmpeg don't share an init segment (time scales and a
 few header fields differ), so a host should make all of one session's segments with the same
