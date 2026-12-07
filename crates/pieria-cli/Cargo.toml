@@ -30,7 +30,7 @@ pieria-silence = { path = "../pieria-silence" }
 pieria-resample = { path = "../pieria-resample" }
 pieria-subs = { path = "../pieria-subs" }
 serde = "=1.0.229"
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 
 [lints]
 workspace = true
