@@ -122,6 +122,50 @@ fn copies_audio_alone_as_ffmpeg_does_byte_for_byte() {
 }
 
 #[test]
+fn lists_lengths_as_ffmpeg_does_where_the_codecs_frame_isnt_enough() {
+    // MP2 at 22.05 kHz that ffmpeg named MP3 in Matroska: its frames hold 1,152 samples, not
+    // MP3's 576, but a segment's first frame still counts as MP3's. AAC in M4A whose first
+    // sample lasts 1,036 samples: a segment's first frame counts as that.
+    for (source, name, starts) in [
+        (
+            "audio-mp2.mkv",
+            "audio-mp2-mkv",
+            "-22000000,978000000,1978000000",
+        ),
+        (
+            "audio-late.m4a",
+            "audio-late-m4a",
+            "0,1000000000,2000000000",
+        ),
+    ] {
+        let dir = scratch(name);
+        let path = file(source);
+        let out = pieria(&[
+            "remux".as_ref(),
+            path.as_os_str(),
+            dir.as_os_str(),
+            "--audio".as_ref(),
+            "0".as_ref(),
+            "--starts".as_ref(),
+            starts.as_ref(),
+        ]);
+        assert!(out.status.success(), "{name}: {:?}", out.stderr);
+        for n in 0..3 {
+            let ours = std::fs::read(dir.join(format!("seg{n}.ts"))).unwrap();
+            let theirs = std::fs::read(file(&format!("{name}.{n}.ts"))).unwrap();
+            assert!(
+                ours == without_service_table(&theirs),
+                "{name}, segment {n}"
+            );
+        }
+        let list = std::fs::read_to_string(dir.join("segments.m3u8")).unwrap();
+        let ffmpeg = std::fs::read_to_string(file(&format!("{name}.m3u8"))).unwrap();
+        assert_eq!(lengths(&list), lengths(&ffmpeg), "{name}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
 fn a_copy_from_a_later_segment_writes_the_same_frames_from_there() {
     let (source, name, starts) = FILES[0];
     let dir = scratch("from-1");

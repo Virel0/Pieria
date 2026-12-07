@@ -72,7 +72,7 @@ With `-hls_time T`, segment n starts at the first frame at or after the first fr
 ffmpeg's `ffmpeg.m3u8` gives each segment's length, six decimals of seconds, from the 90 kHz times written:
 - **Every segment but the last** runs from its first frame to the next segment's.
 - **The last** gets the durations of its frames added up:
-  - **Its first frame** counts as the codec's frame in the stored clock, rounded down, where the codec's frames all hold the same number of samples: 21 ms for AAC at 48 kHz in Matroska, 1,024 ticks in MP4.
+  - **Its first frame** counts as the stream's first frame lasts, as ffmpeg's reading of the file gives it: as stored, which for AAC at 48 kHz in Matroska is 21 ms, the codec's frame rounded down, and in MP4 1,024 ticks; an M4A whose first sample lasts 1,036 samples gave 1,036. MPEG audio counts as MP3's frame instead (576 samples below 32 kHz), even for MP2, which ffmpeg names MP3 in MP4 and in Matroska copied from it.
   - **Every other frame** counts the duration ffmpeg's reading of the file gives it, as ffprobe lists it. That's the file's own, a Matroska block's part or an MP4 sample's, except for MP3 in either container and AC-3 and E-AC-3 in MP4, whose durations come from their frames' samples even where the file stores the last frame shorter.
   - **Examples.** A last segment of 95 AAC frames from Matroska, the last block lasting 11 ms, was listed as 1.985 s: 94 × 21 ms + 11 ms. One of 5 frames whose last 4 were laced in a block of 128 ms was listed as 0.149 s: 21 ms + 4 × 32 ms. A last segment of a single frame stored as lasting 512 samples was listed as 0.021333 s, the codec's 1,024 samples.
 
@@ -81,7 +81,7 @@ ffmpeg's `ffmpeg.m3u8` gives each segment's length, six decimals of seconds, fro
 - Several audio streams without video. `pieria-ts`'s writer refuses them.
 - Opus, which the writer doesn't write yet.
 - A copy that restarts with `-ss`: Melete has no audio-only copy to restart. Pieria's copy from a later segment gives the frames a copy from the start gives that segment.
-- MP2 or MP1 in an MP4 track of MPEG-1 or MPEG-2 audio, which ffprobe and Pieria's probe name MP3: Pieria counts MP3's frames, 576 samples below 32 kHz, where MP2's hold 1,152.
+- MP2 or MP1 named MP3: the frames after a segment's first count as their header's layer says (1,152 samples for MP2), and every segment and list matched for MP2 in Matroska at 16, 22.05 and 24 kHz and in MP4 at 24 and 44.1 kHz. In MP4 at 16 and 22.05 kHz ffmpeg's list counts the first frame as 1,152 samples where Pieria counts 576; why wasn't found.
 - E-AC-3 samples in MP4 holding several syncframes: ffmpeg's encoder writes 6-block frames only. Pieria adds up the blocks of independent substream 0's syncframes in a sample, as ETSI TS 102 366 defines them, for the list's lengths.
 - Starts that no frame is shown from before the next start: Pieria refuses them (`docs/decisions/ts-audio-only.md`), where ffmpeg's `-hls_time` never makes one.
 
