@@ -42,7 +42,7 @@ pieria-subs = { path = "../crates/pieria-subs" }
 pieria-ts = { path = "../crates/pieria-ts" }
 pieria-vorbis = { path = "../crates/pieria-vorbis" }
 pieria-wavpack = { path = "../crates/pieria-wavpack" }
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 
 [[bin]]
 name = "aac"
