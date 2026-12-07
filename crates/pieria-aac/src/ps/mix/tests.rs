@@ -119,3 +119,13 @@ fn plan_b_matches_ffmpeg() {
         include_bytes!("../../../tests/files/ps-mix-b-ffmpeg.f32"),
     );
 }
+
+/// Headers without the extension while IPD and OPD are on, after 20 and 10 IID bands, moving
+/// to 34 and 20 IID bands; then ICC off in coarse and fine steps.
+#[test]
+fn plan_c_matches_ffmpeg() {
+    against_ffmpeg(
+        include_str!("../../../tests/files/ps-mix-c.txt"),
+        include_bytes!("../../../tests/files/ps-mix-c-ffmpeg.f32"),
+    );
+}

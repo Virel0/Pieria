@@ -634,6 +634,10 @@ PLANS = {
           ((2, 1, True), 1, "read"), ((None, 1, True), 2, "read"), ((5, 5, True), 4, "read"),
           (None, 0, "read"), ((0, 3, True), 2, "read"), ((1, 2, True), 1, "read"),
           ((2, 0, True), [3, 3, 30], "read"), ((1, 1, True), 1, "off"), (None, 2, "read")],
+    "c": [((1, 1, True), 2, "read"), (None, 1, "read"), ((2, 2, False), 1, None), (None, 2, None),
+          ((0, 1, True), 1, "read"), (None, 1, "read"), ((1, 1, False), 2, None), (None, 1, None),
+          ((1, None, True), 2, "read"), (None, 1, "read"), ((4, None, True), 1, "read"),
+          (None, 2, "read")],
 }
 
 
