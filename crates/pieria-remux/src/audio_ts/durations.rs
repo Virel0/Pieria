@@ -1,10 +1,9 @@
-//! How long frames last for ffmpeg's list, as observed (`docs/observations/ts-audio-only.md`).
-//! The last segment's length adds up its frames' durations: its first frame's is the codec's
-//! frame in the track's ticks, rounded down, where the codec's frames all hold the same number
-//! of samples; every other frame's is the duration ffmpeg's reading of the file gives it. That's
-//! the file's own (a Matroska block's part, an MP4 sample's), except for MP3 in either
-//! container and AC-3 and E-AC-3 in MP4, whose durations ffmpeg takes from their frames'
-//! samples.
+//! How long frames last for ffmpeg's list, as observed (`docs/observations/ts-audio-only.md`). The
+//! last segment's length adds up its frames' durations: its first frame's is the stream's first
+//! frame's, as the file stores it (the codec's frame in the track's ticks, rounded down, where the
+//! file doesn't say); every other frame's is the duration ffmpeg's reading of the file gives it.
+//! That's the file's own (a Matroska block's part, an MP4 sample's), except for MP3 in either
+//! container and AC-3 and E-AC-3 in MP4, whose durations ffmpeg takes from their frames' samples.
 
 use pieria_probe::{AudioProfile, Codec, Details, Stream};
 
@@ -17,6 +16,8 @@ pub(super) struct Durations {
     pub(super) frame: Option<i64>,
     /// Where the duration ffmpeg's reading of the file gives comes from.
     pub(super) given: Given,
+    /// The stream's first frame's duration as the file stores it, once that frame has come.
+    pub(super) first_stored: Option<i64>,
 }
 
 /// Where the duration ffmpeg's reading of the file gives a frame comes from.
@@ -47,7 +48,27 @@ impl Durations {
             (Codec::Eac3, _, Some(rate)) if mp4 => Given::Eac3(rate),
             _ => Given::Stored,
         };
-        Self { frame, given }
+        Self {
+            frame,
+            given,
+            first_stored: None,
+        }
+    }
+
+    /// Takes the stream's first frame, in a track counting `timescale` ticks, its audio at
+    /// `rate` samples a second. Its stored duration is what a segment's first frame counts as
+    /// in ffmpeg's list. For MPEG audio, a segment's first frame counts as MP3's frame, and the
+    /// layer the header says sets what ffmpeg's reading gives every other: the probe names
+    /// layer I and II in an MP4 track of MPEG audio MP3, as ffprobe does, and their frames hold
+    /// 384 and 1,152 samples at every rate, where MP3's hold 576 below 32 kHz.
+    pub(super) fn first_frame(&mut self, packet: &Packet, rate: Option<u32>, timescale: u32) {
+        if let (Some(samples), Some(rate), Given::Fixed(_)) =
+            (mpeg_samples(&packet.data), rate, self.given)
+        {
+            self.given = Given::Fixed(ticks(samples, rate, timescale));
+        } else {
+            self.first_stored = packet.duration.and_then(|d| i64::try_from(d).ok());
+        }
     }
 
     /// How long `packet` lasts in the track's ticks: as a segment's first frame, and as any
@@ -62,7 +83,7 @@ impl Durations {
             }
         }
         .unwrap_or(0);
-        (self.frame.unwrap_or(given), given)
+        (self.first_stored.or(self.frame).unwrap_or(given), given)
     }
 }
 
@@ -94,6 +115,24 @@ pub(super) fn eac3_samples(sample: &[u8]) -> Option<i64> {
         }
     }
     (blocks > 0).then_some(256 * blocks)
+}
+
+/// The samples an MPEG audio frame holds, by its header's version and layer (ISO/IEC 11172-3
+/// and 13818-3, as `pieria-mp3`'s decoder reads them): 384 for layer I, 1,152 for layer II, and
+/// for layer III 1,152 in MPEG-1 and 576 in MPEG-2 and 2.5. None without a frame header.
+pub(crate) fn mpeg_samples(frame: &[u8]) -> Option<i64> {
+    let [0xFF, b1, ..] = *frame else {
+        return None;
+    };
+    if b1 & 0xE0 != 0xE0 {
+        return None;
+    }
+    match ((b1 >> 3) & 3, (b1 >> 1) & 3) {
+        (_, 3) => Some(384),
+        (_, 2) | (3, 1) => Some(1152),
+        (0 | 2, 1) => Some(576),
+        _ => None,
+    }
 }
 
 /// How many samples each of the stream's frames holds, where every frame holds the same:

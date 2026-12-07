@@ -20,7 +20,11 @@ fn copy(starts: &[i64], first: usize, frame: Option<i64>) -> AudioTs {
         durations: Durations {
             frame,
             given: Given::Stored,
+            first_stored: None,
         },
+        rate: None,
+        // The stream's first frame taken as seen, so a segment's first frame counts as `frame`.
+        first_seen: true,
         offset: 0,
         starts: starts.to_vec(),
         first,
@@ -209,4 +213,18 @@ fn counts_the_samples_of_every_syncframe_in_an_e_ac_3_sample() {
     let with_dependent = [syncframe(0, 3, 30), syncframe(1, 3, 30)].concat();
     assert_eq!(durations::eac3_samples(&with_dependent), Some(768));
     assert_eq!(durations::eac3_samples(&[0x0B, 0x77]), None);
+}
+
+#[test]
+fn reads_an_mpeg_audio_frames_samples_from_its_header() {
+    // Version and layer bits after the sync word: MPEG-1 layer I, II and III; MPEG-2 and 2.5
+    // layer III; MPEG-2 layer II.
+    assert_eq!(durations::mpeg_samples(&[0xFF, 0xFF]), Some(384));
+    assert_eq!(durations::mpeg_samples(&[0xFF, 0xFD]), Some(1152));
+    assert_eq!(durations::mpeg_samples(&[0xFF, 0xFB]), Some(1152));
+    assert_eq!(durations::mpeg_samples(&[0xFF, 0xF3]), Some(576));
+    assert_eq!(durations::mpeg_samples(&[0xFF, 0xE3]), Some(576));
+    assert_eq!(durations::mpeg_samples(&[0xFF, 0xF5]), Some(1152));
+    assert_eq!(durations::mpeg_samples(&[0xFF, 0xF1]), None);
+    assert_eq!(durations::mpeg_samples(&[0x0B, 0x77]), None);
 }
