@@ -248,13 +248,6 @@ impl Adjuster {
         self.phase = phase % 4;
     }
 
-    /// Moves the noise table on by `slots` slots that no envelope covers.
-    pub fn skip(&mut self, slots: usize) {
-        let width = usize::from(self.bands.end()).saturating_sub(usize::from(self.bands.first()));
-        self.index = (self.index + width * (slots % SBR_NOISE.len())) % SBR_NOISE.len();
-        self.phase = (self.phase + slots) % 4;
-    }
-
     /// Scales SBR's range of one frame's subbands, which hold the copies, by each envelope's
     /// gains, and adds its noise and sinusoids.
     pub fn frame(&mut self, slots: &mut [[Complex; SUBBANDS]], envelopes: &[Envelope<'_>]) {

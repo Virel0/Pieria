@@ -209,8 +209,13 @@ pub fn coupled(
     {
         for ((e, &v), &b) in to.iter_mut().zip(levels).zip(balances) {
             let pan = 2.0 * step * (b as f32 - CENTRE / step);
-            let energy = (v as f32 * step - SBR_ENVELOPE_SHIFT as f32).exp2();
-            *e = COUPLED_GAIN * energy * share(pan, c);
+            let energy = COUPLED_GAIN * (v as f32 * step - SBR_ENVELOPE_SHIFT as f32).exp2();
+            // The pair's level overflows as a single channel's does, before it's shared.
+            *e = if energy > OVERFLOW {
+                0.0
+            } else {
+                energy * share(pan, c)
+            };
         }
     }
     for ((to, floors), balances) in out.ratios.iter_mut().zip(&first.noise).zip(&second.noise) {

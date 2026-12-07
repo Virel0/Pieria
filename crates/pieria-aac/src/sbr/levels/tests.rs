@@ -80,3 +80,33 @@ fn coupled_shares() {
     assert_eq!(left.ratios[0][0], right.ratios[0][0]);
     assert_eq!(left.ratios[0][0], noise_ratio(6));
 }
+
+/// A coupled pair's level overflows as a single channel's does, at twice the energy before
+/// the balance shares it: at 1.5 dB a level of 118 passes and 119 empties the band, at 3 dB
+/// 59 passes and 60 empties it, as ffmpeg's output showed.
+#[test]
+fn coupled_overflow() {
+    let mut channel = Channel::default();
+    channel.grid.envelopes = 2;
+    for (three_db, fits, overflows) in [(false, 118, 119), (true, 59, 60), (true, 127, 127)] {
+        let s = setup(three_db);
+        let (mut first, mut second) = (Values::default(), Values::default());
+        second.envelopes[0][0] = if three_db { 6 } else { 12 };
+        first.envelopes[0][0] = fits;
+        if fits != overflows {
+            assert!(coupled(&first, &second, 0, &channel, &s).energies[0][0] > 0.0);
+        }
+        first.envelopes[0][0] = overflows;
+        for c in 0..2 {
+            assert_eq!(
+                coupled(&first, &second, c, &channel, &s).energies[0][0],
+                0.0
+            );
+        }
+    }
+    // A single channel's at 121 and 61.
+    let one = Channel::default();
+    let mut values = Values::default();
+    values.envelopes[0][0] = 61;
+    assert_eq!(own(&values, &one, &setup(true)).energies[0][0], 0.0);
+}

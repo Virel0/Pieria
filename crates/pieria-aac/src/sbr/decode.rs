@@ -125,8 +125,8 @@ impl Element {
     /// Decodes one frame: `fill` the bytes of the frame's fill element holding SBR data, from
     /// the extension type on, if it has one; `core` the core's 1024 samples per channel,
     /// planar; `out` [`OUTPUT`] samples per channel, planar. A frame without SBR data, one
-    /// whose data is refused, and the frames after either until the next header give the core
-    /// alone at twice its rate.
+    /// whose data is refused (bytes that aren't SBR data included), and the frames after
+    /// either until the next header give the core alone at twice its rate.
     pub fn frame(&mut self, fill: Option<&[u8]>, core: &[f32], out: &mut [f32]) {
         let was_on = self.setup.is_some();
         let decoded = match fill {
@@ -156,12 +156,16 @@ impl Element {
         }
     }
 
-    /// Reads a frame's SBR data and decodes its values. A payload `read` refuses, a grid
-    /// [`Borders`] refuses, or values ffmpeg refuses, give None and clear the setup, and leave
-    /// the rest as it was.
+    /// Reads a frame's SBR data and decodes its values. A payload `read` refuses (a fill
+    /// element of another extension type included), a grid [`Borders`] refuses, or values
+    /// ffmpeg refuses, give None and clear the setup, and leave the rest as it was.
     fn decode(&mut self, fill: &[u8]) -> Option<Decoded> {
         let was_on = self.setup.is_some();
-        let payload = read(fill, self.pair, self.rate, &mut self.setup).ok()?;
+        let Ok(payload) = read(fill, self.pair, self.rate, &mut self.setup) else {
+            // Whatever `read` refuses, other extension types too, turns SBR off.
+            self.setup = None;
+            return None;
+        };
         let setup = self.setup?;
         let mut previous = [Previous::default(); 2];
         let mut values = [Values::default(); 2];
@@ -306,6 +310,8 @@ fn sbr(state: &mut State, decoded: &Decoded, c: usize, active: &Active) {
     let (start, end) = borders.map_or((SLOTS, SLOTS), |b| (b.start(), b.end()));
     if let (Some(b), Some(adjuster)) = (&borders, &mut state.adjuster) {
         for (to, from) in state.high.iter_mut().zip(&state.low).take(end).skip(start) {
+            // A subband no copy reaches starts empty.
+            *to = [Complex::default(); SUBBANDS];
             for t in kx..k2 {
                 let source = active.patches.source(t as u8).map(usize::from);
                 if let (Some(x), Some(s)) = (to.get_mut(t), source.and_then(|s| from.get(s))) {
@@ -320,8 +326,9 @@ fn sbr(state: &mut State, decoded: &Decoded, c: usize, active: &Active) {
             channel,
             &levels,
             &sinusoids,
+            // The noise table and the sinusoids count the slots the frame works out, from
+            // its first: the Adjuster moves them on slot by slot.
             |envelopes| {
-                adjuster.skip(start.saturating_sub(b.lead));
                 adjuster.frame(state.high.get_mut(..end).unwrap_or_default(), envelopes);
             },
         );
@@ -336,6 +343,13 @@ fn sbr(state: &mut State, decoded: &Decoded, c: usize, active: &Active) {
         *to = high.copied().unwrap_or([Complex::default(); SUBBANDS]);
         for (x, y) in to.iter_mut().zip(low).take(kx) {
             *x = *y;
+        }
+        if l >= carried {
+            // Past the slots the last frame reached, nothing above the range's end plays,
+            // whatever a gap's buffer held from a wider range.
+            for x in to.iter_mut().skip(k2) {
+                *x = Complex::default();
+            }
         }
     }
     for (to, from) in state.carried.iter_mut().zip(state.high.iter().skip(SLOTS)) {

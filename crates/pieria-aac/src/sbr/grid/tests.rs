@@ -32,15 +32,24 @@ fn borders_of_each_class() {
     // Class 2: from 2 * 2 to 32, steps forward.
     let b = Borders::new(&grid(2, 2, 0, 2, &[1, 0], 0)).unwrap();
     assert_eq!(b.envelopes(), [4, 12, 16, 32]);
-    assert_eq!(b.lead, 4);
     // Class 3: one step forward from 2, one back from 36.
     let b = Borders::new(&grid(3, 1, 2, 1, &[0, 1], 0)).unwrap();
     assert_eq!(b.envelopes(), [2, 6, 28, 36]);
 }
 
-/// Borders that don't rise, and pointers past the envelope count and one, are refused.
+/// Borders that don't rise, pointers past the envelope count and one, and grids of no or too
+/// many envelopes are refused.
 #[test]
 fn refused_grids() {
+    assert_eq!(Borders::new(&Grid::default()), None);
+    let mut many = grid(0, 0, 0, 0, &[], 0);
+    many.envelopes = MAX_ENVELOPES + 3;
+    assert_eq!(Borders::new(&many), None);
+    for class in 0..4 {
+        let mut none = grid(class, 0, 0, 0, &[], 0);
+        none.envelopes = 0;
+        assert_eq!(Borders::new(&none), None);
+    }
     assert_eq!(Borders::new(&grid(3, 1, 1, 2, &[1, 1, 1, 1], 0)), None);
     assert_eq!(Borders::new(&grid(1, 0, 1, 0, &[0, 0, 0], 6)), None);
     assert!(Borders::new(&grid(1, 0, 1, 0, &[0, 0, 0], 5)).is_some());

@@ -74,3 +74,60 @@ fn a_coupled_pair_matches_ffmpeg() {
     assert!(peak > 0.1, "{peak}");
     assert!(largest < BOUND * peak, "{largest} of {peak}");
 }
+
+/// Ranges the copies don't fill to the end, whose last subbands start empty each frame, and a
+/// range that narrows while frames reach past 32 and leave gaps: nothing above the new end
+/// plays once the last frame's reach is over.
+#[test]
+fn ranges_match_ffmpeg() {
+    let (largest, peak) = against_ffmpeg(
+        include_bytes!("../../../tests/files/sbr-decode-ranges.aac"),
+        &include_bytes!("../../../tests/files/sbr-decode-ranges-ffmpeg.f32")[..],
+    );
+    assert!(peak > 0.1, "{peak}");
+    assert!(largest < BOUND * peak, "{largest} of {peak}");
+}
+
+/// The fill elements' SBR data of `sbr-decode-mono.aac`'s frames, as the decoder keeps them.
+fn mono_fills() -> Vec<Option<Vec<u8>>> {
+    let data = include_bytes!("../../../tests/files/sbr-decode-mono.aac");
+    let header = parse_adts(data).unwrap();
+    let mut decoder = Decoder::new_sbr(header.sample_rate, header.channel_configuration).unwrap();
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < data.len() {
+        let (_, used) = decoder.decode_adts(&data[at..]).unwrap();
+        let fill = decoder
+            .sbr_data()
+            .first()
+            .map(|f| f.bytes[..f.len].to_vec());
+        out.push(fill);
+        at += used;
+    }
+    out
+}
+
+/// Bytes that aren't SBR data refuse the frame like any other refusal: SBR stays off until a
+/// header, so the next frame's data, which has none, gives the core alone (here, silence).
+#[test]
+fn bytes_that_are_not_sbr_data_turn_sbr_off() {
+    let fills = mono_fills();
+    let (first, second) = (fills[0].as_deref(), fills[1].as_deref());
+    assert!(first.is_some() && second.is_some());
+    let core = vec![0.0f32; 1024];
+    let mut out = vec![0.0f32; super::OUTPUT];
+    let mut on = super::Element::new(6, false);
+    on.frame(first, &core, &mut out);
+    on.frame(second, &core, &mut out);
+    assert!(
+        out.iter().any(|v| *v != 0.0),
+        "SBR's noise plays while it's on"
+    );
+    for refused in [&[][..], &[0x20, 0, 0][..]] {
+        let mut element = super::Element::new(6, false);
+        element.frame(first, &core, &mut out);
+        element.frame(Some(refused), &core, &mut out);
+        element.frame(second, &core, &mut out);
+        assert!(out.iter().all(|v| *v == 0.0));
+    }
+}

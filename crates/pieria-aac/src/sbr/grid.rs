@@ -20,22 +20,23 @@ pub struct Borders {
     /// The envelope the pointer marks, if any; the frame's envelope count when it marks the
     /// next frame's first.
     pub transient: Option<usize>,
-    /// The slot the noise table's place in the frame counts from.
-    pub lead: usize,
 }
 
 impl Borders {
     /// The borders of `grid`. None when they don't rise from start to end, or the pointer is
-    /// past the envelope count and one: ffmpeg then makes no high band for the frame.
+    /// past the envelope count and one: ffmpeg refuses such a frame. None too for a grid of no
+    /// envelopes or more than [`MAX_ENVELOPES`], which the reader never makes.
     pub fn new(grid: &Grid) -> Option<Self> {
         let n = grid.envelopes;
+        if !(1..=MAX_ENVELOPES).contains(&n) {
+            return None;
+        }
         let mut out = Self {
             envelopes: [0; MAX_ENVELOPES + 1],
             count: n,
             noise: [0; 3],
             noise_count: grid.noise_envelopes(),
             transient: None,
-            lead: 0,
         };
         let start = match grid.class {
             0 | 1 => 0,
@@ -73,7 +74,6 @@ impl Borders {
         if !borders.windows(2).all(|w| w.first() < w.last()) {
             return None;
         }
-        out.lead = if grid.class >= 2 { start } else { 0 };
         let pointer = usize::from(grid.pointer);
         let (transient, middle) = marks(grid.class, n, pointer)?;
         out.transient = transient;
@@ -131,7 +131,7 @@ fn marks(class: u8, n: usize, pointer: usize) -> Option<(Option<usize>, Option<u
         (2, 1) => (None, n.saturating_sub(1)),
         (2, p) => (Some(p - 1), p - 1),
         (_, 0) => (None, n.saturating_sub(1)),
-        _ => (Some(from_end), from_end.min(n - 1)),
+        _ => (Some(from_end), from_end.min(n.saturating_sub(1))),
     };
     Some((transient, (n > 1).then_some(middle)))
 }

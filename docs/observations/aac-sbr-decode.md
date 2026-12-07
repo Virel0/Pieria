@@ -22,7 +22,7 @@ comparing the output with ffmpeg's sample by sample. Every frame is a 24000 Hz c
 frame matches within about 1e-6 of the stream's peak, the precision of 32-bit floats through
 both banks; a wrong rule misses by 1e-3 to 1 of the peak. The candidates were switched in a
 scratch build and aren't in the code. `crates/pieria-aac/src/tables/sbr_decode_measure.py`
-writes three test streams covering the rules and ffmpeg's output for them, and checks what
+writes four test streams covering the rules and ffmpeg's output for them, and checks what
 ffmpeg refuses; the decoder's tests decode the streams whole and compare every sample.
 
 Besides the streams aimed at one rule, random streams were decoded whole: 150 single channels of
@@ -52,19 +52,23 @@ streams (see "What doesn't match").
   past 127 ("env_facs_q 128 is invalid", in either step size), or whose noise floors leave 0 to
   30. Levels past 2^29 (121 and up in 1.5 dB steps, 61 and up in 3 dB steps) it reports as an
   "envelope scalefactor overflow" and nearly empties the band: an empty band matched within
-  2e-3 of the peak, where the level as decoded missed by 6e4 times the peak.
+  2e-3 of the peak, where the level as decoded missed by 6e4 times the peak. A coupled pair's
+  level overflows the same way, at twice the energy before the balance shares it out: 118
+  passes and 119 overflows in 1.5 dB steps, 59 and 60 in 3 dB steps, whatever the balance
+  (0, 12, 20 or 24); emptying both channels' band matched within 1e-3 of the peak, as for a
+  single channel, where the level as decoded missed by 4e4 to 7e4 times the peak.
 
 ## A coupled pair
 
 The second channel's values are balances. For a band with level value v (step size s, 1.5 dB or
 3 dB, so s = 1/2 or 1) and balance b, let r = 2^(2 s (b - 6 / s)): the first channel's share
 over the second's grows by a factor of 2 a step in 1.5 dB steps and 4 in 3 dB steps, equal at 12
-and 6. The first channel takes 2 * 2^(v s - 31) * r / (1 + r), the second 2 * 2^(v s - 31) /
-(1 + r). Noise floors work alike with Q = 2^(6 - q), r = 2^(2 (b - 6)), in 3 dB steps under
-either header: 2 Q r / (1 + r) and 2 Q / (1 + r). Each matched within 1.2e-6 over balances
-spread around the centre; for the levels, the candidates without the factor 2, or with steps of
-2 or 8, missed by 0.07 or more; for the noise floors, by 2e-4 or more. ffmpeg refuses balances past 63 ("env_facs_q 128 is invalid": it doubles them)
-and noise floor balances past 15.
+and 6. The first channel takes 2 * 2^(v s - 31) * r / (1 + r), the second 2 * 2^(v s - 31) / (1
++ r). Noise floors work alike with Q = 2^(6 - q), r = 2^(2 (b - 6)), in 3 dB steps under either
+header: 2 Q r / (1 + r) and 2 Q / (1 + r). Each matched within 1.2e-6 over balances spread
+around the centre; for the levels, the candidates without the factor 2, or with steps of 2 or 8,
+missed by 0.07 or more; for the noise floors, by 2e-4 or more. ffmpeg refuses balances past 63
+("env_facs_q 128 is invalid": it doubles them) and noise floor balances past 15.
 
 ## The time grid
 
@@ -81,14 +85,26 @@ next frame, which the analysis reaches with the frame's own samples. A step fiel
 
 Classes 0 and 1 start at slot 0 even after a frame that ran past 32: with the start at the slots
 the last frame reached instead, class 1 frames after ones ending at 34 missed by 0.01 to 0.03,
-and from 0 they matched within 6e-7. The current frame works those slots out, so they count in its
-energies, noise and smoothing, but what comes out there is the last frame's high band. Borders
-that don't rise are refused, silently.
+and from 0 they matched within 6e-7. The current frame works those slots out, so they count in
+its energies, noise and smoothing, but what comes out there is the last frame's high band.
+Borders that don't rise are refused, silently.
 
 **Gaps:** where a frame of class 2 or 3 starts past the slots the last frame reached, the high
 band in between isn't empty: ffmpeg keeps two buffers of the high band that take turns frame by
 frame, frames without SBR included, and the gap shows what the buffer held from the frame
 before last. Empty gaps missed by 1e-3 to 1e-2; the buffers matched within 5e-7.
+
+**Subbands no copy reaches** (where the last, short copy is left out, `aac-sbr-patches.md`)
+start empty in every frame and get only noise and sinusoids. Taking what the buffer held from
+the frame before last instead missed by 0.5 of the peak within a few frames, in ranges 11 to 23
+and 16 to 32 at a 24000 Hz core; empty, they matched within 5e-7.
+
+**A narrower range:** after a header that moves the range's end down, the slots the last frame
+reached past 32 still play its high band, old top subbands included, but from there on nothing
+at or above the new end plays, though a gap's buffer may still hold the old range's: playing it
+missed by 0.2 to 0.3 of the peak, and cutting the reached slots too missed by 0.2 to 0.3.
+Ranges 11 to 29, 32 and 35 narrowed to 11 to 25 or 27, and widened from 25 to 29, all matched
+within 4e-7.
 
 **The noise table and the sinusoids** move on one slot for every slot the frame works out,
 counted from the coded start in classes 2 and 3 and from slot 0 in classes 0 and 1 (as
@@ -148,6 +164,9 @@ sinusoids out altogether, and what the next frame keeps is what this frame's las
   frame with SBR ended, and leave the core's subbands in the slots past them, so a frame that
   comes back after one ending past 32 shows the core's subbands from its range's start to 32
   there; they also stop a pending transient from carrying over.
+- **Bytes that aren't SBR data** handed to the decoder, empty or of another extension type,
+  count as a refused frame: the decoder takes them only through `sbr::Element`, as `Decoder`
+  passes on fill elements of the SBR types alone.
 - **A refused frame** right after a frame with SBR gives the core alone, except in its first six
   slots: where the last frame reached, its high band; in the rest, nothing from the range's
   start to 32. The frame after it counts from where the refused frame's grid ended.
@@ -187,4 +206,5 @@ class 3, 5 envelopes, pointer 7: ['Invalid bitstream, bs_pointer points to a mid
 mono: 13 frames, 1 channel(s), peak 2.75, ffmpeg said ['No quantized data read for sbr_dequant.', 'env_facs_q 255 is invalid']
 pair: 3 frames, 2 channel(s), peak 0.459, ffmpeg said []
 coupled: 3 frames, 2 channel(s), peak 0.465, ffmpeg said []
+ranges: 9 frames, 1 channel(s), peak 0.487, ffmpeg said []
 ```

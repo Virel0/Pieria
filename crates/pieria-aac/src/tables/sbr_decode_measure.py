@@ -4,7 +4,7 @@ pointers past the envelopes, and borders that don't rise.
 
     python3 sbr_decode_measure.py
 
-Writes crates/pieria-aac/tests/files/sbr-decode-{mono,pair,coupled}.aac and ffmpeg's output for
+Writes crates/pieria-aac/tests/files/sbr-decode-{mono,pair,coupled,ranges}.aac and ffmpeg's output for
 each (-ffmpeg.f32: the stream's channels one after the other, each the full length). The
 decoder's tests decode the streams whole and compare every sample.
 
@@ -299,6 +299,28 @@ def coupled_frames():
     return frames
 
 
+def range_frames():
+    """Ranges the copies don't fill to the end, and a range that narrows while frames reach
+    past 32 and leave gaps."""
+    short = Header(start=3, stop=1, nb=2)
+    wide = Header(start=3, stop=4, nb=2)
+    narrow = Header(start=3, stop=2, nb=2)
+    q = lambda h: [[8] * h.nq, [12] * h.nq]
+    return [
+        mono(channel(short, grid(0, 2), values(short, 2, 0), q(short)), short.bits),
+        mono(channel(short, grid(1, 2, vb1=3, s1=[1]), values(short, 2, 1), q(short))),
+        mono(channel(short, grid(0, 1), values(short, 1, 2, 50), q(short)[:1])),
+        mono(channel(short, grid(2, 2, vb0=2, s0=[1]), values(short, 2, 3), q(short))),
+        mono(channel(wide, grid(3, 2, vb0=1, vb1=3, s0=[2]), values(wide, 2, 4), q(wide)),
+             wide.bits),
+        mono(channel(wide, grid(3, 2, vb0=3, vb1=2, s0=[1]), values(wide, 2, 3), q(wide))),
+        mono(channel(narrow, grid(2, 2, vb0=3, s0=[1]), values(narrow, 2, 4), q(narrow)),
+             narrow.bits),
+        mono(channel(narrow, grid(2, 2, vb0=2, s0=[2]), values(narrow, 2, 5), q(narrow))),
+        mono(channel(narrow, grid(0, 2), values(narrow, 2, 6), q(narrow))),
+    ]
+
+
 def write(name, payloads, channels, expected):
     data = stream(payloads, channels)
     out, said = ffmpeg(data)
@@ -358,6 +380,7 @@ def main():
                                      "env_facs_q 255 is invalid"])
     write("pair", pair_frames(), 2, [])
     write("coupled", coupled_frames(), 2, [])
+    write("ranges", range_frames(), 1, [])
 
 
 if __name__ == "__main__":
