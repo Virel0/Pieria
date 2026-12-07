@@ -23,12 +23,13 @@ enum Pass {
 
 /// An FFT of one size.
 #[derive(Debug, Clone)]
-pub(crate) struct Fft {
+pub struct Fft {
     passes: Vec<Pass>,
 }
 
 impl Fft {
-    pub(crate) fn new(l: usize) -> Self {
+    /// The FFT of `l` points, a power of two from 16 up.
+    pub fn new(l: usize) -> Self {
         let twiddles = |s: usize, count: usize, step: usize| -> (Vec<f32>, Vec<f32>) {
             (0..count)
                 .map(|j| {
@@ -58,8 +59,8 @@ impl Fft {
         Self { passes }
     }
 
-    /// Transforms `re` and `im` in place.
-    pub(crate) fn run(&self, re: &mut [f32], im: &mut [f32]) {
+    /// Transforms `re` and `im`, `l` values each in bit-reversed order, in place.
+    pub fn run(&self, re: &mut [f32], im: &mut [f32]) {
         first_two(re, im);
         for pass in &self.passes {
             match pass {

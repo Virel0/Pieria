@@ -26,6 +26,8 @@ mod setup;
 mod testing;
 
 pub use decoder::{Decoder, split_xiph};
+/// The complex FFT under the inverse MDCT, which AAC's SBR filter banks share (`pieria-aac`).
+pub use fft::Fft;
 /// The inverse MDCT Vorbis I defines, which AAC's decoder shares (`pieria-aac`).
 pub use imdct::{Imdct, Work as ImdctWork};
 pub use pieria_core::audio::FloatBlock;

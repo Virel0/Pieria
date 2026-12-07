@@ -94,10 +94,15 @@ pub fn copies(
     chirps: &Chirps,
 ) {
     let (kx, k2) = (usize::from(bands.first()), usize::from(bands.end()));
-    // Each source's column and prediction, and each target's source and chirp factor.
+    let rows = high
+        .get_mut(slots.start.min(slots.end)..slots.end.min(high.len()))
+        .unwrap_or_default();
+    for row in rows.iter_mut() {
+        *row = [Complex::default(); SUBBANDS];
+    }
+    // Each source's column and prediction, made once however many targets copy it.
     let mut columns: [Option<(Column, (Complex, Complex))>; LOW] = [None; LOW];
-    let mut targets = [None; SUBBANDS];
-    for (t, target) in targets.iter_mut().enumerate().take(k2).skip(kx) {
+    for t in kx..k2 {
         let Some(s) = patches.source(t as u8).map(usize::from) else {
             continue;
         };
@@ -105,25 +110,18 @@ pub fn copies(
             let x = column(history, low, s);
             *c = Some((x, predictor(&x)));
         }
+        let Some(Some((column, (a0, a1)))) = columns.get(s) else {
+            continue;
+        };
         let band = bands
             .noise()
             .iter()
             .take_while(|&&e| usize::from(e) <= t)
             .count();
-        *target = Some((s, chirps.factor(band.saturating_sub(1))));
-    }
-    for (l, row) in high
-        .iter_mut()
-        .enumerate()
-        .take(slots.end)
-        .skip(slots.start)
-    {
-        *row = [Complex::default(); SUBBANDS];
-        for (x, target) in row.iter_mut().zip(&targets) {
-            if let Some((s, factor)) = target
-                && let Some(Some((column, p))) = columns.get(*s)
-            {
-                *x = whiten(column, l, *p, *factor);
+        let factor = chirps.factor(band.saturating_sub(1));
+        for (row, l) in rows.iter_mut().zip(slots.start..) {
+            if let Some(x) = row.get_mut(t) {
+                *x = whiten(column, l, (*a0, *a1), factor);
             }
         }
     }

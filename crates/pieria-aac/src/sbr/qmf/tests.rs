@@ -53,3 +53,113 @@ fn the_low_band_matches_ffmpeg() {
         "largest difference {largest} of a peak {peak}"
     );
 }
+
+/// Marsaglia's xorshift, as uniform values in [-1, 1).
+struct Noise(u32);
+
+impl Noise {
+    fn next(&mut self) -> f32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 17;
+        self.0 ^= self.0 << 5;
+        (self.0 as f32 / 2_147_483_648.0) - 1.0
+    }
+}
+
+/// The largest difference between `got` and `want`, over the largest magnitude in `want`.
+fn relative(got: &[f32], want: &[f32]) -> f32 {
+    assert_eq!(got.len(), want.len());
+    let peak = want.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    let largest = got
+        .iter()
+        .zip(want)
+        .fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
+    assert!(peak > 0.0);
+    largest / peak
+}
+
+fn parts(slots: &[[Complex; LOW]]) -> Vec<f32> {
+    slots.iter().flatten().flat_map(|c| [c.re, c.im]).collect()
+}
+
+/// Differences from rounding only: a millionth of the peak.
+const ROUNDING: f32 = 1e-6;
+
+/// The FFT analysis gives the plain sums' subbands, all 38 slots, over frames of noise at
+/// three levels, the history carried from frame to frame.
+#[test]
+fn analysis_matches_the_plain_sums() {
+    let mut noise = Noise(0x2545_f491);
+    let mut fast = Analysis::new();
+    let mut plain = direct::Analysis::new();
+    let mut worst = 0.0f32;
+    for f in 0..24 {
+        let level = [1.0, 1e-3, 3e4][f % 3];
+        let core: Vec<f32> = (0..1024).map(|_| level * noise.next()).collect();
+        let mut got = [[Complex::default(); LOW]; MAX_SLOTS];
+        let mut want = [[Complex::default(); LOW]; MAX_SLOTS];
+        fast.frame(&core, &mut got);
+        plain.frame(&core, &mut want);
+        worst = worst.max(relative(&parts(&got), &parts(&want)));
+    }
+    assert!(worst < ROUNDING, "{worst}");
+}
+
+/// The FFT synthesis gives the plain sums' samples over slots of noise at three levels.
+#[test]
+fn synthesis_matches_the_plain_sums() {
+    let mut noise = Noise(0x9e37_79b9);
+    let mut fast = Synthesis::new();
+    let mut plain = direct::Synthesis::new();
+    let mut worst = 0.0f32;
+    for f in 0..24 {
+        let level = [1.0, 1e-3, 3e4][f % 3];
+        let mut slots = [[Complex::default(); SUBBANDS]; SLOTS];
+        for x in slots.iter_mut().flatten() {
+            *x = Complex {
+                re: level * noise.next(),
+                im: level * noise.next(),
+            };
+        }
+        let (mut got, mut want) = (vec![0.0f32; 2048], vec![0.0f32; 2048]);
+        fast.frame(&slots, &mut got);
+        plain.frame(&slots, &mut want);
+        worst = worst.max(relative(&got, &want));
+    }
+    assert!(worst < ROUNDING, "{worst}");
+}
+
+/// Both banks on the core's eight frames, the 32 subbands copied into the 32 above as the
+/// high band, give what the plain sums give.
+#[test]
+fn both_banks_match_the_plain_sums_on_the_core() {
+    let x = core();
+    let (mut analysis, mut synthesis) = (Analysis::new(), Synthesis::new());
+    let (mut plain_analysis, mut plain_synthesis) =
+        (direct::Analysis::new(), direct::Synthesis::new());
+    let mut low = [[Complex::default(); LOW]; SLOTS];
+    let mut all = [[Complex::default(); SUBBANDS]; SLOTS];
+    let (mut got, mut want) = (Vec::new(), Vec::new());
+    for frame in x.chunks(1024) {
+        for (bank, out) in [(true, &mut got), (false, &mut want)] {
+            if bank {
+                analysis.frame(frame, &mut low);
+            } else {
+                plain_analysis.frame(frame, &mut low);
+            }
+            for (to, from) in all.iter_mut().zip(&low) {
+                to[..LOW].copy_from_slice(from);
+                to[LOW..].copy_from_slice(from);
+            }
+            let mut samples = vec![0.0f32; 2048];
+            if bank {
+                synthesis.frame(&all, &mut samples);
+            } else {
+                plain_synthesis.frame(&all, &mut samples);
+            }
+            out.extend_from_slice(&samples);
+        }
+    }
+    let worst = relative(&got, &want);
+    assert!(worst < ROUNDING, "{worst}");
+}

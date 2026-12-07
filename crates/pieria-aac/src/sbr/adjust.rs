@@ -170,6 +170,9 @@ impl Levels {
     };
 }
 
+/// Each subband's gain and noise level at one slot.
+type Smoothed = ([f32; SUBBANDS], [f32; SUBBANDS]);
+
 /// What a subband asks of its envelope: the energy, its copy's energy and Q; whether a
 /// sinusoid is in its envelope band, and whether it carries one.
 #[derive(Debug, Clone, Copy, Default)]
@@ -198,8 +201,10 @@ pub struct Adjuster {
     settings: AdjustSettings,
     bands: Bands,
     limiter: Limiter,
-    /// The gains and noise levels of the last `HISTORY` slots, the latest first.
-    history: [Levels; HISTORY],
+    /// The gains and noise levels of the last `HISTORY` slots, in a ring.
+    history: [Smoothed; HISTORY],
+    /// Where in `history` the latest is.
+    latest: usize,
     /// No slot made yet: the history takes the first slot's levels.
     fresh: bool,
     /// The noise table entry the range's first subband reads at the next slot.
@@ -218,7 +223,8 @@ impl Adjuster {
             settings,
             bands: *bands,
             limiter: Limiter::new(bands, patches, settings.limiter_bands),
-            history: [Levels::SILENT; HISTORY],
+            history: [([0.0; SUBBANDS], [0.0; SUBBANDS]); HISTORY],
+            latest: 0,
             fresh: true,
             index: 0,
             phase: 0,
@@ -262,21 +268,19 @@ impl Adjuster {
             let span = envelope.slots.start.min(count)..envelope.slots.end.min(count);
             for slot in slots.get_mut(span).unwrap_or_default() {
                 if self.fresh {
-                    self.history = [levels; HISTORY];
+                    self.history = [(levels.gains, levels.noise); HISTORY];
                     self.fresh = false;
                 }
+                // A transient's gains aren't smoothed, and it adds no noise.
+                let (gains, noise) = if envelope.transient {
+                    (levels.gains, [0.0; SUBBANDS])
+                } else {
+                    self.smoothed(&levels)
+                };
                 for t in first..end {
-                    // A transient's gains aren't smoothed, and it adds no noise.
-                    let (g, n) = if envelope.transient {
-                        (
-                            levels.gains.get(t).copied().unwrap_or_default(),
-                            levels.noise.get(t).copied().unwrap_or_default(),
-                        )
-                    } else {
-                        self.smoothed(&levels, t)
-                    };
+                    let g = gains.get(t).copied().unwrap_or_default();
+                    let n = noise.get(t).copied().unwrap_or_default();
                     let sine = levels.sines.get(t).copied().unwrap_or_default();
-                    let n = if envelope.transient { 0.0 } else { n };
                     let (mut ar, mut ai) = if sine > 0.0 {
                         let (r, i) = turn(t, self.phase);
                         (r * sine, i * sine)
@@ -293,32 +297,35 @@ impl Adjuster {
                 }
                 self.index = (self.index + width) % SBR_NOISE.len();
                 self.phase = (self.phase + 1) % 4;
-                self.history.rotate_right(1);
-                if let Some(latest) = self.history.first_mut() {
-                    *latest = levels;
+                self.latest = (self.latest + HISTORY - 1) % HISTORY;
+                if let Some(latest) = self.history.get_mut(self.latest) {
+                    *latest = (levels.gains, levels.noise);
                 }
             }
         }
     }
 
-    /// Subband t's gain and noise level at the slot `levels` holds, smoothed over the slots
-    /// before it when smoothing is on.
-    fn smoothed(&self, levels: &Levels, t: usize) -> (f32, f32) {
-        let now = (
-            levels.gains.get(t).copied().unwrap_or_default(),
-            levels.noise.get(t).copied().unwrap_or_default(),
-        );
+    /// Each subband's gain and noise level at the slot `levels` holds, smoothed over the
+    /// slots before it, the latest first, when smoothing is on.
+    fn smoothed(&self, levels: &Levels) -> Smoothed {
         if !self.settings.smoothing {
-            return now;
+            return (levels.gains, levels.noise);
         }
         let (first, past) = SBR_SMOOTHING.split_at(1);
         let w = first.first().copied().unwrap_or(1.0);
-        let (mut g, mut n) = (w * now.0, w * now.1);
-        for (w, h) in past.iter().zip(&self.history) {
-            g += w * h.gains.get(t).copied().unwrap_or_default();
-            n += w * h.noise.get(t).copied().unwrap_or_default();
+        let (mut gains, mut noise) = (levels.gains.map(|g| w * g), levels.noise.map(|n| w * n));
+        for (i, &w) in past.iter().enumerate() {
+            let Some((g_then, n_then)) = self.history.get((self.latest + i) % HISTORY) else {
+                continue;
+            };
+            for (g, then) in gains.iter_mut().zip(g_then) {
+                *g += w * then;
+            }
+            for (n, then) in noise.iter_mut().zip(n_then) {
+                *n += w * then;
+            }
         }
-        (g, n)
+        (gains, noise)
     }
 
     /// What each subband of the range asks of one envelope.
