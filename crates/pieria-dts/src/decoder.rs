@@ -123,6 +123,13 @@ impl Decoder {
                 what: "a DTS-HD frame without a core",
             });
         };
+        // The extension substream's header gives its size; the frame isn't whole until all of
+        // it is there.
+        if whole.size() > data.len() {
+            return Err(Error::Truncated {
+                at: data.len() as u64,
+            });
+        }
         let bytes = data.get(..core.size).ok_or(Error::Truncated {
             at: data.len() as u64,
         })?;
