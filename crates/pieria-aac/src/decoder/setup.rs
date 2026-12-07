@@ -64,8 +64,11 @@ impl Decoder {
     /// configuration 1 or 2, whose fill elements' place for more channels wasn't observed.
     /// Each frame gives 2048 samples a channel at twice the core's rate; one without SBR data
     /// gives the core alone at that rate (`docs/decisions/aac-sbr-decode.md`). A mono core
-    /// gives two channels, the same, as ffmpeg gives it; one whose SBR data carries parametric
-    /// stereo (HE-AACv2), which isn't decoded, is refused from that frame on.
+    /// gives two channels, the same, as ffmpeg gives it. One whose SBR data carries parametric
+    /// stereo (HE-AACv2), which isn't decoded, is refused from the first frame that shows it,
+    /// which needs an SBR header to be read: a stream entered between headers gives two
+    /// channels the same until then, as ffmpeg does until parametric stereo's own data starts
+    /// (`docs/observations/aac-he-signalling.md`).
     pub fn new_sbr(sample_rate: u32, configuration: u8) -> Result<Self, Error> {
         let mut out = Self::new(sample_rate, configuration)?;
         out.start_sbr(configuration == 1)?;

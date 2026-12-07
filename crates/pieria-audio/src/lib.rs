@@ -142,8 +142,9 @@ fn decode<S: Source + Sync + ?Sized>(
         // others as unsupported.
         Codec::Other(name) => name.as_str() == mp4::MPEG1_AUDIO,
         Codec::Dts => audio.profile.is_none_or(|p| p == AudioProfile::Dts),
-        // HE-AAC's SBR and parametric stereo aren't decoded yet; the decoder also refuses a
-        // stream whose frames carry SBR where the setup doesn't say.
+        // HE-AAC isn't handed out yet, its rate and channels not followed by the trimming
+        // and speakers; a stream whose decoder decides on SBR from its first frame is
+        // refused there (`frames.rs`).
         Codec::Aac => audio.profile.is_none_or(|p| p == AudioProfile::AacLc),
         _ => false,
     };

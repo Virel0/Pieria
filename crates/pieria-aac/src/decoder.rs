@@ -115,12 +115,17 @@ impl Decoder {
     }
 
     /// The decoded audio's samples per second: twice the core's with SBR. None while the
-    /// first frame hasn't said, and once the stream is refused.
+    /// first frame hasn't said, and for a stream refused before any frame decoded. Once
+    /// known it never changes, so every block a decoder gives has this rate, and as many
+    /// channels as the first.
     pub fn output_rate(&self) -> Option<u32> {
         match self.signal {
-            Signal::Decode => Some(2 * self.sample_rate),
             Signal::Refuse | Signal::Ignore => Some(self.sample_rate),
-            Signal::FirstFrame | Signal::Unsupported(_) => None,
+            Signal::FirstFrame => None,
+            // A stream refused after SBR started keeps the rate its blocks had.
+            Signal::Decode | Signal::Unsupported(_) => {
+                self.with_sbr.as_ref().map(|_| 2 * self.sample_rate)
+            }
         }
     }
 
@@ -151,7 +156,10 @@ impl Decoder {
     }
 
     /// Decodes one frame: an ADTS frame's payload, an MP4 sample or a Matroska block. A frame
-    /// that doesn't decode leaves the decoder as it was.
+    /// that doesn't decode leaves the decoder as it was, but for one refused as unsupported
+    /// for what the stream turned out to need (SBR with more than two channels, parametric
+    /// stereo): every frame after it is refused the same way, and a caller that already took
+    /// blocks from the stream should end it with that error.
     pub fn decode(&mut self, frame: &[u8]) -> Result<FloatBlock<'_>, Error> {
         let mut bits = Bits::new(frame);
         let read = self.read_frame(&mut bits);

@@ -266,3 +266,26 @@ fn a_first_frame_without_sbr_leaves_it_off() {
         assert_eq!((b.sample_rate, b.channels, b.len), (48_000, 2, 2048));
     }
 }
+
+#[test]
+fn parametric_stereo_found_mid_stream_refuses_the_rest() {
+    // AudioToolbox's HE-AACv2 file entered at its fourth frame, past its SBR headers: its SBR
+    // data can't be read without one, so the frames give two channels the same, as ffmpeg
+    // gives them, at the rate they started with. A header frame after them shows parametric
+    // stereo, and that frame and every one after are refused; the rate stays what it was.
+    let data = read("at-hev2-stereo-44k-sine.aac");
+    let v2 = frames(&data);
+    let mut decoder = Decoder::from_adts(&v2[3].0).unwrap();
+    for (_, frame) in &v2[3..] {
+        let b = decoder.decode(frame).unwrap();
+        assert_eq!((b.sample_rate, b.channels, b.len), (44_100, 2, 2048));
+        assert!(b.samples[..2048] == b.samples[2048..]);
+    }
+    for (_, frame) in v2[..3].iter().chain(&v2[3..]) {
+        assert!(matches!(
+            decoder.decode(frame),
+            Err(Error::Unsupported { .. })
+        ));
+        assert_eq!(decoder.output_rate(), Some(44_100));
+    }
+}

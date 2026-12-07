@@ -119,18 +119,22 @@ fn aac_details(private: &[u8], frames: &[&[u8]]) -> Option<Audio> {
             rate: c.sbr_sample_rate,
             ps,
             mono: c.ps_extension && !c.ps,
+            signalled: c.sbr.is_some(),
         },
     )
 }
 
-/// AAC from ADTS frames: the header describes only the core, and the first frame tells
-/// whether SBR is there, as ffmpeg decides; where the decoder can't read it, the last
-/// elements of the first frames tell.
+/// AAC from ADTS frames: the header describes only the core, and the first frame with the
+/// first one's header tells whether SBR is there, as ffmpeg decides; where the decoder can't
+/// read it, the last elements of the first frames tell.
 fn adts_details(frames: &[&[u8]]) -> Option<Audio> {
     let h = aac::parse_adts(frames.first()?).ok()?;
+    // Only frames like the first, as the decoder refuses the others.
     let raw = frames.iter().filter_map(|f| {
-        let h = aac::parse_adts(f).ok()?;
-        f.get(h.header_size..h.frame_length)
+        let g = aac::parse_adts(f).ok()?;
+        let like = (g.object_type, g.sample_rate, g.channel_configuration)
+            == (h.object_type, h.sample_rate, h.channel_configuration);
+        f.get(g.header_size..g.frame_length).filter(|_| like)
     });
     let first = first_frame(h.sample_rate, h.channel_configuration, raw.clone());
     let sbr = first
@@ -142,6 +146,7 @@ fn adts_details(frames: &[&[u8]]) -> Option<Audio> {
         rate: None,
         ps,
         mono: false,
+        signalled: false,
     };
     aac_audio(h.object_type, h.sample_rate, h.channels, sbr)
 }
@@ -158,21 +163,24 @@ fn first_frame<'a>(
 }
 
 /// What's known of an AAC stream's SBR: whether it's there, the output rate its setup gives,
-/// whether parametric stereo is, and whether the setup says a mono core stays mono.
+/// whether parametric stereo is, whether the setup says a mono core stays mono, and whether
+/// the setup said anything about SBR.
 #[derive(Debug, Clone, Copy)]
 struct Sbr {
     sbr: Option<bool>,
     rate: Option<u32>,
     ps: Option<bool>,
     mono: bool,
+    signalled: bool,
 }
 
 /// AAC's details from its object type, core and SBR (`docs/decisions/aac-he-signalling.md`).
 /// - With SBR the output rate is the signalled one, else twice the core's, as ffmpeg gives it.
 /// - A mono core with SBR decodes to stereo, with parametric stereo or without, as ffmpeg
 ///   decodes it, unless the config's parametric stereo extension says there's none. Whether
-///   it's HE-AACv2 is told by the config or the first frame's SBR data; unknown when neither
-///   tells.
+///   it's HE-AACv2 is told by the config or the first frame's SBR data; when neither tells,
+///   as for data without its header, the profile is ffprobe's: HE-AACv2 where nothing
+///   signalled SBR, HE-AAC where the config did.
 /// - Without knowing about SBR, only a count of two channels or more is told, as only a mono
 ///   core can become stereo.
 fn aac_audio(
@@ -187,7 +195,11 @@ fn aac_audio(
     let (profile, sample_rate, channels) = match (object_type, sbr.sbr, sbr.ps) {
         (2, Some(true), Some(true)) => (Some(AudioProfile::HeAacV2), output_rate, Some(2)),
         (2, Some(true), _) if mono && sbr.mono => (Some(AudioProfile::HeAac), output_rate, Some(1)),
-        (2, Some(true), None) if mono => (None, output_rate, Some(2)),
+        // Neither the config nor the first frame tells: ffprobe's names, HE-AACv2 where
+        // nothing signalled SBR, HE-AAC where the config did.
+        (2, Some(true), None) if mono && !sbr.signalled => {
+            (Some(AudioProfile::HeAacV2), output_rate, Some(2))
+        }
         (2, Some(true), _) if mono => (Some(AudioProfile::HeAac), output_rate, Some(2)),
         (2, Some(true), _) => (Some(AudioProfile::HeAac), output_rate, channels),
         (2, Some(false), _) => (Some(AudioProfile::AacLc), Some(core_rate), channels),
@@ -391,3 +403,6 @@ fn flac_details(info: Option<flac::StreamInfo>) -> Option<Audio> {
         dts_x: None,
     })
 }
+
+#[cfg(test)]
+mod tests;
