@@ -207,6 +207,54 @@ fn copies_h264_into_ts_segments_and_hevc_into_fmp4_ones() {
     }
 }
 
+#[test]
+fn copies_dolby_vision_7_as_8_1_only_when_asked() {
+    for name in [
+        "dolby-vision-7-fel.mkv",
+        "dolby-vision-7-mel.mp4",
+        "dolby-vision-81.mp4",
+    ] {
+        let path = file("pieria-remux", name);
+        let copy = |flag: &str| {
+            let dir = scratch(&format!("{name}{flag}"));
+            let out = pieria(&[
+                "remux".as_ref(),
+                path.as_os_str(),
+                dir.as_os_str(),
+                "--video".as_ref(),
+                "0".as_ref(),
+                "--starts".as_ref(),
+                "0,500000000".as_ref(),
+                "--offset-ms".as_ref(),
+                "10000".as_ref(),
+                flag.as_ref(),
+            ]);
+            assert!(out.status.success(), "{name}: {:?}", out.stderr);
+            let whole = joined(&dir, &["init.mp4", "seg0.m4s", "seg1.m4s"]);
+            let _ = std::fs::remove_dir_all(&dir);
+            whole
+        };
+        let (kept, converted) = (copy("--dolby-vision"), copy("--dolby-vision-81"));
+        let profile = |whole: &[u8]| {
+            let report = probe(whole, &Limits::default()).unwrap();
+            let pieria_probe::Details::Video(v) = &report.streams[0].details else {
+                panic!("{name}: video");
+            };
+            v.dolby_vision
+                .as_ref()
+                .map(|d| (d.profile, d.compatibility))
+        };
+        let source = std::fs::read(&path).unwrap();
+        assert_eq!(profile(&kept), profile(&source), "{name}: kept as it was");
+        assert_eq!(profile(&converted), Some((8, 1)), "{name}");
+        assert_eq!(
+            kept == converted,
+            name.contains("81"),
+            "{name}: only profile 7 changes"
+        );
+    }
+}
+
 /// Every file in `dir`, by name, with its bytes.
 fn files_in(dir: &Path) -> Vec<(std::ffi::OsString, Vec<u8>)> {
     let mut files: Vec<_> = std::fs::read_dir(dir)

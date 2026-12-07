@@ -7,6 +7,7 @@
 
 mod chunks;
 mod decode_times;
+mod dolby_vision;
 mod fmp4;
 mod input;
 mod segments;
@@ -15,6 +16,7 @@ mod ts;
 
 pub use chunks::{Chunk, Chunker, Frame};
 pub use decode_times::DecodeTimes;
+pub use dolby_vision::To81;
 pub use fmp4::{Fmp4, Streams};
 pub use input::{Clock, File, Packet, Role, Start, Tracks, clocks, each_packet, start_at};
 pub use segments::Segmenter;

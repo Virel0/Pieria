@@ -23,7 +23,8 @@
 //! - [`av1`]: AV1 OBUs, sequence headers and the `av1C` configuration record (the AV1
 //!   specification and its ISO media file format binding, from the Alliance for Open Media).
 //! - [`dolby_vision`]: Dolby Vision's configuration record and transport stream descriptor
-//!   (Dolby's specifications for ISO media files and MPEG-2 transport streams).
+//!   (Dolby's specifications for ISO media files and MPEG-2 transport streams), and its RPU
+//!   (Dolby's published patents, and observation).
 //! - [`lpcm_bluray`]: the header before Blu-ray's LPCM samples, learned by observation, as its
 //!   specification isn't free.
 //! - [`mpeg2`]: MPEG-2 video's sequence header and extensions, learned by observation, as

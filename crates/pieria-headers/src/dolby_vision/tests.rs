@@ -57,3 +57,13 @@ fn refuses_short_data() {
         "no ID"
     );
 }
+
+#[test]
+fn writes_the_record_it_reads() {
+    let c = parse_config(&APPLE_8_4).unwrap();
+    assert_eq!(write_config(&c), APPLE_8_4);
+    let c = parse_config(&[0x03, 0x00, 0x0F, 0x0F, 0x64]).unwrap();
+    let written = write_config(&c);
+    assert_eq!(written[..5], [0x03, 0x00, 0x0F, 0x0F, 0x64]);
+    assert_eq!(parse_config(&written), Ok(c));
+}

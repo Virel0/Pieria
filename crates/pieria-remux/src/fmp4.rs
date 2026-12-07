@@ -2,7 +2,7 @@
 //! chunk, through `pieria-fmp4`.
 
 use pieria_core::{Error, Limits, Source};
-use pieria_fmp4::{AudioCodec, DolbyVision, SampleEntry, TrackRun, TrackSetup, VideoCodec, setup};
+use pieria_fmp4::{AudioCodec, SampleEntry, TrackRun, TrackSetup, VideoCodec, setup};
 use pieria_probe::{Codec, Details, Stream};
 
 use crate::time::rescale;
@@ -34,6 +34,10 @@ pub struct Streams<'a> {
     pub audio: Option<&'a Stream>,
     /// Whether to keep Dolby Vision's configuration, which makes the track `dvh1`.
     pub dolby_vision: bool,
+    /// Whether to copy Dolby Vision profile 7 as profile 8.1: the track gets a profile 8.1
+    /// record (and `dvh1`), and every video frame must go through [`crate::To81`] first. Other
+    /// profiles are left as they are.
+    pub dolby_vision_to_81: bool,
 }
 
 impl Fmp4 {
@@ -150,14 +154,10 @@ fn video_setup(file: &File<'_>, id: u64, streams: &Streams<'_>) -> Result<TrackS
                 .iter()
                 .find(|t| t.number == id)
                 .ok_or(unsupported("a track the file doesn't have"))?;
-            let dv = track.block_additions.iter().find_map(|a| {
-                let kind = u32::try_from(a.id_type).ok()?.to_be_bytes();
-                matches!(&kind, b"dvcC" | b"dvvC" | b"dvwC").then(|| DolbyVision {
-                    kind,
-                    record: a.extra_data.clone(),
-                })
-            });
-            (track.codec_private.clone(), dv)
+            (
+                track.codec_private.clone(),
+                crate::dolby_vision::matroska_record(track),
+            )
         }
         File::Mp4(movie) => {
             let entry = movie
@@ -172,22 +172,23 @@ fn video_setup(file: &File<'_>, id: u64, streams: &Streams<'_>) -> Result<TrackS
                 b"avcC"
             };
             let config = entry.atom(name).map(<[u8]>::to_vec).unwrap_or_default();
-            let dv = [b"dvcC", b"dvvC", b"dvwC"].into_iter().find_map(|k| {
-                entry.atom(k).map(|r| DolbyVision {
-                    kind: *k,
-                    record: r.to_vec(),
-                })
-            });
-            (config, dv)
+            (config, crate::dolby_vision::mp4_record(entry))
         }
     };
+    // Profile 7 becomes 8.1 when asked; any other record is kept as it was.
+    let converted = dolby_vision
+        .as_ref()
+        .filter(|_| streams.dolby_vision_to_81)
+        .and_then(crate::dolby_vision::record_81);
+    let keep = streams.dolby_vision || converted.is_some();
+    let dolby_vision = converted.or(dolby_vision).filter(|_| keep);
     if config.is_empty() {
         return Err(unsupported("video without its configuration record"));
     }
     let codec = match streams.video.codec {
         Codec::Hevc => VideoCodec::Hevc {
             config,
-            dolby_vision: dolby_vision.filter(|_| streams.dolby_vision),
+            dolby_vision,
         },
         Codec::H264 => VideoCodec::Avc { config },
         _ => return Err(unsupported("copying video other than H.264 or HEVC")),

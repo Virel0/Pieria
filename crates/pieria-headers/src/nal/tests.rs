@@ -61,3 +61,17 @@ fn refuses_lengths_past_the_end_zero_lengths_and_odd_sizes() {
     assert!(length_prefixed(&[1, 0x41], 0).is_err());
     assert!(length_prefixed(&[1, 0x41], 5).is_err());
 }
+
+#[test]
+fn emulation_prevention_goes_in_where_rbsp_takes_it_out() {
+    let data = [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x04, 0x00, 0x00, 0x03, 0x00, 0x00,
+    ];
+    let escaped = emulation_prevented(&data);
+    assert_eq!(
+        escaped,
+        [0, 0, 3, 0, 0, 3, 0, 1, 0, 0, 4, 0, 0, 3, 3, 0, 0, 3]
+    );
+    assert_eq!(rbsp(&escaped), data);
+    assert_eq!(emulation_prevented(&[1, 2, 3]), [1, 2, 3]);
+}

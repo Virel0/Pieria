@@ -17,5 +17,8 @@ pieria-mp4 = { path = "../pieria-mp4" }
 pieria-probe = { path = "../pieria-probe" }
 pieria-ts = { path = "../pieria-ts" }
 
+[dev-dependencies]
+pieria-bits = { path = "../pieria-bits" }
+
 [lints]
 workspace = true
