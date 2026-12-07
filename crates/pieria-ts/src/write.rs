@@ -1,7 +1,8 @@
 //! Writing MPEG transport streams for HLS: the chunks ffmpeg's HLS muxer writes when it copies
-//! H.264 video and its audio into MPEG-TS segments, written from ITU-T H.222.0, with what ffmpeg
-//! does beyond the specification learned by observing its output
-//! (`docs/observations/ts-writing.md`, rules in `docs/decisions/ts-writer.md`).
+//! H.264 video and its audio, or audio alone, into MPEG-TS segments, written from ITU-T
+//! H.222.0, with what ffmpeg does beyond the specification learned by observing its output
+//! (`docs/observations/ts-writing.md`, rules in `docs/decisions/ts-writer.md` and
+//! `docs/decisions/ts-audio-only.md`).
 //!
 //! A [`Writer`] is set up with its streams, then given each chunk's frames in decode order:
 //! [`Writer::start_chunk`] writes the program tables, [`Writer::write_frame`] a frame's PES
@@ -92,7 +93,8 @@ pub struct Frame<'a> {
 #[derive(Debug, Clone)]
 pub struct Writer {
     streams: Vec<Stream>,
-    /// The stream whose packets carry the program clock: the first video stream.
+    /// The stream whose packets carry the program clock: the first video stream, or without
+    /// one the first stream.
     clock: usize,
     pat: Vec<u8>,
     pmt: Vec<u8>,
@@ -124,19 +126,29 @@ struct Audio {
     held: Vec<u8>,
     pts: i64,
     dts: i64,
+    /// Whether its packets carry the program clock, as they do when there's no video.
+    clock: bool,
 }
 
 impl Writer {
-    /// A writer for `streams`, which must include an H.264 stream to carry the program clock
-    /// (the first does), each on a packet ID of its own.
+    /// A writer for `streams`, each on a packet ID of its own: streams including an H.264
+    /// one, whose packets carry the program clock (the first's do), or a single audio stream,
+    /// whose PES packets each start with a clock reference, as ffmpeg writes audio alone.
+    /// Several audio streams without video weren't observed, and are refused.
     pub fn new(streams: &[StreamSetup]) -> Result<Self, Error> {
-        let clock = streams
+        let video = streams
             .iter()
-            .position(|s| matches!(s.codec, Codec::H264 { .. }))
-            .ok_or(Error::Unsupported {
-                at: 0,
-                what: "a set of streams without H.264 video to carry the program clock",
-            })?;
+            .position(|s| matches!(s.codec, Codec::H264 { .. }));
+        let clock = match (video, streams.len()) {
+            (Some(i), _) => i,
+            (None, 1) => 0,
+            (None, _) => {
+                return Err(Error::Unsupported {
+                    at: 0,
+                    what: "a set of streams without H.264 video, other than one audio stream",
+                });
+            }
+        };
         let mut built = Vec::with_capacity(streams.len());
         let mut entries = Vec::new();
         for (i, setup) in streams.iter().enumerate() {
@@ -149,7 +161,10 @@ impl Writer {
             if !(0x0010..=0x1FFE).contains(&pid) || pid == PMT_PID || taken {
                 return Err(invalid("a stream's packet ID is reserved or already taken"));
             }
-            let (stream_type, kind, descriptors) = describe(setup)?;
+            let (stream_type, mut kind, descriptors) = describe(setup)?;
+            if let Kind::Audio(audio) = &mut kind {
+                audio.clock = i == clock;
+            }
             entries.push((stream_type, pid, descriptors));
             built.push(Stream {
                 pid,
@@ -223,6 +238,7 @@ impl Kind {
             held: Vec::new(),
             pts: 0,
             dts: 0,
+            clock: false,
         })
     }
 }
@@ -267,7 +283,9 @@ impl Audio {
         Ok(())
     }
 
-    /// Writes the held frames as one PES packet, if there are any.
+    /// Writes the held frames as one PES packet, if there are any; when the stream carries the
+    /// program clock, its first packet carries a clock reference, 0.7 seconds behind the
+    /// packet's decode time, whatever that time is.
     fn flush(&mut self, pid: u16, counter: &mut u8, out: &mut Vec<u8>) {
         if self.held.is_empty() {
             return;
@@ -276,7 +294,9 @@ impl Audio {
         pes.append(&mut self.held);
         let start = Start {
             random_access: true,
-            pcr: None,
+            pcr: self
+                .clock
+                .then(|| wrap(self.dts.wrapping_add(MUX_DELAY - PCR_LEAD))),
         };
         packets::pes(out, pid, counter, &pes, start);
     }

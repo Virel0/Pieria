@@ -60,6 +60,8 @@ const USAGE: &str = "usage: pieria probe FILE
        pieria remux FILE DIR --video N [--audio N] --starts NS,NS,... [--from SEGMENT]
                     [--format fmp4|ts] [--offset-ms MS] [--dolby-vision] [--dolby-vision-81]
                     [--threads N]
+       pieria remux FILE DIR --audio N --starts NS,NS,... [--from SEGMENT] [--format ts]
+                    [--offset-ms MS]
        pieria --version
 ";
 

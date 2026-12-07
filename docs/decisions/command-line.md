@@ -9,7 +9,10 @@ FILE DIR --video N [--audio N] --starts NS,... [--from SEGMENT] [--format fmp4|t
 stream, chosen by their places in the report, into HLS segments in DIR that start at the
 keyframes shown at `--starts` (nanoseconds, as `pieria keyframes` prints them), from segment
 `--from` on (`docs/decisions/remux.md`); `--dolby-vision-81` copies Dolby Vision profile 7 as
-profile 8.1 (`docs/decisions/dolby-vision-conversion.md`). The exit status
+profile 8.1 (`docs/decisions/dolby-vision-conversion.md`). Without `--video`, `pieria remux FILE
+DIR --audio N --starts NS,... [--from SEGMENT] [--format ts] [--offset-ms MS]` copies the audio
+stream alone into MPEG-TS segments, each starting at the first frame shown at or after its start
+(`docs/decisions/ts-audio-only.md`); `--format fmp4` gives status 4. The exit status
 tells a file to hand to another tool from one nothing can read: 2 for arguments not understood,
 3 for a file that can't be read, 4 for one Pieria doesn't describe, 5 for one it reads but finds
 damaged or past its limits, 1 for output that can't be written. A one-line message on standard
@@ -66,8 +69,8 @@ picked for every rate tried. A layout AC-3 has no place for, such as 7.1, 6.1 or
 into 5.1 or 5.0 with the side pair as ffmpeg folds it (`downmix.md`), as are 7 and 8 channels
 whose speakers aren't named, taken as 6.1 and 7.1; anything that doesn't fold gives status 4, and
 settings the encoder refuses, such as a bit rate AC-3 doesn't have, status 2. Frames are made on
-the threads given (`threads.md`), with the same bytes as on one. Transport streams aren't written:
-`pieria-ts` writes HLS chunks whose program clock rides on H.264 video.
+the threads given (`threads.md`), with the same bytes as on one. Transport streams aren't written
+by `convert`: `pieria-ts` writes HLS segments, which `pieria remux` makes.
 
 `pieria convert [--threads N] FILE OUT --to mp3 [--bitrate KBPS] [--channels 1|2] [--tag
 KEY=VALUE]...` writes the first audio stream as an MP3 file at OUT (`mp3-conversion.md`): its rate
@@ -91,4 +94,4 @@ lengths. Writing JSON by hand for
 every type would duplicate serde, which Melete already depends on, and the same types on both
 sides keep the server and the engine agreeing on one description.
 
-Date: 2026-12-06
+Date: 2026-12-07

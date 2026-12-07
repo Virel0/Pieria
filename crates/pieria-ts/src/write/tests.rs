@@ -344,3 +344,66 @@ fn mp3_stream_types_follow_the_rate() {
         assert_eq!(ts.programs[0].streams[2].stream_type, stream_type, "{rate}");
     }
 }
+
+/// Each PES packet's first transport packet on `pid`: its adaptation field's flags and its clock
+/// reference's base, if any.
+fn pes_starts(ts: &[u8], pid: u16) -> Vec<(u8, Option<u64>)> {
+    ts.chunks(PACKET)
+        .filter(|p| p[1] & 0x40 != 0 && u16::from_be_bytes([p[1] & 0x1F, p[2]]) == pid)
+        .map(|p| {
+            let flags = if p[3] & 0x20 != 0 && p[4] > 0 {
+                p[5]
+            } else {
+                0
+            };
+            let pcr = (flags & 0x10 != 0).then(|| {
+                let b: [u8; 5] = p[6..11].try_into().unwrap();
+                (u64::from(u32::from_be_bytes([b[0], b[1], b[2], b[3]])) << 1)
+                    | u64::from(b[4] >> 7)
+            });
+            (flags, pcr)
+        })
+        .collect()
+}
+
+#[test]
+fn audio_alone_carries_the_clock_on_every_pes_packet() {
+    // AAC on 0x100, as ffmpeg numbers a lone stream: the map names it as the clock's, and every
+    // PES packet starts with a random access flag and a clock reference 0.7 s behind its time,
+    // before zero too, unlike video.
+    let setup = StreamSetup {
+        pid: 0x100,
+        codec: Codec::Aac {
+            config: vec![0x11, 0x90],
+        },
+        language: Some(*b"fra"),
+    };
+    let mut w = Writer::new(std::slice::from_ref(&setup)).unwrap();
+    let mut out = Vec::new();
+    w.start_chunk(&mut out);
+    for dts in [-1_920, 0, 1_920, 40_000, 41_920] {
+        w.write_frame(&frame(0, dts, dts, true, &[0x21; 200]), &mut out)
+            .unwrap();
+    }
+    w.end_chunk(&mut out);
+    let ts = read(&out[..], &Limits::default()).unwrap();
+    assert_eq!(ts.programs[0].clock_pid, 0x100);
+    assert_eq!(ts.programs[0].streams.len(), 1);
+    assert_eq!(ts.programs[0].streams[0].language.as_deref(), Some("fra"));
+    // -1,920 to 1,920 share a packet; 40,000 is 0.35 s or more after its first frame.
+    assert_eq!(
+        pes_starts(&out, 0x100),
+        [(0x50, Some(61_080)), (0x50, Some(103_000))]
+    );
+    let times: Vec<_> = payloads(&out, 0x100).iter().map(|p| p.pts).collect();
+    assert_eq!(times, [Some(124_080), Some(166_000)]);
+}
+
+#[test]
+fn refuses_several_audio_streams_without_video() {
+    let audio = setups().split_off(1);
+    assert_eq!(audio.len(), 2);
+    assert!(Writer::new(&audio).is_err());
+    assert!(Writer::new(&audio[..1]).is_ok());
+    assert!(Writer::new(&[]).is_err());
+}

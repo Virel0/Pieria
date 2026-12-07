@@ -4,6 +4,10 @@
 //! as profile 8.1 on the way: nothing panics, segments never
 //! go back, a copy from a later keyframe never places a frame in an earlier segment, and every
 //! frame placed comes out of the chunks.
+//!
+//! Then copies its first audio stream alone into MPEG-TS segments, from the start and from the
+//! second, at starts taken from the data: nothing panics, segments never go back, none comes
+//! before the first asked for, and each is whole transport packets.
 
 #![no_main]
 
@@ -12,8 +16,10 @@ use std::ops::ControlFlow;
 use libfuzzer_sys::fuzz_target;
 use pieria_core::Limits;
 use pieria_probe::{Container, Details};
+use pieria_probe::Report;
 use pieria_remux::{
-    Chunker, File, Fmp4, Segmenter, Streams, To81, Tracks, Ts, clocks, each_packet, start_at,
+    AudioTs, Chunker, File, Fmp4, Segmenter, Streams, To81, Tracks, Ts, clocks, each_audio_packet,
+    each_packet, start_at,
 };
 
 fuzz_target!(|data: &[u8]| {
@@ -21,6 +27,7 @@ fuzz_target!(|data: &[u8]| {
     let Ok(report) = pieria_probe::probe(data, &limits) else {
         return;
     };
+    audio_only(data, &report, &limits);
     let Some((index, video)) =
         report
             .streams
@@ -140,3 +147,61 @@ fuzz_target!(|data: &[u8]| {
         assert_eq!(placed, chunked);
     }
 });
+
+/// Copies the first audio stream alone, as described above.
+fn audio_only(data: &[u8], report: &Report, limits: &Limits) {
+    let Some(stream) = report
+        .streams
+        .iter()
+        .find(|s| matches!(s.details, Details::Audio(_)))
+    else {
+        return;
+    };
+    let (mkv, movie);
+    let file = match report.container {
+        Container::Matroska | Container::WebM => {
+            let Ok(m) = pieria_mkv::read(data, limits) else {
+                return;
+            };
+            mkv = m;
+            File::Matroska(&mkv)
+        }
+        Container::Mp4 | Container::QuickTime => {
+            let Ok(m) = pieria_mp4::read(data, limits) else {
+                return;
+            };
+            movie = m;
+            File::Mp4(&movie)
+        }
+        Container::MpegTs | Container::Ogg => return,
+    };
+    // Starts every 2^k ms from the data's first byte, so they rise.
+    let step = 1_000_000i64 << (data.first().copied().unwrap_or(0) % 14);
+    let starts: Vec<i64> = (0..64).map(|n| (n - 1) * step).collect();
+    for first in [0, 1] {
+        let Ok(mut ts) = AudioTs::new(&file, stream.id, stream, &starts, first, 0) else {
+            return;
+        };
+        let mut last = first;
+        let mut check = |segment: usize, bytes: &[u8]| {
+            assert!(segment >= last);
+            assert_eq!(bytes.len() % 188, 0);
+            last = segment;
+        };
+        let mut seen = 0u32;
+        let _ = each_audio_packet(data, &file, stream.id, limits, |p| {
+            if let Some(s) = ts.push(&p)? {
+                check(s.segment, s.bytes);
+            }
+            seen += 1;
+            Ok(if seen < 100_000 {
+                ControlFlow::Continue(())
+            } else {
+                ControlFlow::Break(())
+            })
+        });
+        if let Some(s) = ts.finish() {
+            check(s.segment, s.bytes);
+        }
+    }
+}

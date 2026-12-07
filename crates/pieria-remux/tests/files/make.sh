@@ -51,3 +51,36 @@ rm dv-base.mp4 dv-mel.mkv dv-p81.mkv dv-fel.mp4
 mv dv-fel.mkv dolby-vision-7-fel.mkv
 mv dv-mel.mp4 dolby-vision-7-mel.mp4
 mv dv-p81.mp4 dolby-vision-81.mp4
+
+# Audio alone, for copies into MPEG-TS segments without video: AAC at 44.1 kHz in Matroska, in
+# German, with 3 ms more between two frames at 1.2 s, so ffmpeg counts samples and starts
+# again from a stored time; AAC at 48 kHz in MP4; AC-3 at 44.1 kHz (codec delay 5.8 ms) and
+# MP3 at 22.05 kHz in Matroska; E-AC-3 in MP4. Then the segments ffmpeg's HLS muxer makes of
+# each with Melete's copy options and no video, a second each, named NAME.N.ts, and its list,
+# NAME.m3u8.
+tone() { echo "sine=frequency=440:sample_rate=$1:duration=2.5"; }
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$(tone 44100)" -af 'asetpts=PTS+gte(T\,1.2)*0.003/TB' \
+  -c:a aac -b:a 32k -metadata:s:a:0 language=deu audio-aac.mkv
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$(tone 48000)" -c:a aac -b:a 32k audio-aac.mp4
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$(tone 44100)" -c:a ac3 -b:a 32k audio-ac3.mkv
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$(tone 48000)" -c:a eac3 -b:a 32k audio-eac3.mp4
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$(tone 22050)" -c:a libmp3lame -b:a 32k audio-mp3.mkv
+for file in audio-aac.mkv audio-aac.mp4 audio-ac3.mkv audio-eac3.mp4 audio-mp3.mkv; do
+  name=${file%.*}-${file##*.}
+  mkdir hls
+  ffmpeg -hide_banner -nostdin -v error -y -copyts -i "file:$file" -map 0:a:0 \
+    -sn -dn -max_muxing_queue_size 2048 -c:a copy -avoid_negative_ts disabled \
+    -hls_segment_options avoid_negative_ts=disabled -f hls -hls_time 1 -hls_list_size 0 \
+    -hls_segment_type mpegts -start_number 0 -hls_segment_filename 'hls/seg%d.ts' hls/ffmpeg.m3u8
+  for segment in hls/seg*.ts; do
+    n=${segment#hls/seg}
+    mv "$segment" "$name.${n%.ts}.ts"
+  done
+  mv hls/ffmpeg.m3u8 "$name.m3u8"
+  rm -r hls
+done
