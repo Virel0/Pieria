@@ -6,7 +6,7 @@ use pieria_headers::aac::{AacConfig, AdtsHeader, SAMPLE_RATES, parse_adts};
 
 use crate::bits::Bits;
 use crate::ics::{Channel, Info, Rate};
-use crate::sbr::{EXTENSIONS, MAX_FILL};
+use crate::sbr::{self, EXTENSIONS, MAX_FILL, OUTPUT};
 use crate::spectrum::Noise;
 use crate::stereo::{MidSide, joint};
 use crate::synth::Synth;
@@ -58,6 +58,10 @@ pub struct Decoder {
     sbr: Vec<Fill>,
     /// How many of `sbr` the frame filled.
     sbr_count: usize,
+    /// SBR's decoder, for a stream known to carry SBR.
+    with_sbr: Option<sbr::Element>,
+    /// Its output, at twice the core's rate.
+    sbr_out: Vec<f32>,
 }
 
 /// One fill element's SBR data: its bytes from the extension type on, and whether it came
@@ -115,7 +119,30 @@ impl Decoder {
             out: vec![0.0; count * FRAME],
             sbr: vec![Fill::default(); coded],
             sbr_count: 0,
+            with_sbr: None,
+            sbr_out: Vec::new(),
         })
+    }
+
+    /// A decoder for a stream known to carry SBR (HE-AAC): `sample_rate` the core's,
+    /// configuration 1 or 2, whose fill elements' place for more channels wasn't observed.
+    /// Each frame gives 2048 samples a channel at twice the core's rate; one without SBR data
+    /// gives the core alone at that rate (`docs/decisions/aac-sbr-decode.md`).
+    pub fn new_sbr(sample_rate: u32, configuration: u8) -> Result<Self, Error> {
+        if !(1..=2).contains(&configuration) {
+            return Err(Error::Unsupported {
+                at: 0,
+                what: "SBR with more than two channels",
+            });
+        }
+        let mut out = Self::new(sample_rate, configuration)?;
+        let index = SAMPLE_RATES
+            .iter()
+            .position(|&r| r == sample_rate)
+            .unwrap_or_default();
+        out.with_sbr = Some(sbr::Element::new(index, configuration == 2));
+        out.sbr_out = vec![0.0; usize::from(configuration) * OUTPUT];
+        Ok(out)
     }
 
     /// A decoder for the stream an AudioSpecificConfig describes (MP4's `esds`, Matroska's
@@ -190,7 +217,7 @@ impl Decoder {
         let mut bits = Bits::new(frame);
         let read = self.read_frame(&mut bits);
         // A frame carrying SBR is HE-AAC, refused whatever else it holds.
-        if self.sbr_count > 0 {
+        if self.sbr_count > 0 && self.with_sbr.is_none() {
             return Err(Error::Unsupported {
                 at: 0,
                 what: "HE-AAC's SBR",
@@ -225,6 +252,20 @@ impl Decoder {
         {
             ch.tns.apply(&mut ch.spectrum, &ch.info, &rate);
             synth.run(&ch.spectrum, ch.info.sequence, ch.info.shape, out);
+        }
+        if let Some(element) = &mut self.with_sbr {
+            let fill = self
+                .sbr
+                .get(..self.sbr_count)
+                .and_then(|f| f.first())
+                .map(|f| f.bytes.get(..f.len).unwrap_or_default());
+            element.frame(fill, &self.out, &mut self.sbr_out);
+            return Ok(FloatBlock {
+                sample_rate: 2 * self.sample_rate,
+                channels: self.channels.len() as u8,
+                len: OUTPUT,
+                samples: &self.sbr_out,
+            });
         }
         Ok(FloatBlock {
             sample_rate: self.sample_rate,

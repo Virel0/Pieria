@@ -10,15 +10,22 @@
 //!   (`docs/observations/aac-sbr-adjust.md`).
 //! - [`read`]: the SBR data of a fill element (`docs/observations/aac-sbr.md`,
 //!   `docs/observations/aac-sbr-syntax.md`).
+//! - [`Element`]: the decoder joining them, frame by frame, for one channel or a pair
+//!   (`docs/observations/aac-sbr-decode.md`).
 
 mod adjust;
 mod bands;
+mod decode;
+mod grid;
+mod levels;
 mod patches;
 pub mod qmf;
 mod syntax;
 
 pub use adjust::{AdjustSettings, Adjuster, Envelope, Limiter, envelope_energy, noise_ratio};
 pub use bands::{BandSettings, Bands, MAX_EDGES};
+pub use decode::{Element, OUTPUT};
+pub use grid::Borders;
 pub use patches::{Patch, Patches};
 pub use syntax::{
     Channel, EXTENSIONS, Grid, Header, MAX_BANDS, MAX_ENVELOPES, MAX_FILL, Payload, Setup, read,

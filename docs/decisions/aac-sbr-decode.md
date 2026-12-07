@@ -1,0 +1,32 @@
+Decision: `pieria_aac::sbr::Element` decodes SBR frame by frame for one single channel or
+channel pair, with the rules `docs/observations/aac-sbr-decode.md` measured from ffmpeg: values
+into levels across frequency and time, a coupled pair's balances, the time grid in slots for
+every class, the pointer's transient and middle noise border, the gain cap, overflowing levels
+(a coupled pair's at twice the energy, before the balance), subbands no copy reaches starting
+empty each frame, nothing at or above a narrowed range's end playing past the last frame's
+reach, the two high-band buffers that take turns, what carries across header changes, frames
+without SBR data and refused frames, and after a refused frame or one without SBR data, the core
+alone at twice its rate until the next header. Bytes that aren't SBR data, which `Decoder` never
+passes on, refuse the frame the same way. `Decoder::new_sbr` decodes a stream known to carry SBR
+(channel configurations 1 and 2); finding SBR in a stream's setup and wiring it into the audio
+crate are for a later change, and until then `Decoder::from_config` and `Decoder::from_adts`
+still refuse HE-AAC.
+
+Inverse filtering is not decoded yet: frames whose bands set modes 1 to 3 are decoded as if
+every band were mode 0. That keeps everything else testable against ffmpeg: frames before the
+first such frame match, and frames after it differ only by the missing filtering, which fades
+over a few frames. Refusing such frames instead would turn SBR off until the next header and
+leave the rest of the stream unlike ffmpeg's.
+
+Where ffmpeg's output wasn't matched, the decoder keeps the rule that matched everywhere else:
+around some header resets combined with carried slots, gaps or refused frames, and in bands
+whose level overflows (`aac-sbr-decode.md`, "What doesn't match"). AudioToolbox wasn't compared
+at this stage.
+
+Why: SBR's only definition is a paid standard, so its decoding is measured
+(`mp3-and-aac-sources.md`). The rules reproduce ffmpeg's output within 1e-5 of the peak over
+the four test streams, every frame (4.6e-6 at most), and the decoder's state is fixed in size:
+nothing it allocates is sized from the stream (`hostile-input.md`), and the `sbr` fuzz target
+runs frames through the whole decode with the state carried.
+
+Date: 2026-12-07

@@ -10,6 +10,9 @@ use crate::tables::{
 
 /// Slots in a frame: 1024 core samples, 32 a slot.
 pub const SLOTS: usize = 32;
+/// The most slots the analysis gives from one frame's samples: its 32 and the next frame's
+/// first 6, which the frame's last samples already reach.
+pub const MAX_SLOTS: usize = 38;
 /// The analysis bank's subbands.
 pub const LOW: usize = 32;
 /// The synthesis bank's subbands.
@@ -94,8 +97,9 @@ impl Analysis {
         }
     }
 
-    /// Splits one frame of 1024 core samples into its 32 slots of 32 subbands.
-    pub fn frame(&mut self, core: &[f32], out: &mut [[Complex; LOW]; SLOTS]) {
+    /// Splits one frame of 1024 core samples into its 32 slots of 32 subbands, and the next
+    /// frame's first ones as far as `out` reaches, up to [`MAX_SLOTS`] in all.
+    pub fn frame(&mut self, core: &[f32], out: &mut [[Complex; LOW]]) {
         self.samples.copy_within(CORE.., 0);
         for (to, from) in self
             .samples
@@ -105,7 +109,7 @@ impl Analysis {
         {
             *to = *from;
         }
-        for (i, slot) in out.iter_mut().enumerate() {
+        for (i, slot) in out.iter_mut().enumerate().take(MAX_SLOTS) {
             // Tap n reads sample HISTORY + 32 i - lag - n: the window runs backwards from it.
             let newest = HISTORY + 32 * i - SBR_QMF_ANALYSIS_LAG;
             let span = self

@@ -1,6 +1,7 @@
 use super::*;
 use crate::Decoder;
 use crate::sbr::BandSettings;
+use crate::sbr::qmf::SLOTS;
 use crate::sbr::qmf::{Analysis, LOW, Synthesis};
 use pieria_headers::aac::parse_adts;
 
@@ -167,6 +168,7 @@ fn against_ffmpeg(stream: &Stream) -> (f32, f32) {
                 energies: &energies[e],
                 noise: &ratios[e],
                 sinusoids: &sines,
+                transient: false,
             })
             .collect();
         adjuster.frame(&mut all, &envelopes);
