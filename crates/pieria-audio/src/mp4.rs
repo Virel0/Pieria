@@ -6,7 +6,7 @@
 use std::ops::ControlFlow;
 
 use pieria_core::{Buffered, Error, Limits, Source, read_exact_at};
-use pieria_mp4::{EntryKind, Movie, Track};
+use pieria_mp4::{EntryKind, Gapless, Movie, Track};
 use pieria_probe::Codec;
 
 use crate::frames::{Frames, Tally};
@@ -42,7 +42,10 @@ pub(crate) fn decode<S: Source + ?Sized>(
             what: "a track the movie doesn't have",
         })?;
     let (mut frames, rate, pcm_frame) = frames(track, codec, limits)?;
-    let edit = Edit::of(&movie, track);
+    // Apple's note of priming and padding counts for AAC where no edit list says where the
+    // audio starts (`docs/observations/m4a-gapless.md`).
+    let gapless = movie.gapless.filter(|_| *codec == Codec::Aac);
+    let edit = Edit::of(&movie, track, gapless);
     let samples = |ticks: u64| in_samples(ticks, rate, track.timescale);
     let skip = match opus_pre_skip(track, codec)? {
         // Opus's pre-skip counts only where no edit says where the audio starts.
@@ -70,6 +73,10 @@ pub(crate) fn decode<S: Source + ?Sized>(
         }
         None => {
             let mut sink = Sink::new(each, Trim { skip, keep: None });
+            // HE-AAC decodes at twice the rate the sample entry gives in Apple's files.
+            if *codec == Codec::Aac {
+                sink.counted_at(rate);
+            }
             let cut_to_tables = matches!(codec, Codec::Ac3 | Codec::Eac3 | Codec::Mp3 | Codec::Aac)
                 || is_mpeg1_audio(codec);
             pieria_mp4::each_sample(&source, &movie, &[track.id], None, limits, |s| {
@@ -198,7 +205,8 @@ fn opus_pre_skip(track: &Track, codec: &Codec) -> Result<Option<u64>, Error> {
 
 /// What a track's edit list keeps, in the media's ticks: its first edit that shows media,
 /// from where that starts in the media for as long as it lasts. Empty edits before it and
-/// edits after it are left out; a track without one keeps everything.
+/// edits after it are left out. A track without one keeps everything, or for AAC with Apple's
+/// gapless note, everything between its priming and its padding, as ffmpeg keeps it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Edit {
     start: u64,
@@ -206,11 +214,20 @@ struct Edit {
 }
 
 impl Edit {
-    fn of(movie: &Movie, track: &Track) -> Self {
+    fn of(movie: &Movie, track: &Track, gapless: Option<Gapless>) -> Self {
         let Some(edit) = track.edits.iter().find(|e| e.media_time.is_some()) else {
+            let Some(note) = gapless else {
+                return Self {
+                    start: 0,
+                    end: None,
+                };
+            };
+            let total = track.sample_tables.times.iter().fold(0u64, |t, run| {
+                t.saturating_add(u64::from(run.count) * u64::from(run.duration))
+            });
             return Self {
-                start: 0,
-                end: None,
+                start: u64::from(note.priming),
+                end: Some(total.saturating_sub(u64::from(note.padding))),
             };
         };
         let start = edit.media_time.unwrap_or(0);

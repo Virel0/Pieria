@@ -37,6 +37,10 @@ pub(crate) fn decode<S: Source + ?Sized>(
     }
     let trim = Trim { skip, keep: None };
     let mut sink = Sink::new(each, trim);
+    // HE-AAC may decode at twice the rate the track gives.
+    if *codec == Codec::Aac {
+        sink.counted_at(rate);
+    }
     let mut tally = Tally::default();
     pieria_mkv::each_frame(source, &mkv, &[number], None, limits, |frame| {
         // Padding at a block's start (a negative value) wasn't seen from any writer: only the

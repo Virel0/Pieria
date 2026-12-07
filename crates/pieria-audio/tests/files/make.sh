@@ -102,10 +102,28 @@ make opus-5.1.opus 0.5 48000 5.1 "$surround" -c:a libopus -b:a 128k
 make opus-5.1.ts 0.5 48000 5.1 "$surround" -c:a libopus -b:a 128k
 make opus-255.mka 0.5 48000 stereo "$stereo" -c:a libopus -mapping_family 255 -b:a 64k
 make opus-255-four.opus 0.5 48000 4.0 "$four" -c:a libopus -mapping_family 255 -b:a 64k
-# What Pieria doesn't decode, HE-AAC (Apple's encoder; ffmpeg's has no SBR), and PCM in MP4's
-# own sample entry: refused.
+# HE-AAC from Apple's encoder through ffmpeg (ffmpeg's own has no SBR): raw, in MP4 (whose edit
+# list skips 2,112 samples), Matroska, and a mono core in a transport stream.
+make aac-he.aac 0.5 44100 stereo "$stereo" -c:a aac_at -profile:a 4 -b:a 32k
 make aac-he.m4a 0.5 44100 stereo "$stereo" -c:a aac_at -profile:a 4 -b:a 32k
+make aac-he.mka 0.5 44100 stereo "$stereo" -c:a aac_at -profile:a 4 -b:a 32k
 make aac-he-mono.ts 0.5 44100 mono "$(tone 440 0.5)" -c:a aac_at -profile:a 4 -b:a 32k
+# AAC from Apple's own encoder and MP4 writer (afconvert), which notes the encoder's priming
+# and padding in an iTunSMPB item instead of an edit list: LC, and HE-AAC in stereo and with a
+# mono core. Made again, they differ only in their creation times.
+apple() {
+  target=$1 source_rate=$2 source_layout=$3 source_exprs=$4
+  shift 4
+  make apple.wav 0.5 "$source_rate" "$source_layout" "$source_exprs" -c:a pcm_s16le
+  afconvert -f m4af "$@" apple.wav "$target"
+  rm apple.wav
+}
+apple aac-apple-lc.m4a 44100 stereo "$stereo" -d aac@44100 -b 96000
+apple aac-apple-he.m4a 48000 stereo "$stereo" -d aach -b 48000
+apple aac-apple-he-mono.m4a 44100 mono "$(tone 440 0.5)" -d aach -b 32000
+# What Pieria doesn't decode, HE-AACv2 (parametric stereo), and PCM in MP4's own sample entry:
+# refused.
+make aac-hev2.m4a 0.5 44100 stereo "$stereo" -c:a aac_at -profile:a 28 -b:a 24k
 make pcm.mp4 0.5 8000 stereo "$stereo" -c:a pcm_s16le
 
 # One line per file Pieria decodes: its name; the samples per channel ffmpeg decodes, which
@@ -116,6 +134,8 @@ for file in flac.flac flac.mka flac.mp4 pcm.wav pcm-rf64.wav pcm.aiff pcm-float.
   pcm-four.mka pcm.mov pcm-in24.mov pcm.m2ts ac3.ac3 ac3.mka ac3.mp4 ac3.ts eac3.eac3 \
   eac3.mka eac3.mp4 eac3.ts dts.dts dts.mka dts.mp4 dts.ts vorbis.ogg vorbis.mka flac.oga \
   mp3.mp3 mp3.mka mp3.mp4 mp3.ts mp3-22k.ts mp2.mp2 mp2.mka mp2.mp4 mp2.ts aac.aac aac.m4a aac-apple.m4a aac.mka aac.ts \
+  aac-he.aac aac-he.m4a aac-he.mka aac-he-mono.ts aac-apple-lc.m4a aac-apple-he.m4a \
+  aac-apple-he-mono.m4a \
   alac.m4a alac.mka alac-apple.m4a wavpack.wv wavpack.mka wavpack-float.wv opus.opus opus.mka \
   opus.mp4 opus.webm opus-5.1.opus opus-5.1.ts opus-255.mka opus-255-four.opus; do
   samples=$(ffmpeg -hide_banner -loglevel error -i "$file" -map 0:a:0 -f s32le - | wc -c)
@@ -129,3 +149,34 @@ for file in flac.flac flac.mka flac.mp4 pcm.wav pcm-rf64.wav pcm.aiff pcm-float.
       END { print i, tp, sp }')
   echo "$file $((samples / 4 / channels)) $ebur128" >> reference.txt
 done
+
+# The HE-AAC files and Apple's LC as ffmpeg decodes them, for comparing samples: one line per
+# file and channel, its rate, its samples per channel, their RMS and 48 of them taken evenly
+# from first to last.
+python3 - <<'PY'
+import array, math, subprocess, sys
+lines = []
+for name in ["aac-he.aac", "aac-he.m4a", "aac-he.mka", "aac-he-mono.ts", "aac-apple-lc.m4a",
+             "aac-apple-he.m4a", "aac-apple-he-mono.m4a"]:
+    def probe(field):
+        return int(subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0",
+                                   "-show_entries", "stream=" + field, "-of",
+                                   "default=nw=1:nk=1", name], capture_output=True,
+                                  check=True, text=True).stdout.split()[0])
+    rate, n = probe("sample_rate"), probe("channels")
+    out = subprocess.run(["ffmpeg", "-v", "error", "-i", name, "-map", "0:a:0", "-f", "f32le",
+                          "-"], capture_output=True, check=True).stdout
+    samples = array.array("f")
+    samples.frombytes(out)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    length = len(samples) // n
+    for c in range(n):
+        ch = samples[c::n]
+        rms = math.sqrt(sum(s * s for s in ch) / length)
+        points = [ch[i * (length - 1) // 47] for i in range(48)]
+        lines.append(" ".join([name, str(c), str(rate), str(length), "%.9g" % rms]
+                              + ["%.9g" % s for s in points]))
+with open("aac-he.txt", "w") as f:
+    f.write("\n".join(lines) + "\n")
+PY
