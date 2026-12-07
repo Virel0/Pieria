@@ -158,12 +158,14 @@ pub(crate) fn remux(o: &Options) -> Result<(), Failure> {
     } else {
         Muxer::Ts(Ts::new(&source, &file, &tracks, &streams, offset_ns, &limits).map_err(failure)?)
     };
+    // Refused before anything is written, so no init.mp4 claims a profile the frames don't have.
+    let to_81 = To81::new(&file, &tracks, &streams).map_err(failure)?;
     std::fs::create_dir_all(&o.dir).map_err(|e| write_failure(&e))?;
     if let Muxer::Fmp4(f) = &muxer {
         write_atomically(&o.dir.join("init.mp4"), &f.init().map_err(failure)?)?;
     }
     let copy = Copy {
-        to_81: To81::new(&file, &tracks, &streams).map_err(failure)?,
+        to_81,
         out: Output::new(&o.dir, o.from, &o.starts, scale, fmp4),
         segmenter: Segmenter::new(starts, o.from, clocks),
         chunker: Chunker::new(),

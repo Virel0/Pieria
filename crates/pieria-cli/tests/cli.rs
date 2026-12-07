@@ -255,6 +255,35 @@ fn copies_dolby_vision_7_as_8_1_only_when_asked() {
     }
 }
 
+#[test]
+fn writes_nothing_when_dolby_vision_7_cant_become_8_1() {
+    // The profile 7 file with its record's RPU flag cleared: the conversion refuses it.
+    let mut data = std::fs::read(file("pieria-remux", "dolby-vision-7-mel.mp4")).unwrap();
+    let at = data.windows(4).position(|w| w == b"dvcC").unwrap() + 4;
+    assert_eq!(data[at + 2] >> 1, 7, "a profile 7 record");
+    data[at + 3] &= !0b100;
+    let dir = scratch("dolby-vision-7-no-rpu");
+    let input = dir.with_extension("mp4");
+    std::fs::write(&input, &data).unwrap();
+    let out = pieria(&[
+        "remux".as_ref(),
+        input.as_os_str(),
+        dir.as_os_str(),
+        "--video".as_ref(),
+        "0".as_ref(),
+        "--starts".as_ref(),
+        "0,500000000".as_ref(),
+        "--dolby-vision-81".as_ref(),
+    ]);
+    let _ = std::fs::remove_file(&input);
+    assert!(!out.status.success());
+    assert!(
+        !dir.join("init.mp4").exists(),
+        "no init.mp4 for a refused copy"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Every file in `dir`, by name, with its bytes.
 fn files_in(dir: &Path) -> Vec<(std::ffi::OsString, Vec<u8>)> {
     let mut files: Vec<_> = std::fs::read_dir(dir)
