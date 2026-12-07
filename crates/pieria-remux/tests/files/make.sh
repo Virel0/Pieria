@@ -292,3 +292,32 @@ for chunk in hls/c*.ts; do
   mv "$chunk" "h264-mp3-mp4.${n%.ts}.ts"
 done
 rm -r hls
+
+# HEVC at 24 fps with AAC at 44.1 kHz in Matroska, and the same copied into MP4, whose times
+# then jitter by a sample: ffmpeg's fMP4 copies of each with Melete's options, its init segment
+# and a fragment per keyframe, named NAME.init.mp4 and NAME.N.m4s. From Matroska it counts the
+# audio in samples and starts each fragment where the last one ended; from MP4 it keeps the
+# stored times.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i 'testsrc2=size=64x48:rate=24:duration=2.5' -f lavfi -i "$(tone 44100)" \
+  -c:v libx265 -preset fast -crf 45 -x265-params log-level=error:bframes=3:keyint=24:info=0 \
+  -c:a aac -b:a 32k -ac 1 hevc-aac.mkv
+# shellcheck disable=SC2086
+ffmpeg $quiet -i hevc-aac.mkv -c copy -tag:v hvc1 hevc-aac.mp4
+options=avoid_negative_ts=disabled:use_editlist=0:movflags=+skip_sidx+frag_discont
+for file in hevc-aac.mkv hevc-aac.mp4; do
+  name=${file%.*}-${file##*.}
+  mkdir hls
+  ffmpeg -hide_banner -nostdin -v error -y -copyts -i "file:$file" -map 0:0 -map 0:1 -sn -dn \
+    -max_muxing_queue_size 2048 -c:v copy -tag:v hvc1 -c:a copy -avoid_negative_ts disabled \
+    -hls_segment_options "$options" \
+    -f hls -hls_time 0.001 -hls_list_size 0 -hls_segment_type fmp4 \
+    -hls_fmp4_init_filename init.mp4 -start_number 0 -output_ts_offset 10.000 \
+    -hls_segment_filename 'hls/c%d.m4s' hls/ffmpeg.m3u8
+  mv hls/init.mp4 "$name.init.mp4"
+  for chunk in hls/c*.m4s; do
+    n=${chunk#hls/c}
+    mv "$chunk" "$name.${n%.m4s}.m4s"
+  done
+  rm -r hls
+done

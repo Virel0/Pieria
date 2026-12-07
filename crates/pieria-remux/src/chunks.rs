@@ -14,8 +14,8 @@ pub struct Frame {
     /// When it's decoded, in its track's ticks.
     pub dts: i64,
     /// How long it lasts in ticks: up to the next frame of its track (by decode time for
-    /// video, presentation time for audio), or for a track's last frame, as the file says or
-    /// as long as the frame before it.
+    /// video, presentation time for audio); for the last of its track in its chunk, as the
+    /// file says where it says, or for the track's last frame as long as the frame before it.
     pub duration: u64,
     /// Whether playback can start at it.
     pub keyframe: bool,
@@ -85,6 +85,12 @@ impl Chunker {
             if let Some(last) = self.last_duration.get_mut(track) {
                 *last = duration;
             }
+            // A chunk's last frame of a track lasts as the file says, where it says, as in
+            // ffmpeg's fMP4 fragments: the next fragment then starts where it ends.
+            let duration = match previous.duration {
+                Some(stored) if chunk != current => stored,
+                _ => duration,
+            };
             self.file(chunk, previous, duration);
         }
         self.complete()

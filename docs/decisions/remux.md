@@ -38,7 +38,10 @@ Audio is timed as ffmpeg's copies time it (`docs/observations/ts-audio-only.md`)
 - Into MPEG-TS, audio whose frames all hold the same number of samples (AAC, AC-3, MP3) is
   shown at times counted in samples from the first frame read, on a clock whose ticks hold both
   the stored times and the samples, so each is rounded to 90 kHz as ffmpeg rounds it. Its
-  stored time still decides its segment (below). fMP4 copies keep the stored times.
+  stored time still decides its segment (below). Into fMP4 it's counted the same from
+  Matroska, and keeps its stored times from MP4, as ffmpeg's fMP4 copies do.
+- In fMP4, each track's fragment starts where its last one ended, the last sample of a fragment
+  lasting as the file says, as ffmpeg's fragments do.
 - Laced Matroska frames are placed through their block's duration, each by where `pieria-mkv`
   says it sits in the lace.
 - The program map gives `und` for an MP4 track whose language is `und`.
@@ -48,7 +51,11 @@ audio frame after that keyframe, as ffmpeg's own copy from there (`-noaccurate_s
 rather than giving the times a copy from the start gives. Those differ by 8 to 45 ticks of
 90 kHz in the audio PES packets measured (AAC at 44.1 and 48 kHz in Matroska, at the 4 s
 keyframe), under a frame of audio. Giving the from-start times would mean reading every cluster
-from the file's start up to the keyframe, most of a long file for each seek.
+from the file's start up to the keyframe, most of a long file for each seek. The same holds in
+fMP4: a copy from a later keyframe starts its first fragment at its first sample's own time, as
+ffmpeg's restart does, where the copy from the start continues from the fragment before. Its
+first samples then come up to a millisecond from the copy from the start's: 1 ms for video at
+12 fps, 8 samples of audio at 48 kHz, measured.
 
 Decided 2026-12-07 (owner): video and every frame's segment stay as in the copy from the
 start, so segments from a restart meet those of the copy before it with no audio frame repeated

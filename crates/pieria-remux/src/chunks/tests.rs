@@ -71,3 +71,27 @@ fn puts_audio_before_the_first_keyframe_in_its_chunk_and_starts_one_for_a_new_se
         .collect();
     assert_eq!(shape, [(0, 1, 1), (0, 1, 0), (1, 0, 1)]);
 }
+
+#[test]
+fn a_chunks_last_frame_lasts_as_the_file_says() {
+    // Video frames 42 ms apart that the file says last 41 ms (its DefaultDuration in whole
+    // milliseconds): inside a chunk each lasts up to the next, and the chunk's last lasts 41,
+    // as in ffmpeg's fMP4 fragments.
+    let frame = |pts: i64, keyframe: bool| Packet {
+        duration: Some(41),
+        ..video(pts, pts, keyframe)
+    };
+    let mut chunker = Chunker::new();
+    let mut out = Vec::new();
+    for p in [
+        frame(0, true),
+        frame(42, false),
+        frame(84, true),
+        frame(126, false),
+    ] {
+        out.extend(chunker.push(0, p));
+    }
+    out.extend(chunker.finish());
+    assert_eq!(times(&out[0].video), [(0, 42), (42, 41)]);
+    assert_eq!(times(&out[1].video), [(84, 42), (126, 41)]);
+}
