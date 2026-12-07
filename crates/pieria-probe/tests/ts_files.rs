@@ -54,11 +54,11 @@ fn h264_and_aac() {
 
 #[test]
 fn blu_ray_style_hevc_and_ac3() {
-    // ffprobe: duration 2.005333, bit_rate 196085; id 0x1011, hevc, Main, 24/1; id 0x1100,
+    // ffprobe: duration 2.005333, bit_rate 171574; id 0x1011, hevc, Main, 24/1; id 0x1100,
     // ac3, 48000, mono
     let r = report("pieria-ts", "hevc-ac3.m2ts");
     assert_eq!(r.duration_ns, Some(2_005_333_333));
-    assert_eq!(r.bit_rate, Some(196_085));
+    assert_eq!(r.bit_rate, Some(171_574));
     // ffprobe: start_time 1.478000
     assert_eq!(r.start_ns, Some(1_478_000_000));
     assert_eq!(

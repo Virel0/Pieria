@@ -16,7 +16,7 @@ Made with `tests/files/make.sh`, each one second or less of generated picture:
 - **ffmpeg 9.0.2's MP4 and Matroska muxers**, with x264 (Baseline, Main, High, High 10,
   High 4:2:2, High 4:4:4) and x265 (Main, Main 10, 4:2:2 10-bit, 4:4:4, three temporal
   sub-layers).
-- **Apple's `avconvert`** (macOS), whose own encoders and muxer wrote H.264 High and HEVC Main 10
+- **Apple's `avconvert`**, whose own encoders and muxer wrote H.264 High and HEVC Main 10
   QuickTime files. It is a second, independent implementation of the record.
 
 Each record was set beside the parameter sets inside it, read with Pieria's own ITU-based

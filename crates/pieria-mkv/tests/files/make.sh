@@ -61,7 +61,7 @@ ffmpeg $quiet -f lavfi -i "$picture" -f lavfi -i "$tone" \
 # shellcheck disable=SC2086
 ffmpeg $quiet -f lavfi -i "$picture" \
   -vf setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:range=tv \
-  -c:v libx265 -preset ultrafast -crf 40 -pix_fmt yuv420p10le -x265-params log-level=error \
+  -c:v libx265 -preset ultrafast -crf 40 -pix_fmt yuv420p10le -x265-params log-level=error:info=0 \
   hevc-hdr10.mkv
 
 # Two subtitle tracks compressed with zlib, as older mkvmerge versions wrote them by default:

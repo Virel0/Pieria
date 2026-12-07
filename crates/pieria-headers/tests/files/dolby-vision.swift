@@ -3,7 +3,8 @@ import VideoToolbox
 
 // Re-encodes an HLG movie with Apple's HEVC encoder, asking VideoToolbox to insert HDR
 // metadata, which for HLG is Dolby Vision profile 8.4, and writes it with Apple's muxer.
-// make.sh builds and runs it on macOS: dolby-vision in.mov out.mov
+// make.sh builds and runs it where Swift and AVFoundation are installed: dolby-vision in.mov
+// out.mov
 let args = CommandLine.arguments
 let asset = AVURLAsset(url: URL(fileURLWithPath: args[1]))
 let track = try await asset.loadTracks(withMediaType: .video)[0]

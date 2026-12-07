@@ -20,7 +20,7 @@ ffmpeg $quiet -f lavfi -i "$picture" -f lavfi -i "$tone" \
 # HEVC with B-frames and open groups of pictures (x265's default), with E-AC-3.
 # shellcheck disable=SC2086
 ffmpeg $quiet -f lavfi -i "$picture" -f lavfi -i "$tone" \
-  -c:v libx265 -preset fast -crf 45 -x265-params log-level=error:bframes=3:keyint=24 \
+  -c:v libx265 -preset fast -crf 45 -x265-params log-level=error:bframes=3:keyint=24:info=0 \
   -c:a eac3 -b:a 32k -ac 1 \
   hevc-open-gop.mkv
 

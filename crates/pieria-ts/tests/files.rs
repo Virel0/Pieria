@@ -80,7 +80,7 @@ fn hevc_and_ac_3_in_192_byte_packets() {
     );
     assert_eq!(streams[0].duration(), Some(309_750 - 133_500));
 
-    // ffprobe key frames: 133500,126000,2835,576 and 223500,204750,2801,19008
+    // ffprobe key frames: 133500,126000,513,576 and 223500,204750,479,16512
     let points = random_access_points(&file, &ts, 0x1011, &Limits::default()).unwrap();
     assert_eq!(
         points,
@@ -91,7 +91,7 @@ fn hevc_and_ac_3_in_192_byte_packets() {
                 dts: Some(126_000)
             },
             AccessPoint {
-                offset: 19_008,
+                offset: 16_512,
                 pts: Some(223_500),
                 dts: Some(204_750)
             },

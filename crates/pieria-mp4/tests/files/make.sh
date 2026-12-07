@@ -56,7 +56,7 @@ ffmpeg $quiet -f lavfi -i "$picture" -f lavfi -i "$tone" -i "$subs" \
 # HEVC tagged hvc1 with E-AC-3 in 5.1, the movie atom first.
 # shellcheck disable=SC2086
 ffmpeg $quiet -f lavfi -i "$picture" -f lavfi -i "$short_tone" \
-  -c:v libx265 -preset ultrafast -crf 40 -tag:v hvc1 -x265-params log-level=error \
+  -c:v libx265 -preset ultrafast -crf 40 -tag:v hvc1 -x265-params log-level=error:info=0 \
   -c:a eac3 -b:a 192k -ac 6 \
   -movflags +faststart \
   hevc-eac3.mp4
