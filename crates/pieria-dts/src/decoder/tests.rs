@@ -138,3 +138,33 @@ fn crafted_streams_decode() {
         }
     }
 }
+
+/// An extension substream whose header claims more bytes than follow it: the frame is cut
+/// short, not a frame that takes more data than there is. The header is one a fuzzer found.
+#[test]
+fn waits_for_the_whole_extension_substream() {
+    const HEADER: [u8; 88] = [
+        100, 88, 32, 37, 12, 25, 132, 33, 66, 0, 66, 100, 88, 32, 37, 253, 254, 175, 246, 215, 213,
+        100, 88, 32, 37, 253, 254, 175, 246, 215, 213, 254, 175, 246, 215, 213, 100, 88, 32, 37,
+        253, 254, 175, 246, 215, 213, 19, 69, 188, 32, 37, 253, 254, 175, 255, 255, 255, 255, 255,
+        255, 255, 17, 143, 0, 127, 254, 128, 1, 252, 60, 125, 178, 119, 0, 5, 56, 0, 9, 239, 123,
+        222, 255, 255, 255, 128, 0, 0, 54,
+    ];
+    // The header says the substream is 8459 bytes long.
+    const SIZE: usize = 8459;
+    let mut data = stream(&five_one(), 1, 1);
+    let core = data.len();
+    data.extend_from_slice(&HEADER);
+    let mut decoder = Decoder::default();
+    assert!(matches!(
+        decoder.decode(&data),
+        Err(Error::Truncated { .. })
+    ));
+    data.resize(core + SIZE, 0);
+    assert!(matches!(
+        decoder.decode(&data[..data.len() - 1]),
+        Err(Error::Truncated { .. })
+    ));
+    let (_, len) = decoder.decode(&data).unwrap();
+    assert_eq!(len, data.len());
+}
