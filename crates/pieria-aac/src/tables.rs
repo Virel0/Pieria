@@ -11,18 +11,21 @@
 //! its level; and, as `tables/sbr_layout_measure.py` measured it, the code book of a coupled
 //! pair's noise floor balances across time; and, as `tables/sbr_invf_measure.py` measured them,
 //! the constants of inverse filtering's chirp factors; and, as `tables/ps_books_measure.py`
-//! measured them, parametric stereo's code books. Nothing here was typed from the standard
+//! measured them, parametric stereo's code books; and, as `tables/ps_hybrid_measure.py`
+//! measured them, how parametric stereo splits the lowest subbands. Nothing here was typed from the standard
 //! or from another decoder (`docs/observations/aac-tables.md`, `docs/observations/aac-sbr-tables.md`,
 //! `docs/observations/aac-sbr-bands.md`, `docs/observations/aac-sbr-qmf.md`,
 //! `docs/observations/aac-sbr-patches.md`, `docs/observations/aac-sbr-adjust.md`,
 //! `docs/observations/aac-sbr-noise.md`, `docs/observations/aac-sbr-syntax.md`,
-//! `docs/observations/aac-sbr-invf.md`, `docs/observations/aac-ps-syntax.md`).
+//! `docs/observations/aac-sbr-invf.md`, `docs/observations/aac-ps-syntax.md`,
+//! `docs/observations/aac-ps-hybrid.md`).
 //!
 //! The constants measure.py checked rather than tabled are here too, as the forms they take.
 
 mod bands;
 mod books;
 mod ps_books;
+mod ps_hybrid;
 mod sbr_adjust;
 mod sbr_books;
 mod sbr_floor;
@@ -42,6 +45,11 @@ pub use ps_books::{
     PS_ICC_FREQUENCY, PS_ICC_TIME, PS_IID_COARSE_FREQUENCY, PS_IID_COARSE_TIME,
     PS_IID_FINE_FREQUENCY, PS_IID_FINE_TIME, PS_IPD_FREQUENCY, PS_IPD_TIME, PS_OPD_FREQUENCY,
     PS_OPD_TIME,
+};
+pub use ps_hybrid::{
+    PS_HYBRID_BANDS_10, PS_HYBRID_BANDS_20, PS_HYBRID_BANDS_34, PS_HYBRID_PROTOTYPES,
+    PS_HYBRID_SPLIT_20, PS_HYBRID_SPLIT_34, PS_SUBBAND_BANDS_10, PS_SUBBAND_BANDS_20,
+    PS_SUBBAND_BANDS_34,
 };
 pub use sbr_adjust::{
     SBR_ENVELOPE_SHIFT, SBR_LIMITER_BOOST, SBR_LIMITER_OCTAVES, SBR_LIMITS, SBR_SMOOTHING,
