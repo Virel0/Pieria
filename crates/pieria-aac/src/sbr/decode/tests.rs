@@ -212,3 +212,11 @@ fn bytes_that_are_not_sbr_data_turn_sbr_off() {
         assert!(out.iter().all(|v| *v == 0.0));
     }
 }
+
+/// The first channel's subbands of the last frame decoded, before synthesis, for other
+/// modules' tests.
+pub(crate) fn subbands(
+    element: &super::Element,
+) -> [[super::Complex; super::SUBBANDS]; super::SLOTS] {
+    element.states[0].joined
+}
