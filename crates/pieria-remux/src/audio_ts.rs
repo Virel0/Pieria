@@ -35,6 +35,9 @@ pub struct AudioTs {
     /// The track's ticks per second.
     timescale: u32,
     durations: Durations,
+    /// The stream's samples a second, and whether its first frame has come.
+    rate: Option<u32>,
+    first_seen: bool,
     /// How far every time moves, in 90 kHz ticks.
     offset: i64,
     /// Each segment's start, in 90 kHz ticks.
@@ -104,6 +107,8 @@ impl AudioTs {
             times: SampleTimes::new(timescale, rate, samples_per_frame(stream)),
             timescale,
             durations: Durations::new(stream, timescale, matches!(file, File::Mp4(_))),
+            rate,
+            first_seen: false,
             offset: to_clock(offset_ns),
             starts: starts_ns.iter().map(|&ns| to_clock(ns)).collect(),
             first,
@@ -124,6 +129,10 @@ impl AudioTs {
             self.out.clear();
         }
         self.done.clear();
+        if !std::mem::replace(&mut self.first_seen, true) {
+            self.durations
+                .first_frame(packet, self.rate, self.timescale);
+        }
         let time = self.times.next(packet.pts);
         let (as_first, given) = self.durations.of(packet, self.timescale);
         let in_clock = |d: i64| rescale(d, self.timescale, CLOCK);
