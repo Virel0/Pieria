@@ -76,6 +76,11 @@ encode at-7.1-48k-clicks aac_at 256k clicks 48000 '7.1(wide)'
 # by the script that measures it.
 (cd ../../src/tables && python3 sbr_invf_measure.py)
 
+# ps-hybrid-{mono,10,20,34}.aac, ps-hybrid-{10,20,34}-ffmpeg.f32 and ps-hybrid-gains.txt: crafted
+# HE-AACv2 streams of IID alone, the same frames without parametric stereo, ffmpeg's output and the
+# gains it gives, written by the script that measures parametric stereo's hybrid bands.
+(cd ../../src/tables && python3 ps_hybrid_measure.py)
+
 # HE-AAC (SBR, profile 4) from AudioToolbox, whose SBR data the SBR reader's tests read: the
 # output rate is twice the core's.
 encode at-he-mono-44k-chirp aac_at 32k chirp 44100 mono -profile:a 4
