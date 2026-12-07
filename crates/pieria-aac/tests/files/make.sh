@@ -71,6 +71,10 @@ encode at-7.1-48k-clicks aac_at 256k clicks 48000 '7.1(wide)'
 # decoder and ffmpeg's output for them, written by the script that checks what ffmpeg refuses.
 (cd ../../src/tables && python3 sbr_decode_measure.py)
 
+# sbr-decode-invf{,-changes,-pair}.aac and their -ffmpeg.f32: crafted HE-AAC streams covering
+# SBR's inverse filtering and ffmpeg's output for them, written by the script that measures it.
+(cd ../../src/tables && python3 sbr_invf_measure.py)
+
 # HE-AAC (SBR, profile 4) from AudioToolbox, whose SBR data the SBR reader's tests read: the
 # output rate is twice the core's.
 encode at-he-mono-44k-chirp aac_at 32k chirp 44100 mono -profile:a 4

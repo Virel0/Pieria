@@ -181,9 +181,10 @@ sinusoids out altogether, and what the next frame keeps is what this frame's las
   by 2e-4 to 0.5 of the peak. Each of them combines such a header with a frame reaching past
   32, a gap or a refused frame; no rule tried explained them.
 - An overflowing level (above) leaves a residue in ffmpeg's band, 2e-3 of the peak in the test.
-- Inverse filtering (`bs_invf_mode` 1 to 3) isn't decoded yet: the decoder takes every band as
-  mode 0. ffmpeg differs from the first frame with another mode on: by 0.08 to 0.2 of the peak
-  in that frame and the next, decaying to 0.01 to 0.04 three frames later in one test.
+- Inverse filtering (`bs_invf_mode` 1 to 3) wasn't decoded at this stage: with every band taken
+  as mode 0, ffmpeg differed from the first frame with another mode on, by 0.08 to 0.2 of the
+  peak in that frame and the next, decaying to 0.01 to 0.04 three frames later in one test.
+  `aac-sbr-invf.md` measures it, and the decoder now follows it.
 
 ## What sbr_decode_measure.py printed
 

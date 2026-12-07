@@ -8,6 +8,8 @@
 //! - [`qmf`]: the analysis and synthesis filter banks (`docs/observations/aac-sbr-qmf.md`).
 //! - [`Adjuster`]: the gains that scale the copies to the envelopes
 //!   (`docs/observations/aac-sbr-adjust.md`).
+//! - Inverse filtering: the copies whitened as each frame's modes ask
+//!   (`docs/observations/aac-sbr-invf.md`).
 //! - [`read`]: the SBR data of a fill element (`docs/observations/aac-sbr.md`,
 //!   `docs/observations/aac-sbr-syntax.md`).
 //! - [`Element`]: the decoder joining them, frame by frame, for one channel or a pair
@@ -21,6 +23,7 @@ mod levels;
 mod patches;
 pub mod qmf;
 mod syntax;
+mod whiten;
 
 pub use adjust::{AdjustSettings, Adjuster, Envelope, Limiter, envelope_energy, noise_ratio};
 pub use bands::{BandSettings, Bands, MAX_EDGES};

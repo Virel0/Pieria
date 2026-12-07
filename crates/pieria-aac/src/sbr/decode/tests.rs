@@ -88,6 +88,44 @@ fn ranges_match_ffmpeg() {
     assert!(largest < BOUND * peak, "{largest} of {peak}");
 }
 
+/// One channel whose four noise bands step through every inverse filtering mode after every
+/// other, chirp factors falling to 0 and back, over grids of every class, frames reaching
+/// past 32 and gaps.
+#[test]
+fn inverse_filtering_matches_ffmpeg() {
+    let (largest, peak) = against_ffmpeg(
+        include_bytes!("../../../tests/files/sbr-decode-invf.aac"),
+        &include_bytes!("../../../tests/files/sbr-decode-invf-ffmpeg.f32")[..],
+    );
+    assert!(peak > 0.1, "{peak}");
+    assert!(largest < BOUND * peak, "{largest} of {peak}");
+}
+
+/// Inverse filtering across header changes: noise bands left out and brought back, frames
+/// refused for their levels and for their grid, the range's start moving up, and a frame
+/// without SBR data.
+#[test]
+fn inverse_filtering_across_changes_matches_ffmpeg() {
+    let (largest, peak) = against_ffmpeg(
+        include_bytes!("../../../tests/files/sbr-decode-invf-changes.aac"),
+        &include_bytes!("../../../tests/files/sbr-decode-invf-changes-ffmpeg.f32")[..],
+    );
+    assert!(peak > 0.1, "{peak}");
+    assert!(largest < BOUND * peak, "{largest} of {peak}");
+}
+
+/// Inverse filtering in a pair, coded apart (each channel its own modes) and coupled (one
+/// set for both), with a refused coupled frame.
+#[test]
+fn inverse_filtering_in_a_pair_matches_ffmpeg() {
+    let (largest, peak) = against_ffmpeg(
+        include_bytes!("../../../tests/files/sbr-decode-invf-pair.aac"),
+        &include_bytes!("../../../tests/files/sbr-decode-invf-pair-ffmpeg.f32")[..],
+    );
+    assert!(peak > 0.1, "{peak}");
+    assert!(largest < BOUND * peak, "{largest} of {peak}");
+}
+
 /// The fill elements' SBR data of `sbr-decode-mono.aac`'s frames, as the decoder keeps them.
 fn mono_fills() -> Vec<Option<Vec<u8>>> {
     let data = include_bytes!("../../../tests/files/sbr-decode-mono.aac");

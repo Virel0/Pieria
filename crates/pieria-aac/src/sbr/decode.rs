@@ -1,11 +1,14 @@
 //! Decoding SBR frame by frame for one single channel or channel pair, as
 //! `docs/observations/aac-sbr-decode.md` measured it: each frame's data read and turned into
-//! levels, the core split into subbands, copied up, scaled to the envelopes with noise and
-//! sinusoids added, and joined into output at twice the core's rate.
+//! levels, the core split into subbands, whitened and copied up (`aac-sbr-invf.md`), scaled to
+//! the envelopes with noise and sinusoids added, and joined into output at twice the core's
+//! rate.
 
 use super::grid::{self, Borders};
 use super::levels::{Levels, Previous, Values, coupled, own};
 use super::qmf::{Analysis, Complex, LOW, MAX_SLOTS, SLOTS, SUBBANDS, Synthesis};
+use super::syntax::read_modes;
+use super::whiten::{self, Chirps, HISTORY};
 use super::{Adjuster, Channel, Envelope, MAX_BANDS, MAX_ENVELOPES, Patches, Payload, Setup, read};
 
 /// Core samples a frame gives per channel.
@@ -49,6 +52,10 @@ struct State {
     older: Vec<[Complex; SUBBANDS]>,
     /// The slots synthesis joins.
     joined: [[Complex; SUBBANDS]; SLOTS],
+    /// Each noise band's chirp factor for inverse filtering.
+    chirps: Chirps,
+    /// The last frame's final slots of the core's subbands, which the prediction reads.
+    history: [[Complex; LOW]; HISTORY],
 }
 
 impl State {
@@ -68,6 +75,8 @@ impl State {
             high: vec![[Complex::default(); SUBBANDS]; MAX_SLOTS],
             older: vec![[Complex::default(); SUBBANDS]; MAX_SLOTS],
             joined: [[Complex::default(); SUBBANDS]; SLOTS],
+            chirps: Chirps::default(),
+            history: [[Complex::default(); LOW]; HISTORY],
         }
     }
 }
@@ -153,20 +162,29 @@ impl Element {
                 _ => plain(state),
             }
             state.synthesis.frame(&state.joined, out);
+            whiten::keep(&mut state.history, &state.low, state.last_first);
         }
     }
 
     /// Reads a frame's SBR data and decodes its values. A payload `read` refuses (a fill
     /// element of another extension type included), a grid [`Borders`] refuses, or values
-    /// ffmpeg refuses, give None and clear the setup, and leave the rest as it was.
+    /// ffmpeg refuses, give None and clear the setup, and leave the rest as it was, but for
+    /// the inverse filtering modes of data that reaches them.
     fn decode(&mut self, fill: &[u8]) -> Option<Decoded> {
         let was_on = self.setup.is_some();
+        let before = self.setup;
         let Ok(payload) = read(fill, self.pair, self.rate, &mut self.setup) else {
             // Whatever `read` refuses, other extension types too, turns SBR off.
             self.setup = None;
+            if let Some(front) = read_modes(fill, self.pair, self.rate, before.as_ref())
+                && let Some(setup) = front.setup.or(before)
+            {
+                self.modes(&front, &setup);
+            }
             return None;
         };
         let setup = self.setup?;
+        self.modes(&payload, &setup);
         let mut previous = [Previous::default(); 2];
         let mut values = [Values::default(); 2];
         for (c, state) in self.states.iter().enumerate().take(payload.count) {
@@ -199,6 +217,19 @@ impl Element {
             state.previous = p;
         }
         Some(Decoded { payload, values })
+    }
+
+    /// Takes each channel's inverse filtering modes, unless a grid is refused: ffmpeg keeps
+    /// the modes of a frame refused for anything that comes after them, the grids before.
+    fn modes(&mut self, payload: &Payload, setup: &Setup) {
+        let channels = payload.channels.get(..payload.count).unwrap_or_default();
+        if channels.iter().all(|c| Borders::new(&c.grid).is_some()) {
+            let count = setup.bands.noise().len().saturating_sub(1);
+            for (state, channel) in self.states.iter_mut().zip(channels) {
+                let modes = channel.inverse_filtering.get(..count).unwrap_or_default();
+                state.chirps.read(modes);
+            }
+        }
     }
 
     /// Takes a header: one that changes the bands, or brings SBR back after frames without it
@@ -309,16 +340,14 @@ fn sbr(state: &mut State, decoded: &Decoded, c: usize, active: &Active) {
     let carried = state.previous_end.saturating_sub(SLOTS);
     let (start, end) = borders.map_or((SLOTS, SLOTS), |b| (b.start(), b.end()));
     if let (Some(b), Some(adjuster)) = (&borders, &mut state.adjuster) {
-        for (to, from) in state.high.iter_mut().zip(&state.low).take(end).skip(start) {
-            // A subband no copy reaches starts empty.
-            *to = [Complex::default(); SUBBANDS];
-            for t in kx..k2 {
-                let source = active.patches.source(t as u8).map(usize::from);
-                if let (Some(x), Some(s)) = (to.get_mut(t), source.and_then(|s| from.get(s))) {
-                    *x = *s;
-                }
-            }
-        }
+        state.chirps.update();
+        whiten::copies(
+            &mut state.high,
+            start..end,
+            (&state.history, &state.low),
+            (bands, &active.patches),
+            &state.chirps,
+        );
         let sinusoids = sinusoids(&mut state.sinusoids, channel, b);
         envelopes(
             state.transient_next,
