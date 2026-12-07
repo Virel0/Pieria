@@ -111,3 +111,14 @@ fn counts_a_copys_audio_on_the_counted_clock_and_keeps_its_stored_decode_time() 
     counted.keep(&mut p);
     assert_eq!((p.pts, p.dts), (10_143, 10_143));
 }
+
+#[test]
+fn expects_the_first_frame_at_zero() {
+    // AAC at 44.1 kHz stored at 1 ms: the samples that round to it start at 22 (0.4989 ms), and
+    // 0 lies within one width of them, so ffmpeg writes it there, 45 ticks; at 2 ms it doesn't.
+    let first = |stored_ms: i64| SampleTimes::new(1000, Some(44_100), Some(1024)).next(stored_ms);
+    assert_eq!(first(1), 45);
+    assert_eq!(first(2), 180);
+    assert_eq!(first(0), 0);
+    assert_eq!(first(-23), -2070);
+}

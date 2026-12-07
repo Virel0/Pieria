@@ -78,6 +78,17 @@ fn places_laced_audio_as_ffmpeg_does() {
 }
 
 #[test]
+fn expects_the_first_audio_frame_at_zero_as_ffmpeg_does() {
+    // AAC stored first at 1 ms: ffmpeg's count expects it at 0 and writes it at 0.5 ms.
+    check(
+        "h264-near-zero.mkv",
+        "h264-near-zero-mkv",
+        "0,1000000000,2000000000",
+        0,
+    );
+}
+
+#[test]
 fn writes_und_for_an_mp4_track_that_says_so() {
     // The audio track's language is `und`: ffmpeg's program map carries it.
     check("h264-bframes.mp4", "h264-bframes-mp4", "0,2000000000", 0);
