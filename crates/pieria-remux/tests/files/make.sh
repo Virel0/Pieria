@@ -199,3 +199,34 @@ ffmpeg -hide_banner -nostdin -v error -y -copyts -noaccurate_seek -ss 2.000500 \
   -hls_segment_type mpegts -start_number 0 -hls_segment_filename 'hls/c%d.ts' hls/ffmpeg.m3u8
 mv hls/c0.ts h264-seam-mkv-from2.0.ts
 rm -r hls
+
+# MP3 in MP4, whose object types ffprobe names MP3: 22.05 kHz (0x69, MPEG-2 audio) alone, with
+# the segments ffmpeg's HLS muxer makes of it with no video, as above; and 44.1 kHz (0x6B,
+# MPEG-1 audio) beside H.264 at 24 fps, in French, with ffmpeg's chunks, one per keyframe, with
+# Melete's copy options for MPEG-TS, named NAME.N.ts.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$(tone 22050)" -c:a libmp3lame -b:a 32k audio-mp3-22k.mp4
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i 'testsrc2=size=64x48:rate=24:duration=2.5' -f lavfi -i "$(tone 44100)" \
+  -c:v libx264 -preset medium -crf 45 -bf 3 -g 24 -c:a libmp3lame -b:a 32k \
+  -metadata:s:a:0 language=fra h264-mp3.mp4
+mkdir hls
+ffmpeg -hide_banner -nostdin -v error -y -copyts -i file:audio-mp3-22k.mp4 -map 0:a:0 \
+  -sn -dn -max_muxing_queue_size 2048 -c:a copy -avoid_negative_ts disabled \
+  -hls_segment_options avoid_negative_ts=disabled -f hls -hls_time 1 -hls_list_size 0 \
+  -hls_segment_type mpegts -start_number 0 -hls_segment_filename 'hls/seg%d.ts' hls/ffmpeg.m3u8
+for segment in hls/seg*.ts; do
+  n=${segment#hls/seg}
+  mv "$segment" "audio-mp3-22k-mp4.${n%.ts}.ts"
+done
+mv hls/ffmpeg.m3u8 audio-mp3-22k-mp4.m3u8
+ffmpeg -hide_banner -nostdin -v error -y -copyts -i file:h264-mp3.mp4 -map 0:0 -map 0:1 -sn -dn \
+  -max_muxing_queue_size 2048 -c:v copy -bsf:v h264_mp4toannexb,dump_extra=freq=keyframe \
+  -c:a copy -avoid_negative_ts disabled -hls_segment_options avoid_negative_ts=disabled \
+  -f hls -hls_time 0.001 -hls_list_size 0 -hls_segment_type mpegts -start_number 0 \
+  -hls_segment_filename 'hls/c%d.ts' hls/ffmpeg.m3u8
+for chunk in hls/c*.ts; do
+  n=${chunk#hls/c}
+  mv "$chunk" "h264-mp3-mp4.${n%.ts}.ts"
+done
+rm -r hls

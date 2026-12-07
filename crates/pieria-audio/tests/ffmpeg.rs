@@ -73,15 +73,22 @@ fn decodes_as_many_samples_as_ffmpeg_from_every_container_and_codec() {
             _ => Codec::Dts,
         };
         // A raw E-AC-3 stream is told from AC-3 only by its frames; MP4 names MP3 only as
-        // MPEG-1 audio, of any layer.
+        // MPEG-1 audio, of any layer, which ffprobe calls MP3 whatever the layer.
         match name.as_str() {
             "eac3.eac3" => {}
-            "mp3.mp4" | "mp2.mp4" => {
-                assert_eq!(decoded.codec, Codec::Other("mp4a.6B".into()));
-            }
+            "mp2.mp4" => assert_eq!(decoded.codec, Codec::Mp3),
             _ => assert_eq!(decoded.codec, codec, "{name}"),
         }
     }
+}
+
+#[test]
+fn decodes_mp3_below_32_khz_from_mp4() {
+    // MPEG-2 audio's object type, 0x69: ffprobe names it MP3, and ffmpeg decodes 11,025
+    // samples from it.
+    let (decoded, counted) = decode("mp3-22k.mp4", None).unwrap();
+    assert_eq!(decoded.codec, Codec::Mp3);
+    assert_eq!((decoded.samples, counted), (11_025, 11_025));
 }
 
 #[test]

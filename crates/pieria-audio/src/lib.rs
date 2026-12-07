@@ -139,9 +139,6 @@ fn decode<S: Source + Sync + ?Sized>(
         | Codec::Mp1
         | Codec::Alac
         | Codec::WavPack => true,
-        // MP4's MPEG-1 audio object, which can be any layer: the MP3 decoder refuses the
-        // others as unsupported.
-        Codec::Other(name) => name.as_str() == mp4::MPEG1_AUDIO,
         Codec::Dts => audio.profile.is_none_or(|p| p == AudioProfile::Dts),
         // HE-AACv2's parametric stereo isn't decoded: the decoder refuses a config that
         // signals it and SBR data that carries it, which ends the job. A probe calling a
