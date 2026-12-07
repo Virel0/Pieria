@@ -7,7 +7,7 @@
 use super::grid::{self, Borders};
 use super::levels::{Levels, Previous, Values, coupled, own};
 use super::qmf::{Analysis, Complex, LOW, MAX_SLOTS, SLOTS, SUBBANDS, Synthesis};
-use super::syntax::{PARAMETRIC_STEREO, extension, read_modes};
+use super::syntax::{parametric_stereo, read_modes};
 use super::whiten::{self, Chirps, HISTORY};
 use super::{
     Adjuster, Channel, Envelope, MAX_BANDS, MAX_ENVELOPES, MAX_FILL, Patches, Payload, Setup, read,
@@ -201,7 +201,7 @@ impl Element {
             }
             return None;
         };
-        if !self.pair && extension(fill, &payload) == Some(PARAMETRIC_STEREO) {
+        if !self.pair && parametric_stereo(fill, &payload).is_some() {
             self.parametric_stereo = true;
         }
         let setup = self.setup?;

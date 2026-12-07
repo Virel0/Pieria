@@ -21,6 +21,7 @@
 //! - `docs/observations/aac-decoding.md`: what each tool does to the audio.
 //! - `docs/decisions/aac-decoder.md`: what is decoded, and where the two decoders differ.
 //! - `docs/observations/aac-he-signalling.md`: how a stream says it's HE-AAC.
+//! - `docs/observations/aac-ps-syntax.md`: parametric stereo's data, which [`ps`] reads.
 
 #![forbid(unsafe_code)]
 
@@ -28,6 +29,7 @@ mod bits;
 mod decoder;
 mod huffman;
 mod ics;
+pub mod ps;
 pub mod sbr;
 mod spectrum;
 mod stereo;

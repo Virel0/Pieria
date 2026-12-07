@@ -161,3 +161,25 @@ fn sbr_noise_books_are_complete_with_their_unread_codewords() {
         assert_eq!(values, (-30..=30).collect::<Vec<i8>>());
     }
 }
+
+#[test]
+fn ps_books_are_complete_and_cover_their_steps() {
+    for (book, low, high) in [
+        (&PS_IID_COARSE_FREQUENCY[..], -14, 14),
+        (&PS_IID_COARSE_TIME[..], -14, 14),
+        (&PS_IID_FINE_FREQUENCY[..], -30, 30),
+        (&PS_IID_FINE_TIME[..], -30, 30),
+        (&PS_ICC_FREQUENCY[..], -7, 7),
+        (&PS_ICC_TIME[..], -7, 7),
+        (&PS_IPD_FREQUENCY[..], 0, 7),
+        (&PS_IPD_TIME[..], 0, 7),
+        (&PS_OPD_FREQUENCY[..], 0, 7),
+        (&PS_OPD_TIME[..], 0, 7),
+    ] {
+        let codes: Vec<(u32, u8)> = book.iter().map(|&(c, l, _)| (c, l)).collect();
+        complete_prefix_code(&codes);
+        let mut values: Vec<i8> = book.iter().map(|&(_, _, v)| v).collect();
+        values.sort_unstable();
+        assert_eq!(values, (low..=high).collect::<Vec<i8>>());
+    }
+}

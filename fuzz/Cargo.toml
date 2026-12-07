@@ -234,6 +234,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "ps"
+path = "fuzz_targets/ps.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "resample"
 path = "fuzz_targets/resample.rs"
 test = false
