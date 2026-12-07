@@ -9,6 +9,10 @@ use pieria_mp4::{Movie, Track};
 
 use crate::DecodeTimes;
 
+mod laces;
+
+use laces::Laces;
+
 /// Which of the remux's tracks a frame belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
@@ -140,12 +144,7 @@ pub fn start_at<S: Source + ?Sized>(
     };
     let at = match file {
         File::Matroska(mkv) => {
-            let delay = mkv
-                .tracks
-                .iter()
-                .find(|t| t.number == video)
-                .map_or(0, |t| t.codec_delay_ns / mkv.info.timestamp_scale.max(1));
-            let stored = keyframe_pts.saturating_add(i64::try_from(delay).unwrap_or(0));
+            let stored = keyframe_pts.saturating_add(codec_delay(mkv, Some(video)));
             pieria_mkv::read_cues(source, mkv, limits)?
                 .iter()
                 .find(|c| c.track == video && i64::try_from(c.time).ok() == Some(stored))
@@ -209,6 +208,18 @@ pub fn each_audio_packet<S: Source + ?Sized>(
     }
 }
 
+/// Track `number`'s codec delay in the file's ticks. Frames are shown that much earlier than
+/// their blocks say, as ffmpeg gives them: an AAC encoder's priming samples come before 0. The
+/// delay is rounded to the nearest tick: AC-3's 256 samples at 44.1 kHz, 5.8 ms, put its first
+/// frame at -6 ms. A copy from a later keyframe looks its cue up by the same rounding.
+fn codec_delay(mkv: &Matroska, number: Option<u64>) -> i64 {
+    let ns = number
+        .and_then(|n| mkv.tracks.iter().find(|t| t.number == n))
+        .map_or(0, |t| t.codec_delay_ns);
+    let scale = mkv.info.timestamp_scale.max(1);
+    i64::try_from(ns.saturating_add(scale / 2) / scale).unwrap_or(0)
+}
+
 fn matroska_clock(mkv: &Matroska) -> Result<Clock, Error> {
     let scale = mkv.info.timestamp_scale.max(1);
     match u32::try_from(1_000_000_000 / scale) {
@@ -229,28 +240,31 @@ fn matroska<S: Source + ?Sized>(
     each: &mut impl FnMut(Packet) -> Result<ControlFlow<()>, Error>,
 ) -> Result<(), Error> {
     let clock = matroska_clock(mkv)?;
-    let default_duration = |number: u64| {
+    let default_ns = |number: u64| {
         mkv.tracks
             .iter()
             .find(|t| t.number == number)
             .and_then(|t| t.default_duration_ns)
-            .map(|ns| ns / mkv.info.timestamp_scale.max(1))
     };
+    let scale = mkv.info.timestamp_scale.max(1);
     let durations = (
-        tracks.video.and_then(default_duration),
-        tracks.audio.and_then(default_duration),
+        tracks.video.and_then(default_ns).map(|ns| ns / scale),
+        tracks.audio.and_then(default_ns).map(|ns| ns / scale),
     );
-    // Frames are shown their track's codec delay earlier than their blocks say, as ffmpeg
-    // gives them: an AAC encoder's priming samples come before 0. The delay is rounded to the
-    // nearest tick: AC-3's 256 samples at 44.1 kHz, 5.8 ms, put its first frame at -6 ms.
-    let delay = |number: Option<u64>| {
-        let ns = number
-            .and_then(|n| mkv.tracks.iter().find(|t| t.number == n))
-            .map_or(0, |t| t.codec_delay_ns);
-        let scale = mkv.info.timestamp_scale.max(1);
-        i64::try_from(ns.saturating_add(scale / 2) / scale).unwrap_or(0)
-    };
-    let delays = (delay(tracks.video), delay(tracks.audio));
+    // Frames laced into one block share its time. An audio-only copy places them through the
+    // block's duration, as ffmpeg does, holding each block until the next frame shows it's
+    // whole. A copy with video hands each frame on as it's read, a DefaultDuration after the
+    // one before: holding blocks back cost the copy with video more than it can spare on the
+    // static build (`docs/benchmarks/2026-12-07-remux-audio.md`).
+    let mut laces = tracks
+        .video
+        .is_none()
+        .then(|| Laces::new(tracks.audio.and_then(default_ns), scale));
+    let mut last_audio: Option<(i64, i64)> = None;
+    let delays = (
+        codec_delay(mkv, tracks.video),
+        codec_delay(mkv, tracks.audio),
+    );
     let (rate_num, rate_den) = tracks.frame_rate;
     // A frame lasts den/num seconds: den * timescale / num ticks.
     let mut decode = DecodeTimes::new(
@@ -259,9 +273,6 @@ fn matroska<S: Source + ?Sized>(
         rate_num,
     );
     let numbers: Vec<u64> = tracks.video.into_iter().chain(tracks.audio).collect();
-    // Frames laced into one block share its timestamp; later ones are placed by the track's
-    // default duration.
-    let mut last_audio: Option<(i64, i64)> = None;
     let mut stopped = false;
     let mut skip_until = start.map(|s| s.keyframe_pts);
     pieria_mkv::each_frame(source, mkv, &numbers, start.map(|s| s.at), limits, |f| {
@@ -286,6 +297,8 @@ fn matroska<S: Source + ?Sized>(
             };
             let mut ready = decode.push(timestamp, (packet(0), f.data));
             send_ready(&mut ready, each)?
+        } else if let Some(laces) = laces.as_mut() {
+            laces.push((timestamp, f.duration, f.keyframe), f.data, each)?
         } else {
             let pts = match last_audio {
                 Some((block, previous)) if block == timestamp => {
@@ -298,17 +311,11 @@ fn matroska<S: Source + ?Sized>(
                 _ => timestamp,
             };
             last_audio = Some((timestamp, pts));
-            // An audio-only copy's list adds up its frames' durations, so a block's own (the
-            // last block's, usually) counts there.
-            let duration = match tracks.video {
-                None => f.duration.or(durations.1),
-                Some(_) => durations.1,
-            };
             each(Packet {
                 role: Role::Audio,
                 pts,
                 dts: pts,
-                duration,
+                duration: durations.1,
                 keyframe: f.keyframe,
                 data: f.data,
             })?
@@ -317,6 +324,10 @@ fn matroska<S: Source + ?Sized>(
         Ok(flow)
     })?;
     if stopped {
+        return Ok(());
+    }
+    let held = laces.as_mut().map(|l| l.finish(each)).transpose()?;
+    if held.is_some_and(|flow| flow.is_break()) {
         return Ok(());
     }
     let mut ready = decode.finish();

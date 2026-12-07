@@ -7,7 +7,8 @@
 //!
 //! Then copies its first audio stream alone into MPEG-TS segments, from the start and from the
 //! second, at starts taken from the data: nothing panics, segments never go back, none comes
-//! before the first asked for, and each is whole transport packets.
+//! before the first asked for, each is whole transport packets, and the bytes held at once stay
+//! within `HELD_AT_MOST`.
 
 #![no_main]
 
@@ -18,7 +19,7 @@ use pieria_core::Limits;
 use pieria_probe::{Container, Details};
 use pieria_probe::Report;
 use pieria_remux::{
-    AudioTs, Chunker, File, Fmp4, Segmenter, Streams, To81, Tracks, Ts, clocks, each_audio_packet,
+    AudioTs, Chunker, HELD_AT_MOST, File, Fmp4, Segmenter, Streams, To81, Tracks, Ts, clocks, each_audio_packet,
     each_packet, start_at,
 };
 
@@ -190,9 +191,14 @@ fn audio_only(data: &[u8], report: &Report, limits: &Limits) {
         };
         let mut seen = 0u32;
         let _ = each_audio_packet(data, &file, stream.id, limits, |p| {
-            if let Some(s) = ts.push(&p)? {
-                check(s.segment, s.bytes);
+            let step = ts.push(&p)?;
+            if let Some(e) = &step.ended {
+                check(e.segment, e.bytes);
             }
+            if let Some((segment, bytes)) = step.bytes {
+                check(segment, bytes);
+            }
+            assert!(ts.held() <= HELD_AT_MOST);
             seen += 1;
             Ok(if seen < 100_000 {
                 ControlFlow::Continue(())
@@ -200,8 +206,8 @@ fn audio_only(data: &[u8], report: &Report, limits: &Limits) {
                 ControlFlow::Break(())
             })
         });
-        if let Some(s) = ts.finish() {
-            check(s.segment, s.bytes);
+        if let Ok(e) = ts.finish() {
+            check(e.segment, e.bytes);
         }
     }
 }

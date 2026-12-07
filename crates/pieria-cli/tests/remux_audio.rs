@@ -51,17 +51,17 @@ fn lengths(list: &str) -> Vec<&str> {
 
 /// Each file, and the starts ffmpeg's `-hls_time 1` cut it at: its first frame's time and
 /// every whole second after, in nanoseconds.
-const FILES: [(&str, &str, &str); 5] = [
+const FILES: [(&str, &str, &str); 6] = [
     // 44.1 kHz in milliseconds, counted in samples, with a gap where counting starts again.
     (
         "audio-aac.mkv",
         "audio-aac-mkv",
-        "-23000000,977000000,1977000000,2977000000",
+        "-23000000,977000000,1977000000",
     ),
     (
         "audio-aac.mp4",
         "audio-aac-mp4",
-        "-21333333,978666667,1978666667,2978666667",
+        "-21333333,978666667,1978666667",
     ),
     // A codec delay of 5.8 ms, rounded to 6.
     (
@@ -79,6 +79,12 @@ const FILES: [(&str, &str, &str); 5] = [
         "audio-mp3.mkv",
         "audio-mp3-mkv",
         "-50000000,950000000,1950000000",
+    ),
+    // Laced four frames to a block, the last four lasting 128 ms.
+    (
+        "audio-laced.mkv",
+        "audio-laced-mkv",
+        "0,1000000000,2000000000",
     ),
 ];
 
@@ -163,10 +169,12 @@ fn refuses_an_audio_only_copy_it_cant_make() {
     let video =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../pieria-remux/tests/files/h264-bframes.mkv");
     for (path, stream, extra, code) in [
-        // A stream that isn't audio, one the file doesn't have, and fMP4.
+        // A stream that isn't audio, one the file doesn't have, fMP4, and Dolby Vision.
         (video.clone(), "0", None, 2),
         (file("audio-aac.mkv"), "1", None, 2),
         (file("audio-aac.mkv"), "0", Some("fmp4"), 4),
+        (file("audio-aac.mkv"), "0", Some("--dolby-vision"), 2),
+        (file("audio-aac.mkv"), "0", Some("--dolby-vision-81"), 2),
     ] {
         let mut args: Vec<&std::ffi::OsStr> = vec![
             "remux".as_ref(),
@@ -177,11 +185,67 @@ fn refuses_an_audio_only_copy_it_cant_make() {
             "--starts".as_ref(),
             "0".as_ref(),
         ];
-        if let Some(format) = extra {
-            args.extend([std::ffi::OsStr::new("--format"), format.as_ref()]);
+        match extra {
+            Some(flag) if flag.starts_with("--") => args.push(flag.as_ref()),
+            Some(format) => args.extend([std::ffi::OsStr::new("--format"), format.as_ref()]),
+            None => {}
         }
         let out = pieria(&args);
         assert_eq!(out.status.code(), Some(code), "{path:?} {stream} {extra:?}");
     }
     assert!(!dir.exists(), "nothing written");
+}
+
+#[test]
+fn fails_when_a_start_would_leave_its_segment_missing() {
+    // Hosts list every segment from the starts and wait for each file: no frame of the
+    // 2.5 s file is shown between 10 and 20 ms, nor after 9 s.
+    let path = file("audio-aac.mkv");
+    for (starts, from) in [
+        ("-23000000,0,10000000,20000000,30000000", "0"),
+        ("-23000000,977000000,9000000000", "0"),
+        ("-23000000,977000000,9000000000", "2"),
+    ] {
+        let dir = scratch(&format!("missing-{from}"));
+        let out = pieria(&[
+            "remux".as_ref(),
+            path.as_os_str(),
+            dir.as_os_str(),
+            "--audio".as_ref(),
+            "0".as_ref(),
+            "--starts".as_ref(),
+            starts.as_ref(),
+            "--from".as_ref(),
+            from.as_ref(),
+        ]);
+        assert_eq!(out.status.code(), Some(5), "{starts} from {from}");
+        let list = std::fs::read_to_string(dir.join("segments.m3u8")).unwrap_or_default();
+        assert!(
+            !list.contains("#EXT-X-ENDLIST"),
+            "{starts}: not listed as done"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn a_copy_with_video_fails_too_when_a_start_isnt_a_keyframe_it_meets() {
+    // Keyframes at 0 and 2 s: 1 s isn't one, and 9 s is past the end.
+    let path = file("h264-bframes.mkv");
+    for starts in ["0,1000000000,2000000000", "0,2000000000,9000000000"] {
+        let dir = scratch("video-missing");
+        let out = pieria(&[
+            "remux".as_ref(),
+            path.as_os_str(),
+            dir.as_os_str(),
+            "--video".as_ref(),
+            "0".as_ref(),
+            "--starts".as_ref(),
+            starts.as_ref(),
+        ]);
+        assert_eq!(out.status.code(), Some(5), "{starts}");
+        let list = std::fs::read_to_string(dir.join("segments.m3u8")).unwrap_or_default();
+        assert!(!list.contains("#EXT-X-ENDLIST"), "{starts}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

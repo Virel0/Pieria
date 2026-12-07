@@ -45,27 +45,38 @@ impl<'a> Output<'a> {
     }
 
     pub(super) fn add(&mut self, chunk: &Chunk, bytes: &[u8]) -> Result<(), Failure> {
-        if self
-            .current
-            .as_ref()
-            .is_some_and(|(n, ..)| *n != chunk.segment)
-        {
-            self.close()?;
-        }
-        if self.current.is_none() {
-            let file =
-                std::fs::File::create(self.part(chunk.segment)).map_err(|e| write_failure(&e))?;
-            self.current = Some((chunk.segment, file, f64::NEG_INFINITY));
-        }
-        if let Some((_, file, end)) = self.current.as_mut() {
-            file.write_all(bytes).map_err(|e| write_failure(&e))?;
+        self.append(chunk.segment, bytes)?;
+        if let Some((_, _, end)) = self.current.as_mut() {
             *end = end.max(video_end(chunk, self.scale));
         }
         Ok(())
     }
 
-    /// Finishes the segment being written: renames it into place and lists it.
-    fn close(&mut self) -> Result<(), Failure> {
+    /// Writes `bytes` on to segment `n`'s file, finishing the segment before when it's another.
+    pub(super) fn append(&mut self, n: usize, bytes: &[u8]) -> Result<(), Failure> {
+        if self.current.as_ref().is_some_and(|(open, ..)| *open != n) {
+            self.close(None)?;
+        }
+        if self.current.is_none() {
+            let file = std::fs::File::create(self.part(n)).map_err(|e| write_failure(&e))?;
+            self.current = Some((n, file, f64::NEG_INFINITY));
+        }
+        if let Some((_, file, _)) = self.current.as_mut() {
+            file.write_all(bytes).map_err(|e| write_failure(&e))?;
+        }
+        Ok(())
+    }
+
+    /// Writes segment `n`'s last bytes and finishes it, `length` seconds long: an audio-only
+    /// copy's, whose length comes from its frames rather than the start times.
+    pub(super) fn end(&mut self, n: usize, bytes: &[u8], length: f64) -> Result<(), Failure> {
+        self.append(n, bytes)?;
+        self.close(Some(length))
+    }
+
+    /// Finishes the segment being written: renames it into place and lists it, `length`
+    /// seconds long, or by default from its start to the next one's.
+    fn close(&mut self, length: Option<f64>) -> Result<(), Failure> {
         let Some((n, file, end)) = self.current.take() else {
             return Ok(());
         };
@@ -73,18 +84,8 @@ impl<'a> Output<'a> {
         std::fs::rename(self.part(n), self.dir.join(self.name(n)))
             .map_err(|e| write_failure(&e))?;
         let start = self.starts.get(n).copied().unwrap_or(0.0);
-        let length = self.starts.get(n + 1).copied().unwrap_or(end) - start;
-        self.lengths.push((n, length.max(0.0)));
-        self.write_list(false)
-    }
-
-    /// Writes segment `n` whole, `length` seconds long, and lists it: an audio-only copy's,
-    /// whose length comes from its frames rather than the start times.
-    pub(super) fn put(&mut self, n: usize, bytes: &[u8], length: f64) -> Result<(), Failure> {
-        self.close()?;
-        std::fs::write(self.part(n), bytes).map_err(|e| write_failure(&e))?;
-        std::fs::rename(self.part(n), self.dir.join(self.name(n)))
-            .map_err(|e| write_failure(&e))?;
+        let length =
+            length.unwrap_or_else(|| self.starts.get(n + 1).copied().unwrap_or(end) - start);
         self.lengths.push((n, length.max(0.0)));
         self.write_list(false)
     }
@@ -100,7 +101,7 @@ impl<'a> Output<'a> {
     }
 
     pub(super) fn finish(mut self) -> Result<(), Failure> {
-        self.close()?;
+        self.close(None)?;
         self.write_list(true)
     }
 

@@ -8,7 +8,13 @@
 - `pieria-ts`: the writer takes a single audio stream without video, its PES packets carrying
   the program clock.
 
+### Changed
+
+- `pieria remux` with video fails (status 5) when a start isn't a keyframe the copy meets,
+  where it put the rest of the file into one segment and exited 0.
+
 ### Fixed
 
 - `pieria remux` rounds Matroska's codec delay to the nearest millisecond, as ffmpeg does,
-  where it truncated it: AC-3 at 44.1 kHz now starts at -6 ms, not -5 ms.
+  where it truncated it: AC-3 at 44.1 kHz now starts at -6 ms, not -5 ms. A copy from a later
+  keyframe finds its cue by the same rounding.

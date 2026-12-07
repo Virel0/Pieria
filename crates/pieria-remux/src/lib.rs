@@ -17,7 +17,7 @@ mod segments;
 mod time;
 mod ts;
 
-pub use audio_ts::{AudioSegment, AudioTs};
+pub use audio_ts::{AudioTs, Ended, HAND_ON, HELD_AT_MOST, Step};
 pub use chunks::{Chunk, Chunker, Frame};
 pub use decode_times::DecodeTimes;
 pub use dolby_vision::To81;

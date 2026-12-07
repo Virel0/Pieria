@@ -37,11 +37,11 @@ description table was taken out, and every length in the lists matched.
 
 | File | Pieria | ffmpeg | Pieria CPU | ffmpeg CPU | Pieria peak | ffmpeg peak |
 |---|---|---|---|---|---|---|
-| music.m4a | 28.5 ms | 55.7 ms | 21.2 ms | 58.7 ms | 3.6 MiB | 15.6 MiB |
-| music.mkv | 22.8 ms | 51.1 ms | 17.7 ms | 57.3 ms | 3.6 MiB | 15.0 MiB |
-| film-ac3.mkv | 26.2 ms | 49.8 ms | 18.7 ms | 52.3 ms | 3.5 MiB | 15.0 MiB |
-| film-eac3.mp4 | 28.0 ms | 47.8 ms | 22.1 ms | 54.3 ms | 3.7 MiB | 15.3 MiB |
-| book.m4a | 236 ms | 310 ms | 231 ms | 382 ms | 3.8 MiB | 22.2 MiB |
+| music.m4a | 26.8 ms | 57.8 ms | 23.5 ms | 65.9 ms | 3.2 MiB | 15.4 MiB |
+| music.mkv | 25.4 ms | 59.7 ms | 21.3 ms | 64.3 ms | 3.2 MiB | 15.6 MiB |
+| film-ac3.mkv | 31.4 ms | 56.3 ms | 25.8 ms | 59.0 ms | 2.8 MiB | 15.1 MiB |
+| film-eac3.mp4 | 27.5 ms | 50.9 ms | 24.5 ms | 56.2 ms | 2.7 MiB | 15.9 MiB |
+| book.m4a | 229 ms | 310 ms | 223 ms | 381 ms | 3.7 MiB | 22.3 MiB |
 
 ## Low-power x86-64, Linux, ffmpeg 9.1
 
@@ -49,16 +49,24 @@ Pieria's static musl build. GNU time gives CPU time in steps of 10 ms.
 
 | File | Pieria | ffmpeg | Pieria CPU | ffmpeg CPU | Pieria peak | ffmpeg peak |
 |---|---|---|---|---|---|---|
-| music.m4a | 26.0 ms | 173 ms | 20 ms | 180 ms | 3.2 MiB | 54.5 MiB |
-| music.mkv | 23.8 ms | 212 ms | 10 ms | 190 ms | 3.2 MiB | 53.9 MiB |
-| film-ac3.mkv | 37.6 ms | 165 ms | 30 ms | 170 ms | 3.1 MiB | 53.3 MiB |
-| film-eac3.mp4 | 30.3 ms | 142 ms | 20 ms | 160 ms | 3.4 MiB | 54.0 MiB |
-| book.m4a | 317 ms | 606 ms | 270 ms | 810 ms | 3.1 MiB | 54.1 MiB |
+| music.m4a | 25.3 ms | 143 ms | 10 ms | 170 ms | 2.8 MiB | 54.4 MiB |
+| music.mkv | 24.3 ms | 141 ms | 10 ms | 170 ms | 2.9 MiB | 53.9 MiB |
+| film-ac3.mkv | 66.2 ms | 133 ms | 60 ms | 150 ms | 2.5 MiB | 53.3 MiB |
+| film-eac3.mp4 | 32.4 ms | 142 ms | 20 ms | 160 ms | 2.4 MiB | 54.1 MiB |
+| book.m4a | 303 ms | 583 ms | 260 ms | 790 ms | 3.1 MiB | 54.0 MiB |
 
 ## What it shows
 
 - The job meets the speed rule on these files: faster and lighter in every row, on both machines.
-- The closest is the hour-long book on the arm64 machine, 236 ms against 310 ms. It's 601
+- The closest is the hour-long book on the arm64 machine, 229 ms against 310 ms. It's 601
   segments, and after each one the list is written again whole, as ffmpeg also does.
+- Memory stays flat however long a segment runs: segments are written as their bytes gather,
+  64 KiB at a time. The whole hour-long book as one segment (`--starts 0`, 31 MB) peaked at
+  3.2 MiB on the arm64 machine.
+- Matroska blocks are held until the next frame is read, to place laced frames. On the x86-64
+  machine that took the AC-3 file from 53.6 ms to 66 ms, in the same session against the
+  previous build (median of 15 runs each), and `music.mkv` from 20.1 ms to 23.3 ms. The copy
+  with video, which runs closer to ffmpeg's time, doesn't hold blocks for that reason
+  (`docs/decisions/ts-audio-only.md`).
 - The copy runs on one thread: reading audio ahead on a thread of its own, as the copy with
   video does, wasn't tried, as there was no gap to close.

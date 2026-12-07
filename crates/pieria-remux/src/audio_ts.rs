@@ -2,16 +2,28 @@
 //! audio with no video (`docs/decisions/ts-audio-only.md`): a segment starts at the first frame
 //! shown at or after its start time, and each segment is one transport stream, its tables
 //! first and the audio held for grouping written out at its end. The clock reference rides on
-//! the audio's own packets.
+//! the audio's own packets. The bytes are handed on as they gather, a few tens of KiB at a
+//! time, so memory stays the same however long a segment runs.
+
+mod durations;
 
 use pieria_core::Error;
-use pieria_probe::{AudioProfile, Codec, Details, Stream};
+use pieria_probe::{Details, Stream};
 use pieria_ts::{StreamSetup, Writer};
 
 use crate::sample_times::SampleTimes;
 use crate::time::rescale;
 use crate::ts::{CLOCK, FIRST_PID, audio};
 use crate::{File, Packet};
+
+use durations::{Durations, samples_per_frame};
+
+/// How many bytes gather before they're handed on.
+pub const HAND_ON: usize = 64 * 1024;
+
+/// The most bytes [`AudioTs::held`] can come to: fewer than [`HAND_ON`] gathered, then one
+/// frame's PES packet of up to 64 KiB in transport packets (67,116 bytes) and the tables.
+pub const HELD_AT_MOST: usize = HAND_ON + 68 * 1024;
 
 /// Writes an audio-only copy's segments.
 #[derive(Debug)]
@@ -20,7 +32,6 @@ pub struct AudioTs {
     times: SampleTimes,
     /// The track's ticks per second.
     timescale: u32,
-    /// Where each frame's duration comes from, for the list's lengths.
     durations: Durations,
     /// How far every time moves, in 90 kHz ticks.
     offset: i64,
@@ -30,28 +41,35 @@ pub struct AudioTs {
     first: usize,
     /// The segment being written: its number and its first frame's time.
     open: Option<(usize, i64)>,
-    /// The stored durations of the segment's frames, in 90 kHz ticks, added up, and how many.
-    lasted: (i64, usize),
-    /// The stored duration of the frame before the segment's first, if any.
-    before: Option<i64>,
-    /// The stored duration of the last frame handed over, if any.
-    previous: Option<i64>,
-    /// The segment being written.
+    /// The segment's frames' durations, in 90 kHz ticks, added up.
+    lasted: i64,
+    /// The bytes gathered for the segment being written.
     out: Vec<u8>,
-    /// The segment last finished, kept apart so the next can start while it's handed on.
+    /// The last bytes of the segment just finished, kept apart while the next one starts.
     done: Vec<u8>,
+    /// Whether `out` was handed on, to be emptied before the next frame.
+    handed: bool,
 }
 
-/// A finished segment.
+/// What writing a frame gives back: bytes for the segments, in order.
 #[derive(Debug, PartialEq, Eq)]
-pub struct AudioSegment<'a> {
+pub struct Step<'a> {
+    /// The segment this frame ended, with its length, and its last bytes, which go before it's
+    /// finished.
+    pub ended: Option<Ended<'a>>,
+    /// Bytes for the segment now open, when enough have gathered: its number and the bytes.
+    pub bytes: Option<(usize, &'a [u8])>,
+}
+
+/// A finished segment's end.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Ended<'a> {
     /// Its number.
     pub segment: usize,
     /// Its length in 90 kHz ticks: from its first frame to the next segment's; for the last,
-    /// its frames' stored durations added up, or for a last segment of a single frame, the
-    /// stored duration of the frame before it, as ffmpeg's lists give them.
+    /// its frames' durations added up, as ffmpeg's lists give them.
     pub length: i64,
-    /// The transport stream.
+    /// Its last bytes.
     pub bytes: &'a [u8],
 }
 
@@ -79,67 +97,55 @@ impl AudioTs {
             _ => None,
         };
         let to_clock = |ns: i64| rescale(ns, 1_000_000_000, CLOCK);
-        let frame = samples_per_frame(stream);
-        let mp4 = matches!(file, File::Mp4(_));
-        let durations = match (&stream.codec, frame, rate) {
-            (Codec::Mp3, Some(frame), Some(rate)) | (Codec::Ac3, Some(frame), Some(rate))
-                if mp4 || stream.codec == Codec::Mp3 =>
-            {
-                Durations::Fixed(rescale(frame, rate, timescale))
-            }
-            (Codec::Eac3, _, Some(rate)) if mp4 => Durations::Eac3(rate),
-            _ => Durations::Stored,
-        };
         Ok(Self {
             writer: Writer::new(&[setup])?,
-            times: SampleTimes::new(timescale, rate, frame),
+            times: SampleTimes::new(timescale, rate, samples_per_frame(stream)),
             timescale,
-            durations,
+            durations: Durations::new(stream, timescale, matches!(file, File::Mp4(_))),
             offset: to_clock(offset_ns),
             starts: starts_ns.iter().map(|&ns| to_clock(ns)).collect(),
             first,
             open: None,
-            lasted: (0, 0),
-            before: None,
-            previous: None,
+            lasted: 0,
             out: Vec::new(),
             done: Vec::new(),
+            handed: false,
         })
     }
 
-    /// Writes the next frame, in the track's order, into its segment, and gives back the
-    /// segment before when this frame starts a new one. From the first segment, every frame
-    /// from the file's start goes in it; from a later one, frames shown before its start are
-    /// dropped.
-    pub fn push(&mut self, packet: &Packet) -> Result<Option<AudioSegment<'_>>, Error> {
+    /// Writes the next frame, in the track's order, into its segment. From the first segment,
+    /// every frame from the file's start goes in it; from a later one, frames shown before its
+    /// start are dropped. A start that no frame is shown at or after before the next start is
+    /// refused: its segment would be empty.
+    pub fn push(&mut self, packet: &Packet) -> Result<Step<'_>, Error> {
+        if std::mem::take(&mut self.handed) {
+            self.out.clear();
+        }
+        self.done.clear();
         let time = self.times.next(packet.pts);
-        let stored = || packet.duration.and_then(|d| i64::try_from(d).ok());
-        let ticks = match self.durations {
-            Durations::Stored => stored(),
-            Durations::Fixed(ticks) => Some(ticks),
-            Durations::Eac3(rate) => eac3_samples(&packet.data)
-                .map(|n| rescale(n, rate, self.timescale))
-                .or_else(stored),
-        };
-        let duration = ticks.map_or(0, |d| rescale(d, self.timescale, CLOCK));
-        let previous = self.previous.replace(duration);
+        let (as_first, given) = self.durations.of(packet, self.timescale);
+        let in_clock = |d: i64| rescale(d, self.timescale, CLOCK);
         let Some(segment) = self.segment_of(time) else {
-            return Ok(None);
+            return Ok(Step {
+                ended: None,
+                bytes: None,
+            });
         };
-        let finished = match self.open {
+        let ended = match self.open {
+            Some((n, _)) if segment != n + 1 && segment != n => return Err(empty()),
+            None if segment != self.first => return Err(empty()),
             Some((n, start)) if n != segment => Some((n, time.saturating_sub(start))),
             _ => None,
         };
-        if finished.is_some() {
+        if ended.is_some() {
             self.writer.end_chunk(&mut self.out);
             std::mem::swap(&mut self.out, &mut self.done);
         }
-        if finished.is_some() || self.open.is_none() {
+        if ended.is_some() || self.open.is_none() {
             self.out.clear();
             self.writer.start_chunk(&mut self.out);
             self.open = Some((segment, time));
-            self.lasted = (0, 0);
-            self.before = previous;
+            self.lasted = in_clock(as_first).saturating_sub(in_clock(given));
         }
         let at = time.saturating_add(self.offset);
         let frame = pieria_ts::Frame {
@@ -150,28 +156,41 @@ impl AudioTs {
             data: &packet.data,
         };
         self.writer.write_frame(&frame, &mut self.out)?;
-        let (sum, frames) = self.lasted;
-        self.lasted = (sum.saturating_add(duration), frames.saturating_add(1));
-        Ok(finished.map(|(segment, length)| AudioSegment {
-            segment,
-            length,
-            bytes: &self.done,
-        }))
+        self.lasted = self.lasted.saturating_add(in_clock(given));
+        self.handed = self.out.len() >= HAND_ON;
+        Ok(Step {
+            ended: ended.map(|(segment, length)| Ended {
+                segment,
+                length,
+                bytes: &self.done,
+            }),
+            bytes: self.handed.then_some((segment, &self.out[..])),
+        })
     }
 
-    /// Ends the copy: gives back the segment being written, if any.
-    pub fn finish(&mut self) -> Option<AudioSegment<'_>> {
-        let (segment, _) = self.open.take()?;
+    /// Ends the copy: gives back the end of the segment being written. Refused when the copy
+    /// didn't reach the last start, or no frame reached the first, as a segment would be
+    /// missing.
+    pub fn finish(&mut self) -> Result<Ended<'_>, Error> {
+        if std::mem::take(&mut self.handed) {
+            self.out.clear();
+        }
+        let (segment, _) = self.open.take().ok_or_else(empty)?;
+        if segment.saturating_add(1) < self.starts.len() {
+            return Err(empty());
+        }
         self.writer.end_chunk(&mut self.out);
-        let length = match (self.lasted, self.before) {
-            ((_, 1), Some(before)) => before,
-            ((sum, _), _) => sum,
-        };
-        Some(AudioSegment {
+        Ok(Ended {
             segment,
-            length: length.max(0),
+            length: self.lasted.max(0),
             bytes: &self.out,
         })
+    }
+
+    /// The bytes gathered for the segment being written and not yet handed on: what the copy
+    /// holds in memory beyond the frame being read.
+    pub fn held(&self) -> usize {
+        self.out.len().saturating_add(self.done.len())
     }
 
     /// The segment a frame at `time` goes in: the last whose start it's at or past, or the one
@@ -189,50 +208,10 @@ impl AudioTs {
     }
 }
 
-/// Where the list's lengths take a frame's duration from: as ffmpeg's own reading of the file
-/// gives it, observed. That's the file's (a Matroska block's own duration, an MP4 sample's),
-/// except for MP3 in either container and AC-3 and E-AC-3 in MP4, whose durations come from
-/// their frames' samples, even where the file stores the last frame shorter.
-#[derive(Debug, Clone, Copy)]
-enum Durations {
-    Stored,
-    /// The same for every frame, in the track's ticks.
-    Fixed(i64),
-    /// E-AC-3's, from each frame's header, at this many samples a second.
-    Eac3(u32),
-}
-
-/// The samples in an E-AC-3 frame: 256 per audio block, as its header's `numblkscod` gives
-/// them, or 6 blocks when `fscod` is 3 (ETSI TS 102 366, E.1.2.2).
-fn eac3_samples(frame: &[u8]) -> Option<i64> {
-    let byte = *frame.get(4)?;
-    let blocks = match (byte >> 6, (byte >> 4) & 3) {
-        (3, _) | (_, 3) => 6,
-        (_, code) => i64::from(code) + 1,
-    };
-    Some(256 * blocks)
-}
-
-/// How many samples each of the stream's frames holds, where every frame holds the same:
-/// AAC's 1,024, twice that with SBR, which doubles the rate; AC-3's 1,536; MP3's 1,152, or 576
-/// below 32 kHz. E-AC-3's frames hold 256 to 1,536, and ffmpeg keeps their stored times.
-fn samples_per_frame(stream: &Stream) -> Option<i64> {
-    let Details::Audio(a) = &stream.details else {
-        return None;
-    };
-    match stream.codec {
-        Codec::Aac => match a.profile {
-            Some(AudioProfile::HeAac | AudioProfile::HeAacV2) => Some(2048),
-            Some(AudioProfile::AacLc) | None => Some(1024),
-            Some(_) => None,
-        },
-        Codec::Ac3 => Some(1536),
-        Codec::Mp3 => match a.sample_rate {
-            Some(rate) if rate >= 32_000 => Some(1152),
-            Some(_) => Some(576),
-            None => None,
-        },
-        _ => None,
+fn empty() -> Error {
+    Error::Invalid {
+        at: 0,
+        what: "a start time no frame of the stream is shown from before the next start",
     }
 }
 

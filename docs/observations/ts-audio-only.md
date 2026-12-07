@@ -10,6 +10,7 @@ All were made with ffmpeg 9.0.2 as a black box, from generated tone (`sine`) or 
 - **AC-3** and **E-AC-3** at 44.1 and 48 kHz, in Matroska and MP4.
 - **MP3** at 22.05, 44.1 and 48 kHz, in Matroska and MP4.
 - **Gaps:** files whose times jump by 0.6 ms to 500 ms partway (`asetpts`), at many positions.
+- **Laced blocks:** AAC at 44.1 and 48 kHz in Matroska with frames laced 1, 4 and 8 to a block (Xiph lacing), the last 1 to 4 frames in a BlockGroup lasting 13 to 128 ms. ffmpeg's own muxer doesn't lace, so a script written from RFC 9559 put ffmpeg's ADTS frames into Matroska (`crates/pieria-remux/tests/files/laced.py`).
 
 Each went through Melete's copy options for MPEG-TS with the video left out, and `-hls_time` from 0.3 to 10 seconds:
 
@@ -63,18 +64,17 @@ With `-hls_time T`, segment n starts at the first frame at or after the first fr
   - The rule's line, one width past a bound, sits 1.5 widths from the stored time, plus a sample or two where the bounds and the width are rounded to whole samples.
 - **MP4 counting in samples.** A track that counts in samples itself is counted the same way, so a frame moves by a sample at most: in the M4A copied from Matroska, 2 ticks of 90 kHz.
 - **E-AC-3** frames hold 256 to 1,536 samples, and ffmpeg keeps their stored times: at 44.1 kHz in Matroska, every frame was written at its stored millisecond.
+- **Laced Matroska blocks.** A block lasts B ticks: its BlockDuration, or without one its n frames' DefaultDuration added up and rounded down. Its k-th frame is stored at the block's time plus floor(k·B/n), and lasts up to the next one's place, the last up to B. Eight AAC frames at 48 kHz without a BlockDuration last 170 ms and come at 0, 21, 42, 63, 85, 106, 127 and 148 ms. Four frames in a BlockGroup lasting 86 ms come at 0, 21, 43 and 64 ms. ffprobe lists these times and durations, and samples are counted from them as from any other.
 - **The 90 kHz clock.** Counted samples are rescaled to the 90 kHz clock to the nearest tick. A stored time taken as it is (the first frame's, or after a gap) is rescaled from the stored clock directly: −23 ms is −2,070 ticks, not the −2,069 that −1,014 samples would give.
 
 ## The list
 
 ffmpeg's `ffmpeg.m3u8` gives each segment's length, six decimals of seconds, from the 90 kHz times written:
 - **Every segment but the last** runs from its first frame to the next segment's.
-- **The last** gets the durations of its frames added up, as ffmpeg's reading of the file gives them. A last segment of 95 AAC frames from Matroska, the last block stored as lasting 11 ms, was listed as 1.985 s: 94 × 21 ms + 11 ms. Those durations are the file's own, a Matroska block's or an MP4 sample's, except for:
-  - MP3 in either container;
-  - AC-3 and E-AC-3 in MP4,
-
-  whose durations come from their frames' samples, even where the file stores the last frame shorter. ffprobe lists the same durations.
-- **A last segment of a single frame** gets the duration of the frame before it instead: 0.021333 s for a last AAC frame stored as lasting 512 samples. Last segments of 2, 3, 4 and 6 frames each got their own frames' durations.
+- **The last** gets the durations of its frames added up:
+  - **Its first frame** counts as the codec's frame in the stored clock, rounded down, where the codec's frames all hold the same number of samples: 21 ms for AAC at 48 kHz in Matroska, 1,024 ticks in MP4.
+  - **Every other frame** counts the duration ffmpeg's reading of the file gives it, as ffprobe lists it. That's the file's own, a Matroska block's part or an MP4 sample's, except for MP3 in either container and AC-3 and E-AC-3 in MP4, whose durations come from their frames' samples even where the file stores the last frame shorter.
+  - **Examples.** A last segment of 95 AAC frames from Matroska, the last block lasting 11 ms, was listed as 1.985 s: 94 × 21 ms + 11 ms. One of 5 frames whose last 4 were laced in a block of 128 ms was listed as 0.149 s: 21 ms + 4 × 32 ms. A last segment of a single frame stored as lasting 512 samples was listed as 0.021333 s, the codec's 1,024 samples.
 
 ## What wasn't covered
 
@@ -82,20 +82,24 @@ ffmpeg's `ffmpeg.m3u8` gives each segment's length, six decimals of seconds, fro
 - Opus, which the writer doesn't write yet.
 - A copy that restarts with `-ss`: Melete has no audio-only copy to restart. Pieria's copy from a later segment gives the frames a copy from the start gives that segment.
 - MP3 in MP4 isn't copied. The probe doesn't name its object types (0x69, 0x6B) as MP3, so the copy refuses the stream, with video or without.
+- E-AC-3 samples in MP4 holding several syncframes: ffmpeg's encoder writes 6-block frames only. Pieria adds up the blocks of independent substream 0's syncframes in a sample, as ETSI TS 102 366 defines them, for the list's lengths.
+- Starts that no frame is shown from before the next start: Pieria refuses them (`docs/decisions/ts-audio-only.md`), where ffmpeg's `-hls_time` never makes one.
 
 ## The same in copies with video
 
-ffmpeg counts audio samples in its copies with video too. An H.264 file with AAC at 48 kHz in Matroska had its audio PES packets written up to 45 ticks away from the stored milliseconds that Pieria's copy with video writes. That copy doesn't count samples yet. The rounding of Matroska's codec delay applies to both copies: before it, AC-3 at 44.1 kHz started at −5 ms in Pieria's copies, against ffmpeg's −6 ms.
+ffmpeg counts audio samples in its copies with video too. An H.264 file with AAC at 48 kHz in Matroska had its audio PES packets written up to 45 ticks away from the stored milliseconds that Pieria's copy with video writes. That copy doesn't count samples yet, and still places laced frames a DefaultDuration apart. The rounding of Matroska's codec delay applies to both copies, and to finding the cue a copy from a later keyframe starts at: before it, AC-3 at 44.1 kHz started at −5 ms in Pieria's copies, against ffmpeg's −6 ms.
 
 ## The check
 
-**36 runs over 33 files.** Every segment equals ffmpeg's byte for byte once its service description table's packets are taken out: 949 segments, 563,205 transport packets, 41,220 PES packets. Every length in the list equals ffmpeg's. The runs, with `-hls_time` from 0.3 s to 10 s:
+**76 runs over 53 files.** Every segment equals ffmpeg's byte for byte once its service description table's packets are taken out: 1,089 segments, 564,571 transport packets, 41,400 PES packets. Every length in the list equals ffmpeg's. The runs, with `-hls_time` from 0.3 s to 10 s:
 - the codecs and containers above;
 - the gap files;
+- 20 laced files, each cut at 0.3 s and 0.5 s;
 - AAC and MP3 lasting 3 minutes, in 31 segments each;
 - the benchmark's files (`docs/benchmarks/2026-12-07-remux-audio.md`), 4 minutes to an hour, in 6 s segments: 763 segments.
 
-`crates/pieria-cli/tests/remux_audio.rs` repeats the check on five files that `crates/pieria-remux/tests/files/make.sh` makes:
+`crates/pieria-cli/tests/remux_audio.rs` repeats the check on six files that `crates/pieria-remux/tests/files/make.sh` makes:
 - AAC in Matroska with a gap, and in MP4;
 - AC-3 and MP3 in Matroska;
-- E-AC-3 in MP4.
+- E-AC-3 in MP4;
+- AAC laced four frames to a block, the last block lasting 128 ms.

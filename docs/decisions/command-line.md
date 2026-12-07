@@ -12,7 +12,9 @@ keyframes shown at `--starts` (nanoseconds, as `pieria keyframes` prints them), 
 profile 8.1 (`docs/decisions/dolby-vision-conversion.md`). Without `--video`, `pieria remux FILE
 DIR --audio N --starts NS,... [--from SEGMENT] [--format ts] [--offset-ms MS]` copies the audio
 stream alone into MPEG-TS segments, each starting at the first frame shown at or after its start
-(`docs/decisions/ts-audio-only.md`); `--format fmp4` gives status 4. The exit status
+(`docs/decisions/ts-audio-only.md`); `--format fmp4` gives status 4, the Dolby Vision options
+status 2, and `--threads` changes nothing. In either form, a start that would leave its segment
+missing gives status 5. The exit status
 tells a file to hand to another tool from one nothing can read: 2 for arguments not understood,
 3 for a file that can't be read, 4 for one Pieria doesn't describe, 5 for one it reads but finds
 damaged or past its limits, 1 for output that can't be written. A one-line message on standard

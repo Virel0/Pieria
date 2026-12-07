@@ -70,7 +70,15 @@ ffmpeg $quiet -f lavfi -i "$(tone 44100)" -c:a ac3 -b:a 32k audio-ac3.mkv
 ffmpeg $quiet -f lavfi -i "$(tone 48000)" -c:a eac3 -b:a 32k audio-eac3.mp4
 # shellcheck disable=SC2086
 ffmpeg $quiet -f lavfi -i "$(tone 22050)" -c:a libmp3lame -b:a 32k audio-mp3.mkv
-for file in audio-aac.mkv audio-aac.mp4 audio-ac3.mkv audio-eac3.mp4 audio-mp3.mkv; do
+# AAC laced four frames to a block, as some muxers lace audio and ffmpeg's doesn't, written by
+# laced.py from ffmpeg's ADTS: the last four frames in a BlockGroup lasting 128 ms, so they're
+# placed 32 ms apart.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$(tone 48000)" -c:a aac -b:a 32k -f adts laced.aac
+python3 laced.py laced.aac audio-laced.mkv 48000 4 4 128
+rm laced.aac
+for file in audio-aac.mkv audio-aac.mp4 audio-ac3.mkv audio-eac3.mp4 audio-mp3.mkv \
+  audio-laced.mkv; do
   name=${file%.*}-${file##*.}
   mkdir hls
   ffmpeg -hide_banner -nostdin -v error -y -copyts -i "file:$file" -map 0:a:0 \

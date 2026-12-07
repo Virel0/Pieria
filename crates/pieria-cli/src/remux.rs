@@ -285,6 +285,14 @@ impl Copy<'_> {
         }
         let chunks = self.chunker.finish();
         self.write(chunks, give)?;
+        // Hosts list every segment from the starts and wait for each file: one that would be
+        // missing fails the copy rather than leaving them waiting.
+        if !self.segmenter.reached_last() {
+            return Err(failure(Error::Invalid {
+                at: 0,
+                what: "a start time that isn't a keyframe the copy met",
+            }));
+        }
         self.out.finish()
     }
 
