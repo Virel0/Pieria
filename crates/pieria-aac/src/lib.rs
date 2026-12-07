@@ -23,6 +23,7 @@ mod bits;
 mod decoder;
 mod huffman;
 mod ics;
+pub mod sbr;
 mod spectrum;
 mod stereo;
 mod synth;

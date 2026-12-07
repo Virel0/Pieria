@@ -1,15 +1,19 @@
 //! The tables AAC's format fixes, as `tables/measure.py` measured them and wrote them: the
 //! Huffman code books, the scale factor bands of each sample rate, the bands temporal noise
 //! shaping (TNS) reaches, TNS's coefficients, and the windows' parameters; and, as
-//! `tables/sbr_measure.py` measured them, SBR's code books for envelope levels and balances and for noise floors.
+//! `tables/sbr_measure.py` measured them, SBR's code books for envelope levels and balances and for noise floors;
+//! and, as `tables/sbr_freq_measure.py` measured them, where SBR's bands start and stop and the
+//! constants of the rules that place them.
 //! Nothing here was typed from the standard or from another decoder
-//! (`docs/observations/aac-tables.md`, `docs/observations/aac-sbr-tables.md`).
+//! (`docs/observations/aac-tables.md`, `docs/observations/aac-sbr-tables.md`,
+//! `docs/observations/aac-sbr-bands.md`).
 //!
 //! The constants measure.py checked rather than tabled are here too, as the forms they take.
 
 mod bands;
 mod books;
 mod sbr_books;
+mod sbr_frequencies;
 mod tools;
 
 pub use bands::{LONG, SHORT, TNS_LONG, TNS_SHORT};
@@ -21,6 +25,10 @@ pub use sbr_books::{
     BALANCE_1_5_FREQUENCY, BALANCE_1_5_TIME, BALANCE_3_FREQUENCY, BALANCE_3_TIME,
     ENVELOPE_1_5_FREQUENCY, ENVELOPE_1_5_TIME, ENVELOPE_3_FREQUENCY, ENVELOPE_3_TIME,
     NOISE_FREQUENCY, NOISE_FREQUENCY_UNREAD, NOISE_TIME, NOISE_TIME_UNREAD,
+};
+pub use sbr_frequencies::{
+    SBR_ALTER_WARP, SBR_BANDS_PER_OCTAVE, SBR_MAX_FIRST, SBR_MAX_SUBBANDS,
+    SBR_NOISE_BANDS_PER_OCTAVE, SBR_START, SBR_STOP, SBR_TWO_REGIONS,
 };
 pub use tools::{KBD_ALPHA, TNS_3, TNS_4};
 
