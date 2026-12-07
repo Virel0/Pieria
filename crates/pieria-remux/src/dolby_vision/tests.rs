@@ -25,6 +25,7 @@ fn tracks(report: &Report) -> Tracks {
         audio: None,
         reorder_frames: v.reorder_frames.unwrap(),
         frame_rate: v.frame_rate.unwrap(),
+        audio_samples: None,
     }
 }
 

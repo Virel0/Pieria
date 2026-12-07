@@ -43,6 +43,24 @@ fn gives_every_frame_in_file_order_with_laces_split_and_headers_put_back() {
 }
 
 #[test]
+fn says_where_each_frame_sits_in_its_lace() {
+    let data = open_file();
+    let laces = |frames: Vec<Frame>| -> Vec<(i64, u16, u16)> {
+        frames
+            .iter()
+            .filter(|f| f.track == 2)
+            .map(|f| (f.timestamp, f.lace.index, f.lace.count))
+            .collect()
+    };
+    // The block at 1030 laces two frames; the one at 995 holds one, unlaced.
+    let want = [(995, 0, 1), (1030, 0, 2), (1030, 1, 2)];
+    assert_eq!(laces(all(&data, &[2], None).unwrap()), want);
+    let mkv = read(data.as_slice(), &Limits::default()).unwrap();
+    let first = crate::first_frames(data.as_slice(), &mkv, &[2], 3, &Limits::default()).unwrap();
+    assert_eq!(laces(first), want);
+}
+
+#[test]
 fn starts_at_a_cluster_and_stops_when_asked() {
     let data = open_file();
     let second = data

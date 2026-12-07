@@ -55,7 +55,7 @@ impl Ts {
             setups.push(StreamSetup {
                 pid: AUDIO_PID,
                 codec: audio(file, id, stream)?,
-                language: stream.language.as_deref().and_then(crate::fmp4::language),
+                language: language(file, id, stream),
             });
         }
         Ok(Self {
@@ -76,10 +76,12 @@ impl Ts {
             (0, video_clock, &chunk.video),
             (1, audio_clock, &chunk.audio),
         ] {
-            frames.extend(
-                list.iter()
-                    .map(|f| (stream, at(f.pts, clock), at(f.dts, clock), f)),
-            );
+            // Audio is decoded when it's shown: its decode time may be the stored one, beside a
+            // presentation time counted in samples (`Tracks::audio_samples`).
+            frames.extend(list.iter().map(|f| {
+                let dts = if stream == 1 { f.pts } else { f.dts };
+                (stream, at(f.pts, clock), at(dts, clock), f)
+            }));
         }
         // A stable sort keeps each track's own order; a tie puts the video first.
         frames.sort_by_key(|&(stream, _, dts, _)| (dts, stream));
@@ -158,4 +160,18 @@ pub(crate) fn audio(
         }
         _ => return Err(unsupported("copying audio MPEG-TS can't carry")),
     })
+}
+
+/// The language the program map gives: the report's, or `und` where an MP4 track says so, as
+/// ffmpeg writes it (`docs/observations/ts-writing.md`); the report leaves `und` out.
+pub(crate) fn language(file: &File<'_>, id: u64, stream: &pieria_probe::Stream) -> Option<[u8; 3]> {
+    let reported = stream.language.as_deref().and_then(crate::fmp4::language);
+    let File::Mp4(movie) = file else {
+        return reported;
+    };
+    let und = movie
+        .tracks
+        .iter()
+        .any(|t| u64::from(t.id) == id && t.language == pieria_mp4::Language::Iso639("und".into()));
+    reported.or(und.then_some(*b"und"))
 }

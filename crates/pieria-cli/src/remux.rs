@@ -33,8 +33,8 @@ use std::path::PathBuf;
 use pieria_core::{Error, Limits, Threads, pipeline};
 use pieria_probe::{Details, Report};
 use pieria_remux::{
-    Chunk, Chunker, File, Fmp4, Packet, Segmenter, Streams, To81, Tracks, Ts, clocks, each_packet,
-    start_at,
+    Chunk, Chunker, File, Fmp4, Packet, Segmenter, Streams, To81, Tracks, Ts, audio_samples,
+    clocks, each_packet, start_at,
 };
 
 use crate::{Failure, failure, open};
@@ -165,9 +165,7 @@ pub(crate) fn remux(o: &Options) -> Result<(), Failure> {
         _ => None,
     };
     let offset_ns = o.offset_ms.saturating_mul(1_000_000);
-    let fmp4 = o
-        .fmp4
-        .unwrap_or(streams.video.codec == pieria_probe::Codec::Hevc);
+    let fmp4 = fmp4(o, streams.video);
     let muxer = if fmp4 {
         Muxer::Fmp4(
             Fmp4::new(&source, &file, &tracks, &streams, offset_ns, &limits).map_err(failure)?,
@@ -350,6 +348,9 @@ pub(crate) fn choose<'r>(
         audio: audio.map(|a| a.id),
         reorder_frames,
         frame_rate,
+        // Counted in samples into MPEG-TS, as ffmpeg's copies time them there. Its fMP4
+        // copies keep the stored times.
+        audio_samples: audio.filter(|_| !fmp4(o, video)).and_then(audio_samples),
     };
     let streams = Streams {
         video,
@@ -358,6 +359,11 @@ pub(crate) fn choose<'r>(
         dolby_vision_to_81: o.dolby_vision_81,
     };
     Ok((tracks, streams))
+}
+
+/// Whether the copy writes fMP4: as `--format` says, or for HEVC, as Melete chooses.
+fn fmp4(o: &Options, video: &pieria_probe::Stream) -> bool {
+    o.fmp4.unwrap_or(video.codec == pieria_probe::Codec::Hevc)
 }
 
 fn unsupported(what: &'static str) -> Failure {

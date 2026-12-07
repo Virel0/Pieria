@@ -92,3 +92,110 @@ for file in audio-aac.mkv audio-aac.mp4 audio-ac3.mkv audio-eac3.mp4 audio-mp3.m
   mv hls/ffmpeg.m3u8 "$name.m3u8"
   rm -r hls
 done
+
+# H.264 with E-AC-3 at 44.1 kHz, its frames laced four to a block by relace.py, the last four
+# in a BlockGroup lasting 120 ms: a frame lasts 34.83 ms, so placing them through the block's
+# duration and placing them a DefaultDuration apart give different times. ffmpeg keeps E-AC-3's
+# stored times, so its chunks show the placement alone. Then ffmpeg's chunks, one per keyframe,
+# of that file and of h264-bframes.mp4, whose audio track's language is `und`, with Melete's
+# copy options for MPEG-TS, named NAME.N.ts.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i 'testsrc2=size=64x48:rate=24:duration=2.5' \
+  -f lavfi -i 'sine=frequency=440:sample_rate=44100:duration=2.5' \
+  -c:v libx264 -preset medium -crf 45 -bf 3 -g 24 -c:a eac3 -b:a 32k -ac 1 video-unlaced.mkv
+python3 relace.py video-unlaced.mkv video-laced.mkv 2 4 120
+rm video-unlaced.mkv
+# H.264 at 24 fps with AAC at 44.1 kHz in Matroska, whose times ffmpeg counts in samples:
+# its chunks, and those of ffmpeg's copy from its second keyframe as Melete restarts one (just
+# past the keyframe, with the audio decoded before its decode time, 0.917 s, dropped), named
+# h264-aac-mkv-from1.N.ts.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i 'testsrc2=size=64x48:rate=24:duration=2.5' -f lavfi -i "$(tone 44100)" \
+  -c:v libx264 -preset medium -crf 45 -bf 3 -g 24 -c:a aac -b:a 32k -ac 1 h264-aac.mkv
+mkdir hls
+ffmpeg -hide_banner -nostdin -v error -y -copyts -noaccurate_seek -ss 1.130934 \
+  -i file:h264-aac.mkv -map 0:0 -map 0:1 -sn -dn -max_muxing_queue_size 2048 -c:v copy \
+  -bsf:v h264_mp4toannexb,dump_extra=freq=keyframe -c:a copy \
+  -bsf:a "noise=drop='lt(dts*tb,0.917000)'" -avoid_negative_ts disabled \
+  -hls_segment_options avoid_negative_ts=disabled -f hls -hls_time 0.001 -hls_list_size 0 \
+  -hls_segment_type mpegts -start_number 0 -hls_segment_filename 'hls/c%d.ts' hls/ffmpeg.m3u8
+for chunk in hls/c*.ts; do
+  n=${chunk#hls/c}
+  mv "$chunk" "h264-aac-mkv-from1.${n%.ts}.ts"
+done
+rm -r hls
+for file in video-laced.mkv h264-bframes.mp4 h264-aac.mkv; do
+  name=${file%.*}-${file##*.}
+  mkdir hls
+  ffmpeg -hide_banner -nostdin -v error -y -copyts -i "file:$file" -map 0:0 -map 0:1 -sn -dn \
+    -max_muxing_queue_size 2048 -c:v copy -bsf:v h264_mp4toannexb,dump_extra=freq=keyframe \
+    -c:a copy -avoid_negative_ts disabled -hls_segment_options avoid_negative_ts=disabled \
+    -f hls -hls_time 0.001 -hls_list_size 0 -hls_segment_type mpegts -start_number 0 \
+    -hls_segment_filename 'hls/c%d.ts' hls/ffmpeg.m3u8
+  for chunk in hls/c*.ts; do
+    n=${chunk#hls/c}
+    mv "$chunk" "$name.${n%.ts}.ts"
+  done
+  rm -r hls
+done
+
+# h264-bframes.mkv with its H.264 track's language element (7 bytes) made a codec delay of
+# 1.5 ms (7 bytes too), as pieria-cli's tests make it, and ffmpeg's copy of it from its second
+# keyframe, at 1.998 s, decoded at 1.831 s, as Melete restarts one: h264-bframes-delay-from1.0.ts.
+python3 -c "
+import sys
+data = bytearray(open('h264-bframes.mkv', 'rb').read())
+at = data.find(bytes([0x22, 0xB5, 0x9C, 0x83]) + b'und')
+data[at:at + 7] = bytes([0x56, 0xAA, 0x84, 0x00, 0x16, 0xE3, 0x60])
+open('delay.mkv', 'wb').write(data)"
+mkdir hls
+ffmpeg -hide_banner -nostdin -v error -y -copyts -noaccurate_seek -ss 2.128934 \
+  -i file:delay.mkv -map 0:0 -map 0:1 -sn -dn -max_muxing_queue_size 2048 -c:v copy \
+  -bsf:v h264_mp4toannexb,dump_extra=freq=keyframe -c:a copy \
+  -bsf:a "noise=drop='lt(dts*tb,1.831000)'" -avoid_negative_ts disabled \
+  -hls_segment_options avoid_negative_ts=disabled -f hls -hls_time 0.001 -hls_list_size 0 \
+  -hls_segment_type mpegts -start_number 0 -hls_segment_filename 'hls/c%d.ts' hls/ffmpeg.m3u8
+mv hls/c0.ts h264-bframes-delay-from1.0.ts
+rm -r hls delay.mkv
+
+# Audio stored before a keyframe in its cluster, as a muxer that orders blocks by their times
+# does: h264-aac.mkv with the three AAC frames shown before each keyframe but decoded after it
+# moved before it by premove.py, and ffmpeg's copy from its second keyframe, as Melete restarts
+# one, which skips them: h264-aac-pre-mkv-from1.N.ts.
+python3 premove.py h264-aac.mkv h264-aac-pre.mkv 1 2 3
+mkdir hls
+ffmpeg -hide_banner -nostdin -v error -y -copyts -noaccurate_seek -ss 1.130934 \
+  -i file:h264-aac-pre.mkv -map 0:0 -map 0:1 -sn -dn -max_muxing_queue_size 2048 -c:v copy \
+  -bsf:v h264_mp4toannexb,dump_extra=freq=keyframe -c:a copy \
+  -bsf:a "noise=drop='lt(dts*tb,0.917000)'" -avoid_negative_ts disabled \
+  -hls_segment_options avoid_negative_ts=disabled -f hls -hls_time 0.001 -hls_list_size 0 \
+  -hls_segment_type mpegts -start_number 0 -hls_segment_filename 'hls/c%d.ts' hls/ffmpeg.m3u8
+for chunk in hls/c*.ts; do
+  n=${chunk#hls/c}
+  mv "$chunk" "h264-aac-pre-mkv-from1.${n%.ts}.ts"
+done
+rm -r hls
+
+# A seam: H.264 at 24 fps without B-frames, with AAC at 44.1 kHz starting 72.45 ms in, so the
+# frame stored at the 2 s keyframe's time is counted a fraction of a millisecond before it.
+# ffmpeg's copy from the start puts it before the keyframe; its copy from that keyframe, as
+# Melete restarts one, puts it after: h264-seam-mkv-from2.0.ts.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i 'testsrc2=size=64x48:rate=24:duration=3' -c:v libx264 -preset medium \
+  -crf 45 -bf 0 -g 24 seam-video.mkv
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i 'sine=frequency=440:sample_rate=44100:duration=3' -c:a aac -b:a 32k \
+  -ac 1 seam-audio.aac
+# shellcheck disable=SC2086
+ffmpeg $quiet -i seam-video.mkv -itsoffset 0.07245 -i seam-audio.aac -map 0:v -map 1:a -c copy \
+  h264-seam.mkv
+rm seam-video.mkv seam-audio.aac
+mkdir hls
+ffmpeg -hide_banner -nostdin -v error -y -copyts -noaccurate_seek -ss 2.000500 \
+  -i file:h264-seam.mkv -map 0:0 -map 0:1 -sn -dn -max_muxing_queue_size 2048 -c:v copy \
+  -bsf:v h264_mp4toannexb,dump_extra=freq=keyframe -c:a copy \
+  -bsf:a "noise=drop='lt(dts*tb,2.000000)'" -avoid_negative_ts disabled \
+  -hls_segment_options avoid_negative_ts=disabled -f hls -hls_time 0.001 -hls_list_size 0 \
+  -hls_segment_type mpegts -start_number 0 -hls_segment_filename 'hls/c%d.ts' hls/ffmpeg.m3u8
+mv hls/c0.ts h264-seam-mkv-from2.0.ts
+rm -r hls

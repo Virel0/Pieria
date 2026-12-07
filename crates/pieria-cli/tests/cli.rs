@@ -317,17 +317,37 @@ fn copies_from_a_later_keyframe_with_a_codec_delay_that_isnt_whole_ticks() {
     };
     let (whole, restarted) = (copy("codec-delay-0", "0"), copy("codec-delay-1", "1"));
     let _ = std::fs::remove_file(&input);
-    // The same packets but for the continuity counters, which start again in a restart.
-    let counters_cleared = |ts: &[u8]| -> Vec<u8> {
+    // The same video packets but for the continuity counters, which start again in a restart,
+    // and as many audio PES packets. The audio's times are counted again from the first frame
+    // after the keyframe, as ffmpeg's own restart counts them (`docs/decisions/remux.md`).
+    let packets = |ts: &[u8], pid: u16| -> Vec<Vec<u8>> {
         ts.chunks(188)
-            .flat_map(|p| {
+            .filter(|p| u16::from_be_bytes([p[1] & 0x1F, p[2]]) == pid)
+            .map(|p| {
                 let mut p = p.to_vec();
                 p[3] &= 0xF0;
                 p
             })
             .collect()
     };
-    assert_eq!(counters_cleared(&restarted), counters_cleared(&whole));
+    assert_eq!(packets(&restarted, 0x100), packets(&whole, 0x100));
+    let starts = |ts: &[u8]| {
+        packets(ts, 0x101)
+            .iter()
+            .filter(|p| p[1] & 0x40 != 0)
+            .count()
+    };
+    assert_eq!(starts(&restarted), starts(&whole));
+    // And the whole segment as ffmpeg's restart from that keyframe wrote it, without its
+    // service description table.
+    let ffmpeg = std::fs::read(file("pieria-remux", "h264-bframes-delay-from1.0.ts")).unwrap();
+    let ffmpeg: Vec<u8> = ffmpeg
+        .chunks(188)
+        .filter(|p| u16::from_be_bytes([p[1] & 0x1F, p[2]]) != 0x11)
+        .flatten()
+        .copied()
+        .collect();
+    assert!(restarted == ffmpeg, "ffmpeg's restart");
     let keys = pieria_probe::keyframes(restarted.as_slice(), &Limits::default(), Some(0)).unwrap();
     assert_eq!(keys.keyframes[0].pts_ns, 1_400_000_000 + 1_998_000_000);
 }

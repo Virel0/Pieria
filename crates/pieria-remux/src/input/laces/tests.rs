@@ -1,22 +1,17 @@
 use super::*;
 
-/// The times and durations a block's frames are handed on with, in milliseconds.
-fn place(laces: &mut Laces, frames: usize, block: Option<u64>) -> Vec<(i64, Option<u64>)> {
-    let mut got = Vec::new();
-    let mut each = |p: Packet| {
-        got.push((p.pts, p.duration));
-        Ok(ControlFlow::Continue(()))
-    };
-    for _ in 0..frames {
-        assert!(
-            laces
-                .push((1000, block, true), vec![0], &mut each)
-                .unwrap()
-                .is_continue()
-        );
-    }
-    assert!(laces.finish(&mut each).unwrap().is_continue());
-    got
+/// The times and durations a block's frames are given, in milliseconds, for a block at 1000.
+fn place(laces: &Laces, frames: u16, block: Option<u64>) -> Vec<(i64, Option<u64>)> {
+    (0..frames)
+        .map(|index| {
+            let lace = Lace {
+                index,
+                count: frames,
+            };
+            let (at, duration) = laces.place(lace, block).unwrap();
+            (1000 + i64::try_from(at).unwrap(), duration)
+        })
+        .collect()
 }
 
 // AAC at 48 kHz: a DefaultDuration of 21,333,333 ns, in a file counting milliseconds. The times
@@ -24,10 +19,10 @@ fn place(laces: &mut Laces, frames: usize, block: Option<u64>) -> Vec<(i64, Opti
 
 #[test]
 fn places_laced_frames_through_their_blocks_duration() {
-    let mut laces = Laces::new(Some(21_333_333), 1_000_000);
+    let laces = Laces::new(Some(21_333_333), 1_000_000);
     // BlockDuration 86 over 4 frames: 0, 21.5, 43, 64.5 ms, rounded down.
     assert_eq!(
-        place(&mut laces, 4, Some(86)),
+        place(&laces, 4, Some(86)),
         [
             (1000, Some(21)),
             (1021, Some(22)),
@@ -36,39 +31,39 @@ fn places_laced_frames_through_their_blocks_duration() {
         ]
     );
     // BlockDuration 100 over 3 frames.
-    let times: Vec<i64> = place(&mut laces, 3, Some(100))
-        .iter()
-        .map(|t| t.0)
-        .collect();
+    let times: Vec<i64> = place(&laces, 3, Some(100)).iter().map(|t| t.0).collect();
     assert_eq!(times, [1000, 1033, 1066]);
 }
 
 #[test]
 fn without_a_block_duration_8_frames_last_their_default_duration_added_up() {
     // 8 × 21.333 ms is 170 ms rounded down; ffprobe lists 0, 21, 42, 63, 85, 106, 127, 148.
-    let mut laces = Laces::new(Some(21_333_333), 1_000_000);
-    let got = place(&mut laces, 8, None);
+    let laces = Laces::new(Some(21_333_333), 1_000_000);
+    let got = place(&laces, 8, None);
     let times: Vec<i64> = got.iter().map(|t| t.0 - 1000).collect();
     assert_eq!(times, [0, 21, 42, 63, 85, 106, 127, 148]);
     assert_eq!(got[7].1, Some(22));
     // At 44.1 kHz, 23,219,955 ns: 185 ms for 8.
-    let mut laces = Laces::new(Some(23_219_955), 1_000_000);
-    let times: Vec<i64> = place(&mut laces, 8, None)
-        .iter()
-        .map(|t| t.0 - 1000)
-        .collect();
+    let laces = Laces::new(Some(23_219_955), 1_000_000);
+    let times: Vec<i64> = place(&laces, 8, None).iter().map(|t| t.0 - 1000).collect();
     assert_eq!(times, [0, 23, 46, 69, 92, 115, 138, 161]);
 }
 
 #[test]
+fn a_frame_alone_lasts_its_block_or_its_default_duration() {
+    let laces = Laces::new(Some(21_333_333), 1_000_000);
+    assert_eq!(place(&laces, 1, None), [(1000, Some(21))]);
+    assert_eq!(place(&laces, 1, Some(11)), [(1000, Some(11))]);
+    assert_eq!(place(&Laces::new(None, 1_000_000), 1, None), [(1000, None)]);
+}
+
+#[test]
 fn refuses_laced_frames_it_cant_place() {
-    let mut laces = Laces::new(None, 1_000_000);
-    let mut each = |_: Packet| Ok(ControlFlow::Continue(()));
-    for _ in 0..2 {
-        assert!(laces.push((0, None, true), vec![0], &mut each).is_ok());
-    }
-    assert!(laces.finish(&mut each).is_err());
-    // A block of one frame needs nothing more.
-    assert!(laces.push((0, None, true), vec![0], &mut each).is_ok());
-    assert!(laces.finish(&mut each).is_ok());
+    let laces = Laces::new(None, 1_000_000);
+    let lace = |index, count| Lace { index, count };
+    assert!(laces.place(lace(0, 2), None).is_err());
+    assert!(laces.place(lace(1, 2), None).is_err());
+    // A block of one frame needs nothing more, and a BlockDuration places laced frames.
+    assert!(laces.place(lace(0, 1), None).is_ok());
+    assert_eq!(laces.place(lace(1, 2), Some(40)).unwrap(), (20, Some(20)));
 }

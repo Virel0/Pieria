@@ -36,6 +36,8 @@ fn copy(name: &str, first: usize) -> (Placed, u32) {
         audio: Some(report.streams[1].id),
         reorder_frames: video.reorder_frames.unwrap(),
         frame_rate: video.frame_rate.unwrap(),
+        // Stored times, in milliseconds for Matroska, as the counts below give them.
+        audio_samples: None,
     };
     let (mkv, movie);
     let file = if name.ends_with(".mkv") {
@@ -146,6 +148,57 @@ fn hevc_with_open_groups_of_pictures_from_matroska() {
 #[test]
 fn hevc_with_open_groups_of_pictures_from_mp4() {
     check("hevc-open-gop.mp4", [21, 50, 27, 75], (25_328, 76_560));
+}
+
+#[test]
+fn places_laced_audio_through_its_blocks_duration_beside_video() {
+    // E-AC-3 at 44.1 kHz laced four frames to a block of 139 ms (4 × 34.83 ms, rounded down),
+    // the last four in a BlockGroup lasting 120 ms: ffprobe lists the frames at floor(k·B/4)
+    // into their block, not a DefaultDuration (34 ms) apart, in milliseconds after the codec
+    // delay.
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files/video-laced.mkv");
+    let source = std::fs::File::open(path).unwrap();
+    let limits = Limits::default();
+    let mkv = pieria_mkv::read(&source, &limits).unwrap();
+    let tracks = Tracks {
+        video: 1,
+        audio: Some(2),
+        reorder_frames: 2,
+        frame_rate: (24, 1),
+        audio_samples: None,
+    };
+    let mut audio = Vec::new();
+    each_packet(
+        &source,
+        &File::Matroska(&mkv),
+        &tracks,
+        None,
+        &limits,
+        |p| {
+            if p.role == Role::Audio {
+                audio.push((p.pts, p.duration));
+            }
+            Ok(ControlFlow::Continue(()))
+        },
+    )
+    .unwrap();
+    let first: Vec<i64> = audio.iter().take(8).map(|a| a.0).collect();
+    assert_eq!(first, [-6, 28, 63, 98, 134, 168, 203, 238]);
+    assert_eq!(
+        audio[..4].iter().map(|a| a.1).collect::<Vec<_>>(),
+        [Some(34), Some(35), Some(35), Some(35)]
+    );
+    let last: Vec<(i64, Option<u64>)> = audio[audio.len() - 5..].to_vec();
+    assert_eq!(
+        last,
+        [
+            (2328, Some(30)),
+            (2358, Some(30)),
+            (2388, Some(30)),
+            (2418, Some(30)),
+            (2467, Some(33))
+        ]
+    );
 }
 
 #[test]

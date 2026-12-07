@@ -5,7 +5,8 @@ hold it; clusters and the rest are stepped over by their size, and the seek head
 cluster of unknown size hides. Frames are handed out as their codec expects them: header
 stripping is undone, and frames and codec private data compressed with zlib are decompressed
 with `pieria-inflate`; tracks compressed with bzip2 or LZO, which RFC 9559 advises writers
-against, or encrypted, are refused.
+against, or encrypted, are refused. Each frame says where it sits among the frames laced into
+its block, so a reader can place it within the block's duration without holding the block.
 
 Why: matroska-demuxer is careful code (no unsafe, no unwrap, no panics) and permissively
 licensed, but vetted against Pieria's rules it fell short. It doesn't read attachments, which

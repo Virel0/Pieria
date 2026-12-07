@@ -74,3 +74,40 @@ fn a_track_counting_samples_moves_a_frame_a_sample_at_most() {
     let ticks = |s: i64| rescale(s, 44_100, 90_000);
     assert_eq!(got, [ticks(0), ticks(1024), ticks(2048), ticks(3080)]);
 }
+
+#[test]
+fn counts_on_a_clock_holding_both_milliseconds_and_samples() {
+    assert_eq!(counted_clock(1000, Some((44_100, 1024))), Some(441_000));
+    assert_eq!(counted_clock(1000, Some((48_000, 1024))), Some(48_000));
+    assert_eq!(counted_clock(48_000, Some((48_000, 1024))), Some(48_000));
+    assert_eq!(counted_clock(1000, None), None);
+    // No such clock fits 32 bits.
+    assert_eq!(counted_clock(4_000_000_007, Some((44_100, 1024))), None);
+}
+
+#[test]
+fn counts_a_copys_audio_on_the_counted_clock_and_keeps_its_stored_decode_time() {
+    // AAC at 44.1 kHz in milliseconds: -23 ms keeps its stored time, -1,014.3 samples on a
+    // clock of 441,000 ticks; the frame stored at 0 is counted 1,024 samples on, at 10, while
+    // its decode time stays 0, which places it among the segments.
+    let mut counted = Counted::new(1000, (44_100, 1024)).unwrap();
+    let packet = |pts: i64| Packet {
+        role: crate::Role::Audio,
+        pts,
+        dts: pts,
+        duration: Some(23),
+        keyframe: true,
+        data: Vec::new(),
+    };
+    let mut times = |pts: i64| {
+        let mut p = packet(pts);
+        counted.count(&mut p);
+        (p.pts, p.dts, p.duration)
+    };
+    assert_eq!(times(-23), (-10_143, -10_143, Some(10_143)));
+    assert_eq!(times(0), (100, 0, Some(10_143)));
+    // Kept: moved onto the clock, uncounted.
+    let mut p = packet(23);
+    counted.keep(&mut p);
+    assert_eq!((p.pts, p.dts), (10_143, 10_143));
+}
