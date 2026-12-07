@@ -159,6 +159,12 @@ impl Decoder {
         Ok((self.decode(payload)?, used))
     }
 
+    /// The SBR decoder, if the stream has SBR.
+    #[cfg(test)]
+    pub(crate) fn sbr_element(&self) -> Option<&sbr::Element> {
+        self.with_sbr.as_ref()
+    }
+
     /// The SBR data of the last frame read, in order.
     #[cfg(test)]
     pub(crate) fn sbr_data(&self) -> &[Fill] {

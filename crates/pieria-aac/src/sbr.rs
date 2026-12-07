@@ -27,6 +27,8 @@ mod whiten;
 
 pub use adjust::{AdjustSettings, Adjuster, Envelope, Limiter, envelope_energy, noise_ratio};
 pub use bands::{BandSettings, Bands, MAX_EDGES};
+#[cfg(test)]
+pub(crate) use decode::tests::subbands;
 pub use decode::{Element, OUTPUT};
 pub use grid::Borders;
 pub use patches::{Patch, Patches};

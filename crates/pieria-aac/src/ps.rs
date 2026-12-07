@@ -4,7 +4,10 @@
 //!
 //! - [`Reader`]: the parametric stereo data in a mono core's SBR extended data, read frame by
 //!   frame into each envelope's values (`docs/observations/aac-ps-syntax.md`).
+//! - [`hybrid`]: the hybrid bands the lowest QMF subbands split into, and the parameter band
+//!   each band follows (`docs/observations/aac-ps-hybrid.md`).
 
+pub mod hybrid;
 mod syntax;
 
 pub use syntax::{
