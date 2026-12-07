@@ -17,6 +17,8 @@ copy (status 5), its list not marked ended, as the host waits for every segment 
 `pieria remux` writes the segments into a folder as Melete's copy job expects them, with every
 packet's times, size and bytes equal to ffmpeg's copy (ffprobe's listing) apart from the
 containers' own framing:
+- Audio decoded before the copy's first keyframe goes in that keyframe's chunk, as ffmpeg's
+  first chunk holds it, rather than in a chunk of its own.
 - H.264 into MPEG-TS (`seg{n}.ts`) and HEVC into fMP4 (`init.mp4`, `seg{n}.m4s`) unless
   `--format` says otherwise, as Melete chooses; `pieria-ts`'s and `pieria-fmp4`'s writers make
   the bytes. A segment holds one fragment, or one run of transport packets, per keyframe, as

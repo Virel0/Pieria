@@ -58,6 +58,18 @@ fn check(source: &str, name: &str, starts: &str, from: usize) {
 }
 
 #[test]
+fn puts_audio_before_the_first_keyframe_in_its_chunk_as_ffmpeg_does() {
+    // H.264 decoded from 0 with AAC from -21 ms: ffmpeg's first chunk holds that audio, after
+    // the keyframe, rather than a chunk of its own before it.
+    check(
+        "h264-lead.mkv",
+        "h264-lead-mkv",
+        "0,1000000000,2000000000",
+        0,
+    );
+}
+
+#[test]
 fn counts_audio_in_samples_as_ffmpeg_does() {
     // AAC at 44.1 kHz in Matroska, stored in milliseconds: ffmpeg counts samples from the first
     // frame, and in its copy from a later keyframe, from the first frame after that keyframe.
