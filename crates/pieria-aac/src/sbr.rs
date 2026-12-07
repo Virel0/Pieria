@@ -3,7 +3,9 @@
 //! AudioToolbox decoders (`docs/decisions/mp3-and-aac-sources.md`).
 //!
 //! - [`Bands`]: the frequency bands a header sets up (`docs/observations/aac-sbr-bands.md`).
+//! - [`qmf`]: the analysis and synthesis filter banks (`docs/observations/aac-sbr-qmf.md`).
 
 mod bands;
+pub mod qmf;
 
 pub use bands::{BandSettings, Bands, MAX_EDGES};

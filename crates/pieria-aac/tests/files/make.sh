@@ -50,3 +50,7 @@ encode at-stereo-24k-sine aac_at 48k sine 24000 stereo
 encode at-3.0-32k-sine aac_at 96k sine 32000 3.0
 encode at-5.0-44k-noise aac_at 192k noise 44100 5.0
 encode at-7.1-48k-clicks aac_at 256k clicks 48000 '7.1(wide)'
+
+# sbr-qmf-core.aac and sbr-qmf-ffmpeg.f32: crafted frames and ffmpeg's SBR output for them,
+# written by the script that measures SBR's filter banks.
+(cd ../../src/tables && python3 sbr_qmf_measure.py)
