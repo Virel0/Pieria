@@ -75,6 +75,17 @@ impl<'a> Bits<'a> {
         Ok(self.read(1)? == 1)
     }
 
+    /// Reads `out.len()` bytes, from any bit position.
+    pub(crate) fn copy(&mut self, out: &mut [u8]) -> Result<(), Error> {
+        if self.left() < out.len().saturating_mul(8) {
+            return Err(self.truncated());
+        }
+        for b in out {
+            *b = self.read(8)? as u8;
+        }
+        Ok(())
+    }
+
     /// Moves to the next byte boundary of the frame.
     pub(crate) fn align(&mut self) -> Result<(), Error> {
         self.skip((8 - self.pos % 8) % 8)

@@ -55,6 +55,10 @@ encode at-7.1-48k-clicks aac_at 256k clicks 48000 '7.1(wide)'
 # written by the script that measures SBR's filter banks.
 (cd ../../src/tables && python3 sbr_qmf_measure.py)
 
+# sbr-adjust-ffmpeg.f32: ffmpeg's SBR output for crafted frames with two envelopes a frame, written
+# by the script that measures SBR's gains.
+(cd ../../src/tables && python3 sbr_adjust_measure.py)
+
 # sbr-noise-ffmpeg.f32: ffmpeg's SBR output for crafted frames with noise, written by the
 # script that measures SBR's noise.
 (cd ../../src/tables && python3 sbr_floor_measure.py)
@@ -62,3 +66,10 @@ encode at-7.1-48k-clicks aac_at 256k clicks 48000 '7.1(wide)'
 # sbr-sine-ffmpeg.f32: ffmpeg's SBR output for crafted frames with sinusoids, written by the
 # script that measures SBR's sinusoids.
 (cd ../../src/tables && python3 sbr_sine_measure.py)
+
+# HE-AAC (SBR, profile 4) from AudioToolbox, whose SBR data the SBR reader's tests read: the
+# output rate is twice the core's.
+encode at-he-mono-44k-chirp aac_at 32k chirp 44100 mono -profile:a 4
+encode at-he-stereo-48k-clicks aac_at 48k clicks 48000 stereo -profile:a 4
+encode at-he-stereo-32k-noise aac_at 32k noise 32000 stereo -profile:a 4
+encode at-he-stereo-24k-sine aac_at 24k sine 24000 stereo -profile:a 4
