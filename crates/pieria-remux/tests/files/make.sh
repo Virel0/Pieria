@@ -157,3 +157,45 @@ ffmpeg -hide_banner -nostdin -v error -y -copyts -noaccurate_seek -ss 2.128934 \
   -hls_segment_type mpegts -start_number 0 -hls_segment_filename 'hls/c%d.ts' hls/ffmpeg.m3u8
 mv hls/c0.ts h264-bframes-delay-from1.0.ts
 rm -r hls delay.mkv
+
+# Audio stored before a keyframe in its cluster, as a muxer that orders blocks by their times
+# does: h264-aac.mkv with the three AAC frames shown before each keyframe but decoded after it
+# moved before it by premove.py, and ffmpeg's copy from its second keyframe, as Melete restarts
+# one, which skips them: h264-aac-pre-mkv-from1.N.ts.
+python3 premove.py h264-aac.mkv h264-aac-pre.mkv 1 2 3
+mkdir hls
+ffmpeg -hide_banner -nostdin -v error -y -copyts -noaccurate_seek -ss 1.130934 \
+  -i file:h264-aac-pre.mkv -map 0:0 -map 0:1 -sn -dn -max_muxing_queue_size 2048 -c:v copy \
+  -bsf:v h264_mp4toannexb,dump_extra=freq=keyframe -c:a copy \
+  -bsf:a "noise=drop='lt(dts*tb,0.917000)'" -avoid_negative_ts disabled \
+  -hls_segment_options avoid_negative_ts=disabled -f hls -hls_time 0.001 -hls_list_size 0 \
+  -hls_segment_type mpegts -start_number 0 -hls_segment_filename 'hls/c%d.ts' hls/ffmpeg.m3u8
+for chunk in hls/c*.ts; do
+  n=${chunk#hls/c}
+  mv "$chunk" "h264-aac-pre-mkv-from1.${n%.ts}.ts"
+done
+rm -r hls
+
+# A seam: H.264 at 24 fps without B-frames, with AAC at 44.1 kHz starting 72.45 ms in, so the
+# frame stored at the 2 s keyframe's time is counted a fraction of a millisecond before it.
+# ffmpeg's copy from the start puts it before the keyframe; its copy from that keyframe, as
+# Melete restarts one, puts it after: h264-seam-mkv-from2.0.ts.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i 'testsrc2=size=64x48:rate=24:duration=3' -c:v libx264 -preset medium \
+  -crf 45 -bf 0 -g 24 seam-video.mkv
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i 'sine=frequency=440:sample_rate=44100:duration=3' -c:a aac -b:a 32k \
+  -ac 1 seam-audio.aac
+# shellcheck disable=SC2086
+ffmpeg $quiet -i seam-video.mkv -itsoffset 0.07245 -i seam-audio.aac -map 0:v -map 1:a -c copy \
+  h264-seam.mkv
+rm seam-video.mkv seam-audio.aac
+mkdir hls
+ffmpeg -hide_banner -nostdin -v error -y -copyts -noaccurate_seek -ss 2.000500 \
+  -i file:h264-seam.mkv -map 0:0 -map 0:1 -sn -dn -max_muxing_queue_size 2048 -c:v copy \
+  -bsf:v h264_mp4toannexb,dump_extra=freq=keyframe -c:a copy \
+  -bsf:a "noise=drop='lt(dts*tb,2.000000)'" -avoid_negative_ts disabled \
+  -hls_segment_options avoid_negative_ts=disabled -f hls -hls_time 0.001 -hls_list_size 0 \
+  -hls_segment_type mpegts -start_number 0 -hls_segment_filename 'hls/c%d.ts' hls/ffmpeg.m3u8
+mv hls/c0.ts h264-seam-mkv-from2.0.ts
+rm -r hls

@@ -30,7 +30,9 @@ pub struct Packet {
     pub role: Role,
     /// When it's shown, in its track's ticks on the file's timeline.
     pub pts: i64,
-    /// When it's decoded, likewise: as stored, or worked out for Matroska's video.
+    /// When it's decoded, likewise: as stored, or worked out for Matroska's video. Audio
+    /// counted in samples ([`Tracks::audio_samples`]) keeps its stored time here, which places
+    /// it among the segments; its counted time is the presentation time.
     pub dts: i64,
     /// How long it lasts in ticks, where the file says.
     pub duration: Option<u64>,
@@ -63,7 +65,8 @@ pub struct Tracks {
     /// frames all hold the same ([`audio_samples`](crate::audio_samples)). Its times are then
     /// counted in samples, as ffmpeg's copies count them (`docs/observations/ts-audio-only.md`),
     /// from the first audio frame read, on a clock holding both its stored ticks and its
-    /// samples. None keeps the stored times.
+    /// samples. None keeps the stored times. For MPEG-TS only: ffmpeg's fMP4 copies don't count
+    /// samples this way, and [`Fmp4`](crate::Fmp4) writes audio by its decode times.
     pub audio_samples: Option<(u32, i64)>,
 }
 
@@ -303,11 +306,6 @@ fn matroska<S: Source + ?Sized>(
         if video && skip_until.is_some() {
             if f.keyframe && skip_until == Some(timestamp) {
                 skip_until = None;
-                // ffmpeg's copy from a later keyframe reads from it on, and counts from the
-                // first audio frame after it.
-                if let Some(c) = counted.as_deref_mut() {
-                    c.restart();
-                }
             } else {
                 return Ok(ControlFlow::Continue(()));
             }
@@ -334,8 +332,13 @@ fn matroska<S: Source + ?Sized>(
                 keyframe: f.keyframe,
                 data: f.data,
             };
-            if let Some(c) = counted.as_deref_mut() {
-                c.count(&mut packet);
+            // ffmpeg's copy from a later keyframe reads from the keyframe on and counts from
+            // the first audio frame after it. Audio stored before the keyframe in its cluster,
+            // which that copy skips, keeps its stored times here.
+            match counted.as_deref_mut() {
+                Some(c) if skip_until.is_some() => c.keep(&mut packet),
+                Some(c) => c.count(&mut packet),
+                None => {}
             }
             each(packet)?
         };

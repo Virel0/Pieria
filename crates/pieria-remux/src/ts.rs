@@ -76,10 +76,12 @@ impl Ts {
             (0, video_clock, &chunk.video),
             (1, audio_clock, &chunk.audio),
         ] {
-            frames.extend(
-                list.iter()
-                    .map(|f| (stream, at(f.pts, clock), at(f.dts, clock), f)),
-            );
+            // Audio is decoded when it's shown: its decode time may be the stored one, beside a
+            // presentation time counted in samples (`Tracks::audio_samples`).
+            frames.extend(list.iter().map(|f| {
+                let dts = if stream == 1 { f.pts } else { f.dts };
+                (stream, at(f.pts, clock), at(dts, clock), f)
+            }));
         }
         // A stable sort keeps each track's own order; a tie puts the video first.
         frames.sort_by_key(|&(stream, _, dts, _)| (dts, stream));

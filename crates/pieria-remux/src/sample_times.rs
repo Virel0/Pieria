@@ -126,19 +126,22 @@ impl Counted {
         })
     }
 
-    /// Moves `packet`'s times and duration onto the clock, its time counted in samples.
+    /// Moves `packet` onto the clock, its presentation time counted in samples. Its decode time
+    /// stays the stored one, which places it among the segments, so a copy from a later
+    /// keyframe, which counts again, puts every frame in the segment a copy from the start does.
     pub(crate) fn count(&mut self, packet: &mut Packet) {
         let pts = self.times.next(packet.pts);
-        let wide = |t: i64| t.saturating_mul(self.factor);
-        packet.dts = pts.saturating_add(wide(packet.dts.saturating_sub(packet.pts)));
+        self.keep(packet);
         packet.pts = pts;
-        let factor = u64::try_from(self.factor).unwrap_or(1);
-        packet.duration = packet.duration.map(|d| d.saturating_mul(factor));
     }
 
-    /// Counts again from the next frame, which keeps its stored time.
-    pub(crate) fn restart(&mut self) {
-        self.times.next = None;
+    /// Moves `packet` onto the clock with its stored times, uncounted.
+    pub(crate) fn keep(&self, packet: &mut Packet) {
+        let wide = |t: i64| t.saturating_mul(self.factor);
+        packet.pts = wide(packet.pts);
+        packet.dts = wide(packet.dts);
+        let factor = u64::try_from(self.factor).unwrap_or(1);
+        packet.duration = packet.duration.map(|d| d.saturating_mul(factor));
     }
 }
 

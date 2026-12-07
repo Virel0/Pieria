@@ -46,3 +46,7 @@ previous build was already faster on every one of these jobs (those two pages).
   and CPU time within one 10 ms step on Linux.
 - Peak memory of the threaded copies varies from run to run with how far reading gets ahead;
   neither build is consistently higher.
+- After the change that decides audio's segments by stored times and caps a last fMP4 sample's
+  duration, the x86-64 runs were repeated the same way: the AC-3 film 66.5 ms before and
+  41.2 ms after, Big Buck Bunny into MPEG-TS 119.1 and 118.8 ms, Sintel into MPEG-TS 459 and
+  458 ms and into fMP4 383 and 381 ms, with the same CPU time and peaks within 1%.

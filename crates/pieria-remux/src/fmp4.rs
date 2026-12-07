@@ -119,9 +119,13 @@ impl Fmp4 {
             let end = at(f
                 .dts
                 .saturating_add(i64::try_from(f.duration).unwrap_or(i64::MAX)));
+            // A duration longer than a sample can hold is cut to the most it can: only a
+            // track's last frame takes its duration from the file, and its BlockDuration may
+            // say anything.
+            let duration = end.saturating_sub(dts).clamp(0, i64::from(u32::MAX));
             samples.push(pieria_fmp4::Sample {
                 data: &f.data,
-                duration: u32::try_from(end.saturating_sub(dts)).map_err(|_| out_of_range())?,
+                duration: u32::try_from(duration).unwrap_or(u32::MAX),
                 composition_offset: i32::try_from(at(f.pts).saturating_sub(dts))
                     .map_err(|_| out_of_range())?,
                 sync: f.keyframe,
@@ -340,3 +344,6 @@ fn mp4_audio(codec: &Codec, entry: &pieria_mp4::Entry) -> Result<AudioCodec, Err
         _ => return Err(unsupported("copying audio fMP4 can't carry")),
     })
 }
+
+#[cfg(test)]
+mod tests;

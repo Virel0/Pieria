@@ -1,7 +1,7 @@
 //! Runs `pieria remux` with video into MPEG-TS on files `pieria-remux`'s `tests/files/make.sh`
 //! made, every keyframe a start, from the start and from a later keyframe, and checks each
 //! segment against the chunk ffmpeg's HLS muxer made of the same file with Melete's copy
-//! options, byte for byte.
+//! options, byte for byte; and that a copy into fMP4 keeps the audio's stored times.
 
 #![allow(
     clippy::unwrap_used,
@@ -81,4 +81,153 @@ fn places_laced_audio_as_ffmpeg_does() {
 fn writes_und_for_an_mp4_track_that_says_so() {
     // The audio track's language is `und`: ffmpeg's program map carries it.
     check("h264-bframes.mp4", "h264-bframes-mp4", "0,2000000000", 0);
+}
+
+/// Copies `source` from segment `from`, every keyframe in `starts` a start, and gives each
+/// segment written, by number.
+fn segments(source: &str, starts: &str, from: usize) -> Vec<Vec<u8>> {
+    let dir = std::env::temp_dir().join(format!(
+        "pieria-remux-ts-{}-{source}-{from}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = file(source);
+    let out = Command::new(env!("CARGO_BIN_EXE_pieria"))
+        .args(["remux".as_ref(), path.as_os_str(), dir.as_os_str()])
+        .args(["--video", "0", "--audio", "1", "--starts", starts])
+        .args(["--from", &from.to_string()])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{source}: {:?}", out.stderr);
+    let all = (0..starts.split(',').count())
+        .map(|n| std::fs::read(dir.join(format!("seg{n}.ts"))).unwrap_or_default())
+        .collect();
+    let _ = std::fs::remove_dir_all(&dir);
+    all
+}
+
+/// The audio's bytes (packet ID 0x101) in a segment, its PES headers left out: its frames.
+fn audio_frames(ts: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for p in ts.chunks(188) {
+        if u16::from_be_bytes([p[1] & 0x1F, p[2]]) != 0x101 {
+            continue;
+        }
+        let mut at = 4;
+        if p[3] & 0x20 != 0 {
+            at += 1 + usize::from(p[4]);
+        }
+        if p[1] & 0x40 != 0 {
+            at += 9 + usize::from(p[at + 8]);
+        }
+        out.extend_from_slice(&p[at..]);
+    }
+    out
+}
+
+/// The presentation time of a segment's first audio PES packet, in 90 kHz ticks.
+fn first_audio_time(ts: &[u8]) -> u64 {
+    let p = ts
+        .chunks(188)
+        .find(|p| u16::from_be_bytes([p[1] & 0x1F, p[2]]) == 0x101 && p[1] & 0x40 != 0)
+        .unwrap();
+    let at = 4 + if p[3] & 0x20 != 0 {
+        1 + usize::from(p[4])
+    } else {
+        0
+    };
+    let t = &p[at + 9..at + 14];
+    (u64::from(t[0] >> 1) & 7) << 30
+        | u64::from(t[1]) << 22
+        | u64::from(t[2] >> 1) << 15
+        | u64::from(t[3]) << 7
+        | u64::from(t[4] >> 1)
+}
+
+#[test]
+fn a_restart_puts_every_audio_frame_where_the_copy_from_the_start_does() {
+    // The frame stored at the 2 s keyframe's time, counted a fraction of a millisecond before
+    // it: segments are chosen by stored times, so both copies put it after the keyframe, once.
+    // ffmpeg's copy from the start puts it before, and its restart after, which repeats it.
+    let starts = "0,1000000000,2000000000";
+    let whole = segments("h264-seam.mkv", starts, 0);
+    let restarted = segments("h264-seam.mkv", starts, 2);
+    assert_eq!(audio_frames(&restarted[2]), audio_frames(&whole[2]));
+    // The restart is ffmpeg's own, byte for byte.
+    check("h264-seam.mkv", "h264-seam-mkv-from2", starts, 2);
+}
+
+#[test]
+fn a_restart_keeps_audio_stored_before_its_keyframe_at_its_stored_time() {
+    // Three AAC frames stored before the 1 s keyframe in its cluster, decoded after it (929,
+    // 952 and 975 ms): ffmpeg's restart skips them, leaving a gap; Pieria's keeps them, as the
+    // copy from the start does, at their stored times, and counts from the frame after the
+    // keyframe as ffmpeg does, so the next chunk equals ffmpeg's but for continuity counters.
+    let starts = "0,1000000000,2000000000";
+    let whole = segments("h264-aac-pre.mkv", starts, 0);
+    let restarted = segments("h264-aac-pre.mkv", starts, 1);
+    assert_eq!(audio_frames(&restarted[1]), audio_frames(&whole[1]));
+    assert_eq!(first_audio_time(&restarted[1]), 126_000 + 929 * 90);
+    let counters_cleared = |ts: &[u8]| -> Vec<u8> {
+        ts.chunks(188)
+            .filter(|p| u16::from_be_bytes([p[1] & 0x1F, p[2]]) != 0x11)
+            .flat_map(|p| {
+                let mut p = p.to_vec();
+                p[3] &= 0xF0;
+                p
+            })
+            .collect()
+    };
+    let ffmpeg = std::fs::read(file("h264-aac-pre-mkv-from1.1.ts")).unwrap();
+    assert!(counters_cleared(&restarted[2]) == counters_cleared(&ffmpeg));
+    let ffmpeg_first = std::fs::read(file("h264-aac-pre-mkv-from1.0.ts")).unwrap();
+    assert!(audio_frames(&ffmpeg_first).len() < audio_frames(&restarted[1]).len());
+}
+
+#[test]
+fn keeps_stored_audio_times_in_fmp4() {
+    // AAC at 44.1 kHz in Matroska, copied into fMP4: ffmpeg's fMP4 copies don't count samples
+    // as its MPEG-TS copies do, so every audio sample is shown at its stored millisecond, less
+    // the codec delay rounded to the millisecond, in ticks of 1/44,100 s and 10 s on.
+    let dir = std::env::temp_dir().join(format!("pieria-remux-ts-{}-fmp4", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = file("h264-aac.mkv");
+    let out = Command::new(env!("CARGO_BIN_EXE_pieria"))
+        .args(["remux".as_ref(), path.as_os_str(), dir.as_os_str()])
+        .args(["--video", "0", "--audio", "1", "--format", "fmp4"])
+        .args([
+            "--starts",
+            "0,1000000000,2000000000",
+            "--offset-ms",
+            "10000",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{:?}", out.stderr);
+    let mut whole = std::fs::read(dir.join("init.mp4")).unwrap();
+    for n in 0..3 {
+        whole.extend(std::fs::read(dir.join(format!("seg{n}.m4s"))).unwrap());
+    }
+    let limits = pieria_core::Limits::default();
+    let movie = pieria_mp4::read(whole.as_slice(), &limits).unwrap();
+    let mut written = Vec::new();
+    pieria_mp4::each_sample(whole.as_slice(), &movie, &[2], None, &limits, |s| {
+        written.push(s.sample.presentation_time);
+        Ok(std::ops::ControlFlow::Continue(()))
+    })
+    .unwrap();
+    let source = std::fs::File::open(&path).unwrap();
+    let mkv = pieria_mkv::read(&source, &limits).unwrap();
+    let delay_ms = i64::try_from((mkv.tracks[1].codec_delay_ns + 500_000) / 1_000_000).unwrap();
+    let mut stored = Vec::new();
+    pieria_mkv::each_frame(&source, &mkv, &[2], None, &limits, |f| {
+        // Milliseconds in 44.1 kHz ticks are whole for even ones, and halves round away from 0.
+        let ms = f.timestamp - delay_ms;
+        stored.push((ms * 441 + ms.signum() * 5) / 10 + 441_000);
+        Ok(std::ops::ControlFlow::Continue(()))
+    })
+    .unwrap();
+    assert_eq!(written.len(), stored.len());
+    assert!(written == stored, "audio times");
+    let _ = std::fs::remove_dir_all(&dir);
 }
