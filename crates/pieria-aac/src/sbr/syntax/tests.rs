@@ -109,7 +109,7 @@ fn a_single_channel() {
         two_envelopes(w, true);
         w.put(0, 1);
     });
-    let p = read(&data, false, RATE, None).unwrap();
+    let p = read(&data, false, RATE, &mut None).unwrap();
     let setup = p.setup.unwrap();
     assert!(setup.header.three_db);
     assert_eq!(setup.bands.high().len(), 13);
@@ -137,11 +137,11 @@ fn a_single_channel() {
         two_envelopes(w, true);
         w.put(1, 1).put(0xff, 8);
     });
-    let q = read(&next, false, RATE, Some(&setup)).unwrap();
+    let q = read(&next, false, RATE, &mut Some(setup)).unwrap();
     assert!(q.setup.is_none());
     check_two_envelopes(&q.channels[0]);
     assert!(q.extended);
-    assert_eq!(read(&next, false, RATE, None).ok(), None);
+    assert_eq!(read(&next, false, RATE, &mut None).ok(), None);
 }
 
 /// The header's defaults, and the reserved bits after the first flag: 4 in a single
@@ -155,7 +155,7 @@ fn defaults_and_reserved_bits() {
         two_envelopes(w, false);
         w.put(0, 1);
     });
-    let p = read(&data, false, RATE, None).unwrap();
+    let p = read(&data, false, RATE, &mut None).unwrap();
     let h = p.setup.unwrap().header;
     assert_eq!(
         (
@@ -208,7 +208,7 @@ fn one_envelope_steps() {
             across_frequency(w, &NOISE_FREQUENCY, 5, &NOISE_VALUES);
             w.put(0, 1).put(0, 1);
         });
-        let p = read(&data, false, RATE, None).unwrap();
+        let p = read(&data, false, RATE, &mut None).unwrap();
         let c = &p.channels[0];
         assert_eq!(c.grid.class, class as u8);
         assert_eq!(c.grid.envelopes, 1);
@@ -261,7 +261,7 @@ fn variable_grids() {
             }
             w.put(0, 1).put(0, 1);
         });
-        let p = read(&data, false, RATE, None).unwrap();
+        let p = read(&data, false, RATE, &mut None).unwrap();
         let g = p.channels[0].grid;
         assert_eq!((g.class, g.envelopes, g.pointer), (class as u8, n, 1));
         let high: Vec<usize> = (0..n).filter(|&e| g.high_resolution[e]).collect();
@@ -310,7 +310,7 @@ fn a_pair_apart() {
         w.put(1, 1).put(0b1000_0000_0001, 12).put(0, 1);
         w.put(0, 1);
     });
-    let p = read(&data, true, RATE, None).unwrap();
+    let p = read(&data, true, RATE, &mut None).unwrap();
     assert!(!p.coupled);
     assert_eq!(p.count, 2);
     check_two_envelopes(&p.channels[0]);
@@ -360,7 +360,7 @@ fn a_coupled_pair() {
             w.put(0, 1).put(1, 1).put(0b1000_0000_0001, 12);
             w.put(0, 1);
         });
-        let p = read(&data, true, RATE, None).unwrap();
+        let p = read(&data, true, RATE, &mut None).unwrap();
         assert!(p.coupled);
         let [first, second] = &p.channels;
         assert_eq!(first.envelopes[0][..12], LEVELS);
@@ -384,13 +384,18 @@ fn a_check_value() {
     w.put(0, 1).put(0, 2).put(1, 2).put(1, 1);
     two_envelopes(&mut w, true);
     w.put(0, 1);
-    let p = read(&w.bytes(), false, RATE, None).unwrap();
+    let p = read(&w.bytes(), false, RATE, &mut None).unwrap();
     check_two_envelopes(&p.channels[0]);
 }
 
 #[test]
 fn refusals() {
-    let invalid = |data: &[u8]| matches!(read(data, false, RATE, None), Err(Error::Invalid { .. }));
+    let invalid = |data: &[u8]| {
+        matches!(
+            read(data, false, RATE, &mut None),
+            Err(Error::Invalid { .. })
+        )
+    };
     // Eight envelopes in a fixed grid, six in a variable one.
     let eight = payload(|w| {
         header(w, true, None, None);
@@ -427,9 +432,169 @@ fn refusals() {
         w.put(0, 1).put(0, 2).put(1, 2).put(1, 1);
     });
     assert!(matches!(
-        read(&short, false, RATE, None),
+        read(&short, false, RATE, &mut None),
         Err(Error::Truncated { .. })
     ));
+}
+
+/// A single channel's frame of two envelopes, laid out for `noise_bands` noise bands, every
+/// value across frequency.
+fn plain_frame(w: &mut Writer, noise_bands: usize) {
+    w.put(0, 1).put(0, 2).put(1, 2).put(1, 1);
+    w.put(0b00, 2).put(0b00, 2);
+    for b in 0..noise_bands {
+        w.put(3 - b as u32 % 4, 2);
+    }
+    for _ in 0..2 {
+        across_frequency(w, &ENVELOPE_3_FREQUENCY, 6, &LEVELS);
+    }
+    for _ in 0..2 {
+        across_frequency(w, &NOISE_FREQUENCY, 5, &[9, 1, -1, 2][..noise_bands]);
+    }
+    w.put(0, 1).put(0, 1);
+}
+
+/// ffmpeg decodes no SBR after a frame it refuses until a header comes, and the refused
+/// frame's own header leaves no trace (`aac-sbr-syntax.md`, "After a refused frame").
+#[test]
+fn a_refused_frame_clears_the_setup() {
+    // A: a bare header, 3 noise bands.
+    let a = payload(|w| {
+        header(w, true, None, None);
+        plain_frame(w, 3);
+    });
+    let mut setup = None;
+    read(&a, false, RATE, &mut setup).unwrap();
+    let first = setup.unwrap();
+    assert_eq!(first.bands.noise().len(), 4);
+    // B: a header of 4 noise bands, then eight envelopes, which ffmpeg refuses.
+    let b = payload(|w| {
+        header(w, true, Some([2, 1, 3]), None);
+        w.put(0, 1).put(0, 2).put(3, 2).put(1, 1);
+        zeros(w, 200);
+    });
+    assert!(read(&b, false, RATE, &mut setup).is_err());
+    assert_eq!(setup, None);
+    // C: no header, laid out for B's 4 noise bands: refused, as ffmpeg decodes it without
+    // SBR, and so is a frame laid out for A's.
+    let c = payload(|w| {
+        w.put(0, 1);
+        plain_frame(w, 4);
+    });
+    assert!(read(&c, false, RATE, &mut setup).is_err());
+    let after = payload(|w| {
+        w.put(0, 1);
+        plain_frame(w, 3);
+    });
+    assert!(read(&after, false, RATE, &mut setup).is_err());
+    assert_eq!(setup, None);
+    // The next header brings SBR back, and later frames read with it.
+    let again = payload(|w| {
+        header(w, true, Some([2, 1, 3]), None);
+        plain_frame(w, 4);
+    });
+    let p = read(&again, false, RATE, &mut setup).unwrap();
+    assert_eq!(p.channels[0].inverse_filtering[..4], [3, 2, 1, 0]);
+    assert_eq!(p.channels[0].noise[1][..4], [9, 1, -1, 2]);
+    let q = read(&c, false, RATE, &mut setup).unwrap();
+    assert_eq!(q.channels[0].envelopes[1][..12], LEVELS);
+    assert_eq!(setup.unwrap().bands.noise().len(), 5);
+    // A frame refused without a header clears the setup too.
+    let headerless = payload(|w| {
+        w.put(0, 1).put(0, 1).put(0, 2).put(3, 2).put(1, 1);
+        zeros(w, 200);
+    });
+    assert!(read(&headerless, false, RATE, &mut setup).is_err());
+    assert_eq!(setup, None);
+    // Another extension type isn't SBR data, and leaves the setup alone.
+    let mut kept = Some(first);
+    assert!(read(&[0xc0], false, RATE, &mut kept).is_err());
+    assert_eq!(kept, Some(first));
+}
+
+/// A single channel's frame of one envelope whose noise floor's raw value is `raw`.
+fn noise_raw(raw: u32) -> Vec<u8> {
+    payload(|w| {
+        header(w, true, None, None);
+        w.put(0, 1).put(0, 2).put(0, 2).put(0, 1);
+        w.put(0, 2).put(0, 6);
+        across_frequency(w, &ENVELOPE_1_5_FREQUENCY, 7, &[40, 0, 0, 0, 0, 0]);
+        w.put(raw, 5).put(0, 2).put(0, 2);
+        w.put(0, 1).put(0, 1);
+    })
+}
+
+/// A coupled pair's frame of one envelope whose noise floor balance's raw value is `raw`.
+fn balance_raw(raw: u32) -> Vec<u8> {
+    payload(|w| {
+        header(w, true, None, None);
+        w.put(0, 1).put(1, 1);
+        w.put(0, 2).put(0, 2).put(0, 1);
+        w.put(0, 2).put(0, 2).put(0, 6);
+        across_frequency(w, &ENVELOPE_1_5_FREQUENCY, 7, &[40, 0, 0, 0, 0, 0]);
+        across_frequency(w, &NOISE_FREQUENCY, 5, &[9, 0, 0]);
+        across_frequency(w, &BALANCE_1_5_FREQUENCY, 6, &[12, 0, 0, 0, 0, 0]);
+        across_frequency(w, &BALANCE_3_FREQUENCY, 5, &[raw as i8, 0, 0]);
+        w.put(0, 1).put(0, 1).put(0, 1);
+    })
+}
+
+#[test]
+fn raw_values_ffmpeg_refuses() {
+    let refused = |data: &[u8], pair| {
+        matches!(
+            read(data, pair, RATE, &mut None),
+            Err(Error::Invalid {
+                what: "an SBR raw value ffmpeg refuses",
+                ..
+            })
+        )
+    };
+    let p = read(&noise_raw(30), false, RATE, &mut None).unwrap();
+    assert_eq!(p.channels[0].noise[0][..3], [30, 0, 0]);
+    assert!(p.left < 8, "{}", p.left);
+    assert!(refused(&noise_raw(31), false));
+    let p = read(&balance_raw(15), true, RATE, &mut None).unwrap();
+    assert!(p.coupled);
+    assert_eq!(p.channels[1].noise[0][..3], [15, 0, 0]);
+    assert!(p.left < 8, "{}", p.left);
+    for raw in [16, 31] {
+        assert!(refused(&balance_raw(raw), true), "{raw}");
+    }
+}
+
+/// Headers ffmpeg refuses that `Bands` takes: a range of more copies than SBR takes, and more
+/// than five noise bands (`aac-sbr-patches.md`, `aac-sbr-syntax.md`).
+#[test]
+fn headers_ffmpeg_refuses() {
+    let make = |start, stop, alter_scale, noise_bands| {
+        let bands = BandSettings {
+            start,
+            stop,
+            crossover: 0,
+            frequency_scale: 0,
+            alter_scale,
+            noise_bands,
+        };
+        let adjust = AdjustSettings {
+            limiter_bands: 2,
+            limiter_gains: 2,
+            interpolation: true,
+            smoothing: false,
+        };
+        assert!(Bands::new(RATE, &bands).is_ok());
+        Setup::new(
+            RATE,
+            Header {
+                three_db: true,
+                bands,
+                adjust,
+            },
+        )
+    };
+    assert!(make(0, 7, true, 0).is_err());
+    assert_eq!(make(0, 0, false, 3).unwrap().bands.noise().len(), 6);
+    assert!(make(0, 2, false, 3).is_err());
 }
 
 /// Every SBR payload of AudioToolbox's HE-AAC files reads to within its fill element's last
@@ -460,12 +625,9 @@ fn apple_frames() {
             let frame = &data[at + h.header_size..at + h.frame_length];
             decoder.read_frame(&mut Bits::new(frame)).unwrap();
             for fill in decoder.sbr_data() {
-                let p = read(&fill.bytes[..fill.len], fill.pair, rate, setup.as_ref()).unwrap();
+                let p = read(&fill.bytes[..fill.len], fill.pair, rate, &mut setup).unwrap();
                 assert!(p.left < 8, "{} bits left", p.left);
-                if let Some(s) = p.setup {
-                    setup = Some(s);
-                    headers += 1;
-                }
+                headers += usize::from(p.setup.is_some());
                 for c in &p.channels[..p.count] {
                     classes[usize::from(c.grid.class)] += 1;
                 }

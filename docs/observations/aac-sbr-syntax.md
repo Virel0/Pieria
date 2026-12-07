@@ -8,8 +8,8 @@ transcription of it or any decoder's source. The model that wrote this had met d
 the layout in its training and used them only to choose what to try.
 
 `crates/pieria-aac/src/tables/sbr_layout_measure.py` makes every check below and measures the
-one new code book; it takes about 25 seconds, and a second run printed the same and wrote the
-same file.
+one new code book; it takes about a minute and a half, and a second run printed the same and
+wrote the same file.
 
 ## The method
 
@@ -100,6 +100,39 @@ zeros, to the fill element's end: both decoders decode the frames as without the
 for 1 to 35 bytes. Neither reads past the element, so where the extended data ends doesn't show;
 parametric stereo is what reads it.
 
+## Raw values and headers ffmpeg refuses
+
+- **Noise floors:** in a single channel's frames of flat noise floors, ffmpeg takes raw values
+  0 to 30 and refuses 31 ("noise_facs_q 31 is invalid"), as `aac-sbr-tables.md` saw;
+  AudioToolbox decodes 31. A coupled pair's noise floor balances stop at 15 (above).
+- **Noise bands:** ffmpeg refuses a header that sets up more than five noise bands ("Too many
+  noise floor scale factors"). Of the headers the bands rules take (`aac-sbr-bands.md`,
+  `aac-sbr-patches.md`) at every core rate, 1,601 set up six to eight noise bands, and ffmpeg
+  refused every one; it took all 400 drawn at random from the 6,917 of five.
+- **Copies:** `aac-sbr-patches.md` saw ffmpeg refuse every header of more than six copies at
+  frequency scale 0. At every core rate and frequency scale the rules give 125 such headers, and
+  ffmpeg refused every one: 121 with "Too many patches", 4 for their six noise bands first.
+
+The observations found no limit in ffmpeg on the raw values of envelope levels or balances
+(`aac-sbr.md`, "Envelope values" and "A coupled channel pair").
+
+## After a refused frame
+
+Frame A has a bare header, so three noise bands, and data both decoders take; frame B is
+refused; the five frames after it carry no header, and are laid out for A's header in one
+stream and for a header of four noise bands in another. B was refused nine ways: eight
+envelopes, a raw noise floor of 31 or data running past the element, each with no header and
+with a header of four noise bands, and three headers whose bands ffmpeg refuses.
+
+- **ffmpeg** decodes the later frames as frames without SBR data, whichever header they are
+  laid out for, in all nine cases: SBR stays off until a header comes. A header in the next
+  frame brings it back. B's own header leaves no trace: frames carrying it again after B's
+  eight envelopes decode the same whether B carried it or not.
+- **AudioToolbox** also decodes the frames after a refused header, and after B's eight
+  envelopes or data past the element without a header, as without SBR data. After B carrying a
+  header, the frames laid out for that header decoded otherwise than without SBR data in all
+  three cases, and after eight envelopes as if B's header had come again.
+
 ## Apple's frames
 
 `crates/pieria-aac/tests/files/` holds four HE-AAC files from Apple's encoder (`make.sh`): mono
@@ -152,4 +185,37 @@ across frequency with BALANCE_1_5_FREQUENCY: frames decoding as across time: 1 o
 across frequency with NOISE_FREQUENCY: frames decoding as across time: 0 of 3
 two envelopes, 1.5 dB header: codewords decoding unlike their values: 0 of 25
 two envelopes, 3 dB header: codewords decoding unlike their values: 0 of 25
+noise floors, raw values ffmpeg takes: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]
+headers the bands rules take, by noise bands: [(1, 194985), (2, 62514), (3, 40958), (4, 18613), (5, 6917), (6, 1448), (7, 149), (8, 4)]
+noise bands, refused by ffmpeg for them: (bands, refused): headers: [((5, False), 400), ((6, True), 1448), ((7, True), 149), ((8, True), 4)]
+headers of more copies than ffmpeg takes, every frequency scale: 125; ffmpeg says: [('Too many noise floor scale factors', 4), ('Too many patches', 121)]
+refused frame, no header, eight envelopes (ffmpeg: 'Invalid bitstream, too many SBR envelopes in FIXFIX type SBR frame: 8'):
+    later frames without a header decode as without SBR data: ffmpeg True, True; AudioToolbox True, True
+    a header in the next frame brings SBR back: ffmpeg True
+refused frame, no header, a raw noise floor of 31 (ffmpeg: 'noise_facs_q 33 is invalid'):
+    later frames without a header decode as without SBR data: ffmpeg True, True; AudioToolbox False, False
+    a header in the next frame brings SBR back: ffmpeg True
+refused frame, no header, data past the element (ffmpeg: 'Expected to read 30 SBR bytes actually read 31.'):
+    later frames without a header decode as without SBR data: ffmpeg True, True; AudioToolbox True, True
+    a header in the next frame brings SBR back: ffmpeg True
+refused frame, B's header, eight envelopes (ffmpeg: 'Invalid bitstream, too many SBR envelopes in FIXFIX type SBR frame: 8'):
+    later frames without a header decode as without SBR data: ffmpeg True, True; AudioToolbox False, False
+    a header in the next frame brings SBR back: ffmpeg True
+refused frame, B's header, a raw noise floor of 31 (ffmpeg: 'noise_facs_q 33 is invalid'):
+    later frames without a header decode as without SBR data: ffmpeg True, True; AudioToolbox True, False
+    a header in the next frame brings SBR back: ffmpeg True
+refused frame, B's header, data past the element (ffmpeg: 'Expected to read 35 SBR bytes actually read 36.'):
+    later frames without a header decode as without SBR data: ffmpeg True, True; AudioToolbox False, False
+    a header in the next frame brings SBR back: ffmpeg True
+refused frame, a header of start 15 stop 0 (ffmpeg: 'Invalid bitstream, too many QMF subbands: -10'):
+    later frames without a header decode as without SBR data: ffmpeg True, True; AudioToolbox True, True
+    a header in the next frame brings SBR back: ffmpeg True
+refused frame, a header of start 0 stop 14 (ffmpeg: 'Invalid vDk0[1]: 0'):
+    later frames without a header decode as without SBR data: ffmpeg True, True; AudioToolbox True, True
+    a header in the next frame brings SBR back: ffmpeg True
+refused frame, a header of start 15 stop 15 (ffmpeg: 'Invalid bitstream, too many QMF subbands: 33'):
+    later frames without a header decode as without SBR data: ffmpeg True, True; AudioToolbox True, True
+    a header in the next frame brings SBR back: ffmpeg True
+B's header in the refused frame changes nothing when it comes again in the next: ffmpeg True, AudioToolbox True
+AudioToolbox decodes later frames without a header as if B's header came again: True
 ```

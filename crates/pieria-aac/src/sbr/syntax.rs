@@ -5,7 +5,7 @@
 
 use pieria_core::Error;
 
-use super::{AdjustSettings, BandSettings, Bands};
+use super::{AdjustSettings, BandSettings, Bands, Patches};
 use crate::bits::Bits;
 
 mod values;
@@ -23,6 +23,8 @@ pub const EXTENSIONS: [u8; 2] = [13, 14];
 pub const MAX_FILL: usize = 269;
 /// The bits of the check value extension type 14 starts with.
 const CHECK_BITS: usize = 10;
+/// The most noise bands a header may set up: ffmpeg refuses more.
+const MAX_NOISE_BANDS: usize = 5;
 
 /// What an SBR header sets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,13 +49,19 @@ pub struct Setup {
 }
 
 impl Setup {
-    /// The setup `header` makes at core sample rate index `rate`; refused where [`Bands`]
-    /// refuses it.
+    /// The setup `header` makes at core sample rate index `rate`. Refused, as ffmpeg refuses
+    /// the header: bands [`Bands`] refuses, a range of more copies than [`Patches`] takes, and
+    /// more than five noise bands.
     pub fn new(rate: usize, header: Header) -> Result<Self, Error> {
-        Ok(Self {
-            header,
-            bands: Bands::new(rate, &header.bands)?,
-        })
+        let bands = Bands::new(rate, &header.bands)?;
+        Patches::new(rate, &bands)?;
+        if bands.noise().len() > MAX_NOISE_BANDS + 1 {
+            return Err(Error::Invalid {
+                at: 0,
+                what: "an SBR header of more noise bands than ffmpeg takes",
+            });
+        }
+        Ok(Self { header, bands })
     }
 }
 
@@ -147,20 +155,46 @@ pub struct Payload {
 
 /// Reads the SBR data of a fill element: `data` from the extension type's 4 bits to the
 /// element's last byte. `pair` for the data after a channel pair; `rate` the core sample rate
-/// index; `setup` the last header's, which a frame without a header needs. Extended data is
-/// skipped to the end. Refused: data before any header, a header whose bands [`Bands`]
-/// refuses, more envelopes than ffmpeg takes, noise floor codewords ffmpeg refuses, and data
-/// that runs past the element.
-pub fn read(data: &[u8], pair: bool, rate: usize, setup: Option<&Setup>) -> Result<Payload, Error> {
+/// index; `setup` the last header's, which a frame without a header needs, carried from frame
+/// to frame as ffmpeg carries it: a header read takes its place, and a refused payload clears
+/// it, header and all, so the frames after it are refused until the next header
+/// (`aac-sbr-syntax.md`, "After a refused frame"). Extended data is skipped to the end.
+/// Refused: data before any header, a header [`Setup::new`] refuses, more envelopes than
+/// ffmpeg takes, raw values and noise floor codewords ffmpeg refuses, and data that runs past
+/// the element. A fill element of another extension type is refused and leaves `setup` alone.
+pub fn read(
+    data: &[u8],
+    pair: bool,
+    rate: usize,
+    setup: &mut Option<Setup>,
+) -> Result<Payload, Error> {
     let mut bits = Bits::new(data);
     let kind = bits.read(4)?;
-    if kind == u32::from(EXTENSIONS[1]) {
-        bits.skip(CHECK_BITS)?;
-    } else if kind != u32::from(EXTENSIONS[0]) {
+    if !EXTENSIONS.iter().any(|&e| kind == u32::from(e)) {
         return Err(bits.invalid("a fill element without SBR data"));
     }
+    let payload = read_payload(&mut bits, kind, pair, rate, setup.as_ref());
+    match &payload {
+        Ok(p) if p.setup.is_some() => *setup = p.setup,
+        Ok(_) => {}
+        Err(_) => *setup = None,
+    }
+    payload
+}
+
+/// Reads the SBR data after its extension type `kind`.
+fn read_payload(
+    bits: &mut Bits<'_>,
+    kind: u32,
+    pair: bool,
+    rate: usize,
+    setup: Option<&Setup>,
+) -> Result<Payload, Error> {
+    if kind == u32::from(EXTENSIONS[1]) {
+        bits.skip(CHECK_BITS)?;
+    }
     let new = if bits.bit()? {
-        Some(Setup::new(rate, read_header(&mut bits)?)?)
+        Some(Setup::new(rate, read_header(bits)?)?)
     } else {
         None
     };
@@ -183,20 +217,20 @@ pub fn read(data: &[u8], pair: bool, rate: usize, setup: Option<&Setup>) -> Resu
         }
         out.coupled = bits.bit()?;
         if out.coupled {
-            read_coupled(&mut bits, current, first, second)?;
+            read_coupled(bits, current, first, second)?;
         } else {
-            read_pair(&mut bits, current, first, second)?;
+            read_pair(bits, current, first, second)?;
         }
     } else {
         if bits.bit()? {
             bits.skip(4)?;
         }
-        first.grid = read_grid(&mut bits)?;
-        read_directions(&mut bits, first)?;
-        read_inverse_filtering(&mut bits, current, first)?;
-        read_envelopes(&mut bits, current, first, false)?;
-        read_noise(&mut bits, current, first, NOISE)?;
-        read_sinusoids(&mut bits, current, first)?;
+        first.grid = read_grid(bits)?;
+        read_directions(bits, first)?;
+        read_inverse_filtering(bits, current, first)?;
+        read_envelopes(bits, current, first, false)?;
+        read_noise(bits, current, first, NOISE)?;
+        read_sinusoids(bits, current, first)?;
     }
     out.extended = bits.bit()?;
     out.left = bits.left();

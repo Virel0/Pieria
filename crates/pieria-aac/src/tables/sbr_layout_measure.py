@@ -1,7 +1,8 @@
 """Checks the parts of SBR's layout that docs/observations/aac-sbr-syntax.md records, with
 crafted frames decoded by two black-box decoders, ffmpeg's (`aac`) and Apple's AudioToolbox
 (through `afconvert`), and measures the code book a coupled pair's noise floor balances use
-across time. Writes sbr_noise_balance.rs.
+across time. Writes sbr_noise_balance.rs. Also checks what ffmpeg refuses: raw noise floors,
+headers of too many noise bands or copies, and what it decodes after a refused frame.
 
     python3 sbr_layout_measure.py
 
@@ -9,7 +10,7 @@ Each check compares whole outputs: two streams that differ only in how they code
 thing decode to the same samples, bit for bit, in each decoder, when the layout is read as
 recorded. SBR is defined only by the paid ISO/IEC 14496-3, so nothing here comes from it or
 from any decoder's source (docs/decisions/mp3-and-aac-sources.md). Standard library only; it
-takes about two minutes.
+takes about a minute and a half.
 """
 
 import array
@@ -428,6 +429,146 @@ def balance_steps():
         got[0] == got[1] and None not in got[0])
 
 
+def noise_floor_raw():
+    """The raw noise floors ffmpeg takes in a single channel, every band the same."""
+    h = F.Setup(nb=2)
+    m = Mono(h)
+
+    def data(v, f):
+        grid, dirs, invf, env, _, harm = m.parts(f)
+        flat = coded([v] * m.nq, 5, "NOISE_FREQUENCY")
+        return "0" + grid + dirs + invf + env + flat + flat + harm + "0"
+
+    say("noise floors, raw values ffmpeg takes:", [
+        v for v in range(32) if not complaint(stream(h, frames(h, lambda f: data(v, f))))])
+
+
+class Rate:
+    """Just the core rate, which `stream` needs of a header."""
+
+    def __init__(self, rate):
+        self.rate = rate
+
+
+def headers():
+    """Every header the bands rules take, with its noise band count, and those whose copies
+    ffmpeg refuses (aac-sbr-patches.md), at every core rate and frequency scale."""
+    taken, copies = [], []
+    for rate in range(13):
+        for start in range(16):
+            for stop in range(16):
+                for xover in range(8):
+                    for fs in range(4):
+                        for alter in range(2):
+                            t = A.pm.high_table(rate, start, stop, xover, fs, alter)
+                            if t is None:
+                                continue
+                            whole, high = t
+                            made = A.pm.patches(whole, high[0], A.GOAL[rate])
+                            key = (rate, start, stop, xover, fs, alter)
+                            if made is None or len(made) > 6:
+                                copies.append(key)
+                                continue
+                            low = A.bands.halve(high)
+                            for nb in range(4):
+                                edges = A.bands.noise_edges(low, high[0], high[-1],
+                                                            F.PER_OCTAVE[nb])
+                                taken.append((key + (nb,), len(edges) - 1))
+    return taken, copies
+
+
+def header_refusal(key):
+    """ffmpeg's complaints about frames of a header (and noise bands 2 unless given)."""
+    rate, start, stop, xover, fs, alter = key[:6]
+    nb = key[6] if len(key) > 6 else 2
+    hdr = sp.header(amp=1, start=start, stop=stop, xover=xover, extra1=(fs, alter, nb))
+    data = stream(Rate(rate), [hdr + "0" * 64] * 2)
+    path = os.path.join(sp._TMP, "refusal.aac")
+    with open(path, "wb") as f:
+        f.write(data)
+    p = subprocess.run([sp.FFMPEG, "-hide_banner", "-c:a", "aac", "-f", "aac", "-i", path,
+                        "-f", "null", "-"], capture_output=True, text=True)
+    return " ".join(ln for ln in p.stderr.splitlines() if "[aac @" in ln)
+
+
+def header_limits():
+    """ffmpeg refuses headers of more than five noise bands, and of more copies than it takes
+    at every frequency scale."""
+    taken, copies = headers()
+    counts = {}
+    for _, n in taken:
+        counts[n] = counts.get(n, 0) + 1
+    say("headers the bands rules take, by noise bands:", sorted(counts.items()))
+    rng = random.Random(SEED)
+    five = rng.sample([k for k, n in taken if n == 5], 400)
+    many = [(k, n) for k, n in taken if n > 5]
+    said = {}
+    for k, n in [(k, 5) for k in five] + many:
+        refused = "Too many noise floor scale factors" in header_refusal(k)
+        said[(n, refused)] = said.get((n, refused), 0) + 1
+    say("noise bands, refused by ffmpeg for them: (bands, refused): headers:", sorted(said.items()))
+    why = {}
+    for k in copies:
+        text = header_refusal(k)
+        reason = ("Too many patches" if "Too many patches" in text else
+                  "Too many noise floor scale factors" if "noise floor scale" in text else
+                  text or "taken")
+        why[reason] = why.get(reason, 0) + 1
+    say("headers of more copies than ffmpeg takes, every frequency scale: %d; ffmpeg says:"
+        % len(copies), sorted(why.items()))
+
+
+def refused_frames():
+    """What ffmpeg (and AudioToolbox) decode after a frame whose SBR data or header ffmpeg
+    refuses: frame A has a bare header (3 noise bands), B fails, with or without a header of 4
+    noise bands, and the frames after carry no header, or carry one."""
+    n = 7
+    ha = F.Setup(nb=2, lb=2, lg=2, interp=1, smooth=1)
+    hb = F.Setup(nb=3)
+    ma, mb = Mono(ha), Mono(hb)
+    bare = sp.header(amp=1, start=8, stop=8)
+    first = bare + ma.data(0)
+    eight = "0" + sp.fixfix(8, 1) + "0" * 80
+
+    def floor31(m):
+        grid, dirs, invf, env, noise, harm = m.parts(1)
+        return "0" + grid + dirs + invf + env + "11111" + noise[5:] + harm + "0"
+
+    def run(rest):
+        return outputs(stream(ha, [first] + rest))
+
+    def later(m, hdr="0"):
+        return [hdr + m.data(2)] + ["0" + m.data(f) for f in range(3, n)]
+
+    failures = []
+    for label, hdr, m in (("no header", "0", ma), ("B's header", hb.bits, mb)):
+        for kind, bad in (("eight envelopes", eight), ("a raw noise floor of 31", floor31(m)),
+                          ("data past the element", m.data(1)[:-40])):
+            failures.append(("%s, %s" % (label, kind), hdr + bad))
+    for start, stop in ((15, 0), (0, 14), (15, 15)):
+        failures.append(("a header of start %d stop %d" % (start, stop),
+                         sp.header(amp=1, start=start, stop=stop) + ma.data(1)))
+    for label, b in failures:
+        why = complaint(stream(ha, [first, b]))
+        none = run([b] + [None] * (n - 2))
+        a_data = run([b] + later(ma))
+        b_data = run([b] + later(mb))
+        a_again = run([b] + later(ma, bare))
+        say("refused frame, %s (ffmpeg: %r):" % (label, why))
+        say("    later frames without a header decode as without SBR data: ffmpeg %s, %s; "
+            "AudioToolbox %s, %s" % (a_data[0] == none[0], b_data[0] == none[0],
+                                     a_data[1] == none[1], b_data[1] == none[1]))
+        say("    a header in the next frame brings SBR back: ffmpeg %s" % (
+            a_again[0] != none[0] and None not in a_again))
+    plain = run(["0" + eight] + later(mb, hb.bits))
+    with_b = run([hb.bits + eight] + later(mb, hb.bits))
+    say("B's header in the refused frame changes nothing when it comes again in the next: "
+        "ffmpeg %s, AudioToolbox %s" % (plain[0] == with_b[0], plain[1] == with_b[1]))
+    applied = run([hb.bits + eight] + later(mb))
+    say("AudioToolbox decodes later frames without a header as if B's header came again: %s"
+        % (applied[1] == with_b[1]))
+
+
 def write(found):
     rows = sorted(found.items(), key=lambda kv: (len(kv[0]), kv[0]))
     cells = ["(0b%s, %d, %d)" % (k, len(k), v) for k, v in rows]
@@ -456,6 +597,9 @@ def main():
     found = noise_balances()
     check_two_envelopes(found)
     write(found)
+    noise_floor_raw()
+    header_limits()
+    refused_frames()
 
 
 if __name__ == "__main__":

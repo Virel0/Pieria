@@ -23,6 +23,8 @@ pub(super) struct Books {
     unread: [&'static [(u32, u8)]; 2],
     /// The raw first value's width in bits.
     raw: u32,
+    /// The largest raw first value ffmpeg takes.
+    largest: u32,
 }
 
 const LEVEL_1_5: Books = Books {
@@ -30,38 +32,45 @@ const LEVEL_1_5: Books = Books {
     time: &ENVELOPE_1_5_TIME,
     unread: [&[], &[]],
     raw: 7,
+    largest: 127,
 };
 const LEVEL_3: Books = Books {
     frequency: &ENVELOPE_3_FREQUENCY,
     time: &ENVELOPE_3_TIME,
     unread: [&[], &[]],
     raw: 6,
+    largest: 63,
 };
 const BALANCE_1_5: Books = Books {
     frequency: &BALANCE_1_5_FREQUENCY,
     time: &BALANCE_1_5_TIME,
     unread: [&[], &[]],
     raw: 6,
+    largest: 63,
 };
 const BALANCE_3: Books = Books {
     frequency: &BALANCE_3_FREQUENCY,
     time: &BALANCE_3_TIME,
     unread: [&[], &[]],
     raw: 5,
+    largest: 31,
 };
-/// A channel's noise floors.
+/// A channel's noise floors: ffmpeg refuses a floor of 31.
 pub(super) const NOISE: Books = Books {
     frequency: &NOISE_FREQUENCY,
     time: &NOISE_TIME,
     unread: [&NOISE_FREQUENCY_UNREAD, &NOISE_TIME_UNREAD],
     raw: 5,
+    largest: 30,
 };
-/// The balances of a coupled pair's noise floors, in 3 dB steps whatever the header says.
+/// The balances of a coupled pair's noise floors, in 3 dB steps whatever the header says;
+/// ffmpeg refuses raw values from 16 up.
 pub(super) const NOISE_BALANCE: Books = Books {
     frequency: &BALANCE_3_FREQUENCY,
     time: &NOISE_BALANCE_TIME,
     unread: [&[], &[]],
     raw: 5,
+    largest: 15,
 };
 
 /// The noise bands a setup has.
@@ -117,7 +126,7 @@ pub(super) fn read_noise(
 }
 
 /// Reads `count` values: across time, a codeword each; across frequency, a raw value then a
-/// codeword for each further band.
+/// codeword for each further band. A raw value past the books' largest is refused.
 fn read_values(
     bits: &mut Bits<'_>,
     books: Books,
@@ -134,7 +143,11 @@ fn read_values(
         let Some((first, rest)) = values.split_first_mut() else {
             return Ok(());
         };
-        *first = bits.read(books.raw)? as i8;
+        let raw = bits.read(books.raw)?;
+        if raw > books.largest {
+            return Err(bits.invalid("an SBR raw value ffmpeg refuses"));
+        }
+        *first = raw as i8;
         (books.frequency, books.unread[0], rest)
     };
     for v in rest {
