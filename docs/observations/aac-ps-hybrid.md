@@ -81,8 +81,8 @@ The taps, from the centre outwards, as fitted:
   split complex (0.58), and subband 0 split into 4 (0.51).
 - **P8's tap 4 can't be observed.** In both setups that use P8, its hybrid bands q and 7 - q
   follow the same band, and the pair's turns at 4 slots cancel. No parameter applied per band
-  can show it, so the table holds 0. A stage that treats a pair's bands apart would need it
-  measured.
+  can show it, so the table holds 0. Decorrelation treats bands 0 and 7, and 1 and 6, apart,
+  and shows it: 0.0454686673 (`aac-ps-decorrelate.md`).
 - **The split joins back** to the subbands to within 1e-6 in both splits (a test).
   ffmpeg's output with every value at 0 equals the mono output: in the 34-band setups to 9e-10
   of a peak of 6e-3.

@@ -10,15 +10,18 @@
 
 use crate::sbr::qmf::Complex;
 use crate::tables::{
-    PS_HYBRID_BANDS_10, PS_HYBRID_BANDS_20, PS_HYBRID_BANDS_34, PS_HYBRID_PROTOTYPES,
-    PS_HYBRID_SPLIT_20, PS_HYBRID_SPLIT_34, PS_SUBBAND_BANDS_10, PS_SUBBAND_BANDS_20,
-    PS_SUBBAND_BANDS_34,
+    PS_HYBRID_BANDS_10, PS_HYBRID_BANDS_20, PS_HYBRID_BANDS_34, PS_HYBRID_P8_TAP_4,
+    PS_HYBRID_PROTOTYPES, PS_HYBRID_SPLIT_20, PS_HYBRID_SPLIT_34, PS_SUBBAND_BANDS_10,
+    PS_SUBBAND_BANDS_20, PS_SUBBAND_BANDS_34,
 };
 
 /// The slots a filter reaches on either side of the one it makes.
 pub const REACH: usize = 6;
 /// Taps in a hybrid filter.
 const TAPS: usize = 2 * REACH + 1;
+/// The 8-band prototype's place in `PS_HYBRID_PROTOTYPES`: its tap 4 cancels in IID alone and
+/// was measured with decorrelation (`PS_HYBRID_P8_TAP_4`).
+const P8: usize = 2;
 /// The most subbands a split takes: 5, in the 34-band setups.
 pub const MAX_SPLIT: usize = 5;
 /// The most hybrid bands a split makes: 32, in the 34-band setups.
@@ -62,6 +65,18 @@ impl Split {
             .map(|&(_, q, _, _)| usize::from(q))
             .sum()
     }
+
+    /// The subband hybrid band `j` is split from.
+    pub fn subband_of(self, j: usize) -> usize {
+        let mut end = 0;
+        for &(k, q, _, _) in self.table() {
+            end += usize::from(q);
+            if j < end {
+                return usize::from(k);
+            }
+        }
+        0
+    }
 }
 
 /// The parameter band hybrid band `j` follows when IID and ICC have `bands` bands (10, 20 or
@@ -103,10 +118,15 @@ impl Hybrid {
         let mut filters = [(0, [Complex::default(); TAPS]); MAX_HYBRID];
         let mut slots = filters.iter_mut();
         for &(k, count, proto, complex) in split.table() {
-            let prototype = PS_HYBRID_PROTOTYPES
+            let mut prototype = PS_HYBRID_PROTOTYPES
                 .get(usize::from(proto))
                 .copied()
                 .unwrap_or_default();
+            if usize::from(proto) == P8
+                && let Some(t) = prototype.get_mut(4)
+            {
+                *t = PS_HYBRID_P8_TAP_4;
+            }
             for q in 0..usize::from(count) {
                 let Some((subband, taps)) = slots.next() else {
                     break;

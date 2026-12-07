@@ -6,7 +6,10 @@
 //!   frame into each envelope's values (`docs/observations/aac-ps-syntax.md`).
 //! - [`hybrid`]: the hybrid bands the lowest QMF subbands split into, and the parameter band
 //!   each band follows (`docs/observations/aac-ps-hybrid.md`).
+//! - [`decorrelate`]: the decorrelated signal made from the mono one, per hybrid band and
+//!   subband, with its transient gain (`docs/observations/aac-ps-decorrelate.md`).
 
+pub mod decorrelate;
 pub mod hybrid;
 mod syntax;
 
