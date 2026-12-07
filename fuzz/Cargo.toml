@@ -241,6 +241,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "sbr"
+path = "fuzz_targets/sbr.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "silence"
 path = "fuzz_targets/silence.rs"
 test = false

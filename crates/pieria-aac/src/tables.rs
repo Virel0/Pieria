@@ -8,11 +8,12 @@
 //! constants of the rule that copies the core's subbands up; and, as
 //! `tables/sbr_adjust_measure.py` measured them, the constants that turn envelopes into gains;
 //! and, as `tables/sbr_floor_measure.py` measured them, SBR's noise table and the constants of
-//! its level. Nothing here was typed from the standard or from another decoder
+//! its level; and, as `tables/sbr_layout_measure.py` measured it, the code book of a coupled
+//! pair's noise floor balances across time. Nothing here was typed from the standard or from another decoder
 //! (`docs/observations/aac-tables.md`, `docs/observations/aac-sbr-tables.md`,
 //! `docs/observations/aac-sbr-bands.md`, `docs/observations/aac-sbr-qmf.md`,
 //! `docs/observations/aac-sbr-patches.md`, `docs/observations/aac-sbr-adjust.md`,
-//! `docs/observations/aac-sbr-noise.md`).
+//! `docs/observations/aac-sbr-noise.md`, `docs/observations/aac-sbr-syntax.md`).
 //!
 //! The constants measure.py checked rather than tabled are here too, as the forms they take.
 
@@ -22,6 +23,7 @@ mod sbr_adjust;
 mod sbr_books;
 mod sbr_floor;
 mod sbr_frequencies;
+mod sbr_noise_balance;
 mod sbr_patches;
 mod sbr_qmf;
 mod tools;
@@ -44,6 +46,7 @@ pub use sbr_frequencies::{
     SBR_ALTER_WARP, SBR_BANDS_PER_OCTAVE, SBR_MAX_FIRST, SBR_MAX_SUBBANDS,
     SBR_NOISE_BANDS_PER_OCTAVE, SBR_START, SBR_STOP, SBR_TWO_REGIONS,
 };
+pub use sbr_noise_balance::NOISE_BALANCE_TIME;
 pub use sbr_patches::{SBR_MAX_PATCHES, SBR_PATCH_GOAL};
 pub use sbr_qmf::{
     SBR_QMF_ANALYSIS_LAG, SBR_QMF_ANALYSIS_OFFSET, SBR_QMF_ANALYSIS_PHASE, SBR_QMF_ANALYSIS_SIGN,

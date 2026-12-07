@@ -8,12 +8,18 @@
 //! - [`qmf`]: the analysis and synthesis filter banks (`docs/observations/aac-sbr-qmf.md`).
 //! - [`Adjuster`]: the gains that scale the copies to the envelopes
 //!   (`docs/observations/aac-sbr-adjust.md`).
+//! - [`read`]: the SBR data of a fill element (`docs/observations/aac-sbr.md`,
+//!   `docs/observations/aac-sbr-syntax.md`).
 
 mod adjust;
 mod bands;
 mod patches;
 pub mod qmf;
+mod syntax;
 
 pub use adjust::{AdjustSettings, Adjuster, Envelope, Limiter, envelope_energy, noise_ratio};
 pub use bands::{BandSettings, Bands, MAX_EDGES};
 pub use patches::{Patch, Patches};
+pub use syntax::{
+    Channel, EXTENSIONS, Grid, Header, MAX_BANDS, MAX_ENVELOPES, MAX_FILL, Payload, Setup, read,
+};

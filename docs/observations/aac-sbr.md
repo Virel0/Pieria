@@ -67,7 +67,7 @@ Each field was confirmed by what it changes in both decoders:
 
 After the header, or the 0 bit saying there's none:
 
-1. **1 bit**, 0 in every crafted frame.
+1. **1 bit**, 0 in every crafted frame (when set, more bits follow: `aac-sbr-syntax.md`).
 2. **The time grid.** A 2-bit frame class. For class 0, the only one used here, 2 bits n give
    2^n envelopes, and 1 bit gives every envelope's frequency resolution: 0 for low, 1 for
    high.
@@ -87,7 +87,8 @@ After the header, or the 0 bit saying there's none:
 8. **Extended data:** a flag, 0 in every crafted frame.
 
 What follows the extended data flag when it's set is for the change that decodes parametric
-stereo.
+stereo; `aac-sbr-syntax.md` records the rest of the layout: channel pairs coded apart, a coupled
+pair's noise floors, the header's defaults and the limits on envelopes.
 
 ### How the layout was confirmed
 

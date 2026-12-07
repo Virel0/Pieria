@@ -6,6 +6,7 @@ use pieria_headers::aac::{AacConfig, AdtsHeader, SAMPLE_RATES, parse_adts};
 
 use crate::bits::Bits;
 use crate::ics::{Channel, Info, Rate};
+use crate::sbr::{EXTENSIONS, MAX_FILL};
 use crate::spectrum::Noise;
 use crate::stereo::{MidSide, joint};
 use crate::synth::Synth;
@@ -52,6 +53,30 @@ pub struct Decoder {
     synth: Vec<Synth>,
     noise: Noise,
     out: Vec<f32>,
+    /// The SBR data of the frame's fill elements, in order, at most one per single channel or
+    /// pair.
+    sbr: Vec<Fill>,
+    /// How many of `sbr` the frame filled.
+    sbr_count: usize,
+}
+
+/// One fill element's SBR data: its bytes from the extension type on, and whether it came
+/// after a channel pair.
+#[derive(Debug, Clone)]
+pub(crate) struct Fill {
+    pub(crate) bytes: [u8; MAX_FILL],
+    pub(crate) len: usize,
+    pub(crate) pair: bool,
+}
+
+impl Default for Fill {
+    fn default() -> Self {
+        Self {
+            bytes: [0; MAX_FILL],
+            len: 0,
+            pair: false,
+        }
+    }
 }
 
 impl Decoder {
@@ -77,6 +102,7 @@ impl Decoder {
             .map(|e| if *e == Element::Pair { 2 } else { 1 })
             .sum();
         let pairs = layout.iter().filter(|e| **e == Element::Pair).count();
+        let coded = layout.iter().filter(|e| **e != Element::Low).count();
         Ok(Self {
             rate,
             sample_rate,
@@ -87,6 +113,8 @@ impl Decoder {
             synth: vec![Synth::default(); count],
             noise: Noise::default(),
             out: vec![0.0; count * FRAME],
+            sbr: vec![Fill::default(); coded],
+            sbr_count: 0,
         })
     }
 
@@ -150,11 +178,25 @@ impl Decoder {
         Ok((self.decode(payload)?, used))
     }
 
+    /// The SBR data of the last frame read, in order.
+    #[cfg(test)]
+    pub(crate) fn sbr_data(&self) -> &[Fill] {
+        self.sbr.get(..self.sbr_count).unwrap_or_default()
+    }
+
     /// Decodes one frame: an ADTS frame's payload, an MP4 sample or a Matroska block. A frame
     /// that doesn't decode leaves the decoder as it was.
     pub fn decode(&mut self, frame: &[u8]) -> Result<FloatBlock<'_>, Error> {
         let mut bits = Bits::new(frame);
-        self.read_frame(&mut bits)?;
+        let read = self.read_frame(&mut bits);
+        // A frame carrying SBR is HE-AAC, refused whatever else it holds.
+        if self.sbr_count > 0 {
+            return Err(Error::Unsupported {
+                at: 0,
+                what: "HE-AAC's SBR",
+            });
+        }
+        read?;
         let rate = self.rate;
         let mut channel = 0;
         let mut pair = 0;
@@ -192,10 +234,12 @@ impl Decoder {
         })
     }
 
-    /// Reads a frame's elements into the channels, checking they are the configuration's.
-    fn read_frame(&mut self, bits: &mut Bits<'_>) -> Result<(), Error> {
+    /// Reads a frame's elements into the channels, checking they are the configuration's, and
+    /// keeps the SBR data of its fill elements.
+    pub(crate) fn read_frame(&mut self, bits: &mut Bits<'_>) -> Result<(), Error> {
         let rate = self.rate;
-        let (mut next, mut channel, mut pair) = (0, 0, 0);
+        let (mut next, mut channel, mut pair) = (0usize, 0, 0);
+        self.sbr_count = 0;
         loop {
             let id = bits.read(3)?;
             if id == 7 {
@@ -211,7 +255,14 @@ impl Decoder {
                     continue;
                 }
                 6 => {
-                    fill(bits, tag)?;
+                    let after_pair = next
+                        .checked_sub(1)
+                        .and_then(|i| self.layout.get(i))
+                        .is_some_and(|e| *e == Element::Pair);
+                    let slot = self.sbr.get_mut(self.sbr_count);
+                    if fill(bits, tag, slot, after_pair)? {
+                        self.sbr_count += 1;
+                    }
                     continue;
                 }
                 2 => return Err(bits.unsupported("AAC coupling channels")),
@@ -298,18 +349,28 @@ fn skip_data(bits: &mut Bits<'_>) -> Result<(), Error> {
     bits.skip(8 * count)
 }
 
-/// Steps over a fill element, refusing one that carries SBR (extension types 13 and 14,
-/// `docs/observations/aac-setup-data.md`): HE-AAC, which Pieria doesn't decode yet.
-fn fill(bits: &mut Bits<'_>, tag: u32) -> Result<(), Error> {
+/// Reads a fill element: SBR data (extension types 13 and 14,
+/// `docs/observations/aac-setup-data.md`) goes to `slot`, and says so; anything else is
+/// stepped over. SBR data beyond one per single channel or pair is refused.
+fn fill(bits: &mut Bits<'_>, tag: u32, slot: Option<&mut Fill>, pair: bool) -> Result<bool, Error> {
     let mut count = tag as usize;
     if count == 15 {
         count += bits.read(8)? as usize;
         count -= 1;
     }
-    if count > 0 && matches!(bits.peek(4), 13 | 14) && bits.left() >= 8 * count {
-        return Err(bits.unsupported("HE-AAC's SBR"));
+    if count == 0 || !EXTENSIONS.iter().any(|&e| bits.peek(4) == u32::from(e)) {
+        bits.skip(8 * count)?;
+        return Ok(false);
     }
-    bits.skip(8 * count)
+    let slot = slot.ok_or(bits.invalid("more SBR data than the frame has channels for"))?;
+    let out = slot
+        .bytes
+        .get_mut(..count)
+        .ok_or(bits.invalid("a fill element"))?;
+    bits.copy(out)?;
+    slot.len = count;
+    slot.pair = pair;
+    Ok(true)
 }
 
 #[cfg(test)]
