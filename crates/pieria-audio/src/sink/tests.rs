@@ -93,9 +93,17 @@ fn counts_at_a_container_rate_follow_the_decoded_one() {
         len: 8,
         samples: &samples,
     };
-    assert!(sink.send(&Audio::Int(block), &[0, 0]).unwrap().is_continue());
+    assert!(
+        sink.send(&Audio::Int(block), &[0, 0])
+            .unwrap()
+            .is_continue()
+    );
     sink.cut_next(1, Some(3));
-    assert!(sink.send(&Audio::Int(block), &[0, 0]).unwrap().is_continue());
+    assert!(
+        sink.send(&Audio::Int(block), &[0, 0])
+            .unwrap()
+            .is_continue()
+    );
     let handed_out = sink.samples;
     // 6 skipped and 2 kept; then the cut drops 2 from the end and keeps at most 6.
     assert_eq!(out, [2, 6]);
