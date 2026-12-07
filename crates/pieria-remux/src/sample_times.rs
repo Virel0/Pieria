@@ -1,16 +1,16 @@
 //! Audio times on the 90 kHz clock, counted in samples where the container's clock is coarser
 //! than the audio's, as ffmpeg's copies give them (`docs/observations/ts-audio-only.md`).
 //!
-//! Matroska stores times in milliseconds, so an AAC frame of 1,024 samples at 48 kHz, 21.33 ms,
-//! is stored at 0, 21, 43, 64 ms. Observed in ffmpeg's MPEG-TS copies of such files, for codecs
-//! whose frames hold a fixed number of samples (AAC, AC-3, MP3; not E-AC-3, whose frames vary):
-//! the first frame's time is the stored one; each later frame is expected where the one before
-//! ends, counted in samples, and keeps that time while it lies within half a stored tick of the
-//! stored time, each bound rounded outwards to a whole sample. Expected up to one interval's
-//! width beyond those bounds, it's moved to the nearer bound; further off (a gap, or frames
-//! that overlap), it takes its stored time again, and counting starts over from there. The same
-//! holds where the track counts in samples itself, as MP4's do, where it moves a frame by a
-//! sample at most.
+//! Matroska stores times in milliseconds, so an AAC frame of 1,024 samples at 48 kHz, 21.33 ms, is
+//! stored at 0, 21, 43, 64 ms. Observed in ffmpeg's MPEG-TS copies of such files, for codecs whose
+//! frames hold a fixed number of samples (AAC, AC-3, MP3; not E-AC-3, whose frames vary): the first
+//! frame is expected at 0, so it keeps its stored time unless that's within the rule's reach of 0;
+//! each later frame is expected where the one before ends, counted in samples, and keeps that time
+//! while it lies within half a stored tick of the stored time, each bound rounded outwards to a
+//! whole sample. Expected up to one interval's width beyond those bounds, it's moved to the nearer
+//! bound; further off (a gap, or frames that overlap), it takes its stored time again, and counting
+//! starts over from there. The same holds where the track counts in samples itself, as MP4's do,
+//! where it moves a frame by a sample at most.
 
 use pieria_probe::{Details, Stream};
 
@@ -47,7 +47,9 @@ impl SampleTimes {
         Self {
             timescale,
             samples: rate.filter(|&r| r > 0).zip(frame.filter(|&f| f > 0)),
-            next: None,
+            // ffmpeg expects the first frame at 0: one stored within the rule's reach of 0, as
+            // audio stored at 1 ms is, is moved to the bound, 0.5 ms.
+            next: Some(0),
             out,
         }
     }

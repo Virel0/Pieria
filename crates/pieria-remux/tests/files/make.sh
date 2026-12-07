@@ -93,6 +93,30 @@ for file in audio-aac.mkv audio-aac.mp4 audio-ac3.mkv audio-eac3.mp4 audio-mp3.m
   rm -r hls
 done
 
+# H.264 without B-frames with AAC at 44.1 kHz starting 0.7 ms in, its first frame stored at
+# 1 ms: ffmpeg expects the first frame at 0 and writes it at 0.5 ms. Its chunks, one per
+# keyframe, with Melete's copy options for MPEG-TS, named h264-near-zero-mkv.N.ts.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i 'testsrc2=size=64x48:rate=24:duration=2.5' -c:v libx264 \
+  -preset medium -crf 45 -bf 0 -g 24 near-zero-video.mkv
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$(tone 44100)" -c:a aac -b:a 32k -ac 1 near-zero-audio.aac
+# shellcheck disable=SC2086
+ffmpeg $quiet -i near-zero-video.mkv -itsoffset 0.0007 -i near-zero-audio.aac -map 0:v \
+  -map 1:a -c copy h264-near-zero.mkv
+rm near-zero-video.mkv near-zero-audio.aac
+mkdir hls
+ffmpeg -hide_banner -nostdin -v error -y -copyts -i file:h264-near-zero.mkv -map 0:0 -map 0:1 \
+  -sn -dn -max_muxing_queue_size 2048 -c:v copy \
+  -bsf:v h264_mp4toannexb,dump_extra=freq=keyframe -c:a copy -avoid_negative_ts disabled \
+  -hls_segment_options avoid_negative_ts=disabled -f hls -hls_time 0.001 -hls_list_size 0 \
+  -hls_segment_type mpegts -start_number 0 -hls_segment_filename 'hls/c%d.ts' hls/ffmpeg.m3u8
+for chunk in hls/c*.ts; do
+  n=${chunk#hls/c}
+  mv "$chunk" "h264-near-zero-mkv.${n%.ts}.ts"
+done
+rm -r hls
+
 # H.264 with E-AC-3 at 44.1 kHz, its frames laced four to a block by relace.py, the last four
 # in a BlockGroup lasting 120 ms: a frame lasts 34.83 ms, so placing them through the block's
 # duration and placing them a DefaultDuration apart give different times. ffmpeg keeps E-AC-3's
