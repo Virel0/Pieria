@@ -56,8 +56,13 @@ impl Chunker {
     /// Takes the next placed frame, as the [`Segmenter`](crate::Segmenter) gives them, and
     /// gives back the chunks now complete.
     pub fn push(&mut self, segment: usize, packet: Packet) -> Vec<Chunk> {
+        // Audio decoded before the copy's first keyframe goes in that keyframe's chunk, as
+        // ffmpeg's first chunk holds it, rather than in a chunk of its own.
+        let leading_audio = self.made == 1
+            && self.waiting[0].is_none()
+            && self.open.back().is_some_and(|(_, c)| c.segment == segment);
         let starts_chunk = self.open.is_empty()
-            || (packet.role == Role::Video && packet.keyframe)
+            || (packet.role == Role::Video && packet.keyframe && !leading_audio)
             || self.open.back().is_some_and(|(_, c)| c.segment != segment);
         if starts_chunk {
             self.open.push_back((
