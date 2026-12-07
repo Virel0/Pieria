@@ -80,10 +80,10 @@ fn h264_aac_and_timed_text_with_the_movie_after_the_media() {
 #[test]
 fn hevc_and_e_ac_3_with_their_configuration_atoms() {
     let movie = open("hevc-eac3.mp4");
-    // ffprobe: hvc1, extradata_size=2438
+    // ffprobe: hvc1, extradata_size=109
     let video = &movie.tracks[0].entries[0];
     assert_eq!(video.format, FourCc(*b"hvc1"));
-    assert_eq!(extra(video, b"hvcC").map(<[u8]>::len), Some(2438));
+    assert_eq!(extra(video, b"hvcC").map(<[u8]>::len), Some(109));
     // ffprobe: ec-3, 48000 Hz (the entry's channel count is to be ignored, ETSI TS 102 366)
     let audio = &movie.tracks[1].entries[0];
     assert_eq!(audio.format, FourCc(*b"ec-3"));
@@ -186,7 +186,7 @@ fn key_frames_sit_where_ffprobe_finds_them() {
 
 #[test]
 fn hevc_key_frames_come_with_their_composition_offset_and_edit() {
-    // ffprobe: the key frame is pts 0, dts -1024, size 424, at 4174, after the edit list moves
+    // ffprobe: the key frame is pts 0, dts -1024, size 424, at 1845, after the edit list moves
     // the media's time 1024 ticks earlier. Before the edit: decoded at 0, shown at 1024.
     let movie = open("hevc-eac3.mp4");
     let track = &movie.tracks[0];
@@ -199,7 +199,7 @@ fn hevc_key_frames_come_with_their_composition_offset_and_edit() {
             keys[0].offset,
             keys[0].size
         ),
-        (0, 1024, 4174, 424)
+        (0, 1024, 1845, 424)
     );
     // ffprobe: 24 video packets, one of them a key frame.
     assert_eq!(track.sample_tables.sizes.count(), 24);

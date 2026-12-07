@@ -18,7 +18,7 @@ ffmpeg $quiet -f lavfi -i "$picture" -f lavfi -i "$tone" \
 # HEVC and AC-3 with 192-byte packets, as Blu-ray's .m2ts has them.
 # shellcheck disable=SC2086
 ffmpeg $quiet -f lavfi -i "$picture" -f lavfi -i "$tone" \
-  -c:v libx265 -preset ultrafast -crf 40 -g 24 -x265-params log-level=error \
+  -c:v libx265 -preset ultrafast -crf 40 -g 24 -x265-params log-level=error:info=0 \
   -c:a ac3 -b:a 96k \
   -f mpegts -mpegts_m2ts_mode 1 hevc-ac3.m2ts
 
@@ -38,8 +38,8 @@ ffmpeg $quiet -f lavfi -i 'sine=frequency=440:duration=0.5' \
 ffmpeg $quiet -f lavfi -i 'sine=frequency=440:sample_rate=96000:duration=0.05' \
   -af aformat=sample_fmts=s32 -c:a pcm_bluray -f mpegts -mpegts_m2ts_mode 1 lpcm.m2ts
 
-# Stereo HE-AAC from Apple's encoder, through ffmpeg's AudioToolbox wrapper (macOS only): its
-# frames end with SBR data, as ADTS's header says nothing of it.
+# Stereo HE-AAC from Apple's encoder, through ffmpeg's AudioToolbox wrapper, where ffmpeg has
+# it: its frames end with SBR data, as ADTS's header says nothing of it.
 # shellcheck disable=SC2086
 ffmpeg $quiet -f lavfi -i 'sine=frequency=440:sample_rate=48000:duration=1' -ac 2 \
   -c:a aac_at -profile:a 4 he-aac.ts

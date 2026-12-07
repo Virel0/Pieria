@@ -32,25 +32,25 @@ ffmpeg $quiet -f lavfi -i "testsrc2=size=720x480:rate=30000/1001:duration=0.034"
 # HEVC 1080p Main, cropped by its conformance window.
 # shellcheck disable=SC2086
 ffmpeg $quiet -f lavfi -i "$(frame 1920x1080)" -frames:v 1 \
-  -c:v libx265 -preset ultrafast -crf 51 -x265-params log-level=error hevc-1080p.h265
+  -c:v libx265 -preset ultrafast -crf 51 -x265-params log-level=error:info=0 hevc-1080p.h265
 
 # HEVC Main 10 marked as HDR10.
 # shellcheck disable=SC2086
 ffmpeg $quiet -f lavfi -i "$(frame 64x48)" -frames:v 1 \
   -vf setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:range=tv \
-  -c:v libx265 -preset ultrafast -crf 51 -pix_fmt yuv420p10le -x265-params log-level=error \
+  -c:v libx265 -preset ultrafast -crf 51 -pix_fmt yuv420p10le -x265-params log-level=error:info=0 \
   hevc-hdr10.h265
 
 # HEVC 4:2:2 at 10 bits, a range extensions profile, with a 4:3 sample aspect ratio.
 # shellcheck disable=SC2086
 ffmpeg $quiet -f lavfi -i "$(frame 64x48)" -frames:v 1 -vf setsar=4/3 \
-  -c:v libx265 -preset ultrafast -crf 51 -pix_fmt yuv422p10le -x265-params log-level=error \
+  -c:v libx265 -preset ultrafast -crf 51 -pix_fmt yuv422p10le -x265-params log-level=error:info=0 \
   hevc-422.h265
 
 # HEVC with three temporal sub-layers.
 # shellcheck disable=SC2086
 ffmpeg $quiet -f lavfi -i "$(frame 64x48)" -frames:v 1 \
-  -c:v libx265 -preset medium -crf 51 -x265-params log-level=error:temporal-layers=3 \
+  -c:v libx265 -preset medium -crf 51 -x265-params log-level=error:temporal-layers=3:info=0 \
   hevc-sublayers.h265
 
 # Configuration records, as ffmpeg's MP4 and Matroska muxers and Apple's write them. The tests
@@ -64,11 +64,11 @@ ffmpeg $quiet -f lavfi -i "$short" -c:v libx264 -preset medium -crf 40 -pix_fmt 
 ffmpeg $quiet -f lavfi -i "$short" -c:v libx264 -preset medium -crf 40 -pix_fmt yuv422p avc-high422.mkv
 # shellcheck disable=SC2086
 ffmpeg $quiet -f lavfi -i "$short" -c:v libx265 -preset medium -crf 40 -tag:v hvc1 \
-  -x265-params log-level=error:temporal-layers=3 hevc-sublayers.mp4
+  -x265-params log-level=error:temporal-layers=3:info=0 hevc-sublayers.mp4
 # shellcheck disable=SC2086
 ffmpeg $quiet -f lavfi -i "$short" -c:v libx265 -preset medium -crf 40 -pix_fmt yuv444p \
-  -x265-params log-level=error hevc-444.mkv
-# Apple's encoders and muxer, through avconvert: macOS only.
+  -x265-params log-level=error:info=0 hevc-444.mkv
+# Apple's encoders and muxer, through avconvert, where it's installed.
 if command -v avconvert > /dev/null; then
   source="$(mktemp -d)/source.mov"
   # shellcheck disable=SC2086
@@ -92,7 +92,7 @@ ffmpeg $quiet -f lavfi -i "$short" \
   -c:v libsvtav1 -preset 12 -crf 60 av1-full-range.mkv
 
 # Dolby Vision 8.4 from Apple's encoder and muxer, given an HLG source; then ffmpeg's Matroska
-# muxer, and ffmpeg with SVT-AV1 for profile 10. macOS only.
+# muxer, and ffmpeg with SVT-AV1 for profile 10. Needs avconvert, and Swift with AVFoundation.
 if command -v avconvert > /dev/null && command -v swiftc > /dev/null; then
   work="$(mktemp -d)"
   # shellcheck disable=SC2086
@@ -133,7 +133,7 @@ ffmpeg $quiet -f lavfi -i "$six" -c:a dca -strict -2 -b:a 768k dts-5.1.dts
 ffmpeg $quiet -f lavfi -i "$two" -c:a dca -strict -2 -b:a 384k dts-stereo.mp4
 
 # Opus and FLAC: ffmpeg's encoders into MP4 (dOps, dfLa), Matroska (the codec private data) and
-# a raw FLAC file; and, on macOS, Apple's encoders and MP4 muxer.
+# a raw FLAC file; and, where avconvert is installed, Apple's encoders and MP4 muxer.
 # shellcheck disable=SC2086
 ffmpeg $quiet -f lavfi -i "$six" -c:a libopus -b:a 192k opus-5.1.mkv
 # shellcheck disable=SC2086
@@ -156,8 +156,9 @@ if command -v afconvert > /dev/null; then
 fi
 
 # AAC: ffmpeg's LC encoder into MP4, ADTS and Matroska with the same settings, so the three can
-# be compared; 7.1 (channel configuration 12) and 2.1 (a program configuration). Then, on macOS,
-# Apple's HE-AAC, HE-AACv2 and ELD encoders and MP4 muxer, and HE-AAC as ADTS.
+# be compared; 7.1 (channel configuration 12) and 2.1 (a program configuration). Then, where
+# avconvert is installed, Apple's HE-AAC, HE-AACv2 and ELD encoders and MP4 muxer, and HE-AAC
+# as ADTS.
 for container in mp4 aac mkv; do
   case $container in
     aac) format=adts ;;
