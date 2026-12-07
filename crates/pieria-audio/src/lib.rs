@@ -18,13 +18,14 @@
 //!   transport streams; channel mapping families 0, 1 and 255.
 //! - **MP3** (`pieria-mp3`): MP3 files, trimmed as their Xing or Info frame says, and in
 //!   Matroska, MP4 and transport streams; MP2 and MP1 (layers II and I) likewise.
-//! - **AAC LC** (`pieria-aac`): raw (ADTS), and in Matroska, MP4 and transport streams.
+//! - **AAC LC and HE-AAC** (`pieria-aac`): raw (ADTS), and in Matroska, MP4 and transport
+//!   streams; MP4's priming and padding from an edit list or Apple's `iTunSMPB` note.
 //! - **ALAC** (`pieria-alac`): in MP4 and Matroska.
 //! - **WavPack** (`pieria-wavpack`): WavPack files, and in Matroska; not its hybrid mode.
 //! - FLAC in Ogg, through `pieria-flac` too.
 //!
 //! Anything else is refused as [`Error::Unsupported`], so a host can hand the file to another
-//! tool: other codecs, HE-AAC, DTS with extensions to its core, which ffmpeg decodes to other audio,
+//! tool: other codecs, HE-AACv2, DTS with extensions to its core, which ffmpeg decodes to other audio,
 //! and Blu-ray LPCM 7.1, whose channel order wasn't observed. Audio is cut as ffmpeg cuts what
 //! it decodes: Matroska's codec delay and an MP4 edit list's start are dropped, and an edit
 //! list's end ends the stream; Opus drops its header's pre-skip where the container doesn't say
@@ -142,10 +143,15 @@ fn decode<S: Source + Sync + ?Sized>(
         // others as unsupported.
         Codec::Other(name) => name.as_str() == mp4::MPEG1_AUDIO,
         Codec::Dts => audio.profile.is_none_or(|p| p == AudioProfile::Dts),
-        // HE-AAC isn't handed out yet, its rate and channels not followed by the trimming
-        // and speakers; a stream whose decoder decides on SBR from its first frame is
-        // refused there (`frames.rs`).
-        Codec::Aac => audio.profile.is_none_or(|p| p == AudioProfile::AacLc),
+        // HE-AACv2's parametric stereo isn't decoded: the decoder refuses a config that
+        // signals it and SBR data that carries it, which ends the job. A probe calling a
+        // stream HE-AACv2 may only have named it as ffprobe does, without seeing its data.
+        Codec::Aac => audio.profile.is_none_or(|p| {
+            matches!(
+                p,
+                AudioProfile::AacLc | AudioProfile::HeAac | AudioProfile::HeAacV2
+            )
+        }),
         _ => false,
     };
     if !decodes {

@@ -183,7 +183,7 @@ fn says_by_its_status_what_it_cant_convert() {
         // ffmpeg mixes 7.1 and quad into other speakers for ALAC.
         (file("pieria-flac", "channels-8.flac"), &[][..], 4),
         (file("pieria-flac", "channels-4.flac"), &[], 4),
-        (file("pieria-audio", "aac-he.m4a"), &[], 4),
+        (file("pieria-audio", "aac-hev2.m4a"), &[], 4),
         (dir.join("missing.flac"), &[], 3),
         (flac.clone(), &["|", "--tag", "no-equals"], 2),
         (flac.clone(), &["|", "--loud"], 2),

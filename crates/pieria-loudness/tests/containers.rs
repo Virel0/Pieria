@@ -45,12 +45,12 @@ fn every_container_and_codec_measures_as_ffmpeg_does() {
         }
         checked += 1;
     }
-    assert_eq!(checked, 55);
+    assert_eq!(checked, 64);
 }
 
 #[test]
 fn a_stream_it_cant_decode_is_unsupported() {
-    let file = std::fs::File::open(files().join("aac-he.m4a")).unwrap();
+    let file = std::fs::File::open(files().join("aac-hev2.m4a")).unwrap();
     let refused = measure_file(&file, None, &Limits::default()).unwrap_err();
     assert!(matches!(refused, pieria_core::Error::Unsupported { .. }));
 }

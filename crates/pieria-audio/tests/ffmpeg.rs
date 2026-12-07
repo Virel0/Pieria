@@ -54,7 +54,7 @@ fn decode(name: &str, stream: Option<usize>) -> Result<(Decoded, u64), Error> {
 #[test]
 fn decodes_as_many_samples_as_ffmpeg_from_every_container_and_codec() {
     let files = reference();
-    assert_eq!(files.len(), 55);
+    assert_eq!(files.len(), 64);
     for (name, expected) in files {
         let (decoded, counted) = decode(&name, None).unwrap();
         assert_eq!((decoded.samples, counted), (expected, expected), "{name}");
@@ -154,9 +154,9 @@ fn stops_when_asked() {
 
 #[test]
 fn refuses_what_it_doesnt_decode_as_unsupported() {
-    // HE-AAC; PCM in MP4's own sample entry; a stream a file doesn't have.
+    // HE-AACv2; PCM in MP4's own sample entry; a stream a file doesn't have.
     for (name, stream) in [
-        ("aac-he.m4a", None),
+        ("aac-hev2.m4a", None),
         ("pcm.mp4", None),
         ("flac.flac", Some(1)),
     ] {
@@ -173,36 +173,6 @@ fn refuses_what_it_doesnt_decode_as_unsupported() {
         )),
         Err(Error::Unsupported { .. } | Error::Truncated { .. })
     ));
-}
-
-#[test]
-fn refuses_he_aac_until_its_jobs_follow_it() {
-    let he = |name: &str| {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../pieria-aac/tests/files")
-            .join(name)
-    };
-    let refused = |data: &[u8]| {
-        let got = each_block(data, None, &Limits::default(), |_, _| {
-            Ok(ControlFlow::Continue(()))
-        });
-        matches!(got, Err(Error::Unsupported { .. }))
-    };
-    // Raw ADTS, which no probe sees: the decoder decides SBR from the first frame. Also from
-    // the second frame on, whose SBR data has no header.
-    let adts = std::fs::read(he("at-he-mono-44k-chirp.aac")).unwrap();
-    let first =
-        usize::from(adts[3] & 3) << 11 | usize::from(adts[4]) << 3 | usize::from(adts[5] >> 5);
-    assert!(refused(&adts));
-    assert!(refused(&adts[first..]));
-    // In MP4, Matroska and a transport stream.
-    for path in [
-        he("at-he-mono-44k-chirp.m4a"),
-        he("at-he-stereo-48k-clicks.mka"),
-        path("aac-he-mono.ts"),
-    ] {
-        assert!(refused(&std::fs::read(&path).unwrap()), "{path:?}");
-    }
 }
 
 #[test]
@@ -223,6 +193,61 @@ fn refuses_opus_mapping_families_it_doesnt_decode() {
             "{family}: {refused:?}"
         );
     }
+}
+
+/// The samples per channel a damaged copy decodes to, or its error.
+fn decoded(data: &[u8]) -> Result<u64, Error> {
+    each_block(data, None, &Limits::default(), |_, _| {
+        Ok(ControlFlow::Continue(()))
+    })
+    .map(|d| d.samples)
+}
+
+#[test]
+fn damage_never_reads_as_unsupported() {
+    // Four bytes zeroed anywhere past the first header, which tells the file's kind, in ADTS,
+    // LC and HE-AAC: the scan for the next frame meets false syncs and broken frames, which
+    // may look unsupported but are only damage.
+    for name in ["aac.aac", "aac-he.aac"] {
+        let clean = std::fs::read(path(name)).unwrap();
+        for at in (7..clean.len() - 4).step_by(29) {
+            let mut damaged = clean.clone();
+            damaged[at..at + 4].fill(0);
+            assert!(decoded(&damaged).is_ok_and(|n| n > 0), "{name} at {at}");
+        }
+    }
+    // A transport stream packet lost anywhere.
+    for name in ["aac.ts", "mp3.ts", "aac-he-mono.ts"] {
+        let clean = std::fs::read(path(name)).unwrap();
+        for packet in 0..clean.len() / 188 {
+            let damaged = [&clean[..packet * 188], &clean[(packet + 1) * 188..]].concat();
+            assert!(
+                decoded(&damaged).is_ok_and(|n| n > 0),
+                "{name} without packet {packet}"
+            );
+        }
+    }
+    // Two MPEG audio files joined, the second starting with an ID3v2 tag whose picture holds
+    // bytes that read as an MPEG 2.5 layer III frame header of a free format, which isn't
+    // decoded. (MP2, as an MP3 file is trimmed to its own Info frame's length.)
+    let mp3 = std::fs::read(path("mp2.mp2")).unwrap();
+    let alone = decoded(&mp3).unwrap();
+    let mut picture = b"APIC".to_vec();
+    picture.extend(40u32.to_be_bytes());
+    picture.extend([0, 0, 0]);
+    picture.extend(b"image/jpeg\0\x03\0");
+    picture.extend([0xFF, 0xD8, 0xFF, 0xE2, 0x0C, 0x58]);
+    picture.resize(50, 0x11);
+    let mut joined = mp3.clone();
+    joined.extend(b"ID3\x03\0\0\0\0\0");
+    joined.push(u8::try_from(picture.len()).unwrap());
+    joined.extend(&picture);
+    joined.extend(&mp3);
+    let both = decoded(&joined);
+    assert!(
+        both.as_ref().is_ok_and(|&n| n > alone),
+        "two joined MP2 files: {both:?}, {alone}"
+    );
 }
 
 #[test]

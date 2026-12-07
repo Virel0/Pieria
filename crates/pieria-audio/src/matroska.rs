@@ -36,6 +36,8 @@ pub(crate) fn decode<S: Source + ?Sized>(
         skip = u64::from(parse_opus_head(&track.codec_private)?.pre_skip);
     }
     let trim = Trim { skip, keep: None };
+    // Even where HE-AAC decodes at twice the rate the track gives, ffmpeg drops the codec delay
+    // as samples at the track's rate (`docs/observations/m4a-gapless.md`).
     let mut sink = Sink::new(each, trim);
     let mut tally = Tally::default();
     pieria_mkv::each_frame(source, &mkv, &[number], None, limits, |frame| {

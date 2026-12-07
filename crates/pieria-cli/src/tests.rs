@@ -131,8 +131,8 @@ fn measures_loudness_of_files_it_decodes_and_hands_back_the_rest() {
     }
     let files =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../pieria-audio/tests/files");
-    // HE-AAC, which Pieria doesn't decode yet, is handed back.
-    let he_aac = files.join("aac-he.m4a").into_os_string();
+    // HE-AACv2, whose parametric stereo Pieria doesn't decode yet, is handed back.
+    let he_aac = files.join("aac-hev2.m4a").into_os_string();
     let refused = run(&[OsString::from("loudness"), he_aac]).map_err(|f| f.code);
     assert_eq!(refused, Err(4));
     let missing = files.join("missing.flac").into_os_string();

@@ -44,13 +44,6 @@ pub(crate) enum Frames {
     WavPack(Box<pieria_wavpack::Decoder>, u16, Option<(u32, Vec<u32>)>),
 }
 
-/// What an AAC stream whose decoder decodes SBR is refused as: the jobs' trimming and speakers
-/// don't follow SBR's rate and channels yet.
-const HE_AAC: Error = Error::Unsupported {
-    at: 0,
-    what: "HE-AAC, which the audio jobs don't decode yet",
-};
-
 /// An AAC stream's decoder, once made, whether its frames are ADTS, and the speakers of its
 /// channels.
 pub(crate) struct AacFrames {
@@ -118,9 +111,6 @@ impl Frames {
     pub(crate) fn aac(config: &[u8]) -> Result<Self, Error> {
         let config = pieria_headers::aac::parse_audio_specific_config(config)?;
         let decoder = pieria_aac::Decoder::from_config(&config)?;
-        if config.sbr == Some(true) {
-            return Err(HE_AAC);
-        }
         Ok(Self::Aac(Box::new(AacFrames {
             speakers: speakers::aac(decoder.configuration()),
             decoder: Some(decoder),
@@ -290,18 +280,34 @@ fn aac(frames: &mut AacFrames, data: &[u8], sink: &mut Sink<'_, '_>) -> Result<S
             decoder.insert(d)
         }
     };
-    let core = decoder.sample_rate();
-    let (block, used) = if *adts {
-        decoder.decode_adts(data)?
+    let configuration = decoder.configuration();
+    let decoded = if *adts {
+        decoder.decode_adts(data)
     } else {
-        (decoder.decode(data)?, data.len())
+        decoder.decode(data).map(|block| (block, data.len()))
     };
-    if block.sample_rate != core {
-        return Err(HE_AAC);
+    let failed = match decoded {
+        Ok((block, used)) => {
+            // HE-AAC decodes a mono core to two channels, the same: they're the front pair.
+            if usize::from(block.channels) != speakers.len() {
+                *speakers = if configuration == 1 && block.channels == 2 {
+                    speakers::aac(2)
+                } else {
+                    speakers::unknown(block.channels)
+                };
+            }
+            return Ok(sink
+                .send(&Audio::Float(block), speakers)
+                .map(|flow| (flow, used)));
+        }
+        Err(e) => e,
+    };
+    // The decoder refusing the whole stream, as HE-AACv2's parametric stereo found after SBR
+    // started, ends it, raw or not: stepping over would make it shorter instead.
+    if decoder.refusal().is_some() {
+        return Ok(Err(failed));
     }
-    Ok(sink
-        .send(&Audio::Float(block), speakers)
-        .map(|flow| (flow, used)))
+    Err(failed)
 }
 
 /// Decodes a Blu-ray LPCM packet and sends it on, with the speakers of its channel code, worked

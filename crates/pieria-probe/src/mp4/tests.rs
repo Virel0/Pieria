@@ -114,6 +114,7 @@ fn starts_a_track_where_its_edit_list_says() {
         fragmented: false,
         tracks: Vec::new(),
         fragment_defaults: Vec::new(),
+        gapless: None,
     };
     let edit = |duration, media_time| pieria_mp4::Edit {
         duration,
