@@ -357,7 +357,7 @@ def rust_table(taps, maps):
     out.append("/// The prototypes the hybrid bands' filters are turned from: each tap's weight at 0")
     out.append("/// to 6 slots from its centre, the same either side; in the order the splits name")
     out.append("/// them. Tap 4 of the third was never observable: its hybrid bands come in pairs")
-    out.append("/// whose tap 4 cancels, so it is 0.")
+    out.append("/// whose tap 4 cancels, so it is 0; decorrelation shows it (`PS_HYBRID_P8_TAP_4`).")
     out.append("#[rustfmt::skip]")
     out.append("pub static PS_HYBRID_PROTOTYPES: [[f64; 7]; %d] = [" % len(TABLE_NAMES))
     for name in TABLE_NAMES:

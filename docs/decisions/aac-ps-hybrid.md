@@ -7,8 +7,8 @@ the caller gives them, the core's lookahead holding the next frame's.
 
 Where AudioToolbox differs, in the 34-band setups, it follows ffmpeg. Tap 4 of the prototype the
 10- and 20-band setups share with 8 hybrid bands can't be observed through parameters applied
-per band, so it is 0; a stage that treats the two bands of a pair apart would have to measure
-it first.
+per band, so it is 0 in the split's table; decorrelation, which treats two pairs' bands apart,
+measured it (`aac-ps-decorrelate.md`).
 
 Why: parametric stereo's only definition is a paid standard, so the split is measured from the
 decoder Melete's jobs ran on (`mp3-and-aac-sources.md`). The stdlib script fits every tap from

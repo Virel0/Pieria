@@ -12,19 +12,21 @@
 //! pair's noise floor balances across time; and, as `tables/sbr_invf_measure.py` measured them,
 //! the constants of inverse filtering's chirp factors; and, as `tables/ps_books_measure.py`
 //! measured them, parametric stereo's code books; and, as `tables/ps_hybrid_measure.py`
-//! measured them, how parametric stereo splits the lowest subbands. Nothing here was typed from the standard
+//! measured them, how parametric stereo splits the lowest subbands; and, as
+//! `tables/ps_decorrelate_measure.py` measured them, how it decorrelates them. Nothing here was typed from the standard
 //! or from another decoder (`docs/observations/aac-tables.md`, `docs/observations/aac-sbr-tables.md`,
 //! `docs/observations/aac-sbr-bands.md`, `docs/observations/aac-sbr-qmf.md`,
 //! `docs/observations/aac-sbr-patches.md`, `docs/observations/aac-sbr-adjust.md`,
 //! `docs/observations/aac-sbr-noise.md`, `docs/observations/aac-sbr-syntax.md`,
 //! `docs/observations/aac-sbr-invf.md`, `docs/observations/aac-ps-syntax.md`,
-//! `docs/observations/aac-ps-hybrid.md`).
+//! `docs/observations/aac-ps-hybrid.md`, `docs/observations/aac-ps-decorrelate.md`).
 //!
 //! The constants measure.py checked rather than tabled are here too, as the forms they take.
 
 mod bands;
 mod books;
 mod ps_books;
+mod ps_decorrelate;
 mod ps_hybrid;
 mod sbr_adjust;
 mod sbr_books;
@@ -45,6 +47,12 @@ pub use ps_books::{
     PS_ICC_FREQUENCY, PS_ICC_TIME, PS_IID_COARSE_FREQUENCY, PS_IID_COARSE_TIME,
     PS_IID_FINE_FREQUENCY, PS_IID_FINE_TIME, PS_IPD_FREQUENCY, PS_IPD_TIME, PS_OPD_FREQUENCY,
     PS_OPD_TIME,
+};
+pub use ps_decorrelate::{
+    PS_DECORRELATE_CENTRES_20, PS_DECORRELATE_CENTRES_34, PS_DECORRELATE_DELAY,
+    PS_DECORRELATE_LAST_ALLPASS, PS_DECORRELATE_LINKS, PS_DECORRELATE_LONG, PS_DECORRELATE_SHORT,
+    PS_DECORRELATE_SHORT_FROM, PS_DECORRELATE_SLOPE, PS_DECORRELATE_TURN, PS_HYBRID_P8_TAP_4,
+    PS_TRANSIENT,
 };
 pub use ps_hybrid::{
     PS_HYBRID_BANDS_10, PS_HYBRID_BANDS_20, PS_HYBRID_BANDS_34, PS_HYBRID_PROTOTYPES,

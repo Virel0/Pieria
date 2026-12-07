@@ -6,7 +6,7 @@
 /// The prototypes the hybrid bands' filters are turned from: each tap's weight at 0
 /// to 6 slots from its centre, the same either side; in the order the splits name
 /// them. Tap 4 of the third was never observable: its hybrid bands come in pairs
-/// whose tap 4 cancels, so it is 0.
+/// whose tap 4 cancels, so it is 0; decorrelation shows it (`PS_HYBRID_P8_TAP_4`).
 #[rustfmt::skip]
 pub static PS_HYBRID_PROTOTYPES: [[f64; 7]; 5] = [
     [0.5000000024, 0.3059663040, 0.0000000010, -0.0729313980, -0.0000000020, 0.0189948765, -0.0000000002],
