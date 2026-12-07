@@ -22,7 +22,7 @@ ffprobe and set beside what Pieria placed.
 | What | Observed | Confirmed by |
 |---|---|---|
 | Presentation times | the file's own: Matroska's block times less the track's codec delay (AAC's encoder delay, 21 ms here, puts its first frame at -21 ms), MP4's sample times after the edit list | every frame of all 8 copies from the start |
-| Matroska video's decode times | the n-th frame in decode order, from the R-th on (R the frames held back), gets the (n - R)-th smallest presentation time; the first R count back from the smallest by whole frames, rounded to the file's milliseconds (-83 and -42 ms at 24 fps) | every video frame of the Matroska copies, H.264 and HEVC |
+| Matroska video's decode times | the n-th frame in decode order, from the R-th on (R the frames held back), gets the (n - R)-th smallest presentation time; the first R, at the start of the file, start R whole frames before the smallest, rounded to the file's milliseconds, and step by a frame rounded down to whole milliseconds (-83 and -42 ms at 24 fps, -67 and -34 ms at 30 fps, -167 and -84 ms at 12 fps); in a restart ffmpeg does the same before its first keyframe, where its copy from the start gives the presentation times above | every video frame of the Matroska copies, H.264 and HEVC; the first frames at 10 rates from 12 to 60 fps (`ts-audio-only.md`) |
 | MP4's decode times | as stored | every video frame of the MP4 copies |
 | In MPEG-TS | all times 1.4 s later (126000 ticks of 90 kHz) | every frame of the TS copies |
 | In fMP4 | all times 10 s later, Melete's `-output_ts_offset`; video in ticks of 1/16000 s and audio of 1/48000 s for these files | every frame of the fMP4 copies |

@@ -291,7 +291,12 @@ fn matroska<S: Source + ?Sized>(
     );
     let (rate_num, rate_den) = tracks.frame_rate;
     // A frame lasts den/num seconds: den * timescale / num ticks.
-    let mut decode = DecodeTimes::new(
+    let decode_times = if start.is_some() {
+        DecodeTimes::new
+    } else {
+        DecodeTimes::at_file_start
+    };
+    let mut decode = decode_times(
         tracks.reorder_frames,
         rate_den.saturating_mul(u64::from(clock.timescale)),
         rate_num,

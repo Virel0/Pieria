@@ -7,6 +7,13 @@
 //! durations, rounded to the stream's ticks. A frame's decode time then never comes after its
 //! presentation time, and a keyframe that starts a closed group of pictures gets the same decode
 //! time whether the copy starts at it or before it.
+//!
+//! At the start of the file, ffmpeg gives the first of those R frames R whole frame durations
+//! before the smallest time, rounded, and each after it a frame's duration rounded down to whole
+//! ticks later: at 30 fps in milliseconds, −67 and −34 ms rather than −67 and −33 ms
+//! ([`DecodeTimes::at_file_start`]). Its copy from a later keyframe does the same there, so its
+//! times differ from its copy from the start's; Pieria's copy from a later keyframe keeps the
+//! times of its copy from the start ([`DecodeTimes::new`]).
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -24,6 +31,9 @@ pub struct DecodeTimes<T> {
     first: Vec<T>,
     /// How many frames have come.
     seen: usize,
+    /// Whether the first frames step by whole ticks from the earliest, as ffmpeg's do at the
+    /// start of a file, rather than each being rounded on its own.
+    stepped: bool,
 }
 
 impl<T> DecodeTimes<T> {
@@ -36,6 +46,16 @@ impl<T> DecodeTimes<T> {
             times: BinaryHeap::new(),
             first: Vec::new(),
             seen: 0,
+            stepped: false,
+        }
+    }
+
+    /// The same for a copy from the start of the file, whose first frames step by a frame's
+    /// duration rounded down to whole ticks from the earliest, as ffmpeg's do.
+    pub fn at_file_start(reorder: u32, numerator: u64, denominator: u64) -> Self {
+        Self {
+            stepped: true,
+            ..Self::new(reorder, numerator, denominator)
         }
     }
 
@@ -67,14 +87,23 @@ impl<T> DecodeTimes<T> {
         };
         let (num, den) = self.frame;
         let count = self.reorder;
+        // Rounded to the nearest tick, halves away from zero.
+        let rounded = |frames: usize| {
+            let back = i128::try_from(frames).unwrap_or(0) * num;
+            (2 * back + den) / (2 * den)
+        };
+        let earliest = i128::from(smallest) - rounded(count);
+        let stepped = self.stepped;
         self.first
             .drain(..)
             .enumerate()
             .map(|(i, f)| {
-                let back = i128::try_from(count.saturating_sub(i)).unwrap_or(0) * num;
-                // Rounded to the nearest tick, halves away from zero.
-                let ticks = i64::try_from((2 * back + den) / (2 * den)).unwrap_or(i64::MAX);
-                (smallest.saturating_sub(ticks), f)
+                let at = if stepped {
+                    earliest + i128::try_from(i).unwrap_or(0) * (num / den)
+                } else {
+                    i128::from(smallest) - rounded(count.saturating_sub(i))
+                };
+                (i64::try_from(at).unwrap_or(i64::MIN), f)
             })
             .collect()
     }

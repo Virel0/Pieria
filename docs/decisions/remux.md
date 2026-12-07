@@ -7,8 +7,8 @@ decode-time order, a segment starting at its keyframe. Inputs are Matroska and M
 files Melete copies from, as their index says where each keyframe is. A copy that starts at a
 later segment reads from that keyframe's cluster or sample, and gives the segment the frames a
 copy from the start does, with the same times but for counted audio (below). Where ffmpeg's own
-restart doesn't (open groups of pictures in Matroska), Pieria follows ffmpeg's copy from the
-start. Matroska audio laced into blocks that last no known time (no BlockDuration and no
+restart doesn't (open groups of pictures in Matroska, and the decode times it gives the frames
+held back before its first keyframe), Pieria follows ffmpeg's copy from the start. Matroska audio laced into blocks that last no known time (no BlockDuration and no
 DefaultDuration), and files whose timestamp scale isn't a whole fraction of a second, are
 refused, so the host falls back to ffmpeg. A start that isn't the time of a keyframe the copy meets fails the
 copy (status 5), its list not marked ended, as the host waits for every segment its starts name
@@ -48,8 +48,9 @@ rather than giving the times a copy from the start gives. Those differ by 8 to 4
 keyframe), under a frame of audio. Giving the from-start times would mean reading every cluster
 from the file's start up to the keyframe, most of a long file for each seek.
 
-Video and every frame's segment stay as in the copy from the start, so segments from a restart
-meet those of the copy before it with no audio frame repeated or missing:
+Decided 2026-12-07 (owner): video and every frame's segment stay as in the copy from the
+start, so segments from a restart meet those of the copy before it with no audio frame repeated
+or missing:
 - An audio frame's segment is decided by its stored time, which a restart doesn't change. A
   frame stored at or after a keyframe's decode time but counted just before it goes after the
   keyframe. ffmpeg's copy from the start puts such a frame before it, and its restart after it,
