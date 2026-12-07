@@ -24,7 +24,7 @@ pub const MAX_FILL: usize = 269;
 /// The bits of the check value extension type 14 starts with.
 const CHECK_BITS: usize = 10;
 /// The most noise bands a header may set up: ffmpeg refuses more.
-const MAX_NOISE_BANDS: usize = 5;
+pub(super) const MAX_NOISE_BANDS: usize = 5;
 
 /// What an SBR header sets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,7 +173,7 @@ pub fn read(
     if !EXTENSIONS.iter().any(|&e| kind == u32::from(e)) {
         return Err(bits.invalid("a fill element without SBR data"));
     }
-    let payload = read_payload(&mut bits, kind, pair, rate, setup.as_ref());
+    let payload = read_payload(&mut bits, kind, pair, rate, setup.as_ref(), true);
     match &payload {
         Ok(p) if p.setup.is_some() => *setup = p.setup,
         Ok(_) => {}
@@ -182,13 +182,33 @@ pub fn read(
     payload
 }
 
-/// Reads the SBR data after its extension type `kind`.
+/// The inverse filtering modes of SBR data that [`read`] refused, if the data reaches them
+/// before what it was refused for: ffmpeg keeps them as the modes the next frame's come after
+/// (`aac-sbr-invf.md`). `setup` is the one [`read`] was given. The payload holds the header
+/// the data carries, if any, and each channel's grid, directions and modes alone.
+pub(super) fn read_modes(
+    data: &[u8],
+    pair: bool,
+    rate: usize,
+    setup: Option<&Setup>,
+) -> Option<Payload> {
+    let mut bits = Bits::new(data);
+    let kind = bits.read(4).ok()?;
+    if !EXTENSIONS.iter().any(|&e| kind == u32::from(e)) {
+        return None;
+    }
+    read_payload(&mut bits, kind, pair, rate, setup, false).ok()
+}
+
+/// Reads the SBR data after its extension type `kind`; with `whole` false, only as far as
+/// the inverse filtering modes.
 fn read_payload(
     bits: &mut Bits<'_>,
     kind: u32,
     pair: bool,
     rate: usize,
     setup: Option<&Setup>,
+    whole: bool,
 ) -> Result<Payload, Error> {
     if kind == u32::from(EXTENSIONS[1]) {
         bits.skip(CHECK_BITS)?;
@@ -217,9 +237,12 @@ fn read_payload(
         }
         out.coupled = bits.bit()?;
         if out.coupled {
-            read_coupled(bits, current, first, second)?;
+            read_coupled(bits, current, first, second, whole)?;
         } else {
-            read_pair(bits, current, first, second)?;
+            read_pair(bits, current, first, second, whole)?;
+        }
+        if !whole {
+            return Ok(out);
         }
     } else {
         if bits.bit()? {
@@ -228,6 +251,9 @@ fn read_payload(
         first.grid = read_grid(bits)?;
         read_directions(bits, first)?;
         read_inverse_filtering(bits, current, first)?;
+        if !whole {
+            return Ok(out);
+        }
         read_envelopes(bits, current, first, false)?;
         read_noise(bits, current, first, NOISE)?;
         read_sinusoids(bits, current, first)?;
@@ -372,12 +398,14 @@ fn read_sinusoids(bits: &mut Bits<'_>, setup: &Setup, channel: &mut Channel) -> 
     Ok(())
 }
 
-/// A channel pair coded apart: each field for both channels before the next.
+/// A channel pair coded apart: each field for both channels before the next. Without
+/// `whole`, only as far as the inverse filtering modes.
 fn read_pair(
     bits: &mut Bits<'_>,
     setup: &Setup,
     first: &mut Channel,
     second: &mut Channel,
+    whole: bool,
 ) -> Result<(), Error> {
     first.grid = read_grid(bits)?;
     second.grid = read_grid(bits)?;
@@ -385,6 +413,9 @@ fn read_pair(
     read_directions(bits, second)?;
     read_inverse_filtering(bits, setup, first)?;
     read_inverse_filtering(bits, setup, second)?;
+    if !whole {
+        return Ok(());
+    }
     read_envelopes(bits, setup, first, false)?;
     read_envelopes(bits, setup, second, false)?;
     read_noise(bits, setup, first, NOISE)?;
@@ -394,12 +425,13 @@ fn read_pair(
 }
 
 /// A coupled channel pair: one grid and one set of inverse filtering modes, the first
-/// channel's values, then the second's balances.
+/// channel's values, then the second's balances. Without `whole`, only as far as the modes.
 fn read_coupled(
     bits: &mut Bits<'_>,
     setup: &Setup,
     first: &mut Channel,
     second: &mut Channel,
+    whole: bool,
 ) -> Result<(), Error> {
     first.grid = read_grid(bits)?;
     second.grid = first.grid;
@@ -407,6 +439,9 @@ fn read_coupled(
     read_directions(bits, second)?;
     read_inverse_filtering(bits, setup, first)?;
     second.inverse_filtering = first.inverse_filtering;
+    if !whole {
+        return Ok(());
+    }
     read_envelopes(bits, setup, first, false)?;
     read_noise(bits, setup, first, NOISE)?;
     read_envelopes(bits, setup, second, true)?;

@@ -12,11 +12,18 @@ passes on, refuse the frame the same way. `Decoder::new_sbr` decodes a stream kn
 crate are for a later change, and until then `Decoder::from_config` and `Decoder::from_adts`
 still refuse HE-AAC.
 
-Inverse filtering is not decoded yet: frames whose bands set modes 1 to 3 are decoded as if
-every band were mode 0. That keeps everything else testable against ffmpeg: frames before the
-first such frame match, and frames after it differ only by the missing filtering, which fades
-over a few frames. Refusing such frames instead would turn SBR off until the next header and
-leave the rest of the stream unlike ffmpeg's.
+Inverse filtering is decoded as `aac-sbr-invf.md` measured it: each copy's source subband is
+whitened by its two-tap prediction over the frame's slots, at the chirp factor of the noise band
+the copy lands in, and the factors step from frame to frame toward the targets the modes set
+(`sbr_invf.rs`). A frame's modes count as soon as its data reaches them, even when the frame is
+refused for something after them; headers start nothing again, and noise bands a header leaves
+out keep their state for when one brings them back. A fill element that ends too early is read
+on into the END element's ones and the zeros after them, as ffmpeg reads on; the modes and grids
+read there count. A prediction with a coefficient of size 4 or more is dropped, and predictions
+are worked out in 64-bit floats, which ffmpeg's output for very quiet subbands needs. Where
+the prediction is nearly singular, as for a core of a few pure tones repeated frame after
+frame, ffmpeg's result rests on its rounding and isn't matched; the decoder keeps the same rule
+there. A silent subband gets no prediction, so no division by zero reaches the output.
 
 Where ffmpeg's output wasn't matched, the decoder keeps the rule that matched everywhere else:
 around some header resets combined with carried slots, gaps or refused frames, and in bands
@@ -25,7 +32,7 @@ at this stage.
 
 Why: SBR's only definition is a paid standard, so its decoding is measured
 (`mp3-and-aac-sources.md`). The rules reproduce ffmpeg's output within 1e-5 of the peak over
-the four test streams, every frame (4.6e-6 at most), and the decoder's state is fixed in size:
+the eleven test streams, every frame (6.7e-6 at most), and the decoder's state is fixed in size:
 nothing it allocates is sized from the stream (`hostile-input.md`), and the `sbr` fuzz target
 runs frames through the whole decode with the state carried.
 

@@ -641,3 +641,27 @@ fn apple_frames() {
     assert!(headers >= 4, "{headers}");
     println!("frames {read_count}, classes {classes:?}, coupled {coupled}");
 }
+
+/// A pair's data that ends right after the inverse filtering modes is refused, but its modes
+/// still read, as ffmpeg keeps them (`aac-sbr-invf.md`).
+#[test]
+fn a_pairs_modes_read_without_the_rest() {
+    let data = payload(|w| {
+        header(w, true, None, None);
+        w.put(0, 1).put(0, 1);
+        // Class 1 of one envelope from 0 to 34, then class 0 of four envelopes.
+        w.put(0b01, 2).put(1, 2).put(0, 2).put(0, 1).put(1, 1);
+        w.put(0, 2).put(0b10, 2).put(1, 1);
+        zeros(w, 2 + 6);
+        for mode in [1, 2, 3, 3, 0, 2] {
+            w.put(mode, 2);
+        }
+    });
+    assert_eq!(data.len(), 7);
+    assert!(read(&data, true, RATE, &mut None).is_err());
+    let p = read_modes(&data, true, RATE, None).unwrap();
+    assert_eq!(p.channels[0].inverse_filtering[..3], [1, 2, 3]);
+    assert_eq!(p.channels[1].inverse_filtering[..3], [3, 0, 2]);
+    assert_eq!(p.channels[1].grid.envelopes, 4);
+    assert!(read_modes(&data[..6], true, RATE, None).is_none());
+}
