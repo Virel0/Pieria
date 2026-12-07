@@ -82,3 +82,23 @@ encode at-he-mono-44k-chirp aac_at 32k chirp 44100 mono -profile:a 4
 encode at-he-stereo-48k-clicks aac_at 48k clicks 48000 stereo -profile:a 4
 encode at-he-stereo-32k-noise aac_at 32k noise 32000 stereo -profile:a 4
 encode at-he-stereo-24k-sine aac_at 24k sine 24000 stereo -profile:a 4
+
+# HE-AACv2 (SBR and parametric stereo, profile 29) from AudioToolbox: a mono core whose SBR data
+# carries parametric stereo, which Pieria doesn't decode yet and refuses.
+encode at-hev2-stereo-44k-sine aac_at 24k sine 44100 stereo -profile:a 28
+
+# ffmpeg's decode of each HE-AAC file above: interleaved 32-bit floats in the order the frames
+# code the channels, two the same for a mono core, which the end-to-end tests compare with
+# Pieria's decode sample by sample.
+for name in at-he-mono-44k-chirp at-he-stereo-48k-clicks at-he-stereo-32k-noise \
+  at-he-stereo-24k-sine; do
+  ffmpeg $quiet -channel_order coded -i "$name.aac" -f f32le "$name-ffmpeg.f32"
+done
+
+# The mono and a stereo HE-AAC file in MP4 and Matroska, their frames copied as they are: ffmpeg
+# writes an AudioSpecificConfig of the core alone (implicit signalling), so the first frame's SBR
+# data says the stream is HE-AAC.
+for name in at-he-mono-44k-chirp at-he-stereo-48k-clicks; do
+  ffmpeg $quiet -i "$name.aac" -c copy -bitexact "$name.m4a"
+  ffmpeg $quiet -i "$name.aac" -c copy -bitexact "$name.mka"
+done

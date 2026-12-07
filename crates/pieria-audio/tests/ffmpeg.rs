@@ -176,6 +176,36 @@ fn refuses_what_it_doesnt_decode_as_unsupported() {
 }
 
 #[test]
+fn refuses_he_aac_until_its_jobs_follow_it() {
+    let he = |name: &str| {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../pieria-aac/tests/files")
+            .join(name)
+    };
+    let refused = |data: &[u8]| {
+        let got = each_block(data, None, &Limits::default(), |_, _| {
+            Ok(ControlFlow::Continue(()))
+        });
+        matches!(got, Err(Error::Unsupported { .. }))
+    };
+    // Raw ADTS, which no probe sees: the decoder decides SBR from the first frame. Also from
+    // the second frame on, whose SBR data has no header.
+    let adts = std::fs::read(he("at-he-mono-44k-chirp.aac")).unwrap();
+    let first =
+        usize::from(adts[3] & 3) << 11 | usize::from(adts[4]) << 3 | usize::from(adts[5] >> 5);
+    assert!(refused(&adts));
+    assert!(refused(&adts[first..]));
+    // In MP4, Matroska and a transport stream.
+    for path in [
+        he("at-he-mono-44k-chirp.m4a"),
+        he("at-he-stereo-48k-clicks.mka"),
+        path("aac-he-mono.ts"),
+    ] {
+        assert!(refused(&std::fs::read(&path).unwrap()), "{path:?}");
+    }
+}
+
+#[test]
 fn refuses_opus_mapping_families_it_doesnt_decode() {
     // The family-255 file's header, its family made 2 (ambisonics) and 3, in Matroska's codec
     // private data.

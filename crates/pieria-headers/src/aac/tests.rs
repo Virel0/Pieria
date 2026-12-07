@@ -58,8 +58,16 @@ fn reads_apples_he_aac_and_he_aac_v2() {
     // HE-AACv2: a mono core, SBR to 48 kHz, and parametric stereo.
     let c = config("130856e59d4880");
     assert_eq!(
-        (c.channels, c.sbr_sample_rate, c.ps),
-        (Some(1), Some(48_000), true)
+        (c.channels, c.sbr_sample_rate, c.ps, c.ps_extension),
+        (Some(1), Some(48_000), true, true)
+    );
+    // Without PS's extension, as Apple's mono HE-AAC writes it, and with it saying no.
+    let c = config("138856e5a0");
+    assert_eq!((c.ps, c.ps_extension), (false, false));
+    let c = config("138856e5a54800");
+    assert_eq!(
+        (c.channels, c.sbr_sample_rate, c.ps, c.ps_extension),
+        (Some(1), Some(44_100), false, true)
     );
 }
 

@@ -2,7 +2,7 @@
 
 use pieria_core::Error;
 use pieria_core::audio::FloatBlock;
-use pieria_headers::aac::{AacConfig, AdtsHeader, SAMPLE_RATES, parse_adts};
+use pieria_headers::aac::parse_adts;
 
 use crate::bits::Bits;
 use crate::ics::{Channel, Info, Rate};
@@ -58,10 +58,30 @@ pub struct Decoder {
     sbr: Vec<Fill>,
     /// How many of `sbr` the frame filled.
     sbr_count: usize,
-    /// SBR's decoder, for a stream known to carry SBR.
+    /// What becomes of SBR data in the frames.
+    signal: Signal,
+    /// SBR's decoder, once the stream is known to carry SBR.
     with_sbr: Option<sbr::Element>,
-    /// Its output, at twice the core's rate.
+    /// Whether a mono core's SBR output is given as two channels, as ffmpeg gives it.
+    stereo: bool,
+    /// SBR's output, at twice the core's rate.
     sbr_out: Vec<f32>,
+}
+
+/// What a decoder does with the SBR data of a frame's fill elements
+/// (`docs/decisions/aac-he-signalling.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Signal {
+    /// Refuses the frame: [`Decoder::new`]'s plain AAC LC.
+    Refuse,
+    /// Steps over it: the setup says there's none, or the first frame had none.
+    Ignore,
+    /// Not known yet: the first frame read decides, as ffmpeg decides.
+    FirstFrame,
+    /// Decodes it.
+    Decode,
+    /// Refuses every frame from now on, for what it found that isn't decoded.
+    Unsupported(&'static str),
 }
 
 /// One fill element's SBR data: its bytes from the extension type on, and whether it came
@@ -84,105 +104,29 @@ impl Default for Fill {
 }
 
 impl Decoder {
-    /// A decoder for AAC LC at `sample_rate` with channel configuration `configuration`, 1 to
-    /// 7. 7350 Hz, which only one of the two decoders measured takes, and the configurations
-    /// whose layout wasn't observed, are refused.
-    pub fn new(sample_rate: u32, configuration: u8) -> Result<Self, Error> {
-        let unsupported = |what| Error::Unsupported { at: 0, what };
-        let index = SAMPLE_RATES
-            .iter()
-            .position(|&r| r == sample_rate)
-            .ok_or(unsupported("an AAC sample rate not measured"))?;
-        let rate = Rate::new(index).ok_or(unsupported("AAC at 7350 Hz, not measured"))?;
-        let layout = configuration
-            .checked_sub(1)
-            .and_then(|i| LAYOUTS.get(usize::from(i)))
-            .copied()
-            .ok_or(unsupported(
-                "an AAC channel configuration other than 1 to 7",
-            ))?;
-        let count = layout
-            .iter()
-            .map(|e| if *e == Element::Pair { 2 } else { 1 })
-            .sum();
-        let pairs = layout.iter().filter(|e| **e == Element::Pair).count();
-        let coded = layout.iter().filter(|e| **e != Element::Low).count();
-        Ok(Self {
-            rate,
-            sample_rate,
-            configuration,
-            layout,
-            channels: vec![Channel::default(); count],
-            mid_side: vec![MidSide::default(); pairs],
-            synth: vec![Synth::default(); count],
-            noise: Noise::default(),
-            out: vec![0.0; count * FRAME],
-            sbr: vec![Fill::default(); coded],
-            sbr_count: 0,
-            with_sbr: None,
-            sbr_out: Vec::new(),
-        })
-    }
-
-    /// A decoder for a stream known to carry SBR (HE-AAC): `sample_rate` the core's,
-    /// configuration 1 or 2, whose fill elements' place for more channels wasn't observed.
-    /// Each frame gives 2048 samples a channel at twice the core's rate; one without SBR data
-    /// gives the core alone at that rate (`docs/decisions/aac-sbr-decode.md`).
-    pub fn new_sbr(sample_rate: u32, configuration: u8) -> Result<Self, Error> {
-        if !(1..=2).contains(&configuration) {
-            return Err(Error::Unsupported {
-                at: 0,
-                what: "SBR with more than two channels",
-            });
-        }
-        let mut out = Self::new(sample_rate, configuration)?;
-        let index = SAMPLE_RATES
-            .iter()
-            .position(|&r| r == sample_rate)
-            .unwrap_or_default();
-        out.with_sbr = Some(sbr::Element::new(index, configuration == 2));
-        out.sbr_out = vec![0.0; usize::from(configuration) * OUTPUT];
-        Ok(out)
-    }
-
-    /// A decoder for the stream an AudioSpecificConfig describes (MP4's `esds`, Matroska's
-    /// codec private data). HE-AAC, whose SBR and parametric stereo Pieria doesn't decode yet,
-    /// and object types other than AAC LC are refused.
-    pub fn from_config(config: &AacConfig) -> Result<Self, Error> {
-        if config.sbr == Some(true) || config.ps {
-            return Err(Error::Unsupported {
-                at: 0,
-                what: "HE-AAC (SBR or parametric stereo)",
-            });
-        }
-        if config.object_type != 2 {
-            return Err(Error::Unsupported {
-                at: 0,
-                what: "an AAC object type other than LC",
-            });
-        }
-        Self::new(config.sample_rate, config.channel_configuration)
-    }
-
-    /// A decoder for the stream an ADTS header starts.
-    pub fn from_adts(header: &AdtsHeader) -> Result<Self, Error> {
-        if header.object_type != 2 {
-            return Err(Error::Unsupported {
-                at: 2,
-                what: "an AAC object type other than LC",
-            });
-        }
-        Self::new(header.sample_rate, header.channel_configuration)
-    }
-
     /// The channel configuration decoded.
     pub fn configuration(&self) -> u8 {
         self.configuration
     }
 
-    /// Samples per second.
+    /// The core's samples per second.
     pub fn sample_rate(&self) -> u32 {
         self.sample_rate
+    }
+
+    /// The decoded audio's samples per second: twice the core's with SBR. None while the
+    /// first frame hasn't said, and for a stream refused before any frame decoded. Once
+    /// known it never changes, so every block a decoder gives has this rate, and as many
+    /// channels as the first.
+    pub fn output_rate(&self) -> Option<u32> {
+        match self.signal {
+            Signal::Refuse | Signal::Ignore => Some(self.sample_rate),
+            Signal::FirstFrame => None,
+            // A stream refused after SBR started keeps the rate its blocks had.
+            Signal::Decode | Signal::Unsupported(_) => {
+                self.with_sbr.as_ref().map(|_| 2 * self.sample_rate)
+            }
+        }
     }
 
     /// Decodes the ADTS frame `data` starts with, and says how many bytes it took.
@@ -212,18 +156,28 @@ impl Decoder {
     }
 
     /// Decodes one frame: an ADTS frame's payload, an MP4 sample or a Matroska block. A frame
-    /// that doesn't decode leaves the decoder as it was.
+    /// that doesn't decode leaves the decoder as it was, but for one refused as unsupported
+    /// for what the stream turned out to need (SBR with more than two channels, parametric
+    /// stereo): every frame after it is refused the same way, and a caller that already took
+    /// blocks from the stream should end it with that error.
     pub fn decode(&mut self, frame: &[u8]) -> Result<FloatBlock<'_>, Error> {
         let mut bits = Bits::new(frame);
         let read = self.read_frame(&mut bits);
-        // A frame carrying SBR is HE-AAC, refused whatever else it holds.
-        if self.sbr_count > 0 && self.with_sbr.is_none() {
-            return Err(Error::Unsupported {
-                at: 0,
-                what: "HE-AAC's SBR",
-            });
+        match self.signal {
+            Signal::Unsupported(what) => return Err(Error::Unsupported { at: 0, what }),
+            // A frame carrying SBR is HE-AAC, refused whatever else it holds.
+            Signal::Refuse if self.sbr_count > 0 => {
+                return Err(Error::Unsupported {
+                    at: 0,
+                    what: "HE-AAC's SBR",
+                });
+            }
+            _ => {}
         }
         read?;
+        if self.signal == Signal::FirstFrame {
+            self.decide()?;
+        }
         let rate = self.rate;
         let mut channel = 0;
         let mut pair = 0;
@@ -259,10 +213,19 @@ impl Decoder {
                 .get(..self.sbr_count)
                 .and_then(|f| f.first())
                 .map(|f| f.bytes.get(..f.len).unwrap_or_default());
-            element.frame(fill, &self.out, &mut self.sbr_out);
+            let count = self.channels.len();
+            let (decoded, copy) = self.sbr_out.split_at_mut(count * OUTPUT);
+            element.frame(fill, &self.out, decoded);
+            let parametric = element.parametric_stereo();
+            if self.stereo {
+                copy.copy_from_slice(decoded);
+            }
+            if parametric {
+                return Err(self.refuse("HE-AACv2's parametric stereo"));
+            }
             return Ok(FloatBlock {
                 sample_rate: 2 * self.sample_rate,
-                channels: self.channels.len() as u8,
+                channels: (count + usize::from(self.stereo)) as u8,
                 len: OUTPUT,
                 samples: &self.sbr_out,
             });
@@ -413,6 +376,10 @@ fn fill(bits: &mut Bits<'_>, tag: u32, slot: Option<&mut Fill>, pair: bool) -> R
     slot.pair = pair;
     Ok(true)
 }
+
+mod setup;
+
+pub use setup::{Extensions, extensions};
 
 #[cfg(test)]
 mod tests;

@@ -30,10 +30,12 @@ handling and can differ by that delay, 5 to 44 ms in the files checked.
 
 In transport streams, a stream's ID is its packet ID. Codecs are named as `ts-codecs.md` records.
 AAC's profile, rate and channels come from its config and, where the config doesn't say
-whether SBR is there, or in ADTS, from its first frames, for mono and stereo cores, as
-`docs/observations/aac-setup-data.md` records. A mono core with SBR and no PS signal may still
-be HE-AACv2's stereo, so its profile and channels are left unknown, as is anything the config
-and frames don't settle. DVB's AAC descriptor tells HE-AACv2 by its AAC type, and the report
+whether SBR is there, or in ADTS, from its first frame as the decoder reads it, as ffmpeg
+decides (`aac-he-signalling.md`), or from the last elements of its first frames where the decoder
+can't read it, as `docs/observations/aac-setup-data.md` records. A mono core with SBR is two
+channels, HE-AAC or HE-AACv2 by what the config or the first frame's SBR data shows, and of
+unknown profile when neither shows it; anything the config and frames don't settle is left
+unknown. DVB's AAC descriptor tells HE-AACv2 by its AAC type, and the report
 gives it; its other types name HE-AAC for plain AAC too (EN 300 468, table 26, note 7). Who a
 stream is for comes from DVB's subtitling and AAC types and from H.222.0's audio type, and is
 unknown where they don't say. MPEG-2 video's size, rate, pixel shape, profile, chroma, colour and

@@ -9,14 +9,18 @@
 //! windows, both window shapes, M/S and intensity stereo, noise bands, temporal noise shaping
 //! and pulses, for channel configurations 1 to 7 (one to eight channels). Each frame gives a
 //! planar `f32` [`FloatBlock`] of 1024 samples a channel, full scale at 1, in the order the
-//! frame codes its channels. [`Decoder::new_sbr`] decodes a stream known to carry SBR, one or
-//! two channels, at twice the core's rate ([`sbr`]); otherwise HE-AAC (SBR and parametric
-//! stereo), coupling channels, program configurations and 7350 Hz are refused as unsupported.
+//! frame codes its channels. HE-AAC's SBR, for one or two channels, is decoded at twice the
+//! core's rate ([`sbr`]) when the setup signals it or, when the setup says nothing, the first
+//! frame carries it, as ffmpeg decides; a mono core then gives two channels
+//! (`docs/decisions/aac-he-signalling.md`). Parametric stereo (HE-AACv2), SBR with more
+//! channels, coupling channels, program configurations and 7350 Hz are refused as
+//! unsupported.
 //!
 //! - `docs/observations/aac-tables.md`: how each table was found ([`tables`]).
 //! - `docs/observations/aac-syntax.md`: the frames' layout.
 //! - `docs/observations/aac-decoding.md`: what each tool does to the audio.
 //! - `docs/decisions/aac-decoder.md`: what is decoded, and where the two decoders differ.
+//! - `docs/observations/aac-he-signalling.md`: how a stream says it's HE-AAC.
 
 #![forbid(unsafe_code)]
 
@@ -33,5 +37,5 @@ pub mod tables;
 mod testing;
 mod tns;
 
-pub use decoder::{Decoder, FRAME};
+pub use decoder::{Decoder, Extensions, FRAME, extensions};
 pub use pieria_core::audio::FloatBlock;

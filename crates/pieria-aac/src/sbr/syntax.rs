@@ -200,6 +200,30 @@ pub(super) fn read_modes(
     read_payload(&mut bits, kind, pair, rate, setup, false).ok()
 }
 
+/// The extension ID of parametric stereo's data, in a single channel's extended data.
+pub(crate) const PARAMETRIC_STEREO: u32 = 2;
+
+/// The extension ID that starts the extended data of `data`, whose [`Payload`] `read` gave
+/// `payload`: after the count (4 bits, or 15 and 8 more), 2 bits. Apple's HE-AACv2 frames give
+/// 2 there, parametric stereo (`docs/observations/aac-he-signalling.md`). None without extended
+/// data, or with a count of 0.
+pub(crate) fn extension(data: &[u8], payload: &Payload) -> Option<u32> {
+    if !payload.extended {
+        return None;
+    }
+    let mut bits = Bits::new(data);
+    bits.skip((8 * data.len()).checked_sub(payload.left)?)
+        .ok()?;
+    let mut count = bits.read(4).ok()?;
+    if count == 15 {
+        count += bits.read(8).ok()?;
+    }
+    if count == 0 {
+        return None;
+    }
+    bits.read(2).ok()
+}
+
 /// Reads the SBR data after its extension type `kind`; with `whole` false, only as far as
 /// the inverse filtering modes.
 fn read_payload(

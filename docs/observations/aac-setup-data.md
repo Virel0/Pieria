@@ -17,7 +17,7 @@ Each file holds a third of a second or less of generated tone, made with ffmpeg 
   - at each of 13 sample rates from 7350 to 96000 Hz, plus 50000, which ffmpeg resampled to 48000;
   - in mono, stereo, 2.1, 3.0, 4.0, 5.0, 5.1, 6.1, 7.1 and 7.1 wide;
   - with the `aac_low` and `mpeg2_aac_low` profiles. This build refused AAC Main and LTP.
-- **Apple's encoders and MP4 muxer** (`afconvert` on macOS), a second, independent implementation:
+- **Apple's encoders and MP4 muxer** (`afconvert`), a second, independent implementation:
   - AAC LC at 44.1 and 48 kHz;
   - HE-AAC, HE-AACv2, AAC LD, AAC ELD, and the format Apple calls `aacf`;
   - ADTS for LC, HE-AAC and HE-AACv2. Apple writes LD and ELD only into MP4.
@@ -59,7 +59,7 @@ ffprobe, used as a black box, reported each file's profile, sample rate and chan
 
 Nothing after the channel configuration is interpreted for object types other than 2. Apple's LD and ELD configs continue with fields that couldn't be checked against anything.
 
-**Mono HE-AAC:** ffprobe reports 2 channels for Apple's mono HE-AAC files, while their config, and Apple's own `afinfo`, say mono. Fraunhofer's files showed why that can't be settled from the config: one signals HE-AAC with a mono core and no PS, and decodes as HE-AACv2 stereo, its parametric stereo signalled only in the frames. So a mono core with SBR and no PS signal leaves the profile and channels unknown.
+**Mono HE-AAC:** ffprobe reports 2 channels for Apple's mono HE-AAC files, while their config, and Apple's own `afinfo`, say mono. Fraunhofer's files showed why that can't be settled from the config: one signals HE-AAC with a mono core and no PS, and decodes as HE-AACv2 stereo, its parametric stereo signalled only in the frames. So a mono core with SBR and no PS signal leaves the profile and channels unknown. The config can't settle it, but the first frame's SBR data can, and ffmpeg decodes such a core to two channels either way (`aac-he-signalling.md`).
 
 **Whether a config signals SBR:** yes in the explicit forms and when the SBR extension's flag is 1; no when the extension is there with its flag 0 (ffmpeg writes this); unknown when the config ends without it (Apple's LC and Fraunhofer's implicit HE-AAC alike). Fraunhofer's implicit HE-AACv2 file has a config reading as plain mono AAC at 22050 Hz, and ffprobe calls it HE-AACv2 at 44100 Hz in stereo; only its frames tell (below).
 
@@ -117,9 +117,9 @@ When the config doesn't say, or in ADTS, which never does, whether a stream carr
 | HE-AAC and HE-AACv2 from Fraunhofer's encoder, 7 files | 80 to 88% each; at least 10 of the first 16 |
 | LC from ffmpeg's, Apple's and Fraunhofer's encoders, 9 files | 0 to 4% each; at most 1 of the first 16 |
 
-So a stream carries SBR when at least half of its first 16 frames match, doesn't when at most 2 do, and is unknown between or with fewer than 8. Multichannel streams can't be told: their last element before the end is another channel's (the LFE's, in 5.1), so SBR never shows at the end, in HE-AAC (4 files from Apple's, Fraunhofer's and the unknown encoder) or LC alike.
+So a stream carries SBR when at least half of its first 16 frames match, doesn't when at most 2 do, and is unknown between or with fewer than 8. Since `aac-he-signalling.md`, the probe reads the first frame with the decoder, as ffmpeg decides by it, and falls back on this rule only where the decoder can't read the frame. Multichannel streams can't be told: their last element before the end is another channel's (the LFE's, in 5.1), so SBR never shows at the end, in HE-AAC (4 files from Apple's, Fraunhofer's and the unknown encoder) or LC alike.
 
-With SBR and no rate in a config, the output rate is twice the core's: every such file with a core of 22050 or 24000 Hz gave ffprobe that rate. Fraunhofer's high-bit-rate file shows a 48000 Hz core needn't double, so above 24000 Hz the rate isn't told.
+With SBR and no rate in a config, the output rate is twice the core's: every such file with a core of 22050 or 24000 Hz gave ffprobe that rate. Fraunhofer's high-bit-rate file shows a 48000 Hz core needn't double when its config gives the rate. Without one, ffprobe doubles any core rate (`aac-he-signalling.md`).
 
 ## ADTS frame header
 

@@ -8,9 +8,8 @@ reach, the two high-band buffers that take turns, what carries across header cha
 without SBR data and refused frames, and after a refused frame or one without SBR data, the core
 alone at twice its rate until the next header. Bytes that aren't SBR data, which `Decoder` never
 passes on, refuse the frame the same way. `Decoder::new_sbr` decodes a stream known to carry SBR
-(channel configurations 1 and 2); finding SBR in a stream's setup and wiring it into the audio
-crate are for a later change, and until then `Decoder::from_config` and `Decoder::from_adts`
-still refuse HE-AAC.
+(channel configurations 1 and 2); `Decoder::from_config` and `Decoder::from_adts` find SBR in a
+stream's setup or first frame (`aac-he-signalling.md`).
 
 Inverse filtering is decoded as `aac-sbr-invf.md` measured it: each copy's source subband is
 whitened by its two-tap prediction over the frame's slots, at the chirp factor of the noise band

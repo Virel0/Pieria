@@ -79,9 +79,9 @@ impl Analysis {
                 (fold * a) as f32
             })
             .collect();
-        let turn = (0..LOW)
-            .flat_map(|k| {
-                (0..64).map(move |r| {
+        let turn = (0..64)
+            .flat_map(|r| {
+                (0..LOW).map(move |k| {
                     let angle = std::f64::consts::PI
                         * (k as f64 + 0.5)
                         * (r as f64 + SBR_QMF_ANALYSIS_PHASE)
@@ -122,14 +122,13 @@ impl Analysis {
                     *f += w * x;
                 }
             }
-            for (k, sample) in slot.iter_mut().enumerate() {
-                let turns = self.turn.get(64 * k..64 * k + 64).unwrap_or_default();
-                let (mut re, mut im) = (0.0f32, 0.0f32);
-                for (u, (c, s)) in folded.iter().zip(turns) {
-                    re += u * c;
-                    im += u * s;
+            // Term by term across the subbands, each sum still adding the terms in order.
+            *slot = [Complex::default(); LOW];
+            for (u, turns) in folded.iter().zip(self.turn.as_chunks::<LOW>().0) {
+                for (sample, (c, s)) in slot.iter_mut().zip(turns) {
+                    sample.re += u * c;
+                    sample.im += u * s;
                 }
-                *sample = Complex { re, im };
             }
         }
     }
@@ -138,12 +137,14 @@ impl Analysis {
 /// Joins 64 subbands into the output, 64 samples a slot.
 #[derive(Debug, Clone)]
 pub struct Synthesis {
-    /// s(64 d + j), by d then j.
+    /// s(64 d + j), by d then j, its sign flipped where (64 d + j) / 128 is odd.
     window: Vec<f32>,
     /// cos and sin of pi (k + 1/2) (m + phase) / 64, by k then m < 128.
     turn: Vec<(f32, f32)>,
-    /// Each of the last `DEPTH` slots' modulated sums, m < 128, newest first.
+    /// Each of the last `DEPTH` slots' modulated sums, m < 128, in a ring.
     past: Vec<[f32; PERIOD]>,
+    /// Where in `past` the newest is.
+    newest: usize,
 }
 
 impl Default for Synthesis {
@@ -156,7 +157,14 @@ impl Synthesis {
     /// A synthesis bank that has seen only silence.
     pub fn new() -> Self {
         let window = (0..DEPTH * SUBBANDS)
-            .map(|m| synthesis_window(m) as f32)
+            .map(|m| {
+                let sign = if (m / PERIOD).is_multiple_of(2) {
+                    1.0
+                } else {
+                    -1.0
+                };
+                sign * synthesis_window(m) as f32
+            })
             .collect();
         let turn = (0..SUBBANDS)
             .flat_map(|k| {
@@ -173,38 +181,33 @@ impl Synthesis {
             window,
             turn,
             past: vec![[0.0; PERIOD]; DEPTH],
+            newest: 0,
         }
     }
 
     /// Joins one frame's 32 slots of 64 subbands into 2048 output samples.
     pub fn frame(&mut self, slots: &[[Complex; SUBBANDS]; SLOTS], out: &mut [f32]) {
         for (slot, samples) in slots.iter().zip(out.chunks_mut(SUBBANDS)) {
-            self.past.rotate_right(1);
-            if let Some(newest) = self.past.first_mut() {
-                for (m, v) in newest.iter_mut().enumerate() {
-                    let mut sum = 0.0f32;
-                    for (k, x) in slot.iter().enumerate() {
-                        if let Some((c, s)) = self.turn.get(PERIOD * k + m) {
-                            sum += x.re * c - x.im * s;
-                        }
+            self.newest = (self.newest + DEPTH - 1) % DEPTH;
+            if let Some(newest) = self.past.get_mut(self.newest) {
+                // Subband by subband, each sum still adds the subbands in order.
+                *newest = [0.0; PERIOD];
+                for (x, turns) in slot.iter().zip(self.turn.as_chunks::<PERIOD>().0) {
+                    for (v, (c, s)) in newest.iter_mut().zip(turns) {
+                        *v += x.re * c - x.im * s;
                     }
-                    *v = sum;
                 }
             }
-            for (j, y) in samples.iter_mut().enumerate() {
-                let mut sum = 0.0f32;
-                for (d, sums) in self.past.iter().enumerate() {
-                    let m = SUBBANDS * d + j;
-                    let sign = if (m / PERIOD).is_multiple_of(2) {
-                        1.0
-                    } else {
-                        -1.0
-                    };
-                    let w = self.window.get(m).copied().unwrap_or_default();
-                    let v = sums.get(m % PERIOD).copied().unwrap_or_default();
-                    sum += sign * w * v;
+            samples.fill(0.0);
+            // Slot by slot from the newest, each sample still adding them in that order.
+            for (d, window) in self.window.as_chunks::<SUBBANDS>().0.iter().enumerate() {
+                let sums = self.past.get((self.newest + d) % DEPTH);
+                let half = sums
+                    .and_then(|v| v.get((SUBBANDS * d) % PERIOD..))
+                    .unwrap_or_default();
+                for ((y, w), v) in samples.iter_mut().zip(window).zip(half) {
+                    *y += w * v;
                 }
-                *y = sum;
             }
         }
     }

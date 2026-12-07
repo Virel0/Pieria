@@ -44,6 +44,13 @@ pub(crate) enum Frames {
     WavPack(Box<pieria_wavpack::Decoder>, u16, Option<(u32, Vec<u32>)>),
 }
 
+/// What an AAC stream whose decoder decodes SBR is refused as: the jobs' trimming and speakers
+/// don't follow SBR's rate and channels yet.
+const HE_AAC: Error = Error::Unsupported {
+    at: 0,
+    what: "HE-AAC, which the audio jobs don't decode yet",
+};
+
 /// An AAC stream's decoder, once made, whether its frames are ADTS, and the speakers of its
 /// channels.
 pub(crate) struct AacFrames {
@@ -111,6 +118,9 @@ impl Frames {
     pub(crate) fn aac(config: &[u8]) -> Result<Self, Error> {
         let config = pieria_headers::aac::parse_audio_specific_config(config)?;
         let decoder = pieria_aac::Decoder::from_config(&config)?;
+        if config.sbr == Some(true) {
+            return Err(HE_AAC);
+        }
         Ok(Self::Aac(Box::new(AacFrames {
             speakers: speakers::aac(decoder.configuration()),
             decoder: Some(decoder),
@@ -243,31 +253,7 @@ impl Frames {
                     .map(|flow| (flow, data.len())))
             }
             Self::Opus(decoder, speakers) => opus(decoder, speakers, data, sink),
-            Self::Aac(aac) => {
-                let AacFrames {
-                    decoder,
-                    adts,
-                    speakers,
-                } = &mut **aac;
-                let decoder = match decoder {
-                    Some(d) => d,
-                    None => {
-                        let d = pieria_aac::Decoder::from_adts(&pieria_headers::aac::parse_adts(
-                            data,
-                        )?)?;
-                        *speakers = speakers::aac(d.configuration());
-                        decoder.insert(d)
-                    }
-                };
-                let (block, used) = if *adts {
-                    decoder.decode_adts(data)?
-                } else {
-                    (decoder.decode(data)?, data.len())
-                };
-                Ok(sink
-                    .send(&Audio::Float(block), speakers)
-                    .map(|flow| (flow, used)))
-            }
+            Self::Aac(frames) => aac(frames, data, sink),
             Self::WavPack(decoder, version, layout) => {
                 let mut sent = Ok(ControlFlow::Continue(()));
                 for block in pieria_wavpack::matroska_blocks(data, *version) {
@@ -287,6 +273,35 @@ impl Frames {
             }
         }
     }
+}
+
+/// Decodes an AAC frame, making the decoder from the first ADTS header, and sends it on.
+fn aac(frames: &mut AacFrames, data: &[u8], sink: &mut Sink<'_, '_>) -> Result<Sent, Error> {
+    let AacFrames {
+        decoder,
+        adts,
+        speakers,
+    } = frames;
+    let decoder = match decoder {
+        Some(d) => d,
+        None => {
+            let d = pieria_aac::Decoder::from_adts(&pieria_headers::aac::parse_adts(data)?)?;
+            *speakers = speakers::aac(d.configuration());
+            decoder.insert(d)
+        }
+    };
+    let core = decoder.sample_rate();
+    let (block, used) = if *adts {
+        decoder.decode_adts(data)?
+    } else {
+        (decoder.decode(data)?, data.len())
+    };
+    if block.sample_rate != core {
+        return Err(HE_AAC);
+    }
+    Ok(sink
+        .send(&Audio::Float(block), speakers)
+        .map(|flow| (flow, used)))
 }
 
 /// Decodes a Blu-ray LPCM packet and sends it on, with the speakers of its channel code, worked

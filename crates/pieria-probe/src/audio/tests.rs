@@ -1,0 +1,74 @@
+use super::*;
+
+/// The ADTS frames of one of `pieria-aac`'s test files.
+fn frames(name: &str) -> Vec<Vec<u8>> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../pieria-aac/tests/files")
+        .join(name);
+    let data = std::fs::read(path).unwrap();
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < data.len() {
+        let n = aac::parse_adts(&data[at..]).unwrap().frame_length;
+        out.push(data[at..at + n].to_vec());
+        at += n;
+    }
+    out
+}
+
+fn details(frames: &[Vec<u8>]) -> (Option<AudioProfile>, Option<u32>, Option<u32>) {
+    let refs: Vec<&[u8]> = frames.iter().map(Vec::as_slice).collect();
+    let a = adts_details(&refs).unwrap();
+    (a.profile, a.sample_rate, a.channels)
+}
+
+#[test]
+fn only_frames_like_the_first_decide() {
+    // An unreadable frame at 24000 Hz in stereo, then an HE-AAC frame whose header says 48000
+    // Hz, which the decoder refuses as unlike the first, then plain AAC LC at 24000 Hz: the
+    // decoder decides LC, and so does the probe.
+    let lc = frames("at-stereo-24k-sine.aac");
+    let he = frames("at-he-stereo-48k-clicks.aac");
+    let mut broken = lc[0][..7].to_vec();
+    broken.push(0xE0);
+    // Its length, 8 bytes, in the header's 13 bits.
+    broken[3] &= 0xFC;
+    broken[4] = 1;
+    broken[5] &= 0x1F;
+    let mut moved = he[0].clone();
+    moved[2] = (moved[2] & 0xC3) | (3 << 2);
+    let mut stream = vec![broken, moved];
+    stream.extend(lc[1..].iter().cloned());
+    assert_eq!(
+        details(&stream),
+        (Some(AudioProfile::AacLc), Some(24_000), Some(2))
+    );
+    // The HE-AAC frame first decides HE-AAC.
+    assert_eq!(
+        details(&he),
+        (Some(AudioProfile::HeAac), Some(48_000), Some(2))
+    );
+}
+
+#[test]
+fn sbr_data_without_its_header_takes_ffprobes_profile() {
+    // AudioToolbox's mono HE-AAC from its second frame, whose SBR data has no header to read
+    // it by: ffprobe calls it HE-AACv2, 44100 Hz, stereo.
+    let mono = frames("at-he-mono-44k-chirp.aac");
+    assert_eq!(
+        details(&mono[1..]),
+        (Some(AudioProfile::HeAacV2), Some(44_100), Some(2))
+    );
+    // From its first, whose SBR data shows no parametric stereo: HE-AAC.
+    assert_eq!(
+        details(&mono),
+        (Some(AudioProfile::HeAac), Some(44_100), Some(2))
+    );
+    // Behind a config signalling SBR, as ffprobe names it then: HE-AAC.
+    let raw: Vec<&[u8]> = mono[1..].iter().map(|f| &f[7..]).collect();
+    let a = aac_details(&[0x13, 0x88, 0x56, 0xE5, 0xA0], &raw).unwrap();
+    assert_eq!(
+        (a.profile, a.sample_rate, a.channels),
+        (Some(AudioProfile::HeAac), Some(44_100), Some(2))
+    );
+}

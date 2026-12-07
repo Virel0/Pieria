@@ -105,6 +105,7 @@ make opus-255-four.opus 0.5 48000 4.0 "$four" -c:a libopus -mapping_family 255 -
 # What Pieria doesn't decode, HE-AAC (Apple's encoder; ffmpeg's has no SBR), and PCM in MP4's
 # own sample entry: refused.
 make aac-he.m4a 0.5 44100 stereo "$stereo" -c:a aac_at -profile:a 4 -b:a 32k
+make aac-he-mono.ts 0.5 44100 mono "$(tone 440 0.5)" -c:a aac_at -profile:a 4 -b:a 32k
 make pcm.mp4 0.5 8000 stereo "$stereo" -c:a pcm_s16le
 
 # One line per file Pieria decodes: its name; the samples per channel ffmpeg decodes, which
