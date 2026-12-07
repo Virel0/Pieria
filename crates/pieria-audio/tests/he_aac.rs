@@ -144,3 +144,27 @@ fn parametric_stereo_is_an_error_never_a_shorter_stream() {
         .collect();
     assert!(refused(&late));
 }
+
+#[test]
+fn matroskas_codec_delay_counts_at_the_tracks_rate() {
+    // `aac-he.mka` gives the core's rate, 22050 Hz, and the output's, 44100 Hz, and a codec
+    // delay of 2,112 samples at 44100 Hz. With the output's rate made the core's and the delay
+    // made 2,113 samples at 44100 Hz, ffmpeg drops 1,056 decoded samples: the delay at the
+    // track's rate, not doubled. 28,672 decoded, so 27,616 left.
+    let mut data = std::fs::read(here("aac-he.mka")).unwrap();
+    let output = data
+        .windows(3)
+        .position(|w| w == [0x78, 0xB5, 0x88])
+        .unwrap()
+        + 3;
+    data[output..output + 8].copy_from_slice(&22_050f64.to_be_bytes());
+    let delay = data
+        .windows(3)
+        .position(|w| w == [0x56, 0xAA, 0x84])
+        .unwrap()
+        + 3;
+    let ns = (2113.0 * 1e9 / 44_100.0f64).round() as u32;
+    data[delay..delay + 4].copy_from_slice(&ns.to_be_bytes());
+    let (rate, _, channels) = decode(&data).unwrap();
+    assert_eq!((rate, channels[0].len()), (44_100, 27_616));
+}

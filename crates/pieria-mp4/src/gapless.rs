@@ -16,6 +16,10 @@ pub struct Gapless {
     pub priming: u32,
     /// Samples of padding at the end.
     pub padding: u32,
+    /// The ID of the track the movie atom lists last before the note's user data: the one
+    /// ffmpeg applies the note to (`docs/observations/m4a-gapless.md`). None when the user
+    /// data comes before every track.
+    pub track: Option<u32>,
 }
 
 /// The note in a user data atom's body, if it holds one that reads as observed. Anything
@@ -68,6 +72,7 @@ fn note(item: &[u8], at: u64) -> Option<Gapless> {
     Some(Gapless {
         priming: hex()?,
         padding: hex()?,
+        track: None,
     })
 }
 

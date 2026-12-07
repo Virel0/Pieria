@@ -9,5 +9,5 @@
 - AAC in MP4 files from Apple's own writer, which carry an `iTunSMPB` note instead of an edit
   list, now starts after the encoder's priming and ends before its padding, as in ffmpeg. Before,
   Pieria kept both (2,112 samples more at the start of each file Apple's encoder wrote).
-- A raw stream (ADTS, AC-3, DTS, MP3) with a frame Pieria doesn't decode now ends with that
-  error, as a stream in a container does, instead of stepping over the frame.
+- HE-AACv2 whose parametric stereo turns up part way through a stream ends the job with an
+  error instead of a shorter stream, in raw ADTS too.

@@ -121,6 +121,36 @@ apple() {
 apple aac-apple-lc.m4a 44100 stereo "$stereo" -d aac@44100 -b 96000
 apple aac-apple-he.m4a 48000 stereo "$stereo" -d aach -b 48000
 apple aac-apple-he-mono.m4a 44100 mono "$(tone 440 0.5)" -d aach -b 32000
+# Apple's LC again, as ffmpeg copies it: fragmented, and twice in one movie. ffmpeg writes edit
+# lists and no note, so the script below takes the edit lists out and puts Apple's note back:
+# after the second track, which ffmpeg trims by it and leaves the first alone, and in the
+# fragmented movie, where ffmpeg drops its priming alone.
+ffmpeg $quiet -i aac-apple-lc.m4a -c copy -movflags frag_keyframe+empty_moov+default_base_moof \
+  -bitexact aac-apple-lc-frag.m4a
+ffmpeg $quiet -i aac-apple-lc.m4a -i aac-apple-lc.m4a -map 0:a -map 1:a -c copy -bitexact \
+  aac-apple-lc-two.m4a
+python3 - aac-apple-lc.m4a aac-apple-lc-frag.m4a aac-apple-lc-two.m4a <<'PY'
+import struct, sys
+def atoms(d):
+    i = 0
+    while i + 8 <= len(d):
+        n, kind = struct.unpack(">I4s", d[i:i + 8])
+        yield kind, d[i + 8:i + n]
+        i += n
+def atom(kind, body):
+    return struct.pack(">I4s", len(body) + 8, kind) + body
+note = [body for kind, body in atoms(open(sys.argv[1], "rb").read()) if kind == b"moov"][0]
+note = [atom(kind, body) for kind, body in atoms(note) if kind == b"udta"][0]
+for name in sys.argv[2:]:
+    out = b""
+    for kind, body in atoms(open(name, "rb").read()):
+        if kind == b"moov":
+            kept = [atom(k, b"".join(atom(a, c) for a, c in atoms(b) if a != b"edts"))
+                    if k == b"trak" else atom(k, b) for k, b in atoms(body) if k != b"udta"]
+            body = b"".join(kept) + note
+        out += atom(kind, body)
+    open(name, "wb").write(out)
+PY
 # What Pieria doesn't decode, HE-AACv2 (parametric stereo), and PCM in MP4's own sample entry:
 # refused.
 make aac-hev2.m4a 0.5 44100 stereo "$stereo" -c:a aac_at -profile:a 28 -b:a 24k
@@ -135,7 +165,7 @@ for file in flac.flac flac.mka flac.mp4 pcm.wav pcm-rf64.wav pcm.aiff pcm-float.
   eac3.mka eac3.mp4 eac3.ts dts.dts dts.mka dts.mp4 dts.ts vorbis.ogg vorbis.mka flac.oga \
   mp3.mp3 mp3.mka mp3.mp4 mp3.ts mp3-22k.ts mp2.mp2 mp2.mka mp2.mp4 mp2.ts aac.aac aac.m4a aac-apple.m4a aac.mka aac.ts \
   aac-he.aac aac-he.m4a aac-he.mka aac-he-mono.ts aac-apple-lc.m4a aac-apple-he.m4a \
-  aac-apple-he-mono.m4a \
+  aac-apple-he-mono.m4a aac-apple-lc-frag.m4a aac-apple-lc-two.m4a \
   alac.m4a alac.mka alac-apple.m4a wavpack.wv wavpack.mka wavpack-float.wv opus.opus opus.mka \
   opus.mp4 opus.webm opus-5.1.opus opus-5.1.ts opus-255.mka opus-255-four.opus; do
   samples=$(ffmpeg -hide_banner -loglevel error -i "$file" -map 0:a:0 -f s32le - | wc -c)

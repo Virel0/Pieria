@@ -143,11 +143,15 @@ fn decode<S: Source + Sync + ?Sized>(
         // others as unsupported.
         Codec::Other(name) => name.as_str() == mp4::MPEG1_AUDIO,
         Codec::Dts => audio.profile.is_none_or(|p| p == AudioProfile::Dts),
-        // HE-AACv2's parametric stereo isn't decoded; the decoder also refuses a stream whose
-        // SBR data turns out to carry it, which ends the job.
-        Codec::Aac => audio
-            .profile
-            .is_none_or(|p| matches!(p, AudioProfile::AacLc | AudioProfile::HeAac)),
+        // HE-AACv2's parametric stereo isn't decoded: the decoder refuses a config that
+        // signals it and SBR data that carries it, which ends the job. A probe calling a
+        // stream HE-AACv2 may only have named it as ffprobe does, without seeing its data.
+        Codec::Aac => audio.profile.is_none_or(|p| {
+            matches!(
+                p,
+                AudioProfile::AacLc | AudioProfile::HeAac | AudioProfile::HeAacV2
+            )
+        }),
         _ => false,
     };
     if !decodes {

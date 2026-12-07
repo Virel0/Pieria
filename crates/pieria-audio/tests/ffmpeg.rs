@@ -54,7 +54,7 @@ fn decode(name: &str, stream: Option<usize>) -> Result<(Decoded, u64), Error> {
 #[test]
 fn decodes_as_many_samples_as_ffmpeg_from_every_container_and_codec() {
     let files = reference();
-    assert_eq!(files.len(), 62);
+    assert_eq!(files.len(), 64);
     for (name, expected) in files {
         let (decoded, counted) = decode(&name, None).unwrap();
         assert_eq!((decoded.samples, counted), (expected, expected), "{name}");
@@ -193,6 +193,61 @@ fn refuses_opus_mapping_families_it_doesnt_decode() {
             "{family}: {refused:?}"
         );
     }
+}
+
+/// The samples per channel a damaged copy decodes to, or its error.
+fn decoded(data: &[u8]) -> Result<u64, Error> {
+    each_block(data, None, &Limits::default(), |_, _| {
+        Ok(ControlFlow::Continue(()))
+    })
+    .map(|d| d.samples)
+}
+
+#[test]
+fn damage_never_reads_as_unsupported() {
+    // Four bytes zeroed anywhere past the first header, which tells the file's kind, in ADTS,
+    // LC and HE-AAC: the scan for the next frame meets false syncs and broken frames, which
+    // may look unsupported but are only damage.
+    for name in ["aac.aac", "aac-he.aac"] {
+        let clean = std::fs::read(path(name)).unwrap();
+        for at in (7..clean.len() - 4).step_by(29) {
+            let mut damaged = clean.clone();
+            damaged[at..at + 4].fill(0);
+            assert!(decoded(&damaged).is_ok_and(|n| n > 0), "{name} at {at}");
+        }
+    }
+    // A transport stream packet lost anywhere.
+    for name in ["aac.ts", "mp3.ts", "aac-he-mono.ts"] {
+        let clean = std::fs::read(path(name)).unwrap();
+        for packet in 0..clean.len() / 188 {
+            let damaged = [&clean[..packet * 188], &clean[(packet + 1) * 188..]].concat();
+            assert!(
+                decoded(&damaged).is_ok_and(|n| n > 0),
+                "{name} without packet {packet}"
+            );
+        }
+    }
+    // Two MPEG audio files joined, the second starting with an ID3v2 tag whose picture holds
+    // bytes that read as an MPEG 2.5 layer III frame header of a free format, which isn't
+    // decoded. (MP2, as an MP3 file is trimmed to its own Info frame's length.)
+    let mp3 = std::fs::read(path("mp2.mp2")).unwrap();
+    let alone = decoded(&mp3).unwrap();
+    let mut picture = b"APIC".to_vec();
+    picture.extend(40u32.to_be_bytes());
+    picture.extend([0, 0, 0]);
+    picture.extend(b"image/jpeg\0\x03\0");
+    picture.extend([0xFF, 0xD8, 0xFF, 0xE2, 0x0C, 0x58]);
+    picture.resize(50, 0x11);
+    let mut joined = mp3.clone();
+    joined.extend(b"ID3\x03\0\0\0\0\0");
+    joined.push(u8::try_from(picture.len()).unwrap());
+    joined.extend(&picture);
+    joined.extend(&mp3);
+    let both = decoded(&joined);
+    assert!(
+        both.as_ref().is_ok_and(|&n| n > alone),
+        "two joined MP2 files: {both:?}, {alone}"
+    );
 }
 
 #[test]

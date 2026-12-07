@@ -129,6 +129,16 @@ impl Decoder {
         }
     }
 
+    /// What every frame is refused for from now on, once the stream turned out to need what
+    /// isn't decoded (SBR with more than two channels, parametric stereo): a refusal of the
+    /// whole stream, unlike a frame that doesn't decode.
+    pub fn refusal(&self) -> Option<&'static str> {
+        match self.signal {
+            Signal::Unsupported(what) => Some(what),
+            _ => None,
+        }
+    }
+
     /// Decodes the ADTS frame `data` starts with, and says how many bytes it took.
     pub fn decode_adts(&mut self, data: &[u8]) -> Result<(FloatBlock<'_>, usize), Error> {
         let header = parse_adts(data)?;

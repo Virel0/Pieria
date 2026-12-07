@@ -280,18 +280,34 @@ fn aac(frames: &mut AacFrames, data: &[u8], sink: &mut Sink<'_, '_>) -> Result<S
             decoder.insert(d)
         }
     };
-    let (block, used) = if *adts {
-        decoder.decode_adts(data)?
+    let configuration = decoder.configuration();
+    let decoded = if *adts {
+        decoder.decode_adts(data)
     } else {
-        (decoder.decode(data)?, data.len())
+        decoder.decode(data).map(|block| (block, data.len()))
     };
-    // HE-AAC decodes a mono core to two channels, the same: the front pair's.
-    if usize::from(block.channels) != speakers.len() {
-        *speakers = speakers::aac(block.channels);
+    let failed = match decoded {
+        Ok((block, used)) => {
+            // HE-AAC decodes a mono core to two channels, the same: they're the front pair.
+            if usize::from(block.channels) != speakers.len() {
+                *speakers = if configuration == 1 && block.channels == 2 {
+                    speakers::aac(2)
+                } else {
+                    speakers::unknown(block.channels)
+                };
+            }
+            return Ok(sink
+                .send(&Audio::Float(block), speakers)
+                .map(|flow| (flow, used)));
+        }
+        Err(e) => e,
+    };
+    // The decoder refusing the whole stream, as HE-AACv2's parametric stereo found after SBR
+    // started, ends it, raw or not: stepping over would make it shorter instead.
+    if decoder.refusal().is_some() {
+        return Ok(Err(failed));
     }
-    Ok(sink
-        .send(&Audio::Float(block), speakers)
-        .map(|flow| (flow, used)))
+    Err(failed)
 }
 
 /// Decodes a Blu-ray LPCM packet and sends it on, with the speakers of its channel code, worked
@@ -414,9 +430,6 @@ impl ByteStream {
                     }
                 }
                 Err(Error::Truncated { .. }) if end => return Ok(ControlFlow::Continue(())),
-                // As in a container's packets: what Pieria doesn't decode stops the stream, so
-                // it never comes out shorter instead.
-                Err(e @ Error::Unsupported { .. }) => return Err(e),
                 Err(e) => {
                     tally.failed(e)?;
                     self.at += 1;

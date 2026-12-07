@@ -38,6 +38,7 @@ fn reads_apples_note() {
     let note = Some(Gapless {
         priming: 2112,
         padding: 512,
+        track: None,
     });
     let mean = b"com.apple.iTunes";
     assert_eq!(read(&udta(text, true, mean, b"iTunSMPB"), 0), note);

@@ -42,9 +42,11 @@ pub(crate) fn decode<S: Source + ?Sized>(
             what: "a track the movie doesn't have",
         })?;
     let (mut frames, rate, pcm_frame) = frames(track, codec, limits)?;
-    // Apple's note of priming and padding counts for AAC where no edit list says where the
-    // audio starts (`docs/observations/m4a-gapless.md`).
-    let gapless = movie.gapless.filter(|_| *codec == Codec::Aac);
+    // Apple's note of priming and padding counts for the AAC track it follows, where no edit
+    // list says where the audio starts (`docs/observations/m4a-gapless.md`).
+    let gapless = movie
+        .gapless
+        .filter(|g| *codec == Codec::Aac && g.track == Some(track.id));
     let edit = Edit::of(&movie, track, gapless);
     let samples = |ticks: u64| in_samples(ticks, rate, track.timescale);
     let skip = match opus_pre_skip(track, codec)? {
@@ -102,7 +104,16 @@ pub(crate) fn decode<S: Source + ?Sized>(
             sink.samples
         }
     };
+    let decoded = tally.decoded;
     tally.verdict()?;
+    // A note's priming past the end of a fragmented track, whose length isn't known before.
+    let from_note = gapless.is_some() && track.edits.iter().all(|e| e.media_time.is_none());
+    if from_note && movie.fragmented && handed_out == 0 && decoded > 0 {
+        return Err(Error::Invalid {
+            at: 0,
+            what: "an MP4 track whose cuts leave no audio",
+        });
+    }
     Ok(handed_out)
 }
 
@@ -225,10 +236,10 @@ impl Edit {
             let total = track.sample_tables.times.iter().fold(0u64, |t, run| {
                 t.saturating_add(u64::from(run.count) * u64::from(run.duration))
             });
-            return Self {
-                start: u64::from(note.priming),
-                end: Some(total.saturating_sub(u64::from(note.padding))),
-            };
+            // A fragmented movie's tables don't give its length: as ffmpeg does, only the
+            // priming counts there.
+            let total = (!movie.fragmented).then_some(total);
+            return Self::noted(note, total);
         };
         let start = edit.media_time.unwrap_or(0);
         let ticks = in_samples(edit.duration, track.timescale, movie.timescale);
@@ -238,6 +249,41 @@ impl Edit {
         }
     }
 }
+
+impl Edit {
+    /// What Apple's note keeps of a track `total` ticks long (unknown in a fragmented movie),
+    /// as ffmpeg takes it: priming of 16,384 or more is ignored, and so is padding of the
+    /// whole track or more, or of a track of unknown length. Where what's left would be
+    /// nothing, ffmpeg gives no samples; the note is ignored instead, so a job never succeeds
+    /// on no audio.
+    fn noted(note: Gapless, total: Option<u64>) -> Self {
+        let priming = Some(u64::from(note.priming))
+            .filter(|&p| p < PRIMING_LIMIT)
+            .unwrap_or(0);
+        let Some(total) = total else {
+            return Self {
+                start: priming,
+                end: None,
+            };
+        };
+        let padding = Some(u64::from(note.padding))
+            .filter(|&p| p < total)
+            .unwrap_or(0);
+        if priming.saturating_add(padding) >= total {
+            return Self {
+                start: 0,
+                end: None,
+            };
+        }
+        Self {
+            start: priming,
+            end: Some(total - padding),
+        }
+    }
+}
+
+/// The least priming in Apple's note that ffmpeg ignores (measured).
+const PRIMING_LIMIT: u64 = 16_384;
 
 /// `ticks` at `per_second` ticks a second, as the nearest whole number at `rate` a second.
 fn in_samples(ticks: u64, rate: u32, per_second: u32) -> u64 {

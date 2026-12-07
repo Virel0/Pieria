@@ -66,3 +66,44 @@ No tool here writes both. A copy of an MP4 that ffmpeg wrote from AudioToolbox's
 
 So with both, ffmpeg still drops the padding from the edit's end, and where it starts depends on
 both in a way three cases don't settle.
+
+## Values ffmpeg ignores
+
+The same LC file (50,176 samples decoded at 48000 Hz in its 1 s form; the 0.5 s test file
+decodes 24,576 at 44100 Hz, with 2,112 of priming and 414 of padding):
+
+| Fields changed, test file | ffmpeg's samples |
+|---|---|
+| priming 16383 | 7,779 |
+| priming 16384 or FFFFFFFF | priming ignored: 24,162 |
+| padding FFFFFFFF, or 24576 or more with priming 0 | padding ignored |
+| priming 12000, padding 12575 | 1 |
+| priming 12000, padding 12576 | none, and ffmpeg warns of no output |
+
+Priming of 20,000 and 24,000 was ignored too, with other padding. So priming counts below 16,384 and padding below the track's length, each alone; together they
+can leave nothing, and ffmpeg then gives nothing. In the HE-AAC file, priming of 16,000 core
+samples, past its 15,360, gave no samples either.
+
+## Which track, and fragmented movies
+
+The note is the movie's, not a track's. ffmpeg applies it to the track the movie atom lists last
+before the user data. Two copies of the LC track in one movie (ffmpeg's copy, its edit lists
+taken out): with the note after both, the first decodes 24,576 samples and the second 22,050;
+with it between them, the first 22,050 and the second 24,576; with it before both, neither is
+trimmed.
+
+ffmpeg's fragmented copy of the LC file (`-movflags frag_keyframe+empty_moov+default_base_moof`),
+its edit list taken out and the note put back, decodes 22,464 samples: the priming dropped, the
+padding not, as the movie atom's tables hold no samples.
+
+## Other HE-AAC cuts
+
+- **An edit list at the core's time scale.** Apple's HE-AAC file given an edit list by hand
+  (its chunk offsets moved to match): starting at 1,000 core ticks for 10,000, ffmpeg gives
+  21,000 samples; at 2,112 for 12,000, it gives 24,128. Neither is the edit at either rate.
+  Pieria gives 20,000 and 24,000, the edit at the decoded rate. No tool here writes such a file.
+- **Matroska's codec delay** is counted at the track's rate, as the track gives it. ffmpeg's
+  Matroska copy of an HE-AAC file gives its output rate, 44100 Hz, beside the core's, and a
+  delay of 2,112 samples there. With the output rate changed to the core's 22050 Hz, ffmpeg
+  drops 1,056 decoded samples, whether the delay is 2,111, 2,112 or 2,113 samples at 44100 Hz:
+  the delay at 22050 Hz, not doubled.

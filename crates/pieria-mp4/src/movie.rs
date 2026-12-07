@@ -65,7 +65,11 @@ pub(crate) fn read<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Mo
                     .tracks
                     .push(track::parse(child.body, child.at, limits)?);
             }
-            b"udta" => movie.gapless = gapless::read(child.body, child.at.saturating_add(8)),
+            b"udta" => {
+                let track = movie.tracks.last().map(|t| t.id);
+                movie.gapless = gapless::read(child.body, child.at.saturating_add(8))
+                    .map(|note| Gapless { track, ..note });
+            }
             b"mvex" => {
                 movie.fragmented = true;
                 movie.fragment_defaults = fragments::defaults(child.body, child.at, limits)?;

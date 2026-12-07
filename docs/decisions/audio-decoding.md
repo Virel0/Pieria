@@ -26,7 +26,8 @@ header, and its Blu-ray LPCM a packet at a time.
 
 Everything else is refused as unsupported, so a host hands the file to ffmpeg: codecs without a
 Pieria decoder (TrueHD and the rest); WavPack's hybrid mode; HE-AACv2, whose parametric stereo `pieria-aac`
-doesn't decode yet, as probed or as found in a frame's SBR data; DTS whose core carries an extension (XCH, X96, XXCH) or comes with
+doesn't decode yet, as signalled in its setup or found in a frame's SBR data (a stream the probe
+only names HE-AACv2 as ffprobe does is left to the decoder); DTS whose core carries an extension (XCH, X96, XXCH) or comes with
 a DTS-HD substream, as probed (DTS ES, 96/24, HD High Resolution, HD Master Audio, Express) or as
 found in a frame; QuickTime's `lpcm` and MP4's `ipcm` and `fpcm` PCM; PCM in a fragmented movie;
 Blu-ray LPCM 7.1; Opus of a channel mapping family other than 0, 1 and 255, and Opus in a
@@ -41,11 +42,16 @@ applied. MP4: the first edit that shows media gives the start, from which sample
 and the end, in the sample tables' times: samples that start after it are left out, and the
 part of the last one past it is dropped from what it decodes to. AC-3, E-AC-3 and AAC samples
 are cut to their length in the tables, as ffmpeg knows their frames last 1,536 and 1,024
-samples. An AAC track with no edit list that shows media, but Apple's `iTunSMPB` note in the
-movie's user data, starts after the note's priming and ends before its padding, as ffmpeg cuts
-it (`docs/observations/m4a-gapless.md`); with an edit list, the note is left alone. HE-AAC's
-cuts, given in the track's ticks, are taken at the rate it decodes to, twice the core's that
-Apple's files give; DTS, ALAC and Opus samples keep
+samples. Apple's `iTunSMPB` note in the movie's user data counts, as ffmpeg counts it
+(`docs/observations/m4a-gapless.md`), for the AAC track listed last before it, if that track has
+no edit list that shows media: the track starts after the note's priming and ends before its
+padding. Priming of 16,384 or more is ignored, and so is padding of the whole track or more; in
+a fragmented movie, whose length the tables don't give, only the priming counts. Where priming
+and padding would leave nothing, ffmpeg gives no samples, and Pieria ignores the note instead;
+priming past a fragmented track's end is an error, never an empty success. With an edit list,
+the note is left alone. HE-AAC's MP4 cuts, given in the track's ticks, are taken at the rate it
+decodes to, twice the core's that Apple's files give; Matroska's codec delay and padding are
+counted at the track's rate, doubled or not, as ffmpeg counts them; DTS, ALAC and Opus samples keep
 what they decode to past it, as ffmpeg's do. PCM in QuickTime is cut to the edit exactly. Opus
 is cut as `docs/observations/opus-in-containers.md` observed: the header's pre-skip is dropped
 where the container doesn't say where the audio starts (a Matroska track with no CodecDelay or
@@ -55,8 +61,11 @@ the first audio page's granule position ignored; a transport stream's trims aren
 ffmpeg doesn't apply them. A
 frame that doesn't decode is stepped over, as ffmpeg steps over it: a container's packet whole,
 a raw stream's one byte at a time until a frame decodes; a stream in which no frame decodes is
-an error, and what Pieria doesn't decode stops the stream as unsupported, in a raw stream as in
-a container's packets, so a stream never comes out shorter instead.
+an error, and what Pieria doesn't decode stops the stream as unsupported. In a raw stream a
+frame that looks unsupported is stepped over too, as the scan for the next frame meets false
+syncs and broken frames that look so; but a decoder's refusal of the whole stream, as HE-AACv2's
+parametric stereo found after SBR started, ends it there as everywhere, so it never comes out
+shorter instead.
 
 Speakers come from the stream where it gives them: AC-3's and DTS's channel locations, a WAV
 file's channel mask, FLAC's default order, AIFF's for one to three channels, and Blu-ray LPCM's

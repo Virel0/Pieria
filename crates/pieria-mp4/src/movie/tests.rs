@@ -113,3 +113,34 @@ fn says_what_is_missing_or_unsupported() {
         Err(Error::TooLarge { .. })
     ));
 }
+
+#[test]
+fn ties_apples_note_to_the_track_before_it() {
+    let text = b" 00000000 00000840 00000040 000000000000BB80";
+    let item = [
+        atom(b"mean", b"\0\0\0\0com.apple.iTunes"),
+        atom(b"name", b"\0\0\0\0iTunSMPB"),
+        atom(b"data", &[&[0, 0, 0, 1, 0, 0, 0, 0][..], text].concat()),
+    ]
+    .concat();
+    let ilst = atom(b"ilst", &atom(b"----", &item));
+    let udta = atom(b"udta", &atom(b"meta", &[&[0; 4][..], &ilst].concat()));
+    let movie = |parts: &[Vec<u8>]| {
+        let file = [ftyp(), atom(b"moov", &parts.concat())].concat();
+        read(file.as_slice(), &Limits::default()).unwrap().gapless
+    };
+    let note = |track| {
+        Some(Gapless {
+            priming: 2112,
+            padding: 64,
+            track,
+        })
+    };
+    // ffmpeg trims the track listed last before the note, and none when it comes first.
+    let between = [mvhd(1000, 0), trak(1), udta.clone(), trak(2)];
+    assert_eq!(movie(&between), note(Some(1)));
+    let after = [mvhd(1000, 0), trak(1), trak(2), udta.clone()];
+    assert_eq!(movie(&after), note(Some(2)));
+    let before = [mvhd(1000, 0), udta, trak(1)];
+    assert_eq!(movie(&before), note(None));
+}
