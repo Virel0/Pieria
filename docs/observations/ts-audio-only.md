@@ -81,7 +81,7 @@ ffmpeg's `ffmpeg.m3u8` gives each segment's length, six decimals of seconds, fro
 - Several audio streams without video. `pieria-ts`'s writer refuses them.
 - Opus, which the writer doesn't write yet.
 - A copy that restarts with `-ss`: Melete has no audio-only copy to restart. Pieria's copy from a later segment gives the frames a copy from the start gives that segment.
-- MP3 in MP4 isn't copied. The probe doesn't name its object types (0x69, 0x6B) as MP3, so the copy refuses the stream, with video or without.
+- MP2 or MP1 in an MP4 track of MPEG-1 or MPEG-2 audio, which ffprobe and Pieria's probe name MP3: Pieria counts MP3's frames, 576 samples below 32 kHz, where MP2's hold 1,152.
 - E-AC-3 samples in MP4 holding several syncframes: ffmpeg's encoder writes 6-block frames only. Pieria adds up the blocks of independent substream 0's syncframes in a sample, as ETSI TS 102 366 defines them, for the list's lengths.
 - Starts that no frame is shown from before the next start: Pieria refuses them (`docs/decisions/ts-audio-only.md`), where ffmpeg's `-hls_time` never makes one.
 
