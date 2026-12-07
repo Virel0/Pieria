@@ -94,53 +94,102 @@ pub(crate) fn audio(codec: &Codec, setup: Setup<'_>, frames: &[&[u8]], c: Contai
 
 fn aac_details(private: &[u8], frames: &[&[u8]]) -> Option<Audio> {
     let c = aac::parse_audio_specific_config(private).ok()?;
-    // Without a signal in the config, a stream may still carry SBR in its frames alone.
+    let first = first_frame(
+        c.sample_rate,
+        c.channel_configuration,
+        frames.iter().copied(),
+    );
+    // Without a signal in the config, the first frame decides, as ffmpeg decides; where the
+    // decoder can't read it, the last elements of the first frames tell.
     let sbr = c
         .sbr
+        .or(first.map(|f| f.sbr))
         .or_else(|| aac::sbr_in_frames(c.channels?, frames.iter().copied()));
+    let ps = if c.ps_extension || c.ps {
+        Some(c.ps)
+    } else {
+        first.and_then(|f| f.parametric_stereo)
+    };
     aac_audio(
         c.object_type,
         c.sample_rate,
         c.channels,
-        sbr,
-        c.sbr_sample_rate,
-        c.ps,
+        Sbr {
+            sbr,
+            rate: c.sbr_sample_rate,
+            ps,
+            mono: c.ps_extension && !c.ps,
+        },
     )
 }
 
-/// AAC from ADTS frames: the header describes only the core, and the frames' raw data tells
-/// whether SBR is there.
+/// AAC from ADTS frames: the header describes only the core, and the first frame tells
+/// whether SBR is there, as ffmpeg decides; where the decoder can't read it, the last
+/// elements of the first frames tell.
 fn adts_details(frames: &[&[u8]]) -> Option<Audio> {
     let h = aac::parse_adts(frames.first()?).ok()?;
     let raw = frames.iter().filter_map(|f| {
         let h = aac::parse_adts(f).ok()?;
         f.get(h.header_size..h.frame_length)
     });
-    let sbr = h.channels.and_then(|ch| aac::sbr_in_frames(ch, raw));
-    aac_audio(h.object_type, h.sample_rate, h.channels, sbr, None, false)
+    let first = first_frame(h.sample_rate, h.channel_configuration, raw.clone());
+    let sbr = first
+        .map(|f| f.sbr)
+        .or_else(|| h.channels.and_then(|ch| aac::sbr_in_frames(ch, raw)));
+    let ps = first.and_then(|f| f.parametric_stereo);
+    let sbr = Sbr {
+        sbr,
+        rate: None,
+        ps,
+        mono: false,
+    };
+    aac_audio(h.object_type, h.sample_rate, h.channels, sbr)
 }
 
-/// AAC's details from its object type, core and SBR, signalled or found in its frames.
-/// - With SBR the output rate is the signalled one, else twice the core's for cores up to
-///   24 kHz, as in every such file observed; above that it isn't told.
-/// - A mono core with SBR may carry parametric stereo without signalling it, as one observed
-///   file did, so unless the config signals it, the profile and channels aren't told.
+/// What the first of `frames` the decoder reads carries; None if it reads none of them.
+fn first_frame<'a>(
+    rate: u32,
+    configuration: u8,
+    frames: impl IntoIterator<Item = &'a [u8]>,
+) -> Option<pieria_aac::Extensions> {
+    frames
+        .into_iter()
+        .find_map(|f| pieria_aac::extensions(rate, configuration, f))
+}
+
+/// What's known of an AAC stream's SBR: whether it's there, the output rate its setup gives,
+/// whether parametric stereo is, and whether the setup says a mono core stays mono.
+#[derive(Debug, Clone, Copy)]
+struct Sbr {
+    sbr: Option<bool>,
+    rate: Option<u32>,
+    ps: Option<bool>,
+    mono: bool,
+}
+
+/// AAC's details from its object type, core and SBR (`docs/decisions/aac-he-signalling.md`).
+/// - With SBR the output rate is the signalled one, else twice the core's, as ffmpeg gives it.
+/// - A mono core with SBR decodes to stereo, with parametric stereo or without, as ffmpeg
+///   decodes it, unless the config's parametric stereo extension says there's none. Whether
+///   it's HE-AACv2 is told by the config or the first frame's SBR data; unknown when neither
+///   tells.
 /// - Without knowing about SBR, only a count of two channels or more is told, as only a mono
 ///   core can become stereo.
 fn aac_audio(
     object_type: u8,
     core_rate: u32,
     core_channels: Option<u8>,
-    sbr: Option<bool>,
-    sbr_rate: Option<u32>,
-    ps: bool,
+    sbr: Sbr,
 ) -> Option<Audio> {
-    let output_rate = sbr_rate.or((core_rate <= 24_000).then(|| core_rate.saturating_mul(2)));
+    let output_rate = sbr.rate.or(core_rate.checked_mul(2));
     let channels = core_channels.map(u32::from);
-    let (profile, sample_rate, channels) = match (object_type, sbr, ps) {
-        (2, Some(true), true) => (Some(AudioProfile::HeAacV2), output_rate, Some(2)),
-        (2, Some(true), false) if core_channels == Some(1) => (None, output_rate, None),
-        (2, Some(true), false) => (Some(AudioProfile::HeAac), output_rate, channels),
+    let mono = core_channels == Some(1);
+    let (profile, sample_rate, channels) = match (object_type, sbr.sbr, sbr.ps) {
+        (2, Some(true), Some(true)) => (Some(AudioProfile::HeAacV2), output_rate, Some(2)),
+        (2, Some(true), _) if mono && sbr.mono => (Some(AudioProfile::HeAac), output_rate, Some(1)),
+        (2, Some(true), None) if mono => (None, output_rate, Some(2)),
+        (2, Some(true), _) if mono => (Some(AudioProfile::HeAac), output_rate, Some(2)),
+        (2, Some(true), _) => (Some(AudioProfile::HeAac), output_rate, channels),
         (2, Some(false), _) => (Some(AudioProfile::AacLc), Some(core_rate), channels),
         (2, None, _) => (None, None, channels.filter(|c| *c >= 2)),
         (23, ..) => (Some(AudioProfile::AacLd), Some(core_rate), channels),

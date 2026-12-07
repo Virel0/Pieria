@@ -8,8 +8,8 @@ Decision: `pieria-aac` decodes AAC LC from the tables and behaviour observed in
 It refuses as unsupported anything it can't decode as observed, so a host can hand the stream
 to another tool:
 
-- **HE-AAC:** SBR and parametric stereo, signalled in the setup or found in a fill element.
-  They are to come in a later change.
+- **HE-AACv2:** parametric stereo, signalled in the setup or found in SBR data. SBR itself
+  is decoded (`aac-sbr-decode.md`, `aac-he-signalling.md`); parametric stereo comes later.
 - **Other object types**, AAC Main's prediction and AAC SSR's gain control.
 - **Coupling channels and program configurations**, which neither encoder wrote, and
   configuration 0.

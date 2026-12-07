@@ -7,7 +7,7 @@
 use super::grid::{self, Borders};
 use super::levels::{Levels, Previous, Values, coupled, own};
 use super::qmf::{Analysis, Complex, LOW, MAX_SLOTS, SLOTS, SUBBANDS, Synthesis};
-use super::syntax::read_modes;
+use super::syntax::{PARAMETRIC_STEREO, extension, read_modes};
 use super::whiten::{self, Chirps, HISTORY};
 use super::{
     Adjuster, Channel, Envelope, MAX_BANDS, MAX_ENVELOPES, MAX_FILL, Patches, Payload, Setup, read,
@@ -117,6 +117,8 @@ pub struct Element {
     /// The last header taken.
     active: Option<Active>,
     states: Vec<State>,
+    /// Whether a single channel's data has carried parametric stereo.
+    parametric_stereo: bool,
 }
 
 impl Element {
@@ -130,7 +132,14 @@ impl Element {
             setup: None,
             active: None,
             states: (0..count).map(|_| State::new()).collect(),
+            parametric_stereo: false,
         }
+    }
+
+    /// Whether a single channel's SBR data has carried parametric stereo (HE-AACv2), which
+    /// this decoder doesn't decode: its output is then the mono SBR decode alone.
+    pub fn parametric_stereo(&self) -> bool {
+        self.parametric_stereo
     }
 
     /// Decodes one frame: `fill` the bytes of the frame's fill element holding SBR data, from
@@ -192,6 +201,9 @@ impl Element {
             }
             return None;
         };
+        if !self.pair && extension(fill, &payload) == Some(PARAMETRIC_STEREO) {
+            self.parametric_stereo = true;
+        }
         let setup = self.setup?;
         self.modes(&payload, &setup);
         let mut previous = [Previous::default(); 2];

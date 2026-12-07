@@ -182,6 +182,29 @@ fn av1_with_hdr() {
 }
 
 #[test]
+fn he_aac_decided_by_its_first_frame() {
+    // ffmpeg copied AudioToolbox's ADTS frames into MP4 and Matroska behind a config of the
+    // core alone, so the first frame's SBR data says HE-AAC, as ffmpeg decides it. ffprobe:
+    // HE-AAC, 48000, stereo; and HE-AACv2, 44100, stereo for the mono core, whose SBR data
+    // carries no parametric stereo: Pieria says HE-AAC, decoded to two channels as ffmpeg
+    // decodes it.
+    for container in ["m4a", "mka"] {
+        for (name, rate) in [
+            ("at-he-stereo-48k-clicks", 48_000),
+            ("at-he-mono-44k-chirp", 44_100),
+        ] {
+            let r = report("pieria-aac", &format!("{name}.{container}"));
+            let a = audio(&r, 0);
+            assert_eq!(
+                (a.profile, a.sample_rate, a.channels),
+                (Some(AudioProfile::HeAac), Some(rate), Some(2)),
+                "{name}.{container}"
+            );
+        }
+    }
+}
+
+#[test]
 fn aac_profiles_and_apple_languages() {
     // ffprobe: aac LC, HE-AAC, HE-AACv2 and ELD; 48000, stereo; language eng, which Apple's
     // files give as Macintosh language code 0

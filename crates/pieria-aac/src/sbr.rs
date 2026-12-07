@@ -33,3 +33,4 @@ pub use patches::{Patch, Patches};
 pub use syntax::{
     Channel, EXTENSIONS, Grid, Header, MAX_BANDS, MAX_ENVELOPES, MAX_FILL, Payload, Setup, read,
 };
+pub(crate) use syntax::{PARAMETRIC_STEREO, extension};

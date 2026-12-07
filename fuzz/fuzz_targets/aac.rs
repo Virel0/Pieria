@@ -1,32 +1,54 @@
-//! Reads any bytes as AAC: as an ADTS stream, frame after frame, and as raw frames (an MP4
-//! sample or a Matroska block each) for a decoder whose sample rate and channel configuration
-//! the first byte picks, cut from the rest by a length byte each. Nothing panics, and every
-//! frame decoded gives 1024 samples a channel.
+//! Reads any bytes as AAC: as an ADTS stream, frame after frame, whose first frame decides
+//! whether SBR is decoded; and as raw frames (an MP4 sample or a Matroska block each) cut from
+//! the rest by a length byte each, for a decoder that an AudioSpecificConfig at the start makes
+//! (signalling SBR or not, in any form), or else one whose sample rate and channel
+//! configuration the first byte picks. Nothing panics, every frame decoded gives 1024 samples a
+//! channel, or 2048 at twice the core's rate with SBR, and what `extensions` finds in a frame
+//! agrees with what the first frame made of SBR.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use pieria_aac::{Decoder, FRAME};
-use pieria_headers::aac::{SAMPLE_RATES, parse_adts};
+use pieria_aac::{Decoder, FRAME, FloatBlock, extensions};
+use pieria_headers::aac::{SAMPLE_RATES, parse_adts, parse_audio_specific_config};
+
+/// A block as the decoder must give it: `core`'s rate and 1024 samples a channel, or twice
+/// both with SBR.
+fn check(block: &FloatBlock<'_>, core: u32) {
+    let sbr = block.sample_rate != core;
+    assert!(!sbr || block.sample_rate == 2 * core);
+    let len = if sbr { 2 * FRAME } else { FRAME };
+    assert_eq!(block.len, len);
+    assert_eq!(block.samples.len(), len * usize::from(block.channels));
+}
 
 /// Decodes the frames of an ADTS stream, stepping a byte at a time where none starts.
 fn adts(data: &[u8]) {
-    let Some(mut decoder) = parse_adts(data)
+    let Some((header, mut decoder)) = parse_adts(data)
         .ok()
-        .and_then(|h| Decoder::from_adts(&h).ok())
+        .and_then(|h| Some((h, Decoder::from_adts(&h).ok()?)))
     else {
         return;
     };
     let mut at = 0;
+    let mut decided = false;
     while let Some(rest) = data.get(at..).filter(|r| r.len() >= 7) {
-        match decoder.decode_adts(rest) {
-            Ok((block, used)) => {
-                assert_eq!(block.len, FRAME);
-                assert_eq!(block.samples.len(), FRAME * usize::from(block.channels));
-                at += used.max(1);
-            }
-            Err(_) => at += 1,
+        let Ok((block, used)) = decoder.decode_adts(rest) else {
+            at += 1;
+            continue;
+        };
+        check(&block, header.sample_rate);
+        // The first frame decoded is the one that decided whether SBR is decoded.
+        if !decided {
+            decided = true;
+            let sbr = block.sample_rate != header.sample_rate;
+            let found = parse_adts(rest)
+                .ok()
+                .and_then(|h| rest.get(h.header_size..h.frame_length))
+                .and_then(|r| extensions(header.sample_rate, header.channel_configuration, r));
+            assert_eq!(found.map(|f| f.sbr), Some(sbr));
         }
+        at += used.max(1);
     }
 }
 
@@ -35,8 +57,18 @@ fn raw(data: &[u8]) {
     let Some((&pick, mut data)) = data.split_first() else {
         return;
     };
-    let rate = SAMPLE_RATES[usize::from(pick >> 4) % SAMPLE_RATES.len()];
-    let Ok(mut decoder) = Decoder::new(rate, (pick & 7).max(1)) else {
+    // With the top bit set, the low 3 bits give the length of an AudioSpecificConfig next.
+    let decoder = if pick & 0x80 != 0 {
+        let (config, rest) = data.split_at(usize::from(pick & 7).min(data.len()));
+        data = rest;
+        parse_audio_specific_config(config)
+            .ok()
+            .and_then(|c| Some((c.sample_rate, Decoder::from_config(&c).ok()?)))
+    } else {
+        let rate = SAMPLE_RATES[usize::from(pick >> 4) % SAMPLE_RATES.len()];
+        Decoder::new(rate, (pick & 7).max(1)).ok().map(|d| (rate, d))
+    };
+    let Some((core, mut decoder)) = decoder else {
         return;
     };
     for _ in 0..64 {
@@ -44,8 +76,9 @@ fn raw(data: &[u8]) {
             break;
         };
         let (frame, rest) = rest.split_at(usize::from(len).min(rest.len()));
+        let _ = extensions(core, decoder.configuration(), frame);
         if let Ok(block) = decoder.decode(frame) {
-            assert_eq!(block.samples.len(), FRAME * usize::from(block.channels));
+            check(&block, core);
         }
         data = rest;
     }

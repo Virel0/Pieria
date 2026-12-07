@@ -45,6 +45,12 @@ pub struct AacConfig {
     pub sbr_sample_rate: Option<u32>,
     /// HE-AACv2: whether parametric stereo makes stereo from a mono core.
     pub ps: bool,
+    /// Whether the config carries PS's extension at all, whatever [`ps`] it says: only then
+    /// does a mono core with SBR and no parametric stereo decode to mono
+    /// (`docs/observations/aac-he-signalling.md`).
+    ///
+    /// [`ps`]: AacConfig::ps
+    pub ps_extension: bool,
     /// Whether the config signals SBR (HE-AAC): yes in the explicit forms and when its SBR
     /// extension says so, no when that extension says no, and unknown when it says nothing, as
     /// a stream may then carry SBR in its frames alone ([`sbr_in_frames`]).
@@ -93,6 +99,7 @@ pub fn parse_audio_specific_config(data: &[u8]) -> Result<AacConfig, Error> {
         channels: channels(channel_configuration),
         sbr_sample_rate: explicit_sbr,
         ps: explicit_ps,
+        ps_extension: explicit_ps,
         sbr: explicit_sbr.map(|_| true),
     };
     // Only AAC LC configs were observed with anything after the channels: 3 bits always 0, a
@@ -120,6 +127,7 @@ pub fn parse_audio_specific_config(data: &[u8]) -> Result<AacConfig, Error> {
         config.sbr_sample_rate = Some(rate(bits(&mut r, 4)?)?);
         if r.bits_left() >= 12 && r.read_bits(11)? == PS_EXTENSION {
             config.ps = r.read_bit()?;
+            config.ps_extension = true;
         }
     }
     Ok(config)
