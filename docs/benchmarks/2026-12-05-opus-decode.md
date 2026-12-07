@@ -35,7 +35,9 @@ Pieria built as the project builds Linux binaries: static, `x86_64-unknown-linux
 `target-cpu`. Pieria takes 11 % more wall time than ffmpeg's own decoder on the desktop and 5 %
 more on the x86-64 machine, and 4 % and 7 % less than ffmpeg with libopus; it uses less CPU time
 than either and under half and a seventh of their peak memory. The speed rule asks for at least
-ffmpeg's speed: decoding is not there yet against ffmpeg's own decoder.
+ffmpeg's speed: decoding is not there yet against ffmpeg's own decoder. Later: on threads (#125)
+it takes 19 % to 42 % less wall time than ffmpeg's own decoder on the desktop and 6 % to 18 %
+less on the x86-64 machine (`2026-12-06-opus-decode.md`).
 
 ## Where the time goes
 

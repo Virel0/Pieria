@@ -32,8 +32,10 @@ Wall time, with CPU time in brackets; peak memory in MiB.
 
 Pieria takes about a ninth of ffmpeg's wall time on the stereo files and an eighteenth on the mono
 one, and under a tenth of its memory. Almost all of ffmpeg's time is `loudnorm`'s analysis,
-not decoding: decoding alone, Pieria is still 2.7 times slower than ffmpeg on the stereo file
-(`2026-12-07-he-aac-decode.md`), in SBR's filter banks.
+not decoding: decoding alone, Pieria was still 2.7 times slower than ffmpeg on the stereo file
+(`2026-12-07-he-aac-decode.md`), in SBR's filter banks. Later: with the banks on FFTs (#144),
+decoding is faster than ffmpeg's and this job took 445 ms on the stereo file
+(`2026-12-07-he-aac-fft.md`).
 
 ## Output
 
