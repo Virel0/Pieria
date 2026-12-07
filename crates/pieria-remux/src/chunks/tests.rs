@@ -56,16 +56,18 @@ fn splits_at_keyframes_and_gives_each_frame_its_duration() {
 }
 
 #[test]
-fn starts_a_chunk_for_audio_before_the_first_keyframe_and_for_a_new_segment() {
+fn puts_audio_before_the_first_keyframe_in_its_chunk_and_starts_one_for_a_new_segment() {
+    // As ffmpeg's first chunk holds the audio decoded before the first keyframe.
     let mut chunker = Chunker::new();
     let mut out = Vec::new();
     out.extend(chunker.push(0, audio(-21)));
     out.extend(chunker.push(0, video(0, 0, true)));
+    out.extend(chunker.push(0, video(40, 40, true)));
     out.extend(chunker.push(1, audio(500)));
     out.extend(chunker.finish());
     let shape: Vec<(usize, usize, usize)> = out
         .iter()
         .map(|c| (c.segment, c.video.len(), c.audio.len()))
         .collect();
-    assert_eq!(shape, [(0, 0, 1), (0, 1, 0), (1, 0, 1)]);
+    assert_eq!(shape, [(0, 1, 1), (0, 1, 0), (1, 0, 1)]);
 }

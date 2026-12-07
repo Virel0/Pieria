@@ -125,7 +125,12 @@ for chunk in hls/c*.ts; do
   mv "$chunk" "h264-aac-mkv-from1.${n%.ts}.ts"
 done
 rm -r hls
-for file in video-laced.mkv h264-bframes.mp4 h264-aac.mkv h264-bframes.mkv; do
+# H.264 without B-frames, decoded from 0, with AAC at 48 kHz whose first frame comes 21 ms
+# before it: ffmpeg's first chunk holds that audio after the first keyframe.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i 'testsrc2=size=64x48:rate=24:duration=2.5' -f lavfi -i "$(tone 48000)" \
+  -c:v libx264 -preset medium -crf 45 -bf 0 -g 24 -c:a aac -b:a 32k -ac 1 h264-lead.mkv
+for file in video-laced.mkv h264-bframes.mp4 h264-aac.mkv h264-bframes.mkv h264-lead.mkv; do
   name=${file%.*}-${file##*.}
   mkdir hls
   ffmpeg -hide_banner -nostdin -v error -y -copyts -i "file:$file" -map 0:0 -map 0:1 -sn -dn \
