@@ -20,9 +20,9 @@ differ, it follows ffmpeg:
   stereo will read it.
 
 The bits after a set first bit (4 in a single channel, 8 in a pair) are skipped. Data before any
-header is refused. Until the decoder that uses the
-reader lands, `Decoder` keeps the SBR data of a frame's fill elements and still refuses the
-frame as HE-AAC.
+header is refused. `Decoder` keeps the SBR data of a frame's fill elements; a decoder made with
+`Decoder::new_sbr` decodes it (`aac-sbr-decode.md`), and the others still refuse the frame as
+HE-AAC.
 
 Why: SBR's only definition is a paid standard, so its layout is observed
 (`mp3-and-aac-sources.md`). The SBR data is untrusted input: the reader allocates nothing, sizes

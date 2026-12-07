@@ -6,7 +6,7 @@
 
 use std::ops::Range;
 
-use super::qmf::{Complex, SLOTS, SUBBANDS};
+use super::qmf::{Complex, SUBBANDS};
 use super::{Bands, MAX_EDGES, Patches};
 use crate::tables::{
     SBR_ENERGY_FLOOR, SBR_ENVELOPE_SHIFT, SBR_LIMITER_BOOST, SBR_LIMITER_OCTAVES, SBR_LIMITS,
@@ -15,6 +15,8 @@ use crate::tables::{
 
 /// The slots before the current one that smoothing draws on.
 const HISTORY: usize = 4;
+/// The largest gain a copy takes, limiter or not (`docs/observations/aac-sbr-decode.md`).
+const GAIN_CAP: f32 = 1e5;
 
 /// The header's fields that set how gains are made.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -132,7 +134,7 @@ impl Limiter {
 }
 
 /// One envelope of a frame.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Envelope<'a> {
     /// The slots it covers.
     pub slots: Range<usize>,
@@ -146,6 +148,9 @@ pub struct Envelope<'a> {
     /// For each high-resolution band, lowest first, whether it holds a sinusoid over these
     /// slots; empty for none.
     pub sinusoids: &'a [bool],
+    /// Whether the frame's pointer marks this envelope as a transient: its copies take the
+    /// noise's share, it adds no noise and its gains aren't smoothed.
+    pub transient: bool,
 }
 
 /// One envelope's gains, noise levels and sinusoid levels, before smoothing. A subband with
@@ -199,6 +204,8 @@ pub struct Adjuster {
     fresh: bool,
     /// The noise table entry the range's first subband reads at the next slot.
     index: usize,
+    /// How far the sinusoids have turned at the next slot, in quarter turns.
+    phase: usize,
 }
 
 impl Adjuster {
@@ -214,6 +221,7 @@ impl Adjuster {
             history: [Levels::SILENT; HISTORY],
             fresh: true,
             index: 0,
+            phase: 0,
         }
     }
 
@@ -222,9 +230,35 @@ impl Adjuster {
         &self.limiter
     }
 
+    /// Takes a header's new gain settings for the same bands: the noise table and the
+    /// smoothing go on where they were.
+    pub fn set_settings(&mut self, patches: &Patches, settings: AdjustSettings) {
+        self.limiter = Limiter::new(&self.bands, patches, settings.limiter_bands);
+        self.settings = settings;
+    }
+
+    /// How far the sinusoids have turned, in quarter turns.
+    pub fn phase(&self) -> usize {
+        self.phase
+    }
+
+    /// Sets how far the sinusoids have turned: a header that starts the adjustment again
+    /// doesn't stop them turning.
+    pub fn set_phase(&mut self, phase: usize) {
+        self.phase = phase % 4;
+    }
+
+    /// Moves the noise table on by `slots` slots that no envelope covers.
+    pub fn skip(&mut self, slots: usize) {
+        let width = usize::from(self.bands.end()).saturating_sub(usize::from(self.bands.first()));
+        self.index = (self.index + width * (slots % SBR_NOISE.len())) % SBR_NOISE.len();
+        self.phase = (self.phase + slots) % 4;
+    }
+
     /// Scales SBR's range of one frame's subbands, which hold the copies, by each envelope's
     /// gains, and adds its noise and sinusoids.
-    pub fn frame(&mut self, slots: &mut [[Complex; SUBBANDS]; SLOTS], envelopes: &[Envelope<'_>]) {
+    pub fn frame(&mut self, slots: &mut [[Complex; SUBBANDS]], envelopes: &[Envelope<'_>]) {
+        let count = slots.len();
         let (first, end) = (
             usize::from(self.bands.first()),
             usize::from(self.bands.end()),
@@ -232,23 +266,26 @@ impl Adjuster {
         let width = end.saturating_sub(first);
         for envelope in envelopes {
             let levels = self.levels(slots, envelope);
-            let span = envelope.slots.start.min(SLOTS)..envelope.slots.end.min(SLOTS);
-            let start = span.start;
-            for (l, slot) in slots
-                .get_mut(span)
-                .unwrap_or_default()
-                .iter_mut()
-                .enumerate()
-            {
+            let span = envelope.slots.start.min(count)..envelope.slots.end.min(count);
+            for slot in slots.get_mut(span).unwrap_or_default() {
                 if self.fresh {
                     self.history = [levels; HISTORY];
                     self.fresh = false;
                 }
                 for t in first..end {
-                    let (g, n) = self.smoothed(&levels, t);
+                    // A transient's gains aren't smoothed, and it adds no noise.
+                    let (g, n) = if envelope.transient {
+                        (
+                            levels.gains.get(t).copied().unwrap_or_default(),
+                            levels.noise.get(t).copied().unwrap_or_default(),
+                        )
+                    } else {
+                        self.smoothed(&levels, t)
+                    };
                     let sine = levels.sines.get(t).copied().unwrap_or_default();
+                    let n = if envelope.transient { 0.0 } else { n };
                     let (mut ar, mut ai) = if sine > 0.0 {
-                        let (r, i) = turn(t, start + l);
+                        let (r, i) = turn(t, self.phase);
                         (r * sine, i * sine)
                     } else {
                         let entry = (self.index + t - first) % SBR_NOISE.len();
@@ -262,6 +299,7 @@ impl Adjuster {
                     }
                 }
                 self.index = (self.index + width) % SBR_NOISE.len();
+                self.phase = (self.phase + 1) % 4;
                 self.history.rotate_right(1);
                 if let Some(latest) = self.history.first_mut() {
                     *latest = levels;
@@ -293,16 +331,17 @@ impl Adjuster {
     /// What each subband of the range asks of one envelope.
     fn targets(
         &self,
-        slots: &[[Complex; SUBBANDS]; SLOTS],
+        slots: &[[Complex; SUBBANDS]],
         envelope: &Envelope<'_>,
     ) -> [Target; SUBBANDS] {
+        let count = slots.len();
         let edges = if envelope.high_resolution {
             self.bands.high()
         } else {
             self.bands.low()
         };
         let span = slots
-            .get(envelope.slots.start.min(SLOTS)..envelope.slots.end.min(SLOTS))
+            .get(envelope.slots.start.min(count)..envelope.slots.end.min(count))
             .unwrap_or_default();
         let n = span.len().max(1) as f32;
         let mut out = [Target::default(); SUBBANDS];
@@ -363,7 +402,7 @@ impl Adjuster {
     /// One envelope's gain, noise level and sinusoid level for each subband of the range,
     /// before smoothing. Each limiter band holds its gains to its limit, the noise held with
     /// them, then raises all three together until it carries the energy asked for.
-    fn levels(&self, slots: &[[Complex; SUBBANDS]; SLOTS], envelope: &Envelope<'_>) -> Levels {
+    fn levels(&self, slots: &[[Complex; SUBBANDS]], envelope: &Envelope<'_>) -> Levels {
         let targets = self.targets(slots, envelope);
         let limit = SBR_LIMITS
             .get(usize::from(self.settings.limiter_gains))
@@ -379,6 +418,8 @@ impl Adjuster {
                 Some(l) if sum_e > 0.0 => l * (sum_w / sum_e).sqrt(),
                 _ => f32::INFINITY,
             };
+            // However much the envelope asks, no gain goes past GAIN_CAP.
+            let top = top.min(GAIN_CAP);
             let gains = out.gains.get_mut(band.clone()).unwrap_or_default();
             let noise = out.noise.get_mut(band.clone()).unwrap_or_default();
             let sines = out.sines.get_mut(band).unwrap_or_default();
@@ -390,9 +431,16 @@ impl Adjuster {
                 .zip(x)
             {
                 // In an envelope band with a sinusoid, the copies take the noise's share.
-                let copied = if x.tonal { x.ratio } else { 1.0 };
+                // A transient's copies take the noise's share too, outside bands with a
+                // sinusoid; its noise level is kept for the smoothing that follows.
+                let ratio = if envelope.transient && !x.tonal {
+                    0.0
+                } else {
+                    x.ratio
+                };
+                let copied = if x.tonal { ratio } else { 1.0 };
                 let free =
-                    (x.wanted * copied / ((x.energy + SBR_ENERGY_FLOOR) * (1.0 + x.ratio))).sqrt();
+                    (x.wanted * copied / ((x.energy + SBR_ENERGY_FLOOR) * (1.0 + ratio))).sqrt();
                 *g = free.min(top);
                 let share = if free > 0.0 { *g / free } else { 0.0 };
                 *n = (x.wanted * x.ratio / (1.0 + x.ratio)).sqrt() * share;
@@ -401,7 +449,7 @@ impl Adjuster {
                     // The sinusoid takes the noise's place; the limiter doesn't hold it.
                     *s = (x.wanted / (1.0 + x.ratio)).sqrt();
                     made += *s * *s;
-                } else {
+                } else if !envelope.transient {
                     made += *n * *n;
                 }
             }

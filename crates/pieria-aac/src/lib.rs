@@ -9,8 +9,9 @@
 //! windows, both window shapes, M/S and intensity stereo, noise bands, temporal noise shaping
 //! and pulses, for channel configurations 1 to 7 (one to eight channels). Each frame gives a
 //! planar `f32` [`FloatBlock`] of 1024 samples a channel, full scale at 1, in the order the
-//! frame codes its channels. HE-AAC (SBR and parametric stereo), coupling channels, program
-//! configurations and 7350 Hz are refused as unsupported.
+//! frame codes its channels. [`Decoder::new_sbr`] decodes a stream known to carry SBR, one or
+//! two channels, at twice the core's rate ([`sbr`]); otherwise HE-AAC (SBR and parametric
+//! stereo), coupling channels, program configurations and 7350 Hz are refused as unsupported.
 //!
 //! - `docs/observations/aac-tables.md`: how each table was found ([`tables`]).
 //! - `docs/observations/aac-syntax.md`: the frames' layout.

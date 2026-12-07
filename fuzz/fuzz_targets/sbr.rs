@@ -2,13 +2,15 @@
 //! the data follows a channel pair, and the rest is cut into fill elements' bytes by two
 //! length bytes each, up to the most a fill element holds. They are read one after another,
 //! the setup carried from each to the next as the decoder carries it: a header read replaces
-//! it and a refused payload clears it. Nothing panics, and what a payload holds stays within
-//! the limits the reader enforces.
+//! it and a refused payload clears it. The same payloads go through SBR's whole decode, frame
+//! after frame with its state carried, over a core drawn from the length bytes; a length of
+//! zero stands for a frame without SBR data. Nothing panics, what a payload holds stays within
+//! the limits the reader enforces, and the output stays finite.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use pieria_aac::sbr::{self, MAX_ENVELOPES, MAX_FILL, Payload};
+use pieria_aac::sbr::{self, Element, MAX_ENVELOPES, MAX_FILL, OUTPUT, Payload};
 
 fuzz_target!(|data: &[u8]| {
     let Some((&pick, mut data)) = data.split_first() else {
@@ -17,6 +19,10 @@ fuzz_target!(|data: &[u8]| {
     let rate = usize::from(pick & 0x0f) % 12;
     let pair = pick & 0x10 != 0;
     let mut setup = None;
+    let channels = if pair { 2 } else { 1 };
+    let mut element = Element::new(rate, pair);
+    let mut core = vec![0.0f32; 1024 * channels];
+    let mut out = vec![0.0f32; OUTPUT * channels];
     for _ in 0..64 {
         let Some((&[low, high], rest)) = data.split_first_chunk::<2>() else {
             return;
@@ -25,6 +31,13 @@ fuzz_target!(|data: &[u8]| {
         let len = len.min(rest.len());
         let (payload, rest) = rest.split_at(len);
         data = rest;
+        // A core of a few lines whose size and sign the length bytes pick.
+        for (i, x) in core.iter_mut().enumerate() {
+            let phase = (i * usize::from(low | 1)) % 64;
+            *x = if phase < 32 { 1.0 } else { -1.0 } * f32::from(high) / 256.0;
+        }
+        element.frame((len > 0).then_some(payload), &core, &mut out);
+        assert!(out.iter().all(|v| v.is_finite()));
         let before = setup;
         match sbr::read(payload, pair, rate, &mut setup) {
             Ok(p) => {
