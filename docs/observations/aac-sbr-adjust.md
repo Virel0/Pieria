@@ -14,8 +14,8 @@ standing.
 `crates/pieria-aac/src/sbr/adjust/limiters.txt` and ffmpeg's output for the test stream
 `crates/pieria-aac/tests/files/sbr-adjust-ffmpeg.f32`.
 
-Noise floors and sinusoids are left for a later change: every stream here has noise floors of
-30, the least noise ffmpeg takes, and no sinusoids.
+Every stream here has noise floors of 30, the least noise ffmpeg takes, and no sinusoids;
+`aac-sbr-noise.md` measures the noise floors.
 
 ## Reading the gains
 
@@ -94,7 +94,8 @@ of the gains leaves a misfit of 19% (a check made outside the script). With smoo
 
 The gains smoothed are the limiter's: Pieria's test frame, limited and smoothed, matches ffmpeg
 in that order. Before the first frame nothing could be read, since the first slots carry no
-signal; Pieria starts from gains of 0.
+signal; the noise could be read there, and Pieria starts the gains as the noise starts
+(`aac-sbr-noise.md`).
 
 ## Where the decoders differ
 

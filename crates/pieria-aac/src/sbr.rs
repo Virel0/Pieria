@@ -14,6 +14,6 @@ mod bands;
 mod patches;
 pub mod qmf;
 
-pub use adjust::{AdjustSettings, Adjuster, Envelope, Limiter, envelope_energy};
+pub use adjust::{AdjustSettings, Adjuster, Envelope, Limiter, envelope_energy, noise_ratio};
 pub use bands::{BandSettings, Bands, MAX_EDGES};
 pub use patches::{Patch, Patches};

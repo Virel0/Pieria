@@ -1,6 +1,7 @@
-//! How SBR scales its copies of the core to the energies the envelopes ask for, as
-//! `docs/observations/aac-sbr-adjust.md` measured it: one gain per subband and envelope, held
-//! by a limiter over bands of the range, then smoothed over slots. Noise floors and sinusoids
+//! How SBR scales its copies of the core to the energies the envelopes ask for and adds its
+//! noise, as `docs/observations/aac-sbr-adjust.md` and `docs/observations/aac-sbr-noise.md`
+//! measured it: one gain and one noise level per subband and envelope, held by a limiter over
+//! bands of the range, then smoothed over slots; the noise drawn from a fixed table. Sinusoids
 //! are not added here yet.
 
 use std::ops::Range;
@@ -8,7 +9,8 @@ use std::ops::Range;
 use super::qmf::{Complex, SLOTS, SUBBANDS};
 use super::{Bands, MAX_EDGES, Patches};
 use crate::tables::{
-    SBR_ENVELOPE_SHIFT, SBR_LIMITER_BOOST, SBR_LIMITER_OCTAVES, SBR_LIMITS, SBR_SMOOTHING,
+    SBR_ENERGY_FLOOR, SBR_ENVELOPE_SHIFT, SBR_LIMITER_BOOST, SBR_LIMITER_OCTAVES, SBR_LIMITS,
+    SBR_NOISE, SBR_NOISE_FLOOR_OFFSET, SBR_SMOOTHING,
 };
 
 /// The slots before the current one that smoothing draws on.
@@ -35,6 +37,11 @@ pub fn envelope_energy(value: u8, three_db: bool) -> f32 {
     let v = f32::from(value);
     let steps = if three_db { v } else { v / 2.0 };
     (steps - SBR_ENVELOPE_SHIFT as f32).exp2()
+}
+
+/// Q for a noise floor value: the noise takes Q / (1 + Q) of each subband's energy.
+pub fn noise_ratio(value: u8) -> f32 {
+    (SBR_NOISE_FLOOR_OFFSET as f32 - f32::from(value)).exp2()
 }
 
 /// The limiter's bands: edges taken from the low-resolution bands and the copies.
@@ -133,26 +140,57 @@ pub struct Envelope<'a> {
     pub high_resolution: bool,
     /// The energy each band asks for ([`envelope_energy`]), lowest band first.
     pub energies: &'a [f32],
+    /// Q of each noise floor band ([`noise_ratio`]), lowest first, from the noise envelope
+    /// over these slots.
+    pub noise: &'a [f32],
 }
 
-/// Scales the copies in SBR's range, frame after frame.
+/// One envelope's gains and noise levels, before smoothing.
+#[derive(Debug, Clone, Copy)]
+struct Levels {
+    gains: [f32; SUBBANDS],
+    noise: [f32; SUBBANDS],
+}
+
+/// What a subband asks of its envelope: the energy, its copy's energy and Q.
+#[derive(Debug, Clone, Copy, Default)]
+struct Target {
+    wanted: f32,
+    energy: f32,
+    ratio: f32,
+}
+
+/// Scales the copies in SBR's range and adds the noise, frame after frame.
 #[derive(Debug, Clone)]
 pub struct Adjuster {
     settings: AdjustSettings,
     bands: Bands,
     limiter: Limiter,
-    /// The gains of the last `HISTORY` slots, the latest first.
-    history: [[f32; SUBBANDS]; HISTORY],
+    /// The gains and noise levels of the last `HISTORY` slots, the latest first.
+    history: [Levels; HISTORY],
+    /// No slot made yet: the history takes the first slot's levels.
+    fresh: bool,
+    /// The noise table entry the range's first subband reads at the next slot.
+    index: usize,
 }
 
 impl Adjuster {
-    /// An adjuster for the range `bands` and `patches` fill, before any frame.
+    /// An adjuster for the range `bands` and `patches` fill, before any frame: at the stream's
+    /// start, or after a header that changes the bands (start, stop, crossover, frequency
+    /// scale, alter scale or noise bands), which starts the noise table and the smoothing
+    /// again.
     pub fn new(bands: &Bands, patches: &Patches, settings: AdjustSettings) -> Self {
+        let silent = Levels {
+            gains: [0.0; SUBBANDS],
+            noise: [0.0; SUBBANDS],
+        };
         Self {
             settings,
             bands: *bands,
             limiter: Limiter::new(bands, patches, settings.limiter_bands),
-            history: [[0.0; SUBBANDS]; HISTORY],
+            history: [silent; HISTORY],
+            fresh: true,
+            index: 0,
         }
     }
 
@@ -162,42 +200,65 @@ impl Adjuster {
     }
 
     /// Scales SBR's range of one frame's subbands, which hold the copies, by each envelope's
-    /// gains.
+    /// gains, and adds its noise.
     pub fn frame(&mut self, slots: &mut [[Complex; SUBBANDS]; SLOTS], envelopes: &[Envelope<'_>]) {
-        let range = usize::from(self.bands.first())..usize::from(self.bands.end());
+        let (first, end) = (
+            usize::from(self.bands.first()),
+            usize::from(self.bands.end()),
+        );
+        let width = end.saturating_sub(first);
         for envelope in envelopes {
-            let gains = self.gains(slots, envelope);
+            let levels = self.levels(slots, envelope);
             let span = envelope.slots.start.min(SLOTS)..envelope.slots.end.min(SLOTS);
             for slot in slots.get_mut(span).unwrap_or_default() {
-                for t in range.clone() {
-                    let g = gains.get(t).copied().unwrap_or_default();
-                    let mut applied = g;
-                    if self.settings.smoothing {
-                        let (now, past) = SBR_SMOOTHING.split_at(1);
-                        applied = now.first().copied().unwrap_or(1.0) * g;
-                        for (w, h) in past.iter().zip(&self.history) {
-                            applied += w * h.get(t).copied().unwrap_or_default();
-                        }
-                    }
+                if self.fresh {
+                    self.history = [levels; HISTORY];
+                    self.fresh = false;
+                }
+                for t in first..end {
+                    let (g, n) = self.smoothed(&levels, t);
+                    let entry = (self.index + t - first) % SBR_NOISE.len();
+                    let [nr, ni] = SBR_NOISE.get(entry).copied().unwrap_or_default();
                     if let Some(x) = slot.get_mut(t) {
-                        x.re *= applied;
-                        x.im *= applied;
+                        x.re = x.re * g + nr * n;
+                        x.im = x.im * g + ni * n;
                     }
                 }
+                self.index = (self.index + width) % SBR_NOISE.len();
                 self.history.rotate_right(1);
                 if let Some(latest) = self.history.first_mut() {
-                    *latest = gains;
+                    *latest = levels;
                 }
             }
         }
     }
 
-    /// One envelope's gain for each subband of the range, before smoothing.
-    fn gains(
+    /// Subband t's gain and noise level at the slot `levels` holds, smoothed over the slots
+    /// before it when smoothing is on.
+    fn smoothed(&self, levels: &Levels, t: usize) -> (f32, f32) {
+        let now = (
+            levels.gains.get(t).copied().unwrap_or_default(),
+            levels.noise.get(t).copied().unwrap_or_default(),
+        );
+        if !self.settings.smoothing {
+            return now;
+        }
+        let (first, past) = SBR_SMOOTHING.split_at(1);
+        let w = first.first().copied().unwrap_or(1.0);
+        let (mut g, mut n) = (w * now.0, w * now.1);
+        for (w, h) in past.iter().zip(&self.history) {
+            g += w * h.gains.get(t).copied().unwrap_or_default();
+            n += w * h.noise.get(t).copied().unwrap_or_default();
+        }
+        (g, n)
+    }
+
+    /// What each subband of the range asks of one envelope.
+    fn targets(
         &self,
         slots: &[[Complex; SUBBANDS]; SLOTS],
         envelope: &Envelope<'_>,
-    ) -> [f32; SUBBANDS] {
+    ) -> [Target; SUBBANDS] {
         let edges = if envelope.high_resolution {
             self.bands.high()
         } else {
@@ -207,8 +268,7 @@ impl Adjuster {
             .get(envelope.slots.start.min(SLOTS)..envelope.slots.end.min(SLOTS))
             .unwrap_or_default();
         let n = span.len().max(1) as f32;
-        let mut energy = [0.0f32; SUBBANDS];
-        let mut wanted = [0.0f32; SUBBANDS];
+        let mut out = [Target::default(); SUBBANDS];
         for (b, pair) in edges.windows(2).enumerate() {
             let &[lo, hi] = pair else { continue };
             let band = usize::from(lo)..usize::from(hi);
@@ -218,50 +278,71 @@ impl Adjuster {
                     .iter()
                     .map(|s| s.get(t).map_or(0.0, |x| x.re * x.re + x.im * x.im))
                     .sum::<f32>();
-                if let (Some(to), Some(w)) = (energy.get_mut(t), wanted.get_mut(t)) {
-                    *to = e / n;
-                    *w = asked;
+                if let Some(to) = out.get_mut(t) {
+                    to.energy = e / n;
+                    to.wanted = asked;
                 }
             }
             if !self.settings.interpolation {
                 // One energy for the band: the mean over all its subbands, copied or not.
-                let all = energy.get(band.clone()).unwrap_or_default();
-                let mean = all.iter().sum::<f32>() / all.len().max(1) as f32;
-                for e in energy.get_mut(band).unwrap_or_default() {
-                    *e = mean;
+                let all = out.get_mut(band).unwrap_or_default();
+                let mean = all.iter().map(|x| x.energy).sum::<f32>() / all.len().max(1) as f32;
+                for x in all {
+                    x.energy = mean;
                 }
             }
         }
+        for (q, pair) in self.bands.noise().windows(2).enumerate() {
+            let &[lo, hi] = pair else { continue };
+            let ratio = envelope.noise.get(q).copied().unwrap_or_default();
+            for x in out
+                .get_mut(usize::from(lo)..usize::from(hi))
+                .unwrap_or_default()
+            {
+                x.ratio = ratio;
+            }
+        }
+        out
+    }
+
+    /// One envelope's gain and noise level for each subband of the range, before smoothing.
+    /// Each limiter band holds its gains to its limit, the noise held with them, then raises
+    /// all its gains and noise together until it carries the energy asked for.
+    fn levels(&self, slots: &[[Complex; SUBBANDS]; SLOTS], envelope: &Envelope<'_>) -> Levels {
+        let targets = self.targets(slots, envelope);
         let limit = SBR_LIMITS
             .get(usize::from(self.settings.limiter_gains))
             .copied();
-        let mut out = [0.0f32; SUBBANDS];
+        let mut out = Levels {
+            gains: [0.0; SUBBANDS],
+            noise: [0.0; SUBBANDS],
+        };
         for pair in self.limiter.edges().windows(2) {
             let &[lo, hi] = pair else { continue };
             let band = usize::from(lo)..usize::from(hi);
-            let e = energy.get(band.clone()).unwrap_or_default();
-            let w = wanted.get(band.clone()).unwrap_or_default();
-            let (sum_e, sum_w) = (e.iter().sum::<f32>(), w.iter().sum::<f32>());
+            let x = targets.get(band.clone()).unwrap_or_default();
+            let sum_w = x.iter().map(|x| x.wanted).sum::<f32>();
+            let sum_e = x.iter().map(|x| x.energy).sum::<f32>();
             let top = match limit {
                 Some(l) if sum_e > 0.0 => l * (sum_w / sum_e).sqrt(),
                 _ => f32::INFINITY,
             };
-            let g = out.get_mut(band).unwrap_or_default();
+            let gains = out.gains.get_mut(band.clone()).unwrap_or_default();
+            let noise = out.noise.get_mut(band).unwrap_or_default();
             let mut made = 0.0f32;
-            for ((g, &e), &w) in g.iter_mut().zip(e).zip(w) {
-                *g = if e > 0.0 {
-                    (w / e).sqrt().min(top)
-                } else {
-                    0.0
-                };
-                made += e * *g * *g;
+            for ((g, n), x) in gains.iter_mut().zip(noise.iter_mut()).zip(x) {
+                let free = (x.wanted / ((x.energy + SBR_ENERGY_FLOOR) * (1.0 + x.ratio))).sqrt();
+                *g = free.min(top);
+                let share = if free > 0.0 { *g / free } else { 0.0 };
+                *n = (x.wanted * x.ratio / (1.0 + x.ratio)).sqrt() * share;
+                made += x.energy * *g * *g + *n * *n;
             }
             let boost = if made > 0.0 {
                 (sum_w / made).sqrt().min(SBR_LIMITER_BOOST)
             } else {
                 1.0
             };
-            for v in g {
+            for v in gains.iter_mut().chain(noise.iter_mut()) {
                 *v *= boost;
             }
         }

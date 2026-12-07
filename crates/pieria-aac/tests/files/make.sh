@@ -54,3 +54,7 @@ encode at-7.1-48k-clicks aac_at 256k clicks 48000 '7.1(wide)'
 # sbr-qmf-core.aac and sbr-qmf-ffmpeg.f32: crafted frames and ffmpeg's SBR output for them,
 # written by the script that measures SBR's filter banks.
 (cd ../../src/tables && python3 sbr_qmf_measure.py)
+
+# sbr-noise-ffmpeg.f32: ffmpeg's SBR output for crafted frames with noise, written by the
+# script that measures SBR's noise.
+(cd ../../src/tables && python3 sbr_floor_measure.py)
