@@ -126,6 +126,49 @@ fn inverse_filtering_in_a_pair_matches_ffmpeg() {
     assert!(largest < BOUND * peak, "{largest} of {peak}");
 }
 
+/// Fill elements that end early, inside the modes, inside the grid, and in a pair right after
+/// the last mode: ffmpeg reads on past them, and the modes and grids it reads count.
+#[test]
+fn data_ending_early_matches_ffmpeg() {
+    for (stream, ffmpeg) in [
+        (
+            &include_bytes!("../../../tests/files/sbr-decode-invf-short.aac")[..],
+            &include_bytes!("../../../tests/files/sbr-decode-invf-short-ffmpeg.f32")[..],
+        ),
+        (
+            &include_bytes!("../../../tests/files/sbr-decode-invf-short-pair.aac")[..],
+            &include_bytes!("../../../tests/files/sbr-decode-invf-short-pair-ffmpeg.f32")[..],
+        ),
+    ] {
+        let (largest, peak) = against_ffmpeg(stream, ffmpeg);
+        assert!(peak > 0.1, "{peak}");
+        assert!(largest < BOUND * peak, "{largest} of {peak}");
+    }
+}
+
+/// Source subbands that start in the frame's last slots, whose predictions come out just below
+/// and just above the size ffmpeg drops them at; and a core so quiet that the prediction
+/// needs more than 32-bit floats.
+#[test]
+fn extreme_predictions_match_ffmpeg() {
+    for (stream, ffmpeg, least) in [
+        (
+            &include_bytes!("../../../tests/files/sbr-decode-invf-onset.aac")[..],
+            &include_bytes!("../../../tests/files/sbr-decode-invf-onset-ffmpeg.f32")[..],
+            0.1,
+        ),
+        (
+            &include_bytes!("../../../tests/files/sbr-decode-invf-quiet.aac")[..],
+            &include_bytes!("../../../tests/files/sbr-decode-invf-quiet-ffmpeg.f32")[..],
+            1e-6,
+        ),
+    ] {
+        let (largest, peak) = against_ffmpeg(stream, ffmpeg);
+        assert!(peak > least, "{peak}");
+        assert!(largest < BOUND * peak, "{largest} of {peak}");
+    }
+}
+
 /// The fill elements' SBR data of `sbr-decode-mono.aac`'s frames, as the decoder keeps them.
 fn mono_fills() -> Vec<Option<Vec<u8>>> {
     let data = include_bytes!("../../../tests/files/sbr-decode-mono.aac");

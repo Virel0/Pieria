@@ -241,6 +241,9 @@ fn read_payload(
         } else {
             read_pair(bits, current, first, second, whole)?;
         }
+        if !whole {
+            return Ok(out);
+        }
     } else {
         if bits.bit()? {
             bits.skip(4)?;

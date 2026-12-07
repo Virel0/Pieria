@@ -22,14 +22,18 @@ decoder's source (docs/decisions/mp3-and-aac-sources.md). Standard library only;
 a minute.
 """
 
+import array
 import cmath
 import os
+import random
 
 import sbr_adjust as A
 import sbr_decode_measure as dm
 import sbr_floor as N
 import sbr_patch
 import sbr_probe as sp
+from probe import Bits, adts, ics_long, ics_short, section
+from syntax import BANDS
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # Each noise band's mode, frame by frame: every mode follows every other from the fourth frame
@@ -415,6 +419,175 @@ def pair_frames():
             apart(7, [2, 2, 0], [0, 3, 1])]
 
 
+def cut(payload):
+    """`payload`'s bits as far as the fill element can end on a whole byte (the extension
+    type's 4 bits come first), or None."""
+    return payload if (4 + len(payload)) % 8 == 0 else None
+
+
+# Grids of many lengths, to find frames whose data ends on a whole byte where wanted.
+GRIDS = [dm.grid(0, 1), dm.grid(0, 2), dm.grid(0, 4), dm.grid(1, 1, vb1=1), dm.grid(2, 1, vb0=1),
+         dm.grid(3, 1, vb0=1, vb1=1), dm.grid(1, 2, vb1=1, s1=[1]), dm.grid(2, 2, vb0=1, s0=[0]),
+         dm.grid(3, 2, vb0=1, vb1=1, s0=[0]), dm.grid(1, 3, vb1=1, s1=[0, 1], ptr=1),
+         dm.grid(2, 3, vb0=1, s0=[0, 0]), dm.grid(3, 3, vb0=1, vb1=1, s0=[0], s1=[0]),
+         dm.grid(1, 4, vb1=1, s1=[0, 0, 0]), dm.grid(3, 4, vb0=1, vb1=1, s0=[0], s1=[0, 0])]
+
+
+def front(c):
+    """A channel's grid, delta directions and modes."""
+    return c["grid"] + c["dt"] + c["invf"]
+
+
+def short_frames():
+    """Fill elements that end early: one channel's inside its modes and inside its grid, a
+    pair's coded apart and coupled right after the last mode. ffmpeg reads on past them."""
+    h = dm.Header(nb=2)
+
+    def one(values, g=None, hdr=False):
+        g = g or dm.grid(0, 2)
+        n = dm.envelopes_of(g)
+        return modes(dm.channel(h, g, dm.values(h, n, 1), floors(h, n)), values), (
+            h.bits if hdr else None)
+
+    def mono(values, hdr=False):
+        return dm.mono(*one(values, hdr=hdr))
+
+    def ended(where):
+        for g in GRIDS:
+            c, _ = one([0, 0, 0], g)
+            whole = "00" + front(c)
+            got = cut(whole[:2 + len(g) - 1] if where == "grid" else whole[:-4])
+            if got:
+                return got
+        raise SystemExit("no grid ends the data on a whole byte")
+
+    return [mono([2, 2, 2], True), mono([2, 2, 2]), mono([2, 2, 2]), ended("modes"),
+            mono([1, 1, 1], True), mono([0, 0, 0]), mono([2, 2, 2]), ended("grid"),
+            mono([1, 1, 1], True), mono([2, 2, 2])]
+
+
+def short_pair_frames():
+    """A pair whose fill elements end right after the last mode, coded apart and coupled."""
+    h = dm.Header(nb=2)
+
+    def chan(values, g=None, f=0):
+        g = g or dm.grid(0, 2)
+        n = dm.envelopes_of(g)
+        return modes(dm.channel(h, g, dm.values(h, n, f), floors(h, n)), values)
+
+    def apart(m0, m1, hdr=False):
+        return dm.pair(chan(m0), chan(m1, f=3), h.bits if hdr else None)
+
+    def coupled(m, hdr=False, g=None):
+        c0 = chan(m, g)
+        n = c0["n"]
+        noise = [[3] * h.nq for _ in range(1 if n == 1 else 2)]
+        return dm.coupled(c0, [[6] * h.nh] * n, noise, hdr=h.bits if hdr else None)
+
+    def ended(kind):
+        for g0 in GRIDS:
+            for g1 in GRIDS:
+                c0, c1 = chan([0, 0, 0], g0), chan([0, 0, 0], g1)
+                if kind == "apart":
+                    data = "000" + c0["grid"] + c1["grid"] + c0["dt"] + c1["dt"] + c0["invf"] + \
+                        c1["invf"]
+                else:
+                    n = c0["n"]
+                    data = "001" + c0["grid"] + c0["dt"] + "0" * (n + (1 if n == 1 else 2)) + \
+                        c0["invf"]
+                if cut(data):
+                    return data
+        raise SystemExit("no grid ends the data on a whole byte")
+
+    return [apart([2, 2, 2], [2, 2, 2], True), apart([2, 2, 2], [2, 2, 2]),
+            coupled([2, 2, 2]), ended("apart"), apart([1, 1, 1], [1, 1, 1], True),
+            coupled([1, 0, 1]), coupled([2, 2, 2]), ended("coupled"), coupled([1, 1, 1], True),
+            apart([0, 1, 2], [2, 1, 0])]
+
+
+def long_core(seed, gg=140, seq=0, lines=True):
+    """A long-window core frame: lines of 1 or -1 at global gain gg, or none."""
+    edges = BANDS["LONG"][dm.RATE]
+    top = max(i for i, e in enumerate(edges) if e <= 1024) if lines else 0
+    rng = random.Random(seed)
+    x = Bits()
+    x.put(0, 3).put(0, 4)
+    ics_long(x, gg, top, seq)
+    if top:
+        section(x, 1, top)
+        for _ in range(top):
+            x.raw(sp.SF_ZERO)
+    x.raw("000")
+    for _ in range(edges[top] // 4 if top else 0):
+        x.raw(sp.BOOK1[tuple(rng.choice((-1, 1)) for _ in range(4))])
+    return x
+
+
+def short_core(seed, window, gg=140):
+    """Eight short windows, all silent but `window`, whose lines are 1 or -1."""
+    edges = BANDS["SHORT"][dm.RATE]
+    top = max(i for i, e in enumerate(edges) if e <= 128)
+    rng = random.Random(seed)
+    x = Bits()
+    x.put(0, 3).put(0, 4)
+    ics_short(x, gg, top, 0)
+    for w in range(8):
+        section(x, 1 if w == window else 0, top, True)
+    for _ in range(top):
+        x.raw(sp.SF_ZERO)
+    x.raw("000")
+    for _ in range(edges[top] // 4):
+        x.raw(sp.BOOK1[tuple(rng.choice((-1, 1)) for _ in range(4))])
+    return x
+
+
+def onset_frames(onsets=((116, 7), (114, 11))):
+    """For each (gain, seed) of `onsets`: a core quiet at that global gain for two frames, then
+    silent but for its fourth short window, drawn from the seed, then loud again. The source
+    subbands start in the onset frame's last slots, and predictions over those slots come out
+    large, some just below 4 and some just above. The onset frame's grid runs to slot 38."""
+    h = dm.Header(nb=2, lg=3, smooth=1)
+    cores = [long_core(1), long_core(2)]
+    for gain, seed in onsets:
+        cores += [long_core(seed + 3, gain), long_core(seed + 4, gain, seq=1), short_core(seed, 3),
+                  long_core(seed + 5, seq=3), long_core(seed + 6)]
+    out = []
+    for f, x in enumerate(cores):
+        onset = (f - 2) % 5 == 2
+        g = dm.grid(3, 2, vb1=3, s0=[1]) if onset else dm.grid(0, 2)
+        c = dm.channel(h, g, [[24 + b % 4 for b in range(h.nh)]] * 2, floors(h, 2, 14, 14))
+        sp.fill(x, dm.mono(modes(c, [3] * h.nq), h.bits if f == 0 else None))
+        out.append(x)
+    return out
+
+
+def quiet_frames():
+    """A core so quiet that its covariances fall below what 32-bit floats hold."""
+    h = dm.Header(nb=2, lg=3, smooth=1)
+    out = []
+    for f in range(6):
+        x = long_core(dm.SEED + f, 40)
+        c = dm.channel(h, dm.grid(0, 2), [[b % 3 for b in range(h.nh)]] * 2, floors(h, 2, 14, 14))
+        sp.fill(x, dm.mono(modes(c, [3] * h.nq), h.bits if f == 0 else None))
+        out.append(x)
+    return out
+
+
+def write_cores(name, cores, expected):
+    """Like sbr_decode_measure.write, for single-channel frames whose cores are made here."""
+    data = b"".join(adts(x.put(7, 3).bytes(), dm.RATE, 1) for x in cores)
+    out, said = dm.ffmpeg(data)
+    if len(out[0]) != 2048 * len(cores) or said != expected:
+        raise SystemExit("%s: ffmpeg gave %d samples, said %r" % (name, len(out[0]), said))
+    with open(os.path.join(dm.FILES, "sbr-decode-%s.aac" % name), "wb") as f:
+        f.write(data)
+    samples = array.array("f", out[0])
+    with open(os.path.join(dm.FILES, "sbr-decode-%s-ffmpeg.f32" % name), "wb") as f:
+        f.write(samples.tobytes())
+    say("%s: %d frames, 1 channel(s), peak %.3g, ffmpeg said %r"
+        % (name, len(cores), max(abs(v) for v in samples), said))
+
+
 def streams():
     dm.write("invf", mode_frames(), 1, [])
     dm.write("invf-changes", change_frames(), 1, [
@@ -422,6 +595,13 @@ def streams():
         "Invalid bitstream, bs_pointer points to a middle noise border outside the time "
         "borders table: 6", "No quantized data read for sbr_dequant."])
     dm.write("invf-pair", pair_frames(), 2, ["env_facs_q 255 is invalid"])
+    dm.write("invf-short", short_frames(), 1, [
+        "Expected to read 3 SBR bytes actually read 5.", "    Last message repeated 1 times"])
+    dm.write("invf-short-pair", short_pair_frames(), 2, [
+        "Expected to read 5 SBR bytes actually read 7.",
+        "Expected to read 6 SBR bytes actually read 8."])
+    write_cores("invf-onset", onset_frames(), [])
+    write_cores("invf-quiet", quiet_frames(), [])
 
 
 def main():

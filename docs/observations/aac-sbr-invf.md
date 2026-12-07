@@ -11,7 +11,7 @@ which forms to try; what follows is what the measurements left standing. AudioTo
 compared.
 
 `crates/pieria-aac/src/tables/sbr_invf_measure.py` reads the chirp factors from ffmpeg's output,
-writes their constants to `sbr_invf.rs`, and writes three test streams with ffmpeg's output for
+writes their constants to `sbr_invf.rs`, and writes seven test streams with ffmpeg's output for
 them (`crates/pieria-aac/tests/files/sbr-decode-invf*.aac`), in about 5 seconds. Two runs wrote
 the same files. The rules about frames, headers and refusals were found as in
 `aac-sbr-decode.md`: candidate rules switched in a scratch build of the decoder, compared with
@@ -60,6 +60,25 @@ gains are then worked out from the filtered copies as before. A subband whose sl
 silent has no prediction; the decoder gives it a0 = a1 = 0, which can't show in the output since
 its copies are silent too.
 
+**Large coefficients.** When either coefficient's size, |a0| or |a1|, reaches 4, ffmpeg drops
+the prediction and copies the subband as it is. Such predictions come from a source subband
+that is silent until the frame's last slots: a core quiet for two frames, then silent but for
+one short window late in the frame. Over 21 such streams (three onsets, the quiet frames at seven
+levels), in mode 3 and again in mode 1, dropping predictions from a size between 3.9588 and
+4.0137 matched every stream within 1e-5 of the peak, one at 1.0e-5. Without the drop the
+streams missed by up to 0.8. A bound on |a1| alone, on |a0| alone, or on the larger of the
+real and imaginary parts left no single bound that fitted every stream. The bound is on a0
+and a1 as worked out, before the chirp factor: mode 1 gives the same interval as mode 3. The
+test stream `sbr-decode-invf-onset.aac` holds coefficients of 3.9817 and 4.0061: a bound of
+3.98 misses it by 0.10 of the peak, 4.007 by 0.041, and none at all by 0.27. The decoder uses 4.
+
+**Precision.** For very quiet subbands the products in the prediction fall below what 32-bit
+floats hold. With every line of the core at global gain 30 to 50, 32-bit arithmetic gave a
+determinant of 0, turned the whitening off and missed ffmpeg's output by up to 1.1e-4 of the
+peak; in 64-bit floats it matched within 2e-6. The decoder works the prediction out in 64-bit
+floats. The other end, subbands loud enough to overflow, needs core lines past what these
+cores carry and wasn't tried.
+
 ## The chirp factors
 
 Each noise band's factor moves, once in every frame with SBR, toward a target its mode and its
@@ -98,6 +117,15 @@ the two gives the same output, so `sbr_invf.rs` holds their midpoint, 0.0262.
   elsewhere matched within 7e-7 each time, and the other choice missed by 2.5e-2 or more
   wherever it was tried. Frames
   without SBR data, and the headerless frames that follow them or a refusal, read no modes.
+- **Data that ends early:** ffmpeg reads on past the end of a fill element that is too short,
+  into the END element's three ones and the zeros after them, and takes the modes and grids it
+  reads there. Cut inside the modes (after one or two bands of three) or inside the grid, a
+  single channel matched within 5e-7 when the decoder reads on into ones then zeros; reading
+  zeros alone missed by 2.3e-2 to 3.4e-2, and leaving the modes out by 0.37. A pair cut right
+  after its last mode, coded apart or coupled, matched within 7.8e-7. The grids read count too:
+  the next frame starts counting from where they end, as after any refused frame
+  (`aac-sbr-decode.md`); without that the pair missed by 0.39. The decoder assumes the END
+  element follows, as it does when the fill element is the frame's last.
 - **The factor** moves only in frames decoded with SBR; refused frames and frames without SBR
   leave it.
 - **Headers start nothing again:** a header that changes the bands, or brings SBR back after
@@ -131,10 +159,11 @@ filtering.
 ## What doesn't match
 
 - **Pure tones.** A core of the same two lines in every frame makes the prediction nearly
-  singular: in mode 3, the decoder differs from ffmpeg by 0.16 of the peak, and by 0.5 when
-  the prediction is worked out in 64-bit floats, so the outcome rests on rounding. Neither a
-  relaxed determinant (its second term divided by 1 + 1e-6 up to 1 + 1e-3) nor zeroing
-  predictions past a bound (0.9 to 1.5) matched. The same core in mode 0 matches within 3.7e-6,
+  singular, with coefficients near 2 and 1, under the bound: in mode 3 the decoder differs from
+  ffmpeg by 0.46 of the peak. Worked out in 32-bit floats it differed by 0.16, with 32-bit sums
+  and a 64-bit solution by 0.2, so the outcome rests on rounding. Neither a relaxed determinant
+  (its second term divided by 1 + 1e-7 up to 1 + 1e-3) nor a lower bound (0.9 to 1.5)
+  matched. The same core in mode 0 matches within 3.7e-6,
   and with sparse random lines added, in mode 3, within 1.3e-6.
 - **Refused pairs.** In 6 of the 40 random pairs above, with or without inverse filtering, the
   frame after a refused frame followed by a refused frame that carries a header differs by 0.02
@@ -175,4 +204,8 @@ wrote sbr_invf.rs
 invf: 16 frames, 1 channel(s), peak 0.406, ffmpeg said []
 invf-changes: 13 frames, 1 channel(s), peak 0.659, ffmpeg said ['env_facs_q 255 is invalid', 'Invalid bitstream, bs_pointer points to a middle noise border outside the time borders table: 6', 'No quantized data read for sbr_dequant.']
 invf-pair: 8 frames, 2 channel(s), peak 0.552, ffmpeg said ['env_facs_q 255 is invalid']
+invf-short: 10 frames, 1 channel(s), peak 0.503, ffmpeg said ['Expected to read 3 SBR bytes actually read 5.', '    Last message repeated 1 times']
+invf-short-pair: 10 frames, 2 channel(s), peak 0.537, ffmpeg said ['Expected to read 5 SBR bytes actually read 7.', 'Expected to read 6 SBR bytes actually read 8.']
+invf-onset: 12 frames, 1 channel(s), peak 1.22, ffmpeg said []
+invf-quiet: 6 frames, 1 channel(s), peak 8.13e-06, ffmpeg said []
 ```

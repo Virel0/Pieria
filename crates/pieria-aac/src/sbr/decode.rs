@@ -9,7 +9,9 @@ use super::levels::{Levels, Previous, Values, coupled, own};
 use super::qmf::{Analysis, Complex, LOW, MAX_SLOTS, SLOTS, SUBBANDS, Synthesis};
 use super::syntax::read_modes;
 use super::whiten::{self, Chirps, HISTORY};
-use super::{Adjuster, Channel, Envelope, MAX_BANDS, MAX_ENVELOPES, Patches, Payload, Setup, read};
+use super::{
+    Adjuster, Channel, Envelope, MAX_BANDS, MAX_ENVELOPES, MAX_FILL, Patches, Payload, Setup, read,
+};
 
 /// Core samples a frame gives per channel.
 const CORE: usize = 1024;
@@ -176,10 +178,17 @@ impl Element {
         let Ok(payload) = read(fill, self.pair, self.rate, &mut self.setup) else {
             // Whatever `read` refuses, other extension types too, turns SBR off.
             self.setup = None;
-            if let Some(front) = read_modes(fill, self.pair, self.rate, before.as_ref())
+            // ffmpeg reads on past the element's end: its modes and grids count, and the next
+            // frame starts counting from where the grids end.
+            let (padded, len) = past_end(fill);
+            let data = padded.get(..len).filter(|_| len > 0).unwrap_or(fill);
+            if let Some(front) = read_modes(data, self.pair, self.rate, before.as_ref())
                 && let Some(setup) = front.setup.or(before)
             {
                 self.modes(&front, &setup);
+                for (state, channel) in self.states.iter_mut().zip(&front.channels) {
+                    state.refused_end = Some(grid::end(&channel.grid));
+                }
             }
             return None;
         };
@@ -257,6 +266,27 @@ impl Element {
         }
         self.active = Some(Active { setup, patches });
     }
+}
+
+/// What ffmpeg reads past the end of a fill element that ends the frame's data: the END
+/// element's three ones, then zeros (`aac-sbr-invf.md`).
+const PAST_END: [u8; 32] = {
+    let mut bytes = [0; 32];
+    bytes[0] = 0xe0;
+    bytes
+};
+
+/// `fill` followed by [`PAST_END`], and its length; a fill longer than a fill element holds
+/// gets nothing (length 0), and is read as it is.
+fn past_end(fill: &[u8]) -> ([u8; MAX_FILL + PAST_END.len()], usize) {
+    let mut out = [0; MAX_FILL + PAST_END.len()];
+    if fill.len() > MAX_FILL {
+        return (out, 0);
+    }
+    for (to, from) in out.iter_mut().zip(fill.iter().chain(&PAST_END)) {
+        *to = *from;
+    }
+    (out, fill.len() + PAST_END.len())
 }
 
 /// A frame whose SBR data is refused right after one with SBR: the core alone, except in the

@@ -138,18 +138,105 @@ fn column(history: &[[Complex; LOW]; HISTORY], low: &[[Complex; LOW]], k: usize)
     out
 }
 
+/// A complex value in 64-bit floats, for the prediction.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Wide {
+    re: f64,
+    im: f64,
+}
+
+impl Wide {
+    fn from(c: Complex) -> Self {
+        Self {
+            re: f64::from(c.re),
+            im: f64::from(c.im),
+        }
+    }
+
+    fn add(self, b: Self) -> Self {
+        Self {
+            re: self.re + b.re,
+            im: self.im + b.im,
+        }
+    }
+
+    fn mul(self, b: Self) -> Self {
+        Self {
+            re: self.re * b.re - self.im * b.im,
+            im: self.re * b.im + self.im * b.re,
+        }
+    }
+
+    /// self times b's conjugate.
+    fn mul_conj(self, b: Self) -> Self {
+        Self {
+            re: self.re * b.re + self.im * b.im,
+            im: self.im * b.re - self.re * b.im,
+        }
+    }
+
+    fn scale(self, s: f64) -> Self {
+        Self {
+            re: self.re * s,
+            im: self.im * s,
+        }
+    }
+
+    fn abs(self) -> f64 {
+        self.re.hypot(self.im)
+    }
+
+    fn narrow(self) -> Complex {
+        Complex {
+            re: self.re as f32,
+            im: self.im as f32,
+        }
+    }
+}
+
+/// A prediction whose either coefficient reaches this size is dropped: ffmpeg copies such a
+/// subband unwhitened (`aac-sbr-invf.md`, "Large coefficients").
+const LARGEST: f64 = 4.0;
+
+/// The two coefficients (a0, a1) that predict each slot of `x` from the two before it with
+/// the least squared error, x(n) + a0 x(n - 1) + a1 x(n - 2) summed over every slot of `x`
+/// that has two before it. Worked out in 64-bit floats, as ffmpeg's output for very quiet
+/// subbands needs. Zero where the slots leave them undetermined, as in a silent subband, or
+/// where either reaches [`LARGEST`].
+pub fn predictor(x: &[Complex]) -> (Complex, Complex) {
+    let zero = Wide::default();
+    let (mut p01, mut p02, mut p11, mut p12, mut p22) = (zero, zero, zero, zero, zero);
+    for w in x.windows(3) {
+        let (Some(&x2), Some(&x1), Some(&x0)) = (w.first(), w.get(1), w.get(2)) else {
+            continue;
+        };
+        let (x0, x1, x2) = (Wide::from(x0), Wide::from(x1), Wide::from(x2));
+        p01 = p01.add(x0.mul_conj(x1));
+        p02 = p02.add(x0.mul_conj(x2));
+        p11 = p11.add(x1.mul_conj(x1));
+        p12 = p12.add(x1.mul_conj(x2));
+        p22 = p22.add(x2.mul_conj(x2));
+    }
+    let det = p11.re * p22.re - (p12.re * p12.re + p12.im * p12.im);
+    let none = (Complex::default(), Complex::default());
+    if det == 0.0 || p11.re == 0.0 {
+        return none;
+    }
+    // a1 = (p01 p12 - p02 p11) / det, a0 = -(p01 + a1 conj(p12)) / p11.
+    let a1 = p01.mul(p12).add(p02.scale(-p11.re)).scale(1.0 / det);
+    let a0 = p01.add(a1.mul_conj(p12)).scale(-1.0 / p11.re);
+    let (n0, n1) = (a0.abs(), a1.abs());
+    if !(n0 < LARGEST && n1 < LARGEST) {
+        // Too large, or not a number.
+        return none;
+    }
+    (a0.narrow(), a1.narrow())
+}
+
 fn mul(a: Complex, b: Complex) -> Complex {
     Complex {
         re: a.re * b.re - a.im * b.im,
         im: a.re * b.im + a.im * b.re,
-    }
-}
-
-/// a times b's conjugate.
-fn mul_conj(a: Complex, b: Complex) -> Complex {
-    Complex {
-        re: a.re * b.re + a.im * b.im,
-        im: a.im * b.re - a.re * b.im,
     }
 }
 
@@ -164,37 +251,6 @@ fn scale(a: Complex, s: f32) -> Complex {
     Complex {
         re: a.re * s,
         im: a.im * s,
-    }
-}
-
-/// The two coefficients (a0, a1) that predict each slot of `x` from the two before it with
-/// the least squared error, x(n) + a0 x(n - 1) + a1 x(n - 2) summed over every slot of `x`
-/// that has two before it. Zero where the slots leave them undetermined, as in a silent
-/// subband.
-pub fn predictor(x: &[Complex]) -> (Complex, Complex) {
-    let zero = Complex::default();
-    let (mut p01, mut p02, mut p11, mut p12, mut p22) = (zero, zero, zero, zero, zero);
-    for w in x.windows(3) {
-        let (Some(&x2), Some(&x1), Some(&x0)) = (w.first(), w.get(1), w.get(2)) else {
-            continue;
-        };
-        p01 = add(p01, mul_conj(x0, x1));
-        p02 = add(p02, mul_conj(x0, x2));
-        p11 = add(p11, mul_conj(x1, x1));
-        p12 = add(p12, mul_conj(x1, x2));
-        p22 = add(p22, mul_conj(x2, x2));
-    }
-    let det = p11.re * p22.re - (p12.re * p12.re + p12.im * p12.im);
-    if det == 0.0 || p11.re == 0.0 {
-        return (zero, zero);
-    }
-    // a1 = (p01 p12 - p02 p11) / det, a0 = -(p01 + a1 conj(p12)) / p11.
-    let a1 = scale(add(mul(p01, p12), scale(p02, -p11.re)), 1.0 / det);
-    let a0 = scale(add(p01, mul_conj(a1, p12)), -1.0 / p11.re);
-    if [a0.re, a0.im, a1.re, a1.im].iter().all(|v| v.is_finite()) {
-        (a0, a1)
-    } else {
-        (zero, zero)
     }
 }
 
