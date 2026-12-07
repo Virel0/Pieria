@@ -6,11 +6,13 @@
 //! constants of the rules that place them; and, as `tables/sbr_qmf_measure.py` measured it, the
 //! window of SBR's filter banks; and, as `tables/sbr_patch_measure.py` measured them, the
 //! constants of the rule that copies the core's subbands up; and, as
-//! `tables/sbr_adjust_measure.py` measured them, the constants that turn envelopes into gains.
-//! Nothing here was typed from the standard or from another decoder
+//! `tables/sbr_adjust_measure.py` measured them, the constants that turn envelopes into gains;
+//! and, as `tables/sbr_floor_measure.py` measured them, SBR's noise table and the constants of
+//! its level. Nothing here was typed from the standard or from another decoder
 //! (`docs/observations/aac-tables.md`, `docs/observations/aac-sbr-tables.md`,
 //! `docs/observations/aac-sbr-bands.md`, `docs/observations/aac-sbr-qmf.md`,
-//! `docs/observations/aac-sbr-patches.md`, `docs/observations/aac-sbr-adjust.md`).
+//! `docs/observations/aac-sbr-patches.md`, `docs/observations/aac-sbr-adjust.md`,
+//! `docs/observations/aac-sbr-noise.md`).
 //!
 //! The constants measure.py checked rather than tabled are here too, as the forms they take.
 
@@ -18,6 +20,7 @@ mod bands;
 mod books;
 mod sbr_adjust;
 mod sbr_books;
+mod sbr_floor;
 mod sbr_frequencies;
 mod sbr_patches;
 mod sbr_qmf;
@@ -36,6 +39,7 @@ pub use sbr_books::{
     ENVELOPE_1_5_FREQUENCY, ENVELOPE_1_5_TIME, ENVELOPE_3_FREQUENCY, ENVELOPE_3_TIME,
     NOISE_FREQUENCY, NOISE_FREQUENCY_UNREAD, NOISE_TIME, NOISE_TIME_UNREAD,
 };
+pub use sbr_floor::{SBR_ENERGY_FLOOR, SBR_NOISE, SBR_NOISE_FLOOR_OFFSET};
 pub use sbr_frequencies::{
     SBR_ALTER_WARP, SBR_BANDS_PER_OCTAVE, SBR_MAX_FIRST, SBR_MAX_SUBBANDS,
     SBR_NOISE_BANDS_PER_OCTAVE, SBR_START, SBR_STOP, SBR_TWO_REGIONS,
