@@ -154,6 +154,11 @@ the values the rule gives and across frequency:
   past the extension, falling borders, an IPD/OPD block past its count, a held IID out of range)
   turns parametric stereo off: frames after it without a header decode alike whatever they hold,
   and the next header steps from zero.
+- **The modes a refused frame's header read stay.** After a header of IID mode 0, a refused
+  frame whose header set IID mode 2, then a header with IID off: the IPD/OPD block reads 17
+  bands, for a refusal by an IID value, an ICC value, falling borders or an IPD/OPD block past
+  its count, and when ICC mode 6 followed IID mode 2 in the same header. A header refused for
+  IID mode 6 leaves mode 0: 5 bands.
 - **Data before any header** decodes as frames without parametric stereo.
 
 150 random sequences of six frames, with headers now and then changing the modes, IID and ICC
@@ -305,6 +310,12 @@ IID 12 in band 0, then coarse, 10 bands, no envelopes: ffmpeg says ['iid_par inv
 IID 12 in band 15, then coarse, 10 bands, no envelopes: ffmpeg says []
 IID 12 in band 15, then coarse, 20 bands, no envelopes: ffmpeg says ['iid_par invalid']
 IID 12 in row 3 of 4, then 1 envelope, then coarse, no envelopes: ffmpeg says []
+an IID value of 8 refused (ffmpeg says ['illegal iid']), then IID off: IPD/OPD bands read [17]; values coded across frequency and time decode alike: True
+an ICC value of -1 refused (ffmpeg says ['illegal icc']), then IID off: IPD/OPD bands read [17]; values coded across frequency and time decode alike: True
+an IPD/OPD block past its count refused (ffmpeg says ['ps extension overflow -19']), then IID off: IPD/OPD bands read [17]; values coded across frequency and time decode alike: True
+falling borders refused (ffmpeg says ['border_position non monotone.']), then IID off: IPD/OPD bands read [17]; values coded across frequency and time decode alike: True
+ICC mode 6 after IID mode 2 refused (ffmpeg says ['icc_mode 6 is reserved.']), then IID off: IPD/OPD bands read [17]; values coded across frequency and time decode alike: True
+IID mode 6 refused (ffmpeg says ['iid_mode 6 is reserved.']), then IID off: IPD/OPD bands read [5, 11, 17]; values coded across frequency and time decode alike: True
 an IID value of 8: ffmpeg says ['illegal iid']; frames after it without a header decode alike: True; a header after it steps from zero: True
 an ICC value of -1: ffmpeg says ['illegal icc']; frames after it without a header decode alike: True; a header after it steps from zero: True
 IID mode 6: ffmpeg says ['iid_mode 6 is reserved.']; frames after it without a header decode alike: True; a header after it steps from zero: True

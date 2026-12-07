@@ -9,7 +9,8 @@ It refuses what ffmpeg refuses: data before any header, IID and ICC modes 6 and 
 that fall, IID or ICC values out of their range (and fine IID held by a frame of no envelopes
 under a coarse header), an extension that runs past its count, and data that runs past the bits
 its SBR extension gives it. A refused frame clears the header and zeroes the rows, so later
-frames are refused until a header comes, as ffmpeg decodes them without parametric stereo.
+frames are refused until a header comes, as ffmpeg decodes them without parametric stereo; the
+IID and ICC modes its header read stay, as they do in ffmpeg.
 
 `pieria_aac::sbr` finds the data: the extended data's first ID must be 2, as ffmpeg reads
 parametric stereo nowhere else. The decoder still refuses HE-AACv2 streams; turning the values

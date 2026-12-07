@@ -388,6 +388,47 @@ def held_range():
         say("%s, no envelopes: ffmpeg says %r" % (what, [m for m in said(frames) if "Last" not in m]))
 
 
+def refused_modes():
+    """Which IID mode the IPD/OPD bands follow after a refused frame: the refused frame's
+    header sets IID mode 2 (17 bands) over an older mode 0 (5), and the next header turns IID
+    off. Read with each count, only the right one takes ffmpeg to the extension's end with
+    either padding."""
+    z = [0] * 34
+    first = pp.header(iid=0) + steps([1] * 10, z, False, "IID_COARSE")
+    refused_frames = {
+        "an IID value of 8": pp.header(iid=2) + steps([3] * 33 + [8], z, False, "IID_COARSE"),
+        "an ICC value of -1": pp.header(iid=2, icc=0) + steps([1] * 34, z, False, "IID_COARSE")
+                              + steps([0] * 9 + [-1], z, False, "ICC"),
+        "an IPD/OPD block past its count": pp.header(iid=2, ext=1) + steps(
+            [1] * 34, z, False, "IID_COARSE") + pp.extension("00" + "1" + "0" + "111"),
+        "falling borders": pp.header(iid=2, cls=1, envelopes=1) + "01001" + "00100"
+                           + steps([1] * 34, z, False, "IID_COARSE") * 2,
+        "ICC mode 6 after IID mode 2": "1" + "1" + "010" + "1" + "110" + "0" + "001" + "0" * 60,
+        "IID mode 6": "1" + "1" + "110" + "0" + "0" + "001" + "0" * 60,
+    }
+
+    def after(n, pad):
+        body = "00" + "1" + "0" + "1" * n + "0" + "1" * n + "0"
+        return pp.header(icc=0, ext=1) + "0" + "0" * 10 + pp.extension(body, pad)
+    rng = random.Random(10)
+    for what, frame in refused_frames.items():
+        own = said([first, first, frame])
+        counts = []
+        for n in (0, 5, 11, 17):
+            a, sa = pp.decode([first, first, frame, after(n, "0"), after(n, "0")])
+            b, sb = pp.decode([first, first, frame, after(n, "1"), after(n, "1")])
+            if a == b and set(sa) == set(own) and set(sb) == set(own):
+                counts.append(n)
+        n = counts[0] if counts else 5
+        ip, op = [rng.randint(0, 7) for _ in range(n)], [rng.randint(0, 7) for _ in range(n)]
+        head = pp.header(icc=0, ext=1) + "0" + "0" * 10
+        x = head + pp.extension(phases([(False, ip, op)], [0] * 17, [0] * 17))
+        y = head + pp.extension(phases([(True, ip, op)], [0] * 17, [0] * 17))
+        say("%s refused (ffmpeg says %r), then IID off: IPD/OPD bands read %r; values coded "
+            "across frequency and time decode alike: %s"
+            % (what, own, counts, same([first, first, frame, x], [first, first, frame, y])))
+
+
 def refusals():
     z = [0] * 34
     up = pp.header(iid=0) + steps([1] * 10, z, False, "IID_COARSE")
@@ -627,6 +668,7 @@ def main():
     carried()
     rows()
     held_range()
+    refused_modes()
     refusals()
     random_pairs()
     audiotoolbox()

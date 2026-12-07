@@ -163,7 +163,7 @@ fn phase_bands(mode: Option<u8>) -> usize {
 /// the last frame held. Data before any header is refused, as ffmpeg decodes such
 /// frames as without parametric stereo. A refused frame clears the header and zeroes the rows,
 /// so the frames after it are refused until the next header, which steps from zero, as in
-/// ffmpeg.
+/// ffmpeg; the modes its header read stay.
 #[derive(Debug, Clone)]
 pub struct Reader {
     header: Option<Header>,
@@ -212,6 +212,9 @@ impl Reader {
         match read {
             Ok(_) => *self = next,
             Err(_) => {
+                // The modes a header read are kept even when its frame is refused.
+                self.iid_mode = next.iid_mode;
+                self.icc_mode = next.icc_mode;
                 self.header = None;
                 self.rows = [Envelope::default(); MAX_ENVELOPES];
                 self.previous = 1;
@@ -223,9 +226,7 @@ impl Reader {
     /// Reads a frame after the extension ID.
     fn frame(&mut self, bits: &mut Bits<'_>) -> Result<Frame, Error> {
         if bits.bit()? {
-            let header = read_header(bits)?;
-            self.iid_mode = header.iid.or(self.iid_mode);
-            self.icc_mode = header.icc.or(self.icc_mode);
+            let header = self.read_header(bits)?;
             self.header = Some(header);
         }
         let header = self
@@ -271,6 +272,21 @@ impl Reader {
             values: self.rows,
             phases,
             bits: 0,
+        })
+    }
+
+    /// Reads a header after its flag: IID's flag and mode, ICC's, and the extension's flag.
+    /// Each mode is kept as soon as it reads, as ffmpeg keeps it: a frame refused later, even
+    /// for the ICC mode after a good IID mode, leaves the modes it read.
+    fn read_header(&mut self, bits: &mut Bits<'_>) -> Result<Header, Error> {
+        let iid = read_mode(bits)?;
+        self.iid_mode = iid.or(self.iid_mode);
+        let icc = read_mode(bits)?;
+        self.icc_mode = icc.or(self.icc_mode);
+        Ok(Header {
+            iid,
+            icc,
+            extension: bits.bit()?,
         })
     }
 
@@ -330,25 +346,16 @@ impl Reader {
     }
 }
 
-/// Reads a header after its flag: IID's flag and mode, ICC's, and the extension's flag.
-fn read_header(bits: &mut Bits<'_>) -> Result<Header, Error> {
-    let mode = |bits: &mut Bits<'_>| -> Result<Option<u8>, Error> {
-        if !bits.bit()? {
-            return Ok(None);
-        }
-        let m = bits.read(3)? as u8;
-        if m > TOP_MODE {
-            return Err(bits.invalid("a reserved parametric stereo mode"));
-        }
-        Ok(Some(m))
-    };
-    let iid = mode(bits)?;
-    let icc = mode(bits)?;
-    Ok(Header {
-        iid,
-        icc,
-        extension: bits.bit()?,
-    })
+/// Reads one mode after its flag: None when the flag is clear; modes 6 and 7 are refused.
+fn read_mode(bits: &mut Bits<'_>) -> Result<Option<u8>, Error> {
+    if !bits.bit()? {
+        return Ok(None);
+    }
+    let m = bits.read(3)? as u8;
+    if m > TOP_MODE {
+        return Err(bits.invalid("a reserved parametric stereo mode"));
+    }
+    Ok(Some(m))
 }
 
 /// Reads coded borders; ffmpeg refuses one below the one before it, not an equal one.
