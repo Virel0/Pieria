@@ -13,13 +13,6 @@ use crate::frames::{Frames, Tally};
 use crate::sink::{Each, Sink, Trim};
 use crate::{speakers, unsupported};
 
-/// How the probe names MP4's MPEG-1 audio object type (0x6B), which ffmpeg's muxer gives MP3.
-pub(crate) const MPEG1_AUDIO: &str = "mp4a.6B";
-
-fn is_mpeg1_audio(codec: &Codec) -> bool {
-    matches!(codec, Codec::Other(name) if name == MPEG1_AUDIO)
-}
-
 /// How many bytes of PCM samples to read at once.
 const PCM_READ: usize = 128 * 1024;
 
@@ -79,8 +72,7 @@ pub(crate) fn decode<S: Source + ?Sized>(
             if *codec == Codec::Aac {
                 sink.counted_at(rate);
             }
-            let cut_to_tables = matches!(codec, Codec::Ac3 | Codec::Eac3 | Codec::Mp3 | Codec::Aac)
-                || is_mpeg1_audio(codec);
+            let cut_to_tables = matches!(codec, Codec::Ac3 | Codec::Eac3 | Codec::Mp3 | Codec::Aac);
             pieria_mp4::each_sample(&source, &movie, &[track.id], None, limits, |s| {
                 let from = s.sample.decode_time;
                 if edit.end.is_some_and(|end| from >= end) {
@@ -173,7 +165,6 @@ fn frames(
         Codec::Ac3 | Codec::Eac3 => Frames::ac3(),
         Codec::Dts => Frames::dts(),
         Codec::Mp3 | Codec::Mp2 | Codec::Mp1 => Frames::mp3(),
-        other if is_mpeg1_audio(other) => Frames::mp3(),
         Codec::Alac => {
             let atom = entry
                 .atom(b"alac")

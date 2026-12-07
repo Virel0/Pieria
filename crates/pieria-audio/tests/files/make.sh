@@ -69,6 +69,9 @@ make mp2.ts 0.5 48000 stereo "$stereo" -c:a mp2 -b:a 128k
 # 22.05 kHz, as ffmpeg's muxer types them.
 make mp3.ts 0.5 32000 stereo "$stereo" -c:a libmp3lame -b:a 64k
 make mp3-22k.ts 0.5 22050 mono "$(tone 440 0.5)" -c:a libmp3lame -b:a 32k
+# MP3 below 32 kHz in MP4, whose object type (0x69, MPEG-2 audio) differs from MP3's at 32 kHz
+# and above (0x6B). Its samples are checked apart from reference.txt.
+make mp3-22k.mp4 0.5 22050 mono "$(tone 440 0.5)" -c:a libmp3lame -b:a 32k
 # AAC LC: raw (ADTS) in 5.1, and stereo in MP4 (ffmpeg's encoder and Apple's AudioToolbox
 # through ffmpeg, whose edit lists start 1,024 and 2,112 samples in), Matroska and a transport
 # stream.
