@@ -8,9 +8,12 @@
 //!   each band follows (`docs/observations/aac-ps-hybrid.md`).
 //! - [`decorrelate`]: the decorrelated signal made from the mono one, per hybrid band and
 //!   subband, with its transient gain (`docs/observations/aac-ps-decorrelate.md`).
+//! - [`mix`]: the two channels mixed from the mono and decorrelated signals, envelope by
+//!   envelope (`docs/observations/aac-ps-mix.md`).
 
 pub mod decorrelate;
 pub mod hybrid;
+pub mod mix;
 mod syntax;
 
 pub use syntax::{

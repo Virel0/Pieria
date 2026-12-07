@@ -1,15 +1,39 @@
 //! Reads any bytes as HE-AACv2's parametric stereo data, frame after frame with the reader's
 //! state carried: each frame is cut off by a length byte and given a bit length and a first bit
 //! from two more. Nothing panics, a frame read never takes more bits than it was given, and
-//! every value the rows hold within its bands stays in the range the reader enforces.
+//! every value the rows hold within its bands stays in the range the reader enforces. Each
+//! frame read is then mixed into two channels from mono slots made from its bytes (a refused
+//! one passes the mono slots), with the mixer's state carried: every sample stays finite.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
+use pieria_aac::ps::hybrid::{MAX_SPLIT, REACH};
+use pieria_aac::ps::mix::{Slots, Stereo};
 use pieria_aac::ps::{MAX_CODED, MAX_ENVELOPES, Reader};
+use pieria_aac::sbr::qmf::{Complex, SLOTS, SUBBANDS};
+
+/// Mono slots from bytes, repeated, each in -1 to 1.
+fn slots(bytes: &[u8]) -> Slots {
+    let mut out = [[Complex::default(); SUBBANDS]; SLOTS];
+    let mut values = bytes.iter().cycle().map(|&b| f32::from(b) / 128.0 - 1.0);
+    if bytes.is_empty() {
+        return out;
+    }
+    for c in out.iter_mut().flatten() {
+        c.re = values.next().unwrap_or(0.0);
+        c.im = values.next().unwrap_or(0.0);
+    }
+    out
+}
 
 fuzz_target!(|data: &[u8]| {
     let mut reader = Reader::new();
+    let mut stereo = Stereo::new();
+    let (mut left, mut right) = (
+        [[Complex::default(); SUBBANDS]; SLOTS],
+        [[Complex::default(); SUBBANDS]; SLOTS],
+    );
     let mut data = data;
     for _ in 0..64 {
         let Some((&[size, start, cut], rest)) = data.split_first_chunk::<3>() else {
@@ -20,9 +44,19 @@ fuzz_target!(|data: &[u8]| {
         data = rest;
         let start = usize::from(start % 8);
         let bits = (8 * len).saturating_sub(start + usize::from(cut % 8));
+        let mono = slots(frame);
+        let lookahead = [[Complex { re: 0.5, im: -0.5 }; MAX_SPLIT]; REACH];
         let Ok(f) = reader.read(frame, start, bits) else {
+            stereo.bypass(&mono, &mut left, &mut right);
             continue;
         };
+        stereo.frame(&f, &mono, &lookahead, &mut left, &mut right);
+        assert!(
+            left.iter()
+                .chain(&right)
+                .flatten()
+                .all(|c| c.re.is_finite() && c.im.is_finite())
+        );
         assert!(f.bits <= bits);
         assert!(f.envelopes <= MAX_CODED && f.held() <= MAX_ENVELOPES);
         let iid = if f.fine() { 15 } else { 7 };

@@ -130,8 +130,8 @@ whose loudness steps from frame to frame, misfit 4.2e-7 of the peak:
 Like the hybrid bands, the decorrelator adds no delay of its own to the stream: its frame n uses
 subbands up to frame n + 1's sixth slot through the hybrid filters. The first two frames of a
 stream differ from this model by up to 0.16 of the peak in the streams measured by hand;
-frames from the third on match. The start was not measured: the mixing of the next stage interpolates from
-the frame before, and the start likely belongs to it. The last frame of a stream lacks its
+frames from the third on match. The start belongs to the mixing, which fades in from silence
+over the first frame (`aac-ps-mix.md`). The last frame of a stream lacks its
 lookahead and is left out too.
 
 No SBR header ffmpeg accepts starts SBR below subband 5 (5 at 48000 and 44100 Hz cores, by the

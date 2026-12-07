@@ -13,7 +13,8 @@
 //! the constants of inverse filtering's chirp factors; and, as `tables/ps_books_measure.py`
 //! measured them, parametric stereo's code books; and, as `tables/ps_hybrid_measure.py`
 //! measured them, how parametric stereo splits the lowest subbands; and, as
-//! `tables/ps_decorrelate_measure.py` measured them, how it decorrelates them. Nothing here was typed from the standard
+//! `tables/ps_decorrelate_measure.py` measured them, how it decorrelates them; and, as
+//! `tables/ps_mix_measure.py` measured them, how it mixes the two channels. Nothing here was typed from the standard
 //! or from another decoder (`docs/observations/aac-tables.md`, `docs/observations/aac-sbr-tables.md`,
 //! `docs/observations/aac-sbr-bands.md`, `docs/observations/aac-sbr-qmf.md`,
 //! `docs/observations/aac-sbr-patches.md`, `docs/observations/aac-sbr-adjust.md`,
@@ -28,6 +29,7 @@ mod books;
 mod ps_books;
 mod ps_decorrelate;
 mod ps_hybrid;
+mod ps_mix;
 mod sbr_adjust;
 mod sbr_books;
 mod sbr_floor;
@@ -58,6 +60,10 @@ pub use ps_hybrid::{
     PS_HYBRID_BANDS_10, PS_HYBRID_BANDS_20, PS_HYBRID_BANDS_34, PS_HYBRID_PROTOTYPES,
     PS_HYBRID_SPLIT_20, PS_HYBRID_SPLIT_34, PS_SUBBAND_BANDS_10, PS_SUBBAND_BANDS_20,
     PS_SUBBAND_BANDS_34,
+};
+pub use ps_mix::{
+    PS_MIX_COARSE, PS_MIX_CONJUGATE_20, PS_MIX_CONJUGATE_34, PS_MIX_FINE, PS_MIX_SMOOTHING,
+    PS_MIX_TO_20, PS_MIX_TO_34,
 };
 pub use sbr_adjust::{
     SBR_ENVELOPE_SHIFT, SBR_LIMITER_BOOST, SBR_LIMITER_OCTAVES, SBR_LIMITS, SBR_SMOOTHING,
