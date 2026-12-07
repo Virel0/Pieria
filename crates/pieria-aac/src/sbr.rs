@@ -6,10 +6,14 @@
 //! - [`Patches`]: the copies of the core's subbands that fill SBR's range
 //!   (`docs/observations/aac-sbr-patches.md`).
 //! - [`qmf`]: the analysis and synthesis filter banks (`docs/observations/aac-sbr-qmf.md`).
+//! - [`Adjuster`]: the gains that scale the copies to the envelopes
+//!   (`docs/observations/aac-sbr-adjust.md`).
 
+mod adjust;
 mod bands;
 mod patches;
 pub mod qmf;
 
+pub use adjust::{AdjustSettings, Adjuster, Envelope, Limiter, envelope_energy};
 pub use bands::{BandSettings, Bands, MAX_EDGES};
 pub use patches::{Patch, Patches};

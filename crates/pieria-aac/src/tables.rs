@@ -5,16 +5,18 @@
 //! and, as `tables/sbr_freq_measure.py` measured them, where SBR's bands start and stop and the
 //! constants of the rules that place them; and, as `tables/sbr_qmf_measure.py` measured it, the
 //! window of SBR's filter banks; and, as `tables/sbr_patch_measure.py` measured them, the
-//! constants of the rule that copies the core's subbands up.
+//! constants of the rule that copies the core's subbands up; and, as
+//! `tables/sbr_adjust_measure.py` measured them, the constants that turn envelopes into gains.
 //! Nothing here was typed from the standard or from another decoder
 //! (`docs/observations/aac-tables.md`, `docs/observations/aac-sbr-tables.md`,
 //! `docs/observations/aac-sbr-bands.md`, `docs/observations/aac-sbr-qmf.md`,
-//! `docs/observations/aac-sbr-patches.md`).
+//! `docs/observations/aac-sbr-patches.md`, `docs/observations/aac-sbr-adjust.md`).
 //!
 //! The constants measure.py checked rather than tabled are here too, as the forms they take.
 
 mod bands;
 mod books;
+mod sbr_adjust;
 mod sbr_books;
 mod sbr_frequencies;
 mod sbr_patches;
@@ -25,6 +27,9 @@ pub use bands::{LONG, SHORT, TNS_LONG, TNS_SHORT};
 pub use books::{
     BOOK_1, BOOK_2, BOOK_3, BOOK_4, BOOK_5, BOOK_6, BOOK_7, BOOK_8, BOOK_9, BOOK_10, BOOK_11,
     SCALE_FACTORS,
+};
+pub use sbr_adjust::{
+    SBR_ENVELOPE_SHIFT, SBR_LIMITER_BOOST, SBR_LIMITER_OCTAVES, SBR_LIMITS, SBR_SMOOTHING,
 };
 pub use sbr_books::{
     BALANCE_1_5_FREQUENCY, BALANCE_1_5_TIME, BALANCE_3_FREQUENCY, BALANCE_3_TIME,
