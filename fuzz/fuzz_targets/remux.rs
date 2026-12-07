@@ -1,6 +1,7 @@
 //! Reads any bytes as a Matroska or MP4 file and copies its first video stream and the audio
 //! after it into segments at its keyframes, from the start and from its second keyframe, and
-//! writes the chunks as fMP4 and MPEG-TS where the streams allow: nothing panics, segments never
+//! writes the chunks as fMP4 and MPEG-TS where the streams allow, Dolby Vision profile 7 rewritten
+//! as profile 8.1 on the way: nothing panics, segments never
 //! go back, a copy from a later keyframe never places a frame in an earlier segment, and every
 //! frame placed comes out of the chunks.
 
@@ -12,7 +13,7 @@ use libfuzzer_sys::fuzz_target;
 use pieria_core::Limits;
 use pieria_probe::{Container, Details};
 use pieria_remux::{
-    Chunker, File, Fmp4, Segmenter, Streams, Tracks, Ts, clocks, each_packet, start_at,
+    Chunker, File, Fmp4, Segmenter, Streams, To81, Tracks, Ts, clocks, each_packet, start_at,
 };
 
 fuzz_target!(|data: &[u8]| {
@@ -77,6 +78,7 @@ fuzz_target!(|data: &[u8]| {
         video: &report.streams[index],
         audio: audio_stream,
         dolby_vision: true,
+        dolby_vision_to_81: true,
     };
     let mut fmp4 = Fmp4::new(data, &file, &tracks, &streams, 10_000_000_000, &limits).ok();
     let mut ts = Ts::new(data, &file, &tracks, &streams, 0, &limits).ok();
@@ -94,6 +96,7 @@ fuzz_target!(|data: &[u8]| {
                 _ => return,
             },
         };
+        let mut to_81 = To81::new(&file, &tracks, &streams).ok().flatten();
         let mut segmenter = Segmenter::new(starts.clone(), first, clocks);
         let mut chunker = Chunker::new();
         let (mut placed, mut chunked) = (0usize, 0usize);
@@ -110,7 +113,10 @@ fuzz_target!(|data: &[u8]| {
                 }
             }
         };
-        let _ = each_packet(data, &file, &tracks, start, &limits, |p| {
+        let _ = each_packet(data, &file, &tracks, start, &limits, |mut p| {
+            if let Some(t) = &mut to_81 {
+                t.packet(&mut p)?;
+            }
             for (segment, packet) in segmenter.push(p) {
                 assert!(segment >= last);
                 last = segment;

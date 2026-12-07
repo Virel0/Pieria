@@ -74,5 +74,25 @@ pub fn rbsp(payload: &[u8]) -> Vec<u8> {
     out
 }
 
+/// `rbsp` with emulation prevention bytes put in, as a NAL unit's payload carries it: a `03`
+/// after every two zero bytes that a byte of `00` to `03` follows, and after two zero bytes that
+/// end the payload (H.265 clause 7.4.2).
+pub fn emulation_prevented(rbsp: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(rbsp.len() + rbsp.len() / 64 + 1);
+    let mut zeros = 0;
+    for &byte in rbsp {
+        if zeros >= 2 && byte <= 0x03 {
+            out.push(0x03);
+            zeros = 0;
+        }
+        zeros = if byte == 0 { zeros + 1 } else { 0 };
+        out.push(byte);
+    }
+    if zeros >= 2 {
+        out.push(0x03);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests;

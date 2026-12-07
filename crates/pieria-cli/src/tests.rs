@@ -57,6 +57,14 @@ fn reads_remux_options_and_refuses_ones_it_cant_use() {
         (0, Some(1), &[0, 2_000_000_000][..], 1, Some(true))
     );
     assert_eq!((o.offset_ms, o.dolby_vision), (10_000, true));
+    assert!(!o.dolby_vision_81, "off unless asked");
+    let both = |flag: &str| {
+        let o =
+            remux::options(&args(&["in", "out", "--video", "0", "--starts", "0", flag])).unwrap();
+        (o.dolby_vision, o.dolby_vision_81)
+    };
+    assert_eq!(both("--dolby-vision-81"), (true, true));
+    assert_eq!(both("--dolby-vision"), (true, false));
     for bad in [
         // No video stream, starts that don't rise, a first segment past them, an unknown
         // format, a flag without its value.

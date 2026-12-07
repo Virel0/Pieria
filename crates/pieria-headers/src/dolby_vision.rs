@@ -9,6 +9,8 @@
 
 use pieria_core::Error;
 
+pub mod rpu;
+
 /// The descriptor tag of Dolby Vision's transport stream descriptor.
 pub const TS_DESCRIPTOR_TAG: u8 = 0xB0;
 
@@ -88,6 +90,27 @@ pub fn parse_config(data: &[u8]) -> Result<DolbyVisionConfig, Error> {
         bl_signal_compatibility_id: last >> 4,
         md_compression: (last >> 2) & 0x03,
     })
+}
+
+/// Writes a Dolby Vision configuration record, the 24 bytes [`parse_config`] reads, its reserved
+/// bits zero. Fields wider than the record holds are cut to their low bits.
+pub fn write_config(c: &DolbyVisionConfig) -> [u8; 24] {
+    let mut record = [0u8; 24];
+    let level = c.level & 0x3F;
+    let head = [
+        c.version_major,
+        c.version_minor,
+        ((c.profile & 0x7F) << 1) | (level >> 5),
+        ((level & 0x1F) << 3)
+            | (u8::from(c.rpu_present) << 2)
+            | (u8::from(c.el_present) << 1)
+            | u8::from(c.bl_present),
+        ((c.bl_signal_compatibility_id & 0x0F) << 4) | ((c.md_compression & 0x03) << 2),
+    ];
+    for (to, from) in record.iter_mut().zip(head) {
+        *to = from;
+    }
+    record
 }
 
 /// Reads a Dolby Vision transport stream descriptor's body: what follows its tag and length.

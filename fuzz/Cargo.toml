@@ -150,6 +150,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "dolby_vision_rpu"
+path = "fuzz_targets/dolby_vision_rpu.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "downmix"
 path = "fuzz_targets/downmix.rs"
 test = false

@@ -58,7 +58,8 @@ const USAGE: &str = "usage: pieria probe FILE
        pieria convert [--threads N] FILE OUT --to mp3 [--bitrate KBPS] [--channels 1|2]
                       [--tag KEY=VALUE]...
        pieria remux FILE DIR --video N [--audio N] --starts NS,NS,... [--from SEGMENT]
-                    [--format fmp4|ts] [--offset-ms MS] [--dolby-vision] [--threads N]
+                    [--format fmp4|ts] [--offset-ms MS] [--dolby-vision] [--dolby-vision-81]
+                    [--threads N]
        pieria --version
 ";
 

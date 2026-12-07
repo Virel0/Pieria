@@ -3,7 +3,8 @@
 //!
 //! ```text
 //! pieria remux FILE DIR --video N [--audio N] --starts NS,NS,... [--from SEGMENT]
-//!              [--format fmp4|ts] [--offset-ms MS] [--dolby-vision] [--threads N]
+//!              [--format fmp4|ts] [--offset-ms MS] [--dolby-vision] [--dolby-vision-81]
+//!              [--threads N]
 //! ```
 //!
 //! Segment n starts at the video keyframe shown at the n-th of `--starts` (nanoseconds on the
@@ -12,7 +13,10 @@
 //! without it, as Melete chooses, MPEG-TS for H.264 and fMP4 for HEVC. Each is written under a
 //! temporary name and renamed once complete. `segments.m3u8` lists the finished segments in HLS's form, rewritten
 //! after each, and ends with `#EXT-X-ENDLIST` when the copy is done. Every time moves on by
-//! `--offset-ms`. With `--threads` above 1, the default where the processor has more than one
+//! `--offset-ms`. `--dolby-vision` keeps the video's Dolby Vision record; `--dolby-vision-81`
+//! copies Dolby Vision profile 7 as profile 8.1 (the base layer, its RPUs rewritten, the
+//! enhancement layer left out) and keeps any other profile as `--dolby-vision` does. With
+//! `--threads` above 1, the default where the processor has more than one
 //! core, packets are read on a thread of their own while the segments are written; `--threads 1`
 //! does both on one thread, with the same output.
 
@@ -25,7 +29,7 @@ use std::path::{Path, PathBuf};
 use pieria_core::{Error, Limits, Threads, pipeline};
 use pieria_probe::{Details, Report};
 use pieria_remux::{
-    Chunk, Chunker, File, Fmp4, Packet, Segmenter, Streams, Tracks, Ts, clocks, each_packet,
+    Chunk, Chunker, File, Fmp4, Packet, Segmenter, Streams, To81, Tracks, Ts, clocks, each_packet,
     start_at,
 };
 
@@ -49,6 +53,8 @@ pub(crate) struct Options {
     pub(crate) from: usize,
     pub(crate) offset_ms: i64,
     pub(crate) dolby_vision: bool,
+    /// Copies Dolby Vision profile 7 as profile 8.1.
+    pub(crate) dolby_vision_81: bool,
     /// fMP4 when true, MPEG-TS when false, by the video's codec when not given.
     pub(crate) fmp4: Option<bool>,
     /// With more than one, packets are read on a thread of their own.
@@ -68,12 +74,14 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
         from: 0,
         offset_ms: 0,
         dolby_vision: false,
+        dolby_vision_81: false,
         fmp4: None,
         threads: Threads::default(),
     };
     while let Some((flag, after)) = rest.split_first() {
-        if flag == "--dolby-vision" {
+        if flag == "--dolby-vision" || flag == "--dolby-vision-81" {
             o.dolby_vision = true;
+            o.dolby_vision_81 |= flag == "--dolby-vision-81";
             rest = after;
             continue;
         }
@@ -150,11 +158,14 @@ pub(crate) fn remux(o: &Options) -> Result<(), Failure> {
     } else {
         Muxer::Ts(Ts::new(&source, &file, &tracks, &streams, offset_ns, &limits).map_err(failure)?)
     };
+    // Refused before anything is written, so no init.mp4 claims a profile the frames don't have.
+    let to_81 = To81::new(&file, &tracks, &streams).map_err(failure)?;
     std::fs::create_dir_all(&o.dir).map_err(|e| write_failure(&e))?;
     if let Muxer::Fmp4(f) = &muxer {
         write_atomically(&o.dir.join("init.mp4"), &f.init().map_err(failure)?)?;
     }
     let copy = Copy {
+        to_81,
         out: Output::new(&o.dir, o.from, &o.starts, scale, fmp4),
         segmenter: Segmenter::new(starts, o.from, clocks),
         chunker: Chunker::new(),
@@ -224,6 +235,8 @@ fn read_ahead(
 
 /// A copy under way: where each packet goes, and what writes it there.
 struct Copy<'a> {
+    /// Rewrites Dolby Vision profile 7 frames as 8.1, where asked.
+    to_81: Option<To81>,
     out: Output<'a>,
     segmenter: Segmenter,
     chunker: Chunker,
@@ -232,7 +245,14 @@ struct Copy<'a> {
 
 impl Copy<'_> {
     /// Places `packet`, writing the chunks it completes; `give` takes their frames' buffers.
-    fn packet(&mut self, packet: Packet, give: &mut impl FnMut(Vec<u8>)) -> Result<(), Failure> {
+    fn packet(
+        &mut self,
+        mut packet: Packet,
+        give: &mut impl FnMut(Vec<u8>),
+    ) -> Result<(), Failure> {
+        if let Some(t) = &mut self.to_81 {
+            t.packet(&mut packet).map_err(failure)?;
+        }
         for (segment, placed) in self.segmenter.push(packet) {
             let chunks = self.chunker.push(segment, placed);
             self.write(chunks, give)?;
@@ -310,6 +330,7 @@ pub(crate) fn choose<'r>(
         video,
         audio,
         dolby_vision: o.dolby_vision,
+        dolby_vision_to_81: o.dolby_vision_81,
     };
     Ok((tracks, streams))
 }
