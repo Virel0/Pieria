@@ -65,8 +65,9 @@ pub struct Tracks {
     /// frames all hold the same ([`audio_samples`](crate::audio_samples)). Its times are then
     /// counted in samples, as ffmpeg's copies count them (`docs/observations/ts-audio-only.md`),
     /// from the first audio frame read, on a clock holding both its stored ticks and its
-    /// samples. None keeps the stored times. For MPEG-TS only: ffmpeg's fMP4 copies don't count
-    /// samples this way, and [`Fmp4`](crate::Fmp4) writes audio by its decode times.
+    /// samples. None keeps the stored times. ffmpeg counts Matroska's audio this way into
+    /// MPEG-TS and fMP4 alike, and MP4's into MPEG-TS only: its fMP4 copies of MP4 keep the
+    /// stored times.
     pub audio_samples: Option<(u32, i64)>,
 }
 

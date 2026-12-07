@@ -24,6 +24,9 @@ pub struct Fmp4 {
     sequence: u32,
     /// The fragment being written, kept between fragments so its memory is reused.
     out: Vec<u8>,
+    /// Where each track's last fragment ended, in the output's ticks: the next one starts
+    /// there, as ffmpeg's fragments do.
+    ends: [Option<i64>; 2],
 }
 
 /// What the copy's tracks are, from the probe report and the source.
@@ -75,6 +78,7 @@ impl Fmp4 {
             offset_ns,
             sequence: 1,
             out: Vec::new(),
+            ends: [None; 2],
         })
     }
 
@@ -103,8 +107,12 @@ impl Fmp4 {
     }
 
     /// A track's frames as samples in the output's ticks, with the first one's decode time.
+    /// Audio is decoded when it's shown: its presentation time may be counted in samples
+    /// beside a stored decode time (`Tracks::audio_samples`). A fragment starts where the
+    /// track's last one ended, as ffmpeg's do, its first sample lasting up to the second's
+    /// time; each sample keeps its own composition offset.
     fn samples<'f>(
-        &self,
+        &mut self,
         track: usize,
         frames: &'f [Frame],
     ) -> Result<(u64, Vec<pieria_fmp4::Sample<'f>>), Error> {
@@ -113,25 +121,45 @@ impl Fmp4 {
         };
         let offset = rescale(self.offset_ns, 1_000_000_000, out);
         let at = |t: i64| rescale(t, clock.timescale, out).saturating_add(offset);
+        let decode = |f: &Frame| if track == 1 { f.pts } else { f.dts };
+        let Some(first) = frames.first() else {
+            return Ok((0, Vec::new()));
+        };
+        let base = self
+            .ends
+            .get(track)
+            .copied()
+            .flatten()
+            .unwrap_or_else(|| at(decode(first)));
         let mut samples = Vec::with_capacity(frames.len());
-        for f in frames {
-            let dts = at(f.dts);
-            let end = at(f
-                .dts
-                .saturating_add(i64::try_from(f.duration).unwrap_or(i64::MAX)));
+        let mut start = base;
+        for (i, f) in frames.iter().enumerate() {
+            let own = decode(f);
+            let end = match frames.get(i + 1) {
+                Some(next) => at(decode(next)),
+                // Its duration is moved to the output's ticks on its own, as ffmpeg moves it.
+                None => at(own).saturating_add(rescale(
+                    i64::try_from(f.duration).unwrap_or(i64::MAX),
+                    clock.timescale,
+                    out,
+                )),
+            };
             // A duration longer than a sample can hold is cut to the most it can: only a
-            // track's last frame takes its duration from the file, and its BlockDuration may
+            // chunk's last frame takes its duration from the file, and its BlockDuration may
             // say anything.
-            let duration = end.saturating_sub(dts).clamp(0, i64::from(u32::MAX));
+            let duration = end.saturating_sub(start).clamp(0, i64::from(u32::MAX));
             samples.push(pieria_fmp4::Sample {
                 data: &f.data,
                 duration: u32::try_from(duration).unwrap_or(u32::MAX),
-                composition_offset: i32::try_from(at(f.pts).saturating_sub(dts))
+                composition_offset: i32::try_from(at(f.pts).saturating_sub(at(own)))
                     .map_err(|_| out_of_range())?,
                 sync: f.keyframe,
             });
+            start = start.saturating_add(duration);
         }
-        let base = frames.first().map_or(0, |f| at(f.dts));
+        if let Some(e) = self.ends.get_mut(track) {
+            *e = Some(start);
+        }
         Ok((u64::try_from(base).map_err(|_| out_of_range())?, samples))
     }
 }

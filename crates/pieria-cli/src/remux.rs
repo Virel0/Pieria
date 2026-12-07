@@ -348,9 +348,11 @@ pub(crate) fn choose<'r>(
         audio: audio.map(|a| a.id),
         reorder_frames,
         frame_rate,
-        // Counted in samples into MPEG-TS, as ffmpeg's copies time them there. Its fMP4
+        // Counted in samples, as ffmpeg's copies time them, but for MP4 into fMP4, where its
         // copies keep the stored times.
-        audio_samples: audio.filter(|_| !fmp4(o, video)).and_then(audio_samples),
+        audio_samples: audio
+            .filter(|_| matroska || !fmp4(o, video))
+            .and_then(audio_samples),
     };
     let streams = Streams {
         video,
