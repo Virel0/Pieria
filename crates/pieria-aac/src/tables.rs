@@ -4,10 +4,12 @@
 //! `tables/sbr_measure.py` measured them, SBR's code books for envelope levels and balances and for noise floors;
 //! and, as `tables/sbr_freq_measure.py` measured them, where SBR's bands start and stop and the
 //! constants of the rules that place them; and, as `tables/sbr_qmf_measure.py` measured it, the
-//! window of SBR's filter banks.
+//! window of SBR's filter banks; and, as `tables/sbr_patch_measure.py` measured them, the
+//! constants of the rule that copies the core's subbands up.
 //! Nothing here was typed from the standard or from another decoder
 //! (`docs/observations/aac-tables.md`, `docs/observations/aac-sbr-tables.md`,
-//! `docs/observations/aac-sbr-bands.md`, `docs/observations/aac-sbr-qmf.md`).
+//! `docs/observations/aac-sbr-bands.md`, `docs/observations/aac-sbr-qmf.md`,
+//! `docs/observations/aac-sbr-patches.md`).
 //!
 //! The constants measure.py checked rather than tabled are here too, as the forms they take.
 
@@ -15,6 +17,7 @@ mod bands;
 mod books;
 mod sbr_books;
 mod sbr_frequencies;
+mod sbr_patches;
 mod sbr_qmf;
 mod tools;
 
@@ -32,6 +35,7 @@ pub use sbr_frequencies::{
     SBR_ALTER_WARP, SBR_BANDS_PER_OCTAVE, SBR_MAX_FIRST, SBR_MAX_SUBBANDS,
     SBR_NOISE_BANDS_PER_OCTAVE, SBR_START, SBR_STOP, SBR_TWO_REGIONS,
 };
+pub use sbr_patches::{SBR_MAX_PATCHES, SBR_PATCH_GOAL};
 pub use sbr_qmf::{
     SBR_QMF_ANALYSIS_LAG, SBR_QMF_ANALYSIS_OFFSET, SBR_QMF_ANALYSIS_PHASE, SBR_QMF_ANALYSIS_SIGN,
     SBR_QMF_SYNTHESIS_PHASE, SBR_QMF_WINDOW,
