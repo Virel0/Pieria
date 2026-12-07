@@ -1,8 +1,10 @@
 Decision: SBR's filter banks in `pieria_aac::sbr::qmf` are complex modulated banks, 32 subbands
 at the core's rate and 64 at the output's, over the one window `sbr_qmf_measure.py` measured,
-with the offsets it measured (`docs/observations/aac-sbr-qmf.md`). They compute in `f32`, each
-slot directly from its taps; a faster transform can replace that once the decoder's speed is
-measured against ffmpeg's.
+with the offsets it measured (`docs/observations/aac-sbr-qmf.md`). They compute in `f32`: each
+analysis slot is one 32-point FFT between two rotations, and each synthesis slot two (a DCT-IV
+and a DST-IV), on the FFT `pieria-vorbis` shares (#144). The direct sums from the taps stay as
+the tests' reference, and the two agree within 1e-6 of the peak
+(`docs/benchmarks/2026-12-07-he-aac-fft.md`).
 
 Why: SBR's only definition is a paid standard, so the banks are measured
 (`mp3-and-aac-sources.md`). A complex modulated filter bank is general signal processing, and

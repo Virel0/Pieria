@@ -38,6 +38,8 @@ Wall time, with processor time in brackets:
 "Before" is this change's decoder with the filter banks as they were. On the 5-minute files,
 Pieria takes 2.7 and 1.9 times ffmpeg's wall time, and 1.95 and 1.25 times its processor time,
 with under a third of its memory. On the test files, ffmpeg's own start-up dominates.
+Later: with the banks on FFTs (#144), the 5-minute files decode in 340 ms against ffmpeg's 366
+ms (stereo) and 165 ms against 232 ms (mono) (`2026-12-07-he-aac-fft.md`).
 
 ## Where the time goes
 
