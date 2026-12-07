@@ -89,9 +89,9 @@ fn says_what_is_missing_or_unsupported() {
         read(no_header.as_slice(), &Limits::default()),
         Err(Error::Invalid { .. })
     ));
-    let v1 = [ftyp(), atom(b"moov", &full(b"mvhd", 1, 0, &[0; 108]))].concat();
+    let v2 = [ftyp(), atom(b"moov", &full(b"mvhd", 2, 0, &[0; 108]))].concat();
     assert!(matches!(
-        read(v1.as_slice(), &Limits::default()),
+        read(v2.as_slice(), &Limits::default()),
         Err(Error::Unsupported { .. })
     ));
     let cut = [ftyp(), atom(b"moov", &[mvhd(1000, 0), trak(1)].concat())].concat();
@@ -143,4 +143,24 @@ fn ties_apples_note_to_the_track_before_it() {
     assert_eq!(movie(&after), note(Some(2)));
     let before = [mvhd(1000, 0), udta, trak(1)];
     assert_eq!(movie(&before), note(None));
+}
+
+/// A version 1 movie header gives its duration in 64 bits.
+#[test]
+fn reads_a_version_1_movie_header() {
+    let long = u64::from(u32::MAX) + 9;
+    let body = [
+        &[0; 16][..],
+        &90_000u32.to_be_bytes(),
+        &long.to_be_bytes(),
+        &[0; 80],
+    ]
+    .concat();
+    let file = [
+        ftyp(),
+        atom(b"moov", &[full(b"mvhd", 1, 0, &body), trak(1)].concat()),
+    ]
+    .concat();
+    let movie = read(file.as_slice(), &Limits::default()).unwrap();
+    assert_eq!((movie.timescale, movie.duration), (90_000, long));
 }
