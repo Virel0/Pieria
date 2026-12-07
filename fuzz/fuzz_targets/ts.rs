@@ -4,9 +4,9 @@
 //! listed streams, in file order, each no larger than the data.
 //!
 //! Then writes them: the first bytes as an H.264 configuration record and an AAC
-//! AudioSpecificConfig, the rest as frames of each stream with times from the data. Nothing
-//! panics, and what's written is whole packets that, three or more, read back as a transport
-//! stream.
+//! AudioSpecificConfig, the rest as frames of each stream with times from the data, and again
+//! the AAC frames alone, whose packets carry the clock. Nothing panics, and what's written is
+//! whole packets that, three or more, read back as a transport stream.
 
 #![no_main]
 
@@ -61,7 +61,7 @@ fn write(data: &[u8]) {
         return;
     };
     let (record, rest) = rest.split_at(usize::from(*record_len).min(rest.len()));
-    let (config, mut rest) = rest.split_at(usize::from(*config_len).min(rest.len()));
+    let (config, rest) = rest.split_at(usize::from(*config_len).min(rest.len()));
     let setups = [
         StreamSetup {
             pid: 0x100,
@@ -83,17 +83,34 @@ fn write(data: &[u8]) {
             language: None,
         },
     ];
-    let Ok(mut writer) = Writer::new(&setups) else {
-        return;
-    };
+    for alone in [false, true] {
+        let streams = if alone { &setups[1..2] } else { &setups[..] };
+        let Ok(writer) = Writer::new(streams) else {
+            return;
+        };
+        write_frames(writer, rest, alone);
+    }
+}
+
+/// Writes the frames in `rest` with `writer`; with `alone`, only the AAC frames, as stream 0.
+fn write_frames(mut writer: Writer, mut rest: &[u8], alone: bool) {
     let mut out = Vec::new();
     writer.start_chunk(&mut out);
     while let [stream, key, t0, t1, t2, t3, l0, l1, tail @ ..] = rest {
         let len = usize::from(u16::from_be_bytes([*l0, *l1])).min(tail.len());
         let (body, after) = tail.split_at(len);
         let time = i64::from(i32::from_be_bytes([*t0, *t1, *t2, *t3])) << 2;
+        let stream = usize::from(*stream % 4);
+        let stream = match alone {
+            false => stream,
+            true if stream == 1 => 0,
+            true => {
+                rest = after;
+                continue;
+            }
+        };
         let frame = Frame {
-            stream: usize::from(*stream % 4),
+            stream,
             pts: time,
             dts: time,
             keyframe: *key & 1 == 1,

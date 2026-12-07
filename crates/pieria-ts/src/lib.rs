@@ -7,8 +7,8 @@
 //! packets together from the start, and [`each_payload`] every PES packet of one stream.
 //! Scrambled (encrypted) streams are refused.
 //!
-//! [`Writer`] writes them: the chunks of an HLS stream of copied H.264 video and its audio, as
-//! ffmpeg's HLS muxer writes MPEG-TS segments.
+//! [`Writer`] writes them: the chunks of an HLS stream of copied H.264 video and its audio, or
+//! of audio alone, as ffmpeg's HLS muxer writes MPEG-TS segments.
 
 #![forbid(unsafe_code)]
 

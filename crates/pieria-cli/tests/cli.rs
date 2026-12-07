@@ -284,6 +284,54 @@ fn writes_nothing_when_dolby_vision_7_cant_become_8_1() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn copies_from_a_later_keyframe_with_a_codec_delay_that_isnt_whole_ticks() {
+    // The H.264 track's language element (7 bytes) becomes a codec delay of 1.5 ms (7 bytes
+    // too), so nothing else moves: its frames are shown 2 ms early, rounded as ffmpeg rounds
+    // the delay, and the second keyframe, stored at 2 s, is at 1.998 s.
+    let mut data = std::fs::read(file("pieria-remux", "h264-bframes.mkv")).unwrap();
+    let language = [0x22, 0xB5, 0x9C, 0x83, b'u', b'n', b'd'];
+    let at = data.windows(7).position(|w| w == language).unwrap();
+    data[at..at + 7].copy_from_slice(&[0x56, 0xAA, 0x84, 0x00, 0x16, 0xE3, 0x60]);
+    let input = scratch("codec-delay").with_extension("mkv");
+    std::fs::write(&input, &data).unwrap();
+    let copy = |name: &str, from: &str| {
+        let dir = scratch(name);
+        let out = pieria(&[
+            "remux".as_ref(),
+            input.as_os_str(),
+            dir.as_os_str(),
+            "--video".as_ref(),
+            "0".as_ref(),
+            "--audio".as_ref(),
+            "1".as_ref(),
+            "--starts".as_ref(),
+            "-2000000,1998000000".as_ref(),
+            "--from".as_ref(),
+            from.as_ref(),
+        ]);
+        assert!(out.status.success(), "from {from}: {:?}", out.stderr);
+        let segment = std::fs::read(dir.join("seg1.ts")).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        segment
+    };
+    let (whole, restarted) = (copy("codec-delay-0", "0"), copy("codec-delay-1", "1"));
+    let _ = std::fs::remove_file(&input);
+    // The same packets but for the continuity counters, which start again in a restart.
+    let counters_cleared = |ts: &[u8]| -> Vec<u8> {
+        ts.chunks(188)
+            .flat_map(|p| {
+                let mut p = p.to_vec();
+                p[3] &= 0xF0;
+                p
+            })
+            .collect()
+    };
+    assert_eq!(counters_cleared(&restarted), counters_cleared(&whole));
+    let keys = pieria_probe::keyframes(restarted.as_slice(), &Limits::default(), Some(0)).unwrap();
+    assert_eq!(keys.keyframes[0].pts_ns, 1_400_000_000 + 1_998_000_000);
+}
+
 /// Every file in `dir`, by name, with its bytes.
 fn files_in(dir: &Path) -> Vec<(std::ffi::OsString, Vec<u8>)> {
     let mut files: Vec<_> = std::fs::read_dir(dir)

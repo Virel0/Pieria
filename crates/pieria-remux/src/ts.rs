@@ -9,10 +9,12 @@ use crate::time::rescale;
 use crate::{Chunk, Clock, File, Frame, Streams, Tracks};
 
 /// The 90 kHz clock MPEG-TS counts in.
-const CLOCK: u32 = 90_000;
+pub(crate) const CLOCK: u32 = 90_000;
 
-/// The packet IDs ffmpeg gives a program's first two streams.
-const VIDEO_PID: u16 = 0x100;
+/// The packet IDs ffmpeg gives a program's first two streams: the video and the audio, or an
+/// audio stream alone on the first.
+pub(crate) const FIRST_PID: u16 = 0x100;
+const VIDEO_PID: u16 = FIRST_PID;
 const AUDIO_PID: u16 = 0x101;
 
 /// Writes a copy's chunks as MPEG-TS.
@@ -128,7 +130,12 @@ fn config(file: &File<'_>, id: u64, name: &[u8; 4]) -> Result<Vec<u8>, Error> {
         .ok_or(unsupported("a track without its configuration"))
 }
 
-fn audio(file: &File<'_>, id: u64, stream: &pieria_probe::Stream) -> Result<TsCodec, Error> {
+/// How MPEG-TS carries the audio track `id`, whose report is `stream`.
+pub(crate) fn audio(
+    file: &File<'_>,
+    id: u64,
+    stream: &pieria_probe::Stream,
+) -> Result<TsCodec, Error> {
     Ok(match stream.codec {
         Codec::Aac => {
             let config = match file {

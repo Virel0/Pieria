@@ -9,7 +9,9 @@ later segment reads from that keyframe's cluster or sample, and gives the segmen
 copy from the start does. Where ffmpeg's own restart doesn't (open groups of pictures in
 Matroska), Pieria follows ffmpeg's copy from the start. Matroska tracks whose laced frames have no
 default duration, or whose timestamp scale isn't a whole fraction of a second, are refused, so the
-host falls back to ffmpeg.
+host falls back to ffmpeg. A start that isn't the time of a keyframe the copy meets fails the
+copy (status 5), its list not marked ended, as the host waits for every segment its starts name
+(`docs/decisions/ts-audio-only.md`).
 
 `pieria remux` writes the segments into a folder as Melete's copy job expects them, with every
 packet's times, size and bytes equal to ffmpeg's copy (ffprobe's listing) apart from the
@@ -37,4 +39,4 @@ Why: Melete serves a session's segments from whichever copy made them, so a segm
 same whether the copy started with the file or at a seek. ffmpeg's restart breaks that for open
 groups of pictures; Pieria doesn't.
 
-Date: 2026-12-05
+Date: 2026-12-07

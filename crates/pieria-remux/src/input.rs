@@ -9,6 +9,10 @@ use pieria_mp4::{Movie, Track};
 
 use crate::DecodeTimes;
 
+mod laces;
+
+use laces::Laces;
+
 /// Which of the remux's tracks a frame belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
@@ -56,6 +60,26 @@ pub struct Tracks {
     pub frame_rate: (u64, u64),
 }
 
+/// The tracks a reading takes: [`Tracks`], or an audio track alone.
+#[derive(Debug, Clone, Copy)]
+struct Wanted {
+    video: Option<u64>,
+    audio: Option<u64>,
+    reorder_frames: u32,
+    frame_rate: (u64, u64),
+}
+
+impl From<&Tracks> for Wanted {
+    fn from(t: &Tracks) -> Self {
+        Self {
+            video: Some(t.video),
+            audio: t.audio,
+            reorder_frames: t.reorder_frames,
+            frame_rate: t.frame_rate,
+        }
+    }
+}
+
 /// Where a copy that doesn't start with the file starts: a keyframe of the video.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Start {
@@ -94,6 +118,16 @@ pub fn clocks(file: &File<'_>, tracks: &Tracks) -> Result<(Clock, Option<Clock>)
     }
 }
 
+/// The clock of the audio track `audio` (Matroska's track number, MP4's track ID).
+pub fn audio_clock(file: &File<'_>, audio: u64) -> Result<Clock, Error> {
+    match file {
+        File::Matroska(mkv) => matroska_clock(mkv),
+        File::Mp4(movie) => mp4_track(movie, audio).map(|t| Clock {
+            timescale: t.timescale,
+        }),
+    }
+}
+
 /// Where a copy starting at the video keyframe shown at `keyframe_pts` (in the video's ticks,
 /// on the file's timeline) starts reading: the cluster its cue point names in Matroska, its
 /// sample's offset in MP4. A keyframe the index doesn't list is refused.
@@ -110,12 +144,7 @@ pub fn start_at<S: Source + ?Sized>(
     };
     let at = match file {
         File::Matroska(mkv) => {
-            let delay = mkv
-                .tracks
-                .iter()
-                .find(|t| t.number == video)
-                .map_or(0, |t| t.codec_delay_ns / mkv.info.timestamp_scale.max(1));
-            let stored = keyframe_pts.saturating_add(i64::try_from(delay).unwrap_or(0));
+            let stored = keyframe_pts.saturating_add(codec_delay(mkv, Some(video)));
             pieria_mkv::read_cues(source, mkv, limits)?
                 .iter()
                 .find(|c| c.track == video && i64::try_from(c.time).ok() == Some(stored))
@@ -147,13 +176,48 @@ pub fn each_packet<S: Source + ?Sized>(
     limits: &Limits,
     mut each: impl FnMut(Packet) -> Result<ControlFlow<()>, Error>,
 ) -> Result<(), Error> {
+    let wanted = Wanted::from(tracks);
     match file {
-        File::Matroska(mkv) => matroska(source, mkv, tracks, start, limits, &mut each),
+        File::Matroska(mkv) => matroska(source, mkv, wanted, start, limits, &mut each),
         File::Mp4(movie) => {
             let from = start.map(|s| s.at);
-            mp4(source, movie, tracks, from, limits, &mut each)
+            mp4(source, movie, wanted, from, limits, &mut each)
         }
     }
+}
+
+/// Calls `each` with every frame of the audio track `audio`, from the file's start, until the
+/// file ends or `each` says to stop: an audio-only copy's frames, as [`each_packet`] gives a
+/// copy's audio.
+pub fn each_audio_packet<S: Source + ?Sized>(
+    source: &S,
+    file: &File<'_>,
+    audio: u64,
+    limits: &Limits,
+    mut each: impl FnMut(Packet) -> Result<ControlFlow<()>, Error>,
+) -> Result<(), Error> {
+    let wanted = Wanted {
+        video: None,
+        audio: Some(audio),
+        reorder_frames: 0,
+        frame_rate: (1, 1),
+    };
+    match file {
+        File::Matroska(mkv) => matroska(source, mkv, wanted, None, limits, &mut each),
+        File::Mp4(movie) => mp4(source, movie, wanted, None, limits, &mut each),
+    }
+}
+
+/// Track `number`'s codec delay in the file's ticks. Frames are shown that much earlier than
+/// their blocks say, as ffmpeg gives them: an AAC encoder's priming samples come before 0. The
+/// delay is rounded to the nearest tick: AC-3's 256 samples at 44.1 kHz, 5.8 ms, put its first
+/// frame at -6 ms. A copy from a later keyframe looks its cue up by the same rounding.
+fn codec_delay(mkv: &Matroska, number: Option<u64>) -> i64 {
+    let ns = number
+        .and_then(|n| mkv.tracks.iter().find(|t| t.number == n))
+        .map_or(0, |t| t.codec_delay_ns);
+    let scale = mkv.info.timestamp_scale.max(1);
+    i64::try_from(ns.saturating_add(scale / 2) / scale).unwrap_or(0)
 }
 
 fn matroska_clock(mkv: &Matroska) -> Result<Clock, Error> {
@@ -170,32 +234,37 @@ fn matroska_clock(mkv: &Matroska) -> Result<Clock, Error> {
 fn matroska<S: Source + ?Sized>(
     source: &S,
     mkv: &Matroska,
-    tracks: &Tracks,
+    tracks: Wanted,
     start: Option<Start>,
     limits: &Limits,
     each: &mut impl FnMut(Packet) -> Result<ControlFlow<()>, Error>,
 ) -> Result<(), Error> {
     let clock = matroska_clock(mkv)?;
-    let default_duration = |number: u64| {
+    let default_ns = |number: u64| {
         mkv.tracks
             .iter()
             .find(|t| t.number == number)
             .and_then(|t| t.default_duration_ns)
-            .map(|ns| ns / mkv.info.timestamp_scale.max(1))
     };
+    let scale = mkv.info.timestamp_scale.max(1);
     let durations = (
-        default_duration(tracks.video),
-        tracks.audio.and_then(default_duration),
+        tracks.video.and_then(default_ns).map(|ns| ns / scale),
+        tracks.audio.and_then(default_ns).map(|ns| ns / scale),
     );
-    // Frames are shown their track's codec delay earlier than their blocks say, as ffmpeg
-    // gives them: an AAC encoder's priming samples come before 0.
-    let delay = |number: Option<u64>| {
-        let ns = number
-            .and_then(|n| mkv.tracks.iter().find(|t| t.number == n))
-            .map_or(0, |t| t.codec_delay_ns);
-        i64::try_from(ns / mkv.info.timestamp_scale.max(1)).unwrap_or(0)
-    };
-    let delays = (delay(Some(tracks.video)), delay(tracks.audio));
+    // Frames laced into one block share its time. An audio-only copy places them through the
+    // block's duration, as ffmpeg does, holding each block until the next frame shows it's
+    // whole. A copy with video hands each frame on as it's read, a DefaultDuration after the
+    // one before: holding blocks back cost the copy with video more than it can spare on the
+    // static build (`docs/benchmarks/2026-12-07-remux-audio.md`).
+    let mut laces = tracks
+        .video
+        .is_none()
+        .then(|| Laces::new(tracks.audio.and_then(default_ns), scale));
+    let mut last_audio: Option<(i64, i64)> = None;
+    let delays = (
+        codec_delay(mkv, tracks.video),
+        codec_delay(mkv, tracks.audio),
+    );
     let (rate_num, rate_den) = tracks.frame_rate;
     // A frame lasts den/num seconds: den * timescale / num ticks.
     let mut decode = DecodeTimes::new(
@@ -203,27 +272,21 @@ fn matroska<S: Source + ?Sized>(
         rate_den.saturating_mul(u64::from(clock.timescale)),
         rate_num,
     );
-    let numbers: Vec<u64> = std::iter::once(tracks.video).chain(tracks.audio).collect();
-    // Frames laced into one block share its timestamp; later ones are placed by the track's
-    // default duration.
-    let mut last_audio: Option<(i64, i64)> = None;
+    let numbers: Vec<u64> = tracks.video.into_iter().chain(tracks.audio).collect();
     let mut stopped = false;
     let mut skip_until = start.map(|s| s.keyframe_pts);
     pieria_mkv::each_frame(source, mkv, &numbers, start.map(|s| s.at), limits, |f| {
-        let delay = if f.track == tracks.video {
-            delays.0
-        } else {
-            delays.1
-        };
+        let video = Some(f.track) == tracks.video;
+        let delay = if video { delays.0 } else { delays.1 };
         let timestamp = f.timestamp.saturating_sub(delay);
-        if f.track == tracks.video && skip_until.is_some() {
+        if video && skip_until.is_some() {
             if f.keyframe && skip_until == Some(timestamp) {
                 skip_until = None;
             } else {
                 return Ok(ControlFlow::Continue(()));
             }
         }
-        let flow = if f.track == tracks.video {
+        let flow = if video {
             let packet = |dts| Packet {
                 role: Role::Video,
                 pts: timestamp,
@@ -234,6 +297,8 @@ fn matroska<S: Source + ?Sized>(
             };
             let mut ready = decode.push(timestamp, (packet(0), f.data));
             send_ready(&mut ready, each)?
+        } else if let Some(laces) = laces.as_mut() {
+            laces.push((timestamp, f.duration, f.keyframe), f.data, each)?
         } else {
             let pts = match last_audio {
                 Some((block, previous)) if block == timestamp => {
@@ -259,6 +324,10 @@ fn matroska<S: Source + ?Sized>(
         Ok(flow)
     })?;
     if stopped {
+        return Ok(());
+    }
+    let held = laces.as_mut().map(|l| l.finish(each)).transpose()?;
+    if held.is_some_and(|flow| flow.is_break()) {
         return Ok(());
     }
     let mut ready = decode.finish();
@@ -310,7 +379,7 @@ fn edit_shift(movie: &Movie, track: &Track) -> i64 {
 fn mp4<S: Source + ?Sized>(
     source: &S,
     movie: &Movie,
-    tracks: &Tracks,
+    tracks: Wanted,
     from: Option<u64>,
     limits: &Limits,
     each: &mut impl FnMut(Packet) -> Result<ControlFlow<()>, Error>,
@@ -321,13 +390,16 @@ fn mp4<S: Source + ?Sized>(
             what: "a track ID out of range",
         })
     };
-    let video = id(tracks.video)?;
+    let video = tracks.video.map(id).transpose()?;
     let audio = tracks.audio.map(id).transpose()?;
     let shift = |n: u32| mp4_track(movie, u64::from(n)).map(|t| edit_shift(movie, t));
-    let shifts = (shift(video)?, audio.map(shift).transpose()?.unwrap_or(0));
-    let ids: Vec<u32> = std::iter::once(video).chain(audio).collect();
+    let shifts = (
+        video.map(shift).transpose()?.unwrap_or(0),
+        audio.map(shift).transpose()?.unwrap_or(0),
+    );
+    let ids: Vec<u32> = video.into_iter().chain(audio).collect();
     pieria_mp4::each_sample(source, movie, &ids, from, limits, |s| {
-        let (role, shift) = if s.track == video {
+        let (role, shift) = if Some(s.track) == video {
             (Role::Video, shifts.0)
         } else {
             (Role::Audio, shifts.1)

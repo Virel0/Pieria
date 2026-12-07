@@ -52,6 +52,12 @@ impl Segmenter {
         self.place(true)
     }
 
+    /// Whether the copy has reached its last segment. It hasn't when a start isn't the time of
+    /// a keyframe the copy met, and the segments from there on would be missing.
+    pub fn reached_last(&self) -> bool {
+        self.current == Some(self.starts.len().saturating_sub(1))
+    }
+
     fn place(&mut self, end: bool) -> Vec<(usize, Packet)> {
         let has_audio = self.clocks.1.is_some();
         let mut out = Vec::new();
