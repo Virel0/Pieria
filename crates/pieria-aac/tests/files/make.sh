@@ -81,6 +81,11 @@ encode at-7.1-48k-clicks aac_at 256k clicks 48000 '7.1(wide)'
 # gains it gives, written by the script that measures parametric stereo's hybrid bands.
 (cd ../../src/tables && python3 ps_hybrid_measure.py)
 
+# ps-decode-{a,b,c,late,r0}.aac and their -ffmpeg.f32 (every 16th sample): crafted HE-AACv2
+# streams covering what ffmpeg carries between frames with and without parametric stereo data,
+# written by the script that makes the decoder's tests.
+(cd ../../src/tables && python3 ps_decode_measure.py)
+
 # HE-AAC (SBR, profile 4) from AudioToolbox, whose SBR data the SBR reader's tests read: the
 # output rate is twice the core's.
 encode at-he-mono-44k-chirp aac_at 32k chirp 44100 mono -profile:a 4
@@ -89,14 +94,14 @@ encode at-he-stereo-32k-noise aac_at 32k noise 32000 stereo -profile:a 4
 encode at-he-stereo-24k-sine aac_at 24k sine 24000 stereo -profile:a 4
 
 # HE-AACv2 (SBR and parametric stereo, profile 29) from AudioToolbox: a mono core whose SBR data
-# carries parametric stereo, which Pieria doesn't decode yet and refuses.
+# carries parametric stereo.
 encode at-hev2-stereo-44k-sine aac_at 24k sine 44100 stereo -profile:a 28
 
 # ffmpeg's decode of each HE-AAC file above: interleaved 32-bit floats in the order the frames
 # code the channels, two the same for a mono core, which the end-to-end tests compare with
 # Pieria's decode sample by sample.
 for name in at-he-mono-44k-chirp at-he-stereo-48k-clicks at-he-stereo-32k-noise \
-  at-he-stereo-24k-sine; do
+  at-he-stereo-24k-sine at-hev2-stereo-44k-sine; do
   ffmpeg $quiet -channel_order coded -i "$name.aac" -f f32le "$name-ffmpeg.f32"
 done
 

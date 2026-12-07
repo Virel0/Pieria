@@ -10,7 +10,10 @@
 //!   subband, with its transient gain (`docs/observations/aac-ps-decorrelate.md`).
 //! - [`mix`]: the two channels mixed from the mono and decorrelated signals, envelope by
 //!   envelope (`docs/observations/aac-ps-mix.md`).
+//! - [`channels`]: the decoder's two channels, frame by frame, from the data each frame's SBR
+//!   data carries or lacks (`docs/observations/aac-ps-decode.md`).
 
+pub mod channels;
 pub mod decorrelate;
 pub mod hybrid;
 pub mod mix;
@@ -18,4 +21,5 @@ mod syntax;
 
 pub use syntax::{
     Envelope, Frame, Header, MAX_BANDS, MAX_CODED, MAX_ENVELOPES, MAX_PHASE_BANDS, Phases, Reader,
+    Refusal,
 };

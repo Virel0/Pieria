@@ -6,9 +6,9 @@ start, and the grid, row and history rules ffmpeg keeps, the hybrid bands that s
 conjugate and the carrying of mixes when the band grid changes included. A frame the reader
 refuses passes the mono signal and leaves every state as it was.
 
-Frames without parametric stereo data between frames with it, and a refusal while IPD and OPD
-are off, aren't modelled: neither fits ffmpeg yet, and the decoder's wiring (PR 5) has to measure
-them. The decoder still refuses parametric stereo.
+Frames without parametric stereo data between frames with it mix the last frame again, and a
+refusal leaves what the reader says it leaves, as `aac-ps-decode.md` decides; the start of each
+frame's mixes follows the envelope row ffmpeg starts it from.
 
 Why: parametric stereo's only definition is a paid standard, so the mixing is measured from the
 decoder Melete's jobs ran on (`mp3-and-aac-sources.md`). Following ffmpeg's carried state, quirks

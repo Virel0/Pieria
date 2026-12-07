@@ -5,13 +5,12 @@
 //! rate.
 
 use super::grid::{self, Borders};
-use super::levels::{Levels, Previous, Values, coupled, own};
+use super::levels::{Previous, Values, coupled, own};
 use super::qmf::{Analysis, Complex, LOW, MAX_SLOTS, SLOTS, SUBBANDS, Synthesis};
 use super::syntax::{parametric_stereo, read_modes};
 use super::whiten::{self, Chirps, HISTORY};
-use super::{
-    Adjuster, Channel, Envelope, MAX_BANDS, MAX_ENVELOPES, MAX_FILL, Patches, Payload, Setup, read,
-};
+use super::{Adjuster, MAX_BANDS, MAX_FILL, Patches, Payload, Setup, read};
+use crate::ps::channels::{Channels, Data};
 
 /// Core samples a frame gives per channel.
 const CORE: usize = 1024;
@@ -117,8 +116,11 @@ pub struct Element {
     /// The last header taken.
     active: Option<Active>,
     states: Vec<State>,
-    /// Whether a single channel's data has carried parametric stereo.
-    parametric_stereo: bool,
+    /// Parametric stereo, for a single channel given as two.
+    stereo: Option<Box<Channels>>,
+    /// Where parametric stereo's data lies in the frame's SBR data, as
+    /// [`parametric_stereo`] finds it.
+    ps_data: Option<(usize, usize)>,
 }
 
 impl Element {
@@ -132,23 +134,30 @@ impl Element {
             setup: None,
             active: None,
             states: (0..count).map(|_| State::new()).collect(),
-            parametric_stereo: false,
+            stereo: None,
+            ps_data: None,
         }
     }
 
-    /// Whether a single channel's SBR data has carried parametric stereo (HE-AACv2), which
-    /// this decoder doesn't decode: its output is then the mono SBR decode alone.
-    pub fn parametric_stereo(&self) -> bool {
-        self.parametric_stereo
+    /// A decoder for a single channel given as two, with parametric stereo (HE-AACv2) where
+    /// its data carries it and the same signal in both where not, at core sample rate index
+    /// `rate`.
+    pub fn new_stereo(rate: usize) -> Self {
+        Self {
+            stereo: Some(Box::default()),
+            ..Self::new(rate, false)
+        }
     }
 
     /// Decodes one frame: `fill` the bytes of the frame's fill element holding SBR data, from
     /// the extension type on, if it has one; `core` the core's 1024 samples per channel,
-    /// planar; `out` [`OUTPUT`] samples per channel, planar. A frame without SBR data, one
-    /// whose data is refused (bytes that aren't SBR data included), and the frames after
-    /// either until the next header give the core alone at twice its rate.
+    /// planar; `out` [`OUTPUT`] samples per channel, planar, two for [`Element::new_stereo`].
+    /// A frame without SBR data, one whose data is refused (bytes that aren't SBR data
+    /// included), and the frames after either until the next header give the core alone at
+    /// twice its rate.
     pub fn frame(&mut self, fill: Option<&[u8]>, core: &[f32], out: &mut [f32]) {
         let was_on = self.setup.is_some();
+        self.ps_data = None;
         let decoded = match fill {
             Some(d) => self.decode(d),
             None => {
@@ -172,8 +181,22 @@ impl Element {
                 (None, Some(a)) if refused_now => refused(state, a),
                 _ => plain(state),
             }
-            state.synthesis.frame(&state.joined, out);
+            if self.stereo.is_none() {
+                state.synthesis.frame(&state.joined, out);
+            }
             whiten::keep(&mut state.history, &state.low, state.last_first);
+        }
+        if let (Some(stereo), Some(state)) = (&mut self.stereo, self.states.first_mut()) {
+            let data = match (self.ps_data, fill) {
+                (Some((start, len)), Some(bytes)) => Data::Coded { bytes, start, len },
+                _ => Data::Missing,
+            };
+            let top = match (&decoded, &active) {
+                (Some(_), Some(a)) => usize::from(a.setup.bands.end()),
+                _ => LOW,
+            };
+            let (low, joined) = (&state.low, &state.joined);
+            stereo.frame(data, joined, low, top, &mut state.synthesis, out);
         }
     }
 
@@ -201,9 +224,6 @@ impl Element {
             }
             return None;
         };
-        if !self.pair && parametric_stereo(fill, &payload).is_some() {
-            self.parametric_stereo = true;
-        }
         let setup = self.setup?;
         self.modes(&payload, &setup);
         let mut previous = [Previous::default(); 2];
@@ -236,6 +256,9 @@ impl Element {
         }
         for (state, p) in self.states.iter_mut().zip(previous) {
             state.previous = p;
+        }
+        if self.stereo.is_some() {
+            self.ps_data = parametric_stereo(fill, &payload);
         }
         Some(Decoded { payload, values })
     }
@@ -429,70 +452,9 @@ fn sbr(state: &mut State, decoded: &Decoded, c: usize, active: &Active) {
     state.previous_end = end;
 }
 
-/// The frame's sinusoid flags before and from its transient: a band flagged now starts at the
-/// transient unless the last frame's last envelope held it too. Keeps what this frame's last
-/// envelope holds in `last`.
-fn sinusoids(
-    last: &mut [bool; MAX_BANDS],
-    channel: &Channel,
-    borders: &Borders,
-) -> [[bool; MAX_BANDS]; 2] {
-    let now = if channel.has_sinusoids {
-        channel.sinusoids
-    } else {
-        [false; MAX_BANDS]
-    };
-    let mut kept = now;
-    for (k, &before) in kept.iter_mut().zip(last.iter()) {
-        *k &= before;
-    }
-    let first = borders.transient.unwrap_or(0);
-    *last = if first < channel.grid.envelopes {
-        now
-    } else {
-        kept
-    };
-    [kept, now]
-}
+mod envelopes;
 
-/// Builds the frame's envelopes and hands them to `run`.
-fn envelopes(
-    transient_first: bool,
-    borders: &Borders,
-    channel: &Channel,
-    levels: &Levels,
-    sinusoids: &[[bool; MAX_BANDS]; 2],
-    run: impl FnOnce(&[Envelope<'_>]),
-) {
-    let n = channel.grid.envelopes.min(MAX_ENVELOPES);
-    let noise = borders.noise();
-    let [kept, now] = sinusoids;
-    // A newly flagged sinusoid starts at the frame's transient, if it has one.
-    let first = borders.transient.unwrap_or(0);
-    let mut list: [Envelope<'_>; MAX_ENVELOPES] = std::array::from_fn(|_| Envelope::default());
-    for (e, slot) in list.iter_mut().enumerate().take(n) {
-        let (Some(&from), Some(&to)) = (borders.envelopes().get(e), borders.envelopes().get(e + 1))
-        else {
-            continue;
-        };
-        let q = usize::from(noise.len() > 2 && noise.get(1).is_some_and(|&m| from >= m));
-        let transient = borders.transient == Some(e) || (e == 0 && transient_first);
-        *slot = Envelope {
-            slots: from..to,
-            high_resolution: channel
-                .grid
-                .high_resolution
-                .get(e)
-                .copied()
-                .unwrap_or(false),
-            energies: levels.energies.get(e).map_or(&[][..], |v| &v[..]),
-            noise: levels.ratios.get(q).map_or(&[][..], |v| &v[..]),
-            sinusoids: if e >= first { &now[..] } else { &kept[..] },
-            transient,
-        };
-    }
-    run(list.get(..n).unwrap_or_default());
-}
+use envelopes::{envelopes, sinusoids};
 
 #[cfg(test)]
 pub(super) mod tests;

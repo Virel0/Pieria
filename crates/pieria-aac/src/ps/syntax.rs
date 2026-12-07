@@ -172,6 +172,31 @@ pub struct Reader {
     rows: [Envelope; MAX_ENVELOPES],
     /// The envelopes the last frame held.
     previous: usize,
+    /// What the last frame refused leaves for the frames after it.
+    refusal: Refusal,
+    /// The header in force before the last refusal: frames without a header after it are read
+    /// by it, but not mixed.
+    stale: Option<Header>,
+}
+
+/// What a frame the reader refused leaves for the mixing of the frames after it, as ffmpeg
+/// keeps it (`docs/observations/aac-ps-decode.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Refusal {
+    /// The envelopes it counts for where the next frame's mixes start: those it holds when it
+    /// was read whole, those it coded when refused after saying, None when refused before.
+    pub envelopes: Option<usize>,
+    /// Where its IPD and OPD came from, when it was read whole.
+    pub phases: Phases,
+}
+
+impl Default for Refusal {
+    fn default() -> Self {
+        Self {
+            envelopes: None,
+            phases: Phases::Kept,
+        }
+    }
 }
 
 impl Default for Reader {
@@ -182,6 +207,8 @@ impl Default for Reader {
             icc_mode: None,
             rows: [Envelope::default(); MAX_ENVELOPES],
             previous: 1,
+            refusal: Refusal::default(),
+            stale: None,
         }
     }
 }
@@ -196,31 +223,60 @@ impl Reader {
     /// extension ID), `len` the bits its SBR extension gives it. Refused: data before a header,
     /// IID or ICC modes 6 and 7, coded borders that fall, IID or ICC values out of their
     /// range (the IID a frame of no envelopes holds included, against the header's mode), an
-    /// extension that runs past its own count, and data that runs past `len`.
+    /// extension that runs past its own count, and data that runs past `len`. After a refusal,
+    /// frames without a header are read by the header in force before it, as ffmpeg reads
+    /// them, and refused: what they leave is in [`Reader::refusal`].
     pub fn read(&mut self, data: &[u8], start: usize, len: usize) -> Result<Frame, Error> {
         let mut bits = Bits::new(data);
         let mut next = self.clone();
+        next.refusal = Refusal::default();
         let read = bits.skip(start).and_then(|()| {
+            let headed = bits.peek(1) == 1;
+            if !headed && self.header.is_none() {
+                next.header = self.stale;
+            }
             let total = bits.left();
             let mut frame = next.frame(&mut bits)?;
             frame.bits = total - bits.left();
             if frame.bits > len {
                 return Err(bits.invalid("parametric stereo data past its extension"));
             }
-            Ok(frame)
+            Ok((frame, headed || self.header.is_some()))
         });
         match read {
-            Ok(_) => *self = next,
-            Err(_) => {
+            Ok((frame, true)) => {
+                *self = next;
+                self.stale = None;
+                Ok(frame)
+            }
+            Ok((frame, false)) => {
+                let stale = self.stale;
+                *self = next;
+                self.header = None;
+                self.stale = stale;
+                self.refusal = Refusal {
+                    envelopes: Some(frame.held()),
+                    phases: frame.phases,
+                };
+                Err(bits.invalid("parametric stereo data after a refusal, before a header"))
+            }
+            Err(e) => {
                 // The modes a header read are kept even when its frame is refused.
                 self.iid_mode = next.iid_mode;
                 self.icc_mode = next.icc_mode;
+                self.refusal = next.refusal;
+                self.stale = self.header.or(self.stale);
                 self.header = None;
                 self.rows = [Envelope::default(); MAX_ENVELOPES];
                 self.previous = 1;
+                Err(e)
             }
         }
-        read
+    }
+
+    /// What the last frame refused leaves for the mixing of the frames after it.
+    pub fn refusal(&self) -> Refusal {
+        self.refusal
     }
 
     /// Reads a frame after the extension ID.
@@ -229,9 +285,6 @@ impl Reader {
             let header = self.read_header(bits)?;
             self.header = Some(header);
         }
-        let header = self
-            .header
-            .ok_or(bits.invalid("parametric stereo data before a header"))?;
         let coded_borders = bits.bit()?;
         let field = bits.read(2)? as usize;
         let envelopes = if coded_borders {
@@ -239,6 +292,10 @@ impl Reader {
         } else {
             FIXED_ENVELOPES.get(field).copied().unwrap_or(0)
         };
+        self.refusal.envelopes = Some(envelopes);
+        let header = self
+            .header
+            .ok_or(bits.invalid("parametric stereo data before a header"))?;
         let mut borders = [0; MAX_CODED];
         if coded_borders {
             read_borders(bits, &mut borders, envelopes)?;

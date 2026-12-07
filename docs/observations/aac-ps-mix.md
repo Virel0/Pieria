@@ -138,12 +138,9 @@ frame mixed, not of the frames between.
 ## What isn't covered
 
 - **Frames without parametric stereo data** (SBR data without the extension) between frames
-  that have it. Neither holding the last values for a frame nor passing the mono output fits
-  ffmpeg in general: holding fits after frames of one envelope without coded borders, and
-  misses by up to 0.76 of the peak after others. The wiring of PR 5 has to measure it.
-- **A refused frame while IPD and OPD are off,** then a header that turns them on: the next
-  frame misses by 9e-2 of the peak. Refusals with IPD and OPD on, and turning them on again
-  without a refusal, fit.
+  that have it, and **a refused frame while IPD and OPD are off,** then a header that turns
+  them on (a 9e-2 miss here): both are measured in `aac-ps-decode.md`, where each frame's
+  mixes start from the envelope row ffmpeg starts them from.
 - **AudioToolbox** wasn't compared.
 
 ## The tests
