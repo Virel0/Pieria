@@ -208,6 +208,23 @@ pub(crate) const PARAMETRIC_STEREO: u32 = 2;
 /// 2 there, parametric stereo (`docs/observations/aac-he-signalling.md`). None without extended
 /// data, or with a count of 0.
 pub(crate) fn extension(data: &[u8], payload: &Payload) -> Option<u32> {
+    extended(data, payload).map(|(id, _, _)| id)
+}
+
+/// Where parametric stereo's data lies in `data`, whose [`Payload`] `read` gave `payload`:
+/// its first bit, after the extension ID, and the bits the count gives it, when the extended
+/// data starts with ID 2. ffmpeg reads parametric stereo only there
+/// (`docs/observations/aac-ps-syntax.md`).
+pub(crate) fn parametric_stereo(data: &[u8], payload: &Payload) -> Option<(usize, usize)> {
+    match extended(data, payload) {
+        Some((PARAMETRIC_STEREO, start, len)) => Some((start, len)),
+        _ => None,
+    }
+}
+
+/// The extended data's first extension ID, the bit after it, and the bits the count leaves
+/// after it.
+fn extended(data: &[u8], payload: &Payload) -> Option<(u32, usize, usize)> {
     if !payload.extended {
         return None;
     }
@@ -221,7 +238,9 @@ pub(crate) fn extension(data: &[u8], payload: &Payload) -> Option<u32> {
     if count == 0 {
         return None;
     }
-    bits.read(2).ok()
+    let id = bits.read(2).ok()?;
+    let start = 8 * data.len() - bits.left();
+    Some((id, start, 8 * count as usize - 2))
 }
 
 /// Reads the SBR data after its extension type `kind`; with `whole` false, only as far as

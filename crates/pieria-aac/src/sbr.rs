@@ -30,6 +30,8 @@ pub use bands::{BandSettings, Bands, MAX_EDGES};
 pub use decode::{Element, OUTPUT};
 pub use grid::Borders;
 pub use patches::{Patch, Patches};
+#[cfg(test)]
+pub(crate) use syntax::parametric_stereo;
 pub use syntax::{
     Channel, EXTENSIONS, Grid, Header, MAX_BANDS, MAX_ENVELOPES, MAX_FILL, Payload, Setup, read,
 };
