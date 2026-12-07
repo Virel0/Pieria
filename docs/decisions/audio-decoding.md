@@ -7,10 +7,10 @@ told by their first bytes, and every other file through `pieria_probe`, which na
 and the stream's codec:
 FLAC in Matroska and MP4; PCM in Matroska, QuickTime (`raw `, `twos`, `sowt`, `in24`, `in32`,
 `fl32`, `fl64`) and Blu-ray transport streams; AC-3 and E-AC-3 in Matroska, MP4 and transport
-streams; DTS in Matroska, MP4 and transport streams; MP3 in Matroska, MP4 (whose MPEG-1 audio
-object, `mp4a.6B`, is decoded as MP3, the decoder refusing other layers, and cut to the sample
-tables as AC-3 is) and transport streams (every frame, as ffmpeg decodes them there); MP2 and
-MP1 in the same, MP4's MPEG-1 audio object decoded by its layer; AAC LC and HE-AAC in Matroska, MP4 and transport streams
+streams; DTS in Matroska, MP4 and transport streams; MP3 in Matroska, MP4 (whose MPEG-1 and
+MPEG-2 audio objects, 0x6B and 0x69, the probe names MP3, decoded by each frame's layer and cut
+to the sample tables as AC-3 is) and transport streams (every frame, as ffmpeg decodes them
+there); MP2 and MP1 in the same; AAC LC and HE-AAC in Matroska, MP4 and transport streams
 (`aac-he-signalling.md`); ALAC in Matroska and MP4
 (`alac-decoder.md`); WavPack in Matroska (`wavpack-decoder.md`); Vorbis in Matroska; Opus in
 Matroska, WebM, MP4 and transport streams (`opus-decoder.md`); and Vorbis, Opus and FLAC in

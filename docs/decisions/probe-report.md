@@ -14,8 +14,10 @@ own headers don't give one (PCM, ALAC); AAC files were seen giving 2 there for 5
 AC-3's carriage says to ignore it. A stream is default when its track is enabled, as ffprobe
 reports it. Macintosh language codes are given as their ISO 639-2/T codes. `colr` gives only its
 three colour codes, as Apple documents them; the range comes from the stream. MPEG-1 and MPEG-2
-audio objects (`mp4a` with object type 0x6B or 0x69) are named by that type, as the type doesn't
-say which layer they are. Chapters come from the chapter list Apple's QuickTime File Format
+audio objects (`mp4a` with object type 0x6B or 0x69) are named MP3, as ffprobe names them, though
+the type doesn't say which layer they are: ffprobe named MP2 in such a track MP3 too, and a host
+reading the report should see what it saw from ffprobe. Decoders read each frame's layer from
+its header. Chapters come from the chapter list Apple's QuickTime File Format
 describes, a text track named by a `chap` reference, with times as the track stores them; that
 track is reported as data, as ffprobe does, not as subtitles. Nero's `chpl` atom, which has no
 free specification, isn't read. A fragmented file lasts until its longest track's samples end

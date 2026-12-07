@@ -54,10 +54,13 @@ fn names_codecs_by_format_and_object_type() {
     assert_eq!(Codec::from_mp4(*b"mlpa", None), Codec::TrueHd);
     assert_eq!(Codec::from_mp4(*b"sowt", None), Codec::Pcm);
     assert_eq!(Codec::from_mp4(*b"tx3g", None), Codec::MovText);
-    // MPEG-1 and MPEG-2 audio objects can be any layer, which the object type doesn't say.
+    // MPEG-1 and MPEG-2 audio objects can be any layer, which the object type doesn't say;
+    // ffprobe names both MP3.
+    assert_eq!(Codec::from_mp4(*b"mp4a", Some(0x6B)), Codec::Mp3);
+    assert_eq!(Codec::from_mp4(*b"mp4a", Some(0x69)), Codec::Mp3);
     assert_eq!(
-        Codec::from_mp4(*b"mp4a", Some(0x6B)),
-        Codec::Other("mp4a.6B".into())
+        Codec::from_mp4(*b"mp4a", Some(0x6C)),
+        Codec::Other("mp4a.6C".into())
     );
     assert_eq!(Codec::from_mp4(*b"mp4a", None), Codec::Other("mp4a".into()));
     assert_eq!(Codec::from_mp4(*b"ac-4", None), Codec::Other("ac-4".into()));
