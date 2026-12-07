@@ -68,17 +68,27 @@ fn floor(frame: usize, envelope: usize, band: usize) -> u8 {
     ((2 * band + 5 * envelope + 3 * frame) % 11) as u8
 }
 
-/// Runs the cores of `sbr-qmf-core.aac` through SBR at a 24000 Hz core, start 8, stop 8, two
-/// envelopes a frame across the high-resolution bands, two limiter bands an octave, gains held
-/// to -3 dB, smoothing on, with `noise_bands` and the noise floors `floors` gives; returns
-/// the largest difference from ffmpeg's output for frames `from` and `from + 1`, `want`, and
-/// its peak.
-fn against_ffmpeg(
-    want: &[u8],
+/// A test stream's SBR data, as the measuring scripts wrote it, at a 24000 Hz core, start 8,
+/// stop 8, two limiter bands an octave, gains held to -3 dB, smoothing on.
+struct Stream {
+    /// ffmpeg's output for frames `from` and `from + 1`.
+    want: &'static [u8],
     from: usize,
     noise_bands: u8,
-    floors: fn(usize, usize, usize) -> u8,
-) -> (f32, f32) {
+    /// One envelope a frame (in 1.5 dB steps), or two (in 3 dB steps).
+    envelopes: usize,
+    high_resolution: bool,
+    /// The envelope value by frame, envelope and band.
+    value: fn(usize, usize, usize) -> u8,
+    /// The noise floor by frame, noise envelope and noise band.
+    floor: fn(usize, usize, usize) -> u8,
+    /// Whether a high-resolution band holds a sinusoid, by frame and band.
+    sine: fn(usize, usize) -> bool,
+}
+
+/// Runs the cores of `sbr-qmf-core.aac` through SBR with the stream's data; returns the
+/// largest difference from ffmpeg's output and its peak.
+fn against_ffmpeg(stream: &Stream) -> (f32, f32) {
     let data = include_bytes!("../../../tests/files/sbr-qmf-core.aac");
     let mut decoder = Decoder::from_adts(&parse_adts(data).unwrap()).unwrap();
     let mut core = Vec::new();
@@ -88,14 +98,15 @@ fn against_ffmpeg(
         core.extend_from_slice(block.channel(0).unwrap());
         at += used;
     }
-    let want: Vec<f32> = want
+    let want: Vec<f32> = stream
+        .want
         .as_chunks::<4>()
         .0
         .iter()
         .map(|b| f32::from_le_bytes(*b))
         .collect();
     let mut chosen = settings(8, 8, 0, 2, true);
-    chosen.noise_bands = noise_bands;
+    chosen.noise_bands = stream.noise_bands;
     let bands = Bands::new(6, &chosen).unwrap();
     let patches = Patches::new(6, &bands).unwrap();
     let mut adjuster = Adjuster::new(
@@ -109,8 +120,12 @@ fn against_ffmpeg(
         },
     );
     let (kx, k2) = (bands.first(), bands.end());
-    let nbands = bands.high().len() - 1;
-    let nnoise = bands.noise().len() - 1;
+    let edges = if stream.high_resolution {
+        bands.high()
+    } else {
+        bands.low()
+    };
+    let n = stream.envelopes;
     let mut analysis = Analysis::new();
     let mut synthesis = Synthesis::new();
     let mut low = [[Complex::default(); LOW]; SLOTS];
@@ -128,34 +143,36 @@ fn against_ffmpeg(
                 }
             }
         }
-        let energies: Vec<Vec<f32>> = (0..2)
+        let energies: Vec<Vec<f32>> = (0..n)
             .map(|e| {
-                (0..nbands)
-                    .map(|b| envelope_energy(value(f, e, b), true))
+                (0..edges.len() - 1)
+                    .map(|b| envelope_energy((stream.value)(f, e, b), n > 1))
                     .collect()
             })
             .collect();
-        let ratios: Vec<Vec<f32>> = (0..2)
-            .map(|e| (0..nnoise).map(|b| noise_ratio(floors(f, e, b))).collect())
+        let ratios: Vec<Vec<f32>> = (0..n)
+            .map(|e| {
+                (0..bands.noise().len() - 1)
+                    .map(|b| noise_ratio((stream.floor)(f, e, b)))
+                    .collect()
+            })
             .collect();
-        let envelopes = [
-            Envelope {
-                slots: 0..16,
-                high_resolution: true,
-                energies: &energies[0],
-                noise: &ratios[0],
-            },
-            Envelope {
-                slots: 16..32,
-                high_resolution: true,
-                energies: &energies[1],
-                noise: &ratios[1],
-            },
-        ];
+        let sines: Vec<bool> = (0..bands.high().len() - 1)
+            .map(|b| (stream.sine)(f, b))
+            .collect();
+        let envelopes: Vec<Envelope> = (0..n)
+            .map(|e| Envelope {
+                slots: 32 * e / n..32 * (e + 1) / n,
+                high_resolution: stream.high_resolution,
+                energies: &energies[e],
+                noise: &ratios[e],
+                sinusoids: &sines,
+            })
+            .collect();
         adjuster.frame(&mut all, &envelopes);
         synthesis.frame(&all, &mut out);
-        if (from..from + 2).contains(&f) {
-            for (a, b) in out.iter().zip(&want[(f - from) * 2048..]) {
+        if (stream.from..stream.from + 2).contains(&f) {
+            for (a, b) in out.iter().zip(&want[(f - stream.from) * 2048..]) {
                 largest = largest.max((a - b).abs());
                 peak = peak.max(b.abs());
             }
@@ -167,12 +184,16 @@ fn against_ffmpeg(
 /// `sbr-adjust-ffmpeg.f32`: one noise band, noise floors of 30, the least noise there is.
 #[test]
 fn a_frame_matches_ffmpeg() {
-    let (largest, peak) = against_ffmpeg(
-        include_bytes!("../../../tests/files/sbr-adjust-ffmpeg.f32"),
-        4,
-        0,
-        |_, _, _| 30,
-    );
+    let (largest, peak) = against_ffmpeg(&Stream {
+        want: include_bytes!("../../../tests/files/sbr-adjust-ffmpeg.f32"),
+        from: 4,
+        noise_bands: 0,
+        envelopes: 2,
+        high_resolution: true,
+        value,
+        floor: |_, _, _| 30,
+        sine: |_, _| false,
+    });
     assert!(peak > 5e-3, "{peak}");
     assert!(
         largest < 1e-5 * peak,
@@ -185,12 +206,38 @@ fn a_frame_matches_ffmpeg() {
 /// so that noise is most of some bands and little of others.
 #[test]
 fn noise_matches_ffmpeg() {
-    let (largest, peak) = against_ffmpeg(
-        include_bytes!("../../../tests/files/sbr-noise-ffmpeg.f32"),
-        0,
-        2,
+    let (largest, peak) = against_ffmpeg(&Stream {
+        want: include_bytes!("../../../tests/files/sbr-noise-ffmpeg.f32"),
+        from: 0,
+        noise_bands: 2,
+        envelopes: 2,
+        high_resolution: true,
+        value,
         floor,
+        sine: |_, _| false,
+    });
+    assert!(peak > 5e-3, "{peak}");
+    assert!(
+        largest < 1e-5 * peak,
+        "largest difference {largest} of a peak {peak}"
     );
+}
+
+/// `sbr-sine-ffmpeg.f32`: one envelope a frame across the low-resolution bands, noise floors
+/// from 0 to 10 and sinusoids moving from band to band, frames 4 and 5, as
+/// `sbr_sine_measure.py` wrote them.
+#[test]
+fn sinusoids_match_ffmpeg() {
+    let (largest, peak) = against_ffmpeg(&Stream {
+        want: include_bytes!("../../../tests/files/sbr-sine-ffmpeg.f32"),
+        from: 4,
+        noise_bands: 2,
+        envelopes: 1,
+        high_resolution: false,
+        value: |f, _, b| (30 + (5 * b + 3 * f) % 13) as u8,
+        floor: |f, _, b| floor(f, 0, b),
+        sine: |f, b| (b + f) % 4 == 0,
+    });
     assert!(peak > 5e-3, "{peak}");
     assert!(
         largest < 1e-5 * peak,

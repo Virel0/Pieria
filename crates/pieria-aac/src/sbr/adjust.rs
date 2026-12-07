@@ -1,8 +1,8 @@
 //! How SBR scales its copies of the core to the energies the envelopes ask for and adds its
 //! noise, as `docs/observations/aac-sbr-adjust.md` and `docs/observations/aac-sbr-noise.md`
 //! measured it: one gain and one noise level per subband and envelope, held by a limiter over
-//! bands of the range, then smoothed over slots; the noise drawn from a fixed table. Sinusoids
-//! are not added here yet.
+//! bands of the range, then smoothed over slots; the noise drawn from a fixed table; and the
+//! sinusoids the envelopes flag (`docs/observations/aac-sbr-sinusoids.md`).
 
 use std::ops::Range;
 
@@ -143,21 +143,48 @@ pub struct Envelope<'a> {
     /// Q of each noise floor band ([`noise_ratio`]), lowest first, from the noise envelope
     /// over these slots.
     pub noise: &'a [f32],
+    /// For each high-resolution band, lowest first, whether it holds a sinusoid over these
+    /// slots; empty for none.
+    pub sinusoids: &'a [bool],
 }
 
-/// One envelope's gains and noise levels, before smoothing.
+/// One envelope's gains, noise levels and sinusoid levels, before smoothing. A subband with
+/// a sinusoid keeps its noise level here, for the smoothing, but adds no noise.
 #[derive(Debug, Clone, Copy)]
 struct Levels {
     gains: [f32; SUBBANDS],
     noise: [f32; SUBBANDS],
+    sines: [f32; SUBBANDS],
 }
 
-/// What a subband asks of its envelope: the energy, its copy's energy and Q.
+impl Levels {
+    const SILENT: Self = Self {
+        gains: [0.0; SUBBANDS],
+        noise: [0.0; SUBBANDS],
+        sines: [0.0; SUBBANDS],
+    };
+}
+
+/// What a subband asks of its envelope: the energy, its copy's energy and Q; whether a
+/// sinusoid is in its envelope band, and whether it carries one.
 #[derive(Debug, Clone, Copy, Default)]
 struct Target {
     wanted: f32,
     energy: f32,
     ratio: f32,
+    tonal: bool,
+    sinusoid: bool,
+}
+
+/// A sinusoid's value at slot l of a frame in subband t, over its level: -(j (-1)^t)^l.
+fn turn(t: usize, l: usize) -> (f32, f32) {
+    let s = if t.is_multiple_of(2) { 1.0 } else { -1.0 };
+    match l % 4 {
+        0 => (-1.0, 0.0),
+        1 => (0.0, -s),
+        2 => (1.0, 0.0),
+        _ => (0.0, s),
+    }
 }
 
 /// Scales the copies in SBR's range and adds the noise, frame after frame.
@@ -180,15 +207,11 @@ impl Adjuster {
     /// scale, alter scale or noise bands), which starts the noise table and the smoothing
     /// again.
     pub fn new(bands: &Bands, patches: &Patches, settings: AdjustSettings) -> Self {
-        let silent = Levels {
-            gains: [0.0; SUBBANDS],
-            noise: [0.0; SUBBANDS],
-        };
         Self {
             settings,
             bands: *bands,
             limiter: Limiter::new(bands, patches, settings.limiter_bands),
-            history: [silent; HISTORY],
+            history: [Levels::SILENT; HISTORY],
             fresh: true,
             index: 0,
         }
@@ -200,7 +223,7 @@ impl Adjuster {
     }
 
     /// Scales SBR's range of one frame's subbands, which hold the copies, by each envelope's
-    /// gains, and adds its noise.
+    /// gains, and adds its noise and sinusoids.
     pub fn frame(&mut self, slots: &mut [[Complex; SUBBANDS]; SLOTS], envelopes: &[Envelope<'_>]) {
         let (first, end) = (
             usize::from(self.bands.first()),
@@ -210,18 +233,32 @@ impl Adjuster {
         for envelope in envelopes {
             let levels = self.levels(slots, envelope);
             let span = envelope.slots.start.min(SLOTS)..envelope.slots.end.min(SLOTS);
-            for slot in slots.get_mut(span).unwrap_or_default() {
+            let start = span.start;
+            for (l, slot) in slots
+                .get_mut(span)
+                .unwrap_or_default()
+                .iter_mut()
+                .enumerate()
+            {
                 if self.fresh {
                     self.history = [levels; HISTORY];
                     self.fresh = false;
                 }
                 for t in first..end {
                     let (g, n) = self.smoothed(&levels, t);
-                    let entry = (self.index + t - first) % SBR_NOISE.len();
-                    let [nr, ni] = SBR_NOISE.get(entry).copied().unwrap_or_default();
+                    let sine = levels.sines.get(t).copied().unwrap_or_default();
+                    let (mut ar, mut ai) = if sine > 0.0 {
+                        let (r, i) = turn(t, start + l);
+                        (r * sine, i * sine)
+                    } else {
+                        let entry = (self.index + t - first) % SBR_NOISE.len();
+                        let [r, i] = SBR_NOISE.get(entry).copied().unwrap_or_default();
+                        (r * n, i * n)
+                    };
                     if let Some(x) = slot.get_mut(t) {
-                        x.re = x.re * g + nr * n;
-                        x.im = x.im * g + ni * n;
+                        ar += x.re * g;
+                        ai += x.im * g;
+                        (x.re, x.im) = (ar, ai);
                     }
                 }
                 self.index = (self.index + width) % SBR_NOISE.len();
@@ -269,10 +306,28 @@ impl Adjuster {
             .unwrap_or_default();
         let n = span.len().max(1) as f32;
         let mut out = [Target::default(); SUBBANDS];
+        // A flagged high-resolution band's sinusoid sits in its middle subband.
+        for (pair, _) in self
+            .bands
+            .high()
+            .windows(2)
+            .zip(envelope.sinusoids)
+            .filter(|&(_, &on)| on)
+        {
+            let &[lo, hi] = pair else { continue };
+            if let Some(x) = out.get_mut((usize::from(lo) + usize::from(hi)) / 2) {
+                x.sinusoid = true;
+            }
+        }
         for (b, pair) in edges.windows(2).enumerate() {
             let &[lo, hi] = pair else { continue };
             let band = usize::from(lo)..usize::from(hi);
             let asked = envelope.energies.get(b).copied().unwrap_or_default();
+            let all = out.get_mut(band.clone()).unwrap_or_default();
+            let tonal = all.iter().any(|x| x.sinusoid);
+            for x in all {
+                x.tonal = tonal;
+            }
             for t in band.clone() {
                 let e = span
                     .iter()
@@ -305,18 +360,15 @@ impl Adjuster {
         out
     }
 
-    /// One envelope's gain and noise level for each subband of the range, before smoothing.
-    /// Each limiter band holds its gains to its limit, the noise held with them, then raises
-    /// all its gains and noise together until it carries the energy asked for.
+    /// One envelope's gain, noise level and sinusoid level for each subband of the range,
+    /// before smoothing. Each limiter band holds its gains to its limit, the noise held with
+    /// them, then raises all three together until it carries the energy asked for.
     fn levels(&self, slots: &[[Complex; SUBBANDS]; SLOTS], envelope: &Envelope<'_>) -> Levels {
         let targets = self.targets(slots, envelope);
         let limit = SBR_LIMITS
             .get(usize::from(self.settings.limiter_gains))
             .copied();
-        let mut out = Levels {
-            gains: [0.0; SUBBANDS],
-            noise: [0.0; SUBBANDS],
-        };
+        let mut out = Levels::SILENT;
         for pair in self.limiter.edges().windows(2) {
             let &[lo, hi] = pair else { continue };
             let band = usize::from(lo)..usize::from(hi);
@@ -328,21 +380,41 @@ impl Adjuster {
                 _ => f32::INFINITY,
             };
             let gains = out.gains.get_mut(band.clone()).unwrap_or_default();
-            let noise = out.noise.get_mut(band).unwrap_or_default();
+            let noise = out.noise.get_mut(band.clone()).unwrap_or_default();
+            let sines = out.sines.get_mut(band).unwrap_or_default();
             let mut made = 0.0f32;
-            for ((g, n), x) in gains.iter_mut().zip(noise.iter_mut()).zip(x) {
-                let free = (x.wanted / ((x.energy + SBR_ENERGY_FLOOR) * (1.0 + x.ratio))).sqrt();
+            for (((g, n), s), x) in gains
+                .iter_mut()
+                .zip(noise.iter_mut())
+                .zip(&mut *sines)
+                .zip(x)
+            {
+                // In an envelope band with a sinusoid, the copies take the noise's share.
+                let copied = if x.tonal { x.ratio } else { 1.0 };
+                let free =
+                    (x.wanted * copied / ((x.energy + SBR_ENERGY_FLOOR) * (1.0 + x.ratio))).sqrt();
                 *g = free.min(top);
                 let share = if free > 0.0 { *g / free } else { 0.0 };
                 *n = (x.wanted * x.ratio / (1.0 + x.ratio)).sqrt() * share;
-                made += x.energy * *g * *g + *n * *n;
+                made += x.energy * *g * *g;
+                if x.sinusoid {
+                    // The sinusoid takes the noise's place; the limiter doesn't hold it.
+                    *s = (x.wanted / (1.0 + x.ratio)).sqrt();
+                    made += *s * *s;
+                } else {
+                    made += *n * *n;
+                }
             }
             let boost = if made > 0.0 {
                 (sum_w / made).sqrt().min(SBR_LIMITER_BOOST)
             } else {
                 1.0
             };
-            for v in gains.iter_mut().chain(noise.iter_mut()) {
+            for v in gains
+                .iter_mut()
+                .chain(noise.iter_mut())
+                .chain(sines.iter_mut())
+            {
                 *v *= boost;
             }
         }
