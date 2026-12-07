@@ -114,11 +114,92 @@ fn reads_macintosh_and_unspecified_languages_and_a_counted_handler_name() {
     assert_eq!(t.handler_name.as_deref(), Some("Video Media "));
 }
 
+/// Version 1 headers and edit lists, with 64-bit times, as writers use for long files.
 #[test]
-fn refuses_version_1_headers_and_tracks_missing_their_headers() {
-    let v1 = full(b"tkhd", 1, 0, &[0; 92]);
+fn reads_version_1_headers_and_edit_lists() {
+    let long = u64::from(u32::MAX) + 5;
+    let tkhd = full(
+        b"tkhd",
+        1,
+        0x3,
+        &be(&[
+            &[0; 16],
+            &7u32.to_be_bytes(),
+            &[0; 4],
+            &long.to_be_bytes(),
+            &[0; 8 + 2 + 2 + 2 + 2 + 36],
+            &(640u32 << 16).to_be_bytes(),
+            &(360u32 << 16).to_be_bytes(),
+        ]),
+    );
+    let edts = atom(
+        b"edts",
+        &full(
+            b"elst",
+            1,
+            0,
+            &be(&[
+                &2u32.to_be_bytes(),
+                &500u64.to_be_bytes(),
+                &(-1i64).to_be_bytes(),
+                &0x10000u32.to_be_bytes(),
+                &long.to_be_bytes(),
+                &(long + 1).to_be_bytes(),
+                &0x10000u32.to_be_bytes(),
+            ]),
+        ),
+    );
+    let mdhd = full(
+        b"mdhd",
+        1,
+        0,
+        &be(&[
+            &[0; 16],
+            &48_000u32.to_be_bytes(),
+            &long.to_be_bytes(),
+            &0x2A0Eu16.to_be_bytes(),
+            &[0; 2],
+        ]),
+    );
+    let mdia = atom(b"mdia", &[mdhd, hdlr(b"soun", b"SoundHandler\0")].concat());
+    let t = parse(&[tkhd, edts, mdia].concat(), 0, &Limits::default()).unwrap();
+    assert_eq!(
+        (t.id, t.enabled, t.in_movie, t.duration, t.width, t.height),
+        (7, true, true, long, 640, 360)
+    );
+    assert_eq!(
+        t.edits,
+        vec![
+            Edit {
+                duration: 500,
+                media_time: None,
+                rate: 0x10000
+            },
+            Edit {
+                duration: long,
+                media_time: Some(long + 1),
+                rate: 0x10000
+            },
+        ]
+    );
+    assert_eq!((t.timescale, t.media_duration), (48_000, long));
+    assert_eq!(t.language, Language::Iso639("jpn".to_owned()));
+}
+
+#[test]
+fn refuses_header_versions_above_1_and_tracks_missing_their_headers() {
+    let v2 = full(b"tkhd", 2, 0, &[0; 92]);
     assert!(matches!(
-        parse(&v1, 0, &Limits::default()),
+        parse(&v2, 0, &Limits::default()),
+        Err(Error::Unsupported { .. })
+    ));
+    let v2_media = [
+        tkhd(1, 1, 0, 0, 0),
+        atom(b"mdia", &full(b"mdhd", 2, 0, &[0; 32])),
+    ]
+    .concat();
+    assert!(matches!(
+        parse(&v2_media, 0, &Limits::default()),
         Err(Error::Unsupported { .. })
     ));
     let no_media = tkhd(1, 1, 0, 0, 0);

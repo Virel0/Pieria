@@ -123,19 +123,17 @@ pub(crate) fn parse(body: &[u8], at: u64, limits: &Limits) -> Result<Track, Erro
     Ok(t)
 }
 
-/// The track header (`tkhd`), version 0: flags, ID, duration, and size.
+/// The track header (`tkhd`): flags, ID, duration, and size.
 fn header(t: &mut Track, body: &[u8], at: u64) -> Result<(), Error> {
     let mut r = Reader::new(body, at);
     let (version, flags) = r.version_and_flags()?;
-    if version != 0 {
-        return Err(unsupported_v1(at));
-    }
+    let long = long_times(version, at)?;
     t.enabled = flags & 0x0001 != 0;
     t.in_movie = flags & 0x0002 != 0;
-    r.skip(8)?; // creation and modification times
+    r.skip(if long { 16 } else { 8 })?; // creation and modification times
     t.id = r.u32()?;
     r.skip(4)?; // reserved
-    t.duration = u64::from(r.u32()?);
+    t.duration = if long { r.u64()? } else { u64::from(r.u32()?) };
     r.skip(8 + 2 + 2 + 2 + 2 + 36)?; // reserved, layer, alternate group, volume, reserved, matrix
     t.width = r.u32()? >> 16;
     t.height = r.u32()? >> 16;
@@ -163,7 +161,8 @@ fn references(body: &[u8], at: u64, limits: &Limits) -> Result<Vec<Reference>, E
     Ok(out)
 }
 
-/// The edit list (`edts` holding `elst`), version 0.
+/// The edit list (`edts` holding `elst`). Version 1 gives each edit's duration and media time
+/// in 64 bits.
 fn edits(body: &[u8], at: u64, limits: &Limits) -> Result<Vec<Edit>, Error> {
     let mut out = Vec::new();
     for child in children(body, at) {
@@ -173,14 +172,15 @@ fn edits(body: &[u8], at: u64, limits: &Limits) -> Result<Vec<Edit>, Error> {
         }
         let mut r = Reader::new(child.body, child.at);
         let (version, _) = r.version_and_flags()?;
-        if version != 0 {
-            return Err(unsupported_v1(child.at));
-        }
+        let long = long_times(version, child.at)?;
         let count = r.u32()?;
         limits.elements(u64::from(count), child.at)?;
         for _ in 0..count {
-            let duration = u64::from(r.u32()?);
-            let media_time = r.i32()?;
+            let (duration, media_time) = if long {
+                (r.u64()?, i64::from_be_bytes(r.bytes()?))
+            } else {
+                (u64::from(r.u32()?), i64::from(r.i32()?))
+            };
             let rate = r.i32()?;
             out.push(Edit {
                 duration,
@@ -226,16 +226,14 @@ fn sample_table(t: &mut Track, body: &[u8], at: u64, limits: &Limits) -> Result<
     Ok(())
 }
 
-/// The media header (`mdhd`), version 0: time scale, duration and language.
+/// The media header (`mdhd`): time scale, duration and language.
 fn media_header(t: &mut Track, body: &[u8], at: u64) -> Result<(), Error> {
     let mut r = Reader::new(body, at);
     let (version, _) = r.version_and_flags()?;
-    if version != 0 {
-        return Err(unsupported_v1(at));
-    }
-    r.skip(8)?; // creation and modification times
+    let long = long_times(version, at)?;
+    r.skip(if long { 16 } else { 8 })?; // creation and modification times
     t.timescale = r.u32()?;
-    t.media_duration = u64::from(r.u32()?);
+    t.media_duration = if long { r.u64()? } else { u64::from(r.u32()?) };
     t.language = language(r.u16()?);
     Ok(())
 }
@@ -293,10 +291,16 @@ fn language_tag(body: &[u8], at: u64) -> Result<Option<String>, Error> {
     Ok((!tag.is_empty()).then(|| tag.iter().map(|&b| char::from(b)).collect()))
 }
 
-fn unsupported_v1(at: u64) -> Error {
-    Error::Unsupported {
-        at,
-        what: "a version 1 header (64-bit times)",
+/// Whether a header with this version gives its times in 64 bits (version 1) rather than 32
+/// (version 0). Later versions aren't defined, so they're refused.
+pub(crate) fn long_times(version: u8, at: u64) -> Result<bool, Error> {
+    match version {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(Error::Unsupported {
+            at,
+            what: "a header version above 1",
+        }),
     }
 }
 

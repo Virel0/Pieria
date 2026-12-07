@@ -121,26 +121,22 @@ fn brands(body: &[u8], at: u64) -> Result<(Option<FourCc>, Vec<FourCc>), Error> 
     Ok((Some(major), compatible))
 }
 
-/// A movie header's time scale and duration. Version 1 headers aren't read.
+/// A movie header's time scale and duration. Version 1 gives the times and the duration in 64
+/// bits, as writers do for long files.
 fn movie_header(body: &[u8], at: u64) -> Result<(u32, u64), Error> {
     let mut r = Reader::new(body, at);
     let (version, _) = r.version_and_flags()?;
-    if version != 0 {
-        return Err(Error::Unsupported {
-            at,
-            what: "a version 1 movie header (64-bit times)",
-        });
-    }
-    r.skip(8)?; // creation and modification times
+    let long = crate::track::long_times(version, at)?;
+    r.skip(if long { 16 } else { 8 })?; // creation and modification times
     let timescale = r.u32()?;
-    let duration = r.u32()?;
+    let duration = if long { r.u64()? } else { u64::from(r.u32()?) };
     if timescale == 0 {
         return Err(Error::Invalid {
             at,
             what: "a movie time scale of zero",
         });
     }
-    Ok((timescale, u64::from(duration)))
+    Ok((timescale, duration))
 }
 
 #[cfg(test)]
