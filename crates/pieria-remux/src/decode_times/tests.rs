@@ -54,3 +54,32 @@ fn holds_back_exactly_as_many_frames_as_asked() {
     let mut plain = DecodeTimes::new(0, 10, 1);
     assert_eq!(plain.push(5, ()), [(5, ())]);
 }
+
+#[test]
+fn steps_the_first_frames_by_whole_ticks_from_the_start_of_the_file() {
+    // H.264 with B-frames held back 2 frames, in milliseconds, at the start of the file: ffmpeg's
+    // MPEG-TS copies gave the two frames before the first -67 and -34 ms at 30 fps (a frame
+    // lasting 33.33 ms, 33 whole), -167 and -84 ms at 12 fps, and -33 and -17 ms at 60 fps.
+    for (rate, earliest, next) in [
+        (30, -67, -34),
+        (12, -167, -84),
+        (60, -33, -17),
+        (24, -83, -42),
+    ] {
+        let mut times = DecodeTimes::at_file_start(2, 1000, rate);
+        assert!(times.push(0, ()).is_empty());
+        assert!(
+            times
+                .push(1000 / i64::try_from(rate).unwrap() * 4, ())
+                .is_empty()
+        );
+        let got: Vec<i64> = times.push(50, ()).iter().map(|(d, ())| *d).collect();
+        assert_eq!(got, [earliest, next, 0], "{rate} fps");
+    }
+    // From a later keyframe, each is rounded on its own, as in the copy from the start there.
+    let mut times = DecodeTimes::new(2, 1000, 30);
+    times.push(0, ());
+    times.push(133, ());
+    let got: Vec<i64> = times.push(50, ()).iter().map(|(d, ())| *d).collect();
+    assert_eq!(got, [-67, -33, 0]);
+}

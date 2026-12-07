@@ -97,8 +97,9 @@ done
 # in a BlockGroup lasting 120 ms: a frame lasts 34.83 ms, so placing them through the block's
 # duration and placing them a DefaultDuration apart give different times. ffmpeg keeps E-AC-3's
 # stored times, so its chunks show the placement alone. Then ffmpeg's chunks, one per keyframe,
-# of that file and of h264-bframes.mp4, whose audio track's language is `und`, with Melete's
-# copy options for MPEG-TS, named NAME.N.ts.
+# of that file, of h264-bframes.mp4, whose audio track's language is `und`, of h264-aac.mkv
+# (below), and of h264-bframes.mkv, whose first frames' decode times ffmpeg steps by whole
+# milliseconds, with Melete's copy options for MPEG-TS, named NAME.N.ts.
 # shellcheck disable=SC2086
 ffmpeg $quiet -f lavfi -i 'testsrc2=size=64x48:rate=24:duration=2.5' \
   -f lavfi -i 'sine=frequency=440:sample_rate=44100:duration=2.5' \
@@ -124,7 +125,7 @@ for chunk in hls/c*.ts; do
   mv "$chunk" "h264-aac-mkv-from1.${n%.ts}.ts"
 done
 rm -r hls
-for file in video-laced.mkv h264-bframes.mp4 h264-aac.mkv; do
+for file in video-laced.mkv h264-bframes.mp4 h264-aac.mkv h264-bframes.mkv; do
   name=${file%.*}-${file##*.}
   mkdir hls
   ffmpeg -hide_banner -nostdin -v error -y -copyts -i "file:$file" -map 0:0 -map 0:1 -sn -dn \

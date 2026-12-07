@@ -58,6 +58,13 @@ fn check(source: &str, name: &str, starts: &str, from: usize) {
 }
 
 #[test]
+fn steps_the_first_decode_times_as_ffmpeg_does() {
+    // H.264 at 12 fps with B-frames in Matroska: the two frames decoded before the first are
+    // given -167 and -84 ms, a frame of 83.33 ms stepped by its 83 whole milliseconds.
+    check("h264-bframes.mkv", "h264-bframes-mkv", "0,2000000000", 0);
+}
+
+#[test]
 fn counts_audio_in_samples_as_ffmpeg_does() {
     // AAC at 44.1 kHz in Matroska, stored in milliseconds: ffmpeg counts samples from the first
     // frame, and in its copy from a later keyframe, from the first frame after that keyframe.
