@@ -8,8 +8,8 @@ and smoothing `docs/observations/aac-sbr-adjust.md` measured, with its constants
   and the copies with it. This is where `aac-sbr-patches.md` saw ffmpeg empty the copies in a
   band they don't fill.
 
-Sinusoids are not added yet. The noise floors' share of the energy, and the noise itself,
-are `aac-sbr-noise.md`'s.
+The noise floors' share of the energy, and the noise itself, are `aac-sbr-noise.md`'s; the
+sinusoids are `aac-sbr-sinusoids.md`'s.
 
 Why: SBR's only definition is a paid standard, so the gains are measured
 (`mp3-and-aac-sources.md`). Both decoders give the same gains in every case measured except

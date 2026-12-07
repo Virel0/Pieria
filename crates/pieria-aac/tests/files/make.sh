@@ -58,3 +58,7 @@ encode at-7.1-48k-clicks aac_at 256k clicks 48000 '7.1(wide)'
 # sbr-noise-ffmpeg.f32: ffmpeg's SBR output for crafted frames with noise, written by the
 # script that measures SBR's noise.
 (cd ../../src/tables && python3 sbr_floor_measure.py)
+
+# sbr-sine-ffmpeg.f32: ffmpeg's SBR output for crafted frames with sinusoids, written by the
+# script that measures SBR's sinusoids.
+(cd ../../src/tables && python3 sbr_sine_measure.py)

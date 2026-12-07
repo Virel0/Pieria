@@ -14,7 +14,7 @@ measurements left standing.
 `sbr_floor.rs` and ffmpeg's output for the test stream
 `crates/pieria-aac/tests/files/sbr-noise-ffmpeg.f32`. Two runs wrote the same files.
 
-Sinusoids are left for a later change: no stream here has one.
+No stream here has a sinusoid; `aac-sbr-sinusoids.md` measures them.
 
 ## Separating the noise
 
