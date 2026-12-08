@@ -171,6 +171,18 @@ fn parametric_stereo_decodes_whole_as_ffmpeg_decodes_it() {
 }
 
 #[test]
+fn sbr_with_more_than_two_channels_is_an_error_never_a_shorter_stream() {
+    // AudioToolbox's HE-AAC in 5.1, raw: the first frame's SBR data starts SBR, which isn't
+    // decoded for more than two channels, so the decoder refuses the stream and the job ends
+    // with that error, from the first frame and entered part way through alike.
+    let data = std::fs::read(here("aac-he-5.1.aac")).unwrap();
+    let refused = |data: &[u8]| matches!(decode(data), Err(Error::Unsupported { .. }));
+    assert!(refused(&data));
+    let n = usize::from(data[3] & 3) << 11 | usize::from(data[4]) << 3 | usize::from(data[5] >> 5);
+    assert!(refused(&data[n..]));
+}
+
+#[test]
 fn matroskas_codec_delay_counts_at_the_tracks_rate() {
     // `aac-he.mka` gives the core's rate, 22050 Hz, and the output's, 44100 Hz, and a codec
     // delay of 2,112 samples at 44100 Hz. With the output's rate made the core's and the delay

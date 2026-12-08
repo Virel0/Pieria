@@ -129,3 +129,36 @@ fn plan_c_matches_ffmpeg() {
         include_bytes!("../../../tests/files/ps-mix-c-ffmpeg.f32"),
     );
 }
+
+/// The working buffers are made once, at the first frame mixed, and kept: frames mixed,
+/// mixed again without data, and refused make none. (A grid change makes a new decorrelator;
+/// plan a has none.)
+#[test]
+fn frames_reuse_the_working_buffers() {
+    let z = mono_subbands(include_bytes!("../../../tests/files/ps-mix-mono.aac"));
+    let mut reader = Reader::new();
+    let mut stereo = Stereo::new();
+    let lookahead = [[ZERO; MAX_SPLIT]; REACH];
+    let (mut l, mut r) = ([[ZERO; SUBBANDS]; SLOTS], [[ZERO; SUBBANDS]; SLOTS]);
+    let before = MADE.with(std::cell::Cell::get);
+    let mut mixed = 0;
+    for (f, line) in include_str!("../../../tests/files/ps-mix-a.txt")
+        .lines()
+        .enumerate()
+        .take(z.len())
+    {
+        let (len, bytes) = data(line);
+        match reader.read(&bytes, 0, len) {
+            Ok(frame) => {
+                stereo.frame(&frame, &z[f], &lookahead, &mut l, &mut r);
+                mixed += 1;
+            }
+            Err(_) => stereo.refused(reader.refusal()),
+        }
+        if stereo.repeat(&z[f], &lookahead, &mut l, &mut r) {
+            mixed += 1;
+        }
+    }
+    assert!(mixed > 12, "{mixed}");
+    assert_eq!(MADE.with(std::cell::Cell::get) - before, 1);
+}

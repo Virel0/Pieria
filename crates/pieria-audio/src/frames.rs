@@ -302,8 +302,8 @@ fn aac(frames: &mut AacFrames, data: &[u8], sink: &mut Sink<'_, '_>) -> Result<S
         }
         Err(e) => e,
     };
-    // The decoder refusing the whole stream, as HE-AACv2's parametric stereo found after SBR
-    // started, ends it, raw or not: stepping over would make it shorter instead.
+    // The decoder refusing the whole stream, as SBR with more than two channels found at the
+    // first frame, ends it, raw or not: stepping over would make it shorter instead.
     if decoder.refusal().is_some() {
         return Ok(Err(failed));
     }

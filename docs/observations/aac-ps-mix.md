@@ -131,8 +131,9 @@ tests check them. A change between 10 and 20 bands keeps the grid and changes no
 ## Refused frames
 
 A frame ffmpeg refuses, and the frames after it until a header, pass the mono output to both
-channels and change nothing: the mixes, the rows, the history and the decorrelator stay as they
-were. The hybrid filters' 6 slots before the next frame mixed are the last 6 slots of the last
+channels and change none of the mixes, the rows, the history and the decorrelator: they stay as
+they were. What they do change, the envelope count later frames start from and the IPD and OPD
+flag, is in `aac-ps-decode.md`. The hybrid filters' 6 slots before the next frame mixed are the last 6 slots of the last
 frame mixed, not of the frames between.
 
 ## What isn't covered

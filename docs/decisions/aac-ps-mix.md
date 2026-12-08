@@ -4,7 +4,9 @@ ICC value pair per band, IPD and OPD smoothed per envelope and turning the mixes
 moving linearly from the last envelope's within each envelope, from silence at the stream's
 start, and the grid, row and history rules ffmpeg keeps, the hybrid bands that start from the
 conjugate and the carrying of mixes when the band grid changes included. A frame the reader
-refuses passes the mono signal and leaves every state as it was.
+refuses passes the mono signal and leaves the mixes, rows, history and decorrelator as they were;
+the envelope count later frames start from and the IPD and OPD flag it may change, as
+`aac-ps-decode.md` decides.
 
 Frames without parametric stereo data between frames with it mix the last frame again, and a
 refusal leaves what the reader says it leaves, as `aac-ps-decode.md` decides; the start of each

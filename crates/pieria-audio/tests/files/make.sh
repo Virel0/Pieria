@@ -161,7 +161,9 @@ for name in sys.argv[2:]:
         out += atom(kind, body)
     open(name, "wb").write(out)
 PY
-# What Pieria doesn't decode, PCM in MP4's own sample entry: refused.
+# What Pieria doesn't decode, PCM in MP4's own sample entry and HE-AAC (SBR) with more than two
+# channels: refused.
+make aac-he-5.1.aac 0.5 48000 5.1 "$surround" -c:a aac_at -profile:a 4 -b:a 96k
 make pcm.mp4 0.5 8000 stereo "$stereo" -c:a pcm_s16le
 
 # One line per file Pieria decodes: its name; the samples per channel ffmpeg decodes, which

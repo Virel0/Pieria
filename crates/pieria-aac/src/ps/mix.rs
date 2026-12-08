@@ -62,7 +62,8 @@ pub struct Stereo {
     /// Whether the last frame read moved between the grids: a frame mixed again after it
     /// moves again, from the same grid.
     switched: bool,
-    work: Box<Work>,
+    /// The working buffers, kept from frame to frame; None until the first frame mixes.
+    work: Option<Box<Work>>,
 }
 
 /// The working buffers of one frame: the split subbands with 6 slots either side, the hybrid
@@ -75,8 +76,16 @@ struct Work {
     subbands: Slots,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many working buffers this thread made, for the test that they're kept.
+    static MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Default for Work {
     fn default() -> Self {
+        #[cfg(test)]
+        MADE.with(|m| m.set(m.get() + 1));
         Self {
             low: [[ZERO; MAX_SPLIT]; SLOTS + 2 * REACH],
             bands: [[ZERO; MAX_HYBRID]; SLOTS],
@@ -102,7 +111,7 @@ impl Default for Stereo {
             held_before: 0,
             begun: [ZERO_MIX; MAX_BANDS],
             switched: false,
-            work: Box::default(),
+            work: None,
         }
     }
 }
@@ -175,7 +184,8 @@ impl Stereo {
         lookahead: &[[Complex; MAX_SPLIT]; REACH],
         out: [&mut Slots; 2],
     ) {
-        let mut work = std::mem::take(&mut self.work);
+        // Taken out for the frame and put back: allocated once, at the first frame.
+        let mut work = self.work.take().unwrap_or_default();
         for (i, slot) in work.low.iter_mut().enumerate() {
             let source = if i < REACH {
                 self.lookback.get(i).copied()
@@ -219,12 +229,12 @@ impl Stereo {
         {
             *keep = slot.first_chunk::<MAX_SPLIT>().copied().unwrap_or_default();
         }
-        self.work = work;
+        self.work = Some(work);
     }
 
     /// Passes the mono signal to both channels and leaves every state as it was, as ffmpeg
     /// does for a frame whose parametric stereo data it refuses, and for frames before any
-    /// header.
+    /// header; [`Stereo::refused`] notes what such a frame leaves for the frames after it.
     pub fn bypass(&mut self, mono: &Slots, left: &mut Slots, right: &mut Slots) {
         *left = *mono;
         *right = *mono;

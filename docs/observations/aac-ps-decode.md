@@ -111,4 +111,10 @@ four frames, until a header with the extension: not explained.
 - The random plan above.
 - SBR data that a frame refuses after reading as far as parametric stereo's extension, for a
   reason other than a level, wasn't tried.
+- **A refused frame with its own header** (IID and ICC on 34 bands, refused for an IID value)
+  followed by headerless frames: with those frames coded for the header before it (20 bands),
+  Pieria matches ffmpeg within 7e-7 over four streams, reading them by the earlier header with
+  the refused header's modes kept for IPD and OPD's band count. Coded for the refused header's
+  34 bands, both decoders misread them, and ffmpeg's output parts from Pieria's by 0.1 to 0.7
+  from the next header; what ffmpeg reads there wasn't worked out.
 - AudioToolbox wasn't compared beyond its own files.

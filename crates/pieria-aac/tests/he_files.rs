@@ -266,8 +266,23 @@ fn parametric_stereo_matches_ffmpeg() {
         (0, 1),
     ]);
     let mut decoder = Decoder::from_config(&parse_audio_specific_config(&asc).unwrap()).unwrap();
-    let (shapes, _) = run(v2.len(), |i| block(&mut decoder, v2[i].1));
+    let (shapes, mono) = run(v2.len(), |i| block(&mut decoder, v2[i].1));
     assert!(shapes.iter().all(|s| *s == (44_100, 1, 2048)));
+    // ffmpeg's decode behind the same config, every fourth sample.
+    let want: Vec<f32> = read(&format!("{name}-ps0-ffmpeg.f32"))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| f32::from_le_bytes(*b))
+        .collect();
+    let ours: Vec<f32> = mono.iter().step_by(4).copied().collect();
+    assert_eq!(ours.len(), want.len());
+    let peak = want.iter().fold(0.0f32, |p, v| p.max(v.abs()));
+    let largest = ours
+        .iter()
+        .zip(&want)
+        .fold(0.0f32, |d, (a, b)| d.max((a - b).abs()));
+    assert!(peak > 0.1 && largest <= BOUND * peak, "{largest} of {peak}");
     // HE-AAC's mono file carries none.
     let data = read("at-he-mono-44k-chirp.aac");
     let (h, first) = frames(&data)[0];

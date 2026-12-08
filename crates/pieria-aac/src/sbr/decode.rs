@@ -154,7 +154,8 @@ impl Element {
     /// planar; `out` [`OUTPUT`] samples per channel, planar, two for [`Element::new_stereo`].
     /// A frame without SBR data, one whose data is refused (bytes that aren't SBR data
     /// included), and the frames after either until the next header give the core alone at
-    /// twice its rate.
+    /// twice its rate; with [`Element::new_stereo`], parametric stereo mixes the last frame
+    /// again on the core's subbands, nothing above them (`docs/observations/aac-ps-decode.md`).
     pub fn frame(&mut self, fill: Option<&[u8]>, core: &[f32], out: &mut [f32]) {
         let was_on = self.setup.is_some();
         self.ps_data = None;

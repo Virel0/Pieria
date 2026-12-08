@@ -121,11 +121,10 @@ impl Decoder {
     pub fn output_rate(&self) -> Option<u32> {
         match self.signal {
             Signal::Refuse | Signal::Ignore => Some(self.sample_rate),
-            Signal::FirstFrame => None,
-            // A stream refused after SBR started keeps the rate its blocks had.
-            Signal::Decode | Signal::Unsupported(_) => {
-                self.with_sbr.as_ref().map(|_| 2 * self.sample_rate)
-            }
+            // The only refusal of a whole stream, SBR with more than two channels, comes at
+            // the first frame, before any block.
+            Signal::FirstFrame | Signal::Unsupported(_) => None,
+            Signal::Decode => Some(2 * self.sample_rate),
         }
     }
 
