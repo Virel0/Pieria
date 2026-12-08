@@ -381,6 +381,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "vorbis_twins"
+path = "fuzz_targets/vorbis_twins.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "wavpack"
 path = "fuzz_targets/wavpack.rs"
 test = false

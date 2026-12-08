@@ -10,8 +10,22 @@ use crate::setup::invalid;
 
 impl Worker {
     /// Decodes `packet` into its windowed block in `out`, each channel's `n` samples together,
-    /// and gives `n`.
+    /// and gives `n`: with AVX2 where the processor has it (`crate::simd`), the same bits either
+    /// way.
     pub(crate) fn windowed(
+        &mut self,
+        codec: &Codec,
+        packet: &[u8],
+        out: &mut Vec<f32>,
+    ) -> Result<usize, Error> {
+        crate::simd::windowed(self, codec, packet, out)
+    }
+
+    /// [`Worker::windowed`] inlined into its caller, with the spectra, the floors, the residues
+    /// and the inverse MDCT, so that a caller compiled for wider instructions compiles all of it
+    /// for them: `crate::simd`'s twin.
+    #[inline(always)]
+    pub(crate) fn windowed_inlined(
         &mut self,
         codec: &Codec,
         packet: &[u8],
@@ -56,7 +70,7 @@ impl Worker {
             if silent || spectrum.iter().all(|&v| v == 0.0) {
                 time.fill(0.0);
             } else {
-                imdct.inverse(spectrum, time, &mut self.work);
+                imdct.inverse_inlined(spectrum, time, &mut self.work);
                 window(time, shape, &codec.slopes, short / 2);
             }
         }
@@ -100,6 +114,7 @@ impl State {
 
 /// Multiplies a block's samples by its window: zero before the left slope, the slope rising,
 /// one up to the right slope, the slope falling, zero after.
+#[inline(always)]
 fn window(time: &mut [f32], shape: Shape, slopes: &[Vec<f32>; 2], short_half: usize) {
     let slope = |len: usize| {
         let i = usize::from(len != short_half);

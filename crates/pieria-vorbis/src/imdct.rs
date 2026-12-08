@@ -56,8 +56,16 @@ impl Imdct {
         }
     }
 
-    /// Transforms the N/2 coefficients `input` into the N samples `output`.
+    /// Transforms the N/2 coefficients `input` into the N samples `output`: with AVX2 where the
+    /// processor has it (`crate::simd`), the same bits either way.
     pub fn inverse(&self, input: &[f32], output: &mut [f32], work: &mut Work) {
+        crate::simd::imdct(self, input, output, work);
+    }
+
+    /// [`Imdct::inverse`] inlined into its caller, with the FFT, so that a caller compiled for
+    /// wider instructions compiles all of it for them: `crate::simd`'s twin.
+    #[inline(always)]
+    pub(crate) fn inverse_inlined(&self, input: &[f32], output: &mut [f32], work: &mut Work) {
         let l = self.n / 4;
         work.re.resize(l, 0.0);
         work.im.resize(l, 0.0);
@@ -86,6 +94,7 @@ impl Imdct {
     /// the first stages, at places 4c to 4c + 3, takes the j = jc + 0, L/2, L/4 and 3L/4 where
     /// 4c is jc bit-reversed, jc below L/4; four jc in a row go side by side, so the rotation
     /// reads the input in order and only the groups' stores are scattered.
+    #[inline(always)]
     fn rotate_into_fft(&self, input: &[f32], work: &mut Work) {
         let m = self.n / 2;
         let quarter = self.n / 16;
@@ -148,6 +157,7 @@ fn transpose([a, b, c, d]: [Lanes; 4]) -> [Lanes; 4] {
 /// L = M/2, into the block's N = 4L samples, each output twice: y(n) = v(n + L) for n < L,
 /// -v(3L - 1 - n) for L <= n < 3L, and -v(n - 3L) after. Each quarter of the block, taken in
 /// pairs of samples, reads one k counting up and another counting down.
+#[inline(always)]
 fn unfold(even: &[f32], odd: &[f32], output: &mut [f32]) {
     let l = even.len();
     let h = l / 2;

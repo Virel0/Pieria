@@ -136,6 +136,7 @@ impl Floor1 {
     }
 
     /// Reads a packet's points for a channel into `ys` (Vorbis I, 7.2.3).
+    #[inline(always)]
     pub(crate) fn decode(
         &self,
         b: &mut Bits<'_>,
@@ -195,6 +196,7 @@ impl Floor1 {
 
     /// Multiplies `spectrum` by the curve through the points `ys` decoded (Vorbis I, 7.2.4),
     /// using the decibel table `db`.
+    #[inline(always)]
     pub(crate) fn apply(&self, ys: &[i32], spectrum: &mut [f32], db: &[f32; 256]) {
         let mut final_y = [0i32; MAX_POINTS];
         let mut used = [false; MAX_POINTS];
@@ -286,6 +288,7 @@ fn render_point(x0: i32, y0: i32, x1: i32, y1: i32, x: i32) -> i32 {
 /// less whole `adx`s, each of which took a step of `sy` instead of `base`), so a long line is
 /// cut into four runs whose first states are worked out that way, and the four are stepped side
 /// by side: the same points, without the wait.
+#[inline(always)]
 fn render_line(x0: i32, y0: i32, x1: i32, y1: i32, v: &mut [f32], db: &[f32; 256]) {
     let dy = y1 - y0;
     let adx = x1 - x0;
