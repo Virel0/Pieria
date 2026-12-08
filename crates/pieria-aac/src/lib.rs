@@ -14,8 +14,9 @@
 //! core's rate ([`sbr`]) when the setup signals it or, when the setup says nothing, the first
 //! frame carries it, as ffmpeg decides; a mono core then gives two channels
 //! (`docs/decisions/aac-he-signalling.md`), made by parametric stereo (HE-AACv2) where its SBR
-//! data carries it ([`ps`], `docs/decisions/aac-ps-decode.md`). SBR with more channels or a
-//! program configuration is refused as unsupported.
+//! data carries it ([`ps`], `docs/decisions/aac-ps-decode.md`), under a channel configuration
+//! or a program configuration of one single channel or one pair. SBR with more channels is
+//! refused as unsupported.
 //!
 //! - `docs/observations/aac-tables.md`: how each table was found ([`tables`]).
 //! - `docs/observations/aac-syntax.md`: the frames' layout.
@@ -45,6 +46,6 @@ pub mod tables;
 mod testing;
 mod tns;
 
-pub use decoder::{Decoder, Extensions, FRAME, extensions};
+pub use decoder::{Decoder, Extensions, FRAME, extensions, extensions_in};
 pub use pieria_core::audio::FloatBlock;
 pub use program::{Program, Speaker};

@@ -5,10 +5,10 @@
 use pieria_core::Error;
 use pieria_headers::aac::{AacConfig, AdtsHeader, SAMPLE_RATES, parse_audio_specific_config};
 
-use super::{Decoder, Signal, layout_of};
+use super::{Decoder, Signal, Slot, layout_of};
 use crate::bits::Bits;
 use crate::ics::Rate;
-use crate::program::Program;
+use crate::program::{Element, Program};
 use crate::sbr::{self, OUTPUT};
 use crate::spectrum::Noise;
 
@@ -55,6 +55,8 @@ impl Decoder {
             before: None,
             coupling: Vec::new(),
             given: false,
+            framed: false,
+            adts: false,
         };
         out.use_configuration();
         Ok(out)
@@ -64,11 +66,8 @@ impl Decoder {
     /// makes it, laid out by the program configuration the config carries when its channel
     /// configuration is 0.
     pub fn from_audio_specific_config(config: &[u8]) -> Result<Self, Error> {
-        let mut out = Self::from_config(&parse_audio_specific_config(config)?)?;
-        if let Some(program) = Program::from_audio_specific_config(config)? {
-            out.set_program(program);
-        }
-        Ok(out)
+        let program = Program::from_audio_specific_config(config)?;
+        Self::laid_out(&parse_audio_specific_config(config)?, program)
     }
 
     /// A decoder for a stream known to carry SBR (HE-AAC): `sample_rate` the core's,
@@ -81,7 +80,7 @@ impl Decoder {
     /// stream entered between headers gives two channels the same until one, as ffmpeg does.
     pub fn new_sbr(sample_rate: u32, configuration: u8) -> Result<Self, Error> {
         let mut out = Self::new(sample_rate, configuration)?;
-        out.start_sbr(configuration == 1)?;
+        out.start_sbr(true)?;
         Ok(out)
     }
 
@@ -93,16 +92,24 @@ impl Decoder {
     /// and otherwise decoded if the first frame carries it. Refused: SBR to a rate other than
     /// twice the core's, and object types other than AAC LC.
     pub fn from_config(config: &AacConfig) -> Result<Self, Error> {
+        Self::laid_out(config, None)
+    }
+
+    /// [`Decoder::from_config`], laid out by `program` before SBR starts.
+    fn laid_out(config: &AacConfig, program: Option<Program>) -> Result<Self, Error> {
         if config.object_type != 2 {
             return Err(unsupported("an AAC object type other than LC"));
         }
         let mut out = Self::new(config.sample_rate, config.channel_configuration)?;
+        if let Some(program) = program {
+            out.set_program(program);
+        }
         match config.sbr {
             Some(true) => {
                 if config.sbr_sample_rate != config.sample_rate.checked_mul(2) {
                     return Err(unsupported("SBR to a rate other than twice the core's"));
                 }
-                out.start_sbr(out.configuration == 1 && (config.ps || !config.ps_extension))?;
+                out.start_sbr(config.ps || !config.ps_extension)?;
             }
             Some(false) => out.signal = Signal::Ignore,
             None => out.signal = Signal::FirstFrame,
@@ -124,15 +131,14 @@ impl Decoder {
         Ok(out)
     }
 
-    /// Turns SBR on, giving a mono core's output as two channels with `stereo`. Refused with
-    /// a program configuration, from the setup or the deciding frame.
-    fn start_sbr(&mut self, stereo: bool) -> Result<(), Error> {
-        if self.configuration == 0 || self.program.is_some() {
-            return Err(self.refuse("SBR with a program configuration"));
-        }
-        if !(1..=2).contains(&self.configuration) {
-            return Err(self.refuse("SBR with more than two channels"));
-        }
+    /// Turns SBR on for a layout of one single channel or one pair, a program configuration's
+    /// as a channel configuration's, giving a mono core's output as two channels with `two`.
+    fn start_sbr(&mut self, two: bool) -> Result<(), Error> {
+        let pair = match self.sbr_core() {
+            Ok(pair) => pair,
+            Err(what) => return Err(self.refuse(what)),
+        };
+        let stereo = two && !pair;
         let index = SAMPLE_RATES
             .iter()
             .position(|&r| r == self.sample_rate)
@@ -140,10 +146,10 @@ impl Decoder {
         self.with_sbr = Some(if stereo {
             sbr::Element::new_stereo(index)
         } else {
-            sbr::Element::new(index, self.configuration == 2)
+            sbr::Element::new(index, pair)
         });
         self.stereo = stereo;
-        let channels = usize::from(self.configuration) + usize::from(stereo);
+        let channels = 1 + usize::from(pair) + usize::from(stereo);
         self.sbr_out = vec![0.0; channels * OUTPUT];
         self.signal = Signal::Decode;
         Ok(())
@@ -156,7 +162,45 @@ impl Decoder {
             self.signal = Signal::Ignore;
             return Ok(());
         }
-        self.start_sbr(self.configuration == 1)
+        self.start_sbr(true)
+    }
+
+    /// Whether the layout SBR is decoded with is one pair rather than one single channel; or
+    /// why SBR isn't decoded with it: the fill elements' place with more channels wasn't
+    /// observed, and coupling channels with SBR weren't measured.
+    fn sbr_core(&self) -> Result<bool, &'static str> {
+        if !self.coupling.is_empty() {
+            return Err("SBR with coupling channels");
+        }
+        match self.layout.as_slice() {
+            [one] if one.element == Element::Single => Ok(false),
+            [one] if one.element == Element::Pair => Ok(true),
+            [] => Err("SBR before a program configuration gives the channels"),
+            _ => Err("SBR with more than two channels, or a low-frequency channel"),
+        }
+    }
+
+    /// Whether the frame being decoded, with SBR decoded, changed the layout in a way SBR can't
+    /// go on through, and why. ffmpeg's output went on unchanged through a program naming
+    /// the same kind of element.
+    pub(super) fn sbr_layout_change(&self) -> Option<&'static str> {
+        let before = self.before.as_ref()?;
+        let kinds = |slots: &[Slot]| slots.iter().map(|s| s.element).collect::<Vec<_>>();
+        (kinds(before.layout()) != kinds(&self.layout) || !self.coupling.is_empty())
+            .then_some("SBR with a program configuration that changes the channels")
+    }
+
+    /// Why a frame with a program of its own can't be decoded with SBR as ffmpeg decodes it: in
+    /// ADTS under configuration 1, whose next header lays the frames out by the configuration
+    /// again, ffmpeg's output of a mono core went wrong for the next two frames
+    /// (`docs/observations/aac-program-config.md`). Raw frames, and ADTS frames without a
+    /// program, decode on.
+    pub(super) fn adts_mono_program(&self) -> Option<&'static str> {
+        let sbr =
+            self.with_sbr.is_some() || (self.signal == Signal::FirstFrame && self.sbr_count > 0);
+        let mono = sbr && matches!(self.sbr_core(), Ok(false));
+        (self.adts && self.framed && mono && self.configuration != 0)
+            .then_some("SBR with a program configuration in a frame of a mono ADTS stream")
     }
 
     /// Refuses this frame and every one after it, for `what`.
@@ -181,7 +225,21 @@ pub struct Extensions {
 /// or setup it doesn't read, which with configuration 0 includes a frame without its own
 /// program configuration.
 pub fn extensions(sample_rate: u32, configuration: u8, frame: &[u8]) -> Option<Extensions> {
+    extensions_in(None, sample_rate, configuration, frame)
+}
+
+/// [`extensions`] for a frame laid out by `program`, the program configuration of its
+/// stream's config, unless the frame brings its own.
+pub fn extensions_in(
+    program: Option<&Program>,
+    sample_rate: u32,
+    configuration: u8,
+    frame: &[u8],
+) -> Option<Extensions> {
     let mut decoder = Decoder::new(sample_rate, configuration).ok()?;
+    if let Some(program) = program {
+        decoder.set_program(program.clone());
+    }
     decoder.read_frame(&mut Bits::new(frame)).ok()?;
     let Some(fill) = decoder.sbr.get(..decoder.sbr_count).and_then(|f| f.first()) else {
         return Some(Extensions {
@@ -190,7 +248,8 @@ pub fn extensions(sample_rate: u32, configuration: u8, frame: &[u8]) -> Option<E
         });
     };
     let data = fill.bytes.get(..fill.len).unwrap_or_default();
-    let parametric_stereo = if configuration == 1 {
+    let mono = matches!(decoder.layout.as_slice(), [one] if one.element == Element::Single);
+    let parametric_stereo = if mono {
         let index = SAMPLE_RATES.iter().position(|&r| r == sample_rate)?;
         let payload = sbr::read(data, false, index, &mut None).ok();
         payload.map(|p| sbr::extension(data, &p) == Some(sbr::PARAMETRIC_STEREO))

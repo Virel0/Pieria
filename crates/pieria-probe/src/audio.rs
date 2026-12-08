@@ -101,8 +101,8 @@ fn aac_details(private: &[u8], frames: &[&[u8]]) -> Option<Audio> {
     let program = pieria_aac::Program::from_audio_specific_config(private)
         .ok()
         .flatten();
-    let channels = program.map(|p| p.channels() as u8).or(c.channels);
-    config_details(aac::AacConfig { channels, ..c }, frames)
+    let channels = program.as_ref().map(|p| p.channels() as u8).or(c.channels);
+    config_details(aac::AacConfig { channels, ..c }, program.as_ref(), frames)
 }
 
 /// AAC in LATM, from its elements (`frames`, each with its config's presence bit): the config
@@ -136,12 +136,17 @@ fn latm_details(private: Option<&[u8]>, frames: &[&[u8]]) -> Option<Audio> {
         let factor = if higher { 2 } else { 1 };
         audio.sbr_sample_rate = audio.sample_rate.checked_mul(factor);
     }
-    config_details(audio, &raw)
+    config_details(audio, None, &raw)
 }
 
 /// AAC's details from its AudioSpecificConfig `c` and its first raw frames.
-fn config_details(c: aac::AacConfig, frames: &[&[u8]]) -> Option<Audio> {
+fn config_details(
+    c: aac::AacConfig,
+    program: Option<&pieria_aac::Program>,
+    frames: &[&[u8]],
+) -> Option<Audio> {
     let first = first_frame(
+        program,
         c.sample_rate,
         c.channel_configuration,
         frames.iter().copied(),
@@ -183,7 +188,7 @@ fn adts_details(frames: &[&[u8]]) -> Option<Audio> {
             == (h.object_type, h.sample_rate, h.channel_configuration);
         f.get(g.header_size..g.frame_length).filter(|_| like)
     });
-    let first = first_frame(h.sample_rate, h.channel_configuration, raw.clone());
+    let first = first_frame(None, h.sample_rate, h.channel_configuration, raw.clone());
     // Configuration 0: the program configuration the first frame starts with, as ffmpeg's
     // encoder writes it, gives the channels.
     let channels = h.channels.or_else(|| {
@@ -204,15 +209,17 @@ fn adts_details(frames: &[&[u8]]) -> Option<Audio> {
     aac_audio(h.object_type, h.sample_rate, channels, sbr)
 }
 
-/// What the first of `frames` the decoder reads carries; None if it reads none of them.
+/// What the first of `frames` the decoder reads carries, laid out by `program`, the config's
+/// program configuration where it has one; None if it reads none of them.
 fn first_frame<'a>(
+    program: Option<&pieria_aac::Program>,
     rate: u32,
     configuration: u8,
     frames: impl IntoIterator<Item = &'a [u8]>,
 ) -> Option<pieria_aac::Extensions> {
     frames
         .into_iter()
-        .find_map(|f| pieria_aac::extensions(rate, configuration, f))
+        .find_map(|f| pieria_aac::extensions_in(program, rate, configuration, f))
 }
 
 /// What's known of an AAC stream's SBR: whether it's there, the output rate its setup gives,

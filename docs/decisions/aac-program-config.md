@@ -32,11 +32,22 @@ configuration, from the AudioSpecificConfig or from a frame, as ffmpeg decodes t
 - **Changes.** The n-th element of each kind keeps the transform overlap the n-th element of
   that kind left, kept while a layout lacks it, as ffmpeg keeps it. The decoder's blocks change
   their channel count with the program.
-- **Not decoded with a program:** SBR. ffmpeg decodes HE-AAC with a program, in a config or
-  in frames, so Pieria refuses the stream as unsupported, for a host to hand on: at the frame
-  that decides SBR when a program is in force, and at a frame that decodes whole with a program
-  of its own once SBR is decoded. A frame that doesn't decode is damage, stepped over. The
-  probe describes such a stream as ffprobe does.
+- **SBR** is decoded under a program of one single channel or one pair, in a config or in
+  frames, as under configuration 1 or 2: ffmpeg's samples were the same. A mono core gives two
+  channels, the front pair, as ffmpeg names them stereo. SBR starts only once a layout says
+  which: a config that signals SBR with configuration 0 and no program is refused, and an
+  ADTS stream's first frame decides with its own program. A later program that names the
+  same kind of element lets SBR go on, as ffmpeg's output went on. Refused as unsupported,
+  for a host to hand on: SBR under a program of more elements, and, once SBR is decoded, a
+  frame that decodes whole with a program that changes the kind of element. So is the frame
+  that brings a program in an ADTS stream of a mono core under configuration 1: ffmpeg's
+  samples went wrong for the frames after it, where the next header laid them out by the
+  configuration again. Raw frames, and ADTS frames without a program, decode on. SBR starts
+  only once nothing else in its first frame can fail: a frame that doesn't decode is damage,
+  stepped over with the layout and SBR as they were, whatever program it seems to hold, so the
+  block size never disagrees with the layout. The probe reads a config's first frame by the
+  config's program, and describes such streams as ffprobe does, but for parametric stereo
+  (`aac-he-signalling.md`).
 
 Why: Melete's jobs ran on ffmpeg, and its encoder writes a program for 2.1, quad, hexagonal,
 6.1, 7.1 (wide) and octagonal, in MP4 and Matroska configs and in the first ADTS frame, so

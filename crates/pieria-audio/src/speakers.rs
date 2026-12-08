@@ -181,5 +181,38 @@ pub(crate) fn unknown(channels: u8) -> Vec<u32> {
     vec![0; usize::from(channels)]
 }
 
+/// Sets `speakers` to those of the `channels` channels the AAC decoder's last frame gave, when
+/// they changed: a program configuration's, or the channel configuration's, where HE-AAC
+/// decodes a mono core to two channels, the same: they're the front pair, under a program of
+/// one single channel too, as ffmpeg names them.
+pub(crate) fn aac_decoded(decoder: &pieria_aac::Decoder, channels: u8, out: &mut Vec<u32>) {
+    if let Some(program) = decoder
+        .program()
+        .filter(|p| p.channels() == usize::from(channels))
+    {
+        let wanted = aac_program(program.speakers());
+        if !out.iter().copied().eq(wanted.clone()) {
+            out.clear();
+            out.extend(wanted);
+        }
+        return;
+    }
+    let mono = decoder.program().is_some_and(|p| p.channels() == 1);
+    let order = match (decoder.configuration(), channels) {
+        (1, 2) => aac(2),
+        (0, 2) if mono => aac(2),
+        (c, n) => Some(aac(c))
+            .filter(|o| o.len() == usize::from(n))
+            .unwrap_or(&[]),
+    };
+    if order.is_empty() {
+        if out.len() != usize::from(channels) || out.iter().any(|&s| s != 0) {
+            *out = unknown(channels);
+        }
+    } else if out.as_slice() != order {
+        *out = order.to_vec();
+    }
+}
+
 #[cfg(test)]
 mod tests;

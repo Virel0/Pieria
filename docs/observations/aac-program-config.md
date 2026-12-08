@@ -127,6 +127,29 @@ ADTS with configuration 2 and a stereo program in frame 3, or configuration 0 an
 frame: ffprobe gave each HE-AAC, 48000 Hz, two channels, as for the frames under configuration
 2, and ffmpeg decoded all 11 frames.
 
+`he_program_measure.py` compared ffmpeg's samples, frame by frame, with its decode of the same
+files without a program: AudioToolbox's stereo file, its mono file (a 22050 Hz core) and its
+HE-AACv2 file (a mono core with parametric stereo), the last two behind a program of one single
+channel. Each gave the same samples, two channels a frame, with the program:
+
+- in a Matroska config of configuration 0, in AAC LC's form and in object type 5's;
+- in every ADTS frame, and in the first alone, under configuration 0;
+- in the first frame, then one naming tag 1 from frame 3, whose elements took tag 1.
+
+A program in frame 3 of the ADTS stream with its channel configuration gave the same samples
+for the stereo file. For the two mono files it didn't. In the mono file the right channel alone
+differed, by up to 0.6, in the two frames ffmpeg gave after it. In the HE-AACv2 file the
+samples differed by up to 0.6 in those two frames, and the difference fell to 6e-9 over the
+next five. With the program in frame 0 alone, the mono file's samples differed by up to 1e-5
+in frames 1 and 2, and the HE-AACv2 file's by up to 0.1 in frames 2 and 3. The same frames as
+Matroska's raw frames under configuration 1, with the program in frame 0 or frame 3, gave
+the same samples as without it: the difference comes with ADTS, whose next header lays the
+frames out by the configuration again.
+
+With a silent single before the stereo file's pair, under a program listing both, ffmpeg gave
+three channels a frame. With the stereo file's frames under a stereo program, then the mono
+file's under a program of one single from frame 3, it gave two channels throughout.
+
 ## What a decoder keeps when the layout changes
 
 The transform's overlap carries a frame's second half into the next. Crafted streams changed

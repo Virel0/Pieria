@@ -145,7 +145,7 @@ fn raw_frames_step_over_damage_that_reads_as_programs() {
 }
 
 #[test]
-fn he_aac_steps_over_damage_but_refuses_a_whole_frames_program() {
+fn he_aac_steps_over_damage_but_refuses_a_whole_frames_change_of_channels() {
     let clean = frames("at-he-stereo-48k-clicks.aac");
     let header = parse_adts(&adts(&clean[0].0, &clean[0].1)).unwrap();
     // Frame 5 damaged to an empty program.
@@ -159,10 +159,22 @@ fn he_aac_steps_over_damage_but_refuses_a_whole_frames_program() {
         10
     );
     assert_eq!(d.refusal(), None);
-    // A stereo program before frame 3's own elements, which decode by it: a stream's program
-    // with SBR, which ffmpeg decodes and Pieria doesn't, refused from there on.
+    // A stereo program before frame 3's own elements, which decode by it: SBR goes on, as
+    // ffmpeg's output does.
     let mut with_program = clean.clone();
     with_program[3].1 = splice(&clean[3].1, 0, |w| program(w, true, &[(1, 0)], 6));
+    let mut d = Decoder::from_adts(&header).unwrap();
+    let got = decode_each(&mut d, &with_program, true);
+    assert!(got.iter().all(|r| r.as_ref().ok() == Some(&2)), "{got:?}");
+    assert_eq!(d.refusal(), None);
+    // A program of a single and the pair there, with a silent single: the channels change
+    // under SBR, which isn't decoded with more than one element, so the stream is refused
+    // from there on.
+    let mut with_program = clean.clone();
+    with_program[3].1 = splice(&clean[3].1, 0, |w| {
+        program(w, true, &[(0, 0), (1, 0)], 6);
+        w.put(0, 3).put(0, 4).long(100, 0, 0, 0).put(0, 3);
+    });
     let mut d = Decoder::from_adts(&header).unwrap();
     let got = decode_each(&mut d, &with_program, true);
     assert!(
@@ -170,7 +182,10 @@ fn he_aac_steps_over_damage_but_refuses_a_whole_frames_program() {
         "{got:?}"
     );
     assert!(got[3..].iter().all(unsupported), "{got:?}");
-    assert_eq!(d.refusal(), Some("SBR with a program configuration"));
+    assert_eq!(
+        d.refusal(),
+        Some("SBR with a program configuration that changes the channels")
+    );
     // The blocks given before keep their rate.
     assert_eq!(d.output_rate(), Some(48_000));
 }
@@ -189,7 +204,10 @@ fn sbr_with_a_program_in_the_deciding_frame_is_refused() {
     let mut d = Decoder::from_audio_specific_config(&[0x12, 0x90]).unwrap();
     let got = d.decode(&frame).map(|b| b.channels);
     assert!(unsupported(&got), "{got:?}");
-    assert_eq!(d.refusal(), Some("SBR with a program configuration"));
+    assert_eq!(
+        d.refusal(),
+        Some("SBR with more than two channels, or a low-frequency channel")
+    );
     let block = d.block();
     assert_eq!(block.samples.len(), block.len * usize::from(block.channels));
 }

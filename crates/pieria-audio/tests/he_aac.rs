@@ -205,3 +205,63 @@ fn matroskas_codec_delay_counts_at_the_tracks_rate() {
     let (rate, _, channels) = decode(&data).unwrap();
     assert_eq!((rate, channels[0].len()), (44_100, 27_616));
 }
+
+#[test]
+fn a_program_of_one_channel_or_pair_decodes_as_ffmpeg_decodes_it() {
+    // AudioToolbox's HE-AAC in ADTS with configuration 0, each frame led by a program of its
+    // one element: a pair at 24000 Hz, a single at 22050 Hz, tag 0, nothing else. ffmpeg
+    // decodes them to the samples it decodes the files to, as stereo.
+    let programs = [
+        (
+            "at-he-stereo-48k-clicks",
+            [0xA0, 0xB0, 0x80, 0x00, 0x04, 0x00, 0x00],
+        ),
+        (
+            "at-he-mono-44k-chirp",
+            [0xA0, 0xB8, 0x80, 0x00, 0x00, 0x00, 0x00],
+        ),
+    ];
+    for (name, program) in programs {
+        let data = std::fs::read(aac_files(&format!("{name}.aac"))).unwrap();
+        let mut stream = Vec::new();
+        let mut at = 0;
+        while at < data.len() {
+            let n = usize::from(data[at + 3] & 3) << 11
+                | usize::from(data[at + 4]) << 3
+                | usize::from(data[at + 5] >> 5);
+            let mut header = data[at..at + 7].to_vec();
+            let length = n + program.len();
+            header[2] &= 0xFE;
+            header[3] = (header[3] & 0x3C) | (length >> 11) as u8;
+            header[4] = (length >> 3) as u8;
+            header[5] = (header[5] & 0x1F) | ((length & 7) << 5) as u8;
+            stream.extend(header);
+            stream.extend(program);
+            stream.extend(&data[at + 7..at + n]);
+            at += n;
+        }
+        let want: Vec<f32> = std::fs::read(aac_files(&format!("{name}-ffmpeg.f32")))
+            .unwrap()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
+            .collect();
+        let peak = want.iter().fold(0.0f32, |p, v| p.max(v.abs()));
+        let (_, speakers, channels) = decode(&stream).unwrap();
+        // One single's two channels are the front pair, as ffmpeg names them stereo.
+        assert_eq!(speakers, [L, R], "{name}");
+        assert_eq!(2 * channels[0].len(), want.len(), "{name}");
+        let largest = want
+            .chunks(2)
+            .enumerate()
+            .flat_map(|(i, pair)| {
+                [
+                    (pair[0] - channels[0][i]).abs(),
+                    (pair[1] - channels[1][i]).abs(),
+                ]
+            })
+            .fold(0.0f32, f32::max);
+        assert!(largest <= 1e-5 * peak, "{name}: {largest}");
+    }
+}
