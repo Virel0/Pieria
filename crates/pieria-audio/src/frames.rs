@@ -4,10 +4,12 @@
 use std::ops::ControlFlow;
 
 use pieria_core::{Error, Limits};
+use pieria_headers::latm::StreamMuxConfig;
 use pieria_headers::opus::OpusConfig;
 use pieria_pcm::Audio;
 use pieria_pcm::tracks::BluRayDecoder;
 
+use crate::latm::Latm;
 use crate::sink::Sink;
 use crate::speakers;
 
@@ -44,11 +46,12 @@ pub(crate) enum Frames {
     WavPack(Box<pieria_wavpack::Decoder>, u16, Option<(u32, Vec<u32>)>),
 }
 
-/// An AAC stream's decoder, once made, whether its frames are ADTS, and the speakers of its
-/// channels.
+/// An AAC stream's decoder, once made, whether its frames are ADTS, its LATM elements if it's
+/// in LATM, and the speakers of its channels.
 pub(crate) struct AacFrames {
     decoder: Option<pieria_aac::Decoder>,
     adts: bool,
+    latm: Option<Latm>,
     speakers: Vec<u32>,
 }
 
@@ -103,6 +106,18 @@ impl Frames {
         Self::Aac(Box::new(AacFrames {
             decoder: None,
             adts: true,
+            latm: None,
+            speakers: Vec::new(),
+        }))
+    }
+
+    /// A decoder of AAC in LOAS frames, made from the first config: `config`, given ahead of
+    /// the frames, or the first they carry.
+    pub(crate) fn latm(config: Option<StreamMuxConfig>) -> Self {
+        Self::Aac(Box::new(AacFrames {
+            decoder: None,
+            adts: false,
+            latm: Some(Latm::new(config)),
             speakers: Vec::new(),
         }))
     }
@@ -115,6 +130,7 @@ impl Frames {
             speakers: speakers::aac(decoder.configuration()),
             decoder: Some(decoder),
             adts: false,
+            latm: None,
         })))
     }
 
@@ -265,13 +281,25 @@ impl Frames {
     }
 }
 
-/// Decodes an AAC frame, making the decoder from the first ADTS header, and sends it on.
+/// Decodes an AAC frame, making the decoder from the first ADTS header or LATM config, and
+/// sends it on.
 fn aac(frames: &mut AacFrames, data: &[u8], sink: &mut Sink<'_, '_>) -> Result<Sent, Error> {
     let AacFrames {
         decoder,
         adts,
+        latm,
         speakers,
     } = frames;
+    let (data, taken) = match latm {
+        Some(latm) => {
+            let (payload, taken, made) = latm.frame(data, decoder)?;
+            if let (true, Some(d)) = (made, decoder.as_ref()) {
+                *speakers = speakers::aac(d.configuration());
+            }
+            (payload, Some(taken))
+        }
+        None => (data, None),
+    };
     let decoder = match decoder {
         Some(d) => d,
         None => {
@@ -284,7 +312,9 @@ fn aac(frames: &mut AacFrames, data: &[u8], sink: &mut Sink<'_, '_>) -> Result<S
     let decoded = if *adts {
         decoder.decode_adts(data)
     } else {
-        decoder.decode(data).map(|block| (block, data.len()))
+        decoder
+            .decode(data)
+            .map(|block| (block, taken.unwrap_or(data.len())))
     };
     let failed = match decoded {
         Ok((block, used)) => {

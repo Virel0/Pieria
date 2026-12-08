@@ -1,6 +1,6 @@
 Decision: A transport stream's codecs are named from free sources only. Stream types that ITU-T
 H.222.0 assigns (table 2-34) name their codec: MPEG-1 and MPEG-2 video, MPEG-4 Part 2, H.264,
-HEVC, and AAC in ADTS. A registration descriptor names Opus or HEVC by its format identifier.
+HEVC, AAC in ADTS (0x0F) and AAC in LATM (0x11, named apart as ffprobe names it, `aac-latm.md`). A registration descriptor names Opus or HEVC by its format identifier.
 DTS-UHD is named by its descriptor (ETSI TS 103 491, annex C). On private data (type 0x06),
 DVB's descriptors name DVB subtitles, AC-3, E-AC-3, DTS and AAC (ETSI EN 300 468 v1.18.1, tables
 12 and 109). Every other stream type, Blu-ray's private ones and DVB's private data among them,

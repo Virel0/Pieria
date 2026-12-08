@@ -166,6 +166,46 @@ PY
 make aac-he-5.1.aac 0.5 48000 5.1 "$surround" -c:a aac_at -profile:a 4 -b:a 96k
 make pcm.mp4 0.5 8000 stereo "$stereo" -c:a pcm_s16le
 
+# AAC in LATM. From ffmpeg's encoder in a transport stream (stream type 0x11), and copied into
+# Matroska, which ffmpeg writes as an A_MS/ACM track: the same frames as aac.ts, which ffmpeg
+# decodes to the same samples, as the first check below makes sure of. Then pieria-aac's test
+# files put into LOAS frames by latm.py, with the config choices docs/observations/aac-latm.md
+# tried, carried by ffmpeg into transport streams and Matroska. ffmpeg decodes each to exactly
+# the samples it decodes the ADTS file to, as the second check makes sure of, so that file's
+# whole decode by ffmpeg is the reference. The exception is the subframes file, of which ffmpeg
+# decodes one frame.
+make aac-latm.ts 0.5 44100 stereo "$stereo" -c:a aac -b:a 64k -mpegts_flags latm
+ffmpeg $quiet -i aac-latm.ts -c copy aac-latm.mka
+for file in aac-latm.ts aac-latm.mka; do
+  ffmpeg -v error -i aac.ts -f f32le - > want.f32
+  ffmpeg -v error -i "$file" -f f32le - > got.f32
+  cmp -s want.f32 got.f32 || { echo "ffmpeg decodes $file unlike aac.ts"; exit 1; }
+done
+rm want.f32 got.f32
+aac=../../../pieria-aac/tests/files
+latm() {
+  out=$1 source=$2
+  shift 2
+  python3 latm.py "$aac/$source.aac" latm.latm "$@"
+  ffmpeg $quiet -f loas -i latm.latm -c copy "$out"
+  rm latm.latm
+  if [ "$source" != ff-stereo-44k-clicks ]; then
+    ffmpeg -v error -i "$aac/$source.aac" -f f32le - > want.f32
+    ffmpeg -v error -i "$out" -f f32le - > got.f32
+    cmp -s want.f32 got.f32 || { echo "ffmpeg decodes $out unlike $source.aac"; exit 1; }
+    rm want.f32 got.f32
+  fi
+}
+latm latm-he-v1.ts at-he-stereo-48k-clicks version=1 asc_pad=5 every=4 late=2 other=16 \
+  crc=1 short=2
+latm latm-he-explicit.mka at-he-stereo-48k-clicks explicit=3 every=3
+latm latm-hev2-fixed.ts at-hev2-stereo-44k-sine fixed=1
+latm latm-he-mono.ts at-he-mono-44k-chirp late=1 every=5
+latm latm-he-mono.mka at-he-mono-44k-chirp late=1 every=5
+latm latm-lc.ts ff-mono-8k-sine version=1 every=2
+latm latm-subframes.ts ff-stereo-44k-clicks subframes=1
+ffmpeg $quiet -i "$aac/ff-mono-8k-sine.aac" -f f32le latm-lc-ffmpeg.f32
+
 # One line per file Pieria decodes: its name; the samples per channel ffmpeg decodes, which
 # its filters are fed; and its ebur128 filter's integrated loudness (LUFS), true peak and sample
 # peak (fractions of full scale).

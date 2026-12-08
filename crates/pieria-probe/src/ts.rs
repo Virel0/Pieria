@@ -2,14 +2,15 @@
 //! the program maps and each stream's first PES packets, and its timing from their
 //! presentation times.
 //!
-//! A stream's codec comes from its stream type where ITU-T H.222.0 names one, MPEG audio's with
-//! the layer its first frame header gives. Other types, as Blu-ray's private ones and DVB's
-//! private data, are told by their first packets, each codec by its own specification's sync
-//! word and header, or by a registration descriptor's format identifier. What can't be told so
-//! is named by its stream type, for the fallback to read.
+//! A stream's codec comes from its stream type where ITU-T H.222.0 names one (0x11 AAC in LATM,
+//! described from its LOAS frames), MPEG audio's with the layer its first frame header gives.
+//! Other types, as Blu-ray's private ones and DVB's private data, are told by their first
+//! packets, each codec by its own specification's sync word and header, or by a registration
+//! descriptor's format identifier. What can't be told so is named by its stream type, for the
+//! fallback to read.
 
 use pieria_core::{Error, Limits, Source};
-use pieria_headers::{ac3, dolby_vision, dts, dts_hd, dts_uhd, nal, truehd};
+use pieria_headers::{ac3, dolby_vision, dts, dts_hd, dts_uhd, latm, nal, truehd};
 use pieria_ts::{Payload, Stream as TsStream, TransportStream};
 
 use crate::mkv::{bit_rate, snap};
@@ -157,6 +158,17 @@ fn describe(ts: &TransportStream, s: &TsStream, own: &[&Payload]) -> Vec<(Codec,
             }
             vec![(codec, Details::Audio(a))]
         }
+        Codec::AacLatm => {
+            // LATM's elements from its LOAS frames, from all the first packets, as for ADTS.
+            let data: Vec<u8> = own.iter().flat_map(|p| p.data.iter().copied()).collect();
+            let elements: Vec<&[u8]> = latm::loas_elements(&data).collect();
+            let mut a = audio::audio(&codec, audio::Setup::None, &elements, none());
+            if dvb::he_aac_v2(s) {
+                a.profile = Some(AudioProfile::HeAacV2);
+                a.channels = Some(2);
+            }
+            vec![(codec, Details::Audio(a))]
+        }
         Codec::DvbSub => vec![(codec, Details::Subtitle(Subtitle { text: false }))],
         _ => vec![(codec, Details::Other)],
     }
@@ -193,6 +205,7 @@ fn codec(ts: &TransportStream, s: &TsStream, own: &[&Payload]) -> Codec {
         0x02 => return Codec::Mpeg2Video,
         0x0F => return Codec::Aac,
         0x10 => return Codec::Mpeg4Part2,
+        0x11 => return Codec::AacLatm,
         0x1B => return Codec::H264,
         0x24 => return Codec::Hevc,
         _ => {}

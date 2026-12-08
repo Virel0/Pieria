@@ -32,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [aac, ac3, ac3_encode, ac3_threads, alac, alac_encode, audio, bit_reader, compress, core, dolby_vision_rpu, downmix, dts, flac, flac_encode, flac_simd, flac_threads, headers, inflate, loudness, mkv, mp3, mp3_encode, mp3_twins, mp4, ogg, opus_celt, opus_containers, opus_packet, opus_range, opus_silk, opus_threads, opus_twins, pcm, probe, ps, remux, resample, sbr, silence, subs, ts, vorbis, wavpack]
+        target: [aac, ac3, ac3_encode, ac3_threads, alac, alac_encode, audio, bit_reader, compress, core, dolby_vision_rpu, downmix, dts, flac, flac_encode, flac_simd, flac_threads, headers, inflate, latm, loudness, mkv, mp3, mp3_encode, mp3_twins, mp4, ogg, opus_celt, opus_containers, opus_packet, opus_range, opus_silk, opus_threads, opus_twins, pcm, probe, ps, remux, resample, sbr, silence, subs, ts, vorbis, wavpack]
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -67,7 +67,7 @@ jobs:
         # The probe has none of its own, so it starts from the files of the crates it reads with;
         # the FLAC and ALAC encoders start from their crates' files, read as PCM, for long
         # inputs at once; the Opus containers target from the audio tests' Opus files.
-        if: contains(fromJSON('["aac", "alac", "alac_encode", "audio", "ac3", "dts", "flac", "flac_encode", "headers", "inflate", "mkv", "mp3", "mp4", "ogg", "opus_containers", "pcm", "probe", "remux", "subs", "ts", "vorbis", "wavpack"]'), matrix.target)
+        if: contains(fromJSON('["aac", "alac", "alac_encode", "audio", "ac3", "dts", "flac", "flac_encode", "headers", "inflate", "latm", "mkv", "mp3", "mp4", "ogg", "opus_containers", "pcm", "probe", "remux", "subs", "ts", "vorbis", "wavpack"]'), matrix.target)
         env:
           TARGET: ${{ matrix.target }}
         run: |
@@ -82,6 +82,9 @@ jobs:
             cp crates/pieria-flac/tests/files/*.flac fuzz/corpus/flac_encode/
           elif [ "$TARGET" = alac_encode ]; then
             cp crates/pieria-alac/tests/files/*.m4a fuzz/corpus/alac_encode/
+          elif [ "$TARGET" = latm ]; then
+            cp crates/pieria-audio/tests/files/aac-latm.* crates/pieria-audio/tests/files/latm-*.ts \
+              crates/pieria-audio/tests/files/latm-*.mka fuzz/corpus/latm/
           elif [ "$TARGET" = opus_containers ]; then
             cp crates/pieria-audio/tests/files/*.opus crates/pieria-audio/tests/files/opus-5.1.ts fuzz/corpus/opus_containers/
           else

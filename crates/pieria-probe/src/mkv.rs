@@ -2,7 +2,7 @@
 //! default edition's chapters and its attachments.
 
 use pieria_core::{Error, Limits, Source};
-use pieria_headers::{aac, dolby_vision};
+use pieria_headers::{aac, dolby_vision, latm};
 use pieria_mkv::{Interlacing, Matroska, Track, TrackKind};
 
 use crate::report::{
@@ -24,8 +24,7 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
         .tracks
         .iter()
         .filter(|t| {
-            matches!(t.kind, TrackKind::Video | TrackKind::Audio)
-                || needs_frames(&Codec::from_matroska(&t.codec_id))
+            matches!(t.kind, TrackKind::Video | TrackKind::Audio) || needs_frames(&codec(t))
         })
         .map(|t| t.number)
         .collect();
@@ -33,7 +32,7 @@ pub(crate) fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<R
     let (aac, others): (Vec<u64>, Vec<u64>) = wanted.into_iter().partition(|&n| {
         mkv.tracks
             .iter()
-            .any(|t| t.number == n && Codec::from_matroska(&t.codec_id) == Codec::Aac)
+            .any(|t| t.number == n && matches!(codec(t), Codec::Aac | Codec::AacLatm))
     });
     let mut frames = Vec::new();
     for (tracks, count) in [(others, FRAMES), (aac, aac::SBR_FRAMES)] {
@@ -93,8 +92,17 @@ fn needs_frames(codec: &Codec) -> bool {
     )
 }
 
+/// A track's codec: its codec ID's, or AAC in LATM for an `A_MS/ACM` track whose format tag
+/// is ffmpeg's for LATM.
+fn codec(t: &Track) -> Codec {
+    if t.codec_id == "A_MS/ACM" && latm::wave_format_config(&t.codec_private).is_some() {
+        return Codec::AacLatm;
+    }
+    Codec::from_matroska(&t.codec_id)
+}
+
 fn stream(index: usize, t: &Track, frames: &[&[u8]]) -> Stream {
-    let codec = Codec::from_matroska(&t.codec_id);
+    let codec = codec(t);
     let frame = frames.first().copied();
     let details = match t.kind {
         TrackKind::Video => Details::Video(video_details(&codec, t, frame)),
@@ -111,11 +119,21 @@ fn stream(index: usize, t: &Track, frames: &[&[u8]]) -> Stream {
                     .and_then(|b| u8::try_from(b).ok()),
             };
             let private = t.codec_private.as_slice();
-            let setup = match codec {
-                Codec::Aac => audio::Setup::AacConfig(private),
-                Codec::Opus => audio::Setup::OpusHead(private),
-                Codec::Flac => audio::Setup::FlacStream(private),
-                _ => audio::Setup::None,
+            let elements: Vec<&[u8]>;
+            let (setup, frames) = match codec {
+                Codec::Aac => (audio::Setup::AacConfig(private), frames),
+                Codec::AacLatm => {
+                    // Each block a LOAS frame, as ffmpeg writes them.
+                    elements = frames
+                        .iter()
+                        .filter_map(|f| latm::parse_loas(f).ok().map(|l| l.element))
+                        .collect();
+                    let config = latm::wave_format_config(private).unwrap_or_default();
+                    (audio::Setup::AacConfig(config), elements.as_slice())
+                }
+                Codec::Opus => (audio::Setup::OpusHead(private), frames),
+                Codec::Flac => (audio::Setup::FlacStream(private), frames),
+                _ => (audio::Setup::None, frames),
             };
             Details::Audio(audio::audio(&codec, setup, frames, container))
         }
