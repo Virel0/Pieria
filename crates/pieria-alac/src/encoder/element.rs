@@ -6,7 +6,7 @@ use crate::predict::Predictor;
 use crate::rice::Coder;
 
 use super::analysis::{self, Scratch};
-use super::predict::residuals;
+use super::predict::{residuals, residuals_2_4_8};
 use super::rice::code;
 use super::writer::BitWriter;
 
@@ -65,7 +65,8 @@ pub(crate) struct Work {
     /// The low bits, a channel's after the other's.
     low: Vec<i32>,
     coded: [Coded; 2],
-    trial: Vec<i32>,
+    /// Each order's residuals as it's tried.
+    trials: [Vec<i32>; 3],
     scratch: Scratch,
 }
 
@@ -214,20 +215,36 @@ impl Work {
             return;
         };
         coded.residuals.resize(n, 0);
-        self.trial.resize(n, 0);
         let analysis = analysis::analyse(x, MAX_ORDER, &mut self.scratch);
-        let mut best = u64::MAX;
-        for order in ORDERS {
-            let start = analysis
+        let starts = ORDERS.map(|order| {
+            analysis
                 .as_ref()
                 .and_then(|a| a.predictor(order, SHIFT))
-                .unwrap_or_else(|| first_difference(order));
-            let mut p = start;
-            let cost = residuals(x, &mut p, bits, &mut self.trial) + 16 * start.order as u64;
+                .unwrap_or_else(|| first_difference(order))
+        });
+        for trial in &mut self.trials {
+            trial.resize(n, 0);
+        }
+        let mut ends = starts;
+        let [p2, p4, p8] = &mut ends;
+        let [t2, t4, t8] = &mut self.trials;
+        // All three at once where the analysis reached order 8, else one at a time.
+        let together = residuals_2_4_8(
+            x,
+            [&mut *p2, &mut *p4, &mut *p8],
+            bits,
+            [&mut *t2, &mut *t4, &mut *t8],
+        );
+        let costs = together.unwrap_or_else(|| {
+            [(p2, t2), (p4, t4), (p8, t8)].map(|(p, t)| residuals(x, p, bits, t))
+        });
+        let mut best = u64::MAX;
+        for ((cost, start), trial) in costs.into_iter().zip(starts).zip(&mut self.trials) {
+            let cost = cost + 16 * start.order as u64;
             if cost < best {
                 best = cost;
                 coded.predictor = start;
-                std::mem::swap(&mut coded.residuals, &mut self.trial);
+                std::mem::swap(&mut coded.residuals, trial);
             }
         }
     }
