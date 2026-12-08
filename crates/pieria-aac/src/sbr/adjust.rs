@@ -120,7 +120,7 @@ pub struct Adjuster {
     /// Each slot's gains and noise levels where ffmpeg keeps them: with smoothing on, a
     /// frame's slot l at `HISTORY + l` after its history; with it off, at l
     /// (`docs/observations/aac-sbr-decode.md`).
-    positions: Box<[Smoothed; POSITIONS]>,
+    positions: Positions,
     /// No slot made yet since the bands were set: the history takes the first slot's levels,
     /// if smoothing is on then.
     fresh: bool,
@@ -141,7 +141,7 @@ impl Adjuster {
             bands: *bands,
             limiter: Limiter::new(bands, patches, settings.limiter_bands),
             history: [([0.0; SUBBANDS], [0.0; SUBBANDS]); HISTORY],
-            positions: Box::new([([0.0; SUBBANDS], [0.0; SUBBANDS]); POSITIONS]),
+            positions: Positions::new(),
             fresh: true,
             index: 0,
             phase: 0,
@@ -211,13 +211,16 @@ impl Adjuster {
                 }
                 self.fresh = false;
                 if smoothing {
-                    let at = self.positions.iter_mut().skip(start);
-                    for (to, from) in at.zip(self.history) {
-                        *to = from;
+                    for (j, from) in (start..).zip(&self.history) {
+                        self.positions.set(j..j + 1, from);
                     }
                 }
             }
             let span = envelope.slots.start.min(count)..envelope.slots.end.min(count);
+            // The slots read only the places before their own, so the envelope's places can
+            // all take its levels first.
+            let places = offset + span.start..offset + span.end;
+            self.positions.set(places, &made);
             for (l, slot) in (span.start..).zip(slots.get_mut(span).unwrap_or_default()) {
                 // A transient's gains aren't smoothed, and it adds no noise.
                 let (g, n) = if envelope.transient {
@@ -233,18 +236,13 @@ impl Adjuster {
                 adjust::<WIDE>(slot, range, (g, n, &levels.sines), self.index, turns);
                 self.index = (self.index + width) % SBR_NOISE.len();
                 self.phase = (self.phase + 1) % 4;
-                if let Some(at) = self.positions.get_mut(offset + l) {
-                    *at = made;
-                }
             }
         }
         // The next frame's history is what sits past this frame's end, smoothing on or off.
-        for (to, from) in self
-            .history
-            .iter_mut()
-            .zip(self.positions.iter().skip(stop))
-        {
-            *to = *from;
+        for (j, to) in (stop..POSITIONS).zip(self.history.iter_mut()) {
+            if let Some(from) = self.positions.get(j) {
+                *to = *from;
+            }
         }
     }
 
@@ -446,10 +444,12 @@ impl Adjuster {
 }
 
 mod limiter;
+mod positions;
 mod powers;
 pub(crate) mod slot;
 
 pub use limiter::Limiter;
+use positions::Positions;
 pub(super) use powers::Powers;
 use slot::{adjust, turn};
 
