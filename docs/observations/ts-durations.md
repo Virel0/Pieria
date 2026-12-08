@@ -47,3 +47,26 @@ now equals ffprobe's in 80; before, with the last packet's time plus the commone
 packets, it did in 7: six of LPCM, whose packets are a frame each, and one of AC-3 in packets of
 one frame. The 4 that differ are TrueHD's 3, whose rate the probe doesn't read there, and SMPTE
 302M's, which it doesn't name.
+
+## With video
+
+ffprobe ends a stream with video at its latest video presentation time plus one frame at its
+`r_frame_rate`, whatever the codec's own timing says: with H.264's VUI tick rate rewritten to
+say 25 or 30 fps (`h264_metadata`), the listed packet durations followed it, but the duration
+still added 3,750 ticks, a frame at the 24 fps the times showed.
+
+`r_frame_rate` is ffmpeg's estimate from the times it read, and for times rounded to
+milliseconds, as a copy from Matroska gives, it depends on how many frames there are. At 24 fps,
+10 frames gave 24000/1001 and 24 or more gave 24; at 30000/1001, 12 frames gave 359/12 and 30 or
+more gave 30000/1001; at 12 fps, 5 frames gave 12000/1001. Pieria counts the commonest gap
+between the first 8 packets' times, which for such times is 42 ms (500/21 fps at 24 fps). The
+two agree where the times are a whole frame of ticks apart, as in broadcast recordings, and
+differ by under a millisecond for the millisecond-rounded segments `pieria remux` makes from
+Matroska: 0.33 ms in 22 of the 36 test files with video, all of them `pieria remux` segments at
+12 or 24 fps; the other 14 match. Matching would mean copying how ffmpeg estimates from many
+frames, so Pieria keeps its count.
+
+The latest time is the latest shown, not the last stored: B-frames stored after a frame are
+shown before it. In a short segment (`copy-ac3.1.ts`), the frames shown before the first
+packet's time had been taken for the latest, read from the end, and the duration came out 0.5 s
+short. They count as earlier now.

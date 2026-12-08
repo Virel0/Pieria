@@ -118,6 +118,38 @@ fn blu_ray_lpcm() {
 }
 
 #[test]
+fn frames_shown_before_the_first_packets_dont_end_the_stream() {
+    // ffprobe: start_time 1.714667, duration 0.685333. Its first video packet is shown after
+    // the B-frames stored behind it; read from the end, those had been taken for the latest.
+    let r = report("pieria-ts", "copy-ac3.1.ts");
+    assert_eq!(
+        (r.start_ns, r.duration_ns),
+        (Some(1_714_666_666), Some(685_333_333))
+    );
+}
+
+#[test]
+fn mpeg_audio_gets_its_rate_and_channels_from_its_frames() {
+    // A transport stream's tables say neither; ffprobe reads both from the frame header.
+    use Codec::{Mp2, Mp3};
+    for (crate_name, name, codec, rate, channels) in [
+        ("pieria-audio", "mp2.ts", Mp2, 48_000, 2), // mp2, 48000, 2
+        ("pieria-audio", "mp3.ts", Mp3, 32_000, 2), // mp3, 32000, 2
+        ("pieria-audio", "mp3-22k.ts", Mp3, 22_050, 1), // mp3, 22050, 1: MPEG-2, mono
+        ("pieria-remux", "audio-mp2-mkv.0.ts", Mp2, 22_050, 1), // mp2, 22050, 1
+    ] {
+        let r = report(crate_name, name);
+        assert_eq!(r.streams[0].codec, codec, "{name}");
+        let a = audio(&r, 0);
+        assert_eq!(
+            (a.sample_rate, a.channels),
+            (Some(rate), Some(channels)),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn audio_alone_ends_where_ffprobe_ends_it() {
     // ffprobe's durations: the last PES packet's time plus one frame for AAC, in ADTS and LATM
     // (2,048 samples with SBR), AC-3 and MPEG audio, whatever the packet holds, and nothing

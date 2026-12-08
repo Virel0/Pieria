@@ -241,6 +241,17 @@ fn codec(ts: &TransportStream, s: &TsStream, own: &[&Payload]) -> Codec {
         return Codec::Pcm;
     }
     let other = Codec::Other(format!("ts.{:02X}", s.stream_type));
+    // Named by type whatever the packets hold, as ffprobe names them: ATSC's AC-3 (E-AC-3 when
+    // its frames are) and E-AC-3 (ATSC A/52, annex A), DTS, and private sections, which are
+    // data (`docs/observations/ts-stream-types.md`).
+    match s.stream_type {
+        0x05 => return other,
+        0x81 if own.iter().any(|p| has_eac3(&p.data)) => return Codec::Eac3,
+        0x81 => return Codec::Ac3,
+        0x87 => return Codec::Eac3,
+        0x8A => return Codec::Dts,
+        _ => {}
+    }
     // MPEG-1 and MPEG-2 audio (types 0x03, 0x04): the layer of the first packet's frame
     // header, as observed (`docs/observations/mp3-layout.md`, `mp2-layout.md`).
     if matches!(s.stream_type, 0x03 | 0x04) {
@@ -256,11 +267,7 @@ fn codec(ts: &TransportStream, s: &TsStream, own: &[&Payload]) -> Codec {
     if own.is_empty() {
         return other;
     }
-    // ffprobe named LOAS frames data under type 0x05 (private sections) and AC-3 under 0x81, so
-    // LATM isn't looked for there (`docs/observations/aac-latm.md`).
-    sniff(own)
-        .filter(|c| *c != Codec::AacLatm || !matches!(s.stream_type, 0x05 | 0x81))
-        .unwrap_or(other)
+    sniff(own).unwrap_or(other)
 }
 
 /// AAC in ADTS or in LATM, as the first packet's frames show, whatever the stream type or DVB's
