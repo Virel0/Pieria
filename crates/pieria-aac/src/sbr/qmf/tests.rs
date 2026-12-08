@@ -163,3 +163,61 @@ fn both_banks_match_the_plain_sums_on_the_core() {
     let worst = relative(&got, &want);
     assert!(worst < ROUNDING, "{worst}");
 }
+
+/// Marsaglia's xorshift as a value in [-1, 1) mostly, now and then one of the values arithmetic
+/// treats apart: zeros of both signs, the smallest and largest floats, infinities and not a
+/// number.
+fn odd(noise: &mut Noise) -> f32 {
+    const ODD: [f32; 8] = [
+        0.0,
+        -0.0,
+        1e-40,
+        -1e-38,
+        3e38,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NAN,
+    ];
+    let v = noise.next();
+    let pick = (v.to_bits() >> 8) % 64;
+    match pick {
+        0..8 => ODD[pick as usize],
+        8..12 => v * 1e-30,
+        _ => v,
+    }
+}
+
+/// The same bits, or both not a number (`docs/decisions/simd.md`).
+fn same(a: f32, b: f32) -> bool {
+    a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())
+}
+
+/// Both banks' modulation gives the bits it gave when each value was turned and placed in the
+/// FFT's input one at a time, over noise and values arithmetic treats apart.
+#[test]
+fn modulation_gives_the_bits_it_gave() {
+    let mut noise = Noise(0x1234_5678);
+    let analysis = Analysis::new();
+    let synthesis = Synthesis::new();
+    for round in 0..2000 {
+        let level = [1.0, 1e-3, 3e4, 1e-20][round % 4];
+        let folded: [f32; 64] = std::array::from_fn(|_| level * odd(&mut noise));
+        let (mut got, mut want) = ([Complex::default(); LOW], [Complex::default(); LOW]);
+        analysis.modulate(&folded, &mut got);
+        before::analysis(&folded, &mut want);
+        for (g, w) in got.iter().zip(&want) {
+            assert!(same(g.re, w.re) && same(g.im, w.im), "{g:?} {w:?}");
+        }
+        let slot: [Complex; SUBBANDS] = std::array::from_fn(|_| Complex {
+            re: level * odd(&mut noise),
+            im: level * odd(&mut noise),
+        });
+        let (mut got, mut want) = ([0.0f32; PERIOD], [0.0f32; PERIOD]);
+        let turns = (&synthesis.pre, &synthesis.post);
+        modulate(&synthesis.fft, turns, &synthesis.order, &slot, &mut got);
+        before::synthesis(&slot, &mut want);
+        for (g, w) in got.iter().zip(&want) {
+            assert!(same(*g, *w), "{g} {w}");
+        }
+    }
+}

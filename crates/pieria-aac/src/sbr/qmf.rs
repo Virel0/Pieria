@@ -72,12 +72,30 @@ fn rotate(re: f32, im: f32, (c, s): (f32, f32)) -> (f32, f32) {
     (re * c - im * s, re * s + im * c)
 }
 
-/// Puts `(re, im)` in the FFT's input at `to`.
-#[inline]
-fn place(re: &mut [f32; POINTS], im: &mut [f32; POINTS], to: u8, value: (f32, f32)) {
-    if let (Some(r), Some(i)) = (re.get_mut(usize::from(to)), im.get_mut(usize::from(to))) {
-        (*r, *i) = value;
+/// Cosines and sines of one angle per FFT point.
+type Turns = [[f32; POINTS]; 2];
+
+/// The cos and sin of `angle(j)` for each point j.
+fn turns(angle: impl Fn(usize) -> f64) -> Turns {
+    let (c, s): (Vec<f32>, Vec<f32>) = (0..POINTS).map(|j| turn(angle(j))).unzip();
+    let array = |v: Vec<f32>| v.try_into().unwrap_or([0.0; POINTS]);
+    [array(c), array(s)]
+}
+
+/// Each `(re, im)` rotated by its cos and sin in `turns`.
+#[inline(always)]
+fn rotate_all(
+    re: &[f32; POINTS],
+    im: &[f32; POINTS],
+    [c, s]: &Turns,
+) -> ([f32; POINTS], [f32; POINTS]) {
+    let (mut out_re, mut out_im) = ([0.0f32; POINTS], [0.0f32; POINTS]);
+    let out = out_re.iter_mut().zip(&mut out_im);
+    let given = re.iter().zip(im).zip(c.iter().zip(s));
+    for ((r, i), ((&a, &b), (&c, &s))) in out.zip(given) {
+        (*r, *i) = rotate(a, b, (c, s));
     }
+    (out_re, out_im)
 }
 
 /// Splits the core's output into 32 subbands, one slot per 32 samples.
@@ -94,12 +112,13 @@ fn place(re: &mut [f32; POINTS], im: &mut [f32; POINTS], to: u8, value: (f32, f3
 pub struct Analysis {
     /// a(n) with the sign of every other 64 taps folded in, n from 319 down to 0.
     backwards: Vec<f32>,
-    /// e^(i pi s / 64), s < 32.
-    pre: Vec<(f32, f32)>,
+    /// e^(i pi s / 64), s < 32, cosines then sines, in the FFT's input order: s for input t
+    /// is t with its five bits reversed.
+    pre: Turns,
     /// What the FFT's output j is turned by: e^(i pi (2j + 1/2) phase / 32) below 16, then
     /// e^(i (2 pi phase - pi (2j + 1/2) phase / 32)), to be applied to its conjugate.
-    post: Vec<(f32, f32)>,
-    /// Where each FFT input goes.
+    post: Turns,
+    /// Which sum each FFT input takes: its index with its five bits reversed.
     order: [u8; POINTS],
     /// The FFT of 32 points.
     fft: Fft,
@@ -131,22 +150,24 @@ impl Analysis {
             .collect();
         let pi = std::f64::consts::PI;
         let phase = SBR_QMF_ANALYSIS_PHASE;
-        let pre = (0..POINTS).map(|s| turn(pi * s as f64 / 64.0)).collect();
-        let post = (0..POINTS)
-            .map(|j| {
-                let even = pi * (2.0 * j as f64 + 0.5) * phase / 32.0;
-                if j < POINTS / 2 {
-                    turn(even)
-                } else {
-                    turn(2.0 * pi * phase - even)
-                }
-            })
-            .collect();
+        let order = bit_reversed();
+        let pre = turns(|t| {
+            let s = order.get(t).copied().unwrap_or_default();
+            pi * f64::from(s) / 64.0
+        });
+        let post = turns(|j| {
+            let even = pi * (2.0 * j as f64 + 0.5) * phase / 32.0;
+            if j < POINTS / 2 {
+                even
+            } else {
+                2.0 * pi * phase - even
+            }
+        });
         Self {
             backwards,
             pre,
             post,
-            order: bit_reversed(),
+            order,
             fft: Fft::new(POINTS),
             samples: vec![0.0; HISTORY + CORE],
         }
@@ -176,22 +197,31 @@ impl Analysis {
 
     /// One slot's subbands from its 64 folded sums.
     fn modulate(&self, folded: &[f32; 64], slot: &mut [Complex; LOW]) {
-        let (low, high) = folded.split_at(POINTS);
-        let (mut re, mut im) = ([0.0f32; POINTS], [0.0f32; POINTS]);
-        for (((&a, &b), &turn), &to) in low.iter().zip(high).zip(&self.pre).zip(&self.order) {
-            place(&mut re, &mut im, to, rotate(a, b, turn));
+        // The sums each FFT input takes, s and s + 32, then turned; the turns are apart from
+        // the reordering so that they run on all inputs at once.
+        let (mut a, mut b) = ([0.0f32; POINTS], [0.0f32; POINTS]);
+        for ((a, b), &s) in a.iter_mut().zip(&mut b).zip(&self.order) {
+            let s = usize::from(s);
+            *a = folded.get(s).copied().unwrap_or_default();
+            *b = folded.get(s + POINTS).copied().unwrap_or_default();
         }
+        let (mut re, mut im) = rotate_all(&a, &b, &self.pre);
         self.fft.run(&mut re, &mut im);
-        let outputs = || re.iter().zip(&im).zip(&self.post);
-        // Even subbands upwards from the first half, odd ones downwards from the second.
-        for (sample, ((&r, &i), &turn)) in slot.iter_mut().step_by(2).zip(outputs()) {
-            let (re, im) = rotate(r, i, turn);
-            *sample = Complex { re, im };
+        // The second half's outputs are turned conjugated.
+        for i in im.iter_mut().skip(POINTS / 2) {
+            *i = -*i;
         }
-        let second = outputs().skip(POINTS / 2);
-        for (sample, ((&r, &i), &turn)) in slot.iter_mut().rev().step_by(2).zip(second) {
-            let (re, im) = rotate(r, -i, turn);
-            *sample = Complex { re, im };
+        let (re, im) = rotate_all(&re, &im, &self.post);
+        // Even subbands upwards from the first half, odd ones downwards from the second.
+        let first = re.iter().zip(&im);
+        let second = re.iter().zip(&im).rev();
+        for (pair, ((r0, i0), (r1, i1))) in slot
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .zip(first.zip(second))
+        {
+            *pair = [Complex { re: *r0, im: *i0 }, Complex { re: *r1, im: *i1 }];
         }
     }
 }
@@ -226,11 +256,12 @@ fn fold(backwards: &[f32], span: &[f32]) -> [f32; 64] {
 pub struct Synthesis {
     /// s(64 d + j), by d then j, its sign flipped where (64 d + j) / 128 is odd.
     window: Vec<f32>,
-    /// e^(i pi j / 64), j < 32.
-    pre: Vec<(f32, f32)>,
+    /// e^(i pi j / 64), j < 32, cosines then sines, in the FFT's input order: j for input t
+    /// is t with its five bits reversed.
+    pre: Turns,
     /// e^(i pi (4k + 1) / 256), k < 32.
-    post: Vec<(f32, f32)>,
-    /// Where each FFT input goes.
+    post: Turns,
+    /// Which pair of subbands each FFT input takes: its index with its five bits reversed.
     order: [u8; POINTS],
     /// The FFT of 32 points.
     fft: Fft,
@@ -260,15 +291,17 @@ impl Synthesis {
             })
             .collect();
         let pi = std::f64::consts::PI;
-        let pre = (0..POINTS).map(|j| turn(pi * j as f64 / 64.0)).collect();
-        let post = (0..POINTS)
-            .map(|k| turn(pi * (4.0 * k as f64 + 1.0) / 256.0))
-            .collect();
+        let order = bit_reversed();
+        let pre = turns(|t| {
+            let j = order.get(t).copied().unwrap_or_default();
+            pi * f64::from(j) / 64.0
+        });
+        let post = turns(|k| pi * (4.0 * k as f64 + 1.0) / 256.0);
         Self {
             window,
             pre,
             post,
-            order: bit_reversed(),
+            order,
             fft: Fft::new(POINTS),
             past: vec![[0.0; PERIOD]; DEPTH],
             newest: 0,
@@ -280,7 +313,8 @@ impl Synthesis {
         for (slot, samples) in slots.iter().zip(out.chunks_mut(SUBBANDS)) {
             self.newest = (self.newest + DEPTH - 1) % DEPTH;
             if let Some(newest) = self.past.get_mut(self.newest) {
-                modulate(&self.fft, &self.pre, &self.post, &self.order, slot, newest);
+                let turns = (&self.pre, &self.post);
+                modulate(&self.fft, turns, &self.order, slot, newest);
             }
             for (y, v) in samples.iter_mut().zip(&self.windowed()) {
                 *y = *v;
@@ -313,41 +347,52 @@ impl Synthesis {
 /// One synthesis slot's modulated sums `v` from its 64 subbands.
 fn modulate(
     fft: &Fft,
-    pre: &[(f32, f32)],
-    post: &[(f32, f32)],
+    (pre, post): (&Turns, &Turns),
     order: &[u8; POINTS],
     slot: &[Complex; SUBBANDS],
     v: &mut [f32; PERIOD],
 ) {
     // The DCT-IV inputs: a(2j) - i a(63 - 2j) for the real parts a, b(63 - 2j) - i b(2j) for
-    // the imaginary parts b, reversed. Their sum goes to p, their difference to q.
-    let (mut p_re, mut p_im) = ([0.0f32; POINTS], [0.0f32; POINTS]);
-    let (mut q_re, mut q_im) = ([0.0f32; POINTS], [0.0f32; POINTS]);
-    let pairs = slot.iter().step_by(2).zip(slot.iter().rev().step_by(2));
-    for (((low, high), &turn), &to) in pairs.zip(pre).zip(order) {
-        let sum = rotate(low.re + high.im, -(high.re + low.im), turn);
-        let difference = rotate(low.re - high.im, low.im - high.re, turn);
-        place(&mut p_re, &mut p_im, to, sum);
-        place(&mut q_re, &mut q_im, to, difference);
+    // the imaginary parts b, reversed. Their sum goes to p, their difference to q. Each FFT
+    // input t takes pair j, t with its bits reversed; the sums and turns, apart from that
+    // reordering, run on all inputs at once.
+    let [mut low_re, mut low_im, mut high_re, mut high_im] = [[0.0f32; POINTS]; 4];
+    let lows = low_re.iter_mut().zip(&mut low_im);
+    let highs = high_re.iter_mut().zip(&mut high_im);
+    for (((lr, li), (hr, hi)), &j) in lows.zip(highs).zip(order) {
+        let j = usize::from(j);
+        let (low, high) = (slot.get(2 * j), slot.get(SUBBANDS - 1 - 2 * j));
+        (*lr, *li) = low.map_or((0.0, 0.0), |x| (x.re, x.im));
+        (*hr, *hi) = high.map_or((0.0, 0.0), |x| (x.re, x.im));
     }
+    let [mut sum_re, mut sum_im, mut difference_re, mut difference_im] = [[0.0f32; POINTS]; 4];
+    let sums = sum_re.iter_mut().zip(&mut sum_im);
+    let differences = difference_re.iter_mut().zip(&mut difference_im);
+    let lows = low_re.iter().zip(&low_im);
+    let highs = high_re.iter().zip(&high_im);
+    for (((sr, si), (dr, di)), ((lr, li), (hr, hi))) in sums.zip(differences).zip(lows.zip(highs)) {
+        (*sr, *si) = (lr + hi, -(hr + li));
+        (*dr, *di) = (lr - hi, li - hr);
+    }
+    let (mut p_re, mut p_im) = rotate_all(&sum_re, &sum_im, pre);
+    let (mut q_re, mut q_im) = rotate_all(&difference_re, &difference_im, pre);
     fft.run(&mut p_re, &mut p_im);
     fft.run(&mut q_re, &mut q_im);
+    let (p_re, p_im) = rotate_all(&p_re, &p_im, post);
+    let (q_re, q_im) = rotate_all(&q_re, &q_im, post);
     let (low, high) = v.split_at_mut(SUBBANDS);
     let (low, high) = (low.as_chunks_mut::<2>().0, high.as_chunks_mut::<2>().0);
-    let p = p_re.iter().zip(&p_im).zip(post);
-    let q = q_re.iter().zip(&q_im).zip(post);
     // v(2k) and v(64 + 2k) from q's output k, v(63 - 2k) and v(127 - 2k) from p's.
-    for (([l, _], [h, _]), ((&r, &i), &turn)) in low.iter_mut().zip(high.iter_mut()).zip(q) {
-        let (re, im) = rotate(r, i, turn);
-        (*l, *h) = (re, -im);
-    }
-    let backwards = low.iter_mut().rev().zip(high.iter_mut().rev());
-    for (([_, l], [_, h]), ((&r, &i), &turn)) in backwards.zip(p) {
-        let (re, im) = rotate(r, i, turn);
-        (*l, *h) = (im, -re);
+    let q = q_re.iter().zip(&q_im);
+    let p = p_re.iter().zip(&p_im).rev();
+    for (([l0, l1], [h0, h1]), ((qr, qi), (pr, pi))) in low.iter_mut().zip(high).zip(q.zip(p)) {
+        (*l0, *h0) = (*qr, -qi);
+        (*l1, *h1) = (*pi, -pr);
     }
 }
 
+#[cfg(test)]
+mod before;
 #[cfg(test)]
 mod direct;
 #[cfg(test)]
