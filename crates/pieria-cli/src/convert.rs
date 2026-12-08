@@ -79,7 +79,7 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
 
 fn parse(args: &[OsString]) -> Result<Options, Failure> {
     let usage = || Failure::new(2, USAGE.trim_end());
-    let mut threads = Threads::default();
+    let mut threads = None;
     let mut rest = args;
     if let [flag, count, more @ ..] = rest
         && flag == "--threads"
@@ -89,7 +89,7 @@ fn parse(args: &[OsString]) -> Result<Options, Failure> {
             .and_then(|s| s.parse().ok())
             .filter(|&n| n > 0)
             .ok_or_else(usage)?;
-        threads = Threads::new(count);
+        threads = Some(Threads::new(count));
         rest = more;
     }
     let [input, output, to, format, more @ ..] = rest else {
@@ -133,7 +133,7 @@ fn parse(args: &[OsString]) -> Result<Options, Failure> {
     Ok(Options {
         input: input.clone(),
         output: output.clone(),
-        threads,
+        threads: threads.unwrap_or_else(Threads::free),
         tags: tags::tags(&given),
         mixing,
         compressing,

@@ -51,9 +51,11 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
         bit_rate: None,
         channels: None,
         tags: Vec::new(),
-        threads: Threads::default(),
+        // Measured once the arguments are known to be good: `Threads::free` takes 50 ms.
+        threads: Threads::ONE,
     };
     let mut to = None;
+    let mut given = None;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let mut value = || args.next().and_then(|v| v.to_str());
@@ -68,7 +70,9 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
                 o.tags.push((key.to_owned(), value.to_owned()));
             }
             Some("--threads") => {
-                o.threads = Threads::new(value()?.parse().ok().filter(|&n: &usize| n > 0)?)
+                given = Some(Threads::new(
+                    value()?.parse().ok().filter(|&n: &usize| n > 0)?,
+                ))
             }
             Some(flag) if flag.starts_with("--") => return None,
             _ => positional.push(arg.clone()),
@@ -78,7 +82,11 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
         return None;
     };
     (o.input, o.output) = (input.clone(), output.clone());
-    (to? == "mp3").then_some(o)
+    if to? != "mp3" {
+        return None;
+    }
+    o.threads = given.unwrap_or_else(Threads::free);
+    Some(o)
 }
 
 /// Runs the command on its arguments.

@@ -46,6 +46,7 @@ pub(crate) fn wanted(args: &[OsString]) -> bool {
 pub(crate) fn options(args: &[OsString]) -> Option<Options> {
     let mut positional = Vec::new();
     let mut kind = None;
+    let mut given = None;
     let mut o = Options {
         input: OsString::new(),
         output: OsString::new(),
@@ -54,7 +55,8 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
         bit_rate: None,
         dialnorm: 31,
         mp4: false,
-        threads: Threads::default(),
+        // Measured once the arguments are known to be good: `Threads::free` takes 50 ms.
+        threads: Threads::ONE,
     };
     let mut args = args.iter();
     while let Some(arg) = args.next() {
@@ -82,7 +84,9 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
                 }
             }
             Some("--threads") => {
-                o.threads = Threads::new(value()?.parse().ok().filter(|&n: &usize| n > 0)?)
+                given = Some(Threads::new(
+                    value()?.parse().ok().filter(|&n: &usize| n > 0)?,
+                ))
             }
             Some(flag) if flag.starts_with("--") => return None,
             _ => positional.push(arg.clone()),
@@ -92,6 +96,7 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
         return None;
     };
     (o.input, o.output, o.kind) = (input.clone(), output.clone(), kind?);
+    o.threads = given.unwrap_or_else(Threads::free);
     Some(o)
 }
 

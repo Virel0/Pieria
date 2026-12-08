@@ -36,18 +36,18 @@ struct Report {
 /// Runs the command on its arguments (those after `silence`).
 pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
     let usage = || Failure::new(2, USAGE.trim_end());
-    let (mut threads, mut noise, mut seconds) = (Threads::default(), NOISE, DURATION);
+    let (mut threads, mut noise, mut seconds) = (None, NOISE, DURATION);
     let mut rest = args;
     while let [flag, value, more @ ..] = rest {
         let value = value.to_str();
         let number = || value.and_then(|v| v.parse::<f64>().ok()).ok_or_else(usage);
         if flag == "--threads" {
             let n = number()?;
-            threads = Threads::new(if n >= 1.0 {
+            threads = Some(Threads::new(if n >= 1.0 {
                 n as usize
             } else {
                 return Err(usage());
-            });
+            }));
         } else if flag == "--noise" {
             noise = value.and_then(noise_level).ok_or_else(usage)?;
         } else if flag == "--duration" {
@@ -70,6 +70,7 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
         ),
         _ => return Err(usage()),
     };
+    let threads = threads.unwrap_or_else(Threads::free);
     let file = open(path)?;
     let mut detector: Option<(Detector, u32)> = None;
     let mut refused = None;

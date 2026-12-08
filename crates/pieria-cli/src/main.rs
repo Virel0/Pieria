@@ -12,6 +12,13 @@
 //! `--to eac3` or `--to ac3` an audio stream as E-AC-3 or AC-3, raw or in MP4 (see [`encode`]),
 //! and `--to mp3` the first audio stream as an MP3 file (see [`mp3`]).
 //!
+//! Without `--threads`, `loudness`, `silence` and `convert` decode and encode on as many threads
+//! as the machine has cores free when they start (`Threads::free`), so a job takes every
+//! core of an idle machine and fewer when other work is running; a host that runs them in the
+//! background should also start them at a low priority (`docs/decisions/threads.md`).
+//! `--threads N` sets the count, and `--threads 1` runs the job on one thread. `remux` starts at
+//! most one thread beside its own, to read ahead, so it doesn't measure.
+//!
 //! The exit status says what went wrong, so a host can tell a file it should give to another
 //! tool from one nothing can read:
 //! - 0: done;
