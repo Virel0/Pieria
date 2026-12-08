@@ -17,7 +17,7 @@ use crate::decoder::{Block, Decoder};
 /// frames waiting hold little memory.
 const RUN: usize = 8;
 
-/// The most spare sample buffers kept for the workers to decode into.
+/// The most spare buffers of each kind kept for reuse.
 const SPARE: usize = 64;
 
 /// A frame's samples, or why it didn't decode.
@@ -29,12 +29,46 @@ struct Owned {
     len: usize,
 }
 
-/// Sample buffers of frames the calling thread is done with, for the workers to reuse.
+/// A run of frames' bytes, one after another, and where each ends. The reading thread copies
+/// each frame in and frees the frame's own buffer there: buffers allocated on one thread and
+/// freed on another made musl's allocator map and unmap memory for nearly every frame, and
+/// each unmapping interrupts every thread of the job to flush its address translations.
 #[derive(Default)]
-struct Spare(Mutex<Vec<Vec<i32>>>);
+struct Run {
+    bytes: Vec<u8>,
+    ends: Vec<usize>,
+}
 
-impl Spare {
-    fn take(&self) -> Vec<i32> {
+impl Run {
+    fn push(&mut self, frame: &[u8]) {
+        self.bytes.extend_from_slice(frame);
+        self.ends.push(self.bytes.len());
+    }
+
+    /// The frames' bytes, in order.
+    fn frames(&self) -> impl Iterator<Item = &[u8]> {
+        let starts = std::iter::once(0).chain(self.ends.iter().copied());
+        starts
+            .zip(&self.ends)
+            .map(|(start, &end)| self.bytes.get(start..end).unwrap_or_default())
+    }
+
+    fn clear(&mut self) {
+        self.bytes.clear();
+        self.ends.clear();
+    }
+}
+
+/// Buffers the calling thread or the workers are done with, for reuse: frames' samples, and
+/// runs' bytes.
+struct Spare<T>(Mutex<Vec<T>>);
+
+impl<T: Default> Spare<T> {
+    fn new() -> Self {
+        Self(Mutex::new(Vec::new()))
+    }
+
+    fn take(&self) -> T {
         let mut kept = self
             .0
             .lock()
@@ -42,7 +76,7 @@ impl Spare {
         kept.pop().unwrap_or_default()
     }
 
-    fn give(&self, buffer: Vec<i32>) {
+    fn give(&self, buffer: T) {
         let mut kept = self
             .0
             .lock()
@@ -72,12 +106,13 @@ pub fn decode_threaded(
     if threads.get() == 1 {
         return one_thread(config, limits, read, each);
     }
-    let spare = Spare::default();
+    let spare = Spare::new();
+    let spare_runs = Spare::new();
     pipeline::ordered(
         threads,
-        |feed| runs(feed, read),
+        |feed| runs(feed, read, &spare_runs),
         || Decoder::new(config, limits),
-        |decoder, run| decode_run(decoder, run, &spare),
+        |decoder, run| decode_run(decoder, run, &spare, &spare_runs),
         |results| {
             for run in results {
                 for done in run? {
@@ -95,7 +130,7 @@ pub fn decode_threaded(
 fn hand_on(
     done: Done,
     config: &Config,
-    spare: &Spare,
+    spare: &Spare<Vec<i32>>,
     each: &mut impl FnMut(Result<Block<'_>, Error>) -> Result<ControlFlow<()>, Error>,
 ) -> Result<ControlFlow<()>, Error> {
     match done {
@@ -127,27 +162,37 @@ fn one_thread(
     failed.map_or(read, Err)
 }
 
-/// Groups what `read` hands over into runs of frames.
+/// Groups what `read` hands over into runs of frames, in buffers from `spare`. Each frame's own
+/// buffer is freed, or kept by [`pieria_core::buffers`] if large, on this thread.
 fn runs(
-    feed: &mut Feed<'_, Vec<Vec<u8>>>,
+    feed: &mut Feed<'_, Run>,
     read: impl FnOnce(&mut dyn FnMut(Vec<u8>) -> bool) -> Result<(), Error>,
+    spare: &Spare<Run>,
 ) -> Result<(), Error> {
-    let mut run = Vec::with_capacity(RUN);
+    let mut run = spare.take();
     let result = read(&mut |bytes| {
-        run.push(bytes);
-        run.len() < RUN || feed.send(std::mem::replace(&mut run, Vec::with_capacity(RUN)))
+        run.push(&bytes);
+        pieria_core::buffers::give(bytes);
+        run.ends.len() < RUN || feed.send(std::mem::replace(&mut run, spare.take()))
     });
     // What was read before an error is handed on first, as one thread would have decoded it
     // before meeting the error.
-    if !run.is_empty() {
+    if !run.ends.is_empty() {
         feed.send(run);
     }
     result
 }
 
-/// A worker: decodes a run's frames, each as [`Decoder::decode`] does.
-fn decode_run(decoder: &mut Decoder, run: Vec<Vec<u8>>, spare: &Spare) -> Vec<Done> {
-    run.iter()
+/// A worker: decodes a run's frames, each as [`Decoder::decode`] does, and hands the run's
+/// buffer back.
+fn decode_run(
+    decoder: &mut Decoder,
+    mut run: Run,
+    spare: &Spare<Vec<i32>>,
+    spare_runs: &Spare<Run>,
+) -> Vec<Done> {
+    let done = run
+        .frames()
         .map(|bytes| {
             let len = decoder.decode(bytes)?.len;
             let mut samples = spare.take();
@@ -155,7 +200,10 @@ fn decode_run(decoder: &mut Decoder, run: Vec<Vec<u8>>, spare: &Spare) -> Vec<Do
             samples.truncate(len * usize::from(decoder.config().channels));
             Ok(Owned { samples, len })
         })
-        .collect()
+        .collect();
+    run.clear();
+    spare_runs.give(run);
+    done
 }
 
 /// The frame `owned` holds, as [`Decoder::decode`] gave it.

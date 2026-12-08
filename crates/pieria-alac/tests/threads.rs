@@ -185,3 +185,31 @@ fn stopping_and_failing_end_where_one_thread_does() {
         assert_eq!((ended, calls), (Err(Error::Thread), 3));
     }
 }
+
+#[test]
+fn empty_frames_decode_as_the_decoder_decodes_them() {
+    // The workers take a run's frames from one buffer, split where each ends: an empty frame
+    // first, in the middle, last, or two together, is still a frame of its own.
+    let (config, frames) = frames("ff-stereo24.m4a");
+    let empty = Vec::new();
+    let mut with_empty = vec![empty.clone()];
+    for (i, frame) in frames.iter().enumerate() {
+        with_empty.push(frame.clone());
+        if i % 5 == 2 {
+            with_empty.push(empty.clone());
+        }
+        if i % 11 == 4 {
+            with_empty.extend([empty.clone(), empty.clone()]);
+        }
+    }
+    with_empty.push(empty);
+    let mut decoder = Decoder::new(config, Limits::default());
+    let one: Vec<Seen> = with_empty.iter().map(|f| seen(decoder.decode(f))).collect();
+    assert!(one.iter().any(Result::is_ok));
+    assert!(one.iter().any(Result::is_err));
+    for threads in 1..=4 {
+        let (got, ended) = threaded(config, &with_empty, threads, usize::MAX, None);
+        assert_eq!(ended, Ok(()), "{threads} threads");
+        assert!(got == one, "{threads} threads");
+    }
+}

@@ -53,7 +53,7 @@ use std::ops::ControlFlow;
 pub use ahead::{each_block_threaded, each_block_with_codec};
 use pieria_core::{Error, Limits, Source, Threads};
 pub use pieria_pcm::Audio;
-use pieria_probe::{AudioProfile, Codec, Container, Details};
+use pieria_probe::{AudioProfile, Codec, Container, Details, Report};
 pub use speakers::alac_order;
 
 use crate::native::Native;
@@ -92,8 +92,28 @@ fn decode<S: Source + Sync + ?Sized>(
     limits: &Limits,
     threads: Threads,
     found: &mut dyn FnMut(&Codec),
-    mut each: &mut sink::Each<'_>,
+    each: &mut sink::Each<'_>,
 ) -> Result<Decoded, Error> {
+    let (chosen, codec) = choose(source, stream, limits)?;
+    found(&codec);
+    let samples = chosen.decode(source, &codec, limits, threads, each)?;
+    Ok(Decoded { codec, samples })
+}
+
+/// The stream a decode reads, once chosen: a file that is one stream, or the stream at `place`
+/// in a container's `pieria_probe` report.
+enum Chosen {
+    Native(Native),
+    Contained { report: Report, place: usize },
+}
+
+/// Chooses the stream [`decode`] reads, as it describes, and says its codec. Refuses a stream
+/// the file doesn't have, one that isn't audio, and a codec Pieria doesn't decode.
+fn choose<S: Source + ?Sized>(
+    source: &S,
+    stream: Option<usize>,
+    limits: &Limits,
+) -> Result<(Chosen, Codec), Error> {
     if let Some(native) = Native::sniff(source)? {
         if stream.is_some_and(|s| s != 0) {
             return Err(unsupported("a stream the file doesn't have"));
@@ -109,24 +129,21 @@ fn decode<S: Source + Sync + ?Sized>(
             Native::Aac => Codec::Aac,
             Native::WavPack => Codec::WavPack,
         };
-        found(&codec);
-        let (start, trim) = native.start(source)?;
-        let mut sink = Sink::new(&mut each, trim);
-        native.decode(source, start, limits, threads, &mut sink)?;
-        return Ok(Decoded {
-            codec,
-            samples: sink.samples,
-        });
+        return Ok((Chosen::Native(native), codec));
     }
     let report = pieria_probe::probe(source, limits)?;
-    let chosen = match stream {
-        Some(index) => report.streams.get(index),
+    let place = match stream {
+        Some(index) => index,
         None => report
             .streams
             .iter()
-            .find(|s| matches!(s.details, Details::Audio(_))),
-    }
-    .ok_or(unsupported("a stream the file doesn't have"))?;
+            .position(|s| matches!(s.details, Details::Audio(_)))
+            .ok_or(unsupported("a stream the file doesn't have"))?,
+    };
+    let chosen = report
+        .streams
+        .get(place)
+        .ok_or(unsupported("a stream the file doesn't have"))?;
     let Details::Audio(audio) = &chosen.details else {
         return Err(unsupported("a stream that isn't audio"));
     };
@@ -156,22 +173,59 @@ fn decode<S: Source + Sync + ?Sized>(
     if !decodes {
         return Err(unsupported("a codec Pieria doesn't decode"));
     }
-    let (id, codec) = (chosen.id, &chosen.codec);
-    found(codec);
-    let samples = match report.container {
-        Container::Matroska | Container::WebM => {
-            matroska::decode(source, id, codec, limits, threads, each)
+    let codec = chosen.codec.clone();
+    Ok((Chosen::Contained { report, place }, codec))
+}
+
+impl Chosen {
+    /// Whether the stream's decoder reads and decodes on threads of its own when given more
+    /// than one, handing its blocks to the calling thread: ALAC in MP4 and Matroska.
+    fn reads_on_own_thread(&self, codec: &Codec) -> bool {
+        let Self::Contained { report, .. } = self else {
+            return false;
+        };
+        let container = matches!(
+            report.container,
+            Container::Matroska | Container::WebM | Container::Mp4 | Container::QuickTime
+        );
+        container && *codec == Codec::Alac
+    }
+
+    /// Decodes the stream, whose codec is `codec`, calling `each` with every block, and says
+    /// how many samples per channel it handed out.
+    fn decode<S: Source + Sync + ?Sized>(
+        &self,
+        source: &S,
+        codec: &Codec,
+        limits: &Limits,
+        threads: Threads,
+        mut each: &mut sink::Each<'_>,
+    ) -> Result<u64, Error> {
+        let (report, place) = match self {
+            Self::Native(native) => {
+                let (start, trim) = native.start(source)?;
+                let mut sink = Sink::new(&mut each, trim);
+                native.decode(source, start, limits, threads, &mut sink)?;
+                return Ok(sink.samples);
+            }
+            Self::Contained { report, place } => (report, *place),
+        };
+        let stream = report
+            .streams
+            .get(place)
+            .ok_or(unsupported("a stream the file doesn't have"))?;
+        let id = stream.id;
+        match report.container {
+            Container::Matroska | Container::WebM => {
+                matroska::decode(source, id, codec, limits, threads, each)
+            }
+            Container::Mp4 | Container::QuickTime => {
+                mp4::decode(source, id, codec, limits, threads, each)
+            }
+            Container::MpegTs => ts::decode(source, id, codec, limits, each),
+            Container::Ogg => ogg::decode(source, report, stream.index, limits, threads, each),
         }
-        Container::Mp4 | Container::QuickTime => {
-            mp4::decode(source, id, codec, limits, threads, each)
-        }
-        Container::MpegTs => ts::decode(source, id, codec, limits, each),
-        Container::Ogg => ogg::decode(source, &report, chosen.index, limits, threads, each),
-    }?;
-    Ok(Decoded {
-        codec: chosen.codec.clone(),
-        samples,
-    })
+    }
 }
 
 fn unsupported(what: &'static str) -> Error {
