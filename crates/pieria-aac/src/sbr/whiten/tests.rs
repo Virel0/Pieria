@@ -1,4 +1,5 @@
 use super::*;
+use crate::sbr::BandSettings;
 
 /// The modes `sbr_invf_measure.py` gave each of four noise bands, frame by frame, and the chirp
 /// factors it read from ffmpeg's output from the third frame on.
@@ -121,5 +122,258 @@ fn history_keeps_only_the_subbands_below_the_range() {
     for slot in history {
         assert!(slot[..16].iter().all(|&x| x == one));
         assert!(slot[16..].iter().all(|&x| x == Complex::default()));
+    }
+}
+
+fn mul(a: Complex, b: Complex) -> Complex {
+    Complex {
+        re: a.re * b.re - a.im * b.im,
+        im: a.re * b.im + a.im * b.re,
+    }
+}
+
+fn add(a: Complex, b: Complex) -> Complex {
+    Complex {
+        re: a.re + b.re,
+        im: a.im + b.im,
+    }
+}
+
+/// One subband's slots for a frame: [`HISTORY`] slots before its first, then its own and the
+/// next frame's first, up to [`MAX_SLOTS`].
+type Column = [Complex; HISTORY + MAX_SLOTS];
+
+/// The column of subband `k` from the history slots and the frame's.
+fn column(history: &[[Complex; LOW]; HISTORY], low: &[[Complex; LOW]], k: usize) -> Column {
+    let mut out = [Complex::default(); HISTORY + MAX_SLOTS];
+    for (to, from) in out.iter_mut().zip(history.iter().chain(low)) {
+        *to = from.get(k).copied().unwrap_or_default();
+    }
+    out
+}
+
+/// The prediction of one subband's slots `x`, its sums added one window of three slots at a
+/// time, as the copies made it before they made four subbands' side by side.
+fn predictor(x: &[Complex]) -> (Complex, Complex) {
+    let wide = |c: Complex| Wide {
+        re: f64::from(c.re),
+        im: f64::from(c.im),
+    };
+    let zero = Wide::default();
+    let (mut p01, mut p02, mut p11, mut p12, mut p22) = (zero, zero, zero, zero, zero);
+    for w in x.windows(3) {
+        let (x0, x1, x2) = (wide(w[2]), wide(w[1]), wide(w[0]));
+        p01 = p01.add(x0.mul_conj(x1));
+        p02 = p02.add(x0.mul_conj(x2));
+        p11 = p11.add(x1.mul_conj(x1));
+        p12 = p12.add(x1.mul_conj(x2));
+        p22 = p22.add(x2.mul_conj(x2));
+    }
+    solve([p01, p02, p11, p12, p22])
+}
+
+/// Slot `l` of `x`'s frame whitened by `(a0, a1)` at chirp factor `factor`:
+/// x(l) + factor a0 x(l - 1) + factor² a1 x(l - 2).
+fn whiten(x: &Column, l: usize, (a0, a1): (Complex, Complex), factor: f32) -> Complex {
+    let at = |i: usize| x.get(i).copied().unwrap_or_default();
+    if factor == 0.0 {
+        return at(l + HISTORY);
+    }
+    let one = mul(scale(a0, factor), at(l + 1));
+    let two = mul(scale(a1, factor * factor), at(l));
+    add(add(at(l + HISTORY), one), two)
+}
+
+/// The copies as they were made subband by subband, one column and prediction at a time.
+fn copies_one_by_one(
+    high: &mut [[Complex; SUBBANDS]],
+    slots: Range<usize>,
+    (history, low): (&[[Complex; LOW]; HISTORY], &[[Complex; LOW]]),
+    (bands, patches): (&Bands, &Patches),
+    chirps: &Chirps,
+) {
+    let (kx, k2) = (usize::from(bands.first()), usize::from(bands.end()));
+    let rows = high
+        .get_mut(slots.start.min(slots.end)..slots.end.min(high.len()))
+        .unwrap_or_default();
+    for row in rows.iter_mut() {
+        for x in row.iter_mut().skip(kx) {
+            *x = Complex::default();
+        }
+    }
+    let mut columns: [Option<(Column, (Complex, Complex))>; LOW] = [None; LOW];
+    for t in kx..k2 {
+        let Some(s) = patches.source(t as u8).map(usize::from) else {
+            continue;
+        };
+        if let Some(c @ None) = columns.get_mut(s) {
+            let x = column(history, low, s);
+            *c = Some((x, predictor(&x)));
+        }
+        let Some(Some((column, (a0, a1)))) = columns.get(s) else {
+            continue;
+        };
+        let band = bands
+            .noise()
+            .iter()
+            .take_while(|&&e| usize::from(e) <= t)
+            .count();
+        let factor = chirps.factor(band.saturating_sub(1));
+        for (row, l) in rows.iter_mut().zip(slots.start..) {
+            if let Some(x) = row.get_mut(t) {
+                *x = whiten(column, l, (*a0, *a1), factor);
+            }
+        }
+    }
+}
+
+/// Marsaglia's xorshift.
+struct Noise(u32);
+
+impl Noise {
+    fn next(&mut self) -> u32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 17;
+        self.0 ^= self.0 << 5;
+        self.0
+    }
+
+    /// A value in [-1, 1) mostly, now and then one of the values arithmetic treats apart:
+    /// zeros of both signs, the smallest and largest floats, infinities and not a number.
+    fn value(&mut self) -> f32 {
+        const ODD: [f32; 8] = [
+            0.0,
+            -0.0,
+            1e-40,
+            -1e-38,
+            3e38,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NAN,
+        ];
+        let v = self.next();
+        match v % 64 {
+            0..8 => ODD[(v % 8) as usize],
+            8..12 => (v as f32 / 4_294_967_296.0 - 0.5) * 1e-30,
+            _ => v as f32 / 2_147_483_648.0 - 1.0,
+        }
+    }
+}
+
+/// Two values the same: equal bits, or both not a number (`docs/decisions/simd.md`).
+fn same(a: Complex, b: Complex) -> bool {
+    let one = |x: f32, y: f32| x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan());
+    one(a.re, b.re) && one(a.im, b.im)
+}
+
+/// The copies made several source subbands side by side give the bits made one by one, for
+/// every range of a sample of headers, slots of every kind of value, silent and very quiet
+/// subbands, and every chirp factor.
+#[test]
+fn the_copies_match_them_made_one_by_one() {
+    let mut noise = Noise(0x2545_f491);
+    let mut tried = 0;
+    for rate in [3, 4, 6, 8] {
+        for (start, stop) in [(0, 0), (5, 9), (9, 14), (15, 15), (2, 11), (12, 3)] {
+            for noise_bands in 0..4 {
+                let settings = BandSettings {
+                    start,
+                    stop,
+                    crossover: (start + stop) % 3,
+                    frequency_scale: stop % 4,
+                    alter_scale: start % 2 == 1,
+                    noise_bands,
+                };
+                let Ok(bands) = Bands::new(rate, &settings) else {
+                    continue;
+                };
+                let Ok(patches) = Patches::new(rate, &bands) else {
+                    continue;
+                };
+                for round in 0..12 {
+                    let mut chirps = Chirps::default();
+                    for _ in 0..1 + round % 4 {
+                        let modes: Vec<u8> = (0..5).map(|_| (noise.next() % 4) as u8).collect();
+                        chirps.read(&modes);
+                        chirps.update();
+                    }
+                    let mut history = [[Complex::default(); LOW]; HISTORY];
+                    let mut low = vec![[Complex::default(); LOW]; MAX_SLOTS];
+                    // A few subbands silent, a few very quiet, the rest anything.
+                    let kind: Vec<u32> = (0..LOW).map(|_| noise.next() % 8).collect();
+                    for row in history.iter_mut().chain(low.iter_mut()) {
+                        for (x, &k) in row.iter_mut().zip(&kind) {
+                            let (re, im) = (noise.value(), noise.value());
+                            *x = match (round % 3, k) {
+                                (_, 0) => Complex::default(),
+                                (0, _) => Complex {
+                                    re: re * 1e-3,
+                                    im: im * 1e-3,
+                                },
+                                (_, 1) => Complex {
+                                    re: re * 1e-20,
+                                    im: im * 1e-20,
+                                },
+                                _ => Complex { re, im },
+                            };
+                        }
+                    }
+                    let from = (noise.next() % 8) as usize;
+                    let to = MAX_SLOTS - (noise.next() % 8) as usize;
+                    let start = [[Complex { re: 7.0, im: -7.0 }; SUBBANDS]; MAX_SLOTS];
+                    let (mut got, mut want) = (start, start);
+                    let source = (&history, &low[..]);
+                    copies(&mut got, from..to, source, (&bands, &patches), &chirps);
+                    copies_one_by_one(&mut want, from..to, source, (&bands, &patches), &chirps);
+                    for (g, w) in got.iter().flatten().zip(want.iter().flatten()) {
+                        assert!(same(*g, *w), "{g:?} {w:?}");
+                    }
+                    tried += 1;
+                }
+            }
+        }
+    }
+    assert!(tried > 200, "{tried}");
+}
+
+/// The size check gives hypot's answer at and around the edge, for values that aren't
+/// numbers, and for sizes too large or too small to square.
+#[test]
+fn the_size_check_agrees_with_hypot() {
+    let mut noise = Noise(0x9e37_79b9);
+    let mut values = vec![
+        Wide { re: 4.0, im: 0.0 },
+        Wide { re: 0.0, im: -4.0 },
+        Wide {
+            re: f64::NAN,
+            im: 0.0,
+        },
+        Wide {
+            re: f64::INFINITY,
+            im: f64::NAN,
+        },
+        Wide {
+            re: 1e200,
+            im: 1e200,
+        },
+        Wide {
+            re: 1e-200,
+            im: -1e-200,
+        },
+    ];
+    for _ in 0..100_000 {
+        let angle = f64::from(noise.next()) / 4_294_967_296.0 * std::f64::consts::TAU;
+        let size = LARGEST + (f64::from(noise.next()) / 4_294_967_296.0 - 0.5) * 0.02;
+        let (re, im) = (size * angle.cos(), size * angle.sin());
+        values.push(Wide { re, im });
+        // The same with the last bits stepped either way.
+        for step in [-2i64, -1, 1, 2] {
+            let nudge = |x: f64| f64::from_bits(x.to_bits().wrapping_add_signed(step));
+            values.push(Wide { re: nudge(re), im });
+            values.push(Wide { re, im: nudge(im) });
+        }
+    }
+    for v in values {
+        assert_eq!(v.below_largest(), v.re.hypot(v.im) < LARGEST, "{v:?}");
     }
 }
