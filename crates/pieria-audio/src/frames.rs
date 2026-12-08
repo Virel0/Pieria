@@ -318,6 +318,9 @@ fn aac(frames: &mut AacFrames, data: &[u8], sink: &mut Sink<'_, '_>) -> Result<S
     };
     let failed = match decoded {
         Ok((block, used)) => {
+            if let Some(latm) = latm {
+                latm.decoded();
+            }
             // HE-AAC decodes a mono core to two channels, the same: they're the front pair.
             if usize::from(block.channels) != speakers.len() {
                 *speakers = if configuration == 1 && block.channels == 2 {
@@ -337,7 +340,12 @@ fn aac(frames: &mut AacFrames, data: &[u8], sink: &mut Sink<'_, '_>) -> Result<S
     if decoder.refusal().is_some() {
         return Ok(Err(failed));
     }
-    Err(failed)
+    // In LATM, whose frames a transport stream's damage can't be told from by their framing, a
+    // frame that reads as using what isn't decoded is damage, stepped over like any other.
+    match failed {
+        Error::Unsupported { what, .. } if taken.is_some() => Err(Error::Invalid { at: 0, what }),
+        failed => Err(failed),
+    }
 }
 
 /// Decodes a Blu-ray LPCM packet and sends it on, with the speakers of its channel code, worked

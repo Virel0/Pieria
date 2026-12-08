@@ -204,6 +204,23 @@ latm latm-he-mono.ts at-he-mono-44k-chirp late=1 every=5
 latm latm-he-mono.mka at-he-mono-44k-chirp late=1 every=5
 latm latm-lc.ts ff-mono-8k-sine version=1 every=2
 latm latm-subframes.ts ff-stereo-44k-clicks subframes=1
+# A Matroska track whose stored config carries the SBR extension saying there's none, where
+# the elements' version 0 configs can't: the same stream. ffmpeg decodes it whole.
+python3 latm.py "$aac/ff-stereo-44k-clicks.aac" latm-stored.mka every=5 late=2 \
+  stored=121056e500
+ffmpeg -v error -i "$aac/ff-stereo-44k-clicks.aac" -f f32le - > want.f32
+ffmpeg -v error -i latm-stored.mka -f f32le - > got.f32
+cmp -s want.f32 got.f32 || { echo "ffmpeg decodes latm-stored.mka unlike its ADTS"; exit 1; }
+rm want.f32 got.f32
+# A stream whose config changes, mono at 8000 Hz then at 16000 Hz, which ffmpeg decodes
+# whole, changing its rate.
+python3 latm.py "$aac/ff-mono-8k-sine.aac" first.latm
+python3 latm.py "$aac/ff-mono-16k-clicks.aac" second.latm
+cat first.latm second.latm > change.latm
+ffmpeg $quiet -f loas -i change.latm -c copy latm-change.ts
+rm first.latm second.latm change.latm
+# Damaged copies of three of these files, and the frames ffmpeg keeps of each.
+python3 latm_damage.py
 ffmpeg $quiet -i "$aac/ff-mono-8k-sine.aac" -f f32le latm-lc-ffmpeg.f32
 
 # One line per file Pieria decodes: its name; the samples per channel ffmpeg decodes, which

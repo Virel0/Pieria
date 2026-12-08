@@ -212,13 +212,17 @@ fn refuses_what_ffmpeg_refuses() {
     }
     let version_a = pack(&[(1, 1), (1, 1), (0, 8)]);
     assert!(parse_stream_mux_config(&version_a).is_err());
-    // A config that doesn't read leaves none: the next element has none to use.
+    // A config that doesn't read leaves the one in force.
     let mut d = Demuxer::with_config(parse_stream_mux_config(&pack(&base)).unwrap());
     let mut bad = vec![(0, 1)];
     bad.extend(base.iter().copied());
     bad[4] = (1, 4);
     assert!(d.element(&pack(&bad), true).is_err());
-    assert!(d.config().is_none());
+    assert_eq!(
+        d.config().map(|c| c.audio.sample_rate),
+        Some(48_000),
+        "the config in force stays"
+    );
 }
 
 #[test]
@@ -274,9 +278,19 @@ fn finds_frames_and_the_first_config() {
     data.extend([0x56, 0xE0, 9, 1]);
     let elements: Vec<&[u8]> = loas_elements(&data).collect();
     assert_eq!(elements, [&same[..], &config[..], &same[..]]);
-    let found = first_config(elements).unwrap();
+    let found = stream_config(elements).unwrap();
     assert_eq!(found.audio.sample_rate, 48_000);
-    assert!(first_config([&same[..]]).is_none());
+    assert!(stream_config([&same[..]]).is_none());
+    // A config damaged in the first element: the one the later elements repeat is the stream's.
+    let mut asc = LC_48K_STEREO;
+    asc[1] = (4, 4);
+    let damaged = element(&config_v0(&asc), 4, 4, 0);
+    let found = stream_config([&damaged[..], &config[..], &config[..]]).unwrap();
+    assert_eq!(found.audio.sample_rate, 48_000);
+    assert_eq!(
+        stream_config([&damaged[..]]).unwrap().audio.sample_rate,
+        44_100
+    );
 }
 
 #[test]
@@ -289,4 +303,30 @@ fn finds_the_config_in_a_wave_format() {
     private[0] = 0xFF;
     assert_eq!(wave_format_config(&private), None);
     assert_eq!(wave_format_config(&private[..10]), None);
+}
+
+#[test]
+fn a_sync_word_in_damage_is_stepped_over() {
+    let config = element(&config_v0(&LC_48K_STEREO), 4, 4, 0);
+    let loas = |e: &[u8]| [&[0x56, 0xE0, e.len() as u8][..], e].concat();
+    // A sync word whose length runs past the end, then frames.
+    let data = [&[0x56, 0xFF, 0xFF][..], &loas(&config), &loas(&config)].concat();
+    assert_eq!(loas_elements(&data).count(), 2);
+    // A sync word whose frame isn't followed by another: stepped over, not taken.
+    let mut false_sync = vec![0x56, 0xE0, 0x02, 0x00, 0x00, 0x11];
+    false_sync.extend(loas(&config));
+    false_sync.extend(loas(&config));
+    let found: Vec<&[u8]> = loas_elements(&false_sync).collect();
+    assert_eq!(found, [&config[..], &config[..]]);
+    // Without the end, a frame waits for the sync word after it; in sync, it doesn't.
+    let one = loas(&config);
+    assert_eq!(scan_loas(&one, false, false), Scan::More { skipped: 0 });
+    assert!(matches!(
+        scan_loas(&one, true, false),
+        Scan::Frame { skipped: 0, .. }
+    ));
+    assert!(matches!(
+        scan_loas(&one, false, true),
+        Scan::Frame { skipped: 0, .. }
+    ));
 }

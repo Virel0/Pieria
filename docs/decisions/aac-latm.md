@@ -12,10 +12,12 @@ parametric stereo extension read after it.
 Where it's found and what reads it:
 
 - **Transport streams:** stream type 0x11 is AAC in LATM. The probe describes it from the
-  first config and the first frames in its first PES packets, as for ADTS: profile, rate and
+  stream's config and the first frames in its first PES packets, as for ADTS: profile, rate and
   channels by `aac-he-signalling.md`'s rules, from the config and the first frame. The audio
-  jobs decode its LOAS frames one at a time: one whose element doesn't decode is stepped over
-  whole, and bytes that start no frame one at a time.
+  jobs decode its LOAS frames one at a time. A frame right after the one before is taken as it
+  is; any other, as after damage, only when another sync word, or the stream's end, follows it
+  where its length says, so that a sync word in damaged data isn't taken for a frame. Bytes
+  that start no frame are stepped over one at a time. The probe finds frames the same way.
 - **Matroska:** an `A_MS/ACM` track whose WAVEFORMATEX has format tag `0x1602`, as ffmpeg's
   copy writes LATM, is AAC in LATM. The AudioSpecificConfig after the WAVEFORMATEX is the
   config until the frames carry one. The codec ID `A_AAC/LATM` stays plain AAC, as ffmpeg
@@ -24,25 +26,42 @@ Where it's found and what reads it:
   0x11 in private stream 1's PES packets, as ffmpeg's HLS muxer does, byte for byte. fMP4
   refuses it, as ffmpeg's MP4 muxer does.
 
-Frames before a stream's first config decode with that config. In a transport stream it's
-found by reading ahead, as ffmpeg finds it; in Matroska it's the one the track stores. Two
-choices differ from ffmpeg's:
+The stream's config is the first one a later element repeats, within the first MiB of a
+transport stream, or else the first a decoder can be made from; in Matroska, the one the
+track stores. A stream without one in its first MiB is refused. Frames before the first
+element's config decode with the stream's, as ffmpeg decodes them where it found one ahead.
+Configs are told apart by what the decoder is made from: object type, rates, channels, and
+whether SBR or parametric stereo is signalled present. So a stored config with SBR's
+extension saying there's none and the elements' version 0 configs, which can't carry it, are
+one stream.
 
-- **A config describing another stream** (another rate, channels or object type) mid-stream
-  makes its elements stepped over, as an ADTS frame whose header differs from the stream's
-  is. ffmpeg reconfigures and goes on at the new rate, which an audio job's blocks can't
-  follow.
-- **SBR whose explicit output rate isn't twice the core's** is refused, as in MP4. ffmpeg
-  decodes it to other samples when the rate is above the core's, and without doubling the rate
-  when it isn't. The probe reports the rate ffprobe reports: twice the core's in the first
-  case, the core's in the second.
+An element that doesn't read (a field past its end, a config refused, or one using what isn't
+decoded) is stepped over as damage, the stream's config kept in force. So is an element whose
+config is unlike the stream's, as damage can make one. Until a frame has decoded, a config
+unlike the stream's replaces it instead, as the stream's may have come from a damaged
+element. A second config like the first unlike one, with none of the stream's own between, is
+a change of stream: the stream ends as unsupported, so that a host hands it to ffmpeg. ffmpeg
+changes rate or channels and goes on, which an audio job's blocks can't follow, and a shorter
+stream is never given instead.
+
+SBR whose explicit output rate isn't twice the core's is refused, as in MP4. ffmpeg decodes it
+to other samples when the rate is above the core's, and without doubling the rate when it
+isn't. The probe reports the rate ffprobe reports: twice the core's in the first case, the
+core's in the second.
+
+On damaged streams (packets left out, config bits flipped, false sync words, sync words
+cleared: 221 cases in `crates/pieria-audio/tests/files/latm-damage.txt`), Pieria keeps at
+least as many frames as ffmpeg, decoded as without the damage, in all but 9; over the other
+212 it keeps 3,896 against ffmpeg's 3,687. The 9 are a test file's only two configs
+disagreeing after a flipped bit, where ffmpeg's choice wasn't worked out
+(`docs/observations/aac-latm.md`, "Damage").
 
 Why: DVB broadcasts carry AAC this way, and recordings of them reach Melete's libraries as
 transport streams and as Matroska files made from them by ffmpeg. The standard is paid, so the
 layout comes from observation, as `mp3-and-aac-sources.md` decided for AAC. Reading only what
 ffmpeg reads, and refusing what it refuses, keeps Pieria's audio and reports the same as those
 Melete gets from ffmpeg today. Naming LATM apart from AAC keeps a host from copying it where AAC
-goes: MP4 can't carry it. Stepping over a changed config keeps an audio job's rate and channels
-fixed, as they are for ADTS.
+goes: MP4 can't carry it. Refusing a changed config keeps an audio job's rate and channels fixed
+without cutting it short.
 
 Date: 2026-12-07

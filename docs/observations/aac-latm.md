@@ -107,3 +107,26 @@ The AudioSpecificConfig is read as in MP4 (`aac-he-signalling.md`), with these d
 - **`A_AAC/LATM`** as a Matroska codec ID is read by ffmpeg as plain AAC. Its LOAS frames then
   don't decode ("channel element 2.11 is not allocated").
 - **MP4:** ffmpeg's muxer refuses `aac_latm` ("Could not find tag for codec aac_latm").
+
+## Damage
+
+`crates/pieria-audio/tests/files/latm_damage.py` damages three of the test transport streams
+and counts the frames ffmpeg decodes as it decodes them undamaged: within 1% of the peak,
+sample for sample, of one of the undamaged decode's frames. There are 221 cases: every
+transport packet of each file left out, each bit of the first two configs in `aac-latm.ts`
+flipped, and in each of its frames a false sync word (its length running past the file's end,
+or 5 bytes holding a config of two programs) or its own sync word cleared.
+
+- **A packet left out** loses ffmpeg the frames it held and those cut short by it. Leaving out
+  the packet holding the first frames of `aac-latm.ts`, with its first config, left ffmpeg 7 of
+  its 23 frames.
+- **A false sync word** in a frame's body loses ffmpeg that frame and usually no more.
+- **A config bit flipped** in the second config of `aac-latm.ts` lost ffmpeg one to three
+  frames, or none where the bit was one it doesn't use. In the first config, where the file has
+  no repeat before the second 20 frames later, ffmpeg still kept 20 to 23 frames for 40 of the
+  48 bits, 2 for 7 and none for 1.
+  It reported the rate and channels of the second config, decoded the damaged element's own
+  frame wrongly, and decoded the frames after it as undamaged. A channel configuration of 10
+  ("invalid default channel configuration") went the same way. How ffmpeg chooses there
+  wasn't worked out; Pieria, which takes the first config it can make a decoder from when none
+  repeats, keeps fewer in those 9 cases.

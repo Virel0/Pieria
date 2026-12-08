@@ -49,33 +49,99 @@ pub fn parse_loas(data: &[u8]) -> Result<LoasFrame<'_>, Error> {
     Ok(LoasFrame { element, len })
 }
 
-/// The elements of the LOAS frames `data` holds, one after another. Bytes that don't start a
-/// frame are stepped over one at a time, as after damage; a frame cut short ends them.
+/// What [`scan_loas`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scan<'a> {
+    /// A frame, after `skipped` bytes that start none.
+    Frame {
+        /// The bytes before it.
+        skipped: usize,
+        /// The frame.
+        frame: LoasFrame<'a>,
+    },
+    /// No frame yet: the first `skipped` bytes start none, and what follows them needs more
+    /// data to tell.
+    More {
+        /// The bytes that start no frame.
+        skipped: usize,
+    },
+}
+
+/// The next LOAS frame in `data`. A frame at its start is taken as it is when `synced`, as
+/// when it follows the frame before; any other is taken only when another sync word follows
+/// it, or the data's `end` does, so that a sync word that turns up in damaged data isn't taken
+/// for a frame. Bytes that start no frame are stepped over one at a time.
+pub fn scan_loas(data: &[u8], synced: bool, end: bool) -> Scan<'_> {
+    let mut at = 0;
+    while let Some(rest) = data.get(at..) {
+        if rest.len() < LOAS_HEADER {
+            break;
+        }
+        let frame = match parse_loas(rest) {
+            Ok(frame) => frame,
+            Err(Error::Truncated { .. }) if !end => return Scan::More { skipped: at },
+            Err(_) => {
+                at += 1;
+                continue;
+            }
+        };
+        if synced && at == 0 {
+            return Scan::Frame { skipped: 0, frame };
+        }
+        match rest.get(frame.len..frame.len + 2) {
+            Some([a, b]) if (u16::from(*a) << 3) | u16::from(b >> 5) == LOAS_SYNC => {
+                return Scan::Frame { skipped: at, frame };
+            }
+            None if end => return Scan::Frame { skipped: at, frame },
+            None if !end => return Scan::More { skipped: at },
+            _ => at += 1,
+        }
+    }
+    let skipped = if end { data.len() } else { at };
+    Scan::More { skipped }
+}
+
+/// The elements of the LOAS frames `data` holds, as [`scan_loas`] finds them one after
+/// another, the first and each after damage confirmed by the sync word after it.
 pub fn loas_elements(data: &[u8]) -> impl Iterator<Item = &[u8]> {
     let mut rest = data;
-    std::iter::from_fn(move || {
-        loop {
-            match parse_loas(rest) {
-                Ok(frame) => {
-                    rest = rest.get(frame.len..).unwrap_or_default();
-                    return Some(frame.element);
-                }
-                Err(Error::Truncated { .. }) => return None,
-                Err(_) => rest = rest.get(1..)?,
-            }
+    let mut synced = false;
+    std::iter::from_fn(move || match scan_loas(rest, synced, true) {
+        Scan::Frame { skipped, frame } => {
+            rest = rest.get(skipped + frame.len..).unwrap_or_default();
+            synced = true;
+            Some(frame.element)
         }
+        Scan::More { .. } => None,
     })
 }
 
-/// The first StreamMuxConfig that reads among in-band `elements`.
-pub fn first_config<'a>(elements: impl IntoIterator<Item = &'a [u8]>) -> Option<StreamMuxConfig> {
-    elements.into_iter().find_map(|e| {
-        let mut r = BitReader::new(e);
-        match r.read_bit() {
-            Ok(false) => read_stream_mux_config(&mut r).ok(),
-            _ => None,
+/// The StreamMuxConfig an in-band `element` carries, if it carries one that reads.
+pub fn element_config(element: &[u8]) -> Option<StreamMuxConfig> {
+    let mut r = BitReader::new(element);
+    match r.read_bit() {
+        Ok(false) => read_stream_mux_config(&mut r).ok(),
+        _ => None,
+    }
+}
+
+/// How many different configs [`stream_config`] keeps while it looks for one repeated.
+const KEPT: usize = 8;
+
+/// A stream's config among its in-band `elements`: the first that a later one repeats, so that
+/// a config damaged in one element isn't taken for the stream's, or else the first that
+/// reads.
+pub fn stream_config<'a>(elements: impl IntoIterator<Item = &'a [u8]>) -> Option<StreamMuxConfig> {
+    let mut seen: Vec<StreamMuxConfig> = Vec::new();
+    for config in elements.into_iter().filter_map(element_config) {
+        if seen.contains(&config) {
+            return Some(config);
         }
-    })
+        if seen.len() < KEPT {
+            seen.push(config);
+        }
+    }
+    seen.first().copied()
 }
 
 /// The WAVEFORMATEX format tag ffmpeg writes for LATM in Matroska's `A_MS/ACM` tracks
@@ -261,10 +327,20 @@ impl Demuxer {
         self.config.as_ref()
     }
 
+    /// The payload of the last element read.
+    pub fn payload(&self) -> &[u8] {
+        &self.payload
+    }
+
+    /// Puts `config` in force, as after an element whose config was taken for damage.
+    pub fn set_config(&mut self, config: Option<StreamMuxConfig>) {
+        self.config = config;
+    }
+
     /// Reads one AudioMuxElement, whose config is in it (`in_band`, as in LOAS) or given apart,
     /// and gives its payload. An element whose payload length runs past its end, or ends
     /// more than 256 bits before it, is refused, as ffmpeg refuses it. A config that doesn't
-    /// read leaves none in force.
+    /// read leaves the one in force.
     /// Fields running past the element's end make it invalid, not cut short: its LOAS frame,
     /// or its container's packet, says where it ends.
     pub fn element(&mut self, element: &[u8], in_band: bool) -> Result<Payload<'_>, Error> {
@@ -281,7 +357,6 @@ impl Demuxer {
     fn read(&mut self, element: &[u8], in_band: bool) -> Result<StreamMuxConfig, Error> {
         let mut r = BitReader::new(element);
         if in_band && !r.read_bit()? {
-            self.config = None;
             self.config = Some(read_stream_mux_config(&mut r)?);
         }
         let config = self

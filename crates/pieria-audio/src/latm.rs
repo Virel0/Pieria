@@ -1,69 +1,152 @@
 //! AAC in LATM: each LOAS frame's raw AAC frame, and the decoder its stream's first config
-//! makes. Frames before a stream's first config use that config, as ffmpeg decodes them where
-//! it found one ahead (transport streams) or its container gave one (Matroska's `A_MS/ACM`);
-//! frames whose config describes another stream are stepped over, as an ADTS frame whose
-//! header differs from the stream's is (`docs/decisions/aac-latm.md`).
+//! makes (`docs/decisions/aac-latm.md`). Frames before a stream's first config use the
+//! stream's, as ffmpeg decodes them where it found one ahead (transport streams: there the
+//! first one repeated, so that a damaged one isn't taken) or its container gave one
+//! (Matroska's `A_MS/ACM`). An element that doesn't read, or whose config describes
+//! another stream once, is stepped over as damage, the config in force kept; a second config
+//! like that one is a change of stream, which ends the stream as unsupported, so that a host
+//! hands it to ffmpeg instead of getting a shorter stream.
 
 use std::ops::ControlFlow;
 
 use pieria_core::{Error, Limits, Source};
 use pieria_headers::aac::AacConfig;
-use pieria_headers::latm::{self, Demuxer, StreamMuxConfig};
+use pieria_headers::latm::{self, Demuxer, Scan, StreamMuxConfig};
 use pieria_ts::TransportStream;
 
 use crate::frames::{Frames, Tally};
 use crate::sink::Sink;
 
-/// A LATM stream's elements as they come, and the AudioSpecificConfig its decoder was made
-/// from.
+/// How far into a transport stream's LATM payloads its first config is looked for: far past
+/// any config interval seen (ffmpeg's muxer sends one every 20 frames, under 40 KB at 640
+/// kbit/s).
+const CONFIG_SEARCH: usize = 1 << 20;
+
+/// What of a config tells one stream from another: what the decoder is made from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Kind {
+    object_type: u8,
+    sample_rate: u32,
+    channel_configuration: u8,
+    channels: Option<u8>,
+    /// Whether SBR is signalled present: an absent or unsaid one is decided by the frames.
+    sbr: bool,
+    sbr_sample_rate: Option<u32>,
+    ps: bool,
+}
+
+impl Kind {
+    fn of(c: &AacConfig) -> Self {
+        let sbr = c.sbr == Some(true);
+        Self {
+            object_type: c.object_type,
+            sample_rate: c.sample_rate,
+            channel_configuration: c.channel_configuration,
+            channels: c.channels,
+            sbr,
+            sbr_sample_rate: c.sbr_sample_rate.filter(|_| sbr),
+            ps: c.ps,
+        }
+    }
+}
+
+/// A LATM stream's elements as they come, the stream's config, and a config unlike it seen
+/// once since the stream's own was last seen.
 #[derive(Debug, Clone)]
 pub(crate) struct Latm {
     demuxer: Demuxer,
-    first: Option<AacConfig>,
+    stream: Option<StreamMuxConfig>,
+    other: Option<Kind>,
+    /// Whether a frame has decoded with the stream's config: until one has, a config unlike it
+    /// replaces it, as the stream's may have come from a damaged element.
+    proven: bool,
 }
 
 impl Latm {
-    /// A stream whose frames use `config` until one carries a config of their own.
+    /// A stream whose config is `config`, if known ahead of its frames; else the first config
+    /// they carry.
     pub(crate) fn new(config: Option<StreamMuxConfig>) -> Self {
         Self {
             demuxer: config.map(Demuxer::with_config).unwrap_or_default(),
-            first: None,
+            stream: config,
+            other: None,
+            proven: false,
         }
     }
 
+    /// Notes that a frame decoded with the stream's config.
+    pub(crate) fn decoded(&mut self) {
+        self.proven = true;
+    }
+
     /// The raw AAC frame of the LOAS frame `data` starts with and the bytes that frame took,
-    /// making `decoder` from the config in force if there's none yet; true with them when it
-    /// was made.
+    /// making `decoder` from the stream's config if there's none yet; true with them when it
+    /// was made. An element whose config is unlike the stream's is stepped over, the stream's
+    /// kept in force; a second like it ends the stream as unsupported.
     pub(crate) fn frame(
         &mut self,
         data: &[u8],
         decoder: &mut Option<pieria_aac::Decoder>,
     ) -> Result<(&[u8], usize, bool), Error> {
-        let loas = latm::parse_loas(data)?;
-        let payload = self.demuxer.element(loas.element, true)?;
-        let audio = payload.config.audio;
-        let made = match self.first {
-            Some(first) if first != audio => {
-                return Err(Error::Invalid {
-                    at: 0,
-                    what: "a LATM config whose stream differs from the first",
-                });
-            }
-            Some(_) => false,
-            None => {
-                *decoder = Some(pieria_aac::Decoder::from_config(&audio)?);
-                self.first = Some(audio);
-                true
+        let loas = latm::parse_loas(data).map_err(damage)?;
+        let before = self.demuxer.config().copied();
+        let read = self.demuxer.element(loas.element, true).map(|p| p.config);
+        let config = match read {
+            Ok(config) => config,
+            Err(e) => {
+                self.demuxer.set_config(self.stream.or(before));
+                return Err(damage(e));
             }
         };
-        Ok((payload.data, loas.len, made))
+        let kind = Kind::of(&config.audio);
+        let mut stream = *self.stream.get_or_insert(config);
+        if Kind::of(&stream.audio) != kind && !self.proven {
+            (stream, self.stream, *decoder) = (config, Some(config), None);
+        }
+        if Kind::of(&stream.audio) == kind {
+            self.other = None;
+        } else {
+            self.demuxer.set_config(Some(stream));
+            if self.other.replace(kind) == Some(kind) {
+                return Err(Error::Unsupported {
+                    at: 0,
+                    what: "a LATM stream whose config changes",
+                });
+            }
+            return Err(Error::Invalid {
+                at: 0,
+                what: "a LATM config unlike the stream's",
+            });
+        }
+        let made = decoder.is_none();
+        if made {
+            let made = pieria_aac::Decoder::from_config(&stream.audio);
+            // A config not proven by a decoded frame may be damage.
+            *decoder = Some(made.map_err(|e| if self.proven { e } else { damage(e) })?);
+        }
+        Ok((self.demuxer.payload(), loas.len, made))
+    }
+}
+
+/// An element's error as damage to step over: a field past its end, or a config that doesn't
+/// read, isn't the whole stream's refusal.
+fn damage(e: Error) -> Error {
+    match e {
+        Error::Unsupported { what, .. } | Error::Invalid { what, .. } => {
+            Error::Invalid { at: 0, what }
+        }
+        Error::Truncated { .. } => Error::Invalid {
+            at: 0,
+            what: "a LOAS frame cut short",
+        },
+        other => other,
     }
 }
 
 /// Decodes the LATM stream with packet ID `pid` of the transport stream in `source`: its LOAS
-/// frames, read from its PES packets' run of bytes, each decoded as a container's packet, so
-/// that one whose element doesn't decode is stepped over whole. Bytes that don't start a frame
-/// are stepped over one at a time, as after damage; a frame cut short at the end is dropped.
+/// frames, read from its PES packets' run of bytes as [`latm::scan_loas`] finds them, each
+/// decoded as a container's packet, so that one whose element doesn't decode is stepped over
+/// whole. A stream without a config in its first MiB is refused.
 pub(crate) fn decode_ts<S: Source + ?Sized>(
     source: &S,
     ts: &TransportStream,
@@ -72,34 +155,62 @@ pub(crate) fn decode_ts<S: Source + ?Sized>(
     sink: &mut Sink<'_, '_>,
     tally: &mut Tally,
 ) -> Result<(), Error> {
-    let mut frames = Frames::latm(first_config(source, ts, pid, limits)?);
+    let config = first_config(source, ts, pid, limits)?.ok_or(Error::Unsupported {
+        at: 0,
+        what: "LATM without a config in its first MiB",
+    })?;
+    let mut frames = Frames::latm(Some(config));
     let mut data = Vec::new();
+    let mut synced = true;
+    let mut stopped = false;
     pieria_ts::each_payload(source, ts, pid, limits, |p| {
         limits.allocation(data.len().saturating_add(p.data.len()) as u64, p.offset)?;
         data.extend_from_slice(&p.data);
-        let mut at = 0;
-        let mut flow = ControlFlow::Continue(());
-        while let Some(rest) = data.get(at..).filter(|r| !r.is_empty()) {
-            match latm::parse_loas(rest) {
-                Ok(frame) => {
-                    flow = frames.packet(rest.get(..frame.len).unwrap_or_default(), sink, tally)?;
-                    at += frame.len;
-                    if flow.is_break() {
-                        break;
-                    }
-                }
-                Err(Error::Truncated { .. }) => break,
-                Err(_) => at += 1,
-            }
-        }
-        data.drain(..at.min(data.len()));
+        let flow = run(&mut data, &mut synced, false, &mut frames, sink, tally)?;
+        stopped = flow.is_break();
         Ok(flow)
     })?;
+    if !stopped {
+        let _ = run(&mut data, &mut synced, true, &mut frames, sink, tally)?;
+    }
     Ok(())
 }
 
-/// The first StreamMuxConfig in the LOAS frames of the transport stream's packet ID `pid`, read
-/// a PES packet at a time until one shows.
+/// Decodes the frames `data` holds, as far as it can tell them (to its end at the stream's
+/// `end`), and drops the bytes it read through.
+fn run(
+    data: &mut Vec<u8>,
+    synced: &mut bool,
+    end: bool,
+    frames: &mut Frames,
+    sink: &mut Sink<'_, '_>,
+    tally: &mut Tally,
+) -> Result<ControlFlow<()>, Error> {
+    let mut at = 0;
+    let mut flow = ControlFlow::Continue(());
+    while flow.is_continue() {
+        let rest = data.get(at..).unwrap_or_default();
+        match latm::scan_loas(rest, *synced, end) {
+            Scan::Frame { skipped, frame } => {
+                let bytes = rest.get(skipped..skipped + frame.len).unwrap_or_default();
+                flow = frames.packet(bytes, sink, tally)?;
+                at += skipped + frame.len;
+                *synced = true;
+            }
+            Scan::More { skipped } => {
+                at += skipped;
+                *synced &= skipped == 0;
+                break;
+            }
+        }
+    }
+    data.drain(..at.min(data.len()));
+    Ok(flow)
+}
+
+/// The config of the LATM stream with packet ID `pid`, read a PES packet at a time, within its
+/// first MiB: the first one a later element repeats, as [`latm::stream_config`] chooses it, or
+/// else the first found that a decoder can be made from.
 fn first_config<S: Source + ?Sized>(
     source: &S,
     ts: &TransportStream,
@@ -107,37 +218,43 @@ fn first_config<S: Source + ?Sized>(
     limits: &Limits,
 ) -> Result<Option<StreamMuxConfig>, Error> {
     let mut held: Vec<u8> = Vec::new();
-    let mut found = None;
+    let mut seen: Vec<StreamMuxConfig> = Vec::new();
+    let (mut chosen, mut read, mut synced) = (None, 0usize, true);
     pieria_ts::each_payload(source, ts, pid, limits, |p| {
-        limits.allocation(held.len().saturating_add(p.data.len()) as u64, p.offset)?;
+        read = read.saturating_add(p.data.len());
         held.extend_from_slice(&p.data);
-        let at;
-        (found, at) = scan(&held);
-        if found.is_some() {
-            return Ok(ControlFlow::Break(()));
+        let mut at = 0;
+        while chosen.is_none() {
+            match latm::scan_loas(held.get(at..).unwrap_or_default(), synced, false) {
+                Scan::Frame { skipped, frame } => {
+                    if let Some(config) = latm::element_config(frame.element) {
+                        if seen.contains(&config) {
+                            chosen = Some(config);
+                        } else if seen.len() < 8 {
+                            seen.push(config);
+                        }
+                    }
+                    at += skipped + frame.len;
+                    synced = true;
+                }
+                Scan::More { skipped } => {
+                    at += skipped;
+                    synced &= skipped == 0;
+                    break;
+                }
+            }
         }
         held.drain(..at.min(held.len()));
-        Ok(ControlFlow::Continue(()))
+        let done = chosen.is_some() || read > CONFIG_SEARCH;
+        Ok(if done {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        })
     })?;
-    Ok(found)
-}
-
-/// The first StreamMuxConfig in the LOAS frames `data` holds, or the bytes read through
-/// without finding one: up to a frame cut short at the end. Bytes that don't start a frame are
-/// stepped over one at a time.
-fn scan(data: &[u8]) -> (Option<StreamMuxConfig>, usize) {
-    let mut at = 0;
-    while let Some(rest) = data.get(at..).filter(|r| !r.is_empty()) {
-        match latm::parse_loas(rest) {
-            Ok(frame) => {
-                if let Some(config) = latm::first_config([frame.element]) {
-                    return (Some(config), at);
-                }
-                at += frame.len;
-            }
-            Err(Error::Truncated { .. }) => break,
-            Err(_) => at += 1,
-        }
-    }
-    (None, at)
+    // Without one repeated, the first a decoder can be made from.
+    let usable = seen
+        .iter()
+        .find(|c| pieria_aac::Decoder::from_config(&c.audio).is_ok());
+    Ok(chosen.or(usable.copied()).or(seen.first().copied()))
 }

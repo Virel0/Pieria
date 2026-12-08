@@ -98,11 +98,12 @@ fn aac_details(private: &[u8], frames: &[&[u8]]) -> Option<Audio> {
     config_details(aac::parse_audio_specific_config(private).ok()?, frames)
 }
 
-/// AAC in LATM, from its elements (`frames`, each with its config's presence bit): the first
-/// config they carry, or the AudioSpecificConfig its container gives (`private`), and the raw
-/// frames they carry, read as ffmpeg's decoder reads them (`docs/observations/aac-latm.md`).
+/// AAC in LATM, from its elements (`frames`, each with its config's presence bit): the config
+/// they carry as the stream's, or the AudioSpecificConfig its container gives (`private`), and
+/// the raw frames they carry, read as ffmpeg's decoder reads them
+/// (`docs/observations/aac-latm.md`).
 fn latm_details(private: Option<&[u8]>, frames: &[&[u8]]) -> Option<Audio> {
-    let found = latm::first_config(frames.iter().copied());
+    let found = latm::stream_config(frames.iter().copied());
     let config = match (found, private) {
         (Some(c), _) => c,
         (None, Some(p)) => {

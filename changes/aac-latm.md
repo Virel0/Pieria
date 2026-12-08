@@ -6,3 +6,6 @@
   channels as ffprobe reports them. `pieria-audio`, and so `pieria loudness`, decode it, AAC LC,
   HE-AAC and HE-AACv2. `pieria remux` copies it from Matroska into MPEG-TS segments, byte for
   byte as ffmpeg's HLS muxer does.
+  Damaged streams are read frame by frame: a sync word found after damage counts only when
+  another follows the frame, an element that doesn't read is stepped over, and a config that
+  changes the stream ends the job as unsupported instead of shortening it.

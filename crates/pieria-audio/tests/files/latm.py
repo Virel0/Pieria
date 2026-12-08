@@ -15,8 +15,12 @@ Options (each 0 unless given):
     short=N      each payload's length written N bytes short
     fixed=1      frame length type 1: every frame padded to the longest, its length in the config
     subframes=N  N + 1 frames to an element
+    stored=HEX   write a Matroska file instead: an A_MS/ACM track (format tag 0x1602) whose
+                 WAVEFORMATEX ends with these bytes as its AudioSpecificConfig, a LOAS frame to
+                 a block, 1024 samples apart at the rate in the ADTS header
 """
 
+import struct
 import sys
 
 
@@ -88,17 +92,45 @@ def config(w, header, o, fixed):
         w.put(0xA5, 8)
 
 
+def matroska(frames, stored, rate, channels):
+    """A Matroska file of one A_MS/ACM track, each of `frames` a block."""
+    def size(n):
+        return bytes([0x01, 0, 0, 0]) + n.to_bytes(4, "big")
+    def element(tag, body):
+        return tag + size(len(body)) + body
+    def uint(v):
+        return v.to_bytes(max(1, (v.bit_length() + 7) // 8), "big")
+    ebml = element(b"\x1a\x45\xdf\xa3", element(b"\x42\x82", b"matroska"))
+    wave = (0x1602).to_bytes(2, "little") + channels.to_bytes(2, "little") + \
+        rate.to_bytes(4, "little") + bytes(8) + len(stored).to_bytes(2, "little") + stored
+    audio = element(b"\xe1", element(b"\xb5", struct.pack(">d", rate)) +
+                    element(b"\x9f", uint(channels)))
+    track = element(b"\xae", element(b"\xd7", b"\x01") + element(b"\x73\xc5", b"\x01") +
+                    element(b"\x83", b"\x02") + element(b"\x86", b"A_MS/ACM") +
+                    element(b"\x63\xa2", wave) + audio)
+    info = element(b"\x15\x49\xa9\x66", element(b"\x2a\xd7\xb1", uint(1000000)))
+    blocks = b"".join(element(b"\xa3", b"\x81" + struct.pack(">h", i * 1024 * 1000 // rate) +
+                               b"\x80" + f) for i, f in enumerate(frames))
+    cluster = element(b"\x1f\x43\xb6\x75", element(b"\xe7", b"\x00") + blocks)
+    return ebml + element(b"\x18\x53\x80\x67", info + element(b"\x16\x54\xae\x6b", track) +
+                          cluster)
+
+
 def main():
     source, out = sys.argv[1:3]
     o = dict.fromkeys(["version", "asc_pad", "explicit", "every", "late", "other", "crc",
                        "short", "fixed", "subframes"], 0)
+    stored = None
     for arg in sys.argv[3:]:
         key, v = arg.split("=")
-        o[key] = int(v)
+        if key == "stored":
+            stored = bytes.fromhex(v)
+        else:
+            o[key] = int(v)
     header, frames = adts(source)
     fixed = max(map(len, frames)) if o["fixed"] else 0
     n = o["subframes"] + 1
-    data = b""
+    loas = []
     for i in range(0, len(frames) - n + 1, n):
         element = i // n
         w = Bits()
@@ -119,8 +151,13 @@ def main():
                 w.put(b, 8)
         w.put(0x5A5A, o["other"])
         body = w.to_bytes()
-        data += bytes([0x56, 0xE0 | len(body) >> 8, len(body) & 255]) + body
-    open(out, "wb").write(data)
+        loas.append(bytes([0x56, 0xE0 | len(body) >> 8, len(body) & 255]) + body)
+    if stored is not None:
+        rate = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025,
+                8000][header[1]]
+        open(out, "wb").write(matroska(loas, stored, rate, header[2]))
+    else:
+        open(out, "wb").write(b"".join(loas))
 
 
 main()
