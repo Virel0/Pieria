@@ -208,21 +208,11 @@ fn damaged_streams_keep_at_least_the_frames_ffmpeg_keeps() {
     // latm-damage.txt: file, how many frames ffmpeg decodes as it decodes them undamaged,
     // then the damage: packets left out, config bits flipped, false sync words, sync words
     // cleared. Pieria must keep at least as many, and end well unless ffmpeg keeps none.
-    // Except where the file's only two configs disagree, one damaged, and neither repeats:
-    // Pieria decodes behind the first it can use, or steps over the second's element, where
-    // ffmpeg keeps nearly every frame by rules that weren't worked out
-    // (`docs/observations/aac-latm.md`, "Damage").
-    const UNSETTLED: [&str; 9] = [
-        "xor:595:1",
-        "xor:595:2",
-        "xor:595:4",
-        "xor:595:8",
-        "xor:596:8",
-        "xor:596:32",
-        "xor:596:64",
-        "xor:596:128",
-        "xor:4918:8",
-    ];
+    // Except for three (`docs/observations/aac-latm.md`, "Damage"): a config naming object type
+    // 3 (SSR), first and second, whose LC frames ffmpeg decodes and Pieria's decoder refuses;
+    // and a first config's rate flipped to 32000 Hz, at which ffmpeg decodes the first 20
+    // frames, as Pieria does, but which this count, unlike ffmpeg's, holds against them.
+    const UNSETTLED: [&str; 3] = ["xor:595:8", "xor:4918:8", "xor:596:128"];
     let text = std::fs::read_to_string(here("latm-damage.txt")).unwrap();
     let (mut cases, mut unsettled, mut ours_total, mut theirs_total) = (0, 0, 0, 0);
     for line in text.lines() {
@@ -243,7 +233,7 @@ fn damaged_streams_keep_at_least_the_frames_ffmpeg_keeps() {
         (ours_total, theirs_total) = (ours_total + ours, theirs_total + theirs);
         cases += 1;
     }
-    assert_eq!((cases, unsettled), (212, 9));
+    assert_eq!((cases, unsettled), (218, 3));
     // Over all of them, Pieria keeps more: it steps over damage ffmpeg decodes behind.
     assert!(
         ours_total > theirs_total,
@@ -260,6 +250,33 @@ fn a_stored_config_and_the_elements_differing_in_form_are_one_stream() {
     let (_, adts_rate, _, adts) = decode(aac_files("ff-stereo-44k-clicks.aac")).unwrap();
     assert_eq!((codec, rate), (Codec::AacLatm, adts_rate));
     assert!(got == adts);
+}
+
+#[test]
+fn a_transport_stream_without_a_config_in_its_first_mib_is_unsupported() {
+    // aac-latm.ts with both its configs claiming two programs, which neither ffmpeg nor Pieria
+    // reads: ffmpeg decodes nothing; the job is refused, for the host to hand to ffmpeg.
+    let clean = std::fs::read(here("aac-latm.ts")).unwrap();
+    let unread = damaged(&clean, &["xor:594:64", "xor:4917:64"]);
+    let (got, done) = blocks(&unread);
+    assert!(got.is_empty());
+    assert!(matches!(done, Err(Error::Unsupported { .. })), "{done:?}");
+    // The config is looked for in the first MiB of the stream's payloads only: found after
+    // half a MiB of such packets, it isn't after one and a half.
+    for (repeats, found) in [(1 << 19, true), (3 << 19, false)] {
+        let mut data = Vec::new();
+        while data.len() < repeats {
+            data.extend_from_slice(&unread);
+        }
+        data.extend_from_slice(&clean);
+        let (got, done) = blocks(&data);
+        if found {
+            assert!(done.is_ok() && !got.is_empty(), "{done:?}");
+        } else {
+            assert!(got.is_empty());
+            assert!(matches!(done, Err(Error::Unsupported { .. })), "{done:?}");
+        }
+    }
 }
 
 #[test]

@@ -300,24 +300,24 @@ fn aac(frames: &mut AacFrames, data: &[u8], sink: &mut Sink<'_, '_>) -> Result<S
         }
         None => (data, None),
     };
-    let decoder = match decoder {
+    let made = match decoder {
         Some(d) => d,
         None => decoder.insert(pieria_aac::Decoder::from_adts(
             &pieria_headers::aac::parse_adts(data)?,
         )?),
     };
     let decoded = if *adts {
-        decoder.decode_adts(data).map(|(_, used)| used)
+        made.decode_adts(data).map(|(_, used)| used)
     } else {
-        decoder.decode(data).map(|_| taken.unwrap_or(data.len()))
+        made.decode(data).map(|_| taken.unwrap_or(data.len()))
     };
     let failed = match decoded {
         Ok(used) => {
             if let Some(latm) = latm {
                 latm.decoded();
             }
-            let block = decoder.block();
-            aac_speakers(decoder, block.channels, speakers);
+            let block = made.block();
+            aac_speakers(made, block.channels, speakers);
             return Ok(sink
                 .send(&Audio::Float(block), speakers)
                 .map(|flow| (flow, used)));
@@ -326,8 +326,11 @@ fn aac(frames: &mut AacFrames, data: &[u8], sink: &mut Sink<'_, '_>) -> Result<S
     };
     // The decoder refusing the whole stream, as SBR with more than two channels found at the
     // first frame, ends it, raw or not: stepping over would make it shorter instead.
-    if decoder.refusal().is_some() {
+    if made.refusal().is_some() {
         return Ok(Err(failed));
+    }
+    if let Some(latm) = latm {
+        latm.failed(decoder);
     }
     // In LATM, whose frames a transport stream's damage can't be told from by their framing, a
     // frame that reads as using what isn't decoded is damage, stepped over like any other.
