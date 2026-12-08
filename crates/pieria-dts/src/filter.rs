@@ -104,8 +104,44 @@ impl Default for Synthesis {
 }
 
 impl Synthesis {
+    /// Turns each time slot of `slots` into 32 PCM samples in `out`, times `scale`, with the
+    /// perfect reconstruction filter if `perfect`. Where the processor has wider vector
+    /// instructions, the same code runs compiled for them (`crate::simd`), giving the same
+    /// samples.
+    pub(crate) fn run(
+        &mut self,
+        m: &Modulation,
+        perfect: bool,
+        slots: &[[f32; BANDS]],
+        scale: f32,
+        out: &mut [f32],
+    ) {
+        crate::simd::synthesis(self, m, perfect, slots, scale, out);
+    }
+
+    /// [`Synthesis::run`] as plain Rust, inlined into its caller: `crate::simd`'s twin, and
+    /// what it compiles for wider instructions.
+    #[inline(always)]
+    pub(crate) fn run_scalar(
+        &mut self,
+        m: &Modulation,
+        perfect: bool,
+        slots: &[[f32; BANDS]],
+        scale: f32,
+        out: &mut [f32],
+    ) {
+        for (input, pcm) in slots.iter().zip(out.as_chunks_mut::<BANDS>().0) {
+            let mut block = [0.0; BANDS];
+            self.slot(m, perfect, input, &mut block);
+            for (o, x) in pcm.iter_mut().zip(block) {
+                *o = x * scale;
+            }
+        }
+    }
+
     /// Turns one time slot's subband samples into 32 PCM samples, with the perfect
     /// reconstruction filter if `perfect`.
+    #[cfg_attr(target_arch = "x86_64", inline(always))]
     pub(crate) fn slot(
         &mut self,
         m: &Modulation,
@@ -148,6 +184,7 @@ impl Synthesis {
 }
 
 /// The cosine modulation of one time slot's subband samples.
+#[cfg_attr(target_arch = "x86_64", inline(always))]
 fn modulate(m: &Modulation, input: &[f32; BANDS]) -> [f32; BANDS] {
     // A sums x[2i] + x[2i + 1] by the odd cosines, B sums x[2i] + x[2i − 1], with x[−1] = 0,
     // by the even ones.

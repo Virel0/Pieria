@@ -178,6 +178,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "dts_twins"
+path = "fuzz_targets/dts_twins.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "flac"
 path = "fuzz_targets/flac.rs"
 test = false
