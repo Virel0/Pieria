@@ -49,10 +49,12 @@ where ffprobe gives a count ffmpeg works out by decoding.
 Video's frame rate is the commonest gap between its first packets' presentation times, one
 frame each; for interlaced video that's the frame rate, which ffprobe reports as
 `avg_frame_rate` and sometimes doubles in `r_frame_rate`. A file lasts from its earliest
-presentation time to where its last video packet ends, or its last audio packet in a file
-without video, counted as a whole packet, which can overshoot by most of one (ffmpeg's audio
-packets hold about a third of a second); that was within 20 ms of ffprobe's in 26 of 27 files checked, and 42 ms in one
-whose only stream, AV1, isn't named.
+presentation time to where its last video packet ends; that was within 20 ms of ffprobe's in 26
+of 27 files checked, and 42 ms in one whose only stream, AV1, isn't named. Without video, it
+ends where ffprobe ends it (`docs/observations/ts-durations.md`): each audio stream's last PES
+packet's time plus one frame for AAC (in ADTS and LATM), AC-3 and MPEG audio, plus the packet
+for Blu-ray LPCM, and plus nothing for E-AC-3, DTS and Opus. Other streams, TrueHD among them,
+end a whole packet after their last packet's time.
 
 Why: Melete and Mneme act on these fields, choosing what plays directly and what's converted, so
 a guess presented as a fact would do more harm than a gap. A gap is filled by asking ffprobe for
