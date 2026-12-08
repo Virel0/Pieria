@@ -7,8 +7,8 @@
 //! A [`Decoder`] takes a stream's setup (an AudioSpecificConfig, as MP4 and Matroska carry it,
 //! or an ADTS header) and decodes its frames one at a time: long, start, short and stop
 //! windows, both window shapes, M/S and intensity stereo, noise bands, temporal noise shaping
-//! and pulses, for channel configurations 1 to 7 (one to eight channels) and the program
-//! configurations ffmpeg lays out by position ([`Program`]), in the setup or in a frame. Each
+//! and pulses, for channel configurations 1 to 7, 11 and 12 (one to eight channels) and the
+//! program configurations ffmpeg lays out by position ([`Program`]), in the setup or in a frame. Each
 //! frame gives a planar `f32` [`FloatBlock`] of 1024 samples a channel, full scale at 1, in the
 //! order the configuration lists its channels. HE-AAC's SBR, for one or two channels, is decoded at twice the
 //! core's rate ([`sbr`]) when the setup signals it or, when the setup says nothing, the first

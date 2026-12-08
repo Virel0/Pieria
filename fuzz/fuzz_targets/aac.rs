@@ -2,11 +2,11 @@
 //! whether SBR is decoded; and as raw frames (an MP4 sample or a Matroska block each) cut from
 //! the rest by a length byte each, for a decoder that an AudioSpecificConfig at the start makes
 //! (signalling SBR or not, in any form, or carrying a program configuration), or else one whose
-//! sample rate and channel configuration (0, for program configurations in the frames, to 7)
-//! the first byte picks. Nothing panics, every frame decoded gives 1024 samples a channel, or
-//! 2048 at twice the core's rate with SBR, as many channels as the program configuration in
-//! force lists, and what `extensions` finds in a frame agrees with what the first frame made of
-//! SBR.
+//! sample rate and channel configuration (0, for program configurations in the frames, to 7, 11
+//! or 12) the first byte picks. Nothing panics, every frame decoded gives 1024 samples a
+//! channel, or 2048 at twice the core's rate with SBR, as many channels as the program
+//! configuration in force lists, and what `extensions` finds in a frame agrees with what the
+//! first frame made of SBR.
 
 #![no_main]
 
@@ -79,7 +79,11 @@ fn raw(data: &[u8]) {
         })
     } else {
         let rate = SAMPLE_RATES[usize::from(pick >> 4) % SAMPLE_RATES.len()];
-        Decoder::new(rate, pick & 7).ok().map(|d| (rate, d))
+        let configuration = match pick & 0x0F {
+            c @ 0..=7 => c,
+            c => 11 + (c & 1),
+        };
+        Decoder::new(rate, configuration).ok().map(|d| (rate, d))
     };
     let Some((core, mut decoder)) = decoder else {
         return;

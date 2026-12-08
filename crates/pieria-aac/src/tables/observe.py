@@ -1,7 +1,7 @@
 """Observes what each AAC tool does to the audio, with crafted frames decoded by both black-box
 decoders, ffmpeg's (`aac`) and Apple's AudioToolbox (`aac_at`), and prints what each gave:
-mid/side, intensity, noise bands, pulses, the order of the tools, the channel configurations,
-and frames out of range. docs/observations/aac-decoding.md records the results.
+mid/side, intensity, noise bands, pulses, the order of the tools, the channel configurations
+(those above 7 in Matroska, as only a config carries them), and frames out of range. docs/observations/aac-decoding.md records the results.
 
     python3 observe.py
 
@@ -9,8 +9,10 @@ Standard library only; it takes about a minute.
 """
 
 import math
+import os
 import subprocess
 import array
+import tempfile
 
 import probe
 from probe import Bits, DECODERS, ics_long, ics_short, lines, section, unit
@@ -207,9 +209,28 @@ def order():
                                              [round(v / u, 3) for v in lines(right, range(8))]))
 
 
+def decode_file(data, suffix, decoder):
+    """A file's decode to interleaved float samples, and ffprobe's channel layout for it."""
+    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as f:
+        f.write(data)
+        path = f.name
+    p = subprocess.run([probe.FFMPEG, "-hide_banner", "-loglevel", "error", "-c:a", decoder, "-i",
+                        path, "-f", "f32le", "-"], capture_output=True)
+    q = subprocess.run(["ffprobe", "-v", "error", "-c:a", decoder, "-i", path, "-show_entries",
+                        "stream=channel_layout", "-of", "csv=p=0"], capture_output=True)
+    os.unlink(path)
+    a = array.array("f")
+    a.frombytes(p.stdout[: len(p.stdout) // 4 * 4])
+    return list(a), q.stdout.decode().strip()
+
+
 def configurations():
+    """Each configuration's elements in order, tags counted per kind: those up to 7 in ADTS, those
+    above in Matroska, whose config alone carries them; 8 to 10 and 13 tried with 7's elements."""
+    from program_measure import mka
     print("Channel configurations: the coded channel (0 first) each output channel carries")
-    layouts = {1: "S", 2: "C", 3: "SC", 4: "SCS", 5: "SCC", 6: "SCCL", 7: "SCCCL"}
+    layouts = {1: "S", 2: "C", 3: "SC", 4: "SCS", 5: "SCC", 6: "SCCL", 7: "SCCCL", 8: "SCCCL",
+               9: "SCCCL", 10: "SCCCL", 11: "SCCSL", 12: "SCCCL", 13: "SCCCL"}
     for configuration, layout in layouts.items():
         x = Bits()
         tags, ch = {"S": 0, "C": 0, "L": 0}, 0
@@ -232,14 +253,14 @@ def configurations():
                 channel(ch)
                 ch += 1
         x.put(7, 3)
-        stream = probe.adts(x.bytes(), 3, configuration) * 3
+        config = Bits().put(2, 5).put(3, 4).put(configuration, 4).put(0, 3).bytes()
         for d in DECODERS:
-            pcm, _ = probe.run(stream, d)
+            if configuration <= 7:
+                pcm, layout_name = decode_file(probe.adts(x.bytes(), 3, configuration) * 3,
+                                               ".aac", d)
+            else:
+                pcm, layout_name = decode_file(mka(config, [x.bytes()] * 3, 48000, ch), ".mka", d)
             n = len(pcm) // 3072 if pcm else 0
-            layout_name = subprocess.run(
-                ["ffprobe", "-v", "error", "-c:a", d, "-f", "aac", "-i", "-", "-show_entries",
-                 "stream=channel_layout", "-of", "csv=p=0"], input=stream, capture_output=True,
-                text=False).stdout.decode().strip()
             if n == 0:
                 print("  configuration %d %-6s decodes nothing" % (configuration, d))
                 continue

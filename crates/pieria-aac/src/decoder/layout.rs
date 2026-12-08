@@ -4,7 +4,7 @@
 
 use pieria_core::Error;
 
-use super::{Decoder, FRAME, Fill, LAYOUTS, Slot};
+use super::{Decoder, FRAME, Fill, Slot, layout_of};
 use crate::bits::Bits;
 use crate::ics::Channel;
 use crate::program::{Element, Program};
@@ -33,11 +33,7 @@ impl Decoder {
     /// program configuration a frame brought.
     pub(super) fn use_configuration(&mut self) {
         self.program = None;
-        let elements = self
-            .configuration
-            .checked_sub(1)
-            .and_then(|i| LAYOUTS.get(usize::from(i)))
-            .map_or(&[][..], |l| *l);
+        let elements = layout_of(self.configuration).unwrap_or_default();
         self.configure(elements.iter().map(|&e| (e, None)));
     }
 

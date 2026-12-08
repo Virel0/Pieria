@@ -71,8 +71,9 @@ pub(crate) fn opus(family: u8, channels: u8) -> Vec<u32> {
 /// The speakers of an AAC stream's channels, in the order its frames code them, by channel
 /// configuration (`docs/observations/aac-decoding.md`): the single channel is the centre and the
 /// first pair the front; the pair of 5 and 6, which ffmpeg calls the back pair and AudioToolbox
-/// the side pair, the surrounds; 7's second pair the side surrounds and its third the rear ones,
-/// as ffmpeg names them; and configuration 4's last single channel the back centre.
+/// the side pair, the surrounds; 7's and 12's second pair the side surrounds and their third the
+/// rear ones, as ffmpeg names them; 11's second pair, which ffmpeg calls the back pair, the
+/// surrounds; and the last single channel of configurations 4 and 11 the back centre.
 pub(crate) fn aac(configuration: u8) -> &'static [u32] {
     match configuration {
         1 => &[C],
@@ -81,7 +82,8 @@ pub(crate) fn aac(configuration: u8) -> &'static [u32] {
         4 => &[C, L, R, CS],
         5 => &[C, L, R, LS, RS],
         6 => &[C, L, R, LS, RS, LFE1],
-        7 => &[C, L, R, LSS, RSS, LSR, RSR, LFE1],
+        7 | 12 => &[C, L, R, LSS, RSS, LSR, RSR, LFE1],
+        11 => &[C, L, R, LS, RS, CS, LFE1],
         _ => &[],
     }
 }

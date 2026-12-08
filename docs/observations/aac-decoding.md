@@ -104,12 +104,21 @@ counting a pair as two and starting from 0.
 | 5 | S C C | 5.0 | 1 2 0 3 4 | 1 2 0 3 4 |
 | 6 | S C C L | 5.1 | 1 2 0 5 3 4 | 1 2 0 5 3 4 |
 | 7 | S C C C L | 7.1 | 1 2 0 7 5 6 3 4 | 0 1 2 3 4 5 6 7 |
+| 11 | S C C S L | 6.1 (back) | 1 2 0 6 3 4 5 | 0 1 2 3 4 5 6, as 6.1 |
+| 12 | S C C C L | 7.1 | 1 2 0 7 5 6 3 4 | 1 2 0 7 5 6 3 4 |
 
 So the single channel of configurations 3 to 7 is the centre, and the first pair is the front
 left and right. ffmpeg calls the second pair of configurations 5 and 6 the back pair. It calls
 configuration 7's second pair the side pair and its third the back pair. AudioToolbox calls the
 pair of 5 and 6 the side pair. For configuration 7 it gives the channels in coded order under a
 7.1 label.
+
+Configurations 11 and 12 fit in no ADTS header, whose field has 3 bits, so they were decoded
+from Matroska, whose config carries them. ffmpeg calls 11's second pair the back pair and its
+last single the back centre; it lays 12 out as 7, under the same name. Apple's encoder writes
+11 for 6.1 and ffmpeg's writes 12 for 7.1, in MP4 and Matroska. ffmpeg's ADTS writer refused
+7.1, as a configuration above 7. Neither decoder decoded 8, 9 or 10 with 7's elements (ffmpeg calls them
+invalid). ffmpeg decoded 13 with them as 22.2, which wasn't looked at further.
 
 The element orders agree with what both encoders wrote (`aac-syntax.md`). Each encoder also
 chose configuration 4 for a 4.0 input. AudioToolbox doesn't decode configuration 4 at all, its

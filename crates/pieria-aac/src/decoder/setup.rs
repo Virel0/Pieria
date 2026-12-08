@@ -5,7 +5,7 @@
 use pieria_core::Error;
 use pieria_headers::aac::{AacConfig, AdtsHeader, SAMPLE_RATES, parse_audio_specific_config};
 
-use super::{Decoder, LAYOUTS, Signal};
+use super::{Decoder, Signal, layout_of};
 use crate::bits::Bits;
 use crate::ics::Rate;
 use crate::program::Program;
@@ -17,8 +17,8 @@ fn unsupported(what: &'static str) -> Error {
 }
 
 impl Decoder {
-    /// A decoder for AAC LC at `sample_rate` with channel configuration `configuration`, 0 to
-    /// 7. With 0 a program configuration gives the channels, from the first frame that carries
+    /// A decoder for AAC LC at `sample_rate` with channel configuration `configuration`: 0 to
+    /// 7, 11 (6.1) or 12 (7.1, which ffmpeg's encoder writes). With 0 a program configuration gives the channels, from the first frame that carries
     /// one (frames before it are refused, as ffmpeg refuses them) or from
     /// [`Decoder::from_audio_specific_config`]. The configurations whose layout wasn't observed
     /// are refused. A frame carrying SBR data is refused as HE-AAC: [`Decoder::from_config`]
@@ -29,9 +29,9 @@ impl Decoder {
             .position(|&r| r == sample_rate)
             .ok_or(unsupported("an AAC sample rate not measured"))?;
         let rate = Rate::new(index).ok_or(unsupported("an AAC sample rate not measured"))?;
-        if usize::from(configuration) > LAYOUTS.len() {
+        if configuration != 0 && layout_of(configuration).is_none() {
             return Err(unsupported(
-                "an AAC channel configuration other than 0 to 7",
+                "an AAC channel configuration other than 0 to 7, 11 and 12",
             ));
         }
         let mut out = Self {
