@@ -8,7 +8,7 @@
 //! over: the core is a whole 5.1 mix of its own. `docs/decisions/dts-decoder.md` says what is
 //! decoded and why.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod bits;
 mod decoder;
@@ -17,8 +17,12 @@ mod header;
 mod huffman;
 mod layout;
 mod lfe;
+#[allow(unsafe_code)]
+mod simd;
 mod subframe;
 mod tables;
+#[doc(hidden)]
+pub mod twins;
 
 pub use decoder::{Decoder, FloatBlock, Frame, Options};
 pub use layout::Layout;
