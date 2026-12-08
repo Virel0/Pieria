@@ -11,8 +11,8 @@
 //!   with AVX2, which vectorizes its FFT stages and windowing eight lanes at a time instead of
 //!   SSE2's four.
 //! - **Mantissas** (6.3), where the frame surely holds every bit they can take:
-//!   [`crate::mantissa::read_bins`] with AVX2 and BMI2, whose shifts by a count in any register
-//!   take one instruction each.
+//!   [`crate::mantissa::read_bins`] with AVX2, BMI1 and BMI2, whose shifts by a count in any
+//!   register take one instruction each.
 //!
 //! The only `unsafe` is calling those functions right after checking at run time that the
 //! processor has the instructions.
@@ -36,8 +36,8 @@ pub(crate) fn wide() -> bool {
     false
 }
 
-/// [`Imdct::run`]: with AVX2 where the processor has it (and BMI2, checked as one), else the
-/// twin.
+/// [`Imdct::run`]: with AVX2 where the processor has it (and BMI1 and BMI2, checked as one),
+/// else the twin.
 #[inline]
 pub(crate) fn imdct(
     t: &mut Imdct,
@@ -48,14 +48,15 @@ pub(crate) fn imdct(
 ) {
     #[cfg(target_arch = "x86_64")]
     if x86::has_avx2_bmi2() {
-        x86::imdct(t, x, short, delay, out);
+        // SAFETY: `has_avx2_bmi2` just said this processor has AVX2, BMI1 and BMI2.
+        unsafe { x86::imdct(t, x, short, delay, out) };
         return;
     }
     t.run_scalar::<false>(x, short, delay, out);
 }
 
-/// [`crate::mantissa::read`]'s mantissas, unchecked: with AVX2 and BMI2 where the processor
-/// has them, else the twin.
+/// [`crate::mantissa::read`]'s mantissas, unchecked: with AVX2, BMI1 and BMI2 where the
+/// processor has them, else the twin.
 #[inline]
 pub(crate) fn mantissas(
     r: &mut Bits<'_>,
@@ -66,7 +67,8 @@ pub(crate) fn mantissas(
 ) -> Result<(), Error> {
     #[cfg(target_arch = "x86_64")]
     if x86::has_avx2_bmi2() {
-        return x86::mantissas(r, set, groups, dither, out);
+        // SAFETY: `has_avx2_bmi2` just said this processor has AVX2, BMI1 and BMI2.
+        return unsafe { x86::mantissas(r, set, groups, dither, out) };
     }
     crate::mantissa::read_bins::<false>(r, set, groups, dither, out)
 }

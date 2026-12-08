@@ -1,4 +1,4 @@
-//! x86-64: AVX2 and BMI2, which many x86-64 processors lack, checked for at run time.
+//! x86-64: AVX2, BMI1 and BMI2, which many x86-64 processors lack, checked for at run time.
 
 use pieria_core::Error;
 
@@ -8,21 +8,28 @@ use crate::imdct::{BLOCK, Imdct};
 use crate::mantissa::{Dither, Groups};
 use crate::state::Set;
 
-/// Whether the processor has AVX2 and BMI2.
+/// Whether the processor has AVX2, BMI1 and BMI2, every instruction set the functions here are
+/// compiled for.
 pub(super) fn has_avx2_bmi2() -> bool {
-    std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("bmi2")
+    std::arch::is_x86_feature_detected!("avx2")
+        && std::arch::is_x86_feature_detected!("bmi1")
+        && std::arch::is_x86_feature_detected!("bmi2")
 }
 
-/// [`Imdct::run_scalar`] with AVX2, once [`has_avx2_bmi2`] said the processor has it.
+/// [`Imdct::run_scalar`] with AVX2.
+///
+/// # Safety
+///
+/// The processor must have AVX2, BMI1 and BMI2, as [`has_avx2_bmi2`] checks.
 #[inline]
-pub(super) fn imdct(
+pub(super) unsafe fn imdct(
     t: &mut Imdct,
     x: &[f32; BLOCK],
     short: bool,
     delay: &mut [f32; BLOCK],
     out: &mut [f32],
 ) {
-    // SAFETY: only called after `has_avx2_bmi2` said this processor has AVX2.
+    // SAFETY: the caller made sure the processor has AVX2, all `imdct_avx2` is compiled for.
     unsafe { imdct_avx2(t, x, short, delay, out) }
 }
 
@@ -37,17 +44,21 @@ fn imdct_avx2(
     t.run_scalar::<true>(x, short, delay, out);
 }
 
-/// `crate::mantissa::read_bins` with AVX2 and BMI2, once [`has_avx2_bmi2`] said the processor
-/// has them.
+/// `crate::mantissa::read_bins` with AVX2, BMI1 and BMI2.
+///
+/// # Safety
+///
+/// The processor must have AVX2, BMI1 and BMI2, as [`has_avx2_bmi2`] checks.
 #[inline]
-pub(super) fn mantissas(
+pub(super) unsafe fn mantissas(
     r: &mut Bits<'_>,
     set: &Set,
     groups: &mut Groups,
     dither: Option<&mut Dither>,
     out: &mut [f32; BINS],
 ) -> Result<(), Error> {
-    // SAFETY: only called after `has_avx2_bmi2` said this processor has AVX2 and BMI2.
+    // SAFETY: the caller made sure the processor has AVX2, BMI1 and BMI2, all
+    // `mantissas_avx2` is compiled for.
     unsafe { mantissas_avx2(r, set, groups, dither, out) }
 }
 
