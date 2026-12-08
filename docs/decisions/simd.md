@@ -17,6 +17,12 @@ shows a gain, and only under these rules:
   after that check, or to load from a slice whose length was just checked, each block with a
   `// SAFETY:` comment saying why it holds. The functions take slices and integers, never
   pointers, so the rest is checked Rust.
+- **The twin compiled twice:** where the gain is the compiler's own vectorizing with wider
+  registers, the function for the instructions may be the twin itself, inlined into a
+  `#[target_feature]` function. The compiler neither reorders floating-point arithmetic nor
+  fuses a multiplication with an addition unless asked, so such code gives the twin's bits
+  exactly, floats included, and its tests and fuzz target compare them so; FMA, which would
+  change them, is not enabled for it.
 - **Exact where the scalar code is:** integer code gives the same numbers as its twin, which
   may need conditions (sums known to fit their lanes); those are worked out, documented, and
   tested at their edges.

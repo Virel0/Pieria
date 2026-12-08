@@ -227,15 +227,16 @@ pub(crate) fn read(
         .map(|&b| MOST_BITS.get(usize::from(b)).copied().unwrap_or(16))
         .sum();
     if most <= r.left() {
-        read_bins::<false>(r, set, groups, dither, out)
+        crate::simd::mantissas(r, set, groups, dither, out)
     } else {
         read_bins::<true>(r, set, groups, dither, out)
     }
 }
 
-/// [`read`], checking each read against the frame's end if `CHECKED`.
+/// [`read`], checking each read against the frame's end if `CHECKED`; unchecked, the twin of
+/// `crate::simd`'s, inlined into it.
 #[inline(always)]
-fn read_bins<const CHECKED: bool>(
+pub(crate) fn read_bins<const CHECKED: bool>(
     r: &mut Bits<'_>,
     set: &Set,
     groups: &mut Groups,

@@ -15,7 +15,7 @@
 //! An [`Encoder`] does the reverse: planar `f32` blocks in, in the same channel order, AC-3 or
 //! E-AC-3 frames out, as its [`Settings`] say (`docs/decisions/ac3-encoder.md`).
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod allocation;
 mod bits;
@@ -30,9 +30,13 @@ mod imdct;
 mod layout;
 mod mantissa;
 mod side;
+#[allow(unsafe_code)]
+mod simd;
 mod state;
 mod tables;
 mod threaded;
+#[doc(hidden)]
+pub mod twins;
 
 pub use decoder::{Decoder, FRAME_SAMPLES, FloatBlock, Frame, Options, frame_len};
 pub use encoder::{AC3_BIT_RATES, Encoder, Kind, MIN_BIT_RATE, PRIMING, Settings};
