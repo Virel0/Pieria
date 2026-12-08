@@ -313,7 +313,13 @@ impl Job {
             self.all.clear();
             for c in 0..usize::from(channels) {
                 match audio {
-                    Audio::Int(b) => self.all.extend(b.channel_f32(c).into_iter().flatten()),
+                    // Extending from the iterator itself, not an `Option` flattened, lets the
+                    // copy know its length.
+                    Audio::Int(b) => {
+                        if let Some(samples) = b.channel_f32(c) {
+                            self.all.extend(samples);
+                        }
+                    }
                     Audio::Float(b) => self.all.extend_from_slice(b.channel(c).unwrap_or_default()),
                 }
             }
@@ -332,9 +338,11 @@ impl Job {
         } else {
             for &source in &self.order {
                 match audio {
-                    Audio::Int(b) => self
-                        .planar
-                        .extend(b.channel_f32(source).into_iter().flatten()),
+                    Audio::Int(b) => {
+                        if let Some(samples) = b.channel_f32(source) {
+                            self.planar.extend(samples);
+                        }
+                    }
                     Audio::Float(b) => self
                         .planar
                         .extend_from_slice(b.channel(source).unwrap_or_default()),

@@ -31,33 +31,48 @@ const fn scales() -> [f32; 25] {
 }
 
 /// The bits of a block's mantissas, counted: those that stand alone, and how many there are of
-/// each grouped quantizer.
+/// each grouped quantizer, side by side in 16-bit fields of one number (`alone`, then pointers
+/// 1, 2 and 4), so counting a mantissa is one addition. A block has at most 7 × 256 mantissas
+/// of at most 16 bits, 28,672 bits, so no field reaches the next.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Tally {
-    alone: usize,
-    /// Mantissas of pointers 1, 2 and 4.
-    grouped: [usize; 3],
+    fields: u64,
 }
 
-/// The bits of a mantissa that stands alone, by pointer; 0 for the grouped ones.
-const ALONE: [usize; 16] = [0, 0, 0, 3, 0, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16];
+/// What counting a mantissa of pointer `bap` adds to a [`Tally`]: its bits if it stands alone
+/// (table 6.18's for pointers 6 to 15), else one in its group's field.
+pub(crate) const fn counted(bap: u8) -> u64 {
+    match bap {
+        1 => 1 << 16,
+        2 => 1 << 32,
+        4 => 1 << 48,
+        3 => 3,
+        5 => 4,
+        6..=13 => bap as u64 - 1,
+        14 => 14,
+        15 => 16,
+        _ => 0,
+    }
+}
 
 impl Tally {
     /// Counts one mantissa of pointer `bap`.
-    #[inline]
+    #[cfg(test)]
     pub(crate) fn add(&mut self, bap: u8) {
-        let bap = usize::from(bap);
-        self.alone += ALONE.get(bap).copied().unwrap_or(0);
-        let [n1, n2, n4] = &mut self.grouped;
-        *n1 += usize::from(bap == 1);
-        *n2 += usize::from(bap == 2);
-        *n4 += usize::from(bap == 4);
+        self.add_counted(counted(bap));
+    }
+
+    /// Counts one mantissa, given as [`counted`] gives it.
+    #[inline(always)]
+    pub(crate) fn add_counted(&mut self, counted: u64) {
+        self.fields += counted;
     }
 
     /// The bits the block's mantissas take, groups included.
     pub(crate) fn bits(&self) -> usize {
-        let [n1, n2, n4] = self.grouped;
-        self.alone + 5 * n1.div_ceil(3) + 7 * n2.div_ceil(3) + 7 * n4.div_ceil(2)
+        let field = |at: u32| ((self.fields >> at) & 0xffff) as usize;
+        let (alone, n1, n2, n4) = (field(0), field(16), field(32), field(48));
+        alone + 5 * n1.div_ceil(3) + 7 * n2.div_ceil(3) + 7 * n4.div_ceil(2)
     }
 }
 

@@ -10,6 +10,8 @@
 //! part longer than 3/8, gets skip fields (`skipl`, up to 511 bytes in each block, from block 5
 //! back) that move block 5's mantissas past the 5/8 mark.
 
+use std::cell::Cell;
+
 use super::allocate::{MAX_OFFSET, largest};
 use super::frame::BLOCKS;
 use crate::crc::first_part;
@@ -24,6 +26,9 @@ pub(crate) struct Fill {
 /// The bits after the last block: `auxdatae`, then `crcrsv` (AC-3) or `encinfo` (E-AC-3), and
 /// `crc2`.
 pub(crate) const CLOSING: usize = 18;
+
+/// How many offsets' mantissa bits are kept: a search over 1,024 offsets tries 11.
+const KEPT: usize = 16;
 
 /// The most bytes a skip field holds.
 const MAX_SKIP: usize = 511;
@@ -41,6 +46,24 @@ pub(crate) fn fill(
     side: impl Fn(&Fill) -> [usize; BLOCKS + 1],
     mantissas: impl Fn(u16) -> [usize; BLOCKS],
 ) -> Option<Fill> {
+    // The searches below come back to offsets they have tried, so the last few answers are
+    // kept.
+    let known = Cell::new([None::<(u16, [usize; BLOCKS])>; KEPT]);
+    let next = Cell::new(0usize);
+    let mantissas = |v: u16| {
+        let kept = known.get();
+        if let Some((_, m)) = kept.iter().flatten().find(|(w, _)| *w == v) {
+            return *m;
+        }
+        let m = mantissas(v);
+        let mut kept = kept;
+        if let Some(slot) = kept.get_mut(next.get() % KEPT) {
+            *slot = Some((v, m));
+        }
+        known.set(kept);
+        next.set(next.get() + 1);
+        m
+    };
     let measure = |f: &Fill| -> Layout {
         let mut bits = [0usize; BLOCKS];
         let mut cache: Option<(u16, [usize; BLOCKS])> = None;

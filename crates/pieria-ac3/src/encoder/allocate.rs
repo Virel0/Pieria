@@ -7,7 +7,7 @@
 //! fewer bits, so a binary search finds the largest that fits.
 
 use super::frame::BLOCKS;
-use super::mantissas::Tally;
+use super::mantissas::{Tally, counted};
 use crate::allocation::{self, BINS, Curve, Params};
 use crate::tables::BAP;
 
@@ -24,6 +24,23 @@ pub(crate) const FGAINCOD: u8 = 4;
 /// The SNR offset of the model (6.2.2.7) for combined offset `v`.
 pub(crate) fn snr_offset(v: u16) -> i32 {
     (i32::from(v) - 15 * 16) << 2
+}
+
+/// What each address in the pointer table adds to a [`Tally`].
+const COUNTED: [u64; 64] = counted_by_address();
+
+#[allow(
+    clippy::indexing_slicing,
+    reason = "a const fn can't use get_mut; a runs from 0 to 63 over tables of 64"
+)]
+const fn counted_by_address() -> [u64; 64] {
+    let mut table = [0u64; 64];
+    let mut a = 0;
+    while a < 64 {
+        table[a] = counted(BAP[a]);
+        a += 1;
+    }
+    table
 }
 
 /// The bit allocation pointers of one channel in one block at offset `v`. At 0, when every
@@ -56,7 +73,7 @@ pub(crate) fn block_bits(
         if v > 0 {
             for curve in block {
                 allocation::addresses(curve, params.floor, snr_offset(v), |address| {
-                    tally.add(BAP.get(address).copied().unwrap_or(0));
+                    tally.add_counted(COUNTED.get(address).copied().unwrap_or(0));
                 });
             }
         }
