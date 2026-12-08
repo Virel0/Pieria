@@ -56,13 +56,7 @@ impl Decoder {
             let Some(out) = self.samples.get_mut(slot * len..(slot + 1) * len) else {
                 continue;
             };
-            for (input, pcm) in bands.iter().zip(out.as_chunks_mut::<BANDS>().0) {
-                let mut block = [0.0; BANDS];
-                bank.slot(&self.modulation, h.perfect, input, &mut block);
-                for (o, x) in pcm.iter_mut().zip(block) {
-                    *o = x * SCALE;
-                }
-            }
+            bank.run(&self.modulation, h.perfect, bands, SCALE, out);
             range_control(self.options.dynamic_range, ranges, out);
         }
         if h.lff > 0
