@@ -108,17 +108,6 @@ struct Target {
     sinusoid: bool,
 }
 
-/// A sinusoid's value at slot l of a frame in subband t, over its level: -(j (-1)^t)^l.
-fn turn(t: usize, l: usize) -> (f32, f32) {
-    let s = if t.is_multiple_of(2) { 1.0 } else { -1.0 };
-    match l % 4 {
-        0 => (-1.0, 0.0),
-        1 => (0.0, -s),
-        2 => (1.0, 0.0),
-        _ => (0.0, s),
-    }
-}
-
 /// Scales the copies in SBR's range and adds the noise, frame after frame.
 #[derive(Debug, Clone)]
 pub struct Adjuster {
@@ -195,6 +184,13 @@ impl Adjuster {
             (Some(a), Some(b)) => (a.slots.start.min(count), b.slots.end.min(count)),
             _ => (0, 0),
         };
+        let turns: [[[f32; 2]; SUBBANDS]; 4] = std::array::from_fn(|l| {
+            std::array::from_fn(|t| {
+                let (r, i) = turn(t, l);
+                [r, i]
+            })
+        });
+        let (mut gains, mut noise) = ([0.0f32; SUBBANDS], [0.0f32; SUBBANDS]);
         for (e, envelope) in envelopes.iter().enumerate() {
             let levels = self.levels(slots, envelope);
             let made = (shifted(&levels.gains, first), shifted(&levels.noise, first));
@@ -213,29 +209,17 @@ impl Adjuster {
             let span = envelope.slots.start.min(count)..envelope.slots.end.min(count);
             for (l, slot) in (span.start..).zip(slots.get_mut(span).unwrap_or_default()) {
                 // A transient's gains aren't smoothed, and it adds no noise.
-                let (gains, noise) = if envelope.transient {
-                    (levels.gains, [0.0; SUBBANDS])
+                let (g, n) = if envelope.transient {
+                    (&levels.gains, &[0.0; SUBBANDS])
+                } else if smoothing {
+                    self.smooth(&levels, l, (&mut gains, &mut noise));
+                    (&gains, &noise)
                 } else {
-                    self.smoothed(&levels, l)
+                    (&levels.gains, &levels.noise)
                 };
-                for t in first..end {
-                    let g = gains.get(t).copied().unwrap_or_default();
-                    let n = noise.get(t).copied().unwrap_or_default();
-                    let sine = levels.sines.get(t).copied().unwrap_or_default();
-                    let (mut ar, mut ai) = if sine > 0.0 {
-                        let (r, i) = turn(t, self.phase);
-                        (r * sine, i * sine)
-                    } else {
-                        let entry = (self.index + t - first) % SBR_NOISE.len();
-                        let [r, i] = SBR_NOISE.get(entry).copied().unwrap_or_default();
-                        (r * n, i * n)
-                    };
-                    if let Some(x) = slot.get_mut(t) {
-                        ar += x.re * g;
-                        ai += x.im * g;
-                        (x.re, x.im) = (ar, ai);
-                    }
-                }
+                let turns = turns.get(self.phase).unwrap_or(&[[0.0; 2]; SUBBANDS]);
+                let range = first..end;
+                adjust(slot, range, (g, n, &levels.sines), self.index, turns);
                 self.index = (self.index + width) % SBR_NOISE.len();
                 self.phase = (self.phase + 1) % 4;
                 if let Some(at) = self.positions.get_mut(offset + l) {
@@ -253,27 +237,41 @@ impl Adjuster {
         }
     }
 
-    /// Each subband's gain and noise level at slot `l`, whose levels `levels` holds, smoothed
-    /// over the slots before it when smoothing is on.
-    fn smoothed(&self, levels: &Levels, l: usize) -> Smoothed {
-        if !self.settings.smoothing {
-            return (levels.gains, levels.noise);
-        }
+    /// Each subband's gain and noise level of the range at slot `l`, whose levels `levels`
+    /// holds, smoothed over the slots before it, into `gains` and `noise`.
+    fn smooth(
+        &self,
+        levels: &Levels,
+        l: usize,
+        (gains, noise): (&mut [f32; SUBBANDS], &mut [f32; SUBBANDS]),
+    ) {
         let (now, past) = SBR_SMOOTHING.split_at(1);
         let w = now.first().copied().unwrap_or(1.0);
-        let (mut gains, mut noise) = (levels.gains.map(|g| w * g), levels.noise.map(|n| w * n));
-        let first = usize::from(self.bands.first());
+        let range = usize::from(self.bands.first())..usize::from(self.bands.end());
+        let (Some(gains), Some(noise)) =
+            (gains.get_mut(range.clone()), noise.get_mut(range.clone()))
+        else {
+            return;
+        };
+        let given = levels.gains.get(range.clone()).unwrap_or_default();
+        let given_noise = levels.noise.get(range).unwrap_or_default();
+        for ((g, n), (&lg, &ln)) in gains
+            .iter_mut()
+            .zip(noise.iter_mut())
+            .zip(given.iter().zip(given_noise))
+        {
+            (*g, *n) = (w * lg, w * ln);
+        }
         for (i, &w) in past.iter().enumerate() {
             let Some((g_then, n_then)) = self.positions.get(HISTORY + l - 1 - i) else {
                 continue;
             };
-            let in_range = gains.iter_mut().zip(noise.iter_mut()).skip(first);
+            let in_range = gains.iter_mut().zip(noise.iter_mut());
             for ((g, n), (g_then, n_then)) in in_range.zip(g_then.iter().zip(n_then)) {
                 *g += w * g_then;
                 *n += w * n_then;
             }
         }
-        (gains, noise)
     }
 
     /// What each subband of the range asks of one envelope.
@@ -292,6 +290,20 @@ impl Adjuster {
             .get(envelope.slots.start.min(count)..envelope.slots.end.min(count))
             .unwrap_or_default();
         let n = span.len().max(1) as f32;
+        // Each subband's energy over the envelope's slots, added slot by slot from -0 as
+        // `Iterator::sum` adds, so that the slots are read in order.
+        let mut energy = [-0.0f32; SUBBANDS];
+        let reach = match (edges.first(), edges.last()) {
+            (Some(&lo), Some(&hi)) => usize::from(lo)..usize::from(hi),
+            _ => 0..0,
+        };
+        let reached = energy.get_mut(reach.clone()).unwrap_or_default();
+        for row in span {
+            let row = row.get(reach.clone()).unwrap_or_default();
+            for (e, x) in reached.iter_mut().zip(row) {
+                *e += x.re * x.re + x.im * x.im;
+            }
+        }
         let mut out = [Target::default(); SUBBANDS];
         // A flagged high-resolution band's sinusoid sits in its middle subband.
         for (pair, _) in self
@@ -315,15 +327,15 @@ impl Adjuster {
             for x in all {
                 x.tonal = tonal;
             }
-            for t in band.clone() {
-                let e = span
-                    .iter()
-                    .map(|s| s.get(t).map_or(0.0, |x| x.re * x.re + x.im * x.im))
-                    .sum::<f32>();
-                if let Some(to) = out.get_mut(t) {
-                    to.energy = e / n;
-                    to.wanted = asked;
-                }
+            let energies = energy.get(band.clone()).unwrap_or_default();
+            for (to, e) in out
+                .get_mut(band.clone())
+                .unwrap_or_default()
+                .iter_mut()
+                .zip(energies)
+            {
+                to.energy = e / n;
+                to.wanted = asked;
             }
             if !self.settings.interpolation {
                 // One energy for the band: the mean over all its subbands, copied or not.
@@ -420,8 +432,15 @@ impl Adjuster {
 }
 
 mod limiter;
+mod powers;
+mod slot;
 
 pub use limiter::Limiter;
+pub(super) use powers::Powers;
+use slot::{adjust, turn};
+
+#[cfg(test)]
+mod before;
 
 #[cfg(test)]
 mod tests;

@@ -1,8 +1,8 @@
 use super::*;
 use crate::Decoder;
-use crate::sbr::BandSettings;
 use crate::sbr::qmf::SLOTS;
 use crate::sbr::qmf::{Analysis, LOW, Synthesis};
+use crate::sbr::{BandSettings, MAX_BANDS};
 use pieria_headers::aac::parse_adts;
 
 fn settings(start: u8, stop: u8, crossover: u8, frequency_scale: u8, alter: bool) -> BandSettings {
@@ -252,4 +252,215 @@ fn noise_ratios() {
     assert_eq!(noise_ratio(6), 1.0);
     assert_eq!(noise_ratio(0), 64.0);
     assert_eq!(noise_ratio(30), (-24.0f32).exp2());
+}
+
+/// Marsaglia's xorshift.
+struct Noise(u32);
+
+impl Noise {
+    fn next(&mut self) -> u32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 17;
+        self.0 ^= self.0 << 5;
+        self.0
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        self.next() as usize % n
+    }
+
+    /// A value in [-1, 1) mostly, now and then one arithmetic treats apart: zeros of both
+    /// signs, the smallest and largest floats, infinities and not a number.
+    fn value(&mut self) -> f32 {
+        const ODD: [f32; 8] = [
+            0.0,
+            -0.0,
+            1e-40,
+            -1e-38,
+            3e38,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NAN,
+        ];
+        let v = self.next();
+        match v % 64 {
+            0..8 => ODD[(v % 8) as usize],
+            8..12 => (v as f32 / 4_294_967_296.0 - 0.5) * 1e-30,
+            _ => v as f32 / 2_147_483_648.0 - 1.0,
+        }
+    }
+
+    /// A level an envelope might ask: a power of two most of the time, else an odd value.
+    fn level(&mut self) -> f32 {
+        if self.below(16) == 0 {
+            self.value().abs()
+        } else {
+            (self.below(40) as f32 - 30.0).exp2()
+        }
+    }
+}
+
+/// The same bits, or both not a number (`docs/decisions/simd.md`).
+fn same(a: Complex, b: Complex) -> bool {
+    let one = |x: f32, y: f32| x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan());
+    one(a.re, b.re) && one(a.im, b.im)
+}
+
+/// A frame's random envelopes.
+struct Grid {
+    borders: Vec<usize>,
+    high_resolution: Vec<bool>,
+    energies: Vec<Vec<f32>>,
+    ratios: Vec<Vec<f32>>,
+    /// Each envelope's sinusoid flags, empty for some.
+    sines: Vec<Vec<bool>>,
+    transient: usize,
+}
+
+impl Grid {
+    /// From 0 to 4 up to 32 to 38, in up to 5 envelopes, maybe one of them a transient.
+    fn new(noise: &mut Noise) -> Self {
+        let count = 1 + noise.below(5);
+        let mut borders = vec![noise.below(5)];
+        for e in 0..count {
+            let left = count - e;
+            let at = *borders.last().unwrap();
+            let end = 32 + noise.below(7);
+            let next = if left == 1 {
+                end
+            } else {
+                (at + 1 + noise.below(8)).min(end - left + 1)
+            };
+            borders.push(next.max(at + 1));
+        }
+        let mut each = |f: &mut dyn FnMut(&mut Noise) -> f32| -> Vec<Vec<f32>> {
+            (0..count)
+                .map(|_| (0..MAX_BANDS).map(|_| f(noise)).collect())
+                .collect()
+        };
+        let energies = each(&mut Noise::level);
+        let ratios = each(&mut Noise::level);
+        let sines = (0..count)
+            .map(|_| {
+                let none = noise.below(3) == 0;
+                (0..MAX_BANDS)
+                    .map(|_| noise.below(6) == 0)
+                    .filter(|_| !none)
+                    .collect()
+            })
+            .collect();
+        Self {
+            high_resolution: (0..count).map(|_| noise.below(2) == 1).collect(),
+            borders,
+            energies,
+            ratios,
+            sines,
+            transient: noise.below(count + 1),
+        }
+    }
+
+    fn envelopes(&self) -> Vec<Envelope<'_>> {
+        (0..self.energies.len())
+            .map(|e| Envelope {
+                slots: self.borders[e]..self.borders[e + 1],
+                high_resolution: self.high_resolution[e],
+                energies: &self.energies[e],
+                noise: &self.ratios[e],
+                sinusoids: &self.sines[e],
+                transient: e == self.transient,
+            })
+            .collect()
+    }
+}
+
+/// The adjustment gives the bits it gave before it was made to vectorize, frame after frame,
+/// over every gain setting, envelopes of every kind, transients and sinusoids, levels and
+/// slots holding values arithmetic treats apart, and a change of bands carried over.
+#[test]
+fn the_adjustment_gives_the_bits_it_gave() {
+    let mut noise = Noise(0x2545_f491);
+    let mut frames = 0;
+    for case in 0..400 {
+        let rate = [3, 4, 6, 8][case % 4];
+        let pick = |n: &mut Noise| {
+            settings(
+                n.below(16) as u8,
+                n.below(16) as u8,
+                n.below(3) as u8,
+                n.below(4) as u8,
+                n.below(2) == 1,
+            )
+        };
+        let (Ok(bands), Ok(other)) = (
+            Bands::new(rate, &pick(&mut noise)),
+            Bands::new(rate, &pick(&mut noise)),
+        ) else {
+            continue;
+        };
+        let (Ok(patches), Ok(other_patches)) =
+            (Patches::new(rate, &bands), Patches::new(rate, &other))
+        else {
+            continue;
+        };
+        let gain_settings = |n: &mut Noise| AdjustSettings {
+            limiter_bands: n.below(4) as u8,
+            limiter_gains: n.below(4) as u8,
+            interpolation: n.below(2) == 1,
+            smoothing: n.below(2) == 1,
+        };
+        let first = gain_settings(&mut noise);
+        let mut got = Adjuster::new(&bands, &patches, first);
+        let mut want = before::Adjuster::new(&bands, &patches, first);
+        for frame in 0..8 {
+            if frame == 4 {
+                // A new header: the same bands with other gain settings, or other bands.
+                let next = gain_settings(&mut noise);
+                if noise.below(2) == 0 {
+                    got.set_settings(&patches, next);
+                    want.set_settings(&patches, next);
+                } else {
+                    let (mut g, mut w) = (
+                        Adjuster::new(&other, &other_patches, next),
+                        before::Adjuster::new(&other, &other_patches, next),
+                    );
+                    g.continue_from(&got);
+                    w.continue_from(&want);
+                    (got, want) = (g, w);
+                }
+            }
+            let grid = Grid::new(&mut noise);
+            let envelopes = grid.envelopes();
+            let level = [1.0, 1e-3, 3e4, 1e-20][frame % 4];
+            let mut slots = [[Complex::default(); SUBBANDS]; MAX_SLOTS];
+            for x in slots.iter_mut().flatten() {
+                *x = Complex {
+                    re: level * noise.value(),
+                    im: level * noise.value(),
+                };
+            }
+            // Now and then fewer slots than the envelopes reach.
+            let end = grid.borders.last().unwrap() - noise.below(4) / 3 * noise.below(8);
+            let mut theirs = slots;
+            got.frame(&mut slots[..end], &envelopes);
+            want.frame(&mut theirs[..end], &envelopes);
+            for (g, w) in slots.iter().flatten().zip(theirs.iter().flatten()) {
+                assert!(same(*g, *w), "case {case} frame {frame}: {g:?} {w:?}");
+            }
+            frames += 1;
+        }
+    }
+    assert!(frames > 1000, "{frames}");
+}
+
+/// The tables give the bits `exp2` gives for every value.
+#[test]
+fn the_power_tables_hold_what_exp2_gives() {
+    let powers = Powers::get();
+    for v in 0..=255u8 {
+        for three_db in [false, true] {
+            let want = envelope_energy(v, three_db);
+            assert_eq!(powers.energy(v, three_db).to_bits(), want.to_bits(), "{v}");
+        }
+        assert_eq!(powers.ratio(v).to_bits(), noise_ratio(v).to_bits(), "{v}");
+    }
 }

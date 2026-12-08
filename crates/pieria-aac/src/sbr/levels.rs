@@ -4,9 +4,10 @@
 
 use std::ops::RangeInclusive;
 
-use super::{
-    Bands, Channel, MAX_BANDS, MAX_ENVELOPES, Payload, Setup, envelope_energy, noise_ratio,
-};
+use super::adjust::Powers;
+use super::{Bands, Channel, MAX_BANDS, MAX_ENVELOPES, Payload, Setup};
+#[cfg(test)]
+use super::{envelope_energy, noise_ratio};
 use crate::tables::{SBR_ENERGY_FLOOR, SBR_ENVELOPE_SHIFT, SBR_NOISE_FLOOR_OFFSET};
 
 /// The largest energy ffmpeg takes, 2^29: it reports a larger one as an overflow and gives
@@ -275,10 +276,11 @@ fn three_db(channel: &Channel, setup: &Setup) -> bool {
 /// A single channel's levels, or a pair's coded apart, from its own values.
 pub fn own(values: &Values, channel: &Channel, setup: &Setup) -> Levels {
     let three_db = three_db(channel, setup);
+    let powers = Powers::get();
     let mut out = Levels::ZERO;
     for (to, from) in out.energies.iter_mut().zip(&values.envelopes) {
         for (e, &v) in to.iter_mut().zip(from) {
-            *e = envelope_energy(v.clamp(0, 255) as u8, three_db);
+            *e = powers.energy(v.clamp(0, 255) as u8, three_db);
             if *e > OVERFLOW {
                 *e = SBR_ENERGY_FLOOR;
             }
@@ -286,7 +288,7 @@ pub fn own(values: &Values, channel: &Channel, setup: &Setup) -> Levels {
     }
     for (to, from) in out.ratios.iter_mut().zip(&values.noise) {
         for (q, &v) in to.iter_mut().zip(from) {
-            *q = noise_ratio(v.clamp(0, 255) as u8);
+            *q = powers.ratio(v.clamp(0, 255) as u8);
         }
     }
     out
