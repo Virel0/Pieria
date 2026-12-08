@@ -68,10 +68,6 @@ impl Chirps {
     }
 }
 
-/// One subband's slots for a frame: [`HISTORY`] slots before its first, then its own and the
-/// next frame's first, up to [`MAX_SLOTS`].
-type Column = [Complex; HISTORY + MAX_SLOTS];
-
 /// Keeps a frame's last [`HISTORY`] slots of the core's subbands for the next frame's
 /// prediction: those below `first`, where the frame's range started; nothing above, as ffmpeg
 /// keeps them.
@@ -103,17 +99,18 @@ pub fn copies(
             *x = Complex::default();
         }
     }
-    // Each source's column and prediction, made once however many targets copy it.
-    let mut columns: [Option<(Column, (Complex, Complex))>; LOW] = [None; LOW];
+    let source = Source { history, low };
+    // The targets in runs that copy consecutive sources at one chirp factor; a source's
+    // prediction only where a target whitens it, once however many targets copy it.
+    let mut runs = [Run::default(); SUBBANDS];
+    let mut count = 0usize;
+    let mut whitened = [false; LOW];
     for t in kx..k2 {
-        let Some(s) = patches.source(t as u8).map(usize::from) else {
-            continue;
-        };
-        if let Some(c @ None) = columns.get_mut(s) {
-            let x = column(history, low, s);
-            *c = Some((x, predictor(&x)));
-        }
-        let Some(Some((column, (a0, a1)))) = columns.get(s) else {
+        let Some(s) = patches
+            .source(t as u8)
+            .map(usize::from)
+            .filter(|&s| s < LOW)
+        else {
             continue;
         };
         let band = bands
@@ -122,21 +119,193 @@ pub fn copies(
             .take_while(|&&e| usize::from(e) <= t)
             .count();
         let factor = chirps.factor(band.saturating_sub(1));
-        for (row, l) in rows.iter_mut().zip(slots.start..) {
-            if let Some(x) = row.get_mut(t) {
-                *x = whiten(column, l, (*a0, *a1), factor);
+        if let Some(w) = whitened.get_mut(s) {
+            *w |= factor != 0.0;
+        }
+        let last = count.checked_sub(1).and_then(|r| runs.get_mut(r));
+        match last {
+            Some(r) if r.end == t && r.source + (r.end - r.start) == s && r.factor == factor => {
+                r.end += 1;
+            }
+            _ => {
+                if let Some(r) = runs.get_mut(count) {
+                    *r = Run {
+                        start: t,
+                        end: t + 1,
+                        source: s,
+                        factor,
+                    };
+                    count += 1;
+                }
+            }
+        }
+    }
+    let predictions = predictions(source, &whitened);
+    // Each target's coefficients times its chirp factor, real and imaginary parts apart:
+    // x(l) + factor a0 x(l - 1) + factor² a1 x(l - 2).
+    let mut taps = [[0.0f32; SUBBANDS]; 4];
+    for run in runs.iter().take(count).filter(|r| r.factor != 0.0) {
+        let from = predictions.get(run.source..).unwrap_or_default();
+        for (t, (a0, a1)) in (run.start..run.end).zip(from) {
+            let (c0, c1) = (scale(*a0, run.factor), scale(*a1, run.factor * run.factor));
+            for (tap, v) in taps.iter_mut().zip([c0.re, c0.im, c1.re, c1.im]) {
+                if let Some(x) = tap.get_mut(t) {
+                    *x = v;
+                }
+            }
+        }
+    }
+    for (row, l) in rows.iter_mut().zip(slots.start..) {
+        let (now, one, two) = (source.row(l + HISTORY), source.row(l + 1), source.row(l));
+        for run in runs.iter().take(count) {
+            let (len, s) = (run.end - run.start, run.source);
+            let out = row.get_mut(run.start..run.end).unwrap_or_default();
+            let [x0, x1, x2] = [now, one, two].map(|r| r.get(s..s + len).unwrap_or_default());
+            if run.factor == 0.0 {
+                for (o, x) in out.iter_mut().zip(x0) {
+                    *o = *x;
+                }
+            } else {
+                let tap = |k: usize| {
+                    let tap = taps.get(k).and_then(|t| t.get(run.start..run.end));
+                    tap.unwrap_or_default()
+                };
+                whiten(out, (x0, x1, x2), [tap(0), tap(1), tap(2), tap(3)]);
             }
         }
     }
 }
 
-/// The column of subband `k` from the history slots and the frame's.
-fn column(history: &[[Complex; LOW]; HISTORY], low: &[[Complex; LOW]], k: usize) -> Column {
-    let mut out = [Complex::default(); HISTORY + MAX_SLOTS];
-    for (to, from) in out.iter_mut().zip(history.iter().chain(low)) {
-        *to = from.get(k).copied().unwrap_or_default();
+/// Targets `start` to `end` (not included), copying sources from `source` on, whitened at
+/// chirp factor `factor`.
+#[derive(Debug, Clone, Copy, Default)]
+struct Run {
+    start: usize,
+    end: usize,
+    source: usize,
+    factor: f32,
+}
+
+/// Whitens one slot of a run: x(l) + c0 x(l - 1) + c1 x(l - 2), from x(l), x(l - 1) and
+/// x(l - 2), each target's c0 and c1 given as real and imaginary parts.
+#[inline(never)] // Inlined into the slot loop, the compiler stops vectorizing it.
+fn whiten(
+    out: &mut [Complex],
+    (x0, x1, x2): (&[Complex], &[Complex], &[Complex]),
+    [c0r, c0i, c1r, c1i]: [&[f32]; 4],
+) {
+    let x = x0.iter().zip(x1).zip(x2);
+    let taps = c0r.iter().zip(c0i).zip(c1r).zip(c1i);
+    for ((o, ((x0, x1), x2)), (((c0r, c0i), c1r), c1i)) in out.iter_mut().zip(x).zip(taps) {
+        // As adding the products of complex values in turn.
+        o.re = (x0.re + (c0r * x1.re - c0i * x1.im)) + (c1r * x2.re - c1i * x2.im);
+        o.im = (x0.im + (c0r * x1.im + c0i * x1.re)) + (c1r * x2.im + c1i * x2.re);
+    }
+}
+
+/// The source subbands' slots: [`HISTORY`] before the frame's first, then the frame's.
+#[derive(Debug, Clone, Copy)]
+struct Source<'a> {
+    history: &'a [[Complex; LOW]; HISTORY],
+    low: &'a [[Complex; LOW]],
+}
+
+/// A slot of nothing, for slots past the frame's.
+const EMPTY: [Complex; LOW] = [Complex { re: 0.0, im: 0.0 }; LOW];
+
+/// Slots a prediction reads: [`HISTORY`] before the frame's first, then up to [`MAX_SLOTS`].
+const COLUMN: usize = HISTORY + MAX_SLOTS;
+
+impl Source<'_> {
+    /// Slot `i`, counting the history's first as 0; nothing past the frame's last.
+    fn row(&self, i: usize) -> &[Complex; LOW] {
+        match i.checked_sub(HISTORY) {
+            None => self.history.get(i),
+            Some(j) => self.low.get(j),
+        }
+        .unwrap_or(&EMPTY)
+    }
+}
+
+/// Source subbands whose predictions are worked out side by side.
+const LANES: usize = 4;
+
+/// One value for each of [`LANES`] source subbands.
+type Lanes = [f64; LANES];
+
+/// The prediction ([`predictor`]) of each source subband `used` marks, made [`LANES`] subbands
+/// at a time, each with the arithmetic it has alone; nothing for the rest.
+fn predictions(source: Source<'_>, used: &[bool; LOW]) -> [(Complex, Complex); LOW] {
+    let mut out = [(Complex::default(), Complex::default()); LOW];
+    let chunks = out.as_chunks_mut::<LANES>().0.iter_mut();
+    for (chunk, wanted) in chunks.zip(used.as_chunks::<LANES>().0).enumerate() {
+        let (out, wanted) = wanted;
+        if !wanted.contains(&true) {
+            continue;
+        }
+        let first = chunk * LANES;
+        // The chunk's slots in 64-bit floats, real and imaginary parts apart.
+        let mut re = [[0.0; LANES]; COLUMN];
+        let mut im = [[0.0; LANES]; COLUMN];
+        for (n, (re, im)) in re.iter_mut().zip(&mut im).enumerate() {
+            let row = source.row(n).get(first..).unwrap_or_default();
+            for ((r, i), x) in re.iter_mut().zip(im.iter_mut()).zip(row) {
+                (*r, *i) = (f64::from(x.re), f64::from(x.im));
+            }
+        }
+        let sums = sums(&re, &im);
+        for (j, o) in out.iter_mut().enumerate() {
+            let lane = |[r, i]: &[Lanes; 2]| Wide {
+                re: r.get(j).copied().unwrap_or_default(),
+                im: i.get(j).copied().unwrap_or_default(),
+            };
+            *o = solve(sums.each_ref().map(lane));
+        }
     }
     out
+}
+
+/// The sums [`solve`] takes, p01, p02, p11, p12 and p22 for each lane: p11's and p22's real
+/// parts alone, the only ones it reads. Each adds its slots' terms in order, as
+/// [`predictor`] does.
+#[inline(never)] // Inlined into the chunk loop, the compiler stops vectorizing it.
+fn sums(re: &[Lanes; COLUMN], im: &[Lanes; COLUMN]) -> [[Lanes; 2]; 5] {
+    let mut p = [[[0.0; LANES]; 2]; 5];
+    let slots = re.iter().zip(im);
+    let windows = slots.clone().skip(2).zip(slots.clone().skip(1)).zip(slots);
+    for (((r0, i0), (r1, i1)), (r2, i2)) in windows {
+        let [
+            [p01r, p01i],
+            [p02r, p02i],
+            [p11r, _],
+            [p12r, p12i],
+            [p22r, _],
+        ] = &mut p;
+        // Each term a times b's conjugate: a.re b.re + a.im b.im, a.im b.re - a.re b.im.
+        add_dot(p01r, (r0, r1), (i0, i1));
+        add_cross(p01i, (i0, r1), (r0, i1));
+        add_dot(p02r, (r0, r2), (i0, i2));
+        add_cross(p02i, (i0, r2), (r0, i2));
+        add_dot(p11r, (r1, r1), (i1, i1));
+        add_dot(p12r, (r1, r2), (i1, i2));
+        add_cross(p12i, (i1, r2), (r1, i2));
+        add_dot(p22r, (r2, r2), (i2, i2));
+    }
+    p
+}
+
+/// Adds a b + c d to `p`, lane by lane.
+fn add_dot(p: &mut Lanes, (a, b): (&Lanes, &Lanes), (c, d): (&Lanes, &Lanes)) {
+    for ((((p, a), b), c), d) in p.iter_mut().zip(a).zip(b).zip(c).zip(d) {
+        *p += a * b + c * d;
+    }
+}
+
+/// Adds a b - c d to `p`, lane by lane.
+fn add_cross(p: &mut Lanes, (a, b): (&Lanes, &Lanes), (c, d): (&Lanes, &Lanes)) {
+    for ((((p, a), b), c), d) in p.iter_mut().zip(a).zip(b).zip(c).zip(d) {
+        *p += a * b - c * d;
+    }
 }
 
 /// A complex value in 64-bit floats, for the prediction.
@@ -147,13 +316,6 @@ struct Wide {
 }
 
 impl Wide {
-    fn from(c: Complex) -> Self {
-        Self {
-            re: f64::from(c.re),
-            im: f64::from(c.im),
-        }
-    }
-
     fn add(self, b: Self) -> Self {
         Self {
             re: self.re + b.re,
@@ -183,8 +345,18 @@ impl Wide {
         }
     }
 
-    fn abs(self) -> f64 {
-        self.re.hypot(self.im)
+    /// Whether the size is below [`LARGEST`], as `hypot` says: the squared size answers
+    /// away from the edge, where its rounding can't change the answer, and `hypot` near it
+    /// and for what isn't a number.
+    fn below_largest(self) -> bool {
+        let squared = self.re * self.re + self.im * self.im;
+        if squared < 0.999 * LARGEST * LARGEST {
+            true
+        } else if squared > 1.001 * LARGEST * LARGEST {
+            false
+        } else {
+            self.re.hypot(self.im) < LARGEST
+        }
     }
 
     fn narrow(self) -> Complex {
@@ -199,25 +371,13 @@ impl Wide {
 /// subband unwhitened (`aac-sbr-invf.md`, "Large coefficients").
 const LARGEST: f64 = 4.0;
 
-/// The two coefficients (a0, a1) that predict each slot of `x` from the two before it with
-/// the least squared error, x(n) + a0 x(n - 1) + a1 x(n - 2) summed over every slot of `x`
-/// that has two before it. Worked out in 64-bit floats, as ffmpeg's output for very quiet
+/// The two coefficients (a0, a1) that predict each slot of a subband from the two before it
+/// with the least squared error, x(n) + a0 x(n - 1) + a1 x(n - 2) summed over every slot that
+/// has two before it, from its sums p01, p02, p11, p12 and p22 (pij the sum of x(n - i) times
+/// the conjugate of x(n - j)). Worked out in 64-bit floats, as ffmpeg's output for very quiet
 /// subbands needs. Zero where the slots leave them undetermined, as in a silent subband, or
 /// where either reaches [`LARGEST`].
-pub fn predictor(x: &[Complex]) -> (Complex, Complex) {
-    let zero = Wide::default();
-    let (mut p01, mut p02, mut p11, mut p12, mut p22) = (zero, zero, zero, zero, zero);
-    for w in x.windows(3) {
-        let (Some(&x2), Some(&x1), Some(&x0)) = (w.first(), w.get(1), w.get(2)) else {
-            continue;
-        };
-        let (x0, x1, x2) = (Wide::from(x0), Wide::from(x1), Wide::from(x2));
-        p01 = p01.add(x0.mul_conj(x1));
-        p02 = p02.add(x0.mul_conj(x2));
-        p11 = p11.add(x1.mul_conj(x1));
-        p12 = p12.add(x1.mul_conj(x2));
-        p22 = p22.add(x2.mul_conj(x2));
-    }
+fn solve([p01, p02, p11, p12, p22]: [Wide; 5]) -> (Complex, Complex) {
     let det = p11.re * p22.re - (p12.re * p12.re + p12.im * p12.im);
     let none = (Complex::default(), Complex::default());
     if det == 0.0 || p11.re == 0.0 {
@@ -226,26 +386,11 @@ pub fn predictor(x: &[Complex]) -> (Complex, Complex) {
     // a1 = (p01 p12 - p02 p11) / det, a0 = -(p01 + a1 conj(p12)) / p11.
     let a1 = p01.mul(p12).add(p02.scale(-p11.re)).scale(1.0 / det);
     let a0 = p01.add(a1.mul_conj(p12)).scale(-1.0 / p11.re);
-    let (n0, n1) = (a0.abs(), a1.abs());
-    if !(n0 < LARGEST && n1 < LARGEST) {
+    if !(a0.below_largest() && a1.below_largest()) {
         // Too large, or not a number.
         return none;
     }
     (a0.narrow(), a1.narrow())
-}
-
-fn mul(a: Complex, b: Complex) -> Complex {
-    Complex {
-        re: a.re * b.re - a.im * b.im,
-        im: a.re * b.im + a.im * b.re,
-    }
-}
-
-fn add(a: Complex, b: Complex) -> Complex {
-    Complex {
-        re: a.re + b.re,
-        im: a.im + b.im,
-    }
 }
 
 fn scale(a: Complex, s: f32) -> Complex {
@@ -253,18 +398,6 @@ fn scale(a: Complex, s: f32) -> Complex {
         re: a.re * s,
         im: a.im * s,
     }
-}
-
-/// Slot `l` of `x`'s frame whitened by `(a0, a1)` at chirp factor `factor`:
-/// x(l) + factor a0 x(l - 1) + factor² a1 x(l - 2).
-fn whiten(x: &Column, l: usize, (a0, a1): (Complex, Complex), factor: f32) -> Complex {
-    let at = |i: usize| x.get(i).copied().unwrap_or_default();
-    if factor == 0.0 {
-        return at(l + HISTORY);
-    }
-    let one = mul(scale(a0, factor), at(l + 1));
-    let two = mul(scale(a1, factor * factor), at(l));
-    add(add(at(l + HISTORY), one), two)
 }
 
 #[cfg(test)]
