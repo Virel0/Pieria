@@ -148,6 +148,7 @@ pub(crate) fn audio(
             };
             TsCodec::Aac { config }
         }
+        Codec::AacLatm => TsCodec::AacLatm,
         Codec::Ac3 => TsCodec::Ac3,
         Codec::Eac3 => TsCodec::Eac3,
         Codec::Mp3 => {

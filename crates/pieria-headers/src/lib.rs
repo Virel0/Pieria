@@ -6,6 +6,9 @@
 //! - [`hevc`]: HEVC sequence parameter sets (ITU-T H.265, 7.3.2.2.1 and annex E).
 //! - [`aac`] and [`esds`]: AAC's AudioSpecificConfig and ADTS header, and MP4's `esds` box,
 //!   learned by observation (`docs/observations/`), as the standards defining them are paid.
+//! - [`latm`]: AAC in LATM and its LOAS sync layer, as DVB broadcasts carry it, learned by
+//!   observation of ffmpeg's decoder (`docs/observations/aac-latm.md`), as the standard
+//!   defining it is paid.
 //! - [`config`]: H.264's and HEVC's configuration records in MP4 and Matroska (`avcC`, `hvcC`),
 //!   whose layout was learned by observation (`docs/observations/`), as the standard defining
 //!   them is paid.
@@ -45,6 +48,7 @@ pub mod esds;
 pub mod flac;
 pub mod h264;
 pub mod hevc;
+pub mod latm;
 pub mod lpcm_bluray;
 pub mod mpeg2;
 pub mod nal;

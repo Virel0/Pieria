@@ -122,6 +122,37 @@ fn copies_audio_alone_as_ffmpeg_does_byte_for_byte() {
 }
 
 #[test]
+fn copies_aac_in_latm_as_ffmpeg_does() {
+    // ffmpeg's A_MS/ACM track of LOAS frames: written as they are, stream type 0x11, in
+    // private stream 1's PES packets.
+    let name = "audio-latm-mkv";
+    let dir = scratch(name);
+    let path = file("audio-latm.mkv");
+    let out = pieria(&[
+        "remux".as_ref(),
+        path.as_os_str(),
+        dir.as_os_str(),
+        "--audio".as_ref(),
+        "0".as_ref(),
+        "--starts".as_ref(),
+        "0,1000000000,2000000000".as_ref(),
+    ]);
+    assert!(out.status.success(), "{name}: {:?}", out.stderr);
+    for n in 0..3 {
+        let ours = std::fs::read(dir.join(format!("seg{n}.ts"))).unwrap();
+        let theirs = std::fs::read(file(&format!("{name}.{n}.ts"))).unwrap();
+        assert!(
+            ours == without_service_table(&theirs),
+            "{name}, segment {n}"
+        );
+    }
+    let list = std::fs::read_to_string(dir.join("segments.m3u8")).unwrap();
+    let ffmpeg = std::fs::read_to_string(file(&format!("{name}.m3u8"))).unwrap();
+    assert_eq!(lengths(&list), lengths(&ffmpeg), "{name}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn lists_lengths_as_ffmpeg_does_where_the_codecs_frame_isnt_enough() {
     // MP2 at 22.05 kHz that ffmpeg named MP3 in Matroska: its frames hold 1,152 samples, not
     // MP3's 576, but a segment's first frame still counts as MP3's. AAC in M4A whose first

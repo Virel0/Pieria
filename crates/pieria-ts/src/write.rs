@@ -62,6 +62,9 @@ pub enum Codec {
         /// The AudioSpecificConfig.
         config: Vec<u8>,
     },
+    /// AAC in LATM, whose LOAS frames are written as they are (stream type 0x11), as ffmpeg
+    /// copies them (`docs/observations/aac-latm.md`).
+    AacLatm,
     /// AC-3, whose frames are written as they are.
     Ac3,
     /// E-AC-3, whose frames are written as they are.
@@ -313,6 +316,8 @@ fn describe(setup: &StreamSetup) -> Result<(u8, Kind, Vec<u8>), Error> {
             0x0F,
             Kind::audio(packets::AUDIO_ID, Some(adts::Header::new(config)?)),
         ),
+        // In private stream 1's PES packets, as ffmpeg writes them.
+        Codec::AacLatm => (0x11, Kind::audio(packets::PRIVATE_ID, None)),
         Codec::Ac3 => {
             descriptors.extend_from_slice(&[0x05, 4, b'A', b'C', b'-', b'3']);
             (0x81, Kind::audio(packets::PRIVATE_ID, None))

@@ -25,6 +25,11 @@ pub enum Codec {
     Vc1,
     /// AAC.
     Aac,
+    /// AAC in LATM, with or without LOAS's sync layer, as DVB broadcasts carry it: named apart
+    /// from AAC, as ffprobe names it (`aac_latm`), since a container that carries AAC can't
+    /// take it as it is.
+    #[cfg_attr(feature = "serde", serde(rename = "aac_latm"))]
+    AacLatm,
     /// AC-3 (Dolby Digital).
     Ac3,
     /// E-AC-3 (Dolby Digital Plus).

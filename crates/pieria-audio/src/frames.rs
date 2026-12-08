@@ -4,10 +4,12 @@
 use std::ops::ControlFlow;
 
 use pieria_core::{Error, Limits};
+use pieria_headers::latm::StreamMuxConfig;
 use pieria_headers::opus::OpusConfig;
 use pieria_pcm::Audio;
 use pieria_pcm::tracks::BluRayDecoder;
 
+use crate::latm::Latm;
 use crate::sink::Sink;
 use crate::speakers;
 
@@ -44,11 +46,12 @@ pub(crate) enum Frames {
     WavPack(Box<pieria_wavpack::Decoder>, u16, Option<(u32, Vec<u32>)>),
 }
 
-/// An AAC stream's decoder, once made, whether its frames are ADTS, and the speakers of its
-/// channels.
+/// An AAC stream's decoder, once made, whether its frames are ADTS, its LATM elements if it's
+/// in LATM, and the speakers of its channels.
 pub(crate) struct AacFrames {
     decoder: Option<pieria_aac::Decoder>,
     adts: bool,
+    latm: Option<Latm>,
     speakers: Vec<u32>,
 }
 
@@ -103,6 +106,18 @@ impl Frames {
         Self::Aac(Box::new(AacFrames {
             decoder: None,
             adts: true,
+            latm: None,
+            speakers: Vec::new(),
+        }))
+    }
+
+    /// A decoder of AAC in LOAS frames, made from the first config: `config`, given ahead of
+    /// the frames, or the first they carry.
+    pub(crate) fn latm(config: Option<StreamMuxConfig>) -> Self {
+        Self::Aac(Box::new(AacFrames {
+            decoder: None,
+            adts: false,
+            latm: Some(Latm::new(config)),
             speakers: Vec::new(),
         }))
     }
@@ -115,6 +130,7 @@ impl Frames {
             speakers: Vec::new(),
             decoder: Some(decoder),
             adts: false,
+            latm: None,
         })))
     }
 
@@ -265,13 +281,25 @@ impl Frames {
     }
 }
 
-/// Decodes an AAC frame, making the decoder from the first ADTS header, and sends it on.
+/// Decodes an AAC frame, making the decoder from the first ADTS header or LATM config, and
+/// sends it on.
 fn aac(frames: &mut AacFrames, data: &[u8], sink: &mut Sink<'_, '_>) -> Result<Sent, Error> {
     let AacFrames {
         decoder,
         adts,
+        latm,
         speakers,
     } = frames;
+    let (data, taken) = match latm {
+        Some(latm) => {
+            let (payload, taken, made) = latm.frame(data, decoder)?;
+            if let (true, Some(d)) = (made, decoder.as_ref()) {
+                *speakers = speakers::aac(d.configuration()).to_vec();
+            }
+            (payload, Some(taken))
+        }
+        None => (data, None),
+    };
     let decoder = match decoder {
         Some(d) => d,
         None => decoder.insert(pieria_aac::Decoder::from_adts(
@@ -281,10 +309,13 @@ fn aac(frames: &mut AacFrames, data: &[u8], sink: &mut Sink<'_, '_>) -> Result<S
     let decoded = if *adts {
         decoder.decode_adts(data).map(|(_, used)| used)
     } else {
-        decoder.decode(data).map(|_| data.len())
+        decoder.decode(data).map(|_| taken.unwrap_or(data.len()))
     };
     let failed = match decoded {
         Ok(used) => {
+            if let Some(latm) = latm {
+                latm.decoded();
+            }
             let block = decoder.block();
             aac_speakers(decoder, block.channels, speakers);
             return Ok(sink
@@ -298,7 +329,12 @@ fn aac(frames: &mut AacFrames, data: &[u8], sink: &mut Sink<'_, '_>) -> Result<S
     if decoder.refusal().is_some() {
         return Ok(Err(failed));
     }
-    Err(failed)
+    // In LATM, whose frames a transport stream's damage can't be told from by their framing, a
+    // frame that reads as using what isn't decoded is damage, stepped over like any other.
+    match failed {
+        Error::Unsupported { what, .. } if taken.is_some() => Err(Error::Invalid { at: 0, what }),
+        failed => Err(failed),
+    }
 }
 
 /// Sets `speakers` to those of the `channels` channels the AAC decoder's last frame gave, when

@@ -80,17 +80,28 @@ pub struct AdtsHeader {
 /// Reads an AudioSpecificConfig: an `esds` box's decoder-specific info, or Matroska's codec
 /// private data.
 pub fn parse_audio_specific_config(data: &[u8]) -> Result<AacConfig, Error> {
-    let mut r = BitReader::new(data);
-    let mut object_type = read_object_type(&mut r)?;
-    let sample_rate = rate(bits(&mut r, 4)?)?;
-    let channel_configuration = bits(&mut r, 4)?;
+    read_config(&mut BitReader::new(data), true).map(|(config, _)| config)
+}
+
+/// Reads an AudioSpecificConfig from where `r` stands, and the 3 bits after an AAC LC config's
+/// channels (0 where it has none). With `extensions`, the SBR and parametric stereo extensions
+/// that may follow it are read; without, the reader stops after the config itself (after its
+/// program configuration, for channel configuration 0), as LATM's version 0 carries it
+/// (`docs/observations/aac-latm.md`).
+pub(crate) fn read_config(
+    r: &mut BitReader<'_>,
+    extensions: bool,
+) -> Result<(AacConfig, u8), Error> {
+    let mut object_type = read_object_type(r)?;
+    let sample_rate = rate(bits(r, 4)?)?;
+    let channel_configuration = bits(r, 4)?;
     // The explicit form of HE-AAC: object type 5 (29 for HE-AACv2), the core's rate and
     // channels, the output rate, then the core's own object type.
     let mut explicit_sbr = None;
     let explicit_ps = object_type == EXPLICIT_PS;
     if object_type == EXPLICIT_SBR || explicit_ps {
-        explicit_sbr = Some(rate(bits(&mut r, 4)?)?);
-        object_type = read_object_type(&mut r)?;
+        explicit_sbr = Some(rate(bits(r, 4)?)?);
+        object_type = read_object_type(r)?;
     }
     let mut config = AacConfig {
         object_type,
@@ -105,32 +116,33 @@ pub fn parse_audio_specific_config(data: &[u8]) -> Result<AacConfig, Error> {
     // Only AAC LC configs were observed with anything after the channels: 3 bits always 0, a
     // program configuration if the channel configuration is 0, then the extensions.
     if object_type != 2 {
-        return Ok(config);
+        return Ok((config, 0));
     }
-    r.skip_bits(3)?;
+    let after = bits(r, 3)?;
     if channel_configuration == 0 {
-        let Some(program) = program_config(&mut r)? else {
-            return Ok(config);
+        let Some(program) = program_config(r)? else {
+            return Ok((config, after));
         };
         config.channels = Some(program);
     }
-    if explicit_sbr.is_some()
+    if !extensions
+        || explicit_sbr.is_some()
         || r.bits_left() < 16
         || r.read_bits(11)? != SBR_EXTENSION
-        || bits(&mut r, 5)? != 5
+        || bits(r, 5)? != 5
     {
-        return Ok(config);
+        return Ok((config, after));
     }
     let signalled = r.read_bit()?;
     config.sbr = Some(signalled);
     if signalled {
-        config.sbr_sample_rate = Some(rate(bits(&mut r, 4)?)?);
+        config.sbr_sample_rate = Some(rate(bits(r, 4)?)?);
         if r.bits_left() >= 12 && r.read_bits(11)? == PS_EXTENSION {
             config.ps = r.read_bit()?;
             config.ps_extension = true;
         }
     }
-    Ok(config)
+    Ok((config, after))
 }
 
 /// The object type: 5 bits, or 31 and 6 more for types from 32.

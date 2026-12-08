@@ -1,5 +1,6 @@
 Decision: Pieria writes the MPEG-TS chunks of Melete's copy job itself, with `pieria_ts::Writer`:
-copied H.264 video and its AAC, AC-3, E-AC-3 or MP3 audio, a chunk per video keyframe. Each
+copied H.264 video and its AAC (in ADTS, or in LATM as it came: `aac-latm.md`), AC-3, E-AC-3 or
+MP3 audio, a chunk per video keyframe. Each
 chunk is a transport stream of its own, and chunks join into one. The transport stream follows
 ITU-T H.222.0. Every choice the standard leaves to the muxer is made as ffmpeg's HLS muxer makes
 it with Melete's options, as observed (`docs/observations/ts-writing.md`):
