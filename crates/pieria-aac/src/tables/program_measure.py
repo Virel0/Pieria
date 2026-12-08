@@ -1,6 +1,7 @@
 """Observes program configurations with ffmpeg's decoder as a black box: which speakers it gives
 the channels a program lists, how a frame's elements find their place in it, what a program in
-a frame does to the frames after it, and what a decoder keeps when the layout changes. Then
+a frame does to the frames after it, a later program in the same frame and a damaged one, what
+a decoder keeps when the layout changes, and programs in configs, HE-AAC's among them. Then
 writes the decoder's test streams and ffmpeg's output for them.
 
     python3 program_measure.py
@@ -22,6 +23,7 @@ import json
 import os
 import random
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -46,12 +48,12 @@ def say(*parts):
 
 
 def program(x, front, side, back, lfe, assoc=(), cc=(), mono=None, stereo=None, matrix=None,
-            comment=b"", element=True):
+            comment=b"", element=True, rate=3, profile=1):
     """A program configuration: groups of (pair, tag), low-frequency tags; with its element
     type when `element`, aligned from the start of `x`."""
     if element:
         x.put(5, 3)
-    x.put(0, 4).put(1, 2).put(3, 4)
+    x.put(0, 4).put(profile, 2).put(rate, 4)
     x.put(len(front), 4).put(len(side), 4).put(len(back), 4).put(len(lfe), 2)
     x.put(len(assoc), 3).put(len(cc), 4)
     for value, width in ((mono, 4), (stereo, 4), (matrix, 3)):
@@ -381,6 +383,187 @@ def streams():
     write("reset", payloads, 2)
 
 
+def element_bytes(id_, body):
+    """A Matroska element: its ID, its size as a variable-length integer, its body."""
+    size = next(n for n in range(1, 9) if len(body) < (1 << (7 * n)) - 1)
+    return (id_.to_bytes((id_.bit_length() + 7) // 8, "big")
+            + ((1 << (7 * size)) | len(body)).to_bytes(size, "big") + body)
+
+
+def uint(id_, v):
+    return element_bytes(id_, v.to_bytes(max(1, (v.bit_length() + 7) // 8), "big"))
+
+
+def mka(config, payloads, rate, channels):
+    """A minimal Matroska file: one AAC track whose codec private data is `config`, its frames
+    simple blocks."""
+    ebml = element_bytes(0x1A45DFA3, uint(0x4286, 1) + uint(0x42F7, 1) + uint(0x42F2, 4)
+                         + uint(0x42F3, 8) + element_bytes(0x4282, b"matroska")
+                         + uint(0x4287, 4) + uint(0x4285, 2))
+    info = element_bytes(0x1549A966, uint(0x2AD7B1, 1000000))
+    audio = element_bytes(0xE1, element_bytes(0xB5, struct.pack(">d", rate)) + uint(0x9F, channels))
+    track = element_bytes(0xAE, uint(0xD7, 1) + uint(0x73C5, 1) + uint(0x83, 2)
+                          + element_bytes(0x86, b"A_AAC") + element_bytes(0x63A2, config) + audio)
+    blocks = b"".join(element_bytes(0xA3, bytes([0x81]) + struct.pack(">hB", i * 20, 0x80) + f)
+                      for i, f in enumerate(payloads))
+    cluster = element_bytes(0x1F43B675, uint(0xE7, 0) + blocks)
+    return ebml + element_bytes(0x18538067, info + element_bytes(0x1654AE6B, track) + cluster)
+
+
+def described(data, suffix):
+    """ffprobe's stream (profile, rate, channels), each frame's channels, and whether ffmpeg
+    called a packet an error."""
+    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as f:
+        f.write(data)
+        path = f.name
+    s = subprocess.run(["ffprobe", "-v", "error", "-show_entries",
+                        "stream=profile,sample_rate,channels", "-of", "csv=p=0", path],
+                       capture_output=True, text=True).stdout.strip()
+    q = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "frame=channels", "-of",
+                        "csv=p=0", path], capture_output=True, text=True).stdout.split()
+    p = subprocess.run([probe.FFMPEG, "-hide_banner", "-i", path, "-f", "f32le", "-"],
+                       capture_output=True)
+    os.unlink(path)
+    return s, [int(v) for v in q], b"Error submitting packet" in p.stderr
+
+
+def adts_frames(name):
+    """An ADTS test file's frames, each its header and payload."""
+    data = open(os.path.join(FILES, name), "rb").read()
+    out, at = [], 0
+    while at < len(data):
+        n = ((data[at + 3] & 3) << 11) | (data[at + 4] << 3) | (data[at + 5] >> 5)
+        out.append((data[at:at + 7], data[at + 7:at + n]))
+        at += n
+    return out
+
+
+def rejoin(frames, configuration=None):
+    """ADTS frames again, each header's length made its payload's, and its channel
+    configuration `configuration` if given."""
+    out = b""
+    for header, payload in frames:
+        h = bytearray(header)
+        if configuration is not None:
+            h[2] = (h[2] & 0xFE) | (configuration >> 2)
+            h[3] = (h[3] & 0x3F) | ((configuration & 3) << 6)
+        n = 7 + len(payload)
+        h[3] = (h[3] & 0xFC) | (n >> 11)
+        h[4] = (n >> 3) & 0xFF
+        h[5] = (h[5] & 0x1F) | ((n & 7) << 5)
+        out += bytes(h) + payload
+    return out
+
+
+def bit_string(data):
+    return "".join(format(b, "08b") for b in data)
+
+
+def with_program(payload, prog, at=0):
+    """`payload` with a program configuration written in at bit `at`."""
+    x = Bits().raw(bit_string(payload)[:at])
+    program(x, **prog)
+    return x.raw(bit_string(payload)[at:]).bytes()
+
+
+def program_end(payload):
+    """The bit after the program configuration a payload starts with."""
+    bits = bit_string(payload)
+    i = 3 + 10
+    counts = [int(bits[i + 4 * k:i + 4 * k + 4], 2) for k in range(3)]
+    low, assoc, cc = int(bits[i + 12:i + 14], 2), int(bits[i + 14:i + 17], 2), int(bits[i + 17:i + 21], 2)
+    i += 21
+    for width in (4, 4, 3):
+        i += 1 + (width if bits[i] == "1" else 0)
+    i += 5 * sum(counts) + 4 * low + 4 * assoc + 5 * cc
+    i += -i % 8
+    return i + 8 + 8 * int(bits[i:i + 8], 2)
+
+
+EMPTY = {"front": [], "side": [], "back": [], "lfe": []}
+STEREO = dict(EMPTY, front=[(1, 0)])
+
+
+def later_programs():
+    """A second program after a frame's first, a stereo one, or three front pairs, which the
+    rule doesn't lay out: whether ffmpeg calls the frame an error, by the first program's
+    channel count."""
+    pairs = dict(EMPTY, front=[(1, 0), (1, 1), (1, 2)])
+    for f, s, b, l, second in (("SC", "", "C", 1, pairs), ("SC", "SS", "CS", 2, pairs)):
+        els, prog = build(f, s, b, l)
+        x = Bits()
+        program(x, **prog)
+        program(x, **second)
+        elements(x, els)
+        stream = probe.adts(x.put(7, 3).bytes(), 3, 0) + probe.adts(frame(els), 3, 0) * 3
+        _, _, error = described(stream, ".aac")
+        say("  %-9s %-3s %-3s %d  then three front pairs: %s" % (
+            f, s, b, l, "frame 0 an error" if error else "read past"))
+    for f, s, b, l in (("C", "", "", 0), ("SC", "", "", 0), ("C", "", "C", 0), ("SC", "", "C", 1),
+                       ("SC", "", "CS", 0), ("SCC", "", "C", 0), ("SC", "", "CS", 2),
+                       ("SSSSSSSS", "", "", 0), ("SC", "SS", "CS", 0), ("SCC", "SS", "C", 0),
+                       ("SC", "SS", "CS", 1), ("SC", "SS", "CS", 2), ("SCC", "SS", "CS", 1)):
+        els, prog = build(f, s, b, l)
+        x = Bits()
+        program(x, **prog)
+        program(x, **STEREO)
+        elements(x, els)
+        first = x.put(7, 3).bytes()
+        stream = probe.adts(first, 3, 0) + probe.adts(frame(els), 3, 0) * 3
+        _, counts, error = described(stream, ".aac")
+        say("  %-9s %-3s %-3s %d  %2d channels: %s" % (f, s, b, l, sum(2 if e == "C" else 1 for e, _ in els),
+                                                       "frame 0 an error" if error else "read past"))
+
+
+def damage():
+    """ffmpeg's hexagonal with frame 5's payload made an empty program and zeros, or a stereo
+    program with nothing after it: the frames ffmpeg decoded and their channels."""
+    frames = adts_frames("ff-hexagonal-32k-chirp.aac")
+    empty = bytes([0xA0]) + bytes(len(frames[5][1]) - 1)
+    for name, payload in (("an empty program", empty),
+                          ("a stereo program, no elements", with_program(bytes([0xE0]), STEREO))):
+        damaged = list(frames)
+        damaged[5] = (frames[5][0], payload)
+        _, counts, _ = described(rejoin(damaged), ".aac")
+        say("  frame 5 %-30s %d frames decoded, channels %s" % (name, len(counts), counts))
+    damaged = list(frames)
+    damaged[0] = (frames[0][0], with_program(frames[0][1], STEREO, program_end(frames[0][1])))
+    _, counts, _ = described(rejoin(damaged), ".aac")
+    say("  frame 0 with a second program       %d frames decoded" % len(counts))
+
+
+def configs():
+    """Programs in configs: one without channels, and HE-AAC frames (AudioToolbox's stereo,
+    whose core is 24000 Hz) behind programs."""
+    def config(object_type, rate, prog, sbr_rate=None):
+        x = Bits().put(object_type, 5).put(rate, 4).put(0 if prog else 2, 4)
+        if sbr_rate is not None:
+            x.put(sbr_rate, 4).put(2, 5)
+        x.put(0, 3)
+        if prog:
+            program(x, element=False, **prog)
+        return x.bytes()
+    pair = frame([("C", 0)])
+    say("  an empty program, a pair's frames: %s" % (described(
+        mka(config(2, 3, EMPTY), [pair] * 3, 48000, 2), ".mka")[:2],))
+    for field in ({"rate": 4}, {"rate": 15}, {"profile": 0}, {"profile": 3}):
+        data = mka(config(2, 3, dict(STEREO, **field)), [pair] * 3, 48000, 1)
+        say("  a stereo program with %-12s %s" % (field, described(data, ".mka")[:2]))
+    he = adts_frames("at-he-stereo-48k-clicks.aac")
+    payloads = [p for _, p in he]
+    stereo = dict(STEREO, rate=6)
+    for name, data, suffix in (
+            ("configuration 2", mka(config(2, 6, None), payloads, 24000, 2), ".mka"),
+            ("configuration 0, a stereo program", mka(config(2, 6, stereo), payloads, 24000, 2), ".mka"),
+            ("object type 5, a stereo program", mka(config(5, 6, stereo, 3), payloads, 24000, 2), ".mka"),
+            ("ADTS 2, a program in frame 3", rejoin(
+                he[:3] + [(he[3][0], with_program(he[3][1], stereo))] + he[4:]), ".aac"),
+            ("ADTS 0, a program in each frame", rejoin(
+                [(h, with_program(p, stereo)) for h, p in he], 0), ".aac")):
+        stream, counts, error = described(data, suffix)
+        say("  HE-AAC, %-34s %s, %d frames%s" % (name, stream, len(counts), ", errors" if error else ""))
+
+
 def main():
     say("Speakers by program, against the rule")
     sweep()
@@ -390,6 +573,12 @@ def main():
     order()
     say("Programs in frames")
     changes()
+    say("A later program in a frame")
+    later_programs()
+    say("Damaged frames")
+    damage()
+    say("Programs in configs")
+    configs()
     say("Test streams")
     streams()
 

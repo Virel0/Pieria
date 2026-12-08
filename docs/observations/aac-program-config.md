@@ -30,7 +30,13 @@ elements after it. Every one decoded the same channels to the same speakers:
 - a 200-byte comment.
 
 ffmpeg reads past the profile and rate fields: programs with profile 0, 2 or 3, and with rate
-indexes 4, 12 or 15 in a 48000 Hz stream, decoded the same, in a frame and in a config.
+indexes 4, 12 or 15 in a 48000 Hz stream, decoded the same, in a frame and in a config. In a
+frame, a rate that differs from the stream's draws a warning and nothing else. In a Matroska
+config, a stereo program with rate 4 or 15, or profile 0 or 3, decoded its frames in stereo.
+
+A program without channels gives ffmpeg nothing to decode by. In a config, ffmpeg decoded no
+frame and ffprobe gave the container's channel count; as the first frame's program, nothing
+decoded either.
 
 ## The speakers
 
@@ -75,9 +81,19 @@ its elements in:
 - a frame without the back pair decodes, with that pair's output not silent but holding other
   channels' audio.
 
-A frame with two programs takes the first and reads past the second, with a warning. A program
-after a frame's channels came too late for them: with no program before, every frame was an
-error.
+A frame with two programs takes the first and warns about the second. Whether the frame then
+decodes turned on the first program's channel count, and on nothing else seen: with a stereo
+program second, and the first frame's elements after both, 13 programs went
+
+| First program's channels | Frame |
+|---|---|
+| 2, 3, 4, 6 (two), 7, 8 (three) | an error |
+| 9 (two), 10, 11 | decoded, the second program read past |
+
+A second program of three front pairs, which the rule doesn't lay out, went the same way: an
+error after 5.1, read past after ten channels. A second program in the first frame of ffmpeg's
+hexagonal made that frame an error. A program after a frame's channels came too
+late for them: with no program before, every frame was an error.
 
 ## Programs from frame to frame
 
@@ -95,6 +111,21 @@ So a program in a frame lays out that frame and the frames after it, until anoth
 ADTS header with a channel configuration lays each frame out by that configuration again. In
 Matroska, where frames have no header, a program in a frame of a configuration 2 stream lasted
 for the rest of it.
+
+## Damaged frames
+
+ffmpeg's hexagonal stream with frame 5's payload replaced by an empty program and zeros: ffmpeg
+called the frame an error and decoded the other 11 in six channels. With frame 5 a stereo
+program and nothing after it instead: ffmpeg decoded 11 frames, five in six channels and six in
+two. A damaged frame's program changed the layout of the rest of the stream.
+
+## SBR with a program
+
+AudioToolbox's stereo HE-AAC frames (a 24000 Hz core) behind a Matroska config of configuration
+0 with a stereo program, in AAC LC's form and in HE-AAC's explicit one (object type 5), and in
+ADTS with configuration 2 and a stereo program in frame 3, or configuration 0 and one in every
+frame: ffprobe gave each HE-AAC, 48000 Hz, two channels, as for the frames under configuration
+2, and ffmpeg decoded all 11 frames.
 
 ## What a decoder keeps when the layout changes
 
@@ -131,6 +162,37 @@ earlier.
 
     programs swept: 9899; {"matched": 659, "refused, ffmpeg drops channels": 2440,
       "refused, ffmpeg lays them out otherwise": 6800}
+    A later program in a frame
+      SC            C   1  then three front pairs: frame 0 an error
+      SC        SS  CS  2  then three front pairs: read past
+      C                 0   2 channels: frame 0 an error
+      SC                0   3 channels: frame 0 an error
+      C             C   0   4 channels: frame 0 an error
+      SC            C   1   6 channels: frame 0 an error
+      SC            CS  0   6 channels: frame 0 an error
+      SCC           C   0   7 channels: frame 0 an error
+      SC            CS  2   8 channels: frame 0 an error
+      SSSSSSSS          0   8 channels: frame 0 an error
+      SC        SS  CS  0   8 channels: frame 0 an error
+      SCC       SS  C   0   9 channels: read past
+      SC        SS  CS  1   9 channels: read past
+      SC        SS  CS  2  10 channels: read past
+      SCC       SS  CS  1  11 channels: read past
+    Damaged frames
+      frame 5 an empty program               11 frames decoded, channels [6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6]
+      frame 5 a stereo program, no elements  11 frames decoded, channels [6, 6, 6, 6, 6, 2, 2, 2, 2, 2, 2]
+      frame 0 with a second program       11 frames decoded
+    Programs in configs
+      an empty program, a pair's frames: ('LC,48000,2', [])
+      a stereo program with {'rate': 4}  ('LC,48000,2', [2, 2, 2])
+      a stereo program with {'rate': 15} ('LC,48000,2', [2, 2, 2])
+      a stereo program with {'profile': 0} ('LC,48000,2', [2, 2, 2])
+      a stereo program with {'profile': 3} ('LC,48000,2', [2, 2, 2])
+      HE-AAC, configuration 2                    HE-AAC,48000,2, 11 frames
+      HE-AAC, configuration 0, a stereo program  HE-AAC,48000,2, 11 frames
+      HE-AAC, object type 5, a stereo program    HE-AAC,48000,2, 11 frames
+      HE-AAC, ADTS 2, a program in frame 3       HE-AAC,48000,2, 11 frames
+      HE-AAC, ADTS 0, a program in each frame    HE-AAC,48000,2, 11 frames
     Test streams
       program-order: 12 frames, 10 channels
       program-change: 16 frames, 3 channels
