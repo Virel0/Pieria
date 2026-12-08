@@ -10,7 +10,7 @@
 //! fallback to read.
 
 use pieria_core::{Error, Limits, Source};
-use pieria_headers::{ac3, dolby_vision, dts, dts_hd, dts_uhd, latm, lpcm_bluray, nal, truehd};
+use pieria_headers::{ac3, dolby_vision, dts, dts_hd, dts_uhd, latm, nal, truehd};
 use pieria_ts::{Payload, Stream as TsStream, TransportStream};
 
 use crate::mkv::{bit_rate, snap};
@@ -18,6 +18,7 @@ use crate::report::{
     AudioProfile, Container, Details, DolbyVision, Hdr, Report, SCHEMA, Stream, Subtitle, Video,
 };
 use crate::{Codec, audio, video};
+use duration::{duration_ns, last_frame, packet_duration};
 
 /// How many of each stream's first PES packets are read: enough for a video stream's frame
 /// rate from their times, and for an audio stream's frames that come in more than one.
@@ -407,99 +408,7 @@ fn video_details(codec: &Codec, s: &TsStream, own: &[&Payload], first: &[u8]) ->
     }
 }
 
-/// The commonest gap between a stream's first packets' presentation times, in presentation
-/// order: a video packet's frame, or the frames an audio packet holds.
-fn packet_duration(own: &[&Payload]) -> Option<u64> {
-    // Each time as a signed offset from the first packet's, so the 33-bit clock may wrap
-    // between them, and a frame shown before the first one (an open GOP's) sorts before it.
-    let first = own.iter().find_map(|p| p.pts)?;
-    let mut times: Vec<i64> = own
-        .iter()
-        .filter_map(|p| p.pts)
-        .map(|t| {
-            let ahead = t.wrapping_sub(first) & CLOCK_MASK;
-            i64::try_from(ahead).unwrap_or(0) - if ahead > CLOCK_MASK / 2 { 1 << 33 } else { 0 }
-        })
-        .collect();
-    times.sort_unstable();
-    let mut gaps: Vec<(u64, usize)> = Vec::new();
-    for gap in times.windows(2).filter_map(|w| match w {
-        [a, b] => u64::try_from(b - a).ok(),
-        _ => None,
-    }) {
-        if gap == 0 {
-            continue;
-        }
-        match gaps.iter_mut().find(|(g, _)| *g == gap) {
-            Some((_, n)) => *n += 1,
-            None => gaps.push((gap, 1)),
-        }
-    }
-    gaps.iter().max_by_key(|(_, n)| *n).map(|(g, _)| *g)
-}
-
-/// How far past an audio stream's last PES packet's time ffprobe ends it, in clock ticks
-/// rounded down: one frame for codecs whose frames all hold the same samples, AAC (2,048 with
-/// SBR), AC-3 and MPEG audio, whatever the packet holds; Blu-ray LPCM's whole packet; nothing
-/// for E-AC-3, DTS and Opus
-/// (`docs/observations/ts-durations.md`). `None` for the rest, whose packets' spacing counts.
-fn last_frame(codec: &Codec, details: &Details, own: &[&Payload]) -> Option<u64> {
-    let Details::Audio(a) = details else {
-        return None;
-    };
-    let (samples, rate) = match codec {
-        Codec::Aac | Codec::AacLatm => {
-            let sbr = matches!(a.profile, Some(AudioProfile::HeAac | AudioProfile::HeAacV2));
-            (if sbr { 2048 } else { 1024 }, a.sample_rate?)
-        }
-        Codec::Ac3 => (1536, a.sample_rate?),
-        Codec::Mp1 | Codec::Mp2 | Codec::Mp3 => {
-            let header = pieria_mp3::Header::parse(&own.first()?.data).ok()?;
-            (u64::try_from(header.samples()).ok()?, header.sample_rate())
-        }
-        // Blu-ray's packets all hold the same samples, so the first's tell the last's.
-        Codec::Pcm => {
-            let header = lpcm_bluray::parse_header(&own.first()?.data).ok()?;
-            let frame = header.frame_bytes();
-            let samples = (frame > 0).then(|| usize::from(header.size) / frame)?;
-            (u64::try_from(samples).ok()?, header.sample_rate)
-        }
-        Codec::Eac3 | Codec::Dts | Codec::Opus => return Some(0),
-        _ => return None,
-    };
-    (rate > 0).then(|| samples * CLOCK / u64::from(rate))
-}
-
-/// From the earliest stream's first presentation time to where the latest one's last packet
-/// ends. A video packet holds one frame, so where there's video, its streams give the end, each
-/// its last time plus its packet duration. Without video, each audio stream's last time plus
-/// what [`last_frame`] gives it, as ffprobe counts it, or else its packet duration.
-fn duration_ns(
-    listed: &[&TsStream],
-    payloads: &[Payload],
-    video: &[u16],
-    last_frames: &[(u16, u64)],
-) -> Option<u64> {
-    let start = listed.iter().filter_map(|s| s.first_pts).min()?;
-    let has_video = listed
-        .iter()
-        .any(|s| video.contains(&s.pid) && s.last_pts.is_some());
-    let end = listed
-        .iter()
-        .filter(|s| !has_video || video.contains(&s.pid))
-        .filter_map(|s| {
-            let own: Vec<&Payload> = payloads.iter().filter(|p| p.pid == s.pid).collect();
-            let last = s.last_pts?;
-            let after = match last_frames.iter().find(|(pid, _)| *pid == s.pid) {
-                Some((_, ticks)) if !has_video => *ticks,
-                _ => packet_duration(&own).unwrap_or(0),
-            };
-            Some(((last.wrapping_sub(start)) & CLOCK_MASK) + after)
-        })
-        .max()?;
-    (end > 0).then(|| u64::try_from(u128::from(end) * 1_000_000_000 / u128::from(CLOCK)).ok())?
-}
-
+mod duration;
 mod dvb;
 #[cfg(test)]
 mod tests;
