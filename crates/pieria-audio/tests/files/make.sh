@@ -194,6 +194,36 @@ for name in ["aac-quad.aac", "aac-quad.m4a", "aac-quad.mka"]:
 with open("aac-program.txt", "w") as f:
     f.write("\n".join(lines) + "\n")
 PY
+# AAC in channel configurations 11 and 12, which only an AudioSpecificConfig carries: 6.1 from
+# Apple's encoder (11) and 7.1 from ffmpeg's (12), in MP4 and Matroska. Then
+# aac-configurations.txt, ffmpeg's decode of each in coded order, laid out as aac-program.txt.
+seven="$surround|$(tone 1300 0.25)"
+make aac-6.1-apple.m4a 0.5 32000 6.1 "$seven" -c:a aac_at -b:a 192k
+make aac-6.1-apple.mka 0.5 32000 6.1 "$seven" -c:a aac_at -b:a 192k
+make aac-7.1.m4a 0.5 32000 7.1 "$seven|$(tone 1500 0.2)" -c:a aac -b:a 192k -aac_pns 0
+make aac-7.1.mka 0.5 32000 7.1 "$seven|$(tone 1500 0.2)" -c:a aac -b:a 192k -aac_pns 0
+python3 - <<'PY'
+import array, math, subprocess, sys
+lines = []
+for name in ["aac-6.1-apple.m4a", "aac-6.1-apple.mka", "aac-7.1.m4a", "aac-7.1.mka"]:
+    n = int(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=channels", "-of",
+                            "csv=p=0", name], capture_output=True, check=True, text=True).stdout)
+    out = subprocess.run(["ffmpeg", "-v", "error", "-channel_order", "coded", "-i", name, "-f",
+                          "f32le", "-"], capture_output=True, check=True).stdout
+    samples = array.array("f")
+    samples.frombytes(out)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    length = len(samples) // n
+    for c in range(n):
+        ch = samples[c::n]
+        rms = math.sqrt(sum(s * s for s in ch) / length)
+        points = [ch[i * (length - 1) // 47] for i in range(48)]
+        lines.append(" ".join([name, str(c), "32000", str(length), "%.9g" % rms]
+                              + ["%.9g" % s for s in points]))
+with open("aac-configurations.txt", "w") as f:
+    f.write("\n".join(lines) + "\n")
+PY
 make pcm.mp4 0.5 8000 stereo "$stereo" -c:a pcm_s16le
 
 # AAC in LATM. From ffmpeg's encoder in a transport stream (stream type 0x11), and copied into

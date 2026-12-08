@@ -8,7 +8,7 @@ use crate::testing::Writer;
 /// out, then a fill element whose SBR data has no header, if `sbr`, then the end element.
 fn frame(configuration: u8, sbr: bool) -> Vec<u8> {
     let mut w = Writer::default();
-    let layout = LAYOUTS[usize::from(configuration - 1)];
+    let layout = layout_of(configuration).unwrap();
     for element in layout {
         match element {
             Element::Single => {
@@ -126,4 +126,34 @@ fn extensions_of_a_frame() {
     // At 7350 Hz the frame reads, but SBR's bands weren't measured there, so its data can't.
     let found = extensions(7_350, 1, &frame(1, true)).unwrap();
     assert_eq!((found.sbr, found.parametric_stereo), (true, None));
+}
+
+#[test]
+fn configurations_11_and_12_decode_and_8_to_10_and_13_dont() {
+    // 11: a single, two pairs, a single and an LFE (6.1); 12: 7's elements (7.1). Each takes its
+    // own elements and not the other's.
+    for (configuration, channels, other) in [(11, 7, 12), (12, 8, 11)] {
+        let mut d = Decoder::new(48000, configuration).unwrap();
+        assert_eq!(
+            shape(&mut d, &frame(configuration, false)),
+            Ok((48_000, channels, 1024))
+        );
+        assert!(matches!(
+            d.decode(&frame(other, false)),
+            Err(Error::Invalid { .. })
+        ));
+        // An AudioSpecificConfig of AAC LC at 48000 Hz carries them.
+        let asc = [0x11, 0x80 | (configuration << 3)];
+        assert_eq!(config(&asc).channel_configuration, configuration);
+        assert!(Decoder::from_config(&config(&asc)).is_ok());
+    }
+    for configuration in [8, 9, 10, 13, 15] {
+        assert!(
+            matches!(
+                Decoder::new(48000, configuration),
+                Err(Error::Unsupported { .. })
+            ),
+            "{configuration}"
+        );
+    }
 }

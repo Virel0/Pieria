@@ -16,22 +16,22 @@ use crate::synth::Synth;
 pub const FRAME: usize = 1024;
 
 /// What each configuration's frames hold, in order: single channels, channel pairs and
-/// low-frequency channels (`docs/observations/aac-decoding.md`, "Channel configurations").
-const LAYOUTS: [&[Element]; 7] = [
-    &[Element::Single],
-    &[Element::Pair],
-    &[Element::Single, Element::Pair],
-    &[Element::Single, Element::Pair, Element::Single],
-    &[Element::Single, Element::Pair, Element::Pair],
-    &[Element::Single, Element::Pair, Element::Pair, Element::Low],
-    &[
-        Element::Single,
-        Element::Pair,
-        Element::Pair,
-        Element::Pair,
-        Element::Low,
-    ],
-];
+/// low-frequency channels (`docs/observations/aac-decoding.md`, "Channel configurations"), for
+/// the configurations decoded: 1 to 7, 11 (6.1) and 12 (7.1, laid out as 7).
+fn layout_of(configuration: u8) -> Option<&'static [Element]> {
+    use Element::{Low, Pair, Single};
+    Some(match configuration {
+        1 => &[Single],
+        2 => &[Pair],
+        3 => &[Single, Pair],
+        4 => &[Single, Pair, Single],
+        5 => &[Single, Pair, Pair],
+        6 => &[Single, Pair, Pair, Low],
+        7 | 12 => &[Single, Pair, Pair, Pair, Low],
+        11 => &[Single, Pair, Pair, Single, Low],
+        _ => return None,
+    })
+}
 
 /// One element of the layout in force: its kind, its tag where a program configuration names
 /// it (a channel configuration takes its elements in order, whatever their tags), and where its

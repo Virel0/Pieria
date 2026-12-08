@@ -3,8 +3,10 @@ Decision: `pieria-aac` decodes AAC LC from the tables and behaviour observed in
 
 - long, start, short and stop windows in both shapes;
 - mid/side, intensity, noise bands, TNS and pulses;
-- channel configurations 1 to 7, with each frame's channels given in the order it codes them,
-  and configuration 0 by its program configuration (`aac-program-config.md`).
+- channel configurations 1 to 7, 11 (6.1) and 12 (7.1, laid out as 7), with each frame's
+  channels given in the order it codes them, and configuration 0 by its program configuration
+  (`aac-program-config.md`). Configurations 8 to 10, which ffmpeg doesn't decode, and 13 and
+  above are refused.
 
 It refuses as unsupported anything it can't decode as observed, so a host can hand the stream
 to another tool:
