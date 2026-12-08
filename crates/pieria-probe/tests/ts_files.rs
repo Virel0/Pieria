@@ -96,11 +96,10 @@ fn who_audio_is_for() {
             (Some("fra"), None, None),
         ]
     );
-    // ffprobe: start_time 1.400000. Its duration, 0.394733, and the tone's own 0.5 s both
-    // differ from the report's: without video, the end is the last packet's start plus a whole
-    // packet's length, and ffmpeg's audio packets hold about a third of a second.
+    // ffprobe: start_time 1.400000, duration 0.394733: without video, the last PES packet's
+    // time plus one AAC frame, not the tone's 0.5 s.
     assert_eq!(r.start_ns, Some(1_400_000_000));
-    assert_eq!(r.duration_ns, Some(743_044_444));
+    assert_eq!(r.duration_ns, Some(394_733_333));
 }
 
 #[test]
@@ -114,6 +113,34 @@ fn blu_ray_lpcm() {
         (Some(96_000), Some(1), Some(24))
     );
     assert_eq!(r.start_ns, Some(1_400_000_000));
+    // The last packet's time plus its own 360 samples, rounded down to 337 ticks.
+    assert_eq!(r.duration_ns, Some(52_500_000));
+}
+
+#[test]
+fn audio_alone_ends_where_ffprobe_ends_it() {
+    // ffprobe's durations: the last PES packet's time plus one frame for AAC, in ADTS and LATM
+    // (2,048 samples with SBR), AC-3 and MPEG audio, whatever the packet holds, and nothing
+    // for E-AC-3, DTS and Opus. The files hold 0.5 s of tone in packets of 0.37 s or so.
+    for (name, ffprobe) in [
+        ("aac.ts", 371_511_111),         // 0.371511
+        ("aac-latm.ts", 371_511_111),    // 0.371511
+        ("aac-he-mono.ts", 417_955_555), // 0.417956
+        ("latm-he-v1.ts", 426_666_666),  // 0.426667
+        ("ac3.ts", 384_000_000),         // 0.384000
+        ("mp2.ts", 360_000_000),         // 0.360000
+        ("mp3.ts", 396_000_000),         // 0.396000
+        ("mp3-22k.ts", 391_833_333),     // 0.391833, 576 samples a frame
+        ("eac3.ts", 336_000_000),        // 0.336000
+        ("dts.ts", 448_000_000),         // 0.448000
+        ("opus-5.1.ts", 500_000_000),    // 0.500000
+    ] {
+        assert_eq!(
+            report("pieria-audio", name).duration_ns,
+            Some(ffprobe),
+            "{name}"
+        );
+    }
 }
 
 #[test]
