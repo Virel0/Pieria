@@ -20,9 +20,23 @@ fn powers() -> &'static [f32] {
     })
 }
 
+/// 2^((sf - 200) / 4) for every scale factor a band can have, 0 to 255.
+fn gains() -> &'static [f32; 256] {
+    static GAINS: OnceLock<[f32; 256]> = OnceLock::new();
+    GAINS.get_or_init(|| std::array::from_fn(|sf| power(sf as i32)))
+}
+
+/// 2^((sf - 200) / 4).
+fn power(sf: i32) -> f32 {
+    2f64.powf(f64::from(sf - tables::UNIT_SCALE_FACTOR) / 4.0) as f32
+}
+
 /// The gain of scale factor `sf`: 2^((sf - 200) / 4), eight times that in short windows.
 fn gain(sf: i32, short: bool) -> f32 {
-    let g = 2f64.powf(f64::from(sf - tables::UNIT_SCALE_FACTOR) / 4.0) as f32;
+    let g = usize::try_from(sf)
+        .ok()
+        .and_then(|i| gains().get(i).copied())
+        .unwrap_or_else(|| power(sf));
     if short { g * tables::SHORT_GAIN } else { g }
 }
 
@@ -69,6 +83,12 @@ impl Channel {
                 let (Some(&lo), Some(&hi)) = (edges.get(band), edges.get(band + 1)) else {
                     continue;
                 };
+                // Worked out once for the group's windows, and only for books with values.
+                let g = if (1..=11).contains(&book) {
+                    gain(value, short)
+                } else {
+                    0.0
+                };
                 for w in window..window + size {
                     let range = w * stride + usize::from(lo)..w * stride + usize::from(hi);
                     let (Some(out), Some(q)) = (
@@ -79,7 +99,6 @@ impl Channel {
                     };
                     match book {
                         1..=11 => {
-                            let g = gain(value, short);
                             for (o, &q) in out.iter_mut().zip(q) {
                                 let p = powers.get(q.unsigned_abs() as usize).copied();
                                 *o = p.unwrap_or(0.0).copysign(q as f32) * g;
