@@ -25,6 +25,19 @@ shows a gain, and only under these rules:
   change them, is not enabled for it. Which NaN an operation on two NaNs gives depends on the
   order of its operands, which the compiler may swap between the two builds. Decided 2026-12-08
   (owner): any NaN equals any NaN; every other value bit for bit.
+- **Fused multiply-add within a stated tolerance:** Decided 2026-12-08 (owner): FMA for
+  Vorbis and Opus, within a stated tolerance. Where fusing each multiplication with the
+  addition it feeds (`f32::mul_add`, one rounding instead of two) speeds up a float decoder,
+  its code may be compiled a second time asking for that, for FMA (with AVX2 on x86-64; on
+  aarch64, where every processor has it but the compiler doesn't fuse unless asked, only where
+  that measures a gain). The fused code then differs from the twin by rounding, so its tests
+  and fuzz target compare the two within a tolerance stated beside them, worked out from the
+  arithmetic and the measured difference. The codec's existing test bounds hold unchanged, and
+  its output stays as close to ffmpeg's as the twin's, both measured and recorded in
+  `docs/benchmarks/`. The twin keeps the bits it had. Measured and kept for Opus's CELT
+  synthesis and spreading rotation; measured and dropped for Vorbis and AAC, whose shared
+  inverse MDCT gained nothing from FMA over the same code with AVX2 alone
+  (`docs/benchmarks/2026-12-08-opus-fma.md`).
 - **Exact where the scalar code is:** integer code gives the same numbers as its twin, which
   may need conditions (sums known to fit their lanes); those are worked out, documented, and
   tested at their edges.

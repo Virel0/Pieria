@@ -65,6 +65,71 @@ pub fn celt(frames: &[&[u8]], n: usize, channels: usize, stream: usize, end: usi
     }
 }
 
+/// How far [`celt_twins`]'s fused samples may stray from the twin's, as a share of the largest
+/// sample the twin gives. Fusing a multiplication with an addition changes the result by at
+/// most three roundings of 2^-24 of the values involved. A sample comes from a coefficient
+/// through some 20 such operations in a row (the rotations, the FFT's stages, the window, the
+/// post-filter and the de-emphasis), and the feedback of the post-filter (a loop gain of at most
+/// 0.75) and of the de-emphasis (0.85) can raise a difference up to 4 and 6.7 times:
+/// 20 · 3 · 27 · 2^-24 = 1e-4 of the values the transform passes through, which can exceed the
+/// samples it gives, so 3e-4 allows them three times that. Measured: at most 1.6e-6, over
+/// 200,000 decodes of random frames at every frame size and layout, on x86-64 and on aarch64.
+pub const SYNTHESIS_TOLERANCE: f64 = 3e-4;
+
+/// How far [`spread`]'s fused values may stray from the twin's, as a share of the shape's
+/// norm. Fusing changes a rotation's result by at most three roundings of 2^-24 of the values
+/// it rotates, which are no larger than the norm; a pass carries a difference along without
+/// growing it, and a value goes through at most four passes of up to 176 values each:
+/// 4 · 176 · 3 · 2^-24 = 1.3e-4. Measured: at most 2.2e-7, over 4,000,000 random shapes.
+pub const SPREAD_TOLERANCE: f64 = 1.3e-4;
+
+/// Samples decoded two ways: through the code fused for FMA (`None` where this processor
+/// doesn't run it, see `docs/decisions/simd.md`), and through its twin.
+pub type Twins = (Option<Vec<f32>>, Vec<f32>);
+
+/// Decodes `frames` as [`celt`] does, through the code fused for FMA where this processor runs
+/// it and through its twins, giving each's samples, channel after channel, frame after frame.
+pub fn celt_twins(frames: &[&[u8]], n: usize, channels: usize, stream: usize, end: usize) -> Twins {
+    let channels = channels.clamp(1, 2);
+    let n = n.min(MAX_FRAME);
+    let run = |fused: bool| {
+        let mut celt = CeltDecoder::new(channels);
+        if !fused {
+            celt.plain();
+        }
+        celt.set_stream_channels(stream);
+        celt.end = end.clamp(1, BANDS);
+        let mut out = vec![0.0; 2 * MAX_FRAME];
+        let mut samples = Vec::new();
+        for frame in frames {
+            let mut rd = RangeDecoder::new(frame);
+            celt.decode(&mut rd, n, &mut out, MAX_FRAME);
+            for ch in 0..channels {
+                let at = ch * MAX_FRAME;
+                samples.extend_from_slice(out.get(at..at + n).unwrap_or_default());
+            }
+        }
+        samples
+    };
+    (crate::simd::fused().then(|| run(true)), run(false))
+}
+
+/// Spreads (`up`) or unspreads a band's shape `x` of `k` pulses over `blocks` blocks with spread
+/// setting `spread` (1 to 3; 0 leaves it), through the code fused for FMA where this processor
+/// runs it and through its twin.
+pub fn spread(x: &[f32], up: bool, blocks: usize, k: usize, spread: u32) -> Twins {
+    let dir = if up { 1 } else { -1 };
+    let spread = spread % 4;
+    let mut twin = x.to_vec();
+    crate::celt::pvq::rotate(&mut twin, dir, blocks, k, spread);
+    let fused = crate::simd::fused().then(|| {
+        let mut fused = x.to_vec();
+        crate::simd::spread(&mut fused, dir, blocks, k, spread);
+        fused
+    });
+    (fused, twin)
+}
+
 /// Decodes `frames` in turn as SILK packets of `ms` milliseconds (10, 20, 40 or 60) at
 /// `fs_khz` (8, 12 or 16) in `stream` coded channels for two output channels, concealing those
 /// that are empty, and checks each call gives the samples it says.

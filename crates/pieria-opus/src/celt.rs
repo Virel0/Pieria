@@ -38,7 +38,7 @@ const MIN_PERIOD: usize = 15;
 const SILENT: f32 = -28.0;
 
 /// What one CELT frame's header says, before the bands.
-struct Header {
+pub(crate) struct Header {
     silence: bool,
     postfilter: (usize, f32, usize),
     transient: bool,
@@ -114,6 +114,16 @@ impl CeltDecoder {
     /// CELT's window: its rising half, over the overlap.
     pub(crate) fn window(&self) -> [f32; OVERLAP] {
         self.mdct.window
+    }
+
+    /// Whether this decoder runs the fused code where the processor has it (`crate::simd`).
+    pub(crate) fn fused(&self) -> bool {
+        self.pvq.fused
+    }
+
+    /// Makes this decoder run the twins of the fused code, for comparing the two.
+    pub(crate) fn plain(&mut self) {
+        self.pvq.fused = false;
     }
 
     /// Sets how many channels the next frames code.

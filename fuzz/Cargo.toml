@@ -339,6 +339,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "opus_fused"
+path = "fuzz_targets/opus_fused.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "opus_packet"
 path = "fuzz_targets/opus_packet.rs"
 test = false

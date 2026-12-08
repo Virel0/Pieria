@@ -116,7 +116,7 @@ fn rotation_passes_match_the_pairs_in_turn() {
         for stride in 1..9 {
             let original: Vec<f32> = (0..len).map(|i| ((i * 37) % 11) as f32 - 5.3).collect();
             let (mut fast, mut plain) = (original.clone(), original);
-            rotate_pairs(&mut fast, stride, c, s);
+            rotate_pairs::<false>(&mut fast, stride, c, s);
             rotate_pairs_in_turn(&mut plain, stride, c, s);
             let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
             assert_eq!(bits(&fast), bits(&plain), "length {len}, stride {stride}");

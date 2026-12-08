@@ -1,8 +1,10 @@
 //! CELT's inverse MDCT with its low-overlap window (RFC 6716, 4.3.7): a quarter-size complex
 //! FFT between a pre- and a post-rotation, then the window's mirrored halves added in.
+//! [`Mdct::backward_with`] fuses each product added to something with `FMA` (`crate::simd`).
 
 use super::OVERLAP;
 use super::fft::{self, Plan, plan};
+use crate::simd::madd;
 
 /// The longest transform: 1920 inputs for 960 outputs.
 const N_MAX: usize = 1920;
@@ -68,8 +70,16 @@ impl Mdct {
     /// The inverse MDCT of the `n / 2` coefficients `input[0], input[stride], ...`, where
     /// `n = 1920 >> shift`, windowed and added into `out` (`clt_mdct_backward`): `out` holds
     /// the transform's middle `n / 2 + OVERLAP` samples, starting `OVERLAP` before the middle
-    /// half; its first `OVERLAP` samples are added to, the rest are written.
-    pub(super) fn backward(&mut self, input: &[f32], out: &mut [f32], shift: usize, stride: usize) {
+    /// half; its first `OVERLAP` samples are added to, the rest are written. Fused with `FMA`,
+    /// and inlined into its caller, so that a caller compiled for FMA compiles it for FMA too.
+    #[inline(always)]
+    pub(crate) fn backward_with<const FMA: bool>(
+        &mut self,
+        input: &[f32],
+        out: &mut [f32],
+        shift: usize,
+        stride: usize,
+    ) {
         let n = N_MAX >> shift;
         let (n2, n4) = (n >> 1, n >> 2);
         let sine = 2.0 * std::f32::consts::PI * 0.125 / n as f32;
@@ -92,22 +102,22 @@ impl Mdct {
             .zip(in_im.iter_mut())
             .zip(p0.iter().zip(p1));
         for (((re, im), (&c0, &c1)), (&x1, &x2)) in rows.zip(out_re.iter().zip(out_im.iter())) {
-            let yr = -x2 * c0 + x1 * c1;
-            let yi = -x2 * c1 - x1 * c0;
-            *re = yr - yi * sine;
-            *im = yi + yr * sine;
+            let yr = madd::<FMA>(x1, c1, -x2 * c0);
+            let yi = madd::<FMA>(-x2, c1, -(x1 * c0));
+            *re = madd::<FMA>(-yi, sine, yr);
+            *im = madd::<FMA>(yr, sine, yi);
         }
-        fft::inverse(plan, (in_re, in_im), (out_re, out_im));
+        fft::inverse_with::<FMA>(plan, (in_re, in_im), (out_re, out_im));
         let rows = out_re
             .iter_mut()
             .zip(out_im.iter_mut())
             .zip(t0.iter().zip(t1))
             .take(n4);
         for ((re, im), (&c0, &c1)) in rows {
-            let yr = *re * c0 - *im * c1;
-            let yi = *im * c0 + *re * c1;
-            *re = yr - yi * sine;
-            *im = yi + yr * sine;
+            let yr = madd::<FMA>(*re, c0, -(*im * c1));
+            let yi = madd::<FMA>(*im, c0, *re * c1);
+            *re = madd::<FMA>(-yi, sine, yr);
+            *im = madd::<FMA>(yr, sine, yi);
         }
         // The real values of the transform, in order: the even ones from the first half of
         // the FFT's output, the odd ones from its second half backwards.
@@ -122,7 +132,7 @@ impl Mdct {
             *even = -a;
             *odd = b;
         }
-        window(g, out, &self.window, n2);
+        window::<FMA>(g, out, &self.window, n2);
     }
 }
 
@@ -130,6 +140,7 @@ impl Mdct {
 /// pre-rotation `i = inputs[p]`: the even coefficient `input[2 i stride]` from the start, and
 /// the odd one `input[(n2 - 1 - 2 i) stride]` from the end backwards. A place no input fills
 /// gets zeros.
+#[inline(always)]
 fn gather(input: &[f32], stride: usize, n2: usize, inputs: &[usize], x: (&mut [f32], &mut [f32])) {
     let at = |i: usize| input.get(i * stride).copied().unwrap_or(0.0);
     for ((x1, x2), &i) in x.0.iter_mut().zip(x.1.iter_mut()).zip(inputs) {
@@ -145,7 +156,8 @@ fn gather(input: &[f32], stride: usize, n2: usize, inputs: &[usize], x: (&mut [f
 /// Puts the transform's values `g` into `out` shifted by half the overlap, the window's rising
 /// half folded into the start (added to what the transform before left) and its falling half
 /// into the end.
-fn window(g: &[f32], out: &mut [f32], window: &[f32; OVERLAP], n2: usize) {
+#[inline(always)]
+fn window<const FMA: bool>(g: &[f32], out: &mut [f32], window: &[f32; OVERLAP], n2: usize) {
     let half = OVERLAP / 2;
     let (head, rest) = out.split_at_mut(OVERLAP.min(out.len()));
     let (middle, tail) = rest.split_at_mut((n2 - OVERLAP).min(rest.len()));
@@ -154,8 +166,8 @@ fn window(g: &[f32], out: &mut [f32], window: &[f32; OVERLAP], n2: usize) {
     let g_head = g.get(..half).unwrap_or_default().iter().rev();
     let heads = head_lo.iter_mut().zip(head_hi.iter_mut().rev()).zip(g_head);
     for (((lo, hi), &a), (&w0, &w1)) in heads.zip(rise.iter().zip(fall.iter().rev())) {
-        *lo += -w0 * a;
-        *hi += w1 * a;
+        *lo = madd::<FMA>(-w0, a, *lo);
+        *hi = madd::<FMA>(w1, a, *hi);
     }
     middle.copy_from_slice(g.get(half..n2 - half).unwrap_or_default());
     let (tail_lo, tail_hi) = tail.split_at_mut(half.min(tail.len()));
