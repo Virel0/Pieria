@@ -14,7 +14,9 @@ samples are unsupported. Channels come in the order the frames code them, which 
 count is the order the cookie description lists; where a cookie carries another channel layout,
 the speakers are unknown. `pieria-audio` decodes ALAC in MP4 (the `alac` atom, in a QuickTime
 `wave` atom too) and Matroska (`A_ALAC`), each frame whole, as ffmpeg does; CAF files aren't read,
-as Pieria has no CAF reader.
+as Pieria has no CAF reader. Every frame carries all it needs, so `decode_threaded` decodes a
+stream's frames on worker threads (`threads.md`), giving each frame, or its error, as one decoder
+does.
 
 Why: ALAC has no written specification beyond its setup data
 (`alac-and-wavpack-sources.md`), and being lossless, every observation was checked against the
