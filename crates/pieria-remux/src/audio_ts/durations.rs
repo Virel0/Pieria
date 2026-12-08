@@ -18,6 +18,9 @@ pub(super) struct Durations {
     pub(super) given: Given,
     /// The stream's first frame's duration as the file stores it, once that frame has come.
     pub(super) first_stored: Option<i64>,
+    /// Whether the track's samples all last the same in its MP4 tables, where a segment's
+    /// first MPEG audio frame counts as stored rather than as MP3's frame.
+    pub(super) alike: bool,
 }
 
 /// Where the duration ffmpeg's reading of the file gives a frame comes from.
@@ -32,8 +35,9 @@ pub(super) enum Given {
 }
 
 impl Durations {
-    /// For `stream`, whose track counts `timescale` ticks a second, read from MP4 or not.
-    pub(super) fn new(stream: &Stream, timescale: u32, mp4: bool) -> Self {
+    /// For `stream`, whose track counts `timescale` ticks a second, read from MP4 or not, its
+    /// samples all lasting the same in its tables or not.
+    pub(super) fn new(stream: &Stream, timescale: u32, mp4: bool, alike: bool) -> Self {
         let rate = match &stream.details {
             Details::Audio(a) => a.sample_rate,
             _ => None,
@@ -52,20 +56,25 @@ impl Durations {
             frame,
             given,
             first_stored: None,
+            alike,
         }
     }
 
     /// Takes the stream's first frame, in a track counting `timescale` ticks, its audio at
     /// `rate` samples a second. Its stored duration is what a segment's first frame counts as
-    /// in ffmpeg's list. For MPEG audio, a segment's first frame counts as MP3's frame, and the
-    /// layer the header says sets what ffmpeg's reading gives every other: the probe names
-    /// layer I and II in an MP4 track of MPEG audio MP3, as ffprobe does, and their frames hold
-    /// 384 and 1,152 samples at every rate, where MP3's hold 576 below 32 kHz.
+    /// in ffmpeg's list. For MPEG audio, a segment's first frame counts as MP3's frame, or as
+    /// stored where an MP4 track's samples all last the same, and the layer the header says
+    /// sets what ffmpeg's reading gives every other: the probe names layer I and II in an MP4
+    /// track of MPEG audio MP3, as ffprobe does, and their frames hold 384 and 1,152 samples
+    /// at every rate, where MP3's hold 576 below 32 kHz.
     pub(super) fn first_frame(&mut self, packet: &Packet, rate: Option<u32>, timescale: u32) {
         if let (Some(samples), Some(rate), Given::Fixed(_)) =
             (mpeg_samples(&packet.data), rate, self.given)
         {
             self.given = Given::Fixed(ticks(samples, rate, timescale));
+            if self.alike {
+                self.first_stored = packet.duration.and_then(|d| i64::try_from(d).ok());
+            }
         } else {
             self.first_stored = packet.duration.and_then(|d| i64::try_from(d).ok());
         }
