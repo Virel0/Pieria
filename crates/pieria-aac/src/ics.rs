@@ -4,7 +4,7 @@
 use pieria_core::Error;
 
 use crate::bits::Bits;
-use crate::huffman::{books, scale_factor};
+use crate::huffman::{Huffman, books, scale_factor};
 use crate::tables;
 use crate::tns::Tns;
 
@@ -317,41 +317,65 @@ impl Channel {
 
 /// Reads one band's lines with spectral book `book` (1 to 11).
 fn read_band(bits: &mut Bits<'_>, book: u8, lines: &mut [i32]) -> Result<(), Error> {
-    let (huffman, values) = books()
+    let (huffman, _) = books()
         .spectral
         .get(usize::from(book) - 1)
         .ok_or(bits.invalid("a code book"))?;
-    let dim = if book <= 4 { 4 } else { 2 };
-    let unsigned = !matches!(book, 1 | 2 | 5 | 6);
-    for chunk in lines.chunks_mut(dim) {
-        let symbol = huffman.read(bits)?;
-        let v = values.get(symbol).copied().unwrap_or_default();
-        // An unsigned book's sign bits, one per non-zero value, read together; the first is
-        // the highest.
+    match book {
+        1 | 2 => read_lines::<4, false, false>(bits, huffman, lines),
+        3 | 4 => read_lines::<4, true, false>(bits, huffman, lines),
+        5 | 6 => read_lines::<2, false, false>(bits, huffman, lines),
+        11 => read_lines::<2, true, true>(bits, huffman, lines),
+        _ => read_lines::<2, true, false>(bits, huffman, lines),
+    }
+}
+
+/// Reads lines `D` at a time: each codeword's values, then for an `UNSIGNED` book one sign bit
+/// per value that isn't zero, read together, the first value's the highest; for book 11
+/// (`ESCAPES`), each value of 16 is an escape read after them.
+#[inline(always)]
+fn read_lines<const D: usize, const UNSIGNED: bool, const ESCAPES: bool>(
+    bits: &mut Bits<'_>,
+    huffman: &Huffman,
+    lines: &mut [i32],
+) -> Result<(), Error> {
+    let mut w = bits.window();
+    for chunk in lines.chunks_mut(D) {
+        let ahead = w.peek32();
+        let Some(leaf) = huffman.leaf(ahead) else {
+            bits.resume(&w);
+            return Err(bits.invalid("a codeword outside its book"));
+        };
+        // The sign bits, from the highest of a 32-bit word down; a codeword and its signs take
+        // at most 16 + 4 bits, all in the 32 looked at.
         let mut signs = 0;
-        let mut left = 0;
-        if unsigned {
-            left = v.iter().filter(|&&x| x != 0).count() as u32;
-            signs = bits.read(left)?;
+        if UNSIGNED {
+            signs = (ahead << leaf.len) & !(u32::MAX >> leaf.nonzero);
+            w.skip(leaf.len + leaf.nonzero)?;
+        } else {
+            w.skip(leaf.len)?;
         }
-        for (out, &x) in chunk.iter_mut().zip(&v) {
-            let mut q = i32::from(x);
-            if unsigned && q != 0 {
-                left -= 1;
-                if signs >> left & 1 == 1 {
+        for (i, out) in chunk.iter_mut().enumerate() {
+            let mut q = i32::from((leaf.values >> (8 * i)) as u8 as i8);
+            if UNSIGNED && q != 0 {
+                if signs & 0x8000_0000 != 0 {
                     q = -q;
                 }
+                signs <<= 1;
             }
             *out = q;
         }
-        if book == 11 {
+        if ESCAPES && chunk.iter().any(|q| q.abs() == 16) {
+            bits.resume(&w);
             for out in chunk.iter_mut() {
                 if out.abs() == 16 {
                     *out = out.signum() * escape(bits)?;
                 }
             }
+            w = bits.window();
         }
     }
+    bits.resume(&w);
     Ok(())
 }
 

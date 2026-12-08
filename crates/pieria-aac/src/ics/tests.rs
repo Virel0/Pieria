@@ -107,3 +107,96 @@ fn pulses_move_values_away_from_zero() {
     let ch = read(&w).unwrap();
     assert_eq!(&ch.quantized[20..24], &[2, -3, -3, 1]);
 }
+
+/// A band read as it was before codewords carried their values: the symbol, then its values
+/// looked up, then the signs read one value at a time from a field read together.
+fn read_band_before(bits: &mut Bits<'_>, book: u8, lines: &mut [i32]) -> Result<(), Error> {
+    let (huffman, values) = &books().spectral[usize::from(book) - 1];
+    let dim = if book <= 4 { 4 } else { 2 };
+    let unsigned = !matches!(book, 1 | 2 | 5 | 6);
+    for chunk in lines.chunks_mut(dim) {
+        let v = values[huffman.read(bits)?];
+        let mut signs = 0;
+        let mut left = 0;
+        if unsigned {
+            left = v.iter().filter(|&&x| x != 0).count() as u32;
+            signs = bits.read(left)?;
+        }
+        for (out, &x) in chunk.iter_mut().zip(&v) {
+            let mut q = i32::from(x);
+            if unsigned && q != 0 {
+                left -= 1;
+                if signs >> left & 1 == 1 {
+                    q = -q;
+                }
+            }
+            *out = q;
+        }
+        if book == 11 {
+            for out in chunk.iter_mut() {
+                if out.abs() == 16 {
+                    *out = out.signum() * escape(bits)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn bands_read_as_they_did_before() {
+    // Valid codewords of every book with random signs and escapes, then random bytes, read
+    // as bands of every width a rate has, from every bit of the first byte: the same lines,
+    // the same errors and the same position after.
+    let mut state = 0x9e37_79b9u32;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        state
+    };
+    for book in 1..=11u8 {
+        let mut w = Writer::default();
+        w.put(next(), 7);
+        for _ in 0..200 {
+            let codes: Vec<(u32, u8)> = match book {
+                1 => tables::BOOK_1.iter().map(|e| (e.0, e.1)).collect(),
+                2 => tables::BOOK_2.iter().map(|e| (e.0, e.1)).collect(),
+                3 => tables::BOOK_3.iter().map(|e| (e.0, e.1)).collect(),
+                4 => tables::BOOK_4.iter().map(|e| (e.0, e.1)).collect(),
+                5 => tables::BOOK_5.iter().map(|e| (e.0, e.1)).collect(),
+                6 => tables::BOOK_6.iter().map(|e| (e.0, e.1)).collect(),
+                7 => tables::BOOK_7.iter().map(|e| (e.0, e.1)).collect(),
+                8 => tables::BOOK_8.iter().map(|e| (e.0, e.1)).collect(),
+                9 => tables::BOOK_9.iter().map(|e| (e.0, e.1)).collect(),
+                10 => tables::BOOK_10.iter().map(|e| (e.0, e.1)).collect(),
+                _ => tables::BOOK_11.iter().map(|e| (e.0, e.1)).collect(),
+            };
+            let (code, len) = codes[next() as usize % codes.len()];
+            w.code(code, len);
+            // Sign bits and escapes take random bits: some read as escapes, some not.
+            w.put(next(), next() % 13);
+        }
+        let mut data = w.bytes();
+        data.extend((0..64).map(|_| next() as u8));
+        for start in 0..8 {
+            for width in [4, 8, 12, 16, 32, 96, 1024] {
+                let (mut got, mut want) = (vec![0i32; width], vec![0i32; width]);
+                let (mut a, mut b) = (Bits::new(&data), Bits::new(&data));
+                a.skip(start).unwrap();
+                b.skip(start).unwrap();
+                let r = read_band(&mut a, book, &mut got);
+                let s = read_band_before(&mut b, book, &mut want);
+                assert_eq!(
+                    format!("{r:?}"),
+                    format!("{s:?}"),
+                    "book {book} width {width}"
+                );
+                if r.is_ok() {
+                    assert_eq!(got, want, "book {book} width {width}");
+                    assert_eq!(a.left(), b.left(), "book {book} width {width}");
+                }
+            }
+        }
+    }
+}
