@@ -6,6 +6,9 @@
 
 ### Changed
 
-- `pieria loudness`, `silence` and `convert` use every core the machine has free when
-  `--threads` isn't given, instead of at most 4 threads. Where the system doesn't report
-  processor time, they keep at most 4. `Threads::default` is unchanged.
+- `pieria silence` and `convert` use every core the machine has free when `--threads` isn't
+  given, and `loudness` up to 4 of them, instead of at most 4 threads. Where the system doesn't
+  report processor time, they keep at most 4. `Threads::default` is unchanged.
+- The ALAC encoder batches at most 32 frames however many threads it has, and threaded FLAC
+  decoding hands its workers 32 KiB of frames at a time instead of 64 KiB, so more threads hold
+  less memory.

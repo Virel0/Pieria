@@ -144,6 +144,13 @@ fn measures_loudness_of_files_it_decodes_and_hands_back_the_rest() {
 }
 
 #[test]
+fn loudness_takes_at_most_four_free_threads_by_default() {
+    assert_eq!(loudness::by_default(Threads::new(8)), Threads::new(4));
+    assert_eq!(loudness::by_default(Threads::new(3)), Threads::new(3));
+    assert_eq!(loudness::by_default(Threads::ONE), Threads::ONE);
+}
+
+#[test]
 fn reads_how_many_threads_loudness_may_use() {
     for bad in [
         &["loudness", "--threads", "0", "a"][..],
