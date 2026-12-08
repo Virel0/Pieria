@@ -148,13 +148,15 @@ the two gives the same output, so `sbr_invf.rs` holds their midpoint, 0.0262.
 
 With these rules, random streams with modes drawn per band and frame matched ffmpeg within 1e-5
 of the peak in every frame: 150 single channels of random grids, pointers, sinusoids and steps
-across time, 15 pairs coded apart and 30 coupled pairs. Of 60 single channels with header
-changes, frames without SBR data and refused frames, 52 matched, the same 52 as without inverse
-filtering; in one of the other eight, two frames after the one that differs now differ too,
-by 2e-3 and 4e-4. Of 40 pairs switching between coupled and apart with refused frames, 33 matched:
-six fail the same way without inverse filtering (below), and one missed by 1.1e-5 in its first
-frame, where the gain cap meets a quiet start and that stream misses by 6.2e-6 without inverse
-filtering.
+across time, 15 pairs coded apart and 30 coupled pairs. Of 1,000 single channels with header
+changes, frames without SBR data and refused frames, 996 matched: two differ as without
+inverse filtering (`aac-sbr-decode.md`, "What doesn't match"), and two missed by about 1e-5
+in their first frame alone. Of 40 pairs switching
+between coupled and apart with refused frames, 39 matched; the other missed by 1.1e-5 in its
+first frame, where the gain cap meets a quiet start and that stream misses by 6.2e-6 without
+inverse filtering. Six of those 40 used to differ by 0.02 to 0.7: a frame refused while SBR was
+off, carrying a header, sets where the next frame starts counting, as `aac-sbr-decode.md` now
+records. Without that rule, 7 of the 40 differ again.
 
 ## What doesn't match
 
@@ -165,12 +167,15 @@ filtering.
   (its second term divided by 1 + 1e-7 up to 1 + 1e-3) nor a lower bound (0.9 to 1.5)
   matched. The same core in mode 0 matches within 3.7e-6,
   and with sparse random lines added, in mode 3, within 1.3e-6.
-- **Refused pairs.** In 6 of the 40 random pairs above, with or without inverse filtering, the
-  frame after a refused frame followed by a refused frame that carries a header differs by 0.02
-  to 0.7 of the peak. This is the decoder of `aac-sbr-decode.md`, not inverse filtering, and
-  wasn't followed up.
-- The 8 of 60 random streams around header resets that `aac-sbr-decode.md` lists still differ;
-  inverse filtering didn't explain any of them.
+  *(2026-12-08)* ffmpeg's own output there rests on rounding. The envelopes set the high
+  band's level whatever the core's, so scaling the core by 2^(1/4) (global gain 141 instead of
+  140) should leave the high band as it was, and does within 6.2e-7 of the peak for a core of
+  random lines and 3.9e-6 for the tones with sparse lines added, in mode 3, frames 2 to 7. For
+  the two tones alone, ffmpeg's high band moved by 0.12 of the peak, and Pieria's by 0.055.
+  Where a decoder's result moves that much with an input change the arithmetic is meant to
+  cancel, no rule of its can be read from its output, so this case is left as it is.
+  `aac-he-signalling.md` finds the same behind the remaining differences on AudioToolbox's
+  5-minute files: they sit on frames whose prediction moves with 32-bit rounding.
 
 ## What sbr_invf_measure.py printed
 

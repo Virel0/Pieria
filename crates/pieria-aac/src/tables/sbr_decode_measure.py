@@ -321,6 +321,95 @@ def range_frames():
     ]
 
 
+def levels(h, res, f, base=22):
+    """Envelope values for envelopes of resolutions `res` (1 high, 0 low)."""
+    return [[base + (b + 3 * e + f) % 5 + f % 7 for b in range(h.nh if r else h.nl)]
+            for e, r in enumerate(res)]
+
+
+def transition_frames():
+    """Header changes, frames without SBR data and refused frames, one after another, each
+    where a rule of "From frame to frame" shows (see aac-sbr-decode.md)."""
+    on = Header(smooth=0, nb=2)
+    off = Header(smooth=1, nb=2)
+    up_off = Header(smooth=1, nb=2, xover=1)
+    up_on = Header(smooth=0, nb=2, xover=1)
+    down = Header(smooth=0, nb=2, start=7)
+    one = Header(smooth=0, nb=0)
+    q = lambda h, n=2: [[6 + 4 * k + 3 * i for i in range(h.nq)] for k in range(n)]
+    sines = lambda h, k: [int((b + k) % 3 == 0) for b in range(h.nh)]
+    def frame(h, g, res, f, hdr=False, n=2, edt=None, ndt=None, **kw):
+        envs = levels(h, res, f)
+        noise = q(h, n)
+        # Steps across time of -1, 0 or 1 where asked.
+        for e, t in enumerate(edt or []):
+            envs[e] = [(b % 3) - 1 for b in range(len(envs[e]))] if t else envs[e]
+        for k, t in enumerate(ndt or []):
+            noise[k] = [(i % 3) - 1 for i in range(h.nq)] if t else noise[k]
+        return mono(channel(h, g, envs, noise, edt=edt, ndt=ndt, **kw), h.bits if hdr else None)
+    bad = mono(channel(on, grid(0, 2), [[0] + [-1] * (on.nh - 1)] * 2, q(on)), on.bits)
+    return [
+        # A transient in the stream's first slots: nothing to make there, boost at its top.
+        frame(on, grid(1, 4, vb1=3, s1=[1, 2, 2], ptr=5), [1] * 4, 0, True),
+        # Smoothing turned off then on: the history stood still meanwhile.
+        frame(off, grid(0, 2), [1, 1], 1, True),
+        frame(on, grid(0, 2), [1, 1], 2, True),
+        # A header moving the range while smoothing is off, then on again: the history kept,
+        # by subband from the range's first.
+        frame(up_off, grid(0, 2), [1, 1], 3, True),
+        frame(up_on, grid(0, 2), [1, 1], 4, True),
+        # Smoothing off over a frame reaching past 32: its last slots enter the history.
+        frame(up_off, grid(3, 2, vb1=3, s0=[2]), [1, 1], 0, True),
+        frame(up_off, grid(0, 2), [1, 1], 1),
+        frame(up_on, grid(0, 2), [1, 1], 2, True, sines=sines(up_on, 0)),
+        # Sinusoids kept across a header that moves the range, by the subband they sit in.
+        frame(on, grid(1, 3, [1, 1, 0], vb1=1, s1=[1, 2], ptr=2), [1, 1, 0], 3, True,
+              sines=sines(on, 0)),
+        # Steps across time from each envelope's own row, after a header that moves the
+        # range's start down; the slots the last frame reached keep its high band.
+        frame(down, grid(3, 4, [0, 1, 0, 1], vb0=1, vb1=1, s0=[1], s1=[1, 2]), [0, 1, 0, 1], 4,
+              True,
+              edt=[1, 0, 0, 0]),
+        # Noise floors stepped across time from their own rows when the noise bands change.
+        frame(one, grid(0, 1), [1], 0, True, n=1),
+        frame(on, grid(0, 2), [1, 1], 1, True, ndt=[1, 1]),
+        # A frame reaching 38, then the range's start moving up: nothing to copy from below
+        # it in the first six slots.
+        frame(down, grid(3, 2, vb0=3, vb1=3, s0=[2]), [1, 1], 2, True),
+        frame(on, grid(0, 2), [1, 1], 3, True),
+        # Below a range's start the buffers keep what they held: a gap shows it.
+        None,
+        frame(up_on, grid(0, 2), [1, 1], 4, True),
+        frame(on, grid(0, 2), [1, 1], 0, True),
+        frame(on, grid(3, 2, vb0=2, vb1=1, s0=[2]), [1, 1], 1),
+        # A refused frame while SBR is off still sets where the next frame counts from.
+        None,
+        bad,
+        frame(on, grid(2, 2, vb0=3, s0=[1]), [1, 1], 2, True),
+        # A frame refused for a noise floor: its envelopes' values stay for the next steps.
+        mono(channel(on, grid(0, 2), [levels(on, [1], 3)[0], [3] * on.nh],
+                     [[29] * on.nq, [2] * on.nq], edt=[0, 1], ndt=[0, 1])),
+        frame(on, grid(0, 2), [1, 1], 4, True, edt=[1, 1], ndt=[1, 1]),
+    ]
+
+
+def overflow_frames(pair):
+    """An envelope whose level overflows, in a single channel or a coupled pair, between
+    ordinary frames: ffmpeg gives the band the energy floor."""
+    h = Header(nb=1, smooth=1, amp=0)
+    out = []
+    for f in range(4):
+        envs = [[30] * h.nh, [120 if f == 2 else 30] * h.nh]
+        c = channel(h, grid(0, 2), envs, [[10] * h.nq] * 2)
+        hdr = h.bits if f == 0 else None
+        if pair:
+            out.append(coupled(c, [[18] * h.nh] * 2, [[6] * h.nq] * 2, hdr=hdr))
+        else:
+            envs[1] = [125 if f == 2 else 30] * h.nh
+            out.append(mono(channel(h, grid(0, 2), envs, [[10] * h.nq] * 2), hdr))
+    return out
+
+
 def write(name, payloads, channels, expected):
     data = stream(payloads, channels)
     out, said = ffmpeg(data)
@@ -381,6 +470,13 @@ def main():
     write("pair", pair_frames(), 2, [])
     write("coupled", coupled_frames(), 2, [])
     write("ranges", range_frames(), 1, [])
+    write("transitions", transition_frames(), 1, ["No quantized data read for sbr_dequant.",
+                                                  "    Last message repeated 1 times",
+                                                  "env_facs_q 255 is invalid",
+                                                  "noise_facs_q 31 is invalid"])
+    overflow = ["envelope scalefactor overflow in dequant", "    Last message repeated 11 times"]
+    write("overflow", overflow_frames(False), 1, overflow)
+    write("overflow-pair", overflow_frames(True), 2, overflow)
 
 
 if __name__ == "__main__":

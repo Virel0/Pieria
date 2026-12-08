@@ -200,6 +200,15 @@ impl Residue {
             }
             return true;
         }
+        let fast = match book.dimensions {
+            2 => self.vectors::<2>(b, book, target, ch, offset),
+            4 => self.vectors::<4>(b, book, target, ch, offset),
+            8 => self.vectors::<8>(b, book, target, ch, offset),
+            _ => None,
+        };
+        if let Some(read) = fast {
+            return read;
+        }
         let mut i = 0;
         while i < self.partition_size {
             let Some(entry) = book.entry(b) else {
@@ -209,6 +218,72 @@ impl Residue {
             i += dims;
         }
         true
+    }
+}
+
+impl Residue {
+    /// [`Residue::partition`] for types 1 and 2 with a book of `D` values a vector, where the
+    /// partition is whole vectors and lies within its channel or, for type 2, its pair of
+    /// channels: the vectors added straight into place. `None`, before reading anything,
+    /// where it doesn't apply.
+    #[inline(always)]
+    fn vectors<const D: usize>(
+        &self,
+        b: &mut Bits<'_>,
+        book: &Codebook,
+        target: &mut Target<'_, '_>,
+        ch: usize,
+        offset: usize,
+    ) -> Option<bool> {
+        let size = self.partition_size;
+        if !size.is_multiple_of(D) {
+            return None;
+        }
+        match target {
+            Target::Separate(v) => {
+                let run = v.get_mut(ch)?.get_mut(offset..offset + size)?;
+                for chunk in run.as_chunks_mut::<D>().0 {
+                    let Some(entry) = book.entry(b) else {
+                        return Some(false);
+                    };
+                    if let Some(values) = book.vector_of::<D>(entry) {
+                        for (slot, &value) in chunk.iter_mut().zip(values) {
+                            *slot += value;
+                        }
+                    }
+                }
+                Some(true)
+            }
+            // Stereo: the interleaved vector's even values are the first channel's, its odd
+            // ones the second's.
+            Target::Interleaved(v) => {
+                let [left, right] = &mut v[..] else {
+                    return None;
+                };
+                if !offset.is_multiple_of(2) {
+                    return None;
+                }
+                let (at, half) = (offset / 2, size / 2);
+                let left = left.get_mut(at..at + half)?;
+                let right = right.get_mut(at..at + half)?;
+                let runs = left
+                    .chunks_exact_mut(D / 2)
+                    .zip(right.chunks_exact_mut(D / 2));
+                for (l, r) in runs {
+                    let Some(entry) = book.entry(b) else {
+                        return Some(false);
+                    };
+                    if let Some(values) = book.vector_of::<D>(entry) {
+                        let pairs = values.as_chunks::<2>().0;
+                        for ((l, r), &[a, b]) in l.iter_mut().zip(r.iter_mut()).zip(pairs) {
+                            *l += a;
+                            *r += b;
+                        }
+                    }
+                }
+                Some(true)
+            }
+        }
     }
 }
 

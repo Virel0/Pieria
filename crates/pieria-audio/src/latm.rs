@@ -39,7 +39,8 @@ impl Kind {
     fn of(c: &AacConfig) -> Self {
         let sbr = c.sbr == Some(true);
         Self {
-            object_type: c.object_type,
+            // AAC SSR's config decodes as LC's (`docs/observations/aac-latm.md`): no change.
+            object_type: if c.object_type == 3 { 2 } else { c.object_type },
             sample_rate: c.sample_rate,
             channel_configuration: c.channel_configuration,
             channels: c.channels,

@@ -3,10 +3,10 @@
 //! before (the previous frame's last for a frame's first), and a coupled pair's balances.
 
 use super::{Bands, Channel, MAX_BANDS, MAX_ENVELOPES, Setup, envelope_energy, noise_ratio};
-use crate::tables::{SBR_ENVELOPE_SHIFT, SBR_NOISE_FLOOR_OFFSET};
+use crate::tables::{SBR_ENERGY_FLOOR, SBR_ENVELOPE_SHIFT, SBR_NOISE_FLOOR_OFFSET};
 
-/// The largest energy ffmpeg takes, 2^29: it reports a larger one as an overflow and leaves
-/// the band all but empty.
+/// The largest energy ffmpeg takes, 2^29: it reports a larger one as an overflow and gives
+/// the band the energy floor instead (`docs/observations/aac-sbr-decode.md`).
 const OVERFLOW: f32 = 536_870_912.0;
 /// A coupled pair's levels are twice a single channel's before the balance shares them out.
 const COUPLED_GAIN: f32 = 2.0;
@@ -14,21 +14,27 @@ const COUPLED_GAIN: f32 = 2.0;
 /// this in 1.5 dB steps. Noise floor balances are in 3 dB steps under either header.
 const CENTRE: f32 = 6.0;
 
-/// The last envelope and noise floors a channel decoded, which the next frame's steps across
-/// time start from. Before any, every value is 0.
+/// The values a channel's steps across time start from: ffmpeg keeps a row of values per
+/// envelope of the frame, and per noise envelope, row 0 holding the last frame's last. Each
+/// envelope writes its row as far as its bands go; the rest of the row keeps what an earlier
+/// frame's envelope at the same place left, which a later envelope of more bands steps from.
+/// Before any, every value is 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Previous {
-    envelope: [i32; MAX_BANDS],
+    envelopes: [[i32; MAX_BANDS]; MAX_ENVELOPES + 1],
     high_resolution: bool,
-    noise: [i32; MAX_BANDS],
+    noise: [[i32; MAX_BANDS]; NOISE_ROWS],
 }
+
+/// A frame's noise envelopes, at most two, and the last frame's last.
+const NOISE_ROWS: usize = 3;
 
 impl Default for Previous {
     fn default() -> Self {
         Self {
-            envelope: [0; MAX_BANDS],
+            envelopes: [[0; MAX_BANDS]; MAX_ENVELOPES + 1],
             high_resolution: true,
-            noise: [0; MAX_BANDS],
+            noise: [[0; MAX_BANDS]; NOISE_ROWS],
         }
     }
 }
@@ -64,8 +70,15 @@ impl Default for Values {
 }
 
 impl Previous {
-    /// Decodes `channel`'s values with the bands of `bands`, and keeps the last envelope and
-    /// noise floors for the next frame.
+    /// Takes the envelopes' values `decoded` holds, keeping its own noise floors: what a
+    /// frame ffmpeg refuses for a noise floor leaves (`docs/observations/aac-sbr-decode.md`).
+    pub fn keep_envelopes(&mut self, decoded: &Self) {
+        self.envelopes = decoded.envelopes;
+        self.high_resolution = decoded.high_resolution;
+    }
+
+    /// Decodes `channel`'s values with the bands of `bands`, and keeps each envelope's and
+    /// noise envelope's values for the steps across time that follow.
     pub fn decode(&mut self, channel: &Channel, bands: &Bands) -> Values {
         let mut out = Values {
             envelopes: [[0; MAX_BANDS]; MAX_ENVELOPES],
@@ -73,12 +86,14 @@ impl Previous {
         };
         let grid = &channel.grid;
         let (high, low) = (bands.high(), bands.low());
-        for e in 0..grid.envelopes.min(MAX_ENVELOPES) {
+        let envelopes = grid.envelopes.min(MAX_ENVELOPES);
+        for e in 0..envelopes {
             let resolution = grid.high_resolution.get(e).copied().unwrap_or(false);
             let (edges, before) = if resolution { (high, low) } else { (low, high) };
             let count = edges.len().saturating_sub(1).min(MAX_BANDS);
             let coded = channel.envelopes.get(e).copied().unwrap_or([0; MAX_BANDS]);
             let time = channel.envelope_time.get(e).copied().unwrap_or(false);
+            let row = self.envelopes.get(e).copied().unwrap_or([0; MAX_BANDS]);
             let mut values = [0i32; MAX_BANDS];
             let mut below = 0;
             for (b, v) in values.iter_mut().enumerate().take(count) {
@@ -89,7 +104,7 @@ impl Previous {
                     } else {
                         matching(edges, before, b)
                     };
-                    self.envelope.get(from).copied().unwrap_or_default() + step
+                    row.get(from).copied().unwrap_or_default() + step
                 } else if b == 0 {
                     step
                 } else {
@@ -100,20 +115,28 @@ impl Previous {
             if let Some(o) = out.envelopes.get_mut(e) {
                 *o = values;
             }
-            for (to, v) in self.envelope.iter_mut().zip(values).take(count) {
-                *to = v;
+            if let Some(next) = self.envelopes.get_mut(e + 1) {
+                for (to, v) in next.iter_mut().zip(values).take(count) {
+                    *to = v;
+                }
             }
             self.high_resolution = resolution;
         }
+        let last = self.envelopes.get(envelopes).copied();
+        if let (Some(last), Some(first)) = (last, self.envelopes.first_mut()) {
+            *first = last;
+        }
         let count = bands.noise().len().saturating_sub(1).min(MAX_BANDS);
-        for q in 0..grid.noise_envelopes() {
+        let noise_envelopes = grid.noise_envelopes().min(NOISE_ROWS - 1);
+        for q in 0..noise_envelopes {
             let coded = channel.noise.get(q).copied().unwrap_or([0; MAX_BANDS]);
             let time = channel.noise_time.get(q).copied().unwrap_or(false);
+            let row = self.noise.get(q).copied().unwrap_or([0; MAX_BANDS]);
             let mut below = 0;
             for b in 0..count {
                 let step = i32::from(coded.get(b).copied().unwrap_or_default());
                 let v = if time {
-                    self.noise.get(b).copied().unwrap_or_default() + step
+                    row.get(b).copied().unwrap_or_default() + step
                 } else if b == 0 {
                     step
                 } else {
@@ -124,11 +147,15 @@ impl Previous {
                     *o = v;
                 }
             }
-            if let Some(n) = out.noise.get(q) {
-                for (to, &v) in self.noise.iter_mut().zip(n).take(count) {
+            if let (Some(n), Some(next)) = (out.noise.get(q), self.noise.get_mut(q + 1)) {
+                for (to, &v) in next.iter_mut().zip(n).take(count) {
                     *to = v;
                 }
             }
+        }
+        let last = self.noise.get(noise_envelopes).copied();
+        if let (Some(last), Some(first)) = (last, self.noise.first_mut()) {
+            *first = last;
         }
         out
     }
@@ -166,7 +193,7 @@ pub fn own(values: &Values, channel: &Channel, setup: &Setup) -> Levels {
         for (e, &v) in to.iter_mut().zip(from) {
             *e = envelope_energy(v.clamp(0, 255) as u8, three_db);
             if *e > OVERFLOW {
-                *e = 0.0;
+                *e = SBR_ENERGY_FLOOR;
             }
         }
     }
@@ -210,12 +237,14 @@ pub fn coupled(
         for ((e, &v), &b) in to.iter_mut().zip(levels).zip(balances) {
             let pan = 2.0 * step * (b as f32 - CENTRE / step);
             let energy = COUPLED_GAIN * (v as f32 * step - SBR_ENVELOPE_SHIFT as f32).exp2();
-            // The pair's level overflows as a single channel's does, before it's shared.
-            *e = if energy > OVERFLOW {
-                0.0
+            // The pair's level overflows as a single channel's does, before it's shared, and
+            // the floor taken instead is shared out, without the pair's factor 2.
+            let energy = if energy > OVERFLOW {
+                SBR_ENERGY_FLOOR
             } else {
-                energy * share(pan, c)
+                energy
             };
+            *e = energy * share(pan, c);
         }
     }
     for ((to, floors), balances) in out.ratios.iter_mut().zip(&first.noise).zip(&second.noise) {

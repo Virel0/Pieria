@@ -101,7 +101,8 @@ impl Program {
             if bits.read(5)? != 2 {
                 return Ok(None);
             }
-        } else if object_type != 2 {
+        } else if !matches!(object_type, 2 | 3) {
+            // AAC LC's, and AAC SSR's, read alike (`docs/observations/aac-latm.md`).
             return Ok(None);
         }
         bits.skip(3)?;

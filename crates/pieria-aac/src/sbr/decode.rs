@@ -9,7 +9,7 @@ use super::levels::{Previous, Values, coupled, own};
 use super::qmf::{Analysis, Complex, LOW, MAX_SLOTS, SLOTS, SUBBANDS, Synthesis};
 use super::syntax::{parametric_stereo, read_modes};
 use super::whiten::{self, Chirps, HISTORY};
-use super::{Adjuster, MAX_BANDS, MAX_FILL, Patches, Payload, Setup, read};
+use super::{Adjuster, MAX_FILL, Patches, Payload, Setup, read};
 use crate::ps::channels::{Channels, Data};
 
 /// Core samples a frame gives per channel.
@@ -39,8 +39,9 @@ struct State {
     carried: [[Complex; SUBBANDS]; CARRIED],
     /// Whether the last frame's pointer marked this frame's first envelope.
     transient_next: bool,
-    /// The sinusoid flags the last frame's last envelope held.
-    sinusoids: [bool; MAX_BANDS],
+    /// The subbands the last frame's last envelope placed sinusoids in, counted from its
+    /// range's first.
+    sinusoids: [bool; SUBBANDS],
     /// The first subband the last frame's SBR made; the core's top for a frame without.
     last_first: usize,
     /// Where a refused frame's grid ended, which the frame after it starts from.
@@ -69,7 +70,7 @@ impl State {
             previous_end: SLOTS,
             carried: [[Complex::default(); SUBBANDS]; CARRIED],
             transient_next: false,
-            sinusoids: [false; MAX_BANDS],
+            sinusoids: [false; SUBBANDS],
             last_first: LOW,
             refused_end: None,
             low: vec![[Complex::default(); LOW]; MAX_SLOTS],
@@ -92,17 +93,21 @@ struct Decoded {
 /// 0 to 30; in a coupled pair's second channel, balances from 0 to 63 and noise floor
 /// balances from 0 to 15.
 fn valid(values: &[Values; 2], count: usize, coupled: bool) -> bool {
+    envelopes_valid(values, count, coupled)
+        && values.iter().take(count).enumerate().all(|(c, v)| {
+            let noise = if coupled && c == 1 { 15 } else { 30 };
+            v.noise.iter().flatten().all(|&x| (0..=noise).contains(&x))
+        })
+}
+
+/// Whether ffmpeg takes a frame's envelope levels, as [`valid`] says.
+fn envelopes_valid(values: &[Values; 2], count: usize, coupled: bool) -> bool {
     values.iter().take(count).enumerate().all(|(c, v)| {
-        let (envelope, noise) = if coupled && c == 1 {
-            (63, 15)
-        } else {
-            (127, 30)
-        };
+        let envelope = if coupled && c == 1 { 63 } else { 127 };
         v.envelopes
             .iter()
             .flatten()
             .all(|&x| (0..=envelope).contains(&x))
-            && v.noise.iter().flatten().all(|&x| (0..=noise).contains(&x))
     })
 }
 
@@ -203,8 +208,10 @@ impl Element {
 
     /// Reads a frame's SBR data and decodes its values. A payload `read` refuses (a fill
     /// element of another extension type included), a grid [`Borders`] refuses, or values
-    /// ffmpeg refuses, give None and clear the setup, and leave the rest as it was, but for
-    /// the inverse filtering modes of data that reaches them.
+    /// ffmpeg refuses, give None and clear the setup. They leave the rest as it was, but for
+    /// the inverse filtering modes of data that reaches them, where the grids read end (the
+    /// next frame counts from there), and, for a frame refused for a noise floor alone, its
+    /// envelopes' values and resolution, which the next frame's steps start from.
     fn decode(&mut self, fill: &[u8]) -> Option<Decoded> {
         let was_on = self.setup.is_some();
         let before = self.setup;
@@ -245,6 +252,13 @@ impl Element {
             .take(payload.count)
             .all(|c| Borders::new(&c.grid).is_some());
         if !grids || !valid(&values, payload.count, payload.coupled) {
+            if grids && envelopes_valid(&values, payload.count, payload.coupled) {
+                // Refused for a noise floor: the envelopes' values stay for the steps across
+                // time that follow, the noise floors' don't.
+                for (state, p) in self.states.iter_mut().zip(previous) {
+                    state.previous.keep_envelopes(&p);
+                }
+            }
             self.setup = None;
             // The refused frame's grid still sets where the next frame starts counting.
             for (state, channel) in self.states.iter_mut().zip(&payload.channels) {
@@ -292,10 +306,12 @@ impl Element {
             match (&mut state.adjuster, reset) {
                 (Some(adjuster), false) => adjuster.set_settings(&patches, setup.header.adjust),
                 _ => {
-                    // The sinusoids keep turning from where they were.
-                    let phase = state.adjuster.as_ref().map_or(0, Adjuster::phase);
+                    // The sinusoids keep turning from where they were, and the smoothing keeps
+                    // its history.
                     let mut adjuster = Adjuster::new(&setup.bands, &patches, setup.header.adjust);
-                    adjuster.set_phase(phase);
+                    if let Some(old) = &state.adjuster {
+                        adjuster.continue_from(old);
+                    }
                     state.adjuster = Some(adjuster);
                 }
             }
@@ -348,23 +364,31 @@ fn refused(state: &mut State, active: &Active) {
 
 /// The analysis' first slots were made with the last frame, which kept the core's subbands in
 /// them only below where its range started: above, they hold its high band in the slots its
-/// envelopes reached, and nothing in the rest.
-fn lookahead(state: &mut State) {
+/// envelopes reached, and nothing in the rest. Below `kx`, where this frame's range starts,
+/// they hold nothing at all.
+fn lookahead(state: &mut State, kx: usize) {
     let reached = state.previous_end.saturating_sub(SLOTS);
     for (l, slot) in state.low.iter_mut().enumerate().take(CARRIED) {
         let high = state.carried.get(l).filter(|_| l < reached);
         for (k, x) in slot.iter_mut().enumerate().skip(state.last_first) {
-            *x = high.and_then(|h| h.get(k)).copied().unwrap_or_default();
+            *x = high
+                .filter(|_| k >= kx)
+                .and_then(|h| h.get(k))
+                .copied()
+                .unwrap_or_default();
         }
     }
 }
 
 /// A frame without SBR: the core's 32 subbands alone. Where the last frame with SBR ended is
-/// kept, and the slots past this frame hold the core's subbands, for the frame SBR comes back
-/// in.
+/// kept, unless a refused frame's grid ended elsewhere, and the slots past this frame hold the
+/// core's subbands, for the frame SBR comes back in.
 fn plain(state: &mut State) {
     state.last_first = LOW;
-    state.refused_end = None;
+    // A refused frame's grid sets where the next frame starts counting, SBR on or off.
+    if let Some(end) = state.refused_end.take() {
+        state.previous_end = end;
+    }
     state.transient_next = false;
     // The high band's two buffers take turns here too.
     std::mem::swap(&mut state.high, &mut state.older);
@@ -398,8 +422,8 @@ fn sbr(state: &mut State, decoded: &Decoded, c: usize, active: &Active) {
         _ => own(values, channel, &active.setup),
     };
     let (kx, k2) = (usize::from(bands.first()), usize::from(bands.end()));
-    lookahead(state);
-    state.last_first = kx;
+    lookahead(state, kx);
+    let last_first = std::mem::replace(&mut state.last_first, kx);
     // Two buffers take turns: slots a frame doesn't make keep what the frame before last made.
     std::mem::swap(&mut state.high, &mut state.older);
     let borders = Borders::new(&channel.grid);
@@ -414,7 +438,7 @@ fn sbr(state: &mut State, decoded: &Decoded, c: usize, active: &Active) {
             (bands, &active.patches),
             &state.chirps,
         );
-        let sinusoids = sinusoids(&mut state.sinusoids, channel, b);
+        let sinusoids = sinusoids(&mut state.sinusoids, bands.high(), channel, b);
         envelopes(
             state.transient_next,
             b,
@@ -436,7 +460,9 @@ fn sbr(state: &mut State, decoded: &Decoded, c: usize, active: &Active) {
             state.high.get(l)
         };
         *to = high.copied().unwrap_or([Complex::default(); SUBBANDS]);
-        for (x, y) in to.iter_mut().zip(low).take(kx) {
+        // The slots the last frame reached keep its high band from its range's first up.
+        let core = if l < carried { last_first } else { kx };
+        for (x, y) in to.iter_mut().zip(low).take(core) {
             *x = *y;
         }
         if l >= carried {

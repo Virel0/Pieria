@@ -37,6 +37,7 @@
 #![forbid(unsafe_code)]
 
 mod ahead;
+mod alac;
 mod frames;
 mod latm;
 mod matroska;
@@ -83,8 +84,8 @@ pub fn each_block<S: Source + Sync + ?Sized>(
 }
 
 /// [`each_block`], calling `found` with the stream's codec once it is known, before the first
-/// block. Decoders that split their own work, as FLAC files, Ogg's Vorbis and FLAC, and WavPack
-/// files do, use `threads`.
+/// block. Decoders that split their own work, as FLAC files, Ogg's Vorbis and FLAC, WavPack
+/// files, and ALAC in MP4 and Matroska do, use `threads`.
 fn decode<S: Source + Sync + ?Sized>(
     source: &S,
     stream: Option<usize>,
@@ -158,8 +159,12 @@ fn decode<S: Source + Sync + ?Sized>(
     let (id, codec) = (chosen.id, &chosen.codec);
     found(codec);
     let samples = match report.container {
-        Container::Matroska | Container::WebM => matroska::decode(source, id, codec, limits, each),
-        Container::Mp4 | Container::QuickTime => mp4::decode(source, id, codec, limits, each),
+        Container::Matroska | Container::WebM => {
+            matroska::decode(source, id, codec, limits, threads, each)
+        }
+        Container::Mp4 | Container::QuickTime => {
+            mp4::decode(source, id, codec, limits, threads, each)
+        }
         Container::MpegTs => ts::decode(source, id, codec, limits, each),
         Container::Ogg => ogg::decode(source, &report, chosen.index, limits, threads, each),
     }?;

@@ -104,7 +104,14 @@ while IPD and OPD were off was the row it started from.
 The random plans mix headers of every mode, envelopes of every shape, IPD and OPD read, off
 and kept, frames without data and refusals of four kinds. One plan misses from a header
 (IID mode 0, ICC off, no extension) that keeps IPD and OPD on after a long history, by 0.43 for
-four frames, until a header with the extension: not explained.
+four frames, until a header with the extension: not explained. *(2026-12-08)* Shrunk, it takes
+four frames: a 34-band frame that reads IPD and OPD, a frame that turns them off, a header
+moving to the 20-band grid (IID mode 0, ICC off) in a frame of no envelopes that reads the
+extension, then a header without the extension. The last frame differs by 0.06 to 0.09 of the
+peak, in QMF subbands 0 to 6, where IPD and OPD apply. Starting on the 20-band grid, turning
+them off in both first frames, or giving the third frame one envelope instead of none, each
+matches. Two rules tried there didn't change it: a frame of no envelopes leaving IPD and OPD
+off, and turning them off leaving their stored values.
 
 ## What isn't covered
 

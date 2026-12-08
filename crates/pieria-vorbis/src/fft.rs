@@ -2,7 +2,8 @@
 //! e^(+2πi nk/L), on inputs already in bit-reversed order, L a power of two from 16 up. The
 //! first two radix-2 stages, whose twiddles are 1 and i, run as one pass without multiplying;
 //! the rest run two stages at a time where they can (radix 4), so the data is passed over half
-//! as often.
+//! as often. Those passes go four butterflies at a time through arrays of four, which the
+//! compiler turns into vector instructions with the same arithmetic, so the same bits.
 
 use std::f64::consts::PI;
 
@@ -62,6 +63,12 @@ impl Fft {
     /// Transforms `re` and `im`, `l` values each in bit-reversed order, in place.
     pub fn run(&self, re: &mut [f32], im: &mut [f32]) {
         first_two(re, im);
+        self.run_after_first_two(re, im);
+    }
+
+    /// [`Fft::run`] on data that has had its first two stages already, as the inverse MDCT
+    /// does along with its first rotation.
+    pub(crate) fn run_after_first_two(&self, re: &mut [f32], im: &mut [f32]) {
         for pass in &self.passes {
             match pass {
                 Pass::Radix2 { s, w } => radix2(re, im, *s, w),
@@ -89,25 +96,63 @@ fn first_two(re: &mut [f32], im: &mut [f32]) {
     }
 }
 
+/// Four lanes of values, which the compiler turns into vector instructions where the processor
+/// has them. Every operation is the scalar one lane by lane, so the results are the same bits.
+pub(crate) type Lanes = [f32; 4];
+
+/// `f` applied lane by lane.
+#[inline(always)]
+fn zip_with(a: Lanes, b: Lanes, f: impl Fn(f32, f32) -> f32) -> Lanes {
+    let ([a0, a1, a2, a3], [b0, b1, b2, b3]) = (a, b);
+    [f(a0, b0), f(a1, b1), f(a2, b2), f(a3, b3)]
+}
+
+#[inline(always)]
+pub(crate) fn add(a: Lanes, b: Lanes) -> Lanes {
+    zip_with(a, b, |x, y| x + y)
+}
+
+#[inline(always)]
+pub(crate) fn sub(a: Lanes, b: Lanes) -> Lanes {
+    zip_with(a, b, |x, y| x - y)
+}
+
+#[inline(always)]
+pub(crate) fn mul(a: Lanes, b: Lanes) -> Lanes {
+    zip_with(a, b, |x, y| x * y)
+}
+
+/// (`r` + i`i`) times (`c` + i`s`), as (r·c - i·s, r·s + i·c).
+#[inline(always)]
+pub(crate) fn rotate(r: Lanes, i: Lanes, c: Lanes, s: Lanes) -> (Lanes, Lanes) {
+    (sub(mul(r, c), mul(i, s)), add(mul(r, s), mul(i, c)))
+}
+
+/// A slice's values four at a time; [`Fft::new`] makes every pass's runs a multiple of four.
+#[inline(always)]
+pub(crate) fn fours(v: &[f32]) -> &[Lanes] {
+    v.as_chunks::<4>().0
+}
+
+#[inline(always)]
+pub(crate) fn fours_mut(v: &mut [f32]) -> &mut [Lanes] {
+    v.as_chunks_mut::<4>().0
+}
+
 fn radix2(re: &mut [f32], im: &mut [f32], s: usize, w: &(Vec<f32>, Vec<f32>)) {
     let half = s / 2;
+    let pairs = fours(&w.0).iter().zip(fours(&w.1));
     for (rb, ib) in re.chunks_exact_mut(s).zip(im.chunks_exact_mut(s)) {
         let (r0, r1) = rb.split_at_mut(half);
         let (i0, i1) = ib.split_at_mut(half);
-        let pairs = w.0.iter().zip(&w.1);
-        for ((((a_re, a_im), b_re), b_im), (&c, &sn)) in r0
-            .iter_mut()
-            .zip(i0.iter_mut())
-            .zip(r1.iter_mut())
-            .zip(i1.iter_mut())
-            .zip(pairs)
-        {
-            let t_re = *b_re * c - *b_im * sn;
-            let t_im = *b_re * sn + *b_im * c;
-            *b_re = *a_re - t_re;
-            *b_im = *a_im - t_im;
-            *a_re += t_re;
-            *a_im += t_im;
+        let a = fours_mut(r0).iter_mut().zip(fours_mut(i0));
+        let b = fours_mut(r1).iter_mut().zip(fours_mut(i1));
+        for (((a_re, a_im), (b_re, b_im)), (&c, &sn)) in a.zip(b).zip(pairs.clone()) {
+            let (t_re, t_im) = rotate(*b_re, *b_im, c, sn);
+            *b_re = sub(*a_re, t_re);
+            *b_im = sub(*a_im, t_im);
+            *a_re = add(*a_re, t_re);
+            *a_im = add(*a_im, t_im);
         }
     }
 }
@@ -123,6 +168,10 @@ fn radix4(
     w2: &(Vec<f32>, Vec<f32>),
 ) {
     let q = s / 4;
+    let w = fours(&w1.0)
+        .iter()
+        .zip(fours(&w1.1))
+        .zip(fours(&w2.0).iter().zip(fours(&w2.1)));
     for (rb, ib) in re.chunks_exact_mut(s).zip(im.chunks_exact_mut(s)) {
         let (r01, r23) = rb.split_at_mut(2 * q);
         let (r0, r1) = r01.split_at_mut(q);
@@ -130,25 +179,24 @@ fn radix4(
         let (i01, i23) = ib.split_at_mut(2 * q);
         let (i0, i1) = i01.split_at_mut(q);
         let (i2, i3) = i23.split_at_mut(q);
-        let x0 = r0.iter_mut().zip(i0.iter_mut());
-        let x1 = r1.iter_mut().zip(i1.iter_mut());
-        let x2 = r2.iter_mut().zip(i2.iter_mut());
-        let x3 = r3.iter_mut().zip(i3.iter_mut());
-        let w = w1.0.iter().zip(&w1.1).zip(w2.0.iter().zip(&w2.1));
+        let x0 = fours_mut(r0).iter_mut().zip(fours_mut(i0));
+        let x1 = fours_mut(r1).iter_mut().zip(fours_mut(i1));
+        let x2 = fours_mut(r2).iter_mut().zip(fours_mut(i2));
+        let x3 = fours_mut(r3).iter_mut().zip(fours_mut(i3));
         for (((((r0, i0), (r1, i1)), (r2, i2)), (r3, i3)), ((&c1, &s1), (&c2, &s2))) in
-            x0.zip(x1).zip(x2).zip(x3).zip(w)
+            x0.zip(x1).zip(x2).zip(x3).zip(w.clone())
         {
             // Stage of s/2: (x0, x1) and (x2, x3) with w2.
-            let (t1r, t1i) = (*r1 * c2 - *i1 * s2, *r1 * s2 + *i1 * c2);
-            let (t3r, t3i) = (*r3 * c2 - *i3 * s2, *r3 * s2 + *i3 * c2);
-            let (a0r, a0i, a1r, a1i) = (*r0 + t1r, *i0 + t1i, *r0 - t1r, *i0 - t1i);
-            let (a2r, a2i, a3r, a3i) = (*r2 + t3r, *i2 + t3i, *r2 - t3r, *i2 - t3i);
+            let (t1r, t1i) = rotate(*r1, *i1, c2, s2);
+            let (t3r, t3i) = rotate(*r3, *i3, c2, s2);
+            let (a0r, a0i, a1r, a1i) = (add(*r0, t1r), add(*i0, t1i), sub(*r0, t1r), sub(*i0, t1i));
+            let (a2r, a2i, a3r, a3i) = (add(*r2, t3r), add(*i2, t3i), sub(*r2, t3r), sub(*i2, t3i));
             // Stage of s: (a0, a2) with w1, (a1, a3) with w1 times i.
-            let (u2r, u2i) = (a2r * c1 - a2i * s1, a2r * s1 + a2i * c1);
-            let (u3r, u3i) = (a3r * c1 - a3i * s1, a3r * s1 + a3i * c1);
+            let (u2r, u2i) = rotate(a2r, a2i, c1, s1);
+            let (u3r, u3i) = rotate(a3r, a3i, c1, s1);
             // Times i: (-u3i, u3r).
-            (*r0, *i0, *r2, *i2) = (a0r + u2r, a0i + u2i, a0r - u2r, a0i - u2i);
-            (*r1, *i1, *r3, *i3) = (a1r - u3i, a1i + u3r, a1r + u3i, a1i - u3r);
+            (*r0, *i0, *r2, *i2) = (add(a0r, u2r), add(a0i, u2i), sub(a0r, u2r), sub(a0i, u2i));
+            (*r1, *i1, *r3, *i3) = (sub(a1r, u3i), add(a1i, u3r), add(a1r, u3i), sub(a1i, u3r));
         }
     }
 }

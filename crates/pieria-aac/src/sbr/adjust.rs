@@ -6,15 +6,17 @@
 
 use std::ops::Range;
 
-use super::qmf::{Complex, SUBBANDS};
-use super::{Bands, MAX_EDGES, Patches};
+use super::qmf::{Complex, MAX_SLOTS, SUBBANDS};
+use super::{Bands, Patches};
 use crate::tables::{
-    SBR_ENERGY_FLOOR, SBR_ENVELOPE_SHIFT, SBR_LIMITER_BOOST, SBR_LIMITER_OCTAVES, SBR_LIMITS,
-    SBR_NOISE, SBR_NOISE_FLOOR_OFFSET, SBR_SMOOTHING,
+    SBR_ENERGY_FLOOR, SBR_ENVELOPE_SHIFT, SBR_LIMITER_BOOST, SBR_LIMITS, SBR_NOISE,
+    SBR_NOISE_FLOOR_OFFSET, SBR_SMOOTHING,
 };
 
 /// The slots before the current one that smoothing draws on.
 const HISTORY: usize = 4;
+/// Places in the levels ffmpeg keeps by slot: the history, then a frame's slots.
+const POSITIONS: usize = HISTORY + MAX_SLOTS;
 /// The largest gain a copy takes, limiter or not (`docs/observations/aac-sbr-decode.md`).
 const GAIN_CAP: f32 = 1e5;
 
@@ -44,93 +46,6 @@ pub fn envelope_energy(value: u8, three_db: bool) -> f32 {
 /// Q for a noise floor value: the noise takes Q / (1 + Q) of each subband's energy.
 pub fn noise_ratio(value: u8) -> f32 {
     (SBR_NOISE_FLOOR_OFFSET as f32 - f32::from(value)).exp2()
-}
-
-/// The limiter's bands: edges taken from the low-resolution bands and the copies.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Limiter {
-    edges: [u8; MAX_EDGES],
-    len: usize,
-}
-
-impl Limiter {
-    /// The limiter bands for `limiter_bands` 0 to 3. From the low-resolution edges and each
-    /// copy's first subband, walking up, of two edges closer than the setting's octaves the
-    /// upper goes unless it starts a copy or ends the last, else the lower unless it does.
-    /// The range's end can go: ffmpeg then leaves the subbands above the last edge empty.
-    pub fn new(bands: &Bands, patches: &Patches, limiter_bands: u8) -> Self {
-        let low = bands.low();
-        let mut out = Self {
-            edges: [0; MAX_EDGES],
-            len: 0,
-        };
-        let (Some(&first), Some(&end)) = (low.first(), low.last()) else {
-            return out;
-        };
-        let Some(&octaves) = usize::from(limiter_bands)
-            .checked_sub(1)
-            .and_then(|i| SBR_LIMITER_OCTAVES.get(i))
-        else {
-            let [a, b, ..] = &mut out.edges;
-            (*a, *b) = (first, end);
-            out.len = 2;
-            return out;
-        };
-        let mut present = [false; MAX_EDGES];
-        let mut kept = [false; MAX_EDGES];
-        let mark = |set: &mut [bool; MAX_EDGES], e: u8| {
-            if let Some(v) = set.get_mut(usize::from(e)) {
-                *v = true;
-            }
-        };
-        for &e in low {
-            mark(&mut present, e);
-        }
-        for p in patches.as_slice() {
-            mark(&mut present, p.start);
-            mark(&mut kept, p.start);
-        }
-        if let Some(p) = patches.as_slice().last() {
-            mark(&mut kept, p.end);
-        }
-        for (e, _) in present.iter().enumerate().filter(|&(_, &p)| p) {
-            if let Some(slot) = out.edges.get_mut(out.len) {
-                *slot = e as u8;
-                out.len += 1;
-            }
-        }
-        let is_kept = |e: u8| kept.get(usize::from(e)).copied().unwrap_or(false);
-        let mut k = 1;
-        while k < out.len {
-            let pair = out.edges.get(k - 1..=k).unwrap_or_default();
-            let &[lo, hi] = pair else { break };
-            if (f32::from(hi) / f32::from(lo)).log2() < octaves {
-                if !is_kept(hi) {
-                    out.remove(k);
-                    continue;
-                }
-                if !is_kept(lo) {
-                    // The walk goes on from the kept edge's next neighbour, as ffmpeg's does.
-                    out.remove(k - 1);
-                    continue;
-                }
-            }
-            k += 1;
-        }
-        out
-    }
-
-    fn remove(&mut self, i: usize) {
-        if i < self.len {
-            self.edges.copy_within(i + 1..self.len, i);
-            self.len -= 1;
-        }
-    }
-
-    /// The edges, lowest first.
-    pub fn edges(&self) -> &[u8] {
-        self.edges.get(..self.len).unwrap_or_default()
-    }
 }
 
 /// One envelope of a frame.
@@ -173,6 +88,15 @@ impl Levels {
 /// Each subband's gain and noise level at one slot.
 type Smoothed = ([f32; SUBBANDS], [f32; SUBBANDS]);
 
+/// `levels` by subband counted from `first`.
+fn shifted(levels: &[f32; SUBBANDS], first: usize) -> [f32; SUBBANDS] {
+    let mut out = [0.0; SUBBANDS];
+    for (to, from) in out.iter_mut().zip(levels.iter().skip(first)) {
+        *to = *from;
+    }
+    out
+}
+
 /// What a subband asks of its envelope: the energy, its copy's energy and Q; whether a
 /// sinusoid is in its envelope band, and whether it carries one.
 #[derive(Debug, Clone, Copy, Default)]
@@ -201,11 +125,15 @@ pub struct Adjuster {
     settings: AdjustSettings,
     bands: Bands,
     limiter: Limiter,
-    /// The gains and noise levels of the last `HISTORY` slots, in a ring.
+    /// The gains and noise levels smoothing starts a frame from, the oldest first, by
+    /// subband counted from the range's first.
     history: [Smoothed; HISTORY],
-    /// Where in `history` the latest is.
-    latest: usize,
-    /// No slot made yet: the history takes the first slot's levels.
+    /// Each slot's gains and noise levels where ffmpeg keeps them: with smoothing on, a
+    /// frame's slot l at `HISTORY + l` after its history; with it off, at l
+    /// (`docs/observations/aac-sbr-decode.md`).
+    positions: Box<[Smoothed; POSITIONS]>,
+    /// No slot made yet since the bands were set: the history takes the first slot's levels,
+    /// if smoothing is on then.
     fresh: bool,
     /// The noise table entry the range's first subband reads at the next slot.
     index: usize,
@@ -224,7 +152,7 @@ impl Adjuster {
             bands: *bands,
             limiter: Limiter::new(bands, patches, settings.limiter_bands),
             history: [([0.0; SUBBANDS], [0.0; SUBBANDS]); HISTORY],
-            latest: 0,
+            positions: Box::new([([0.0; SUBBANDS], [0.0; SUBBANDS]); POSITIONS]),
             fresh: true,
             index: 0,
             phase: 0,
@@ -243,15 +171,13 @@ impl Adjuster {
         self.settings = settings;
     }
 
-    /// How far the sinusoids have turned, in quarter turns.
-    pub fn phase(&self) -> usize {
-        self.phase
-    }
-
-    /// Sets how far the sinusoids have turned: a header that starts the adjustment again
-    /// doesn't stop them turning.
-    pub fn set_phase(&mut self, phase: usize) {
-        self.phase = phase % 4;
+    /// Goes on from `old`, the adjuster of the bands before: the sinusoids keep turning, and
+    /// the smoothing keeps its history, which counts subbands from the range's first
+    /// (`docs/observations/aac-sbr-decode.md`).
+    pub fn continue_from(&mut self, old: &Self) {
+        self.phase = old.phase;
+        self.history = old.history;
+        self.positions.clone_from(&old.positions);
     }
 
     /// Scales SBR's range of one frame's subbands, which hold the copies, by each envelope's
@@ -263,19 +189,34 @@ impl Adjuster {
             usize::from(self.bands.end()),
         );
         let width = end.saturating_sub(first);
-        for envelope in envelopes {
+        let smoothing = self.settings.smoothing;
+        let offset = if smoothing { HISTORY } else { 0 };
+        let (start, stop) = match (envelopes.first(), envelopes.last()) {
+            (Some(a), Some(b)) => (a.slots.start.min(count), b.slots.end.min(count)),
+            _ => (0, 0),
+        };
+        for (e, envelope) in envelopes.iter().enumerate() {
             let levels = self.levels(slots, envelope);
-            let span = envelope.slots.start.min(count)..envelope.slots.end.min(count);
-            for slot in slots.get_mut(span).unwrap_or_default() {
+            let made = (shifted(&levels.gains, first), shifted(&levels.noise, first));
+            if e == 0 {
                 if self.fresh {
-                    self.history = [(levels.gains, levels.noise); HISTORY];
-                    self.fresh = false;
+                    self.history = [made; HISTORY];
                 }
+                self.fresh = false;
+                if smoothing {
+                    let at = self.positions.iter_mut().skip(start);
+                    for (to, from) in at.zip(self.history) {
+                        *to = from;
+                    }
+                }
+            }
+            let span = envelope.slots.start.min(count)..envelope.slots.end.min(count);
+            for (l, slot) in (span.start..).zip(slots.get_mut(span).unwrap_or_default()) {
                 // A transient's gains aren't smoothed, and it adds no noise.
                 let (gains, noise) = if envelope.transient {
                     (levels.gains, [0.0; SUBBANDS])
                 } else {
-                    self.smoothed(&levels)
+                    self.smoothed(&levels, l)
                 };
                 for t in first..end {
                     let g = gains.get(t).copied().unwrap_or_default();
@@ -297,32 +238,39 @@ impl Adjuster {
                 }
                 self.index = (self.index + width) % SBR_NOISE.len();
                 self.phase = (self.phase + 1) % 4;
-                self.latest = (self.latest + HISTORY - 1) % HISTORY;
-                if let Some(latest) = self.history.get_mut(self.latest) {
-                    *latest = (levels.gains, levels.noise);
+                if let Some(at) = self.positions.get_mut(offset + l) {
+                    *at = made;
                 }
             }
         }
+        // The next frame's history is what sits past this frame's end, smoothing on or off.
+        for (to, from) in self
+            .history
+            .iter_mut()
+            .zip(self.positions.iter().skip(stop))
+        {
+            *to = *from;
+        }
     }
 
-    /// Each subband's gain and noise level at the slot `levels` holds, smoothed over the
-    /// slots before it, the latest first, when smoothing is on.
-    fn smoothed(&self, levels: &Levels) -> Smoothed {
+    /// Each subband's gain and noise level at slot `l`, whose levels `levels` holds, smoothed
+    /// over the slots before it when smoothing is on.
+    fn smoothed(&self, levels: &Levels, l: usize) -> Smoothed {
         if !self.settings.smoothing {
             return (levels.gains, levels.noise);
         }
-        let (first, past) = SBR_SMOOTHING.split_at(1);
-        let w = first.first().copied().unwrap_or(1.0);
+        let (now, past) = SBR_SMOOTHING.split_at(1);
+        let w = now.first().copied().unwrap_or(1.0);
         let (mut gains, mut noise) = (levels.gains.map(|g| w * g), levels.noise.map(|n| w * n));
+        let first = usize::from(self.bands.first());
         for (i, &w) in past.iter().enumerate() {
-            let Some((g_then, n_then)) = self.history.get((self.latest + i) % HISTORY) else {
+            let Some((g_then, n_then)) = self.positions.get(HISTORY + l - 1 - i) else {
                 continue;
             };
-            for (g, then) in gains.iter_mut().zip(g_then) {
-                *g += w * then;
-            }
-            for (n, then) in noise.iter_mut().zip(n_then) {
-                *n += w * then;
+            let in_range = gains.iter_mut().zip(noise.iter_mut()).skip(first);
+            for ((g, n), (g_then, n_then)) in in_range.zip(g_then.iter().zip(n_then)) {
+                *g += w * g_then;
+                *n += w * n_then;
             }
         }
         (gains, noise)
@@ -453,10 +401,11 @@ impl Adjuster {
                     made += *n * *n;
                 }
             }
+            // Where nothing is made (a transient's silent copies), the boost is at its top.
             let boost = if made > 0.0 {
                 (sum_w / made).sqrt().min(SBR_LIMITER_BOOST)
             } else {
-                1.0
+                SBR_LIMITER_BOOST
             };
             for v in gains
                 .iter_mut()
@@ -469,6 +418,10 @@ impl Adjuster {
         out
     }
 }
+
+mod limiter;
+
+pub use limiter::Limiter;
 
 #[cfg(test)]
 mod tests;

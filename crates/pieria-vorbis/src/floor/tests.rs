@@ -49,6 +49,51 @@ fn render_line_steps_as_bresenham_does() {
 }
 
 #[test]
+fn render_line_in_four_runs_matches_one_walk() {
+    // The specification's loop, one point after another, against the four runs, on lines long
+    // and short, rising and falling, whose ends wrap the table, clipped and not.
+    fn walk(x0: i32, y0: i32, x1: i32, y1: i32, v: &mut [f32], db: &[f32; 256]) {
+        let (dy, adx) = (y1 - y0, x1 - x0);
+        let base = dy / adx;
+        let sy = if dy < 0 { base - 1 } else { base + 1 };
+        let ady = dy.abs() - base.abs() * adx;
+        let (mut y, mut err) = (y0, 0);
+        for x in x0..x1.min(v.len() as i32) {
+            if x > x0 {
+                err += ady;
+                if err >= adx {
+                    err -= adx;
+                    y += sy;
+                } else {
+                    y += base;
+                }
+            }
+            v[x as usize] *= db[(y & 0xFF) as usize];
+        }
+    }
+    let mut db = [0f32; 256];
+    for (i, v) in db.iter_mut().enumerate() {
+        *v = i as f32 + 0.5;
+    }
+    let mut seed = 1u32;
+    let mut next = |m: u32| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 8) % m
+    };
+    for _ in 0..3000 {
+        let x0 = next(300) as i32;
+        let x1 = x0 + 1 + next(1200) as i32;
+        let (y0, y1) = (next(300) as i32, next(300) as i32);
+        let len = 1 + next(1600) as usize;
+        let fill: Vec<f32> = (0..len).map(|i| 1.0 + (i % 7) as f32).collect();
+        let (mut want, mut got) = (fill.clone(), fill);
+        walk(x0, y0, x1, y1, &mut want, &db);
+        render_line(x0, y0, x1, y1, &mut got, &db);
+        assert_eq!(got, want, "({x0}, {y0}) to ({x1}, {y1}) in {len}");
+    }
+}
+
+#[test]
 fn render_point_rounds_towards_the_start() {
     assert_eq!(render_point(0, 10, 10, 20, 5), 15);
     assert_eq!(render_point(0, 10, 3, 20, 1), 13);

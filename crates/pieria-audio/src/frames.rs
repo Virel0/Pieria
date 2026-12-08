@@ -75,7 +75,8 @@ impl Tally {
         }
     }
 
-    fn failed(&mut self, e: Error) -> Result<(), Error> {
+    /// Counts a frame that didn't decode, or gives the error that ends the stream.
+    pub(crate) fn failed(&mut self, e: Error) -> Result<(), Error> {
         // Past the limits is never a damaged frame to step over.
         if matches!(e, Error::TooLarge { .. } | Error::Read { .. }) {
             return Err(e);
@@ -163,6 +164,14 @@ impl Frames {
             version,
             None,
         )
+    }
+
+    /// The stream's ALAC setup, for an ALAC decoder.
+    pub(crate) fn alac_config(&self) -> Option<pieria_alac::Config> {
+        match self {
+            Self::Alac(decoder, _) => Some(*decoder.config()),
+            _ => None,
+        }
     }
 
     /// Decodes the frames one container packet holds and sends them on. A frame that doesn't

@@ -55,10 +55,10 @@ core's in the second.
 
 On damaged streams (packets left out, config bits flipped, false sync words, sync words
 cleared: 221 cases in `crates/pieria-audio/tests/files/latm-damage.txt`), Pieria keeps at least
-as many frames as ffmpeg, decoded as without the damage, in all but 2; over the other 219 it
-keeps 4,062 against ffmpeg's 3,833. The 2 are configs naming object type 3 (SSR), whose LC
-frames ffmpeg decodes and Pieria's decoder refuses, so it steps over their element
-(`docs/observations/aac-latm.md`, "Damage"). Frames are counted by their samples, whatever rate
+as many frames as ffmpeg, decoded as without the damage, in every case: 4,108 against ffmpeg's
+3,879. Two of them flip a config's object type to 3 (AAC SSR), whose LC frames ffmpeg decodes
+as LC's; since 2026-12-08 Pieria's decoder does the same, as it does under ADTS, MP4 and
+Matroska (`docs/observations/aac-latm.md`, "Damage"). Frames are counted by their samples, whatever rate
 they were decoded at, as ffmpeg's are: a first config flipped to 32000 Hz decodes the undamaged
 samples at that rate, in ffmpeg and in Pieria.
 

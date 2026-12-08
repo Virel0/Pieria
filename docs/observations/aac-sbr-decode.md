@@ -22,14 +22,21 @@ comparing the output with ffmpeg's sample by sample. Every frame is a 24000 Hz c
 frame matches within about 1e-6 of the stream's peak, the precision of 32-bit floats through
 both banks; a wrong rule misses by 1e-3 to 1 of the peak. The candidates were switched in a
 scratch build and aren't in the code. `crates/pieria-aac/src/tables/sbr_decode_measure.py`
-writes four test streams covering the rules and ffmpeg's output for them, and checks what
+writes seven test streams covering the rules and ffmpeg's output for them, and checks what
 ffmpeg refuses; the decoder's tests decode the streams whole and compare every sample.
 
 Besides the streams aimed at one rule, random streams were decoded whole: 150 single channels of
 random grids, pointers, sinusoids and steps across time under random header settings; 15 pairs
-coded apart; 30 coupled pairs; and 60 single channels with header changes, frames without SBR
-data and refused frames. The first three sets matched in every frame, the last in 52 of 60
-streams (see "What doesn't match").
+coded apart; 30 coupled pairs; and 1,000 single channels with header changes, frames without
+SBR data and refused frames. The first three sets matched in every frame, the last in 998 of
+1,000 streams (see "What doesn't match").
+
+The rules marked *(later)* below were found after the decoder first followed ffmpeg, from 8 of
+those streams (then 60) that it didn't match. Each was shrunk to the fewest frames that still
+differed, and the candidate that matched kept. `sbr-decode-transitions.aac` holds a case of each
+in one stream; the list under "What sbr_decode_measure.py printed" doesn't show its misses, so
+each rule's line says what the decoder without it missed that stream by, as a share of its peak
+of 4.25.
 
 ## Values into levels
 
@@ -41,6 +48,16 @@ streams (see "What doesn't match").
   edge. The step size changing (3 dB and the 1.5 dB a single fixed envelope takes) doesn't
   rescale the number carried. A header that changes the bands keeps the numbers by band index.
   Noise floors follow the same rules.
+- **Rows** *(later)*: ffmpeg keeps the numbers in a row per envelope of the frame, and one per
+  noise envelope; each envelope writes its row as far as its bands go, and steps from the row
+  before it, the first from a row holding a copy of the last frame's last. Past the bands an
+  envelope writes, a row keeps what an earlier frame's envelope in the same place left, and an
+  envelope of more bands, after a header that adds some or a change of resolution, steps from
+  that. One array overwritten by envelope after envelope missed the test stream by 0.031; noise
+  floors the same way, by 0.011.
+- **A frame refused for a noise floor** *(later)*, its levels in range, leaves its envelopes'
+  numbers for the next frame's steps, but not its noise floors'. Keeping neither missed by 0.88,
+  keeping both by 3e-4 in a scratch stream.
 - **Levels**, as the adjustment measured them: an envelope value v is 2^(v/2 - 31) in 1.5 dB
   steps and 2^(v - 31) in 3 dB steps; a noise floor q is Q = 2^(6 - q).
 - **The gain cap:** no copy's gain goes past 1e5, limiter or not (also at limiter gains 3,
@@ -57,6 +74,13 @@ streams (see "What doesn't match").
   passes and 119 overflows in 1.5 dB steps, 59 and 60 in 3 dB steps, whatever the balance
   (0, 12, 20 or 24); emptying both channels' band matched within 1e-3 of the peak, as for a
   single channel, where the level as decoded missed by 4e4 to 7e4 times the peak.
+  *(later)* The band isn't emptied: it takes the energy floor, 2^-37, as its level. Scanning
+  energies 2^-50 to 2^-21 in a scratch build, 2^-37 matched within 5.6e-7 and 3.8e-7 of the
+  peak in two streams, the next best (2^-38) by 2.5e-4. A coupled pair shares the floor out
+  by the balance, without the factor 2: within 1e-6 at balances 4, 12 and 18, where the floor
+  unshared missed by up to 4e-4 and with the factor 2 by 1e-4. `sbr-decode-overflow.aac` and
+  `sbr-decode-overflow-pair.aac` hold one of each: an empty band misses them by 4.6e-4 and
+  3.2e-4.
 
 ## A coupled pair
 
@@ -147,23 +171,29 @@ no noise either way.
 envelope held them already, in which case they run from the frame's first; with no transient,
 they start at the first. A transient at envelope n so leaves the frame's newly flagged
 sinusoids out altogether, and what the next frame keeps is what this frame's last envelope held.
+*(later)* "Held them already" goes by subband, not band: a band counts as held when the last
+frame placed a sinusoid in the subband this band places its own, its middle one, both counted
+from each frame's range's first subband. It shows after a header that moves the range: by band
+index, the test stream missed by 0.12.
 
 ## From frame to frame
 
 - **Headers:** a header that changes only how gains are made (limiter bands, limiter gains,
   interpolation, smoothing) or only the step size changes nothing else: the noise table and the
   smoothing go on. One that changes the bands (start, stop, crossover, frequency scale, alter
-  scale, noise bands) starts the noise table and the smoothing again (`aac-sbr-noise.md`); the
+  scale, noise bands) starts the noise table again (`aac-sbr-noise.md`), and the smoothing from
+  its first envelope's levels if smoothing is on, its history otherwise kept (below); the
   sinusoids keep turning from where they were.
 - **A frame without SBR data** gives the core alone and turns SBR off until a header comes
   (headerless frames after it decode as the core alone too): ffmpeg's output for three
   headerless SBR frames after one without SBR data was identical to the same stream without
   them. A refused frame turns SBR off the same way (`aac-sbr-syntax.md`).
 - **Coming back:** the header that brings SBR back starts the noise table and the smoothing
-  again, whatever it holds; the sinusoids keep turning. Frames without SBR keep where the last
-  frame with SBR ended, and leave the core's subbands in the slots past them, so a frame that
-  comes back after one ending past 32 shows the core's subbands from its range's start to 32
-  there; they also stop a pending transient from carrying over.
+  again as a header that changes the bands does, whatever it holds; the sinusoids keep
+  turning. Frames without SBR keep where the last frame with SBR ended, unless a refused
+  frame's grid since ended elsewhere (below), and leave the core's subbands in the slots past
+  them, so a frame that comes back after one ending past 32 shows the core's subbands from its
+  range's start to 32 there; they also stop a pending transient from carrying over.
 - **Bytes that aren't SBR data** handed to the decoder, empty or of another extension type,
   count as a refused frame: the decoder takes them only through `sbr::Element`, as `Decoder`
   passes on fill elements of the SBR types alone.
@@ -171,16 +201,56 @@ sinusoids out altogether, and what the next frame keeps is what this frame's las
   slots: where the last frame reached, its high band; in the rest, nothing from the range's
   start to 32. The frame after it counts from where the refused frame's grid ended.
 - **A crossover that moves the range's start up** finds the subbands between the old and the new
-  start empty in the first six slots, or holding the last frame's high band where it reached:
-  those slots were made while they were part of the range.
+  start empty in the first six slots, as copies' sources, even where the last frame reached
+  *(later)*: holding the last frame's high band there missed by 0.075. Where the last frame
+  reached, the output there still plays its high band, from its range's first subband up,
+  whichever way the start moved; taking the core up to the new start missed by 0.015.
+- **A refused frame while SBR is off** *(later)*, one with a header, still sets where the next
+  frame starts counting from, as one right after SBR does: without it, by 0.063.
+- **The buffers below the range** *(later)*: a frame's copies empty only the range's subbands
+  of the slots it makes. Below its first subband the buffer keeps what an earlier frame of a
+  lower start left, and a later gap shows it: emptying whole slots missed by 0.012.
+
+## Smoothing's history *(later)*
+
+`aac-sbr-adjust.md` measured the smoothing's weights over the four slots before; these rules say
+which slots those are across frames. ffmpeg keeps each slot's gains and noise levels in an array
+by place: with smoothing on, a frame's slot l at place 4 + l after four places of history,
+written from the frame's first slot made; with it off, at place l, overwriting the history.
+Either way the next frame's history is what sits in the four places past the frame's end. So:
+
+- with smoothing on throughout, the history is the last four slots made, across frames reaching
+  past 32 and gaps alike;
+- turning smoothing on finds the four places past the last frame's end as the frames before
+  left them: the last frame with smoothing on's slots 28 to 31 when the frames since ended at
+  32, a frame ending at 38 with smoothing off's slots 32 to 35, zeros at the stream's start.
+  Writing nothing with smoothing off missed by 0.15, the last four slots made always by 0.2
+  to 0.4 in scratch streams;
+- the history counts subbands from the range's first, and a header that changes the bands
+  keeps it: starting it afresh missed by 0.064, counting subbands from 0 by 0.51;
+- the first frame after such a header with smoothing on takes its first envelope's levels as
+  history, as at the stream's start (`aac-sbr-noise.md`); with smoothing off that can't show.
+
+**The boost where nothing is made:** a transient envelope in the stream's first six slots, which
+the core doesn't reach yet, makes nothing, as its noise doesn't count (above). Its boost is then
+at the top, 1.58489, not 1: with 1, its gains entering the history missed by 1.2e-3.
 
 ## What doesn't match
 
-- In 8 of the 60 random streams with header changes, frames without SBR data and refused frames,
-  one to three frames around a header that starts the adjustment again differ from ffmpeg's,
-  by 2e-4 to 0.5 of the peak. Each of them combines such a header with a frame reaching past
-  32, a gap or a refused frame; no rule tried explained them.
-- An overflowing level (above) leaves a residue in ffmpeg's band, 2e-3 of the peak in the test.
+- In 2 of the 1,000 random streams with header changes, frames without SBR data and refused
+  frames, frames stepping across time right after one refused for a level below 0, under
+  headers that change the bands, differ by up to 1.0 of the peak: ffmpeg refuses or takes them
+  where the decoder does the other. Some of the refused frame's numbers stay in ffmpeg's rows;
+  keeping all of them fixed these two and broke two others, keeping the envelopes' alone broke
+  three, so which part stays wasn't worked out.
+- Random streams that also move the range's start (crossovers and starts drawn per header)
+  over grids of every class differ in 16 frames of 60 streams, every one a frame of class 2
+  or 3 whose gap's output differs right after headers that narrowed and widened the range.
+  A least-squares readout of ffmpeg's subbands in one such gap found noise in the subband just
+  past a narrower range's end, drawn with that frame's table position and a level an earlier
+  frame left: ffmpeg's buffers hold values one subband past the range that its output never
+  plays until a wider frame's gap shows them. Writing that noise from a per-slot level helped
+  that case and made the set worse (20 of 40), so it isn't followed.
 - Inverse filtering (`bs_invf_mode` 1 to 3) wasn't decoded at this stage: with every band taken
   as mode 0, ffmpeg differed from the first frame with another mode on, by 0.08 to 0.2 of the
   peak in that frame and the next, decaying to 0.01 to 0.04 three frames later in one test.
@@ -208,4 +278,7 @@ mono: 13 frames, 1 channel(s), peak 2.75, ffmpeg said ['No quantized data read f
 pair: 3 frames, 2 channel(s), peak 0.459, ffmpeg said []
 coupled: 3 frames, 2 channel(s), peak 0.465, ffmpeg said []
 ranges: 9 frames, 1 channel(s), peak 0.487, ffmpeg said []
+transitions: 23 frames, 1 channel(s), peak 4.25, ffmpeg said ['No quantized data read for sbr_dequant.', '    Last message repeated 1 times', 'env_facs_q 255 is invalid', 'noise_facs_q 31 is invalid']
+overflow: 4 frames, 1 channel(s), peak 0.0231, ffmpeg said ['envelope scalefactor overflow in dequant', '    Last message repeated 11 times']
+overflow-pair: 4 frames, 2 channel(s), peak 0.0326, ffmpeg said ['envelope scalefactor overflow in dequant', '    Last message repeated 11 times']
 ```
