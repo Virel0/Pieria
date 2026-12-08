@@ -26,12 +26,13 @@ use crate::window::Window;
 /// The most spare buffers of each kind kept for reuse.
 const SPARE: usize = 64;
 
-/// How many bytes of frames make a job: a few frames, so a worker isn't woken for each.
-const JOB_BYTES: usize = 64 * 1024;
+/// How many bytes of frames make a job: a few frames, so a worker isn't woken for each, while
+/// the jobs in hand, about three for each worker, stay small beside the rest of the job.
+const JOB_BYTES: usize = 32 * 1024;
 
 /// How many samples, all channels counted, may make a job at most, past its last frame: a few
 /// frames' worth, so frames that compress well (silence) can't make a job's blocks large.
-const JOB_SAMPLES: usize = 64 * 1024;
+const JOB_SAMPLES: usize = 32 * 1024;
 
 /// Decodes every frame of the FLAC file `file` describes on `threads` threads, as
 /// [`each_block`](crate::each_block) does on one: the same blocks in the same order to `each`,

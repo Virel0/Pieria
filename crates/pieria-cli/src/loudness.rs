@@ -61,10 +61,20 @@ const NOTHING: Loudness = Loudness {
     samples: 0,
 };
 
+/// The most threads loudness takes when `--threads` doesn't say: its measuring runs on the
+/// calling thread and bounds the job, so past 4 threads (which ALAC on 4 cores still gains
+/// from) more decoding threads only cost.
+const MOST_BY_DEFAULT: usize = 4;
+
+/// The threads loudness takes of the `free` ones when `--threads` doesn't say.
+pub(crate) fn by_default(free: Threads) -> Threads {
+    Threads::new(free.get().min(MOST_BY_DEFAULT))
+}
+
 /// Runs the command on its arguments (those after `loudness`). With `--threads` above 1, the
-/// default where the processor has more than one core, the audio is decoded on a thread of its
+/// default unless the machine has no processor free, the audio is decoded on a thread of its
 /// own while the calling thread measures it; `--threads 1` does both on one thread, with the same
-/// result.
+/// result. Without `--threads` it takes the free processors, at most [`MOST_BY_DEFAULT`].
 pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
     let usage = || Failure::new(2, USAGE.trim_end());
     let (threads, args) = match args {
@@ -74,22 +84,23 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
                 .and_then(|s| s.parse().ok())
                 .filter(|&n| n > 0)
                 .ok_or_else(usage)?;
-            (Threads::new(count), rest)
+            (Some(Threads::new(count)), rest)
         }
-        _ => (Threads::default(), args),
+        _ => (None, args),
     };
+    let threads = || threads.unwrap_or_else(|| by_default(Threads::free()));
     match args {
         [flag, files @ ..] if flag == "--album" => match files {
             [] => Err(usage()),
-            _ => album(files, threads),
+            _ => album(files, threads()),
         },
-        [path] => track(path, None, threads),
+        [path] => track(path, None, threads()),
         [path, stream] => {
             let stream = stream
                 .to_str()
                 .and_then(|s| s.parse().ok())
                 .ok_or_else(usage)?;
-            track(path, Some(stream), threads)
+            track(path, Some(stream), threads())
         }
         _ => Err(usage()),
     }

@@ -31,9 +31,35 @@ afterwards. Threads are used in two ways:
   run of them, and the calling thread hands the frames out in order (`ac3-encoder.md`).
 
 How many threads is the host's choice, through `pieria_core::Threads`, beside `Limits`: the
-number of threads that decode at once, 1 to 64. The default is what the processor offers
-(`std::thread::available_parallelism`), at most 4. With 1, no thread is started and the job runs
-as it always has. Every thread count gives the same output, bit for bit, as 1 does, and the same
+number of threads that decode at once, 1 to 64. With 1, no thread is started and the job runs as
+it always has. A host picks one of two counts, or its own:
+
+- **`Threads::default()`, for a host whose own work comes first,** such as an app that plays
+  video while it runs jobs: what the processor offers (`std::thread::available_parallelism`), at
+  most 4, so a job never takes every core from playback and the screen.
+- **`Threads::free()`, for a batch host** such as a library server or the `pieria` command,
+  which uses it when `--threads` isn't given: as many threads as the machine has cores free when
+  the job starts. On Linux it reads three times, 0.1 ms apart, how many threads are runnable
+  (`/proc/loadavg`); if in one read at least none but the caller is, the machine is idle and the
+  job gets every core at once, in about a millisecond. Otherwise it reads the processor time in
+  `/proc/stat` twice, 50 ms apart, and counts the processors that sat idle, to the nearest whole
+  one. Either way the count is at most the machine's cores, not the hardware threads that share
+  them (`/sys/devices/system/cpu/cpuN/topology`, or every processor where that can't be read),
+  at most what `available_parallelism` offers (which follows the process's affinity and a
+  container's quota), and at least 1: an idle machine gives the job every core, a busy one
+  fewer, a full one 1. Where there is no `/proc`, it gives what `default()` does, until there is
+  a measurement for those systems. It reads files, with no `unsafe` code and no crate. The count
+  is decided once, at the start: the workers a job starts stay for the job.
+
+  **Priority is the host's to set,** as only the host knows whether someone is waiting for the
+  job. A host runs background jobs (scans, loudness, conversions) at the lowest priority
+  (`SCHED_IDLE` on Linux, or `nice -n 19`), and jobs a viewer waits on, such as a remux for
+  playback, at normal priority. The kernel then hands the background job only the time nothing
+  else wants, all through the job, including work that starts after it. Priority can't keep the
+  job's threads from sharing cores, caches and clock speed with other work, which is why
+  `free()` counts what's free.
+
+Every thread count gives the same output, bit for bit, as 1 does, and the same
 errors at the same places; tests and a fuzz target compare them.
 
 The rules every threaded job follows:
@@ -63,8 +89,56 @@ writes. ffmpeg runs its demuxer, decoder and output on separate threads even wit
 and decodes several FLAC frames at once by default, so it finished some jobs sooner than Pieria
 while using the same processor time. Threads started per job and joined before returning keep
 the job's lifetime what it was, need no shared state between calls, and let a host that runs
-many jobs at once turn them off. The cap of 4 keeps a single job from taking every core of a
-large machine. Having the calling thread decide, and decode anything in doubt itself, means
-threads can change how fast a result comes, never what it is.
+many jobs at once turn them off. The cap of 4 in `default()` keeps a single job from taking
+every core from an app's playback and screen. Having the calling thread decide, and decode
+anything in doubt itself, means threads can change how fast a result comes, never what it is.
 
-Date: 2026-12-06
+Decided 2026-12-08 (owner): the `pieria` command's default count is dynamic instead of a fixed
+cap of 4: every core when the machine is otherwise idle, fewer when other jobs are running, with
+background jobs at a low priority set by the host. `--threads N` stays an explicit count and
+`--threads 1` strictly one thread. The library's `default()` keeps the cap of 4 for apps that
+embed Pieria, and `free()` keeps it where it can't measure, until a measurement there says
+otherwise. These were measured on an 8-core, 16-thread x86-64 machine, with an x264 encode
+running beside Pieria:
+
+- **The load average can't see a job that just started.** One minute's load read 0.90 while
+  an encode kept 10.3 processors busy; on a 4-core machine it took 36 s to show two busy loops,
+  and still read 0.71 20 s after they stopped.
+- **The count of runnable threads is noisy and counts too many** to say how many processors
+  are free: 6 to 16 for that encode, 21 to 40 with 15 processors busy. It does tell idle from
+  busy at once: every read on the idle machine showed no thread but the reader's, and none
+  under that encode showed fewer than 6 others. `free()` therefore uses it to skip the 50 ms
+  watch, which otherwise made a silence search on 5 minutes of audio take 72 ms instead of
+  23 ms, slower than ffmpeg's 48 ms. It takes the fewest of its three reads: on a 4-core
+  desktop, where a system daemon wakes as each program starts, asking every read to be idle
+  sent 8 of 40 starts to the watch, and the fewest sent none.
+- **CPU pressure (PSI) stays at 0 until the processors are oversubscribed,** so it can't say
+  how many are free.
+- **Busy processors from `/proc/stat` over 50 ms are accurate:** 9.4 to 11.3 for the 10.3, 15.0
+  to 15.2 for 15, and 0.0 to 0.2 when idle.
+- **A lower priority helps only when the machine is full.** With three encodes using 14.7 of
+  16 processors, a 16-thread conversion slowed them by 20 % at normal priority, 7.5 % at
+  `nice 19` and 4.7 % at `SCHED_IDLE` (4 threads at normal priority: 8 %).
+- **Fewer threads help when other work leaves processors idle.** One encode used 10.3 of 16.
+  The same conversion slowed it by 42 % at 16 threads, whatever the priority, and by 23 % at 4
+  threads. Threads on idle processors share cores, caches and clock speed with the encode, and
+  no scheduler priority arbitrates those. Counting the free processors keeps the job off them.
+- **Loudness stops gaining at 4 threads,** as its measuring on the calling thread bounds it, so
+  the command's `loudness` takes at most 4 when `--threads` doesn't say. On the 4-core machine
+  ALAC loudness took 1102 ms on 4 threads against 1208 ms on 2 and 1218 ms on 8; FLAC took
+  1051 ms on 2, 4 or 8. On the 16-processor machine 2, 4 and 8 threads came within the runs'
+  spread (ALAC 348 ms to 352 ms, FLAC 320 ms to 326 ms), and 8 held 14 MiB against 4's 11 MiB.
+- **Hardware threads past one per core don't pay.** On the idle machine, 8 threads matched or
+  beat 16: the MP3 encode took 538 ms on 8 (2.04 s of processor time) and 675 ms on 16
+  (2.77 s); the ALAC encode 149 ms and 159 ms; E-AC-3 133 ms on both; loudness, which gains
+  nothing past 2 threads, within the runs' spread. So `free()` stops at the cores.
+- **More threads hold more memory, which is bounded to stay under ffmpeg's.** The ALAC
+  conversion of a FLAC file first peaked at 19 MiB on 8 threads, past ffmpeg's 18 MiB, as two
+  parts grew with the threads. The encoder held 8 frames' samples for each thread; it now holds
+  32 frames at most, whatever the threads, which saved 1.4 MiB. The FLAC decoder's jobs, about
+  three in hand for each worker, held 64 KiB of frames each; 32 KiB jobs saved 2.1 MiB more.
+  It now peaks at 15 MiB, at the same speed on both machines. Smaller hand-over batches from the
+  decoding thread saved memory too, but slowed E-AC-3 encoding by 6 % to 10 % on the 4-core
+  machine, so they stay at 1 MiB.
+
+Date: 2026-12-08

@@ -31,6 +31,11 @@ pub const FRAME_LENGTH: u32 = 4096;
 /// threads costs little beside the work.
 const PER_THREAD: usize = 8;
 
+/// The most frames in a batch, unless there are more threads: past 4 threads each gets fewer
+/// than [`PER_THREAD`], so the batch's samples (32 KiB a stereo frame) and its frames
+/// don't grow with the threads, and peak memory stays under ffmpeg's.
+const MOST_PER_BATCH: usize = 32;
+
 /// What to encode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
@@ -125,7 +130,11 @@ impl Encoder {
     ) -> Result<Self, Error> {
         settings.check()?;
         let threads = threads.get();
-        let batch = if threads > 1 { threads * PER_THREAD } else { 1 };
+        let batch = if threads > 1 {
+            (threads * PER_THREAD).min(MOST_PER_BATCH.max(threads))
+        } else {
+            1
+        };
         let frame = u64::from(settings.frame_length);
         let channels = u64::from(settings.channels);
         // The pending frames; for each thread two channels' high bits, low bits, residuals and

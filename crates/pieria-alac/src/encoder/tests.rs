@@ -207,3 +207,15 @@ fn threads_give_the_same_frames() {
         }
     }
 }
+
+#[test]
+fn eight_threads_of_stereo_ask_for_under_4_mib() {
+    // The batch and the workers' room grow with the threads; on 8 they stay small enough that
+    // a conversion's peak memory stays under ffmpeg's.
+    let limits = Limits {
+        max_allocation: 4 << 20,
+        ..Limits::default()
+    };
+    let settings = Settings::new(44_100, 2, 16);
+    assert!(Encoder::with_threads(settings, Threads::new(8), &limits).is_ok());
+}
