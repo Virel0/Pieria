@@ -68,6 +68,7 @@ impl Fft {
 
     /// [`Fft::run`] on data that has had its first two stages already, as the inverse MDCT
     /// does along with its first rotation.
+    #[inline(always)]
     pub(crate) fn run_after_first_two(&self, re: &mut [f32], im: &mut [f32]) {
         for pass in &self.passes {
             match pass {
@@ -139,6 +140,7 @@ pub(crate) fn fours_mut(v: &mut [f32]) -> &mut [Lanes] {
     v.as_chunks_mut::<4>().0
 }
 
+#[inline(always)]
 fn radix2(re: &mut [f32], im: &mut [f32], s: usize, w: &(Vec<f32>, Vec<f32>)) {
     let half = s / 2;
     let pairs = fours(&w.0).iter().zip(fours(&w.1));
@@ -160,6 +162,7 @@ fn radix2(re: &mut [f32], im: &mut [f32], s: usize, w: &(Vec<f32>, Vec<f32>)) {
 /// Two stages at once on each block of `s`: its quarters x0 to x3 at each j take the stage of
 /// size s/2 (twiddle w2 = e^(2πi 2j/s)), then the stage of size s (w1 = e^(2πi j/s) for the
 /// first and third quarters, w1 times i for the second and fourth).
+#[inline(always)]
 fn radix4(
     re: &mut [f32],
     im: &mut [f32],

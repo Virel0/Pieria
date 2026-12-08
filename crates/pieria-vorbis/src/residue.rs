@@ -86,6 +86,7 @@ impl Residue {
     /// Decodes the residue of the channels `vectors` holds, each `n` values long and zeroed
     /// before, skipping those `skip` marks (Vorbis I, 8.6.2). The packet ending stops the decode
     /// with what has been read, as the specification says.
+    #[inline(always)]
     pub(crate) fn decode(
         &self,
         b: &mut Bits<'_>,
@@ -114,6 +115,7 @@ impl Residue {
         clippy::too_many_arguments,
         reason = "the decode's own state, passed down once"
     )]
+    #[inline(always)]
     fn decode_vectors(
         &self,
         b: &mut Bits<'_>,
@@ -179,6 +181,7 @@ impl Residue {
     }
 
     /// Adds one partition's vectors into channel `ch` from `offset`, or says the packet ended.
+    #[inline(always)]
     fn partition(
         &self,
         b: &mut Bits<'_>,
