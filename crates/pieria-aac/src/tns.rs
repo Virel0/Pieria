@@ -123,32 +123,54 @@ fn read_filter(
     Ok(filter)
 }
 
-/// The predictor coefficients of reflection coefficients `k`, by the step-up recursion.
-fn predictor(k: &[f32]) -> Vec<f32> {
-    let mut a: Vec<f32> = Vec::with_capacity(k.len());
-    for (m, &km) in k.iter().enumerate() {
-        let before = a.clone();
-        for (i, ai) in a.iter_mut().enumerate() {
+/// A filter's predictor coefficients: the first `order` of `a`.
+#[derive(Debug, Clone, Copy)]
+struct Predictor {
+    a: [f32; MAX_ORDER],
+    order: usize,
+}
+
+impl std::ops::Deref for Predictor {
+    type Target = [f32];
+
+    fn deref(&self) -> &[f32] {
+        self.a.get(..self.order).unwrap_or_default()
+    }
+}
+
+/// The predictor coefficients of reflection coefficients `k` (at most [`MAX_ORDER`]), by the
+/// step-up recursion.
+fn predictor(k: &[f32]) -> Predictor {
+    let mut p = Predictor {
+        a: [0.0; MAX_ORDER],
+        order: 0,
+    };
+    for &km in k.iter().take(MAX_ORDER) {
+        let m = p.order;
+        let before = p.a;
+        for (i, ai) in p.a.iter_mut().take(m).enumerate() {
             *ai += km * before.get(m - 1 - i).copied().unwrap_or(0.0);
         }
-        a.push(km);
+        if let Some(am) = p.a.get_mut(m) {
+            *am = km;
+        }
+        p.order += 1;
     }
-    a
+    p
 }
 
 /// The all-pole filter y[n] = x[n] - a1 y[n-1] - ... over `lines`, up them or down.
 fn run(lines: &mut [f32], a: &[f32], down: bool) {
+    // The outputs before, newest first: shifted whole, a fixed copy the compiler keeps inline,
+    // where a shift by the order's length called the C library's memmove for every line.
     let mut history = [0.0f32; MAX_ORDER];
-    let order = a.len();
     let mut step = |x: &mut f32| {
         let mut y = *x;
         for (ai, h) in a.iter().zip(&history) {
             y -= ai * h;
         }
-        history.copy_within(0..order.saturating_sub(1), 1);
-        if let Some(h) = history.first_mut() {
-            *h = y;
-        }
+        let [h0, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, _] = history;
+        history = [y, h0, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10];
         *x = y;
     };
     if down {
