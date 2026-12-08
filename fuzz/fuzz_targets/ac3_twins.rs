@@ -2,7 +2,9 @@
 //! they agree, bit for bit: the inverse transform of coefficients and a delay the bytes give,
 //! long and short; and mantissas read from the bytes with the bit allocation pointers,
 //! exponents, bins and dither they pick, every value and error alike. Where the processor
-//! lacks the instructions, only the twin runs.
+//! lacks the instructions, only the twin runs. A NaN equals any NaN: which NaN an operation on
+//! two of them gives depends on the order of its operands, which the compiler may swap, and no
+//! coefficient the decoder makes is NaN.
 
 #![no_main]
 
@@ -10,6 +12,14 @@ use libfuzzer_sys::fuzz_target;
 use pieria_ac3::twins;
 
 const BINS: usize = 256;
+
+/// Whether `a` and `b` hold the same bits, a NaN matching any NaN.
+fn same(a: &[f32], b: &[f32]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(x, y)| x.to_bits() == y.to_bits() || x.is_nan() && y.is_nan())
+}
 
 fuzz_target!(|data: &[u8]| {
     let Some((&[flags, start, span, skip], rest)) = data.split_first_chunk::<4>() else {
@@ -23,9 +33,7 @@ fuzz_target!(|data: &[u8]| {
         let delay: [f32; BINS] = std::array::from_fn(|_| words.next().unwrap_or(0.0));
         let (wide, twin) = twins::imdct(&x, flags & 2 == 2, &delay);
         if let Some(wide) = wide {
-            let bits = |v: &[f32]| v.iter().map(|f| f.to_bits()).collect::<Vec<_>>();
-            assert_eq!(bits(&wide.0), bits(&twin.0));
-            assert_eq!(bits(&wide.1), bits(&twin.1));
+            assert!(same(&wide.0, &twin.0) && same(&wide.1, &twin.1));
         }
         return;
     }

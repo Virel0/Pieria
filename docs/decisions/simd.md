@@ -22,7 +22,9 @@ shows a gain, and only under these rules:
   `#[target_feature]` function. The compiler neither reorders floating-point arithmetic nor
   fuses a multiplication with an addition unless asked, so such code gives the twin's bits
   exactly, floats included, and its tests and fuzz target compare them so; FMA, which would
-  change them, is not enabled for it.
+  change them, is not enabled for it. Which NaN an operation on two NaNs gives depends on the
+  order of its operands, which the compiler may swap between the two builds. Decided 2026-12-08
+  (owner): any NaN equals any NaN; every other value bit for bit.
 - **Exact where the scalar code is:** integer code gives the same numbers as its twin, which
   may need conditions (sums known to fit their lanes); those are worked out, documented, and
   tested at their edges.
