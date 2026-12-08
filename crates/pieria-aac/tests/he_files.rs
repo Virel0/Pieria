@@ -215,24 +215,74 @@ fn a_mono_core_stays_mono_where_the_config_says_no_parametric_stereo() {
 }
 
 #[test]
-fn parametric_stereo_is_refused() {
-    let data = read("at-hev2-stereo-44k-sine.aac");
+fn parametric_stereo_matches_ffmpeg() {
+    let name = "at-hev2-stereo-44k-sine";
+    let data = read(&format!("{name}.aac"));
     let v2 = frames(&data);
     // Its frames' SBR data carries parametric stereo, from the first.
     let (h, first) = v2[0];
     let found = extensions(h.sample_rate, h.channel_configuration, first).unwrap();
     assert_eq!((found.sbr, found.parametric_stereo), (true, Some(true)));
     let mut decoder = Decoder::from_adts(&h).unwrap();
-    for (_, frame) in &v2 {
-        assert!(matches!(
-            decoder.decode(frame),
-            Err(Error::Unsupported { .. })
-        ));
+    let (shapes, ours) = run(v2.len(), |i| block(&mut decoder, v2[i].1));
+    assert!(shapes.iter().all(|s| *s == (44_100, 2, 2048)));
+    assert!(ours.chunks(2).any(|p| p[0] != p[1]));
+    let largest = against_ffmpeg(name, &ours);
+    assert!(largest <= BOUND, "{largest}");
+    // The same behind a config of the core alone, the sync extensions with parametric
+    // stereo's flag set, and HE-AACv2's explicit form (object type 29).
+    for asc in [
+        config(&[(2, 5), (7, 4), (1, 4), (0, 3)]),
+        config(&[
+            (2, 5),
+            (7, 4),
+            (1, 4),
+            (0, 3),
+            (0x2B7, 11),
+            (5, 5),
+            (1, 1),
+            (4, 4),
+            (0x548, 11),
+            (1, 1),
+        ]),
+        config(&[(29, 5), (7, 4), (1, 4), (4, 4), (2, 5), (0, 3)]),
+    ] {
+        let mut decoder =
+            Decoder::from_config(&parse_audio_specific_config(&asc).unwrap()).unwrap();
+        let (_, same) = run(v2.len(), |i| block(&mut decoder, v2[i].1));
+        assert!(same == ours, "{asc:02x?}");
     }
-    // HE-AACv2's configs are refused from the start.
-    let asc = config(&[(29, 5), (7, 4), (1, 4), (4, 4), (2, 5), (0, 3)]);
-    let refused = Decoder::from_config(&parse_audio_specific_config(&asc).unwrap());
-    assert!(matches!(refused, Err(Error::Unsupported { .. })));
+    // Behind a config whose parametric stereo flag is clear, one channel, as ffmpeg gives it.
+    let asc = config(&[
+        (2, 5),
+        (7, 4),
+        (1, 4),
+        (0, 3),
+        (0x2B7, 11),
+        (5, 5),
+        (1, 1),
+        (4, 4),
+        (0x548, 11),
+        (0, 1),
+    ]);
+    let mut decoder = Decoder::from_config(&parse_audio_specific_config(&asc).unwrap()).unwrap();
+    let (shapes, mono) = run(v2.len(), |i| block(&mut decoder, v2[i].1));
+    assert!(shapes.iter().all(|s| *s == (44_100, 1, 2048)));
+    // ffmpeg's decode behind the same config, every fourth sample.
+    let want: Vec<f32> = read(&format!("{name}-ps0-ffmpeg.f32"))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| f32::from_le_bytes(*b))
+        .collect();
+    let ours: Vec<f32> = mono.iter().step_by(4).copied().collect();
+    assert_eq!(ours.len(), want.len());
+    let peak = want.iter().fold(0.0f32, |p, v| p.max(v.abs()));
+    let largest = ours
+        .iter()
+        .zip(&want)
+        .fold(0.0f32, |d, (a, b)| d.max((a - b).abs()));
+    assert!(peak > 0.1 && largest <= BOUND * peak, "{largest} of {peak}");
     // HE-AAC's mono file carries none.
     let data = read("at-he-mono-44k-chirp.aac");
     let (h, first) = frames(&data)[0];
@@ -268,11 +318,11 @@ fn a_first_frame_without_sbr_leaves_it_off() {
 }
 
 #[test]
-fn parametric_stereo_found_mid_stream_refuses_the_rest() {
+fn parametric_stereo_found_mid_stream_turns_stereo() {
     // AudioToolbox's HE-AACv2 file entered at its fourth frame, past its SBR headers: its SBR
     // data can't be read without one, so the frames give two channels the same, as ffmpeg
-    // gives them, at the rate they started with. A header frame after them shows parametric
-    // stereo, and that frame and every one after are refused; the rate stays what it was.
+    // gives them, at the rate they started with. Header frames after them carry parametric
+    // stereo, and the channels part from there, at the same rate.
     let data = read("at-hev2-stereo-44k-sine.aac");
     let v2 = frames(&data);
     let mut decoder = Decoder::from_adts(&v2[3].0).unwrap();
@@ -281,11 +331,13 @@ fn parametric_stereo_found_mid_stream_refuses_the_rest() {
         assert_eq!((b.sample_rate, b.channels, b.len), (44_100, 2, 2048));
         assert!(b.samples[..2048] == b.samples[2048..]);
     }
-    for (_, frame) in v2[..3].iter().chain(&v2[3..]) {
-        assert!(matches!(
-            decoder.decode(frame),
-            Err(Error::Unsupported { .. })
-        ));
-        assert_eq!(decoder.output_rate(), Some(44_100));
+    let mut parted = false;
+    for (_, frame) in &v2 {
+        let b = decoder.decode(frame).unwrap();
+        assert_eq!((b.sample_rate, b.channels, b.len), (44_100, 2, 2048));
+        parted |= b.samples[..2048] != b.samples[2048..];
     }
+    assert!(parted);
+    assert_eq!(decoder.output_rate(), Some(44_100));
+    assert_eq!(decoder.refusal(), None);
 }

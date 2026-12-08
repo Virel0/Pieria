@@ -64,11 +64,10 @@ impl Decoder {
     /// configuration 1 or 2, whose fill elements' place for more channels wasn't observed.
     /// Each frame gives 2048 samples a channel at twice the core's rate; one without SBR data
     /// gives the core alone at that rate (`docs/decisions/aac-sbr-decode.md`). A mono core
-    /// gives two channels, the same, as ffmpeg gives it. One whose SBR data carries parametric
-    /// stereo (HE-AACv2), which isn't decoded, is refused from the first frame that shows it,
-    /// which needs an SBR header to be read: a stream entered between headers gives two
-    /// channels the same until then, as ffmpeg does until parametric stereo's own data starts
-    /// (`docs/observations/aac-he-signalling.md`).
+    /// gives two channels: the same, as ffmpeg gives them, until its SBR data carries
+    /// parametric stereo (HE-AACv2), which makes them from then on
+    /// (`docs/decisions/aac-ps-decode.md`). Its data needs an SBR header to be read, so a
+    /// stream entered between headers gives two channels the same until one, as ffmpeg does.
     pub fn new_sbr(sample_rate: u32, configuration: u8) -> Result<Self, Error> {
         let mut out = Self::new(sample_rate, configuration)?;
         out.start_sbr(configuration == 1)?;
@@ -77,14 +76,12 @@ impl Decoder {
 
     /// A decoder for the stream an AudioSpecificConfig describes (MP4's `esds`, Matroska's
     /// codec private data). Its SBR, as ffmpeg takes it: decoded when the config signals it
-    /// (a mono core then gives two channels unless the config's parametric stereo extension
-    /// says there's none), stepped over when the config says there's none, and otherwise
-    /// decoded if the first frame carries it. Refused: parametric stereo (HE-AACv2), SBR to a
-    /// rate other than twice the core's, and object types other than AAC LC.
+    /// (a mono core then gives two channels, with parametric stereo where its data carries
+    /// it, unless the config's parametric stereo extension says there's none: then one, the
+    /// data stepped over, as ffmpeg gives it), stepped over when the config says there's none,
+    /// and otherwise decoded if the first frame carries it. Refused: SBR to a rate other than
+    /// twice the core's, and object types other than AAC LC.
     pub fn from_config(config: &AacConfig) -> Result<Self, Error> {
-        if config.ps {
-            return Err(unsupported("HE-AACv2's parametric stereo"));
-        }
         if config.object_type != 2 {
             return Err(unsupported("an AAC object type other than LC"));
         }
@@ -94,7 +91,7 @@ impl Decoder {
                 if config.sbr_sample_rate != config.sample_rate.checked_mul(2) {
                     return Err(unsupported("SBR to a rate other than twice the core's"));
                 }
-                out.start_sbr(out.configuration == 1 && !config.ps_extension)?;
+                out.start_sbr(out.configuration == 1 && (config.ps || !config.ps_extension))?;
             }
             Some(false) => out.signal = Signal::Ignore,
             None => out.signal = Signal::FirstFrame,
@@ -125,7 +122,11 @@ impl Decoder {
             .iter()
             .position(|&r| r == self.sample_rate)
             .unwrap_or_default();
-        self.with_sbr = Some(sbr::Element::new(index, self.configuration == 2));
+        self.with_sbr = Some(if stereo {
+            sbr::Element::new_stereo(index)
+        } else {
+            sbr::Element::new(index, self.configuration == 2)
+        });
         self.stereo = stereo;
         let channels = usize::from(self.configuration) + usize::from(stereo);
         self.sbr_out = vec![0.0; channels * OUTPUT];

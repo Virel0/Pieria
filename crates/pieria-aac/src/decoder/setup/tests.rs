@@ -92,16 +92,15 @@ fn what_the_config_signals() {
     // ffmpeg's LC: SBR said to be absent, so SBR data is stepped over.
     let mut d = Decoder::from_config(&config(&[0x11, 0x88, 0x56, 0xE5, 0x00])).unwrap();
     assert_eq!(shape(&mut d, &frame(1, true)), Ok((48_000, 1, 1024)));
-    // SBR to the core's own rate, which wasn't measured, and parametric stereo: refused.
-    for bytes in [
-        &[0x13, 0x10, 0x56, 0xE5, 0xB0][..],
-        &[0x13, 0x08, 0x56, 0xE5, 0x9D, 0x48, 0x80],
-    ] {
-        assert!(matches!(
-            Decoder::from_config(&config(bytes)),
-            Err(Error::Unsupported { .. })
-        ));
-    }
+    // SBR to the core's own rate, which wasn't measured: refused.
+    assert!(matches!(
+        Decoder::from_config(&config(&[0x13, 0x10, 0x56, 0xE5, 0xB0])),
+        Err(Error::Unsupported { .. })
+    ));
+    // Parametric stereo signalled: a mono core at 24000, two channels at 48000.
+    let mut d = Decoder::from_config(&config(&[0x13, 0x08, 0x56, 0xE5, 0x9D, 0x48, 0x80])).unwrap();
+    assert_eq!(d.output_rate(), Some(48_000));
+    assert_eq!(shape(&mut d, &frame(1, true)), Ok((48_000, 2, 2048)));
 }
 
 #[test]

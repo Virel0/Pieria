@@ -7,15 +7,14 @@ data, the core alone for the whole stream if it doesn't. `Decoder::output_rate` 
 once known, and each block gives its own rate and length: 2048 samples a channel at twice the
 core's rate with SBR.
 
-A mono core with SBR decodes to two channels, the same, as ffmpeg decodes it, unless the config
-carries parametric stereo's extension with its flag clear (`AacConfig::ps_extension`). These
-are refused as unsupported: parametric stereo, whether the config signals it or a single
-channel's SBR data carries it; SBR to a rate other than twice the core's; and SBR with more
-than two channels. SBR data shows parametric stereo only once a header lets it be read, so a
-stream entered between headers decodes until then, two channels the same, as ffmpeg gives
-them; from that frame on every frame is refused, and a caller ends the stream with that error.
-The rate and channels of the blocks never change within a stream: `output_rate` keeps the rate
-of the blocks already given after a refusal.
+A mono core with SBR decodes to two channels, as ffmpeg decodes it, unless the config carries
+parametric stereo's extension with its flag clear (`AacConfig::ps_extension`): the same in both
+until its SBR data carries parametric stereo, which makes them from then on
+(`aac-ps-decode.md`). SBR data shows parametric stereo only once a header lets it be read, so a
+stream entered between headers gives two channels the same until then, as ffmpeg gives them.
+These are refused as unsupported: SBR to a rate other than twice the core's, and SBR with more
+than two channels. The rate and channels of the blocks never change within a stream:
+`output_rate` keeps the rate of the blocks already given after a refusal.
 
 Until `pieria-audio` follows SBR's rate and channels in its trimming and speakers, it refuses
 every AAC stream whose decoder decodes SBR, whatever the probe reported: at the start when the
@@ -46,8 +45,6 @@ Why: Melete's jobs ran on ffmpeg, so a stream must decode to the same rate, leng
 as there, and nearly the same samples. AudioToolbox's four HE-AAC test files decode within 3.2e-6
 of ffmpeg's peak, in ADTS and behind every config form. The two profile differences report what
 the stream holds instead of what ffmpeg assumes before decoding it. The delayed core needs SBR
-in a mode no file was seen to use, for streams no encoder was seen to write. Parametric stereo
-is the next change: until then a stream that carries it is refused rather than decoded to the
-wrong channels.
+in a mode no file was seen to use, for streams no encoder was seen to write.
 
 Date: 2026-12-07

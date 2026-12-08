@@ -54,7 +54,7 @@ fn decode(name: &str, stream: Option<usize>) -> Result<(Decoded, u64), Error> {
 #[test]
 fn decodes_as_many_samples_as_ffmpeg_from_every_container_and_codec() {
     let files = reference();
-    assert_eq!(files.len(), 64);
+    assert_eq!(files.len(), 69);
     for (name, expected) in files {
         let (decoded, counted) = decode(&name, None).unwrap();
         assert_eq!((decoded.samples, counted), (expected, expected), "{name}");
@@ -161,12 +161,8 @@ fn stops_when_asked() {
 
 #[test]
 fn refuses_what_it_doesnt_decode_as_unsupported() {
-    // HE-AACv2; PCM in MP4's own sample entry; a stream a file doesn't have.
-    for (name, stream) in [
-        ("aac-hev2.m4a", None),
-        ("pcm.mp4", None),
-        ("flac.flac", Some(1)),
-    ] {
+    // PCM in MP4's own sample entry; a stream a file doesn't have.
+    for (name, stream) in [("pcm.mp4", None), ("flac.flac", Some(1))] {
         let refused = decode(name, stream).unwrap_err();
         assert!(
             matches!(refused, Error::Unsupported { .. }),

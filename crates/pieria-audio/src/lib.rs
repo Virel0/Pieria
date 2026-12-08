@@ -25,8 +25,8 @@
 //! - FLAC in Ogg, through `pieria-flac` too.
 //!
 //! Anything else is refused as [`Error::Unsupported`], so a host can hand the file to another
-//! tool: other codecs, HE-AACv2, DTS with extensions to its core, which ffmpeg decodes to other audio,
-//! and Blu-ray LPCM 7.1, whose channel order wasn't observed. Audio is cut as ffmpeg cuts what
+//! tool: other codecs, DTS with extensions to its core, which ffmpeg decodes to other audio, and
+//! Blu-ray LPCM 7.1, whose channel order wasn't observed. Audio is cut as ffmpeg cuts what
 //! it decodes: Matroska's codec delay and an MP4 edit list's start are dropped, and an edit
 //! list's end ends the stream; Opus drops its header's pre-skip where the container doesn't say
 //! where its audio starts. `docs/decisions/audio-decoding.md` says why, and
@@ -140,9 +140,8 @@ fn decode<S: Source + Sync + ?Sized>(
         | Codec::Alac
         | Codec::WavPack => true,
         Codec::Dts => audio.profile.is_none_or(|p| p == AudioProfile::Dts),
-        // HE-AACv2's parametric stereo isn't decoded: the decoder refuses a config that
-        // signals it and SBR data that carries it, which ends the job. A probe calling a
-        // stream HE-AACv2 may only have named it as ffprobe does, without seeing its data.
+        // AAC LC, HE-AAC and HE-AACv2 (parametric stereo) all decode; what the decoder
+        // refuses, SBR with more than two channels, ends the job.
         Codec::Aac => audio.profile.is_none_or(|p| {
             matches!(
                 p,

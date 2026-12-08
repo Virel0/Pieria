@@ -66,8 +66,9 @@ ID 2 marks parametric stereo.
 Only frames with an SBR header can be read, so that's where parametric stereo first shows. A
 3-second HE-AACv2 stream from the same encoder carries headers in frames 0, 1, 23, 44 and 65.
 Entered at frame 3, ffmpeg gives its two channels the same until frame 43, 20 frames past the
-next header, and stereo from there. Until frame 23 Pieria's two channels match ffmpeg's within
-8.6e-7 of the peak; from there it refuses the stream. AudioToolbox's mono HE-AAC test file,
+next header, and stereo from there. Pieria's two channels match ffmpeg's within 6.7e-6 of the
+peak over the whole stream (`aac-ps-decode.md`); before parametric stereo was decoded, they
+matched within 8.6e-7 until frame 23, and the stream was refused from there. AudioToolbox's mono HE-AAC test file,
 entered at its second frame, has no header at all: ffprobe calls it HE-AACv2 at 44100 Hz, and
 Pieria's decode matches ffmpeg's within 1.1e-6.
 

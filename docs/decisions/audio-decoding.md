@@ -63,9 +63,9 @@ frame that doesn't decode is stepped over, as ffmpeg steps over it: a container'
 a raw stream's one byte at a time until a frame decodes; a stream in which no frame decodes is
 an error, and what Pieria doesn't decode stops the stream as unsupported. In a raw stream a
 frame that looks unsupported is stepped over too, as the scan for the next frame meets false
-syncs and broken frames that look so; but a decoder's refusal of the whole stream, as HE-AACv2's
-parametric stereo found after SBR started, ends it there as everywhere, so it never comes out
-shorter instead.
+syncs and broken frames that look so; but a decoder's refusal of the whole stream, as SBR with
+more than two channels found at the first frame, ends it there as everywhere, so it never comes
+out shorter instead.
 
 Speakers come from the stream where it gives them: AC-3's and DTS's channel locations, a WAV
 file's channel mask, FLAC's default order, AIFF's for one to three channels, and Blu-ray LPCM's

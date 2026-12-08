@@ -111,9 +111,15 @@ make aac-he.aac 0.5 44100 stereo "$stereo" -c:a aac_at -profile:a 4 -b:a 32k
 make aac-he.m4a 0.5 44100 stereo "$stereo" -c:a aac_at -profile:a 4 -b:a 32k
 make aac-he.mka 0.5 44100 stereo "$stereo" -c:a aac_at -profile:a 4 -b:a 32k
 make aac-he-mono.ts 0.5 44100 mono "$(tone 440 0.5)" -c:a aac_at -profile:a 4 -b:a 32k
+# HE-AACv2 (a mono core with SBR and parametric stereo) from the same encoder: raw, in MP4,
+# Matroska and a transport stream.
+make aac-hev2.aac 0.5 44100 stereo "$stereo" -c:a aac_at -profile:a 28 -b:a 24k
+make aac-hev2.m4a 0.5 44100 stereo "$stereo" -c:a aac_at -profile:a 28 -b:a 24k
+make aac-hev2.mka 0.5 44100 stereo "$stereo" -c:a aac_at -profile:a 28 -b:a 24k
+make aac-hev2.ts 0.5 44100 stereo "$stereo" -c:a aac_at -profile:a 28 -b:a 24k
 # AAC from Apple's own encoder and MP4 writer (afconvert), which notes the encoder's priming
-# and padding in an iTunSMPB item instead of an edit list: LC, and HE-AAC in stereo and with a
-# mono core. Made again, they differ only in their creation times.
+# and padding in an iTunSMPB item instead of an edit list: LC, HE-AAC in stereo and with a
+# mono core, and HE-AACv2. Made again, they differ only in their creation times.
 apple() {
   target=$1 source_rate=$2 source_layout=$3 source_exprs=$4
   shift 4
@@ -124,6 +130,7 @@ apple() {
 apple aac-apple-lc.m4a 44100 stereo "$stereo" -d aac@44100 -b 96000
 apple aac-apple-he.m4a 48000 stereo "$stereo" -d aach -b 48000
 apple aac-apple-he-mono.m4a 44100 mono "$(tone 440 0.5)" -d aach -b 32000
+apple aac-apple-hev2.m4a 44100 stereo "$stereo" -d aacp -b 32000
 # Apple's LC again, as ffmpeg copies it: fragmented, and twice in one movie. ffmpeg writes edit
 # lists and no note, so the script below takes the edit lists out and puts Apple's note back:
 # after the second track, which ffmpeg trims by it and leaves the first alone, and in the
@@ -154,9 +161,9 @@ for name in sys.argv[2:]:
         out += atom(kind, body)
     open(name, "wb").write(out)
 PY
-# What Pieria doesn't decode, HE-AACv2 (parametric stereo), and PCM in MP4's own sample entry:
-# refused.
-make aac-hev2.m4a 0.5 44100 stereo "$stereo" -c:a aac_at -profile:a 28 -b:a 24k
+# What Pieria doesn't decode, PCM in MP4's own sample entry and HE-AAC (SBR) with more than two
+# channels: refused.
+make aac-he-5.1.aac 0.5 48000 5.1 "$surround" -c:a aac_at -profile:a 4 -b:a 96k
 make pcm.mp4 0.5 8000 stereo "$stereo" -c:a pcm_s16le
 
 # One line per file Pieria decodes: its name; the samples per channel ffmpeg decodes, which
@@ -168,8 +175,8 @@ for file in flac.flac flac.mka flac.mp4 pcm.wav pcm-rf64.wav pcm.aiff pcm-float.
   eac3.mka eac3.mp4 eac3.ts dts.dts dts.mka dts.mp4 dts.ts vorbis.ogg vorbis.mka flac.oga \
   mp3.mp3 mp3.mka mp3.mp4 mp3.ts mp3-22k.ts mp2.mp2 mp2.mka mp2.mp4 mp2.ts aac.aac aac.m4a aac-apple.m4a aac.mka aac.ts \
   aac-he.aac aac-he.m4a aac-he.mka aac-he-mono.ts aac-apple-lc.m4a aac-apple-he.m4a \
-  aac-apple-he-mono.m4a aac-apple-lc-frag.m4a aac-apple-lc-two.m4a \
-  alac.m4a alac.mka alac-apple.m4a wavpack.wv wavpack.mka wavpack-float.wv opus.opus opus.mka \
+  aac-apple-he-mono.m4a aac-apple-lc-frag.m4a aac-apple-lc-two.m4a aac-hev2.aac aac-hev2.m4a \
+  aac-hev2.mka aac-hev2.ts aac-apple-hev2.m4a alac.m4a alac.mka alac-apple.m4a wavpack.wv wavpack.mka wavpack-float.wv opus.opus opus.mka \
   opus.mp4 opus.webm opus-5.1.opus opus-5.1.ts opus-255.mka opus-255-four.opus; do
   samples=$(ffmpeg -hide_banner -loglevel error -i "$file" -map 0:a:0 -f s32le - | wc -c)
   channels=$(ffprobe -v error -select_streams a:0 -show_entries stream=channels -of default=nw=1:nk=1 "$file" | head -n 1)
@@ -183,14 +190,15 @@ for file in flac.flac flac.mka flac.mp4 pcm.wav pcm-rf64.wav pcm.aiff pcm-float.
   echo "$file $((samples / 4 / channels)) $ebur128" >> reference.txt
 done
 
-# The HE-AAC files and Apple's LC as ffmpeg decodes them, for comparing samples: one line per
+# The HE-AAC and HE-AACv2 files and Apple's LC as ffmpeg decodes them, for comparing samples: one line per
 # file and channel, its rate, its samples per channel, their RMS and 48 of them taken evenly
 # from first to last.
 python3 - <<'PY'
 import array, math, subprocess, sys
 lines = []
 for name in ["aac-he.aac", "aac-he.m4a", "aac-he.mka", "aac-he-mono.ts", "aac-apple-lc.m4a",
-             "aac-apple-he.m4a", "aac-apple-he-mono.m4a"]:
+             "aac-apple-he.m4a", "aac-apple-he-mono.m4a", "aac-hev2.aac", "aac-hev2.m4a",
+             "aac-hev2.mka", "aac-hev2.ts", "aac-apple-hev2.m4a"]:
     def probe(field):
         return int(subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0",
                                    "-show_entries", "stream=" + field, "-of",

@@ -2,7 +2,7 @@
 
 - HE-AAC decodes end to end: `pieria_aac::Decoder` finds SBR in an AudioSpecificConfig, in
   ADTS and in the first frame, as ffmpeg does, and gives blocks at twice the core's rate. A mono
-  core decodes to two channels, as in ffmpeg. HE-AACv2's parametric stereo is still refused.
+  core decodes to two channels, as in ffmpeg.
   AudioToolbox's HE-AAC test files decode within 3.2e-6 of ffmpeg's output. The audio jobs
   still refuse HE-AAC, now also where the probe can't tell it and in raw ADTS files.
 

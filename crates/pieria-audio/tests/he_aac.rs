@@ -1,7 +1,7 @@
-//! HE-AAC through the audio jobs, against ffmpeg's decode of the same files: the rate, the
-//! samples per channel, the channels and their speakers, and the samples. `tests/files/make.sh`
-//! made the files and `aac-he.txt`; `pieria-aac`'s test files and ffmpeg's whole decodes of them
-//! give a sample-by-sample check in MP4, Matroska and ADTS.
+//! HE-AAC and HE-AACv2 through the audio jobs, against ffmpeg's decode of the same files: the
+//! rate, the samples per channel, the channels and their speakers, and the samples.
+//! `tests/files/make.sh` made the files and `aac-he.txt`; `pieria-aac`'s test files and ffmpeg's
+//! whole decodes of them give a sample-by-sample check in MP4, Matroska and ADTS.
 
 #![allow(
     clippy::unwrap_used,
@@ -85,7 +85,7 @@ fn every_container_matches_ffmpegs_samples() {
         );
         checked += 1;
     }
-    assert_eq!(checked, 14);
+    assert_eq!(checked, 24);
     // AudioToolbox's ADTS and ffmpeg's copies of it in MP4 and Matroska, which ffmpeg decodes
     // to the same samples, every one of them against ffmpeg's decode.
     for name in ["at-he-stereo-48k-clicks", "at-he-mono-44k-chirp"] {
@@ -121,13 +121,34 @@ fn every_container_matches_ffmpegs_samples() {
 }
 
 #[test]
-fn parametric_stereo_is_an_error_never_a_shorter_stream() {
-    let refused = |data: &[u8]| matches!(decode(data), Err(Error::Unsupported { .. }));
-    assert!(refused(&std::fs::read(here("aac-hev2.m4a")).unwrap()));
-    let v2 = std::fs::read(aac_files("at-hev2-stereo-44k-sine.aac")).unwrap();
-    assert!(refused(&v2));
-    // Entered past its SBR headers, the stream decodes until a frame shows parametric stereo,
-    // then ends in an error.
+fn parametric_stereo_decodes_whole_as_ffmpeg_decodes_it() {
+    // AudioToolbox's HE-AACv2 in ADTS, every sample against ffmpeg's decode.
+    let name = "at-hev2-stereo-44k-sine";
+    let v2 = std::fs::read(aac_files(&format!("{name}.aac"))).unwrap();
+    let want: Vec<f32> = std::fs::read(aac_files(&format!("{name}-ffmpeg.f32")))
+        .unwrap()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| f32::from_le_bytes(*b))
+        .collect();
+    let peak = want.iter().fold(0.0f32, |p, v| p.max(v.abs()));
+    let (rate, speakers, channels) = decode(&v2).unwrap();
+    assert_eq!((rate, speakers.as_slice()), (44_100, &[L, R][..]));
+    assert_eq!(2 * channels[0].len(), want.len());
+    let largest = want
+        .chunks(2)
+        .enumerate()
+        .flat_map(|(i, pair)| {
+            [
+                (pair[0] - channels[0][i]).abs(),
+                (pair[1] - channels[1][i]).abs(),
+            ]
+        })
+        .fold(0.0f32, f32::max);
+    assert!(largest <= 1e-5 * peak, "{largest}");
+    // Entered past its SBR headers, the stream decodes whole: two channels the same until a
+    // header shows parametric stereo, two channels apart from there.
     let mut frames = Vec::new();
     let mut at = 0;
     while at < v2.len() {
@@ -142,7 +163,23 @@ fn parametric_stereo_is_an_error_never_a_shorter_stream() {
         .chain(&frames[..3])
         .flat_map(|f| f.iter().copied())
         .collect();
-    assert!(refused(&late));
+    let (_, _, channels) = decode(&late).unwrap();
+    assert_eq!(channels[0].len(), 2048 * frames.len());
+    let same = 2048 * (frames.len() - 3);
+    assert!(channels[0][..same] == channels[1][..same]);
+    assert!(channels[0][same..] != channels[1][same..]);
+}
+
+#[test]
+fn sbr_with_more_than_two_channels_is_an_error_never_a_shorter_stream() {
+    // AudioToolbox's HE-AAC in 5.1, raw: the first frame's SBR data starts SBR, which isn't
+    // decoded for more than two channels, so the decoder refuses the stream and the job ends
+    // with that error, from the first frame and entered part way through alike.
+    let data = std::fs::read(here("aac-he-5.1.aac")).unwrap();
+    let refused = |data: &[u8]| matches!(decode(data), Err(Error::Unsupported { .. }));
+    assert!(refused(&data));
+    let n = usize::from(data[3] & 3) << 11 | usize::from(data[4]) << 3 | usize::from(data[5] >> 5);
+    assert!(refused(&data[n..]));
 }
 
 #[test]

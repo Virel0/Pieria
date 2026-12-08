@@ -121,17 +121,16 @@ impl Decoder {
     pub fn output_rate(&self) -> Option<u32> {
         match self.signal {
             Signal::Refuse | Signal::Ignore => Some(self.sample_rate),
-            Signal::FirstFrame => None,
-            // A stream refused after SBR started keeps the rate its blocks had.
-            Signal::Decode | Signal::Unsupported(_) => {
-                self.with_sbr.as_ref().map(|_| 2 * self.sample_rate)
-            }
+            // The only refusal of a whole stream, SBR with more than two channels, comes at
+            // the first frame, before any block.
+            Signal::FirstFrame | Signal::Unsupported(_) => None,
+            Signal::Decode => Some(2 * self.sample_rate),
         }
     }
 
     /// What every frame is refused for from now on, once the stream turned out to need what
-    /// isn't decoded (SBR with more than two channels, parametric stereo): a refusal of the
-    /// whole stream, unlike a frame that doesn't decode.
+    /// isn't decoded (SBR with more than two channels): a refusal of the whole stream, unlike
+    /// a frame that doesn't decode.
     pub fn refusal(&self) -> Option<&'static str> {
         match self.signal {
             Signal::Unsupported(what) => Some(what),
@@ -173,9 +172,9 @@ impl Decoder {
 
     /// Decodes one frame: an ADTS frame's payload, an MP4 sample or a Matroska block. A frame
     /// that doesn't decode leaves the decoder as it was, but for one refused as unsupported
-    /// for what the stream turned out to need (SBR with more than two channels, parametric
-    /// stereo): every frame after it is refused the same way, and a caller that already took
-    /// blocks from the stream should end it with that error.
+    /// for what the stream turned out to need (SBR with more than two channels): every frame
+    /// after it is refused the same way, and a caller that already took blocks from the
+    /// stream should end it with that error.
     pub fn decode(&mut self, frame: &[u8]) -> Result<FloatBlock<'_>, Error> {
         let mut bits = Bits::new(frame);
         let read = self.read_frame(&mut bits);
@@ -229,19 +228,10 @@ impl Decoder {
                 .get(..self.sbr_count)
                 .and_then(|f| f.first())
                 .map(|f| f.bytes.get(..f.len).unwrap_or_default());
-            let count = self.channels.len();
-            let (decoded, copy) = self.sbr_out.split_at_mut(count * OUTPUT);
-            element.frame(fill, &self.out, decoded);
-            let parametric = element.parametric_stereo();
-            if self.stereo {
-                copy.copy_from_slice(decoded);
-            }
-            if parametric {
-                return Err(self.refuse("HE-AACv2's parametric stereo"));
-            }
+            element.frame(fill, &self.out, &mut self.sbr_out);
             return Ok(FloatBlock {
                 sample_rate: 2 * self.sample_rate,
-                channels: (count + usize::from(self.stereo)) as u8,
+                channels: (self.channels.len() + usize::from(self.stereo)) as u8,
                 len: OUTPUT,
                 samples: &self.sbr_out,
             });

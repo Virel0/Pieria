@@ -12,9 +12,10 @@ its SBR extension gives it. A refused frame clears the header and zeroes the row
 frames are refused until a header comes, as ffmpeg decodes them without parametric stereo; the
 IID and ICC modes its header read stay, as they do in ffmpeg.
 
-`pieria_aac::sbr` finds the data: the extended data's first ID must be 2, as ffmpeg reads
-parametric stereo nowhere else. The decoder still refuses HE-AACv2 streams; turning the values
-into two channels comes in later changes.
+After a refusal, frames without a header are read by the header in force before it, as ffmpeg
+reads them, and refused: their rows, envelope count and IPD and OPD flag carry on
+(`aac-ps-decode.md`). `pieria_aac::sbr` finds the data: the extended data's first ID must be 2,
+as ffmpeg reads parametric stereo nowhere else.
 
 Why: parametric stereo's only definition is a paid standard, so its layout is observed
 (`mp3-and-aac-sources.md`), and ffmpeg is the decoder Melete's jobs ran on. The data is untrusted

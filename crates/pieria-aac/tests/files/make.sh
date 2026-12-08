@@ -81,6 +81,11 @@ encode at-7.1-48k-clicks aac_at 256k clicks 48000 '7.1(wide)'
 # gains it gives, written by the script that measures parametric stereo's hybrid bands.
 (cd ../../src/tables && python3 ps_hybrid_measure.py)
 
+# ps-decode-{a,b,c,late,r0}.aac and their -ffmpeg.f32 (every 16th sample): crafted HE-AACv2
+# streams covering what ffmpeg carries between frames with and without parametric stereo data,
+# written by the script that makes the decoder's tests.
+(cd ../../src/tables && python3 ps_decode_measure.py)
+
 # HE-AAC (SBR, profile 4) from AudioToolbox, whose SBR data the SBR reader's tests read: the
 # output rate is twice the core's.
 encode at-he-mono-44k-chirp aac_at 32k chirp 44100 mono -profile:a 4
@@ -89,14 +94,14 @@ encode at-he-stereo-32k-noise aac_at 32k noise 32000 stereo -profile:a 4
 encode at-he-stereo-24k-sine aac_at 24k sine 24000 stereo -profile:a 4
 
 # HE-AACv2 (SBR and parametric stereo, profile 29) from AudioToolbox: a mono core whose SBR data
-# carries parametric stereo, which Pieria doesn't decode yet and refuses.
+# carries parametric stereo.
 encode at-hev2-stereo-44k-sine aac_at 24k sine 44100 stereo -profile:a 28
 
 # ffmpeg's decode of each HE-AAC file above: interleaved 32-bit floats in the order the frames
 # code the channels, two the same for a mono core, which the end-to-end tests compare with
 # Pieria's decode sample by sample.
 for name in at-he-mono-44k-chirp at-he-stereo-48k-clicks at-he-stereo-32k-noise \
-  at-he-stereo-24k-sine; do
+  at-he-stereo-24k-sine at-hev2-stereo-44k-sine; do
   ffmpeg $quiet -channel_order coded -i "$name.aac" -f f32le "$name-ffmpeg.f32"
 done
 
@@ -107,3 +112,61 @@ for name in at-he-mono-44k-chirp at-he-stereo-48k-clicks; do
   ffmpeg $quiet -i "$name.aac" -c copy -bitexact "$name.m4a"
   ffmpeg $quiet -i "$name.aac" -c copy -bitexact "$name.mka"
 done
+
+# ffmpeg's decode of the HE-AACv2 file behind a config whose parametric stereo flag is clear
+# (the sync extensions: SBR to 44100 Hz, then 0x548 with its flag 0), one channel, every fourth
+# sample: its frames copied into MP4 and the config there replaced.
+ffmpeg $quiet -i at-hev2-stereo-44k-sine.aac -c copy -bitexact ps0.m4a
+python3 - ps0.m4a <<'PY'
+import struct, sys
+CONTAINERS = {b"moov", b"trak", b"mdia", b"minf", b"stbl"}
+def boxes(d):
+    i = 0
+    while i < len(d):
+        n, kind = struct.unpack(">I4s", d[i:i + 8])
+        yield kind, d[i + 8:i + n]
+        i += n
+def box(kind, body):
+    return struct.pack(">I4s", len(body) + 8, kind) + body
+def size(n):
+    return bytes([0x80 | n >> 21 & 0x7F, 0x80 | n >> 14 & 0x7F, 0x80 | n >> 7 & 0x7F, n & 0x7F])
+def descriptor(tag, body):
+    return bytes([tag]) + size(len(body)) + body
+def read_descriptor(b, i):
+    tag, n = b[i], 0
+    i += 1
+    while True:
+        n = n << 7 | b[i] & 0x7F
+        i += 1
+        if not b[i - 1] & 0x80:
+            return tag, b[i:i + n], i + n
+bits = "00010" + "0111" + "0001" + "000" + format(0x2B7, "011b") + "00101" + "1" + "0100"
+bits += format(0x548, "011b") + "0"
+bits += "0" * (-len(bits) % 8)
+asc = int(bits, 2).to_bytes(len(bits) // 8, "big")
+def esds(body):
+    _, es, _ = read_descriptor(body, 4)
+    _, dc, j = read_descriptor(es, 3)
+    _, _, k = read_descriptor(dc, 13)
+    dc = dc[:13] + descriptor(5, asc) + dc[k:]
+    return body[:4] + descriptor(3, es[:3] + descriptor(4, dc) + es[j:])
+def rewrite(kind, body):
+    if kind in CONTAINERS:
+        return box(kind, b"".join(rewrite(k, b) for k, b in boxes(body)))
+    if kind == b"stsd":
+        return box(kind, body[:8] + b"".join(rewrite(k, b) for k, b in boxes(body[8:])))
+    if kind == b"mp4a":
+        return box(kind, body[:28] + b"".join(
+            box(k, esds(b)) if k == b"esds" else box(k, b) for k, b in boxes(body[28:])))
+    return box(kind, body)
+data = open(sys.argv[1], "rb").read()
+open(sys.argv[1], "wb").write(b"".join(rewrite(k, b) for k, b in boxes(data)))
+PY
+ffmpeg -hide_banner -loglevel fatal -y -i ps0.m4a -f f32le ps0.f32
+python3 - <<'PY'
+import array
+a = array.array("f")
+a.frombytes(open("ps0.f32", "rb").read())
+open("at-hev2-stereo-44k-sine-ps0-ffmpeg.f32", "wb").write(a[::4].tobytes())
+PY
+rm ps0.m4a ps0.f32

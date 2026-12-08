@@ -12,15 +12,15 @@
 
 use crate::ps::decorrelate::Decorrelator;
 use crate::ps::hybrid::{Hybrid, MAX_HYBRID, MAX_SPLIT, REACH, Split, hybrid_band, subband_band};
-use crate::ps::{Frame, MAX_BANDS, MAX_ENVELOPES, Phases};
+use crate::ps::{Frame, MAX_BANDS, MAX_ENVELOPES, Phases, Refusal};
 use crate::sbr::qmf::{Complex, SLOTS, SUBBANDS};
-use crate::tables::{
-    PS_MIX_COARSE, PS_MIX_CONJUGATE_20, PS_MIX_CONJUGATE_34, PS_MIX_FINE, PS_MIX_SMOOTHING,
-};
+use crate::tables::{PS_MIX_CONJUGATE_20, PS_MIX_CONJUGATE_34};
 
 mod maps;
+mod steps;
 
 use maps::{Values, carry, grid, phase_bands, values};
+use steps::{apply, conj, envelopes, matrix, scale, smooth};
 
 /// One channel's shares of the mono and decorrelated signals.
 type Row = [Complex; 2];
@@ -49,6 +49,50 @@ pub struct Stereo {
     /// Each band's last two IPD and OPD phasors.
     history: [[[Complex; 2]; 2]; MAX_BANDS],
     phases: bool,
+    /// The last frame mixed, which a frame without data mixes again; None after a refused one.
+    last: Option<Frame>,
+    /// The envelopes the last frame read held, a refused one's coded envelopes included.
+    held: usize,
+    /// The envelopes the frame read before that held: each frame mixed starts from that
+    /// envelope row's last mixes.
+    held_before: usize,
+    /// The mixes the last frame started from: where a frame starts when the frame read
+    /// before the last one held no envelope row, as at the stream's start.
+    begun: [Mix; MAX_BANDS],
+    /// Whether the last frame read moved between the grids: a frame mixed again after it
+    /// moves again, from the same grid.
+    switched: bool,
+    /// The working buffers, kept from frame to frame; None until the first frame mixes.
+    work: Option<Box<Work>>,
+}
+
+/// The working buffers of one frame: the split subbands with 6 slots either side, the hybrid
+/// bands, their decorrelated signal, and the decorrelated subbands.
+#[derive(Debug, Clone)]
+struct Work {
+    low: [[Complex; MAX_SPLIT]; SLOTS + 2 * REACH],
+    bands: [[Complex; MAX_HYBRID]; SLOTS],
+    decorrelated: [[Complex; MAX_HYBRID]; SLOTS],
+    subbands: Slots,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many working buffers this thread made, for the test that they're kept.
+    static MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl Default for Work {
+    fn default() -> Self {
+        #[cfg(test)]
+        MADE.with(|m| m.set(m.get() + 1));
+        Self {
+            low: [[ZERO; MAX_SPLIT]; SLOTS + 2 * REACH],
+            bands: [[ZERO; MAX_HYBRID]; SLOTS],
+            decorrelated: [[ZERO; MAX_HYBRID]; SLOTS],
+            subbands: [[ZERO; SUBBANDS]; SLOTS],
+        }
+    }
 }
 
 impl Default for Stereo {
@@ -62,6 +106,12 @@ impl Default for Stereo {
             previous: [ZERO_MIX; MAX_BANDS],
             history: [[[ONE; 2]; 2]; MAX_BANDS],
             phases: false,
+            last: None,
+            held: 0,
+            held_before: 0,
+            begun: [ZERO_MIX; MAX_BANDS],
+            switched: false,
+            work: None,
         }
     }
 }
@@ -83,15 +133,60 @@ impl Stereo {
         left: &mut Slots,
         right: &mut Slots,
     ) {
+        self.held_before = self.held;
+        self.held = frame.held();
+        self.start();
         let grid = grid(&frame.header);
         self.set_split(Split::for_bands(grid), grid);
+        self.begun = self.previous;
         match frame.phases {
             Phases::Read => self.phases = true,
             Phases::Off => self.phases = false,
             Phases::Kept => {}
         }
-        let (mut low, mut bands, mut decorrelated, mut subbands) = buffers();
-        for (i, slot) in low.iter_mut().enumerate() {
+        self.last = Some(*frame);
+        self.mix(frame, grid, mono, lookahead, [left, right]);
+    }
+
+    /// Mixes a frame whose SBR data carries no parametric stereo data, as ffmpeg does: the
+    /// last frame's envelopes and values again, IPD and OPD smoothed on, but starting from the
+    /// mixes of the envelope row the frame before it ended on. Before any frame mixed it
+    /// does nothing and says so: false, and the mono signal passes, as [`Stereo::bypass`].
+    pub fn repeat(
+        &mut self,
+        mono: &Slots,
+        lookahead: &[[Complex; MAX_SPLIT]; REACH],
+        left: &mut Slots,
+        right: &mut Slots,
+    ) -> bool {
+        let Some(frame) = self.last else {
+            return false;
+        };
+        self.start();
+        let grid = grid(&frame.header);
+        if self.switched
+            && let Some(split) = self.split
+        {
+            self.previous = carry(&self.previous, grid);
+            self.begun = self.previous;
+            self.restart(split);
+        }
+        self.mix(&frame, grid, mono, lookahead, [left, right]);
+        true
+    }
+
+    /// Mixes a frame's slots into `out`, left then right.
+    fn mix(
+        &mut self,
+        frame: &Frame,
+        grid: usize,
+        mono: &Slots,
+        lookahead: &[[Complex; MAX_SPLIT]; REACH],
+        out: [&mut Slots; 2],
+    ) {
+        // Taken out for the frame and put back: allocated once, at the first frame.
+        let mut work = self.work.take().unwrap_or_default();
+        for (i, slot) in work.low.iter_mut().enumerate() {
             let source = if i < REACH {
                 self.lookback.get(i).copied()
             } else if let Some(s) = mono.get(i - REACH) {
@@ -101,16 +196,25 @@ impl Stereo {
             };
             *slot = source.unwrap_or([ZERO; MAX_SPLIT]);
         }
-        self.hybrid.analysis(&low, &mut bands);
-        self.decorrelator
-            .slots(&bands, mono, &mut decorrelated, &mut subbands);
+        self.hybrid.analysis(&work.low, &mut work.bands);
+        let Work {
+            bands,
+            decorrelated,
+            subbands,
+            ..
+        } = &mut *work;
+        self.decorrelator.slots(bands, mono, decorrelated, subbands);
         let signals = Signals {
             mono,
-            bands: &bands,
-            decorrelated: &decorrelated,
-            subbands: &subbands,
+            bands,
+            decorrelated,
+            subbands,
+            hybrid_bands: std::array::from_fn(|j| hybrid_band(grid, j) as u8),
+            subband_bands: std::array::from_fn(|k| subband_band(grid, k) as u8),
         };
-        for (e, (first, last)) in envelopes(frame).into_iter().enumerate() {
+        let [left, right] = out;
+        let (spans, count) = envelopes(frame);
+        for (e, &(first, last)) in spans.iter().take(count).enumerate() {
             let target = self.target(e, &values(frame, e, grid), frame, grid);
             for slot in first..=last {
                 let t = (slot - first + 1) as f32 / (last - first + 1) as f32;
@@ -125,25 +229,64 @@ impl Stereo {
         {
             *keep = slot.first_chunk::<MAX_SPLIT>().copied().unwrap_or_default();
         }
+        self.work = Some(work);
     }
 
     /// Passes the mono signal to both channels and leaves every state as it was, as ffmpeg
     /// does for a frame whose parametric stereo data it refuses, and for frames before any
-    /// header.
+    /// header; [`Stereo::refused`] notes what such a frame leaves for the frames after it.
     pub fn bypass(&mut self, mono: &Slots, left: &mut Slots, right: &mut Slots) {
         *left = *mono;
         *right = *mono;
     }
 
+    /// Notes a frame the reader refused, which passes the mono signal ([`Stereo::bypass`]):
+    /// frames without data after it pass it too, until a frame mixes. What it leaves, as
+    /// ffmpeg keeps it: the envelopes it counts for where later frames start, and IPD and OPD
+    /// turned on or off.
+    pub fn refused(&mut self, refusal: Refusal) {
+        self.last = None;
+        if let Some(n) = refusal.envelopes {
+            self.held_before = self.held;
+            self.held = n;
+        }
+        match refusal.phases {
+            Phases::Read => self.phases = true,
+            Phases::Off => self.phases = false,
+            Phases::Kept => {}
+        }
+    }
+
+    /// Starts a frame from the last mixes of the envelope row the frame read before the last
+    /// one ended on: the last frame's last envelope, unless the last frame was mixed again or
+    /// refused.
+    fn start(&mut self) {
+        if let Some(row) = self
+            .held_before
+            .checked_sub(1)
+            .and_then(|e| self.targets.get(e))
+        {
+            self.begun = *row;
+        }
+        self.previous = self.begun;
+    }
+
     /// Moves to `split` on `grid` if it isn't the one in use: the decorrelator and the phases'
     /// history start again, and the last mixes move to the new grid.
     fn set_split(&mut self, split: Split, grid: usize) {
+        // ffmpeg starts on the 20-band grid: a stream starting on 34 bands moves to them.
+        self.switched = self.split.unwrap_or(Split::Twenty) != split;
         if self.split == Some(split) {
             return;
         }
         if self.split.is_some() {
             self.previous = carry(&self.previous, grid);
         }
+        self.restart(split);
+    }
+
+    /// Starts the decorrelator and the phases' history again for `split`.
+    fn restart(&mut self, split: Split) {
         self.split = Some(split);
         self.hybrid = Hybrid::new(split);
         self.decorrelator = Decorrelator::new(split);
@@ -218,12 +361,8 @@ impl Stereo {
             m
         };
         let mut now = [ZERO_MIX; MAX_BANDS];
-        let mut turned = [ZERO_MIX; MAX_BANDS];
-        for (b, (n, c)) in now.iter_mut().zip(turned.iter_mut()).enumerate().take(grid) {
-            let from = self.previous.get(b).copied().unwrap_or(ZERO_MIX);
-            let to = target.get(b).copied().unwrap_or(ZERO_MIX);
-            *n = step(&from, &to);
-            *c = step(&from.map(|r| r.map(conj)), &to);
+        for ((n, from), to) in now.iter_mut().zip(&self.previous).zip(target).take(grid) {
+            *n = step(from, to);
         }
         let conjugate: &[u8] = match self.split {
             Some(Split::ThirtyFour) => &PS_MIX_CONJUGATE_34,
@@ -241,13 +380,14 @@ impl Stereo {
                 .enumerate()
                 .take(self.hybrid.split().hybrid_bands())
             {
-                let b = hybrid_band(grid, j);
-                let table = if conjugate.iter().any(|&c| usize::from(c) == j) {
-                    &turned
+                let b = usize::from(s.hybrid_bands.get(j).copied().unwrap_or(0));
+                let mix = if conjugate.contains(&(j as u8)) {
+                    let from = self.previous.get(b).copied().unwrap_or(ZERO_MIX);
+                    let to = target.get(b).copied().unwrap_or(ZERO_MIX);
+                    step(&from.map(|r| r.map(conj)), &to)
                 } else {
-                    &now
+                    now.get(b).copied().unwrap_or(ZERO_MIX)
                 };
-                let mix = table.get(b).copied().unwrap_or(ZERO_MIX);
                 for (out, row) in joined.iter_mut().zip(&mix) {
                     if let Some(o) = out.get_mut(j) {
                         *o = apply(row, *m, *dv);
@@ -275,7 +415,8 @@ impl Stereo {
                 .and_then(|z| z.get(k))
                 .copied()
                 .unwrap_or(ZERO);
-            let [ml, mr] = now.get(subband_band(grid, k)).copied().unwrap_or(ZERO_MIX);
+            let b = usize::from(s.subband_bands.get(k).copied().unwrap_or(0));
+            let [ml, mr] = now.get(b).copied().unwrap_or(ZERO_MIX);
             *lo = apply(&ml, m, d);
             *ro = apply(&mr, m, d);
         }
@@ -288,131 +429,9 @@ struct Signals<'a> {
     bands: &'a [[Complex; MAX_HYBRID]],
     decorrelated: &'a [[Complex; MAX_HYBRID]],
     subbands: &'a Slots,
-}
-
-/// The working buffers of one frame: the split subbands with 6 slots either side, the hybrid
-/// bands, their decorrelated signal, and the decorrelated subbands.
-#[allow(clippy::type_complexity)]
-fn buffers() -> (
-    Vec<[Complex; MAX_SPLIT]>,
-    Vec<[Complex; MAX_HYBRID]>,
-    Vec<[Complex; MAX_HYBRID]>,
-    Slots,
-) {
-    (
-        vec![[ZERO; MAX_SPLIT]; SLOTS + 2 * REACH],
-        vec![[ZERO; MAX_HYBRID]; SLOTS],
-        vec![[ZERO; MAX_HYBRID]; SLOTS],
-        [[ZERO; SUBBANDS]; SLOTS],
-    )
-}
-
-/// Each envelope's first and last slot, the appended envelope and the one a frame of none
-/// holds included. An envelope whose border equals the last one's has no slots: its mix is
-/// reached at once.
-fn envelopes(frame: &Frame) -> Vec<(usize, usize)> {
-    let n = frame.envelopes;
-    if n == 0 {
-        return vec![(0, SLOTS - 1)];
-    }
-    if !frame.coded_borders {
-        return (0..n)
-            .map(|e| (SLOTS * e / n, SLOTS * (e + 1) / n - 1))
-            .collect();
-    }
-    let mut out = Vec::with_capacity(MAX_ENVELOPES);
-    let mut first = 0;
-    for &b in frame.borders.iter().take(n) {
-        let b = usize::from(b);
-        out.push((first, b));
-        first = b + 1;
-    }
-    if frame.appended {
-        out.push((first, SLOTS - 1));
-    }
-    out
-}
-
-/// The mix of an IID and ICC value: left's shares, then right's.
-fn matrix(fine: bool, family: usize, iid: i32, icc: i32) -> [f32; 4] {
-    let icc = usize::try_from(icc).unwrap_or(0);
-    let row = if fine {
-        usize::try_from(iid + 15)
-            .ok()
-            .and_then(|i| PS_MIX_FINE.get(family)?.get(i)?.get(icc))
-    } else {
-        usize::try_from(iid + 7)
-            .ok()
-            .and_then(|i| PS_MIX_COARSE.get(family)?.get(i)?.get(icc))
-    };
-    row.copied()
-        .unwrap_or([1.0, 0.0, 1.0, 0.0])
-        .map(|v| v as f32)
-}
-
-/// A band's left and right turns: IPD and OPD each smoothed with the last two envelopes', the
-/// left turned by OPD, the right by OPD less IPD.
-fn smooth(history: &mut [[Complex; 2]; 2], ipd: i32, opd: i32) -> [Complex; 2] {
-    let [w0, w1, w2] = PS_MIX_SMOOTHING.map(|w| w as f32);
-    let now = [phasor(ipd), phasor(opd)];
-    let [h0, h1] = *history;
-    let mut s = [ZERO; 2];
-    for (i, o) in s.iter_mut().enumerate() {
-        let at = |h: &[Complex; 2]| h.get(i).copied().unwrap_or(ONE);
-        let (a, b, c) = (at(&now), at(&h0), at(&h1));
-        let (re, im) = (
-            w0 * a.re + w1 * b.re + w2 * c.re,
-            w0 * a.im + w1 * b.im + w2 * c.im,
-        );
-        let norm = (re * re + im * im).sqrt();
-        *o = Complex {
-            re: re / norm,
-            im: im / norm,
-        };
-    }
-    *history = [now, h0];
-    let [ipd, opd] = s;
-    [opd, mul(opd, conj(ipd))]
-}
-
-/// e^(i pi v / 4).
-fn phasor(v: i32) -> Complex {
-    let (sin, cos) = (std::f64::consts::FRAC_PI_4 * f64::from(v)).sin_cos();
-    Complex {
-        re: cos as f32,
-        im: sin as f32,
-    }
-}
-
-fn conj(c: Complex) -> Complex {
-    Complex {
-        re: c.re,
-        im: -c.im,
-    }
-}
-
-fn mul(a: Complex, b: Complex) -> Complex {
-    Complex {
-        re: a.re * b.re - a.im * b.im,
-        im: a.re * b.im + a.im * b.re,
-    }
-}
-
-fn scale(c: Complex, k: f32) -> Complex {
-    Complex {
-        re: c.re * k,
-        im: c.im * k,
-    }
-}
-
-/// A channel's slot: its shares of the mono and decorrelated signals.
-fn apply(row: &Row, mono: Complex, decorrelated: Complex) -> Complex {
-    let [m, d] = *row;
-    let (a, b) = (mul(m, mono), mul(d, decorrelated));
-    Complex {
-        re: a.re + b.re,
-        im: a.im + b.im,
-    }
+    /// The parameter band of each hybrid band and of each subband, on the frame's grid.
+    hybrid_bands: [u8; MAX_HYBRID],
+    subband_bands: [u8; SUBBANDS],
 }
 
 #[cfg(test)]

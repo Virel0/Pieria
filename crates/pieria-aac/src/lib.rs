@@ -12,9 +12,9 @@
 //! frame codes its channels. HE-AAC's SBR, for one or two channels, is decoded at twice the
 //! core's rate ([`sbr`]) when the setup signals it or, when the setup says nothing, the first
 //! frame carries it, as ffmpeg decides; a mono core then gives two channels
-//! (`docs/decisions/aac-he-signalling.md`). Parametric stereo (HE-AACv2), SBR with more
-//! channels, coupling channels, program configurations and 7350 Hz are refused as
-//! unsupported.
+//! (`docs/decisions/aac-he-signalling.md`), made by parametric stereo (HE-AACv2) where its SBR
+//! data carries it ([`ps`], `docs/decisions/aac-ps-decode.md`). SBR with more channels,
+//! coupling channels, program configurations and 7350 Hz are refused as unsupported.
 //!
 //! - `docs/observations/aac-tables.md`: how each table was found ([`tables`]).
 //! - `docs/observations/aac-syntax.md`: the frames' layout.
@@ -22,6 +22,7 @@
 //! - `docs/decisions/aac-decoder.md`: what is decoded, and where the two decoders differ.
 //! - `docs/observations/aac-he-signalling.md`: how a stream says it's HE-AAC.
 //! - `docs/observations/aac-ps-syntax.md`: parametric stereo's data, which [`ps`] reads.
+//! - `docs/observations/aac-ps-decode.md`: parametric stereo in the decoder, frame by frame.
 
 #![forbid(unsafe_code)]
 
