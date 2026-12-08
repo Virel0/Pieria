@@ -4,7 +4,8 @@ read by the range's width a slot from the stream's start, at sqrt(R Q / (1 + Q))
 Q = 2^(6 - q), the copies' gains taking the rest of the energy, an energy floor of 2^-37 under
 each gain, the noise held and raised by the limiter with the gains and smoothed by the same
 weights. An adjuster starts its noise table and its smoothing afresh, the smoothing's history
-holding its first slot's gains and noise; a header that changes the bands starts a new one.
+holding its first slot's gains and noise; a header that changes the bands starts a new one,
+which keeps the old one's smoothing history and sinusoid turn (`aac-sbr-decode.md`).
 
 Where the two decoders differ, Pieria follows ffmpeg:
 

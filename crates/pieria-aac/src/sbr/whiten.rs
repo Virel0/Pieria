@@ -85,7 +85,7 @@ pub fn keep(history: &mut [[Complex; LOW]; HISTORY], low: &[[Complex; LOW]], fir
 
 /// Fills `slots` of `high` with the copies: each subband of the range takes its source
 /// subband, whitened as the chirp factor of the noise band it lands in says. `history` and
-/// `low` hold the source subbands' slots. Subbands no copy reaches start empty.
+/// `low` hold the source subbands' slots. Subbands of the range no copy reaches start empty.
 pub fn copies(
     high: &mut [[Complex; SUBBANDS]],
     slots: Range<usize>,
@@ -97,8 +97,11 @@ pub fn copies(
     let rows = high
         .get_mut(slots.start.min(slots.end)..slots.end.min(high.len()))
         .unwrap_or_default();
+    // Only the range's subbands start empty: below it, the buffer keeps what it held.
     for row in rows.iter_mut() {
-        *row = [Complex::default(); SUBBANDS];
+        for x in row.iter_mut().skip(kx) {
+            *x = Complex::default();
+        }
     }
     // Each source's column and prediction, made once however many targets copy it.
     let mut columns: [Option<(Column, (Complex, Complex))>; LOW] = [None; LOW];
