@@ -198,7 +198,8 @@ fn blocks(data: &[u8]) -> (Vec<Vec<f32>>, Result<(), Error>) {
 }
 
 /// How many of `got`'s blocks are within 1% of `want`'s peak, sample for sample, of one of
-/// `want`'s, as `latm_damage.py` counts ffmpeg's.
+/// `want`'s, as `latm_damage.py` counts ffmpeg's: by their samples, whatever rate a block was
+/// decoded at, as a damaged config's rate may differ and decode the same samples.
 fn kept(want: &[Vec<f32>], got: &[Vec<f32>]) -> usize {
     let peak = want
         .iter()
@@ -207,9 +208,9 @@ fn kept(want: &[Vec<f32>], got: &[Vec<f32>]) -> usize {
     let near = |block: &[f32]| {
         want.iter().any(|w| {
             w.len() == block.len()
-                && w[0] == block[0]
-                && w.iter()
-                    .zip(block)
+                && w[1..]
+                    .iter()
+                    .zip(&block[1..])
                     .all(|(a, b)| (a - b).abs() <= 0.01 * peak)
         })
     };
@@ -221,11 +222,9 @@ fn damaged_streams_keep_at_least_the_frames_ffmpeg_keeps() {
     // latm-damage.txt: file, how many frames ffmpeg decodes as it decodes them undamaged,
     // then the damage: packets left out, config bits flipped, false sync words, sync words
     // cleared. Pieria must keep at least as many, and end well unless ffmpeg keeps none.
-    // Except for three (`docs/observations/aac-latm.md`, "Damage"): a config naming object type
-    // 3 (SSR), first and second, whose LC frames ffmpeg decodes and Pieria's decoder refuses;
-    // and a first config's rate flipped to 32000 Hz, at which ffmpeg decodes the first 20
-    // frames, as Pieria does, but which this count, unlike ffmpeg's, holds against them.
-    const UNSETTLED: [&str; 3] = ["xor:595:8", "xor:4918:8", "xor:596:128"];
+    // Except for two (`docs/observations/aac-latm.md`, "Damage"): a config naming object type
+    // 3 (SSR), first and second, whose LC frames ffmpeg decodes and Pieria's decoder refuses.
+    const UNSETTLED: [&str; 2] = ["xor:595:8", "xor:4918:8"];
     let text = std::fs::read_to_string(here("latm-damage.txt")).unwrap();
     let (mut cases, mut unsettled, mut ours_total, mut theirs_total) = (0, 0, 0, 0);
     for line in text.lines() {
@@ -246,7 +245,7 @@ fn damaged_streams_keep_at_least_the_frames_ffmpeg_keeps() {
         (ours_total, theirs_total) = (ours_total + ours, theirs_total + theirs);
         cases += 1;
     }
-    assert_eq!((cases, unsettled), (218, 3));
+    assert_eq!((cases, unsettled), (219, 2));
     // Over all of them, Pieria keeps more: it steps over damage ffmpeg decodes behind.
     assert!(
         ours_total > theirs_total,
