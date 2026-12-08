@@ -8,15 +8,17 @@ use crate::frames::{AHEAD, ByteStream, Frames, Tally};
 use crate::sink::{Sink, Trim};
 use crate::speakers;
 
-/// A native FLAC file, in the order RFC 9639 gives its channels.
-pub(crate) fn flac<S: Source + ?Sized>(
+/// A native FLAC file, its frames decoded on `threads` threads, in the order RFC 9639 gives its
+/// channels.
+pub(crate) fn flac<S: Source + Sync + ?Sized>(
     source: &S,
     limits: &Limits,
+    threads: Threads,
     sink: &mut Sink<'_, '_>,
 ) -> Result<(), Error> {
     let file = pieria_flac::read(source, limits)?;
     let order = speakers::xiph(file.info.channels);
-    pieria_flac::each_block(source, &file, limits, false, |block| {
+    pieria_flac::each_block_threaded(source, &file, limits, threads, false, |block| {
         sink.send(&Audio::Int(*block), &order)
     })?;
     Ok(())
@@ -199,7 +201,7 @@ impl Native {
         sink: &mut Sink<'_, '_>,
     ) -> Result<(), Error> {
         match self {
-            Self::Flac => flac(source, limits, sink),
+            Self::Flac => flac(source, limits, threads, sink),
             Self::Pcm => pcm(source, limits, sink),
             Self::Ac3 => raw(source, Frames::ac3(), start, limits, sink),
             Self::Dts => raw(source, Frames::dts(), start, limits, sink),

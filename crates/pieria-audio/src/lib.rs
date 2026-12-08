@@ -83,8 +83,8 @@ pub fn each_block<S: Source + Sync + ?Sized>(
 }
 
 /// [`each_block`], calling `found` with the stream's codec once it is known, before the first
-/// block. Decoders that split their own work, as Ogg's Vorbis and FLAC and WavPack files do,
-/// use `threads`.
+/// block. Decoders that split their own work, as FLAC files, Ogg's Vorbis and FLAC, and WavPack
+/// files do, use `threads`.
 fn decode<S: Source + Sync + ?Sized>(
     source: &S,
     stream: Option<usize>,
