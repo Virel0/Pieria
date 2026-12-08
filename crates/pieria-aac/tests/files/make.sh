@@ -38,6 +38,7 @@ encode() {
 }
 
 encode ff-mono-8k-sine aac 24k sine 8000 mono -aac_pns 0
+encode ff-mono-7k-chirp aac 16k chirp 7350 mono -aac_pns 0
 encode ff-mono-16k-clicks aac 32k clicks 16000 mono -aac_pns 0
 encode ff-stereo-44k-clicks aac 128k clicks 44100 stereo -aac_pns 0
 encode ff-stereo-96k-noise aac 160k noise 96000 stereo -aac_pns 0

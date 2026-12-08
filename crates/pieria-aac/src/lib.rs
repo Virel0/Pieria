@@ -14,7 +14,7 @@
 //! frame carries it, as ffmpeg decides; a mono core then gives two channels
 //! (`docs/decisions/aac-he-signalling.md`), made by parametric stereo (HE-AACv2) where its SBR
 //! data carries it ([`ps`], `docs/decisions/aac-ps-decode.md`). SBR with more channels,
-//! coupling channels, program configurations and 7350 Hz are refused as unsupported.
+//! coupling channels and program configurations are refused as unsupported.
 //!
 //! - `docs/observations/aac-tables.md`: how each table was found ([`tables`]).
 //! - `docs/observations/aac-syntax.md`: the frames' layout.

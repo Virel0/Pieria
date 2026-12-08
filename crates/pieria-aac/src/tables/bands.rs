@@ -1,4 +1,5 @@
-//! AAC's scale factor bands by sample rate, and the bands TNS reaches.
+//! AAC's scale factor bands by sample rate, and the bands TNS reaches; at 7350 Hz, which
+//! AudioToolbox refuses, from ffmpeg's decoder alone.
 //! Measured from ffmpeg's and Apple's AudioToolbox decoders by `measure.py`, which wrote this
 //! file (`docs/observations/aac-tables.md`).
 
@@ -52,7 +53,7 @@ static LONG_5: [u16; 44] = [
     456, 492, 532, 572, 616, 664, 716, 772, 832, 896, 960, 1024,
 ];
 
-/// Long-window band edges at 8000 Hz: 40 bands of 1024 lines.
+/// Long-window band edges at 8000, 7350 Hz: 40 bands of 1024 lines.
 #[rustfmt::skip]
 static LONG_6: [u16; 41] = [
     0, 12, 24, 36, 48, 60, 72, 84, 96, 108, 120, 132, 144, 156, 172, 188,
@@ -60,7 +61,7 @@ static LONG_6: [u16; 41] = [
     580, 620, 664, 712, 764, 820, 880, 944, 1024,
 ];
 
-/// Long-window band edges by sample rate index; `None` where AudioToolbox doesn't decode the rate.
+/// Long-window band edges by sample rate index; `None` where no decoder decodes the rate.
 pub static LONG: [Option<&[u16]>; 13] = [
     Some(&LONG_0),
     Some(&LONG_0),
@@ -74,7 +75,7 @@ pub static LONG: [Option<&[u16]>; 13] = [
     Some(&LONG_5),
     Some(&LONG_5),
     Some(&LONG_6),
-    None,
+    Some(&LONG_6),
 ];
 
 /// Short-window band edges at 96000, 88200, 64000 Hz: 12 bands of 128 lines.
@@ -101,13 +102,13 @@ static SHORT_3: [u16; 16] = [
     0, 4, 8, 12, 16, 20, 24, 28, 32, 40, 48, 60, 72, 88, 108, 128,
 ];
 
-/// Short-window band edges at 8000 Hz: 15 bands of 128 lines.
+/// Short-window band edges at 8000, 7350 Hz: 15 bands of 128 lines.
 #[rustfmt::skip]
 static SHORT_4: [u16; 16] = [
     0, 4, 8, 12, 16, 20, 24, 28, 36, 44, 52, 60, 72, 88, 108, 128,
 ];
 
-/// Short-window band edges by sample rate index; `None` where AudioToolbox doesn't decode the rate.
+/// Short-window band edges by sample rate index; `None` where no decoder decodes the rate.
 pub static SHORT: [Option<&[u16]>; 13] = [
     Some(&SHORT_0),
     Some(&SHORT_0),
@@ -121,11 +122,11 @@ pub static SHORT: [Option<&[u16]>; 13] = [
     Some(&SHORT_3),
     Some(&SHORT_3),
     Some(&SHORT_4),
-    None,
+    Some(&SHORT_4),
 ];
 
 /// The band below which TNS filters reach in long windows, by sample rate index (0 where unmeasured).
-pub static TNS_LONG: [u8; 13] = [31, 31, 34, 40, 42, 51, 46, 46, 42, 42, 42, 39, 0];
+pub static TNS_LONG: [u8; 13] = [31, 31, 34, 40, 42, 51, 46, 46, 42, 42, 42, 39, 39];
 
 /// The band below which TNS filters reach in short windows, by sample rate index (0 where unmeasured).
-pub static TNS_SHORT: [u8; 13] = [9, 9, 10, 14, 14, 14, 14, 14, 14, 14, 14, 14, 0];
+pub static TNS_SHORT: [u8; 13] = [9, 9, 10, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14];

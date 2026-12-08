@@ -107,7 +107,7 @@ fn files_match_both_decoders() {
         );
         checked += 1;
     }
-    // Thirteen files, every channel against ffmpeg and all but the four-channel file's against
-    // AudioToolbox.
-    assert_eq!((decoded.len(), checked), (13, 74));
+    // Fourteen files, every channel against ffmpeg and all but the four-channel and 7350 Hz
+    // files' against AudioToolbox.
+    assert_eq!((decoded.len(), checked), (14, 75));
 }

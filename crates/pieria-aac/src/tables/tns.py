@@ -74,9 +74,10 @@ def coefficients(bands48):
     return out, worst
 
 
-def max_bands(edges, short):
+def max_bands(edges, short, decoders_at):
     """Per rate, the band below which a filter reaches: the highest band whose impulse a
-    full-length filter spreads, plus one; both decoders must agree."""
+    full-length filter spreads, plus one; the decoders that take the rate (`decoders_at`) must
+    agree."""
     out = {}
     for i, rate in enumerate(RATES):
         if edges.get(rate) is None:
@@ -87,12 +88,12 @@ def max_bands(edges, short):
             flt = [(15 if short else 63, 1, 0, 0, [5])]
             f = frame(bands, flt, b, short_window=3 if short else None)
             spread = []
-            for d in DECODERS:
+            for d in decoders_at(i):
                 y = mono([f], d, i)[0]
                 n, off = (256, 448 + 384) if short else (2048, 0)
                 v = lines(y, [bands[b], bands[b] + 1], n, off)
                 spread.append(abs(v[1]) > 1e-3 * abs(v[0]))
-            if spread[0] != spread[1]:
+            if len(set(spread)) != 1:
                 raise SystemExit("rate %d band %d: the decoders disagree on TNS" % (rate, b))
             if spread[0]:
                 top = b + 1

@@ -13,7 +13,6 @@ to another tool:
 - **Other object types**, AAC Main's prediction and AAC SSR's gain control.
 - **Coupling channels and program configurations**, which neither encoder wrote, and
   configuration 0.
-- **7350 Hz**, where AudioToolbox decodes nothing, so no table could be measured.
 
 Where the two decoders differ, Pieria goes this way:
 
@@ -25,6 +24,8 @@ Where the two decoders differ, Pieria goes this way:
 - **A scale factor outside 0 to 255** makes the frame invalid, as ffmpeg refuses it.
   AudioToolbox decodes it.
 - **Configuration 4** is decoded as ffmpeg decodes it. AudioToolbox decodes nothing there.
+- **7350 Hz** is decoded with the tables measured from ffmpeg's decoder alone, as AudioToolbox
+  refuses the rate: the same bands and TNS reach as 8000 Hz.
 
 Intensity bands in a pair without a common window, which neither encoder wrote and no decoder
 was measured on, stay silent. An intensity position or noise energy outside -512 to 512 also
