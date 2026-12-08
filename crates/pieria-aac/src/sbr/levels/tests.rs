@@ -82,8 +82,9 @@ fn coupled_shares() {
 }
 
 /// A coupled pair's level overflows as a single channel's does, at twice the energy before
-/// the balance shares it: at 1.5 dB a level of 118 passes and 119 empties the band, at 3 dB
-/// 59 passes and 60 empties it, as ffmpeg's output showed.
+/// the balance shares it: at 1.5 dB a level of 118 passes and 119 overflows, at 3 dB 59 passes
+/// and 60 overflows, as ffmpeg's output showed. An overflowing level takes the energy floor,
+/// shared out by the balance (here the centre, half each).
 #[test]
 fn coupled_overflow() {
     let mut channel = Channel::default();
@@ -94,13 +95,14 @@ fn coupled_overflow() {
         second.envelopes[0][0] = if three_db { 6 } else { 12 };
         first.envelopes[0][0] = fits;
         if fits != overflows {
-            assert!(coupled(&first, &second, 0, &channel, &s).energies[0][0] > 0.0);
+            assert!(coupled(&first, &second, 0, &channel, &s).energies[0][0] > 1.0);
         }
         first.envelopes[0][0] = overflows;
         for c in 0..2 {
-            assert_eq!(
-                coupled(&first, &second, c, &channel, &s).energies[0][0],
-                0.0
+            let e = coupled(&first, &second, c, &channel, &s).energies[0][0];
+            assert!(
+                (e - 0.5 * SBR_ENERGY_FLOOR).abs() < 1e-6 * SBR_ENERGY_FLOOR,
+                "{e}"
             );
         }
     }
@@ -108,5 +110,8 @@ fn coupled_overflow() {
     let one = Channel::default();
     let mut values = Values::default();
     values.envelopes[0][0] = 61;
-    assert_eq!(own(&values, &one, &setup(true)).energies[0][0], 0.0);
+    assert_eq!(
+        own(&values, &one, &setup(true)).energies[0][0],
+        SBR_ENERGY_FLOOR
+    );
 }

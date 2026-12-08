@@ -208,8 +208,10 @@ impl Element {
 
     /// Reads a frame's SBR data and decodes its values. A payload `read` refuses (a fill
     /// element of another extension type included), a grid [`Borders`] refuses, or values
-    /// ffmpeg refuses, give None and clear the setup, and leave the rest as it was, but for
-    /// the inverse filtering modes of data that reaches them.
+    /// ffmpeg refuses, give None and clear the setup. They leave the rest as it was, but for
+    /// the inverse filtering modes of data that reaches them, where the grids read end (the
+    /// next frame counts from there), and, for a frame refused for a noise floor alone, its
+    /// envelopes' values and resolution, which the next frame's steps start from.
     fn decode(&mut self, fill: &[u8]) -> Option<Decoded> {
         let was_on = self.setup.is_some();
         let before = self.setup;
@@ -379,8 +381,8 @@ fn lookahead(state: &mut State, kx: usize) {
 }
 
 /// A frame without SBR: the core's 32 subbands alone. Where the last frame with SBR ended is
-/// kept, and the slots past this frame hold the core's subbands, for the frame SBR comes back
-/// in.
+/// kept, unless a refused frame's grid ended elsewhere, and the slots past this frame hold the
+/// core's subbands, for the frame SBR comes back in.
 fn plain(state: &mut State) {
     state.last_first = LOW;
     // A refused frame's grid sets where the next frame starts counting, SBR on or off.
