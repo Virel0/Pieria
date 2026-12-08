@@ -73,6 +73,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "audio_threads"
+path = "fuzz_targets/audio_threads.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "bit_reader"
 path = "fuzz_targets/bit_reader.rs"
 test = false

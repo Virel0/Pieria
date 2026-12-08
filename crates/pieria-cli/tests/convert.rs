@@ -175,6 +175,55 @@ fn makes_the_same_file_on_one_thread_as_on_several() {
 }
 
 #[test]
+fn converts_alac_from_mp4_the_same_on_one_thread_as_on_several() {
+    // Thirty seconds of a stereo tone at 8 kHz, 59 ALAC frames once converted: enough for
+    // every worker to take several runs of frames from an MP4 source.
+    let dir = scratch("alac-threads");
+    let (rate, seconds, channels) = (8000u32, 30u32, 2u16);
+    let frames = rate * seconds;
+    let mut wav = Vec::new();
+    let data = frames * u32::from(channels) * 2;
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&channels.to_le_bytes());
+    wav.extend_from_slice(&rate.to_le_bytes());
+    wav.extend_from_slice(&(rate * u32::from(channels) * 2).to_le_bytes());
+    wav.extend_from_slice(&(channels * 2).to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data.to_le_bytes());
+    for i in 0..frames {
+        let t = f64::from(i) / f64::from(rate);
+        for f in [440.0, 659.0] {
+            let swell = 0.5 + 0.4 * (t / 3.0).sin();
+            let v = (swell * (2.0 * std::f64::consts::PI * f * t).sin() * 20000.0) as i16;
+            wav.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    let source = dir.join("tone.wav");
+    std::fs::write(&source, wav).unwrap();
+    let alac = dir.join("tone.m4a");
+    assert!(convert(&source, &alac, &[]).status.success());
+    let one = dir.join("one.m4a");
+    let four = dir.join("four.m4a");
+    assert!(
+        convert(&alac, &one, &["--threads", "1", "|"])
+            .status
+            .success()
+    );
+    assert!(
+        convert(&alac, &four, &["--threads", "4", "|"])
+            .status
+            .success()
+    );
+    assert_eq!(std::fs::read(&one).unwrap(), std::fs::read(&four).unwrap());
+    assert_eq!(decoded(&one), decoded(&source));
+}
+
+#[test]
 fn says_by_its_status_what_it_cant_convert() {
     let dir = scratch("refused");
     let out = dir.join("out.m4a");
