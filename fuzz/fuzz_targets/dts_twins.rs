@@ -1,7 +1,9 @@
 //! Runs pieria-dts's synthesis filter bank compiled for wider instructions and its twin on any
 //! bytes and checks they agree, bit for bit: the bytes give the filter, a number of slots to
 //! run through first, and the subband samples, as 32-bit floats. Where the processor lacks the
-//! instructions, only the twin runs.
+//! instructions, only the twin runs. A NaN equals any NaN: which NaN an operation on two of
+//! them gives depends on the order of its operands, which the compiler may swap, and no
+//! subband sample the decoder makes is NaN.
 
 #![no_main]
 
@@ -22,7 +24,12 @@ fuzz_target!(|data: &[u8]| {
     let slots: Vec<[f32; BANDS]> = (0..16).map(|_| slot()).collect();
     let (wide, twin) = twins::synthesis(&before, &slots, flags & 1 == 1);
     if let Some(wide) = wide {
-        let bits = |v: &[f32]| v.iter().map(|f| f.to_bits()).collect::<Vec<_>>();
-        assert_eq!(bits(&wide), bits(&twin));
+        assert!(
+            wide.len() == twin.len()
+                && wide
+                    .iter()
+                    .zip(&twin)
+                    .all(|(x, y)| x.to_bits() == y.to_bits() || x.is_nan() && y.is_nan())
+        );
     }
 });
