@@ -92,8 +92,7 @@ fn sbr_with_a_program_reads_as_ffprobe_reads_it() {
     // AudioToolbox's stereo HE-AAC frames behind configs of configuration 0 with a stereo
     // program: HE-AAC's explicit form (object type 5, 24000 Hz to 48000 Hz) and AAC LC's,
     // which the frames' SBR data decides. ffprobe gives both HE-AAC, 48000 Hz, stereo, as it
-    // does for the same frames under configuration 2; the decoder refuses SBR with a program
-    // as unsupported, so a host hands such a stream on.
+    // does for the same frames under configuration 2, and the decoder decodes them so.
     let he = frames("at-he-stereo-48k-clicks.aac");
     let raw: Vec<&[u8]> = he.iter().map(|f| &f[7..]).collect();
     for config in [
@@ -106,17 +105,12 @@ fn sbr_with_a_program_reads_as_ffprobe_reads_it() {
             (Some(AudioProfile::HeAac), Some(48_000), Some(2)),
             "{config:02X?}"
         );
-        let refused = pieria_aac::Decoder::from_audio_specific_config(config).and_then(|mut d| {
-            let mut out = Ok(());
-            for frame in &raw {
-                out = d.decode(frame).map(drop);
-            }
-            out
-        });
-        assert!(
-            matches!(refused, Err(pieria_core::Error::Unsupported { .. })),
-            "{config:02X?}: {refused:?}"
-        );
+        // The decoder decodes the frames as ffmpeg does: 48000 Hz stereo.
+        let mut d = pieria_aac::Decoder::from_audio_specific_config(config).unwrap();
+        for frame in &raw {
+            let b = d.decode(frame).unwrap();
+            assert_eq!((b.sample_rate, b.channels), (48_000, 2), "{config:02X?}");
+        }
     }
 }
 

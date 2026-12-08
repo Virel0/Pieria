@@ -5,8 +5,8 @@
 //! sample rate and channel configuration (0, for program configurations in the frames, to 7, 11
 //! or 12) the first byte picks. Nothing panics, every frame decoded gives 1024 samples a
 //! channel, or 2048 at twice the core's rate with SBR, as many channels as the program
-//! configuration in force lists, every sample finite, and what `extensions` finds in a frame
-//! agrees with what the first frame made of SBR.
+//! configuration in force lists (or two for its one single channel, with SBR), every sample
+//! finite, and what `extensions` finds in a frame agrees with what the first frame made of SBR.
 
 #![no_main]
 
@@ -99,8 +99,11 @@ fn raw(data: &[u8]) {
         if let Ok(block) = decoder.decode(frame) {
             check(&block, core);
             let channels = usize::from(block.channels);
+            let sbr = block.sample_rate != core;
+            // A program's channels; with SBR, a single channel's may come as two.
             if let Some(program) = decoder.program() {
-                assert_eq!(channels, program.channels());
+                let two = sbr && program.channels() == 1 && channels == 2;
+                assert!(channels == program.channels() || two);
             }
         }
         data = rest;

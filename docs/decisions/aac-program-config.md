@@ -32,11 +32,18 @@ configuration, from the AudioSpecificConfig or from a frame, as ffmpeg decodes t
 - **Changes.** The n-th element of each kind keeps the transform overlap the n-th element of
   that kind left, kept while a layout lacks it, as ffmpeg keeps it. The decoder's blocks change
   their channel count with the program.
-- **Not decoded with a program:** SBR. ffmpeg decodes HE-AAC with a program, in a config or
-  in frames, so Pieria refuses the stream as unsupported, for a host to hand on: at the frame
-  that decides SBR when a program is in force, and at a frame that decodes whole with a program
-  of its own once SBR is decoded. A frame that doesn't decode is damage, stepped over. The
-  probe describes such a stream as ffprobe does.
+- **SBR** is decoded under a program of one single channel or one pair, in a config or in
+  frames, as under configuration 1 or 2: ffmpeg's samples were the same. A mono core gives two
+  channels, the front pair, as ffmpeg names them stereo. SBR starts only once a layout says
+  which: a config that signals SBR with configuration 0 and no program is refused, and an
+  ADTS stream's first frame decides with its own program. A later program that names the
+  same kind of element lets SBR go on, as ffmpeg's output went on. Refused as unsupported,
+  for a host to hand on: SBR under a program of more elements, and, once SBR is decoded, a
+  frame that decodes whole with a program that changes the kind of element. So is a program
+  in a frame of a mono core's stream under configuration 1, after which ffmpeg's samples went
+  wrong for two frames. A frame that doesn't decode is damage, stepped over,
+  whatever program it seems to hold, so the block size never disagrees with the layout. The
+  probe describes such streams as ffprobe does.
 
 Why: Melete's jobs ran on ffmpeg, and its encoder writes a program for 2.1, quad, hexagonal,
 6.1, 7.1 (wide) and octagonal, in MP4 and Matroska configs and in the first ADTS frame, so

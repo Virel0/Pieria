@@ -147,7 +147,8 @@ impl Decoder {
         match self.signal {
             Signal::Refuse | Signal::Ignore => Some(self.sample_rate),
             // A whole stream is refused before any block, but for SBR with a program
-            // configuration that a later frame brings, after SBR's blocks.
+            // configuration that a later frame brings and SBR can't go on through, after
+            // SBR's blocks.
             Signal::Unsupported(_) if self.with_sbr.is_some() => Some(2 * self.sample_rate),
             // A program configuration with coupling channels that a later frame changes.
             Signal::Unsupported(_) if self.given => Some(self.sample_rate),
@@ -157,9 +158,9 @@ impl Decoder {
     }
 
     /// What every frame is refused for from now on, once the stream turned out to need what
-    /// isn't decoded (SBR with more than two channels, or with a program configuration, and a
-    /// change of a program with coupling channels that ffmpeg's output didn't follow): a
-    /// refusal of the whole stream,
+    /// isn't decoded (SBR with more than two channels, or with a program configuration that
+    /// changes the channels under it, and a change of a program with coupling channels that
+    /// ffmpeg's output didn't follow): a refusal of the whole stream,
     /// unlike a frame that doesn't decode.
     pub fn refusal(&self) -> Option<&'static str> {
         match self.signal {
@@ -210,8 +211,9 @@ impl Decoder {
     /// that doesn't decode leaves the decoder as it was, the layout included: a program
     /// configuration in it lays out the frames after it only once it decodes. The exception
     /// is a frame refused as unsupported for what the stream turned out to need (SBR with more
-    /// than two channels, or with a program configuration, and a change of a program with
-    /// coupling channels that ffmpeg's output didn't follow): every frame after it is refused
+    /// than two channels, or with a program configuration that changes the channels under it,
+    /// and a change of a program with coupling channels that ffmpeg's output didn't follow):
+    /// every frame after it is refused
     /// the same way, and a caller that already took blocks from the stream should end it with
     /// that error.
     pub fn decode(&mut self, frame: &[u8]) -> Result<FloatBlock<'_>, Error> {
@@ -240,10 +242,12 @@ impl Decoder {
             _ => {}
         }
         read?;
-        // A program that came with a whole frame is the stream's, not damage: with SBR, which
-        // isn't decoded with one, the stream is refused.
-        if self.with_sbr.is_some() && self.before.is_some() {
-            return Err(self.refuse("SBR with a program configuration"));
+        // A program that came with a whole frame is the stream's, not damage: with SBR, one
+        // that SBR can't go on through refuses the stream.
+        if self.with_sbr.is_some()
+            && let Some(what) = self.sbr_layout_change()
+        {
+            return Err(self.refuse(what));
         }
         // ffmpeg's coupling after such a change didn't follow a rule found, or went on adding
         // coupling channels the layout no longer has.

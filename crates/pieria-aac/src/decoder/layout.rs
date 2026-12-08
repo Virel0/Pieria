@@ -30,6 +30,13 @@ pub(super) struct Before {
     coupling: Vec<Coupling>,
 }
 
+impl Before {
+    /// The layout the frame replaced.
+    pub(super) fn layout(&self) -> &[Slot] {
+        &self.layout
+    }
+}
+
 impl Decoder {
     /// Lays frames out by the stream's channel configuration again (none for 0), dropping the
     /// program configuration a frame brought.
