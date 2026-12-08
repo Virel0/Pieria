@@ -280,6 +280,12 @@ fn render_point(x0: i32, y0: i32, x1: i32, y1: i32, x: i32) -> i32 {
 
 /// Multiplies `v` from `x0` up to `x1` by the decibel table at the line from (`x0`, `y0`) to
 /// (`x1`, `y1`), in whole numbers (Vorbis I, 9.2.7); points past `v`'s end are left out.
+///
+/// The specification steps along the line carrying an error term, each point waiting on the
+/// one before. The k-th point's state follows from k directly (the error is k times `ady`,
+/// less whole `adx`s, each of which took a step of `sy` instead of `base`), so a long line is
+/// cut into four runs whose first states are worked out that way, and the four are stepped side
+/// by side: the same points, without the wait.
 fn render_line(x0: i32, y0: i32, x1: i32, y1: i32, v: &mut [f32], db: &[f32; 256]) {
     let dy = y1 - y0;
     let adx = x1 - x0;
@@ -291,20 +297,78 @@ fn render_line(x0: i32, y0: i32, x1: i32, y1: i32, v: &mut [f32], db: &[f32; 256
     let ady = dy.abs() - base.abs() * adx;
     let end = (x1.max(0) as usize).min(v.len());
     let start = x0.max(0) as usize;
-    let Some((first, rest)) = v.get_mut(start..end).and_then(|s| s.split_first_mut()) else {
+    let Some(run) = v.get_mut(start..end) else {
         return;
     };
-    // Valid streams keep y within the table; a damaged one wraps around it rather than read
-    // past it.
-    let at = |y: i32| (y & 0xFF) as usize;
-    *first *= db.get(at(y0)).copied().unwrap_or(1.0);
-    let (mut y, mut err) = (y0, 0);
-    for slot in rest {
-        err += ady;
-        let step = err >= adx;
-        err -= if step { adx } else { 0 };
-        y += if step { sy } else { base };
-        *slot *= db.get(at(y)).copied().unwrap_or(1.0);
+    let line = Line { adx, ady, base, sy };
+    let q = run.len() / 4;
+    if q < 8 {
+        line.walk(run, (y0, 0), db);
+        return;
+    }
+    // The state at point q, then at 2q and 3q by adding it on, so one division for the line.
+    let t = q as i32 * ady;
+    let (whole, part) = (t / adx, t % adx);
+    let at_q = (q as i32 * base + whole * (sy - base), part);
+    let next = |(y, e): (i32, i32)| {
+        let (y, e) = (y + at_q.0, e + at_q.1);
+        if e >= adx {
+            (y + sy - base, e - adx)
+        } else {
+            (y, e)
+        }
+    };
+    let s1 = next((y0, 0));
+    let s2 = next(s1);
+    let s3 = next(s2);
+    let (a, rest) = run.split_at_mut(q);
+    let (b, rest) = rest.split_at_mut(q);
+    let (c, rest) = rest.split_at_mut(q);
+    let (d, tail) = rest.split_at_mut(q);
+    let mut s = [(y0, 0), s1, s2, s3];
+    for (((pa, pb), pc), pd) in a.iter_mut().zip(b).zip(c).zip(d) {
+        for (slot, state) in [pa, pb, pc, pd].into_iter().zip(s.iter_mut()) {
+            *slot *= line.value(state.0, db);
+            *state = line.step(*state);
+        }
+    }
+    line.walk(tail, s[3], db);
+}
+
+/// A line's steps along x (Vorbis I, 9.2.7).
+#[derive(Clone, Copy)]
+struct Line {
+    adx: i32,
+    ady: i32,
+    base: i32,
+    sy: i32,
+}
+
+impl Line {
+    /// The state `(y, error)` at the next point.
+    #[inline(always)]
+    fn step(self, (y, err): (i32, i32)) -> (i32, i32) {
+        let err = err + self.ady;
+        if err >= self.adx {
+            (y + self.sy, err - self.adx)
+        } else {
+            (y + self.base, err)
+        }
+    }
+
+    /// The table's value at `y`. Valid streams keep y within the table; a damaged one wraps
+    /// around it rather than read past it.
+    #[inline(always)]
+    fn value(self, y: i32, db: &[f32; 256]) -> f32 {
+        db.get((y & 0xFF) as usize).copied().unwrap_or(1.0)
+    }
+
+    /// Multiplies `run` by the line from state `state` on, one point after another.
+    fn walk(self, run: &mut [f32], mut state: (i32, i32), db: &[f32; 256]) {
+        for slot in run {
+            *slot *= self.value(state.0, db);
+            state = self.step(state);
+        }
     }
 }
 
