@@ -20,12 +20,11 @@ fn refusals() {
     let unsupported = |r: Result<Decoder, Error>| matches!(r, Err(Error::Unsupported { .. }));
     // 7350 Hz is decoded, with 8000 Hz's bands, as ffmpeg decodes it.
     assert!(Decoder::new(7350, 1).is_ok());
-    assert!(unsupported(Decoder::new(44100, 0)));
     assert!(unsupported(Decoder::new(44100, 8)));
     assert!(unsupported(Decoder::new(44101, 2)));
     let mut d = Decoder::new(48000, 1).unwrap();
-    // A coupling channel, a program configuration, and a fill element carrying SBR.
-    for (id, fill) in [(2, None), (5, None), (6, Some(0xD0u32))] {
+    // A coupling channel, and a fill element carrying SBR.
+    for (id, fill) in [(2, None), (6, Some(0xD0u32))] {
         let mut w = Writer::default();
         w.put(id, 3).put(1, 4);
         if let Some(byte) = fill {

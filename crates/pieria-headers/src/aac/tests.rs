@@ -274,13 +274,27 @@ fn leaves_unobserved_program_forms_unknown() {
         let c = parse_audio_specific_config(&fields(&f)).unwrap();
         assert_eq!(c.channels, None);
     }
-    // A program whose rate differs from its config's is refused.
-    let mut f = head.to_vec();
-    if let Some(rate) = f.get_mut(6) {
-        *rate = (4, 4);
+    // A program whose profile or rate differs from its config's reads the same, as ffmpeg
+    // decodes it.
+    for (at, value) in [(6, 4), (6, 15), (5, 0), (5, 3)] {
+        let mut f = head.to_vec();
+        if let Some(field) = f.get_mut(at) {
+            field.0 = value;
+        }
+        f.extend([(0, 4), (0, 1), (0, 1), (0, 1), (1, 5), (1, 5), (0, 8)]);
+        let c = parse_audio_specific_config(&fields(&f)).unwrap();
+        assert_eq!(c.channels, Some(2), "field {at} = {value}");
     }
-    f.extend([(0, 4), (0, 1), (0, 1), (0, 1), (1, 5), (1, 5), (0, 8)]);
-    assert!(parse_audio_specific_config(&fields(&f)).is_err());
+    // A program without channels gives none: ffmpeg decodes nothing by it.
+    let mut f = head.to_vec();
+    for at in [7, 9] {
+        if let Some(field) = f.get_mut(at) {
+            field.0 = 0;
+        }
+    }
+    f.extend([(0, 4), (0, 1), (0, 1), (0, 1), (0, 8)]);
+    let c = parse_audio_specific_config(&fields(&f)).unwrap();
+    assert_eq!(c.channels, None);
 }
 
 #[test]

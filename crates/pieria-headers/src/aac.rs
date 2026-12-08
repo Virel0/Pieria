@@ -120,7 +120,7 @@ pub(crate) fn read_config(
     }
     let after = bits(r, 3)?;
     if channel_configuration == 0 {
-        let Some(program) = program_config(r, sample_rate)? else {
+        let Some(program) = program_config(r)? else {
             return Ok((config, after));
         };
         config.channels = Some(program);
@@ -156,17 +156,12 @@ fn read_object_type(r: &mut BitReader<'_>) -> Result<u8, Error> {
 
 /// A program configuration's channel count, read as observed: the front, side and back
 /// elements (2 channels for a pair, 1 for a single), plus the LFE channels. None for the forms
-/// not observed: a mono or stereo mixdown, or coupling channel elements. Afterwards the reader
-/// is past the comment, where the extensions start.
-fn program_config(r: &mut BitReader<'_>, config_rate: u32) -> Result<Option<u8>, Error> {
-    r.skip_bits(4)?; // element tag, always 0
-    let profile = bits(r, 2)?;
-    let program_rate = rate(bits(r, 4)?)?;
-    if profile != 1 || program_rate != config_rate {
-        return Err(invalid(
-            "a program configuration whose profile or rate differs from its config's",
-        ));
-    }
+/// not observed: a mono or stereo mixdown, or coupling channel elements. Its profile and rate
+/// are read past, as ffmpeg decodes whatever they say
+/// (`docs/observations/aac-program-config.md`). Afterwards the reader is past the comment,
+/// where the extensions start.
+fn program_config(r: &mut BitReader<'_>) -> Result<Option<u8>, Error> {
+    r.skip_bits(4 + 2 + 4)?; // element tag, profile, rate
     let [front, side, back] = [bits(r, 4)?, bits(r, 4)?, bits(r, 4)?];
     let lfe = bits(r, 2)?;
     let associated = bits(r, 3)?;
@@ -187,7 +182,8 @@ fn program_config(r: &mut BitReader<'_>, config_rate: u32) -> Result<Option<u8>,
     r.align_to_byte();
     let comment = r.read_bits(8)?;
     r.skip_bits(8 * comment)?;
-    Ok(Some(channels))
+    // ffmpeg decodes nothing by a program without channels, and ffprobe gives the container's.
+    Ok((channels > 0).then_some(channels))
 }
 
 /// Fill elements of SBR data, by the extension type that starts their payload: SBR data, and

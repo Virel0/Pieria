@@ -7,14 +7,15 @@
 //! A [`Decoder`] takes a stream's setup (an AudioSpecificConfig, as MP4 and Matroska carry it,
 //! or an ADTS header) and decodes its frames one at a time: long, start, short and stop
 //! windows, both window shapes, M/S and intensity stereo, noise bands, temporal noise shaping
-//! and pulses, for channel configurations 1 to 7 (one to eight channels). Each frame gives a
-//! planar `f32` [`FloatBlock`] of 1024 samples a channel, full scale at 1, in the order the
-//! frame codes its channels. HE-AAC's SBR, for one or two channels, is decoded at twice the
+//! and pulses, for channel configurations 1 to 7 (one to eight channels) and the program
+//! configurations ffmpeg lays out by position ([`Program`]), in the setup or in a frame. Each
+//! frame gives a planar `f32` [`FloatBlock`] of 1024 samples a channel, full scale at 1, in the
+//! order the configuration lists its channels. HE-AAC's SBR, for one or two channels, is decoded at twice the
 //! core's rate ([`sbr`]) when the setup signals it or, when the setup says nothing, the first
 //! frame carries it, as ffmpeg decides; a mono core then gives two channels
 //! (`docs/decisions/aac-he-signalling.md`), made by parametric stereo (HE-AACv2) where its SBR
-//! data carries it ([`ps`], `docs/decisions/aac-ps-decode.md`). SBR with more channels,
-//! coupling channels and program configurations are refused as unsupported.
+//! data carries it ([`ps`], `docs/decisions/aac-ps-decode.md`). SBR with more channels or a
+//! program configuration, and coupling channels, are refused as unsupported.
 //!
 //! - `docs/observations/aac-tables.md`: how each table was found ([`tables`]).
 //! - `docs/observations/aac-syntax.md`: the frames' layout.
@@ -23,6 +24,8 @@
 //! - `docs/observations/aac-he-signalling.md`: how a stream says it's HE-AAC.
 //! - `docs/observations/aac-ps-syntax.md`: parametric stereo's data, which [`ps`] reads.
 //! - `docs/observations/aac-ps-decode.md`: parametric stereo in the decoder, frame by frame.
+//! - `docs/observations/aac-program-config.md`: program configurations, and the speakers ffmpeg
+//!   gives their channels.
 
 #![forbid(unsafe_code)]
 
@@ -30,6 +33,7 @@ mod bits;
 mod decoder;
 mod huffman;
 mod ics;
+mod program;
 pub mod ps;
 pub mod sbr;
 mod spectrum;
@@ -42,3 +46,4 @@ mod tns;
 
 pub use decoder::{Decoder, Extensions, FRAME, extensions};
 pub use pieria_core::audio::FloatBlock;
+pub use program::{Program, Speaker};

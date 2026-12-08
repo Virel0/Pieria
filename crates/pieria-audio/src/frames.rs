@@ -122,12 +122,12 @@ impl Frames {
         }))
     }
 
-    /// A decoder of raw AAC frames, for the stream the AudioSpecificConfig `config` describes.
+    /// A decoder of raw AAC frames, for the stream the AudioSpecificConfig `config` describes,
+    /// laid out by the program configuration it carries, if any.
     pub(crate) fn aac(config: &[u8]) -> Result<Self, Error> {
-        let config = pieria_headers::aac::parse_audio_specific_config(config)?;
-        let decoder = pieria_aac::Decoder::from_config(&config)?;
+        let decoder = pieria_aac::Decoder::from_audio_specific_config(config)?;
         Ok(Self::Aac(Box::new(AacFrames {
-            speakers: speakers::aac(decoder.configuration()),
+            speakers: Vec::new(),
             decoder: Some(decoder),
             adts: false,
             latm: None,
@@ -294,7 +294,7 @@ fn aac(frames: &mut AacFrames, data: &[u8], sink: &mut Sink<'_, '_>) -> Result<S
         Some(latm) => {
             let (payload, taken, made) = latm.frame(data, decoder)?;
             if let (true, Some(d)) = (made, decoder.as_ref()) {
-                *speakers = speakers::aac(d.configuration());
+                *speakers = speakers::aac(d.configuration()).to_vec();
             }
             (payload, Some(taken))
         }
@@ -302,33 +302,22 @@ fn aac(frames: &mut AacFrames, data: &[u8], sink: &mut Sink<'_, '_>) -> Result<S
     };
     let decoder = match decoder {
         Some(d) => d,
-        None => {
-            let d = pieria_aac::Decoder::from_adts(&pieria_headers::aac::parse_adts(data)?)?;
-            *speakers = speakers::aac(d.configuration());
-            decoder.insert(d)
-        }
+        None => decoder.insert(pieria_aac::Decoder::from_adts(
+            &pieria_headers::aac::parse_adts(data)?,
+        )?),
     };
-    let configuration = decoder.configuration();
     let decoded = if *adts {
-        decoder.decode_adts(data)
+        decoder.decode_adts(data).map(|(_, used)| used)
     } else {
-        decoder
-            .decode(data)
-            .map(|block| (block, taken.unwrap_or(data.len())))
+        decoder.decode(data).map(|_| taken.unwrap_or(data.len()))
     };
     let failed = match decoded {
-        Ok((block, used)) => {
+        Ok(used) => {
             if let Some(latm) = latm {
                 latm.decoded();
             }
-            // HE-AAC decodes a mono core to two channels, the same: they're the front pair.
-            if usize::from(block.channels) != speakers.len() {
-                *speakers = if configuration == 1 && block.channels == 2 {
-                    speakers::aac(2)
-                } else {
-                    speakers::unknown(block.channels)
-                };
-            }
+            let block = decoder.block();
+            aac_speakers(decoder, block.channels, speakers);
             return Ok(sink
                 .send(&Audio::Float(block), speakers)
                 .map(|flow| (flow, used)));
@@ -345,6 +334,33 @@ fn aac(frames: &mut AacFrames, data: &[u8], sink: &mut Sink<'_, '_>) -> Result<S
     match failed {
         Error::Unsupported { what, .. } if taken.is_some() => Err(Error::Invalid { at: 0, what }),
         failed => Err(failed),
+    }
+}
+
+/// Sets `speakers` to those of the `channels` channels the AAC decoder's last frame gave, when
+/// they changed: a program configuration's, or the channel configuration's, where HE-AAC
+/// decodes a mono core to two channels, the same: they're the front pair.
+fn aac_speakers(decoder: &pieria_aac::Decoder, channels: u8, out: &mut Vec<u32>) {
+    if let Some(program) = decoder.program() {
+        let wanted = speakers::aac_program(program.speakers());
+        if !out.iter().copied().eq(wanted.clone()) {
+            out.clear();
+            out.extend(wanted);
+        }
+        return;
+    }
+    let order = match (decoder.configuration(), channels) {
+        (1, 2) => speakers::aac(2),
+        (c, n) => Some(speakers::aac(c))
+            .filter(|o| o.len() == usize::from(n))
+            .unwrap_or(&[]),
+    };
+    if order.is_empty() {
+        if out.len() != usize::from(channels) || out.iter().any(|&s| s != 0) {
+            *out = speakers::unknown(channels);
+        }
+    } else if out.as_slice() != order {
+        *out = order.to_vec();
     }
 }
 

@@ -72,3 +72,58 @@ fn sbr_data_without_its_header_takes_ffprobes_profile() {
         (Some(AudioProfile::HeAac), Some(44_100), Some(2))
     );
 }
+
+#[test]
+fn a_program_in_the_first_frame_gives_the_channels() {
+    // ffmpeg's encoder's hexagonal and 7.1 (wide), whose ADTS headers say configuration 0 and
+    // whose first frames start with a program configuration, as ffprobe reads them.
+    assert_eq!(
+        details(&frames("ff-hexagonal-32k-chirp.aac")),
+        (Some(AudioProfile::AacLc), Some(32000), Some(6))
+    );
+    assert_eq!(
+        details(&frames("ff-7.1wide-16k-sine.aac")),
+        (Some(AudioProfile::AacLc), Some(16000), Some(8))
+    );
+}
+
+#[test]
+fn sbr_with_a_program_reads_as_ffprobe_reads_it() {
+    // AudioToolbox's stereo HE-AAC frames behind configs of configuration 0 with a stereo
+    // program: HE-AAC's explicit form (object type 5, 24000 Hz to 48000 Hz) and AAC LC's,
+    // which the frames' SBR data decides. ffprobe gives both HE-AAC, 48000 Hz, stereo, as it
+    // does for the same frames under configuration 2; the decoder refuses SBR with a program
+    // as unsupported, so a host hands such a stream on.
+    let he = frames("at-he-stereo-48k-clicks.aac");
+    let raw: Vec<&[u8]> = he.iter().map(|f| &f[7..]).collect();
+    for config in [
+        [0x2B, 0x01, 0x88, 0x02, 0xC2, 0x00, 0x00, 0x10, 0x00].as_slice(),
+        &[0x13, 0x00, 0x05, 0x84, 0x00, 0x00, 0x20, 0x00],
+    ] {
+        let a = aac_details(config, &raw).unwrap();
+        assert_eq!(
+            (a.profile, a.sample_rate, a.channels),
+            (Some(AudioProfile::HeAac), Some(48_000), Some(2)),
+            "{config:02X?}"
+        );
+        let refused = pieria_aac::Decoder::from_audio_specific_config(config).and_then(|mut d| {
+            let mut out = Ok(());
+            for frame in &raw {
+                out = d.decode(frame).map(drop);
+            }
+            out
+        });
+        assert!(
+            matches!(refused, Err(pieria_core::Error::Unsupported { .. })),
+            "{config:02X?}: {refused:?}"
+        );
+    }
+}
+
+#[test]
+fn a_program_without_channels_leaves_them_to_the_container() {
+    // AAC LC at 48000 Hz, configuration 0, a program listing nothing: ffmpeg decodes nothing,
+    // and ffprobe gives the container's channel count.
+    let a = aac_details(&[0x11, 0x80, 0x04, 0xC0, 0x00, 0x00, 0x00, 0x00], &[]).unwrap();
+    assert_eq!(a.channels, None);
+}
