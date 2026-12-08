@@ -53,7 +53,8 @@ families) and `ps_mix.rs` holds them as measured, four numbers each.
 ## The grid
 
 Values of different band counts mix on one grid: 34 bands if IID or ICC, coded in the header,
-has 34; else 20. A mode turned off in the header doesn't count. 10-band values sit on the 20
+has 34; else 20. A mode turned off in the header doesn't count; with both off, the grid stays
+(below). 10-band values sit on the 20
 bands by halves (band b takes value b/2). 20-band values sit on the 34 bands by the table the
 script reads: each 34-band band takes one 20-band value, except bands 1 and 4, which take the
 mean of 20-bands 0 and 1, and 2 and 3, truncated toward zero (a 7 in band 0 gives 3 there, a -7
@@ -127,6 +128,33 @@ new one, to within 3e-6 of the twelfths `ps_mix.rs` holds them in. 34-bands 31 t
 19 hold no core subband in these streams, so the script can't read them; their sources (20-band
 18, 19, 19; 34-bands 32 and 33 halved) are the scratch fit's on Pieria's own subbands, and the
 tests check them. A change between 10 and 20 bands keeps the grid and changes nothing of this.
+
+*(2026-12-08)* Crafted streams of refused frames with their own header (`aac-ps-decode.md`)
+showed what counts as a move and what ffmpeg does when its count and the grid mixed part:
+
+- **A header with IID and ICC both off** keeps the grid it found. Taking the 20-band grid
+  there, after 34 bands, missed by up to 0.5.
+- **A move is counted between frames read whole,** mixed or not: the frames ffmpeg reads and
+  refuses after a refusal, and those refused for reading past their extension, count. A frame
+  moves when its grid differs from the last frame read whole's.
+- **A move counted where the grid mixed doesn't change** (frames read on 34 bands after a
+  refused header, then a header back on 20) still carries the last mixes, from the grid ffmpeg
+  believes they're on, and restarts the decorrelator and the history. Not carrying them missed
+  by 0.3 to 0.5.
+- **A grid change with no move counted** (frames read on 34 bands after a refused header, then a
+  header that stays on 34) neither carries the mixes nor restarts anything: the mixes are read
+  in the new grid's bands as they are, and the decorrelator carries on in the other split.
+  Each of its channels (`aac-ps-decorrelate.md`) takes the state of the channel in the same
+  place in the other split's list, in the order ffmpeg keeps them: the 34-band split's hybrid
+  bands as they are, the 20-band split's as hybrid bands 6, 7, 0, 1, 2 (with 5), 3 (with 4),
+  9, 8, 10, 11, then the whole subbands upward. Each all-pass link's state is kept as
+  `(1 - a^2)` times the state Pieria's links hold, a being the link's coefficient, so a link
+  of another coefficient reads it scaled by `(1 - a_old^2) / (1 - a_new^2)`. The transient
+  gains' state stays by parameter band. Restarting the decorrelator missed by up to 0.2, and
+  taking the state by place in the hybrid bands' own order by up to 0.07. Over four scratch
+  streams the squared error of three frames, as a share of the peak squared, was 4.3 with a
+  restart, 0.27 by place, 0.21 with ffmpeg's order alone, 0.09 with the scaling alone, and
+  2.4e-10 with both: every frame within 7e-7.
 
 ## Refused frames
 

@@ -25,6 +25,10 @@ const LINKS: usize = 3;
 const MAX_CHANNELS: usize = MAX_HYBRID + SUBBANDS;
 /// The most parameter bands transients are tracked in.
 const MAX_BANDS: usize = 34;
+/// The order of the 10- and 20-band split's hybrid bands in ffmpeg's state, which shows when
+/// a grid change it doesn't see moves the state to the other split (a summed pair under its
+/// first band); the 34-band split's is the bands' own.
+const ORDER_20: [u8; 12] = [6, 7, 0, 1, 2, 3, 9, 8, 10, 11, 4, 5];
 
 /// Where a channel reads its input and writes its output.
 #[derive(Debug, Clone, Copy)]
@@ -123,7 +127,12 @@ impl Decorrelator {
         let mut channels = Vec::with_capacity(MAX_CHANNELS);
         let hybrid = split.hybrid_bands();
         let mut taken = [false; MAX_HYBRID];
-        for j in 0..hybrid {
+        let order = match split {
+            Split::Twenty => ORDER_20.get(..hybrid).unwrap_or_default(),
+            Split::ThirtyFour => &[],
+        };
+        let rest = (0..hybrid).filter(|j| !order.contains(&(*j as u8)));
+        for j in order.iter().map(|&j| usize::from(j)).chain(rest) {
             if taken.get(j).copied().unwrap_or(true) {
                 continue;
             }
@@ -159,6 +168,32 @@ impl Decorrelator {
             transients: [Transient::default(); MAX_BANDS],
             slot: 0,
         }
+    }
+
+    /// The same decorrelator moved to `split` without starting again: each channel's state,
+    /// by its place in the list, and each band's transient state stay.
+    pub fn resplit(&mut self, split: Split) {
+        let mut next = Self::new(split);
+        for (to, from) in next.channels.iter_mut().zip(&self.channels) {
+            to.history = from.history;
+            to.links = from.links;
+            // ffmpeg keeps each link's state as (1 - a^2) times this one, a the link's
+            // coefficient: taken by a link of another coefficient, it reads differently.
+            if let (Filter::AllPass(_, old), Filter::AllPass(_, new)) = (from.filter, to.filter) {
+                for ((w, &(_, a)), &(_, b)) in to.links.iter_mut().zip(&old).zip(&new) {
+                    let k = (1.0 - a * a) / (1.0 - b * b);
+                    for c in w.iter_mut() {
+                        *c = Complex {
+                            re: c.re * k,
+                            im: c.im * k,
+                        };
+                    }
+                }
+            }
+        }
+        next.transients = self.transients;
+        next.slot = self.slot;
+        *self = next;
     }
 
     /// The split this decorrelates.

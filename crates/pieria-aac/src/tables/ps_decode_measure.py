@@ -18,6 +18,12 @@ carrying the parametric stereo bits each frame's plan gives:
   0, an SBR header narrowing the range, and parametric stereo starting late.
 - late: four frames without parametric stereo data, then frames with it.
 - r0: a random plan of 16 frames mixing all of the above.
+- d: a frame of no envelopes refused for the value it holds after its extension turned IPD
+  and OPD on; refused headers moving to 34 bands and back, the headerless frames after each
+  coded for them, and headers that keep the grid those frames moved to.
+- e: a frame read past its extension before a header moving to 20 bands, a header with IID
+  and ICC off after 34 bands, and an ICC mode of 6 with a headerless frame after it that reads
+  past its end.
 
 Parametric stereo is defined only by the paid ISO/IEC 14496-3, so nothing here comes from it or
 from any decoder's source (docs/decisions/mp3-and-aac-sources.md). Standard library only; it
@@ -32,6 +38,7 @@ import ps_decorrelate_measure as dc
 import ps_hybrid_measure as hm
 import ps_layout_measure as lm
 import ps_mix_measure as mm
+import ps_probe as pp
 import sbr_decode_measure as dm
 import sbr_probe as sp
 from probe import adts
@@ -53,6 +60,27 @@ REFUSALS = {
     # A header with IID mode 6, refused before the envelope count.
     "mode6": "1" + "1110" + "0" + "0" + "0" + "01" + "0" * 40,
 }
+# A header with IID mode 1 and ICC mode 6, refused at the ICC mode.
+ICC6 = "1" + "1001" + "1110" + "0" * 40
+# One envelope of fine IID values of 12 in 20 bands, ICC 0, IPD and OPD turned off, under a
+# header of IID and ICC mode 4 with the extension: out of range for a coarse mode.
+FINE12 = mm.ps_bits([([12] * 20, [0] * 20)], 4, 4, False, None, mm.phases_off(), True)
+# A header of IID mode 0, ICC off, with the extension, a frame of no envelopes, and IPD and
+# OPD turned on: refused for holding FINE12's values.
+HELD = mm.ps_bits([], 0, None, True, None, mm.phase_ext([]), True)
+
+
+def refused_header(modes):
+    """A header of `modes` and one envelope whose first IID value is out of range."""
+    iid, icc, extension = modes
+    book = lm.B["PS_IID_%s_FREQUENCY" % ("FINE" if iid >= 3 else "COARSE")]
+    return lm_header(modes) + "0" + book[16 if iid >= 3 else 8] + "0" * 40
+
+
+def lm_header(modes):
+    """A header of `modes`, class 0 of one envelope."""
+    iid, icc, extension = modes
+    return pp.header(iid, icc, int(extension), 0, 1)
 
 
 def say(*parts):
@@ -75,13 +103,21 @@ def sbr_bits(ps, header, first, refused=False):
 
 
 def frames_of(plan, seed):
-    """Parametric stereo bits per step of a plan: mm.sequence's steps, 'none' (no data), and
-    ('refuse', kind)."""
-    steps = ["none" if isinstance(s, tuple) and s[0] == "refuse" else s for s in plan]
-    bits = mm.sequence(random.Random(seed), steps)
-    for i, s in enumerate(plan):
+    """Parametric stereo bits per step of a plan: mm.sequence's steps, 'none' (no data),
+    ('refuse', kind), ('refuse', modes) for a refused header the frames after it are coded
+    for, and fixed bits."""
+    def placeholder(s):
+        if isinstance(s, str) and s != "none":
+            return "none"
         if isinstance(s, tuple) and s[0] == "refuse":
-            bits[i] = REFUSALS[s[1]]
+            return (s[1], 1, None) if isinstance(s[1], tuple) else "none"
+        return s
+    bits = mm.sequence(random.Random(seed), [placeholder(s) for s in plan])
+    for i, s in enumerate(plan):
+        if isinstance(s, str) and s != "none":
+            bits[i] = s
+        elif isinstance(s, tuple) and s[0] == "refuse":
+            bits[i] = refused_header(s[1]) if isinstance(s[1], tuple) else REFUSALS[s[1]]
     return bits
 
 
@@ -118,6 +154,17 @@ PLANS = {
            (None, 1, "read"), (None, 1, "read"), (None, 1, "read")],
           {7: "absent", 8: "absent", 9: "plain", 10: "header", 11: "refused", 12: "plain",
            13: "header", 14: "narrow"}),
+    "d": ([((4, 4, True), 1, "read"), FINE12, HELD, ((0, None, False), [1, 7], None),
+           (None, 2, None), ("refuse", (2, 2, True)), (None, 1, "read"), (None, 2, "read"),
+           ((2, 2, True), 2, "read"), (None, 1, "read"), ("refuse", (1, 1, True)),
+           (None, 1, "read"), ((1, 1, True), 2, "read"), ("refuse", (5, 2, True)),
+           (None, [4, 20], "read"), ((1, 4, True), 2, "read")], {}),
+    "e": ([((2, 3, True), [8], "off"), (None, [7, 8], None), ((None, 1, False), [5, 6], None),
+           (None, 1, None), ((2, 2, True), 2, "read"), ((None, None, True), 1, "read"),
+           (None, 2, "read"), ((1, 1, True), 1, "read"), ((0, None, False), [0, 5], None),
+           (None, 4, None), ICC6, (None, [2, 15], None),
+           ((1, 2, True), [4, 11], "off"), (None, 2, "read"), (None, 1, "read"),
+           (None, 2, "read")], {}),
 }
 LATE = ([None] * 4 + [(H, 2, "read"), (None, 1, "read"), (None, 4, "read")]
         + [(None, 1, "read")] * 9)

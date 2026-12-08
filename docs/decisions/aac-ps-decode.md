@@ -4,12 +4,15 @@ and the same in both where it doesn't, as `docs/observations/aac-ps-decode.md` m
 decoding them. A frame whose SBR data has no parametric stereo data mixes the last frame again,
 starting from the envelope row ffmpeg starts it from; a refused frame and the frames without
 data after it pass the mono signal, while the headerless frames after a refusal are read by the
-header before it for what they leave; both channels end at the frame's SBR range. A config
+header in force, a refused frame's as far as it was read, for what they leave; both channels
+end at the frame's SBR range. A config
 whose parametric stereo flag is clear gives one channel, as ffmpeg gives it.
 
-Where AudioToolbox differs, it follows ffmpeg. One of 120 random plans of crafted frames still
-differs from ffmpeg, from a header that keeps IPD and OPD on after a long history; real
-encoders' streams weren't seen to come near it.
+Where AudioToolbox differs, it follows ffmpeg. *(2026-12-08)* That includes what ffmpeg does
+when it counts a move between the 20- and 34-band grids differently from the grid it mixes:
+the decoder counts moves as ffmpeg does, between frames read, and carries the decorrelator's
+state into the other split as ffmpeg's arrays hold it. All 120 random plans of crafted frames,
+and 200 harder ones, now match ffmpeg within 1.1e-6.
 
 Why: Melete's jobs ran on ffmpeg, so an HE-AACv2 stream must decode to the same two channels
 there, and parametric stereo's only definition is a paid standard
