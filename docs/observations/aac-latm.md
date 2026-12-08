@@ -136,6 +136,18 @@ or 5 bytes holding a config of two programs) or its own sync word cleared.
   48 bits, 2 for 7 and none for 1.
   It reported the rate and channels of the second config, decoded the damaged element's own
   frame wrongly, and decoded the frames after it as undamaged. A channel configuration of 10
-  ("invalid default channel configuration") went the same way. How ffmpeg chooses there
-  wasn't worked out; Pieria, which takes the first config it can make a decoder from when none
-  repeats, keeps fewer in those 9 cases.
+  ("invalid default channel configuration") went the same way.
+- **How ffmpeg keeps them.** Matching each frame ffmpeg gave to the undamaged decode's, and
+  `ffprobe -show_frames`'s times, showed what happens in those cases. Where the damaged config
+  of frame 0 names another rate (96000, 24000 or 7350 Hz) or other channels (3, 6 or 10), its
+  own frame fails to decode ("Number of bands exceeds limit", "invalid default channel
+  configuration") and gives nothing. Frames 1 to 19, which carry no config, decode with the
+  good config of frame 20: frame 1 differs, as it lacks the frame before it to overlap with,
+  and 2 to 22 are right. The same happened to frame 20's config damaged to 24000 Hz: frame 20
+  gave nothing, and frames 21 and 22 decoded with the config before. So a config whose frame
+  fails isn't kept, and where none repeats, ffmpeg starts from one whose frame decodes.
+- **Configs ffmpeg decodes alike.** A config naming object type 3 (SSR), in frame 0 or 20,
+  decoded every frame as the undamaged file does: the encoder's LC frames decode under it.
+  A first config at 32000 Hz decoded frames 0 to 19 to the undamaged samples, at 32000 Hz,
+  which ffprobe and ffmpeg's output report; at frame 20 ffmpeg printed "audio config changed"
+  and its last three frames differ.

@@ -30,20 +30,21 @@ Where it's found and what reads it:
   refuses it, as ffmpeg's MP4 muxer does.
 
 The stream's config is the first one a later element repeats, within the first MiB of a
-transport stream, or else the first a decoder can be made from; in Matroska, the one the
-track stores. A stream without one in its first MiB is refused. Frames before the first
-element's config decode with the stream's, as ffmpeg decodes them where it found one ahead.
-Configs are told apart by what the decoder is made from: object type, rates, channels, and
-whether SBR or parametric stereo is signalled present. So a stored config with SBR's
-extension saying there's none and the elements' version 0 configs, which can't carry it, are
-one stream.
+transport stream, or else the first whose own element's frame decodes with it, or else the
+first a decoder can be made from; in Matroska, the one the track stores. A stream without one
+in its first MiB is refused. Frames before the first element's config decode with the stream's,
+as ffmpeg decodes them where it found one ahead. Configs are told apart by what the decoder is
+made from: object type, rates, channels, and whether SBR or parametric stereo is signalled
+present. So a stored config with SBR's extension saying there's none and the elements' version
+0 configs, which can't carry it, are one stream.
 
 An element that doesn't read (a field past its end, a config refused, or one using what isn't
 decoded) is stepped over as damage, the stream's config kept in force. So is an element whose
 config is unlike the stream's, as damage can make one. Until a frame has decoded, a config
-unlike the stream's replaces it instead, as the stream's may have come from a damaged
-element. A second config like the first unlike one, with none of the stream's own between, is
-a change of stream: the stream ends as unsupported, so that a host hands it to ffmpeg. ffmpeg
+unlike the stream's replaces it instead, as the stream's may have come from a damaged element;
+if that element's frame then doesn't decode, the config before comes back, as ffmpeg decodes on
+with it. A second config like the first unlike one, with none of the stream's own between, is a
+change of stream: the stream ends as unsupported, so that a host hands it to ffmpeg. ffmpeg
 changes rate or channels and goes on, which an audio job's blocks can't follow, and a shorter
 stream is never given instead.
 
@@ -53,10 +54,12 @@ isn't. The probe reports the rate ffprobe reports: twice the core's in the first
 core's in the second.
 
 On damaged streams (packets left out, config bits flipped, false sync words, sync words
-cleared: 221 cases in `crates/pieria-audio/tests/files/latm-damage.txt`), Pieria keeps at
-least as many frames as ffmpeg, decoded as without the damage, in all but 9; over the other
-212 it keeps 3,896 against ffmpeg's 3,687. The 9 are a test file's only two configs
-disagreeing after a flipped bit, where ffmpeg's choice wasn't worked out
+cleared: 221 cases in `crates/pieria-audio/tests/files/latm-damage.txt`), Pieria keeps at least
+as many frames as ffmpeg, decoded as without the damage, in all but 3; over the other 218 it
+keeps 4,041 against ffmpeg's 3,813. Of the 3, two are configs naming object type 3 (SSR), whose
+LC frames ffmpeg decodes and Pieria's decoder refuses, so it steps over their element; one is a
+first config flipped to 32000 Hz, at which ffmpeg and Pieria both decode the frames to the
+undamaged samples, which the count, comparing rates, doesn't take
 (`docs/observations/aac-latm.md`, "Damage").
 
 Why: DVB broadcasts carry AAC this way, and recordings of them reach Melete's libraries as
