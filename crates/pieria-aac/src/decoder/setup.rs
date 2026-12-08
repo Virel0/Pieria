@@ -52,6 +52,7 @@ impl Decoder {
             with_sbr: None,
             stereo: false,
             sbr_out: Vec::new(),
+            before: None,
         };
         out.use_configuration();
         Ok(out)
@@ -63,7 +64,7 @@ impl Decoder {
     pub fn from_audio_specific_config(config: &[u8]) -> Result<Self, Error> {
         let mut out = Self::from_config(&parse_audio_specific_config(config)?)?;
         if let Some(program) = Program::from_audio_specific_config(config)? {
-            out.set_program(program)?;
+            out.set_program(program);
         }
         Ok(out)
     }
@@ -121,9 +122,10 @@ impl Decoder {
         Ok(out)
     }
 
-    /// Turns SBR on, giving a mono core's output as two channels with `stereo`.
+    /// Turns SBR on, giving a mono core's output as two channels with `stereo`. Refused with
+    /// a program configuration, from the setup or the deciding frame.
     fn start_sbr(&mut self, stereo: bool) -> Result<(), Error> {
-        if self.configuration == 0 {
+        if self.configuration == 0 || self.program.is_some() {
             return Err(self.refuse("SBR with a program configuration"));
         }
         if !(1..=2).contains(&self.configuration) {

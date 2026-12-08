@@ -78,6 +78,8 @@ pub struct Decoder {
     stereo: bool,
     /// SBR's output, at twice the core's rate.
     sbr_out: Vec<f32>,
+    /// The layout the frame being decoded replaced, put back if the frame doesn't decode.
+    before: Option<Box<layout::Before>>,
 }
 
 /// What a decoder does with the SBR data of a frame's fill elements
@@ -139,16 +141,17 @@ impl Decoder {
     pub fn output_rate(&self) -> Option<u32> {
         match self.signal {
             Signal::Refuse | Signal::Ignore => Some(self.sample_rate),
-            // The only refusal of a whole stream, SBR with more than two channels, comes at
-            // the first frame, before any block.
+            // A whole stream is refused before any block, but for SBR with a program
+            // configuration that a later frame brings, after SBR's blocks.
+            Signal::Unsupported(_) if self.with_sbr.is_some() => Some(2 * self.sample_rate),
             Signal::FirstFrame | Signal::Unsupported(_) => None,
             Signal::Decode => Some(2 * self.sample_rate),
         }
     }
 
     /// What every frame is refused for from now on, once the stream turned out to need what
-    /// isn't decoded (SBR with more than two channels): a refusal of the whole stream, unlike
-    /// a frame that doesn't decode.
+    /// isn't decoded (SBR with more than two channels, or with a program configuration): a
+    /// refusal of the whole stream, unlike a frame that doesn't decode.
     pub fn refusal(&self) -> Option<&'static str> {
         match self.signal {
             Signal::Unsupported(what) => Some(what),
@@ -176,6 +179,7 @@ impl Decoder {
         // A header with a channel configuration lays the frame out again, after a program
         // configuration in an earlier frame, as ffmpeg takes it.
         if self.configuration != 0 && self.program.is_some() {
+            self.keep_layout();
             self.use_configuration();
         }
         Ok((self.decode(payload)?, used))
@@ -194,11 +198,23 @@ impl Decoder {
     }
 
     /// Decodes one frame: an ADTS frame's payload, an MP4 sample or a Matroska block. A frame
-    /// that doesn't decode leaves the decoder as it was, but for one refused as unsupported
-    /// for what the stream turned out to need (SBR with more than two channels): every frame
-    /// after it is refused the same way, and a caller that already took blocks from the
-    /// stream should end it with that error.
+    /// that doesn't decode leaves the decoder as it was, the layout included: a program
+    /// configuration in it lays out the frames after it only once it decodes. The exception
+    /// is a frame refused as unsupported for what the stream turned out to need (SBR with more
+    /// than two channels, or with a program configuration): every frame after it is refused
+    /// the same way, and a caller that already took blocks from the stream should end it with
+    /// that error.
     pub fn decode(&mut self, frame: &[u8]) -> Result<FloatBlock<'_>, Error> {
+        let decoded = self.decode_frame(frame);
+        let before = self.before.take();
+        if let (Err(_), Some(before)) = (&decoded, before) {
+            self.restore(*before);
+        }
+        decoded.map(|()| self.block())
+    }
+
+    /// [`Decoder::decode`]'s work, leaving the layout a frame's program replaced in `before`.
+    fn decode_frame(&mut self, frame: &[u8]) -> Result<(), Error> {
         let mut bits = Bits::new(frame);
         let read = self.read_frame(&mut bits);
         match self.signal {
@@ -213,6 +229,11 @@ impl Decoder {
             _ => {}
         }
         read?;
+        // A program that came with a whole frame is the stream's, not damage: with SBR, which
+        // isn't decoded with one, the stream is refused.
+        if self.with_sbr.is_some() && self.before.is_some() {
+            return Err(self.refuse("SBR with a program configuration"));
+        }
         if self.signal == Signal::FirstFrame {
             self.decide()?;
         }
@@ -247,7 +268,7 @@ impl Decoder {
                 .map(|f| f.bytes.get(..f.len).unwrap_or_default());
             element.frame(fill, &self.out, &mut self.sbr_out);
         }
-        Ok(self.block())
+        Ok(())
     }
 
     /// The block the last frame decoded gave (silence before the first).
@@ -270,7 +291,7 @@ impl Decoder {
 
     /// Reads a frame's elements into the channels, checking they are the layout's, and keeps
     /// the SBR data of its fill elements. A program configuration before the channels lays the
-    /// frame out, and the frames after it.
+    /// frame out, and, once the frame decodes, the frames after it.
     pub(crate) fn read_frame(&mut self, bits: &mut Bits<'_>) -> Result<(), Error> {
         let rate = self.rate;
         let (mut next, mut filled, mut last) = (0usize, 0u64, None);
@@ -291,15 +312,18 @@ impl Decoder {
                     continue;
                 }
                 5 => {
-                    let program = Program::read(bits).map_err(|e| self.refusal_of(e))?;
-                    // ffmpeg takes a frame's first program configuration, before its channels.
-                    if !program_read {
-                        if last.is_some() {
-                            return Err(bits.invalid("a program configuration after channels"));
-                        }
-                        self.set_program(program)?;
-                        program_read = true;
+                    if program_read {
+                        Program::skip(bits)?;
+                        self.later_program(bits)?;
+                        continue;
                     }
+                    // ffmpeg takes a frame's first program configuration, before its channels.
+                    let program = Program::read(bits).map_err(|e| self.refusal_of(e))?;
+                    if last.is_some() {
+                        return Err(bits.invalid("a program configuration after channels"));
+                    }
+                    self.frame_program(program);
+                    program_read = true;
                     continue;
                 }
                 6 => {
@@ -333,7 +357,7 @@ impl Decoder {
                     .read(bits, &rate, None)?;
             }
         }
-        if self.layout.is_empty() {
+        if !self.has_layout() {
             return Err(bits.invalid("a frame before any program configuration"));
         }
         if filled.count_ones() as usize != self.layout.len() {
@@ -407,7 +431,7 @@ fn read_pair(
 }
 
 /// Steps over a data stream element: an align flag, a count (255 adds a second), the bytes.
-fn skip_data(bits: &mut Bits<'_>) -> Result<(), Error> {
+pub(crate) fn skip_data(bits: &mut Bits<'_>) -> Result<(), Error> {
     let align = bits.bit()?;
     let mut count = bits.read(8)? as usize;
     if count == 255 {
@@ -423,12 +447,8 @@ fn skip_data(bits: &mut Bits<'_>) -> Result<(), Error> {
 /// `docs/observations/aac-setup-data.md`) goes to `slot`, and says so; anything else is
 /// stepped over. SBR data beyond one per single channel or pair is refused.
 fn fill(bits: &mut Bits<'_>, tag: u32, slot: Option<&mut Fill>, pair: bool) -> Result<bool, Error> {
-    let mut count = tag as usize;
-    if count == 15 {
-        count += bits.read(8)? as usize;
-        count -= 1;
-    }
-    if count == 0 || !EXTENSIONS.iter().any(|&e| bits.peek(4) == u32::from(e)) {
+    let count = fill_count(bits, tag)?;
+    if !is_sbr(bits, count) {
         bits.skip(8 * count)?;
         return Ok(false);
     }
@@ -441,6 +461,30 @@ fn fill(bits: &mut Bits<'_>, tag: u32, slot: Option<&mut Fill>, pair: bool) -> R
     slot.len = count;
     slot.pair = pair;
     Ok(true)
+}
+
+/// A fill element's byte count, from its 4-bit `tag` (15 adds a byte, less one).
+fn fill_count(bits: &mut Bits<'_>, tag: u32) -> Result<usize, Error> {
+    let mut count = tag as usize;
+    if count == 15 {
+        count += bits.read(8)? as usize;
+        count -= 1;
+    }
+    Ok(count)
+}
+
+/// Whether a fill element's `count` bytes, next, are SBR data.
+fn is_sbr(bits: &Bits<'_>, count: usize) -> bool {
+    count > 0 && EXTENSIONS.iter().any(|&e| bits.peek(4) == u32::from(e))
+}
+
+/// Steps over a fill element after its type, and says whether it held no SBR data.
+pub(crate) fn skip_fill(bits: &mut Bits<'_>) -> Result<bool, Error> {
+    let tag = bits.read(4)?;
+    let count = fill_count(bits, tag)?;
+    let sbr = is_sbr(bits, count);
+    bits.skip(8 * count)?;
+    Ok(!sbr)
 }
 
 mod layout;

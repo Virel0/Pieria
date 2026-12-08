@@ -5,9 +5,28 @@
 use pieria_core::Error;
 
 use super::{Decoder, FRAME, Fill, LAYOUTS, Slot};
+use crate::bits::Bits;
 use crate::ics::Channel;
 use crate::program::{Element, Program};
 use crate::stereo::MidSide;
+use crate::synth::Synth;
+
+/// The most channels a frame's layout has for ffmpeg to make a later program in the frame an
+/// error; with more it reads the program past (`docs/observations/aac-program-config.md`).
+const LATER_PROGRAM_ERROR: usize = 8;
+
+/// What a decoder lays frames out by, kept while a frame that changed it is decoded.
+#[derive(Debug)]
+pub(super) struct Before {
+    layout: Vec<Slot>,
+    program: Option<Program>,
+    channels: Vec<Channel>,
+    mid_side: Vec<MidSide>,
+    synth: Vec<Synth>,
+    kept: Vec<((Element, usize, usize), Synth)>,
+    out: Vec<f32>,
+    sbr: Vec<Fill>,
+}
 
 impl Decoder {
     /// Lays frames out by the stream's channel configuration again (none for 0), dropping the
@@ -22,17 +41,68 @@ impl Decoder {
         self.configure(elements.iter().map(|&e| (e, None)));
     }
 
-    /// Lays frames out by `program` from now on, unless it's the one in force. A stream with
-    /// SBR is refused from then on, as SBR wasn't observed with a program configuration.
-    pub(super) fn set_program(&mut self, program: Program) -> Result<(), Error> {
+    /// Lays frames out by `program` from now on, unless it's the one in force.
+    pub(super) fn set_program(&mut self, program: Program) {
         if self.program.as_ref() == Some(&program) {
-            return Ok(());
-        }
-        if self.with_sbr.is_some() {
-            return Err(self.refuse("SBR with a program configuration"));
+            return;
         }
         self.configure(program.elements.iter().map(|&(e, tag)| (e, Some(tag))));
         self.program = Some(program);
+    }
+
+    /// Lays the frame being read out by its first program, `program`, keeping the layout it
+    /// replaces until the frame decodes ([`Decoder::decode`] puts it back if it doesn't).
+    pub(super) fn frame_program(&mut self, program: Program) {
+        if self.program.as_ref() != Some(&program) {
+            self.keep_layout();
+        }
+        self.set_program(program);
+    }
+
+    /// Keeps the layout in force, if the frame being decoded hasn't kept one already.
+    pub(super) fn keep_layout(&mut self) {
+        if self.before.is_none() {
+            self.before = Some(Box::new(Before {
+                layout: self.layout.clone(),
+                program: self.program.clone(),
+                channels: self.channels.clone(),
+                mid_side: self.mid_side.clone(),
+                synth: self.synth.clone(),
+                kept: self.kept.clone(),
+                out: self.out.clone(),
+                sbr: self.sbr.clone(),
+            }));
+        }
+    }
+
+    /// Puts back the layout a frame that didn't decode replaced.
+    pub(super) fn restore(&mut self, before: Before) {
+        let Before {
+            layout,
+            program,
+            channels,
+            mid_side,
+            synth,
+            kept,
+            out,
+            sbr,
+        } = before;
+        (self.layout, self.program, self.channels) = (layout, program, channels);
+        (self.mid_side, self.synth, self.kept) = (mid_side, synth, kept);
+        (self.out, self.sbr) = (out, sbr);
+    }
+
+    /// Whether frames have a layout: a channel configuration's, or a program's.
+    pub(super) fn has_layout(&self) -> bool {
+        self.configuration != 0 || self.program.is_some()
+    }
+
+    /// A later program in the frame, read past: ffmpeg reads it past when the frame's layout
+    /// has more than 8 channels, and otherwise makes the frame an error, so it's invalid.
+    pub(super) fn later_program(&self, bits: &Bits<'_>) -> Result<(), Error> {
+        if self.channels.len() <= LATER_PROGRAM_ERROR {
+            return Err(bits.invalid("a second program configuration in a frame"));
+        }
         Ok(())
     }
 
@@ -41,7 +111,7 @@ impl Decoder {
     /// frame alone is invalid, as damage can make one out of any frame.
     pub(super) fn refusal_of(&mut self, error: Error) -> Error {
         match error {
-            Error::Unsupported { what, .. } if self.layout.is_empty() => self.refuse(what),
+            Error::Unsupported { what, .. } if !self.has_layout() => self.refuse(what),
             Error::Unsupported { what, .. } => Error::Invalid { at: 0, what },
             other => other,
         }
@@ -87,3 +157,6 @@ impl Decoder {
         self.sbr = vec![Fill::default(); coded.count()];
     }
 }
+
+#[cfg(test)]
+mod tests;

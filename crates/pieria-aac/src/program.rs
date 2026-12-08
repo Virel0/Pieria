@@ -9,6 +9,7 @@
 use pieria_core::Error;
 
 use crate::bits::Bits;
+use crate::decoder::{skip_data, skip_fill};
 
 /// The kinds of element a frame's channels come in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,17 +105,44 @@ impl Program {
         Self::read(&mut bits).map(Some)
     }
 
-    /// The program configuration a raw frame starts with, if it starts with one: as ffmpeg's
-    /// ADTS writer puts it in a stream's first frame.
+    /// The program configuration a raw frame gives before its channels, if it gives one: as
+    /// ffmpeg's ADTS writer puts it in a stream's first frame. Data elements and fill elements
+    /// without SBR data before it are stepped over, as the decoder steps over them.
     pub fn from_frame(frame: &[u8]) -> Option<Result<Self, Error>> {
         let mut bits = Bits::new(frame);
-        (bits.read(3).ok()? == 5).then(|| Self::read(&mut bits))
+        loop {
+            match bits.read(3).ok()? {
+                4 => {
+                    bits.skip(4).ok()?;
+                    skip_data(&mut bits).ok()?;
+                }
+                6 => {
+                    if !skip_fill(&mut bits).ok()? {
+                        return None;
+                    }
+                }
+                5 => return Some(Self::read(&mut bits)),
+                _ => return None,
+            }
+        }
     }
 
     /// Reads a program configuration after its element type, aligning to bytes counted from the
     /// reader's start. Its profile and rate fields are read past, as ffmpeg decodes whatever
     /// they say.
     pub(crate) fn read(bits: &mut Bits<'_>) -> Result<Self, Error> {
+        let [front, side, back, lows] = Self::read_elements(bits)?;
+        Self::lay_out(&front, &side, &back, lows)
+    }
+
+    /// Reads a program configuration past, after its element type, without laying it out: as
+    /// a frame's later programs are read.
+    pub(crate) fn skip(bits: &mut Bits<'_>) -> Result<(), Error> {
+        Self::read_elements(bits).map(drop)
+    }
+
+    /// A program configuration's front, side, back and low-frequency elements, read to its end.
+    fn read_elements(bits: &mut Bits<'_>) -> Result<[Vec<(Element, u8)>; 4], Error> {
         bits.skip(4 + 2 + 4)?; // tag, profile, rate
         let counts = [bits.read(4)?, bits.read(4)?, bits.read(4)?];
         let low = bits.read(2)?;
@@ -125,7 +153,7 @@ impl Program {
                 bits.skip(width)?; // mono, stereo and matrix mixdowns
             }
         }
-        let mut groups: [Vec<(Element, u8)>; 3] = Default::default();
+        let mut groups: [Vec<(Element, u8)>; 4] = Default::default();
         for (group, count) in groups.iter_mut().zip(counts) {
             for _ in 0..count {
                 let element = if bits.bit()? {
@@ -136,7 +164,7 @@ impl Program {
                 group.push((element, bits.read(4)? as u8));
             }
         }
-        let mut lows = Vec::new();
+        let [_, _, _, lows] = &mut groups;
         for _ in 0..low {
             lows.push((Element::Low, bits.read(4)? as u8));
         }
@@ -144,19 +172,25 @@ impl Program {
         bits.align()?;
         let comment = bits.read(8)? as usize;
         bits.skip(8 * comment)?;
-        let [front, side, back] = groups;
-        Self::lay_out(&front, &side, &back, lows)
+        Ok(groups)
     }
 
     /// The speakers ffmpeg gives a program's channels (`docs/observations/aac-program-config.md`),
     /// front, side, back and low-frequency in turn ([`front`], [`side`], [`back`], [`low`]).
-    /// Anything else, and an element named twice, is refused.
+    /// Anything else, and an element named twice, is refused. A program without channels is
+    /// invalid: ffmpeg decodes nothing by one in a config, and makes a frame with one an error.
     fn lay_out(
         front: &[(Element, u8)],
         side: &[(Element, u8)],
         back: &[(Element, u8)],
         lows: Vec<(Element, u8)>,
     ) -> Result<Self, Error> {
+        if front.is_empty() && side.is_empty() && back.is_empty() && lows.is_empty() {
+            return Err(Error::Invalid {
+                at: 0,
+                what: "an AAC program configuration without channels",
+            });
+        }
         let refused = Error::Unsupported {
             at: 0,
             what: "an AAC program configuration whose channels ffmpeg doesn't lay out by position",

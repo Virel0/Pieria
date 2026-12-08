@@ -213,3 +213,29 @@ fn reads_the_program_in_a_config() {
     );
     assert!(Program::from_frame(&[0x00, 0x00]).is_none());
 }
+
+#[test]
+fn a_frames_program_may_follow_fill_and_data_elements() {
+    // A fill element of one byte, then a data element that aligns and holds none: 32 bits, so
+    // the program after them aligns as it would first. Fill elements carrying SBR data aren't
+    // stepped over: their place is after channels.
+    let stereo = program(&[(1, 0)], &[], &[], &[], false);
+    for (fill, want) in [(0x00, Some(vec![FrontLeft, FrontRight])), (0xD0, None)] {
+        let mut w = Writer::default();
+        w.put(6, 3).put(1, 4).put(fill, 8);
+        w.put(4, 3).put(0, 4).put(1, 1).put(0, 8).put(0, 1);
+        let frame = [w.bytes(), stereo.clone()].concat();
+        let got = Program::from_frame(&frame).map(|p| p.unwrap().speakers().to_vec());
+        assert_eq!(got, want, "{fill:#x}");
+    }
+    // A channel element first: no program before the channels.
+    let mut w = Writer::default();
+    w.put(0, 3).put(0, 4);
+    assert!(Program::from_frame(&w.bytes()).is_none());
+    // A program without channels is invalid, as ffmpeg makes it an error.
+    let empty = program(&[], &[], &[], &[], false);
+    assert!(matches!(
+        Program::from_frame(&empty),
+        Some(Err(Error::Invalid { .. }))
+    ));
+}

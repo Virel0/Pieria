@@ -49,8 +49,9 @@ fn adts(data: &[u8]) {
                 .and_then(|h| rest.get(h.header_size..h.frame_length));
             let found =
                 raw.and_then(|r| extensions(header.sample_rate, header.channel_configuration, r));
-            // With configuration 0, a frame laid out by an earlier frame's program can't be read
-            // on its own.
+            // With configuration 0, a frame reads on its own only by a program of its own before
+            // its channels, after any data elements and fill elements without SBR data: what
+            // `Program::from_frame` reads. One laid out by an earlier frame's program doesn't.
             let alone =
                 header.channel_configuration != 0 || raw.and_then(Program::from_frame).is_some();
             if alone {

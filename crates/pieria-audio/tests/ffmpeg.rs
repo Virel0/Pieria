@@ -206,6 +206,17 @@ fn decoded(data: &[u8]) -> Result<u64, Error> {
     .map(|d| d.samples)
 }
 
+/// The payloads of an ADTS stream's frames.
+fn adts_payloads(data: &[u8]) -> Vec<&[u8]> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Ok(h) = pieria_headers::aac::parse_adts(&data[at..]) {
+        out.push(&data[at + h.header_size..at + h.frame_length]);
+        at += h.frame_length;
+    }
+    out
+}
+
 #[test]
 fn damage_never_reads_as_unsupported() {
     // Four bytes zeroed anywhere past the first header, which tells the file's kind, in ADTS,
@@ -217,6 +228,43 @@ fn damage_never_reads_as_unsupported() {
             let mut damaged = clean.clone();
             damaged[at..at + 4].fill(0);
             assert!(decoded(&damaged).is_ok_and(|n| n > 0), "{name} at {at}");
+        }
+    }
+    // Each AAC frame's payload in turn damaged to read as an empty program configuration,
+    // in ADTS (LC, HE-AAC, and quad by a program in its first frame) and in MP4 (quad by a
+    // program in its config): the frame is stepped over, the stream not ended or refused, as
+    // ffmpeg steps over it. Quad's first ADTS frame holds its program: without it no frame
+    // decodes, and the stream is invalid, as ffmpeg decodes nothing of it.
+    for name in ["aac.aac", "aac-he.aac", "aac-quad.aac", "aac-quad.m4a"] {
+        let clean = std::fs::read(path(name)).unwrap();
+        let adts = std::fs::read(path(&name.replace(".m4a", ".aac"))).unwrap();
+        let payloads = adts_payloads(&adts);
+        let whole = decoded(&clean).unwrap();
+        // A frame's samples per channel, twice the core's with SBR.
+        let frame = if name.contains("-he") { 2048 } else { 1024 };
+        // MP4's first sample is ADTS's first payload without its program.
+        let skip = usize::from(name.ends_with(".m4a"));
+        for (i, payload) in payloads.iter().enumerate().skip(skip) {
+            let at = clean
+                .windows(payload.len())
+                .position(|w| w == *payload)
+                .unwrap();
+            let mut damaged = clean.clone();
+            damaged[at..at + payload.len()].fill(0);
+            damaged[at] = 0xA0;
+            let got = decoded(&damaged);
+            if i == 0 && name == "aac-quad.aac" {
+                assert!(matches!(got, Err(Error::Invalid { .. })), "{name}: {got:?}");
+            } else {
+                // One frame fewer: less in MP4's last frame, which its edit list trims.
+                let last = i + 1 == payloads.len();
+                let lost = got.map(|n| whole - n);
+                assert!(
+                    lost.as_ref()
+                        .is_ok_and(|&n| n == frame || (skip == 1 && last && n < frame)),
+                    "{name} frame {i}: lost {lost:?}"
+                );
+            }
         }
     }
     // A transport stream packet lost anywhere.
