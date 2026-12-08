@@ -114,13 +114,14 @@ windows, both decoders then refused a frame with one band more.
 | 32000 | 51 | 14 |
 | 24000, 22050 | 47 | 15 |
 | 16000, 12000, 11025 | 43 | 15 |
-| 8000 | 40 | 15 |
+| 8000, 7350 | 40 | 15 |
 
 Each row is one table: rates in the same row gave the same edges. `bands.rs` holds the edges.
 Every band is a multiple of four lines wide.
 
-AudioToolbox refuses 7350 Hz streams, its own and ffmpeg's, before decoding a frame. Nothing
-could be measured at that rate, so `pieria-aac` has no bands for it.
+AudioToolbox refuses 7350 Hz streams, its own and ffmpeg's, before decoding a frame, so that
+rate was measured with ffmpeg's decoder alone (`docs/decisions/aac-decoder.md`). Its bands, long
+and short, came out the same as 8000 Hz's, and so did how far TNS reaches (below).
 
 ## Windows
 
@@ -184,7 +185,7 @@ was found by moving the impulse down from the top until a full-length filter spr
 | 32000 | 51 | 14 |
 | 24000, 22050 | 46 | 14 |
 | 16000, 12000, 11025 | 42 | 14 |
-| 8000 | 39 | 14 |
+| 8000, 7350 | 39 | 14 |
 
 ## What measure.py printed
 

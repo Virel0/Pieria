@@ -78,12 +78,8 @@ fn scale_factor_book_is_complete() {
 #[test]
 fn bands_rise_to_the_frame_in_steps_of_four() {
     for (table, end) in [(&LONG, 1024), (&SHORT, 128)] {
-        for (index, bands) in table.iter().enumerate() {
-            // 7350 Hz alone: AudioToolbox doesn't decode it, so nothing was measured.
-            let Some(bands) = bands else {
-                assert_eq!(index, 12);
-                continue;
-            };
+        for bands in table.iter() {
+            let bands = bands.unwrap();
             assert_eq!((bands[0], bands[bands.len() - 1]), (0, end));
             assert!(
                 bands
@@ -98,7 +94,7 @@ fn bands_rise_to_the_frame_in_steps_of_four() {
 
 #[test]
 fn tns_reaches_no_further_than_the_bands() {
-    for index in 0..12 {
+    for index in 0..13 {
         for (limit, bands) in [
             (TNS_LONG[index], LONG[index]),
             (TNS_SHORT[index], SHORT[index]),
@@ -107,7 +103,8 @@ fn tns_reaches_no_further_than_the_bands() {
             assert!(limit > 0 && usize::from(limit) < bands.len(), "{index}");
         }
     }
-    assert_eq!((TNS_LONG[12], TNS_SHORT[12]), (0, 0));
+    // 7350 Hz, measured with ffmpeg's decoder alone, reaches as far as 8000 Hz.
+    assert_eq!((TNS_LONG[12], TNS_SHORT[12]), (TNS_LONG[11], TNS_SHORT[11]));
 }
 
 #[test]

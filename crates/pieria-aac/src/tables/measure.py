@@ -81,7 +81,8 @@ def rust_books(spec, sf):
 
 def rust_bands(edges, tns_long, tns_short):
     out = [HEADER.format(what="AAC's scale factor bands by sample rate, and the bands TNS "
-                         "reaches.")]
+                         "reaches; at 7350 Hz, which\n//! AudioToolbox refuses, from ffmpeg's "
+                         "decoder alone.")]
     for name, which, n in (("LONG", 0, 1024), ("SHORT", 1, 128)):
         distinct = []
         for rate in RATES:
@@ -97,8 +98,8 @@ def rust_bands(edges, tns_long, tns_short):
             out.append("];\n\n")
         refs = ["Some(&%s_%d)" % (name, distinct.index(edges[r][which]))
                 if edges[r] is not None else "None" for r in RATES]
-        out.append("/// %s-window band edges by sample rate index; `None` where AudioToolbox "
-                   "doesn't decode the rate.\n" % ("Long" if which == 0 else "Short"))
+        out.append("/// %s-window band edges by sample rate index; `None` where no decoder "
+                   "decodes the rate.\n" % ("Long" if which == 0 else "Short"))
         out.append("pub static %s: [Option<&[u16]>; %d] = [\n    %s,\n];\n\n"
                    % (name, len(RATES), ",\n    ".join(refs)))
     for name, table, what in (("TNS_LONG", tns_long, "long"), ("TNS_SHORT", tns_short, "short")):
@@ -192,8 +193,8 @@ def main():
     coefs, geo = tns.coefficients(edges[48000][0])
     tables, divisors, tns_worst = fit_tns(coefs)
     say("TNS divisors", divisors, "worst %.2e, geometric %.2e" % (tns_worst, geo))
-    tns_long = tns.max_bands(edges, False)
-    tns_short = tns.max_bands(edges, True)
+    tns_long = tns.max_bands(edges, False, layout.decoders_at)
+    tns_short = tns.max_bands(edges, True, layout.decoders_at)
     say("TNS long", tns_long)
     say("TNS short", tns_short)
     table = {(res, i): v for res in (0, 1)

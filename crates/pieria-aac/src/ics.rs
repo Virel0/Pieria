@@ -26,7 +26,7 @@ pub(crate) struct Rate {
 }
 
 impl Rate {
-    /// The tables of sample rate index `index`, if both decoders gave them.
+    /// The tables of sample rate index `index`, if they were measured.
     pub(crate) fn new(index: usize) -> Option<Self> {
         Some(Self {
             long: (*tables::LONG.get(index)?)?,

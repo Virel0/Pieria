@@ -122,5 +122,7 @@ fn extensions_of_a_frame() {
     let found = extensions(24_000, 2, &frame(2, false)).unwrap();
     assert_eq!((found.sbr, found.parametric_stereo), (false, Some(false)));
     assert_eq!(extensions(24_000, 1, &[0x00]), None);
-    assert_eq!(extensions(7_350, 1, &frame(1, true)), None);
+    // At 7350 Hz the frame reads, but SBR's bands weren't measured there, so its data can't.
+    let found = extensions(7_350, 1, &frame(1, true)).unwrap();
+    assert_eq!((found.sbr, found.parametric_stereo), (true, None));
 }
