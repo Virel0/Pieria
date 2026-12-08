@@ -10,7 +10,7 @@ use pieria_core::{Error, Limits, Source, Threads};
 use pieria_pcm::Audio;
 use pieria_probe::Codec;
 
-use crate::{Decoded, decode};
+use crate::{Decoded, choose, decode};
 
 /// How many blocks, and how many bytes of samples, the decoding thread hands over at a time: a
 /// fraction of a second of audio, so neither thread waits on the other for each block.
@@ -38,6 +38,10 @@ pub fn each_block_threaded<S: Source + Sync + ?Sized>(
 /// Opus stream of mapping family 255 hands out speaker 0 for every channel, as a file that
 /// doesn't say which speakers its channels feed does, but its channels have none (RFC 7845,
 /// 5.1.1): the codec tells the two apart.
+///
+/// A decoder that already reads and decodes on threads of its own, ALAC in MP4 and Matroska,
+/// hands its blocks to the calling thread directly: a decoding thread between them would only
+/// copy each block again and hold a second queue of them.
 pub fn each_block_with_codec<S: Source + Sync + ?Sized>(
     source: &S,
     stream: Option<usize>,
@@ -49,19 +53,22 @@ pub fn each_block_with_codec<S: Source + Sync + ?Sized>(
     if threads.get() == 1 {
         return decode(source, stream, limits, Threads::ONE, &mut found, &mut each);
     }
+    let (chosen, codec) = choose(source, stream, limits)?;
+    found(&codec);
+    if chosen.reads_on_own_thread(&codec) {
+        let samples = chosen.decode(source, &codec, limits, threads, &mut each)?;
+        return Ok(Decoded { codec, samples });
+    }
     let spare = Spare::default();
-    let codec: Mutex<Option<Codec>> = Mutex::new(None);
     let batch = Batch {
         items: BATCH_BLOCKS,
         bytes: BATCH_BYTES,
         weigh: Owned::bytes,
     };
     let mut samples = 0u64;
-    let mut told = false;
     let taken = pipeline::read_ahead(
         batch,
         |feed| {
-            let mut found = |c: &Codec| *lock(&codec) = Some(c.clone());
             let mut send = |audio: &Audio<'_>, speakers: &[u32]| {
                 let owned = Owned::of(audio, speakers, &spare);
                 Ok(if feed.send(owned) {
@@ -70,16 +77,13 @@ pub fn each_block_with_codec<S: Source + Sync + ?Sized>(
                     ControlFlow::Break(())
                 })
             };
-            decode(source, stream, limits, threads, &mut found, &mut send).map(|_| ())
+            chosen
+                .decode(source, &codec, limits, threads, &mut send)
+                .map(|_| ())
         },
         |blocks| -> Result<(), Error> {
             for owned in blocks {
                 let owned = owned?;
-                if !told {
-                    // Found before the first block was sent.
-                    found(lock(&codec).as_ref().ok_or(Error::Thread)?);
-                    told = true;
-                }
                 let flow = each(&owned.audio(), &owned.speakers)?;
                 samples += owned.len as u64;
                 spare.give(owned);
@@ -93,12 +97,10 @@ pub fn each_block_with_codec<S: Source + Sync + ?Sized>(
     match taken {
         Ok(result) => result?,
         // The thread couldn't start, so nothing was decoded yet.
-        Err(_) => return decode(source, stream, limits, Threads::ONE, &mut found, &mut each),
-    }
-    // Found before the first block, so before anything reached `each`.
-    let codec = lock(&codec).take().ok_or(Error::Thread)?;
-    if !told {
-        found(&codec);
+        Err(_) => {
+            let samples = chosen.decode(source, &codec, limits, Threads::ONE, &mut each)?;
+            return Ok(Decoded { codec, samples });
+        }
     }
     Ok(Decoded { codec, samples })
 }

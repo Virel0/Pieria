@@ -67,6 +67,17 @@ The rules every threaded job follows:
 - **Bounded queues.** Work moves between threads through channels of fixed capacity, a few
   items per thread, so memory stays bounded however long the file is; buffers go back to the
   thread that fills them, for reuse.
+- **Buffers freed where they were made.** A buffer allocated on one thread and freed on another
+  is kept for reuse instead, or copied first so the thread that made it frees it. The static
+  Linux build's allocator (musl's) otherwise maps and unmaps memory again and again, and each
+  unmapping interrupts every running thread of the job to flush its address translations:
+  ALAC's frames, made by the reading thread and freed by the workers, did so 2,500 times in a
+  5-minute file and slowed the loudness measurement beside them by about 7 %
+  (`docs/benchmarks/2026-12-08-alac-loudness-threads.md`).
+- **No thread that only passes blocks on.** A decoder that reads on a thread of its own and
+  decodes on workers, as ALAC in MP4 and Matroska does, hands its blocks to the calling thread
+  itself. A decoding thread between them would only copy each block again and hold a second
+  queue of them.
 - **Order kept.** Results reach the caller in the order of the input, whatever order they were
   finished in.
 - **One thread decides.** The calling thread takes results in order and is the one that sees
