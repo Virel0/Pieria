@@ -10,7 +10,7 @@
 //! its packets on several threads where the host allows.
 //! `docs/decisions/vorbis-decoder.md` says what is decoded and why.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod bits;
 mod codebook;
@@ -22,8 +22,12 @@ mod imdct;
 pub mod ogg;
 mod residue;
 mod setup;
+#[allow(unsafe_code)]
+mod simd;
 #[cfg(test)]
 mod testing;
+#[doc(hidden)]
+pub mod twins;
 
 pub use decoder::{Decoder, split_xiph};
 /// The complex FFT under the inverse MDCT, which AAC's SBR filter banks share (`pieria-aac`).

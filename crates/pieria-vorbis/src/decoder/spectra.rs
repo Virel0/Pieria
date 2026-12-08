@@ -11,6 +11,7 @@ impl Worker {
     /// Decodes the spectra of a block of `n` of `codec`'s stream with mapping `mapping` into
     /// `self.spectrum`, `n / 2` values per channel. Gives `false` when the packet ended in the floors, so every channel
     /// is silent; an error when a floor 0 names a book it doesn't have.
+    #[inline(always)]
     pub(super) fn spectra(
         &mut self,
         codec: &Codec,
@@ -99,6 +100,7 @@ impl Worker {
 }
 
 /// Turns coupled channels `m` (magnitude) and `a` (angle) back into two channels (4.3.5).
+#[inline(always)]
 fn uncouple(spectrum: &mut [f32], half: usize, m: usize, a: usize) {
     let (low, high) = (m.min(a), m.max(a));
     let Some((first, rest)) = spectrum
