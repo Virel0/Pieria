@@ -46,3 +46,71 @@ fn filters_stop_at_max_sfb_and_the_rate_limit() {
     let end = usize::from(rate.long[20]);
     assert!(spectrum[end - 1] != 0.0 && spectrum[end] == 0.0);
 }
+
+/// The filter as it ran before its history was kept in a fixed array: a history as long as the
+/// order, shifted by its length, and predictor coefficients built in a vector.
+fn reference(lines: &mut [f32], k: &[f32], down: bool) {
+    let mut a: Vec<f32> = Vec::new();
+    for (m, &km) in k.iter().enumerate() {
+        let before = a.clone();
+        for (i, ai) in a.iter_mut().enumerate() {
+            *ai += km * before[m - 1 - i];
+        }
+        a.push(km);
+    }
+    let mut history = [0.0f32; MAX_ORDER];
+    let order = a.len();
+    let mut step = |x: &mut f32| {
+        let mut y = *x;
+        for (ai, h) in a.iter().zip(&history) {
+            y -= ai * h;
+        }
+        history.copy_within(0..order.saturating_sub(1), 1);
+        history[0] = y;
+        *x = y;
+    };
+    if down {
+        lines.iter_mut().rev().for_each(&mut step);
+    } else {
+        lines.iter_mut().for_each(&mut step);
+    }
+}
+
+#[test]
+fn every_order_gives_the_bits_it_gave_before() {
+    let mut state = 0x2545_f491u32;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        state
+    };
+    for order in 1..=MAX_ORDER {
+        for down in [false, true] {
+            // Reflection coefficients from both tables, and lines of every size and sign,
+            // zeros of both signs among them.
+            let k: Vec<f32> = (0..order)
+                .map(|_| {
+                    let r = next() as usize;
+                    if r.is_multiple_of(2) {
+                        tables::TNS_3[r / 2 % tables::TNS_3.len()]
+                    } else {
+                        tables::TNS_4[r / 2 % tables::TNS_4.len()]
+                    }
+                })
+                .collect();
+            let lines: Vec<f32> = (0..1024)
+                .map(|_| match next() % 8 {
+                    0 => 0.0,
+                    1 => -0.0,
+                    _ => (next() as i32) as f32 / 65536.0,
+                })
+                .collect();
+            let (mut got, mut want) = (lines.clone(), lines);
+            run(&mut got, &predictor(&k), down);
+            reference(&mut want, &k, down);
+            let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+            assert_eq!(bits(&got), bits(&want), "order {order}, down {down}");
+        }
+    }
+}
