@@ -7,9 +7,13 @@ pub(super) fn has_avx2() -> bool {
     std::arch::is_x86_feature_detected!("avx2")
 }
 
-/// [`Synthesis::run_scalar`] with AVX2, once [`has_avx2`] said the processor has it.
+/// [`Synthesis::run_scalar`] with AVX2.
+///
+/// # Safety
+///
+/// The processor must have AVX2, as [`has_avx2`] checks.
 #[inline]
-pub(super) fn synthesis(
+pub(super) unsafe fn synthesis(
     bank: &mut Synthesis,
     m: &Modulation,
     perfect: bool,
@@ -17,7 +21,8 @@ pub(super) fn synthesis(
     scale: f32,
     out: &mut [f32],
 ) {
-    // SAFETY: only called after `has_avx2` said this processor has AVX2.
+    // SAFETY: the caller made sure the processor has AVX2, all `synthesis_avx2` is compiled
+    // for.
     unsafe { synthesis_avx2(bank, m, perfect, slots, scale, out) }
 }
 

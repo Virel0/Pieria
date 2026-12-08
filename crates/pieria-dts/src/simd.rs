@@ -39,7 +39,8 @@ pub(crate) fn synthesis(
 ) {
     #[cfg(target_arch = "x86_64")]
     if x86::has_avx2() {
-        x86::synthesis(bank, m, perfect, slots, scale, out);
+        // SAFETY: `has_avx2` just said this processor has AVX2.
+        unsafe { x86::synthesis(bank, m, perfect, slots, scale, out) };
         return;
     }
     bank.run_scalar(m, perfect, slots, scale, out);
