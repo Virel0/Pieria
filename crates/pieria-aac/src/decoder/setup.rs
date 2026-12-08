@@ -3,61 +3,69 @@
 //! first frame, as ffmpeg decides (`docs/decisions/aac-he-signalling.md`).
 
 use pieria_core::Error;
-use pieria_headers::aac::{AacConfig, AdtsHeader, SAMPLE_RATES};
+use pieria_headers::aac::{AacConfig, AdtsHeader, SAMPLE_RATES, parse_audio_specific_config};
 
-use super::{Decoder, Element, FRAME, Fill, LAYOUTS, Signal};
+use super::{Decoder, LAYOUTS, Signal};
 use crate::bits::Bits;
-use crate::ics::{Channel, Rate};
+use crate::ics::Rate;
+use crate::program::Program;
 use crate::sbr::{self, OUTPUT};
 use crate::spectrum::Noise;
-use crate::stereo::MidSide;
-use crate::synth::Synth;
 
 fn unsupported(what: &'static str) -> Error {
     Error::Unsupported { at: 0, what }
 }
 
 impl Decoder {
-    /// A decoder for AAC LC at `sample_rate` with channel configuration `configuration`, 1 to
-    /// 7. 7350 Hz, which only one of the two decoders measured takes, and the configurations
-    /// whose layout wasn't observed, are refused. A frame carrying SBR data is refused as
-    /// HE-AAC: [`Decoder::from_config`] and [`Decoder::from_adts`] decode it.
+    /// A decoder for AAC LC at `sample_rate` with channel configuration `configuration`, 0 to
+    /// 7. With 0 a program configuration gives the channels, from the first frame that carries
+    /// one (frames before it are refused, as ffmpeg refuses them) or from
+    /// [`Decoder::from_audio_specific_config`]. The configurations whose layout wasn't observed
+    /// are refused. A frame carrying SBR data is refused as HE-AAC: [`Decoder::from_config`]
+    /// and [`Decoder::from_adts`] decode it.
     pub fn new(sample_rate: u32, configuration: u8) -> Result<Self, Error> {
         let index = SAMPLE_RATES
             .iter()
             .position(|&r| r == sample_rate)
             .ok_or(unsupported("an AAC sample rate not measured"))?;
-        let rate = Rate::new(index).ok_or(unsupported("AAC at 7350 Hz, not measured"))?;
-        let layout = configuration
-            .checked_sub(1)
-            .and_then(|i| LAYOUTS.get(usize::from(i)))
-            .copied()
-            .ok_or(unsupported(
-                "an AAC channel configuration other than 1 to 7",
-            ))?;
-        let count = layout
-            .iter()
-            .map(|e| if *e == Element::Pair { 2 } else { 1 })
-            .sum();
-        let pairs = layout.iter().filter(|e| **e == Element::Pair).count();
-        let coded = layout.iter().filter(|e| **e != Element::Low).count();
-        Ok(Self {
+        let rate = Rate::new(index).ok_or(unsupported("an AAC sample rate not measured"))?;
+        if usize::from(configuration) > LAYOUTS.len() {
+            return Err(unsupported(
+                "an AAC channel configuration other than 0 to 7",
+            ));
+        }
+        let mut out = Self {
             rate,
             sample_rate,
             configuration,
-            layout,
-            channels: vec![Channel::default(); count],
-            mid_side: vec![MidSide::default(); pairs],
-            synth: vec![Synth::default(); count],
+            layout: Vec::new(),
+            program: None,
+            channels: Vec::new(),
+            mid_side: Vec::new(),
+            synth: Vec::new(),
+            kept: Vec::new(),
             noise: Noise::default(),
-            out: vec![0.0; count * FRAME],
-            sbr: vec![Fill::default(); coded],
+            out: Vec::new(),
+            sbr: Vec::new(),
             sbr_count: 0,
             signal: Signal::Refuse,
             with_sbr: None,
             stereo: false,
             sbr_out: Vec::new(),
-        })
+        };
+        out.use_configuration();
+        Ok(out)
+    }
+
+    /// A decoder for the stream an AudioSpecificConfig describes, as [`Decoder::from_config`]
+    /// makes it, laid out by the program configuration the config carries when its channel
+    /// configuration is 0.
+    pub fn from_audio_specific_config(config: &[u8]) -> Result<Self, Error> {
+        let mut out = Self::from_config(&parse_audio_specific_config(config)?)?;
+        if let Some(program) = Program::from_audio_specific_config(config)? {
+            out.set_program(program)?;
+        }
+        Ok(out)
     }
 
     /// A decoder for a stream known to carry SBR (HE-AAC): `sample_rate` the core's,
@@ -115,6 +123,9 @@ impl Decoder {
 
     /// Turns SBR on, giving a mono core's output as two channels with `stereo`.
     fn start_sbr(&mut self, stereo: bool) -> Result<(), Error> {
+        if self.configuration == 0 {
+            return Err(self.refuse("SBR with a program configuration"));
+        }
         if !(1..=2).contains(&self.configuration) {
             return Err(self.refuse("SBR with more than two channels"));
         }
@@ -163,7 +174,8 @@ pub struct Extensions {
 
 /// What the fill elements of `frame`, a raw frame of an AAC LC stream at `sample_rate` with
 /// channel configuration `configuration`, carry, as the decoder reads them; None for a frame
-/// or setup it doesn't read.
+/// or setup it doesn't read, which with configuration 0 includes a frame without its own
+/// program configuration.
 pub fn extensions(sample_rate: u32, configuration: u8, frame: &[u8]) -> Option<Extensions> {
     let mut decoder = Decoder::new(sample_rate, configuration).ok()?;
     decoder.read_frame(&mut Bits::new(frame)).ok()?;

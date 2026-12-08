@@ -72,3 +72,17 @@ fn sbr_data_without_its_header_takes_ffprobes_profile() {
         (Some(AudioProfile::HeAac), Some(44_100), Some(2))
     );
 }
+
+#[test]
+fn a_program_in_the_first_frame_gives_the_channels() {
+    // ffmpeg's encoder's hexagonal and 7.1 (wide), whose ADTS headers say configuration 0 and
+    // whose first frames start with a program configuration, as ffprobe reads them.
+    assert_eq!(
+        details(&frames("ff-hexagonal-32k-chirp.aac")),
+        (Some(AudioProfile::AacLc), Some(32000), Some(6))
+    );
+    assert_eq!(
+        details(&frames("ff-7.1wide-16k-sine.aac")),
+        (Some(AudioProfile::AacLc), Some(16000), Some(8))
+    );
+}

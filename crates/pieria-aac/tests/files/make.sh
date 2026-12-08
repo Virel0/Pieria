@@ -51,6 +51,29 @@ encode at-3.0-32k-sine aac_at 96k sine 32000 3.0
 encode at-5.0-44k-noise aac_at 192k noise 44100 5.0
 encode at-7.1-48k-clicks aac_at 256k clicks 48000 '7.1(wide)'
 
+# Program configurations from ffmpeg's encoder, which writes one into the first ADTS frame for
+# layouts without a channel configuration, and ffmpeg's decode of each, every fourth sample of
+# each channel, the channels one after the other in the order the program lists them.
+encode ff-hexagonal-32k-chirp aac 128k chirp 32000 hexagonal -aac_pns 0
+encode ff-7.1wide-16k-sine aac 96k sine 16000 '7.1(wide)' -aac_pns 0
+for name in ff-hexagonal-32k-chirp ff-7.1wide-16k-sine; do
+  ffmpeg $quiet -channel_order coded -i "$name.aac" -f f32le "$name.f32"
+  python3 - "$name" <<'PY'
+import array, subprocess, sys
+name = sys.argv[1]
+n = int(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=channels", "-of",
+                        "csv=p=0", name + ".aac"], capture_output=True, text=True).stdout)
+a = array.array("f")
+a.frombytes(open(name + ".f32", "rb").read())
+open(name + "-ffmpeg.f32", "wb").write(array.array("f", [v for c in range(n) for v in a[c::n][::4]]).tobytes())
+PY
+  rm "$name.f32"
+done
+
+# program-{order,change,reset}.aac and their -ffmpeg.f32: crafted streams with program
+# configurations in their frames, written by the script that observes them.
+(cd ../../src/tables && python3 program_measure.py)
+
 # sbr-qmf-core.aac and sbr-qmf-ffmpeg.f32: crafted frames and ffmpeg's SBR output for them,
 # written by the script that measures SBR's filter banks.
 (cd ../../src/tables && python3 sbr_qmf_measure.py)

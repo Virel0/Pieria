@@ -164,6 +164,36 @@ PY
 # What Pieria doesn't decode, PCM in MP4's own sample entry and HE-AAC (SBR) with more than two
 # channels: refused.
 make aac-he-5.1.aac 0.5 48000 5.1 "$surround" -c:a aac_at -profile:a 4 -b:a 96k
+# AAC in quad, which no channel configuration gives: ffmpeg's encoder writes a program
+# configuration into the config in MP4 and Matroska, and into the first frame in ADTS; told not
+# to use noise bands, as noise can't be compared sample by sample. Then
+# aac-program.txt, ffmpeg's decode of each in the order the program lists the channels, laid out
+# as aac-he.txt is.
+make aac-quad.aac 0.5 32000 quad "$four" -c:a aac -b:a 128k -aac_pns 0
+make aac-quad.m4a 0.5 32000 quad "$four" -c:a aac -b:a 128k -aac_pns 0
+make aac-quad.mka 0.5 32000 quad "$four" -c:a aac -b:a 128k -aac_pns 0
+python3 - <<'PY'
+import array, math, subprocess, sys
+lines = []
+for name in ["aac-quad.aac", "aac-quad.m4a", "aac-quad.mka"]:
+    n = int(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=channels", "-of",
+                            "csv=p=0", name], capture_output=True, check=True, text=True).stdout)
+    out = subprocess.run(["ffmpeg", "-v", "error", "-channel_order", "coded", "-i", name, "-f",
+                          "f32le", "-"], capture_output=True, check=True).stdout
+    samples = array.array("f")
+    samples.frombytes(out)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    length = len(samples) // n
+    for c in range(n):
+        ch = samples[c::n]
+        rms = math.sqrt(sum(s * s for s in ch) / length)
+        points = [ch[i * (length - 1) // 47] for i in range(48)]
+        lines.append(" ".join([name, str(c), "32000", str(length), "%.9g" % rms]
+                              + ["%.9g" % s for s in points]))
+with open("aac-program.txt", "w") as f:
+    f.write("\n".join(lines) + "\n")
+PY
 make pcm.mp4 0.5 8000 stereo "$stereo" -c:a pcm_s16le
 
 # One line per file Pieria decodes: its name; the samples per channel ffmpeg decodes, which

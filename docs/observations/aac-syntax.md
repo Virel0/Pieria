@@ -45,7 +45,9 @@ a 3-bit type then a 4-bit tag, until the end element:
 | 6 | fill (FIL) | ffmpeg's first frame holds its version; AudioToolbox pads with it |
 | 7 | end, with no tag | closing every frame, then zero bits to the byte |
 
-Types 2 and 5 weren't written by either encoder.
+Types 2 and 5 weren't written by either encoder into these files. Type 5, a program
+configuration, is what ffmpeg's encoder writes first in the first frame of an ADTS stream
+without a channel configuration (`aac-program-config.md`).
 
 **Fill.** The tag field is a count of bytes. A count of 15 is followed by 8 more bits, and the
 count is then 15 plus those, less 1. The bytes follow.
