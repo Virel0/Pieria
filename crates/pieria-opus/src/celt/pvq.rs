@@ -2,6 +2,7 @@
 //! (RFC 6716, 4.3.4.2), turned into a unit vector and spread by rotations (4.3.4.3).
 
 use crate::range::RangeDecoder;
+use crate::simd::madd;
 
 /// The most dimensions a codeword has: the widest band at the longest transform.
 const MAX_N: usize = 176;
@@ -252,6 +253,7 @@ pub(super) fn unquant(
     scratch: &mut Scratch,
 ) -> u32 {
     let n = x.len();
+    let fused = scratch.fused;
     let Some(iy) = scratch.pulses.get_mut(..n) else {
         // No band is this wide: as a codebook too large to code, a shape of zeros.
         x.fill(0.0);
@@ -269,7 +271,11 @@ pub(super) fn unquant(
     for (x, &y) in x.iter_mut().zip(iy.iter()) {
         *x = g * y as f32;
     }
-    rotate(x, -1, b, k, spread);
+    if fused {
+        crate::simd::spread(x, -1, b, k, spread);
+    } else {
+        rotate(x, -1, b, k, spread);
+    }
     collapse_mask(iy, b)
 }
 
@@ -293,11 +299,17 @@ fn collapse_mask(iy: &[i32], b: usize) -> u32 {
 pub(super) struct Scratch {
     /// A codeword's pulses, as many as the widest band has dimensions.
     pulses: [i32; MAX_N],
+    /// Whether the decoder runs the fused code where the processor has it (`crate::simd`):
+    /// true but in the twins' comparisons.
+    pub fused: bool,
 }
 
 impl Default for Scratch {
     fn default() -> Self {
-        Self { pulses: [0; MAX_N] }
+        Self {
+            pulses: [0; MAX_N],
+            fused: true,
+        }
     }
 }
 
@@ -313,15 +325,16 @@ pub(super) fn renormalise(x: &mut [f32], gain: f32) {
 /// the pass runs along the samples carrying the one just rotated; with more, it runs a block
 /// of `stride` pairs at a time, whose pairs are independent, in the order the reference runs
 /// them otherwise.
-fn rotate_pairs(x: &mut [f32], stride: usize, c: f32, s: f32) {
+#[inline(always)]
+fn rotate_pairs<const FMA: bool>(x: &mut [f32], stride: usize, c: f32, s: f32) {
     let len = x.len();
     if stride == 0 || len <= stride {
         return;
     }
     let pair = |p: &mut f32, q: &mut f32| {
         let (x1, x2) = (*p, *q);
-        *q = c * x2 + s * x1;
-        *p = c * x1 - s * x2;
+        *q = madd::<FMA>(c, x2, s * x1);
+        *p = madd::<FMA>(c, x1, -(s * x2));
     };
     if stride == 1 {
         let mut slots = x.iter_mut();
@@ -329,8 +342,8 @@ fn rotate_pairs(x: &mut [f32], stride: usize, c: f32, s: f32) {
             let mut carry = *prev;
             for slot in slots {
                 let x2 = *slot;
-                *prev = c * carry - s * x2;
-                carry = c * x2 + s * carry;
+                *prev = madd::<FMA>(c, carry, -(s * x2));
+                carry = madd::<FMA>(s, carry, c * x2);
                 prev = slot;
             }
             *prev = carry;
@@ -340,8 +353,8 @@ fn rotate_pairs(x: &mut [f32], stride: usize, c: f32, s: f32) {
             let mut carry = *top;
             for slot in slots {
                 let x1 = *slot;
-                *top = c * carry + s * x1;
-                carry = c * x1 - s * carry;
+                *top = madd::<FMA>(c, carry, s * x1);
+                carry = madd::<FMA>(-s, carry, c * x1);
                 top = slot;
             }
             *top = carry;
@@ -373,7 +386,20 @@ fn rotate_pairs(x: &mut [f32], stride: usize, c: f32, s: f32) {
 
 /// Spreads (`dir` 1) or unspreads (`dir` -1) a shape of `k` pulses over `blocks` blocks
 /// (`exp_rotation`, 4.3.4.3).
-fn rotate(x: &mut [f32], dir: i32, blocks: usize, k: usize, spread: u32) {
+pub(crate) fn rotate(x: &mut [f32], dir: i32, blocks: usize, k: usize, spread: u32) {
+    rotate_with::<false>(x, dir, blocks, k, spread);
+}
+
+/// [`rotate`], fused with `FMA` (`crate::simd`), inlined into its caller, so that a caller
+/// compiled for FMA compiles it for FMA too.
+#[inline(always)]
+pub(crate) fn rotate_with<const FMA: bool>(
+    x: &mut [f32],
+    dir: i32,
+    blocks: usize,
+    k: usize,
+    spread: u32,
+) {
     const FACTOR: [usize; 3] = [15, 10, 5];
     let len = x.len();
     if 2 * k >= len || spread == 0 {
@@ -395,13 +421,13 @@ fn rotate(x: &mut [f32], dir: i32, blocks: usize, k: usize, spread: u32) {
     for chunk in x.chunks_mut(sub.max(1)).take(blocks) {
         if dir < 0 {
             if stride2 != 0 {
-                rotate_pairs(chunk, stride2, s, c);
+                rotate_pairs::<FMA>(chunk, stride2, s, c);
             }
-            rotate_pairs(chunk, 1, c, s);
+            rotate_pairs::<FMA>(chunk, 1, c, s);
         } else {
-            rotate_pairs(chunk, 1, c, -s);
+            rotate_pairs::<FMA>(chunk, 1, c, -s);
             if stride2 != 0 {
-                rotate_pairs(chunk, stride2, s, -c);
+                rotate_pairs::<FMA>(chunk, stride2, s, -c);
             }
         }
     }

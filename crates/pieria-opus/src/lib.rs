@@ -11,7 +11,7 @@
 //! RFC 6716 makes its reference decoder's source code the normative specification; the tables,
 //! and SILK's fixed-point arithmetic, follow it, under the notice in `LICENSE-RFC6716`.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod celt;
 mod decoder;
@@ -22,6 +22,8 @@ pub mod ogg;
 pub mod packet;
 mod range;
 mod silk;
+#[allow(unsafe_code)]
+mod simd;
 pub mod ts;
 
 pub use decoder::{Decoder, FloatBlock, SAMPLE_RATE};

@@ -17,7 +17,7 @@ fn the_inverse_mdct_is_a_scaled_cosine_sum() {
     let n = 960;
     let input: Vec<f32> = (0..n / 2).map(|k| ((k * 3) % 7) as f32 - 3.0).collect();
     let mut out = vec![0f32; n / 2 + OVERLAP];
-    m.backward(&input, &mut out, 1, 1);
+    m.backward_with::<false>(&input, &mut out, 1, 1);
     let mut scale = None;
     for (i, &got) in out.iter().enumerate().take(n / 2).skip(OVERLAP) {
         let t = (i + n / 4 - OVERLAP / 2) as f64;

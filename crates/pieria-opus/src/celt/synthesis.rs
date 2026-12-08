@@ -1,12 +1,15 @@
 //! From decoded bands to samples (RFC 6716, 4.3.6 and 4.3.7): the bands' energies put back,
 //! the inverse MDCT and its overlap, the post-filter, the de-emphasis, and what the next frame
-//! needs of this one; and the concealment of a lost frame with shaped noise.
+//! needs of this one; and the concealment of a lost frame with shaped noise. The transform,
+//! the post-filter and the de-emphasis take `FMA`: with it true, each product added to
+//! something is fused with the addition (`crate::simd`).
 
 use super::band::lcg;
 use super::tables::EBANDS;
 use super::{
     BANDS, CeltDecoder, HISTORY, Header, MAX_PERIOD, MIN_PERIOD, OVERLAP, SILENT, energy, pvq,
 };
+use crate::simd::madd;
 
 /// The post-filter's three taps for each tap set (4.3.7.1).
 const GAINS: [[f32; 3]; 3] = [
@@ -19,8 +22,27 @@ const PREEMPHASIS: f32 = 0.850_006_1;
 
 impl CeltDecoder {
     /// Turns the decoded bands in `self.x` into `n` samples per channel in `out`, and keeps what
-    /// the next frame needs.
+    /// the next frame needs: with FMA where the processor has it, unless the decoder is
+    /// [`CeltDecoder::plain`] (`crate::simd`).
     pub(super) fn synthesize(
+        &mut self,
+        n: usize,
+        lm: usize,
+        header: &Header,
+        out: &mut [f32],
+        stride: usize,
+    ) {
+        if self.fused() {
+            crate::simd::synthesize(self, n, lm, header, out, stride);
+        } else {
+            self.synthesize_with::<false>(n, lm, header, out, stride);
+        }
+    }
+
+    /// [`CeltDecoder::synthesize`], fused with `FMA`, inlined into its caller, so that a caller
+    /// compiled for FMA compiles it for FMA too.
+    #[inline(always)]
+    pub(crate) fn synthesize_with<const FMA: bool>(
         &mut self,
         n: usize,
         lm: usize,
@@ -37,8 +59,8 @@ impl CeltDecoder {
         }
         self.denormalise(n, lm, &amps, c);
         let blocks = if header.transient { 1 << lm } else { 1 };
-        self.inverse(n, lm, blocks);
-        self.postfilter(n, lm, header.postfilter);
+        self.inverse::<FMA>(n, lm, blocks);
+        self.postfilter::<FMA>(n, lm, header.postfilter);
         let [e0, e1] = &mut self.energy;
         if c == 1 {
             *e1 = *e0;
@@ -75,7 +97,7 @@ impl CeltDecoder {
                 }
             }
         }
-        self.deemphasis(n, out, stride);
+        self.deemphasis::<FMA>(n, out, stride);
     }
 
     /// Scales each band's unit shape by its amplitude into `self.freq`, for `c` channels, and
@@ -111,7 +133,8 @@ impl CeltDecoder {
 
     /// Shifts each channel's history by `n`, then runs the inverse MDCTs of `self.freq` into
     /// it, `blocks` interleaved short transforms or one long one, overlapping the frame before.
-    fn inverse(&mut self, n: usize, lm: usize, blocks: usize) {
+    #[inline(always)]
+    fn inverse<const FMA: bool>(&mut self, n: usize, lm: usize, blocks: usize) {
         let (n2, shift) = if blocks > 1 { (120, 3) } else { (n, 3 - lm) };
         for ch in 0..self.channels {
             let Some(h) = self.history.get_mut(ch) else {
@@ -129,21 +152,22 @@ impl CeltDecoder {
                 let (Some(dst), Some(src)) = (x.get_mut(at..), input.get(b..)) else {
                     continue;
                 };
-                self.mdct.backward(src, dst, shift, blocks);
+                self.mdct.backward_with::<FMA>(src, dst, shift, blocks);
             }
         }
     }
 
     /// Applies the post-filter of the frame before and of this one, cross-fading between them
     /// over the overlap (4.3.7.1), then keeps this frame's.
-    fn postfilter(&mut self, n: usize, lm: usize, new: (usize, f32, usize)) {
+    #[inline(always)]
+    fn postfilter<const FMA: bool>(&mut self, n: usize, lm: usize, new: (usize, f32, usize)) {
         let [old, current] = self.postfilter;
         let window = self.mdct.window;
         let short = 120;
         for h in self.history.iter_mut().take(self.channels) {
             let at = HISTORY - n;
             let (t0, t1) = (old.0.max(MIN_PERIOD), current.0.max(MIN_PERIOD));
-            comb_filter(
+            comb_filter::<FMA>(
                 h,
                 at,
                 (t0, t1),
@@ -154,7 +178,7 @@ impl CeltDecoder {
             );
             if lm != 0 {
                 let t2 = new.0;
-                comb_filter(
+                comb_filter::<FMA>(
                     h,
                     at + short,
                     (t1, t2),
@@ -170,13 +194,14 @@ impl CeltDecoder {
     }
 
     /// Undoes the encoder's pre-emphasis and writes `n` samples per channel, full scale at 1.
-    fn deemphasis(&mut self, n: usize, out: &mut [f32], stride: usize) {
+    #[inline(always)]
+    fn deemphasis<const FMA: bool>(&mut self, n: usize, out: &mut [f32], stride: usize) {
         let (first, second) = out.split_at_mut(stride.min(out.len()));
         let outs = [first, second];
         let channels = self.history.iter().zip(self.preemph.iter_mut()).zip(outs);
         for ((h, mem), out) in channels.take(self.channels) {
             let src = h.get(HISTORY - n..HISTORY).unwrap_or_default();
-            *mem = deemphasize(src, out, *mem);
+            *mem = deemphasize::<FMA>(src, out, *mem);
         }
     }
 
@@ -217,8 +242,8 @@ impl CeltDecoder {
         self.stream_channels = c;
         self.denormalise(n, lm, &amps, c);
         self.stream_channels = stream;
-        self.inverse(n, lm, 1);
-        self.deemphasis(n, out, stride);
+        self.inverse::<false>(n, lm, 1);
+        self.deemphasis::<false>(n, out, stride);
         self.loss_count += 1;
     }
 }
@@ -227,7 +252,8 @@ impl CeltDecoder {
 /// scale at 1, from the filter's state `mem` (`a y[n - 1]`), and gives the state after. Four
 /// samples at a time, each block's own sums first and the carry from the block before added
 /// once, so the blocks' work overlaps instead of waiting on each sample.
-fn deemphasize(src: &[f32], out: &mut [f32], mem: f32) -> f32 {
+#[inline(always)]
+pub(crate) fn deemphasize<const FMA: bool>(src: &[f32], out: &mut [f32], mem: f32) -> f32 {
     const A: f32 = PREEMPHASIS;
     const A2: f32 = A * A;
     const A3: f32 = A2 * A;
@@ -242,18 +268,18 @@ fn deemphasize(src: &[f32], out: &mut [f32], mem: f32) -> f32 {
         .iter()
         .zip(out.as_chunks_mut::<4>().0);
     for ([x0, x1, x2, x3], [y0, y1, y2, y3]) in blocks {
-        let s1 = x1 + A * x0;
-        let s2 = x2 + A * s1;
-        let s3 = x3 + A * s2;
-        *y0 = (x0 + A * carry) * SCALE;
-        *y1 = (s1 + A2 * carry) * SCALE;
-        *y2 = (s2 + A3 * carry) * SCALE;
-        carry = s3 + A4 * carry;
+        let s1 = madd::<FMA>(A, *x0, *x1);
+        let s2 = madd::<FMA>(A, s1, *x2);
+        let s3 = madd::<FMA>(A, s2, *x3);
+        *y0 = madd::<FMA>(A, carry, *x0) * SCALE;
+        *y1 = madd::<FMA>(A2, carry, s1) * SCALE;
+        *y2 = madd::<FMA>(A3, carry, s2) * SCALE;
+        carry = madd::<FMA>(A4, carry, s3);
         *y3 = carry * SCALE;
     }
     let tail = src.get(done..).unwrap_or_default();
     for (y, &x) in out.get_mut(done..).unwrap_or_default().iter_mut().zip(tail) {
-        carry = x + A * carry;
+        carry = madd::<FMA>(A, carry, x);
         *y = carry * SCALE;
     }
     A * carry
@@ -267,7 +293,8 @@ fn bins(band: usize, lm: usize) -> (usize, usize) {
 
 /// The post-filter: a comb filter at period `t.1` and gains `g.1`, cross-faded from `t.0` and
 /// `g.0` over the overlap, run in place on `n` samples of `h` from `at` (`comb_filter`).
-fn comb_filter(
+#[inline(always)]
+pub(crate) fn comb_filter<const FMA: bool>(
     h: &mut [f32],
     at: usize,
     t: (usize, usize),
@@ -296,24 +323,29 @@ fn comb_filter(
     comb_run(h, at, fade, t, |i, x0: &[f32], x1: &[f32]| {
         let w = window.get(i).copied().unwrap_or(1.0);
         let f = w * w;
-        (1.0 - f) * comb_taps(old, x0) + f * comb_taps(new, x1)
+        madd::<FMA>(
+            f,
+            comb_taps::<FMA>(new, x1),
+            (1.0 - f) * comb_taps::<FMA>(old, x0),
+        )
     });
     comb_run(h, at + fade, n - fade, (t.1, t.1), |_, _, x1: &[f32]| {
-        comb_taps(new, x1)
+        comb_taps::<FMA>(new, x1)
     });
 }
 
 /// The three taps of a comb filter on the five samples around the period.
-#[inline]
-fn comb_taps(g: [f32; 3], x: &[f32]) -> f32 {
+#[inline(always)]
+fn comb_taps<const FMA: bool>(g: [f32; 3], x: &[f32]) -> f32 {
     match x {
-        [a, b, c, d, e] => g[0] * c + g[1] * (b + d) + g[2] * (a + e),
+        [a, b, c, d, e] => madd::<FMA>(g[2], a + e, madd::<FMA>(g[1], b + d, g[0] * c)),
         _ => 0.0,
     }
 }
 
 /// Adds `filter` of the five samples around each period back to each of `n` samples of `h`
 /// from `at`, in place, in runs short enough that every sample read is already final.
+#[inline(always)]
 fn comb_run(
     h: &mut [f32],
     at: usize,

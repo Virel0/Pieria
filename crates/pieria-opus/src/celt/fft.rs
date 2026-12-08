@@ -5,6 +5,11 @@
 //! The transform is split as 3 by 5 by powers of two, the radix-3 and radix-5 stages outermost,
 //! so every stage but the last joins sub-transforms of a multiple of four points, which run four
 //! at a time; the last stage's 4-point transforms run on four of them at a time instead.
+//!
+//! Everything here takes `FMA`: with it true, each product added to something is fused with
+//! the addition, rounded once (`crate::simd`); with it false, the product is rounded first.
+
+use crate::simd::madd;
 
 /// Four lanes of `f32`.
 type V = [f32; 4];
@@ -22,6 +27,22 @@ fn sub(a: V, b: V) -> V {
 #[inline(always)]
 fn mul(a: V, b: V) -> V {
     [a[0] * b[0], a[1] * b[1], a[2] * b[2], a[3] * b[3]]
+}
+
+/// `a` times `b` plus `c`, lane by lane, fused with `FMA`.
+#[inline(always)]
+fn fmadd<const FMA: bool>(a: V, b: V, c: V) -> V {
+    [
+        madd::<FMA>(a[0], b[0], c[0]),
+        madd::<FMA>(a[1], b[1], c[1]),
+        madd::<FMA>(a[2], b[2], c[2]),
+        madd::<FMA>(a[3], b[3], c[3]),
+    ]
+}
+
+#[inline(always)]
+fn neg(a: V) -> V {
+    a.map(|x| -x)
 }
 
 #[inline(always)]
@@ -54,10 +75,10 @@ impl C {
     }
 
     #[inline(always)]
-    fn mul(self, o: Self) -> Self {
+    fn mul<const FMA: bool>(self, o: Self) -> Self {
         Self {
-            re: sub(mul(self.re, o.re), mul(self.im, o.im)),
-            im: add(mul(self.re, o.im), mul(self.im, o.re)),
+            re: fmadd::<FMA>(self.re, o.re, neg(mul(self.im, o.im))),
+            im: fmadd::<FMA>(self.re, o.im, mul(self.im, o.re)),
         }
     }
 
@@ -66,6 +87,15 @@ impl C {
         Self {
             re: mul(self.re, splat(s)),
             im: mul(self.im, splat(s)),
+        }
+    }
+
+    /// `self` times `s` plus `o`.
+    #[inline(always)]
+    fn scale_add<const FMA: bool>(self, s: f32, o: Self) -> Self {
+        Self {
+            re: fmadd::<FMA>(self.re, splat(s), o.re),
+            im: fmadd::<FMA>(self.im, splat(s), o.im),
         }
     }
 
@@ -178,6 +208,17 @@ impl Plan {
 /// `input`, a pair of real and imaginary arrays of [`scratch_len`] values each, holding them in
 /// the places [`Plan::inputs`] says, into the first `n` values of `out`.
 pub(crate) fn inverse(plan: &Plan, input: (&[f32], &[f32]), out: (&mut [f32], &mut [f32])) {
+    inverse_with::<false>(plan, input, out);
+}
+
+/// [`inverse`], fused with `FMA`, inlined into its caller, so that a caller compiled for FMA
+/// (`crate::simd`) compiles it for FMA too.
+#[inline(always)]
+pub(crate) fn inverse_with<const FMA: bool>(
+    plan: &Plan,
+    input: (&[f32], &[f32]),
+    out: (&mut [f32], &mut [f32]),
+) {
     let n = plan.n;
     let len = scratch_len(n);
     let (Some(w_re), Some(w_im)) = (input.0.get(..len), input.1.get(..len)) else {
@@ -186,15 +227,15 @@ pub(crate) fn inverse(plan: &Plan, input: (&[f32], &[f32]), out: (&mut [f32], &m
     let (Some(re), Some(im)) = (out.0.get_mut(..n), out.1.get_mut(..n)) else {
         return;
     };
-    let joined = leaves((w_re, w_im), re, im, plan.stages.first());
+    let joined = leaves::<FMA>((w_re, w_im), re, im, plan.stages.first());
     for stage in plan.stages.iter().skip(usize::from(joined)) {
         let size = stage.radix * stage.m;
         for (re, im) in re.chunks_exact_mut(size).zip(im.chunks_exact_mut(size)) {
             match stage.radix {
-                2 => radix2(re, im, stage),
-                3 => radix3(re, im, stage),
-                4 => radix4(re, im, stage),
-                _ => radix5(re, im, stage),
+                2 => radix2::<FMA>(re, im, stage),
+                3 => radix3::<FMA>(re, im, stage),
+                4 => radix4::<FMA>(re, im, stage),
+                _ => radix5::<FMA>(re, im, stage),
             }
         }
     }
@@ -203,7 +244,13 @@ pub(crate) fn inverse(plan: &Plan, input: (&[f32], &[f32]), out: (&mut [f32], &m
 /// The last stage: the 4-point inverse DFTs, four at a time from the places
 /// [`Plan::inputs`] gives, each transform's four outputs written together; and with `next`, the radix-4 stage
 /// joining them four at a time too, its twiddles `next` gives. Gives whether it ran that one.
-fn leaves(w: (&[f32], &[f32]), re: &mut [f32], im: &mut [f32], next: Option<&Stage>) -> bool {
+#[inline(always)]
+fn leaves<const FMA: bool>(
+    w: (&[f32], &[f32]),
+    re: &mut [f32],
+    im: &mut [f32],
+    next: Option<&Stage>,
+) -> bool {
     let twiddles = next.filter(|s| s.radix == 4 && s.m == 4).and_then(|s| {
         let rows = |v: &[f32]| -> Option<[V; 3]> {
             let (rows, _) = v.as_chunks::<4>();
@@ -221,13 +268,13 @@ fn leaves(w: (&[f32], &[f32]), re: &mut [f32], im: &mut [f32], next: Option<&Sta
         .zip(w_im)
         .zip(out_re.iter_mut().zip(out_im.iter_mut()));
     for ((x_re, x_im), (re, im)) in groups {
-        (*re, *im) = leaf(x_re, x_im, twiddles.as_ref());
+        (*re, *im) = leaf::<FMA>(x_re, x_im, twiddles.as_ref());
     }
     if !rest_re.is_empty()
         && let (Some(x_re), Some(x_im)) = (w_re.get(full), w_im.get(full))
     {
         // A last group of fewer than four transforms, when n / 4 isn't a multiple of four.
-        let (y_re, y_im) = leaf(x_re, x_im, None);
+        let (y_re, y_im) = leaf::<FMA>(x_re, x_im, None);
         let n = rest_re.len();
         rest_re.copy_from_slice(y_re.get(..n).unwrap_or_default());
         rest_im.copy_from_slice(y_im.get(..n).unwrap_or_default());
@@ -238,7 +285,7 @@ fn leaves(w: (&[f32], &[f32]), re: &mut [f32], im: &mut [f32], next: Option<&Sta
 /// Four 4-point inverse DFTs, one in each lane of the rows of `x`, their outputs turned into
 /// rows; then, with `twiddles`, a radix-4 butterfly across those rows.
 #[inline(always)]
-fn leaf(
+fn leaf<const FMA: bool>(
     x_re: &[f32; 16],
     x_im: &[f32; 16],
     twiddles: Option<&([V; 3], [V; 3])>,
@@ -268,7 +315,7 @@ fn leaf(
             im: i.get(q).copied().unwrap_or_default(),
         };
         match q.checked_sub(1) {
-            Some(t) => x.mul(C {
+            Some(t) => x.mul::<FMA>(C {
                 re: tw_re.get(t).copied().unwrap_or_default(),
                 im: tw_im.get(t).copied().unwrap_or_default(),
             }),
@@ -317,7 +364,8 @@ fn twiddle_rows<const P: usize>(v: &[f32], m: usize) -> [&[V]; P] {
     std::array::from_fn(|_| rows.next().unwrap_or_default())
 }
 
-fn radix2(re: &mut [f32], im: &mut [f32], stage: &Stage) {
+#[inline(always)]
+fn radix2<const FMA: bool>(re: &mut [f32], im: &mut [f32], stage: &Stage) {
     let [r0, r1] = rows::<2>(re, stage.m);
     let [i0, i1] = rows::<2>(im, stage.m);
     let [t_re] = twiddle_rows::<1>(&stage.re, stage.m);
@@ -328,7 +376,7 @@ fn radix2(re: &mut [f32], im: &mut [f32], stage: &Stage) {
         .zip(r1.iter_mut().zip(i1.iter_mut()));
     for (((r0, i0), (r1, i1)), (t_re, t_im)) in all.zip(t_re.iter().zip(t_im)) {
         let a0 = C { re: *r0, im: *i0 };
-        let a1 = C { re: *r1, im: *i1 }.mul(C {
+        let a1 = C { re: *r1, im: *i1 }.mul::<FMA>(C {
             re: *t_re,
             im: *t_im,
         });
@@ -337,7 +385,8 @@ fn radix2(re: &mut [f32], im: &mut [f32], stage: &Stage) {
     }
 }
 
-fn radix3(re: &mut [f32], im: &mut [f32], stage: &Stage) {
+#[inline(always)]
+fn radix3<const FMA: bool>(re: &mut [f32], im: &mut [f32], stage: &Stage) {
     let half_sqrt3 = (0.75f64).sqrt() as f32;
     let [r0, r1, r2] = rows::<3>(re, stage.m);
     let [i0, i1, i2] = rows::<3>(im, stage.m);
@@ -349,17 +398,18 @@ fn radix3(re: &mut [f32], im: &mut [f32], stage: &Stage) {
     let t = t1_re.iter().zip(t1_im).zip(t2_re.iter().zip(t2_im));
     for ((((r0, i0), (r1, i1)), (r2, i2)), ((t1r, t1i), (t2r, t2i))) in x.zip(t) {
         let a0 = C { re: *r0, im: *i0 };
-        let a1 = C { re: *r1, im: *i1 }.mul(C { re: *t1r, im: *t1i });
-        let a2 = C { re: *r2, im: *i2 }.mul(C { re: *t2r, im: *t2i });
+        let a1 = C { re: *r1, im: *i1 }.mul::<FMA>(C { re: *t1r, im: *t1i });
+        let a2 = C { re: *r2, im: *i2 }.mul::<FMA>(C { re: *t2r, im: *t2i });
         let sum = a1.add(a2);
         let diff = a1.sub(a2).scale(half_sqrt3).times_i();
-        let mid = a0.sub(sum.scale(0.5));
+        let mid = sum.scale_add::<FMA>(-0.5, a0);
         let (y0, y1, y2) = (a0.add(sum), mid.add(diff), mid.sub(diff));
         (*r0, *i0, *r1, *i1, *r2, *i2) = (y0.re, y0.im, y1.re, y1.im, y2.re, y2.im);
     }
 }
 
-fn radix4(re: &mut [f32], im: &mut [f32], stage: &Stage) {
+#[inline(always)]
+fn radix4<const FMA: bool>(re: &mut [f32], im: &mut [f32], stage: &Stage) {
     let [r0, r1, r2, r3] = rows::<4>(re, stage.m);
     let [i0, i1, i2, i3] = rows::<4>(im, stage.m);
     let [t1_re, t2_re, t3_re] = twiddle_rows::<3>(&stage.re, stage.m);
@@ -374,9 +424,9 @@ fn radix4(re: &mut [f32], im: &mut [f32], stage: &Stage) {
         x.zip(t)
     {
         let a0 = C { re: *r0, im: *i0 };
-        let a1 = C { re: *r1, im: *i1 }.mul(C { re: *t1r, im: *t1i });
-        let a2 = C { re: *r2, im: *i2 }.mul(C { re: *t2r, im: *t2i });
-        let a3 = C { re: *r3, im: *i3 }.mul(C { re: *t3r, im: *t3i });
+        let a1 = C { re: *r1, im: *i1 }.mul::<FMA>(C { re: *t1r, im: *t1i });
+        let a2 = C { re: *r2, im: *i2 }.mul::<FMA>(C { re: *t2r, im: *t2i });
+        let a3 = C { re: *r3, im: *i3 }.mul::<FMA>(C { re: *t3r, im: *t3i });
         let (s0, s1) = (a0.add(a2), a0.sub(a2));
         let (s2, s3) = (a1.add(a3), a1.sub(a3).times_i());
         let (y0, y1, y2, y3) = (s0.add(s2), s1.add(s3), s0.sub(s2), s1.sub(s3));
@@ -385,7 +435,8 @@ fn radix4(re: &mut [f32], im: &mut [f32], stage: &Stage) {
     }
 }
 
-fn radix5(re: &mut [f32], im: &mut [f32], stage: &Stage) {
+#[inline(always)]
+fn radix5<const FMA: bool>(re: &mut [f32], im: &mut [f32], stage: &Stage) {
     let tau = 2.0 * std::f64::consts::PI / 5.0;
     let (c1, s1) = (tau.cos() as f32, tau.sin() as f32);
     let (c2, s2) = ((2.0 * tau).cos() as f32, (2.0 * tau).sin() as f32);
@@ -410,16 +461,16 @@ fn radix5(re: &mut [f32], im: &mut [f32], stage: &Stage) {
             re: *x0.0,
             im: *x0.1,
         };
-        let a1 = c((&mut *x1.0, &mut *x1.1)).mul(w(t1));
-        let a2 = c((&mut *x2.0, &mut *x2.1)).mul(w(t2));
-        let a3 = c((&mut *x3.0, &mut *x3.1)).mul(w(t3));
-        let a4 = c((&mut *x4.0, &mut *x4.1)).mul(w(t4));
+        let a1 = c((&mut *x1.0, &mut *x1.1)).mul::<FMA>(w(t1));
+        let a2 = c((&mut *x2.0, &mut *x2.1)).mul::<FMA>(w(t2));
+        let a3 = c((&mut *x3.0, &mut *x3.1)).mul::<FMA>(w(t3));
+        let a4 = c((&mut *x4.0, &mut *x4.1)).mul::<FMA>(w(t4));
         let (sum1, diff1) = (a1.add(a4), a1.sub(a4));
         let (sum2, diff2) = (a2.add(a3), a2.sub(a3));
-        let r_1 = a0.add(sum1.scale(c1)).add(sum2.scale(c2));
-        let i_1 = diff1.scale(s1).add(diff2.scale(s2)).times_i();
-        let r_2 = a0.add(sum1.scale(c2)).add(sum2.scale(c1));
-        let i_2 = diff1.scale(s2).sub(diff2.scale(s1)).times_i();
+        let r_1 = sum2.scale_add::<FMA>(c2, sum1.scale_add::<FMA>(c1, a0));
+        let i_1 = diff2.scale_add::<FMA>(s2, diff1.scale(s1)).times_i();
+        let r_2 = sum2.scale_add::<FMA>(c1, sum1.scale_add::<FMA>(c2, a0));
+        let i_2 = diff2.scale_add::<FMA>(-s1, diff1.scale(s2)).times_i();
         let y0 = a0.add(sum1).add(sum2);
         let (y1, y4) = (r_1.add(i_1), r_1.sub(i_1));
         let (y2, y3) = (r_2.add(i_2), r_2.sub(i_2));
