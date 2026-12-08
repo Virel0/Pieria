@@ -32,9 +32,9 @@ def band_frame(b, gg, short=False):
     return x.bytes()
 
 
-def band_edges(rate_index, short=False):
+def band_edges(rate_index, short=False, decoders=DECODERS):
     """Each band's end, found as the first line past it that isn't a 1 or -1, until a band
-    count both decoders refuse."""
+    count every decoder in `decoders` refuses."""
     gg = 160 if short else 168
     n, offset = (256, 448 + 256) if short else (2048, 0)
     u = unit(gg, short)
@@ -44,11 +44,11 @@ def band_edges(rate_index, short=False):
             # The bands fill the frame: one more must be refused, where the field can say it.
             if b + 1 < (16 if short else 64) and any(
                     mono([band_frame(b, gg, short)], d, rate_index)[0] is not None
-                    for d in DECODERS):
+                    for d in decoders):
                 raise SystemExit("rate %d: a band past the frame decoded" % rate_index)
             return edges
         ends = []
-        for d in DECODERS:
+        for d in decoders:
             y = mono([band_frame(b, gg, short)], d, rate_index)[0]
             if y is None:
                 ends.append(None)
@@ -60,7 +60,7 @@ def band_edges(rate_index, short=False):
             while k < n // 2 and abs(abs(lines(y, [k], n, offset)[0]) / u - 1) < 0.01:
                 k += 1
             ends.append(k)
-        if ends[0] != ends[1]:
+        if len(set(ends)) != 1:
             raise SystemExit("rate %d band %d: the decoders disagree, %s" % (rate_index, b, ends))
         if ends[0] is None:
             raise SystemExit("rate %d band %d: refused before the frame's end" % (rate_index, b))
@@ -69,22 +69,25 @@ def band_edges(rate_index, short=False):
 
 
 def all_bands():
-    """Edges for every rate both decoders decode, long and short; None for 7350 Hz, which
-    AudioToolbox refuses."""
+    """Edges for every rate, long and short: from both decoders where both decode the rate, and
+    from ffmpeg's alone at 7350 Hz, which AudioToolbox refuses; None where neither decodes."""
     out = {}
     for i, rate in enumerate(RATES):
-        if not decodes_rate(i):
+        decoders = decoders_at(i)
+        if not decoders:
             out[rate] = None
             continue
-        out[rate] = (band_edges(i), band_edges(i, True))
+        out[rate] = (band_edges(i, decoders=decoders), band_edges(i, True, decoders))
         if out[rate][0][-1] != 1024 or out[rate][1][-1] != 128:
             raise SystemExit("rate %d: bands end at %s" % (rate, [e[-1] for e in out[rate]]))
     return out
 
 
-def decodes_rate(i):
-    """Whether both decoders decode silence at rate index i."""
-    return all(mono([silent_sce()], d, i)[0] is not None for d in DECODERS)
+def decoders_at(i):
+    """The decoders that decode silence at rate index i: both, or ffmpeg's alone where Apple's
+    refuses the rate (docs/decisions/aac-decoder.md), or none."""
+    took = tuple(d for d in DECODERS if mono([silent_sce()], d, i)[0] is not None)
+    return took if took in (DECODERS, ("aac",)) else ()
 
 
 def gain_law():

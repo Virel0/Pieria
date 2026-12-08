@@ -18,7 +18,8 @@ fn a_line_at_scale_factor_200_is_one() {
 #[test]
 fn refusals() {
     let unsupported = |r: Result<Decoder, Error>| matches!(r, Err(Error::Unsupported { .. }));
-    assert!(unsupported(Decoder::new(7350, 1)));
+    // 7350 Hz is decoded, with 8000 Hz's bands, as ffmpeg decodes it.
+    assert!(Decoder::new(7350, 1).is_ok());
     assert!(unsupported(Decoder::new(44100, 0)));
     assert!(unsupported(Decoder::new(44100, 8)));
     assert!(unsupported(Decoder::new(44101, 2)));

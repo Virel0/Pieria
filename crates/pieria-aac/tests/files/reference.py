@@ -1,8 +1,8 @@
 """Writes reference.txt: each AAC file decoded by both black-box decoders, sampled, which the tests
 compare with Pieria's decode: ffmpeg's own (`aac`, 32-bit floats, its channels in the order the
 frames code them) and Apple's AudioToolbox through ffmpeg (`aac_at`, 16-bit), its channels put
-in that same order. AudioToolbox doesn't decode channel configuration 4, so that file has
-ffmpeg's lines alone.
+in that same order. AudioToolbox doesn't decode channel configuration 4 or 7350 Hz, so those
+files have ffmpeg's lines alone.
 
 One line per decoder and channel:
 
@@ -41,9 +41,10 @@ def main():
     for name in sorted(n for n in os.listdir(".") if n.endswith(".aac")):
         data = open(name, "rb").read()
         configuration = (data[2] & 1) << 2 | data[3] >> 6
+        rate_index = data[2] >> 2 & 15
         n = CHANNELS[configuration]
         for decoder in ("aac", "aac_at"):
-            if decoder == "aac_at" and configuration not in APPLE:
+            if decoder == "aac_at" and (configuration not in APPLE or rate_index == 12):
                 continue
             samples = decode(name, decoder)
             length = len(samples) // n

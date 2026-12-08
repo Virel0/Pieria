@@ -19,15 +19,14 @@ fn unsupported(what: &'static str) -> Error {
 
 impl Decoder {
     /// A decoder for AAC LC at `sample_rate` with channel configuration `configuration`, 1 to
-    /// 7. 7350 Hz, which only one of the two decoders measured takes, and the configurations
-    /// whose layout wasn't observed, are refused. A frame carrying SBR data is refused as
+    /// 7. The configurations whose layout wasn't observed are refused. A frame carrying SBR data is refused as
     /// HE-AAC: [`Decoder::from_config`] and [`Decoder::from_adts`] decode it.
     pub fn new(sample_rate: u32, configuration: u8) -> Result<Self, Error> {
         let index = SAMPLE_RATES
             .iter()
             .position(|&r| r == sample_rate)
             .ok_or(unsupported("an AAC sample rate not measured"))?;
-        let rate = Rate::new(index).ok_or(unsupported("AAC at 7350 Hz, not measured"))?;
+        let rate = Rate::new(index).ok_or(unsupported("an AAC sample rate not measured"))?;
         let layout = configuration
             .checked_sub(1)
             .and_then(|i| LAYOUTS.get(usize::from(i)))
