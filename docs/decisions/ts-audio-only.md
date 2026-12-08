@@ -12,7 +12,7 @@ ffmpeg's output (`docs/observations/ts-audio-only.md`); `pieria-ts`'s writer
   all keyframes it meets, which used to put the rest into one segment and exit 0.
 - Each segment is written to its file as its bytes gather, 64 KiB at a time, and renamed once
   whole, so the copy holds at most about 132 KiB of output, however long a segment runs.
-- For codecs whose frames hold a fixed number of samples, AAC, AC-3 and MP3, frames are timed by
+- For codecs whose frames hold a fixed number of samples, AAC (in LATM too), AC-3 and MP3, frames are timed by
   counting samples from the stored times, as ffmpeg does. Matroska's codec delay is rounded to
   the nearest tick, in copies with video too, and in finding a later keyframe's cue.
 - Laced Matroska frames are placed through their block's duration, as ffmpeg places them, in
@@ -21,7 +21,7 @@ ffmpeg's output (`docs/observations/ts-audio-only.md`); `pieria-ts`'s writer
   static x86-64 build (`docs/benchmarks/2026-12-07-remux-gaps.md`).
 - The list gives each segment's length as ffmpeg's list does.
 - Inputs are Matroska and MP4; the codecs are those the writer carries, AAC, AC-3, E-AC-3 and
-  MP3. fMP4 output isn't offered.
+  MP3, and AAC in LATM from Matroska (`aac-latm.md`). fMP4 output isn't offered.
 - The writer refuses several audio streams without video, which weren't observed.
 - The Dolby Vision options are refused without `--video` (status 2). `--threads` is accepted
   and changes nothing: the copy runs on one thread.

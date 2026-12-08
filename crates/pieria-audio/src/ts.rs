@@ -1,6 +1,7 @@
 //! An audio stream of an MPEG transport stream, its PES packets decoded in file order: AC-3,
 //! E-AC-3, DTS, AAC (ADTS) and MP3 as one run of frames, whatever packets they were cut into,
-//! Opus likewise as a run of access units, and Blu-ray LPCM a packet at a time.
+//! Opus likewise as a run of access units, AAC in LATM as a run of LOAS frames, and Blu-ray
+//! LPCM a packet at a time.
 
 use std::ops::ControlFlow;
 
@@ -32,6 +33,11 @@ pub(crate) fn decode<S: Source + ?Sized>(
     let mut tally = Tally::default();
     if *codec == Codec::Opus {
         opus(source, &ts, pid, limits, &mut sink, &mut tally)?;
+        tally.verdict()?;
+        return Ok(sink.samples);
+    }
+    if *codec == Codec::AacLatm {
+        crate::latm::decode_ts(source, &ts, pid, limits, &mut sink, &mut tally)?;
         tally.verdict()?;
         return Ok(sink.samples);
     }

@@ -321,3 +321,25 @@ for file in hevc-aac.mkv hevc-aac.mp4; do
   done
   rm -r hls
 done
+
+# AAC in LATM at 48 kHz, from ffmpeg's encoder through a transport stream into Matroska, which
+# ffmpeg writes as an A_MS/ACM track of LOAS frames. Then the segments ffmpeg's HLS muxer makes
+# of it with Melete's copy options and no video, as for the audio alone above. ffmpeg's MP4
+# muxer refuses LATM, so there's no fMP4 copy.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$(tone 48000)" -c:a aac -b:a 32k -f mpegts -mpegts_flags latm \
+  latm.ts
+# shellcheck disable=SC2086
+ffmpeg $quiet -i latm.ts -c copy audio-latm.mkv
+rm latm.ts
+mkdir hls
+ffmpeg -hide_banner -nostdin -v error -y -copyts -i file:audio-latm.mkv -map 0:a:0 \
+  -sn -dn -max_muxing_queue_size 2048 -c:a copy -avoid_negative_ts disabled \
+  -hls_segment_options avoid_negative_ts=disabled -f hls -hls_time 1 -hls_list_size 0 \
+  -hls_segment_type mpegts -start_number 0 -hls_segment_filename 'hls/seg%d.ts' hls/ffmpeg.m3u8
+for segment in hls/seg*.ts; do
+  n=${segment#hls/seg}
+  mv "$segment" "audio-latm-mkv.${n%.ts}.ts"
+done
+mv hls/ffmpeg.m3u8 audio-latm-mkv.m3u8
+rm -r hls

@@ -136,14 +136,14 @@ pub(crate) fn mpeg_samples(frame: &[u8]) -> Option<i64> {
 }
 
 /// How many samples each of the stream's frames holds, where every frame holds the same:
-/// AAC's 1,024, twice that with SBR, which doubles the rate; AC-3's 1,536; MP3's 1,152, or 576
+/// AAC's 1,024 (in LATM too), twice that with SBR, which doubles the rate; AC-3's 1,536; MP3's 1,152, or 576
 /// below 32 kHz. E-AC-3's frames hold 256 to 1,536, and ffmpeg keeps their stored times.
 pub(crate) fn samples_per_frame(stream: &Stream) -> Option<i64> {
     let Details::Audio(a) = &stream.details else {
         return None;
     };
     match stream.codec {
-        Codec::Aac => match a.profile {
+        Codec::Aac | Codec::AacLatm => match a.profile {
             Some(AudioProfile::HeAac | AudioProfile::HeAacV2) => Some(2048),
             Some(AudioProfile::AacLc) | None => Some(1024),
             Some(_) => None,

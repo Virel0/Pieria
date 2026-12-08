@@ -19,7 +19,8 @@
 //! - **MP3** (`pieria-mp3`): MP3 files, trimmed as their Xing or Info frame says, and in
 //!   Matroska, MP4 and transport streams; MP2 and MP1 (layers II and I) likewise.
 //! - **AAC LC and HE-AAC** (`pieria-aac`): raw (ADTS), and in Matroska, MP4 and transport
-//!   streams; MP4's priming and padding from an edit list or Apple's `iTunSMPB` note.
+//!   streams; MP4's priming and padding from an edit list or Apple's `iTunSMPB` note. In LATM
+//!   too, as LOAS frames in transport streams (type 0x11) and in Matroska's `A_MS/ACM`.
 //! - **ALAC** (`pieria-alac`): in MP4 and Matroska.
 //! - **WavPack** (`pieria-wavpack`): WavPack files, and in Matroska; not its hybrid mode.
 //! - FLAC in Ogg, through `pieria-flac` too.
@@ -37,6 +38,7 @@
 
 mod ahead;
 mod frames;
+mod latm;
 mod matroska;
 mod mp4;
 mod native;
@@ -142,7 +144,7 @@ fn decode<S: Source + Sync + ?Sized>(
         Codec::Dts => audio.profile.is_none_or(|p| p == AudioProfile::Dts),
         // AAC LC, HE-AAC and HE-AACv2 (parametric stereo) all decode; what the decoder
         // refuses, SBR with more than two channels, ends the job.
-        Codec::Aac => audio.profile.is_none_or(|p| {
+        Codec::Aac | Codec::AacLatm => audio.profile.is_none_or(|p| {
             matches!(
                 p,
                 AudioProfile::AacLc | AudioProfile::HeAac | AudioProfile::HeAacV2

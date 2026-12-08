@@ -101,6 +101,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "latm"
+path = "fuzz_targets/latm.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "loudness"
 path = "fuzz_targets/loudness.rs"
 test = false

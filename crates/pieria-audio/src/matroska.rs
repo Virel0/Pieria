@@ -4,6 +4,7 @@
 //! gives no codec delay (`docs/observations/opus-in-containers.md`).
 
 use pieria_core::{Error, Limits, Source};
+use pieria_headers::latm;
 use pieria_headers::opus::parse_opus_head;
 use pieria_mkv::Track;
 use pieria_probe::Codec;
@@ -96,6 +97,13 @@ fn frames(track: &Track, codec: &Codec, limits: &Limits) -> Result<(Frames, u32)
             return Ok((Frames::opus(&config)?, pieria_opus::SAMPLE_RATE));
         }
         Codec::Aac => Frames::aac(&track.codec_private)?,
+        // ffmpeg's LATM in `A_MS/ACM`: LOAS frames, and the AudioSpecificConfig after the
+        // WAVEFORMATEX, if any, for the frames before the first config.
+        Codec::AacLatm => {
+            let config = latm::wave_format_config(&track.codec_private)
+                .and_then(|c| pieria_headers::aac::parse_audio_specific_config(c).ok());
+            Frames::latm(config.map(latm::StreamMuxConfig::from_audio))
+        }
         Codec::Alac => Frames::alac(pieria_alac::Config::parse(&track.codec_private)?, limits),
         Codec::WavPack => Frames::wavpack(&track.codec_private, limits),
         _ => return Err(unsupported("a codec Pieria doesn't decode")),

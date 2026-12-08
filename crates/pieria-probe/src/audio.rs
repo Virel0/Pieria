@@ -3,7 +3,7 @@
 //! `udts`, TrueHD's major sync, Opus's identification header or `dOps`, Vorbis's identification
 //! header, and FLAC's STREAMINFO however it's carried. What a codec's headers don't give comes from the container.
 
-use pieria_headers::{aac, ac3, dts, dts_uhd, eac3, flac, lpcm_bluray, opus, truehd, vorbis};
+use pieria_headers::{aac, ac3, dts, dts_uhd, eac3, flac, latm, lpcm_bluray, opus, truehd, vorbis};
 
 use crate::Codec;
 use crate::report::{Audio, AudioProfile};
@@ -51,6 +51,8 @@ pub(crate) fn audio(codec: &Codec, setup: Setup<'_>, frames: &[&[u8]], c: Contai
     let from_codec = match (codec, setup) {
         (Codec::Aac, Setup::AacConfig(d)) => aac_details(d, frames),
         (Codec::Aac, Setup::None) => adts_details(frames),
+        (Codec::AacLatm, Setup::AacConfig(d)) => latm_details(Some(d), frames),
+        (Codec::AacLatm, _) => latm_details(None, frames),
         (Codec::Pcm, Setup::BluRayLpcm(d)) => lpcm_bluray_details(d),
         (Codec::Ac3, Setup::Dac3(d)) => dac3_details(d).or_else(|| frame.and_then(dolby)),
         (Codec::Eac3, Setup::Dec3(d)) => dec3_details(d).or_else(|| frame.and_then(dolby)),
@@ -93,7 +95,45 @@ pub(crate) fn audio(codec: &Codec, setup: Setup<'_>, frames: &[&[u8]], c: Contai
 }
 
 fn aac_details(private: &[u8], frames: &[&[u8]]) -> Option<Audio> {
-    let c = aac::parse_audio_specific_config(private).ok()?;
+    config_details(aac::parse_audio_specific_config(private).ok()?, frames)
+}
+
+/// AAC in LATM, from its elements (`frames`, each with its config's presence bit): the config
+/// they carry as the stream's, or the AudioSpecificConfig its container gives (`private`), and
+/// the raw frames they carry, read as ffmpeg's decoder reads them
+/// (`docs/observations/aac-latm.md`).
+fn latm_details(private: Option<&[u8]>, frames: &[&[u8]]) -> Option<Audio> {
+    let found = latm::stream_config(frames.iter().copied());
+    let config = match (found, private) {
+        (Some(c), _) => c,
+        (None, Some(p)) => {
+            latm::StreamMuxConfig::from_audio(aac::parse_audio_specific_config(p).ok()?)
+        }
+        (None, None) => return None,
+    };
+    let mut demuxer = latm::Demuxer::with_config(config);
+    let raw: Vec<Vec<u8>> = frames
+        .iter()
+        .take(aac::SBR_FRAMES)
+        .filter_map(|f| {
+            let payload = demuxer.element(f, true).ok()?;
+            (payload.config.audio == config.audio).then(|| payload.data.to_vec())
+        })
+        .collect();
+    let raw: Vec<&[u8]> = raw.iter().map(Vec::as_slice).collect();
+    // ffprobe reports SBR's output at twice the core's rate where the config gives a higher
+    // rate than the core's, else at the core's.
+    let mut audio = config.audio;
+    if audio.sbr == Some(true) {
+        let higher = audio.sbr_sample_rate.is_none_or(|r| r > audio.sample_rate);
+        let factor = if higher { 2 } else { 1 };
+        audio.sbr_sample_rate = audio.sample_rate.checked_mul(factor);
+    }
+    config_details(audio, &raw)
+}
+
+/// AAC's details from its AudioSpecificConfig `c` and its first raw frames.
+fn config_details(c: aac::AacConfig, frames: &[&[u8]]) -> Option<Audio> {
     let first = first_frame(
         c.sample_rate,
         c.channel_configuration,

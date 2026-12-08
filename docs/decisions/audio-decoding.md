@@ -11,7 +11,7 @@ streams; DTS in Matroska, MP4 and transport streams; MP3 in Matroska, MP4 (whose
 MPEG-2 audio objects, 0x6B and 0x69, the probe names MP3, decoded by each frame's layer and cut
 to the sample tables as AC-3 is) and transport streams (every frame, as ffmpeg decodes them
 there); MP2 and MP1 in the same; AAC LC and HE-AAC in Matroska, MP4 and transport streams
-(`aac-he-signalling.md`); ALAC in Matroska and MP4
+(`aac-he-signalling.md`), and in LATM in transport streams and Matroska (`aac-latm.md`); ALAC in Matroska and MP4
 (`alac-decoder.md`); WavPack in Matroska (`wavpack-decoder.md`); Vorbis in Matroska; Opus in
 Matroska, WebM, MP4 and transport streams (`opus-decoder.md`); and Vorbis, Opus and FLAC in
 Ogg, through their decoders' own Ogg readers, which take the file's first stream of the codec
@@ -22,7 +22,8 @@ chosen by its place in the probe's
 report, or is the first audio stream, as ffmpeg's `-map 0:a:0` chooses it. A transport stream's
 AC-3, E-AC-3, DTS, AAC and MPEG audio are decoded as one run of bytes, whatever PES packets they were cut into
 (`pieria_ts::each_payload`), its Opus likewise as a run of access units, each after its control
-header, and its Blu-ray LPCM a packet at a time.
+header, its AAC in LATM as a run of LOAS frames, each stepped over whole if it doesn't decode,
+and its Blu-ray LPCM a packet at a time.
 
 Everything else is refused as unsupported, so a host hands the file to ffmpeg: codecs without a
 Pieria decoder (TrueHD and the rest); WavPack's hybrid mode; HE-AACv2, whose parametric stereo `pieria-aac`
