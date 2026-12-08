@@ -53,6 +53,8 @@ impl Decoder {
             stereo: false,
             sbr_out: Vec::new(),
             before: None,
+            coupling: Vec::new(),
+            given: false,
         };
         out.use_configuration();
         Ok(out)

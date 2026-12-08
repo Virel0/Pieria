@@ -155,18 +155,18 @@ fn read_object_type(r: &mut BitReader<'_>) -> Result<u8, Error> {
 }
 
 /// A program configuration's channel count, read as observed: the front, side and back
-/// elements (2 channels for a pair, 1 for a single), plus the LFE channels. None for the forms
-/// not observed: a mono or stereo mixdown, or coupling channel elements. Its profile and rate
-/// are read past, as ffmpeg decodes whatever they say
-/// (`docs/observations/aac-program-config.md`). Afterwards the reader is past the comment,
-/// where the extensions start.
+/// elements (2 channels for a pair, 1 for a single), plus the LFE channels; coupling channel
+/// elements give none, as ffprobe counts them (`docs/observations/aac-coupling.md`). None for
+/// the forms not observed: a mono or stereo mixdown. Its profile and rate are read past, as
+/// ffmpeg decodes whatever they say (`docs/observations/aac-program-config.md`). Afterwards
+/// the reader is past the comment, where the extensions start.
 fn program_config(r: &mut BitReader<'_>) -> Result<Option<u8>, Error> {
     r.skip_bits(4 + 2 + 4)?; // element tag, profile, rate
     let [front, side, back] = [bits(r, 4)?, bits(r, 4)?, bits(r, 4)?];
     let lfe = bits(r, 2)?;
     let associated = bits(r, 3)?;
     let coupling = bits(r, 4)?;
-    if r.read_bit()? || r.read_bit()? || coupling != 0 {
+    if r.read_bit()? || r.read_bit()? {
         return Ok(None);
     }
     if r.read_bit()? {
@@ -178,7 +178,7 @@ fn program_config(r: &mut BitReader<'_>) -> Result<Option<u8>, Error> {
         r.skip_bits(4)?; // element tag
         channels = channels.saturating_add(if pair { 2 } else { 1 });
     }
-    r.skip_bits(4 * u64::from(lfe) + 4 * u64::from(associated))?;
+    r.skip_bits(4 * u64::from(lfe) + 4 * u64::from(associated) + 5 * u64::from(coupling))?;
     r.align_to_byte();
     let comment = r.read_bits(8)?;
     r.skip_bits(8 * comment)?;

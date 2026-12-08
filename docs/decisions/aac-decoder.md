@@ -14,7 +14,6 @@ to another tool:
 - **HE-AACv2:** parametric stereo, signalled in the setup or found in SBR data. SBR itself
   is decoded (`aac-sbr-decode.md`, `aac-he-signalling.md`); parametric stereo comes later.
 - **Other object types**, AAC Main's prediction and AAC SSR's gain control.
-- **Coupling channels**, which neither encoder wrote.
 
 Where the two decoders differ, Pieria goes this way:
 
@@ -28,6 +27,8 @@ Where the two decoders differ, Pieria goes this way:
 - **Configuration 4** is decoded as ffmpeg decodes it. AudioToolbox decodes nothing there.
 - **7350 Hz** is decoded with the tables measured from ffmpeg's decoder alone, as AudioToolbox
   refuses the rate: the same bands and TNS reach as 8000 Hz.
+- **Coupling channels**, which neither encoder wrote, are decoded as ffmpeg decodes them
+  (`aac-coupling.md`). AudioToolbox decodes nothing from streams that carry them.
 
 Intensity bands in a pair without a common window, which neither encoder wrote and no decoder
 was measured on, stay silent. An intensity position or noise energy outside -512 to 512 also

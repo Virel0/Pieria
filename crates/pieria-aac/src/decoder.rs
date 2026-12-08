@@ -5,12 +5,13 @@ use pieria_core::audio::FloatBlock;
 use pieria_headers::aac::parse_adts;
 
 use crate::bits::Bits;
-use crate::ics::{Channel, Info, Rate};
+use crate::ics::{Channel, Rate};
 use crate::program::{Element, Program};
-use crate::sbr::{self, EXTENSIONS, MAX_FILL, OUTPUT};
+use crate::sbr::{self, MAX_FILL, OUTPUT};
 use crate::spectrum::Noise;
 use crate::stereo::{MidSide, joint};
 use crate::synth::Synth;
+use coupling::Coupling;
 
 /// Samples a frame gives per channel.
 pub const FRAME: usize = 1024;
@@ -80,6 +81,10 @@ pub struct Decoder {
     sbr_out: Vec<f32>,
     /// The layout the frame being decoded replaced, put back if the frame doesn't decode.
     before: Option<Box<layout::Before>>,
+    /// The program's coupling channel elements, in the order it lists them.
+    coupling: Vec<Coupling>,
+    /// Whether a frame has decoded.
+    given: bool,
 }
 
 /// What a decoder does with the SBR data of a frame's fill elements
@@ -144,14 +149,17 @@ impl Decoder {
             // A whole stream is refused before any block, but for SBR with a program
             // configuration that a later frame brings, after SBR's blocks.
             Signal::Unsupported(_) if self.with_sbr.is_some() => Some(2 * self.sample_rate),
+            // A program configuration with coupling channels that a later frame changes.
+            Signal::Unsupported(_) if self.given => Some(self.sample_rate),
             Signal::FirstFrame | Signal::Unsupported(_) => None,
             Signal::Decode => Some(2 * self.sample_rate),
         }
     }
 
     /// What every frame is refused for from now on, once the stream turned out to need what
-    /// isn't decoded (SBR with more than two channels, or with a program configuration): a
-    /// refusal of the whole stream, unlike a frame that doesn't decode.
+    /// isn't decoded (SBR with more than two channels, or with a program configuration, and a
+    /// change to or from a program with coupling channels): a refusal of the whole stream,
+    /// unlike a frame that doesn't decode.
     pub fn refusal(&self) -> Option<&'static str> {
         match self.signal {
             Signal::Unsupported(what) => Some(what),
@@ -201,7 +209,8 @@ impl Decoder {
     /// that doesn't decode leaves the decoder as it was, the layout included: a program
     /// configuration in it lays out the frames after it only once it decodes. The exception
     /// is a frame refused as unsupported for what the stream turned out to need (SBR with more
-    /// than two channels, or with a program configuration): every frame after it is refused
+    /// than two channels, or with a program configuration, and a change to or from a program
+    /// with coupling channels): every frame after it is refused
     /// the same way, and a caller that already took blocks from the stream should end it with
     /// that error.
     pub fn decode(&mut self, frame: &[u8]) -> Result<FloatBlock<'_>, Error> {
@@ -210,6 +219,7 @@ impl Decoder {
         if let (Err(_), Some(before)) = (&decoded, before) {
             self.restore(*before);
         }
+        self.given |= decoded.is_ok();
         decoded.map(|()| self.block())
     }
 
@@ -234,6 +244,10 @@ impl Decoder {
         if self.with_sbr.is_some() && self.before.is_some() {
             return Err(self.refuse("SBR with a program configuration"));
         }
+        // ffmpeg's coupling after such a change didn't follow a rule found.
+        if self.coupling_changed() {
+            return Err(self.refuse("a change to or from a program with coupling channels"));
+        }
         if self.signal == Signal::FirstFrame {
             self.decide()?;
         }
@@ -251,15 +265,21 @@ impl Decoder {
                 joint(left, right, ms, &rate);
             }
         }
+        self.coupling_spectra();
+        self.couple_spectra(false);
+        for ch in &mut self.channels {
+            ch.tns.apply(&mut ch.spectrum, &ch.info, &rate);
+        }
+        self.couple_spectra(true);
         for ((ch, synth), out) in self
             .channels
-            .iter_mut()
+            .iter()
             .zip(&mut self.synth)
             .zip(self.out.chunks_mut(FRAME))
         {
-            ch.tns.apply(&mut ch.spectrum, &ch.info, &rate);
             synth.run(&ch.spectrum, ch.info.sequence, ch.info.shape, out);
         }
+        self.couple_outputs();
         if let Some(element) = &mut self.with_sbr {
             let fill = self
                 .sbr
@@ -289,13 +309,14 @@ impl Decoder {
         }
     }
 
-    /// Reads a frame's elements into the channels, checking they are the layout's, and keeps
-    /// the SBR data of its fill elements. A program configuration before the channels lays the
-    /// frame out, and, once the frame decodes, the frames after it.
+    /// Reads a frame's elements into the channels and coupling channels, checking they are the
+    /// layout's, and keeps the SBR data of its fill elements. A program configuration before the
+    /// channels lays the frame out, and, once the frame decodes, the frames after it.
     pub(crate) fn read_frame(&mut self, bits: &mut Bits<'_>) -> Result<(), Error> {
         let rate = self.rate;
         let (mut next, mut filled, mut last) = (0usize, 0u64, None);
         let mut program_read = false;
+        let mut coupled = 0u32;
         self.sbr_count = 0;
         loop {
             let id = bits.read(3)?;
@@ -319,7 +340,7 @@ impl Decoder {
                     }
                     // ffmpeg takes a frame's first program configuration, before its channels.
                     let program = Program::read(bits).map_err(|e| self.refusal_of(e))?;
-                    if last.is_some() {
+                    if last.is_some() || coupled != 0 {
                         return Err(bits.invalid("a program configuration after channels"));
                     }
                     self.frame_program(program);
@@ -334,7 +355,11 @@ impl Decoder {
                     }
                     continue;
                 }
-                _ => return Err(bits.unsupported("AAC coupling channels")),
+                2 => {
+                    self.read_coupling(bits, &mut coupled)?;
+                    continue;
+                }
+                _ => return Err(bits.invalid("an element type")),
             };
             let tag = bits.read(4)? as u8;
             let index = self.slot_of(element, tag, &mut next, bits)?;
@@ -362,6 +387,10 @@ impl Decoder {
         }
         if filled.count_ones() as usize != self.layout.len() {
             return Err(bits.invalid("a frame without every channel of its layout"));
+        }
+        // ffmpeg adds a coupling channel missing from a frame as the last frame had it.
+        if coupled.count_ones() as usize != self.coupling.len() {
+            return Err(bits.invalid("a frame without every coupling channel of its program"));
         }
         Ok(())
     }
@@ -391,104 +420,13 @@ impl Decoder {
     }
 }
 
-/// Reads a channel pair: its common window information and M/S flags, if any, then both
-/// channels.
-fn read_pair(
-    bits: &mut Bits<'_>,
-    rate: &Rate,
-    left: &mut Channel,
-    right: &mut Channel,
-    ms: &mut MidSide,
-) -> Result<(), Error> {
-    *ms = MidSide::default();
-    let mut common = None;
-    if bits.bit()? {
-        let info = Info::read(bits, rate)?;
-        match bits.read(2)? {
-            0 => {}
-            1 => {
-                for flags in ms.flags.iter_mut().take(info.group_count) {
-                    for f in flags.iter_mut().take(info.max_sfb) {
-                        *f = bits.bit()?;
-                    }
-                }
-            }
-            2 => {
-                for flags in ms.flags.iter_mut().take(info.group_count) {
-                    flags.fill(true);
-                }
-            }
-            _ => return Err(bits.invalid("M/S mask 3")),
-        }
-        common = Some(info);
-    }
-    left.read(bits, rate, common)?;
-    right.read(bits, rate, common)?;
-    if common.is_none() {
-        *ms = MidSide::default();
-    }
-    Ok(())
-}
-
-/// Steps over a data stream element: an align flag, a count (255 adds a second), the bytes.
-pub(crate) fn skip_data(bits: &mut Bits<'_>) -> Result<(), Error> {
-    let align = bits.bit()?;
-    let mut count = bits.read(8)? as usize;
-    if count == 255 {
-        count += bits.read(8)? as usize;
-    }
-    if align {
-        bits.align()?;
-    }
-    bits.skip(8 * count)
-}
-
-/// Reads a fill element: SBR data (extension types 13 and 14,
-/// `docs/observations/aac-setup-data.md`) goes to `slot`, and says so; anything else is
-/// stepped over. SBR data beyond one per single channel or pair is refused.
-fn fill(bits: &mut Bits<'_>, tag: u32, slot: Option<&mut Fill>, pair: bool) -> Result<bool, Error> {
-    let count = fill_count(bits, tag)?;
-    if !is_sbr(bits, count) {
-        bits.skip(8 * count)?;
-        return Ok(false);
-    }
-    let slot = slot.ok_or(bits.invalid("more SBR data than the frame has channels for"))?;
-    let out = slot
-        .bytes
-        .get_mut(..count)
-        .ok_or(bits.invalid("a fill element"))?;
-    bits.copy(out)?;
-    slot.len = count;
-    slot.pair = pair;
-    Ok(true)
-}
-
-/// A fill element's byte count, from its 4-bit `tag` (15 adds a byte, less one).
-fn fill_count(bits: &mut Bits<'_>, tag: u32) -> Result<usize, Error> {
-    let mut count = tag as usize;
-    if count == 15 {
-        count += bits.read(8)? as usize;
-        count -= 1;
-    }
-    Ok(count)
-}
-
-/// Whether a fill element's `count` bytes, next, are SBR data.
-fn is_sbr(bits: &Bits<'_>, count: usize) -> bool {
-    count > 0 && EXTENSIONS.iter().any(|&e| bits.peek(4) == u32::from(e))
-}
-
-/// Steps over a fill element after its type, and says whether it held no SBR data.
-pub(crate) fn skip_fill(bits: &mut Bits<'_>) -> Result<bool, Error> {
-    let tag = bits.read(4)?;
-    let count = fill_count(bits, tag)?;
-    let sbr = is_sbr(bits, count);
-    bits.skip(8 * count)?;
-    Ok(!sbr)
-}
-
+mod coupling;
+mod elements;
 mod layout;
 mod setup;
+
+use elements::{fill, read_pair};
+pub(crate) use elements::{skip_data, skip_fill};
 
 pub use setup::{Extensions, extensions};
 

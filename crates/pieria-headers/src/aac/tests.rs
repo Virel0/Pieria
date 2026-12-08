@@ -263,17 +263,12 @@ fn leaves_unobserved_program_forms_unknown() {
         (0, 2),
         (0, 3),
     ];
-    // A mono mixdown, then a coupling channel element: neither was observed.
-    for tail in [
-        vec![(0, 4), (1, 1), (0, 4), (0, 1), (0, 1)],
-        vec![(1, 4), (0, 1), (0, 1), (0, 1)],
-    ] {
-        let mut f = head.to_vec();
-        f.extend(tail);
-        f.extend([(1, 5), (1, 5), (0, 8)]);
-        let c = parse_audio_specific_config(&fields(&f)).unwrap();
-        assert_eq!(c.channels, None);
-    }
+    // A mono mixdown was not observed.
+    let mut f = head.to_vec();
+    f.extend([(0, 4), (1, 1), (0, 4), (0, 1), (0, 1)]);
+    f.extend([(1, 5), (1, 5), (0, 8)]);
+    let c = parse_audio_specific_config(&fields(&f)).unwrap();
+    assert_eq!(c.channels, None);
     // A program whose profile or rate differs from its config's reads the same, as ffmpeg
     // decodes it.
     for (at, value) in [(6, 4), (6, 15), (5, 0), (5, 3)] {
@@ -295,6 +290,29 @@ fn leaves_unobserved_program_forms_unknown() {
     f.extend([(0, 4), (0, 1), (0, 1), (0, 1), (0, 8)]);
     let c = parse_audio_specific_config(&fields(&f)).unwrap();
     assert_eq!(c.channels, None);
+}
+
+/// A coupling channel element gives no channel of its own, as ffprobe counts.
+#[test]
+fn counts_no_channels_for_coupling_elements() {
+    // LC, 48000 Hz, configuration 0; a program of one front and one back single, then one
+    // coupling channel element.
+    let mut f = vec![(2, 5), (3, 4), (0, 4), (0, 3)];
+    f.extend([
+        (0, 4),
+        (1, 2),
+        (3, 4),
+        (1, 4),
+        (0, 4),
+        (1, 4),
+        (0, 2),
+        (0, 3),
+    ]);
+    f.extend([(1, 4), (0, 1), (0, 1), (0, 1), (1, 5), (1, 5), (0, 5)]);
+    let mut bytes = fields(&f);
+    bytes.push(0); // no comment
+    let c = parse_audio_specific_config(&bytes).unwrap();
+    assert_eq!(c.channels, Some(2));
 }
 
 #[test]
