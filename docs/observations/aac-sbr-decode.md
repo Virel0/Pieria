@@ -67,7 +67,7 @@ of 4.25.
   therefore leaves its envelopes whole, as above. The next frame's first envelope steps from
   that row under the resolution of the refused grid's last envelope, whether or not its
   values were reached. Measured in crafted mono and pair streams, each against one rule taken
-  out: keeping the resolution from before missed by 0.3; keeping no row by up to 1.0 (a wider
+  out: keeping the resolution from before missed by 0.3; keeping no row by 0.1 (a wider
   header's first envelope stepping from a row the refused frame wrote, copied on by a
   narrower frame); dropping the number out of range by 0.2, where ffmpeg then refuses the
   next frame for stepping from it ("env_facs_q 226"); keeping no noise row by 0.9; and reading
