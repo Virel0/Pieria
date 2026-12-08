@@ -279,6 +279,17 @@ python3 latm.py "$aac/ff-mono-16k-clicks.aac" second.latm
 cat first.latm second.latm > change.latm
 ffmpeg $quiet -f loas -i change.latm -c copy latm-change.ts
 rm first.latm second.latm change.latm
+# aac-latm.ts as DVB's private data (stream type 0x06), without descriptors and with DVB's AAC
+# descriptor (profile and level 0x58), which ffprobe names aac_latm by their frames, and which
+# ffmpeg decodes as it decodes aac-latm.ts.
+python3 stream_type.py aac-latm.ts latm-private.ts 0x06 ""
+python3 stream_type.py aac-latm.ts latm-dvb-aac.ts 0x06 7c0158
+ffmpeg -v error -i aac-latm.ts -f f32le - > want.f32
+for file in latm-private.ts latm-dvb-aac.ts; do
+  ffmpeg -v error -i "$file" -f f32le - > got.f32
+  cmp -s want.f32 got.f32 || { echo "ffmpeg decodes $file unlike aac-latm.ts"; exit 1; }
+done
+rm want.f32 got.f32
 # Damaged copies of three of these files, and the frames ffmpeg keeps of each.
 python3 latm_damage.py
 ffmpeg $quiet -i "$aac/ff-mono-8k-sine.aac" -f f32le latm-lc-ffmpeg.f32

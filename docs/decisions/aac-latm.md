@@ -11,7 +11,10 @@ parametric stereo extension read after it.
 
 Where it's found and what reads it:
 
-- **Transport streams:** stream type 0x11 is AAC in LATM. The probe describes it from the
+- **Transport streams:** stream type 0x11 is AAC in LATM, and so is any stream named AAC whose
+  first packet starts with LOAS frames, or private data (type 0x06) without another codec's
+  descriptor that does, as ffprobe names them (`docs/observations/aac-latm.md`); ADTS under
+  type 0x11 is AAC. The probe describes it from the
   stream's config and the first frames in its first PES packets, as for ADTS: profile, rate and
   channels by `aac-he-signalling.md`'s rules, from the config and the first frame. The audio
   jobs decode its LOAS frames one at a time. A frame right after the one before is taken as it

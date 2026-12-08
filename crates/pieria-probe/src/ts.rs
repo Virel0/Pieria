@@ -203,9 +203,9 @@ fn codec(ts: &TransportStream, s: &TsStream, own: &[&Payload]) -> Codec {
     match s.stream_type {
         0x01 => return Codec::Mpeg1Video,
         0x02 => return Codec::Mpeg2Video,
-        0x0F => return Codec::Aac,
+        0x0F => return aac_framing(Codec::Aac, own),
         0x10 => return Codec::Mpeg4Part2,
-        0x11 => return Codec::AacLatm,
+        0x11 => return aac_framing(Codec::AacLatm, own),
         0x1B => return Codec::H264,
         0x24 => return Codec::Hevc,
         _ => {}
@@ -222,7 +222,11 @@ fn codec(ts: &TransportStream, s: &TsStream, own: &[&Payload]) -> Codec {
         return Codec::DtsUhd;
     }
     if let Some(named) = dvb::codec(s) {
-        return named;
+        return if named == Codec::Aac {
+            aac_framing(named, own)
+        } else {
+            named
+        };
     }
     let blu_ray = ts.packet_size == 192 || s.registration.as_ref() == Some(b"HDMV");
     if s.stream_type == 0x80 && blu_ray {
@@ -244,7 +248,36 @@ fn codec(ts: &TransportStream, s: &TsStream, own: &[&Payload]) -> Codec {
     if own.is_empty() {
         return other;
     }
-    sniff(own).unwrap_or(other)
+    // ffprobe named LOAS frames data under type 0x05 (private sections) and AC-3 under 0x81, so
+    // LATM isn't looked for there (`docs/observations/aac-latm.md`).
+    sniff(own)
+        .filter(|c| *c != Codec::AacLatm || !matches!(s.stream_type, 0x05 | 0x81))
+        .unwrap_or(other)
+}
+
+/// AAC in ADTS or in LATM, as the first packet's frames show, whatever the stream type or DVB's
+/// AAC descriptor says, as ffprobe tells them (`docs/observations/aac-latm.md`): `named` where
+/// they show neither.
+fn aac_framing(named: Codec, own: &[&Payload]) -> Codec {
+    let Some(first) = own.first().map(|p| p.data.as_slice()) else {
+        return named;
+    };
+    if pieria_headers::aac::parse_adts(first).is_ok() {
+        Codec::Aac
+    } else if starts_loas(first) {
+        Codec::AacLatm
+    } else {
+        named
+    }
+}
+
+/// Whether `data` starts with a LOAS frame that the packet's end or another frame's sync word
+/// follows.
+fn starts_loas(data: &[u8]) -> bool {
+    matches!(
+        latm::scan_loas(data, false, true),
+        latm::Scan::Frame { skipped: 0, .. }
+    )
 }
 
 /// The codec the first packets' sync words name.
@@ -272,6 +305,9 @@ fn sniff(own: &[&Payload]) -> Option<Codec> {
     }
     if pieria_headers::aac::parse_adts(first).is_ok() {
         return Some(Codec::Aac);
+    }
+    if starts_loas(first) {
+        return Some(Codec::AacLatm);
     }
     None
 }

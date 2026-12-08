@@ -98,6 +98,15 @@ The AudioSpecificConfig is read as in MP4 (`aac-he-signalling.md`), with these d
   packets of private stream 1 (stream ID `0xBD`). Its HLS muxer, copying, keeps both. ffprobe
   calls the stream `aac_latm`, its tag `[17][0][0][0]`. Durations and start times are those of
   the same frames in ADTS.
+- **Other stream types:** ffprobe tells LATM from ADTS by the frames, whatever the stream type
+  says. With `aac-latm.ts`'s program map rewritten, it named the stream `aac_latm` under type
+  0x06 (DVB's private data) without descriptors, with a language, a `LATM` registration, DVB's
+  ancillary data descriptor or DVB's AAC descriptor, and under types 0x0F, 0x12, 0x80 and 0x90.
+  ffmpeg decoded each as it decodes `aac-latm.ts`. It named the same frames AC-3 under DVB's
+  AC-3 descriptor and under type 0x81, and decoded nothing; under type 0x05 it named them data.
+  `aac.ts`'s ADTS frames under type 0x11, and under 0x06 with DVB's AAC descriptor, were `aac`.
+  Frames before the first config made no difference: `latm-he-mono.ts` under types 0x06 and
+  0x0F was `aac_latm` too.
 - **Matroska:** ffmpeg's copy writes an `A_MS/ACM` track whose private data is a WAVEFORMATEX
   (Microsoft's 18-byte layout: the format tag first, the count of extra bytes last) with
   format tag `0x1602`. Its extra bytes are the AudioSpecificConfig: 2 bytes for a config of

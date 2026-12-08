@@ -137,6 +137,19 @@ fn ffmpegs_own_latm_decodes_as_its_adts() {
 }
 
 #[test]
+fn latm_as_dvb_private_data_decodes_as_its_adts() {
+    // aac-latm.ts with stream type 0x06, alone and with DVB's AAC descriptor: ffprobe names
+    // both aac_latm by their frames, and ffmpeg decodes them as it decodes aac.ts.
+    let (_, rate, order, adts) = decode(here("aac.ts")).unwrap();
+    for name in ["latm-private.ts", "latm-dvb-aac.ts"] {
+        let (codec, got_rate, got_order, got) = decode(here(name)).unwrap();
+        assert_eq!(codec, Codec::AacLatm, "{name}");
+        assert_eq!((got_rate, &got_order), (rate, &order), "{name}");
+        assert!(got == adts, "{name}");
+    }
+}
+
+#[test]
 fn several_subframes_decode_where_ffmpeg_decodes_them() {
     // Two frames to an element: ffmpeg reads the first payload alone and refuses every element
     // whose second is longer than 32 bytes, decoding one frame of this file.
