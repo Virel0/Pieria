@@ -206,6 +206,12 @@ impl Decoder {
         self.with_sbr.as_ref()
     }
 
+    /// The core's samples of the last frame decoded, each channel's 1024 together.
+    #[cfg(test)]
+    pub(crate) fn core(&self) -> &[f32] {
+        &self.out
+    }
+
     /// The SBR data of the last frame read, in order.
     #[cfg(test)]
     pub(crate) fn sbr_data(&self) -> &[Fill] {

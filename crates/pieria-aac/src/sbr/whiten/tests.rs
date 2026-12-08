@@ -323,7 +323,7 @@ fn the_copies_match_them_made_one_by_one() {
                     let start = [[Complex { re: 7.0, im: -7.0 }; SUBBANDS]; MAX_SLOTS];
                     let (mut got, mut want) = (start, start);
                     let source = (&history, &low[..]);
-                    copies(&mut got, from..to, source, (&bands, &patches), &chirps);
+                    copies::<false>(&mut got, from..to, source, (&bands, &patches), &chirps);
                     copies_one_by_one(&mut want, from..to, source, (&bands, &patches), &chirps);
                     for (g, w) in got.iter().flatten().zip(want.iter().flatten()) {
                         assert!(same(*g, *w), "{g:?} {w:?}");

@@ -172,6 +172,17 @@ impl Adjuster {
     /// Scales SBR's range of one frame's subbands, which hold the copies, by each envelope's
     /// gains, and adds its noise and sinusoids.
     pub fn frame(&mut self, slots: &mut [[Complex; SUBBANDS]], envelopes: &[Envelope<'_>]) {
+        self.frame_on::<false>(slots, envelopes);
+    }
+
+    /// [`Adjuster::frame`] inlined into its caller; where `WIDE`, a caller compiled for AVX2
+    /// (`crate::simd`), the loops it keeps out of line take AVX2 too.
+    #[inline(always)]
+    pub(crate) fn frame_on<const WIDE: bool>(
+        &mut self,
+        slots: &mut [[Complex; SUBBANDS]],
+        envelopes: &[Envelope<'_>],
+    ) {
         let count = slots.len();
         let (first, end) = (
             usize::from(self.bands.first()),
@@ -219,7 +230,7 @@ impl Adjuster {
                 };
                 let turns = turns.get(self.phase).unwrap_or(&[[0.0; 2]; SUBBANDS]);
                 let range = first..end;
-                adjust(slot, range, (g, n, &levels.sines), self.index, turns);
+                adjust::<WIDE>(slot, range, (g, n, &levels.sines), self.index, turns);
                 self.index = (self.index + width) % SBR_NOISE.len();
                 self.phase = (self.phase + 1) % 4;
                 if let Some(at) = self.positions.get_mut(offset + l) {
@@ -239,6 +250,7 @@ impl Adjuster {
 
     /// Each subband's gain and noise level of the range at slot `l`, whose levels `levels`
     /// holds, smoothed over the slots before it, into `gains` and `noise`.
+    #[inline(always)]
     fn smooth(
         &self,
         levels: &Levels,
@@ -275,6 +287,7 @@ impl Adjuster {
     }
 
     /// What each subband of the range asks of one envelope.
+    #[inline(always)]
     fn targets(
         &self,
         slots: &[[Complex; SUBBANDS]],
@@ -362,6 +375,7 @@ impl Adjuster {
     /// One envelope's gain, noise level and sinusoid level for each subband of the range,
     /// before smoothing. Each limiter band holds its gains to its limit, the noise held with
     /// them, then raises all three together until it carries the energy asked for.
+    #[inline(always)]
     fn levels(&self, slots: &[[Complex; SUBBANDS]], envelope: &Envelope<'_>) -> Levels {
         let targets = self.targets(slots, envelope);
         let limit = SBR_LIMITS
@@ -433,7 +447,7 @@ impl Adjuster {
 
 mod limiter;
 mod powers;
-mod slot;
+pub(crate) mod slot;
 
 pub use limiter::Limiter;
 pub(super) use powers::Powers;

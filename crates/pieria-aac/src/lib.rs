@@ -29,7 +29,7 @@
 //!   gives their channels.
 //! - `docs/observations/aac-coupling.md`: coupling channel elements.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod bits;
 mod decoder;
@@ -38,6 +38,8 @@ mod ics;
 mod program;
 pub mod ps;
 pub mod sbr;
+#[allow(unsafe_code)]
+mod simd;
 mod spectrum;
 mod stereo;
 mod synth;
@@ -45,6 +47,8 @@ pub mod tables;
 #[cfg(test)]
 mod testing;
 mod tns;
+#[doc(hidden)]
+pub mod twins;
 
 pub use decoder::{Decoder, Extensions, FRAME, extensions, extensions_in};
 pub use pieria_core::audio::FloatBlock;

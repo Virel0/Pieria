@@ -10,6 +10,7 @@ use super::super::{Channel, Envelope, MAX_BANDS, MAX_ENVELOPES};
 /// places its own in, its middle one, counting subbands from each frame's range's first
 /// (`docs/observations/aac-sbr-decode.md`). Keeps the subbands this frame's last envelope
 /// holds sinusoids in, in `last`; `high` is the high-resolution bands' edges.
+#[inline(always)]
 pub(super) fn sinusoids(
     last: &mut [bool; SUBBANDS],
     high: &[u8],
@@ -47,6 +48,7 @@ pub(super) fn sinusoids(
 }
 
 /// Builds the frame's envelopes and hands them to `run`.
+#[inline(always)]
 pub(super) fn envelopes(
     transient_first: bool,
     borders: &Borders,

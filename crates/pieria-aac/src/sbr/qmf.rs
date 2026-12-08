@@ -176,6 +176,13 @@ impl Analysis {
     /// Splits one frame of 1024 core samples into its 32 slots of 32 subbands, and the next
     /// frame's first ones as far as `out` reaches, up to [`MAX_SLOTS`] in all.
     pub fn frame(&mut self, core: &[f32], out: &mut [[Complex; LOW]]) {
+        self.frame_on::<false>(core, out);
+    }
+
+    /// [`Analysis::frame`] inlined into its caller; where `WIDE`, a caller compiled for AVX2
+    /// (`crate::simd`), the loops it keeps out of line take AVX2 too.
+    #[inline(always)]
+    pub(crate) fn frame_on<const WIDE: bool>(&mut self, core: &[f32], out: &mut [[Complex; LOW]]) {
         self.samples.copy_within(CORE.., 0);
         let kept = HISTORY.min(self.samples.len());
         let (_, frame) = self.samples.split_at_mut(kept);
@@ -190,12 +197,13 @@ impl Analysis {
                 .samples
                 .get(newest + 1 - TAPS..=newest)
                 .unwrap_or_default();
-            let folded = fold(&self.backwards, span);
+            let folded = fold::<WIDE>(&self.backwards, span);
             self.modulate(&folded, slot);
         }
     }
 
     /// One slot's subbands from its 64 folded sums.
+    #[inline(always)]
     fn modulate(&self, folded: &[f32; 64], slot: &mut [Complex; LOW]) {
         // The sums each FFT input takes, s and s + 32, then turned; the turns are apart from
         // the reordering so that they run on all inputs at once.
@@ -226,9 +234,20 @@ impl Analysis {
     }
 }
 
-/// The window `backwards` times the `TAPS` samples of `span`, tap n added into sum n mod 64.
+/// The window `backwards` times the `TAPS` samples of `span`, tap n added into sum n mod 64:
+/// with AVX2 where `WIDE` and the processor has it (`crate::simd`), the same bits either way.
 #[inline(never)] // Inlined into the slot loop, the compiler stops vectorizing it.
-fn fold(backwards: &[f32], span: &[f32]) -> [f32; 64] {
+fn fold<const WIDE: bool>(backwards: &[f32], span: &[f32]) -> [f32; 64] {
+    if WIDE {
+        crate::simd::fold(backwards, span)
+    } else {
+        fold_inlined(backwards, span)
+    }
+}
+
+/// [`fold`] inlined into its caller: `crate::simd`'s twin.
+#[inline(always)]
+pub(crate) fn fold_inlined(backwards: &[f32], span: &[f32]) -> [f32; 64] {
     // Span sample 64 c + j meets tap 319 - 64 c - j, which adds to sum 63 - j: the sums come
     // out reversed. Taking the blocks of 64 from the last keeps each sum adding its taps in
     // order of n.
@@ -310,22 +329,44 @@ impl Synthesis {
 
     /// Joins one frame's 32 slots of 64 subbands into 2048 output samples.
     pub fn frame(&mut self, slots: &[[Complex; SUBBANDS]; SLOTS], out: &mut [f32]) {
+        self.frame_on::<false>(slots, out);
+    }
+
+    /// [`Synthesis::frame`] inlined into its caller; where `WIDE`, a caller compiled for AVX2
+    /// (`crate::simd`), the loops it keeps out of line take AVX2 too.
+    #[inline(always)]
+    pub(crate) fn frame_on<const WIDE: bool>(
+        &mut self,
+        slots: &[[Complex; SUBBANDS]; SLOTS],
+        out: &mut [f32],
+    ) {
         for (slot, samples) in slots.iter().zip(out.chunks_mut(SUBBANDS)) {
             self.newest = (self.newest + DEPTH - 1) % DEPTH;
             if let Some(newest) = self.past.get_mut(self.newest) {
                 let turns = (&self.pre, &self.post);
                 modulate(&self.fft, turns, &self.order, slot, newest);
             }
-            for (y, v) in samples.iter_mut().zip(&self.windowed()) {
+            for (y, v) in samples.iter_mut().zip(&self.windowed::<WIDE>()) {
                 *y = *v;
             }
         }
     }
 
     /// One slot's samples: each of the last `DEPTH` slots' sums, from the newest, times its
-    /// part of the window, sample by sample in that order.
+    /// part of the window, sample by sample in that order: with AVX2 where `WIDE` and the
+    /// processor has it (`crate::simd`), the same bits either way.
     #[inline(never)] // Inlined into the slot loop, the compiler stops vectorizing it.
-    fn windowed(&self) -> [f32; SUBBANDS] {
+    fn windowed<const WIDE: bool>(&self) -> [f32; SUBBANDS] {
+        if WIDE {
+            crate::simd::windowed(self)
+        } else {
+            self.windowed_inlined()
+        }
+    }
+
+    /// [`Synthesis::windowed`] inlined into its caller: `crate::simd`'s twin.
+    #[inline(always)]
+    pub(crate) fn windowed_inlined(&self) -> [f32; SUBBANDS] {
         let mut out = [0.0f32; SUBBANDS];
         for (d, window) in self.window.as_chunks::<SUBBANDS>().0.iter().enumerate() {
             // Slot d reads its sums from 64 d mod 128 on: the first half or the second.
@@ -345,6 +386,7 @@ impl Synthesis {
 }
 
 /// One synthesis slot's modulated sums `v` from its 64 subbands.
+#[inline(always)]
 fn modulate(
     fft: &Fft,
     (pre, post): (&Turns, &Turns),

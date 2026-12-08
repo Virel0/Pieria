@@ -304,6 +304,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "aac_twins"
+path = "fuzz_targets/aac_twins.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "ac3"
 path = "fuzz_targets/ac3.rs"
 test = false

@@ -139,7 +139,21 @@ impl Element {
     /// included), and the frames after either until the next header give the core alone at
     /// twice its rate; with [`Element::new_stereo`], parametric stereo mixes the last frame
     /// again on the core's subbands, nothing above them (`docs/observations/aac-ps-decode.md`).
+    /// With AVX2 where the processor has it (`crate::simd`), the same bits either way.
     pub fn frame(&mut self, fill: Option<&[u8]>, core: &[f32], out: &mut [f32]) {
+        crate::simd::sbr_frame(self, fill, core, out);
+    }
+
+    /// [`Element::frame`] inlined into its caller, with the filter banks, the copies, the
+    /// adjustment and parametric stereo, so that a caller compiled for wider instructions
+    /// compiles all of it for them: `crate::simd`'s twin.
+    #[inline(always)]
+    pub(crate) fn frame_inlined<const WIDE: bool>(
+        &mut self,
+        fill: Option<&[u8]>,
+        core: &[f32],
+        out: &mut [f32],
+    ) {
         let was_on = self.setup.is_some();
         self.ps_data = None;
         let decoded = match fill {
@@ -159,14 +173,14 @@ impl Element {
             .zip(out.chunks_mut(OUTPUT))
             .enumerate()
         {
-            state.analysis.frame(core, &mut state.low);
+            state.analysis.frame_on::<WIDE>(core, &mut state.low);
             match (&decoded, &active) {
-                (Some(d), Some(a)) => sbr(state, d, c, a),
+                (Some(d), Some(a)) => sbr::<WIDE>(state, d, c, a),
                 (None, Some(a)) if refused_now => refused(state, a),
                 _ => plain(state),
             }
             if self.stereo.is_none() {
-                state.synthesis.frame(&state.joined, out);
+                state.synthesis.frame_on::<WIDE>(&state.joined, out);
             }
             whiten::keep(&mut state.history, &state.low, state.last_first);
         }
@@ -187,7 +201,7 @@ impl Element {
                 _ => LOW,
             };
             let (low, joined) = (&state.low, &state.joined);
-            stereo.frame(data, joined, low, top, &mut state.synthesis, out);
+            stereo.frame_on::<WIDE>(data, joined, low, top, &mut state.synthesis, out);
         }
     }
 
@@ -326,6 +340,7 @@ fn past_end(fill: &[u8]) -> ([u8; MAX_FILL + PAST_END.len()], usize) {
 /// first slots, which the analysis made with the last frame: those the last frame's envelopes
 /// reached keep its high band, and the rest have nothing from the range's start up. The next
 /// frame starts counting from where the refused frame's grid ended.
+#[inline(always)]
 fn refused(state: &mut State, active: &Active) {
     let kx = usize::from(active.setup.bands.first());
     let reached = state.previous_end.saturating_sub(SLOTS);
@@ -347,6 +362,7 @@ fn refused(state: &mut State, active: &Active) {
 /// them only below where its range started: above, they hold its high band in the slots its
 /// envelopes reached, and nothing in the rest. Below `kx`, where this frame's range starts,
 /// they hold nothing at all.
+#[inline(always)]
 fn lookahead(state: &mut State, kx: usize) {
     let reached = state.previous_end.saturating_sub(SLOTS);
     for (l, slot) in state.low.iter_mut().enumerate().take(CARRIED) {
@@ -364,6 +380,7 @@ fn lookahead(state: &mut State, kx: usize) {
 /// A frame without SBR: the core's 32 subbands alone. Where the last frame with SBR ended is
 /// kept, unless a refused frame's grid ended elsewhere, and the slots past this frame hold the
 /// core's subbands, for the frame SBR comes back in.
+#[inline(always)]
 fn plain(state: &mut State) {
     state.last_first = LOW;
     // A refused frame's grid sets where the next frame starts counting, SBR on or off.
@@ -388,7 +405,8 @@ fn plain(state: &mut State) {
 }
 
 /// One channel's frame with SBR: `c` its place in the pair.
-fn sbr(state: &mut State, decoded: &Decoded, c: usize, active: &Active) {
+#[inline(always)]
+fn sbr<const WIDE: bool>(state: &mut State, decoded: &Decoded, c: usize, active: &Active) {
     let bands = &active.setup.bands;
     let payload = &decoded.payload;
     let (Some(channel), Some(values)) = (payload.channels.get(c), decoded.values.get(c)) else {
@@ -412,7 +430,7 @@ fn sbr(state: &mut State, decoded: &Decoded, c: usize, active: &Active) {
     let (start, end) = borders.map_or((SLOTS, SLOTS), |b| (b.start(), b.end()));
     if let (Some(b), Some(adjuster)) = (&borders, &mut state.adjuster) {
         state.chirps.update();
-        whiten::copies(
+        whiten::copies::<WIDE>(
             &mut state.high,
             start..end,
             (&state.history, &state.low),
@@ -429,7 +447,7 @@ fn sbr(state: &mut State, decoded: &Decoded, c: usize, active: &Active) {
             // The noise table and the sinusoids count the slots the frame works out, from
             // its first: the Adjuster moves them on slot by slot.
             |envelopes| {
-                adjuster.frame(state.high.get_mut(..end).unwrap_or_default(), envelopes);
+                adjuster.frame_on::<WIDE>(state.high.get_mut(..end).unwrap_or_default(), envelopes);
             },
         );
         state.transient_next = b.transient == Some(channel.grid.envelopes);

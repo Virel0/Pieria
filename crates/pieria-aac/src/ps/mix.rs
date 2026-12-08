@@ -128,6 +128,7 @@ impl Stereo {
     /// Mixes one frame: `frame` its parametric stereo data as [`crate::ps::Reader`] read it;
     /// `mono` the mono SBR output's slots; `lookahead` the split subbands' next 6 slots, the
     /// next frame's first.
+    #[inline(always)]
     pub fn frame(
         &mut self,
         frame: &Frame,
@@ -156,6 +157,7 @@ impl Stereo {
     /// last frame's envelopes and values again, IPD and OPD smoothed on, but starting from the
     /// mixes of the envelope row the frame before it ended on. Before any frame mixed it
     /// does nothing and says so: false, and the mono signal passes, as [`Stereo::bypass`].
+    #[inline(always)]
     pub fn repeat(
         &mut self,
         mono: &Slots,
@@ -178,6 +180,7 @@ impl Stereo {
     }
 
     /// Mixes a frame's slots into `out`, left then right.
+    #[inline(always)]
     fn mix(
         &mut self,
         frame: &Frame,
