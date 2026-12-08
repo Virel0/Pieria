@@ -6,6 +6,7 @@ use pieria_headers::aac::parse_adts;
 
 use crate::bits::Bits;
 use crate::ics::{Channel, Info, Rate};
+use crate::program::{Element, Program};
 use crate::sbr::{self, EXTENSIONS, MAX_FILL, OUTPUT};
 use crate::spectrum::Noise;
 use crate::stereo::{MidSide, joint};
@@ -32,11 +33,15 @@ const LAYOUTS: [&[Element]; 7] = [
     ],
 ];
 
+/// One element of the layout in force: its kind, its tag where a program configuration names
+/// it (a channel configuration takes its elements in order, whatever their tags), and where its
+/// channels and M/S flags sit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Element {
-    Single,
-    Pair,
-    Low,
+struct Slot {
+    element: Element,
+    tag: Option<u8>,
+    channel: usize,
+    pair: usize,
 }
 
 /// Decodes one AAC LC stream's frames to planar `f32` samples, full scale at 1, in the order
@@ -46,11 +51,18 @@ pub struct Decoder {
     rate: Rate,
     sample_rate: u32,
     configuration: u8,
-    layout: &'static [Element],
+    /// The elements frames hold now: the configuration's, or the program configuration's.
+    layout: Vec<Slot>,
+    /// The program configuration in force, from the setup or a frame; None with a channel
+    /// configuration.
+    program: Option<Program>,
     channels: Vec<Channel>,
     /// Each pair's M/S bands, by pair in the frame.
     mid_side: Vec<MidSide>,
     synth: Vec<Synth>,
+    /// The overlap of elements the layout in force doesn't have, by kind, place among that
+    /// kind, and channel, for a later layout that has them again.
+    kept: Vec<((Element, usize, usize), Synth)>,
     noise: Noise,
     out: Vec<f32>,
     /// The SBR data of the frame's fill elements, in order, at most one per single channel or
@@ -104,9 +116,15 @@ impl Default for Fill {
 }
 
 impl Decoder {
-    /// The channel configuration decoded.
+    /// The channel configuration decoded: 0 when a program configuration gives the channels.
     pub fn configuration(&self) -> u8 {
         self.configuration
+    }
+
+    /// The program configuration whose channels the last frame gave, if a program
+    /// configuration gives them (`docs/decisions/aac-program-config.md`).
+    pub fn program(&self) -> Option<&Program> {
+        self.program.as_ref()
     }
 
     /// The core's samples per second.
@@ -117,7 +135,7 @@ impl Decoder {
     /// The decoded audio's samples per second: twice the core's with SBR. None while the
     /// first frame hasn't said, and for a stream refused before any frame decoded. Once
     /// known it never changes, so every block a decoder gives has this rate, and as many
-    /// channels as the first.
+    /// channels as the first unless a program configuration in a frame changes them.
     pub fn output_rate(&self) -> Option<u32> {
         match self.signal {
             Signal::Refuse | Signal::Ignore => Some(self.sample_rate),
@@ -155,6 +173,11 @@ impl Decoder {
                     at: data.len() as u64,
                 })?;
         let used = header.frame_length;
+        // A header with a channel configuration lays the frame out again, after a program
+        // configuration in an earlier frame, as ffmpeg takes it.
+        if self.configuration != 0 && self.program.is_some() {
+            self.use_configuration();
+        }
         Ok((self.decode(payload)?, used))
     }
 
@@ -194,24 +217,18 @@ impl Decoder {
             self.decide()?;
         }
         let rate = self.rate;
-        let mut channel = 0;
-        let mut pair = 0;
-        for element in self.layout {
-            let n = if *element == Element::Pair { 2 } else { 1 };
+        for slot in &self.layout {
+            let n = slot.element.channels();
             let chans = self
                 .channels
-                .get_mut(channel..channel + n)
+                .get_mut(slot.channel..slot.channel + n)
                 .unwrap_or_default();
             for ch in chans.iter_mut() {
                 ch.dequantize(&rate, &mut self.noise);
             }
-            if let [left, right] = chans {
-                if let Some(ms) = self.mid_side.get(pair) {
-                    joint(left, right, ms, &rate);
-                }
-                pair += 1;
+            if let ([left, right], Some(ms)) = (chans, self.mid_side.get(slot.pair)) {
+                joint(left, right, ms, &rate);
             }
-            channel += n;
         }
         for ((ch, synth), out) in self
             .channels
@@ -229,81 +246,124 @@ impl Decoder {
                 .and_then(|f| f.first())
                 .map(|f| f.bytes.get(..f.len).unwrap_or_default());
             element.frame(fill, &self.out, &mut self.sbr_out);
-            return Ok(FloatBlock {
+        }
+        Ok(self.block())
+    }
+
+    /// The block the last frame decoded gave (silence before the first).
+    pub fn block(&self) -> FloatBlock<'_> {
+        if self.with_sbr.is_some() {
+            return FloatBlock {
                 sample_rate: 2 * self.sample_rate,
                 channels: (self.channels.len() + usize::from(self.stereo)) as u8,
                 len: OUTPUT,
                 samples: &self.sbr_out,
-            });
+            };
         }
-        Ok(FloatBlock {
+        FloatBlock {
             sample_rate: self.sample_rate,
             channels: self.channels.len() as u8,
             len: FRAME,
             samples: &self.out,
-        })
+        }
     }
 
-    /// Reads a frame's elements into the channels, checking they are the configuration's, and
-    /// keeps the SBR data of its fill elements.
+    /// Reads a frame's elements into the channels, checking they are the layout's, and keeps
+    /// the SBR data of its fill elements. A program configuration before the channels lays the
+    /// frame out, and the frames after it.
     pub(crate) fn read_frame(&mut self, bits: &mut Bits<'_>) -> Result<(), Error> {
         let rate = self.rate;
-        let (mut next, mut channel, mut pair) = (0usize, 0, 0);
+        let (mut next, mut filled, mut last) = (0usize, 0u64, None);
+        let mut program_read = false;
         self.sbr_count = 0;
         loop {
             let id = bits.read(3)?;
             if id == 7 {
                 break;
             }
-            let tag = bits.read(4)?;
             let element = match id {
                 0 => Element::Single,
                 1 => Element::Pair,
                 3 => Element::Low,
                 4 => {
+                    bits.skip(4)?;
                     skip_data(bits)?;
                     continue;
                 }
+                5 => {
+                    let program = Program::read(bits).map_err(|e| self.refusal_of(e))?;
+                    // ffmpeg takes a frame's first program configuration, before its channels.
+                    if !program_read {
+                        if last.is_some() {
+                            return Err(bits.invalid("a program configuration after channels"));
+                        }
+                        self.set_program(program)?;
+                        program_read = true;
+                    }
+                    continue;
+                }
                 6 => {
-                    let after_pair = next
-                        .checked_sub(1)
-                        .and_then(|i| self.layout.get(i))
-                        .is_some_and(|e| *e == Element::Pair);
+                    let tag = bits.read(4)?;
                     let slot = self.sbr.get_mut(self.sbr_count);
-                    if fill(bits, tag, slot, after_pair)? {
+                    if fill(bits, tag, slot, last == Some(Element::Pair))? {
                         self.sbr_count += 1;
                     }
                     continue;
                 }
-                2 => return Err(bits.unsupported("AAC coupling channels")),
-                _ => return Err(bits.unsupported("an AAC program configuration in a frame")),
+                _ => return Err(bits.unsupported("AAC coupling channels")),
             };
-            if self.layout.get(next) != Some(&element) {
-                return Err(bits.invalid("an element the channel configuration doesn't have"));
+            let tag = bits.read(4)? as u8;
+            let index = self.slot_of(element, tag, &mut next, bits)?;
+            if filled >> index & 1 == 1 {
+                return Err(bits.invalid("an element twice in a frame"));
             }
-            next += 1;
+            filled |= 1 << index;
+            last = Some(element);
+            let slot = *self.layout.get(index).ok_or(bits.invalid("an element"))?;
             if element == Element::Pair {
-                let ms = self.mid_side.get_mut(pair).ok_or(bits.invalid("a pair"))?;
-                let chans = self.channels.get_mut(channel..channel + 2);
-                let Some([left, right]) = chans else {
+                let ms = self.mid_side.get_mut(slot.pair);
+                let chans = self.channels.get_mut(slot.channel..slot.channel + 2);
+                let (Some(ms), Some([left, right])) = (ms, chans) else {
                     return Err(bits.invalid("a pair"));
                 };
                 read_pair(bits, &rate, left, right, ms)?;
-                pair += 1;
-                channel += 2;
             } else {
-                let ch = self
-                    .channels
-                    .get_mut(channel)
-                    .ok_or(bits.invalid("a channel"))?;
-                ch.read(bits, &rate, None)?;
-                channel += 1;
+                let ch = self.channels.get_mut(slot.channel);
+                ch.ok_or(bits.invalid("a channel"))?
+                    .read(bits, &rate, None)?;
             }
         }
-        if next != self.layout.len() {
-            return Err(bits.invalid("a frame without every channel of its configuration"));
+        if self.layout.is_empty() {
+            return Err(bits.invalid("a frame before any program configuration"));
+        }
+        if filled.count_ones() as usize != self.layout.len() {
+            return Err(bits.invalid("a frame without every channel of its layout"));
         }
         Ok(())
+    }
+
+    /// The layout's index of a frame's element: the next one for a channel configuration, the
+    /// one with its kind and tag for a program configuration.
+    fn slot_of(
+        &self,
+        element: Element,
+        tag: u8,
+        next: &mut usize,
+        bits: &Bits<'_>,
+    ) -> Result<usize, Error> {
+        let index = if self.program.is_some() {
+            self.layout
+                .iter()
+                .position(|s| s.element == element && s.tag == Some(tag))
+        } else {
+            let i = *next;
+            *next += 1;
+            self.layout
+                .get(i)
+                .is_some_and(|s| s.element == element)
+                .then_some(i)
+        };
+        index.ok_or(bits.invalid("an element the layout doesn't have"))
     }
 }
 
@@ -383,6 +443,7 @@ fn fill(bits: &mut Bits<'_>, tag: u32, slot: Option<&mut Fill>, pair: bool) -> R
     Ok(true)
 }
 
+mod layout;
 mod setup;
 
 pub use setup::{Extensions, extensions};

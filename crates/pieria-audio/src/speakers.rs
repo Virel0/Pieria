@@ -1,7 +1,9 @@
 //! The speaker each decoded channel feeds, as one bit of a `pieria_probe::speakers` mask, or 0
 //! where the stream doesn't say.
 
-use pieria_probe::speakers::{C, CS, L, LC, LFE1, LS, LSR, LSS, R, RC, RS, RSR, RSS, from_ac3};
+use pieria_probe::speakers::{
+    C, CS, L, LC, LFE1, LFE2, LS, LSR, LSS, R, RC, RS, RSR, RSS, from_ac3,
+};
 
 /// The speakers of the channels of an AC-3 or DTS frame whose channels are `locations`, a
 /// `pieria_headers::ac3::location` mask, in the order both decoders give them: by location bit,
@@ -71,8 +73,8 @@ pub(crate) fn opus(family: u8, channels: u8) -> Vec<u32> {
 /// first pair the front; the pair of 5 and 6, which ffmpeg calls the back pair and AudioToolbox
 /// the side pair, the surrounds; 7's second pair the side surrounds and its third the rear ones,
 /// as ffmpeg names them; and configuration 4's last single channel the back centre.
-pub(crate) fn aac(configuration: u8) -> Vec<u32> {
-    let order: &[u32] = match configuration {
+pub(crate) fn aac(configuration: u8) -> &'static [u32] {
+    match configuration {
         1 => &[C],
         2 => &[L, R],
         3 => &[C, L, R],
@@ -81,8 +83,35 @@ pub(crate) fn aac(configuration: u8) -> Vec<u32> {
         6 => &[C, L, R, LS, RS, LFE1],
         7 => &[C, L, R, LSS, RSS, LSR, RSR, LFE1],
         _ => &[],
-    };
-    order.to_vec()
+    }
+}
+
+/// The speakers of the channels of an AAC program configuration, from the speakers ffmpeg
+/// names (`pieria_aac::Speaker`): its back or side pair is the surrounds when it comes alone,
+/// as configurations 5 and 6 give them, and the side and rear surrounds when both come, as
+/// configuration 7 gives them; its back centre is the centre surround, and its inner front pair
+/// the pair between the centre and the front left and right.
+pub(crate) fn aac_program(
+    program: &[pieria_aac::Speaker],
+) -> impl Iterator<Item = u32> + Clone + '_ {
+    use pieria_aac::Speaker as S;
+    let both = program.contains(&S::SideLeft) && program.contains(&S::BackLeft);
+    program.iter().map(move |s| match s {
+        S::FrontCentre => C,
+        S::FrontLeft => L,
+        S::FrontRight => R,
+        S::FrontLeftCentre => LC,
+        S::FrontRightCentre => RC,
+        S::SideLeft if both => LSS,
+        S::SideRight if both => RSS,
+        S::BackLeft if both => LSR,
+        S::BackRight if both => RSR,
+        S::SideLeft | S::BackLeft => LS,
+        S::SideRight | S::BackRight => RS,
+        S::BackCentre => CS,
+        S::LowFrequency => LFE1,
+        S::LowFrequency2 => LFE2,
+    })
 }
 
 /// The speakers of an ALAC stream's channels, in the order its frames code them: the order

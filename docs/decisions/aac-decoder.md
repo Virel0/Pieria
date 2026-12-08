@@ -3,7 +3,8 @@ Decision: `pieria-aac` decodes AAC LC from the tables and behaviour observed in
 
 - long, start, short and stop windows in both shapes;
 - mid/side, intensity, noise bands, TNS and pulses;
-- channel configurations 1 to 7, with each frame's channels given in the order it codes them.
+- channel configurations 1 to 7, with each frame's channels given in the order it codes them,
+  and configuration 0 by its program configuration (`aac-program-config.md`).
 
 It refuses as unsupported anything it can't decode as observed, so a host can hand the stream
 to another tool:
@@ -11,8 +12,7 @@ to another tool:
 - **HE-AACv2:** parametric stereo, signalled in the setup or found in SBR data. SBR itself
   is decoded (`aac-sbr-decode.md`, `aac-he-signalling.md`); parametric stereo comes later.
 - **Other object types**, AAC Main's prediction and AAC SSR's gain control.
-- **Coupling channels and program configurations**, which neither encoder wrote, and
-  configuration 0.
+- **Coupling channels**, which neither encoder wrote.
 
 Where the two decoders differ, Pieria goes this way:
 

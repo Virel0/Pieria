@@ -110,10 +110,15 @@ fn aac_details(private: &[u8], frames: &[&[u8]]) -> Option<Audio> {
     } else {
         first.and_then(|f| f.parametric_stereo)
     };
+    // A program configuration's channels, as the decoder lays them out where it can.
+    let program = pieria_aac::Program::from_audio_specific_config(private)
+        .ok()
+        .flatten();
+    let channels = program.map(|p| p.channels() as u8).or(c.channels);
     aac_audio(
         c.object_type,
         c.sample_rate,
-        c.channels,
+        channels,
         Sbr {
             sbr,
             rate: c.sbr_sample_rate,
@@ -137,9 +142,15 @@ fn adts_details(frames: &[&[u8]]) -> Option<Audio> {
         f.get(g.header_size..g.frame_length).filter(|_| like)
     });
     let first = first_frame(h.sample_rate, h.channel_configuration, raw.clone());
+    // Configuration 0: the program configuration the first frame starts with, as ffmpeg's
+    // encoder writes it, gives the channels.
+    let channels = h.channels.or_else(|| {
+        let frame = frames.first()?.get(h.header_size..h.frame_length)?;
+        Some(pieria_aac::Program::from_frame(frame)?.ok()?.channels() as u8)
+    });
     let sbr = first
         .map(|f| f.sbr)
-        .or_else(|| h.channels.and_then(|ch| aac::sbr_in_frames(ch, raw)));
+        .or_else(|| channels.and_then(|ch| aac::sbr_in_frames(ch, raw)));
     let ps = first.and_then(|f| f.parametric_stereo);
     let sbr = Sbr {
         sbr,
@@ -148,7 +159,7 @@ fn adts_details(frames: &[&[u8]]) -> Option<Audio> {
         mono: false,
         signalled: false,
     };
-    aac_audio(h.object_type, h.sample_rate, h.channels, sbr)
+    aac_audio(h.object_type, h.sample_rate, channels, sbr)
 }
 
 /// What the first of `frames` the decoder reads carries; None if it reads none of them.

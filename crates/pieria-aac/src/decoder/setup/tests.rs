@@ -1,6 +1,7 @@
 use pieria_headers::aac::parse_audio_specific_config;
 
 use super::*;
+use crate::program::Element;
 use crate::testing::Writer;
 
 /// A frame of silent single channels and pairs, as configuration `configuration` lays them
