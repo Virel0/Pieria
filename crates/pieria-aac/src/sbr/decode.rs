@@ -193,8 +193,15 @@ impl Element {
             whiten::keep(&mut state.history, &state.low, state.last_first);
         }
         if let (Some(stereo), Some(state)) = (&mut self.stereo, self.states.first_mut()) {
-            let data = match (self.ps_data, fill) {
-                (Some((start, len)), Some(bytes)) => Data::Coded { bytes, start, len },
+            // ffmpeg reads parametric stereo data past its extension as it reads SBR data
+            // past the element's end.
+            let padded = fill.map(past_end);
+            let data = match (self.ps_data, fill, &padded) {
+                (Some((start, len)), Some(fill), Some((padded, n))) => Data::Coded {
+                    bytes: padded.get(..*n).filter(|_| *n > 0).unwrap_or(fill),
+                    start,
+                    len,
+                },
                 _ => Data::Missing,
             };
             let top = match (&decoded, &active) {

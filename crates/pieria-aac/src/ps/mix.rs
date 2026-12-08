@@ -36,7 +36,7 @@ const ZERO_MIX: Mix = [[ZERO; 2]; 2];
 /// Two channels from the mono SBR output, frame by frame.
 #[derive(Debug, Clone)]
 pub struct Stereo {
-    split: Option<Split>,
+    split: Split,
     hybrid: Hybrid,
     decorrelator: Decorrelator,
     /// The split subbands' last slots before the next frame.
@@ -59,9 +59,11 @@ pub struct Stereo {
     /// The mixes the last frame started from: where a frame starts when the frame read
     /// before the last one held no envelope row, as at the stream's start.
     begun: [Mix; MAX_BANDS],
-    /// Whether the last frame read moved between the grids: a frame mixed again after it
-    /// moves again, from the same grid.
-    switched: bool,
+    /// The grid of the last frame read whole, mixed or not: 34 or 20.
+    read_grid: usize,
+    /// The grid of the frame read whole before it. The two differing is a move between the
+    /// grids, which a frame mixed again after it makes again.
+    grid_before: usize,
     /// The working buffers, kept from frame to frame; None until the first frame mixes.
     work: Option<Box<Work>>,
 }
@@ -98,7 +100,7 @@ impl Default for Work {
 impl Default for Stereo {
     fn default() -> Self {
         Self {
-            split: None,
+            split: Split::Twenty,
             hybrid: Hybrid::new(Split::Twenty),
             decorrelator: Decorrelator::new(Split::Twenty),
             lookback: [[ZERO; MAX_SPLIT]; REACH],
@@ -110,7 +112,8 @@ impl Default for Stereo {
             held: 0,
             held_before: 0,
             begun: [ZERO_MIX; MAX_BANDS],
-            switched: false,
+            read_grid: maps::TWENTY,
+            grid_before: maps::TWENTY,
             work: None,
         }
     }
@@ -136,7 +139,8 @@ impl Stereo {
         self.held_before = self.held;
         self.held = frame.held();
         self.start();
-        let grid = grid(&frame.header);
+        self.note_read(&frame.header);
+        let grid = self.read_grid;
         self.set_split(Split::for_bands(grid), grid);
         self.begun = self.previous;
         match frame.phases {
@@ -163,13 +167,11 @@ impl Stereo {
             return false;
         };
         self.start();
-        let grid = grid(&frame.header);
-        if self.switched
-            && let Some(split) = self.split
-        {
+        let grid = self.read_grid;
+        if self.grid_before != self.read_grid {
             self.previous = carry(&self.previous, grid);
             self.begun = self.previous;
-            self.restart(split);
+            self.restart(self.split);
         }
         self.mix(&frame, grid, mono, lookahead, [left, right]);
         true
@@ -246,6 +248,9 @@ impl Stereo {
     /// turned on or off.
     pub fn refused(&mut self, refusal: Refusal) {
         self.last = None;
+        if let Some(header) = refusal.header {
+            self.note_read(&header);
+        }
         if let Some(n) = refusal.envelopes {
             self.held_before = self.held;
             self.held = n;
@@ -271,23 +276,33 @@ impl Stereo {
         self.previous = self.begun;
     }
 
-    /// Moves to `split` on `grid` if it isn't the one in use: the decorrelator and the phases'
-    /// history start again, and the last mixes move to the new grid.
+    /// Notes the grid of a frame read whole: 34 bands when its IID or ICC, coded, has 34, else
+    /// 20; with neither coded, the grid stays.
+    fn note_read(&mut self, header: &crate::ps::Header) {
+        self.grid_before = self.read_grid;
+        if header.iid.is_some() || header.icc.is_some() {
+            self.read_grid = grid(header);
+        }
+    }
+
+    /// Moves to `split` on `grid` when the frames read moved between the grids: the
+    /// decorrelator and the phases' history start again, and the last mixes move to the new
+    /// grid. When they didn't but the grid isn't the one last mixed (the move came in frames
+    /// read but not mixed), the split changes with every state kept as it is.
     fn set_split(&mut self, split: Split, grid: usize) {
-        // ffmpeg starts on the 20-band grid: a stream starting on 34 bands moves to them.
-        self.switched = self.split.unwrap_or(Split::Twenty) != split;
-        if self.split == Some(split) {
-            return;
-        }
-        if self.split.is_some() {
+        if self.grid_before != self.read_grid {
             self.previous = carry(&self.previous, grid);
+            self.restart(split);
+        } else if self.split != split {
+            self.split = split;
+            self.hybrid = Hybrid::new(split);
+            self.decorrelator.resplit(split);
         }
-        self.restart(split);
     }
 
     /// Starts the decorrelator and the phases' history again for `split`.
     fn restart(&mut self, split: Split) {
-        self.split = Some(split);
+        self.split = split;
         self.hybrid = Hybrid::new(split);
         self.decorrelator = Decorrelator::new(split);
         self.history = [[[ONE; 2]; 2]; MAX_BANDS];
@@ -365,7 +380,7 @@ impl Stereo {
             *n = step(from, to);
         }
         let conjugate: &[u8] = match self.split {
-            Some(Split::ThirtyFour) => &PS_MIX_CONJUGATE_34,
+            Split::ThirtyFour => &PS_MIX_CONJUGATE_34,
             _ => &PS_MIX_CONJUGATE_20,
         };
         let (Some(l), Some(r)) = (left.get_mut(slot), right.get_mut(slot)) else {

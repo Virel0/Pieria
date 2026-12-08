@@ -60,11 +60,33 @@ A frame the reader refuses passes the mono signal to both channels and changes n
 - **Its envelope count.** A frame refused after its envelope count counts as having held that
   many envelopes, for where the next frames start. The count is read before the check for a
   header, so a frame refused for having none counts too.
-- **Frames without a header after it** are read by the header in force before the refusal, as
-  if it were still there, and refused: they pass the mono signal, but their rows, their
-  envelope count and their IPD and OPD flag (on when read, off when turned off) carry on to
-  the frames after them. A header then mixes again. Refusing them unread missed by up to 0.9.
-- An IID mode of 6 or 7 refuses its frame before the envelope count, which counts nothing.
+- **Frames without a header after it** are read by the header in force and refused: they pass
+  the mono signal, but their rows, their envelope count and their IPD and OPD flag (on when
+  read, off when turned off) carry on to the frames after them. A header then mixes again.
+  Refusing them unread missed by up to 0.9.
+- **The header in force** *(2026-12-08)* is what the headers read left, field by field, a
+  refused frame's included: a refused frame with a header leaves its IID mode, its ICC mode
+  and its extension flag as far as it read them, and the frames after it are read by those.
+  The rule first recorded here, the header before the refusal, fitted refusals without a
+  header; after a refused header of 34 IID and ICC bands, frames coded for it then missed by
+  0.07 to 0.9 at the next header (24 streams of `c2.py`, scratch). An IID or ICC mode of 6 or
+  7 turns its part on, with the last mode a header coded it with, and refuses the frame
+  before the envelope count, which counts nothing.
+- **Its IPD and OPD flag** *(2026-12-08)* counts once its extension's flag is read: a frame of
+  no envelopes that turns IPD and OPD on and is then refused for the IID value it holds
+  (`aac-ps-syntax.md`) leaves them on. The random plan below that missed by 0.43 came to
+  this: four frames, a frame of fine IID values, one turning IPD and OPD off, a header of IID
+  mode 0 in a frame of no envelopes that holds a value past 7 and turns them on, then a
+  header without the extension. Over 8 random fills of each of 18 first headers, the plans
+  with fine IID (the only ones that hold a value past 7) missed in 2 to 7 of 8, by up to
+  0.45; all came within 1e-6 with the flag kept.
+- **Data read past its extension** *(2026-12-08)*: a frame that reads past the bits its SBR
+  extension gives it is refused after it was read whole, so it counts the envelopes it holds,
+  its IPD and OPD flag and its grid (`aac-ps-mix.md`), as a frame read but not mixed. A header
+  that ends its frames' extensions short (the flag set, no extension coded) gives such frames;
+  counting the envelopes it coded instead missed by 0.6 to 1.0 at the next header. ffmpeg reads
+  on past the end of the data as it does for SBR (`aac-sbr-invf.md`): the END element's three
+  ones, then zeros. Refusing a frame that runs off the data's end unread missed by 0.29.
 
 These explain both cases `aac-ps-mix.md` left open: the 9e-2 miss at a header after a refusal
 while IPD and OPD were off was the row it started from.
@@ -99,29 +121,19 @@ while IPD and OPD were off was the row it started from.
 | AudioToolbox's `at-hev2-stereo-44k-sine.aac` | 11 | 1.2e-6 |
 | AudioToolbox's 3-second HE-AACv2 stream (local) | 69 | 7.4e-6 |
 | `ps-decode-{a,b,c,late,r0}.aac` | 16 each | 9.0e-7 |
-| 120 random plans of 16 frames (scratch) | 1,920 | 119 within 1e-6 |
+| 120 random plans of 16 frames (scratch) | 1,920 | 1.1e-6 |
+| 200 harder random plans of 16 frames (scratch) | 3,200 | 1.1e-6 |
+| `ps-decode-{d,e}.aac` | 16 each | 7.6e-7 |
 
 The random plans mix headers of every mode, envelopes of every shape, IPD and OPD read, off
-and kept, frames without data and refusals of four kinds. One plan misses from a header
-(IID mode 0, ICC off, no extension) that keeps IPD and OPD on after a long history, by 0.43 for
-four frames, until a header with the extension: not explained. *(2026-12-08)* Shrunk, it takes
-four frames: a 34-band frame that reads IPD and OPD, a frame that turns them off, a header
-moving to the 20-band grid (IID mode 0, ICC off) in a frame of no envelopes that reads the
-extension, then a header without the extension. The last frame differs by 0.06 to 0.09 of the
-peak, in QMF subbands 0 to 6, where IPD and OPD apply. Starting on the 20-band grid, turning
-them off in both first frames, or giving the third frame one envelope instead of none, each
-matches. Two rules tried there didn't change it: a frame of no envelopes leaving IPD and OPD
-off, and turning them off leaving their stored values.
+and kept, frames without data and refusals of four kinds. *(2026-12-08)* The one plan that
+missed, by 0.43, is explained above; all 120 now come within 1.1e-6. A harder set of 200
+random plans (scratch) adds headers with IID and ICC both off, refused frames with their own
+header followed by frames coded for it, and ICC mode 6: before these rules 44 of them missed,
+by up to 0.93; all 200 now come within 1.1e-6. The two streams `ps-decode-d` and `ps-decode-e` hold a case of each rule.
 
 ## What isn't covered
 
-- The random plan above.
 - SBR data that a frame refuses after reading as far as parametric stereo's extension, for a
   reason other than a level, wasn't tried.
-- **A refused frame with its own header** (IID and ICC on 34 bands, refused for an IID value)
-  followed by headerless frames: with those frames coded for the header before it (20 bands),
-  Pieria matches ffmpeg within 7e-7 over four streams, reading them by the earlier header with
-  the refused header's modes kept for IPD and OPD's band count. Coded for the refused header's
-  34 bands, both decoders misread them, and ffmpeg's output parts from Pieria's by 0.1 to 0.7
-  from the next header; what ffmpeg reads there wasn't worked out.
 - AudioToolbox wasn't compared beyond its own files.

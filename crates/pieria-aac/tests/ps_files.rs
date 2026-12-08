@@ -109,3 +109,19 @@ fn a_late_start_matches_ffmpeg() {
 fn a_random_plan_matches_ffmpeg() {
     against_ffmpeg("r0");
 }
+
+/// A frame of no envelopes refused for the value it holds after its extension turned IPD and
+/// OPD on, which stay on; refused headers moving between the grids, the headerless frames after
+/// them read by those headers, and headers keeping the grid those frames moved to: ffmpeg's
+/// decorrelator carries on in the other split.
+#[test]
+fn refused_headers_match_ffmpeg() {
+    against_ffmpeg("d");
+}
+
+/// A frame refused for reading past its extension, which counts as read; a header with IID and
+/// ICC off, which keeps the grid; a headerless frame read past the end of its data.
+#[test]
+fn frames_read_but_refused_match_ffmpeg() {
+    against_ffmpeg("e");
+}
