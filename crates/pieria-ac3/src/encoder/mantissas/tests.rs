@@ -54,3 +54,25 @@ fn completes_short_groups() {
     // Two codes of the middle level (2) and a zero: 25·2 + 5·2 + 0.
     assert_eq!(w.finish(8), [60 << 1]);
 }
+
+#[test]
+fn a_tally_holds_the_most_a_block_has() {
+    // Seven channels of 256 mantissas each, all of one pointer.
+    let alone = [(3, 3), (5, 4), (6, 5), (13, 12), (14, 14), (15, 16)];
+    for (bap, bits) in alone {
+        let mut tally = Tally::default();
+        (0..7 * 256).for_each(|_| tally.add(bap));
+        assert_eq!(tally.bits(), 7 * 256 * bits, "{bap}");
+    }
+    for (bap, bits) in [(1, 5 * 598), (2, 7 * 598), (4, 7 * 896)] {
+        let mut tally = Tally::default();
+        (0..7 * 256).for_each(|_| tally.add(bap));
+        assert_eq!(tally.bits(), bits, "{bap}");
+    }
+    let mut tally = Tally::default();
+    (0..16).for_each(|bap| tally.add(bap));
+    assert_eq!(
+        tally.bits(),
+        3 + 4 + (5..=12).sum::<usize>() + 14 + 16 + 5 + 7 + 7
+    );
+}

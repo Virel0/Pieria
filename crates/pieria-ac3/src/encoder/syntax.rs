@@ -444,18 +444,47 @@ fn set_last_crc(bytes: &mut [u8], from: usize) {
 
 /// The 16-bit word that, put before `len` bytes whose CRC is `crc`, makes the CRC of the whole
 /// zero: `crc`·x^−(8·len + 16) modulo the generator, since the CRC of a word followed by `len`
-/// zero bytes is the word times x^(8·len + 16).
+/// zero bytes is the word times x^(8·len + 16). Dividing by x is linear, so eight divisions at
+/// once take the value's low byte through [`DIVIDE_BY_X8`] and shift the rest down.
 fn solve_leading(crc: u16, len: usize) -> u16 {
     let mut v = crc;
-    for _ in 0..8 * len + 16 {
-        // Dividing by x: the generator's constant term is 1, so an odd value has it added first.
-        v = if v & 1 == 0 {
-            v >> 1
-        } else {
-            (v ^ 0x8005) >> 1 | 0x8000
-        };
+    for _ in 0..len + 2 {
+        v = (v >> 8)
+            ^ DIVIDE_BY_X8
+                .get(usize::from(v & 0xff))
+                .copied()
+                .unwrap_or(0);
     }
     v
+}
+
+/// Each byte divided by x eight times modulo the generator.
+const DIVIDE_BY_X8: [u16; 256] = divide_by_x8();
+
+#[allow(
+    clippy::indexing_slicing,
+    reason = "a const fn can't use get_mut; b runs from 0 to 255 over a table of that size"
+)]
+const fn divide_by_x8() -> [u16; 256] {
+    let mut table = [0u16; 256];
+    let mut b = 0;
+    while b < 256 {
+        let mut v = b as u16;
+        let mut bit = 0;
+        while bit < 8 {
+            // Dividing by x: the generator's constant term is 1, so an odd value has it added
+            // first.
+            v = if v & 1 == 0 {
+                v >> 1
+            } else {
+                (v ^ 0x8005) >> 1 | 0x8000
+            };
+            bit += 1;
+        }
+        table[b] = v;
+        b += 1;
+    }
+    table
 }
 
 #[cfg(test)]
