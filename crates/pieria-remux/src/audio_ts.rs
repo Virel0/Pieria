@@ -106,7 +106,12 @@ impl AudioTs {
             writer: Writer::new(&[setup])?,
             times: SampleTimes::new(timescale, rate, samples_per_frame(stream)),
             timescale,
-            durations: Durations::new(stream, timescale, matches!(file, File::Mp4(_))),
+            durations: Durations::new(
+                stream,
+                timescale,
+                matches!(file, File::Mp4(_)),
+                crate::input::samples_last_alike(file, id),
+            ),
             rate,
             first_seen: false,
             offset: to_clock(offset_ns),

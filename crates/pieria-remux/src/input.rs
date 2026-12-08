@@ -373,6 +373,20 @@ fn send_ready(
     Ok(ControlFlow::Continue(()))
 }
 
+/// Whether every sample of MP4 track `id` lasts the same in its tables (`stts`); false in
+/// Matroska, which stores no such table.
+pub(crate) fn samples_last_alike(file: &File<'_>, id: u64) -> bool {
+    match file {
+        File::Matroska(_) => false,
+        File::Mp4(movie) => mp4_track(movie, id).is_ok_and(|t| {
+            t.sample_tables
+                .times
+                .windows(2)
+                .all(|w| matches!(w, [a, b] if a.duration == b.duration))
+        }),
+    }
+}
+
 fn mp4_track(movie: &Movie, id: u64) -> Result<&Track, Error> {
     movie
         .tracks

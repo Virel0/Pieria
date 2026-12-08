@@ -21,6 +21,7 @@ fn copy(starts: &[i64], first: usize, frame: Option<i64>) -> AudioTs {
             frame,
             given: Given::Stored,
             first_stored: None,
+            alike: false,
         },
         rate: None,
         // The stream's first frame taken as seen, so a segment's first frame counts as `frame`.

@@ -119,14 +119,17 @@ rm -r hls
 
 # Audio alone whose list lengths need more than the codec's frame: MP2 at 22.05 kHz in
 # Matroska, written as MP3 (A_MPEG/L3) by ffmpeg's copy from MP4, whose frames hold 1,152
-# samples where MP3's hold 576; and AAC at 44.1 kHz in M4A starting 1.3 ms in, whose first
-# sample lasts 1,036 samples, which ffmpeg's list counts a segment's first frame as. Then their
-# segments and lists from ffmpeg's HLS muxer, as for the audio alone above.
+# samples where MP3's hold 576; the MP4 it came from, whose samples all last 1,152, and another
+# lasting 2 s, whose last sample is shorter; and AAC at 44.1 kHz in M4A starting 1.3 ms in, whose
+# first sample lasts 1,036 samples, which ffmpeg's list counts a segment's first frame as. Then
+# their segments and lists from ffmpeg's HLS muxer, as for the audio alone above.
 # shellcheck disable=SC2086
 ffmpeg $quiet -f lavfi -i "$(tone 22050)" -c:a mp2 -b:a 64k audio-mp2.mp4
 # shellcheck disable=SC2086
 ffmpeg $quiet -i audio-mp2.mp4 -c copy audio-mp2.mkv
-rm audio-mp2.mp4
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i 'sine=frequency=440:sample_rate=22050:duration=2' -c:a mp2 -b:a 64k \
+  audio-mp2-short.mp4
 # shellcheck disable=SC2086
 ffmpeg $quiet -f lavfi -i "$(tone 44100)" -c:a aac -b:a 32k -ac 1 late.aac
 # shellcheck disable=SC2086
@@ -134,7 +137,7 @@ ffmpeg $quiet -itsoffset 0.0013 -i late.aac -c copy late.mkv
 # shellcheck disable=SC2086
 ffmpeg $quiet -i late.mkv -c copy audio-late.m4a
 rm late.aac late.mkv
-for file in audio-mp2.mkv audio-late.m4a; do
+for file in audio-mp2.mkv audio-mp2.mp4 audio-mp2-short.mp4 audio-late.m4a; do
   name=${file%.*}-${file##*.}
   mkdir hls
   ffmpeg -hide_banner -nostdin -v error -y -copyts -i "file:$file" -map 0:a:0 \

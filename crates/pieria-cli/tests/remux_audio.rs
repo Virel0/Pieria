@@ -197,6 +197,50 @@ fn lists_lengths_as_ffmpeg_does_where_the_codecs_frame_isnt_enough() {
 }
 
 #[test]
+fn counts_an_mp4_tracks_first_mpeg_frame_as_ffmpeg_does() {
+    // MP2 at 22.05 kHz in MP4, named MP3. Where every sample lasts 1,152 in the track's table,
+    // ffmpeg's list counts a segment's first frame as stored, 1,152 samples; where the last
+    // lasts less, as MP3's frame, 576, as in Matroska. Its first frame is at -481 samples.
+    for (source, name, starts) in [
+        (
+            "audio-mp2.mp4",
+            "audio-mp2-mp4",
+            "-21814059,978185941,1978185941",
+        ),
+        (
+            "audio-mp2-short.mp4",
+            "audio-mp2-short-mp4",
+            "-21814059,978185941",
+        ),
+    ] {
+        let dir = scratch(name);
+        let path = file(source);
+        let out = pieria(&[
+            "remux".as_ref(),
+            path.as_os_str(),
+            dir.as_os_str(),
+            "--audio".as_ref(),
+            "0".as_ref(),
+            "--starts".as_ref(),
+            starts.as_ref(),
+        ]);
+        assert!(out.status.success(), "{name}: {:?}", out.stderr);
+        let theirs: Vec<Vec<u8>> = (0..)
+            .map_while(|n| std::fs::read(file(&format!("{name}.{n}.ts"))).ok())
+            .collect();
+        assert_eq!(theirs.len(), starts.split(',').count(), "{name}");
+        for (n, theirs) in theirs.iter().enumerate() {
+            let ours = std::fs::read(dir.join(format!("seg{n}.ts"))).unwrap();
+            assert!(ours == without_service_table(theirs), "{name}, segment {n}");
+        }
+        let list = std::fs::read_to_string(dir.join("segments.m3u8")).unwrap();
+        let ffmpeg = std::fs::read_to_string(file(&format!("{name}.m3u8"))).unwrap();
+        assert_eq!(lengths(&list), lengths(&ffmpeg), "{name}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
 fn a_copy_from_a_later_segment_writes_the_same_frames_from_there() {
     let (source, name, starts) = FILES[0];
     let dir = scratch("from-1");
