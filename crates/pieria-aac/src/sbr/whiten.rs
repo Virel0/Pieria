@@ -71,6 +71,7 @@ impl Chirps {
 /// Keeps a frame's last [`HISTORY`] slots of the core's subbands for the next frame's
 /// prediction: those below `first`, where the frame's range started; nothing above, as ffmpeg
 /// keeps them.
+#[inline(always)]
 pub fn keep(history: &mut [[Complex; LOW]; HISTORY], low: &[[Complex; LOW]], first: usize) {
     for (to, from) in history.iter_mut().zip(low.iter().skip(SLOTS - HISTORY)) {
         for (k, (x, y)) in to.iter_mut().zip(from).enumerate() {
@@ -82,7 +83,9 @@ pub fn keep(history: &mut [[Complex; LOW]; HISTORY], low: &[[Complex; LOW]], fir
 /// Fills `slots` of `high` with the copies: each subband of the range takes its source
 /// subband, whitened as the chirp factor of the noise band it lands in says. `history` and
 /// `low` hold the source subbands' slots. Subbands of the range no copy reaches start empty.
-pub fn copies(
+/// With AVX2 for the loops it keeps out of line where `WIDE` (`crate::simd`).
+#[inline(always)]
+pub fn copies<const WIDE: bool>(
     high: &mut [[Complex; SUBBANDS]],
     slots: Range<usize>,
     (history, low): (&[[Complex; LOW]; HISTORY], &[[Complex; LOW]]),
@@ -140,7 +143,7 @@ pub fn copies(
             }
         }
     }
-    let predictions = predictions(source, &whitened);
+    let predictions = predictions::<WIDE>(source, &whitened);
     // Each target's coefficients times its chirp factor, real and imaginary parts apart:
     // x(l) + factor a0 x(l - 1) + factor² a1 x(l - 2).
     let mut taps = [[0.0f32; SUBBANDS]; 4];
@@ -170,7 +173,7 @@ pub fn copies(
                     let tap = taps.get(k).and_then(|t| t.get(run.start..run.end));
                     tap.unwrap_or_default()
                 };
-                whiten(out, (x0, x1, x2), [tap(0), tap(1), tap(2), tap(3)]);
+                whiten::<WIDE>(out, (x0, x1, x2), [tap(0), tap(1), tap(2), tap(3)]);
             }
         }
     }
@@ -187,9 +190,24 @@ struct Run {
 }
 
 /// Whitens one slot of a run: x(l) + c0 x(l - 1) + c1 x(l - 2), from x(l), x(l - 1) and
-/// x(l - 2), each target's c0 and c1 given as real and imaginary parts.
+/// x(l - 2), each target's c0 and c1 given as real and imaginary parts: with AVX2 where `WIDE`
+/// and the processor has it (`crate::simd`), the same bits either way.
 #[inline(never)] // Inlined into the slot loop, the compiler stops vectorizing it.
-fn whiten(
+fn whiten<const WIDE: bool>(
+    out: &mut [Complex],
+    x: (&[Complex], &[Complex], &[Complex]),
+    c: [&[f32]; 4],
+) {
+    if WIDE {
+        crate::simd::whiten(out, x, c);
+    } else {
+        whiten_inlined(out, x, c);
+    }
+}
+
+/// [`whiten`] inlined into its caller: `crate::simd`'s twin.
+#[inline(always)]
+pub(crate) fn whiten_inlined(
     out: &mut [Complex],
     (x0, x1, x2): (&[Complex], &[Complex], &[Complex]),
     [c0r, c0i, c1r, c1i]: [&[f32]; 4],
@@ -214,7 +232,7 @@ struct Source<'a> {
 const EMPTY: [Complex; LOW] = [Complex { re: 0.0, im: 0.0 }; LOW];
 
 /// Slots a prediction reads: [`HISTORY`] before the frame's first, then up to [`MAX_SLOTS`].
-const COLUMN: usize = HISTORY + MAX_SLOTS;
+pub(crate) const COLUMN: usize = HISTORY + MAX_SLOTS;
 
 impl Source<'_> {
     /// Slot `i`, counting the history's first as 0; nothing past the frame's last.
@@ -228,14 +246,19 @@ impl Source<'_> {
 }
 
 /// Source subbands whose predictions are worked out side by side.
-const LANES: usize = 4;
+pub(crate) const LANES: usize = 4;
 
 /// One value for each of [`LANES`] source subbands.
-type Lanes = [f64; LANES];
+pub(crate) type Lanes = [f64; LANES];
 
 /// The prediction ([`predictor`]) of each source subband `used` marks, made [`LANES`] subbands
-/// at a time, each with the arithmetic it has alone; nothing for the rest.
-fn predictions(source: Source<'_>, used: &[bool; LOW]) -> [(Complex, Complex); LOW] {
+/// at a time, each with the arithmetic it has alone; nothing for the rest. With AVX2 for the
+/// sums where `WIDE` (`crate::simd`).
+#[inline(always)]
+fn predictions<const WIDE: bool>(
+    source: Source<'_>,
+    used: &[bool; LOW],
+) -> [(Complex, Complex); LOW] {
     let mut out = [(Complex::default(), Complex::default()); LOW];
     let chunks = out.as_chunks_mut::<LANES>().0.iter_mut();
     for (chunk, wanted) in chunks.zip(used.as_chunks::<LANES>().0).enumerate() {
@@ -253,7 +276,7 @@ fn predictions(source: Source<'_>, used: &[bool; LOW]) -> [(Complex, Complex); L
                 (*r, *i) = (f64::from(x.re), f64::from(x.im));
             }
         }
-        let sums = sums(&re, &im);
+        let sums = sums::<WIDE>(&re, &im);
         for (j, o) in out.iter_mut().enumerate() {
             let lane = |[r, i]: &[Lanes; 2]| Wide {
                 re: r.get(j).copied().unwrap_or_default(),
@@ -267,9 +290,20 @@ fn predictions(source: Source<'_>, used: &[bool; LOW]) -> [(Complex, Complex); L
 
 /// The sums [`solve`] takes, p01, p02, p11, p12 and p22 for each lane: p11's and p22's real
 /// parts alone, the only ones it reads. Each adds its slots' terms in order, as
-/// [`predictor`] does.
+/// [`predictor`] does: with AVX2 where `WIDE` and the processor has it (`crate::simd`), the
+/// same bits either way.
 #[inline(never)] // Inlined into the chunk loop, the compiler stops vectorizing it.
-fn sums(re: &[Lanes; COLUMN], im: &[Lanes; COLUMN]) -> [[Lanes; 2]; 5] {
+fn sums<const WIDE: bool>(re: &[Lanes; COLUMN], im: &[Lanes; COLUMN]) -> [[Lanes; 2]; 5] {
+    if WIDE {
+        crate::simd::sums(re, im)
+    } else {
+        sums_inlined(re, im)
+    }
+}
+
+/// [`sums`] inlined into its caller: `crate::simd`'s twin.
+#[inline(always)]
+pub(crate) fn sums_inlined(re: &[Lanes; COLUMN], im: &[Lanes; COLUMN]) -> [[Lanes; 2]; 5] {
     let mut p = [[[0.0; LANES]; 2]; 5];
     let slots = re.iter().zip(im);
     let windows = slots.clone().skip(2).zip(slots.clone().skip(1)).zip(slots);

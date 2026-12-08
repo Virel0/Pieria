@@ -15,7 +15,7 @@
 //! - [`Element`]: the decoder joining them, frame by frame, for one channel or a pair
 //!   (`docs/observations/aac-sbr-decode.md`).
 
-mod adjust;
+pub(crate) mod adjust;
 mod bands;
 mod decode;
 mod grid;
@@ -23,7 +23,7 @@ mod levels;
 mod patches;
 pub mod qmf;
 mod syntax;
-mod whiten;
+pub(crate) mod whiten;
 
 pub use adjust::{AdjustSettings, Adjuster, Envelope, Limiter, envelope_energy, noise_ratio};
 pub use bands::{BandSettings, Bands, MAX_EDGES};

@@ -18,8 +18,9 @@ pub(super) fn turn(t: usize, l: usize) -> (f32, f32) {
 
 /// Adjusts one slot's subbands `range`: each scaled by its gain, then the noise table's values
 /// from `index` on added times its noise level, or where it holds a sinusoid, its sinusoid
-/// level turned by its `turns`.
-pub(super) fn adjust(
+/// level turned by its `turns`. With AVX2 for the runs where `WIDE` (`crate::simd`).
+#[inline(always)]
+pub(super) fn adjust<const WIDE: bool>(
     slot: &mut [Complex; SUBBANDS],
     range: Range<usize>,
     (gains, noise, sines): (&[f32; SUBBANDS], &[f32; SUBBANDS], &[f32; SUBBANDS]),
@@ -44,15 +45,34 @@ pub(super) fn adjust(
         else {
             continue;
         };
-        adjust_run(x, (g, n, s), table, turns);
+        adjust_run::<WIDE>(x, (g, n, s), table, turns);
     }
 }
 
-/// [`adjust`] on subbands the noise table's values `table` reach without wrapping around.
+/// [`adjust`] on subbands the noise table's values `table` reach without wrapping around:
+/// with AVX2 where `WIDE` and the processor has it (`crate::simd`), the same bits either way.
 #[inline(never)] // Inlined into the slot loop, the compiler stops vectorizing it.
-fn adjust_run(
+fn adjust_run<const WIDE: bool>(
     x: &mut [Complex],
-    (gains, noise, sines): (&[f32], &[f32], &[f32]),
+    levels: Levels<'_>,
+    table: &[[f32; 2]],
+    turns: &[[f32; 2]],
+) {
+    if WIDE {
+        crate::simd::adjust_run(x, levels, table, turns);
+    } else {
+        adjust_run_inlined(x, levels, table, turns);
+    }
+}
+
+/// Each subband's gain, noise level and sinusoid level.
+pub(crate) type Levels<'a> = (&'a [f32], &'a [f32], &'a [f32]);
+
+/// [`adjust_run`] inlined into its caller: `crate::simd`'s twin.
+#[inline(always)]
+pub(crate) fn adjust_run_inlined(
+    x: &mut [Complex],
+    (gains, noise, sines): Levels<'_>,
     table: &[[f32; 2]],
     turns: &[[f32; 2]],
 ) {

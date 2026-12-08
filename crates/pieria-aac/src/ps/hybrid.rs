@@ -165,6 +165,7 @@ impl Hybrid {
 
     /// Splits slots into hybrid bands: `low` holds the split subbands for `out.len()` slots and
     /// `REACH` more on either side; `out` gets each slot's hybrid bands, in the split's order.
+    #[inline(always)]
     pub fn analysis(&self, low: &[[Complex; MAX_SPLIT]], out: &mut [[Complex; MAX_HYBRID]]) {
         let n = self.split.hybrid_bands();
         for (slot, window) in out.iter_mut().zip(low.windows(TAPS)) {
@@ -182,6 +183,7 @@ impl Hybrid {
 
     /// Joins one slot's hybrid bands back into the split subbands: each subband the sum of its
     /// own.
+    #[inline(always)]
     pub fn synthesis(&self, hybrid: &[Complex; MAX_HYBRID]) -> [Complex; MAX_SPLIT] {
         let mut out = [Complex::default(); MAX_SPLIT];
         for (band, (k, _)) in hybrid

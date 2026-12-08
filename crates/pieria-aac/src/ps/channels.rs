@@ -69,6 +69,21 @@ impl Channels {
         left: &mut Synthesis,
         out: &mut [f32],
     ) {
+        self.frame_on::<false>(data, mono, low, top, left, out);
+    }
+
+    /// [`Channels::frame`] inlined into its caller; where `WIDE`, a caller compiled for AVX2
+    /// (`crate::simd`), the loops it keeps out of line take AVX2 too.
+    #[inline(always)]
+    pub(crate) fn frame_on<const WIDE: bool>(
+        &mut self,
+        data: Data<'_>,
+        mono: &Slots,
+        low: &[[Complex; LOW]],
+        top: usize,
+        left: &mut Synthesis,
+        out: &mut [f32],
+    ) {
         let mut lookahead = [[Complex::default(); MAX_SPLIT]; REACH];
         for (to, from) in lookahead.iter_mut().zip(low.iter().skip(SLOTS)) {
             if let Some(from) = from.first_chunk::<MAX_SPLIT>() {
@@ -91,9 +106,9 @@ impl Channels {
         };
         let (l_out, r_out) = out.split_at_mut(out.len() / 2);
         if !mixed {
-            left.frame(mono, l_out);
+            left.frame_on::<WIDE>(mono, l_out);
             match &mut self.right {
-                Some(right) => right.frame(mono, r_out),
+                Some(right) => right.frame_on::<WIDE>(mono, r_out),
                 None => r_out.copy_from_slice(l_out),
             }
             return;
@@ -104,7 +119,7 @@ impl Channels {
             }
         }
         let right = self.right.get_or_insert_with(|| left.clone());
-        left.frame(ls, l_out);
-        right.frame(rs, r_out);
+        left.frame_on::<WIDE>(ls, l_out);
+        right.frame_on::<WIDE>(rs, r_out);
     }
 }
