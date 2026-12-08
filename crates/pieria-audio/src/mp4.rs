@@ -5,7 +5,7 @@
 
 use std::ops::ControlFlow;
 
-use pieria_core::{Buffered, Error, Limits, Source, read_exact_at};
+use pieria_core::{Buffered, Error, Limits, Source, Threads, read_exact_at};
 use pieria_mp4::{EntryKind, Gapless, Movie, Track};
 use pieria_probe::Codec;
 
@@ -17,14 +17,16 @@ use crate::{speakers, unsupported};
 const PCM_READ: usize = 128 * 1024;
 
 /// Decodes track `id` of the MP4 or QuickTime file in `source`, whose codec is `codec`, and
-/// says how many samples per channel it handed out.
-pub(crate) fn decode<S: Source + ?Sized>(
-    source: &S,
+/// says how many samples per channel it handed out. ALAC decodes on `threads` threads.
+pub(crate) fn decode<S: Source + Sync + ?Sized>(
+    file: &S,
     id: u64,
     codec: &Codec,
     limits: &Limits,
+    threads: Threads,
     each: &mut Each<'_>,
 ) -> Result<u64, Error> {
+    let source = file;
     let movie = pieria_mp4::read(source, limits)?;
     let track = movie
         .tracks
@@ -73,6 +75,28 @@ pub(crate) fn decode<S: Source + ?Sized>(
                 sink.counted_at(rate);
             }
             let cut_to_tables = matches!(codec, Codec::Ac3 | Codec::Eac3 | Codec::Mp3 | Codec::Aac);
+            if let Some(config) = frames.alac_config().filter(|_| threads.get() > 1) {
+                // Read on a thread of its own, so through a buffer of its own.
+                let read = |feed: &mut crate::alac::Read<'_>| {
+                    let source = Buffered::new(file);
+                    pieria_mp4::each_sample(&source, &movie, &[track.id], None, limits, |s| {
+                        let from = s.sample.decode_time;
+                        if edit.end.is_some_and(|end| from >= end) {
+                            return Ok(ControlFlow::Break(()));
+                        }
+                        // As below: what passes the edit's end is cut.
+                        let to = from.saturating_add(u64::from(s.duration));
+                        let past = samples(edit.end.map_or(0, |end| to.saturating_sub(end)));
+                        Ok(if feed(s.data, past) {
+                            ControlFlow::Continue(())
+                        } else {
+                            ControlFlow::Break(())
+                        })
+                    })
+                };
+                crate::alac::decode(config, limits, threads, &mut sink, &mut tally, read)?;
+                return finish(sink.samples, tally, gapless, track, movie.fragmented);
+            }
             pieria_mp4::each_sample(&source, &movie, &[track.id], None, limits, |s| {
                 let from = s.sample.decode_time;
                 if edit.end.is_some_and(|end| from >= end) {
@@ -96,11 +120,23 @@ pub(crate) fn decode<S: Source + ?Sized>(
             sink.samples
         }
     };
+    finish(handed_out, tally, gapless, track, movie.fragmented)
+}
+
+/// What a track's decode gives, once its frames are through: the samples handed out, or the
+/// error for a track in which no frame decoded or whose cuts leave nothing.
+fn finish(
+    handed_out: u64,
+    tally: Tally,
+    gapless: Option<Gapless>,
+    track: &Track,
+    fragmented: bool,
+) -> Result<u64, Error> {
     let decoded = tally.decoded;
     tally.verdict()?;
     // A note's priming past the end of a fragmented track, whose length isn't known before.
     let from_note = gapless.is_some() && track.edits.iter().all(|e| e.media_time.is_none());
-    if from_note && movie.fragmented && handed_out == 0 && decoded > 0 {
+    if from_note && fragmented && handed_out == 0 && decoded > 0 {
         return Err(Error::Invalid {
             at: 0,
             what: "an MP4 track whose cuts leave no audio",

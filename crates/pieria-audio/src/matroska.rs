@@ -3,7 +3,9 @@
 //! them (`docs/observations/audio-decoding.md`); for Opus, the header's pre-skip where the track
 //! gives no codec delay (`docs/observations/opus-in-containers.md`).
 
-use pieria_core::{Error, Limits, Source};
+use std::ops::ControlFlow;
+
+use pieria_core::{Error, Limits, Source, Threads};
 use pieria_headers::latm;
 use pieria_headers::opus::parse_opus_head;
 use pieria_mkv::Track;
@@ -14,12 +16,13 @@ use crate::sink::{Each, Sink, Trim};
 use crate::{speakers, unsupported};
 
 /// Decodes track `number` of the Matroska file in `source`, whose codec is `codec`, and says
-/// how many samples per channel it handed out.
-pub(crate) fn decode<S: Source + ?Sized>(
+/// how many samples per channel it handed out. ALAC decodes on `threads` threads.
+pub(crate) fn decode<S: Source + Sync + ?Sized>(
     source: &S,
     number: u64,
     codec: &Codec,
     limits: &Limits,
+    threads: Threads,
     each: &mut Each<'_>,
 ) -> Result<u64, Error> {
     let mkv = pieria_mkv::read(source, limits)?;
@@ -41,6 +44,22 @@ pub(crate) fn decode<S: Source + ?Sized>(
     // as samples at the track's rate (`docs/observations/m4a-gapless.md`).
     let mut sink = Sink::new(each, trim);
     let mut tally = Tally::default();
+    if let Some(config) = frames.alac_config().filter(|_| threads.get() > 1) {
+        let read = |feed: &mut crate::alac::Read<'_>| {
+            pieria_mkv::each_frame(source, &mkv, &[number], None, limits, |frame| {
+                let padding = frame.discard_padding.and_then(|ns| u64::try_from(ns).ok());
+                let cut = padding.map_or(0, |ns| samples_in(ns, rate));
+                Ok(if feed(frame.data, cut) {
+                    ControlFlow::Continue(())
+                } else {
+                    ControlFlow::Break(())
+                })
+            })
+        };
+        crate::alac::decode(config, limits, threads, &mut sink, &mut tally, read)?;
+        tally.verdict()?;
+        return Ok(sink.samples);
+    }
     pieria_mkv::each_frame(source, &mkv, &[number], None, limits, |frame| {
         // Padding at a block's start (a negative value) wasn't seen from any writer: only the
         // end's is dropped.
