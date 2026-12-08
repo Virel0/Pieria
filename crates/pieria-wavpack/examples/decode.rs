@@ -1,12 +1,14 @@
 //! Decodes a WavPack file, or the first WavPack track of a Matroska file, to raw PCM on
 //! standard output, interleaved: integers as `s32le` shifted up to 32 bits, as ffmpeg's
-//! `-f s32le` gives them, and floats as `f32le`: `cargo run --release --example decode -- FILE`.
+//! `-f s32le` gives them, and floats as `f32le`:
+//! `cargo run --release --example decode -- FILE [threads N]`. A WavPack file's frames decode on
+//! as many threads as `Threads::default` gives, or `N`; a Matroska track's on one.
 
 use std::io::Write;
 use std::ops::ControlFlow;
 
-use pieria_core::{Error, Limits};
-use pieria_wavpack::{Decoder, Frame, Samples, each_frame, matroska_blocks};
+use pieria_core::{Error, Limits, Threads};
+use pieria_wavpack::{Decoder, Frame, Samples, each_frame_threaded, matroska_blocks};
 
 fn write(out: &mut impl Write, frame: &Frame<'_>, bytes: &mut Vec<u8>) -> std::io::Result<()> {
     let (channels, len) = match frame.samples {
@@ -38,7 +40,14 @@ fn write(out: &mut impl Write, frame: &Frame<'_>, bytes: &mut Vec<u8>) -> std::i
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let path = std::env::args().nth(1).ok_or("usage: decode FILE")?;
+    let usage = "usage: decode FILE [threads N]";
+    let mut args = std::env::args().skip(1);
+    let path = args.next().ok_or(usage)?;
+    let threads = match (args.next().as_deref(), args.next()) {
+        (None, _) => Threads::default(),
+        (Some("threads"), Some(n)) => Threads::new(n.parse()?),
+        _ => return Err(usage.into()),
+    };
     let file = std::fs::File::open(&path)?;
     let limits = Limits::default();
     let mut out = std::io::BufWriter::with_capacity(1 << 20, std::io::stdout().lock());
@@ -65,7 +74,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })?;
         return Ok(());
     }
-    each_frame(&file, &limits, |frame| {
+    each_frame_threaded(&file, &limits, threads, |frame| {
         write(&mut out, frame, &mut bytes).map_err(|_| Error::Thread)?;
         Ok(ControlFlow::Continue(()))
     })?;
