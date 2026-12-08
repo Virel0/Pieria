@@ -18,6 +18,8 @@ const CORE: usize = 1024;
 pub const OUTPUT: usize = 2 * CORE;
 /// The most slots a frame's last envelope reaches past its 32.
 const CARRIED: usize = MAX_SLOTS - SLOTS;
+/// A slot of nothing.
+const EMPTY: [Complex; SUBBANDS] = [Complex { re: 0.0, im: 0.0 }; SUBBANDS];
 
 /// The header in use and the copies it sets up.
 #[derive(Debug, Clone, Copy)]
@@ -440,18 +442,27 @@ fn sbr(state: &mut State, decoded: &Decoded, c: usize, active: &Active) {
         } else {
             state.high.get(l)
         };
-        *to = high.copied().unwrap_or([Complex::default(); SUBBANDS]);
-        // The slots the last frame reached keep its high band from its range's first up.
-        let core = if l < carried { last_first } else { kx };
-        for (x, y) in to.iter_mut().zip(low).take(core) {
+        // The slots the last frame reached keep its high band from its range's first up, and
+        // all of it above; past them, nothing above the range's end plays, whatever a gap's
+        // buffer held from a wider range. Each part is written once, in place: the core's
+        // subbands, nothing where the range ended below them, the high band, then nothing.
+        let (core, end) = if l < carried {
+            (last_first.min(LOW), SUBBANDS)
+        } else {
+            (kx.min(LOW), k2.min(SUBBANDS))
+        };
+        let (kept, rest) = to.split_at_mut(core.min(end));
+        for (x, y) in kept.iter_mut().zip(low) {
             *x = *y;
         }
-        if l >= carried {
-            // Past the slots the last frame reached, nothing above the range's end plays,
-            // whatever a gap's buffer held from a wider range.
-            for x in to.iter_mut().skip(k2) {
-                *x = Complex::default();
-            }
+        let (gone, rest) = rest.split_at_mut(core - core.min(end));
+        let (copied, rest) = rest.split_at_mut(end.saturating_sub(core));
+        let high = high.unwrap_or(&EMPTY);
+        for (x, y) in copied.iter_mut().zip(high.iter().skip(core)) {
+            *x = *y;
+        }
+        for x in gone.iter_mut().chain(rest) {
+            *x = Complex::default();
         }
     }
     for (to, from) in state.carried.iter_mut().zip(state.high.iter().skip(SLOTS)) {
