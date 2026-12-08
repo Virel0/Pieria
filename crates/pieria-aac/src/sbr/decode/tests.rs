@@ -88,6 +88,20 @@ fn ranges_match_ffmpeg() {
     assert!(largest < BOUND * peak, "{largest} of {peak}");
 }
 
+/// Header changes, frames without SBR data and refused frames, one after another: smoothing
+/// turned off and on, headers moving the range while frames reach past 32 and leave gaps,
+/// sinusoids and steps across time carried over them, a transient in the stream's first
+/// slots, and frames refused while SBR is off or for a noise floor.
+#[test]
+fn transitions_match_ffmpeg() {
+    let (largest, peak) = against_ffmpeg(
+        include_bytes!("../../../tests/files/sbr-decode-transitions.aac"),
+        &include_bytes!("../../../tests/files/sbr-decode-transitions-ffmpeg.f32")[..],
+    );
+    assert!(peak > 1.0, "{peak}");
+    assert!(largest < BOUND * peak, "{largest} of {peak}");
+}
+
 /// One channel whose four noise bands step through every inverse filtering mode after every
 /// other, chirp factors falling to 0 and back, over grids of every class, frames reaching
 /// past 32 and gaps.

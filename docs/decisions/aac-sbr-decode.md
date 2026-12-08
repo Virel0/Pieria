@@ -24,14 +24,21 @@ the prediction is nearly singular, as for a core of a few pure tones repeated fr
 frame, ffmpeg's result rests on its rounding and isn't matched; the decoder keeps the same rule
 there. A silent subband gets no prediction, so no division by zero reaches the output.
 
+Since 2026-12-08 the decoder also keeps ffmpeg's state where it shows across header changes
+(`aac-sbr-decode.md`, the rules marked *later*): the smoothing's history as ffmpeg's array by
+slot holds it, by subband from the range's first and kept across headers; the steps across
+time in a row per envelope; sinusoids carried by the subband they sit in; the buffers' slots
+below a range's first subband left as they were; and what refused frames leave. Those were the
+header resets the decoder used to miss.
+
 Where ffmpeg's output wasn't matched, the decoder keeps the rule that matched everywhere else:
-around some header resets combined with carried slots, gaps or refused frames, and in bands
-whose level overflows (`aac-sbr-decode.md`, "What doesn't match"). AudioToolbox wasn't compared
-at this stage.
+steps across time right after a frame refused for a level below 0, the subband just past a
+narrower range's end showing in a later gap, and bands whose level overflows
+(`aac-sbr-decode.md`, "What doesn't match"). AudioToolbox wasn't compared at this stage.
 
 Why: SBR's only definition is a paid standard, so its decoding is measured
 (`mp3-and-aac-sources.md`). The rules reproduce ffmpeg's output within 1e-5 of the peak over
-the eleven test streams, every frame (6.7e-6 at most), and the decoder's state is fixed in size:
+the twelve test streams, every frame (6.7e-6 at most), and the decoder's state is fixed in size:
 nothing it allocates is sized from the stream (`hostile-input.md`), and the `sbr` fuzz target
 runs frames through the whole decode with the state carried.
 
