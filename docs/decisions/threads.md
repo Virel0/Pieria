@@ -7,7 +7,7 @@ afterwards. Threads are used in two ways:
   job, such as a remux's muxing and writing.
 - **Frame-parallel decoding,** where a codec's frames decode on their own: worker threads
   decode a share of frames each while the calling thread takes their results in order. FLAC's
-  frames are independent outright. AC-3's and E-AC-3's frames parse independently (every block
+  frames are independent outright, as are ALAC's and WavPack's. AC-3's and E-AC-3's frames parse independently (every block
   state starts afresh, and dither starts from the frame's own CRC words), but the inverse
   transform chains them: each frame's first block adds the second half of the previous frame's
   last transform. That half depends on that last block alone, so a worker that first decodes

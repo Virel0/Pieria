@@ -134,6 +134,12 @@ impl Decoder {
         })
     }
 
+    /// Swaps the buffer the last frame decoded into with `other`, so a frame can be kept while
+    /// the decoder goes on into another buffer.
+    pub(crate) fn swap_samples(&mut self, other: &mut Vec<i32>) {
+        std::mem::swap(&mut self.samples, other);
+    }
+
     /// Makes room for `channels` channels of `n` samples, within the limits.
     fn reserve(&mut self, channels: usize, n: usize) -> Result<(), Error> {
         let bytes = (channels as u64 + 2) * n as u64 * 4;

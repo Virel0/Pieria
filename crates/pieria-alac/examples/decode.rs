@@ -1,22 +1,32 @@
 //! Decodes the first ALAC track of an MP4 or Matroska file to `s32le` on standard output,
 //! interleaved, each sample shifted up to 32 bits as ffmpeg's `-f s32le` gives it, without
-//! cutting to an edit list: `cargo run --release --example decode -- FILE > out.raw`.
+//! cutting to an edit list: `cargo run --release --example decode -- FILE [threads N] > out.raw`.
+//! Frames decode on as many threads as `Threads::default` gives, or `N`, while a thread of its
+//! own reads them.
 
 use std::io::Write;
 use std::ops::ControlFlow;
 
-use pieria_alac::{Config, Decoder};
-use pieria_core::Limits;
+use pieria_alac::{Block, Config, decode_threaded};
+use pieria_core::{Error, Limits, Threads};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let path = std::env::args().nth(1).ok_or("usage: decode FILE")?;
+    let usage = "usage: decode FILE [threads N]";
+    let mut args = std::env::args().skip(1);
+    let path = args.next().ok_or(usage)?;
+    let threads = match (args.next().as_deref(), args.next()) {
+        (None, _) => Threads::default(),
+        (Some("threads"), Some(n)) => Threads::new(n.parse()?),
+        _ => return Err(usage.into()),
+    };
     let file = std::fs::File::open(&path)?;
     let limits = Limits::default();
     let mut out = std::io::BufWriter::with_capacity(1 << 20, std::io::stdout().lock());
     let mut bytes = Vec::new();
-    let mut write = |decoder: &mut Decoder, frame: &[u8]| -> Result<(), std::io::Error> {
-        let Ok(block) = decoder.decode(frame) else {
-            return Ok(());
+    let write = |decoded: Result<Block<'_>, Error>| -> Result<ControlFlow<()>, Error> {
+        // Frames that don't decode are skipped.
+        let Ok(block) = decoded else {
+            return Ok(ControlFlow::Continue(()));
         };
         let channels = usize::from(block.channels);
         let up = 32 - u32::from(block.bits_per_sample);
@@ -27,7 +37,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 *to = (s << up).to_le_bytes();
             }
         }
-        out.write_all(&bytes)
+        out.write_all(&bytes).map_err(|_| Error::Thread)?;
+        Ok(ControlFlow::Continue(()))
+    };
+    let go_on = |more: bool| {
+        if more {
+            ControlFlow::Continue(())
+        } else {
+            ControlFlow::Break(())
+        }
     };
     if let Ok(mkv) = pieria_mkv::read(&file, &limits) {
         let track = mkv
@@ -35,11 +53,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .iter()
             .find(|t| t.codec_id == "A_ALAC")
             .ok_or("no ALAC track")?;
-        let mut decoder = Decoder::new(Config::parse(&track.codec_private)?, limits);
-        pieria_mkv::each_frame(&file, &mkv, &[track.number], None, &limits, |frame| {
-            write(&mut decoder, &frame.data).map_err(|_| pieria_core::Error::Thread)?;
-            Ok(ControlFlow::Continue(()))
-        })?;
+        let config = Config::parse(&track.codec_private)?;
+        let read = |send: &mut dyn FnMut(Vec<u8>) -> bool| {
+            pieria_mkv::each_frame(&file, &mkv, &[track.number], None, &limits, |frame| {
+                Ok(go_on(send(frame.data)))
+            })
+            .map(|_| ())
+        };
+        decode_threaded(threads, config, limits, read, write)?;
         return Ok(());
     }
     let movie = pieria_mp4::read(&file, &limits)?;
@@ -48,10 +69,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .iter()
         .find_map(|t| Some((t, t.entries.first()?.atom(b"alac")?)))
         .ok_or("no ALAC track")?;
-    let mut decoder = Decoder::new(Config::from_atom(atom)?, limits);
-    pieria_mp4::each_sample(&file, &movie, &[track.id], None, &limits, |s| {
-        write(&mut decoder, &s.data).map_err(|_| pieria_core::Error::Thread)?;
-        Ok(ControlFlow::Continue(()))
-    })?;
+    let config = Config::from_atom(atom)?;
+    let read = |send: &mut dyn FnMut(Vec<u8>) -> bool| {
+        pieria_mp4::each_sample(&file, &movie, &[track.id], None, &limits, |s| {
+            Ok(go_on(send(s.data)))
+        })
+        .map(|_| ())
+    };
+    decode_threaded(threads, config, limits, read, write)?;
     Ok(())
 }
