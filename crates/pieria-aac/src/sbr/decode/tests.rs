@@ -102,6 +102,28 @@ fn transitions_match_ffmpeg() {
     assert!(largest < BOUND * peak, "{largest} of {peak}");
 }
 
+/// Frames refused for a level or a noise floor below 0, and the frames stepping across time
+/// from what they left: the resolution of the refused grid's last envelope, the rows written up
+/// to the value refused and that value, in a single channel and in a coupled pair read channel
+/// by channel.
+#[test]
+fn refused_values_match_ffmpeg() {
+    for (stream, ffmpeg) in [
+        (
+            &include_bytes!("../../../tests/files/sbr-decode-refusals.aac")[..],
+            &include_bytes!("../../../tests/files/sbr-decode-refusals-ffmpeg.f32")[..],
+        ),
+        (
+            &include_bytes!("../../../tests/files/sbr-decode-refusals-pair.aac")[..],
+            &include_bytes!("../../../tests/files/sbr-decode-refusals-pair-ffmpeg.f32")[..],
+        ),
+    ] {
+        let (largest, peak) = against_ffmpeg(stream, ffmpeg);
+        assert!(peak > 1.0, "{peak}");
+        assert!(largest < BOUND * peak, "{largest} of {peak}");
+    }
+}
+
 /// Levels past 2^29, in a single channel and in a coupled pair: the band takes the energy
 /// floor, shared out by the balance in the pair.
 #[test]

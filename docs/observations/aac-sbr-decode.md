@@ -58,6 +58,20 @@ of 4.25.
 - **A frame refused for a noise floor** *(later)*, its levels in range, leaves its envelopes'
   numbers for the next frame's steps, but not its noise floors'. Keeping neither missed by 0.88,
   keeping both by 3e-4 in a scratch stream.
+- **What a refused frame's values leave** *(2026-12-08)*: ffmpeg reads the values in the
+  stream's order (a coupled pair channel by channel, envelopes then noise floors; other pairs
+  both channels' envelopes, then both channels' noise floors) and stops at the first number
+  out of range. Every number read until then stays in its row, the one out of range included
+  (ffmpeg names it as a byte: -1 as "env_facs_q 255"), but the row holding the last frame's
+  last isn't replaced, for envelopes or noise floors; a frame refused for a noise floor
+  therefore leaves its envelopes whole, as above. The next frame's first envelope steps from
+  that row under the resolution of the refused grid's last envelope, whether or not its
+  values were reached. Measured in crafted mono and pair streams, each against one rule taken
+  out: keeping the resolution from before missed by 0.3; keeping no row by up to 1.0 (a wider
+  header's first envelope stepping from a row the refused frame wrote, copied on by a
+  narrower frame); dropping the number out of range by 0.2, where ffmpeg then refuses the
+  next frame for stepping from it ("env_facs_q 226"); keeping no noise row by 0.9; and reading
+  a coupled pair's second channel before its first channel's noise floors by 9e-4.
 - **Levels**, as the adjustment measured them: an envelope value v is 2^(v/2 - 31) in 1.5 dB
   steps and 2^(v - 31) in 3 dB steps; a noise floor q is Q = 2^(6 - q).
 - **The gain cap:** no copy's gain goes past 1e5, limiter or not (also at limiter gains 3,
@@ -237,12 +251,12 @@ at the top, 1.58489, not 1: with 1, its gains entering the history missed by 1.2
 
 ## What doesn't match
 
-- In 2 of the 1,000 random streams with header changes, frames without SBR data and refused
-  frames, frames stepping across time right after one refused for a level below 0, under
-  headers that change the bands, differ by up to 1.0 of the peak: ffmpeg refuses or takes them
-  where the decoder does the other. Some of the refused frame's numbers stay in ffmpeg's rows;
-  keeping all of them fixed these two and broke two others, keeping the envelopes' alone broke
-  three, so which part stays wasn't worked out.
+- *(2026-12-08, matched)* In 2 of the 1,000 random streams with header changes, frames
+  without SBR data and refused frames, frames stepping across time right after one refused
+  for a level below 0 differed by up to 1.0 of the peak. What a refused frame's values leave
+  (above) explains them: the resolution was the part that showed there. All 1,000 now match
+  within 1e-5, as do 100 random pairs coded apart, 100 coupled and 100 switching coupling
+  with refused frames (one frame of these at 1.0e-5, the first frame of a stream, as before).
 - Random streams that also move the range's start (crossovers and starts drawn per header)
   over grids of every class differ in 16 frames of 60 streams, every one a frame of class 2
   or 3 whose gap's output differs right after headers that narrowed and widened the range.
@@ -250,7 +264,12 @@ at the top, 1.58489, not 1: with 1, its gains entering the history missed by 1.2
   past a narrower range's end, drawn with that frame's table position and a level an earlier
   frame left: ffmpeg's buffers hold values one subband past the range that its output never
   plays until a wider frame's gap shows them. Writing that noise from a per-slot level helped
-  that case and made the set worse (20 of 40), so it isn't followed.
+  that case and made the set worse (20 of 40), so it isn't followed. *(2026-12-08)* It isn't
+  ffmpeg's vector code writing past the range: decoded with `-cpuflags 0`, which turns that
+  code off, ffmpeg gives the same misses in 10 of the 11 streams of 60 that miss; the 11th
+  missed by 1e-5 at most, which is rounding. The values are ffmpeg's arithmetic, not a step
+  its vector code adds. The misses come only where a header has narrowed the range and a
+  later frame of class 2 or 3 leaves a gap, so the rule behind them is still unknown.
 - Inverse filtering (`bs_invf_mode` 1 to 3) wasn't decoded at this stage: with every band taken
   as mode 0, ffmpeg differed from the first frame with another mode on, by 0.08 to 0.2 of the
   peak in that frame and the next, decaying to 0.01 to 0.04 three frames later in one test.
