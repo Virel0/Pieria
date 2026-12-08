@@ -136,14 +136,16 @@ def pair(c0, c1, hdr=None):
             + flags(c1) + "0")
 
 
-def coupled(c0, balances, noise_balances, sines1=None, hdr=None):
+def coupled(c0, balances, noise_balances, sines1=None, hdr=None, time=False):
     """A coupled pair: the first channel's fields, then the second's balances, coded across
-    frequency."""
+    frequency, or as steps across time if `time`."""
     kind = "BALANCE_3_" if c0["amp"] else "BALANCE_1_5_"
-    s = (hdr or "0") + "01" + c0["grid"] + c0["dt"] + "0" * (c0["n"] + len(noise_balances))
+    t = str(int(time))
+    s = (hdr or "0") + "01" + c0["grid"] + c0["dt"] + t * (c0["n"] + len(noise_balances))
     s += c0["invf"] + c0["env"] + c0["noise"]
-    s += "".join(coded(v, False, kind, 5 if c0["amp"] else 6) for v in balances)
-    s += "".join(coded(v, False, "BALANCE_3_", 5) for v in noise_balances)
+    s += "".join(coded(v, time, kind, 5 if c0["amp"] else 6) for v in balances)
+    s += "".join(coded(v, time, "NOISE_BALANCE_" if time else "BALANCE_3_", 5)
+                 for v in noise_balances)
     s += flags(c0) + (("1" + "".join(map(str, sines1))) if sines1 is not None else "0")
     return s + "0"
 
@@ -393,6 +395,82 @@ def transition_frames():
     ]
 
 
+def refusal_frames():
+    """Frames refused for a value out of range, each followed by frames whose steps across
+    time read what it left: the resolution of its grid's last envelope, the rows written up
+    to the value refused, that value itself, and noise floors the same way."""
+    rng = random.Random(5)
+    lo, hi = Header(), Header(start=7)
+    short, wide_noise, narrow_noise = Header(stop=4), Header(nb=3), Header(nb=2)
+    rows = lambda h, n, res=1: [[rng.randint(20, 30) for _ in range(h.nh if res else h.nl)]
+                                for _ in range(n)]
+    floors = lambda h, n: [[rng.randint(8, 14) for _ in range(h.nq)] for _ in range(n)]
+    steps = lambda n: [rng.randint(-1, 1) for _ in range(n)]
+    h = lo
+    out = [
+        # The resolution: a refused frame of a low and a high envelope, then a high one
+        # stepping across time.
+        mono(channel(h, grid(0, 2, [0, 0]), rows(h, 2, 0), floors(h, 2)), h.bits),
+        mono(channel(h, grid(1, 2, [0, 1], s1=[1]), [[0] + [-1] * (h.nl - 1), rows(h, 1)[0]],
+                     floors(h, 2))),
+        mono(channel(h, grid(0, 1, [1]), [steps(h.nh)], [[1] * h.nq], edt=[1], ndt=[1]),
+             h.bits),
+        # The rows: a refused frame's first envelope stays in its row, which a low envelope
+        # copies on for the next frame, whose wider range steps from it.
+        mono(channel(h, grid(0, 2), [[rng.randint(35, 45) for _ in range(h.nh)],
+                                     [0, -1] + [-1] * (h.nh - 2)], floors(h, 2))),
+        mono(channel(h, grid(0, 1, [0]), rows(h, 1, 0), floors(h, 1)), h.bits),
+        mono(channel(hi, grid(0, 1, [0]), [steps(hi.nl)], [[1] * hi.nq], edt=[1], ndt=[1]),
+             hi.bits),
+        mono(channel(hi, grid(0, 2, [0, 0]), rows(hi, 2, 0), floors(hi, 2))),
+    ]
+    # The value refused: it stays in its row, and the step from it is refused in turn.
+    h = lo
+    out += [
+        mono(channel(h, grid(0, 2), rows(h, 2), floors(h, 2)), h.bits),
+        mono(channel(h, grid(0, 2), [rows(h, 1)[0], [30] + [0] * (h.nh - 2) + [-31]],
+                     floors(h, 2))),
+        mono(channel(short, grid(0, 2), rows(short, 2), floors(short, 2)), short.bits),
+        mono(channel(h, grid(0, 1), [[0] * (h.nh - 1) + [1]], [[1] * h.nq], edt=[1], ndt=[1]),
+             h.bits),
+    ]
+    # Noise floors: a refused frame's first noise envelope stays in its row.
+    w, n = wide_noise, narrow_noise
+    out += [
+        mono(channel(w, grid(0, 2), rows(w, 2), floors(w, 2)), w.bits),
+        mono(channel(w, grid(0, 2), rows(w, 2), [[10] * w.nq, [12] + [0] * (w.nq - 2) + [-13]])),
+        mono(channel(n, grid(0, 2), rows(n, 2), floors(n, 2)), n.bits),
+        mono(channel(w, grid(0, 1), rows(w, 1), [[0] * (w.nq - 1) + [1]], ndt=[1]), w.bits),
+        mono(channel(w, grid(0, 2), rows(w, 2), floors(w, 2))),
+    ]
+    return out
+
+
+def refusal_pair_frames():
+    """A coupled pair refused for its first channel's noise floor: ffmpeg reads the pair
+    channel by channel, so the second's balances weren't read and the next steps start from
+    the frame before."""
+    rng = random.Random(6)
+    h = Header(nb=2)
+    rows = lambda n: [[rng.randint(20, 30) for _ in range(h.nh)] for _ in range(n)]
+    floors = lambda n: [[rng.randint(8, 14) for _ in range(h.nq)] for _ in range(n)]
+    balances = lambda n, k: [[rng.randint(4, 8) for _ in range(k)] for _ in range(n)]
+    out = []
+    for f in range(4):
+        noise = floors(2)
+        if f == 1:
+            noise[1] = [10] + [-1] * (h.nq - 1)
+        if f == 2:
+            c = channel(h, grid(0, 1), rows(1), floors(1))
+            out.append(coupled(c, [[rng.randint(-1, 1) for _ in range(h.nh)]], [[1] * h.nq],
+                               hdr=h.bits, time=True))
+            continue
+        c = channel(h, grid(0, 2), rows(2), noise)
+        out.append(coupled(c, balances(2, h.nh), balances(2, h.nq),
+                           hdr=h.bits if f == 0 else None))
+    return out
+
+
 def overflow_frames(pair):
     """An envelope whose level overflows, in a single channel or a coupled pair, between
     ordinary frames: ffmpeg gives the band the energy floor."""
@@ -474,6 +552,13 @@ def main():
                                                   "    Last message repeated 1 times",
                                                   "env_facs_q 255 is invalid",
                                                   "noise_facs_q 31 is invalid"])
+    write("refusals", refusal_frames(), 1, ["env_facs_q 255 is invalid",
+                                            "    Last message repeated 2 times",
+                                            "env_facs_q 225 is invalid",
+                                            "env_facs_q 226 is invalid",
+                                            "noise_facs_q 243 is invalid",
+                                            "noise_facs_q 244 is invalid"])
+    write("refusals-pair", refusal_pair_frames(), 2, ["noise_facs_q 255 is invalid"])
     overflow = ["envelope scalefactor overflow in dequant", "    Last message repeated 11 times"]
     write("overflow", overflow_frames(False), 1, overflow)
     write("overflow-pair", overflow_frames(True), 2, overflow)

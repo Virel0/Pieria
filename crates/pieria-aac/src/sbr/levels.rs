@@ -2,7 +2,11 @@
 //! measured it: steps across frequency from the band below, across time from the envelope
 //! before (the previous frame's last for a frame's first), and a coupled pair's balances.
 
-use super::{Bands, Channel, MAX_BANDS, MAX_ENVELOPES, Setup, envelope_energy, noise_ratio};
+use std::ops::RangeInclusive;
+
+use super::{
+    Bands, Channel, MAX_BANDS, MAX_ENVELOPES, Payload, Setup, envelope_energy, noise_ratio,
+};
 use crate::tables::{SBR_ENERGY_FLOOR, SBR_ENVELOPE_SHIFT, SBR_NOISE_FLOOR_OFFSET};
 
 /// The largest energy ffmpeg takes, 2^29: it reports a larger one as an overflow and gives
@@ -70,23 +74,32 @@ impl Default for Values {
 }
 
 impl Previous {
-    /// Takes the envelopes' values `decoded` holds, keeping its own noise floors: what a
-    /// frame ffmpeg refuses for a noise floor leaves (`docs/observations/aac-sbr-decode.md`).
-    pub fn keep_envelopes(&mut self, decoded: &Self) {
-        self.envelopes = decoded.envelopes;
-        self.high_resolution = decoded.high_resolution;
+    /// Decodes `channel`'s values with the bands of `bands`, and keeps each envelope's and
+    /// noise envelope's values for the steps across time that follow, out of range or not.
+    #[cfg(test)]
+    pub fn decode(&mut self, channel: &Channel, bands: &Bands) -> Values {
+        let mut out = Values::default();
+        self.envelopes(channel, bands, i32::MIN..=i32::MAX, &mut out);
+        self.noise(channel, bands, i32::MIN..=i32::MAX, &mut out);
+        out
     }
 
-    /// Decodes `channel`'s values with the bands of `bands`, and keeps each envelope's and
-    /// noise envelope's values for the steps across time that follow.
-    pub fn decode(&mut self, channel: &Channel, bands: &Bands) -> Values {
-        let mut out = Values {
-            envelopes: [[0; MAX_BANDS]; MAX_ENVELOPES],
-            noise: [[0; MAX_BANDS]; 2],
-        };
+    /// Decodes the envelopes' values into `out`, keeping each in its row, as ffmpeg reads them:
+    /// it stops at the first value out of `range`, which stays in its row with those before
+    /// it, and then neither copies the last row for the next frame nor goes on. Returns
+    /// whether every value was in range. The resolution the next frame steps from is the
+    /// grid's last either way (`docs/observations/aac-sbr-decode.md`).
+    pub fn envelopes(
+        &mut self,
+        channel: &Channel,
+        bands: &Bands,
+        range: RangeInclusive<i32>,
+        out: &mut Values,
+    ) -> bool {
         let grid = &channel.grid;
         let (high, low) = (bands.high(), bands.low());
         let envelopes = grid.envelopes.min(MAX_ENVELOPES);
+        let mut taken = true;
         for e in 0..envelopes {
             let resolution = grid.high_resolution.get(e).copied().unwrap_or(false);
             let (edges, before) = if resolution { (high, low) } else { (low, high) };
@@ -94,11 +107,10 @@ impl Previous {
             let coded = channel.envelopes.get(e).copied().unwrap_or([0; MAX_BANDS]);
             let time = channel.envelope_time.get(e).copied().unwrap_or(false);
             let row = self.envelopes.get(e).copied().unwrap_or([0; MAX_BANDS]);
-            let mut values = [0i32; MAX_BANDS];
             let mut below = 0;
-            for (b, v) in values.iter_mut().enumerate().take(count) {
+            for b in 0..count {
                 let step = i32::from(coded.get(b).copied().unwrap_or_default());
-                *v = if time {
+                let v = if time {
                     let from = if resolution == self.high_resolution {
                         b
                     } else {
@@ -110,24 +122,46 @@ impl Previous {
                 } else {
                     below + step
                 };
-                below = *v;
-            }
-            if let Some(o) = out.envelopes.get_mut(e) {
-                *o = values;
-            }
-            if let Some(next) = self.envelopes.get_mut(e + 1) {
-                for (to, v) in next.iter_mut().zip(values).take(count) {
+                below = v;
+                if let Some(o) = out.envelopes.get_mut(e).and_then(|o| o.get_mut(b)) {
+                    *o = v;
+                }
+                if let Some(to) = self.envelopes.get_mut(e + 1).and_then(|r| r.get_mut(b)) {
                     *to = v;
+                }
+                if !range.contains(&v) {
+                    taken = false;
+                    break;
                 }
             }
             self.high_resolution = resolution;
+            if !taken {
+                break;
+            }
         }
-        let last = self.envelopes.get(envelopes).copied();
-        if let (Some(last), Some(first)) = (last, self.envelopes.first_mut()) {
+        self.high_resolution = last_resolution(channel);
+        if taken
+            && let (Some(last), Some(first)) = (
+                self.envelopes.get(envelopes).copied(),
+                self.envelopes.first_mut(),
+            )
+        {
             *first = last;
         }
+        taken
+    }
+
+    /// Decodes the noise floors' values into `out` and their rows, as [`Previous::envelopes`]
+    /// does the envelopes'.
+    pub fn noise(
+        &mut self,
+        channel: &Channel,
+        bands: &Bands,
+        range: RangeInclusive<i32>,
+        out: &mut Values,
+    ) -> bool {
         let count = bands.noise().len().saturating_sub(1).min(MAX_BANDS);
-        let noise_envelopes = grid.noise_envelopes().min(NOISE_ROWS - 1);
+        let noise_envelopes = channel.grid.noise_envelopes().min(NOISE_ROWS - 1);
         for q in 0..noise_envelopes {
             let coded = channel.noise.get(q).copied().unwrap_or([0; MAX_BANDS]);
             let time = channel.noise_time.get(q).copied().unwrap_or(false);
@@ -146,10 +180,11 @@ impl Previous {
                 if let Some(o) = out.noise.get_mut(q).and_then(|n| n.get_mut(b)) {
                     *o = v;
                 }
-            }
-            if let (Some(n), Some(next)) = (out.noise.get(q), self.noise.get_mut(q + 1)) {
-                for (to, &v) in next.iter_mut().zip(n).take(count) {
+                if let Some(to) = self.noise.get_mut(q + 1).and_then(|r| r.get_mut(b)) {
                     *to = v;
+                }
+                if !range.contains(&v) {
+                    return false;
                 }
             }
         }
@@ -157,8 +192,60 @@ impl Previous {
         if let (Some(last), Some(first)) = (last, self.noise.first_mut()) {
             *first = last;
         }
-        out
+        true
     }
+
+    /// Takes the resolution of `channel`'s last envelope as the one the next frame steps
+    /// from: what a refused frame whose values weren't reached leaves.
+    pub fn take_resolution(&mut self, channel: &Channel) {
+        self.high_resolution = last_resolution(channel);
+    }
+}
+
+/// The resolution of a channel's last envelope.
+fn last_resolution(channel: &Channel) -> bool {
+    let grid = &channel.grid;
+    let last = grid.envelopes.min(MAX_ENVELOPES).saturating_sub(1);
+    grid.high_resolution.get(last).copied().unwrap_or(false)
+}
+
+/// Decodes each channel's values, keeping them for the steps across time that follow, in the
+/// order ffmpeg reads them: a coupled pair channel by channel, envelopes then noise floors;
+/// otherwise every channel's envelopes, then every channel's noise floors. ffmpeg takes
+/// envelope levels from 0 to 127 and noise floors from 0 to 30; in a coupled pair's second
+/// channel, balances from 0 to 63 and noise floor balances from 0 to 15. It stops at the
+/// first value out of range, refusing the frame: what it read until then stays
+/// ([`Previous::envelopes`]). Returns the values and whether every one was taken.
+pub fn read_values(
+    previous: &mut [Previous; 2],
+    payload: &Payload,
+    bands: &Bands,
+) -> ([Values; 2], bool) {
+    let mut values = [Values::default(); 2];
+    let order = if payload.coupled {
+        [(0, true), (0, false), (1, true), (1, false)]
+    } else {
+        [(0, true), (1, true), (0, false), (1, false)]
+    };
+    for (c, envelopes) in order.into_iter().filter(|&(c, _)| c < payload.count) {
+        let (Some(p), Some(v), Some(channel)) = (
+            previous.get_mut(c),
+            values.get_mut(c),
+            payload.channels.get(c),
+        ) else {
+            continue;
+        };
+        let second = payload.coupled && c == 1;
+        let taken = if envelopes {
+            p.envelopes(channel, bands, 0..=if second { 63 } else { 127 }, v)
+        } else {
+            p.noise(channel, bands, 0..=if second { 15 } else { 30 }, v)
+        };
+        if !taken {
+            return (values, false);
+        }
+    }
+    (values, true)
 }
 
 /// The levels one channel's envelopes ask for: each envelope's energy by band, each noise

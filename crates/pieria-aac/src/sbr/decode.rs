@@ -5,7 +5,7 @@
 //! rate.
 
 use super::grid::{self, Borders};
-use super::levels::{Previous, Values, coupled, own};
+use super::levels::{Previous, Values, coupled, own, read_values};
 use super::qmf::{Analysis, Complex, LOW, MAX_SLOTS, SLOTS, SUBBANDS, Synthesis};
 use super::syntax::{parametric_stereo, read_modes};
 use super::whiten::{self, Chirps, HISTORY};
@@ -87,28 +87,6 @@ impl State {
 struct Decoded {
     payload: Payload,
     values: [Values; 2],
-}
-
-/// Whether ffmpeg takes a frame's values: envelope levels from 0 to 127 and noise floors from
-/// 0 to 30; in a coupled pair's second channel, balances from 0 to 63 and noise floor
-/// balances from 0 to 15.
-fn valid(values: &[Values; 2], count: usize, coupled: bool) -> bool {
-    envelopes_valid(values, count, coupled)
-        && values.iter().take(count).enumerate().all(|(c, v)| {
-            let noise = if coupled && c == 1 { 15 } else { 30 };
-            v.noise.iter().flatten().all(|&x| (0..=noise).contains(&x))
-        })
-}
-
-/// Whether ffmpeg takes a frame's envelope levels, as [`valid`] says.
-fn envelopes_valid(values: &[Values; 2], count: usize, coupled: bool) -> bool {
-    values.iter().take(count).enumerate().all(|(c, v)| {
-        let envelope = if coupled && c == 1 { 63 } else { 127 };
-        v.envelopes
-            .iter()
-            .flatten()
-            .all(|&x| (0..=envelope).contains(&x))
-    })
 }
 
 /// Decodes SBR for one single channel or channel pair, frame after frame.
@@ -241,29 +219,25 @@ impl Element {
         };
         let setup = self.setup?;
         self.modes(&payload, &setup);
-        let mut previous = [Previous::default(); 2];
-        let mut values = [Values::default(); 2];
-        for (c, state) in self.states.iter().enumerate().take(payload.count) {
-            if let (Some(p), Some(v), Some(channel)) = (
-                previous.get_mut(c),
-                values.get_mut(c),
-                payload.channels.get(c),
-            ) {
-                *p = state.previous;
-                *v = p.decode(channel, &setup.bands);
-            }
-        }
         let grids = payload
             .channels
             .iter()
             .take(payload.count)
             .all(|c| Borders::new(&c.grid).is_some());
-        if !grids || !valid(&values, payload.count, payload.coupled) {
-            if grids && envelopes_valid(&values, payload.count, payload.coupled) {
-                // Refused for a noise floor: the envelopes' values stay for the steps across
-                // time that follow, the noise floors' don't.
-                for (state, p) in self.states.iter_mut().zip(previous) {
-                    state.previous.keep_envelopes(&p);
+        let mut previous = [Previous::default(); 2];
+        for (p, state) in previous.iter_mut().zip(&self.states) {
+            *p = state.previous;
+        }
+        let (values, taken) = read_values(&mut previous, &payload, &setup.bands);
+        if !grids || !taken {
+            // What was read before the value refused stays for the steps across time that
+            // follow, the resolution of each grid's last envelope too.
+            if grids {
+                for (c, (state, p)) in self.states.iter_mut().zip(previous).enumerate() {
+                    state.previous = p;
+                    if let Some(channel) = payload.channels.get(c) {
+                        state.previous.take_resolution(channel);
+                    }
                 }
             }
             self.setup = None;
