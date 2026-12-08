@@ -56,7 +56,7 @@ impl Codebook {
     }
 
     /// Reads one codeword and gives its entry, or `None` at the end of the packet.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn entry(&self, b: &mut Bits<'_>) -> Option<u32> {
         let (bits, have) = b.peek(self.table_bits);
         let hit = self.table.get(bits as usize).copied().unwrap_or(0);
@@ -87,6 +87,14 @@ impl Codebook {
             }
         }
         None
+    }
+
+    /// Entry `entry`'s vector, for a codebook of `D` dimensions.
+    #[inline]
+    pub(crate) fn vector_of<const D: usize>(&self, entry: u32) -> Option<&[f32; D]> {
+        self.values
+            .get(entry as usize * D..)
+            .and_then(<[f32]>::first_chunk::<D>)
     }
 
     /// Entry `entry`'s vector.
