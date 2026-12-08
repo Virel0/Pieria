@@ -23,6 +23,10 @@ fn names_latm_and_describes_it_as_ffprobe_does() {
         // ffprobe: aac_latm, LC, 44100, 2, id 0x100
         ("aac-latm.ts", Ts, 0x100, AacLc, 44_100, 2),
         ("aac-latm.mka", Mkv, 1, AacLc, 44_100, 2),
+        // ffprobe: aac_latm, LC, 44100, 2, by their frames: stream type 0x06 without
+        // descriptors, and with DVB's AAC descriptor.
+        ("latm-private.ts", Ts, 0x100, AacLc, 44_100, 2),
+        ("latm-dvb-aac.ts", Ts, 0x100, AacLc, 44_100, 2),
         // ffprobe: aac_latm, HE-AAC, 48000, 2: SBR found in the first frame, and signalled
         // by the explicit form.
         ("latm-he-v1.ts", Ts, 0x100, HeAac, 48_000, 2),

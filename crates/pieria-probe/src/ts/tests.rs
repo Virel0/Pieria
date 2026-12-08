@@ -84,6 +84,49 @@ fn takes_the_commonest_gap_between_packets_in_presentation_order() {
 }
 
 #[test]
+fn tells_adts_from_latm_by_the_first_packet_as_ffprobe_does() {
+    let named = |s: TsStream, data: &[u8]| {
+        let packets = [payload(Some(0), data)];
+        let own: Vec<&Payload> = packets.iter().collect();
+        codec(&ts(188), &s, &own)
+    };
+    // Two LOAS frames of 2 bytes each, and one whose length runs past the packet's end.
+    let loas: &[u8] = &[0x56, 0xE0, 0x02, 0x20, 0x00, 0x56, 0xE0, 0x02, 0x20, 0x00];
+    let cut: &[u8] = &[0x56, 0xE0, 0x09, 0x20, 0x00];
+    let aac = || Descriptor {
+        tag: 0x7C,
+        data: vec![0x58],
+    };
+    let ac3 = || Descriptor {
+        tag: 0x6A,
+        data: vec![0x00],
+    };
+    // ffprobe named LATM so in streams of type 0x0F, and ADTS in type 0x11.
+    assert_eq!(named(stream(0x0F, None, vec![]), loas), Codec::AacLatm);
+    assert_eq!(named(stream(0x11, None, vec![]), ADTS), Codec::Aac);
+    assert_eq!(named(stream(0x11, None, vec![]), cut), Codec::AacLatm);
+    // Private data: LATM by its frames, with DVB's AAC descriptor too, but not under another
+    // codec's descriptor.
+    assert_eq!(named(stream(0x06, None, vec![]), loas), Codec::AacLatm);
+    assert_eq!(named(stream(0x06, None, vec![aac()]), loas), Codec::AacLatm);
+    assert_eq!(named(stream(0x06, None, vec![aac()]), ADTS), Codec::Aac);
+    assert_eq!(named(stream(0x06, None, vec![ac3()]), loas), Codec::Ac3);
+    assert_eq!(
+        named(stream(0x06, None, vec![]), cut),
+        Codec::Other("ts.06".into())
+    );
+    // Private sections and type 0x81, which ffprobe named data and AC-3, aren't LATM.
+    assert_eq!(
+        named(stream(0x05, None, vec![]), loas),
+        Codec::Other("ts.05".into())
+    );
+    assert_eq!(
+        named(stream(0x81, None, vec![]), loas),
+        Codec::Other("ts.81".into())
+    );
+}
+
+#[test]
 fn names_codecs_by_type_registration_and_first_packets() {
     let named = |ts: &TransportStream, s: TsStream, data: Option<&[u8]>| {
         let packets: Vec<Payload> = data.map(|d| payload(Some(0), d)).into_iter().collect();

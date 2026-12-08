@@ -60,6 +60,8 @@ pub(crate) struct Latm {
     /// Whether a frame has decoded with the stream's config: until one has, a config unlike it
     /// replaces it, as the stream's may have come from a damaged element.
     proven: bool,
+    /// The stream's config before this element's replaced it, restored if its frame fails.
+    replaced: Option<StreamMuxConfig>,
 }
 
 impl Latm {
@@ -71,12 +73,25 @@ impl Latm {
             stream: config,
             other: None,
             proven: false,
+            replaced: None,
         }
     }
 
     /// Notes that a frame decoded with the stream's config.
     pub(crate) fn decoded(&mut self) {
         self.proven = true;
+        self.replaced = None;
+    }
+
+    /// Notes that the frame [`Latm::frame`] gave last didn't decode. If its element's config
+    /// had replaced the stream's, the stream's comes back, as ffmpeg keeps decoding the frames
+    /// after with the config it had (`docs/observations/aac-latm.md`, "Damage").
+    pub(crate) fn failed(&mut self, decoder: &mut Option<pieria_aac::Decoder>) {
+        if let Some(before) = self.replaced.take() {
+            self.stream = Some(before);
+            self.demuxer.set_config(Some(before));
+            *decoder = None;
+        }
     }
 
     /// The raw AAC frame of the LOAS frame `data` starts with and the bytes that frame took,
@@ -88,6 +103,7 @@ impl Latm {
         data: &[u8],
         decoder: &mut Option<pieria_aac::Decoder>,
     ) -> Result<(&[u8], usize, bool), Error> {
+        self.replaced = None;
         let loas = latm::parse_loas(data).map_err(damage)?;
         let before = self.demuxer.config().copied();
         let read = self.demuxer.element(loas.element, true).map(|p| p.config);
@@ -101,6 +117,7 @@ impl Latm {
         let kind = Kind::of(&config.audio);
         let mut stream = *self.stream.get_or_insert(config);
         if Kind::of(&stream.audio) != kind && !self.proven {
+            self.replaced = Some(stream);
             (stream, self.stream, *decoder) = (config, Some(config), None);
         }
         if Kind::of(&stream.audio) == kind {
@@ -120,9 +137,15 @@ impl Latm {
         }
         let made = decoder.is_none();
         if made {
-            let made = pieria_aac::Decoder::from_config(&stream.audio);
             // A config not proven by a decoded frame may be damage.
-            *decoder = Some(made.map_err(|e| if self.proven { e } else { damage(e) })?);
+            match pieria_aac::Decoder::from_config(&stream.audio) {
+                Ok(made) => *decoder = Some(made),
+                Err(e) if self.proven => return Err(e),
+                Err(e) => {
+                    self.failed(decoder);
+                    return Err(damage(e));
+                }
+            }
         }
         Ok((self.demuxer.payload(), loas.len, made))
     }
@@ -219,6 +242,7 @@ fn first_config<S: Source + ?Sized>(
 ) -> Result<Option<StreamMuxConfig>, Error> {
     let mut held: Vec<u8> = Vec::new();
     let mut seen: Vec<StreamMuxConfig> = Vec::new();
+    let mut elements: Vec<Vec<u8>> = Vec::new();
     let (mut chosen, mut read, mut synced) = (None, 0usize, true);
     pieria_ts::each_payload(source, ts, pid, limits, |p| {
         read = read.saturating_add(p.data.len());
@@ -232,6 +256,7 @@ fn first_config<S: Source + ?Sized>(
                             chosen = Some(config);
                         } else if seen.len() < 8 {
                             seen.push(config);
+                            elements.push(frame.element.to_vec());
                         }
                     }
                     at += skipped + frame.len;
@@ -252,9 +277,28 @@ fn first_config<S: Source + ?Sized>(
             ControlFlow::Continue(())
         })
     })?;
-    // Without one repeated, the first a decoder can be made from.
+    // Without one repeated, the first whose own element's frame decodes with it, as ffmpeg
+    // decodes behind it where the first is damaged; else the first a decoder can be made from.
+    let decodes = seen
+        .iter()
+        .zip(&elements)
+        .find(|(_, element)| decodes_alone(element))
+        .map(|(c, _)| *c);
     let usable = seen
         .iter()
         .find(|c| pieria_aac::Decoder::from_config(&c.audio).is_ok());
-    Ok(chosen.or(usable.copied()).or(seen.first().copied()))
+    Ok(chosen
+        .or(decodes)
+        .or(usable.copied())
+        .or(seen.first().copied()))
+}
+
+/// Whether the frame of `element`, an element carrying its config, decodes with that config.
+fn decodes_alone(element: &[u8]) -> bool {
+    let mut demuxer = Demuxer::default();
+    let Ok(payload) = demuxer.element(element, true) else {
+        return false;
+    };
+    pieria_aac::Decoder::from_config(&payload.config.audio)
+        .is_ok_and(|mut decoder| decoder.decode(demuxer.payload()).is_ok())
 }

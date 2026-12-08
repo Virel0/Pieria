@@ -7,8 +7,12 @@ DVB's descriptors name DVB subtitles, AC-3, E-AC-3, DTS and AAC (ETSI EN 300 468
 is named by its first PES packets, each codec by the sync word and header its own specification
 defines: AC-3 and E-AC-3 (ETSI TS 102 366, E-AC-3 when any of the first frames is), DTS and
 DTS-HD (ETSI TS 102 114), DTS-UHD (ETSI TS 103 491), TrueHD by its observed major sync
-(`docs/observations/truehd-atmos.md`) and ADTS by its observed header
-(`docs/observations/aac-setup-data.md`). Stream type 0x80 is LPCM in a Blu-ray stream (192-byte
+(`docs/observations/truehd-atmos.md`), ADTS by its observed header
+(`docs/observations/aac-setup-data.md`) and LATM by LOAS's observed sync word, a frame that
+the packet's end or another sync word follows (`docs/observations/aac-latm.md`), except under
+types 0x05 and 0x81, where ffprobe didn't name LATM. Where the type
+(0x0F, 0x11) or DVB's AAC descriptor says AAC, the first packet's frames tell ADTS from LATM,
+as ffprobe tells them. Stream type 0x80 is LPCM in a Blu-ray stream (192-byte
 packets, or a stream registered as `HDMV`), as in every such file observed; its header is read
 as observed (`docs/observations/bluray-lpcm.md`). MPEG-1 and MPEG-2 audio (types 0x03 and 0x04)
 are named by the layer field of the frame header their first PES packet starts with, as observed
