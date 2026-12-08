@@ -87,6 +87,22 @@ fn reads_apples_ld_and_eld_object_types() {
 }
 
 #[test]
+fn reads_aac_ssrs_config_as_lcs() {
+    // ffmpeg's LC configs above with object type 3: what follows the channels reads alike,
+    // the program and the SBR extension saying there's no SBR.
+    let c = config("198856e500");
+    assert_eq!(
+        (c.object_type, c.sample_rate, c.channels, c.sbr),
+        (3, 48_000, Some(1), Some(false))
+    );
+    let c = config("198004c4010020000c4c61766336332e312e31303256e500");
+    assert_eq!(
+        (c.object_type, c.channel_configuration, c.channels, c.sbr),
+        (3, 0, Some(3), Some(false))
+    );
+}
+
+#[test]
 fn refuses_unobserved_rates_and_short_configs() {
     // Index 13, 14 and 15 weren't observed.
     for i in 13u8..16 {

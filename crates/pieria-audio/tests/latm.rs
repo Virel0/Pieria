@@ -222,11 +222,8 @@ fn damaged_streams_keep_at_least_the_frames_ffmpeg_keeps() {
     // latm-damage.txt: file, how many frames ffmpeg decodes as it decodes them undamaged,
     // then the damage: packets left out, config bits flipped, false sync words, sync words
     // cleared. Pieria must keep at least as many, and end well unless ffmpeg keeps none.
-    // Except for two (`docs/observations/aac-latm.md`, "Damage"): a config naming object type
-    // 3 (SSR), first and second, whose LC frames ffmpeg decodes and Pieria's decoder refuses.
-    const UNSETTLED: [&str; 2] = ["xor:595:8", "xor:4918:8"];
     let text = std::fs::read_to_string(here("latm-damage.txt")).unwrap();
-    let (mut cases, mut unsettled, mut ours_total, mut theirs_total) = (0, 0, 0, 0);
+    let (mut cases, mut ours_total, mut theirs_total) = (0, 0, 0);
     for line in text.lines() {
         let fields: Vec<&str> = line.split(' ').collect();
         let (name, theirs): (&str, usize) = (fields[0], fields[1].parse().unwrap());
@@ -236,16 +233,11 @@ fn damaged_streams_keep_at_least_the_frames_ffmpeg_keeps() {
         let (got, done) = blocks(&damaged(&clean, &fields[2..]));
         let ours = kept(&want, &got);
         assert!(done.is_ok() || theirs == 0, "{line}: {done:?}");
-        if UNSETTLED.contains(&fields[2]) {
-            assert!(ours < theirs, "{line}: now settled, with {ours} frames");
-            unsettled += 1;
-            continue;
-        }
         assert!(ours >= theirs, "{line}: {ours} frames");
         (ours_total, theirs_total) = (ours_total + ours, theirs_total + theirs);
         cases += 1;
     }
-    assert_eq!((cases, unsettled), (219, 2));
+    assert_eq!(cases, 221);
     // Over all of them, Pieria keeps more: it steps over damage ffmpeg decodes behind.
     assert!(
         ours_total > theirs_total,

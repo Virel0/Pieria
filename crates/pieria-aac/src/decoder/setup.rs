@@ -16,6 +16,13 @@ fn unsupported(what: &'static str) -> Error {
     Error::Unsupported { at: 0, what }
 }
 
+/// Whether frames of `object_type` decode as AAC LC's: LC's own (2), and AAC SSR's (3), whose
+/// frames ffmpeg decodes as LC's, from configs and ADTS headers alike; gain control, SSR's own
+/// tool, is refused frame by frame as under LC (`docs/observations/aac-latm.md`).
+fn decodes_as_lc(object_type: u8) -> bool {
+    matches!(object_type, 2 | 3)
+}
+
 impl Decoder {
     /// A decoder for AAC LC at `sample_rate` with channel configuration `configuration`: 0 to
     /// 7, 11 (6.1) or 12 (7.1, which ffmpeg's encoder writes). With 0 a program configuration gives the channels, from the first frame that carries
@@ -90,14 +97,14 @@ impl Decoder {
     /// it, unless the config's parametric stereo extension says there's none: then one, the
     /// data stepped over, as ffmpeg gives it), stepped over when the config says there's none,
     /// and otherwise decoded if the first frame carries it. Refused: SBR to a rate other than
-    /// twice the core's, and object types other than AAC LC.
+    /// twice the core's, and object types other than AAC LC and SSR.
     pub fn from_config(config: &AacConfig) -> Result<Self, Error> {
         Self::laid_out(config, None)
     }
 
     /// [`Decoder::from_config`], laid out by `program` before SBR starts.
     fn laid_out(config: &AacConfig, program: Option<Program>) -> Result<Self, Error> {
-        if config.object_type != 2 {
+        if !decodes_as_lc(config.object_type) {
             return Err(unsupported("an AAC object type other than LC"));
         }
         let mut out = Self::new(config.sample_rate, config.channel_configuration)?;
@@ -120,7 +127,7 @@ impl Decoder {
     /// A decoder for the stream an ADTS header starts, whose header describes the core: SBR
     /// is decoded if the first frame carries it, as ffmpeg decides.
     pub fn from_adts(header: &AdtsHeader) -> Result<Self, Error> {
-        if header.object_type != 2 {
+        if !decodes_as_lc(header.object_type) {
             return Err(Error::Unsupported {
                 at: 2,
                 what: "an AAC object type other than LC",
