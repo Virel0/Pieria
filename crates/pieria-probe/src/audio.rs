@@ -58,6 +58,7 @@ pub(crate) fn audio(codec: &Codec, setup: Setup<'_>, frames: &[&[u8]], c: Contai
         (Codec::Eac3, Setup::Dec3(d)) => dec3_details(d).or_else(|| frame.and_then(dolby)),
         (Codec::Ac3 | Codec::Eac3, _) => frame.and_then(dolby),
         (Codec::Dts, _) => frame.and_then(dts_details),
+        (Codec::Mp1 | Codec::Mp2 | Codec::Mp3, _) => frame.and_then(mpeg_details),
         (Codec::DtsUhd, Setup::Udts(d)) => udts_details(d),
         (Codec::TrueHd, _) => frame.and_then(truehd_details),
         (Codec::Opus, Setup::OpusHead(d)) => opus_details(opus::parse_opus_head(d).ok()),
@@ -352,6 +353,23 @@ fn udts_details(box_body: &[u8]) -> Option<Audio> {
         profile: None,
         encoder_delay: None,
         atmos: Some(false),
+        dts_x: None,
+    })
+}
+
+/// MPEG audio: the rate and channels its first frame header gives, as ffprobe gives them for
+/// a stream whose container says neither, as a transport stream's doesn't: one channel in mono
+/// mode, two in the others.
+fn mpeg_details(frame: &[u8]) -> Option<Audio> {
+    let header = pieria_mp3::Header::parse(frame).ok()?;
+    Some(Audio {
+        sample_rate: Some(header.sample_rate()),
+        channels: u32::try_from(header.channels()).ok(),
+        speakers: None,
+        bit_depth: None,
+        profile: None,
+        encoder_delay: None,
+        atmos: None,
         dts_x: None,
     })
 }

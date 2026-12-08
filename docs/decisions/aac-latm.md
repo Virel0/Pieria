@@ -55,12 +55,12 @@ core's in the second.
 
 On damaged streams (packets left out, config bits flipped, false sync words, sync words
 cleared: 221 cases in `crates/pieria-audio/tests/files/latm-damage.txt`), Pieria keeps at least
-as many frames as ffmpeg, decoded as without the damage, in all but 3; over the other 218 it
-keeps 4,041 against ffmpeg's 3,813. Of the 3, two are configs naming object type 3 (SSR), whose
-LC frames ffmpeg decodes and Pieria's decoder refuses, so it steps over their element; one is a
-first config flipped to 32000 Hz, at which ffmpeg and Pieria both decode the frames to the
-undamaged samples, which the count, comparing rates, doesn't take
-(`docs/observations/aac-latm.md`, "Damage").
+as many frames as ffmpeg, decoded as without the damage, in all but 2; over the other 219 it
+keeps 4,062 against ffmpeg's 3,833. The 2 are configs naming object type 3 (SSR), whose LC
+frames ffmpeg decodes and Pieria's decoder refuses, so it steps over their element
+(`docs/observations/aac-latm.md`, "Damage"). Frames are counted by their samples, whatever rate
+they were decoded at, as ffmpeg's are: a first config flipped to 32000 Hz decodes the undamaged
+samples at that rate, in ffmpeg and in Pieria.
 
 Why: DVB broadcasts carry AAC this way, and recordings of them reach Melete's libraries as
 transport streams and as Matroska files made from them by ffmpeg. The standard is paid, so the

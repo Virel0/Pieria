@@ -226,9 +226,13 @@ fn start_times(p: &Packet<'_>) -> (Option<u64>, Option<u64>) {
 
 /// The later of `pts` and the stream's last time so far. Frames stored out of display order mean
 /// the last packet in the file isn't always the last shown, so the latest time seen is kept;
-/// times are compared by how far past the first they are, so a wrapped clock still compares.
+/// times are compared by how far past the first they are, so a wrapped clock still compares,
+/// and a frame shown before the first packet's (a B-frame stored after it) counts as earlier.
 fn latest(stream: &Stream, pts: u64) -> u64 {
-    let since_first = |t: u64| t.wrapping_sub(stream.first_pts.unwrap_or(0)) & ((1 << 33) - 1);
+    let since_first = |t: u64| {
+        let ahead = t.wrapping_sub(stream.first_pts.unwrap_or(0)) & ((1 << 33) - 1);
+        i64::try_from(ahead).unwrap_or(0) - if ahead >= 1 << 32 { 1 << 33 } else { 0 }
+    };
     match stream.last_pts {
         Some(last) if since_first(last) >= since_first(pts) => last,
         _ => pts,

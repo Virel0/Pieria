@@ -120,10 +120,23 @@ fn tells_adts_from_latm_by_the_first_packet_as_ffprobe_does() {
         named(stream(0x05, None, vec![]), loas),
         Codec::Other("ts.05".into())
     );
-    assert_eq!(
-        named(stream(0x81, None, vec![]), loas),
-        Codec::Other("ts.81".into())
-    );
+    assert_eq!(named(stream(0x81, None, vec![]), loas), Codec::Ac3);
+}
+
+#[test]
+fn names_some_private_types_by_type_alone_as_ffprobe_does() {
+    let named = |stream_type: u8, data: &[u8]| {
+        let packets = [payload(Some(0), data)];
+        let own: Vec<&Payload> = packets.iter().collect();
+        codec(&ts(188), &stream(stream_type, None, vec![]), &own)
+    };
+    // ffprobe named ADTS frames data under type 0x05, AC-3 under 0x81, E-AC-3 under 0x87 and
+    // DTS under 0x8A; ADTS under 0x06, which its frames name, stays AAC.
+    assert_eq!(named(0x05, ADTS), Codec::Other("ts.05".into()));
+    assert_eq!(named(0x81, ADTS), Codec::Ac3);
+    assert_eq!(named(0x87, ADTS), Codec::Eac3);
+    assert_eq!(named(0x8A, ADTS), Codec::Dts);
+    assert_eq!(named(0x06, ADTS), Codec::Aac);
 }
 
 #[test]

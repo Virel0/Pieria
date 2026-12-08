@@ -9,8 +9,11 @@ defines: AC-3 and E-AC-3 (ETSI TS 102 366, E-AC-3 when any of the first frames i
 DTS-HD (ETSI TS 102 114), DTS-UHD (ETSI TS 103 491), TrueHD by its observed major sync
 (`docs/observations/truehd-atmos.md`), ADTS by its observed header
 (`docs/observations/aac-setup-data.md`) and LATM by LOAS's observed sync word, a frame that
-the packet's end or another sync word follows (`docs/observations/aac-latm.md`), except under
-types 0x05 and 0x81, where ffprobe didn't name LATM. Where the type
+the packet's end or another sync word follows (`docs/observations/aac-latm.md`). Four types
+are named by type alone, whatever their packets hold, as ffprobe names them
+(`docs/observations/ts-stream-types.md`): 0x81 is AC-3 (E-AC-3 when its frames are) and 0x87
+E-AC-3, as ATSC A/52's annex A assigns them, 0x8A is DTS, and 0x05, private sections, isn't
+named. Where the type
 (0x0F, 0x11) or DVB's AAC descriptor says AAC, the first packet's frames tell ADTS from LATM,
 as ffprobe tells them. Stream type 0x80 is LPCM in a Blu-ray stream (192-byte
 packets, or a stream registered as `HDMV`), as in every such file observed; its header is read
