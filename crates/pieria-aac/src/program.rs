@@ -69,6 +69,9 @@ const MOST: usize = 14;
 pub struct Program {
     pub(crate) elements: Vec<(Element, u8)>,
     speakers: Vec<Speaker>,
+    /// The tags of its coupling channel elements, which frames must carry and which give no
+    /// channels of their own (`docs/observations/aac-coupling.md`).
+    pub(crate) coupling: Vec<u8>,
 }
 
 impl Program {
@@ -131,8 +134,17 @@ impl Program {
     /// reader's start. Its profile and rate fields are read past, as ffmpeg decodes whatever
     /// they say.
     pub(crate) fn read(bits: &mut Bits<'_>) -> Result<Self, Error> {
-        let [front, side, back, lows] = Self::read_elements(bits)?;
-        Self::lay_out(&front, &side, &back, lows)
+        let ([front, side, back, lows], mut coupling) = Self::read_elements(bits)?;
+        let mut program = Self::lay_out(&front, &side, &back, lows)?;
+        // A tag listed twice is one element, as ffmpeg takes it.
+        let mut seen = 0u16;
+        coupling.retain(|&t| {
+            let new = seen >> t & 1 == 0;
+            seen |= 1 << t;
+            new
+        });
+        program.coupling = coupling;
+        Ok(program)
     }
 
     /// Reads a program configuration past, after its element type, without laying it out: as
@@ -141,8 +153,11 @@ impl Program {
         Self::read_elements(bits).map(drop)
     }
 
-    /// A program configuration's front, side, back and low-frequency elements, read to its end.
-    fn read_elements(bits: &mut Bits<'_>) -> Result<[Vec<(Element, u8)>; 4], Error> {
+    /// A program configuration's front, side, back and low-frequency elements, and its coupling
+    /// channels' tags, read to its end. A coupling channel's switching bit is read past: the
+    /// element's own bit decides, as ffmpeg decodes it.
+    #[allow(clippy::type_complexity)]
+    fn read_elements(bits: &mut Bits<'_>) -> Result<([Vec<(Element, u8)>; 4], Vec<u8>), Error> {
         bits.skip(4 + 2 + 4)?; // tag, profile, rate
         let counts = [bits.read(4)?, bits.read(4)?, bits.read(4)?];
         let low = bits.read(2)?;
@@ -168,11 +183,16 @@ impl Program {
         for _ in 0..low {
             lows.push((Element::Low, bits.read(4)? as u8));
         }
-        bits.skip(4 * associated as usize + 5 * coupling as usize)?;
+        bits.skip(4 * associated as usize)?;
+        let mut tags = Vec::with_capacity(coupling as usize);
+        for _ in 0..coupling {
+            bits.skip(1)?;
+            tags.push(bits.read(4)? as u8);
+        }
         bits.align()?;
         let comment = bits.read(8)? as usize;
         bits.skip(8 * comment)?;
-        Ok(groups)
+        Ok((groups, tags))
     }
 
     /// The speakers ffmpeg gives a program's channels (`docs/observations/aac-program-config.md`),
@@ -213,7 +233,11 @@ impl Program {
         if named_twice || elements.len() > MOST {
             return Err(refused);
         }
-        Ok(Self { elements, speakers })
+        Ok(Self {
+            elements,
+            speakers,
+            coupling: Vec::new(),
+        })
     }
 }
 

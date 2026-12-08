@@ -75,6 +75,10 @@ done
 # configurations in their frames, written by the script that observes them.
 (cd ../../src/tables && python3 program_measure.py)
 
+# cce-{dependent,independent,changes}.aac and their -ffmpeg.f32: crafted streams with coupling channel
+# elements, written by the script that observes them.
+(cd ../../src/tables && python3 cce_measure.py)
+
 # sbr-qmf-core.aac and sbr-qmf-ffmpeg.f32: crafted frames and ffmpeg's SBR output for them,
 # written by the script that measures SBR's filter banks.
 (cd ../../src/tables && python3 sbr_qmf_measure.py)

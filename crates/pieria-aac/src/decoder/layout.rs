@@ -4,6 +4,7 @@
 
 use pieria_core::Error;
 
+use super::coupling::Coupling;
 use super::{Decoder, FRAME, Fill, Slot, layout_of};
 use crate::bits::Bits;
 use crate::ics::Channel;
@@ -26,6 +27,7 @@ pub(super) struct Before {
     kept: Vec<((Element, usize, usize), Synth)>,
     out: Vec<f32>,
     sbr: Vec<Fill>,
+    coupling: Vec<Coupling>,
 }
 
 impl Decoder {
@@ -35,6 +37,7 @@ impl Decoder {
         self.program = None;
         let elements = layout_of(self.configuration).unwrap_or_default();
         self.configure(elements.iter().map(|&e| (e, None)));
+        self.coupling.clear();
     }
 
     /// Lays frames out by `program` from now on, unless it's the one in force.
@@ -43,6 +46,18 @@ impl Decoder {
             return;
         }
         self.configure(program.elements.iter().map(|&(e, tag)| (e, Some(tag))));
+        // A coupling channel the frame's first layout had goes on with its own overlap, after
+        // the configuration's layout between programs in frames too.
+        let mut old = match &self.before {
+            Some(before) => before.coupling.clone(),
+            None => std::mem::take(&mut self.coupling),
+        };
+        self.coupling = (program.coupling.iter())
+            .map(|&t| match old.iter().position(|c| c.tag == t) {
+                Some(i) => old.swap_remove(i),
+                None => Coupling::new(t),
+            })
+            .collect();
         self.program = Some(program);
     }
 
@@ -67,6 +82,7 @@ impl Decoder {
                 kept: self.kept.clone(),
                 out: self.out.clone(),
                 sbr: self.sbr.clone(),
+                coupling: self.coupling.clone(),
             }));
         }
     }
@@ -82,10 +98,27 @@ impl Decoder {
             kept,
             out,
             sbr,
+            coupling,
         } = before;
         (self.layout, self.program, self.channels) = (layout, program, channels);
         (self.mid_side, self.synth, self.kept) = (mid_side, synth, kept);
-        (self.out, self.sbr) = (out, sbr);
+        (self.out, self.sbr, self.coupling) = (out, sbr, coupling);
+    }
+
+    /// Whether the frame being decoded changed a layout with coupling channels in a way ffmpeg's
+    /// output didn't follow: other channel elements, or without one of its coupling channels.
+    /// ffmpeg went on unchanged through a program that only names other speakers, and a
+    /// layout without coupling channels gaining them starts them as a stream's start does
+    /// (`docs/observations/aac-coupling.md`).
+    pub(super) fn coupling_changed(&self) -> bool {
+        self.before.as_ref().is_some_and(|b| {
+            let elements = |l: &[Slot]| l.iter().map(|s| (s.element, s.tag)).collect::<Vec<_>>();
+            let kept = b
+                .coupling
+                .iter()
+                .all(|c| self.coupling.iter().any(|n| n.tag == c.tag));
+            !b.coupling.is_empty() && (elements(&b.layout) != elements(&self.layout) || !kept)
+        })
     }
 
     /// Whether frames have a layout: a channel configuration's, or a program's.

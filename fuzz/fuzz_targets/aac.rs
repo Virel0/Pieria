@@ -5,8 +5,8 @@
 //! sample rate and channel configuration (0, for program configurations in the frames, to 7, 11
 //! or 12) the first byte picks. Nothing panics, every frame decoded gives 1024 samples a
 //! channel, or 2048 at twice the core's rate with SBR, as many channels as the program
-//! configuration in force lists, and what `extensions` finds in a frame agrees with what the
-//! first frame made of SBR.
+//! configuration in force lists, every sample finite, and what `extensions` finds in a frame
+//! agrees with what the first frame made of SBR.
 
 #![no_main]
 
@@ -15,13 +15,14 @@ use pieria_aac::{Decoder, FRAME, FloatBlock, Program, extensions};
 use pieria_headers::aac::{SAMPLE_RATES, parse_adts, parse_audio_specific_config};
 
 /// A block as the decoder must give it: `core`'s rate and 1024 samples a channel, or twice
-/// both with SBR.
+/// both with SBR, every one finite.
 fn check(block: &FloatBlock<'_>, core: u32) {
     let sbr = block.sample_rate != core;
     assert!(!sbr || block.sample_rate == 2 * core);
     let len = if sbr { 2 * FRAME } else { FRAME };
     assert_eq!(block.len, len);
     assert_eq!(block.samples.len(), len * usize::from(block.channels));
+    assert!(block.samples.iter().all(|x| x.is_finite()));
 }
 
 /// Decodes the frames of an ADTS stream, stepping a byte at a time where none starts.

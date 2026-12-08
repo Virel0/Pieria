@@ -6,8 +6,8 @@
 //!
 //! A [`Decoder`] takes a stream's setup (an AudioSpecificConfig, as MP4 and Matroska carry it,
 //! or an ADTS header) and decodes its frames one at a time: long, start, short and stop
-//! windows, both window shapes, M/S and intensity stereo, noise bands, temporal noise shaping
-//! and pulses, for channel configurations 1 to 7, 11 and 12 (one to eight channels) and the
+//! windows, both window shapes, M/S and intensity stereo, noise bands, temporal noise shaping,
+//! pulses and coupling channels, for channel configurations 1 to 7, 11 and 12 (one to eight channels) and the
 //! program configurations ffmpeg lays out by position ([`Program`]), in the setup or in a frame. Each
 //! frame gives a planar `f32` [`FloatBlock`] of 1024 samples a channel, full scale at 1, in the
 //! order the configuration lists its channels. HE-AAC's SBR, for one or two channels, is decoded at twice the
@@ -15,7 +15,7 @@
 //! frame carries it, as ffmpeg decides; a mono core then gives two channels
 //! (`docs/decisions/aac-he-signalling.md`), made by parametric stereo (HE-AACv2) where its SBR
 //! data carries it ([`ps`], `docs/decisions/aac-ps-decode.md`). SBR with more channels or a
-//! program configuration, and coupling channels, are refused as unsupported.
+//! program configuration is refused as unsupported.
 //!
 //! - `docs/observations/aac-tables.md`: how each table was found ([`tables`]).
 //! - `docs/observations/aac-syntax.md`: the frames' layout.
@@ -26,6 +26,7 @@
 //! - `docs/observations/aac-ps-decode.md`: parametric stereo in the decoder, frame by frame.
 //! - `docs/observations/aac-program-config.md`: program configurations, and the speakers ffmpeg
 //!   gives their channels.
+//! - `docs/observations/aac-coupling.md`: coupling channel elements.
 
 #![forbid(unsafe_code)]
 

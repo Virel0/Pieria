@@ -23,18 +23,17 @@ fn refusals() {
     assert!(unsupported(Decoder::new(44100, 8)));
     assert!(unsupported(Decoder::new(44101, 2)));
     let mut d = Decoder::new(48000, 1).unwrap();
-    // A coupling channel, and a fill element carrying SBR.
-    for (id, fill) in [(2, None), (6, Some(0xD0u32))] {
-        let mut w = Writer::default();
-        w.put(id, 3).put(1, 4);
-        if let Some(byte) = fill {
-            w.put(byte, 8);
-        }
-        assert!(
-            matches!(d.decode(&w.bytes()), Err(Error::Unsupported { .. })),
-            "{id}"
-        );
-    }
+    // A fill element carrying SBR.
+    let mut w = Writer::default();
+    w.put(6, 3).put(1, 4).put(0xD0, 8);
+    assert!(matches!(
+        d.decode(&w.bytes()),
+        Err(Error::Unsupported { .. })
+    ));
+    // A coupling channel without a program that lists it: ffmpeg makes the frame an error.
+    let mut w = Writer::default();
+    w.put(2, 3).put(1, 4);
+    assert!(matches!(d.decode(&w.bytes()), Err(Error::Invalid { .. })));
     // A pair where the configuration has a single channel, and a frame with no channel.
     let mut w = Writer::default();
     w.put(1, 3).put(0, 4).put(0, 1);
