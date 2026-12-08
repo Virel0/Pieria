@@ -23,12 +23,17 @@ const PS_EXTENSION: u64 = 0x548;
 /// The object types that start the explicit form of HE-AAC's signal, and HE-AACv2's.
 const EXPLICIT_SBR: u8 = 5;
 const EXPLICIT_PS: u8 = 29;
+/// AAC LC's object type.
+const LC: u8 = 2;
+/// AAC SSR's object type, whose config reads as LC's.
+const SSR: u8 = 3;
 
 /// What an AudioSpecificConfig says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AacConfig {
-    /// The audio object type: 2 AAC LC, 23 AAC LD and 39 AAC ELD in the files observed. For
-    /// HE-AAC's explicit form, which starts with 5, the core's type that follows: 2.
+    /// The audio object type: 2 AAC LC, 23 AAC LD and 39 AAC ELD in the files observed, 3 AAC
+    /// SSR in crafted ones. For HE-AAC's explicit form, which starts with 5, the core's type
+    /// that follows: 2.
     pub object_type: u8,
     /// The core's samples per second. With SBR, the output rate is [`sbr_sample_rate`].
     ///
@@ -114,8 +119,10 @@ pub(crate) fn read_config(
         sbr: explicit_sbr.map(|_| true),
     };
     // Only AAC LC configs were observed with anything after the channels: 3 bits always 0, a
-    // program configuration if the channel configuration is 0, then the extensions.
-    if object_type != 2 {
+    // program configuration if the channel configuration is 0, then the extensions. AAC SSR's
+    // (object type 3) is read alike: ffmpeg decodes LC frames under it as under LC's, which
+    // in LATM puts the payload after those bits (`docs/observations/aac-latm.md`).
+    if !matches!(object_type, LC | SSR) {
         return Ok((config, 0));
     }
     let after = bits(r, 3)?;

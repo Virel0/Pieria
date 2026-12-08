@@ -16,13 +16,22 @@ use pieria_headers::aac::parse_adts;
 
 /// A file decoded: each channel's samples, and the frames that failed.
 fn decode(name: &str) -> (Vec<Vec<f32>>, usize) {
-    let data = std::fs::read(
+    decode_bytes(&read(name))
+}
+
+/// A test file's bytes.
+fn read(name: &str) -> Vec<u8> {
+    std::fs::read(
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/files")
             .join(name),
     )
-    .unwrap();
-    let mut decoder = Decoder::from_adts(&parse_adts(&data).unwrap()).unwrap();
+    .unwrap()
+}
+
+/// An ADTS stream decoded, as [`decode`] does.
+fn decode_bytes(data: &[u8]) -> (Vec<Vec<f32>>, usize) {
+    let mut decoder = Decoder::from_adts(&parse_adts(data).unwrap()).unwrap();
     let mut channels: Vec<Vec<f32>> = Vec::new();
     let (mut at, mut failed) = (0, 0);
     while at < data.len() {
@@ -110,4 +119,24 @@ fn files_match_both_decoders() {
     // Fourteen files, every channel against ffmpeg and all but the four-channel and 7350 Hz
     // files' against AudioToolbox.
     assert_eq!((decoded.len(), checked), (14, 75));
+}
+
+/// ADTS headers naming AAC SSR (profile 2, object type 3) over AAC LC frames: ffmpeg decodes
+/// them sample for sample as under LC's headers (`docs/observations/aac-latm.md`), and so
+/// does Pieria.
+#[test]
+fn aac_ssr_headers_decode_as_lc() {
+    let name = "ff-mono-16k-clicks.aac";
+    let mut data = read(name);
+    let mut at = 0;
+    while at < data.len() {
+        let length = parse_adts(&data[at..]).unwrap().frame_length;
+        data[at + 2] = (data[at + 2] & 0x3f) | (2 << 6);
+        at += length;
+    }
+    assert_eq!(parse_adts(&data).unwrap().object_type, 3);
+    let got = decode_bytes(&data);
+    let want = decode(name);
+    assert_eq!(got.1, 0);
+    assert!(got.0 == want.0 && !want.0.is_empty());
 }

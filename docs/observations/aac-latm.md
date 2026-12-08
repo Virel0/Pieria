@@ -148,6 +148,13 @@ or 5 bytes holding a config of two programs) or its own sync word cleared.
   fails isn't kept, and where none repeats, ffmpeg starts from one whose frame decodes.
 - **Configs ffmpeg decodes alike.** A config naming object type 3 (SSR), in frame 0 or 20,
   decoded every frame as the undamaged file does: the encoder's LC frames decode under it.
+  ffmpeg reads the 3 bits after an SSR config's channels as it reads LC's, since the payload
+  that follows them decodes. The same holds outside LATM: `ff-mono-16k-clicks.aac` with its
+  ADTS headers' profile set to 2 (object type 3), and its Matroska and MP4 copies with the
+  config's object type set to 3, decoded to the same 7,168 samples as the file itself, and
+  ffprobe named the profile SSR. A frame with gain control data, SSR's own tool, gave ffmpeg's
+  "Gain control is not implemented" under SSR's ADTS header as under LC's. Pieria now decodes
+  SSR's object type as LC's and refuses gain control frame by frame, as before.
   A first config at 32000 Hz decoded frames 0 to 19 to the undamaged samples, at 32000 Hz,
   which ffprobe and ffmpeg's output report; at frame 20 ffmpeg printed "audio config changed"
   and its last three frames differ.

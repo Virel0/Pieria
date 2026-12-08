@@ -13,7 +13,9 @@ to another tool:
 
 - **HE-AACv2:** parametric stereo, signalled in the setup or found in SBR data. SBR itself
   is decoded (`aac-sbr-decode.md`, `aac-he-signalling.md`); parametric stereo comes later.
-- **Other object types**, AAC Main's prediction and AAC SSR's gain control.
+- **Other object types**, AAC Main's prediction and AAC SSR's gain control. AAC SSR's object
+  type itself, in a config or an ADTS header, decodes as AAC LC's, as ffmpeg decodes it
+  (`aac-latm.md`): only frames using gain control are refused.
 
 Where the two decoders differ, Pieria goes this way:
 
