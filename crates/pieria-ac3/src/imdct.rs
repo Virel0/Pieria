@@ -99,6 +99,8 @@ impl Imdct {
 
     /// Turns the 256 coefficients `x` of a block into 256 samples in `out`, overlapping them
     /// with `delay`, which takes this block's second half for the next. `short` is `blksw`.
+    /// Where the processor has wider vector instructions, the same code runs compiled for them
+    /// (`crate::simd`), giving the same samples.
     pub(crate) fn run(
         &mut self,
         x: &[f32; BLOCK],
@@ -106,14 +108,28 @@ impl Imdct {
         delay: &mut [f32; BLOCK],
         out: &mut [f32],
     ) {
+        crate::simd::imdct(self, x, short, delay, out);
+    }
+
+    /// [`Imdct::run`] as plain Rust, inlined into its caller: `crate::simd`'s twin with `WIDE`
+    /// false, calling the FFT as a function as it always did, and its code for wider
+    /// instructions with `WIDE` true, with the FFT inlined so it is compiled for them too.
+    #[inline(always)]
+    pub(crate) fn run_scalar<const WIDE: bool>(
+        &mut self,
+        x: &[f32; BLOCK],
+        short: bool,
+        delay: &mut [f32; BLOCK],
+        out: &mut [f32],
+    ) {
         if short {
-            self.short_pair(x);
+            self.short_pair::<WIDE>(x);
             let (re1, re2) = self.re.split_at(HALF);
             let (im1, im2) = self.im.split_at(HALF);
             first_half(&self.window, (re1, im1), (re1, im1), delay, out);
             second_half(&self.window, (re2, im2), (re2, im2), delay);
         } else {
-            self.long_one(x);
+            self.long_one::<WIDE>(x);
             let (lo_r, hi_r) = self.re.split_at(HALF);
             let (lo_i, hi_i) = self.im.split_at(HALF);
             first_half(&self.window, (lo_r, lo_i), (hi_r, hi_i), delay, out);
@@ -123,20 +139,26 @@ impl Imdct {
 
     /// The 512-point transform up to its windowing: the complex multiplication, the FFT and the
     /// multiplication after it, leaving `y` in the work buffer.
-    fn long_one(&mut self, x: &[f32; BLOCK]) {
+    #[cfg_attr(target_arch = "x86_64", inline(always))]
+    fn long_one<const WIDE: bool>(&mut self, x: &[f32; BLOCK]) {
         let at = |i: u8| x.get(usize::from(i)).copied().unwrap_or(0.0);
         let slots = self.re.iter_mut().zip(self.im.iter_mut());
         for ((r, i), p) in slots.zip(&self.long_pre) {
             let (even, odd) = (at(p.even), at(p.odd));
             (*r, *i) = (odd * p.c - even * p.s, even * p.c + odd * p.s);
         }
-        self.long.run(&mut self.re, &mut self.im);
+        if WIDE {
+            self.long.run_inlined(&mut self.re, &mut self.im);
+        } else {
+            self.long.run(&mut self.re, &mut self.im);
+        }
         rotate(&mut self.re, &mut self.im, &self.long_twiddle);
     }
 
     /// The same for the two 256-point transforms, leaving `y1` in the first 64 entries of
     /// the work buffer and `y2` in the second.
-    fn short_pair(&mut self, x: &[f32; BLOCK]) {
+    #[cfg_attr(target_arch = "x86_64", inline(always))]
+    fn short_pair<const WIDE: bool>(&mut self, x: &[f32; BLOCK]) {
         let (re1, re2) = self.re.split_at_mut(HALF);
         let (im1, im2) = self.im.split_at_mut(HALF);
         let at = |i: u8, by: usize| x.get(usize::from(i) + by).copied().unwrap_or(0.0);
@@ -150,14 +172,20 @@ impl Imdct {
             (*r1, *i1) = (odd1 * p.c - even1 * p.s, even1 * p.c + odd1 * p.s);
             (*r2, *i2) = (odd2 * p.c - even2 * p.s, even2 * p.c + odd2 * p.s);
         }
-        self.short.run(re1, im1);
-        self.short.run(re2, im2);
+        if WIDE {
+            self.short.run_inlined(re1, im1);
+            self.short.run_inlined(re2, im2);
+        } else {
+            self.short.run(re1, im1);
+            self.short.run(re2, im2);
+        }
         rotate(re1, im1, &self.short_twiddle);
         rotate(re2, im2, &self.short_twiddle);
     }
 }
 
 /// The multiplication after the FFT: each value by its twiddle.
+#[cfg_attr(target_arch = "x86_64", inline(always))]
 fn rotate(re: &mut [f32], im: &mut [f32], twiddle: &[(f32, f32)]) {
     for ((r, i), &(c, s)) in re.iter_mut().zip(im.iter_mut()).zip(twiddle) {
         (*r, *i) = (*r * c - *i * s, *i * c + *r * s);
@@ -167,6 +195,7 @@ fn rotate(re: &mut [f32], im: &mut [f32], twiddle: &[(f32, f32)]) {
 /// Windowing and de-interleaving for the block's first 256 samples, and the overlap-add: they
 /// are added to `delay` into `out`.
 /// `lo` and `hi` are the first and second halves of `y` (both `y1` for short transforms).
+#[cfg_attr(target_arch = "x86_64", inline(always))]
 fn first_half(w: &[f32; BLOCK], lo: Half<'_>, hi: Half<'_>, delay: &[f32; BLOCK], out: &mut [f32]) {
     let (w0, w1) = w.split_at(BLOCK / 2);
     let (out0, out1) = out.split_at_mut((BLOCK / 2).min(out.len()));
@@ -205,6 +234,7 @@ fn first_half(w: &[f32; BLOCK], lo: Half<'_>, hi: Half<'_>, delay: &[f32; BLOCK]
 
 /// Windowing and de-interleaving for the block's last 256 samples, kept in `delay` for the next
 /// block.
+#[cfg_attr(target_arch = "x86_64", inline(always))]
 fn second_half(w: &[f32; BLOCK], lo: Half<'_>, hi: Half<'_>, delay: &mut [f32; BLOCK]) {
     let (w0, w1) = w.split_at(BLOCK / 2);
     let (d0, d1) = delay.split_at_mut(BLOCK / 2);

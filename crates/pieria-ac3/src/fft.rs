@@ -84,6 +84,13 @@ impl Fft {
     /// Transforms `re` and `im`, which hold the input in the order [`Fft::place`] gives, into
     /// the output in natural order. Both have the size the tables were made for.
     pub(crate) fn run(&self, re: &mut [f32], im: &mut [f32]) {
+        self.run_inlined(re, im);
+    }
+
+    /// [`Fft::run`], inlined into its caller, so a caller compiled for wider instructions
+    /// (`crate::simd`) runs it with them.
+    #[inline(always)]
+    pub(crate) fn run_inlined(&self, re: &mut [f32], im: &mut [f32]) {
         let quads = re.as_chunks_mut::<4>().0.iter_mut();
         for (r, i) in quads.zip(im.as_chunks_mut::<4>().0.iter_mut()) {
             first_radix4(r, i);
@@ -123,7 +130,8 @@ impl Fft {
 }
 
 /// The last stage, radix-2, joining two transforms of `L` points with twiddles `w`.
-#[inline]
+#[cfg_attr(target_arch = "x86_64", inline(always))]
+#[cfg_attr(not(target_arch = "x86_64"), inline)]
 fn radix2(r0: &mut [f32], r1: &mut [f32], i0: &mut [f32], i1: &mut [f32], w: &[(f32, f32)]) {
     let pairs = r0
         .iter_mut()
@@ -138,7 +146,8 @@ fn radix2(r0: &mut [f32], r1: &mut [f32], i0: &mut [f32], i1: &mut [f32], w: &[(
 
 /// The first radix-4 stage, of four-point transforms, whose twiddles are all 1. In
 /// bit-reversed order the inputs are samples 0, 2, 1 and 3 modulo 4.
-#[inline]
+#[cfg_attr(target_arch = "x86_64", inline(always))]
+#[cfg_attr(not(target_arch = "x86_64"), inline)]
 fn first_radix4(r: &mut [f32; 4], i: &mut [f32; 4]) {
     let (t0r, t0i) = (r[0] + r[1], i[0] + i[1]);
     let (t1r, t1i) = (r[0] - r[1], i[0] - i[1]);
@@ -149,7 +158,8 @@ fn first_radix4(r: &mut [f32; 4], i: &mut [f32; 4]) {
 }
 
 /// A radix-4 stage joining transforms of `L` points in groups of `G` = 4·`L`.
-#[inline]
+#[cfg_attr(target_arch = "x86_64", inline(always))]
+#[cfg_attr(not(target_arch = "x86_64"), inline)]
 fn stage<const G: usize, const L: usize>(re: &mut [f32], im: &mut [f32], twiddles: &[Twiddle]) {
     let Some(w) = twiddles.first_chunk::<L>() else {
         return;
@@ -165,6 +175,7 @@ fn stage<const G: usize, const L: usize>(re: &mut [f32], im: &mut [f32], twiddle
 }
 
 /// `data` cut into four parts of `span`.
+#[cfg_attr(target_arch = "x86_64", inline(always))]
 fn quarters(data: &mut [f32], span: usize) -> [&mut [f32]; 4] {
     let (a, rest) = data.split_at_mut(span);
     let (b, rest) = rest.split_at_mut(span);
@@ -174,7 +185,8 @@ fn quarters(data: &mut [f32], span: usize) -> [&mut [f32]; 4] {
 
 /// Joins four transforms of `L` points into one of `4L`. In bit-reversed order the quarters hold
 /// the transforms of the input's samples whose index is 0, 2, 1 and 3 modulo 4.
-#[inline]
+#[cfg_attr(target_arch = "x86_64", inline(always))]
+#[cfg_attr(not(target_arch = "x86_64"), inline)]
 fn radix4(re: [&mut [f32]; 4], im: [&mut [f32]; 4], twiddles: &[Twiddle]) {
     let [r0, r1, r2, r3] = re;
     let [i0, i1, i2, i3] = im;

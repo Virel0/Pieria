@@ -206,6 +206,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "ac3_twins"
+path = "fuzz_targets/ac3_twins.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "ac3_threads"
 path = "fuzz_targets/ac3_threads.rs"
 test = false
