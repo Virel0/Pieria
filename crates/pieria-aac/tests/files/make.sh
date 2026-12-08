@@ -75,7 +75,7 @@ done
 # configurations in their frames, written by the script that observes them.
 (cd ../../src/tables && python3 program_measure.py)
 
-# cce-{dependent,independent}.aac and their -ffmpeg.f32: crafted streams with coupling channel
+# cce-{dependent,independent,changes}.aac and their -ffmpeg.f32: crafted streams with coupling channel
 # elements, written by the script that observes them.
 (cd ../../src/tables && python3 cce_measure.py)
 

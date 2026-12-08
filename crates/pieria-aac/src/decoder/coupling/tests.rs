@@ -6,7 +6,12 @@ use crate::testing::Writer;
 /// A long-window channel whose only line, 1, is the first of band `band` (4 lines wide at
 /// 48000 Hz below band 10), at scale factor 200, so it decodes to exactly 1.
 fn channel(w: &mut Writer, band: u32) {
-    w.long(200, band + 1, 0, 0);
+    channel_at(w, band, 200);
+}
+
+/// [`channel`] at scale factor `sf`.
+fn channel_at(w: &mut Writer, band: u32, sf: u32) {
+    w.long(sf, band + 1, 0, 0);
     if band > 0 {
         w.section(0, band, false);
     }
@@ -15,10 +20,18 @@ fn channel(w: &mut Writer, band: u32) {
 
 /// A program configuration with pairs `front` and coupling channels with tags `coupling`.
 fn program(w: &mut Writer, front: &[u32], coupling: &[u32]) {
+    program_back(w, front, &[], coupling);
+}
+
+/// [`program`] with pairs `back` too.
+fn program_back(w: &mut Writer, front: &[u32], back: &[u32], coupling: &[u32]) {
     w.put(5, 3).put(0, 4).put(1, 2).put(3, 4);
-    w.put(front.len() as u32, 4).put(0, 8).put(0, 2 + 3);
+    w.put(front.len() as u32, 4)
+        .put(0, 4)
+        .put(back.len() as u32, 4);
+    w.put(0, 2 + 3);
     w.put(coupling.len() as u32, 4).put(0, 3);
-    for &tag in front {
+    for &tag in front.iter().chain(back) {
         w.put(1, 1).put(tag, 4);
     }
     for &tag in coupling {
@@ -183,9 +196,139 @@ fn a_change_of_program_with_coupling_channels_refuses_the_stream() {
     assert!(d.refusal().is_some());
     assert_eq!(d.output_rate(), Some(48000));
     assert!(d.decode(&frame(0, &[0])).is_err());
-    // From a program without coupling channels to one with them, too.
+    // To a program without them, after which ffmpeg goes on adding them, too.
     let mut d = Decoder::new(48000, 0).unwrap();
-    assert!(d.decode(&frame(0, &[])).is_ok());
-    assert!(d.decode(&frame(1, &[0])).is_err());
+    assert!(d.decode(&frame(0, &[0])).is_ok());
+    assert!(d.decode(&frame(0, &[])).is_err());
     assert!(d.refusal().is_some());
+}
+
+#[test]
+fn coupling_goes_on_through_changes_that_keep_its_elements() {
+    let frame = |program_too: bool, back: bool, coupling_tags: &[u32]| {
+        let mut w = Writer::default();
+        if program_too {
+            match back {
+                false => program(&mut w, &[0, 1], coupling_tags),
+                true => program_back(&mut w, &[0], &[1], coupling_tags),
+            }
+        }
+        pair(&mut w, 0);
+        pair(&mut w, 1);
+        for &tag in coupling_tags {
+            coupling(&mut w, tag, &[(0, 0, 0)], 0, &[]);
+        }
+        w.put(7, 3);
+        w.bytes()
+    };
+    // Coupling channels coming, then the second pair named a back pair: other speakers,
+    // the same elements.
+    let mut d = Decoder::new(48000, 0).unwrap();
+    assert!(d.decode(&frame(true, false, &[])).is_ok());
+    assert!(d.decode(&frame(true, false, &[0])).is_ok());
+    assert!(d.decode(&frame(false, false, &[0])).is_ok());
+    assert!(d.decode(&frame(true, true, &[0])).is_ok());
+    assert!(d.decode(&frame(false, true, &[0])).is_ok());
+    assert_eq!(d.refusal(), None);
+    // A stream with configuration 2 whose frames each bring a program with one: the
+    // configuration's layout, between them, has no coupling channel to keep.
+    let mut d = Decoder::new(48000, 2).unwrap();
+    let mut w = Writer::default();
+    program(&mut w, &[0], &[0]);
+    pair(&mut w, 0);
+    coupling(&mut w, 0, &[(0, 0, 0)], 0, &[]);
+    w.put(7, 3);
+    for _ in 0..3 {
+        assert!(d.decode_adts(&adts(&w.bytes(), 2)).is_ok());
+    }
+    assert_eq!(d.refusal(), None);
+}
+
+/// An ADTS frame around `payload` at 48000 Hz with channel configuration `configuration`.
+fn adts(payload: &[u8], configuration: u32) -> Vec<u8> {
+    let mut h = Writer::default();
+    h.put(0xFFF, 12)
+        .put(0, 1)
+        .put(0, 2)
+        .put(1, 1)
+        .put(1, 2)
+        .put(3, 4)
+        .put(0, 1);
+    h.put(configuration, 3)
+        .put(0, 4)
+        .put(payload.len() as u32 + 7, 13);
+    h.put(0x7FF, 11).put(0, 2);
+    [h.bytes(), payload.to_vec()].concat()
+}
+
+#[test]
+fn gains_and_spectra_past_their_bounds_make_the_frame_invalid() {
+    let invalid = |d: &mut Decoder, w: &Writer| match d.decode(&w.bytes()) {
+        Err(Error::Invalid { what, .. }) => what,
+        other => panic!("{:?}", other.map(|b| b.channels)),
+    };
+    let finite = |d: &Decoder| d.block().samples.iter().all(|x| x.is_finite());
+    let mut d = Decoder::new(48000, 0).unwrap();
+    let mut w = Writer::default();
+    program(&mut w, &[0], &[0]);
+    pair(&mut w, 0);
+    coupling(&mut w, 0, &[(0, 0, 0)], 0, &[]);
+    w.put(7, 3);
+    assert!(d.decode(&w.bytes()).is_ok());
+    // Three coded bands with 2 at their first line, per-band values -60, -60 and -7 at scale 3
+    // make 2^127, which ffmpeg multiplies on into infinities and NaNs.
+    let mut w = Writer::default();
+    pair(&mut w, 0);
+    w.put(2, 3)
+        .put(0, 4)
+        .put(0, 1)
+        .put(0, 3)
+        .put(1, 1)
+        .put(0, 4)
+        .put(1, 1)
+        .put(1, 1);
+    w.put(0, 1).put(0, 1).put(3, 2);
+    w.long(204, 3, 0, 0)
+        .section(1, 3, false)
+        .sf(0)
+        .sf(0)
+        .sf(0)
+        .put(0, 3);
+    for _ in 0..3 {
+        w.book1([1, 0, 0, 0]);
+    }
+    w.put(0, 1).sf(-60).sf(-60).sf(-7).put(7, 3);
+    assert_eq!(invalid(&mut d, &w), "a coupling gain past 2^48");
+    // A gain of 2^48, the largest decoded, on a line at scale factor 255 added to a short
+    // window: 2^64.75, past the spectra's bound.
+    let mut w = Writer::default();
+    w.put(1, 3).put(0, 4).put(0, 1);
+    for _ in 0..2 {
+        w.put(100, 8)
+            .put(0, 1)
+            .put(2, 2)
+            .put(0, 1)
+            .put(0, 4)
+            .put(0, 7)
+            .put(0, 3);
+    }
+    w.put(2, 3)
+        .put(0, 4)
+        .put(0, 1)
+        .put(0, 3)
+        .put(1, 1)
+        .put(0, 4)
+        .put(1, 1)
+        .put(1, 1);
+    w.put(0, 1).put(0, 1).put(3, 2);
+    channel_at(&mut w, 6, 255);
+    w.put(1, 1).sf(-48).put(7, 3);
+    assert_eq!(invalid(&mut d, &w), "an AAC spectrum past 2^64");
+    // The decoder is as it was: the next frame decodes, every sample finite.
+    let mut w = Writer::default();
+    pair(&mut w, 0);
+    coupling(&mut w, 0, &[(0, 1, 1)], 0, &[List::Common(-48)]);
+    w.put(7, 3);
+    assert!(d.decode(&w.bytes()).is_ok());
+    assert!(finite(&d));
 }

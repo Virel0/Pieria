@@ -69,3 +69,12 @@ fn dependent_coupling_matches_ffmpeg() {
 fn independent_coupling_matches_ffmpeg() {
     assert_eq!(against_ffmpeg("cce-independent", 2), 16);
 }
+
+/// Configuration 2 with a program in every frame, two pairs and an independently switched
+/// element: the configuration's layout comes back between frames, and from frame 8 the
+/// program names the second pair a back pair. The element goes on through both, as ffmpeg's
+/// output does.
+#[test]
+fn coupling_goes_on_through_changes_that_keep_the_elements() {
+    assert_eq!(against_ffmpeg("cce-changes", 4), 16);
+}

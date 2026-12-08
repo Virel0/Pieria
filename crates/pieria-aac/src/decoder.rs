@@ -158,7 +158,8 @@ impl Decoder {
 
     /// What every frame is refused for from now on, once the stream turned out to need what
     /// isn't decoded (SBR with more than two channels, or with a program configuration, and a
-    /// change to or from a program with coupling channels): a refusal of the whole stream,
+    /// change of a program with coupling channels that ffmpeg's output didn't follow): a
+    /// refusal of the whole stream,
     /// unlike a frame that doesn't decode.
     pub fn refusal(&self) -> Option<&'static str> {
         match self.signal {
@@ -209,8 +210,8 @@ impl Decoder {
     /// that doesn't decode leaves the decoder as it was, the layout included: a program
     /// configuration in it lays out the frames after it only once it decodes. The exception
     /// is a frame refused as unsupported for what the stream turned out to need (SBR with more
-    /// than two channels, or with a program configuration, and a change to or from a program
-    /// with coupling channels): every frame after it is refused
+    /// than two channels, or with a program configuration, and a change of a program with
+    /// coupling channels that ffmpeg's output didn't follow): every frame after it is refused
     /// the same way, and a caller that already took blocks from the stream should end it with
     /// that error.
     pub fn decode(&mut self, frame: &[u8]) -> Result<FloatBlock<'_>, Error> {
@@ -244,9 +245,10 @@ impl Decoder {
         if self.with_sbr.is_some() && self.before.is_some() {
             return Err(self.refuse("SBR with a program configuration"));
         }
-        // ffmpeg's coupling after such a change didn't follow a rule found.
+        // ffmpeg's coupling after such a change didn't follow a rule found, or went on adding
+        // coupling channels the layout no longer has.
         if self.coupling_changed() {
-            return Err(self.refuse("a change to or from a program with coupling channels"));
+            return Err(self.refuse("a change of a program with coupling channels"));
         }
         if self.signal == Signal::FirstFrame {
             self.decide()?;
@@ -271,6 +273,12 @@ impl Decoder {
             ch.tns.apply(&mut ch.spectrum, &ch.info, &rate);
         }
         self.couple_spectra(true);
+        if !self.spectra_bounded() {
+            return Err(Error::Invalid {
+                at: 0,
+                what: "an AAC spectrum past 2^64",
+            });
+        }
         for ((ch, synth), out) in self
             .channels
             .iter()

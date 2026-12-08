@@ -46,7 +46,18 @@ impl Decoder {
             return;
         }
         self.configure(program.elements.iter().map(|&(e, tag)| (e, Some(tag))));
-        self.coupling = program.coupling.iter().map(|&t| Coupling::new(t)).collect();
+        // A coupling channel the frame's first layout had goes on with its own overlap, after
+        // the configuration's layout between programs in frames too.
+        let mut old = match &self.before {
+            Some(before) => before.coupling.clone(),
+            None => std::mem::take(&mut self.coupling),
+        };
+        self.coupling = (program.coupling.iter())
+            .map(|&t| match old.iter().position(|c| c.tag == t) {
+                Some(i) => old.swap_remove(i),
+                None => Coupling::new(t),
+            })
+            .collect();
         self.program = Some(program);
     }
 
@@ -94,11 +105,19 @@ impl Decoder {
         (self.out, self.sbr, self.coupling) = (out, sbr, coupling);
     }
 
-    /// Whether the frame being decoded changed a layout, not the stream's first, to or from a
-    /// program with coupling channels.
+    /// Whether the frame being decoded changed a layout with coupling channels in a way ffmpeg's
+    /// output didn't follow: other channel elements, or without one of its coupling channels.
+    /// ffmpeg went on unchanged through a program that only names other speakers, and a
+    /// layout without coupling channels gaining them starts them as a stream's start does
+    /// (`docs/observations/aac-coupling.md`).
     pub(super) fn coupling_changed(&self) -> bool {
         self.before.as_ref().is_some_and(|b| {
-            !b.layout.is_empty() && !(b.coupling.is_empty() && self.coupling.is_empty())
+            let elements = |l: &[Slot]| l.iter().map(|s| (s.element, s.tag)).collect::<Vec<_>>();
+            let kept = b
+                .coupling
+                .iter()
+                .all(|c| self.coupling.iter().any(|n| n.tag == c.tag));
+            !b.coupling.is_empty() && (elements(&b.layout) != elements(&self.layout) || !kept)
         })
     }
 

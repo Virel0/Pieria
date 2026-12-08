@@ -329,10 +329,11 @@ def coded_bands(spec, kw):
 SEQUENCES = [0, 0, 1, 2, 3, 0, 1, 2, 2, 3, 0, 0, 0, 1, 2, 3]
 
 
-def write(name, payloads):
-    """Writes the ADTS stream `payloads` and ffmpeg's decode of it: every fourth sample of each
-    channel, the channels one after the other in the order the program lists them."""
-    data = b"".join(probe.adts(p, 3, 0) for p in payloads)
+def write(name, payloads, cfg=0):
+    """Writes the ADTS stream `payloads`, with channel configuration `cfg`, and ffmpeg's decode
+    of it: every fourth sample of each channel, the channels one after the other in the order
+    the program lists them."""
+    data = b"".join(probe.adts(p, 3, cfg) for p in payloads)
     chans, errors = decode(data)
     if errors or not chans or any(len(c) != 1024 * len(payloads) for c in chans):
         sys.exit("%s: ffmpeg gave %s" % (name, errors))
@@ -384,6 +385,18 @@ def streams():
                      spec=c1, gains=[("c", rng.randrange(-4, 5))], **k1)
         payloads.append(frame([pair_, first, second], p if i == 0 else None))
     write("independent", payloads)
+    # Configuration 2, every frame with a program: two front pairs and an independently
+    # switched element on the first, then from frame 8 the second pair named a back pair.
+    first = prog(front=((1, 0), (1, 1)), cc=((1, 0),))
+    second = dict(prog(front=((1, 0),), cc=((1, 0),)), back=[(1, 1)])
+    payloads = []
+    for i, seq in enumerate(SEQUENCES):
+        pairs = [random_pair(rng, t, SEQUENCES[(i + t) % len(SEQUENCES)]) for t in (0, 1)]
+        c0, k0 = random_channel(rng, seq, 6, 10)
+        element = cce(tag=0, ind=1, targets=((1, 0, 1, 1),), spec=c0,
+                      gains=[("c", rng.randrange(-4, 5))], **k0)
+        payloads.append(frame(pairs + [element], first if i < 8 else second))
+    write("changes", payloads, 2)
 
 
 
@@ -631,6 +644,86 @@ def changes():
             [long_lines(d[0], f, [24])[0] for f in (4, 5, 6)]))
 
 
+def following(spec, cfg=0, ind=1):
+    """Eight frames of pair 0 with a coupling element on it where `spec` says: each frame
+    (program or None, element there). Returns, by output frame, the largest departure of what
+    the element added to the left channel from its own channel decoded as a mono stream with
+    silence where it's missing, and whether ffmpeg made any frame an error."""
+    s6 = {(0, 6): (1, 0, 0, 0)}
+    def stream_(with_):
+        out = []
+        for p, there in spec:
+            parts = [TARGET] + ([cce(ind=ind, gains=[("c", 0)])] if with_ and there else [])
+            out.append(probe.adts(frame(parts + [fill], p), 3, cfg))
+        return b"".join(out)
+    (w, e1), (wo, e0) = decode(stream_(True)), decode(stream_(False))
+    if not w or not wo or len(w[0]) != len(wo[0]) or len(w[0]) != 1024 * len(spec):
+        return None, why(e1 + e0)
+    d = difference(w, wo)[0]
+    ref = mono_of([(s6 if there else {}, {}) for _, there in spec])
+    return ["%.0e" % max(abs(a - b) for a, b in zip(d[1024 * f:1024 * f + 1024],
+                                                    ref[1024 * f:1024 * f + 1024]))
+            for f in range(len(spec))], None
+
+
+def follows():
+    """What an element adds when the program changes around it without changing its elements:
+    speakers relabelled, the configuration's layout and a program alike, and coupling elements
+    coming and going."""
+    with_cc, without = prog(cc=((1, 0),)), prog(cc=())
+    two = prog(front=((1, 0), (1, 1)), cc=((1, 0),))
+    relabel = dict(prog(front=((1, 0),), cc=((1, 0),)), back=[(1, 1)])
+    def two_pairs(spec):
+        return [([TARGET, pair(1, {(0, 2): (1, 0, 0, 0)}, {(0, 3): (1, 0, 0, 0)})], p, t)
+                for p, t in spec]
+    cases = (
+        ("configuration 2, the program in every frame", [(with_cc, True)] * 8, 2),
+        ("configuration 2, the program in frames 2-5", [(None, False)] * 2 +
+         [(with_cc, True)] * 4 + [(None, False)] * 2, 2),
+        ("configuration 0, coupling added from frame 4", [(without, False)] +
+         [(None, False)] * 3 + [(with_cc, True)] + [(None, True)] * 3, 0),
+        ("configuration 0, coupling dropped from frame 4", [(with_cc, True)] +
+         [(None, True)] * 3 + [(without, False)] + [(None, False)] * 3, 0))
+    for name, spec, cfg in cases:
+        for ind in (1, 0):
+            got, err = following(spec, cfg, ind)
+            say("  %-48s %s: %s" % (name, "independent" if ind else "dependent  ",
+                                     " ".join(got) if got else err))
+    # Speakers relabelled: two front pairs, then the second pair at the back, same tags.
+    s6 = {(0, 6): (1, 0, 0, 0)}
+    second = pair(1, {(0, 2): (1, 0, 0, 0)}, {(0, 3): (1, 0, 0, 0)})
+    for ind in (1, 0):
+        def stream_(with_):
+            return b"".join(probe.adts(frame([TARGET, second] + (
+                [cce(ind=ind, gains=[("c", 0)])] if with_ else []) + [fill],
+                two if i == 0 else relabel if i == 4 else None), 3, 0) for i in range(8))
+        w, e = decode(stream_(True))
+        wo, _ = decode(stream_(False))
+        ref = mono_of([(s6, {})] * 8)
+        d = difference(w, wo)[0] if w and wo else []
+        say("  %-48s %s: %s" % ("front pairs 0, 1, then pair 1 at the back from frame 4",
+                                 "independent" if ind else "dependent  ",
+                                 " ".join("%.0e" % max(abs(a - b) for a, b in zip(
+                                     d[1024 * f:1024 * f + 1024], ref[1024 * f:1024 * f + 1024]))
+                                          for f in range(8)) if d else why(e)))
+
+
+def large():
+    """ffmpeg's output for gains near and past f32's range."""
+    spec = {(0, b): (1, 0, 0, 0) for b in range(3)}
+    for steps, scale in (([-60, -60, -7], 3), ([-30, -2, 0], 3), ([-16, 0, 0], 3)):
+        w, e = decode(stream([[TARGET, cce(scale=scale, spec=spec, gg=204,
+                                           gains=[("b", steps)]), fill]] * 4, prog()))
+        if not w or not w[0]:
+            say("  per-band steps %s at scale %d: %s" % (steps, scale, why(e)))
+            continue
+        right = w[1]
+        bad = sum(1 for v in right if v != v or abs(v) == float("inf"))
+        say("  per-band steps %s at scale %d: right channel peak %.3g, %d of %d samples not "
+            "finite" % (steps, scale, max((abs(v) for v in right if v == v), default=0), bad,
+                        len(right)))
+
+
 def counts():
     """ffprobe's channel counts for programs with coupling elements."""
     from program_measure import described, mka
@@ -662,6 +755,10 @@ def main():
     lists()
     say("Program changes")
     changes()
+    say("Changes that keep the elements")
+    follows()
+    say("Large gains")
+    large()
     say("Channel counts")
     counts()
     say("Test streams")

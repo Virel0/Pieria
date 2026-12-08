@@ -56,7 +56,10 @@ fifth.
 
 ffmpeg follows the law into large gains, past `f32`'s range: per-band steps of -30 at scale 0
 gave 13.5, 181, 2440 and on to 5.93 million on six bands, as the law has them, and steps of -60
-at scale 2 gave NaN on every line.
+at scale 2 gave NaN on every line. With three coded bands of a 2 at scale factor 204, at scale 3,
+per-band steps of -16, 0, 0 (2^16) gave a peak of 3.47e5 on the right channel, steps of -30,
+-2, 0 (up to 2^32) a peak of 1.82e10, and steps of -60, -60, -7 (up to 2^127) no finite
+sample at all.
 
 ## Where a dependent element is added
 
@@ -113,6 +116,19 @@ own bit decides. A program that lists tag 0 twice takes one element tagged 0.
 
 ### A change of program
 
+Where the change keeps the channel elements, the element's output went on, measured as each
+output frame's departure from the element's channel decoded alone, with silence where it was
+missing (2e-9 for an independent element, 7e-9 for a dependent one, throughout):
+
+- two front pairs, then from frame 4 the same with the second pair named a back pair;
+- configuration 2 with the program in every frame;
+- a program without the element in frames 0 to 3, then one with it from frame 4: nothing
+  added before, the element from frame 4 on, as from a stream's start.
+
+Where the layout loses the element, ffmpeg went on adding it as the last frame had it: with
+the program in frames 2 to 5 of a configuration 2 stream, and with a program without the
+element from frame 4, every frame after departed by 3e-2, the element's level.
+
 With an independent element in every frame of eight and a new program in frame 4 naming pair 1
 instead of pair 0, the element's output after the change followed no rule found. With the new
 program listing the element alone, by its old tag or by tag 1, nothing was added from frame 4 on.
@@ -132,9 +148,11 @@ independent, and decoded the same stream without the element.
 
 ## Test streams
 
-`cce_measure.py` writes `crates/pieria-aac/tests/files/cce-dependent.aac` and
-`cce-independent.aac`, 16 frames each of random channels in random long, start, short and stop
+`cce_measure.py` writes `crates/pieria-aac/tests/files/cce-dependent.aac`,
+`cce-independent.aac` and `cce-changes.aac`, 16 frames each of random channels in random long, start, short and stop
 windows, with M/S and TNS, and every fourth sample of ffmpeg's decode of each. The first has a
 single and a pair, and two dependent elements: one before TNS on a pair the program lacks, the
 pair and the single, with per-band gains and signs; one after TNS on the pair's left and the
-single. The second has a pair and two independent elements.
+single. The second has a pair and two independent elements. The third, under configuration 2
+with a program in every frame, has two pairs and an independent element, and from frame 8 its
+program names the second pair a back pair.

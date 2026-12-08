@@ -16,6 +16,14 @@ use crate::tables::SHORT_GAIN;
 /// Each band's gain, by group.
 type Gains = [[f32; MAX_BANDS]; 8];
 
+/// The largest gain decoded: with spectra within [`MAX_LINE`], an independently switched
+/// element's output times it stays far within `f32`'s range, for any number of elements.
+const MAX_GAIN: f32 = (1u64 << 48) as f32;
+
+/// The largest magnitude a line of a frame's spectra may reach, coupling and TNS done, for its
+/// transform to stay finite; past it a frame is invalid (`docs/decisions/aac-coupling.md`).
+pub(super) const MAX_LINE: f32 = (1u128 << 64) as f32;
+
 /// One channel element an element adds to: its kind and tag, and the gain list of each of its
 /// channels (a pair's left and right), None for a channel it leaves alone.
 #[derive(Debug, Clone, Copy)]
@@ -193,7 +201,8 @@ impl Coupling {
 
 /// The gain of value `value` with scale `scale` (0 to 3): 2^(-value 2^scale / 8). With `sign`
 /// the value's lowest bit is the gain's sign and the rest, shifted down, its value. A gain
-/// past `f32`'s range is invalid: ffmpeg's goes on to infinities and NaNs.
+/// past [`MAX_GAIN`] is invalid: ffmpeg's output there is no audio, and goes on to infinities
+/// and NaNs.
 fn gain(value: i32, scale: u32, sign: bool, bits: &Bits<'_>) -> Result<f32, Error> {
     let (value, negative) = if sign {
         (value >> 1, value & 1 == 1)
@@ -201,8 +210,8 @@ fn gain(value: i32, scale: u32, sign: bool, bits: &Bits<'_>) -> Result<f32, Erro
         (value, false)
     };
     let g = 2f64.powf(-f64::from(value) * f64::from(1u32 << scale) / 8.0) as f32;
-    if !g.is_finite() {
-        return Err(bits.invalid("a coupling gain past the range of f32"));
+    if g > MAX_GAIN {
+        return Err(bits.invalid("a coupling gain past 2^48"));
     }
     Ok(if negative { -g } else { g })
 }
@@ -230,6 +239,16 @@ impl Decoder {
         coupling
             .ok_or(bits.invalid("a coupling channel"))?
             .read(bits, &rate)
+    }
+
+    /// Whether every line of the frame's spectra, the channels' and the coupling channels', is
+    /// within [`MAX_LINE`]: the products of gains and lines, and TNS, can leave `f32`'s range,
+    /// as they can in ffmpeg, whose output then holds infinities and NaNs.
+    pub(super) fn spectra_bounded(&self) -> bool {
+        // Without an early exit, so that it runs over the lines in vector steps.
+        let bounded =
+            |c: &Channel| (c.spectrum.iter()).fold(true, |ok, x| ok & (x.abs() <= MAX_LINE));
+        self.channels.iter().all(bounded) && self.coupling.iter().all(|c| bounded(&c.channel))
     }
 
     /// Turns the coupling channels' quantized values into their spectra, through their own TNS.

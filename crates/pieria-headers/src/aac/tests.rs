@@ -292,27 +292,32 @@ fn leaves_unobserved_program_forms_unknown() {
     assert_eq!(c.channels, None);
 }
 
-/// A coupling channel element gives no channel of its own, as ffprobe counts.
+/// A coupling channel element gives no channel of its own, as ffprobe counts, and is read past
+/// to the comment and the SBR extension after it.
 #[test]
 fn counts_no_channels_for_coupling_elements() {
-    // LC, 48000 Hz, configuration 0; a program of one front and one back single, then one
-    // coupling channel element.
-    let mut f = vec![(2, 5), (3, 4), (0, 4), (0, 3)];
+    // LC, 24000 Hz, configuration 0; a program of a front single and a back single, tag 1,
+    // and coupling element 27 (with independent switching); a two-byte comment; then SBR's
+    // extension, to 48000 Hz.
+    let mut f = vec![(2, 5), (6, 4), (0, 4), (0, 3)];
     f.extend([
         (0, 4),
         (1, 2),
-        (3, 4),
+        (6, 4),
         (1, 4),
         (0, 4),
         (1, 4),
         (0, 2),
         (0, 3),
     ]);
-    f.extend([(1, 4), (0, 1), (0, 1), (0, 1), (1, 5), (1, 5), (0, 5)]);
-    let mut bytes = fields(&f);
-    bytes.push(0); // no comment
-    let c = parse_audio_specific_config(&bytes).unwrap();
-    assert_eq!(c.channels, Some(2));
+    f.extend([(1, 4), (0, 1), (0, 1), (0, 1), (1, 5), (1, 5), (0b11011, 5)]);
+    f.extend([(0, 7), (2, 8), (0x41, 8), (0x42, 8)]);
+    f.extend([(0x2B7, 11), (5, 5), (1, 1), (3, 4)]);
+    let c = parse_audio_specific_config(&fields(&f)).unwrap();
+    assert_eq!(
+        (c.channels, c.sbr, c.sbr_sample_rate),
+        (Some(2), Some(true), Some(48_000))
+    );
 }
 
 #[test]
