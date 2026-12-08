@@ -22,7 +22,7 @@ comparing the output with ffmpeg's sample by sample. Every frame is a 24000 Hz c
 frame matches within about 1e-6 of the stream's peak, the precision of 32-bit floats through
 both banks; a wrong rule misses by 1e-3 to 1 of the peak. The candidates were switched in a
 scratch build and aren't in the code. `crates/pieria-aac/src/tables/sbr_decode_measure.py`
-writes five test streams covering the rules and ffmpeg's output for them, and checks what
+writes seven test streams covering the rules and ffmpeg's output for them, and checks what
 ffmpeg refuses; the decoder's tests decode the streams whole and compare every sample.
 
 Besides the streams aimed at one rule, random streams were decoded whole: 150 single channels of
@@ -74,6 +74,13 @@ of 4.25.
   passes and 119 overflows in 1.5 dB steps, 59 and 60 in 3 dB steps, whatever the balance
   (0, 12, 20 or 24); emptying both channels' band matched within 1e-3 of the peak, as for a
   single channel, where the level as decoded missed by 4e4 to 7e4 times the peak.
+  *(later)* The band isn't emptied: it takes the energy floor, 2^-37, as its level. Scanning
+  energies 2^-50 to 2^-21 in a scratch build, 2^-37 matched within 5.6e-7 and 3.8e-7 of the
+  peak in two streams, the next best (2^-38) by 2.5e-4. A coupled pair shares the floor out
+  by the balance, without the factor 2: within 1e-6 at balances 4, 12 and 18, where the floor
+  unshared missed by up to 4e-4 and with the factor 2 by 1e-4. `sbr-decode-overflow.aac` and
+  `sbr-decode-overflow-pair.aac` hold one of each: an empty band misses them by 4.6e-4 and
+  3.2e-4.
 
 ## A coupled pair
 
@@ -182,10 +189,11 @@ index, the test stream missed by 0.12.
   headerless SBR frames after one without SBR data was identical to the same stream without
   them. A refused frame turns SBR off the same way (`aac-sbr-syntax.md`).
 - **Coming back:** the header that brings SBR back starts the noise table and the smoothing
-  again as a header that changes the bands does, whatever it holds; the sinusoids keep turning. Frames without SBR keep where the last
-  frame with SBR ended, and leave the core's subbands in the slots past them, so a frame that
-  comes back after one ending past 32 shows the core's subbands from its range's start to 32
-  there; they also stop a pending transient from carrying over.
+  again as a header that changes the bands does, whatever it holds; the sinusoids keep
+  turning. Frames without SBR keep where the last frame with SBR ended, unless a refused
+  frame's grid since ended elsewhere (below), and leave the core's subbands in the slots past
+  them, so a frame that comes back after one ending past 32 shows the core's subbands from its
+  range's start to 32 there; they also stop a pending transient from carrying over.
 - **Bytes that aren't SBR data** handed to the decoder, empty or of another extension type,
   count as a refused frame: the decoder takes them only through `sbr::Element`, as `Decoder`
   passes on fill elements of the SBR types alone.
@@ -243,7 +251,6 @@ at the top, 1.58489, not 1: with 1, its gains entering the history missed by 1.2
   frame left: ffmpeg's buffers hold values one subband past the range that its output never
   plays until a wider frame's gap shows them. Writing that noise from a per-slot level helped
   that case and made the set worse (20 of 40), so it isn't followed.
-- An overflowing level (above) leaves a residue in ffmpeg's band, 2e-3 of the peak in the test.
 - Inverse filtering (`bs_invf_mode` 1 to 3) wasn't decoded at this stage: with every band taken
   as mode 0, ffmpeg differed from the first frame with another mode on, by 0.08 to 0.2 of the
   peak in that frame and the next, decaying to 0.01 to 0.04 three frames later in one test.
@@ -272,4 +279,6 @@ pair: 3 frames, 2 channel(s), peak 0.459, ffmpeg said []
 coupled: 3 frames, 2 channel(s), peak 0.465, ffmpeg said []
 ranges: 9 frames, 1 channel(s), peak 0.487, ffmpeg said []
 transitions: 23 frames, 1 channel(s), peak 4.25, ffmpeg said ['No quantized data read for sbr_dequant.', '    Last message repeated 1 times', 'env_facs_q 255 is invalid', 'noise_facs_q 31 is invalid']
+overflow: 4 frames, 1 channel(s), peak 0.0231, ffmpeg said ['envelope scalefactor overflow in dequant', '    Last message repeated 11 times']
+overflow-pair: 4 frames, 2 channel(s), peak 0.0326, ffmpeg said ['envelope scalefactor overflow in dequant', '    Last message repeated 11 times']
 ```

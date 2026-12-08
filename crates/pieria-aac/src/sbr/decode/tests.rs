@@ -102,6 +102,26 @@ fn transitions_match_ffmpeg() {
     assert!(largest < BOUND * peak, "{largest} of {peak}");
 }
 
+/// Levels past 2^29, in a single channel and in a coupled pair: the band takes the energy
+/// floor, shared out by the balance in the pair.
+#[test]
+fn overflowing_levels_match_ffmpeg() {
+    for (stream, ffmpeg) in [
+        (
+            &include_bytes!("../../../tests/files/sbr-decode-overflow.aac")[..],
+            &include_bytes!("../../../tests/files/sbr-decode-overflow-ffmpeg.f32")[..],
+        ),
+        (
+            &include_bytes!("../../../tests/files/sbr-decode-overflow-pair.aac")[..],
+            &include_bytes!("../../../tests/files/sbr-decode-overflow-pair-ffmpeg.f32")[..],
+        ),
+    ] {
+        let (largest, peak) = against_ffmpeg(stream, ffmpeg);
+        assert!(peak > 0.01, "{peak}");
+        assert!(largest < BOUND * peak, "{largest} of {peak}");
+    }
+}
+
 /// One channel whose four noise bands step through every inverse filtering mode after every
 /// other, chirp factors falling to 0 and back, over grids of every class, frames reaching
 /// past 32 and gaps.

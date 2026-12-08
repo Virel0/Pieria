@@ -32,13 +32,16 @@ below a range's first subband left as they were; and what refused frames leave. 
 header resets the decoder used to miss.
 
 Where ffmpeg's output wasn't matched, the decoder keeps the rule that matched everywhere else:
-steps across time right after a frame refused for a level below 0, the subband just past a
-narrower range's end showing in a later gap, and bands whose level overflows
-(`aac-sbr-decode.md`, "What doesn't match"). AudioToolbox wasn't compared at this stage.
+steps across time right after a frame refused for a level below 0, and the subband just past
+a narrower range's end showing in a later gap (`aac-sbr-decode.md`, "What doesn't match"). A
+level that overflows takes the energy floor, as ffmpeg's output showed. Where ffmpeg's output
+was found to rest on its own rounding (a nearly singular prediction, copies of silent sources
+raised by large gains: `aac-sbr-invf.md`, `aac-he-signalling.md`), the decoder keeps its
+rules and isn't fitted to it. AudioToolbox wasn't compared at this stage.
 
 Why: SBR's only definition is a paid standard, so its decoding is measured
 (`mp3-and-aac-sources.md`). The rules reproduce ffmpeg's output within 1e-5 of the peak over
-the twelve test streams, every frame (6.7e-6 at most), and the decoder's state is fixed in size:
+the fourteen test streams, every frame (6.7e-6 at most), and the decoder's state is fixed in size:
 nothing it allocates is sized from the stream (`hostile-input.md`), and the `sbr` fuzz target
 runs frames through the whole decode with the state carried.
 

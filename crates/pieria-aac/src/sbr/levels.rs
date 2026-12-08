@@ -3,10 +3,10 @@
 //! before (the previous frame's last for a frame's first), and a coupled pair's balances.
 
 use super::{Bands, Channel, MAX_BANDS, MAX_ENVELOPES, Setup, envelope_energy, noise_ratio};
-use crate::tables::{SBR_ENVELOPE_SHIFT, SBR_NOISE_FLOOR_OFFSET};
+use crate::tables::{SBR_ENERGY_FLOOR, SBR_ENVELOPE_SHIFT, SBR_NOISE_FLOOR_OFFSET};
 
-/// The largest energy ffmpeg takes, 2^29: it reports a larger one as an overflow and leaves
-/// the band all but empty.
+/// The largest energy ffmpeg takes, 2^29: it reports a larger one as an overflow and gives
+/// the band the energy floor instead (`docs/observations/aac-sbr-decode.md`).
 const OVERFLOW: f32 = 536_870_912.0;
 /// A coupled pair's levels are twice a single channel's before the balance shares them out.
 const COUPLED_GAIN: f32 = 2.0;
@@ -193,7 +193,7 @@ pub fn own(values: &Values, channel: &Channel, setup: &Setup) -> Levels {
         for (e, &v) in to.iter_mut().zip(from) {
             *e = envelope_energy(v.clamp(0, 255) as u8, three_db);
             if *e > OVERFLOW {
-                *e = 0.0;
+                *e = SBR_ENERGY_FLOOR;
             }
         }
     }
@@ -237,12 +237,14 @@ pub fn coupled(
         for ((e, &v), &b) in to.iter_mut().zip(levels).zip(balances) {
             let pan = 2.0 * step * (b as f32 - CENTRE / step);
             let energy = COUPLED_GAIN * (v as f32 * step - SBR_ENVELOPE_SHIFT as f32).exp2();
-            // The pair's level overflows as a single channel's does, before it's shared.
-            *e = if energy > OVERFLOW {
-                0.0
+            // The pair's level overflows as a single channel's does, before it's shared, and
+            // the floor taken instead is shared out, without the pair's factor 2.
+            let energy = if energy > OVERFLOW {
+                SBR_ENERGY_FLOOR
             } else {
-                energy * share(pan, c)
+                energy
             };
+            *e = energy * share(pan, c);
         }
     }
     for ((to, floors), balances) in out.ratios.iter_mut().zip(&first.noise).zip(&second.noise) {

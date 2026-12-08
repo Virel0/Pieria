@@ -393,6 +393,23 @@ def transition_frames():
     ]
 
 
+def overflow_frames(pair):
+    """An envelope whose level overflows, in a single channel or a coupled pair, between
+    ordinary frames: ffmpeg gives the band the energy floor."""
+    h = Header(nb=1, smooth=1, amp=0)
+    out = []
+    for f in range(4):
+        envs = [[30] * h.nh, [120 if f == 2 else 30] * h.nh]
+        c = channel(h, grid(0, 2), envs, [[10] * h.nq] * 2)
+        hdr = h.bits if f == 0 else None
+        if pair:
+            out.append(coupled(c, [[18] * h.nh] * 2, [[6] * h.nq] * 2, hdr=hdr))
+        else:
+            envs[1] = [125 if f == 2 else 30] * h.nh
+            out.append(mono(channel(h, grid(0, 2), envs, [[10] * h.nq] * 2), hdr))
+    return out
+
+
 def write(name, payloads, channels, expected):
     data = stream(payloads, channels)
     out, said = ffmpeg(data)
@@ -457,6 +474,9 @@ def main():
                                                   "    Last message repeated 1 times",
                                                   "env_facs_q 255 is invalid",
                                                   "noise_facs_q 31 is invalid"])
+    overflow = ["envelope scalefactor overflow in dequant", "    Last message repeated 11 times"]
+    write("overflow", overflow_frames(False), 1, overflow)
+    write("overflow-pair", overflow_frames(True), 2, overflow)
 
 
 if __name__ == "__main__":

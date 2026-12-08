@@ -125,13 +125,24 @@ agrees within 0.01 dB. On the noise file, 40 % of the energy is above the core's
   subbands hold only each decoder's rounding, and envelope gains of 1,000 to the cap
   (`aac-sbr-decode.md`) raise it into the output. Pieria, ffmpeg and AudioToolbox all disagree
   there, by about the same amount: medians 7.2e-4 between Pieria and ffmpeg, 5.7e-4 between
-  ffmpeg and AudioToolbox, and 6.8e-4 between Pieria and AudioToolbox.
+  ffmpeg and AudioToolbox, and 6.8e-4 between Pieria and AudioToolbox. *(2026-12-08)* That
+  the output there rests on rounding was checked by moving the analysis bank's output by
+  amounts far below what the core carries, in a scratch build: adding 1e-8 to each subband
+  sample (a third of them up, a third down) moved Pieria's output in those channel-frames by
+  a median 1.2e-4 (at most 5.1e-4), close to the differences between decoders, and in all the
+  others by a median 5.4e-8; adding 1e-9 moved them a tenth as much. A rule can't be read
+  from output decided at that level, so these frames are left as they are.
 - **Ordinary frames.** Of the rest, 130 stereo and 99 mono channel-frames differ from ffmpeg by
   more than 1e-5, the worst by 3.4e-4. Here ffmpeg and AudioToolbox agree more closely than
   Pieria does with either: medians of 7.9e-6 and 6.5e-6 against Pieria's 2.0e-5 and 1.9e-5.
   Every one of them has a noise band whose inverse filtering mode is 3, the strongest
   whitening, as 39 % of the stereo file's channel-frames and 45 % of the mono file's do. One
   such stereo frame copies from a core band 65 dB below its neighbours. Neither the chirp
-  factor's floor nor 32-bit sums in the prediction changed them, so the cause is open. It may
-  be the nearly singular prediction `aac-sbr-invf.md` found for pure tones.
+  factor's floor nor 32-bit sums in the prediction removed them. *(2026-12-08)* They are the
+  frames whose prediction rests on rounding, as for the pure tones of `aac-sbr-invf.md`: with
+  the prediction's sums rounded to 32 bits at each step, Pieria's output moves by more than
+  1e-6 in 125 of the 150 stereo channel-frames over 1e-5 with no gain of 1,000 in the frame
+  itself, and in 92 of the 99 mono frames, against 107 of the other 12,988 stereo
+  channel-frames and 150 of the other 6,364 mono frames. Where the prediction is well
+  conditioned, the decoders agree; where it isn't, each decoder's rounding decides.
 - **SBR after the first frame ruled it out**, above: Pieria gives the core undelayed.
