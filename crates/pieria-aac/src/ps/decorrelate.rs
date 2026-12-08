@@ -220,9 +220,11 @@ impl Decorrelator {
         for ((h, s), (oh, os)) in slots {
             *oh = [Complex::default(); MAX_HYBRID];
             *os = [Complex::default(); SUBBANDS];
+            // Each channel's input, read once for its power and its filter.
+            let mut inputs = [Complex::default(); MAX_CHANNELS];
             let mut power = [0.0f32; MAX_BANDS];
-            for c in &self.channels {
-                let x = input(c.source, h, s);
+            for (c, x) in self.channels.iter().zip(&mut inputs) {
+                *x = input(c.source, h, s);
                 if let Some(p) = power.get_mut(c.band) {
                     *p += x.re * x.re + x.im * x.im;
                 }
@@ -231,8 +233,7 @@ impl Decorrelator {
             for ((g, t), &p) in gains.iter_mut().zip(&mut self.transients).zip(&power) {
                 *g = t.gain(p);
             }
-            for c in &mut self.channels {
-                let x = input(c.source, h, s);
+            for (c, &x) in self.channels.iter_mut().zip(&inputs) {
                 let y = c.step(x, self.slot);
                 let g = gains.get(c.band).copied().unwrap_or(1.0);
                 let target = match c.source {

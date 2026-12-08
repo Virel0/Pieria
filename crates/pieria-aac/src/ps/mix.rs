@@ -216,6 +216,13 @@ impl Stereo {
             subbands,
             hybrid_bands: std::array::from_fn(|j| hybrid_band(grid, j) as u8),
             subband_bands: std::array::from_fn(|k| subband_band(grid, k) as u8),
+            conjugated: {
+                let conjugate: &[u8] = match self.split {
+                    Split::ThirtyFour => &PS_MIX_CONJUGATE_34,
+                    _ => &PS_MIX_CONJUGATE_20,
+                };
+                std::array::from_fn(|j| conjugate.contains(&(j as u8)))
+            },
         };
         let [left, right] = out;
         let (spans, count) = envelopes(frame);
@@ -382,10 +389,6 @@ impl Stereo {
         for ((n, from), to) in now.iter_mut().zip(&self.previous).zip(target).take(grid) {
             *n = step(from, to);
         }
-        let conjugate: &[u8] = match self.split {
-            Split::ThirtyFour => &PS_MIX_CONJUGATE_34,
-            _ => &PS_MIX_CONJUGATE_20,
-        };
         let (Some(l), Some(r)) = (left.get_mut(slot), right.get_mut(slot)) else {
             return;
         };
@@ -399,7 +402,7 @@ impl Stereo {
                 .take(self.hybrid.split().hybrid_bands())
             {
                 let b = usize::from(s.hybrid_bands.get(j).copied().unwrap_or(0));
-                let mix = if conjugate.contains(&(j as u8)) {
+                let mix = if s.conjugated.get(j).copied().unwrap_or(false) {
                     let from = self.previous.get(b).copied().unwrap_or(ZERO_MIX);
                     let to = target.get(b).copied().unwrap_or(ZERO_MIX);
                     step(&from.map(|r| r.map(conj)), &to)
@@ -415,26 +418,21 @@ impl Stereo {
         }
         let split = self.hybrid.split().subbands();
         let [jl, jr] = joined.map(|h| self.hybrid.synthesis(&h));
-        for (k, (lo, ro)) in l.iter_mut().zip(r.iter_mut()).enumerate() {
-            if k < split {
-                *lo = jl.get(k).copied().unwrap_or(ZERO);
-                *ro = jr.get(k).copied().unwrap_or(ZERO);
-                continue;
-            }
-            let m = s
-                .mono
-                .get(slot)
-                .and_then(|z| z.get(k))
-                .copied()
-                .unwrap_or(ZERO);
-            let d = s
-                .subbands
-                .get(slot)
-                .and_then(|z| z.get(k))
-                .copied()
-                .unwrap_or(ZERO);
-            let b = usize::from(s.subband_bands.get(k).copied().unwrap_or(0));
-            let [ml, mr] = now.get(b).copied().unwrap_or(ZERO_MIX);
+        for ((lo, ro), (jl, jr)) in l
+            .iter_mut()
+            .zip(r.iter_mut())
+            .zip(jl.iter().zip(&jr))
+            .take(split)
+        {
+            (*lo, *ro) = (*jl, *jr);
+        }
+        let (Some(mono), Some(decorrelated)) = (s.mono.get(slot), s.subbands.get(slot)) else {
+            return;
+        };
+        let signals = mono.iter().zip(decorrelated).zip(&s.subband_bands);
+        let outputs = l.iter_mut().zip(r.iter_mut());
+        for ((lo, ro), ((&m, &d), &b)) in outputs.zip(signals).skip(split) {
+            let [ml, mr] = now.get(usize::from(b)).copied().unwrap_or(ZERO_MIX);
             *lo = apply(&ml, m, d);
             *ro = apply(&mr, m, d);
         }
@@ -450,6 +448,8 @@ struct Signals<'a> {
     /// The parameter band of each hybrid band and of each subband, on the frame's grid.
     hybrid_bands: [u8; MAX_HYBRID],
     subband_bands: [u8; SUBBANDS],
+    /// Whether each hybrid band takes the conjugate of the last envelope's mix as its start.
+    conjugated: [bool; MAX_HYBRID],
 }
 
 #[cfg(test)]
