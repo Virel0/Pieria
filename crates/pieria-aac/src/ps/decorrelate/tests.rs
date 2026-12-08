@@ -151,3 +151,47 @@ fn chains_keep_power() {
         assert!((p_out / p_in - 1.0).abs() < 0.02, "{k}: {}", p_out / p_in);
     }
 }
+
+/// Silence after noise brings every link's and every transient's state to 0. Left alone they
+/// would settle on the smallest subnormals, where rounding holds a product with a factor above
+/// one half, and every slot after would compute on subnormals.
+#[test]
+fn silence_settles_at_zero() {
+    let mut seed = 7u32;
+    let mut noise = || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 8) as f32 / (1 << 24) as f32 - 0.5
+    };
+    let mut hybrid = vec![[Complex::default(); MAX_HYBRID]; SLOTS];
+    let mut subbands = vec![[Complex::default(); SUBBANDS]; SLOTS];
+    let values = hybrid.iter_mut().flatten();
+    for c in values.chain(subbands.iter_mut().flatten()) {
+        *c = Complex {
+            re: noise(),
+            im: noise(),
+        };
+    }
+    let quiet_hybrid = vec![[Complex::default(); MAX_HYBRID]; SLOTS];
+    let quiet_subbands = vec![[Complex::default(); SUBBANDS]; SLOTS];
+    for split in [Split::Twenty, Split::ThirtyFour] {
+        let mut d = Decorrelator::new(split);
+        let (mut out_hybrid, mut out_subbands) = (hybrid.clone(), subbands.clone());
+        d.slots(&hybrid, &subbands, &mut out_hybrid, &mut out_subbands);
+        for _ in 0..100 {
+            d.slots(
+                &quiet_hybrid,
+                &quiet_subbands,
+                &mut out_hybrid,
+                &mut out_subbands,
+            );
+        }
+        let links = d.channels.iter().flat_map(|c| c.links.iter().flatten());
+        let transients = d
+            .transients
+            .iter()
+            .flat_map(|t| [t.peak, t.excess, t.smooth]);
+        let states: Vec<f32> = links.flat_map(|c| [c.re, c.im]).chain(transients).collect();
+        let left = states.iter().filter(|x| **x != 0.0).count();
+        assert_eq!(left, 0, "{split:?}: {left} of {} not 0", states.len());
+    }
+}

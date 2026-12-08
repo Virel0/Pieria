@@ -70,9 +70,9 @@ impl Transient {
     /// Takes one slot's power and gives that slot's gain.
     fn gain(&mut self, power: f32) -> f32 {
         let (decay, smoothing, ratio) = PS_TRANSIENT;
-        self.peak = (decay as f32 * self.peak).max(power);
-        self.excess += smoothing as f32 * (self.peak - power - self.excess);
-        self.smooth += smoothing as f32 * (power - self.smooth);
+        self.peak = flush((decay as f32 * self.peak).max(power));
+        self.excess = flush(self.excess + smoothing as f32 * (self.peak - power - self.excess));
+        self.smooth = flush(self.smooth + smoothing as f32 * (power - self.smooth));
         let limit = ratio as f32 * self.excess;
         if limit > self.smooth {
             self.smooth / limit
@@ -248,6 +248,15 @@ impl Decorrelator {
             }
             self.slot = self.slot.wrapping_add(1);
         }
+        // Once a call rather than at every store: the links' loop stays as it was.
+        for c in self
+            .channels
+            .iter_mut()
+            .flat_map(|c| c.links.iter_mut().flatten())
+        {
+            c.re = flush(c.re);
+            c.im = flush(c.im);
+        }
     }
 }
 
@@ -269,6 +278,15 @@ fn input(
         }
         Source::Subband(k) => subbands.get(k).copied().unwrap_or_default(),
     }
+}
+
+/// `x`, or 0 where it is subnormal (not 0 and below `f32::MIN_POSITIVE`, about 1.2e-38). In
+/// silence the links' and transients' states fall towards 0 but settle on the smallest
+/// subnormals, where rounding keeps a product with a factor above one half from falling
+/// further; arithmetic on subnormals is many times slower on some processors, so a stream
+/// that went quiet would decode that much slower from then on.
+fn flush(x: f32) -> f32 {
+    if x.is_subnormal() { 0.0 } else { x }
 }
 
 fn mul(a: Complex, b: Complex) -> Complex {
