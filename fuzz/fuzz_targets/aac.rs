@@ -25,6 +25,67 @@ fn check(block: &FloatBlock<'_>, core: u32) {
     assert!(block.samples.iter().all(|x| x.is_finite()));
 }
 
+/// A fingerprint of a block's samples: every 61st one's bits, mixed, so that checking it after
+/// each of the many frames that don't decode stays cheap.
+fn sampled(samples: &[f32]) -> u64 {
+    samples
+        .iter()
+        .step_by(61)
+        .fold(samples.len() as u64, |h, x| {
+            (h ^ u64::from(x.to_bits())).wrapping_mul(0x100_0000_01B3)
+        })
+}
+
+/// What a decoder shows between frames: its block's rate, channels, length and a fingerprint
+/// of its samples, its output rate, and its program configuration.
+#[derive(Debug, PartialEq)]
+struct Shown {
+    block: (u32, u8, usize, u64),
+    output_rate: Option<u32>,
+    program: Option<Program>,
+}
+
+impl Shown {
+    fn of(decoder: &Decoder) -> Self {
+        let b = decoder.block();
+        Self {
+            block: (b.sample_rate, b.channels, b.len, sampled(b.samples)),
+            output_rate: decoder.output_rate(),
+            program: decoder.program().cloned(),
+        }
+    }
+
+    /// Checks a decode against what the decoder showed after the last one (`self`, after
+    /// `given` blocks), then keeps what it shows now: a frame that doesn't decode leaves
+    /// everything as it was (but the output rate of a stream refused before any block), and a
+    /// block keeps the last block's channels unless the program changed.
+    fn check(&mut self, decoder: &Decoder, decoded: bool, given: usize) {
+        let b = decoder.block();
+        let program = decoder.program();
+        if !decoded {
+            assert_eq!(
+                (
+                    self.block.0,
+                    self.block.1,
+                    self.block.2,
+                    self.program.as_ref()
+                ),
+                (b.sample_rate, b.channels, b.len, program)
+            );
+            assert_eq!(self.block.3, sampled(b.samples));
+            // A stream refused before any block has no output rate.
+            let rate = decoder.output_rate();
+            let refused = given == 0 && decoder.refusal().is_some() && rate.is_none();
+            assert!(rate == self.output_rate || refused);
+            self.output_rate = rate;
+            return;
+        }
+        if given > 0 && self.program.as_ref() == program {
+            assert_eq!(self.block.1, b.channels);
+        }
+        *self = Self::of(decoder);
+    }
+}
 /// Decodes the frames of an ADTS stream, stepping a byte at a time where none starts.
 fn adts(data: &[u8]) {
     let Some((header, mut decoder)) = parse_adts(data)
@@ -35,11 +96,17 @@ fn adts(data: &[u8]) {
     };
     let mut at = 0;
     let mut decided = false;
+    let mut given = 0;
+    let mut shown = Shown::of(&decoder);
     while let Some(rest) = data.get(at..).filter(|r| r.len() >= 7) {
-        let Ok((block, used)) = decoder.decode_adts(rest) else {
+        let decoded = decoder.decode_adts(rest).map(|(_, used)| used);
+        shown.check(&decoder, decoded.is_ok(), given);
+        let Ok(used) = decoded else {
             at += 1;
             continue;
         };
+        given += 1;
+        let block = decoder.block();
         check(&block, header.sample_rate);
         // The first frame decoded is the one that decided whether SBR is decoded.
         if !decided {
@@ -69,10 +136,12 @@ fn raw(data: &[u8]) {
         return;
     };
     // With the top bit set, the low 5 bits give the length of an AudioSpecificConfig next.
+    let mut no_ps = false;
     let decoder = if pick & 0x80 != 0 {
         let (config, rest) = data.split_at(usize::from(pick & 0x1F).min(data.len()));
         data = rest;
         parse_audio_specific_config(config).ok().and_then(|c| {
+            no_ps = c.ps_extension && !c.ps;
             Some((
                 c.sample_rate,
                 Decoder::from_audio_specific_config(config).ok()?,
@@ -89,6 +158,8 @@ fn raw(data: &[u8]) {
     let Some((core, mut decoder)) = decoder else {
         return;
     };
+    let mut given = 0;
+    let mut shown = Shown::of(&decoder);
     for _ in 0..64 {
         let Some((&len, rest)) = data.split_first() else {
             break;
@@ -96,13 +167,18 @@ fn raw(data: &[u8]) {
         let (frame, rest) = rest.split_at(usize::from(len).min(rest.len()));
         let _ = extensions(core, decoder.configuration(), frame);
         let _ = Program::from_frame(frame);
-        if let Ok(block) = decoder.decode(frame) {
+        let decoded = decoder.decode(frame).is_ok();
+        shown.check(&decoder, decoded, given);
+        if decoded {
+            given += 1;
+            let block = decoder.block();
             check(&block, core);
             let channels = usize::from(block.channels);
             let sbr = block.sample_rate != core;
-            // A program's channels; with SBR, a single channel's may come as two.
+            // A program's channels; with SBR, a single channel's may come as two, unless the
+            // config says there's no parametric stereo.
             if let Some(program) = decoder.program() {
-                let two = sbr && program.channels() == 1 && channels == 2;
+                let two = sbr && !no_ps && program.channels() == 1 && channels == 2;
                 assert!(channels == program.channels() || two);
             }
         }

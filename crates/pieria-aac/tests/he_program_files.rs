@@ -250,3 +250,110 @@ fn a_program_in_a_frame_under_a_channel_configuration() {
         }
     }
 }
+
+/// A single channel element whose one band is noise of energy 510, which no spectrum holds
+/// within its bound, and a fill element that reads as SBR data, then the frame's end: a frame
+/// that reads whole and doesn't decode.
+fn loud(pair: bool) -> Vec<(u32, u32)> {
+    let mut f = vec![(u32::from(pair), 3), (0, 4)];
+    if pair {
+        f.push((0, 1));
+    }
+    for _ in 0..1 + usize::from(pair) {
+        f.extend([
+            (255, 8),
+            (0, 1),
+            (0, 2),
+            (0, 1),
+            (1, 6),
+            (0, 1),
+            (13, 4),
+            (1, 5),
+        ]);
+        f.extend([(511, 9), (0, 3)]);
+    }
+    f.extend([(6, 3), (2, 4), (0xD0, 8), (0, 8), (7, 3)]);
+    f
+}
+
+/// Decodes `frames` (header, payload) as ADTS, and checks each block's samples fill its shape:
+/// returns what each frame gave, its channels or the error.
+fn shapes(frames: &[Vec<u8>]) -> Vec<Result<u8, Error>> {
+    let mut decoder = Decoder::from_adts(&parse_adts(&frames[0]).unwrap()).unwrap();
+    frames
+        .iter()
+        .map(|f| {
+            decoder.decode_adts(f).map(|(b, _)| {
+                assert_eq!(b.samples.len(), b.len * usize::from(b.channels));
+                b.channels
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn a_deciding_frame_that_doesnt_decode_leaves_sbr_undecided() {
+    // Configuration 2, frame 0 a program of one single, a single too loud to decode and SBR
+    // data: SBR mustn't start for the single, nor the layout stay its.
+    let stereo = frames("at-he-stereo-48k-clicks");
+    let mut damaged: Vec<Vec<u8>> = stereo.iter().map(|(h, p)| adts(h, p, None)).collect();
+    let payload = [program(6, false, 0), bytes(&loud(false))].concat();
+    damaged[0] = adts(&stereo[0].0, &payload, None);
+    let got = shapes(&damaged);
+    assert!(matches!(got[0], Err(Error::Invalid { .. })), "{got:?}");
+    assert!(got[1..].iter().all(|r| matches!(r, Ok(2))), "{got:?}");
+    // Configuration 0 with a stereo program in every frame, frame 0 damaged the same way: the
+    // clean frames after it decode, rather than read as a change under SBR.
+    let mut damaged: Vec<Vec<u8>> = stereo
+        .iter()
+        .map(|(h, p)| adts(h, &[program(6, true, 0), p.clone()].concat(), Some(0)))
+        .collect();
+    damaged[0] = adts(&stereo[0].0, &payload, Some(0));
+    let got = shapes(&damaged);
+    assert!(matches!(got[0], Err(Error::Invalid { .. })), "{got:?}");
+    assert!(got[1..].iter().all(|r| matches!(r, Ok(2))), "{got:?}");
+    // A config's program of one single, frame 0 a program of a pair too loud to decode with
+    // SBR data: the mono file's frames after it decode as the config lays them out.
+    let mono = frames("at-he-mono-44k-chirp");
+    let mut d = Decoder::from_audio_specific_config(&config(2, 7, false)).unwrap();
+    let first = [program(7, true, 0), bytes(&loud(true))].concat();
+    assert!(matches!(d.decode(&first), Err(Error::Invalid { .. })));
+    for (_, payload) in &mono[1..] {
+        let b = d.decode(payload).unwrap();
+        assert_eq!((b.channels, b.len, b.samples.len()), (2, 2048, 4096));
+    }
+}
+
+#[test]
+fn raw_mono_frames_under_configuration_1_decode_on_through_programs() {
+    // Matroska's raw frames under configuration 1 with programs of their single in frames 0
+    // and 3: ffmpeg's samples are those without them. In ADTS, whose next header lays the
+    // frames out by the configuration again, ffmpeg's went wrong after it, so ADTS refuses.
+    for (name, rate, pair) in FILES.into_iter().filter(|f| !f.2) {
+        let config = bytes(&[(2, 5), (rate, 4), (1, 4), (0, 3)]);
+        let mut d = Decoder::from_audio_specific_config(&config).unwrap();
+        let mut out = Vec::new();
+        for (i, (_, payload)) in frames(name).iter().enumerate() {
+            let p = match i {
+                0 | 3 => [program(rate, pair, 0), payload.clone()].concat(),
+                _ => payload.clone(),
+            };
+            let b = d.decode(&p).unwrap();
+            interleave(&mut out, b.sample_rate, b.channels, b.len, b.samples);
+        }
+        let largest = against_ffmpeg(name, &out);
+        assert!(largest <= BOUND, "{name}: {largest}");
+        let adts_first: Vec<u8> = frames(name)
+            .iter()
+            .enumerate()
+            .flat_map(|(i, (h, p))| match i {
+                0 => adts(h, &[program(rate, pair, 0), p.clone()].concat(), None),
+                _ => adts(h, p, None),
+            })
+            .collect();
+        assert!(matches!(
+            decode_adts(&adts_first),
+            Err(Error::Unsupported { .. })
+        ));
+    }
+}

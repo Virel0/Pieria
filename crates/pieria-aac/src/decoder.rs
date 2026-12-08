@@ -85,6 +85,10 @@ pub struct Decoder {
     coupling: Vec<Coupling>,
     /// Whether a frame has decoded.
     given: bool,
+    /// Whether the frame being read brought a program configuration of its own.
+    framed: bool,
+    /// Whether frames come in ADTS, whose headers lay each frame out again.
+    adts: bool,
 }
 
 /// What a decoder does with the SBR data of a frame's fill elements
@@ -192,6 +196,7 @@ impl Decoder {
             self.keep_layout();
             self.use_configuration();
         }
+        self.adts = true;
         Ok((self.decode(payload)?, used))
     }
 
@@ -254,9 +259,6 @@ impl Decoder {
         if self.coupling_changed() {
             return Err(self.refuse("a change of a program with coupling channels"));
         }
-        if self.signal == Signal::FirstFrame {
-            self.decide()?;
-        }
         let rate = self.rate;
         for slot in &self.layout {
             let n = slot.element.channels();
@@ -282,6 +284,14 @@ impl Decoder {
                 at: 0,
                 what: "an AAC spectrum past 2^64",
             });
+        }
+        // SBR starts only once nothing else in the frame can fail, so a frame that doesn't
+        // decode leaves it as it was, with the layout.
+        if let Some(what) = self.adts_mono_program() {
+            return Err(self.refuse(what));
+        }
+        if self.signal == Signal::FirstFrame {
+            self.decide()?;
         }
         for ((ch, synth), out) in self
             .channels
@@ -328,6 +338,7 @@ impl Decoder {
         let rate = self.rate;
         let (mut next, mut filled, mut last) = (0usize, 0u64, None);
         let mut program_read = false;
+        self.framed = false;
         let mut coupled = 0u32;
         self.sbr_count = 0;
         loop {
@@ -357,6 +368,7 @@ impl Decoder {
                     }
                     self.frame_program(program);
                     program_read = true;
+                    self.framed = true;
                     continue;
                 }
                 6 => {
@@ -440,7 +452,7 @@ mod setup;
 use elements::{fill, read_pair};
 pub(crate) use elements::{skip_data, skip_fill};
 
-pub use setup::{Extensions, extensions};
+pub use setup::{Extensions, extensions, extensions_in};
 
 #[cfg(test)]
 mod tests;

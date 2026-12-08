@@ -55,6 +55,8 @@ impl Decoder {
             before: None,
             coupling: Vec::new(),
             given: false,
+            framed: false,
+            adts: false,
         };
         out.use_configuration();
         Ok(out)
@@ -180,17 +182,25 @@ impl Decoder {
 
     /// Whether the frame being decoded, with SBR decoded, changed the layout in a way SBR can't
     /// go on through, and why. ffmpeg's output went on unchanged through a program naming
-    /// the same kind of element, but for a mono core under a channel configuration, where the
-    /// next two frames went wrong (`docs/observations/aac-program-config.md`).
+    /// the same kind of element.
     pub(super) fn sbr_layout_change(&self) -> Option<&'static str> {
         let before = self.before.as_ref()?;
         let kinds = |slots: &[Slot]| slots.iter().map(|s| s.element).collect::<Vec<_>>();
-        if kinds(before.layout()) != kinds(&self.layout) || !self.coupling.is_empty() {
-            return Some("SBR with a program configuration that changes the channels");
-        }
-        let mono = matches!(self.sbr_core(), Ok(false));
-        (mono && self.configuration != 0)
-            .then_some("SBR with a program configuration in a mono stream's frame")
+        (kinds(before.layout()) != kinds(&self.layout) || !self.coupling.is_empty())
+            .then_some("SBR with a program configuration that changes the channels")
+    }
+
+    /// Why a frame with a program of its own can't be decoded with SBR as ffmpeg decodes it: in
+    /// ADTS under configuration 1, whose next header lays the frames out by the configuration
+    /// again, ffmpeg's output of a mono core went wrong for the next two frames
+    /// (`docs/observations/aac-program-config.md`). Raw frames, and ADTS frames without a
+    /// program, decode on.
+    pub(super) fn adts_mono_program(&self) -> Option<&'static str> {
+        let sbr =
+            self.with_sbr.is_some() || (self.signal == Signal::FirstFrame && self.sbr_count > 0);
+        let mono = sbr && matches!(self.sbr_core(), Ok(false));
+        (self.adts && self.framed && mono && self.configuration != 0)
+            .then_some("SBR with a program configuration in a frame of a mono ADTS stream")
     }
 
     /// Refuses this frame and every one after it, for `what`.
@@ -215,7 +225,21 @@ pub struct Extensions {
 /// or setup it doesn't read, which with configuration 0 includes a frame without its own
 /// program configuration.
 pub fn extensions(sample_rate: u32, configuration: u8, frame: &[u8]) -> Option<Extensions> {
+    extensions_in(None, sample_rate, configuration, frame)
+}
+
+/// [`extensions`] for a frame laid out by `program`, the program configuration of its
+/// stream's config, unless the frame brings its own.
+pub fn extensions_in(
+    program: Option<&Program>,
+    sample_rate: u32,
+    configuration: u8,
+    frame: &[u8],
+) -> Option<Extensions> {
     let mut decoder = Decoder::new(sample_rate, configuration).ok()?;
+    if let Some(program) = program {
+        decoder.set_program(program.clone());
+    }
     decoder.read_frame(&mut Bits::new(frame)).ok()?;
     let Some(fill) = decoder.sbr.get(..decoder.sbr_count).and_then(|f| f.first()) else {
         return Some(Extensions {

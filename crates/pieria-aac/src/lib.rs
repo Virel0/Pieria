@@ -46,6 +46,6 @@ pub mod tables;
 mod testing;
 mod tns;
 
-pub use decoder::{Decoder, Extensions, FRAME, extensions};
+pub use decoder::{Decoder, Extensions, FRAME, extensions, extensions_in};
 pub use pieria_core::audio::FloatBlock;
 pub use program::{Program, Speaker};

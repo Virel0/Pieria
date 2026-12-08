@@ -39,11 +39,15 @@ configuration, from the AudioSpecificConfig or from a frame, as ffmpeg decodes t
   ADTS stream's first frame decides with its own program. A later program that names the
   same kind of element lets SBR go on, as ffmpeg's output went on. Refused as unsupported,
   for a host to hand on: SBR under a program of more elements, and, once SBR is decoded, a
-  frame that decodes whole with a program that changes the kind of element. So is a program
-  in a frame of a mono core's stream under configuration 1, after which ffmpeg's samples went
-  wrong for two frames. A frame that doesn't decode is damage, stepped over,
-  whatever program it seems to hold, so the block size never disagrees with the layout. The
-  probe describes such streams as ffprobe does.
+  frame that decodes whole with a program that changes the kind of element. So is the frame
+  that brings a program in an ADTS stream of a mono core under configuration 1: ffmpeg's
+  samples went wrong for the frames after it, where the next header laid them out by the
+  configuration again. Raw frames, and ADTS frames without a program, decode on. SBR starts
+  only once nothing else in its first frame can fail: a frame that doesn't decode is damage,
+  stepped over with the layout and SBR as they were, whatever program it seems to hold, so the
+  block size never disagrees with the layout. The probe reads a config's first frame by the
+  config's program, and describes such streams as ffprobe does, but for parametric stereo
+  (`aac-he-signalling.md`).
 
 Why: Melete's jobs ran on ffmpeg, and its encoder writes a program for 2.1, quad, hexagonal,
 6.1, 7.1 (wide) and octagonal, in MP4 and Matroska configs and in the first ADTS frame, so

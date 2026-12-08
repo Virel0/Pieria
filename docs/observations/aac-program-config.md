@@ -140,7 +140,11 @@ A program in frame 3 of the ADTS stream with its channel configuration gave the 
 for the stereo file. For the two mono files it didn't. In the mono file the right channel alone
 differed, by up to 0.6, in the two frames ffmpeg gave after it. In the HE-AACv2 file the
 samples differed by up to 0.6 in those two frames, and the difference fell to 6e-9 over the
-next five.
+next five. With the program in frame 0 alone, the mono file's samples differed by up to 1e-5
+in frames 1 and 2, and the HE-AACv2 file's by up to 0.1 in frames 2 and 3. The same frames as
+Matroska's raw frames under configuration 1, with the program in frame 0 or frame 3, gave
+the same samples as without it: the difference comes with ADTS, whose next header lays the
+frames out by the configuration again.
 
 With a silent single before the stereo file's pair, under a program listing both, ffmpeg gave
 three channels a frame. With the stereo file's frames under a stereo program, then the mono

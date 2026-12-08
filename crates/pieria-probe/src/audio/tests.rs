@@ -121,3 +121,18 @@ fn a_program_without_channels_leaves_them_to_the_container() {
     let a = aac_details(&[0x11, 0x80, 0x04, 0xC0, 0x00, 0x00, 0x00, 0x00], &[]).unwrap();
     assert_eq!(a.channels, None);
 }
+
+#[test]
+fn a_configs_program_lays_out_the_first_frame_it_reads() {
+    // AudioToolbox's mono HE-AAC frames behind AAC LC's config at 22050 Hz, configuration 0,
+    // with a program of one single: the first frame, read by that program, shows SBR without
+    // parametric stereo, so HE-AAC, as in ADTS and behind object type 5.
+    let mono = frames("at-he-mono-44k-chirp.aac");
+    let raw: Vec<&[u8]> = mono.iter().map(|f| &f[7..]).collect();
+    let config = [0x13, 0x80, 0x05, 0xC4, 0x00, 0x00, 0x00, 0x00];
+    let a = aac_details(&config, &raw).unwrap();
+    assert_eq!(
+        (a.profile, a.sample_rate, a.channels),
+        (Some(AudioProfile::HeAac), Some(44_100), Some(2))
+    );
+}

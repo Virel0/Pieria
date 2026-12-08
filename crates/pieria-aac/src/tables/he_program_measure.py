@@ -69,6 +69,12 @@ def config(object_type, rate, prog, sbr_rate=None):
     return x.bytes()
 
 
+def plain(rate, core):
+    """An AudioSpecificConfig of AAC LC with channel configuration `core`, saying nothing of
+    SBR."""
+    return Bits().put(2, 5).put(rate, 4).put(core, 4).put(0, 3).bytes()
+
+
 def forms():
     """Each file with a program in each form, against the file without one."""
     for name, path, prog, rate, core in FILES:
@@ -94,7 +100,18 @@ def forms():
                          for i, (h, p) in enumerate(frames)], 0), ".aac"),
                 ("ADTS with its configuration, the program in frame 3",
                  rejoin([(h, with_program(p, prog) if i == 3 else p)
-                         for i, (h, p) in enumerate(frames)]), ".aac")):
+                         for i, (h, p) in enumerate(frames)]), ".aac"),
+                ("ADTS with its configuration, the program in frame 0",
+                 rejoin([(h, with_program(p, prog) if i == 0 else p)
+                         for i, (h, p) in enumerate(frames)]), ".aac"),
+                ("Matroska, its configuration, the program in frame 0",
+                 mka(plain(rate, core), [with_program(p, prog) if i == 0 else p
+                                         for i, p in enumerate(payloads)],
+                     probe.RATES[rate], core), ".mka"),
+                ("Matroska, its configuration, the program in frame 3",
+                 mka(plain(rate, core), [with_program(p, prog) if i == 3 else p
+                                         for i, p in enumerate(payloads)],
+                     probe.RATES[rate], core), ".mka")):
             got, shape = decoded(data, suffix)
             diffs = per_frame(got, want, len(frames))
             same = all(float(d) == 0 for d in diffs) and len(got) == len(want)
