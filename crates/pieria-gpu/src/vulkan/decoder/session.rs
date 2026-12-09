@@ -11,7 +11,7 @@ use pieria_headers::h264::{Pps, Sps};
 
 use super::objects::{BufferUse, Owned};
 use super::parameter_sets::StdSets;
-use super::{BITSTREAMS, Bitstream, COMMANDS, Commands, NV12, READBACKS, Session};
+use super::{BITSTREAMS, Bitstream, COMMANDS, Commands, READBACKS, Session};
 use crate::decode::{DecodeError, Job, PPS_IDS, SPS_IDS};
 
 /// How long Pieria waits for the GPU to finish one submission before deciding it has stopped.
@@ -27,11 +27,12 @@ const MACROBLOCK_BYTES: u64 = 400;
 /// Room for a picture's headers beyond its macroblocks.
 const PICTURE_HEADROOM: u64 = 64 * 1024;
 
-/// The session parameters, and the parameter sets they hold, by ID.
+/// The session parameters, and the parameter sets they hold, by ID: H.264's, or H.265's.
 pub(crate) struct Parameters {
     pub(super) handle: vk::VideoSessionParametersKHR,
     sps: Vec<Option<Arc<Sps>>>,
     pps: Vec<Option<Arc<Pps>>>,
+    pub(super) hevc: super::h265::HeldSets,
     updates: u32,
 }
 
@@ -41,6 +42,7 @@ impl Default for Parameters {
             handle: vk::VideoSessionParametersKHR::null(),
             sps: vec![None; SPS_IDS],
             pps: vec![None; PPS_IDS],
+            hevc: super::h265::HeldSets::default(),
             updates: 0,
         }
     }
@@ -48,13 +50,13 @@ impl Default for Parameters {
 
 /// Whether a parameter set the session holds is the one a picture needs.
 #[derive(PartialEq, Eq)]
-enum Held {
+pub(super) enum Held {
     Same,
     Missing,
     Changed,
 }
 
-fn held<T: PartialEq>(kept: Option<&Option<Arc<T>>>, wanted: &Arc<T>) -> Held {
+pub(super) fn held<T: PartialEq>(kept: Option<&Option<Arc<T>>>, wanted: &Arc<T>) -> Held {
     match kept {
         Some(Some(k)) if Arc::ptr_eq(k, wanted) || **k == **wanted => Held::Same,
         Some(Some(_)) => Held::Changed,
@@ -98,24 +100,26 @@ impl Session {
         let family = self.queues.decode_family;
         let (slots, references) = (self.format.slots, self.format.references);
         let mut session = vk::VideoSessionKHR::null();
+        let picture_format = self.profile.picture_format();
         let result = self.profile.with(|profile, _| {
             let info = vk::VideoSessionCreateInfoKHR {
                 queue_family_index: family,
                 p_video_profile: profile,
-                picture_format: NV12,
+                picture_format,
                 max_coded_extent: vk::Extent2D { width, height },
-                reference_picture_format: NV12,
+                reference_picture_format: picture_format,
                 max_dpb_slots: u32::from(slots),
                 max_active_reference_pictures: u32::from(references),
                 p_std_header_version: std_header,
                 ..Default::default()
             };
             // SAFETY: the family is the decode family the device was created with, which
-            // offers H.264 decoding (VUID-vkCreateVideoSessionKHR-pCreateInfo-04876). The
+            // offers the codec's decoding (VUID-vkCreateVideoSessionKHR-pCreateInfo-04876). The
             // profile is one the driver gave capabilities for, and the probe kept the extent
-            // within its smallest and largest, the slots and references within its maxima, NV12
-            // among the formats it offers, and the header named as it named it, at a version no
-            // newer (VUID-VkVideoSessionCreateInfoKHR-pStdHeaderVersion-07190). No allocator.
+            // within its smallest and largest, the slots and references within its maxima, the
+            // picture format among the formats it offers, and the header named as it named it,
+            // at a version no newer (VUID-VkVideoSessionCreateInfoKHR-pStdHeaderVersion-07190).
+            // No allocator.
             unsafe { create(device, &info, ptr::null(), &mut session) }
         });
         check(result, "vkCreateVideoSessionKHR")?;
@@ -205,9 +209,10 @@ impl Session {
             self.output = Some((image, views));
         }
         let [width, height] = self.caps.extent.map(u64::from);
+        let bytes = self.profile.sample_bytes();
         for _ in 0..READBACKS {
             let (mapped, memory) =
-                self.mapped_buffer(width * height * 3 / 2, BufferUse::Readback)?;
+                self.mapped_buffer(width * height * 3 / 2 * bytes, BufferUse::Readback)?;
             self.own(Owned::Memory(memory));
             self.own(Owned::Buffer(mapped.buffer));
             self.readbacks.push(mapped);
@@ -308,6 +313,27 @@ impl Session {
     /// Makes new session parameters holding every set held so far, after the GPU is done with
     /// the old ones, and destroys those.
     fn new_parameters(&mut self) -> Result<(), DecodeError> {
+        let sps: Vec<&Sps> = self.parameters.sps.iter().flatten().map(|s| &**s).collect();
+        let pps: Vec<&Pps> = self.parameters.pps.iter().flatten().map(|p| &**p).collect();
+        let sets = StdSets::new(&sps, &pps);
+        let add = vk::VideoDecodeH264SessionParametersAddInfoKHR::default()
+            .std_sp_ss(&sets.sps)
+            .std_pp_ss(&sets.pps);
+        let mut h264 = vk::VideoDecodeH264SessionParametersCreateInfoKHR::default()
+            .max_std_sps_count(SPS_IDS as u32)
+            .max_std_pps_count(PPS_IDS as u32)
+            .parameters_add_info(&add);
+        // Every array the sets point to lives in `sets` until the call returns.
+        self.replace_parameters(&mut h264)
+    }
+
+    /// Destroys the session parameters, once the GPU is done with them, and makes new ones
+    /// from `codec`: the codec's creation structure, holding every set they are to hold, each
+    /// with a distinct ID within its counts, every array it points to alive until this returns.
+    pub(super) fn replace_parameters<T: vk::ExtendsVideoSessionParametersCreateInfoKHR>(
+        &mut self,
+        codec: &mut T,
+    ) -> Result<(), DecodeError> {
         let old = self.parameters.handle;
         if old != vk::VideoSessionParametersKHR::null() {
             self.wait_for(self.submitted)?;
@@ -322,26 +348,17 @@ impl Session {
                 );
             }
         }
-        let sps: Vec<&Sps> = self.parameters.sps.iter().flatten().map(|s| &**s).collect();
-        let pps: Vec<&Pps> = self.parameters.pps.iter().flatten().map(|p| &**p).collect();
-        let sets = StdSets::new(&sps, &pps);
-        let add = vk::VideoDecodeH264SessionParametersAddInfoKHR::default()
-            .std_sp_ss(&sets.sps)
-            .std_pp_ss(&sets.pps);
-        let mut h264 = vk::VideoDecodeH264SessionParametersCreateInfoKHR::default()
-            .max_std_sps_count(SPS_IDS as u32)
-            .max_std_pps_count(PPS_IDS as u32)
-            .parameters_add_info(&add);
         let info = vk::VideoSessionParametersCreateInfoKHR::default()
             .video_session(self.session)
-            .push_next(&mut h264);
+            .push_next(codec);
         let create = self.video.fp().create_video_session_parameters_khr;
         let mut parameters = vk::VideoSessionParametersKHR::null();
-        // SAFETY: the session is this device's H.264 decode session, so the H.264 decode
-        // parameters structure is the one to chain (VUID-VkVideoSessionParametersCreateInfoKHR-
-        // videoSession-07206). Each set has a distinct ID (they come from tables indexed by ID),
-        // within the counts given; every array the sets point to lives in `sets` until the call
-        // returns. No template, no allocator.
+        // SAFETY: the session is this device's decode session for the codec whose creation
+        // structure is chained, as the caller gives it, so it is the one to chain
+        // (VUID-VkVideoSessionParametersCreateInfoKHR-videoSession-07206). Each set has a
+        // distinct ID (they come from tables indexed by ID), within the counts given; every
+        // array the sets point to lives until the call returns, as the caller promises. No
+        // template, no allocator.
         let result = unsafe { create(self.device.handle(), &info, ptr::null(), &mut parameters) };
         check(result, "vkCreateVideoSessionParametersKHR")?;
         self.parameters.handle = parameters;
@@ -355,16 +372,28 @@ impl Session {
         let mut add = vk::VideoDecodeH264SessionParametersAddInfoKHR::default()
             .std_sp_ss(&sets.sps)
             .std_pp_ss(&sets.pps);
+        // The arrays the sets point to live in `sets` until the call returns.
+        self.add_to_parameters(&mut add)
+    }
+
+    /// Adds to the session parameters the sets `add` holds: the codec's add structure, each set
+    /// with an ID the parameters don't hold yet, within the counts they were made for, every
+    /// array it points to alive until this returns.
+    pub(super) fn add_to_parameters<T: vk::ExtendsVideoSessionParametersUpdateInfoKHR>(
+        &mut self,
+        add: &mut T,
+    ) -> Result<(), DecodeError> {
         self.parameters.updates = self.parameters.updates.saturating_add(1);
         let info = vk::VideoSessionParametersUpdateInfoKHR::default()
             .update_sequence_count(self.parameters.updates)
-            .push_next(&mut add);
+            .push_next(add);
         let update = self.video.fp().update_video_session_parameters_khr;
         // SAFETY: parameters of this device, which no command buffer is being recorded with
         // (recording is done before this is called). The sequence count is one more than the
         // last (VUID-vkUpdateVideoSessionParametersKHR-pUpdateInfo-07215), and each set's ID is
-        // one the parameters don't hold (-07216 and -07218), within the counts they were made
-        // for. The arrays the sets point to live in `sets` until the call returns.
+        // one the parameters don't hold (-07216 and -07218, and H.265's -07220 to -07222),
+        // within the counts they were made for, as the caller promises. The arrays the sets
+        // point to live until the call returns.
         let result = unsafe { update(self.device.handle(), self.parameters.handle, &info) };
         check(result, "vkUpdateVideoSessionParametersKHR")
     }

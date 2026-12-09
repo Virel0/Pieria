@@ -1,9 +1,12 @@
 use super::*;
+use crate::decode::Codec;
 
 fn format() -> Format {
     Format {
+        codec: Codec::H264,
         profile_idc: 100,
         level_idc: 40,
+        bit_depth: 8,
         coded_extent: [1920, 1088],
         crop: [0, 0, 1920, 1080],
         interlaced: false,
@@ -129,26 +132,30 @@ fn copies_on_a_queue_beside_the_decoder() {
     let h264 = vk::VideoCodecOperationFlagsKHR::DECODE_H264.as_raw();
     let graphics = vk::QueueFlags::GRAPHICS.as_raw() | vk::QueueFlags::TRANSFER.as_raw();
     let transfer = vk::QueueFlags::TRANSFER.as_raw();
+    let op = vk::VideoCodecOperationFlagsKHR::DECODE_H264;
     // A transfer-only family that copies parts of images is preferred.
     let families = [
         (graphics, 0, 16, true),
         (transfer, 0, 2, true),
         (decode, h264, 1, true),
     ];
-    assert_eq!(choose_families(&families), Some((2, 1)));
+    assert_eq!(choose_families(&families, op), Some((2, 1)));
     // One that copies only whole images isn't.
     let families = [
         (graphics, 0, 16, true),
         (transfer, 0, 2, false),
         (decode, h264, 1, true),
     ];
-    assert_eq!(choose_families(&families), Some((2, 0)));
+    assert_eq!(choose_families(&families, op), Some((2, 0)));
     // With nothing else, the decode family copies, if it can.
-    assert_eq!(choose_families(&[(decode, h264, 1, true)]), Some((0, 0)));
-    assert_eq!(choose_families(&[(decode, h264, 1, false)]), None);
+    assert_eq!(
+        choose_families(&[(decode, h264, 1, true)], op),
+        Some((0, 0))
+    );
+    assert_eq!(choose_families(&[(decode, h264, 1, false)], op), None);
     // No family decodes H.264.
     assert_eq!(
-        choose_families(&[(graphics, 0, 1, true), (decode, 0, 1, true)]),
+        choose_families(&[(graphics, 0, 1, true), (decode, 0, 1, true)], op),
         None
     );
 }

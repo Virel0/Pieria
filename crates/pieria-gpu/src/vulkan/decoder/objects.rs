@@ -6,7 +6,7 @@ use std::ptr;
 
 use ash::vk;
 
-use super::{NV12, Session};
+use super::Session;
 use crate::decode::DecodeError;
 use crate::vulkan::encoder::memory::memory_type;
 
@@ -212,8 +212,9 @@ impl Session {
         Ok(pointer.cast::<u8>())
     }
 
-    /// An NV12 image of the decoder's size with `layers` layers for `usage`, in device memory,
-    /// shared between the decode and copy queues where they differ.
+    /// An image of the decoder's size and picture format (NV12 or P010) with `layers` layers
+    /// for `usage`, in device memory, shared between the decode and copy queues where they
+    /// differ.
     pub(super) fn image(
         &mut self,
         layers: u32,
@@ -223,10 +224,11 @@ impl Session {
         let families = [self.queues.decode_family, self.queues.copy_family];
         let concurrent = families[0] != families[1];
         let device = &self.device;
+        let format = self.profile.picture_format();
         let image = self.profile.with(|_, list| {
             let mut info = vk::ImageCreateInfo::default()
                 .image_type(vk::ImageType::TYPE_2D)
-                .format(NV12)
+                .format(format)
                 .extent(vk::Extent3D {
                     width,
                     height,
@@ -244,8 +246,8 @@ impl Session {
                     .sharing_mode(vk::SharingMode::CONCURRENT)
                     .queue_family_indices(&families);
             }
-            // SAFETY: NV12 with optimal tiling is a format the driver offered for these video
-            // usages with this profile, which the profile list chained here names
+            // SAFETY: the picture format with optimal tiling is one the driver offered for these
+            // video usages with this profile, which the profile list chained here names
             // (VUID-VkImageCreateInfo-usage-04815), and allows copying from; the extent is
             // within the decoder's sizes; concurrent sharing names two distinct families the
             // device was created with (VUID-VkImageCreateInfo-sharingMode-01420). No allocator.
@@ -267,7 +269,7 @@ impl Session {
         Ok(image)
     }
 
-    /// A 2D view of one layer of an NV12 image, all planes.
+    /// A 2D view of one layer of a picture image, all planes.
     pub(super) fn view(
         &mut self,
         image: vk::Image,
@@ -276,7 +278,7 @@ impl Session {
         let info = vk::ImageViewCreateInfo::default()
             .image(image)
             .view_type(vk::ImageViewType::TYPE_2D)
-            .format(NV12)
+            .format(self.profile.picture_format())
             .subresource_range(vk::ImageSubresourceRange {
                 aspect_mask: vk::ImageAspectFlags::COLOR,
                 base_mip_level: 0,

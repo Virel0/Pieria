@@ -10,104 +10,133 @@
 use std::ptr;
 
 use ash::vk;
-use ash::vk::native as std_video;
 
 use super::Session;
-use crate::decode::{Format, Job, ReferenceInfo};
+use crate::decode::{DecodeError, Format};
 
-/// The bits of a flags structure with every flag clear.
-fn clear<const N: usize>() -> std_video::__BindgenBitfieldUnit<[u8; N]> {
-    std_video::__BindgenBitfieldUnit::new([0; N])
-}
-
-/// The `FrameNum` a reference is described with, for a picture whose `frame_num` is `current`:
-/// a short-term reference's FrameNumWrap (8.2.4.1) plus MaxFrameNum, which is its `FrameNum`
-/// where that is above `current`, and its `FrameNum` plus MaxFrameNum elsewhere. NVIDIA's driver
-/// (580) ordered P slices' initial lists by the `FrameNum` it was given, without wrapping it
-/// past MaxFrameNum, so once `frame_num` wrapped the lists came out in the wrong order; these
-/// numbers order them right, and wrapping them as 8.2.4.1 does gives each reference's
-/// FrameNumWrap again (docs/observations/vulkan-h264-decode.md). A long-term reference keeps its
-/// `LongTermFrameIdx`, and where MaxFrameNum is 65,536 the number wouldn't fit 16 bits, so it
-/// stays `FrameNum`.
-pub(super) fn std_frame_num(info: &ReferenceInfo, current: u16, max_frame_num: u32) -> u16 {
-    if info.long_term || info.frame_num > current {
-        return info.frame_num;
-    }
-    u16::try_from(u32::from(info.frame_num) + max_frame_num).unwrap_or(info.frame_num)
-}
-
-/// A stored frame as `StdVideoDecodeH264ReferenceInfo` describes it, with `frame_num` as its
-/// `FrameNum`: both field flags clear, which names a frame. A frame inferred for a gap is
-/// described as one, unless `filled`: then its slot holds the last reference picture before the
-/// gap ([`Session::conceal`]), and it is described as that picture, as ffmpeg's decoder treats
-/// such frames (docs/observations/vulkan-h264-decode.md).
-fn std_reference(
-    info: &ReferenceInfo,
-    frame_num: u16,
-    filled: bool,
-) -> std_video::StdVideoDecodeH264ReferenceInfo {
-    let mut flags = std_video::StdVideoDecodeH264ReferenceInfoFlags {
-        _bitfield_align_1: [],
-        _bitfield_1: clear(),
-        __bindgen_padding_0: [0; 3],
-    };
-    flags.set_used_for_long_term_reference(u32::from(info.long_term));
-    flags.set_is_non_existing(u32::from(info.non_existing && !filled));
-    std_video::StdVideoDecodeH264ReferenceInfo {
-        flags,
-        FrameNum: frame_num,
-        reserved: 0,
-        PicOrderCnt: info.order,
-    }
-}
-
-/// The picture being decoded as `StdVideoDecodeH264PictureInfo` describes it: a frame.
-fn std_picture(job: &Job) -> std_video::StdVideoDecodeH264PictureInfo {
-    let p = &job.picture;
-    let mut flags = std_video::StdVideoDecodeH264PictureInfoFlags {
-        _bitfield_align_1: [],
-        _bitfield_1: clear(),
-        __bindgen_padding_0: [0; 3],
-    };
-    flags.set_is_intra(u32::from(p.intra));
-    flags.set_IdrPicFlag(u32::from(p.idr));
-    flags.set_is_reference(u32::from(p.reference));
-    std_video::StdVideoDecodeH264PictureInfo {
-        flags,
-        seq_parameter_set_id: p.sps_id,
-        pic_parameter_set_id: p.pps_id,
-        reserved1: 0,
-        reserved2: 0,
-        frame_num: p.frame_num,
-        idr_pic_id: p.idr_pic_id,
-        PicOrderCnt: p.order,
-    }
-}
-
-/// Every structure one decode names, each at an address that doesn't move: in a box, or in a
-/// vector filled before any pointer to it is taken and never changed after. The pointers
-/// between them are raw, so the `'static` lifetimes claim nothing; the box is kept until the
-/// GPU is done with the command buffer that names them.
-pub(super) struct Recorded {
-    std_picture: std_video::StdVideoDecodeH264PictureInfo,
-    slice_offsets: Vec<u32>,
-    /// The picture to decode into's slot, then each reference's.
-    std_slots: Vec<std_video::StdVideoDecodeH264ReferenceInfo>,
+/// The structures of one decode that every codec has: the pictures of the slots, each slot's
+/// description, the slots the coding scope binds, the scope's beginning and the decode. Every
+/// address they point to doesn't move: the vectors are filled before any pointer to them is
+/// taken and never changed after, and the codec's structures they point to are in a box. The
+/// pointers are raw, so the `'static` lifetimes claim nothing; the whole is kept until the GPU
+/// is done with the command buffer that names them.
+pub(super) struct Scope {
     resources: Vec<vk::VideoPictureResourceInfoKHR<'static>>,
-    dpb_infos: Vec<vk::VideoDecodeH264DpbSlotInfoKHR<'static>>,
     slots: Vec<vk::VideoReferenceSlotInfoKHR<'static>>,
     /// What the coding scope binds: each reference in its slot, then the picture to decode
     /// into, without one (-1).
     bound: Vec<vk::VideoReferenceSlotInfoKHR<'static>>,
-    picture_info: vk::VideoDecodeH264PictureInfoKHR<'static>,
     begin: vk::VideoBeginCodingInfoKHR<'static>,
     decode: vk::VideoDecodeInfoKHR<'static>,
+}
+
+/// What a decode's [`Scope`] is made from, besides the session.
+pub(super) struct ScopeParts<'a> {
+    /// The coded size of the pictures.
+    pub(super) format: &'a Format,
+    /// The slot decoded into, then each reference's.
+    pub(super) slots: &'a [u8],
+    /// The codec's description of each slot of `slots`, in the same order: a DPB slot
+    /// information structure, which must not move while the scope is kept.
+    pub(super) dpb_infos: &'a [*const std::ffi::c_void],
+    /// The codec's picture information structure, likewise.
+    pub(super) picture: *const std::ffi::c_void,
+    /// The buffer holding the picture's slices, and how many bytes of it to decode.
+    pub(super) source: vk::Buffer,
+    pub(super) range: u64,
+}
+
+impl Scope {
+    /// The structures of the decode `parts` describe.
+    pub(super) fn new(session: &Session, parts: &ScopeParts<'_>) -> Self {
+        let format = parts.format;
+        let mut s = Self {
+            resources: parts
+                .slots
+                .iter()
+                .map(|&slot| session.resource(slot, format, false))
+                .collect(),
+            slots: Vec::new(),
+            bound: Vec::new(),
+            begin: vk::VideoBeginCodingInfoKHR::default(),
+            decode: vk::VideoDecodeInfoKHR::default(),
+        };
+        s.slots = s
+            .resources
+            .iter()
+            .zip(parts.dpb_infos)
+            .zip(parts.slots)
+            .map(|((resource, &dpb), &slot)| vk::VideoReferenceSlotInfoKHR {
+                p_next: dpb,
+                slot_index: i32::from(slot),
+                p_picture_resource: resource,
+                ..Default::default()
+            })
+            .collect();
+        // The references, then the picture to decode into, which isn't in its slot yet.
+        let mut bound: Vec<_> = s
+            .slots
+            .iter()
+            .skip(1)
+            .map(|r| vk::VideoReferenceSlotInfoKHR {
+                p_next: ptr::null(),
+                ..*r
+            })
+            .collect();
+        bound.extend(
+            s.resources
+                .first()
+                .map(|resource| vk::VideoReferenceSlotInfoKHR {
+                    slot_index: -1,
+                    p_picture_resource: resource,
+                    ..Default::default()
+                }),
+        );
+        s.bound = bound;
+        s.begin = vk::VideoBeginCodingInfoKHR {
+            video_session: session.session,
+            video_session_parameters: session.parameters.handle,
+            reference_slot_count: u32::try_from(s.bound.len()).unwrap_or(0),
+            p_reference_slots: s.bound.as_ptr(),
+            ..Default::default()
+        };
+        let references = s.slots.get(1..).unwrap_or(&[]);
+        let target = parts.slots.first().copied().unwrap_or(0);
+        s.decode = vk::VideoDecodeInfoKHR {
+            p_next: parts.picture,
+            src_buffer: parts.source,
+            src_buffer_offset: 0,
+            src_buffer_range: parts.range,
+            dst_picture_resource: session.resource(target, format, true),
+            p_setup_reference_slot: s.slots.first().map_or(ptr::null(), ptr::from_ref),
+            reference_slot_count: u32::try_from(references.len()).unwrap_or(0),
+            p_reference_slots: references.as_ptr(),
+            ..Default::default()
+        };
+        s
+    }
+}
+
+/// Every structure one decode names, kept until the GPU is done with its command buffer.
+pub(crate) enum Recorded {
+    H264(Box<super::h264::Recorded>),
+    H265(Box<super::h265::Recorded>),
+}
+
+impl Recorded {
+    /// The scope to record.
+    fn scope(&self) -> Option<&Scope> {
+        match self {
+            Self::H264(r) => r.scope(),
+            Self::H265(r) => r.scope(),
+        }
+    }
 }
 
 impl Session {
     /// The picture in layer `slot` of the DPB image, or of the image decoded into when they
     /// are distinct, at the coded size of `format`.
-    fn resource(
+    pub(super) fn resource(
         &self,
         slot: u8,
         format: &Format,
@@ -124,123 +153,61 @@ impl Session {
             ..Default::default()
         }
     }
-
-    /// The structures that decode `job` from `range` bytes of `source`.
-    fn recorded(&self, job: &Job, source: vk::Buffer, range: u64) -> Box<Recorded> {
-        let format = &job.format;
-        let max_frame_num = 1u32 << (u32::from(job.sps.log2_max_frame_num_minus4) + 4);
-        let current = job.picture.frame_num;
-        let setup = std_reference(&job.setup, job.setup.frame_num, self.caps.conceal);
-        let references = job.references.iter().map(|r| {
-            let frame_num = std_frame_num(&r.info, current, max_frame_num);
-            std_reference(&r.info, frame_num, self.caps.conceal)
-        });
-        let slots: Vec<u8> = std::iter::once(job.slot)
-            .chain(job.references.iter().map(|r| r.slot))
-            .collect();
-        let mut r = Box::new(Recorded {
-            std_picture: std_picture(job),
-            slice_offsets: job.slice_offsets.clone(),
-            std_slots: std::iter::once(setup).chain(references).collect(),
-            resources: slots
-                .iter()
-                .map(|&slot| self.resource(slot, format, false))
-                .collect(),
-            dpb_infos: Vec::new(),
-            slots: Vec::new(),
-            bound: Vec::new(),
-            picture_info: vk::VideoDecodeH264PictureInfoKHR::default(),
-            begin: vk::VideoBeginCodingInfoKHR::default(),
-            decode: vk::VideoDecodeInfoKHR::default(),
-        });
-        r.dpb_infos = r
-            .std_slots
-            .iter()
-            .map(|s| vk::VideoDecodeH264DpbSlotInfoKHR {
-                p_std_reference_info: s,
-                ..Default::default()
-            })
-            .collect();
-        r.slots = r
-            .resources
-            .iter()
-            .zip(&r.dpb_infos)
-            .zip(&slots)
-            .map(|((resource, dpb), &slot)| vk::VideoReferenceSlotInfoKHR {
-                p_next: ptr::from_ref(dpb).cast(),
-                slot_index: i32::from(slot),
-                p_picture_resource: resource,
-                ..Default::default()
-            })
-            .collect();
-        // The references, then the picture to decode into, which isn't in its slot yet.
-        let mut bound: Vec<_> = r
-            .slots
-            .iter()
-            .skip(1)
-            .map(|s| vk::VideoReferenceSlotInfoKHR {
-                p_next: ptr::null(),
-                ..*s
-            })
-            .collect();
-        bound.extend(
-            r.resources
-                .first()
-                .map(|resource| vk::VideoReferenceSlotInfoKHR {
-                    slot_index: -1,
-                    p_picture_resource: resource,
-                    ..Default::default()
-                }),
-        );
-        r.bound = bound;
-        r.picture_info = vk::VideoDecodeH264PictureInfoKHR {
-            p_std_picture_info: &r.std_picture,
-            slice_count: u32::try_from(r.slice_offsets.len()).unwrap_or(0),
-            p_slice_offsets: r.slice_offsets.as_ptr(),
-            ..Default::default()
-        };
-        r.begin = vk::VideoBeginCodingInfoKHR {
-            video_session: self.session,
-            video_session_parameters: self.parameters.handle,
-            reference_slot_count: u32::try_from(r.bound.len()).unwrap_or(0),
-            p_reference_slots: r.bound.as_ptr(),
-            ..Default::default()
-        };
-        let references = r.slots.get(1..).unwrap_or(&[]);
-        r.decode = vk::VideoDecodeInfoKHR {
-            p_next: ptr::from_ref(&r.picture_info).cast(),
-            src_buffer: source,
-            src_buffer_offset: 0,
-            src_buffer_range: range,
-            dst_picture_resource: self.resource(job.slot, format, true),
-            p_setup_reference_slot: r.slots.first().map_or(ptr::null(), ptr::from_ref),
-            reference_slot_count: u32::try_from(references.len()).unwrap_or(0),
-            p_reference_slots: references.as_ptr(),
-            ..Default::default()
-        };
-        r
-    }
 }
 
-/// Records the video coding scope that decodes `job` from `range` bytes of `source`, and gives
-/// the structures it names, to keep until the GPU is done with `buffer`.
-pub(super) fn record(
+/// Checks a picture's slot and its references' against the session: each below its slots,
+/// distinct, no more than its active references.
+pub(super) fn check_slots(
     session: &Session,
-    buffer: vk::CommandBuffer,
-    job: &Job,
-    source: vk::Buffer,
-    range: u64,
-) -> Box<Recorded> {
-    let r = session.recorded(job, source, range);
+    slot: u8,
+    references: &[u8],
+) -> Result<(), DecodeError> {
+    let slots = session.format.slots;
+    let distinct = references
+        .iter()
+        .enumerate()
+        .all(|(i, r)| *r != slot && !references.get(..i).unwrap_or(&[]).contains(r));
+    if slot >= slots
+        || references.iter().any(|&r| r >= slots)
+        || !distinct
+        || references.len() > usize::from(session.format.references)
+    {
+        return Err(DecodeError::Internal(
+            "a picture's slots past the session's",
+        ));
+    }
+    Ok(())
+}
+
+/// Checks slice offsets rise and lie inside a bitstream of `length` bytes, each before a
+/// start code and some bytes of a slice.
+pub(super) fn check_offsets(offsets: &[u32], length: usize) -> Result<(), DecodeError> {
+    let rising = offsets.windows(2).all(|w| w.first() < w.get(1));
+    let inside = offsets
+        .iter()
+        .all(|&o| usize::try_from(o).is_ok_and(|o| o.saturating_add(3) < length));
+    if offsets.is_empty() || !rising || !inside {
+        return Err(DecodeError::Internal("slice offsets past the bitstream"));
+    }
+    Ok(())
+}
+
+/// Records the video coding scope that decodes a picture, as `recorded` describes it; the
+/// caller keeps `recorded` until the GPU is done with `buffer`.
+pub(super) fn record(session: &Session, buffer: vk::CommandBuffer, recorded: &Recorded) {
+    let Some(r) = recorded.scope() else {
+        return;
+    };
     let f = session.video.fp();
-    // SAFETY: `buffer` is recording on the decode family, which supports H.264 decoding, as the
-    // session was created for (VUID-vkCmdBeginVideoCodingKHR-commandBuffer-07231), outside any
-    // coding scope. The parameters belong to the session and hold the picture's SPS and PPS.
-    // The bound pictures are distinct layers of the DPB image, in the DPB layout, no larger
-    // than the session's size; each reference is bound to the slot the stream's buffer keeps
-    // it in, distinct slots below the session's count, no more than its active references;
-    // the picture to decode into is bound without a slot (-1). Every structure is in `r`, which
-    // the caller keeps until the GPU is done with the command buffer.
+    // SAFETY: `buffer` is recording on the decode family, which supports the codec's decoding,
+    // as the session was created for (VUID-vkCmdBeginVideoCodingKHR-commandBuffer-07231),
+    // outside any coding scope. The parameters belong to the session and hold the picture's
+    // parameter sets. The bound pictures are distinct layers of the DPB image, in the DPB
+    // layout, no larger than the session's size; each reference is bound to the slot the
+    // stream's buffer keeps it in, distinct slots below the session's count, no more than its
+    // active references (`Picture::check`); the picture to decode into is bound without a slot
+    // (-1). Every structure is in `recorded`, which the caller keeps until the GPU is done with
+    // the command buffer.
     unsafe { (f.cmd_begin_video_coding_khr)(buffer, &r.begin) };
     if !session.started {
         let control =
@@ -253,20 +220,20 @@ pub(super) fn record(
     // SAFETY: inside the coding scope. The source is a decode source buffer for the profile,
     // the range from offset 0 (aligned) a multiple of the driver's size alignment within the
     // buffer, holding the picture's slices, each at an offset below the range, after a start
-    // code. The output is the slot's DPB picture (the same as the setup picture where they
-    // coincide, in the DPB layout) or its layer of the picture decoded into (in the decode
-    // output layout). The setup slot names the picture bound without a slot; each reference
-    // the slot it was bound with; each chains H.264's DPB slot information, and the decode
-    // chains the H.264 picture information. Every structure is in `r`, kept as above.
+    // code (`Picture::check`). The output is the slot's DPB picture (the same as the setup
+    // picture where they coincide, in the DPB layout) or its layer of the picture decoded into
+    // (in the decode output layout). The setup slot names the picture bound without a slot;
+    // each reference the slot it was bound with; each chains the codec's DPB slot information,
+    // and the decode chains the codec's picture information. Every structure is in `recorded`,
+    // kept as above.
     unsafe { decode(buffer, &r.decode) };
     let end = vk::VideoEndCodingInfoKHR::default();
     // SAFETY: inside the coding scope begun above.
     unsafe { (f.cmd_end_video_coding_khr)(buffer, &end) };
-    r
 }
 
 /// Records the copy of the picture in `slot`, cropped as `format` says, into readback buffer
-/// number `readback`: NV12, the luma plane then the chroma plane, with no padding.
+/// number `readback`: NV12 or P010, the luma plane then the chroma plane, with no padding.
 pub(super) fn record_copy(
     session: &Session,
     buffer: vk::CommandBuffer,
@@ -318,7 +285,7 @@ pub(super) fn record_copy(
         .buffer(target.buffer)
         .offset(0)
         .size(vk::WHOLE_SIZE)];
-    let regions = copy_regions(format, layer);
+    let regions = copy_regions(format, layer, session.profile.sample_bytes());
     let d = &session.device;
     // SAFETY: recording on the copy queue, whose family copies parts of images (its transfer
     // granularity is 1x1x1, or it is a graphics or compute family) and supports the stages and
@@ -327,8 +294,8 @@ pub(super) fn record_copy(
     // before through the timeline semaphore, which orders the layout changes), and shared
     // concurrently or owned by this family. The regions lie inside the layer: the crop is
     // within the coded size, even, and halved for the chroma plane; the buffer holds the
-    // cropped picture's bytes, the luma plane's size (a multiple of 4, as both sides are even)
-    // the offset of the chroma plane.
+    // cropped picture's bytes, the luma plane's size in bytes (a multiple of 4, as both sides
+    // are even, so of the chroma plane's 2 or 4-byte texels) the offset of the chroma plane.
     unsafe {
         d.cmd_pipeline_barrier2(
             buffer,
@@ -433,8 +400,9 @@ pub(super) fn record_conceal(session: &Session, buffer: vk::CommandBuffer, from:
     }
 }
 
-/// The two planes of the cropped picture in `layer`, packed one after the other.
-fn copy_regions(format: &Format, layer: u32) -> [vk::BufferImageCopy; 2] {
+/// The two planes of the cropped picture in `layer`, packed one after the other, each sample
+/// `sample_bytes` long.
+fn copy_regions(format: &Format, layer: u32, sample_bytes: u64) -> [vk::BufferImageCopy; 2] {
     let [x, y, width, height] = format.crop;
     let plane = |aspect, offset, at: [u32; 2], size: [u32; 2]| vk::BufferImageCopy {
         buffer_offset: offset,
@@ -457,7 +425,7 @@ fn copy_regions(format: &Format, layer: u32) -> [vk::BufferImageCopy; 2] {
             depth: 1,
         },
     };
-    let luma = u64::from(width) * u64::from(height);
+    let luma = u64::from(width) * u64::from(height) * sample_bytes;
     [
         plane(vk::ImageAspectFlags::PLANE_0, 0, [x, y], [width, height]),
         plane(
@@ -468,6 +436,3 @@ fn copy_regions(format: &Format, layer: u32) -> [vk::BufferImageCopy; 2] {
         ),
     ]
 }
-
-#[cfg(test)]
-mod tests;

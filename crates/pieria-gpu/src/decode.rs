@@ -1,8 +1,8 @@
-//! Decoding H.264 on a GPU, as plain values: [`Stream`] takes an H.264 stream a NAL unit at a
-//! time and says what a GPU decoder must do with it, in order: decode a picture into a slot
-//! ([`Job`]), or read a slot's picture out as the next in output order. Nothing here calls
-//! Vulkan, so all of it is tested and fuzzed without a GPU; every value a [`Job`] carries was
-//! bounded here before it can reach a driver.
+//! Decoding H.264 and H.265 on a GPU, as plain values: [`Stream`] takes an H.264 stream a NAL
+//! unit at a time and says what a GPU decoder must do with it, in order: decode a picture into a
+//! slot ([`Job`]), or read a slot's picture out as the next in output order; [`hevc::Stream`]
+//! does the same for H.265. Nothing here calls Vulkan, so all of it is tested and fuzzed without
+//! a GPU; every value a job carries was bounded here before it can reach a driver.
 //!
 //! Vulkan Video decodes a picture's slices on the GPU, but the application keeps H.264's decoded
 //! picture buffer: which slot each picture goes into, which stored pictures it may refer to and
@@ -19,6 +19,7 @@ use pieria_headers::h264::{Pps, Sps};
 
 mod assembly;
 mod error;
+pub mod hevc;
 mod stream;
 
 pub use error::DecodeError;
@@ -29,15 +30,31 @@ pub const PPS_IDS: usize = 256;
 /// The largest sequence parameter set ID, plus one.
 pub const SPS_IDS: usize = 32;
 
+/// The video coding standard a stream is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Codec {
+    /// H.264 (Advanced Video Coding).
+    H264,
+    /// H.265 (High Efficiency Video Coding).
+    H265,
+}
+
 /// What a sequence fixes for the decoder: the profile and the sizes a GPU session is opened
 /// for. A later sequence must fit the session the first one opened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Format {
-    /// `profile_idc`: 66 Baseline, 77 Main or 100 High.
+    /// The standard.
+    pub codec: Codec,
+    /// The profile decoded: H.264's `profile_idc` (66 Baseline, 77 Main or 100 High), or the
+    /// H.265 profile whose tools decode the stream (1 Main, 2 Main 10).
     pub profile_idc: u8,
-    /// `level_idc`: the level times ten, or 9 for level 1b.
+    /// H.264's `level_idc` (the level times ten, or 9 for level 1b), or H.265's
+    /// `general_level_idc` (the level times thirty).
     pub level_idc: u8,
-    /// The decoded size in samples: whole macroblocks, both fields for interlaced video.
+    /// Bits per sample, luma and chroma alike: 8, decoded as NV12, or 10, as P010.
+    pub bit_depth: u8,
+    /// The decoded size in samples: whole H.264 macroblocks, both fields for interlaced video;
+    /// H.265's `pic_width_in_luma_samples` and `pic_height_in_luma_samples`.
     pub coded_extent: [u32; 2],
     /// The picture to output: its top-left sample, then its width and height, all even.
     pub crop: [u32; 4],
@@ -45,7 +62,8 @@ pub struct Format {
     pub interlaced: bool,
     /// The slots the decoded picture buffer uses: its frames and the picture being decoded.
     pub slots: u8,
-    /// The most stored pictures a picture may refer to: `max_num_ref_frames`, at least 1.
+    /// The most stored pictures a picture may refer to, at least 1: H.264's
+    /// `max_num_ref_frames`; H.265's `sps_max_dec_pic_buffering_minus1` of its highest sub-layer.
     pub references: u8,
 }
 
@@ -119,15 +137,16 @@ pub struct Job {
     pub slice_offsets: Vec<u32>,
 }
 
-/// What a GPU decoder must do next.
+/// What a GPU decoder must do next, with `J` the codec's picture to decode: [`Job`] for H.264,
+/// [`hevc::Job`] for H.265.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Step {
+pub enum Step<J = Job> {
     /// Decode a picture into its slot.
-    Decode(Box<Job>),
+    Decode(Box<J>),
     /// Copy the picture in slot `from` into slot `to`, which holds a frame inferred for a gap
-    /// in `frame_num` (8.2.5.2): such a frame has no samples, and a picture referring to it,
-    /// which H.264 forbids but lost pictures cause, then predicts from the last reference
-    /// picture decoded before the gap.
+    /// in `frame_num` (H.264 clause 8.2.5.2): such a frame has no samples, and a picture
+    /// referring to it, which H.264 forbids but lost pictures cause, then predicts from the last
+    /// reference picture decoded before the gap. H.265 streams have none.
     Conceal {
         /// The slot of the last reference picture decoded.
         from: u8,
@@ -149,8 +168,9 @@ pub enum Step {
 pub struct Frame<'a> {
     /// Its width and height, after cropping.
     pub size: [u32; 2],
-    /// Its samples as NV12: the luma plane, then Cb and Cr interleaved at half size, with no
-    /// padding.
+    /// Its samples as NV12 at 8 bits: the luma plane, then Cb and Cr interleaved at half size,
+    /// with no padding. At 10 bits, as P010: the same layout, each sample two bytes, little
+    /// endian, in the top ten bits.
     pub data: &'a [u8],
     /// Its `PicOrderCnt()`.
     pub order: i32,
@@ -167,8 +187,13 @@ pub struct Stats {
     /// Pictures the decoded picture buffer refused: those it refused to begin aren't decoded,
     /// and none of them is output.
     pub dropped_pictures: u64,
+    /// Pictures H.265 leaves out: those before the stream's first IRAP picture, and the RASL
+    /// pictures of an IRAP picture that starts a coded video sequence, which refer to pictures
+    /// before it (clause 8.1.3). None in H.264.
+    pub skipped_pictures: u64,
     /// Slices whose reference lists name pictures that aren't there: lost, or before the
-    /// picture the stream started at. They are decoded all the same, as other decoders do.
+    /// picture the stream started at (in H.265, those clause 8.3.3 makes up). They are decoded
+    /// all the same, as other decoders do.
     pub missing_references: u64,
     /// Redundant slices (`redundant_pic_cnt` above 0), which a decoder may leave out.
     pub redundant_slices: u64,

@@ -1,21 +1,22 @@
 //! Whether a device can decode a stream's format: its Vulkan version, extensions and features,
-//! its decoder's capabilities for the stream's profile and picture layout, its picture formats,
-//! and a queue that decodes beside one that copies pictures out.
+//! its decoder's capabilities for the stream's codec, profile, bit depth and picture layout, its
+//! picture formats, and a queue that decodes beside one that copies pictures out.
 
 use std::ffi::c_void;
 use std::ptr;
 
 use ash::vk;
 
-use super::parameter_sets::std_level;
-use super::{EXTENSIONS, NV12, Profile};
-use crate::decode::{DecodeError, Format};
+use super::Profile;
+use crate::decode::{Codec, DecodeError, Format};
 use crate::names;
-use crate::vulkan::{MAX_FORMATS, MAX_QUEUE_FAMILIES, PhysicalDevice, Vulkan, two_calls};
+use crate::vulkan::{MAX_QUEUE_FAMILIES, PhysicalDevice, Vulkan, two_calls};
 
-/// `VK_STD_vulkan_video_codec_h264_decode` 1.0.0, the version of the Vulkan video headers ash's
-/// structures follow (`VK_MAKE_VIDEO_STD_VERSION(1, 0, 0)`).
-const STD_HEADER_NAME: &str = "VK_STD_vulkan_video_codec_h264_decode";
+/// `VK_STD_vulkan_video_codec_h264_decode` and `VK_STD_vulkan_video_codec_h265_decode` 1.0.0,
+/// the versions of the Vulkan video headers ash's structures follow
+/// (`VK_MAKE_VIDEO_STD_VERSION(1, 0, 0)`).
+const STD_HEADER_H264: &str = "VK_STD_vulkan_video_codec_h264_decode";
+const STD_HEADER_H265: &str = "VK_STD_vulkan_video_codec_h265_decode";
 const STD_HEADER_VERSION: u32 = 1 << 22;
 
 /// The largest granularity or alignment taken from a driver; answers above it are refused
@@ -73,29 +74,37 @@ pub(super) fn candidate(
     let device = vulkan
         .device(index)
         .ok_or_else(|| refuse("no such device".to_owned()))?;
-    if !decodes_h264(vulkan, index) {
-        return Err(refuse("the device doesn't offer H.264 decoding".to_owned()));
+    let profile = Profile::of(format);
+    if !decodes(vulkan, index, profile) {
+        return Err(refuse(format!(
+            "the device doesn't offer {} decoding",
+            codec_name(format.codec)
+        )));
     }
     if device.properties.api_version < vk::API_VERSION_1_3 || !features(vulkan, device) {
         return Err(refuse(
             "the device lacks Vulkan 1.3, synchronization2 or timeline semaphores".to_owned(),
         ));
     }
-    let profile = Profile {
-        idc: u32::from(format.profile_idc),
-        interlaced: format.interlaced,
-    };
     let (mut caps, std_header) = capabilities(vulkan, device, profile, format)?;
-    if names::text(&std_header.extension_name) != STD_HEADER_NAME
+    let header = match format.codec {
+        Codec::H264 => STD_HEADER_H264,
+        Codec::H265 => STD_HEADER_H265,
+    };
+    if names::text(&std_header.extension_name) != header
         || std_header.spec_version < STD_HEADER_VERSION
     {
-        return Err(refuse(
-            "the driver's H.264 header version isn't one Pieria knows".to_owned(),
-        ));
+        return Err(refuse(format!(
+            "the driver's {} header version isn't one Pieria knows",
+            codec_name(format.codec)
+        )));
     }
-    caps.conceal = check_formats(vulkan, device, profile, caps.coincide)?;
-    let families = families(vulkan, device)?.ok_or_else(|| {
-        refuse("the device has no queue that decodes H.264 beside one that copies".to_owned())
+    caps.conceal = formats::check_formats(vulkan, device, profile, caps.coincide)?;
+    let families = families(vulkan, device, profile)?.ok_or_else(|| {
+        refuse(format!(
+            "the device has no queue that decodes {} beside one that copies",
+            codec_name(format.codec)
+        ))
     })?;
     // SAFETY: a physical device of this instance; the call has no other rule.
     let memory = unsafe {
@@ -117,11 +126,20 @@ pub(super) fn candidate(
     })
 }
 
-/// Whether the device lists the extensions for H.264 decoding and the loader has the video
-/// queries.
-pub(super) fn decodes_h264(vulkan: &Vulkan, index: usize) -> bool {
+/// The codec's name, for a refusal.
+fn codec_name(codec: Codec) -> &'static str {
+    match codec {
+        Codec::H264 => "H.264",
+        Codec::H265 => "H.265",
+    }
+}
+
+/// Whether the device lists the extensions for decoding the profile's codec and the loader has
+/// the video queries.
+pub(super) fn decodes(vulkan: &Vulkan, index: usize, profile: Profile) -> bool {
     let listed = |device: &PhysicalDevice| {
-        EXTENSIONS
+        profile
+            .extensions()
             .iter()
             .all(|name| device.has(&name.to_string_lossy()))
     };
@@ -147,7 +165,8 @@ fn features(vulkan: &Vulkan, device: &PhysicalDevice) -> bool {
 }
 
 /// What the driver answered for a decode profile: `VkVideoCapabilitiesKHR`,
-/// `VkVideoDecodeCapabilitiesKHR` and `VkVideoDecodeH264CapabilitiesKHR`, as plain values.
+/// `VkVideoDecodeCapabilitiesKHR` and the codec's (`VkVideoDecodeH264CapabilitiesKHR` or
+/// `VkVideoDecodeH265CapabilitiesKHR`), as plain values.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Answer {
     pub(super) min_extent: [u32; 2],
@@ -159,7 +178,7 @@ pub(super) struct Answer {
     pub(super) size_alignment: u64,
     /// `VkVideoDecodeCapabilityFlagsKHR`.
     pub(super) flags: u32,
-    /// `maxLevelIdc`, as `StdVideoH264LevelIdc` numbers levels.
+    /// `maxLevelIdc`, as `StdVideoH264LevelIdc` or `StdVideoH265LevelIdc` numbers levels.
     pub(super) max_level: u32,
 }
 
@@ -176,8 +195,13 @@ fn capabilities(
         ));
     };
     let mut h264 = vk::VideoDecodeH264CapabilitiesKHR::default();
+    let mut h265 = vk::VideoDecodeH265CapabilitiesKHR::default();
+    let codec: *mut c_void = match profile.codec() {
+        Codec::H264 => ptr::from_mut(&mut h264).cast(),
+        Codec::H265 => ptr::from_mut(&mut h265).cast(),
+    };
     let mut decode = vk::VideoDecodeCapabilitiesKHR {
-        p_next: ptr::from_mut(&mut h264).cast::<c_void>(),
+        p_next: codec,
         ..Default::default()
     };
     let mut caps = vk::VideoCapabilitiesKHR {
@@ -186,11 +210,11 @@ fn capabilities(
     };
     let get = video.fp().get_physical_device_video_capabilities_khr;
     // SAFETY: the loader has the function (`video` is only there if it has) and the device lists
-    // VK_KHR_video_queue, VK_KHR_video_decode_queue and VK_KHR_video_decode_h264, which define
-    // every structure here. The profile names one codec operation, one chroma subsampling and
-    // one bit depth, and chains the H.264 decode profile; `caps` chains the decode and H.264
-    // decode capabilities, as an H.264 decode profile requires
-    // (VUID-vkGetPhysicalDeviceVideoCapabilitiesKHR-pVideoProfile-07184 and -07185). All live
+    // VK_KHR_video_queue, VK_KHR_video_decode_queue and the codec's decode extension, which
+    // define every structure here. The profile names one codec operation, one chroma
+    // subsampling and one bit depth, and chains the codec's decode profile; `caps` chains the
+    // decode capabilities and the codec's, as a decode profile of the codec requires
+    // (VUID-vkGetPhysicalDeviceVideoCapabilitiesKHR-pVideoProfile-07184 to -07187). All live
     // until the call returns.
     let result = profile.with(|info, _| unsafe { get(device.handle, info, &mut caps) });
     if super::super::video::NOT_SUPPORTED.contains(&result) {
@@ -217,7 +241,10 @@ fn capabilities(
         offset_alignment: caps.min_bitstream_buffer_offset_alignment,
         size_alignment: caps.min_bitstream_buffer_size_alignment,
         flags: decode.flags.as_raw(),
-        max_level: h264.max_level_idc,
+        max_level: match profile.codec() {
+            Codec::H264 => h264.max_level_idc,
+            Codec::H265 => h265.max_level_idc,
+        },
     };
     Ok((fit(&answer, format)?, caps.std_header_version))
 }
@@ -252,9 +279,14 @@ pub(super) fn fit(answer: &Answer, format: &Format) -> Result<DecodeCaps, Decode
             format.slots, format.references, answer.max_dpb_slots, answer.max_references
         ));
     }
-    if std_level(format.level_idc).is_none_or(|level| level > answer.max_level) {
+    let level = match format.codec {
+        Codec::H264 => super::parameter_sets::std_level(format.level_idc),
+        Codec::H265 => super::h265::std_level(format.level_idc),
+    };
+    if level.is_none_or(|level| level > answer.max_level) {
         return refuse(format!(
-            "H.264 level_idc {} is above the device's highest",
+            "{} level_idc {} is above the device's highest",
+            codec_name(format.codec),
             format.level_idc
         ));
     }
@@ -275,117 +307,6 @@ pub(super) fn fit(answer: &Answer, format: &Format) -> Result<DecodeCaps, Decode
     })
 }
 
-/// Checks the driver offers NV12 pictures with optimal tiling for the decoder, and lets the
-/// pictures decoded into be copied from; says whether DPB pictures may also be copied into, to
-/// fill frames inferred for gaps.
-fn check_formats(
-    vulkan: &Vulkan,
-    device: &PhysicalDevice,
-    profile: Profile,
-    coincide: bool,
-) -> Result<bool, DecodeError> {
-    let dpb = vk::ImageUsageFlags::VIDEO_DECODE_DPB_KHR;
-    let dst = vk::ImageUsageFlags::VIDEO_DECODE_DST_KHR;
-    let (references, output) = if coincide {
-        (dpb | dst, dpb | dst)
-    } else {
-        (dpb, dst)
-    };
-    let refuse = |why: &str| Err(DecodeError::Unsupported(why.to_owned()));
-    let Some(dpb_usages) = nv12_usages(vulkan, device, profile, references)? else {
-        return refuse("the device has no NV12 reference pictures for decoding");
-    };
-    let Some(output_usages) = nv12_usages(vulkan, device, profile, output)? else {
-        return refuse("the device has no NV12 pictures to decode into");
-    };
-    let source = vk::ImageUsageFlags::TRANSFER_SRC;
-    let both = vk::ImageUsageFlags::TRANSFER_SRC | vk::ImageUsageFlags::TRANSFER_DST;
-    let allows = |listed: vk::ImageUsageFlags, video, extra| {
-        listed.contains(extra) || takes_usage(vulkan, device, profile, video | extra)
-    };
-    if !allows(output_usages, output, source) {
-        return refuse("the driver doesn't let decoded pictures be copied out");
-    }
-    Ok(allows(dpb_usages, references, both))
-}
-
-/// Whether the driver takes an NV12 image with optimal tiling for `usage` with `profile`, as
-/// `vkGetPhysicalDeviceImageFormatProperties2` answers: a driver may list only the video
-/// usages for a video format and still take others beside them.
-fn takes_usage(
-    vulkan: &Vulkan,
-    device: &PhysicalDevice,
-    profile: Profile,
-    usage: vk::ImageUsageFlags,
-) -> bool {
-    profile.with(|_, list| {
-        let info = vk::PhysicalDeviceImageFormatInfo2 {
-            p_next: ptr::from_ref(list).cast::<c_void>(),
-            format: NV12,
-            ty: vk::ImageType::TYPE_2D,
-            tiling: vk::ImageTiling::OPTIMAL,
-            usage,
-            ..Default::default()
-        };
-        let mut properties = vk::ImageFormatProperties2::default();
-        // SAFETY: the device is Vulkan 1.3, so vkGetPhysicalDeviceImageFormatProperties2 is
-        // valid for it; the profile list it chains is defined by VK_KHR_video_queue, which the
-        // device lists, and names the decoder's one profile; every structure has its sType set
-        // and lives until the call returns.
-        let result = unsafe {
-            vulkan
-                .instance
-                .get_physical_device_image_format_properties2(device.handle, &info, &mut properties)
-        };
-        result.is_ok()
-    })
-}
-
-/// The image usages the driver allows for NV12 with optimal tiling for `usage` with `profile`,
-/// or None where it doesn't offer that format.
-fn nv12_usages(
-    vulkan: &Vulkan,
-    device: &PhysicalDevice,
-    profile: Profile,
-    usage: vk::ImageUsageFlags,
-) -> Result<Option<vk::ImageUsageFlags>, DecodeError> {
-    let Some(video) = &vulkan.video else {
-        return Ok(None);
-    };
-    let get = video.fp().get_physical_device_video_format_properties_khr;
-    let listed = profile.with(|_, list| {
-        let info = vk::PhysicalDeviceVideoFormatInfoKHR {
-            p_next: ptr::from_ref(list).cast::<c_void>(),
-            image_usage: usage,
-            ..Default::default()
-        };
-        let blank = vk::VideoFormatPropertiesKHR::default();
-        two_calls(&vulkan.limits, MAX_FORMATS, blank, |count, out| {
-            // SAFETY: the function, device and profile are valid, as for the capabilities
-            // query; the list holds the one profile and every usage asked for is a video
-            // decode usage of it. `out` is null or points to `*count` structures with their
-            // sType set.
-            let result = unsafe { get(device.handle, &info, count, out) };
-            if super::super::video::NOT_SUPPORTED.contains(&result) {
-                *count = 0;
-                return vk::Result::SUCCESS;
-            }
-            result
-        })
-    });
-    let listed = listed.map_err(|e| match e {
-        crate::Failure::Limit(e) => DecodeError::Limit(e),
-        crate::Failure::Vulkan(code) => {
-            DecodeError::Vulkan("vkGetPhysicalDeviceVideoFormatPropertiesKHR", code)
-        }
-    })?;
-    Ok(listed
-        .items
-        .iter()
-        .find(|f| f.format == NV12 && f.image_tiling == vk::ImageTiling::OPTIMAL)
-        .map(|f| f.image_usage_flags))
-}
-
 /// One queue family as the device describes it: `queueFlags`, the video codec operations it
 /// offers, its number of queues, and whether it copies parts of images (its
 /// `minImageTransferGranularity` is 1x1x1).
@@ -393,7 +314,11 @@ pub(super) type Family = (u32, u32, u32, bool);
 
 /// The family to decode on and the family to copy pictures out on, as [`choose_families`]
 /// picks them.
-fn families(vulkan: &Vulkan, device: &PhysicalDevice) -> Result<Option<(u32, u32)>, DecodeError> {
+fn families(
+    vulkan: &Vulkan,
+    device: &PhysicalDevice,
+    profile: Profile,
+) -> Result<Option<(u32, u32)>, DecodeError> {
     let listed = vulkan
         .queue_families(device)
         .map_err(|e| failure(e, "vkGetPhysicalDeviceQueueFamilyProperties2"))?;
@@ -421,23 +346,26 @@ fn families(vulkan: &Vulkan, device: &PhysicalDevice) -> Result<Option<(u32, u32
             (flags, ops, count, p.min_image_transfer_granularity == whole)
         })
         .collect();
-    Ok(choose_families(&families))
+    Ok(choose_families(&families, profile.operation()))
 }
 
-/// The family to decode on (one with a video decode queue offering H.264 decoding) and the
+/// The family to decode on (one with a video decode queue offering `operation`) and the
 /// family to copy pictures out on: a transfer-only family that copies parts of images, since
 /// copy engines run beside the decoder, else a graphics or compute family (which always copy
 /// parts of images), else the decode family itself if it does. `None` where nothing decodes or
 /// nothing copies.
-pub(super) fn choose_families(families: &[Family]) -> Option<(u32, u32)> {
+pub(super) fn choose_families(
+    families: &[Family],
+    operation: vk::VideoCodecOperationFlagsKHR,
+) -> Option<(u32, u32)> {
     let index = |i: usize| u32::try_from(i).ok();
     let graphics_or_compute = vk::QueueFlags::GRAPHICS.as_raw() | vk::QueueFlags::COMPUTE.as_raw();
     let transfer = vk::QueueFlags::TRANSFER.as_raw();
     let decodes = vk::QueueFlags::VIDEO_DECODE_KHR.as_raw();
-    let h264 = vk::VideoCodecOperationFlagsKHR::DECODE_H264.as_raw();
-    let decode = families
-        .iter()
-        .position(|&(flags, ops, count, _)| flags & decodes != 0 && ops & h264 != 0 && count > 0)?;
+    let operation = operation.as_raw();
+    let decode = families.iter().position(|&(flags, ops, count, _)| {
+        flags & decodes != 0 && ops & operation != 0 && count > 0
+    })?;
     let dedicated = families.iter().position(|&(flags, _, count, parts)| {
         count > 0 && parts && flags & transfer != 0 && flags & (graphics_or_compute | decodes) == 0
     });
@@ -493,6 +421,8 @@ pub(super) fn failure(e: crate::Failure, call: &'static str) -> DecodeError {
         crate::Failure::Vulkan(code) => DecodeError::Vulkan(call, code),
     }
 }
+
+mod formats;
 
 #[cfg(test)]
 mod tests;
