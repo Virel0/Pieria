@@ -1,21 +1,29 @@
 //! AV1 (AV1 Bitstream & Decoding Process Specification, v1.0.0 with errata 1): OBUs in the low
 //! overhead bitstream format and the length delimited one of annex B, temporal units and
 //! operating points (5.3, 6.2 and 7.5); sequence headers in full (5.5 and 6.4), and what a
-//! probe reports of them; and the configuration record MP4 and Matroska carry (AV1 Codec ISO
-//! Media File Format Binding, v1.3.0, 2.3).
+//! probe reports of them; frame headers in full and the reference slots (5.9, 6.8, 7.20 and
+//! 7.21); and the configuration record MP4 and Matroska carry (AV1 Codec ISO Media File Format
+//! Binding, v1.3.0, 2.3).
 
 use pieria_core::Error;
 
 use crate::Colour;
 
 mod bits;
+mod frame;
 mod obu;
+mod refs;
 mod sequence;
 
 use bits::Ranges;
+pub use frame::{
+    Cdef, FilmGrain, FrameHeader, FrameSize, FrameType, GlobalMotion, LoopFilter, LoopRestoration,
+    PRIMARY_REF_NONE, Quantization, Segmentation, TileInfo, parse_frame_header,
+};
 #[cfg(test)]
 use obu::leb128;
 pub use obu::{Obu, annex_b, kind, obus, obus_within, temporal_units};
+pub use refs::{NUM_REF_FRAMES, REFS_PER_FRAME, RefFrame, Refs, TOTAL_REFS_PER_FRAME};
 pub use sequence::{
     ColorConfig, DecoderModelInfo, OperatingParameters, OperatingPoint, SELECT, SequenceHeader,
     TimingInfo,

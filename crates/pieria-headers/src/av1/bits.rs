@@ -1,5 +1,6 @@
 //! The descriptors of the AV1 specification's syntax tables (4.10): `f(n)` as the width the
-//! value needs and `uvlc()`, and the range checks a decoder makes and a probe doesn't.
+//! value needs, `uvlc()`, `su(n)` and `ns(n)`, and the range checks a decoder makes and a probe
+//! doesn't.
 
 use pieria_bits::BitReader;
 use pieria_core::Error;
@@ -52,4 +53,33 @@ pub(super) fn uvlc(r: &mut BitReader<'_>) -> Result<u32, Error> {
     let value = r.read_bits(leading_zeros)?;
     let total = value + (1u64 << leading_zeros) - 1;
     Ok(u32::try_from(total).unwrap_or(u32::MAX))
+}
+
+/// `su(n)` (4.10.6): an `n`-bit two's complement number, `n` up to 32.
+pub(super) fn su(r: &mut BitReader<'_>, n: u32) -> Result<i32, Error> {
+    let n = n.clamp(1, 32);
+    let value = i64::try_from(r.read_bits(n)?).unwrap_or(0);
+    let sign = 1i64 << (n - 1);
+    let signed = if value & sign != 0 {
+        value - 2 * sign
+    } else {
+        value
+    };
+    i32::try_from(signed).map_err(|_| invalid("a signed field wider than it can be"))
+}
+
+/// `ns(n)` (4.10.7): a number below `n`, coded in fewer bits where the range allows; 0 when `n`
+/// is 0 or 1, which leaves only one value.
+pub(super) fn ns(r: &mut BitReader<'_>, n: u32) -> Result<u32, Error> {
+    if n <= 1 {
+        return Ok(0);
+    }
+    let w = u32::BITS - n.leading_zeros();
+    let m = (1u64 << w) - u64::from(n);
+    let v = r.read_bits(w - 1)?;
+    if v < m {
+        return Ok(u32::try_from(v).unwrap_or(u32::MAX));
+    }
+    let extra = u64::from(r.read_bit()?);
+    Ok(u32::try_from((v << 1) - m + extra).unwrap_or(u32::MAX))
 }
