@@ -115,9 +115,11 @@ fn has_recovery_point(payload: &[u8]) -> bool {
 }
 
 /// Reads the sequence parameter set in `nal`, a whole NAL unit with its one-byte header, for
-/// what a probe reports: [`parse_sequence`] with the default limits.
+/// what a probe reports. Unlike [`parse_sequence`], it keeps what it can read of values outside
+/// H.264's ranges, which a decoder would refuse but which still leave the picture's size,
+/// profile and colours to report.
 pub fn parse_sps(nal: &[u8]) -> Result<H264Sps, Error> {
-    let s = parse_sequence(nal, &Limits::default())?;
+    let s = sps::read(nal, &Limits::default(), sps::Ranges::Unchecked)?;
     let (width, height) = s.cropped_size();
     let vui = s.vui.unwrap_or_default();
     Ok(H264Sps {

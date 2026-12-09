@@ -12,8 +12,9 @@ the RBSP and in the NAL unit as stored.
   weights and offsets, list modifications (no more than the list's references, differences
   below `MaxPicNum`), memory management operations 1 to 6, deblocking offsets, slice group maps
   that fit the picture.
-- The probe's `h264::parse_sps` reads through the same parser, so it now refuses those values
-  too, where it used to report what it could read.
+- The probe's `h264::parse_sps` reads through the same parser with the range checks off, so it
+  still reports what it can read of a parameter set a decoder would refuse: such a set still
+  gives the picture's size, profile and colours.
 - The VUI after its timing information is read as far as it goes, as before, and the bitstream
   restriction's values aren't checked: encoders get them wrong, and a decoder caps them by the
   level anyway.

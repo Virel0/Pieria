@@ -155,10 +155,48 @@ impl Sps {
     }
 }
 
+/// Whether values are checked against the ranges H.264 gives them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ranges {
+    /// Refused outside them, for decoding.
+    Checked,
+    /// Kept as far as the fields hold them, for a probe reporting what it can: a value too
+    /// large for its field is held at the field's largest, a picture order count type past 2
+    /// reads as type 2, and the picture's size isn't held within the limits. Such a set is
+    /// never handed to a decoder.
+    Unchecked,
+}
+
+impl Ranges {
+    /// An unsigned value of at most `max`, which is below 256.
+    fn small(self, value: u64, max: u8, what: &'static str) -> Result<u8, Error> {
+        match self {
+            Self::Checked => ranged(value, max, what),
+            Self::Unchecked => Ok(u8::try_from(value).unwrap_or(u8::MAX)),
+        }
+    }
+
+    /// A signed 32-bit value.
+    fn signed(self, value: i64) -> Result<i32, Error> {
+        match self {
+            Self::Checked => signed(value),
+            Self::Unchecked => Ok(i32::try_from(
+                value.clamp(-i64::from(i32::MAX), i64::from(i32::MAX)),
+            )
+            .unwrap_or(0)),
+        }
+    }
+}
+
 /// Reads the sequence parameter set in `nal`, a whole NAL unit with its one-byte header,
 /// checking each value a decoder relies on and holding the picture order count cycle and the
 /// picture's macroblocks within `limits`.
 pub fn parse_sequence(nal: &[u8], limits: &Limits) -> Result<Sps, Error> {
+    read(nal, limits, Ranges::Checked)
+}
+
+/// Reads the sequence parameter set in `nal`, its values checked or not as `ranges` says.
+pub(crate) fn read(nal: &[u8], limits: &Limits, ranges: Ranges) -> Result<Sps, Error> {
     let (&header, payload) = nal.split_first().ok_or(Error::Truncated { at: 0 })?;
     if header & 0x1F != SPS {
         return Err(invalid("a NAL unit that isn't a sequence parameter set"));
@@ -168,7 +206,7 @@ pub fn parse_sequence(nal: &[u8], limits: &Limits) -> Result<Sps, Error> {
     let profile_idc = byte(&mut r)?;
     let constraint_flags = byte(&mut r)? >> 2 << 2;
     let level_idc = byte(&mut r)?;
-    let seq_parameter_set_id = ranged(r.read_ue()?, 31, "a parameter set ID past 31")?;
+    let seq_parameter_set_id = ranges.small(r.read_ue()?, 31, "a parameter set ID past 31")?;
     let mut s = Sps {
         profile_idc,
         constraint_flags,
@@ -193,11 +231,12 @@ pub fn parse_sequence(nal: &[u8], limits: &Limits) -> Result<Sps, Error> {
         vui: None,
     };
     if HIGH_PROFILES.contains(&profile_idc) {
-        chroma_and_depth(&mut r, &mut s)?;
+        chroma_and_depth(&mut r, &mut s, ranges)?;
     }
-    s.log2_max_frame_num_minus4 = ranged(r.read_ue()?, 12, "a frame number longer than 16 bits")?;
-    s.pic_order_cnt = pic_order_cnt(&mut r, limits)?;
-    s.max_num_ref_frames = ranged(r.read_ue()?, 16, "more than 16 reference frames")?;
+    let frame_num = r.read_ue()?;
+    s.log2_max_frame_num_minus4 = ranges.small(frame_num, 12, "a frame number past 16 bits")?;
+    s.pic_order_cnt = pic_order_cnt(&mut r, limits, ranges)?;
+    s.max_num_ref_frames = ranges.small(r.read_ue()?, 16, "more than 16 reference frames")?;
     s.gaps_in_frame_num_allowed = r.read_bit()?;
     s.pic_width_in_mbs_minus1 = small(r.read_ue()?)?;
     s.pic_height_in_map_units_minus1 = small(r.read_ue()?)?;
@@ -215,7 +254,9 @@ pub fn parse_sequence(nal: &[u8], limits: &Limits) -> Result<Sps, Error> {
     }
     let width = u64::from(s.width_in_mbs());
     let macroblocks = width.saturating_mul(u64::from(s.frame_height_in_mbs()));
-    limits.elements(macroblocks, 0)?;
+    if ranges == Ranges::Checked {
+        limits.elements(macroblocks, 0)?;
+    }
     let crop = s.crop.unwrap_or([0; 4]).map(u64::from);
     let height_units = s.pic_height_in_map_units_minus1.saturating_add(1);
     let chroma = u32::from(s.chroma_array_type());
@@ -233,42 +274,46 @@ pub fn parse_sequence(nal: &[u8], limits: &Limits) -> Result<Sps, Error> {
 }
 
 /// The high profiles' chroma format, bit depths, lossless flag and scaling matrix.
-fn chroma_and_depth(r: &mut BitReader<'_>, s: &mut Sps) -> Result<(), Error> {
-    s.chroma_format_idc = ranged(r.read_ue()?, 3, "a chroma format past 4:4:4")?;
+fn chroma_and_depth(r: &mut BitReader<'_>, s: &mut Sps, ranges: Ranges) -> Result<(), Error> {
+    s.chroma_format_idc = ranges.small(r.read_ue()?, 3, "a chroma format past 4:4:4")?;
     if s.chroma_format_idc == 3 {
         s.separate_colour_plane = r.read_bit()?;
     }
-    s.bit_depth_luma_minus8 = ranged(r.read_ue()?, 6, "a bit depth past 14")?;
-    s.bit_depth_chroma_minus8 = ranged(r.read_ue()?, 6, "a bit depth past 14")?;
+    s.bit_depth_luma_minus8 = ranges.small(r.read_ue()?, 6, "a bit depth past 14")?;
+    s.bit_depth_chroma_minus8 = ranges.small(r.read_ue()?, 6, "a bit depth past 14")?;
     s.qpprime_y_zero_transform_bypass = r.read_bit()?;
     if r.read_bit()? {
         let count = if s.chroma_format_idc == 3 { 12 } else { 8 };
-        s.scaling = Some(scaling::read(r, count, None)?);
+        s.scaling = Some(scaling::read(r, count, None, ranges)?);
     }
     Ok(())
 }
 
 /// `pic_order_cnt_type` and its fields.
-fn pic_order_cnt(r: &mut BitReader<'_>, limits: &Limits) -> Result<PicOrderCntType, Error> {
+fn pic_order_cnt(
+    r: &mut BitReader<'_>,
+    limits: &Limits,
+    ranges: Ranges,
+) -> Result<PicOrderCntType, Error> {
     Ok(match r.read_ue()? {
         0 => PicOrderCntType::Lsb {
-            log2_max_pic_order_cnt_lsb_minus4: ranged(
+            log2_max_pic_order_cnt_lsb_minus4: ranges.small(
                 r.read_ue()?,
                 12,
-                "a picture order count longer than 16 bits",
+                "a picture order count past 16 bits",
             )?,
         },
         1 => {
             let delta_pic_order_always_zero = r.read_bit()?;
-            let offset_for_non_ref_pic = signed(r.read_se()?)?;
-            let offset_for_top_to_bottom_field = signed(r.read_se()?)?;
+            let offset_for_non_ref_pic = ranges.signed(r.read_se()?)?;
+            let offset_for_top_to_bottom_field = ranges.signed(r.read_se()?)?;
             let cycle = r.read_ue()?;
             if cycle > 255 {
                 return Err(invalid("a picture order cycle longer than 255"));
             }
             let mut offset_for_ref_frame = Vec::with_capacity(limits.elements(cycle, 0)?);
             for _ in 0..cycle {
-                offset_for_ref_frame.push(signed(r.read_se()?)?);
+                offset_for_ref_frame.push(ranges.signed(r.read_se()?)?);
             }
             PicOrderCntType::Cycle {
                 delta_pic_order_always_zero,
@@ -278,6 +323,7 @@ fn pic_order_cnt(r: &mut BitReader<'_>, limits: &Limits) -> Result<PicOrderCntTy
             }
         }
         2 => PicOrderCntType::FrameNum,
+        _ if ranges == Ranges::Unchecked => PicOrderCntType::FrameNum,
         _ => return Err(invalid("a picture order count type past 2")),
     })
 }
