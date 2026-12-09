@@ -195,3 +195,179 @@ fn silence_settles_at_zero() {
         assert_eq!(left, 0, "{split:?}: {left} of {} not 0", states.len());
     }
 }
+
+/// `Decorrelator::slots` as it was written slot by slot before the lanes: each slot every
+/// channel's input and power, the transient gains, then each channel's step. The lanes must
+/// give its bits.
+fn slot_by_slot(
+    d: &mut Decorrelator,
+    hybrid: &[[Complex; MAX_HYBRID]],
+    subbands: &[[Complex; SUBBANDS]],
+    out_hybrid: &mut [[Complex; MAX_HYBRID]],
+    out_subbands: &mut [[Complex; SUBBANDS]],
+) {
+    let slots = hybrid.iter().zip(subbands);
+    for ((h, s), (oh, os)) in slots.zip(out_hybrid.iter_mut().zip(out_subbands.iter_mut())) {
+        *oh = [Complex::default(); MAX_HYBRID];
+        *os = [Complex::default(); SUBBANDS];
+        let mut inputs = [Complex::default(); MAX_CHANNELS];
+        let mut power = [0.0f32; MAX_BANDS];
+        for (c, x) in d.channels.iter().zip(&mut inputs) {
+            *x = input(c.source, h, s);
+            power[c.band] += x.re * x.re + x.im * x.im;
+        }
+        let mut gains = [1.0f32; MAX_BANDS];
+        for ((g, t), &p) in gains.iter_mut().zip(&mut d.transients).zip(&power) {
+            *g = t.gain(p);
+        }
+        for (c, &x) in d.channels.iter_mut().zip(&inputs) {
+            let y = c.step(x, d.slot);
+            let g = gains[c.band];
+            let target = match c.source {
+                Source::Hybrid(j, _) => &mut oh[j],
+                Source::Subband(k) => &mut os[k],
+            };
+            *target = Complex {
+                re: g * y.re,
+                im: g * y.im,
+            };
+        }
+        d.slot = d.slot.wrapping_add(1);
+    }
+    for c in d
+        .channels
+        .iter_mut()
+        .flat_map(|c| c.links.iter_mut().flatten())
+    {
+        c.re = if c.re.is_subnormal() { 0.0 } else { c.re };
+        c.im = if c.im.is_subnormal() { 0.0 } else { c.im };
+    }
+}
+
+/// The same value, any NaN equal to any NaN (`docs/decisions/simd.md`).
+fn same(a: f32, b: f32) -> bool {
+    a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())
+}
+
+/// Every value a decorrelator keeps.
+fn state(d: &Decorrelator) -> Vec<f32> {
+    let channels = d
+        .channels
+        .iter()
+        .flat_map(|c| c.history.iter().chain(c.links.iter().flatten()));
+    let transients = d
+        .transients
+        .iter()
+        .flat_map(|t| [t.peak, t.excess, t.smooth]);
+    channels
+        .flat_map(|c| [c.re, c.im])
+        .chain(transients)
+        .collect()
+}
+
+/// Over calls of every length around the lanes' 32 slots, moves between the splits, and
+/// inputs with zeros, subnormals, huge values, infinities and NaNs among them, the lanes give
+/// the bits the slot-by-slot decorrelator gives, outputs and state.
+#[test]
+fn lanes_match_slot_by_slot() {
+    let mut seed = 12345u32;
+    let mut next = move || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        seed
+    };
+    let other = |s| match s {
+        Split::Twenty => Split::ThirtyFour,
+        Split::ThirtyFour => Split::Twenty,
+    };
+    let lengths = [32, 32, 0, 1, 31, 33, 64, 70, 13, 32, 5, 32];
+    for case in 0..48 {
+        let mut split = [Split::Twenty, Split::ThirtyFour][case % 2];
+        let mut lanes = Decorrelator::new(split);
+        let mut reference = lanes.clone();
+        let special = case % 3;
+        // Inputs near the smallest normal values, so the states pass through subnormals.
+        let scale = [1.0, 1e-37][case / 2 % 2];
+        for (frame, &len) in lengths.iter().cycle().take(40).enumerate() {
+            // Sometimes twice in a row: a link rescaled into a subnormal can then reach a
+            // delayed channel unflushed.
+            for _ in 0..[0, 0, 0, 1, 2][next() as usize % 5] {
+                split = other(split);
+                lanes.resplit(split);
+                reference.resplit(split);
+            }
+            let mut value = || {
+                let r = next();
+                let x = (r >> 8) as f32 / (1 << 23) as f32 - 1.0;
+                match (special, r % 64) {
+                    (1, 0) => f32::from_bits(r >> 9),
+                    (1, 1) => -0.0,
+                    (1, 2) => 0.0,
+                    (2, 0) => f32::INFINITY,
+                    (2, 1) => f32::NAN,
+                    (2, 2) => 1e30,
+                    _ => x * scale,
+                }
+            };
+            let mut hybrid = vec![[Complex::default(); MAX_HYBRID]; len];
+            let mut subbands = vec![[Complex::default(); SUBBANDS]; len];
+            let values = hybrid.iter_mut().flatten();
+            for c in values.chain(subbands.iter_mut().flatten()) {
+                *c = Complex {
+                    re: value(),
+                    im: value(),
+                };
+            }
+            let mut out = (hybrid.clone(), subbands.clone());
+            let mut expected = (hybrid.clone(), subbands.clone());
+            lanes.slots(&hybrid, &subbands, &mut out.0, &mut out.1);
+            slot_by_slot(
+                &mut reference,
+                &hybrid,
+                &subbands,
+                &mut expected.0,
+                &mut expected.1,
+            );
+            let got = out.0.iter().flatten().chain(out.1.iter().flatten());
+            let want = expected
+                .0
+                .iter()
+                .flatten()
+                .chain(expected.1.iter().flatten());
+            for (i, (a, b)) in got.zip(want).enumerate() {
+                assert!(
+                    same(a.re, b.re) && same(a.im, b.im),
+                    "case {case} frame {frame} value {i}: {a:?} against {b:?}"
+                );
+            }
+            assert_eq!(lanes.slot, reference.slot);
+            for (i, (a, b)) in state(&lanes).iter().zip(&state(&reference)).enumerate() {
+                assert!(
+                    same(*a, *b),
+                    "case {case} frame {frame} state {i}: {a} against {b}"
+                );
+            }
+        }
+    }
+}
+
+/// `flush` zeroes exactly what `f32::is_subnormal` calls subnormal and keeps everything else
+/// as it is, over every bit pattern near the edges and a spread of the rest.
+#[test]
+fn flush_zeroes_exactly_the_subnormals() {
+    let edges = [
+        0u32,
+        1,
+        2,
+        0x007f_fffe,
+        0x007f_ffff,
+        0x0080_0000,
+        0x0080_0001,
+        0x7f80_0000,
+    ];
+    let near = edges.iter().flat_map(|&e| [e, e | 0x8000_0000]);
+    for bits in near.chain((0..u32::MAX).step_by(4099)) {
+        let x = f32::from_bits(bits);
+        let want = if x.is_subnormal() { 0.0 } else { x };
+        assert_eq!(flush(x).to_bits(), want.to_bits(), "{bits:#010x}");
+    }
+}

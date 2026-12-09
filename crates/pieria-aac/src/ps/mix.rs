@@ -230,7 +230,7 @@ impl Stereo {
             let target = self.target(e, &values(frame, e, grid), frame, grid);
             for slot in first..=last {
                 let t = (slot - first + 1) as f32 / (last - first + 1) as f32;
-                self.mix_slot(slot, t, &target, grid, &signals, left, right);
+                self.mix_slot(slot, t, &target, &signals, left, right);
             }
             self.previous = target;
         }
@@ -366,7 +366,6 @@ impl Stereo {
         slot: usize,
         t: f32,
         target: &[Mix; MAX_BANDS],
-        grid: usize,
         s: &Signals<'_>,
         left: &mut Slots,
         right: &mut Slots,
@@ -385,9 +384,15 @@ impl Stereo {
             }
             m
         };
+        // Every band's at once, in one loop the compiler can run on vectors; those past the
+        // grid's aren't read.
         let mut now = [ZERO_MIX; MAX_BANDS];
-        for ((n, from), to) in now.iter_mut().zip(&self.previous).zip(target).take(grid) {
-            *n = step(from, to);
+        let values = now.as_flattened_mut().as_flattened_mut().iter_mut();
+        let ends = self.previous.as_flattened().as_flattened().iter();
+        let ends = ends.zip(target.as_flattened().as_flattened());
+        for (o, (f, g)) in values.zip(ends) {
+            o.re = f.re + (g.re - f.re) * t;
+            o.im = if real { 0.0 } else { f.im + (g.im - f.im) * t };
         }
         let (Some(l), Some(r)) = (left.get_mut(slot), right.get_mut(slot)) else {
             return;
