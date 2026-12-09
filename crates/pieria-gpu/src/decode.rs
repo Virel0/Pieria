@@ -53,7 +53,8 @@ pub struct Format {
     pub level_idc: u8,
     /// Bits per sample, luma and chroma alike: 8, decoded as NV12, or 10, as P010.
     pub bit_depth: u8,
-    /// The decoded size in samples: whole macroblocks, both fields for interlaced video.
+    /// The decoded size in samples: whole H.264 macroblocks, both fields for interlaced video;
+    /// H.265's `pic_width_in_luma_samples` and `pic_height_in_luma_samples`.
     pub coded_extent: [u32; 2],
     /// The picture to output: its top-left sample, then its width and height, all even.
     pub crop: [u32; 4],
@@ -61,7 +62,8 @@ pub struct Format {
     pub interlaced: bool,
     /// The slots the decoded picture buffer uses: its frames and the picture being decoded.
     pub slots: u8,
-    /// The most stored pictures a picture may refer to: `max_num_ref_frames`, at least 1.
+    /// The most stored pictures a picture may refer to, at least 1: H.264's
+    /// `max_num_ref_frames`; H.265's `sps_max_dec_pic_buffering_minus1` of its highest sub-layer.
     pub references: u8,
 }
 

@@ -199,7 +199,10 @@ impl Stream {
                 return Ok(());
             };
             self.begin_picture(sets, &slice, steps)?;
-            self.add(nal, &slice);
+            let added = self.add(nal, &slice);
+            if let Some(current) = self.current.as_mut() {
+                current.independent = added.then_some(slice);
+            }
             return Ok(());
         }
         let Some(current) = self.current.as_mut() else {
@@ -208,17 +211,25 @@ impl Stream {
             }
             return Ok(());
         };
-        // Every segment of a picture names the picture's sets (7.4.7.1), as the parse checks.
+        // Every segment of a picture names the picture's sets (7.4.7.1), as the parse checks. A
+        // dependent segment continues the segment before it, so once one is left out the
+        // dependent ones after it are too, until an independent segment is added: there's no
+        // independent header to read them under.
         let (sps, pps) = current.sets();
-        let independent = Some(&current.independent);
+        let independent = current.independent.as_ref();
         let Ok(slice) = parse_slice_header(nal, sps, pps, independent, &self.limits) else {
+            current.independent = None;
             self.stats.skipped_slices += 1;
             return Ok(());
         };
-        if !slice.dependent_slice_segment {
-            current.independent = slice.clone();
+        let added = self.add(nal, &slice);
+        if let Some(current) = self.current.as_mut() {
+            if !slice.dependent_slice_segment {
+                current.independent = added.then_some(slice);
+            } else if !added {
+                current.independent = None;
+            }
         }
-        self.add(nal, &slice);
         Ok(())
     }
 
@@ -252,14 +263,14 @@ impl Stream {
 
     /// Adds a segment of the picture being gathered, once its lists check out: a segment whose
     /// lists name entries past its set (which a driver would read past its arrays for) is left
-    /// out.
-    fn add(&mut self, nal: &[u8], slice: &SliceHeader) {
+    /// out. Says whether it was added.
+    fn add(&mut self, nal: &[u8], slice: &SliceHeader) -> bool {
         let Some(current) = self.current.as_ref() else {
-            return;
+            return false;
         };
         let Ok(lists) = self.dpb.lists(slice) else {
             self.stats.skipped_slices += 1;
-            return;
+            return false;
         };
         let misses = self.misses_references(current, &lists);
         self.stats.missing_references += u64::from(misses);
@@ -270,6 +281,7 @@ impl Stream {
         if !added {
             self.stats.skipped_slices += 1;
         }
+        added
     }
 
     /// Whether a segment's lists name a picture that isn't there, or has no samples.

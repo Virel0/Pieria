@@ -306,3 +306,54 @@ fn stands_in_for_pictures_that_arent_there() {
         }
     }
 }
+
+#[test]
+fn leaves_out_dependent_segments_after_one_it_left_out() {
+    // `slices` with dependent slice segments turned on in its picture parameter set: after
+    // pps_pic_parameter_set_id and pps_seq_parameter_set_id, both ue(0) ('1'), comes
+    // dependent_slice_segments_enabled_flag.
+    let data = stream_file("slices.h265");
+    let units = annex_b(&data);
+    let mut stream = Stream::new(&Limits::default());
+    let mut steps = Vec::new();
+    for nal in units.iter().filter(|n| (32..=34).contains(&nal_type(n))) {
+        let mut nal = nal.to_vec();
+        if nal_type(&nal) == 34 {
+            assert_eq!(nal[2] & 0xC0, 0xC0);
+            nal[2] |= 0x20;
+        }
+        stream.push(&nal, &mut steps).unwrap();
+    }
+    let firsts: Vec<&[u8]> = units
+        .iter()
+        .copied()
+        .filter(|n| nal_type(n) < 32 && n[2] & 0x80 != 0)
+        .collect();
+    let (idr, picture, next) = (firsts[0], firsts[1], firsts[2]);
+    assert!(nal_type(picture) < 16, "a picture that isn't IRAP");
+    // A segment of `picture` from its payload's bits: it shares the picture's NAL header.
+    let segment = |payload: &[u8]| [&picture[..2], payload, &[0xAA, 0xAA]].concat();
+    // Dependent segments at blocks 1 and 9 of 16: first_slice_segment_in_pic_flag 0, PPS ue(0),
+    // dependent_slice_segment_flag 1, a 4-bit address, no entry points (ue(0)), alignment.
+    let (d1, d9) = (segment(&[0x63, 0x80]), segment(&[0x73, 0x80]));
+    // An independent segment whose header can't be read: it names PPS 5.
+    let broken = segment(&[0x1A]);
+    stream.push(idr, &mut steps).unwrap();
+    stream.push(picture, &mut steps).unwrap();
+    for nal in [&d1, &broken, &d9] {
+        stream.push(nal, &mut steps).unwrap();
+    }
+    stream.push(next, &mut steps).unwrap();
+    let jobs: Vec<&Job> = steps
+        .iter()
+        .filter_map(|s| match s {
+            Step::Decode(job) => Some(&**job),
+            Step::Output { .. } | Step::Conceal { .. } => None,
+        })
+        .collect();
+    // The picture's first segment and the dependent one after it; the one after the broken
+    // segment continues a header that isn't there.
+    assert_eq!(jobs.len(), 2);
+    assert_eq!(jobs[1].slice_offsets.len(), 2);
+    assert_eq!(stream.stats().skipped_slices, 2);
+}

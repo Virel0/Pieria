@@ -135,8 +135,9 @@ pub(super) struct Assembly {
     pps: Arc<Pps>,
     /// The picture's first slice segment.
     pub(super) first: SliceHeader,
-    /// The independent slice segment the next dependent ones continue.
-    pub(super) independent: SliceHeader,
+    /// The independent slice segment the next dependent ones continue: None once a segment
+    /// was left out, until the next independent one is added.
+    pub(super) independent: Option<SliceHeader>,
     picture: Picture,
     bitstream: Vec<u8>,
     slice_offsets: Vec<u32>,
@@ -161,7 +162,7 @@ impl Assembly {
             vps,
             sps,
             pps,
-            independent: first.clone(),
+            independent: Some(first.clone()),
             first,
             picture,
             bitstream: Vec::new(),

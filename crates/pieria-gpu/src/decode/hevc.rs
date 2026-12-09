@@ -13,7 +13,7 @@
 //! conforming stream never refers to one from a picture that is decoded (RASL pictures, which
 //! could, are skipped), so they only keep their slots; where a stream refers to one anyway, or
 //! to a picture that isn't stored, the picture is decoded from the stored picture nearest it in
-//! output order instead (docs/decisions/hevc-gpu-decode.md).
+//! output order instead (docs/decisions/gpu-hevc-decode.md).
 //!
 //! [`Dpb`]: pieria_headers::hevc::Dpb
 
