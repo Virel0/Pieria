@@ -2,7 +2,8 @@
 //!
 //! - [`nal`]: NAL units split out of an Annex B byte stream, with emulation prevention removed
 //!   (ITU-T H.264 and H.265).
-//! - [`h264`]: H.264 sequence parameter sets (ITU-T H.264, 7.3.2.1.1 and annex E).
+//! - [`h264`]: H.264 sequence and picture parameter sets (ITU-T H.264, 7.3.2.1 and 7.3.2.2, and
+//!   annex E).
 //! - [`hevc`]: HEVC sequence parameter sets (ITU-T H.265, 7.3.2.2.1 and annex E).
 //! - [`aac`] and [`esds`]: AAC's AudioSpecificConfig and ADTS header, and MP4's `esds` box,
 //!   learned by observation (`docs/observations/`), as the standards defining them are paid.

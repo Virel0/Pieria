@@ -1,6 +1,7 @@
-Decision: Codec headers are read from free specifications only. H.264 and HEVC sequence
-parameter sets come from ITU-T H.264 and H.265 (their 2024 editions, freely downloadable; the
-current ones sit behind an ITU account), as do the Annex B byte stream and emulation prevention.
+Decision: Codec headers are read from free specifications only. H.264's sequence and picture
+parameter sets and HEVC's sequence parameter sets come from ITU-T H.264 and H.265 (their 2024
+editions, freely downloadable; the current ones sit behind an ITU account), as do the Annex B
+byte stream and emulation prevention.
 H.264's and HEVC's configuration records in MP4 and Matroska (avcC, hvcC) and AAC's setup data
 are defined only in paid ISO standards; their layouts are to be learned by observation instead,
 clean-room: from files that independent encoders (ffmpeg's x264, x265 and AAC, and Apple's own)
