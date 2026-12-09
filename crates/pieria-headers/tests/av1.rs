@@ -1,6 +1,8 @@
 //! Reads every OBU in the streams `tests/files/av1/make.sh` made with ffmpeg's libsvtav1, and
 //! checks each field against what ffmpeg's `trace_headers` filter printed for the same OBU; then
-//! reads the same streams rewritten in the length delimited format.
+//! reads them a temporal unit at a time as a decoder does, and checks the frames shown against
+//! those ffprobe put out, and the same streams rewritten: in the length delimited format, with
+//! frame OBUs split into headers, redundant copies and a tile group per tile, and with layers.
 
 #![allow(
     clippy::unwrap_used,
@@ -18,8 +20,9 @@ use std::path::PathBuf;
 
 use pieria_core::Limits;
 use pieria_headers::av1::{
-    FrameHeader, FrameType, GlobalMotion, PRIMARY_REF_NONE, Refs, SequenceHeader, annex_b, kind,
-    obus_within, parse_frame_header, parse_sequence, temporal_units,
+    Frame, FrameHeader, FrameType, GlobalMotion, MOST_SLOTS, Obu, PRIMARY_REF_NONE, Refs,
+    SequenceHeader, Stream, annex_b, kind, obus_within, parse_frame_header, parse_sequence,
+    parse_tile_group, temporal_units,
 };
 
 fn path(name: &str) -> PathBuf {
@@ -43,14 +46,15 @@ fn read(name: &str) -> Read {
     read_data(&file(name))
 }
 
-/// Reads every OBU of `data`: frame headers against the reference slots, which each frame
-/// updates once it is read (7.4). These streams send each frame in one frame OBU.
+/// Reads every OBU of `data` with the parsers alone: frame headers against the reference
+/// slots, which each frame updates once its last tile group is read (7.4).
 fn read_data(data: &[u8]) -> Read {
     let limits = Limits::default();
     let mut refs = Refs::default();
     let mut units = Vec::new();
     let mut headers: Vec<FrameHeader> = Vec::new();
     let mut sequence: Option<SequenceHeader> = None;
+    let mut next_tile = 0;
     for obu in obus_within(data, &limits).unwrap() {
         units.push(("OBU header", fields::obu_header(&obu, true)));
         match obu.obu_type {
@@ -66,15 +70,33 @@ fn read_data(data: &[u8]) -> Read {
                     .unwrap();
                 let prev = prev_gm_params(&h, &refs);
                 units.push(("Frame Header", fields::frame(&h, s, &prev)));
+                next_tile = 0;
                 if h.show_existing_frame {
                     refs.update(&h, s);
                 } else if obu.obu_type == kind::FRAME {
                     let bytes = usize::try_from(h.header_bits.div_ceil(8)).unwrap();
-                    let start = fields::tile_group_start(&obu.payload[bytes..], &h);
-                    units.push(("Tile Group", start));
+                    let g =
+                        parse_tile_group(&obu.payload[bytes..], 0, &h, 0, true, &limits).unwrap();
+                    units.push((
+                        "Tile Group",
+                        fields::tile_group(&g, h.tile_info.num_tiles()),
+                    ));
+                    assert_eq!(u32::from(g.tg_end) + 1, h.tile_info.num_tiles());
                     refs.update(&h, s);
                 }
                 headers.push(h);
+            }
+            kind::TILE_GROUP => {
+                let h = headers.last().unwrap();
+                let g = parse_tile_group(obu.payload, 0, h, next_tile, false, &limits).unwrap();
+                next_tile = g.tg_end + 1;
+                units.push((
+                    "Tile Group",
+                    fields::tile_group(&g, h.tile_info.num_tiles()),
+                ));
+                if u32::from(next_tile) == h.tile_info.num_tiles() {
+                    refs.update(h, sequence.as_ref().unwrap());
+                }
             }
             other => panic!("an unexpected OBU type {other}"),
         }
@@ -277,4 +299,260 @@ fn the_streams_use_the_tools_they_were_made_for() {
         .iter()
         .any(|&t| t != 0)));
     assert!(any("access", &|h| h.delta_q_present));
+}
+
+/// A stream's temporal units, each read by a [`Stream`].
+fn decoded(data: &[u8]) -> Vec<(Vec<u8>, Vec<Frame>)> {
+    let limits = Limits::default();
+    let mut stream = Stream::new();
+    temporal_units(data, &limits)
+        .unwrap()
+        .into_iter()
+        .map(|tu| (tu.to_vec(), stream.temporal_unit(tu, &limits).unwrap()))
+        .collect()
+}
+
+/// The frames shown, one line each as `make.sh` writes ffprobe's: the temporal unit, whether
+/// it is a key frame, its picture type and its size.
+fn shown(units: &[(Vec<u8>, Vec<Frame>)]) -> Vec<String> {
+    let mut lines = Vec::new();
+    for (tu, (_, frames)) in units.iter().enumerate() {
+        for s in frames.iter().filter_map(|f| f.shown.as_ref()) {
+            let (key, kind) = match s.frame_type {
+                FrameType::Key => (1, "I"),
+                FrameType::IntraOnly => (0, "I"),
+                FrameType::Inter => (0, "P"),
+                FrameType::Switch => (0, "p"),
+            };
+            lines.push(format!("{tu} {key} {kind} {}x{}", s.width, s.height));
+        }
+    }
+    lines
+}
+
+fn headers(units: &[(Vec<u8>, Vec<Frame>)]) -> Vec<FrameHeader> {
+    units
+        .iter()
+        .flat_map(|(_, frames)| frames.iter().map(|f| f.header.clone()))
+        .collect()
+}
+
+/// Each frame's tiles, as bytes.
+fn tile_data(units: &[(Vec<u8>, Vec<Frame>)]) -> Vec<Vec<Vec<u8>>> {
+    let mut all = Vec::new();
+    for (tu, frames) in units {
+        for f in frames {
+            all.push(
+                f.tiles
+                    .iter()
+                    .map(|t| tu[t.offset..t.offset + t.size].to_vec())
+                    .collect(),
+            );
+        }
+    }
+    all
+}
+
+#[test]
+fn frames_shown_match_ffprobe() {
+    let mut count = 0;
+    for name in STREAMS {
+        let units = decoded(&file(name));
+        let text = std::fs::read_to_string(path(&format!("{name}.frames"))).unwrap();
+        let theirs: Vec<&str> = text.lines().collect();
+        assert_eq!(shown(&units), theirs, "{name}");
+        count += theirs.len();
+        assert_eq!(headers(&units), read(name).headers, "{name}: headers");
+        for (tu, frames) in &units {
+            assert_eq!(
+                frames.iter().filter(|f| f.shown.is_some()).count(),
+                1,
+                "{name}"
+            );
+            let obus = obus_within(tu, &Limits::default()).unwrap();
+            for f in frames.iter().filter(|f| !f.header.show_existing_frame) {
+                assert_eq!(
+                    f.tiles.len(),
+                    f.header.tile_info.num_tiles() as usize,
+                    "{name}"
+                );
+                // Tiles follow each other, the last ending its OBU.
+                for pair in f.tiles.windows(2) {
+                    assert!(pair[0].offset + pair[0].size <= pair[1].offset, "{name}");
+                }
+                let last = f.tiles.last().unwrap();
+                let end = last.offset + last.size;
+                assert!(
+                    obus.iter()
+                        .any(|o| o.payload_offset + o.payload.len() == end),
+                    "{name}"
+                );
+            }
+        }
+    }
+    assert!(count > 100, "{count}");
+}
+
+#[test]
+fn the_length_delimited_format_gives_the_same_frames() {
+    let limits = Limits::default();
+    for name in ["access", "tiles", "switch"] {
+        let data = file(name);
+        let low = decoded(&data);
+        let packed = rewrite::annex_b(&data);
+        let mut stream = Stream::new();
+        let mut units = Vec::new();
+        for unit in annex_b(&packed, &limits).unwrap() {
+            units.push((packed.clone(), stream.obus(&unit, &limits).unwrap()));
+        }
+        assert_eq!(headers(&units), headers(&low), "{name}");
+        assert_eq!(tile_data(&units), tile_data(&low), "{name}");
+        assert_eq!(shown(&units), shown(&low), "{name}");
+    }
+}
+
+#[test]
+fn split_frames_redundant_headers_and_tile_groups_give_the_same_frames() {
+    for name in ["tiles", "access", "grain"] {
+        let data = file(name);
+        let whole = decoded(&data);
+        let split = decoded(&rewrite::split_frames(&data));
+        assert_eq!(headers(&split), headers(&whole), "{name}");
+        assert_eq!(tile_data(&split), tile_data(&whole), "{name}");
+        assert_eq!(shown(&split), shown(&whole), "{name}");
+    }
+}
+
+#[test]
+fn refuses_redundant_headers_unlike_the_frame_header() {
+    let data = rewrite::split_frames(&file("tiles"));
+    let limits = Limits::default();
+    let mut units: Vec<Vec<u8>> = temporal_units(&data, &limits)
+        .unwrap()
+        .into_iter()
+        .map(<[u8]>::to_vec)
+        .collect();
+    // The first redundant frame header's first payload byte, flipped.
+    let first = &mut units[0];
+    let at = obus_within(first, &limits)
+        .unwrap()
+        .iter()
+        .find(|o| o.obu_type == kind::REDUNDANT_FRAME_HEADER)
+        .unwrap()
+        .payload_offset;
+    first[at] ^= 0x40;
+    let mut stream = Stream::new();
+    assert!(stream.temporal_unit(first, &limits).is_err());
+    // The unit refused, its key frame is lost, and the stream waits for the next.
+    assert!(stream.temporal_unit(&units[1], &limits).unwrap().is_empty());
+}
+
+#[test]
+fn a_random_access_skips_to_the_next_key_frame() {
+    let limits = Limits::default();
+    let access = file("access");
+    let units = temporal_units(&access, &limits).unwrap();
+    let cut = decoded(&file("cut"));
+    let key = units
+        .iter()
+        .position(|u| *u == cut[0].0.as_slice())
+        .unwrap();
+    let mut stream = Stream::new();
+    // The sequence header first, as an MP4 sample entry's av1C gives it.
+    let first = obus_within(units[0], &limits).unwrap();
+    let sh: Vec<Obu<'_>> = first
+        .into_iter()
+        .filter(|o| o.obu_type == kind::SEQUENCE_HEADER)
+        .collect();
+    assert!(stream.obus(&sh, &limits).unwrap().is_empty());
+    for unit in &units[3..key] {
+        assert!(stream.temporal_unit(unit, &limits).unwrap().is_empty());
+    }
+    let rest: Vec<_> = units[key..]
+        .iter()
+        .map(|u| (u.to_vec(), stream.temporal_unit(u, &limits).unwrap()))
+        .collect();
+    assert_eq!(headers(&rest), headers(&cut));
+    assert_eq!(shown(&rest), shown(&cut));
+
+    // Without a sequence header, a frame is refused.
+    assert!(Stream::new().temporal_unit(units[3], &limits).is_err());
+}
+
+#[test]
+fn picture_buffer_slots_follow_the_reference_slots() {
+    for name in ["access", "intra", "switch", "cut"] {
+        // The order hint of the frame decoded into each picture buffer slot.
+        let mut held: [Option<u8>; MOST_SLOTS] = [None; MOST_SLOTS];
+        for (_, frames) in decoded(&file(name)) {
+            for f in frames {
+                let h = &f.header;
+                if let Some(d) = &f.decode {
+                    let slot = usize::from(d.slot);
+                    assert!(slot < MOST_SLOTS, "{name}");
+                    assert!(d.stored.iter().all(|(s, _)| *s != d.slot), "{name}: in use");
+                    for (stored, frame) in &d.stored {
+                        assert_eq!(held[usize::from(*stored)], Some(frame.order_hint), "{name}");
+                    }
+                    if let Some(refs) = d.references {
+                        for (i, r) in refs.iter().enumerate() {
+                            assert_eq!(held[usize::from(*r)], Some(h.order_hints[i + 1]), "{name}");
+                        }
+                    }
+                    held[slot] = Some(h.order_hint);
+                }
+                if let Some(s) = &f.shown {
+                    assert_eq!(
+                        held[usize::from(s.slot)],
+                        Some(s.order_hint),
+                        "{name}: shown"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn layers_outside_the_operating_point_are_dropped() {
+    let limits = Limits::default();
+    let data = file("access");
+    let plain = decoded(&data);
+    // Temporal layer 0 of spatial layer 0, with a copy of every frame in temporal layer 1.
+    let layered = decoded(&rewrite::layers(&data, 0x101));
+    assert_eq!(headers(&layered), headers(&plain));
+    assert_eq!(shown(&layered), shown(&plain));
+    // Two spatial layers aren't decoded.
+    let spatial = rewrite::layers(&data, 0x301);
+    let first = temporal_units(&spatial, &limits).unwrap()[0];
+    assert!(Stream::new().temporal_unit(first, &limits).is_err());
+}
+
+#[test]
+fn a_new_sequence_header_waits_for_its_key_frame() {
+    let limits = Limits::default();
+    let access = file("access");
+    let units = temporal_units(&access, &limits).unwrap();
+    let grain = file("grain");
+    let first = obus_within(temporal_units(&grain, &limits).unwrap()[0], &limits).unwrap();
+    let other: Vec<Obu<'_>> = first
+        .into_iter()
+        .filter(|o| o.obu_type == kind::SEQUENCE_HEADER)
+        .collect();
+    let mut stream = Stream::new();
+    for unit in &units[..5] {
+        assert!(!stream.temporal_unit(unit, &limits).unwrap().is_empty());
+    }
+    // grain's 10-bit sequence header: access's frames after it have no references to use.
+    stream.obus(&other, &limits).unwrap();
+    for unit in &units[5..12] {
+        assert!(stream.temporal_unit(unit, &limits).unwrap().is_empty());
+    }
+    // access's second key frame, with its sequence header, starts again.
+    let cut = decoded(&file("cut"));
+    let rest: Vec<_> = units[12..]
+        .iter()
+        .map(|u| (u.to_vec(), stream.temporal_unit(u, &limits).unwrap()))
+        .collect();
+    assert_eq!(shown(&rest), shown(&cut));
 }

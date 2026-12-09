@@ -3,7 +3,7 @@
 //! the bits of a subexponential code) are passed over by the comparison.
 
 use pieria_headers::av1::{
-    FilmGrain, FrameHeader, FrameType, Obu, PRIMARY_REF_NONE, SELECT, SequenceHeader,
+    FilmGrain, FrameHeader, FrameType, Obu, PRIMARY_REF_NONE, SELECT, SequenceHeader, TileGroup,
 };
 
 /// Builds a list of (name, value) pairs.
@@ -722,12 +722,17 @@ fn grain(f: &mut Fields, h: &FrameHeader, s: &SequenceHeader) {
     f.add("clip_to_restricted_range", g.clip_to_restricted_range);
 }
 
-/// The start of a frame OBU's tile group: `tile_start_and_end_present_flag`, its first bit,
-/// sent when the frame has more than one tile.
-pub fn tile_group_start(data: &[u8], h: &FrameHeader) -> Vec<(String, i64)> {
+pub fn tile_group(g: &TileGroup, num_tiles: u32) -> Vec<(String, i64)> {
     let mut f = Fields::default();
-    if h.tile_info.num_tiles() > 1 {
-        f.add("tile_start_and_end_present_flag", data[0] >> 7);
+    if num_tiles > 1 {
+        f.add(
+            "tile_start_and_end_present_flag",
+            g.tile_start_and_end_present_flag,
+        );
+    }
+    if g.tile_start_and_end_present_flag {
+        f.add("tg_start", g.tg_start);
+        f.add("tg_end", g.tg_end);
     }
     f.0
 }

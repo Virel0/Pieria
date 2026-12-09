@@ -1,6 +1,6 @@
 //! The descriptors of the AV1 specification's syntax tables (4.10): `f(n)` as the width the
-//! value needs, `uvlc()`, `su(n)` and `ns(n)`, and the range checks a decoder makes and a probe
-//! doesn't.
+//! value needs, `uvlc()`, `le(n)`, `su(n)` and `ns(n)`, and the range checks a decoder makes and
+//! a probe doesn't.
 
 use pieria_bits::BitReader;
 use pieria_core::Error;
@@ -53,6 +53,15 @@ pub(super) fn uvlc(r: &mut BitReader<'_>) -> Result<u32, Error> {
     let value = r.read_bits(leading_zeros)?;
     let total = value + (1u64 << leading_zeros) - 1;
     Ok(u32::try_from(total).unwrap_or(u32::MAX))
+}
+
+/// `le(n)` (4.10.4): `n` bytes, the first the least significant.
+pub(super) fn le(r: &mut BitReader<'_>, n: u32) -> Result<u32, Error> {
+    let mut t = 0u32;
+    for i in 0..n.min(4) {
+        t |= f32(r, 8)? << (8 * i);
+    }
+    Ok(t)
 }
 
 /// `su(n)` (4.10.6): an `n`-bit two's complement number, `n` up to 32.

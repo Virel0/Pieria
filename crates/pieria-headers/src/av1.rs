@@ -2,8 +2,9 @@
 //! overhead bitstream format and the length delimited one of annex B, temporal units and
 //! operating points (5.3, 6.2 and 7.5); sequence headers in full (5.5 and 6.4), and what a
 //! probe reports of them; frame headers in full and the reference slots (5.9, 6.8, 7.20 and
-//! 7.21); and the configuration record MP4 and Matroska carry (AV1 Codec ISO Media File Format
-//! Binding, v1.3.0, 2.3).
+//! 7.21); tile groups, and a stream read a temporal unit at a time for a GPU decoder (5.11.1,
+//! 7.4 and 7.18); and the configuration record MP4 and Matroska carry (AV1 Codec ISO Media File
+//! Format Binding, v1.3.0, 2.3).
 
 use pieria_core::Error;
 
@@ -14,6 +15,8 @@ mod frame;
 mod obu;
 mod refs;
 mod sequence;
+mod stream;
+mod tile_group;
 
 use bits::Ranges;
 pub use frame::{
@@ -28,6 +31,8 @@ pub use sequence::{
     ColorConfig, DecoderModelInfo, OperatingParameters, OperatingPoint, SELECT, SequenceHeader,
     TimingInfo,
 };
+pub use stream::{Decode, Frame, MOST_SLOTS, Shown, Stream};
+pub use tile_group::{Tile, TileGroup, parse_tile_group};
 
 /// The OBU type of a sequence header (6.2.2).
 pub const OBU_SEQUENCE_HEADER: u8 = kind::SEQUENCE_HEADER;

@@ -3,8 +3,9 @@
 # frames of a generated picture each, in the low overhead format (.obu), and records what
 # ffmpeg's trace_headers filter prints for their OBU, sequence, frame and tile group headers
 # (NAME.trace: bit position, field, bits, value; bits "-" for a value ffmpeg works out), which
-# the tests compare with Pieria's reading. Run it from this folder; the files are committed, so
-# this is only needed to change them.
+# the tests compare with Pieria's reading, and what ffprobe shows of each frame it puts out
+# (NAME.frames). Run it from this folder; the files are committed, so this is only needed to
+# change them.
 set -eu
 
 quiet='-hide_banner -loglevel error -y'
@@ -31,6 +32,17 @@ trace() {
          on && /^(OBU header|Sequence Header|Temporal Delimiter|Frame Header|Tile Group|Redundant Frame Header|Metadata|Padding)$/ { print; next }
          on && $1 ~ /^[0-9]+$/ && $(NF - 1) == "=" { print $1, $2, (NF == 5 ? $3 : "-"), $NF }' \
     > "$1.trace"
+}
+
+# Each frame ffprobe puts out, in output order: its packet's (temporal unit's) index, whether
+# it is a key frame, its picture type and its size.
+frames() {
+  ffprobe -v fatal -show_entries packet=pos -of csv=p=0 "$1.obu" > packets.tmp
+  ffprobe -v fatal -select_streams v -show_entries frame=pkt_pos,key_frame,pict_type,width,height \
+    -of csv=p=0 "$1.obu" |
+    awk -F, 'NR == FNR { rank[$1] = NR - 1; next } { print rank[$2], $1, $5, $3 "x" $4 }' \
+      packets.tmp - > "$1.frames"
+  rm packets.tmp
 }
 
 # Random access with hierarchical prediction: inter frames naming seven references, frames
@@ -66,4 +78,5 @@ ffmpeg $quiet -i access.obu -c copy -bsf:v av1_metadata=tick_rate=24/1:num_ticks
 
 for name in access cut intra switch grain superres segments tiles restoration motion still timing; do
   trace "$name"
+  frames "$name"
 done

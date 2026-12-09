@@ -26,8 +26,9 @@
 //!   Matroska and MP4 (`dOps`, `dfLa`) carry them (RFC 7845, RFC 9639 and their MP4 mappings).
 //! - [`vorbis`]: Vorbis's identification header (Xiph's Vorbis I specification).
 //! - [`av1`]: AV1 OBUs in both bitstream formats, sequence and frame headers in full, the
-//!   reference slots, and the `av1C` configuration record (the AV1 specification and its ISO
-//!   media file format binding, from the Alliance for Open Media).
+//!   reference slots, a stream read a temporal unit at a time for a GPU decoder, and the `av1C`
+//!   configuration record (the AV1 specification and its ISO media file format binding, from the
+//!   Alliance for Open Media).
 //! - [`dolby_vision`]: Dolby Vision's configuration record and transport stream descriptor
 //!   (Dolby's specifications for ISO media files and MPEG-2 transport streams), and its RPU
 //!   (Dolby's published patents, and observation).
