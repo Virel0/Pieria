@@ -9,10 +9,14 @@
 //! and any value gets a name or its number, never a panic. The calls into Vulkan are kept in one
 //! module behind the safe [`Driver`] questions, which tests and fuzzing answer with made-up
 //! values.
+//!
+//! [`encode`] plans encoding on a GPU from a driver's answers, a segment at a time, and checks
+//! what the driver writes.
 
 #![deny(unsafe_code)]
 
 mod driver;
+pub mod encode;
 mod names;
 mod query;
 mod report;

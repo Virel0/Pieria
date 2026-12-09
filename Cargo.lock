@@ -284,6 +284,7 @@ version = "0.0.0"
 dependencies = [
  "ash",
  "pieria-core",
+ "pieria-headers",
  "serde",
 ]
 
