@@ -23,7 +23,7 @@ use pieria_core::Limits;
 
 pub use driver::{
     BIT_DEPTHS, CHROMA, CapsAnswer, Codec, DeviceAnswer, Driver, DriverAnswer, EncodeAnswer,
-    Failure, ProfileQuery, Usage,
+    Failure, Formats, ProfileQuery, Usage,
 };
 pub use query::report;
 pub use report::{Capabilities, Device, DriverInfo, Encode, Operation, Profile, SCHEMA, Status};
@@ -54,9 +54,15 @@ pub fn capabilities(limits: &Limits) -> Capabilities {
             } else {
                 Status::Available
             };
+            let detail = vulkan.devices_cut().then(|| {
+                format!(
+                    "more than {} devices; the rest were left out",
+                    vulkan::MAX_DEVICES
+                )
+            });
             Capabilities {
                 devices,
-                ..answer(status, None, Some(vulkan.loader_version()))
+                ..answer(status, detail, Some(vulkan.loader_version()))
             }
         }
     }

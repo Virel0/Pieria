@@ -14,6 +14,8 @@ pub trait Driver {
     fn device_count(&self) -> usize;
     /// The device's names for the Vulkan extensions it offers.
     fn extensions(&self, device: usize) -> &[String];
+    /// What went wrong listing the device, for its report.
+    fn problems(&self, device: usize) -> &[String];
     /// The device's description of itself.
     fn properties(&self, device: usize) -> DeviceAnswer;
     /// The video codec operations any of the device's queue families offers, as Vulkan's
@@ -31,7 +33,16 @@ pub trait Driver {
         device: usize,
         profile: &ProfileQuery,
         usage: Usage,
-    ) -> Result<Vec<i32>, Failure>;
+    ) -> Result<Formats, Failure>;
+}
+
+/// The formats a driver offers for a profile and usage.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Formats {
+    /// `VkFormat` values, in the driver's order; a format may come more than once.
+    pub formats: Vec<i32>,
+    /// Whether the driver had more than Pieria read.
+    pub cut: bool,
 }
 
 /// Why a question couldn't be answered.

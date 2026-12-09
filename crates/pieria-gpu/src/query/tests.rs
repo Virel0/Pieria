@@ -9,7 +9,8 @@ struct FakeDevice {
     extensions: Vec<String>,
     operations: Result<u32, Failure>,
     caps: fn(&ProfileQuery) -> Result<Option<CapsAnswer>, Failure>,
-    formats: Result<Vec<i32>, Failure>,
+    formats: Result<Formats, Failure>,
+    problems: Vec<String>,
 }
 
 impl Driver for Fake {
@@ -18,6 +19,9 @@ impl Driver for Fake {
     }
     fn extensions(&self, device: usize) -> &[String] {
         &self.0[device].extensions
+    }
+    fn problems(&self, device: usize) -> &[String] {
+        &self.0[device].problems
     }
     fn properties(&self, device: usize) -> DeviceAnswer {
         self.0[device].answer.clone()
@@ -32,12 +36,7 @@ impl Driver for Fake {
     ) -> Result<Option<CapsAnswer>, Failure> {
         (self.0[device].caps)(profile)
     }
-    fn video_formats(
-        &self,
-        device: usize,
-        _: &ProfileQuery,
-        _: Usage,
-    ) -> Result<Vec<i32>, Failure> {
+    fn video_formats(&self, device: usize, _: &ProfileQuery, _: Usage) -> Result<Formats, Failure> {
         self.0[device].formats.clone()
     }
 }
@@ -63,7 +62,11 @@ fn device(extensions: &[&str], operations: u32) -> FakeDevice {
         extensions: extensions.iter().map(|&e| e.to_owned()).collect(),
         operations: Ok(operations),
         caps: |_| Ok(None),
-        formats: Ok(vec![NV12, NV12, 12345]),
+        formats: Ok(Formats {
+            formats: vec![NV12, NV12, 12345],
+            cut: false,
+        }),
+        problems: Vec::new(),
     }
 }
 
@@ -236,4 +239,50 @@ fn reads_c_strings_and_versions_as_drivers_give_them() {
     assert_eq!(names::driver_version(0x1002, mesa), "25.2.8");
     assert_eq!(names::result(-9), "VK_ERROR_INCOMPATIBLE_DRIVER");
     assert_eq!(names::result(-424_242), "VkResult(-424242)");
+}
+
+#[test]
+fn lists_at_most_32_formats_however_many_the_driver_gives() {
+    let mut fake = device(&["VK_KHR_video_decode_h264"], 0x1);
+    fake.caps = high_420_8_only;
+    fake.formats = Ok(Formats {
+        formats: (0..1_000_000).chain(0..1_000_000).collect(),
+        cut: false,
+    });
+    let report = report(&Fake(vec![fake]));
+    let formats = &report[0].video[0].profiles[0].picture_formats;
+    assert_eq!(formats.len(), 33);
+    assert_eq!(formats[0], "VkFormat(0)");
+    assert_eq!(formats[31], "VkFormat(31)");
+    assert_eq!(formats[32], "(more formats than listed)");
+}
+
+#[test]
+fn says_when_the_driver_had_more_formats_than_were_read() {
+    let mut fake = device(&["VK_KHR_video_decode_h264"], 0x1);
+    fake.caps = high_420_8_only;
+    fake.formats = Ok(Formats {
+        formats: vec![NV12, NV12],
+        cut: true,
+    });
+    let report = report(&Fake(vec![fake]));
+    let formats = &report[0].video[0].profiles[0].picture_formats;
+    assert_eq!(
+        formats,
+        &["G8_B8R8_2PLANE_420_UNORM", "(more formats than listed)"]
+    );
+}
+
+#[test]
+fn keeps_a_devices_listing_problems_in_its_report() {
+    let mut fake = device(&[], 0);
+    fake.problems = vec!["listing extensions: VK_ERROR_OUT_OF_HOST_MEMORY".to_owned()];
+    let fine = device(&[], 0);
+    let report = report(&Fake(vec![fake, fine]));
+    assert_eq!(
+        report[0].problems,
+        ["listing extensions: VK_ERROR_OUT_OF_HOST_MEMORY"]
+    );
+    assert_eq!(report[0].name, "GPU");
+    assert!(report[1].problems.is_empty());
 }

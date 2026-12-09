@@ -22,6 +22,17 @@ const VIDEO_QUEUE: &str = "VK_KHR_video_queue";
 const DRIVER_PROPERTIES: &str = "VK_KHR_driver_properties";
 const PCI_BUS_INFO: &str = "VK_EXT_pci_bus_info";
 
+/// The most devices Pieria describes. Every device costs a few hundred queries, so the cap
+/// keeps a driver that lists millions from making the command run for hours.
+pub(crate) const MAX_DEVICES: u32 = 64;
+/// The most extensions Pieria reads per device; drivers list a few hundred. With
+/// [`MAX_DEVICES`] it bounds all the extensions read to about 17 MB.
+const MAX_EXTENSIONS: u32 = 1024;
+/// The most queue families Pieria reads per device; drivers list a handful.
+const MAX_QUEUE_FAMILIES: u32 = 256;
+/// The most format entries Pieria reads per query; drivers list a few.
+const MAX_FORMATS: u32 = 256;
+
 /// What opening Vulkan came to.
 pub(crate) enum Opened {
     /// The loader answered; the devices are listed.
@@ -40,6 +51,7 @@ pub(crate) enum Opened {
 pub(crate) struct Vulkan {
     loader_version: u32,
     devices: Vec<PhysicalDevice>,
+    devices_cut: bool,
     video: Option<ash::khr::video_queue::Instance>,
     instance: ash::Instance,
     // Keeps the loader library loaded while `instance` is used; dropped after it.
@@ -51,6 +63,8 @@ struct PhysicalDevice {
     handle: vk::PhysicalDevice,
     properties: vk::PhysicalDeviceProperties,
     extensions: Vec<String>,
+    /// What went wrong listing its extensions.
+    problems: Vec<String>,
 }
 
 /// Loads the system's Vulkan library, creates an instance and lists its devices.
@@ -83,14 +97,16 @@ pub(crate) fn open(limits: &Limits) -> Opened {
     let mut vulkan = Vulkan {
         loader_version: version,
         devices: Vec::new(),
+        devices_cut: false,
         video,
         instance,
         _entry: entry,
         limits: *limits,
     };
     match vulkan.list_devices() {
-        Ok(devices) => {
-            vulkan.devices = devices;
+        Ok(Listed { items, cut }) => {
+            vulkan.devices = items;
+            vulkan.devices_cut = cut;
             Opened::Ready(Box::new(vulkan))
         }
         Err(e) => Opened::Failed(version, e),
@@ -112,47 +128,59 @@ impl Vulkan {
         self.loader_version
     }
 
-    fn list_devices(&self) -> Result<Vec<PhysicalDevice>, Failure> {
+    /// Whether the loader listed more than [`MAX_DEVICES`] devices.
+    pub(crate) fn devices_cut(&self) -> bool {
+        self.devices_cut
+    }
+
+    fn list_devices(&self) -> Result<Listed<PhysicalDevice>, Failure> {
         let enumerate = self.instance.fp_v1_0().enumerate_physical_devices;
         let handle = self.instance.handle();
-        let handles = two_calls(&self.limits, vk::PhysicalDevice::null(), |count, out| {
-            // SAFETY: a valid instance; `count` points to a u32, and `out` is null or points to
-            // `*count` elements (VUID-vkEnumeratePhysicalDevices-pPhysicalDevices-parameter).
-            unsafe { enumerate(handle, count, out) }
-        })?;
-        handles
+        let handles = two_calls(
+            &self.limits,
+            MAX_DEVICES,
+            vk::PhysicalDevice::null(),
+            |count, out| {
+                // SAFETY: a valid instance; `count` points to a u32, and `out` is null or points
+                // to `*count` elements (VUID-vkEnumeratePhysicalDevices-pPhysicalDevices-parameter).
+                unsafe { enumerate(handle, count, out) }
+            },
+        )?;
+        let items = handles
+            .items
             .into_iter()
             .map(|handle| {
                 // SAFETY: `handle` was just listed by this instance.
                 let properties = unsafe { self.instance.get_physical_device_properties(handle) };
-                let extensions = self.extensions_of(handle)?;
-                Ok(PhysicalDevice {
+                let (extensions, problems) = extension_names(self.extensions_of(handle));
+                PhysicalDevice {
                     handle,
                     properties,
                     extensions,
-                })
+                    problems,
+                }
             })
-            .collect()
+            .collect();
+        Ok(Listed {
+            items,
+            cut: handles.cut,
+        })
     }
 
-    fn extensions_of(&self, device: vk::PhysicalDevice) -> Result<Vec<String>, Failure> {
+    fn extensions_of(
+        &self,
+        device: vk::PhysicalDevice,
+    ) -> Result<Listed<vk::ExtensionProperties>, Failure> {
         let enumerate = self
             .instance
             .fp_v1_0()
             .enumerate_device_extension_properties;
-        let found = two_calls(
-            &self.limits,
-            vk::ExtensionProperties::default(),
-            |count, out| {
-                // SAFETY: a device of this instance; no layer name (null); `count` points to a u32
-                // and `out` is null or points to `*count` elements.
-                unsafe { enumerate(device, ptr::null(), count, out) }
-            },
-        )?;
-        Ok(found
-            .iter()
-            .map(|e| names::text(&e.extension_name))
-            .collect())
+        let blank = vk::ExtensionProperties::default();
+        two_calls(&self.limits, MAX_EXTENSIONS, blank, |count, out| {
+            // SAFETY: a device of this instance; no layer name (null); `count` points to a u32
+            // and `out` is null or points to `*count` elements.
+            unsafe { enumerate(device, ptr::null(), count, out) }
+        })
     }
 
     fn device(&self, index: usize) -> Option<&PhysicalDevice> {
@@ -223,23 +251,60 @@ impl PhysicalDevice {
     }
 }
 
-/// Vulkan's two-call idiom: asks how many items there are, allocates room for them within
-/// `limits`, and asks again for the items. `call` gets a count and a buffer pointer that is
-/// either null or points to that many elements; it returns the call's result. A driver that
-/// reports more items the second time gets `VK_INCOMPLETE` and its first count's worth.
+/// The items of a list a driver gave, and whether it had more than Pieria read.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Listed<T> {
+    pub(crate) items: Vec<T>,
+    pub(crate) cut: bool,
+}
+
+/// A device's extension names, and the problems to report for it: a failed listing leaves it
+/// with none, so nothing more is asked about its video, and the rest of the report stands.
+fn extension_names(
+    listed: Result<Listed<vk::ExtensionProperties>, Failure>,
+) -> (Vec<String>, Vec<String>) {
+    match listed {
+        Ok(Listed { items, cut }) => {
+            let names = items
+                .iter()
+                .map(|e| names::text(&e.extension_name))
+                .collect();
+            let problems = if cut {
+                vec![format!(
+                    "more than {MAX_EXTENSIONS} extensions; the rest were left out"
+                )]
+            } else {
+                Vec::new()
+            };
+            (names, problems)
+        }
+        Err(e) => (Vec::new(), vec![format!("listing extensions: {e}")]),
+    }
+}
+
+/// Vulkan's two-call idiom: asks how many items there are, allocates room for at most `most`
+/// of them within `limits`, and asks again for the items. `call` gets a count and a buffer
+/// pointer that is either null or points to that many elements; it returns the call's result.
+/// A list longer than the room, whether from the start or grown between the calls, comes back
+/// as its first items, marked cut (the driver answers `VK_INCOMPLETE`).
 fn two_calls<T: Clone>(
     limits: &Limits,
+    most: u32,
     blank: T,
     mut call: impl FnMut(&mut u32, *mut T) -> vk::Result,
-) -> Result<Vec<T>, Failure> {
+) -> Result<Listed<T>, Failure> {
     let mut count = 0;
     check(call(&mut count, ptr::null_mut()))?;
-    let room = bounded::<T>(count, limits)?;
+    let room = bounded::<T>(count.min(most), limits)?;
     let mut items = vec![blank; room];
     let mut written = u32::try_from(items.len()).unwrap_or(0);
-    check(call(&mut written, items.as_mut_ptr()))?;
+    let result = call(&mut written, items.as_mut_ptr());
+    check(result)?;
     items.truncate(usize::try_from(written).unwrap_or(0));
-    Ok(items)
+    Ok(Listed {
+        items,
+        cut: count > most || result == vk::Result::INCOMPLETE,
+    })
 }
 
 /// `count` items of `T` as a length to allocate, within `limits`.

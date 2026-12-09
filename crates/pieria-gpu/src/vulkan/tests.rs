@@ -27,18 +27,61 @@ fn driver(
     }
 }
 
+fn listed(items: &[u8], cut: bool) -> Listed<u8> {
+    Listed {
+        items: items.to_vec(),
+        cut,
+    }
+}
+
 #[test]
 fn takes_what_the_driver_writes() {
     let limits = Limits::default();
-    let items = two_calls(&limits, 0u8, driver(3, 3, vk::Result::SUCCESS)).unwrap();
-    assert_eq!(items, [7, 7, 7]);
-    let fewer = two_calls(&limits, 0u8, driver(3, 1, vk::Result::SUCCESS)).unwrap();
-    assert_eq!(fewer, [7]);
-    let more = two_calls(&limits, 0u8, driver(2, 9, vk::Result::SUCCESS)).unwrap();
+    let items = two_calls(&limits, 100, 0u8, driver(3, 3, vk::Result::SUCCESS));
+    assert_eq!(items, Ok(listed(&[7, 7, 7], false)));
+    let fewer = two_calls(&limits, 100, 0u8, driver(3, 1, vk::Result::SUCCESS));
+    assert_eq!(fewer, Ok(listed(&[7], false)));
+    let more = two_calls(&limits, 100, 0u8, driver(2, 9, vk::Result::SUCCESS));
     assert_eq!(
         more,
-        [7, 7],
+        Ok(listed(&[7, 7], true)),
         "a list that grew between the calls stops at the first count"
+    );
+}
+
+#[test]
+fn reads_at_most_the_items_asked_for() {
+    let limits = Limits::default();
+    let capped = two_calls(
+        &limits,
+        4,
+        0u8,
+        driver(8_000_000, 8_000_000, vk::Result::SUCCESS),
+    );
+    assert_eq!(capped, Ok(listed(&[7, 7, 7, 7], true)));
+    let exact = two_calls(&limits, 4, 0u8, driver(4, 4, vk::Result::SUCCESS));
+    assert_eq!(exact, Ok(listed(&[7, 7, 7, 7], false)));
+}
+
+#[test]
+fn keeps_a_device_whose_extensions_couldnt_be_listed() {
+    let (names, problems) = extension_names(Err(Failure::Vulkan(-1)));
+    assert!(names.is_empty());
+    assert_eq!(
+        problems,
+        ["listing extensions: VK_ERROR_OUT_OF_HOST_MEMORY"]
+    );
+    let mut extension = vk::ExtensionProperties::default();
+    extension.extension_name[0] = b'V' as std::ffi::c_char;
+    let cut = Listed {
+        items: vec![extension],
+        cut: true,
+    };
+    let (names, problems) = extension_names(Ok(cut));
+    assert_eq!(names, ["V"]);
+    assert_eq!(
+        problems,
+        ["more than 1024 extensions; the rest were left out"]
     );
 }
 
@@ -48,7 +91,7 @@ fn refuses_counts_past_the_limits() {
         max_elements: 4,
         ..Limits::default()
     };
-    let e = two_calls(&limits, 0u8, driver(5, 5, vk::Result::SUCCESS)).unwrap_err();
+    let e = two_calls(&limits, 100, 0u8, driver(5, 5, vk::Result::SUCCESS)).unwrap_err();
     assert!(matches!(e, Failure::Limit(_)));
     let small = Limits {
         max_allocation: 100,
@@ -67,6 +110,7 @@ fn passes_on_a_failed_call() {
     let limits = Limits::default();
     let e = two_calls(
         &limits,
+        100,
         0u8,
         driver(2, 2, vk::Result::ERROR_OUT_OF_HOST_MEMORY),
     );

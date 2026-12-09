@@ -7,10 +7,13 @@ use std::ptr;
 use ash::vk;
 
 use super::codec::{CodecCapabilities, CodecProfile};
-use super::{PhysicalDevice, VIDEO_QUEUE, Vulkan, check, has_function, two_calls};
+use super::{
+    Listed, MAX_FORMATS, MAX_QUEUE_FAMILIES, PhysicalDevice, VIDEO_QUEUE, Vulkan, check,
+    has_function, two_calls,
+};
 use crate::driver::{
-    BIT_DEPTHS, CHROMA, CapsAnswer, DeviceAnswer, Driver, EncodeAnswer, Failure, ProfileQuery,
-    Usage,
+    BIT_DEPTHS, CHROMA, CapsAnswer, DeviceAnswer, Driver, EncodeAnswer, Failure, Formats,
+    ProfileQuery, Usage,
 };
 
 /// `VK_KHR_video_queue`'s instance-level functions, where the loader has both.
@@ -47,6 +50,10 @@ impl Driver for Vulkan {
         self.device(device).map_or(&[], |d| &d.extensions)
     }
 
+    fn problems(&self, device: usize) -> &[String] {
+        self.device(device).map_or(&[], |d| &d.problems)
+    }
+
     fn properties(&self, device: usize) -> DeviceAnswer {
         self.device(device)
             .map(|d| d.answer(&self.instance))
@@ -72,7 +79,7 @@ impl Driver for Vulkan {
         let room = super::bounded::<(
             vk::QueueFamilyProperties2,
             vk::QueueFamilyVideoPropertiesKHR,
-        )>(count, &self.limits)?;
+        )>(count.min(MAX_QUEUE_FAMILIES), &self.limits)?;
         let mut video = vec![vk::QueueFamilyVideoPropertiesKHR::default(); room];
         let mut properties: Vec<vk::QueueFamilyProperties2> = video
             .iter_mut()
@@ -105,12 +112,15 @@ impl Driver for Vulkan {
         let codec_profile = CodecProfile::new(query);
         let profile = profile_info(query, &codec_profile);
         let mut codec_caps = CodecCapabilities::new(query.operation);
+        // One pointer to the codec's structure, for whichever of the two is chained: taking a
+        // second would invalidate the first under Rust's aliasing rules.
+        let codec_next = codec_caps.as_next();
         let mut decode = vk::VideoDecodeCapabilitiesKHR {
-            p_next: codec_caps.as_next(),
+            p_next: codec_next,
             ..Default::default()
         };
         let mut encode = vk::VideoEncodeCapabilitiesKHR {
-            p_next: codec_caps.as_next(),
+            p_next: codec_next,
             ..Default::default()
         };
         let mut caps = vk::VideoCapabilitiesKHR {
@@ -153,9 +163,9 @@ impl Driver for Vulkan {
         device: usize,
         query: &ProfileQuery,
         usage: Usage,
-    ) -> Result<Vec<i32>, Failure> {
+    ) -> Result<Formats, Failure> {
         let (Some(device), Some(video)) = (self.video_device(device, query), &self.video) else {
-            return Ok(Vec::new());
+            return Ok(Formats::default());
         };
         let codec_profile = CodecProfile::new(query);
         let profile = profile_info(query, &codec_profile);
@@ -177,7 +187,7 @@ impl Driver for Vulkan {
         };
         let get = video.fp().get_physical_device_video_format_properties_khr;
         let blank = vk::VideoFormatPropertiesKHR::default();
-        let formats = two_calls(&self.limits, blank, |count, out| {
+        let listed = two_calls(&self.limits, MAX_FORMATS, blank, |count, out| {
             // SAFETY: as for the capabilities query, the function, the device and the profile
             // are valid; the profile list holds that one profile and the usage is a video usage
             // of its operation, as the query requires.
@@ -189,7 +199,11 @@ impl Driver for Vulkan {
             }
             result
         })?;
-        Ok(formats.iter().map(|f| f.format.as_raw()).collect())
+        let Listed { items, cut } = listed;
+        Ok(Formats {
+            formats: items.iter().map(|f| f.format.as_raw()).collect(),
+            cut,
+        })
     }
 }
 

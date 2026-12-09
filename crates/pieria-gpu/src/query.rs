@@ -1,6 +1,6 @@
 //! Turning a driver's answers into the report.
 
-use crate::driver::{BIT_DEPTHS, CHROMA, CapsAnswer, Codec, Driver, ProfileQuery, Usage};
+use crate::driver::{BIT_DEPTHS, CHROMA, CapsAnswer, Codec, Driver, Formats, ProfileQuery, Usage};
 use crate::names;
 use crate::report::{Device, DriverInfo, Encode, Operation, Profile};
 
@@ -32,7 +32,7 @@ fn describe(driver: &impl Driver, device: usize) -> Device {
         }),
         video: Vec::new(),
         unknown_operations: Vec::new(),
-        problems: Vec::new(),
+        problems: driver.problems(device).to_vec(),
     };
     video(driver, device, &mut report);
     report
@@ -97,7 +97,7 @@ fn profile(
 ) -> Profile {
     let codec = query.operation;
     let formats = |usage| match driver.video_formats(device, query, usage) {
-        Ok(formats) => unique_names(&formats),
+        Ok(listed) => unique_names(&listed),
         Err(e) => vec![format!("({e})")],
     };
     let name = |table: &[(u32, &str)], value| {
@@ -148,17 +148,32 @@ fn profile_caps(codec: Codec, caps: &CapsAnswer) -> Profile {
     }
 }
 
-/// Format names in the driver's order, each once: drivers list a format again for each tiling
-/// or set of image flags it allows.
-fn unique_names(formats: &[i32]) -> Vec<String> {
-    let mut names: Vec<String> = Vec::new();
-    for &format in formats {
-        let name = names::format(format);
-        if !names.contains(&name) {
-            names.push(name);
+/// The most distinct formats listed per profile and usage; drivers offer one to three.
+const MAX_FORMAT_NAMES: usize = 32;
+
+/// The last entry of a format list that was cut short.
+const CUT: &str = "(more formats than listed)";
+
+/// Format names in the driver's order, each once (drivers list a format again for each tiling
+/// or set of image flags it allows), at most [`MAX_FORMAT_NAMES`] of them.
+fn unique_names(listed: &Formats) -> Vec<String> {
+    // At most MAX_FORMAT_NAMES are kept, so each look-up is short however long the list.
+    let mut seen: Vec<i32> = Vec::new();
+    for &format in &listed.formats {
+        if seen.contains(&format) {
+            continue;
         }
+        if seen.len() == MAX_FORMAT_NAMES {
+            return named(&seen, true);
+        }
+        seen.push(format);
     }
-    names
+    named(&seen, listed.cut)
+}
+
+fn named(formats: &[i32], cut: bool) -> Vec<String> {
+    let names = formats.iter().map(|&f| names::format(f));
+    names.chain(cut.then(|| CUT.to_owned())).collect()
 }
 
 fn push_once(problems: &mut Vec<String>, problem: String) {

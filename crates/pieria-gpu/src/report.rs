@@ -12,8 +12,9 @@ pub struct Capabilities {
     pub schema: u32,
     /// Whether Vulkan could be used at all.
     pub vulkan: Status,
-    /// What went wrong, when [`Capabilities::vulkan`] isn't [`Status::Available`]: a Vulkan
-    /// result code's name or a limit, never anything from the machine.
+    /// What went wrong, when [`Capabilities::vulkan`] isn't [`Status::Available`] (a Vulkan
+    /// result code's name or a limit), or that devices past the first 64 were left out; never
+    /// anything from the machine.
     pub detail: Option<String>,
     /// The Vulkan version the loader offers, such as `1.4.321`.
     pub loader_version: Option<String>,
@@ -67,8 +68,8 @@ pub struct Device {
     /// Video codec operations the driver offers that this build has no name for, as their
     /// Vulkan flag bits in hexadecimal.
     pub unknown_operations: Vec<String>,
-    /// Calls about this device that failed, as Vulkan result names; the rest of the report
-    /// stands.
+    /// Calls about this device that failed, as Vulkan result names, and lists cut short; the
+    /// rest of the report stands.
     pub problems: Vec<String>,
 }
 
@@ -122,7 +123,7 @@ pub struct Profile {
     /// image (`coincide`), separate images (`distinct`), or either.
     pub dpb_and_output: Vec<String>,
     /// Formats of the pictures decoded into, or for encoding the pictures read from, by their
-    /// Vulkan names.
+    /// Vulkan names; at most 32, then `(more formats than listed)` if the driver had more.
     pub picture_formats: Vec<String>,
     /// Formats of the reference pictures.
     pub dpb_formats: Vec<String>,
