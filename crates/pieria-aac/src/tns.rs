@@ -161,16 +161,41 @@ fn predictor(k: &[f32]) -> Predictor {
 
 /// The all-pole filter y[n] = x[n] - a1 y[n-1] - ... over `lines`, up them or down.
 fn run(lines: &mut [f32], a: &[f32], down: bool) {
-    // The outputs before, newest first: shifted whole, a fixed copy the compiler keeps inline,
-    // where a shift by the order's length called the C library's memmove for every line.
-    let mut history = [0.0f32; MAX_ORDER];
+    // Each order runs a copy of its own, whose coefficients and history are fixed arrays the
+    // compiler keeps in registers: a history read back from memory after every line put a
+    // store and a load on the path from one line's output to the next one's.
+    match a.len() {
+        0 => {}
+        1 => run_order::<1>(lines, a, down),
+        2 => run_order::<2>(lines, a, down),
+        3 => run_order::<3>(lines, a, down),
+        4 => run_order::<4>(lines, a, down),
+        5 => run_order::<5>(lines, a, down),
+        6 => run_order::<6>(lines, a, down),
+        7 => run_order::<7>(lines, a, down),
+        8 => run_order::<8>(lines, a, down),
+        9 => run_order::<9>(lines, a, down),
+        10 => run_order::<10>(lines, a, down),
+        11 => run_order::<11>(lines, a, down),
+        _ => run_order::<MAX_ORDER>(lines, a, down),
+    }
+}
+
+/// [`run`] for a filter of order `N`: the first `N` of `a`, zeros past its end.
+#[inline(always)]
+fn run_order<const N: usize>(lines: &mut [f32], a: &[f32], down: bool) {
+    let a: [f32; N] = std::array::from_fn(|i| a.get(i).copied().unwrap_or(0.0));
+    // The outputs before, newest first.
+    let mut history = [0.0f32; N];
     let mut step = |x: &mut f32| {
         let mut y = *x;
         for (ai, h) in a.iter().zip(&history) {
             y -= ai * h;
         }
-        let [h0, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, _] = history;
-        history = [y, h0, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10];
+        history.copy_within(0..N - 1, 1);
+        if let Some(h) = history.first_mut() {
+            *h = y;
+        }
         *x = y;
     };
     if down {

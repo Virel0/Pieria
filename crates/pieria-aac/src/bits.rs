@@ -11,12 +11,14 @@ fn load(data: &[u8], at: usize) -> u64 {
     if let Some(bytes) = data.get(at..).and_then(<[u8]>::first_chunk::<8>) {
         return u64::from_be_bytes(*bytes);
     }
-    let mut bytes = [0u8; 8];
+    // The frame's last bytes, shifted in one at a time: a copy of a length known only at run
+    // time became a call to the C library's `memcpy` for at most seven bytes, and SBR's data,
+    // at a frame's end, is read from here often.
     let tail = data.get(at..).unwrap_or_default();
-    for (to, from) in bytes.iter_mut().zip(tail) {
-        *to = *from;
-    }
-    u64::from_be_bytes(bytes)
+    tail.iter()
+        .take(8)
+        .enumerate()
+        .fold(0, |word, (i, &b)| word | u64::from(b) << (56 - 8 * i))
 }
 
 /// Reads a frame most significant bit first.

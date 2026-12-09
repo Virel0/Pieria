@@ -8,15 +8,28 @@ use std::io::{Read, Write};
 use pieria_aac::{Decoder, FloatBlock};
 use pieria_headers::aac::parse_adts;
 
-/// Appends `block` to `buffer`, interleaved as little-endian 32-bit floats.
-fn interleave(block: &FloatBlock<'_>, buffer: &mut Vec<u8>) {
+/// Writes `block` into `buffer` from byte `used` on, interleaved as little-endian 32-bit
+/// floats, and moves `used` past it. The buffer grows only where it is shorter: a buffer back
+/// from the writing thread is written over rather than cleared and zeroed again.
+fn interleave(block: &FloatBlock<'_>, buffer: &mut Vec<u8>, used: &mut usize) {
     let channels = usize::from(block.channels);
-    let start = buffer.len();
-    buffer.resize(start + block.len * channels * 4, 0);
-    let (slots, _) = buffer
-        .get_mut(start..)
-        .unwrap_or_default()
-        .as_chunks_mut::<4>();
+    let start = *used;
+    *used += block.len * channels * 4;
+    if buffer.len() < *used {
+        buffer.resize(*used, 0);
+    }
+    let out = buffer.get_mut(start..*used).unwrap_or_default();
+    // Stereo, the common case, writes each pair of samples whole, in one pass the compiler
+    // can run on vectors, rather than a strided pass per channel.
+    if let (2, Some(left), Some(right)) = (channels, block.channel(0), block.channel(1)) {
+        let (pairs, _) = out.as_chunks_mut::<8>();
+        for ((to, &l), &r) in pairs.iter_mut().zip(left).zip(right) {
+            let ([l0, l1, l2, l3], [r0, r1, r2, r3]) = (l.to_le_bytes(), r.to_le_bytes());
+            *to = [l0, l1, l2, l3, r0, r1, r2, r3];
+        }
+        return;
+    }
+    let (slots, _) = out.as_chunks_mut::<4>();
     for c in 0..channels {
         let from = block.channel(c).unwrap_or_default();
         for (to, &s) in slots.iter_mut().skip(c).step_by(channels).zip(from) {
@@ -44,7 +57,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (mut frames, mut failed) = (0u64, 0u64);
     let (mut data, mut at, mut end) = (Vec::new(), 0, false);
     let mut decoder: Option<Decoder> = None;
-    let mut pending = Vec::new();
+    let (mut pending, mut used) = (Vec::new(), 0);
     loop {
         // Keep at least one whole frame (at most 8191 bytes) ahead, reading 64 KiB at a time.
         if !end && data.len() - at < 8192 {
@@ -70,17 +83,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let Some(d) = decoder.as_mut() else { break };
         match d.decode_adts(rest) {
             Ok((block, _)) => {
-                interleave(&block, &mut pending);
+                interleave(&block, &mut pending, &mut used);
                 // Sent a quarter of a megabyte at a time, so the threads seldom wait on each other.
-                if pending.len() >= 1 << 18 {
-                    let next = to_fill.try_recv().map(|mut b| {
-                        b.clear();
-                        b
-                    });
-                    if full
-                        .send(std::mem::replace(&mut pending, next.unwrap_or_default()))
-                        .is_err()
-                    {
+                if used >= 1 << 18 {
+                    pending.truncate(used);
+                    let next = to_fill.try_recv().unwrap_or_default();
+                    used = 0;
+                    if full.send(std::mem::replace(&mut pending, next)).is_err() {
                         break;
                     }
                 }
@@ -90,6 +99,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         at += header.frame_length.min(rest.len());
     }
+    pending.truncate(used);
     let _ = full.send(pending);
     drop(full);
     writer.join().map_err(|_| "the writing thread stopped")??;
