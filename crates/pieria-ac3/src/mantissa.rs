@@ -221,12 +221,17 @@ pub(crate) fn read(
     out.get_mut(..start).unwrap_or_default().fill(0.0);
     out.get_mut(end..).unwrap_or_default().fill(0.0);
     let baps = set.bap.get(start..end).unwrap_or_default();
-    // When the frame surely holds every bit these mantissas can take, no read needs checking.
-    let most: usize = baps
-        .iter()
-        .map(|&b| MOST_BITS.get(usize::from(b)).copied().unwrap_or(16))
-        .sum();
-    if most <= r.left() {
+    // When the frame surely holds every bit these mantissas can take, no read needs checking:
+    // surely when it holds 16 bits a bin, the most any takes, and otherwise when it holds
+    // what their pointers allow, counted only then.
+    let surely = || {
+        let most: usize = baps
+            .iter()
+            .map(|&b| MOST_BITS.get(usize::from(b)).copied().unwrap_or(16))
+            .sum();
+        most <= r.left()
+    };
+    if baps.len() * 16 <= r.left() || surely() {
         crate::simd::mantissas(r, set, groups, dither, out)
     } else {
         read_bins::<true>(r, set, groups, dither, out)

@@ -54,8 +54,14 @@ pub(crate) fn decode(
                 .ok()
                 .filter(|&e| e <= MAX_EXPONENT)
                 .ok_or_else(|| invalid(r, "an exponent outside 0 to 24"))?;
-            if let Some(slot) = slots.next() {
-                slot.fill(value);
+            // A fill of the strategy's own size, which the compiler writes inline rather than
+            // calling the C library's `memset` for one to four bytes.
+            match slots.next() {
+                Some([a]) => *a = value,
+                Some([a, b]) => [*a, *b] = [value; 2],
+                Some([a, b, c, d]) => [*a, *b, *c, *d] = [value; 4],
+                Some(slot) => slot.fill(value),
+                None => {}
             }
         }
     }
