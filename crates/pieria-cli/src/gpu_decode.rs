@@ -282,6 +282,7 @@ fn decode(options: &Options) -> Result<Summary, Failure> {
     let mut decoder = match codec {
         Codec::H264 => Decoder::H264(Box::new(gpu.h264_decoder(options.device, &limits))),
         Codec::H265 => Decoder::H265(Box::new(gpu.hevc_decoder(options.device, &limits))),
+        Codec::Av1 => return Err(Failure::new(4, "AV1 isn't decoded on a GPU yet")),
     };
     let output = File::create(&options.output)
         .map_err(|e| Failure::new(1, format!("can't create the output: {}", e.kind())))?;
@@ -330,6 +331,7 @@ fn decode(options: &Options) -> Result<Summary, Failure> {
         codec: match format.codec {
             Codec::H264 => "h264",
             Codec::H265 => "hevc",
+            Codec::Av1 => "av1",
         },
         profile_idc: format.profile_idc,
         level_idc: format.level_idc,

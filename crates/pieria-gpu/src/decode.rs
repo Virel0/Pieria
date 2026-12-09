@@ -1,7 +1,8 @@
-//! Decoding H.264 and H.265 on a GPU, as plain values: [`Stream`] takes an H.264 stream a NAL
-//! unit at a time and says what a GPU decoder must do with it, in order: decode a picture into a
-//! slot ([`Job`]), or read a slot's picture out as the next in output order; [`hevc::Stream`]
-//! does the same for H.265. Nothing here calls Vulkan, so all of it is tested and fuzzed without
+//! Decoding H.264, H.265 and AV1 on a GPU, as plain values: [`Stream`] takes an H.264 stream a
+//! NAL unit at a time and says what a GPU decoder must do with it, in order: decode a picture
+//! into a slot ([`Job`]), or read a slot's picture out as the next in output order;
+//! [`hevc::Stream`] does the same for H.265, and [`av1::Stream`] for AV1 a temporal unit at a
+//! time. Nothing here calls Vulkan, so all of it is tested and fuzzed without
 //! a GPU; every value a job carries was bounded here before it can reach a driver.
 //!
 //! Vulkan Video decodes a picture's slices on the GPU, but the application keeps H.264's decoded
@@ -18,6 +19,7 @@ use std::sync::Arc;
 use pieria_headers::h264::{Pps, Sps};
 
 mod assembly;
+pub mod av1;
 mod error;
 pub mod hevc;
 mod stream;
@@ -37,6 +39,8 @@ pub enum Codec {
     H264,
     /// H.265 (High Efficiency Video Coding).
     H265,
+    /// AV1.
+    Av1,
 }
 
 /// What a sequence fixes for the decoder: the profile and the sizes a GPU session is opened
@@ -45,25 +49,31 @@ pub enum Codec {
 pub struct Format {
     /// The standard.
     pub codec: Codec,
-    /// The profile decoded: H.264's `profile_idc` (66 Baseline, 77 Main or 100 High), or the
-    /// H.265 profile whose tools decode the stream (1 Main, 2 Main 10).
+    /// The profile decoded: H.264's `profile_idc` (66 Baseline, 77 Main or 100 High), the
+    /// H.265 profile whose tools decode the stream (1 Main, 2 Main 10), or AV1's `seq_profile`
+    /// (0 Main).
     pub profile_idc: u8,
-    /// H.264's `level_idc` (the level times ten, or 9 for level 1b), or H.265's
-    /// `general_level_idc` (the level times thirty).
+    /// H.264's `level_idc` (the level times ten, or 9 for level 1b), H.265's
+    /// `general_level_idc` (the level times thirty), or AV1's `seq_level_idx` (0 for level 2.0,
+    /// 4 for each level up, 31 for none).
     pub level_idc: u8,
     /// Bits per sample, luma and chroma alike: 8, decoded as NV12, or 10, as P010.
     pub bit_depth: u8,
     /// The decoded size in samples: whole H.264 macroblocks, both fields for interlaced video;
-    /// H.265's `pic_width_in_luma_samples` and `pic_height_in_luma_samples`.
+    /// H.265's `pic_width_in_luma_samples` and `pic_height_in_luma_samples`; AV1's largest
+    /// frame, `max_frame_width_minus_1` + 1 by `max_frame_height_minus_1` + 1.
     pub coded_extent: [u32; 2],
-    /// The picture to output: its top-left sample, then its width and height, all even.
+    /// The picture to output: its top-left sample, then its width and height, all even for
+    /// H.264 and H.265. For AV1, the frame from 0, 0: `UpscaledWidth` by `FrameHeight`, which
+    /// may be odd.
     pub crop: [u32; 4],
     /// Whether frames may be coded as macroblock pairs of fields (`frame_mbs_only_flag` clear).
     pub interlaced: bool,
     /// The slots the decoded picture buffer uses: its frames and the picture being decoded.
     pub slots: u8,
     /// The most stored pictures a picture may refer to, at least 1: H.264's
-    /// `max_num_ref_frames`; H.265's `sps_max_dec_pic_buffering_minus1` of its highest sub-layer.
+    /// `max_num_ref_frames`; H.265's `sps_max_dec_pic_buffering_minus1` of its highest sub-layer;
+    /// AV1's 7.
     pub references: u8,
 }
 
@@ -168,28 +178,29 @@ pub enum Step<J = Job> {
 pub struct Frame<'a> {
     /// Its width and height, after cropping.
     pub size: [u32; 2],
-    /// Its samples as NV12 at 8 bits: the luma plane, then Cb and Cr interleaved at half size,
-    /// with no padding. At 10 bits, as P010: the same layout, each sample two bytes, little
+    /// Its samples as NV12 at 8 bits: the luma plane, then Cb and Cr interleaved at half size
+    /// (rounded up, for odd sizes), with no padding. At 10 bits, as P010: the same layout, each sample two bytes, little
     /// endian, in the top ten bits.
     pub data: &'a [u8],
-    /// Its `PicOrderCnt()`.
+    /// Its `PicOrderCnt()`; for AV1, its number among the frames shown, from 0.
     pub order: i32,
 }
 
 /// What a stream held besides the pictures decoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Stats {
-    /// Pictures handed on to decode.
+    /// Pictures (AV1 frames) handed on to decode.
     pub pictures: u64,
     /// Slices skipped: unreadable, naming parameter sets the stream hadn't sent, or past the
     /// most a picture can have.
     pub skipped_slices: u64,
     /// Pictures the decoded picture buffer refused: those it refused to begin aren't decoded,
-    /// and none of them is output.
+    /// and none of them is output. In AV1, temporal units dropped whole as unreadable.
     pub dropped_pictures: u64,
     /// Pictures H.265 leaves out: those before the stream's first IRAP picture, and the RASL
     /// pictures of an IRAP picture that starts a coded video sequence, which refer to pictures
-    /// before it (clause 8.1.3). None in H.264.
+    /// before it (clause 8.1.3). In AV1, frames before the first key frame, and those a random
+    /// access at a key frame not shown passes over (7.6.3). None in H.264.
     pub skipped_pictures: u64,
     /// Slices whose reference lists name pictures that aren't there: lost, or before the
     /// picture the stream started at (in H.265, those clause 8.3.3 makes up). They are decoded
@@ -197,6 +208,9 @@ pub struct Stats {
     pub missing_references: u64,
     /// Redundant slices (`redundant_pic_cnt` above 0), which a decoder may leave out.
     pub redundant_slices: u64,
+    /// AV1 frames put out without the film grain their header asks to add: the GPU path puts
+    /// out frames as decoded (docs/decisions/gpu-av1-decode.md). None in H.264 and H.265.
+    pub grain_left_out: u64,
 }
 
 #[cfg(test)]

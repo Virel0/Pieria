@@ -1,7 +1,9 @@
 //! Decoding H.264 and H.265 through Vulkan Video: [`Decoder`] runs a stream front end's steps
 //! on a GPU, opening a session on the first device that decodes the stream's format once its
 //! first picture comes, and handing on each decoded picture as NV12 or P010 in output order.
+//! AV1's profile and capabilities are asked for already ([`av1`]).
 
+mod av1;
 mod coding;
 mod h264;
 mod h265;

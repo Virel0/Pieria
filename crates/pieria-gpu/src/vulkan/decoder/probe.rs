@@ -12,11 +12,12 @@ use crate::decode::{Codec, DecodeError, Format};
 use crate::names;
 use crate::vulkan::{MAX_QUEUE_FAMILIES, PhysicalDevice, Vulkan, two_calls};
 
-/// `VK_STD_vulkan_video_codec_h264_decode` and `VK_STD_vulkan_video_codec_h265_decode` 1.0.0,
-/// the versions of the Vulkan video headers ash's structures follow
-/// (`VK_MAKE_VIDEO_STD_VERSION(1, 0, 0)`).
+/// `VK_STD_vulkan_video_codec_h264_decode`, `VK_STD_vulkan_video_codec_h265_decode` and
+/// `VK_STD_vulkan_video_codec_av1_decode` 1.0.0, the versions of the Vulkan video headers ash's
+/// structures follow (`VK_MAKE_VIDEO_STD_VERSION(1, 0, 0)`).
 const STD_HEADER_H264: &str = "VK_STD_vulkan_video_codec_h264_decode";
 const STD_HEADER_H265: &str = "VK_STD_vulkan_video_codec_h265_decode";
+const STD_HEADER_AV1: &str = "VK_STD_vulkan_video_codec_av1_decode";
 const STD_HEADER_VERSION: u32 = 1 << 22;
 
 /// The largest granularity or alignment taken from a driver; answers above it are refused
@@ -90,6 +91,7 @@ pub(super) fn candidate(
     let header = match format.codec {
         Codec::H264 => STD_HEADER_H264,
         Codec::H265 => STD_HEADER_H265,
+        Codec::Av1 => STD_HEADER_AV1,
     };
     if names::text(&std_header.extension_name) != header
         || std_header.spec_version < STD_HEADER_VERSION
@@ -131,6 +133,7 @@ fn codec_name(codec: Codec) -> &'static str {
     match codec {
         Codec::H264 => "H.264",
         Codec::H265 => "H.265",
+        Codec::Av1 => "AV1",
     }
 }
 
@@ -196,9 +199,11 @@ fn capabilities(
     };
     let mut h264 = vk::VideoDecodeH264CapabilitiesKHR::default();
     let mut h265 = vk::VideoDecodeH265CapabilitiesKHR::default();
+    let mut av1 = vk::VideoDecodeAV1CapabilitiesKHR::default();
     let codec: *mut c_void = match profile.codec() {
         Codec::H264 => ptr::from_mut(&mut h264).cast(),
         Codec::H265 => ptr::from_mut(&mut h265).cast(),
+        Codec::Av1 => ptr::from_mut(&mut av1).cast(),
     };
     let mut decode = vk::VideoDecodeCapabilitiesKHR {
         p_next: codec,
@@ -244,6 +249,7 @@ fn capabilities(
         max_level: match profile.codec() {
             Codec::H264 => h264.max_level_idc,
             Codec::H265 => h265.max_level_idc,
+            Codec::Av1 => av1.max_level,
         },
     };
     Ok((fit(&answer, format)?, caps.std_header_version))
@@ -282,6 +288,7 @@ pub(super) fn fit(answer: &Answer, format: &Format) -> Result<DecodeCaps, Decode
     let level = match format.codec {
         Codec::H264 => super::parameter_sets::std_level(format.level_idc),
         Codec::H265 => super::h265::std_level(format.level_idc),
+        Codec::Av1 => super::av1::std_level(format.level_idc),
     };
     if level.is_none_or(|level| level > answer.max_level) {
         return refuse(format!(

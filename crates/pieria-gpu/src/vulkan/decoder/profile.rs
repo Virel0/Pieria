@@ -10,7 +10,8 @@ use crate::decode::{Codec, Format};
 
 /// The decode profile of a stream: its codec and profile, its bit depth, and for H.264 whether
 /// its frames may hold fields (decoded with interleaved lines). The same chain of structures is
-/// given to every call that names the profile, as Vulkan requires.
+/// given to every call that names the profile, as Vulkan requires. AV1's profile never asks the
+/// decoder to add film grain (docs/decisions/gpu-av1-decode.md).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Profile {
     codec: Codec,
@@ -53,6 +54,11 @@ impl Profile {
             std_profile_idc: self.idc,
             ..Default::default()
         };
+        let av1 = vk::VideoDecodeAV1ProfileInfoKHR {
+            std_profile: self.idc,
+            film_grain_support: vk::FALSE,
+            ..Default::default()
+        };
         let (codec, operation): (*const c_void, _) = match self.codec {
             Codec::H264 => (
                 ptr::from_ref(&h264).cast(),
@@ -61,6 +67,10 @@ impl Profile {
             Codec::H265 => (
                 ptr::from_ref(&h265).cast(),
                 vk::VideoCodecOperationFlagsKHR::DECODE_H265,
+            ),
+            Codec::Av1 => (
+                ptr::from_ref(&av1).cast(),
+                vk::VideoCodecOperationFlagsKHR::DECODE_AV1,
             ),
         };
         let depth = if self.bit_depth == 10 {
@@ -88,6 +98,7 @@ impl Profile {
             (Codec::H264, _) => "H.264 High",
             (Codec::H265, 1) => "H.265 Main",
             (Codec::H265, _) => "H.265 Main 10",
+            (Codec::Av1, _) => "AV1 Main",
         };
         let layout = if self.interlaced { " interlaced" } else { "" };
         format!("{name}{layout} 4:2:0 {}-bit", self.bit_depth)
@@ -109,6 +120,7 @@ impl Profile {
         let codec = match self.codec {
             Codec::H264 => c"VK_KHR_video_decode_h264",
             Codec::H265 => c"VK_KHR_video_decode_h265",
+            Codec::Av1 => c"VK_KHR_video_decode_av1",
         };
         [c"VK_KHR_video_queue", c"VK_KHR_video_decode_queue", codec]
     }
@@ -118,6 +130,7 @@ impl Profile {
         match self.codec {
             Codec::H264 => vk::VideoCodecOperationFlagsKHR::DECODE_H264,
             Codec::H265 => vk::VideoCodecOperationFlagsKHR::DECODE_H265,
+            Codec::Av1 => vk::VideoCodecOperationFlagsKHR::DECODE_AV1,
         }
     }
 }
