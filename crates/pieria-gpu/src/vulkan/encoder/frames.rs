@@ -2,8 +2,9 @@
 //! copied in while earlier ones encode. A slot holds a mapped staging buffer the picture is
 //! written to, the source image it's copied into on the transfer queue, the mapped buffer the
 //! encoder writes its bitstream to, two command buffers, the semaphore that makes the encode
-//! wait for the copy, and the fence that says the encode is done. One query per slot reports
-//! where the bitstream is and whether the picture was encoded.
+//! wait for the copy, the fence that says the encode is done, and the structures that encode
+//! names, kept until then. One query per slot reports where the bitstream is and whether the
+//! picture was encoded.
 
 mod coding;
 mod headers;
@@ -40,6 +41,9 @@ pub(super) struct Slot {
     encoded: vk::Fence,
     /// Whether a picture is being encoded in it.
     busy: bool,
+    /// The structures its last encode names, kept until that encode is done
+    /// ([`coding::Recorded`]).
+    recorded: Option<Box<coding::Recorded>>,
 }
 
 /// Writes an NV12 `input` of `size` into `slot`'s staging buffer, padded to `coded`, or refuses
@@ -110,6 +114,7 @@ impl Encoder<'_> {
                 copied,
                 encoded,
                 busy: false,
+                recorded: None,
             });
         }
         Ok(())

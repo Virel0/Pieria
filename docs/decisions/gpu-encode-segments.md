@@ -26,7 +26,9 @@ The first encoder is H.264 through Vulkan Video, High profile, 4:2:0, 8-bit:
   buffer into its own source image on a transfer queue (a copy-only queue family where the
   device has one), then encoded on the encode queue, which waits for the copy through a
   semaphore; a fence per picture says when its bitstream can be read, and a feedback query
-  gives its offset, size and status.
+  gives its offset, size and status. The structures each encode names are kept until its
+  fence has been waited for, as the decoder keeps a decode's
+  (docs/observations/vulkan-h264-encode.md).
 - **Driver answers are untrusted:** picture sizes are those H.264 allows (at most 16,880
   samples a side); granularities must be powers of two up to 64 and bitstream alignments up to
   1 MiB; each memory allocation a driver asks for is at most 2 GiB; parameter sets at most

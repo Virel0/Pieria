@@ -17,6 +17,7 @@ fn slot(staging: &mut [u8], busy: bool) -> Slot {
         copied: vk::Semaphore::null(),
         encoded: vk::Fence::null(),
         busy,
+        recorded: None,
     }
 }
 

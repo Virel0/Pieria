@@ -5,6 +5,7 @@ use std::ptr;
 
 use ash::vk;
 
+use super::coding::Recorded;
 use super::{Encoder, Slot};
 use crate::encode::{EncodeError, Picture, RateControl};
 
@@ -41,7 +42,13 @@ impl Encoder<'_> {
             slot.encoded,
         );
         self.record_copy(slot)?;
-        self.record_encode(slot, k, position, picture)?;
+        let recorded = self.record_encode(slot, k, position, picture)?;
+        // The structures the encode names live until the GPU is done with its command buffer:
+        // the ones kept for this slot's last encode are dropped now, its fence having been
+        // waited for before the slot was filled again.
+        if let Some(slot) = self.slots.get_mut(k) {
+            slot.recorded = Some(recorded);
+        }
         let d = &self.device;
         let copy_commands = [vk::CommandBufferSubmitInfo::default().command_buffer(transfer)];
         let signal = [vk::SemaphoreSubmitInfo::default()
@@ -159,14 +166,15 @@ impl Encoder<'_> {
         .map_err(|e| EncodeError::Vulkan("vkEndCommandBuffer", e.as_raw()))
     }
 
-    /// Records the encode of `picture` from slot `k`'s source image into its bitstream buffer.
+    /// Records the encode of `picture` from slot `k`'s source image into its bitstream buffer,
+    /// and gives the structures the encode names, to keep until the GPU is done with it.
     fn record_encode(
         &self,
         slot: &Slot,
         k: usize,
         position: u32,
         picture: &Picture,
-    ) -> Result<(), EncodeError> {
+    ) -> Result<Box<Recorded>, EncodeError> {
         let d = &self.device;
         let cmd = slot.encode_commands;
         let query = u32::try_from(k).unwrap_or(0);
@@ -183,7 +191,7 @@ impl Encoder<'_> {
             self.dpb_barrier(cmd);
             d.cmd_reset_query_pool(cmd, self.query_pool, query, 1);
         }
-        self.record_coding(cmd, slot, query, position, picture);
+        let recorded = self.record_coding(cmd, slot, query, position, picture);
         let to_host = vk::BufferMemoryBarrier2::default()
             .src_stage_mask(vk::PipelineStageFlags2::VIDEO_ENCODE_KHR)
             .src_access_mask(vk::AccessFlags2::VIDEO_ENCODE_WRITE_KHR)
@@ -203,7 +211,8 @@ impl Encoder<'_> {
             );
             d.end_command_buffer(cmd)
         }
-        .map_err(|e| EncodeError::Vulkan("vkEndCommandBuffer", e.as_raw()))
+        .map_err(|e| EncodeError::Vulkan("vkEndCommandBuffer", e.as_raw()))?;
+        Ok(recorded)
     }
 
     /// The barrier before each encode: the DPB's two layers into the DPB layout the first
