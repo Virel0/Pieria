@@ -13,7 +13,7 @@
 //! and `--to mp3` the first audio stream as an MP3 file (see [`mp3`]). `pieria gpu` describes the
 //! machine's GPUs and their video codec operations (see [`gpu`]), with exit statuses of its own,
 //! and `pieria gpu-encode` encodes raw pictures to H.264 on a GPU (see [`gpu_encode`]);
-//! `pieria gpu-decode` decodes H.264 to raw pictures on one (see [`gpu_decode`]).
+//! `pieria gpu-decode` decodes H.264 or H.265 to raw pictures on one (see [`gpu_decode`]).
 //! `pieria nvenc-encode` encodes raw pictures to H.264 with NVIDIA's NVENC, for measuring (see
 //! [`nvenc`]). `pieria ssim REFERENCE COPY --width W --height H --format FORMAT` scores raw
 //! frames against their source with SSIM (see [`ssim`]).

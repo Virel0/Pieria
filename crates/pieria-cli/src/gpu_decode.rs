@@ -1,24 +1,33 @@
-//! `pieria gpu-decode IN -o OUT [--device N]`: decodes an H.264 Annex B byte stream on a GPU
-//! through Vulkan Video and writes the pictures in output order as raw NV12 (each picture's
-//! luma plane, then its Cb and Cr samples interleaved at half size, cropped as the stream says,
-//! one picture after another), then prints a summary as one line of JSON.
+//! `pieria gpu-decode IN -o OUT [--device N]`: decodes an H.264 or H.265 Annex B byte stream
+//! on a GPU through Vulkan Video and writes the pictures in output order, cropped as the stream
+//! says, then prints a summary as one line of JSON.
 //!
-//! The device is the first that decodes the stream, unless `--device` names one (in the order
-//! `pieria gpu` lists them). Exit status 4 means no GPU here decodes the stream: its profile,
-//! format or a coding tool isn't one the GPU path takes, or no device offers it.
+//! The pictures are raw, one after another: NV12 at 8 bits (each picture's luma plane, then its
+//! Cb and Cr samples interleaved at half size), P010 at 10 bits (the same, each sample in the
+//! top ten bits of two little-endian bytes). An output named `*.y4m` gets a YUV4MPEG2 stream
+//! instead, with planar samples (`C420mpeg2`, or `C420p10` at 10 bits).
+//!
+//! The stream is H.265 when the input is named `*.h265`, `*.265`, `*.hevc` or `*.hvc`, H.264
+//! when named `*.h264`, `*.264`, `*.avc` or `*.jsv`, and otherwise as its first NAL unit says
+//! ([`codec_of`]). The device is the first that decodes the stream, unless `--device` names one
+//! (in the order `pieria gpu` lists them). Exit status 4 means no GPU here decodes the stream:
+//! its profile, format or a coding tool isn't one the GPU path takes, or no device offers it.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, BufWriter, Read, Write};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use pieria_core::Limits;
-use pieria_gpu::Gpu;
-use pieria_gpu::decode::{DecodeError, Frame};
+use pieria_gpu::decode::{Codec, DecodeError, Format, Frame, Stats};
 use pieria_gpu::encode::EncodeError;
+use pieria_gpu::{Gpu, H264Decoder, HevcDecoder};
 use serde::Serialize;
 
 use crate::{Failure, USAGE, open, print_json};
+
+mod y4m;
 
 /// How much of the input is read at a time.
 const CHUNK: usize = 1 << 20;
@@ -43,11 +52,13 @@ pub(crate) struct Summary {
     pub(crate) coded_width: u32,
     pub(crate) coded_height: u32,
     pub(crate) interlaced: bool,
+    pub(crate) bit_depth: u8,
     pub(crate) pixel_format: &'static str,
     pub(crate) frames: u64,
     pub(crate) skipped_slices: u64,
     pub(crate) redundant_slices: u64,
     pub(crate) dropped_pictures: u64,
+    pub(crate) skipped_pictures: u64,
     pub(crate) missing_references: u64,
     /// The whole command, from opening Vulkan to the last byte written.
     pub(crate) wall_seconds: f64,
@@ -196,35 +207,107 @@ fn trimmed(mut unit: Vec<u8>) -> Option<Vec<u8>> {
     (!unit.is_empty()).then_some(unit)
 }
 
+/// The codec of a stream named `input` whose first NAL unit is `first`: by the name's
+/// extension, else H.265 if the unit's two-byte header names a video, sequence or picture
+/// parameter set, an access unit delimiter or a prefix SEI message of the base layer and the
+/// lowest sub-layer, as H.265 streams begin, else H.264. As H.264 headers those first bytes are
+/// units no H.264 stream begins with (an SEI message marked as a reference, an unspecified
+/// type, a data partition), so the two don't mix up.
+pub(crate) fn codec_of(input: &OsStr, first: Option<&[u8]>) -> Codec {
+    let extension = Path::new(input)
+        .extension()
+        .and_then(OsStr::to_str)
+        .map(str::to_ascii_lowercase);
+    match extension.as_deref() {
+        Some("h265" | "265" | "hevc" | "hvc") => return Codec::H265,
+        Some("h264" | "264" | "avc" | "jsv") => return Codec::H264,
+        _ => {}
+    }
+    match first {
+        Some([0x40 | 0x42 | 0x44 | 0x46 | 0x4E, 0x01, ..]) => Codec::H265,
+        _ => Codec::H264,
+    }
+}
+
+/// A decoder of either codec, each a few kilobytes of state.
+enum Decoder<'a> {
+    H264(Box<H264Decoder<'a>>),
+    H265(Box<HevcDecoder<'a>>),
+}
+
+/// Calls the same method on either decoder.
+macro_rules! either {
+    ($decoder:expr, $d:ident => $call:expr) => {
+        match $decoder {
+            Decoder::H264($d) => $call,
+            Decoder::H265($d) => $call,
+        }
+    };
+}
+
+impl Decoder<'_> {
+    fn push(&mut self, nal: &[u8], sink: &mut Sink<'_>) -> Result<(), DecodeError> {
+        either!(self, d => d.push(nal, sink))
+    }
+    fn finish(&mut self, sink: &mut Sink<'_>) -> Result<(), DecodeError> {
+        either!(self, d => d.finish(sink))
+    }
+    fn format(&self) -> Option<Format> {
+        either!(self, d => d.format())
+    }
+    fn stats(&self) -> Stats {
+        either!(self, d => d.stats())
+    }
+    fn setup_time(&self) -> Duration {
+        either!(self, d => d.setup_time())
+    }
+    fn device_name(&self) -> Option<&str> {
+        either!(self, d => d.device_name())
+    }
+}
+
+/// Where decoded pictures go.
+type Sink<'a> = dyn FnMut(&Frame<'_>) -> io::Result<()> + 'a;
+
 /// Decodes the input as the options say.
 fn decode(options: &Options) -> Result<Summary, Failure> {
     let started = Instant::now();
     let limits = Limits::default();
     let mut units = Units::new(open(&options.input)?, &limits);
+    let read_failure =
+        |e: io::Error| Failure::new(3, format!("can't read the input: {}", e.kind()));
+    let first = units.next_unit().map_err(read_failure)?;
+    let codec = codec_of(&options.input, first.as_deref());
     let gpu = Gpu::open(&limits).map_err(no_gpu)?;
-    let mut decoder = gpu.h264_decoder(options.device, &limits);
+    let mut decoder = match codec {
+        Codec::H264 => Decoder::H264(Box::new(gpu.h264_decoder(options.device, &limits))),
+        Codec::H265 => Decoder::H265(Box::new(gpu.hevc_decoder(options.device, &limits))),
+    };
     let output = File::create(&options.output)
         .map_err(|e| Failure::new(1, format!("can't create the output: {}", e.kind())))?;
     let mut output = BufWriter::with_capacity(CHUNK, output);
+    let y4m = Path::new(&options.output)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("y4m"));
+    let mut writer = y4m.then(y4m::Writer::new);
     let (mut frames, mut reading, mut writing) = (0u64, Duration::ZERO, Duration::ZERO);
     let mut sink = |frame: &Frame<'_>| -> io::Result<()> {
         let start = Instant::now();
-        output.write_all(frame.data)?;
+        match writer.as_mut() {
+            Some(w) => w.write(&mut output, frame)?,
+            None => output.write_all(frame.data)?,
+        }
         writing += start.elapsed();
         frames += 1;
         Ok(())
     };
     let decoding = Instant::now();
-    loop {
+    let mut next = first;
+    while let Some(unit) = next {
+        decoder.push(&unit, &mut sink).map_err(failure)?;
         let start = Instant::now();
-        let unit = units
-            .next_unit()
-            .map_err(|e| Failure::new(3, format!("can't read the input: {}", e.kind())))?;
+        next = units.next_unit().map_err(read_failure)?;
         reading += start.elapsed();
-        match unit {
-            Some(unit) => decoder.push(&unit, &mut sink).map_err(failure)?,
-            None => break,
-        }
     }
     decoder.finish(&mut sink).map_err(failure)?;
     let spent = decoding.elapsed();
@@ -244,7 +327,10 @@ fn decode(options: &Options) -> Result<Summary, Failure> {
     let [_, _, width, height] = format.crop;
     Ok(Summary {
         device: decoder.device_name().unwrap_or_default().to_owned(),
-        codec: "h264",
+        codec: match format.codec {
+            Codec::H264 => "h264",
+            Codec::H265 => "hevc",
+        },
         profile_idc: format.profile_idc,
         level_idc: format.level_idc,
         width,
@@ -252,11 +338,18 @@ fn decode(options: &Options) -> Result<Summary, Failure> {
         coded_width: format.coded_extent[0],
         coded_height: format.coded_extent[1],
         interlaced: format.interlaced,
-        pixel_format: "nv12",
+        bit_depth: format.bit_depth,
+        pixel_format: match (y4m, format.bit_depth > 8) {
+            (false, false) => "nv12",
+            (false, true) => "p010",
+            (true, false) => "yuv420p",
+            (true, true) => "yuv420p10le",
+        },
         frames,
         skipped_slices: stats.skipped_slices,
         redundant_slices: stats.redundant_slices,
         dropped_pictures: stats.dropped_pictures,
+        skipped_pictures: stats.skipped_pictures,
         missing_references: stats.missing_references,
         wall_seconds: started.elapsed().as_secs_f64(),
         setup_seconds: setup.as_secs_f64(),

@@ -120,3 +120,79 @@ fn says_why_when_no_gpu_can_decode() {
     std::fs::remove_dir_all(&dir).unwrap();
     assert_eq!(result.map_err(|f| f.code), Err(4));
 }
+
+#[test]
+fn tells_the_codec_by_name_then_by_its_first_unit() {
+    let first = |path: &str| {
+        let data = std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(path)).unwrap();
+        annex_b(&data)[0].to_vec()
+    };
+    let hevc = first("../pieria-headers/tests/files/hevc/open-gop.h265");
+    let avc = first("../pieria-headers/tests/files/h264/pyramid.h264");
+    let codec = |name: &str, unit: &[u8]| codec_of(OsStr::new(name), Some(unit));
+    assert_eq!(codec("in.h265", &avc), Codec::H265);
+    assert_eq!(codec("in.HEVC", &avc), Codec::H265);
+    assert_eq!(codec("in.264", &hevc), Codec::H264);
+    assert_eq!(codec("in.bin", &hevc), Codec::H265);
+    assert_eq!(codec("in.bin", &avc), Codec::H264);
+    assert_eq!(
+        codec("in", &[0x46, 0x01, 0x50]),
+        Codec::H265,
+        "an access unit delimiter"
+    );
+    assert_eq!(codec("in", &[0x09, 0xF0]), Codec::H264, "H.264's delimiter");
+    assert_eq!(codec_of(OsStr::new("in"), None), Codec::H264);
+}
+
+#[test]
+fn writes_planes_after_a_yuv4mpeg2_header() {
+    // A 4x2 NV12 picture: luma 0 to 7, then Cb and Cr in turn.
+    let mut nv12: Vec<u8> = (0..8).collect();
+    nv12.extend([100, 200, 101, 201]);
+    let frame = Frame {
+        size: [4, 2],
+        data: &nv12,
+        order: 0,
+    };
+    let mut writer = y4m::Writer::new();
+    let mut out = Vec::new();
+    writer.write(&mut out, &frame).unwrap();
+    writer.write(&mut out, &frame).unwrap();
+    let header = b"YUV4MPEG2 W4 H2 Ip A0:0 C420mpeg2 XYSCSS=420MPEG2\n";
+    let mut want = header.to_vec();
+    for _ in 0..2 {
+        want.extend(b"FRAME\n");
+        want.extend(0..8u8);
+        want.extend([100, 101, 200, 201]);
+    }
+    assert_eq!(out, want);
+    // P010: each sample in the top ten bits; written as ten-bit values, two bytes each.
+    let p010: Vec<u8> = (0..12u16)
+        .flat_map(|v| ((v * 70) << 6).to_le_bytes())
+        .collect();
+    let frame = Frame {
+        size: [4, 2],
+        data: &p010,
+        order: 0,
+    };
+    let mut writer = y4m::Writer::new();
+    let mut out = Vec::new();
+    writer.write(&mut out, &frame).unwrap();
+    let header = b"YUV4MPEG2 W4 H2 Ip A0:0 C420p10 XYSCSS=420P10\nFRAME\n";
+    assert_eq!(&out[..header.len()], header);
+    let samples: Vec<u16> = out[header.len()..]
+        .chunks(2)
+        .map(|b| u16::from_le_bytes([b[0], b[1]]))
+        .collect();
+    assert_eq!(
+        samples,
+        [0, 70, 140, 210, 280, 350, 420, 490, 560, 700, 630, 770]
+    );
+    // A stream's pictures keep one size.
+    let small = Frame {
+        size: [2, 2],
+        data: &p010[..12],
+        order: 1,
+    };
+    assert!(writer.write(&mut out, &small).is_err());
+}
