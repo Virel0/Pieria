@@ -21,13 +21,25 @@ Parameter sets are left out of the pictures; Pieria asks for them once, to write
 picture itself. What the driver hands back is checked like a file: every handle for null, the
 row pitch of the CUDA memory it allocates, and the parameter sets' size.
 
+Pictures are NV12 in host memory (or planar 4:2:0 converted on the CPU), copied into the pitched
+CUDA memory registered with NVENC and encoded synchronously. Pieria forces an IDR picture at each
+segment's start and writes the parameter sets before it, so each segment decodes alone as
+Annex B. Each encoded picture is checked as the rest is: its size against the most H.264 allows
+at the picture's size, and its NAL units against its place in the segment. With lookahead, a picture is
+read only once the lookahead's depth of newer pictures has been submitted, or at the end of the
+stream (`docs/observations/nvenc-h264-encode.md`).
+
+`pieria nvenc-encode IN OUT --width W --height H` takes the same settings as the Vulkan encoder
+(size, frame rate, segment length, rate control) with NVIDIA's preset and tuning in place of a
+Vulkan quality level; a choice of backend on one command can replace the two once both are in.
+
 Why: NVENC is NVIDIA's fallback beside Vulkan Video (`gpu-per-device.md`), and measuring both on
 one GPU decides which Pieria uses there. nv-codec-headers is hosted by FFmpeg, so only the files
 NVIDIA wrote, under NVIDIA's MIT notice, are used, which keeps Pieria free of FFmpeg's code
 (`written-from-specifications.md`). API 12.1 has every call and setting this encoder uses and
 runs on older drivers than a newer header would. Loading at run time lets machines without
-NVIDIA's driver run Pieria, which then says so. Writing the parameter sets itself lets Pieria put
-them before every IDR picture, so each segment decodes alone, and hand the same sets to an MP4
-sample entry later.
+NVIDIA's driver run Pieria, which then says so. Linux NVENC has no asynchronous mode, as its
+header says. Writing the parameter sets itself lets Pieria put them before every IDR picture, so
+each segment decodes alone, and hand the same sets to an MP4 sample entry later.
 
 Date: 2026-12-09

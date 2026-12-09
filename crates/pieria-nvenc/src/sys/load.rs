@@ -15,6 +15,7 @@ pub(super) struct Cuda {
     pub(super) ctx_destroy: cuda::CtxDestroy,
     pub(super) mem_alloc_pitch: cuda::MemAllocPitch,
     pub(super) mem_free: cuda::MemFree,
+    pub(super) memcpy_2d: cuda::Memcpy2d,
 }
 
 /// The NVENC functions Pieria calls, from the driver's function list.
@@ -24,7 +25,12 @@ pub(super) struct Nvenc {
     pub(super) initialize: ffi::InitializeEncoder,
     pub(super) create_bitstream: ffi::CreateBitstream,
     pub(super) destroy_bitstream: ffi::WithPointer,
+    pub(super) encode: ffi::EncodePicture,
+    pub(super) lock: ffi::Lock,
+    pub(super) unlock: ffi::WithPointer,
     pub(super) sequence_params: ffi::GetSequenceParams,
+    pub(super) map: ffi::MapInput,
+    pub(super) unmap: ffi::WithPointer,
     pub(super) destroy: ffi::DestroyEncoder,
     pub(super) register: ffi::Register,
     pub(super) unregister: ffi::WithPointer,
@@ -62,6 +68,7 @@ impl Cuda {
             ctx_destroy: symbol(lib, b"cuCtxDestroy_v2\0", missing)?,
             mem_alloc_pitch: symbol(lib, b"cuMemAllocPitch_v2\0", missing)?,
             mem_free: symbol(lib, b"cuMemFree_v2\0", missing)?,
+            memcpy_2d: symbol(lib, b"cuMemcpy2D_v2\0", missing)?,
         })
     }
 }
@@ -92,7 +99,12 @@ impl Nvenc {
             initialize: present(list.initialize_encoder)?,
             create_bitstream: present(list.create_bitstream_buffer)?,
             destroy_bitstream: present(list.destroy_bitstream_buffer)?,
+            encode: present(list.encode_picture)?,
+            lock: present(list.lock_bitstream)?,
+            unlock: present(list.unlock_bitstream)?,
             sequence_params: present(list.get_sequence_params)?,
+            map: present(list.map_input_resource)?,
+            unmap: present(list.unmap_input_resource)?,
             destroy: present(list.destroy_encoder)?,
             register: present(list.register_resource)?,
             unregister: present(list.unregister_resource)?,

@@ -2,7 +2,7 @@
 //! loaded at run time by their standard names, so a machine without NVIDIA's driver gets
 //! [`Error::NoDriver`] rather than failing to start. Each `unsafe` block says what makes its
 //! call sound. Every value the driver hands back is checked before it's used: handles for
-//! null, the row pitch and the parameter sets' size against bounds, and statuses for success.
+//! null, the row pitch and each picture's size against bounds, and statuses for success.
 //!
 //! Everything made through the driver is freed by [`Nvidia`]'s `Drop`, on every path: NVENC's
 //! resources, then its session, then the CUDA memory it read, then the CUDA context, and the
@@ -21,6 +21,7 @@ use crate::Error;
 use crate::ffi::{self, cuda};
 use crate::settings::{self, Settings};
 
+mod encode;
 mod load;
 
 const CUDA_LIBRARY: &str = "libcuda.so.1";
@@ -33,7 +34,9 @@ const MAX_PITCH: usize = 1 << 16;
 /// One picture's place: its CUDA memory, NVENC's handles for it, and its output buffer.
 struct Slot {
     device: cuda::DevicePtr,
+    pitch: usize,
     registered: *mut c_void,
+    mapped: *mut c_void,
     bitstream: *mut c_void,
 }
 
@@ -208,7 +211,9 @@ impl Nvidia {
         cuda_ok(code, "cuMemAllocPitch")?;
         self.slots.push(Slot {
             device,
+            pitch,
             registered: ptr::null_mut(),
+            mapped: ptr::null_mut(),
             bitstream: ptr::null_mut(),
         });
         if device == 0 || !(self.width..=MAX_PITCH).contains(&pitch) {
@@ -268,6 +273,9 @@ impl Drop for Nvidia {
                 // SAFETY: each handle was made by this session and is freed once, here, while
                 // the session is still open. Statuses are ignored: nothing more can be done.
                 unsafe {
+                    if !slot.mapped.is_null() {
+                        (nvenc.unmap)(enc, slot.mapped);
+                    }
                     if !slot.registered.is_null() {
                         (nvenc.unregister)(enc, slot.registered);
                     }

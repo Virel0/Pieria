@@ -8,7 +8,7 @@
 )]
 
 use pieria_core::Limits;
-use pieria_nvenc::{Nvidia, RateControl, Settings, Tuning};
+use pieria_nvenc::{Nvidia, Packet, RateControl, Settings, Tuning, open};
 
 fn settings() -> Settings {
     Settings {
@@ -22,6 +22,24 @@ fn settings() -> Settings {
         lookahead: 0,
         adaptive_quantisation: false,
     }
+}
+
+/// Twelve pictures of a square moving across a grey field.
+fn encode(settings: Settings) -> Vec<Packet> {
+    let mut encoder = open(settings, &Limits::default()).unwrap();
+    let (w, h) = (settings.width as usize, settings.height as usize);
+    let mut out = Vec::new();
+    for n in 0..12 {
+        let mut picture = vec![128_u8; w * h * 3 / 2];
+        for y in 40..80 {
+            for x in (10 + n * 8)..(50 + n * 8) {
+                picture[y * w + x] = 235;
+            }
+        }
+        encoder.push(&picture, &mut out).unwrap();
+    }
+    encoder.finish(&mut out).unwrap();
+    out
 }
 
 #[test]
@@ -75,4 +93,27 @@ fn refuses_a_size_the_driver_refuses_and_frees_what_it_made() {
         assert!(!error.unavailable(), "{error}");
     }
     drop(Nvidia::open(&settings(), &Limits::default()).unwrap());
+}
+
+#[test]
+#[ignore = "needs an NVIDIA GPU and driver"]
+fn encodes_segments_each_starting_with_an_idr_picture() {
+    let packets = encode(settings());
+    assert_eq!(packets.len(), 12);
+    let idr: Vec<u64> = packets.iter().filter(|p| p.idr).map(|p| p.index).collect();
+    assert_eq!(idr, [0, 5, 10]);
+}
+
+#[test]
+#[ignore = "needs an NVIDIA GPU and driver"]
+fn encodes_with_lookahead_and_adaptive_quantisation_at_a_bitrate() {
+    let settings = Settings {
+        rate_control: RateControl::Vbr(500_000),
+        lookahead: 4,
+        adaptive_quantisation: true,
+        ..settings()
+    };
+    let packets = encode(settings);
+    let order: Vec<u64> = packets.iter().map(|p| p.index).collect();
+    assert_eq!(order, (0..12).collect::<Vec<_>>());
 }

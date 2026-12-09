@@ -85,6 +85,15 @@ gives status 4.
 `pieria silence [--threads N] [--noise LEVEL] [--duration SECONDS] FILE [STREAM]` prints an audio
 stream's silences as ffmpeg's `silencedetect` finds them, as one line of JSON (`silence.md`).
 
+`pieria nvenc-encode IN OUT --width W --height H [--format nv12|yuv420p] [--fps N[/D]] [--gop N]
+[--qp N | --cbr KBPS | --vbr KBPS] [--preset p1..p7] [--tuning high-quality|low-latency|ultra-low-latency]
+[--lookahead N] [--aq] [--frames N]` encodes raw 4:2:0 pictures to an H.264 Annex B file with
+NVIDIA's NVENC (`nvenc.md`), by default at QP 23 in segments of 60 pictures at 30 per second with
+preset P4, and prints one line of JSON: the settings, `frames`, `segments`, `bytes`,
+`wall_seconds` and `encode_seconds` (the time spent copying, encoding and reading back pictures).
+No NVIDIA driver, no CUDA device or an older driver gives status 4, settings NVENC can't take
+status 2, and a driver that refuses or fails status 5.
+
 Why: Melete starts Pieria as a separate process, as it does ffmpeg, so a crash or a hostile file
 can't take the server down, and it needs to tell from the status alone whether to fall back to
 ffprobe or ffmpeg. The subtitle and font commands take the places of Melete's ffmpeg runs one
