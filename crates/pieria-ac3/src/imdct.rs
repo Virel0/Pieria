@@ -9,6 +9,12 @@
 
 use crate::fft::Fft;
 
+mod wide;
+
+#[cfg(target_arch = "x86_64")]
+pub(crate) use wide::Lane;
+pub(crate) use wide::Long;
+
 /// Samples per block, and coefficients.
 pub(crate) const BLOCK: usize = 256;
 
@@ -42,6 +48,8 @@ pub(crate) struct Imdct {
     /// coefficients make it, and its twiddle.
     long_pre: Vec<Pre>,
     short_pre: Vec<Pre>,
+    /// The 512-point transform's tables for `crate::simd`'s hand-written AVX2 copy.
+    wide: Long,
     /// The FFT's work: real parts, then imaginary parts; the short transforms use the first and
     /// second 64 of each.
     re: [f32; 128],
@@ -85,6 +93,7 @@ impl Imdct {
             table
         };
         Self {
+            wide: Long::new(&long, &long_twiddle),
             window: kbd_window().map(|w| (2.0 * w) as f32),
             long_pre: pre(&long, 128, 2, 255, &long_twiddle),
             short_pre: pre(&short, 64, 4, 254, &short_twiddle),
@@ -129,7 +138,9 @@ impl Imdct {
             first_half(&self.window, (re1, im1), (re1, im1), delay, out);
             second_half(&self.window, (re2, im2), (re2, im2), delay);
         } else {
-            self.long_one::<WIDE>(x);
+            if !(WIDE && crate::simd::long(x, &self.wide, &mut self.re, &mut self.im)) {
+                self.long_one::<WIDE>(x);
+            }
             let (lo_r, hi_r) = self.re.split_at(HALF);
             let (lo_i, hi_i) = self.im.split_at(HALF);
             first_half(&self.window, (lo_r, lo_i), (hi_r, hi_i), delay, out);

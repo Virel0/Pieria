@@ -7,13 +7,13 @@
 /// One stage's twiddle factors for each butterfly position `j`: `W^j`, `W^2j` and `W^3j`, with
 /// `W = e^(2πi/4L)` for a stage that joins four transforms of `L` points.
 #[derive(Debug, Clone, Copy, Default)]
-struct Twiddle {
-    r1: f32,
-    i1: f32,
-    r2: f32,
-    i2: f32,
-    r3: f32,
-    i3: f32,
+pub(crate) struct Twiddle {
+    pub(crate) r1: f32,
+    pub(crate) i1: f32,
+    pub(crate) r2: f32,
+    pub(crate) i2: f32,
+    pub(crate) r3: f32,
+    pub(crate) i3: f32,
 }
 
 /// The tables for one size.
@@ -79,6 +79,17 @@ impl Fft {
     #[inline]
     pub(crate) fn place(&self, k: usize) -> usize {
         usize::from(self.order.get(k).copied().unwrap_or(0))
+    }
+
+    /// The twiddles of the radix-4 stage joining transforms of `span` points, if there is one.
+    pub(crate) fn stage(&self, span: usize) -> &[Twiddle] {
+        let stage = self.stages.iter().find(|(s, _)| *s == span);
+        stage.map_or(&[], |(_, twiddles)| twiddles.as_slice())
+    }
+
+    /// The last stage's twiddles where it is radix-2, else none.
+    pub(crate) fn last(&self) -> &[(f32, f32)] {
+        &self.last
     }
 
     /// Transforms `re` and `im`, which hold the input in the order [`Fft::place`] gives, into

@@ -9,13 +9,18 @@
 //!
 //! - **The inverse transform** (ETSI TS 102 366, 6.9.4): [`crate::imdct::Imdct::run_scalar`]
 //!   with AVX2, which vectorizes its FFT stages and windowing eight lanes at a time instead of
-//!   SSE2's four.
+//!   SSE2's four. Its 512-point transform up to the windowing, the one nearly every block
+//!   takes, is written out in AVX2 instructions instead (`x86/long.rs`), since the compiler
+//!   left most of its time in moving values between arrays: each value takes the twin's
+//!   operations (`Imdct::long_one` on `crate::fft::Fft`) in the twin's order, so it gives the
+//!   same bits too; only where values sit in registers differs.
 //! - **Mantissas** (6.3), where the frame surely holds every bit they can take:
 //!   [`crate::mantissa::read_bins`] with AVX2, BMI1 and BMI2, whose shifts by a count in any
 //!   register take one instruction each.
 //!
 //! The only `unsafe` is calling those functions right after checking at run time that the
-//! processor has the instructions.
+//! processor has the instructions: the code written in AVX2 instructions loads and stores
+//! through arrays, with no pointers.
 
 #[cfg(target_arch = "x86_64")]
 mod x86;
@@ -24,7 +29,7 @@ use pieria_core::Error;
 
 use crate::allocation::BINS;
 use crate::bits::Bits;
-use crate::imdct::{BLOCK, Imdct};
+use crate::imdct::{BLOCK, Imdct, Long};
 use crate::mantissa::{Dither, Groups};
 use crate::state::Set;
 
@@ -53,6 +58,21 @@ pub(crate) fn imdct(
         return;
     }
     t.run_scalar::<false>(x, short, delay, out);
+}
+
+/// The 512-point transform of `x` up to its windowing, leaving `y` in `re` and `im`, written
+/// in AVX2 instructions where the processor has them, saying whether it ran; elsewhere the
+/// caller runs the twin, `Imdct::long_one`.
+#[inline]
+pub(crate) fn long(x: &[f32; BLOCK], k: &Long, re: &mut [f32; 128], im: &mut [f32; 128]) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    if x86::has_avx2_bmi2() {
+        // SAFETY: `has_avx2_bmi2` just said this processor has AVX2, BMI1 and BMI2.
+        unsafe { x86::long(x, k, re, im) };
+        return true;
+    }
+    let _ = (x, k, re, im);
+    false
 }
 
 /// [`crate::mantissa::read`]'s mantissas, unchecked: with AVX2, BMI1 and BMI2 where the
