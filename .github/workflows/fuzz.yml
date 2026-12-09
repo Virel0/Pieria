@@ -32,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [aac, aac_twins, ac3, ac3_encode, ac3_threads, ac3_twins, alac, alac_encode, audio, audio_threads, bit_reader, compress, core, dolby_vision_rpu, downmix, dts, dts_twins, flac, flac_encode, flac_simd, flac_threads, gpu, gpu_encode, h264, h264_decode, headers, hevc, inflate, latm, loudness, mkv, mp3, mp3_encode, mp3_twins, mp4, nvenc, ogg, opus_celt, opus_containers, opus_fused, opus_packet, opus_range, opus_silk, opus_threads, opus_twins, pcm, probe, ps, quality, remux, resample, sbr, silence, subs, ts, vorbis, vorbis_twins, wavpack]
+        target: [aac, aac_twins, ac3, ac3_encode, ac3_threads, ac3_twins, alac, alac_encode, audio, audio_threads, bit_reader, compress, core, dolby_vision_rpu, downmix, dts, dts_twins, flac, flac_encode, flac_simd, flac_threads, gpu, gpu_encode, h264, h264_decode, headers, hevc, hevc_decode, inflate, latm, loudness, mkv, mp3, mp3_encode, mp3_twins, mp4, nvenc, ogg, opus_celt, opus_containers, opus_fused, opus_packet, opus_range, opus_silk, opus_threads, opus_twins, pcm, probe, ps, quality, remux, resample, sbr, silence, subs, ts, vorbis, vorbis_twins, wavpack]
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -67,8 +67,9 @@ jobs:
         # The probe has none of its own, so it starts from the files of the crates it reads with;
         # the FLAC and ALAC encoders start from their crates' files, read as PCM, for long
         # inputs at once; the Opus containers target from the audio tests' Opus files, the H.264
-        # targets from the headers crate's H.264 streams, and the HEVC one from its HEVC streams.
-        if: contains(fromJSON('["aac", "alac", "alac_encode", "audio", "ac3", "dts", "flac", "flac_encode", "h264", "h264_decode", "headers", "hevc", "inflate", "latm", "mkv", "mp3", "mp4", "ogg", "opus_containers", "pcm", "probe", "remux", "subs", "ts", "vorbis", "wavpack"]'), matrix.target)
+        # targets from the headers crate's H.264 streams, and the HEVC targets from the headers
+        # and GPU crates' HEVC streams.
+        if: contains(fromJSON('["aac", "alac", "alac_encode", "audio", "ac3", "dts", "flac", "flac_encode", "h264", "h264_decode", "headers", "hevc", "hevc_decode", "inflate", "latm", "mkv", "mp3", "mp4", "ogg", "opus_containers", "pcm", "probe", "remux", "subs", "ts", "vorbis", "wavpack"]'), matrix.target)
         env:
           TARGET: ${{ matrix.target }}
         run: |
@@ -88,8 +89,8 @@ jobs:
               crates/pieria-audio/tests/files/latm-*.mka fuzz/corpus/latm/
           elif [ "$TARGET" = h264 ] || [ "$TARGET" = h264_decode ]; then
             find crates/pieria-headers/tests/files -type f -name '*.h264' -exec cp {} "fuzz/corpus/$TARGET/" \;
-          elif [ "$TARGET" = hevc ]; then
-            find crates/pieria-headers/tests/files -type f -name '*.h265' -exec cp {} fuzz/corpus/hevc/ \;
+          elif [ "$TARGET" = hevc ] || [ "$TARGET" = hevc_decode ]; then
+            find crates/pieria-headers/tests/files crates/pieria-gpu/tests/files -type f -name '*.h265' -exec cp {} "fuzz/corpus/$TARGET/" \;
           elif [ "$TARGET" = opus_containers ]; then
             cp crates/pieria-audio/tests/files/*.opus crates/pieria-audio/tests/files/opus-5.1.ts fuzz/corpus/opus_containers/
           else
