@@ -41,11 +41,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let audio = frame.audio;
         let channels = usize::from(audio.channels);
         bytes.resize(audio.len * channels * 4, 0);
-        let (slots, _) = bytes.as_chunks_mut::<4>();
-        for c in 0..channels {
-            let from = audio.channel(c).unwrap_or_default();
-            for (to, &s) in slots.iter_mut().skip(c).step_by(channels).zip(from) {
-                *to = s.to_le_bytes();
+        match channels {
+            1 => interleave::<1>(&audio, &mut bytes),
+            2 => interleave::<2>(&audio, &mut bytes),
+            3 => interleave::<3>(&audio, &mut bytes),
+            4 => interleave::<4>(&audio, &mut bytes),
+            5 => interleave::<5>(&audio, &mut bytes),
+            6 => interleave::<6>(&audio, &mut bytes),
+            7 => interleave::<7>(&audio, &mut bytes),
+            8 => interleave::<8>(&audio, &mut bytes),
+            _ => {
+                let (slots, _) = bytes.as_chunks_mut::<4>();
+                for c in 0..channels {
+                    let from = audio.channel(c).unwrap_or_default();
+                    for (to, &s) in slots.iter_mut().skip(c).step_by(channels).zip(from) {
+                        *to = s.to_le_bytes();
+                    }
+                }
             }
         }
         frames += 1;
@@ -83,6 +95,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     out.flush()?;
     writeln!(std::io::stderr(), "{frames} frames, {skipped} skipped")?;
     Ok(())
+}
+
+/// Writes `audio`'s `C` channels into `bytes` interleaved as little-endian 32-bit floats: each
+/// sample's place in a frame of `C` fixed when the code is compiled, rather than a strided walk.
+fn interleave<const C: usize>(audio: &pieria_core::audio::FloatBlock<'_>, bytes: &mut [u8]) {
+    let (frames, _) = bytes.as_chunks_mut::<4>().0.as_chunks_mut::<C>();
+    for c in 0..C {
+        let from = audio.channel(c).unwrap_or_default();
+        for (frame, &s) in frames.iter_mut().zip(from) {
+            if let Some(to) = frame.get_mut(c) {
+                *to = s.to_le_bytes();
+            }
+        }
+    }
 }
 
 fn io(e: std::io::Error) -> Error {
