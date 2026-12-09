@@ -27,6 +27,7 @@ pieria-mp3 = { path = "../pieria-mp3" }
 pieria-mp4 = { path = "../pieria-mp4" }
 pieria-nvenc = { path = "../pieria-nvenc" }
 pieria-probe = { path = "../pieria-probe", features = ["serde"] }
+pieria-quality = { path = "../pieria-quality" }
 pieria-remux = { path = "../pieria-remux" }
 pieria-silence = { path = "../pieria-silence" }
 pieria-resample = { path = "../pieria-resample" }

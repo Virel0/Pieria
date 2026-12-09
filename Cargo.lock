@@ -218,6 +218,7 @@ dependencies = [
  "pieria-mp4",
  "pieria-nvenc",
  "pieria-probe",
+ "pieria-quality",
  "pieria-remux",
  "pieria-resample",
  "pieria-silence",
@@ -284,6 +285,7 @@ version = "0.0.0"
 dependencies = [
  "ash",
  "pieria-core",
+ "pieria-headers",
  "serde",
 ]
 
@@ -392,6 +394,13 @@ dependencies = [
  "pieria-ogg",
  "pieria-ts",
  "serde",
+]
+
+[[package]]
+name = "pieria-quality"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
 ]
 
 [[package]]

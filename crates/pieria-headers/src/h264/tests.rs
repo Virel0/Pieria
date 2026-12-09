@@ -35,3 +35,40 @@ fn tells_keyframes_by_idr_slices_and_recovery_points() {
     assert!(!starts_keyframe(&[0, 0, 1, 0x06, 0xFF, 0xFF]));
     assert!(!starts_keyframe(&[]));
 }
+
+/// A 1920x1088 Main profile sequence parameter set, level 4.0, cropped to 1080 lines, with
+/// `sps_id`, `log2_max_frame_num_minus4`, `log2_max_poc_lsb_minus4` and `max_num_ref_frames`
+/// as given.
+fn main_1080p(sps_id: u64, frame_num: u64, poc_lsb: u64, refs: u64) -> Vec<u8> {
+    use crate::test_bits::{nal, ue};
+    let mut f = vec![(77, 8), (0x40, 8), (40, 8), ue(sps_id), ue(frame_num)];
+    f.extend([ue(0), ue(poc_lsb), ue(refs), (0, 1), ue(119), ue(67)]);
+    f.extend([(1, 1), (1, 1), (1, 1), ue(0), ue(0), ue(0), ue(4), (0, 1)]);
+    nal(0x67, &f)
+}
+
+#[test]
+fn probes_what_it_can_of_values_a_decoder_refuses() {
+    let limits = Limits::default();
+    let fine = parse_sps(&main_1080p(0, 0, 2, 4)).unwrap();
+    assert_eq!((fine.profile_idc, fine.level_idc), (77, 40));
+    assert_eq!(
+        (fine.width, fine.height, fine.frames_only),
+        (1920, 1080, true)
+    );
+    // A parameter set ID of 32, a 17-bit frame number, a 17-bit order count, 17 references.
+    for unit in [
+        main_1080p(32, 0, 2, 4),
+        main_1080p(0, 13, 2, 4),
+        main_1080p(0, 0, 13, 4),
+        main_1080p(0, 0, 2, 17),
+    ] {
+        assert!(parse_sequence(&unit, &limits).is_err());
+        let s = parse_sps(&unit).unwrap();
+        assert_eq!(
+            (s.profile_idc, s.level_idc, s.width, s.height),
+            (77, 40, 1920, 1080)
+        );
+    }
+    assert_eq!(parse_sps(&main_1080p(32, 0, 2, 4)).unwrap().id, 32);
+}

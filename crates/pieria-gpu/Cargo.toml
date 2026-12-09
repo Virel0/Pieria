@@ -13,6 +13,7 @@ publish.workspace = true
 # (docs/decisions/vulkan-bindings.md).
 ash = { version = "=0.38.0", default-features = false, features = ["loaded"] }
 pieria-core = { path = "../pieria-core" }
+pieria-headers = { path = "../pieria-headers" }
 serde = { version = "=1.0.230", features = ["derive"], optional = true }
 
 [features]
