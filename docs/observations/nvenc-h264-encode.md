@@ -35,37 +35,39 @@ All 19 outputs (nine settings for each source, and `testsrc2` once more from pla
 
 Speed is the median of three runs. Encode-only time covers copying each picture into CUDA memory,
 encoding it and copying the bitstream out, one picture at a time; the wall time adds starting
-CUDA and the session, reading the input from the page cache and writing the output. SSIM is
-ffmpeg's `ssim` filter, against the raw input.
+CUDA and the session, reading the input from the page cache and writing the output. SSIM is the
+mean over the pictures from `pieria ssim`, each output decoded to raw NV12 by ffmpeg and scored
+against the raw input: with `--window 8x8`, which gave ffmpeg's `ssim` filter's figures to within
+0.000001 on every output here, and with its default Gaussian window.
 
 `testsrc2`:
 
-| Settings | Bytes | Mbit/s | Encode-only pictures/s | Wall s | SSIM Y | SSIM all |
-|---|---:|---:|---:|---:|---:|---:|
-| QP 23, P4 | 7,833,824 | 10.45 | 545 | 0.64 | 0.9983 | 0.9985 |
-| QP 23, P1 | 7,712,171 | 10.28 | 654 | 0.64 | 0.9982 | 0.9984 |
-| QP 23, P7 | 7,923,645 | 10.56 | 296 | 0.89 | 0.9984 | 0.9986 |
-| QP 23, P4, low-latency | 7,833,824 | 10.45 | 535 | 0.64 | 0.9983 | 0.9985 |
-| CBR 6 Mbit/s, P4 | 4,626,851 | 6.17 | 553 | 0.64 | 0.9952 | 0.9956 |
-| VBR 6 Mbit/s, P4 | 4,937,374 | 6.58 | 550 | 0.64 | 0.9956 | 0.9959 |
-| VBR, lookahead 16 | 4,898,012 | 6.53 | 520 | 0.64 | 0.9956 | 0.9959 |
-| VBR, AQ | 4,801,609 | 6.40 | 529 | 0.64 | 0.9955 | 0.9959 |
-| VBR, lookahead 16, AQ | 4,759,526 | 6.35 | 518 | 0.65 | 0.9955 | 0.9959 |
-| QP 23, P4, from `yuv420p` | 7,833,824 | 10.45 | 545 | 0.89 | 0.9983 | 0.9985 |
+| Settings | Bytes | Mbit/s | Encode-only pictures/s | Wall s | SSIM Y, 8x8 | SSIM all, 8x8 | SSIM all, Gaussian |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| QP 23, P4 | 7,833,824 | 10.45 | 545 | 0.64 | 0.9983 | 0.9985 | 0.9984 |
+| QP 23, P1 | 7,712,171 | 10.28 | 654 | 0.64 | 0.9982 | 0.9984 | 0.9983 |
+| QP 23, P7 | 7,923,645 | 10.56 | 296 | 0.89 | 0.9984 | 0.9986 | 0.9985 |
+| QP 23, P4, low-latency | 7,833,824 | 10.45 | 535 | 0.64 | 0.9983 | 0.9985 | 0.9984 |
+| CBR 6 Mbit/s, P4 | 4,626,851 | 6.17 | 553 | 0.64 | 0.9952 | 0.9956 | 0.9955 |
+| VBR 6 Mbit/s, P4 | 4,937,374 | 6.58 | 550 | 0.64 | 0.9956 | 0.9959 | 0.9958 |
+| VBR, lookahead 16 | 4,898,012 | 6.53 | 520 | 0.64 | 0.9956 | 0.9959 | 0.9958 |
+| VBR, AQ | 4,801,609 | 6.40 | 529 | 0.64 | 0.9955 | 0.9959 | 0.9957 |
+| VBR, lookahead 16, AQ | 4,759,526 | 6.35 | 518 | 0.65 | 0.9955 | 0.9959 | 0.9957 |
+| QP 23, P4, from `yuv420p` | 7,833,824 | 10.45 | 545 | 0.89 | 0.9983 | 0.9985 | 0.9984 |
 
 The grainy source:
 
-| Settings | Bytes | Mbit/s | Encode-only pictures/s | Wall s | SSIM Y | SSIM all |
-|---|---:|---:|---:|---:|---:|---:|
-| QP 23, P4 | 4,463,388 | 5.95 | 548 | 0.64 | 0.9433 | 0.9573 |
-| QP 23, P1 | 4,429,643 | 5.91 | 756 | 0.65 | 0.9431 | 0.9571 |
-| QP 23, P7 | 4,480,487 | 5.97 | 291 | 0.89 | 0.9434 | 0.9574 |
-| QP 23, P4, low-latency | 4,463,388 | 5.95 | 545 | 0.64 | 0.9433 | 0.9573 |
-| CBR 6 Mbit/s, P4 | 4,338,225 | 5.78 | 545 | 0.64 | 0.9431 | 0.9571 |
-| VBR 6 Mbit/s, P4 | 4,817,067 | 6.42 | 541 | 0.64 | 0.9434 | 0.9574 |
-| VBR, lookahead 16 | 4,769,455 | 6.36 | 515 | 0.64 | 0.9434 | 0.9573 |
-| VBR, AQ | 4,781,335 | 6.38 | 522 | 0.64 | 0.9431 | 0.9568 |
-| VBR, lookahead 16, AQ | 4,741,090 | 6.32 | 515 | 0.64 | 0.9430 | 0.9568 |
+| Settings | Bytes | Mbit/s | Encode-only pictures/s | Wall s | SSIM Y, 8x8 | SSIM all, 8x8 | SSIM all, Gaussian |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| QP 23, P4 | 4,463,388 | 5.95 | 548 | 0.64 | 0.9433 | 0.9573 | 0.9567 |
+| QP 23, P1 | 4,429,643 | 5.91 | 756 | 0.65 | 0.9431 | 0.9571 | 0.9565 |
+| QP 23, P7 | 4,480,487 | 5.97 | 291 | 0.89 | 0.9434 | 0.9574 | 0.9567 |
+| QP 23, P4, low-latency | 4,463,388 | 5.95 | 545 | 0.64 | 0.9433 | 0.9573 | 0.9567 |
+| CBR 6 Mbit/s, P4 | 4,338,225 | 5.78 | 545 | 0.64 | 0.9431 | 0.9571 | 0.9564 |
+| VBR 6 Mbit/s, P4 | 4,817,067 | 6.42 | 541 | 0.64 | 0.9434 | 0.9574 | 0.9567 |
+| VBR, lookahead 16 | 4,769,455 | 6.36 | 515 | 0.64 | 0.9434 | 0.9573 | 0.9567 |
+| VBR, AQ | 4,781,335 | 6.38 | 522 | 0.64 | 0.9431 | 0.9568 | 0.9560 |
+| VBR, lookahead 16, AQ | 4,741,090 | 6.32 | 515 | 0.64 | 0.9430 | 0.9568 | 0.9559 |
 
 What the numbers say, for the comparison with Vulkan Video:
 
@@ -74,8 +76,9 @@ What the numbers say, for the comparison with Vulkan Video:
 - P7 took 1.8 to 1.9 times as long as P4, for 0.4 to 1.2 % more bytes at the same QP and an
   SSIM higher in the fourth decimal place. P1 was 20 to 38 % faster than P4.
 - Lookahead and spatial AQ cost 4 to 6 % of speed, alone or together. At 6 Mbit/s VBR they spent
-  0.7 to 3.6 % fewer bytes for the same SSIM to within 0.0006; SSIM doesn't measure what AQ aims
-  at, so a perceptual measure is needed to judge them.
+  0.7 to 3.6 % fewer bytes for the same 8x8 SSIM to within 0.0006; with AQ on the grainy source,
+  SSIM fell by 0.0005 (8x8) to 0.0008 (Gaussian). SSIM doesn't measure what AQ aims at, so a
+  perceptual measure is needed to judge them.
 - The grain dominates the second source: its SSIM stays near 0.943 for luma whatever the bits,
   since the noise can't be predicted and is mostly lost.
 - Starting CUDA and the session and reading the input take about 0.3 s of each run; a job would
