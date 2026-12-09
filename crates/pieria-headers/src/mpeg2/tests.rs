@@ -106,3 +106,15 @@ fn tells_i_pictures() {
     assert!(!starts_keyframe(&hex("0000010000570000")));
     assert!(!starts_keyframe(&hex("000001b800080040")));
 }
+
+#[test]
+fn applies_only_the_first_sequence_extension() {
+    // A sequence header has one sequence extension; a stream that repeats it (here 20 times,
+    // as the fuzzer found) must neither compound the frame rate nor overflow it.
+    let extension = "000001b5148a00010044";
+    let header = format!(
+        "000001b32d024013ffffe018{}000001b800080040",
+        extension.repeat(20)
+    );
+    assert_eq!(sequence(&header, PICTURE).frame_rate, Some((75, 5)));
+}
