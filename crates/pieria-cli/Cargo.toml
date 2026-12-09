@@ -35,5 +35,8 @@ pieria-subs = { path = "../pieria-subs" }
 serde = "=1.0.230"
 serde_json = "=1.0.157"
 
+[dev-dependencies]
+pieria-headers = { path = "../pieria-headers" }
+
 [lints]
 workspace = true

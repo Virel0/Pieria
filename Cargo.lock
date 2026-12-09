@@ -212,6 +212,7 @@ dependencies = [
  "pieria-downmix",
  "pieria-fmp4",
  "pieria-gpu",
+ "pieria-headers",
  "pieria-loudness",
  "pieria-mkv",
  "pieria-mp3",
