@@ -249,6 +249,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "gpu_encode"
+path = "fuzz_targets/gpu_encode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "headers"
 path = "fuzz_targets/headers.rs"
 test = false

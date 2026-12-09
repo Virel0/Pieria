@@ -32,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [aac, aac_twins, ac3, ac3_encode, ac3_threads, ac3_twins, alac, alac_encode, audio, audio_threads, bit_reader, compress, core, dolby_vision_rpu, downmix, dts, dts_twins, flac, flac_encode, flac_simd, flac_threads, gpu, headers, inflate, latm, loudness, mkv, mp3, mp3_encode, mp3_twins, mp4, ogg, opus_celt, opus_containers, opus_fused, opus_packet, opus_range, opus_silk, opus_threads, opus_twins, pcm, probe, ps, remux, resample, sbr, silence, subs, ts, vorbis, vorbis_twins, wavpack]
+        target: [aac, aac_twins, ac3, ac3_encode, ac3_threads, ac3_twins, alac, alac_encode, audio, audio_threads, bit_reader, compress, core, dolby_vision_rpu, downmix, dts, dts_twins, flac, flac_encode, flac_simd, flac_threads, gpu, gpu_encode, headers, inflate, latm, loudness, mkv, mp3, mp3_encode, mp3_twins, mp4, ogg, opus_celt, opus_containers, opus_fused, opus_packet, opus_range, opus_silk, opus_threads, opus_twins, pcm, probe, ps, remux, resample, sbr, silence, subs, ts, vorbis, vorbis_twins, wavpack]
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
