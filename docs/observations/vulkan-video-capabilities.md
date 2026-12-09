@@ -12,6 +12,10 @@ GLIBC_2.35). Device names, serial numbers, UUIDs and PCI bus addresses are left 
 | low-power x86-64 | 1.4.363 | Intel Gen11 integrated GPU (Mesa 26.3.1 ANV, Vulkan 1.4.363) | 0 |
 | arm64 desktop | none | none: `"vulkan":"no-library"` | 4 |
 
+ash 0.38 looks only for `libvulkan.so.1` on Linux and for the unversioned `libvulkan.dylib` on
+Apple systems, so on the arm64 desktop a loader installed only as `libvulkan.1.dylib` would also
+read as no library; it had neither.
+
 ## What each driver offered
 
 Run plainly, only the NVIDIA driver offered any video codec operation; the AMD and Intel
