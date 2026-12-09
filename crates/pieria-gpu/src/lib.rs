@@ -10,9 +10,9 @@
 //! module behind the safe [`Driver`] questions, which tests and fuzzing answer with made-up
 //! values.
 //!
-//! [`Gpu::h264_decoder`] decodes H.264 through Vulkan Video ([`H264Decoder`]), handing on NV12
-//! pictures in output order; [`decode`] holds the stream's front end, which says what the GPU
-//! does with each picture.
+//! [`Gpu::h264_decoder`] and [`Gpu::hevc_decoder`] decode H.264 and H.265 through Vulkan Video
+//! ([`H264Decoder`], [`HevcDecoder`]), handing on NV12 or P010 pictures in output order;
+//! [`decode`] holds the streams' front ends, which say what the GPU does with each picture.
 //!
 //! [`Gpu::h264_encoder`] opens an H.264 encoder on a device through Vulkan Video, which encodes
 //! a segment at a time ([`H264Encoder::encode_segment`]); [`encode`] holds its settings, the
@@ -114,52 +114,71 @@ impl Gpu {
     pub fn h264_decoder(&self, device: Option<usize>, limits: &Limits) -> H264Decoder<'_> {
         H264Decoder(vulkan::decoder::Decoder::new(&self.0, device, limits))
     }
+
+    /// An H.265 decoder, as [`Gpu::h264_decoder`] opens one for H.264: Main and Main 10
+    /// streams, 4:2:0, handed on as NV12 or P010.
+    pub fn hevc_decoder(&self, device: Option<usize>, limits: &Limits) -> HevcDecoder<'_> {
+        HevcDecoder(vulkan::decoder::Decoder::new(&self.0, device, limits))
+    }
 }
 
 /// An H.264 decoder on one GPU: give it the stream's NAL units in order, and it hands on each
 /// decoded picture as NV12, in output order. After a failure it refuses further work.
-pub struct H264Decoder<'a>(vulkan::decoder::Decoder<'a>);
+pub struct H264Decoder<'a>(vulkan::decoder::Decoder<'a, decode::Stream>);
 
-impl H264Decoder<'_> {
-    /// The device's name, once the first picture opened a session.
-    pub fn device_name(&self) -> Option<&str> {
-        self.0.name()
-    }
+/// An H.265 decoder on one GPU: give it the stream's NAL units in order, and it hands on each
+/// decoded picture as NV12 (8-bit) or P010 (10-bit), in output order. After a failure it refuses
+/// further work.
+pub struct HevcDecoder<'a>(vulkan::decoder::Decoder<'a, decode::hevc::Stream>);
 
-    /// The format the session was opened for, once it is.
-    pub fn format(&self) -> Option<Format> {
-        self.0.format()
-    }
+/// The methods both decoders share.
+macro_rules! decoder_methods {
+    ($decoder:ident) => {
+        impl $decoder<'_> {
+            /// The device's name, once the first picture opened a session.
+            pub fn device_name(&self) -> Option<&str> {
+                self.0.name()
+            }
 
-    /// What the stream held besides its pictures, so far.
-    pub fn stats(&self) -> Stats {
-        self.0.stats()
-    }
+            /// The format the session was opened for, once it is.
+            pub fn format(&self) -> Option<Format> {
+                self.0.format()
+            }
 
-    /// How long opening the session took (the device, the session and its pictures), once the
-    /// first picture opened it.
-    pub fn setup_time(&self) -> std::time::Duration {
-        self.0.setup_time()
-    }
+            /// What the stream held besides its pictures, so far.
+            pub fn stats(&self) -> Stats {
+                self.0.stats()
+            }
 
-    /// Takes the next NAL unit, whole with its header byte and without its start code, and
-    /// hands decoded pictures to `sink` as they're ready, in output order.
-    pub fn push(
-        &mut self,
-        nal: &[u8],
-        sink: &mut dyn FnMut(&Frame<'_>) -> std::io::Result<()>,
-    ) -> Result<(), DecodeError> {
-        self.0.push(nal, sink)
-    }
+            /// How long opening the session took (the device, the session and its pictures), once the
+            /// first picture opened it.
+            pub fn setup_time(&self) -> std::time::Duration {
+                self.0.setup_time()
+            }
 
-    /// Ends the stream: decodes what's left and hands on every picture still waiting.
-    pub fn finish(
-        &mut self,
-        sink: &mut dyn FnMut(&Frame<'_>) -> std::io::Result<()>,
-    ) -> Result<(), DecodeError> {
-        self.0.finish(sink)
-    }
+            /// Takes the next NAL unit, whole with its header and without its start code, and hands
+            /// decoded pictures to `sink` as they're ready, in output order.
+            pub fn push(
+                &mut self,
+                nal: &[u8],
+                sink: &mut dyn FnMut(&Frame<'_>) -> std::io::Result<()>,
+            ) -> Result<(), DecodeError> {
+                self.0.push(nal, sink)
+            }
+
+            /// Ends the stream: decodes what's left and hands on every picture still waiting.
+            pub fn finish(
+                &mut self,
+                sink: &mut dyn FnMut(&Frame<'_>) -> std::io::Result<()>,
+            ) -> Result<(), DecodeError> {
+                self.0.finish(sink)
+            }
+        }
+    };
 }
+
+decoder_methods!(H264Decoder);
+decoder_methods!(HevcDecoder);
 
 /// An H.264 encoder on one GPU, encoding a segment at a time: each segment starts with the
 /// parameter sets and an IDR picture, and no picture refers outside its segment.

@@ -5,10 +5,10 @@
 
 use ash::vk;
 
-use super::{Pending, Session, Sink};
-use crate::decode::{DecodeError, Format, Job};
+use super::{Pending, Picture, Session, Sink};
+use crate::decode::{DecodeError, Format};
 
-/// One layer of an NV12 image, all planes.
+/// One layer of a picture image, all planes.
 pub(super) fn layer_range(layer: u32, count: u32) -> vk::ImageSubresourceRange {
     vk::ImageSubresourceRange {
         aspect_mask: vk::ImageAspectFlags::COLOR,
@@ -20,9 +20,11 @@ pub(super) fn layer_range(layer: u32, count: u32) -> vk::ImageSubresourceRange {
 }
 
 /// Whether pictures of `job` can be decoded by a session opened for `session`: the same
-/// profile and picture layout, and no larger in any way.
+/// codec, profile, bit depth and picture layout, and no larger in any way.
 pub(super) fn fits(job: &Format, session: &Format) -> bool {
-    job.profile_idc == session.profile_idc
+    job.codec == session.codec
+        && job.profile_idc == session.profile_idc
+        && job.bit_depth == session.bit_depth
         && job.interlaced == session.interlaced
         && job.coded_extent[0] <= session.coded_extent[0]
         && job.coded_extent[1] <= session.coded_extent[1]
@@ -112,8 +114,13 @@ impl Session {
     }
 
     /// Decodes `job` into its slot.
-    pub(super) fn decode(&mut self, job: &Job, sink: &mut Sink<'_>) -> Result<(), DecodeError> {
-        if !fits(&job.format, &self.format) {
+    pub(super) fn decode<P: Picture + ?Sized>(
+        &mut self,
+        job: &P,
+        sink: &mut Sink<'_>,
+    ) -> Result<(), DecodeError> {
+        let format = *job.format();
+        if !fits(&format, &self.format) {
             return Err(DecodeError::Unsupported(
                 "the stream changes to a profile or size the GPU session wasn't opened for"
                     .to_owned(),
@@ -121,10 +128,11 @@ impl Session {
         }
         // A later sequence passes the same checks as the first: its level (an unnamed one would
         // leave its SPS out of the session parameters) and the device's smallest size.
-        super::probe::fit(&self.caps.answer, &job.format)?;
-        self.hold_parameter_sets(job)?;
+        super::probe::fit(&self.caps.answer, &format)?;
+        job.check(self)?;
+        job.hold_parameter_sets(self)?;
         let k = self.next_bitstream;
-        let range = self.fill_bitstream(k, &job.bitstream)?;
+        let range = self.fill_bitstream(k, job.bitstream())?;
         let (index, buffer) = self.begin_commands(true)?;
         if !self.started {
             self.record_layouts(buffer);
@@ -134,7 +142,8 @@ impl Session {
             .get(k)
             .map(|b| b.mapped.buffer)
             .unwrap_or_default();
-        let recorded = super::coding::record(self, buffer, job, source, range);
+        let recorded = job.recorded(self, source, range);
+        super::coding::record(self, buffer, &recorded);
         let value = self.submit(true, index, buffer)?;
         // The structures the decode names live until the GPU is done with its command buffer:
         // the last ones kept for this buffer are dropped now, its earlier use having finished.
@@ -146,8 +155,8 @@ impl Session {
             b.done_at = value;
         }
         self.next_bitstream = (k + 1) % self.bitstreams.len().max(1);
-        if let Some(f) = self.slot_formats.get_mut(usize::from(job.slot)) {
-            *f = job.format;
+        if let Some(f) = self.slot_formats.get_mut(usize::from(job.slot())) {
+            *f = format;
         }
         self.hand_on(sink, false)
     }
@@ -299,7 +308,8 @@ impl Session {
             .get(p.readback)
             .ok_or(DecodeError::Internal("no readback buffer"))?;
         let [width, height] = p.size.map(|s| s as usize);
-        let length = width * height * 3 / 2;
+        let bytes = usize::try_from(self.profile.sample_bytes()).unwrap_or(1);
+        let length = width * height * 3 / 2 * bytes;
         if length as u64 > readback.size {
             return Err(DecodeError::Internal(
                 "a picture larger than its readback buffer",

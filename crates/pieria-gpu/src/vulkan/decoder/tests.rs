@@ -85,3 +85,46 @@ fn decodes_every_picture_as_ffmpeg_does() {
         assert_eq!(decoded(name).unwrap(), expected, "{name}");
     }
 }
+
+/// The CRC-32 of each picture the GPU decodes from the H.265 stream `name`, in the order it
+/// puts them out, each `bytes` long.
+fn decoded_hevc(name: &str, bytes: usize) -> Result<Vec<u32>, DecodeError> {
+    let limits = Limits::default();
+    let gpu = Gpu::open(&limits).unwrap();
+    let mut decoder = gpu.hevc_decoder(None, &limits);
+    let data = std::fs::read(test_file(&format!("{name}.h265"))).unwrap();
+    let mut crcs = Vec::new();
+    let mut sink = |frame: &Frame<'_>| {
+        assert_eq!(frame.data.len(), bytes);
+        crcs.push(crc32_ieee(frame.data));
+        Ok(())
+    };
+    for nal in annex_b(&data) {
+        decoder.push(nal, &mut sink)?;
+    }
+    decoder.finish(&mut sink)?;
+    Ok(crcs)
+}
+
+/// As [`decodes_every_picture_as_ffmpeg_does`], for H.265: Main streams as NV12 and Main 10 as
+/// P010, each picture as ffmpeg's decoder puts it out (`tests/files/make.sh`).
+#[test]
+#[ignore = "needs a GPU whose Vulkan driver decodes H.265"]
+fn decodes_every_hevc_picture_as_ffmpeg_does() {
+    let nv12 = 176 * 144 * 3 / 2;
+    for (name, bytes) in [
+        ("hevc-open-gop-176x144", nv12),
+        ("hevc-slices-176x144", nv12),
+        ("hevc-scaling-176x144", nv12),
+        ("hevc-pyramid-176x144", nv12),
+        ("hevc-cut-176x144", nv12),
+        ("hevc-main10-176x144", nv12 * 2),
+    ] {
+        let expected: Vec<u32> = std::fs::read_to_string(test_file(&format!("{name}.crc")))
+            .unwrap()
+            .lines()
+            .map(|line| u32::from_str_radix(line, 16).unwrap())
+            .collect();
+        assert_eq!(decoded_hevc(name, bytes).unwrap(), expected, "{name}");
+    }
+}

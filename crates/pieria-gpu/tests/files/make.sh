@@ -29,3 +29,71 @@ for name in high-176x144 pyramid-176x144 mbaff-176x144; do
   ffmpeg -hide_banner -loglevel error -i "$name.h264" -fps_mode passthrough -pix_fmt nv12 \
     -f framehash -hash crc32 - | awk -F', *' '!/^#/ { print $NF }' > "$name.crc"
 done
+
+# The H.265 streams the decoder's GPU test uses, made by libx265 the same way at 176x144 (the
+# smallest size NVIDIA's driver decodes H.265 at is 144x144), SEI units dropped. NAME.crc holds
+# the CRC-32 of each picture ffmpeg's decoder puts out, as NV12 or, at 10 bits, P010.
+x265='info=0:log-level=error'
+hevc() {
+  name=$1
+  shift
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -f lavfi -i "$source" "$@" -bsf:v 'filter_units=remove_types=39|40' -f hevc \
+    "$name.h265"
+}
+# Open GOPs: B-pyramids of three B-frames, a CRA picture every 8 frames whose leading pictures
+# are RASL, three references, weighted prediction on a fade in.
+hevc hevc-open-gop-176x144 -frames:v 20 -vf fade=in:0:20 -c:v libx265 -x265-params \
+  "$x265:bframes=3:b-pyramid=1:keyint=8:min-keyint=8:scenecut=0:open-gop=1:weightp=1:weightb=1:ref=3"
+# Three slices a picture with wavefront entry points, 16x16 coding tree blocks, deblocking
+# offsets, sign hiding and transform skipping.
+hevc hevc-slices-176x144 -frames:v 6 -c:v libx265 -x265-params \
+  "$x265:ctu=16:min-cu-size=8:slices=3:wpp=1:bframes=2:deblock=-2,1:signhide=1:tskip=1"
+# Main 10 with the default scaling lists, chroma QP offsets, lossless coding units, constrained
+# intra prediction, closed GOPs (IDR pictures with RADL pictures) and no SAO.
+hevc hevc-main10-176x144 -frames:v 10 -pix_fmt yuv420p10le -c:v libx265 -x265-params \
+  "$x265:scaling-list=default:cbqpoffs=2:crqpoffs=-3:cu-lossless=1:constrained-intra=1:keyint=6:min-keyint=6:open-gop=0:radl=2:bframes=2:sao=0"
+# A B-pyramid of seven B-frames with four references and an IDR picture halfway.
+hevc hevc-pyramid-176x144 -frames:v 24 -c:v libx265 -x265-params \
+  "$x265:bframes=7:b-pyramid=1:ref=4:keyint=12:min-keyint=12:scenecut=0:open-gop=0:b-adapt=0"
+# Scaling lists of x265's own, each counted up from a start in raster order, as
+# pieria-headers' tests/files/hevc/make.sh makes them.
+scaling_lists() {
+  for size in 4X4 8X8 16X16 32X32; do
+    n=8
+    [ $size = 4X4 ] && n=4
+    for kind in INTRA INTER; do
+      for comp in LUMA CHROMAU CHROMAV; do
+        [ $size = 32X32 ] && [ $comp != LUMA ] && continue
+        start=$((${#kind} + ${#size} * 3 + ${#comp}))
+        [ $comp = CHROMAV ] && start=$((${#kind} + ${#size} * 3 + 7))
+        [ $kind = INTER ] && start=$((start + 1))
+        echo "${kind}${size}_${comp} ="
+        awk -v n=$n -v s=$start 'BEGIN { for (r = 0; r < n; r++) { line = ""
+          for (c = 0; c < n; c++) line = line (c ? "," : "") (s + r * n + c); print line } }'
+        if [ $size = 16X16 ] || [ $size = 32X32 ]; then
+          echo "${kind}${size}_${comp}_DC ="
+          echo $((start + 3))
+        fi
+      done
+    done
+  done
+}
+lists=$(mktemp -d)
+scaling_lists > "$lists/lists.txt"
+hevc hevc-scaling-176x144 -frames:v 4 -c:v libx265 -x265-params "$x265:scaling-list=$lists/lists.txt"
+rm -r "$lists"
+# hevc-open-gop-176x144 from its first CRA picture on, as a random access starts: its RASL
+# pictures refer to pictures before it, so they aren't decoded or put out.
+cra=$(ffprobe -v error -show_entries packet=pos,flags -of csv=p=0 hevc-open-gop-176x144.h265 |
+  awk -F, '$2 ~ /K/ { n++ } n == 2 { print $1; exit }')
+tail -c +$((cra + 1)) hevc-open-gop-176x144.h265 > hevc-cut-176x144.h265
+
+for name in hevc-open-gop-176x144 hevc-slices-176x144 hevc-scaling-176x144 \
+  hevc-pyramid-176x144 hevc-cut-176x144; do
+  ffmpeg -hide_banner -loglevel error -i "$name.h265" -fps_mode passthrough -pix_fmt nv12 \
+    -f framehash -hash crc32 - | awk -F', *' '!/^#/ { print $NF }' > "$name.crc"
+done
+ffmpeg -hide_banner -loglevel error -i hevc-main10-176x144.h265 -fps_mode passthrough \
+  -pix_fmt p010le -f framehash -hash crc32 - | awk -F', *' '!/^#/ { print $NF }' \
+  > hevc-main10-176x144.crc

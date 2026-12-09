@@ -1,11 +1,14 @@
-//! Decoding H.264 through Vulkan Video: [`Decoder`] runs a [`Stream`]'s steps on a GPU, opening
-//! a session on the first device that decodes the stream's format once its first picture
-//! comes, and handing on each decoded picture as NV12 in output order.
+//! Decoding H.264 and H.265 through Vulkan Video: [`Decoder`] runs a stream front end's steps
+//! on a GPU, opening a session on the first device that decodes the stream's format once its
+//! first picture comes, and handing on each decoded picture as NV12 or P010 in output order.
 
 mod coding;
+mod h264;
+mod h265;
 mod objects;
 mod parameter_sets;
 mod probe;
+mod profile;
 mod record;
 mod session;
 
@@ -18,69 +21,75 @@ use pieria_core::Limits;
 
 use self::objects::{Mapped, Owned};
 use self::probe::Candidate;
+use self::profile::Profile;
 use super::Vulkan;
-use crate::decode::{DecodeError, Format, Frame, Stats, Step, Stream};
+use crate::decode::{DecodeError, Format, Frame, Stats, Step, Stream, hevc};
 
 /// Where decoded pictures go: called with each in output order.
 pub(crate) type Sink<'a> = dyn FnMut(&Frame<'_>) -> std::io::Result<()> + 'a;
 
-/// The H.264 decode profile of a stream: its `profile_idc` and whether its frames may hold
-/// fields (decoded with interleaved lines). The same chain of structures is given to every call
-/// that names the profile, as Vulkan requires.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Profile {
-    idc: u32,
-    interlaced: bool,
+/// A stream's front end, which turns its NAL units into the steps a decoder takes.
+pub(crate) trait FrontEnd {
+    /// The codec's picture to decode.
+    type Job: Picture;
+    /// A front end at a stream's start.
+    fn new(limits: &Limits) -> Self;
+    /// Takes the next NAL unit, adding the steps it allows.
+    fn push(&mut self, nal: &[u8], steps: &mut Vec<Step<Self::Job>>) -> Result<(), DecodeError>;
+    /// Ends the stream, adding the steps left.
+    fn finish(&mut self, steps: &mut Vec<Step<Self::Job>>);
+    /// What the stream held besides its pictures.
+    fn stats(&self) -> Stats;
 }
 
-impl Profile {
-    /// Calls `f` with the profile and a list holding it, valid during the call.
-    fn with<R>(
-        self,
-        f: impl FnOnce(&vk::VideoProfileInfoKHR<'_>, &vk::VideoProfileListInfoKHR<'_>) -> R,
-    ) -> R {
-        let h264 = vk::VideoDecodeH264ProfileInfoKHR {
-            std_profile_idc: self.idc,
-            picture_layout: if self.interlaced {
-                vk::VideoDecodeH264PictureLayoutFlagsKHR::INTERLACED_INTERLEAVED_LINES
-            } else {
-                vk::VideoDecodeH264PictureLayoutFlagsKHR::PROGRESSIVE
-            },
-            ..Default::default()
-        };
-        let info = vk::VideoProfileInfoKHR {
-            p_next: std::ptr::from_ref(&h264).cast(),
-            video_codec_operation: vk::VideoCodecOperationFlagsKHR::DECODE_H264,
-            chroma_subsampling: vk::VideoChromaSubsamplingFlagsKHR::TYPE_420,
-            luma_bit_depth: vk::VideoComponentBitDepthFlagsKHR::TYPE_8,
-            chroma_bit_depth: vk::VideoComponentBitDepthFlagsKHR::TYPE_8,
-            ..Default::default()
-        };
-        let list = vk::VideoProfileListInfoKHR::default().profiles(std::slice::from_ref(&info));
-        f(&info, &list)
+impl FrontEnd for Stream {
+    type Job = crate::decode::Job;
+    fn new(limits: &Limits) -> Self {
+        Stream::new(limits)
     }
-
-    /// The profile in words, for a refusal.
-    fn describe(self) -> String {
-        let name = match self.idc {
-            66 => "Baseline",
-            77 => "Main",
-            _ => "High",
-        };
-        let layout = if self.interlaced { " interlaced" } else { "" };
-        format!("H.264 {name}{layout} 4:2:0 8-bit")
+    fn push(&mut self, nal: &[u8], steps: &mut Vec<Step>) -> Result<(), DecodeError> {
+        Stream::push(self, nal, steps)
+    }
+    fn finish(&mut self, steps: &mut Vec<Step>) {
+        Stream::finish(self, steps);
+    }
+    fn stats(&self) -> Stats {
+        Stream::stats(self)
     }
 }
 
-/// The picture format decoded into and kept as references: NV12's layout.
-const NV12: vk::Format = vk::Format::G8_B8R8_2PLANE_420_UNORM;
+impl FrontEnd for hevc::Stream {
+    type Job = hevc::Job;
+    fn new(limits: &Limits) -> Self {
+        hevc::Stream::new(limits)
+    }
+    fn push(&mut self, nal: &[u8], steps: &mut Vec<hevc::HevcStep>) -> Result<(), DecodeError> {
+        hevc::Stream::push(self, nal, steps)
+    }
+    fn finish(&mut self, steps: &mut Vec<hevc::HevcStep>) {
+        hevc::Stream::finish(self, steps);
+    }
+    fn stats(&self) -> Stats {
+        hevc::Stream::stats(self)
+    }
+}
 
-/// Device extensions a decoder needs.
-const EXTENSIONS: [&std::ffi::CStr; 3] = [
-    c"VK_KHR_video_queue",
-    c"VK_KHR_video_decode_queue",
-    c"VK_KHR_video_decode_h264",
-];
+/// A picture to decode as a session takes it, whatever its codec.
+pub(crate) trait Picture {
+    /// Its sequence's sizes.
+    fn format(&self) -> &Format;
+    /// The slot it decodes into.
+    fn slot(&self) -> u8;
+    /// Its slices, each after a start code.
+    fn bitstream(&self) -> &[u8];
+    /// Checks what it names against the session (slots, references, slice offsets) before
+    /// anything of it reaches the driver.
+    fn check(&self, session: &Session) -> Result<(), DecodeError>;
+    /// Makes the session parameters hold the parameter sets it is decoded under.
+    fn hold_parameter_sets(&self, session: &mut Session) -> Result<(), DecodeError>;
+    /// The structures that decode it from `range` bytes of `source`.
+    fn recorded(&self, session: &Session, source: vk::Buffer, range: u64) -> coding::Recorded;
+}
 
 /// Bitstream buffers, so the next pictures are written while earlier ones decode.
 const BITSTREAMS: usize = 4;
@@ -152,7 +161,7 @@ pub(crate) struct Session {
     next_readback: usize,
     decode_commands: Vec<Commands>,
     /// The structures each decode command buffer's last decode names (see [`coding`]).
-    recorded: Vec<Option<Box<coding::Recorded>>>,
+    recorded: Vec<Option<coding::Recorded>>,
     copy_commands: Vec<Commands>,
     next_decode: usize,
     next_copy: usize,
@@ -163,12 +172,12 @@ pub(crate) struct Session {
     started: bool,
 }
 
-/// An H.264 decoder: a stream's front end, and the session its first picture opened.
-pub(crate) struct Decoder<'v> {
+/// A decoder: a stream's front end, and the session its first picture opened.
+pub(crate) struct Decoder<'v, F: FrontEnd> {
     vulkan: &'v Vulkan,
     device: Option<usize>,
-    stream: Stream,
-    steps: Vec<Step>,
+    stream: F,
+    steps: Vec<Step<F::Job>>,
     session: Option<Session>,
     /// How long opening the session took.
     setup: Duration,
@@ -177,14 +186,14 @@ pub(crate) struct Decoder<'v> {
     _instance: PhantomData<&'v Vulkan>,
 }
 
-impl<'v> Decoder<'v> {
+impl<'v, F: FrontEnd> Decoder<'v, F> {
     /// A decoder that will open its session on the device numbered `device`, or on the first
     /// that decodes the stream.
     pub(crate) fn new(vulkan: &'v Vulkan, device: Option<usize>, limits: &Limits) -> Self {
         Self {
             vulkan,
             device,
-            stream: Stream::new(limits),
+            stream: F::new(limits),
             steps: Vec::new(),
             session: None,
             setup: Duration::ZERO,
@@ -259,11 +268,11 @@ impl<'v> Decoder<'v> {
                 Step::Decode(job) => {
                     if self.session.is_none() {
                         let started = Instant::now();
-                        self.session = Some(open(self.vulkan, self.device, &job.format)?);
+                        self.session = Some(open(self.vulkan, self.device, job.format())?);
                         self.setup = started.elapsed();
                     }
                     if let Some(session) = self.session.as_mut() {
-                        session.decode(&job, sink)?;
+                        session.decode(&*job, sink)?;
                     }
                 }
                 Step::Conceal { from, to } => {
@@ -394,7 +403,7 @@ fn open(vulkan: &Vulkan, device: Option<usize>, format: &Format) -> Result<Sessi
         }
         None => (0..count).collect(),
     };
-    // The reason given is the first from a device that decodes H.264 at all, as it says
+    // The reason given is the first from a device that decodes the codec at all, as it says
     // what stands in the way; failing that, the last device's.
     let mut why = DecodeError::Unsupported("Vulkan lists no device".to_owned());
     let mut specific = false;
@@ -402,7 +411,7 @@ fn open(vulkan: &Vulkan, device: Option<usize>, format: &Format) -> Result<Sessi
         match probe::candidate(vulkan, index, format) {
             Ok(candidate) => return Session::new(vulkan, candidate, *format),
             Err(e @ DecodeError::Unsupported(_)) if !specific => {
-                specific = probe::decodes_h264(vulkan, index);
+                specific = probe::decodes(vulkan, index, Profile::of(format));
                 why = e;
             }
             Err(DecodeError::Unsupported(_)) => {}
@@ -433,7 +442,7 @@ fn create_device(
                 .queue_priorities(&priority),
         );
     }
-    let extensions = EXTENSIONS.map(std::ffi::CStr::as_ptr);
+    let extensions = candidate.profile.extensions().map(std::ffi::CStr::as_ptr);
     let mut vulkan_12 = vk::PhysicalDeviceVulkan12Features::default().timeline_semaphore(true);
     let mut vulkan_13 = vk::PhysicalDeviceVulkan13Features::default().synchronization2(true);
     let info = vk::DeviceCreateInfo::default()
@@ -446,8 +455,8 @@ fn create_device(
     // features enabled (timelineSemaphore, synchronization2). Each queue family index is one it
     // listed with at least one queue, each named once with one queue
     // (VUID-VkDeviceCreateInfo-queueFamilyIndex-02802). Every extension is one it lists, and
-    // VK_KHR_video_decode_queue's and VK_KHR_video_decode_h264's dependencies (video_queue,
-    // synchronization2) are enabled.
+    // VK_KHR_video_decode_queue's and the codec's decode extension's dependencies
+    // (video_queue, synchronization2) are enabled.
     let device = unsafe {
         vulkan
             .instance
