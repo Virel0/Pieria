@@ -1,7 +1,8 @@
 //! Encoding H.264 through Vulkan Video: choosing a device whose encoder takes the settings,
-//! creating a logical device with a video encode queue and a transfer queue, the video session
-//! and its parameters, all freed when the encoder is dropped whatever stopped it.
+//! creating a logical device with a video encode queue and a transfer queue, and everything an
+//! encoder owns, freed when it's dropped whatever stopped it.
 
+mod frames;
 mod memory;
 mod params;
 mod probe;
@@ -11,6 +12,7 @@ use std::marker::PhantomData;
 
 use ash::vk;
 
+use self::frames::Slot;
 use self::probe::Candidate;
 use super::Vulkan;
 use crate::encode::{EncodeError, ParameterSets, Plan, Settings};
@@ -71,8 +73,25 @@ const NV12: vk::Format = vk::Format::G8_B8R8_2PLANE_420_UNORM;
 #[derive(Clone, Copy)]
 enum Owned {
     Memory(vk::DeviceMemory),
+    Buffer(vk::Buffer),
+    Image(vk::Image),
+    View(vk::ImageView),
     Session(vk::VideoSessionKHR),
     Parameters(vk::VideoSessionParametersKHR),
+    QueryPool(vk::QueryPool),
+    CommandPool(vk::CommandPool),
+    Semaphore(vk::Semaphore),
+    Fence(vk::Fence),
+}
+
+/// The queues an encoder uses: one that encodes and one that copies pictures in (the same
+/// queue where the device has no other).
+#[derive(Clone, Copy)]
+struct Queues {
+    encode_family: u32,
+    encode: vk::Queue,
+    transfer_family: u32,
+    transfer: vk::Queue,
 }
 
 /// An H.264 encoder on one device, with its own logical device, video session and parameters.
@@ -82,8 +101,7 @@ pub(crate) struct Encoder<'v> {
     encode: ash::khr::video_encode_queue::Device,
     /// What was created, in order; destroyed in reverse.
     owned: Vec<Owned>,
-    /// The family of the queue that encodes.
-    encode_family: u32,
+    queues: Queues,
     memory: vk::PhysicalDeviceMemoryProperties,
     profile: Profile,
     plan: Plan,
@@ -92,6 +110,18 @@ pub(crate) struct Encoder<'v> {
     parameters: vk::VideoSessionParametersKHR,
     parameter_sets: Option<ParameterSets>,
     overridden: bool,
+    dpb: vk::Image,
+    dpb_views: [vk::ImageView; 2],
+    slots: Vec<Slot>,
+    query_pool: vk::QueryPool,
+    /// Whether rate control and the quality level were set, by the first picture.
+    started: bool,
+    /// Whether the DPB image's pictures were put in the DPB layout, by the first picture.
+    dpb_ready: bool,
+    /// Whether an encode failed part way, leaving the queues in a state not worth recovering.
+    broken: bool,
+    segments: u64,
+    gop_remaining: bool,
     _instance: PhantomData<&'v Vulkan>,
 }
 
@@ -137,7 +167,7 @@ pub(crate) fn open<'v>(
 
 impl<'v> Encoder<'v> {
     fn new(vulkan: &'v Vulkan, candidate: Candidate) -> Result<Self, EncodeError> {
-        let device = create_device(vulkan, &candidate)?;
+        let (device, queues) = create_device(vulkan, &candidate)?;
         let video = ash::khr::video_queue::Device::new(&vulkan.instance, &device);
         let encode = ash::khr::video_encode_queue::Device::new(&vulkan.instance, &device);
         // From here the device is owned by `encoder`, whose Drop frees it on any return.
@@ -146,7 +176,7 @@ impl<'v> Encoder<'v> {
             video,
             encode,
             owned: Vec::new(),
-            encode_family: candidate.families.0,
+            queues,
             memory: candidate.memory,
             profile: candidate.profile,
             plan: candidate.plan,
@@ -155,10 +185,20 @@ impl<'v> Encoder<'v> {
             parameters: vk::VideoSessionParametersKHR::null(),
             parameter_sets: None,
             overridden: false,
+            dpb: vk::Image::null(),
+            dpb_views: [vk::ImageView::null(); 2],
+            slots: Vec::new(),
+            query_pool: vk::QueryPool::null(),
+            started: false,
+            dpb_ready: false,
+            broken: false,
+            segments: 0,
+            gop_remaining: candidate.gop_remaining,
             _instance: PhantomData,
         };
         encoder.create_session(&candidate.std_header)?;
         encoder.create_parameters()?;
+        encoder.create_frames()?;
         Ok(encoder)
     }
 
@@ -190,6 +230,10 @@ impl<'v> Encoder<'v> {
 impl Drop for Encoder<'_> {
     fn drop(&mut self) {
         let d = &self.device;
+        // Unbounded, as destroying anything below needs the device idle and Vulkan has no wait
+        // for idle with a time limit. Leaving the objects instead would not help: the instance
+        // is destroyed after the encoder, and must outlive every device made from it. A GPU
+        // that never finishes holds this until the driver reports the device lost.
         // SAFETY: waiting for the device to go idle has no valid-usage rule beyond a valid
         // device, and makes every submission finish, so nothing destroyed below is in use
         // (VUID-vkDestroyBuffer-buffer-00922 and the like). A failure (a lost device) leaves
@@ -204,6 +248,9 @@ impl Drop for Encoder<'_> {
             unsafe {
                 match *owned {
                     Owned::Memory(h) => d.free_memory(h, None),
+                    Owned::Buffer(h) => d.destroy_buffer(h, None),
+                    Owned::Image(h) => d.destroy_image(h, None),
+                    Owned::View(h) => d.destroy_image_view(h, None),
                     Owned::Session(h) => {
                         (self.video.fp().destroy_video_session_khr)(d.handle(), h, std::ptr::null())
                     }
@@ -212,6 +259,10 @@ impl Drop for Encoder<'_> {
                         h,
                         std::ptr::null(),
                     ),
+                    Owned::QueryPool(h) => d.destroy_query_pool(h, None),
+                    Owned::CommandPool(h) => d.destroy_command_pool(h, None),
+                    Owned::Semaphore(h) => d.destroy_semaphore(h, None),
+                    Owned::Fence(h) => d.destroy_fence(h, None),
                 }
             }
         }
@@ -223,7 +274,10 @@ impl Drop for Encoder<'_> {
 
 /// Creates the logical device: one encode queue and one transfer queue, the video extensions,
 /// and synchronization2 (core in Vulkan 1.3, which the candidate's device is).
-fn create_device(vulkan: &Vulkan, candidate: &Candidate) -> Result<ash::Device, EncodeError> {
+fn create_device(
+    vulkan: &Vulkan,
+    candidate: &Candidate,
+) -> Result<(ash::Device, Queues), EncodeError> {
     let (encode_family, transfer_family) = candidate.families;
     let priority = [1.0f32];
     let mut queue_infos = vec![
@@ -261,7 +315,23 @@ fn create_device(vulkan: &Vulkan, candidate: &Candidate) -> Result<ash::Device, 
         unsafe { device.destroy_device(None) };
         return Err(e);
     }
-    Ok(device)
+    // SAFETY: each family was created with one queue, so queue 0 of it exists
+    // (VUID-vkGetDeviceQueue-queueIndex-00385).
+    let (encode, transfer) = unsafe {
+        (
+            device.get_device_queue(encode_family, 0),
+            device.get_device_queue(transfer_family, 0),
+        )
+    };
+    Ok((
+        device,
+        Queues {
+            encode_family,
+            encode,
+            transfer_family,
+            transfer,
+        },
+    ))
 }
 
 #[cfg(test)]

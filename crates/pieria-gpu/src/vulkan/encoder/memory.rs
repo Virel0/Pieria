@@ -1,5 +1,8 @@
-//! Device memory for the encoder: each allocation's size bounded before it's made, and recorded
-//! so the encoder's Drop frees it.
+//! Device memory, buffers and images for the encoder: each allocation's size bounded before it's
+//! made, and each object recorded so the encoder's Drop frees it.
+
+use std::ffi::c_void;
+use std::ptr;
 
 use ash::vk;
 
@@ -26,6 +29,14 @@ pub(super) fn memory_type(
         .find(|(_, t)| t.property_flags.contains(preferred))
         .or_else(|| candidates().next())
         .map(|(i, _)| i)
+}
+
+/// A host-visible buffer, mapped for as long as the encoder lives.
+#[derive(Clone, Copy)]
+pub(super) struct Mapped {
+    pub(super) buffer: vk::Buffer,
+    pub(super) pointer: *mut u8,
+    pub(super) size: u64,
 }
 
 impl Encoder<'_> {
@@ -58,5 +69,147 @@ impl Encoder<'_> {
             .map_err(|e| EncodeError::Vulkan("vkAllocateMemory", e.as_raw()))?;
         self.own(Owned::Memory(memory));
         Ok(memory)
+    }
+
+    /// A buffer of `size` bytes for `usage`, in host-visible, coherent memory mapped for the
+    /// encoder's life, preferring cached memory when `read_back`. Buffers the encoder writes
+    /// name the profile, as video buffers must.
+    pub(super) fn mapped_buffer(
+        &mut self,
+        size: u64,
+        usage: vk::BufferUsageFlags,
+        read_back: bool,
+    ) -> Result<Mapped, EncodeError> {
+        let video = usage.contains(vk::BufferUsageFlags::VIDEO_ENCODE_DST_KHR);
+        let device = &self.device;
+        let buffer = self.profile.with(|_, list| {
+            let info = vk::BufferCreateInfo {
+                p_next: if video {
+                    ptr::from_ref(list).cast::<c_void>()
+                } else {
+                    ptr::null()
+                },
+                size,
+                usage,
+                sharing_mode: vk::SharingMode::EXCLUSIVE,
+                ..Default::default()
+            };
+            // SAFETY: the size isn't zero; a video encode buffer chains the profile list with
+            // the encoder's one encode profile (VUID-VkBufferCreateInfo-usage-04814), which
+            // lives until the call returns. No allocator.
+            unsafe { device.create_buffer(&info, None) }
+        });
+        let buffer = buffer.map_err(|e| EncodeError::Vulkan("vkCreateBuffer", e.as_raw()))?;
+        self.own(Owned::Buffer(buffer));
+        // SAFETY: a buffer of this device.
+        let requirements = unsafe { self.device.get_buffer_memory_requirements(buffer) };
+        if requirements.size < size {
+            return Err(EncodeError::Output("a buffer smaller than its size"));
+        }
+        let required =
+            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
+        let preferred = if read_back {
+            vk::MemoryPropertyFlags::HOST_CACHED
+        } else {
+            vk::MemoryPropertyFlags::empty()
+        };
+        let memory = self.allocate(&requirements, required, preferred)?;
+        // SAFETY: memory allocated for this buffer's requirements, so of a type it allows and
+        // large enough at offset 0, which meets any alignment; the buffer has no memory yet.
+        unsafe { self.device.bind_buffer_memory(buffer, memory, 0) }
+            .map_err(|e| EncodeError::Vulkan("vkBindBufferMemory", e.as_raw()))?;
+        // SAFETY: host-visible memory, not mapped before, mapped whole from offset 0.
+        let pointer = unsafe {
+            self.device
+                .map_memory(memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty())
+        }
+        .map_err(|e| EncodeError::Vulkan("vkMapMemory", e.as_raw()))?;
+        Ok(Mapped {
+            buffer,
+            pointer: pointer.cast::<u8>(),
+            size,
+        })
+    }
+
+    /// An NV12 image of the planned size with `layers` layers for `usage`, in device memory,
+    /// shared between the transfer and encode queues if `shared` and they differ.
+    pub(super) fn image(
+        &mut self,
+        layers: u32,
+        usage: vk::ImageUsageFlags,
+        shared: bool,
+    ) -> Result<vk::Image, EncodeError> {
+        let [width, height] = self.plan.coded_extent;
+        let families = [self.queues.transfer_family, self.queues.encode_family];
+        let concurrent = shared && families[0] != families[1];
+        let device = &self.device;
+        let image = self.profile.with(|_, list| {
+            let mut info = vk::ImageCreateInfo::default()
+                .image_type(vk::ImageType::TYPE_2D)
+                .format(super::NV12)
+                .extent(vk::Extent3D {
+                    width,
+                    height,
+                    depth: 1,
+                })
+                .mip_levels(1)
+                .array_layers(layers)
+                .samples(vk::SampleCountFlags::TYPE_1)
+                .tiling(vk::ImageTiling::OPTIMAL)
+                .usage(usage)
+                .initial_layout(vk::ImageLayout::UNDEFINED);
+            info.p_next = ptr::from_ref(list).cast::<c_void>();
+            if concurrent {
+                info = info
+                    .sharing_mode(vk::SharingMode::CONCURRENT)
+                    .queue_family_indices(&families);
+            }
+            // SAFETY: NV12 with optimal tiling is a format the driver offered for these video
+            // usages with this profile, which the profile list chained here names
+            // (VUID-VkImageCreateInfo-usage-04815); the extent is within the encoder's sizes
+            // and the format's limits; concurrent sharing names two distinct families the
+            // device was created with (VUID-VkImageCreateInfo-sharingMode-01420). No allocator.
+            unsafe { device.create_image(&info, None) }
+        });
+        let image = image.map_err(|e| EncodeError::Vulkan("vkCreateImage", e.as_raw()))?;
+        self.own(Owned::Image(image));
+        // SAFETY: an image of this device, not disjoint.
+        let requirements = unsafe { self.device.get_image_memory_requirements(image) };
+        let memory = self.allocate(
+            &requirements,
+            vk::MemoryPropertyFlags::empty(),
+            vk::MemoryPropertyFlags::DEVICE_LOCAL,
+        )?;
+        // SAFETY: memory allocated for this image's requirements, bound at offset 0; the image
+        // has no memory yet.
+        unsafe { self.device.bind_image_memory(image, memory, 0) }
+            .map_err(|e| EncodeError::Vulkan("vkBindImageMemory", e.as_raw()))?;
+        Ok(image)
+    }
+
+    /// A 2D view of one layer of an NV12 image, all planes.
+    pub(super) fn view(
+        &mut self,
+        image: vk::Image,
+        layer: u32,
+    ) -> Result<vk::ImageView, EncodeError> {
+        let info = vk::ImageViewCreateInfo::default()
+            .image(image)
+            .view_type(vk::ImageViewType::TYPE_2D)
+            .format(super::NV12)
+            .subresource_range(vk::ImageSubresourceRange {
+                aspect_mask: vk::ImageAspectFlags::COLOR,
+                base_mip_level: 0,
+                level_count: 1,
+                base_array_layer: layer,
+                layer_count: 1,
+            });
+        // SAFETY: the image has the layer and the format; the view isn't sampled, so needs no
+        // Y'CbCr conversion (VUID-VkImageViewCreateInfo-format-06415 applies to sampled views
+        // only), and the colour aspect covers every plane of a non-disjoint image.
+        let view = unsafe { self.device.create_image_view(&info, None) }
+            .map_err(|e| EncodeError::Vulkan("vkCreateImageView", e.as_raw()))?;
+        self.own(Owned::View(view));
+        Ok(view)
     }
 }

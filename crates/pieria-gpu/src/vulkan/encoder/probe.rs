@@ -27,6 +27,8 @@ pub(super) struct Candidate {
     /// The encode queue's family, then the transfer queue's.
     pub(super) families: (u32, u32),
     pub(super) memory: vk::PhysicalDeviceMemoryProperties,
+    /// Whether the driver prefers or requires being told how many pictures are left in a group.
+    pub(super) gop_remaining: bool,
 }
 
 /// The device numbered `index` as a candidate for `settings`, or why it isn't one.
@@ -60,7 +62,7 @@ pub(super) fn candidate(
             break;
         }
     }
-    let (profile, (caps, std_header)) =
+    let (profile, (caps, std_header, gop_remaining)) =
         found.ok_or_else(|| refuse("the device doesn't encode H.264 High 4:2:0 8-bit"))?;
     if names::text(&std_header.extension_name) != STD_HEADER_NAME
         || std_header.spec_version < STD_HEADER_VERSION
@@ -101,6 +103,7 @@ pub(super) fn candidate(
         },
         families,
         memory,
+        gop_remaining,
     })
 }
 
@@ -130,13 +133,13 @@ fn synchronization2(vulkan: &Vulkan, device: &PhysicalDevice) -> bool {
     vulkan_13.synchronization2 == vk::TRUE
 }
 
-/// The encoder's capabilities for `profile` and its codec header version; `None` where the
-/// driver doesn't take the profile.
+/// The encoder's capabilities for `profile`, its codec header version and whether it wants to
+/// know how many pictures are left in a group; `None` where the driver doesn't take the profile.
 fn capabilities(
     vulkan: &Vulkan,
     device: &PhysicalDevice,
     profile: Profile,
-) -> Result<Option<(EncoderCaps, vk::ExtensionProperties)>, EncodeError> {
+) -> Result<Option<(EncoderCaps, vk::ExtensionProperties, bool)>, EncodeError> {
     let Some(video) = &vulkan.video else {
         return Ok(None);
     };
@@ -192,7 +195,9 @@ fn capabilities(
         min_qp: h264.min_qp,
         max_qp: h264.max_qp,
     };
-    Ok(Some((answer, caps.std_header_version)))
+    let gop_remaining = h264.prefers_gop_remaining_frames == vk::TRUE
+        || h264.requires_gop_remaining_frames == vk::TRUE;
+    Ok(Some((answer, caps.std_header_version, gop_remaining)))
 }
 
 /// Whether the driver offers NV12 pictures with optimal tiling for `usage` with `profile`.
