@@ -12,8 +12,10 @@
 //! `--to eac3` or `--to ac3` an audio stream as E-AC-3 or AC-3, raw or in MP4 (see [`encode`]),
 //! and `--to mp3` the first audio stream as an MP3 file (see [`mp3`]). `pieria gpu` describes the
 //! machine's GPUs and their video codec operations (see [`gpu`]), with exit statuses of its own.
+//! `pieria ssim REFERENCE COPY --width W --height H --format FORMAT` scores raw frames against
+//! their source with SSIM (see [`ssim`]).
 //!
-//! Without `--threads`, `loudness`, `silence` and `convert` decode and encode on as many threads
+//! Without `--threads`, `loudness`, `silence`, `convert` and `ssim` work on as many threads
 //! as the machine has cores free when they start (`Threads::free`), so a job takes every core of
 //! an idle machine and fewer when other work is running; `loudness` takes at most 4, as its
 //! measuring bounds it. A host that runs them in the background should also start them at a low
@@ -45,6 +47,7 @@ mod m4a;
 mod mp3;
 mod remux;
 mod silence;
+mod ssim;
 mod subtitles;
 mod tracks;
 
@@ -73,6 +76,8 @@ const USAGE: &str = "usage: pieria probe FILE
        pieria remux FILE DIR --audio N --starts NS,NS,... [--from SEGMENT] [--format ts]
                     [--offset-ms MS]
        pieria gpu
+       pieria ssim [--threads N] [--window gaussian|8x8] --width W --height H
+                   --format yuv420p|yuv420p10le|nv12|p010 REFERENCE COPY
        pieria --version
 ";
 
@@ -128,6 +133,7 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
             remux::remux(&options)
         }
         [command] if command == "gpu" => gpu::run(),
+        [command, rest @ ..] if command == "ssim" => ssim::run(rest),
         [flag] if flag == "--version" => {
             write_out(|out| writeln!(out, "pieria {}", env!("CARGO_PKG_VERSION")))
         }

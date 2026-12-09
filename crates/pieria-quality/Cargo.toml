@@ -1,0 +1,15 @@
+[package]
+name = "pieria-quality"
+description = "Scoring a video's frames against their source with SSIM, for Pieria's own tests and benchmarks."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+pieria-core = { path = "../pieria-core" }
+
+[lints]
+workspace = true

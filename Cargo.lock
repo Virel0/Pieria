@@ -217,6 +217,7 @@ dependencies = [
  "pieria-mp3",
  "pieria-mp4",
  "pieria-probe",
+ "pieria-quality",
  "pieria-remux",
  "pieria-resample",
  "pieria-silence",
@@ -383,6 +384,13 @@ dependencies = [
  "pieria-ogg",
  "pieria-ts",
  "serde",
+]
+
+[[package]]
+name = "pieria-quality"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
 ]
 
 [[package]]

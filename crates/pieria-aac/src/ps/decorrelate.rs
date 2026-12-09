@@ -7,13 +7,17 @@
 //! In the 10- and 20-band split, two pairs of subband 0's hybrid bands (2 and 5, 3 and 4)
 //! follow one band through one filter and are taken as their sum: their power is the sum's.
 
+mod lanes;
+mod piece;
+
 use crate::ps::hybrid::{MAX_HYBRID, Split, hybrid_band, subband_band};
-use crate::sbr::qmf::{Complex, SUBBANDS};
+use crate::sbr::qmf::{Complex, SLOTS, SUBBANDS};
 use crate::tables::{
-    PS_DECORRELATE_CENTRES_20, PS_DECORRELATE_CENTRES_34, PS_DECORRELATE_DELAY,
-    PS_DECORRELATE_LAST_ALLPASS, PS_DECORRELATE_LINKS, PS_DECORRELATE_LONG, PS_DECORRELATE_SHORT,
-    PS_DECORRELATE_SHORT_FROM, PS_DECORRELATE_SLOPE, PS_DECORRELATE_TURN, PS_TRANSIENT,
+    PS_DECORRELATE_CENTRES_20, PS_DECORRELATE_CENTRES_34, PS_DECORRELATE_LAST_ALLPASS,
+    PS_DECORRELATE_LINKS, PS_DECORRELATE_LONG, PS_DECORRELATE_SHORT, PS_DECORRELATE_SHORT_FROM,
+    PS_DECORRELATE_SLOPE, PS_DECORRELATE_TURN,
 };
+use lanes::Lanes;
 
 /// Slots of input each channel keeps: enough for the longest delay, 14.
 const HISTORY: usize = 16;
@@ -67,9 +71,11 @@ struct Transient {
 }
 
 impl Transient {
-    /// Takes one slot's power and gives that slot's gain.
+    /// Takes one slot's power and gives that slot's gain: [`Decorrelator::slots`] does this
+    /// for every band at once.
+    #[cfg(test)]
     fn gain(&mut self, power: f32) -> f32 {
-        let (decay, smoothing, ratio) = PS_TRANSIENT;
+        let (decay, smoothing, ratio) = crate::tables::PS_TRANSIENT;
         self.peak = flush((decay as f32 * self.peak).max(power));
         self.excess = flush(self.excess + smoothing as f32 * (self.peak - power - self.excess));
         self.smooth = flush(self.smooth + smoothing as f32 * (power - self.smooth));
@@ -87,9 +93,21 @@ impl Transient {
 #[derive(Debug, Clone)]
 pub struct Decorrelator {
     split: Split,
+    /// The all-pass channels, then the delayed ones.
     channels: Vec<Channel>,
+    /// How many channels are all-pass, and how many of those are hybrid bands.
+    all_pass: usize,
+    hybrid: usize,
+    /// The whole subbands' parameter bands as runs: each band, its first subband and the one
+    /// past its last.
+    runs: Vec<(usize, usize, usize)>,
+    /// The delayed subbands as runs of one delay: the delay, the first subband and the one
+    /// past the last.
+    delays: Vec<(usize, usize, usize)>,
     transients: [Transient; MAX_BANDS],
     slot: usize,
+    /// The all-pass channels' lanes and the working values of a call.
+    lanes: Box<Lanes>,
 }
 
 fn turn(x: f64, units: f64) -> Complex {
@@ -150,6 +168,7 @@ impl Decorrelator {
             let x = f64::from(centre) / 24.0;
             channels.push(channel(Source::Hybrid(j, pair), all_pass(x, 1.0), band));
         }
+        let hybrid_channels = channels.len();
         let first = split.subbands();
         for k in first..SUBBANDS {
             let filter = if k <= PS_DECORRELATE_LAST_ALLPASS {
@@ -162,11 +181,32 @@ impl Decorrelator {
             };
             channels.push(channel(Source::Subband(k), filter, subband_band(bands, k)));
         }
+        let all_pass = channels
+            .iter()
+            .take_while(|c| matches!(c.filter, Filter::AllPass(..)))
+            .count();
+        let lanes = Box::new(Lanes::new(channels.get(..all_pass).unwrap_or_default()));
+        let mut runs: Vec<(usize, usize, usize)> = Vec::with_capacity(MAX_BANDS);
+        let mut delays: Vec<(usize, usize, usize)> = Vec::with_capacity(2);
+        for c in channels.iter().skip(hybrid_channels) {
+            let Source::Subband(k) = c.source else {
+                continue;
+            };
+            extend(&mut runs, c.band, k);
+            if let Filter::Delay(d) = c.filter {
+                extend(&mut delays, d, k);
+            }
+        }
         Self {
             split,
             channels,
+            all_pass,
+            hybrid: hybrid_channels,
+            runs,
+            delays,
             transients: [Transient::default(); MAX_BANDS],
             slot: 0,
+            lanes,
         }
     }
 
@@ -213,51 +253,40 @@ impl Decorrelator {
         out_hybrid: &mut [[Complex; MAX_HYBRID]],
         out_subbands: &mut [[Complex; SUBBANDS]],
     ) {
-        let slots = hybrid
-            .iter()
-            .zip(subbands)
-            .zip(out_hybrid.iter_mut().zip(out_subbands.iter_mut()));
-        for ((h, s), (oh, os)) in slots {
-            *oh = [Complex::default(); MAX_HYBRID];
-            *os = [Complex::default(); SUBBANDS];
-            // Each channel's input, read once for its power and its filter.
-            let mut inputs = [Complex::default(); MAX_CHANNELS];
-            let mut power = [0.0f32; MAX_BANDS];
-            for (c, x) in self.channels.iter().zip(&mut inputs) {
-                *x = input(c.source, h, s);
-                if let Some(p) = power.get_mut(c.band) {
-                    *p += x.re * x.re + x.im * x.im;
-                }
-            }
-            let mut gains = [1.0f32; MAX_BANDS];
-            for ((g, t), &p) in gains.iter_mut().zip(&mut self.transients).zip(&power) {
-                *g = t.gain(p);
-            }
-            for (c, &x) in self.channels.iter_mut().zip(&inputs) {
-                let y = c.step(x, self.slot);
-                let g = gains.get(c.band).copied().unwrap_or(1.0);
-                let target = match c.source {
-                    Source::Hybrid(j, _) => oh.get_mut(j),
-                    Source::Subband(k) => os.get_mut(k),
-                };
-                if let Some(t) = target {
-                    *t = Complex {
-                        re: g * y.re,
-                        im: g * y.im,
-                    };
-                }
-            }
-            self.slot = self.slot.wrapping_add(1);
+        let n = hybrid.len().min(subbands.len());
+        let n = n.min(out_hybrid.len()).min(out_subbands.len());
+        let pieces = hybrid.chunks(SLOTS).zip(subbands.chunks(SLOTS));
+        let outputs = out_hybrid
+            .chunks_mut(SLOTS)
+            .zip(out_subbands.chunks_mut(SLOTS));
+        for (i, ((h, s), (oh, os))) in pieces.zip(outputs).enumerate() {
+            self.piece(h, s, oh, os, i + 1 == n.div_ceil(SLOTS));
         }
-        // Once a call rather than at every store: the links' loop stays as it was.
-        for c in self
-            .channels
-            .iter_mut()
-            .flat_map(|c| c.links.iter_mut().flatten())
-        {
-            c.re = flush(c.re);
-            c.im = flush(c.im);
+        // Once a call rather than at every store: the links' loop stays as it was. The lanes
+        // flush the all-pass channels' after the call's last slots; a call of none flushes
+        // them here, and the lanes take them again. The delayed channels' never need it: they
+        // change only at a resplit, which copies them unscaled from links flushed by the call
+        // before or from other delayed channels' (it scales only links that stay all-pass).
+        if n == 0 {
+            for c in self
+                .channels
+                .iter_mut()
+                .flat_map(|c| c.links.iter_mut().flatten())
+            {
+                c.re = flush(c.re);
+                c.im = flush(c.im);
+            }
+            self.lanes.current = false;
         }
+    }
+}
+
+/// Adds subband `k` to `runs` under `key`: to the last run where it holds `key` and ends at
+/// `k`, else as a run of its own.
+fn extend(runs: &mut Vec<(usize, usize, usize)>, key: usize, k: usize) {
+    match runs.last_mut() {
+        Some((b, _, end)) if *b == key && *end == k => *end = k + 1,
+        _ => runs.push((key, k, k + 1)),
     }
 }
 
@@ -287,9 +316,17 @@ fn input(
 /// further; arithmetic on subnormals is many times slower on some processors, so a stream
 /// that went quiet would decode that much slower from then on.
 fn flush(x: f32) -> f32 {
-    if x.is_subnormal() { 0.0 } else { x }
+    // Subnormal: exponent bits 0, fraction bits not, so the magnitude's bits less one fall
+    // below the fraction's mask; written so, rather than `is_subnormal`, it compiles to a
+    // compare and a select the compiler can run on vectors.
+    if (x.to_bits() & 0x7fff_ffff).wrapping_sub(1) < 0x007f_ffff {
+        0.0
+    } else {
+        x
+    }
 }
 
+#[cfg(test)]
 fn mul(a: Complex, b: Complex) -> Complex {
     Complex {
         re: a.re * b.re - a.im * b.im,
@@ -299,7 +336,8 @@ fn mul(a: Complex, b: Complex) -> Complex {
 
 impl Channel {
     /// Takes one slot's input and gives its filter's output; `slot` counts slots from the
-    /// stream's start.
+    /// stream's start. [`Decorrelator::slots`] does this for every channel at once.
+    #[cfg(test)]
     fn step(&mut self, x: Complex, slot: usize) -> Complex {
         let at = |len: usize, back: usize| (slot + len - back % len) % len;
         if let Some(h) = self.history.get_mut(at(HISTORY, 0)) {
@@ -314,7 +352,7 @@ impl Channel {
         match self.filter {
             Filter::Delay(d) => past(d),
             Filter::AllPass(first, links) => {
-                let mut v = mul(first, past(PS_DECORRELATE_DELAY));
+                let mut v = mul(first, past(crate::tables::PS_DECORRELATE_DELAY));
                 for ((w, &(q, a)), &(m, _, _)) in
                     self.links.iter_mut().zip(&links).zip(&PS_DECORRELATE_LINKS)
                 {
