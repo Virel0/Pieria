@@ -19,7 +19,7 @@ impl Encoder<'_> {
         let [width, height] = self.plan.coded_extent;
         let create = self.video.fp().create_video_session_khr;
         let device = self.device.handle();
-        let family = self.encode_family;
+        let family = self.queues.encode_family;
         let mut session = vk::VideoSessionKHR::null();
         let result = self.profile.with(|profile, _| {
             let info = vk::VideoSessionCreateInfoKHR {

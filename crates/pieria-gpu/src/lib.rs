@@ -10,8 +10,9 @@
 //! module behind the safe [`Driver`] questions, which tests and fuzzing answer with made-up
 //! values.
 //!
-//! [`Gpu::h264_encoder`] opens an H.264 encoder on a device through Vulkan Video; [`encode`]
-//! plans it from the driver's answers, a segment at a time, and checks what the driver writes.
+//! [`Gpu::h264_encoder`] opens an H.264 encoder on a device through Vulkan Video, which encodes
+//! a segment at a time ([`H264Encoder::encode_segment`]); [`encode`] holds its settings, the
+//! plan made from a driver's answers, and the checks on what the driver writes.
 
 #![deny(unsafe_code)]
 
@@ -32,7 +33,7 @@ pub use driver::{
 pub use query::report;
 pub use report::{Capabilities, Device, DriverInfo, Encode, Operation, Profile, SCHEMA, Status};
 
-use encode::{EncodeError, ParameterSets, Plan, Settings};
+use encode::{EncodeError, ParameterSets, Plan, SegmentStats, Settings};
 
 /// Asks the system's Vulkan loader for every device and its video codec operations, within
 /// `limits`.
@@ -101,7 +102,8 @@ impl Gpu {
     }
 }
 
-/// An H.264 encoder on one GPU: its device, video session and parameters.
+/// An H.264 encoder on one GPU, encoding a segment at a time: each segment starts with the
+/// parameter sets and an IDR picture, and no picture refers outside its segment.
 pub struct H264Encoder<'a>(vulkan::encoder::Encoder<'a>);
 
 impl H264Encoder<'_> {
@@ -124,5 +126,18 @@ impl H264Encoder<'_> {
     /// changed any field Pieria gave it.
     pub fn parameter_sets(&self) -> (Option<&ParameterSets>, bool) {
         self.0.parameter_sets()
+    }
+
+    /// Encodes one segment of up to the planned number of pictures, each read by `next`, which
+    /// fills an NV12 picture of the planned size (the luma plane, then Cb and Cr interleaved at
+    /// half size) and says whether it did; it says no at the end of the input. The segment is
+    /// written to `out` as an H.264 Annex B byte stream. After a failure the encoder refuses
+    /// further segments.
+    pub fn encode_segment(
+        &mut self,
+        next: &mut dyn FnMut(&mut [u8]) -> std::io::Result<bool>,
+        out: &mut dyn std::io::Write,
+    ) -> Result<SegmentStats, EncodeError> {
+        self.0.encode_segment(next, out)
     }
 }

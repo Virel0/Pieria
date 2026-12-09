@@ -88,33 +88,84 @@ fn picks_an_allowed_memory_type_preferring_the_flags_asked() {
     assert_eq!(memory_type(&[], u32::MAX, F::empty(), F::empty()), None);
 }
 
-/// Needs a GPU whose Vulkan driver encodes H.264, so CI skips it. Run it on such a machine:
-/// `cargo test -p pieria-gpu -- --ignored`, or build the tests for that machine with
-/// `cargo test --no-run` and run the binary there with `--ignored`.
-#[test]
-#[ignore = "needs a GPU whose Vulkan driver encodes H.264"]
-fn opens_an_encoder_and_reads_back_its_parameter_sets() {
+/// A picture of `settings`' size as NV12: a gradient moving with `n`, grey chroma.
+fn gradient(picture: &mut [u8], settings: &Settings, n: usize) {
+    let width = settings.width as usize;
+    let luma = width * settings.height as usize;
+    for (i, sample) in picture.iter_mut().enumerate() {
+        *sample = if i < luma {
+            ((i % width + i / width + 4 * n) % 256) as u8
+        } else {
+            128
+        };
+    }
+}
+
+/// Encodes 8 pictures in segments of 5, checks each segment is the parameter sets, an IDR
+/// picture and P pictures, and returns the stream.
+fn two_segments(rate_control: RateControl) -> Vec<u8> {
     let settings = Settings {
         width: 352,
         height: 288,
         frame_rate: [25, 1],
-        rate_control: RateControl::ConstantQp(30),
+        rate_control,
         quality_level: 0,
         gop: 5,
     };
     let gpu = crate::Gpu::open(&Limits::default()).unwrap();
-    let encoder = gpu.h264_encoder(None, &settings).unwrap();
-    assert_eq!(encoder.plan().coded_extent, [352, 288]);
+    let mut encoder = gpu.h264_encoder(None, &settings).unwrap();
+    let mut n = 0;
+    let mut next = |picture: &mut [u8]| {
+        n += 1;
+        gradient(picture, &settings, n);
+        Ok(n <= 8)
+    };
+    let mut out = Vec::new();
+    let sizes: Vec<u32> = (0..3)
+        .map(|_| {
+            encoder
+                .encode_segment(&mut next, &mut out)
+                .unwrap()
+                .pictures
+        })
+        .collect();
+    assert_eq!(sizes, [5, 3, 0], "two segments, then nothing");
+    let types: Vec<u8> = pieria_headers::nal::annex_b(&out)
+        .iter()
+        .map(|unit| unit[0] & 0x1F)
+        .filter(|&t| t != 6 && t != 9)
+        .collect();
+    assert_eq!(types, [7, 8, 5, 1, 1, 1, 1, 7, 8, 5, 1, 1]);
     let (sets, _) = encoder.parameter_sets();
     let sps = sets.unwrap().sps;
     assert_eq!(
         (sps.width, sps.height, sps.timing),
         (352, 288, Some((1, 50)))
     );
-    assert_eq!(sps.max_num_reorder_frames, Some(0));
+    out
 }
 
-/// Needs a GPU, as [`opens_an_encoder_and_reads_back_its_parameter_sets`] says.
+/// Needs a GPU whose Vulkan driver encodes H.264, so CI skips it. Run it on such a machine:
+/// `cargo test -p pieria-gpu -- --ignored`, or build the tests for that machine with
+/// `cargo test --no-run` and run the binary there with `--ignored`.
+#[test]
+#[ignore = "needs a GPU whose Vulkan driver encodes H.264"]
+fn encodes_closed_segments_at_constant_qp() {
+    two_segments(RateControl::ConstantQp(30));
+}
+
+/// Needs a GPU whose driver offers CBR, as [`encodes_closed_segments_at_constant_qp`] says.
+#[test]
+#[ignore = "needs a GPU whose Vulkan driver encodes H.264 at a constant bitrate"]
+fn encodes_closed_segments_at_a_constant_bitrate() {
+    let out = two_segments(RateControl::Cbr(1_000_000));
+    assert!(
+        out.len() < 100_000,
+        "about 40 kB for 8 pictures at 1 Mbit/s"
+    );
+}
+
+/// Needs a GPU, as [`encodes_closed_segments_at_constant_qp`] says.
 #[test]
 #[ignore = "needs a GPU whose Vulkan driver encodes H.264"]
 fn refuses_a_picture_no_device_takes() {
