@@ -13,6 +13,8 @@ pub(super) struct Cuda {
     pub(super) device_get: cuda::DeviceGet,
     pub(super) ctx_create: cuda::CtxCreate,
     pub(super) ctx_destroy: cuda::CtxDestroy,
+    pub(super) ctx_push: cuda::CtxPushCurrent,
+    pub(super) ctx_pop: cuda::CtxPopCurrent,
     pub(super) mem_alloc_pitch: cuda::MemAllocPitch,
     pub(super) mem_free: cuda::MemFree,
 }
@@ -60,6 +62,8 @@ impl Cuda {
             device_get: symbol(lib, b"cuDeviceGet\0", missing)?,
             ctx_create: symbol(lib, b"cuCtxCreate_v2\0", missing)?,
             ctx_destroy: symbol(lib, b"cuCtxDestroy_v2\0", missing)?,
+            ctx_push: symbol(lib, b"cuCtxPushCurrent_v2\0", missing)?,
+            ctx_pop: symbol(lib, b"cuCtxPopCurrent_v2\0", missing)?,
             mem_alloc_pitch: symbol(lib, b"cuMemAllocPitch_v2\0", missing)?,
             mem_free: symbol(lib, b"cuMemFree_v2\0", missing)?,
         })

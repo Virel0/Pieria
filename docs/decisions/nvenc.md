@@ -6,10 +6,12 @@ the Rust file; only what Pieria uses is translated, and the structures' sizes an
 checked at build time. Nothing else from that repository is read or used: its loader and CUDA
 headers are FFmpeg contributors' code. Pieria loads `libcuda.so.1` and `libnvidia-encode.so.1`
 itself at run time with `libloading` 0.8 (already in the build through `ash`), refuses drivers whose
-NVENC is older than 12.1, and declares the eight CUDA driver calls it makes (initialise, find the
-first device, create and destroy a context, allocate, free and copy pitched memory) from NVIDIA's
+NVENC is older than 12.1, and declares the ten CUDA driver calls it makes (initialise, find the
+first device, create, destroy, push and pop a context, allocate, free and copy pitched memory) from NVIDIA's
 public CUDA Driver API reference. Every call into either library is in one module, each `unsafe`
-block saying what makes it sound, and everything made through them is freed on every path.
+block saying what makes it sound, and everything made through them is freed on every path. The
+session's CUDA context is current only around Pieria's own calls, so other sessions and a host's
+own CUDA context on the same thread are left as they were.
 
 A session is opened for the settings asked for: H.264 High profile, NVIDIA's preset P1 to P7
 with high-quality, low-latency or ultra-low-latency tuning, constant QP (one QP for I and P

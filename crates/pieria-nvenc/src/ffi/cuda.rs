@@ -4,7 +4,9 @@
 //! `CUresult` from its type page. Functions whose 64-bit form the reference calls the `_v2`
 //! variant (`cuGetProcAddress`'s page names `cuMemAlloc_v2` as the example) are looked up by
 //! that exported name; `cuCtxCreate_v2` takes the three arguments the reference gave
-//! `cuCtxCreate` before its later variants were added.
+//! `cuCtxCreate` before its later variants were added. `cuCtxPushCurrent_v2` and
+//! `cuCtxPopCurrent_v2` take a context and a place for one, as the reference's context pages
+//! give them.
 
 use std::ffi::c_void;
 use std::mem::{offset_of, size_of};
@@ -22,6 +24,8 @@ pub(crate) type DeviceGetCount = unsafe extern "C" fn(*mut i32) -> u32;
 pub(crate) type DeviceGet = unsafe extern "C" fn(*mut i32, i32) -> u32;
 pub(crate) type CtxCreate = unsafe extern "C" fn(*mut *mut c_void, u32, i32) -> u32;
 pub(crate) type CtxDestroy = unsafe extern "C" fn(*mut c_void) -> u32;
+pub(crate) type CtxPushCurrent = unsafe extern "C" fn(*mut c_void) -> u32;
+pub(crate) type CtxPopCurrent = unsafe extern "C" fn(*mut *mut c_void) -> u32;
 pub(crate) type MemAllocPitch =
     unsafe extern "C" fn(*mut DevicePtr, *mut usize, usize, usize, u32) -> u32;
 pub(crate) type MemFree = unsafe extern "C" fn(DevicePtr) -> u32;

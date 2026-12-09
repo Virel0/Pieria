@@ -76,3 +76,16 @@ fn refuses_a_size_the_driver_refuses_and_frees_what_it_made() {
     }
     drop(Nvidia::open(&settings(), &Limits::default()).unwrap());
 }
+
+#[test]
+#[ignore = "needs an NVIDIA GPU and driver"]
+fn sessions_on_one_thread_leave_each_other_alone() {
+    // Each session's CUDA context is current only during its own calls, so dropping the first
+    // while the second is open, then the second, leaves a third free to open.
+    let first = Nvidia::open(&settings(), &Limits::default()).unwrap();
+    let second = Nvidia::open(&settings(), &Limits::default()).unwrap();
+    drop(first);
+    drop(second);
+    let third = Nvidia::open(&settings(), &Limits::default()).unwrap();
+    assert!(third.parameter_sets().starts_with(&[0, 0, 0, 1]));
+}
