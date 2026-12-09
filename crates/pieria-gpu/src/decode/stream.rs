@@ -95,6 +95,9 @@ impl Stream {
         let kind = header & 0x1F;
         if ENDS_PICTURE.contains(&kind) {
             self.end_picture(steps);
+            // These units come before a picture's first slice (7.4.1.2.3), so the next slice
+            // starts a picture even if its header repeats the last one's.
+            self.last = None;
         }
         match kind {
             NON_IDR | IDR => self.slice(nal, steps),

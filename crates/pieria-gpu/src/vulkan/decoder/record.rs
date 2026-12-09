@@ -119,6 +119,9 @@ impl Session {
                     .to_owned(),
             ));
         }
+        // A later sequence passes the same checks as the first: its level (an unnamed one would
+        // leave its SPS out of the session parameters) and the device's smallest size.
+        super::probe::fit(&self.caps.answer, &job.format)?;
         self.hold_parameter_sets(job)?;
         let k = self.next_bitstream;
         let range = self.fill_bitstream(k, &job.bitstream)?;

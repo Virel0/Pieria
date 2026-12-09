@@ -254,6 +254,34 @@ fn tells_pictures_apart() {
 }
 
 #[test]
+fn a_delimiter_starts_a_picture_whose_header_repeats_the_last() {
+    // All-intra encoders may give every IDR picture the same idr_pic_id; an access unit
+    // delimiter before each still starts a new picture.
+    let data = stream_file("baseline.h264");
+    let units = annex_b(&data);
+    let mut stream = Stream::new(&Limits::default());
+    let mut steps = Vec::new();
+    for nal in units.iter().filter(|n| matches!(n[0] & 0x1F, 7 | 8)) {
+        stream.push(nal, &mut steps).unwrap();
+    }
+    let idr: Vec<&[u8]> = units.iter().copied().filter(|n| n[0] & 0x1F == 5).collect();
+    assert_eq!(idr.len(), 2, "baseline's IDR picture has two slices");
+    for _ in 0..3 {
+        stream.push(&[0x09, 0xF0], &mut steps).unwrap();
+        for nal in &idr {
+            stream.push(nal, &mut steps).unwrap();
+        }
+    }
+    stream.finish(&mut steps);
+    let decodes = steps
+        .iter()
+        .filter(|s| matches!(s, Step::Decode(_)))
+        .count();
+    assert_eq!(decodes, 3);
+    assert_eq!(stream.stats().skipped_slices, 0);
+}
+
+#[test]
 fn skips_what_it_cant_read() {
     let data = stream_file("main.h264");
     let units = annex_b(&data);

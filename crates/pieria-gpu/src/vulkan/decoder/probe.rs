@@ -47,6 +47,8 @@ pub(super) struct DecodeCaps {
     /// `minBitstreamBufferSizeAlignment`: slices start at offset 0, which meets any offset
     /// alignment.
     pub(super) size_alignment: u64,
+    /// What the driver answered, to check each later sequence against as the first was.
+    pub(super) answer: Answer,
 }
 
 /// A device that decodes the format, and what's needed to open a decoder on it.
@@ -269,6 +271,7 @@ pub(super) fn fit(answer: &Answer, format: &Format) -> Result<DecodeCaps, Decode
         extent: [width, height],
         session_extent,
         size_alignment: answer.size_alignment.max(1),
+        answer: *answer,
     })
 }
 
