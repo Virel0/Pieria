@@ -7,6 +7,11 @@
 //! both, to encode video.
 
 mod codec;
+#[expect(
+    dead_code,
+    reason = "the decoder is put together over several pull requests"
+)]
+pub(crate) mod decoder;
 pub(crate) mod encoder;
 mod video;
 
