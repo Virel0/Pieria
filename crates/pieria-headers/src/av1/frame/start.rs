@@ -126,13 +126,15 @@ fn check_frame_id(h: &FrameHeader, cx: &Context<'_>, id_len: u32) -> Result<(), 
     if h.frame_type == FrameType::Key && h.show_frame {
         return Ok(());
     }
-    let current = h.current_frame_id;
+    // PrevFrameID may come from slots another sequence header filled, with longer frame IDs,
+    // so the difference is worked out wide and may come out of range.
+    let (current, prev) = (i64::from(h.current_frame_id), i64::from(prev));
     let diff = if current > prev {
         current - prev
     } else {
-        (1u32 << id_len) + current - prev
+        (1i64 << id_len) + current - prev
     };
-    if current == prev || diff >= 1u32 << (id_len - 1) {
+    if diff <= 0 || diff >= 1i64 << (id_len - 1) {
         return Err(invalid("a current_frame_id too far from the last one"));
     }
     Ok(())

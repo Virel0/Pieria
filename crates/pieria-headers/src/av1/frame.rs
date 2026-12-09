@@ -121,8 +121,8 @@ pub struct FrameHeader {
     pub ref_frame_idx: [u8; REFS_PER_FRAME],
     /// `delta_frame_id_minus_1` for each reference, without frame IDs 0.
     pub delta_frame_id_minus_1: [u32; REFS_PER_FRAME],
-    /// `expectedFrameId`, by reference frame.
-    pub expected_frame_id: [u32; TOTAL_REFS_PER_FRAME],
+    /// `expectedFrameId` for each reference (0 for `LAST_FRAME`), without frame IDs 0.
+    pub expected_frame_id: [u32; REFS_PER_FRAME],
     /// `allow_high_precision_mv`.
     pub allow_high_precision_mv: bool,
     /// `is_filter_switchable`.

@@ -141,7 +141,7 @@ fn references(r: &mut BitReader<'_>, h: &mut FrameHeader, cx: &Context<'_>) -> R
             }
             if let (Some(d), Some(e)) = (
                 h.delta_frame_id_minus_1.get_mut(i),
-                h.expected_frame_id.get_mut(i + 1),
+                h.expected_frame_id.get_mut(i),
             ) {
                 (*d, *e) = (delta, expected);
             }

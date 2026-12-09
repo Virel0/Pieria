@@ -322,7 +322,7 @@ fn reads_frame_ids_and_decoder_model_times_and_checks_references_by_id() {
         b
     };
     let h = parse(&inter(2), &seq, &refs).unwrap();
-    assert_eq!(h.expected_frame_id, [0, 200, 200, 200, 200, 200, 200, 200]);
+    assert_eq!(h.expected_frame_id, [200; 7]);
     assert_eq!(h.delta_frame_id_minus_1, [2; 7]);
     assert_eq!(h.buffer_removal_time, Vec::<Option<u32>>::new());
     assert!(
@@ -498,4 +498,17 @@ fn works_out_relative_distances() {
     assert_eq!(cx.relative_dist(7, 1), -2);
     assert_eq!(cx.relative_dist(0, 4), -4);
     assert_eq!(cx.relative_dist(3, 3), 0);
+}
+
+#[test]
+fn refuses_a_frame_id_against_a_longer_one_from_before() {
+    // 3-bit frame IDs, while the slots' last ID came from a sequence with longer ones.
+    let mut seq = sequence();
+    seq.frame_id_numbers_present = true;
+    let mut refs = refs([0; 8]);
+    refs.prev_frame_id = Some(1000);
+    let mut b = Bits::default();
+    b.f(0, 1).f(1, 2).flag(true).flag(false).flag(false).f(1, 3); // inter, current_frame_id 1
+    b.flag(false).f(1, 3).f(7, 3).f(0, 8);
+    assert!(parse(&b, &seq, &refs).is_err());
 }

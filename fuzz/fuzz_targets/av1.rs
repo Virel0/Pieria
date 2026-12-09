@@ -3,15 +3,17 @@
 //! B, each unit's OBUs read by a `Stream` with its sequence header, frame headers, tile groups
 //! and reference slots. Nothing panics; every frame read has tiles that cover it, within limits
 //! and within its temporal unit; sizes within what a sequence header can give, and superres
-//! only shrinking; film grain points within their counts; and picture buffer slots below the most a
-//! stream holds, a frame never decoded into a slot a reference keeps.
+//! only shrinking; film grain points within their counts; and picture buffer slots below the
+//! most a stream holds, a frame never decoded into a slot a reference keeps. A unit refused
+//! leaves the stream as it was before it, and every picture buffer slot a frame refers to or
+//! shows holds a frame the stream returned, the one the reference slots say.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use pieria_core::Limits;
 use pieria_headers::av1::{
-    Frame, MOST_SLOTS, SequenceHeader, Stream, annex_b, kind, obus_within, parse_sequence,
+    Frame, MOST_SLOTS, Refs, SequenceHeader, Stream, annex_b, kind, obus_within, parse_sequence,
     temporal_units,
 };
 
@@ -22,6 +24,7 @@ fuzz_target!(|data: &[u8]| {
     };
     if let Ok(units) = temporal_units(data, &limits) {
         let mut stream = Stream::new();
+        let mut held = Held::default();
         for unit in units {
             if let Ok(obus) = obus_within(unit, &limits) {
                 for o in obus.iter().filter(|o| o.obu_type == kind::SEQUENCE_HEADER) {
@@ -30,20 +33,70 @@ fuzz_target!(|data: &[u8]| {
                     }
                 }
             }
-            if let Ok(frames) = stream.temporal_unit(unit, &limits) {
-                check(&stream, &frames, unit.len());
+            let before = snapshot(&stream);
+            match stream.temporal_unit(unit, &limits) {
+                Ok(frames) => {
+                    check(&stream, &frames, unit.len());
+                    held.follow(&frames);
+                }
+                Err(_) => assert!(snapshot(&stream) == before),
             }
         }
     }
     if let Ok(units) = annex_b(data, &limits) {
         let mut stream = Stream::new();
+        let mut held = Held::default();
         for unit in units {
-            if let Ok(frames) = stream.obus(&unit, &limits) {
-                check(&stream, &frames, data.len());
+            let before = snapshot(&stream);
+            match stream.obus(&unit, &limits) {
+                Ok(frames) => {
+                    check(&stream, &frames, data.len());
+                    held.follow(&frames);
+                }
+                Err(_) => assert!(snapshot(&stream) == before),
             }
         }
     }
 });
+
+/// What a stream keeps between units.
+type Snapshot = (Option<SequenceHeader>, Refs, [Option<u8>; 8], u64);
+
+fn snapshot(stream: &Stream) -> Snapshot {
+    (
+        stream.sequence().cloned(),
+        stream.refs().clone(),
+        stream.pictures(),
+        stream.skipped_frames(),
+    )
+}
+
+/// The order hint of the frame last decoded into each picture buffer slot, by the frames the
+/// stream returned: every slot a frame refers to or shows must hold one of them.
+#[derive(Default)]
+struct Held([Option<u8>; MOST_SLOTS]);
+
+impl Held {
+    fn follow(&mut self, frames: &[Frame]) {
+        for f in frames {
+            let h = &f.header;
+            if let Some(d) = &f.decode {
+                for (slot, frame) in &d.stored {
+                    assert_eq!(self.0[usize::from(*slot)], Some(frame.order_hint));
+                }
+                if let Some(refs) = d.references {
+                    for (i, r) in refs.iter().enumerate() {
+                        assert_eq!(self.0[usize::from(*r)], Some(h.order_hints[i + 1]));
+                    }
+                }
+                self.0[usize::from(d.slot)] = Some(h.order_hint);
+            }
+            if let Some(s) = &f.shown {
+                assert_eq!(self.0[usize::from(s.slot)], Some(s.order_hint));
+            }
+        }
+    }
+}
 
 fn check_sequence(s: &SequenceHeader) {
     assert!(s.seq_profile <= 2);

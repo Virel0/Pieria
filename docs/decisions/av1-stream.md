@@ -6,14 +6,21 @@ shown, if any.
 - **OBUs:** a frame's header comes in a frame header OBU or a frame OBU, its tiles in that frame
   OBU or tile group OBUs after it, numbered on without gaps to the frame's last tile; a
   redundant frame header must repeat the frame header bit for bit. A frame left without its
-  last tile at a temporal delimiter or the end of its unit is refused. Metadata, padding, tile
-  list and reserved OBUs are passed over.
+  last tile at a temporal delimiter or the end of its unit is refused, and so is a frame after
+  the frame its unit shows, which 7.5 makes the unit's last. Metadata, padding, tile list and
+  reserved OBUs are passed over.
+- **A unit is read whole or not at all:** refused, it leaves the stream exactly as before it,
+  sequence header, reference slots and picture buffer slots included, and none of its frames
+  are returned or stored, so no later frame can refer to one the caller never decoded.
 - **Operating point:** OBUs with an extension header outside the operating point chosen (the
   first, unless the caller picks another) are dropped. An operating point of more than one
   spatial layer is refused: the base layer's output process is all a player needs, and spatial
   layers would need one frame chosen per temporal unit.
 - **Random access:** frames before the first key frame, shown or not, are skipped, so a stream
-  may start at any key frame, a delayed random access point included. A sequence header that
+  may start at any key frame. Started at a key frame not shown (a delayed random access
+  point), it skips every frame but key frames up to the `show_existing_frame` that shows a key
+  frame (the key frame dependent recovery point), as 7.6.3 leaves the frames between to the
+  application; `Stream::skipped_frames` counts the frames skipped. A sequence header that
   changes more than its operating points' decoder models starts a new coded video sequence:
   the reference slots are emptied and frames are skipped up to the next key frame.
 - **Tiles:** each tile's offset and size in the temporal unit, after its `tile_size_minus_1`,
@@ -22,8 +29,9 @@ shown, if any.
   number of tiles goes through `Limits`.
 - **Picture buffer slots:** a frame is decoded into the lowest of nine slots (one per reference
   slot, and one for the frame) that no reference slot holds; the reference slots it refreshes
-  then hold it. A frame shown and stored nowhere leaves its slot free at once, so its samples
-  are used before the next frame is decoded.
+  then hold it. A frame shown and stored nowhere leaves its slot free at once, and the next
+  frame may be decoded into it: the caller uses the samples of each frame put out before
+  decoding the next frame.
 - **Output:** each frame with `show_frame` puts itself out, and each `show_existing_frame` the
   frame in the slot it names, with the film grain parameters to apply: one frame per temporal
   unit, in the order they come.

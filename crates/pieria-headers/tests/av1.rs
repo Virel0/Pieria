@@ -443,8 +443,11 @@ fn refuses_redundant_headers_unlike_the_frame_header() {
     first[at] ^= 0x40;
     let mut stream = Stream::new();
     assert!(stream.temporal_unit(first, &limits).is_err());
-    // The unit refused, its key frame is lost, and the stream waits for the next.
-    assert!(stream.temporal_unit(&units[1], &limits).unwrap().is_empty());
+    // The unit refused, the stream is as it was before it: its sequence header is lost with
+    // it, so the next unit's frames have none.
+    assert!(stream.sequence().is_none());
+    assert!(stream.temporal_unit(&units[1], &limits).is_err());
+    assert!(stream.temporal_unit(&units[0], &limits).is_err());
 }
 
 #[test]
@@ -555,4 +558,28 @@ fn a_new_sequence_header_waits_for_its_key_frame() {
         .map(|u| (u.to_vec(), stream.temporal_unit(u, &limits).unwrap()))
         .collect();
     assert_eq!(shown(&rest), shown(&cut));
+}
+
+#[test]
+fn a_unit_refused_partway_stores_none_of_its_frames() {
+    let limits = Limits::default();
+    let data = file("motion");
+    let units = temporal_units(&data, &limits).unwrap();
+    // Unit 1 with its last frame OBU replaced by one cut short.
+    let obus = obus_within(units[1], &limits).unwrap();
+    let last = obus
+        .iter()
+        .rposition(|o| o.obu_type == kind::FRAME)
+        .unwrap();
+    assert!(last > 1, "frames come before the one replaced");
+    let mut broken = units[1][..obus[last].offset].to_vec();
+    broken.extend([0x32, 0x01, 0x10]);
+    let mut stream = Stream::new();
+    stream.temporal_unit(units[0], &limits).unwrap();
+    let (refs, pictures) = (stream.refs().clone(), stream.pictures());
+    assert!(stream.temporal_unit(&broken, &limits).is_err());
+    assert_eq!((stream.refs(), stream.pictures()), (&refs, pictures));
+    // Read again whole, the unit gives the frames it gives to a stream that never saw it cut.
+    let whole = decoded(&data);
+    assert_eq!(stream.temporal_unit(units[1], &limits).unwrap(), whole[1].1);
 }
