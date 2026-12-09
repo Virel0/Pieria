@@ -75,3 +75,20 @@ fn emulation_prevention_goes_in_where_rbsp_takes_it_out() {
     assert_eq!(rbsp(&escaped), data);
     assert_eq!(emulation_prevented(&[1, 2, 3]), [1, 2, 3]);
 }
+
+#[test]
+fn escaped_lengths_count_emulation_prevention_bytes() {
+    // RBSP 00 00 01 00 00 00 stored as 00 00 03 01 00 00 03 00.
+    let payload = [0, 0, 3, 1, 0, 0, 3, 0];
+    assert_eq!(rbsp(&payload), [0, 0, 1, 0, 0, 0]);
+    assert_eq!(escaped_length(&payload, 0), 0);
+    assert_eq!(
+        escaped_length(&payload, 2),
+        3,
+        "the 03 after two zeros comes with them"
+    );
+    assert_eq!(escaped_length(&payload, 3), 4);
+    assert_eq!(escaped_length(&payload, 5), 7);
+    assert_eq!(escaped_length(&payload, 6), 8);
+    assert_eq!(escaped_length(&payload, 9), 8, "past the end");
+}
