@@ -100,6 +100,9 @@ pub fn find_sequence(data: &[u8]) -> Result<Option<Mpeg2Sequence>, Error> {
     };
     let mut s = sequence_header(data.get(at..).unwrap_or_default())?;
     let mut after_picture = false;
+    // ITU-T H.262 (6.2.2) puts exactly one sequence extension after a sequence header; only the
+    // first counts, so a repeated one can't scale the frame rate again.
+    let mut extended = false;
     for (code, at) in codes {
         let body = data.get(at..).unwrap_or_default();
         match code {
@@ -107,7 +110,10 @@ pub fn find_sequence(data: &[u8]) -> Result<Option<Mpeg2Sequence>, Error> {
             EXTENSION => {
                 let mut r = BitReader::new(body);
                 match (r.read_bits(4)?, after_picture) {
-                    (1, false) => sequence_extension(&mut r, &mut s)?,
+                    (1, false) if !extended => {
+                        extended = true;
+                        sequence_extension(&mut r, &mut s)?;
+                    }
                     (2, false) => s.colour = display_extension(&mut r)?,
                     (8, true) => {
                         s.progressive_frame = Some(progressive_frame(&mut r)?);
