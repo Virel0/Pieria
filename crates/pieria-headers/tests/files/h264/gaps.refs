@@ -1,0 +1,9 @@
+1 short long
+2 short 0:0 long
+3 short 1:2 0:0 long
+4 short 2:4 1:2 0:0 long
+5 short 6:12 5:10 4:8 3:6 2:4 long
+6 short 7:14 6:12 5:10 4:8 3:6 long
+7 short 8:16 7:14 6:12 5:10 4:8 long
+8 short 9:18 8:16 7:14 6:12 5:10 long
+9 short 10:20 9:18 8:16 7:14 6:12 long

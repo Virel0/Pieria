@@ -1,7 +1,7 @@
 //! H.264's headers (ITU-T H.264, clauses 7.3 and 7.4): what a probe needs from a sequence
 //! parameter set ([`parse_sps`]), and everything a decoder handing the slice data to a GPU needs
-//! from the bitstream: sequence and picture parameter sets in full, slice headers, and picture
-//! order counts (clause 8.2.1).
+//! from the bitstream: sequence and picture parameter sets in full, slice headers, picture order
+//! counts (clause 8.2.1), and the decoded picture buffer ([`Dpb`], clauses 8.2.5 and C.4).
 
 use pieria_core::{Error, Limits};
 
@@ -9,6 +9,7 @@ use crate::{Colour, invalid};
 
 #[cfg(test)]
 mod build;
+mod dpb;
 mod poc;
 mod pps;
 mod scaling;
@@ -16,6 +17,9 @@ mod slice;
 mod sps;
 mod usability;
 
+pub use dpb::{
+    Dpb, MOST_SLOTS, Marking, Output, Picture, Reference, Structure, dpb_frames, slot_count,
+};
 pub use poc::{PicOrderCnt, PicOrderCntState};
 pub use pps::{Pps, SliceGroupMap, SliceGroups, parse_picture, picture_ids};
 pub use scaling::{ScalingLists, ScalingMatrix};
