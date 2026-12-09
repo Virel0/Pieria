@@ -6,7 +6,7 @@ for x86-64 against glibc (it needs symbol versions up to GLIBC_2.35). The input 
 made by ffmpeg as a black box: five seconds of `testsrc2` and of `mandelbrot` at 1920x1080, 30
 frames per second, 150 pictures each, and two seconds of `testsrc2` at 640x360 as yuv420p.
 Every output was decoded by ffmpeg, also as a black box, and compared with its input by
-ffmpeg's `ssim` filter.
+ffmpeg's `ssim` filter and, for the table below, by `pieria ssim`.
 
 ## What worked
 
@@ -34,28 +34,32 @@ CBR, and a refused 16384x16384 picture) passed there.
 
 ## Sizes, quality and speed
 
-Five seconds of 1080p30, segments of 60 pictures. SSIM is ffmpeg's over all three planes.
+Five seconds of 1080p30, segments of 60 pictures. SSIM is the mean over all pictures and all
+three planes, from `pieria ssim` on the output decoded to NV12 by ffmpeg: its 8x8 window, which
+gave the same figures as ffmpeg's `ssim` filter to the sixth decimal place (one differed by one
+in the sixth), and its default Gaussian window. Encoded a second time for this scoring, every
+output came out the same size, byte for byte, as the first time.
 
-| Source | Rate control | Quality level | Bytes | SSIM |
-|---|---|---|---|---|
-| testsrc2 | QP 26 | 0 | 5,243,185 | 0.997259 |
-| testsrc2 | QP 26 | 4 | 5,557,450 | 0.997586 |
-| testsrc2 | CBR 8 Mbit/s | 0 | 4,991,680 | 0.997018 |
-| testsrc2 | CBR 8 Mbit/s | 4 | 4,987,039 | 0.997052 |
-| testsrc2 | VBR 8 Mbit/s | 0 | 5,529,012 | 0.997453 |
-| testsrc2 | VBR 8 Mbit/s | 4 | 5,549,047 | 0.997480 |
-| mandelbrot | QP 26 | 0 | 10,283,837 | 0.992379 |
-| mandelbrot | QP 26 | 4 | 10,424,467 | 0.992524 |
-| mandelbrot | CBR 8 Mbit/s | 0 | 5,152,805 | 0.983330 |
-| mandelbrot | CBR 8 Mbit/s | 1 | 5,148,310 | 0.983301 |
-| mandelbrot | CBR 8 Mbit/s | 2 | 5,157,170 | 0.983324 |
-| mandelbrot | CBR 8 Mbit/s | 3 | 5,153,129 | 0.983363 |
-| mandelbrot | CBR 8 Mbit/s | 4 | 5,158,318 | 0.983183 |
-| mandelbrot | VBR 8 Mbit/s | 0 | 5,917,828 | 0.984453 |
-| mandelbrot | VBR 8 Mbit/s | 4 | 5,936,591 | 0.984355 |
+| Source | Rate control | Quality level | Bytes | SSIM, 8x8 | SSIM, Gaussian |
+|---|---|---|---|---|---|
+| testsrc2 | QP 26 | 0 | 5,243,185 | 0.997259 | 0.997218 |
+| testsrc2 | QP 26 | 4 | 5,557,450 | 0.997586 | 0.997547 |
+| testsrc2 | CBR 8 Mbit/s | 0 | 4,991,680 | 0.997018 | 0.996957 |
+| testsrc2 | CBR 8 Mbit/s | 4 | 4,987,039 | 0.997052 | 0.996980 |
+| testsrc2 | VBR 8 Mbit/s | 0 | 5,529,012 | 0.997454 | 0.997401 |
+| testsrc2 | VBR 8 Mbit/s | 4 | 5,549,047 | 0.997480 | 0.997424 |
+| mandelbrot | QP 26 | 0 | 10,283,837 | 0.992379 | 0.992361 |
+| mandelbrot | QP 26 | 4 | 10,424,467 | 0.992524 | 0.992512 |
+| mandelbrot | CBR 8 Mbit/s | 0 | 5,152,805 | 0.983330 | 0.983343 |
+| mandelbrot | CBR 8 Mbit/s | 1 | 5,148,310 | 0.983301 | 0.983317 |
+| mandelbrot | CBR 8 Mbit/s | 2 | 5,157,170 | 0.983324 | 0.983331 |
+| mandelbrot | CBR 8 Mbit/s | 3 | 5,153,129 | 0.983363 | 0.983362 |
+| mandelbrot | CBR 8 Mbit/s | 4 | 5,158,318 | 0.983183 | 0.983197 |
+| mandelbrot | VBR 8 Mbit/s | 0 | 5,917,828 | 0.984453 | 0.984420 |
+| mandelbrot | VBR 8 Mbit/s | 4 | 5,936,591 | 0.984355 | 0.984322 |
 
 CBR came within 4 % of 5,000,000 bytes (8 Mbit/s for five seconds), and VBR 11 to 19 % over.
-The quality levels changed SSIM in the fourth decimal place at most.
+The quality levels changed SSIM in the fourth decimal place at most, in either window.
 
 Each time below is the middle of three runs. Encoding is the time spent in the encoder less
 reading the input and writing the output. Up to four pictures are in flight, so the GPU also
