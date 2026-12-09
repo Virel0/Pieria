@@ -212,6 +212,7 @@ dependencies = [
  "pieria-downmix",
  "pieria-fmp4",
  "pieria-gpu",
+ "pieria-headers",
  "pieria-loudness",
  "pieria-mkv",
  "pieria-mp3",
@@ -284,6 +285,7 @@ name = "pieria-gpu"
 version = "0.0.0"
 dependencies = [
  "ash",
+ "pieria-bits",
  "pieria-core",
  "pieria-headers",
  "serde",

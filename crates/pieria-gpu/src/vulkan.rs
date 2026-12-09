@@ -7,6 +7,7 @@
 //! both, to encode video.
 
 mod codec;
+pub(crate) mod decoder;
 pub(crate) mod encoder;
 mod video;
 

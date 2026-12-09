@@ -15,7 +15,7 @@ const MAX_DEVICE_ALLOCATION: u64 = 2 << 30;
 
 /// The first memory type among `types` that `bits` allows and that has every flag of
 /// `required`, preferring one that also has `preferred`.
-pub(super) fn memory_type(
+pub(in crate::vulkan) fn memory_type(
     types: &[vk::MemoryType],
     bits: u32,
     required: vk::MemoryPropertyFlags,

@@ -1,0 +1,320 @@
+//! Recording and submitting the work: each picture's decode on the decode queue, and each
+//! picture's copy out on the copy queue, in the order the stream's steps give. Every submission
+//! waits for the one before through the timeline semaphore, so the GPU does them one after
+//! another while the host reads the next pictures' slices and hands on earlier pictures.
+
+use ash::vk;
+
+use super::{Pending, Session, Sink};
+use crate::decode::{DecodeError, Format, Job};
+
+/// One layer of an NV12 image, all planes.
+pub(super) fn layer_range(layer: u32, count: u32) -> vk::ImageSubresourceRange {
+    vk::ImageSubresourceRange {
+        aspect_mask: vk::ImageAspectFlags::COLOR,
+        base_mip_level: 0,
+        level_count: 1,
+        base_array_layer: layer,
+        layer_count: count,
+    }
+}
+
+/// Whether pictures of `job` can be decoded by a session opened for `session`: the same
+/// profile and picture layout, and no larger in any way.
+pub(super) fn fits(job: &Format, session: &Format) -> bool {
+    job.profile_idc == session.profile_idc
+        && job.interlaced == session.interlaced
+        && job.coded_extent[0] <= session.coded_extent[0]
+        && job.coded_extent[1] <= session.coded_extent[1]
+        && job.slots <= session.slots
+        && job.references <= session.references
+}
+
+impl Session {
+    /// The count the GPU has reached.
+    fn reached(&self) -> Result<u64, DecodeError> {
+        // SAFETY: a timeline semaphore of this device.
+        unsafe { self.device.get_semaphore_counter_value(self.timeline) }
+            .map_err(|e| DecodeError::Vulkan("vkGetSemaphoreCounterValue", e.as_raw()))
+    }
+
+    /// The next command buffer for the decode queue or the copy queue, once the GPU is done
+    /// with its last use, begun for one submission.
+    fn begin_commands(&mut self, decode: bool) -> Result<(usize, vk::CommandBuffer), DecodeError> {
+        let (ring, next) = if decode {
+            (&self.decode_commands, self.next_decode)
+        } else {
+            (&self.copy_commands, self.next_copy)
+        };
+        let commands = *ring
+            .get(next)
+            .ok_or(DecodeError::Internal("no command buffer"))?;
+        self.wait_for(commands.done_at)?;
+        let info = vk::CommandBufferBeginInfo::default()
+            .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+        // SAFETY: a command buffer of a pool made with RESET_COMMAND_BUFFER, so beginning it
+        // resets it; its last submission has finished (waited for above), so it isn't pending.
+        unsafe { self.device.begin_command_buffer(commands.buffer, &info) }
+            .map_err(|e| DecodeError::Vulkan("vkBeginCommandBuffer", e.as_raw()))?;
+        Ok((next, commands.buffer))
+    }
+
+    /// Ends and submits `buffer`, number `index` of its ring, after everything submitted
+    /// before it; gives the count at which it is done.
+    fn submit(
+        &mut self,
+        decode: bool,
+        index: usize,
+        buffer: vk::CommandBuffer,
+    ) -> Result<u64, DecodeError> {
+        // SAFETY: a command buffer in the recording state, every scope begun in it ended.
+        unsafe { self.device.end_command_buffer(buffer) }
+            .map_err(|e| DecodeError::Vulkan("vkEndCommandBuffer", e.as_raw()))?;
+        let value = self.submitted + 1;
+        let wait = [vk::SemaphoreSubmitInfo::default()
+            .semaphore(self.timeline)
+            .value(self.submitted)
+            .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
+        let signal = [vk::SemaphoreSubmitInfo::default()
+            .semaphore(self.timeline)
+            .value(value)
+            .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
+        let buffers = [vk::CommandBufferSubmitInfo::default().command_buffer(buffer)];
+        let submit = vk::SubmitInfo2::default()
+            .wait_semaphore_infos(&wait)
+            .command_buffer_infos(&buffers)
+            .signal_semaphore_infos(&signal);
+        let queue = if decode {
+            self.queues.decode
+        } else {
+            self.queues.copy
+        };
+        // SAFETY: the command buffer was recorded on this queue's family and isn't pending. The
+        // timeline semaphore is waited for at the value the last submission signals and
+        // signalled one higher, so its values only rise
+        // (VUID-VkSubmitInfo2-semaphore-03882); every wait has a signal submitted before it.
+        unsafe {
+            self.device
+                .queue_submit2(queue, &[submit], vk::Fence::null())
+        }
+        .map_err(|e| DecodeError::Vulkan("vkQueueSubmit2", e.as_raw()))?;
+        self.submitted = value;
+        let (ring, next) = if decode {
+            (&mut self.decode_commands, &mut self.next_decode)
+        } else {
+            (&mut self.copy_commands, &mut self.next_copy)
+        };
+        if let Some(commands) = ring.get_mut(index) {
+            commands.done_at = value;
+        }
+        *next = (index + 1) % ring.len().max(1);
+        Ok(value)
+    }
+
+    /// Decodes `job` into its slot.
+    pub(super) fn decode(&mut self, job: &Job, sink: &mut Sink<'_>) -> Result<(), DecodeError> {
+        if !fits(&job.format, &self.format) {
+            return Err(DecodeError::Unsupported(
+                "the stream changes to a profile or size the GPU session wasn't opened for"
+                    .to_owned(),
+            ));
+        }
+        // A later sequence passes the same checks as the first: its level (an unnamed one would
+        // leave its SPS out of the session parameters) and the device's smallest size.
+        super::probe::fit(&self.caps.answer, &job.format)?;
+        self.hold_parameter_sets(job)?;
+        let k = self.next_bitstream;
+        let range = self.fill_bitstream(k, &job.bitstream)?;
+        let (index, buffer) = self.begin_commands(true)?;
+        if !self.started {
+            self.record_layouts(buffer);
+        }
+        let source = self
+            .bitstreams
+            .get(k)
+            .map(|b| b.mapped.buffer)
+            .unwrap_or_default();
+        let recorded = super::coding::record(self, buffer, job, source, range);
+        let value = self.submit(true, index, buffer)?;
+        // The structures the decode names live until the GPU is done with its command buffer:
+        // the last ones kept for this buffer are dropped now, its earlier use having finished.
+        if let Some(kept) = self.recorded.get_mut(index) {
+            *kept = Some(recorded);
+        }
+        self.started = true;
+        if let Some(b) = self.bitstreams.get_mut(k) {
+            b.done_at = value;
+        }
+        self.next_bitstream = (k + 1) % self.bitstreams.len().max(1);
+        if let Some(f) = self.slot_formats.get_mut(usize::from(job.slot)) {
+            *f = job.format;
+        }
+        self.hand_on(sink, false)
+    }
+
+    /// Writes `data` into bitstream buffer `k`, once the GPU is done with it, growing it if
+    /// it's too small; gives the range to decode, `data` padded with zeros to the driver's size
+    /// alignment.
+    fn fill_bitstream(&mut self, k: usize, data: &[u8]) -> Result<u64, DecodeError> {
+        let done_at = self.bitstreams.get(k).map_or(0, |b| b.done_at);
+        self.wait_for(done_at)?;
+        let range = (data.len() as u64).next_multiple_of(self.caps.size_alignment);
+        if self
+            .bitstreams
+            .get(k)
+            .is_some_and(|b| b.mapped.size < range)
+        {
+            let bigger = self.bitstream(range.saturating_mul(2))?;
+            if let Some(old) = self.bitstreams.get_mut(k) {
+                let old = std::mem::replace(old, bigger);
+                // SAFETY: a buffer and memory of this device, which the GPU is done with (its
+                // last decode was waited for above), each destroyed once.
+                unsafe {
+                    self.device.destroy_buffer(old.mapped.buffer, None);
+                    self.device.free_memory(old.memory, None);
+                }
+            }
+        }
+        let b = self
+            .bitstreams
+            .get(k)
+            .ok_or(DecodeError::Internal("no bitstream buffer"))?;
+        let length = usize::try_from(range).unwrap_or(0);
+        if b.mapped.size < range {
+            return Err(DecodeError::Internal("a bitstream buffer too small"));
+        }
+        // SAFETY: the buffer's memory is host-visible and coherent, mapped from offset 0 for
+        // at least `range` bytes (its size, checked above, which its memory covers), and stays
+        // mapped while it lives. The GPU is done with it (waited for above) and nothing else
+        // refers to it.
+        let target = unsafe { std::slice::from_raw_parts_mut(b.mapped.pointer, length) };
+        let (bytes, padding) = target.split_at_mut(data.len().min(length));
+        bytes.copy_from_slice(data.get(..bytes.len()).unwrap_or(&[]));
+        padding.fill(0);
+        Ok(range)
+    }
+
+    /// Puts every picture in the layout it's used in, before the first decode.
+    fn record_layouts(&self, buffer: vk::CommandBuffer) {
+        let slots = u32::from(self.format.slots);
+        let mut barriers = vec![
+            vk::ImageMemoryBarrier2::default()
+                .dst_stage_mask(vk::PipelineStageFlags2::VIDEO_DECODE_KHR)
+                .dst_access_mask(
+                    vk::AccessFlags2::VIDEO_DECODE_READ_KHR
+                        | vk::AccessFlags2::VIDEO_DECODE_WRITE_KHR,
+                )
+                .old_layout(vk::ImageLayout::UNDEFINED)
+                .new_layout(vk::ImageLayout::VIDEO_DECODE_DPB_KHR)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .image(self.dpb)
+                .subresource_range(layer_range(0, slots)),
+        ];
+        if let Some((image, _)) = &self.output {
+            barriers.push(
+                vk::ImageMemoryBarrier2::default()
+                    .dst_stage_mask(vk::PipelineStageFlags2::VIDEO_DECODE_KHR)
+                    .dst_access_mask(vk::AccessFlags2::VIDEO_DECODE_WRITE_KHR)
+                    .old_layout(vk::ImageLayout::UNDEFINED)
+                    .new_layout(vk::ImageLayout::VIDEO_DECODE_DST_KHR)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .image(*image)
+                    .subresource_range(layer_range(0, slots)),
+            );
+        }
+        let dependency = vk::DependencyInfo::default().image_memory_barriers(&barriers);
+        // SAFETY: recording on the decode queue, whose family supports the video decode stage
+        // and accesses named; the images are this device's, every layer of each, not yet used
+        // (UNDEFINED discards nothing that matters), and shared concurrently or owned by this
+        // family, so no ownership transfer is needed.
+        unsafe { self.device.cmd_pipeline_barrier2(buffer, &dependency) };
+    }
+
+    /// Copies the picture in `slot` out, the next in output order, to hand on once it's done.
+    pub(super) fn output(
+        &mut self,
+        slot: u8,
+        order: i32,
+        sink: &mut Sink<'_>,
+    ) -> Result<(), DecodeError> {
+        let format = *self
+            .slot_formats
+            .get(usize::from(slot))
+            .ok_or(DecodeError::Internal("a slot past the session's"))?;
+        let r = self.next_readback;
+        while self.pending.iter().any(|p| p.readback == r) {
+            self.hand_on_one(sink)?;
+        }
+        let (index, buffer) = self.begin_commands(false)?;
+        super::coding::record_copy(self, buffer, slot, r, &format);
+        let done_at = self.submit(false, index, buffer)?;
+        let [_, _, width, height] = format.crop;
+        self.pending.push_back(Pending {
+            readback: r,
+            done_at,
+            order,
+            size: [width, height],
+        });
+        self.next_readback = (r + 1) % self.readbacks.len().max(1);
+        Ok(())
+    }
+
+    /// Fills the frame inferred for a gap in slot `to` with the picture in slot `from`, where
+    /// the driver lets DPB pictures be copied; elsewhere the frame keeps what its slot held.
+    pub(super) fn conceal(&mut self, from: u8, to: u8) -> Result<(), DecodeError> {
+        let slots = self.format.slots;
+        if !self.caps.conceal || !self.started || from >= slots || to >= slots || from == to {
+            return Ok(());
+        }
+        let (index, buffer) = self.begin_commands(false)?;
+        super::coding::record_conceal(self, buffer, from, to);
+        self.submit(false, index, buffer)?;
+        Ok(())
+    }
+
+    /// Hands on the pictures copied out, in order: all of them if `all`, else those the GPU
+    /// has already copied.
+    pub(super) fn hand_on(&mut self, sink: &mut Sink<'_>, all: bool) -> Result<(), DecodeError> {
+        let mut reached = self.reached()?;
+        while let Some(front) = self.pending.front().copied() {
+            if !all && front.done_at > reached {
+                break;
+            }
+            self.hand_on_one(sink)?;
+            reached = reached.max(front.done_at);
+        }
+        Ok(())
+    }
+
+    /// Waits for the first picture being copied out and hands it on.
+    fn hand_on_one(&mut self, sink: &mut Sink<'_>) -> Result<(), DecodeError> {
+        let Some(p) = self.pending.pop_front() else {
+            return Ok(());
+        };
+        self.wait_for(p.done_at)?;
+        let readback = self
+            .readbacks
+            .get(p.readback)
+            .ok_or(DecodeError::Internal("no readback buffer"))?;
+        let [width, height] = p.size.map(|s| s as usize);
+        let length = width * height * 3 / 2;
+        if length as u64 > readback.size {
+            return Err(DecodeError::Internal(
+                "a picture larger than its readback buffer",
+            ));
+        }
+        // SAFETY: the buffer's memory is host-visible and coherent, mapped from offset 0 for
+        // its size, which `length` doesn't pass. The copy that wrote it finished (its count was
+        // waited for) and a barrier made its writes visible to the host; nothing writes the
+        // buffer again until it's submitted again, after this.
+        let data = unsafe { std::slice::from_raw_parts(readback.pointer, length) };
+        let frame = crate::decode::Frame {
+            size: p.size,
+            data,
+            order: p.order,
+        };
+        sink(&frame).map_err(|e| DecodeError::Write(e.kind()))
+    }
+}

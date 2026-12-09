@@ -10,12 +10,17 @@
 //! module behind the safe [`Driver`] questions, which tests and fuzzing answer with made-up
 //! values.
 //!
+//! [`Gpu::h264_decoder`] decodes H.264 through Vulkan Video ([`H264Decoder`]), handing on NV12
+//! pictures in output order; [`decode`] holds the stream's front end, which says what the GPU
+//! does with each picture.
+//!
 //! [`Gpu::h264_encoder`] opens an H.264 encoder on a device through Vulkan Video, which encodes
 //! a segment at a time ([`H264Encoder::encode_segment`]); [`encode`] holds its settings, the
 //! plan made from a driver's answers, and the checks on what the driver writes.
 
 #![deny(unsafe_code)]
 
+pub mod decode;
 mod driver;
 pub mod encode;
 mod names;
@@ -33,6 +38,7 @@ pub use driver::{
 pub use query::report;
 pub use report::{Capabilities, Device, DriverInfo, Encode, Operation, Profile, SCHEMA, Status};
 
+use decode::{DecodeError, Format, Frame, Stats};
 use encode::{EncodeError, ParameterSets, Plan, SegmentStats, Settings};
 
 /// Asks the system's Vulkan loader for every device and its video codec operations, within
@@ -99,6 +105,59 @@ impl Gpu {
         settings: &Settings,
     ) -> Result<H264Encoder<'_>, EncodeError> {
         vulkan::encoder::open(&self.0, device, settings).map(H264Encoder)
+    }
+
+    /// An H.264 decoder that opens its session on the device numbered `device` (in the order
+    /// `pieria gpu` lists them), or on the first device that decodes the stream, once the
+    /// stream's first picture comes. `limits` bound each picture's slices and the parameter
+    /// sets.
+    pub fn h264_decoder(&self, device: Option<usize>, limits: &Limits) -> H264Decoder<'_> {
+        H264Decoder(vulkan::decoder::Decoder::new(&self.0, device, limits))
+    }
+}
+
+/// An H.264 decoder on one GPU: give it the stream's NAL units in order, and it hands on each
+/// decoded picture as NV12, in output order. After a failure it refuses further work.
+pub struct H264Decoder<'a>(vulkan::decoder::Decoder<'a>);
+
+impl H264Decoder<'_> {
+    /// The device's name, once the first picture opened a session.
+    pub fn device_name(&self) -> Option<&str> {
+        self.0.name()
+    }
+
+    /// The format the session was opened for, once it is.
+    pub fn format(&self) -> Option<Format> {
+        self.0.format()
+    }
+
+    /// What the stream held besides its pictures, so far.
+    pub fn stats(&self) -> Stats {
+        self.0.stats()
+    }
+
+    /// How long opening the session took (the device, the session and its pictures), once the
+    /// first picture opened it.
+    pub fn setup_time(&self) -> std::time::Duration {
+        self.0.setup_time()
+    }
+
+    /// Takes the next NAL unit, whole with its header byte and without its start code, and
+    /// hands decoded pictures to `sink` as they're ready, in output order.
+    pub fn push(
+        &mut self,
+        nal: &[u8],
+        sink: &mut dyn FnMut(&Frame<'_>) -> std::io::Result<()>,
+    ) -> Result<(), DecodeError> {
+        self.0.push(nal, sink)
+    }
+
+    /// Ends the stream: decodes what's left and hands on every picture still waiting.
+    pub fn finish(
+        &mut self,
+        sink: &mut dyn FnMut(&Frame<'_>) -> std::io::Result<()>,
+    ) -> Result<(), DecodeError> {
+        self.0.finish(sink)
     }
 }
 

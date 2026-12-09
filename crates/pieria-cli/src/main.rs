@@ -12,7 +12,8 @@
 //! `--to eac3` or `--to ac3` an audio stream as E-AC-3 or AC-3, raw or in MP4 (see [`encode`]),
 //! and `--to mp3` the first audio stream as an MP3 file (see [`mp3`]). `pieria gpu` describes the
 //! machine's GPUs and their video codec operations (see [`gpu`]), with exit statuses of its own,
-//! and `pieria gpu-encode` encodes raw pictures to H.264 on a GPU (see [`gpu_encode`]).
+//! and `pieria gpu-encode` encodes raw pictures to H.264 on a GPU (see [`gpu_encode`]);
+//! `pieria gpu-decode` decodes H.264 to raw pictures on one (see [`gpu_decode`]).
 //! `pieria nvenc-encode` encodes raw pictures to H.264 with NVIDIA's NVENC, for measuring (see
 //! [`nvenc`]). `pieria ssim REFERENCE COPY --width W --height H --format FORMAT` scores raw
 //! frames against their source with SSIM (see [`ssim`]).
@@ -44,6 +45,7 @@ mod convert;
 mod encode;
 mod fonts;
 mod gpu;
+mod gpu_decode;
 mod gpu_encode;
 mod loudness;
 mod m4a;
@@ -83,6 +85,7 @@ const USAGE: &str = "usage: pieria probe FILE
        pieria gpu-encode IN OUT --width W --height H --fps N/D --codec h264
                          [--qp N | --bitrate B [--rate-control cbr|vbr]] [--quality-level L]
                          [--device N] [--gop N] [--pixel-format nv12|yuv420p]
+       pieria gpu-decode IN -o OUT [--device N]
        pieria nvenc-encode IN OUT --width W --height H --fps N[/D] --codec h264
                     [--qp N | --bitrate B [--rate-control cbr|vbr]] [--device N] [--gop N]
                     [--pixel-format nv12|yuv420p] [--preset p1..p7]
@@ -146,6 +149,7 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
         }
         [command] if command == "gpu" => gpu::run(),
         [command, rest @ ..] if command == "gpu-encode" => gpu_encode::run(rest),
+        [command, rest @ ..] if command == "gpu-decode" => gpu_decode::run(rest),
         [command, rest @ ..] if command == "nvenc-encode" => nvenc::run(rest),
         [command, rest @ ..] if command == "ssim" => ssim::run(rest),
         [flag] if flag == "--version" => {

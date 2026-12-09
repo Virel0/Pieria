@@ -3,7 +3,7 @@
 //! encoder owns, freed when it's dropped whatever stopped it.
 
 mod frames;
-mod memory;
+pub(super) mod memory;
 mod params;
 mod probe;
 mod session;

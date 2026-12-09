@@ -1,0 +1,178 @@
+//! Decoding H.264 on a GPU, as plain values: [`Stream`] takes an H.264 stream a NAL unit at a
+//! time and says what a GPU decoder must do with it, in order: decode a picture into a slot
+//! ([`Job`]), or read a slot's picture out as the next in output order. Nothing here calls
+//! Vulkan, so all of it is tested and fuzzed without a GPU; every value a [`Job`] carries was
+//! bounded here before it can reach a driver.
+//!
+//! Vulkan Video decodes a picture's slices on the GPU, but the application keeps H.264's decoded
+//! picture buffer: which slot each picture goes into, which stored pictures it may refer to and
+//! how they are marked, and when each picture is output. `pieria-headers`' [`Dpb`] does that,
+//! and [`Stream`] joins it to the slices: it gathers each picture's slices (H.264 clause
+//! 7.4.1.2.4), checks the stream is one the GPU path decodes, and lays the slices out as Vulkan
+//! takes them, each after a start code.
+//!
+//! [`Dpb`]: pieria_headers::h264::Dpb
+
+use std::sync::Arc;
+
+use pieria_headers::h264::{Pps, Sps};
+
+mod assembly;
+mod error;
+mod stream;
+
+pub use error::DecodeError;
+pub use stream::Stream;
+
+/// The largest picture parameter set ID, plus one.
+pub const PPS_IDS: usize = 256;
+/// The largest sequence parameter set ID, plus one.
+pub const SPS_IDS: usize = 32;
+
+/// What a sequence fixes for the decoder: the profile and the sizes a GPU session is opened
+/// for. A later sequence must fit the session the first one opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Format {
+    /// `profile_idc`: 66 Baseline, 77 Main or 100 High.
+    pub profile_idc: u8,
+    /// `level_idc`: the level times ten, or 9 for level 1b.
+    pub level_idc: u8,
+    /// The decoded size in samples: whole macroblocks, both fields for interlaced video.
+    pub coded_extent: [u32; 2],
+    /// The picture to output: its top-left sample, then its width and height, all even.
+    pub crop: [u32; 4],
+    /// Whether frames may be coded as macroblock pairs of fields (`frame_mbs_only_flag` clear).
+    pub interlaced: bool,
+    /// The slots the decoded picture buffer uses: its frames and the picture being decoded.
+    pub slots: u8,
+    /// The most stored pictures a picture may refer to: `max_num_ref_frames`, at least 1.
+    pub references: u8,
+}
+
+/// What H.264 says of the picture being decoded, as `StdVideoDecodeH264PictureInfo` takes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PictureInfo {
+    /// `seq_parameter_set_id`.
+    pub sps_id: u8,
+    /// `pic_parameter_set_id`.
+    pub pps_id: u8,
+    /// Whether it is an IDR picture.
+    pub idr: bool,
+    /// Whether it is a reference picture (`nal_ref_idc` not 0).
+    pub reference: bool,
+    /// Whether every slice is intra.
+    pub intra: bool,
+    /// `frame_num`.
+    pub frame_num: u16,
+    /// `idr_pic_id`.
+    pub idr_pic_id: u16,
+    /// `TopFieldOrderCnt` and `BottomFieldOrderCnt`.
+    pub order: [i32; 2],
+}
+
+/// A stored picture as a slot's `StdVideoDecodeH264ReferenceInfo` describes it. Pictures are
+/// frames (field pictures are refused), so the field flags stay clear.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReferenceInfo {
+    /// `FrameNum` for a short-term reference, `LongTermFrameIdx` for a long-term one.
+    pub frame_num: u16,
+    /// `TopFieldOrderCnt` and `BottomFieldOrderCnt`; 0 where a frame inferred for a gap has
+    /// none.
+    pub order: [i32; 2],
+    /// Whether it is a long-term reference.
+    pub long_term: bool,
+    /// Whether it is a frame inferred for a gap in `frame_num`, with no samples of its own.
+    pub non_existing: bool,
+}
+
+/// A stored picture the picture being decoded may refer to, in its slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlotReference {
+    /// The slot, below [`Format::slots`].
+    pub slot: u8,
+    /// What it holds.
+    pub info: ReferenceInfo,
+}
+
+/// One picture to decode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Job {
+    /// The sequence's sizes.
+    pub format: Format,
+    /// The sequence parameter set it is decoded under. The stream replaces a set whose
+    /// content changes, so the same `Arc` means the same set.
+    pub sps: Arc<Sps>,
+    /// The picture parameter set it is decoded under, likewise.
+    pub pps: Arc<Pps>,
+    /// The picture.
+    pub picture: PictureInfo,
+    /// The slot to decode it into, below [`Format::slots`].
+    pub slot: u8,
+    /// The slot's description once the picture is in it.
+    pub setup: ReferenceInfo,
+    /// Every stored reference, each in its own slot, none in [`Job::slot`]; at most
+    /// [`Format::references`] of them.
+    pub references: Vec<SlotReference>,
+    /// The picture's slices, each a start code (`00 00 01`) and the whole NAL unit.
+    pub bitstream: Vec<u8>,
+    /// Where each slice's start code is in [`Job::bitstream`], in increasing order.
+    pub slice_offsets: Vec<u32>,
+}
+
+/// What a GPU decoder must do next.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    /// Decode a picture into its slot.
+    Decode(Box<Job>),
+    /// Copy the picture in slot `from` into slot `to`, which holds a frame inferred for a gap
+    /// in `frame_num` (8.2.5.2): such a frame has no samples, and a picture referring to it,
+    /// which H.264 forbids but lost pictures cause, then predicts from the last reference
+    /// picture decoded before the gap.
+    Conceal {
+        /// The slot of the last reference picture decoded.
+        from: u8,
+        /// The slot of the frame inferred.
+        to: u8,
+    },
+    /// Read out the picture in a slot, the next in output order, before anything is decoded
+    /// into that slot again.
+    Output {
+        /// The slot.
+        slot: u8,
+        /// Its `PicOrderCnt()`.
+        order: i32,
+    },
+}
+
+/// A decoded picture, handed on in output order.
+#[derive(Debug)]
+pub struct Frame<'a> {
+    /// Its width and height, after cropping.
+    pub size: [u32; 2],
+    /// Its samples as NV12: the luma plane, then Cb and Cr interleaved at half size, with no
+    /// padding.
+    pub data: &'a [u8],
+    /// Its `PicOrderCnt()`.
+    pub order: i32,
+}
+
+/// What a stream held besides the pictures decoded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Stats {
+    /// Pictures handed on to decode.
+    pub pictures: u64,
+    /// Slices skipped: unreadable, naming parameter sets the stream hadn't sent, or past the
+    /// most a picture can have.
+    pub skipped_slices: u64,
+    /// Pictures the decoded picture buffer refused: those it refused to begin aren't decoded,
+    /// and none of them is output.
+    pub dropped_pictures: u64,
+    /// Slices whose reference lists name pictures that aren't there: lost, or before the
+    /// picture the stream started at. They are decoded all the same, as other decoders do.
+    pub missing_references: u64,
+    /// Redundant slices (`redundant_pic_cnt` above 0), which a decoder may leave out.
+    pub redundant_slices: u64,
+}
+
+#[cfg(test)]
+mod tests;
