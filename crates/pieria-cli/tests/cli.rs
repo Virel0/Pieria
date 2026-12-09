@@ -615,3 +615,45 @@ fn prints_the_silences_silencedetect_finds() {
         assert_eq!(pieria(&args).status.code(), Some(2), "{bad:?}");
     }
 }
+
+#[test]
+fn prints_ssim_per_frame_and_plane() {
+    let source = file("pieria-quality", "source8.yuv");
+    let noise = file("pieria-quality", "noise8.yuv");
+    let odd = file("pieria-quality", "odd8.yuv");
+    let ssim = |a: &Path, b: &Path, extra: &[&str]| {
+        let mut args: Vec<&std::ffi::OsStr> = vec!["ssim".as_ref(), a.as_os_str()];
+        let size = ["--width", "64", "--height", "36", "--format", "yuv420p"];
+        args.extend(size.iter().chain(extra).map(std::ffi::OsStr::new));
+        args.push(b.as_os_str());
+        pieria(&args)
+    };
+    let out = ssim(&source, &noise, &["--window", "8x8"]);
+    assert!(out.status.success(), "{out:?}");
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["window"], "8x8");
+    assert_eq!(json["frames"].as_array().unwrap().len(), 3);
+    // ffmpeg's ssim filter gave Y 0.691371 and All 0.734173 for the first frame.
+    let y = json["frames"][0]["y"].as_f64().unwrap();
+    let all = json["frames"][0]["all"].as_f64().unwrap();
+    assert!(
+        (y - 0.691371).abs() < 2e-6 && (all - 0.734173).abs() < 2e-6,
+        "{json}"
+    );
+    let same = ssim(&source, &source, &["--threads", "1"]);
+    let json: serde_json::Value = serde_json::from_slice(&same.stdout).unwrap();
+    assert_eq!(
+        (json["window"].as_str(), json["mean"]["all"].as_f64()),
+        (Some("gaussian"), Some(1.0))
+    );
+    let different = ssim(&source, &odd, &[]);
+    assert_eq!(different.status.code(), Some(5), "{different:?}");
+    assert!(String::from_utf8_lossy(&different.stderr).contains("differ in length"));
+    for bad in [
+        &["--window", "9x9"][..],
+        &["--format", "rgb24"],
+        &["--width", "0"],
+    ] {
+        assert_eq!(ssim(&source, &noise, bad).status.code(), Some(2), "{bad:?}");
+    }
+}
