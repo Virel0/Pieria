@@ -6,8 +6,9 @@
 //!
 //! Everything made through the driver is freed by [`Nvidia`]'s `Drop`, on every path: NVENC's
 //! resources, then its session, then the CUDA memory it read, then the CUDA context, and the
-//! libraries last. A session belongs to the thread that opened it, as its CUDA context is
-//! current there; raw pointers keep [`Nvidia`] from being sent elsewhere.
+//! libraries last. The session's CUDA context is made current only around Pieria's own calls
+//! and taken off again after them, so another session on the same thread, or a host's own
+//! context, is left as it was. Raw pointers keep [`Nvidia`] on the thread that opened it.
 
 use std::ffi::c_void;
 use std::ptr;
@@ -101,12 +102,25 @@ impl Nvidia {
             _cuda_library: cuda_library,
         };
         gpu.create_context(device)?;
+        let current = gpu.make_current()?;
         gpu.open_session(settings)?;
         gpu.read_parameter_sets()?;
         for _ in 0..settings.slots() {
             gpu.add_slot(limits)?;
         }
+        drop(current);
         Ok(gpu)
+    }
+
+    /// Makes the session's CUDA context current on this thread until the guard is dropped.
+    fn make_current(&self) -> Result<Current, Error> {
+        // SAFETY: the context this session made and hasn't destroyed; pushing it only changes
+        // which context this thread's CUDA calls use, until the guard pops it.
+        cuda_ok(
+            unsafe { (self.cuda.ctx_push)(self.context) },
+            "cuCtxPushCurrent",
+        )?;
+        Ok(Current(self.cuda.ctx_pop))
     }
 
     fn create_context(&mut self, ordinal: u32) -> Result<(), Error> {
@@ -135,6 +149,8 @@ impl Nvidia {
         if context.is_null() {
             return Err(Error::Driver("cuCtxCreate gave no context"));
         }
+        // cuCtxCreate leaves the new context current; take it off so the thread's own is back.
+        drop(Current(self.cuda.ctx_pop));
         Ok(())
     }
 
@@ -211,8 +227,8 @@ impl Nvidia {
     fn add_slot(&mut self, limits: &Limits) -> Result<(), Error> {
         let rows = self.height as usize * 3 / 2;
         let (mut device, mut pitch) = (0, 0);
-        // SAFETY: the context made here is current on this thread; the allocation's address
-        // and pitch are written to live locals; 16 is an element size the call takes.
+        // SAFETY: `open` made the session's context current; the allocation's address and
+        // pitch are written to live locals; 16 is an element size the call takes.
         let code =
             unsafe { (self.cuda.mem_alloc_pitch)(&mut device, &mut pitch, self.width, rows, 16) };
         cuda_ok(code, "cuMemAllocPitch")?;
@@ -272,8 +288,27 @@ impl Nvidia {
     }
 }
 
+/// Takes the context [`Nvidia::make_current`] pushed off the thread again when dropped.
+struct Current(cuda::CtxPopCurrent);
+
+impl Drop for Current {
+    fn drop(&mut self) {
+        let mut popped = ptr::null_mut();
+        // SAFETY: pops the context pushed when this guard was made, writing its handle to a
+        // live local; the status is ignored, as nothing more can be done.
+        unsafe { (self.0)(&mut popped) };
+    }
+}
+
 impl Drop for Nvidia {
     fn drop(&mut self) {
+        // CUDA memory is freed only with the session's context current; without it, destroying
+        // the context frees the memory instead.
+        let current = if self.context.is_null() {
+            None
+        } else {
+            self.make_current().ok()
+        };
         let (enc, nvenc) = (self.encoder, &self.nvenc);
         if !enc.is_null() {
             for slot in &self.slots {
@@ -294,10 +329,14 @@ impl Drop for Nvidia {
             // SAFETY: the session is destroyed once, after its resources.
             unsafe { (nvenc.destroy)(enc) };
         }
-        for slot in self.slots.iter().filter(|s| s.device != 0) {
-            // SAFETY: memory this context allocated, freed once, after NVENC let go of it.
-            unsafe { (self.cuda.mem_free)(slot.device) };
+        if current.is_some() {
+            for slot in self.slots.iter().filter(|s| s.device != 0) {
+                // SAFETY: memory this context allocated, freed once with it current, after
+                // NVENC let go of it.
+                unsafe { (self.cuda.mem_free)(slot.device) };
+            }
         }
+        drop(current);
         if !self.context.is_null() {
             // SAFETY: the context this session made, destroyed once, after all its memory.
             unsafe { (self.cuda.ctx_destroy)(self.context) };
