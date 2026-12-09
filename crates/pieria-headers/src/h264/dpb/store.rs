@@ -116,6 +116,15 @@ impl Store {
         self.fields_mut(parity).for_each(|f| f.marking = marking);
     }
 
+    /// Unmarks its short-term fields, leaving a long-term one as it is.
+    pub(super) fn unmark_short(&mut self) {
+        for f in self.fields_mut(None) {
+            if f.marking == Some(Marking::ShortTerm) {
+                f.marking = None;
+            }
+        }
+    }
+
     /// Unmarks its long-term fields whose `LongTermFrameIdx` `unmark` picks.
     pub(super) fn free_long_term(&mut self, unmark: impl Fn(u32) -> bool) {
         for f in self.fields_mut(None) {

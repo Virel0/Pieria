@@ -47,6 +47,31 @@ fn a_second_field_joins_its_short_term_first_field() {
 }
 
 #[test]
+fn the_sliding_window_keeps_a_long_term_field_of_the_pair_it_drops() {
+    let mut run = Run::new(sequence(3, 4, true));
+    run.picture(&field('D', 0, 0, true, false));
+    run.picture(&field('P', 0, 1, true, true));
+    run.picture(&field('P', 1, 4, true, false));
+    // Operation 3 on picture number 2 (2 * 1): the top field of frame 1 only.
+    run.picture(&with_ops(
+        field('P', 1, 5, true, true),
+        &[
+            Mmco::MaxLongTermFrameIdx(1),
+            Mmco::ShortTermToLongTerm(0, 0),
+        ],
+    ));
+    assert_eq!(run.marked(), [(0, SHORT, SHORT), (1, long(0), SHORT)]);
+    run.picture(&field('P', 2, 8, true, false));
+    run.picture(&field('P', 2, 9, true, true));
+    run.picture(&field('P', 3, 12, true, false));
+    // Frame 1 has the oldest short-term field; its long-term top field stays.
+    assert_eq!(
+        run.marked(),
+        [(1, long(0), None), (2, SHORT, SHORT), (3, SHORT, None)]
+    );
+}
+
+#[test]
 fn operations_mark_frames_as_they_say() {
     let mut run = Run::new(sequence(4, 4, false));
     let mut idr = frame('D', 0, 0, true);

@@ -173,8 +173,9 @@ impl Current {
 ///
 /// A stream may start at a picture that isn't IDR, as broadcasts do at a recovery point: the
 /// pictures before it are missing, so lists may hold "no reference picture" where they would
-/// be. Nothing it holds grows with the stream: at most [`MOST_SLOTS`] pictures and lists of 32. A call that fails leaves the buffer as it was before it, and a
-/// picture whose end fails is dropped, neither stored nor output.
+/// be. Nothing it holds grows with the stream: at most [`MOST_SLOTS`] pictures and lists of
+/// 32. A call that fails leaves the buffer as it was before it, and a picture whose end fails
+/// is dropped, neither stored nor output.
 #[derive(Debug, Clone, Default)]
 pub struct Dpb {
     stores: [Option<Store>; MOST_SLOTS],

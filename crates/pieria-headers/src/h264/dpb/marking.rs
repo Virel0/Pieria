@@ -183,13 +183,11 @@ impl Dpb {
             .min_by_key(|&(slot, s)| (n.wrap(s.frame_num), slot))
             .map(|(slot, _)| slot)
             .ok_or(invalid("a sliding window with only long-term references"))?;
-        self.set_marking(
-            Pic {
-                slot: oldest,
-                field: None,
-            },
-            None,
-        );
+        // Only its short-term fields: the other field of a pair may be long-term (MMCO 3 or 6
+        // on one field), and stays so.
+        if let Some(store) = self.store_mut(oldest) {
+            store.unmark_short();
+        }
         Ok(())
     }
 
