@@ -48,9 +48,10 @@ encode sublayers -f lavfi -i "$(pattern 64x64)" -frames:v 12 -c:v libx265 -prese
   -x265-params "$x265:temporal-layers=3:bframes=3:keyint=12"
 
 # Short-term reference picture sets in the sequence parameter set, which x265 only writes in its
-# second pass.
+# second pass. One GOP only: the parameter sets x265 repeats at the next leave the sets out while
+# its slices still name them, which ffmpeg refuses too.
 stats=$(mktemp -d)
-sets="$x265:bframes=3:keyint=16:min-keyint=16:scenecut=0:multi-pass-opt-rps=1:stats=$stats/x265.log"
+sets="$x265:bframes=3:keyint=32:min-keyint=32:scenecut=0:multi-pass-opt-rps=1:stats=$stats/x265.log"
 # shellcheck disable=SC2086
 ffmpeg $quiet -f lavfi -i "$(pattern 64x64)" -frames:v 24 -c:v libx265 -b:v 100k \
   -x265-params "$sets:pass=1" -f null -

@@ -235,7 +235,7 @@ fn reference_picture_sets_in_the_sequence() {
             }
         })
         .max();
-    assert_eq!(most, Some(21));
+    assert_eq!(most, Some(22));
 }
 
 /// The up-right diagonal scan of an `n` by `n` block (6.5.3): each position's (x, y).
