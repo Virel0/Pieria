@@ -1,0 +1,84 @@
+use std::fmt;
+
+use crate::ffi;
+
+/// Why NVENC couldn't encode. Messages name calls, statuses and settings, never picture data.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Error {
+    /// The settings can't be encoded by anything: this rule is broken.
+    Settings(&'static str),
+    /// No NVIDIA driver to use: this library or function is missing.
+    NoDriver(&'static str),
+    /// The driver lists no CUDA device.
+    NoDevice,
+    /// The driver offers NVENC only up to this API version, older than Pieria's.
+    DriverTooOld {
+        /// The driver's newest API version, major and minor.
+        offers: (u32, u32),
+    },
+    /// This CUDA call returned this `CUresult`.
+    Cuda {
+        /// The call.
+        call: &'static str,
+        /// What it returned.
+        code: u32,
+    },
+    /// This NVENC call returned this `NVENCSTATUS`.
+    Nvenc {
+        /// The call.
+        call: &'static str,
+        /// What it returned.
+        status: u32,
+    },
+    /// The driver answered something Pieria doesn't accept: this.
+    Driver(&'static str),
+    /// A size went past the [`Limits`](pieria_core::Limits).
+    Limit(pieria_core::Error),
+}
+
+impl Error {
+    /// Whether the machine has no NVENC Pieria can use, rather than NVENC failing.
+    pub fn unavailable(&self) -> bool {
+        matches!(
+            self,
+            Self::NoDriver(_) | Self::NoDevice | Self::DriverTooOld { .. }
+        )
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Settings(rule) => write!(f, "settings NVENC can't take: {rule}"),
+            Self::NoDriver(what) => write!(f, "no NVIDIA driver: {what}"),
+            Self::NoDevice => f.write_str("the NVIDIA driver lists no CUDA device"),
+            Self::DriverTooOld {
+                offers: (major, minor),
+            } => write!(
+                f,
+                "the NVIDIA driver offers NVENC API {major}.{minor}, older than {}.{}",
+                ffi::API_MAJOR,
+                ffi::API_MINOR
+            ),
+            Self::Cuda { call, code } => write!(f, "{call} returned CUDA error {code}"),
+            Self::Nvenc { call, status } => {
+                let name = ffi::STATUS_NAMES
+                    .get(*status as usize)
+                    .copied()
+                    .unwrap_or("an unknown status");
+                write!(f, "{call} returned {name} ({status})")
+            }
+            Self::Driver(what) => write!(f, "the NVIDIA driver answered wrongly: {what}"),
+            Self::Limit(e) => write!(f, "past Pieria's limits: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<pieria_core::Error> for Error {
+    fn from(e: pieria_core::Error) -> Self {
+        Self::Limit(e)
+    }
+}

@@ -342,6 +342,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pieria-nvenc"
+version = "0.0.0"
+dependencies = [
+ "libloading",
+ "pieria-core",
+]
+
+[[package]]
 name = "pieria-ogg"
 version = "0.0.0"
 dependencies = [

@@ -5,7 +5,14 @@ UniFFI and cbindgen are not used: Pieria writes its own MP3 and AAC decoders, an
 boundary is Rust `extern "C"` functions with a header its own build writes. `deny.toml` enforces
 the list.
 
+Code translated from another project's source counts as a dependency for this rule, and keeps its
+notice in the file it went into:
+
+| Translated into | From | Licence |
+|---|---|---|
+| `crates/pieria-nvenc/src/ffi.rs` | NVIDIA's `nvEncodeAPI.h`, nv-codec-headers tag n12.1.14.1 | MIT, Copyright (c) 2010-2023 NVIDIA Corporation |
+
 Why: Permissive code puts no conditions on Pieria's own licence or on its App Store permission,
 which only works if every dependency allows it.
 
-Date: 2026-12-04
+Date: 2026-12-09
