@@ -1,11 +1,22 @@
-//! `pieria nvenc-encode IN OUT --width W --height H [...]`: encodes raw 4:2:0 pictures to an
-//! H.264 Annex B file with NVIDIA's NVENC, and prints a summary as one line of JSON
-//! (`docs/decisions/nvenc.md`). It's a measuring tool for comparing NVENC with the Vulkan Video
-//! encoder on the same GPU, not yet a job Melete runs.
+//! `pieria nvenc-encode IN OUT --width W --height H --fps N/D --codec h264 [--qp N | --bitrate B
+//! [--rate-control cbr|vbr]] [--device N] [--gop N] [--pixel-format nv12|yuv420p] [--preset
+//! p1..p7] [--tuning high-quality|low-latency|ultra-low-latency] [--lookahead N] [--aq] [--frames
+//! N]`: encodes raw 4:2:0 pictures to an H.264 Annex B file with NVIDIA's NVENC, and prints a
+//! summary as one line of JSON (`docs/decisions/nvenc.md`). It's a measuring tool for comparing
+//! NVENC with the Vulkan Video encoder on the same GPU, not yet a job Melete runs.
 //!
-//! Exit status 4 means there's no NVENC to use (no NVIDIA driver, no CUDA device, or a driver
-//! older than Pieria's NVENC API); 5 that the driver refused or failed; 3 that the input
-//! couldn't be read or ends inside a picture; 1 that the output couldn't be written.
+//! The options and the summary are `pieria gpu-encode`'s, so the two can be compared directly:
+//! QP 23 without `--qp` or `--bitrate`; `--bitrate` in bits per second (or with `k` or `M`), VBR
+//! unless `--rate-control cbr`; `--gop` two seconds of pictures by default; `encode_seconds` the
+//! time spent in the encoder, without reading the input or writing the output. `--device` numbers
+//! CUDA devices, not Vulkan's. NVENC has no Vulkan quality level, so `--quality-level` isn't
+//! taken; NVIDIA's `--preset` and `--tuning` are, with `--lookahead` and `--aq`, and `--frames`
+//! stops after that many pictures.
+//!
+//! Exit status 4 means there's no NVENC to use (no NVIDIA driver, no such CUDA device, or a
+//! driver older than Pieria's NVENC API); 2 settings NVENC can't take; 5 that the driver refused
+//! or failed; 3 that the input couldn't be read or ends inside a picture; 1 that the output
+//! couldn't be written.
 
 use std::ffi::OsString;
 use std::fs::File;
@@ -18,57 +29,69 @@ use serde::Serialize;
 
 use crate::{Failure, USAGE, open, print_json};
 
+/// The QP used when neither `--qp` nor `--bitrate` is given, as `gpu-encode`'s.
+const DEFAULT_QP: u8 = 23;
+
 /// The command's options.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Options {
     input: OsString,
     output: OsString,
-    planar: bool,
+    yuv420p: bool,
+    device: u32,
     frames: Option<u64>,
     settings: Settings,
 }
 
-/// What is printed.
+/// What is printed: `gpu-encode`'s summary, less what NVENC doesn't have, and NVENC's settings.
 #[derive(Debug, Serialize)]
 struct Summary {
     encoder: &'static str,
+    device: String,
     codec: &'static str,
     width: u32,
     height: u32,
-    frame_rate: [u32; 2],
+    fps: String,
+    tuning: &'static str,
     rate_control: &'static str,
     qp: Option<u8>,
     bitrate: Option<u64>,
+    max_bitrate: Option<u64>,
     gop: u32,
     preset: String,
-    tuning: &'static str,
     lookahead: u8,
     adaptive_quantisation: bool,
-    frames: u64,
     segments: u64,
+    frames: u64,
     bytes: u64,
+    /// The whole command, from loading the driver to the last byte written.
     wall_seconds: f64,
+    /// Time spent in the encoder: copying pictures in, encoding and reading them back, with up
+    /// to four pictures in flight, without reading the input or writing the output.
     encode_seconds: f64,
+    /// Loading the driver, opening the session and its buffers, and the files.
+    setup_seconds: f64,
 }
 
 /// Reads the options after `nvenc-encode`, or `None` if they aren't understood.
 pub(crate) fn options(args: &[OsString]) -> Option<Options> {
-    let [input, output, rest @ ..] = args else {
+    let [input, output, flags @ ..] = args else {
         return None;
     };
-    let mut rest = rest;
     let mut settings = Settings {
         width: 0,
         height: 0,
-        frame_rate: [30, 1],
-        rate_control: RateControl::ConstantQp(23),
-        gop: 60,
+        frame_rate: [0, 0],
+        rate_control: RateControl::ConstantQp(DEFAULT_QP),
+        gop: 0,
         preset: 4,
         tuning: Tuning::HighQuality,
         lookahead: 0,
         adaptive_quantisation: false,
     };
-    let (mut planar, mut frames) = (false, None);
+    let (mut codec, mut qp, mut bitrate, mut cbr, mut gop) = (false, None, None, None, None);
+    let (mut yuv420p, mut device, mut frames) = (false, 0, None);
+    let mut rest = flags;
     while let [flag, more @ ..] = rest {
         if flag == "--aq" {
             settings.adaptive_quantisation = true;
@@ -79,16 +102,17 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
             return None;
         };
         let value = value.to_str()?;
-        let kbps = |v: &str| v.parse::<u64>().ok().and_then(|k| k.checked_mul(1000));
         match flag.to_str()? {
             "--width" => settings.width = value.parse().ok()?,
             "--height" => settings.height = value.parse().ok()?,
-            "--format" => planar = format(value)?,
-            "--fps" => settings.frame_rate = frame_rate(value)?,
-            "--gop" => settings.gop = value.parse().ok()?,
-            "--qp" => settings.rate_control = RateControl::ConstantQp(value.parse().ok()?),
-            "--cbr" => settings.rate_control = RateControl::Cbr(kbps(value)?),
-            "--vbr" => settings.rate_control = RateControl::Vbr(kbps(value)?),
+            "--fps" => settings.frame_rate = fraction(value)?,
+            "--codec" => codec = value == "h264",
+            "--qp" => qp = Some(value.parse().ok()?),
+            "--bitrate" => bitrate = Some(bits_per_second(value)?),
+            "--rate-control" => cbr = Some(rate_control(value)?),
+            "--device" => device = value.parse().ok()?,
+            "--gop" => gop = Some(value.parse().ok()?),
+            "--pixel-format" => yuv420p = pixel_format(value)?,
             "--preset" => settings.preset = value.strip_prefix('p')?.parse().ok()?,
             "--tuning" => settings.tuning = tuning(value)?,
             "--lookahead" => settings.lookahead = value.parse().ok()?,
@@ -97,26 +121,59 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
         }
         rest = more;
     }
-    Some(Options {
+    settings.rate_control = match (qp, bitrate, cbr) {
+        (Some(_), Some(_), _) | (_, None, Some(_)) => return None,
+        (Some(qp), None, None) => RateControl::ConstantQp(qp),
+        (None, Some(b), Some(true)) => RateControl::Cbr(b),
+        (None, Some(b), _) => RateControl::Vbr(b),
+        (None, None, None) => RateControl::ConstantQp(DEFAULT_QP),
+    };
+    let [num, den] = settings.frame_rate.map(u64::from);
+    let two_seconds = u32::try_from((2 * num).div_ceil(den.max(1))).unwrap_or(u32::MAX);
+    settings.gop = gop.unwrap_or(two_seconds.max(1));
+    (codec && num > 0).then(|| Options {
         input: input.clone(),
         output: output.clone(),
-        planar,
+        yuv420p,
+        device,
         frames,
         settings,
     })
 }
 
-fn format(value: &str) -> Option<bool> {
+/// `N/D` or `N`, both positive.
+fn fraction(value: &str) -> Option<[u32; 2]> {
+    let (num, den) = value.split_once('/').unwrap_or((value, "1"));
+    let fraction = [num.parse().ok()?, den.parse().ok()?];
+    fraction.iter().all(|&v| v > 0).then_some(fraction)
+}
+
+/// Bits per second: a number, or a number with `k` (thousands) or `M` (millions) after it.
+fn bits_per_second(value: &str) -> Option<u64> {
+    let (number, scale) = match value.as_bytes().last()? {
+        b'k' => (value.get(..value.len() - 1)?, 1_000),
+        b'M' => (value.get(..value.len() - 1)?, 1_000_000),
+        _ => (value, 1),
+    };
+    number.parse::<u64>().ok()?.checked_mul(scale)
+}
+
+/// Whether `--rate-control` asks for CBR.
+fn rate_control(value: &str) -> Option<bool> {
+    match value {
+        "cbr" => Some(true),
+        "vbr" => Some(false),
+        _ => None,
+    }
+}
+
+/// Whether `--pixel-format` asks for planar `yuv420p`.
+fn pixel_format(value: &str) -> Option<bool> {
     match value {
         "nv12" => Some(false),
         "yuv420p" => Some(true),
         _ => None,
     }
-}
-
-fn frame_rate(value: &str) -> Option<[u32; 2]> {
-    let (num, den) = value.split_once('/').unwrap_or((value, "1"));
-    Some([num.parse().ok()?, den.parse().ok()?])
 }
 
 fn tuning(value: &str) -> Option<Tuning> {
@@ -172,9 +229,11 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
     settings.check().map_err(|e| refused(&e))?;
     let limits = Limits::default();
     let mut input = BufReader::new(open(&options.input)?);
-    let mut encoder = pieria_nvenc::open(settings, &limits).map_err(|e| refused(&e))?;
+    let mut encoder =
+        pieria_nvenc::open(settings, options.device, &limits).map_err(|e| refused(&e))?;
     let file = File::create(&options.output).map_err(|e| write_failed(&e))?;
     let mut output = BufWriter::new(file);
+    let setup = started.elapsed();
     let size = usize::try_from(settings.frame_bytes()).unwrap_or(usize::MAX);
     let (mut raw, mut nv12) = (vec![0_u8; size], Vec::with_capacity(size));
     let (mut frames, mut segments, mut bytes) = (0_u64, 0_u64, 0_u64);
@@ -191,7 +250,7 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
         Ok(())
     };
     while options.frames.is_none_or(|n| frames < n) && read_picture(&mut input, &mut raw)? {
-        let picture = if options.planar {
+        let picture = if options.yuv420p {
             nv12_from_yuv420p(&raw, settings.width, settings.height, &mut nv12);
             &nv12
         } else {
@@ -211,29 +270,34 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
     write(&mut packets)?;
     drop(encoder);
     output.flush().map_err(|e| write_failed(&e))?;
-    let (qp, bitrate) = match settings.rate_control {
-        RateControl::ConstantQp(qp) => (Some(qp), None),
-        RateControl::Cbr(rate) | RateControl::Vbr(rate) => (None, Some(rate)),
+    let (qp, bitrate, max_bitrate) = match settings.rate_control {
+        RateControl::ConstantQp(qp) => (Some(qp), None, None),
+        RateControl::Cbr(rate) => (None, Some(rate), Some(rate)),
+        RateControl::Vbr(rate) => (None, Some(rate), Some(rate.saturating_mul(2))),
     };
+    let [num, den] = settings.frame_rate;
     print_json(&Summary {
         encoder: "nvenc",
+        device: format!("CUDA device {}", options.device),
         codec: "h264",
         width: settings.width,
         height: settings.height,
-        frame_rate: settings.frame_rate,
+        fps: format!("{num}/{den}"),
+        tuning: settings.tuning.name(),
         rate_control: settings.rate_control.name(),
         qp,
         bitrate,
+        max_bitrate,
         gop: settings.gop,
         preset: format!("p{}", settings.preset),
-        tuning: settings.tuning.name(),
         lookahead: settings.lookahead,
         adaptive_quantisation: settings.adaptive_quantisation,
-        frames,
         segments,
+        frames,
         bytes,
         wall_seconds: started.elapsed().as_secs_f64(),
         encode_seconds: encoding.as_secs_f64(),
+        setup_seconds: setup.as_secs_f64(),
     })
 }
 

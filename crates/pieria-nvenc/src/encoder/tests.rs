@@ -106,7 +106,7 @@ fn encode(encoder: &mut Encoder<Fake>, pictures: u8) -> Result<Vec<Packet>, Erro
 
 #[test]
 fn segments_start_with_parameter_sets_and_an_idr_picture() {
-    let mut encoder = Encoder::new(Fake::new(1, 0), settings(3, 0), &Limits::default()).unwrap();
+    let mut encoder = Encoder::new(Fake::new(4, 0), settings(3, 0), &Limits::default()).unwrap();
     let packets = encode(&mut encoder, 7).unwrap();
     assert_eq!(packets.len(), 7);
     for (n, packet) in packets.iter().enumerate() {
@@ -124,35 +124,39 @@ fn segments_start_with_parameter_sets_and_an_idr_picture() {
 }
 
 #[test]
-fn pictures_held_for_lookahead_come_out_in_order() {
-    let mut encoder = Encoder::new(Fake::new(3, 2), settings(4, 2), &Limits::default()).unwrap();
+fn pictures_stay_in_flight_past_the_lookahead_and_come_out_in_order() {
+    // Lookahead 2, so 6 slots: the driver holds 2 pictures, and the encoder keeps 5 in flight.
+    let settings = settings(4, 2);
+    let mut encoder = Encoder::new(Fake::new(6, 2), settings, &Limits::default()).unwrap();
     let mut out = Vec::new();
-    encoder.push(&[0; 12], &mut out).unwrap();
-    encoder.push(&[1; 12], &mut out).unwrap();
-    assert!(out.is_empty(), "held by the lookahead");
-    encoder.push(&[2; 12], &mut out).unwrap();
-    assert_eq!(out.len(), 1, "only the picture before the lookahead's two");
-    encoder.push(&[3; 12], &mut out).unwrap();
-    assert_eq!(out.len(), 2);
-    for n in 4..9 {
+    for n in 0..5 {
         encoder.push(&[n; 12], &mut out).unwrap();
     }
+    assert!(out.is_empty(), "held in flight");
+    encoder.push(&[5; 12], &mut out).unwrap();
+    assert_eq!(out.len(), 1);
+    for n in 6..12 {
+        encoder.push(&[n; 12], &mut out).unwrap();
+    }
+    assert_eq!(out.len(), 7);
     encoder.finish(&mut out).unwrap();
     let order: Vec<u64> = out.iter().map(|p| p.index).collect();
-    assert_eq!(order, (0..9).collect::<Vec<_>>());
-    assert_eq!(encoder.hardware.taken, [0, 1, 2, 0, 1, 2, 0, 1, 2]);
+    assert_eq!(order, (0..12).collect::<Vec<_>>());
+    let slots: Vec<usize> = (0..12).map(|n| n % 6).collect();
+    assert_eq!(encoder.hardware.taken, slots);
 }
 
 #[test]
 fn refuses_a_driver_holding_more_than_its_lookahead() {
-    let mut encoder = Encoder::new(Fake::new(2, 5), settings(4, 1), &Limits::default()).unwrap();
-    let error = encode(&mut encoder, 4).unwrap_err();
+    // Lookahead 1, so 5 slots, against a driver that holds 6 pictures.
+    let mut encoder = Encoder::new(Fake::new(5, 6), settings(4, 1), &Limits::default()).unwrap();
+    let error = encode(&mut encoder, 8).unwrap_err();
     assert!(matches!(error, Error::Driver(_)), "{error}");
 }
 
 #[test]
 fn refuses_an_idr_picture_inside_a_segment() {
-    let mut fake = Fake::new(1, 0);
+    let mut fake = Fake::new(4, 0);
     fake.always_idr = true;
     let mut encoder = Encoder::new(fake, settings(4, 0), &Limits::default()).unwrap();
     let error = encode(&mut encoder, 3).unwrap_err();
@@ -161,20 +165,25 @@ fn refuses_an_idr_picture_inside_a_segment() {
 
 #[test]
 fn stops_for_good_at_a_failure() {
-    let mut fake = Fake::new(1, 0);
+    let mut fake = Fake::new(4, 0);
     fake.always_idr = true;
     let mut encoder = Encoder::new(fake, settings(4, 0), &Limits::default()).unwrap();
     let mut out = Vec::new();
-    encoder.push(&[0; 12], &mut out).unwrap();
-    assert!(encoder.push(&[1; 12], &mut out).is_err());
-    assert!(encoder.push(&[2; 12], &mut out).is_err());
+    for n in 0..4 {
+        encoder.push(&[n; 12], &mut out).unwrap();
+    }
+    assert!(
+        encoder.push(&[4; 12], &mut out).is_err(),
+        "picture 1 is an IDR picture"
+    );
+    assert!(encoder.push(&[5; 12], &mut out).is_err());
     assert!(encoder.finish(&mut out).is_err());
     assert_eq!(out.len(), 1, "nothing after the failure");
 }
 
 #[test]
 fn refuses_pictures_of_the_wrong_size_and_after_the_end() {
-    let mut encoder = Encoder::new(Fake::new(1, 0), settings(4, 0), &Limits::default()).unwrap();
+    let mut encoder = Encoder::new(Fake::new(4, 0), settings(4, 0), &Limits::default()).unwrap();
     let mut out = Vec::new();
     assert!(encoder.push(&[0; 11], &mut out).is_err());
     encoder.finish(&mut out).unwrap();

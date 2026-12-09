@@ -26,7 +26,7 @@ fn settings() -> Settings {
 
 /// Twelve pictures of a square moving across a grey field.
 fn encode(settings: Settings) -> Vec<Packet> {
-    let mut encoder = open(settings, &Limits::default()).unwrap();
+    let mut encoder = open(settings, 0, &Limits::default()).unwrap();
     let (w, h) = (settings.width as usize, settings.height as usize);
     let mut out = Vec::new();
     for n in 0..12 {

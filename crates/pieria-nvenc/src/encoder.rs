@@ -108,7 +108,9 @@ impl<H: Hardware> Encoder<H> {
         self.submitted += 1;
         let idr = self.settings.starts_segment(index);
         match self.hardware.submit(Some((slot, idr)))? {
-            Submitted::Ready => self.drain(usize::from(self.settings.lookahead), out),
+            // Pictures past the lookahead's are ready, but up to all slots but one stay in flight
+            // so the GPU works while the next picture is uploaded.
+            Submitted::Ready => self.drain(slots - 1, out),
             Submitted::NeedMoreInput => Ok(()),
         }
     }

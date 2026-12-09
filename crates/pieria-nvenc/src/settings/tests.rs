@@ -72,8 +72,8 @@ fn sizes_follow_the_picture() {
         ..Limits::default()
     };
     assert!(s.max_picture_bytes(&tight).is_err());
-    assert_eq!(s.slots(), 1);
-    assert_eq!(Settings { lookahead: 31, ..s }.slots(), 32);
+    assert_eq!(s.slots(), 4);
+    assert_eq!(Settings { lookahead: 31, ..s }.slots(), 35);
 }
 
 #[test]
@@ -116,6 +116,10 @@ fn configures_bitrates() {
         (rc.average_bit_rate, rc.max_bit_rate),
         (6_000_000, 6_000_000)
     );
+    assert_eq!(
+        (rc.vbv_buffer_size, rc.vbv_initial_delay),
+        (6_000_000, 3_000_000)
+    );
     let vbr = Settings {
         rate_control: RateControl::Vbr(6_000_000),
         ..settings()
@@ -126,6 +130,10 @@ fn configures_bitrates() {
     assert_eq!(
         (rc.average_bit_rate, rc.max_bit_rate),
         (6_000_000, 12_000_000)
+    );
+    assert_eq!(
+        (rc.vbv_buffer_size, rc.vbv_initial_delay),
+        (12_000_000, 6_000_000)
     );
 }
 

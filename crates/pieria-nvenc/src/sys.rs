@@ -79,6 +79,12 @@ impl Nvidia {
     /// Loads NVIDIA's driver, opens an NVENC session for `settings` on the first CUDA device,
     /// and makes room for [`Settings::slots`] pictures.
     pub fn open(settings: &Settings, limits: &Limits) -> Result<Self, Error> {
+        Self::open_on(0, settings, limits)
+    }
+
+    /// As [`Nvidia::open`], on the CUDA device numbered `device` from 0 in the driver's order;
+    /// one past the last gives [`Error::NoDevice`].
+    pub fn open_on(device: u32, settings: &Settings, limits: &Limits) -> Result<Self, Error> {
         settings.check()?;
         let cuda_library = load(CUDA_LIBRARY, "libcuda.so.1 couldn't be loaded")?;
         let nvenc_library = load(NVENC_LIBRARY, "libnvidia-encode.so.1 couldn't be loaded")?;
@@ -94,7 +100,7 @@ impl Nvidia {
             _nvenc_library: nvenc_library,
             _cuda_library: cuda_library,
         };
-        gpu.create_context()?;
+        gpu.create_context(device)?;
         gpu.open_session(settings)?;
         gpu.read_parameter_sets()?;
         for _ in 0..settings.slots() {
@@ -103,20 +109,21 @@ impl Nvidia {
         Ok(gpu)
     }
 
-    fn create_context(&mut self) -> Result<(), Error> {
+    fn create_context(&mut self, ordinal: u32) -> Result<(), Error> {
         // SAFETY: cuInit takes flags, which must be 0.
         cuda_ok(unsafe { (self.cuda.init)(0) }, "cuInit")?;
         let mut count = 0;
         // SAFETY: writes one int through a pointer to a live local.
         let code = unsafe { (self.cuda.device_get_count)(&mut count) };
         cuda_ok(code, "cuDeviceGetCount")?;
-        if count < 1 {
+        let ordinal = i32::try_from(ordinal).map_err(|_| Error::NoDevice)?;
+        if ordinal >= count {
             return Err(Error::NoDevice);
         }
         let mut device = 0;
-        // SAFETY: ordinal 0 is below the count just read; writes one int to a live local.
+        // SAFETY: `ordinal` is below the count just read; writes one int to a live local.
         cuda_ok(
-            unsafe { (self.cuda.device_get)(&mut device, 0) },
+            unsafe { (self.cuda.device_get)(&mut device, ordinal) },
             "cuDeviceGet",
         )?;
         let mut context = ptr::null_mut();

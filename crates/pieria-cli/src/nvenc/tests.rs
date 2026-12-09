@@ -4,32 +4,43 @@ fn args(list: &[&str]) -> Vec<OsString> {
     list.iter().map(OsString::from).collect()
 }
 
+const BASE: [&str; 10] = [
+    "in", "out", "--width", "1920", "--height", "1080", "--fps", "30", "--codec", "h264",
+];
+
+fn with(extra: &[&str]) -> Option<Options> {
+    options(&args(&[&BASE[..], extra].concat()))
+}
+
 #[test]
-fn reads_the_defaults_and_every_option() {
-    let o = options(&args(&["in", "out", "--width", "1920", "--height", "1080"])).unwrap();
+fn reads_gpu_encodes_defaults() {
+    let o = with(&[]).unwrap();
     assert_eq!((o.settings.width, o.settings.height), (1920, 1080));
-    assert_eq!(o.settings.rate_control, RateControl::ConstantQp(23));
-    assert_eq!(
-        (o.settings.gop, o.settings.preset, o.settings.lookahead),
-        (60, 4, 0)
-    );
     assert_eq!(o.settings.frame_rate, [30, 1]);
-    assert!(!o.planar && !o.settings.adaptive_quantisation && o.frames.is_none());
-    let o = options(&args(&[
-        "in",
-        "out",
-        "--width",
-        "64",
-        "--height",
-        "48",
-        "--format",
+    assert_eq!(o.settings.rate_control, RateControl::ConstantQp(23));
+    assert_eq!(o.settings.gop, 60, "two seconds of pictures");
+    assert_eq!(
+        (o.settings.preset, o.settings.lookahead, o.device),
+        (4, 0, 0)
+    );
+    assert!(!o.yuv420p && !o.settings.adaptive_quantisation && o.frames.is_none());
+    let o = with(&["--fps", "30000/1001"]).unwrap();
+    assert_eq!(o.settings.gop, 60, "rounded up");
+    let o = with(&["--fps", "25"]).unwrap();
+    assert_eq!(o.settings.gop, 50);
+}
+
+#[test]
+fn reads_every_option() {
+    let o = with(&[
+        "--pixel-format",
         "yuv420p",
-        "--fps",
-        "30000/1001",
         "--gop",
         "48",
-        "--vbr",
-        "6000",
+        "--bitrate",
+        "6M",
+        "--device",
+        "1",
         "--preset",
         "p7",
         "--tuning",
@@ -39,35 +50,49 @@ fn reads_the_defaults_and_every_option() {
         "--aq",
         "--frames",
         "10",
-    ]))
+    ])
     .unwrap();
-    assert!(o.planar && o.settings.adaptive_quantisation);
-    assert_eq!(o.settings.frame_rate, [30_000, 1001]);
+    assert!(o.yuv420p && o.settings.adaptive_quantisation);
     assert_eq!(o.settings.rate_control, RateControl::Vbr(6_000_000));
     assert_eq!(
         (o.settings.gop, o.settings.preset, o.settings.lookahead),
         (48, 7, 16)
     );
-    assert_eq!(o.settings.tuning, Tuning::LowLatency);
-    assert_eq!(o.frames, Some(10));
-    let cbr = options(&args(&["i", "o", "--cbr", "2500"])).unwrap();
+    assert_eq!(
+        (o.settings.tuning, o.device, o.frames),
+        (Tuning::LowLatency, 1, Some(10))
+    );
+    let cbr = with(&["--bitrate", "2500k", "--rate-control", "cbr"]).unwrap();
     assert_eq!(cbr.settings.rate_control, RateControl::Cbr(2_500_000));
+    let vbr = with(&["--rate-control", "vbr", "--bitrate", "800000"]).unwrap();
+    assert_eq!(vbr.settings.rate_control, RateControl::Vbr(800_000));
+    let qp = with(&["--qp", "30"]).unwrap();
+    assert_eq!(qp.settings.rate_control, RateControl::ConstantQp(30));
 }
 
 #[test]
 fn refuses_options_it_doesnt_understand() {
-    for list in [
-        &["in"][..],
-        &["in", "out", "--width"],
-        &["in", "out", "--format", "rgb24"],
-        &["in", "out", "--preset", "7"],
-        &["in", "out", "--tuning", "lossless"],
-        &["in", "out", "--qp", "-1"],
-        &["in", "out", "--fps", "30/"],
-        &["in", "out", "--speed", "1"],
+    for extra in [
+        &["--width"][..],
+        &["--pixel-format", "rgb24"],
+        &["--codec", "hevc"],
+        &["--qp", "20", "--bitrate", "6M"],
+        &["--rate-control", "cbr"],
+        &["--rate-control", "abr", "--bitrate", "6M"],
+        &["--bitrate", "6G"],
+        &["--quality-level", "1"],
+        &["--preset", "7"],
+        &["--tuning", "lossless"],
+        &["--qp", "-1"],
+        &["--fps", "30/0"],
     ] {
-        assert!(options(&args(list)).is_none(), "{list:?}");
+        assert!(with(extra).is_none(), "{extra:?}");
     }
+    assert!(options(&args(&BASE[..8])).is_none(), "no --codec");
+    assert!(
+        options(&args(&["in", "out", "--codec", "h264"])).is_none(),
+        "no --fps"
+    );
 }
 
 #[test]
@@ -101,6 +126,16 @@ fn says_why_it_stopped_by_its_status() {
 
 #[test]
 fn refuses_bad_settings_before_reading_anything() {
-    let error = run(&args(&["/path/to/nothing", "out", "--height", "1080"])).unwrap_err();
+    let error = run(&args(&[
+        "/path/to/nothing",
+        "out",
+        "--height",
+        "1080",
+        "--fps",
+        "30",
+        "--codec",
+        "h264",
+    ]))
+    .unwrap_err();
     assert_eq!(error.code, 2, "no width");
 }

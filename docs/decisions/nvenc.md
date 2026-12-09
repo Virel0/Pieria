@@ -22,16 +22,18 @@ picture itself. What the driver hands back is checked like a file: every handle 
 row pitch of the CUDA memory it allocates, and the parameter sets' size.
 
 Pictures are NV12 in host memory (or planar 4:2:0 converted on the CPU), copied into the pitched
-CUDA memory registered with NVENC and encoded synchronously. Pieria forces an IDR picture at each
+CUDA memory registered with NVENC and encoded synchronously, with up to four pictures beyond the
+lookahead in flight, as the Vulkan encoder keeps. CBR and VBR use a one-second buffer at the peak
+rate, starting half full, as the Vulkan encoder's does. Pieria forces an IDR picture at each
 segment's start and writes the parameter sets before it, so each segment decodes alone as
 Annex B. Each encoded picture is checked as the rest is: its size against the most H.264 allows
 at the picture's size, and its NAL units against its place in the segment. With lookahead, a picture is
 read only once the lookahead's depth of newer pictures has been submitted, or at the end of the
 stream (`docs/observations/nvenc-h264-encode.md`).
 
-`pieria nvenc-encode IN OUT --width W --height H` takes the same settings as the Vulkan encoder
-(size, frame rate, segment length, rate control) with NVIDIA's preset and tuning in place of a
-Vulkan quality level; a choice of backend on one command can replace the two once both are in.
+`pieria nvenc-encode` takes `pieria gpu-encode`'s options and prints its summary, with NVIDIA's
+preset and tuning in place of a Vulkan quality level; a choice of backend on one command can
+replace the two once both are in.
 
 Why: NVENC is NVIDIA's fallback beside Vulkan Video (`gpu-per-device.md`), and measuring both on
 one GPU decides which Pieria uses there. nv-codec-headers is hosted by FFmpeg, so only the files
