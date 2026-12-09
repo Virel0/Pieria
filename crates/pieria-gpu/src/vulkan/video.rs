@@ -32,7 +32,7 @@ pub(super) fn functions(
 }
 
 /// The results that mean the device doesn't run a profile, or offers no format for a usage.
-const NOT_SUPPORTED: [vk::Result; 6] = [
+pub(super) const NOT_SUPPORTED: [vk::Result; 6] = [
     vk::Result::ERROR_VIDEO_PROFILE_OPERATION_NOT_SUPPORTED_KHR,
     vk::Result::ERROR_VIDEO_PROFILE_FORMAT_NOT_SUPPORTED_KHR,
     vk::Result::ERROR_VIDEO_PROFILE_CODEC_NOT_SUPPORTED_KHR,
@@ -67,38 +67,10 @@ impl Driver for Vulkan {
         else {
             return Ok(0);
         };
-        let families = self
-            .instance
-            .fp_v1_1()
-            .get_physical_device_queue_family_properties2;
-        let handle = device.handle;
-        let mut count = 0;
-        // SAFETY: the device is Vulkan 1.1 or later; `count` points to a u32, and a null array
-        // asks for the count alone.
-        unsafe { families(handle, &mut count, ptr::null_mut()) };
-        let room = super::bounded::<(
-            vk::QueueFamilyProperties2,
-            vk::QueueFamilyVideoPropertiesKHR,
-        )>(count.min(MAX_QUEUE_FAMILIES), &self.limits)?;
-        let mut video = vec![vk::QueueFamilyVideoPropertiesKHR::default(); room];
-        let mut properties: Vec<vk::QueueFamilyProperties2> = video
-            .iter_mut()
-            .map(|v| vk::QueueFamilyProperties2 {
-                p_next: ptr::from_mut(v).cast::<c_void>(),
-                ..Default::default()
-            })
-            .collect();
-        let mut written = u32::try_from(properties.len()).unwrap_or(0);
-        // SAFETY: `properties` holds `written` structures, each with its sType set and chaining
-        // its own VkQueueFamilyVideoPropertiesKHR in `video`, which the device's
-        // VK_KHR_video_queue makes valid (VUID-VkQueueFamilyProperties2-pNext-pNext). Neither
-        // vector moves or is touched until the call returns.
-        unsafe { families(handle, &mut written, properties.as_mut_ptr()) };
-        let written = usize::try_from(written).unwrap_or(0);
-        Ok(video
+        Ok(self
+            .queue_families(device)?
             .iter()
-            .take(written)
-            .fold(0, |all, v| all | v.video_codec_operations.as_raw()))
+            .fold(0, |all, &(_, operations, _)| all | operations))
     }
 
     fn video_capabilities(
@@ -208,6 +180,56 @@ impl Driver for Vulkan {
 }
 
 impl Vulkan {
+    /// Each of the device's queue families, at most [`MAX_QUEUE_FAMILIES`] of them: its
+    /// `queueFlags`, the video codec operations it offers and its number of queues. The device
+    /// must be Vulkan 1.1 or later and list VK_KHR_video_queue.
+    pub(super) fn queue_families(
+        &self,
+        device: &PhysicalDevice,
+    ) -> Result<Vec<(u32, u32, u32)>, Failure> {
+        let families = self
+            .instance
+            .fp_v1_1()
+            .get_physical_device_queue_family_properties2;
+        let handle = device.handle;
+        let mut count = 0;
+        // SAFETY: the device is Vulkan 1.1 or later; `count` points to a u32, and a null array
+        // asks for the count alone.
+        unsafe { families(handle, &mut count, ptr::null_mut()) };
+        let room = super::bounded::<(
+            vk::QueueFamilyProperties2,
+            vk::QueueFamilyVideoPropertiesKHR,
+        )>(count.min(MAX_QUEUE_FAMILIES), &self.limits)?;
+        let mut video = vec![vk::QueueFamilyVideoPropertiesKHR::default(); room];
+        let mut properties: Vec<vk::QueueFamilyProperties2> = video
+            .iter_mut()
+            .map(|v| vk::QueueFamilyProperties2 {
+                p_next: ptr::from_mut(v).cast::<c_void>(),
+                ..Default::default()
+            })
+            .collect();
+        let mut written = u32::try_from(properties.len()).unwrap_or(0);
+        // SAFETY: `properties` holds `written` structures, each with its sType set and chaining
+        // its own VkQueueFamilyVideoPropertiesKHR in `video`, which the device's
+        // VK_KHR_video_queue makes valid (VUID-VkQueueFamilyProperties2-pNext-pNext). Neither
+        // vector moves or is touched until the call returns.
+        unsafe { families(handle, &mut written, properties.as_mut_ptr()) };
+        let written = usize::try_from(written).unwrap_or(0);
+        Ok(properties
+            .iter()
+            .zip(&video)
+            .take(written)
+            .map(|(p, v)| {
+                let family = p.queue_family_properties;
+                (
+                    family.queue_flags.as_raw(),
+                    v.video_codec_operations.as_raw(),
+                    family.queue_count,
+                )
+            })
+            .collect())
+    }
+
     /// The device, if it may be asked about `query`: Vulkan 1.1 or later, with
     /// VK_KHR_video_queue and the codec's extension, and a query of the shape Vulkan requires.
     fn video_device(&self, device: usize, query: &ProfileQuery) -> Option<&PhysicalDevice> {

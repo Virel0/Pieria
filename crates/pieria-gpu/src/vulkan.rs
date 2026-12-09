@@ -3,10 +3,11 @@
 //! gives, so nothing a driver returns can make a later call invalid. Counts a driver returns are
 //! bounded by [`Limits`] before anything is allocated for them.
 //!
-//! Nothing here creates a logical device or does work on a GPU: it only asks the loader and the
-//! drivers what they offer.
+//! The capability questions create no logical device and do no work on a GPU; [`encoder`] does
+//! both, to encode video.
 
 mod codec;
+pub(crate) mod encoder;
 mod video;
 
 use std::ffi::{CStr, c_void};
