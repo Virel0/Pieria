@@ -1,19 +1,28 @@
-//! Decoding H.264 through Vulkan Video: whether a device decodes a stream's format, and a
-//! session on it, with the logical device, pictures, buffers and queues it decodes with.
+//! Decoding H.264 through Vulkan Video: [`Decoder`] runs a [`Stream`]'s steps on a GPU, opening
+//! a session on the first device that decodes the stream's format once its first picture
+//! comes, and handing on each decoded picture as NV12 in output order.
 
+mod coding;
 mod objects;
 mod parameter_sets;
 mod probe;
+mod record;
 mod session;
 
 use std::collections::VecDeque;
+use std::marker::PhantomData;
+use std::time::{Duration, Instant};
 
 use ash::vk;
+use pieria_core::Limits;
 
 use self::objects::{Mapped, Owned};
 use self::probe::Candidate;
 use super::Vulkan;
-use crate::decode::{DecodeError, Format};
+use crate::decode::{DecodeError, Format, Frame, Stats, Step, Stream};
+
+/// Where decoded pictures go: called with each in output order.
+pub(crate) type Sink<'a> = dyn FnMut(&Frame<'_>) -> std::io::Result<()> + 'a;
 
 /// The H.264 decode profile of a stream: its `profile_idc` and whether its frames may hold
 /// fields (decoded with interleaved lines). The same chain of structures is given to every call
@@ -142,6 +151,8 @@ pub(crate) struct Session {
     pending: VecDeque<Pending>,
     next_readback: usize,
     decode_commands: Vec<Commands>,
+    /// The structures each decode command buffer's last decode names (see [`coding`]).
+    recorded: Vec<Option<Box<coding::Recorded>>>,
     copy_commands: Vec<Commands>,
     next_decode: usize,
     next_copy: usize,
@@ -150,6 +161,128 @@ pub(crate) struct Session {
     submitted: u64,
     /// Whether the session was reset and its pictures put in their layouts, by the first decode.
     started: bool,
+}
+
+/// An H.264 decoder: a stream's front end, and the session its first picture opened.
+pub(crate) struct Decoder<'v> {
+    vulkan: &'v Vulkan,
+    device: Option<usize>,
+    stream: Stream,
+    steps: Vec<Step>,
+    session: Option<Session>,
+    /// How long opening the session took.
+    setup: Duration,
+    /// Whether a failure left the session in a state not worth going on from.
+    broken: bool,
+    _instance: PhantomData<&'v Vulkan>,
+}
+
+impl<'v> Decoder<'v> {
+    /// A decoder that will open its session on the device numbered `device`, or on the first
+    /// that decodes the stream.
+    pub(crate) fn new(vulkan: &'v Vulkan, device: Option<usize>, limits: &Limits) -> Self {
+        Self {
+            vulkan,
+            device,
+            stream: Stream::new(limits),
+            steps: Vec::new(),
+            session: None,
+            setup: Duration::ZERO,
+            broken: false,
+            _instance: PhantomData,
+        }
+    }
+
+    /// The device's name, once a session is open.
+    pub(crate) fn name(&self) -> Option<&str> {
+        self.session.as_ref().map(|s| s.name.as_str())
+    }
+
+    /// The format the session was opened for, once it is.
+    pub(crate) fn format(&self) -> Option<Format> {
+        self.session.as_ref().map(|s| s.format)
+    }
+
+    /// What the stream held besides its pictures.
+    pub(crate) fn stats(&self) -> Stats {
+        self.stream.stats()
+    }
+
+    /// How long opening the session took: the device, the session and its pictures.
+    pub(crate) fn setup_time(&self) -> Duration {
+        self.setup
+    }
+
+    /// Takes the stream's next NAL unit and does what it allows, handing decoded pictures to
+    /// `sink` as they come.
+    pub(crate) fn push(&mut self, nal: &[u8], sink: &mut Sink<'_>) -> Result<(), DecodeError> {
+        self.guarded(|d| {
+            d.stream.push(nal, &mut d.steps)?;
+            d.run(sink, false)
+        })
+    }
+
+    /// Ends the stream: decodes what's left and hands on every picture still waiting.
+    pub(crate) fn finish(&mut self, sink: &mut Sink<'_>) -> Result<(), DecodeError> {
+        self.guarded(|d| {
+            d.stream.finish(&mut d.steps);
+            d.run(sink, true)
+        })
+    }
+
+    /// Runs `f`, refusing to after a failure, and leaving the GPU idle after one.
+    fn guarded(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<(), DecodeError>,
+    ) -> Result<(), DecodeError> {
+        if self.broken {
+            return Err(DecodeError::Unsupported(
+                "the decoder failed earlier".to_owned(),
+            ));
+        }
+        let result = f(self);
+        if result.is_err() {
+            self.broken = true;
+            if let Some(session) = &self.session {
+                session.idle();
+            }
+        }
+        result
+    }
+
+    /// Takes the steps the stream gave, then hands on the pictures copied out: all of them at
+    /// the end, else those already done.
+    fn run(&mut self, sink: &mut Sink<'_>, end: bool) -> Result<(), DecodeError> {
+        let steps = std::mem::take(&mut self.steps);
+        for step in steps {
+            match step {
+                Step::Decode(job) => {
+                    if self.session.is_none() {
+                        let started = Instant::now();
+                        self.session = Some(open(self.vulkan, self.device, &job.format)?);
+                        self.setup = started.elapsed();
+                    }
+                    if let Some(session) = self.session.as_mut() {
+                        session.decode(&job, sink)?;
+                    }
+                }
+                Step::Conceal { from, to } => {
+                    if let Some(session) = self.session.as_mut() {
+                        session.conceal(from, to)?;
+                    }
+                }
+                Step::Output { slot, order } => {
+                    if let Some(session) = self.session.as_mut() {
+                        session.output(slot, order, sink)?;
+                    }
+                }
+            }
+        }
+        match self.session.as_mut() {
+            Some(session) => session.hand_on(sink, end),
+            None => Ok(()),
+        }
+    }
 }
 
 impl Session {
@@ -181,6 +314,7 @@ impl Session {
             pending: VecDeque::new(),
             next_readback: 0,
             decode_commands: Vec::new(),
+            recorded: (0..COMMANDS).map(|_| None).collect(),
             copy_commands: Vec::new(),
             next_decode: 0,
             next_copy: 0,

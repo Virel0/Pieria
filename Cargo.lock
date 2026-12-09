@@ -284,6 +284,7 @@ name = "pieria-gpu"
 version = "0.0.0"
 dependencies = [
  "ash",
+ "pieria-bits",
  "pieria-core",
  "pieria-headers",
  "serde",

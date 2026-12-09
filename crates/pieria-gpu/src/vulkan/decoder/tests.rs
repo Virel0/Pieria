@@ -1,13 +1,15 @@
+use std::path::PathBuf;
+
+use pieria_bits::crc32_ieee;
 use pieria_core::Limits;
+use pieria_headers::nal::annex_b;
 
 use super::open;
 use crate::Gpu;
-use crate::decode::{DecodeError, Format};
+use crate::decode::{DecodeError, Format, Frame};
 
-/// Run on a machine whose GPU decodes H.264 through Vulkan Video, with
-/// `cargo test -p pieria-gpu -- --ignored`, or build the tests for that machine with
-/// `cargo test --no-run` and run the binary there with `--ignored`. It checks only what holds
-/// on any such machine.
+/// Run on a machine whose GPU decodes H.264 through Vulkan Video, as below. It checks only
+/// what holds on any such machine.
 #[test]
 #[ignore = "needs a GPU whose Vulkan driver decodes H.264"]
 fn opens_a_session_for_a_1080p_stream() {
@@ -38,4 +40,46 @@ fn opens_a_session_for_a_1080p_stream() {
         open(&gpu.0, Some(1_000), &format),
         Err(DecodeError::Unsupported(_))
     ));
+}
+
+fn test_file(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/files")
+        .join(name)
+}
+
+/// The CRC-32 of each picture the GPU decodes from `name`, in the order it puts them out.
+fn decoded(name: &str) -> Result<Vec<u32>, DecodeError> {
+    let limits = Limits::default();
+    let gpu = Gpu::open(&limits).unwrap();
+    let mut decoder = gpu.h264_decoder(None, &limits);
+    let data = std::fs::read(test_file(&format!("{name}.h264"))).unwrap();
+    let mut crcs = Vec::new();
+    let mut sink = |frame: &Frame<'_>| {
+        assert_eq!(frame.data.len(), 176 * 144 * 3 / 2);
+        crcs.push(crc32_ieee(frame.data));
+        Ok(())
+    };
+    for nal in annex_b(&data) {
+        decoder.push(nal, &mut sink)?;
+    }
+    decoder.finish(&mut sink)?;
+    Ok(crcs)
+}
+
+/// Run on a machine whose GPU decodes H.264 through Vulkan Video, with
+/// `cargo test -p pieria-gpu -- --ignored`, or build the tests for that machine with
+/// `cargo test --no-run` and run the binary there with `--ignored`. Each stream's pictures must
+/// be those ffmpeg's decoder puts out (`tests/files/make.sh`), bit for bit, in its order.
+#[test]
+#[ignore = "needs a GPU whose Vulkan driver decodes H.264"]
+fn decodes_every_picture_as_ffmpeg_does() {
+    for name in ["high-176x144", "pyramid-176x144", "mbaff-176x144"] {
+        let expected: Vec<u32> = std::fs::read_to_string(test_file(&format!("{name}.crc")))
+            .unwrap()
+            .lines()
+            .map(|line| u32::from_str_radix(line, 16).unwrap())
+            .collect();
+        assert_eq!(decoded(name).unwrap(), expected, "{name}");
+    }
 }
