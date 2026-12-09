@@ -18,6 +18,7 @@ struct Levels {
 }
 
 impl Levels {
+    #[inline(always)]
     fn load(transients: &[Transient; MAX_BANDS]) -> Self {
         Self {
             peak: transients.map(|t| t.peak),
@@ -26,6 +27,7 @@ impl Levels {
         }
     }
 
+    #[inline(always)]
     fn store(&self, transients: &mut [Transient; MAX_BANDS]) {
         let levels = self.peak.iter().zip(&self.excess).zip(&self.smooth);
         for (t, ((&peak, &excess), &smooth)) in transients.iter_mut().zip(levels) {
@@ -38,6 +40,7 @@ impl Levels {
     }
 
     /// `Transient::gain` in every band: takes one slot's powers and gives its gains.
+    #[inline(always)]
     fn gains(&mut self, power: &[f32; MAX_BANDS], gains: &mut [f32; MAX_BANDS]) {
         let (decay, smoothing, ratio) = PS_TRANSIENT;
         let (decay, smoothing, ratio) = (decay as f32, smoothing as f32, ratio as f32);
@@ -68,6 +71,7 @@ fn power(x: Complex) -> f32 {
 impl Decorrelator {
     /// [`Decorrelator::slots`] for up to [`SLOTS`] slots; `last` where they are the call's
     /// last.
+    #[inline(always)]
     pub(super) fn piece(
         &mut self,
         hybrid: &[[Complex; MAX_HYBRID]],
@@ -159,6 +163,7 @@ impl Decorrelator {
 
     /// The first `count` slots' inputs to the all-pass channels' lanes, and their transient
     /// gains.
+    #[inline(always)]
     fn inputs(
         &mut self,
         hybrid: &[[Complex; MAX_HYBRID]],

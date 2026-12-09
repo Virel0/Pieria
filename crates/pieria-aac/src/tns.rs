@@ -53,6 +53,18 @@ impl Tns {
 
     /// Runs every window's filters over `spectrum`.
     pub(crate) fn apply(&self, spectrum: &mut [f32], info: &Info, rate: &Rate) {
+        self.apply_on::<false>(spectrum, info, rate);
+    }
+
+    /// [`Tns::apply`] inlined into its caller; where `WIDE`, `crate::simd`'s copy for AVX2,
+    /// with the filter inlined too.
+    #[inline(always)]
+    pub(crate) fn apply_on<const WIDE: bool>(
+        &self,
+        spectrum: &mut [f32],
+        info: &Info,
+        rate: &Rate,
+    ) {
         let edges = info.bands(rate);
         let (windows, stride, limit) = if info.short() {
             (8, 128, rate.tns_short)
@@ -82,7 +94,11 @@ impl Tns {
                     .get_mut(w * stride + start..w * stride + end)
                     .unwrap_or_default();
                 let k = filter.coefs.get(..filter.order).unwrap_or_default();
-                run(lines, &predictor(k), filter.down);
+                if WIDE {
+                    run_inlined(lines, &predictor(k), filter.down);
+                } else {
+                    run(lines, &predictor(k), filter.down);
+                }
             }
         }
     }
@@ -161,6 +177,12 @@ fn predictor(k: &[f32]) -> Predictor {
 
 /// The all-pole filter y[n] = x[n] - a1 y[n-1] - ... over `lines`, up them or down.
 fn run(lines: &mut [f32], a: &[f32], down: bool) {
+    run_inlined(lines, a, down);
+}
+
+/// [`run`] inlined into its caller.
+#[inline(always)]
+fn run_inlined(lines: &mut [f32], a: &[f32], down: bool) {
     // Each order runs a copy of its own, whose coefficients and history are fixed arrays the
     // compiler keeps in registers: a history read back from memory after every line put a
     // store and a load on the path from one line's output to the next one's.

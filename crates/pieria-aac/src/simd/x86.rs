@@ -4,10 +4,16 @@
 //! AVX2 may call without `unsafe`, behind an `unsafe` one for the rest, whose caller checks
 //! first.
 
+use crate::Decoder;
+use crate::ps::decorrelate::Decorrelator;
+use crate::ps::hybrid::MAX_HYBRID;
 use crate::sbr::Element;
 use crate::sbr::adjust::slot::{self, Levels};
-use crate::sbr::qmf::{self, Complex, SUBBANDS, Synthesis};
+use crate::sbr::qmf::{self, Complex, Kernel, LOW, PERIOD, SUBBANDS, Synthesis};
 use crate::sbr::whiten::{self, COLUMN, Lanes};
+
+mod banks;
+mod stereo;
 
 /// Whether the processor has AVX2, the instruction set the functions here are compiled for.
 pub(super) fn has_avx2() -> bool {
@@ -122,4 +128,105 @@ pub(super) unsafe fn adjust_run(
 #[target_feature(enable = "avx2")]
 fn adjust_run_avx2(x: &mut [Complex], levels: Levels<'_>, table: &[[f32; 2]], turns: &[[f32; 2]]) {
     slot::adjust_run_inlined(x, levels, table, turns);
+}
+
+/// The analysis bank's modulation of one slot, written in AVX2 instructions.
+///
+/// # Safety
+///
+/// The processor must have AVX2, as [`has_avx2`] checks.
+#[inline]
+pub(super) unsafe fn analysis(folded: &[f32; 64], kernel: &Kernel) -> [Complex; LOW] {
+    // SAFETY: the caller made sure the processor has AVX2, all `banks::analysis` is compiled for.
+    unsafe { banks::analysis(folded, kernel) }
+}
+
+/// The synthesis bank's modulation of one slot, written in AVX2 instructions.
+///
+/// # Safety
+///
+/// The processor must have AVX2, as [`has_avx2`] checks.
+#[inline]
+pub(super) unsafe fn synthesis(slot: &[Complex; SUBBANDS], kernel: &Kernel, v: &mut [f32; PERIOD]) {
+    // SAFETY: the caller made sure the processor has AVX2, all `banks::synthesis` is compiled for.
+    unsafe { banks::synthesis(slot, kernel, v) }
+}
+
+/// Parametric stereo's mixing of one slot's lanes, written in AVX2 instructions.
+///
+/// # Safety
+///
+/// The processor must have AVX2, as [`has_avx2`] checks.
+#[inline]
+pub(super) unsafe fn ps_mix<const N: usize>(
+    from: &[[f32; N]; 8],
+    span: &[[f32; N]; 8],
+    t: f32,
+    signals: (&[Complex; N], &[Complex; N]),
+    out: [&mut [Complex; N]; 2],
+) {
+    // SAFETY: the caller made sure the processor has AVX2, all `stereo::mix` is compiled for.
+    unsafe { stereo::mix(from, span, t, signals, out) }
+}
+
+/// [`Decorrelator::slots_inlined`] with AVX2.
+///
+/// # Safety
+///
+/// The processor must have AVX2, as [`has_avx2`] checks.
+#[inline]
+pub(super) unsafe fn decorrelate(
+    d: &mut Decorrelator,
+    hybrid: &[[Complex; MAX_HYBRID]],
+    subbands: &[[Complex; SUBBANDS]],
+    out_hybrid: &mut [[Complex; MAX_HYBRID]],
+    out_subbands: &mut [[Complex; SUBBANDS]],
+) {
+    // SAFETY: the caller made sure the processor has AVX2, all `decorrelate_avx2` is compiled
+    // for.
+    unsafe { decorrelate_avx2(d, hybrid, subbands, out_hybrid, out_subbands) }
+}
+
+#[target_feature(enable = "avx2")]
+fn decorrelate_avx2(
+    d: &mut Decorrelator,
+    hybrid: &[[Complex; MAX_HYBRID]],
+    subbands: &[[Complex; SUBBANDS]],
+    out_hybrid: &mut [[Complex; MAX_HYBRID]],
+    out_subbands: &mut [[Complex; SUBBANDS]],
+) {
+    d.slots_inlined(hybrid, subbands, out_hybrid, out_subbands);
+}
+
+/// [`Decoder::spectra_on`] with AVX2.
+///
+/// # Safety
+///
+/// The processor must have AVX2, as [`has_avx2`] checks.
+#[inline]
+pub(super) unsafe fn spectra(decoder: &mut Decoder) {
+    // SAFETY: the caller made sure the processor has AVX2, all `spectra_avx2` is compiled for.
+    unsafe { spectra_avx2(decoder) }
+}
+
+#[target_feature(enable = "avx2")]
+fn spectra_avx2(decoder: &mut Decoder) {
+    decoder.spectra_on::<true>();
+}
+
+/// [`Decoder::synthesize_on`] with AVX2.
+///
+/// # Safety
+///
+/// The processor must have AVX2, as [`has_avx2`] checks.
+#[inline]
+pub(super) unsafe fn synthesize(decoder: &mut Decoder) {
+    // SAFETY: the caller made sure the processor has AVX2, all `synthesize_avx2` is compiled
+    // for.
+    unsafe { synthesize_avx2(decoder) }
+}
+
+#[target_feature(enable = "avx2")]
+fn synthesize_avx2(decoder: &mut Decoder) {
+    decoder.synthesize_on::<true>();
 }

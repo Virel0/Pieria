@@ -9,7 +9,7 @@ use crate::ics::{Channel, Rate};
 use crate::program::{Element, Program};
 use crate::sbr::{self, MAX_FILL, OUTPUT};
 use crate::spectrum::Noise;
-use crate::stereo::{MidSide, joint};
+use crate::stereo::{MidSide, joint, joint_inlined};
 use crate::synth::Synth;
 use coupling::Coupling;
 
@@ -265,26 +265,7 @@ impl Decoder {
         if self.coupling_changed() {
             return Err(self.refuse("a change of a program with coupling channels"));
         }
-        let rate = self.rate;
-        for slot in &self.layout {
-            let n = slot.element.channels();
-            let chans = self
-                .channels
-                .get_mut(slot.channel..slot.channel + n)
-                .unwrap_or_default();
-            for ch in chans.iter_mut() {
-                ch.dequantize(&rate, &mut self.noise);
-            }
-            if let ([left, right], Some(ms)) = (chans, self.mid_side.get(slot.pair)) {
-                joint(left, right, ms, &rate);
-            }
-        }
-        self.coupling_spectra();
-        self.couple_spectra(false);
-        for ch in &mut self.channels {
-            ch.tns.apply(&mut ch.spectrum, &ch.info, &rate);
-        }
-        self.couple_spectra(true);
+        crate::simd::spectra(self);
         if !self.spectra_bounded() {
             return Err(Error::Invalid {
                 at: 0,
@@ -299,14 +280,7 @@ impl Decoder {
         if self.signal == Signal::FirstFrame {
             self.decide()?;
         }
-        for ((ch, synth), out) in self
-            .channels
-            .iter()
-            .zip(&mut self.synth)
-            .zip(self.out.chunks_mut(FRAME))
-        {
-            synth.run(&ch.spectrum, ch.info.sequence, ch.info.shape, out);
-        }
+        crate::simd::synthesize(self);
         self.couple_outputs();
         if let Some(element) = &mut self.with_sbr {
             let fill = self
@@ -317,6 +291,64 @@ impl Decoder {
             element.frame(fill, &self.out, &mut self.sbr_out);
         }
         Ok(())
+    }
+
+    /// Every channel's spectrum from its values read: dequantized, joint stereo, coupling and
+    /// temporal noise shaping applied. Inlined into its caller: `crate::simd`'s twin where not
+    /// `WIDE`, as the decoder always ran it, and its copy for AVX2 where `WIDE`, with the steps
+    /// inlined so they are compiled for AVX2 too.
+    #[inline(always)]
+    pub(crate) fn spectra_on<const WIDE: bool>(&mut self) {
+        let rate = self.rate;
+        for slot in &self.layout {
+            let n = slot.element.channels();
+            let chans = self
+                .channels
+                .get_mut(slot.channel..slot.channel + n)
+                .unwrap_or_default();
+            for ch in chans.iter_mut() {
+                if WIDE {
+                    ch.dequantize_inlined(&rate, &mut self.noise);
+                } else {
+                    ch.dequantize(&rate, &mut self.noise);
+                }
+            }
+            if let ([left, right], Some(ms)) = (chans, self.mid_side.get(slot.pair)) {
+                if WIDE {
+                    joint_inlined(left, right, ms, &rate);
+                } else {
+                    joint(left, right, ms, &rate);
+                }
+            }
+        }
+        self.coupling_spectra();
+        self.couple_spectra(false);
+        for ch in &mut self.channels {
+            if WIDE {
+                ch.tns.apply_on::<true>(&mut ch.spectrum, &ch.info, &rate);
+            } else {
+                ch.tns.apply(&mut ch.spectrum, &ch.info, &rate);
+            }
+        }
+        self.couple_spectra(true);
+    }
+
+    /// Every channel's samples from its spectrum, inlined into its caller as
+    /// [`Decoder::spectra_on`] is.
+    #[inline(always)]
+    pub(crate) fn synthesize_on<const WIDE: bool>(&mut self) {
+        for ((ch, synth), out) in self
+            .channels
+            .iter()
+            .zip(&mut self.synth)
+            .zip(self.out.chunks_mut(FRAME))
+        {
+            if WIDE {
+                synth.run_on::<true>(&ch.spectrum, ch.info.sequence, ch.info.shape, out);
+            } else {
+                synth.run(&ch.spectrum, ch.info.sequence, ch.info.shape, out);
+            }
+        }
     }
 
     /// The block the last frame decoded gave (silence before the first).

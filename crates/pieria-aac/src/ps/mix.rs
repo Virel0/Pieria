@@ -21,6 +21,7 @@ mod maps;
 mod steps;
 
 use lanes::Ramp;
+pub(crate) use lanes::mix_twin;
 use maps::{Values, carry, grid, phase_bands, values};
 use steps::{apply, conj, envelopes, matrix, scale, smooth};
 
@@ -235,7 +236,11 @@ impl Stereo {
             subbands,
             ..
         } = &mut *work;
-        self.decorrelator.slots(bands, mono, decorrelated, subbands);
+        if WIDE {
+            crate::simd::decorrelate(&mut self.decorrelator, bands, mono, decorrelated, subbands);
+        } else {
+            self.decorrelator.slots(bands, mono, decorrelated, subbands);
+        }
         let signals = Signals {
             mono,
             bands,

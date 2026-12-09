@@ -1,9 +1,9 @@
-//! Runs pieria-aac's code compiled for wider instructions and its twin on any bytes and checks
-//! they agree, bit for bit: SBR's decode of frames cut from the data as the `sbr` target cuts
-//! them, for the element the first byte picks (one channel, a pair, or one channel given as two
-//! with parametric stereo) over cores of floats the bytes give; and the loops SBR keeps out of
-//! line, on 32-bit floats the bytes give. Where the processor lacks the instructions, only the
-//! twin runs. A NaN equals any NaN: which NaN an operation on two of them gives depends on the
+//! Runs pieria-aac's code for wider instructions and its twin on any bytes and checks they
+//! agree, bit for bit: SBR's decode of frames cut from the data as the `sbr` target cuts them,
+//! for the element the first byte picks (one channel, a pair, or one channel given as two with
+//! parametric stereo) over cores of floats the bytes give; the loops SBR keeps out of line, the
+//! filter banks' modulation of a slot and parametric stereo's mixing of one, on 32-bit floats
+//! the bytes give. Where the processor lacks the instructions, only the twin runs. A NaN equals any NaN: which NaN an operation on two of them gives depends on the
 //! order of its operands, which the compiler may swap.
 
 #![no_main]
@@ -77,6 +77,15 @@ fuzz_target!(|data: &[u8]| {
     }
     if let (Some(wide), twin) = twins::fold(&values) {
         assert!(same(&wide, &twin));
+    }
+    if let (Some(wide), twin) = twins::analysis(&values) {
+        assert!(same(&flat(&wide), &flat(&twin)));
+    }
+    if let (Some(wide), twin) = twins::synthesis(&values) {
+        assert!(same(&wide, &twin));
+    }
+    if let (Some(wide), twin) = twins::ps_mix(&values) {
+        assert!(same(&flat(&wide), &flat(&twin)));
     }
     let n = usize::from(pick % 64);
     if let (Some(wide), twin) = twins::whiten(values.get(..10 * n).unwrap_or(&values)) {

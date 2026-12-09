@@ -30,7 +30,7 @@ const HISTORY: usize = 512;
 /// Slots of subband samples a synthesis output slot draws on.
 const DEPTH: usize = 10;
 /// The synthesis modulation repeats, negated, every 128 taps.
-const PERIOD: usize = 128;
+pub(crate) const PERIOD: usize = 128;
 /// The points of the FFT each bank runs on.
 const POINTS: usize = 32;
 
@@ -73,7 +73,7 @@ fn rotate(re: f32, im: f32, (c, s): (f32, f32)) -> (f32, f32) {
 }
 
 /// Cosines and sines of one angle per FFT point.
-type Turns = [[f32; POINTS]; 2];
+pub(crate) type Turns = [[f32; POINTS]; 2];
 
 /// The cos and sin of `angle(j)` for each point j.
 fn turns(angle: impl Fn(usize) -> f64) -> Turns {
@@ -122,6 +122,8 @@ pub struct Analysis {
     order: [u8; POINTS],
     /// The FFT of 32 points.
     fft: Fft,
+    /// The turns laid out for `crate::simd`'s AVX2 copy of [`Analysis::modulate`].
+    kernel: Kernel,
     /// The last `HISTORY` core samples, then the frame's.
     samples: Vec<f32>,
 }
@@ -165,6 +167,7 @@ impl Analysis {
         });
         Self {
             backwards,
+            kernel: Kernel::new(&pre, &order, &post),
             pre,
             post,
             order,
@@ -198,8 +201,22 @@ impl Analysis {
                 .get(newest + 1 - TAPS..=newest)
                 .unwrap_or_default();
             let folded = fold::<WIDE>(&self.backwards, span);
-            self.modulate(&folded, slot);
+            match WIDE.then(|| crate::simd::analysis(&folded, &self.kernel)) {
+                Some(Some(wide)) => *slot = wide,
+                _ => self.modulate(&folded, slot),
+            }
         }
+    }
+
+    /// The slot [`Analysis::modulate`] gives from `folded`, and the one `crate::simd`'s AVX2
+    /// copy gives where the processor has it: for `crate::twins`.
+    pub(crate) fn modulations(
+        &self,
+        folded: &[f32; 64],
+    ) -> (Option<[Complex; LOW]>, [Complex; LOW]) {
+        let mut twin = [Complex::default(); LOW];
+        self.modulate(folded, &mut twin);
+        (crate::simd::analysis(folded, &self.kernel), twin)
     }
 
     /// One slot's subbands from its 64 folded sums.
@@ -284,6 +301,8 @@ pub struct Synthesis {
     order: [u8; POINTS],
     /// The FFT of 32 points.
     fft: Fft,
+    /// The turns laid out for `crate::simd`'s AVX2 copy of [`modulate`].
+    kernel: Kernel,
     /// Each of the last `DEPTH` slots' modulated sums, m < 128, in a ring.
     past: Vec<[f32; PERIOD]>,
     /// Where in `past` the newest is.
@@ -318,6 +337,7 @@ impl Synthesis {
         let post = turns(|k| pi * (4.0 * k as f64 + 1.0) / 256.0);
         Self {
             window,
+            kernel: Kernel::new(&pre, &order, &post),
             pre,
             post,
             order,
@@ -342,7 +362,9 @@ impl Synthesis {
     ) {
         for (slot, samples) in slots.iter().zip(out.chunks_mut(SUBBANDS)) {
             self.newest = (self.newest + DEPTH - 1) % DEPTH;
-            if let Some(newest) = self.past.get_mut(self.newest) {
+            if let Some(newest) = self.past.get_mut(self.newest)
+                && !(WIDE && crate::simd::synthesis(slot, &self.kernel, newest))
+            {
                 let turns = (&self.pre, &self.post);
                 modulate(&self.fft, turns, &self.order, slot, newest);
             }
@@ -350,6 +372,25 @@ impl Synthesis {
                 *y = *v;
             }
         }
+    }
+
+    /// The sums [`modulate`] gives from `slot`, and the ones `crate::simd`'s AVX2 copy gives
+    /// where the processor has it: for `crate::twins`.
+    pub(crate) fn modulations(
+        &self,
+        slot: &[Complex; SUBBANDS],
+    ) -> (Option<[f32; PERIOD]>, [f32; PERIOD]) {
+        let mut twin = [0.0; PERIOD];
+        modulate(
+            &self.fft,
+            (&self.pre, &self.post),
+            &self.order,
+            slot,
+            &mut twin,
+        );
+        let mut wide = [0.0; PERIOD];
+        let ran = crate::simd::synthesis(slot, &self.kernel, &mut wide);
+        (ran.then_some(wide), twin)
     }
 
     /// One slot's samples: each of the last `DEPTH` slots' sums, from the newest, times its
@@ -432,6 +473,12 @@ fn modulate(
         (*l1, *h1) = (*pi, -pr);
     }
 }
+
+mod wide;
+
+pub(crate) use wide::Kernel;
+#[cfg(target_arch = "x86_64")]
+pub(crate) use wide::Lanes8;
 
 #[cfg(test)]
 mod before;
