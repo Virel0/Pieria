@@ -45,6 +45,24 @@ pub(crate) fn picture(
 /// The sample aspect ratio an `aspect_ratio_idc` names (table E-1 in both specifications), or
 /// the one given after `Extended_SAR`; None for unspecified or reserved.
 fn aspect_ratio(r: &mut BitReader<'_>) -> Result<Option<AspectRatio>, Error> {
+    let idc = byte(r)?;
+    let (w, h) = if idc == EXTENDED_SAR {
+        (
+            u16::try_from(r.read_bits(16)?).unwrap_or(0),
+            u16::try_from(r.read_bits(16)?).unwrap_or(0),
+        )
+    } else {
+        (0, 0)
+    };
+    Ok(sample_aspect_ratio(idc, w, h))
+}
+
+/// `aspect_ratio_idc`'s value for a ratio given as `sar_width` and `sar_height`.
+pub(crate) const EXTENDED_SAR: u8 = 255;
+
+/// The sample aspect ratio `aspect_ratio_idc` names, with `sar_width` and `sar_height` for
+/// `Extended_SAR`; None for unspecified, reserved, or a ratio with a zero in it.
+pub(crate) fn sample_aspect_ratio(idc: u8, sar_width: u16, sar_height: u16) -> Option<AspectRatio> {
     const TABLE: [(u16, u16); 16] = [
         (1, 1),
         (12, 11),
@@ -63,14 +81,10 @@ fn aspect_ratio(r: &mut BitReader<'_>) -> Result<Option<AspectRatio>, Error> {
         (3, 2),
         (2, 1),
     ];
-    Ok(match byte(r)? {
-        255 => {
-            let w = u16::try_from(r.read_bits(16)?).unwrap_or(0);
-            let h = u16::try_from(r.read_bits(16)?).unwrap_or(0);
-            (w != 0 && h != 0).then_some((w, h))
-        }
+    match idc {
+        EXTENDED_SAR => (sar_width != 0 && sar_height != 0).then_some((sar_width, sar_height)),
         idc => TABLE.get(usize::from(idc).wrapping_sub(1)).copied(),
-    })
+    }
 }
 
 #[cfg(test)]
