@@ -25,6 +25,7 @@ pieria-downmix = { path = "../crates/pieria-downmix" }
 pieria-dts = { path = "../crates/pieria-dts" }
 pieria-flac = { path = "../crates/pieria-flac" }
 pieria-fmp4 = { path = "../crates/pieria-fmp4" }
+pieria-gpu = { path = "../crates/pieria-gpu" }
 pieria-headers = { path = "../crates/pieria-headers" }
 pieria-inflate = { path = "../crates/pieria-inflate" }
 pieria-loudness = { path = "../crates/pieria-loudness" }
@@ -236,6 +237,13 @@ bench = false
 [[bin]]
 name = "flac_encode"
 path = "fuzz_targets/flac_encode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gpu"
+path = "fuzz_targets/gpu.rs"
 test = false
 doc = false
 bench = false

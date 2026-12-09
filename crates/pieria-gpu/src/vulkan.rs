@@ -1,0 +1,267 @@
+//! The only code that calls Vulkan, behind [`Driver`]'s safe questions. Each `unsafe` block says
+//! which of Vulkan's valid-usage rules the call meets; the rules hold for any answer a driver
+//! gives, so nothing a driver returns can make a later call invalid. Counts a driver returns are
+//! bounded by [`Limits`] before anything is allocated for them.
+//!
+//! Nothing here creates a logical device or does work on a GPU: it only asks the loader and the
+//! drivers what they offer.
+
+mod codec;
+mod video;
+
+use std::ffi::{CStr, c_void};
+use std::ptr;
+
+use ash::vk;
+use pieria_core::Limits;
+
+use crate::driver::{DeviceAnswer, DriverAnswer, Failure};
+use crate::names;
+
+const VIDEO_QUEUE: &str = "VK_KHR_video_queue";
+const DRIVER_PROPERTIES: &str = "VK_KHR_driver_properties";
+const PCI_BUS_INFO: &str = "VK_EXT_pci_bus_info";
+
+/// What opening Vulkan came to.
+pub(crate) enum Opened {
+    /// The loader answered; the devices are listed.
+    Ready(Box<Vulkan>),
+    /// No Vulkan library could be loaded.
+    NoLibrary,
+    /// The loader offers only Vulkan 1.0.
+    LoaderTooOld,
+    /// The loader (of this version, if it said) couldn't create an instance: this result.
+    NoDriver(Option<u32>, i32),
+    /// Listing the devices failed (the loader's version is given).
+    Failed(u32, Failure),
+}
+
+/// An open Vulkan instance and the devices it lists.
+pub(crate) struct Vulkan {
+    loader_version: u32,
+    devices: Vec<PhysicalDevice>,
+    video: Option<ash::khr::video_queue::Instance>,
+    instance: ash::Instance,
+    // Keeps the loader library loaded while `instance` is used; dropped after it.
+    _entry: ash::Entry,
+    limits: Limits,
+}
+
+struct PhysicalDevice {
+    handle: vk::PhysicalDevice,
+    properties: vk::PhysicalDeviceProperties,
+    extensions: Vec<String>,
+}
+
+/// Loads the system's Vulkan library, creates an instance and lists its devices.
+pub(crate) fn open(limits: &Limits) -> Opened {
+    // SAFETY: loading the Vulkan loader runs its initialisers, as in any Vulkan program. ash
+    // loads it only by its standard file names and checks it exports vkGetInstanceProcAddr,
+    // from which every other function is looked up.
+    let Ok(entry) = (unsafe { ash::Entry::load() }) else {
+        return Opened::NoLibrary;
+    };
+    // SAFETY: vkEnumerateInstanceVersion is a global command; its only parameter is the
+    // out-pointer ash passes, and ash treats a loader without it as Vulkan 1.0.
+    let version = match unsafe { entry.try_enumerate_instance_version() } {
+        Ok(Some(version)) if version >= vk::API_VERSION_1_1 => version,
+        Ok(_) => return Opened::LoaderTooOld,
+        Err(e) => return Opened::NoDriver(None, e.as_raw()),
+    };
+    let app = vk::ApplicationInfo::default()
+        .engine_name(c"Pieria")
+        .api_version(vk::API_VERSION_1_3);
+    let info = vk::InstanceCreateInfo::default().application_info(&app);
+    // SAFETY: `info` is a valid VkInstanceCreateInfo: its sType is set, it enables no layers or
+    // extensions, and its application info names Vulkan 1.3: at least 1.0, as required, and a
+    // 1.1 or later loader accepts any version. No allocator is passed.
+    let instance = match unsafe { entry.create_instance(&info, None) } {
+        Ok(instance) => instance,
+        Err(e) => return Opened::NoDriver(Some(version), e.as_raw()),
+    };
+    let video = video::functions(&entry, &instance);
+    let mut vulkan = Vulkan {
+        loader_version: version,
+        devices: Vec::new(),
+        video,
+        instance,
+        _entry: entry,
+        limits: *limits,
+    };
+    match vulkan.list_devices() {
+        Ok(devices) => {
+            vulkan.devices = devices;
+            Opened::Ready(Box::new(vulkan))
+        }
+        Err(e) => Opened::Failed(version, e),
+    }
+}
+
+impl Drop for Vulkan {
+    fn drop(&mut self) {
+        // SAFETY: nothing was created from the instance (physical devices aren't created or
+        // destroyed), so no child object outlives it, as vkDestroyInstance requires, and it
+        // isn't used again. No allocator was passed at creation.
+        unsafe { self.instance.destroy_instance(None) };
+    }
+}
+
+impl Vulkan {
+    /// The loader's Vulkan version.
+    pub(crate) fn loader_version(&self) -> u32 {
+        self.loader_version
+    }
+
+    fn list_devices(&self) -> Result<Vec<PhysicalDevice>, Failure> {
+        let enumerate = self.instance.fp_v1_0().enumerate_physical_devices;
+        let handle = self.instance.handle();
+        let handles = two_calls(&self.limits, vk::PhysicalDevice::null(), |count, out| {
+            // SAFETY: a valid instance; `count` points to a u32, and `out` is null or points to
+            // `*count` elements (VUID-vkEnumeratePhysicalDevices-pPhysicalDevices-parameter).
+            unsafe { enumerate(handle, count, out) }
+        })?;
+        handles
+            .into_iter()
+            .map(|handle| {
+                // SAFETY: `handle` was just listed by this instance.
+                let properties = unsafe { self.instance.get_physical_device_properties(handle) };
+                let extensions = self.extensions_of(handle)?;
+                Ok(PhysicalDevice {
+                    handle,
+                    properties,
+                    extensions,
+                })
+            })
+            .collect()
+    }
+
+    fn extensions_of(&self, device: vk::PhysicalDevice) -> Result<Vec<String>, Failure> {
+        let enumerate = self
+            .instance
+            .fp_v1_0()
+            .enumerate_device_extension_properties;
+        let found = two_calls(
+            &self.limits,
+            vk::ExtensionProperties::default(),
+            |count, out| {
+                // SAFETY: a device of this instance; no layer name (null); `count` points to a u32
+                // and `out` is null or points to `*count` elements.
+                unsafe { enumerate(device, ptr::null(), count, out) }
+            },
+        )?;
+        Ok(found
+            .iter()
+            .map(|e| names::text(&e.extension_name))
+            .collect())
+    }
+
+    fn device(&self, index: usize) -> Option<&PhysicalDevice> {
+        self.devices.get(index)
+    }
+}
+
+impl PhysicalDevice {
+    fn has(&self, extension: &str) -> bool {
+        self.extensions.iter().any(|e| e == extension)
+    }
+
+    /// Whether Vulkan 1.1's physical-device queries may be used on it: the instance is 1.1 or
+    /// later, and so must the device be.
+    fn is_1_1(&self) -> bool {
+        self.properties.api_version >= vk::API_VERSION_1_1
+    }
+
+    fn answer(&self, instance: &ash::Instance) -> DeviceAnswer {
+        let p = &self.properties;
+        let mut answer = DeviceAnswer {
+            name: names::text(&p.device_name),
+            vendor_id: p.vendor_id,
+            device_id: p.device_id,
+            kind: p.device_type.as_raw(),
+            api_version: p.api_version,
+            driver_version: p.driver_version,
+            driver: None,
+            pci: None,
+        };
+        if !self.is_1_1() {
+            return answer;
+        }
+        let want_driver = p.api_version >= vk::API_VERSION_1_2 || self.has(DRIVER_PROPERTIES);
+        let want_pci = self.has(PCI_BUS_INFO);
+        let mut driver = vk::PhysicalDeviceDriverProperties::default();
+        let mut pci = vk::PhysicalDevicePCIBusInfoPropertiesEXT::default();
+        let mut properties = vk::PhysicalDeviceProperties2::default();
+        if want_driver {
+            driver.p_next = properties.p_next;
+            properties.p_next = ptr::from_mut(&mut driver).cast::<c_void>();
+        }
+        if want_pci {
+            pci.p_next = properties.p_next;
+            properties.p_next = ptr::from_mut(&mut pci).cast::<c_void>();
+        }
+        // SAFETY: the device is Vulkan 1.1 or later, so vkGetPhysicalDeviceProperties2 may be
+        // used on it. Each chained structure has its sType set and is defined by core Vulkan 1.2
+        // or an extension the device lists (VUID-VkPhysicalDeviceProperties2-pNext-pNext), and
+        // all of them live until the call returns.
+        unsafe { instance.get_physical_device_properties2(self.handle, &mut properties) };
+        if want_driver {
+            answer.driver = Some(DriverAnswer {
+                id: driver.driver_id.as_raw(),
+                name: names::text(&driver.driver_name),
+                info: names::text(&driver.driver_info),
+            });
+        }
+        if want_pci {
+            answer.pci = Some([
+                pci.pci_domain,
+                pci.pci_bus,
+                pci.pci_device,
+                pci.pci_function,
+            ]);
+        }
+        answer
+    }
+}
+
+/// Vulkan's two-call idiom: asks how many items there are, allocates room for them within
+/// `limits`, and asks again for the items. `call` gets a count and a buffer pointer that is
+/// either null or points to that many elements; it returns the call's result. A driver that
+/// reports more items the second time gets `VK_INCOMPLETE` and its first count's worth.
+fn two_calls<T: Clone>(
+    limits: &Limits,
+    blank: T,
+    mut call: impl FnMut(&mut u32, *mut T) -> vk::Result,
+) -> Result<Vec<T>, Failure> {
+    let mut count = 0;
+    check(call(&mut count, ptr::null_mut()))?;
+    let room = bounded::<T>(count, limits)?;
+    let mut items = vec![blank; room];
+    let mut written = u32::try_from(items.len()).unwrap_or(0);
+    check(call(&mut written, items.as_mut_ptr()))?;
+    items.truncate(usize::try_from(written).unwrap_or(0));
+    Ok(items)
+}
+
+/// `count` items of `T` as a length to allocate, within `limits`.
+fn bounded<T>(count: u32, limits: &Limits) -> Result<usize, Failure> {
+    let count = limits.elements(u64::from(count), 0)?;
+    let bytes = (count as u64).saturating_mul(size_of::<T>() as u64);
+    limits.allocation(bytes, 0)?;
+    Ok(count)
+}
+
+fn check(result: vk::Result) -> Result<(), Failure> {
+    match result {
+        vk::Result::SUCCESS | vk::Result::INCOMPLETE => Ok(()),
+        e => Err(Failure::Vulkan(e.as_raw())),
+    }
+}
+
+/// Whether the loader found the named instance-level function.
+fn has_function(entry: &ash::Entry, instance: &ash::Instance, name: &CStr) -> bool {
+    // SAFETY: a valid instance and a NUL-terminated name (vkGetInstanceProcAddr's rules).
+    unsafe { entry.get_instance_proc_addr(instance.handle(), name.as_ptr()) }.is_some()
+}
+
+#[cfg(test)]
+mod tests;

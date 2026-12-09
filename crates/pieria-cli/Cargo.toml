@@ -20,6 +20,7 @@ pieria-compress = { path = "../pieria-compress" }
 pieria-core = { path = "../pieria-core" }
 pieria-downmix = { path = "../pieria-downmix" }
 pieria-fmp4 = { path = "../pieria-fmp4" }
+pieria-gpu = { path = "../pieria-gpu", features = ["serde"] }
 pieria-loudness = { path = "../pieria-loudness" }
 pieria-mkv = { path = "../pieria-mkv" }
 pieria-mp3 = { path = "../pieria-mp3" }
