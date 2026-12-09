@@ -1,0 +1,268 @@
+//! Encoding H.264 through Vulkan Video: choosing a device whose encoder takes the settings,
+//! creating a logical device with a video encode queue and a transfer queue, the video session
+//! and its parameters, all freed when the encoder is dropped whatever stopped it.
+
+mod memory;
+mod params;
+mod probe;
+mod session;
+
+use std::marker::PhantomData;
+
+use ash::vk;
+
+use self::probe::Candidate;
+use super::Vulkan;
+use crate::encode::{EncodeError, ParameterSets, Plan, Settings};
+
+/// The H.264 profile Pieria encodes: High, 4:2:0, 8-bit, with a tuning mode; the same chain of
+/// structures is given to every call that names the profile, as Vulkan requires.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Profile {
+    tuning: vk::VideoEncodeTuningModeKHR,
+}
+
+impl Profile {
+    /// Calls `f` with the profile and a list holding it, valid during the call.
+    fn with<R>(
+        self,
+        f: impl FnOnce(&vk::VideoProfileInfoKHR<'_>, &vk::VideoProfileListInfoKHR<'_>) -> R,
+    ) -> R {
+        let high_quality = self.tuning == vk::VideoEncodeTuningModeKHR::HIGH_QUALITY;
+        let usage = vk::VideoEncodeUsageInfoKHR::default()
+            .video_usage_hints(if high_quality {
+                vk::VideoEncodeUsageFlagsKHR::TRANSCODING
+            } else {
+                vk::VideoEncodeUsageFlagsKHR::DEFAULT
+            })
+            .tuning_mode(self.tuning);
+        let h264 = vk::VideoEncodeH264ProfileInfoKHR {
+            p_next: std::ptr::from_ref(&usage).cast(),
+            std_profile_idc: vk::native::StdVideoH264ProfileIdc_STD_VIDEO_H264_PROFILE_IDC_HIGH,
+            ..Default::default()
+        };
+        let info = vk::VideoProfileInfoKHR {
+            p_next: std::ptr::from_ref(&h264).cast(),
+            video_codec_operation: vk::VideoCodecOperationFlagsKHR::ENCODE_H264,
+            chroma_subsampling: vk::VideoChromaSubsamplingFlagsKHR::TYPE_420,
+            luma_bit_depth: vk::VideoComponentBitDepthFlagsKHR::TYPE_8,
+            chroma_bit_depth: vk::VideoComponentBitDepthFlagsKHR::TYPE_8,
+            ..Default::default()
+        };
+        let list = vk::VideoProfileListInfoKHR::default().profiles(std::slice::from_ref(&info));
+        f(&info, &list)
+    }
+
+    /// The tuning mode's name in the summary.
+    pub(crate) fn tuning(self) -> &'static str {
+        if self.tuning == vk::VideoEncodeTuningModeKHR::HIGH_QUALITY {
+            "high-quality"
+        } else {
+            "default"
+        }
+    }
+}
+
+/// The picture format Pieria uploads and keeps references in: NV12's layout, a luma plane and
+/// an interleaved chroma plane at half size.
+const NV12: vk::Format = vk::Format::G8_B8R8_2PLANE_420_UNORM;
+
+/// Something the encoder created, destroyed when it's dropped.
+#[derive(Clone, Copy)]
+enum Owned {
+    Memory(vk::DeviceMemory),
+    Session(vk::VideoSessionKHR),
+    Parameters(vk::VideoSessionParametersKHR),
+}
+
+/// An H.264 encoder on one device, with its own logical device, video session and parameters.
+pub(crate) struct Encoder<'v> {
+    device: ash::Device,
+    video: ash::khr::video_queue::Device,
+    encode: ash::khr::video_encode_queue::Device,
+    /// What was created, in order; destroyed in reverse.
+    owned: Vec<Owned>,
+    /// The family of the queue that encodes.
+    encode_family: u32,
+    memory: vk::PhysicalDeviceMemoryProperties,
+    profile: Profile,
+    plan: Plan,
+    name: String,
+    session: vk::VideoSessionKHR,
+    parameters: vk::VideoSessionParametersKHR,
+    parameter_sets: Option<ParameterSets>,
+    overridden: bool,
+    _instance: PhantomData<&'v Vulkan>,
+}
+
+/// Device extensions an encoder needs.
+const EXTENSIONS: [&std::ffi::CStr; 3] = [
+    c"VK_KHR_video_queue",
+    c"VK_KHR_video_encode_queue",
+    c"VK_KHR_video_encode_h264",
+];
+
+/// Opens an encoder for `settings` on `device`, or on the first device that takes them.
+pub(crate) fn open<'v>(
+    vulkan: &'v Vulkan,
+    device: Option<usize>,
+    settings: &Settings,
+) -> Result<Encoder<'v>, EncodeError> {
+    let mut why = EncodeError::Unsupported("Vulkan lists no device".to_owned());
+    let devices: Vec<usize> = match device {
+        Some(index) if index < vulkan.devices.len() => vec![index],
+        Some(_) => {
+            return Err(EncodeError::Unsupported(
+                "there's no device of that number".to_owned(),
+            ));
+        }
+        None => (0..vulkan.devices.len()).collect(),
+    };
+    // The reason given is the first from a device that encodes H.264 at all, as it says what
+    // to change; failing that, the last device's.
+    let mut specific = false;
+    for index in devices {
+        match probe::candidate(vulkan, index, settings) {
+            Ok(candidate) => return Encoder::new(vulkan, candidate),
+            Err(e @ EncodeError::Unsupported(_)) if !specific => {
+                specific = probe::encodes_h264(vulkan, index);
+                why = e;
+            }
+            Err(EncodeError::Unsupported(_)) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(why)
+}
+
+impl<'v> Encoder<'v> {
+    fn new(vulkan: &'v Vulkan, candidate: Candidate) -> Result<Self, EncodeError> {
+        let device = create_device(vulkan, &candidate)?;
+        let video = ash::khr::video_queue::Device::new(&vulkan.instance, &device);
+        let encode = ash::khr::video_encode_queue::Device::new(&vulkan.instance, &device);
+        // From here the device is owned by `encoder`, whose Drop frees it on any return.
+        let mut encoder = Encoder {
+            device,
+            video,
+            encode,
+            owned: Vec::new(),
+            encode_family: candidate.families.0,
+            memory: candidate.memory,
+            profile: candidate.profile,
+            plan: candidate.plan,
+            name: candidate.name,
+            session: vk::VideoSessionKHR::null(),
+            parameters: vk::VideoSessionParametersKHR::null(),
+            parameter_sets: None,
+            overridden: false,
+            _instance: PhantomData,
+        };
+        encoder.create_session(&candidate.std_header)?;
+        encoder.create_parameters()?;
+        Ok(encoder)
+    }
+
+    /// The device's name.
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The plan the encoder carries out.
+    pub(crate) fn plan(&self) -> &Plan {
+        &self.plan
+    }
+
+    /// The profile, for its tuning mode.
+    pub(crate) fn profile(&self) -> Profile {
+        self.profile
+    }
+
+    /// The parameter sets the driver wrote, and whether it changed any field Pieria set.
+    pub(crate) fn parameter_sets(&self) -> (Option<&ParameterSets>, bool) {
+        (self.parameter_sets.as_ref(), self.overridden)
+    }
+
+    fn own(&mut self, owned: Owned) {
+        self.owned.push(owned);
+    }
+}
+
+impl Drop for Encoder<'_> {
+    fn drop(&mut self) {
+        let d = &self.device;
+        // SAFETY: waiting for the device to go idle has no valid-usage rule beyond a valid
+        // device, and makes every submission finish, so nothing destroyed below is in use
+        // (VUID-vkDestroyBuffer-buffer-00922 and the like). A failure (a lost device) leaves
+        // nothing running either.
+        let _ = unsafe { d.device_wait_idle() };
+        for owned in self.owned.iter().rev() {
+            // SAFETY: each handle was created from this device, is destroyed once, after
+            // everything created from it (views before images, parameters before sessions,
+            // sessions before their memory, as the list is reversed), and with no allocator, as
+            // it was created. Memory may be freed while bound to an image or buffer that isn't
+            // used again.
+            unsafe {
+                match *owned {
+                    Owned::Memory(h) => d.free_memory(h, None),
+                    Owned::Session(h) => {
+                        (self.video.fp().destroy_video_session_khr)(d.handle(), h, std::ptr::null())
+                    }
+                    Owned::Parameters(h) => (self.video.fp().destroy_video_session_parameters_khr)(
+                        d.handle(),
+                        h,
+                        std::ptr::null(),
+                    ),
+                }
+            }
+        }
+        // SAFETY: every object created from the device was destroyed above
+        // (VUID-vkDestroyDevice-device-05137), and its queues are idle.
+        unsafe { d.destroy_device(None) };
+    }
+}
+
+/// Creates the logical device: one encode queue and one transfer queue, the video extensions,
+/// and synchronization2 (core in Vulkan 1.3, which the candidate's device is).
+fn create_device(vulkan: &Vulkan, candidate: &Candidate) -> Result<ash::Device, EncodeError> {
+    let (encode_family, transfer_family) = candidate.families;
+    let priority = [1.0f32];
+    let mut queue_infos = vec![
+        vk::DeviceQueueCreateInfo::default()
+            .queue_family_index(encode_family)
+            .queue_priorities(&priority),
+    ];
+    if transfer_family != encode_family {
+        queue_infos.push(
+            vk::DeviceQueueCreateInfo::default()
+                .queue_family_index(transfer_family)
+                .queue_priorities(&priority),
+        );
+    }
+    let extensions = EXTENSIONS.map(std::ffi::CStr::as_ptr);
+    let mut vulkan_13 = vk::PhysicalDeviceVulkan13Features::default().synchronization2(true);
+    let info = vk::DeviceCreateInfo::default()
+        .queue_create_infos(&queue_infos)
+        .enabled_extension_names(&extensions)
+        .push_next(&mut vulkan_13);
+    // SAFETY: the physical device belongs to this instance and is Vulkan 1.3, so
+    // VkPhysicalDeviceVulkan13Features may be chained, and it reported synchronization2 (the
+    // one feature enabled). Each queue family index is one it listed with at least one queue,
+    // each named once with one queue (VUID-VkDeviceCreateInfo-queueFamilyIndex-02802). Every
+    // extension is one it lists, and VK_KHR_video_encode_queue's and
+    // VK_KHR_video_encode_h264's dependencies (video_queue, synchronization2) are enabled.
+    let device = unsafe {
+        vulkan
+            .instance
+            .create_device(candidate.handle, &info, None)
+            .map_err(|e| EncodeError::Vulkan("vkCreateDevice", e.as_raw()))?
+    };
+    if let Err(e) = probe::device_functions(vulkan, &device) {
+        // SAFETY: nothing was created from the device yet.
+        unsafe { device.destroy_device(None) };
+        return Err(e);
+    }
+    Ok(device)
+}
+
+#[cfg(test)]
+mod tests;

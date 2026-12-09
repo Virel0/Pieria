@@ -10,8 +10,8 @@
 //! module behind the safe [`Driver`] questions, which tests and fuzzing answer with made-up
 //! values.
 //!
-//! [`encode`] plans encoding on a GPU from a driver's answers, a segment at a time, and checks
-//! what the driver writes.
+//! [`Gpu::h264_encoder`] opens an H.264 encoder on a device through Vulkan Video; [`encode`]
+//! plans it from the driver's answers, a segment at a time, and checks what the driver writes.
 
 #![deny(unsafe_code)]
 
@@ -31,6 +31,8 @@ pub use driver::{
 };
 pub use query::report;
 pub use report::{Capabilities, Device, DriverInfo, Encode, Operation, Profile, SCHEMA, Status};
+
+use encode::{EncodeError, ParameterSets, Plan, Settings};
 
 /// Asks the system's Vulkan loader for every device and its video codec operations, within
 /// `limits`.
@@ -69,5 +71,58 @@ pub fn capabilities(limits: &Limits) -> Capabilities {
                 ..answer(status, detail, Some(vulkan.loader_version()))
             }
         }
+    }
+}
+
+/// The system's Vulkan instance, opened to do work on a GPU.
+pub struct Gpu(Box<vulkan::Vulkan>);
+
+impl Gpu {
+    /// Loads the system's Vulkan library and lists its devices, within `limits`.
+    pub fn open(limits: &Limits) -> Result<Self, EncodeError> {
+        match vulkan::open(limits) {
+            vulkan::Opened::Ready(vulkan) if vulkan.device_count() > 0 => Ok(Self(vulkan)),
+            vulkan::Opened::Ready(_) => Err(EncodeError::NoVulkan(Status::NoDevices)),
+            vulkan::Opened::NoLibrary => Err(EncodeError::NoVulkan(Status::NoLibrary)),
+            vulkan::Opened::LoaderTooOld => Err(EncodeError::NoVulkan(Status::LoaderTooOld)),
+            vulkan::Opened::NoDriver(..) => Err(EncodeError::NoVulkan(Status::NoDriver)),
+            vulkan::Opened::Failed(..) => Err(EncodeError::NoVulkan(Status::Failed)),
+        }
+    }
+
+    /// Opens an H.264 encoder for `settings` on the device numbered `device` (in the order
+    /// `pieria gpu` lists them), or on the first device that takes them.
+    pub fn h264_encoder(
+        &self,
+        device: Option<usize>,
+        settings: &Settings,
+    ) -> Result<H264Encoder<'_>, EncodeError> {
+        vulkan::encoder::open(&self.0, device, settings).map(H264Encoder)
+    }
+}
+
+/// An H.264 encoder on one GPU: its device, video session and parameters.
+pub struct H264Encoder<'a>(vulkan::encoder::Encoder<'a>);
+
+impl H264Encoder<'_> {
+    /// The device's name.
+    pub fn device_name(&self) -> &str {
+        self.0.name()
+    }
+
+    /// The plan the encoder carries out.
+    pub fn plan(&self) -> &Plan {
+        self.0.plan()
+    }
+
+    /// The driver's tuning mode: `high-quality` where it took that one, else `default`.
+    pub fn tuning(&self) -> &'static str {
+        self.0.profile().tuning()
+    }
+
+    /// The parameter sets every segment starts with, as the driver wrote them, and whether it
+    /// changed any field Pieria gave it.
+    pub fn parameter_sets(&self) -> (Option<&ParameterSets>, bool) {
+        self.0.parameter_sets()
     }
 }
