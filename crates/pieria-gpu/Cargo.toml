@@ -1,0 +1,24 @@
+[package]
+name = "pieria-gpu"
+description = "The GPUs Pieria can use: each Vulkan device and the video codec operations its driver offers."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Vulkan bindings, loading the system's Vulkan library at run time
+# (docs/decisions/vulkan-bindings.md).
+ash = { version = "=0.38.0", default-features = false, features = ["loaded"] }
+pieria-core = { path = "../pieria-core" }
+serde = { version = "=1.0.230", features = ["derive"], optional = true }
+
+[features]
+# Serialize and Deserialize on the report's types, for the command line's JSON and for hosts
+# that read it.
+serde = ["dep:serde"]
+
+[lints]
+workspace = true

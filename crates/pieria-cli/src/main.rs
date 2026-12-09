@@ -10,7 +10,8 @@
 //! FILE [STREAM]` measures an audio stream's loudness (see [`loudness`]). `pieria convert FILE
 //! OUT --to alac` writes the first audio stream as ALAC in an M4A file (see [`convert`]), and
 //! `--to eac3` or `--to ac3` an audio stream as E-AC-3 or AC-3, raw or in MP4 (see [`encode`]),
-//! and `--to mp3` the first audio stream as an MP3 file (see [`mp3`]).
+//! and `--to mp3` the first audio stream as an MP3 file (see [`mp3`]). `pieria gpu` describes the
+//! machine's GPUs and their video codec operations (see [`gpu`]), with exit statuses of its own.
 //!
 //! Without `--threads`, `loudness`, `silence` and `convert` decode and encode on as many threads
 //! as the machine has cores free when they start (`Threads::free`), so a job takes every core of
@@ -38,6 +39,7 @@
 mod convert;
 mod encode;
 mod fonts;
+mod gpu;
 mod loudness;
 mod m4a;
 mod mp3;
@@ -70,6 +72,7 @@ const USAGE: &str = "usage: pieria probe FILE
                     [--threads N]
        pieria remux FILE DIR --audio N --starts NS,NS,... [--from SEGMENT] [--format ts]
                     [--offset-ms MS]
+       pieria gpu
        pieria --version
 ";
 
@@ -124,6 +127,7 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
             let options = remux::options(rest).ok_or(Failure::new(2, USAGE.trim_end()))?;
             remux::remux(&options)
         }
+        [command] if command == "gpu" => gpu::run(),
         [flag] if flag == "--version" => {
             write_out(|out| writeln!(out, "pieria {}", env!("CARGO_PKG_VERSION")))
         }
