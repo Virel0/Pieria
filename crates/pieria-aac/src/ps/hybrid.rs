@@ -110,6 +110,9 @@ pub struct Hybrid {
     /// Each hybrid band's subband and its taps, for slot offsets 6 down to -6: tap n weighs
     /// the subband `REACH - n` slots before the slot made.
     filters: [(usize, [Complex; TAPS]); MAX_HYBRID],
+    /// The same taps a list per tap: each tap's real parts for every band, then its imaginary
+    /// parts, for the compiler to run the bands side by side.
+    taps: [[[f32; MAX_HYBRID]; 2]; TAPS],
 }
 
 impl Hybrid {
@@ -155,7 +158,19 @@ impl Hybrid {
                 }
             }
         }
-        Self { split, filters }
+        let mut taps = [[[0.0; MAX_HYBRID]; 2]; TAPS];
+        for (j, (_, filter)) in filters.iter().enumerate() {
+            for ([re, im], tap) in taps.iter_mut().zip(filter) {
+                if let (Some(r), Some(i)) = (re.get_mut(j), im.get_mut(j)) {
+                    (*r, *i) = (tap.re, tap.im);
+                }
+            }
+        }
+        Self {
+            split,
+            filters,
+            taps,
+        }
     }
 
     /// The split these filters make.
@@ -167,16 +182,57 @@ impl Hybrid {
     /// `REACH` more on either side; `out` gets each slot's hybrid bands, in the split's order.
     #[inline(always)]
     pub fn analysis(&self, low: &[[Complex; MAX_SPLIT]], out: &mut [[Complex; MAX_HYBRID]]) {
+        match self.split {
+            Split::Twenty => self.analysis_lanes::<16>(low, out),
+            Split::ThirtyFour => self.analysis_lanes::<MAX_HYBRID>(low, out),
+        }
+    }
+
+    /// [`Hybrid::analysis`] with the bands in `N` lanes, at least the split's: each band's sum
+    /// adds its taps' terms in order, as one band alone would.
+    #[inline(always)]
+    fn analysis_lanes<const N: usize>(
+        &self,
+        low: &[[Complex; MAX_SPLIT]],
+        out: &mut [[Complex; MAX_HYBRID]],
+    ) {
         let n = self.split.hybrid_bands();
-        for (slot, window) in out.iter_mut().zip(low.windows(TAPS)) {
-            for (band, (k, taps)) in slot.iter_mut().zip(&self.filters).take(n) {
-                let mut acc = Complex::default();
-                for (tap, x) in taps.iter().zip(window) {
-                    let x = x.get(*k).copied().unwrap_or_default();
-                    acc.re += tap.re * x.re - tap.im * x.im;
-                    acc.im += tap.re * x.im + tap.im * x.re;
+        let mut taps = [[[0.0f32; N]; 2]; TAPS];
+        for (to, from) in taps.iter_mut().flatten().zip(self.taps.iter().flatten()) {
+            if let Some(from) = from.first_chunk::<N>() {
+                *to = *from;
+            }
+        }
+        // The last `TAPS` slots' values of each band's subband, the oldest at `made % TAPS`.
+        let mut ring = [[[0.0f32; N]; 2]; TAPS];
+        for (i, row) in low.iter().enumerate() {
+            if let Some([re, im]) = ring.get_mut(i % TAPS) {
+                let lanes = re.iter_mut().zip(im.iter_mut());
+                for ((r, m), (k, _)) in lanes.zip(&self.filters) {
+                    let x = row.get(*k).copied().unwrap_or_default();
+                    (*r, *m) = (x.re, x.im);
                 }
-                *band = acc;
+            }
+            let Some(made) = (i + 1).checked_sub(TAPS) else {
+                continue;
+            };
+            let Some(slot) = out.get_mut(made) else {
+                break;
+            };
+            let mut acc = [[0.0f32; N]; 2];
+            let window = ring.iter().cycle().skip(made % TAPS);
+            for ([tr, ti], [xr, xi]) in taps.iter().zip(window) {
+                let [ar, ai] = &mut acc;
+                let lanes = ar.iter_mut().zip(ai.iter_mut());
+                let values = tr.iter().zip(ti).zip(xr.iter().zip(xi));
+                for ((ar, ai), ((tr, ti), (xr, xi))) in lanes.zip(values) {
+                    *ar += tr * xr - ti * xi;
+                    *ai += tr * xi + ti * xr;
+                }
+            }
+            let [ar, ai] = acc;
+            for (band, (re, im)) in slot.iter_mut().zip(ar.into_iter().zip(ai)).take(n) {
+                *band = Complex { re, im };
             }
         }
     }
