@@ -31,7 +31,10 @@ segment's start and writes the parameter sets before it, so each segment decodes
 Annex B. Each encoded picture is checked as the rest is: its size against the most H.264 allows
 at the picture's size, and its NAL units against its place in the segment. With lookahead, a picture is
 read only once the lookahead's depth of newer pictures has been submitted, or at the end of the
-stream (`docs/observations/nvenc-h264-encode.md`).
+stream (`docs/observations/nvenc-h264-encode.md`), so a session is driven only by the encoding
+loop, never through calls of its own. An encoder dropped before the end of the stream, after a
+failure or a cut input, ends the stream and waits for the pictures the driver holds before
+anything is freed, as NVENC's header asks.
 
 `pieria nvenc-encode` takes `pieria gpu-encode`'s options and prints its summary, with NVIDIA's
 preset and tuning in place of a Vulkan quality level; a choice of backend on one command can

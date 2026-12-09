@@ -139,3 +139,31 @@ fn refuses_bad_settings_before_reading_anything() {
     .unwrap_err();
     assert_eq!(error.code, 2, "no width");
 }
+
+#[test]
+#[ignore = "needs an NVIDIA GPU and driver"]
+fn a_cut_input_with_lookahead_stops_with_status_3_after_ending_the_stream() {
+    // 20 whole pictures and half of one more: the encoder still holds pictures in its
+    // lookahead when the cut is found, and must end the stream before freeing them.
+    let dir = std::env::temp_dir().join(format!("pieria-nvenc-cut-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let input = dir.join("in.nv12");
+    std::fs::write(&input, vec![128_u8; 320 * 240 * 3 / 2 * 41 / 2]).unwrap();
+    let output = dir.join("out.h264");
+    let result = run(&[
+        input.into_os_string(),
+        output.into_os_string(),
+        OsString::from("--width"),
+        OsString::from("320"),
+        OsString::from("--height"),
+        OsString::from("240"),
+        OsString::from("--fps"),
+        OsString::from("30"),
+        OsString::from("--codec"),
+        OsString::from("h264"),
+        OsString::from("--lookahead"),
+        OsString::from("16"),
+    ]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(result.unwrap_err().code, 3);
+}

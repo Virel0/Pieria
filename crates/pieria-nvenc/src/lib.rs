@@ -37,9 +37,41 @@ pub use error::Error;
 pub use settings::{RateControl, Settings, Tuning};
 pub use sys::Nvidia;
 
+/// Encodes pictures on NVIDIA's NVENC: an [`Encoder`] driving an [`Nvidia`] session.
+pub struct NvidiaEncoder(Encoder<sys::Session>);
+
+impl NvidiaEncoder {
+    /// The stream's sequence and picture parameter sets, as Annex B.
+    pub fn parameter_sets(&self) -> &[u8] {
+        self.0.parameter_sets()
+    }
+
+    /// As [`Encoder::push`].
+    pub fn push(&mut self, picture: &[u8], out: &mut Vec<Packet>) -> Result<(), Error> {
+        self.0.push(picture, out)
+    }
+
+    /// As [`Encoder::finish`].
+    pub fn finish(&mut self, out: &mut Vec<Packet>) -> Result<(), Error> {
+        self.0.finish(out)
+    }
+}
+
 /// Opens an NVENC session for `settings` on the CUDA device numbered `device` from 0, ready to
-/// take pictures.
-pub fn open(settings: Settings, device: u32, limits: &Limits) -> Result<Encoder<Nvidia>, Error> {
+/// take pictures. Dropping the encoder before [`NvidiaEncoder::finish`] ends the stream and
+/// waits for the driver before freeing anything.
+///
+/// The session is driven only through the encoder returned: NVIDIA's driver crashes when a
+/// picture is read too early, so [`Nvidia`] offers no [`Hardware`] calls of its own.
+///
+/// ```compile_fail
+/// use pieria_nvenc::{Hardware, Nvidia};
+///
+/// fn read_too_early(nvidia: &mut Nvidia) {
+///     let _ = nvidia.take(0, &mut Vec::new(), 1024);
+/// }
+/// ```
+pub fn open(settings: Settings, device: u32, limits: &Limits) -> Result<NvidiaEncoder, Error> {
     let nvidia = Nvidia::open_on(device, &settings, limits)?;
-    Encoder::new(nvidia, settings, limits)
+    Encoder::new(sys::Session(nvidia), settings, limits).map(NvidiaEncoder)
 }

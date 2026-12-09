@@ -25,6 +25,8 @@ use crate::settings::{self, Settings};
 mod encode;
 mod load;
 
+pub(crate) use encode::Session;
+
 const CUDA_LIBRARY: &str = "libcuda.so.1";
 const NVENC_LIBRARY: &str = "libnvidia-encode.so.1";
 /// Bytes offered for the parameter sets; the header's `NV_MAX_SEQ_HDR_LEN` is 512.
@@ -39,6 +41,8 @@ struct Slot {
     registered: *mut c_void,
     mapped: *mut c_void,
     bitstream: *mut c_void,
+    /// When the driver took this slot's picture, counting from 0, until it's read.
+    queued: Option<u64>,
 }
 
 /// An NVENC session on the machine's first CUDA device, encoding H.264.
@@ -51,6 +55,8 @@ pub struct Nvidia {
     width: usize,
     height: u32,
     parameter_sets: Vec<u8>,
+    /// Pictures the driver has taken.
+    submissions: u64,
     // Dropped after `drop` has freed what was made through them.
     _nvenc_library: Library,
     _cuda_library: Library,
@@ -98,6 +104,7 @@ impl Nvidia {
             width: settings.width as usize,
             height: settings.height,
             parameter_sets: Vec::new(),
+            submissions: 0,
             _nvenc_library: nvenc_library,
             _cuda_library: cuda_library,
         };
@@ -238,6 +245,7 @@ impl Nvidia {
             registered: ptr::null_mut(),
             mapped: ptr::null_mut(),
             bitstream: ptr::null_mut(),
+            queued: None,
         });
         if device == 0 || !(self.width..=MAX_PITCH).contains(&pitch) {
             return Err(Error::Driver(
@@ -311,6 +319,7 @@ impl Drop for Nvidia {
         };
         let (enc, nvenc) = (self.encoder, &self.nvenc);
         if !enc.is_null() {
+            self.flush();
             for slot in &self.slots {
                 // SAFETY: each handle was made by this session and is freed once, here, while
                 // the session is still open. Statuses are ignored: nothing more can be done.

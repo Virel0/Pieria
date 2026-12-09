@@ -24,19 +24,24 @@ fn settings() -> Settings {
     }
 }
 
-/// Twelve pictures of a square moving across a grey field.
+/// Picture `n` of a square moving across a grey field.
+fn picture(settings: &Settings, n: usize) -> Vec<u8> {
+    let (w, h) = (settings.width as usize, settings.height as usize);
+    let mut picture = vec![128_u8; w * h * 3 / 2];
+    for y in 40..80 {
+        for x in (10 + n * 8)..(50 + n * 8) {
+            picture[y * w + x] = 235;
+        }
+    }
+    picture
+}
+
+/// Twelve pictures of the moving square.
 fn encode(settings: Settings) -> Vec<Packet> {
     let mut encoder = open(settings, 0, &Limits::default()).unwrap();
-    let (w, h) = (settings.width as usize, settings.height as usize);
     let mut out = Vec::new();
     for n in 0..12 {
-        let mut picture = vec![128_u8; w * h * 3 / 2];
-        for y in 40..80 {
-            for x in (10 + n * 8)..(50 + n * 8) {
-                picture[y * w + x] = 235;
-            }
-        }
-        encoder.push(&picture, &mut out).unwrap();
+        encoder.push(&picture(&settings, n), &mut out).unwrap();
     }
     encoder.finish(&mut out).unwrap();
     out
@@ -129,4 +134,48 @@ fn sessions_on_one_thread_leave_each_other_alone() {
     drop(second);
     let third = Nvidia::open(&settings(), &Limits::default()).unwrap();
     assert!(third.parameter_sets().starts_with(&[0, 0, 0, 1]));
+}
+
+#[test]
+#[ignore = "needs an NVIDIA GPU and driver"]
+fn dropping_an_encoder_mid_segment_with_lookahead_ends_the_stream_first() {
+    // The driver still holds the pictures in its lookahead; dropping must end the stream and
+    // wait for them before freeing their buffers, or the driver may crash.
+    let settings = Settings {
+        lookahead: 16,
+        ..settings()
+    };
+    for pictures in [3, 10, 19] {
+        let mut encoder = open(settings, 0, &Limits::default()).unwrap();
+        let mut out = Vec::new();
+        for n in 0..pictures {
+            encoder.push(&picture(&settings, n), &mut out).unwrap();
+        }
+        assert!(out.is_empty(), "held by the lookahead");
+        drop(encoder);
+    }
+    assert_eq!(encode(settings).len(), 12);
+}
+
+#[test]
+#[ignore = "needs an NVIDIA GPU and driver"]
+fn encoders_on_one_thread_dropped_in_creation_order_leave_a_third_working() {
+    let s = settings();
+    let mut first = open(s, 0, &Limits::default()).unwrap();
+    let mut second = open(s, 0, &Limits::default()).unwrap();
+    let (mut a, mut b) = (Vec::new(), Vec::new());
+    for n in 0..6 {
+        first.push(&picture(&s, n), &mut a).unwrap();
+        second.push(&picture(&s, n), &mut b).unwrap();
+    }
+    first.finish(&mut a).unwrap();
+    assert_eq!(a.len(), 6);
+    drop(first);
+    second.finish(&mut b).unwrap();
+    assert_eq!(b.len(), 6);
+    assert_eq!(a, b, "the same pictures, the same bytes");
+    drop(second);
+    let packets = encode(s);
+    let idr: Vec<u64> = packets.iter().filter(|p| p.idr).map(|p| p.index).collect();
+    assert_eq!(idr, [0, 5, 10]);
 }
