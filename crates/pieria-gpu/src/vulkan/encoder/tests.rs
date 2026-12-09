@@ -136,13 +136,40 @@ fn two_segments(rate_control: RateControl) -> Vec<u8> {
         .filter(|&t| t != 6 && t != 9)
         .collect();
     assert_eq!(types, [7, 8, 5, 1, 1, 1, 1, 7, 8, 5, 1, 1]);
+    check_parameter_sets(&encoder);
+    out
+}
+
+/// Checks what the driver wrote for 352x288 at 25 pictures per second: the size, uncropped as
+/// it's whole macroblocks, the frame rate in the VUI's half-frame ticks, and no reordering.
+fn check_parameter_sets(encoder: &crate::H264Encoder<'_>) {
+    assert_eq!(encoder.plan().coded_extent, [352, 288]);
     let (sets, _) = encoder.parameter_sets();
     let sps = sets.unwrap().sps;
     assert_eq!(
         (sps.width, sps.height, sps.timing),
         (352, 288, Some((1, 50)))
     );
-    out
+    assert_eq!((sps.profile_idc, sps.chroma_format_idc), (100, 1));
+    assert_eq!(sps.max_num_reorder_frames, Some(0));
+}
+
+/// Needs a GPU whose Vulkan driver encodes H.264, as [`encodes_closed_segments_at_constant_qp`]
+/// says. Opens an encoder and checks the parameter sets it read back, before encoding anything.
+#[test]
+#[ignore = "needs a GPU whose Vulkan driver encodes H.264"]
+fn opens_an_encoder_and_reads_back_its_parameter_sets() {
+    let settings = Settings {
+        width: 352,
+        height: 288,
+        frame_rate: [25, 1],
+        rate_control: RateControl::ConstantQp(30),
+        quality_level: 0,
+        gop: 5,
+    };
+    let gpu = crate::Gpu::open(&Limits::default()).unwrap();
+    let encoder = gpu.h264_encoder(None, &settings).unwrap();
+    check_parameter_sets(&encoder);
 }
 
 /// Needs a GPU whose Vulkan driver encodes H.264, so CI skips it. Run it on such a machine:
