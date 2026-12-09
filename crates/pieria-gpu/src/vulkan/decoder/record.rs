@@ -52,6 +52,11 @@ impl Session {
             .get(next)
             .ok_or(DecodeError::Internal("no command buffer"))?;
         self.wait_for(commands.done_at)?;
+        if decode {
+            // Its query is reset when it's recorded again: its last decode's status is read
+            // first.
+            self.check_statuses(commands.done_at)?;
+        }
         let info = vk::CommandBufferBeginInfo::default()
             .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
         // SAFETY: a command buffer of a pool made with RESET_COMMAND_BUFFER, so beginning it
@@ -143,8 +148,10 @@ impl Session {
             .map(|b| b.mapped.buffer)
             .unwrap_or_default();
         let recorded = job.recorded(self, source, range);
-        super::coding::record(self, buffer, &recorded);
+        self.record_status_reset(buffer, index);
+        super::coding::record(self, buffer, &recorded, self.status_query(index));
         let value = self.submit(true, index, buffer)?;
+        self.awaiting_status(index, value);
         // The structures the decode names live until the GPU is done with its command buffer:
         // the last ones kept for this buffer are dropped now, its earlier use having finished.
         if let Some(kept) = self.recorded.get_mut(index) {
@@ -303,26 +310,43 @@ impl Session {
             return Ok(());
         };
         self.wait_for(p.done_at)?;
+        // Every decode before the copy finished with it; none may have failed.
+        self.check_statuses(p.done_at)?;
         let readback = self
             .readbacks
             .get(p.readback)
             .ok_or(DecodeError::Internal("no readback buffer"))?;
-        let [width, height] = p.size.map(|s| s as usize);
-        let bytes = usize::try_from(self.profile.sample_bytes()).unwrap_or(1);
-        let length = width * height * 3 / 2 * bytes;
-        if length as u64 > readback.size {
+        let bytes = self.profile.sample_bytes();
+        let luma = u64::from(p.size[0]) * u64::from(p.size[1]) * bytes;
+        let chroma_at = super::coding::chroma_offset(p.size, bytes);
+        let chroma = super::coding::chroma_bytes(p.size, bytes);
+        let end = chroma_at + chroma;
+        let (Ok(luma), Ok(chroma_at), Ok(chroma), Ok(end)) = (
+            usize::try_from(luma),
+            usize::try_from(chroma_at),
+            usize::try_from(chroma),
+            usize::try_from(end),
+        ) else {
+            return Err(DecodeError::Internal("a picture larger than memory"));
+        };
+        if end as u64 > readback.size {
             return Err(DecodeError::Internal(
                 "a picture larger than its readback buffer",
             ));
         }
         // SAFETY: the buffer's memory is host-visible and coherent, mapped from offset 0 for
-        // its size, which `length` doesn't pass. The copy that wrote it finished (its count was
-        // waited for) and a barrier made its writes visible to the host; nothing writes the
-        // buffer again until it's submitted again, after this.
-        let data = unsafe { std::slice::from_raw_parts(readback.pointer, length) };
+        // its size, which `end` doesn't pass. The copy that wrote it finished (its count was
+        // waited for) and a barrier made its writes visible to the host; nothing else reads or
+        // writes the buffer until it's submitted again, after this, so it may be changed here.
+        let data = unsafe { std::slice::from_raw_parts_mut(readback.pointer, end) };
+        // A picture of odd width and height has its chroma plane a few bytes after its luma
+        // plane: moved down, the two are packed with no padding.
+        if chroma_at != luma {
+            data.copy_within(chroma_at..end, luma);
+        }
         let frame = crate::decode::Frame {
             size: p.size,
-            data,
+            data: data.get(..luma + chroma).unwrap_or_default(),
             order: p.order,
         };
         sink(&frame).map_err(|e| DecodeError::Write(e.kind()))

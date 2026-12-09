@@ -27,12 +27,14 @@ const MACROBLOCK_BYTES: u64 = 400;
 /// Room for a picture's headers beyond its macroblocks.
 const PICTURE_HEADROOM: u64 = 64 * 1024;
 
-/// The session parameters, and the parameter sets they hold, by ID: H.264's, or H.265's.
+/// The session parameters, and the parameter sets they hold, by ID: H.264's, or H.265's; or
+/// AV1's sequence header.
 pub(crate) struct Parameters {
     pub(super) handle: vk::VideoSessionParametersKHR,
     sps: Vec<Option<Arc<Sps>>>,
     pps: Vec<Option<Arc<Pps>>>,
     pub(super) hevc: super::h265::HeldSets,
+    pub(super) av1: Option<Arc<pieria_headers::av1::SequenceHeader>>,
     updates: u32,
 }
 
@@ -43,6 +45,7 @@ impl Default for Parameters {
             sps: vec![None; SPS_IDS],
             pps: vec![None; PPS_IDS],
             hevc: super::h265::HeldSets::default(),
+            av1: None,
             updates: 0,
         }
     }

@@ -24,6 +24,7 @@ pub(super) enum Owned {
     Session(vk::VideoSessionKHR),
     CommandPool(vk::CommandPool),
     Semaphore(vk::Semaphore),
+    QueryPool(vk::QueryPool),
 }
 
 impl Owned {
@@ -49,6 +50,7 @@ impl Owned {
                 Self::Session(h) => (video.destroy_video_session_khr)(d, h, ptr::null()),
                 Self::CommandPool(h) => device.destroy_command_pool(h, None),
                 Self::Semaphore(h) => device.destroy_semaphore(h, None),
+                Self::QueryPool(h) => device.destroy_query_pool(h, None),
             }
         }
     }

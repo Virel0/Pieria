@@ -1,32 +1,36 @@
-//! `pieria gpu-decode IN -o OUT [--device N]`: decodes an H.264 or H.265 Annex B byte stream
-//! on a GPU through Vulkan Video and writes the pictures in output order, cropped as the stream
-//! says, then prints a summary as one line of JSON.
+//! `pieria gpu-decode IN -o OUT [--device N]`: decodes an H.264 or H.265 Annex B byte stream,
+//! or an AV1 stream, on a GPU through Vulkan Video and writes the pictures in output order,
+//! cropped as the stream says, then prints a summary as one line of JSON.
 //!
 //! The pictures are raw, one after another: NV12 at 8 bits (each picture's luma plane, then its
 //! Cb and Cr samples interleaved at half size), P010 at 10 bits (the same, each sample in the
 //! top ten bits of two little-endian bytes). An output named `*.y4m` gets a YUV4MPEG2 stream
 //! instead, with planar samples (`C420mpeg2`, or `C420p10` at 10 bits).
 //!
-//! The stream is H.265 when the input is named `*.h265`, `*.265`, `*.hevc` or `*.hvc`, H.264
-//! when named `*.h264`, `*.264`, `*.avc` or `*.jsv`, and otherwise as its first NAL unit says
-//! ([`codec_of`]). The device is the first that decodes the stream, unless `--device` names one
+//! The stream is AV1 when the input is named `*.obu` or `*.av1` (OBUs in the low overhead
+//! bitstream format) or `*.ivf` (IVF), or begins as one of those does ([`av1::container`]). It is
+//! H.265 when the input is named `*.h265`, `*.265`, `*.hevc` or `*.hvc`, H.264 when named
+//! `*.h264`, `*.264`, `*.avc` or `*.jsv`, and otherwise as its first NAL unit says
+//! ([`codec_of`]). AV1 frames are written as decoded, without film grain; the summary counts
+//! those that had some (`grain_left_out`). The device is the first that decodes the stream, unless `--device` names one
 //! (in the order `pieria gpu` lists them). Exit status 4 means no GPU here decodes the stream:
 //! its profile, format or a coding tool isn't one the GPU path takes, or no device offers it.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{self, BufWriter, Read, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use pieria_core::Limits;
 use pieria_gpu::decode::{Codec, DecodeError, Format, Frame, Stats};
 use pieria_gpu::encode::EncodeError;
-use pieria_gpu::{Gpu, H264Decoder, HevcDecoder};
+use pieria_gpu::{Av1Decoder, Gpu, H264Decoder, HevcDecoder};
 use serde::Serialize;
 
 use crate::{Failure, USAGE, open, print_json};
 
+mod av1;
 mod y4m;
 
 /// How much of the input is read at a time.
@@ -60,6 +64,7 @@ pub(crate) struct Summary {
     pub(crate) dropped_pictures: u64,
     pub(crate) skipped_pictures: u64,
     pub(crate) missing_references: u64,
+    pub(crate) grain_left_out: u64,
     /// The whole command, from opening Vulkan to the last byte written.
     pub(crate) wall_seconds: f64,
     /// Opening the device, the session and its pictures, when the first picture came.
@@ -229,20 +234,37 @@ pub(crate) fn codec_of(input: &OsStr, first: Option<&[u8]>) -> Codec {
     }
 }
 
-/// A decoder of either codec, each a few kilobytes of state.
+/// A decoder of any codec, each a few kilobytes of state.
 enum Decoder<'a> {
     H264(Box<H264Decoder<'a>>),
     H265(Box<HevcDecoder<'a>>),
+    Av1(Box<Av1Decoder<'a>>),
 }
 
-/// Calls the same method on either decoder.
+/// Calls the same method on any decoder.
 macro_rules! either {
     ($decoder:expr, $d:ident => $call:expr) => {
         match $decoder {
             Decoder::H264($d) => $call,
             Decoder::H265($d) => $call,
+            Decoder::Av1($d) => $call,
         }
     };
+}
+
+/// The input, split as its codec is: NAL units, or AV1's temporal units.
+enum Input<R> {
+    Nal(Units<R>),
+    Av1(av1::TemporalUnits<R>),
+}
+
+impl<R: Read> Input<R> {
+    fn next_unit(&mut self) -> io::Result<Option<Vec<u8>>> {
+        match self {
+            Self::Nal(units) => units.next_unit(),
+            Self::Av1(units) => units.next_unit(),
+        }
+    }
 }
 
 impl Decoder<'_> {
@@ -269,20 +291,43 @@ impl Decoder<'_> {
 /// Where decoded pictures go.
 type Sink<'a> = dyn FnMut(&Frame<'_>) -> io::Result<()> + 'a;
 
+/// Why reading the input failed.
+fn read_failure(e: io::Error) -> Failure {
+    Failure::new(3, format!("can't read the input: {}", e.kind()))
+}
+
+/// An input file split into units, its first unit, and its codec.
+type Opened = (Input<BufReader<File>>, Option<Vec<u8>>, Codec);
+
+/// The input split into units as its codec is, its first unit, and its codec.
+fn open_input(name: &OsString, limits: &Limits) -> Result<Opened, Failure> {
+    let mut input = BufReader::with_capacity(CHUNK, open(name)?);
+    let head = input.fill_buf().map_err(read_failure)?.to_vec();
+    let mut units = match av1::container(name, &head) {
+        Some(container) => {
+            let most = usize::try_from(limits.max_allocation).unwrap_or(usize::MAX);
+            Input::Av1(av1::TemporalUnits::new(input, container, most))
+        }
+        None => Input::Nal(Units::new(input, limits)),
+    };
+    let first = units.next_unit().map_err(read_failure)?;
+    let codec = match &units {
+        Input::Av1(_) => Codec::Av1,
+        Input::Nal(_) => codec_of(name, first.as_deref()),
+    };
+    Ok((units, first, codec))
+}
+
 /// Decodes the input as the options say.
 fn decode(options: &Options) -> Result<Summary, Failure> {
     let started = Instant::now();
     let limits = Limits::default();
-    let mut units = Units::new(open(&options.input)?, &limits);
-    let read_failure =
-        |e: io::Error| Failure::new(3, format!("can't read the input: {}", e.kind()));
-    let first = units.next_unit().map_err(read_failure)?;
-    let codec = codec_of(&options.input, first.as_deref());
+    let (mut units, first, codec) = open_input(&options.input, &limits)?;
     let gpu = Gpu::open(&limits).map_err(no_gpu)?;
     let mut decoder = match codec {
         Codec::H264 => Decoder::H264(Box::new(gpu.h264_decoder(options.device, &limits))),
         Codec::H265 => Decoder::H265(Box::new(gpu.hevc_decoder(options.device, &limits))),
-        Codec::Av1 => return Err(Failure::new(4, "AV1 isn't decoded on a GPU yet")),
+        Codec::Av1 => Decoder::Av1(Box::new(gpu.av1_decoder(options.device, &limits))),
     };
     let output = File::create(&options.output)
         .map_err(|e| Failure::new(1, format!("can't create the output: {}", e.kind())))?;
@@ -353,6 +398,7 @@ fn decode(options: &Options) -> Result<Summary, Failure> {
         dropped_pictures: stats.dropped_pictures,
         skipped_pictures: stats.skipped_pictures,
         missing_references: stats.missing_references,
+        grain_left_out: stats.grain_left_out,
         wall_seconds: started.elapsed().as_secs_f64(),
         setup_seconds: setup.as_secs_f64(),
         decode_seconds: decode,
@@ -375,6 +421,7 @@ pub(crate) fn failure(e: DecodeError) -> Failure {
         DecodeError::NoVulkan(_) | DecodeError::Unsupported(_) => 4,
         DecodeError::Write(_) => 1,
         DecodeError::Vulkan(..)
+        | DecodeError::Failed(_)
         | DecodeError::Limit(_)
         | DecodeError::Timeout
         | DecodeError::Internal(_) => 5,

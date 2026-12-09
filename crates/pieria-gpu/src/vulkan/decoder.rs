@@ -1,7 +1,6 @@
-//! Decoding H.264 and H.265 through Vulkan Video: [`Decoder`] runs a stream front end's steps
-//! on a GPU, opening a session on the first device that decodes the stream's format once its
-//! first picture comes, and handing on each decoded picture as NV12 or P010 in output order.
-//! AV1's profile and capabilities are asked for already ([`av1`]).
+//! Decoding H.264, H.265 and AV1 through Vulkan Video: [`Decoder`] runs a stream front end's
+//! steps on a GPU, opening a session on the first device that decodes the stream's format once
+//! its first picture comes, and handing on each decoded picture as NV12 or P010 in output order.
 
 mod av1;
 mod coding;
@@ -13,6 +12,7 @@ mod probe;
 mod profile;
 mod record;
 mod session;
+mod status;
 
 use std::collections::VecDeque;
 use std::marker::PhantomData;
@@ -25,55 +25,24 @@ use self::objects::{Mapped, Owned};
 use self::probe::Candidate;
 use self::profile::Profile;
 use super::Vulkan;
-use crate::decode::{DecodeError, Format, Frame, Stats, Step, Stream, hevc};
+use crate::decode::{DecodeError, Format, Frame, Stats, Step};
 
 /// Where decoded pictures go: called with each in output order.
 pub(crate) type Sink<'a> = dyn FnMut(&Frame<'_>) -> std::io::Result<()> + 'a;
 
-/// A stream's front end, which turns its NAL units into the steps a decoder takes.
+/// A stream's front end, which turns its NAL units (AV1's temporal units) into the steps a
+/// decoder takes.
 pub(crate) trait FrontEnd {
     /// The codec's picture to decode.
     type Job: Picture;
     /// A front end at a stream's start.
     fn new(limits: &Limits) -> Self;
-    /// Takes the next NAL unit, adding the steps it allows.
+    /// Takes the next NAL unit or temporal unit, adding the steps it allows.
     fn push(&mut self, nal: &[u8], steps: &mut Vec<Step<Self::Job>>) -> Result<(), DecodeError>;
     /// Ends the stream, adding the steps left.
     fn finish(&mut self, steps: &mut Vec<Step<Self::Job>>);
     /// What the stream held besides its pictures.
     fn stats(&self) -> Stats;
-}
-
-impl FrontEnd for Stream {
-    type Job = crate::decode::Job;
-    fn new(limits: &Limits) -> Self {
-        Stream::new(limits)
-    }
-    fn push(&mut self, nal: &[u8], steps: &mut Vec<Step>) -> Result<(), DecodeError> {
-        Stream::push(self, nal, steps)
-    }
-    fn finish(&mut self, steps: &mut Vec<Step>) {
-        Stream::finish(self, steps);
-    }
-    fn stats(&self) -> Stats {
-        Stream::stats(self)
-    }
-}
-
-impl FrontEnd for hevc::Stream {
-    type Job = hevc::Job;
-    fn new(limits: &Limits) -> Self {
-        hevc::Stream::new(limits)
-    }
-    fn push(&mut self, nal: &[u8], steps: &mut Vec<hevc::HevcStep>) -> Result<(), DecodeError> {
-        hevc::Stream::push(self, nal, steps)
-    }
-    fn finish(&mut self, steps: &mut Vec<hevc::HevcStep>) {
-        hevc::Stream::finish(self, steps);
-    }
-    fn stats(&self) -> Stats {
-        hevc::Stream::stats(self)
-    }
 }
 
 /// A picture to decode as a session takes it, whatever its codec.
@@ -172,6 +141,12 @@ pub(crate) struct Session {
     submitted: u64,
     /// Whether the session was reset and its pictures put in their layouts, by the first decode.
     started: bool,
+    /// Where decodes report their status, for AV1 where the decode family answers
+    /// ([`status`]).
+    status: Option<vk::QueryPool>,
+    /// The decodes whose status is still to be read: the count at which each is done, and its
+    /// command buffer (and query).
+    unchecked: VecDeque<(u64, usize)>,
 }
 
 /// A decoder: a stream's front end, and the session its first picture opened.
@@ -332,10 +307,15 @@ impl Session {
             timeline: vk::Semaphore::null(),
             submitted: 0,
             started: false,
+            status: None,
+            unchecked: VecDeque::new(),
         };
         session.create_session(&candidate.std_header)?;
         session.create_pictures()?;
         session.create_commands()?;
+        if candidate.status_queries {
+            session.create_status_queries()?;
+        }
         Ok(session)
     }
 

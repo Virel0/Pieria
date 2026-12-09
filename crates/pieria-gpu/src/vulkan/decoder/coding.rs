@@ -32,10 +32,10 @@ pub(super) struct Scope {
 
 /// What a decode's [`Scope`] is made from, besides the session.
 pub(super) struct ScopeParts<'a> {
-    /// The coded size of the pictures.
-    pub(super) format: &'a Format,
     /// The slot decoded into, then each reference's.
     pub(super) slots: &'a [u8],
+    /// The coded size of the picture in each slot of `slots`, in the same order.
+    pub(super) extents: &'a [[u32; 2]],
     /// The codec's description of each slot of `slots`, in the same order: a DPB slot
     /// information structure, which must not move while the scope is kept.
     pub(super) dpb_infos: &'a [*const std::ffi::c_void],
@@ -49,12 +49,12 @@ pub(super) struct ScopeParts<'a> {
 impl Scope {
     /// The structures of the decode `parts` describe.
     pub(super) fn new(session: &Session, parts: &ScopeParts<'_>) -> Self {
-        let format = parts.format;
         let mut s = Self {
             resources: parts
                 .slots
                 .iter()
-                .map(|&slot| session.resource(slot, format, false))
+                .zip(parts.extents)
+                .map(|(&slot, &extent)| session.resource(slot, extent, false))
                 .collect(),
             slots: Vec::new(),
             bound: Vec::new(),
@@ -102,12 +102,13 @@ impl Scope {
         };
         let references = s.slots.get(1..).unwrap_or(&[]);
         let target = parts.slots.first().copied().unwrap_or(0);
+        let extent = parts.extents.first().copied().unwrap_or_default();
         s.decode = vk::VideoDecodeInfoKHR {
             p_next: parts.picture,
             src_buffer: parts.source,
             src_buffer_offset: 0,
             src_buffer_range: parts.range,
-            dst_picture_resource: session.resource(target, format, true),
+            dst_picture_resource: session.resource(target, extent, true),
             p_setup_reference_slot: s.slots.first().map_or(ptr::null(), ptr::from_ref),
             reference_slot_count: u32::try_from(references.len()).unwrap_or(0),
             p_reference_slots: references.as_ptr(),
@@ -121,6 +122,7 @@ impl Scope {
 pub(crate) enum Recorded {
     H264(Box<super::h264::Recorded>),
     H265(Box<super::h265::Recorded>),
+    Av1(Box<super::av1::Recorded>),
 }
 
 impl Recorded {
@@ -129,24 +131,25 @@ impl Recorded {
         match self {
             Self::H264(r) => r.scope(),
             Self::H265(r) => r.scope(),
+            Self::Av1(r) => r.scope(),
         }
     }
 }
 
 impl Session {
     /// The picture in layer `slot` of the DPB image, or of the image decoded into when they
-    /// are distinct, at the coded size of `format`.
+    /// are distinct, of coded size `extent`.
     pub(super) fn resource(
         &self,
         slot: u8,
-        format: &Format,
+        extent: [u32; 2],
         decoded: bool,
     ) -> vk::VideoPictureResourceInfoKHR<'static> {
         let views = match (&self.output, decoded) {
             (Some((_, views)), true) => views,
             _ => &self.dpb_views,
         };
-        let [width, height] = format.coded_extent;
+        let [width, height] = extent;
         vk::VideoPictureResourceInfoKHR {
             coded_extent: vk::Extent2D { width, height },
             image_view_binding: views.get(usize::from(slot)).copied().unwrap_or_default(),
@@ -192,9 +195,15 @@ pub(super) fn check_offsets(offsets: &[u32], length: usize) -> Result<(), Decode
     Ok(())
 }
 
-/// Records the video coding scope that decodes a picture, as `recorded` describes it; the
-/// caller keeps `recorded` until the GPU is done with `buffer`.
-pub(super) fn record(session: &Session, buffer: vk::CommandBuffer, recorded: &Recorded) {
+/// Records the video coding scope that decodes a picture, as `recorded` describes it, reporting
+/// its status in `query` if given; the caller keeps `recorded` until the GPU is done with
+/// `buffer`.
+pub(super) fn record(
+    session: &Session,
+    buffer: vk::CommandBuffer,
+    recorded: &Recorded,
+    query: Option<(vk::QueryPool, u32)>,
+) {
     let Some(r) = recorded.scope() else {
         return;
     };
@@ -217,6 +226,17 @@ pub(super) fn record(session: &Session, buffer: vk::CommandBuffer, recorded: &Re
         unsafe { (f.cmd_control_video_coding_khr)(buffer, &control) };
     }
     let decode = session.decode.fp().cmd_decode_video_khr;
+    if let Some((pool, index)) = query {
+        // SAFETY: inside the coding scope; a result status query of a pool made with the
+        // session's profile, reset before the scope began (`Session::record_status_reset`),
+        // not active, and ended below around one decode (VUID-vkCmdBeginQuery-queryType-07126
+        // and -07128).
+        unsafe {
+            session
+                .device
+                .cmd_begin_query(buffer, pool, index, vk::QueryControlFlags::empty())
+        };
+    }
     // SAFETY: inside the coding scope. The source is a decode source buffer for the profile,
     // the range from offset 0 (aligned) a multiple of the driver's size alignment within the
     // buffer, holding the picture's slices, each at an offset below the range, after a start
@@ -227,13 +247,18 @@ pub(super) fn record(session: &Session, buffer: vk::CommandBuffer, recorded: &Re
     // and the decode chains the codec's picture information. Every structure is in `recorded`,
     // kept as above.
     unsafe { decode(buffer, &r.decode) };
+    if let Some((pool, index)) = query {
+        // SAFETY: the query begun above, in the same coding scope.
+        unsafe { session.device.cmd_end_query(buffer, pool, index) };
+    }
     let end = vk::VideoEndCodingInfoKHR::default();
     // SAFETY: inside the coding scope begun above.
     unsafe { (f.cmd_end_video_coding_khr)(buffer, &end) };
 }
 
 /// Records the copy of the picture in `slot`, cropped as `format` says, into readback buffer
-/// number `readback`: NV12 or P010, the luma plane then the chroma plane, with no padding.
+/// number `readback`: NV12 or P010, the luma plane then the chroma plane, which starts at
+/// [`chroma_offset`].
 pub(super) fn record_copy(
     session: &Session,
     buffer: vk::CommandBuffer,
@@ -293,9 +318,10 @@ pub(super) fn record_copy(
     // layer the slot's, in `layout` between submissions (each submission waits for the one
     // before through the timeline semaphore, which orders the layout changes), and shared
     // concurrently or owned by this family. The regions lie inside the layer: the crop is
-    // within the coded size, even, and halved for the chroma plane; the buffer holds the
-    // cropped picture's bytes, the luma plane's size in bytes (a multiple of 4, as both sides
-    // are even, so of the chroma plane's 2 or 4-byte texels) the offset of the chroma plane.
+    // within the coded size, starts at an even sample, and is halved, rounding up, for the
+    // chroma plane, which the layer's even size holds; the buffer holds the cropped picture's
+    // bytes and the padding before its chroma plane (`chroma_offset`, `chroma_bytes`), the
+    // chroma plane's offset a multiple of 4, so of its 2 or 4-byte texels.
     unsafe {
         d.cmd_pipeline_barrier2(
             buffer,
@@ -400,8 +426,24 @@ pub(super) fn record_conceal(session: &Session, buffer: vk::CommandBuffer, from:
     }
 }
 
-/// The two planes of the cropped picture in `layer`, packed one after the other, each sample
-/// `sample_bytes` long.
+/// Where the chroma plane of a picture `size` samples across and down, each `sample_bytes`
+/// long, starts in a readback buffer: after the luma plane, at a multiple of 4 bytes, as a copy
+/// into a buffer must start at a multiple of a texel (2 bytes for NV12's chroma, 4 for P010's).
+/// Only a picture of odd width and height leaves bytes between the two.
+pub(super) fn chroma_offset(size: [u32; 2], sample_bytes: u64) -> u64 {
+    let [width, height] = size.map(u64::from);
+    (width * height * sample_bytes).next_multiple_of(4)
+}
+
+/// The bytes of the chroma plane of a picture `size` samples across and down: half as many
+/// rows and pairs of samples, rounding up.
+pub(super) fn chroma_bytes(size: [u32; 2], sample_bytes: u64) -> u64 {
+    let [width, height] = size.map(|s| u64::from(s.div_ceil(2)));
+    width * height * 2 * sample_bytes
+}
+
+/// The two planes of the cropped picture in `layer`, the chroma plane at [`chroma_offset`],
+/// each sample `sample_bytes` long.
 fn copy_regions(format: &Format, layer: u32, sample_bytes: u64) -> [vk::BufferImageCopy; 2] {
     let [x, y, width, height] = format.crop;
     let plane = |aspect, offset, at: [u32; 2], size: [u32; 2]| vk::BufferImageCopy {
@@ -425,14 +467,14 @@ fn copy_regions(format: &Format, layer: u32, sample_bytes: u64) -> [vk::BufferIm
             depth: 1,
         },
     };
-    let luma = u64::from(width) * u64::from(height) * sample_bytes;
+    let chroma = chroma_offset([width, height], sample_bytes);
     [
         plane(vk::ImageAspectFlags::PLANE_0, 0, [x, y], [width, height]),
         plane(
             vk::ImageAspectFlags::PLANE_1,
-            luma,
+            chroma,
             [x / 2, y / 2],
-            [width / 2, height / 2],
+            [width.div_ceil(2), height.div_ceil(2)],
         ),
     ]
 }

@@ -10,9 +10,10 @@
 //! module behind the safe [`Driver`] questions, which tests and fuzzing answer with made-up
 //! values.
 //!
-//! [`Gpu::h264_decoder`] and [`Gpu::hevc_decoder`] decode H.264 and H.265 through Vulkan Video
-//! ([`H264Decoder`], [`HevcDecoder`]), handing on NV12 or P010 pictures in output order;
-//! [`decode`] holds the streams' front ends, which say what the GPU does with each picture.
+//! [`Gpu::h264_decoder`], [`Gpu::hevc_decoder`] and [`Gpu::av1_decoder`] decode H.264, H.265
+//! and AV1 through Vulkan Video ([`H264Decoder`], [`HevcDecoder`], [`Av1Decoder`]), handing on
+//! NV12 or P010 pictures in output order; [`decode`] holds the streams' front ends, which say
+//! what the GPU does with each picture.
 //!
 //! [`Gpu::h264_encoder`] opens an H.264 encoder on a device through Vulkan Video, which encodes
 //! a segment at a time ([`H264Encoder::encode_segment`]); [`encode`] holds its settings, the
@@ -120,6 +121,13 @@ impl Gpu {
     pub fn hevc_decoder(&self, device: Option<usize>, limits: &Limits) -> HevcDecoder<'_> {
         HevcDecoder(vulkan::decoder::Decoder::new(&self.0, device, limits))
     }
+
+    /// An AV1 decoder, as [`Gpu::h264_decoder`] opens one for H.264: Main profile streams,
+    /// 4:2:0, handed on as NV12 or P010. `limits` bound each temporal unit's OBUs and each
+    /// frame's tiles.
+    pub fn av1_decoder(&self, device: Option<usize>, limits: &Limits) -> Av1Decoder<'_> {
+        Av1Decoder(vulkan::decoder::Decoder::new(&self.0, device, limits))
+    }
 }
 
 /// An H.264 decoder on one GPU: give it the stream's NAL units in order, and it hands on each
@@ -131,9 +139,15 @@ pub struct H264Decoder<'a>(vulkan::decoder::Decoder<'a, decode::Stream>);
 /// further work.
 pub struct HevcDecoder<'a>(vulkan::decoder::Decoder<'a, decode::hevc::Stream>);
 
-/// The methods both decoders share.
+/// An AV1 decoder on one GPU: give it the stream's temporal units in order, and it hands on each
+/// frame shown as NV12 (8-bit) or P010 (10-bit), as decoded, without film grain
+/// ([`Stats::grain_left_out`] counts the frames that had some). After a failure it refuses
+/// further work.
+pub struct Av1Decoder<'a>(vulkan::decoder::Decoder<'a, decode::av1::Stream>);
+
+/// The methods the decoders share.
 macro_rules! decoder_methods {
-    ($decoder:ident) => {
+    ($decoder:ident, $push:literal) => {
         impl $decoder<'_> {
             /// The device's name, once the first picture opened a session.
             pub fn device_name(&self) -> Option<&str> {
@@ -156,8 +170,7 @@ macro_rules! decoder_methods {
                 self.0.setup_time()
             }
 
-            /// Takes the next NAL unit, whole with its header and without its start code, and hands
-            /// decoded pictures to `sink` as they're ready, in output order.
+            #[doc = $push]
             pub fn push(
                 &mut self,
                 nal: &[u8],
@@ -177,8 +190,21 @@ macro_rules! decoder_methods {
     };
 }
 
-decoder_methods!(H264Decoder);
-decoder_methods!(HevcDecoder);
+decoder_methods!(
+    H264Decoder,
+    "Takes the next NAL unit, whole with its header and without its start code, and hands \
+     decoded pictures to `sink` as they're ready, in output order."
+);
+decoder_methods!(
+    HevcDecoder,
+    "Takes the next NAL unit, whole with its header and without its start code, and hands \
+     decoded pictures to `sink` as they're ready, in output order."
+);
+decoder_methods!(
+    Av1Decoder,
+    "Takes the next temporal unit, in the low overhead bitstream format, and hands the frames \
+     it shows to `sink` as they're ready, in order."
+);
 
 /// An H.264 encoder on one GPU, encoding a segment at a time: each segment starts with the
 /// parameter sets and an IDR picture, and no picture refers outside its segment.

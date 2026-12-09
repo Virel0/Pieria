@@ -63,6 +63,9 @@ pub(super) struct Candidate {
     /// The decode queue's family, then the family pictures are copied out on.
     pub(super) families: (u32, u32),
     pub(super) memory: vk::PhysicalDeviceMemoryProperties,
+    /// Whether decodes report their status: for AV1, where the decode family answers result
+    /// status queries.
+    pub(super) status_queries: bool,
 }
 
 /// The device numbered `index` as a candidate for `format`, or why it isn't one.
@@ -125,6 +128,8 @@ pub(super) fn candidate(
         },
         families,
         memory,
+        status_queries: format.codec == Codec::Av1
+            && super::status::supported(vulkan, device, families.0),
     })
 }
 
@@ -267,11 +272,23 @@ pub(super) fn fit(answer: &Answer, format: &Format) -> Result<DecodeCaps, Decode
     {
         return refuse("the driver answers an unlikely granularity or alignment".to_owned());
     }
-    let [width, height] = [0, 1].map(|axis| {
-        let size = format.coded_extent.get(axis).copied().unwrap_or(0);
-        size.next_multiple_of(answer.granularity.get(axis).copied().unwrap_or(1))
-    });
+    // Pictures of 4:2:0 formats are an even number of samples across and down.
+    let rounded = |size: [u32; 2]| {
+        [0, 1].map(|axis| {
+            let s = size.get(axis).copied().unwrap_or(0);
+            s.next_multiple_of(answer.granularity.get(axis).copied().unwrap_or(1))
+                .next_multiple_of(2)
+        })
+    };
     let ([min_w, min_h], [max_w, max_h]) = (answer.min_extent, answer.max_extent);
+    let [mut width, mut height] = rounded(format.coded_extent);
+    // An AV1 sequence's largest frame is a bound its frames needn't reach (one encoder gives
+    // 16384x8704 for 1080p frames): past the device's largest, the pictures are made the size
+    // of the first frame, and a later frame larger than that is refused.
+    if format.codec == Codec::Av1 && (width > max_w || height > max_h) {
+        let [_, _, w, h] = format.crop;
+        [width, height] = rounded([w, h]);
+    }
     if !(min_w..=max_w).contains(&width) || !(min_h..=max_h).contains(&height) {
         return refuse(format!(
             "a {width}x{height} picture is outside the device's sizes, {min_w}x{min_h} to {max_w}x{max_h}"
