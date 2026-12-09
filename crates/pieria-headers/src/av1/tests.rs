@@ -1,3 +1,5 @@
+use pieria_core::Limits;
+
 use super::*;
 use crate::test_bits::pack;
 
@@ -240,4 +242,170 @@ fn refuses_other_record_versions_and_short_records() {
         "an OBU, not a record"
     );
     assert!(parse_av1_config(&[0x81, 0, 0]).is_err());
+}
+
+#[test]
+fn keeps_where_each_obu_and_payload_starts() {
+    let data = [0x12, 0x00, 0x0A, 0x02, 0xAA, 0xBB, 0x36, 0x48, 0x01, 0xCC];
+    let o = obus(&data).unwrap();
+    let at: Vec<_> = o.iter().map(|o| (o.offset, o.payload_offset)).collect();
+    assert_eq!(at, [(0, 2), (2, 4), (6, 9)]);
+    assert!(o[2].has_extension && !o[1].has_extension);
+}
+
+#[test]
+fn splits_temporal_units_at_delimiters() {
+    let limits = Limits::default();
+    let data = [
+        0x0A, 0x01, 0xAA, 0x12, 0x00, 0x32, 0x01, 0xBB, 0x12, 0x00, 0x32, 0x01, 0xCC,
+    ];
+    let units = temporal_units(&data, &limits).unwrap();
+    assert_eq!(units, [&data[..3], &data[3..8], &data[8..]]);
+    assert_eq!(temporal_units(&[], &limits).unwrap(), Vec::<&[u8]>::new());
+    let tight = Limits {
+        max_elements: 2,
+        ..limits
+    };
+    assert!(temporal_units(&data, &tight).is_err(), "five OBUs");
+}
+
+#[test]
+fn reads_the_length_delimited_format() {
+    let limits = Limits::default();
+    // Two temporal units: a delimiter and a frame without a size field in one frame unit,
+    // then a frame with one.
+    let data = [
+        6, // temporal_unit_size
+        5, // frame_unit_size
+        1, 0x10, // obu_length, a temporal delimiter without obu_size
+        2, 0x30, 0xAA, // a frame OBU, its payload the rest of its obu_length
+        5, 4, 3, 0x32, 0x01, 0xBB, // a temporal unit of one frame unit: a frame with obu_size
+    ];
+    let units = annex_b(&data, &limits).unwrap();
+    assert_eq!(units.len(), 2);
+    let types: Vec<_> = units[0].iter().map(|o| o.obu_type).collect();
+    assert_eq!(types, [2, 6]);
+    assert_eq!((units[0][1].payload, units[0][1].offset), (&[0xAA][..], 5));
+    assert_eq!(
+        (units[1][0].payload, units[1][0].payload_offset),
+        (&[0xBB][..], 12)
+    );
+
+    // An obu_size that disagrees with its obu_length, and lengths past their unit.
+    assert!(annex_b(&[4, 3, 2, 0x32, 0x02], &limits).is_err());
+    assert!(annex_b(&[4, 5, 1, 0x10], &limits).is_err());
+    assert!(annex_b(&[9, 1, 1, 0x10], &limits).is_err());
+    let tight = Limits {
+        max_elements: 1,
+        ..limits
+    };
+    assert!(annex_b(&data, &tight).is_err());
+}
+
+#[test]
+fn reads_every_field_of_a_sequence_header() {
+    let points = [
+        (1, 1),
+        (1001, 32),
+        (60_000, 32),
+        (1, 1),
+        (0b011, 3),
+        (1, 1),
+        (9, 5),
+        (90, 32),
+        (4, 5),
+        (6, 5),
+        (1, 1),
+        (1, 5),
+        (0x103, 12),
+        (13, 5),
+        (1, 1),
+        (1, 1),
+        (500, 10),
+        (300, 10),
+        (1, 1),
+        (1, 1),
+        (3, 4),
+        (0x101, 12),
+        (4, 5),
+        (0, 1),
+        (0, 1),
+    ];
+    let s = parse_sequence(&header(0, false, &points, &HDR10)).unwrap();
+    let t = s.timing_info.unwrap();
+    assert_eq!((t.num_units_in_display_tick, t.time_scale), (1001, 60_000));
+    assert!(t.equal_picture_interval);
+    assert_eq!(t.num_ticks_per_picture_minus_1, 2);
+    let d = s.decoder_model_info.unwrap();
+    assert_eq!(
+        (
+            d.buffer_delay_length_minus_1,
+            d.num_units_in_decoding_tick,
+            d.buffer_removal_time_length_minus_1,
+            d.frame_presentation_time_length_minus_1
+        ),
+        (9, 90, 4, 6)
+    );
+    assert_eq!(s.operating_points.len(), 2);
+    let p = s.operating_points[0];
+    assert_eq!(
+        (p.operating_point_idc, p.seq_level_idx, p.seq_tier),
+        (0x103, 13, 1)
+    );
+    let o = p.operating_parameters_info.unwrap();
+    assert_eq!((o.decoder_buffer_delay, o.encoder_buffer_delay), (500, 300));
+    assert!(o.low_delay_mode);
+    assert_eq!(p.initial_display_delay_minus_1, Some(3));
+    assert_eq!(s.operating_points[1].operating_parameters_info, None);
+    assert_eq!(
+        (s.max_frame_width_minus_1, s.max_frame_height_minus_1),
+        (1919, 1079)
+    );
+    assert!(s.enable_order_hint && s.enable_jnt_comp && s.enable_ref_frame_mvs);
+    assert_eq!(s.order_hint_bits(), 7);
+    assert_eq!(
+        (s.seq_force_screen_content_tools, s.seq_force_integer_mv),
+        (SELECT, SELECT)
+    );
+    assert!(s.film_grain_params_present && !s.frame_presentation_times());
+    assert_eq!(s.color_config.bit_depth(), 10);
+}
+
+#[test]
+fn a_decoder_refuses_sequence_headers_a_probe_reads() {
+    // Two operating points with the same layers, as the probe's test above sends.
+    let points = [
+        (0, 1),
+        (0, 1),
+        (1, 5),
+        (0, 12),
+        (8, 5),
+        (0, 1),
+        (0, 12),
+        (4, 5),
+    ];
+    let twice = header(0, false, &points, &HDR10);
+    assert!(parse_sequence_header(&twice).is_ok());
+    assert!(parse_sequence(&twice).is_err());
+    // A reduced still picture header for a stream of more than one picture.
+    let reduced = header(0, true, &[(9, 5)], &HDR10);
+    assert!(parse_sequence_header(&reduced).is_ok());
+    assert!(parse_sequence(&reduced).is_err());
+    // A reserved level.
+    let reserved = [(0, 1), (0, 1), (0, 5), (0, 12), (24, 5), (0, 1)];
+    assert!(parse_sequence(&header(0, false, &reserved, &HDR10)).is_err());
+    // The identity matrix with 4:2:0 chroma.
+    let identity = [
+        (1, 1),
+        (0, 1),
+        (1, 1),
+        (2, 8),
+        (2, 8),
+        (0, 8),
+        (0, 1),
+        (0, 2),
+        (0, 1),
+    ];
+    assert!(parse_sequence(&header(0, false, &PLAIN, &identity)).is_err());
+    assert!(parse_sequence(&header(0, false, &PLAIN, &HDR10)).is_ok());
 }
