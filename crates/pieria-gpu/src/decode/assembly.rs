@@ -10,7 +10,7 @@ use pieria_headers::h264::{
 };
 
 use super::error::unsupported;
-use super::{DecodeError, Format, Job, PictureInfo, ReferenceInfo, SlotReference};
+use super::{Codec, DecodeError, Format, Job, PictureInfo, ReferenceInfo, SlotReference};
 
 /// A start code, put before each slice as Vulkan takes them.
 const START_CODE: [u8; 3] = [0, 0, 1];
@@ -43,8 +43,10 @@ pub(super) fn format(sps: &Sps) -> Result<Format, DecodeError> {
     let unit_y = if sps.frame_mbs_only { 2 } else { 4 };
     let slots = u8::try_from(slot_count(sps)).unwrap_or(u8::MAX);
     Ok(Format {
+        codec: Codec::H264,
         profile_idc: sps.profile_idc,
         level_idc: sps.level_idc,
+        bit_depth: 8,
         coded_extent: [width, height],
         crop: [
             left.saturating_mul(2),

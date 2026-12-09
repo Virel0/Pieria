@@ -279,6 +279,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "hevc_decode"
+path = "fuzz_targets/hevc_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "headers"
 path = "fuzz_targets/headers.rs"
 test = false

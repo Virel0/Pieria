@@ -6,7 +6,7 @@ use pieria_headers::nal::annex_b;
 
 use super::open;
 use crate::Gpu;
-use crate::decode::{DecodeError, Format, Frame};
+use crate::decode::{Codec, DecodeError, Format, Frame};
 
 /// Run on a machine whose GPU decodes H.264 through Vulkan Video, as below. It checks only
 /// what holds on any such machine.
@@ -15,8 +15,10 @@ use crate::decode::{DecodeError, Format, Frame};
 fn opens_a_session_for_a_1080p_stream() {
     let gpu = Gpu::open(&Limits::default()).unwrap();
     let format = Format {
+        codec: Codec::H264,
         profile_idc: 100,
         level_idc: 40,
+        bit_depth: 8,
         coded_extent: [1920, 1088],
         crop: [0, 0, 1920, 1080],
         interlaced: false,

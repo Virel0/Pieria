@@ -1,9 +1,12 @@
 use super::*;
+use crate::decode::Codec;
 
 fn format() -> Format {
     Format {
+        codec: Codec::H264,
         profile_idc: 100,
         level_idc: 40,
+        bit_depth: 8,
         coded_extent: [1920, 1088],
         crop: [0, 0, 1920, 1080],
         interlaced: false,
