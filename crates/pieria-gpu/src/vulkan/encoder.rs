@@ -238,8 +238,9 @@ impl Drop for Encoder<'_> {
         for owned in self.owned.iter().rev() {
             // SAFETY: each handle was created from this device, is destroyed once, after
             // everything created from it (views before images, parameters before sessions,
-            // as the list is reversed), and with no allocator, as it was created. Memory may be
-            // freed while bound to an image or buffer that isn't used again.
+            // sessions before their memory, as the list is reversed), and with no allocator, as
+            // it was created. Memory may be freed while bound to an image or buffer that isn't
+            // used again.
             unsafe {
                 match *owned {
                     Owned::Memory(h) => d.free_memory(h, None),

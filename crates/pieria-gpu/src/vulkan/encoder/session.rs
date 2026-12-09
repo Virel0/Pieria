@@ -44,8 +44,16 @@ impl Encoder<'_> {
         });
         check(result, "vkCreateVideoSessionKHR")?;
         self.session = session;
+        let at = self.owned.len();
         self.own(Owned::Session(session));
-        self.bind_session_memory()
+        let bound = self.bind_session_memory();
+        // Puts the session after its memory in the list, so it's destroyed first: Vulkan lets
+        // memory be freed while bound to an object that isn't used again, but this order needs
+        // no such rule. Done on failure too, as the list is what Drop frees.
+        if let Some(created) = self.owned.get_mut(at..) {
+            created.rotate_left(1);
+        }
+        bound
     }
 
     /// Gives the session the memory it asks for, preferring memory on the device.
