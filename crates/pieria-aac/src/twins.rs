@@ -2,7 +2,7 @@
 //! and the tests to compare (see `docs/decisions/simd.md`). Not part of the crate's interface.
 
 use crate::sbr::adjust::slot;
-use crate::sbr::qmf::{self, Complex};
+use crate::sbr::qmf::{self, Analysis, Complex, SUBBANDS, Synthesis};
 use crate::sbr::whiten::{self, COLUMN, LANES, Lanes};
 use crate::sbr::{Element, OUTPUT};
 
@@ -129,4 +129,53 @@ pub fn adjust_run(values: &[f32]) -> (Option<Vec<Complex>>, Vec<Complex>) {
         x
     };
     (crate::simd::wide().then(|| run(true)), run(false))
+}
+
+/// One slot of the analysis bank's modulation, from 64 folded sums: `values`, zeros past its
+/// end. By the AVX2 copy where this processor has it, and by the twin.
+pub fn analysis(values: &[f32]) -> (Option<Vec<Complex>>, Vec<Complex>) {
+    let mut folded = [0.0f32; 64];
+    for (f, v) in folded.iter_mut().zip(values) {
+        *f = *v;
+    }
+    let (wide, twin) = Analysis::new().modulations(&folded);
+    (wide.map(|w| w.to_vec()), twin.to_vec())
+}
+
+/// One slot of the synthesis bank's modulation, from 64 subbands: `values` in pairs, each a
+/// real and an imaginary part, zeros past its end. By the AVX2 copy where this processor has
+/// it, and by the twin.
+pub fn synthesis(values: &[f32]) -> (Option<Vec<f32>>, Vec<f32>) {
+    let mut slot = [Complex::default(); SUBBANDS];
+    for (x, &[re, im]) in slot.iter_mut().zip(values.as_chunks::<2>().0) {
+        *x = Complex { re, im };
+    }
+    let (wide, twin) = Synthesis::new().modulations(&slot);
+    (wide.map(|w| w.to_vec()), twin.to_vec())
+}
+
+/// Parametric stereo's mixing of one slot's 64 lanes, `t` of the way along: `values` gives the
+/// eight mix values' starts, then how far they move, lane by lane, then the mono signal and the
+/// decorrelated one as pairs of a real and an imaginary part, zeros past its end, and `t`
+/// comes last. By the AVX2 copy where this processor has it, and by the twin. Gives the left
+/// channel's 64 values, then the right's.
+pub fn ps_mix(values: &[f32]) -> (Option<Vec<Complex>>, Vec<Complex>) {
+    const N: usize = SUBBANDS;
+    let mut given = values.iter().copied().chain(std::iter::repeat(0.0));
+    let mut take = || given.next().unwrap_or_default();
+    let from: [[f32; N]; 8] = std::array::from_fn(|_| std::array::from_fn(|_| take()));
+    let span: [[f32; N]; 8] = std::array::from_fn(|_| std::array::from_fn(|_| take()));
+    let mut signal = || -> [Complex; N] {
+        std::array::from_fn(|_| Complex {
+            re: take(),
+            im: take(),
+        })
+    };
+    let (x, y) = (signal(), signal());
+    let t = take();
+    let twin = crate::ps::mix::mix_twin((&from, &span), t, (&x, &y));
+    let [mut left, mut right] = [[Complex::default(); N]; 2];
+    let wide = crate::simd::ps_mix((&from, &span), t, (&x, &y), [&mut left, &mut right]);
+    let flat = |[l, r]: [[Complex; N]; 2]| l.iter().chain(&r).copied().collect::<Vec<_>>();
+    (wide.then(|| flat([left, right])), flat(twin))
 }

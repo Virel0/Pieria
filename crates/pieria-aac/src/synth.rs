@@ -101,6 +101,19 @@ impl Default for Synth {
 impl Synth {
     /// Turns `spectrum` (window sequence `sequence`, shape `shape`) into 1024 samples in `out`.
     pub(crate) fn run(&mut self, spectrum: &[f32], sequence: u8, shape: u8, out: &mut [f32]) {
+        self.run_on::<false>(spectrum, sequence, shape, out);
+    }
+
+    /// [`Synth::run`] inlined into its caller; where `WIDE`, `crate::simd`'s copy for AVX2,
+    /// with the windowing inlined too.
+    #[inline(always)]
+    pub(crate) fn run_on<const WIDE: bool>(
+        &mut self,
+        spectrum: &[f32],
+        sequence: u8,
+        shape: u8,
+        out: &mut [f32],
+    ) {
         let s = shared();
         let (prev, cur) = (self.shape, usize::from(shape & 1));
         let buf = &mut self.buffer;
@@ -124,7 +137,11 @@ impl Synth {
             }
         } else {
             s.imdct_long.inverse(spectrum, buf, &mut self.work);
-            window_long(buf, sequence, s, prev, cur);
+            if WIDE {
+                window_long_inlined(buf, sequence, s, prev, cur);
+            } else {
+                window_long(buf, sequence, s, prev, cur);
+            }
         }
         for ((o, &y), &old) in out.iter_mut().zip(buf.iter()).zip(&self.overlap) {
             *o = y + old;
@@ -144,6 +161,12 @@ fn half(halves: &[Vec<f32>; 2], shape: usize) -> &[f32] {
 /// Windows a long, start or stop frame's 2048 samples: the rising half takes the shape of the
 /// frame before (`prev`), the falling half the frame's own (`cur`).
 fn window_long(buf: &mut [f32], sequence: u8, s: &Shared, prev: usize, cur: usize) {
+    window_long_inlined(buf, sequence, s, prev, cur);
+}
+
+/// [`window_long`] inlined into its caller.
+#[inline(always)]
+fn window_long_inlined(buf: &mut [f32], sequence: u8, s: &Shared, prev: usize, cur: usize) {
     let (rise, fall) = (half(&s.long, prev), half(&s.long, cur));
     let (first, second) = buf.split_at_mut(1024);
     if sequence == 3 {

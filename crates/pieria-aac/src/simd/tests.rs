@@ -153,3 +153,43 @@ fn the_loops_kept_out_of_line_match_their_twins() {
         }
     }
 }
+
+/// The banks' modulation of one slot, written in AVX2 instructions, against its twin, on
+/// values of every size: some sets without infinities and NaNs, which would hide every other
+/// difference in the sums they reach.
+#[test]
+fn the_banks_modulation_matches_its_twin() {
+    for seed in 0..400 {
+        let v = values(seed, 128, seed % 2 == 0);
+        // Some slots of one value alone, which reaches every output through one path.
+        let v = if seed % 5 == 1 {
+            let at = (seed as usize / 5) % 128;
+            (0..128).map(|i| if i == at { v[0] } else { 0.0 }).collect()
+        } else {
+            v
+        };
+        if let (Some(wide), twin) = twins::analysis(&v[..64]) {
+            assert!(
+                same_all(&flat(&wide), &flat(&twin)),
+                "analysis, seed {seed}"
+            );
+        }
+        if let (Some(wide), twin) = twins::synthesis(&v) {
+            assert!(same_all(&wide, &twin), "synthesis, seed {seed}");
+        }
+    }
+}
+
+/// Parametric stereo's mixing of one slot, written in AVX2 instructions, against its twin, on
+/// mixes, signals and steps of every size.
+#[test]
+fn the_stereo_mixing_matches_its_twin() {
+    for seed in 0..200 {
+        let mut v = values(seed, 8 * 64 * 2 + 4 * 64, seed % 2 == 0);
+        // A step along the envelope as the mixing takes it, 1/n to 1.
+        v.push((seed % 7 + 1) as f32 / 7.0);
+        if let (Some(wide), twin) = twins::ps_mix(&v) {
+            assert!(same_all(&flat(&wide), &flat(&twin)), "seed {seed}");
+        }
+    }
+}

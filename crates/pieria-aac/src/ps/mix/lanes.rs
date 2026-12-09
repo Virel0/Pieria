@@ -87,6 +87,11 @@ impl<const N: usize> Lanes<N> {
         lanes
     }
 
+    /// Where each lane's eight mix values start, and how far they move.
+    pub(super) fn parts(&self) -> (&[[f32; N]; VALUES], &[[f32; N]; VALUES]) {
+        (&self.from, &self.span)
+    }
+
     /// Both channels of a slot `t` of the way along, each lane mixing its own value of `x`, the
     /// mono signal, and of `y`, the decorrelated one.
     #[inline(always)]
@@ -123,6 +128,26 @@ impl<const N: usize> Lanes<N> {
     }
 }
 
+/// [`Lanes::mix`] of the lanes `from` and `span`, as complex values, left then right: the twin
+/// `crate::twins` compares `crate::simd::ps_mix` with.
+pub(crate) fn mix_twin<const N: usize>(
+    lanes: (&[[f32; N]; VALUES], &[[f32; N]; VALUES]),
+    t: f32,
+    (x, y): (&[Complex; N], &[Complex; N]),
+) -> [[Complex; N]; 2] {
+    let lanes = Lanes {
+        from: *lanes.0,
+        span: *lanes.1,
+    };
+    lanes.mix(t, x, y).map(|[re, im]| {
+        let mut out = [ZERO; N];
+        for (o, (&re, &im)) in out.iter_mut().zip(re.iter().zip(&im)) {
+            *o = Complex { re, im };
+        }
+        out
+    })
+}
+
 /// The real parts of `x` and their imaginary parts.
 #[inline(always)]
 fn split<const N: usize>(x: &[Complex; N]) -> [[f32; N]; 2] {
@@ -151,40 +176,38 @@ impl Stereo {
         };
         let hybrid = s.bands.get(slot).zip(s.decorrelated.get(slot));
         let whole = s.mono.get(slot).zip(s.subbands.get(slot));
-        let [low_left, low_right] = match hybrid {
-            Some((h, d)) => ramp.hybrid.mix(t, h, d),
-            None => [[[0.0; MAX_HYBRID]; 2]; 2],
-        };
-        let n = if hybrid.is_some() {
-            self.hybrid.split().hybrid_bands()
-        } else {
-            0
-        };
-        let joined = [&low_left, &low_right].map(|[re, im]| {
-            let mut bands = [ZERO; MAX_HYBRID];
-            for (band, (&re, &im)) in bands.iter_mut().zip(re.iter().zip(im)).take(n) {
-                *band = Complex { re, im };
+        let mut bands = [[ZERO; MAX_HYBRID]; 2];
+        if let Some((h, d)) = hybrid {
+            let [bl, br] = &mut bands;
+            if !crate::simd::ps_mix(ramp.hybrid.parts(), t, (h, d), [bl, br]) {
+                for (band, [re, im]) in bands.iter_mut().zip(&ramp.hybrid.mix(t, h, d)) {
+                    for (b, (&re, &im)) in band.iter_mut().zip(re.iter().zip(im)) {
+                        *b = Complex { re, im };
+                    }
+                }
             }
-            self.hybrid.synthesis(&bands)
-        });
-        let split = self.hybrid.split().subbands();
-        let [jl, jr] = joined;
-        for ((lo, ro), (jl, jr)) in l
-            .iter_mut()
-            .zip(r.iter_mut())
-            .zip(jl.iter().zip(&jr))
-            .take(split)
-        {
-            (*lo, *ro) = (*jl, *jr);
+            let n = self.hybrid.split().hybrid_bands();
+            for b in bands.iter_mut().flat_map(|band| band.iter_mut().skip(n)) {
+                *b = ZERO;
+            }
         }
-        let Some((mono, decorrelated)) = whole else {
-            return;
-        };
-        let high = ramp.whole.mix(t, mono, decorrelated);
-        for (out, [re, im]) in [l, r].into_iter().zip(&high) {
-            for (o, (&re, &im)) in out.iter_mut().zip(re.iter().zip(im)).skip(split) {
-                *o = Complex { re, im };
+        let [bl, br] = &bands;
+        let (jl, jr) = (self.hybrid.synthesis(bl), self.hybrid.synthesis(br));
+        // The subbands from the split's first; those below come from the hybrid bands.
+        if let Some((mono, decorrelated)) = whole
+            && !crate::simd::ps_mix(ramp.whole.parts(), t, (mono, decorrelated), [l, r])
+        {
+            let high = ramp.whole.mix(t, mono, decorrelated);
+            for (out, [re, im]) in [&mut *l, &mut *r].into_iter().zip(&high) {
+                for (o, (&re, &im)) in out.iter_mut().zip(re.iter().zip(im)) {
+                    *o = Complex { re, im };
+                }
             }
+        }
+        let split = self.hybrid.split().subbands();
+        let joined = jl.iter().zip(&jr);
+        for ((lo, ro), (jl, jr)) in l.iter_mut().zip(r.iter_mut()).zip(joined).take(split) {
+            (*lo, *ro) = (*jl, *jr);
         }
     }
 }

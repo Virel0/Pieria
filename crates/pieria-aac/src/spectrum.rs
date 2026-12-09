@@ -67,6 +67,12 @@ impl Channel {
     /// Turns the quantized values into the spectrum, and fills noise bands; intensity bands stay
     /// at zero for the channel pair to fill.
     pub(crate) fn dequantize(&mut self, rate: &Rate, noise: &mut Noise) {
+        self.dequantize_inlined(rate, noise);
+    }
+
+    /// [`Channel::dequantize`] inlined into its caller, for `crate::simd`'s copy for AVX2.
+    #[inline(always)]
+    pub(crate) fn dequantize_inlined(&mut self, rate: &Rate, noise: &mut Noise) {
         let info = self.info;
         let short = info.short();
         let edges = info.bands(rate);

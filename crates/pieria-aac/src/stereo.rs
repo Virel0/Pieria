@@ -22,6 +22,12 @@ impl Default for MidSide {
 /// band of the right channel is the left's lines times 2^(-position / 4), negated for book 14,
 /// and negated again where the band's M/S flag is set. Both need the pair's common window.
 pub(crate) fn joint(left: &mut Channel, right: &mut Channel, ms: &MidSide, rate: &Rate) {
+    joint_inlined(left, right, ms, rate);
+}
+
+/// [`joint`] inlined into its caller, for `crate::simd`'s copy for AVX2.
+#[inline(always)]
+pub(crate) fn joint_inlined(left: &mut Channel, right: &mut Channel, ms: &MidSide, rate: &Rate) {
     let info = left.info;
     // Without a common window the bands don't line up; neither encoder wrote intensity there,
     // and it wasn't measured, so such bands stay silent.

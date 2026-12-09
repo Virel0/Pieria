@@ -253,6 +253,19 @@ impl Decorrelator {
         out_hybrid: &mut [[Complex; MAX_HYBRID]],
         out_subbands: &mut [[Complex; SUBBANDS]],
     ) {
+        self.slots_inlined(hybrid, subbands, out_hybrid, out_subbands);
+    }
+
+    /// [`Decorrelator::slots`] inlined into its caller: `crate::simd`'s twin, which it compiles
+    /// a second time for AVX2.
+    #[inline(always)]
+    pub(crate) fn slots_inlined(
+        &mut self,
+        hybrid: &[[Complex; MAX_HYBRID]],
+        subbands: &[[Complex; SUBBANDS]],
+        out_hybrid: &mut [[Complex; MAX_HYBRID]],
+        out_subbands: &mut [[Complex; SUBBANDS]],
+    ) {
         let n = hybrid.len().min(subbands.len());
         let n = n.min(out_hybrid.len()).min(out_subbands.len());
         let pieces = hybrid.chunks(SLOTS).zip(subbands.chunks(SLOTS));

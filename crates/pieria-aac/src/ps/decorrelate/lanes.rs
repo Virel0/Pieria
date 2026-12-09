@@ -114,6 +114,7 @@ impl Lanes {
     /// start, on `channels`' state, moved into the lanes first unless they hold it; then each
     /// link's values flushed ([`flush`]) where `last`, the call's last slots, and the state
     /// put back in `channels`.
+    #[inline(always)]
     pub(super) fn run(&mut self, channels: &mut [Channel], start: usize, count: usize, last: bool) {
         if !self.current {
             self.load(channels);
@@ -137,6 +138,7 @@ impl Lanes {
     }
 
     /// Moves `channels`' state into the lanes.
+    #[inline(always)]
     fn load(&mut self, channels: &[Channel]) {
         for (block, chunk) in self.blocks.iter_mut().zip(channels.chunks(LANES)) {
             for (c, lane) in chunk.iter().zip(0..LANES) {
@@ -152,6 +154,7 @@ impl Lanes {
     }
 
     /// Copies the lanes' state into `channels`.
+    #[inline(always)]
     fn store(&self, channels: &mut [Channel]) {
         for (block, chunk) in self.blocks.iter().zip(channels.chunks_mut(LANES)) {
             for (c, lane) in chunk.iter_mut().zip(0..LANES) {
