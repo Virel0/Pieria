@@ -74,6 +74,27 @@ pub fn rbsp(payload: &[u8]) -> Vec<u8> {
     out
 }
 
+/// How many bytes of `payload` hold its RBSP's first `rbsp_bytes` bytes, with the emulation
+/// prevention bytes among them: where the byte after them starts in the payload as stored. An
+/// emulation prevention byte right after them is counted too, as it isn't part of what follows.
+pub fn escaped_length(payload: &[u8], rbsp_bytes: u64) -> u64 {
+    let mut kept = 0u64;
+    let mut zeros = 0;
+    for (i, &byte) in payload.iter().enumerate() {
+        let emulation = zeros >= 2 && byte == 0x03;
+        if kept == rbsp_bytes && !emulation {
+            return u64::try_from(i).unwrap_or(u64::MAX);
+        }
+        if emulation {
+            zeros = 0;
+            continue;
+        }
+        zeros = if byte == 0 { zeros + 1 } else { 0 };
+        kept += 1;
+    }
+    u64::try_from(payload.len()).unwrap_or(u64::MAX)
+}
+
 /// `rbsp` with emulation prevention bytes put in, as a NAL unit's payload carries it: a `03`
 /// after every two zero bytes that a byte of `00` to `03` follows, and after two zero bytes that
 /// end the payload (H.265 clause 7.4.2).

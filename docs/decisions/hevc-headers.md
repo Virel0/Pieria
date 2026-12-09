@@ -36,15 +36,32 @@ up-right diagonal scan), as `StdVideoH265ScalingLists` and VA-API take them.
 - The probe's `hevc::parse_sps` reads through the same parser with the range checks off, so it
   still reports what it can of a set a decoder would refuse, and keeps what it read when the
   VUI goes wrong after its colour description, as it stopped there before.
-- What a file can make large goes through `Limits`: the picture's smallest coding blocks, and
-  the video parameter set's layer sets and HRDs.
+- Slice segment headers are read up to their slice data (7.3.6), with each segment's address,
+  the slice's own short-term set and its size in bits (Vulkan Video's
+  `NumBitsForSTRefPicSetInSlice`), long-term pictures, list modifications, the collocated
+  picture, prediction weights, QPs, deblocking, entry points and the header extension, which
+  is passed over. A dependent slice segment takes the fields it doesn't send from the
+  independent segment its slice starts with, which the caller hands it. Where the slice data
+  starts is given twice: in bits of the RBSP from the NAL unit's first header byte, and in
+  bytes of the NAL unit as stored, emulation prevention bytes included, as VA-API's
+  `slice_data_byte_offset` counts it. Refused besides the ranges 7.4.7 gives: an inter slice
+  in an IRAP picture or a sub-layer without room for references, or with no picture of its
+  set to refer to (`NumPicTotalCurr` 0); more long-term and short-term pictures together than
+  the sub-layer buffers; more entry points than tiles, rows or both allow; a header whose
+  alignment bit isn't 1. Every entry of a weight table may send weights: the case where one
+  wouldn't, a reference with the current picture's order count, needs the screen content
+  coding extension or another layer, both refused before.
+- What a file can make large goes through `Limits`: the picture's smallest coding blocks, the
+  video parameter set's layer sets and HRDs, and a slice's entry points.
 
 Why: GPU decoding needs every field the hardware doesn't parse itself. A value left unchecked
 here would become an out-of-range index or an overflow later, so the ranges are checked once,
 where the data comes in. The test streams, made by x265, were checked field by field against
 ffmpeg's `trace_headers` output, used as a black box, and the scaling lists against the lists
-x265 was given. x265 was seen to send a 32x32 inter list as a prediction from three lists back
-when it equals the intra one, which H.265 doesn't allow: ffmpeg refuses such a stream, and so
-does Pieria.
+x265 was given; the slice headers too, with where each one's data starts. x265 was seen to send
+a 32x32 inter list as a prediction from three lists back when it equals the intra one, which
+H.265 doesn't allow: ffmpeg refuses such a stream, and so does Pieria. Its second pass, which
+puts the short-term sets in the sequence parameter set, repeats that set without them at the
+next GOP while the slices still name them, which both refuse too.
 
 Date: 2026-12-09

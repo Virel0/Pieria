@@ -1,6 +1,6 @@
-//! Reads every parameter set in the streams `tests/files/hevc/make.sh` made with ffmpeg's
-//! libx265, and checks each field against what ffmpeg's `trace_headers` filter printed for the
-//! same unit, and against what the encoder was asked for.
+//! Reads every parameter set and slice segment header in the streams `tests/files/hevc/make.sh`
+//! made with ffmpeg's libx265, and checks each field against what ffmpeg's `trace_headers`
+//! filter printed for the same unit, and against what the encoder was asked for.
 
 #![allow(
     clippy::unwrap_used,
@@ -17,7 +17,8 @@ use std::path::PathBuf;
 
 use pieria_core::Limits;
 use pieria_headers::hevc::{
-    NalHeader, Pps, Sps, Vps, nal_header, parse_picture, parse_sequence, parse_video, picture_ids,
+    NalHeader, Pps, SliceHeader, SliceType, Sps, Vps, nal_header, parse_picture, parse_sequence,
+    parse_slice_header, parse_video, picture_ids, slice_pps_id,
 };
 use pieria_headers::nal::annex_b;
 
@@ -27,19 +28,22 @@ fn path(name: &str) -> PathBuf {
         .join(name)
 }
 
-/// A parameter set as Pieria read it.
+/// A unit as Pieria read it.
 enum Unit {
     Vps(Vps),
     Sps(Box<Sps>),
     Pps(Box<Pps>),
+    Slice(Box<(SliceHeader, Sps, Pps)>),
 }
 
-/// Every parameter set in a stream, read in order.
+/// Every parameter set and slice segment in a stream, read in order, each slice with its
+/// parameter sets.
 fn read(name: &str) -> Vec<Unit> {
     let stream = std::fs::read(path(&format!("{name}.h265"))).unwrap();
     let limits = Limits::default();
-    let mut spss = HashMap::new();
+    let (mut spss, mut ppss): (HashMap<u8, Sps>, HashMap<u8, Pps>) = Default::default();
     let mut units = Vec::new();
+    let mut independent: Option<SliceHeader> = None;
     for nal in annex_b(&stream) {
         match nal_header(nal).unwrap().nal_unit_type {
             NalHeader::VPS => units.push(Unit::Vps(parse_video(nal, &limits).unwrap())),
@@ -51,24 +55,29 @@ fn read(name: &str) -> Vec<Unit> {
             NalHeader::PPS => {
                 let (_, sps_id) = picture_ids(nal).unwrap();
                 let p = parse_picture(nal, &spss[&sps_id]).unwrap();
+                ppss.insert(p.pps_pic_parameter_set_id, p.clone());
                 units.push(Unit::Pps(Box::new(p)));
             }
-            t if NalHeader {
-                nal_unit_type: t,
-                nuh_layer_id: 0,
-                temporal_id: 0,
+            _ if nal_header(nal).unwrap().is_slice() => {
+                let pps = &ppss[&slice_pps_id(nal).unwrap()];
+                let sps = &spss[&pps.pps_seq_parameter_set_id];
+                let s = parse_slice_header(nal, sps, pps, independent.as_ref(), &limits).unwrap();
+                if !s.dependent_slice_segment {
+                    independent = Some(s.clone());
+                }
+                units.push(Unit::Slice(Box::new((s, sps.clone(), pps.clone()))));
             }
-            .is_slice() => {}
             other => panic!("{name}: an unexpected NAL unit type {other}"),
         }
     }
     units
 }
 
-/// A field `trace_headers` printed: its bit position, name and value.
+/// A field `trace_headers` printed: its bit position, name, bits and value.
 struct Traced {
     position: u64,
     name: String,
+    bits: u64,
     value: i64,
 }
 
@@ -79,10 +88,11 @@ fn trace(name: &str, headings: &[&str]) -> Vec<Vec<Traced>> {
     for line in text.lines() {
         let parts: Vec<&str> = line.split(' ').collect();
         match parts[..] {
-            [position, name, _, value] if position.parse::<u64>().is_ok() => {
+            [position, name, bits, value] if position.parse::<u64>().is_ok() => {
                 units.last_mut().unwrap().1.push(Traced {
                     position: position.parse().unwrap(),
                     name: name.to_string(),
+                    bits: u64::try_from(bits.len()).unwrap(),
                     value: value.parse().unwrap(),
                 });
             }
@@ -111,16 +121,17 @@ fn compare(what: &str, ours: &[(String, i64)], traced: &[Traced]) {
     }
 }
 
-const SETS: [&str; 3] = [
+const UNITS: [&str; 4] = [
     "Video Parameter Set",
     "Sequence Parameter Set",
     "Picture Parameter Set",
+    "Slice Segment Header",
 ];
 
-/// Checks every parameter set of a stream against its trace, returning them.
+/// Checks every unit of a stream against its trace, returning them.
 fn checked(name: &str) -> Vec<Unit> {
     let units = read(name);
-    let traced = trace(name, &SETS);
+    let traced = trace(name, &UNITS);
     assert_eq!(units.len(), traced.len(), "{name}: units");
     for (i, (unit, t)) in units.iter().zip(&traced).enumerate() {
         let what = format!("{name} unit {i}");
@@ -128,9 +139,31 @@ fn checked(name: &str) -> Vec<Unit> {
             Unit::Vps(v) => compare(&what, &fields::vps(v), t),
             Unit::Sps(s) => compare(&what, &fields::sps(s), t),
             Unit::Pps(p) => compare(&what, &fields::pps(p), t),
+            Unit::Slice(slice) => {
+                let (s, sps, pps) = &**slice;
+                compare(&what, &fields::slice(s, sps, pps), t);
+                // The slice data starts after the header's last alignment bit.
+                let last = t.last().unwrap();
+                assert!(last.name.starts_with("alignment_bit_equal_to"), "{what}");
+                assert_eq!(
+                    s.header_bits,
+                    last.position + last.bits,
+                    "{what}: data start"
+                );
+            }
         }
     }
     units
+}
+
+fn slices(units: &[Unit]) -> impl Iterator<Item = &SliceHeader> {
+    units.iter().filter_map(|u| {
+        if let Unit::Slice(s) = u {
+            Some(&s.0)
+        } else {
+            None
+        }
+    })
 }
 
 fn sequence(units: &[Unit]) -> &Sps {
@@ -293,4 +326,43 @@ fn scaling_lists_as_the_encoder_was_given_them() {
         assert_eq!(lists.list_32x32[i].to_vec(), expected(8, s32), "32x32 {i}");
         assert_eq!(usize::from(lists.dc_32x32[i]), s32 + 3);
     }
+}
+
+#[test]
+fn slice_headers_as_the_encoder_was_asked() {
+    // Three slices a picture, wavefront entry points in those spanning two rows of blocks.
+    let units = checked("slices");
+    let starts: Vec<u32> = slices(&units)
+        .take(3)
+        .map(|s| s.slice_segment_address)
+        .collect();
+    assert_eq!(starts.len(), 3);
+    assert!(slices(&units).any(|s| !s.entry_point_offset_minus1.is_empty()));
+    assert_eq!(
+        slices(&units)
+            .filter(|s| s.first_slice_segment_in_pic)
+            .count(),
+        6
+    );
+    // Weighted prediction in P and B slices, and RASL pictures after the CRA picture.
+    let units = checked("open-gop");
+    for kind in [SliceType::P, SliceType::B] {
+        assert!(slices(&units).any(|s| s.slice_type == kind && s.pred_weight_table.is_some()));
+    }
+    assert!(slices(&units).any(|s| s.nal.is_rasl()) && slices(&units).any(|s| s.nal.is_cra()));
+    // RADL pictures after an IDR picture.
+    let units = checked("main10");
+    assert!(slices(&units).any(|s| s.nal.is_radl()));
+    // Pictures of sub-layers 1 and 2.
+    let units = checked("sublayers");
+    let most = slices(&units).map(|s| s.nal.temporal_id).max();
+    assert_eq!(most, Some(2));
+    // Sets named in the sequence parameter set; elsewhere x265 sends each slice its own.
+    let units = checked("sps-sets");
+    assert!(
+        slices(&units)
+            .any(|s| s.short_term_ref_pic_set_sps_flag && s.short_term_ref_pic_set_idx > 0)
+    );
+    let units = checked("open-gop");
+    assert!(slices(&units).any(|s| s.short_term_ref_pic_set.is_some() && s.st_rps_bits > 0));
 }

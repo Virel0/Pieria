@@ -1,7 +1,7 @@
 //! HEVC's headers (ITU-T H.265): what a probe needs from a sequence parameter set
 //! ([`parse_sps`]), and what a decoder handing the slice data to a GPU needs from the
-//! bitstream: NAL unit headers, and video, sequence and picture parameter sets in full (clauses
-//! 7.3 and 7.4, and annex E).
+//! bitstream: NAL unit headers, video, sequence and picture parameter sets in full, and slice
+//! segment headers (clauses 7.3 and 7.4, and annex E).
 
 use pieria_core::Error;
 
@@ -12,6 +12,7 @@ mod pps;
 mod ptl;
 mod rps;
 mod scaling;
+mod slice;
 mod sps;
 mod unit;
 mod usability;
@@ -27,6 +28,10 @@ pub use pps::{
 pub use ptl::{Profile, ProfileTierLevel, SubLayer};
 pub use rps::{InterRps, RpsEntry, ShortTermRps};
 pub use scaling::ScalingLists;
+pub use slice::{
+    LongTermPic, PredWeight, PredWeightTable, SliceHeader, SliceType, parse_slice_header,
+    slice_pps_id,
+};
 pub use sps::{
     LongTermRefPicSps, Pcm, Sps, SpsRangeExtension, SubLayerOrdering, parse_sequence, sequence_id,
 };

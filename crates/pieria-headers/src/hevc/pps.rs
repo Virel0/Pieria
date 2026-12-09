@@ -11,6 +11,7 @@ use crate::invalid;
 mod parts;
 
 pub use parts::{ChromaQpOffsetList, Deblocking, PpsRangeExtension, Tiles};
+pub(crate) use parts::{chroma_offset, deblocking_offset};
 
 /// Every field of an HEVC picture parameter set, with the syntax elements' names and values,
 /// as [`Sps`] keeps them. It was read under one sequence parameter set: when a new one arrives

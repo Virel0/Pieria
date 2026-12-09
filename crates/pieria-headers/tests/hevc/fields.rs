@@ -3,7 +3,8 @@
 //! comparison passes over them in the trace.
 
 use pieria_headers::hevc::{
-    Hrd, Pps, Profile, ProfileTierLevel, ShortTermRps, Sps, SubLayerOrdering, Vps, Vui,
+    Hrd, Pps, Profile, ProfileTierLevel, ShortTermRps, SliceHeader, SliceType, Sps,
+    SubLayerOrdering, Vps, Vui,
 };
 
 /// Builds a list of (name, value) pairs.
@@ -226,7 +227,7 @@ pub fn vps(v: &Vps) -> Vec<(String, i64)> {
 }
 
 /// Set `idx` (of the sequence's `sets`, or after them for a slice's own).
-pub fn short_term_set(f: &mut Fields, s: &ShortTermRps, idx: usize, sets: &[ShortTermRps]) {
+fn short_term_set(f: &mut Fields, s: &ShortTermRps, idx: usize, sets: &[ShortTermRps]) {
     if idx != 0 {
         f.add(
             "inter_ref_pic_set_prediction_flag",
@@ -606,4 +607,239 @@ pub fn pps(p: &Pps) -> Vec<(String, i64)> {
     );
     f.add("pps_extension_present_flag", p.range_extension.is_some());
     f.0
+}
+
+pub fn slice(s: &SliceHeader, sps: &Sps, pps: &Pps) -> Vec<(String, i64)> {
+    let mut f = Fields::default();
+    f.add(
+        "first_slice_segment_in_pic_flag",
+        s.first_slice_segment_in_pic,
+    );
+    if s.nal.is_irap() {
+        f.add("no_output_of_prior_pics_flag", s.no_output_of_prior_pics);
+    }
+    f.add("slice_pic_parameter_set_id", s.slice_pic_parameter_set_id);
+    if !s.first_slice_segment_in_pic {
+        if pps.dependent_slice_segments_enabled {
+            f.add("dependent_slice_segment_flag", s.dependent_slice_segment);
+        }
+        f.add("slice_segment_address", s.slice_segment_address);
+    }
+    if !s.dependent_slice_segment {
+        independent(&mut f, s, sps, pps);
+    }
+    if pps.tiles.is_some() || pps.entropy_coding_sync_enabled {
+        f.add(
+            "num_entry_point_offsets",
+            i64::try_from(s.entry_point_offset_minus1.len()).unwrap(),
+        );
+        if !s.entry_point_offset_minus1.is_empty() {
+            f.add("offset_len_minus1", s.offset_len_minus1);
+        }
+        for (i, o) in s.entry_point_offset_minus1.iter().enumerate() {
+            f.add(format!("entry_point_offset_minus1[{i}]"), *o);
+        }
+    }
+    if pps.slice_segment_header_extension_present {
+        f.add(
+            "slice_segment_header_extension_length",
+            s.slice_segment_header_extension_length,
+        );
+    }
+    f.0
+}
+
+fn independent(f: &mut Fields, s: &SliceHeader, sps: &Sps, pps: &Pps) {
+    f.add("slice_type", s.slice_type.idc());
+    if pps.output_flag_present {
+        f.add("pic_output_flag", s.pic_output_flag);
+    }
+    if sps.separate_colour_plane {
+        f.add("colour_plane_id", s.colour_plane_id);
+    }
+    if !s.nal.is_idr() {
+        f.add("slice_pic_order_cnt_lsb", s.slice_pic_order_cnt_lsb);
+        f.add(
+            "short_term_ref_pic_set_sps_flag",
+            s.short_term_ref_pic_set_sps_flag,
+        );
+        if let Some(set) = &s.short_term_ref_pic_set {
+            let sets = &sps.short_term_ref_pic_sets;
+            short_term_set(f, set, sets.len(), sets);
+        } else if sps.short_term_ref_pic_sets.len() > 1 {
+            f.add("short_term_ref_pic_set_idx", s.short_term_ref_pic_set_idx);
+        }
+        if sps.long_term_ref_pics.is_some() {
+            long_term(f, s, sps);
+        }
+        if sps.sps_temporal_mvp_enabled {
+            f.add(
+                "slice_temporal_mvp_enabled_flag",
+                s.slice_temporal_mvp_enabled,
+            );
+        }
+    }
+    if sps.sample_adaptive_offset_enabled {
+        f.add("slice_sao_luma_flag", s.slice_sao_luma);
+        if sps.chroma_array_type() != 0 {
+            f.add("slice_sao_chroma_flag", s.slice_sao_chroma);
+        }
+    }
+    if s.slice_type != SliceType::I {
+        inter(f, s, sps, pps);
+    }
+    f.add("slice_qp_delta", s.slice_qp_delta);
+    if pps.pps_slice_chroma_qp_offsets_present {
+        f.add("slice_cb_qp_offset", s.slice_cb_qp_offset);
+        f.add("slice_cr_qp_offset", s.slice_cr_qp_offset);
+    }
+    if pps
+        .deblocking
+        .is_some_and(|d| d.deblocking_filter_override_enabled)
+    {
+        f.add(
+            "deblocking_filter_override_flag",
+            s.deblocking_filter_override,
+        );
+    }
+    if s.deblocking_filter_override {
+        f.add(
+            "slice_deblocking_filter_disabled_flag",
+            s.slice_deblocking_filter_disabled,
+        );
+        if !s.slice_deblocking_filter_disabled {
+            f.add("slice_beta_offset_div2", s.slice_beta_offset_div2);
+            f.add("slice_tc_offset_div2", s.slice_tc_offset_div2);
+        }
+    }
+    let filtered = s.slice_sao_luma || s.slice_sao_chroma || !s.slice_deblocking_filter_disabled;
+    if pps.pps_loop_filter_across_slices_enabled && filtered {
+        f.add(
+            "slice_loop_filter_across_slices_enabled_flag",
+            s.slice_loop_filter_across_slices_enabled,
+        );
+    }
+}
+
+fn long_term(f: &mut Fields, s: &SliceHeader, sps: &Sps) {
+    let candidates = sps.long_term_ref_pics.as_deref().unwrap_or(&[]);
+    if !candidates.is_empty() {
+        f.add("num_long_term_sps", s.num_long_term_sps);
+    }
+    f.add(
+        "num_long_term_pics",
+        i64::try_from(s.long_term.len()).unwrap() - i64::from(s.num_long_term_sps),
+    );
+    for (i, l) in s.long_term.iter().enumerate() {
+        if i < usize::from(s.num_long_term_sps) {
+            if candidates.len() > 1 {
+                f.add(format!("lt_idx_sps[{i}]"), l.lt_idx_sps);
+            }
+        } else {
+            f.add(format!("poc_lsb_lt[{i}]"), l.poc_lsb_lt);
+            f.add(
+                format!("used_by_curr_pic_lt_flag[{i}]"),
+                l.used_by_curr_pic_lt,
+            );
+        }
+        f.add(
+            format!("delta_poc_msb_present_flag[{i}]"),
+            l.delta_poc_msb_present,
+        );
+        if l.delta_poc_msb_present {
+            f.add(
+                format!("delta_poc_msb_cycle_lt[{i}]"),
+                l.delta_poc_msb_cycle_lt,
+            );
+        }
+    }
+}
+
+fn inter(f: &mut Fields, s: &SliceHeader, sps: &Sps, pps: &Pps) {
+    let b = s.slice_type == SliceType::B;
+    f.add(
+        "num_ref_idx_active_override_flag",
+        s.num_ref_idx_active_override,
+    );
+    if s.num_ref_idx_active_override {
+        f.add(
+            "num_ref_idx_l0_active_minus1",
+            s.num_ref_idx_l0_active_minus1,
+        );
+        if b {
+            f.add(
+                "num_ref_idx_l1_active_minus1",
+                s.num_ref_idx_l1_active_minus1,
+            );
+        }
+    }
+    if pps.lists_modification_present && s.num_pic_total_curr(sps) > 1 {
+        for (list, entries) in [("l0", &s.list_entry_l0), ("l1", &s.list_entry_l1)]
+            .into_iter()
+            .take(if b { 2 } else { 1 })
+        {
+            f.add(
+                format!("ref_pic_list_modification_flag_{list}"),
+                entries.is_some(),
+            );
+            for (i, e) in entries.iter().flatten().enumerate() {
+                f.add(format!("list_entry_{list}[{i}]"), *e);
+            }
+        }
+    }
+    if b {
+        f.add("mvd_l1_zero_flag", s.mvd_l1_zero);
+    }
+    if pps.cabac_init_present {
+        f.add("cabac_init_flag", s.cabac_init);
+    }
+    if s.slice_temporal_mvp_enabled {
+        if b {
+            f.add("collocated_from_l0_flag", s.collocated_from_l0);
+        }
+        let active = if s.collocated_from_l0 {
+            s.num_ref_idx_l0_active_minus1
+        } else {
+            s.num_ref_idx_l1_active_minus1
+        };
+        if active > 0 {
+            f.add("collocated_ref_idx", s.collocated_ref_idx);
+        }
+    }
+    if let Some(w) = &s.pred_weight_table {
+        f.add("luma_log2_weight_denom", w.luma_log2_weight_denom);
+        if sps.chroma_array_type() != 0 {
+            f.add(
+                "delta_chroma_log2_weight_denom",
+                w.delta_chroma_log2_weight_denom,
+            );
+        }
+        for (list, entries) in [("l0", &w.l0), ("l1", &w.l1)] {
+            for (i, e) in entries.iter().enumerate() {
+                f.add(format!("luma_weight_{list}_flag[{i}]"), e.luma.is_some());
+            }
+            if sps.chroma_array_type() != 0 {
+                for (i, e) in entries.iter().enumerate() {
+                    f.add(
+                        format!("chroma_weight_{list}_flag[{i}]"),
+                        e.chroma.is_some(),
+                    );
+                }
+            }
+            for (i, e) in entries.iter().enumerate() {
+                if let Some((weight, offset)) = e.luma {
+                    f.add(format!("delta_luma_weight_{list}[{i}]"), weight);
+                    f.add(format!("luma_offset_{list}[{i}]"), offset);
+                }
+                for (j, (weight, offset)) in e.chroma.iter().flatten().enumerate() {
+                    f.add(format!("delta_chroma_weight_{list}[{i}][{j}]"), *weight);
+                    f.add(format!("chroma_offset_{list}[{i}][{j}]"), *offset);
+                }
+            }
+        }
+    }
+    f.add(
+        "five_minus_max_num_merge_cand",
+        s.five_minus_max_num_merge_cand,
+    );
 }
