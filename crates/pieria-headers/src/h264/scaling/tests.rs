@@ -19,7 +19,7 @@ fn read_from(
     sequence: Option<&ScalingLists>,
 ) -> ScalingMatrix {
     let data = pack(fields);
-    read(&mut BitReader::new(&data), count, sequence).unwrap()
+    read(&mut BitReader::new(&data), count, sequence, Ranges::Checked).unwrap()
 }
 
 #[test]
@@ -106,10 +106,10 @@ fn reads_only_the_lists_counted() {
 #[test]
 fn refuses_deltas_out_of_range_and_lists_cut_short() {
     let data = pack(&[(1, 1), se(128)]);
-    assert!(read(&mut BitReader::new(&data), 6, None).is_err());
+    assert!(read(&mut BitReader::new(&data), 6, None, Ranges::Checked).is_err());
     let data = pack(&[(1, 1), se(1)]);
     assert!(
-        read(&mut BitReader::new(&data), 6, None).is_err(),
+        read(&mut BitReader::new(&data), 6, None, Ranges::Checked).is_err(),
         "cut short"
     );
 }

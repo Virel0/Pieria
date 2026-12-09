@@ -4,7 +4,7 @@ use pieria_bits::BitReader;
 use pieria_core::{Error, Limits};
 
 use super::scaling::{self, ScalingLists, ScalingMatrix};
-use super::sps::{Sps, ranged};
+use super::sps::{Ranges, Sps, ranged};
 use crate::nal::rbsp;
 use crate::{invalid, small};
 
@@ -162,7 +162,7 @@ pub fn parse_picture(nal: &[u8], sps: &Sps, limits: &Limits) -> Result<Pps, Erro
             let count = 6 + if p.transform_8x8_mode { chroma_8x8 } else { 0 };
             // Fall-back rule B, from the sequence's lists, when it sends a matrix; else rule A.
             let lists = sps.scaling.as_ref().map(|m| &m.lists);
-            p.scaling = Some(scaling::read(&mut r, count, lists)?);
+            p.scaling = Some(scaling::read(&mut r, count, lists, Ranges::Checked)?);
         }
         p.second_chroma_qp_index_offset = qp(r.read_se()?, -12, 12, "a chroma QP offset past 12")?;
     }

@@ -4,6 +4,7 @@
 use pieria_bits::BitReader;
 use pieria_core::Error;
 
+use super::sps::Ranges;
 use crate::invalid;
 
 /// Default_4x4_Intra and Default_4x4_Inter (table 7-3), in scan order.
@@ -71,6 +72,7 @@ pub(crate) fn read(
     r: &mut BitReader<'_>,
     count: usize,
     sequence: Option<&ScalingLists>,
+    ranges: Ranges,
 ) -> Result<ScalingMatrix, Error> {
     let mut m = ScalingMatrix {
         present: 0,
@@ -85,7 +87,15 @@ pub(crate) fn read(
             let earlier = i.checked_sub(1).filter(|_| i % 3 != 0);
             let earlier = earlier.and_then(|e| lists.get(e)).copied();
             let from_sequence = sequence.and_then(|s| s.list_4x4.get(i)).copied();
-            one(r, sent, lists, i, &DEFAULT_4X4, earlier.or(from_sequence))?
+            one(
+                r,
+                sent,
+                lists,
+                i,
+                &DEFAULT_4X4,
+                earlier.or(from_sequence),
+                ranges,
+            )?
         } else {
             // Intra and inter Y, then Cb's pair and Cr's, each falling back to the pair before.
             let lists = &mut m.lists.list_8x8;
@@ -99,6 +109,7 @@ pub(crate) fn read(
                 slot,
                 &DEFAULT_8X8,
                 earlier.or(from_sequence),
+                ranges,
             )?
         };
         if sent {
@@ -121,13 +132,14 @@ fn one<const N: usize>(
     slot: usize,
     defaults: &[[u8; N]; 2],
     falls_back: Option<[u8; N]>,
+    ranges: Ranges,
 ) -> Result<bool, Error> {
     let kind = if N == 16 { slot / 3 } else { slot % 2 };
     let default = defaults.get(kind).copied().unwrap_or([16; N]);
     let mut defaulted = false;
     let list = if sent {
         let mut list = [0; N];
-        defaulted = read_list(r, &mut list)?;
+        defaulted = read_list(r, &mut list, ranges)?;
         if defaulted { default } else { list }
     } else {
         falls_back.unwrap_or(default)
@@ -140,12 +152,12 @@ fn one<const N: usize>(
 
 /// Reads one `scaling_list()` into `list` (7.3.2.1.1.1); true when it says to use the default
 /// list instead.
-fn read_list(r: &mut BitReader<'_>, list: &mut [u8]) -> Result<bool, Error> {
+fn read_list(r: &mut BitReader<'_>, list: &mut [u8], ranges: Ranges) -> Result<bool, Error> {
     let (mut last, mut next) = (8i64, 8i64);
     for j in 0..list.len() {
         if next != 0 {
             let delta = r.read_se()?;
-            if !(-128..=127).contains(&delta) {
+            if ranges == Ranges::Checked && !(-128..=127).contains(&delta) {
                 return Err(invalid("a scaling list delta outside -128 to 127"));
             }
             next = (last + delta + 256).rem_euclid(256);
