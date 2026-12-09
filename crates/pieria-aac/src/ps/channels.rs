@@ -94,7 +94,8 @@ impl Channels {
         let mixed = match data {
             Data::Coded { bytes, start, len } => match self.reader.read(bytes, start, len) {
                 Ok(frame) => {
-                    self.stereo.frame(&frame, mono, &lookahead, ls, rs);
+                    self.stereo
+                        .frame_on::<WIDE>(&frame, mono, &lookahead, ls, rs);
                     true
                 }
                 Err(_) => {
@@ -102,7 +103,7 @@ impl Channels {
                     false
                 }
             },
-            Data::Missing => self.stereo.repeat(mono, &lookahead, ls, rs),
+            Data::Missing => self.stereo.repeat_on::<WIDE>(mono, &lookahead, ls, rs),
         };
         let (l_out, r_out) = out.split_at_mut(out.len() / 2);
         if !mixed {

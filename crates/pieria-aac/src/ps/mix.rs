@@ -16,9 +16,11 @@ use crate::ps::{Frame, MAX_BANDS, MAX_ENVELOPES, Phases, Refusal};
 use crate::sbr::qmf::{Complex, SLOTS, SUBBANDS};
 use crate::tables::{PS_MIX_CONJUGATE_20, PS_MIX_CONJUGATE_34};
 
+mod lanes;
 mod maps;
 mod steps;
 
+use lanes::Ramp;
 use maps::{Values, carry, grid, phase_bands, values};
 use steps::{apply, conj, envelopes, matrix, scale, smooth};
 
@@ -128,8 +130,22 @@ impl Stereo {
     /// Mixes one frame: `frame` its parametric stereo data as [`crate::ps::Reader`] read it;
     /// `mono` the mono SBR output's slots; `lookahead` the split subbands' next 6 slots, the
     /// next frame's first.
-    #[inline(always)]
     pub fn frame(
+        &mut self,
+        frame: &Frame,
+        mono: &Slots,
+        lookahead: &[[Complex; MAX_SPLIT]; REACH],
+        left: &mut Slots,
+        right: &mut Slots,
+    ) {
+        self.frame_on::<false>(frame, mono, lookahead, left, right);
+    }
+
+    /// [`Stereo::frame`] inlined into its caller; where `WIDE`, a caller compiled for AVX2
+    /// (`crate::simd`), each envelope mixes its bands and subbands side by side in lanes
+    /// (`mix/lanes.rs`), with the same bits.
+    #[inline(always)]
+    pub(crate) fn frame_on<const WIDE: bool>(
         &mut self,
         frame: &Frame,
         mono: &Slots,
@@ -150,15 +166,26 @@ impl Stereo {
             Phases::Kept => {}
         }
         self.last = Some(*frame);
-        self.mix(frame, grid, mono, lookahead, [left, right]);
+        self.mix::<WIDE>(frame, grid, mono, lookahead, [left, right]);
     }
 
     /// Mixes a frame whose SBR data carries no parametric stereo data, as ffmpeg does: the
     /// last frame's envelopes and values again, IPD and OPD smoothed on, but starting from the
     /// mixes of the envelope row the frame before it ended on. Before any frame mixed it
     /// does nothing and says so: false, and the mono signal passes, as [`Stereo::bypass`].
-    #[inline(always)]
     pub fn repeat(
+        &mut self,
+        mono: &Slots,
+        lookahead: &[[Complex; MAX_SPLIT]; REACH],
+        left: &mut Slots,
+        right: &mut Slots,
+    ) -> bool {
+        self.repeat_on::<false>(mono, lookahead, left, right)
+    }
+
+    /// [`Stereo::repeat`] inlined into its caller, mixing as [`Stereo::frame_on`] does.
+    #[inline(always)]
+    pub(crate) fn repeat_on<const WIDE: bool>(
         &mut self,
         mono: &Slots,
         lookahead: &[[Complex; MAX_SPLIT]; REACH],
@@ -175,13 +202,13 @@ impl Stereo {
             self.begun = self.previous;
             self.restart(self.split);
         }
-        self.mix(&frame, grid, mono, lookahead, [left, right]);
+        self.mix::<WIDE>(&frame, grid, mono, lookahead, [left, right]);
         true
     }
 
     /// Mixes a frame's slots into `out`, left then right.
     #[inline(always)]
-    fn mix(
+    fn mix<const WIDE: bool>(
         &mut self,
         frame: &Frame,
         grid: usize,
@@ -228,9 +255,16 @@ impl Stereo {
         let (spans, count) = envelopes(frame);
         for (e, &(first, last)) in spans.iter().take(count).enumerate() {
             let target = self.target(e, &values(frame, e, grid), frame, grid);
+            let ramp = WIDE.then(|| {
+                let hybrid = self.hybrid.split().hybrid_bands();
+                Ramp::new(&self.previous, &target, &signals, hybrid, !self.phases)
+            });
             for slot in first..=last {
                 let t = (slot - first + 1) as f32 / (last - first + 1) as f32;
-                self.mix_slot(slot, t, &target, &signals, left, right);
+                match &ramp {
+                    Some(ramp) => self.mix_slot_lanes(slot, t, ramp, &signals, left, right),
+                    None => self.mix_slot(slot, t, &target, &signals, left, right),
+                }
             }
             self.previous = target;
         }
