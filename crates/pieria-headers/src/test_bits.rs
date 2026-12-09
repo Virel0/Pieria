@@ -17,3 +17,30 @@ pub(crate) fn pack(fields: &[(u64, u32)]) -> Vec<u8> {
     }
     out
 }
+
+/// An unsigned exp-Golomb field, `ue(v)`, for [`pack`]: values up to 2^31.
+pub(crate) fn ue(value: u64) -> (u64, u32) {
+    let code = value + 1;
+    let bits = u64::BITS - code.leading_zeros();
+    (code, 2 * bits - 1)
+}
+
+/// A signed exp-Golomb field, `se(v)`, for [`pack`].
+pub(crate) fn se(value: i64) -> (u64, u32) {
+    let magnitude = value.unsigned_abs();
+    ue(if value > 0 {
+        2 * magnitude - 1
+    } else {
+        2 * magnitude
+    })
+}
+
+/// A NAL unit with header byte `header` whose RBSP is `fields` then the stop bit, with
+/// emulation prevention bytes put in.
+pub(crate) fn nal(header: u8, fields: &[(u64, u32)]) -> Vec<u8> {
+    let mut all = fields.to_vec();
+    all.push((1, 1));
+    let mut unit = vec![header];
+    unit.extend(crate::nal::emulation_prevented(&pack(&all)));
+    unit
+}
