@@ -32,6 +32,7 @@ pieria-loudness = { path = "../crates/pieria-loudness" }
 pieria-mkv = { path = "../crates/pieria-mkv" }
 pieria-mp3 = { path = "../crates/pieria-mp3" }
 pieria-mp4 = { path = "../crates/pieria-mp4" }
+pieria-nvenc = { path = "../crates/pieria-nvenc" }
 pieria-ogg = { path = "../crates/pieria-ogg" }
 pieria-opus = { path = "../crates/pieria-opus" }
 pieria-pcm = { path = "../crates/pieria-pcm" }
@@ -343,6 +344,13 @@ bench = false
 [[bin]]
 name = "ac3"
 path = "fuzz_targets/ac3.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "nvenc"
+path = "fuzz_targets/nvenc.rs"
 test = false
 doc = false
 bench = false

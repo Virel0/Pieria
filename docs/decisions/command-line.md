@@ -85,6 +85,20 @@ gives status 4.
 `pieria silence [--threads N] [--noise LEVEL] [--duration SECONDS] FILE [STREAM]` prints an audio
 stream's silences as ffmpeg's `silencedetect` finds them, as one line of JSON (`silence.md`).
 
+`pieria nvenc-encode IN OUT --width W --height H --fps N[/D] --codec h264 [--qp N | --bitrate B
+[--rate-control cbr|vbr]] [--device N] [--gop N] [--pixel-format nv12|yuv420p] [--preset p1..p7]
+[--tuning high-quality|low-latency|ultra-low-latency] [--lookahead N] [--aq] [--frames N]` encodes
+raw 4:2:0 pictures to an H.264 Annex B file with NVIDIA's NVENC (`nvenc.md`). Its options and
+summary are `pieria gpu-encode`'s, so the two encoders compare directly: QP 23 by default,
+`--bitrate` in bits per second (or with `k` or `M`) and VBR unless `--rate-control cbr`, segments
+of two seconds of pictures by default, and one line of JSON with the settings, `segments`,
+`frames`, `bytes`, `wall_seconds`, `setup_seconds` and `encode_seconds` (the time spent in the
+encoder, without reading the input or writing the output). `--device` numbers CUDA devices, not
+Vulkan's, and `--quality-level` isn't taken, as NVENC has no such setting; NVIDIA's preset (P4 by
+default), tuning (high-quality by default), lookahead and adaptive quantisation are NVENC's own
+options. No NVIDIA driver, no such CUDA device or an older driver gives status 4, settings NVENC
+can't take status 2, and a driver that refuses or fails status 5.
+
 Why: Melete starts Pieria as a separate process, as it does ffmpeg, so a crash or a hostile file
 can't take the server down, and it needs to tell from the status alone whether to fall back to
 ffprobe or ffmpeg. The subtitle and font commands take the places of Melete's ffmpeg runs one

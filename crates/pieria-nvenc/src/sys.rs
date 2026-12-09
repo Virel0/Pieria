@@ -2,7 +2,7 @@
 //! loaded at run time by their standard names, so a machine without NVIDIA's driver gets
 //! [`Error::NoDriver`] rather than failing to start. Each `unsafe` block says what makes its
 //! call sound. Every value the driver hands back is checked before it's used: handles for
-//! null, the row pitch and the parameter sets' size against bounds, and statuses for success.
+//! null, the row pitch and each picture's size against bounds, and statuses for success.
 //!
 //! Everything made through the driver is freed by [`Nvidia`]'s `Drop`, on every path: NVENC's
 //! resources, then its session, then the CUDA memory it read, then the CUDA context, and the
@@ -22,7 +22,10 @@ use crate::Error;
 use crate::ffi::{self, cuda};
 use crate::settings::{self, Settings};
 
+mod encode;
 mod load;
+
+pub(crate) use encode::Session;
 
 const CUDA_LIBRARY: &str = "libcuda.so.1";
 const NVENC_LIBRARY: &str = "libnvidia-encode.so.1";
@@ -34,8 +37,12 @@ const MAX_PITCH: usize = 1 << 16;
 /// One picture's place: its CUDA memory, NVENC's handles for it, and its output buffer.
 struct Slot {
     device: cuda::DevicePtr,
+    pitch: usize,
     registered: *mut c_void,
+    mapped: *mut c_void,
     bitstream: *mut c_void,
+    /// When the driver took this slot's picture, counting from 0, until it's read.
+    queued: Option<u64>,
 }
 
 /// An NVENC session on the machine's first CUDA device, encoding H.264.
@@ -48,6 +55,8 @@ pub struct Nvidia {
     width: usize,
     height: u32,
     parameter_sets: Vec<u8>,
+    /// Pictures the driver has taken.
+    submissions: u64,
     // Dropped after `drop` has freed what was made through them.
     _nvenc_library: Library,
     _cuda_library: Library,
@@ -77,6 +86,12 @@ impl Nvidia {
     /// Loads NVIDIA's driver, opens an NVENC session for `settings` on the first CUDA device,
     /// and makes room for [`Settings::slots`] pictures.
     pub fn open(settings: &Settings, limits: &Limits) -> Result<Self, Error> {
+        Self::open_on(0, settings, limits)
+    }
+
+    /// As [`Nvidia::open`], on the CUDA device numbered `device` from 0 in the driver's order;
+    /// one past the last gives [`Error::NoDevice`].
+    pub fn open_on(device: u32, settings: &Settings, limits: &Limits) -> Result<Self, Error> {
         settings.check()?;
         let cuda_library = load(CUDA_LIBRARY, "libcuda.so.1 couldn't be loaded")?;
         let nvenc_library = load(NVENC_LIBRARY, "libnvidia-encode.so.1 couldn't be loaded")?;
@@ -89,10 +104,11 @@ impl Nvidia {
             width: settings.width as usize,
             height: settings.height,
             parameter_sets: Vec::new(),
+            submissions: 0,
             _nvenc_library: nvenc_library,
             _cuda_library: cuda_library,
         };
-        gpu.create_context()?;
+        gpu.create_context(device)?;
         let current = gpu.make_current()?;
         gpu.open_session(settings)?;
         gpu.read_parameter_sets()?;
@@ -114,20 +130,21 @@ impl Nvidia {
         Ok(Current(self.cuda.ctx_pop))
     }
 
-    fn create_context(&mut self) -> Result<(), Error> {
+    fn create_context(&mut self, ordinal: u32) -> Result<(), Error> {
         // SAFETY: cuInit takes flags, which must be 0.
         cuda_ok(unsafe { (self.cuda.init)(0) }, "cuInit")?;
         let mut count = 0;
         // SAFETY: writes one int through a pointer to a live local.
         let code = unsafe { (self.cuda.device_get_count)(&mut count) };
         cuda_ok(code, "cuDeviceGetCount")?;
-        if count < 1 {
+        let ordinal = i32::try_from(ordinal).map_err(|_| Error::NoDevice)?;
+        if ordinal >= count {
             return Err(Error::NoDevice);
         }
         let mut device = 0;
-        // SAFETY: ordinal 0 is below the count just read; writes one int to a live local.
+        // SAFETY: `ordinal` is below the count just read; writes one int to a live local.
         cuda_ok(
-            unsafe { (self.cuda.device_get)(&mut device, 0) },
+            unsafe { (self.cuda.device_get)(&mut device, ordinal) },
             "cuDeviceGet",
         )?;
         let mut context = ptr::null_mut();
@@ -224,8 +241,11 @@ impl Nvidia {
         cuda_ok(code, "cuMemAllocPitch")?;
         self.slots.push(Slot {
             device,
+            pitch,
             registered: ptr::null_mut(),
+            mapped: ptr::null_mut(),
             bitstream: ptr::null_mut(),
+            queued: None,
         });
         if device == 0 || !(self.width..=MAX_PITCH).contains(&pitch) {
             return Err(Error::Driver(
@@ -299,10 +319,14 @@ impl Drop for Nvidia {
         };
         let (enc, nvenc) = (self.encoder, &self.nvenc);
         if !enc.is_null() {
+            self.flush();
             for slot in &self.slots {
                 // SAFETY: each handle was made by this session and is freed once, here, while
                 // the session is still open. Statuses are ignored: nothing more can be done.
                 unsafe {
+                    if !slot.mapped.is_null() {
+                        (nvenc.unmap)(enc, slot.mapped);
+                    }
                     if !slot.registered.is_null() {
                         (nvenc.unregister)(enc, slot.registered);
                     }

@@ -13,8 +13,9 @@
 //! and `--to mp3` the first audio stream as an MP3 file (see [`mp3`]). `pieria gpu` describes the
 //! machine's GPUs and their video codec operations (see [`gpu`]), with exit statuses of its own,
 //! and `pieria gpu-encode` encodes raw pictures to H.264 on a GPU (see [`gpu_encode`]).
-//! `pieria ssim REFERENCE COPY --width W --height H --format FORMAT` scores raw frames against
-//! their source with SSIM (see [`ssim`]).
+//! `pieria nvenc-encode` encodes raw pictures to H.264 with NVIDIA's NVENC, for measuring (see
+//! [`nvenc`]). `pieria ssim REFERENCE COPY --width W --height H --format FORMAT` scores raw
+//! frames against their source with SSIM (see [`ssim`]).
 //!
 //! Without `--threads`, `loudness`, `silence`, `convert` and `ssim` work on as many threads
 //! as the machine has cores free when they start (`Threads::free`), so a job takes every core of
@@ -47,6 +48,7 @@ mod gpu_encode;
 mod loudness;
 mod m4a;
 mod mp3;
+mod nvenc;
 mod remux;
 mod silence;
 mod ssim;
@@ -81,6 +83,11 @@ const USAGE: &str = "usage: pieria probe FILE
        pieria gpu-encode IN OUT --width W --height H --fps N/D --codec h264
                          [--qp N | --bitrate B [--rate-control cbr|vbr]] [--quality-level L]
                          [--device N] [--gop N] [--pixel-format nv12|yuv420p]
+       pieria nvenc-encode IN OUT --width W --height H --fps N[/D] --codec h264
+                    [--qp N | --bitrate B [--rate-control cbr|vbr]] [--device N] [--gop N]
+                    [--pixel-format nv12|yuv420p] [--preset p1..p7]
+                    [--tuning high-quality|low-latency|ultra-low-latency] [--lookahead N]
+                    [--aq] [--frames N]
        pieria ssim [--threads N] [--window gaussian|8x8] --width W --height H
                    --format yuv420p|yuv420p10le|nv12|p010 REFERENCE COPY
        pieria --version
@@ -139,6 +146,7 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
         }
         [command] if command == "gpu" => gpu::run(),
         [command, rest @ ..] if command == "gpu-encode" => gpu_encode::run(rest),
+        [command, rest @ ..] if command == "nvenc-encode" => nvenc::run(rest),
         [command, rest @ ..] if command == "ssim" => ssim::run(rest),
         [flag] if flag == "--version" => {
             write_out(|out| writeln!(out, "pieria {}", env!("CARGO_PKG_VERSION")))

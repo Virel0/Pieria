@@ -84,6 +84,9 @@ impl Tuning {
     }
 }
 
+/// Pictures past the lookahead the encoder keeps in flight, as the Vulkan encoder does.
+pub const IN_FLIGHT: usize = 4;
+
 /// The largest picture side NVENC encodes in H.264.
 const MAX_SIDE: u32 = 4096;
 /// The most bytes an H.264 macroblock takes, 4:2:0 at 8 bits (3,200 bits, H.264 clause A.3.1).
@@ -142,9 +145,10 @@ impl Settings {
         Ok(limits.allocation(bytes, 0)?)
     }
 
-    /// Pictures that may be in flight at once: the lookahead and the one being encoded.
+    /// Pictures that may be in flight at once: the lookahead and [`IN_FLIGHT`] more, so the GPU
+    /// encodes some while the others are uploaded and read back.
     pub fn slots(&self) -> usize {
-        usize::from(self.lookahead) + 1
+        usize::from(self.lookahead) + IN_FLIGHT
     }
 
     /// Whether picture `index` (from 0) starts a segment.
@@ -256,6 +260,11 @@ pub(crate) fn configure(config: &mut Config, settings: &Settings) {
             rc.average_bit_rate = u32::try_from(rate).unwrap_or(u32::MAX);
             rc.max_bit_rate = rc.average_bit_rate.saturating_mul(2);
         }
+    }
+    if rc.rate_control_mode != ffi::RC_CONSTQP {
+        // A buffer of one second at the peak rate, starting half full, as the Vulkan encoder's.
+        rc.vbv_buffer_size = rc.max_bit_rate;
+        rc.vbv_initial_delay = rc.max_bit_rate / 2;
     }
     let mut flags = rc.flags & !(ffi::RC_ENABLE_AQ | ffi::RC_ENABLE_LOOKAHEAD);
     if settings.adaptive_quantisation {
