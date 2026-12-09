@@ -230,6 +230,10 @@ impl<'v> Encoder<'v> {
 impl Drop for Encoder<'_> {
     fn drop(&mut self) {
         let d = &self.device;
+        // Unbounded, as destroying anything below needs the device idle and Vulkan has no wait
+        // for idle with a time limit. Leaving the objects instead would not help: the instance
+        // is destroyed after the encoder, and must outlive every device made from it. A GPU
+        // that never finishes holds this until the driver reports the device lost.
         // SAFETY: waiting for the device to go idle has no valid-usage rule beyond a valid
         // device, and makes every submission finish, so nothing destroyed below is in use
         // (VUID-vkDestroyBuffer-buffer-00922 and the like). A failure (a lost device) leaves
@@ -238,8 +242,9 @@ impl Drop for Encoder<'_> {
         for owned in self.owned.iter().rev() {
             // SAFETY: each handle was created from this device, is destroyed once, after
             // everything created from it (views before images, parameters before sessions,
-            // as the list is reversed), and with no allocator, as it was created. Memory may be
-            // freed while bound to an image or buffer that isn't used again.
+            // sessions before their memory, as the list is reversed), and with no allocator, as
+            // it was created. Memory may be freed while bound to an image or buffer that isn't
+            // used again.
             unsafe {
                 match *owned {
                     Owned::Memory(h) => d.free_memory(h, None),
