@@ -12,7 +12,9 @@ use crate::{invalid, small};
 const PPS: u8 = 8;
 
 /// Every field of an H.264 picture parameter set, with the syntax elements' names and values,
-/// as [`Sps`] keeps them.
+/// as [`Sps`] keeps them. It was read under one sequence parameter set: when a new one arrives
+/// with the same ID, the picture parameter sets naming it must be read again under it, as
+/// [`parse_picture`] says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pps {
     /// `pic_parameter_set_id`, 0 to 255.
@@ -103,7 +105,11 @@ pub fn picture_ids(nal: &[u8]) -> Result<(u8, u8), Error> {
 }
 
 /// Reads the picture parameter set in `nal`, a whole NAL unit with its one-byte header. Its
-/// meaning depends on `sps`, the sequence parameter set it names, which must be the one given.
+/// meaning depends on `sps`, the sequence parameter set it names, which must be the one given:
+/// how many 8x8 scaling lists it sends (4:4:4 or not), the range of its initial QP (the bit
+/// depth), the sizes of its slice group map (the picture's), and the lists its own fall back to
+/// (rule B, the sequence's). So when a sequence parameter set with the same ID changes, every
+/// picture parameter set naming it must be read again from its NAL unit, under the new one.
 /// An explicit slice group map is held within `limits`.
 pub fn parse_picture(nal: &[u8], sps: &Sps, limits: &Limits) -> Result<Pps, Error> {
     let data = payload(nal)?;

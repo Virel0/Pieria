@@ -2,7 +2,8 @@
 //! into NAL units by start codes, sequence and picture parameter sets kept by their IDs, each
 //! slice header read with the parameter sets it names, and each picture's order counts worked
 //! out. Nothing panics; a sequence parameter set that reads describes a picture with some size
-//! within the limits, and a slice header's data starts inside its NAL unit.
+//! within the limits, and a slice header's data starts inside its NAL unit, at an offset that
+//! fits the 16 bits VA-API gives it.
 
 #![no_main]
 
@@ -54,7 +55,7 @@ fuzz_target!(|data: &[u8]| {
                 // under its ID; a later one may differ, which the slice must survive too.
                 let Ok(s) = parse_slice_header(nal, sps, pps, &limits) else { continue };
                 let bits = u64::try_from(nal.len()).unwrap() * 8;
-                assert!(s.header_bits <= s.data_bit_offset && s.data_bit_offset <= bits);
+                assert!(s.header_bits <= bits && s.header_bits < 1 << 16);
                 assert!(s.modifications_l0.len() <= 32 && s.modifications_l1.len() <= 32);
                 if s.first_mb_in_slice == 0 {
                     let _ = counts.next(sps, &s).map(|c| (c.picture(), c.after_reset()));

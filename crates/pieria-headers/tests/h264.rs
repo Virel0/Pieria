@@ -146,7 +146,6 @@ fn checked(name: &str) -> Vec<Unit> {
                     .unwrap();
                 let end = last.position + u64::try_from(last.bits).unwrap();
                 assert_eq!(s.header_bits, end, "{what}: where the slice data starts");
-                assert!(s.data_bit_offset >= s.header_bits, "{what}");
             }
         }
     }

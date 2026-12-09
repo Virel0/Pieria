@@ -101,13 +101,11 @@ pub struct SliceHeader {
     pub slice_beta_offset_div2: i8,
     /// `slice_group_change_cycle`, with slice group map types 3 to 5.
     pub slice_group_change_cycle: u32,
-    /// Where `slice_data()` starts, in bits from the start of the NAL unit's header with the
-    /// emulation prevention bytes taken out: the end of the header. With CABAC, the alignment
-    /// bits come first in the slice data.
+    /// Where `slice_data()` starts: the bits of the header, counted from the start of the NAL
+    /// unit's header byte with the emulation prevention bytes taken out, as VA-API's
+    /// `slice_data_bit_offset` counts them. With CABAC, the alignment bits come first in the
+    /// slice data. The ranges checked keep it below 2^16, so it fits VA-API's 16 bits.
     pub header_bits: u64,
-    /// The same place in bits from the start of the NAL unit as given, emulation prevention
-    /// bytes and all, as VA-API's `slice_data_bit_offset` counts it.
-    pub data_bit_offset: u64,
 }
 
 impl SliceHeader {
@@ -157,7 +155,12 @@ pub fn parse_slice_header(
     let mut s = first_part(&mut r, header, sps, pps)?;
     lists_and_weights(&mut r, &mut s, sps, pps)?;
     if s.nal_ref_idc != 0 {
-        s.dec_ref_pic_marking = Some(parts::marking(&mut r, s.idr, limits)?);
+        s.dec_ref_pic_marking = Some(parts::marking(
+            &mut r,
+            s.idr,
+            sps.max_frame_num() << u32::from(s.field_pic),
+            limits,
+        )?);
     }
     let kind = s.kind();
     if pps.entropy_coding_mode && !matches!(kind, SliceKind::I | SliceKind::Si) {
@@ -185,7 +188,6 @@ pub fn parse_slice_header(
         s.slice_group_change_cycle = change_cycle(&mut r, sps, *change_rate_minus1)?;
     }
     s.header_bits = 8 + r.position();
-    s.data_bit_offset = 8 + escaped_bits(nal.get(1..).unwrap_or(&[]), r.position());
     Ok(s)
 }
 
@@ -387,7 +389,6 @@ pub(super) fn blank(
         slice_beta_offset_div2: 0,
         slice_group_change_cycle: 0,
         header_bits: 0,
-        data_bit_offset: 0,
     }
 }
 
@@ -424,25 +425,6 @@ fn change_cycle(r: &mut BitReader<'_>, sps: &Sps, rate_minus1: u32) -> Result<u3
         return Err(invalid("a slice group change cycle past the picture"));
     }
     u32::try_from(cycle).map_err(|_| invalid("a slice group change cycle past the picture"))
-}
-
-/// Where bit `bits` of the RBSP taken out of `payload` sits in `payload` itself, counting the
-/// emulation prevention bytes [`rbsp`] takes out before it.
-fn escaped_bits(payload: &[u8], bits: u64) -> u64 {
-    let target = bits / 8;
-    let (mut kept, mut zeros) = (0u64, 0);
-    for (i, &byte) in payload.iter().enumerate() {
-        if zeros >= 2 && byte == 0x03 {
-            zeros = 0;
-            continue;
-        }
-        if kept == target {
-            return u64::try_from(i).unwrap_or(u64::MAX) * 8 + bits % 8;
-        }
-        zeros = if byte == 0 { zeros + 1 } else { 0 };
-        kept += 1;
-    }
-    u64::try_from(payload.len()).unwrap_or(u64::MAX) * 8 + bits % 8
 }
 
 #[cfg(test)]

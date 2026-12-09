@@ -103,7 +103,7 @@ pub(crate) fn modifications(
             }
             0 => ListModification::Subtract(value),
             1 => ListModification::Add(value),
-            2 => ListModification::LongTerm(value),
+            2 => ListModification::LongTerm(long_term_pic_num(value)?),
             _ => return Err(invalid("a list modification other than 0 to 3")),
         });
     }
@@ -153,11 +153,29 @@ fn weight(r: &mut BitReader<'_>) -> Result<i8, Error> {
     i8::try_from(r.read_se()?).map_err(|_| invalid("a weight or offset outside -128 to 127"))
 }
 
-/// Decoded reference picture marking, for an IDR picture or not. The operations are held
-/// within `limits`.
+/// The most memory management control operations one slice header may hold. H.264 gives no
+/// count, but bounds them: operations 1 to 3 each act on one of at most 32 reference fields
+/// (16 frames), each field at most twice (made long-term, then unmarked), and 4, 5 and 6 each
+/// set something once. A header within this and the other ranges stays below 2^16 bits.
+const MOST_OPERATIONS: usize = 2 * 32 + 3;
+
+/// The largest `long_term_frame_idx`: one less than the 16 frames a stream may refer to.
+const MOST_LONG_TERM_FRAME_IDX: u32 = 15;
+
+/// The largest `long_term_pic_num`: 2 × `MOST_LONG_TERM_FRAME_IDX` + 1, a field's (8-28).
+fn long_term_pic_num(value: u32) -> Result<u32, Error> {
+    (value <= 2 * MOST_LONG_TERM_FRAME_IDX + 1)
+        .then_some(value)
+        .ok_or(invalid("a long-term picture number past 31"))
+}
+
+/// Decoded reference picture marking, for an IDR picture or not. Differences of picture
+/// numbers must be below `max_pic_num`; the operations are held within `limits` and
+/// [`MOST_OPERATIONS`].
 pub(crate) fn marking(
     r: &mut BitReader<'_>,
     idr: bool,
+    max_pic_num: u32,
     limits: &Limits,
 ) -> Result<RefPicMarking, Error> {
     if idr {
@@ -172,15 +190,29 @@ pub(crate) fn marking(
     let mut operations = Vec::new();
     loop {
         let op = r.read_ue()?;
-        let mut value = || small(r.read_ue()?);
+        if op != 0 && operations.len() >= MOST_OPERATIONS {
+            return Err(invalid("more memory management operations than references"));
+        }
+        let mut value = |most: u32, what| {
+            let value = small(r.read_ue()?)?;
+            (value <= most).then_some(value).ok_or(invalid(what))
+        };
+        let difference = max_pic_num.saturating_sub(1);
+        let (frame_idx, far) = (
+            "a long-term frame index past 15",
+            "a picture number difference past the largest",
+        );
         operations.push(match op {
             0 => return Ok(RefPicMarking::Adaptive(operations)),
-            1 => Mmco::UnmarkShortTerm(value()?),
-            2 => Mmco::UnmarkLongTerm(value()?),
-            3 => Mmco::ShortTermToLongTerm(value()?, value()?),
-            4 => Mmco::MaxLongTermFrameIdx(value()?),
+            1 => Mmco::UnmarkShortTerm(value(difference, far)?),
+            2 => Mmco::UnmarkLongTerm(long_term_pic_num(value(u32::MAX, far)?)?),
+            3 => Mmco::ShortTermToLongTerm(
+                value(difference, far)?,
+                value(MOST_LONG_TERM_FRAME_IDX, frame_idx)?,
+            ),
+            4 => Mmco::MaxLongTermFrameIdx(value(MOST_LONG_TERM_FRAME_IDX + 1, frame_idx)?),
             5 => Mmco::UnmarkAll,
-            6 => Mmco::CurrentToLongTerm(value()?),
+            6 => Mmco::CurrentToLongTerm(value(MOST_LONG_TERM_FRAME_IDX, frame_idx)?),
             _ => return Err(invalid("a memory management operation past 6")),
         });
         let count = u64::try_from(operations.len()).unwrap_or(u64::MAX);

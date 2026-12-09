@@ -4,14 +4,22 @@ decoder needs them when it hands slices to a GPU: Vulkan Video and VA-API leave 
 parsing to the application. The structures keep the syntax elements' names and values, as
 those APIs take them; scaling matrices come with the fall-back rules of table 7-2 applied, in
 the order the bitstream codes them. A slice header also gives where its slice data starts, in
-the RBSP and in the NAL unit as stored.
+bits from its NAL unit's header byte with emulation prevention bytes taken out, as VA-API's
+`slice_data_bit_offset` counts them.
 - Values a decoder relies on are checked against the ranges clause 7.4 gives them, and a
   parameter set or slice outside them is refused: IDs, chroma format, bit depths up to 14, frame
   number and order count lengths up to 16 bits, 16 reference frames, scaling list deltas, QPs
   and chroma QP offsets, 32 default active references and 15 active in a frame (31 in a field),
   weights and offsets, list modifications (no more than the list's references, differences
-  below `MaxPicNum`), memory management operations 1 to 6, deblocking offsets, slice group maps
-  that fit the picture.
+  below `MaxPicNum`), memory management operations 1 to 6 with their differences, long-term
+  indices and numbers, deblocking offsets, slice group maps that fit the picture.
+- A slice header holds at most 67 memory management operations. H.264 gives no count, but
+  operations 1 to 3 each act on one of at most 32 reference fields, each at most twice, and 4,
+  5 and 6 each set something once. With that and the other ranges, a header stays below 2^16
+  bits, so where its data starts fits VA-API's 16-bit offset.
+- A picture parameter set's meaning depends on the sequence parameter set it names, so when a
+  sequence parameter set with the same ID changes, the picture parameter sets naming it must be
+  read again under the new one.
 - The probe's `h264::parse_sps` reads through the same parser with the range checks off, so it
   still reports what it can read of a parameter set a decoder would refuse: such a set still
   gives the picture's size, profile and colours.

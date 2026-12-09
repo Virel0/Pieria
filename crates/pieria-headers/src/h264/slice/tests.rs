@@ -137,9 +137,10 @@ fn reads_a_b_slice_with_explicit_weights_for_both_lists() {
 }
 
 #[test]
-fn finds_where_the_slice_data_starts_past_emulation_prevention() {
+fn counts_where_the_slice_data_starts_without_emulation_prevention() {
     // 16-bit frame numbers and order counts, both 0: the header's RBSP holds four zero bytes,
-    // so its NAL unit carries an emulation prevention byte.
+    // so its NAL unit carries an emulation prevention byte, which the count leaves out, as
+    // VA-API's does.
     let s = sps(&sps_fields(66, &[], 12, &poc_type_0(12), None));
     let p = PpsSpec::default().read(&s);
     let f = [ue(0), ue(5), ue(0), (0, 16), (0, 16), (0, 1), (0, 1), se(0)];
@@ -147,7 +148,6 @@ fn finds_where_the_slice_data_starts_past_emulation_prevention() {
     assert!(unit.windows(3).any(|w| w == [0, 0, 3]));
     let h = parse_slice_header(&unit, &s, &p, &Limits::default()).unwrap();
     assert_eq!(h.header_bits, 8 + 42);
-    assert_eq!(h.data_bit_offset, h.header_bits + 8);
 }
 
 #[test]
@@ -331,4 +331,47 @@ fn holds_memory_management_within_the_limits() {
         Err(Error::TooLarge { .. })
     ));
     assert!(parse_slice_header(&unit, &s, &p, &Limits::default()).is_ok());
+}
+
+#[test]
+fn bounds_memory_management_by_the_references_a_stream_may_have() {
+    let s = sps(&sps_fields(66, &[], 0, &poc_type_0(0), None)); // 16 frame numbers
+    let p = PpsSpec::default().read(&s);
+    let with = |ops: &[(u64, u32)]| {
+        let mut f = vec![ue(0), ue(7), ue(0), (0, 4), (0, 4), (1, 1)];
+        f.extend(ops);
+        f.extend([ue(0), se(0)]);
+        slice(REFERENCE, &f, &s, &p)
+    };
+    let unmark = |count| [ue(1), ue(0)].repeat(count);
+    assert!(with(&unmark(67)).is_ok());
+    refused_for(with(&unmark(68)), "more memory management operations");
+    refused_for(with(&[ue(1), ue(16)]), "difference past the largest");
+    assert!(with(&[ue(1), ue(15)]).is_ok());
+    refused_for(with(&[ue(2), ue(32)]), "long-term picture number past 31");
+    refused_for(
+        with(&[ue(3), ue(0), ue(16)]),
+        "long-term frame index past 15",
+    );
+    refused_for(with(&[ue(4), ue(17)]), "long-term frame index past 15");
+    refused_for(with(&[ue(6), ue(16)]), "long-term frame index past 15");
+    assert!(with(&[ue(4), ue(16), ue(6), ue(15), ue(2), ue(31)]).is_ok());
+    // A list modification naming a long-term picture past 31, likewise.
+    let f = [
+        ue(0),
+        ue(5),
+        ue(0),
+        (1, 4),
+        (0, 4),
+        (0, 1),
+        (1, 1),
+        ue(2),
+        ue(32),
+        ue(3),
+        se(0),
+    ];
+    refused_for(
+        slice(NON_REFERENCE, &f, &s, &p),
+        "long-term picture number past 31",
+    );
 }
