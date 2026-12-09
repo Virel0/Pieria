@@ -4,7 +4,10 @@
 use pieria_core::Limits;
 
 use super::pps::{Pps, parse_picture};
+use super::rps::ShortTermRps;
+use super::slice::{SliceHeader, parse_slice_header};
 use super::sps::{Sps, parse_sequence};
+use super::unit::NalHeader;
 use crate::test_bits::{pack, se, ue};
 
 /// Fields for [`crate::test_bits::pack`].
@@ -186,4 +189,41 @@ pub(crate) fn pps_rest() -> Fields {
 /// Reads a picture parameter set built from `fields` under `sps`.
 pub(crate) fn pps(fields: &[(u64, u32)], sps: &Sps) -> Result<Pps, pieria_core::Error> {
     parse_picture(&unit(34, fields), sps)
+}
+
+/// A sequence of 64x64 pictures buffering `buffering_minus1` + 1, reordering `reorder` and
+/// with a latency of `latency_plus1` (0 for none), with 8-bit order count LSBs.
+pub(crate) fn sps_with(buffering_minus1: u64, reorder: u64, latency_plus1: u64) -> SpsSpec {
+    SpsSpec {
+        ordering: vec![(buffering_minus1, reorder, latency_plus1)],
+        ..SpsSpec::default()
+    }
+}
+
+/// The first slice of an I picture of type `nal_type` with order count LSB `lsb` and no
+/// reference picture set: read from an IDR slice, its type then changed.
+pub(crate) fn header(nal_type: u8, lsb: u32) -> SliceHeader {
+    let sps = SpsSpec::default().read().unwrap();
+    let mut f = pps_start(0, 0, (false, false));
+    f.extend(pps_rest());
+    let pps = pps(&f, &sps).unwrap();
+    let f = [
+        (1, 1),
+        (0, 1),
+        ue(0),
+        ue(2),
+        (0, 1),
+        (0, 1),
+        se(0),
+        (1, 1),
+        (1, 1),
+    ];
+    let nal = unit(NalHeader::IDR_W_RADL, &f);
+    let mut s = parse_slice_header(&nal, &sps, &pps, None, &Limits::default()).unwrap();
+    s.nal.nal_unit_type = nal_type;
+    s.slice_pic_order_cnt_lsb = lsb;
+    if !s.nal.is_idr() {
+        s.short_term_ref_pic_set = Some(ShortTermRps::default());
+    }
+    s
 }

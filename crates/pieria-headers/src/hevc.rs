@@ -1,13 +1,17 @@
 //! HEVC's headers (ITU-T H.265): what a probe needs from a sequence parameter set
 //! ([`parse_sps`]), and what a decoder handing the slice data to a GPU needs from the
-//! bitstream: NAL unit headers, video, sequence and picture parameter sets in full, and slice
-//! segment headers (clauses 7.3 and 7.4, and annex E).
+//! bitstream: NAL unit headers, video, sequence and picture parameter sets in full, slice
+//! segment headers (clauses 7.3 and 7.4, and annex E), picture order counts (8.3.1), and the
+//! decoded picture buffer with reference picture sets and lists ([`Dpb`], 8.3.2 to 8.3.4 and
+//! C.5.2).
 
 use pieria_core::Error;
 
 use crate::{Colour, invalid};
 
+mod dpb;
 mod hrd;
+mod poc;
 mod pps;
 mod ptl;
 mod rps;
@@ -21,7 +25,11 @@ mod vps;
 #[cfg(test)]
 mod build;
 
+pub use dpb::{
+    Dpb, ListEntry, MOST_SLOTS, Output, Picture, RefLists, RefPicSet, Reference, slot_count,
+};
 pub use hrd::{CpbSchedule, Hrd, HrdSubLayer};
+pub use poc::PicOrderCntState;
 pub use pps::{
     ChromaQpOffsetList, Deblocking, Pps, PpsRangeExtension, Tiles, parse_picture, picture_ids,
 };

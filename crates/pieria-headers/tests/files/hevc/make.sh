@@ -90,3 +90,39 @@ scaling_lists > "$lists/lists.txt"
 encode scaling -f lavfi -i "$(pattern 64x64)" -frames:v 2 -c:v libx265 -preset medium \
   -x265-params "$x265:scaling-list=$lists/lists.txt"
 rm -r "$lists"
+
+# Streams for the decoded picture buffer's tests, without traces: a B-pyramid of seven B-frames
+# with four references and closed GOPs (an IDR picture halfway); open-gop cut at its first CRA
+# picture, as a random access starts, whose RASL pictures can't be decoded; cut a few pictures
+# before that, with the parameter sets put back in front, so the stream starts with pictures to
+# skip; and the whole of open-gop, an end of sequence, then the cut again.
+stream() {
+  name=$1
+  shift
+  # shellcheck disable=SC2086
+  ffmpeg $quiet "$@" -bsf:v 'filter_units=remove_types=39|40' -f hevc "$name.h265"
+}
+stream pyramid -f lavfi -i "$(pattern 64x64)" -frames:v 24 -c:v libx265 -preset medium \
+  -x265-params "$x265:bframes=7:b-pyramid=1:ref=4:keyint=12:min-keyint=12:scenecut=0:open-gop=0:b-adapt=0"
+# The second keyframe packet of open-gop is its first CRA picture, with its parameter sets.
+cra=$(ffprobe -v error -show_entries packet=pos,flags -of csv=p=0 open-gop.h265 |
+  awk -F, '$2 ~ /K/ { n++ } n == 2 { print $1; exit }')
+tail -c +$((cra + 1)) open-gop.h265 > cut.h265
+before=$(ffprobe -v error -show_entries packet=pos -of csv=p=0 open-gop.h265 |
+  awk -v cra="$cra" '$1 < cra { p[n++] = $1 } END { print p[n - 3] }')
+# shellcheck disable=SC2086
+ffmpeg $quiet -i open-gop.h265 -frames:v 1 -c copy -bsf:v filter_units=pass_types=32-34 \
+  -f hevc params.tmp
+{ cat params.tmp; tail -c +$((before + 1)) open-gop.h265; } > mid.h265
+rm params.tmp
+{ cat open-gop.h265; printf '\000\000\001\110\001'; cat cut.h265; } > eos.h265
+
+# For every stream: NAME.order, each frame ffprobe puts out, in output order, as the index of
+# its access unit in decoding order (found by its packet's position).
+for name in open-gop slices main10 sublayers sps-sets scaling pyramid cut mid eos; do
+  ffprobe -v fatal -show_entries packet=pos -of csv=p=0 "$name.h265" > packets.tmp
+  ffprobe -v fatal -select_streams v -show_entries frame=pkt_pos -of csv=p=0 "$name.h265" |
+    awk 'NR == FNR { rank[$1] = NR - 1; next } { printf "%s%s", sep, rank[$1]; sep = " " }
+         END { print "" }' packets.tmp - > "$name.order"
+  rm packets.tmp
+done

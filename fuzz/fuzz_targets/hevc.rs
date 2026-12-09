@@ -5,15 +5,21 @@
 //! independent one). Nothing panics; a sequence parameter set that reads describes a picture
 //! with some size within the limits, coding tree blocks of 16 to 64 and short-term sets within
 //! its buffer; a picture parameter set's tiles cover its picture; a slice header's data starts
-//! on a byte inside its NAL unit, and its list entries name pictures of its set.
+//! on a byte inside its NAL unit, and its list entries name pictures of its set. Each picture
+//! goes through the decoded picture buffer, with every slice's lists: slots stay below the
+//! sequence's slot count, references are distinct slots, lists are as long as the slice's
+//! active references and name references only, and the buffer puts out only pictures begun,
+//! each once, never handing on a slot whose picture waits, but where an IRAP picture drops
+//! them.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use pieria_core::Limits;
 use pieria_headers::hevc::{
-    NalHeader, Pps, SliceHeader, Sps, nal_header, parse_picture, parse_sequence,
-    parse_slice_header, parse_video, picture_ids, slice_pps_id,
+    Dpb, MOST_SLOTS, NalHeader, Output, Picture, Pps, RefLists, SliceHeader, SliceType, Sps,
+    nal_header, parse_picture, parse_sequence, parse_slice_header, parse_video, picture_ids,
+    slice_pps_id, slot_count,
 };
 use pieria_headers::nal::annex_b;
 
@@ -25,6 +31,7 @@ fuzz_target!(|data: &[u8]| {
     let mut sequences: Vec<Option<Sps>> = vec![None; 16];
     let mut pictures: Vec<Option<Pps>> = vec![None; 64];
     let mut independent: Option<SliceHeader> = None;
+    let mut buffer = Buffer::default();
     for nal in annex_b(data) {
         let Ok(header) = nal_header(nal) else { continue };
         match header.nal_unit_type {
@@ -66,14 +73,91 @@ fuzz_target!(|data: &[u8]| {
                     continue;
                 };
                 check_slice(&s, sps, nal);
+                if s.first_slice_segment_in_pic {
+                    buffer.begin(sps, &s);
+                }
+                buffer.lists(&s);
                 if !s.dependent_slice_segment {
                     independent = Some(s);
                 }
             }
+            NalHeader::EOS => {
+                buffer.end();
+                buffer.dpb.end_of_sequence();
+            }
             _ => {}
         }
     }
+    buffer.end();
+    let flushed = buffer.dpb.flush();
+    buffer.put_out(&flushed);
 });
+
+/// The decoded picture buffer, the picture begun, and the slots holding a picture not yet put
+/// out.
+#[derive(Default)]
+struct Buffer {
+    dpb: Dpb,
+    current: Option<Picture>,
+    waiting: [bool; MOST_SLOTS],
+}
+
+impl Buffer {
+    fn begin(&mut self, sps: &Sps, slice: &SliceHeader) {
+        self.end();
+        let Ok(Some(picture)) = self.dpb.begin_picture(sps, slice) else { return };
+        let quiet = slice.nal.is_cra() || slice.no_output_of_prior_pics;
+        if picture.no_rasl_output && quiet {
+            // What waited may have gone unseen; what it put out first was still waiting.
+            for o in &picture.output {
+                assert!(self.waiting[usize::from(o.slot)]);
+            }
+            self.waiting = [false; MOST_SLOTS];
+        } else {
+            self.put_out(&picture.output);
+        }
+        if picture.no_rasl_output {
+            self.waiting = [false; MOST_SLOTS];
+        }
+        let slot = usize::from(picture.slot);
+        assert!(slot < slot_count(sps));
+        assert!(!self.waiting[slot], "a slot given out while its picture waits");
+        for (i, r) in picture.references.iter().enumerate() {
+            assert!(usize::from(r.slot) < MOST_SLOTS && r.slot != picture.slot);
+            assert!(picture.references[..i].iter().all(|o| o.slot != r.slot));
+        }
+        self.waiting[slot] = picture.output_flag;
+        self.current = Some(picture);
+    }
+
+    fn end(&mut self) {
+        let Some(picture) = self.current.take() else { return };
+        match self.dpb.end_picture() {
+            Ok(output) => self.put_out(&output),
+            Err(_) => self.waiting[usize::from(picture.slot)] = false,
+        }
+    }
+
+    fn put_out(&mut self, output: &[Output]) {
+        for o in output {
+            let slot = usize::from(o.slot);
+            assert!(slot < MOST_SLOTS && self.waiting[slot], "put out twice, or never begun");
+            self.waiting[slot] = false;
+        }
+    }
+
+    fn lists(&self, slice: &SliceHeader) {
+        let Some(picture) = &self.current else { return };
+        let Ok(RefLists { l0, l1 }) = self.dpb.lists(slice) else { return };
+        let active = |minus1: u8, used: bool| if used { usize::from(minus1) + 1 } else { 0 };
+        let inter = slice.slice_type != SliceType::I;
+        assert_eq!(l0.len(), active(slice.num_ref_idx_l0_active_minus1, inter));
+        assert_eq!(l1.len(), active(slice.num_ref_idx_l1_active_minus1, slice.slice_type == SliceType::B));
+        for entry in l0.iter().chain(&l1).flatten() {
+            assert!(picture.references.iter().any(|r| r.slot == entry.slot && r.long_term == entry.long_term));
+        }
+    }
+}
 
 fn check_slice(s: &SliceHeader, sps: &Sps, nal: &[u8]) {
     let bytes = u64::try_from(nal.len()).unwrap();
