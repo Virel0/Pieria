@@ -1,5 +1,6 @@
 use super::*;
 use crate::hevc::build::{Fields, SpsSpec, pps, pps_rest, pps_start, unit};
+use crate::hevc::sps::SubLayerOrdering;
 use crate::test_bits::{se, ue};
 
 /// The sequence the tests use: 64x64 in one block, order count LSBs of 8 bits, a buffer of 5,
@@ -336,4 +337,58 @@ fn refuses_impossible_slices() {
     // Reserved and parameter set NAL unit types aren't slices.
     assert!(slice_pps_id(&unit(22, &[(1, 1), ue(0)])).is_err());
     assert!(slice_pps_id(&unit(33, &[(1, 1), ue(0)])).is_err());
+}
+
+#[test]
+fn a_lower_sub_layer_sets_its_references_against_the_highest_buffer() {
+    // Two sub-layers buffering 2 and 5 pictures: a sub-layer 0 picture may keep pictures of
+    // sub-layer 1 in its set, up to the larger buffer (7.4.8).
+    let mut sps = sps();
+    sps.sps_max_sub_layers_minus1 = 1;
+    let ordering = |max_dec_pic_buffering_minus1| SubLayerOrdering {
+        max_dec_pic_buffering_minus1,
+        ..SubLayerOrdering::default()
+    };
+    sps.sub_layer_ordering = vec![ordering(1), ordering(4)];
+    let pps = picture(&sps, (false, false));
+    // Its own set of `n` pictures before it, the first used, the rest kept.
+    let with = |n: u64| {
+        let mut f = vec![(1, 1), ue(0), ue(1), (7, 8), (0, 1), ue(n), ue(0)];
+        for i in 0..n {
+            f.extend([ue(0), (u64::from(i == 0), 1)]);
+        }
+        f.extend([(1, 1), (0, 1), (0, 1), (0, 1), ue(0), se(2), (1, 1)]);
+        slice(NalHeader::TRAIL_R, &f, &sps, &pps)
+    };
+    let s = with(3).unwrap();
+    assert_eq!(s.short_term_set(&sps).unwrap().num_delta_pocs(), 3);
+    assert!(with(5).is_err());
+}
+
+#[test]
+fn a_dependent_segment_names_its_slices_picture_parameter_set() {
+    let sps = sps();
+    let mut f = pps_start(0, 0, (false, false));
+    f[2] = (1, 1); // dependent_slice_segments_enabled_flag
+    f.extend(pps_rest());
+    let first_pps = pps(&f, &sps).unwrap();
+    let mut f = pps_start(1, 0, (false, false));
+    f[2] = (1, 1);
+    f.extend(pps_rest());
+    let other = pps(&f, &sps).unwrap();
+    let mut f = vec![(1, 1), (0, 1), ue(0), ue(2)];
+    f.extend(tail(0));
+    f.push((1, 1));
+    let nal = unit(NalHeader::IDR_W_RADL, &f);
+    let first = parse_slice_header(&nal, &sps, &first_pps, None, &Limits::default()).unwrap();
+    // A dependent segment at block 0 of a one-block picture (no address bits), naming `id`.
+    let dependent = |id, pps: &Pps| {
+        let nal = unit(
+            NalHeader::IDR_W_RADL,
+            &[(0, 1), (0, 1), ue(id), (1, 1), (1, 1)],
+        );
+        parse_slice_header(&nal, &sps, pps, Some(&first), &Limits::default())
+    };
+    assert!(dependent(0, &first_pps).is_ok());
+    assert!(dependent(1, &other).is_err());
 }

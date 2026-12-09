@@ -227,6 +227,12 @@ pub fn parse_slice_header(
         let Some(slice) = independent.filter(|s| s.nal == header) else {
             return Err(invalid("a dependent slice segment without its slice"));
         };
+        // Every segment of a picture names the same picture parameter set (7.4.7.1).
+        if slice.slice_pic_parameter_set_id != pps_id {
+            return Err(invalid(
+                "a dependent slice segment naming other sets than its slice",
+            ));
+        }
         slice.clone()
     } else {
         independent_part(&mut r, header, sps, pps)?
@@ -289,7 +295,10 @@ fn independent_part(
         s.colour_plane_id = Ranges::Checked.small(r.read_bits(2)?, 2, "a colour plane past 2")?;
     }
     if !nal.is_idr() {
-        reference_sets(r, &mut s, sps, buffering.max_dec_pic_buffering_minus1)?;
+        // Sets and long-term pictures are bounded by the highest sub-layer's buffer (7.4.7.1,
+        // 7.4.8): a lower sub-layer's picture may keep pictures of higher ones for later.
+        let max = sps.highest_ordering().max_dec_pic_buffering_minus1;
+        reference_sets(r, &mut s, sps, max)?;
     }
     if sps.sample_adaptive_offset_enabled {
         s.slice_sao_luma = r.read_bit()?;

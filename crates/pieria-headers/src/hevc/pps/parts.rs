@@ -52,8 +52,10 @@ impl Tiles {
 fn spans(total: u32, minus1: u8, uniform: bool, given: &[u16]) -> Vec<u32> {
     let count = u32::from(minus1) + 1;
     if uniform {
+        let (total, count) = (u64::from(total), u64::from(count));
         return (0..count)
             .map(|i| ((i + 1) * total) / count - (i * total) / count)
+            .map(|span| u32::try_from(span).unwrap_or(u32::MAX))
             .collect();
     }
     let mut out: Vec<u32> = given.iter().map(|&w| u32::from(w) + 1).collect();

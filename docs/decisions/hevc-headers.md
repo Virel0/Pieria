@@ -35,7 +35,10 @@ up-right diagonal scan), as `StdVideoH265ScalingLists` and VA-API take them.
   read again under the new one.
 - The probe's `hevc::parse_sps` reads through the same parser with the range checks off, so it
   still reports what it can of a set a decoder would refuse, and keeps what it read when the
-  VUI goes wrong after its colour description, as it stopped there before.
+  VUI goes wrong after its colour description, as it stopped there before. A few checks stay
+  on, where the reader couldn't go on soundly: a NAL header with its forbidden bit set or a
+  temporal ID plus one of 0, scaling list values outside their ranges or predicted from past
+  the first list, a latency past 32 bits, and short-term sets reaching past ±2^15.
 - Slice segment headers are read up to their slice data (7.3.6), with each segment's address,
   the slice's own short-term set and its size in bits (Vulkan Video's
   `NumBitsForSTRefPicSetInSlice`), long-term pictures, list modifications, the collocated
@@ -47,7 +50,8 @@ up-right diagonal scan), as `StdVideoH265ScalingLists` and VA-API take them.
   `slice_data_byte_offset` counts it. Refused besides the ranges 7.4.7 gives: an inter slice
   in an IRAP picture or a sub-layer without room for references, or with no picture of its
   set to refer to (`NumPicTotalCurr` 0); more long-term and short-term pictures together than
-  the sub-layer buffers; more entry points than tiles, rows or both allow; a header whose
+  the highest sub-layer's buffer (a lower sub-layer's picture may keep higher ones' pictures);
+  a dependent slice segment naming another picture parameter set than its slice; more entry points than tiles, rows or both allow; a header whose
   alignment bit isn't 1. Every entry of a weight table may send weights: the case where one
   wouldn't, a reference with the current picture's order count, needs the screen content
   coding extension or another layer, both refused before.
