@@ -4,9 +4,11 @@ use pieria_core::Error;
 
 use crate::allocation::BINS;
 use crate::bits::Bits;
-use crate::imdct::{BLOCK, Imdct};
+use crate::imdct::{BLOCK, Imdct, Long};
 use crate::mantissa::{Dither, Groups};
 use crate::state::Set;
+
+mod long;
 
 /// Whether the processor has AVX2, BMI1 and BMI2, every instruction set the functions here are
 /// compiled for.
@@ -71,4 +73,15 @@ fn mantissas_avx2(
     out: &mut [f32; BINS],
 ) -> Result<(), Error> {
     crate::mantissa::read_bins::<false>(r, set, groups, dither, out)
+}
+
+/// The 512-point transform up to its windowing, written in AVX2 instructions.
+///
+/// # Safety
+///
+/// The processor must have AVX2, as [`has_avx2_bmi2`] checks.
+#[inline]
+pub(super) unsafe fn long(x: &[f32; BLOCK], k: &Long, re: &mut [f32; 128], im: &mut [f32; 128]) {
+    // SAFETY: the caller made sure the processor has AVX2, all `long::long` is compiled for.
+    unsafe { long::long(x, k, re, im) }
 }
