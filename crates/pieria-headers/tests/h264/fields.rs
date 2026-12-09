@@ -1,6 +1,9 @@
 //! Each unit's fields as `trace_headers` names them, in the order the syntax sends them.
 
-use pieria_headers::h264::{PicOrderCntType, Pps, Sps, Vui};
+use pieria_headers::h264::{
+    ListModification, Mmco, PicOrderCntType, Pps, PredWeight, RefPicMarking, SliceHeader,
+    SliceKind, Sps, Vui,
+};
 
 /// Builds a list of (name, value) pairs.
 #[derive(Default)]
@@ -200,4 +203,135 @@ pub fn pps(p: &Pps, sps: &Sps, extended: bool) -> Vec<(String, i64)> {
         p.second_chroma_qp_index_offset,
     );
     f.0
+}
+
+pub fn slice(s: &SliceHeader, sps: &Sps, pps: &Pps) -> Vec<(String, i64)> {
+    let mut f = Fields::default();
+    f.add("first_mb_in_slice", s.first_mb_in_slice);
+    f.add("slice_type", s.slice_type);
+    f.add("pic_parameter_set_id", s.pic_parameter_set_id);
+    f.add("frame_num", s.frame_num);
+    if !sps.frame_mbs_only {
+        f.add("field_pic_flag", s.field_pic);
+    }
+    if s.idr {
+        f.add("idr_pic_id", s.idr_pic_id);
+    }
+    if sps.pic_order_cnt.idc() == 0 {
+        f.add("pic_order_cnt_lsb", s.pic_order_cnt_lsb);
+        if pps.bottom_field_pic_order_in_frame_present && !s.field_pic {
+            f.add("delta_pic_order_cnt_bottom", s.delta_pic_order_cnt_bottom);
+        }
+    }
+    let kind = s.kind();
+    if kind == SliceKind::B {
+        f.add("direct_spatial_mv_pred_flag", s.direct_spatial_mv_pred);
+    }
+    if kind != SliceKind::I {
+        f.add(
+            "num_ref_idx_active_override_flag",
+            s.num_ref_idx_active_override,
+        );
+        if s.num_ref_idx_active_override {
+            f.add(
+                "num_ref_idx_l0_active_minus1",
+                s.num_ref_idx_l0_active_minus1,
+            );
+            if kind == SliceKind::B {
+                f.add(
+                    "num_ref_idx_l1_active_minus1",
+                    s.num_ref_idx_l1_active_minus1,
+                );
+            }
+        }
+        let mut lists = vec![(0, s.ref_pic_list_modification_l0, &s.modifications_l0)];
+        if kind == SliceKind::B {
+            lists.push((1, s.ref_pic_list_modification_l1, &s.modifications_l1));
+        }
+        for (list, flag, steps) in lists {
+            f.add(format!("ref_pic_list_modification_flag_l{list}"), flag);
+            for step in steps {
+                let (idc, name, value) = match *step {
+                    ListModification::Subtract(v) => (0, "abs_diff_pic_num_minus1", v),
+                    ListModification::Add(v) => (1, "abs_diff_pic_num_minus1", v),
+                    ListModification::LongTerm(v) => (2, "long_term_pic_num", v),
+                };
+                f.add("modification_of_pic_nums_idc", idc);
+                f.add(name, value);
+            }
+            if flag {
+                f.add("modification_of_pic_nums_idc", 3);
+            }
+        }
+    }
+    if let Some(t) = &s.pred_weight_table {
+        f.add("luma_log2_weight_denom", t.luma_log2_weight_denom);
+        f.add("chroma_log2_weight_denom", t.chroma_log2_weight_denom);
+        for (list, weights) in [(0, &t.l0), (1, &t.l1)] {
+            for (i, w) in weights.iter().enumerate() {
+                weight_fields(&mut f, list, i, w);
+            }
+        }
+    }
+    marking_fields(&mut f, s.dec_ref_pic_marking.as_ref());
+    if pps.entropy_coding_mode && kind != SliceKind::I {
+        f.add("cabac_init_idc", s.cabac_init_idc);
+    }
+    f.add("slice_qp_delta", s.slice_qp_delta);
+    if pps.deblocking_filter_control_present {
+        f.add(
+            "disable_deblocking_filter_idc",
+            s.disable_deblocking_filter_idc,
+        );
+        if s.disable_deblocking_filter_idc != 1 {
+            f.add("slice_alpha_c0_offset_div2", s.slice_alpha_c0_offset_div2);
+            f.add("slice_beta_offset_div2", s.slice_beta_offset_div2);
+        }
+    }
+    f.0
+}
+
+fn weight_fields(f: &mut Fields, list: usize, i: usize, w: &PredWeight) {
+    f.add(format!("luma_weight_l{list}_flag[{i}]"), w.luma.is_some());
+    if let Some((weight, offset)) = w.luma {
+        f.add(format!("luma_weight_l{list}[{i}]"), weight);
+        f.add(format!("luma_offset_l{list}[{i}]"), offset);
+    }
+    f.add(
+        format!("chroma_weight_l{list}_flag[{i}]"),
+        w.chroma.is_some(),
+    );
+    for (j, (weight, offset)) in w.chroma.unwrap_or_default().into_iter().enumerate() {
+        if w.chroma.is_some() {
+            f.add(format!("chroma_weight_l{list}[{i}][{j}]"), weight);
+            f.add(format!("chroma_offset_l{list}[{i}][{j}]"), offset);
+        }
+    }
+}
+
+fn marking_fields(f: &mut Fields, marking: Option<&RefPicMarking>) {
+    match marking {
+        None => {}
+        Some(RefPicMarking::Idr {
+            no_output_of_prior_pics,
+            long_term_reference,
+        }) => {
+            f.add("no_output_of_prior_pics_flag", *no_output_of_prior_pics);
+            f.add("long_term_reference_flag", *long_term_reference);
+        }
+        Some(RefPicMarking::SlidingWindow) => f.add("adaptive_ref_pic_marking_mode_flag", 0),
+        Some(RefPicMarking::Adaptive(ops)) => {
+            f.add("adaptive_ref_pic_marking_mode_flag", 1);
+            for op in ops {
+                match *op {
+                    Mmco::UnmarkShortTerm(d) => {
+                        f.add("memory_management_control_operation", 1);
+                        f.add("difference_of_pic_nums_minus1", d);
+                    }
+                    other => panic!("an operation x264 isn't asked for here: {other:?}"),
+                }
+            }
+            f.add("memory_management_control_operation", 0);
+        }
+    }
 }

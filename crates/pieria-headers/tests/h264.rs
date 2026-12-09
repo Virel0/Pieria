@@ -1,6 +1,7 @@
-//! Reads every parameter set in the streams `tests/files/h264/make.sh` made with ffmpeg's
-//! libx264, and checks each field against what ffmpeg's `trace_headers` filter printed for the
-//! same unit, and against what the encoder was asked for.
+//! Reads every parameter set and slice header in the streams `tests/files/h264/make.sh` made
+//! with ffmpeg's libx264, and checks each field against what ffmpeg's `trace_headers` filter
+//! printed for the same unit, and against what the encoder was asked for. Picture order counts
+//! are checked against the order ffprobe outputs the frames in.
 
 #![allow(
     clippy::unwrap_used,
@@ -16,7 +17,10 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use pieria_core::Limits;
-use pieria_headers::h264::{Pps, ScalingLists, Sps, parse_picture, parse_sequence, picture_ids};
+use pieria_headers::h264::{
+    PicOrderCntState, Pps, RefPicMarking, ScalingLists, SliceHeader, SliceKind, Sps, parse_picture,
+    parse_sequence, parse_slice_header, picture_ids, slice_pps_id,
+};
 use pieria_headers::nal::annex_b;
 
 fn path(name: &str) -> PathBuf {
@@ -29,15 +33,15 @@ fn path(name: &str) -> PathBuf {
 enum Unit {
     Sps(Sps),
     Pps(Pps),
-    /// A slice, not read here.
-    Slice,
+    Slice(Box<(SliceHeader, Sps, Pps)>),
 }
 
-/// Every parameter set and slice in a stream, in order.
+/// Every parameter set and slice in a stream, read in order, each slice with its sequence's
+/// parameter set.
 fn read(name: &str) -> Vec<Unit> {
     let stream = std::fs::read(path(&format!("{name}.h264"))).unwrap();
     let limits = Limits::default();
-    let mut spss = HashMap::new();
+    let (mut spss, mut ppss) = (HashMap::new(), HashMap::new());
     let mut units = Vec::new();
     for nal in annex_b(&stream) {
         match nal[0] & 0x1F {
@@ -49,19 +53,26 @@ fn read(name: &str) -> Vec<Unit> {
             8 => {
                 let (_, sps_id) = picture_ids(nal).unwrap();
                 let p = parse_picture(nal, &spss[&sps_id], &limits).unwrap();
+                ppss.insert(p.pic_parameter_set_id, p.clone());
                 units.push(Unit::Pps(p));
             }
-            1 | 5 => units.push(Unit::Slice),
+            1 | 5 => {
+                let pps: &Pps = &ppss[&slice_pps_id(nal).unwrap()];
+                let sps: &Sps = &spss[&pps.seq_parameter_set_id];
+                let s = parse_slice_header(nal, sps, pps, &limits).unwrap();
+                units.push(Unit::Slice(Box::new((s, sps.clone(), pps.clone()))));
+            }
             other => panic!("{name}: an unexpected NAL unit type {other}"),
         }
     }
     units
 }
 
-/// A field `trace_headers` printed: its bit position, name and value.
+/// A field `trace_headers` printed: its bit position, name, bits and value.
 struct Traced {
     position: u64,
     name: String,
+    bits: usize,
     value: i64,
 }
 
@@ -72,10 +83,11 @@ fn trace(name: &str) -> Vec<Vec<Traced>> {
     for line in text.lines() {
         let parts: Vec<&str> = line.split(' ').collect();
         match parts[..] {
-            [position, name, _bits, value] if position.parse::<u64>().is_ok() => {
+            [position, name, bits, value] if position.parse::<u64>().is_ok() => {
                 units.last_mut().unwrap().push(Traced {
                     position: position.parse().unwrap(),
                     name: name.to_string(),
+                    bits: bits.len(),
                     value: value.parse().unwrap(),
                 });
             }
@@ -122,10 +134,51 @@ fn checked(name: &str) -> Vec<Unit> {
                 let sps = spss[&p.seq_parameter_set_id];
                 compare(&what, &fields::pps(p, sps, extended), t);
             }
-            Unit::Slice => {}
+            Unit::Slice(slice) => {
+                let (s, sps, pps) = &**slice;
+                compare(&what, &fields::slice(s, sps, pps), t);
+                // The slice data starts where the last header field ends, before any CABAC
+                // alignment bits.
+                let last = t
+                    .iter()
+                    .rev()
+                    .find(|f| f.name != "cabac_alignment_one_bit")
+                    .unwrap();
+                let end = last.position + u64::try_from(last.bits).unwrap();
+                assert_eq!(s.header_bits, end, "{what}: where the slice data starts");
+                assert!(s.data_bit_offset >= s.header_bits, "{what}");
+            }
         }
     }
     units
+}
+
+/// The kinds of a stream's pictures in output order, by their picture order counts, as
+/// ffprobe's letters.
+fn output_order(units: &[Unit]) -> String {
+    let mut state = PicOrderCntState::new();
+    let mut pictures = Vec::new();
+    for unit in units {
+        if let Unit::Slice(slice) = unit
+            && slice.0.first_mb_in_slice == 0
+        {
+            let (s, sps, _) = &**slice;
+            let poc = state.next(sps, s).unwrap();
+            let letter = match s.kind() {
+                SliceKind::I => 'I',
+                SliceKind::P => 'P',
+                SliceKind::B => 'B',
+                other => panic!("{other:?}"),
+            };
+            pictures.push((poc.picture(), letter));
+        }
+    }
+    pictures.sort_unstable();
+    pictures.into_iter().map(|(_, letter)| letter).collect()
+}
+
+fn frames(name: &str) -> String {
+    std::fs::read_to_string(path(&format!("{name}.frames"))).unwrap()
 }
 
 fn sequence(units: &[Unit]) -> &Sps {
@@ -142,9 +195,20 @@ fn picture(units: &[Unit]) -> &Pps {
         .unwrap()
 }
 
+fn slices(units: &[Unit]) -> impl Iterator<Item = &SliceHeader> {
+    units.iter().filter_map(|u| {
+        if let Unit::Slice(s) = u {
+            Some(&s.0)
+        } else {
+            None
+        }
+    })
+}
+
 #[test]
-fn baseline_with_cropping() {
-    // Asked for: 60x44, Baseline, constrained intra prediction, two references, no B-frames.
+fn baseline_with_two_slices_and_cropping() {
+    // Asked for: 60x44, Baseline, two slices a picture, constrained intra prediction, two
+    // references, no B-frames.
     let units = checked("baseline");
     let s = sequence(&units);
     assert_eq!((s.profile_idc, s.cropped_size()), (66, (60, 44)));
@@ -152,12 +216,17 @@ fn baseline_with_cropping() {
     assert_eq!(s.crop, Some([0, 2, 0, 2]));
     let p = picture(&units);
     assert!(!p.entropy_coding_mode && p.constrained_intra_pred);
+    let starts: Vec<u32> = slices(&units).map(|s| s.first_mb_in_slice).collect();
+    assert_eq!(starts.len(), 6, "two slices in each of three pictures");
+    assert!(starts.chunks(2).all(|pair| pair[0] == 0 && pair[1] > 0));
+    // ffprobe: I P P; type 2 counts follow decoding order.
+    assert_eq!(output_order(&units), frames("baseline"));
 }
 
 #[test]
-fn main_with_weights_and_an_hrd() {
-    // Asked for: CABAC, two B-frames, explicit P weights, a VBR NAL HRD at 400 kbit/s with an
-    // 800 kbit buffer.
+fn main_with_weights_reordering_and_pyramid_b_frames() {
+    // Asked for: CABAC, two B-frames, B-pyramid, three references, explicit P weights on a
+    // fade in, a VBR NAL HRD at 400 kbit/s with an 800 kbit buffer.
     let units = checked("main");
     let s = sequence(&units);
     assert_eq!((s.profile_idc, s.pic_order_cnt.idc()), (77, 0));
@@ -169,6 +238,27 @@ fn main_with_weights_and_an_hrd() {
     let p = picture(&units);
     assert!(p.entropy_coding_mode && p.weighted_pred);
     assert_eq!(p.weighted_bipred_idc, 2, "x264's implicit B weights");
+    let all: Vec<&SliceHeader> = slices(&units).collect();
+    assert!(all.iter().any(|s| {
+        s.pred_weight_table
+            .as_ref()
+            .is_some_and(|t| t.l0.iter().any(|w| w.luma.is_some()))
+    }));
+    assert!(
+        all.iter().any(|s| !s.modifications_l0.is_empty()),
+        "duplicated references"
+    );
+    assert!(
+        all.iter()
+            .any(|s| s.kind() == SliceKind::B && s.nal_ref_idc != 0),
+        "a B reference"
+    );
+    assert!(
+        all.iter()
+            .any(|s| matches!(s.dec_ref_pic_marking, Some(RefPicMarking::Adaptive(_))))
+    );
+    // ffprobe: I P B B P P.
+    assert_eq!(output_order(&units), frames("main"));
 }
 
 /// 4x4 and 8x8 zig-zag scans: raster position by scan index (8.5.6, figures 8-8 and 8-9).
@@ -186,8 +276,8 @@ fn counted<const N: usize>(start: u8, zigzag: &[usize; N]) -> [u8; N] {
 
 #[test]
 fn high_with_its_own_scaling_matrices() {
-    // Asked for: 8x8 transforms and matrices counting up from 3, 5, 7, 9 (4x4 intra Y and
-    // chroma, inter Y and chroma), 20 and 30 (8x8 intra, inter).
+    // Asked for: 8x8 transforms, deblocking offsets -2 and 1, and matrices counting up from
+    // 3, 5, 7, 9 (4x4 intra Y and chroma, inter Y and chroma), 20 and 30 (8x8 intra, inter).
     let units = checked("high");
     let s = sequence(&units);
     assert_eq!(
@@ -203,6 +293,13 @@ fn high_with_its_own_scaling_matrices() {
     assert_eq!(lists.list_8x8[..2], [intra, inter]);
     let m = p.scaling.unwrap();
     assert_eq!(m.use_default, 0);
+    for s in slices(&units) {
+        assert_eq!(
+            (s.slice_alpha_c0_offset_div2, s.slice_beta_offset_div2),
+            (-2, 1)
+        );
+    }
+    assert_eq!(output_order(&units), frames("high"));
 }
 
 #[test]
@@ -219,6 +316,7 @@ fn high_4_4_4_falls_back_to_luma_lists_for_chroma() {
     let [intra, inter] = [40, 50].map(|start| counted(start, &ZIGZAG_8X8));
     assert_eq!(m.lists.list_8x8, [intra, inter, intra, inter, intra, inter]);
     assert_eq!(m.lists.list_4x4, ScalingLists::FLAT.list_4x4);
+    assert_eq!(output_order(&units), frames("high444"));
 }
 
 #[test]
@@ -229,6 +327,14 @@ fn interlaced_frames_with_macroblock_pairs() {
     assert!(!s.frame_mbs_only && s.mb_adaptive_frame_field);
     assert_eq!((s.frame_height_in_mbs(), s.cropped_size()), (4, (64, 64)));
     assert!(picture(&units).bottom_field_pic_order_in_frame_present);
+    let mut state = PicOrderCntState::new();
+    for slice in slices(&units) {
+        let poc = state.next(s, slice).unwrap();
+        let (top, bottom) = (poc.top.unwrap(), poc.bottom.unwrap());
+        assert_eq!(bottom - top, slice.delta_pic_order_cnt_bottom);
+    }
+    // ffprobe: I B B P.
+    assert_eq!(output_order(&units), frames("mbaff"));
 }
 
 #[test]

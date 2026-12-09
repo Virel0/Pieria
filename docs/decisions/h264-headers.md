@@ -1,22 +1,30 @@
-Decision: Pieria reads H.264's sequence and picture parameter sets in full (ITU-T H.264, clauses
-7.3.2 and 7.4.2, and annex E), as a decoder needs them when it hands slices to a GPU: Vulkan
-Video and VA-API leave bitstream parsing to the application. The structures keep the syntax
-elements' names and values, as those APIs take them; scaling matrices come with the fall-back
-rules of table 7-2 applied, in the order the bitstream codes them.
+Decision: Pieria reads H.264's sequence and picture parameter sets in full, slice headers up
+to the slice data, and picture order counts (ITU-T H.264, clauses 7.3, 7.4 and 8.2.1), as a
+decoder needs them when it hands slices to a GPU: Vulkan Video and VA-API leave bitstream
+parsing to the application. The structures keep the syntax elements' names and values, as
+those APIs take them; scaling matrices come with the fall-back rules of table 7-2 applied, in
+the order the bitstream codes them. A slice header also gives where its slice data starts, in
+the RBSP and in the NAL unit as stored.
 - Values a decoder relies on are checked against the ranges clause 7.4 gives them, and a
-  parameter set outside them is refused: IDs, chroma format, bit depths up to 14, frame number
-  and order count lengths up to 16 bits, 16 reference frames, 32 default active references,
-  scaling list deltas, initial QPs and chroma QP offsets, slice group maps that fit the
-  picture.
+  parameter set or slice outside them is refused: IDs, chroma format, bit depths up to 14, frame
+  number and order count lengths up to 16 bits, 16 reference frames, scaling list deltas, QPs
+  and chroma QP offsets, 32 default active references and 15 active in a frame (31 in a field),
+  weights and offsets, list modifications (no more than the list's references, differences
+  below `MaxPicNum`), memory management operations 1 to 6, deblocking offsets, slice group maps
+  that fit the picture.
 - The probe's `h264::parse_sps` reads through the same parser, so it now refuses those values
   too, where it used to report what it could read.
 - The VUI after its timing information is read as far as it goes, as before, and the bitstream
   restriction's values aren't checked: encoders get them wrong, and a decoder caps them by the
   level anyway.
 - Slice groups (Baseline and Extended only) are read with their maps, though a GPU decoder will
-  refuse them, as no GPU API takes them.
+  refuse them, as no GPU API takes them. NAL unit types other than 1 and 5 (data partitions,
+  SVC and MVC slices) aren't read as slices.
 - What a file can make large goes through `Limits`: the order count cycle (also at most 255),
-  the picture's macroblocks and slice group IDs.
+  the picture's macroblocks, slice group IDs, and memory management operations.
+- Picture order counts are a small state type of their own, given each picture's first slice
+  header. Frames inferred for gaps in `frame_num` aren't counted: that and reference list
+  construction belong to the decoded picture buffer, which comes next.
 
 Why: GPU decoding needs every field the hardware doesn't parse itself, so the parser is the
 first part of stage 3. A value left unchecked here would become an out-of-range index or an
