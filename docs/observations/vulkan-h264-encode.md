@@ -103,6 +103,38 @@ video, is for the comparison with NVENC to show.
   control flags, group of pictures, video buffer size or peak bitrate. With it chained (no
   minimum or maximum QP, no frame size), CBR and VBR worked. Pieria chains it.
 
+## How long an encode's structures are kept
+
+The decoder found NVIDIA's driver reading a decode's structures after the command returned
+(`vulkan-h264-decode.md`). The encoder keeps every structure its coding commands name (the
+reference slot and H.264 DPB slot information, the picture and slice information, rate control,
+and the begin, control, encode and end information) until the fence of that picture's encode
+has been waited for, where it used to free them when each command returned. Nothing had been
+seen to go wrong with the encoder for it. On 2026-12-09, on the same machine, 90 pictures at
+640x360 (moving gradients with noise, made by a script) encoded at QP 26, at CBR 2 Mbit/s and
+at VBR 2 Mbit/s with quality level 4 came out byte for byte the same before and after the
+change, and the same again on a second run of each.
+
+## A deadlock in the driver when two threads finish with it
+
+Run in parallel, as the test harness runs them by default (each test on its own thread, with
+its own instance and device), the ignored encoder tests hung in 7 of 25 runs, and in 4 of 25
+with the structures kept as above. Run one at a time they hung in none of 20, either way. In
+every hang the two tests that encode were never reported finished, and the threads were in the
+same state, read from their registers and a scan of their stacks, as no debugger was installed:
+
+- One test's thread was in `vkDestroyDevice`, dropping its encoder. It held a lock in the
+  driver (the lock's owner, read from its futex word, was this thread) while it waited to join
+  a thread the driver had started.
+- That driver thread was ending, and spun in the driver's destructor for its thread-local data.
+- The other test's thread had returned from its test and was ending too, blocked on the lock
+  the first thread held, in the same destructor.
+
+So with this driver a thread that used Vulkan ending while another thread destroys a device
+can deadlock both. Pieria's commands use Vulkan from one thread and destroy the device before
+it ends, which doesn't meet that condition; a program that runs encoders on several threads
+could.
+
 ## The AMD integrated GPU, behind Mesa's development switch
 
 With `RADV_PERFTEST=video_encode` (Mesa 25.2.8, for development only, as

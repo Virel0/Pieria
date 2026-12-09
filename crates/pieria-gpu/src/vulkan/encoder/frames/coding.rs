@@ -1,33 +1,45 @@
 //! The video coding scope of one picture: binding the session, its parameters and the DPB
 //! pictures, setting rate control and the quality level before the first picture, and the
 //! encode itself inside its feedback query.
+//!
+//! Every structure these commands name is kept in a [`Recorded`] until the GPU is done with the
+//! command buffer, as the decoder does: NVIDIA's driver (580) read a decode's structures after
+//! the command returned (docs/observations/vulkan-h264-decode.md), and Vulkan Video doesn't say
+//! an encode's are read only during the call.
 
-use std::ffi::c_void;
 use std::ptr;
 
 use ash::vk;
+use ash::vk::native as std_video;
 
 use super::headers::{Headers, reference_info};
 use super::record::RateState;
 use super::{Encoder, Slot};
 use crate::encode::{Picture, RateControl, picture};
 
-/// A DPB slot as the encode names it: its number, picture and H.264 information.
-struct DpbSlot<'a> {
-    resource: vk::VideoPictureResourceInfoKHR<'a>,
-    h264: vk::VideoEncodeH264DpbSlotInfoKHR<'a>,
-    index: i32,
-}
-
-impl DpbSlot<'_> {
-    fn info(&self) -> vk::VideoReferenceSlotInfoKHR<'_> {
-        vk::VideoReferenceSlotInfoKHR {
-            p_next: ptr::from_ref(&self.h264).cast(),
-            slot_index: self.index,
-            p_picture_resource: &self.resource,
-            ..Default::default()
-        }
-    }
+/// Every structure one picture's coding scope names, each at an address that doesn't move: in
+/// a box, or in a vector filled before any pointer to it is taken and never changed after. The
+/// pointers between them are raw, so the `'static` lifetimes claim nothing; the slot keeps the
+/// box until the fence of the encode that names them has been waited for.
+pub(super) struct Recorded {
+    /// What the picture to reconstruct will hold, then what the reference holds.
+    std_slots: Vec<std_video::StdVideoEncodeH264ReferenceInfo>,
+    /// The picture to reconstruct, then the reference, as layers of the DPB image.
+    resources: Vec<vk::VideoPictureResourceInfoKHR<'static>>,
+    dpb_infos: Vec<vk::VideoEncodeH264DpbSlotInfoKHR<'static>>,
+    /// The setup slot, then the reference's, each chaining its H.264 DPB slot information.
+    slots: Vec<vk::VideoReferenceSlotInfoKHR<'static>>,
+    /// What the coding scope binds: the picture to reconstruct, not yet in a slot (-1), then
+    /// the reference in its slot.
+    bound: Vec<vk::VideoReferenceSlotInfoKHR<'static>>,
+    rate: RateState,
+    gop: vk::VideoEncodeH264GopRemainingFrameInfoKHR<'static>,
+    quality: vk::VideoEncodeQualityLevelInfoKHR<'static>,
+    control: vk::VideoCodingControlInfoKHR<'static>,
+    begin: vk::VideoBeginCodingInfoKHR<'static>,
+    headers: Headers,
+    encode: vk::VideoEncodeInfoKHR<'static>,
+    end: vk::VideoEndCodingInfoKHR<'static>,
 }
 
 impl Encoder<'_> {
@@ -47,8 +59,129 @@ impl Encoder<'_> {
             .unwrap_or_default()
     }
 
+    /// The structures that encode `p`, at `position` in its segment, from `slot`.
+    fn recorded(&self, slot: &Slot, position: u32, p: &Picture) -> Box<Recorded> {
+        let before = picture(
+            position.saturating_sub(1),
+            self.segments,
+            self.plan.log2_max_frame_num,
+        );
+        let mut std_slots = vec![reference_info(p)];
+        let mut indices = vec![p.setup_slot];
+        if let Some(r) = p.reference_slot {
+            std_slots.push(reference_info(&before));
+            indices.push(r);
+        }
+        let constant_qp = match self.plan.settings.rate_control {
+            RateControl::ConstantQp(qp) => i32::from(qp),
+            RateControl::Cbr(_) | RateControl::Vbr(_) => 0,
+        };
+        let remaining = self.plan.settings.gop.saturating_sub(position);
+        let mut r = Box::new(Recorded {
+            std_slots,
+            resources: indices
+                .iter()
+                .map(|&i| self.resource(self.dpb_view(i)))
+                .collect(),
+            dpb_infos: Vec::new(),
+            slots: Vec::new(),
+            bound: Vec::new(),
+            rate: RateState::new(self),
+            gop: vk::VideoEncodeH264GopRemainingFrameInfoKHR {
+                use_gop_remaining_frames: vk::TRUE,
+                gop_remaining_i: u32::from(p.idr),
+                gop_remaining_p: remaining.saturating_sub(u32::from(p.idr)),
+                gop_remaining_b: 0,
+                ..Default::default()
+            },
+            quality: vk::VideoEncodeQualityLevelInfoKHR::default()
+                .quality_level(self.plan.settings.quality_level),
+            control: vk::VideoCodingControlInfoKHR::default(),
+            begin: vk::VideoBeginCodingInfoKHR::default(),
+            headers: Headers::new(p, p.reference_slot, constant_qp),
+            encode: vk::VideoEncodeInfoKHR::default(),
+            end: vk::VideoEndCodingInfoKHR::default(),
+        });
+        r.dpb_infos = r
+            .std_slots
+            .iter()
+            .map(|s| vk::VideoEncodeH264DpbSlotInfoKHR {
+                p_std_reference_info: s,
+                ..Default::default()
+            })
+            .collect();
+        r.slots = r
+            .resources
+            .iter()
+            .zip(&r.dpb_infos)
+            .zip(&indices)
+            .map(|((resource, dpb), &i)| vk::VideoReferenceSlotInfoKHR {
+                p_next: ptr::from_ref(dpb).cast(),
+                slot_index: i32::from(i),
+                p_picture_resource: resource,
+                ..Default::default()
+            })
+            .collect();
+        r.bound = r
+            .slots
+            .iter()
+            .enumerate()
+            .map(|(n, s)| vk::VideoReferenceSlotInfoKHR {
+                p_next: ptr::null(),
+                slot_index: if n == 0 { -1 } else { s.slot_index },
+                ..*s
+            })
+            .collect();
+        self.link(&mut r, slot);
+        r
+    }
+
+    /// Points `r`'s coding scope and encode at the structures they chain.
+    fn link(&self, r: &mut Recorded, slot: &Slot) {
+        let after_rate = if self.gop_remaining {
+            ptr::from_ref(&r.gop).cast()
+        } else {
+            ptr::null()
+        };
+        // Rate control goes on the coding control before the first picture, and on every
+        // later scope's beginning: each recording uses one of the two.
+        let begin_next = if self.started {
+            r.rate.link(after_rate)
+        } else {
+            r.control = vk::VideoCodingControlInfoKHR {
+                p_next: r.rate.link(ptr::from_ref(&r.quality).cast()),
+                flags: vk::VideoCodingControlFlagsKHR::RESET
+                    | vk::VideoCodingControlFlagsKHR::ENCODE_RATE_CONTROL
+                    | vk::VideoCodingControlFlagsKHR::ENCODE_QUALITY_LEVEL,
+                ..Default::default()
+            };
+            after_rate
+        };
+        r.begin = vk::VideoBeginCodingInfoKHR {
+            p_next: begin_next,
+            video_session: self.session,
+            video_session_parameters: self.parameters,
+            reference_slot_count: u32::try_from(r.bound.len()).unwrap_or(0),
+            p_reference_slots: r.bound.as_ptr(),
+            ..Default::default()
+        };
+        let references = r.slots.get(1..).unwrap_or(&[]);
+        r.encode = vk::VideoEncodeInfoKHR {
+            p_next: r.headers.link(),
+            dst_buffer: slot.bitstream.buffer,
+            dst_buffer_offset: 0,
+            dst_buffer_range: self.plan.bitstream_capacity,
+            src_picture_resource: self.resource(slot.source_view),
+            p_setup_reference_slot: r.slots.first().map_or(ptr::null(), ptr::from_ref),
+            reference_slot_count: u32::try_from(references.len()).unwrap_or(0),
+            p_reference_slots: references.as_ptr(),
+            ..Default::default()
+        };
+    }
+
     /// Records the coding scope of `p`, at `position` in its segment, from `slot` with feedback
-    /// in query `query`.
+    /// in query `query`, and gives the structures it names, to keep until the GPU is done with
+    /// `cmd`.
     pub(super) fn record_coding(
         &self,
         cmd: vk::CommandBuffer,
@@ -56,61 +189,8 @@ impl Encoder<'_> {
         query: u32,
         position: u32,
         p: &Picture,
-    ) {
-        let setup_std = reference_info(p);
-        let setup = DpbSlot {
-            resource: self.resource(self.dpb_view(p.setup_slot)),
-            h264: vk::VideoEncodeH264DpbSlotInfoKHR::default().std_reference_info(&setup_std),
-            index: i32::from(p.setup_slot),
-        };
-        let before = picture(
-            position.saturating_sub(1),
-            self.segments,
-            self.plan.log2_max_frame_num,
-        );
-        let reference_std = reference_info(&before);
-        let reference = p.reference_slot.map(|r| DpbSlot {
-            resource: self.resource(self.dpb_view(r)),
-            h264: vk::VideoEncodeH264DpbSlotInfoKHR::default().std_reference_info(&reference_std),
-            index: i32::from(r),
-        });
-        // Binding: the picture to reconstruct, not yet in a slot, and the one referred to.
-        let mut bound = vec![vk::VideoReferenceSlotInfoKHR {
-            slot_index: -1,
-            p_picture_resource: &setup.resource,
-            ..Default::default()
-        }];
-        bound.extend(reference.iter().map(|r| vk::VideoReferenceSlotInfoKHR {
-            slot_index: r.index,
-            p_picture_resource: &r.resource,
-            ..Default::default()
-        }));
-        let mut rate = RateState::new(self);
-        let remaining = self.plan.settings.gop.saturating_sub(position);
-        let gop = vk::VideoEncodeH264GopRemainingFrameInfoKHR {
-            use_gop_remaining_frames: vk::TRUE,
-            gop_remaining_i: u32::from(p.idr),
-            gop_remaining_p: remaining.saturating_sub(u32::from(p.idr)),
-            gop_remaining_b: 0,
-            ..Default::default()
-        };
-        let after_rate = if self.gop_remaining {
-            ptr::from_ref(&gop).cast::<c_void>()
-        } else {
-            ptr::null()
-        };
-        let begin = vk::VideoBeginCodingInfoKHR {
-            p_next: if self.started {
-                rate.link(after_rate)
-            } else {
-                after_rate
-            },
-            video_session: self.session,
-            video_session_parameters: self.parameters,
-            reference_slot_count: u32::try_from(bound.len()).unwrap_or(0),
-            p_reference_slots: bound.as_ptr(),
-            ..Default::default()
-        };
+    ) -> Box<Recorded> {
+        let r = self.recorded(slot, position, p);
         let f = self.video.fp();
         // SAFETY: `cmd` is recording on the encode family, which supports H.264 encoding, as
         // the session was created for (VUID-vkCmdBeginVideoCodingKHR-commandBuffer-07231),
@@ -120,72 +200,29 @@ impl Encoder<'_> {
         // and the picture to reconstruct is bound without a slot (-1). Once rate control has
         // been set, the state chained here is the same as was set
         // (VUID-vkCmdBeginVideoCodingKHR-pBeginInfo-08254); the remaining-pictures structure is
-        // chained only for a driver that asks for it. Every structure lives until the call
-        // returns.
-        unsafe { (f.cmd_begin_video_coding_khr)(cmd, &begin) };
+        // chained only for a driver that asks for it. Every structure is in `r`, which the
+        // caller keeps until the GPU is done with the command buffer.
+        unsafe { (f.cmd_begin_video_coding_khr)(cmd, &r.begin) };
         if !self.started {
-            self.record_control(cmd);
+            // SAFETY: inside the session's first coding scope, as a reset must be
+            // (VUID-vkCmdControlVideoCodingKHR-flags-07017). Rate control is chained, as
+            // ENCODE_RATE_CONTROL requires, in a mode the driver offers, with one layer for CBR
+            // and VBR whose average is no more than its peak, the peak no more than the
+            // driver's maximum, CBR's peak equal to its average, a non-zero frame rate and an
+            // initial buffer smaller than the buffer; constant QP has no layers and no H.264
+            // rate control. The quality level is below the driver's count, as
+            // ENCODE_QUALITY_LEVEL requires, and is the one the session parameters were created
+            // with. Every structure is in `r`, kept as above.
+            unsafe { (f.cmd_control_video_coding_khr)(cmd, &r.control) };
         }
-        self.record_encode_command(cmd, slot, query, p, &setup, reference.as_ref());
-        let end = vk::VideoEndCodingInfoKHR::default();
+        self.record_encode_command(cmd, query, &r);
         // SAFETY: inside the coding scope begun above, with no query active.
-        unsafe { (f.cmd_end_video_coding_khr)(cmd, &end) };
-    }
-
-    /// Resets the session and sets rate control and the quality level, before its first
-    /// picture.
-    fn record_control(&self, cmd: vk::CommandBuffer) {
-        let mut rate = RateState::new(self);
-        let quality = vk::VideoEncodeQualityLevelInfoKHR::default()
-            .quality_level(self.plan.settings.quality_level);
-        let control = vk::VideoCodingControlInfoKHR {
-            p_next: rate.link(ptr::from_ref(&quality).cast()),
-            flags: vk::VideoCodingControlFlagsKHR::RESET
-                | vk::VideoCodingControlFlagsKHR::ENCODE_RATE_CONTROL
-                | vk::VideoCodingControlFlagsKHR::ENCODE_QUALITY_LEVEL,
-            ..Default::default()
-        };
-        let f = self.video.fp();
-        // SAFETY: inside the session's first coding scope, as a reset must be
-        // (VUID-vkCmdControlVideoCodingKHR-flags-07017). Rate control is chained, as
-        // ENCODE_RATE_CONTROL requires, in a mode the driver offers, with one layer for CBR and
-        // VBR whose average is no more than its peak, the peak no more than the driver's maximum,
-        // CBR's peak equal to its average, a non-zero frame rate and an initial buffer smaller
-        // than the buffer; constant QP has no layers and no H.264 rate control. The quality
-        // level is below the driver's count, as ENCODE_QUALITY_LEVEL requires, and is the one
-        // the session parameters were created with.
-        unsafe { (f.cmd_control_video_coding_khr)(cmd, &control) };
+        unsafe { (f.cmd_end_video_coding_khr)(cmd, &r.end) };
+        r
     }
 
     /// The encode, inside its feedback query.
-    fn record_encode_command(
-        &self,
-        cmd: vk::CommandBuffer,
-        slot: &Slot,
-        query: u32,
-        p: &Picture,
-        setup: &DpbSlot<'_>,
-        reference: Option<&DpbSlot<'_>>,
-    ) {
-        let constant_qp = match self.plan.settings.rate_control {
-            RateControl::ConstantQp(qp) => i32::from(qp),
-            RateControl::Cbr(_) | RateControl::Vbr(_) => 0,
-        };
-        let mut headers = Headers::new(p, p.reference_slot, constant_qp);
-        let setup_info = setup.info();
-        let references: Vec<vk::VideoReferenceSlotInfoKHR<'_>> =
-            reference.iter().map(|r| r.info()).collect();
-        let info = vk::VideoEncodeInfoKHR {
-            p_next: headers.link(),
-            dst_buffer: slot.bitstream.buffer,
-            dst_buffer_offset: 0,
-            dst_buffer_range: self.plan.bitstream_capacity,
-            src_picture_resource: self.resource(slot.source_view),
-            p_setup_reference_slot: &setup_info,
-            reference_slot_count: u32::try_from(references.len()).unwrap_or(0),
-            p_reference_slots: references.as_ptr(),
-            ..Default::default()
-        };
+    fn record_encode_command(&self, cmd: vk::CommandBuffer, query: u32, r: &Recorded) {
         let d = &self.device;
         let encode = self.encode.fp().cmd_encode_video_khr;
         // SAFETY: inside the coding scope, with the query reset outside it and begun with no
@@ -197,10 +234,11 @@ impl Encoder<'_> {
         // control or the planned QP, within the driver's range, without it; a P picture lists
         // one reference in list 0, within the driver's maximum, and an IDR picture none. The
         // destination range is the whole bitstream buffer, a multiple of the driver's
-        // alignment. Every structure lives until the call returns.
+        // alignment. Every structure is in `r`, which the caller keeps until the GPU is done
+        // with the command buffer.
         unsafe {
             d.cmd_begin_query(cmd, self.query_pool, query, vk::QueryControlFlags::empty());
-            encode(cmd, &info);
+            encode(cmd, &r.encode);
             d.cmd_end_query(cmd, self.query_pool, query);
         }
     }
