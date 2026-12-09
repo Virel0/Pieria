@@ -290,6 +290,11 @@ fn lists_need_their_own_picture_begun() {
         run.dpb.lists(&field('P', 0, 0, true, false)).is_err(),
         "a field of a frame"
     );
+    // An IDR picture's slices are all IDR and intra: a P slice is another picture's.
+    assert!(
+        run.dpb.lists(&frame('P', 0, 0, true)).is_err(),
+        "a P slice in an IDR picture"
+    );
     run.end();
 }
 

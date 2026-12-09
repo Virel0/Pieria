@@ -16,15 +16,18 @@ impl Dpb {
     /// the stored pictures, cut or filled with "no reference picture" to the slice's active
     /// references, and modified as the slice says.
     ///
-    /// Refused: no picture begun, a slice of another picture (its frame number or structure
-    /// differs), and a modification naming a picture that isn't a reference as it says, or is
-    /// a frame inferred for a gap.
+    /// Refused: no picture begun, a slice of another picture (its frame number, structure or
+    /// IDR flag differs), and a modification naming a picture that isn't a reference as it says,
+    /// or is a frame inferred for a gap.
     pub fn lists(&self, slice: &SliceHeader) -> Result<RefLists, Error> {
         let current = self
             .current
             .as_ref()
             .ok_or(invalid("lists asked for with no picture begun"))?;
-        if Structure::of(slice) != current.structure || slice.frame_num != current.frame_num {
+        if Structure::of(slice) != current.structure
+            || slice.frame_num != current.frame_num
+            || slice.idr != current.idr
+        {
             return Err(invalid("a slice of another picture than the one begun"));
         }
         let n = Numbering::new(current);
