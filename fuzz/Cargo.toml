@@ -265,6 +265,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "h264_decode"
+path = "fuzz_targets/h264_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "headers"
 path = "fuzz_targets/headers.rs"
 test = false

@@ -10,12 +10,16 @@
 //! module behind the safe [`Driver`] questions, which tests and fuzzing answer with made-up
 //! values.
 //!
+//! [`decode`] is the front end of decoding H.264 on a GPU: it takes a stream a NAL unit at a
+//! time and says what a GPU decoder does with each picture.
+//!
 //! [`Gpu::h264_encoder`] opens an H.264 encoder on a device through Vulkan Video, which encodes
 //! a segment at a time ([`H264Encoder::encode_segment`]); [`encode`] holds its settings, the
 //! plan made from a driver's answers, and the checks on what the driver writes.
 
 #![deny(unsafe_code)]
 
+pub mod decode;
 mod driver;
 pub mod encode;
 mod names;
