@@ -1,9 +1,10 @@
 Decision: Pieria keeps H.264's decoded picture buffer the way a decoder handing pictures to a
-GPU needs it (ITU-T H.264, clauses 8.2.5 and C.4), in `pieria-headers` beside the order counts
-it builds on. `h264::Dpb` is driven a picture at a time: begin it with its first slice header,
-end it once its slices are decoded, flush at the end of the stream. Beginning gives the
-picture's slot, its order counts, every stored reference with its slot and marking, and the
-pictures put out to make room; ending marks the references and gives the pictures put out.
+GPU needs it (ITU-T H.264, clauses 8.2.4, 8.2.5 and C.4), in `pieria-headers` beside the order
+counts it builds on. `h264::Dpb` is driven a picture at a time: begin it with its first slice
+header, ask for each slice's reference lists, end it once its slices are decoded, flush at the
+end of the stream. Beginning gives the picture's slot, its order counts, every stored reference
+with its slot and marking, and the pictures put out to make room; ending marks the references
+and gives the pictures put out.
 - **Slots:** a slot is a frame store, numbered below `h264::slot_count`: the buffer's frames
   plus one for the picture being decoded, at most 17. A picture keeps its slot until it has gone
   out and is no longer a reference; a second field gets its first field's. A slot put out may
@@ -24,6 +25,13 @@ pictures put out to make room; ending marks the references and gives the picture
   non-reference first field that C.4.5.2 would put out at once waits for its second field, as
   both fields share one picture on a GPU. Output follows C.4 only, without going out early by
   `max_num_reorder_frames`: the order is the same.
+- **Reference lists (8.2.4):** each slice's lists start from the stored references in 8.2.4.2's
+  order, frames or alternating fields, with list 1's first two swapped when it equals list 0;
+  they are cut or filled with "no reference picture" (None) to the slice's active references
+  before its modifications apply, so a stream that starts at a recovery point gets None where
+  pictures before it are missing. Frames inferred for gaps stand in P lists, and in B lists only
+  when they have order counts. A modification naming a picture that isn't a reference as it
+  says, or a frame inferred for a gap (which H.264 forbids), refuses the slice's lists.
 - **IDR pictures** drop the pictures before them unseen when they set
   `no_output_of_prior_pics_flag`, and when the picture's size or the buffer's changes, as
   C.4.4 infers it. Between IDR pictures, a sequence parameter set that would change the buffer
@@ -50,6 +58,8 @@ slots and their marking from the application, and leave output order to it. Chec
 ffmpeg as a black box, on x264 streams with B-pyramids, an open GOP, five references, MBAFF and
 pictures dropped: the order ffprobe puts the frames out in (each frame matched to its access
 unit by its packet's position), and the references ffmpeg's decoder had stored as each picture
-began, as its `-debug mmco` prints them.
+began, as its `-debug mmco` prints them. ffmpeg prints no lists, so they were checked by
+rewriting each slice to spell out the lists Pieria built as explicit modifications: ffmpeg
+decodes the rewritten streams to the same frames as the originals.
 
 Date: 2026-12-09

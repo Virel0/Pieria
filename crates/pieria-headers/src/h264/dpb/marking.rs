@@ -46,6 +46,11 @@ impl Numbering {
         }
     }
 
+    /// `MaxPicNum`.
+    pub(super) fn max(&self) -> i64 {
+        i64::from(self.max_frame_num) << u32::from(self.parity.is_some())
+    }
+
     /// A frame's number (8-28 and 8-29), or a field's: twice the frame's, plus 1 with the
     /// current field's parity (8-30 to 8-33).
     fn of(&self, frame_number: i64, field: Option<bool>) -> i64 {

@@ -1,21 +1,23 @@
 //! Reads any bytes as an H.264 stream the way a decoder handing slices to a GPU would: split
 //! into NAL units by start codes, sequence and picture parameter sets kept by their IDs, each
 //! slice header read with the parameter sets it names, each picture's order counts worked out,
-//! and each picture taken through the decoded picture buffer. Nothing panics; a sequence
-//! parameter set that reads describes a picture with some size within the limits, and a slice
-//! header's data starts inside its NAL unit, at an offset that fits the 16 bits VA-API gives it.
-//! The buffer gives slots below the sequence's slot count and at most 16 references, and puts
-//! out only pictures begun, each once, never handing on a slot whose picture waits, but where
-//! an IDR picture drops them (`no_output_of_prior_pics_flag`, or a new picture or buffer size).
+//! and each picture taken through the decoded picture buffer, with every slice's reference
+//! lists. Nothing panics; a sequence parameter set that reads describes a picture with some size
+//! within the limits, and a slice header's data starts inside its NAL unit, at an offset that
+//! fits the 16 bits VA-API gives it. The buffer gives slots below the sequence's slot count, at
+//! most 16 references, and lists as long as the slice's active references naming only stored
+//! references; it puts out only pictures begun, each once, never handing on a slot whose
+//! picture waits, but where an IDR picture drops them (`no_output_of_prior_pics_flag`, or a
+//! new picture or buffer size).
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use pieria_core::Limits;
 use pieria_headers::h264::{
-    Dpb, MOST_SLOTS, Output, PicOrderCntState, Picture, Pps, RefPicMarking, SliceHeader, Sps,
-    dpb_frames, parse_picture, parse_sequence, parse_slice_header, picture_ids, slice_pps_id,
-    slot_count,
+    Dpb, MOST_SLOTS, Output, PicOrderCntState, Picture, Pps, RefLists, RefPicMarking, SliceHeader,
+    SliceKind, Sps, dpb_frames, parse_picture, parse_sequence, parse_slice_header, picture_ids,
+    slice_pps_id, slot_count,
 };
 use pieria_headers::nal::annex_b;
 
@@ -66,6 +68,7 @@ fuzz_target!(|data: &[u8]| {
                     let _ = counts.next(sps, &s).map(|c| (c.picture(), c.after_reset()));
                     buffer.begin(sps, &s);
                 }
+                buffer.lists(&s);
             }
             _ => {}
         }
@@ -131,6 +134,19 @@ impl Buffer {
             assert!(slot < MOST_SLOTS && self.waiting[slot], "put out twice, or never begun");
             assert!(o.order.top.is_some() || o.order.bottom.is_some());
             self.waiting[slot] = false;
+        }
+    }
+
+    fn lists(&self, slice: &SliceHeader) {
+        let Some(picture) = &self.current else { return };
+        let Ok(RefLists { l0, l1 }) = self.dpb.lists(slice) else { return };
+        let active = |minus1: u8, used: bool| if used { usize::from(minus1) + 1 } else { 0 };
+        let kind = slice.kind();
+        let inter = matches!(kind, SliceKind::P | SliceKind::Sp | SliceKind::B);
+        assert_eq!(l0.len(), active(slice.num_ref_idx_l0_active_minus1, inter));
+        assert_eq!(l1.len(), active(slice.num_ref_idx_l1_active_minus1, kind == SliceKind::B));
+        for entry in l0.iter().chain(&l1).flatten() {
+            assert!(picture.references.iter().any(|r| r.slot == entry.slot));
         }
     }
 }

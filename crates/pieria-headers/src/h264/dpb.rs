@@ -1,11 +1,11 @@
 //! H.264's decoded picture buffer, as a decoder handing pictures to a GPU must keep it (ITU-T
-//! H.264, clauses 8.2.5 and C.4): Vulkan Video and VA-API decode a picture's samples, but leave
-//! it to the application to say which stored pictures it refers to, in which slots, and to put
-//! the decoded pictures out in order.
+//! H.264, clauses 8.2.4, 8.2.5 and C.4): Vulkan Video and VA-API decode a picture's samples, but
+//! leave it to the application to say which stored pictures it refers to, in which slots, and
+//! to put the decoded pictures out in order.
 //!
 //! [`Dpb`] is driven a picture at a time: [`Dpb::begin_picture`] with its first slice header,
-//! [`Dpb::end_picture`] once its slices are decoded, and [`Dpb::flush`] at the end of the
-//! stream. Each picture gets a slot, an index below
+//! [`Dpb::lists`] for each slice, [`Dpb::end_picture`] once its slices are decoded, and
+//! [`Dpb::flush`] at the end of the stream. Each picture gets a slot, an index below
 //! [`slot_count`] that stays its own while it is stored; pictures leave the buffer, freeing their
 //! slots, once output and no longer used for reference.
 
@@ -16,6 +16,7 @@ use super::slice::{Mmco, RefPicMarking, SliceHeader};
 use super::sps::Sps;
 use crate::invalid;
 
+mod lists;
 mod marking;
 mod size;
 mod store;
@@ -53,6 +54,14 @@ impl Structure {
             (false, _) => Self::Frame,
             (true, false) => Self::Top,
             (true, true) => Self::Bottom,
+        }
+    }
+
+    fn from_parity(parity: Option<bool>) -> Self {
+        match parity {
+            None => Self::Frame,
+            Some(false) => Self::Top,
+            Some(true) => Self::Bottom,
         }
     }
 }
@@ -103,6 +112,28 @@ pub struct Picture {
     pub output: Vec<Output>,
 }
 
+/// One entry of a reference picture list: a frame or field in a slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ListEntry {
+    /// The slot it is stored in.
+    pub slot: u8,
+    /// The frame (in a frame's list) or one of its fields (in a field's).
+    pub structure: Structure,
+    /// Whether it is a long-term reference.
+    pub long_term: bool,
+}
+
+/// A slice's reference picture lists, `RefPicList0` and `RefPicList1` (8.2.4), each as long as
+/// the slice's active references. An entry is None where H.264 has "no reference picture": the
+/// stream refers to more pictures than are stored.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RefLists {
+    /// List 0, empty in I and SI slices.
+    pub l0: Vec<Option<ListEntry>>,
+    /// List 1, empty but in B slices.
+    pub l1: Vec<Option<ListEntry>>,
+}
+
 /// A decoded picture to put out (C.4.5.3), in output order. Its slot may go to the next
 /// picture begun, so use its samples before decoding into that slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,12 +168,12 @@ impl Current {
 }
 
 /// The decoded picture buffer of one H.264 stream: the pictures kept for reference or output,
-/// each in a slot, their marking (8.2.5), the frames inferred for gaps in `frame_num`, and
-/// output in order (C.4's "bumping").
+/// each in a slot, their marking (8.2.5), the frames inferred for gaps in `frame_num`, each
+/// slice's reference lists (8.2.4), and output in order (C.4's "bumping").
 ///
 /// A stream may start at a picture that isn't IDR, as broadcasts do at a recovery point: the
-/// pictures before it are missing. Nothing it holds grows with the stream: at most
-/// [`MOST_SLOTS`] pictures. A call that fails leaves the buffer as it was before it, and a
+/// pictures before it are missing, so lists may hold "no reference picture" where they would
+/// be. Nothing it holds grows with the stream: at most [`MOST_SLOTS`] pictures and lists of 32. A call that fails leaves the buffer as it was before it, and a
 /// picture whose end fails is dropped, neither stored nor output.
 #[derive(Debug, Clone, Default)]
 pub struct Dpb {

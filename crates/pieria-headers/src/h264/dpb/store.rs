@@ -37,7 +37,7 @@ pub(super) struct Store {
     pub(super) in_dpb: bool,
 }
 
-/// A frame (`field` None) or one field of a store, as marking names pictures.
+/// A frame (`field` None) or one field of a store, as lists and marking name pictures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Pic {
     pub(super) slot: usize,

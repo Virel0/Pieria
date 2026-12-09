@@ -1,7 +1,9 @@
 //! Drives the decoded picture buffer through every stream `tests/files/h264/make.sh` made with
 //! ffmpeg's libx264 and checks it against ffmpeg used as a black box: the pictures go out in the
 //! order ffprobe puts the frames out (`NAME.order`), the references stored as each picture
-//! begins are those ffmpeg's decoder had stored (`NAME.refs`).
+//! begins are those ffmpeg's decoder had stored (`NAME.refs`), and each slice's lists are as long
+//! as its active references and name stored references only, decoded ones but where pictures
+//! were lost.
 
 #![allow(
     clippy::unwrap_used,
@@ -15,8 +17,8 @@ use std::path::PathBuf;
 
 use pieria_core::Limits;
 use pieria_headers::h264::{
-    Dpb, MOST_SLOTS, Marking, Output, Picture, Pps, Reference, SliceHeader, SliceKind, Sps,
-    Structure, parse_picture, parse_sequence, parse_slice_header, picture_ids, slice_pps_id,
+    Dpb, ListEntry, MOST_SLOTS, Marking, Output, Picture, Pps, Reference, SliceHeader, SliceKind,
+    Sps, Structure, parse_picture, parse_sequence, parse_slice_header, picture_ids, slice_pps_id,
 };
 use pieria_headers::nal::annex_b;
 
@@ -67,6 +69,12 @@ struct Decoded {
     order: Vec<usize>,
     /// Each picture's first slice and what beginning it gave.
     pictures: Vec<(SliceHeader, Picture)>,
+    /// List entries checked.
+    entries: usize,
+    /// List entries naming frames inferred for a gap.
+    inferred: usize,
+    /// Slices whose lists were refused.
+    refused: usize,
 }
 
 fn decode(name: &str) -> Decoded {
@@ -87,10 +95,50 @@ fn decode(name: &str) -> Decoded {
             owner[usize::from(picture.slot)] = decoded.pictures.len();
             decoded.pictures.push((slice.clone(), picture));
         }
+        let Ok(lists) = dpb.lists(&slice) else {
+            decoded.refused += 1;
+            continue;
+        };
+        let (_, picture) = decoded.pictures.last().unwrap();
+        let active = |minus1: u8, used: bool| if used { usize::from(minus1) + 1 } else { 0 };
+        let kind = slice.kind();
+        let p_or_b = matches!(kind, SliceKind::P | SliceKind::B);
+        assert_eq!(
+            lists.l0.len(),
+            active(slice.num_ref_idx_l0_active_minus1, p_or_b)
+        );
+        assert_eq!(
+            lists.l1.len(),
+            active(slice.num_ref_idx_l1_active_minus1, kind == SliceKind::B)
+        );
+        for entry in lists.l0.iter().chain(&lists.l1) {
+            let entry = entry.unwrap_or_else(|| panic!("{name}: a missing reference"));
+            let reference = stored(&picture.references, entry);
+            let reference = reference.unwrap_or_else(|| panic!("{name}: {entry:?}"));
+            decoded.inferred += usize::from(reference.non_existing);
+            decoded.entries += 1;
+        }
     }
     put_out(&dpb.end_picture().unwrap(), &owner, &mut decoded.order);
     put_out(&dpb.flush(), &owner, &mut decoded.order);
     decoded
+}
+
+/// The stored reference a list entry names, if it is marked as the entry says.
+fn stored(references: &[Reference], entry: ListEntry) -> Option<&Reference> {
+    let want = |m: Option<Marking>| match m {
+        Some(Marking::LongTerm(_)) => entry.long_term,
+        Some(Marking::ShortTerm) => !entry.long_term,
+        None => false,
+    };
+    references.iter().find(|r| {
+        r.slot == entry.slot
+            && match entry.structure {
+                Structure::Frame => want(r.top) && want(r.bottom),
+                Structure::Top => want(r.top),
+                Structure::Bottom => want(r.bottom),
+            }
+    })
 }
 
 /// The references stored as each picture began, as ffmpeg's `NAME.refs` lists them: short-term
@@ -150,6 +198,9 @@ fn checked(name: &str) -> Decoded {
             Some(theirs.0.first()?.1 - our_sets(&ours.references, 0).0.first()?.1)
         })
         .unwrap();
+    if name != "gaps" {
+        assert_eq!((decoded.inferred, decoded.refused), (0, 0), "{name}");
+    }
     for (i, (theirs, (_, ours))) in sets.iter().zip(&decoded.pictures).enumerate() {
         assert_eq!(
             &our_sets(&ours.references, offset),
@@ -199,6 +250,7 @@ fn b_pyramids_with_an_idr_picture_and_an_open_gop() {
     let idrs = open.pictures.iter().filter(|(s, _)| s.idr).count();
     assert_eq!(idrs, 1);
     for decoded in [&pyramid, &open] {
+        assert!(decoded.entries > 0);
         assert!(
             decoded
                 .pictures
@@ -238,4 +290,7 @@ fn dropped_pictures_leave_frames_inferred_for_the_gap() {
     // holds them too, with the order counts type 2 gives them.
     let gaps = checked("gaps");
     assert_eq!(non_existing(&gaps), 3);
+    // The five pictures after it each name an inferred frame in their list modifications
+    // (x264's duplicates for weighted prediction), which H.264 forbids: their lists are refused.
+    assert_eq!((gaps.refused, gaps.inferred), (5, 0));
 }
