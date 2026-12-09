@@ -230,6 +230,10 @@ impl<'v> Encoder<'v> {
 impl Drop for Encoder<'_> {
     fn drop(&mut self) {
         let d = &self.device;
+        // Unbounded, as destroying anything below needs the device idle and Vulkan has no wait
+        // for idle with a time limit. Leaving the objects instead would not help: the instance
+        // is destroyed after the encoder, and must outlive every device made from it. A GPU
+        // that never finishes holds this until the driver reports the device lost.
         // SAFETY: waiting for the device to go idle has no valid-usage rule beyond a valid
         // device, and makes every submission finish, so nothing destroyed below is in use
         // (VUID-vkDestroyBuffer-buffer-00922 and the like). A failure (a lost device) leaves

@@ -42,6 +42,27 @@ pub(super) struct Slot {
     busy: bool,
 }
 
+/// Writes an NV12 `input` of `size` into `slot`'s staging buffer, padded to `coded`, or refuses
+/// if the slot's last picture is still being encoded, as the GPU may still read the buffer.
+fn fill_slot(
+    slot: &Slot,
+    input: &[u8],
+    size: [u32; 2],
+    coded: [u32; 2],
+) -> Result<(), EncodeError> {
+    if slot.busy {
+        return Err(EncodeError::Output("a slot filled while still encoding"));
+    }
+    let length = usize::try_from(slot.staging.size).unwrap_or(0);
+    // SAFETY: the staging buffer's memory is host-visible and coherent, mapped from offset 0 for
+    // at least `length` bytes (its requirements were checked to be no smaller), and stays mapped
+    // while the encoder lives. The slot isn't busy (checked above), so no submitted command reads
+    // it, and no other reference to it exists.
+    let staging = unsafe { std::slice::from_raw_parts_mut(slot.staging.pointer, length) };
+    pad_nv12(input, size, coded, staging);
+    Ok(())
+}
+
 impl Encoder<'_> {
     /// Creates the DPB image, the query pool, the command pools and every slot.
     pub(super) fn create_frames(&mut self) -> Result<(), EncodeError> {
@@ -153,6 +174,9 @@ impl Encoder<'_> {
         let result = self.segment(next, out);
         if result.is_err() {
             self.broken = true;
+            // Unbounded: Vulkan has no wait for idle with a time limit. A picture that missed
+            // PICTURE_TIMEOUT has already failed the segment; if the GPU never finishes it, this
+            // waits until the driver gives up and reports the device lost.
             // SAFETY: a valid device; waiting has no other rule. Its failure leaves nothing
             // running either.
             let _ = unsafe { self.device.device_wait_idle() };
@@ -204,20 +228,13 @@ impl Encoder<'_> {
             .slots
             .get(k)
             .ok_or(EncodeError::Output("no such slot"))?;
-        let size = usize::try_from(slot.staging.size).unwrap_or(0);
-        // SAFETY: the staging buffer's memory is host-visible and coherent, mapped from offset 0
-        // for at least `size` bytes (its requirements were checked to be no smaller), and
-        // stays mapped while the encoder lives. The slot isn't busy, so no submitted command
-        // reads it, and no other reference to it exists.
-        let staging = unsafe { std::slice::from_raw_parts_mut(slot.staging.pointer, size) };
         let settings = &self.plan.settings;
-        pad_nv12(
+        fill_slot(
+            slot,
             input,
             [settings.width, settings.height],
             self.plan.coded_extent,
-            staging,
-        );
-        Ok(())
+        )
     }
 
     /// Waits for slot `k`'s picture, if it has one, and writes its bitstream to `segment`.
@@ -273,3 +290,6 @@ impl Encoder<'_> {
         segment.picture(data)
     }
 }
+
+#[cfg(test)]
+mod tests;
