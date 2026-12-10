@@ -77,9 +77,8 @@ build-dependency lacks specialization constants and has weaker subgroup support 
 and over compiling at run time or by hand. Committing the `.spv` keeps Pieria's build and
 dependencies as they are, and recompiling with the same tools and comparing bytes keeps the
 committed files honest: `shaders/build.sh` with the pinned versions, then `git status` showing
-no change to them. For now that check is run by hand; a CI job that runs it on every change to
-the shaders is proposed in a pull request of its own, as workflow changes need the owner's
-approval. Copying each plane into an image of its own costs one copy on the GPU
+no change to them. CI runs that check on every change to the shaders
+(`.github/workflows/shaders.yml`). Copying each plane into an image of its own costs one copy on the GPU
 per picture but needs nothing of the decoder's images beyond copying, which every driver
 offers for them, where using a decoder's images as storage images would depend on each driver
 listing storage use for its video formats. Integer formats let the shader read and write code
