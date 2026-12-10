@@ -115,6 +115,51 @@ pub struct Settings {
     pub colour: Colour,
 }
 
+/// What a GPU decoder does to each picture before handing it on, whatever the stream's size and
+/// depth turn out to be ([`Process::settings`]). The stream's chroma siting and range are the
+/// caller's to give, from its parameter sets.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Process {
+    /// The size to put pictures out at; `None` keeps each picture's.
+    pub size: Option<[u32; 2]>,
+    /// The bit depth to put pictures out at, 8 or 10; `None` keeps the stream's.
+    pub bit_depth: Option<u8>,
+    /// The filter for a change of size or chroma siting.
+    pub filter: Filter,
+    /// What happens to colours.
+    pub colour: Colour,
+    /// Where the stream's chroma samples sit.
+    pub input_siting: Siting,
+    /// Whether the stream's samples use the full range.
+    pub input_full_range: bool,
+    /// Where the output's chroma samples sit.
+    pub output_siting: Siting,
+    /// Whether the output's samples use the full range.
+    pub output_full_range: bool,
+}
+
+impl Process {
+    /// The settings for pictures of `size` (after cropping) at `bit_depth` bits.
+    pub fn settings(&self, size: [u32; 2], bit_depth: u8) -> Settings {
+        Settings {
+            input: Layout {
+                size,
+                bit_depth,
+                full_range: self.input_full_range,
+                siting: self.input_siting,
+            },
+            output: Layout {
+                size: self.size.unwrap_or(size),
+                bit_depth: self.bit_depth.unwrap_or(bit_depth),
+                full_range: self.output_full_range,
+                siting: self.output_siting,
+            },
+            filter: self.filter,
+            colour: self.colour,
+        }
+    }
+}
+
 /// The shader's work for one [`Settings`], checked.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Plan {

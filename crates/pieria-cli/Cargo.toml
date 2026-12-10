@@ -21,6 +21,7 @@ pieria-core = { path = "../pieria-core" }
 pieria-downmix = { path = "../pieria-downmix" }
 pieria-fmp4 = { path = "../pieria-fmp4" }
 pieria-gpu = { path = "../pieria-gpu", features = ["serde"] }
+pieria-headers = { path = "../pieria-headers" }
 pieria-loudness = { path = "../pieria-loudness" }
 pieria-mkv = { path = "../pieria-mkv" }
 pieria-mp3 = { path = "../pieria-mp3" }
@@ -34,9 +35,6 @@ pieria-resample = { path = "../pieria-resample" }
 pieria-subs = { path = "../pieria-subs" }
 serde = "=1.0.230"
 serde_json = "=1.0.157"
-
-[dev-dependencies]
-pieria-headers = { path = "../pieria-headers" }
 
 [lints]
 workspace = true

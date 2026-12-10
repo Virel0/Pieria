@@ -66,6 +66,25 @@ pub(super) struct Candidate {
     /// Whether decodes report their status: for AV1, where the decode family answers result
     /// status queries.
     pub(super) status_queries: bool,
+    /// Whether pictures go through the picture shader on their way out, so the copy family is
+    /// one that computes.
+    pub(super) compute: bool,
+}
+
+/// The family to copy pictures out on where they go through the picture shader first: the
+/// first with a compute queue, if the device runs the shader.
+fn compute_family(vulkan: &Vulkan, device: &PhysicalDevice) -> Result<u32, DecodeError> {
+    if let Some(why) = crate::vulkan::compute::unsuitable(vulkan, device) {
+        return Err(DecodeError::Unsupported(why.to_owned()));
+    }
+    let listed = vulkan
+        .queue_families(device)
+        .map_err(|e| failure(e, "vkGetPhysicalDeviceQueueFamilyProperties2"))?;
+    (0u32..)
+        .zip(&listed)
+        .find(|(_, (flags, _, count))| flags & vk::QueueFlags::COMPUTE.as_raw() != 0 && *count > 0)
+        .map(|(index, _)| index)
+        .ok_or_else(|| DecodeError::Unsupported("the device has no compute queue".to_owned()))
 }
 
 /// The device numbered `index` as a candidate for `format`, or why it isn't one.
@@ -73,6 +92,7 @@ pub(super) fn candidate(
     vulkan: &Vulkan,
     index: usize,
     format: &Format,
+    compute: bool,
 ) -> Result<Candidate, DecodeError> {
     let refuse = |why: String| DecodeError::Unsupported(why);
     let device = vulkan
@@ -111,6 +131,11 @@ pub(super) fn candidate(
             codec_name(format.codec)
         ))
     })?;
+    let families = if compute {
+        (families.0, compute_family(vulkan, device)?)
+    } else {
+        families
+    };
     // SAFETY: a physical device of this instance; the call has no other rule.
     let memory = unsafe {
         vulkan
@@ -130,6 +155,7 @@ pub(super) fn candidate(
         memory,
         status_queries: format.codec == Codec::Av1
             && super::status::supported(vulkan, device, families.0),
+        compute,
     })
 }
 

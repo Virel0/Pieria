@@ -51,6 +51,7 @@ pub mod eac3;
 pub mod esds;
 pub mod flac;
 pub mod h264;
+pub mod hdr;
 pub mod hevc;
 pub mod latm;
 pub mod lpcm_bluray;

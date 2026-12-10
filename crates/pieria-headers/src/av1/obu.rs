@@ -188,7 +188,7 @@ fn one(data: &[u8], pos: usize, end: usize) -> Result<Obu<'_>, Error> {
 
 /// A little-endian base-128 number of up to eight bytes, and what follows it (4.10.5). Values
 /// above 32 bits break bitstream conformance and are refused.
-pub(super) fn leb128(data: &[u8]) -> Option<(u64, &[u8])> {
+pub(crate) fn leb128(data: &[u8]) -> Option<(u64, &[u8])> {
     let mut value = 0u64;
     for (i, &b) in data.iter().take(8).enumerate() {
         value |= u64::from(b & 0x7F) << (7 * i);

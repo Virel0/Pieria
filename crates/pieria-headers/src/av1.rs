@@ -26,6 +26,11 @@ pub use frame::{
 #[cfg(test)]
 use obu::leb128;
 pub use obu::{Obu, annex_b, kind, obus, obus_within, temporal_units};
+
+/// A metadata OBU's `metadata_type` (5.8.1) and what follows it.
+pub(crate) fn metadata_type(payload: &[u8]) -> Option<(u64, &[u8])> {
+    obu::leb128(payload)
+}
 pub use refs::{NUM_REF_FRAMES, REFS_PER_FRAME, RefFrame, Refs, TOTAL_REFS_PER_FRAME};
 pub use sequence::{
     ColorConfig, DecoderModelInfo, OperatingParameters, OperatingPoint, SELECT, SequenceHeader,

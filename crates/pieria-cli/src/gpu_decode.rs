@@ -15,6 +15,12 @@
 //! those that had some (`grain_left_out`). The device is the first that decodes the stream, unless `--device` names one
 //! (in the order `pieria gpu` lists them). Exit status 4 means no GPU here decodes the stream:
 //! its profile, format or a coding tool isn't one the GPU path takes, or no device offers it.
+//!
+//! `--scale`, `--filter`, `--depth`, `--matrix` and `--tonemap` put each picture through
+//! Pieria's picture shader on the GPU before it's copied out ([`process`]): a new size, a
+//! resampling filter (bicubic unless asked), an output bit depth, a change of Y'CbCr matrix,
+//! or HDR (PQ or HLG) tone-mapped to SDR BT.709 for an SDR white of 100 cd/m2 (`sdr`) or N.
+//! The summary then gives the output's size and the GPU's time in the shader.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -31,6 +37,7 @@ use serde::Serialize;
 use crate::{Failure, USAGE, open, print_json};
 
 mod av1;
+mod process;
 mod y4m;
 
 /// How much of the input is read at a time.
@@ -42,6 +49,8 @@ pub(crate) struct Options {
     pub(crate) input: OsString,
     pub(crate) output: OsString,
     pub(crate) device: Option<usize>,
+    /// What to do to the pictures on the GPU before they're written.
+    pub(crate) wanted: process::Wanted,
 }
 
 /// The summary printed when the decode is done.
@@ -57,6 +66,10 @@ pub(crate) struct Summary {
     pub(crate) coded_height: u32,
     pub(crate) interlaced: bool,
     pub(crate) bit_depth: u8,
+    /// The pictures written: their size after processing on the GPU, if asked for.
+    pub(crate) output_width: u32,
+    pub(crate) output_height: u32,
+    /// The pixel format written, at the output's depth.
     pub(crate) pixel_format: &'static str,
     pub(crate) frames: u64,
     pub(crate) skipped_slices: u64,
@@ -75,6 +88,11 @@ pub(crate) struct Summary {
     pub(crate) decode_seconds: f64,
     /// Frames for each second of `decode_seconds`.
     pub(crate) pictures_per_second: f64,
+    /// With processing asked for, the GPU's time in the picture shader, from timestamps around
+    /// it, where the queue writes them; null otherwise.
+    pub(crate) shader_seconds: Option<f64>,
+    /// Frames for each second of `shader_seconds`.
+    pub(crate) shader_pictures_per_second: Option<f64>,
 }
 
 /// Runs the command on its arguments (those after `gpu-decode`).
@@ -91,18 +109,24 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
     };
     let mut output = None;
     let mut device = None;
+    let mut wanted = process::Wanted::default();
     for pair in flags.chunks(2) {
         let [flag, value] = pair else { return None };
         match flag.to_str()? {
             "-o" => output = Some(value.clone()),
             "--device" => device = Some(value.to_str()?.parse().ok()?),
-            _ => return None,
+            other => {
+                if !wanted.take(other, value.to_str()?)? {
+                    return None;
+                }
+            }
         }
     }
     Some(Options {
         input: input.clone(),
         output: output?,
         device,
+        wanted,
     })
 }
 
@@ -286,6 +310,29 @@ impl Decoder<'_> {
     fn device_name(&self) -> Option<&str> {
         either!(self, d => d.device_name())
     }
+    fn set_process(&mut self, p: Option<pieria_gpu::picture::Process>) -> Result<(), DecodeError> {
+        either!(self, d => d.set_process(p))
+    }
+    fn shader_time(&self) -> Option<Duration> {
+        either!(self, d => d.shader_time())
+    }
+    /// Takes in what `unit` says of the stream and, with processing wanted, has the pictures
+    /// processed as that comes to.
+    fn follow(
+        &mut self,
+        stream: &mut process::Stream,
+        wanted: &process::Wanted,
+        codec: Codec,
+        unit: &[u8],
+    ) -> Result<(), Failure> {
+        if wanted.any() {
+            stream.see(codec, unit, &Limits::default());
+            if let Some(p) = stream.process(wanted)? {
+                self.set_process(Some(p)).map_err(failure)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Where decoded pictures go.
@@ -349,7 +396,9 @@ fn decode(options: &Options) -> Result<Summary, Failure> {
     };
     let decoding = Instant::now();
     let mut next = first;
+    let mut stream = process::Stream::default();
     while let Some(unit) = next {
+        decoder.follow(&mut stream, &options.wanted, codec, &unit)?;
         decoder.push(&unit, &mut sink).map_err(failure)?;
         let start = Instant::now();
         next = units.next_unit().map_err(read_failure)?;
@@ -371,6 +420,9 @@ fn decode(options: &Options) -> Result<Summary, Failure> {
         .as_secs_f64();
     let stats = decoder.stats();
     let [_, _, width, height] = format.crop;
+    let [output_width, output_height] = options.wanted.scale.unwrap_or([width, height]);
+    let output_depth = options.wanted.depth.unwrap_or(format.bit_depth);
+    let shader = decoder.shader_time().map(|t| t.as_secs_f64());
     Ok(Summary {
         device: decoder.device_name().unwrap_or_default().to_owned(),
         codec: match format.codec {
@@ -386,7 +438,9 @@ fn decode(options: &Options) -> Result<Summary, Failure> {
         coded_height: format.coded_extent[1],
         interlaced: format.interlaced,
         bit_depth: format.bit_depth,
-        pixel_format: match (y4m, format.bit_depth > 8) {
+        output_width,
+        output_height,
+        pixel_format: match (y4m, output_depth > 8) {
             (false, false) => "nv12",
             (false, true) => "p010",
             (true, false) => "yuv420p",
@@ -407,6 +461,8 @@ fn decode(options: &Options) -> Result<Summary, Failure> {
         } else {
             0.0
         },
+        shader_seconds: shader,
+        shader_pictures_per_second: shader.filter(|&s| s > 0.0).map(|s| frames as f64 / s),
     })
 }
 

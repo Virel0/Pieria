@@ -213,9 +213,12 @@ impl Session {
         }
         let [width, height] = self.caps.extent.map(u64::from);
         let bytes = self.profile.sample_bytes();
+        let processed = self.processing.as_ref().map_or(0, |p| {
+            p.largest_output(self.caps.extent, self.format.bit_depth)
+        });
+        let readback = (width * height * 3 / 2 * bytes).max(processed);
         for _ in 0..READBACKS {
-            let (mapped, memory) =
-                self.mapped_buffer(width * height * 3 / 2 * bytes, BufferUse::Readback)?;
+            let (mapped, memory) = self.mapped_buffer(readback, BufferUse::Readback)?;
             self.own(Owned::Memory(memory));
             self.own(Owned::Buffer(mapped.buffer));
             self.readbacks.push(mapped);

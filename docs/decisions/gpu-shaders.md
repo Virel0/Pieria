@@ -104,6 +104,29 @@ added to Pieria's build: no shader compiler, no build script, no new crate.
   survive a change of depth. A 10-bit sample is the top ten bits of 16, as in P010. Narrow to
   narrow range at the same depth is exact, 8 to 10 bits multiplies by four, and 10 to 8 rounds
   to the nearest (4n + 2 rounds up).
+- **In the decoders, frames stay on the GPU:** `set_process` on an H.264, H.265 or AV1 decoder,
+  before its first picture, opens the session with its copy queue on a family that computes
+  (rather than a copy-only one) and the picture shader's feature on. Each picture in output
+  order is then copied from its slot (the decoded picture's two planes, cropped) into the
+  pipeline's input planes, the shader runs, and the output planes are copied into a readback
+  buffer, all in the one submission that copied pictures out before; the readback buffers are
+  made large enough for the largest output. A pipeline is made when the first picture comes out
+  and made again, once the GPU is idle, when a picture's size or depth or the processing asked
+  for changes (an AV1 frame of another size, HDR metadata that arrives late). Processing can't
+  be turned on or off once pictures are decoded, as the session's queues were chosen for it.
+  Encoders take NV12 from the host for now, so the processed picture is read back once, as an
+  unprocessed one was.
+- **What the stream says, for the command line:** `pieria gpu-decode` reads the stream's
+  transfer, matrix, range and chroma siting from its sequence parameter sets (VUI) or AV1
+  sequence header, and its light from SEI messages (mastering display colour volume, payload
+  137; content light level, 144) or AV1 metadata OBUs (`METADATA_TYPE_HDR_MDCV`,
+  `METADATA_TYPE_HDR_CLL`) as the units go by (`pieria_headers::hdr`, fuzzed through the
+  `headers` target). AV1 codes the mastering display's peak in 1/256 cd/m2 and its black in
+  1/16384, H.264 and H.265 both in 0.0001 cd/m2; all are kept in the latter. `--tonemap` on a
+  stream whose transfer isn't PQ or HLG is refused with exit status 4. `--matrix` on a stream
+  that doesn't name its matrix takes BT.601 for pictures up to 576 rows and BT.709 above, as SD
+  and HD video are made. Tone-mapped pictures are put out narrow range with type 0 chroma
+  siting, SDR's usual.
 - **Checked against the CPU:** `picture::reference` does the same maths in 64-bit floats, and
   the GPU tests (ignored in CI, run on a machine with a GPU through the shared GPU test thread)
   compare every sample of noise pictures, odd sizes included, on every device that runs the

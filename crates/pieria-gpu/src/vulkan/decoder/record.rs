@@ -263,15 +263,24 @@ impl Session {
         while self.pending.iter().any(|p| p.readback == r) {
             self.hand_on_one(sink)?;
         }
+        self.prepare_pipeline(&format)?;
         let (index, buffer) = self.begin_commands(false)?;
-        super::coding::record_copy(self, buffer, slot, r, &format);
-        let done_at = self.submit(false, index, buffer)?;
         let [_, _, width, height] = format.crop;
+        let (size, bytes, query) = if self.processing.is_some() {
+            let (layout, query) = self.record_processed(buffer, slot, r)?;
+            (layout.size, layout.sample_bytes(), query)
+        } else {
+            super::coding::record_copy(self, buffer, slot, r, &format);
+            ([width, height], self.profile.sample_bytes(), None)
+        };
+        let done_at = self.submit(false, index, buffer)?;
         self.pending.push_back(Pending {
             readback: r,
             done_at,
             order,
-            size: [width, height],
+            size,
+            bytes,
+            query,
         });
         self.next_readback = (r + 1) % self.readbacks.len().max(1);
         Ok(())
@@ -312,11 +321,14 @@ impl Session {
         self.wait_for(p.done_at)?;
         // Every decode before the copy finished with it; none may have failed.
         self.check_statuses(p.done_at)?;
+        if let Some(first) = p.query {
+            self.add_shader_time(first)?;
+        }
         let readback = self
             .readbacks
             .get(p.readback)
             .ok_or(DecodeError::Internal("no readback buffer"))?;
-        let bytes = self.profile.sample_bytes();
+        let bytes = p.bytes;
         let luma = u64::from(p.size[0]) * u64::from(p.size[1]) * bytes;
         let chroma_at = super::coding::chroma_offset(p.size, bytes);
         let chroma = super::coding::chroma_bytes(p.size, bytes);

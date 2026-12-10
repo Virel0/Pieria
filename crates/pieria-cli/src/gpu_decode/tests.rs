@@ -228,3 +228,87 @@ fn writes_pictures_of_odd_sizes() {
     y4m::Writer::new().write(&mut out, &frame).unwrap();
     assert!(out.starts_with(b"YUV4MPEG2 W3 H3 Ip A0:0 C420p10"));
 }
+
+#[test]
+fn reads_the_processing_options() {
+    let o = options(&args(
+        "in.h265 -o out.y4m --scale 1920x1080 --filter bilinear --depth 8 --tonemap sdr",
+    ))
+    .unwrap();
+    assert_eq!(o.wanted.scale, Some([1920, 1080]));
+    assert_eq!(o.wanted.depth, Some(8));
+    assert_eq!(o.wanted.tonemap, Some(100));
+    assert!(o.wanted.any());
+    let o = options(&args("in.h264 -o out.y4m --matrix bt709 --tonemap 203")).unwrap();
+    assert_eq!(o.wanted.tonemap, Some(203));
+    assert!(!options(&args("in.h264 -o out.yuv")).unwrap().wanted.any());
+    for bad in [
+        "in.h264 -o out.yuv --scale 1920",
+        "in.h264 -o out.yuv --scale 0x1080",
+        "in.h264 -o out.yuv --depth 12",
+        "in.h264 -o out.yuv --filter lanczos",
+        "in.h264 -o out.yuv --tonemap hdr",
+        "in.h264 -o out.yuv --matrix bt2020",
+    ] {
+        assert_eq!(options(&args(bad)), None, "{bad}");
+    }
+}
+
+#[test]
+fn processes_as_the_stream_says_once_its_sequence_has_come() {
+    use pieria_gpu::picture::{Colour, Matrix, Siting, Transfer};
+    let mut wanted = process::Wanted::default();
+    assert_eq!(wanted.take("--tonemap", "sdr"), Some(true));
+    let mut stream = process::Stream::default();
+    assert_eq!(stream.process(&wanted).unwrap(), None, "no sequence yet");
+    stream.sequence = true;
+    stream.siting = 2;
+    stream.colour = Some(pieria_headers::Colour {
+        primaries: 9,
+        transfer: 16,
+        matrix: 9,
+        full_range: false,
+    });
+    stream.light.max_cll = Some(800.0);
+    let p = stream.process(&wanted).unwrap().unwrap();
+    assert_eq!(p.input_siting, Siting::TopLeft);
+    assert_eq!(p.output_siting, Siting::Left);
+    let Colour::ToneMap {
+        transfer, light, ..
+    } = p.colour
+    else {
+        panic!("{p:?}");
+    };
+    assert_eq!((transfer, light.max_cll), (Transfer::Pq, Some(800.0)));
+    // An SDR stream can't be tone-mapped.
+    stream.colour = stream
+        .colour
+        .map(|c| pieria_headers::Colour { transfer: 1, ..c });
+    assert_eq!(stream.process(&wanted).unwrap_err().code, 4);
+    // A change of matrix from an unspecified one: BT.601 up to 576 rows.
+    let mut wanted = process::Wanted::default();
+    wanted.take("--matrix", "bt709");
+    stream.colour = None;
+    stream.height = 480;
+    let p = stream.process(&wanted).unwrap().unwrap();
+    assert_eq!(
+        p.colour,
+        Colour::Matrix {
+            from: Matrix::Bt601,
+            to: Matrix::Bt709
+        }
+    );
+}
+
+#[test]
+fn reads_light_from_sei_messages() {
+    let mut stream = process::Stream::default();
+    // An H.265 prefix SEI unit with a content light level of 1000 and 400.
+    stream.see(
+        Codec::H265,
+        &[0x4E, 0x01, 144, 4, 0x03, 0xE8, 0x01, 0x90, 0x80],
+        &Limits::default(),
+    );
+    assert_eq!(stream.light.max_cll, Some(1000.0));
+    assert!(!stream.sequence);
+}

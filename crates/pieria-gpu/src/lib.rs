@@ -212,6 +212,24 @@ macro_rules! decoder_methods {
                 self.0.setup_time()
             }
 
+            /// Has each picture go through Pieria's picture shader ([`picture`]) as `process`
+            /// says before it's handed on, without leaving the GPU in between, or not with
+            /// `None`. Give it before the first picture, as the session is opened for it; it may
+            /// change later (as the stream's HDR metadata arrives, say), but not be turned on or
+            /// off.
+            pub fn set_process(
+                &mut self,
+                process: Option<picture::Process>,
+            ) -> Result<(), DecodeError> {
+                self.0.set_process(process)
+            }
+
+            /// The GPU time spent in the picture shader so far, from timestamps around it;
+            /// `None` without processing, or where the queue doesn't write timestamps.
+            pub fn shader_time(&self) -> Option<std::time::Duration> {
+                self.0.shader_time()
+            }
+
             #[doc = $push]
             pub fn push(
                 &mut self,
