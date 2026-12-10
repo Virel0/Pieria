@@ -447,6 +447,8 @@ dependencies = [
  "pieria-bits",
  "pieria-core",
  "pieria-inflate",
+ "pieria-mkv",
+ "pieria-ts",
 ]
 
 [[package]]

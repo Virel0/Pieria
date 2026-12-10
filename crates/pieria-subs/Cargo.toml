@@ -13,5 +13,9 @@ pieria-bits = { path = "../pieria-bits" }
 pieria-core = { path = "../pieria-core" }
 pieria-inflate = { path = "../pieria-inflate" }
 
+[dev-dependencies]
+pieria-mkv = { path = "../pieria-mkv" }
+pieria-ts = { path = "../pieria-ts" }
+
 [lints]
 workspace = true

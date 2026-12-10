@@ -495,3 +495,10 @@ path = "fuzz_targets/pgs.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "dvb"
+path = "fuzz_targets/dvb.rs"
+test = false
+doc = false
+bench = false

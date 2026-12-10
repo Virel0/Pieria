@@ -13,13 +13,14 @@
 //! - [`fonts`] picks the fonts among a video's attachments.
 //!
 //! Picture subtitles are decoded into [`Picture`]s, rectangles of palette-indexed pixels with
-//! their times, which [`png`] writes as images: [`Pgs`] decodes Blu-ray's.
+//! their times, which [`png`] writes as images: [`Pgs`] decodes Blu-ray's, [`Dvb`] DVB's.
 
 #![forbid(unsafe_code)]
 
 mod ass;
 mod ass_out;
 mod colours;
+mod dvb;
 pub mod fonts;
 mod lines;
 mod matroska;
@@ -37,6 +38,7 @@ mod ycbcr;
 use pieria_core::{Error, Limits};
 
 pub use ass_out::to_ass;
+pub use dvb::Dvb;
 pub use matroska::{Block, from_matroska};
 pub use pgs::Pgs;
 pub use picture::{Packet, Picture, Rect, Rgba};

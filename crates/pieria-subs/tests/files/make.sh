@@ -131,3 +131,12 @@ display_set(7000, [(0x16, pcs(5, 0x80, False, [])), (0x17, wds([]))])
 with open("pgs.sup", "wb") as f:
     f.write(out)
 PY
+
+# DVB subtitles in transport streams, built segment by segment from ETSI EN 300 743 by
+# `dvb.py`: `dvb.ts` uses what ffmpeg's decoder also decodes, `dvb-hd.ts` the rest.
+python3 -I dvb.py
+
+# DVB subtitles as ffmpeg's encoder writes them, from the PGS stream, in Matroska. PGS gives no
+# ends, so each picture is ended at the next.
+# shellcheck disable=SC2086
+ffmpeg $quiet -fix_sub_duration -i pgs.sup -c:s dvbsub dvb.mkv
