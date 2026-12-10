@@ -116,6 +116,21 @@ impl Picture {
     }
 }
 
+/// Adds a rectangle of `pixels` palette indices and `colours` palette entries to `held`, the
+/// bytes one picture's rectangles take so far, refusing a picture past one allocation in
+/// `limits`. A stream that places one object or region many times could otherwise make a
+/// picture of many copies far larger than anything it holds.
+pub(crate) fn charge(
+    held: &mut u64,
+    pixels: usize,
+    colours: usize,
+    limits: &Limits,
+) -> Result<(), Error> {
+    let bytes = (pixels as u64).saturating_add((colours as u64).saturating_mul(4));
+    *held = held.saturating_add(bytes);
+    limits.allocation(*held, 0).map(|_| ())
+}
+
 /// Ends each picture when the next starts, if it would last longer or has no end of its own,
 /// since a picture replaces the one before on the screen: what a list of cues needs. The last
 /// picture keeps its end, or none.

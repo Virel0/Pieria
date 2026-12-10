@@ -178,3 +178,33 @@ fn skips_objects_it_does_not_hold() {
     assert!(pictures[0].rects.is_empty());
     assert_eq!((pictures[0].width, pictures[0].height), (64, 32));
 }
+
+/// One object of 100 × 100 placed `count` times in one composition.
+fn placed_many_times(count: u8) -> Vec<u8> {
+    let mut pcs = vec![0, 64, 0, 32, 0x10, 0, 0, 0x80, 0, 0, count];
+    for _ in 0..count {
+        pcs.extend_from_slice(&[0, 7, 0, 0, 0, 1, 0, 2]);
+    }
+    // Object 7: 100 × 100 pixels of colour 0, a line end per line.
+    let mut ods = vec![0, 7, 0, 0xC0, 0, 0, 0, 0, 100, 0, 100];
+    ods.extend(std::iter::repeat_n([0, 0], 100).flatten());
+    let length = (ods.len() - 7) as u32;
+    ods[4..7].copy_from_slice(&length.to_be_bytes()[1..]);
+    [segment(0x16, &pcs), segment(0x15, &ods), segment(0x80, &[])].concat()
+}
+
+#[test]
+fn bounds_the_bytes_one_picture_takes() {
+    // 255 placements of 10,000 pixels and a 1 KiB palette each: 2.8 MB, past 1 MiB.
+    let tight = Limits {
+        max_allocation: 1 << 20,
+        ..Limits::default()
+    };
+    assert!(matches!(
+        decode_one(&placed_many_times(255), tight),
+        Err(Error::TooLarge { .. })
+    ));
+    // 50 placements, 0.55 MB, are fine.
+    let pictures = decode_one(&placed_many_times(50), tight).unwrap();
+    assert_eq!(pictures[0].rects.len(), 50);
+}
