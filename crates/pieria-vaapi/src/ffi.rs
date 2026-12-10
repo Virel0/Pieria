@@ -35,6 +35,7 @@
 use std::ffi::{c_char, c_int, c_void};
 use std::mem::{offset_of, size_of};
 
+pub(crate) mod av1;
 pub(crate) mod h264;
 pub(crate) mod hevc;
 

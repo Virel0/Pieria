@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use pieria_bits::crc32_ieee;
 use pieria_core::Limits;
 use pieria_gpu::decode::Frame;
+use pieria_headers::av1::temporal_units;
 use pieria_headers::nal::annex_b;
 use pieria_vaapi::{DecodeError, DeviceStatus, Status, Vaapi, capabilities};
 
@@ -60,7 +61,13 @@ fn decoded(vaapi: &Vaapi, name: &str) -> Result<Vec<u32>, DecodeError> {
         crcs.push(crc32_ieee(frame.data));
         Ok(())
     };
-    if name.ends_with(".h265") {
+    if name.ends_with(".obu") {
+        let mut decoder = vaapi.av1_decoder(None, &limits);
+        for unit in temporal_units(&data, &limits).unwrap() {
+            decoder.push(unit, &mut sink)?;
+        }
+        decoder.finish(&mut sink)?;
+    } else if name.ends_with(".h265") {
         let mut decoder = vaapi.hevc_decoder(None, &limits);
         for nal in annex_b(&data) {
             decoder.push(nal, &mut sink)?;
@@ -120,6 +127,30 @@ fn decodes_every_picture_as_ffmpeg_does() {
         }
     }
     assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// Each AV1 stream's frames must be those ffmpeg's libdav1d decoder puts out without film grain
+/// (the GPU crate's `make.sh`), bit for bit, in its order.
+#[test]
+#[ignore = "needs a GPU whose VA-API driver decodes AV1 Main"]
+fn decodes_every_av1_frame_as_libdav1d_does() {
+    let vaapi = Vaapi::open().unwrap();
+    for name in [
+        "av1-access-256x144.obu",
+        "av1-cut-256x144.obu",
+        "av1-grain10-256x144.obu",
+        "av1-superres-256x144.obu",
+        "av1-tiles-512x256.obu",
+    ] {
+        let stem = name.rsplit_once('.').unwrap().0;
+        let expected: Vec<u32> = std::fs::read_to_string(test_file(&format!("{stem}.crc")))
+            .unwrap()
+            .lines()
+            .map(|l| u32::from_str_radix(l, 16).unwrap())
+            .collect();
+        let got = decoded(&vaapi, name).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(got, expected, "{name}");
+    }
 }
 
 /// Streams the VA-API path doesn't decode are refused before a driver sees them.
