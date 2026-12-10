@@ -122,16 +122,36 @@ fn passes_on_a_failed_call() {
 #[test]
 #[ignore = "needs a GPU with a Vulkan driver"]
 fn describes_this_machines_gpus() {
-    let report = crate::capabilities(&Limits::default());
-    assert_eq!(
-        report.vulkan,
-        crate::Status::Available,
-        "{:?}",
-        report.detail
-    );
-    assert!(!report.devices.is_empty());
-    for device in &report.devices {
-        assert!(!device.name.is_empty());
-        assert!(device.problems.is_empty(), "{:?}", device.problems);
+    crate::vulkan::on_gpu_thread(|| {
+        let report = crate::capabilities(&Limits::default());
+        assert_eq!(
+            report.vulkan,
+            crate::Status::Available,
+            "{:?}",
+            report.detail
+        );
+        assert!(!report.devices.is_empty());
+        for device in &report.devices {
+            assert!(!device.name.is_empty());
+            assert!(device.problems.is_empty(), "{:?}", device.problems);
+        }
+    });
+}
+
+/// Every GPU test runs on one thread, not its own, and its failure is the caller's, message and
+/// all.
+#[test]
+fn runs_gpu_tests_on_one_thread_and_passes_failures_on() {
+    use std::sync::mpsc::channel;
+    let (send, receive) = channel();
+    for _ in 0..2 {
+        let send = send.clone();
+        on_gpu_thread(move || send.send(std::thread::current().id()).unwrap());
     }
+    let (first, second) = (receive.recv().unwrap(), receive.recv().unwrap());
+    assert_eq!(first, second);
+    assert_ne!(first, std::thread::current().id());
+    let failed = std::panic::catch_unwind(|| on_gpu_thread(|| panic!("broken {}", 1)));
+    let message = failed.unwrap_err().downcast::<String>().unwrap();
+    assert_eq!(*message, "broken 1");
 }

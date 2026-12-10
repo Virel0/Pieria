@@ -330,5 +330,43 @@ fn has_function(entry: &ash::Entry, instance: &ash::Instance, name: &CStr) -> bo
     unsafe { entry.get_instance_proc_addr(instance.handle(), name.as_ptr()) }.is_some()
 }
 
+/// Runs `test` on the one thread every Vulkan test of this crate shares, returning once it has
+/// and failing as it fails. NVIDIA's driver (580) can deadlock when one thread destroys a device
+/// while another thread that used Vulkan exits, as each test's own thread does when tests run
+/// in parallel; a thread that lives as long as the test process never exits under another test.
+#[cfg(test)]
+pub(crate) fn on_gpu_thread(test: impl FnOnce() + Send + 'static) {
+    use std::sync::mpsc::{Sender, channel};
+    use std::sync::{Mutex, OnceLock, PoisonError};
+    type Job = Box<dyn FnOnce() + Send>;
+    static THREAD: OnceLock<Mutex<Sender<Job>>> = OnceLock::new();
+    let jobs = THREAD.get_or_init(|| {
+        let (send, receive) = channel::<Job>();
+        std::thread::Builder::new()
+            .name("gpu-tests".to_owned())
+            .spawn(move || receive.into_iter().for_each(|job| job()))
+            .expect("a thread for the GPU tests");
+        Mutex::new(send)
+    });
+    let (done, result) = channel();
+    let job: Job = Box::new(move || {
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(test));
+        // The test waits for this answer, so it can't have gone.
+        let _ = done.send(outcome);
+    });
+    jobs.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .send(job)
+        .expect("the GPU test thread is running");
+    if let Err(payload) = result.recv().expect("the GPU test thread answers") {
+        let message = payload
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| payload.downcast_ref::<&str>().copied())
+            .unwrap_or("the test panicked on the GPU test thread");
+        panic!("{message}");
+    }
+}
+
 #[cfg(test)]
 mod tests;
