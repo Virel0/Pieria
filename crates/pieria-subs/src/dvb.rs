@@ -197,22 +197,33 @@ impl Dvb {
         Ok(())
     }
 
-    /// Takes an object data segment: decodes the object once, then paints it into every region
-    /// that lists it, counting each placement's work against the display set's. Objects coded
-    /// as characters need a character table the standard leaves to each broadcaster, so they're
-    /// passed over.
+    /// Takes an object data segment: decodes the object once and paints it into every region
+    /// that lists it, counting each placement's work against the display set's. An object
+    /// placed once is painted as it's decoded; one placed several times is decoded into runs
+    /// first and those painted at each place. Objects coded as characters need a character
+    /// table the standard leaves to each broadcaster, so they're passed over.
     fn object(&mut self, body: &[u8], at: u64) -> Result<(), Error> {
         let short = || Error::Truncated { at };
         let [o0, o1, flags] = *body.first_chunk::<3>().ok_or_else(short)?;
         let id = u16::from_be_bytes([o0, o1]);
         let keep_one = flags & 0x02 != 0;
         let data = body.get(3..).unwrap_or_default();
-        let drawing = match (flags >> 2) & 3 {
-            0 => fields(data, at, &self.limits)?,
-            2 => pixels::progressive(data, &self.limits)?,
+        let method = (flags >> 2) & 3;
+        let placements: usize = self
+            .regions
+            .values()
+            .map(|r| r.objects.iter().filter(|(o, _, _)| *o == id).count())
+            .sum();
+        let drawing = match method {
+            0 if placements == 1 => None,
+            0 => Some(fields(data, at, &self.limits)?),
+            2 => Some(pixels::progressive(data, &self.limits)?),
             _ => return Ok(()),
         };
-        let items = drawing.items() as u64;
+        // The runs walked: those recorded, or at most a few for each byte of the object's data.
+        let items = drawing
+            .as_ref()
+            .map_or(data.len() as u64 * 4, |d| d.items() as u64);
         for region in self.regions.values_mut() {
             let Region {
                 width,
@@ -226,7 +237,7 @@ impl Dvb {
                 let area = width.saturating_mul(*height) as u64;
                 self.work = self.work.saturating_add(items).saturating_add(area);
                 self.limits.allocation(self.work, at)?;
-                drawing.paint(&mut pixels::Target {
+                let mut target = pixels::Target {
                     width: *width,
                     height: *height,
                     depth: *depth,
@@ -234,7 +245,11 @@ impl Dvb {
                     y: usize::try_from(y).unwrap_or(usize::MAX),
                     keep_one,
                     pixels,
-                });
+                };
+                match &drawing {
+                    Some(drawing) => drawing.paint(&mut target),
+                    None => paint_fields(&mut target, data, at)?,
+                }
             }
         }
         Ok(())
@@ -285,10 +300,9 @@ impl Dvb {
     }
 }
 
-/// Decodes an object coded as two fields of pixels (table 17): the top field's lines are the
-/// object's even ones, the bottom's its odd ones, and a bottom field of no bytes repeats the
-/// top one. Runs past the element limit are refused.
-fn fields(data: &[u8], at: u64, limits: &Limits) -> Result<pixels::Drawing, Error> {
+/// An object's two fields of pixels (table 17): the top field's lines are the object's even
+/// ones, the bottom's its odd ones, and a bottom field of no bytes repeats the top one.
+fn field_data(data: &[u8], at: u64) -> Result<(&[u8], &[u8]), Error> {
     let [t0, t1, b0, b1] = *data.first_chunk::<4>().ok_or(Error::Truncated { at })?;
     let top_length = usize::from(u16::from_be_bytes([t0, t1]));
     let bottom_length = usize::from(u16::from_be_bytes([b0, b1]));
@@ -299,8 +313,25 @@ fn fields(data: &[u8], at: u64, limits: &Limits) -> Result<pixels::Drawing, Erro
         data.get(4 + top_length..4 + top_length + bottom_length)
             .ok_or(Error::Truncated { at })?
     };
+    Ok((top, bottom))
+}
+
+/// Paints an object coded as two fields straight into a region.
+fn paint_fields(target: &mut pixels::Target<'_>, data: &[u8], at: u64) -> Result<(), Error> {
+    let (top, bottom) = field_data(data, at)?;
+    let mut maps = pixels::Maps::default();
+    pixels::field(target, &mut maps, top, 0);
+    pixels::field(target, &mut maps, bottom, 1);
+    Ok(())
+}
+
+/// Decodes an object coded as two fields into runs, refusing runs past the element limit.
+fn fields(data: &[u8], at: u64, limits: &Limits) -> Result<pixels::Drawing, Error> {
+    let (top, bottom) = field_data(data, at)?;
     let mut recorder = pixels::Recorder {
-        runs: Vec::new(),
+        // Most codes are a byte or more; this saves growing the list as it fills.
+        runs: Vec::with_capacity(top.len().saturating_add(bottom.len())),
+        maps: vec![pixels::Maps::default()],
         cap: usize::try_from(limits.max_elements).unwrap_or(usize::MAX),
         overflowed: false,
     };
@@ -313,7 +344,7 @@ fn fields(data: &[u8], at: u64, limits: &Limits) -> Result<pixels::Drawing, Erro
             limit: pieria_core::Limit::Elements,
         });
     }
-    Ok(pixels::Drawing::Runs(recorder.runs))
+    Ok(pixels::Drawing::Runs(recorder.runs, recorder.maps))
 }
 
 #[cfg(test)]

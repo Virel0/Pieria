@@ -5,8 +5,9 @@ with the PES data field's identifier and stream ID (0x20 0x00) or go straight to
 
 It keeps the standard's decoder model: regions are buffers of 2-, 4- or 8-bit pixels, filled
 with their background colour when their composition says so, and objects are drawn into every
-region that lists them as their data comes. Each object is decoded once, into runs (a
-progressive one into its bitmap), and then painted at each of its placements; each placement's
+region that lists them as their data comes. Each object is decoded once: straight into its
+region when it's placed once, as usual, or else into runs (a progressive one into its bitmap)
+then painted at each of its placements; each placement's
 work (the runs or rows walked and the region's pixels) counts against one allocation's limit
 per display set, so a stream can't multiply the work by repeating placements. Pixel code strings of each depth go through the
 default or redefined map tables into deeper regions and the reductions of clause 9 into
