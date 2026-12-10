@@ -246,6 +246,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pieria-avi"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
+ "pieria-headers",
+]
+
+[[package]]
 name = "pieria-bits"
 version = "0.0.0"
 dependencies = [
@@ -305,6 +313,7 @@ dependencies = [
  "pieria-ac3",
  "pieria-alac",
  "pieria-audio",
+ "pieria-avi",
  "pieria-bits",
  "pieria-compress",
  "pieria-core",
@@ -432,6 +441,7 @@ name = "pieria-probe"
 version = "0.0.0"
 dependencies = [
  "pieria-aac",
+ "pieria-avi",
  "pieria-core",
  "pieria-headers",
  "pieria-mkv",
@@ -453,6 +463,7 @@ dependencies = [
 name = "pieria-remux"
 version = "0.0.0"
 dependencies = [
+ "pieria-avi",
  "pieria-core",
  "pieria-fmp4",
  "pieria-headers",

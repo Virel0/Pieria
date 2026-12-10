@@ -97,6 +97,41 @@ pub fn parse_avc_config(data: &[u8]) -> Result<AvcConfig, Error> {
     })
 }
 
+/// Writes an H.264 configuration record around one sequence and one picture parameter set
+/// (whole NAL units with their headers), for samples whose NAL units each follow a 4-byte
+/// length, laid out as `docs/observations/avc-hevc-configuration-records.md` records the
+/// records observed, the High profiles' four further bytes included. A set longer than its
+/// 16-bit length can say, or a sequence parameter set too short for its profile and level, is
+/// refused.
+pub fn write_avc_config(sps: &[u8], pps: &[u8]) -> Result<Vec<u8>, Error> {
+    let [_, profile, constraints, level, ..] = *sps else {
+        return Err(invalid(
+            "a sequence parameter set too short for its profile",
+        ));
+    };
+    let mut out = vec![1, profile, constraints, level, 0xFF, 0xE1];
+    for (i, unit) in [sps, pps].into_iter().enumerate() {
+        if i == 1 {
+            out.push(1);
+        }
+        let len = u16::try_from(unit.len())
+            .map_err(|_| invalid("a parameter set too long for its record"))?;
+        out.extend_from_slice(&len.to_be_bytes());
+        out.extend_from_slice(unit);
+    }
+    if matches!(profile, 100 | 110 | 122 | 244) {
+        let s = crate::h264::parse_sps(sps)?;
+        let depth = |bits: u32| u8::try_from(bits.saturating_sub(8)).unwrap_or(0) & 0x07;
+        out.extend_from_slice(&[
+            0xFC | (u8::try_from(s.chroma_format_idc).unwrap_or(1) & 0x03),
+            0xF8 | depth(s.bit_depth_luma),
+            0xF8 | depth(s.bit_depth_chroma),
+            0,
+        ]);
+    }
+    Ok(out)
+}
+
 /// Reads an HEVC configuration record.
 pub fn parse_hevc_config(data: &[u8]) -> Result<HevcConfig, Error> {
     let mut r = Bytes::new(data);

@@ -1,5 +1,5 @@
-//! The frames of a remux's video and audio tracks, from a Matroska or MP4 file, on the file's
-//! timeline in each track's own ticks, with a decode time for every frame.
+//! The frames of a remux's video and audio tracks, from a Matroska, MP4 or AVI file, on the
+//! file's timeline in each track's own ticks, with a decode time for every frame.
 
 use std::ops::ControlFlow;
 
@@ -10,6 +10,7 @@ use pieria_mp4::{Movie, Track};
 use crate::DecodeTimes;
 use crate::sample_times::{Counted, counted_clock};
 
+pub(crate) mod avi;
 mod laces;
 
 use laces::Laces;
@@ -109,6 +110,8 @@ pub enum File<'a> {
     Matroska(&'a Matroska),
     /// An MP4 or QuickTime file.
     Mp4(&'a Movie),
+    /// An AVI file and its index. Its streams' IDs are their places in the file.
+    Avi(&'a pieria_avi::Avi, &'a pieria_avi::Index),
 }
 
 /// Each track's clock: the video's, then the audio's, which for audio counted in samples
@@ -119,13 +122,14 @@ pub fn clocks(file: &File<'_>, tracks: &Tracks) -> Result<(Clock, Option<Clock>)
         File::Mp4(movie) => Clock {
             timescale: mp4_track(movie, tracks.video)?.timescale,
         },
+        File::Avi(a, _) => avi::clock(a, tracks.video)?,
     };
     let audio = tracks
         .audio
         .map(|id| audio_clock(file, id))
         .transpose()?
         .map(|stored| Clock {
-            timescale: counted_clock(stored.timescale, tracks.audio_samples)
+            timescale: counted_clock(stored.timescale, counted_samples(file, tracks))
                 .unwrap_or(stored.timescale),
         });
     Ok((video, audio))
@@ -138,12 +142,14 @@ pub fn audio_clock(file: &File<'_>, audio: u64) -> Result<Clock, Error> {
         File::Mp4(movie) => mp4_track(movie, audio).map(|t| Clock {
             timescale: t.timescale,
         }),
+        File::Avi(a, _) => avi::clock(a, audio),
     }
 }
 
 /// Where a copy starting at the video keyframe shown at `keyframe_pts` (in the video's ticks,
 /// on the file's timeline) starts reading: the cluster its cue point names in Matroska, its
-/// sample's offset in MP4. A keyframe the index doesn't list is refused.
+/// sample's offset in MP4, its chunk's data in AVI. A keyframe the index doesn't list is
+/// refused.
 pub fn start_at<S: Source + ?Sized>(
     source: &S,
     file: &File<'_>,
@@ -162,6 +168,9 @@ pub fn start_at<S: Source + ?Sized>(
                 .iter()
                 .find(|c| c.track == video && i64::try_from(c.time).ok() == Some(stored))
                 .map(|c| c.cluster_at)
+        }
+        File::Avi(a, index) => {
+            return avi::start_at(source, a, index, video, keyframe_pts, limits);
         }
         File::Mp4(movie) => {
             let track = mp4_track(movie, video)?;
@@ -208,16 +217,26 @@ pub fn each_packet<S: Source + ?Sized>(
                 &mut each,
             )
         }
+        // AVI's audio is stored a frame or a set number of samples a chunk: its times count
+        // samples already.
+        File::Avi(a, index) => avi::each(source, a, index, wanted, start, limits, &mut each),
     }
 }
 
 /// What counts a copy's audio times in samples, where [`Tracks::audio_samples`] asks, on the
 /// clock [`clocks`] gives.
 fn counting(file: &File<'_>, tracks: &Tracks) -> Result<Option<Counted>, Error> {
-    let (Some(id), Some(samples)) = (tracks.audio, tracks.audio_samples) else {
+    let (Some(id), Some(samples)) = (tracks.audio, counted_samples(file, tracks)) else {
         return Ok(None);
     };
     Ok(Counted::new(audio_clock(file, id)?.timescale, samples))
+}
+
+/// [`Tracks::audio_samples`], but for AVI, whose audio times count samples as stored.
+fn counted_samples(file: &File<'_>, tracks: &Tracks) -> Option<(u32, i64)> {
+    tracks
+        .audio_samples
+        .filter(|_| !matches!(file, File::Avi(..)))
 }
 
 /// Calls `each` with every frame of the audio track `audio`, from the file's start, until the
@@ -239,6 +258,7 @@ pub fn each_audio_packet<S: Source + ?Sized>(
     match file {
         File::Matroska(mkv) => matroska(source, mkv, wanted, None, limits, None, &mut each),
         File::Mp4(movie) => mp4(source, movie, wanted, None, limits, None, &mut each),
+        File::Avi(a, index) => avi::each(source, a, index, wanted, None, limits, &mut each),
     }
 }
 
@@ -377,7 +397,7 @@ fn send_ready(
 /// Matroska, which stores no such table.
 pub(crate) fn samples_last_alike(file: &File<'_>, id: u64) -> bool {
     match file {
-        File::Matroska(_) => false,
+        File::Matroska(_) | File::Avi(..) => false,
         File::Mp4(movie) => mp4_track(movie, id).is_ok_and(|t| {
             t.sample_tables
                 .times

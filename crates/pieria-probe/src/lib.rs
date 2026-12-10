@@ -2,12 +2,13 @@
 //! chapters and attachments, and each stream's codec and details, read from the container and the
 //! codecs' own headers.
 //!
-//! [`probe`] reads Matroska, WebM, MP4, QuickTime, MPEG transport stream and Ogg files, and
+//! [`probe`] reads Matroska, WebM, MP4, QuickTime, MPEG transport stream, Ogg and AVI files, and
 //! [`keyframes`] lists a video stream's keyframes in them.
 
 #![forbid(unsafe_code)]
 
 mod audio;
+mod avi;
 mod codec;
 mod keyframes;
 mod mkv;
@@ -34,6 +35,7 @@ pub fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Report, 
     match magic {
         [0x1A, 0x45, 0xDF, 0xA3] => mkv::probe(source, limits),
         [b'O', b'g', b'g', b'S'] => ogg::probe(source, limits),
+        [b'R', b'I', b'F', b'F'] if is_avi(source) => avi::probe(source, limits),
         _ if is_mp4(source) => mp4::probe(source, limits),
         [0x47, ..] => ts::probe(source, limits),
         _ if is_m2ts(source) => ts::probe(source, limits),
@@ -53,6 +55,12 @@ fn is_mp4<S: Source + ?Sized>(source: &S) -> bool {
             &kind,
             b"ftyp" | b"moov" | b"mdat" | b"free" | b"wide" | b"skip" | b"pnot"
         )
+}
+
+/// Whether the RIFF file's type is AVI's.
+fn is_avi<S: Source + ?Sized>(source: &S) -> bool {
+    let mut kind = [0; 4];
+    read_exact_at(source, 8, &mut kind).is_ok() && &kind == b"AVI "
 }
 
 /// Whether the file starts like a Blu-ray transport stream: a 4-byte prefix, then a packet's

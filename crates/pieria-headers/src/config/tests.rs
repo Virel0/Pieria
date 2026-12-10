@@ -90,3 +90,25 @@ fn refuses_an_hevc_record_cut_short_or_claiming_too_much() {
     lying[25] = 0xFF; // the first array claims 65,281 units
     assert!(parse_hevc_config(&lying).is_err());
 }
+
+#[test]
+fn writes_the_record_ffmpeg_wrote_for_the_same_parameter_sets() {
+    // ffmpeg's avcC for an x264 High stream copied from AVI into MP4, and its two sets.
+    let written: Vec<u8> = (0..45)
+        .map(|i| {
+            u8::from_str_radix(
+                &"0164000affe100186764000aacd9447b011000000300100000030320f122596001000668ebe3cb22c0fdf8f800"[2 * i..2 * i + 2],
+                16,
+            )
+            .unwrap()
+        })
+        .collect();
+    let c = parse_avc_config(&written).unwrap();
+    assert_eq!(write_avc_config(&c.sps[0], &c.pps[0]).unwrap(), written);
+    assert_eq!(
+        write_avc_config(&[0x67, 66, 0xC0, 30], &[0x68, 0xCE]).unwrap(),
+        baseline()
+    );
+    assert!(write_avc_config(&[0x67, 66], &[0x68]).is_err());
+    assert!(write_avc_config(&[0x67, 66, 0, 30], &vec![0; 70_000]).is_err());
+}

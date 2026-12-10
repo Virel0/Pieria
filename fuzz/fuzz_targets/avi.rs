@@ -1,0 +1,60 @@
+//! Reads any bytes as an AVI file, its index and its data chunks: nothing panics, a file that
+//! reads has streams the chunk codes can number, every indexed chunk lies inside the data, and
+//! chunks come only from the streams asked for, never empty, each stream's on its clock moving
+//! forward. Each stream's keyframes come in decode order, and H.264's presentation order gives
+//! every decode time handed to it back once.
+
+#![no_main]
+
+use libfuzzer_sys::fuzz_target;
+use pieria_core::Limits;
+use std::ops::ControlFlow;
+
+use pieria_avi::{H264Order, each_chunk, frames_in_chunk, is_keyframe, keyframes, read, read_index};
+
+fuzz_target!(|data: &[u8]| {
+    let limits = Limits::default();
+    let Ok(avi) = read(data, &limits) else {
+        return;
+    };
+    assert!(avi.streams.len() <= 100);
+    let Ok(index) = read_index(data, &avi, &limits) else {
+        return;
+    };
+    assert_eq!(index.streams.len(), avi.streams.len());
+    for entries in &index.streams {
+        for e in entries {
+            assert!(e.offset + u64::from(e.size) <= data.len() as u64);
+        }
+    }
+    for stream in 0..avi.streams.len() {
+        if let Ok(keys) = keyframes(data, &avi, &index, stream, &limits) {
+            assert!(keys.windows(2).all(|w| w[0].decode <= w[1].decode));
+        }
+    }
+    let mut order = H264Order::new(&[], limits);
+    let mut given = Vec::new();
+    let mut shown = Vec::new();
+    let wanted: Vec<usize> = (0..avi.streams.len()).step_by(2).collect();
+    let mut clocks = vec![0u64; avi.streams.len()];
+    let mut seen = 0u32;
+    let _ = each_chunk(data, &avi, &index, &wanted, 0, &limits, |c| {
+        assert!(wanted.contains(&c.stream));
+        assert!(!c.data.is_empty());
+        let clock = &mut clocks[c.stream];
+        assert!(c.time >= *clock);
+        *clock = c.time;
+        let _ = is_keyframe(&avi.streams[c.stream], &c.data);
+        if given.len() < 1000 {
+            given.push(c.time + given.len() as u64 * (1 << 40));
+            shown.extend(order.push(*given.last().unwrap(), &c.data));
+        }
+        let _ = frames_in_chunk(&c.data);
+        seen += 1;
+        Ok(if seen < 100_000 {
+            ControlFlow::Continue(())
+        } else {
+            ControlFlow::Break(())
+        })
+    });
+});

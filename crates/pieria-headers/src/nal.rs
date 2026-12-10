@@ -10,12 +10,22 @@ use pieria_core::Error;
 /// `00 00 01` start code and runs to the next, less the zero bytes before that one. Emulation
 /// prevention keeps `00 00 01` out of the units themselves, so every one found is a start code.
 pub fn annex_b(data: &[u8]) -> Vec<&[u8]> {
-    let starts: Vec<usize> = data
-        .windows(3)
-        .enumerate()
-        .filter(|(_, w)| *w == [0, 0, 1])
-        .map(|(i, _)| i + 3)
-        .collect();
+    let mut starts = Vec::new();
+    // At byte i, which would end a start code: a byte above 1 can't be in one, so the next
+    // can end no sooner than three bytes on. Copying large frames spends its time here.
+    let mut i = 2;
+    while let Some(&b) = data.get(i) {
+        if b > 1 {
+            i += 3;
+            continue;
+        }
+        if b == 1 && data.get(i - 2..i) == Some(&[0, 0][..]) {
+            starts.push(i + 1);
+            i += 3;
+            continue;
+        }
+        i += 1;
+    }
     let mut units = Vec::with_capacity(starts.len());
     for (k, &start) in starts.iter().enumerate() {
         let end = starts.get(k + 1).map_or(data.len(), |next| next - 3);

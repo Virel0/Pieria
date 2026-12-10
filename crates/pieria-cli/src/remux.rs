@@ -133,7 +133,7 @@ pub(crate) fn remux(o: &Options) -> Result<(), Failure> {
     let source = open(&o.file)?;
     let limits = Limits::default();
     let report = pieria_probe::probe(&source, &limits).map_err(failure)?;
-    let (mkv, movie);
+    let (mkv, movie, avi, index);
     let file = match report.container {
         pieria_probe::Container::Matroska | pieria_probe::Container::WebM => {
             mkv = pieria_mkv::read(&source, &limits).map_err(failure)?;
@@ -149,6 +149,11 @@ pub(crate) fn remux(o: &Options) -> Result<(), Failure> {
             ));
         }
         pieria_probe::Container::Ogg => return Err(unsupported("copying from an Ogg file")),
+        pieria_probe::Container::Avi => {
+            avi = pieria_avi::read(&source, &limits).map_err(failure)?;
+            index = pieria_avi::read_index(&source, &avi, &limits).map_err(failure)?;
+            File::Avi(&avi, &index)
+        }
     };
     if o.video == NO_VIDEO {
         return audio::copy(o, &source, &file, &report, &limits);
