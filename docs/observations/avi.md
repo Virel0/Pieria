@@ -1,0 +1,60 @@
+# AVI, as ffmpeg writes it and ffprobe reads it
+
+Microsoft's AVI documents and OpenDML 1.02 name some values without giving them, and leave open
+how a reader times some chunks. `pieria-avi` takes these from files ffmpeg's AVI writer made and
+ffprobe's reading of the same files, both run as black boxes; no program's AVI code was read.
+
+## Files observed
+
+ffmpeg 9.0 encodes of `testsrc2` and `sine`: H.264 (libx264) with MP3, AAC and PCM; MPEG-4
+Part 2 (ffmpeg's `mpeg4`) with AC-3 and MP2; Motion JPEG with PCM, mono and 5.1, 16-bit and
+24-bit, and float; files with dropped frames; and a 1.8 GB H.264 and MP3 file, past the 1 GB
+point where ffmpeg starts OpenDML's continuation. Some were then changed by hand: the index
+renamed `JUNK`, the offsets moved, the offsets counted from the file's start, a stream's
+`dwStart` set, and the file cut short. `crates/pieria-avi/tests/files/make.sh` makes the small
+ones.
+
+## What was observed
+
+| What | Observed | Confirmed by |
+|---|---|---|
+| `idx1`'s keyframe flag (`AVIIF_KEYFRAME`) | `0x10` | set on exactly the chunks ffprobe marks as keyframes, in every file |
+| `idx1`'s offsets | count from the first `movi` list's type to the chunk's header | the code at each offset is the entry's own |
+| An empty video chunk | a frame left out: ffmpeg writes one per dropped frame, and ffprobe's next packet comes a frame later | the frames dropped on purpose |
+| An empty audio chunk | takes no time: ffprobe's next packet keeps the count going, and `dwLength` counts the empty chunks | ffmpeg writes some among MP3 and AC-3 chunks |
+| `dwStart` | moves every packet of its stream by that many ticks | the start set by hand |
+| A PCM chunk | ffprobe hands a large one out as packets of 128 sample frames; the times and bytes are the chunk's | 5.1 PCM |
+| OpenDML | a super index in each stream list, its standard indexes (`ix00`, `ix01`) at the end of each part's `movi` list, `idx1` for the first part only, `dmlh` counting every stream's chunks together | the 1.8 GB file: all 8,001 packets the same as ffprobe's, from OpenDML, from `idx1` with the second part walked, and from a walk alone |
+| `vprp`'s frame aspect ratio | across in the high word, down in the low: `0x00040003` for 4:3, `0x00100009` for 16:9 | ffprobe's sample aspect ratio follows a changed value |
+
+## Codes and codecs
+
+ffprobe names a stream's codec by the code ffmpeg wrote, whatever its case, for these codes:
+
+| Codec | Video codes (`biCompression`) |
+|---|---|
+| H.264 | `H264`, `X264`, `AVC1`, `DAVC`, `VSSH` |
+| HEVC | `HEVC`, `H265`, `HEV1`, `HVC1` |
+| MPEG-4 Part 2 | `XVID`, `DIVX`, `DX50`, `FMP4`, `MP4V`, `3IV2`, `M4S2`, `MP4S`, `XVIX`, `BLZ0`, `DXGM`, `RMP4`, `SEDG`, `UMP4` |
+| MPEG-2 video | `MPG2`, `MPEG` |
+| Motion JPEG | `MJPG`, `DMB1`, `LJPG`, `JPGL` |
+
+| Codec | Audio tags (`wFormatTag`) |
+|---|---|
+| PCM | 1, 3 (float), and 0xFFFE with either as its sub-format |
+| MP2 | 0x0050 |
+| MP3 | 0x0055 |
+| AC-3 | 0x2000 |
+| DTS | 0x2001 |
+| AAC | 0x00FF, 0x706D, 0x1600, 0x1610, 0xA106, 0x4143, its AudioSpecificConfig after the structure |
+
+ffmpeg writes MP3, AAC and AC-3 a frame per chunk with a sample size of 0 and a tick of one
+frame (1152, 1024 and 1536 samples over the sample rate), and PCM with a sample size of its block.
+
+## MPEG-4 Part 2 frames
+
+Its specification is a paid ISO standard, so only what decides keyframes and packing was taken:
+a frame starts with `00 00 01 B6`, and the top two bits of the next byte were 0 in every frame
+ffprobe marks as a keyframe, 1 in P frames and 2 in B frames, as ffprobe's `pict_type` named them.
+A chunk with two such starts holds two frames, as DivX's packed bitstream stores a P frame with
+the B frame shown before it.

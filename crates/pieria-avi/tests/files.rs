@@ -1,0 +1,171 @@
+//! Reads the files `tests/files/make.sh` made with ffmpeg, and checks what Pieria finds against
+//! what ffprobe reports for the same files: every packet's stream, time, size and keyframe flag.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "a test stops at the first surprise"
+)]
+
+use std::ops::ControlFlow;
+
+use pieria_avi::{
+    Avi, Format, Index, IndexKind, StreamKind, VideoCodec, each_chunk, read, read_index,
+    video_codec,
+};
+use pieria_core::Limits;
+
+fn bytes(name: &str) -> Vec<u8> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/files")
+        .join(name);
+    std::fs::read(path).unwrap()
+}
+
+fn open(name: &str) -> (Vec<u8>, Avi, Index) {
+    let data = bytes(name);
+    let avi = read(data.as_slice(), &Limits::default()).unwrap();
+    let index = read_index(data.as_slice(), &avi, &Limits::default()).unwrap();
+    (data, avi, index)
+}
+
+/// Every packet of the file as ffprobe lists them in expected.txt.
+fn expected(name: &str) -> Vec<String> {
+    let all = String::from_utf8(bytes("expected.txt")).unwrap();
+    all.split("file ")
+        .find_map(|part| part.strip_prefix(&format!("{name}\n")))
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Every chunk Pieria reads from the file, as expected.txt lists packets.
+fn packets(name: &str) -> Vec<String> {
+    let (data, avi, index) = open(name);
+    let all: Vec<usize> = (0..avi.streams.len()).collect();
+    let mut out = Vec::new();
+    each_chunk(
+        data.as_slice(),
+        &avi,
+        &index,
+        &all,
+        0,
+        &Limits::default(),
+        |c| {
+            let key = if c.keyframe { "K" } else { "-" };
+            out.push(format!("{} {} {} {key}", c.stream, c.time, c.data.len()));
+            Ok(ControlFlow::Continue(()))
+        },
+    )
+    .unwrap();
+    out
+}
+
+/// The packets of each stream in order. ffmpeg hands out the streams' packets in the order of
+/// their times, where Pieria keeps the file's order, so the two interleave streams differently.
+fn by_stream(packets: Vec<String>) -> Vec<String> {
+    let mut sorted = packets;
+    sorted.sort_by_key(|p| p.split(' ').next().map(str::to_owned));
+    sorted
+}
+
+#[test]
+fn every_packet_matches_ffprobes_in_every_file() {
+    for name in [
+        "h264-mp3.avi",
+        "h264-aac.avi",
+        "mpeg4-ac3.avi",
+        "mjpeg-pcm.avi",
+        "dropped.avi",
+        "noindex.avi",
+        "broken-index.avi",
+        "absolute-index.avi",
+        "truncated.avi",
+    ] {
+        assert_eq!(
+            by_stream(packets(name)),
+            by_stream(expected(name)),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_pcm_chunk_ffmpeg_splits_holds_the_same_samples() {
+    // ffmpeg hands a large PCM chunk out as packets of 128 frames; Pieria hands out the chunk.
+    let sum = |packets: Vec<String>| -> (usize, u64) {
+        let audio: Vec<Vec<u64>> = packets
+            .iter()
+            .filter(|p| p.starts_with("1 "))
+            .map(|p| {
+                p.split(' ')
+                    .skip(1)
+                    .take(2)
+                    .map(|n| n.parse().unwrap())
+                    .collect()
+            })
+            .collect();
+        (audio.len(), audio.iter().map(|p| p[1]).sum())
+    };
+    assert_eq!(sum(packets("mjpeg-pcm-5.1.avi")), (1, 3840));
+    assert_eq!(sum(expected("mjpeg-pcm-5.1.avi")), (3, 3840));
+}
+
+#[test]
+fn indexes_come_from_idx1_or_a_walk_of_the_data() {
+    for (name, kind) in [
+        ("h264-mp3.avi", IndexKind::Idx1),
+        ("absolute-index.avi", IndexKind::Idx1),
+        ("noindex.avi", IndexKind::Scanned),
+        ("broken-index.avi", IndexKind::Scanned),
+        ("truncated.avi", IndexKind::Scanned),
+    ] {
+        assert_eq!(open(name).2.kind, kind, "{name}");
+    }
+}
+
+#[test]
+fn h264_and_mp3_streams_as_ffprobe_describes_them() {
+    let (_, avi, _) = open("h264-mp3.avi");
+    // ffprobe: codec_tag_string=H264, 64x48, r_frame_rate=25/1, nb_frames=12
+    let v = &avi.streams[0];
+    assert_eq!(v.kind, StreamKind::Video);
+    let Format::Video(b) = &v.format else {
+        panic!()
+    };
+    assert_eq!(video_codec(b.compression), VideoCodec::H264);
+    assert_eq!((b.width, b.height), (64, 48));
+    assert_eq!((v.rate / v.scale, v.length), (25, 12));
+    let p = v.properties.unwrap();
+    assert_eq!(p.frame_aspect_ratio, (4, 3));
+    // ffprobe: codec_tag=0x0055, 44100 Hz, mono, time_base=32/1225
+    let a = &avi.streams[1];
+    let Format::Audio(w) = &a.format else {
+        panic!()
+    };
+    assert_eq!(
+        (w.format_tag, w.samples_per_sec, w.channels),
+        (0x55, 44_100, 1)
+    );
+    assert_eq!((a.scale, a.rate, a.sample_size), (32, 1225, 0));
+    assert_eq!(avi.total_frames, None);
+}
+
+#[test]
+fn aac_carries_its_config_and_six_channel_pcm_its_mask() {
+    let (_, avi, _) = open("h264-aac.avi");
+    // ffprobe: r_frame_rate=30000/1001; aac extradata_size=5
+    assert_eq!((avi.streams[0].scale, avi.streams[0].rate), (1001, 30_000));
+    let Format::Audio(w) = &avi.streams[1].format else {
+        panic!()
+    };
+    assert_eq!((w.format_tag, w.extra.len()), (0xFF, 5));
+    let (_, avi, _) = open("mjpeg-pcm-5.1.avi");
+    // ffprobe: pcm_s16le, channel_layout=5.1, bits_per_sample=16
+    let Format::Audio(w) = &avi.streams[1].format else {
+        panic!()
+    };
+    assert_eq!((w.format_tag, w.channels, w.bits_per_sample), (1, 6, 16));
+    assert_eq!(w.extensible.map(|e| e.channel_mask), Some(0x3F));
+}

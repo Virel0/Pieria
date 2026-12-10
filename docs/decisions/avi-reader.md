@@ -1,0 +1,51 @@
+Decision: Pieria reads AVI files, without writing them, with its own code in a crate of its own,
+`pieria-avi`, written from Microsoft's AVI RIFF File Reference and its pages on the structures it
+names, and from the OpenDML AVI File Format Extensions 1.02:
+
+- https://learn.microsoft.com/en-us/windows/win32/directshow/avi-riff-file-reference
+- https://learn.microsoft.com/en-us/previous-versions/windows/desktop/api/aviriff/ns-aviriff-avimainheader
+- https://learn.microsoft.com/en-us/previous-versions/windows/desktop/api/aviriff/ns-aviriff-avistreamheader
+- https://learn.microsoft.com/en-us/previous-versions/windows/desktop/api/aviriff/ns-aviriff-avioldindex
+- https://learn.microsoft.com/en-us/previous-versions/windows/desktop/api/aviriff/ns-aviriff-avisuperindex
+- https://learn.microsoft.com/en-us/previous-versions/windows/desktop/api/aviriff/ns-aviriff-avistdindex
+- https://learn.microsoft.com/en-us/windows/win32/api/wingdi/ns-wingdi-bitmapinfoheader
+- https://learn.microsoft.com/en-us/windows/win32/api/mmreg/ns-mmreg-waveformatex
+- https://learn.microsoft.com/en-us/windows/win32/api/mmreg/ns-mmreg-waveformatextensible
+- OpenDML AVI File Format Extensions, version 1.02 (OpenDML AVI M-JPEG File Format
+  Subcommittee, 1996), as published at http://www.jmcgowan.com/odmlff2.pdf
+
+What these documents name without a value (the keyframe flag of `idx1`), the codes that name
+each codec, and how ffmpeg times chunks the documents leave open, were learned from files ffmpeg
+wrote and ffprobe's reading of them, recorded in `docs/observations/avi.md`. No other program's
+AVI code was read.
+
+The reader walks the first RIFF part (`AVI `) and every OpenDML continuation (`AVIX`) after it,
+reads the header list whole within the limits, and notes each part's `movi` list. A stream's
+data chunks come from OpenDML's indexes when every stream has one (a super index's standard
+indexes, or a standard index in the header), else from `idx1`, whose offsets count from the
+first `movi` list's type or, where its first entry says so, from the file's start, with any
+later parts walked; else from a walk of the `movi` lists, `rec ` lists included. An index that
+points at nothing in the file is passed over for the next. Chunks whose data the file no longer
+holds whole are left out. Palette changes (`##pc`) are skipped. Where the index doesn't mark
+keyframes, they're told from the data: H.264 by an IDR slice or recovery point, MPEG-4 Part 2
+by its first frame's coding type, every Motion JPEG and uncompressed frame, every chunk of a
+stream that isn't video; other video gives none.
+
+Times are in each stream's ticks of `dwScale / dwRate` seconds, from its `dwStart`. A stream
+with a sample size counts samples by its chunks' bytes; any other counts a sample per chunk, an
+empty video chunk being a frame repeated, an empty audio chunk taking no time. Chunks are read
+in the file's order, each stream's in its own order. MPEG-4 Part 2 chunks holding more than one
+frame (DivX's packed bitstream) are counted, not unpacked. At most 100 streams are read, as
+data chunk codes number them with two digits.
+
+Why: AVI holds older films that Melete libraries still have, and its specifications are free
+and short. A crate of its own follows the repo's pattern of one crate per container (Matroska,
+MP4, transport streams, Ogg); WAV's reader lives in `pieria-pcm`, which decodes samples and is
+the wrong place for a container of many codecs, and the few fields of `WAVEFORMATEX` AVI needs
+don't warrant a dependency on it. OpenDML's indexes are preferred because they reach past 4 GB
+and `idx1` covers the first part only. Reading in the file's order keeps reads sequential; the
+streams interleave differently from ffmpeg's, which takes the earliest time first, but each
+stream's chunks and times are the same. Leaving out a chunk cut short, where ffprobe hands it
+out marked corrupt, keeps broken data from a decoder, as Pieria's other readers do.
+
+Date: 2026-12-10

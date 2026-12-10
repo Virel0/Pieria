@@ -18,6 +18,7 @@ pieria-aac = { path = "../crates/pieria-aac" }
 pieria-ac3 = { path = "../crates/pieria-ac3" }
 pieria-alac = { path = "../crates/pieria-alac" }
 pieria-audio = { path = "../crates/pieria-audio" }
+pieria-avi = { path = "../crates/pieria-avi" }
 pieria-bits = { path = "../crates/pieria-bits" }
 pieria-compress = { path = "../crates/pieria-compress" }
 pieria-core = { path = "../crates/pieria-core" }
@@ -79,6 +80,13 @@ bench = false
 [[bin]]
 name = "audio_threads"
 path = "fuzz_targets/audio_threads.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "avi"
+path = "fuzz_targets/avi.rs"
 test = false
 doc = false
 bench = false
