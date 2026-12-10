@@ -1,6 +1,6 @@
 [package]
 name = "pieria-subs"
-description = "Text subtitles: reading SubRip, ASS/SSA, WebVTT and 3GPP timed text, and writing WebVTT and ASS."
+description = "Subtitles: reading SubRip, ASS/SSA, WebVTT and 3GPP timed text, writing WebVTT and ASS, and decoding picture subtitles."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,7 +9,9 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+pieria-bits = { path = "../pieria-bits" }
 pieria-core = { path = "../pieria-core" }
+pieria-inflate = { path = "../pieria-inflate" }
 
 [lints]
 workspace = true

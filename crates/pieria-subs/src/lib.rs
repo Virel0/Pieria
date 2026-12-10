@@ -1,4 +1,4 @@
-//! Text subtitles, as Melete serves them to players and to its ASS renderer: reading SubRip
+//! Subtitles, as Melete serves them to players and to its ASS renderer: reading SubRip
 //! (SRT), ASS and SSA, WebVTT (W3C) and 3GPP timed text (MP4's `tx3g`, 3GPP TS 26.245), from
 //! files or from Matroska and MP4 tracks, and writing WebVTT and ASS.
 //!
@@ -11,6 +11,9 @@
 //! - [`from_matroska`] reads a Matroska track's blocks, [`from_tx3g`] an MP4 track's samples.
 //! - [`to_webvtt`] and [`to_ass`] write them out.
 //! - [`fonts`] picks the fonts among a video's attachments.
+//!
+//! Picture subtitles are decoded into [`Picture`]s, rectangles of palette-indexed pixels with
+//! their times, which [`png`] writes as images: [`Pgs`] decodes Blu-ray's.
 
 #![forbid(unsafe_code)]
 
@@ -20,17 +23,24 @@ mod colours;
 pub mod fonts;
 mod lines;
 mod matroska;
+mod pgs;
+pub mod picture;
+mod png;
 mod srt;
 mod styles;
 mod time;
 mod tx3g;
 mod vtt;
 mod vtt_out;
+mod ycbcr;
 
 use pieria_core::{Error, Limits};
 
 pub use ass_out::to_ass;
 pub use matroska::{Block, from_matroska};
+pub use pgs::Pgs;
+pub use picture::{Packet, Picture, Rect, Rgba};
+pub use png::png;
 pub use tx3g::{Sample, from_tx3g};
 pub use vtt_out::to_webvtt;
 

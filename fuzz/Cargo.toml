@@ -488,3 +488,10 @@ path = "fuzz_targets/wavpack.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "pgs"
+path = "fuzz_targets/pgs.rs"
+test = false
+doc = false
+bench = false
