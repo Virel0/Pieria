@@ -4,7 +4,9 @@ use super::standalone::open;
 use crate::Gpu;
 use crate::decode::DecodeError;
 use crate::picture::reference::{largest_difference, noise, run};
-use crate::picture::{Filter, Layout, Settings, Siting};
+use crate::picture::{
+    Colour, Filter, Layout, Light, Matrix, SDR_WHITE, Settings, Siting, Transfer,
+};
 
 fn layout(size: [u32; 2], bit_depth: u8, full_range: bool) -> Layout {
     Layout {
@@ -47,6 +49,8 @@ fn against_the_cpu(gpu: &Gpu, settings: &Settings) -> ([u16; 3], usize) {
             }
         }
         assert!(processor.shader_time().is_none_or(|t| t.as_nanos() > 0));
+        let [w, h] = settings.output.size;
+        eprintln!("{}: to {w}x{h}, at most {worst:?} off", processor.name());
     }
     (worst, devices)
 }
@@ -75,6 +79,7 @@ fn converts_depth_and_range_as_the_cpu_does() {
                 input: layout(size, in_bits, in_full),
                 output: layout(size, out_bits, out_full),
                 filter: Filter::Bicubic,
+                colour: Colour::Keep,
             };
             let (worst, devices) = against_the_cpu(&gpu, &settings);
             assert!(devices > 0, "no device runs the shader");
@@ -85,6 +90,7 @@ fn converts_depth_and_range_as_the_cpu_does() {
             input: same,
             output: same,
             filter: Filter::Bilinear,
+            colour: Colour::Keep,
         };
         assert_eq!(against_the_cpu(&gpu, &copy).0, [0, 0, 0], "a copy");
     });
@@ -174,6 +180,84 @@ fn scales_as_the_cpu_does() {
                     ..layout(to, out_bits, false)
                 },
                 filter,
+                colour: Colour::Keep,
+            };
+            let (worst, devices) = against_the_cpu(&gpu, &settings);
+            assert!(devices > 0, "no device runs the shader");
+            assert!(worst.iter().all(|&d| d <= 1), "{settings:?}: {worst:?}");
+        }
+    });
+}
+
+/// Needs a GPU, as [`converts_depth_and_range_as_the_cpu_does`] says. Changes of matrix and
+/// HDR to SDR tone mapping, on noise pictures whose colours go far past every gamut, alone and
+/// with scaling, must match the CPU's maths within one code value.
+#[test]
+#[ignore = "needs a GPU whose Vulkan driver runs compute shaders"]
+fn converts_colours_as_the_cpu_does() {
+    crate::vulkan::on_gpu_thread(|| {
+        let gpu = Gpu::open(&Limits::default()).unwrap();
+        let hdr10 = Light {
+            mastering_peak: Some(4000.0),
+            mastering_black: Some(0.005),
+            max_cll: Some(1500.0),
+        };
+        let tone_map = |transfer, light| Colour::ToneMap {
+            transfer,
+            light,
+            target: SDR_WHITE,
+        };
+        let matrix = |from, to| Colour::Matrix { from, to };
+        let cases = [
+            (
+                [352, 288],
+                [352, 288],
+                8,
+                8,
+                matrix(Matrix::Bt601, Matrix::Bt709),
+            ),
+            (
+                [353, 289],
+                [176, 144],
+                8,
+                10,
+                matrix(Matrix::Bt709, Matrix::Bt601),
+            ),
+            (
+                [1920, 1080],
+                [1920, 1080],
+                10,
+                8,
+                tone_map(Transfer::Pq, Light::default()),
+            ),
+            (
+                [3840, 2160],
+                [1920, 1080],
+                10,
+                8,
+                tone_map(Transfer::Pq, hdr10),
+            ),
+            (
+                [65, 33],
+                [33, 17],
+                10,
+                8,
+                tone_map(Transfer::Hlg, Light::default()),
+            ),
+            (
+                [640, 360],
+                [1280, 720],
+                10,
+                10,
+                tone_map(Transfer::Pq, hdr10),
+            ),
+        ];
+        for (from, to, in_bits, out_bits, colour) in cases {
+            let settings = Settings {
+                input: layout(from, in_bits, false),
+                output: layout(to, out_bits, false),
+                filter: Filter::Bicubic,
+                colour,
             };
             let (worst, devices) = against_the_cpu(&gpu, &settings);
             assert!(devices > 0, "no device runs the shader");
@@ -194,6 +278,7 @@ fn refuses_a_picture_of_another_size() {
             input: same,
             output: same,
             filter: Filter::Bicubic,
+            colour: Colour::Keep,
         };
         let mut processor = gpu.picture_processor(None, &settings, &limits).unwrap();
         assert!(!processor.device_name().is_empty());

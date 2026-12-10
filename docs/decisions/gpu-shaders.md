@@ -49,6 +49,46 @@ added to Pieria's build: no shader compiler, no build script, no new crate.
   among the output's luma samples, mapped into the input's luma samples, then into the input's
   chroma samples through the input's siting, and filtered there with the chroma planes' own
   stretch. So a change of siting alone resamples chroma, and luma is never touched by it.
+- **Colour:** three things the shader can do to colours (`picture::Colour`):
+  - keep them: samples are only resampled and requantised;
+  - change the matrix (SDR BT.601 to BT.709 or back, or to and from BT.2020): Y'CbCr to
+    R'G'B' with one matrix's KR and KB and back with the other's. R'G'B' are left unclipped,
+    and primaries and transfer are left alone, as for SDR the primaries of BT.601 and BT.709
+    differ by less than the codes' own steps in most of the gamut;
+  - tone-map HDR to SDR: BT.2100's PQ or HLG with BT.2020's primaries and matrix in, BT.709's
+    primaries and matrix out, through the steps below.
+
+  When colours change, each output luma sample is converted from luma and chroma both read at
+  its own place, and each output chroma sample from chroma and from luma read at the chroma
+  sample's place with the filter stretched to chroma's spacing, so the chroma put out carries
+  no more detail than chroma can.
+- **Tone mapping, step by step,** on R'G'B' clipped to 0 to 1:
+  1. Display light: PQ's EOTF (SMPTE ST 2084 as BT.2100 table 4 gives it); for HLG, the
+     inverse OETF and the reference OOTF of BT.2100 table 5 for a display of 1,000 cd/m2
+     (system gamma 1.2, no black lift).
+  2. BT.2390's EETF (Report ITU-R BT.2390-8, 5.4.1; later editions point elsewhere for it)
+     from the mastering display's black and white to an SDR display of 0 to 100 cd/m2,
+     applied to the luminance (BT.2020's Y) with R, G and B scaled alike: the report's "YRGB"
+     option, which keeps hue and saturation where tone mapping each of R', G' and B' would
+     wash bright colours out towards white.
+  3. Linear BT.2020 RGB to linear BT.709 RGB by the 3x3 matrix worked out from both sets of
+     primaries and D65 (it matches BT.2087's to four places).
+  4. Gamut mapping: a colour with a component past the display's white or below zero (bright
+     saturated colours scaled with their luminance, and BT.2020 colours BT.709 can't show) is
+     moved straight towards the grey of its BT.709 luminance, as little as brings every
+     component within 0 to 1. Luminance and hue are kept and saturation gives way, which
+     clipping each component would not do.
+  5. SDR signal: the inverse of BT.1886's EOTF with a black of 0 (a gamma of 1 / 2.4), as the
+     result is display light, then BT.709's matrix.
+
+  The mastering display's white is the stream's `MaxCLL` where it gives one (no brighter than
+  its mastering display), else the mastering display's peak, else 1,000 cd/m2; its black is
+  the mastering display's minimum, else 0. Values no display has are ignored. BT.2390 allows
+  10,000 cd/m2 where nothing is known, but most HDR10 content is mastered at 1,000 and treating
+  it as 10,000 would darken all of it. HLG has no such metadata; its display is BT.2100's
+  1,000 cd/m2 reference. The SDR display's white is 100 cd/m2 unless asked otherwise, so HDR's
+  reference white of 203 cd/m2 lands below SDR white rather than at it; BT.2390's EETF keeps
+  everything below its knee (about 19 cd/m2 for a 1,000 cd/m2 master) as it was.
 - **Planes as images of their own:** the shader reads and writes four storage images, the
   input's luma and chroma planes and the output's, as 8-bit or 16-bit unsigned integers with
   one or two components (`R8_UINT`, `R8G8_UINT`, `R16_UINT`, `R16G16_UINT`). A picture is
