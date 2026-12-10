@@ -283,3 +283,118 @@ fn reads_clut_entries_in_both_ranges() {
     assert_eq!(family.eight[3], TRANSPARENT);
     assert_eq!(family.eight[2], Family::default().eight[2]);
 }
+
+/// A region composition: region 0, 8-bit, `width` × `height` on CLUT 0, with object 1 at each
+/// of `places`.
+fn region(width: u16, height: u16, places: &[(u16, u16)]) -> Vec<u8> {
+    let mut body = vec![0, 0x07];
+    body.extend_from_slice(&width.to_be_bytes());
+    body.extend_from_slice(&height.to_be_bytes());
+    body.extend_from_slice(&[0x6F, 0, 0, 0]);
+    for &(x, y) in places {
+        body.extend_from_slice(&[0, 1]);
+        body.extend_from_slice(&x.to_be_bytes());
+        body.extend_from_slice(&y.to_be_bytes());
+    }
+    segment(0x11, 1, &body)
+}
+
+/// A page composition in "mode change" state with a 9-second time-out, showing region 0 at
+/// the top left `times` times.
+fn page_showing(times: usize) -> Vec<u8> {
+    let mut body = vec![9, 0x08];
+    for _ in 0..times {
+        body.extend_from_slice(&[0, 0xFF, 0, 0, 0, 0]);
+    }
+    segment(0x10, 1, &body)
+}
+
+/// Object 1: one line of 3 pixels of entry 5, from its top field alone.
+fn small_object() -> Vec<u8> {
+    let line = [0x12, 0x05, 0x05, 0x05, 0x00, 0x00, 0xF0];
+    let mut object = vec![0, 1, 0x01, 0, line.len() as u8, 0, 0];
+    object.extend_from_slice(&line);
+    segment(0x13, 1, &object)
+}
+
+fn at_time(dvb: &mut Dvb, seconds: i64, data: &[u8]) -> Result<Vec<Picture>, Error> {
+    dvb.decode(&Packet {
+        pts_ns: seconds * 1_000_000_000,
+        duration_ns: None,
+        data,
+    })
+}
+
+const ONE_MIB: Limits = Limits {
+    max_allocation: 1 << 20,
+    max_elements: 8_000_000,
+    max_depth: 32,
+};
+
+#[test]
+fn bounds_the_bytes_one_picture_takes() {
+    // A 100 × 100 region shown 300 times: 3 MB of copies, past 1 MiB; 50 times is fine.
+    let display_set = |times| {
+        [
+            page_showing(times),
+            region(100, 100, &[]),
+            segment(0x80, 1, &[]),
+        ]
+        .concat()
+    };
+    let mut dvb = Dvb::new(None, ONE_MIB);
+    assert!(matches!(
+        at_time(&mut dvb, 1, &display_set(300)),
+        Err(Error::TooLarge { .. })
+    ));
+    let pictures = at_time(&mut dvb, 2, &display_set(50)).unwrap();
+    assert_eq!(pictures[0].rects.len(), 50);
+}
+
+#[test]
+fn bounds_the_work_of_placing_an_object() {
+    // One small object placed 1,000 times in a 100 × 100 region: each placement covers the
+    // region, 10 MB of work in all, past 1 MiB; 50 placements are fine.
+    let places: Vec<(u16, u16)> = (0..1000).map(|i| (i % 100, i / 10)).collect();
+    let display_set = |count: usize| {
+        [
+            page_showing(1),
+            region(100, 100, &places[..count]),
+            small_object(),
+            segment(0x80, 1, &[]),
+        ]
+        .concat()
+    };
+    let mut dvb = Dvb::new(None, ONE_MIB);
+    assert!(matches!(
+        at_time(&mut dvb, 1, &display_set(1000)),
+        Err(Error::TooLarge { .. })
+    ));
+    let pictures = at_time(&mut dvb, 2, &display_set(50)).unwrap();
+    assert_eq!(pictures[0].rects[0].pixels[..3], [5, 5, 5]);
+}
+
+#[test]
+fn starts_after_a_refused_display_set_at_its_own_time() {
+    let mut dvb = Dvb::new(None, Limits::default());
+    // At 10 s, a page and then a region segment cut short: refused.
+    let broken = [page_showing(1), segment(0x11, 1, &[0, 7, 0])].concat();
+    assert!(at_time(&mut dvb, 10, &broken).is_err());
+    let whole = [page_showing(1), region(8, 2, &[]), segment(0x80, 1, &[])].concat();
+    let pictures = at_time(&mut dvb, 20, &whole).unwrap();
+    assert_eq!(pictures[0].start_ns, 20_000_000_000);
+}
+
+#[test]
+fn ends_a_display_set_without_an_end_segment_at_the_next_time() {
+    let mut dvb = Dvb::new(None, Limits::default());
+    let display_set = [page_showing(1), region(8, 2, &[])].concat();
+    assert!(at_time(&mut dvb, 1, &display_set).unwrap().is_empty());
+    // The page's next display set, at 3 s, completes the one at 1 s.
+    let pictures = at_time(&mut dvb, 3, &display_set).unwrap();
+    assert_eq!(pictures.len(), 1);
+    assert_eq!(pictures[0].start_ns, 1_000_000_000);
+    assert_eq!(pictures[0].end_ns, Some(10_000_000_000));
+    // A later packet at the same time belongs to the same display set.
+    assert!(at_time(&mut dvb, 3, &region(8, 2, &[])).unwrap().is_empty());
+}
