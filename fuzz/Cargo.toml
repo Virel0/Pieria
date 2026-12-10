@@ -380,6 +380,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "aac_encode"
+path = "fuzz_targets/aac_encode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "aac_twins"
 path = "fuzz_targets/aac_twins.rs"
 test = false

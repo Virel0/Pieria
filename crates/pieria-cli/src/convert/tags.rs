@@ -26,7 +26,7 @@ const NAMES: [(&str, [u8; 4]); 16] = [
 ];
 
 /// The tags for `given` names and values; the last value given for a name counts.
-pub(super) fn tags(given: &[(String, String)]) -> Vec<Tag> {
+pub(crate) fn tags(given: &[(String, String)]) -> Vec<Tag> {
     let mut out = Vec::new();
     for (name, kind) in NAMES {
         let value = if name == "encoder" {

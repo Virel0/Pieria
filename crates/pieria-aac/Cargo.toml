@@ -1,6 +1,6 @@
 [package]
 name = "pieria-aac"
-description = "Decoding AAC audio to PCM, from tables and syntax measured with black-box encoders and decoders."
+description = "Decoding AAC audio to PCM, and encoding AAC LC, from tables and syntax measured with black-box encoders and decoders."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

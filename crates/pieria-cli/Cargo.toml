@@ -13,6 +13,7 @@ name = "pieria"
 path = "src/main.rs"
 
 [dependencies]
+pieria-aac = { path = "../pieria-aac" }
 pieria-ac3 = { path = "../pieria-ac3" }
 pieria-alac = { path = "../pieria-alac" }
 pieria-audio = { path = "../pieria-audio" }

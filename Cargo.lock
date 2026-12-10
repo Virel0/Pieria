@@ -212,6 +212,7 @@ version = "0.0.0"
 name = "pieria-cli"
 version = "0.0.0"
 dependencies = [
+ "pieria-aac",
  "pieria-ac3",
  "pieria-alac",
  "pieria-audio",
