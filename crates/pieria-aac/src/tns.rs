@@ -51,6 +51,16 @@ impl Tns {
         Ok(())
     }
 
+    /// The band each window's first filter starts at, in a window of `bands` bands.
+    #[cfg(test)]
+    pub(crate) fn starts(&self, bands: usize) -> Vec<usize> {
+        let windows = self.filters.iter().zip(&self.count);
+        windows
+            .filter(|(_, count)| **count > 0)
+            .filter_map(|(f, _)| Some(bands.saturating_sub(f.first()?.length)))
+            .collect()
+    }
+
     /// Runs every window's filters over `spectrum`.
     pub(crate) fn apply(&self, spectrum: &mut [f32], info: &Info, rate: &Rate) {
         self.apply_on::<false>(spectrum, info, rate);

@@ -2,7 +2,7 @@ use super::*;
 use crate::bits::Bits;
 use crate::encoder::analysis::Analysed;
 use crate::encoder::mdct::{LONG, SHORT, Transform};
-use crate::encoder::psycho::model;
+use crate::encoder::psycho::{MAX_BANDS, model};
 use crate::ics::{Info, Rate};
 use crate::tns::Tns;
 
@@ -51,7 +51,7 @@ fn a_burst_gets_a_filter_that_the_decoder_undoes() {
     let original = burst_lines();
     let mut lines = original.clone();
     let (lo, hi) = (ranges[first].0, ranges[end - 1].1);
-    let filter = shape(&mut lines[lo..hi], length, false).unwrap();
+    let filter = shape(&mut lines[lo..hi], (first as u8, length), false).unwrap();
     let before: f32 = original[lo..hi].iter().map(|v| v * v).sum();
     let after: f32 = lines[lo..hi].iter().map(|v| v * v).sum();
     assert!(after < 0.35 * before, "{after} {before}");
@@ -83,14 +83,15 @@ fn steady_noise_gets_no_filter() {
             (x >> 8) as f32 / (1u32 << 24) as f32 - 0.5
         })
         .collect();
-    assert_eq!(shape(&mut lines[100..700], 30, false), None);
-    assert_eq!(shape(&mut [0.0; 64], 4, true), None);
+    assert_eq!(shape(&mut lines[100..700], (19, 30), false), None);
+    assert_eq!(shape(&mut [0.0; 64], (10, 4), true), None);
 }
 
 #[test]
 fn compressed_indexes_and_short_windows_round_trip() {
     let filter = Filter {
         length: 9,
+        first: 5,
         order: 3,
         indexes: [3, -4, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
     };
@@ -149,16 +150,32 @@ fn the_analysis_shapes_a_burst_and_keeps_each_bands_ratio() {
     let top = (m.long.ranges.len(), m.short.ranges.len());
     let a = Analysed::new(m, &mut Transform::default(), &span, long_info(0), top, 1024);
     assert!(a.tns.filters[0].is_some());
+    // The same span unfiltered: each band's energy and allowed noise as the model gives them.
     let mut plain = vec![0.0f32; 1024];
     Transform::default().long(&span, LONG, &mut plain);
+    let (mut energy, mut allowed) = ([0.0f32; MAX_BANDS], [0.0f32; MAX_BANDS]);
+    m.long.thresholds(&plain, &mut energy, &mut allowed);
+    let mut changed = 0;
     for b in &a.bands {
+        let k = usize::from(b.band);
+        // Each band's energy is what the filter left in its lines...
         let e: f32 = a.xr[b.start..b.end].iter().map(|v| v * v).sum();
         assert!(
             (e - b.energy).abs() <= 1e-3 * e.max(1e-12),
             "{e} {}",
             b.energy
         );
+        // ...and its allowed noise moved with it, keeping the unfiltered band's ratio.
+        let (before, after) = (energy[k] / allowed[k], b.energy / b.allowed);
+        assert!(
+            (after - before).abs() <= 1e-3 * before.max(1e-12),
+            "band {k}: {after} {before}"
+        );
+        if (b.energy - energy[k]).abs() > 0.1 * energy[k] {
+            changed += 1;
+        }
     }
+    assert!(changed > 5, "{changed}");
     // Steady noise: no filter.
     let steady: Vec<f32> = (0..2048)
         .map(|_| {

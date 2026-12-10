@@ -129,8 +129,8 @@ impl Try {
             for (c, q) in part.channels.iter().zip(&quantized) {
                 let a = &c.analysed;
                 let mut coded = channel::code(a.info, &a.bands, q, top, work);
-                coded.tns = a.tns;
-                coded.bits += a.tns.bits(a.info.sequence == SHORT);
+                coded.tns = a.tns.below(top);
+                coded.bits += coded.tns.bits(a.info.sequence == SHORT);
                 self.bits += coded.bits;
                 self.coded.push(coded);
             }

@@ -170,7 +170,8 @@ fn shaped(
     let (first, end, length) = tns::reach(&set.ranges, rate, lines.len(), reach, top)?;
     let lo = set.ranges.get(first)?.0;
     let hi = set.ranges.get(end - 1)?.1;
-    let filter = tns::shape(lines.get_mut(lo..hi)?, length, short)?;
+    let start = u8::try_from(first).ok()?;
+    let filter = tns::shape(lines.get_mut(lo..hi)?, (start, length), short)?;
     let bands = set
         .ranges
         .iter()

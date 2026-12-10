@@ -32,6 +32,8 @@ const START_HZ: f64 = 1400.0;
 pub(crate) struct Filter {
     /// Bands it covers, counted down from the window's band count, as the decoder counts them.
     pub(crate) length: u8,
+    /// The window's band it starts at (not written: the decoder counts from the length).
+    pub(crate) first: u8,
     pub(crate) order: u8,
     /// Each coefficient's index in the 4-bit table, -8 to 7.
     pub(crate) indexes: [i8; MAX_ORDER],
@@ -68,6 +70,19 @@ impl Shaping {
     /// Whether any window has a filter.
     pub(crate) fn any(&self) -> bool {
         self.filters.iter().any(Option::is_some)
+    }
+
+    /// The filters that reach a band below `max_sfb`. The decoder stops a filter at max_sfb, so
+    /// one that starts at or above it filters nothing there: only its bits would go out, and
+    /// they could take a frame whose bands all came out zero past its budget.
+    pub(crate) fn below(&self, max_sfb: usize) -> Self {
+        let mut out = *self;
+        for f in &mut out.filters {
+            if f.is_some_and(|f| usize::from(f.first) >= max_sfb) {
+                *f = None;
+            }
+        }
+        out
     }
 
     /// The bits of its data after the flag, which [`crate::encoder::channel`] counts.
@@ -132,9 +147,9 @@ pub(crate) fn reach(
     (end > first + 1).then_some((first, end, length))
 }
 
-/// Finds and runs a filter over `lines` (one window's, the covered part), if one pays: gives it,
-/// with `length` and the lines replaced by what the prediction leaves.
-pub(crate) fn shape(lines: &mut [f32], length: u8, short: bool) -> Option<Filter> {
+/// Finds and runs a filter over `lines` (one window's, the covered part, from band `first`), if
+/// one pays: gives it, with `length` and the lines replaced by what the prediction leaves.
+pub(crate) fn shape(lines: &mut [f32], (first, length): (u8, u8), short: bool) -> Option<Filter> {
     let most = if short { SHORT_ORDER } else { MAX_ORDER };
     let order = most.min(lines.len() / 4);
     if order == 0 {
@@ -160,6 +175,7 @@ pub(crate) fn shape(lines: &mut [f32], length: u8, short: bool) -> Option<Filter
     }
     let mut filter = Filter {
         length,
+        first,
         order: 0,
         indexes: [0; MAX_ORDER],
     };

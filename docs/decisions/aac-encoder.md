@@ -43,8 +43,10 @@ this encoder's own:
   dB). The lines become what it leaves, each covered band's allowed noise scaled with its energy,
   so the decoder's filter shapes the noise in time like the signal, at the same ratio to each
   band's energy. Filters run up the lines, so the decoder, which stops them at max_sfb, filters
-  the same lines from the same start; mid and side are made from the filtered lines, as the
-  decoder undoes mid/side before TNS.
+  the same lines from the same start; a filter starting at or above the frame's max_sfb filters
+  nothing there and isn't written, so a frame whose bands all come out zero carries no filter
+  bits. Mid and side are made from the filtered lines, as the decoder undoes mid/side before
+  TNS.
 - **Mid/side** band by band where the perceptual entropy of mid and side, (L + R) / 2 and
   (L - R) / 2, each allowed half the lesser of the two channels' noise, is at most 10% above that
   of left and right (and 0.01 bit, so equal channels flag every band); the mask field says none,
