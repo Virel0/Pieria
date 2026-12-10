@@ -398,3 +398,70 @@ fn ends_a_display_set_without_an_end_segment_at_the_next_time() {
     // A later packet at the same time belongs to the same display set.
     assert!(at_time(&mut dvb, 3, &region(8, 2, &[])).unwrap().is_empty());
 }
+
+#[test]
+fn paints_an_object_placed_twice_as_one_placed_once() {
+    // A 4-bit region on the default CLUT; the object redefines the 2-to-4 map table, then has
+    // a line of 2-bit codes 1, 2, 3 and 1 and a line of 4-bit entries 9 and 10.
+    let region_body = vec![0, 0x07, 0, 8, 0, 4, 0x4B, 0, 0, 0];
+    let line = [
+        0x20,
+        0x1F,
+        0x5A,
+        0x10,
+        0b0110_1101,
+        0,
+        0xF0,
+        0x11,
+        0x9A,
+        0,
+        0xF0,
+    ];
+    let mut object = vec![0, 1, 0x01, 0, line.len() as u8, 0, 0];
+    object.extend_from_slice(&line);
+    let display_set = |places: &[(u8, u8)]| {
+        let mut body = region_body.clone();
+        for &(x, y) in places {
+            body.extend_from_slice(&[0, 1, 0, x, 0, y]);
+        }
+        [
+            page_showing(1),
+            segment(0x11, 1, &body),
+            segment(0x13, 1, &object),
+            segment(0x80, 1, &[]),
+        ]
+        .concat()
+    };
+    let once = at_time(
+        &mut Dvb::new(None, Limits::default()),
+        1,
+        &display_set(&[(0, 0)]),
+    )
+    .unwrap()[0]
+        .rects[0]
+        .pixels
+        .clone();
+    assert_eq!(once[..4], [0xF, 0x5, 0xA, 0xF]);
+    // The bottom field repeats the top: rows 1 and 3 copy rows 0 and 2.
+    assert_eq!(once[8..12], once[..4]);
+    assert_eq!(once[16..18], [0x9, 0xA]);
+    let twice = at_time(
+        &mut Dvb::new(None, Limits::default()),
+        1,
+        &display_set(&[(0, 0), (4, 2)]),
+    )
+    .unwrap()[0]
+        .rects[0]
+        .pixels
+        .clone();
+    // The first copy as before, the second 4 pixels in and 2 lines down, cut at the bottom.
+    for y in 0..4 {
+        assert_eq!(twice[y * 8..y * 8 + 4], once[y * 8..y * 8 + 4]);
+    }
+    for y in 0..2 {
+        assert_eq!(
+            twice[(y + 2) * 8 + 4..(y + 2) * 8 + 8],
+            once[y * 8..y * 8 + 4]
+        );
+    }
+}

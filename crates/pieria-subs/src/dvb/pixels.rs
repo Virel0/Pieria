@@ -7,6 +7,7 @@ use pieria_core::{Error, Limits};
 
 /// The map tables of clause 10, as an object data segment may redefine them: 2-bit codes onto
 /// a 4- and an 8-bit table, and 4-bit codes onto an 8-bit one.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Maps {
     two_to_four: [u8; 4],
     two_to_eight: [u8; 4],
@@ -48,55 +49,76 @@ impl Maps {
     }
 }
 
-/// One run of an object's pixels: where it starts in the object, how long it is, and the entry
-/// it takes in a region 2, 4 and 8 bits deep, the map tables of its moment applied.
+/// One run of an object's pixels: where it starts in the object, how long it is, its
+/// pseudo-colour and that colour's bits, and which of the object's map tables were in force.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Run {
-    x: usize,
-    y: usize,
-    len: usize,
-    entries: [u8; 3],
-}
-
-/// The index of a region depth among a run's entries.
-fn depth_index(depth: u8) -> usize {
-    match depth {
-        2 => 0,
-        4 => 1,
-        _ => 2,
-    }
+    x: u32,
+    y: u32,
+    len: u32,
+    code: u8,
+    bits: u8,
+    maps: u16,
 }
 
 /// An object decoded once, to be painted into every region that lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Drawing {
-    /// The runs of pixel code strings.
-    Runs(Vec<Run>),
+    /// The runs of pixel code strings, and the map tables they used, in the order the object
+    /// set them.
+    Runs(Vec<Run>, Vec<Maps>),
     /// A progressive object's 8-bit entries, row by row.
     Bitmap { width: usize, codes: Vec<u8> },
 }
 
-/// Collects the runs of an object's pixel code strings, up to `cap` of them.
+/// Where decoded pixel code strings go: straight into a region, for an object placed once, or
+/// into a [`Recorder`], for one placed several times.
+pub(super) trait Sink {
+    /// Takes `len` pixels from (`x`, `y`) in the object of `code`, a `bits`-bit pseudo-colour,
+    /// under the map tables `maps`.
+    fn run(&mut self, maps: &Maps, x: usize, y: usize, len: usize, code: u8, bits: u8);
+
+    /// Notes that the object's data has changed the map tables to `maps`.
+    fn tables(&mut self, maps: &Maps);
+}
+
+/// Collects the runs of an object's pixel code strings, up to `cap` of them, with each map
+/// table set the object's data puts in force.
 pub(super) struct Recorder {
     pub runs: Vec<Run>,
+    pub maps: Vec<Maps>,
     pub cap: usize,
-    /// Whether runs past the cap were left out.
+    /// Whether runs past the cap, or more map table sets than a run can name, were left out.
     pub overflowed: bool,
 }
 
-impl Recorder {
-    /// Records `run` pixels from (`x`, `y`) in the object of `code`, a `bits`-bit pseudo-colour.
-    fn run(&mut self, maps: &Maps, x: usize, y: usize, run: usize, code: u8, bits: u8) {
+impl Sink for Recorder {
+    fn tables(&mut self, maps: &Maps) {
+        self.maps.push(maps.clone());
+    }
+
+    /// Records the run under the map tables last put in force.
+    fn run(&mut self, _: &Maps, x: usize, y: usize, run: usize, code: u8, bits: u8) {
+        let (Ok(x), Ok(y), Ok(len), Ok(index)) = (
+            u32::try_from(x),
+            u32::try_from(y),
+            u32::try_from(run),
+            u16::try_from(self.maps.len().saturating_sub(1)),
+        ) else {
+            self.overflowed = true;
+            return;
+        };
         if self.runs.len() >= self.cap {
             self.overflowed = true;
             return;
         }
-        let entries = [2, 4, 8].map(|depth| maps.entry(code, bits, depth));
         self.runs.push(Run {
             x,
             y,
-            len: run,
-            entries,
+            len,
+            code,
+            bits,
+            maps: index,
         });
     }
 }
@@ -136,23 +158,35 @@ impl Target<'_> {
     }
 }
 
+impl Sink for Target<'_> {
+    fn tables(&mut self, _: &Maps) {}
+
+    fn run(&mut self, maps: &Maps, x: usize, y: usize, len: usize, code: u8, bits: u8) {
+        let entry = maps.entry(code, bits, self.depth);
+        self.fill(x, y, len, entry);
+    }
+}
+
 impl Drawing {
     /// How many runs or rows painting it walks, besides the pixels it writes.
     pub(super) fn items(&self) -> usize {
         match self {
-            Self::Runs(runs) => runs.len(),
+            Self::Runs(runs, _) => runs.len(),
             Self::Bitmap { width, codes } => codes.len().checked_div(*width).unwrap_or(0),
         }
     }
 
     /// Paints it into a region.
     pub(super) fn paint(&self, target: &mut Target<'_>) {
-        let index = depth_index(target.depth);
         match self {
-            Self::Runs(runs) => {
+            Self::Runs(runs, maps) => {
                 for run in runs {
-                    let entry = run.entries.get(index).copied().unwrap_or(0);
-                    target.fill(run.x, run.y, run.len, entry);
+                    let Some(tables) = maps.get(usize::from(run.maps)) else {
+                        continue;
+                    };
+                    let entry = tables.entry(run.code, run.bits, target.depth);
+                    let [x, y, len] = [run.x, run.y, run.len].map(|v| v as usize);
+                    target.fill(x, y, len, entry);
                 }
             }
             Self::Bitmap { width, codes } => {
@@ -169,7 +203,7 @@ impl Drawing {
 
 /// Draws one field's pixel-data sub-blocks from `data`: lines `first`, `first + 2`… of the
 /// object. Map tables the data redefines stay in `maps` for the rest of the object.
-pub(super) fn field(target: &mut Recorder, maps: &mut Maps, data: &[u8], first: usize) {
+pub(super) fn field(target: &mut impl Sink, maps: &mut Maps, data: &[u8], first: usize) {
     let mut bits = BitReader::new(data);
     let (mut x, mut y) = (0_usize, first);
     while let Ok(kind) = bits.read_bits(8) {
@@ -190,6 +224,9 @@ pub(super) fn field(target: &mut Recorder, maps: &mut Maps, data: &[u8], first: 
         match drawn {
             Ok(next) => x = next,
             Err(_) => return,
+        }
+        if matches!(kind, 0x20..=0x22) {
+            target.tables(maps);
         }
         bits.align_to_byte();
     }
@@ -215,7 +252,7 @@ fn string(
     bits: &mut BitReader<'_>,
     depth: u8,
     next: impl Fn(&mut BitReader<'_>) -> Result<Code, Error>,
-    target: &mut Recorder,
+    target: &mut impl Sink,
     maps: &Maps,
     mut x: usize,
     y: usize,
@@ -304,7 +341,7 @@ fn four_bit(bits: &mut BitReader<'_>) -> Result<Code, Error> {
 fn eight_bit(
     bits: &mut BitReader<'_>,
     data: &[u8],
-    target: &mut Recorder,
+    target: &mut impl Sink,
     maps: &Maps,
     mut x: usize,
     y: usize,
