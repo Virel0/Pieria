@@ -1,0 +1,135 @@
+use super::*;
+use crate::encode::testing::{full, h264, low_power, settings};
+
+fn refusal(s: &Settings, caps: &Caps) -> String {
+    match plan(s, Codec::H264, caps, false) {
+        Err(EncodeError::Unsupported(why)) => why,
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+#[test]
+fn plans_1080p_as_whole_macroblocks_with_pieria_writing_the_headers() {
+    let plan = h264(1920, 1080);
+    assert_eq!(plan.coded_extent, [1920, 1088]);
+    assert_eq!(plan.level_idc, 40);
+    assert_eq!(plan.max_bitrate, 0, "constant QP has no peak");
+    assert_eq!((plan.log2_max_frame_num, plan.log2_max_poc_lsb), (6, 7));
+    // 8,160 macroblocks of at most 400 bytes, and 64 KiB of headroom.
+    assert_eq!(plan.coded_capacity, 3_329_536);
+    assert_eq!(plan.headers, Headers::Pieria);
+    assert_eq!(plan.packed_headers(), 0x7);
+    assert!(plan.low_power);
+    assert_eq!(plan.rate_control, rc::CQP);
+}
+
+#[test]
+fn leaves_the_headers_to_a_driver_without_packed_headers() {
+    let s = settings(1280, 720, RateControl::ConstantQp(30));
+    let plan = plan(&s, Codec::H264, &full(), false).unwrap();
+    assert_eq!(plan.headers, Headers::Driver);
+    assert_eq!(plan.packed_headers(), packed::NONE);
+    assert!(!plan.low_power);
+    let asked = super::plan(&s, Codec::H264, &low_power(), true).unwrap();
+    assert_eq!(asked.headers, Headers::Driver, "asked for the driver's");
+    let some = Caps {
+        packed_headers: packed::SEQUENCE | packed::PICTURE,
+        ..low_power()
+    };
+    let partial = super::plan(&s, Codec::H264, &some, false).unwrap();
+    assert_eq!(partial.headers, Headers::Driver, "slice headers missing");
+}
+
+#[test]
+fn peaks_vbr_at_twice_its_average_and_cbr_at_its_rate() {
+    let vbr = settings(1920, 1080, RateControl::Vbr(6_000_000));
+    let plan_vbr = plan(&vbr, Codec::H264, &full(), false).unwrap();
+    assert_eq!(plan_vbr.max_bitrate, 12_000_000);
+    assert_eq!(plan_vbr.rate_control, rc::VBR);
+    let cbr = settings(1920, 1080, RateControl::Cbr(6_000_000));
+    let plan_cbr = plan(&cbr, Codec::H264, &full(), false).unwrap();
+    assert_eq!(
+        (plan_cbr.max_bitrate, plan_cbr.rate_control),
+        (6_000_000, rc::CBR)
+    );
+    assert_eq!(plan_cbr.va_frame_rate(), Some(30 | 1 << 16));
+}
+
+#[test]
+fn refuses_rate_control_the_driver_lacks() {
+    let cbr = settings(1920, 1080, RateControl::Cbr(6_000_000));
+    assert_eq!(
+        refusal(&cbr, &low_power()),
+        "the driver doesn't offer cbr rate control"
+    );
+    let none = Caps {
+        rate_control: ATTRIB_NOT_SUPPORTED,
+        ..low_power()
+    };
+    let qp = settings(1920, 1080, RateControl::ConstantQp(20));
+    assert_eq!(
+        refusal(&qp, &none),
+        "the driver doesn't offer constant-qp rate control"
+    );
+}
+
+#[test]
+fn refuses_what_the_driver_says_it_cant_take() {
+    let big = settings(4098, 2160, RateControl::ConstantQp(20));
+    assert_eq!(
+        refusal(&big, &low_power()),
+        "a 4112x2160 picture is larger than the driver encodes"
+    );
+    let no_refs = Caps {
+        max_ref_frames: 3 << 16,
+        ..low_power()
+    };
+    assert!(refusal(&h264(640, 360).settings, &no_refs).contains("reference"));
+    let no_420 = Caps {
+        rt_formats: rt_format::YUV444,
+        ..low_power()
+    };
+    assert!(refusal(&h264(640, 360).settings, &no_420).contains("4:2:0"));
+    let mut fine = h264(640, 360).settings;
+    fine.quality_level = 8;
+    assert_eq!(
+        refusal(&fine, &low_power()),
+        "quality level 8 is past the driver's 7"
+    );
+    fine.quality_level = 7;
+    assert!(plan(&fine, Codec::H264, &low_power(), false).is_ok());
+}
+
+#[test]
+fn reduces_frame_rates_to_the_16_bits_libva_takes() {
+    assert_eq!(va_frame_rate([60_000, 1_001]), Some(60_000 | 1_001 << 16));
+    assert_eq!(va_frame_rate([120_000, 2_002]), Some(60_000 | 1_001 << 16));
+    assert_eq!(va_frame_rate([100_000, 1]), None);
+    let odd = Settings {
+        frame_rate: [100_003, 3],
+        ..settings(640, 360, RateControl::Cbr(1_000_000))
+    };
+    assert!(refusal(&odd, &full()).contains("16 bits"));
+}
+
+#[test]
+fn refuses_settings_nothing_could_take() {
+    let odd = settings(641, 360, RateControl::ConstantQp(20));
+    assert!(matches!(
+        plan(&odd, Codec::H264, &full(), false),
+        Err(EncodeError::Invalid(_))
+    ));
+    let qp = settings(640, 360, RateControl::ConstantQp(52));
+    assert!(matches!(
+        plan(&qp, Codec::H264, &full(), false),
+        Err(EncodeError::Invalid(_))
+    ));
+    let none = Settings {
+        gop: 0,
+        ..settings(640, 360, RateControl::ConstantQp(20))
+    };
+    assert!(matches!(
+        plan(&none, Codec::H264, &full(), false),
+        Err(EncodeError::Invalid(_))
+    ));
+}

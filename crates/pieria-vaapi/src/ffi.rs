@@ -33,7 +33,10 @@
 //! driver may answer with a value this build has no name for.
 
 use std::ffi::{c_char, c_int, c_void};
-use std::mem::size_of;
+use std::mem::{offset_of, size_of};
+
+pub(crate) mod enc;
+pub(crate) mod enc_h264;
 
 #[cfg(not(target_pointer_width = "64"))]
 compile_error!("libva's structures are laid out here for 64-bit targets only");
@@ -101,6 +104,62 @@ pub(crate) struct ConfigAttrib {
     pub value: u32,
 }
 
+/// `VAGenericID`: configs, contexts, surfaces, buffers and images.
+pub(crate) type Id = u32;
+/// `VA_INVALID_ID` and `VA_INVALID_SURFACE`.
+pub(crate) const INVALID_ID: Id = 0xffff_ffff;
+/// `VA_PROGRESSIVE`, a `vaCreateContext` flag.
+pub(crate) const PROGRESSIVE: c_int = 0x1;
+
+/// `VABufferType` values.
+pub(crate) mod buffer {
+    pub(crate) const PICTURE_PARAMETER: i32 = 0;
+    pub(crate) const IQ_MATRIX: i32 = 1;
+    pub(crate) const SLICE_PARAMETER: i32 = 4;
+    pub(crate) const SLICE_DATA: i32 = 5;
+}
+
+/// `VA_SLICE_DATA_FLAG_ALL`: the whole slice is in the buffer.
+pub(crate) const SLICE_DATA_FLAG_ALL: u32 = 0;
+
+/// `VA_FOURCC_NV12` and `VA_FOURCC_P010`.
+pub(crate) const FOURCC_NV12: u32 = 0x3231_564e;
+pub(crate) const FOURCC_P010: u32 = 0x3031_3050;
+
+/// `VAImageFormat`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct ImageFormat {
+    pub fourcc: u32,
+    pub byte_order: u32,
+    pub bits_per_pixel: u32,
+    pub depth: u32,
+    pub red_mask: u32,
+    pub green_mask: u32,
+    pub blue_mask: u32,
+    pub alpha_mask: u32,
+    pub va_reserved: [u32; 4],
+}
+
+/// `VAImage`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Image {
+    pub image_id: Id,
+    pub format: ImageFormat,
+    pub buf: Id,
+    pub width: u16,
+    pub height: u16,
+    pub data_size: u32,
+    pub num_planes: u32,
+    pub pitches: [u32; 3],
+    pub offsets: [u32; 3],
+    pub num_palette_entries: i32,
+    pub entry_bytes: i32,
+    pub component_order: [i8; 4],
+    pub va_reserved: [u32; 4],
+}
+
 /// `VAMessageCallback`.
 pub(crate) type MessageCallback = unsafe extern "C" fn(*mut c_void, *const c_char);
 
@@ -126,4 +185,52 @@ pub(crate) type QueryConfigEntrypoints =
 pub(crate) type GetConfigAttributes =
     unsafe extern "C" fn(Display, i32, i32, *mut ConfigAttrib, c_int) -> Status;
 
+/// `vaCreateConfig`.
+pub(crate) type CreateConfig =
+    unsafe extern "C" fn(Display, i32, i32, *mut ConfigAttrib, c_int, *mut Id) -> Status;
+/// `vaDestroyConfig`, `vaDestroyContext`, `vaDestroyBuffer`, `vaDestroyImage`,
+/// `vaSyncSurface` and `vaUnmapBuffer`: a display and one ID.
+pub(crate) type WithId = unsafe extern "C" fn(Display, Id) -> Status;
+/// `vaCreateSurfaces`.
+pub(crate) type CreateSurfaces =
+    unsafe extern "C" fn(Display, u32, u32, u32, *mut Id, u32, *mut c_void, u32) -> Status;
+/// `vaDestroySurfaces`.
+pub(crate) type DestroySurfaces = unsafe extern "C" fn(Display, *mut Id, c_int) -> Status;
+/// `vaCreateContext`.
+pub(crate) type CreateContext =
+    unsafe extern "C" fn(Display, Id, c_int, c_int, c_int, *mut Id, c_int, *mut Id) -> Status;
+/// `vaCreateBuffer`.
+pub(crate) type CreateBuffer =
+    unsafe extern "C" fn(Display, Id, i32, u32, u32, *mut c_void, *mut Id) -> Status;
+/// `vaMapBuffer`.
+pub(crate) type MapBuffer = unsafe extern "C" fn(Display, Id, *mut *mut c_void) -> Status;
+/// `vaBeginPicture`.
+pub(crate) type BeginPicture = unsafe extern "C" fn(Display, Id, Id) -> Status;
+/// `vaRenderPicture`.
+pub(crate) type RenderPicture = unsafe extern "C" fn(Display, Id, *mut Id, c_int) -> Status;
+/// `vaEndPicture`.
+pub(crate) type EndPicture = unsafe extern "C" fn(Display, Id) -> Status;
+/// `vaQueryImageFormats`.
+pub(crate) type QueryImageFormats =
+    unsafe extern "C" fn(Display, *mut ImageFormat, *mut c_int) -> Status;
+/// `vaCreateImage`.
+pub(crate) type CreateImage =
+    unsafe extern "C" fn(Display, *mut ImageFormat, c_int, c_int, *mut Image) -> Status;
+/// `vaDeriveImage`.
+pub(crate) type DeriveImage = unsafe extern "C" fn(Display, Id, *mut Image) -> Status;
+/// `vaGetImage`.
+pub(crate) type GetImage = unsafe extern "C" fn(Display, Id, c_int, c_int, u32, u32, Id) -> Status;
+/// `vaPutImage`.
+pub(crate) type PutImage =
+    unsafe extern "C" fn(Display, Id, Id, c_int, c_int, u32, u32, c_int, c_int, u32, u32) -> Status;
+
 const _: () = assert!(size_of::<ConfigAttrib>() == 8);
+const _: () = assert!(size_of::<ImageFormat>() == 48);
+const _: () = {
+    assert!(size_of::<Image>() == 120);
+    assert!(offset_of!(Image, buf) == 52);
+    assert!(offset_of!(Image, data_size) == 60);
+    assert!(offset_of!(Image, pitches) == 68);
+    assert!(offset_of!(Image, offsets) == 80);
+    assert!(offset_of!(Image, component_order) == 100);
+};

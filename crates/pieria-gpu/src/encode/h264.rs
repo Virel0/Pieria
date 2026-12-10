@@ -45,7 +45,7 @@ const HIGH_BITRATE_FACTOR: u64 = 1_250;
 /// `frame_rate` and a peak of `max_bitrate` bit/s (0 for none) fit: frame size, the frame's
 /// width and height (each at most the square root of eight times MaxFS, clause A.3.1),
 /// macroblocks per second and bitrate.
-pub(super) fn level(
+pub fn level(
     coded: [u32; 2],
     frame_rate: [u32; 2],
     max_bitrate: u64,
@@ -77,7 +77,7 @@ pub(super) fn level(
 
 /// The smallest of 4 to 16 whose power of two is more than `count`, for `frame_num` and
 /// picture order count fields that don't wrap within a segment.
-pub(super) fn log2_at_least(count: u64) -> u8 {
+pub fn log2_at_least(count: u64) -> u8 {
     (4u8..16).find(|&bits| count < 1 << bits).unwrap_or(16)
 }
 

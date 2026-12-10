@@ -1,0 +1,206 @@
+//! The encoding loop, over any [`Hardware`]: pictures in, a segment of Annex B out, each
+//! segment led by the parameter sets. The loop holds no `unsafe`; libva is one [`Hardware`],
+//! and tests give others.
+
+use std::collections::VecDeque;
+use std::io::Write;
+
+use pieria_core::Limits;
+use pieria_gpu::encode::{SegmentStats, check_picture, parameter_sets as check_sets, picture};
+use pieria_headers::nal::annex_b;
+
+use super::error::EncodeError;
+use super::h264::Targets;
+use super::params::{Param, parameter_sets, picture_params};
+use super::plan::{Headers, Plan};
+use crate::ffi::Id;
+
+/// What the encoding loop asks of a VA-API encoder. Pictures go into numbered slots, from 0 to
+/// [`Hardware::slots`] less one, each with its own source surface and coded buffer; a slot is
+/// busy from [`Hardware::upload`] until [`Hardware::read`] has read its bitstream.
+pub(crate) trait Hardware {
+    /// How many pictures may be in flight.
+    fn slots(&self) -> usize;
+    /// The surface reconstructed pictures go to: 0 or 1, used in turn.
+    fn reconstructed(&self, index: u8) -> Id;
+    /// The coded buffer of `slot`.
+    fn coded(&self, slot: usize) -> Id;
+    /// Copies a picture of the planned size, NV12, into `slot`'s source surface, padded to the
+    /// coded size.
+    fn upload(&mut self, slot: usize, picture: &[u8]) -> Result<(), EncodeError>;
+    /// Encodes the picture in `slot` with `params`.
+    fn encode(&mut self, slot: usize, params: &[Param]) -> Result<(), EncodeError>;
+    /// Waits for `slot`'s picture and appends its bitstream to `out`, refusing one past `max`
+    /// bytes.
+    fn read(&mut self, slot: usize, out: &mut Vec<u8>, max: usize) -> Result<(), EncodeError>;
+}
+
+/// Encodes on `H`, a segment at a time.
+pub(crate) struct Encoding<H> {
+    hardware: H,
+    plan: Plan,
+    /// The picture being read in.
+    frame: Vec<u8>,
+    /// The parameter sets every segment starts with: Pieria's, or the driver's once read.
+    parameter_sets: Vec<u8>,
+    /// Whether `parameter_sets` are the driver's.
+    from_driver: bool,
+    segments: u64,
+    /// Whether a segment failed: pictures may be lost, so the stream can't go on.
+    failed: bool,
+}
+
+/// NAL unit types of H.264's parameter sets.
+const SPS: u8 = 7;
+const PPS: u8 = 8;
+
+impl<H: Hardware> Encoding<H> {
+    /// Starts encoding `plan` on `hardware`.
+    pub(crate) fn new(hardware: H, plan: Plan, limits: &Limits) -> Result<Self, EncodeError> {
+        let [width, height] = [plan.settings.width, plan.settings.height].map(u64::from);
+        let bytes = width * height * 3 / 2 * u64::from(plan.codec.sample_bytes());
+        let frame = vec![0; limits.allocation(bytes, 0)?];
+        Ok(Self {
+            hardware,
+            frame,
+            parameter_sets: parameter_sets(&plan),
+            plan,
+            from_driver: false,
+            segments: 0,
+            failed: false,
+        })
+    }
+
+    /// The plan carried out.
+    pub(crate) fn plan(&self) -> &Plan {
+        &self.plan
+    }
+
+    /// The parameter sets every segment starts with, once known.
+    pub(crate) fn parameter_sets(&self) -> &[u8] {
+        &self.parameter_sets
+    }
+
+    /// Encodes one segment of up to the planned number of pictures, each read by `next`, and
+    /// writes it to `out`. After a failure, every later call fails.
+    pub(crate) fn encode_segment(
+        &mut self,
+        next: &mut dyn FnMut(&mut [u8]) -> std::io::Result<bool>,
+        out: &mut dyn Write,
+    ) -> Result<SegmentStats, EncodeError> {
+        if self.failed {
+            return Err(EncodeError::Invalid(
+                "the encoder stopped at an earlier failure",
+            ));
+        }
+        let result = self.segment(next, out);
+        self.failed = result.is_err();
+        result
+    }
+
+    fn segment(
+        &mut self,
+        next: &mut dyn FnMut(&mut [u8]) -> std::io::Result<bool>,
+        out: &mut dyn Write,
+    ) -> Result<SegmentStats, EncodeError> {
+        let slots = self.hardware.slots().max(1);
+        let mut pending = VecDeque::with_capacity(slots);
+        let mut stats = SegmentStats::default();
+        for position in 0..self.plan.settings.gop {
+            if pending.len() == slots {
+                self.take(&mut pending, out, &mut stats)?;
+            }
+            if !next(&mut self.frame).map_err(|e| EncodeError::Input(e.kind()))? {
+                break;
+            }
+            let slot = usize::try_from(position).unwrap_or(0) % slots;
+            let pic = picture(position, self.segments, self.plan.log2_max_frame_num);
+            let h = &self.hardware;
+            let targets = Targets {
+                reconstructed: h.reconstructed(pic.setup_slot),
+                reference: pic.reference_slot.map(|s| h.reconstructed(s)),
+                coded: h.coded(slot),
+            };
+            self.hardware.upload(slot, &self.frame)?;
+            let params = picture_params(&self.plan, &pic, &targets);
+            self.hardware.encode(slot, &params)?;
+            pending.push_back((slot, pic.idr));
+        }
+        while !pending.is_empty() {
+            self.take(&mut pending, out, &mut stats)?;
+        }
+        if stats.pictures > 0 {
+            self.segments += 1;
+        }
+        Ok(stats)
+    }
+
+    /// Reads the oldest picture in flight, checks it and writes it, after the parameter sets
+    /// where it starts the segment and doesn't carry them itself.
+    fn take(
+        &mut self,
+        pending: &mut VecDeque<(usize, bool)>,
+        out: &mut dyn Write,
+        stats: &mut SegmentStats,
+    ) -> Result<(), EncodeError> {
+        let Some((slot, idr)) = pending.pop_front() else {
+            return Ok(());
+        };
+        let mut data = Vec::new();
+        let max = usize::try_from(self.plan.coded_capacity).unwrap_or(usize::MAX);
+        self.hardware.read(slot, &mut data, max)?;
+        check_picture(&data, idr).map_err(output)?;
+        let led = idr && !self.carried_sets(&data)?;
+        let lead: &[u8] = if led { &self.parameter_sets } else { &[] };
+        let mut write = |bytes: &[u8]| {
+            out.write_all(bytes)
+                .map_err(|e| EncodeError::Write(e.kind()))
+        };
+        write(lead)?;
+        write(&data)?;
+        stats.pictures += 1;
+        stats.bytes += (lead.len() + data.len()) as u64;
+        Ok(())
+    }
+
+    /// Whether an IDR picture's bitstream carries the parameter sets itself. They must be the
+    /// ones Pieria wrote, or, where the driver writes the headers, describe the pictures asked
+    /// for, and then stay the same from segment to segment.
+    fn carried_sets(&mut self, data: &[u8]) -> Result<bool, EncodeError> {
+        let units: Vec<&[u8]> = annex_b(data)
+            .into_iter()
+            .filter(|u| matches!(u.first().map(|h| h & 0x1f), Some(SPS | PPS)))
+            .collect();
+        if units.is_empty() {
+            return Ok(false);
+        }
+        let carried: Vec<u8> = units
+            .iter()
+            .flat_map(|u| [&[0u8, 0, 0, 1][..], u].concat())
+            .collect();
+        if self.plan.headers == Headers::Driver && !self.from_driver {
+            check_sets(&carried, &self.plan.settings).map_err(output)?;
+            self.parameter_sets = carried;
+            self.from_driver = true;
+            return Ok(true);
+        }
+        let known = annex_b(&self.parameter_sets);
+        if known != units {
+            return Err(EncodeError::Output(
+                "parameter sets other than the stream's",
+            ));
+        }
+        Ok(true)
+    }
+}
+
+/// The Vulkan encoder's checks on a bitstream, as this encoder's errors.
+fn output(e: pieria_gpu::encode::EncodeError) -> EncodeError {
+    match e {
+        pieria_gpu::encode::EncodeError::Output(what) => EncodeError::Output(what),
+        _ => EncodeError::Output("a picture that can't be read"),
+    }
+}
+
+#[cfg(test)]
+mod tests;
