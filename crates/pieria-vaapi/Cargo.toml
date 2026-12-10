@@ -1,0 +1,24 @@
+[package]
+name = "pieria-vaapi"
+description = "Video decoding on AMD and Intel GPUs through VA-API, loaded from the system at run time."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Loads libva at run time (docs/decisions/gpu-vaapi.md); already in the build through ash and
+# pieria-nvenc.
+libloading = "=0.8.9"
+pieria-core = { path = "../pieria-core" }
+serde = { version = "=1.0.230", features = ["derive"], optional = true }
+
+[features]
+# Serialize and Deserialize on the report's types, for the command line's JSON and for hosts
+# that read it.
+serde = ["dep:serde"]
+
+[lints]
+workspace = true

@@ -224,6 +224,7 @@ dependencies = [
  "pieria-resample",
  "pieria-silence",
  "pieria-subs",
+ "pieria-vaapi",
  "serde",
  "serde_json",
 ]
@@ -450,6 +451,15 @@ dependencies = [
  "pieria-core",
  "pieria-headers",
  "pieria-mp4",
+]
+
+[[package]]
+name = "pieria-vaapi"
+version = "0.0.0"
+dependencies = [
+ "libloading",
+ "pieria-core",
+ "serde",
 ]
 
 [[package]]
