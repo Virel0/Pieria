@@ -7,6 +7,7 @@ use super::codes::{book, scale_bits, write_scale};
 use super::mdct::SHORT;
 use super::quantize::Quantized;
 use super::sections::{self, KEPT_ZEROS, Work, choose};
+use super::tns::Shaping;
 use super::writer::Writer;
 use crate::ics::Info;
 use crate::tables::UNIT_SCALE_FACTOR;
@@ -23,6 +24,8 @@ pub(crate) struct Coded {
     /// Each band's book and scale factor, in the bands' order.
     pub(crate) books: Vec<u8>,
     pub(crate) scale_factors: Vec<i32>,
+    /// Its temporal noise shaping.
+    pub(crate) tns: Shaping,
     /// The bits of its stream but ics_info.
     pub(crate) bits: u32,
 }
@@ -57,6 +60,7 @@ pub(crate) fn code(
         global_gain: SILENT_GAIN,
         books: vec![0; bands.len()],
         scale_factors: vec![0; bands.len()],
+        tns: Shaping::default(),
         bits: 8 + 3,
     };
     let short = info.sequence == SHORT;
@@ -143,8 +147,10 @@ pub(crate) fn write(w: &mut Writer, coded: &Coded, bands: &[Band], q: &Quantized
         write_scale(w, sf - before);
         before = sf;
     }
-    // No pulses, no TNS, no gain control.
-    w.put(0, 3);
+    // No pulses, the TNS data, no gain control.
+    w.put(0, 1);
+    coded.tns.write(w, coded.info.sequence == SHORT);
+    w.put(0, 1);
     for (b, (&k, _)) in coded_bands() {
         if let (Some(book), Some(lines)) = (book(k), q.values.get(b.start..b.end)) {
             book.write(w, lines);

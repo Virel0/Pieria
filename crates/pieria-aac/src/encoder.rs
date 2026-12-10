@@ -24,6 +24,7 @@ mod psycho;
 mod quantize;
 mod sections;
 mod settings;
+mod tns;
 mod transient;
 mod writer;
 
@@ -182,6 +183,7 @@ impl Encoder {
         mut each: impl FnMut(&[u8]) -> Result<(), Error>,
     ) -> Result<Summary, Error> {
         let needed = (self.given + DELAY as u64).div_ceil(LINES as u64);
+        self.output.last(needed.saturating_sub(1));
         while self.output.frames() < needed {
             let frames = (needed - self.output.frames()).min(BATCH as u64) as usize;
             for pcm in &mut self.pcm {

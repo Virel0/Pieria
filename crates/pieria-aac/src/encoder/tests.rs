@@ -170,6 +170,29 @@ fn constant_bit_rates_keep_their_bits_and_average_ones_stay_under() {
 }
 
 #[test]
+fn average_bit_rates_spend_their_bits() {
+    // Steered towards a part-full buffer, frames take what the bit rate gives rather than
+    // leaving it to a full buffer that can't keep it: the stream ends short of its bits by less
+    // than half the buffer.
+    let x = signal(6 * 44_100, 44_100, 2);
+    for kbps in [64, 128, 192] {
+        let mut settings = Settings::new(44_100, 2);
+        settings.rate = Rate::Average(kbps * 1000);
+        let frames = encode(settings, &x, 4096, 1);
+        let bits: u64 = frames.iter().map(|f| 8 * f.len() as u64).sum();
+        let own: u64 = (0..frames.len() as u64)
+            .map(|i| u64::from(settings.frame_bits(i)))
+            .sum();
+        // All but what the buffer is steered to keep, and less than half of what it can.
+        let keep = u64::from(settings.most_bits() - settings.frame_bits(0));
+        assert!(
+            bits <= own && own - bits < keep / 2,
+            "{kbps}: {bits} {own} {keep}"
+        );
+    }
+}
+
+#[test]
 fn higher_bit_rates_and_qualities_sound_closer() {
     let x = signal(44_100, 44_100, 2);
     let mut last = 0.0;
@@ -384,4 +407,72 @@ fn a_block_whose_length_overflows_is_refused() {
         samples: &[0.0; 4],
     };
     assert!(encoder.push(&block, |_| Ok(())).is_err());
+}
+
+/// Decaying bursts of noise, a new one every `period` samples, each falling by e every `decay`:
+/// frames whose temporal noise shaping pays.
+fn bursts(len: usize, channels: usize, period: usize, decay: f32) -> Vec<f32> {
+    let mut x = 0x2468_ace1u32;
+    let mut out = vec![0.0f32; len * channels];
+    for c in 0..channels {
+        for n in 0..len {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            let noise = (x >> 8) as f32 / (1u32 << 24) as f32 - 0.5;
+            let at = (n + 211 * c) % period;
+            out[c * len + n] = 1.6 * noise * (-(at as f32) / decay).exp();
+        }
+    }
+    out
+}
+
+#[test]
+fn bursts_decode_with_their_noise_shaped() {
+    // The filters' data must go out with the lines they shaped: written without it, the decoder
+    // takes what the prediction left for the lines, and the SNR falls to 2.5 dB at 44.1 kHz and
+    // 3.9 dB at 8 kHz.
+    for (rate, kbps, period, decay, floor) in
+        [(44_100, 128, 3000, 60.0, 4.0), (8_000, 48, 1500, 40.0, 9.0)]
+    {
+        let mut settings = Settings::new(rate, 2);
+        settings.rate = Rate::Average(kbps * 1000);
+        let x = bursts(rate as usize * 2, 2, period, decay);
+        let snr = snr(&x, &decode(&settings, &encode(settings, &x, 4096, 1)));
+        assert!(snr > floor, "{rate}: {snr}");
+    }
+}
+
+#[test]
+fn starved_frames_carry_no_filter_above_their_bands() {
+    // 8 kbit/s at 96 kHz gives a frame 85 bits on average, and a short frame's filters can take
+    // 312. A filter the decoder stops at max_sfb before its first band filters nothing, so it
+    // isn't written; frames that fit their budget never take the buffer below empty. At 64
+    // kbit/s some frames keep their filters.
+    let x = bursts(96_000, 1, 1500, 40.0);
+    let rate = crate::ics::Rate::new(0).unwrap();
+    let mut filtered = [0; 2];
+    for (kbps, filtered) in [8, 64].into_iter().zip(&mut filtered) {
+        let mut settings = Settings::new(96_000, 1);
+        settings.rate = Rate::Constant(kbps * 1000);
+        let keep = i64::from(settings.most_bits()) - i64::from(settings.frame_bits(0));
+        let mut saved = 0i64;
+        for (i, f) in encode(settings, &x, 4096, 1).iter().enumerate() {
+            saved += i64::from(settings.frame_bits(i as u64)) - 8 * f.len() as i64;
+            assert!(saved >= 0, "{kbps}: frame {i} leaves {saved}");
+            saved = saved.min(keep);
+            let mut bits = Bits::new(f);
+            assert_eq!(bits.read(3).unwrap(), 0);
+            bits.read(4).unwrap();
+            let mut channel = crate::ics::Channel::default();
+            channel.read(&mut bits, &rate, None).unwrap();
+            let bands = channel.info.bands(&rate).len() - 1;
+            for start in channel.tns.starts(bands) {
+                let top = channel.info.max_sfb;
+                assert!(start < top, "{kbps}: frame {i}: {start} {top}");
+                *filtered += 1;
+            }
+        }
+    }
+    assert!(filtered[1] > 0, "{filtered:?}");
 }

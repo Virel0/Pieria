@@ -1,6 +1,7 @@
 //! Encodes any bytes as float PCM with `pieria-aac`'s encoder, at settings the first bytes choose
 //! (sample rate, channels, a constant or average bit rate or a quality, how the input is cut
-//! into blocks, how many threads, raw frames or ADTS), and decodes every frame with the crate's
+//! into blocks, how many threads, raw frames or ADTS, and whether the samples come in decaying
+//! bursts, which temporal noise shaping takes up), and decodes every frame with the crate's
 //! decoder: nothing panics, there are as many frames as the samples and the delay need, every
 //! frame fits the decoder's buffer and decodes to the settings' channels, the samples come out
 //! finite, several threads make the same frames as one, and a constant bit rate's frames add up
@@ -38,15 +39,25 @@ fuzz_target!(|data: &[u8]| {
     };
     let chunk = 1 + usize::from(c) * 37;
     let channels = usize::from(channels);
-    // Each sample from two bytes, now and then far past full scale or not a number.
+    let bursts = d / 3 % 2 == 1;
+    // Each sample from two bytes, now and then far past full scale or not a number; in bursts,
+    // under an envelope that falls to a tenth every 180 samples and rises again every 600.
     let samples: Vec<f32> = pcm
         .as_chunks::<2>()
         .0
         .iter()
-        .map(|&s| match i16::from_le_bytes(s) {
-            i16::MIN => f32::NAN,
-            i16::MAX => 1e9,
-            v => f32::from(v) / 32768.0,
+        .enumerate()
+        .map(|(i, &s)| {
+            let envelope = if bursts {
+                (-((i / channels % 600) as f32) / 80.0).exp()
+            } else {
+                1.0
+            };
+            match i16::from_le_bytes(s) {
+                i16::MIN => f32::NAN,
+                i16::MAX => 1e9,
+                v => envelope * f32::from(v) / 32768.0,
+            }
         })
         .collect();
     let len = samples.len() / channels;

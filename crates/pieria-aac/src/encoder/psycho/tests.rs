@@ -50,3 +50,22 @@ fn every_rate_has_its_bands() {
         assert!(m.long.ranges.len() <= MAX_BANDS && m.short.ranges.len() <= 16);
     }
 }
+
+#[test]
+fn a_tones_offset_is_the_same_low_and_high() {
+    // 44.1 kHz: band 20 is lines 132 to 144 (about 3 kHz), band 39 lines 640 to 672 (14 kHz):
+    // a tone in each, alone, keeps the same offset below its energy but for each band's spread
+    // and weight.
+    let m = model(4);
+    let offset = |line: usize, band: usize| {
+        let (mut energy, mut allowed) = ([0.0f32; MAX_BANDS], [0.0f32; MAX_BANDS]);
+        let mut lines = [0.0f32; 1024];
+        lines[line] = 1.0;
+        m.long.thresholds(&lines, &mut energy, &mut allowed);
+        let row = &m.long.spread[band];
+        db(energy[band]) - db(allowed[band]) + db(row[band] * m.long.weight[band])
+    };
+    let (low, high) = (offset(137, 20), offset(655, 39));
+    assert!((low - TONE_OFFSET as f32).abs() < 0.1, "{low}");
+    assert!((high - TONE_OFFSET as f32).abs() < 0.1, "{high}");
+}

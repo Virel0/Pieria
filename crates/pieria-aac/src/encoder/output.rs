@@ -1,7 +1,8 @@
 //! The bits each frame is given, and the frames as they go out. The decoder's buffer holds 6144
 //! bits a channel; a frame takes the bit rate's share and whatever earlier frames left in the
 //! buffer, up to all of it. A [`Planner`] gives each frame of a batch its target, in order, from
-//! the buffer the batch starts with and how hard each frame is against the ones before; the
+//! the buffer the batch starts with, how hard each frame is against the ones before, and how far
+//! the buffer is from the level it is steered to; the
 //! [`Output`] then counts what each frame really took and, for a constant bit rate, pads a frame
 //! with a fill element where the buffer would overflow.
 
@@ -12,7 +13,15 @@ use super::settings::{Rate, Settings};
 use super::writer::Writer;
 
 /// How strongly a frame's bits follow its perceptual entropy against the average.
-const FOLLOW: f32 = 0.5;
+const FOLLOW: f32 = 0.3;
+
+/// The share of the room for saved bits the buffer is steered to, and the share of the
+/// difference each frame's target takes. Frames come in a little under their targets, and the
+/// targets average a little under the bit rate's share (an average of ratios that follow the
+/// entropy at a power below 1); without steering the buffer fills, and what it can't keep is
+/// lost to an average rate or padded away at a constant one.
+const LEVEL: f32 = 0.3;
+const STEER: f32 = 0.1;
 
 /// The fill element's type.
 const FILL: u32 = 6;
@@ -66,10 +75,12 @@ impl Planner {
                     } else {
                         1.0
                     };
+                    let level = (LEVEL * (most - own) as f32) as i64;
+                    let steer = ((saved - level) as f32 * STEER) as i64;
                     // Bits the buffer can't keep are spent rather than lost.
                     let least = (room - (most - own)).max(0);
                     let target =
-                        ((own as f32 * ratio) as i64).clamp(least, room.max(least)) / 8 * 8;
+                        ((own as f32 * ratio) as i64 + steer).clamp(least, room.max(least)) / 8 * 8;
                     saved += own - target;
                     Budget {
                         target: target as u32,
@@ -92,6 +103,12 @@ pub(crate) struct Output {
     frames: u64,
     /// Bits saved in the decoder's buffer.
     saved: i64,
+    /// At a constant bit rate, the bits short of a byte that a full buffer couldn't keep and a
+    /// frame couldn't pad: they go out with the next frame's padding.
+    spare: i64,
+    /// The stream's last frame, once known: it pads the spare bits too where the buffer can give
+    /// the rest of a byte, so the stream holds the bit rate to the byte.
+    last: Option<u64>,
     /// Whether frames get ADTS headers.
     adts: bool,
     bytes: Vec<u8>,
@@ -103,6 +120,8 @@ impl Output {
             settings,
             frames: 0,
             saved: 0,
+            spare: 0,
+            last: None,
             adts,
             bytes: Vec::new(),
         }
@@ -118,6 +137,11 @@ impl Output {
         self.saved
     }
 
+    /// Marks frame `frame` (counted from 0) as the stream's last.
+    pub(crate) fn last(&mut self, frame: u64) {
+        self.last = Some(frame);
+    }
+
     /// Ends the raw data block `w` holds (its elements) with the end element, padded first with
     /// fill elements where a constant bit rate needs it, and hands it out with its ADTS header if
     /// the stream has them.
@@ -131,12 +155,21 @@ impl Output {
         let keep = i64::from(s.most_bits()) - own;
         let bytes = |bits: usize| (bits + END_BITS).div_ceil(8) as i64;
         let unpadded = bytes(w.len());
-        let over = self.saved + own - 8 * unpadded - keep;
-        if matches!(s.rate, Rate::Constant(_)) && over >= 8 {
-            fill(&mut w, (unpadded + over / 8) as usize);
+        let constant = matches!(s.rate, Rate::Constant(_));
+        let total = self.saved + own + self.spare;
+        let over = total - 8 * unpadded - keep;
+        if constant && over > 0 {
+            let mut up = w.clone();
+            fill(&mut up, (unpadded + (over + 7) / 8) as usize);
+            if self.last == Some(self.frames) && total >= 8 * bytes(up.len()) {
+                w = up;
+            } else if over >= 8 {
+                fill(&mut w, (unpadded + over / 8) as usize);
+            }
         }
-        let used = 8 * bytes(w.len());
-        self.saved = (self.saved + own - used).min(keep);
+        let left = total - 8 * bytes(w.len());
+        self.saved = left.min(keep);
+        self.spare = if constant { (left - keep).max(0) } else { 0 };
         w.put(END, END_BITS as u32);
         let raw = w.finish();
         self.bytes.clear();

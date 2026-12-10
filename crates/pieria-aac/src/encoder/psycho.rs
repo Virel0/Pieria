@@ -1,9 +1,9 @@
 //! The psychoacoustic model: how much noise each scale factor band can take unheard, from the
-//! frame's own transform lines. It is `pieria-mp3`'s encoder's model (`docs/decisions/mp3-encoder.md`)
-//! with the same constants, laid over AAC's bands: each band's energy spreads to its neighbours
-//! on the Bark scale (steeply downwards, gently upwards), the spread energy less an offset that
-//! is larger for tonal bands than for noisy ones gives the mask, and the threshold in quiet is
-//! its floor. Only the band edges and the transform's scale differ.
+//! frame's own transform lines. It began as `pieria-mp3`'s encoder's model
+//! (`docs/decisions/mp3-encoder.md`), laid over AAC's bands: each band's energy spreads to its
+//! neighbours on the Bark scale (steeply downwards, gently upwards), the spread energy less an
+//! offset that is larger for tonal bands than for noisy ones gives the mask, and the threshold in
+//! quiet is its floor. Its offsets are AAC's own, measured (`docs/decisions/aac-encoder.md`).
 
 use std::sync::OnceLock;
 
@@ -17,14 +17,14 @@ const UPWARD: f64 = -15.0;
 /// Masking spread to bands below the masker, dB per Bark.
 const DOWNWARD: f64 = -27.0;
 /// The mask's offset below the spread energy for noise, dB.
-const NOISE_OFFSET: f64 = 6.0;
+const NOISE_OFFSET: f64 = 3.0;
 /// The flatness of noise's lines, dB below 0, from which tonality is counted.
 const NOISE_FLATNESS: f32 = 5.0;
 /// Below this Bark, the noise offset grows to `LOW_OFFSET` at 0.
 const LOW_BARK: f64 = 12.0;
-const LOW_OFFSET: f64 = 24.0;
-/// For a tone, the offset is this plus the band's Bark.
-const TONE_OFFSET: f64 = 14.5;
+const LOW_OFFSET: f64 = 18.0;
+/// The offset for a tone, dB, at every Bark.
+const TONE_OFFSET: f64 = 14.0;
 /// The level a full-scale sine is taken to play at, dB SPL, to place the threshold in quiet.
 const FULL_SCALE_SPL: f64 = 96.0;
 /// The lines' energy for a full-scale sine in a long frame: 1, as the transform's lines are
@@ -54,6 +54,11 @@ pub(crate) struct BandSet {
 pub(crate) struct Model {
     pub(crate) long: BandSet,
     pub(crate) short: BandSet,
+    /// The sample rate, hertz.
+    pub(crate) rate: f64,
+    /// The bands a TNS filter can reach in a long and in a short window
+    /// (`docs/observations/aac-tables.md`, "Where a filter reaches").
+    pub(crate) tns_reach: (usize, usize),
 }
 
 /// The sample rate of each rate index.
@@ -175,7 +180,7 @@ impl BandSet {
             let z = f64::from(self.bark.get(b).copied().unwrap_or(0.0));
             let t = f64::from(tonal.get(b).copied().unwrap_or(0.0));
             let noise = NOISE_OFFSET + (LOW_OFFSET - NOISE_OFFSET) * (1.0 - z / LOW_BARK).max(0.0);
-            let offset = t * (TONE_OFFSET + z) + (1.0 - t) * noise;
+            let offset = t * TONE_OFFSET + (1.0 - t) * noise;
             let w = self.weight.get(b).copied().unwrap_or(1.0);
             let q = self.quiet.get(b).copied().unwrap_or(0.0);
             *a = (spread * w * 10f64.powf(-offset / 10.0) as f32).max(q);
@@ -196,9 +201,12 @@ impl Model {
             .copied()
             .flatten()
             .unwrap_or_default();
+        let reach = |table: &[u8; 13]| usize::from(table.get(index).copied().unwrap_or(0));
         Self {
             long: BandSet::new(ranges(long), 1024, rate, FULL_SCALE_LONG),
             short: BandSet::new(ranges(short), 128, rate, FULL_SCALE_SHORT),
+            rate,
+            tns_reach: (reach(&tables::TNS_LONG), reach(&tables::TNS_SHORT)),
         }
     }
 }

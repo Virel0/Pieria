@@ -30,7 +30,7 @@ const COARSEST: i32 = 255 - UNIT_SCALE_FACTOR;
 const STEP: i32 = 60;
 
 /// How much faster than the lowest band's the highest band's offset grows when bits are short.
-const TILT: f32 = 1.0;
+const TILT: f32 = 0.5;
 
 /// How far below its energy a band whose allowed noise is above it is measured, dB.
 const MEASURED_BELOW: f32 = 9.0;

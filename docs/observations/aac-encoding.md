@@ -76,6 +76,40 @@ next three one of 269 bytes (the most one holds) then one of 93, 93 and 92. Ever
 fill element's bytes was zero, so each starts with the extension type 0, which isn't SBR data.
 ffmpeg's encoder at the same rate wrote 13-byte frames of silence without padding.
 
+## AudioToolbox's tools
+
+AudioToolbox's streams (`-c:a aac_at -b:a K`, 8 s stereo at 44.1 kHz, through MP4 and copied out
+to ADTS) read back with Pieria's decoder, which counted each channel's window sequence and shape,
+its bands' books and its TNS filters, and each pair's M/S flags. Twelve signals: the five of
+`aac-encoder.md` and seven more like music (a piano, a pad of detuned sawtooth voices, a sung
+line, plucked guitar chords, a drum kit, a mix of them, speech-like syllables). Shares are of
+channels' frames (window shape, short windows, TNS), or of coded bands (M/S); intensity bands are
+counted in the second channel of each pair, out of about 13,500 a stream at 64 kbit/s.
+
+| kbit/s | Sine window | Short windows | TNS | M/S bands | Intensity bands | Noise bands |
+|---|---|---|---|---|---|---|
+| 64 | none | 0 to 26% | 0.6 to 35% | 15 to 100% | 0 to 11,345 | none |
+| 128 | all but tones (1%), music (67%) and the band (43%) | 0 to 31% | 0.4 to 48% | 23 to 99% | 0 to 12,808 | none |
+| 256 | as at 128 | as at 128 | as at 128 | 56 to 98% | 0 to 2,287 | none |
+
+- **Window shape** follows the bit rate and the signal: the Kaiser-Bessel-derived window in every
+  frame at 64 kbit/s; from 128, the sine window, but for the tones and some of the frames of the
+  two signals of decaying harmonic notes.
+- **Short windows**: most on the noise bursts (26 to 31% of frames) and the drums (15 to 24%),
+  none on the pad. On the piano, 11% from 128 kbit/s against Pieria's 3.5%.
+- **TNS**: on the band signal (35 to 48% of frames), the sung line and the speech (21 to 28%) and
+  the noise bursts (22 to 23%), the drums (6 to 9%); on the rest 4% or less. Every filter ran down the lines. In long
+  windows they covered 37 bands of 49 (from 1.2 kHz) or 30, at orders 2 to 11; in short windows
+  10 bands of 14 (from 2.8 kHz), at orders 2 to 7.
+- **Intensity stereo** on most signals at 64 and 128 kbit/s (11,345 bands on the piano at 64,
+  12,808 on the pink noise at 128), less at 256, never on the pad or the noise bursts.
+- **Noise bands** (perceptual noise substitution) in none of the 36 streams.
+- **Coded bands**: the long frames' max_sfb was 39 of 49 at 64 kbit/s (bands up to 13.8 kHz,
+  though the level falls 6 dB by 11.6 kHz, as "Bandwidth" shows), 48 at 128 (up to 20.0 kHz) and
+  49 at 256.
+- **Bits**: on the piano at 96 kbit/s a frame's sections took 95 bits, its scale factors 284 and
+  its values 1,751, where Pieria's took 239, 273 and 1,613.
+
 ## Temporal noise shaping
 
 ffmpeg's encoder can turn its TNS off (`-aac_tns 0`). On 8 s of noise bursts over quiet pink
