@@ -81,3 +81,23 @@ answers whether the hardware handles a chroma format and bit depth, not whether 
 allows it: Pieria has to check a stream's profile against its chroma format and bit depth
 itself, and treat a profile as usable only when a picture format for its chroma format is also
 offered.
+
+## Instances per process, and tests in parallel
+
+Run on the NVIDIA GPU (driver 580.196.07) beside the AMD integrated GPU and llvmpipe:
+
+- **The 19th instance has no NVIDIA GPU.** A process that creates and destroys Vulkan instances
+  one after another sees the NVIDIA GPU in the first 18 (`vkEnumeratePhysicalDevices` lists it
+  with its 253 extensions) and not from the 19th on, which list only the AMD GPU and llvmpipe;
+  the process's open files stay at the same count (32 while NVIDIA is listed), so nothing
+  Pieria holds is left open. Whether a device was created in an instance makes no difference.
+  One command opens one instance, so this matters only to a process that opens many: the GPU
+  tests open one or more each, and run in another order than their names' (in parallel, or
+  shuffled), the tests after the 18th instance fail with "the device doesn't offer" the codec.
+  In name order the tests past it are the two that don't need the NVIDIA GPU.
+- **Tests in parallel could deadlock** when a device was destroyed on one thread while another
+  thread that had used Vulkan exited, which each test's own thread does when tests run in
+  parallel. Every Vulkan test now runs its body on one thread that lives as long as the test
+  process (`on_gpu_thread`): 40 rounds of the 9 GPU tests with 8 test threads finished without
+  a hang. Holding a lock wouldn't have been enough, since a test's thread exits after the test
+  has let it go. Run them with `--test-threads=1` still, to keep the name order above.

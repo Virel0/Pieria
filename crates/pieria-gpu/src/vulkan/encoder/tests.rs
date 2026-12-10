@@ -159,17 +159,19 @@ fn check_parameter_sets(encoder: &crate::H264Encoder<'_>) {
 #[test]
 #[ignore = "needs a GPU whose Vulkan driver encodes H.264"]
 fn opens_an_encoder_and_reads_back_its_parameter_sets() {
-    let settings = Settings {
-        width: 352,
-        height: 288,
-        frame_rate: [25, 1],
-        rate_control: RateControl::ConstantQp(30),
-        quality_level: 0,
-        gop: 5,
-    };
-    let gpu = crate::Gpu::open(&Limits::default()).unwrap();
-    let encoder = gpu.h264_encoder(None, &settings).unwrap();
-    check_parameter_sets(&encoder);
+    crate::vulkan::on_gpu_thread(|| {
+        let settings = Settings {
+            width: 352,
+            height: 288,
+            frame_rate: [25, 1],
+            rate_control: RateControl::ConstantQp(30),
+            quality_level: 0,
+            gop: 5,
+        };
+        let gpu = crate::Gpu::open(&Limits::default()).unwrap();
+        let encoder = gpu.h264_encoder(None, &settings).unwrap();
+        check_parameter_sets(&encoder);
+    });
 }
 
 /// Needs a GPU whose Vulkan driver encodes H.264, so CI skips it. Run it on such a machine:
@@ -178,35 +180,41 @@ fn opens_an_encoder_and_reads_back_its_parameter_sets() {
 #[test]
 #[ignore = "needs a GPU whose Vulkan driver encodes H.264"]
 fn encodes_closed_segments_at_constant_qp() {
-    two_segments(RateControl::ConstantQp(30));
+    crate::vulkan::on_gpu_thread(|| {
+        two_segments(RateControl::ConstantQp(30));
+    });
 }
 
 /// Needs a GPU whose driver offers CBR, as [`encodes_closed_segments_at_constant_qp`] says.
 #[test]
 #[ignore = "needs a GPU whose Vulkan driver encodes H.264 at a constant bitrate"]
 fn encodes_closed_segments_at_a_constant_bitrate() {
-    let out = two_segments(RateControl::Cbr(1_000_000));
-    assert!(
-        out.len() < 100_000,
-        "about 40 kB for 8 pictures at 1 Mbit/s"
-    );
+    crate::vulkan::on_gpu_thread(|| {
+        let out = two_segments(RateControl::Cbr(1_000_000));
+        assert!(
+            out.len() < 100_000,
+            "about 40 kB for 8 pictures at 1 Mbit/s"
+        );
+    });
 }
 
 /// Needs a GPU, as [`encodes_closed_segments_at_constant_qp`] says.
 #[test]
 #[ignore = "needs a GPU whose Vulkan driver encodes H.264"]
 fn refuses_a_picture_no_device_takes() {
-    let gpu = crate::Gpu::open(&Limits::default()).unwrap();
-    let settings = Settings {
-        width: 16_384,
-        height: 16_384,
-        frame_rate: [25, 1],
-        rate_control: RateControl::ConstantQp(30),
-        quality_level: 0,
-        gop: 5,
-    };
-    assert!(matches!(
-        gpu.h264_encoder(None, &settings),
-        Err(EncodeError::Unsupported(_))
-    ));
+    crate::vulkan::on_gpu_thread(|| {
+        let gpu = crate::Gpu::open(&Limits::default()).unwrap();
+        let settings = Settings {
+            width: 16_384,
+            height: 16_384,
+            frame_rate: [25, 1],
+            rate_control: RateControl::ConstantQp(30),
+            quality_level: 0,
+            gop: 5,
+        };
+        assert!(matches!(
+            gpu.h264_encoder(None, &settings),
+            Err(EncodeError::Unsupported(_))
+        ));
+    });
 }
