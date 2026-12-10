@@ -259,3 +259,49 @@ fn a_copy_from_a_later_keyframe_takes_the_audio_shown_from_it() {
     assert_eq!(video, [3, 4]);
     assert_eq!(copy(None).len(), 8);
 }
+
+#[test]
+fn hevc_frames_are_shown_in_the_order_ffmpegs_decoder_shows_them() {
+    for name in ["hevc-mp3.avi", "hevc-aac.avi"] {
+        let (packets, offsets, scale) = copy(name, None);
+        let video: Vec<&Packet> = packets.iter().filter(|p| p.role == Role::Video).collect();
+        // Decoded two frames earlier than stored: x265's streams may reorder two.
+        let window = 2;
+        assert!(video.windows(2).all(|w| w[0].dts < w[1].dts), "{name}");
+        assert!(video.iter().all(|p| p.pts >= p.dts), "{name}");
+        let mut by_pts = video.clone();
+        by_pts.sort_by_key(|p| p.pts);
+        let pts: Vec<i64> = by_pts.iter().map(|p| p.pts / scale).collect();
+        assert_eq!(pts, (0..video.len() as i64).collect::<Vec<_>>(), "{name}");
+        let order: Vec<u64> = by_pts
+            .iter()
+            .map(|p| offsets[&u64::try_from(p.dts / scale + window).unwrap()])
+            .collect();
+        assert_eq!(order, shown(name), "{name}");
+    }
+}
+
+#[test]
+fn an_hevc_copy_from_a_cra_keyframe_leaves_out_its_rasl_pictures() {
+    // hevc-mp3.avi's second keyframe, a CRA picture decoded fourth, is shown seventh (6 ticks
+    // of 1/25 s), after the three RASL pictures decoded after it, which a decoder starting at
+    // it can't decode: the copy from it leaves them out, and gives the full copy's frames from
+    // the keyframe on, shown at the same times. Its decode times start afresh, as a copy from
+    // a later keyframe's do for Matroska.
+    let (all, ..) = copy("hevc-mp3.avi", None);
+    let (later, ..) = copy("hevc-mp3.avi", Some(6));
+    let video = |p: &[Packet], from: i64| -> Vec<(i64, usize)> {
+        p.iter()
+            .filter(|p| p.role == Role::Video && p.pts >= from)
+            .map(|p| (p.pts, p.data.len()))
+            .collect()
+    };
+    let first = later.iter().find(|p| p.role == Role::Video).unwrap();
+    assert!(first.keyframe);
+    assert_eq!(first.pts, 6);
+    assert_eq!(video(&later, 0), video(&all, 6));
+    assert_eq!(video(&later, 0).len(), 6, "frames 7 to 12");
+    let decoded: Vec<&Packet> = later.iter().filter(|p| p.role == Role::Video).collect();
+    assert!(decoded.windows(2).all(|w| w[0].dts < w[1].dts));
+    assert!(decoded.iter().all(|p| p.pts >= p.dts));
+}

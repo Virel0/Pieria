@@ -1,24 +1,29 @@
 //! A remux's frames from an AVI file. AVI stores each stream's frames in decode order without
-//! presentation times, so H.264's come from its picture order counts ([`H264Order`]): a frame
-//! is shown at one of the stream's decode times, and decoded at the presentation time the
-//! frames held back put it at, as for Matroska ([`DecodeTimes`]), so none is shown before it's
-//! decoded. Other video is shown when it's decoded.
+//! presentation times, so H.264's and HEVC's come from their picture order counts
+//! ([`FrameOrder`]): a frame is shown at one of the stream's decode times, and decoded at the
+//! presentation time the frames held back put it at, as for Matroska ([`DecodeTimes`]), so none
+//! is shown before it's decoded. Other video is shown when it's decoded.
 //! Times are in each stream's ticks of `dwScale / dwRate` seconds, on a clock of `dwRate` ticks
 //! a second.
 
 use std::collections::VecDeque;
 use std::ops::ControlFlow;
 
-use pieria_avi::{Avi, Format, H264Order, Index, Stream, VideoCodec, each_chunk, video_codec};
+use pieria_avi::{Avi, Format, FrameOrder, Index, Stream, VideoCodec, each_chunk, video_codec};
 use pieria_core::{Error, Limits, Source};
-use pieria_headers::{config, nal};
+use pieria_headers::{config, hevc, nal};
 
 use super::{Packet, Role, Start, Wanted};
 use crate::{Clock, DecodeTimes};
 
-/// NAL unit types (table 7-1): the parameter sets.
+/// NAL unit types (H.264, table 7-1): the parameter sets.
 const SPS: u8 = 7;
 const PPS: u8 = 8;
+
+/// HEVC's NAL unit types (H.265, table 7-1): the parameter sets.
+const HEVC_VPS: u8 = 32;
+const HEVC_SPS: u8 = 33;
+const HEVC_PPS: u8 = 34;
 
 /// The stream with ID `id`: its place among the file's streams.
 pub(crate) fn stream(avi: &Avi, id: u64) -> Result<&Stream, Error> {
@@ -37,13 +42,24 @@ pub(crate) fn clock(avi: &Avi, id: u64) -> Result<Clock, Error> {
     Ok(Clock { timescale: s.rate })
 }
 
-/// Whether stream `id` is H.264.
-fn is_h264(s: &Stream) -> bool {
-    matches!(&s.format, Format::Video(b) if video_codec(b.compression) == VideoCodec::H264)
+/// The video codec of `s`, if it's video.
+fn codec(s: &Stream) -> Option<VideoCodec> {
+    match &s.format {
+        Format::Video(b) => Some(video_codec(b.compression)),
+        _ => None,
+    }
 }
 
-/// H.264 stream `id`'s parameter sets, as Annex B data: its setup data's, else its first
-/// keyframe's.
+/// The NAL unit type of a unit of `codec` whose first byte is `first`.
+fn unit_type(codec: VideoCodec, first: u8) -> u8 {
+    match codec {
+        VideoCodec::Hevc => (first >> 1) & 0x3F,
+        _ => first & 0x1F,
+    }
+}
+
+/// H.264 or HEVC stream `id`'s parameter sets, as Annex B data: its setup data's, else its
+/// first keyframe's, as [`pieria_avi::parameter_sets`] gives them to the keyframes listed too.
 pub(crate) fn parameter_sets<S: Source + ?Sized>(
     source: &S,
     avi: &Avi,
@@ -52,29 +68,26 @@ pub(crate) fn parameter_sets<S: Source + ?Sized>(
     limits: &Limits,
 ) -> Result<Vec<u8>, Error> {
     let s = stream(avi, id)?;
-    let Format::Video(b) = &s.format else {
+    if !matches!(s.format, Format::Video(_)) {
         return Err(unsupported("copying a stream that isn't video as video"));
-    };
-    let has = |data: &[u8], kind: u8| {
-        nal::annex_b(data)
-            .iter()
-            .any(|u| u.first().is_some_and(|h| h & 0x1F == kind))
-    };
-    if has(&b.extra, SPS) && has(&b.extra, PPS) {
-        return Ok(b.extra.clone());
     }
-    let entries = usize::try_from(id)
-        .ok()
-        .and_then(|i| index.streams.get(i))
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    match entries
+    let place = usize::try_from(id).map_err(|_| unsupported("a stream ID out of range"))?;
+    pieria_avi::parameter_sets(source, avi, index, place, limits)
+}
+
+/// The first unit of each type in `kinds` among the Annex B data `sets` of `codec`.
+fn first_units(codec: VideoCodec, sets: &[u8], kinds: &[u8]) -> Result<Vec<Vec<u8>>, Error> {
+    let units = nal::annex_b(sets);
+    kinds
         .iter()
-        .find(|e| e.size > 0 && e.keyframe != Some(false))
-    {
-        Some(e) => pieria_avi::read_chunk(source, e, limits),
-        None => Err(unsupported("H.264 without its parameter sets")),
-    }
+        .map(|&kind| {
+            units
+                .iter()
+                .find(|u| u.first().is_some_and(|&h| unit_type(codec, h) == kind))
+                .map(|u| u.to_vec())
+                .ok_or(unsupported("video without its parameter sets"))
+        })
+        .collect()
 }
 
 /// H.264 stream `id`'s configuration record, for samples of 4-byte lengths.
@@ -86,14 +99,48 @@ pub(crate) fn avc_config<S: Source + ?Sized>(
     limits: &Limits,
 ) -> Result<Vec<u8>, Error> {
     let sets = parameter_sets(source, avi, index, id, limits)?;
-    let units = nal::annex_b(&sets);
-    let first = |kind: u8| {
-        units
-            .iter()
-            .find(|u| u.first().is_some_and(|h| h & 0x1F == kind))
-            .ok_or(unsupported("H.264 without its parameter sets"))
+    let units = first_units(VideoCodec::H264, &sets, &[SPS, PPS])?;
+    let [sps, pps] = units.as_slice() else {
+        return Err(unsupported("H.264 without its parameter sets"));
     };
-    config::write_avc_config(first(SPS)?, first(PPS)?)
+    config::write_avc_config(sps, pps)
+}
+
+/// HEVC stream `id`'s configuration record, for samples of 4-byte lengths, from its setup data
+/// or first keyframe's parameter sets ([`hevc_record`]).
+pub(crate) fn hevc_config<S: Source + ?Sized>(
+    source: &S,
+    avi: &Avi,
+    index: &Index,
+    id: u64,
+    limits: &Limits,
+) -> Result<Vec<u8>, Error> {
+    hevc_record(&parameter_sets(source, avi, index, id, limits)?, limits)
+}
+
+/// An HEVC configuration record from the first picture parameter set among the Annex B data
+/// `sets`, the sequence parameter set it names, and the video parameter set that one names.
+fn hevc_record(sets: &[u8], limits: &Limits) -> Result<Vec<u8>, Error> {
+    let units = nal::annex_b(sets);
+    let of = |kind: u8| {
+        units.iter().filter(move |u| {
+            u.first()
+                .is_some_and(|&h| unit_type(VideoCodec::Hevc, h) == kind)
+        })
+    };
+    let missing = || unsupported("HEVC without its parameter sets");
+    let pps = of(HEVC_PPS).next().ok_or_else(missing)?;
+    let (_, sps_id) = hevc::picture_ids(pps)?;
+    let sps = of(HEVC_SPS)
+        .find(|u| hevc::sequence_id(u).ok() == Some(sps_id))
+        .ok_or_else(missing)?;
+    // `sps_video_parameter_set_id`: the first 4 bits after the header, which emulation
+    // prevention can't reach.
+    let vps_id = sps.get(2).map(|b| b >> 4);
+    let vps = of(HEVC_VPS)
+        .find(|u| hevc::video_id(u).ok() == vps_id)
+        .ok_or_else(missing)?;
+    config::write_hevc_config(vps, sps, pps, limits)
 }
 
 /// Annex B data as NAL units each after a 4-byte length, as MP4 and the MPEG-TS writer take
@@ -258,9 +305,10 @@ impl Held {
 }
 
 /// Calls `each` with every frame of `tracks`, from the file's start or from `start`, until the
-/// file ends or `each` says to stop; H.264 frames a few frames late, once their presentation
-/// times are known, in decode order. A copy from a keyframe leaves out frames shown before it,
-/// and takes the audio shown from the keyframe on, some of which may be stored before it.
+/// file ends or `each` says to stop; H.264 and HEVC frames a few frames late, once their
+/// presentation times are known, in decode order. A copy from a keyframe leaves out frames shown
+/// before it, and takes the audio shown from the keyframe on, some of which may be stored before
+/// it.
 pub(super) fn each<S: Source + ?Sized>(
     source: &S,
     avi: &Avi,
@@ -276,10 +324,13 @@ pub(super) fn each<S: Source + ?Sized>(
     let scale = |n: Option<usize>| n.and_then(|n| avi.streams.get(n)).map_or(1, |s| s.scale);
     let audio_scale = u64::from(scale(audio));
     let mut order = match (tracks.video, video.and_then(|n| avi.streams.get(n))) {
-        (Some(id), Some(s)) if is_h264(s) => Some(H264Order::new(
-            &parameter_sets(source, avi, index, id, limits)?,
-            *limits,
-        )),
+        (Some(id), Some(s)) => match codec(s) {
+            Some(c @ (VideoCodec::H264 | VideoCodec::Hevc)) => {
+                let sets = parameter_sets(source, avi, index, id, limits)?;
+                FrameOrder::new(c, &sets, *limits)
+            }
+            _ => None,
+        },
         _ => None,
     };
     let window = order.as_ref().map_or(0, |o| o.window() as u32);
@@ -339,7 +390,7 @@ pub(super) fn each<S: Source + ?Sized>(
     if stopped {
         return Ok(());
     }
-    let rest = order.as_mut().map(H264Order::finish).unwrap_or_default();
+    let rest = order.as_mut().map(FrameOrder::finish).unwrap_or_default();
     held.finish(rest, each).map(drop)
 }
 

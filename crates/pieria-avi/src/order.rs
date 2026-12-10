@@ -1,14 +1,15 @@
-//! When each frame of an H.264 stream is shown, for a container that stores only the order
-//! frames are decoded in, as AVI does: from each picture's order count (ITU-T H.264, clause
-//! 8.2.1), with the frames output as the decoded picture buffer's "bumping" puts them out
-//! (clause C.4.5.3).
+//! When each frame of an H.264 or HEVC stream is shown, for a container that stores only the
+//! order frames are decoded in, as AVI does: from each picture's order count (ITU-T H.264,
+//! clause 8.2.1; H.265, clause 8.3.1), with the frames output as the decoded picture buffer's
+//! "bumping" puts them out (H.264, clause C.4.5.3; H.265, C.5.2).
 //!
 //! A frame's presentation time is one of the stream's own decode times: the shown frames take
 //! the decode times in turn, the first shown the earliest. Frames are held until as many more
-//! have come as the stream may reorder (the sequence parameter set's `max_num_reorder_frames`,
-//! else its decoded picture buffer's size), then the one with the lowest order count goes out.
-//! An IDR picture, or one whose memory management resets the counts, first puts out every
-//! frame held.
+//! have come as the stream may reorder (H.264's `max_num_reorder_frames`, else its decoded
+//! picture buffer's size; HEVC's `sps_max_num_reorder_pics`), then the one with the lowest order
+//! count goes out. A picture that starts the counts afresh (H.264's IDR pictures and those whose
+//! memory management resets the counts, HEVC's IRAP pictures that start a coded video sequence)
+//! first puts out every frame held.
 
 use pieria_core::Limits;
 use pieria_headers::h264::{
@@ -16,6 +17,12 @@ use pieria_headers::h264::{
     picture_ids, slice_pps_id,
 };
 use pieria_headers::nal;
+
+use crate::VideoCodec;
+
+mod hevc;
+
+pub use hevc::HevcOrder;
 
 /// NAL unit types (table 7-1): slices, and the parameter sets.
 const SLICE: u8 = 1;
@@ -29,8 +36,9 @@ const PPS: u8 = 8;
 const SLICE_HEADER: usize = 12 * 1024;
 
 /// The NAL units of Annex B data up to its first slice and that slice's rest, found as needed,
-/// without searching the slice's data for the units after it.
-fn units(data: &[u8]) -> impl Iterator<Item = &[u8]> {
+/// without searching the slice's data for the units after it; `is_slice` tells a slice by its
+/// unit's first byte.
+fn units(data: &[u8], is_slice: fn(u8) -> bool) -> impl Iterator<Item = &[u8]> {
     let mut rest = data;
     std::iter::from_fn(move || {
         let start = rest
@@ -38,9 +46,7 @@ fn units(data: &[u8]) -> impl Iterator<Item = &[u8]> {
             .position(|w| w == [0, 0, 1])?
             .saturating_add(3);
         let unit = rest.get(start..)?;
-        let slice = unit
-            .first()
-            .is_some_and(|h| matches!(h & 0x1F, SLICE | IDR_SLICE));
+        let slice = unit.first().is_some_and(|&h| is_slice(h));
         let end = if slice {
             unit.len()
         } else {
@@ -55,18 +61,126 @@ fn units(data: &[u8]) -> impl Iterator<Item = &[u8]> {
     })
 }
 
-/// The most frames H.264's decoded picture buffer holds.
+/// The most frames H.264's and HEVC's decoded picture buffers hold.
 const MOST_FRAMES: usize = 16;
 
 /// A frame held until its presentation time is known.
 #[derive(Debug, Clone, Copy)]
 struct Held {
-    /// How many resets of the order counts came before it.
+    /// How many fresh starts of the order counts came before it.
     group: u64,
     /// Its order count.
     count: i64,
     /// Its decode time.
     decode: u64,
+}
+
+/// The frames held for their presentation times, and the decode times they may take: what
+/// H.264's and HEVC's orders share.
+#[derive(Debug, Default)]
+struct Reorder {
+    held: Vec<Held>,
+    /// The decode times of the frames held, which none has taken as its presentation time.
+    free: Vec<u64>,
+    group: u64,
+}
+
+impl Reorder {
+    /// Takes the frame decoded at `decode` with order count `count`, first putting out every
+    /// frame held if `fresh` (its picture starts the counts afresh), and gives the frames whose
+    /// presentation times are now known, as many held as `window` says may be.
+    fn push(&mut self, decode: u64, count: i64, fresh: bool, window: usize) -> Vec<(u64, u64)> {
+        let mut out = Vec::new();
+        if fresh {
+            self.drain(0, &mut out);
+            self.group = self.group.saturating_add(1);
+        }
+        self.held.push(Held {
+            group: self.group,
+            count,
+            decode,
+        });
+        self.free.push(decode);
+        self.drain(window, &mut out);
+        out
+    }
+
+    /// Gives the frames still held, at the stream's end.
+    fn finish(&mut self) -> Vec<(u64, u64)> {
+        let mut out = Vec::new();
+        self.drain(0, &mut out);
+        out
+    }
+
+    /// Puts out frames until `keep` are held: the lowest order count first, at the earliest
+    /// decode time no frame has taken yet.
+    fn drain(&mut self, keep: usize, out: &mut Vec<(u64, u64)>) {
+        while self.held.len() > keep {
+            let first = self
+                .held
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, h)| (h.group, h.count, h.decode))
+                .map(|(i, _)| i);
+            let earliest = self
+                .free
+                .iter()
+                .enumerate()
+                .min_by_key(|&(_, t)| *t)
+                .map(|(i, _)| i);
+            let (Some(i), Some(slot)) = (first, earliest) else {
+                return;
+            };
+            let frame = self.held.swap_remove(i);
+            out.push((frame.decode, self.free.swap_remove(slot)));
+        }
+    }
+}
+
+/// Works out an H.264 or HEVC stream's presentation times, a frame at a time in decode order.
+#[derive(Debug)]
+pub enum FrameOrder {
+    /// H.264's.
+    H264(H264Order),
+    /// HEVC's.
+    Hevc(HevcOrder),
+}
+
+impl FrameOrder {
+    /// The order for a stream of `codec` starting at a keyframe, with `setup` (Annex B data
+    /// holding parameter sets) read first; None for a codec whose frames are shown in decode
+    /// order.
+    pub fn new(codec: VideoCodec, setup: &[u8], limits: Limits) -> Option<Self> {
+        match codec {
+            VideoCodec::H264 => Some(Self::H264(H264Order::new(setup, limits))),
+            VideoCodec::Hevc => Some(Self::Hevc(HevcOrder::new(setup, limits))),
+            _ => None,
+        }
+    }
+
+    /// How many frames may come before a frame's presentation time is known.
+    pub fn window(&self) -> usize {
+        match self {
+            Self::H264(o) => o.window(),
+            Self::Hevc(o) => o.window(),
+        }
+    }
+
+    /// Takes the next frame in decode order, as [`H264Order::push`] and [`HevcOrder::push`] do.
+    pub fn push(&mut self, decode: u64, frame: &[u8]) -> Vec<(u64, u64)> {
+        match self {
+            Self::H264(o) => o.push(decode, frame),
+            Self::Hevc(o) => o.push(decode, frame),
+        }
+    }
+
+    /// Gives the frames still held, at the stream's end.
+    pub fn finish(&mut self) -> Vec<(u64, u64)> {
+        match self {
+            Self::H264(o) => o.finish(),
+            Self::Hevc(o) => o.finish(),
+        }
+    }
 }
 
 /// Works out an H.264 stream's presentation times, a frame at a time in decode order.
@@ -75,10 +189,7 @@ pub struct H264Order {
     sps: Vec<Sps>,
     pps: Vec<Pps>,
     counts: PicOrderCntState,
-    held: Vec<Held>,
-    /// The decode times of the frames held, which none has taken as its presentation time.
-    free: Vec<u64>,
-    group: u64,
+    reorder: Reorder,
     last_count: i64,
     limits: Limits,
 }
@@ -91,9 +202,7 @@ impl H264Order {
             sps: Vec::new(),
             pps: Vec::new(),
             counts: PicOrderCntState::new(),
-            held: Vec::new(),
-            free: Vec::new(),
-            group: 0,
+            reorder: Reorder::default(),
             last_count: 0,
             limits,
         };
@@ -122,7 +231,7 @@ impl H264Order {
     /// presentation time. A frame whose slice can't be read is shown where it's decoded.
     pub fn push(&mut self, decode: u64, frame: &[u8]) -> Vec<(u64, u64)> {
         let mut slice = None;
-        for unit in units(frame) {
+        for unit in units(frame, |h| matches!(h & 0x1F, SLICE | IDR_SLICE)) {
             match unit.first().map(|h| h & 0x1F) {
                 Some(SLICE | IDR_SLICE) => {
                     slice = unit.get(..SLICE_HEADER).or(Some(unit));
@@ -131,54 +240,17 @@ impl H264Order {
                 _ => self.parameter_set(unit),
             }
         }
-        let mut out = Vec::new();
         let (count, resets) = slice
             .and_then(|s| self.count(s))
             .unwrap_or((self.last_count, false));
-        if resets {
-            self.drain(0, &mut out);
-            self.group = self.group.saturating_add(1);
-        }
         self.last_count = count;
-        self.held.push(Held {
-            group: self.group,
-            count,
-            decode,
-        });
-        self.free.push(decode);
-        self.drain(self.window(), &mut out);
-        out
+        let window = self.window();
+        self.reorder.push(decode, count, resets, window)
     }
 
     /// Gives the frames still held, at the stream's end.
     pub fn finish(&mut self) -> Vec<(u64, u64)> {
-        let mut out = Vec::new();
-        self.drain(0, &mut out);
-        out
-    }
-
-    /// Puts out frames until `keep` are held: the lowest order count first, at the earliest
-    /// decode time no frame has taken yet.
-    fn drain(&mut self, keep: usize, out: &mut Vec<(u64, u64)>) {
-        while self.held.len() > keep {
-            let first = self
-                .held
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, h)| (h.group, h.count, h.decode))
-                .map(|(i, _)| i);
-            let earliest = self
-                .free
-                .iter()
-                .enumerate()
-                .min_by_key(|&(_, t)| *t)
-                .map(|(i, _)| i);
-            let (Some(i), Some(slot)) = (first, earliest) else {
-                return;
-            };
-            let frame = self.held.swap_remove(i);
-            out.push((frame.decode, self.free.swap_remove(slot)));
-        }
+        self.reorder.finish()
     }
 
     /// The order count of the picture the slice `unit` starts, and whether it starts afresh.

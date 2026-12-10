@@ -92,3 +92,45 @@ fn refuses_mpeg4_part_2() {
     assert_eq!(out.status.code(), Some(4));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn copies_files_whose_parameter_sets_come_only_with_the_first_keyframe() {
+    // The keyframes listed are where the copy puts them, so every segment they start is
+    // written: open-GOP H.264 at frames 0, 12 and 24, HEVC at frames 0 and 6, of 25 fps.
+    for (name, expected) in [
+        ("h264-first-sets.avi", "0,480000000,960000000"),
+        ("hevc-first-sets.avi", "0,240000000"),
+    ] {
+        let starts = starts(name);
+        assert_eq!(starts, expected, "{name}");
+        for format in ["ts", "fmp4"] {
+            let dir = std::env::temp_dir().join(format!(
+                "pieria-remux-avi-{}-{name}-{format}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            let out = pieria(&[
+                "remux".as_ref(),
+                file(name).as_os_str(),
+                dir.as_os_str(),
+                "--video".as_ref(),
+                "0".as_ref(),
+                "--starts".as_ref(),
+                starts.as_ref(),
+                "--format".as_ref(),
+                format.as_ref(),
+                "--offset-ms".as_ref(),
+                "10000".as_ref(),
+            ]);
+            assert!(
+                out.status.success(),
+                "{name}, {format}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let list = std::fs::read_to_string(dir.join("segments.m3u8")).unwrap();
+            let segments = expected.split(',').count();
+            assert_eq!(list.matches("#EXTINF").count(), segments, "{name}: {list}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}

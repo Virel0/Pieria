@@ -61,6 +61,41 @@ pub struct ProfileTierLevel {
     pub sub_layers: Vec<SubLayer>,
 }
 
+impl ProfileTierLevel {
+    /// The general profile, tier and level as the 12 bytes they take in the bitstream: the 88
+    /// bits of the profile and tier, then `general_level_idc`.
+    pub fn general_bytes(&self) -> [u8; 12] {
+        let g = &self.general;
+        let flags = [
+            g.progressive_source,
+            g.interlaced_source,
+            g.non_packed_constraint,
+            g.frame_only_constraint,
+        ]
+        .iter()
+        .fold(0u64, |bits, &f| (bits << 1) | u64::from(f));
+        let rest = (flags << 44) | ((g.constraint_bits & ((1 << 43) - 1)) << 1);
+        let [_, _, r0, r1, r2, r3, r4, r5] = (rest | u64::from(g.inbld_flag)).to_be_bytes();
+        let [c0, c1, c2, c3] = g.compatibility_flags.to_be_bytes();
+        let first =
+            (g.profile_space & 0x03) << 6 | u8::from(g.tier_flag) << 5 | (g.profile_idc & 0x1F);
+        [
+            first,
+            c0,
+            c1,
+            c2,
+            c3,
+            r0,
+            r1,
+            r2,
+            r3,
+            r4,
+            r5,
+            self.general_level_idc,
+        ]
+    }
+}
+
 /// Reads `profile_tier_level( 1, max_sub_layers_minus1 )`; `max_sub_layers_minus1` is at most 7,
 /// as a 3-bit field gives it.
 pub(crate) fn read(

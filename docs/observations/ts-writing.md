@@ -47,6 +47,7 @@ Streams in the map, with the stream ID of their PES packets:
 | Codec | Stream type | Descriptors | Stream ID |
 |---|---|---|---|
 | H.264 | 0x1B | none, even with a language set | 0xE0 |
+| HEVC | 0x24 | registration `HEVC` | 0xE0 |
 | AAC and HE-AAC | 0x0F | language | 0xC0 |
 | AC-3 | 0x81 | registration `AC-3`, then language | 0xBD |
 | E-AC-3 | 0x87 | registration `EAC3`, then language | 0xBD |
@@ -112,6 +113,61 @@ Every frame case observed:
 | SPS, PPS, IDR (`repeat-headers`) | yes | AUD, SPS, PPS, IDR (3-byte) |
 
 A frame with an SPS but no PPS before its IDR slice wasn't observed. The writer adds the record's parameter sets unless it has both.
+
+## HEVC access units
+
+Melete copies HEVC into fMP4 only, so its command line has no HEVC case for MPEG-TS. The
+observations used its H.264 command with HEVC's conversion in place of H.264's:
+`-bsf:v hevc_mp4toannexb,dump_extra=freq=keyframe`. Sources were x265 streams in Matroska,
+half a second of 64×48 or 256×128 at 25 fps with B-frames and a keyframe every 6 frames, an
+IDR picture then a CRA picture with its RASL pictures:
+- the slice alone in each keyframe, the parameter sets and an SEI message in the record;
+- the same sets repeated in each keyframe (x265's `repeat-headers`);
+- two slices per picture (`slices=2`);
+- x265's own access unit delimiters (`aud`), and delimiters added by ffmpeg's `hevc_metadata`
+  to the first and the second kind.
+
+In each PES packet:
+
+1. **An access unit delimiter,** `00 00 00 01 46 01 50` (type 35, `pic_type` 2), unless the
+   frame has one of its own anywhere.
+2. **For a keyframe, every unit of the record's arrays,** in their order (VPS, SPS, PPS, SEI
+   here), unless the frame's units start with exactly those bytes. IDR and CRA keyframes alike.
+3. **The frame's units,** with every unit of the record again in an IRAP picture (one with a
+   slice of types 16 to 23): before the frame's own first VPS, SPS or PPS ahead of that slice,
+   else right before the slice. Unlike H.264's, this happens whatever parameter sets the frame
+   has of its own. With two slices, once.
+   - **Where:** with `repeat-headers`, whose sets equal the record's, the order can't be told
+     from the bytes. Two x265 streams of different sizes joined into one Matroska file told it:
+     at the second stream's IDR picture ffmpeg wrote the delimiter, the record's (first
+     stream's) sets, then the frame's own, then the slice.
+   - **Start codes:** every unit, the first and the slices included, gets a 4-byte start code.
+
+| Frame's units | Keyframe | Written |
+|---|---|---|
+| IDR or CRA | yes | AUD, VPS, SPS, PPS, SEI, slice |
+| IDR, IDR | yes | AUD, VPS, SPS, PPS, SEI, IDR, IDR |
+| VPS, SPS, PPS, SEI, IDR | yes | AUD, VPS, SPS, PPS, SEI, VPS, SPS, PPS, SEI, IDR |
+| AUD, IDR or AUD, CRA | yes | VPS, SPS, PPS, SEI, AUD, VPS, SPS, PPS, SEI, slice |
+| AUD, VPS, SPS, PPS, SEI, IDR | yes | VPS, SPS, PPS, SEI, AUD, VPS, SPS, PPS, SEI, VPS, SPS, PPS, SEI, IDR |
+| a slice, or two | no | AUD, the slices |
+| AUD, slice | no | AUD, slice |
+
+ffmpeg's chunks of the joined file still put the first stream's sets before the second's in
+each of its keyframes: its own decoder then decoded only 20 of the second stream's 25 frames
+(45 of 50 in all), reporting missing references. So the writer departs from
+ffmpeg there: in a frame bringing a VPS, SPS or PPS of its own whose bytes differ from the
+record's set of the same kind and ID, that record set is left out, before the frame and inside
+it. Pieria's copy of the same frames from AVI then decoded all 50 frames, to the AVI file's
+MD5s. Frames with no sets of their own, or the record's very sets, are written as ffmpeg
+writes them.
+
+The program map lists HEVC with stream type 0x24 and a registration descriptor `HEVC`; the
+tables, times, clock references and packets are otherwise as for H.264. The check: a stream
+from x265 through ffmpeg's MPEG-TS muxer, which adds a delimiter to each frame and keeps the
+parameter sets in each keyframe, copied into Matroska and into AVI. Pieria's chunks of either
+equal ffmpeg's chunks of the Matroska file byte for byte, once its service description table's
+packets are taken out (`crates/pieria-cli/tests/remux_hevc.rs`).
 
 ## ADTS headers
 
