@@ -131,3 +131,10 @@ fn refuses_a_stream_the_file_doesnt_have() {
     );
     assert!(matches!(r, Err(Error::Invalid { .. })));
 }
+
+#[test]
+fn video_counts_a_frame_a_chunk_whatever_its_sample_size() {
+    let mut v = Timeline::new(&stream(StreamKind::Video, 1000, 0));
+    let placed: Vec<_> = [600, 300, 2000].map(|n| v.place(n)).into();
+    assert_eq!(placed, [Some((0, 1)), Some((1, 1)), Some((2, 1))]);
+}

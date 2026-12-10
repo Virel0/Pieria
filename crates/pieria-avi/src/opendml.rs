@@ -115,12 +115,13 @@ fn entry(base: u64, offset: u32, size: u32) -> Entry {
     }
 }
 
-/// The entries of the standard index chunk whose header is at `at`, at most `size` bytes of
-/// data as its super index entry says, added to `out` within `limits`.
+/// The entries of the standard index chunk whose header is at `at`, added to `out`, with
+/// `before` entries already held for other streams, all within `limits`.
 pub(crate) fn read_standard<S: Source + ?Sized>(
     source: &Buffered<'_, S>,
     at: u64,
     out: &mut Vec<Entry>,
+    before: u64,
     limits: &Limits,
 ) -> Result<(), Error> {
     let h = header(source, at)?;
@@ -141,7 +142,9 @@ pub(crate) fn read_standard<S: Source + ?Sized>(
             "a standard index with more entries than its chunk holds",
         ));
     }
-    let total = (out.len() as u64).saturating_add(u64::from(b.entries));
+    let total = (out.len() as u64)
+        .saturating_add(before)
+        .saturating_add(u64::from(b.entries));
     limits.elements(total, at)?;
     let mut pair = [0u8; 8];
     let first = h.data_at().saturating_add(HEADER_LEN as u64);
