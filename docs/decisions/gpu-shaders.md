@@ -54,8 +54,11 @@ added to Pieria's build: no shader compiler, no build script, no new crate.
 Why: The owner chose offline GLSL on 2026-12-10 over compiling at build time (naga as a
 build-dependency lacks specialization constants and has weaker subgroup support in its SPIR-V)
 and over compiling at run time or by hand. Committing the `.spv` keeps Pieria's build and
-dependencies as they are, and CI recompiling with the same tools and comparing bytes keeps the
-committed files honest. Copying each plane into an image of its own costs one copy on the GPU
+dependencies as they are, and recompiling with the same tools and comparing bytes keeps the
+committed files honest: `shaders/build.sh` with the pinned versions, then `git status` showing
+no change to them. For now that check is run by hand; a CI job that runs it on every change to
+the shaders is proposed in a pull request of its own, as workflow changes need the owner's
+approval. Copying each plane into an image of its own costs one copy on the GPU
 per picture but needs nothing of the decoder's images beyond copying, which every driver
 offers for them, where using a decoder's images as storage images would depend on each driver
 listing storage use for its video formats. Integer formats let the shader read and write code
