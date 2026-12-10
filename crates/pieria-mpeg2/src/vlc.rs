@@ -10,6 +10,9 @@ use crate::bits::Bits;
 /// The longest code any table holds, in bits.
 pub(crate) const MAX_LEN: u32 = 16;
 
+/// How many leading bits the table of short codes is indexed by.
+const SHORT: u32 = 10;
+
 /// One group of codes: those with the same number of leading zeros.
 #[derive(Debug, Clone, Copy, Default)]
 struct Group {
@@ -33,8 +36,8 @@ pub(crate) struct Vlc<T> {
     entries: Vec<Entry<T>>,
     /// The code of zeros alone, if the table has one.
     zeros: Option<Entry<T>>,
-    /// For each value of the next 8 bits, the code they hold whole, if they hold one: most
-    /// codes read are that short, and one lookup finds them.
+    /// For each value of the next [`SHORT`] bits, the code they hold whole, if they hold one:
+    /// most codes read are that short, and one lookup finds them.
     short: Vec<Entry<T>>,
 }
 
@@ -101,11 +104,14 @@ impl<T: Copy + Default> Vlc<T> {
             zeros,
             short: Vec::new(),
         };
-        vlc.short = (0..256u32)
-            .map(|byte| {
-                let (low, high) = (byte << 24, byte << 24 | 0x00FF_FFFF);
+        vlc.short = (0..1 << SHORT)
+            .map(|prefix: u32| {
+                let (low, high) = (
+                    prefix << (32 - SHORT),
+                    (prefix << (32 - SHORT)) | (u32::MAX >> SHORT),
+                );
                 match (vlc.long(low), vlc.long(high)) {
-                    (Some(a), Some(b)) if a.1 == b.1 && a.1 <= 8 => Entry {
+                    (Some(a), Some(b)) if a.1 == b.1 && a.1 <= SHORT => Entry {
                         value: a.0,
                         len: a.1 as u8,
                     },
@@ -126,7 +132,7 @@ impl<T: Copy + Default> Vlc<T> {
     /// The value and length of the code at the top of `window`, the next 32 bits.
     #[inline]
     pub(crate) fn lookup(&self, window: u32) -> Option<(T, u32)> {
-        if let Some(e) = self.short.get((window >> 24) as usize)
+        if let Some(e) = self.short.get((window >> (32 - SHORT)) as usize)
             && e.len > 0
         {
             return Some((e.value, u32::from(e.len)));

@@ -3,13 +3,14 @@
 //! (7.6.8), or put in its place in an intra macroblock.
 
 use crate::bits::Bits;
-use crate::block::{self, Corrupt, Dc, Setup};
+use crate::block::{self, Block, Corrupt, Dc, Setup};
 use crate::frame::{Out, Planes};
 use crate::headers::{ChromaFormat, PictureType};
 use crate::idct::idct;
 use crate::macroblock::{Ctx, Mb, State};
 use crate::motion::Motion;
-use crate::predict::{Target, View, predict};
+use crate::predict::{Target, View, predict, predict_pair};
+use crate::simd::{Dest, idct_add};
 use crate::tables::{BACKWARD, FORWARD, INTRA, QUANTISER_SCALE, SCAN};
 
 /// Forms the prediction of the macroblock at column `col` of row `row` into `out`.
@@ -21,15 +22,66 @@ pub(crate) fn prediction(
     out: &mut Out<'_>,
 ) -> Result<(), Corrupt> {
     let mut average = false;
+    let frame = ctx.p.frame() && mb.motion == Motion::Frame;
     for (s, flag) in [(0, FORWARD), (1, BACKWARD)] {
         if mb.kind & flag == 0 {
             continue;
         }
-        for plane in 0..3 {
-            one_plane(ctx, mb, s, plane, (col, row), out, average)?;
+        if frame {
+            frame_motion(ctx, mb, s, (col, row), out, average)?;
+        } else {
+            for plane in 0..3 {
+                one_plane(ctx, mb, s, plane, (col, row), out, average)?;
+            }
         }
         average = true;
     }
+    Ok(())
+}
+
+/// The prediction of direction `s` of a frame picture's macroblock with frame motion, the most
+/// common kind, done as [`one_plane`] does it with less to work out: each plane from the
+/// reference frame's at the macroblock's place, moved by the one vector scaled for the plane.
+fn frame_motion(
+    ctx: &Ctx<'_>,
+    mb: &Mb,
+    s: usize,
+    (col, row): (usize, usize),
+    out: &mut Out<'_>,
+    average: bool,
+) -> Result<(), Corrupt> {
+    let frame = reference(ctx, s)?;
+    let [first, ..] = mb.vectors.v;
+    let vector = if s == 0 { first[0] } else { first[1] };
+    let [y_data, cb_data, cr_data] = &mut out.planes;
+    let [y_stride, c_stride, _] = out.stride;
+    let mut t = Target {
+        data: y_data,
+        offset: col * 16,
+        stride: y_stride,
+        width: 16,
+        height: 16,
+    };
+    let (x, y) = ((col * 16) as isize, (row * 16) as isize);
+    predict(&frame.view(0), x, y, vector, &mut t, average);
+    let h = ctx.p.chroma_lines();
+    let target = |data| Target {
+        data,
+        offset: col * 8,
+        stride: c_stride,
+        width: 8,
+        height: h,
+    };
+    let v = scaled(vector, 1, ctx.p.chroma);
+    let (x, y) = ((col * 8) as isize, (row * h) as isize);
+    let src = [&frame.view(1), &frame.view(2)];
+    predict_pair(
+        src,
+        (x, y),
+        v,
+        [&mut target(cb_data), &mut target(cr_data)],
+        average,
+    );
     Ok(())
 }
 
@@ -340,20 +392,31 @@ pub(crate) fn blocks(
         } else {
             block::non_intra(bits, &ctx.t.dct[0], &s, &mut st.block)?;
         }
-        idct(
-            &st.block.f,
-            st.block.rows,
-            st.block.cols,
-            st.block.sum,
-            &mut st.samples,
-        );
         let (plane, offset, step) = place(p.chroma, b, mb.field_dct && p.frame(), col, &out.stride);
         let stride = out.stride.get(plane).copied().unwrap_or(0) * step;
-        if let Some(data) = out.planes.get_mut(plane) {
-            add(data, offset, stride, &st.samples, intra);
-        }
+        let Some(data) = out.planes.get_mut(plane) else {
+            continue;
+        };
+        let mut dest = Dest {
+            data,
+            offset,
+            stride,
+            intra,
+        };
+        residual(&st.block, &mut st.samples, &mut dest);
     }
     Ok(())
+}
+
+/// Adds the inverse DCT of `block` to the prediction in `dest`, or for an intra block puts it
+/// there (7.6.8): by [`idct_add`] where single precision settles every sample, else by the
+/// transform with its exact rounding, `samples` holding its samples.
+pub(crate) fn residual(block: &Block, samples: &mut [i32; 64], dest: &mut Dest<'_>) {
+    if idct_add(block, dest) {
+        return;
+    }
+    idct(&block.f, block.rows, block.cols, block.sum, samples);
+    add(dest.data, dest.offset, dest.stride, samples, dest.intra);
 }
 
 /// Where block `b` of the macroblock at column `col` goes (Figures 6-10, 6-11, 6-13, 6-14):
@@ -383,7 +446,7 @@ fn place(
 
 /// Adds `samples` to the prediction at `offset` (lines `stride` apart) and saturates (7.6.8),
 /// or, for an intra block, puts them there saturated.
-fn add(data: &mut [u8], offset: usize, stride: usize, samples: &[i32; 64], intra: bool) {
+pub(crate) fn add(data: &mut [u8], offset: usize, stride: usize, samples: &[i32; 64], intra: bool) {
     for (j, f) in samples.as_chunks::<8>().0.iter().enumerate() {
         let at = offset + j * stride;
         let Some(line) = data.get_mut(at..at + 8) else {

@@ -52,7 +52,8 @@ and MMX ones); Pieria's code is plain Rust, and its inverse DCT computes the exa
 rather than an approximation (`docs/decisions/mpeg2-idct.md`). On the desktop machine, fused
 multiply-add in that transform made one thread 10 % faster (1080i) and 9 % (576i), with the same
 output; it waits on the decision `simd.md` would need. Vector code under `docs/decisions/simd.md`,
-timed on the low-power machine, is the next step.
+timed on the low-power machine, is the next step. `2026-12-10-mpeg2-speed.md` records that step and
+its numbers.
 
 ## How far the frames differ
 

@@ -81,15 +81,44 @@ pub(crate) fn predict(
     }
     let (x, y) = (x as usize, y as usize);
     match t.width {
-        16 => width::<16>(src, x, y, (hx, hy, average), t),
-        8 => width::<8>(src, x, y, (hx, hy, average), t),
+        16 => crate::simd::lines::<16>(src, x, y, (hx, hy, average), t),
+        8 => crate::simd::lines::<8>(src, x, y, (hx, hy, average), t),
         _ => edges(src, x as isize, y as isize, (hx, hy), t, average),
     }
 }
 
-/// [`lines`] for blocks `W` samples wide, chosen by the half-sample flags and averaging.
+/// [`predict`] for two blocks 8 samples wide at the same place in two planes of the same
+/// shape, both chroma planes, from `src` at (x, y) moved by `vector`: done together where every
+/// sample they read is inside the planes.
+pub(crate) fn predict_pair(
+    src: [&View<'_>; 2],
+    (x, y): (isize, isize),
+    vector: [i32; 2],
+    [cb, cr]: [&mut Target<'_>; 2],
+    average: bool,
+) {
+    let [cb_src, cr_src] = src;
+    let (hx, hy) = (vector[0] & 1 == 1, vector[1] & 1 == 1);
+    let (vx, vy) = (x + (vector[0] >> 1) as isize, y + (vector[1] >> 1) as isize);
+    let same = (cb_src.width, cb_src.height) == (cr_src.width, cr_src.height)
+        && (cb.width, cb.height) == (cr.width, cr.height);
+    let inside = vx >= 0
+        && vy >= 0
+        && (vx as usize) + cb.width + usize::from(hx) <= cb_src.width
+        && (vy as usize) + cb.height + usize::from(hy) <= cb_src.height;
+    if !(same && inside && cb.width == 8) {
+        predict(cb_src, x, y, vector, cb, average);
+        predict(cr_src, x, y, vector, cr, average);
+        return;
+    }
+    let (vx, vy) = (vx as usize, vy as usize);
+    crate::simd::lines_pair(src, vx, vy, (hx, hy, average), [cb, cr]);
+}
+
+/// The prediction of a block `W` samples wide where every sample it reads is inside the plane,
+/// by [`lines`] for the half-sample flags and averaging: the twin of `crate::simd::lines`.
 #[inline]
-fn width<const W: usize>(
+pub(crate) fn width<const W: usize>(
     src: &View<'_>,
     x: usize,
     y: usize,

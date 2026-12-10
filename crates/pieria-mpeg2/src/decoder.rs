@@ -315,10 +315,19 @@ impl Decoder {
     }
 }
 
-/// Where the next start code prefix (`00 00 01`) at or after `from` begins.
+/// Where the next start code prefix (`00 00 01`) at or after `from` begins. Eight bytes at a
+/// time are passed over where none of them is zero: a prefix's zeros, two in a row, can't
+/// straddle such a word without one of them inside it.
 pub(crate) fn find_start(data: &[u8], from: usize) -> Option<usize> {
     let mut i = from;
     loop {
+        while let Some(word) = data.get(i..).and_then(<[u8]>::first_chunk::<8>) {
+            let w = u64::from_ne_bytes(*word);
+            if w.wrapping_sub(0x0101_0101_0101_0101) & !w & 0x8080_8080_8080_8080 != 0 {
+                break;
+            }
+            i += 8;
+        }
         let rest = data.get(i + 2..)?;
         let one = i + 2 + rest.iter().position(|&b| b == 1)?;
         if data.get(one - 2..one) == Some(&[0, 0]) {
