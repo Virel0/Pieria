@@ -46,8 +46,8 @@ fn packs_flags_into_masks() {
 fn describes_sequence_headers() {
     let (seq, _) = first_headers("grain");
     let s = std_sequence(&seq);
-    // SAFETY: the pointer is to a structure in the box, alive here.
-    let color = unsafe { &*s.header.pColorConfig };
+    assert!(std::ptr::eq(s.header.pColorConfig, &s.color));
+    let color = &s.color;
     assert_eq!(color.BitDepth, 10);
     assert_eq!((color.subsampling_x, color.subsampling_y), (1, 1));
     assert!(s.header.pTimingInfo.is_null());
@@ -64,20 +64,17 @@ fn describes_sequence_headers() {
 fn describes_frame_headers() {
     let (_, h) = first_headers("tiles");
     let p = std_picture(&h, false);
-    // SAFETY: the pointers are to structures and vectors in the box, alive here, each as long
-    // as the layout says.
-    let tiles = unsafe { &*p.info.pTileInfo };
-    assert_eq!((tiles.TileCols, tiles.TileRows), (4, 2));
+    // The pointers are to the structures and vectors in the box, each as long as the layout
+    // says.
+    assert!(std::ptr::eq(p.info.pTileInfo, &p.tiles));
+    assert_eq!((p.tiles.TileCols, p.tiles.TileRows), (4, 2));
+    assert_eq!(p.tiles.pMiColStarts, p.mi_col_starts.as_ptr());
     // In superblocks: 64 by 64 samples, 16 4x4 blocks each way.
-    // SAFETY: as above.
-    let starts = unsafe { std::slice::from_raw_parts(tiles.pMiColStarts, 5) };
-    assert_eq!(starts, [0, 1, 2, 3, 4]);
+    assert_eq!(p.mi_col_starts, [0, 1, 2, 3, 4]);
     let big = std_picture(&h, true);
-    // SAFETY: as above, in the box `big`.
-    let tiles = unsafe { &*big.info.pTileInfo };
-    // SAFETY: as above.
-    let starts = unsafe { std::slice::from_raw_parts(tiles.pMiColStarts, 5) };
-    assert_eq!(starts, [0, 0, 1, 1, 2]);
+    assert!(std::ptr::eq(big.info.pTileInfo, &big.tiles));
+    assert_eq!(big.tiles.pMiColStarts, big.mi_col_starts.as_ptr());
+    assert_eq!(big.mi_col_starts, [0, 0, 1, 1, 2]);
     let (_, h) = first_headers("grain");
     assert!(h.film_grain.apply_grain);
     let p = std_picture(&h, false);
@@ -94,10 +91,6 @@ fn ends_the_last_tile_at_the_superblock_holding_the_frames_end() {
     assert_eq!(h.tile_info.mi_col_starts, [0, 16]);
     h.tile_info.mi_col_starts = vec![0, 14];
     let p = std_picture(&h, false);
-    // SAFETY: the pointers are to structures and vectors in the box, alive here, each as long
-    // as the layout says: one column, so two entries.
-    let tiles = unsafe { &*p.info.pTileInfo };
-    // SAFETY: as above.
-    let starts = unsafe { std::slice::from_raw_parts(tiles.pMiColStarts, 2) };
-    assert_eq!(starts, [0, 1]);
+    assert_eq!(p.tiles.pMiColStarts, p.mi_col_starts.as_ptr());
+    assert_eq!(p.mi_col_starts, [0, 1]);
 }

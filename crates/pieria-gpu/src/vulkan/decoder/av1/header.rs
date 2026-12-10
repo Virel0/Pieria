@@ -32,7 +32,7 @@ pub(super) fn mask(flags: &[bool]) -> u8 {
 /// information beside it.
 pub(super) struct StdSequence {
     pub(super) header: std_video::StdVideoAV1SequenceHeader,
-    color: std_video::StdVideoAV1ColorConfig,
+    pub(super) color: std_video::StdVideoAV1ColorConfig,
     timing: std_video::StdVideoAV1TimingInfo,
 }
 
@@ -130,8 +130,8 @@ fn std_color(c: &ColorConfig) -> std_video::StdVideoAV1ColorConfig {
 /// A frame header as the headers take it, with every structure and array its pointers name.
 pub(super) struct StdPicture {
     pub(super) info: std_video::StdVideoDecodeAV1PictureInfo,
-    tiles: std_video::StdVideoAV1TileInfo,
-    mi_col_starts: Vec<u16>,
+    pub(super) tiles: std_video::StdVideoAV1TileInfo,
+    pub(super) mi_col_starts: Vec<u16>,
     mi_row_starts: Vec<u16>,
     width_in_sbs_minus_1: Vec<u16>,
     height_in_sbs_minus_1: Vec<u16>,
