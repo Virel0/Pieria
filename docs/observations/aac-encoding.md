@@ -67,6 +67,15 @@ ffmpeg's encoder takes the 13 rates the setup data has (`aac-setup-data.md`). A 
 at another rate came out at the nearest of them: 192000 and 176400 Hz at 96000, 50000 at 48000,
 37800 at 32000 and 6000 at 7350.
 
+## Padding
+
+AudioToolbox at a constant bit rate (`-aac_at_mode cbr -b:a 128k`, stereo silence at 44.1 kHz,
+ADTS) pads each frame with fill elements between its channel pair and its end element, read as
+`aac-syntax.md` lays fill elements out: one of 246 bytes in the first frame, and in each of the
+next three one of 269 bytes (the most one holds) then one of 93, 93 and 92. Every bit of every
+fill element's bytes was zero, so each starts with the extension type 0, which isn't SBR data.
+ffmpeg's encoder at the same rate wrote 13-byte frames of silence without padding.
+
 ## Temporal noise shaping
 
 ffmpeg's encoder can turn its TNS off (`-aac_tns 0`). On 8 s of noise bursts over quiet pink

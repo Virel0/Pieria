@@ -142,7 +142,10 @@ impl Encoder {
                 what: "a block whose channels or sample rate differ from the encoder's",
             });
         }
-        if block.samples.len() < channels * block.len {
+        if channels
+            .checked_mul(block.len)
+            .is_none_or(|n| block.samples.len() < n)
+        {
             return Err(Error::Invalid {
                 at: self.given,
                 what: "a block with fewer samples than it says",

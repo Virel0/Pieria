@@ -47,7 +47,9 @@ impl Planner {
         for &e in entropy {
             let own = i64::from(s.frame_bits(self.index));
             // A frame that took more than it was given leaves a debt the next ones pay back.
-            let room = (own + saved).clamp(0, most);
+            // Frames are written in whole bytes, so they are planned in whole bytes: a frame
+            // that fits its target then never takes the buffer below empty.
+            let room = (own + saved).clamp(0, most) / 8 * 8;
             let budget = match s.rate {
                 Rate::Quality(_) => Budget {
                     target: most as u32,
@@ -66,7 +68,8 @@ impl Planner {
                     };
                     // Bits the buffer can't keep are spent rather than lost.
                     let least = (room - (most - own)).max(0);
-                    let target = ((own as f32 * ratio) as i64).clamp(least, room.max(least));
+                    let target =
+                        ((own as f32 * ratio) as i64).clamp(least, room.max(least)) / 8 * 8;
                     saved += own - target;
                     Budget {
                         target: target as u32,
@@ -151,6 +154,7 @@ const END_BITS: usize = 3;
 const END: u32 = 7;
 
 /// Adds fill elements of zero bytes to `w` so that with the end element it makes `bytes` bytes,
+/// as AudioToolbox pads its frames at a constant bit rate (`docs/observations/aac-encoding.md`),
 /// or the fewest past them it can. A fill element of c bytes takes 7 bits and the bytes, or
 /// from 14 bytes 15 bits and the bytes, and holds at most 269: one element can end anywhere in a
 /// byte's eight bits, as its size takes 7 bits more than whole bytes.

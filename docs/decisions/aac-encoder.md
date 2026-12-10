@@ -48,7 +48,8 @@ this encoder's own:
   zeros taking book 0 or the zero codewords of its neighbours' book.
 - **Rate control**: the decoder's buffer holds 6144 bits a channel. A frame is given the bit
   rate's share times its perceptual entropy against the average so far (to the power 0.5, from
-  half to twice), from what earlier frames left in the buffer, spending what the buffer can't keep;
+  half to twice), from what earlier frames left in the buffer, spending what the buffer can't keep, in whole bytes, as frames are written, so a frame that
+  fits never takes the buffer below empty;
   the frame's offset is the lowest whose bits fit. A constant bit rate pads with fill elements
   where the buffer would overflow, so the stream holds the bit rate to the byte; an average one
   doesn't. A quality codes at offset 2q - 4 (quality 2 at the masks) within the buffer.

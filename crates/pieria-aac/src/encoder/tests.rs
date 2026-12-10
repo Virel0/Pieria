@@ -344,3 +344,44 @@ fn settings_the_encoder_cant_make_are_refused() {
     };
     assert!(encoder.push(&mono, |_| Ok(())).is_err());
 }
+
+#[test]
+fn the_decoders_buffer_never_runs_dry() {
+    // A square wave at low bit rates, which took the buffer 5 bits below empty when frames were
+    // planned to the bit and written to the byte.
+    let square: Vec<f32> = (0..44_100)
+        .map(|n| if n / 200 % 2 == 0 { 0.8 } else { -0.8 })
+        .collect();
+    for (rate, constant) in [
+        (8000, true),
+        (16_000, true),
+        (16_000, false),
+        (64_000, true),
+    ] {
+        let mut settings = Settings::new(44_100, 1);
+        settings.rate = if constant {
+            Rate::Constant(rate)
+        } else {
+            Rate::Average(rate)
+        };
+        let keep = i64::from(settings.most_bits()) - i64::from(settings.frame_bits(0));
+        let mut saved = 0i64;
+        for (i, f) in encode(settings, &square, 4096, 1).iter().enumerate() {
+            saved += i64::from(settings.frame_bits(i as u64)) - 8 * f.len() as i64;
+            assert!(saved >= 0, "{rate} {constant}: frame {i} leaves {saved}");
+            saved = saved.min(keep);
+        }
+    }
+}
+
+#[test]
+fn a_block_whose_length_overflows_is_refused() {
+    let mut encoder = Encoder::new(Settings::new(44_100, 2), &Limits::default()).unwrap();
+    let block = FloatBlock {
+        sample_rate: 44_100,
+        channels: 2,
+        len: usize::MAX / 2 + 1,
+        samples: &[0.0; 4],
+    };
+    assert!(encoder.push(&block, |_| Ok(())).is_err());
+}
