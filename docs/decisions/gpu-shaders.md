@@ -75,8 +75,10 @@ added to Pieria's build: no shader compiler, no build script, no new crate.
      primaries and D65 (it matches BT.2087's to four places).
   4. Gamut mapping: a colour with a component past the display's white or below zero (bright
      saturated colours scaled with their luminance, and BT.2020 colours BT.709 can't show) is
-     moved straight towards the grey of its BT.709 luminance, as little as brings every
-     component within 0 to 1. Luminance and hue are kept and saturation gives way, which
+     moved straight towards the grey of its luminance, as little as brings every component
+     within 0 to 1. The luminance is taken from the BT.2020 light, which the change of
+     primaries keeps and whose components are never negative; taken after it, the components
+     of a dark colour far outside BT.709 cancel and 32-bit floats lose it. Luminance and hue are kept and saturation gives way, which
      clipping each component would not do.
   5. SDR signal: the inverse of BT.1886's EOTF with a black of 0 (a gamma of 1 / 2.4), as the
      result is display light, then BT.709's matrix.
@@ -131,7 +133,11 @@ added to Pieria's build: no shader compiler, no build script, no new crate.
   the GPU tests (ignored in CI, run on a machine with a GPU through the shared GPU test thread)
   compare every sample of noise pictures, odd sizes included, on every device that runs the
   shader. The GPU computes in 32-bit floats, so a sample may differ by one code value where the
-  exact result lies half way between two.
+  exact result lies half way between two. Tone-mapped pictures may differ by more in about one
+  sample in 50,000 (at most 8 code values seen, on noise pictures): colours that gamut mapping
+  leaves with a component at or near zero in linear light, where BT.1886's 1 / 2.4 power is
+  infinitely steep, so a rounding error of 1e-5 there moves the encoded component by about two
+  code values. The tests allow one sample in 10,000 to be off by up to 16.
 - **Shader time:** where the queue writes timestamps, the time between timestamps before and
   after the dispatch is added up and reported, as the GPU's time for the shader.
 
