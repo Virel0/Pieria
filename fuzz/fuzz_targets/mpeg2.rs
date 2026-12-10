@@ -1,13 +1,14 @@
 //! Decodes any bytes as an MPEG-2 video elementary stream, after a sequence header for a small
 //! interlaced 4:2:0 or 4:2:2 picture when the first byte asks for one, so the fuzzer reaches
 //! pictures and slices sooner. Nothing panics; every frame's planes hold the lines and samples
-//! its sequence's size gives; and no more frames come out than pictures were decoded.
+//! its sequence's size gives; no more frames come out than pictures were decoded; and decoding
+//! on two threads gives the same frames, counts and errors as on one.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use pieria_core::Limits;
-use pieria_mpeg2::{Decoder, Picture};
+use pieria_core::{Limits, Threads};
+use pieria_mpeg2::{Decoder, Picture, decode_threaded};
 
 /// Small limits, so large frames are refused quickly rather than allocated.
 const LIMITS: Limits = Limits {
@@ -72,4 +73,10 @@ fuzz_target!(|data: &[u8]| {
     stream.extend_from_slice(rest);
     let one = run(&mut Decoder::new(LIMITS), &stream);
     assert!(one.1 <= one.2.pictures, "more frames than pictures");
+    if choice & 4 == 4 {
+        let two = decode_threaded(Threads::new(2), LIMITS, |d| run(d, &stream));
+        if let Ok(two) = two {
+            assert_eq!(one, two, "two threads decoded otherwise than one");
+        }
+    }
 });

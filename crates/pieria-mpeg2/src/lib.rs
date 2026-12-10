@@ -30,11 +30,13 @@ mod reconstruct;
 mod rows;
 mod slice;
 mod tables;
+mod threaded;
 mod vlc;
 
 pub use decoder::Decoder;
 pub use headers::{ChromaFormat, Colour, PictureType, Sequence};
 pub use output::{Picture, Stats};
+pub use threaded::decode_threaded;
 
 #[cfg(test)]
 mod synth;

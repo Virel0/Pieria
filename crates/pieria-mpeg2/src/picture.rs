@@ -264,7 +264,7 @@ impl Decoder {
             slices: &pending.slices,
             data,
         };
-        crate::rows::rows(&pic, planes, &mut rows)?;
+        crate::rows::rows(self.workers.as_mut(), &pic, planes, &mut rows)?;
         self.stats.pictures += 1;
         self.stats.damaged_slices += rows.iter().map(|r| u64::from(r.errors)).sum::<u64>();
         let concealed = conceal(&params, planes, &rows, fallback.as_deref());

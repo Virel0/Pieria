@@ -2,11 +2,11 @@
 //! 16 × 8 prediction the test writer makes ([`crate::synth`]), each compared with what ffmpeg's
 //! decoder made of it (`tests/files/make.sh`).
 
-use pieria_core::Limits;
+use pieria_core::{Limits, Threads};
 
 use crate::headers::Structure;
 use crate::synth::{Kind, Pic, Stream};
-use crate::{Decoder, Picture};
+use crate::{Decoder, Picture, decode_threaded};
 
 /// A test file's bytes.
 fn file(name: &str) -> Vec<u8> {
@@ -81,6 +81,13 @@ fn decodes_every_test_file_as_ffmpeg_does() {
         for piece in [1, 7, 1000, data.len()] {
             let got = decode(&mut Decoder::new(Limits::default()), &data, piece);
             assert_eq!(got, want, "{name} in pieces of {piece}");
+        }
+        for threads in [2, 5] {
+            let got = decode_threaded(Threads::new(threads), Limits::default(), |d| {
+                decode(d, &data, 4096)
+            })
+            .unwrap();
+            assert_eq!(got, want, "{name} on {threads} threads");
         }
     }
 }

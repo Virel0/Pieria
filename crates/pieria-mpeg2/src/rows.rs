@@ -1,6 +1,7 @@
 //! Decoding a picture's macroblock rows. Slices reset every predictor and stay within their
 //! row (H.262 6.1.2), and a picture reads only its reference frames, so each row decodes apart
-//! from the others; here they decode one after another.
+//! from the others: here one after another on the calling thread, or on worker threads
+//! ([`crate::threaded`]).
 
 use std::sync::Arc;
 
@@ -11,6 +12,7 @@ use crate::macroblock::Ctx;
 use crate::picture::SliceRef;
 use crate::slice;
 use crate::tables::TABLES;
+use crate::threaded::{Workers, threaded};
 
 /// The slices of each row, in stream order: (row, start, end) sorted by row.
 fn by_row(p: &Params, slices: &[SliceRef], data: &[u8]) -> Vec<(usize, usize, usize)> {
@@ -39,11 +41,15 @@ pub(crate) struct Picture<'a> {
 
 /// Decodes the rows of `pic` into `planes`, noting what each found in `rows`.
 pub(crate) fn rows(
+    workers: Option<&mut Workers>,
     pic: &Picture<'_>,
     planes: &mut Planes,
     rows: &mut [RowInfo],
 ) -> Result<(), Error> {
     let order = by_row(pic.params, pic.slices, pic.data);
+    if let Some(w) = workers {
+        return threaded(w, pic, &order, planes, rows);
+    }
     let [forward, backward, own] = pic.refs;
     let ctx = Ctx {
         p: pic.params,

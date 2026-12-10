@@ -7,6 +7,7 @@ use crate::bits::Bits;
 use crate::headers::{self, Matrices, Sequence};
 use crate::output::{Picture, Stats};
 use crate::picture::{Frames, Pending, SliceRef};
+use crate::threaded::Workers;
 
 /// Start code values (Table 6-1).
 const PICTURE: u8 = 0x00;
@@ -50,6 +51,7 @@ pub struct Decoder {
     pub(crate) group: Option<(bool, bool)>,
     pub(crate) frames: Frames,
     pub(crate) stats: Stats,
+    pub(crate) workers: Option<Workers>,
 }
 
 impl Decoder {
@@ -68,6 +70,7 @@ impl Decoder {
             group: None,
             frames: Frames::default(),
             stats: Stats::default(),
+            workers: None,
         }
     }
 

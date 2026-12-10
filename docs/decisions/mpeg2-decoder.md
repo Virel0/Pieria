@@ -26,6 +26,12 @@ suggests, or else not moved; with no reference frame it is mid-grey. Predictions
 stream points outside the picture read its nearest edge samples. The counts of damaged slices
 and concealed macroblocks come out with the frames.
 
+A picture's macroblock rows decode on worker threads (`threads.md`, "row-parallel decoding"):
+every slice resets its predictors and stays within its row (6.1.2), and a picture reads only
+reference frames, so each row decodes apart from the others. A worker decodes a row into a
+buffer of its own, and the calling thread copies it into the frame, conceals what no slice
+decoded and puts the frames out, so every thread count gives the same frames and counts.
+
 Every allocation a stream can make large goes through `Limits`: each plane of a frame, and the
 bytes the decoder holds of a picture being gathered. A frame of the sequence's size is checked
 against the limits when the sequence starts.
@@ -34,6 +40,7 @@ Why: MPEG-2 is the video of DVDs and of television recordings, and decoding it o
 lets Pieria take those files where no GPU decodes them. H.262's patents have expired and its
 2000 edition is free, so Pieria can write the decoder from the specification as the plan says.
 Concealing instead of stopping matches what viewers expect of broadcast recordings, which often
-start mid-stream or carry damage.
+start mid-stream or carry damage. Decoding rows in parallel needs no change to the bitstream
+reading and keeps one thread in charge of everything shared.
 
 Date: 2026-12-10
