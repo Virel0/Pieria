@@ -348,6 +348,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pieria-mpeg2"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
+]
+
+[[package]]
 name = "pieria-nvenc"
 version = "0.0.0"
 dependencies = [

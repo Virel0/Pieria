@@ -1,0 +1,172 @@
+//! Decoding whole streams: ffmpeg's encodes, and streams of field pictures, dual-prime and
+//! 16 × 8 prediction the test writer makes ([`crate::synth`]), each compared with what ffmpeg's
+//! decoder made of it (`tests/files/make.sh`).
+
+use pieria_core::Limits;
+
+use crate::headers::Structure;
+use crate::synth::{Kind, Pic, Stream};
+use crate::{Decoder, Picture};
+
+/// A test file's bytes.
+fn file(name: &str) -> Vec<u8> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/files")
+        .join(name);
+    std::fs::read(path).unwrap()
+}
+
+/// Adler-32 of `data` from 0, as ffmpeg's `framecrc` checksums each frame.
+fn adler(data: &[u8], (mut a, mut b): (u32, u32)) -> (u32, u32) {
+    for &x in data {
+        a = (a + u32::from(x)) % 65521;
+        b = (b + a) % 65521;
+    }
+    (a, b)
+}
+
+/// Each frame's size and checksum, as `framecrc` gives them.
+fn checksum(p: &Picture<'_>) -> (usize, u32) {
+    let mut sum = (0, 0);
+    let mut size = 0;
+    for plane in 0..3 {
+        for line in p.lines(plane) {
+            sum = adler(line, sum);
+            size += line.len();
+        }
+    }
+    (size, sum.1 << 16 | sum.0)
+}
+
+/// Decodes `data` in pieces of `piece` bytes on `d`, giving each frame's checksum.
+fn decode(d: &mut Decoder, data: &[u8], piece: usize) -> Vec<(usize, u32)> {
+    let mut sums = Vec::new();
+    for chunk in data.chunks(piece) {
+        d.push(chunk, &mut |p| sums.push(checksum(p))).unwrap();
+    }
+    d.finish(&mut |p| sums.push(checksum(p))).unwrap();
+    sums
+}
+
+/// What ffmpeg's decoder made of test file `name`: each frame's size and checksum.
+fn ffmpeg(name: &str) -> Vec<(usize, u32)> {
+    String::from_utf8(file(&format!("{name}.crc")))
+        .unwrap()
+        .lines()
+        .map(|l| {
+            let f: Vec<&str> = l.split(',').map(str::trim).collect();
+            (
+                f[4].parse().unwrap(),
+                u32::from_str_radix(f[5].trim_start_matches("0x"), 16).unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn decodes_every_test_file_as_ffmpeg_does() {
+    for name in [
+        "progressive",
+        "interlaced",
+        "alternate",
+        "yuv422",
+        "odd",
+        "odd-49x37",
+        "fields",
+        "fields-422",
+    ] {
+        let data = file(&format!("{name}.m2v"));
+        let want = ffmpeg(name);
+        // Pieces of every size cut the start codes and slices anywhere.
+        for piece in [1, 7, 1000, data.len()] {
+            let got = decode(&mut Decoder::new(Limits::default()), &data, piece);
+            assert_eq!(got, want, "{name} in pieces of {piece}");
+        }
+    }
+}
+
+/// The pictures of a test stream of field and frame pictures, in coded order: frames as two
+/// field pictures (I then P; P then P; B then B), frame pictures among them, both field orders.
+fn scenario() -> Vec<Pic> {
+    let pic = |kind, structure, tr, top_field_first| Pic {
+        kind,
+        structure,
+        temporal_reference: tr,
+        top_field_first,
+        after_i: false,
+        concealment: false,
+    };
+    let (t, b, f) = (Structure::Top, Structure::Bottom, Structure::Frame);
+    let mut i_top = pic(Kind::I, t, 0, true);
+    i_top.concealment = true;
+    let mut p_after_i = pic(Kind::P, b, 0, true);
+    p_after_i.after_i = true;
+    vec![
+        i_top,
+        p_after_i,
+        pic(Kind::P, t, 3, true),
+        pic(Kind::P, b, 3, true),
+        pic(Kind::B, t, 1, true),
+        pic(Kind::B, b, 1, true),
+        pic(Kind::B, f, 2, true),
+        pic(Kind::P, f, 6, true),
+        pic(Kind::B, b, 4, false),
+        pic(Kind::B, t, 4, false),
+        pic(Kind::B, f, 5, false),
+        pic(Kind::P, b, 9, false),
+        pic(Kind::P, t, 9, false),
+        pic(Kind::B, f, 7, true),
+        pic(Kind::B, t, 8, true),
+        pic(Kind::B, b, 8, true),
+    ]
+}
+
+/// A test stream from `seed`: 6 × 4 macroblocks (96 × 64), 4:2:0 or 4:2:2.
+pub(crate) fn synthetic(seed: u64, four22: bool) -> Vec<u8> {
+    let mut s = Stream::new(seed, 6, 4, four22);
+    s.sequence();
+    for pic in scenario() {
+        s.picture(pic);
+    }
+    s.w.start(0xB7);
+    s.w.data
+}
+
+/// `data` with every sequence header's size set to 49 × 37: ffmpeg's encoder makes only even
+/// sizes, and this one keeps the coded size of the 50 × 38 encode.
+fn odd_size(mut data: Vec<u8>) -> Vec<u8> {
+    let starts: Vec<usize> = data
+        .windows(4)
+        .enumerate()
+        .filter(|(_, w)| *w == [0, 0, 1, 0xB3])
+        .map(|(i, _)| i + 4)
+        .collect();
+    for at in starts {
+        data[at..at + 3].copy_from_slice(&[49 >> 4, (49 & 15) << 4, 37]);
+    }
+    data
+}
+
+#[test]
+#[ignore = "writes the test writer's streams into tests/files, for make.sh"]
+fn write_synthetic_streams() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files");
+    std::fs::write(dir.join("fields.m2v"), synthetic(1, false)).unwrap();
+    std::fs::write(dir.join("fields-422.m2v"), synthetic(2, true)).unwrap();
+    std::fs::write(dir.join("odd-49x37.m2v"), odd_size(file("odd.m2v"))).unwrap();
+}
+
+#[test]
+#[ignore = "writes many test writer streams to a folder named by MPEG2_SYNTH_DIR"]
+fn write_many() {
+    let dir = std::path::PathBuf::from(std::env::var("MPEG2_SYNTH_DIR").unwrap());
+    for seed in 0..40u64 {
+        let mut s = Stream::new(seed, 12, 8, seed % 2 == 1);
+        s.sequence();
+        for pic in scenario() {
+            s.picture(pic);
+        }
+        s.w.start(0xB7);
+        std::fs::write(dir.join(format!("s{seed}.m2v")), s.w.data).unwrap();
+    }
+}
