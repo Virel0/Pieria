@@ -1,0 +1,243 @@
+//! Decoding through VA-API: [`Decoder`] runs a stream front end's steps on a render node,
+//! opening a session on the first node whose driver decodes the stream's format once its first
+//! picture comes, and handing on each decoded picture as NV12 or P010 in output order.
+
+use std::time::{Duration, Instant};
+
+use pieria_core::Limits;
+use pieria_gpu::decode::{Format, Frame, Stats, Step};
+
+use crate::Vaapi;
+use crate::error::DecodeError;
+use crate::open::open;
+use crate::readback::Crop;
+use crate::sys::Session;
+
+/// Where decoded pictures go: called with each in output order.
+pub(crate) type Sink<'a> = dyn FnMut(&Frame<'_>) -> std::io::Result<()> + 'a;
+
+/// A stream's front end, which turns its NAL units (AV1's temporal units) into the steps a
+/// decoder takes: the same front ends the Vulkan decoders use.
+pub(crate) trait FrontEnd {
+    /// The codec's picture to decode.
+    type Job: Picture;
+    /// A front end at a stream's start.
+    fn new(limits: &Limits) -> Self;
+    /// Takes the next NAL unit or temporal unit, adding the steps it allows.
+    fn push(&mut self, unit: &[u8], steps: &mut Vec<Step<Self::Job>>) -> Result<(), DecodeError>;
+    /// Ends the stream, adding the steps left.
+    fn finish(&mut self, steps: &mut Vec<Step<Self::Job>>);
+    /// What the stream held besides its pictures.
+    fn stats(&self) -> Stats;
+}
+
+/// A picture to decode as a session takes it, whatever its codec.
+pub(crate) trait Picture {
+    /// Its sequence's sizes.
+    fn format(&self) -> &Format;
+    /// The slot it decodes into.
+    fn slot(&self) -> u8;
+    /// The VA-API profiles that decode `format`, best first.
+    fn profiles(format: &Format) -> Result<&'static [i32], DecodeError>;
+    /// Builds its buffers, checking every slot and offset they name, and decodes it; slot `s`
+    /// holds a frame filled from another where `filled[s]` is set.
+    fn submit(&self, session: &mut Session, filled: &[bool]) -> Result<(), DecodeError>;
+}
+
+/// A decoder: a stream's front end, and the session its first picture opened.
+pub(crate) struct Decoder<'v, F: FrontEnd> {
+    vaapi: &'v Vaapi,
+    device: Option<usize>,
+    limits: Limits,
+    stream: F,
+    steps: Vec<Step<F::Job>>,
+    session: Option<Opened>,
+    setup: Duration,
+    /// Whether a failure left the session in a state not worth going on from.
+    broken: bool,
+}
+
+/// A session and what the decoder keeps beside it.
+struct Opened {
+    session: Session,
+    name: String,
+    format: Format,
+    /// The format of the picture last decoded into each slot, for its crop.
+    slot_formats: Vec<Format>,
+    /// Whether each slot holds a frame filled from another.
+    filled: Vec<bool>,
+    /// The picture being handed on.
+    frame: Vec<u8>,
+}
+
+impl<'v, F: FrontEnd> Decoder<'v, F> {
+    /// A decoder that will open its session on the render node numbered `device`, or on the
+    /// first that decodes the stream.
+    pub(crate) fn new(vaapi: &'v Vaapi, device: Option<usize>, limits: &Limits) -> Self {
+        Self {
+            vaapi,
+            device,
+            limits: *limits,
+            stream: F::new(limits),
+            steps: Vec::new(),
+            session: None,
+            setup: Duration::ZERO,
+            broken: false,
+        }
+    }
+
+    /// The node and its driver's description of itself, once a session is open.
+    pub(crate) fn name(&self) -> Option<&str> {
+        self.session.as_ref().map(|s| s.name.as_str())
+    }
+
+    /// The format the session was opened for, once it is.
+    pub(crate) fn format(&self) -> Option<Format> {
+        self.session.as_ref().map(|s| s.format)
+    }
+
+    /// What the stream held besides its pictures.
+    pub(crate) fn stats(&self) -> Stats {
+        self.stream.stats()
+    }
+
+    /// How long opening the session took.
+    pub(crate) fn setup_time(&self) -> Duration {
+        self.setup
+    }
+
+    /// Takes the stream's next unit and does what it allows, handing decoded pictures to `sink`.
+    pub(crate) fn push(&mut self, unit: &[u8], sink: &mut Sink<'_>) -> Result<(), DecodeError> {
+        self.guarded(|d| {
+            d.stream.push(unit, &mut d.steps)?;
+            d.run(sink)
+        })
+    }
+
+    /// Ends the stream: decodes what's left and hands on every picture still waiting.
+    pub(crate) fn finish(&mut self, sink: &mut Sink<'_>) -> Result<(), DecodeError> {
+        self.guarded(|d| {
+            d.stream.finish(&mut d.steps);
+            d.run(sink)
+        })
+    }
+
+    /// Runs `f`, refusing to after a failure.
+    fn guarded(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<(), DecodeError>,
+    ) -> Result<(), DecodeError> {
+        if self.broken {
+            return Err(DecodeError::Unsupported(
+                "the decoder failed earlier".to_owned(),
+            ));
+        }
+        let result = f(self);
+        self.broken = result.is_err();
+        result
+    }
+
+    /// Takes the steps the stream gave.
+    fn run(&mut self, sink: &mut Sink<'_>) -> Result<(), DecodeError> {
+        for step in std::mem::take(&mut self.steps) {
+            match step {
+                Step::Decode(job) => {
+                    if self.session.is_none() {
+                        let started = Instant::now();
+                        self.session = Some(self.open(job.format())?);
+                        self.setup = started.elapsed();
+                    }
+                    if let Some(s) = self.session.as_mut() {
+                        s.decode(&*job)?;
+                    }
+                }
+                Step::Conceal { from, to } => {
+                    if let Some(s) = self.session.as_mut() {
+                        s.conceal(from, to)?;
+                    }
+                }
+                Step::Output { slot, order } => {
+                    if let Some(s) = self.session.as_mut() {
+                        s.output(slot, order, sink)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn open(&self, format: &Format) -> Result<Opened, DecodeError> {
+        let profiles = F::Job::profiles(format)?;
+        let (session, name) = open(self.vaapi, self.device, format, profiles, &self.limits)?;
+        Ok(Opened {
+            session,
+            name,
+            format: *format,
+            slot_formats: vec![*format; usize::from(format.slots)],
+            filled: vec![false; usize::from(format.slots)],
+            frame: Vec::new(),
+        })
+    }
+}
+
+impl Opened {
+    /// Decodes a picture, after checking its sequence fits the session.
+    fn decode<J: Picture>(&mut self, job: &J) -> Result<(), DecodeError> {
+        let (f, s) = (job.format(), &self.format);
+        let fits = f.codec == s.codec
+            && f.bit_depth == s.bit_depth
+            && f.interlaced == s.interlaced
+            && f.coded_extent[0] <= s.coded_extent[0]
+            && f.coded_extent[1] <= s.coded_extent[1]
+            && f.slots <= s.slots;
+        if !fits {
+            return Err(DecodeError::Unsupported(
+                "a later sequence larger than the session, or in another format".to_owned(),
+            ));
+        }
+        let slot = usize::from(job.slot());
+        if let Some(entry) = self.slot_formats.get_mut(slot) {
+            *entry = *f;
+        }
+        if let Some(entry) = self.filled.get_mut(slot) {
+            *entry = false;
+        }
+        job.submit(&mut self.session, &self.filled)
+    }
+
+    /// Fills slot `to`, a frame inferred for a gap, from slot `from`.
+    fn conceal(&mut self, from: u8, to: u8) -> Result<(), DecodeError> {
+        self.session.copy(usize::from(from), usize::from(to))?;
+        if let Some(entry) = self.filled.get_mut(usize::from(to)) {
+            *entry = true;
+        }
+        let format = self.slot_formats.get(usize::from(from)).copied();
+        if let (Some(format), Some(entry)) = (format, self.slot_formats.get_mut(usize::from(to))) {
+            *entry = format;
+        }
+        Ok(())
+    }
+
+    /// Reads out the picture in `slot` and hands it on.
+    fn output(&mut self, slot: u8, order: i32, sink: &mut Sink<'_>) -> Result<(), DecodeError> {
+        let format = self
+            .slot_formats
+            .get(usize::from(slot))
+            .copied()
+            .ok_or(DecodeError::Internal("a slot past the surfaces"))?;
+        let [x, y, width, height] = format.crop;
+        let crop = Crop {
+            origin: [x, y],
+            size: [width, height],
+            bytes: if format.bit_depth > 8 { 2 } else { 1 },
+        };
+        self.session
+            .read(usize::from(slot), &crop, &mut self.frame)?;
+        let frame = Frame {
+            size: [width, height],
+            data: &self.frame,
+            order,
+        };
+        sink(&frame).map_err(|e| DecodeError::Write(e.kind()))
+    }
+}

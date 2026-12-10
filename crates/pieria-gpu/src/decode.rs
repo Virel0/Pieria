@@ -16,7 +16,7 @@
 
 use std::sync::Arc;
 
-use pieria_headers::h264::{Pps, Sps};
+use pieria_headers::h264::{Pps, RefLists, SliceHeader, Sps};
 
 mod assembly;
 pub mod av1;
@@ -145,6 +145,19 @@ pub struct Job {
     pub bitstream: Vec<u8>,
     /// Where each slice's start code is in [`Job::bitstream`], in increasing order.
     pub slice_offsets: Vec<u32>,
+    /// Each slice's header and reference lists, in the order of [`Job::slice_offsets`]: Vulkan
+    /// reads the headers itself, VA-API takes them as values.
+    pub slices: Vec<Slice>,
+}
+
+/// One slice of a picture, as a decoder that doesn't read slice headers itself takes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Slice {
+    /// Its header.
+    pub header: SliceHeader,
+    /// Its reference lists, with slots for the pictures; empty where the decoded picture buffer
+    /// couldn't build them, which counts as missing references.
+    pub lists: RefLists,
 }
 
 /// What a GPU decoder must do next, with `J` the codec's picture to decode: [`Job`] for H.264,

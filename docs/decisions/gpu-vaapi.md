@@ -1,6 +1,6 @@
 Decision: Pieria reaches AMD and Intel GPUs through VA-API with bindings of its own, in the
 `pieria-vaapi` crate. They are translated by hand from libva's public headers, `va/va.h` and
-`va/drm/va_drm.h` of the intel/libva repository at tag 2.24.1 (commit 710eb465c627, VA-API 1.24),
+`va/drm/va_drm.h`, and for decoding `va/va_dec_hevc.h`, of the intel/libva repository at tag 2.24.1 (commit 710eb465c627, VA-API 1.24),
 MIT-licensed with Intel's notice kept in the Rust file. Only what Pieria uses is declared, and the
 structures' sizes and field offsets are checked at build time against the values the headers give
 on x86-64 Linux. No bindings crate and no bindgen: Pieria loads `libva.so.2` and `libva-drm.so.2`
@@ -26,12 +26,43 @@ driver's description, and each profile it lists (at most 128) with what it does 
 largest picture it takes. The exit status is 0 when a VA-API driver started, even where Vulkan
 has no device.
 
+Decoding: `pieria gpu-decode` decodes H.264 (Constrained Baseline, Main and High, 8-bit 4:2:0,
+frames and MBAFF) and H.265 (Main and Main 10, 4:2:0) through VA-API as NV12 or P010, from the
+same stream front ends the Vulkan decoders use (`gpu-h264-decode.md`, `gpu-hevc-decode.md`), which
+refuse the same streams (field pictures, data partitioning, slice groups, other profiles and
+formats). VA-API takes each slice's header and reference lists as values, so the front ends' jobs
+carry them, as the decoded picture buffer built them. The buffers of a picture (picture
+parameters, scaling lists, one slice parameter buffer holding every slice's, and the slices' NAL
+units in one slice data buffer) are built as plain values and checked before a driver sees them:
+every slot has a surface, every slice lies inside the slice data after its start code, and every
+list entry names a stored picture. A list entry naming a picture that isn't there names a stored
+one instead (H.264: the first reference, or the picture itself where none is stored; H.265: the
+reference nearest in output order, as the front end's current lists do), so a driver is never
+handed an empty entry; a slice whose header leaves no slice data is left out. Scaling lists go
+in raster order for both codecs: H.264's header says so, and AMD's driver decoded H.265 only so
+(`docs/observations/vaapi-decode.md`). A frame H.264 infers for a gap in `frame_num` is filled by
+copying the last reference picture's surface into its own (`vaGetImage` then `vaPutImage`), as
+the Vulkan decoder does. A session (config, context, one surface per slot) opens on the first
+render node whose driver lists one of the stream's profiles with decoding, the picture format,
+and a size it takes; a size the driver refuses when the context is made counts as not decoding
+the stream (exit status 4). Pictures are read out after `vaSyncSurface`, through an image derived
+from the surface (`vaDeriveImage`) or, where the driver can't derive one, through an image of
+Pieria's own that the driver copies into (`vaGetImage`); every plane's rows are checked to lie
+inside the mapped buffer, whose size `Limits` bounds.
+
+`pieria gpu-decode --api vaapi` or `--api vulkan` chooses the interface, and `--device` counts
+the chosen interface's devices (render nodes for VA-API). Without `--api`, Vulkan Video decodes
+where a Vulkan device offers the codec's decoding by default, or where `--device` is given, and
+VA-API otherwise, as `gpu-per-device.md` says.
+
 Why: `gpu-per-device.md` makes VA-API the path on GPUs whose drivers don't offer Vulkan Video by
 default, such as Intel's Gen11 graphics and AMD's integrated Raphael graphics, where it decodes
 more codecs than Vulkan would even behind Mesa's debug switches. libva's headers are MIT and
 small enough to translate the part Pieria uses, as the NVENC bindings are (`nvenc.md`), which
 keeps the code Pieria's own and adds no dependency. Loading at run time lets machines without
 libva run Pieria and say so. A host picks a node from the report, so it lists each one with its
-driver's answers rather than one verdict.
+driver's answers rather than one verdict. Building the buffers as values from the front ends Vulkan
+already uses keeps one reading of each stream for both interfaces, and lets tests and fuzzing
+check what reaches a driver without a GPU.
 
-Date: 2026-12-09
+Date: 2026-12-10

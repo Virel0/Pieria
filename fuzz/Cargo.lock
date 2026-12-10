@@ -497,6 +497,8 @@ version = "0.0.0"
 dependencies = [
  "libloading",
  "pieria-core",
+ "pieria-gpu",
+ "pieria-headers",
 ]
 
 [[package]]

@@ -228,3 +228,24 @@ fn writes_pictures_of_odd_sizes() {
     y4m::Writer::new().write(&mut out, &frame).unwrap();
     assert!(out.starts_with(b"YUV4MPEG2 W3 H3 Ip A0:0 C420p10"));
 }
+
+#[test]
+fn reads_the_interface_asked_for() {
+    let o = options(&args("in.h265 -o out.yuv --api vaapi")).unwrap();
+    assert_eq!((o.api, o.device), (Some(Api::Vaapi), None));
+    let o = options(&args("in.h265 -o out.yuv --device 0 --api vulkan")).unwrap();
+    assert_eq!((o.api, o.device), (Some(Api::Vulkan), Some(0)));
+    assert_eq!(options(&args("in.h265 -o out.yuv --api cuda")), None);
+    assert_eq!(options(&args("in.h265 -o out.yuv --api")), None);
+}
+
+#[test]
+fn maps_each_vaapi_error_to_its_status() {
+    use pieria_vaapi::DecodeError as E;
+    let code = |e| va_failure(e).code;
+    assert_eq!(code(E::NoLibrary), 4);
+    assert_eq!(code(E::Unsupported("no".to_owned())), 4);
+    assert_eq!(code(E::Write(io::ErrorKind::StorageFull)), 1);
+    assert_eq!(code(E::Va("vaEndPicture", 0x17)), 5);
+    assert_eq!(code(E::Driver("a null mapping")), 5);
+}

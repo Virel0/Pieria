@@ -458,7 +458,10 @@ name = "pieria-vaapi"
 version = "0.0.0"
 dependencies = [
  "libloading",
+ "pieria-bits",
  "pieria-core",
+ "pieria-gpu",
+ "pieria-headers",
  "serde",
 ]
 

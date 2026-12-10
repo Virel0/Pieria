@@ -13,7 +13,8 @@
 //! and `--to mp3` the first audio stream as an MP3 file (see [`mp3`]). `pieria gpu` describes the
 //! machine's GPUs and their video codec operations (see [`gpu`]), with exit statuses of its own,
 //! and `pieria gpu-encode` encodes raw pictures to H.264 on a GPU (see [`gpu_encode`]);
-//! `pieria gpu-decode` decodes H.264 or H.265 to raw pictures on one (see [`gpu_decode`]).
+//! `pieria gpu-decode` decodes H.264, H.265 or AV1 to raw pictures on one, through Vulkan Video or
+//! VA-API (see [`gpu_decode`]).
 //! `pieria nvenc-encode` encodes raw pictures to H.264 with NVIDIA's NVENC, for measuring (see
 //! [`nvenc`]). `pieria ssim REFERENCE COPY --width W --height H --format FORMAT` scores raw
 //! frames against their source with SSIM (see [`ssim`]).
@@ -85,7 +86,7 @@ const USAGE: &str = "usage: pieria probe FILE
        pieria gpu-encode IN OUT --width W --height H --fps N/D --codec h264
                          [--qp N | --bitrate B [--rate-control cbr|vbr]] [--quality-level L]
                          [--device N] [--gop N] [--pixel-format nv12|yuv420p]
-       pieria gpu-decode IN -o OUT [--device N]
+       pieria gpu-decode IN -o OUT [--device N] [--api vulkan|vaapi]
        pieria nvenc-encode IN OUT --width W --height H --fps N[/D] --codec h264
                     [--qp N | --bitrate B [--rate-control cbr|vbr]] [--device N] [--gop N]
                     [--pixel-format nv12|yuv420p] [--preset p1..p7]

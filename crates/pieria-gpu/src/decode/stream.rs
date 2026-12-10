@@ -221,14 +221,14 @@ impl Stream {
         let Some(current) = self.current.as_mut() else {
             return Ok(()); // a slice of a picture the buffer refused
         };
-        if !current.add(nal, &slice, &self.limits) {
+        let lists = self.dpb.lists(&slice).ok();
+        let misses = lists
+            .as_ref()
+            .is_none_or(|lists| current.misses_references(lists));
+        if !current.add(nal, &slice, lists.unwrap_or_default(), &self.limits) {
             self.stats.skipped_slices += 1;
             return Ok(());
         }
-        let misses = self
-            .dpb
-            .lists(&slice)
-            .map_or(true, |lists| current.misses_references(&lists));
         self.stats.missing_references += u64::from(misses);
         Ok(())
     }

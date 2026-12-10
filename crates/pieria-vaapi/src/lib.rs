@@ -16,23 +16,136 @@
 
 #![deny(unsafe_code)]
 
+mod decoder;
 mod driver;
+mod error;
 #[allow(
     dead_code,
     reason = "the declarations mirror libva's: constants are there to name its values"
 )]
 mod ffi;
+#[doc(hidden)]
+pub mod fuzzing;
+mod h264;
+mod hevc;
 mod names;
 mod nodes;
+mod open;
 mod query;
+mod readback;
 mod report;
+mod slices;
 #[allow(unsafe_code)]
 mod sys;
 
 pub use driver::{Driver, Failure, InitAnswer, NodeAnswer};
+pub use error::DecodeError;
 pub use nodes::MAX_NODES;
 pub use query::{MAX_ENTRYPOINTS, MAX_PROFILES, MAX_VENDOR, report};
 pub use report::{Capabilities, Decode, Device, DeviceStatus, Profile, Status};
+
+use pieria_core::Limits;
+use pieria_gpu::decode::{Format, Frame, Stats};
+
+/// libva, loaded, and the machine's render nodes: what decoders are opened from.
+pub struct Vaapi {
+    va: sys::Libva,
+    nodes: Vec<nodes::Node>,
+}
+
+impl Vaapi {
+    /// Loads libva and lists the render nodes, without starting any driver.
+    pub fn open() -> Result<Self, DecodeError> {
+        let va = sys::Libva::load().map_err(|_| DecodeError::NoLibrary)?;
+        let (nodes, _) = nodes::list();
+        Ok(Self { va, nodes })
+    }
+
+    /// How many render nodes there are; decoders number them from 0, in the order `pieria gpu`
+    /// lists them.
+    pub fn device_count(&self) -> usize {
+        self.nodes.len()
+    }
+
+    /// An H.264 decoder that opens its session on the render node numbered `device`, or on the
+    /// first whose driver decodes the stream, once the stream's first picture comes. `limits`
+    /// bound each picture's slices, the parameter sets and the pictures read back.
+    pub fn h264_decoder(&self, device: Option<usize>, limits: &Limits) -> H264Decoder<'_> {
+        H264Decoder(decoder::Decoder::new(self, device, limits))
+    }
+
+    /// An H.265 decoder, as [`Vaapi::h264_decoder`] opens one for H.264: Main and Main 10
+    /// streams, 4:2:0, handed on as NV12 or P010.
+    pub fn hevc_decoder(&self, device: Option<usize>, limits: &Limits) -> HevcDecoder<'_> {
+        HevcDecoder(decoder::Decoder::new(self, device, limits))
+    }
+}
+
+/// An H.264 decoder on one render node: give it the stream's NAL units in order, and it hands on
+/// each decoded picture as NV12, in output order. After a failure it refuses further work.
+pub struct H264Decoder<'a>(decoder::Decoder<'a, pieria_gpu::decode::Stream>);
+
+/// An H.265 decoder on one render node: give it the stream's NAL units in order, and it hands on
+/// each decoded picture as NV12 (8-bit) or P010 (10-bit), in output order. After a failure it
+/// refuses further work.
+pub struct HevcDecoder<'a>(decoder::Decoder<'a, pieria_gpu::decode::hevc::Stream>);
+
+/// The methods the decoders share.
+macro_rules! decoder_methods {
+    ($decoder:ident, $push:literal) => {
+        impl $decoder<'_> {
+            /// The render node and its driver's description of itself, once the first picture
+            /// opened a session.
+            pub fn device_name(&self) -> Option<&str> {
+                self.0.name()
+            }
+
+            /// The format the session was opened for, once it is.
+            pub fn format(&self) -> Option<Format> {
+                self.0.format()
+            }
+
+            /// What the stream held besides its pictures, so far.
+            pub fn stats(&self) -> Stats {
+                self.0.stats()
+            }
+
+            /// How long opening the session took (the driver, its config, context and
+            /// surfaces), once the first picture opened it.
+            pub fn setup_time(&self) -> std::time::Duration {
+                self.0.setup_time()
+            }
+
+            #[doc = $push]
+            pub fn push(
+                &mut self,
+                unit: &[u8],
+                sink: &mut dyn FnMut(&Frame<'_>) -> std::io::Result<()>,
+            ) -> Result<(), DecodeError> {
+                self.0.push(unit, sink)
+            }
+
+            /// Ends the stream: decodes what's left and hands on every picture still waiting.
+            pub fn finish(
+                &mut self,
+                sink: &mut dyn FnMut(&Frame<'_>) -> std::io::Result<()>,
+            ) -> Result<(), DecodeError> {
+                self.0.finish(sink)
+            }
+        }
+    };
+}
+
+decoder_methods!(
+    HevcDecoder,
+    "Takes the next NAL unit, whole with its header and without its start code, and hands \
+     decoded pictures to `sink` as they're ready, in output order."
+);
+decoder_methods!(
+    H264Decoder,
+    "Takes the next NAL unit, whole with its header and without its start code, and hands \
+     decoded pictures to `sink` as they're ready, in output order."
+);
 
 /// Loads libva and asks each render node's driver what it offers.
 pub fn capabilities() -> Capabilities {
