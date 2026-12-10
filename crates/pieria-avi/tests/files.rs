@@ -78,6 +78,7 @@ fn every_packet_matches_ffprobes_in_every_file() {
         "mpeg4-ac3.avi",
         "mjpeg-pcm.avi",
         "dropped.avi",
+        "h264-dropped.avi",
         "noindex.avi",
         "broken-index.avi",
         "absolute-index.avi",
@@ -225,4 +226,40 @@ fn keyframes_are_shown_where_a_copy_starting_at_them_shows_them() {
     let (data, avi, index) = open("noindex.avi");
     let keys = pieria_avi::keyframes(data.as_slice(), &avi, &index, 0, &Limits::default()).unwrap();
     assert_eq!(keys.iter().map(|k| k.decode).collect::<Vec<_>>(), [0, 6]);
+}
+
+/// Counts the bytes read from a source.
+struct Counting<'a> {
+    data: &'a [u8],
+    read: std::cell::Cell<u64>,
+}
+
+impl pieria_core::Source for Counting<'_> {
+    fn size(&self) -> Option<u64> {
+        self.data.size()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.data.read_at(offset, buf)?;
+        self.read.set(self.read.get() + n as u64);
+        Ok(n)
+    }
+}
+
+#[test]
+fn listing_keyframes_reads_only_the_keyframes_first_bytes() {
+    let (data, avi, index) = open("h264-aac.avi");
+    let counting = Counting {
+        data: &data,
+        read: std::cell::Cell::new(0),
+    };
+    let keys = pieria_avi::keyframes(&counting, &avi, &index, 0, &Limits::default()).unwrap();
+    assert_eq!(keys.len(), 2);
+    // The two keyframes' first 4 KiB at most, none of the other 28 frames.
+    let keyframe_bytes: u64 = index.streams[0]
+        .iter()
+        .filter(|e| e.keyframe == Some(true))
+        .map(|e| u64::from(e.size).min(4096))
+        .sum();
+    assert_eq!(counting.read.get(), keyframe_bytes);
 }

@@ -54,12 +54,22 @@ pub fn keyframes<S: Source + ?Sized>(
         .collect();
     let mut out = Vec::new();
     for (n, &(e, decode)) in placed.iter().enumerate() {
-        let start = prefix(source, e, limits)?;
-        if !e.keyframe.unwrap_or_else(|| is_keyframe(s, &start)) {
+        // Only keyframes are read: those the index marks, or every frame where it doesn't say.
+        // An H.264 keyframe's first bytes tell whether it's IDR.
+        let start = match (e.keyframe, setup) {
+            (Some(false), _) | (Some(true), None) => None,
+            _ => Some(prefix(source, e, limits)?),
+        };
+        let key = match (e.keyframe, &start) {
+            (Some(k), _) => k,
+            (None, Some(data)) => is_keyframe(s, data),
+            (None, None) => false,
+        };
+        if !key {
             continue;
         }
-        let time = match setup {
-            Some(setup) if !starts_idr(&start) => {
+        let time = match (setup, &start) {
+            (Some(setup), Some(start)) if !starts_idr(start) => {
                 shown_at(source, setup, placed.get(n..).unwrap_or_default(), limits)?
                     .unwrap_or(decode)
             }

@@ -8,12 +8,19 @@ buffer's output process puts frames out (C.4.5.3): a frame is held until as many
 come as the sequence parameter set says may be reordered (`max_num_reorder_frames`, else the
 buffer's size), then the held frame with the lowest count goes out, at the earliest decode time
 no frame has taken; an IDR picture, or one that resets the counts, first puts out every frame
-held. Every frame is then decoded that many frames earlier than AVI stores it, so none is shown
-before it's decoded, and fMP4 and MPEG-TS take the stream as it is. Other video is shown when
-it's decoded. A keyframe that is an IDR picture is shown at its decode time; one that isn't is
+held. Decode times then come from the presentation times as for Matroska (the n-th frame
+decoded at the (n - R)-th earliest presentation time, R the frames that may be reordered), so
+none is shown before it's decoded, even after dropped frames, and fMP4 and MPEG-TS take the
+stream as it is. A copy holding more than 64 frames for their times fails rather than grow.
+Other video is shown when it's decoded. A keyframe that is an IDR picture is shown at its decode time; one that isn't is
 shown where a copy starting at it puts it out, so the times `pieria keyframes` lists are those
-`pieria remux` starts segments at. A copy from a later keyframe leaves out frames shown before
-it. Audio keeps the times AVI stores, which already count its samples.
+`pieria remux` starts segments at. Listing them reads only the keyframes, and of H.264's only
+the first 4 KiB, where the first slice starts. A copy from a later keyframe leaves out frames
+shown before it, and takes the audio shown from the keyframe on, from the first such chunk,
+which a file may store before the keyframe's. Audio keeps the times AVI stores, which already
+count its samples. `idx1`'s keyframe flags are trusted as they are, and MP3 stored at a set
+number of bytes a sample (a sample size of 1) is timed by its bytes, whether or not chunks end
+on frames.
 
 H.264's frames, Annex B in AVI, are copied with each NAL unit after a 4-byte length, and its
 configuration record is written from the first sequence and picture parameter sets of its

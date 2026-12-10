@@ -64,10 +64,22 @@ open('absolute-index.avi', 'wb').write(data)
 
 # Cut short three fifths of the way through its data, idx1 lost with it.
 open('truncated.avi', 'wb').write(src[:movi + (idx1 - movi) * 3 // 5])
+
+# Five frames dropped after the second, as a writer marks them: an empty video chunk each, and
+# no index, so the walk of the data finds them.
+movi_list = movi - 8
+second = src.index(b'00dc', src.index(b'00dc', movi) + 8)
+size = struct.unpack_from('<I', src, second + 4)[0]
+after = second + 8 + size + (size & 1)
+empty = b'00dc' + bytes(4)
+data = bytearray(src[:after] + empty * 5 + src[after:idx1])
+struct.pack_into('<I', data, movi_list + 4, struct.unpack_from('<I', data, movi_list + 4)[0] + 40)
+struct.pack_into('<I', data, 4, len(data) - 8)
+open('h264-dropped.avi', 'wb').write(data)
 PY
 
 : > expected.txt
-for f in h264-mp3 h264-aac mpeg4-ac3 mjpeg-pcm mjpeg-pcm-5.1 dropped noindex broken-index absolute-index truncated; do
+for f in h264-mp3 h264-aac mpeg4-ac3 mjpeg-pcm mjpeg-pcm-5.1 dropped h264-dropped noindex broken-index absolute-index truncated; do
   echo "file $f.avi" >> expected.txt
   # A packet the file cuts short ffprobe marks corrupt (C): Pieria leaves it out.
   ffprobe -v error -show_packets -of csv=p=0 \

@@ -120,3 +120,142 @@ fn a_copy_from_a_later_keyframe_gives_the_same_frames_from_there() {
     assert!(first.keyframe);
     assert_eq!(video(&later, 0), video(&all, first.pts));
 }
+
+#[test]
+fn frames_after_dropped_ones_are_never_shown_before_they_are_decoded() {
+    // Five empty chunks after the second frame: the frames after them are stored five frames
+    // later, but the B-frames among them are shown before the P-frame stored before the gap.
+    let (packets, ..) = copy("h264-dropped.avi", None);
+    let video: Vec<&Packet> = packets.iter().filter(|p| p.role == Role::Video).collect();
+    assert_eq!(video.len(), 12);
+    assert!(video.iter().all(|p| p.pts >= p.dts), "{video:?}");
+    assert!(video.windows(2).all(|w| w[0].dts < w[1].dts));
+}
+
+fn chunk(id: &[u8; 4], body: &[u8]) -> Vec<u8> {
+    let mut out = id.to_vec();
+    out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    out.extend_from_slice(body);
+    if body.len() % 2 == 1 {
+        out.push(0);
+    }
+    out
+}
+
+fn list(kind: &[u8; 4], items: &[Vec<u8>]) -> Vec<u8> {
+    chunk(b"LIST", &[kind.to_vec(), items.concat()].concat())
+}
+
+fn words(values: &[u32]) -> Vec<u8> {
+    values.iter().flat_map(|v| v.to_le_bytes()).collect()
+}
+
+/// Motion JPEG at 25 fps, every frame a keyframe, and 16-bit mono PCM at 8 kHz, without an
+/// index. The audio from 0.12 s on is stored before the frame shown at 0.12 s.
+fn audio_ahead() -> Vec<u8> {
+    let strh = |kind: &[u8; 4], rate: u32, size: u32| {
+        chunk(
+            b"strh",
+            &[
+                kind.to_vec(),
+                vec![0; 16],
+                words(&[1, rate, 0, 0, 0, 0, size]),
+                vec![0; 8],
+            ]
+            .concat(),
+        )
+    };
+    let video = list(
+        b"strl",
+        &[
+            strh(b"vids", 25, 0),
+            chunk(
+                b"strf",
+                &[
+                    words(&[40, 64, 48]),
+                    vec![1, 0, 24, 0],
+                    b"MJPG".to_vec(),
+                    vec![0; 20],
+                ]
+                .concat(),
+            ),
+        ],
+    );
+    let audio = list(
+        b"strl",
+        &[
+            strh(b"auds", 8000, 2),
+            chunk(
+                b"strf",
+                &[
+                    vec![1, 0, 1, 0],
+                    words(&[8000, 16000]),
+                    vec![2, 0, 16, 0, 0, 0],
+                ]
+                .concat(),
+            ),
+        ],
+    );
+    let avih = chunk(
+        b"avih",
+        &words(&[40_000, 0, 0, 0, 5, 0, 2, 0, 64, 48, 0, 0, 0, 0]),
+    );
+    let frame = |n: u8| chunk(b"00dc", &[0xFF, 0xD8, n, 0]);
+    let samples = |n: usize| chunk(b"01wb", &vec![0; 2 * n]);
+    let movi = list(
+        b"movi",
+        &[
+            frame(0),
+            samples(800),
+            frame(1),
+            frame(2),
+            samples(160),
+            samples(640),
+            frame(3),
+            frame(4),
+        ],
+    );
+    let riff = [b"AVI ".to_vec(), list(b"hdrl", &[avih, video, audio]), movi].concat();
+    chunk(b"RIFF", &riff)
+}
+
+#[test]
+fn a_copy_from_a_later_keyframe_takes_the_audio_shown_from_it() {
+    let data = audio_ahead();
+    let limits = Limits::default();
+    let avi = pieria_avi::read(data.as_slice(), &limits).unwrap();
+    let index = pieria_avi::read_index(data.as_slice(), &avi, &limits).unwrap();
+    let file = File::Avi(&avi, &index);
+    let tracks = Tracks {
+        video: 0,
+        audio: Some(1),
+        reorder_frames: 0,
+        frame_rate: (25, 1),
+        audio_samples: None,
+    };
+    let copy = |start: Option<Start>| {
+        let mut out = Vec::new();
+        each_packet(data.as_slice(), &file, &tracks, start, &limits, |p| {
+            out.push((p.role, p.pts));
+            Ok(ControlFlow::Continue(()))
+        })
+        .unwrap();
+        out
+    };
+    // The frame shown at 0.12 s, 3 ticks of 25 Hz; audio at 8 kHz.
+    let start = start_at(data.as_slice(), &file, 0, 3, &limits).unwrap();
+    let later = copy(Some(start));
+    let audio: Vec<i64> = later
+        .iter()
+        .filter(|p| p.0 == Role::Audio)
+        .map(|p| p.1)
+        .collect();
+    assert_eq!(audio, [960]);
+    let video: Vec<i64> = later
+        .iter()
+        .filter(|p| p.0 == Role::Video)
+        .map(|p| p.1)
+        .collect();
+    assert_eq!(video, [3, 4]);
+    assert_eq!(copy(None).len(), 8);
+}
