@@ -169,3 +169,60 @@ fn aac_carries_its_config_and_six_channel_pcm_its_mask() {
     assert_eq!((w.format_tag, w.channels, w.bits_per_sample), (1, 6, 16));
     assert_eq!(w.extensible.map(|e| e.channel_mask), Some(0x3F));
 }
+
+/// Where each frame's data starts, in the order ffmpeg's decoder shows them.
+fn expected_shown(name: &str) -> Vec<u64> {
+    let all = String::from_utf8(bytes("expected-shown.txt")).unwrap();
+    let line = all.lines().find(|l| l.starts_with(name)).unwrap();
+    line.split(' ')
+        .skip(1)
+        .map(|n| n.parse().unwrap())
+        .collect()
+}
+
+#[test]
+fn h264_frames_are_shown_in_the_order_ffmpegs_decoder_shows_them() {
+    for name in ["h264-mp3.avi", "h264-aac.avi"] {
+        let (data, avi, index) = open(name);
+        let Format::Video(b) = &avi.streams[0].format else {
+            panic!()
+        };
+        let mut order = pieria_avi::H264Order::new(&b.extra, Limits::default());
+        let mut shown = Vec::new();
+        let mut offsets = std::collections::HashMap::new();
+        each_chunk(
+            data.as_slice(),
+            &avi,
+            &index,
+            &[0],
+            0,
+            &Limits::default(),
+            |c| {
+                offsets.insert(c.time, c.offset);
+                shown.extend(order.push(c.time, &c.data));
+                Ok(ControlFlow::Continue(()))
+            },
+        )
+        .unwrap();
+        shown.extend(order.finish());
+        // Every decode time is some frame's presentation time, each once.
+        let mut times: Vec<u64> = shown.iter().map(|&(_, at)| at).collect();
+        times.sort_unstable();
+        assert_eq!(times, (0..times.len() as u64).collect::<Vec<_>>(), "{name}");
+        shown.sort_by_key(|&(_, at)| at);
+        let got: Vec<u64> = shown.iter().map(|(d, _)| offsets[d]).collect();
+        assert_eq!(got, expected_shown(name), "{name}");
+    }
+}
+
+#[test]
+fn keyframes_are_shown_where_a_copy_starting_at_them_shows_them() {
+    let (data, avi, index) = open("h264-aac.avi");
+    let keys = pieria_avi::keyframes(data.as_slice(), &avi, &index, 0, &Limits::default()).unwrap();
+    // ffprobe: keyframes at decode times 0 and 8, both IDR pictures, shown when decoded.
+    let times: Vec<(u64, u64)> = keys.iter().map(|k| (k.decode, k.time)).collect();
+    assert_eq!(times, [(0, 0), (8, 8)]);
+    let (data, avi, index) = open("noindex.avi");
+    let keys = pieria_avi::keyframes(data.as_slice(), &avi, &index, 0, &Limits::default()).unwrap();
+    assert_eq!(keys.iter().map(|k| k.decode).collect::<Vec<_>>(), [0, 6]);
+}

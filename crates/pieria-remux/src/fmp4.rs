@@ -54,7 +54,7 @@ impl Fmp4 {
         limits: &Limits,
     ) -> Result<Self, Error> {
         let (video_clock, audio_clock) = crate::clocks(file, tracks)?;
-        let mut setups = vec![video_setup(file, tracks.video, streams)?];
+        let mut setups = vec![video_setup(source, file, tracks.video, streams, limits)?];
         let mut audio_out = audio_clock.map_or(1, |c| c.timescale);
         if let (Some(id), Some(stream)) = (tracks.audio, streams.audio) {
             let setup = audio_setup(source, file, id, stream, limits)?;
@@ -62,8 +62,9 @@ impl Fmp4 {
             setups.push(setup);
         }
         let video_out = match file {
-            // Matroska counts in milliseconds or the like; 90 kHz holds them exactly.
-            File::Matroska(_) => 90_000,
+            // Matroska counts in milliseconds or the like, and AVI in frames: 90 kHz holds both
+            // exactly at the usual rates.
+            File::Matroska(_) | File::Avi(..) => 90_000,
             File::Mp4(_) => video_clock.timescale,
         };
         if let Some(v) = setups.first_mut() {
@@ -175,7 +176,13 @@ fn unsupported(what: &'static str) -> Error {
     Error::Unsupported { at: 0, what }
 }
 
-fn video_setup(file: &File<'_>, id: u64, streams: &Streams<'_>) -> Result<TrackSetup, Error> {
+fn video_setup<S: Source + ?Sized>(
+    source: &S,
+    file: &File<'_>,
+    id: u64,
+    streams: &Streams<'_>,
+    limits: &Limits,
+) -> Result<TrackSetup, Error> {
     let Details::Video(v) = &streams.video.details else {
         return Err(unsupported("copying a stream that isn't video as video"));
     };
@@ -206,6 +213,11 @@ fn video_setup(file: &File<'_>, id: u64, streams: &Streams<'_>) -> Result<TrackS
             let config = entry.atom(name).map(<[u8]>::to_vec).unwrap_or_default();
             (config, crate::dolby_vision::mp4_record(entry))
         }
+        File::Avi(avi, index) if streams.video.codec == Codec::H264 => (
+            crate::input::avi::avc_config(source, avi, index, id, limits)?,
+            None,
+        ),
+        File::Avi(..) => return Err(unsupported("copying video other than H.264 from AVI")),
     };
     // Profile 7 becomes 8.1 when asked; any other record is kept as it was.
     let converted = dolby_vision
@@ -280,6 +292,23 @@ fn audio_setup<S: Source + ?Sized>(
                 .and_then(|t| t.entries.first())
                 .ok_or(unsupported("a track without a sample description"))?;
             mp4_audio(&stream.codec, entry)?
+        }
+        File::Avi(avi, index) => {
+            let extra = match &crate::input::avi::stream(avi, id)?.format {
+                pieria_avi::Format::Audio(w) => w.extra.as_slice(),
+                _ => &[],
+            };
+            let first = || -> Result<Vec<u8>, Error> {
+                let entries = usize::try_from(id).ok().and_then(|i| index.streams.get(i));
+                let entry = entries
+                    .and_then(|e| e.iter().find(|e| e.size > 0))
+                    .ok_or(unsupported("audio without frames"))?;
+                pieria_avi::read_chunk(source, entry, limits)
+            };
+            if stream.codec == Codec::Aac && extra.is_empty() {
+                return Err(unsupported("AAC without its AudioSpecificConfig"));
+            }
+            matroska_audio(&stream.codec, extra, first)?
         }
     };
     let sample_size = match &codec {

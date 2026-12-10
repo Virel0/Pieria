@@ -215,6 +215,7 @@ dependencies = [
  "pieria-ac3",
  "pieria-alac",
  "pieria-audio",
+ "pieria-avi",
  "pieria-compress",
  "pieria-core",
  "pieria-downmix",
@@ -424,6 +425,7 @@ dependencies = [
 name = "pieria-remux"
 version = "0.0.0"
 dependencies = [
+ "pieria-avi",
  "pieria-bits",
  "pieria-core",
  "pieria-fmp4",

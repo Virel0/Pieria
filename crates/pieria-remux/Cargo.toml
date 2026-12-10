@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+pieria-avi = { path = "../pieria-avi" }
 pieria-core = { path = "../pieria-core" }
 pieria-fmp4 = { path = "../pieria-fmp4" }
 pieria-headers = { path = "../pieria-headers" }

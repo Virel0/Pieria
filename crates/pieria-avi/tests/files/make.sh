@@ -74,3 +74,13 @@ for f in h264-mp3 h264-aac mpeg4-ac3 mjpeg-pcm mjpeg-pcm-5.1 dropped noindex bro
     -show_entries packet=stream_index,pts,dts,size,flags "$f.avi" |
     awk -F, '$5 !~ /C/ { t = ($2 == "N/A") ? $3 : $2; print $1, t, $4, ($5 ~ /K/) ? "K" : "-" }' >> expected.txt
 done
+
+# expected-shown.txt: where each H.264 frame's data starts, in the order ffmpeg's decoder shows
+# them, one file a line.
+: > expected-shown.txt
+for f in h264-mp3 h264-aac; do
+  printf '%s.avi' "$f" >> expected-shown.txt
+  ffprobe -v error -select_streams v -show_entries frame=pkt_pos -of csv=p=0 "$f.avi" |
+    cut -d, -f1 | tr '\n' ' ' | sed 's/^/ /; s/ $//' >> expected-shown.txt
+  echo >> expected-shown.txt
+done

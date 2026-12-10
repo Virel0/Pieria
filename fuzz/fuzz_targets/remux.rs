@@ -1,4 +1,4 @@
-//! Reads any bytes as a Matroska or MP4 file and copies its first video stream and the audio
+//! Reads any bytes as a Matroska, MP4 or AVI file and copies its first video stream and the audio
 //! after it into segments at its keyframes, from the start and from its second keyframe, and
 //! writes the chunks as fMP4 and MPEG-TS where the streams allow, Dolby Vision profile 7 rewritten
 //! as profile 8.1 on the way: nothing panics, segments never
@@ -53,7 +53,7 @@ fuzz_target!(|data: &[u8]| {
         frame_rate: video.frame_rate.unwrap_or((24, 1)),
         audio_samples: audio_stream.and_then(audio_samples),
     };
-    let (mkv, movie);
+    let (mkv, movie, avi, avi_index);
     let file = match report.container {
         Container::Matroska | Container::WebM => {
             let Ok(m) = pieria_mkv::read(data, &limits) else {
@@ -69,7 +69,17 @@ fuzz_target!(|data: &[u8]| {
             movie = m;
             File::Mp4(&movie)
         }
-        Container::MpegTs | Container::Ogg | Container::Avi => return,
+        Container::Avi => {
+            let Ok(a) = pieria_avi::read(data, &limits) else {
+                return;
+            };
+            let Ok(i) = pieria_avi::read_index(data, &a, &limits) else {
+                return;
+            };
+            (avi, avi_index) = (a, i);
+            File::Avi(&avi, &avi_index)
+        }
+        Container::MpegTs | Container::Ogg => return,
     };
     let Ok(clocks) = clocks(&file, &tracks) else {
         return;
@@ -159,7 +169,7 @@ fn audio_only(data: &[u8], report: &Report, limits: &Limits) {
     else {
         return;
     };
-    let (mkv, movie);
+    let (mkv, movie, avi, avi_index);
     let file = match report.container {
         Container::Matroska | Container::WebM => {
             let Ok(m) = pieria_mkv::read(data, limits) else {
@@ -175,7 +185,17 @@ fn audio_only(data: &[u8], report: &Report, limits: &Limits) {
             movie = m;
             File::Mp4(&movie)
         }
-        Container::MpegTs | Container::Ogg | Container::Avi => return,
+        Container::Avi => {
+            let Ok(a) = pieria_avi::read(data, limits) else {
+                return;
+            };
+            let Ok(i) = pieria_avi::read_index(data, &a, limits) else {
+                return;
+            };
+            (avi, avi_index) = (a, i);
+            File::Avi(&avi, &avi_index)
+        }
+        Container::MpegTs | Container::Ogg => return,
     };
     // Starts every 2^k ms from the data's first byte, so they rise.
     let step = 1_000_000i64 << (data.first().copied().unwrap_or(0) % 14);

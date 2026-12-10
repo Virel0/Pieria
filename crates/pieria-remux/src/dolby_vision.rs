@@ -153,6 +153,8 @@ pub(crate) fn source_record(
             let config = entry.atom(b"hvcC").map(<[u8]>::to_vec).unwrap_or_default();
             mp4_record(entry).map(|dv| (dv, config))
         }
+        // AVI has no place for Dolby Vision's record.
+        File::Avi(..) => None,
     })
 }
 
@@ -193,6 +195,7 @@ fn other_layer_track(file: &File<'_>, video: u64) -> bool {
             .iter()
             .filter(|t| u64::from(t.id) != video)
             .any(|t| el_only(t.entries.first().and_then(mp4_record))),
+        File::Avi(..) => false,
     }
 }
 
