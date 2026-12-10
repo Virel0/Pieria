@@ -215,6 +215,9 @@ pub(crate) fn plan(
         .map_err(|_| unsupported("a picture too large for one coded buffer"))?;
     let packed = answered(caps.packed_headers).unwrap_or(packed::NONE);
     let headers = headers(packed, rate_control, driver_headers);
+    if codec.is_hevc() {
+        check_hevc_headers(headers, rate_control)?;
+    }
     Ok(Plan {
         settings: *settings,
         codec,
@@ -291,6 +294,26 @@ fn headers(packed: u32, rate_control: u32, driver_headers: bool) -> Headers {
     } else {
         Headers::Driver
     }
+}
+
+/// Refuses H.265 anywhere Pieria's own slice headers can't be used. libva's H.265 sequence
+/// parameters carry neither the SPS's picture order count length nor its reference picture
+/// sets, so slice headers a driver wrote couldn't be trusted to match Pieria's SPS. And under
+/// rate control the driver picks each picture's QP, which a slice header written ahead of time
+/// can't carry, while libva has no way for a driver to say it rewrites one.
+fn check_hevc_headers(headers: Headers, rate_control: u32) -> Result<(), EncodeError> {
+    if rate_control != rc::CQP {
+        return Err(unsupported(
+            "H.265 rate control would need the driver to rewrite Pieria's slice headers, \
+             which libva can't promise: use a constant QP",
+        ));
+    }
+    if headers != Headers::Pieria {
+        return Err(unsupported(
+            "H.265 needs a driver that takes packed sequence, picture and slice headers",
+        ));
+    }
+    Ok(())
 }
 
 /// Refuses a driver whose `VAConfigAttribPredictionDirection` answer rules out P pictures that

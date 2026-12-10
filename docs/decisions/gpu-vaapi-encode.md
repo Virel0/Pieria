@@ -57,12 +57,18 @@ headers compiled with a C compiler.
   bitstream restriction. Block sizes and tools follow the driver's
   `VAConfigAttribEncHEVCBlockSizes` and `VAConfigAttribEncHEVCFeatures` answers: the largest
   coding tree block up to 64, its smallest coding block, transforms of 4 to 32 within its
-  range, SAO and temporal motion vector prediction where it supports them, QP deltas within
-  coding units under rate control where it supports them, any tool it requires, and a refusal
-  where it requires one Pieria doesn't write (scaling lists, PCM, weighted prediction and the
-  like). A driver that answers neither gets 64x64 coding tree blocks, 8x8 coding blocks, 4x4 to
-  32x32 transforms two levels deep, SAO and temporal motion vector prediction. Bindings from
-  libva 2.24.1's `va_enc_hevc.h`, checked the same way.
+  range, SAO and temporal motion vector prediction where it supports them, any tool it
+  requires, and a refusal where it requires one Pieria doesn't write (scaling lists, PCM,
+  weighted prediction and the like). A driver that answers neither gets 64x64 coding tree
+  blocks, 8x8 coding blocks, 4x4 to 32x32 transforms two levels deep, SAO and temporal motion
+  vector prediction. Bindings from
+  libva 2.24.1's `va_enc_hevc.h`, checked the same way. H.265 is encoded only at constant QP
+  and only where the driver takes packed sequence, picture and slice headers, with Pieria
+  writing all of them: libva's H.265 sequence parameters carry neither the SPS's picture order
+  count length nor its reference picture sets, so slice headers a driver wrote couldn't be
+  trusted to match Pieria's SPS; and under CBR or VBR the slice QP is the driver's, which a
+  slice header written ahead of time can't carry, while libva has no way for a driver to say it
+  rewrites one. Anything else is refused before a session opens.
 - `pieria gpu-encode --api vaapi` encodes through it, `--codec h265` for H.265 and
   `--pixel-format p010` for Main 10, with the same options and summary as
   Vulkan's, plus who wrote the headers and whether the low-power entrypoint was used.

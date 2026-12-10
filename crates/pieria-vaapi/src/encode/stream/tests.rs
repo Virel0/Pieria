@@ -256,7 +256,8 @@ fn leads_hevc_segments_with_three_parameter_sets() {
     use crate::encode::testing::hevc_low_power;
     const HEVC_IDR: &[u8] = &[0, 0, 0, 1, 0x26, 0x01, 0xaf];
     const HEVC_P: &[u8] = &[0, 0, 0, 1, 0x02, 0x01, 0xd0];
-    /// A made-up H.265 driver that writes no parameter sets and takes P010 pictures.
+    /// A made-up H.265 driver that leaves the packed parameter sets out of its output and
+    /// takes P010 pictures.
     struct Hevc(Vec<Option<bool>>);
     impl Hardware for Hevc {
         fn slots(&self) -> usize {
@@ -286,7 +287,7 @@ fn leads_hevc_segments_with_three_parameter_sets() {
         gop: 3,
         ..settings(64, 32, RateControl::ConstantQp(26))
     };
-    let plan = make_plan(&s, Codec::Hevc10, &hevc_low_power(), true).unwrap();
+    let plan = make_plan(&s, Codec::Hevc10, &hevc_low_power(), false).unwrap();
     let sets = [hevc::vps(&plan), hevc::sps(&plan), hevc::pps(&plan)].concat();
     let mut encoding = Encoding::new(Hevc(vec![None; 2]), plan, &Limits::default()).unwrap();
     let mut out = Vec::new();

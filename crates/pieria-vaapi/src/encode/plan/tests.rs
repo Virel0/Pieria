@@ -210,3 +210,32 @@ fn leaves_slice_headers_to_the_driver_under_rate_control() {
     let plan_sets = plan(&cbr, Codec::H264, &sets_only, false).unwrap();
     assert_eq!(plan_sets.headers, Headers::ParameterSets);
 }
+
+#[test]
+fn takes_hevc_only_with_pieria_s_headers_at_constant_qp() {
+    use crate::encode::testing::hevc_low_power;
+    let qp = settings(1280, 720, RateControl::ConstantQp(30));
+    let ok = plan(&qp, Codec::Hevc, &hevc_low_power(), false).unwrap();
+    assert_eq!(ok.headers, Headers::Pieria);
+    // libva's H.265 sequence parameters can't carry the SPS's POC length or reference picture
+    // sets, so a driver writing the slice headers would write them against another SPS.
+    let none = Caps {
+        packed_headers: packed::NONE,
+        ..hevc_low_power()
+    };
+    assert!(refusal_in(&qp, Codec::Hevc, &none).contains("packed"));
+    assert!(matches!(
+        plan(&qp, Codec::Hevc10, &hevc_low_power(), true),
+        Err(EncodeError::Unsupported(_))
+    ));
+    // Under rate control the slice QP is the driver's, and libva has no way to say it rewrites
+    // a packed slice header.
+    let all = Caps {
+        rate_control: rc::CQP | rc::CBR | rc::VBR,
+        ..hevc_low_power()
+    };
+    for rc in [RateControl::Cbr(4_000_000), RateControl::Vbr(4_000_000)] {
+        let why = refusal_in(&settings(1280, 720, rc), Codec::Hevc, &all);
+        assert!(why.contains("rate control"), "{why}");
+    }
+}
