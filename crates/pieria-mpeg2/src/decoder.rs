@@ -45,7 +45,7 @@ pub struct Decoder {
     header: Option<(Sequence, Matrices)>,
     pub(crate) matrices: Matrices,
     /// The picture being gathered.
-    pending: Option<Pending>,
+    pub(crate) pending: Option<Pending>,
     /// A group of pictures header's `closed_gop` and `broken_link`, for the next I-frame.
     pub(crate) group: Option<(bool, bool)>,
     pub(crate) frames: Frames,
@@ -169,17 +169,8 @@ impl Decoder {
         let at = self.base + start as u64;
         let code = self.buffer.get(start + 3).copied().unwrap_or(0xFF);
         match code {
-            1..=LAST_SLICE => {
-                if let Some(p) = &mut self.pending {
-                    p.slices.push(SliceRef {
-                        code,
-                        start: start + 4,
-                        end,
-                    });
-                }
-                return Ok(());
-            }
-            EXTENSION => return self.extension(start + 4, end, at),
+            1..=LAST_SLICE => return self.slice(code, start, end, at),
+            EXTENSION => return self.extension(start + 4, end, at, out),
             0xB2 => return Ok(()), // user data
             _ => {}
         }
@@ -204,9 +195,38 @@ impl Decoder {
         Ok(())
     }
 
+    /// Notes a slice of the picture being gathered. A picture has at most one slice for each
+    /// of its frame's macroblocks (6.1.2: every slice holds one at least), so slices past that
+    /// are damage and dropped, and counted; the count is also held within `Limits`.
+    fn slice(&mut self, code: u8, start: usize, end: usize, at: u64) -> Result<(), Error> {
+        let cap = self.sequence.map_or(0, |s| {
+            (s.coded_width() as usize / 16).saturating_mul(s.coded_height() as usize / 16)
+        });
+        let Some(p) = &mut self.pending else {
+            return Ok(());
+        };
+        if p.slices.len() >= cap {
+            self.stats.damaged_slices += 1;
+            return Ok(());
+        }
+        self.limits.elements(p.slices.len() as u64 + 1, at)?;
+        p.slices.push(SliceRef {
+            code,
+            start: start + 4,
+            end,
+        });
+        Ok(())
+    }
+
     /// Handles an extension: the sequence's, its display's, and a picture's coding and quant
     /// matrix extensions; any other is passed over.
-    fn extension(&mut self, start: usize, end: usize, at: u64) -> Result<(), Error> {
+    fn extension(
+        &mut self,
+        start: usize,
+        end: usize,
+        at: u64,
+        out: &mut dyn FnMut(&Picture<'_>),
+    ) -> Result<(), Error> {
         let body = self.buffer.get(start..end).unwrap_or_default();
         let mut b = Bits::new(body);
         match b.read(4) as u8 {
@@ -214,7 +234,7 @@ impl Decoder {
                 if let Some((mut s, m)) = self.header.take() {
                     headers::sequence_extension(&mut b, &mut s, at)?;
                     self.matrices = m;
-                    self.start_sequence(s, at)?;
+                    self.start_sequence(s, at, out)?;
                 }
             }
             DISPLAY_EXTENSION => {
@@ -243,12 +263,19 @@ impl Decoder {
 
     /// Takes on a sequence whose headers have all come; one of another size or format ends the
     /// one before, its frames given out and its references dropped.
-    fn start_sequence(&mut self, s: Sequence, at: u64) -> Result<(), Error> {
+    fn start_sequence(
+        &mut self,
+        s: Sequence,
+        at: u64,
+        out: &mut dyn FnMut(&Picture<'_>),
+    ) -> Result<(), Error> {
         let same = self.sequence.is_some_and(|old| {
             (old.width, old.height, old.chroma, old.progressive)
                 == (s.width, s.height, s.chroma, s.progressive)
         });
         if !same {
+            // The old sequence's frames go out while it is still the one they belong to.
+            self.flush(out)?;
             self.frames.reset();
             self.frames.size(&s, &self.limits, at)?;
         }

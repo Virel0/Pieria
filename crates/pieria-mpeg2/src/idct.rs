@@ -8,9 +8,9 @@
 //! each sum's) is within 2^-24 of the value rounded, and no basis product exceeds 0.2405 in
 //! magnitude, so a sample is within `17 * 2^-24 * 0.2405 * Σ|F|` of the real transform, under
 //! [`MARGIN`] times the block's sum of coefficient magnitudes. A sample that far or less from a
-//! half could round either way, so it is computed again in double precision, where a sum within
-//! 10^-10 of a half is taken as the half it is: quantised coefficients make exact halves often,
-//! as the basis values of rows and columns 0 and 4 multiply to ±1/8. Rows of coefficients that
+//! half could round either way, so it is computed again exactly ([`exact`]): quantised
+//! coefficients make exact halves often, as the basis values of rows and columns 0 and 4
+//! multiply to ±1/8, and some sums lie within 10^-12 of a half without being one. Rows of coefficients that
 //! are all zero are passed over, and blocks with coefficients only in their top row, only in
 //! their left column, or only at (0, 0) and (7, 7) take fewer steps.
 
@@ -37,33 +37,9 @@ const K: [[f32; 8]; 8] = {
     ]
 };
 
-/// [`K`] in double precision: `√2/4` and `0.5 * cos(kπ/16)` for k = 1 to 7.
-const K64: [[f64; 8]; 8] = {
-    const A: f64 = 0.353_553_390_593_273_8;
-    const C1: f64 = 0.490_392_640_201_615_2;
-    const C2: f64 = 0.461_939_766_255_643_37;
-    const C3: f64 = 0.415_734_806_151_272_6;
-    const C5: f64 = 0.277_785_116_509_801_14;
-    const C6: f64 = 0.191_341_716_182_544_92;
-    const C7: f64 = 0.097_545_161_008_064_17;
-    [
-        [A, A, A, A, A, A, A, A],
-        [C1, C3, C5, C7, -C7, -C5, -C3, -C1],
-        [C2, C6, -C6, -C2, -C2, -C6, C6, C2],
-        [C3, -C7, -C1, -C5, C5, C1, C7, -C3],
-        [A, -A, -A, A, A, -A, -A, A],
-        [C5, -C1, C7, C3, -C3, -C7, C1, -C5],
-        [C6, -C2, C2, -C6, -C6, C2, -C2, C6],
-        [C7, -C5, C3, -C1, C1, -C3, C5, -C7],
-    ]
-};
-
 /// How far a single-precision sample may be from the real transform, for each unit of the
 /// block's sum of coefficient magnitudes: `17 * 2^-24 * 0.2405` is 2.44e-7, rounded up.
 const MARGIN: f32 = 3e-7;
-
-/// How far from a half a double-precision sum may lie and still be the half it stands for.
-const TIE: f64 = 1e-10;
 
 /// `v` rounded to the nearest integer, halves away from zero: one instruction on aarch64; on
 /// other processors, whose baseline lacks one, by truncating `|v| + 0.5`.
@@ -136,26 +112,17 @@ pub(crate) fn idct(block: &[i32; 64], rows: u8, cols: u8, sum: i32, out: &mut [i
     for (y, &bits) in near.iter().enumerate() {
         for x in (0..8).filter(|x| bits & (1 << x) != 0) {
             if let Some(o) = out.get_mut(y * 8 + x) {
-                *o = precise(block, rows, x, y);
+                *o = exact::sample(block, x, y);
             }
         }
     }
 }
 
-/// `a * b + c`: fused into one rounding where every processor of the architecture has the
-/// instruction (aarch64), two elsewhere. Either is within [`MARGIN`]'s bound, and every sample
-/// near enough a half for the difference to matter is computed again in double precision, so
-/// the samples come out the same on every processor.
+/// `a * b + c`, with two roundings: fused multiply-add waits on its own decision
+/// (`docs/decisions/mpeg2-idct.md`).
 #[inline(always)]
 fn madd(a: f32, b: f32, c: f32) -> f32 {
-    #[cfg(target_arch = "aarch64")]
-    {
-        a.mul_add(b, c)
-    }
-    #[cfg(not(target_arch = "aarch64"))]
-    {
-        a * b + c
-    }
+    a * b + c
 }
 
 /// `tmp = Σ_u coefs[u] K[u]`: one row's first pass.
@@ -263,25 +230,6 @@ fn general(block: &[i32; 64], rows: u8, margin: f32, out: &mut [i32; 64], near: 
     }
 }
 
-/// Sample (x, y) in double precision, a sum within [`TIE`] of a half taken as that half.
-fn precise(block: &[i32; 64], rows: u8, x: usize, y: usize) -> i32 {
-    let mut s = 0f64;
-    for ((coefs, ky), v) in block.as_chunks::<8>().0.iter().zip(&K64).zip(0..8) {
-        if rows & (1 << v) == 0 {
-            continue;
-        }
-        let mut t = 0f64;
-        for (&c, ku) in coefs.iter().zip(&K64) {
-            t += f64::from(c) * ku.get(x).copied().unwrap_or(0.0);
-        }
-        s += t * ky.get(y).copied().unwrap_or(0.0);
-    }
-    let whole = s.abs().floor();
-    let tie = (s.abs() - whole - 0.5).abs() < TIE;
-    let magnitude = if tie { whole + 1.0 } else { s.abs().round() };
-    (magnitude.copysign(s) as i32).clamp(-256, 255)
-}
-
 /// `K[7]` times `k`.
 const fn times(k: f32) -> [f32; 8] {
     let r = K[7];
@@ -334,6 +282,8 @@ fn dc_and_corner(f: i32, corner: i32, margin: f32, out: &mut [i32; 64], near: &m
         *n = round(&line, margin, o);
     }
 }
+
+mod exact;
 
 #[cfg(test)]
 mod tests;
