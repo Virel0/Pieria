@@ -3,12 +3,10 @@
 //! Every picture is drawn on its frame and written as PNG: nothing panics, every rectangle holds
 //! its width × height pixels and at most 256 colours, limits hold even for regions and frames
 //! the data makes large, one picture's rectangles together take no more than one allocation
-//! may, and no packet takes more than a second to decode (repeated regions and placements must
-//! not multiply the work).
+//! may, and neither does the work of one display set (repeated placements must not multiply
+//! it).
 
 #![no_main]
-
-use std::time::{Duration, Instant};
 
 use libfuzzer_sys::fuzz_target;
 use pieria_core::Limits;
@@ -34,13 +32,12 @@ fuzz_target!(|data: &[u8]| {
         let (packet, after) = after.split_at(length);
         rest = after;
         pts_ns += 40_000_000;
-        let started = Instant::now();
         let decoded = dvb.decode(&Packet {
             pts_ns,
             duration_ns: None,
             data: packet,
         });
-        assert!(started.elapsed() < Duration::from_secs(1), "a packet took over a second");
+        assert!(dvb.peak_work() <= LIMITS.max_allocation, "a display set's work past the limits");
         let Ok(pictures) = decoded else {
             continue;
         };

@@ -9,7 +9,8 @@ region that lists them as their data comes. Each object is decoded once: straigh
 region when it's placed once, as usual, or else into runs (a progressive one into its bitmap)
 then painted at each of its placements; each placement's
 work (the runs or rows walked and the region's pixels) counts against one allocation's limit
-per display set, so a stream can't multiply the work by repeating placements. Pixel code strings of each depth go through the
+per display set, so a stream can't multiply the work by repeating placements; `Dvb::peak_work`
+reports it. Pixel code strings of each depth go through the
 default or redefined map tables into deeper regions and the reductions of clause 9 into
 shallower ones. The non-modifying colour leaves a pixel alone when its CLUT entry, after any map
 or reduction, is 1. Progressively coded objects (V1.6.1) are inflated and unfiltered as PNG

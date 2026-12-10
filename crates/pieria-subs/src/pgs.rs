@@ -46,6 +46,12 @@ pub struct Pgs {
     pieces: Option<Pieces>,
     /// The display set being read, and when it's shown.
     composition: Option<(Composition, i64, Option<i64>)>,
+    /// The work the display set being read has taken: object pixels decoded and rectangle
+    /// pixels copied, held within one allocation's limit so a stream can't multiply it by
+    /// sending or placing objects again and again.
+    work: u64,
+    /// The most `work` reached in the last call to [`Pgs::decode`].
+    peak: u64,
 }
 
 impl Pgs {
@@ -58,7 +64,25 @@ impl Pgs {
             held: 0,
             pieces: None,
             composition: None,
+            work: 0,
+            peak: 0,
         }
+    }
+
+    /// The most work one display set took during the last [`Pgs::decode`]: object pixels
+    /// decoded and rectangle pixels copied. The decoder refuses a display set before this would
+    /// pass one allocation's limit, so it never does; a fuzz target checks that.
+    pub fn peak_work(&self) -> u64 {
+        self.peak
+    }
+
+    /// Counts `cost` against the display set's work, refusing it past the limit.
+    fn spend(&mut self, cost: usize, at: u64) -> Result<(), Error> {
+        let next = self.work.saturating_add(cost as u64);
+        self.limits.allocation(next, at)?;
+        self.work = next;
+        self.peak = self.peak.max(next);
+        Ok(())
     }
 
     /// Reads the segments in `packet` and gives the pictures of the display sets they end.
@@ -67,6 +91,7 @@ impl Pgs {
     /// A segment that breaks the format is refused; the decoder can go on with the next
     /// packet.
     pub fn decode(&mut self, packet: &Packet<'_>) -> Result<Vec<Picture>, Error> {
+        self.peak = self.work;
         let mut pictures = Vec::new();
         for segment in segments::split(packet.data) {
             let (kind, body, at) = segment?;
@@ -98,6 +123,7 @@ impl Pgs {
         }
         let end = packet.duration_ns.map(|d| packet.pts_ns.saturating_add(d));
         self.composition = Some((composition, packet.pts_ns, end));
+        self.work = 0;
         Ok(())
     }
 
@@ -155,6 +181,7 @@ impl Pgs {
         let previous = self.objects.get(&done.object).map_or(0, |o| o.pixels.len());
         let held = self.held.saturating_sub(previous).saturating_add(size);
         self.limits.allocation(held as u64, at)?;
+        self.spend(size, at)?;
         let pixels = rle::decode(done.data.get(4..).unwrap_or_default(), width, height)?;
         self.held = held;
         self.objects.insert(
@@ -172,7 +199,7 @@ impl Pgs {
     /// asked, in the composition's palette. Refused if its rectangles together take more than
     /// one allocation may, as many placements of one object could.
     fn picture(
-        &self,
+        &mut self,
         composition: &Composition,
         start_ns: i64,
         end_ns: Option<i64>,
@@ -195,20 +222,20 @@ impl Pgs {
         let mut rects = Vec::new();
         let mut held = 0;
         for placed in &composition.objects {
-            let Some(object) = self.objects.get(&placed.object) else {
-                continue;
-            };
-            let Some(area) = area(placed, object) else {
+            let Some(area) = self
+                .objects
+                .get(&placed.object)
+                .and_then(|o| area(placed, o))
+            else {
                 continue;
             };
             let [_, _, width, height] = area;
-            charge(
-                &mut held,
-                width.saturating_mul(height),
-                palette.len(),
-                &self.limits,
-            )?;
-            rects.extend(rect(placed, object, area, &palette));
+            let pixels = width.saturating_mul(height);
+            charge(&mut held, pixels, palette.len(), &self.limits)?;
+            self.spend(pixels, 0)?;
+            if let Some(object) = self.objects.get(&placed.object) {
+                rects.extend(rect(placed, object, area, &palette));
+            }
         }
         Ok(Picture {
             start_ns,

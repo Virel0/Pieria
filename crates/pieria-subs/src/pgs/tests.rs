@@ -179,18 +179,32 @@ fn skips_objects_it_does_not_hold() {
     assert_eq!((pictures[0].width, pictures[0].height), (64, 32));
 }
 
-/// One object of 100 × 100 placed `count` times in one composition.
-fn placed_many_times(count: u8) -> Vec<u8> {
-    let mut pcs = vec![0, 64, 0, 32, 0x10, 0, 0, 0x80, 0, 0, count];
-    for _ in 0..count {
-        pcs.extend_from_slice(&[0, 7, 0, 0, 0, 1, 0, 2]);
-    }
-    // Object 7: 100 × 100 pixels of colour 0, a line end per line.
+/// Object 7: 100 × 100 pixels of colour 0, a line end per line.
+fn object_segment() -> Vec<u8> {
     let mut ods = vec![0, 7, 0, 0xC0, 0, 0, 0, 0, 100, 0, 100];
     ods.extend(std::iter::repeat_n([0, 0], 100).flatten());
     let length = (ods.len() - 7) as u32;
     ods[4..7].copy_from_slice(&length.to_be_bytes()[1..]);
-    [segment(0x16, &pcs), segment(0x15, &ods), segment(0x80, &[])].concat()
+    segment(0x15, &ods)
+}
+
+/// A composition placing object 7 `count` times.
+fn composition_segment(count: u8) -> Vec<u8> {
+    let mut pcs = vec![0, 64, 0, 32, 0x10, 0, 0, 0x80, 0, 0, count];
+    for _ in 0..count {
+        pcs.extend_from_slice(&[0, 7, 0, 0, 0, 1, 0, 2]);
+    }
+    segment(0x16, &pcs)
+}
+
+/// One object of 100 × 100 placed `count` times in one composition.
+fn placed_many_times(count: u8) -> Vec<u8> {
+    [
+        composition_segment(count),
+        object_segment(),
+        segment(0x80, &[]),
+    ]
+    .concat()
 }
 
 #[test]
@@ -207,4 +221,37 @@ fn bounds_the_bytes_one_picture_takes() {
     // 50 placements, 0.55 MB, are fine.
     let pictures = decode_one(&placed_many_times(50), tight).unwrap();
     assert_eq!(pictures[0].rects.len(), 50);
+}
+
+#[test]
+fn bounds_the_work_of_one_display_set() {
+    // Object 7, 100 × 100, sent 120 times in one display set: 1.2 million pixels decoded, past
+    // 1 MiB of work; 50 times is fine, and the work it took is reported.
+    let tight = Limits {
+        max_allocation: 1 << 20,
+        ..Limits::default()
+    };
+    let sent = |times: usize| {
+        [
+            composition_segment(1),
+            object_segment().repeat(times),
+            segment(0x80, &[]),
+        ]
+        .concat()
+    };
+    assert!(matches!(
+        decode_one(&sent(120), tight),
+        Err(Error::TooLarge { .. })
+    ));
+    let mut pgs = Pgs::new(tight);
+    let packet = sent(50);
+    let pictures = pgs
+        .decode(&Packet {
+            pts_ns: 0,
+            duration_ns: None,
+            data: &packet,
+        })
+        .unwrap();
+    assert_eq!(pictures.len(), 1);
+    assert_eq!(pgs.peak_work(), 50 * 10_000 + 10_000);
 }

@@ -372,6 +372,9 @@ fn bounds_the_work_of_placing_an_object() {
     ));
     let pictures = at_time(&mut dvb, 2, &display_set(50)).unwrap();
     assert_eq!(pictures[0].rects[0].pixels[..3], [5, 5, 5]);
+    // Each of the 50 placements walked the object's 6 runs (3 single pixels, the top field
+    // repeated as the bottom) and covered the region.
+    assert_eq!(dvb.peak_work(), 50 * (6 + 10_000));
 }
 
 #[test]
