@@ -1,6 +1,7 @@
-//! `pieria gpu-decode IN -o OUT [--device N]`: decodes an H.264 or H.265 Annex B byte stream,
-//! or an AV1 stream, on a GPU through Vulkan Video and writes the pictures in output order,
-//! cropped as the stream says, then prints a summary as one line of JSON.
+//! `pieria gpu-decode IN -o OUT [--device N] [--api auto|vulkan|nvdec]`: decodes an H.264 or
+//! H.265 Annex B byte stream, or an AV1 stream, on a GPU through Vulkan Video or NVIDIA's NVDEC
+//! and writes the pictures in output order, cropped as the stream says, then prints a summary as
+//! one line of JSON.
 //!
 //! The pictures are raw, one after another: NV12 at 8 bits (each picture's luma plane, then its
 //! Cb and Cr samples interleaved at half size), P010 at 10 bits (the same, each sample in the
@@ -12,9 +13,15 @@
 //! H.265 when the input is named `*.h265`, `*.265`, `*.hevc` or `*.hvc`, H.264 when named
 //! `*.h264`, `*.264`, `*.avc` or `*.jsv`, and otherwise as its first NAL unit says
 //! ([`codec_of`]). AV1 frames are written as decoded, without film grain; the summary counts
-//! those that had some (`grain_left_out`). The device is the first that decodes the stream, unless `--device` names one
-//! (in the order `pieria gpu` lists them). Exit status 4 means no GPU here decodes the stream:
-//! its profile, format or a coding tool isn't one the GPU path takes, or no device offers it.
+//! those that had some (`grain_left_out`). The device is the first that decodes the stream,
+//! unless `--device` names one (in the order `pieria gpu` lists them). Exit status 4 means no
+//! GPU here decodes the stream: its profile, format or a coding tool isn't one the GPU path
+//! takes, or no device offers it.
+//!
+//! `--api` chooses the interface ([`nvdec::chosen`]): `vulkan`, or `nvdec` for AV1 on the
+//! CUDA device `--device` numbers (0 by default). Without it, or with `auto`, AV1 goes through
+//! NVDEC unless `--device` is given, and through Vulkan Video where NVDEC can't be used or
+//! refuses the stream before any frame is written; H.264 and H.265 go through Vulkan Video.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -25,13 +32,17 @@ use std::time::{Duration, Instant};
 use pieria_core::Limits;
 use pieria_gpu::decode::{Codec, DecodeError, Format, Frame, Stats};
 use pieria_gpu::encode::EncodeError;
-use pieria_gpu::{Av1Decoder, Gpu, H264Decoder, HevcDecoder};
+use pieria_gpu::{Av1Decoder, H264Decoder, HevcDecoder};
+use pieria_nvenc::nvdec::Av1Decoder as NvdecAv1Decoder;
 use serde::Serialize;
 
 use crate::{Failure, USAGE, open, print_json};
 
 mod av1;
+mod nvdec;
 mod y4m;
+
+pub(crate) use nvdec::Api;
 
 /// How much of the input is read at a time.
 const CHUNK: usize = 1 << 20;
@@ -42,6 +53,7 @@ pub(crate) struct Options {
     pub(crate) input: OsString,
     pub(crate) output: OsString,
     pub(crate) device: Option<usize>,
+    pub(crate) api: Api,
 }
 
 /// The summary printed when the decode is done.
@@ -91,11 +103,13 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
     };
     let mut output = None;
     let mut device = None;
+    let mut api = Api::Auto;
     for pair in flags.chunks(2) {
         let [flag, value] = pair else { return None };
         match flag.to_str()? {
             "-o" => output = Some(value.clone()),
             "--device" => device = Some(value.to_str()?.parse().ok()?),
+            "--api" => api = Api::named(value.to_str()?)?,
             _ => return None,
         }
     }
@@ -103,6 +117,7 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
         input: input.clone(),
         output: output?,
         device,
+        api,
     })
 }
 
@@ -239,6 +254,7 @@ enum Decoder<'a> {
     H264(Box<H264Decoder<'a>>),
     H265(Box<HevcDecoder<'a>>),
     Av1(Box<Av1Decoder<'a>>),
+    Nvdec(Box<NvdecAv1Decoder>),
 }
 
 /// Calls the same method on any decoder.
@@ -248,6 +264,7 @@ macro_rules! either {
             Decoder::H264($d) => $call,
             Decoder::H265($d) => $call,
             Decoder::Av1($d) => $call,
+            Decoder::Nvdec($d) => $call,
         }
     };
 }
@@ -268,11 +285,21 @@ impl<R: Read> Input<R> {
 }
 
 impl Decoder<'_> {
-    fn push(&mut self, nal: &[u8], sink: &mut Sink<'_>) -> Result<(), DecodeError> {
-        either!(self, d => d.push(nal, sink))
+    fn push(&mut self, nal: &[u8], sink: &mut Sink<'_>) -> Result<(), Failure> {
+        match self {
+            Self::Nvdec(d) => d.push(nal, sink).map_err(nvdec::failure),
+            Self::H264(d) => d.push(nal, sink).map_err(failure),
+            Self::H265(d) => d.push(nal, sink).map_err(failure),
+            Self::Av1(d) => d.push(nal, sink).map_err(failure),
+        }
     }
-    fn finish(&mut self, sink: &mut Sink<'_>) -> Result<(), DecodeError> {
-        either!(self, d => d.finish(sink))
+    fn finish(&mut self, sink: &mut Sink<'_>) -> Result<(), Failure> {
+        match self {
+            Self::Nvdec(d) => d.finish(sink).map_err(nvdec::failure),
+            Self::H264(d) => d.finish(sink).map_err(failure),
+            Self::H265(d) => d.finish(sink).map_err(failure),
+            Self::Av1(d) => d.finish(sink).map_err(failure),
+        }
     }
     fn format(&self) -> Option<Format> {
         either!(self, d => d.format())
@@ -321,14 +348,35 @@ fn open_input(name: &OsString, limits: &Limits) -> Result<Opened, Failure> {
 /// Decodes the input as the options say.
 fn decode(options: &Options) -> Result<Summary, Failure> {
     let started = Instant::now();
+    match decode_through(options, options.api, started) {
+        Err(Stopped { retry: true, .. }) => decode_through(options, Api::Vulkan, started),
+        other => other,
+    }
+    .map_err(|s| s.failure)
+}
+
+/// Why decoding through one interface stopped, and whether to decode through Vulkan Video
+/// instead: where Pieria chose NVDEC, and it doesn't decode the stream before any frame came.
+struct Stopped {
+    failure: Failure,
+    retry: bool,
+}
+
+impl From<Failure> for Stopped {
+    fn from(failure: Failure) -> Self {
+        Self {
+            failure,
+            retry: false,
+        }
+    }
+}
+
+/// Decodes the input through `api`, as the options say otherwise.
+fn decode_through(options: &Options, api: Api, started: Instant) -> Result<Summary, Stopped> {
     let limits = Limits::default();
     let (mut units, first, codec) = open_input(&options.input, &limits)?;
-    let gpu = Gpu::open(&limits).map_err(no_gpu)?;
-    let mut decoder = match codec {
-        Codec::H264 => Decoder::H264(Box::new(gpu.h264_decoder(options.device, &limits))),
-        Codec::H265 => Decoder::H265(Box::new(gpu.hevc_decoder(options.device, &limits))),
-        Codec::Av1 => Decoder::Av1(Box::new(gpu.av1_decoder(options.device, &limits))),
-    };
+    let mut gpu = None;
+    let mut decoder = nvdec::open_decoder(&mut gpu, api, codec, options.device, &limits)?;
     let output = File::create(&options.output)
         .map_err(|e| Failure::new(1, format!("can't create the output: {}", e.kind())))?;
     let mut output = BufWriter::with_capacity(CHUNK, output);
@@ -349,13 +397,22 @@ fn decode(options: &Options) -> Result<Summary, Failure> {
     };
     let decoding = Instant::now();
     let mut next = first;
-    while let Some(unit) = next {
-        decoder.push(&unit, &mut sink).map_err(failure)?;
-        let start = Instant::now();
-        next = units.next_unit().map_err(read_failure)?;
-        reading += start.elapsed();
+    let ran = (|| {
+        while let Some(unit) = next.take() {
+            decoder.push(&unit, &mut sink)?;
+            let start = Instant::now();
+            next = units.next_unit().map_err(read_failure)?;
+            reading += start.elapsed();
+        }
+        decoder.finish(&mut sink)
+    })();
+    if let Err(failure) = ran {
+        let retry = api == Api::Auto && matches!(decoder, Decoder::Nvdec(_));
+        return Err(Stopped {
+            retry: retry && frames == 0 && failure.code == 4,
+            failure,
+        });
     }
-    decoder.finish(&mut sink).map_err(failure)?;
     let spent = decoding.elapsed();
     output
         .flush()

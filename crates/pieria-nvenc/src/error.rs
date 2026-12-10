@@ -1,5 +1,7 @@
 use std::fmt;
 
+use pieria_gpu::decode::DecodeError;
+
 use crate::ffi;
 
 /// Why NVENC couldn't encode. Messages name calls, statuses and settings, never picture data.
@@ -35,6 +37,9 @@ pub enum Error {
     Driver(&'static str),
     /// A size went past the [`Limits`](pieria_core::Limits).
     Limit(pieria_core::Error),
+    /// Decoding stopped: the stream isn't one NVDEC decodes here, the driver reported a frame it
+    /// failed to decode, or as `pieria-gpu`'s decoders stop.
+    Decode(DecodeError),
 }
 
 impl Error {
@@ -71,11 +76,18 @@ impl fmt::Display for Error {
             }
             Self::Driver(what) => write!(f, "the NVIDIA driver answered wrongly: {what}"),
             Self::Limit(e) => write!(f, "past Pieria's limits: {e}"),
+            Self::Decode(e) => e.fmt(f),
         }
     }
 }
 
 impl std::error::Error for Error {}
+
+impl From<DecodeError> for Error {
+    fn from(e: DecodeError) -> Self {
+        Self::Decode(e)
+    }
+}
 
 impl From<pieria_core::Error> for Error {
     fn from(e: pieria_core::Error) -> Self {
