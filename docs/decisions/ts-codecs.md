@@ -17,7 +17,8 @@ named. Where the type
 (0x0F, 0x11) or DVB's AAC descriptor says AAC, the first packet's frames tell ADTS from LATM,
 as ffprobe tells them. Stream type 0x80 is LPCM in a Blu-ray stream (192-byte
 packets, or a stream registered as `HDMV`), as in every such file observed; its header is read
-as observed (`docs/observations/bluray-lpcm.md`). MPEG-1 and MPEG-2 audio (types 0x03 and 0x04)
+as observed (`docs/observations/bluray-lpcm.md`); stream type 0x90 in such a stream is PGS
+subtitles, as ffprobe names it (`docs/observations/picture-subtitles.md`). MPEG-1 and MPEG-2 audio (types 0x03 and 0x04)
 are named by the layer field of the frame header their first PES packet starts with, as observed
 in encoders' files and crafted frames (`docs/observations/mp3-layout.md`): MP3 where it is Layer
 III's, as `pieria-mp3` reads the header, MP2 where it is Layer II's and MP1 where it is Layer

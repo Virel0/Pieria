@@ -200,3 +200,18 @@ fn interlaced_mpeg2_video() {
     assert_eq!((v.profile_name, v.level), (Some("Main"), Some(8)));
     assert_eq!(v.interlaced, Some(true));
 }
+
+#[test]
+fn blu_ray_presentation_graphics() {
+    // ffprobe: hdmv_pgs_subtitle, id 0x1200, in a stream whose program registers HDMV.
+    let r = report("pieria-subs", "pgs.m2ts");
+    assert_eq!(r.container, Container::MpegTs);
+    assert_eq!(
+        (r.streams[0].id, &r.streams[0].codec),
+        (0x1200, &Codec::Pgs)
+    );
+    assert_eq!(
+        r.streams[0].details,
+        pieria_probe::Details::Subtitle(pieria_probe::Subtitle { text: false })
+    );
+}

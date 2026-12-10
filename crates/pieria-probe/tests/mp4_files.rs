@@ -329,3 +329,15 @@ fn fragmented_after_samples_in_the_movie_atom() {
     assert_eq!(r.bit_rate, Some(48_480));
     assert_eq!(video(&r, 0).frame_rate, Some((24, 1)));
 }
+
+#[test]
+fn dvd_subtitles() {
+    // ffprobe: dvd_subtitle, from an `mp4s` description with object type 0xE0 in a `subp`
+    // track.
+    let r = report("pieria-subs", "dvd.mp4");
+    assert_eq!(r.streams[0].codec, Codec::VobSub);
+    assert_eq!(
+        r.streams[0].details,
+        pieria_probe::Details::Subtitle(pieria_probe::Subtitle { text: false })
+    );
+}

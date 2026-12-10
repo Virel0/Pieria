@@ -16,7 +16,9 @@
 //! `pieria gpu-decode` decodes H.264, H.265 or AV1 to raw pictures on one (see [`gpu_decode`]).
 //! `pieria nvenc-encode` encodes raw pictures to H.264 with NVIDIA's NVENC, for measuring (see
 //! [`nvenc`]). `pieria ssim REFERENCE COPY --width W --height H --format FORMAT` scores raw
-//! frames against their source with SSIM (see [`ssim`]).
+//! frames against their source with SSIM (see [`ssim`]). `pieria subtitles FILE [STREAM]
+//! --pictures DIR` saves a picture subtitle stream's pictures as PNG files and lists them (see
+//! [`pictures`]).
 //!
 //! Without `--threads`, `loudness`, `silence`, `convert` and `ssim` work on as many threads
 //! as the machine has cores free when they start (`Threads::free`), so a job takes every core of
@@ -51,6 +53,7 @@ mod loudness;
 mod m4a;
 mod mp3;
 mod nvenc;
+mod pictures;
 mod remux;
 mod silence;
 mod ssim;
@@ -66,6 +69,7 @@ use pieria_core::{Error, Limits};
 const USAGE: &str = "usage: pieria probe FILE
        pieria keyframes FILE [STREAM]
        pieria subtitles FILE [STREAM] --to webvtt|ass|original
+       pieria subtitles FILE [STREAM] --pictures DIR
        pieria fonts FILE [DIR]
        pieria loudness [--threads N] FILE [STREAM]
        pieria loudness [--threads N] --album FILE...
@@ -85,7 +89,6 @@ const USAGE: &str = "usage: pieria probe FILE
        pieria gpu-encode IN OUT --width W --height H --fps N/D --codec h264
                          [--qp N | --bitrate B [--rate-control cbr|vbr]] [--quality-level L]
                          [--device N] [--gop N] [--pixel-format nv12|yuv420p]
-                         [--api vulkan|vaapi]
        pieria gpu-decode IN -o OUT [--device N] [--api auto|vulkan|nvdec]
        pieria nvenc-encode IN OUT --width W --height H --fps N[/D] --codec h264
                     [--qp N | --bitrate B [--rate-control cbr|vbr]] [--device N] [--gop N]

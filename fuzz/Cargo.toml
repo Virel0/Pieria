@@ -488,3 +488,24 @@ path = "fuzz_targets/wavpack.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "pgs"
+path = "fuzz_targets/pgs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dvb"
+path = "fuzz_targets/dvb.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vobsub"
+path = "fuzz_targets/vobsub.rs"
+test = false
+doc = false
+bench = false
