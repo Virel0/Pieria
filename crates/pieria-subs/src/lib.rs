@@ -13,7 +13,7 @@
 //! - [`fonts`] picks the fonts among a video's attachments.
 //!
 //! Picture subtitles are decoded into [`Picture`]s, rectangles of palette-indexed pixels with
-//! their times, which [`png`] writes as images: [`Pgs`] decodes Blu-ray's, [`Dvb`] DVB's.
+//! their times, which [`png`] writes as images: [`Pgs`] decodes Blu-ray's, [`Dvb`] DVB's and [`VobSub`] DVD's.
 
 #![forbid(unsafe_code)]
 
@@ -31,6 +31,7 @@ mod srt;
 mod styles;
 mod time;
 mod tx3g;
+mod vobsub;
 mod vtt;
 mod vtt_out;
 mod ycbcr;
@@ -44,6 +45,7 @@ pub use pgs::Pgs;
 pub use picture::{Packet, Picture, Rect, Rgba};
 pub use png::png;
 pub use tx3g::{Sample, from_tx3g};
+pub use vobsub::VobSub;
 pub use vtt_out::to_webvtt;
 
 /// A subtitle track: its events, and the ASS script they belong to, if it came with one.

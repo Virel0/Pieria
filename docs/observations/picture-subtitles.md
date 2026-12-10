@@ -60,3 +60,26 @@ set to the display's size with `-canvas_size`.
   for frames larger than 720 × 576, a time-out of 30 seconds, and a display set clearing the page
   at each picture's end. It writes segments too long for their length field when an object's
   data passes 64 KiB, and its decoder then drops that object.
+
+## DVD sub-pictures
+
+A VobSub pair (`.idx` and `.sub`) was built from the description of sub-pictures and copied into
+Matroska with `ffmpeg -c:s copy`; ffmpeg's own encoder made units from the PGS stream with
+`-fix_sub_duration`, in Matroska and MP4.
+
+- A unit's picture starts at the delay of its start command's sequence and stops at that of its
+  stop command, both in 1024ths of the 90 kHz clock; ffprobe gives them in whole milliseconds,
+  rounded down (130 units is 1,479 ms).
+- A forced start command (0x00) after a delay was shown from the unit's own time, not after the
+  delay. An ordinary start command after 10 units started 113 ms in.
+- A unit with no stop command had an end time of 0, and nothing was drawn for it.
+- Colours are the palette's, opacity the contrast times 17; contrast 0 is transparent.
+- Colour and contrast changes within the area (command 7) changed nothing ffmpeg drew.
+- ffmpeg's encoder writes the `.idx` settings' `size:` and `palette:` lines as Matroska's
+  CodecPrivate; in MP4 it writes a sample entry `mp4s` in a `subp` track, object type 0xE0 and
+  stream type 0x38, with the palette as sixteen entries of a zero byte, Y, Cr and Cb, and the
+  frame size as the track's. Reading that MP4 back, ffmpeg's palette differed from the RGB
+  palette it wrote by up to four steps, and from Pieria's BT.601 conversion (the fixed point
+  above) by one step in 15 of the 16 colours, never more.
+- ffmpeg's encoder merges all of a picture's rectangles into one unit covering them, and marks
+  the unit forced when any of them was.

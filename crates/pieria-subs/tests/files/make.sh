@@ -140,3 +140,13 @@ python3 -I dvb.py
 # ends, so each picture is ended at the next.
 # shellcheck disable=SC2086
 ffmpeg $quiet -fix_sub_duration -i pgs.sup -c:s dvbsub dvb.mkv
+
+# DVD subtitles: a VobSub pair built by `vobsub.py` from the description of sub-pictures, copied
+# into Matroska by ffmpeg, and ffmpeg's own encoder's from the PGS stream, in Matroska and MP4.
+python3 -I vobsub.py "$work"
+# shellcheck disable=SC2086
+ffmpeg $quiet -i "$work/vobsub.idx" -c:s copy vobsub.mkv
+# shellcheck disable=SC2086
+ffmpeg $quiet -fix_sub_duration -i pgs.sup -c:s dvdsub dvd.mkv
+# shellcheck disable=SC2086
+ffmpeg $quiet -fix_sub_duration -i pgs.sup -c:s dvdsub dvd.mp4
