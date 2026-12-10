@@ -84,3 +84,20 @@ fn describes_frame_headers() {
     assert_eq!(p.info.flags.apply_grain(), 0);
     assert!(!p.info.pFilmGrain.is_null());
 }
+
+/// A frame whose end doesn't fall on a superblock ends its last tile at the superblock that
+/// holds its end: a frame 51 samples across, as a superres frame of the superres stream is, has
+/// 14 4x4 columns, in one superblock.
+#[test]
+fn ends_the_last_tile_at_the_superblock_holding_the_frames_end() {
+    let (_, mut h) = first_headers("superres");
+    assert_eq!(h.tile_info.mi_col_starts, [0, 16]);
+    h.tile_info.mi_col_starts = vec![0, 14];
+    let p = std_picture(&h, false);
+    // SAFETY: the pointers are to structures and vectors in the box, alive here, each as long
+    // as the layout says: one column, so two entries.
+    let tiles = unsafe { &*p.info.pTileInfo };
+    // SAFETY: as above.
+    let starts = unsafe { std::slice::from_raw_parts(tiles.pMiColStarts, 2) };
+    assert_eq!(starts, [0, 1]);
+}

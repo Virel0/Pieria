@@ -188,6 +188,9 @@ pub(super) struct Answer {
     pub(super) flags: u32,
     /// `maxLevelIdc`, as `StdVideoH264LevelIdc` or `StdVideoH265LevelIdc` numbers levels.
     pub(super) max_level: u32,
+    /// The most bytes one picture may take before an AV1 session is sized for its first frame
+    /// rather than its sequence's largest: `Limits::max_allocation`.
+    pub(super) max_picture_bytes: u64,
 }
 
 /// The decoder's capabilities for `profile`, checked against `format`, and its codec header.
@@ -256,6 +259,7 @@ fn capabilities(
             Codec::H265 => h265.max_level_idc,
             Codec::Av1 => av1.max_level,
         },
+        max_picture_bytes: vulkan.limits.max_allocation,
     };
     Ok((fit(&answer, format)?, caps.std_header_version))
 }
@@ -283,9 +287,14 @@ pub(super) fn fit(answer: &Answer, format: &Format) -> Result<DecodeCaps, Decode
     let ([min_w, min_h], [max_w, max_h]) = (answer.min_extent, answer.max_extent);
     let [mut width, mut height] = rounded(format.coded_extent);
     // An AV1 sequence's largest frame is a bound its frames needn't reach (one encoder gives
-    // 16384x8704 for 1080p frames): past the device's largest, the pictures are made the size
-    // of the first frame, and a later frame larger than that is refused.
-    if format.codec == Codec::Av1 && (width > max_w || height > max_h) {
+    // 16384x8704 for 1080p frames): past the device's largest, or past `max_picture_bytes` a
+    // picture, the pictures are made the size of the first frame, and a later frame larger
+    // than that is refused. A few bytes of stream can't make every buffer that large.
+    let bytes =
+        |[w, h]: [u32; 2]| u64::from(w) * u64::from(h) * 3 / 2 * Profile::of(format).sample_bytes();
+    if format.codec == Codec::Av1
+        && (width > max_w || height > max_h || bytes([width, height]) > answer.max_picture_bytes)
+    {
         let [_, _, w, h] = format.crop;
         [width, height] = rounded([w, h]);
     }

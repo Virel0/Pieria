@@ -151,11 +151,22 @@ pub(super) struct StdPicture {
 /// either way (docs/observations/vulkan-av1-decode.md).
 pub(super) fn std_picture(h: &FrameHeader, big_superblocks: bool) -> Box<StdPicture> {
     let t = &h.tile_info;
-    // Each tile's start in superblocks (see `std_picture`'s doc).
+    // Each tile's start in superblocks (see `std_picture`'s doc). The last entry is the
+    // frame's end, `MiCols` or `MiRows`, which needn't fall on a superblock: it counts the
+    // superblocks the frame starts, rounded up.
     let shift = if big_superblocks { 5 } else { 4 };
     let narrow = |v: &[u32]| {
+        let last = v.len().saturating_sub(1);
         v.iter()
-            .map(|&x| u16::try_from(x >> shift).unwrap_or(u16::MAX))
+            .enumerate()
+            .map(|(i, &x)| {
+                let sbs = if i == last {
+                    x.div_ceil(1 << shift)
+                } else {
+                    x >> shift
+                };
+                u16::try_from(sbs).unwrap_or(u16::MAX)
+            })
             .collect()
     };
     let mut p = Box::new(StdPicture {

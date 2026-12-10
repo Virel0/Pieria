@@ -28,6 +28,7 @@ fn answer() -> Answer {
         size_alignment: 256,
         flags: vk::VideoDecodeCapabilityFlagsKHR::DPB_AND_OUTPUT_COINCIDE.as_raw(),
         max_level: 15,
+        max_picture_bytes: 64 * 1024 * 1024,
     }
 }
 
@@ -158,4 +159,31 @@ fn copies_on_a_queue_beside_the_decoder() {
         choose_families(&[(graphics, 0, 1, true), (decode, 0, 1, true)], op),
         None
     );
+}
+
+#[test]
+fn sizes_an_av1_session_for_its_first_frame_past_the_picture_bound() {
+    // A 256x144 stream whose sequence header claims 8192x8192 frames at 10 bits.
+    let claimed = Format {
+        codec: Codec::Av1,
+        profile_idc: 0,
+        level_idc: 0,
+        bit_depth: 10,
+        coded_extent: [8192, 8192],
+        crop: [0, 0, 256, 144],
+        interlaced: false,
+        slots: 9,
+        references: 7,
+    };
+    let roomy = Answer {
+        max_extent: [8192, 8192],
+        ..answer()
+    };
+    assert_eq!(fit(&roomy, &claimed).unwrap().extent, [256, 144]);
+    // Within the bound, the sequence's largest frame sizes the session.
+    let modest = Format {
+        coded_extent: [3840, 2160],
+        ..claimed
+    };
+    assert_eq!(fit(&roomy, &modest).unwrap().extent, [3840, 2160]);
 }

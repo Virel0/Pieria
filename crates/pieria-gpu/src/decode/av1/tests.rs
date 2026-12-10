@@ -1,8 +1,9 @@
 use std::path::PathBuf;
 
 use pieria_core::Limits;
-use pieria_headers::av1::temporal_units;
+use pieria_headers::av1::{self, kind, temporal_units};
 
+use super::stream::same_sequence;
 use super::*;
 use crate::decode::{Codec, DecodeError, Step};
 
@@ -258,4 +259,104 @@ fn drops_a_sequence_header_changed_after_a_frame() {
     unit.extend_from_slice(&first[2..4 + usize::from(first[3])]);
     stream_.push(&unit, &mut out).unwrap();
     assert!(!out.is_empty());
+}
+
+/// Packs (value, width) fields most significant bit first, padding the last byte with zeros.
+fn pack(fields: &[(u64, u32)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (i, bit) in fields
+        .iter()
+        .flat_map(|&(value, width)| (0..width).rev().map(move |b| (value >> b) & 1 == 1))
+        .enumerate()
+    {
+        if i % 8 == 0 {
+            out.push(0);
+        }
+        if let Some(last) = out.last_mut() {
+            *last |= u8::from(bit) << (7 - i % 8);
+        }
+    }
+    out
+}
+
+/// An 8-bit sequence header payload of frames up to `width`x1080, with timing and a decoder
+/// model, whose one operating point has buffer delays of `delay`.
+fn modelled_sequence(delay: u64, width: u64) -> Vec<u8> {
+    pack(&[
+        (0, 3), // seq_profile
+        (0, 1), // still_picture
+        (0, 1), // reduced_still_picture_header
+        (1, 1), // timing_info_present_flag
+        (1001, 32),
+        (60_000, 32),
+        (1, 1), // equal_picture_interval
+        (1, 1), // num_ticks_per_picture_minus_1: uvlc 0
+        (1, 1), // decoder_model_info_present_flag
+        (9, 5),
+        (1, 32),
+        (0, 5),
+        (0, 5),
+        (0, 1), // initial_display_delay_present_flag
+        (0, 5), // one operating point
+        (0, 12),
+        (8, 5),
+        (0, 1),
+        (1, 1), // decoder_model_present_for_this_op
+        (delay, 10),
+        (delay, 10),
+        (0, 1),
+        (15, 4),
+        (15, 4),
+        (width - 1, 16),
+        (1079, 16),
+        (0, 1), // frame_id_numbers_present_flag
+        (0, 3),
+        (0, 4),
+        (1, 1),
+        (3, 2),
+        (1, 1),
+        (1, 1),
+        (6, 3),
+        (0, 3),
+        (0, 1), // high_bitdepth
+        (0, 1), // mono_chrome
+        (0, 1), // color_description_present_flag
+        (0, 1), // color_range
+        (0, 2), // chroma_sample_position
+        (0, 1), // separate_uv_delta_q
+        (0, 1), // film_grain_params_present
+        (1, 1), // trailing bit
+    ])
+}
+
+/// An OBU with a size field.
+fn obu(kind: u8, payload: &[u8]) -> Vec<u8> {
+    let mut out = vec![kind << 3 | 0x02, u8::try_from(payload.len()).unwrap()];
+    out.extend_from_slice(payload);
+    out
+}
+
+/// A sequence header repeated after a frame with other decoder model parameters is the same
+/// coded video sequence, and doesn't drop the unit; one with other content does.
+#[test]
+fn keeps_a_unit_whose_repeated_header_changes_only_decoder_models() {
+    let (a, b) = (modelled_sequence(100, 1920), modelled_sequence(200, 1920));
+    let other = modelled_sequence(100, 1280);
+    assert_eq!(
+        av1::parse_sequence(&other).unwrap().max_frame_width_minus_1,
+        1279
+    );
+    assert!(a != b && same_sequence(&a, &b));
+    assert!(!same_sequence(&a, &other));
+    let stream_ = Stream::new(&Limits::default());
+    let unit = |second: &[u8]| {
+        [
+            obu(kind::SEQUENCE_HEADER, &a),
+            obu(kind::FRAME, &[0x10, 0x00]),
+            obu(kind::SEQUENCE_HEADER, second),
+        ]
+        .concat()
+    };
+    assert_eq!(stream_.sequence_after(&unit(&b)), Some(b.clone()));
+    assert_eq!(stream_.sequence_after(&unit(&other)), None);
 }

@@ -90,8 +90,9 @@ impl Stream {
     /// The payload of the last sequence header OBU once `unit` is read, or None where it
     /// changes the sequence header after a frame header: a new coded video sequence starts a
     /// temporal unit (AV1 specification 7.5), and a frame read before the change would be
-    /// handed on with the new header.
-    fn sequence_after(&self, unit: &[u8]) -> Option<Vec<u8>> {
+    /// handed on with the new header. A repeat that changes only its decoder models stays in
+    /// the coded video sequence, as `av1::Stream` keeps it.
+    pub(super) fn sequence_after(&self, unit: &[u8]) -> Option<Vec<u8>> {
         let mut payload = self.sequence_payload.clone();
         let Ok(obus) = obus_within(unit, &self.limits) else {
             return Some(payload);
@@ -101,7 +102,7 @@ impl Stream {
             match obu.obu_type {
                 kind::FRAME_HEADER | kind::FRAME => framed = true,
                 kind::SEQUENCE_HEADER if obu.payload != payload.as_slice() => {
-                    if framed {
+                    if framed && !same_sequence(&payload, obu.payload) {
                         return None;
                     }
                     payload = obu.payload.to_vec();
@@ -286,4 +287,22 @@ fn frame_data(frame: &Frame, unit: &[u8]) -> Result<(Vec<u8>, Vec<TileData>), De
         .collect::<Option<Vec<_>>>()
         .ok_or(wrong)?;
     Ok((bitstream, tiles))
+}
+
+/// Whether two sequence header payloads hold the same sequence but for their operating points'
+/// decoder model parameters, which may change within a coded video sequence. One that doesn't
+/// read is a change.
+pub(super) fn same_sequence(a: &[u8], b: &[u8]) -> bool {
+    let without_models = |payload: &[u8]| {
+        av1::parse_sequence(payload).ok().map(|mut seq| {
+            for point in &mut seq.operating_points {
+                point.operating_parameters_info = None;
+            }
+            seq
+        })
+    };
+    match (without_models(a), without_models(b)) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
 }

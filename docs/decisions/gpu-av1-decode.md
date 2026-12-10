@@ -22,12 +22,15 @@ a slot, or read a slot's frame out as the next shown.
   The session's profile never sets `filmGrainSupport`.
 - **Units the front end drops:** one `av1::Stream` refuses as unreadable, and one whose sequence
   header changes after a frame header in it (a new coded video sequence starts a temporal unit,
-  7.5); `Stats::dropped_pictures` counts both. A frame shown from a slot nothing was decoded into
+  7.5), though not one that changes only its decoder model parameters, which `av1::Stream`
+  keeps in the sequence; `Stats::dropped_pictures` counts both. A frame shown from a slot nothing was decoded into
   is dropped too. A unit going past the limits, or a stream the GPU path doesn't decode, stops
   the decoder.
 - **Sessions:** opened when the first frame comes, sized for the sequence's largest frame
   (`max_frame_width_minus_1` and `max_frame_height_minus_1`); where that is past the device's
-  largest, for the first frame instead, as one encoder writes 16384x8704 for 1080p frames.
+  largest, or a picture of it past `Limits::max_allocation`, for the first frame instead, as one
+  encoder writes 16384x8704 for 1080p frames, and a few bytes of stream mustn't size every
+  buffer for the largest frame AV1 allows.
   Nine slots (one for each reference slot, and the frame being decoded) and seven active
   references. The session parameters hold the sequence header; one that changes gets new
   parameters once the GPU is idle, as AV1's can't be updated. Every frame is set up as a
@@ -39,7 +42,8 @@ a slot, or read a slot's frame out as the next shown.
   frame i), `disable_frame_end_update_cdf` and `segmentation_enabled` of the frame in it, and the
   seven names mapped to those slots (none for an intra frame). Three values are given otherwise
   than AV1's syntax gives them, as both drivers decode only so: each tile's first column and row
-  in superblocks, not in 4x4 blocks; `LoopRestorationSize` as the unit's base 2 logarithm less
+  in superblocks, not in 4x4 blocks (the last entry, the frame's end, rounded up to the
+  superblock holding it); `LoopRestorationSize` as the unit's base 2 logarithm less
   5; and a CDEF secondary strength as coded (3, where 5.9.19 makes it 4).
 - **Decode status:** an AV1 decode reports its status in a result status query where the decode
   queue family answers them; a decode whose status isn't `VK_QUERY_RESULT_STATUS_COMPLETE_KHR`
