@@ -4,7 +4,7 @@
 //! was observed and how each field read here was confirmed. Fields that couldn't be confirmed
 //! are read past, not interpreted.
 
-use pieria_core::Error;
+use pieria_core::{Error, Limits};
 
 use crate::invalid;
 
@@ -128,6 +128,67 @@ pub fn write_avc_config(sps: &[u8], pps: &[u8]) -> Result<Vec<u8>, Error> {
             0xF8 | depth(s.bit_depth_chroma),
             0,
         ]);
+    }
+    Ok(out)
+}
+
+/// Writes an HEVC configuration record around one video, one sequence and one picture parameter
+/// set (whole NAL units with their headers), for samples whose NAL units each follow a 4-byte
+/// length, laid out as `docs/observations/avc-hevc-configuration-records.md` records ffmpeg's
+/// MP4 records for an `hvc1` sample entry: the general profile, tier and level, chroma format,
+/// bit depths, sub-layers and nesting flag from the sequence parameter set, its VUI's minimum
+/// spatial segmentation, and the parallelism the picture parameter set allows, each set in an
+/// array marked complete. A set that doesn't read, or that is longer than its 16-bit length can
+/// say, is refused.
+pub fn write_hevc_config(
+    vps: &[u8],
+    sps: &[u8],
+    pps: &[u8],
+    limits: &Limits,
+) -> Result<Vec<u8>, Error> {
+    crate::hevc::video_id(vps)?;
+    let s = crate::hevc::parse_sequence(sps, limits)?;
+    let p = crate::hevc::parse_picture(pps, &s)?;
+    let segmentation = s
+        .vui
+        .as_ref()
+        .and_then(|v| v.restriction)
+        .map_or(0, |r| r.min_spatial_segmentation_idc & 0x0FFF);
+    // Observed: unknown (0) without a segmentation, else slices (1), tiles (2), wavefronts (3),
+    // or unknown again with both tiles and wavefronts.
+    let parallelism = match (
+        segmentation,
+        p.tiles.is_some(),
+        p.entropy_coding_sync_enabled,
+    ) {
+        (0, ..) | (_, true, true) => 0,
+        (_, false, false) => 1,
+        (_, true, false) => 2,
+        (_, false, true) => 3,
+    };
+    let [high, low] = segmentation.to_be_bytes();
+    let mut out = vec![1];
+    out.extend_from_slice(&s.profile_tier_level.general_bytes());
+    out.extend_from_slice(&[
+        0xF0 | high,
+        low,
+        0xFC | parallelism,
+        0xFC | (s.chroma_format_idc & 0x03),
+        0xF8 | (s.bit_depth_luma_minus8 & 0x07),
+        0xF8 | (s.bit_depth_chroma_minus8 & 0x07),
+        0,
+        0,
+        ((s.sps_max_sub_layers_minus1 & 0x07) + 1) << 3
+            | u8::from(s.sps_temporal_id_nesting) << 2
+            | 0x03,
+        3,
+    ]);
+    for (nal_type, unit) in [(32u8, vps), (33, sps), (34, pps)] {
+        let len = u16::try_from(unit.len())
+            .map_err(|_| invalid("a parameter set too long for its record"))?;
+        out.extend_from_slice(&[0x80 | nal_type, 0, 1]);
+        out.extend_from_slice(&len.to_be_bytes());
+        out.extend_from_slice(unit);
     }
     Ok(out)
 }

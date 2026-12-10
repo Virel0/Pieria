@@ -217,7 +217,15 @@ fn video_setup<S: Source + ?Sized>(
             crate::input::avi::avc_config(source, avi, index, id, limits)?,
             None,
         ),
-        File::Avi(..) => return Err(unsupported("copying video other than H.264 from AVI")),
+        File::Avi(avi, index) if streams.video.codec == Codec::Hevc => (
+            crate::input::avi::hevc_config(source, avi, index, id, limits)?,
+            None,
+        ),
+        File::Avi(..) => {
+            return Err(unsupported(
+                "copying video other than H.264 or HEVC from AVI",
+            ));
+        }
     };
     // Profile 7 becomes 8.1 when asked; any other record is kept as it was.
     let converted = dolby_vision

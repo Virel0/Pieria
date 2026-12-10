@@ -12,7 +12,7 @@
 
 use pieria_core::Limits;
 use pieria_headers::av1::{Av1Config, find_sequence_header, parse_av1_config};
-use pieria_headers::config::{parse_avc_config, parse_hevc_config};
+use pieria_headers::config::{parse_avc_config, parse_hevc_config, write_hevc_config};
 use pieria_headers::dolby_vision::{DolbyVisionConfig, parse_config};
 use pieria_headers::nal::rbsp;
 use pieria_headers::{Colour, h264, hevc};
@@ -138,6 +138,59 @@ fn hevc_records_from_ffmpeg_and_apple_agree_with_their_parameter_sets() {
 
     let (c, sps) = hevc_checked("hevc-apple.mov");
     assert_eq!((c.temporal_layers, sps.bit_depth_luma), (1, 10));
+}
+
+/// The record `write_hevc_config` writes from the first video, sequence and picture parameter
+/// sets of the record in `name`.
+fn rewritten(name: &str) -> (Vec<u8>, Vec<u8>) {
+    let written = record(name);
+    let c = parse_hevc_config(&written).unwrap();
+    let first = |t: u8| c.units(t).next().unwrap();
+    let ours = write_hevc_config(first(32), first(33), first(34), &Limits::default()).unwrap();
+    (ours, written)
+}
+
+#[test]
+fn hevc_records_written_from_parameter_sets_equal_ffmpegs() {
+    // Three temporal sub-layers, not nested; then a minimum spatial segmentation of 37 with
+    // each kind of parallelism the picture parameter set allows, which byte 15 names.
+    for (name, parallelism) in [
+        ("hevc-sublayers.mp4", 0),
+        ("hevc-segmentation-slices.mp4", 1),
+        ("hevc-segmentation-tiles.mp4", 2),
+        ("hevc-segmentation-wavefronts.mp4", 3),
+        ("hevc-segmentation-tiles-wavefronts.mp4", 0),
+    ] {
+        let (ours, ffmpeg) = rewritten(name);
+        assert_eq!(ours, ffmpeg, "{name}");
+        assert_eq!(ffmpeg[15], 0xFC | parallelism, "{name}");
+        if name != "hevc-sublayers.mp4" {
+            assert_eq!(ffmpeg[13..15], [0xF0, 37], "{name}: the segmentation");
+        }
+    }
+    // Apple's muxer leaves the nesting bit clear where the sequence parameter set sets it, and
+    // ffmpeg's follows the set: that is the only difference.
+    let (ours, apple) = rewritten("hevc-apple.mov");
+    assert_eq!(ours.len(), apple.len());
+    let differ: Vec<usize> = (0..ours.len()).filter(|&i| ours[i] != apple[i]).collect();
+    assert_eq!(differ, [21]);
+    assert_eq!((ours[21], apple[21]), (0x0F, 0x0B));
+}
+
+#[test]
+fn refuses_to_write_an_hevc_record_from_sets_that_dont_read() {
+    let (_, ffmpeg) = rewritten("hevc-sublayers.mp4");
+    let c = parse_hevc_config(&ffmpeg).unwrap();
+    let first = |t: u8| c.units(t).next().unwrap();
+    let limits = Limits::default();
+    // The sets in the wrong places, a sequence parameter set cut short, and a set too long for
+    // its 16-bit length.
+    assert!(write_hevc_config(first(33), first(33), first(34), &limits).is_err());
+    assert!(write_hevc_config(first(32), &first(33)[..8], first(34), &limits).is_err());
+    assert!(write_hevc_config(first(32), first(33), first(33), &limits).is_err());
+    let mut long = first(34).to_vec();
+    long.resize(70_000, 0x55);
+    assert!(write_hevc_config(first(32), first(33), &long, &limits).is_err());
 }
 
 /// Checks an AV1 record against the sequence header in its configuration OBUs, returning both.

@@ -3,9 +3,9 @@
 //! bytes, every access point lies on a packet boundary inside the data, and payloads come from
 //! listed streams, in file order, each no larger than the data.
 //!
-//! Then writes them: the first bytes as an H.264 configuration record and an AAC
-//! AudioSpecificConfig, the rest as frames of each stream with times from the data, and again
-//! the AAC frames alone, whose packets carry the clock. Nothing panics, and what's written is
+//! Then writes them: the first bytes as an H.264 configuration record, then as an HEVC one, and
+//! an AAC AudioSpecificConfig, the rest as frames of each stream with times from the data, and
+//! again the AAC frames alone, whose packets carry the clock. Nothing panics, and what's written is
 //! whole packets that, three or more, read back as a transport stream.
 
 #![no_main]
@@ -62,12 +62,24 @@ fn write(data: &[u8]) {
     };
     let (record, rest) = rest.split_at(usize::from(*record_len).min(rest.len()));
     let (config, rest) = rest.split_at(usize::from(*config_len).min(rest.len()));
+    for video in [
+        Codec::H264 {
+            record: record.to_vec(),
+        },
+        Codec::Hevc {
+            record: record.to_vec(),
+        },
+    ] {
+        write_with(video, config, rest);
+    }
+}
+
+/// Writes the frames in `rest` with `video` as the first stream, then the AAC frames alone.
+fn write_with(video: Codec, config: &[u8], rest: &[u8]) {
     let setups = [
         StreamSetup {
             pid: 0x100,
-            codec: Codec::H264 {
-                record: record.to_vec(),
-            },
+            codec: video,
             language: None,
         },
         StreamSetup {

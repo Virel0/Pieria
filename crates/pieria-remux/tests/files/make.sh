@@ -325,6 +325,44 @@ for file in hevc-aac.mkv hevc-aac.mp4; do
   rm -r hls
 done
 
+# HEVC at 25 fps in open groups of pictures, from x265 through a transport stream, whose muxer
+# adds an access unit delimiter to every frame and keeps the parameter sets before each
+# keyframe. The same frames copied into AVI, without presentation times, and into Matroska,
+# with them. Then ffmpeg's copies of the Matroska file with Melete's options: MPEG-TS chunks
+# with HEVC's conversion, NAME.N.ts, and fMP4 as above. Pieria's copies of the AVI file must
+# match them.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i 'testsrc2=size=64x48:rate=25:duration=2.4' -c:v libx265 -preset fast \
+  -crf 45 -x265-params log-level=error:bframes=3:keyint=30:info=0 -f mpegts hevc-copy.ts
+# shellcheck disable=SC2086
+ffmpeg $quiet -i hevc-copy.ts -c copy -tag:v HEVC -r 25 -avoid_negative_ts make_zero hevc-copy.avi
+# shellcheck disable=SC2086
+ffmpeg $quiet -i hevc-copy.ts -c copy hevc-copy.mkv
+rm hevc-copy.ts
+mkdir hls
+ffmpeg -hide_banner -nostdin -v error -y -copyts -i file:hevc-copy.mkv -map 0:0 -sn -dn \
+  -max_muxing_queue_size 2048 -c:v copy -bsf:v hevc_mp4toannexb,dump_extra=freq=keyframe \
+  -avoid_negative_ts disabled -hls_segment_options avoid_negative_ts=disabled -f hls \
+  -hls_time 0.001 -hls_list_size 0 -hls_segment_type mpegts -start_number 0 \
+  -hls_segment_filename 'hls/c%d.ts' hls/ffmpeg.m3u8
+for chunk in hls/c*.ts; do
+  n=${chunk#hls/c}
+  mv "$chunk" "hevc-copy-mkv.${n%.ts}.ts"
+done
+rm -r hls
+mkdir hls
+ffmpeg -hide_banner -nostdin -v error -y -copyts -i file:hevc-copy.mkv -map 0:0 -sn -dn \
+  -max_muxing_queue_size 2048 -c:v copy -tag:v hvc1 -avoid_negative_ts disabled \
+  -hls_segment_options "$options" -f hls -hls_time 0.001 -hls_list_size 0 \
+  -hls_segment_type fmp4 -hls_fmp4_init_filename init.mp4 -start_number 0 \
+  -output_ts_offset 10.000 -hls_segment_filename 'hls/c%d.m4s' hls/ffmpeg.m3u8
+mv hls/init.mp4 hevc-copy-mkv.init.mp4
+for chunk in hls/c*.m4s; do
+  n=${chunk#hls/c}
+  mv "$chunk" "hevc-copy-mkv.${n%.m4s}.m4s"
+done
+rm -r hls
+
 # AAC in LATM at 48 kHz, from ffmpeg's encoder through a transport stream into Matroska, which
 # ffmpeg writes as an A_MS/ACM track of LOAS frames. Then the segments ffmpeg's HLS muxer makes
 # of it with Melete's copy options and no video, as for the audio alone above. ffmpeg's MP4

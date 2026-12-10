@@ -263,3 +263,69 @@ fn listing_keyframes_reads_only_the_keyframes_first_bytes() {
         .sum();
     assert_eq!(counting.read.get(), keyframe_bytes);
 }
+
+/// Each frame's decode time and presentation time from an order run over every frame of the
+/// video stream of `name`, and where each frame's data starts, by decode time.
+fn shown_by(
+    name: &str,
+    mut order: pieria_avi::FrameOrder,
+) -> (Vec<(u64, u64)>, std::collections::HashMap<u64, u64>) {
+    let (data, avi, index) = open(name);
+    let mut shown = Vec::new();
+    let mut offsets = std::collections::HashMap::new();
+    each_chunk(
+        data.as_slice(),
+        &avi,
+        &index,
+        &[0],
+        0,
+        &Limits::default(),
+        |c| {
+            offsets.insert(c.time, c.offset);
+            shown.extend(order.push(c.time, &c.data));
+            Ok(ControlFlow::Continue(()))
+        },
+    )
+    .unwrap();
+    shown.extend(order.finish());
+    (shown, offsets)
+}
+
+#[test]
+fn hevc_frames_are_shown_in_the_order_ffmpegs_decoder_shows_them() {
+    // Open groups of pictures, a CRA picture's RASL pictures shown before it; closed ones.
+    for name in ["hevc-mp3.avi", "hevc-aac.avi"] {
+        let (data, _, index) = open(name);
+        // ffmpeg's AVI writer stores no setup data: the parameter sets come with each keyframe.
+        let first = index.streams[0].iter().find(|e| e.size > 0).unwrap();
+        let start = pieria_avi::read_chunk(data.as_slice(), first, &Limits::default()).unwrap();
+        let order = pieria_avi::FrameOrder::new(VideoCodec::Hevc, &start, Limits::default());
+        let (mut shown, offsets) = shown_by(name, order.unwrap());
+        let mut times: Vec<u64> = shown.iter().map(|&(_, at)| at).collect();
+        times.sort_unstable();
+        assert_eq!(times, (0..times.len() as u64).collect::<Vec<_>>(), "{name}");
+        shown.sort_by_key(|&(_, at)| at);
+        let got: Vec<u64> = shown.iter().map(|(d, _)| offsets[d]).collect();
+        assert_eq!(got, expected_shown(name), "{name}");
+    }
+}
+
+#[test]
+fn hevc_keyframes_are_shown_where_ffmpegs_decoder_shows_them() {
+    // An IDR picture without leading pictures, then a CRA picture decoded third and shown after
+    // the three RASL pictures decoded after it: where a copy from it shows it, as in the whole
+    // stream, it's the frame ffmpeg's decoder shows sixth.
+    let (data, avi, index) = open("hevc-mp3.avi");
+    let keys = pieria_avi::keyframes(data.as_slice(), &avi, &index, 0, &Limits::default()).unwrap();
+    let shown = expected_shown("hevc-mp3.avi");
+    let place = |offset: u64| shown.iter().position(|&o| o == offset).unwrap() as u64;
+    let times: Vec<(u64, u64)> = keys.iter().map(|k| (k.decode, k.time)).collect();
+    assert_eq!(times, [(0, 0), (3, place(keys[1].offset))]);
+    assert_eq!(times[1].1, 6);
+    // Closed groups: the second keyframe is an IDR picture that may have RADL pictures, shown
+    // at its decode time as none follow it.
+    let (data, avi, index) = open("hevc-aac.avi");
+    let keys = pieria_avi::keyframes(data.as_slice(), &avi, &index, 0, &Limits::default()).unwrap();
+    let times: Vec<(u64, u64)> = keys.iter().map(|k| (k.decode, k.time)).collect();
+    assert_eq!(times, [(0, 0), (8, 8)]);
+}

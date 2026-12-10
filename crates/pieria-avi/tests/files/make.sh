@@ -23,6 +23,15 @@ make h264-mp3.avi testsrc2=size=64x48:rate=25:duration=0.48 sine=frequency=440:s
   -c:v libx264 -bf 2 -g 6 -pix_fmt yuv420p -c:a libmp3lame -b:a 32k
 make h264-aac.avi testsrc2=size=64x48:rate=30000/1001:duration=0.5 sine=frequency=440:sample_rate=48000:duration=0.5 \
   -c:v libx264 -bf 3 -g 8 -pix_fmt yuv420p -c:a aac -ac 2 -b:a 64k
+# HEVC in open groups of pictures, x265's default: an IDR picture, then a CRA picture whose
+# RASL pictures are shown before it. Then closed ones, the second keyframe an IDR picture that
+# may have RADL pictures shown before it. ffmpeg's AVI writer names HEVC only when told to.
+make hevc-mp3.avi testsrc2=size=64x48:rate=25:duration=0.48 sine=frequency=440:sample_rate=44100:duration=0.48 \
+  -c:v libx265 -tag:v HEVC -x265-params log-level=error:bframes=3:keyint=6:info=0 -pix_fmt yuv420p \
+  -c:a libmp3lame -b:a 32k
+make hevc-aac.avi testsrc2=size=64x48:rate=30000/1001:duration=0.5 sine=frequency=440:sample_rate=48000:duration=0.5 \
+  -c:v libx265 -tag:v HEVC -x265-params log-level=error:bframes=3:keyint=8:open-gop=0:radl=2:info=0 \
+  -pix_fmt yuv420p -c:a aac -ac 2 -b:a 64k
 make mpeg4-ac3.avi testsrc2=size=64x48:rate=25:duration=0.48 sine=frequency=440:sample_rate=48000:duration=0.48 \
   -c:v mpeg4 -vtag XVID -bf 2 -g 6 -c:a ac3 -b:a 64k
 make mjpeg-pcm.avi testsrc2=size=32x24:rate=25:duration=0.12 sine=frequency=440:sample_rate=8000:duration=0.12 \
@@ -79,7 +88,7 @@ open('h264-dropped.avi', 'wb').write(data)
 PY
 
 : > expected.txt
-for f in h264-mp3 h264-aac mpeg4-ac3 mjpeg-pcm mjpeg-pcm-5.1 dropped h264-dropped noindex broken-index absolute-index truncated; do
+for f in h264-mp3 h264-aac hevc-mp3 hevc-aac mpeg4-ac3 mjpeg-pcm mjpeg-pcm-5.1 dropped h264-dropped noindex broken-index absolute-index truncated; do
   echo "file $f.avi" >> expected.txt
   # A packet the file cuts short ffprobe marks corrupt (C): Pieria leaves it out.
   ffprobe -v error -show_packets -of csv=p=0 \
@@ -87,10 +96,10 @@ for f in h264-mp3 h264-aac mpeg4-ac3 mjpeg-pcm mjpeg-pcm-5.1 dropped h264-droppe
     awk -F, '$5 !~ /C/ { t = ($2 == "N/A") ? $3 : $2; print $1, t, $4, ($5 ~ /K/) ? "K" : "-" }' >> expected.txt
 done
 
-# expected-shown.txt: where each H.264 frame's data starts, in the order ffmpeg's decoder shows
-# them, one file a line.
+# expected-shown.txt: where each H.264 and HEVC frame's data starts, in the order ffmpeg's
+# decoder shows them, one file a line.
 : > expected-shown.txt
-for f in h264-mp3 h264-aac; do
+for f in h264-mp3 h264-aac hevc-mp3 hevc-aac; do
   printf '%s.avi' "$f" >> expected-shown.txt
   ffprobe -v error -select_streams v -show_entries frame=pkt_pos -of csv=p=0 "$f.avi" |
     cut -d, -f1 | tr '\n' ' ' | sed 's/^/ /; s/ $//' >> expected-shown.txt

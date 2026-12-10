@@ -47,14 +47,16 @@ const VOP_START: [u8; 4] = [0, 0, 1, 0xB6];
 
 /// Whether the data chunk `data` of `stream` is a frame decoding can start from, by its codec's
 /// own data, for a file whose index doesn't say: an H.264 frame with an IDR slice or a recovery
-/// point, an MPEG-4 Part 2 frame coded intra, any Motion JPEG or uncompressed frame, and every
-/// chunk of a stream that isn't video. Video of other codecs isn't told, and gives false.
+/// point, an HEVC frame of an IRAP picture, an MPEG-4 Part 2 frame coded intra, any Motion
+/// JPEG or uncompressed frame, and every chunk of a stream that isn't video. Video of other
+/// codecs isn't told, and gives false.
 pub fn is_keyframe(stream: &Stream, data: &[u8]) -> bool {
     let Format::Video(bitmap) = &stream.format else {
         return stream.kind != StreamKind::Video;
     };
     match video_codec(bitmap.compression) {
         VideoCodec::H264 => pieria_headers::h264::starts_keyframe(data),
+        VideoCodec::Hevc => pieria_headers::hevc::starts_keyframe(data),
         VideoCodec::Mpeg4Part2 => vop_types(data).next() == Some(0),
         VideoCodec::Mjpeg | VideoCodec::Uncompressed => true,
         _ => false,

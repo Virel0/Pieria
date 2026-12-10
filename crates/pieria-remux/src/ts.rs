@@ -1,5 +1,5 @@
-//! A copy's chunks as MPEG-TS, through `pieria-ts`'s writer: H.264 with its audio, each chunk a
-//! transport stream of its own that joins the next.
+//! A copy's chunks as MPEG-TS, through `pieria-ts`'s writer: H.264 or HEVC with its audio, each
+//! chunk a transport stream of its own that joins the next.
 
 use pieria_core::{Error, Limits, Source};
 use pieria_probe::Codec;
@@ -41,19 +41,29 @@ impl Ts {
         limits: &Limits,
     ) -> Result<Self, Error> {
         let (video_clock, audio_clock) = crate::clocks(file, tracks)?;
-        if streams.video.codec != Codec::H264 {
-            return Err(unsupported("MPEG-TS copies of video other than H.264"));
-        }
+        let id = tracks.video;
+        let codec = match (&streams.video.codec, file) {
+            (Codec::H264, File::Avi(avi, index)) => TsCodec::H264 {
+                record: crate::input::avi::avc_config(source, avi, index, id, limits)?,
+            },
+            (Codec::H264, _) => TsCodec::H264 {
+                record: config(file, id, b"avcC")?,
+            },
+            (Codec::Hevc, File::Avi(avi, index)) => TsCodec::Hevc {
+                record: crate::input::avi::hevc_config(source, avi, index, id, limits)?,
+            },
+            (Codec::Hevc, _) => TsCodec::Hevc {
+                record: config(file, id, b"hvcC")?,
+            },
+            _ => {
+                return Err(unsupported(
+                    "MPEG-TS copies of video other than H.264 or HEVC",
+                ));
+            }
+        };
         let mut setups = vec![StreamSetup {
             pid: VIDEO_PID,
-            codec: TsCodec::H264 {
-                record: match file {
-                    File::Avi(avi, index) => {
-                        crate::input::avi::avc_config(source, avi, index, tracks.video, limits)?
-                    }
-                    _ => config(file, tracks.video, b"avcC")?,
-                },
-            },
+            codec,
             language: None,
         }];
         if let (Some(id), Some(stream)) = (tracks.audio, streams.audio) {

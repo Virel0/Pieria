@@ -1,5 +1,5 @@
 //! Writing MPEG transport streams for HLS: the chunks ffmpeg's HLS muxer writes when it copies
-//! H.264 video and its audio, or audio alone, into MPEG-TS segments, written from ITU-T
+//! H.264 or HEVC video and its audio, or audio alone, into MPEG-TS segments, written from ITU-T
 //! H.222.0, with what ffmpeg does beyond the specification learned by observing its output
 //! (`docs/observations/ts-writing.md`, rules in `docs/decisions/ts-writer.md` and
 //! `docs/decisions/ts-audio-only.md`).
@@ -12,6 +12,7 @@
 
 mod adts;
 mod h264;
+mod hevc;
 mod packets;
 
 use pieria_core::Error;
@@ -52,6 +53,13 @@ pub enum Codec {
     /// them; `record` is the stream's configuration record (`avcC`, or Matroska's codec private
     /// data), giving the length's size and the parameter sets.
     H264 {
+        /// The configuration record.
+        record: Vec<u8>,
+    },
+    /// HEVC, from frames whose NAL units each follow their length; `record` is the stream's
+    /// configuration record (`hvcC`, or Matroska's codec private data), giving the length's
+    /// size and the units put before keyframes.
+    Hevc {
         /// The configuration record.
         record: Vec<u8>,
     },
@@ -117,8 +125,24 @@ struct Stream {
 
 #[derive(Debug, Clone)]
 enum Kind {
-    Video(h264::AnnexB),
+    Video(Video),
     Audio(Audio),
+}
+
+/// How a video stream's frames become Annex B access units.
+#[derive(Debug, Clone)]
+enum Video {
+    H264(h264::AnnexB),
+    Hevc(hevc::AnnexB),
+}
+
+impl Video {
+    fn convert(&mut self, frame: &[u8], keyframe: bool, out: &mut Vec<u8>) -> Result<(), Error> {
+        match self {
+            Self::H264(v) => v.convert(frame, keyframe, out),
+            Self::Hevc(v) => v.convert(frame, keyframe, out),
+        }
+    }
 }
 
 /// An audio stream, and the frames it holds for its next PES packet.
@@ -134,21 +158,21 @@ struct Audio {
 }
 
 impl Writer {
-    /// A writer for `streams`, each on a packet ID of its own: streams including an H.264
-    /// one, whose packets carry the program clock (the first's do), or a single audio stream,
+    /// A writer for `streams`, each on a packet ID of its own: streams including an H.264 or
+    /// HEVC one, whose packets carry the program clock (the first's do), or a single audio stream,
     /// whose PES packets each start with a clock reference, as ffmpeg writes audio alone.
     /// Several audio streams without video weren't observed, and are refused.
     pub fn new(streams: &[StreamSetup]) -> Result<Self, Error> {
         let video = streams
             .iter()
-            .position(|s| matches!(s.codec, Codec::H264 { .. }));
+            .position(|s| matches!(s.codec, Codec::H264 { .. } | Codec::Hevc { .. }));
         let clock = match (video, streams.len()) {
             (Some(i), _) => i,
             (None, 1) => 0,
             (None, _) => {
                 return Err(Error::Unsupported {
                     at: 0,
-                    what: "a set of streams without H.264 video, other than one audio stream",
+                    what: "a set of streams without video, other than one audio stream",
                 });
             }
         };
@@ -310,7 +334,14 @@ fn describe(setup: &StreamSetup) -> Result<(u8, Kind, Vec<u8>), Error> {
     let mut descriptors = Vec::new();
     let (stream_type, kind) = match &setup.codec {
         Codec::H264 { record } => {
-            return Ok((0x1B, Kind::Video(h264::AnnexB::new(record)?), descriptors));
+            let video = Video::H264(h264::AnnexB::new(record)?);
+            return Ok((0x1B, Kind::Video(video), descriptors));
+        }
+        // H.222.0's HEVC type, with a registration descriptor naming it, as ffmpeg writes it.
+        Codec::Hevc { record } => {
+            descriptors.extend_from_slice(&[0x05, 4, b'H', b'E', b'V', b'C']);
+            let video = Video::Hevc(hevc::AnnexB::new(record)?);
+            return Ok((0x24, Kind::Video(video), descriptors));
         }
         Codec::Aac { config } => (
             0x0F,

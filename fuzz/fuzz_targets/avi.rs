@@ -1,8 +1,9 @@
 //! Reads any bytes as an AVI file, its index and its data chunks: nothing panics, a file that
 //! reads has streams the chunk codes can number, every indexed chunk lies inside the data, and
 //! chunks come only from the streams asked for, never empty, each stream's on its clock moving
-//! forward. Each stream's keyframes come in decode order, and H.264's presentation order gives
-//! every decode time handed to it back once.
+//! forward. Each stream's keyframes come in decode order, and H.264's and HEVC's presentation
+//! orders give every decode time handed to them back once as a frame's and once as a
+//! presentation time.
 
 #![no_main]
 
@@ -10,7 +11,9 @@ use libfuzzer_sys::fuzz_target;
 use pieria_core::Limits;
 use std::ops::ControlFlow;
 
-use pieria_avi::{H264Order, each_chunk, frames_in_chunk, is_keyframe, keyframes, read, read_index};
+use pieria_avi::{
+    FrameOrder, VideoCodec, each_chunk, frames_in_chunk, is_keyframe, keyframes, read, read_index,
+};
 
 fuzz_target!(|data: &[u8]| {
     let limits = Limits::default();
@@ -32,9 +35,10 @@ fuzz_target!(|data: &[u8]| {
             assert!(keys.windows(2).all(|w| w[0].decode <= w[1].decode));
         }
     }
-    let mut order = H264Order::new(&[], limits);
+    let mut orders = [VideoCodec::H264, VideoCodec::Hevc]
+        .map(|codec| FrameOrder::new(codec, &[], limits).unwrap());
     let mut given = Vec::new();
-    let mut shown = Vec::new();
+    let mut shown = [Vec::new(), Vec::new()];
     let wanted: Vec<usize> = (0..avi.streams.len()).step_by(2).collect();
     let mut clocks = vec![0u64; avi.streams.len()];
     let mut seen = 0u32;
@@ -47,7 +51,9 @@ fuzz_target!(|data: &[u8]| {
         let _ = is_keyframe(&avi.streams[c.stream], &c.data);
         if given.len() < 1000 {
             given.push(c.time + given.len() as u64 * (1 << 40));
-            shown.extend(order.push(*given.last().unwrap(), &c.data));
+            for (order, shown) in orders.iter_mut().zip(&mut shown) {
+                shown.extend(order.push(*given.last().unwrap(), &c.data));
+            }
         }
         let _ = frames_in_chunk(&c.data);
         seen += 1;
@@ -57,4 +63,14 @@ fuzz_target!(|data: &[u8]| {
             ControlFlow::Break(())
         })
     });
+    given.sort_unstable();
+    for (mut order, mut shown) in orders.into_iter().zip(shown) {
+        shown.extend(order.finish());
+        let mut decoded: Vec<u64> = shown.iter().map(|&(d, _)| d).collect();
+        let mut times: Vec<u64> = shown.iter().map(|&(_, t)| t).collect();
+        decoded.sort_unstable();
+        times.sort_unstable();
+        assert_eq!(decoded, given);
+        assert_eq!(times, given);
+    }
 });
