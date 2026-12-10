@@ -230,3 +230,23 @@ fn passes_over_field_pictures_in_a_progressive_sequence() {
     assert!(d.sequence().unwrap().progressive);
     assert_eq!((d.stats().pictures, d.stats().skipped, frames), (0, 16, 0));
 }
+
+#[test]
+fn a_worker_that_stops_ends_the_decode_with_a_thread_error() {
+    let data = file("interlaced.m2v");
+    let (sent, got) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let result = decode_threaded(Threads::new(2), Limits::default(), |d| {
+            if let Some(w) = d.workers.as_mut() {
+                w.panic_next = true;
+            }
+            d.push(&data, &mut |_| {})
+                .and_then(|()| d.finish(&mut |_| {}))
+        });
+        sent.send(result).unwrap();
+    });
+    let result = got
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("the decode hung");
+    assert_eq!(result, Ok(Err(pieria_core::Error::Thread)));
+}
