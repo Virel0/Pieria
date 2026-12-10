@@ -36,6 +36,15 @@ Every allocation a stream can make large goes through `Limits`: each plane of a 
 bytes the decoder holds of a picture being gathered. A frame of the sequence's size is checked
 against the limits when the sequence starts.
 
+`pieria decode IN -o OUT [--threads N]` decodes an elementary stream, or the first MPEG-2 video
+stream of a transport stream, to raw planes or YUV4MPEG2, at the stream's frame rate: a frame is
+written once for each frame period that starts while it is shown, which for
+`repeat_first_field` means three field periods, or in a progressive sequence two or three frame
+periods (6.3.10, 7.12). That gives the same frames in the same order as ffmpeg writes at the
+same rate. The sequence display extension's colour description goes into the summary and into
+the YUV4MPEG2 header as `XCOLORPRIMARIES`, `XCOLORTRC` and `XCOLORMATRIX`, which have no
+standard name in that format.
+
 Why: MPEG-2 is the video of DVDs and of television recordings, and decoding it on the processor
 lets Pieria take those files where no GPU decodes them. H.262's patents have expired and its
 2000 edition is free, so Pieria can write the decoder from the specification as the plan says.
