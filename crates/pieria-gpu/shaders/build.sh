@@ -1,8 +1,10 @@
 #!/bin/sh
 # Compiles the compute shaders to SPIR-V with Khronos' glslang and checks each with SPIRV-Tools'
 # validator, writing the .spv files beside their sources, where the crate includes them. Run it
-# after changing a shader and commit both; CI runs it with the same versions and fails if the
-# committed files differ (docs/decisions/gpu-shaders.md).
+# after changing a shader and commit both. It is also the check that the committed files match
+# their sources: run it with the pinned versions, and `git status` must then show no change to
+# them (docs/decisions/gpu-shaders.md). A CI job doing the same is proposed separately and
+# waits for approval; until it lands, the check is by hand.
 #
 #   GLSLANG=/path/to/glslang SPIRV_VAL=/path/to/spirv-val ./build.sh
 set -eu

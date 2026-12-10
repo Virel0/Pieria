@@ -400,3 +400,36 @@ fn times_the_shader() {
         }
     });
 }
+
+/// A pipeline for `settings` with no Vulkan objects, for checking what it records.
+fn unmade(settings: &Settings) -> super::Pipeline {
+    super::Pipeline {
+        made: Vec::new(),
+        layout: ash::vk::PipelineLayout::null(),
+        pipeline: ash::vk::Pipeline::null(),
+        set: ash::vk::DescriptorSet::null(),
+        planes: [super::Plane::default(); 4],
+        plan: settings.plan(&Limits::default()).unwrap(),
+    }
+}
+
+#[test]
+fn copies_in_only_after_the_last_dispatch_has_read_the_planes() {
+    let same = layout([16, 16], 8, false);
+    let pipeline = unmade(&Settings {
+        input: same,
+        output: same,
+        filter: Filter::Bicubic,
+        colour: Colour::Keep,
+    });
+    let barriers = pipeline.inputs_to_copy();
+    assert_eq!(barriers.len(), 2, "luma and chroma");
+    for b in barriers {
+        assert!(
+            b.src_stage_mask
+                .contains(ash::vk::PipelineStageFlags2::COMPUTE_SHADER),
+            "a write after the shader's reads waits for them"
+        );
+        assert!(b.new_layout == ash::vk::ImageLayout::TRANSFER_DST_OPTIMAL);
+    }
+}
