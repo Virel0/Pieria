@@ -110,7 +110,7 @@ fn reads_a_standard_index_chunk_where_the_super_index_points() {
     file.extend(chunk(b"ix00", &body));
     let source = Buffered::new(file.as_slice());
     let mut out = Vec::new();
-    read_standard(&source, 4, &mut out, &Limits::default()).unwrap();
+    read_standard(&source, 4, &mut out, 0, &Limits::default()).unwrap();
     assert_eq!(out.len(), 2);
     assert_eq!(
         (out[1].offset, out[1].size, out[1].keyframe),
@@ -126,10 +126,10 @@ fn refuses_a_standard_index_claiming_more_entries_than_it_holds() {
     let source = Buffered::new(file.as_slice());
     let mut out = Vec::new();
     assert!(matches!(
-        read_standard(&source, 0, &mut out, &Limits::default()),
+        read_standard(&source, 0, &mut out, 0, &Limits::default()),
         Err(Error::Invalid { .. })
     ));
     let super_file = chunk(b"ix00", &base_header(4, INDEX_OF_INDEXES, 0, 0));
     let source = Buffered::new(super_file.as_slice());
-    assert!(read_standard(&source, 0, &mut out, &Limits::default()).is_err());
+    assert!(read_standard(&source, 0, &mut out, 0, &Limits::default()).is_err());
 }

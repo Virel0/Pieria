@@ -8,9 +8,10 @@ use pieria_core::{Error, Limits, Source, read_exact_at};
 use crate::{Avi, Entry, Index, Stream, StreamKind, is_keyframe};
 
 /// Where a stream's chunks fall on its clock, whose tick is `scale / rate` seconds, counted from
-/// its header's start. A stream whose samples have a set size ([`Stream::sample_size`] above
-/// zero, as PCM audio has) counts them by its chunks' bytes; any other counts a sample a chunk,
-/// as Microsoft's description of `dwSampleSize` says. An empty audio chunk takes no time, and
+/// its header's start. An audio stream whose samples have a set size ([`Stream::sample_size`]
+/// above zero, as PCM has) counts them by its chunks' bytes; any other counts a sample a chunk,
+/// as Microsoft's description of `dwSampleSize` says. Video counts a frame a chunk whatever
+/// its sample size says, as each chunk holds one frame. An empty audio chunk takes no time, and
 /// an empty video chunk is a frame shown again, taking its own, as ffmpeg times them
 /// (`docs/observations/avi.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,7 +37,7 @@ impl Timeline {
     /// When the stream's next chunk, of `size` bytes, starts, and how long it lasts, in the
     /// stream's ticks; None for an empty audio chunk.
     pub fn place(&mut self, size: u32) -> Option<(u64, u64)> {
-        if self.sample_size == 0 {
+        if self.sample_size == 0 || !self.audio {
             if size == 0 && self.audio {
                 return None;
             }

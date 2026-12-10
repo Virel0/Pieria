@@ -25,15 +25,20 @@ data chunks come from OpenDML's indexes when every stream has one (a super index
 indexes, or a standard index in the header), else from `idx1`, whose offsets count from the
 first `movi` list's type or, where its first entry says so, from the file's start, with any
 later parts walked; else from a walk of the `movi` lists, `rec ` lists included. An index that
-points at nothing in the file is passed over for the next. Chunks whose data the file no longer
+points at nothing in the file, or lists no chunk at all, is passed over for the next, and so are
+super indexes that point at one standard index twice or at two that overlap. The entries of all
+streams together stay within the limits' element count. The walk steps past damaged data, a
+code no `movi` list holds, to the next video or audio chunk of one of the file's streams within
+the next MiB. Chunks whose data the file no longer
 holds whole are left out. Palette changes (`##pc`) are skipped. Where the index doesn't mark
 keyframes, they're told from the data: H.264 by an IDR slice or recovery point, MPEG-4 Part 2
 by its first frame's coding type, every Motion JPEG and uncompressed frame, every chunk of a
 stream that isn't video; other video gives none.
 
-Times are in each stream's ticks of `dwScale / dwRate` seconds, from its `dwStart`. A stream
-with a sample size counts samples by its chunks' bytes; any other counts a sample per chunk, an
-empty video chunk being a frame repeated, an empty audio chunk taking no time. Chunks are read
+Times are in each stream's ticks of `dwScale / dwRate` seconds, from its `dwStart`. An audio
+stream with a sample size counts samples by its chunks' bytes; any other counts a sample per
+chunk, video a frame per chunk whatever its sample size says, an empty video chunk being a
+frame repeated, an empty audio chunk taking no time. Chunks are read
 in the file's order, each stream's in its own order. MPEG-4 Part 2 chunks holding more than one
 frame (DivX's packed bitstream) are counted, not unpacked. At most 100 streams are read, as
 data chunk codes number them with two digits.
