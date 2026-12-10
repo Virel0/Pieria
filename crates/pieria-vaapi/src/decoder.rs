@@ -41,7 +41,17 @@ pub(crate) trait Picture {
     fn profiles(format: &Format) -> Result<&'static [i32], DecodeError>;
     /// Builds its buffers, checking every slot and offset they name, and decodes it; slot `s`
     /// holds a frame filled from another where `filled[s]` is set.
-    fn submit(&self, session: &mut Session, filled: &[bool]) -> Result<(), DecodeError>;
+    fn submit(&self, session: &mut Session, filled: &[bool]) -> Result<Submitted, DecodeError>;
+}
+
+/// What became of a picture handed to [`Picture::submit`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Submitted {
+    /// It was handed to the driver.
+    Decoded,
+    /// It wasn't: none of its slices has slice data, or a list entry has no stored picture to
+    /// name. Its slot holds nothing of it, so it isn't put out.
+    Dropped,
 }
 
 /// A decoder: a stream's front end, and the session its first picture opened.
@@ -66,6 +76,10 @@ struct Opened {
     slot_formats: Vec<Format>,
     /// Whether each slot holds a frame filled from another.
     filled: Vec<bool>,
+    /// Whether each slot holds a picture handed to the driver, which it may put out.
+    holds: Vec<bool>,
+    /// Pictures dropped before the driver saw them.
+    dropped: u64,
     /// The picture being handed on.
     frame: Vec<u8>,
 }
@@ -98,7 +112,11 @@ impl<'v, F: FrontEnd> Decoder<'v, F> {
 
     /// What the stream held besides its pictures.
     pub(crate) fn stats(&self) -> Stats {
-        self.stream.stats()
+        let mut stats = self.stream.stats();
+        if let Some(s) = &self.session {
+            stats.dropped_pictures += s.dropped;
+        }
+        stats
     }
 
     /// How long opening the session took.
@@ -175,6 +193,8 @@ impl<'v, F: FrontEnd> Decoder<'v, F> {
             format: *format,
             slot_formats: vec![*format; usize::from(format.slots)],
             filled: vec![false; usize::from(format.slots)],
+            holds: vec![false; usize::from(format.slots)],
+            dropped: 0,
             frame: Vec::new(),
         })
     }
@@ -202,7 +222,14 @@ impl Opened {
         if let Some(entry) = self.filled.get_mut(slot) {
             *entry = false;
         }
-        job.submit(&mut self.session, &self.filled)
+        let submitted = job.submit(&mut self.session, &self.filled)?;
+        if submitted == Submitted::Dropped {
+            self.dropped += 1;
+        }
+        if let Some(entry) = self.holds.get_mut(slot) {
+            *entry = submitted == Submitted::Decoded;
+        }
+        Ok(())
     }
 
     /// Fills slot `to`, a frame inferred for a gap, from slot `from`.
@@ -211,6 +238,10 @@ impl Opened {
         if let Some(entry) = self.filled.get_mut(usize::from(to)) {
             *entry = true;
         }
+        let holds = self.holds.get(usize::from(from)).copied().unwrap_or(false);
+        if let Some(entry) = self.holds.get_mut(usize::from(to)) {
+            *entry = holds;
+        }
         let format = self.slot_formats.get(usize::from(from)).copied();
         if let (Some(format), Some(entry)) = (format, self.slot_formats.get_mut(usize::from(to))) {
             *entry = format;
@@ -218,8 +249,11 @@ impl Opened {
         Ok(())
     }
 
-    /// Reads out the picture in `slot` and hands it on.
+    /// Reads out the picture in `slot` and hands it on, unless the slot holds nothing decoded.
     fn output(&mut self, slot: u8, order: i32, sink: &mut Sink<'_>) -> Result<(), DecodeError> {
+        if self.holds.get(usize::from(slot)) != Some(&true) {
+            return Ok(());
+        }
         let format = self
             .slot_formats
             .get(usize::from(slot))

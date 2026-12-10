@@ -36,40 +36,54 @@ pub(crate) fn open(
             "a decoded picture buffer of no slots or too many",
         ));
     }
-    // The reason given is the first from a node whose driver started, as it says what stands in
-    // the way; failing that, the last node's.
+    first_that_works(devices, |index| {
+        let node = vaapi
+            .nodes
+            .get(index)
+            .ok_or(Refusal::NoDriver(unsupported("there's no render node")))?;
+        let display = Display::open(&vaapi.va, &node.path)
+            .map_err(|e| Refusal::NoDriver(unsupported(format!("{}: {e}", node.answer.name))))?;
+        let setup = setup(&display, format, profiles).map_err(Refusal::Driver)?;
+        let name = match display.vendor() {
+            Some(vendor) => format!("{}: {vendor}", node.answer.name),
+            None => node.answer.name.clone(),
+        };
+        match Session::open(display, setup, limits) {
+            Ok(session) => Ok((session, name)),
+            Err(DecodeError::Va(_, RESOLUTION_NOT_SUPPORTED)) => {
+                let [width, height] = format.coded_extent;
+                let why = format!("{width}x{height}: the driver refuses the size");
+                Err(Refusal::Driver(unsupported(why)))
+            }
+            Err(e) => Err(Refusal::Driver(e)),
+        }
+    })
+}
+
+/// Why a node didn't take a stream.
+#[derive(Debug)]
+enum Refusal {
+    /// No driver started on it, or it couldn't be opened.
+    NoDriver(DecodeError),
+    /// Its driver started but doesn't decode the stream, or opening the session failed.
+    Driver(DecodeError),
+}
+
+/// The first of `candidates` that `attempt` opens. Every candidate is tried until one works,
+/// whatever stopped the ones before; when none does, the reason given is the first from a node
+/// whose driver started, as it says what stands in the way, failing that the last node's.
+fn first_that_works<C, T>(
+    candidates: impl IntoIterator<Item = C>,
+    mut attempt: impl FnMut(C) -> Result<T, Refusal>,
+) -> Result<T, DecodeError> {
     let mut why = unsupported("there's no render node");
     let mut specific = false;
-    for index in devices {
-        let Some(node) = vaapi.nodes.get(index) else {
-            continue;
-        };
-        let display = match Display::open(&vaapi.va, &node.path) {
-            Ok(display) => display,
-            Err(e) => {
-                if !specific {
-                    why = unsupported(format!("{}: {e}", node.answer.name));
-                }
-                continue;
-            }
-        };
-        match setup(&display, format, profiles) {
-            Ok(setup) => {
-                let name = match display.vendor() {
-                    Some(vendor) => format!("{}: {vendor}", node.answer.name),
-                    None => node.answer.name.clone(),
-                };
-                match Session::open(display, setup, limits) {
-                    Ok(session) => return Ok((session, name)),
-                    Err(DecodeError::Va(_, RESOLUTION_NOT_SUPPORTED)) => {
-                        let [width, height] = format.coded_extent;
-                        why = unsupported(format!("{width}x{height}: the driver refuses the size"));
-                        specific = true;
-                    }
-                    Err(e) => return Err(e),
-                }
-            }
-            Err(e) => {
+    for candidate in candidates {
+        match attempt(candidate) {
+            Ok(opened) => return Ok(opened),
+            Err(Refusal::NoDriver(e)) if !specific => why = e,
+            Err(Refusal::NoDriver(_)) => {}
+            Err(Refusal::Driver(e)) => {
                 if !specific {
                     why = e;
                 }
@@ -144,4 +158,32 @@ fn setup(display: &Display, format: &Format, profiles: &[i32]) -> Result<Setup, 
         });
     }
     Err(why)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tries_the_next_node_after_a_session_fails() {
+        let opened = first_that_works([0, 1, 2], |n| match n {
+            0 => Err(Refusal::NoDriver(unsupported("no driver"))),
+            1 => Err(Refusal::Driver(DecodeError::Va("vaCreateSurfaces", 0x02))),
+            _ => Ok(n),
+        });
+        assert_eq!(opened, Ok(2));
+    }
+
+    #[test]
+    fn gives_the_first_drivers_reason_when_none_works() {
+        let refused = first_that_works([0, 1, 2], |n| match n {
+            1 => Err::<(), _>(Refusal::Driver(DecodeError::Va("vaCreateConfig", 0x0c))),
+            _ => Err(Refusal::NoDriver(unsupported("no driver"))),
+        });
+        assert_eq!(refused, Err(DecodeError::Va("vaCreateConfig", 0x0c)));
+        let refused = first_that_works([0, 1], |_| -> Result<(), _> {
+            Err(Refusal::NoDriver(unsupported("no driver")))
+        });
+        assert_eq!(refused, Err(unsupported("no driver")));
+    }
 }

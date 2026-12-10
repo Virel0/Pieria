@@ -49,10 +49,22 @@ ffmpeg $quiet -f lavfi -i "testsrc2=size=174x142:rate=24" -frames:v 8 -c:v libx2
   -x265-params info=0:log-level=error:bframes=2 -bsf:v 'filter_units=remove_types=39|40' \
   -f hevc hevc-crop-174x142.h265
 
+# Wavefronts, with every slice segment header given an extension of four zero bytes by
+# header-extension.py, so each header holds an emulation prevention byte: VA-API counts a
+# header's bytes after those are taken out, and only a stream with one tells the two counts apart.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$source" -frames:v 4 -c:v libx265 \
+  -x265-params info=0:log-level=error:bframes=0:keyint=4:wpp=1:ctu=16 \
+  -bsf:v 'filter_units=remove_types=39|40' -f hevc plain.h265
+ffmpeg -hide_banner -i plain.h265 -c copy -bsf:v trace_headers -f null - 2> plain.trace
+python3 header-extension.py plain.h265 hevc-escape-176x144.h265 plain.trace
+rm plain.h265 plain.trace
+
 for name in h264-cqm-176x144 h264-cavlc-176x144 h264-baseline-174x142 h264-gaps-176x144; do
   ffmpeg -hide_banner -loglevel error -i "$name.h264" -fps_mode passthrough -pix_fmt nv12 \
     -f framehash -hash crc32 - | awk -F', *' '!/^#/ { print $NF }' > "$name.crc"
 done
-ffmpeg -hide_banner -loglevel error -i hevc-crop-174x142.h265 -fps_mode passthrough \
-  -pix_fmt nv12 -f framehash -hash crc32 - | awk -F', *' '!/^#/ { print $NF }' \
-  > hevc-crop-174x142.crc
+for name in hevc-crop-174x142 hevc-escape-176x144; do
+  ffmpeg -hide_banner -loglevel error -i "$name.h265" -fps_mode passthrough -pix_fmt nv12 \
+    -f framehash -hash crc32 - | awk -F', *' '!/^#/ { print $NF }' > "$name.crc"
+done

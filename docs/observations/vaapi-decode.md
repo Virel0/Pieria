@@ -53,6 +53,10 @@ which one wasn't learnt before the GPU hung (below). Nine of them are the GPU cr
 which matched above; the five of this crate's own are a frame-number gap filled from the last
 reference (`h264-gaps-176x144`), matrices of its own, CAVLC with slices, and two crops to 174x142,
 whose 1080p kinds matched but for the gap. The test now names every stream that differs.
+A sixth stream added since, `hevc-escape-176x144`, has an emulation prevention byte in every
+slice segment header, which tells whether radeonsi reads `slice_data_byte_offset` with those
+bytes counted, as Pieria now gives it, or without, as `va_dec_hevc.h` describes; it hasn't run on
+a GPU yet.
 
 ## What drivers take differently from the headers' wording
 

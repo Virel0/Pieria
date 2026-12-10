@@ -38,14 +38,24 @@ every slot has a surface, every slice lies inside the slice data after its start
 list entry names a stored picture. A list entry naming a picture that isn't there names a stored
 one instead (H.264: the first reference, or the picture itself where none is stored; H.265: the
 reference nearest in output order, as the front end's current lists do), so a driver is never
-handed an empty entry; a slice whose header leaves no slice data is left out. Scaling lists go
+handed an empty entry. Where nothing is stored to stand in, an H.264 entry names the picture
+itself (its surface exists, so the driver reads only stale samples), but an H.265 entry is an
+index into the stored pictures, and none would be valid, so that picture is dropped instead:
+counted in `dropped_pictures` and not put out, as the front end drops a picture whose current
+lists have nothing to stand in. A slice whose header leaves no slice data is left out, and a
+picture left with none is dropped the same way. A picture's slice parameters and the slice
+headers the front end keeps for it each stay within `Limits::max_allocation`: past it the slice
+parameters are refused with a limit error, and the front end leaves out the slices past it, as it
+does for a bitstream past it. A slice starting past macroblock 65,535, which VA-API's 16 bits
+can't name, makes the stream one VA-API doesn't decode. Scaling lists go
 in raster order for both codecs: H.264's header says so, and AMD's driver decoded H.265 only so
 (`docs/observations/vaapi-decode.md`). A frame H.264 infers for a gap in `frame_num` is filled by
 copying the last reference picture's surface into its own (`vaGetImage` then `vaPutImage`), as
 the Vulkan decoder does. A session (config, context, one surface per slot) opens on the first
 render node whose driver lists one of the stream's profiles with decoding, the picture format,
 and a size it takes; a size the driver refuses when the context is made counts as not decoding
-the stream (exit status 4). Pictures are read out after `vaSyncSurface`, through an image derived
+the stream (exit status 4). A node where opening the session fails for any reason is passed over
+for the next; when none opens, the reason given is the first from a node whose driver started. Pictures are read out after `vaSyncSurface`, through an image derived
 from the surface (`vaDeriveImage`) or, where the driver can't derive one, through an image of
 Pieria's own that the driver copies into (`vaGetImage`); every plane's rows are checked to lie
 inside the mapped buffer, whose size `Limits` bounds.
@@ -53,7 +63,9 @@ inside the mapped buffer, whose size `Limits` bounds.
 `pieria gpu-decode --api vaapi` or `--api vulkan` chooses the interface, and `--device` counts
 the chosen interface's devices (render nodes for VA-API). Without `--api`, Vulkan Video decodes
 where a Vulkan device offers the codec's decoding by default, or where `--device` is given, and
-VA-API otherwise, as `gpu-per-device.md` says.
+VA-API otherwise, as `gpu-per-device.md` says. That choice looks at the codec only, not the
+profile or bit depth: a stream whose profile the Vulkan device lacks is refused there (exit
+status 4) rather than sent to VA-API, and `--api vaapi` decodes it.
 
 Why: `gpu-per-device.md` makes VA-API the path on GPUs whose drivers don't offer Vulkan Video by
 default, such as Intel's Gen11 graphics and AMD's integrated Raphael graphics, where it decodes

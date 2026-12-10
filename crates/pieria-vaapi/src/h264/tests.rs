@@ -37,7 +37,7 @@ fn checked(path: &str) -> Vec<Buffers> {
     let mut all = Vec::new();
     for job in jobs(path) {
         let surfaces = surfaces(&job);
-        let b = buffers(&job, &surfaces, &[]).unwrap();
+        let b = buffers(&job, &surfaces, &[], &Limits::default()).unwrap();
         assert_eq!(b.picture.curr_pic.picture_id, 100 + u32::from(job.slot));
         let ids: Vec<u32> = b
             .picture
@@ -137,7 +137,7 @@ fn marks_frames_inferred_for_a_gap_unless_filled() {
         .unwrap()
         .slot;
     let flags = |filled: &[bool]| {
-        let b = buffers(job, &surfaces, filled).unwrap();
+        let b = buffers(job, &surfaces, filled, &Limits::default()).unwrap();
         b.picture
             .reference_frames
             .iter()
@@ -155,9 +155,9 @@ fn marks_frames_inferred_for_a_gap_unless_filled() {
 fn refuses_slots_without_surfaces_and_slices_past_the_data() {
     let mut job = jobs("../pieria-gpu/tests/files/pyramid-176x144.h264").remove(3);
     let surfaces = surfaces(&job);
-    assert!(buffers(&job, &surfaces[..1], &[]).is_err());
+    assert!(buffers(&job, &surfaces[..1], &[], &Limits::default()).is_err());
     job.slice_offsets[0] = job.bitstream.len() as u32;
-    assert!(buffers(&job, &surfaces, &[]).is_err());
+    assert!(buffers(&job, &surfaces, &[], &Limits::default()).is_err());
 }
 
 #[test]
@@ -167,5 +167,36 @@ fn leaves_out_a_slice_with_no_slice_data() {
     let bits = job.slices[0].header.header_bits as usize;
     job.bitstream
         .truncate(job.slice_offsets[0] as usize + 3 + bits / 8);
-    assert!(buffers(&job, &surfaces, &[]).unwrap().slices.is_empty());
+    assert!(
+        buffers(&job, &surfaces, &[], &Limits::default())
+            .unwrap()
+            .slices
+            .is_empty()
+    );
+}
+
+#[test]
+fn refuses_a_slice_past_what_vaapi_names_as_unsupported() {
+    let mut job = jobs("../pieria-gpu/tests/files/pyramid-176x144.h264").remove(0);
+    job.slices[0].header.first_mb_in_slice = 70_000;
+    let refused = buffers(&job, &surfaces(&job), &[], &Limits::default()).unwrap_err();
+    assert!(
+        matches!(refused, DecodeError::Unsupported(_)),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn keeps_slice_parameters_within_the_largest_allocation() {
+    // 4096x2304 with a slice a macroblock is 36,864 slices, 115 MB of slice parameters: past the
+    // default 64 MiB. Here a picture of three slices against room for two.
+    let mut job = jobs("../pieria-gpu/tests/files/pyramid-176x144.h264").remove(0);
+    let one = job.slices[0].clone();
+    job.slices = vec![one; 3];
+    let limits = Limits {
+        max_allocation: 2 * size_of::<SliceParameterBuffer>() as u64,
+        ..Limits::default()
+    };
+    let refused = buffers(&job, &surfaces(&job), &[], &limits).unwrap_err();
+    assert!(matches!(refused, DecodeError::Limit(_)), "{refused:?}");
 }

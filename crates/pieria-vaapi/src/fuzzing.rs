@@ -24,7 +24,7 @@ pub fn h264(
     surfaces: &[u32],
     filled: &[bool],
 ) -> Result<Named, DecodeError> {
-    let b = h264::buffers(job, surfaces, filled)?;
+    let b = h264::buffers(job, surfaces, filled, &pieria_core::Limits::default())?;
     let valid = |p: &crate::ffi::h264::Picture| p.flags & crate::ffi::h264::PICTURE_INVALID == 0;
     Ok(Named {
         target: b.picture.curr_pic.picture_id,
@@ -50,10 +50,15 @@ pub fn h264(
     })
 }
 
-/// What an H.265 picture's buffers name, slot `s` being surface `surfaces[s]`. An entry indexing
-/// no reference frame is refused.
-pub fn hevc(job: &pieria_gpu::decode::hevc::Job, surfaces: &[u32]) -> Result<Named, DecodeError> {
-    let b = hevc::buffers(job, surfaces)?;
+/// What an H.265 picture's buffers name, slot `s` being surface `surfaces[s]`, or None where the
+/// picture is dropped. An entry indexing no reference frame is refused.
+pub fn hevc(
+    job: &pieria_gpu::decode::hevc::Job,
+    surfaces: &[u32],
+) -> Result<Option<Named>, DecodeError> {
+    let Some(b) = hevc::buffers(job, surfaces, &pieria_core::Limits::default())? else {
+        return Ok(None);
+    };
     let frames = &b.picture.reference_frames;
     let mut entries = Vec::new();
     for &e in b
@@ -72,7 +77,7 @@ pub fn hevc(job: &pieria_gpu::decode::hevc::Job, surfaces: &[u32]) -> Result<Nam
             ))?;
         entries.push(frame.picture_id);
     }
-    Ok(Named {
+    Ok(Some(Named {
         target: b.picture.curr_pic.picture_id,
         references: frames
             .iter()
@@ -85,5 +90,5 @@ pub fn hevc(job: &pieria_gpu::decode::hevc::Job, surfaces: &[u32]) -> Result<Nam
             .iter()
             .map(|s| (s.slice_data_offset, s.slice_data_size))
             .collect(),
-    })
+    }))
 }

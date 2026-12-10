@@ -154,6 +154,8 @@ pub(super) struct Assembly {
     bitstream: Vec<u8>,
     slice_offsets: Vec<u32>,
     slices: Vec<Slice>,
+    /// The bytes the slices hold ([`Slice::footprint`]).
+    held: u64,
     /// The most slices it may have: one per macroblock.
     most_slices: usize,
 }
@@ -181,6 +183,7 @@ impl Assembly {
             bitstream: Vec::new(),
             slice_offsets: Vec::new(),
             slices: Vec::new(),
+            held: 0,
             most_slices,
         }
     }
@@ -191,7 +194,8 @@ impl Assembly {
     }
 
     /// Adds the slice `nal`, whose header is `slice` and reference lists `lists`, or says it
-    /// can't: it would pass the most slices a picture has, or `limits`' largest allocation.
+    /// can't: it would pass the most slices a picture has, or its bitstream or the slices it
+    /// keeps would pass `limits`' largest allocation.
     pub(super) fn add(
         &mut self,
         nal: &[u8],
@@ -206,19 +210,23 @@ impl Assembly {
         let Ok(offset) = u32::try_from(at) else {
             return false;
         };
+        let kept = Slice {
+            header: slice.clone(),
+            lists,
+        };
+        let held = self.held.saturating_add(kept.footprint());
         if self.slice_offsets.len() >= self.most_slices
             || end > u64::from(u32::MAX)
             || limits.allocation(end, 0).is_err()
+            || limits.allocation(held, 0).is_err()
         {
             return false;
         }
         self.bitstream.extend_from_slice(&START_CODE);
         self.bitstream.extend_from_slice(nal);
         self.slice_offsets.push(offset);
-        self.slices.push(Slice {
-            header: slice.clone(),
-            lists,
-        });
+        self.slices.push(kept);
+        self.held = held;
         self.intra &= matches!(slice.kind(), SliceKind::I);
         true
     }

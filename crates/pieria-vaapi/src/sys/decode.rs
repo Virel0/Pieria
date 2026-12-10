@@ -109,6 +109,11 @@ impl Session {
         Ok(session)
     }
 
+    /// The limits the session was opened within.
+    pub(crate) fn limits(&self) -> &Limits {
+        &self.limits
+    }
+
     /// The surfaces, one per slot.
     pub(crate) fn surfaces(&self) -> &[Id] {
         &self.surfaces

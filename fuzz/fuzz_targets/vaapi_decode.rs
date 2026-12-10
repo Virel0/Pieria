@@ -3,7 +3,8 @@
 //! does before a driver sees them. Building them never fails or panics for a picture the front end
 //! hands on; each decodes into its own slot's surface; every list entry names one of the
 //! picture's reference frames (or, in H.264 where nothing is stored, the picture itself); and
-//! every slice kept is a NAL unit inside the picture's slice data, after its start code (one
+//! an H.265 picture is dropped rather than built where a list entry has no stored picture to
+//! name; every slice kept is a NAL unit inside the picture's slice data, after its start code (one
 //! with no slice data is left out).
 
 #![no_main]
@@ -71,8 +72,9 @@ fuzz_target!(|data: &[u8]| {
             break;
         }
         for step in steps.drain(..) {
-            if let Step::Decode(job) = step {
-                let named = fuzzing::hevc(&job, &SURFACES).unwrap();
+            if let Step::Decode(job) = step
+                && let Some(named) = fuzzing::hevc(&job, &SURFACES).unwrap()
+            {
                 check(&named, job.slot, &job.bitstream, &job.slice_offsets);
             }
         }

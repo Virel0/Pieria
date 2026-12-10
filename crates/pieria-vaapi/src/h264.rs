@@ -6,7 +6,11 @@
 use pieria_gpu::decode::{Job, ReferenceInfo, Slice};
 use pieria_headers::h264::{PicOrderCntType, PredWeight, PredWeightTable, ScalingLists, SliceKind};
 
-use crate::error::DecodeError;
+use std::mem::size_of;
+
+use pieria_core::Limits;
+
+use crate::error::{DecodeError, unsupported};
 use crate::ffi::SLICE_DATA_FLAG_ALL;
 use crate::ffi::h264::{
     IqMatrixBuffer, PICTURE_LONG_TERM, PICTURE_NON_EXISTING, PICTURE_SHORT_TERM, Picture,
@@ -38,12 +42,16 @@ pub(crate) struct Buffers {
 /// The buffers for `job`, where slot `s` is the surface `surfaces[s]` and `filled[s]` says a
 /// frame inferred for a gap in slot `s` was filled from an earlier picture; a slice with no slice
 /// data is left out, so there may be none. Refused where the job names a slot without a surface,
-/// or its slices don't fit its bitstream.
+/// or its slices don't fit its bitstream; a [`DecodeError::Limit`] where its slice parameters
+/// would pass `limits`' largest allocation.
 pub(crate) fn buffers(
     job: &Job,
     surfaces: &[u32],
     filled: &[bool],
+    limits: &Limits,
 ) -> Result<Buffers, DecodeError> {
+    let bytes = (job.slices.len() as u64).saturating_mul(size_of::<SliceParameterBuffer>() as u64);
+    limits.allocation(bytes, 0)?;
     let surface = |slot: u8| {
         surfaces
             .get(usize::from(slot))
@@ -241,8 +249,9 @@ fn slice_parameters(
         slice_data_flag: SLICE_DATA_FLAG_ALL,
         slice_data_bit_offset: u16::try_from(h.header_bits)
             .map_err(|_| DecodeError::Internal("a slice header past 2^16 bits"))?,
-        first_mb_in_slice: u16::try_from(h.first_mb_in_slice)
-            .map_err(|_| DecodeError::Internal("a slice starting past 2^16 macroblocks"))?,
+        first_mb_in_slice: u16::try_from(h.first_mb_in_slice).map_err(|_| {
+            unsupported("a slice starting past macroblock 65,535, more than VA-API can name")
+        })?,
         slice_type: h.slice_type % 5,
         direct_spatial_mv_pred_flag: u8::from(h.direct_spatial_mv_pred),
         num_ref_idx_l0_active_minus1: h.num_ref_idx_l0_active_minus1,
@@ -369,17 +378,13 @@ impl crate::decoder::Picture for Job {
         &self,
         session: &mut crate::sys::Session,
         filled: &[bool],
-    ) -> Result<(), DecodeError> {
-        let b = buffers(self, session.surfaces(), filled)?;
+    ) -> Result<crate::decoder::Submitted, DecodeError> {
+        let b = buffers(self, session.surfaces(), filled, session.limits())?;
         if b.slices.is_empty() {
-            return Ok(());
+            return Ok(crate::decoder::Submitted::Dropped);
         }
-        session.decode(
-            usize::from(self.slot),
-            &b.picture,
-            Some(&b.iq),
-            &b.slices,
-            &self.bitstream,
-        )
+        let slot = usize::from(self.slot);
+        session.decode(slot, &b.picture, Some(&b.iq), &b.slices, &self.bitstream)?;
+        Ok(crate::decoder::Submitted::Decoded)
     }
 }
