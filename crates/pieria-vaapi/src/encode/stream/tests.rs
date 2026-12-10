@@ -4,6 +4,7 @@ use super::*;
 use crate::encode::h264;
 use crate::encode::plan::{Codec, plan as make_plan};
 use crate::encode::testing::{full, h264 as plan_h264, low_power, settings};
+use crate::ffi::enc_h264::PICTURE_INVALID;
 use pieria_gpu::encode::{RateControl, Settings};
 
 const IDR_SLICE: &[u8] = &[0, 0, 0, 1, 0x65, 0x88, 0x80];
@@ -23,6 +24,8 @@ enum Sets {
 struct Fake {
     sets: Sets,
     coded: Vec<Option<Vec<u8>>>,
+    /// The reconstructed and reference surfaces of each slot's picture in flight.
+    surfaces: Vec<Option<(Id, Option<Id>)>>,
     uploads: usize,
     idr_params: Vec<usize>,
     fail_read_at: Option<usize>,
@@ -34,6 +37,7 @@ impl Fake {
         Self {
             sets,
             coded: vec![None; 2],
+            surfaces: vec![None; 2],
             uploads: 0,
             idr_params: Vec::new(),
             fail_read_at: None,
@@ -42,13 +46,33 @@ impl Fake {
     }
 }
 
+impl Fake {
+    /// Checks that the picture in `params` writes no surface a picture in flight writes or
+    /// reads, and records its own.
+    fn check_surfaces(&mut self, slot: usize, params: &[Param]) {
+        let Some(Param::H264Picture(p)) =
+            params.iter().find(|p| matches!(p, Param::H264Picture(_)))
+        else {
+            panic!("no picture parameters")
+        };
+        let written = p.curr_pic.picture_id;
+        let first = p.reference_frames[0];
+        let reference = (first.flags & PICTURE_INVALID == 0).then_some(first.picture_id);
+        for (recon, read) in self.surfaces.iter().flatten() {
+            assert_ne!(written, *recon, "a reconstruction in flight overwritten");
+            assert_ne!(Some(written), *read, "a reference in flight overwritten");
+        }
+        self.surfaces[slot] = Some((written, reference));
+    }
+}
+
 impl Hardware for Fake {
     fn slots(&self) -> usize {
         self.coded.len()
     }
 
-    fn reconstructed(&self, index: u8) -> Id {
-        100 + Id::from(index)
+    fn reconstructed(&self, index: usize) -> Id {
+        100 + index as Id
     }
 
     fn coded(&self, slot: usize) -> Id {
@@ -66,6 +90,7 @@ impl Hardware for Fake {
             self.coded[slot].is_none(),
             "a slot reused before it was read"
         );
+        self.check_surfaces(slot, params);
         let idr = params.iter().any(|p| matches!(p, Param::H264Sequence(_)));
         let bytes = match (&self.sets, idr) {
             (Sets::These(sets), true) => [sets.as_slice(), IDR_SLICE].concat(),
@@ -85,6 +110,7 @@ impl Hardware for Fake {
             return Err(EncodeError::Va("vaSyncSurface", 0x18));
         }
         out.extend(self.coded[slot].take().unwrap());
+        self.surfaces[slot] = None;
         Ok(())
     }
 }
@@ -236,8 +262,8 @@ fn leads_hevc_segments_with_three_parameter_sets() {
         fn slots(&self) -> usize {
             self.0.len()
         }
-        fn reconstructed(&self, index: u8) -> Id {
-            Id::from(index)
+        fn reconstructed(&self, index: usize) -> Id {
+            index as Id
         }
         fn coded(&self, slot: usize) -> Id {
             slot as Id

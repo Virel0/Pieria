@@ -21,6 +21,7 @@ pub(crate) fn low_power() -> Caps {
         max_height: 4096,
         hevc_features: crate::ffi::ATTRIB_NOT_SUPPORTED,
         hevc_block_sizes: crate::ffi::ATTRIB_NOT_SUPPORTED,
+        prediction_direction: crate::ffi::ATTRIB_NOT_SUPPORTED,
     }
 }
 

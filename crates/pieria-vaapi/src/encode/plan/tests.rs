@@ -160,3 +160,53 @@ fn refusal_in(s: &Settings, codec: Codec, caps: &Caps) -> String {
         other => panic!("expected a refusal, got {other:?}"),
     }
 }
+
+#[test]
+fn refuses_drivers_that_want_both_lists_or_no_earlier_pictures() {
+    use crate::ffi::enc::prediction;
+    let s = h264(640, 360).settings;
+    let previous = Caps {
+        prediction_direction: prediction::PREVIOUS,
+        ..low_power()
+    };
+    assert!(plan(&s, Codec::H264, &previous, false).is_ok());
+    let both = Caps {
+        prediction_direction: prediction::PREVIOUS | prediction::BI_NOT_EMPTY,
+        ..low_power()
+    };
+    assert_eq!(
+        refusal(&s, &both),
+        "the driver wants both reference lists filled, and Pieria's P pictures use one"
+    );
+    let future = Caps {
+        prediction_direction: prediction::FUTURE,
+        ..low_power()
+    };
+    assert!(refusal(&s, &future).contains("earlier picture"));
+}
+
+#[test]
+fn leaves_slice_headers_to_the_driver_under_rate_control() {
+    let packs = Caps {
+        packed_headers: packed::SEQUENCE | packed::PICTURE | packed::SLICE,
+        ..full()
+    };
+    for rc in [RateControl::Cbr(4_000_000), RateControl::Vbr(4_000_000)] {
+        let s = settings(1280, 720, rc);
+        let plan = plan(&s, Codec::H264, &packs, false).unwrap();
+        assert_eq!(plan.headers, Headers::ParameterSets);
+        assert_eq!(plan.packed_headers(), packed::SEQUENCE | packed::PICTURE);
+    }
+    let qp = settings(1280, 720, RateControl::ConstantQp(24));
+    assert_eq!(
+        plan(&qp, Codec::H264, &packs, false).unwrap().headers,
+        Headers::Pieria
+    );
+    let sets_only = Caps {
+        packed_headers: packed::SEQUENCE | packed::PICTURE,
+        ..full()
+    };
+    let cbr = settings(1280, 720, RateControl::Cbr(4_000_000));
+    let plan_sets = plan(&cbr, Codec::H264, &sets_only, false).unwrap();
+    assert_eq!(plan_sets.headers, Headers::ParameterSets);
+}

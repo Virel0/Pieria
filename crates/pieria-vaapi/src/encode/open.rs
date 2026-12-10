@@ -119,6 +119,13 @@ fn caps(display: &Display, codec: Codec) -> Result<Caps, EncodeError> {
     } else {
         [ATTRIB_NOT_SUPPORTED; 2]
     };
+    // Asked apart, as a driver may refuse an attribute type it doesn't know; no answer leaves
+    // both directions open (va.h).
+    let prediction_direction = display
+        .attributes(profile, chosen, &[enc_attrib::PREDICTION_DIRECTION])
+        .ok()
+        .and_then(|v| v.first().copied())
+        .unwrap_or(ATTRIB_NOT_SUPPORTED);
     Ok(Caps {
         entrypoint: chosen,
         rt_formats,
@@ -130,6 +137,7 @@ fn caps(display: &Display, codec: Codec) -> Result<Caps, EncodeError> {
         max_height,
         hevc_features: hevc[0],
         hevc_block_sizes: hevc[1],
+        prediction_direction,
     })
 }
 
@@ -163,7 +171,7 @@ impl Hardware for EncodeSession {
         EncodeSession::slots(self)
     }
 
-    fn reconstructed(&self, index: u8) -> Id {
+    fn reconstructed(&self, index: usize) -> Id {
         EncodeSession::reconstructed(self, index)
     }
 
