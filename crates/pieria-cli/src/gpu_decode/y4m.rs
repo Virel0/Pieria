@@ -27,7 +27,8 @@ impl Writer {
     pub(crate) fn write(&mut self, out: &mut impl Write, frame: &Frame<'_>) -> io::Result<()> {
         let invalid = |what: &str| io::Error::new(io::ErrorKind::InvalidData, what.to_owned());
         let [width, height] = frame.size;
-        let samples = u64::from(width) * u64::from(height) * 3 / 2;
+        let chroma = u64::from(width.div_ceil(2)) * u64::from(height.div_ceil(2));
+        let samples = u64::from(width) * u64::from(height) + 2 * chroma;
         let deep = frame.data.len() as u64 == samples * 2;
         let layout = match &self.layout {
             Some((layout, size)) if *size == frame.size => *layout,

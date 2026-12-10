@@ -12,11 +12,12 @@ use crate::decode::{Codec, DecodeError, Format};
 use crate::names;
 use crate::vulkan::{MAX_QUEUE_FAMILIES, PhysicalDevice, Vulkan, two_calls};
 
-/// `VK_STD_vulkan_video_codec_h264_decode` and `VK_STD_vulkan_video_codec_h265_decode` 1.0.0,
-/// the versions of the Vulkan video headers ash's structures follow
-/// (`VK_MAKE_VIDEO_STD_VERSION(1, 0, 0)`).
+/// `VK_STD_vulkan_video_codec_h264_decode`, `VK_STD_vulkan_video_codec_h265_decode` and
+/// `VK_STD_vulkan_video_codec_av1_decode` 1.0.0, the versions of the Vulkan video headers ash's
+/// structures follow (`VK_MAKE_VIDEO_STD_VERSION(1, 0, 0)`).
 const STD_HEADER_H264: &str = "VK_STD_vulkan_video_codec_h264_decode";
 const STD_HEADER_H265: &str = "VK_STD_vulkan_video_codec_h265_decode";
+const STD_HEADER_AV1: &str = "VK_STD_vulkan_video_codec_av1_decode";
 const STD_HEADER_VERSION: u32 = 1 << 22;
 
 /// The largest granularity or alignment taken from a driver; answers above it are refused
@@ -62,6 +63,9 @@ pub(super) struct Candidate {
     /// The decode queue's family, then the family pictures are copied out on.
     pub(super) families: (u32, u32),
     pub(super) memory: vk::PhysicalDeviceMemoryProperties,
+    /// Whether decodes report their status: for AV1, where the decode family answers result
+    /// status queries.
+    pub(super) status_queries: bool,
 }
 
 /// The device numbered `index` as a candidate for `format`, or why it isn't one.
@@ -90,6 +94,7 @@ pub(super) fn candidate(
     let header = match format.codec {
         Codec::H264 => STD_HEADER_H264,
         Codec::H265 => STD_HEADER_H265,
+        Codec::Av1 => STD_HEADER_AV1,
     };
     if names::text(&std_header.extension_name) != header
         || std_header.spec_version < STD_HEADER_VERSION
@@ -123,6 +128,8 @@ pub(super) fn candidate(
         },
         families,
         memory,
+        status_queries: format.codec == Codec::Av1
+            && super::status::supported(vulkan, device, families.0),
     })
 }
 
@@ -131,6 +138,7 @@ fn codec_name(codec: Codec) -> &'static str {
     match codec {
         Codec::H264 => "H.264",
         Codec::H265 => "H.265",
+        Codec::Av1 => "AV1",
     }
 }
 
@@ -180,6 +188,9 @@ pub(super) struct Answer {
     pub(super) flags: u32,
     /// `maxLevelIdc`, as `StdVideoH264LevelIdc` or `StdVideoH265LevelIdc` numbers levels.
     pub(super) max_level: u32,
+    /// The most bytes one picture may take before an AV1 session is sized for its first frame
+    /// rather than its sequence's largest: `Limits::max_allocation`.
+    pub(super) max_picture_bytes: u64,
 }
 
 /// The decoder's capabilities for `profile`, checked against `format`, and its codec header.
@@ -196,9 +207,11 @@ fn capabilities(
     };
     let mut h264 = vk::VideoDecodeH264CapabilitiesKHR::default();
     let mut h265 = vk::VideoDecodeH265CapabilitiesKHR::default();
+    let mut av1 = vk::VideoDecodeAV1CapabilitiesKHR::default();
     let codec: *mut c_void = match profile.codec() {
         Codec::H264 => ptr::from_mut(&mut h264).cast(),
         Codec::H265 => ptr::from_mut(&mut h265).cast(),
+        Codec::Av1 => ptr::from_mut(&mut av1).cast(),
     };
     let mut decode = vk::VideoDecodeCapabilitiesKHR {
         p_next: codec,
@@ -244,7 +257,9 @@ fn capabilities(
         max_level: match profile.codec() {
             Codec::H264 => h264.max_level_idc,
             Codec::H265 => h265.max_level_idc,
+            Codec::Av1 => av1.max_level,
         },
+        max_picture_bytes: vulkan.limits.max_allocation,
     };
     Ok((fit(&answer, format)?, caps.std_header_version))
 }
@@ -261,11 +276,28 @@ pub(super) fn fit(answer: &Answer, format: &Format) -> Result<DecodeCaps, Decode
     {
         return refuse("the driver answers an unlikely granularity or alignment".to_owned());
     }
-    let [width, height] = [0, 1].map(|axis| {
-        let size = format.coded_extent.get(axis).copied().unwrap_or(0);
-        size.next_multiple_of(answer.granularity.get(axis).copied().unwrap_or(1))
-    });
+    // Pictures of 4:2:0 formats are an even number of samples across and down.
+    let rounded = |size: [u32; 2]| {
+        [0, 1].map(|axis| {
+            let s = size.get(axis).copied().unwrap_or(0);
+            s.next_multiple_of(answer.granularity.get(axis).copied().unwrap_or(1))
+                .next_multiple_of(2)
+        })
+    };
     let ([min_w, min_h], [max_w, max_h]) = (answer.min_extent, answer.max_extent);
+    let [mut width, mut height] = rounded(format.coded_extent);
+    // An AV1 sequence's largest frame is a bound its frames needn't reach (one encoder gives
+    // 16384x8704 for 1080p frames): past the device's largest, or past `max_picture_bytes` a
+    // picture, the pictures are made the size of the first frame, and a later frame larger
+    // than that is refused. A few bytes of stream can't make every buffer that large.
+    let bytes =
+        |[w, h]: [u32; 2]| u64::from(w) * u64::from(h) * 3 / 2 * Profile::of(format).sample_bytes();
+    if format.codec == Codec::Av1
+        && (width > max_w || height > max_h || bytes([width, height]) > answer.max_picture_bytes)
+    {
+        let [_, _, w, h] = format.crop;
+        [width, height] = rounded([w, h]);
+    }
     if !(min_w..=max_w).contains(&width) || !(min_h..=max_h).contains(&height) {
         return refuse(format!(
             "a {width}x{height} picture is outside the device's sizes, {min_w}x{min_h} to {max_w}x{max_h}"
@@ -282,6 +314,7 @@ pub(super) fn fit(answer: &Answer, format: &Format) -> Result<DecodeCaps, Decode
     let level = match format.codec {
         Codec::H264 => super::parameter_sets::std_level(format.level_idc),
         Codec::H265 => super::h265::std_level(format.level_idc),
+        Codec::Av1 => super::av1::std_level(format.level_idc),
     };
     if level.is_none_or(|level| level > answer.max_level) {
         return refuse(format!(

@@ -128,3 +128,46 @@ fn decodes_every_hevc_picture_as_ffmpeg_does() {
         assert_eq!(decoded_hevc(name, bytes).unwrap(), expected, "{name}");
     }
 }
+
+/// The CRC-32 of each frame the GPU decodes from the AV1 stream `name`, in the order it puts
+/// them out, each `bytes` long.
+fn decoded_av1(name: &str, bytes: usize) -> Result<Vec<u32>, DecodeError> {
+    let limits = Limits::default();
+    let gpu = Gpu::open(&limits).unwrap();
+    let mut decoder = gpu.av1_decoder(None, &limits);
+    let data = std::fs::read(test_file(&format!("{name}.obu"))).unwrap();
+    let mut crcs = Vec::new();
+    let mut sink = |frame: &Frame<'_>| {
+        assert_eq!(frame.data.len(), bytes);
+        crcs.push(crc32_ieee(frame.data));
+        Ok(())
+    };
+    for unit in pieria_headers::av1::temporal_units(&data, &limits).unwrap() {
+        decoder.push(unit, &mut sink)?;
+    }
+    decoder.finish(&mut sink)?;
+    Ok(crcs)
+}
+
+/// As [`decodes_every_picture_as_ffmpeg_does`], for AV1: 8-bit streams as NV12 and 10-bit ones
+/// as P010, each frame as ffmpeg's libdav1d decoder puts it out without film grain
+/// (`tests/files/make.sh`).
+#[test]
+#[ignore = "needs a GPU whose Vulkan driver decodes AV1"]
+fn decodes_every_av1_frame_as_ffmpeg_does() {
+    let small = 256 * 144 * 3 / 2;
+    for (name, bytes) in [
+        ("av1-access-256x144", small),
+        ("av1-cut-256x144", small),
+        ("av1-grain10-256x144", small * 2),
+        ("av1-superres-256x144", small),
+        ("av1-tiles-512x256", 512 * 256 * 3 / 2),
+    ] {
+        let expected: Vec<u32> = std::fs::read_to_string(test_file(&format!("{name}.crc")))
+            .unwrap()
+            .lines()
+            .map(|line| u32::from_str_radix(line, 16).unwrap())
+            .collect();
+        assert_eq!(decoded_av1(name, bytes).unwrap(), expected, "{name}");
+    }
+}

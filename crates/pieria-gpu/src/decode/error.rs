@@ -14,6 +14,9 @@ pub enum DecodeError {
     Unsupported(String),
     /// A Vulkan call failed: its name and `VkResult`.
     Vulkan(&'static str, i32),
+    /// The driver reported that it failed to decode a picture: the status its result status
+    /// query gave.
+    Failed(i32),
     /// The stream or a driver's answer went past Pieria's limits.
     Limit(pieria_core::Error),
     /// The GPU took longer than Pieria waits for one picture.
@@ -31,6 +34,9 @@ impl fmt::Display for DecodeError {
             Self::Unsupported(why) => write!(f, "no GPU here decodes this: {why}"),
             Self::Vulkan(call, code) => {
                 write!(f, "{call} failed: {}", crate::names::result(*code))
+            }
+            Self::Failed(status) => {
+                write!(f, "the GPU failed to decode a picture (status {status})")
             }
             Self::Limit(_) => f.write_str("the stream goes past Pieria's limits"),
             Self::Timeout => f.write_str("the GPU stopped answering"),

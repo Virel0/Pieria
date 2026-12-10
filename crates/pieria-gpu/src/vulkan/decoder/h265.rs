@@ -14,14 +14,15 @@ use std::sync::Arc;
 
 use ash::vk;
 use ash::vk::native as std_video;
+use pieria_core::Limits;
 use pieria_headers::hevc::{Pps, Sps, Vps};
 
 use self::sets::StdSets;
 use super::coding::{self, Scope, ScopeParts};
 use super::session::{Held, held};
-use super::{Picture, Session};
-use crate::decode::hevc::{Job, PPS_IDS, SPS_IDS, VPS_IDS};
-use crate::decode::{DecodeError, Format};
+use super::{FrontEnd, Picture, Session};
+use crate::decode::hevc::{self, Job, PPS_IDS, SPS_IDS, VPS_IDS};
+use crate::decode::{DecodeError, Format, Stats};
 
 /// H.265 levels as `general_level_idc` gives them (the level times thirty), in the order
 /// `StdVideoH265LevelIdc` numbers them from 0: 1, 2, 2.1, 3, 3.1, 4, 4.1, 5, 5.1, 5.2, 6, 6.1 and
@@ -292,9 +293,10 @@ impl Picture for Job {
             .iter()
             .map(|d| ptr::from_ref(d).cast())
             .collect();
+        let extents = vec![self.format.coded_extent; slots.len()];
         let parts = ScopeParts {
-            format: &self.format,
             slots: &slots,
+            extents: &extents,
             dpb_infos: &dpb_infos,
             picture: ptr::from_ref(&r.picture_info).cast(),
             source,
@@ -302,6 +304,22 @@ impl Picture for Job {
         };
         r.scope = Some(Scope::new(session, &parts));
         coding::Recorded::H265(r)
+    }
+}
+
+impl FrontEnd for hevc::Stream {
+    type Job = hevc::Job;
+    fn new(limits: &Limits) -> Self {
+        hevc::Stream::new(limits)
+    }
+    fn push(&mut self, nal: &[u8], steps: &mut Vec<hevc::HevcStep>) -> Result<(), DecodeError> {
+        hevc::Stream::push(self, nal, steps)
+    }
+    fn finish(&mut self, steps: &mut Vec<hevc::HevcStep>) {
+        hevc::Stream::finish(self, steps);
+    }
+    fn stats(&self) -> Stats {
+        hevc::Stream::stats(self)
     }
 }
 

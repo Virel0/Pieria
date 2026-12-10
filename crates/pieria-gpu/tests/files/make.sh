@@ -97,3 +97,36 @@ done
 ffmpeg -hide_banner -loglevel error -i hevc-main10-176x144.h265 -fps_mode passthrough \
   -pix_fmt p010le -f framehash -hash crc32 - | awk -F', *' '!/^#/ { print $NF }' \
   > hevc-main10-176x144.crc
+
+# The AV1 streams the decoder's GPU test uses, made by libsvtav1 through ffmpeg the same way, in
+# the low overhead bitstream format, at sizes NVIDIA's driver decodes AV1 at (128x128 and up):
+# hierarchical prediction naming up to seven references, with frames decoded but not shown and
+# shown later by show_existing_frame, CDEF and loop restoration; the same cut at its second key
+# frame; 10-bit film grain; superres; and four tiles. NAME.crc holds the CRC-32 of each frame
+# ffmpeg's libdav1d decoder puts out, as NV12 or, at 10 bits, P010, without film grain, as the GPU
+# path puts frames out.
+av1() {
+  name=$1
+  size=$2
+  frames=$3
+  params=$4
+  shift 4
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -f lavfi -i "testsrc2=size=$size:rate=24" -frames:v "$frames" "$@" \
+    -c:v libsvtav1 -preset 8 -svtav1-params "crf=50:$params" -f obu "$name.obu" 2>&1 |
+    grep -v '^Svt\[' || true
+}
+av1 av1-access-256x144 256x144 16 keyint=8:enable-restoration=1
+key=$(ffprobe -v error -show_entries packet=pos,flags -of csv=p=0 av1-access-256x144.obu |
+  awk -F, '$2 ~ /K/ { n++ } n == 2 { print $1; exit }')
+tail -c +$((key + 1)) av1-access-256x144.obu > av1-cut-256x144.obu
+av1 av1-grain10-256x144 256x144 8 keyint=8:film-grain=15 -vf noise=alls=12:allf=t -pix_fmt yuv420p10le
+av1 av1-superres-256x144 256x144 8 keyint=8:superres-mode=1:superres-denom=12:superres-kf-denom=10
+av1 av1-tiles-512x256 512x256 6 keyint=6:tile-columns=1:tile-rows=1
+for name in av1-access-256x144 av1-cut-256x144 av1-superres-256x144 av1-tiles-512x256; do
+  ffmpeg -hide_banner -loglevel error -c:v libdav1d -i "$name.obu" -fps_mode passthrough \
+    -pix_fmt nv12 -f framehash -hash crc32 - | awk -F', *' '!/^#/ { print $NF }' > "$name.crc"
+done
+ffmpeg -hide_banner -loglevel error -c:v libdav1d -export_side_data film_grain \
+  -i av1-grain10-256x144.obu -fps_mode passthrough -pix_fmt p010le -f framehash -hash crc32 - |
+  awk -F', *' '!/^#/ { print $NF }' > av1-grain10-256x144.crc

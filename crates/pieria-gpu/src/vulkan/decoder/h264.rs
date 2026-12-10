@@ -8,8 +8,10 @@ use ash::vk;
 use ash::vk::native as std_video;
 
 use super::coding::{self, Scope, ScopeParts};
-use super::{Picture, Session};
-use crate::decode::{DecodeError, Format, Job, ReferenceInfo};
+use super::{FrontEnd, Picture, Session};
+use pieria_core::Limits;
+
+use crate::decode::{DecodeError, Format, Job, ReferenceInfo, Stats, Step, Stream};
 
 /// The bits of a flags structure with every flag clear.
 fn clear<const N: usize>() -> std_video::__BindgenBitfieldUnit<[u8; N]> {
@@ -162,9 +164,10 @@ impl Picture for Job {
             .iter()
             .map(|d| ptr::from_ref(d).cast())
             .collect();
+        let extents = vec![job.format.coded_extent; slots.len()];
         let parts = ScopeParts {
-            format: &job.format,
             slots: &slots,
+            extents: &extents,
             dpb_infos: &dpb_infos,
             picture: ptr::from_ref(&r.picture_info).cast(),
             source,
@@ -172,6 +175,22 @@ impl Picture for Job {
         };
         r.scope = Some(Scope::new(session, &parts));
         coding::Recorded::H264(r)
+    }
+}
+
+impl FrontEnd for Stream {
+    type Job = Job;
+    fn new(limits: &Limits) -> Self {
+        Stream::new(limits)
+    }
+    fn push(&mut self, nal: &[u8], steps: &mut Vec<Step>) -> Result<(), DecodeError> {
+        Stream::push(self, nal, steps)
+    }
+    fn finish(&mut self, steps: &mut Vec<Step>) {
+        Stream::finish(self, steps);
+    }
+    fn stats(&self) -> Stats {
+        Stream::stats(self)
     }
 }
 

@@ -99,6 +99,7 @@ fn maps_each_error_to_its_status() {
     assert_eq!(code(DecodeError::Unsupported("no".to_owned())), 4);
     assert_eq!(code(DecodeError::Write(io::ErrorKind::StorageFull)), 1);
     assert_eq!(code(DecodeError::Vulkan("vkCreateDevice", -3)), 5);
+    assert_eq!(code(DecodeError::Failed(-1)), 5);
     assert_eq!(code(DecodeError::Timeout), 5);
     assert_eq!(code(DecodeError::Internal("bad")), 5);
 }
@@ -195,4 +196,35 @@ fn writes_planes_after_a_yuv4mpeg2_header() {
         order: 1,
     };
     assert!(writer.write(&mut out, &small).is_err());
+}
+
+#[test]
+fn writes_pictures_of_odd_sizes() {
+    // A 3x3 NV12 picture, as an AV1 frame may be: luma 0 to 8, then two rows of two Cb and Cr
+    // pairs, the chroma rounded up; and the same at 10 bits, two bytes a sample.
+    let mut nv12: Vec<u8> = (0..9).collect();
+    nv12.extend([100, 200, 101, 201, 102, 202, 103, 203]);
+    let frame = Frame {
+        size: [3, 3],
+        data: &nv12,
+        order: 0,
+    };
+    let mut out = Vec::new();
+    y4m::Writer::new().write(&mut out, &frame).unwrap();
+    let mut want = b"YUV4MPEG2 W3 H3 Ip A0:0 C420mpeg2 XYSCSS=420MPEG2\nFRAME\n".to_vec();
+    want.extend(0..9u8);
+    want.extend([100, 101, 102, 103, 200, 201, 202, 203]);
+    assert_eq!(out, want);
+    let p010: Vec<u8> = nv12
+        .iter()
+        .flat_map(|&v| (u16::from(v) << 6).to_le_bytes())
+        .collect();
+    let frame = Frame {
+        size: [3, 3],
+        data: &p010,
+        order: 0,
+    };
+    let mut out = Vec::new();
+    y4m::Writer::new().write(&mut out, &frame).unwrap();
+    assert!(out.starts_with(b"YUV4MPEG2 W3 H3 Ip A0:0 C420p10"));
 }
