@@ -89,3 +89,21 @@ fn refuses_what_it_does_not_decode() {
         Err(Error::Unsupported { .. })
     ));
 }
+
+#[test]
+fn takes_a_display_size_of_zero_as_none() {
+    let mut s = sequence_header(&[0x2D, 0x02, 0x40, 0x23, 0, 0, 0, 0], 0)
+        .unwrap()
+        .0;
+    // Video format 5, no colour description, display size 0 × 576.
+    let mut w = Writer(Vec::new(), 0);
+    w.put(3, 5);
+    w.put(1, 0);
+    w.put(14, 0);
+    w.put(1, 1);
+    w.put(14, 576);
+    display_extension(&mut Bits::new(&w.0), &mut s, 0).unwrap();
+    assert_eq!(s.display_size, None);
+    // 720 × 576 at 3:4 display: 16:15 samples, from the picture's size.
+    assert_eq!(s.sample_aspect_ratio(), Some((16, 15)));
+}
