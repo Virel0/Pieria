@@ -1,7 +1,7 @@
 //! Pictures into source surfaces, and bitstreams out of coded buffers.
 
 use std::ffi::{c_int, c_void};
-use std::ptr;
+use std::ptr::{self, NonNull};
 
 use super::{EncodeSession, va};
 use crate::encode::error::EncodeError;
@@ -223,13 +223,13 @@ unsafe fn read_segments(
     let mut at = first;
     let mut total = 0usize;
     for _ in 0..MOST_SEGMENTS {
-        if at.is_null() {
+        let Some(link) = NonNull::new(at.cast::<CodedBufferSegment>()) else {
             return Ok(());
-        }
+        };
         // SAFETY: a mapped coded buffer is a list of `VACodedBufferSegment`s (va.h,
-        // vaMapBuffer), each live and unchanged while the buffer is mapped; `at` is its first
-        // element or a `next` link from one.
-        let segment = unsafe { at.cast::<CodedBufferSegment>().read() };
+        // vaMapBuffer), each live and unchanged while the buffer is mapped; `link` is its first
+        // element or a `next` link from one, and not null.
+        let segment = unsafe { link.read() };
         if segment.status & CODED_BUF_STATUS_BAD_BITSTREAM != 0 {
             return Err(EncodeError::Output(
                 "the driver says the picture is corrupt",
