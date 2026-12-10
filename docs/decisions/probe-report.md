@@ -56,6 +56,24 @@ packet's time plus one frame for AAC (in ADTS and LATM), AC-3 and MPEG audio, pl
 for Blu-ray LPCM, and plus nothing for E-AC-3, DTS and Opus. Other streams, TrueHD among them,
 end a whole packet after their last packet's time.
 
+In AVI files, a stream's ID is its number in the data chunks' codes, from 0, and its title its
+`strn` name. Codecs are named by their compression code or format tag as
+`docs/observations/avi.md` records ffprobe naming them; Motion JPEG and other codes Pieria
+doesn't name are given by their code, as MP4's are, and other audio tags as `0x` and four hex
+digits. H.264's and HEVC's details come from the parameter sets in the stream's setup data or
+first chunk, MPEG-2 video's from its sequence header, the audio codecs' from their setup data
+(AAC's AudioSpecificConfig) and first chunks. The rest comes from the stream's header and
+format: the frame rate is `dwRate / dwScale` exactly, as ffprobe gives it; the size is
+`BITMAPINFOHEADER`'s; the pixel shape is the video properties' frame aspect ratio over the
+frame's size; interlacing is their fields per frame. MPEG-4 Part 2's own headers aren't read,
+as their specification is a paid ISO standard: its profile and reorder count are left unknown.
+No stream is default, as AVI has no such flag and ffprobe reports none. A stream lasts its
+header's `dwLength` ticks, as ffprobe takes it, or as long as its chunks reach where the header
+gives none or the file is cut short of what its RIFF list says; ffprobe estimates the length
+of a cut file from its bit rate, and of an audio-only PCM file too, 0.5 to 1.5% off in the files
+checked. The file lasts as long as its longest stream and starts at its earliest stream's
+`dwStart`.
+
 Why: Melete and Mneme act on these fields, choosing what plays directly and what's converted, so
 a guess presented as a fact would do more harm than a gap. A gap is filled by asking ffprobe for
 that stream, as the plan's fallback does.

@@ -402,6 +402,7 @@ name = "pieria-probe"
 version = "0.0.0"
 dependencies = [
  "pieria-aac",
+ "pieria-avi",
  "pieria-core",
  "pieria-headers",
  "pieria-mkv",

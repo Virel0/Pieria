@@ -196,6 +196,10 @@ pub(crate) fn run(path: &OsString, stream: Option<usize>, dir: &OsString) -> Res
             at: 0,
             what: "picture subtitles in an Ogg file",
         })),
+        Container::Avi => Err(failure(Error::Unsupported {
+            at: 0,
+            what: "picture subtitles in an AVI file",
+        })),
     }?;
     print_json(&output.finish())
 }

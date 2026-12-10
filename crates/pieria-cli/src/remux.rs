@@ -149,6 +149,7 @@ pub(crate) fn remux(o: &Options) -> Result<(), Failure> {
             ));
         }
         pieria_probe::Container::Ogg => return Err(unsupported("copying from an Ogg file")),
+        pieria_probe::Container::Avi => return Err(unsupported("copying from an AVI file")),
     };
     if o.video == NO_VIDEO {
         return audio::copy(o, &source, &file, &report, &limits);

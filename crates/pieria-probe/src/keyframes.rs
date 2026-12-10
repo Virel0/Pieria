@@ -64,6 +64,12 @@ pub fn keyframes<S: Source + ?Sized>(
         Container::MpegTs => ts(source, s.id, &s.codec, limits)?,
         // Theora, Ogg's only video, isn't described as video.
         Container::Ogg => return Err(not_video()),
+        Container::Avi => {
+            return Err(Error::Unsupported {
+                at: 0,
+                what: "keyframes of an AVI file",
+            });
+        }
     };
     keyframes.sort_by_key(|k| k.pts_ns);
     keyframes.dedup();

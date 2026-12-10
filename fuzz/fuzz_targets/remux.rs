@@ -69,7 +69,7 @@ fuzz_target!(|data: &[u8]| {
             movie = m;
             File::Mp4(&movie)
         }
-        Container::MpegTs | Container::Ogg => return,
+        Container::MpegTs | Container::Ogg | Container::Avi => return,
     };
     let Ok(clocks) = clocks(&file, &tracks) else {
         return;
@@ -175,7 +175,7 @@ fn audio_only(data: &[u8], report: &Report, limits: &Limits) {
             movie = m;
             File::Mp4(&movie)
         }
-        Container::MpegTs | Container::Ogg => return,
+        Container::MpegTs | Container::Ogg | Container::Avi => return,
     };
     // Starts every 2^k ms from the data's first byte, so they rise.
     let step = 1_000_000i64 << (data.first().copied().unwrap_or(0) % 14);
