@@ -6,6 +6,10 @@
 //! composition says which regions show where. A display set ends with an end segment, and gives
 //! one [`Picture`]: the shown regions as they are then, lasting the page's time-out. An epoch
 //! (a page in "mode change" state) drops every region and CLUT before it.
+//!
+//! A display set's segments all carry one presentation time (5.1.2), and 7.2.6 lets a decoder
+//! do without the end segment; so a display set left without one is complete when a packet
+//! with another time brings segments of the page.
 
 mod clut;
 mod pixels;
@@ -15,7 +19,7 @@ use std::collections::HashMap;
 
 use pieria_core::{Error, Limits};
 
-use crate::picture::{Packet, Picture, Rect, Rgba};
+use crate::picture::{Packet, Picture, Rect, Rgba, charge};
 use clut::Family;
 use segments::{Display, RegionSetup, State};
 
@@ -43,6 +47,12 @@ pub struct Dvb {
     held: usize,
     /// When the display set being read is shown.
     pending: Option<i64>,
+    /// The work its objects' painting has taken: runs and rows walked and region pixels
+    /// covered, held within one allocation's limit so repeated placements can't multiply it
+    /// without end.
+    work: u64,
+    /// Pictures complete but not yet given, because the packet that completed them was refused.
+    ready: Vec<Picture>,
 }
 
 impl Dvb {
@@ -60,6 +70,8 @@ impl Dvb {
             cluts: HashMap::new(),
             held: 0,
             pending: None,
+            work: 0,
+            ready: Vec::new(),
         }
     }
 
@@ -73,10 +85,21 @@ impl Dvb {
 
     /// Reads the segments in `packet` and gives the pictures of the display sets they end. A
     /// display set's picture starts at the time of its first packet and lasts the page's
-    /// time-out; a time-out of 0 gives no end. A segment that breaks the format is refused; the
-    /// decoder can go on with the next packet.
+    /// time-out; a time-out of 0 gives no end. A display set ends with its end segment, or when
+    /// a packet with another time brings the page's segments. A segment that breaks the format,
+    /// or a display set past the limits, is refused, and the display set it belongs to is
+    /// dropped; the decoder can go on with the next packet.
     pub fn decode(&mut self, packet: &Packet<'_>) -> Result<Vec<Picture>, Error> {
-        let mut pictures = Vec::new();
+        let read = self.segments(packet);
+        if read.is_err() {
+            self.pending = None;
+            self.work = 0;
+        }
+        read.map(|()| std::mem::take(&mut self.ready))
+    }
+
+    /// Reads `packet`'s segments, keeping the pictures they complete in `ready`.
+    fn segments(&mut self, packet: &Packet<'_>) -> Result<(), Error> {
         for segment in segments::split(packet.data) {
             let segment = segment?;
             if self
@@ -84,6 +107,14 @@ impl Dvb {
                 .is_some_and(|(c, a)| segment.page != c && segment.page != a)
             {
                 continue;
+            }
+            if let Some(start) = self.pending
+                && start != packet.pts_ns
+            {
+                self.pending = None;
+                self.work = 0;
+                let picture = self.picture(start)?;
+                self.ready.push(picture);
             }
             let start = *self.pending.get_or_insert(packet.pts_ns);
             let (body, at) = (segment.body, segment.at);
@@ -98,12 +129,14 @@ impl Dvb {
                 segments::OBJECT => self.object(body, at)?,
                 segments::END => {
                     self.pending = None;
-                    pictures.push(self.picture(start));
+                    self.work = 0;
+                    let picture = self.picture(start)?;
+                    self.ready.push(picture);
                 }
                 _ => {}
             }
         }
-        Ok(pictures)
+        Ok(())
     }
 
     /// Takes a page composition, starting an epoch if it says so.
@@ -164,51 +197,65 @@ impl Dvb {
         Ok(())
     }
 
-    /// Takes an object data segment: draws the object into every region that lists it. Objects
-    /// coded as characters need a character table the standard leaves to each broadcaster, so
-    /// they're passed over.
+    /// Takes an object data segment: decodes the object once, then paints it into every region
+    /// that lists it, counting each placement's work against the display set's. Objects coded
+    /// as characters need a character table the standard leaves to each broadcaster, so they're
+    /// passed over.
     fn object(&mut self, body: &[u8], at: u64) -> Result<(), Error> {
         let short = || Error::Truncated { at };
         let [o0, o1, flags] = *body.first_chunk::<3>().ok_or_else(short)?;
         let id = u16::from_be_bytes([o0, o1]);
-        let method = (flags >> 2) & 3;
         let keep_one = flags & 0x02 != 0;
         let data = body.get(3..).unwrap_or_default();
+        let drawing = match (flags >> 2) & 3 {
+            0 => fields(data, at, &self.limits)?,
+            2 => pixels::progressive(data, &self.limits)?,
+            _ => return Ok(()),
+        };
+        let items = drawing.items() as u64;
         for region in self.regions.values_mut() {
-            let places: Vec<(u32, u32)> = region
-                .objects
-                .iter()
-                .filter(|(o, _, _)| *o == id)
-                .map(|&(_, x, y)| (x, y))
-                .collect();
-            for (x, y) in places {
-                let mut target = pixels::Target {
-                    width: region.width,
-                    height: region.height,
-                    depth: region.depth,
+            let Region {
+                width,
+                height,
+                depth,
+                objects,
+                pixels,
+                ..
+            } = region;
+            for &(_, x, y) in objects.iter().filter(|(o, _, _)| *o == id) {
+                let area = width.saturating_mul(*height) as u64;
+                self.work = self.work.saturating_add(items).saturating_add(area);
+                self.limits.allocation(self.work, at)?;
+                drawing.paint(&mut pixels::Target {
+                    width: *width,
+                    height: *height,
+                    depth: *depth,
                     x: usize::try_from(x).unwrap_or(usize::MAX),
                     y: usize::try_from(y).unwrap_or(usize::MAX),
                     keep_one,
-                    pixels: &mut region.pixels,
-                };
-                match method {
-                    0 => fields(&mut target, data, at)?,
-                    2 => pixels::progressive(&mut target, data, &self.limits)?,
-                    _ => {}
-                }
+                    pixels,
+                });
             }
         }
         Ok(())
     }
 
     /// The picture the page shows now: its regions where the epoch holds them, in their
-    /// CLUTs, placed in the display's window.
-    fn picture(&self, start_ns: i64) -> Picture {
+    /// CLUTs, placed in the display's window. Refused if its rectangles together take more than
+    /// one allocation may, as a page listing one region many times could.
+    fn picture(&self, start_ns: i64) -> Result<Picture, Error> {
         let mut rects = Vec::new();
+        let mut held = 0;
         for &(id, x, y) in &self.shown {
             let Some(region) = self.regions.get(&id) else {
                 continue;
             };
+            let colours = match region.depth {
+                2 => 4,
+                4 => 16,
+                _ => 256,
+            };
+            charge(&mut held, region.pixels.len(), colours, &self.limits)?;
             let default = Family::default();
             let family = self.cluts.get(&region.clut).unwrap_or(&default);
             let palette: Vec<Rgba> = match region.depth {
@@ -228,20 +275,20 @@ impl Dvb {
         }
         let end_ns = (self.time_out > 0)
             .then(|| start_ns.saturating_add(i64::from(self.time_out) * 1_000_000_000));
-        Picture {
+        Ok(Picture {
             start_ns,
             end_ns,
             width: self.display.width,
             height: self.display.height,
             rects,
-        }
+        })
     }
 }
 
-/// Draws an object coded as two fields of pixels (table 17): the top field's lines are the
+/// Decodes an object coded as two fields of pixels (table 17): the top field's lines are the
 /// object's even ones, the bottom's its odd ones, and a bottom field of no bytes repeats the
-/// top one.
-fn fields(target: &mut pixels::Target<'_>, data: &[u8], at: u64) -> Result<(), Error> {
+/// top one. Runs past the element limit are refused.
+fn fields(data: &[u8], at: u64, limits: &Limits) -> Result<pixels::Drawing, Error> {
     let [t0, t1, b0, b1] = *data.first_chunk::<4>().ok_or(Error::Truncated { at })?;
     let top_length = usize::from(u16::from_be_bytes([t0, t1]));
     let bottom_length = usize::from(u16::from_be_bytes([b0, b1]));
@@ -252,10 +299,21 @@ fn fields(target: &mut pixels::Target<'_>, data: &[u8], at: u64) -> Result<(), E
         data.get(4 + top_length..4 + top_length + bottom_length)
             .ok_or(Error::Truncated { at })?
     };
+    let mut recorder = pixels::Recorder {
+        runs: Vec::new(),
+        cap: usize::try_from(limits.max_elements).unwrap_or(usize::MAX),
+        overflowed: false,
+    };
     let mut maps = pixels::Maps::default();
-    pixels::field(target, &mut maps, top, 0);
-    pixels::field(target, &mut maps, bottom, 1);
-    Ok(())
+    pixels::field(&mut recorder, &mut maps, top, 0);
+    pixels::field(&mut recorder, &mut maps, bottom, 1);
+    if recorder.overflowed {
+        return Err(Error::TooLarge {
+            at,
+            limit: pieria_core::Limit::Elements,
+        });
+    }
+    Ok(pixels::Drawing::Runs(recorder.runs))
 }
 
 #[cfg(test)]

@@ -1,10 +1,14 @@
 //! Decodes any bytes as a DVB subtitle track: the first byte picks whether the decoder reads
 //! every page or only page 1, and the rest is cut into packets by a 16-bit length before each.
 //! Every picture is drawn on its frame and written as PNG: nothing panics, every rectangle holds
-//! its width × height pixels and at most 256 colours, and limits hold even for regions and
-//! frames the data makes large.
+//! its width × height pixels and at most 256 colours, limits hold even for regions and frames
+//! the data makes large, one picture's rectangles together take no more than one allocation
+//! may, and no packet takes more than a second to decode (repeated regions and placements must
+//! not multiply the work).
 
 #![no_main]
+
+use std::time::{Duration, Instant};
 
 use libfuzzer_sys::fuzz_target;
 use pieria_core::Limits;
@@ -30,19 +34,25 @@ fuzz_target!(|data: &[u8]| {
         let (packet, after) = after.split_at(length);
         rest = after;
         pts_ns += 40_000_000;
-        let Ok(pictures) = dvb.decode(&Packet {
+        let started = Instant::now();
+        let decoded = dvb.decode(&Packet {
             pts_ns,
             duration_ns: None,
             data: packet,
-        }) else {
+        });
+        assert!(started.elapsed() < Duration::from_secs(1), "a packet took over a second");
+        let Ok(pictures) = decoded else {
             continue;
         };
         for picture in pictures {
             assert!(picture.start_ns <= pts_ns);
+            let mut bytes = 0_u64;
             for rect in &picture.rects {
                 assert_eq!(rect.pixels.len() as u64, u64::from(rect.width) * u64::from(rect.height));
                 assert!(rect.palette.len() <= 256);
+                bytes += rect.pixels.len() as u64 + rect.palette.len() as u64 * 4;
             }
+            assert!(bytes <= LIMITS.max_allocation, "a picture past the limits");
             if let Ok(frame) = picture.frame(&LIMITS) {
                 let _ = png(picture.width, picture.height, &frame, &LIMITS);
             }

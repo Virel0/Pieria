@@ -48,7 +48,60 @@ impl Maps {
     }
 }
 
-/// Where an object's pixels go: a region's buffer, its width and height, its depth, and the
+/// One run of an object's pixels: where it starts in the object, how long it is, and the entry
+/// it takes in a region 2, 4 and 8 bits deep, the map tables of its moment applied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Run {
+    x: usize,
+    y: usize,
+    len: usize,
+    entries: [u8; 3],
+}
+
+/// The index of a region depth among a run's entries.
+fn depth_index(depth: u8) -> usize {
+    match depth {
+        2 => 0,
+        4 => 1,
+        _ => 2,
+    }
+}
+
+/// An object decoded once, to be painted into every region that lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Drawing {
+    /// The runs of pixel code strings.
+    Runs(Vec<Run>),
+    /// A progressive object's 8-bit entries, row by row.
+    Bitmap { width: usize, codes: Vec<u8> },
+}
+
+/// Collects the runs of an object's pixel code strings, up to `cap` of them.
+pub(super) struct Recorder {
+    pub runs: Vec<Run>,
+    pub cap: usize,
+    /// Whether runs past the cap were left out.
+    pub overflowed: bool,
+}
+
+impl Recorder {
+    /// Records `run` pixels from (`x`, `y`) in the object of `code`, a `bits`-bit pseudo-colour.
+    fn run(&mut self, maps: &Maps, x: usize, y: usize, run: usize, code: u8, bits: u8) {
+        if self.runs.len() >= self.cap {
+            self.overflowed = true;
+            return;
+        }
+        let entries = [2, 4, 8].map(|depth| maps.entry(code, bits, depth));
+        self.runs.push(Run {
+            x,
+            y,
+            len: run,
+            entries,
+        });
+    }
+}
+
+/// Where an object is painted: a region's buffer, its width and height, its depth, and the
 /// object's place in it.
 pub(super) struct Target<'a> {
     pub pixels: &'a mut [u8],
@@ -63,10 +116,9 @@ pub(super) struct Target<'a> {
 }
 
 impl Target<'_> {
-    /// Sets `run` pixels from (`x`, `y`) in the object to `code`, a `bits`-bit pseudo-colour,
-    /// leaving out any that fall outside the region.
-    fn run(&mut self, maps: &Maps, x: usize, y: usize, run: usize, code: u8, bits: u8) {
-        let entry = maps.entry(code, bits, self.depth);
+    /// Sets `len` pixels from (`x`, `y`) in the object to `entry`, leaving out any that fall
+    /// outside the region.
+    fn fill(&mut self, x: usize, y: usize, len: usize, entry: u8) {
         if self.keep_one && entry == 1 {
             return;
         }
@@ -76,7 +128,7 @@ impl Target<'_> {
         if row >= self.height || left >= self.width {
             return;
         }
-        let right = left.saturating_add(run).min(self.width);
+        let right = left.saturating_add(len).min(self.width);
         let start = row.saturating_mul(self.width);
         if let Some(line) = self.pixels.get_mut(start + left..start + right) {
             line.fill(entry);
@@ -84,9 +136,40 @@ impl Target<'_> {
     }
 }
 
+impl Drawing {
+    /// How many runs or rows painting it walks, besides the pixels it writes.
+    pub(super) fn items(&self) -> usize {
+        match self {
+            Self::Runs(runs) => runs.len(),
+            Self::Bitmap { width, codes } => codes.len().checked_div(*width).unwrap_or(0),
+        }
+    }
+
+    /// Paints it into a region.
+    pub(super) fn paint(&self, target: &mut Target<'_>) {
+        let index = depth_index(target.depth);
+        match self {
+            Self::Runs(runs) => {
+                for run in runs {
+                    let entry = run.entries.get(index).copied().unwrap_or(0);
+                    target.fill(run.x, run.y, run.len, entry);
+                }
+            }
+            Self::Bitmap { width, codes } => {
+                let maps = Maps::default();
+                let width = (*width).max(1);
+                for (i, &code) in codes.iter().enumerate() {
+                    let (x, y) = (i % width, i / width);
+                    target.fill(x, y, 1, maps.entry(code, 8, target.depth));
+                }
+            }
+        }
+    }
+}
+
 /// Draws one field's pixel-data sub-blocks from `data`: lines `first`, `first + 2`… of the
 /// object. Map tables the data redefines stay in `maps` for the rest of the object.
-pub(super) fn field(target: &mut Target<'_>, maps: &mut Maps, data: &[u8], first: usize) {
+pub(super) fn field(target: &mut Recorder, maps: &mut Maps, data: &[u8], first: usize) {
     let mut bits = BitReader::new(data);
     let (mut x, mut y) = (0_usize, first);
     while let Ok(kind) = bits.read_bits(8) {
@@ -132,7 +215,7 @@ fn string(
     bits: &mut BitReader<'_>,
     depth: u8,
     next: impl Fn(&mut BitReader<'_>) -> Result<Code, Error>,
-    target: &mut Target<'_>,
+    target: &mut Recorder,
     maps: &Maps,
     mut x: usize,
     y: usize,
@@ -221,7 +304,7 @@ fn four_bit(bits: &mut BitReader<'_>) -> Result<Code, Error> {
 fn eight_bit(
     bits: &mut BitReader<'_>,
     data: &[u8],
-    target: &mut Target<'_>,
+    target: &mut Recorder,
     maps: &Maps,
     mut x: usize,
     y: usize,
@@ -256,13 +339,9 @@ fn eight_bit(
     }
 }
 
-/// Draws a progressive pixel block (table 27): the bitmap's width and height, the length of the
-/// zlib data, then that data: rows of 8-bit entries, each after a PNG filter type byte.
-pub(super) fn progressive(
-    target: &mut Target<'_>,
-    data: &[u8],
-    limits: &Limits,
-) -> Result<(), Error> {
+/// Decodes a progressive pixel block (table 27): the bitmap's width and height, the length of
+/// the zlib data, then that data: rows of 8-bit entries, each after a PNG filter type byte.
+pub(super) fn progressive(data: &[u8], limits: &Limits) -> Result<Drawing, Error> {
     let [w0, w1, h0, h1, l0, l1] = *data.first_chunk::<6>().ok_or(Error::Truncated { at: 0 })?;
     let width = usize::from(u16::from_be_bytes([w0, w1]));
     let height = usize::from(u16::from_be_bytes([h0, h1]));
@@ -275,20 +354,18 @@ pub(super) fn progressive(
         ..*limits
     };
     let raw = pieria_inflate::zlib(compressed, &tight)?;
-    let maps = Maps::default();
+    let mut codes = Vec::with_capacity(raw.len());
     let mut previous = vec![0_u8; width];
     let mut row = vec![0_u8; width];
-    for (y, line) in raw.chunks(width + 1).take(height).enumerate() {
+    for line in raw.chunks(width + 1).take(height) {
         let Some((&filter, bytes)) = line.split_first() else {
             break;
         };
         unfilter(filter, bytes, &previous, &mut row);
-        for (x, &entry) in row.iter().enumerate() {
-            target.run(&maps, x, y, 1, entry, 8);
-        }
+        codes.extend_from_slice(&row);
         std::mem::swap(&mut previous, &mut row);
     }
-    Ok(())
+    Ok(Drawing::Bitmap { width, codes })
 }
 
 /// Undoes a PNG filter on one row of one-byte pixels, given the row above (W3C PNG, 9.2).

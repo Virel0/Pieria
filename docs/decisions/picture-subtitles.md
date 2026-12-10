@@ -10,6 +10,12 @@ pixels replacing those under it, and `png` writes RGBA as a PNG file whose image
 in uncompressed DEFLATE blocks, with the CRC-32 from `pieria-bits` and Adler-32 from
 `pieria-inflate`.
 
+One picture's rectangles together take at most one allocation (`Limits::max_allocation`),
+counting a byte a pixel and four a palette entry; a decoder refuses a display set whose picture
+would take more. A stream may place one object or region several times, which is valid, so
+repeated IDs aren't refused; the byte count is what keeps a few kilobytes of stream from asking
+for gigabytes of copies.
+
 Palettes stored as Y′CbCr are turned into RGB by BT.709's matrix above 576 lines of video and
 BT.601's up to it, limited range, in fixed point with ten fractional bits: the same colours
 ffmpeg gives, exactly, as `docs/observations/picture-subtitles.md` records. A fully transparent

@@ -5,7 +5,10 @@ with the PES data field's identifier and stream ID (0x20 0x00) or go straight to
 
 It keeps the standard's decoder model: regions are buffers of 2-, 4- or 8-bit pixels, filled
 with their background colour when their composition says so, and objects are drawn into every
-region that lists them as their data comes. Pixel code strings of each depth go through the
+region that lists them as their data comes. Each object is decoded once, into runs (a
+progressive one into its bitmap), and then painted at each of its placements; each placement's
+work (the runs or rows walked and the region's pixels) counts against one allocation's limit
+per display set, so a stream can't multiply the work by repeating placements. Pixel code strings of each depth go through the
 default or redefined map tables into deeper regions and the reductions of clause 9 into
 shallower ones. The non-modifying colour leaves a pixel alone when its CLUT entry, after any map
 or reduction, is 1. Progressively coded objects (V1.6.1) are inflated and unfiltered as PNG
@@ -17,8 +20,13 @@ taken off full opacity. A display definition sets the frame's size (720 × 576 w
 its window offsets every region. A page in "mode change" state starts an epoch and drops all
 regions and CLUTs. An end of display set segment gives the picture: the regions the page shows,
 in their CLUTs, from the display set's first packet, for the page's time-out, or with no end
-when the time-out is 0. A container's duration isn't used: the page's time-out is the stream's
-own. Regions, their objects and the bytes all regions take are held within `Limits`.
+when the time-out is 0. A display set's segments all carry one presentation time (5.1.2), and
+7.2.6 lets a decoder do without the end segment, so a packet with another time bringing the
+page's segments also completes the display set before it. A refused segment drops the display
+set it belongs to, and the next one starts at its own time. A container's duration isn't used: the page's time-out is the stream's
+own. Regions, their objects, the bytes all regions take, the runs of one object, the work of a
+display set's placements and the bytes of one picture's rectangles (`picture-subtitles.md`) are
+held within `Limits`.
 
 Where Pieria and ffmpeg differ (`docs/observations/picture-subtitles.md`), Pieria follows the
 standard: a CLUT family the stream never defines takes the default contents (ffmpeg uses other

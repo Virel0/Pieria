@@ -17,7 +17,7 @@ use std::collections::HashMap;
 
 use pieria_core::{Error, Limits};
 
-use crate::picture::{Packet, Picture, Rect, Rgba, TRANSPARENT};
+use crate::picture::{Packet, Picture, Rect, Rgba, TRANSPARENT, charge};
 use crate::ycbcr::{Matrix, to_rgb};
 use segments::{Composition, Placed, State};
 
@@ -169,7 +169,8 @@ impl Pgs {
     }
 
     /// The picture a composition shows: each placed object that the epoch holds, cropped as
-    /// asked, in the composition's palette.
+    /// asked, in the composition's palette. Refused if its rectangles together take more than
+    /// one allocation may, as many placements of one object could.
     fn picture(
         &self,
         composition: &Composition,
@@ -192,12 +193,22 @@ impl Pgs {
             None => vec![TRANSPARENT; 256],
         };
         let mut rects = Vec::new();
+        let mut held = 0;
         for placed in &composition.objects {
-            if let Some(object) = self.objects.get(&placed.object)
-                && let Some(rect) = rect(placed, object, &palette)
-            {
-                rects.push(rect);
-            }
+            let Some(object) = self.objects.get(&placed.object) else {
+                continue;
+            };
+            let Some(area) = area(placed, object) else {
+                continue;
+            };
+            let [_, _, width, height] = area;
+            charge(
+                &mut held,
+                width.saturating_mul(height),
+                palette.len(),
+                &self.limits,
+            )?;
+            rects.extend(rect(placed, object, area, &palette));
         }
         Ok(Picture {
             start_ns,
@@ -209,9 +220,9 @@ impl Pgs {
     }
 }
 
-/// The rectangle a placed object shows: the whole object, or its cropping rectangle cut to the
-/// object, at the composition's position. None if nothing of it is left.
-fn rect(placed: &Placed, object: &Object, palette: &[Rgba]) -> Option<Rect> {
+/// The part of an object a placement shows, as left, top, width and height in the object: the
+/// whole object, or its cropping rectangle cut to the object. None if nothing of it is left.
+fn area(placed: &Placed, object: &Object) -> Option<[usize; 4]> {
     let [left, top, width, height] = match placed.crop {
         Some([l, t, w, h]) => {
             let (l, t) = (usize::from(l), usize::from(t));
@@ -221,9 +232,16 @@ fn rect(placed: &Placed, object: &Object, palette: &[Rgba]) -> Option<Rect> {
         }
         None => [0, 0, object.width, object.height],
     };
-    if width == 0 || height == 0 {
-        return None;
-    }
+    (width > 0 && height > 0).then_some([left, top, width, height])
+}
+
+/// The rectangle a placed object shows: its `area`, at the composition's position.
+fn rect(
+    placed: &Placed,
+    object: &Object,
+    [left, top, width, height]: [usize; 4],
+    palette: &[Rgba],
+) -> Option<Rect> {
     let mut pixels = Vec::with_capacity(width * height);
     for row in object.pixels.chunks(object.width).skip(top).take(height) {
         pixels.extend_from_slice(row.get(left..left + width)?);
