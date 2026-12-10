@@ -317,3 +317,11 @@ fn steps_over_damage_in_a_raw_stream() {
     .unwrap();
     assert_eq!((decoded.samples, samples), (16_896, 16_896));
 }
+
+#[test]
+fn counts_aac_past_65535_hz_at_the_tracks_time_scale() {
+    // ffmpeg decodes 10,849 samples, its edit list's length; counted at the description's
+    // 44,100 Hz, the edit's end fell half a sample out and one more came out.
+    let (decoded, counted) = decode("aac-88200.m4a", None).unwrap();
+    assert_eq!((decoded.samples, counted), (10_849, 10_849));
+}

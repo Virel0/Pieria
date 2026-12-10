@@ -349,3 +349,7 @@ for name in ["aac-he.aac", "aac-he.m4a", "aac-he.mka", "aac-he-mono.ts", "aac-ap
 with open("aac-he.txt", "w") as f:
     f.write("\n".join(lines) + "\n")
 PY
+
+# AAC at 88.2 kHz in MP4, 10,849 samples: ffmpeg writes half the rate (44,100) into the sample
+# description, whose field holds 16 bits, and the whole rate as the track's time scale.
+make aac-88200.m4a 0.123 88200 mono "$(tone 440 0.5)" -c:a aac -b:a 64k

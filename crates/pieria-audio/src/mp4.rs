@@ -164,7 +164,9 @@ fn frames(
     else {
         return Err(unsupported("an audio track without a sound description"));
     };
-    let rate = if sample_rate > 0 {
+    // The description's rate holds 16 bits: for a track at 88.2 or 96 kHz, ffmpeg writes half
+    // the rate there and the whole rate as the time scale, which then counts.
+    let rate = if sample_rate > 0 && !(track.timescale > 0xFFFF && sample_rate < track.timescale) {
         sample_rate
     } else {
         track.timescale
