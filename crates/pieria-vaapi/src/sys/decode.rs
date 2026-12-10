@@ -21,6 +21,8 @@ impl Param for ffi::h264::SliceParameterBuffer {}
 impl Param for ffi::hevc::PictureParameterBuffer {}
 impl Param for ffi::hevc::IqMatrixBuffer {}
 impl Param for ffi::hevc::SliceParameterBuffer {}
+impl Param for ffi::av1::PictureParameterBuffer {}
+impl Param for ffi::av1::SliceParameterBuffer {}
 
 /// How decoded pictures are read: from an image derived from the surface itself, or, where the
 /// driver can't derive one, copied by the driver into an image of Pieria's.

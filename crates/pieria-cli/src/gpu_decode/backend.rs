@@ -110,9 +110,7 @@ impl Backend {
             (Self::Vaapi(v), Codec::H265) => {
                 Decoder::VaH265(Box::new(v.hevc_decoder(device, limits)))
             }
-            (Self::Vaapi(_), Codec::Av1) => {
-                return Err(Failure::new(4, "AV1 isn't decoded through VA-API yet"));
-            }
+            (Self::Vaapi(v), Codec::Av1) => Decoder::VaAv1(Box::new(v.av1_decoder(device, limits))),
         })
     }
 }
@@ -124,6 +122,7 @@ pub(crate) enum Decoder<'a> {
     Av1(Box<Av1Decoder<'a>>),
     VaH264(Box<pieria_vaapi::H264Decoder<'a>>),
     VaH265(Box<pieria_vaapi::HevcDecoder<'a>>),
+    VaAv1(Box<pieria_vaapi::Av1Decoder<'a>>),
 }
 
 /// Calls the same method on any decoder, mapping each interface's errors to the command's.
@@ -135,6 +134,7 @@ macro_rules! either {
             Decoder::Av1($d) => $call,
             Decoder::VaH264($d) => $call,
             Decoder::VaH265($d) => $call,
+            Decoder::VaAv1($d) => $call,
         }
     };
 }
@@ -147,6 +147,7 @@ macro_rules! fallible {
             Decoder::Av1($d) => $call.map_err(failure),
             Decoder::VaH264($d) => $call.map_err(va_failure),
             Decoder::VaH265($d) => $call.map_err(va_failure),
+            Decoder::VaAv1($d) => $call.map_err(va_failure),
         }
     };
 }

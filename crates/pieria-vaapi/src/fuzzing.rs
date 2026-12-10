@@ -92,3 +92,31 @@ pub fn hevc(
             .collect(),
     }))
 }
+
+/// What an AV1 frame's buffers name, slot `s` being surface `surfaces[s]`: its reference slots'
+/// surfaces as references and entries, and each tile as a slice.
+pub fn av1(job: &pieria_gpu::decode::av1::Job, surfaces: &[u32]) -> Result<Named, DecodeError> {
+    let b = crate::av1::buffers(job, surfaces)?;
+    let map = b.picture.ref_frame_map;
+    let entries = b
+        .picture
+        .ref_frame_idx
+        .iter()
+        .filter(|_| job.names.is_some())
+        .filter_map(|&i| map.get(usize::from(i)).copied())
+        .collect();
+    Ok(Named {
+        target: b.picture.current_frame,
+        references: map
+            .iter()
+            .copied()
+            .filter(|&s| s != crate::ffi::INVALID_ID)
+            .collect(),
+        entries,
+        slices: b
+            .tiles
+            .iter()
+            .map(|t| (t.slice_data_offset, t.slice_data_size))
+            .collect(),
+    })
+}

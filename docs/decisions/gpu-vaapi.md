@@ -1,6 +1,6 @@
 Decision: Pieria reaches AMD and Intel GPUs through VA-API with bindings of its own, in the
 `pieria-vaapi` crate. They are translated by hand from libva's public headers, `va/va.h` and
-`va/drm/va_drm.h`, and for decoding `va/va_dec_hevc.h`, of the intel/libva repository at tag 2.24.1 (commit 710eb465c627, VA-API 1.24),
+`va/drm/va_drm.h`, and for decoding `va/va_dec_hevc.h` and `va/va_dec_av1.h`, of the intel/libva repository at tag 2.24.1 (commit 710eb465c627, VA-API 1.24),
 MIT-licensed with Intel's notice kept in the Rust file. Only what Pieria uses is declared, and the
 structures' sizes and field offsets are checked at build time against the values the headers give
 on x86-64 Linux. No bindings crate and no bindgen: Pieria loads `libva.so.2` and `libva-drm.so.2`
@@ -61,6 +61,16 @@ for the next; when none opens, the reason given is the first from a node whose d
 from the surface (`vaDeriveImage`) or, where the driver can't derive one, through an image of
 Pieria's own that the driver copies into (`vaGetImage`); every plane's rows are checked to lie
 inside the mapped buffer, whose size `Limits` bounds.
+
+AV1 (Main profile, 4:2:0, 8 and 10 bits) decodes through VA-API from the AV1 front end the
+Vulkan decoder uses, where the driver lists AV1 profile 0 (AMD's integrated GPU does; Intel's Gen11
+doesn't), each frame's tiles as slices in one buffer over its OBUs; a frame of more than 64 tile columns or
+rows, past what VA-API's tile arrays describe, makes the stream one VA-API doesn't decode. Film grain is left out, as on
+Vulkan (`gpu-av1-decode.md`): the frame put out is the frame decoded. A frame's reference slots
+name their frames' surfaces; slots it doesn't name hold the first it does, so the driver never
+reads an empty one. VA-API takes three values in its own form: CDEF strengths packed with the
+coded secondary strength (3 for 4), loop restoration units as shifts from 64 samples, and the
+upscaled width with superres.
 
 `pieria gpu-decode --api vaapi` or `--api vulkan` chooses the interface, and `--device` counts
 the chosen interface's devices (render nodes for VA-API). Without `--api`, Vulkan Video decodes

@@ -16,6 +16,7 @@
 
 #![deny(unsafe_code)]
 
+mod av1;
 mod decoder;
 mod driver;
 mod error;
@@ -79,6 +80,13 @@ impl Vaapi {
     pub fn hevc_decoder(&self, device: Option<usize>, limits: &Limits) -> HevcDecoder<'_> {
         HevcDecoder(decoder::Decoder::new(self, device, limits))
     }
+
+    /// An AV1 decoder, as [`Vaapi::h264_decoder`] opens one for H.264: Main profile streams,
+    /// 4:2:0, handed on as NV12 or P010. `limits` bound each temporal unit's OBUs and each
+    /// frame's tiles.
+    pub fn av1_decoder(&self, device: Option<usize>, limits: &Limits) -> Av1Decoder<'_> {
+        Av1Decoder(decoder::Decoder::new(self, device, limits))
+    }
 }
 
 /// An H.264 decoder on one render node: give it the stream's NAL units in order, and it hands on
@@ -89,6 +97,12 @@ pub struct H264Decoder<'a>(decoder::Decoder<'a, pieria_gpu::decode::Stream>);
 /// each decoded picture as NV12 (8-bit) or P010 (10-bit), in output order. After a failure it
 /// refuses further work.
 pub struct HevcDecoder<'a>(decoder::Decoder<'a, pieria_gpu::decode::hevc::Stream>);
+
+/// An AV1 decoder on one render node: give it the stream's temporal units in order, and it hands
+/// on each frame shown as NV12 (8-bit) or P010 (10-bit), as decoded, without film grain
+/// ([`Stats::grain_left_out`] counts the frames that had some). After a failure it refuses further
+/// work.
+pub struct Av1Decoder<'a>(decoder::Decoder<'a, pieria_gpu::decode::av1::Stream>);
 
 /// The methods the decoders share.
 macro_rules! decoder_methods {
@@ -136,6 +150,11 @@ macro_rules! decoder_methods {
     };
 }
 
+decoder_methods!(
+    Av1Decoder,
+    "Takes the next temporal unit, in the low overhead bitstream format, and hands the frames \
+     it shows to `sink` as they're ready, in order."
+);
 decoder_methods!(
     HevcDecoder,
     "Takes the next NAL unit, whole with its header and without its start code, and hands \

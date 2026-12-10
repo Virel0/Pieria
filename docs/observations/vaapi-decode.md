@@ -125,9 +125,16 @@ Copying every picture to memory takes most of the time on that GPU: with it, Pie
 ffmpeg and uses about half its CPU time and a third of its memory; without it, ffmpeg's decoding
 alone is twice as fast. The CPU and memory columns are ffmpeg's and Pieria's whole processes.
 
+## AV1
+
+The five AV1 streams of `crates/pieria-gpu/tests/files` (SVT-AV1, 256x144 and 512x256:
+hierarchical prediction with frames shown later, the same cut at a key frame, 10 bits with film
+grain, superres, four tiles) matched libdav1d's frames without grain, every frame (46 of 46), in
+the ignored GPU test. No 1080p AV1 stream was compared: the first tried hung the GPU.
+
 ## A GPU hang
 
-Decoding a 1080p 10-bit AV1 stream through VA-API on this GPU (a later pull request's code) left
+Decoding a 1080p 10-bit AV1 stream (SVT-AV1 preset 8 from `mandelbrot`, 240 frames) left
 the decode waiting on the GPU, and from then on the GPU answered nothing: the process couldn't be
 ended, a `vainfo` on the node hung opening it, and the kernel's memory-manager workers waited
 with them. Two of those workers had already been waiting for hours before, so the GPU may have
