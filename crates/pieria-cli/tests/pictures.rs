@@ -84,18 +84,19 @@ fn times(listed: &serde_json::Value) -> Vec<(i64, Option<i64>, usize)> {
 fn dumps_pgs_from_matroska_and_blu_ray_transport_streams() {
     let dir = folder("pgs");
     let mkv = dump("pgs.mkv", None, &dir);
-    // ffprobe: frames at 0, 1.5, 2.5, 3.5, 5 and 6 s, until the next, with 2, 2, 1, 0, 1, 0
-    // rectangles.
+    // ffprobe: frames at 0, 1.5, 2.5, 3.5, 5 and 6 s, each until the next, with 2, 2, 1, 0, 1
+    // and 0 rectangles; each ends where the next starts, and the last has no end.
     let expected = [
-        (0, None, 2),
-        (1500, None, 2),
-        (2500, None, 1),
-        (3500, None, 0),
-        (5000, None, 1),
+        (0, Some(1500), 2),
+        (1500, Some(2500), 2),
+        (2500, Some(3500), 1),
+        (3500, Some(5000), 0),
+        (5000, Some(6000), 1),
         (6000, None, 0),
     ];
     assert_eq!(times(&mkv), expected);
     assert_eq!(mkv["skipped"], 0);
+    assert_eq!(mkv["skipped_pictures"], 0);
     assert_eq!(mkv["pictures"][0]["rects"][1]["forced"], true);
     assert_eq!(mkv["pictures"][0]["width"], 1920);
     // The transport stream starts at 1 s, so its times are the same from its start.
@@ -108,28 +109,31 @@ fn dumps_pgs_from_matroska_and_blu_ray_transport_streams() {
 fn dumps_dvb_from_matroska_and_transport_streams() {
     let dir = folder("dvb");
     let mkv = dump("dvb.mkv", None, &dir);
-    // ffprobe: each picture lasts the page's 30-second time-out.
+    // ffprobe: each picture lasts the page's 30-second time-out; each ends where the next
+    // starts, the last after its time-out.
     assert_eq!(
         times(&mkv),
         [
-            (0, Some(30_000), 2),
-            (1500, Some(31_500), 0),
-            (1500, Some(31_500), 2),
-            (2500, Some(32_500), 0),
-            (2500, Some(32_500), 1),
-            (3500, Some(33_500), 0),
-            (5000, Some(35_000), 1),
+            (0, Some(1500), 2),
+            (1500, Some(1500), 0),
+            (1500, Some(2500), 2),
+            (2500, Some(2500), 0),
+            (2500, Some(3500), 1),
+            (3500, Some(5000), 0),
+            (5000, Some(6000), 1),
             (6000, Some(36_000), 0),
         ]
     );
+    // The time-outs (5 s, then 2 s) run past the next picture but for the fifth; the clear
+    // page has no time-out, so no end.
     let ts = dump("dvb.ts", None, &folder("dvb-ts"));
     assert_eq!(
         times(&ts),
         [
-            (0, Some(5000), 3),
-            (1500, Some(6500), 1),
-            (2500, Some(7500), 1),
-            (4000, Some(9000), 0),
+            (0, Some(1500), 3),
+            (1500, Some(2500), 1),
+            (2500, Some(4000), 1),
+            (4000, Some(6000), 0),
             (6000, Some(8000), 2),
             (11_000, None, 0),
         ]

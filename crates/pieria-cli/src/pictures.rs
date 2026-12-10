@@ -2,12 +2,16 @@
 //! VobSub) of a Matroska, MP4 or transport stream file, decoded, each picture's rectangles
 //! saved in `DIR` as PNG files and the pictures listed as JSON on standard output.
 //!
-//! The list is `{"pictures": [...], "skipped": N}`. Each picture has `start_ns`, `end_ns` (null
-//! when it lasts until the next), `width` and `height` (the frame it's placed on) and `rects`,
-//! each with `x`, `y`, `width`, `height`, `forced` and `file`, the name it was saved under
+//! The list is `{"pictures": [...], "skipped": N, "skipped_pictures": M}`. Each picture has
+//! `start_ns`, `end_ns`, `width` and `height` (the frame it's placed on) and `rects`, each with
+//! `x`, `y`, `width`, `height`, `forced` and `file`, the name it was saved under
 //! (`{picture}-{rect}.png`, numbered from 0). A picture without rectangles clears the screen.
-//! Times count from the file's start, as text subtitles' do. `skipped` counts packets the
-//! decoder refused as damaged; the rest are still decoded.
+//! Times count from the file's start, as text subtitles' do. A picture ends when the next one
+//! starts, if its own end (a DVB time-out, a container's duration) would run past that, as
+//! `pieria_subs::picture::end_at_next` gives it; `end_ns` is null only for a last picture
+//! lasting until the next. `skipped` counts packets the decoder refused as damaged, and
+//! `skipped_pictures` pictures too large to save as PNG within the limits; the rest are still
+//! decoded and saved.
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -16,7 +20,8 @@ use std::path::Path;
 
 use pieria_core::{Error, Limits, Source};
 use pieria_probe::{Codec, Container, Details, Subtitle};
-use pieria_subs::{Dvb, Packet, Pgs, Picture, VobSub};
+use pieria_subs::picture::end_at_next;
+use pieria_subs::{Dvb, Packet, Pgs, Picture, Rect, VobSub};
 
 use crate::{Failure, failure, open, print_json};
 
@@ -37,17 +42,22 @@ impl Decoder {
     }
 }
 
-/// Where the pictures go: the folder, the list so far and the packets skipped.
+/// Where the pictures go: the folder, the list so far, the last picture waiting for the next
+/// to end it, and what was skipped.
 struct Output<'a> {
     dir: &'a Path,
     listed: Vec<serde_json::Value>,
+    /// The last picture saved, without its pixels, and its rectangles as listed.
+    last: Option<(Picture, Vec<serde_json::Value>)>,
     skipped: u64,
+    skipped_pictures: u64,
     limits: Limits,
 }
 
 impl Output<'_> {
-    /// Decodes one packet, saving and listing its pictures; a packet the decoder refuses is
-    /// counted and passed over, but a picture that can't be saved stops the job.
+    /// Decodes one packet, saving and listing its pictures. A packet the decoder refuses, and a
+    /// picture too large to save as PNG, are counted and passed over; a picture that can't be
+    /// written stops the job.
     fn packet(&mut self, decoder: &mut Decoder, packet: &Packet<'_>) -> Result<(), Failure> {
         let pictures = match decoder.decode(packet) {
             Ok(pictures) => pictures,
@@ -57,12 +67,25 @@ impl Output<'_> {
             }
         };
         for picture in pictures {
-            let index = self.listed.len();
-            let mut rects = Vec::with_capacity(picture.rects.len());
-            for (r, rect) in picture.rects.iter().enumerate() {
+            let index = self.listed.len() + usize::from(self.last.is_some());
+            let pngs: Result<Vec<Vec<u8>>, Error> =
+                picture.rects.iter().map(|rect| self.png(rect)).collect();
+            let Ok(pngs) = pngs else {
+                // A picture left out still ends the one before.
+                self.skipped_pictures = self.skipped_pictures.saturating_add(1);
+                self.follow(
+                    Picture {
+                        rects: Vec::new(),
+                        ..picture
+                    },
+                    Vec::new(),
+                );
+                self.last = None;
+                continue;
+            };
+            let mut rects = Vec::with_capacity(pngs.len());
+            for ((r, rect), png) in picture.rects.iter().enumerate().zip(pngs) {
                 let name = format!("{index}-{r}.png");
-                let png = pieria_subs::png(rect.width, rect.height, &rect.rgba(), &self.limits)
-                    .map_err(failure)?;
                 std::fs::File::create(self.dir.join(&name))
                     .and_then(|mut f| f.write_all(&png))
                     .map_err(|e| Failure::new(1, format!("can't save a picture: {}", e.kind())))?;
@@ -75,16 +98,62 @@ impl Output<'_> {
                     "file": name,
                 }));
             }
-            self.listed.push(serde_json::json!({
-                "start_ns": picture.start_ns,
-                "end_ns": picture.end_ns,
-                "width": picture.width,
-                "height": picture.height,
-                "rects": rects,
-            }));
+            self.follow(
+                Picture {
+                    rects: Vec::new(),
+                    ..picture
+                },
+                rects,
+            );
         }
         Ok(())
     }
+
+    /// A rectangle as PNG, its RGBA size checked against the limits before it's made.
+    fn png(&self, rect: &Rect) -> Result<Vec<u8>, Error> {
+        let bytes = u64::from(rect.width)
+            .saturating_mul(u64::from(rect.height))
+            .saturating_mul(4);
+        self.limits.allocation(bytes, 0)?;
+        pieria_subs::png(rect.width, rect.height, &rect.rgba(), &self.limits)
+    }
+
+    /// Makes `picture` (without its pixels) and its listed `rects` the last, ending and
+    /// listing the one before when the new one starts, as `end_at_next` does.
+    fn follow(&mut self, picture: Picture, rects: Vec<serde_json::Value>) {
+        if let Some((previous, previous_rects)) = self.last.take() {
+            let mut pair = [previous, picture];
+            end_at_next(&mut pair);
+            let [previous, picture] = pair;
+            self.listed.push(listing(&previous, previous_rects));
+            self.last = Some((picture, rects));
+        } else {
+            self.last = Some((picture, rects));
+        }
+    }
+
+    /// The whole list, the last picture with its own end.
+    fn finish(mut self) -> serde_json::Value {
+        if let Some((last, rects)) = self.last.take() {
+            self.listed.push(listing(&last, rects));
+        }
+        serde_json::json!({
+            "pictures": self.listed,
+            "skipped": self.skipped,
+            "skipped_pictures": self.skipped_pictures,
+        })
+    }
+}
+
+/// A picture as listed.
+fn listing(picture: &Picture, rects: Vec<serde_json::Value>) -> serde_json::Value {
+    serde_json::json!({
+        "start_ns": picture.start_ns,
+        "end_ns": picture.end_ns,
+        "width": picture.width,
+        "height": picture.height,
+        "rects": rects,
+    })
 }
 
 /// Decodes the picture subtitle stream at `stream` in the report's streams, or the first, into
@@ -110,7 +179,9 @@ pub(crate) fn run(path: &OsString, stream: Option<usize>, dir: &OsString) -> Res
     let mut output = Output {
         dir: Path::new(dir),
         listed: Vec::new(),
+        last: None,
         skipped: 0,
+        skipped_pictures: 0,
         limits,
     };
     // Times count from the file's start, as ffmpeg gives them and as Melete plays the file.
@@ -126,10 +197,7 @@ pub(crate) fn run(path: &OsString, stream: Option<usize>, dir: &OsString) -> Res
             what: "picture subtitles in an Ogg file",
         })),
     }?;
-    print_json(&serde_json::json!({
-        "pictures": output.listed,
-        "skipped": output.skipped,
-    }))
+    print_json(&output.finish())
 }
 
 fn unsupported(what: &'static str) -> Failure {
@@ -285,3 +353,6 @@ fn transport_stream<S: Source + ?Sized>(
     .map_err(failure)?;
     stopped.map_or(Ok(()), Err)
 }
+
+#[cfg(test)]
+mod tests;

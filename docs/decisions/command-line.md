@@ -36,10 +36,14 @@ ASS or SSA, gives status 4. `pieria subtitles FILE [STREAM] --pictures DIR` deco
 subtitle stream instead (PGS from Matroska or a Blu-ray transport stream, DVB from Matroska or
 a transport stream, VobSub from Matroska or MP4; by default the first picture subtitle stream),
 saves each picture's rectangles in DIR, which must exist, as PNG files named
-`{picture}-{rect}.png`, and prints `{"pictures": [...], "skipped": N}`: each picture's
-`start_ns`, `end_ns` (`null` until the next), `width`, `height` and `rects` (`x`, `y`, `width`,
-`height`, `forced`, `file`), its times from the file's start, and the packets the decoder refused
-as damaged, which are passed over. A text stream gives status 4, a missing DIR status 1, and
+`{picture}-{rect}.png`, and prints `{"pictures": [...], "skipped": N, "skipped_pictures": M}`:
+each picture's `start_ns`, `end_ns`, `width`, `height` and `rects` (`x`, `y`, `width`,
+`height`, `forced`, `file`), its times from the file's start, the packets the decoder refused as
+damaged, and the pictures too large to save as PNG within the limits (their RGBA size is checked
+before it's made); both are passed over, and the job goes on. A picture ends when the next
+starts if its own end (a DVB time-out, a container's duration) would run past it, as a list of
+cues needs, so `end_ns` is `null` only for a last picture lasting until the next; a picture
+left out still ends the one before. A text stream gives status 4, a missing DIR status 1, and
 `--pictures` with `--to` status 2. `pieria fonts FILE [DIR]` prints the fonts attached to a Matroska
 file as a JSON array of `index`, `file_name`, `mime_type` and `size`, the fields of Melete's own
 list, and with DIR also saves each there as `font{index}`; a file without attachments gives
