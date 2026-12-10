@@ -106,6 +106,7 @@ fn decodes_every_picture_as_ffmpeg_does() {
         "hevc-pyramid-176x144.h265",
         "hevc-scaling-176x144.h265",
         "hevc-crop-174x142.h265",
+        "hevc-escape-176x144.h265",
     ] {
         let stem = name.rsplit_once('.').unwrap().0;
         let expected: Vec<u32> = std::fs::read_to_string(test_file(&format!("{stem}.crc")))

@@ -160,6 +160,31 @@ pub struct Slice {
     pub lists: RefLists,
 }
 
+impl Slice {
+    /// The bytes it holds: itself, and its lists, list modifications, weights and marking
+    /// operations, which a picture's slices are kept within the largest allocation by.
+    pub fn footprint(&self) -> u64 {
+        use std::mem::size_of_val;
+        let h = &self.header;
+        let marking = match &h.dec_ref_pic_marking {
+            Some(pieria_headers::h264::RefPicMarking::Adaptive(ops)) => size_of_val(&ops[..]),
+            _ => 0,
+        };
+        let weights = h
+            .pred_weight_table
+            .as_ref()
+            .map_or(0, |t| size_of_val(&t.l0[..]) + size_of_val(&t.l1[..]));
+        let bytes = size_of::<Self>()
+            + size_of_val(&h.modifications_l0[..])
+            + size_of_val(&h.modifications_l1[..])
+            + weights
+            + marking
+            + size_of_val(&self.lists.l0[..])
+            + size_of_val(&self.lists.l1[..]);
+        bytes as u64
+    }
+}
+
 /// What a GPU decoder must do next, with `J` the codec's picture to decode: [`Job`] for H.264,
 /// [`hevc::Job`] for H.265.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -7,8 +7,8 @@ installed; `pieria gpu` reports its node as `no-driver` (`VA_STATUS_ERROR_UNKNOW
 `vaInitialize`) and the decoder passes over it. The binary was built for x86-64 against glibc (it
 needs symbol versions up to GLIBC_2.35).
 
-The Intel Gen11 machine couldn't be used: its GPU was hung (the kernel had marked it wedged after
-a failed reset), so its VA-API driver didn't start. Nothing here is checked on Intel's driver.
+It was also run on 2026-12-10 on the low-power x86-64 machine's Intel Gen11 GPU (Intel's media
+driver iHD 26.3.5, libva 2.24.1, VA-API 1.24), against ffmpeg 8's software decoders there.
 
 Every picture was compared with ffmpeg 7.0.2's software decoders, used as a black box: ffmpeg
 decoded each stream to raw NV12 or P010 (`-fps_mode passthrough -f rawvideo`), Pieria did the
@@ -47,12 +47,17 @@ H.265 decoder tests), 99 of 99 pictures; the H.265 streams of `crates/pieria-hea
 puts out 12 pictures to ffmpeg's 15, as `vulkan-h265-decode.md` describes); and that folder's
 interlaced H.264 streams at 64x64, 14 of 14. Its 64x48 H.264 streams were refused, as below.
 
-The ignored GPU test (`crates/pieria-vaapi/tests/gpu.rs`), run with `--test-threads=1`, passed
-its capability and refusal tests; its decode test failed on one of its fourteen streams, and
-which one wasn't learnt before the GPU hung (below). Nine of them are the GPU crate's streams,
-which matched above; the five of this crate's own are a frame-number gap filled from the last
-reference (`h264-gaps-176x144`), matrices of its own, CAVLC with slices, and two crops to 174x142,
-whose 1080p kinds matched but for the gap. The test now names every stream that differs.
+On the Intel GPU the same 17 1080p streams matched, 3,984 of 3,984 pictures, and so did every
+stream of `crates/pieria-headers/tests/files` both GPUs decode, including the 64x48 H.264 ones
+radeonsi refuses and all 12 pictures of `mid` (this ffmpeg puts out 12 too).
+
+The ignored GPU test (`crates/pieria-vaapi/tests/gpu.rs`), run with `--test-threads=1` on both
+GPUs, matched 14 of its 15 streams. The fifteenth, `h264-gaps-176x144`, has a gap in `frame_num`
+filled from the last reference before it: its pictures before the gap matched and those after it
+differed, from the sixth picture on Intel and the fifth on AMD. H.264 leaves those pictures
+undefined, and the Vulkan path differs after the same gap (`vulkan-h264-decode.md`); the test
+still expects every picture, so it fails on that stream until that is decided. The 64x48 `gaps`
+stream behaves the same on Intel (5 of 9).
 
 ## What drivers take differently from the headers' wording
 
@@ -62,10 +67,16 @@ whose 1080p kinds matched but for the gap. The test now names every stream that 
   wrong (the GPU crate's `hevc-scaling-176x144` and `hevc-main10-176x144`, the latter with the
   default lists); given in raster order, every picture matched. H.264's lists go in raster order
   too, as `va.h` says; the H.264 stream with matrices of its own matched so.
+- **H.265's slice data offset without emulation prevention bytes.** `slice_data_byte_offset`
+  counts the slice segment header's bytes with the emulation prevention bytes taken out, as
+  `va_dec_hevc.h` says. `hevc-escape-176x144` has such a byte in every header: given the offset as
+  stored, with those bytes counted, Intel's driver failed every picture
+  (`VA_STATUS_ERROR_DECODING_ERROR` from `vaSyncSurface`); given it without, both drivers
+  matched every picture. None of the encoders' streams had one in a header, so it hadn't shown.
 - **Sizes below the driver's smallest** are refused by `vaCreateContext` with
   `VA_STATUS_ERROR_RESOLUTION_NOT_SUPPORTED`, not by any attribute asked before: radeonsi refused
   the 64x48 streams of `crates/pieria-headers/tests/files/h264` there, while the 64x64 H.265 ones
-  decoded. Pieria reports such a stream as one no GPU here decodes (exit status 4).
+  decoded; Intel's driver decoded both. Pieria reports such a stream as one no GPU here decodes (exit status 4).
 
 ## Speed
 
@@ -98,6 +109,21 @@ surface or, where the driver can't derive one, an image the driver copies into (
 radeonsi took wasn't recorded), so these include the copy (3 MB a picture at 8 bits, 6 MB at 10). ffmpeg's own VA-API decoding wasn't
 timed beside them: the GPU hung first (below), and the machine's ffmpeg in its usual place was
 built without VA-API.
+
+On the Intel GPU, three runs each, to `/dev/null`, beside ffmpeg 8's VA-API decoding as a black
+box (`-hwaccel vaapi`), once with the frames downloaded to memory as Pieria hands them on, and
+once left on the GPU (`-hwaccel_output_format vaapi`); whole runs:
+
+| Stream | Pieria, pictures per second | Pieria wall, CPU, memory | ffmpeg downloading | ffmpeg on the GPU |
+|---|---|---|---|---|
+| h264-pyramid | 248 to 250 | 0.98 s, 0.60 s, 31 MB | 1.02 to 1.11 s, 1.14 s, 99 MB | 0.52 s, 0.24 s, 85 MB |
+| h264-slices | 255 | 0.97 s, 0.62 s, 31 MB | 1.06 to 1.17 s, 1.14 s, 101 MB | 0.52 s, 0.26 s, 86 MB |
+| hevc-open-gop | 260 to 265 | 0.92 s, 0.60 s, 32 MB | 1.10 to 1.12 s, 1.13 s, 105 MB | 0.42 s, 0.28 s, 90 MB |
+| hevc-main10 | 167 to 169 | 1.44 s, 1.08 s, 38 MB | 1.78 s, 1.92 s, 121 MB | 0.46 s, 0.37 s, 91 MB |
+
+Copying every picture to memory takes most of the time on that GPU: with it, Pieria is faster than
+ffmpeg and uses about half its CPU time and a third of its memory; without it, ffmpeg's decoding
+alone is twice as fast. The CPU and memory columns are ffmpeg's and Pieria's whole processes.
 
 ## AV1
 

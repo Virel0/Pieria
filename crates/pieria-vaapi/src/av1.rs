@@ -9,15 +9,15 @@ use pieria_headers::av1::{
     Cdef, FrameHeader, GlobalMotion, LoopFilter, LoopRestoration, Quantization, SequenceHeader,
 };
 
-use crate::error::DecodeError;
+use crate::error::{DecodeError, unsupported};
 use crate::ffi::av1::{
     FilmGrain, PictureParameterBuffer, Segmentation, SliceParameterBuffer, WarpedMotion,
 };
 use crate::ffi::{INVALID_ID, SLICE_DATA_FLAG_ALL};
 
-/// The most tiles AV1 allows in a frame; VA-API's tile arrays hold one less, the last tile's
-/// size following from the frame's.
-const MOST_TILES: usize = 64;
+/// The most tile columns, and the most tile rows, VA-API's arrays describe: each holds 63
+/// sizes, the last column's or row's following from the frame's. AV1 allows as many.
+const MOST_TILE_SPANS: usize = 64;
 
 /// The buffers that decode one AV1 frame.
 #[derive(Debug, Clone)]
@@ -26,8 +26,9 @@ pub(crate) struct Buffers {
     pub(crate) tiles: Vec<SliceParameterBuffer>,
 }
 
-/// The buffers for `job`, where slot `s` is the surface `surfaces[s]`. Refused where the job names
-/// a slot without a surface, has more tiles than AV1 allows, or a tile lies outside its data.
+/// The buffers for `job`, where slot `s` is the surface `surfaces[s]`. Unsupported past 64 tile
+/// columns or rows; refused where the job names a slot without a surface or a tile lies outside
+/// its data.
 pub(crate) fn buffers(job: &Job, surfaces: &[u32]) -> Result<Buffers, DecodeError> {
     let surface = |slot: u8| {
         surfaces
@@ -38,7 +39,12 @@ pub(crate) fn buffers(job: &Job, surfaces: &[u32]) -> Result<Buffers, DecodeErro
     let h = &job.header;
     let t = &h.tile_info;
     let (cols, rows) = (usize::from(t.tile_cols), usize::from(t.tile_rows));
-    if cols == 0 || job.tiles.len() != cols * rows || job.tiles.len() > MOST_TILES {
+    if cols > MOST_TILE_SPANS || rows > MOST_TILE_SPANS {
+        return Err(unsupported(format!(
+            "AV1 frames of {cols}x{rows} tiles (VA-API describes up to 64 columns and 64 rows)"
+        )));
+    }
+    if cols == 0 || job.tiles.len() != cols * rows {
         return Err(DecodeError::Internal("a frame's tiles out of shape"));
     }
     // Each reference slot a frame names holds its frame's surface; the slots it doesn't name
@@ -323,11 +329,16 @@ impl crate::decoder::Picture for Job {
         Ok(&[crate::ffi::profile::AV1_PROFILE_0])
     }
 
-    fn submit(&self, session: &mut crate::sys::Session, _: &[bool]) -> Result<(), DecodeError> {
+    fn submit(
+        &self,
+        session: &mut crate::sys::Session,
+        _: &[bool],
+    ) -> Result<crate::decoder::Submitted, DecodeError> {
         let b = buffers(self, session.surfaces())?;
         let slot = usize::from(self.slot);
         let none: Option<&PictureParameterBuffer> = None;
-        session.decode(slot, &b.picture, none, &b.tiles, &self.bitstream)
+        session.decode(slot, &b.picture, none, &b.tiles, &self.bitstream)?;
+        Ok(crate::decoder::Submitted::Decoded)
     }
 }
 

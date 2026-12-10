@@ -34,7 +34,9 @@ fn checked(path: &str) -> Vec<Buffers> {
     let mut all = Vec::new();
     for job in jobs(path) {
         let surfaces: Vec<u32> = (0..u32::from(job.format.slots)).map(|s| 100 + s).collect();
-        let b = buffers(&job, &surfaces).unwrap();
+        let b = buffers(&job, &surfaces, &Limits::default())
+            .unwrap()
+            .unwrap();
         assert_eq!(b.picture.curr_pic.picture_id, 100 + u32::from(job.slot));
         let refs = &b.picture.reference_frames;
         let current = refs.iter().filter(|r| r.flags & 0x70 != 0).count();
@@ -143,9 +145,9 @@ fn gives_chroma_offsets_as_derived() {
 fn refuses_slots_without_surfaces_and_segments_past_the_data() {
     let mut job = jobs("../pieria-gpu/tests/files/hevc-pyramid-176x144.h265").remove(2);
     let surfaces: Vec<u32> = (0..u32::from(job.format.slots)).map(|s| 100 + s).collect();
-    assert!(buffers(&job, &surfaces[..1]).is_err());
+    assert!(buffers(&job, &surfaces[..1], &Limits::default()).is_err());
     job.slice_offsets[0] = job.bitstream.len() as u32 - 2;
-    assert!(buffers(&job, &surfaces).is_err());
+    assert!(buffers(&job, &surfaces, &Limits::default()).is_err());
 }
 
 #[test]
@@ -155,7 +157,41 @@ fn leaves_out_a_segment_with_no_slice_data() {
     let last = job.slices.len() - 1;
     let end = job.slice_offsets[last] as usize + 3 + job.slices[last].header.data_offset as usize;
     job.bitstream.truncate(end);
-    let b = buffers(&job, &surfaces).unwrap();
+    let b = buffers(&job, &surfaces, &Limits::default())
+        .unwrap()
+        .unwrap();
     assert_eq!(b.slices.len(), last);
     assert_eq!(b.slices[last - 1].long_slice_flags & 1, 1);
+}
+
+#[test]
+fn drops_a_picture_whose_lists_name_nothing_stored() {
+    // A P picture whose set names only pictures that aren't stored, as after an IDR picture and a
+    // loss: no stored picture can stand in, so no entry may reach a driver.
+    let mut job = jobs("../pieria-gpu/tests/files/hevc-pyramid-176x144.h265")
+        .into_iter()
+        .find(|j| !j.slices[0].lists.l0.is_empty())
+        .unwrap();
+    let surfaces: Vec<u32> = (0..u32::from(job.format.slots)).map(|s| 100 + s).collect();
+    job.references.clear();
+    assert!(
+        buffers(&job, &surfaces, &Limits::default())
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn counts_the_escape_bytes_in_a_slice_header() {
+    // Every header of this stream holds an emulation prevention byte (tests/files/make.sh), so the
+    // offset with them counted and without differ.
+    let pictures = checked("tests/files/hevc-escape-176x144.h265");
+    assert_eq!(pictures.len(), 4);
+    let jobs = jobs("tests/files/hevc-escape-176x144.h265");
+    let headers = jobs.iter().flat_map(|j| &j.slices).map(|s| &s.header);
+    for (s, h) in pictures.iter().flat_map(|b| &b.slices).zip(headers) {
+        assert!(s.slice_data_num_emu_prevn_bytes > 0);
+        // The offset without them, as the header defines it.
+        assert_eq!(u64::from(s.slice_data_byte_offset), h.header_bits / 8);
+    }
 }

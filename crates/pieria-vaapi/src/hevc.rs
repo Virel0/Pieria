@@ -6,6 +6,10 @@
 use pieria_gpu::decode::hevc::{Job, Slice};
 use pieria_headers::hevc::{ListEntry, PredWeight, ScalingLists, SliceType};
 
+use std::mem::size_of;
+
+use pieria_core::Limits;
+
 use crate::error::DecodeError;
 use crate::ffi::SLICE_DATA_FLAG_ALL;
 use crate::ffi::hevc::{
@@ -29,9 +33,17 @@ pub(crate) struct Buffers {
 }
 
 /// The buffers for `job`, where slot `s` is the surface `surfaces[s]`; a segment with no slice data
-/// is left out, so there may be none. Refused where the job names a slot without a surface, or its
-/// segments don't fit its bitstream.
-pub(crate) fn buffers(job: &Job, surfaces: &[u32]) -> Result<Buffers, DecodeError> {
+/// is left out, so there may be none. None where an active list entry has no stored picture to
+/// name: the picture is dropped rather than a driver handed an entry indexing nothing. Refused
+/// where the job names a slot without a surface, or its segments don't fit its bitstream.
+/// A [`DecodeError::Limit`] where its slice parameters would pass `limits`' largest allocation.
+pub(crate) fn buffers(
+    job: &Job,
+    surfaces: &[u32],
+    limits: &Limits,
+) -> Result<Option<Buffers>, DecodeError> {
+    let bytes = (job.slices.len() as u64).saturating_mul(size_of::<SliceParameterBuffer>() as u64);
+    limits.allocation(bytes, 0)?;
     let surface = |slot: u8| {
         surfaces
             .get(usize::from(slot))
@@ -77,7 +89,10 @@ pub(crate) fn buffers(job: &Job, surfaces: &[u32]) -> Result<Buffers, DecodeErro
     let mut slices = Vec::with_capacity(kept.len());
     for (i, (slice, (offset, size))) in kept.into_iter().enumerate() {
         let mut params = slice_parameters(slice, offset, size, i == last)?;
-        params.ref_pic_list = lists(job, slice)?;
+        let Some(lists) = lists(job, slice)? else {
+            return Ok(None);
+        };
+        params.ref_pic_list = lists;
         slices.push(params);
     }
     let sps_lists = job.sps.scaling_list_data.unwrap_or(ScalingLists::DEFAULT);
@@ -85,17 +100,18 @@ pub(crate) fn buffers(job: &Job, surfaces: &[u32]) -> Result<Buffers, DecodeErro
         .sps
         .scaling_list_enabled
         .then(|| iq_matrix(&job.pps.scaling_list_data.unwrap_or(sps_lists)));
-    Ok(Buffers {
+    Ok(Some(Buffers {
         picture,
         iq,
         slices,
-    })
+    }))
 }
 
 /// A segment's lists as indices into `ReferenceFrames` (the order of `job.references`). An
 /// entry naming a picture that isn't stored names the stored reference nearest the picture in
-/// output order instead, as the front end's current lists do.
-fn lists(job: &Job, slice: &Slice) -> Result<[[u8; MOST_REFERENCES]; 2], DecodeError> {
+/// output order instead, as the front end's current lists do. None where no picture is stored
+/// to stand in.
+fn lists(job: &Job, slice: &Slice) -> Result<Option<[[u8; MOST_REFERENCES]; 2]>, DecodeError> {
     let poc = i64::from(job.picture.poc);
     let stand_in = job
         .references
@@ -103,12 +119,9 @@ fn lists(job: &Job, slice: &Slice) -> Result<[[u8; MOST_REFERENCES]; 2], DecodeE
         .enumerate()
         .min_by_key(|(_, r)| ((i64::from(r.poc) - poc).abs(), r.poc))
         .map(|(i, _)| i);
-    let index = |entry: &Option<ListEntry>| -> u8 {
+    let index = |entry: &Option<ListEntry>| -> Option<u8> {
         let found = entry.and_then(|e| job.references.iter().position(|r| r.slot == e.slot));
-        found
-            .or(stand_in)
-            .and_then(|i| u8::try_from(i).ok())
-            .unwrap_or(NO_REFERENCE)
+        found.or(stand_in).and_then(|i| u8::try_from(i).ok())
     };
     let mut out = [[NO_REFERENCE; MOST_REFERENCES]; 2];
     for (to, from) in out.iter_mut().zip([&slice.lists.l0, &slice.lists.l1]) {
@@ -116,10 +129,13 @@ fn lists(job: &Job, slice: &Slice) -> Result<[[u8; MOST_REFERENCES]; 2], DecodeE
             return Err(DecodeError::Internal("a reference list past 15 entries"));
         }
         for (t, f) in to.iter_mut().zip(from) {
-            *t = index(f);
+            let Some(i) = index(f) else {
+                return Ok(None);
+            };
+            *t = i;
         }
     }
-    Ok(out)
+    Ok(Some(out))
 }
 
 /// A segment's parameters, its lists left empty, for the NAL unit at `offset` of `size` bytes
@@ -131,10 +147,13 @@ fn slice_parameters(
     last: bool,
 ) -> Result<SliceParameterBuffer, DecodeError> {
     let h = &slice.header;
+    // `slice_data_byte_offset` counts the header's bytes with the emulation prevention bytes
+    // taken out, as `va_dec_hevc.h` defines it and Intel's driver decodes only so; the bytes
+    // taken out are counted beside it.
     let header_bytes = h.header_bits / 8;
-    let data_offset = u32::try_from(h.data_offset)
+    let data_offset = u32::try_from(header_bytes)
         .ok()
-        .filter(|&d| d < size && u64::from(d) >= header_bytes)
+        .filter(|_| h.data_offset < u64::from(size) && h.data_offset >= header_bytes)
         .ok_or(DecodeError::Internal(
             "a slice segment header past its unit",
         ))?;
@@ -380,13 +399,19 @@ impl crate::decoder::Picture for Job {
         })
     }
 
-    fn submit(&self, session: &mut crate::sys::Session, _: &[bool]) -> Result<(), DecodeError> {
-        let b = buffers(self, session.surfaces())?;
-        if b.slices.is_empty() {
-            return Ok(());
-        }
+    fn submit(
+        &self,
+        session: &mut crate::sys::Session,
+        _: &[bool],
+    ) -> Result<crate::decoder::Submitted, DecodeError> {
+        let Some(b) =
+            buffers(self, session.surfaces(), session.limits())?.filter(|b| !b.slices.is_empty())
+        else {
+            return Ok(crate::decoder::Submitted::Dropped);
+        };
         let data = &self.bitstream;
         let slot = usize::from(self.slot);
-        session.decode(slot, &b.picture, b.iq.as_ref(), &b.slices, data)
+        session.decode(slot, &b.picture, b.iq.as_ref(), &b.slices, data)?;
+        Ok(crate::decoder::Submitted::Decoded)
     }
 }

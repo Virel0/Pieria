@@ -122,3 +122,21 @@ fn refuses_slots_without_surfaces_and_tiles_past_the_data() {
     job.tiles[0].size = u32::MAX;
     assert!(buffers(&job, &surfaces()).is_err());
 }
+
+#[test]
+fn refuses_more_tile_columns_or_rows_than_vaapi_describes() {
+    let mut job = jobs("av1-tiles-512x256.obu").remove(0);
+    job.header.tile_info.tile_cols = 65;
+    let refused = buffers(&job, &surfaces()).unwrap_err();
+    assert!(
+        matches!(refused, DecodeError::Unsupported(_)),
+        "{refused:?}"
+    );
+    job.header.tile_info.tile_cols = 2;
+    job.header.tile_info.tile_rows = 65;
+    let refused = buffers(&job, &surfaces()).unwrap_err();
+    assert!(
+        matches!(refused, DecodeError::Unsupported(_)),
+        "{refused:?}"
+    );
+}
