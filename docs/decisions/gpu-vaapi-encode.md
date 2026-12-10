@@ -1,11 +1,12 @@
-Decision: Pieria encodes H.264 through VA-API, in `pieria-vaapi`, on the GPUs where VA-API is
+Decision: Pieria encodes H.264 and H.265 through VA-API, in `pieria-vaapi`, on the GPUs where VA-API is
 the path (`gpu-per-device.md`), a segment at a time as `gpu-encode-segments.md` describes: each
 segment an IDR picture then P pictures, each referring to the one before, led by the parameter
 sets. The bindings are Pieria's own, as `gpu-vaapi.md` says, now also from libva 2.24.1's
 `va/va_enc_h264.h`; their sizes, field offsets and bit-field packing were checked against the
 headers compiled with a C compiler.
 
-- **Session:** the first render node whose driver lists H.264 High with an encoding entrypoint,
+- **Session:** the first render node whose driver lists the profile (H.264 High, H.265 Main or
+  Main 10) with an encoding entrypoint,
   or the node `--device` names. `VAEntrypointEncSlice` where the driver offers it, else
   `VAEntrypointEncSliceLP`. The config asks for 4:2:0 surfaces, the rate-control mode and the
   packed headers below; four pictures are in flight, each with its own source surface and coded
@@ -29,18 +30,33 @@ headers compiled with a C compiler.
   takes the frame rate in 16-bit halves, so rate control refuses a rate whose reduced fraction
   doesn't fit. `--quality-level` 0 leaves the driver's default; 1 (its best) up to the number of
   levels the driver lists are passed on.
-- **Pictures:** NV12 in host memory, copied into each source surface through an image derived
+- **Pictures:** NV12 (or P010 for Main 10) in host memory, copied into each source surface through an image derived
   from it, or, where the driver can't derive one, through an image of Pieria's that the driver
-  copies in (`vaPutImage`); the picture is padded to whole macroblocks by repeating its last
+  copies in (`vaPutImage`); the picture is padded to the coded size by repeating its last
   column and row.
 - **Driver answers are untrusted:** a mapped image must hold every row its layout says it has,
   within four times the picture's size; a coded buffer's list is read for at most 64 segments,
   each with a data pointer, starting at bit 0, not marked corrupt, and all of them within the
-  buffer's size (400 bytes a macroblock and 64 KiB). Each picture must be Annex B with slices of
-  the kind asked for; parameter sets the driver puts in must be Pieria's where Pieria wrote
-  them. A failure ends the encoder: later segments are refused. Everything the session made is
+  buffer's size (400 bytes for each 16x16 block at 8 bits, 500 at 10, and 64 KiB). Each
+  picture must be Annex B with slices of the kind asked for; parameter sets the driver puts
+  in must be Pieria's where Pieria wrote them. A failure ends the encoder: later segments are refused. Everything the session made is
   destroyed when it's dropped, after waiting for the driver.
-- `pieria gpu-encode --api vaapi` encodes through it, with the same options and summary as
+- **H.265:** Main from NV12 and Main 10 from P010, the same way: a VPS, SPS and PPS before
+  each IDR picture (`IDR_W_RADL`), then P pictures (`TRAIL_R`) each referring to the one
+  before through the SPS's one short-term reference picture set, the picture order count
+  counting pictures from the segment's start, the lowest Main-tier level of tables A.8 and A.9
+  that fits, cropping back from whole minimum coding blocks, and the VUI's frame rate and
+  bitstream restriction. Block sizes and tools follow the driver's
+  `VAConfigAttribEncHEVCBlockSizes` and `VAConfigAttribEncHEVCFeatures` answers: the largest
+  coding tree block up to 64, its smallest coding block, transforms of 4 to 32 within its
+  range, SAO and temporal motion vector prediction where it supports them, QP deltas within
+  coding units under rate control where it supports them, any tool it requires, and a refusal
+  where it requires one Pieria doesn't write (scaling lists, PCM, weighted prediction and the
+  like). A driver that answers neither gets 64x64 coding tree blocks, 8x8 coding blocks, 4x4 to
+  32x32 transforms two levels deep, SAO and temporal motion vector prediction. Bindings from
+  libva 2.24.1's `va_enc_hevc.h`, checked the same way.
+- `pieria gpu-encode --api vaapi` encodes through it, `--codec h265` for H.265 and
+  `--pixel-format p010` for Main 10, with the same options and summary as
   Vulkan's, plus who wrote the headers and whether the low-power entrypoint was used.
 
 Why: AMD's integrated GPUs and older Intel ones encode through VA-API by default and through

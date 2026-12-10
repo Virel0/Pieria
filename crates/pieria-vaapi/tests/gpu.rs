@@ -146,3 +146,93 @@ mod encode {
         check(&segments(&mut encoder));
     }
 }
+
+mod encode_hevc {
+    use pieria_core::Limits;
+    use pieria_gpu::encode::{RateControl, Settings};
+    use pieria_headers::hevc::{SliceType, parse_picture, parse_sequence, parse_slice_header};
+    use pieria_headers::nal::annex_b;
+    use pieria_vaapi::encode::{self, Codec};
+
+    const WIDTH: u32 = 320;
+    const HEIGHT: u32 = 180;
+
+    /// A moving ramp, as NV12, or as P010 (each 10-bit sample in the high bits of two bytes).
+    fn picture(index: u32, ten_bit: bool, out: &mut [u8]) {
+        let samples = (WIDTH * HEIGHT * 3 / 2) as usize;
+        for i in 0..samples {
+            let (x, row) = (i as u32 % WIDTH, i as u32 / WIDTH);
+            let v = ((x + row + 3 * index) % 220 + 16) as u16;
+            if ten_bit {
+                let [lo, hi] = ((v << 2) << 6).to_le_bytes();
+                out[2 * i] = lo;
+                out[2 * i + 1] = hi;
+            } else {
+                out[i] = v as u8;
+            }
+        }
+    }
+
+    /// Encodes 50 pictures in segments of 20 and checks each segment: a VPS, SPS and PPS, an IDR
+    /// picture, then P pictures counting on, every header parsed back.
+    fn encodes(codec: Codec) {
+        let settings = Settings {
+            width: WIDTH,
+            height: HEIGHT,
+            frame_rate: [25, 1],
+            rate_control: RateControl::ConstantQp(30),
+            quality_level: 0,
+            gop: 20,
+        };
+        let limits = Limits::default();
+        let mut encoder = encode::open(codec, None, &settings, &limits).unwrap();
+        let ten_bit = codec == Codec::Hevc10;
+        let mut index = 0;
+        let mut next = |out: &mut [u8]| {
+            if index == 50 {
+                return Ok(false);
+            }
+            picture(index, ten_bit, out);
+            index += 1;
+            Ok(true)
+        };
+        for number in 0..3 {
+            let mut segment = Vec::new();
+            encoder.encode_segment(&mut next, &mut segment).unwrap();
+            let units = annex_b(&segment);
+            let types: Vec<u8> = units.iter().map(|u| (u[0] >> 1) & 0x3f).collect();
+            assert_eq!(types[..3], [32, 33, 34]);
+            let sps = parse_sequence(units[1], &limits).unwrap();
+            assert_eq!(sps.cropped_size(), (WIDTH, HEIGHT));
+            assert_eq!(sps.bit_depth_luma_minus8, if ten_bit { 2 } else { 0 });
+            let pps = parse_picture(units[2], &sps).unwrap();
+            let slices: Vec<_> = units[3..]
+                .iter()
+                .filter(|u| (u[0] >> 1) & 0x3f < 32)
+                .map(|u| parse_slice_header(u, &sps, &pps, None, &limits).unwrap())
+                .collect();
+            assert_eq!(slices.len(), if number == 2 { 10 } else { 20 });
+            for (position, slice) in slices.iter().enumerate() {
+                let expected = if position == 0 {
+                    SliceType::I
+                } else {
+                    SliceType::P
+                };
+                assert_eq!(slice.slice_type, expected);
+                assert_eq!(slice.slice_pic_order_cnt_lsb, position as u32);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a GPU whose VA-API driver encodes H.265 Main"]
+    fn encodes_hevc_main_segments() {
+        encodes(Codec::Hevc);
+    }
+
+    #[test]
+    #[ignore = "needs a GPU whose VA-API driver encodes H.265 Main 10"]
+    fn encodes_hevc_main_10_segments() {
+        encodes(Codec::Hevc10);
+    }
+}

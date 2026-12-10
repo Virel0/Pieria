@@ -133,3 +133,30 @@ fn refuses_settings_nothing_could_take() {
         Err(EncodeError::Invalid(_))
     ));
 }
+
+#[test]
+fn plans_hevc_in_whole_coding_blocks_at_its_bit_depth() {
+    use crate::encode::testing::{hevc, hevc_low_power};
+    let main = hevc(Codec::Hevc, 1916, 1082);
+    assert_eq!(main.coded_extent, [1920, 1088]);
+    assert_eq!(main.level_idc, 120);
+    assert_eq!(main.coded_capacity, 3_329_536, "as H.264's at 8 bits");
+    let main10 = hevc(Codec::Hevc10, 1920, 1080);
+    assert_eq!(main10.coded_extent, [1920, 1080]);
+    // 8,160 blocks of 400 bytes, a quarter more at 10 bits, and 64 KiB.
+    assert_eq!(main10.coded_capacity, 8_160 * 500 + 65_536);
+    let eight_bit_only = Caps {
+        rt_formats: rt_format::YUV420,
+        ..hevc_low_power()
+    };
+    let s = settings(1920, 1080, RateControl::ConstantQp(30));
+    assert!(refusal_in(&s, Codec::Hevc10, &eight_bit_only).contains("bit depth"));
+    assert!(plan(&s, Codec::Hevc, &eight_bit_only, false).is_ok());
+}
+
+fn refusal_in(s: &Settings, codec: Codec, caps: &Caps) -> String {
+    match plan(s, codec, caps, false) {
+        Err(EncodeError::Unsupported(why)) => why,
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}

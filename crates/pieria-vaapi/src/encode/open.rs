@@ -8,7 +8,8 @@ use super::params::Param;
 use super::plan::{Caps, Codec, Plan, plan};
 use super::stream::Hardware;
 use crate::ffi::enc::attrib as enc_attrib;
-use crate::ffi::{FOURCC_NV12, Id, attrib, entrypoint};
+use crate::ffi::enc_hevc::attrib as hevc_attrib;
+use crate::ffi::{ATTRIB_NOT_SUPPORTED, Id, attrib, entrypoint};
 use crate::names;
 use crate::nodes::Node;
 use crate::sys::{Display, EncodeSession, EncodeSetup, Libva};
@@ -52,7 +53,7 @@ pub(super) fn open_on(
         profile: codec.profile(),
         entrypoint: caps.entrypoint,
         rt_format: codec.rt_format(),
-        fourcc: FOURCC_NV12,
+        fourcc: codec.fourcc(),
         rate_control: plan.rate_control,
         packed_headers: plan.packed_headers(),
         size: [settings.width, settings.height],
@@ -107,6 +108,17 @@ fn caps(display: &Display, codec: Codec) -> Result<Caps, EncodeError> {
         max_width,
         max_height,
     ] = <[u32; 7]>::try_from(values).map_err(|_| EncodeError::Driver("attributes out of shape"))?;
+    // H.265's own: asked apart, as a driver may refuse attribute types it doesn't know.
+    let hevc = if codec.is_hevc() {
+        let types = [hevc_attrib::FEATURES, hevc_attrib::BLOCK_SIZES];
+        display
+            .attributes(profile, chosen, &types)
+            .ok()
+            .and_then(|v| <[u32; 2]>::try_from(v).ok())
+            .unwrap_or([ATTRIB_NOT_SUPPORTED; 2])
+    } else {
+        [ATTRIB_NOT_SUPPORTED; 2]
+    };
     Ok(Caps {
         entrypoint: chosen,
         rt_formats,
@@ -116,6 +128,8 @@ fn caps(display: &Display, codec: Codec) -> Result<Caps, EncodeError> {
         quality_range,
         max_width,
         max_height,
+        hevc_features: hevc[0],
+        hevc_block_sizes: hevc[1],
     })
 }
 

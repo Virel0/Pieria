@@ -6,9 +6,10 @@ use std::collections::VecDeque;
 use std::io::Write;
 
 use pieria_core::Limits;
-use pieria_gpu::encode::{SegmentStats, check_picture, parameter_sets as check_sets, picture};
+use pieria_gpu::encode::{SegmentStats, picture};
 use pieria_headers::nal::annex_b;
 
+use super::annex_b::{check_driver_sets, check_picture, is_parameter_set};
 use super::error::EncodeError;
 use super::h264::Targets;
 use super::params::{Param, parameter_sets, picture_params};
@@ -25,8 +26,8 @@ pub(crate) trait Hardware {
     fn reconstructed(&self, index: u8) -> Id;
     /// The coded buffer of `slot`.
     fn coded(&self, slot: usize) -> Id;
-    /// Copies a picture of the planned size, NV12, into `slot`'s source surface, padded to the
-    /// coded size.
+    /// Copies a picture of the planned size, NV12 or P010, into `slot`'s source surface, padded
+    /// to the coded size.
     fn upload(&mut self, slot: usize, picture: &[u8]) -> Result<(), EncodeError>;
     /// Encodes the picture in `slot` with `params`.
     fn encode(&mut self, slot: usize, params: &[Param]) -> Result<(), EncodeError>;
@@ -49,10 +50,6 @@ pub(crate) struct Encoding<H> {
     /// Whether a segment failed: pictures may be lost, so the stream can't go on.
     failed: bool,
 }
-
-/// NAL unit types of H.264's parameter sets.
-const SPS: u8 = 7;
-const PPS: u8 = 8;
 
 impl<H: Hardware> Encoding<H> {
     /// Starts encoding `plan` on `hardware`.
@@ -149,7 +146,7 @@ impl<H: Hardware> Encoding<H> {
         let mut data = Vec::new();
         let max = usize::try_from(self.plan.coded_capacity).unwrap_or(usize::MAX);
         self.hardware.read(slot, &mut data, max)?;
-        check_picture(&data, idr).map_err(output)?;
+        check_picture(self.plan.codec, &data, idr)?;
         let led = idr && !self.carried_sets(&data)?;
         let lead: &[u8] = if led { &self.parameter_sets } else { &[] };
         let mut write = |bytes: &[u8]| {
@@ -169,7 +166,7 @@ impl<H: Hardware> Encoding<H> {
     fn carried_sets(&mut self, data: &[u8]) -> Result<bool, EncodeError> {
         let units: Vec<&[u8]> = annex_b(data)
             .into_iter()
-            .filter(|u| matches!(u.first().map(|h| h & 0x1f), Some(SPS | PPS)))
+            .filter(|u| is_parameter_set(self.plan.codec, u))
             .collect();
         if units.is_empty() {
             return Ok(false);
@@ -179,7 +176,7 @@ impl<H: Hardware> Encoding<H> {
             .flat_map(|u| [&[0u8, 0, 0, 1][..], u].concat())
             .collect();
         if self.plan.headers == Headers::Driver && !self.from_driver {
-            check_sets(&carried, &self.plan.settings).map_err(output)?;
+            check_driver_sets(self.plan.codec, &carried, &self.plan.settings)?;
             self.parameter_sets = carried;
             self.from_driver = true;
             return Ok(true);
@@ -191,14 +188,6 @@ impl<H: Hardware> Encoding<H> {
             ));
         }
         Ok(true)
-    }
-}
-
-/// The Vulkan encoder's checks on a bitstream, as this encoder's errors.
-fn output(e: pieria_gpu::encode::EncodeError) -> EncodeError {
-    match e {
-        pieria_gpu::encode::EncodeError::Output(what) => EncodeError::Output(what),
-        _ => EncodeError::Output("a picture that can't be read"),
     }
 }
 

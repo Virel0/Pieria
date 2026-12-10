@@ -62,7 +62,7 @@ fn refuses_what_it_does_not_understand() {
         assert_eq!(parsed(bad), None, "{bad}");
     }
     for extra in [
-        "--codec h265",
+        "--codec vp9",
         "--qp 20 --bitrate 1M",
         "--qp 20 --rate-control cbr",
         "--rate-control vbr",
@@ -198,4 +198,41 @@ fn says_why_when_no_gpu_can_encode_through_vaapi() {
     let result = run(&command);
     std::fs::remove_dir_all(&dir).unwrap();
     assert_eq!(result.map_err(|f| f.code), Err(4));
+}
+
+#[test]
+fn reads_h265_and_p010() {
+    let main = parsed(&format!("{BASE} --codec h265")).unwrap();
+    assert!(main.h265 && !main.p010);
+    let main10 = parsed(&format!("{BASE} --codec h265 --pixel-format p010")).unwrap();
+    assert!(main10.h265 && main10.p010 && !main10.yuv420p);
+    let back = parsed(&format!(
+        "{BASE} --codec h265 --pixel-format p010 --pixel-format nv12"
+    ));
+    assert!(!back.unwrap().p010);
+    assert_eq!(
+        parsed(&format!("{BASE} --pixel-format p010")),
+        None,
+        "H.264 is 8-bit"
+    );
+}
+
+#[test]
+fn sends_h265_through_vaapi_only() {
+    let mut options = parsed(&format!("{BASE} --codec h265")).unwrap();
+    options.input = OsString::from("/nonexistent/in.yuv");
+    assert_eq!(
+        encode(&options).map_err(|f| f.code),
+        Err(4),
+        "refused before the input is opened"
+    );
+}
+
+#[test]
+fn names_levels_as_numbers() {
+    use pieria_vaapi::encode::Codec;
+    assert_eq!(vaapi::level(Codec::H264, 41), "4.1");
+    assert_eq!(vaapi::level(Codec::Hevc, 123), "4.1");
+    assert_eq!(vaapi::level(Codec::Hevc10, 150), "5.0");
+    assert_eq!(vaapi::level(Codec::Hevc, 63), "2.1");
 }

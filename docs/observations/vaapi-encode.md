@@ -115,3 +115,25 @@ pictures/s, 1.14 to 1.16 s, 98 to 101 MiB).
 
 Pieria keeps four pictures in flight and copies each one into a surface through an image
 derived from it, which the driver allowed here every time.
+
+## H.265 on the same GPU
+
+The driver lists H.265 Main and Main 10 with `VAEntrypointEncSliceLP` only, constant QP only,
+every packed header, three references in each list (`VA_PREDICTION_DIRECTION_PREVIOUS`), up to
+70 slices and 8192x8192 pictures, 8- and 10-bit 4:2:0 and 4:4:4, and no answer for
+`VAConfigAttribEncHEVCFeatures` or `VAConfigAttribEncHEVCBlockSizes`.
+
+It doesn't encode, though: the first picture's `vaEndPicture` fails with
+`VA_STATUS_ERROR_ENCODING_ERROR`, for Main from NV12 and Main 10 from P010 alike, at 640x360
+and 320x180. ffmpeg's `hevc_vaapi` fails the same way on this machine ("Failed to map output
+buffers: 24 (internal encoding error)"), at 640x360 and 1080p, Main and Main 10, with or
+without `-low_power 1`. So the driver lists an encoder it can't run here. A likely cause,
+not confirmed: the low-power HEVC encoder relying on the GPU's HuC firmware, which the
+kernel's i915 driver loads on these chips only with the `i915.enable_guc` boot setting. The
+boot line here doesn't set it, and the module's parameters can't be read without root. Pieria
+stopped cleanly with exit status 5 each time, and H.264 encoded as before right after.
+
+So Pieria's H.265 is checked here only up to the driver: its VPS, SPS, PPS and slice headers
+parse back with `pieria-headers` with the values written, and the parameter structures match
+the headers compiled with a C compiler. Encoding H.265 on a GPU, and P slices on drivers that
+answer `VA_PREDICTION_DIRECTION_PREVIOUS`, are still to be seen on another GPU.

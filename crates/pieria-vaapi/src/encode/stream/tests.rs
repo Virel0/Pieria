@@ -223,3 +223,49 @@ fn passes_on_input_errors() {
         Err(EncodeError::Input(io::ErrorKind::UnexpectedEof))
     );
 }
+
+#[test]
+fn leads_hevc_segments_with_three_parameter_sets() {
+    use crate::encode::hevc;
+    use crate::encode::testing::hevc_low_power;
+    const HEVC_IDR: &[u8] = &[0, 0, 0, 1, 0x26, 0x01, 0xaf];
+    const HEVC_P: &[u8] = &[0, 0, 0, 1, 0x02, 0x01, 0xd0];
+    /// A made-up H.265 driver that writes no parameter sets and takes P010 pictures.
+    struct Hevc(Vec<Option<bool>>);
+    impl Hardware for Hevc {
+        fn slots(&self) -> usize {
+            self.0.len()
+        }
+        fn reconstructed(&self, index: u8) -> Id {
+            Id::from(index)
+        }
+        fn coded(&self, slot: usize) -> Id {
+            slot as Id
+        }
+        fn upload(&mut self, _slot: usize, picture: &[u8]) -> Result<(), EncodeError> {
+            assert_eq!(picture.len(), 64 * 32 * 3, "P010: two bytes a sample");
+            Ok(())
+        }
+        fn encode(&mut self, slot: usize, params: &[Param]) -> Result<(), EncodeError> {
+            self.0[slot] = Some(params.iter().any(|p| matches!(p, Param::HevcSequence(_))));
+            Ok(())
+        }
+        fn read(&mut self, slot: usize, out: &mut Vec<u8>, _: usize) -> Result<(), EncodeError> {
+            let idr = self.0[slot].take().unwrap();
+            out.extend(if idr { HEVC_IDR } else { HEVC_P });
+            Ok(())
+        }
+    }
+    let s = Settings {
+        gop: 3,
+        ..settings(64, 32, RateControl::ConstantQp(26))
+    };
+    let plan = make_plan(&s, Codec::Hevc10, &hevc_low_power(), true).unwrap();
+    let sets = [hevc::vps(&plan), hevc::sps(&plan), hevc::pps(&plan)].concat();
+    let mut encoding = Encoding::new(Hevc(vec![None; 2]), plan, &Limits::default()).unwrap();
+    let mut out = Vec::new();
+    encoding.encode_segment(&mut pictures(4), &mut out).unwrap();
+    encoding.encode_segment(&mut pictures(1), &mut out).unwrap();
+    let first = [sets.as_slice(), HEVC_IDR, HEVC_P, HEVC_P].concat();
+    assert_eq!(out, [first.as_slice(), &sets, HEVC_IDR].concat());
+}

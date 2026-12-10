@@ -1,6 +1,6 @@
 //! Encoding video through VA-API, a segment at a time (`docs/decisions/gpu-encode-segments.md`
-//! and `docs/decisions/gpu-vaapi-encode.md`): H.264 High profile, 4:2:0, 8-bit, from NV12
-//! pictures in host memory.
+//! and `docs/decisions/gpu-vaapi-encode.md`): H.264 High profile and H.265 Main from NV12
+//! pictures in host memory, and H.265 Main 10 from P010 ([`Codec`]).
 //!
 //! [`open`] loads libva, finds a render node whose driver encodes the [`Settings`] (through
 //! `VAEntrypointEncSlice`, or `VAEntrypointEncSliceLP` where that's all it offers), and opens a
@@ -12,9 +12,11 @@
 //! The encoding loop is safe code over a trait the libva session answers and tests answer
 //! with made-up drivers; everything a driver hands back is checked as a file would be.
 
+mod annex_b;
 pub(crate) mod bits;
 pub(crate) mod error;
 mod h264;
+mod hevc;
 mod open;
 pub(crate) mod params;
 mod plan;
@@ -56,8 +58,8 @@ impl Encoder {
     }
 
     /// Encodes one segment of up to the planned number of pictures, each read by `next`, which
-    /// fills an NV12 picture of the planned size (the luma plane, then Cb and Cr interleaved at
-    /// half size) and says whether it did; it says no at the end of the input. The segment is
+    /// fills an NV12 or P010 picture of the planned size (the luma plane, then Cb and Cr
+    /// interleaved at half size) and says whether it did; it says no at the end of the input. The segment is
     /// written to `out` as an Annex B byte stream.
     pub fn encode_segment(
         &mut self,
