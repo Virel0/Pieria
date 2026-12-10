@@ -385,6 +385,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "nvdec_av1"
+path = "fuzz_targets/nvdec_av1.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "nvenc"
 path = "fuzz_targets/nvenc.rs"
 test = false

@@ -1,6 +1,6 @@
 [package]
 name = "pieria-nvenc"
-description = "H.264 encoding on NVIDIA GPUs through NVENC, loaded from the driver at run time."
+description = "H.264 encoding through NVENC and AV1 decoding through NVDEC on NVIDIA GPUs, loaded from the driver at run time."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,6 +13,12 @@ publish.workspace = true
 # through ash, which pieria-gpu uses the same way.
 libloading = "=0.8.9"
 pieria-core = { path = "../pieria-core" }
+# The GPU decode front ends NVDEC shares with the Vulkan Video decoders, and the headers they read.
+pieria-gpu = { path = "../pieria-gpu" }
+pieria-headers = { path = "../pieria-headers" }
+
+[dev-dependencies]
+pieria-bits = { path = "../pieria-bits" }
 
 [lints]
 workspace = true

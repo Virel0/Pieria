@@ -17,7 +17,27 @@ fn reads_every_option() {
         (Some("in.h264"), Some("out.yuv"), Some(1))
     );
     let o = options(&args("in.h264 -o out.yuv")).unwrap();
-    assert_eq!(o.device, None);
+    assert_eq!((o.device, o.api), (None, Api::Auto));
+    for (name, api) in [
+        ("auto", Api::Auto),
+        ("vulkan", Api::Vulkan),
+        ("nvdec", Api::Nvdec),
+    ] {
+        let o = options(&args(&format!("in.ivf -o out.yuv --api {name}"))).unwrap();
+        assert_eq!(o.api, api);
+    }
+}
+
+#[test]
+fn only_nvdec_named_goes_through_nvdec_first() {
+    assert_eq!(nvdec::chosen(Api::Nvdec, Codec::Av1).ok(), Some(true));
+    for api in [Api::Auto, Api::Vulkan] {
+        assert_eq!(nvdec::chosen(api, Codec::Av1).ok(), Some(false));
+    }
+    for codec in [Codec::H264, Codec::H265] {
+        assert_eq!(nvdec::chosen(Api::Auto, codec).ok(), Some(false));
+        assert!(nvdec::chosen(Api::Nvdec, codec).is_err());
+    }
 }
 
 #[test]
@@ -29,6 +49,7 @@ fn refuses_what_it_does_not_understand() {
         "in.h264 -o out.yuv --device",
         "in.h264 -o out.yuv --device one",
         "in.h264 -o out.yuv --format y4m",
+        "in.h264 -o out.yuv --api cuda",
     ] {
         assert_eq!(options(&args(bad)), None, "{bad}");
     }

@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 
-use pieria_headers::av1::{FrameHeader, REFS_PER_FRAME, SequenceHeader};
+use pieria_headers::av1::{FrameHeader, NUM_REF_FRAMES, REFS_PER_FRAME, SequenceHeader};
 
 use super::Step;
 
@@ -85,6 +85,9 @@ pub struct Job {
     pub names: Option<[u8; REFS_PER_FRAME]>,
     /// Each slot of [`Job::names`] once, with what it holds; none is [`Job::slot`].
     pub references: Vec<SlotReference>,
+    /// The slot of the frame each of AV1's eight reference slots holds before this frame, none
+    /// where one holds nothing: what NVDEC's `ref_frame_map` takes, all eight of them.
+    pub pictures: [Option<u8>; NUM_REF_FRAMES],
     /// Its OBUs, from its frame header OBU or frame OBU (at offset 0, Vulkan's
     /// `frameHeaderOffset`) to its last tile's last byte.
     pub bitstream: Vec<u8>,
