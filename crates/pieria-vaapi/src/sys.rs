@@ -25,7 +25,10 @@ use crate::ffi::{self, ConfigAttrib};
 use crate::nodes::Node;
 use crate::query::{MAX_ENTRYPOINTS, MAX_PROFILES, MAX_VENDOR};
 
+mod encode;
 mod load;
+
+pub(crate) use encode::{EncodeSession, EncodeSetup};
 
 /// The most profiles or entrypoints a driver may say it lists before Pieria refuses to make room
 /// for them: several times what libva names.
@@ -92,7 +95,7 @@ impl Display {
     }
 
     /// The driver's description of itself, at most [`MAX_VENDOR`] bytes of it.
-    fn vendor(&self) -> Option<String> {
+    pub(crate) fn vendor(&self) -> Option<String> {
         // SAFETY: an initialised display; libva returns a pointer to a string it owns, NUL
         // terminated, or null.
         let text: *const c_char = unsafe { (self.f.query_vendor_string)(self.handle) };

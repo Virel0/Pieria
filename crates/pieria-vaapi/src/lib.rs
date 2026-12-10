@@ -17,6 +17,7 @@
 #![deny(unsafe_code)]
 
 mod driver;
+pub mod encode;
 #[allow(
     dead_code,
     reason = "the declarations mirror libva's: constants are there to name its values"

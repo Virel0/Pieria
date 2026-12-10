@@ -148,3 +148,54 @@ fn says_why_when_no_gpu_can_encode() {
     std::fs::remove_dir_all(&dir).unwrap();
     assert_eq!(result.map_err(|f| f.code), Err(4));
 }
+
+#[test]
+fn chooses_the_interface() {
+    assert_eq!(parsed(BASE).unwrap().api, Api::Vulkan);
+    assert_eq!(
+        parsed(&format!("{BASE} --api vaapi")).unwrap().api,
+        Api::Vaapi
+    );
+    assert_eq!(
+        parsed(&format!("{BASE} --api vaapi --api vulkan"))
+            .unwrap()
+            .api,
+        Api::Vulkan
+    );
+    assert_eq!(parsed(&format!("{BASE} --api nvenc")), None);
+}
+
+#[test]
+fn gives_each_vaapi_failure_its_exit_status() {
+    use pieria_vaapi::encode::EncodeError as Va;
+    let code = |e: Va| vaapi::failure(e).code;
+    assert_eq!(code(Va::NoLibrary), 4);
+    assert_eq!(code(Va::Unsupported("no".to_owned())), 4);
+    assert_eq!(code(Va::Invalid("odd")), 2);
+    assert_eq!(code(Va::Input(io::ErrorKind::NotFound)), 3);
+    assert_eq!(code(Va::Input(io::ErrorKind::UnexpectedEof)), 5);
+    assert_eq!(code(Va::Write(io::ErrorKind::StorageFull)), 1);
+    assert_eq!(code(Va::Va("vaEndPicture", 0x18)), 5);
+    assert_eq!(code(Va::Output("bad")), 5);
+    assert_eq!(code(Va::Driver("odd")), 5);
+}
+
+#[test]
+fn says_why_when_no_gpu_can_encode_through_vaapi() {
+    // Without libva or a render node (CI) the command stops with status 4; with a driver that
+    // encodes H.264 a picture this large is still refused with 4.
+    let dir = std::env::temp_dir().join(format!("pieria-vaapi-encode-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let input = dir.join("in.nv12");
+    std::fs::write(&input, [0u8; 64]).unwrap();
+    let mut command = vec![
+        input.into_os_string(),
+        dir.join("out.h264").into_os_string(),
+    ];
+    command.extend(args(
+        "--width 16384 --height 16384 --fps 25 --codec h264 --api vaapi",
+    ));
+    let result = run(&command);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(result.map_err(|f| f.code), Err(4));
+}

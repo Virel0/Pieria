@@ -14,7 +14,7 @@ mod nv12;
 
 pub use annex_b::{ParameterSets, Segment, check_picture, parameter_sets};
 pub use error::EncodeError;
-pub use h264::{LEVELS, Level, Picture, picture};
+pub use h264::{LEVELS, Level, Picture, level, log2_at_least, picture};
 pub use nv12::pad_nv12;
 
 /// What the caller asks of an encoder.

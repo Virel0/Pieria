@@ -1,8 +1,8 @@
 //! `pieria gpu-encode IN OUT --width W --height H --fps N/D --codec h264 [--qp N | --bitrate B
 //! [--rate-control cbr|vbr]] [--quality-level L] [--device N] [--gop N] [--pixel-format
-//! nv12|yuv420p]`: encodes raw pictures to H.264 on a GPU through Vulkan Video, a segment of
-//! `--gop` pictures at a time, each starting with an IDR picture, and prints a summary as one
-//! line of JSON.
+//! nv12|yuv420p] [--api vulkan|vaapi]`: encodes raw pictures to H.264 on a GPU through Vulkan
+//! Video, or through VA-API with `--api vaapi`, a segment of `--gop` pictures at a time, each
+//! starting with an IDR picture, and prints a summary as one line of JSON.
 //!
 //! The input is raw 8-bit 4:2:0 pictures one after another: NV12 (the default) or yuv420p,
 //! which is converted to NV12 on the CPU. The output is an H.264 Annex B byte stream. Without
@@ -10,6 +10,10 @@
 //! with a `k` or `M` suffix) uses VBR unless `--rate-control cbr` says otherwise. `--gop`
 //! defaults to two seconds of pictures, `--quality-level` to 0 (the driver's default) and the
 //! device to the first that can encode the settings. Exit status 4 means no GPU here can.
+//!
+//! Through VA-API, `--device` numbers the render nodes as `pieria gpu` lists them, and
+//! `--quality-level` runs from 1 (the driver's best) to the number of levels the driver offers,
+//! 0 leaving it to the driver.
 
 use std::ffi::OsString;
 use std::fs::File;
@@ -18,10 +22,12 @@ use std::time::{Duration, Instant};
 
 use pieria_core::Limits;
 use pieria_gpu::Gpu;
-use pieria_gpu::encode::{EncodeError, RateControl, Settings};
+use pieria_gpu::encode::{EncodeError, RateControl, SegmentStats, Settings};
 use serde::Serialize;
 
 use crate::{Failure, USAGE, open, print_json};
+
+mod vaapi;
 
 /// The QP used when neither `--qp` nor `--bitrate` is given.
 const DEFAULT_QP: u8 = 23;
@@ -34,11 +40,22 @@ pub(crate) struct Options {
     pub(crate) settings: Settings,
     pub(crate) device: Option<usize>,
     pub(crate) yuv420p: bool,
+    pub(crate) api: Api,
+}
+
+/// The interface `--api` names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Api {
+    /// Vulkan Video, the default.
+    Vulkan,
+    /// VA-API, on AMD and Intel GPUs.
+    Vaapi,
 }
 
 /// The summary printed when the encode is done.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct Summary {
+    pub(crate) api: &'static str,
     pub(crate) device: String,
     pub(crate) codec: &'static str,
     pub(crate) width: u32,
@@ -47,7 +64,12 @@ pub(crate) struct Summary {
     pub(crate) coded_height: u32,
     pub(crate) fps: String,
     pub(crate) level: String,
-    pub(crate) tuning: &'static str,
+    /// The Vulkan driver's tuning mode; none through VA-API.
+    pub(crate) tuning: Option<&'static str>,
+    /// Through VA-API: who wrote the parameter sets and slice headers, `pieria` or `driver`.
+    pub(crate) headers: Option<&'static str>,
+    /// Through VA-API: whether the driver encodes through its low-power entrypoint.
+    pub(crate) low_power: Option<bool>,
     pub(crate) quality_level: u32,
     pub(crate) rate_control: &'static str,
     pub(crate) qp: Option<u8>,
@@ -91,6 +113,7 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
     let mut device = None;
     let mut gop = None;
     let mut yuv420p = false;
+    let mut api = Api::Vulkan;
     for pair in flags.chunks(2) {
         let [flag, value] = pair else { return None };
         let value = value.to_str()?;
@@ -108,6 +131,8 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
             "--gop" => gop = Some(value.parse().ok()?),
             "--pixel-format" if value == "nv12" => yuv420p = false,
             "--pixel-format" if value == "yuv420p" => yuv420p = true,
+            "--api" if value == "vulkan" => api = Api::Vulkan,
+            "--api" if value == "vaapi" => api = Api::Vaapi,
             _ => return None,
         }
     }
@@ -134,6 +159,7 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
         },
         device,
         yuv420p,
+        api,
     })
 }
 
@@ -171,6 +197,9 @@ pub(crate) fn yuv420p_to_nv12(picture: &[u8], width: usize, height: usize, out: 
 
 /// Encodes the input as the options say.
 fn encode(options: &Options) -> Result<Summary, Failure> {
+    if options.api == Api::Vaapi {
+        return vaapi::encode(options);
+    }
     let started = Instant::now();
     let settings = &options.settings;
     let mut input = open(&options.input)?;
@@ -178,6 +207,74 @@ fn encode(options: &Options) -> Result<Summary, Failure> {
     let mut encoder = gpu
         .h264_encoder(options.device, settings)
         .map_err(failure)?;
+    let run = run_segments(options, &mut input, started, &mut |next, out| {
+        encoder.encode_segment(next, out).map_err(failure)
+    })?;
+    let plan = *encoder.plan();
+    let (_, overridden) = encoder.parameter_sets();
+    let (qp, bitrate) = rate(settings);
+    Ok(Summary {
+        api: "vulkan",
+        device: encoder.device_name().to_owned(),
+        codec: "h264",
+        width: settings.width,
+        height: settings.height,
+        coded_width: plan.coded_extent[0],
+        coded_height: plan.coded_extent[1],
+        fps: format!("{}/{}", settings.frame_rate[0], settings.frame_rate[1]),
+        level: format!("{}.{}", plan.level.idc / 10, plan.level.idc % 10),
+        tuning: Some(encoder.tuning()),
+        headers: None,
+        low_power: None,
+        quality_level: settings.quality_level,
+        rate_control: settings.rate_control.name(),
+        qp,
+        bitrate,
+        max_bitrate: bitrate.map(|_| plan.max_bitrate),
+        gop: settings.gop,
+        parameters_overridden: overridden,
+        segments: run.segments,
+        frames: run.frames,
+        bytes: run.bytes,
+        wall_seconds: started.elapsed().as_secs_f64(),
+        encode_seconds: run.encode_seconds,
+        setup_seconds: run.setup_seconds,
+    })
+}
+
+/// The constant QP, or the bitrate, the settings ask for.
+fn rate(settings: &Settings) -> (Option<u8>, Option<u64>) {
+    match settings.rate_control {
+        RateControl::ConstantQp(qp) => (Some(qp), None),
+        RateControl::Cbr(b) | RateControl::Vbr(b) => (None, Some(b)),
+    }
+}
+
+/// What encoding the segments came to.
+struct Run {
+    segments: u64,
+    frames: u64,
+    bytes: u64,
+    encode_seconds: f64,
+    setup_seconds: f64,
+}
+
+/// One segment's encode: the pictures `next` reads, written to `out`.
+type SegmentFn<'a> = dyn FnMut(
+        &mut dyn FnMut(&mut [u8]) -> io::Result<bool>,
+        &mut dyn Write,
+    ) -> Result<SegmentStats, Failure>
+    + 'a;
+
+/// Creates the output and encodes `input` into it a segment at a time with `segment`, until a
+/// segment comes up short; `started` is when the command began, for the setup time.
+fn run_segments(
+    options: &Options,
+    input: &mut impl Read,
+    started: Instant,
+    segment: &mut SegmentFn<'_>,
+) -> Result<Run, Failure> {
+    let settings = &options.settings;
     let output = File::create(&options.output)
         .map_err(|e| Failure::new(1, format!("can't create the output: {}", e.kind())))?;
     let mut output = Timed::new(BufWriter::new(output));
@@ -189,7 +286,7 @@ fn encode(options: &Options) -> Result<Summary, Failure> {
     let mut next = |picture: &mut [u8]| -> io::Result<bool> {
         let start = Instant::now();
         let target: &mut [u8] = if options.yuv420p { &mut raw } else { picture };
-        let complete = read_picture(&mut input, target)?;
+        let complete = read_picture(input, target)?;
         if complete && options.yuv420p {
             yuv420p_to_nv12(&raw, width, height, picture);
         }
@@ -199,9 +296,7 @@ fn encode(options: &Options) -> Result<Summary, Failure> {
     let (mut segments, mut frames, mut bytes) = (0u64, 0u64, 0u64);
     let encoding = Instant::now();
     loop {
-        let stats = encoder
-            .encode_segment(&mut next, &mut output)
-            .map_err(failure)?;
+        let stats = segment(&mut next, &mut output)?;
         if stats.pictures == 0 {
             break;
         }
@@ -219,33 +314,10 @@ fn encode(options: &Options) -> Result<Summary, Failure> {
     output
         .flush()
         .map_err(|e| Failure::new(1, format!("can't write the output: {}", e.kind())))?;
-    let plan = *encoder.plan();
-    let (_, overridden) = encoder.parameter_sets();
-    let (qp, bitrate) = match settings.rate_control {
-        RateControl::ConstantQp(qp) => (Some(qp), None),
-        RateControl::Cbr(b) | RateControl::Vbr(b) => (None, Some(b)),
-    };
-    Ok(Summary {
-        device: encoder.device_name().to_owned(),
-        codec: "h264",
-        width: settings.width,
-        height: settings.height,
-        coded_width: plan.coded_extent[0],
-        coded_height: plan.coded_extent[1],
-        fps: format!("{}/{}", settings.frame_rate[0], settings.frame_rate[1]),
-        level: format!("{}.{}", plan.level.idc / 10, plan.level.idc % 10),
-        tuning: encoder.tuning(),
-        quality_level: settings.quality_level,
-        rate_control: settings.rate_control.name(),
-        qp,
-        bitrate,
-        max_bitrate: bitrate.map(|_| plan.max_bitrate),
-        gop: settings.gop,
-        parameters_overridden: overridden,
+    Ok(Run {
         segments,
         frames,
         bytes,
-        wall_seconds: started.elapsed().as_secs_f64(),
         encode_seconds: encode_seconds.as_secs_f64(),
         setup_seconds: setup.as_secs_f64(),
     })

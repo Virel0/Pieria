@@ -85,6 +85,7 @@ const USAGE: &str = "usage: pieria probe FILE
        pieria gpu-encode IN OUT --width W --height H --fps N/D --codec h264
                          [--qp N | --bitrate B [--rate-control cbr|vbr]] [--quality-level L]
                          [--device N] [--gop N] [--pixel-format nv12|yuv420p]
+                         [--api vulkan|vaapi]
        pieria gpu-decode IN -o OUT [--device N] [--api auto|vulkan|nvdec]
        pieria nvenc-encode IN OUT --width W --height H --fps N[/D] --codec h264
                     [--qp N | --bitrate B [--rate-control cbr|vbr]] [--device N] [--gop N]
