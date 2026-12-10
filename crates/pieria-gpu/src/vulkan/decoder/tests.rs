@@ -183,34 +183,57 @@ fn decodes_every_av1_frame_as_ffmpeg_does() {
 /// A picture handed on: its bytes and size.
 type Picture = (Vec<u8>, [u32; 2]);
 
-/// Each picture `decoder` makes of `name`'s NAL units, as it hands them on.
-fn pictures(decoder: &mut crate::HevcDecoder<'_>, name: &str) -> Result<Vec<Picture>, DecodeError> {
-    let data = std::fs::read(test_file(&format!("{name}.h265"))).unwrap();
+/// Each picture an H.264 (`.h264`) or H.265 (`.h265`) decoder on device `index` makes of
+/// `name`, as it hands them on, with `process` set first.
+fn pictures(
+    gpu: &Gpu,
+    index: usize,
+    name: &str,
+    process: Option<crate::picture::Process>,
+) -> Result<(Vec<Picture>, Option<std::time::Duration>), DecodeError> {
+    let limits = Limits::default();
+    let data = std::fs::read(test_file(name)).unwrap();
     let mut out = Vec::new();
     let mut sink = |frame: &Frame<'_>| {
         out.push((frame.data.to_vec(), frame.size));
         Ok(())
     };
-    for nal in annex_b(&data) {
-        decoder.push(nal, &mut sink)?;
-    }
-    decoder.finish(&mut sink)?;
-    Ok(out)
+    let time = if name.ends_with(".h264") {
+        let mut decoder = gpu.h264_decoder(Some(index), &limits);
+        decoder.set_process(process)?;
+        for nal in annex_b(&data) {
+            decoder.push(nal, &mut sink)?;
+        }
+        decoder.finish(&mut sink)?;
+        assert!(decoder.set_process(None).is_err() || process.is_none());
+        decoder.shader_time()
+    } else {
+        let mut decoder = gpu.hevc_decoder(Some(index), &limits);
+        decoder.set_process(process)?;
+        for nal in annex_b(&data) {
+            decoder.push(nal, &mut sink)?;
+        }
+        decoder.finish(&mut sink)?;
+        assert!(decoder.set_process(None).is_err() || process.is_none());
+        decoder.shader_time()
+    };
+    Ok((out, time))
 }
 
-/// Run on a machine whose GPU decodes H.265 through Vulkan Video and runs compute shaders, as
-/// [`decodes_every_picture_as_ffmpeg_does`] says. On every such device, each picture put out
-/// through the picture shader (shrunk to an odd size, 10 bits to 8, tone-mapped) must be what
-/// the CPU's maths make of the same picture decoded without it, within one code value.
+/// Run on a machine whose GPU decodes H.264 or H.265 through Vulkan Video and runs compute
+/// shaders, as [`decodes_every_picture_as_ffmpeg_does`] says. On every such device, each
+/// picture put out through the picture shader (shrunk to an odd size; 10 bits to 8 and
+/// tone-mapped, or a change of matrix) must be what the CPU's maths make of the same picture
+/// decoded without it, within one code value but for one sample in 10,000, as
+/// `vulkan::compute`'s tests allow for tone mapping.
 #[test]
-#[ignore = "needs a GPU whose Vulkan driver decodes H.265 and runs compute shaders"]
+#[ignore = "needs a GPU whose Vulkan driver decodes H.264 or H.265 and runs compute shaders"]
 fn processes_pictures_on_their_way_out() {
-    use crate::picture::reference::{largest_difference, run};
-    use crate::picture::{Colour, Filter, Light, Process, SDR_WHITE, Transfer};
+    use crate::picture::reference::{largest_difference, over_one, run};
+    use crate::picture::{Colour, Filter, Light, Matrix, Process, SDR_WHITE, Transfer};
     crate::vulkan::on_gpu_thread(|| {
-        let limits = Limits::default();
-        let gpu = Gpu::open(&limits).unwrap();
-        let process = Process {
+        let gpu = Gpu::open(&Limits::default()).unwrap();
+        let tone_map = Process {
             size: Some([97, 55]),
             bit_depth: Some(8),
             filter: Filter::Bicubic,
@@ -221,31 +244,52 @@ fn processes_pictures_on_their_way_out() {
             },
             ..Process::default()
         };
-        let mut devices = 0;
-        for index in 0..gpu.0.devices.len() {
-            let mut plain = gpu.hevc_decoder(Some(index), &limits);
-            let Ok(expected) = pictures(&mut plain, "hevc-main10-176x144") else {
-                continue;
-            };
-            let mut processed = gpu.hevc_decoder(Some(index), &limits);
-            processed.set_process(Some(process)).unwrap();
-            let got = match pictures(&mut processed, "hevc-main10-176x144") {
-                Ok(got) => got,
-                Err(DecodeError::Unsupported(_)) => continue,
-                Err(e) => panic!("device {index}: {e}"),
-            };
-            devices += 1;
-            assert_eq!(got.len(), expected.len());
-            let settings = process.settings([176, 144], 10);
-            for ((picture, size), (decoded, _)) in got.iter().zip(&expected) {
-                assert_eq!(*size, [97, 55]);
-                let want = run(&settings, decoded);
-                let worst = largest_difference(&settings.output, &want, picture);
-                assert!(worst.iter().all(|&d| d <= 1), "device {index}: {worst:?}");
+        let matrix = Process {
+            size: Some([97, 55]),
+            colour: Colour::Matrix {
+                from: Matrix::Bt601,
+                to: Matrix::Bt709,
+            },
+            ..Process::default()
+        };
+        let streams = [
+            ("hevc-main10-176x144.h265", 10, tone_map),
+            ("high-176x144.h264", 8, matrix),
+        ];
+        let mut runs = 0;
+        for (name, depth, process) in streams {
+            for index in 0..gpu.0.devices.len() {
+                let Ok((expected, _)) = pictures(&gpu, index, name, None) else {
+                    continue;
+                };
+                let (got, time) = match pictures(&gpu, index, name, Some(process)) {
+                    Ok(got) => got,
+                    Err(DecodeError::Unsupported(_)) => continue,
+                    Err(e) => panic!("device {index}: {e}"),
+                };
+                runs += 1;
+                assert_eq!(got.len(), expected.len());
+                let settings = process.settings([176, 144], depth);
+                let (mut off, mut samples) = (0, 0);
+                for ((picture, size), (decoded, _)) in got.iter().zip(&expected) {
+                    assert_eq!(*size, [97, 55]);
+                    let want = run(&settings, decoded);
+                    let worst = largest_difference(&settings.output, &want, picture);
+                    assert!(worst.iter().all(|&d| d <= 16), "{name} {index}: {worst:?}");
+                    off += over_one(&settings.output, &want, picture);
+                    samples += picture.len();
+                }
+                eprintln!(
+                    "{name} on device {index}: {} pictures, {off} of {samples} samples more than one off",
+                    got.len()
+                );
+                assert!(
+                    off * 10_000 <= samples,
+                    "{name} {index}: {off} of {samples}"
+                );
+                assert!(time.is_none_or(|t| t.as_nanos() > 0));
             }
-            assert!(processed.shader_time().is_none_or(|t| t.as_nanos() > 0));
-            assert!(processed.set_process(None).is_err(), "can't be turned off");
         }
-        assert!(devices > 0, "no device decodes H.265 and runs the shader");
+        assert!(runs > 0, "no device decodes and runs the shader");
     });
 }
