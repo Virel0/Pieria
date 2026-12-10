@@ -293,3 +293,35 @@ fn processes_pictures_on_their_way_out() {
         assert!(runs > 0, "no device decodes and runs the shader");
     });
 }
+
+#[test]
+fn takes_new_processing_only_where_its_pictures_fit_the_readbacks() {
+    use super::process::fits;
+    use crate::picture::Process;
+    let first = Process {
+        size: Some([1280, 720]),
+        ..Process::default()
+    };
+    // Buffers sized for the first processing of a 1920x1088 8-bit stream.
+    let room = 1280 * 720 + 640 * 360 * 2;
+    assert!(fits(&first, [1920, 1088], 8, room));
+    let smaller = Process {
+        size: Some([640, 360]),
+        ..first
+    };
+    assert!(fits(&smaller, [1920, 1088], 8, room));
+    let larger = Process {
+        size: Some([1920, 1080]),
+        ..first
+    };
+    assert!(!fits(&larger, [1920, 1088], 8, room), "a larger size");
+    let deeper = Process {
+        bit_depth: Some(10),
+        ..first
+    };
+    assert!(!fits(&deeper, [1920, 1088], 8, room), "10 bits from 8");
+    assert!(
+        !fits(&Process::default(), [1920, 1088], 8, room),
+        "the whole picture"
+    );
+}

@@ -264,14 +264,29 @@ impl Session {
             self.hand_on_one(sink)?;
         }
         self.prepare_pipeline(&format)?;
+        // Everything that can fail is checked before the command buffer is begun, so a failure
+        // never leaves one recording.
+        let job = match self.processing {
+            Some(_) => Some(self.prepare_processed(slot, r)?),
+            None => None,
+        };
         let (index, buffer) = self.begin_commands(false)?;
         let [_, _, width, height] = format.crop;
-        let (size, bytes, query) = if self.processing.is_some() {
-            let (layout, query) = self.record_processed(buffer, slot, r)?;
-            (layout.size, layout.sample_bytes(), query)
-        } else {
-            super::coding::record_copy(self, buffer, slot, r, &format);
-            ([width, height], self.profile.sample_bytes(), None)
+        let (size, bytes, query) = match job {
+            Some(job) => {
+                if let Err(e) = self.record_processed(buffer, &job) {
+                    // SAFETY: a command buffer in the recording state with nothing recorded;
+                    // ending it leaves it executable, which the next begin resets.
+                    let _ = unsafe { self.device.end_command_buffer(buffer) };
+                    return Err(e);
+                }
+                let first = job.timestamps.map(|t| t.first);
+                (job.output.size, job.output.sample_bytes(), first)
+            }
+            None => {
+                super::coding::record_copy(self, buffer, slot, r, &format);
+                ([width, height], self.profile.sample_bytes(), None)
+            }
         };
         let done_at = self.submit(false, index, buffer)?;
         self.pending.push_back(Pending {

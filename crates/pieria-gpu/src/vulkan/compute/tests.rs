@@ -433,3 +433,31 @@ fn copies_in_only_after_the_last_dispatch_has_read_the_planes() {
         assert!(b.new_layout == ash::vk::ImageLayout::TRANSFER_DST_OPTIMAL);
     }
 }
+
+#[test]
+fn copies_a_decoded_picture_in_only_after_the_last_dispatch() {
+    let same = layout([16, 16], 10, false);
+    let pipeline = unmade(&Settings {
+        input: same,
+        output: same,
+        filter: Filter::Bicubic,
+        colour: Colour::Keep,
+    });
+    let source = super::record::Source {
+        image: ash::vk::Image::null(),
+        layer: 3,
+        layout: ash::vk::ImageLayout::VIDEO_DECODE_DPB_KHR,
+        offset: [0, 0],
+    };
+    let (before, after) = pipeline.picture_barriers(&source);
+    assert_eq!(before.len(), 3, "the source's layer and two planes");
+    assert_eq!(before[0].subresource_range.base_array_layer, 3);
+    for b in &before[1..] {
+        assert!(
+            b.src_stage_mask
+                .contains(ash::vk::PipelineStageFlags2::COMPUTE_SHADER),
+            "a write after the shader's reads waits for them"
+        );
+    }
+    assert!(after[0].new_layout == ash::vk::ImageLayout::VIDEO_DECODE_DPB_KHR);
+}

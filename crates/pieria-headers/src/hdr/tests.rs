@@ -103,3 +103,18 @@ fn reads_av1s_metadata_in_its_own_units() {
     );
     assert_eq!(av1_light(5, &[HDR_CLL as u8, 1]), HdrLight::default());
 }
+
+#[test]
+fn turns_av1s_chromaticities_into_sei_steps() {
+    // BT.2020's red, 0.708 0.292, and D65, 0.3127 0.3290, in AV1's 0.16 fixed point.
+    let fixed = |v: f64| ((v * 65_536.0).round() as u16).to_be_bytes();
+    let mut mdcv = vec![HDR_MDCV as u8];
+    for v in [0.708, 0.292, 0.170, 0.797, 0.131, 0.046, 0.3127, 0.3290] {
+        mdcv.extend(fixed(v));
+    }
+    mdcv.extend((1000u32 * 256).to_be_bytes());
+    mdcv.extend(82u32.to_be_bytes());
+    let m = av1_light(5, &mdcv).mastering.unwrap();
+    assert_eq!(m.primaries[0], [35_400, 14_600]);
+    assert_eq!(m.white, [15_635, 16_450]);
+}

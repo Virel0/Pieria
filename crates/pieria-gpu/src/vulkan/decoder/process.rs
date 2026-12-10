@@ -15,6 +15,28 @@ use crate::vulkan::compute::record::{Source, Timestamps};
 use crate::vulkan::compute::{Pipeline, padded_bytes};
 use crate::vulkan::{MAX_QUEUE_FAMILIES, two_calls};
 
+/// One picture's way through the pipeline, checked: where it comes from, the readback buffer it
+/// goes to, its timestamps, and the layout put out.
+#[derive(Clone, Copy)]
+pub(super) struct Processed {
+    source: Source,
+    target: vk::Buffer,
+    pub(super) timestamps: Option<Timestamps>,
+    pub(super) output: Layout,
+}
+
+/// The bytes the largest picture `process` puts out takes in a readback buffer, for pictures
+/// of up to `extent` at `bit_depth`.
+fn largest_output(process: &Process, extent: [u32; 2], bit_depth: u8) -> u64 {
+    padded_bytes(&process.settings(extent, bit_depth).output)
+}
+
+/// Whether readback buffers of `room` bytes hold what `process` puts out for pictures of up to
+/// `extent` at `bit_depth`.
+pub(super) fn fits(process: &Process, extent: [u32; 2], bit_depth: u8, room: u64) -> bool {
+    largest_output(process, extent, bit_depth) <= room
+}
+
 /// What a session processes its pictures with.
 pub(crate) struct Processing {
     pub(super) process: Process,
@@ -47,8 +69,7 @@ impl Processing {
     /// The largest picture the shader puts out for pictures of up to `extent` at `bit_depth`,
     /// as a readback buffer must hold it.
     pub(super) fn largest_output(&self, extent: [u32; 2], bit_depth: u8) -> u64 {
-        let settings = self.process.settings(extent, bit_depth);
-        padded_bytes(&settings.output)
+        largest_output(&self.process, extent, bit_depth)
     }
 
     /// Destroys the pipeline and the query pool.
@@ -120,15 +141,20 @@ impl Session {
         Ok(())
     }
 
-    /// Records copying the picture in `slot` into the pipeline, running the shader and copying
-    /// its output into readback buffer `readback`, with timestamps in that buffer's queries.
-    /// Gives the output's layout and the first query, if timed.
-    pub(super) fn record_processed(
+    /// Whether the session's readback buffers hold what `process` puts out for its pictures,
+    /// so it may replace the processing the session was opened with.
+    pub(super) fn takes(&self, process: &Process) -> bool {
+        let room = self.readbacks.iter().map(|r| r.size).min().unwrap_or(0);
+        fits(process, self.caps.extent, self.format.bit_depth, room)
+    }
+
+    /// Everything copying the picture in `slot` through the pipeline into readback buffer
+    /// `readback` needs, checked before a command buffer is begun for it.
+    pub(super) fn prepare_processed(
         &self,
-        commands: vk::CommandBuffer,
         slot: u8,
         readback: usize,
-    ) -> Result<(Layout, Option<u32>), DecodeError> {
+    ) -> Result<Processed, DecodeError> {
         let processing = self
             .processing
             .as_ref()
@@ -156,20 +182,38 @@ impl Session {
             None => (self.dpb, vk::ImageLayout::VIDEO_DECODE_DPB_KHR),
         };
         let [x, y, _, _] = format.crop;
-        let source = Source {
-            image,
-            layer: u32::from(slot),
-            layout,
-            offset: [x, y],
-        };
         let first = u32::try_from(readback * 2).unwrap_or(0);
-        let timestamps = processing
-            .timestamps
-            .map(|(pool, _, _)| Timestamps { pool, first });
-        pipeline.record_from_picture(&self.device, commands, &source);
-        pipeline.record_run(&self.device, commands, timestamps);
-        pipeline.record_download(&self.device, commands, target.buffer);
-        Ok((output, timestamps.map(|t| t.first)))
+        Ok(Processed {
+            source: Source {
+                image,
+                layer: u32::from(slot),
+                layout,
+                offset: [x, y],
+            },
+            target: target.buffer,
+            timestamps: processing
+                .timestamps
+                .map(|(pool, _, _)| Timestamps { pool, first }),
+            output,
+        })
+    }
+
+    /// Records `job`'s copy in, the shader and the copy out into `commands`. Fails only where
+    /// the pipeline [`Session::prepare_processed`] found is gone, recording nothing.
+    pub(super) fn record_processed(
+        &self,
+        commands: vk::CommandBuffer,
+        job: &Processed,
+    ) -> Result<(), DecodeError> {
+        let pipeline = self
+            .processing
+            .as_ref()
+            .and_then(|p| p.pipeline.as_ref())
+            .ok_or(DecodeError::Internal("no pipeline"))?;
+        pipeline.record_from_picture(&self.device, commands, &job.source);
+        pipeline.record_run(&self.device, commands, job.timestamps);
+        pipeline.record_download(&self.device, commands, job.target);
+        Ok(())
     }
 
     /// Adds the shader's time for a picture, from its two timestamps at `first`, once its copy

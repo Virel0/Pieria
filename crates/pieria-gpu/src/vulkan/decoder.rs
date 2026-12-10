@@ -216,12 +216,24 @@ impl<'v, F: FrontEnd> Decoder<'v, F> {
 
     /// Has pictures go through the picture shader as `process` says on their way out, or not
     /// with `None`. A session opened without one can't take one later: it must be given before
-    /// the first picture, and may change afterwards.
+    /// the first picture. It may change afterwards, but not to one whose pictures are larger
+    /// than the session's readback buffers, sized for the first, hold.
     pub(crate) fn set_process(&mut self, process: Option<Process>) -> Result<(), DecodeError> {
         if let Some(session) = self.session.as_mut() {
-            match (session.processing.as_mut(), process) {
-                (Some(processing), Some(p)) => processing.process = p,
-                (None, None) => {}
+            match (session.processing.is_some(), process) {
+                (true, Some(p)) if !session.takes(&p) => {
+                    return Err(DecodeError::Unsupported(
+                        "processing that puts out larger pictures than the session's buffers \
+                         hold can't be given once pictures are decoded: give the largest first"
+                            .to_owned(),
+                    ));
+                }
+                (true, Some(p)) => {
+                    if let Some(processing) = session.processing.as_mut() {
+                        processing.process = p;
+                    }
+                }
+                (false, None) => {}
                 _ => {
                     return Err(DecodeError::Unsupported(
                         "processing can't be turned on or off once pictures are decoded".to_owned(),

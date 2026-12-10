@@ -2,7 +2,8 @@
 //! content light level, as H.264's and H.265's SEI messages carry them (payload types 137 and
 //! 144; H.265 annex D.2.28 and D.2.35, H.264 annex D.1.29 and D.1.31) and AV1's metadata OBUs
 //! (`METADATA_TYPE_HDR_MDCV` and `METADATA_TYPE_HDR_CLL`, 5.8.4 and 5.8.5). Luminances are
-//! given here in H.265's units, 0.0001 cd/m2, whichever stream they came from.
+//! given here in H.265's units, 0.0001 cd/m2, and chromaticities in its steps of 0.00002,
+//! whichever stream they came from.
 
 use crate::nal::rbsp;
 
@@ -18,9 +19,9 @@ const HDR_MDCV: u64 = 2;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Mastering {
     /// The x and y chromaticities of its three primaries, in steps of 0.00002 (G, B, R in
-    /// SEI messages; R, G, B in AV1's), as coded.
+    /// SEI messages; R, G, B in AV1's, whose 0.16 fixed point is turned into these steps).
     pub primaries: [[u16; 2]; 3],
-    /// The x and y chromaticities of its white, in steps of 0.00002.
+    /// The x and y chromaticities of its white, in steps of 0.00002 likewise.
     pub white: [u16; 2],
     /// Its peak luminance, in 0.0001 cd/m2.
     pub max_luminance: u64,
@@ -126,9 +127,16 @@ fn sei_number(data: &[u8]) -> Option<(u64, &[u8])> {
     None
 }
 
+/// An AV1 chromaticity, in 0.16 fixed point (1/65,536), in SEI messages' steps of 0.00002
+/// (1/50,000), to the nearest.
+fn chromaticity_steps(value: u16) -> u16 {
+    u16::try_from((u32::from(value) * 50_000 + 32_768) / 65_536).unwrap_or(u16::MAX)
+}
+
 /// The HDR light an AV1 OBU gives, if it is a metadata OBU of an HDR type: `payload` is what
 /// follows its header and size. AV1 codes the mastering display's peak in 1/256 cd/m2 and its
-/// black in 1/16384; both are turned into 0.0001 cd/m2, rounding down.
+/// black in 1/16384, both turned into 0.0001 cd/m2, rounding down, and its chromaticities in
+/// 0.16 fixed point, turned into steps of 0.00002, to the nearest.
 pub fn av1_light(obu_type: u8, payload: &[u8]) -> HdrLight {
     let mut light = HdrLight::default();
     if obu_type != OBU_METADATA {
@@ -145,6 +153,11 @@ pub fn av1_light(obu_type: u8, payload: &[u8]) -> HdrLight {
                     u64::from(max) * 10_000 / 256,
                     u64::from(min) * 10_000 / 16_384,
                 )
+            })
+            .map(|m| Mastering {
+                primaries: m.primaries.map(|xy| xy.map(chromaticity_steps)),
+                white: m.white.map(chromaticity_steps),
+                ..m
             });
         }
         _ => {}

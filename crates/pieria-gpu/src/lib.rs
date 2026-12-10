@@ -216,7 +216,8 @@ macro_rules! decoder_methods {
             /// says before it's handed on, without leaving the GPU in between, or not with
             /// `None`. Give it before the first picture, as the session is opened for it; it may
             /// change later (as the stream's HDR metadata arrives, say), but not be turned on or
-            /// off.
+            /// off, nor grow its pictures past what the session's buffers, sized for the first
+            /// processing given, hold.
             pub fn set_process(
                 &mut self,
                 process: Option<picture::Process>,

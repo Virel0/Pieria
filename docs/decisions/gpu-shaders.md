@@ -119,7 +119,10 @@ added to Pieria's build: no shader compiler, no build script, no new crate.
   made large enough for the largest output. A pipeline is made when the first picture comes out
   and made again, once the GPU is idle, when a picture's size or depth or the processing asked
   for changes (an AV1 frame of another size, HDR metadata that arrives late). Processing can't
-  be turned on or off once pictures are decoded, as the session's queues were chosen for it.
+  be turned on or off once pictures are decoded, as the session's queues were chosen for it,
+  nor changed to one whose pictures outgrow the readback buffers sized for the first: the
+  decoder refuses such a change rather than reallocate under pictures in flight. Every check
+  that can fail is made before a picture's command buffer is begun.
   Encoders take NV12 from the host for now, so the processed picture is read back once, as an
   unprocessed one was.
 - **What the stream says, for the command line:** `pieria gpu-decode` reads the stream's
@@ -127,8 +130,9 @@ added to Pieria's build: no shader compiler, no build script, no new crate.
   sequence header, and its light from SEI messages (mastering display colour volume, payload
   137; content light level, 144) or AV1 metadata OBUs (`METADATA_TYPE_HDR_MDCV`,
   `METADATA_TYPE_HDR_CLL`) as the units go by (`pieria_headers::hdr`, fuzzed through the
-  `headers` target). AV1 codes the mastering display's peak in 1/256 cd/m2 and its black in
-  1/16384, H.264 and H.265 both in 0.0001 cd/m2; all are kept in the latter. `--tonemap` on a
+  `headers` target). AV1 codes the mastering display's peak in 1/256 cd/m2, its black in
+  1/16384 and its chromaticities in 0.16 fixed point; H.264 and H.265 code luminances in
+  0.0001 cd/m2 and chromaticities in steps of 0.00002. All are kept in the latter's units. `--tonemap` on a
   stream whose transfer isn't PQ or HLG is refused with exit status 4. `--matrix` on a stream
   that doesn't name its matrix takes BT.601 for pictures up to 576 rows and BT.709 above, as SD
   and HD video are made. Tone-mapped pictures are put out narrow range with type 0 chroma

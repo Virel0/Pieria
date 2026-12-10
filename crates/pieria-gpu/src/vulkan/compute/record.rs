@@ -20,6 +20,7 @@ pub(crate) struct Timestamps {
 
 /// A decoded picture to copy in: one layer of an NV12 or P010 image, in `layout`, cropped
 /// from `offset` (even, as the decoders' crops are) to the plan's input size.
+#[derive(Clone, Copy)]
 pub(crate) struct Source {
     pub(crate) image: vk::Image,
     pub(crate) layer: u32,
@@ -119,14 +120,15 @@ impl Pipeline {
         }
     }
 
-    /// Records copying a decoded picture's two planes into the input planes. The source image
-    /// must allow transfer reads, be shared with or owned by this queue's family, and hold the
-    /// crop; it is left in its layout.
-    pub(crate) fn record_from_picture(
+    /// The barriers around copying `source` in: the source's layer to TRANSFER_SRC_OPTIMAL and
+    /// the input planes ready for the copy ([`Pipeline::inputs_to_copy`], after the last
+    /// dispatch's reads) before; the source's layer back to its layout after.
+    pub(super) fn picture_barriers(
         &self,
-        device: &ash::Device,
-        commands: vk::CommandBuffer,
         source: &Source,
+    ) -> (
+        Vec<vk::ImageMemoryBarrier2<'static>>,
+        [vk::ImageMemoryBarrier2<'static>; 1],
     ) {
         let range = vk::ImageSubresourceRange {
             base_array_layer: source.layer,
@@ -143,20 +145,26 @@ impl Pipeline {
             (Stage::ALL_COMMANDS, Access::NONE),
             (Stage::COPY, Access::TRANSFER_READ),
         )];
-        before.extend(self.inputs().iter().map(|p| {
-            barrier(
-                p.image,
-                (ImageLayout::UNDEFINED, ImageLayout::TRANSFER_DST_OPTIMAL),
-                (Stage::NONE, Access::NONE),
-                (Stage::COPY, Access::TRANSFER_WRITE),
-            )
-        }));
+        before.extend(self.inputs_to_copy());
         let after = [picture(
             ImageLayout::TRANSFER_SRC_OPTIMAL,
             source.layout,
             (Stage::COPY, Access::NONE),
             (Stage::ALL_COMMANDS, Access::NONE),
         )];
+        (before, after)
+    }
+
+    /// Records copying a decoded picture's two planes into the input planes. The source image
+    /// must allow transfer reads, be shared with or owned by this queue's family, and hold the
+    /// crop; it is left in its layout.
+    pub(crate) fn record_from_picture(
+        &self,
+        device: &ash::Device,
+        commands: vk::CommandBuffer,
+        source: &Source,
+    ) {
+        let (before, after) = self.picture_barriers(source);
         let [x, y] = source.offset;
         let planes = [
             (vk::ImageAspectFlags::PLANE_0, [x, y]),
