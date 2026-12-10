@@ -305,7 +305,7 @@ pub(crate) fn convert(colour: &Colour, y: f64, c: [f64; 2]) -> [f64; 3] {
             target,
         } => {
             let [black, white] = match transfer {
-                Transfer::Pq => light.range(),
+                Transfer::Pq => light.range(target),
                 Transfer::Hlg => [0.0, ASSUMED_PEAK],
             };
             let eetf = Eetf::new(black, white, 0.0, target);

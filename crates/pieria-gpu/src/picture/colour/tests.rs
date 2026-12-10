@@ -82,29 +82,33 @@ fn turns_bt2020_into_bt709_as_bt2087_does() {
 #[test]
 fn takes_the_range_from_what_the_stream_says() {
     let none = Light::default();
-    assert_eq!(none.range(), [0.0, 1000.0]);
+    assert_eq!(none.range(SDR_WHITE), [0.0, 1000.0]);
     let master = Light {
         mastering_peak: Some(4000.0),
         mastering_black: Some(0.005),
         max_cll: None,
     };
-    assert_eq!(master.range(), [0.005, 4000.0]);
+    assert_eq!(master.range(SDR_WHITE), [0.005, 4000.0]);
     let cll = Light {
         max_cll: Some(700.0),
         ..master
     };
-    assert_eq!(cll.range(), [0.005, 700.0]);
+    assert_eq!(cll.range(SDR_WHITE), [0.005, 700.0]);
     let past = Light {
         max_cll: Some(9000.0),
         ..master
     };
-    assert_eq!(past.range(), [0.005, 4000.0], "no brighter than the master");
+    assert_eq!(
+        past.range(SDR_WHITE),
+        [0.005, 4000.0],
+        "no brighter than the master"
+    );
     let nonsense = Light {
         mastering_peak: Some(0.0),
         mastering_black: Some(50_000.0),
         max_cll: Some(65_535.0),
     };
-    assert_eq!(nonsense.range(), [0.0, 1000.0]);
+    assert_eq!(nonsense.range(SDR_WHITE), [0.0, 1000.0]);
 }
 
 #[test]
@@ -116,4 +120,42 @@ fn names_h273s_code_points() {
     assert_eq!(Transfer::from_h273(16), Some(Transfer::Pq));
     assert_eq!(Transfer::from_h273(18), Some(Transfer::Hlg));
     assert_eq!(Transfer::from_h273(1), None);
+}
+
+#[test]
+fn ignores_a_black_or_maxcll_no_hdr_display_has() {
+    // An SEI message's 200 to 1,000 cd/m2 (2,000,000 and 10,000,000 in its units): a black
+    // past ST 2086's range, and past SDR white, is taken as 0.
+    let bright_black = Light {
+        mastering_peak: Some(1000.0),
+        mastering_black: Some(200.0),
+        max_cll: None,
+    };
+    assert_eq!(bright_black.range(SDR_WHITE), [0.0, 1000.0]);
+    let [black, white] = bright_black.range(SDR_WHITE);
+    let eetf = Eetf::new(black, white, 0.0, SDR_WHITE);
+    assert!(eetf.max_lum > 0.0 && eetf.knee > 0.0, "{eetf:?}");
+    let six = Light {
+        mastering_black: Some(6.0),
+        ..bright_black
+    };
+    assert_eq!(six.range(SDR_WHITE)[0], 0.0, "past 5 cd/m2");
+    let five = Light {
+        mastering_black: Some(5.0),
+        ..bright_black
+    };
+    assert_eq!(five.range(SDR_WHITE)[0], 5.0);
+    assert_eq!(five.range(4.0)[0], 0.0, "at or past the target's white");
+    // A MaxCLL below SDR white falls back to the mastering display, then to the default.
+    let dim = Light {
+        max_cll: Some(50.0),
+        ..bright_black
+    };
+    assert_eq!(dim.range(SDR_WHITE)[1], 1000.0);
+    let alone = Light {
+        max_cll: Some(50.0),
+        ..Light::default()
+    };
+    assert_eq!(alone.range(SDR_WHITE)[1], ASSUMED_PEAK);
+    assert_eq!(alone.range(40.0)[1], 50.0, "past a dimmer target's white");
 }

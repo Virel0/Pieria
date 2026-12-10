@@ -83,9 +83,13 @@ added to Pieria's build: no shader compiler, no build script, no new crate.
   5. SDR signal: the inverse of BT.1886's EOTF with a black of 0 (a gamma of 1 / 2.4), as the
      result is display light, then BT.709's matrix.
 
-  The mastering display's white is the stream's `MaxCLL` where it gives one (no brighter than
-  its mastering display), else the mastering display's peak, else 1,000 cd/m2; its black is
-  the mastering display's minimum, else 0. Values no display has are ignored. BT.2390 allows
+  The mastering display's white is the stream's `MaxCLL` where it gives one from the SDR
+  display's white up (no brighter than its mastering display), else the mastering display's
+  peak, else 1,000 cd/m2; its black is the mastering display's minimum where that is at most
+  5 cd/m2 (ST 2086's range, which H.265's D.3.28 keeps to) and below both whites, else 0. A
+  `MaxCLL` below SDR white would say HDR content never gets brighter than SDR, which no HDR
+  master means, and a black at or above the SDR display's white makes BT.2390's maxLum
+  negative and every picture black, so both are taken as unsaid. BT.2390 allows
   10,000 cd/m2 where nothing is known, but most HDR10 content is mastered at 1,000 and treating
   it as 10,000 would darken all of it. HLG has no such metadata; its display is BT.2100's
   1,000 cd/m2 reference. The SDR display's white is 100 cd/m2 unless asked otherwise, so HDR's

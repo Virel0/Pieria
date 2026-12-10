@@ -377,3 +377,22 @@ fn brings_colours_past_bt709_into_its_gamut() {
     }
     assert!(g > r && g > b, "still green: {green:?}");
 }
+
+#[test]
+fn a_mastering_black_past_sdr_white_doesnt_put_out_black() {
+    // An SEI message's mastering display of 200 to 1,000 cd/m2.
+    let hdr = layout([4, 4], 10, false);
+    let sdr = layout([4, 4], 8, false);
+    let light = Light {
+        mastering_peak: Some(1000.0),
+        mastering_black: Some(200.0),
+        max_cll: None,
+    };
+    let s = Settings {
+        colour: tone_map(Transfer::Pq, light),
+        ..settings(hdr, sdr)
+    };
+    let code = (super::colour::pq_inverse(0.1) * 876.0 + 64.0).round() as u16;
+    let white = colour_of(&sdr, &run(&s, &flat(&hdr, [code, 512, 512])));
+    assert_eq!(white, [235, 128, 128]);
+}

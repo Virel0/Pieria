@@ -148,25 +148,33 @@ impl Eetf {
 }
 
 impl Light {
-    /// The mastering display's black and white to tone-map from, in cd/m2: `MaxCLL` where the
-    /// stream gives it (no brighter than its mastering display), else the mastering display's
-    /// peak, else [`ASSUMED_PEAK`]; the mastering display's black, else 0. Values no display
-    /// has (a white past 10,000 cd/m2 or below 1, a black at or above the white) are ignored.
-    pub fn range(&self) -> [f64; 2] {
+    /// The mastering display's black and white to tone-map from to an SDR display whose white
+    /// is `target` cd/m2. The white is the stream's `MaxCLL` where it gives one from the
+    /// target's white to 10,000 cd/m2 (no brighter than its mastering display), else the
+    /// mastering display's peak where it is from 1 to 10,000 cd/m2, else [`ASSUMED_PEAK`]. The
+    /// black is the mastering display's where it is at most [`MAX_BLACK`] and below both whites,
+    /// else 0. A `MaxCLL` below SDR white says the content never gets brighter than SDR, which
+    /// a stream mastered for HDR doesn't mean; a black at or above the target's white would
+    /// make BT.2390's maxLum negative and put every picture out black.
+    pub fn range(&self, target: f64) -> [f64; 2] {
         let usable = |l: &f64| (1.0..=10_000.0).contains(l);
         let peak = self.mastering_peak.filter(usable);
         let cll = self
             .max_cll
-            .filter(usable)
+            .filter(|c| (target..=10_000.0).contains(c))
             .map(|c| peak.map_or(c, |p| c.min(p)));
         let white = cll.or(peak).unwrap_or(ASSUMED_PEAK);
         let black = self
             .mastering_black
-            .filter(|b| (0.0..white).contains(b))
+            .filter(|&b| (0.0..=MAX_BLACK).contains(&b) && b < white && b < target)
             .unwrap_or(0.0);
         [black, white]
     }
 }
+
+/// The darkest black a mastering display may have, in cd/m2: ST 2086's range, which H.265's
+/// `min_display_mastering_luminance` (D.3.28) keeps to, up to 50,000 in units of 0.0001.
+pub const MAX_BLACK: f64 = 5.0;
 
 /// CIE 1931 xy chromaticities of red, green, blue and white.
 type Primaries = [[f64; 2]; 4];
@@ -244,7 +252,7 @@ pub(crate) fn constants(colour: &Colour) -> Vec<u32> {
             target,
         } => {
             let [black, white] = match transfer {
-                Transfer::Pq => light.range(),
+                Transfer::Pq => light.range(target),
                 Transfer::Hlg => [0.0, ASSUMED_PEAK],
             };
             let mode = if transfer == Transfer::Pq { 2 } else { 3 };
