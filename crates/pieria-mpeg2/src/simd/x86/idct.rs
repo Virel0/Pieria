@@ -7,11 +7,10 @@
 
 use std::arch::x86_64::{
     __m128, __m128i, _MM_FROUND_NO_EXC, _MM_FROUND_TO_NEAREST_INT, _mm_add_ps, _mm_adds_epi16,
-    _mm_and_ps, _mm_castps_si128, _mm_castsi128_ps, _mm_cmpge_ps, _mm_cvtepi32_ps,
-    _mm_cvtepu8_epi16, _mm_cvtps_epi32, _mm_cvtsi64_si128, _mm_cvtsi128_si64, _mm_max_ps,
-    _mm_movemask_ps, _mm_mul_ps, _mm_packs_epi32, _mm_packus_epi16, _mm_round_ps, _mm_set1_epi16,
-    _mm_set1_epi32, _mm_set1_ps, _mm_setr_epi32, _mm_setr_ps, _mm_setzero_ps, _mm_shuffle_ps,
-    _mm_sub_epi32, _mm_sub_ps,
+    _mm_and_ps, _mm_castsi128_ps, _mm_cmpge_ps, _mm_cvtepi32_ps, _mm_cvtepu8_epi16,
+    _mm_cvtps_epi32, _mm_cvtsi64_si128, _mm_cvtsi128_si64, _mm_max_ps, _mm_movemask_ps, _mm_mul_ps,
+    _mm_packs_epi32, _mm_packus_epi16, _mm_round_ps, _mm_set1_epi16, _mm_set1_epi32, _mm_set1_ps,
+    _mm_setr_epi32, _mm_setr_ps, _mm_setzero_ps, _mm_shuffle_ps, _mm_sub_ps,
 };
 
 use crate::block::Block;

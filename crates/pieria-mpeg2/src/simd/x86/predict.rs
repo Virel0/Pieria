@@ -3,9 +3,9 @@
 //! of four in 16 bits.
 
 use std::arch::x86_64::{
-    __m128i, _mm_add_epi16, _mm_avg_epu8, _mm_cvtepu8_epi16, _mm_cvtsi64_si128, _mm_cvtsi128_si64,
-    _mm_extract_epi64, _mm_loadl_epi64, _mm_loadu_si128, _mm_packus_epi16, _mm_set1_epi16,
-    _mm_setzero_si128, _mm_srli_epi16, _mm_unpackhi_epi8, _mm_unpacklo_epi64,
+    __m128i, _mm_add_epi16, _mm_avg_epu8, _mm_cvtepu8_epi16, _mm_cvtsi128_si64, _mm_extract_epi64,
+    _mm_loadl_epi64, _mm_loadu_si128, _mm_packus_epi16, _mm_set1_epi16, _mm_setzero_si128,
+    _mm_srli_epi16, _mm_unpackhi_epi8, _mm_unpacklo_epi64,
 };
 
 use crate::predict::{Target, View};
