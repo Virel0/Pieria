@@ -66,6 +66,26 @@ impl Pipeline {
         self.planes.get(2..).unwrap_or(&[])
     }
 
+    /// The barriers that make the input planes ready to be copied into: from UNDEFINED, as the
+    /// last picture's samples aren't needed, to TRANSFER_DST_OPTIMAL. The copy overwrites what
+    /// the last picture's dispatch read, so it must wait for that dispatch's compute shader
+    /// stage (a write after a read needs an execution dependency only, so no access is made
+    /// available); with no stage at all, synchronization2 orders nothing before the barrier, and
+    /// the copy and the layout change could run while the shader still reads the planes.
+    pub(super) fn inputs_to_copy(&self) -> Vec<vk::ImageMemoryBarrier2<'static>> {
+        self.inputs()
+            .iter()
+            .map(|p| {
+                barrier(
+                    p.image,
+                    (ImageLayout::UNDEFINED, ImageLayout::TRANSFER_DST_OPTIMAL),
+                    (Stage::COMPUTE_SHADER, Access::NONE),
+                    (Stage::COPY, Access::TRANSFER_WRITE),
+                )
+            })
+            .collect()
+    }
+
     /// Records copying a picture of the plan's input layout from `buffer` into the input
     /// planes. The buffer must hold [`super::padded_bytes`] of the input layout and allow
     /// transfer reads.
@@ -75,18 +95,7 @@ impl Pipeline {
         commands: vk::CommandBuffer,
         buffer: vk::Buffer,
     ) {
-        let to_copy: Vec<_> = self
-            .inputs()
-            .iter()
-            .map(|p| {
-                barrier(
-                    p.image,
-                    (ImageLayout::UNDEFINED, ImageLayout::TRANSFER_DST_OPTIMAL),
-                    (Stage::NONE, Access::NONE),
-                    (Stage::COPY, Access::TRANSFER_WRITE),
-                )
-            })
-            .collect();
+        let to_copy = self.inputs_to_copy();
         let copies = buffer_copies(&self.plan.input, self.inputs());
         // SAFETY: recording on a queue whose family copies (a compute or graphics family, or
         // one the caller checked). The images are this pipeline's, each moved from UNDEFINED
