@@ -329,3 +329,28 @@ fn hevc_keyframes_are_shown_where_ffmpegs_decoder_shows_them() {
     let times: Vec<(u64, u64)> = keys.iter().map(|k| (k.decode, k.time)).collect();
     assert_eq!(times, [(0, 0), (8, 8)]);
 }
+
+#[test]
+fn keyframes_without_their_own_parameter_sets_take_the_first_keyframes() {
+    // No setup data, and parameter sets only before the first keyframe's slice: each later
+    // keyframe, open-GOP H.264 (a non-IDR I picture) or an HEVC CRA picture, is listed where
+    // ffmpeg's decoder shows it, from the first keyframe's sets, as a copy reads them.
+    for (name, decoded) in [
+        ("h264-first-sets.avi", vec![0, 9, 21]),
+        ("hevc-first-sets.avi", vec![0, 3]),
+    ] {
+        let (data, avi, index) = open(name);
+        let Format::Video(b) = &avi.streams[0].format else {
+            panic!()
+        };
+        assert!(b.extra.is_empty(), "{name}: no setup data");
+        let keys =
+            pieria_avi::keyframes(data.as_slice(), &avi, &index, 0, &Limits::default()).unwrap();
+        let shown = expected_shown(name);
+        let place = |offset: u64| shown.iter().position(|&o| o == offset).unwrap() as u64;
+        let times: Vec<(u64, u64)> = keys.iter().map(|k| (k.decode, k.time)).collect();
+        let expected: Vec<(u64, u64)> = keys.iter().map(|k| (k.decode, place(k.offset))).collect();
+        assert_eq!(times, expected, "{name}");
+        assert_eq!(keys.iter().map(|k| k.decode).collect::<Vec<_>>(), decoded);
+    }
+}

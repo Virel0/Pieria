@@ -85,8 +85,8 @@ fn keyframes_get_a_delimiter_and_the_records_units_once_when_they_have_neither()
 }
 
 #[test]
-fn the_records_units_go_before_an_irap_slice_even_after_the_frames_own_sets() {
-    // x265's repeat-headers: the frame's own sets, then the record's again before the slice.
+fn the_records_units_go_before_the_frames_own_sets_in_an_irap_picture() {
+    // x265's repeat-headers, sets equal to the record's: two copies, as ffmpeg writes.
     assert_eq!(
         convert(&[VPS, SPS, PPS, SEI, IDR], true),
         units(&[AUD_UNIT, VPS, SPS, PPS, SEI, VPS, SPS, PPS, SEI, IDR])
@@ -129,4 +129,63 @@ fn refuses_a_frame_without_units_and_a_record_it_cant_read() {
     assert!(annex_b.convert(&[], true, &mut out).is_err());
     assert!(annex_b.convert(&[0, 0, 0, 9, 1], true, &mut out).is_err());
     assert!(AnnexB::new(&[2, 1, 0x60]).is_err());
+}
+
+/// Hex as bytes.
+fn hex(s: &str) -> Vec<u8> {
+    (0..s.len() / 2)
+        .map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap())
+        .collect()
+}
+
+#[test]
+fn a_frames_own_sets_win_over_the_records() {
+    // x265's sets, as Pieria's record for an AVI file holds them; then another SPS and PPS of
+    // the same IDs, as a second stream joined to the first brings in its IDR picture.
+    let vps = hex("40010c01ffff01600000030090000003000003001e959409");
+    let sps =
+        hex("42010101600000030090000003000003001ea020831659596e4caf016808000003000800000300c840");
+    let pps = hex("4401c173d089");
+    let mut new_sps = sps.clone();
+    *new_sps.last_mut().unwrap() ^= 0x10;
+    let new_pps = hex("4401c173d08a");
+    let mut record = vec![1, 0x01, 0x60, 0, 0, 0, 0x90, 0, 0, 0, 0, 0, 0x1E];
+    record.extend_from_slice(&[0xF0, 0, 0xFC, 0xFD, 0xF8, 0xF8, 0, 0, 0x0F, 3]);
+    for (kind, unit) in [(32u8, &vps), (33, &sps), (34, &pps)] {
+        record.extend_from_slice(&[0x80 | kind, 0, 1, 0, unit.len() as u8]);
+        record.extend_from_slice(unit);
+    }
+    let mut annex_b = AnnexB::new(&record).unwrap();
+    let run = |annex_b: &mut AnnexB, units: &[&[u8]]| {
+        let mut out = Vec::new();
+        annex_b.convert(&frame(units), true, &mut out).unwrap();
+        out
+    };
+    let annex = |units: &[&[u8]]| -> Vec<u8> {
+        units
+            .iter()
+            .flat_map(|u| [&START[..], u].concat())
+            .collect()
+    };
+    // The same sets as the record's: both copies, as ffmpeg writes them.
+    assert_eq!(
+        run(&mut annex_b, &[&vps, &sps, &pps, IDR]),
+        annex(&[AUD_UNIT, &vps, &sps, &pps, &vps, &sps, &pps, IDR])
+    );
+    // Other sets of the same IDs: the record's SPS and PPS left out, so none comes stale
+    // after them; its VPS, the same as the frame's, kept.
+    assert_eq!(
+        run(&mut annex_b, &[&vps, &new_sps, &new_pps, IDR]),
+        annex(&[AUD_UNIT, &vps, &vps, &new_sps, &new_pps, IDR])
+    );
+    // With the frame's own delimiter first: the record's units it keeps go before it too.
+    assert_eq!(
+        run(&mut annex_b, &[AUD_UNIT, &new_sps, &new_pps, CRA]),
+        annex(&[&vps, AUD_UNIT, &vps, &new_sps, &new_pps, CRA])
+    );
+    // A frame without sets of its own takes the whole record again.
+    assert_eq!(
+        run(&mut annex_b, &[IDR]),
+        annex(&[AUD_UNIT, &vps, &sps, &pps, IDR])
+    );
 }

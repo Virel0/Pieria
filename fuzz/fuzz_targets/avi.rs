@@ -1,9 +1,9 @@
 //! Reads any bytes as an AVI file, its index and its data chunks: nothing panics, a file that
 //! reads has streams the chunk codes can number, every indexed chunk lies inside the data, and
 //! chunks come only from the streams asked for, never empty, each stream's on its clock moving
-//! forward. Each stream's keyframes come in decode order, and H.264's and HEVC's presentation
-//! orders give every decode time handed to them back once as a frame's and once as a
-//! presentation time.
+//! forward. Each stream's keyframes come in decode order, its parameter sets are no larger than
+//! the file, and H.264's and HEVC's presentation orders give every decode time handed to them
+//! back once as a frame's and once as a presentation time.
 
 #![no_main]
 
@@ -12,7 +12,8 @@ use pieria_core::Limits;
 use std::ops::ControlFlow;
 
 use pieria_avi::{
-    FrameOrder, VideoCodec, each_chunk, frames_in_chunk, is_keyframe, keyframes, read, read_index,
+    FrameOrder, VideoCodec, each_chunk, frames_in_chunk, is_keyframe, keyframes, parameter_sets,
+    read, read_index,
 };
 
 fuzz_target!(|data: &[u8]| {
@@ -33,6 +34,9 @@ fuzz_target!(|data: &[u8]| {
     for stream in 0..avi.streams.len() {
         if let Ok(keys) = keyframes(data, &avi, &index, stream, &limits) {
             assert!(keys.windows(2).all(|w| w[0].decode <= w[1].decode));
+        }
+        if let Ok(sets) = parameter_sets(data, &avi, &index, stream, &limits) {
+            assert!(sets.len() <= data.len());
         }
     }
     let mut orders = [VideoCodec::H264, VideoCodec::Hevc]

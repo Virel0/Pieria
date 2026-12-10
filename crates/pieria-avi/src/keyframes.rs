@@ -50,13 +50,15 @@ pub fn keyframes<S: Source + ?Sized>(
             what: "a stream the file doesn't have",
         });
     };
-    let setup = match &s.format {
+    let ordered = match &s.format {
         Format::Video(b) => match video_codec(b.compression) {
-            codec @ (VideoCodec::H264 | VideoCodec::Hevc) => Some((codec, b.extra.as_slice())),
+            codec @ (VideoCodec::H264 | VideoCodec::Hevc) => Some(codec),
             _ => None,
         },
         _ => None,
     };
+    // Read only when a keyframe's time needs the order, as a copy reads them.
+    let mut setup: Option<Vec<u8>> = None;
     let mut clock = Timeline::new(s);
     let placed: Vec<(&Entry, u64)> = entries
         .iter()
@@ -67,9 +69,9 @@ pub fn keyframes<S: Source + ?Sized>(
     for (n, &(e, decode)) in placed.iter().enumerate() {
         // Only keyframes are read: those the index marks, or every frame where it doesn't say.
         // An H.264 or HEVC keyframe's first bytes tell whether it's shown when decoded.
-        let start = match (e.keyframe, setup) {
+        let start = match (e.keyframe, ordered) {
             (Some(false), _) | (Some(true), None) => None,
-            (_, Some((codec, _))) => Some(prefix(source, e, codec, limits)?),
+            (_, Some(codec)) => Some(prefix(source, e, codec, limits)?),
             (None, None) => Some(prefix(source, e, VideoCodec::Other, limits)?),
         };
         let key = match (e.keyframe, &start) {
@@ -80,10 +82,14 @@ pub fn keyframes<S: Source + ?Sized>(
         if !key {
             continue;
         }
-        let time = match (setup, &start) {
-            (Some((codec, setup)), Some(start)) if !shown_when_decoded(codec, start) => {
+        let time = match (ordered, &start) {
+            (Some(codec), Some(start)) if !shown_when_decoded(codec, start) => {
+                if setup.is_none() {
+                    setup = Some(parameter_sets(source, avi, index, stream, limits)?);
+                }
+                let sets = setup.as_deref().unwrap_or_default();
                 let frames = placed.get(n..).unwrap_or_default();
-                shown_at(source, codec, setup, frames, limits)?.unwrap_or(decode)
+                shown_at(source, codec, sets, frames, limits)?.unwrap_or(decode)
             }
             _ => decode,
         };
@@ -94,6 +100,53 @@ pub fn keyframes<S: Source + ?Sized>(
         });
     }
     Ok(out)
+}
+
+/// The parameter sets an H.264 or HEVC stream's presentation order starts from, as Annex B
+/// data: the stream's setup data when it holds every kind (H.264's sequence and picture
+/// parameter sets, HEVC's video ones too); else the start of its first keyframe, up to its
+/// first slice, where encoders that write no setup data put them; else the setup data as it is.
+/// A copy and the keyframes listed start from the same sets.
+pub fn parameter_sets<S: Source + ?Sized>(
+    source: &S,
+    avi: &Avi,
+    index: &Index,
+    stream: usize,
+    limits: &Limits,
+) -> Result<Vec<u8>, Error> {
+    let (Some(s), Some(entries)) = (avi.streams.get(stream), index.streams.get(stream)) else {
+        return Err(Error::Invalid {
+            at: 0,
+            what: "a stream the file doesn't have",
+        });
+    };
+    let Format::Video(b) = &s.format else {
+        return Ok(Vec::new());
+    };
+    let codec = video_codec(b.compression);
+    let kinds: &[u8] = match codec {
+        VideoCodec::Hevc => &[32, 33, 34],
+        _ => &[7, 8],
+    };
+    let units = nal::annex_b(&b.extra);
+    let has = |kind: u8| {
+        units.iter().any(|u| {
+            u.first().is_some_and(|&h| match codec {
+                VideoCodec::Hevc => (h >> 1) & 0x3F == kind,
+                _ => h & 0x1F == kind,
+            })
+        })
+    };
+    if kinds.iter().all(|&k| has(k)) {
+        return Ok(b.extra.clone());
+    }
+    match entries
+        .iter()
+        .find(|e| e.size > 0 && e.keyframe != Some(false))
+    {
+        Some(e) => prefix(source, e, codec, limits),
+        None => Ok(b.extra.clone()),
+    }
 }
 
 /// The start of a frame's data, enough to reach its first slice header: HEVC's for HEVC, else

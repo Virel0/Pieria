@@ -13,8 +13,12 @@ it with Melete's options, as observed (`docs/observations/ts-writing.md`):
 Melete copies HEVC into fMP4 only; for HEVC asked for in MPEG-TS, the choices are those ffmpeg
 makes with Melete's command and HEVC's conversion (`hevc_mp4toannexb`) in place of H.264's:
 stream type 0x24 with a registration descriptor `HEVC`, a delimiter unless the frame has one,
-the configuration record's units before every keyframe and again before every IRAP picture's
-first slice, and 4-byte start codes throughout.
+the configuration record's units before every keyframe and again in every IRAP picture, before
+its own parameter sets or else its first slice, and 4-byte start codes throughout. One choice
+departs from ffmpeg's: where a frame brings a parameter set of its own that differs from the
+record's of the same kind and ID, as where two streams were joined, the record's is left out
+of that frame. ffmpeg writes it, stale, first, and its own decoder then lost frames after each
+such keyframe (`docs/observations/ts-writing.md`).
 
 The result equals ffmpeg's chunks byte for byte, but for one table: the service description
 table isn't written. It's DVB's (ETSI EN 300 468), not H.222.0's, and holds only names, ffmpeg's

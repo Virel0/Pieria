@@ -1,7 +1,7 @@
 //! HEVC's presentation times: picture order counts (ITU-T H.265, 8.3.1), and frames held as
 //! many as `sps_max_num_reorder_pics` says may be reordered (C.5.2). An IRAP picture that
 //! starts a coded video sequence (`NoRaslOutputFlag`: an IDR or BLA picture, or a CRA picture
-//! first in the stream or after an end of sequence) starts the counts afresh.
+//! first in the stream or after an end of sequence or bitstream) starts the counts afresh.
 
 use pieria_core::Limits;
 use pieria_headers::hevc::{
@@ -12,13 +12,18 @@ use pieria_headers::nal;
 
 use super::{MOST_FRAMES, Reorder, SLICE_HEADER, units};
 
-/// The end of sequence unit, which may end a frame: a start code, then its two-byte header
-/// (type 36, layer 0, temporal sub-layer 0).
-const END_OF_SEQUENCE: [u8; 5] = [0, 0, 1, 0x48, 0x01];
+/// NAL unit types (H.265, table 7-1): the end of a sequence, and of the bitstream.
+const END_OF_SEQUENCE: u8 = 36;
+const END_OF_BITSTREAM: u8 = 37;
 
 /// The NAL unit type in a unit's first byte (7.3.1.2).
 fn unit_type(first: u8) -> u8 {
     (first >> 1) & 0x3F
+}
+
+/// Whether a unit whose first byte is `first` ends a sequence or the bitstream.
+fn ends(first: u8) -> bool {
+    matches!(unit_type(first), END_OF_SEQUENCE | END_OF_BITSTREAM)
 }
 
 /// Whether a unit whose first byte is `first` is a slice segment (types 0 to 31, the coded
@@ -35,8 +40,8 @@ pub struct HevcOrder {
     counts: PicOrderCntState,
     reorder: Reorder,
     last_count: i64,
-    /// Whether the next picture is the first of the stream or follows an end of sequence, so
-    /// that a CRA picture starts a coded video sequence.
+    /// Whether the next picture is the first of the stream or follows an end of sequence or of
+    /// the bitstream, so that a CRA picture starts a coded video sequence.
     first: bool,
     limits: Limits,
 }
@@ -77,20 +82,24 @@ impl HevcOrder {
         for unit in units(frame, is_slice) {
             match unit.first().copied() {
                 Some(h) if is_slice(h) => {
-                    slice = unit.get(..SLICE_HEADER).or(Some(unit));
+                    slice = Some(unit);
                     break;
                 }
+                Some(h) if ends(h) => self.first = true,
                 _ => self.parameter_set(unit),
             }
         }
         let (count, fresh) = slice
-            .and_then(|s| self.count(s))
+            .and_then(|s| self.count(s.get(..SLICE_HEADER).unwrap_or(s)))
             .unwrap_or((self.last_count, false));
         self.last_count = count;
-        let trimmed = frame.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
-        self.first = frame
-            .get(..trimmed)
-            .is_some_and(|f| f.ends_with(&END_OF_SEQUENCE));
+        // An end after the slice, among the units the rest of the frame holds, makes the next
+        // picture start afresh.
+        if let Some(s) = slice {
+            self.first = nal::annex_b(s)
+                .iter()
+                .any(|u| u.first().is_some_and(|&h| ends(h)));
+        }
         let window = self.window();
         self.reorder.push(decode, count, fresh, window)
     }

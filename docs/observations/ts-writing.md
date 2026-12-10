@@ -133,10 +133,14 @@ In each PES packet:
    frame has one of its own anywhere.
 2. **For a keyframe, every unit of the record's arrays,** in their order (VPS, SPS, PPS, SEI
    here), unless the frame's units start with exactly those bytes. IDR and CRA keyframes alike.
-3. **The frame's units,** with every unit of the record again right before the first slice of
-   an IRAP picture (types 16 to 23). Unlike H.264's, this happens whatever parameter sets the
-   frame has of its own: with `repeat-headers`, the frame's sets and then the record's came
-   before the slice. With two slices, once.
+3. **The frame's units,** with every unit of the record again in an IRAP picture (one with a
+   slice of types 16 to 23): before the frame's own first VPS, SPS or PPS ahead of that slice,
+   else right before the slice. Unlike H.264's, this happens whatever parameter sets the frame
+   has of its own. With two slices, once.
+   - **Where:** with `repeat-headers`, whose sets equal the record's, the order can't be told
+     from the bytes. Two x265 streams of different sizes joined into one Matroska file told it:
+     at the second stream's IDR picture ffmpeg wrote the delimiter, the record's (first
+     stream's) sets, then the frame's own, then the slice.
    - **Start codes:** every unit, the first and the slices included, gets a 4-byte start code.
 
 | Frame's units | Keyframe | Written |
@@ -148,6 +152,15 @@ In each PES packet:
 | AUD, VPS, SPS, PPS, SEI, IDR | yes | VPS, SPS, PPS, SEI, AUD, VPS, SPS, PPS, SEI, VPS, SPS, PPS, SEI, IDR |
 | a slice, or two | no | AUD, the slices |
 | AUD, slice | no | AUD, slice |
+
+ffmpeg's chunks of the joined file still put the first stream's sets before the second's in
+each of its keyframes: its own decoder then decoded only 20 of the second stream's 25 frames
+(45 of 50 in all), reporting missing references. So the writer departs from
+ffmpeg there: in a frame bringing a VPS, SPS or PPS of its own whose bytes differ from the
+record's set of the same kind and ID, that record set is left out, before the frame and inside
+it. Pieria's copy of the same frames from AVI then decoded all 50 frames, to the AVI file's
+MD5s. Frames with no sets of their own, or the record's very sets, are written as ffmpeg
+writes them.
 
 The program map lists HEVC with stream type 0x24 and a registration descriptor `HEVC`; the
 tables, times, clock references and packets are otherwise as for H.264. The check: a stream

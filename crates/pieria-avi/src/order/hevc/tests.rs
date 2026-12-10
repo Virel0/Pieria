@@ -45,28 +45,51 @@ fn reads_the_window_from_the_sequence_parameter_set() {
     assert_eq!(HevcOrder::new(&frames[0], Limits::default()).window(), 2);
 }
 
+/// The first four frames of `frames()` through a fresh order, `end` added to the third frame
+/// (at its end) or, with `before`, put before the fourth's units; each push's output.
+fn run(end: &[u8], before: bool) -> Vec<Vec<(u64, u64)>> {
+    let mut order = HevcOrder::new(&[], Limits::default());
+    let mut out = Vec::new();
+    for (t, frame) in frames().iter().take(4).enumerate() {
+        let mut frame = frame.clone();
+        if !before && t == 2 {
+            frame.extend_from_slice(end);
+        }
+        if before && t == 3 {
+            frame = [end, &frame].concat();
+        }
+        out.push(order.push(t as u64, &frame));
+    }
+    out
+}
+
+/// The decode times put out when the CRA picture, decoded fourth, came.
+fn put_out_at_the_cra(pushed: &[Vec<(u64, u64)>]) -> Vec<u64> {
+    let mut d: Vec<u64> = pushed[3].iter().map(|&(d, _)| d).collect();
+    d.sort_unstable();
+    d
+}
+
+/// Units after start codes: an end of sequence (type 36), an end of bitstream (37), and an
+/// access unit delimiter (35).
+const EOS: [u8; 5] = [0, 0, 1, 0x48, 0x01];
+const EOB: [u8; 5] = [0, 0, 1, 0x4A, 0x01];
+const AUD: [u8; 6] = [0, 0, 1, 0x46, 0x01, 0x50];
+
 #[test]
 fn a_cra_picture_after_an_end_of_sequence_puts_out_every_frame_held() {
-    let frames = frames();
-    let run = |end_of_sequence: bool| {
-        let mut order = HevcOrder::new(&[], Limits::default());
-        let mut out = Vec::new();
-        for (t, frame) in frames.iter().take(4).enumerate() {
-            let mut frame = frame.clone();
-            if end_of_sequence && t == 2 {
-                frame.extend_from_slice(&END_OF_SEQUENCE);
-            }
-            out.push(order.push(t as u64, &frame));
-        }
-        out
-    };
-    // The CRA picture, decoded fourth, continues the coded video sequence: of the two frames
-    // held before it, one goes out to keep two held.
-    let continued = run(false);
-    assert_eq!(continued[3].len(), 1);
-    // After an end of sequence it starts a new one, putting out both.
-    let fresh = run(true);
-    let mut put_out: Vec<u64> = fresh[3].iter().map(|&(d, _)| d).collect();
-    put_out.sort_unstable();
-    assert_eq!(put_out, [1, 2]);
+    // The CRA picture continues the coded video sequence: of the two frames held before it,
+    // one goes out to keep two held.
+    assert_eq!(put_out_at_the_cra(&run(&[], false)).len(), 1);
+    // After an end of sequence or of the bitstream it starts a new one, putting out both: the
+    // end last in the frame before, followed there by another unit, or first in its own frame.
+    for end in [
+        EOS.to_vec(),
+        EOB.to_vec(),
+        [&EOS[..], &EOB[..]].concat(),
+        [&EOS[..], &AUD[..]].concat(),
+    ] {
+        assert_eq!(put_out_at_the_cra(&run(&end, false)), [1, 2], "{end:02x?}");
+    }
+    assert_eq!(put_out_at_the_cra(&run(&EOS, true)), [1, 2]);
 }

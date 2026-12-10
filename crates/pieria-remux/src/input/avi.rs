@@ -11,7 +11,7 @@ use std::ops::ControlFlow;
 
 use pieria_avi::{Avi, Format, FrameOrder, Index, Stream, VideoCodec, each_chunk, video_codec};
 use pieria_core::{Error, Limits, Source};
-use pieria_headers::{config, nal};
+use pieria_headers::{config, hevc, nal};
 
 use super::{Packet, Role, Start, Wanted};
 use crate::{Clock, DecodeTimes};
@@ -59,7 +59,7 @@ fn unit_type(codec: VideoCodec, first: u8) -> u8 {
 }
 
 /// H.264 or HEVC stream `id`'s parameter sets, as Annex B data: its setup data's, else its
-/// first keyframe's.
+/// first keyframe's, as [`pieria_avi::parameter_sets`] gives them to the keyframes listed too.
 pub(crate) fn parameter_sets<S: Source + ?Sized>(
     source: &S,
     avi: &Avi,
@@ -68,36 +68,11 @@ pub(crate) fn parameter_sets<S: Source + ?Sized>(
     limits: &Limits,
 ) -> Result<Vec<u8>, Error> {
     let s = stream(avi, id)?;
-    let Format::Video(b) = &s.format else {
+    if !matches!(s.format, Format::Video(_)) {
         return Err(unsupported("copying a stream that isn't video as video"));
-    };
-    let codec = video_codec(b.compression);
-    let has = |data: &[u8], kind: u8| {
-        nal::annex_b(data)
-            .iter()
-            .any(|u| u.first().is_some_and(|&h| unit_type(codec, h) == kind))
-    };
-    let complete = match codec {
-        VideoCodec::Hevc => [HEVC_VPS, HEVC_SPS, HEVC_PPS]
-            .iter()
-            .all(|&k| has(&b.extra, k)),
-        _ => has(&b.extra, SPS) && has(&b.extra, PPS),
-    };
-    if complete {
-        return Ok(b.extra.clone());
     }
-    let entries = usize::try_from(id)
-        .ok()
-        .and_then(|i| index.streams.get(i))
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    match entries
-        .iter()
-        .find(|e| e.size > 0 && e.keyframe != Some(false))
-    {
-        Some(e) => pieria_avi::read_chunk(source, e, limits),
-        None => Err(unsupported("video without its parameter sets")),
-    }
+    let place = usize::try_from(id).map_err(|_| unsupported("a stream ID out of range"))?;
+    pieria_avi::parameter_sets(source, avi, index, place, limits)
 }
 
 /// The first unit of each type in `kinds` among the Annex B data `sets` of `codec`.
@@ -131,8 +106,8 @@ pub(crate) fn avc_config<S: Source + ?Sized>(
     config::write_avc_config(sps, pps)
 }
 
-/// HEVC stream `id`'s configuration record, for samples of 4-byte lengths, from the first
-/// video, sequence and picture parameter sets of its setup data or first keyframe.
+/// HEVC stream `id`'s configuration record, for samples of 4-byte lengths, from its setup data
+/// or first keyframe's parameter sets ([`hevc_record`]).
 pub(crate) fn hevc_config<S: Source + ?Sized>(
     source: &S,
     avi: &Avi,
@@ -140,11 +115,31 @@ pub(crate) fn hevc_config<S: Source + ?Sized>(
     id: u64,
     limits: &Limits,
 ) -> Result<Vec<u8>, Error> {
-    let sets = parameter_sets(source, avi, index, id, limits)?;
-    let units = first_units(VideoCodec::Hevc, &sets, &[HEVC_VPS, HEVC_SPS, HEVC_PPS])?;
-    let [vps, sps, pps] = units.as_slice() else {
-        return Err(unsupported("HEVC without its parameter sets"));
+    hevc_record(&parameter_sets(source, avi, index, id, limits)?, limits)
+}
+
+/// An HEVC configuration record from the first picture parameter set among the Annex B data
+/// `sets`, the sequence parameter set it names, and the video parameter set that one names.
+fn hevc_record(sets: &[u8], limits: &Limits) -> Result<Vec<u8>, Error> {
+    let units = nal::annex_b(sets);
+    let of = |kind: u8| {
+        units.iter().filter(move |u| {
+            u.first()
+                .is_some_and(|&h| unit_type(VideoCodec::Hevc, h) == kind)
+        })
     };
+    let missing = || unsupported("HEVC without its parameter sets");
+    let pps = of(HEVC_PPS).next().ok_or_else(missing)?;
+    let (_, sps_id) = hevc::picture_ids(pps)?;
+    let sps = of(HEVC_SPS)
+        .find(|u| hevc::sequence_id(u).ok() == Some(sps_id))
+        .ok_or_else(missing)?;
+    // `sps_video_parameter_set_id`: the first 4 bits after the header, which emulation
+    // prevention can't reach.
+    let vps_id = sps.get(2).map(|b| b >> 4);
+    let vps = of(HEVC_VPS)
+        .find(|u| hevc::video_id(u).ok() == vps_id)
+        .ok_or_else(missing)?;
     config::write_hevc_config(vps, sps, pps, limits)
 }
 
