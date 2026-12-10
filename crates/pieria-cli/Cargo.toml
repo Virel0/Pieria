@@ -27,6 +27,7 @@ pieria-loudness = { path = "../pieria-loudness" }
 pieria-mkv = { path = "../pieria-mkv" }
 pieria-mp3 = { path = "../pieria-mp3" }
 pieria-mp4 = { path = "../pieria-mp4" }
+pieria-mpeg2 = { path = "../pieria-mpeg2" }
 pieria-nvenc = { path = "../pieria-nvenc" }
 pieria-probe = { path = "../pieria-probe", features = ["serde"] }
 pieria-quality = { path = "../pieria-quality" }

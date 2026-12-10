@@ -33,6 +33,7 @@ pieria-loudness = { path = "../crates/pieria-loudness" }
 pieria-mkv = { path = "../crates/pieria-mkv" }
 pieria-mp3 = { path = "../crates/pieria-mp3" }
 pieria-mp4 = { path = "../crates/pieria-mp4" }
+pieria-mpeg2 = { path = "../crates/pieria-mpeg2" }
 pieria-nvenc = { path = "../crates/pieria-nvenc" }
 pieria-ogg = { path = "../crates/pieria-ogg" }
 pieria-opus = { path = "../crates/pieria-opus" }
@@ -514,6 +515,13 @@ bench = false
 [[bin]]
 name = "vobsub"
 path = "fuzz_targets/vobsub.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mpeg2"
+path = "fuzz_targets/mpeg2.rs"
 test = false
 doc = false
 bench = false

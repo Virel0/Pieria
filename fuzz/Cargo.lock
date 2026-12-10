@@ -328,6 +328,7 @@ dependencies = [
  "pieria-mkv",
  "pieria-mp3",
  "pieria-mp4",
+ "pieria-mpeg2",
  "pieria-nvenc",
  "pieria-ogg",
  "pieria-opus",
@@ -396,6 +397,13 @@ dependencies = [
 
 [[package]]
 name = "pieria-mp4"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
+]
+
+[[package]]
+name = "pieria-mpeg2"
 version = "0.0.0"
 dependencies = [
  "pieria-core",
