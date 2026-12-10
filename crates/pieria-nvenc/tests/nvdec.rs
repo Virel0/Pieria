@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use pieria_bits::crc32_ieee;
 use pieria_core::Limits;
-use pieria_gpu::decode::Frame;
+use pieria_gpu::decode::{DecodeError, Frame};
 use pieria_nvenc::Error;
 use pieria_nvenc::nvdec::Av1Decoder;
 
@@ -66,9 +66,6 @@ fn decodes_every_av1_frame_as_ffmpeg_does() {
         ("av1-grain10-256x144", small * 2),
         ("av1-superres-256x144", small),
         ("av1-tiles-512x256", 512 * 256 * 3 / 2),
-        // Odd sizes: chroma rounded up, as libdav1d puts them out.
-        ("av1-odd-255x143", 255 * 143 + 128 * 72 * 2),
-        ("av1-odd-1279x719", 1279 * 719 + 640 * 360 * 2),
     ] {
         let expected: Vec<u32> = std::fs::read_to_string(test_file(&format!("{name}.crc")))
             .unwrap()
@@ -76,5 +73,19 @@ fn decodes_every_av1_frame_as_ffmpeg_does() {
             .map(|line| u32::from_str_radix(line, 16).unwrap())
             .collect();
         assert_eq!(decoded(name, bytes).unwrap(), expected, "{name}");
+    }
+}
+
+/// NVIDIA's driver decoded frames of odd sizes otherwise than libdav1d, so they are refused
+/// before any reaches it.
+#[test]
+#[ignore = "needs an NVIDIA GPU and driver"]
+fn refuses_av1_of_odd_sizes() {
+    for name in ["av1-odd-255x143", "av1-odd-1279x719"] {
+        let refused = decoded(name, 0);
+        assert!(
+            matches!(refused, Err(Error::Decode(DecodeError::Unsupported(_)))),
+            "{name}"
+        );
     }
 }

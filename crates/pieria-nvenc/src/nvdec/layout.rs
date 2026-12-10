@@ -20,8 +20,10 @@ pub struct DeviceSizes {
     pub macroblocks: u32,
 }
 
-/// What a decoder is opened for: the first frame's format and size, its surfaces' size (the
-/// frame's, each rounded up to even), and the device's smallest frame.
+/// What a decoder is opened for: the first frame's format and size, its surfaces' size, and the
+/// device's smallest frame. Frames of odd widths or heights are refused: NVIDIA's driver decoded
+/// them otherwise than libdav1d, given the odd size or the even one (docs/observations/
+/// nvdec-av1-decode.md).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Av1Layout {
     format: Format,
@@ -32,7 +34,8 @@ pub struct Av1Layout {
 
 impl Av1Layout {
     /// The layout for a stream whose first frame is `first`, on a device of `device`; refuses
-    /// a frame the device doesn't decode, by size or macroblocks, and surfaces past `limits`.
+    /// a frame the device doesn't decode, by size or macroblocks, a frame of an odd size, and
+    /// surfaces past `limits`.
     pub fn new(first: &Job, device: DeviceSizes, limits: &Limits) -> Result<Self, Error> {
         let size = first.setup.size;
         let surface = size.map(|s| s.next_multiple_of(2));
@@ -51,6 +54,12 @@ impl Av1Layout {
         if fw < min_w || fh < min_h {
             return Err(unsupported(format!(
                 "a {fw}x{fh} frame is below NVDEC's smallest here, {min_w}x{min_h}"
+            )));
+        }
+        if fw % 2 != 0 || fh % 2 != 0 {
+            return Err(unsupported(format!(
+                "a {fw}x{fh} frame (NVIDIA's driver decoded frames of odd sizes otherwise than \
+                 AV1 does)"
             )));
         }
         Ok(Self {

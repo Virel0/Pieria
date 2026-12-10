@@ -79,15 +79,13 @@ fn a_stream_outside_the_devices_sizes_is_refused_before_a_decoder_is_made() {
 }
 
 #[test]
-fn odd_sizes_get_surfaces_rounded_up_to_even() {
-    for (name, size) in [("255x143", [255, 143]), ("1279x719", [1279, 719])] {
+fn a_stream_of_an_odd_size_is_refused() {
+    for name in ["255x143", "1279x719"] {
         let all = jobs(&format!("tests/files/av1-odd-{name}"));
-        let layout = Av1Layout::new(&all[0], DEVICE, &Limits::default()).unwrap();
-        assert_eq!(layout.size(), size);
-        assert_eq!(layout.surface(), size.map(|s| s + 1));
-        assert_eq!(all[0].header.size.upscaled_width, size[0]);
-        for job in &all {
-            layout.check(job).unwrap();
-        }
+        assert!(all[0].setup.size.iter().all(|s| s % 2 == 1));
+        assert!(matches!(
+            Av1Layout::new(&all[0], DEVICE, &Limits::default()),
+            Err(Error::Decode(DecodeError::Unsupported(_)))
+        ));
     }
 }

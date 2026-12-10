@@ -19,8 +19,9 @@ picture parameters, as it fills Vulkan's. `libnvcuvid.so.1` is loaded at run tim
   out a frame smaller than its surfaces scaled up to them, and `cuvidReconfigureDecoder` between
   frames didn't change that. Superres frames keep their upscaled size, so they decode. A frame
   of another profile or bit depth than the first is refused too, and a first frame outside the
-  device's smallest and largest sizes before any decoder is made. Odd sizes get surfaces rounded
-  up to even; whether NVDEC puts such a frame out unscaled is still to be checked on a GPU.
+  device's smallest and largest sizes before any decoder is made, and a frame of an odd width or
+  height: NVIDIA's driver decoded those otherwise than libdav1d, given the odd size or the even
+  one; Vulkan Video decodes them, so with the default routing they never reach NVDEC.
 - **What a decode is given:** the frame's OBUs from its frame header to its last tile, with each
   tile's first byte and the byte after its last; the picture buffer slot as the surface; the
   surface of every one of AV1's eight reference slots in `ref_frame_map`; each reference's

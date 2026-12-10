@@ -84,15 +84,50 @@ none of whose frames uses `use_ref_frame_mvs`:
 Every frame of every stream matched, 1,760 frames in 61 runs (59 streams, two of them also as
 IVF), but for the stream whose frames change size, refused at its second frame as above. The
 streams of eight tiles or more that NVIDIA's Vulkan driver fails (4x2, 8x1, 2x6, 4x3 and 4x4 in
-`vulkan-av1-decode.md`) all decoded right, and so did the ones made here. No stream of an odd
-size was checked yet: the two made on the machine came out even (1278x718 and 998x554, as
-ffmpeg's `testsrc2` rounds its size down to even), and the stream of `vulkan-av1-decode.md` with
-odd sizes is the one whose frames change size. Two odd streams made from `testsrc` (255x143 and
-1279x719, `crates/pieria-nvenc/tests/files`) wait for a run on the GPU.
+`vulkan-av1-decode.md`) all decoded right, and so did the ones made here. 
+
+## Odd sizes
+
+Two streams of odd sizes, made from ffmpeg's `testsrc` (its `testsrc2` rounds its size down to
+even) by SVT-AV1, 255x143 and 1279x719 (`crates/pieria-nvenc/tests/files`), six frames each, a
+key frame then inter frames. With surfaces rounded up to even and the frame's odd size in
+`CUVIDAV1PICPARAMS`, no frame matched: in the key frame of 255x143, every 32nd column and some
+rows differed, about 6,000 of its 36,465 luma samples, not a stretch of the whole frame. Setting
+the decoder's `display_area` or `target_rect` to the frame's size changed nothing. Given the
+even size in `CUVIDAV1PICPARAMS`, the key frames matched and the inter frames didn't. So NVDEC
+refuses frames of odd sizes, and Vulkan Video, which decoded both streams frame for frame as
+libdav1d did, decodes them.
+
+## Vulkan Video first, NVDEC taking over
+
+`pieria gpu-decode` with its default `--api auto`, on the new streams of eight tiles or more:
+
+| Stream | `--api vulkan` | `--api auto` |
+|---|---|---|
+| n44, n88, n44p10 (1080p) | exit 5 at the 2nd frame, 1 frame written | 60 of 60 matching, 1 decoded again |
+| k44, k88, k88p10 (2160p) | exit 5 at the 2nd frame, 1 frame written | 30 of 30 matching, 1 decoded again |
+| a42, a44p10 (libaom) | 30 of 30, 20 of 20 | the same, through Vulkan Video |
+
+The driver answered the failed frames' status query with 1000331003, as in
+`vulkan-av1-decode.md`. Every frame of the odd-size streams and of the stream whose frames change
+size came out through Vulkan Video with `--api auto`, none decoded again.
 
 ## Speed
 
-Not yet measured beside the Vulkan path and ffmpeg's NVDEC. The decoder's own time in the runs
-above, single runs while the frames were hashed on the CPU, gave 1,030 to 1,050 frames a second
-for the 1080p 8-bit random access streams, 840 for the 10-bit one, and at 2160p 287 (4x4 tiles),
-265 (8x7) and 214 (8x7, 10 bits).
+Three runs each to `/dev/null`: Pieria through NVDEC and through Vulkan Video, its frames per
+second of decoder time (less setup, reading and writing), and ffmpeg 6.1.1's NVDEC (`-hwaccel cuda
+-f null`, frames copied to host memory), frames per second of its wall time, as ffmpeg reports
+no decoder time. 1080p streams of 240 frames and 2160p ones of 120, SVT-AV1 preset 8, from
+`testsrc2` at 8 bits and `mandelbrot` at 10, one tile:
+
+| | NVDEC | Vulkan Video | NVDEC, wall | Vulkan, wall | ffmpeg `-hwaccel cuda`, wall |
+|---|---|---|---|---|---|
+| 1080p 8-bit | 1,075 to 1,109 | 1,237 to 1,238 | 0.40 to 0.48 s | 0.33 s | 0.43 to 0.44 s (545 to 558/s) |
+| 1080p 10-bit | 856 to 873 | 973 to 974 | 0.65 to 0.66 s | 0.38 to 0.39 s | 0.68 to 0.69 s (348 to 353/s) |
+| 2160p 8-bit | 290 to 291 | 310 to 311 | 0.65 to 0.66 s | 0.53 to 0.54 s | 0.69 s (174/s) |
+| 2160p 10-bit | 230 to 239 | 262 | 0.90 to 0.91 s | 0.61 s | 0.95 to 0.96 s (125 to 126/s) |
+
+NVDEC's setup (loading the driver, the CUDA context and the decoder) took 0.11 to 0.19 s against
+Vulkan's 0.05 to 0.06 s. Peak memory was 133 to 204 MB through NVDEC, 176 to 339 MB through
+Vulkan Video and 185 to 303 MB for ffmpeg; CPU time 0.26 to 0.43 s, 0.13 to 0.15 s and 0.23 to
+0.54 s.
