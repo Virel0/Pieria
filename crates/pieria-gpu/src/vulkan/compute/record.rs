@@ -1,0 +1,230 @@
+//! Recording a [`Pipeline`]'s work: copying a picture into its input planes, running the
+//! shader, and copying the output planes out. Each step leaves the images in the layout the
+//! next expects; the first starts from UNDEFINED, as each picture replaces the last.
+
+use ash::vk;
+
+use super::{Pipeline, Plane, barrier, chroma_offset};
+use crate::picture::Layout;
+
+type Stage = vk::PipelineStageFlags2;
+type Access = vk::AccessFlags2;
+type ImageLayout = vk::ImageLayout;
+
+/// Where a timestamp query pool's two queries go around the shader's work.
+#[derive(Clone, Copy)]
+pub(crate) struct Timestamps {
+    pub(crate) pool: vk::QueryPool,
+    pub(crate) first: u32,
+}
+
+/// The copies between a picture in a buffer (its luma plane at 0, its chroma plane at
+/// [`chroma_offset`]) and the planes `planes`.
+fn buffer_copies(layout: &Layout, planes: &[Plane]) -> Vec<vk::BufferImageCopy> {
+    let offsets = [0, chroma_offset(layout)];
+    planes
+        .iter()
+        .zip(offsets)
+        .map(|(plane, offset)| {
+            let [width, height] = plane.extent;
+            vk::BufferImageCopy {
+                buffer_offset: offset,
+                buffer_row_length: 0,
+                buffer_image_height: 0,
+                image_subresource: vk::ImageSubresourceLayers {
+                    aspect_mask: vk::ImageAspectFlags::COLOR,
+                    mip_level: 0,
+                    base_array_layer: 0,
+                    layer_count: 1,
+                },
+                image_offset: vk::Offset3D::default(),
+                image_extent: vk::Extent3D {
+                    width,
+                    height,
+                    depth: 1,
+                },
+            }
+        })
+        .collect()
+}
+
+impl Pipeline {
+    fn inputs(&self) -> &[Plane] {
+        self.planes.get(..2).unwrap_or(&[])
+    }
+
+    fn outputs(&self) -> &[Plane] {
+        self.planes.get(2..).unwrap_or(&[])
+    }
+
+    /// Records copying a picture of the plan's input layout from `buffer` into the input
+    /// planes. The buffer must hold [`super::padded_bytes`] of the input layout and allow
+    /// transfer reads.
+    pub(crate) fn record_upload(
+        &self,
+        device: &ash::Device,
+        commands: vk::CommandBuffer,
+        buffer: vk::Buffer,
+    ) {
+        let to_copy: Vec<_> = self
+            .inputs()
+            .iter()
+            .map(|p| {
+                barrier(
+                    p.image,
+                    (ImageLayout::UNDEFINED, ImageLayout::TRANSFER_DST_OPTIMAL),
+                    (Stage::NONE, Access::NONE),
+                    (Stage::COPY, Access::TRANSFER_WRITE),
+                )
+            })
+            .collect();
+        let copies = buffer_copies(&self.plan.input, self.inputs());
+        // SAFETY: recording on a queue whose family copies (a compute or graphics family, or
+        // one the caller checked). The images are this pipeline's, each moved from UNDEFINED
+        // (the last picture's samples aren't needed) to the layout the copy names; each region
+        // covers one whole plane from an offset in the buffer that is a multiple of 4, so of the
+        // texel size, and the buffer holds the picture (the caller's promise).
+        unsafe {
+            device.cmd_pipeline_barrier2(
+                commands,
+                &vk::DependencyInfo::default().image_memory_barriers(&to_copy),
+            );
+            for (plane, copy) in self.inputs().iter().zip(&copies) {
+                device.cmd_copy_buffer_to_image(
+                    commands,
+                    buffer,
+                    plane.image,
+                    ImageLayout::TRANSFER_DST_OPTIMAL,
+                    std::slice::from_ref(copy),
+                );
+            }
+        }
+    }
+
+    /// Records running the shader on the input planes, copied in, into the output planes,
+    /// with timestamps around it if `timestamps` names a pool.
+    pub(crate) fn record_run(
+        &self,
+        device: &ash::Device,
+        commands: vk::CommandBuffer,
+        timestamps: Option<Timestamps>,
+    ) {
+        let mut before: Vec<_> = self
+            .inputs()
+            .iter()
+            .map(|p| {
+                barrier(
+                    p.image,
+                    (ImageLayout::TRANSFER_DST_OPTIMAL, ImageLayout::GENERAL),
+                    (Stage::COPY, Access::TRANSFER_WRITE),
+                    (Stage::COMPUTE_SHADER, Access::SHADER_STORAGE_READ),
+                )
+            })
+            .collect();
+        before.extend(self.outputs().iter().map(|p| {
+            barrier(
+                p.image,
+                (ImageLayout::UNDEFINED, ImageLayout::GENERAL),
+                (Stage::COPY, Access::NONE),
+                (Stage::COMPUTE_SHADER, Access::SHADER_STORAGE_WRITE),
+            )
+        }));
+        let after: Vec<_> = self
+            .outputs()
+            .iter()
+            .map(|p| {
+                barrier(
+                    p.image,
+                    (ImageLayout::GENERAL, ImageLayout::TRANSFER_SRC_OPTIMAL),
+                    (Stage::COMPUTE_SHADER, Access::SHADER_STORAGE_WRITE),
+                    (Stage::COPY, Access::TRANSFER_READ),
+                )
+            })
+            .collect();
+        let [x, y] = self.plan.groups;
+        // SAFETY: recording on a compute queue. The input planes were copied into in this
+        // command buffer (record_upload or a copy from a picture), so they are in
+        // TRANSFER_DST_OPTIMAL; the barriers make the copies visible to the shader's reads and
+        // put every plane in GENERAL, the layout the descriptor set names. The pipeline, its
+        // layout and set are this pipeline's; the push constants are the range its layout
+        // declares, written whole. The workgroup counts are at most 1,024 each, within every
+        // device's limit of 65,535. The query pool, if any, holds timestamps at `first` and
+        // `first + 1` on a family with valid timestamp bits (the caller's promise), reset here
+        // before they're written.
+        unsafe {
+            device.cmd_pipeline_barrier2(
+                commands,
+                &vk::DependencyInfo::default().image_memory_barriers(&before),
+            );
+            if let Some(t) = timestamps {
+                device.cmd_reset_query_pool(commands, t.pool, t.first, 2);
+                device.cmd_write_timestamp2(commands, Stage::ALL_COMMANDS, t.pool, t.first);
+            }
+            device.cmd_bind_pipeline(commands, vk::PipelineBindPoint::COMPUTE, self.pipeline);
+            device.cmd_bind_descriptor_sets(
+                commands,
+                vk::PipelineBindPoint::COMPUTE,
+                self.layout,
+                0,
+                &[self.set],
+                &[],
+            );
+            device.cmd_push_constants(
+                commands,
+                self.layout,
+                vk::ShaderStageFlags::COMPUTE,
+                0,
+                &self.plan.push,
+            );
+            device.cmd_dispatch(commands, x, y, 1);
+            if let Some(t) = timestamps {
+                device.cmd_write_timestamp2(commands, Stage::ALL_COMMANDS, t.pool, t.first + 1);
+            }
+            device.cmd_pipeline_barrier2(
+                commands,
+                &vk::DependencyInfo::default().image_memory_barriers(&after),
+            );
+        }
+    }
+
+    /// Records copying the output planes, after [`Pipeline::record_run`], into `buffer`, which
+    /// must hold [`super::padded_bytes`] of the output layout and allow transfer writes, and
+    /// making the copy visible to the host.
+    pub(crate) fn record_download(
+        &self,
+        device: &ash::Device,
+        commands: vk::CommandBuffer,
+        buffer: vk::Buffer,
+    ) {
+        let copies = buffer_copies(&self.plan.output, self.outputs());
+        let host = [vk::BufferMemoryBarrier2::default()
+            .src_stage_mask(Stage::COPY)
+            .src_access_mask(Access::TRANSFER_WRITE)
+            .dst_stage_mask(Stage::HOST)
+            .dst_access_mask(Access::HOST_READ)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .buffer(buffer)
+            .offset(0)
+            .size(vk::WHOLE_SIZE)];
+        // SAFETY: the output planes are in TRANSFER_SRC_OPTIMAL after record_run's barrier;
+        // each region covers one plane, at an offset that is a multiple of 4 in a buffer
+        // holding the picture (the caller's promise); the barrier makes the writes visible to
+        // the host once the submission is waited for.
+        unsafe {
+            for (plane, copy) in self.outputs().iter().zip(&copies) {
+                device.cmd_copy_image_to_buffer(
+                    commands,
+                    plane.image,
+                    ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    buffer,
+                    std::slice::from_ref(copy),
+                );
+            }
+            device.cmd_pipeline_barrier2(
+                commands,
+                &vk::DependencyInfo::default().buffer_memory_barriers(&host),
+            );
+        }
+    }
+}

@@ -1,0 +1,95 @@
+#version 450
+// Turns one 4:2:0 picture into another on the GPU. A picture is two planes: luma, and Cb and Cr
+// interleaved at half the width and height (rounded up), as NV12 and P010 hold them. Each
+// invocation writes a 2x2 block of output luma samples and the chroma pair that goes with it.
+//
+// build.sh compiles this once for each input and output depth (IN_BITS and OUT_BITS, 8 or 10),
+// as a storage image's format is fixed in the shader. A 10-bit sample sits in the top ten bits
+// of 16, as in P010.
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+#if IN_BITS == 8
+layout(set = 0, binding = 0, r8ui) uniform readonly uimage2D src_luma;
+layout(set = 0, binding = 1, rg8ui) uniform readonly uimage2D src_chroma;
+const uint IN_SHIFT = 0u;
+#else
+layout(set = 0, binding = 0, r16ui) uniform readonly uimage2D src_luma;
+layout(set = 0, binding = 1, rg16ui) uniform readonly uimage2D src_chroma;
+const uint IN_SHIFT = 6u;
+#endif
+
+#if OUT_BITS == 8
+layout(set = 0, binding = 2, r8ui) uniform writeonly uimage2D dst_luma;
+layout(set = 0, binding = 3, rg8ui) uniform writeonly uimage2D dst_chroma;
+const uint OUT_SHIFT = 0u;
+#else
+layout(set = 0, binding = 2, r16ui) uniform writeonly uimage2D dst_luma;
+layout(set = 0, binding = 3, rg16ui) uniform writeonly uimage2D dst_chroma;
+const uint OUT_SHIFT = 6u;
+#endif
+
+// The pictures' luma sizes; the chroma planes are half as large, rounded up.
+layout(push_constant) uniform Sizes {
+    uvec2 src;
+    uvec2 dst;
+} sizes;
+
+// Whether samples use the full range rather than the narrow one (H.273's
+// video_full_range_flag).
+layout(constant_id = 0) const bool IN_FULL = false;
+layout(constant_id = 1) const bool OUT_FULL = false;
+
+// Code values as BT.709 and BT.2100 quantise them, for n bits: narrow-range luma from 16 to
+// 235 and chroma from 16 to 240 around 128, each times 2^(n-8); full-range luma from 0 to
+// 2^n - 1 and chroma around 2^(n-1), in steps of 1 / (2^n - 1).
+const float IN_STEP = float(1u << (IN_BITS - 8));
+const float IN_MAX = float((1u << IN_BITS) - 1u);
+const float OUT_STEP = float(1u << (OUT_BITS - 8));
+const float OUT_MAX = float((1u << OUT_BITS) - 1u);
+
+// A luma code value as E'Y, from 0 (black) to 1 (white).
+float luma_in(uint code) {
+    float v = float(code >> IN_SHIFT);
+    return IN_FULL ? v / IN_MAX : (v - 16.0 * IN_STEP) / (219.0 * IN_STEP);
+}
+
+// A chroma code value as E'Cb or E'Cr, from -0.5 to 0.5.
+float chroma_in(uint code) {
+    float v = float(code >> IN_SHIFT);
+    return IN_FULL ? (v - float(1u << (IN_BITS - 1))) / IN_MAX
+                   : (v - 128.0 * IN_STEP) / (224.0 * IN_STEP);
+}
+
+// E'Y as the nearest output code value, within the code range.
+uint luma_out(float e) {
+    float v = OUT_FULL ? e * OUT_MAX : e * 219.0 * OUT_STEP + 16.0 * OUT_STEP;
+    return uint(clamp(floor(v + 0.5), 0.0, OUT_MAX)) << OUT_SHIFT;
+}
+
+// E'Cb or E'Cr as the nearest output code value, within the code range.
+uint chroma_out(float e) {
+    float v = OUT_FULL ? e * OUT_MAX + float(1u << (OUT_BITS - 1))
+                       : e * 224.0 * OUT_STEP + 128.0 * OUT_STEP;
+    return uint(clamp(floor(v + 0.5), 0.0, OUT_MAX)) << OUT_SHIFT;
+}
+
+void main() {
+    uvec2 block = gl_GlobalInvocationID.xy;
+    uvec2 chroma_size = (sizes.dst + 1u) / 2u;
+    if (any(greaterThanEqual(block, chroma_size))) {
+        return;
+    }
+    for (uint dy = 0u; dy < 2u; dy++) {
+        for (uint dx = 0u; dx < 2u; dx++) {
+            ivec2 p = ivec2(block * 2u + uvec2(dx, dy));
+            if (all(lessThan(uvec2(p), sizes.dst))) {
+                float y = luma_in(imageLoad(src_luma, p).x);
+                imageStore(dst_luma, p, uvec4(luma_out(y)));
+            }
+        }
+    }
+    uvec2 c = imageLoad(src_chroma, ivec2(block)).xy;
+    uvec2 out_c = uvec2(chroma_out(chroma_in(c.x)), chroma_out(chroma_in(c.y)));
+    imageStore(dst_chroma, ivec2(block), uvec4(out_c, 0u, 0u));
+}

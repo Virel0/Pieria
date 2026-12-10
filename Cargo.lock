@@ -288,6 +288,7 @@ dependencies = [
  "pieria-bits",
  "pieria-core",
  "pieria-headers",
+ "pieria-quality",
  "serde",
 ]
 
