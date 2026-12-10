@@ -324,4 +324,26 @@ fn counts_aac_past_65535_hz_at_the_tracks_time_scale() {
     // 44,100 Hz, the edit's end fell half a sample out and one more came out.
     let (decoded, counted) = decode("aac-88200.m4a", None).unwrap();
     assert_eq!((decoded.samples, counted), (10_849, 10_849));
+    // At 96 kHz, the description says 48,000; ffmpeg decodes 11,851.
+    let (decoded, counted) = decode("aac-96000.m4a", None).unwrap();
+    assert_eq!((decoded.samples, counted), (11_851, 11_851));
+}
+
+#[test]
+fn counts_a_48_khz_track_at_a_90_khz_time_scale_at_48_khz() {
+    // The description's 48,000 isn't 90,000 halved into 16 bits, so it counts: the edit's 480
+    // ticks of priming are 256 samples and its 45,000 ticks 24,000.
+    let (decoded, counted) = decode("ac3-90k.mp4", None).unwrap();
+    assert_eq!((decoded.samples, counted), (24_000, 24_000));
+    let mut rate = 0;
+    let file = std::fs::File::open(path("ac3-90k.mp4")).unwrap();
+    each_block(&file, None, &Limits::default(), |audio, _| {
+        rate = match audio {
+            Audio::Int(b) => b.sample_rate,
+            Audio::Float(b) => b.sample_rate,
+        };
+        Ok(ControlFlow::Break(()))
+    })
+    .unwrap();
+    assert_eq!(rate, 48_000);
 }

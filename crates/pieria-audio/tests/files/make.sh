@@ -353,3 +353,42 @@ PY
 # AAC at 88.2 kHz in MP4, 10,849 samples: ffmpeg writes half the rate (44,100) into the sample
 # description, whose field holds 16 bits, and the whole rate as the track's time scale.
 make aac-88200.m4a 0.123 88200 mono "$(tone 440 0.5)" -c:a aac -b:a 64k
+
+# AC-3 at 48 kHz in MP4, its times put at a 90 kHz time scale (every tick count times 1.875):
+# the description still says 48,000, which counts, as 90,000 halved is no 16-bit rate it stands
+# for. ffmpeg decodes 24,000 samples from it, as from the file before.
+make ac3-90k.mp4 0.5 48000 stereo "$stereo" -c:a ac3 -b:a 64k
+python3 - ac3-90k.mp4 <<'PY'
+import struct, sys
+path = sys.argv[1]
+d = bytearray(open(path, "rb").read())
+def scale(at):
+    v = struct.unpack_from(">I", d, at)[0]
+    assert v * 15 % 8 == 0
+    struct.pack_into(">I", d, at, v * 15 // 8)
+def walk(start, end):
+    i = start
+    while i + 8 <= end:
+        n, kind = struct.unpack_from(">I4s", d, i)
+        body = i + 8
+        if kind in (b"moov", b"trak", b"mdia", b"minf", b"stbl", b"edts"):
+            walk(body, i + n)
+        elif kind in (b"mvhd", b"mdhd"):
+            scale(body + 12)
+            scale(body + 16)
+        elif kind == b"tkhd":
+            scale(body + 20)
+        elif kind == b"elst":
+            for e in range(struct.unpack_from(">I", d, body + 4)[0]):
+                scale(body + 8 + 12 * e)
+                scale(body + 12 + 12 * e)
+        elif kind == b"stts":
+            for e in range(struct.unpack_from(">I", d, body + 4)[0]):
+                scale(body + 12 + 8 * e)
+        i += n
+walk(0, len(d))
+open(path, "wb").write(d)
+PY
+
+# The same at 96 kHz, 11,851 samples: the description says 48,000.
+make aac-96000.m4a 0.12345 96000 mono "$(tone 440 0.5)" -c:a aac -b:a 64k

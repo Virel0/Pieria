@@ -164,9 +164,10 @@ fn frames(
     else {
         return Err(unsupported("an audio track without a sound description"));
     };
-    // The description's rate holds 16 bits: for a track at 88.2 or 96 kHz, ffmpeg writes half
-    // the rate there and the whole rate as the time scale, which then counts.
-    let rate = if sample_rate > 0 && !(track.timescale > 0xFFFF && sample_rate < track.timescale) {
+    // The description's rate holds 16 bits: for a track at 88.2 or 96 kHz, ffmpeg (and
+    // `pieria-fmp4`) write the rate halved until it fits there and the whole rate as the time
+    // scale, which then counts. A description giving any other rate counts as it is.
+    let rate = if sample_rate > 0 && sample_rate != fitted(track.timescale) {
         sample_rate
     } else {
         track.timescale
@@ -313,6 +314,19 @@ impl Edit {
 
 /// The least priming in Apple's note that ffmpeg ignores (measured).
 const PRIMING_LIMIT: u64 = 16_384;
+
+/// What a sound description's 16-bit rate holds for a time scale past 65535, as ffmpeg writes
+/// it: the time scale halved until it fits. 0 for a time scale that fits as it is.
+fn fitted(timescale: u32) -> u32 {
+    if timescale <= u32::from(u16::MAX) {
+        return 0;
+    }
+    let mut rate = timescale;
+    while rate > u32::from(u16::MAX) {
+        rate /= 2;
+    }
+    rate
+}
 
 /// `ticks` at `per_second` ticks a second, as the nearest whole number at `rate` a second.
 fn in_samples(ticks: u64, rate: u32, per_second: u32) -> u64 {
