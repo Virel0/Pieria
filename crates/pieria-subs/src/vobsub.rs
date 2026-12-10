@@ -29,6 +29,8 @@ pub struct VobSub {
     palette: [Rgba; 16],
     width: u32,
     height: u32,
+    /// The pixels the last unit's area took to decode.
+    peak: u64,
 }
 
 /// What a sub-picture unit's control sequences set.
@@ -99,7 +101,15 @@ impl VobSub {
             palette: [[0, 0, 0, 255]; 16],
             width,
             height,
+            peak: 0,
         }
+    }
+
+    /// The pixels the last [`VobSub::decode`] decoded: its unit's area, or 0. A unit whose
+    /// area would pass one allocation's limit is refused before it's decoded, so this never
+    /// does; a fuzz target checks that.
+    pub fn peak_work(&self) -> u64 {
+        self.peak
     }
 
     /// The picture in `packet`'s sub-picture unit: shown from the packet's time plus the delay
@@ -107,6 +117,7 @@ impl VobSub {
     /// packet's duration, or until the next picture. A unit that never starts its display gives
     /// none. A unit that breaks the format is refused; the decoder can go on with the next.
     pub fn decode(&mut self, packet: &Packet<'_>) -> Result<Vec<Picture>, Error> {
+        self.peak = 0;
         let data = packet.data;
         let [s0, s1, c0, c1] = *data.first_chunk::<4>().ok_or(Error::Truncated { at: 0 })?;
         let size = usize::from(u16::from_be_bytes([s0, s1]));
@@ -121,6 +132,7 @@ impl VobSub {
             (Some(area), Some(fields)) => self.rect(unit, &controls, area, fields)?,
             _ => Vec::new(),
         };
+        self.peak = rects.iter().map(|r| r.pixels.len() as u64).sum();
         let end = controls
             .stop
             .filter(|&stop| stop >= start)

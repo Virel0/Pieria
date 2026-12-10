@@ -199,6 +199,16 @@ fn takes_the_containers_duration_without_a_stop() {
     assert_eq!(pictures[0].rects[0].palette[0], TRANSPARENT);
     assert_eq!((pictures[0].width, pictures[0].height), (64, 32));
     assert_eq!(decode_unit(&unit(&controls), None).unwrap()[0].end_ns, None);
+    let mut decoder = VobSub::from_idx(b"", Limits::default());
+    let data = unit(&controls);
+    decoder
+        .decode(&Packet {
+            pts_ns: 0,
+            duration_ns: None,
+            data: &data,
+        })
+        .unwrap();
+    assert_eq!(decoder.peak_work(), 2);
 }
 
 #[test]

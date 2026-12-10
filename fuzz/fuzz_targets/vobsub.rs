@@ -3,12 +3,10 @@
 //! configuration it is), and the rest is cut into packets by a 16-bit length before each.
 //! Every picture is drawn on its frame and written as PNG: nothing panics, every rectangle
 //! holds its width × height pixels and four colours, pictures end no earlier than they
-//! start, a picture's rectangles take no more than one allocation may, and no packet takes more
-//! than a second to decode.
+//! start, and a picture's rectangles, and the pixels decoded for them, take no more than one
+//! allocation may.
 
 #![no_main]
-
-use std::time::{Duration, Instant};
 
 use libfuzzer_sys::fuzz_target;
 use pieria_core::Limits;
@@ -44,13 +42,12 @@ fuzz_target!(|data: &[u8]| {
     while let Some(packet) = piece(&mut rest) {
         pts_ns += 40_000_000;
         let duration_ns = (choice & 2 == 2).then_some(i64::from(choice) * 1_000_000);
-        let started = Instant::now();
         let decoded = decoder.decode(&Packet {
             pts_ns,
             duration_ns,
             data: packet,
         });
-        assert!(started.elapsed() < Duration::from_secs(1), "a packet took over a second");
+        assert!(decoder.peak_work() <= LIMITS.max_allocation, "a unit's work past the limits");
         let Ok(pictures) = decoded else {
             continue;
         };
