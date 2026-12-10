@@ -147,10 +147,13 @@ fn slice_parameters(
     last: bool,
 ) -> Result<SliceParameterBuffer, DecodeError> {
     let h = &slice.header;
+    // `slice_data_byte_offset` counts the header's bytes with the emulation prevention bytes
+    // taken out, as `va_dec_hevc.h` defines it and Intel's driver decodes only so; the bytes
+    // taken out are counted beside it.
     let header_bytes = h.header_bits / 8;
-    let data_offset = u32::try_from(h.data_offset)
+    let data_offset = u32::try_from(header_bytes)
         .ok()
-        .filter(|&d| d < size && u64::from(d) >= header_bytes)
+        .filter(|_| h.data_offset < u64::from(size) && h.data_offset >= header_bytes)
         .ok_or(DecodeError::Internal(
             "a slice segment header past its unit",
         ))?;

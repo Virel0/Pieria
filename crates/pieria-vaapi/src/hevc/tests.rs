@@ -183,11 +183,15 @@ fn drops_a_picture_whose_lists_name_nothing_stored() {
 
 #[test]
 fn counts_the_escape_bytes_in_a_slice_header() {
-    // Every header of this stream holds an emulation prevention byte (tests/files/make.sh), so it
-    // tells a driver reading the stored offset from one reading the offset without them.
+    // Every header of this stream holds an emulation prevention byte (tests/files/make.sh), so the
+    // offset with them counted and without differ.
     let pictures = checked("tests/files/hevc-escape-176x144.h265");
     assert_eq!(pictures.len(), 4);
-    for s in pictures.iter().flat_map(|b| &b.slices) {
+    let jobs = jobs("tests/files/hevc-escape-176x144.h265");
+    let headers = jobs.iter().flat_map(|j| &j.slices).map(|s| &s.header);
+    for (s, h) in pictures.iter().flat_map(|b| &b.slices).zip(headers) {
         assert!(s.slice_data_num_emu_prevn_bytes > 0);
+        // The offset without them, as the header defines it.
+        assert_eq!(u64::from(s.slice_data_byte_offset), h.header_bits / 8);
     }
 }

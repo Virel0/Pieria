@@ -47,9 +47,11 @@ picture left with none is dropped the same way. A picture's slice parameters and
 headers the front end keeps for it each stay within `Limits::max_allocation`: past it the slice
 parameters are refused with a limit error, and the front end leaves out the slices past it, as it
 does for a bitstream past it. A slice starting past macroblock 65,535, which VA-API's 16 bits
-can't name, makes the stream one VA-API doesn't decode. Scaling lists go
-in raster order for both codecs: H.264's header says so, and AMD's driver decoded H.265 only so
-(`docs/observations/vaapi-decode.md`). A frame H.264 infers for a gap in `frame_num` is filled by
+can't name, makes the stream one VA-API doesn't decode. H.265's `slice_data_byte_offset` counts the slice
+header's bytes with its emulation prevention bytes taken out, as `va_dec_hevc.h` defines it, and
+their number goes beside it. Scaling lists go
+in raster order for both codecs: H.264's header says so, AMD's driver decoded H.265 only so, and Intel's
+decoded it so too (`docs/observations/vaapi-decode.md`). A frame H.264 infers for a gap in `frame_num` is filled by
 copying the last reference picture's surface into its own (`vaGetImage` then `vaPutImage`), as
 the Vulkan decoder does. A session (config, context, one surface per slot) opens on the first
 render node whose driver lists one of the stream's profiles with decoding, the picture format,
