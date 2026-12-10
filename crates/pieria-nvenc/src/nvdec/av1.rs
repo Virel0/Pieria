@@ -43,10 +43,14 @@ pub(crate) fn picture(
     check(job, surface, smallest)?;
     let h = &job.header;
     let offsets = tile_offsets(job);
+    let slices = u32::try_from(job.tiles.len()).map_err(|_| internal())?;
+    if !tiles_inside(&offsets, slices, job.bitstream.len()) {
+        return Err(internal());
+    }
     let width = h.size.upscaled_width;
     Ok(Picture {
         av1: params(job, widths),
-        slices: u32::try_from(job.tiles.len()).map_err(|_| internal())?,
+        slices,
         offsets,
         macroblocks: [width, h.size.frame_height].map(|s| s.div_ceil(16)),
         reference: h.refresh_frame_flags != 0,
@@ -100,6 +104,13 @@ fn check(job: &Job, surface: [u32; 2], smallest: [u32; 2]) -> Result<(), Error> 
         return Err(internal());
     }
     Ok(())
+}
+
+/// Whether `offsets` are `slices` pairs, each a tile's first byte and the byte after its last,
+/// within a bitstream of `length` bytes: what `CUVIDPICPARAMS` hands the driver to read.
+pub(crate) fn tiles_inside(offsets: &[u32], slices: u32, length: usize) -> bool {
+    let inside = |pair: &[u32]| matches!(pair, [start, end] if start < end && usize::try_from(*end).is_ok_and(|e| e <= length));
+    usize::try_from(slices).is_ok_and(|s| offsets.len() == 2 * s) && offsets.chunks(2).all(inside)
 }
 
 /// Where each tile lies in the job's bitstream: its first byte, and the byte after its last.

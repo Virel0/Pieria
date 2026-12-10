@@ -1,31 +1,5 @@
-use std::path::PathBuf;
-
-use pieria_core::Limits;
-use pieria_gpu::decode::Step;
-use pieria_gpu::decode::av1::Stream;
-
 use super::*;
-
-/// Every frame to decode of `pieria-gpu`'s test stream `name`.
-fn jobs(name: &str) -> Vec<Job> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../pieria-gpu/tests/files")
-        .join(format!("{name}.obu"));
-    let data = std::fs::read(path).unwrap();
-    let limits = Limits::default();
-    let mut stream = Stream::new(&limits);
-    let mut steps = Vec::new();
-    for unit in pieria_headers::av1::temporal_units(&data, &limits).unwrap() {
-        stream.push(unit, &mut steps).unwrap();
-    }
-    steps
-        .into_iter()
-        .filter_map(|s| match s {
-            Step::Decode(job) => Some(*job),
-            _ => None,
-        })
-        .collect()
-}
+use crate::nvdec::test_streams::gpu_jobs as jobs;
 
 fn surface(job: &Job) -> [u32; 2] {
     job.setup.size.map(|s| s.next_multiple_of(2))
@@ -108,4 +82,13 @@ fn a_job_naming_what_the_decoder_lacks_is_refused() {
     // A frame larger than the surfaces, or smaller than the device's smallest.
     assert!(picture(job, [s[0] - 2, s[1]], [1, 1], &[0; 9]).is_err());
     assert!(picture(job, s, [s[0] + 2, 1], &[0; 9]).is_err());
+}
+
+#[test]
+fn tile_pairs_are_checked_against_their_count_and_the_bitstream() {
+    assert!(tiles_inside(&[1, 5, 5, 9], 2, 9));
+    assert!(!tiles_inside(&[1, 5, 5, 10], 2, 9));
+    assert!(!tiles_inside(&[1, 5, 5, 5], 2, 9));
+    assert!(!tiles_inside(&[1, 5, 5], 2, 9));
+    assert!(!tiles_inside(&[1, 5], 2, 9));
 }

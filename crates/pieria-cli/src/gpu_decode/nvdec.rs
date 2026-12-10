@@ -2,11 +2,11 @@
 //! through, Vulkan Video or NVIDIA's NVDEC (AV1 only).
 
 use pieria_core::Limits;
+use pieria_gpu::Gpu;
 use pieria_gpu::decode::Codec;
 use pieria_nvenc::nvdec::Av1Decoder;
 
-use pieria_gpu::Gpu;
-
+use super::run::{Handover, Stopped};
 use super::{Decoder, failure as decode_failure, no_gpu};
 use crate::Failure;
 
@@ -34,15 +34,13 @@ impl Api {
 }
 
 /// Whether a stream of `codec` is decoded through NVDEC, as `api` asks; refuses NVDEC for a
-/// codec it doesn't decode in Pieria. Pieria's own choice is NVDEC for AV1 unless `--device`
-/// names a Vulkan device: NVIDIA's Vulkan driver fails some AV1 frames that NVDEC decodes
-/// (docs/observations/vulkan-av1-decode.md). Where NVDEC can't be used or doesn't decode the
-/// stream, before any frame comes, the command decodes it through Vulkan Video instead.
-pub(crate) fn chosen(api: Api, codec: Codec, device: Option<usize>) -> Result<bool, Failure> {
+/// codec it doesn't decode in Pieria. Pieria's own choice is Vulkan Video first: NVDEC takes an
+/// AV1 stream over only where Vulkan Video can't decode it or stops partway
+/// (docs/decisions/nvdec.md).
+pub(crate) fn chosen(api: Api, codec: Codec) -> Result<bool, Failure> {
     match (api, codec) {
         (Api::Nvdec, Codec::Av1) => Ok(true),
         (Api::Nvdec, _) => Err(Failure::new(4, "NVDEC decodes only AV1 in Pieria so far")),
-        (Api::Auto, Codec::Av1) => Ok(device.is_none()),
         (Api::Auto | Api::Vulkan, _) => Ok(false),
     }
 }
@@ -54,18 +52,26 @@ pub(crate) fn decoder(device: Option<usize>, limits: &Limits) -> Result<Decoder<
     Ok(Decoder::Nvdec(Box::new(Av1Decoder::new(device, limits))))
 }
 
-/// A decoder of `codec` through `api`, opening Vulkan into `gpu` where it is used.
+/// A decoder of `codec` through `api`, opening Vulkan into `gpu` where it is used. Where
+/// Vulkan can't be opened for AV1, NVDEC may take the stream over.
 pub(crate) fn open_decoder<'g>(
     gpu: &'g mut Option<Gpu>,
     api: Api,
     codec: Codec,
     device: Option<usize>,
     limits: &Limits,
-) -> Result<Decoder<'g>, Failure> {
-    if chosen(api, codec, device)? {
-        return decoder(device, limits);
+) -> Result<Decoder<'g>, Stopped> {
+    if chosen(api, codec)? {
+        return Ok(decoder(device, limits)?);
     }
-    let gpu = gpu.insert(Gpu::open(limits).map_err(no_gpu)?);
+    let opened = Gpu::open(limits).map_err(|e| Stopped {
+        failure: no_gpu(e),
+        handover: match codec {
+            Codec::Av1 => Handover::BeforeFrames,
+            Codec::H264 | Codec::H265 => Handover::No,
+        },
+    })?;
+    let gpu = gpu.insert(opened);
     Ok(match codec {
         Codec::H264 => Decoder::H264(Box::new(gpu.h264_decoder(device, limits))),
         Codec::H265 => Decoder::H265(Box::new(gpu.hevc_decoder(device, limits))),

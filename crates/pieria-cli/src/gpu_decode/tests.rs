@@ -29,23 +29,14 @@ fn reads_every_option() {
 }
 
 #[test]
-fn av1_goes_through_nvdec_unless_a_vulkan_device_or_api_is_named() {
-    assert_eq!(nvdec::chosen(Api::Auto, Codec::Av1, None).ok(), Some(true));
-    assert_eq!(
-        nvdec::chosen(Api::Auto, Codec::Av1, Some(1)).ok(),
-        Some(false)
-    );
-    assert_eq!(
-        nvdec::chosen(Api::Vulkan, Codec::Av1, None).ok(),
-        Some(false)
-    );
-    assert_eq!(
-        nvdec::chosen(Api::Nvdec, Codec::Av1, Some(1)).ok(),
-        Some(true)
-    );
+fn only_nvdec_named_goes_through_nvdec_first() {
+    assert_eq!(nvdec::chosen(Api::Nvdec, Codec::Av1).ok(), Some(true));
+    for api in [Api::Auto, Api::Vulkan] {
+        assert_eq!(nvdec::chosen(api, Codec::Av1).ok(), Some(false));
+    }
     for codec in [Codec::H264, Codec::H265] {
-        assert_eq!(nvdec::chosen(Api::Auto, codec, None).ok(), Some(false));
-        assert!(nvdec::chosen(Api::Nvdec, codec, None).is_err());
+        assert_eq!(nvdec::chosen(Api::Auto, codec).ok(), Some(false));
+        assert!(nvdec::chosen(Api::Nvdec, codec).is_err());
     }
 }
 

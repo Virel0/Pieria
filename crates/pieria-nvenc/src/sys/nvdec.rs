@@ -15,6 +15,7 @@ use super::{Current, create_context, cuda_ok};
 use crate::Error;
 use crate::ffi::cuda;
 use crate::ffi::cuvid::{self, Av1PicParams, CodecSpecific, PicParams};
+use crate::nvdec::tiles_inside;
 
 const CUDA_LIBRARY: &str = "libcuda.so.1";
 const CUVID_LIBRARY: &str = "libnvcuvid.so.1";
@@ -218,11 +219,9 @@ impl Nvdec {
 
     /// Hands one picture to the decoder, which decodes it while the caller goes on.
     pub(crate) fn decode(&mut self, picture: &Submission<'_>) -> Result<(), Error> {
-        let inside = |pair: &[u32]| matches!(pair, [start, end] if start < end && *end as usize <= picture.bitstream.len());
         if self.decoder.is_null()
             || picture.slot >= self.surfaces
-            || picture.offsets.len() != 2 * picture.slices as usize
-            || !picture.offsets.chunks(2).all(inside)
+            || !tiles_inside(picture.offsets, picture.slices, picture.bitstream.len())
         {
             return Err(Error::Driver("a picture outside the decoder or its data"));
         }

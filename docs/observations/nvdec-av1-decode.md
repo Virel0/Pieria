@@ -85,8 +85,10 @@ Every frame of every stream matched, 1,760 frames in 61 runs (59 streams, two of
 IVF), but for the stream whose frames change size, refused at its second frame as above. The
 streams of eight tiles or more that NVIDIA's Vulkan driver fails (4x2, 8x1, 2x6, 4x3 and 4x4 in
 `vulkan-av1-decode.md`) all decoded right, and so did the ones made here. No stream of an odd
-size was checked: the two made for it came out even (1278x718 and 998x554), and the stream of
-`vulkan-av1-decode.md` with odd sizes is the one whose frames change size.
+size was checked yet: the two made on the machine came out even (1278x718 and 998x554, as
+ffmpeg's `testsrc2` rounds its size down to even), and the stream of `vulkan-av1-decode.md` with
+odd sizes is the one whose frames change size. Two odd streams made from `testsrc` (255x143 and
+1279x719, `crates/pieria-nvenc/tests/files`) wait for a run on the GPU.
 
 ## Speed
 

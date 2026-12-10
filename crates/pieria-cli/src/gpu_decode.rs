@@ -18,14 +18,16 @@
 //! GPU here decodes the stream: its profile, format or a coding tool isn't one the GPU path
 //! takes, or no device offers it.
 //!
-//! `--api` chooses the interface ([`nvdec::chosen`]): `vulkan`, or `nvdec` for AV1 on the
-//! CUDA device `--device` numbers (0 by default). Without it, or with `auto`, AV1 goes through
-//! NVDEC unless `--device` is given, and through Vulkan Video where NVDEC can't be used or
-//! refuses the stream before any frame is written; H.264 and H.265 go through Vulkan Video.
+//! `--api` chooses the interface ([`nvdec::chosen`]): `vulkan` alone, or `nvdec` alone for AV1
+//! on the CUDA device `--device` numbers (0 by default). Without it, or with `auto`, a stream
+//! goes through Vulkan Video, and NVDEC (on the first CUDA device) takes an AV1 stream over
+//! where Vulkan Video can't decode it, before any frame is written, or stops partway because the
+//! driver failed: the stream is decoded again from its start and the frames already written are
+//! passed over, counted in `redecoded_frames` ([`run`]).
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -40,7 +42,10 @@ use crate::{Failure, USAGE, open, print_json};
 
 mod av1;
 mod nvdec;
+mod run;
 mod y4m;
+
+use run::{Backend, Output, Stopped};
 
 pub(crate) use nvdec::Api;
 
@@ -71,6 +76,9 @@ pub(crate) struct Summary {
     pub(crate) bit_depth: u8,
     pub(crate) pixel_format: &'static str,
     pub(crate) frames: u64,
+    /// Frames decoded again, not written again, where NVDEC took the stream over from Vulkan
+    /// Video partway.
+    pub(crate) redecoded_frames: u64,
     pub(crate) skipped_slices: u64,
     pub(crate) redundant_slices: u64,
     pub(crate) dropped_pictures: u64,
@@ -284,23 +292,26 @@ impl<R: Read> Input<R> {
     }
 }
 
+impl Backend for Decoder<'_> {
+    fn push(&mut self, nal: &[u8], sink: &mut Sink<'_>) -> Result<(), Stopped> {
+        match self {
+            Self::Nvdec(d) => d.push(nal, sink).map_err(|e| nvdec::failure(e).into()),
+            Self::H264(d) => d.push(nal, sink).map_err(|e| failure(e).into()),
+            Self::H265(d) => d.push(nal, sink).map_err(|e| failure(e).into()),
+            Self::Av1(d) => d.push(nal, sink).map_err(Stopped::vulkan_av1),
+        }
+    }
+    fn finish(&mut self, sink: &mut Sink<'_>) -> Result<(), Stopped> {
+        match self {
+            Self::Nvdec(d) => d.finish(sink).map_err(|e| nvdec::failure(e).into()),
+            Self::H264(d) => d.finish(sink).map_err(|e| failure(e).into()),
+            Self::H265(d) => d.finish(sink).map_err(|e| failure(e).into()),
+            Self::Av1(d) => d.finish(sink).map_err(Stopped::vulkan_av1),
+        }
+    }
+}
+
 impl Decoder<'_> {
-    fn push(&mut self, nal: &[u8], sink: &mut Sink<'_>) -> Result<(), Failure> {
-        match self {
-            Self::Nvdec(d) => d.push(nal, sink).map_err(nvdec::failure),
-            Self::H264(d) => d.push(nal, sink).map_err(failure),
-            Self::H265(d) => d.push(nal, sink).map_err(failure),
-            Self::Av1(d) => d.push(nal, sink).map_err(failure),
-        }
-    }
-    fn finish(&mut self, sink: &mut Sink<'_>) -> Result<(), Failure> {
-        match self {
-            Self::Nvdec(d) => d.finish(sink).map_err(nvdec::failure),
-            Self::H264(d) => d.finish(sink).map_err(failure),
-            Self::H265(d) => d.finish(sink).map_err(failure),
-            Self::Av1(d) => d.finish(sink).map_err(failure),
-        }
-    }
     fn format(&self) -> Option<Format> {
         either!(self, d => d.format())
     }
@@ -345,91 +356,90 @@ fn open_input(name: &OsString, limits: &Limits) -> Result<Opened, Failure> {
     Ok((units, first, codec))
 }
 
-/// Decodes the input as the options say.
+/// Decodes the input as the options say: through the interface `--api` names, or through
+/// Vulkan Video with NVDEC taking AV1 over where Vulkan Video can't decode it or stops partway
+/// ([`run`]).
 fn decode(options: &Options) -> Result<Summary, Failure> {
     let started = Instant::now();
-    match decode_through(options, options.api, started) {
-        Err(Stopped { retry: true, .. }) => decode_through(options, Api::Vulkan, started),
-        other => other,
-    }
-    .map_err(|s| s.failure)
-}
-
-/// Why decoding through one interface stopped, and whether to decode through Vulkan Video
-/// instead: where Pieria chose NVDEC, and it doesn't decode the stream before any frame came.
-struct Stopped {
-    failure: Failure,
-    retry: bool,
-}
-
-impl From<Failure> for Stopped {
-    fn from(failure: Failure) -> Self {
-        Self {
-            failure,
-            retry: false,
+    let mut output = Output::create(Path::new(&options.output))?;
+    let first = match options.api {
+        Api::Nvdec => Api::Nvdec,
+        Api::Auto | Api::Vulkan => Api::Vulkan,
+    };
+    let (done, redecoded) = match attempt(options, first, options.device, &mut output, 0) {
+        Err(stopped) if options.api == Api::Auto && stopped.nvdec_takes_over(output.written) => {
+            // `--device` numbers Vulkan's devices; NVDEC takes the first CUDA device.
+            let skip = output.written;
+            let done =
+                attempt(options, Api::Nvdec, None, &mut output, skip).map_err(|s| s.failure)?;
+            (done, skip)
         }
-    }
+        other => (other.map_err(|s| s.failure)?, 0),
+    };
+    output.flush()?;
+    Ok(summary(&done, &output, redecoded, started))
 }
 
-/// Decodes the input through `api`, as the options say otherwise.
-fn decode_through(options: &Options, api: Api, started: Instant) -> Result<Summary, Stopped> {
+/// What one decoder did: the stream's format and what it held, its device, the frames it put
+/// out (those passed over included), and its setup and decoding time.
+struct Attempt {
+    format: Format,
+    stats: Stats,
+    device: String,
+    produced: u64,
+    setup: Duration,
+    decode: f64,
+}
+
+/// Decodes the input through `api` on `device` into `output`, passing over the first `skip`
+/// frames.
+fn attempt(
+    options: &Options,
+    api: Api,
+    device: Option<usize>,
+    output: &mut Output,
+    skip: u64,
+) -> Result<Attempt, Stopped> {
     let limits = Limits::default();
     let (mut units, first, codec) = open_input(&options.input, &limits)?;
     let mut gpu = None;
-    let mut decoder = nvdec::open_decoder(&mut gpu, api, codec, options.device, &limits)?;
-    let output = File::create(&options.output)
-        .map_err(|e| Failure::new(1, format!("can't create the output: {}", e.kind())))?;
-    let mut output = BufWriter::with_capacity(CHUNK, output);
-    let y4m = Path::new(&options.output)
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("y4m"));
-    let mut writer = y4m.then(y4m::Writer::new);
-    let (mut frames, mut reading, mut writing) = (0u64, Duration::ZERO, Duration::ZERO);
-    let mut sink = |frame: &Frame<'_>| -> io::Result<()> {
-        let start = Instant::now();
-        match writer.as_mut() {
-            Some(w) => w.write(&mut output, frame)?,
-            None => output.write_all(frame.data)?,
-        }
-        writing += start.elapsed();
-        frames += 1;
-        Ok(())
-    };
+    let mut decoder = nvdec::open_decoder(&mut gpu, api, codec, device, &limits)?;
+    let (mut reading, writing) = (Duration::ZERO, output.writing);
     let decoding = Instant::now();
-    let mut next = first;
-    let ran = (|| {
-        while let Some(unit) = next.take() {
-            decoder.push(&unit, &mut sink)?;
-            let start = Instant::now();
-            next = units.next_unit().map_err(read_failure)?;
-            reading += start.elapsed();
-        }
-        decoder.finish(&mut sink)
-    })();
-    if let Err(failure) = ran {
-        let retry = api == Api::Auto && matches!(decoder, Decoder::Nvdec(_));
-        return Err(Stopped {
-            retry: retry && frames == 0 && failure.code == 4,
-            failure,
-        });
-    }
+    let mut next = || {
+        let start = Instant::now();
+        let unit = units.next_unit().map_err(read_failure);
+        reading += start.elapsed();
+        unit
+    };
+    let mut sink = |frame: &Frame<'_>| output.write(frame);
+    let produced = run::feed(&mut decoder, first, &mut next, skip, &mut sink)?;
     let spent = decoding.elapsed();
-    output
-        .flush()
-        .map_err(|e| Failure::new(1, format!("can't write the output: {}", e.kind())))?;
     let format = decoder
         .format()
         .ok_or_else(|| Failure::new(5, "the input holds no picture to decode"))?;
     let setup = decoder.setup_time();
     let decode = spent
         .saturating_sub(reading)
-        .saturating_sub(writing)
+        .saturating_sub(output.writing.saturating_sub(writing))
         .saturating_sub(setup)
         .as_secs_f64();
-    let stats = decoder.stats();
-    let [_, _, width, height] = format.crop;
-    Ok(Summary {
+    Ok(Attempt {
+        format,
+        stats: decoder.stats(),
         device: decoder.device_name().unwrap_or_default().to_owned(),
+        produced,
+        setup,
+        decode,
+    })
+}
+
+/// The summary of a decode finished by `done`, after `redecoded` frames were decoded again.
+fn summary(done: &Attempt, output: &Output, redecoded: u64, started: Instant) -> Summary {
+    let (format, stats) = (done.format, done.stats);
+    let [_, _, width, height] = format.crop;
+    Summary {
+        device: done.device.clone(),
         codec: match format.codec {
             Codec::H264 => "h264",
             Codec::H265 => "hevc",
@@ -443,13 +453,14 @@ fn decode_through(options: &Options, api: Api, started: Instant) -> Result<Summa
         coded_height: format.coded_extent[1],
         interlaced: format.interlaced,
         bit_depth: format.bit_depth,
-        pixel_format: match (y4m, format.bit_depth > 8) {
+        pixel_format: match (output.is_y4m(), format.bit_depth > 8) {
             (false, false) => "nv12",
             (false, true) => "p010",
             (true, false) => "yuv420p",
             (true, true) => "yuv420p10le",
         },
-        frames,
+        frames: output.written,
+        redecoded_frames: redecoded,
         skipped_slices: stats.skipped_slices,
         redundant_slices: stats.redundant_slices,
         dropped_pictures: stats.dropped_pictures,
@@ -457,14 +468,14 @@ fn decode_through(options: &Options, api: Api, started: Instant) -> Result<Summa
         missing_references: stats.missing_references,
         grain_left_out: stats.grain_left_out,
         wall_seconds: started.elapsed().as_secs_f64(),
-        setup_seconds: setup.as_secs_f64(),
-        decode_seconds: decode,
-        pictures_per_second: if decode > 0.0 {
-            frames as f64 / decode
+        setup_seconds: done.setup.as_secs_f64(),
+        decode_seconds: done.decode,
+        pictures_per_second: if done.decode > 0.0 {
+            done.produced as f64 / done.decode
         } else {
             0.0
         },
-    })
+    }
 }
 
 /// The exit status and message when Vulkan can't be opened.

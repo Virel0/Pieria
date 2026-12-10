@@ -16,11 +16,15 @@ use pieria_gpu::decode::Frame;
 use pieria_nvenc::Error;
 use pieria_nvenc::nvdec::Av1Decoder;
 
-/// A stream of `pieria-gpu`'s tests, made by its `tests/files/make.sh`.
+/// A test stream: this crate's (`tests/files/make.sh`), or else `pieria-gpu`'s.
 fn test_file(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../pieria-gpu/tests/files")
-        .join(name)
+    let crate_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let own = crate_dir.join("tests/files").join(name);
+    if own.exists() {
+        own
+    } else {
+        crate_dir.join("../pieria-gpu/tests/files").join(name)
+    }
 }
 
 /// The CRC-32 of each frame NVDEC decodes from the AV1 stream `name`, in the order it puts them
@@ -62,6 +66,9 @@ fn decodes_every_av1_frame_as_ffmpeg_does() {
         ("av1-grain10-256x144", small * 2),
         ("av1-superres-256x144", small),
         ("av1-tiles-512x256", 512 * 256 * 3 / 2),
+        // Odd sizes: chroma rounded up, as libdav1d puts them out.
+        ("av1-odd-255x143", 255 * 143 + 128 * 72 * 2),
+        ("av1-odd-1279x719", 1279 * 719 + 640 * 360 * 2),
     ] {
         let expected: Vec<u32> = std::fs::read_to_string(test_file(&format!("{name}.crc")))
             .unwrap()
