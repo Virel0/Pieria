@@ -5,7 +5,7 @@
 use pieria_gpu::encode::{RateControl, Settings, level, log2_at_least};
 
 use super::error::{EncodeError, unsupported};
-use crate::ffi::enc::{packed, rc};
+use crate::ffi::enc::{packed, prediction, rc};
 use crate::ffi::{ATTRIB_NOT_SUPPORTED, entrypoint, profile, rt_format};
 
 /// The codecs Pieria encodes through VA-API.
@@ -51,6 +51,9 @@ impl Codec {
 pub enum Headers {
     /// Pieria writes them and hands them to the driver as packed headers.
     Pieria,
+    /// Pieria writes the parameter sets as packed headers, and the driver the slice headers,
+    /// with the QP its rate control picked for each picture.
+    ParameterSets,
     /// The driver writes them from the parameter buffers, as it does when it takes no packed
     /// headers. Parameter sets it writes are checked and kept; where it writes none, Pieria
     /// writes them from the same parameters and puts them before each IDR picture.
@@ -58,10 +61,11 @@ pub enum Headers {
 }
 
 impl Headers {
-    /// Its name in the summary: `pieria` or `driver`.
+    /// Its name in the summary: `pieria`, `parameter-sets` or `driver`.
     pub fn name(self) -> &'static str {
         match self {
             Self::Pieria => "pieria",
+            Self::ParameterSets => "parameter-sets",
             Self::Driver => "driver",
         }
     }
@@ -80,6 +84,8 @@ pub(crate) struct Caps {
     pub(crate) quality_range: u32,
     pub(crate) max_width: u32,
     pub(crate) max_height: u32,
+    /// `VAConfigAttribPredictionDirection`: `VA_PREDICTION_DIRECTION_*` bits.
+    pub(crate) prediction_direction: u32,
 }
 
 /// How [`Settings`] are carried out on a driver.
@@ -141,6 +147,7 @@ pub(crate) fn plan(
             "the driver can't keep a reference picture for P pictures",
         ));
     }
+    check_prediction(caps.prediction_direction)?;
     let (rate_control, max_bitrate) = rate_control(settings, caps)?;
     let quality_levels = answered(caps.quality_range).unwrap_or(0).max(1);
     if settings.quality_level > quality_levels {
@@ -155,7 +162,8 @@ pub(crate) fn plan(
     let macroblocks = u64::from(coded_extent[0] / 16) * u64::from(coded_extent[1] / 16);
     let coded_capacity = u32::try_from(macroblocks * MAX_MACROBLOCK_BYTES + PICTURE_HEADROOM)
         .map_err(|_| unsupported("a picture too large for one coded buffer"))?;
-    let packs_all = answered(caps.packed_headers).is_some_and(|p| p & PACKED_ALL == PACKED_ALL);
+    let packed = answered(caps.packed_headers).unwrap_or(packed::NONE);
+    let headers = headers(packed, rate_control, driver_headers);
     Ok(Plan {
         settings: *settings,
         codec,
@@ -165,11 +173,7 @@ pub(crate) fn plan(
         log2_max_frame_num: log2_at_least(u64::from(settings.gop)),
         log2_max_poc_lsb: log2_at_least(2 * u64::from(settings.gop)),
         coded_capacity,
-        headers: if packs_all && !driver_headers {
-            Headers::Pieria
-        } else {
-            Headers::Driver
-        },
+        headers,
         low_power: caps.entrypoint == entrypoint::ENC_SLICE_LP,
         rate_control,
     })
@@ -180,6 +184,7 @@ impl Plan {
     pub(crate) fn packed_headers(&self) -> u32 {
         match self.headers {
             Headers::Pieria => PACKED_ALL,
+            Headers::ParameterSets => packed::SEQUENCE | packed::PICTURE,
             Headers::Driver => packed::NONE,
         }
     }
@@ -216,6 +221,44 @@ fn va_frame_rate([num, den]: [u32; 2]) -> Option<u32> {
     let (num, den) = (num / divisor, den / divisor);
     let fits = |v: u32| (1..=0xffff).contains(&v);
     (fits(num) && fits(den)).then_some(num | (den << 16))
+}
+
+/// Who writes the headers, given the packed headers the driver takes and the `VA_RC_*` mode.
+/// At constant QP every slice's QP is the PPS's, so Pieria writes the slice headers too; under
+/// rate control the driver picks each picture's QP, so it writes the slice headers itself and
+/// Pieria only the parameter sets.
+fn headers(packed: u32, rate_control: u32, driver_headers: bool) -> Headers {
+    let sets = packed::SEQUENCE | packed::PICTURE;
+    if driver_headers {
+        Headers::Driver
+    } else if rate_control == rc::CQP && packed & PACKED_ALL == PACKED_ALL {
+        Headers::Pieria
+    } else if rate_control != rc::CQP && packed & sets == sets {
+        Headers::ParameterSets
+    } else {
+        Headers::Driver
+    }
+}
+
+/// Refuses a driver whose `VAConfigAttribPredictionDirection` answer rules out P pictures that
+/// refer to the picture before in list 0 alone: one that can't predict from earlier pictures,
+/// or one that wants list 1 filled too (`VA_PREDICTION_DIRECTION_BI_NOT_EMPTY`). No answer
+/// leaves every direction open.
+fn check_prediction(direction: u32) -> Result<(), EncodeError> {
+    if direction == ATTRIB_NOT_SUPPORTED {
+        return Ok(());
+    }
+    if direction & prediction::BI_NOT_EMPTY != 0 {
+        return Err(unsupported(
+            "the driver wants both reference lists filled, and Pieria's P pictures use one",
+        ));
+    }
+    if direction & prediction::PREVIOUS == 0 {
+        return Err(unsupported(
+            "the driver doesn't predict from an earlier picture",
+        ));
+    }
+    Ok(())
 }
 
 /// Refuses settings no encoder could take.

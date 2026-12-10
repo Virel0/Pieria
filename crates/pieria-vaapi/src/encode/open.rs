@@ -8,7 +8,7 @@ use super::params::Param;
 use super::plan::{Caps, Codec, Plan, plan};
 use super::stream::Hardware;
 use crate::ffi::enc::attrib as enc_attrib;
-use crate::ffi::{FOURCC_NV12, Id, attrib, entrypoint};
+use crate::ffi::{ATTRIB_NOT_SUPPORTED, FOURCC_NV12, Id, attrib, entrypoint};
 use crate::names;
 use crate::nodes::Node;
 use crate::sys::{Display, EncodeSession, EncodeSetup, Libva};
@@ -107,6 +107,13 @@ fn caps(display: &Display, codec: Codec) -> Result<Caps, EncodeError> {
         max_width,
         max_height,
     ] = <[u32; 7]>::try_from(values).map_err(|_| EncodeError::Driver("attributes out of shape"))?;
+    // Asked apart, as a driver may refuse an attribute type it doesn't know; no answer leaves
+    // both directions open (va.h).
+    let prediction_direction = display
+        .attributes(profile, chosen, &[enc_attrib::PREDICTION_DIRECTION])
+        .ok()
+        .and_then(|v| v.first().copied())
+        .unwrap_or(ATTRIB_NOT_SUPPORTED);
     Ok(Caps {
         entrypoint: chosen,
         rt_formats,
@@ -116,6 +123,7 @@ fn caps(display: &Display, codec: Codec) -> Result<Caps, EncodeError> {
         quality_range,
         max_width,
         max_height,
+        prediction_direction,
     })
 }
 
@@ -149,7 +157,7 @@ impl Hardware for EncodeSession {
         EncodeSession::slots(self)
     }
 
-    fn reconstructed(&self, index: u8) -> Id {
+    fn reconstructed(&self, index: usize) -> Id {
         EncodeSession::reconstructed(self, index)
     }
 

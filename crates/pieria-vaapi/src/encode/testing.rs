@@ -19,6 +19,7 @@ pub(crate) fn low_power() -> Caps {
         quality_range: 7,
         max_width: 4096,
         max_height: 4096,
+        prediction_direction: crate::ffi::ATTRIB_NOT_SUPPORTED,
     }
 }
 

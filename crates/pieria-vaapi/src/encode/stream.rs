@@ -21,8 +21,9 @@ use crate::ffi::Id;
 pub(crate) trait Hardware {
     /// How many pictures may be in flight.
     fn slots(&self) -> usize;
-    /// The surface reconstructed pictures go to: 0 or 1, used in turn.
-    fn reconstructed(&self, index: u8) -> Id;
+    /// The surface reconstructed picture `index` goes to, from 0 to [`Hardware::slots`]: one for
+    /// each picture in flight and one for the reference of the oldest.
+    fn reconstructed(&self, index: usize) -> Id;
     /// The coded buffer of `slot`.
     fn coded(&self, slot: usize) -> Id;
     /// Copies a picture of the planned size, NV12, into `slot`'s source surface, padded to the
@@ -115,10 +116,15 @@ impl<H: Hardware> Encoding<H> {
             }
             let slot = usize::try_from(position).unwrap_or(0) % slots;
             let pic = picture(position, self.segments, self.plan.log2_max_frame_num);
+            // Reconstructions go round slots + 1 surfaces, so none in flight is overwritten:
+            // each picture's own, and the reference of the oldest.
+            let place = usize::try_from(position).unwrap_or(0);
             let h = &self.hardware;
             let targets = Targets {
-                reconstructed: h.reconstructed(pic.setup_slot),
-                reference: pic.reference_slot.map(|s| h.reconstructed(s)),
+                reconstructed: h.reconstructed(place % (slots + 1)),
+                reference: place
+                    .checked_sub(1)
+                    .map(|p| h.reconstructed(p % (slots + 1))),
                 coded: h.coded(slot),
             };
             self.hardware.upload(slot, &self.frame)?;

@@ -9,20 +9,28 @@ headers compiled with a C compiler.
   or the node `--device` names. `VAEntrypointEncSlice` where the driver offers it, else
   `VAEntrypointEncSliceLP`. The config asks for 4:2:0 surfaces, the rate-control mode and the
   packed headers below; four pictures are in flight, each with its own source surface and coded
-  buffer, and two surfaces hold the reconstructed pictures in turn.
+  buffer, and one more surface than pictures in flight holds the reconstructed pictures in
+  turn, so no picture overwrites a reconstruction one in flight writes or reads.
 - **Stream:** the same as the Vulkan encoder's: High profile, CABAC, the 8x8 transform, one
   reference frame, picture order count type 0, one slice per picture, `frame_num` and the order
   count's low bits wide enough not to wrap in a segment, `idr_pic_id` counting segments, the
   lowest level of table A-1 the size, frame rate and peak bitrate fit, cropping back from whole
   macroblocks, and a VUI with the frame rate and a bitstream restriction saying pictures come
   out in decoding order.
-- **Headers:** where the driver takes packed sequence, picture and slice headers, Pieria writes
-  the SPS, PPS and every slice header itself (ITU-T H.264 7.3) and hands them over as packed
-  headers, besides the parameter buffers carrying the same values. Otherwise the driver writes
-  the slice headers from the parameter buffers; parameter sets it writes are checked (High
-  profile, 4:2:0, 8-bit, frames, the size asked for) and must then stay the same, and where it
-  writes none, Pieria writes them from the same parameters and puts them before each IDR
-  picture.
+- **Headers:** at constant QP, where the driver takes packed sequence, picture and slice
+  headers, Pieria writes the SPS, PPS and every slice header itself (ITU-T H.264 7.3) and hands
+  them over as packed headers, besides the parameter buffers carrying the same values. Under
+  CBR or VBR the driver picks each picture's QP, which a slice header Pieria wrote ahead of time
+  can't carry, so there Pieria hands over only the SPS and PPS (where the driver takes packed
+  sequence and picture headers) and the driver writes the slice headers. Otherwise the driver
+  writes the slice headers from the parameter buffers; parameter sets it writes are checked
+  (High profile, 4:2:0, 8-bit, frames, the size asked for) and must then stay the same, and
+  where it writes none, Pieria writes them from the same parameters and puts them before each
+  IDR picture.
+- **Prediction:** P pictures refer to the picture before through list 0 alone. A driver whose
+  `VAConfigAttribPredictionDirection` answer lacks `VA_PREDICTION_DIRECTION_PREVIOUS`, or has
+  `VA_PREDICTION_DIRECTION_BI_NOT_EMPTY` (both lists filled), is refused before a session
+  opens, rather than sending generalised P/B pictures no driver here could check.
 - **Rate control:** constant QP (the same QP for every picture), CBR or VBR, where the driver
   lists the mode; anything else is refused before a session is opened. CBR and VBR send a
   one-second buffer starting half full and the frame rate; VBR peaks at twice its average. libva

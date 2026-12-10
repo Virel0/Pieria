@@ -40,16 +40,13 @@ pub(crate) struct EncodeSetup {
     pub(crate) coded_capacity: u32,
 }
 
-/// Surfaces kept for reconstructed pictures: the one being made and the one it refers to.
-const RECONSTRUCTED: usize = 2;
-
 /// An encoding session. Dropping it waits for the driver, then destroys what it made, in
 /// reverse, then its display.
 pub(crate) struct EncodeSession {
     setup: EncodeSetup,
     config: Id,
     context: Id,
-    /// The source surfaces, one per slot, then the reconstructed pictures'.
+    /// The source surfaces, one per slot, then the reconstructed pictures', one more.
     surfaces: Vec<Id>,
     coded: Vec<Id>,
     /// How pictures go in: through an image derived from the surface, or one of Pieria's.
@@ -147,7 +144,9 @@ impl EncodeSession {
 
     fn create_surfaces(&mut self) -> Result<(), EncodeError> {
         let [width, height] = self.setup.coded;
-        let total = self.setup.slots + RECONSTRUCTED;
+        // Each slot's source surface, then a reconstruction for every picture in flight and one
+        // for the reference of the oldest.
+        let total = 2 * self.setup.slots + 1;
         let count = u32::try_from(total).map_err(|_| EncodeError::Invalid("too many surfaces"))?;
         let mut surfaces = vec![INVALID_ID; total];
         let d = &self.display;
@@ -226,9 +225,9 @@ impl EncodeSession {
             .ok_or(EncodeError::Invalid("a slot past the encoder's"))
     }
 
-    /// The surface reconstructed picture `index` (0 or 1) goes to.
-    pub(crate) fn reconstructed(&self, index: u8) -> Id {
-        let at = self.setup.slots + usize::from(index) % RECONSTRUCTED;
+    /// The surface reconstruction `index` (0 to the slots' count) goes to.
+    pub(crate) fn reconstructed(&self, index: usize) -> Id {
+        let at = self.setup.slots + index % (self.setup.slots + 1);
         self.surfaces.get(at).copied().unwrap_or(INVALID_ID)
     }
 

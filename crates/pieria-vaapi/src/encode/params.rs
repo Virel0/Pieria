@@ -56,19 +56,20 @@ pub(crate) fn parameter_sets(plan: &Plan) -> Vec<u8> {
 pub(crate) fn picture_params(plan: &Plan, picture: &Picture, targets: &Targets) -> Vec<Param> {
     let mut params = Vec::with_capacity(10);
     let pieria = plan.headers == Headers::Pieria;
+    let sets = pieria || plan.headers == Headers::ParameterSets;
     if picture.idr {
         params.push(Param::H264Sequence(Box::new(h264::sequence_parameter(
             plan,
         ))));
         params.extend(sequence_misc(plan));
-        if pieria {
+        if sets {
             params.push(packed_unit(packed_type::SEQUENCE, h264::sps(plan)));
         }
     }
     params.push(Param::H264Picture(Box::new(h264::picture_parameter(
         plan, picture, targets,
     ))));
-    if pieria && picture.idr {
+    if sets && picture.idr {
         params.push(packed_unit(packed_type::PICTURE, h264::pps(plan)));
     }
     params.push(Param::H264Slice(Box::new(h264::slice_parameter(
@@ -135,4 +136,63 @@ fn sequence_misc(plan: &Plan) -> Vec<Param> {
         }));
     }
     params
+}
+
+#[cfg(test)]
+mod tests {
+    use pieria_gpu::encode::{RateControl, picture};
+
+    use super::*;
+    use crate::encode::plan::{Caps, plan};
+    use crate::encode::testing::{full, settings};
+    use crate::ffi::enc::packed;
+
+    fn kinds(params: &[Param]) -> Vec<u32> {
+        params
+            .iter()
+            .filter_map(|p| match p {
+                Param::Packed { kind, .. } => Some(*kind),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn sends_packed_slice_headers_only_at_constant_qp() {
+        let caps = Caps {
+            packed_headers: packed::SEQUENCE | packed::PICTURE | packed::SLICE,
+            ..full()
+        };
+        let targets = Targets {
+            reconstructed: 1,
+            reference: None,
+            coded: 2,
+        };
+        let idr = picture(0, 0, 6);
+        let cbr = plan(
+            &settings(640, 360, RateControl::Cbr(2_000_000)),
+            Codec::H264,
+            &caps,
+            false,
+        )
+        .unwrap();
+        let sent = picture_params(&cbr, &idr, &targets);
+        assert_eq!(kinds(&sent), [packed_type::SEQUENCE, packed_type::PICTURE]);
+        let qp = plan(
+            &settings(640, 360, RateControl::ConstantQp(20)),
+            Codec::H264,
+            &caps,
+            false,
+        )
+        .unwrap();
+        let sent = picture_params(&qp, &idr, &targets);
+        assert_eq!(
+            kinds(&sent),
+            [
+                packed_type::SEQUENCE,
+                packed_type::PICTURE,
+                packed_type::SLICE
+            ]
+        );
+    }
 }
