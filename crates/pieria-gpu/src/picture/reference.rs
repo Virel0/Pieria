@@ -4,7 +4,7 @@
 use pieria_core::Limits;
 use pieria_quality::{Format, Frame};
 
-use super::{Layout, Settings};
+use super::{Filter, Layout, Settings};
 
 /// A picture's Y, Cb and Cr planes as code values (0 to 1023 at 10 bits).
 pub(crate) type Planes = [Vec<u16>; 3];
@@ -105,19 +105,130 @@ impl Codes {
     }
 }
 
+/// The filter's weight at distance `x`, as `picture.comp`'s `kernel`.
+pub(crate) fn kernel(filter: Filter, x: f64) -> f64 {
+    let x = x.abs();
+    match filter {
+        Filter::Bilinear => (1.0 - x).max(0.0),
+        Filter::Bicubic if x < 1.0 => (1.5 * x - 2.5) * x * x + 1.0,
+        Filter::Bicubic if x < 2.0 => ((-0.5 * x + 2.5) * x - 4.0) * x + 2.0,
+        Filter::Bicubic => 0.0,
+    }
+}
+
+/// The taps around `p` with the filter stretched `s` times, and their weights, normalised.
+fn taps(filter: Filter, p: f64, s: f64) -> Vec<(i64, f64)> {
+    let reach = s * match filter {
+        Filter::Bilinear => 1.0,
+        Filter::Bicubic => 2.0,
+    };
+    let first = (p - reach).floor() as i64 + 1;
+    let last = (p + reach).ceil() as i64 - 1;
+    let taps: Vec<(i64, f64)> = (first..=last.max(first))
+        .map(|i| (i, kernel(filter, (i as f64 - p) / s)))
+        .collect();
+    let total: f64 = taps.iter().map(|t| t.1).sum();
+    taps.into_iter().map(|(i, w)| (i, w / total)).collect()
+}
+
+/// A plane of E' values and its width and height.
+pub(crate) struct Plane<'a> {
+    pub(crate) values: &'a [f64],
+    pub(crate) size: [u32; 2],
+}
+
+/// The plane's value at position `p`, in its samples, filtered with the filter stretched `s`
+/// times; samples past an edge repeat the edge.
+pub(crate) fn sample(plane: &Plane<'_>, filter: Filter, p: [f64; 2], s: [f64; 2]) -> f64 {
+    let [w, h] = plane.size.map(i64::from);
+    let mut sum = 0.0;
+    for (y, wy) in taps(filter, p[1], s[1]) {
+        for (x, wx) in taps(filter, p[0], s[0]) {
+            let at = (y.clamp(0, h - 1) * w + x.clamp(0, w - 1)) as usize;
+            sum += wy * wx * plane.values[at];
+        }
+    }
+    sum
+}
+
+/// The source positions the shader samples: each output luma sample's in source luma samples,
+/// and each output chroma sample's in source chroma samples, with the filter's stretch.
+pub(crate) struct Positions {
+    ratio: [f64; 2],
+    pub(crate) stretch: [f64; 2],
+    from: [f64; 2],
+    to: [f64; 2],
+}
+
+impl Positions {
+    pub(crate) fn new(settings: &Settings) -> Self {
+        let ratio =
+            [0, 1].map(|a| f64::from(settings.input.size[a]) / f64::from(settings.output.size[a]));
+        Self {
+            ratio,
+            stretch: ratio.map(|r| r.max(1.0)),
+            from: settings.input.siting.offset().map(f64::from),
+            to: settings.output.siting.offset().map(f64::from),
+        }
+    }
+
+    /// Output luma sample (x, y) in source luma samples.
+    pub(crate) fn luma(&self, o: [u32; 2]) -> [f64; 2] {
+        [0, 1].map(|a| (f64::from(o[a]) + 0.5) * self.ratio[a] - 0.5)
+    }
+
+    /// Output chroma sample (i, j) in source luma samples.
+    pub(crate) fn chroma_in_luma(&self, c: [u32; 2]) -> [f64; 2] {
+        [0, 1].map(|a| (f64::from(2 * c[a]) + self.to[a] + 0.5) * self.ratio[a] - 0.5)
+    }
+
+    /// A place in source luma samples, in source chroma samples.
+    pub(crate) fn in_chroma(&self, p: [f64; 2]) -> [f64; 2] {
+        [0, 1].map(|a| (p[a] - self.from[a]) / 2.0)
+    }
+}
+
+/// A picture's planes as E' values: Y, Cb and Cr.
+pub(crate) fn values(layout: &Layout, bytes: &[u8]) -> [Vec<f64>; 3] {
+    let [y, cb, cr] = unpack(layout, bytes);
+    let codes = Codes::of(layout);
+    [
+        y.iter().map(|&c| codes.luma_in(c)).collect(),
+        cb.iter().map(|&c| codes.chroma_in(c)).collect(),
+        cr.iter().map(|&c| codes.chroma_in(c)).collect(),
+    ]
+}
+
 /// What the shader makes of `input`, a picture as `settings.input` says.
 pub(crate) fn run(settings: &Settings, input: &[u8]) -> Vec<u8> {
-    let [y, cb, cr] = unpack(&settings.input, input);
-    let from = Codes::of(&settings.input);
+    let [y, cb, cr] = values(&settings.input, input);
     let to = Codes::of(&settings.output);
-    let luma = y.iter().map(|&c| to.luma_out(from.luma_in(c))).collect();
-    let chroma = |plane: &[u16]| -> Vec<u16> {
-        plane
-            .iter()
-            .map(|&c| to.chroma_out(from.chroma_in(c)))
-            .collect()
+    let at = Positions::new(settings);
+    let filter = settings.filter;
+    let luma = Plane {
+        values: &y,
+        size: settings.input.size,
     };
-    pack(&settings.output, &[luma, chroma(&cb), chroma(&cr)])
+    let [w, h] = settings.output.size;
+    let mut planes: Planes = [Vec::new(), Vec::new(), Vec::new()];
+    for oy in 0..h {
+        for ox in 0..w {
+            let p = at.luma([ox, oy]);
+            planes[0].push(to.luma_out(sample(&luma, filter, p, at.stretch)));
+        }
+    }
+    let size = settings.input.chroma_size();
+    let [cw, ch] = settings.output.chroma_size();
+    for j in 0..ch {
+        for i in 0..cw {
+            let q = at.in_chroma(at.chroma_in_luma([i, j]));
+            for (k, values) in [(1, &cb), (2, &cr)] {
+                let plane = Plane { values, size };
+                planes[k].push(to.chroma_out(sample(&plane, filter, q, at.stretch)));
+            }
+        }
+    }
+    pack(&settings.output, &planes)
 }
 
 /// The largest difference between two pictures of `layout`, plane by plane, in code values.

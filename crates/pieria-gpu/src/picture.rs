@@ -17,6 +17,71 @@ pub const MAX_SIDE: u32 = 16_384;
 /// Invocations per workgroup across and down, as `picture.comp` declares them.
 const GROUP: u32 = 8;
 
+/// The most a picture may shrink along either axis: the shader's filters reach at most this
+/// many times their radius, so its work per sample stays bounded.
+pub const MAX_SHRINK: u32 = 8;
+
+/// Where a picture's chroma samples sit against its luma samples: H.273's (and H.264's and
+/// H.265's) `chroma_sample_loc_type`, for 4:2:0 frames.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Siting {
+    /// Type 0, the default where a stream doesn't say: beside the left luma sample of each
+    /// pair, half way down between the two rows (MPEG-2's place).
+    #[default]
+    Left,
+    /// Type 1: in the middle of each 2x2 block of luma samples (MPEG-1's and JPEG's).
+    Center,
+    /// Type 2: on the top-left luma sample of each block (BT.2020's and BT.2100's).
+    TopLeft,
+    /// Type 3: half way along the top row of each block.
+    Top,
+    /// Type 4: on the bottom-left luma sample of each block.
+    BottomLeft,
+    /// Type 5: half way along the bottom row of each block.
+    Bottom,
+}
+
+impl Siting {
+    /// The siting of H.273's `chroma_sample_loc_type`, 0 to 5.
+    pub fn from_type(value: u8) -> Option<Self> {
+        Some(match value {
+            0 => Self::Left,
+            1 => Self::Center,
+            2 => Self::TopLeft,
+            3 => Self::Top,
+            4 => Self::BottomLeft,
+            5 => Self::Bottom,
+            _ => return None,
+        })
+    }
+
+    /// How far right of and below luma sample (2i, 2j) chroma sample (i, j) sits, in luma
+    /// samples (H.264's figure E-1).
+    pub fn offset(self) -> [f32; 2] {
+        match self {
+            Self::Left => [0.0, 0.5],
+            Self::Center => [0.5, 0.5],
+            Self::TopLeft => [0.0, 0.0],
+            Self::Top => [0.5, 0.0],
+            Self::BottomLeft => [0.0, 1.0],
+            Self::Bottom => [0.5, 1.0],
+        }
+    }
+}
+
+/// How samples are resampled when a picture changes size or its chroma siting changes. Both
+/// filters are stretched by the size ratio when a picture shrinks, so every source sample
+/// counts, and edges repeat their last sample.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Filter {
+    /// A triangle of radius 1: linear interpolation when enlarging.
+    Bilinear,
+    /// Catmull-Rom's cubic (Mitchell and Netravali's B = 0, C = 1/2), radius 2: sharper than
+    /// bilinear, it passes through the samples and rings little.
+    #[default]
+    Bicubic,
+}
+
 /// A 4:2:0 picture as the shaders read or write it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Layout {
@@ -28,16 +93,20 @@ pub struct Layout {
     /// Whether samples use the full range of their code values rather than the narrow
     /// (broadcast) one, as H.273's `video_full_range_flag` says.
     pub full_range: bool,
+    /// Where its chroma samples sit.
+    pub siting: Siting,
 }
 
-/// What to turn pictures into: the pictures that come in, and those to put out. The output's
-/// size must be the input's.
+/// What to turn pictures into: the pictures that come in, and those to put out, at any size
+/// down to an eighth of the input's along each axis ([`MAX_SHRINK`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
     /// The pictures given.
     pub input: Layout,
     /// The pictures to put out.
     pub output: Layout,
+    /// The filter for a change of size or chroma siting.
+    pub filter: Filter,
 }
 
 /// The shader's work for one [`Settings`], checked.
@@ -97,22 +166,33 @@ impl Settings {
     pub(crate) fn plan(&self, limits: &Limits) -> Result<Plan, DecodeError> {
         self.input.check("input")?;
         self.output.check("output")?;
-        if self.input.size != self.output.size {
-            return Err(DecodeError::Unsupported(
-                "the pictures put out must be the size of those given".to_owned(),
-            ));
+        let shrinks = self
+            .input
+            .size
+            .iter()
+            .zip(self.output.size)
+            .any(|(&i, o)| i > o.saturating_mul(MAX_SHRINK));
+        if shrinks {
+            return Err(DecodeError::Unsupported(format!(
+                "pictures may shrink at most {MAX_SHRINK} times along each axis"
+            )));
         }
         limits.allocation(self.input.frame_bytes(), 0)?;
         limits.allocation(self.output.frame_bytes(), 0)?;
         let constants = vec![
             u32::from(self.input.full_range),
             u32::from(self.output.full_range),
+            match self.filter {
+                Filter::Bilinear => 0,
+                Filter::Bicubic => 1,
+            },
         ];
         let [iw, ih] = self.input.size;
         let [ow, oh] = self.output.size;
-        let push = [iw, ih, ow, oh]
-            .iter()
-            .flat_map(|v| v.to_ne_bytes())
+        let sizes = [iw, ih, ow, oh].into_iter().flat_map(u32::to_ne_bytes);
+        let sitings = [self.input.siting.offset(), self.output.siting.offset()];
+        let push = sizes
+            .chain(sitings.into_iter().flatten().flat_map(f32::to_ne_bytes))
             .collect();
         let groups = self
             .output

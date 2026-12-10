@@ -4,13 +4,14 @@ use super::standalone::open;
 use crate::Gpu;
 use crate::decode::DecodeError;
 use crate::picture::reference::{largest_difference, noise, run};
-use crate::picture::{Layout, Settings};
+use crate::picture::{Filter, Layout, Settings, Siting};
 
 fn layout(size: [u32; 2], bit_depth: u8, full_range: bool) -> Layout {
     Layout {
         size,
         bit_depth,
         full_range,
+        siting: Siting::Left,
     }
 }
 
@@ -73,6 +74,7 @@ fn converts_depth_and_range_as_the_cpu_does() {
             let settings = Settings {
                 input: layout(size, in_bits, in_full),
                 output: layout(size, out_bits, out_full),
+                filter: Filter::Bicubic,
             };
             let (worst, devices) = against_the_cpu(&gpu, &settings);
             assert!(devices > 0, "no device runs the shader");
@@ -82,8 +84,101 @@ fn converts_depth_and_range_as_the_cpu_does() {
         let copy = Settings {
             input: same,
             output: same,
+            filter: Filter::Bilinear,
         };
         assert_eq!(against_the_cpu(&gpu, &copy).0, [0, 0, 0], "a copy");
+    });
+}
+
+/// Needs a GPU, as [`converts_depth_and_range_as_the_cpu_does`] says. Shrinking, enlarging
+/// and moving chroma to another siting, with each filter, at odd sizes too, must match the
+/// CPU's maths within one code value.
+#[test]
+#[ignore = "needs a GPU whose Vulkan driver runs compute shaders"]
+fn scales_as_the_cpu_does() {
+    crate::vulkan::on_gpu_thread(|| {
+        let gpu = Gpu::open(&Limits::default()).unwrap();
+        let cases = [
+            (
+                [1920, 1080],
+                [1280, 720],
+                10,
+                8,
+                Filter::Bicubic,
+                Siting::Left,
+                Siting::Left,
+            ),
+            (
+                [3840, 2160],
+                [1920, 1080],
+                10,
+                10,
+                Filter::Bilinear,
+                Siting::TopLeft,
+                Siting::Left,
+            ),
+            (
+                [64, 48],
+                [17, 13],
+                8,
+                8,
+                Filter::Bilinear,
+                Siting::Left,
+                Siting::Center,
+            ),
+            (
+                [33, 7],
+                [100, 21],
+                8,
+                10,
+                Filter::Bicubic,
+                Siting::Center,
+                Siting::Left,
+            ),
+            (
+                [801, 601],
+                [101, 76],
+                8,
+                8,
+                Filter::Bicubic,
+                Siting::Left,
+                Siting::Left,
+            ),
+            (
+                [352, 288],
+                [352, 288],
+                10,
+                10,
+                Filter::Bicubic,
+                Siting::Left,
+                Siting::TopLeft,
+            ),
+            (
+                [1, 1],
+                [5, 3],
+                8,
+                8,
+                Filter::Bicubic,
+                Siting::Bottom,
+                Siting::Top,
+            ),
+        ];
+        for (from, to, in_bits, out_bits, filter, in_siting, out_siting) in cases {
+            let settings = Settings {
+                input: Layout {
+                    siting: in_siting,
+                    ..layout(from, in_bits, false)
+                },
+                output: Layout {
+                    siting: out_siting,
+                    ..layout(to, out_bits, false)
+                },
+                filter,
+            };
+            let (worst, devices) = against_the_cpu(&gpu, &settings);
+            assert!(devices > 0, "no device runs the shader");
+            assert!(worst.iter().all(|&d| d <= 1), "{settings:?}: {worst:?}");
+        }
     });
 }
 
@@ -98,6 +193,7 @@ fn refuses_a_picture_of_another_size() {
         let settings = Settings {
             input: same,
             output: same,
+            filter: Filter::Bicubic,
         };
         let mut processor = gpu.picture_processor(None, &settings, &limits).unwrap();
         assert!(!processor.device_name().is_empty());

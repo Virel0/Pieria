@@ -28,6 +28,27 @@ added to Pieria's build: no shader compiler, no build script, no new crate.
   and output depth (`picture-8-8.spv` to `picture-10-10.spv`). What changes with the pictures
   is given at run time: the full or narrow range as specialization constants, fixed when the
   pipeline is made, and the sizes as push constants.
+- **Scaling:** a picture may change size freely, down to an eighth of its width and height
+  (`MAX_SHRINK`, so the filter's taps stay at most 33 along each axis). Sample positions are
+  the centres of samples: output luma sample x sits at (x + 0.5) * in / out - 0.5 input
+  samples. Each output sample is a weighted sum of the input samples strictly within the
+  filter's reach, weights normalised to sum to one, and samples past an edge repeat the edge,
+  so odd sizes and the last row and column need nothing special. Two filters:
+  - bilinear, a triangle of radius 1;
+  - bicubic, Catmull-Rom's cubic (Mitchell and Netravali's B = 0, C = 1/2), radius 2, the
+    default: sharper than bilinear, it passes through the input samples (a picture kept at its
+    size and siting comes out exactly as it went in), rings less than Lanczos' three lobes, and
+    needs 16 taps a sample where Lanczos needs 36. It is the filter zimg (ffmpeg's `zscale`)
+    calls bicubic with parameters 0 and 1/2, which the black-box comparisons use.
+
+  When a picture shrinks, the filter is stretched by the ratio, so every input sample counts
+  and nothing aliases; when it grows, it isn't.
+- **Chroma siting:** each layout says where its chroma samples sit, as H.273's
+  `chroma_sample_loc_type` does (0 to 5; type 0, beside the left luma sample and half a row
+  down, where a stream doesn't say). Each output chroma sample is placed where its siting says
+  among the output's luma samples, mapped into the input's luma samples, then into the input's
+  chroma samples through the input's siting, and filtered there with the chroma planes' own
+  stretch. So a change of siting alone resamples chroma, and luma is never touched by it.
 - **Planes as images of their own:** the shader reads and writes four storage images, the
   input's luma and chroma planes and the output's, as 8-bit or 16-bit unsigned integers with
   one or two components (`R8_UINT`, `R8G8_UINT`, `R16_UINT`, `R16G16_UINT`). A picture is
