@@ -178,10 +178,15 @@ pub(crate) fn mid_side(left: &Analysed, right: &Analysed) -> [Analysed; 2] {
 /// float rounding apart, equal channels' bands then all go with mid and side.
 const TIE: f32 = 0.01;
 
+/// How much more perceptual entropy than left and right mid and side may have and still be
+/// taken: entropy only estimates the bits, and a side channel near silence costs fewer than its
+/// estimate says. Measured against 1.0 and 1.25 (`docs/decisions/aac-encoder.md`).
+const MID_SIDE_MARGIN: f32 = 1.1;
+
 /// Codes a pair as mid and side where that needs no more bits, band by band, by perceptual
-/// entropy (bands needing none either way go with mid and side, so that a pair whose channels
-/// are equal flags them all): gives the pair to code (each band from left and right or from mid
-/// and side) and which bands are mid and side, in the bands' order.
+/// entropy within [`MID_SIDE_MARGIN`] (bands needing none either way go with mid and side, so
+/// that a pair whose channels are equal flags them all): gives the pair to code (each band from
+/// left and right or from mid and side) and which bands are mid and side, in the bands' order.
 pub(crate) fn joint(left: Analysed, right: Analysed) -> ([Analysed; 2], Vec<bool>) {
     let [mid, side] = mid_side(&left, &right);
     let flags: Vec<bool> = left
@@ -189,7 +194,9 @@ pub(crate) fn joint(left: Analysed, right: Analysed) -> ([Analysed; 2], Vec<bool
         .iter()
         .zip(&right.bands)
         .zip(mid.bands.iter().zip(&side.bands))
-        .map(|((l, r), (m, s))| m.entropy() + s.entropy() <= l.entropy() + r.entropy() + TIE)
+        .map(|((l, r), (m, s))| {
+            m.entropy() + s.entropy() <= MID_SIDE_MARGIN * (l.entropy() + r.entropy()) + TIE
+        })
         .collect();
     let mut pair = [left, right];
     for (a, from) in pair.iter_mut().zip([&mid, &side]) {

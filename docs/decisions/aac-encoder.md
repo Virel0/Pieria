@@ -15,10 +15,13 @@ synthesis, which the forward transform undoes as `docs/observations/aac-encoding
 encoder's or decoder's source was read; ffmpeg and AudioToolbox ran as black boxes. The rest is
 this encoder's own:
 
-- **Psychoacoustic model**: `pieria-mp3`'s encoder's (`mp3-encoder.md`), with its constants, over
-  AAC's bands: Bark spreading, tonality from spectral flatness, the threshold in quiet as the
-  floor, masks scaled by lines per Bark. A short frame's band in a group may take as many times
-  its quietest window's mask as the group has windows.
+- **Psychoacoustic model**: `pieria-mp3`'s encoder's (`mp3-encoder.md`) over AAC's bands: Bark
+  spreading, tonality from spectral flatness, the threshold in quiet as the floor, masks scaled
+  by lines per Bark. Its offsets below the spread energy are measured for AAC: 14 dB for a tone
+  at every Bark (the MP3 model's 14.5 dB plus the band's Bark asked up to 38 dB of tonal bands
+  high up), and for noise 3 dB from Bark 12 up, growing to 18 dB at Bark 0 (6 and 24 before). A
+  short frame's band in a group may take as many times its quietest window's mask as the group
+  has windows.
 - **Window shape**: the Kaiser-Bessel-derived window in every frame. Against the sine window at
   the same average bit rates (64, 128 and 256 kbit/s), it lowered the noise-to-mask ratio by 11 to
   23 dB on tones and the band signal and by 6.2 dB on music at 256 kbit/s, raised it by 1.3 dB on
@@ -34,25 +37,29 @@ this encoder's own:
   channels switch together and the low-frequency channel never does. A short frame's windows are
   grouped, a group starting at each attack and at the window after one.
 - **Mid/side** band by band where the perceptual entropy of mid and side, (L + R) / 2 and
-  (L - R) / 2, each allowed half the lesser of the two channels' noise, is no more than that of
-  left and right (within 0.01 bit, so equal channels flag every band); the mask field says none,
+  (L - R) / 2, each allowed half the lesser of the two channels' noise, is at most 10% above that
+  of left and right (and 0.01 bit, so equal channels flag every band); the mask field says none,
   all or each band. Intensity stereo and noise bands aren't written.
 - **Quantization**: each band's coarsest step whose noise stays under its mask is found first;
   one offset for the whole frame then moves every band's step, in quarters of a 1.5 dB step that
   each band rounds at its own place among four, faster for the higher bands when the offset is
-  above the masks. Each value rounds to the level whose reconstruction is nearest. A band whose
-  energy is under what it may take is left at zero; scale factors are kept within 60 of each other
-  by making the finer of two far-apart bands coarser.
+  above the masks (half again as fast at the Nyquist frequency as at the bottom). Each value
+  rounds to the level whose reconstruction is nearest. A band whose energy is under what it may
+  take is left at zero; scale factors are kept within 60 of each other by making the finer of two
+  far-apart bands coarser.
 - **Noiseless coding**: each group's books and sections are searched together for the fewest
   bits, over the smallest pair of books that holds each band and the pair after it, a band of
   zeros taking book 0 or the zero codewords of its neighbours' book.
 - **Rate control**: the decoder's buffer holds 6144 bits a channel. A frame is given the bit
-  rate's share times its perceptual entropy against the average so far (to the power 0.5, from
-  half to twice), from what earlier frames left in the buffer, spending what the buffer can't keep, in whole bytes, as frames are written, so a frame that
-  fits never takes the buffer below empty;
-  the frame's offset is the lowest whose bits fit. A constant bit rate pads with fill elements
-  where the buffer would overflow, so the stream holds the bit rate to the byte; an average one
-  doesn't. A quality codes at offset 2q - 4 (quality 2 at the masks) within the buffer.
+  rate's share times its perceptual entropy against the average so far (to the power 0.3, from
+  half to twice), plus a tenth of how far the buffer is above 30% of the room it has for saved
+  bits (less where below), from what earlier frames left in the buffer, spending what the buffer
+  can't keep, in whole bytes, as frames are written, so a frame that fits never takes the buffer
+  below empty; the frame's offset is the lowest whose bits fit. A constant bit rate pads with
+  fill elements where the buffer would overflow, carrying the bits short of a byte to the next
+  frame's padding and padding them in the last frame where the buffer can give the rest of a
+  byte, so the stream holds the bit rate to the byte; an average one doesn't pad. A quality
+  codes at offset 2q - 4 (quality 2 at the masks) within the buffer.
 - **Batches and threads**: as `pieria-mp3`'s encoder, frames go in batches of 16 whose analysis
   and searches depend on each frame's own samples and whose budgets are planned in order from the
   buffer the batch starts with, so a batch makes the same bytes on any number of threads
@@ -83,5 +90,25 @@ counts in Pieria's and ffmpeg's. On 2 minutes of stereo at 128 kbit/s, one threa
 an ARM64 machine, where ffmpeg took 1.46 s, and 2.35 s on a low-power x86-64 one, where it took
 3.89 s; four threads took 0.17 and 1.09 s. Peak memory was 3 to 5 MB against ffmpeg's 18 and
 56 MB.
+
+Quality pass. The model's offsets, the tilt, the mid/side margin, how frames follow their
+entropy and the buffer's steering were measured on twelve 8-second stereo signals at 44.1 kHz
+(the five above and seven more like music: a piano of stiff strings in a room, a pad of detuned
+sawtooth voices, a sung line through formant filters, plucked guitar chords, a drum kit, a loud
+mix of them all, and speech-like syllables) at 64, 96, 128, 192 and 256 kbit/s, with the same
+measures, by a search one constant at a time for the least sum of how far Pieria's noise-to-mask
+ratio was above AudioToolbox's (counting at most 1 dB where it was below) and of any fall in
+Pieria's own SNR. The MP3 model's offsets asked far more of tonal bands than the measure finds
+they need, and the buffer filled and lost bits: the piano, the sung line and the pad came out
+1.4 to 5.2 dB worse than AudioToolbox's, and average rates left 1 to 3% of their bits unspent.
+With the measured constants, Pieria's NMR was lower than before in all 60 cases, lower than
+AudioToolbox's in 30 (21 before) and than ffmpeg's in all 60 (55 before); its SNR rose in 47 and
+fell by up to 3.3 dB on the tones and 1.4 dB on the sung line. On twelve signals left out of the
+search (the same kinds from other seeds, an organ and a choir), its NMR was lower than before in
+58 of 60 cases (0.5 dB higher on the organ at 128 kbit/s), than AudioToolbox's in 28 (20 before)
+and than ffmpeg's in 58 (54 before). Measured and not kept: the sine window in every frame (0.2
+to 0.4 dB better on the piano, up to 22 dB worse on tones), the bandwidth looked up at 15% less
+or 20% more bit rate (worse, or within 0.1 dB on average), and the threshold in quiet held from
+10 or 12 kHz up (better on the piano and the sung line, worse overall).
 
 Date: 2026-12-10

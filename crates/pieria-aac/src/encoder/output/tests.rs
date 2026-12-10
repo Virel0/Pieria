@@ -58,3 +58,27 @@ fn a_constant_bit_rate_pads_what_the_buffer_cant_keep() {
         i64::from(settings.most_bits() - settings.frame_bits(19))
     );
 }
+
+#[test]
+fn a_constant_bit_rate_carries_the_bits_short_of_a_byte_and_ends_on_its_bits() {
+    // 64 kbit/s at 48 kHz gives frames 1365 or 1366 bits: a full buffer leaves bits short of a
+    // byte that only a later frame's padding can take.
+    let mut settings = Settings::new(48_000, 1);
+    settings.rate = Rate::Constant(64_000);
+    let mut out = Output::new(settings, false);
+    out.last(29);
+    let mut bits = 0i64;
+    for _ in 0..30 {
+        let mut w = Writer::default();
+        silent(&mut w);
+        out.write(w, &mut |f| {
+            bits += 8 * f.len() as i64;
+            Ok(())
+        })
+        .unwrap();
+    }
+    let own: i64 = (0..30).map(|i| i64::from(settings.frame_bits(i))).sum();
+    // Every bit is written or still in the buffer, which the last frame never overdraws.
+    assert_eq!(bits + out.saved(), own);
+    assert!((0..=i64::from(settings.most_bits() - settings.frame_bits(29))).contains(&out.saved()));
+}
