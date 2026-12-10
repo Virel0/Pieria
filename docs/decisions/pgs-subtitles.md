@@ -22,8 +22,9 @@ the composition's palette, lasting the packet's duration where the container giv
 until the next picture. Windows are read past: they bound what a player redraws, and objects
 place themselves. An object the epoch doesn't hold is left out of the picture. Everything a
 stream can make large (an object's data and pixels, all objects held at once, the objects
-placed, and the bytes of one picture's rectangles, as `picture-subtitles.md` says) is held
-within `Limits`.
+placed, the bytes of one picture's rectangles, as `picture-subtitles.md` says, and the work of
+one display set, object pixels decoded plus rectangle pixels copied, which `Pgs::peak_work` reports)
+is held within `Limits`.
 
 Where Pieria and ffmpeg differ: ffmpeg ignores the cropping rectangle and shows the whole object;
 Pieria crops, as the patent describes.
