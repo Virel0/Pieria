@@ -17,6 +17,8 @@ use crate::tables::TABLES;
 /// One row for a worker: the picture, its reference frames, its slices' bytes and where each
 /// of the row's slices is in them, and a buffer to decode into.
 struct Job {
+    #[cfg(test)]
+    panic: bool,
     params: Arc<Params>,
     refs: [Option<Arc<Planes>>; 3],
     data: Arc<Vec<u8>>,
@@ -41,8 +43,12 @@ struct RowBuffer {
 /// The worker threads of a decoder, and the row buffers they decode into.
 #[derive(Debug)]
 pub(crate) struct Workers {
+    /// For tests: the next job's worker panics.
+    #[cfg(test)]
+    pub(crate) panic_next: bool,
     jobs: Option<SyncSender<Job>>,
-    done: Receiver<Done>,
+    /// Each row decoded, or `None` from a worker that stopped unexpectedly.
+    done: Receiver<Option<Done>>,
     /// How many rows may be with the workers at once: two for each.
     window: usize,
     spare: Vec<RowBuffer>,
@@ -64,7 +70,7 @@ pub fn decode_threaded<R>(
         let window = 2 * threads.get();
         let (jobs, queue) = mpsc::sync_channel::<Job>(window);
         let queue = Arc::new(Mutex::new(queue));
-        let (finished, done) = mpsc::sync_channel::<Done>(window);
+        let (finished, done) = mpsc::sync_channel::<Option<Done>>(window);
         let mut handles = Vec::new();
         for _ in 0..threads.get() {
             let (queue, finished) = (Arc::clone(&queue), finished.clone());
@@ -78,6 +84,8 @@ pub fn decode_threaded<R>(
         let result = started.then(|| {
             let mut d = Decoder::new(limits);
             d.workers = Some(Workers {
+                #[cfg(test)]
+                panic_next: false,
                 jobs: Some(jobs),
                 done,
                 window,
@@ -94,15 +102,18 @@ pub fn decode_threaded<R>(
     })
 }
 
-/// A worker: decodes rows until the queue closes.
-fn work(queue: &Mutex<Receiver<Job>>, finished: &SyncSender<Done>) {
+/// A worker: decodes rows until the queue closes. A row whose decoding panics, which the lints
+/// keep out of Pieria's code, is reported as `None` and ends the worker, so the calling thread
+/// fails with [`Error::Thread`] rather than wait for it.
+fn work(queue: &Mutex<Receiver<Job>>, finished: &SyncSender<Option<Done>>) {
     loop {
         let job = queue.lock().unwrap_or_else(PoisonError::into_inner).recv();
         let Ok(job) = job else {
             return;
         };
-        let done = decode_job(job);
-        if finished.send(done).is_err() {
+        let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decode_job(job))).ok();
+        let failed = done.is_none();
+        if finished.send(done).is_err() || failed {
             return;
         }
     }
@@ -110,6 +121,10 @@ fn work(queue: &Mutex<Receiver<Job>>, finished: &SyncSender<Done>) {
 
 /// Decodes a job's row into its buffer, letting go of the job's frames before handing it back.
 fn decode_job(job: Job) -> Done {
+    #[cfg(test)]
+    if job.panic {
+        panic!("a worker stopping unexpectedly, for a test");
+    }
     let Job {
         params,
         refs,
@@ -117,6 +132,7 @@ fn decode_job(job: Job) -> Done {
         slices,
         row,
         mut buffer,
+        ..
     } = job;
     let p = &*params;
     let width = p.mb_width * 16;
@@ -182,6 +198,8 @@ pub(crate) fn threaded(
             pending -= 1;
         }
         let job = Job {
+            #[cfg(test)]
+            panic: std::mem::take(&mut w.panic_next),
             params: Arc::clone(&params),
             refs: refs.clone(),
             data: Arc::clone(&data),
@@ -208,7 +226,7 @@ fn receive(
     planes: &mut Planes,
     rows: &mut [RowInfo],
 ) -> Result<(), Error> {
-    let done = w.done.recv().map_err(|_| Error::Thread)?;
+    let done = w.done.recv().ok().flatten().ok_or(Error::Thread)?;
     for (i, src) in done.buffer.planes.iter().enumerate() {
         let width = planes.width.get(i).copied().unwrap_or(0);
         let (start, stride) = p.row_place(i, done.row, width);

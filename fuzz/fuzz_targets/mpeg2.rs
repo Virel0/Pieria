@@ -60,7 +60,8 @@ fn run(d: &mut Decoder, data: &[u8]) -> (u64, u64, pieria_mpeg2::Stats, Option<p
         error = d.finish(&mut out).err();
     }
     let stats = d.stats();
-    assert!(stats.frames <= stats.pictures + stats.frames, "frames from nowhere");
+    // Every frame holds one or two decoded pictures, the decoder repeating none.
+    assert!(stats.frames <= stats.pictures, "more frames than pictures");
     assert_eq!(stats.frames, frames);
     (hash, frames, stats, error)
 }
@@ -72,7 +73,6 @@ fuzz_target!(|data: &[u8]| {
     let mut stream = if choice & 1 == 1 { sequence(choice & 2 == 2) } else { Vec::new() };
     stream.extend_from_slice(rest);
     let one = run(&mut Decoder::new(LIMITS), &stream);
-    assert!(one.1 <= one.2.pictures, "more frames than pictures");
     if choice & 4 == 4 {
         let two = decode_threaded(Threads::new(2), LIMITS, |d| run(d, &stream));
         if let Ok(two) = two {

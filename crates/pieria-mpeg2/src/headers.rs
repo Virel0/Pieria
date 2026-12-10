@@ -234,7 +234,8 @@ pub(crate) fn display_extension(b: &mut Bits<'_>, s: &mut Sequence, at: u64) -> 
     let w = b.read(14);
     b.skip(1);
     let h = b.read(14);
-    s.display_size = Some((w, h));
+    // A size of 0 says nothing: the picture's own size stands (6.3.3).
+    s.display_size = (w > 0 && h > 0).then_some((w, h));
     whole(b, at)
 }
 

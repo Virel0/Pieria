@@ -144,6 +144,13 @@ impl Decoder {
             return Ok(());
         };
         let field = coding.structure != Structure::Frame;
+        // A progressive sequence holds frame pictures only (6.1.1.1); its frames' height is
+        // whole macroblocks, not whole pairs of field macroblocks, so a field picture there
+        // can't cover its frame.
+        if field && self.sequence.is_some_and(|s| s.progressive) {
+            self.stats.skipped += 1;
+            return Ok(());
+        }
         let second = field
             && self.frames.building.as_ref().is_some_and(|b| {
                 b.parity != coding.structure.parity() && pairs(b.meta.kind, pending.kind)

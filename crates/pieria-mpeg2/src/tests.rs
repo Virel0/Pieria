@@ -177,3 +177,76 @@ fn write_many() {
         std::fs::write(dir.join(format!("s{seed}.m2v")), s.w.data).unwrap();
     }
 }
+
+/// The sequence and picture headers of test file `name`, up to its first slice.
+fn headers_of(name: &str) -> Vec<u8> {
+    let data = file(name);
+    let first = data
+        .windows(4)
+        .position(|w| w[..3] == [0, 0, 1] && (1..=0xAF).contains(&w[3]))
+        .unwrap();
+    data[..first].to_vec()
+}
+
+#[test]
+fn keeps_no_more_slices_than_a_picture_has_macroblocks() {
+    // 64 × 48: 12 macroblocks, so 12 slices at most; 10,000 empty ones follow.
+    let mut data = headers_of("progressive.m2v");
+    for _ in 0..10_000 {
+        data.extend_from_slice(&[0, 0, 1, 1]);
+    }
+    let mut d = Decoder::new(Limits::default());
+    d.push(&data, &mut |_| {}).unwrap();
+    let held = d.pending.as_ref().map_or(0, |p| p.slices.len());
+    assert!(held <= 12, "{held} slices held");
+    // The last slice waits for the next start code, or the stream's end.
+    assert_eq!(d.stats().damaged_slices, 10_000 - 1 - held as u64);
+}
+
+#[test]
+fn gives_out_the_last_frame_of_a_sequence_another_size_follows() {
+    // 9 frames at 49 × 37, then 9 at 64 × 48: every frame comes out, each its own size.
+    let mut data = file("odd-49x37.m2v");
+    data.extend(file("progressive.m2v"));
+    let mut sizes = Vec::new();
+    let mut d = Decoder::new(Limits::default());
+    d.push(&data, &mut |p| sizes.push(p.size(0))).unwrap();
+    d.finish(&mut |p| sizes.push(p.size(0))).unwrap();
+    assert_eq!(sizes.len(), 18);
+    assert!(sizes[..9].iter().all(|&s| s == (49, 37)));
+    assert!(sizes[9..].iter().all(|&s| s == (64, 48)));
+}
+
+#[test]
+fn passes_over_field_pictures_in_a_progressive_sequence() {
+    // The field-picture stream with its sequence extension's progressive_sequence set.
+    let mut data = file("fields.m2v");
+    let at = data.windows(4).position(|w| w == [0, 0, 1, 0xB5]).unwrap() + 5;
+    data[at] |= 0x08;
+    let mut d = Decoder::new(Limits::default());
+    let mut frames = 0;
+    d.push(&data, &mut |_| frames += 1).unwrap();
+    d.finish(&mut |_| frames += 1).unwrap();
+    assert!(d.sequence().unwrap().progressive);
+    assert_eq!((d.stats().pictures, d.stats().skipped, frames), (0, 16, 0));
+}
+
+#[test]
+fn a_worker_that_stops_ends_the_decode_with_a_thread_error() {
+    let data = file("interlaced.m2v");
+    let (sent, got) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let result = decode_threaded(Threads::new(2), Limits::default(), |d| {
+            if let Some(w) = d.workers.as_mut() {
+                w.panic_next = true;
+            }
+            d.push(&data, &mut |_| {})
+                .and_then(|()| d.finish(&mut |_| {}))
+        });
+        sent.send(result).unwrap();
+    });
+    let result = got
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("the decode hung");
+    assert_eq!(result, Ok(Err(pieria_core::Error::Thread)));
+}

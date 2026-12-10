@@ -1,3 +1,4 @@
+use super::exact;
 use super::*;
 
 /// Annex A's saturated mathematical integer-number IDCT, in double precision, a sum within
@@ -219,5 +220,62 @@ fn meets_annex_a_on_its_dc_blocks() {
         assert_eq!(transform(&block), reference(&block), "DC {}", block[0]);
         block[63] = -block[63];
         assert_eq!(transform(&block), reference(&block), "DC {}", block[0]);
+    }
+}
+
+#[test]
+fn rounds_a_sum_a_hair_below_a_half_down() {
+    // Sample (0, 0) of this block is 0.49999999999972..., within 10^-12 of a half without
+    // being one: double precision can't tell, the exact computation rounds it down.
+    let mut block = [0; 64];
+    block[..8].copy_from_slice(&[-61, 101, -128, -10, 0, -4, 182, 31]);
+    assert_eq!(transform(&block)[0], 0);
+    assert_eq!(exact::sample(&block, 0, 0), 0);
+}
+
+#[test]
+fn exact_samples_agree_with_double_precision_away_from_halves() {
+    let mut rng = Lcg(17);
+    for i in 0..2_000 {
+        let mut block = [0; 64];
+        for _ in 0..1 + i % 40 {
+            block[rng.next(0, 63) as usize] = rng.next(2048, 2047) >> (i % 9);
+        }
+        let want = reference(&block);
+        for (at, &w) in want.iter().enumerate() {
+            assert_eq!(
+                exact::sample(&block, at % 8, at / 8),
+                w,
+                "block {block:?} at {at}"
+            );
+        }
+    }
+    // Exact halves round away from zero.
+    let mut block = [0; 64];
+    block[36] = -484;
+    assert_eq!(exact::sample(&block, 0, 0), -61);
+    block[36] = 4;
+    assert_eq!(exact::sample(&block, 0, 0), 1);
+}
+
+#[test]
+fn basis_products_are_the_cosines_they_stand_for() {
+    let c = |j: usize| (j as f64 * std::f64::consts::PI / 16.0).cos();
+    let k = |u: usize, x: usize| {
+        let cu = if u == 0 {
+            std::f64::consts::FRAC_1_SQRT_2
+        } else {
+            1.0
+        };
+        0.5 * cu * (((2 * x + 1) * u) as f64 * std::f64::consts::PI / 16.0).cos()
+    };
+    for (u, v, x, y) in (0..4096).map(|i| (i % 8, i / 8 % 8, i / 64 % 8, i / 512)) {
+        let b = exact::basis(u, v, x, y);
+        assert!(b.iter().all(|n| n.abs() <= 8));
+        let sum = b[0] as f64 + (1..8).map(|j| b[j] as f64 * c(j)).sum::<f64>();
+        assert!(
+            (sum / 32.0 - k(u, x) * k(v, y)).abs() < 1e-12,
+            "{u} {v} {x} {y}"
+        );
     }
 }
