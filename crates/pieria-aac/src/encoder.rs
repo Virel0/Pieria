@@ -24,6 +24,7 @@ mod psycho;
 mod quantize;
 mod sections;
 mod settings;
+mod tns;
 mod transient;
 mod writer;
 

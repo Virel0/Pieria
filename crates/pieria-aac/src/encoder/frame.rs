@@ -6,6 +6,7 @@
 
 use super::analysis::{Analysed, joint};
 use super::channel::{self, Coded, info_bits, max_sfb};
+use super::mdct::SHORT;
 use super::quantize::{HIGHEST, LOWEST, QUARTERS, Quantized, Quantizer};
 use super::sections::Work;
 use super::settings::{Rate, Settings};
@@ -127,7 +128,9 @@ impl Try {
             self.bits += 3 + 4;
             for (c, q) in part.channels.iter().zip(&quantized) {
                 let a = &c.analysed;
-                let coded = channel::code(a.info, &a.bands, q, top, work);
+                let mut coded = channel::code(a.info, &a.bands, q, top, work);
+                coded.tns = a.tns;
+                coded.bits += a.tns.bits(a.info.sequence == SHORT);
                 self.bits += coded.bits;
                 self.coded.push(coded);
             }

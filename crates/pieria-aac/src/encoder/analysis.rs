@@ -3,7 +3,8 @@
 //! band where that codes for fewer bits.
 
 use super::mdct::{LINES, SHORT, Transform};
-use super::psycho::{MAX_BANDS, Model};
+use super::psycho::{BandSet, MAX_BANDS, Model};
+use super::tns::{self, Filter, Shaping};
 use crate::ics::Info;
 
 /// A band as the frame codes it: in a short frame, one band of one group, its lines from each of
@@ -44,6 +45,8 @@ pub(crate) struct Analysed {
     pub(crate) bands: Vec<Band>,
     /// The window sequence and groups (max_sfb is set when it is coded).
     pub(crate) info: Info,
+    /// The temporal noise shaping filters whose residual `xr` holds.
+    pub(crate) tns: Shaping,
 }
 
 impl Analysed {
@@ -63,6 +66,7 @@ impl Analysed {
             xr: [0.0; LINES],
             bands: Vec::with_capacity(MAX_BANDS),
             info,
+            tns: Shaping::default(),
         };
         if info.sequence != SHORT {
             transform.long(span, info.sequence, &mut lines);
@@ -71,6 +75,9 @@ impl Analysed {
             }
             let (mut energy, mut allowed) = ([0.0f32; MAX_BANDS], [0.0f32; MAX_BANDS]);
             model.long.thresholds(&lines, &mut energy, &mut allowed);
+            let reach = (model.rate, model.tns_reach.0, top.0);
+            let parts = (&mut energy[..], &mut allowed[..]);
+            out.tns.filters[0] = shaped(&model.long, reach, &mut lines, parts, false);
             for (b, &(lo, hi)) in model.long.ranges.iter().enumerate().take(top.0) {
                 out.bands.push(Band {
                     start: lo,
@@ -92,17 +99,21 @@ impl Analysed {
                 rest.fill(0.0);
             }
         }
-        out.short_bands(model, &lines, top.1);
+        out.short_bands(model, &mut lines, top.1);
         out
     }
 
-    /// A short frame's bands from its windows' `lines` (window w at 128 w), grouped as its
-    /// window information says, the lines put in the coded order.
-    fn short_bands(&mut self, model: &Model, lines: &[f32; LINES], top: usize) {
+    /// A short frame's bands from its windows' `lines` (window w at 128 w), each window shaped by
+    /// its own TNS filter where one pays, grouped as its window information says, the lines put
+    /// in the coded order.
+    fn short_bands(&mut self, model: &Model, lines: &mut [f32; LINES], top: usize) {
         let mut energy = [[0.0f32; MAX_BANDS]; 8];
         let mut allowed = [[0.0f32; MAX_BANDS]; 8];
-        for ((window, e), a) in lines.chunks(128).zip(&mut energy).zip(&mut allowed) {
+        let windows = lines.chunks_mut(128).zip(&mut energy).zip(&mut allowed);
+        for (((window, e), a), filter) in windows.zip(&mut self.tns.filters) {
             model.short.thresholds(window, e, a);
+            let reach = (model.rate, model.tns_reach.1, top);
+            *filter = shaped(&model.short, reach, window, (e, a), true);
         }
         let mut first = 0usize;
         let mut at = 0usize;
@@ -143,6 +154,40 @@ impl Analysed {
     pub(crate) fn entropy(&self) -> f32 {
         self.bands.iter().map(Band::entropy).sum()
     }
+}
+
+/// Runs a TNS filter over one window's `lines` (of band set `set`) where one pays, given the
+/// sample rate, the bands a filter can reach and the bands kept: the covered bands' energies
+/// become what the filter leaves, and their allowed noise is scaled with them, so each band keeps
+/// its ratio of signal to allowed noise.
+fn shaped(
+    set: &BandSet,
+    (rate, reach, top): (f64, usize, usize),
+    lines: &mut [f32],
+    (energy, allowed): (&mut [f32], &mut [f32]),
+    short: bool,
+) -> Option<Filter> {
+    let (first, end, length) = tns::reach(&set.ranges, rate, lines.len(), reach, top)?;
+    let lo = set.ranges.get(first)?.0;
+    let hi = set.ranges.get(end - 1)?.1;
+    let filter = tns::shape(lines.get_mut(lo..hi)?, length, short)?;
+    let bands = set
+        .ranges
+        .iter()
+        .zip(energy.iter_mut().zip(allowed.iter_mut()));
+    for (&(l, h), (e, a)) in bands.take(end).skip(first) {
+        let now: f32 = lines
+            .get(l..h)
+            .unwrap_or_default()
+            .iter()
+            .map(|v| v * v)
+            .sum();
+        if *e > 0.0 {
+            *a *= now / *e;
+        }
+        *e = now;
+    }
+    Some(filter)
 }
 
 /// Mid and side from a pair's left and right (of the same window information): their lines,

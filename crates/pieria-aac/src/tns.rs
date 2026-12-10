@@ -141,7 +141,7 @@ fn read_filter(
 
 /// A filter's predictor coefficients: the first `order` of `a`.
 #[derive(Debug, Clone, Copy)]
-struct Predictor {
+pub(crate) struct Predictor {
     a: [f32; MAX_ORDER],
     order: usize,
 }
@@ -156,7 +156,7 @@ impl std::ops::Deref for Predictor {
 
 /// The predictor coefficients of reflection coefficients `k` (at most [`MAX_ORDER`]), by the
 /// step-up recursion.
-fn predictor(k: &[f32]) -> Predictor {
+pub(crate) fn predictor(k: &[f32]) -> Predictor {
     let mut p = Predictor {
         a: [0.0; MAX_ORDER],
         order: 0,

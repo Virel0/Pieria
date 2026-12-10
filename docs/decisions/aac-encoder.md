@@ -36,6 +36,15 @@ this encoder's own:
   one, or between two that have one, is short, with start and stop frames around them; a pair's
   channels switch together and the low-frequency channel never does. A short frame's windows are
   grouped, a group starting at each attack and at the window after one.
+- **Temporal noise shaping** in any long or short window whose lines from about 1.4 kHz up to
+  the band the rate lets a filter reach predict each other well: a filter of order up to 12 (7
+  in a short window) by the autocorrelation method, its reflection coefficients rounded to the
+  4-bit table and run up the lines, kept where it leaves at most 35% of the lines' energy (4.6
+  dB). The lines become what it leaves, each covered band's allowed noise scaled with its energy,
+  so the decoder's filter shapes the noise in time like the signal, at the same ratio to each
+  band's energy. Filters run up the lines, so the decoder, which stops them at max_sfb, filters
+  the same lines from the same start; mid and side are made from the filtered lines, as the
+  decoder undoes mid/side before TNS.
 - **Mid/side** band by band where the perceptual entropy of mid and side, (L + R) / 2 and
   (L - R) / 2, each allowed half the lesser of the two channels' noise, is at most 10% above that
   of left and right (and 0.01 bit, so equal channels flag every band); the mask field says none,
@@ -66,12 +75,8 @@ this encoder's own:
   (`threads.md`).
 
 The decoded stream runs 1024 samples behind the input (`DELAY`), and `finish` pads with silence
-until every sample given has come out. Not written: temporal noise shaping, which ffmpeg's own
-moved its noise-to-mask ratio on noise bursts by 0.11 dB at most (`aac-encoding.md`), while
-with short windows alone Pieria's was lower than both encoders' there at 64 and 96 kbit/s and
-between them from 128; intensity stereo,
-noise bands, pulses, the sine window, configurations 4 and 7 and program configurations, HE-AAC,
-and CRCs.
+until every sample given has come out. Not written: intensity stereo, noise bands, pulses, the
+sine window, configurations 4 and 7 and program configurations, HE-AAC, and CRCs.
 
 Why: Melete converts music, trailers and lossy streams to AAC with ffmpeg's encoder, and Pieria
 takes over ffmpeg's jobs with code of its own. AAC has only a paid standard, so the encoder writes
@@ -110,5 +115,24 @@ and than ffmpeg's in 58 (54 before). Measured and not kept: the sine window in e
 to 0.4 dB better on the piano, up to 22 dB worse on tones), the bandwidth looked up at 15% less
 or 20% more bit rate (worse, or within 0.1 dB on average), and the threshold in quiet held from
 10 or 12 kHz up (better on the piano and the sung line, worse overall).
+
+Temporal noise shaping, added after that pass: on the same twelve signals and five rates it
+lowered the noise-to-mask ratio on the noise bursts by 0.34 to 0.72 dB and on the band signal by
+1.3 to 1.7 dB, by up to 0.08 dB on the rest, and raised it by 0.01 dB at most; the SNR moved by
+0.25 dB or less but on the tones (up 2.0 to 5.7 dB to 192 kbit/s, down 2.1 at 256). The share
+kept was measured: leaving 70% of the energy let filters onto the speech-like signal and raised
+its ratio by 0.3 to 0.7 dB, 50% by up to 0.2 dB, while lowering the bursts' and the band's by
+0.05 to 0.2 dB more than 35% does; from 35% no signal got worse. Short windows' filters added 0.1
+to 0.3 dB on the bursts and the band signal. Filters from 3 kHz rather than 1.4 helped the
+bursts less and made the band signal and the speech worse. AudioToolbox runs its filters down
+the lines (`aac-encoding.md`); down the lines, a filter the decoder stops at a lower max_sfb
+would start from other lines than the encoder's.
+
+Intensity stereo, which AudioToolbox writes in most of its streams up to 128 kbit/s
+(`aac-encoding.md`), was tried with temporal noise shaping in: a pair's bands from 3.3, 6 or 8.8
+kHz up taken as the first channel's lines scaled, where that left the second channel off by at
+most one to ten times its allowed noise; and the bands from 11.5 kHz up in a bandwidth widened by
+30 to 50%, at 64 to 128 kbit/s. Every setting raised the noise-to-mask ratio on average, by 0.27
+to 0.73 dB, so it isn't written.
 
 Date: 2026-12-10

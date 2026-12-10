@@ -54,6 +54,11 @@ pub(crate) struct BandSet {
 pub(crate) struct Model {
     pub(crate) long: BandSet,
     pub(crate) short: BandSet,
+    /// The sample rate, hertz.
+    pub(crate) rate: f64,
+    /// The bands a TNS filter can reach in a long and in a short window
+    /// (`docs/observations/aac-tables.md`, "Where a filter reaches").
+    pub(crate) tns_reach: (usize, usize),
 }
 
 /// The sample rate of each rate index.
@@ -196,9 +201,12 @@ impl Model {
             .copied()
             .flatten()
             .unwrap_or_default();
+        let reach = |table: &[u8; 13]| usize::from(table.get(index).copied().unwrap_or(0));
         Self {
             long: BandSet::new(ranges(long), 1024, rate, FULL_SCALE_LONG),
             short: BandSet::new(ranges(short), 128, rate, FULL_SCALE_SHORT),
+            rate,
+            tns_reach: (reach(&tables::TNS_LONG), reach(&tables::TNS_SHORT)),
         }
     }
 }
