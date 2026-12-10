@@ -2,22 +2,24 @@
 //! mathematical integer-number IDCT itself: the real-number transform rounded to the nearest
 //! integer, halves away from zero, and saturated to [-256, 255] (`docs/decisions/mpeg2-idct.md`).
 //!
-//! The transform is separable, rows first, then columns, each the sum of its coefficients times
-//! the basis values, in single-precision floating point. Its error is bounded: each of the at
-//! most 17 roundings between a coefficient and a sample (the basis values', each product's and
-//! each sum's) is within 2^-24 of the value rounded, and no basis product exceeds 0.2405 in
-//! magnitude, so a sample is within `17 * 2^-24 * 0.2405 * Σ|F|` of the real transform, under
-//! [`MARGIN`] times the block's sum of coefficient magnitudes. A sample that far or less from a
-//! half could round either way, so it is computed again exactly ([`exact`]): quantised
-//! coefficients make exact halves often, as the basis values of rows and columns 0 and 4
-//! multiply to ±1/8, and some sums lie within 10^-12 of a half without being one. Rows of coefficients that
-//! are all zero are passed over, and blocks with coefficients only in their top row, only in
-//! their left column, or only at (0, 0) and (7, 7) take fewer steps.
+//! The transform is computed in single-precision floating point: for a block of its DC term and
+//! (7, 7) alone, from those two; for a block of at most [`SPARSE`] coefficients, as the sum of
+//! each times its basis ([`sparse`]); for any other, rows first, then columns ([`general`]).
+//! Its error is bounded: each of the at most 17 roundings between a coefficient and a sample
+//! (the basis values', each product's and each sum's) is within 2^-24 of the value rounded, and
+//! no basis product exceeds 0.2405 in magnitude, so a sample is within
+//! `17 * 2^-24 * 0.2405 * Σ|F|` of the real transform, under [`MARGIN`] times the block's sum of
+//! coefficient magnitudes. A sample that far or less from a half could round either way, so it
+//! is computed again exactly ([`exact`]): quantised coefficients make exact halves often, as the
+//! basis values of rows and columns 0 and 4 multiply to ±1/8, and some sums lie within 10^-12 of
+//! a half without being one. [`idct`] also takes fewer steps for blocks with coefficients only in
+//! their top row or their left column. `crate::simd` runs the three ways with vector
+//! instructions, and [`mod@reference`] is the transform as the decoder first computed it.
 
 /// `0.5 * C(u) * cos((2x + 1)uπ/16)` for u (rows) and x (columns), with C(0) = 1/√2: the
 /// one-dimensional basis, so a block's samples are `Σ F[v][u] * K[u][x] * K[v][y]`. The
 /// values are `0.5 * cos(kπ/16)` for k = 1 to 7, rounded to single precision.
-const K: [[f32; 8]; 8] = {
+pub(crate) const K: [[f32; 8]; 8] = {
     const A: f32 = 0.353_553_38; // k = 4, and C(0) / 2
     const C1: f32 = 0.490_392_63;
     const C2: f32 = 0.461_939_75;
@@ -41,61 +43,63 @@ const K: [[f32; 8]; 8] = {
 /// block's sum of coefficient magnitudes: `17 * 2^-24 * 0.2405` is 2.44e-7, rounded up.
 const MARGIN: f32 = 3e-7;
 
-/// `v` rounded to the nearest integer, halves away from zero: one instruction on aarch64; on
-/// other processors, whose baseline lacks one, by truncating `|v| + 0.5`.
-#[inline(always)]
-fn nearest(v: f32) -> f32 {
-    #[cfg(target_arch = "aarch64")]
-    {
-        v.round()
-    }
-    #[cfg(not(target_arch = "aarch64"))]
-    {
-        (((v.abs() + 0.5) as i32) as f32).copysign(v)
-    }
-}
+/// 1.5 × 2^23. A single-precision value `s` under 2^22 in magnitude plus this is `s` rounded to
+/// an integer (halves to even), exactly as a sum of that size can hold, and the sum's bits less
+/// this one's are that integer: rounding with additions alone, which vector instructions do
+/// on every processor. Which way a half goes doesn't matter, as a sample within a margin of a
+/// half is computed again exactly. Samples are under 2^15 in magnitude (`Σ|F| ≤ 64 × 2048`
+/// times at most 0.2405).
+pub(crate) const MAGIC: f32 = 12_582_912.0;
 
-/// Rounds each of `sums` to the nearest integer, halves away from zero, saturated to
-/// [-256, 255], into `out`, and gives a bit for each sum that lies within `margin` of a half,
-/// whose rounding single precision can't settle.
+/// Rounds each of `sums` to the nearest integer, saturated to [-256, 255], into `out`, and
+/// gives a bit for each sum that lies within `margin` of a half, whose rounding single
+/// precision can't settle.
 #[inline]
 fn round(sums: &[f32; 8], margin: f32, out: &mut [i32]) -> u8 {
     let limit = 0.5 - margin;
-    let mut any = false;
-    for (o, &s) in out.iter_mut().zip(sums) {
-        let r = nearest(s);
-        any |= (s - r).abs() >= limit;
-        *o = (r as i32).clamp(-256, 255);
+    let mut near = 0;
+    for ((o, &s), bit) in out.iter_mut().zip(sums).zip(0..8) {
+        let t = s + MAGIC;
+        near |= u8::from((s - (t - MAGIC)).abs() >= limit) << bit;
+        *o = (t.to_bits() as i32 - MAGIC.to_bits() as i32).clamp(-256, 255);
     }
-    if !any {
-        return 0;
-    }
-    sums.iter().zip(0..8).fold(0, |near, (&s, bit)| {
-        near | u8::from((s - nearest(s)).abs() >= limit) << bit
-    })
+    near
 }
 
 /// `F / 8` rounded to the nearest integer, halves away from zero: the transform of a block
 /// holding only its DC term `F`.
 #[inline]
-fn dc(f: i32) -> i32 {
+pub(crate) fn dc(f: i32) -> i32 {
     let r = (f.abs() + 4) >> 3;
     if f < 0 { -r } else { r }
+}
+
+/// How near a half a sample of a block whose coefficients' magnitudes sum to `sum` may lie
+/// for single precision not to settle its rounding.
+#[inline]
+pub(crate) fn margin(sum: i32) -> f32 {
+    MARGIN * sum as f32 + 1e-6
+}
+
+/// Whether `block` holds nothing but its DC term and the (7, 7) coefficient mismatch control
+/// so often sets.
+#[inline]
+pub(crate) fn dc_only(block: &[i32; 64], rows: u8, cols: u8) -> bool {
+    rows & !0x81 == 0
+        && cols & !0x81 == 0
+        && (block.get(7).copied().unwrap_or(0) | block.get(56).copied().unwrap_or(0)) == 0
 }
 
 /// Transforms `block` (row by row, `rows` and `cols` marking the rows and columns that hold a
 /// nonzero coefficient, `sum` the sum of the coefficients' magnitudes) into `out`, the samples
 /// row by row.
 pub(crate) fn idct(block: &[i32; 64], rows: u8, cols: u8, sum: i32, out: &mut [i32; 64]) {
-    let margin = MARGIN * sum as f32 + 1e-6;
-    let corners = rows & !0x81 == 0 && cols & !0x81 == 0;
+    let margin = margin(sum);
     let (first, last) = (
         block.first().copied().unwrap_or(0),
         block.last().copied().unwrap_or(0),
     );
-    // Nothing but the DC term and the (7, 7) mismatch control so often sets.
-    let dc_only =
-        corners && (block.get(7).copied().unwrap_or(0) | block.get(56).copied().unwrap_or(0)) == 0;
+    let dc_only = dc_only(block, rows, cols);
     let mut near = [0u8; 8];
     if dc_only {
         dc_and_corner(first, last, margin, out, &mut near);
@@ -176,60 +180,6 @@ fn left_column(block: &[i32; 64], margin: f32, out: &mut [i32; 64], near: &mut [
     }
 }
 
-/// Any block: rows first, then columns, the second pass split into the basis rows of even
-/// and odd v, as `K[v][7 - y] = (-1)^v K[v][y]` lets each pair of output rows share them. Rows
-/// of zeros are passed over; so is a bottom row holding nothing but mismatch control's ±1 at
-/// (7, 7), whose basis is added at the end instead.
-fn general(block: &[i32; 64], rows: u8, margin: f32, out: &mut [i32; 64], near: &mut [u8; 8]) {
-    let last = block.get(56..63).unwrap_or_default();
-    let corner = block.last().copied().unwrap_or(0);
-    let alone = corner.abs() == 1 && last.iter().all(|&c| c == 0);
-    let rows = if alone { rows & 0x7F } else { rows };
-    // Rows pass: `tmp[v][x] = Σ_u F[v][u] K[u][x]`.
-    let mut tmp = [[0f32; 8]; 8];
-    for ((t, coefs), v) in tmp.iter_mut().zip(block.as_chunks::<8>().0).zip(0..8) {
-        if rows & (1 << v) != 0 {
-            row_pass(coefs, t);
-        }
-    }
-    // Columns pass, `f[y] = Σ_v tmp[v] K[v][y]`: for y = 0 to 3, the even rows' share and the
-    // odd rows' share, then f[y] = even + odd and f[7 - y] = even - odd.
-    let mut even = [[0f32; 8]; 4];
-    let mut odd = [[0f32; 8]; 4];
-    let pairs = tmp.as_chunks::<2>().0.iter().zip(K.as_chunks::<2>().0);
-    for (([te, to], [ke, ko]), pair) in pairs.zip(0..4) {
-        if rows & (3 << (2 * pair)) == 0 {
-            continue;
-        }
-        for (((e, o), &ke), &ko) in even.iter_mut().zip(odd.iter_mut()).zip(ke).zip(ko) {
-            for (((e, o), &te), &to) in e.iter_mut().zip(o.iter_mut()).zip(te).zip(to) {
-                *e = madd(te, ke, *e);
-                *o = madd(to, ko, *o);
-            }
-        }
-    }
-    let corner = if alone { corner as f32 } else { 0.0 };
-    let (upper, lower) = out.as_chunks_mut::<8>().0.split_at_mut(4);
-    let (near_upper, near_lower) = near.split_at_mut(4);
-    let (corner_upper, corner_lower) = CORNER.split_at(4);
-    let lines = upper.iter_mut().zip(lower.iter_mut().rev());
-    let flags = near_upper.iter_mut().zip(near_lower.iter_mut().rev());
-    let corners = corner_upper.iter().zip(corner_lower.iter().rev());
-    for ((((u, l), (nu, nl)), (e, o)), (cu, cl)) in
-        lines.zip(flags).zip(even.iter().zip(&odd)).zip(corners)
-    {
-        let mut top = [0f32; 8];
-        let mut bottom = [0f32; 8];
-        let shares = e.iter().zip(o).zip(cu.iter().zip(cl));
-        for ((t, b), ((&e, &o), (&cu, &cl))) in top.iter_mut().zip(bottom.iter_mut()).zip(shares) {
-            *t = madd(corner, cu, e + o);
-            *b = madd(corner, cl, e - o);
-        }
-        *nu = round(&top, margin, u);
-        *nl = round(&bottom, margin, l);
-    }
-}
-
 /// `K[7]` times `k`.
 const fn times(k: f32) -> [f32; 8] {
     let r = K[7];
@@ -246,7 +196,7 @@ const fn times(k: f32) -> [f32; 8] {
 }
 
 /// `K[7][x] * K[7][y]` for every (y, x): the basis of the coefficient at (7, 7).
-const CORNER: [[f32; 8]; 8] = {
+pub(crate) const CORNER: [[f32; 8]; 8] = {
     let r = K[7];
     [
         times(r[0]),
@@ -262,7 +212,13 @@ const CORNER: [[f32; 8]; 8] = {
 
 /// A block holding only its DC term `f` and `corner` at (7, 7), as mismatch control often
 /// leaves one. With no corner it is exact: `f / 8` rounded.
-fn dc_and_corner(f: i32, corner: i32, margin: f32, out: &mut [i32; 64], near: &mut [u8; 8]) {
+pub(crate) fn dc_and_corner(
+    f: i32,
+    corner: i32,
+    margin: f32,
+    out: &mut [i32; 64],
+    near: &mut [u8; 8],
+) {
     if corner == 0 {
         out.fill(dc(f).clamp(-256, 255));
         return;
@@ -284,6 +240,10 @@ fn dc_and_corner(f: i32, corner: i32, margin: f32, out: &mut [i32; 64], near: &m
 }
 
 mod exact;
+mod passes;
+pub(crate) mod reference;
+
+pub(crate) use passes::{BASIS, SPARSE, general, sparse};
 
 #[cfg(test)]
 mod tests;

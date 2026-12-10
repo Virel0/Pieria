@@ -12,7 +12,7 @@
 //! Everything a stream can make large is bounded by [`Limits`](pieria_core::Limits): a frame's
 //! planes and a picture's bytes are each one allocation.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod bits;
 mod block;
@@ -28,9 +28,13 @@ mod picture;
 mod predict;
 mod reconstruct;
 mod rows;
+#[allow(unsafe_code)]
+mod simd;
 mod slice;
 mod tables;
 mod threaded;
+#[doc(hidden)]
+pub mod twins;
 mod vlc;
 
 pub use decoder::Decoder;

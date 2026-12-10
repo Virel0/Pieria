@@ -59,7 +59,73 @@ pub(crate) struct Tables {
     /// Tables B.12 and B.13, `dct_dc_size` for luminance and chrominance.
     pub(crate) dc_size: [Vlc<u8>; 2],
     /// Tables B.14 and B.15, DCT coefficients.
-    pub(crate) dct: [Vlc<Coef>; 2],
+    pub(crate) dct: [Coefs; 2],
+}
+
+/// How many leading bits [`Coefs`]' short table is indexed by.
+const SHORT: u32 = 10;
+
+/// A table of DCT coefficient codes, and beside it, for each value of the next [`SHORT`] bits,
+/// what they hold if they hold a whole code: End of block, or a run and a level with the
+/// level's sign bit after it, as the number of bits taken, the run and the signed level.
+#[derive(Debug)]
+pub(crate) struct Coefs {
+    pub(crate) vlc: Vlc<Coef>,
+    short: Vec<u32>,
+}
+
+/// An entry of [`Coefs`]' short table: no bits taken where the bits hold no whole code.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Short {
+    pub(crate) len: u32,
+    /// The run, or [`Coef::END`]'s.
+    pub(crate) run: u8,
+    pub(crate) level: i32,
+}
+
+impl Coefs {
+    /// The table of `codes`, as [`Vlc::new`] takes them.
+    fn new(codes: &[(&str, Coef)]) -> Self {
+        let vlc = Vlc::new(codes);
+        let short = (0..1u32 << SHORT)
+            .map(|prefix| {
+                let window = prefix << (32 - SHORT);
+                let Some((code, len)) = vlc.lookup(window) else {
+                    return 0;
+                };
+                let whole = vlc.lookup(window | (u32::MAX >> SHORT)) == Some((code, len));
+                if !whole || code == Coef::ESCAPE {
+                    return 0;
+                }
+                if code == Coef::END {
+                    return len | u32::from(code.run) << 5;
+                }
+                if len >= SHORT {
+                    return 0;
+                }
+                let negative = (window << len) >> 31 == 1;
+                let level = i32::from(code.level);
+                let level = if negative { -level } else { level };
+                (len + 1) | u32::from(code.run) << 5 | (level as u32) << 16
+            })
+            .collect();
+        Self { vlc, short }
+    }
+
+    /// The short table's entry for `window`, the next 32 bits.
+    #[inline(always)]
+    pub(crate) fn short(&self, window: u32) -> Short {
+        let e = self
+            .short
+            .get((window >> (32 - SHORT)) as usize)
+            .copied()
+            .unwrap_or(0);
+        Short {
+            len: e & 31,
+            run: ((e >> 5) & 127) as u8,
+            level: (e as i32) >> 16,
+        }
+    }
 }
 
 /// The tables, built on first use.
@@ -74,7 +140,7 @@ pub(crate) static TABLES: LazyLock<Tables> = LazyLock::new(|| Tables {
     motion: Vlc::new(&MOTION_CODE),
     dmvector: Vlc::new(&[("11", -1), ("0", 0), ("10", 1)]),
     dc_size: [Vlc::new(&DC_SIZE_LUMA), Vlc::new(&DC_SIZE_CHROMA)],
-    dct: [Vlc::new(&dct::DCT_ZERO), Vlc::new(&dct::DCT_ONE)],
+    dct: [Coefs::new(&dct::DCT_ZERO), Coefs::new(&dct::DCT_ONE)],
 });
 
 /// Table B.1.

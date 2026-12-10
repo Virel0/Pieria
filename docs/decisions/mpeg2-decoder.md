@@ -32,6 +32,10 @@ reference frames, so each row decodes apart from the others. A worker decodes a 
 buffer of its own, and the calling thread copies it into the frame, conceals what no slice
 decoded and puts the frames out, so every thread count gives the same frames and counts.
 
+The inverse DCT and forming predictions, the decoder's busiest loops, run with vector
+instructions where the processor has them (SSE4.1 on x86-64, NEON on aarch64), under `simd.md`:
+each beside its twin, which tests and the `mpeg2_twins` fuzz target compare it with, bit for bit.
+
 Every allocation a stream can make large goes through `Limits`: each plane of a frame, and the
 bytes the decoder holds of a picture being gathered. A frame of the sequence's size is checked
 against the limits when the sequence starts.

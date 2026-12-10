@@ -76,6 +76,67 @@ impl<'a> Bits<'a> {
     }
 }
 
+/// A reader for a loop that reads many short codes in a row, such as a block's coefficients:
+/// it holds the next bits in a word, reloaded only once fewer than 32 are left, so a code
+/// takes a shift to see and a shift to move past. It reads exactly what [`Bits`] would, zeros
+/// past the end included, and hands its position back with [`Window::finish`].
+#[derive(Debug)]
+pub(crate) struct Window<'a> {
+    data: &'a [u8],
+    pos: usize,
+    /// The bits from `pos` on, most significant first.
+    word: u64,
+    /// How many of `word`'s bits are loaded: at least 32 after [`Window::peek`].
+    have: u32,
+}
+
+impl<'a> Window<'a> {
+    /// A window at `bits`'s position.
+    #[inline]
+    pub(crate) fn new(bits: &Bits<'a>) -> Self {
+        Self {
+            data: bits.data,
+            pos: bits.pos,
+            word: 0,
+            have: 0,
+        }
+    }
+
+    /// The next 32 bits, zeros past the end.
+    #[inline(always)]
+    pub(crate) fn peek(&mut self) -> u32 {
+        if self.have < 32 {
+            let shift = (self.pos % 8) as u32;
+            self.word = load(self.data, self.pos / 8) << shift;
+            self.have = 64 - shift;
+        }
+        (self.word >> 32) as u32
+    }
+
+    /// Moves past `n` bits, at most what the last [`Window::peek`] showed.
+    #[inline(always)]
+    pub(crate) fn skip(&mut self, n: u32) {
+        let n = n.min(32);
+        self.word <<= n;
+        self.have -= n.min(self.have);
+        self.pos = self.pos.saturating_add(n as usize);
+    }
+
+    /// Reads `n` bits, 0 to 32.
+    #[inline(always)]
+    pub(crate) fn read(&mut self, n: u32) -> u32 {
+        let v = ((u64::from(self.peek()) << 32) >> 1 >> (63 - (n.min(32) & 63))) as u32;
+        self.skip(n);
+        v
+    }
+
+    /// Puts the position reached back into `bits`.
+    #[inline]
+    pub(crate) fn finish(self, bits: &mut Bits<'a>) {
+        bits.pos = self.pos;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
