@@ -12,7 +12,7 @@ mod rle;
 
 use pieria_core::{Error, Limits};
 
-use crate::picture::{Packet, Picture, Rect, Rgba};
+use crate::picture::{Packet, Picture, Rect, Rgba, charge};
 use crate::ycbcr::{Matrix, to_rgb};
 
 /// A control sequence's delay in nanoseconds: its units are 1024 ticks of the 90 kHz clock.
@@ -147,8 +147,8 @@ impl VobSub {
             return Ok(Vec::new());
         }
         let (width, height) = (right - left + 1, bottom - top + 1);
-        let pixels = u64::from(width) * u64::from(height);
-        self.limits.allocation(pixels, 0)?;
+        let pixels = usize::try_from(u64::from(width) * u64::from(height)).unwrap_or(usize::MAX);
+        charge(&mut 0, pixels, 4, &self.limits)?;
         let pixels = rle::decode(
             unit,
             [top_field, bottom_field],
