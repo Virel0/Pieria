@@ -157,6 +157,26 @@ fn a_start_at_a_hidden_key_frame_skips_to_the_frame_showing_it() {
 }
 
 #[test]
+fn each_frame_to_decode_says_what_every_reference_slot_held_before_it() {
+    let mut stream = Stream::new();
+    let frames = read(&mut stream, &[sequence_header(), shown_key()]).unwrap();
+    // Nothing is held before the first key frame; it goes into picture buffer slot 0.
+    let key = frames[0].decode.as_ref().unwrap();
+    assert_eq!((key.slot, key.pictures), (0, [None; 8]));
+    // The key frame refreshed every reference slot, so each holds picture buffer slot 0.
+    let frames = read(&mut stream, &[inter(0, 0x02)]).unwrap();
+    let first = frames[0].decode.as_ref().unwrap();
+    assert_eq!((first.slot, first.pictures), (1, [Some(0); 8]));
+    // That frame refreshed reference slot 1 only.
+    let frames = read(&mut stream, &[inter(1, 0x00)]).unwrap();
+    let second = frames[0].decode.as_ref().unwrap();
+    let mut held = [Some(0); 8];
+    held[1] = Some(1);
+    assert_eq!(second.pictures, held);
+    assert_eq!(second.references, Some([1; 7]));
+}
+
+#[test]
 fn a_frame_after_the_shown_frame_of_its_unit_is_refused() {
     let mut stream = Stream::new();
     assert!(read(&mut stream, &[sequence_header(), shown_key(), hidden_key()]).is_err());
