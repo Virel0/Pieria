@@ -224,6 +224,7 @@ dependencies = [
  "pieria-resample",
  "pieria-silence",
  "pieria-subs",
+ "pieria-ts",
  "pieria-vaapi",
  "serde",
  "serde_json",

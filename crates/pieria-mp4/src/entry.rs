@@ -131,18 +131,35 @@ fn entry(
         b"vide" => video(&mut r)?,
         b"soun" => audio(&mut r, at)?,
         _ => {
-            let (data, _) = r.rest();
+            let (data, data_at) = r.rest();
+            // An MPEG-4 systems entry (`mp4s`, as for DVD subtitles) has nothing but atoms
+            // after the common fields: its `esds` among them.
+            let extra = if &format.0 == b"mp4s" {
+                extra_atoms(data, data_at, limits)?
+            } else {
+                Vec::new()
+            };
             return Ok(Entry {
                 format,
                 data_reference_index,
                 kind: EntryKind::Other {
                     data: data.to_vec(),
                 },
-                extra: Vec::new(),
+                extra,
             });
         }
     };
     let (rest, rest_at) = r.rest();
+    Ok(Entry {
+        format,
+        data_reference_index,
+        kind,
+        extra: extra_atoms(rest, rest_at, limits)?,
+    })
+}
+
+/// The atoms after a description's fixed fields.
+fn extra_atoms(rest: &[u8], rest_at: u64, limits: &Limits) -> Result<Vec<ExtraAtom>, Error> {
     let mut extra = Vec::new();
     for child in children(without_terminator(rest), rest_at) {
         let child = child?;
@@ -152,12 +169,7 @@ fn entry(
             data: child.body.to_vec(),
         });
     }
-    Ok(Entry {
-        format,
-        data_reference_index,
-        kind,
-        extra,
-    })
+    Ok(extra)
 }
 
 /// `atoms` without the zero bytes Apple's QuickTime muxer ends a sample entry's atoms with:

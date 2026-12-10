@@ -1,5 +1,6 @@
 //! `pieria subtitles FILE [STREAM] --to webvtt|ass|original`: a text subtitle track as WebVTT,
-//! as ASS, or an ASS/SSA track as it is, on standard output.
+//! as ASS, or an ASS/SSA track as it is, on standard output. With `--pictures DIR` instead, a
+//! picture subtitle stream's pictures, saved in `DIR` (see [`crate::pictures`]).
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -22,10 +23,13 @@ enum Output {
 pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
     let usage = || Failure::new(2, USAGE.trim_end());
     let mut output = None;
+    let mut pictures = None;
     let mut positional = Vec::new();
     let mut args = args.iter();
     while let Some(arg) = args.next() {
-        if arg == "--to" {
+        if arg == "--pictures" {
+            pictures = Some(args.next().ok_or_else(usage)?);
+        } else if arg == "--to" {
             let format = args.next().and_then(|f| f.to_str()).ok_or_else(usage)?;
             output = Some(match format {
                 "webvtt" => Output::WebVtt,
@@ -37,13 +41,21 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
             positional.push(arg);
         }
     }
+    if let Some(dir) = pictures {
+        if output.is_some() {
+            return Err(usage());
+        }
+        let (path, stream) = match positional.as_slice() {
+            [path] => (*path, None),
+            [path, stream] => (*path, Some(stream_number(stream).ok_or_else(usage)?)),
+            _ => return Err(usage()),
+        };
+        return crate::pictures::run(path, stream, dir);
+    }
     let (output, (path, stream)) = match (output, positional.as_slice()) {
         (Some(output), [path]) => (output, (*path, None)),
         (Some(output), [path, stream]) => {
-            let stream: usize = stream
-                .to_str()
-                .and_then(|s| s.parse().ok())
-                .ok_or_else(usage)?;
+            let stream = stream_number(stream).ok_or_else(usage)?;
             (output, (*path, Some(stream)))
         }
         _ => return Err(usage()),
@@ -60,6 +72,11 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
         Output::Ass | Output::Original => pieria_subs::to_ass(&subtitles),
     };
     write_out(|out| out.write_all(text.as_bytes()))
+}
+
+/// A stream's place in the report, as given on the command line.
+fn stream_number(arg: &OsString) -> Option<usize> {
+    arg.to_str().and_then(|s| s.parse().ok())
 }
 
 /// The track, and whether it's ASS or SSA: a subtitle file's only one, or the subtitle stream

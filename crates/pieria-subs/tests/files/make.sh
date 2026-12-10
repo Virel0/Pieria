@@ -150,3 +150,9 @@ ffmpeg $quiet -i "$work/vobsub.idx" -c:s copy vobsub.mkv
 ffmpeg $quiet -fix_sub_duration -i pgs.sup -c:s dvdsub dvd.mkv
 # shellcheck disable=SC2086
 ffmpeg $quiet -fix_sub_duration -i pgs.sup -c:s dvdsub dvd.mp4
+
+# The PGS stream copied into Matroska by ffmpeg, and into a Blu-ray transport stream by
+# `pgs_m2ts.py`, since ffmpeg's MPEG-TS muxer doesn't write PGS as Blu-ray does.
+# shellcheck disable=SC2086
+ffmpeg $quiet -i pgs.sup -c:s copy pgs.mkv
+python3 -I pgs_m2ts.py

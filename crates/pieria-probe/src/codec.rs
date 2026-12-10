@@ -154,6 +154,8 @@ impl Codec {
                 _,
             ) => Self::Pcm,
             (b"tx3g" | b"text", _) => Self::MovText,
+            // DVD subtitles, with the object type ffmpeg writes for them (observed).
+            (b"mp4s", Some(0xE0)) => Self::VobSub,
             (b"wvtt", _) => Self::WebVtt,
             (b"mp4a" | b"mp4v", Some(oti)) => {
                 Self::Other(format!("{}.{oti:02X}", String::from_utf8_lossy(&format)))

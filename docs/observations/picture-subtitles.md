@@ -83,3 +83,11 @@ Matroska with `ffmpeg -c:s copy`; ffmpeg's own encoder made units from the PGS s
   above) by one step in 15 of the 16 colours, never more.
 - ffmpeg's encoder merges all of a picture's rectangles into one unit covering them, and marks
   the unit forced when any of them was.
+
+## Picture subtitles in containers
+
+- ffprobe names stream type 0x90 `hdmv_pgs_subtitle` when the program's registration descriptor
+  says `HDMV`, in 188- and 192-byte transport streams alike; with the registration on the stream
+  instead, it reads the stream as unknown data.
+- ffprobe names an MP4 track `dvd_subtitle` when its handler is `subp` and its sample entry
+  `mp4s` with object type 0xE0 in its `esds`.
