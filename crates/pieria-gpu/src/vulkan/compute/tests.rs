@@ -3,7 +3,7 @@ use pieria_core::Limits;
 use super::standalone::open;
 use crate::Gpu;
 use crate::decode::DecodeError;
-use crate::picture::reference::{largest_difference, noise, run};
+use crate::picture::reference::{largest_difference, noise, over_one, run};
 use crate::picture::{
     Colour, Filter, Layout, Light, Matrix, SDR_WHITE, Settings, Siting, Transfer,
 };
@@ -17,13 +17,23 @@ fn layout(size: [u32; 2], bit_depth: u8, full_range: bool) -> Layout {
     }
 }
 
+/// What [`against_the_cpu`] saw.
+struct Seen {
+    /// The largest difference from the CPU's maths, plane by plane.
+    worst: [u16; 3],
+    /// The share of samples more than one code value off.
+    over_one: f64,
+    /// How many devices ran the shader.
+    devices: usize,
+}
+
 /// Runs `settings` on every device that runs the shader, on a few noise pictures each, and
-/// returns the largest difference from the CPU's maths seen, plane by plane, and how many
-/// devices ran it.
-fn against_the_cpu(gpu: &Gpu, settings: &Settings) -> ([u16; 3], usize) {
+/// says how far the GPU's pictures were from the CPU's maths.
+fn compare(gpu: &Gpu, settings: &Settings) -> Seen {
     let limits = Limits::default();
     let mut worst = [0u16; 3];
     let mut devices = 0;
+    let (mut off, mut samples) = (0, 0);
     for index in 0..gpu.0.devices.len() {
         let mut processor = match open(&gpu.0, Some(index), settings, &limits) {
             Ok(p) => p,
@@ -44,15 +54,30 @@ fn against_the_cpu(gpu: &Gpu, settings: &Settings) -> ([u16; 3], usize) {
             processor.process(&picture, seed as i32, &mut sink).unwrap();
             assert_eq!(got.len(), expected.len());
             let difference = largest_difference(&settings.output, &expected, &got);
+            off += over_one(&settings.output, &expected, &got);
+            samples += got.len() / settings.output.sample_bytes() as usize;
             for (w, d) in worst.iter_mut().zip(difference) {
                 *w = (*w).max(d);
             }
         }
         assert!(processor.shader_time().is_none_or(|t| t.as_nanos() > 0));
         let [w, h] = settings.output.size;
-        eprintln!("{}: to {w}x{h}, at most {worst:?} off", processor.name());
+        eprintln!(
+            "{}: to {w}x{h}, at most {worst:?} off, {off} of {samples} samples more than one",
+            processor.name()
+        );
     }
-    (worst, devices)
+    Seen {
+        worst,
+        over_one: off as f64 / samples.max(1) as f64,
+        devices,
+    }
+}
+
+/// As [`compare`], the largest difference and the devices.
+fn against_the_cpu(gpu: &Gpu, settings: &Settings) -> ([u16; 3], usize) {
+    let seen = compare(gpu, settings);
+    (seen.worst, seen.devices)
 }
 
 /// Needs a GPU whose Vulkan driver runs compute shaders, so CI skips it. Run it on such a
@@ -191,7 +216,11 @@ fn scales_as_the_cpu_does() {
 
 /// Needs a GPU, as [`converts_depth_and_range_as_the_cpu_does`] says. Changes of matrix and
 /// HDR to SDR tone mapping, on noise pictures whose colours go far past every gamut, alone and
-/// with scaling, must match the CPU's maths within one code value.
+/// with scaling, must match the CPU's maths within one code value; tone-mapped pictures may
+/// have one sample in 10,000 further off, by at most 16. Those are colours gamut mapping leaves
+/// with a component at or near 0 in linear light, where BT.1886's 1 / 2.4 power is infinitely
+/// steep: an error of 1e-6 there, a 32-bit float's rounding, moves the encoded component by
+/// 0.003, most of a code value, and 1e-5 by two.
 #[test]
 #[ignore = "needs a GPU whose Vulkan driver runs compute shaders"]
 fn converts_colours_as_the_cpu_does() {
@@ -259,9 +288,15 @@ fn converts_colours_as_the_cpu_does() {
                 filter: Filter::Bicubic,
                 colour,
             };
-            let (worst, devices) = against_the_cpu(&gpu, &settings);
-            assert!(devices > 0, "no device runs the shader");
-            assert!(worst.iter().all(|&d| d <= 1), "{settings:?}: {worst:?}");
+            let seen = compare(&gpu, &settings);
+            assert!(seen.devices > 0, "no device runs the shader");
+            let worst = seen.worst;
+            if let Colour::ToneMap { .. } = colour {
+                assert!(seen.over_one <= 1e-4, "{settings:?}: {}", seen.over_one);
+                assert!(worst.iter().all(|&d| d <= 16), "{settings:?}: {worst:?}");
+            } else {
+                assert!(worst.iter().all(|&d| d <= 1), "{settings:?}: {worst:?}");
+            }
         }
     });
 }
@@ -291,5 +326,77 @@ fn refuses_a_picture_of_another_size() {
             gpu.picture_processor(Some(1_000), &settings, &limits),
             Err(DecodeError::Unsupported(_))
         ));
+    });
+}
+
+/// Needs a GPU, as [`converts_depth_and_range_as_the_cpu_does`] says; run it with
+/// `--nocapture` to see the numbers. Times the shader alone (timestamps around the dispatch)
+/// on every device, over 30 pictures each: 4K to 1080p with tone mapping, and without.
+#[test]
+#[ignore = "needs a GPU whose Vulkan driver runs compute shaders"]
+fn times_the_shader() {
+    crate::vulkan::on_gpu_thread(|| {
+        let limits = Limits::default();
+        let gpu = Gpu::open(&limits).unwrap();
+        let pq = Colour::ToneMap {
+            transfer: Transfer::Pq,
+            light: Light::default(),
+            target: SDR_WHITE,
+        };
+        let cases = [
+            (
+                "4K PQ to 1080p SDR, bicubic",
+                [3840, 2160],
+                [1920, 1080],
+                Filter::Bicubic,
+                pq,
+            ),
+            (
+                "4K PQ to 1080p SDR, bilinear",
+                [3840, 2160],
+                [1920, 1080],
+                Filter::Bilinear,
+                pq,
+            ),
+            (
+                "4K to 1080p, bicubic",
+                [3840, 2160],
+                [1920, 1080],
+                Filter::Bicubic,
+                Colour::Keep,
+            ),
+            (
+                "1080p PQ to SDR",
+                [1920, 1080],
+                [1920, 1080],
+                Filter::Bicubic,
+                pq,
+            ),
+        ];
+        for (name, from, to, filter, colour) in cases {
+            let settings = Settings {
+                input: layout(from, 10, false),
+                output: layout(to, 8, false),
+                filter,
+                colour,
+            };
+            let picture = noise(&settings.input, 7);
+            for index in 0..gpu.0.devices.len() {
+                let Ok(mut processor) = open(&gpu.0, Some(index), &settings, &limits) else {
+                    continue;
+                };
+                let mut sink = |_: &crate::decode::Frame<'_>| Ok(());
+                for n in 0..30 {
+                    processor.process(&picture, n, &mut sink).unwrap();
+                }
+                if let Some(time) = processor.shader_time() {
+                    let fps = 30.0 / time.as_secs_f64();
+                    eprintln!(
+                        "{}: {name}: {fps:.0} pictures/s of shader time",
+                        processor.name()
+                    );
+                }
+            }
+        }
     });
 }

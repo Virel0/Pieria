@@ -281,7 +281,7 @@ pub(crate) fn tone_map(rgb: [f64; 3], transfer: Transfer, eetf: &Eetf, target: f
         light = light.map(|l| l * scale);
     }
     let sdr = bt2020_to_bt709().map(|row| dot(row, light) * 10_000.0 / target);
-    let y = dot(sdr, [0.2126, 0.7152, 0.0722]).clamp(0.0, 1.0);
+    let y = (dot(light, BT2020_Y) * 10_000.0 / target).clamp(0.0, 1.0);
     let keep = sdr.iter().fold(1.0f64, |keep, &c| {
         if c > 1.0 {
             keep.min((1.0 - y) / (c - y))
@@ -372,6 +372,15 @@ pub(crate) fn largest_difference(layout: &Layout, a: &[u8], b: &[u8]) -> [u16; 3
             .max()
             .unwrap_or(0)
     })
+}
+
+/// How many samples of two pictures of `layout` differ by more than one code value.
+pub(crate) fn over_one(layout: &Layout, a: &[u8], b: &[u8]) -> usize {
+    let (a, b) = (unpack(layout, a), unpack(layout, b));
+    a.iter()
+        .zip(&b)
+        .map(|(a, b)| a.iter().zip(b).filter(|(x, y)| x.abs_diff(**y) > 1).count())
+        .sum()
 }
 
 /// A picture of `layout` whose samples come from a simple generator seeded with `seed`, so

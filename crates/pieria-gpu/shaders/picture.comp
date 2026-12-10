@@ -257,7 +257,7 @@ float eetf(float e) {
 // HDR R'G'B' as linear BT.709 RGB for the SDR display, 1 its white: display light (HLG's
 // through its OOTF), BT.2390's EETF on the luminance with R, G and B scaled alike (the
 // report's YRGB option), BT.2020's primaries turned into BT.709's, and colours past the
-// display's gamut or white brought in towards their luminance.
+// display's gamut or white brought in towards the grey of their luminance.
 vec3 tone_map(vec3 rgb) {
     vec3 light;
     if (COLOUR == 2u) {
@@ -274,7 +274,9 @@ vec3 tone_map(vec3 rgb) {
     }
     vec3 sdr = vec3(dot(vec3(G00, G01, G02), light), dot(vec3(G10, G11, G12), light),
                     dot(vec3(G20, G21, G22), light)) * (10000.0 / TARGET);
-    float y = clamp(dot(sdr, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+    // The luminance the primaries' change keeps, taken before it, where no component is
+    // negative: after it, a dark colour far outside BT.709 has components that cancel.
+    float y = clamp(dot(light, vec3(0.2627, 0.6780, 0.0593)) * (10000.0 / TARGET), 0.0, 1.0);
     float keep = 1.0;
     for (int i = 0; i < 3; i++) {
         if (sdr[i] > 1.0) {
