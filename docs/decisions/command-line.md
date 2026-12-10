@@ -94,6 +94,16 @@ frame with the encoder's delay and padding. Frames are made on the threads given
 bytes as on one. A stream Pieria doesn't decode, or fewer channels than `--channels` asks for,
 gives status 4.
 
+`pieria convert [--threads N] FILE OUT --to aac [--bitrate KBPS | --quality Q] [--channels 1|2]
+[--format m4a|adts] [--tag KEY=VALUE]...` writes the first audio stream as AAC LC at OUT
+(`aac-conversion.md`): an M4A file with the tags given and an edit list past the encoder's delay,
+or with `--format adts` a raw stream. Its rate is the nearest AAC has, its bit rate an average one
+in kbit/s (ffmpeg's default for the channels when not given) or a quality from 0 (best) to 9,
+mono to 5.1 kept as they are, more channels folded into 5.1 and `--channels` folding into mono or
+stereo. Frames are made on the threads given, with the same bytes as on one. A stream Pieria
+doesn't decode, a layout it doesn't code or fold (quad, 2.1), or fewer channels than `--channels`
+asks for, gives status 4; a bit rate and a quality together give status 2.
+
 `pieria silence [--threads N] [--noise LEVEL] [--duration SECONDS] FILE [STREAM]` prints an audio
 stream's silences as ffmpeg's `silencedetect` finds them, as one line of JSON (`silence.md`).
 

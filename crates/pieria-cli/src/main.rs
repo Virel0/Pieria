@@ -44,6 +44,7 @@
 
 #![forbid(unsafe_code)]
 
+mod aac;
 mod convert;
 mod decode;
 mod encode;
@@ -82,6 +83,8 @@ const USAGE: &str = "usage: pieria probe FILE
                       [--dialnorm DB] [--format raw|mp4]
        pieria convert [--threads N] FILE OUT --to mp3 [--bitrate KBPS] [--channels 1|2]
                       [--tag KEY=VALUE]...
+       pieria convert [--threads N] FILE OUT --to aac [--bitrate KBPS | --quality Q]
+                      [--channels 1|2] [--format m4a|adts] [--tag KEY=VALUE]...
        pieria remux FILE DIR --video N [--audio N] --starts NS,NS,... [--from SEGMENT]
                     [--format fmp4|ts] [--offset-ms MS] [--dolby-vision] [--dolby-vision-81]
                     [--threads N]
@@ -149,6 +152,7 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
         [command, rest @ ..] if command == "silence" => silence::run(rest),
         [command, rest @ ..] if command == "convert" && encode::wanted(rest) => encode::run(rest),
         [command, rest @ ..] if command == "convert" && mp3::wanted(rest) => mp3::run(rest),
+        [command, rest @ ..] if command == "convert" && aac::wanted(rest) => aac::run(rest),
         [command, rest @ ..] if command == "convert" => convert::run(rest),
         [command, rest @ ..] if command == "remux" => {
             let options = remux::options(rest).ok_or(Failure::new(2, USAGE.trim_end()))?;

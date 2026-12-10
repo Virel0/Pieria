@@ -89,3 +89,10 @@ noise (stereo, 44.1 kHz), decoded by ffmpeg and measured as the encoder's decisi
 
 TNS moved the noise-to-mask ratio by 0.11 dB at most.
 
+## In MP4
+
+ffmpeg's `ipod` muxer, given its AAC encoder's stream of 8 s of music at 128 kbit/s, wrote the
+`esds` decoder configuration's peak bit rate as 128,000, the bit rate asked for, and its average
+as 127,849, the frames' bytes over the track's duration, which ffprobe reported as the stream's
+bit rate. Its AudioSpecificConfig carried the SBR extension with its flag clear
+(`aac-setup-data.md`). The edit list and the roll group are in `m4a-gapless.md`.
