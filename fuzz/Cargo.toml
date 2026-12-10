@@ -43,6 +43,7 @@ pieria-silence = { path = "../crates/pieria-silence" }
 pieria-resample = { path = "../crates/pieria-resample" }
 pieria-subs = { path = "../crates/pieria-subs" }
 pieria-ts = { path = "../crates/pieria-ts" }
+pieria-vaapi = { path = "../crates/pieria-vaapi" }
 pieria-vorbis = { path = "../crates/pieria-vorbis" }
 pieria-wavpack = { path = "../crates/pieria-wavpack" }
 serde_json = "=1.0.157"
@@ -393,6 +394,13 @@ bench = false
 [[bin]]
 name = "ogg"
 path = "fuzz_targets/ogg.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vaapi"
+path = "fuzz_targets/vaapi.rs"
 test = false
 doc = false
 bench = false

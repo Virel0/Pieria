@@ -11,8 +11,9 @@ notice in the file it went into:
 | Translated into | From | Licence |
 |---|---|---|
 | `crates/pieria-nvenc/src/ffi.rs` | NVIDIA's `nvEncodeAPI.h`, nv-codec-headers tag n12.1.14.1 | MIT, Copyright (c) 2010-2023 NVIDIA Corporation |
+| `crates/pieria-vaapi/src/ffi.rs` | libva's `va/va.h` and `va/drm/va_drm.h`, intel/libva tag 2.24.1 | MIT, Copyright (c) 2007-2009 and 2012 Intel Corporation |
 
 Why: Permissive code puts no conditions on Pieria's own licence or on its App Store permission,
 which only works if every dependency allows it.
 
-Date: 2026-12-09
+Date: 2026-12-10

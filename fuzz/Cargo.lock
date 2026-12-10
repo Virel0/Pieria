@@ -330,6 +330,7 @@ dependencies = [
  "pieria-silence",
  "pieria-subs",
  "pieria-ts",
+ "pieria-vaapi",
  "pieria-vorbis",
  "pieria-wavpack",
  "serde_json",
@@ -488,6 +489,14 @@ dependencies = [
  "pieria-bits",
  "pieria-core",
  "pieria-headers",
+]
+
+[[package]]
+name = "pieria-vaapi"
+version = "0.0.0"
+dependencies = [
+ "libloading",
+ "pieria-core",
 ]
 
 [[package]]
