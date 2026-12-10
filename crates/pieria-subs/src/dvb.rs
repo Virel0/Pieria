@@ -51,6 +51,8 @@ pub struct Dvb {
     /// covered, held within one allocation's limit so repeated placements can't multiply it
     /// without end.
     work: u64,
+    /// The most `work` reached in the last call to [`Dvb::decode`].
+    peak: u64,
     /// Pictures complete but not yet given, because the packet that completed them was refused.
     ready: Vec<Picture>,
 }
@@ -71,6 +73,7 @@ impl Dvb {
             held: 0,
             pending: None,
             work: 0,
+            peak: 0,
             ready: Vec::new(),
         }
     }
@@ -83,6 +86,14 @@ impl Dvb {
         Some((u16::from_be_bytes([c0, c1]), u16::from_be_bytes([a0, a1])))
     }
 
+    /// The most work one display set took during the last [`Dvb::decode`]: runs or rows walked
+    /// and region pixels covered by its objects' placements. The decoder refuses a display set
+    /// before this would pass one allocation's limit, so it never does; a fuzz target checks
+    /// that.
+    pub fn peak_work(&self) -> u64 {
+        self.peak
+    }
+
     /// Reads the segments in `packet` and gives the pictures of the display sets they end. A
     /// display set's picture starts at the time of its first packet and lasts the page's
     /// time-out; a time-out of 0 gives no end. A display set ends with its end segment, or when
@@ -90,6 +101,7 @@ impl Dvb {
     /// or a display set past the limits, is refused, and the display set it belongs to is
     /// dropped; the decoder can go on with the next packet.
     pub fn decode(&mut self, packet: &Packet<'_>) -> Result<Vec<Picture>, Error> {
+        self.peak = self.work;
         let read = self.segments(packet);
         if read.is_err() {
             self.pending = None;
@@ -235,8 +247,10 @@ impl Dvb {
             } = region;
             for &(_, x, y) in objects.iter().filter(|(o, _, _)| *o == id) {
                 let area = width.saturating_mul(*height) as u64;
-                self.work = self.work.saturating_add(items).saturating_add(area);
-                self.limits.allocation(self.work, at)?;
+                let work = self.work.saturating_add(items).saturating_add(area);
+                self.limits.allocation(work, at)?;
+                self.work = work;
+                self.peak = self.peak.max(work);
                 let mut target = pixels::Target {
                     width: *width,
                     height: *height,
