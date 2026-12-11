@@ -104,7 +104,7 @@ const USAGE: &str = "usage: pieria probe FILE
                          [--scale WxH] [--filter bilinear|bicubic] [--depth 8|10]
                          [--matrix bt709|bt601] [--tonemap sdr|N]
                          [--subtitles FILE [--subtitle-stream N] [--video-stream N]
-                                          [--fonts DIR]]
+                                          [--fonts DIR] [--subtitle-offset SECONDS]]
        pieria decode IN -o OUT [--threads N]
        pieria nvenc-encode IN OUT --width W --height H --fps N[/D] --codec h264
                     [--qp N | --bitrate B [--rate-control cbr|vbr]] [--device N] [--gop N]

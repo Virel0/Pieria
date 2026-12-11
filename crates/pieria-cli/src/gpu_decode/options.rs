@@ -20,6 +20,31 @@ pub(crate) struct Options {
     /// The video stream of a Matroska file the decoded stream came from (`--video-stream`).
     pub(crate) video_stream: Option<usize>,
     pub(crate) fonts: Option<OsString>,
+    /// Nanoseconds added to each picture's time to find the subtitles it shows
+    /// (`--subtitle-offset SECONDS`).
+    pub(crate) subtitle_offset_ns: Option<i64>,
+}
+
+/// The most digits after the point `--subtitle-offset` takes: nanoseconds.
+const NANOSECOND_DIGITS: usize = 9;
+
+/// The nanoseconds in `text`, seconds written as digits with up to nine more after a point
+/// (`12`, `12.000`, `0.041708333`), or `None` for anything else: a sign, an exponent, `NaN`,
+/// `inf`, spaces, more than nine digits after the point, or more nanoseconds than an `i64`
+/// holds (about 292 years).
+pub(crate) fn seconds_ns(text: &str) -> Option<i64> {
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, "0"));
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if !digits(whole) || !digits(fraction) || fraction.len() > NANOSECOND_DIGITS {
+        return None;
+    }
+    let scale = 10i64.pow(u32::try_from(NANOSECOND_DIGITS - fraction.len()).ok()?);
+    let fraction = fraction.parse::<i64>().ok()?.checked_mul(scale)?;
+    whole
+        .parse::<i64>()
+        .ok()?
+        .checked_mul(1_000_000_000)?
+        .checked_add(fraction)
 }
 
 /// Reads the arguments, or `None` where they aren't understood.
@@ -33,6 +58,7 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
     let mut wanted = process::Wanted::default();
     let (mut subtitles, mut subtitle_stream, mut fonts) = (None, None, None);
     let mut video_stream = None;
+    let mut subtitle_offset_ns = None;
     for pair in flags.chunks(2) {
         let [flag, value] = pair else { return None };
         match flag.to_str()? {
@@ -41,6 +67,7 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
             "--fonts" => fonts = Some(value.clone()),
             "--subtitle-stream" => subtitle_stream = Some(value.to_str()?.parse().ok()?),
             "--video-stream" => video_stream = Some(value.to_str()?.parse().ok()?),
+            "--subtitle-offset" => subtitle_offset_ns = Some(seconds_ns(value.to_str()?)?),
             "--device" => device = Some(value.to_str()?.parse().ok()?),
             "--api" => api = Api::named(value.to_str()?)?,
             other => {
@@ -50,9 +77,9 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
             }
         }
     }
-    // Fonts and a stream are for subtitles only.
+    // Fonts, streams and an offset are for subtitles only.
     let streams = fonts.is_some() || subtitle_stream.is_some() || video_stream.is_some();
-    if streams && subtitles.is_none() {
+    if (streams || subtitle_offset_ns.is_some()) && subtitles.is_none() {
         return None;
     }
     wanted.burn = subtitles.is_some();
@@ -70,5 +97,6 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
         subtitle_stream,
         video_stream,
         fonts,
+        subtitle_offset_ns,
     })
 }

@@ -41,7 +41,9 @@
 //! FILE is a subtitle file, or a Matroska or WebM file (the one the stream came from), whose
 //! subtitle stream `--subtitle-stream N` picks, text or pictures, with its attached fonts; in a
 //! file with more than one video stream, `--video-stream N` names the one decoded, which the
-//! subtitles are timed from. The summary then counts subtitle pictures left out
+//! subtitles are timed from. `--subtitle-offset SECONDS` (digits, up to nine after a point)
+//! draws on each picture the subtitles due that much after its time, for a stream that starts
+//! part-way into its file. The summary then counts subtitle pictures left out
 //! (`subtitle_pictures_skipped`) and pictures timed before one already drawn
 //! (`subtitle_times_held`).
 //! A stream whose headers give no frame rate (and, for AV1 in IVF, no timestamps) can't have
@@ -318,18 +320,7 @@ fn open_input(name: &OsString, limits: &Limits) -> Result<Opened, Failure> {
 /// decode it or stops partway ([`run`]). With processing asked for, only Vulkan Video.
 fn decode(options: &Options) -> Result<Summary, Failure> {
     let started = Instant::now();
-    let script = match &options.subtitles {
-        Some(file) => Some(burn::Script::read_stream(
-            file,
-            burn::Streams {
-                subtitles: options.subtitle_stream,
-                video: options.video_stream,
-            },
-            options.fonts.as_ref(),
-            &Limits::default(),
-        )?),
-        None => None,
-    };
+    let script = script(options)?;
     let mut output = Output::create(Path::new(&options.output))?;
     let api = first_api(options);
     let attempt = |api, device, output: &mut Output, skip| {
@@ -353,6 +344,21 @@ fn decode(options: &Options) -> Result<Summary, Failure> {
         (redecoded, passed),
         started,
     ))
+}
+
+/// The subtitles to burn in, as the options name them, with their offset.
+fn script(options: &Options) -> Result<Option<burn::Script>, Failure> {
+    let Some(file) = &options.subtitles else {
+        return Ok(None);
+    };
+    let streams = burn::Streams {
+        subtitles: options.subtitle_stream,
+        video: options.video_stream,
+    };
+    let mut script =
+        burn::Script::read_stream(file, streams, options.fonts.as_ref(), &Limits::default())?;
+    script.offset_ns = options.subtitle_offset_ns.unwrap_or(0);
+    Ok(Some(script))
 }
 
 /// The interface to decode through first: as `--api` says, but Vulkan Video for `auto` where

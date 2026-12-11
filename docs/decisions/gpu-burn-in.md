@@ -71,6 +71,33 @@ buffer, so the pictures still never leave the GPU between decoding and readback.
   fields as picture timing SEI messages say, is not timed by those messages: unverified, and
   likely early. The renderer works within limits raised for large pictures as the atlas's are,
   so 8K and other pictures past the defaults' 11 megapixels can be drawn.
+- **Streams cut part-way in:** `--subtitle-offset SECONDS` draws on a picture at time t the
+  subtitles due at t + SECONDS on the subtitles' timeline, for text and picture subtitles,
+  from a file or a Matroska track alike. Picture times are as above: frame-rate timing counts
+  from 0 at the first picture put out; IVF's timestamps are taken as they are, so an IVF
+  stream that kept its file's timestamps needs no offset. The subtitles' timeline is a
+  subtitle file's own times, or for a Matroska track its file's times less the video's first
+  picture put out (`burn-in-from-matroska.md`). So for a stream whose first picture is at P in
+  its file, the offset is P less that timeline's zero: P less the file's start for a subtitle
+  file converted as Melete converts it (ffmpeg writes its times from the file's start), P less
+  the first video picture for a track. SECONDS is digits with at most nine after a point, read
+  exactly to the nanosecond; a sign, an exponent, `NaN`, infinity, more places, a value past
+  an `i64` of nanoseconds (9,223,372,036.854775807 s) or the option without `--subtitles` is
+  refused with exit status 2. A picture's time plus the offset past the largest time is held
+  there. Only the subtitles' clock moves: no picture is dropped or retimed.
+- **Melete's ffmpeg call, which this takes over:** Melete seeks with `-ss O` before `-i` and no
+  `-copyts`, so ffmpeg decodes from the keyframe before O, drops the pictures before O and
+  gives the filters each picture at its time in the file less the file's start and O
+  (`docs/observations/subtitle-burn-in.md`). Text subtitles, converted to an ASS file with
+  times from the file's start, are drawn between `setpts=PTS+O/TB` and `setpts=PTS-O/TB`, so
+  on the file's timeline. Picture subtitles come from the same seeked input (`[0:N]` into
+  `overlay`), moved by the same seek, so they're paired with no `setpts`. In both, the
+  subtitle at T in the file is drawn on the picture at T. With Pieria, Melete hands
+  `gpu-decode` a stream starting at its picture at O and `--subtitle-offset` the same `O` it
+  writes into `-ss` and `setpts` (`{:.3}` seconds), for an ASS file it converted; for a
+  Matroska track, O less the video's first picture's time from the file's start, which is O
+  where the video starts the file. Where the stream starts at an earlier keyframe K, the
+  offset is K's time instead, and the pictures before O are for the caller to drop.
 - **Fonts on the command line:** `--fonts` takes the regular files in the folder that start as
   TrueType, OpenType or collection files do (`00 01 00 00`, `true`, `OTTO`, `ttcf`), whatever
   their names, as `pieria fonts` saves a video's attachments as `font{index}`: at most 1,000,
@@ -101,6 +128,11 @@ bitmaps cover, so a script with many events small or large costs the GPU no more
 pixels. Coding colours as the script's `YCbCr Matrix` says, rather than in the output's own
 Y'CbCr, matches what ffmpeg's `subtitles` filter puts out, so subtitles keep the colours Melete's
 viewers see today; scripts made for VSFilter, which leave the setting out, were authored for
-BT.601's codes.
+BT.601's codes. `--subtitle-offset` takes seconds written as Melete writes them for `-ss` and
+`setpts`, so it can pass the same string; it's named for what it moves, as `gpu-decode`
+neither seeks nor drops pictures, which a name like `--start` would suggest. Reading it as
+decimal digits rather than a float keeps `NaN`, infinities, signs and rounding out at the
+command line, and refusing a negative offset costs nothing, as a stream's first picture is
+never before its subtitles' zero.
 
 Date: 2026-12-11
