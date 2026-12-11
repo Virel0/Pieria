@@ -14,16 +14,22 @@
 //! every channel where the reference isn't silent. Frames start every 256 samples while a whole
 //! frame and at least one sample more remain.
 
+mod job;
 mod model;
 
 use pieria_core::pipeline;
-use pieria_core::{Error, Limits, Source, Threads, read_exact_at};
+use pieria_core::{Error, Limits, Source, Threads};
 
-pub use model::{BAND_COUNT, BANDS};
-use model::{HOP, Model, Ratios, SIZE, Work};
+use job::{Job, Part, Worker};
+pub use model::{BAND_COUNT, BANDS, LARGEST};
+use model::{HOP, Model};
 
 /// Samples per channel each job covers: 64 frames' starts.
 const BLOCK: usize = 64 * HOP;
+
+/// Bytes a worker holds per channel: a block and the frame that reaches past it, as raw
+/// samples (4 bytes each) and as both inputs' 64-bit floats (8 bytes each).
+const WORKER_BYTES: u64 = ((BLOCK + HOP) * (4 + 8 + 8)) as u64;
 
 /// How the two inputs' samples are laid out and lined up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,7 +42,8 @@ pub struct Audio {
 impl Audio {
     /// `channels` interleaved channels at `rate` Hz, the copy lagging the reference by `delay`
     /// samples per channel; refused if there is no channel, if the rate is below 40 kHz (the
-    /// last band starts at 20 kHz), or if the memory a job takes would go past `limits`.
+    /// last band starts at 20 kHz), or if one worker's memory (20 bytes per sample of each
+    /// channel in a block of 16,640) would go past `limits`.
     pub fn new(channels: u16, rate: u32, delay: u64, limits: &Limits) -> Result<Self, Error> {
         if channels == 0 {
             return Err(Error::Invalid {
@@ -50,8 +57,7 @@ impl Audio {
                 what: "a sample rate below 40 kHz",
             });
         }
-        // Each job holds its samples as 64-bit floats.
-        limits.allocation(((BLOCK + HOP) * 8) as u64 * u64::from(channels), 0)?;
+        limits.allocation(WORKER_BYTES * u64::from(channels), 0)?;
         Ok(Self {
             channels: usize::from(channels),
             rate,
@@ -88,22 +94,26 @@ pub struct Noise {
     /// The mean noise-to-mask ratio of the frames counted, in dB: −∞ if the copy is exact in
     /// any of them (a frame's ratio is then −∞), and not a number if no frame was counted.
     pub nmr: f64,
-    /// The percentage of frames counted whose noise-to-mask ratio is above 0 dB.
+    /// The percentage of frames counted whose noise-to-mask ratio is above 0 dB, not a number
+    /// if no frame was counted.
     pub bad: f64,
     /// Frames counted, each channel's separately: those where the reference isn't silent.
     pub frames: usize,
     /// Each band's mean noise-to-mask ratio over the frames counted, in dB, the bands starting
-    /// at [`BANDS`].
-    pub bands: [f64; BAND_COUNT],
+    /// at [`BANDS`]; `None` for a band no bin of the transform falls in at this rate (only
+    /// from 64,512 Hz up, such as the bands from 200, 400 and 770 Hz at 96 kHz), which has no
+    /// ratio to give.
+    pub bands: [Option<f64>; BAND_COUNT],
 }
 
-/// Scores `copy` against `reference`, both raw samples laid out as `audio` says, on `threads`
-/// threads (each worker takes whole blocks of samples, and their sums are added in order, so
-/// every count gives the same numbers).
+/// Scores `copy` against `reference`, both raw samples laid out as `audio` says, on up to
+/// `threads` threads: as many as `limits` hold workers for, all workers' memory together
+/// counted as one allocation. Each worker takes whole blocks of samples, and their sums are
+/// added in order, so every count gives the same numbers.
 ///
 /// Refused before anything is scored: inputs of unknown length, ending in part of a sample,
-/// or with no sample to compare once the copy's delay is skipped. A sample that isn't a finite
-/// number is refused where it is found.
+/// or with no sample to compare once the copy's delay is skipped. A sample that isn't a
+/// number within ±[`LARGEST`] is refused where it is found.
 pub fn noise<S: Source + Sync + ?Sized>(
     reference: &S,
     copy: &S,
@@ -112,15 +122,16 @@ pub fn noise<S: Source + Sync + ?Sized>(
     threads: Threads,
 ) -> Result<Noise, Error> {
     let length = compared(reference, copy, audio)?;
-    let blocks = limits.elements(length.div_ceil(BLOCK as u64), 0)?;
+    let threads = workers(audio, limits, threads)?;
+    let blocks = length.div_ceil(BLOCK as u64);
+    let model = Model::new(audio.rate);
+    let has_bins = model.has_bins();
     let job = Job {
         inputs: [reference, copy],
         audio: *audio,
         length,
-        model: Model::new(audio.rate),
+        model,
     };
-    let mut parts = Vec::with_capacity(blocks);
-    let mut threaded = false;
     if threads.get() > 1 && blocks > 1 {
         let ran = pipeline::ordered(
             threads,
@@ -132,27 +143,37 @@ pub fn noise<S: Source + Sync + ?Sized>(
                 }
                 Ok(())
             },
-            Worker::default,
+            || Worker::new(audio),
             |worker, i| job.block(worker, i),
             |results| {
-                results
-                    .map(|r| r.and_then(|r| r))
-                    .collect::<Result<Vec<_>, _>>()
+                // Each block's sums are added as they come, in order, and not kept.
+                let mut all = Part::default();
+                for part in results {
+                    all.add(&part??);
+                }
+                Ok(all)
             },
         );
         // Only threads that couldn't start fail the pipeline itself; then one thread does it.
         if let Ok(done) = ran {
-            parts = done?;
-            threaded = true;
+            return done.map(|all| all.scores(&has_bins));
         }
     }
-    if !threaded {
-        let mut worker = Worker::default();
-        for i in 0..blocks {
-            parts.push(job.block(&mut worker, i)?);
-        }
+    let mut worker = Worker::new(audio);
+    let mut all = Part::default();
+    for i in 0..blocks {
+        all.add(&job.block(&mut worker, i)?);
     }
-    Ok(total(&parts))
+    Ok(all.scores(&has_bins))
+}
+
+/// How many workers to run: at most `threads`, and no more than `limits` hold when every
+/// worker's memory is counted together as one allocation.
+fn workers(audio: &Audio, limits: &Limits, threads: Threads) -> Result<Threads, Error> {
+    let each = WORKER_BYTES * audio.channels as u64;
+    limits.allocation(each, 0)?;
+    let fit = usize::try_from(limits.max_allocation / each).unwrap_or(usize::MAX);
+    Ok(Threads::new(threads.get().min(fit)))
 }
 
 /// How many samples per channel are compared, once each input is found to hold whole samples.
@@ -180,137 +201,6 @@ fn compared<S: Source + ?Sized>(reference: &S, copy: &S, audio: &Audio) -> Resul
         });
     }
     Ok(length)
-}
-
-/// What every worker shares.
-struct Job<'a, S: ?Sized> {
-    inputs: [&'a S; 2],
-    audio: Audio,
-    /// Samples per channel compared.
-    length: u64,
-    model: Model,
-}
-
-/// One worker's memory: a block's bytes, its samples from each input, and the transform's.
-#[derive(Default)]
-struct Worker {
-    bytes: Vec<u8>,
-    samples: [Vec<f64>; 2],
-    work: Work,
-}
-
-/// One block's sums.
-#[derive(Debug, Clone, Copy, Default)]
-struct Part {
-    signal: f64,
-    noise: f64,
-    /// The sum of the frames' scores in dB, how many are above 0 dB, and how many there are.
-    nmr: f64,
-    bad: usize,
-    frames: usize,
-    /// The sum of each band's ratio over the frames.
-    bands: Ratios,
-}
-
-/// How an input is named in an error about one of its samples.
-const NOT_FINITE: [&str; 2] = [
-    "a sample that isn't a finite number, in the reference",
-    "a sample that isn't a finite number, in the copy scored",
-];
-
-impl<S: Source + ?Sized> Job<'_, S> {
-    /// Block `i`'s sums: the SNR's over its samples, the NMR's over the frames starting in it.
-    fn block(&self, worker: &mut Worker, i: usize) -> Result<Part, Error> {
-        let channels = self.audio.channels;
-        let start = (i * BLOCK) as u64;
-        let end = (start + BLOCK as u64).min(self.length);
-        // A frame starting in the block reaches at most 256 samples past it.
-        let read = (end + HOP as u64).min(self.length) - start;
-        let skips = [0, self.audio.delay];
-        let width = self.audio.width();
-        for (((input, samples), skip), what) in self
-            .inputs
-            .iter()
-            .zip(&mut worker.samples)
-            .zip(skips)
-            .zip(NOT_FINITE)
-        {
-            let at = (start + skip) * width;
-            worker.bytes.resize((read * width) as usize, 0);
-            read_exact_at(*input, at, &mut worker.bytes)?;
-            samples.clear();
-            for (j, word) in worker.bytes.as_chunks::<4>().0.iter().enumerate() {
-                let v = f32::from_le_bytes(*word);
-                if !v.is_finite() {
-                    return Err(Error::Invalid {
-                        at: at + 4 * j as u64,
-                        what,
-                    });
-                }
-                samples.push(f64::from(v));
-            }
-        }
-        let [reference, copy] = &worker.samples;
-        let mut part = Part::default();
-        let own = (end - start) as usize * channels;
-        for (&r, &o) in reference.iter().zip(copy).take(own) {
-            part.signal += r * r;
-            part.noise += (o - r) * (o - r);
-        }
-        let mut s = start;
-        while s < end && s + (SIZE as u64) < self.length {
-            let first = (s - start) as usize * channels;
-            for c in 0..channels {
-                let r = reference
-                    .iter()
-                    .skip(first + c)
-                    .step_by(channels)
-                    .take(SIZE);
-                let o = copy.iter().skip(first + c).step_by(channels).take(SIZE);
-                let ratios = self.model.frame(r.copied(), o.copied(), &mut worker.work);
-                if let Some(ratios) = ratios {
-                    add(&mut part, &ratios);
-                }
-            }
-            s += HOP as u64;
-        }
-        Ok(part)
-    }
-}
-
-/// Counts one frame's ratios into `part`.
-fn add(part: &mut Part, ratios: &Ratios) {
-    let mean = ratios.iter().sum::<f64>() / BAND_COUNT as f64;
-    let db = 10.0 * mean.log10();
-    part.nmr += db;
-    part.bad += usize::from(db > 0.0);
-    part.frames += 1;
-    for (sum, r) in part.bands.iter_mut().zip(ratios) {
-        *sum += r;
-    }
-}
-
-/// The scores from every block's sums, added in order.
-fn total(parts: &[Part]) -> Noise {
-    let mut all = Part::default();
-    for p in parts {
-        all.signal += p.signal;
-        all.noise += p.noise;
-        all.nmr += p.nmr;
-        all.bad += p.bad;
-        all.frames += p.frames;
-        for (sum, b) in all.bands.iter_mut().zip(&p.bands) {
-            *sum += b;
-        }
-    }
-    let frames = all.frames as f64;
-    Noise {
-        snr: 10.0 * (all.signal / all.noise.max(1e-30)).log10(),
-        nmr: all.nmr / frames,
-        bad: 100.0 * all.bad as f64 / frames,
-        frames: all.frames,
-        bands: all.bands.map(|sum| 10.0 * (sum / frames).log10()),
-    }
 }
 
 #[cfg(test)]

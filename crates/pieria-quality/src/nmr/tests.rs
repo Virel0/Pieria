@@ -38,7 +38,7 @@ fn same(a: &Noise, b: &Noise) -> bool {
             n.bad.to_bits(),
             n.frames as u64,
         ];
-        v.extend(n.bands.iter().map(|b| b.to_bits()));
+        v.extend(n.bands.iter().map(|b| b.map_or(1, f64::to_bits)));
         v
     };
     bits(a) == bits(b)
@@ -109,7 +109,7 @@ fn an_exact_copy_has_no_noise() {
     let got = score(&r, &r, &audio(1, 0), 1).unwrap();
     assert_eq!(got.nmr, f64::NEG_INFINITY);
     assert_eq!(got.bad, 0.0);
-    assert!(got.bands.iter().all(|&b| b == f64::NEG_INFINITY));
+    assert!(got.bands.iter().all(|&b| b == Some(f64::NEG_INFINITY)));
     assert!(got.snr > 290.0, "{got:?}");
 }
 
@@ -118,7 +118,7 @@ fn silence_or_too_few_samples_count_no_frame() {
     let quiet = vec![0.0; 2 * 4000];
     let got = score(&quiet, &samples(quiet.len(), 0.1, 10), &audio(2, 0), 1).unwrap();
     assert_eq!(got.frames, 0);
-    assert!(got.nmr.is_nan() && got.bad.is_nan() && got.bands[0].is_nan());
+    assert!(got.nmr.is_nan() && got.bad.is_nan() && got.bands[0].unwrap().is_nan());
     // 512 samples are a frame but need one more after it, as the frames start while
     // 513 or more remain.
     let r = samples(512, 0.4, 11);
@@ -143,13 +143,20 @@ fn inputs_are_refused_before_scoring() {
     // Nothing left once the delay is skipped.
     let none = score(&r, &r[..2 * 100], &audio(2, 100), 1);
     assert_eq!(none, invalid(0, "no sample to compare"));
-    // A sample that isn't a number, at its place in the copy.
-    let mut o = r.clone();
-    o[2 * 1500 + 1] = f32::NAN;
-    let what = "a sample that isn't a finite number, in the copy scored";
-    for threads in [1, 3] {
-        let got = score(&r, &o, &audio(2, 0), threads);
-        assert_eq!(got, invalid(4 * (2 * 1500 + 1), what));
+    // A sample that isn't a number, or is too large, at its place in the copy.
+    let what = "a sample that isn't a number within ±1e30, in the copy scored";
+    for bad in [
+        f32::NAN,
+        f32::INFINITY,
+        -3e38,
+        f32::from_bits(LARGEST.to_bits() + 1),
+    ] {
+        let mut o = r.clone();
+        o[2 * 1500 + 1] = bad;
+        for threads in [1, 3] {
+            let got = score(&r, &o, &audio(2, 0), threads);
+            assert_eq!(got, invalid(4 * (2 * 1500 + 1), what), "{bad}");
+        }
     }
 }
 
@@ -174,12 +181,100 @@ fn layouts_out_of_range_are_refused() {
         max_allocation: 1 << 20,
         ..limits
     };
-    assert!(Audio::new(7, 48_000, 0, &small).is_ok());
+    // A worker holds 20 bytes per sample of each channel, for 16,640 samples.
+    assert!(Audio::new(3, 48_000, 0, &small).is_ok());
     assert_eq!(
-        Audio::new(8, 48_000, 0, &small),
+        Audio::new(4, 48_000, 0, &small),
         Err(Error::TooLarge {
             at: 0,
             limit: Limit::Allocation
         })
     );
+}
+
+#[test]
+fn a_worker_must_fit_in_the_limits() {
+    // 504 channels take 168 MB a worker, past the default 64 MiB.
+    let too_large = Err(Error::TooLarge {
+        at: 0,
+        limit: Limit::Allocation,
+    });
+    assert_eq!(Audio::new(504, 44_100, 0, &Limits::default()), too_large);
+    assert!(Audio::new(201, 44_100, 0, &Limits::default()).is_ok());
+    assert_eq!(Audio::new(202, 44_100, 0, &Limits::default()), too_large);
+}
+
+#[test]
+fn all_workers_together_keep_to_the_limits() {
+    let each = 20 * 16_640 * 2;
+    let limits = Limits {
+        max_allocation: 3 * each,
+        ..Limits::default()
+    };
+    let two = Audio::new(2, 44_100, 0, &limits).unwrap();
+    let count = |threads| workers(&two, &limits, Threads::new(threads)).unwrap().get();
+    assert_eq!((count(1), count(2), count(3), count(8)), (1, 2, 3, 3));
+    // Fewer workers than asked give the same numbers.
+    let r = samples(2 * 100_000, 0.4, 13);
+    let o: Vec<f32> = r.iter().map(|&x| x * 0.98).collect();
+    let (a, b) = (bytes(&r), bytes(&o));
+    let all = noise(&a[..], &b[..], &two, &limits, Threads::new(8)).unwrap();
+    assert!(same(&all, &score(&r, &o, &two, 1).unwrap()));
+}
+
+#[test]
+fn blocks_are_added_as_they_come_not_kept() {
+    // Seven blocks, with room for one element: nothing is held per block.
+    let r = samples(100_000, 0.4, 14);
+    let o: Vec<f32> = r.iter().map(|&x| x * 0.98).collect();
+    let limits = Limits {
+        max_elements: 1,
+        ..Limits::default()
+    };
+    let (a, b) = (bytes(&r), bytes(&o));
+    for threads in [1, 3] {
+        let got = noise(&a[..], &b[..], &audio(1, 0), &limits, Threads::new(threads));
+        assert!(same(
+            &got.unwrap(),
+            &score(&r, &o, &audio(1, 0), 1).unwrap()
+        ));
+    }
+}
+
+#[test]
+fn the_largest_samples_give_numbers() {
+    // Samples of ±1e30 against silence: every frame is all error, and nothing overflows.
+    let r: Vec<f32> = (0..4096)
+        .map(|i| if i % 2 == 0 { LARGEST } else { -LARGEST })
+        .collect();
+    let got = score(&r, &vec![0.0; r.len()], &audio(1, 0), 1).unwrap();
+    assert_eq!((got.frames, got.bad), (14, 100.0), "{got:?}");
+    assert!(got.nmr.is_finite() && got.nmr > 0.0, "{got:?}");
+    assert!(got.snr.abs() < 1e-9, "{got:?}");
+    // ±3e38, beyond them, are refused rather than overflowing the transform.
+    let r: Vec<f32> = r.iter().map(|&x| x * 3e8).collect();
+    let got = score(&r, &vec![0.0; r.len()], &audio(1, 0), 1);
+    let what = "a sample that isn't a number within ±1e30, in the reference";
+    assert_eq!(got, Err(Error::Invalid { at: 0, what }));
+}
+
+#[test]
+fn bands_without_bins_have_no_value() {
+    let r = samples(2 * 20_000, 0.4, 15);
+    let o: Vec<f32> = r
+        .iter()
+        .zip(samples(r.len(), 0.05, 16))
+        .map(|(a, b)| a + b)
+        .collect();
+    let empty = |rate| {
+        let audio = Audio::new(2, rate, 0, &Limits::default()).unwrap();
+        let got = score(&r, &o, &audio, 2).unwrap();
+        assert!(got.bands.iter().flatten().all(|b| b.is_finite()), "{got:?}");
+        let none = got.bands.iter().zip(BANDS).filter(|(b, _)| b.is_none());
+        none.map(|(_, from)| from).collect::<Vec<_>>()
+    };
+    assert_eq!(empty(48_000), []);
+    assert_eq!(empty(88_200), [200, 400]);
+    assert_eq!(empty(96_000), [200, 400, 770]);
+    assert_eq!(empty(192_000), [100, 200, 400, 510, 770, 920, 1270]);
 }

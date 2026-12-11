@@ -55,7 +55,9 @@ fn scores_match_the_reference_implementation() {
             let got = noise(&a[..], &b[..], &audio, &limits, Threads::new(threads)).unwrap();
             assert_eq!(got.frames, frames.parse::<usize>().unwrap(), "{line}");
             assert_eq!(bands.len(), BAND_COUNT);
-            let ours = [got.snr, got.nmr, got.bad].into_iter().chain(got.bands);
+            let ours = [got.snr, got.nmr, got.bad]
+                .into_iter()
+                .chain(got.bands.map(Option::unwrap));
             let theirs = [snr, nmr, bad].into_iter().chain(bands);
             for (ours, theirs) in ours.zip(theirs) {
                 let theirs: f64 = theirs.parse().unwrap();

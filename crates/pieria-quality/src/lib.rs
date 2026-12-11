@@ -31,7 +31,7 @@ mod ssim;
 
 pub use compare::{Summary, compare};
 pub use frames::{Format, Frame, Layout};
-pub use nmr::{Audio, BAND_COUNT, BANDS, Noise, noise};
+pub use nmr::{Audio, BAND_COUNT, BANDS, LARGEST, Noise, noise};
 
 use pieria_core::Error;
 

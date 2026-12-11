@@ -7,8 +7,16 @@
 //! rate plus 1 Hz. Its mask is the signal's energy in every band spread to it, 25 dB less per
 //! band from below and 15 dB less per band from above, then 12 dB less; but at least the
 //! threshold in quiet at the band's quietest bin (Terhardt's formula, with the energy of a
-//! full-scale 1 kHz sine taken as 96 dB SPL). A band with no bin has the highest floor (200 dB)
-//! and no noise, so its ratio is 0.
+//! full-scale 1 kHz sine taken as 96 dB SPL). A band no bin falls in has the highest floor
+//! (200 dB) and no noise, so its ratio is 0, and it counts towards a frame's mean as 0; its own
+//! mean has no value. That happens only at rates of 64,512 Hz or more (bins 126 Hz or more
+//! apart): at 88.2 kHz to the bands from 200 and 400 Hz, at 96 kHz to those and the one from
+//! 770 Hz, at 192 kHz to the ones from 100, 200, 400, 510, 770, 920 and 1270 Hz.
+//!
+//! The transform runs in 32-bit floats, so samples are kept within ±[`LARGEST`]: a frame's
+//! error is then at most twice that, and its transform at most 512 times more, about 1e33, far
+//! inside a 32-bit float's range of 3.4e38. With every ratio finite (each mask is at least its
+//! band's floor, which isn't 0), a frame's score is finite or −∞, never not a number.
 
 use std::f64::consts::PI;
 
@@ -30,6 +38,10 @@ pub const BANDS: [u32; BAND_COUNT] = [
     0, 100, 200, 300, 400, 510, 630, 770, 920, 1080, 1270, 1480, 1720, 2000, 2320, 2700, 3150,
     3700, 4400, 5300, 6400, 7700, 9500, 12000, 15500, 20000,
 ];
+
+/// The largest magnitude a sample may have: far beyond any audio level, and small enough that
+/// the 32-bit transform can't overflow.
+pub const LARGEST: f32 = 1e30;
 
 /// The lowest sample rate the bands fit in: the last band starts at 20 kHz.
 pub(crate) const MIN_RATE: u32 = 40_000;
@@ -115,6 +127,11 @@ impl Model {
         };
         model.floor = model.floors(fs, &freq);
         model
+    }
+
+    /// Whether each band holds at least one bin.
+    pub(crate) fn has_bins(&self) -> [bool; BAND_COUNT] {
+        std::array::from_fn(|b| self.band.contains(&b))
     }
 
     /// Each band's threshold in quiet, as energy in the transform's scale.

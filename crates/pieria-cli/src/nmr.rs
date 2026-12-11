@@ -44,7 +44,7 @@ struct Options<'a> {
 /// Runs the command on its arguments (those after `nmr`).
 pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
     let usage = || Failure::new(2, USAGE.trim_end());
-    let options = options(args).ok_or_else(usage)?;
+    let options = options(args).map_err(|message| Failure::new(2, message))?;
     let (Some(channels), Some(rate), [reference, copy]) =
         (options.channels, options.rate, options.files.as_slice())
     else {
@@ -60,16 +60,17 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
         nmr: scores.nmr,
         bad: scores.bad,
         frames: scores.frames,
+        // A band no bin falls in at this rate has no value, so it isn't listed.
         bands: BANDS
             .iter()
             .zip(scores.bands)
-            .map(|(&from, nmr)| Band { from, nmr })
+            .filter_map(|(&from, nmr)| Some(Band { from, nmr: nmr? }))
             .collect(),
     })
 }
 
-/// The options and files in `args`, or `None` if they don't make sense.
-fn options(args: &[OsString]) -> Option<Options<'_>> {
+/// The options and files in `args`, or which option doesn't make sense and why.
+fn options(args: &[OsString]) -> Result<Options<'_>, String> {
     let mut o = Options::default();
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
@@ -77,15 +78,28 @@ fn options(args: &[OsString]) -> Option<Options<'_>> {
             o.files.push(arg);
             continue;
         };
-        let value = rest.next()?.to_str()?;
-        let number = || value.parse::<u32>().ok().filter(|&n| n > 0);
+        let bad = |wanted: &str| format!("{flag} wants {wanted}");
+        let value = rest.next().ok_or_else(|| bad("a value"))?;
+        let value = value.to_str().ok_or_else(|| bad("a number"))?;
+        let whole = |max: u32| {
+            let n = value.parse::<u32>().ok().filter(|&n| n > 0 && n <= max);
+            // The value itself isn't repeated: a misplaced argument may be a file's path.
+            n.ok_or_else(|| match max {
+                u32::MAX => bad("a whole number above 0"),
+                _ => bad(&format!("a whole number from 1 to {max}")),
+            })
+        };
         match flag {
-            "--threads" => o.threads = Some(Threads::new(number()? as usize)),
-            "--delay" => o.delay = value.parse().ok()?,
-            "--channels" => o.channels = Some(u16::try_from(number()?).ok()?),
-            "--rate" => o.rate = Some(number()?),
-            _ => return None,
+            "--threads" => o.threads = Some(Threads::new(whole(u32::MAX)? as usize)),
+            "--delay" => {
+                o.delay = value
+                    .parse()
+                    .map_err(|_| bad("a whole number of samples"))?
+            }
+            "--channels" => o.channels = u16::try_from(whole(u16::MAX.into())?).ok(),
+            "--rate" => o.rate = Some(whole(u32::MAX)?),
+            _ => return Err(format!("unknown option {flag}")),
         }
     }
-    Some(o)
+    Ok(o)
 }
