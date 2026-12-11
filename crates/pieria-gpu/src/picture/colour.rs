@@ -68,9 +68,11 @@ pub struct Light {
     pub max_cll: Option<f64>,
 }
 
-/// The white an SDR display shows for a full signal, in cd/m2, as BT.2390's examples take
-/// it: the default target of tone mapping.
-pub const SDR_WHITE: f64 = 100.0;
+/// The white an SDR display shows for a full signal, in cd/m2: the default target of tone
+/// mapping. It is BT.2408's HDR reference white, which BT.2408 maps SDR's full signal to when
+/// it converts between the two, so levels below the EETF's knee keep their brightness relative
+/// to it; with 100 cd/m2 they come out twice as bright.
+pub const SDR_WHITE: f64 = 203.0;
 
 /// The mastering display's white where a stream doesn't say, in cd/m2: what HDR10 content is
 /// commonly mastered on, and HLG's reference display peak.

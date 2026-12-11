@@ -67,10 +67,10 @@ added to Pieria's build: no shader compiler, no build script, no new crate.
      inverse OETF and the reference OOTF of BT.2100 table 5 for a display of 1,000 cd/m2
      (system gamma 1.2, no black lift).
   2. BT.2390's EETF (Report ITU-R BT.2390-8, 5.4.1; later editions point elsewhere for it)
-     from the mastering display's black and white to an SDR display of 0 to 100 cd/m2,
-     applied to the luminance (BT.2020's Y) with R, G and B scaled alike: the report's "YRGB"
-     option, which keeps hue and saturation where tone mapping each of R', G' and B' would
-     wash bright colours out towards white.
+     from the mastering display's black and white to an SDR display of 0 to 203 cd/m2 by
+     default, applied to the luminance (BT.2020's Y) with R, G and B scaled alike: the
+     report's "YRGB" option, which keeps hue and saturation where tone mapping each of R', G'
+     and B' would wash bright colours out towards white.
   3. Linear BT.2020 RGB to linear BT.709 RGB by the 3x3 matrix worked out from both sets of
      primaries and D65 (it matches BT.2087's to four places).
   4. Gamut mapping: a colour with a component past the display's white or below zero (bright
@@ -92,9 +92,13 @@ added to Pieria's build: no shader compiler, no build script, no new crate.
   negative and every picture black, so both are taken as unsaid. BT.2390 allows
   10,000 cd/m2 where nothing is known, but most HDR10 content is mastered at 1,000 and treating
   it as 10,000 would darken all of it. HLG has no such metadata; its display is BT.2100's
-  1,000 cd/m2 reference. The SDR display's white is 100 cd/m2 unless asked otherwise, so HDR's
-  reference white of 203 cd/m2 lands below SDR white rather than at it; BT.2390's EETF keeps
-  everything below its knee (about 19 cd/m2 for a 1,000 cd/m2 master) as it was.
+  1,000 cd/m2 reference. The SDR display's white is 203 cd/m2 unless asked otherwise: BT.2408's
+  HDR reference white, which BT.2408 maps SDR's full signal to when it converts between the
+  two. BT.2390's EETF keeps everything below its knee (about 88 cd/m2 for a 1,000 cd/m2
+  master) as it was, so those levels keep their brightness relative to that white, and HDR
+  reference white itself comes out at about 159 cd/m2 (8-bit code 214). With a white of
+  100 cd/m2 the knee falls to about 28 cd/m2 and everything below it is twice as bright
+  relative to SDR's full signal.
 - **Planes as images of their own:** the shader reads and writes four storage images, the
   input's luma and chroma planes and the output's, as 8-bit or 16-bit unsigned integers with
   one or two components (`R8_UINT`, `R8G8_UINT`, `R16_UINT`, `R16G16_UINT`). A picture is
