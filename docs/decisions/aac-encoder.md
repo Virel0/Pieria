@@ -177,4 +177,10 @@ holes but raised the ratio from 1.5 to 5 kHz by 4 to 5 dB at 64 kbit/s on three 
 (63.7, 95.8 and 127.8 kbit/s as MP4 reports them), the buffer's 30% never spent; they now come out
 at 64.0, 96.0 and 128.0.
 
+Noise bands decode at the input's level. Each only-long frame's noise bands on the seven clips at
+64 and 96 kbit/s (178,000 bands), transformed back from the decoded output with the frame's window,
+came out 0.00 dB from the input's band energy on average, 0.37 dB either way, and 0.75 dB at most,
+half the 1.5 dB step of a noise energy; Pieria's decoder, ffmpeg's and afconvert's gave the same
+energies to 0.005 dB.
+
 Date: 2026-12-11

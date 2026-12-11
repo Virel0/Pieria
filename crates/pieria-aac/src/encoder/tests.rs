@@ -573,3 +573,84 @@ fn average_bit_rates_end_with_their_buffer_spent() {
         );
     }
 }
+
+/// A raw data block's channel pair, read back as the decoder's reader leaves it: both channels,
+/// their book, scale factor or noise energy of each band in place.
+fn read_pair(frame: &[u8], rate: &crate::ics::Rate) -> [crate::ics::Channel; 2] {
+    let mut bits = Bits::new(frame);
+    assert_eq!(bits.read(3).unwrap(), 1, "a channel pair");
+    bits.read(4).unwrap();
+    assert!(bits.bit().unwrap(), "a common window");
+    let info = crate::ics::Info::read(&mut bits, rate).unwrap();
+    if bits.read(2).unwrap() == 1 {
+        bits.skip(info.group_count * info.max_sfb).unwrap();
+    }
+    let mut pair = [
+        crate::ics::Channel::default(),
+        crate::ics::Channel::default(),
+    ];
+    for c in &mut pair {
+        c.read(&mut bits, rate, Some(info)).unwrap();
+    }
+    pair
+}
+
+#[test]
+fn noise_bands_decode_at_the_energy_of_the_input() {
+    // Each noise band from 5 to 8 kHz of a frame of long windows, transformed back from the
+    // decoder's output with the frame's window, against the same band of the input's
+    // transform: the energy the decoder gives noise energy n, 2^((n - 190) / 2)
+    // (`docs/observations/aac-decoding.md`), is the input's, to within half of n's 1.5 dB step.
+    // 1040 bands came out 0.37 dB off on average, 0.75 at most.
+    let mut settings = Settings::new(48_000, 2);
+    settings.rate = Rate::Average(64_000);
+    let len = 3 * 48_000;
+    // Scaled under full scale, as the encoder clips what's past it.
+    let x: Vec<f32> = vowel(len, 48_000, 0.4).iter().map(|v| 0.4 * v).collect();
+    let frames = encode(settings, &x, 4096, 1);
+    let y = decode(&settings, &frames);
+    let rate = crate::ics::Rate::new(3).unwrap();
+    let mut transform = Transform::default();
+    let (mut a, mut b) = ([0.0f32; 1024], [0.0f32; 1024]);
+    let db = |v: f64| 10.0 * v.log10();
+    let (mut count, mut error, mut worst) = (0usize, 0.0f64, 0.0f64);
+    for (i, frame) in frames.iter().enumerate().skip(1) {
+        if i * 1024 + 1024 > len {
+            break;
+        }
+        let pair = read_pair(frame, &rate);
+        for (c, channel) in pair.iter().enumerate() {
+            if channel.info.short() {
+                continue;
+            }
+            let from = (i - 1) * 1024;
+            let sequence = channel.info.sequence;
+            transform.long(&x[c * len + from..c * len + from + 2048], sequence, &mut a);
+            transform.long(&y[c][from + DELAY..from + DELAY + 2048], sequence, &mut b);
+            for band in 0..channel.info.max_sfb {
+                let (lo, hi) = (
+                    usize::from(rate.long[band]),
+                    usize::from(rate.long[band + 1]),
+                );
+                if channel.books[0][band] != 13 || lo < 214 || hi > 342 {
+                    continue;
+                }
+                let e = |v: &[f32]| v[lo..hi].iter().map(|&v| f64::from(v * v)).sum::<f64>();
+                let written = 2f64.powf(f64::from(channel.values[0][band] - 190) / 2.0);
+                // The decoder's lines are the ones it was told to make.
+                assert!(
+                    (db(e(&b)) - db(written)).abs() < 0.01,
+                    "frame {i} band {band}"
+                );
+                let d = db(e(&b)) - db(e(&a));
+                (count, error, worst) = (count + 1, error + d.abs(), worst.max(d.abs()));
+            }
+        }
+    }
+    assert!(count >= 500, "{count} noise bands");
+    let mean = error / count as f64;
+    assert!(
+        mean < 0.5 && worst <= 0.76,
+        "{count}: mean {mean} worst {worst}"
+    );
+}
