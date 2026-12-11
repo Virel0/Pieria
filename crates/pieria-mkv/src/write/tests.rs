@@ -1108,7 +1108,10 @@ fn hdr_stereo_projection_links_and_block_additions_read_back_the_same() {
     }));
     let data = write(&contents, &[], frames.clone());
     let mkv = read(&data[..], &Limits::default()).unwrap();
-    assert_eq!(mkv.tracks, tracks);
+    // Track 2 gives no MaxBlockAdditionID: its lace's addition with ID 9 raises it.
+    let mut raised = tracks.clone();
+    raised[1].max_block_addition_id = 9;
+    assert_eq!(mkv.tracks, raised);
     assert_eq!(mkv.chapters, chapters);
     assert_eq!(mkv.tags, tags);
     assert_eq!(
@@ -1146,4 +1149,137 @@ fn a_copy_without_links_or_hdr_metadata_writes_none() {
             "{id:X} is written"
         );
     }
+}
+
+/// Whether a writer for `contents` is refused for what it's given.
+fn refused_for(contents: &Contents<'_>) -> bool {
+    let made = Writer::new(Cursor::new(Vec::new()), contents, &Limits::default());
+    matches!(made, Err(WriteError::Input(_)))
+}
+
+#[test]
+fn refuses_a_uuid_of_all_zeros() {
+    let tracks = tracks();
+    let base = plain(&tracks);
+    assert!(!refused_for(&base));
+    let zero = Some([0; 16]);
+    for (what, contents) in [
+        (
+            "segment",
+            Contents {
+                segment_uuid: zero,
+                ..base
+            },
+        ),
+        (
+            "previous",
+            Contents {
+                prev_uuid: zero,
+                ..base
+            },
+        ),
+        (
+            "next",
+            Contents {
+                next_uuid: zero,
+                ..base
+            },
+        ),
+    ] {
+        assert!(refused_for(&contents), "{what}");
+    }
+    let mut chapters = chapters();
+    chapters[0].chapters[0].segment_uuid = zero;
+    assert!(
+        refused_for(&Contents {
+            chapters: &chapters,
+            ..base
+        }),
+        "chapter"
+    );
+}
+
+#[test]
+fn refuses_mastering_values_and_rotations_out_of_range() {
+    let tracks = tracks();
+    let base = plain(&tracks);
+    let mastering = |set: fn(&mut Mastering)| {
+        let mut tracks = tracks.clone();
+        let colour = tracks[0].video.as_mut().unwrap().colour.as_mut().unwrap();
+        let mut m = Mastering::default();
+        set(&mut m);
+        colour.mastering = Some(m);
+        tracks
+    };
+    let bad: [fn(&mut Mastering); 6] = [
+        |m| m.red_x = Some(1.5),
+        |m| m.white_y = Some(-0.01),
+        |m| m.green_x = Some(f64::NAN),
+        |m| m.luminance_max = Some(f64::INFINITY),
+        |m| m.luminance_min = Some(-1.0),
+        |m| m.luminance_max = Some(f64::NAN),
+    ];
+    for set in bad {
+        let tracks = mastering(set);
+        assert!(refused_for(&Contents {
+            tracks: &tracks,
+            ..base
+        }));
+    }
+    let edge = mastering(|m| {
+        m.red_x = Some(0.0);
+        m.red_y = Some(1.0);
+        m.luminance_max = Some(0.0);
+    });
+    assert!(!refused_for(&Contents {
+        tracks: &edge,
+        ..base
+    }));
+    for (yaw, pitch, roll) in [(180.5, 0.0, 0.0), (0.0, 90.5, 0.0), (0.0, 0.0, f64::NAN)] {
+        let mut tracks = tracks.clone();
+        tracks[0].video.as_mut().unwrap().projection = Some(Projection {
+            kind: 0,
+            private: Vec::new(),
+            yaw,
+            pitch,
+            roll,
+        });
+        let contents = Contents {
+            tracks: &tracks,
+            ..base
+        };
+        assert!(refused_for(&contents), "{yaw} {pitch} {roll}");
+    }
+}
+
+#[test]
+fn refuses_a_block_add_id_of_zero_and_additions_inside_a_lace() {
+    let tracks = tracks();
+    let base = plain(&tracks);
+    let refused = |r: Result<(), WriteError>| matches!(r, Err(WriteError::Input(_)));
+    let more = |id| BlockMore {
+        id,
+        data: b"x".to_vec(),
+    };
+    let new = || Writer::new(Cursor::new(Vec::new()), &base, &Limits::default()).unwrap();
+    let zero = Frame {
+        additions: vec![more(0)],
+        ..frame(1, 0, true, b"x")
+    };
+    assert!(refused(new().frame(zero)), "a BlockAddID of 0");
+    let mut w = new();
+    w.frame(Frame {
+        lace: Lace { index: 0, count: 2 },
+        ..frame(2, 0, true, b"x")
+    })
+    .unwrap();
+    let second = Frame {
+        lace: Lace { index: 1, count: 2 },
+        additions: vec![more(1)],
+        ..frame(2, 0, true, b"x")
+    };
+    assert!(
+        refused(w.frame(second)),
+        "additions on a lace's second frame"
+    );
 }

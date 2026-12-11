@@ -19,8 +19,17 @@ date. Offline copies are MP4 and take nothing from it. The file is laid out so:
   after the cluster's start, or too far from it for a block's 16-bit relative time.
 - A frame goes in a SimpleBlock, or in a BlockGroup when it has a duration, discard padding or
   block additions (BlockMore: HDR10+ metadata, a VP9 alpha channel). A block's additions come
-  with its first frame, and each one's BlockAddID is written even where it's RFC 9559's default
-  of 1, as ffmpeg, observed as a black box, writes it.
+  with its first frame, and additions on any other frame of a lace are refused, as is a
+  BlockAddID of 0, which RFC 9559 rules out. Each one's BlockAddID is written even where it's
+  RFC 9559's default of 1, as ffmpeg, observed as a black box, writes it.
+- Each track keeps 11 bytes for its MaxBlockAdditionID: the element with an 8-byte value where
+  the track gives one, else a void element. When the file is finished, a track whose frames'
+  additions have a higher BlockAddID than it gives has that ID patched in, so the element never
+  says less than the blocks carry, even for a source that left it out.
+- Values RFC 9559 rules out are refused: a UUID of all zeros, a mastering display chromaticity
+  outside 0 to 1 or a luminance below 0 or not finite, and a projection's pitch outside -90 to
+  90 degrees or its yaw or roll outside -180 to 180. The reader drops them, so `copy` never
+  meets them.
   A BlockGroup that isn't a keyframe references the track's block before it, or, where there
   is none or it has the same time, gives 0, which RFC 9559 reserves for a block that can't be
   decoded alone but whose reference isn't known. Frames laced together stay laced, with

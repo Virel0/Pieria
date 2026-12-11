@@ -7,9 +7,10 @@
 
 use pieria_core::{Error, Limits};
 
-use super::element::{bytes, flag, float, master, string, uint, utf8, void};
+use super::element::{as_u64, bytes, flag, float, head, master, string, uint, utf8, void};
 use super::{Contents, languages};
 use crate::ids;
+use crate::media::{mastering_value_ok, pose_ok};
 use crate::{Audio, BlockAddition, Chapter, ChapterTitle, Colour, Edition, Interlacing};
 use crate::{Mastering, Projection};
 use crate::{SimpleTag, Tag, TagValue, Track, TrackKind, Video};
@@ -55,9 +56,9 @@ pub(crate) fn info(out: &mut Vec<u8>, contents: &Contents<'_>) -> Result<(), Err
             (ids::PREV_UUID, contents.prev_uuid),
             (ids::NEXT_UUID, contents.next_uuid),
         ];
-        for (id, uuid) in links {
-            if let Some(uuid) = uuid {
-                bytes(i, id, &uuid)?;
+        for (id, link) in links {
+            if let Some(link) = link {
+                uuid(i, id, &link)?;
             }
         }
         utf8(i, ids::MUXING_APP, APP)?;
@@ -73,17 +74,38 @@ pub(crate) fn duration(ticks: f64) -> Result<Vec<u8>, Error> {
     Ok(out)
 }
 
-/// Appends the track list, each track with its UID from `uids`.
-pub(crate) fn tracks(out: &mut Vec<u8>, tracks: &[Track], uids: &[u64]) -> Result<(), Error> {
-    master(out, ids::TRACKS, |list| {
-        tracks
-            .iter()
-            .zip(uids)
-            .try_for_each(|(t, &uid)| master(list, ids::TRACK_ENTRY, |e| entry(e, t, uid)))
-    })
+/// Appends the track list, each track with its UID from `uids`. Gives where in `out` each
+/// track's [`MAX_ADDITION_ROOM`] bytes for its MaxBlockAdditionID are.
+pub(crate) fn tracks(out: &mut Vec<u8>, tracks: &[Track], uids: &[u64]) -> Result<Vec<u64>, Error> {
+    let mut list = Vec::new();
+    let mut rooms = Vec::with_capacity(tracks.len());
+    for (t, &uid) in tracks.iter().zip(uids) {
+        let mut e = Vec::new();
+        let room = entry(&mut e, t, uid)?;
+        head(&mut list, ids::TRACK_ENTRY, as_u64(e.len()))?;
+        rooms.push(as_u64(list.len()).saturating_add(room));
+        list.extend_from_slice(&e);
+    }
+    head(out, ids::TRACKS, as_u64(list.len()))?;
+    let at = as_u64(out.len());
+    out.extend_from_slice(&list);
+    Ok(rooms.into_iter().map(|r| at.saturating_add(r)).collect())
 }
 
-fn entry(e: &mut Vec<u8>, t: &Track, uid: u64) -> Result<(), Error> {
+/// The bytes a track keeps for its MaxBlockAdditionID: its 2-byte ID, a 1-byte size and an
+/// 8-byte value, so a higher ID than the track gives, found among the frames' additions, can be
+/// patched in at the end. A track that gives none keeps a void element there instead.
+pub(crate) const MAX_ADDITION_ROOM: u64 = 11;
+
+/// The MaxBlockAdditionID element filling a track's [`MAX_ADDITION_ROOM`] bytes.
+pub(crate) fn max_addition(id: u64) -> Result<Vec<u8>, Error> {
+    let mut out = Vec::new();
+    bytes(&mut out, ids::MAX_BLOCK_ADDITION_ID, &id.to_be_bytes())?;
+    Ok(out)
+}
+
+/// Appends a track's entry; gives where its MaxBlockAdditionID room is in `e`.
+fn entry(e: &mut Vec<u8>, t: &Track, uid: u64) -> Result<u64, Error> {
     if t.compression.is_some() || t.encrypted || t.chained_compression {
         return Err(Error::Unsupported {
             at: 0,
@@ -117,12 +139,15 @@ fn entry(e: &mut Vec<u8>, t: &Track, uid: u64) -> Result<(), Error> {
     if let Some(a) = &t.audio {
         master(e, ids::AUDIO, |m| audio(m, a))?;
     }
-    if t.max_block_addition_id != 0 {
-        uint(e, ids::MAX_BLOCK_ADDITION_ID, t.max_block_addition_id)?;
+    let room = as_u64(e.len());
+    match t.max_block_addition_id {
+        0 => void(e, MAX_ADDITION_ROOM)?,
+        id => e.extend_from_slice(&max_addition(id)?),
     }
     t.block_additions
         .iter()
-        .try_for_each(|a| master(e, ids::BLOCK_ADDITION_MAPPING, |m| addition(m, a)))
+        .try_for_each(|a| master(e, ids::BLOCK_ADDITION_MAPPING, |m| addition(m, a)))?;
+    Ok(room)
 }
 
 fn kind(kind: TrackKind) -> u64 {
@@ -239,10 +264,18 @@ fn mastering(m: &mut Vec<u8>, d: &Mastering) -> Result<(), Error> {
         (ids::LUMINANCE_MAX, d.luminance_max),
         (ids::LUMINANCE_MIN, d.luminance_min),
     ];
-    values
-        .into_iter()
-        .filter_map(|(id, value)| Some((id, value?)))
-        .try_for_each(|(id, value)| float(m, id, value))
+    for (id, value) in values {
+        let Some(value) = value else {
+            continue;
+        };
+        if !mastering_value_ok(id, value) {
+            return Err(invalid(
+                "a mastering display chromaticity outside 0 to 1, or a luminance below 0 or not finite",
+            ));
+        }
+        float(m, id, value)?;
+    }
+    Ok(())
 }
 
 /// Appends a projection, leaving out its type and rotations where they're RFC 9559's defaults
@@ -259,10 +292,27 @@ fn projection(m: &mut Vec<u8>, p: &Projection) -> Result<(), Error> {
         (ids::PROJECTION_POSE_PITCH, p.pitch),
         (ids::PROJECTION_POSE_ROLL, p.roll),
     ];
+    if !poses.iter().all(|&(id, degrees)| pose_ok(id, degrees)) {
+        return Err(invalid(
+            "a projection's pitch outside -90 to 90 degrees, or its yaw or roll outside -180 to 180",
+        ));
+    }
     poses
         .into_iter()
         .filter(|(_, degrees)| degrees.to_bits() != 0)
         .try_for_each(|(id, degrees)| float(m, id, degrees))
+}
+
+/// Appends a UUID, which RFC 9559 rules out being all zeros.
+fn uuid(out: &mut Vec<u8>, id: u32, uuid: &[u8; 16]) -> Result<(), Error> {
+    if *uuid == [0; 16] {
+        return Err(invalid("a UUID of all zeros"));
+    }
+    bytes(out, id, uuid)
+}
+
+fn invalid(what: &'static str) -> Error {
+    Error::Invalid { at: 0, what }
 }
 
 fn audio(m: &mut Vec<u8>, a: &Audio) -> Result<(), Error> {
@@ -351,8 +401,8 @@ fn atom(out: &mut Vec<u8>, c: &Chapter, depth: u32, limits: &Limits) -> Result<(
         if c.hidden {
             flag(m, ids::CHAPTER_FLAG_HIDDEN, true)?;
         }
-        if let Some(uuid) = &c.segment_uuid {
-            bytes(m, ids::CHAPTER_SEGMENT_UUID, uuid)?;
+        if let Some(link) = &c.segment_uuid {
+            uuid(m, ids::CHAPTER_SEGMENT_UUID, link)?;
         }
         c.titles.iter().try_for_each(|t| title(m, t))?;
         let deeper = depth.saturating_add(1);
