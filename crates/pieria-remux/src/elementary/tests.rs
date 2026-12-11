@@ -259,3 +259,110 @@ fn refuses_what_it_cannot_read_as_an_elementary_stream() {
     let each = each_video_frame(&avi, &file, 0, &limits, |_| Ok(ControlFlow::Continue(())));
     assert!(each.is_err());
 }
+
+#[test]
+fn refuses_an_mp4_track_with_more_than_one_sample_description() {
+    with_file("h264-bframes.mp4", |_, file, report| {
+        let File::Mp4(movie) = file else {
+            panic!("MP4");
+        };
+        assert!(Elementary::new(file, &report.streams[0]).is_ok());
+        let mut two = (*movie).clone();
+        let entry = two.tracks[0].entries[0].clone();
+        two.tracks[0].entries.push(entry);
+        let refused = Elementary::new(&File::Mp4(&two), &report.streams[0]);
+        assert!(matches!(refused, Err(Error::Unsupported { .. })));
+    });
+}
+
+#[test]
+fn leaves_units_of_no_bytes_out_of_the_record() {
+    with_file("h264-bframes.mkv", |_, file, report| {
+        let File::Matroska(mkv) = file else {
+            panic!("Matroska");
+        };
+        // The record's one sequence parameter set followed by a second of no bytes.
+        let record = &mkv.tracks[0].codec_private;
+        let sps_end = 8 + usize::from(u16::from_be_bytes([record[6], record[7]]));
+        let mut patched = record[..5].to_vec();
+        patched.push(0xE2);
+        patched.extend(&record[6..sps_end]);
+        patched.extend([0, 0]);
+        patched.extend(&record[sps_end..]);
+        assert_eq!(config::parse_avc_config(&patched).unwrap().sps.len(), 2);
+        let mut copy = (*mkv).clone();
+        copy.tracks[0].codec_private = patched;
+        let e = Elementary::new(&File::Matroska(&copy), &report.streams[0]).unwrap();
+        let types: Vec<u8> = e.config().iter().map(|u| u[0] & 0x1F).collect();
+        assert_eq!(types, [7, 8]);
+    });
+}
+
+#[test]
+fn refuses_video_frames_laced_into_one_block() {
+    let (track, frames) = with_file("h264-bframes.mkv", |source, file, report| {
+        let File::Matroska(mkv) = file else {
+            panic!("Matroska");
+        };
+        let mut frames = Vec::new();
+        each_video_frame(
+            source,
+            file,
+            report.streams[0].id,
+            &Limits::default(),
+            |f| {
+                frames.push(f.data);
+                Ok(ControlFlow::Continue(()))
+            },
+        )
+        .unwrap();
+        (mkv.tracks[0].clone(), frames)
+    });
+    let write = |laced: bool| {
+        let contents = pieria_mkv::Contents {
+            timestamp_scale: 1_000_000,
+            title: None,
+            date_utc_ns: None,
+            duration_ns: None,
+            segment_uuid: None,
+            prev_uuid: None,
+            next_uuid: None,
+            tracks: std::slice::from_ref(&track),
+            chapters: &[],
+            tags: &[],
+        };
+        let out = std::io::Cursor::new(Vec::new());
+        let mut w = pieria_mkv::Writer::new(out, &contents, &Limits::default()).unwrap();
+        for (i, data) in frames.iter().take(2).enumerate() {
+            let lace = match laced {
+                true => pieria_mkv::Lace {
+                    index: i as u16,
+                    count: 2,
+                },
+                false => pieria_mkv::Lace { index: 0, count: 1 },
+            };
+            let frame = pieria_mkv::Frame {
+                track: track.number,
+                timestamp: 0,
+                keyframe: true,
+                duration: None,
+                lace,
+                discard_padding: None,
+                additions: Vec::new(),
+                data: data.clone(),
+            };
+            w.frame(frame).unwrap();
+        }
+        w.finish().unwrap().into_inner()
+    };
+    let limits = Limits::default();
+    for laced in [false, true] {
+        let data = write(laced);
+        let mkv = pieria_mkv::read(&data[..], &limits).unwrap();
+        let file = File::Matroska(&mkv);
+        let read = each_video_frame(&data[..], &file, track.number, &limits, |_| {
+            Ok(ControlFlow::Continue(()))
+        });
+        assert_eq!(read.is_err(), laced, "laced {laced}");
+    }
+}

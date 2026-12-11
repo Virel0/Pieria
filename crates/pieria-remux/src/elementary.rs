@@ -67,7 +67,8 @@ impl Elementary {
     /// The video stream `stream` (of the probe's report of `file`) as its elementary stream.
     /// Refused: a stream that isn't H.264, HEVC or AV1 video, a Dolby Vision track without a
     /// base layer to show alone, an H.264 or HEVC track without a configuration record that
-    /// reads, an AV1 track whose record doesn't read, and a track of an AVI file.
+    /// reads, an AV1 track whose record doesn't read, an MP4 track with more than one sample
+    /// description, and a track of an AVI file. Units of no bytes in the record are left out.
     pub fn new(file: &File<'_>, stream: &Stream) -> Result<Self, Error> {
         let Details::Video(video) = &stream.details else {
             return Err(unsupported("a stream that isn't video"));
@@ -83,7 +84,18 @@ impl Elementary {
             ));
         }
         let id = stream.id;
-        let (split, config) = match stream.codec {
+        if let File::Mp4(movie) = file
+            && movie
+                .tracks
+                .iter()
+                .any(|t| u64::from(t.id) == id && t.entries.len() > 1)
+        {
+            // Samples don't say which description they're coded under.
+            return Err(unsupported(
+                "an MP4 track with more than one sample description",
+            ));
+        }
+        let (split, mut config) = match stream.codec {
             Codec::H264 => {
                 let c = config::parse_avc_config(&crate::ts::config(file, id, b"avcC")?)?;
                 let split = Split::Nal {
@@ -125,6 +137,8 @@ impl Elementary {
             }
             _ => return Err(unsupported("decoding video other than H.264, HEVC or AV1")),
         };
+        // A record may list a unit of no bytes, which is no unit.
+        config.retain(|u: &Vec<u8>| !u.is_empty());
         Ok(Self {
             split,
             config,
@@ -193,7 +207,8 @@ fn tick(file: &File<'_>, id: u64) -> Result<(u64, u64), Error> {
 
 /// Calls `each` with every frame of the video track `id` (Matroska's track number, MP4's track
 /// ID) of `file`, in the order they're stored, until the file ends or `each` says to stop.
-/// Within `limits`: no frame larger than they allow is read.
+/// Within `limits`: no frame larger than they allow is read. Matroska frames laced into one
+/// block are refused, as they'd share one timestamp.
 pub fn each_video_frame<S: Source + ?Sized>(
     source: &S,
     file: &File<'_>,
@@ -203,6 +218,11 @@ pub fn each_video_frame<S: Source + ?Sized>(
 ) -> Result<(), Error> {
     match file {
         File::Matroska(mkv) => pieria_mkv::each_frame(source, mkv, &[id], None, limits, |f| {
+            if f.lace.count > 1 {
+                return Err(unsupported(
+                    "video frames laced into one block, which share its timestamp",
+                ));
+            }
             each(VideoFrame {
                 pts: f.timestamp,
                 data: f.data,
