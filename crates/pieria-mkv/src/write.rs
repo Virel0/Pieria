@@ -128,7 +128,9 @@ pub struct Writer<W: Write + Seek> {
     /// The top-level elements written, for the seek head: each ID and its position.
     seeks: Vec<(u32, u64)>,
     tracks: Vec<TrackState>,
-    has_video: bool,
+    /// The open cluster's first audio keyframe of each audio track, cued when it closes unless
+    /// a video keyframe in it was.
+    audio_cues: Vec<Cue>,
     /// The open Attachments element's size field and data, until the first frame.
     attachments: Option<(u64, u64)>,
     started: bool,
@@ -163,8 +165,9 @@ struct Cluster {
     at: u64,
     data_at: u64,
     timestamp: i64,
-    /// Whether it holds a video block yet.
+    /// Whether it holds a video block yet, and a cued video keyframe.
     video: bool,
+    video_cued: bool,
 }
 
 impl<W: Write + Seek> Writer<W> {
@@ -214,7 +217,7 @@ impl<W: Write + Seek> Writer<W> {
             segment_size_at,
             duration_at,
             seeks,
-            has_video: tracks.iter().any(|t| t.kind == TrackKind::Video),
+            audio_cues: Vec::new(),
             tracks,
             attachments: None,
             started: false,
@@ -321,6 +324,12 @@ impl<W: Write + Seek> Writer<W> {
         if let Some(cluster) = self.cluster.take() {
             let size = fixed_size(self.out.at.saturating_sub(cluster.data_at))?;
             self.out.patch(cluster.at.saturating_add(4), &size)?;
+            if !cluster.video_cued {
+                let count = as_u64(self.cues.len().saturating_add(self.audio_cues.len()));
+                self.limits.elements(count, 0)?;
+                self.cues.append(&mut self.audio_cues);
+            }
+            self.audio_cues.clear();
         }
         Ok(())
     }

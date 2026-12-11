@@ -146,6 +146,7 @@ impl<W: Write + Seek> Writer<W> {
             data_at,
             timestamp: cluster_time,
             video: false,
+            video_cued: false,
         };
         self.cluster = Some(cluster);
         Ok(cluster)
@@ -153,7 +154,8 @@ impl<W: Write + Seek> Writer<W> {
 
     /// Notes what a block written at `block_at` changes: its track's last time, where the file
     /// ends, and the cues. Video keyframes are cued, and every subtitle block with its duration;
-    /// in a file without video, an audio track's first keyframe in each cluster.
+    /// each audio track's first keyframe in a cluster is cued if no video keyframe in that
+    /// cluster is, which is settled when the cluster closes.
     fn after_block(
         &mut self,
         t: usize,
@@ -162,7 +164,7 @@ impl<W: Write + Seek> Writer<W> {
         cluster: Cluster,
         block_at: u64,
     ) -> Result<(), WriteError> {
-        let (has_video, scale) = (self.has_video, self.scale as f64);
+        let scale = self.scale as f64;
         let Some(track) = self.tracks.get_mut(t) else {
             return Ok(());
         };
@@ -175,15 +177,13 @@ impl<W: Write + Seek> Writer<W> {
         track.last = Some(first.timestamp);
         self.end_ticks = self.end_ticks.max(first.timestamp as f64 + lasts);
         let cued = match track.kind {
-            TrackKind::Video => first.keyframe,
+            TrackKind::Video | TrackKind::Audio => first.keyframe,
             TrackKind::Subtitle => true,
-            TrackKind::Audio => !has_video && first.keyframe && track.cued_in != Some(cluster.at),
             _ => false,
         };
         let (Ok(time), true) = (u64::try_from(first.timestamp), cued) else {
             return Ok(());
         };
-        track.cued_in = Some(cluster.at);
         let cue = Cue {
             time,
             track: track.number,
@@ -191,6 +191,20 @@ impl<W: Write + Seek> Writer<W> {
             relative: block_at.saturating_sub(cluster.data_at),
             duration: first.duration.filter(|_| track.kind == TrackKind::Subtitle),
         };
+        match track.kind {
+            TrackKind::Audio if track.cued_in == Some(cluster.at) => return Ok(()),
+            TrackKind::Audio => {
+                track.cued_in = Some(cluster.at);
+                self.audio_cues.push(cue);
+                return Ok(());
+            }
+            TrackKind::Video => {
+                if let Some(open) = self.cluster.as_mut() {
+                    open.video_cued = true;
+                }
+            }
+            _ => {}
+        }
         self.limits
             .elements(as_u64(self.cues.len()).saturating_add(1), 0)?;
         self.cues.push(cue);

@@ -383,11 +383,11 @@ fn a_cluster_starts_at_each_video_keyframe_and_every_five_seconds() {
     let data = write(&contents, &[], frames.clone());
     assert_eq!(cluster_times(&data), [0, 5000, 10_000, 12_040]);
     assert_eq!(all_frames(&data), frames);
-    // Only video keyframes are cued when there's video.
+    // Video keyframes are cued, and audio in the clusters without one.
     let mkv = read(&data[..], &Limits::default()).unwrap();
     let cues = read_cues(&data[..], &mkv, &Limits::default()).unwrap();
     let cued: Vec<_> = cues.iter().map(|c| (c.time, c.track)).collect();
-    assert_eq!(cued, [(0, 1), (12_040, 1)]);
+    assert_eq!(cued, [(0, 1), (5000, 2), (10_000, 2), (12_040, 1)]);
 }
 
 #[test]
@@ -821,4 +821,27 @@ fn every_track_gets_a_uid_of_its_own_and_tags_keep_theirs() {
     let mut none = track(5, TrackKind::Audio, "A_AAC");
     none.uid = Some(0);
     assert_eq!(super::track_uids(&[none]), [5]);
+}
+
+#[test]
+fn audio_is_cued_in_clusters_without_a_video_keyframe() {
+    // A song with a cover picture: one video frame at the start, then only audio.
+    let tracks = tracks();
+    let contents = Contents {
+        timestamp_scale: 1_000_000,
+        title: None,
+        date_utc_ns: None,
+        duration_ns: None,
+        tracks: &tracks,
+        chapters: &[],
+        tags: &[],
+    };
+    let mut frames = vec![frame(1, 0, true, b"cover")];
+    frames.extend((0..300).map(|i| frame(2, i * 40, true, b"a")));
+    let data = write(&contents, &[], frames);
+    assert_eq!(cluster_times(&data), [0, 5000, 10_000]);
+    let mkv = read(&data[..], &Limits::default()).unwrap();
+    let cues = read_cues(&data[..], &mkv, &Limits::default()).unwrap();
+    let cued: Vec<_> = cues.iter().map(|c| (c.time, c.track)).collect();
+    assert_eq!(cued, [(0, 1), (5000, 2), (10_000, 2)]);
 }

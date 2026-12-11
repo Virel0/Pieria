@@ -9,9 +9,11 @@ date. Offline copies are MP4 and take nothing from it. The file is laid out so:
 - The segment starts with 131 bytes kept for the seek head. Then come the information (the
   tick, title, date, `pieria` as both muxing and writing application, room for the duration),
   the tracks, chapters, tags and attachments, the clusters, and last the cues.
-- The seek head, the duration and the sizes of the segment, each cluster, the attachments and
-  the cues are filled in once known. Until then the sizes say unknown, so the output must seek,
-  and a file cut short still reads up to its last whole block.
+- The seek head, the duration, and the sizes of the segment and each cluster are filled in once
+  known; until then the sizes say unknown, which RFC 9559 allows for these two alone. The
+  attachments' size grows as each file is whole, and the cues are measured before they're
+  written. So the output must seek, and a file cut short anywhere after its header still reads,
+  up to its last whole block.
 - A cluster starts at each video keyframe, unless it holds no video yet (audio stored just
   before the keyframe stays with it), and otherwise when a block comes five seconds or more
   after the cluster's start, or too far from it for a block's 16-bit relative time.
@@ -20,8 +22,9 @@ date. Offline copies are MP4 and take nothing from it. The file is laid out so:
   together stay laced, with fixed-size lacing when their sizes are equal and EBML lacing
   otherwise.
 - Cues go after the clusters, sorted by time. Each points at its cluster and its block within
-  it. Every video keyframe is cued, and every subtitle block with its duration; a file without
-  video cues an audio track's first keyframe in each cluster.
+  it. Every video keyframe is cued, and every subtitle block with its duration. In a cluster
+  with no video keyframe, as in a song with a cover picture or a long group of pictures, each
+  audio track's first keyframe is cued.
 - A value whose element would be the reader's default is left out, but for three, always
   written: a track's language and default flag, and a tag's default flag. ffmpeg, observed as a
   black box, takes a tag without the flag as not the default.
@@ -44,8 +47,8 @@ which the plan doesn't lay out yet; the compression job also needs the HEVC enco
 
 Why: The plan recorded the owner's choice (2026-12-10) of an own writer, since `pieria-mkv`
 already reads EBML and its types describe a file whole. A cluster per video keyframe makes the video of
-every cluster start where decoding can, and the five-second bound keeps audio-only
-files seekable. Cues and sizes come at the end because they're known only then: keeping room at
+every cluster start where decoding can, and the five-second bound and the audio cues keep
+files with little or no video seekable. Cues and sizes come at the end because they're known only then: keeping room at
 the front would mean guessing their size, and players find the cues through the seek head. The
 sizes being patched rather than buffered keeps memory flat whatever a cluster holds. Every
 packet of 94 Matroska test files and 13 local samples came out the same in ffmpeg's `framemd5`
