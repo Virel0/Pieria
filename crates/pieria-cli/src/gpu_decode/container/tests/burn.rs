@@ -44,11 +44,12 @@ fn presented(times: &[i64]) -> Timing {
 
 type Drawn = Vec<(i32, i32, u32, u32, u8, Vec<u8>)>;
 
-/// What `burner` draws on each of `pictures` 640x360 pictures.
+/// What `burner` draws on each of `pictures` 640x360 pictures, picture `i` the frame tagged
+/// `i`, as a decoder of a file reports it.
 fn drawn(mut burner: Burner, pictures: u64) -> Vec<Drawn> {
     (0..pictures)
         .map(|i| {
-            let bitmaps: Vec<Bitmap> = burner.bitmaps(i, [640, 360]).unwrap();
+            let bitmaps: Vec<Bitmap> = burner.tagged_bitmaps(i, Some(i), [640, 360]).unwrap();
             bitmaps
                 .iter()
                 .map(|b| (b.x, b.y, b.width, b.height, b.alpha, b.pixels.to_vec()))

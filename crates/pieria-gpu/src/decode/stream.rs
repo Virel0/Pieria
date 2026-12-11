@@ -58,6 +58,11 @@ pub struct Stream {
     /// Whether each slot's last picture was handed on to decode: one left without slices
     /// isn't put out, as its slot holds nothing of it.
     decoded: [bool; MOST_SLOTS],
+    /// The tag given for the units pushed now ([`Stream::set_tag`]), the tag of the picture
+    /// being gathered, and the tag of each slot's last picture.
+    tag: Option<u64>,
+    current_tag: Option<u64>,
+    tags: [Option<u64>; MOST_SLOTS],
     stats: Stats,
 }
 
@@ -74,8 +79,18 @@ impl Stream {
             last_reference: None,
             concealed: [None; MOST_SLOTS],
             decoded: [false; MOST_SLOTS],
+            tag: None,
+            current_tag: None,
+            tags: [None; MOST_SLOTS],
             stats: Stats::default(),
         }
+    }
+
+    /// Tags the units pushed from now on with `tag`, such as the place of the frame of a file they
+    /// came from: the pictures whose first slice they hold report it when put out
+    /// ([`Step::Output`](crate::decode::Step)).
+    pub fn set_tag(&mut self, tag: Option<u64>) {
+        self.tag = tag;
     }
 
     /// What the stream held besides its pictures, so far.
@@ -249,6 +264,7 @@ impl Stream {
             Ok(picture) => {
                 self.output(&picture.output, steps);
                 self.conceal(&picture, steps);
+                self.current_tag = self.tag;
                 let first = slice.clone();
                 self.current = Some(Assembly::new(
                     format,
@@ -274,6 +290,9 @@ impl Stream {
         let job = current.job();
         if let Some(entry) = self.decoded.get_mut(usize::from(slot)) {
             *entry = job.is_some();
+        }
+        if let Some(entry) = self.tags.get_mut(usize::from(slot)) {
+            *entry = self.current_tag;
         }
         if let Some(job) = job {
             if let Some(entry) = self.concealed.get_mut(usize::from(job.slot)) {
@@ -319,6 +338,7 @@ impl Stream {
         steps.extend(out.iter().filter(decoded).map(|o| Step::Output {
             slot: o.slot,
             order: o.order.picture(),
+            tag: self.tags.get(usize::from(o.slot)).copied().flatten(),
         }));
     }
 }

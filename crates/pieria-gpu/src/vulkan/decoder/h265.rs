@@ -321,6 +321,9 @@ impl FrontEnd for hevc::Stream {
     fn stats(&self) -> Stats {
         hevc::Stream::stats(self)
     }
+    fn set_tag(&mut self, tag: Option<u64>) {
+        hevc::Stream::set_tag(self, tag);
+    }
 }
 
 #[cfg(test)]

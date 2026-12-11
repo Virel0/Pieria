@@ -112,6 +112,17 @@ impl<'a> Decoder<'a> {
         Ok(())
     }
 
+    /// Tells Vulkan Video's decoders the number of the frame whose units come next, which the
+    /// pictures they bring report; the others, which don't burn in, needn't know it.
+    fn set_tag(&mut self, tag: Option<u64>) {
+        match self {
+            Self::H264(d) => d.set_tag(tag),
+            Self::H265(d) => d.set_tag(tag),
+            Self::Av1(d) => d.set_tag(tag),
+            Self::VaH264(_) | Self::VaH265(_) | Self::Nvdec(_) => {}
+        }
+    }
+
     /// The GPU's time in the picture shader so far, where pictures are processed.
     pub(crate) fn shader_time(&self) -> Option<Duration> {
         match self {
@@ -199,6 +210,9 @@ impl Backend for Following<'_, '_> {
                         .map_err(failure)?;
                 }
             }
+        }
+        if let Some(Times::Container(presented)) = &self.times {
+            self.decoder.set_tag(presented.borrow().current());
         }
         self.decoder.push(unit, sink)
     }

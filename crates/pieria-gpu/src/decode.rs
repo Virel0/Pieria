@@ -208,6 +208,10 @@ pub enum Step<J = Job> {
         slot: u8,
         /// Its `PicOrderCnt()`.
         order: i32,
+        /// The tag the caller gave the unit the picture came from (`set_tag` on the stream):
+        /// for H.264 and H.265, the unit holding the picture's first slice; for AV1, the
+        /// temporal unit that shows it. `None` where no tag was given.
+        tag: Option<u64>,
     },
 }
 

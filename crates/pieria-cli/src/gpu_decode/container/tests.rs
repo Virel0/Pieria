@@ -11,6 +11,7 @@ use super::*;
 use crate::testing::{Built, Saved, VideoTrack, crates, saved, write};
 
 mod burn;
+mod drops;
 mod gpu;
 
 fn file(name: &str) -> OsString {
@@ -203,59 +204,80 @@ pub(super) fn frames(name: &OsString) -> (Vec<u8>, Vec<Stored>) {
     (mkv.tracks[0].codec_private.clone(), out)
 }
 
-/// How many pictures `steps` put out.
-fn outputs<J>(steps: &[Step<J>]) -> usize {
+/// The tags of the pictures `steps` put out.
+fn tags<J>(steps: &[Step<J>]) -> Vec<Option<u64>> {
     steps
         .iter()
-        .filter(|s| matches!(s, Step::Output { .. }))
-        .count()
+        .filter_map(|s| match s {
+            Step::Output { tag, .. } => Some(*tag),
+            _ => None,
+        })
+        .collect()
 }
 
-/// Hands every unit `next` reads to `$stream`, a `pieria-gpu` stream reader, then ends the
-/// stream where it has an end, calling `$out` with the pictures each step puts out.
+/// Hands every unit `next` reads to `$stream`, a `pieria-gpu` stream reader, each tagged with
+/// the number of its frame as `$presented` gives it, as `gpu-decode` tags them, then ends the
+/// stream where it has an end, calling `$out` with the tags of the pictures each step puts out.
 macro_rules! drive {
-    ($stream:expr, $next:expr, $out:expr $(, $finish:ident)?) => {{
+    ($stream:expr, $next:expr, $presented:expr, $out:expr $(, $finish:ident)?) => {{
         let (mut stream, mut steps) = ($stream, Vec::new());
         while let Some(unit) = $next().unwrap() {
+            stream.set_tag($presented.borrow().current());
             stream.push(&unit, &mut steps).unwrap();
-            $out(outputs(&steps));
+            $out(tags(&steps));
             steps.clear();
         }
         $(
             stream.$finish(&mut steps);
-            $out(outputs(&steps));
+            $out(tags(&steps));
         )?
     }};
 }
 
 /// The times, in nanoseconds, of the pictures a decoder of `name`'s first video stream puts
-/// out, asked for as each comes out, as burning in asks; then whether any frame read was left
-/// with no picture.
-pub(super) fn output_times(name: &OsString) -> (Vec<i64>, bool) {
+/// out, asked for as each comes out, as burning in asks; then how many frames read gave no
+/// picture.
+pub(super) fn output_times(name: &OsString) -> (Vec<i64>, usize) {
+    try_output_times(name).unwrap()
+}
+
+/// As [`output_times`], or the first picture whose time is refused.
+pub(super) fn try_output_times(name: &OsString) -> Result<(Vec<i64>, usize), DecodeError> {
     let limits = Limits::default();
     let chosen = choose(name, None, &limits).unwrap().unwrap();
     read(name, &chosen, &limits, true, |next, presented| {
         let presented = presented.unwrap();
         let mut times = Vec::new();
-        let mut out = |outputs: usize| {
-            for _ in 0..outputs {
-                let index = times.len() as u64;
-                times.push(presented.borrow_mut().of(index).unwrap());
+        let mut refused = None;
+        let mut out = |tags: Vec<Option<u64>>| {
+            for tag in tags {
+                match presented.borrow_mut().of(tag) {
+                    Ok(t) => times.push(t),
+                    Err(e) => refused = refused.take().or(Some(e)),
+                }
             }
         };
+        let p = &presented;
         match chosen.codec {
-            Codec::H264 => drive!(pieria_gpu::decode::Stream::new(&limits), next, out, finish),
+            Codec::H264 => drive!(
+                pieria_gpu::decode::Stream::new(&limits),
+                next,
+                p,
+                out,
+                finish
+            ),
             Codec::H265 => drive!(
                 pieria_gpu::decode::hevc::Stream::new(&limits),
                 next,
+                p,
                 out,
                 finish
             ),
             // AV1's stream reader puts each frame out as it reads it, and has no end.
-            Codec::Av1 => drive!(pieria_gpu::decode::av1::Stream::new(&limits), next, out),
+            Codec::Av1 => drive!(pieria_gpu::decode::av1::Stream::new(&limits), next, p, out),
         }
-        let left = !presented.borrow().waiting.is_empty();
-        (times, left)
+        let unshown = presented.borrow().frames.iter().filter(|f| !f.1).count();
+        refused.map_or(Ok((times, unshown)), Err)
     })
     .unwrap()
 }
@@ -273,11 +295,11 @@ fn spaced(times: &[i64], step: f64, within: f64) -> bool {
 #[test]
 fn times_pictures_by_the_files_timestamps_as_they_come_out() {
     for (name, _, codec, crc) in pairs() {
-        let (times, left) = output_times(&name);
+        let (times, unshown) = output_times(&name);
         // As many pictures as ffmpeg's decoder put out, each frame read put out, in
         // presentation order from 0.
         assert_eq!(times.len(), crcs(&crc).len(), "{name:?}");
-        assert!(!left, "{name:?}");
+        assert_eq!(unshown, 0, "{name:?}");
         let step = match codec {
             Codec::Av1 => 40_000_000.0,
             _ => 1e9 / 24.0,
@@ -296,9 +318,9 @@ fn times_pictures_by_the_files_timestamps_not_the_streams_frame_rate() {
         .map(|(at, data, _)| (2_000 + 2 * at, data))
         .collect();
     let slow = with_video("V_MPEGH/ISO/HEVC", private, slow);
-    let (times, left) = output_times(&slow);
+    let (times, unshown) = output_times(&slow);
     assert_eq!(times.len(), 24);
-    assert!(!left);
+    assert_eq!(unshown, 0);
     assert!(spaced(&times, 2e9 / 24.0, 1_000_000.0), "{times:?}");
 }
 
@@ -317,31 +339,40 @@ fn times_a_cut_stream_from_its_first_picture_put_out() {
     assert_eq!(leading, 3);
     let cut_len = cut.len();
     let cut = with_video("V_MPEGH/ISO/HEVC", private, cut);
-    let (times, left) = output_times(&cut);
+    let (times, unshown) = output_times(&cut);
     assert_eq!(times.len(), cut_len - leading);
-    assert!(!left, "the RASL pictures' times aren't kept");
+    assert_eq!(unshown, leading, "the RASL pictures make none");
     assert!(spaced(&times, 1e9 / 24.0, 1_000_000.0), "{times:?}");
 }
 
 #[test]
-fn holds_a_bounded_number_of_times_waiting() {
+fn times_each_picture_by_the_frame_it_came_from() {
     let mut presented = Presented::new((1, 1_000));
-    for pts in 0..MOST_WAITING as i64 + 10 {
-        presented.read(pts);
+    for pts in 0..MOST_HELD as i64 + 10 {
+        assert_eq!(presented.read(pts), pts as u64);
     }
-    assert_eq!(presented.waiting.len(), MOST_WAITING);
-    // The earliest ten were taken as pictures left out: the first put out is 10.
-    assert_eq!(presented.of(0).unwrap(), 0);
-    assert_eq!(presented.first, Some(10));
-    assert_eq!(presented.of(0).unwrap(), 0, "asked again, the same");
-    assert_eq!(presented.of(1).unwrap(), 1_000_000);
-    let mut empty = Presented::new((1, 1_000));
-    assert!(empty.of(0).is_err());
-    // A time before the first picture's is held at 0.
-    empty.read(5);
-    assert_eq!(empty.of(0).unwrap(), 0);
-    empty.read(3);
-    assert_eq!(empty.of(1).unwrap(), 0);
+    assert_eq!(presented.current(), Some(MOST_HELD as u64 + 9));
+    assert_eq!(presented.frames.len(), MOST_HELD);
+    // The first ten frames' times are no longer held.
+    assert!(presented.of(Some(9)).is_err());
+    assert_eq!(
+        presented.of(Some(12)).unwrap(),
+        0,
+        "the first picture is time zero"
+    );
+    assert_eq!(presented.of(Some(15)).unwrap(), 3_000_000);
+    assert_eq!(presented.of(None).unwrap(), 3_000_000, "no frame: held");
+    assert_eq!(
+        presented.of(Some(10)).unwrap(),
+        0,
+        "before the first: held at 0"
+    );
+    assert_eq!(presented.of(Some(14)).unwrap(), 2_000_000);
+    assert!(
+        presented.of(Some(14)).is_err(),
+        "a second picture of one frame"
+    );
+    assert!(presented.of(Some(5_000)).is_err(), "a frame not read");
 }
 
 #[test]
@@ -427,4 +458,25 @@ fn takes_the_video_stream_option_without_subtitles_for_a_file_only() {
         failure.message
     );
     assert!(!out.exists(), "refused before any output");
+}
+
+#[test]
+fn reads_nal_units_after_two_byte_lengths() {
+    // The H.264 file's frames with each length rewritten in two bytes, the record saying so.
+    let name = file("h264-pyramid-176x144.mkv");
+    let (mut private, stored) = frames(&name);
+    private[4] = (private[4] & !0x03) | 0x01;
+    let short = stored
+        .into_iter()
+        .map(|(t, data, _)| {
+            let mut out = Vec::new();
+            for unit in pieria_headers::nal::length_prefixed(&data, 4).unwrap() {
+                out.extend(u16::try_from(unit.len()).unwrap().to_be_bytes());
+                out.extend(unit);
+            }
+            (t, out)
+        })
+        .collect();
+    let short = with_video("V_MPEG4/ISO/AVC", private, short);
+    assert_eq!(units(&short), units(&name));
 }

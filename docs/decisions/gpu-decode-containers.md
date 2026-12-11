@@ -18,8 +18,11 @@ any other input is read as an elementary stream, as before.
   own, then each frame, which Matroska and MP4 store as a temporal unit without its delimiter
   (the AV1 Codec ISO Media File Format Binding and the Matroska codec mapping). A unit of
   configuration OBUs alone holds no frame, so an OBU there without a size field can't take in
-  the frame after it. A missing or unreadable H.264 or H.265 record, a frame whose lengths run
-  past its end, and video other than H.264, H.265 and AV1 are refused.
+  the frame after it. Units of no bytes in a record are left out. Refused: a missing or
+  unreadable H.264 or H.265 record, a frame whose lengths run past its end, video other than
+  H.264, H.265 and AV1, an MP4 track with more than one sample description (its samples don't
+  say which they're coded under), and Matroska video frames laced into one block (they'd share
+  its timestamp).
 - **Dolby Vision:** the base layer is decoded alone as the plain HEVC (or H.264, or AV1) it is.
   HEVC units of the types Dolby gives its RPUs (62) and enhancement layer (63), unspecified in
   H.265's table 7-1, are left out, as `pieria remux --dolby-vision-81` leaves out the
@@ -27,31 +30,40 @@ any other input is read as an elementary stream, as before.
   ID (0) other than profile 7's, is refused (status 4): such a base layer isn't meant to be
   shown without Dolby Vision's processing.
 - **Picture times** for burning subtitles in come from the file's timestamps, not the stream's
-  frame rate: Matroska's block timestamps, MP4's presentation times before the edit list. The
-  decoder puts pictures out in presentation order, so each picture takes the earliest
-  presentation time among the frames read whose pictures haven't come out, less the first
-  picture's: time zero is the first picture put out, as `burn-in-from-matroska.md` defines it
-  for a track of the same file. Of HEVC, frames a decoder doesn't put out (RASL pictures of an
-  IRAP picture that starts the stream, pictures before the first IRAP picture) are passed over by
-  the same rule as the decoder's picture buffer (`pieria_headers::hevc::Skipping`). At most
-  1,024 frames wait for their pictures; past that, the earliest is taken as one the decoder left
-  out. `--subtitle-offset` is added to these times as to any. Times are kept only when
-  subtitles are burned in.
+  frame rate: Matroska's block timestamps, MP4's presentation times before the edit list. Edit
+  lists, a leading empty edit included, are passed over: time zero is the first picture put out,
+  as `burn-in-from-matroska.md` defines it for a track of the same file. Each frame read is
+  numbered, and the decoder is told the number of the frame whose units it's given (`set_tag` on
+  `pieria-gpu`'s stream readers and Vulkan Video decoders). A picture reports the number of the
+  frame holding its first slice (for AV1, of the temporal unit that shows it) when put out
+  (`Step::Output::tag`, `Overlays::tagged_bitmaps`), and takes that frame's presentation time,
+  less the first picture's. A frame the decoder makes no picture of (one it can't read, a RASL
+  picture it leaves out, a picture with `pic_output_flag` 0, pictures emptied from its buffer at
+  a new sequence) leaves the other pictures' times as they are. A second picture from one frame
+  is refused (status 4), as it would share the frame's time; so is a picture of a frame read
+  more than 1,024 frames before the last. `--subtitle-offset` is added to these times as to any.
+  Times are kept only when subtitles are burned in. H.264 stored a field per frame isn't timed:
+  the GPU path refuses field pictures before any are decoded.
 - **Reading is streaming:** frames are read on a thread of their own, eight frames or 1 MiB a
   batch with two batches waiting (`pieria_core::pipeline::read_ahead`), each frame within
-  `Limits`' allocation, as `pieria remux` reads them. Nothing reads the whole file.
+  `Limits`' allocation, as `pieria remux` reads them. Nothing reads the whole file. A batch ends
+  at the frame that takes it to 1 MiB, so it holds less than 1 MiB plus one frame; at most four
+  are held at once (two waiting, one being filled, one being handed on), besides one frame being
+  read and one frame's units copied out of the last: under 4 MiB plus six frames, about 390 MiB
+  at the default 64 MiB a frame, and a few MiB for real video. The times held are 16 bytes a
+  frame, for at most 1,024 frames.
 
-Not covered: audio, starting part-way (`-ss`), HLS output, H.264 field pairs stored as one
-field a frame (each frame is taken as one picture), and AVI files (read as elementary streams,
-as before).
+Not covered: audio, starting part-way (`-ss`), HLS output, and AVI files (read as elementary
+streams, as before).
 
 Why: Melete hands ffmpeg the media file, not an elementary stream, so taking a file is what lets
 `gpu-decode` stand in for ffmpeg's decode. The remux path already reads frames from both
 containers within `Limits`, so the elementary stream is built beside it rather than by a second
 reader. Times from the file are what the file says the pictures are; a stream's VUI frame rate
-may be missing, or wrong for variable frame rate video. Taking the earliest waiting time works
-for any reordering a conforming decoder does, since it puts a picture out only once every
-picture shown before it is out. Dolby Vision profile 8 and 7 base layers are HDR10, SDR or HLG
+may be missing, or wrong for variable frame rate video. Tying each picture to the frame it came
+from, rather than counting frames and pictures side by side, keeps every later time right when a
+decoder makes no picture of a frame, for whatever reason the decoder has, without the reader
+repeating the decoder's rules. Dolby Vision profile 8 and 7 base layers are HDR10, SDR or HLG
 video on their own; profile 5's is coded in Dolby's own colour space and would come out with
 wrong colours.
 

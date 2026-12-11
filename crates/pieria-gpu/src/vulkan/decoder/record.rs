@@ -253,7 +253,7 @@ impl Session {
     pub(super) fn output(
         &mut self,
         slot: u8,
-        order: i32,
+        (order, tag): (i32, Option<u64>),
         sink: &mut Sink<'_>,
         overlays: Option<&mut dyn Overlays>,
     ) -> Result<(), DecodeError> {
@@ -272,7 +272,7 @@ impl Session {
             Some(_) => Some(self.prepare_processed(slot, r)?),
             None => None,
         };
-        let staged = self.prepare_burn(r, overlays)?;
+        let staged = self.prepare_burn(r, tag, overlays)?;
         let (index, buffer) = self.begin_commands(false)?;
         let [_, _, width, height] = format.crop;
         let (size, bytes, query) = match job {

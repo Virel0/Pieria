@@ -280,13 +280,21 @@ pub(crate) enum Timing {
     Rate((u64, u64)),
     /// IVF's timestamps.
     Stamps(Rc<RefCell<Stamps>>),
-    /// A Matroska or MP4 file's timestamps, from the first picture's.
+    /// A Matroska or MP4 file's timestamps, from the first picture's: each picture's is that
+    /// of the frame it came from, by the tag the decoder reports.
     Presented(Rc<RefCell<Presented>>),
 }
 
 impl Timing {
-    /// The time of picture `index`, in nanoseconds.
+    /// The time of picture `index`, in nanoseconds, whatever frame it came from: what the
+    /// tests ask; the decoders give each picture's frame ([`Timing::of_tagged`]).
+    #[cfg(test)]
     fn of(&self, index: u64) -> Result<i64, DecodeError> {
+        self.of_tagged(index, None)
+    }
+
+    /// The time of picture `index`, of the frame tagged `tag`, in nanoseconds.
+    fn of_tagged(&self, index: u64, tag: Option<u64>) -> Result<i64, DecodeError> {
         match self {
             Self::Rate(frame) => Ok(time(index, *frame)),
             Self::Stamps(stamps) => {
@@ -300,7 +308,7 @@ impl Timing {
                 let (num, den) = stamps.tick;
                 Ok(time(pts, (num, den)))
             }
-            Self::Presented(presented) => presented.borrow_mut().of(index),
+            Self::Presented(presented) => presented.borrow_mut().of(tag),
         }
     }
 }
@@ -368,7 +376,16 @@ pub(crate) fn renderer_limits([width, height]: [u32; 2]) -> Limits {
 
 impl Overlays for Burner {
     fn bitmaps(&mut self, index: u64, size: [u32; 2]) -> Result<Vec<Bitmap>, DecodeError> {
-        let time = shifted(self.timing.of(index)?, self.script.offset_ns);
+        self.tagged_bitmaps(index, None, size)
+    }
+
+    fn tagged_bitmaps(
+        &mut self,
+        index: u64,
+        tag: Option<u64>,
+        size: [u32; 2],
+    ) -> Result<Vec<Bitmap>, DecodeError> {
+        let time = shifted(self.timing.of_tagged(index, tag)?, self.script.offset_ns);
         let (Drawing::Text(made), Kind::Text(subtitles)) = (&mut self.drawing, &self.script.kind)
         else {
             return match &mut self.drawing {

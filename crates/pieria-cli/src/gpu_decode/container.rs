@@ -4,15 +4,14 @@
 //! on a thread of its own a frame at a time while the decoder works.
 //!
 //! Each picture's time, for burning subtitles in, comes from the file's timestamps
-//! ([`Presented`]): the pictures come out in presentation order, so each takes the earliest
-//! presentation time among the frames read whose pictures haven't come out yet, less the first
-//! picture's. Of HEVC, frames a decoder doesn't put out (the RASL pictures of an IRAP picture
-//! that starts the stream, and pictures before the first IRAP picture) are passed over, as the
-//! decoder's own picture buffer passes over them ([`put_out`]).
+//! ([`Presented`]): each frame read is numbered, the decoder is told the number of the frame
+//! whose units it's given (`set_tag`), and each picture it puts out reports the number of the
+//! frame it came from, whose presentation time it takes, less the first picture's. A frame the
+//! decoder makes no picture of (one it can't read, a RASL picture it leaves out, one not to be
+//! put out) leaves the times of the others as they are.
 
 use std::cell::RefCell;
-use std::cmp::Reverse;
-use std::collections::{BinaryHeap, VecDeque};
+use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::io::Read;
 use std::ops::ControlFlow;
@@ -21,7 +20,6 @@ use std::rc::Rc;
 use pieria_core::Limits;
 use pieria_core::pipeline::{self, Batch};
 use pieria_gpu::decode::{Codec, DecodeError};
-use pieria_headers::hevc::{Skipping, nal_header};
 use pieria_probe::{Container, Details, Stream};
 use pieria_remux::{Elementary, VideoFrame, each_video_frame};
 
@@ -32,9 +30,9 @@ use crate::{Failure, failure, open};
 const BATCH_FRAMES: usize = 8;
 const BATCH_BYTES: usize = 1 << 20;
 
-/// The most frames read whose pictures haven't come out: past it, the earliest is taken as a
-/// picture the decoder left out. Decoders hold back at most 16 pictures to reorder them.
-const MOST_WAITING: usize = 1024;
+/// The most frames whose times are held for their pictures: decoders hold back at most 16
+/// pictures to reorder them, and a few more on their way out.
+const MOST_HELD: usize = 1024;
 
 /// The video stream of a file that holds one, as chosen.
 #[derive(Debug, Clone, PartialEq)]
@@ -124,66 +122,75 @@ fn decoded(codec: &pieria_probe::Codec) -> Option<Codec> {
 pub(crate) struct Presented {
     /// The seconds of one tick of the timestamps, as a fraction.
     tick: (u64, u64),
-    /// Presentation times of the frames read whose pictures haven't come out yet.
-    waiting: BinaryHeap<Reverse<i64>>,
+    /// The presentation times of the last frames read, oldest first, the first of them
+    /// numbered `base`, and whether a picture came out of each.
+    frames: VecDeque<(i64, bool)>,
+    base: u64,
+    /// The number of the frame whose units are being handed on.
+    current: Option<u64>,
     /// The first picture's presentation time.
     first: Option<i64>,
-    /// The last picture timed, and its time in nanoseconds.
-    last: Option<(u64, i64)>,
+    /// The last picture's time, in nanoseconds.
+    last: i64,
 }
 
 impl Presented {
     pub(crate) fn new(tick: (u64, u64)) -> Self {
         Self {
             tick,
-            waiting: BinaryHeap::new(),
+            frames: VecDeque::new(),
+            base: 0,
+            current: None,
             first: None,
-            last: None,
+            last: 0,
         }
     }
 
-    /// Notes a frame read whose picture will come out, shown at `pts`.
-    pub(crate) fn read(&mut self, pts: i64) {
-        if self.waiting.len() >= MOST_WAITING {
-            self.waiting.pop();
+    /// Notes a frame read, shown at `pts`, whose units are handed on next; gives its number.
+    pub(crate) fn read(&mut self, pts: i64) -> u64 {
+        let tag = self.base.saturating_add(self.frames.len() as u64);
+        self.frames.push_back((pts, false));
+        if self.frames.len() > MOST_HELD {
+            self.frames.pop_front();
+            self.base = self.base.saturating_add(1);
         }
-        self.waiting.push(Reverse(pts));
+        self.current = Some(tag);
+        tag
     }
 
-    /// The time of the picture put out `index`-th, in nanoseconds from the first's: the
-    /// earliest presentation time waiting. A picture before the first is held at 0.
-    pub(crate) fn of(&mut self, index: u64) -> Result<i64, DecodeError> {
-        if let Some((last, at)) = self.last
-            && last == index
-        {
-            return Ok(at);
+    /// The number of the frame whose units are being handed on, if one is.
+    pub(crate) fn current(&self) -> Option<u64> {
+        self.current
+    }
+
+    /// The time, in nanoseconds from the first picture's, of a picture of the frame numbered
+    /// `tag`: its presentation time. A picture of no frame read (a frame a decoder inferred)
+    /// is held at the last picture's time, and one shown before the first at 0. Refused: a
+    /// second picture of one frame, and a picture of a frame read more than [`MOST_HELD`]
+    /// frames before the last.
+    pub(crate) fn of(&mut self, tag: Option<u64>) -> Result<i64, DecodeError> {
+        let Some(tag) = tag else {
+            return Ok(self.last);
+        };
+        let held = usize::try_from(tag.wrapping_sub(self.base))
+            .ok()
+            .filter(|_| tag >= self.base)
+            .and_then(|i| self.frames.get_mut(i));
+        let Some((pts, shown)) = held else {
+            return Err(DecodeError::Unsupported(
+                "a picture of a frame read too long before it".to_owned(),
+            ));
+        };
+        if std::mem::replace(shown, true) {
+            return Err(DecodeError::Unsupported(
+                "a frame holding more than one picture".to_owned(),
+            ));
         }
-        let Reverse(pts) = self.waiting.pop().ok_or_else(|| {
-            DecodeError::Unsupported("a picture with no frame read for it".to_owned())
-        })?;
-        let first = *self.first.get_or_insert(pts);
+        let first = *self.first.get_or_insert(*pts);
         let ticks = u64::try_from(pts.saturating_sub(first)).unwrap_or(0);
-        let at = time(ticks, self.tick);
-        self.last = Some((index, at));
-        Ok(at)
+        self.last = time(ticks, self.tick);
+        Ok(self.last)
     }
-}
-
-/// Whether a decoder puts out the HEVC picture of a frame of `units`: it holds a slice of the
-/// base layer, and `skipping` doesn't skip it, as a decoder's picture buffer decides.
-pub(crate) fn put_out(units: &[&[u8]], skipping: &mut Skipping) -> bool {
-    let slice = units
-        .iter()
-        .filter_map(|u| nal_header(u).ok())
-        .find(|h| h.is_slice() && h.nuh_layer_id == 0);
-    let Some(header) = slice else {
-        return false;
-    };
-    let shown = !skipping.skips(header);
-    if shown {
-        skipping.begun();
-    }
-    shown
 }
 
 /// Reads the next unit for the decoder.
@@ -230,7 +237,6 @@ pub(crate) fn read<R>(
             elementary: &elementary,
             pending: elementary.config().iter().cloned().collect(),
             presented: presented.clone(),
-            skipping: Skipping::new(),
         };
         let mut next = || units.next(frames);
         decode(&mut next, presented)
@@ -244,7 +250,6 @@ struct Units<'e> {
     /// Units of the frame being handed on.
     pending: VecDeque<Vec<u8>>,
     presented: Option<Rc<RefCell<Presented>>>,
-    skipping: Skipping,
 }
 
 impl Units<'_> {
@@ -262,14 +267,19 @@ impl Units<'_> {
                 return Ok(None);
             };
             let frame = frame.map_err(failure)?;
-            let units = self.elementary.units(&frame.data).map_err(failure)?;
-            if let Some(presented) = &self.presented
-                && (!self.elementary.is_hevc() || put_out(&units, &mut self.skipping))
-            {
+            if let Some(presented) = &self.presented {
                 presented.borrow_mut().read(frame.pts);
             }
-            self.pending.extend(units.into_iter().map(<[u8]>::to_vec));
-            frames.give(frame.data);
+            let units = self.elementary.units(&frame.data).map_err(failure)?;
+            if let [unit] = units.as_slice()
+                && unit.len() == frame.data.len()
+            {
+                // A frame that is one unit (AV1's) is handed on as read.
+                self.pending.push_back(frame.data);
+            } else {
+                self.pending.extend(units.iter().map(|u| u.to_vec()));
+                frames.give(frame.data);
+            }
         }
     }
 }
