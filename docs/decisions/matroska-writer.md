@@ -20,9 +20,8 @@ date. Offline copies are MP4 and take nothing from it. The file is laid out so:
 - A frame goes in a SimpleBlock, or in a BlockGroup when it has a duration or discard padding.
   A BlockGroup that isn't a keyframe references the track's block before it, or, where there
   is none or it has the same time, gives 0, which RFC 9559 reserves for a block that can't be
-  decoded alone but whose reference isn't known. Frames laced
-  together stay laced, with fixed-size lacing when their sizes are equal and EBML lacing
-  otherwise.
+  decoded alone but whose reference isn't known. Frames laced together stay laced, with
+  fixed-size lacing when their sizes are equal and EBML lacing otherwise.
 - Cues go after the clusters, sorted by time. Each points at its cluster and its block within
   it. Every video keyframe is cued, and every subtitle block with its duration. In a cluster
   with no video keyframe, as in a song with a cover picture or a long group of pictures, each
@@ -40,10 +39,15 @@ date. Offline copies are MP4 and take nothing from it. The file is laid out so:
 - The duration is the one given, as `copy` gives the source's. Otherwise it's where the last
   frame ends: each lasts its block's duration, else its track's default duration, else the gap
   since its track's block before.
-- Nothing random or extra: no CRC-32 elements, no segment UUID, a track without a UID gets its
-  number. The same frames and description give the same bytes.
+- Nothing random or extra: no CRC-32 elements, no segment UUID. A track without a UID, or with
+  one an earlier track has, gets the first number from its track number up that no track's
+  UID is, so every UID differs and tags still name the track whose UID they give. The same
+  frames and description give the same bytes.
 - Frames are written as given. A track that says its frames are compressed or encrypted in the
-  file is refused; `copy` writes the reader's restored frames as uncompressed tracks.
+  file is refused. `copy` writes the reader's restored frames and codec private data as
+  uncompressed tracks, and refuses a file with a track the reader doesn't fully restore:
+  encrypted, compressed twice, or compressed with bzip2 or LZO, or with header stripping on its
+  codec private data.
 
 Left out, as the reader doesn't keep them: HDR mastering metadata and chroma siting in a track's
 colour, stereo modes, data blocks carry beside a frame (BlockMore), tag target type names,
@@ -52,13 +56,17 @@ writes HLS segments into a folder from chosen keyframes, and a whole file needs 
 which the plan doesn't lay out yet; the compression job also needs the HEVC encoder's pipeline.
 
 Why: The plan recorded the owner's choice (2026-12-10) of an own writer, since `pieria-mkv`
-already reads EBML and its types describe a file whole. A cluster per video keyframe makes the video of
-every cluster start where decoding can, and the five-second bound and the audio cues keep
-files with little or no video seekable. Cues and sizes come at the end because they're known only then: keeping room at
-the front would mean guessing their size, and players find the cues through the seek head. The
-sizes being patched rather than buffered keeps memory flat whatever a cluster holds. Every
-packet of 94 Matroska test files and 13 local samples came out the same in ffmpeg's `framemd5`
-as in the source, with the same messages from ffmpeg, and the copy took less time and memory
-than `ffmpeg -c copy -f matroska` on every file timed.
+already reads EBML and its types describe a file whole. A cluster per video keyframe makes the
+video of every cluster start where decoding can, and the five-second bound and the audio cues
+keep files with little or no video seekable. Cues and sizes come at the end because they're
+known only then: keeping room at the front would mean guessing their size, and players find the
+cues through the seek head. The sizes being patched rather than buffered keeps memory flat
+whatever a cluster holds. Every packet of 94 Matroska test files and 13 local samples came out
+the same in ffmpeg's `framemd5` as in the source, with the same messages from ffmpeg, and the
+copy took less time and memory than `ffmpeg -c copy -f matroska` on every file timed.
+
+Decided 2026-12-11, after review: attachments and cues have their sizes from the start, as RFC
+9559 allows an unknown size only for a segment or a cluster; a ReferenceBlock with no known
+block is 0, as RFC 9559 defines it; the older language element holds only ISO 639-2 codes.
 
 Date: 2026-12-10
