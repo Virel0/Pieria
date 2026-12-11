@@ -41,10 +41,14 @@ pub(crate) fn read<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Ma
         Some(h) => attachments::list(source, &h, limits)?,
         None => Vec::new(),
     };
+    let info_body = read_body(source, &info, limits)?;
+    let (title, date_utc_ns) = info::about(&info_body, info.data_at)?;
     Ok(Matroska {
         doc_type,
         doc_type_version,
-        info: info::parse(&read_body(source, &info, limits)?, info.data_at)?,
+        info: info::parse(&info_body, info.data_at)?,
+        title,
+        date_utc_ns,
         tracks: tracks::parse(&read_body(source, &tracks, limits)?, tracks.data_at, limits)?,
         chapters,
         attachments,
@@ -119,7 +123,12 @@ fn walk<S: Source + ?Sized>(source: &S, segment: &Header, limits: &Limits) -> Re
     while at < end {
         step += 1;
         limits.elements(step, at)?;
-        let header = read_header(source, at)?;
+        let header = match read_header(source, at) {
+            // A segment of unknown size ends where the file does, even inside an element's
+            // header, as in a file whose writing stopped part way.
+            Err(Error::Truncated { .. }) if segment.size.is_none() => break,
+            other => other?,
+        };
         if header.id == ids::CLUSTER {
             found.first_cluster.get_or_insert(at);
             if found.info.is_some() && found.tracks.is_some() {

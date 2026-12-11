@@ -274,3 +274,86 @@ fn refuses_zlib_frames_of_an_encrypted_track() {
     let got = every_frame(&data, &Limits::default());
     assert!(matches!(got, Err(Error::Unsupported { .. })), "{got:?}");
 }
+
+/// A file whose track 1 has `encodings` and `private`, and one block of `frame`.
+fn encoded(encodings: Vec<u8>, private: &[u8], frame: &[u8]) -> Vec<u8> {
+    let track = master(
+        ids::TRACK_ENTRY,
+        &[
+            u(ids::TRACK_NUMBER, 1),
+            u(ids::TRACK_TYPE, 17),
+            text(ids::CODEC_ID, "S_TEXT/ASS"),
+            el(ids::CODEC_PRIVATE, private),
+            encodings,
+        ],
+    );
+    let info = master(ids::INFO, &[u(ids::TIMESTAMP_SCALE, 1_000_000)]);
+    let cluster = master(
+        ids::CLUSTER,
+        &[u(ids::CLUSTER_TIMESTAMP, 0), simple(1, 0, 0x80, frame)],
+    );
+    [
+        ebml_header(),
+        master(
+            ids::SEGMENT,
+            &[info, master(ids::TRACKS, &[track]), cluster],
+        ),
+    ]
+    .concat()
+}
+
+fn copied(data: &[u8]) -> Result<Vec<u8>, crate::WriteError> {
+    let limits = Limits::default();
+    let mkv = read(data, &limits).unwrap();
+    crate::copy(data, &mkv, std::io::Cursor::new(Vec::new()), &limits).map(|c| c.into_inner())
+}
+
+#[test]
+fn frames_compressed_twice_are_refused_rather_than_half_restored() {
+    let twice = master(
+        ids::CONTENT_ENCODING,
+        &[
+            u(ids::CONTENT_ENCODING_SCOPE, 1),
+            master(ids::CONTENT_COMPRESSION, &[u(ids::CONTENT_COMP_ALGO, 0)]),
+        ],
+    );
+    let data = encoded(
+        encodings(0, 1, &[twice]),
+        b"",
+        &stored_zlib(&stored_zlib(b"one")),
+    );
+    let mkv = read(data.as_slice(), &Limits::default()).unwrap();
+    assert!(mkv.tracks[0].chained_compression);
+    let got = every_frame(&data, &Limits::default());
+    assert!(matches!(got, Err(Error::Unsupported { .. })), "{got:?}");
+    assert!(copied(&data).is_err());
+}
+
+#[test]
+fn a_copy_refuses_codec_private_data_it_cant_restore() {
+    let header = b"[Script Info]";
+    // Header stripping, bzip2 and LZO on the codec private data alone: the frames are whole,
+    // the codec private data isn't, so the copy can't store it as plain.
+    for algorithm in [3, 1, 2] {
+        let data = encoded(encodings(algorithm, 2, &[]), &header[4..], b"one");
+        let got = copied(&data);
+        assert!(
+            matches!(
+                got,
+                Err(crate::WriteError::Input(Error::Unsupported { .. }))
+            ),
+            "{algorithm}: {got:?}"
+        );
+    }
+    // Compressed with zlib, it's restored, and the copy stores it plain.
+    let data = encoded(
+        encodings(0, 3, &[]),
+        &stored_zlib(header),
+        &stored_zlib(b"one"),
+    );
+    let copy = copied(&data).unwrap();
+    let mkv = read(copy.as_slice(), &Limits::default()).unwrap();
+    assert_eq!(mkv.tracks[0].codec_private, header);
+    assert_eq!(mkv.tracks[0].compression, None);
+    assert_eq!(every_frame(&copy, &Limits::default()).unwrap()[0].2, b"one");
+}

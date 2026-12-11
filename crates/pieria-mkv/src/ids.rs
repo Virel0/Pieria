@@ -2,6 +2,7 @@
 
 // The EBML header (RFC 8794, section 11.2).
 pub(crate) const EBML: u32 = 0x1A45_DFA3;
+pub(crate) const EBML_VERSION: u32 = 0x4286;
 pub(crate) const EBML_READ_VERSION: u32 = 0x42F7;
 pub(crate) const EBML_MAX_ID_LENGTH: u32 = 0x42F2;
 pub(crate) const EBML_MAX_SIZE_LENGTH: u32 = 0x42F3;
@@ -24,6 +25,10 @@ pub(crate) const TRACKS: u32 = 0x1654_AE6B;
 // Info (section 5.1.2).
 pub(crate) const TIMESTAMP_SCALE: u32 = 0x2A_D7B1;
 pub(crate) const DURATION: u32 = 0x4489;
+pub(crate) const TITLE: u32 = 0x7BA9;
+pub(crate) const DATE_UTC: u32 = 0x4461;
+pub(crate) const MUXING_APP: u32 = 0x4D80;
+pub(crate) const WRITING_APP: u32 = 0x5741;
 
 // A track (section 5.1.4.1).
 pub(crate) const TRACK_ENTRY: u32 = 0xAE;
@@ -105,6 +110,7 @@ pub(crate) const CUE_TRACK_POSITIONS: u32 = 0xB7;
 pub(crate) const CUE_TRACK: u32 = 0xF7;
 pub(crate) const CUE_CLUSTER_POSITION: u32 = 0xF1;
 pub(crate) const CUE_RELATIVE_POSITION: u32 = 0xF0;
+pub(crate) const CUE_DURATION: u32 = 0xB2;
 
 // Attachments (section 5.1.6).
 pub(crate) const ATTACHED_FILE: u32 = 0x61A7;

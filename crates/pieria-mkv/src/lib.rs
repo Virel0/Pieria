@@ -1,12 +1,17 @@
-//! Reading Matroska and WebM files, written from RFC 9559 (Matroska) and RFC 8794 (EBML).
+//! Reading Matroska and WebM files and writing Matroska, from RFC 9559 (Matroska) and RFC 8794
+//! (EBML).
 //!
 //! [`read`] finds a file's segment and reads what describes it: its document type, timing,
-//! tracks, chapters, tags, and the list of attached files. Only the elements that hold those are
+//! title, tracks, chapters, tags, and the list of attached files. Only the elements that hold those are
 //! read whole, within the [`Limits`]; everything else, the clusters of audio and video above
 //! all, is stepped over by its size. The cues ([`read_cues`]) and an attachment's bytes
 //! ([`read_attachment`]) are read only when asked for, and so are the clusters' frames: the
 //! first few of chosen tracks ([`first_frames`]), or every keyframe's timestamp for a file
 //! without cues ([`keyframe_timestamps`]).
+//!
+//! [`Writer`] writes Matroska files: what describes the file, then its frames in storage order,
+//! as `docs/decisions/matroska-writer.md` lays them out; [`copy`] copies a file whole through
+//! it.
 
 #![forbid(unsafe_code)]
 
@@ -24,6 +29,7 @@ mod media;
 mod segment;
 mod tags;
 mod tracks;
+mod write;
 
 pub use attachments::{Attachment, read_attachment};
 pub use blocks::{Frame, Lace, first_frames, keyframe_timestamps};
@@ -36,6 +42,7 @@ pub use media::{Audio, Colour, Interlacing, Video};
 use pieria_core::{Error, Limits, Source};
 pub use tags::{SimpleTag, Tag, TagValue};
 pub use tracks::{BlockAddition, Compression, Track, TrackKind};
+pub use write::{AttachedFile, Contents, WriteError, Writer, copy};
 
 /// What a Matroska or WebM file holds, as far as Pieria reads it.
 #[derive(Debug, Clone, PartialEq)]
@@ -46,6 +53,10 @@ pub struct Matroska {
     pub doc_type_version: u64,
     /// The segment's timing.
     pub info: Info,
+    /// The segment's title, if it has one.
+    pub title: Option<String>,
+    /// When the segment was made, in nanoseconds from 2001-01-01T00:00:00 UTC, if it says.
+    pub date_utc_ns: Option<i64>,
     /// The tracks, in the order the file lists them.
     pub tracks: Vec<Track>,
     /// The chapter editions; empty if the file has no chapters.

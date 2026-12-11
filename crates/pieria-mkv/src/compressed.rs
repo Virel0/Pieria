@@ -18,7 +18,7 @@ pub(crate) enum Restore<'a> {
 /// How to restore `t`'s frames; None when they can't be: compressed some other way, or
 /// encrypted.
 pub(crate) fn restore(t: &Track) -> Option<Restore<'_>> {
-    if t.encrypted {
+    if t.encrypted || t.chained_compression {
         return None;
     }
     match &t.compression {
@@ -52,10 +52,22 @@ pub(crate) fn codec_private(t: &mut Track, at: u64, limits: &Limits) -> Result<(
         .compression
         .as_ref()
         .is_some_and(|c| c.algorithm == 0 && c.scope & 2 != 0);
-    if zlib_private && !t.encrypted && !t.codec_private.is_empty() {
+    if zlib_private && !t.encrypted && !t.chained_compression && !t.codec_private.is_empty() {
         t.codec_private = zlib(&t.codec_private, at, limits)?;
     }
     Ok(())
+}
+
+/// Whether the reader gives `t`'s frames and codec private data as its codec expects them, so
+/// they can be stored again uncompressed: nothing encrypted or compressed twice, frames the
+/// frame readers restore, and codec private data that's empty, untouched by the compression,
+/// or compressed with zlib, the one algorithm [`codec_private`] undoes.
+pub(crate) fn restored(t: &Track) -> bool {
+    let Some(c) = &t.compression else {
+        return !t.encrypted && !t.chained_compression;
+    };
+    let private = c.scope & 2 == 0 || c.algorithm == 0 || t.codec_private.is_empty();
+    restore(t).is_some() && private && c.scope & !3 == 0
 }
 
 /// The zlib stream `data`, which starts at byte `at` of the file, decompressed, with errors

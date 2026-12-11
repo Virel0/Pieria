@@ -204,3 +204,45 @@ fn finds_cues_and_tags_written_after_the_clusters_through_the_seek_head() {
     let at_cue = read_header(file.as_slice(), points[0].cluster_at).unwrap();
     assert_eq!(at_cue.id, ids::CLUSTER, "the cue points at the cluster");
 }
+
+#[test]
+fn a_title_or_date_that_isnt_valid_is_dropped_and_the_file_still_reads() {
+    let file = |title: &[u8], date: &[u8]| {
+        let info = master(
+            ids::INFO,
+            &[
+                u(ids::TIMESTAMP_SCALE, 1_000_000),
+                el(ids::TITLE, title),
+                el(ids::DATE_UTC, date),
+            ],
+        );
+        let cluster = el(0x1F43_B675, &[0xE7, 0x81, 0x00]);
+        [
+            ebml_header("matroska"),
+            master(ids::SEGMENT, &[info, tracks(), cluster]),
+        ]
+        .concat()
+    };
+    let good = file("Café".as_bytes(), &(-1i64).to_be_bytes());
+    let mkv = read(good.as_slice(), &Limits::default()).unwrap();
+    assert_eq!(
+        (mkv.title.as_deref(), mkv.date_utc_ns),
+        (Some("Café"), Some(-1))
+    );
+    // A Latin-1 title, as older muxers wrote, and a nine-byte date.
+    let bad = file(b"Caf\xE9", &[0; 9]);
+    let mkv = read(bad.as_slice(), &Limits::default()).unwrap();
+    assert_eq!((mkv.title, mkv.date_utc_ns), (None, None));
+    assert_eq!(mkv.tracks.len(), 1);
+}
+
+#[test]
+fn a_segment_of_unknown_size_ends_where_the_file_does() {
+    let mut segment = vec![0x18, 0x53, 0x80, 0x67, 0xFF];
+    segment.extend([info(), tracks()].concat());
+    // Two bytes of an element's header, as a file whose writing stopped there leaves it.
+    segment.extend_from_slice(&[0x61, 0xA7]);
+    let file = [ebml_header("matroska"), segment].concat();
+    let mkv = read(file.as_slice(), &Limits::default()).unwrap();
+    assert_eq!(mkv.tracks.len(), 1);
+}
