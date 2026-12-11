@@ -255,3 +255,24 @@ fn luma_downsampling_takes_any_place() {
         0
     );
 }
+
+/// Samples past the base layer's depth are clamped to its largest value before regression's
+/// downsampling, not after: a 4000 beside 0s counts as 1023.
+#[test]
+fn regression_clamps_luma_before_downsampling_it() {
+    let only_s0 = [[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]];
+    let f = frame(
+        [vec![0, 1023], vec![0, 1023], vec![0, 1023]],
+        [
+            vec![poly(&[0.0, 1.0])],
+            vec![mmr(0.0, &only_s0)],
+            vec![mmr(0.0, &only_s0)],
+        ],
+    );
+    let c = Composer::new(&sequence(10, 12, DENOM), &f).unwrap();
+    let bl = picture([2, 2], |p, x, _| if p == 0 && x == 1 { 4000 } else { 0 });
+    let ipt = compose(&c, &bl, &Limits::default()).unwrap();
+    // (0 + 2 x 0 + 1023 + 2) >> 2 = 256 on both rows; P = 4 x 256.
+    assert_eq!(ipt.planes[1], vec![1024]);
+    assert_eq!(ipt.planes[0], vec![0, 4092, 0, 4092]);
+}

@@ -79,6 +79,11 @@ pub fn compose(composer: &Composer, bl: &Picture, limits: &Limits) -> Result<Pic
             table.get(at).copied().unwrap_or(0)
         })
         .collect();
+    // CCM's samples have BL_bit_depth bits, so it doesn't say whether larger ones are clamped
+    // before or after the downsampling; before keeps one wild sample from moving its
+    // neighbours' averages.
+    let largest = u16::try_from(top).unwrap_or(u16::MAX);
+    let luma: Vec<u16> = bl.planes[0].iter().map(|&s| s.min(largest)).collect();
     let [cw, ch] = bl.chroma_size();
     let mut p = Vec::with_capacity(bl.planes[1].len());
     let mut t = Vec::with_capacity(bl.planes[2].len());
@@ -88,7 +93,7 @@ pub fn compose(composer: &Composer, bl: &Picture, limits: &Limits) -> Result<Pic
             let Some((&cb, &cr)) = chroma.next() else {
                 break;
             };
-            let s0 = luma_at_chroma(&bl.planes[0], bl.size, [i, j]);
+            let s0 = luma_at_chroma(&luma, bl.size, [i, j]);
             let [pv, tv] = composer.chroma([s0, cb, cr]);
             p.push(pv);
             t.push(tv);

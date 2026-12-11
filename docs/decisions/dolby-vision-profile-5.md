@@ -1,8 +1,9 @@
 Decision: Pieria turns Dolby Vision profile 5 into HDR10 only in builds that ask for it: the
 crate `pieria-dolby-vision` does the work behind its Cargo feature `dolby-vision-5`, which is off
-by default. Default builds, `cargo test` and `cargo deny` without the feature, and every build
-for the App Store leave it out; without the feature the crate compiles to nothing and pulls in
-no dependency. The fuzz workspace turns it on so the RPU fuzz target covers it.
+by default. Default builds, `cargo test` without the feature, and every build for the App Store
+leave it out; without the feature the crate compiles to nothing and pulls in no dependency.
+`cargo deny` checks every feature (`deny.toml`), this one included, and it adds no dependency
+from outside the workspace. The fuzz workspace turns it on so the RPU fuzz target covers it.
 
 With the feature, each picture's RPU drives two steps on the processor (the reference a GPU
 pass is checked against):
@@ -30,6 +31,9 @@ What it refuses, and what it chooses where the texts are silent:
   luma (5.3.3.1); coefficients outside 5.3.3's ranges; pieces given by their end points
   (`linear_interp_flag`), for which CCM has no composing process; an RPU before any sequence
   information or display management data, or naming a mapping never sent.
+- Base layer samples above `BL_bit_depth` bits are clamped to its largest value before
+  regression's luma downsampling, not after. CCM is silent, as its samples can't exceed that;
+  clamping first keeps one out-of-range sample from moving its neighbours' averages.
 - A sample at or above the last pivot takes the last piece, clamped to that pivot; CCM's
   pseudo-code gives it an index one past the last piece, where the RPU sends none.
 - An RPU without display management data keeps the last one sent.
