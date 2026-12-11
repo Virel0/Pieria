@@ -152,18 +152,17 @@ impl Params {
             self.read_matrices(&mut r, restart)?;
         }
         if self.has(presence::OUTPUT_SHIFT, &mut r)? {
-            for shift in self
-                .output_shift
-                .iter_mut()
-                .take(restart.max_matrix_channel + 1)
-            {
+            let mut shifts = [0; MAX_CHANNELS];
+            for shift in shifts.iter_mut().take(restart.max_matrix_channel + 1) {
                 let value = sign(r.read_bits(4)?, 4);
                 // Negative shifts were never observed; ffmpeg leaves the samples as they were.
+                // Refused before any shift is kept.
                 *shift = u32::try_from(value).map_err(|_| Error::Unsupported {
                     at: 0,
                     what: "a negative TrueHD output shift",
                 })?;
             }
+            self.output_shift = shifts;
         }
         if self.has(presence::QUANT_STEP, &mut r)? {
             for step in self.quant_step.iter_mut().take(restart.max_channel + 1) {

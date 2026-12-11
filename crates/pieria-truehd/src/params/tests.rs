@@ -49,3 +49,37 @@ fn each_presence_bit_gates_one_field() {
         assert_eq!(out[0], [expected; 8], "{presence:#x}");
     }
 }
+
+#[test]
+fn a_negative_output_shift_changes_no_shift() {
+    use crate::params::{Params, States};
+    use crate::restart::Restart;
+    let restart = Restart {
+        dither: true,
+        min_channel: 0,
+        max_channel: 1,
+        max_matrix_channel: 1,
+        dither_shift: 0,
+        seed: 0,
+        lossless_check: 0,
+        assignment: [0; 16],
+    };
+    let mut params = Params::default();
+    params.output_shift[0] = 3;
+    // New presence bits none, no block size, no matrices, output shifts 2 and −1.
+    let mut b = Bits::default();
+    b.flag(false)
+        .flag(false)
+        .flag(false)
+        .flag(true)
+        .put(2, 4)
+        .put(-1, 4);
+    b.flag(false).flag(false).flag(false);
+    let mut states: States = [None; 16];
+    assert!(
+        params
+            .read(&b.words(), 0, &restart, 40, &mut states)
+            .is_err()
+    );
+    assert_eq!(params.output_shift[..2], [3, 0]);
+}

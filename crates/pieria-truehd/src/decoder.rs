@@ -50,6 +50,10 @@ pub struct Decoder {
     /// The lossless check of the samples since the top substream's last restart, if every
     /// access unit since it decoded.
     check: Option<LosslessCheck>,
+    /// Whether the access unit being decoded brought a lossless check that failed.
+    check_failed: bool,
+    /// Whether the decoder holds nothing from a unit, as when new or after an error.
+    fresh: bool,
 }
 
 impl Default for Decoder {
@@ -72,6 +76,8 @@ impl Decoder {
             samples: Vec::with_capacity(MAX_FRAME * 8),
             speakers: Vec::new(),
             check: None,
+            check_failed: false,
+            fresh: true,
         }
     }
 
@@ -81,17 +87,23 @@ impl Decoder {
         &self.speakers
     }
 
-    /// Decodes the access unit `data` starts with, and says how many bytes it took. An access unit
-    /// before the first major sync, one whose checks fail, or one that breaks the format's
-    /// rules is an error; so is one whose lossless check, which covers the access units since
-    /// the last restart, fails.
+    /// Decodes the access unit `data` starts with, and says how many bytes it took. An access
+    /// unit whose checks fail, or one that breaks the format's rules, is an error, and so is
+    /// every unit after it until each substream decoded has had a restart header again: the
+    /// decoder's state is lost with the unit, so they couldn't decode exactly. The units before
+    /// the first major sync are refused the same way. A unit whose restart header's lossless
+    /// check fails, which covers the units since the restart before, is decoded, since its own
+    /// data passed its checks, but is an error too, to report the samples already given.
     pub fn decode(&mut self, data: &[u8]) -> Result<(Frame<'_>, usize), Error> {
+        self.check_failed = false;
         let result = self.unit(data);
         if result.is_err() {
-            // What follows can't be checked against a restart's lossless check any more.
-            self.check = None;
+            self.lose_state();
         }
         let (len, rate) = result?;
+        if self.check_failed {
+            return Err(invalid("a TrueHD lossless check that fails"));
+        }
         let block = Block {
             sample_rate: rate,
             bits_per_sample: 24,
@@ -101,6 +113,30 @@ impl Decoder {
         };
         let speakers = &self.speakers;
         Ok((Frame { block, speakers }, len))
+    }
+
+    /// The length of the access unit `data` starts with, if it is one whose sync and
+    /// substreams pass their checks, as far as the stream seen so far tells: before the first
+    /// major sync only a unit with one is known. Nothing is decoded and nothing changes.
+    pub fn check(&self, data: &[u8]) -> Option<usize> {
+        let unit = sync::read_unit(data, self.sync.map(|s| s.substreams)).ok()?;
+        let substreams = unit.major.or(self.sync)?.substreams;
+        check_segments(data.get(..unit.len)?, &unit, substreams).ok()?;
+        Some(unit.len)
+    }
+
+    /// Forgets everything an access unit left for the next, as a new decoder has nothing, so
+    /// that decoding starts again at the next restart of every substream.
+    fn lose_state(&mut self) {
+        // Stepping over damage a byte at a time fails many times in a row.
+        if std::mem::replace(&mut self.fresh, true) {
+            return;
+        }
+        self.substreams = Default::default();
+        for lane in self.lanes.iter_mut() {
+            *lane = Lane::default();
+        }
+        self.check = None;
     }
 
     /// Decodes an access unit into `samples`, and says its length and sample rate.
@@ -118,6 +154,8 @@ impl Decoder {
             return Err(invalid("a TrueHD access unit before any major sync"));
         };
         let segments = check_segments(data, &unit, major.substreams)?;
+        // From here the substreams' state changes.
+        self.fresh = false;
         let mut len = None;
         let mut added = 0;
         for (s, segment) in segments.iter().enumerate().take(presentation.top + 1) {
@@ -153,6 +191,7 @@ impl Decoder {
             out,
             bypass,
             check,
+            check_failed,
             ..
         } = self;
         let sub = substreams.get_mut(s).ok_or(invalid("a TrueHD substream"))?;
@@ -171,8 +210,8 @@ impl Decoder {
                     sub.restart = Some(restart);
                     sub.params = Params::default();
                     sub.random.seed = restart.seed;
-                    if top {
-                        restart_check(check, &restart)?;
+                    if top && !restart_check(check, &restart) {
+                        *check_failed = true;
                     }
                     bits = Bits::new(data, end);
                 }
@@ -260,14 +299,12 @@ impl Decoder {
 }
 
 /// Checks the lossless check a restart header of the presentation's last substream gives
-/// against the samples since the one before, and starts a new one.
-fn restart_check(check: &mut Option<LosslessCheck>, restart: &Restart) -> Result<(), Error> {
-    if let Some(done) = check.replace(LosslessCheck::default())
-        && done.value() != restart.lossless_check
-    {
-        return Err(invalid("a TrueHD lossless check that fails"));
-    }
-    Ok(())
+/// against the samples since the one before, where every unit since that one decoded, says
+/// whether it passed, and starts a new one.
+fn restart_check(check: &mut Option<LosslessCheck>, restart: &Restart) -> bool {
+    check
+        .replace(LosslessCheck::default())
+        .is_none_or(|done| done.value() == restart.lossless_check)
 }
 
 /// Each substream's segment, without its parity and CRC, which are checked.

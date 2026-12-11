@@ -305,3 +305,25 @@ fn drops_the_samples_the_terminator_says_were_added() {
     let out = craft::decode(&[craft::unit(&seg, true)]).unwrap();
     assert_eq!(out[0].len(), 10);
 }
+
+#[test]
+fn checks_a_restart_headers_crc_before_its_sync_word() {
+    // Sync word 0x31EC, a substream kind not decoded: refused, but only once its CRC passes.
+    let restart = RestartFields {
+        sync: 0x31EC,
+        ..RestartFields::default()
+    };
+    let mut seg = craft::restart(&restart);
+    seg.flag(true);
+    assert!(matches!(
+        craft::decode(&[craft::unit(&seg, true)]),
+        Err(pieria_core::Error::Unsupported { .. })
+    ));
+    let last = seg.0.len() - 2;
+    seg.0[last] ^= true;
+    // The segment's own CRC is made right by `unit`, so only the restart header's catches it.
+    assert!(matches!(
+        craft::decode(&[craft::unit(&seg, true)]),
+        Err(pieria_core::Error::Invalid { .. })
+    ));
+}

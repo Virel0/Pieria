@@ -39,23 +39,13 @@ pub(crate) struct Restart {
 }
 
 /// Reads a restart header from bit `at` of `data`, after the two flags that announce it, and
-/// says where it ends. A sync word other than 0x31EA and 0x31EB, channels out of order, an
-/// assignment that isn't a permutation, the extra error protection (never observed) or a
-/// failed CRC is an error.
+/// says where it ends. A failed CRC is an error; after it, so that damage reads as damage, a
+/// sync word other than 0x31EA and 0x31EB, channels of a form not observed, an assignment that
+/// isn't a permutation, and the extra error protection (never observed).
 pub(crate) fn read_restart(data: &[u8], at: u64) -> Result<(Restart, u64), Error> {
     let mut r = BitReader::new(data);
     r.skip_bits(at)?;
     let sync = r.read_bits(14)? as u16;
-    let dither = match sync {
-        SYNC_DITHER => true,
-        SYNC_NOISE => false,
-        _ => {
-            return Err(Error::Unsupported {
-                at: 0,
-                what: "a TrueHD substream of a kind not decoded",
-            });
-        }
-    };
     let _output_timing = r.read_bits(16)?;
     let min_channel = r.read_bits(4)? as usize;
     let max_channel = r.read_bits(4)? as usize;
@@ -65,37 +55,42 @@ pub(crate) fn read_restart(data: &[u8], at: u64) -> Result<(Restart, u64), Error
     // The largest output shift, and the most bits a sample and its LSBs take: the stream's own
     // description of itself, which decoding doesn't need.
     r.skip_bits(4 + 5 + 5 + 5)?;
-    if r.read_bit()? {
-        return Err(Error::Unsupported {
-            at: 0,
-            what: "TrueHD's extra error protection, never observed",
-        });
-    }
+    let error_protect = r.read_bit()?;
     let lossless_check = r.read_bits(8)? as u8;
     let _reserved = r.read_bits(16)?;
+    let mut places = [0u8; MAX_CHANNELS];
+    for place in places.iter_mut().take(max_matrix_channel + 1) {
+        *place = r.read_bits(6)? as u8;
+    }
+    let end = r.position();
+    let stored = r.read_bits(8)? as u8;
+    if check::restart_crc(data, at, end) != stored {
+        return Err(invalid("a TrueHD restart header whose CRC fails"));
+    }
+    let dither = match sync {
+        SYNC_DITHER => true,
+        SYNC_NOISE => false,
+        _ => return Err(unsupported("a TrueHD substream of a kind not decoded")),
+    };
+    if error_protect {
+        return Err(unsupported(
+            "TrueHD's extra error protection, never observed",
+        ));
+    }
     if min_channel > max_channel || max_channel != max_matrix_channel {
         // A matrix wider than the coded channels (noise channels) was never observed.
-        return Err(Error::Unsupported {
-            at: 0,
-            what: "a TrueHD substream whose channels weren't observed",
-        });
+        return Err(unsupported(
+            "a TrueHD substream whose channels weren't observed",
+        ));
     }
-    let mut assignment = [0u8; MAX_CHANNELS];
     let mut seen = 0u32;
-    for slot in assignment.iter_mut().take(max_matrix_channel + 1) {
-        let place = r.read_bits(6)? as u8;
+    for &place in places.iter().take(max_matrix_channel + 1) {
         if usize::from(place) > max_matrix_channel || seen & (1 << place) != 0 {
             return Err(invalid(
                 "a TrueHD channel assignment that isn't a permutation",
             ));
         }
         seen |= 1 << place;
-        *slot = place;
-    }
-    let end = r.position();
-    let stored = r.read_bits(8)? as u8;
-    if check::restart_crc(data, at, end) != stored {
-        return Err(invalid("a TrueHD restart header whose CRC fails"));
     }
     let restart = Restart {
         dither,
@@ -105,9 +100,13 @@ pub(crate) fn read_restart(data: &[u8], at: u64) -> Result<(Restart, u64), Error
         dither_shift,
         seed,
         lossless_check,
-        assignment,
+        assignment: places,
     };
     Ok((restart, r.position()))
+}
+
+fn unsupported(what: &'static str) -> Error {
+    Error::Unsupported { at: 0, what }
 }
 
 fn invalid(what: &'static str) -> Error {

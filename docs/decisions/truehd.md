@@ -7,11 +7,22 @@ the 7.1 or 5.1 bed players get. The substream with Atmos's objects isn't decoded
 samples, in the presentation's channel order. Every check the stream carries is made, and a
 failed one is an error: the check nibble, the major sync's CRC, each substream's parity and CRC,
 each restart header's CRC, and each restart header's lossless check of the samples before it.
-What was never observed is refused rather than guessed: the extra error protection, a matrix
-wider than its substream's channels, negative output shifts, and presentations carried in some
-substreams but not those before them. `pieria-audio` decodes TrueHD from raw files, Matroska,
-MP4 and transport streams, where a Blu-ray stream's packets also carry an AC-3 stream's frames.
-The `truehd` crate isn't used.
+After an access unit that fails, every unit is refused until each substream decoded has had a
+restart header again, as decoding needs what the failed unit would have left; the decoder then
+starts as new. A restart header whose lossless check fails is applied and its unit decoded, as
+its own data passed their checks, but the unit is refused to report the samples before it. A
+unit's sync and CRCs are checked before anything about its form, so damage always reads as
+damage. What was never observed is refused rather than guessed: the extra error protection, a
+matrix wider than its substream's channels, negative output shifts, presentations carried in
+some substreams but not those before them, and more than 8 channels; codes the description
+calls illegal are errors. `pieria-audio` decodes TrueHD from raw files, Matroska,
+MP4 and transport streams, where a Blu-ray stream's packets also carry an AC-3 stream's frames,
+dropped where they come before or between TrueHD access units whose checks pass (a unit whose
+checks pass is never taken for one). Since TrueHD's checks rule out false syncs, a raw file or
+transport stream refuses a form not observed as Matroska and MP4 do, and a unit that seems to
+run past the end of the data is stepped over like other damage rather than ending the stream; a
+Matroska block or MP4 sample of several units loses only a unit that fails. The `truehd` crate
+isn't used.
 
 The sources, and what each gave:
 

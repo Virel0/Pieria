@@ -61,13 +61,14 @@ pub(crate) struct Unit {
 /// Reads the access unit `data` starts with: its sync, and its directory for the `substreams`
 /// the last major sync gave (or the unit's own). A unit without a major sync before any has
 /// been read is an error, as is any failed check or a directory that points outside the unit.
+/// The sync's checks come before the unit's length: only a unit whose sync passes them and
+/// that runs past `data` is cut short ([`Error::Truncated`]).
 pub(crate) fn read_unit(data: &[u8], substreams: Option<usize>) -> Result<Unit, Error> {
     let head = data.first_chunk::<4>().ok_or(Error::Truncated { at: 0 })?;
     let len = ((usize::from(head[0] & 0x0F) << 8) | usize::from(head[1])) * 2;
-    let unit = data.get(..len).ok_or(Error::Truncated { at: 0 })?;
-    let has_major = unit.get(4..8) == Some(&MAJOR_SYNC[..]);
+    let has_major = data.get(4..8) == Some(&MAJOR_SYNC[..]);
     let (major, after) = if has_major {
-        let (major, size) = read_major_sync(unit.get(4..).unwrap_or_default())?;
+        let (major, size) = read_major_sync(data.get(4..).unwrap_or_default())?;
         (Some(major), 4 + size)
     } else {
         (None, 4)
@@ -76,7 +77,7 @@ pub(crate) fn read_unit(data: &[u8], substreams: Option<usize>) -> Result<Unit, 
         .map(|m| m.substreams)
         .or(substreams)
         .ok_or(invalid("a TrueHD access unit before any major sync"))?;
-    let mut r = BitReader::new(unit.get(after..).unwrap_or_default());
+    let mut r = BitReader::new(data.get(after..).unwrap_or_default());
     let mut entries = [Entry::default(); MAX_SUBSTREAMS];
     let mut ends = [0usize; MAX_SUBSTREAMS];
     for (entry, end) in entries.iter_mut().zip(&mut ends).take(substreams) {
@@ -92,13 +93,19 @@ pub(crate) fn read_unit(data: &[u8], substreams: Option<usize>) -> Result<Unit, 
     }
     let directory = usize::try_from(r.position() / 8).unwrap_or(usize::MAX);
     let start = after + directory;
-    let sync = [unit.get(..4), unit.get(after..start)];
+    let sync = [data.get(..4), data.get(after..start)];
     let nibbles = sync
         .iter()
         .flatten()
         .fold(0, |x, part| x ^ check::nibbles(part));
     if nibbles != 0x0F {
         return Err(invalid("a TrueHD access unit whose check nibble fails"));
+    }
+    if len < start {
+        return Err(invalid("a TrueHD access unit shorter than its sync"));
+    }
+    if len > data.len() {
+        return Err(Error::Truncated { at: 0 });
     }
     let mut last = start;
     for (entry, end) in entries.iter_mut().zip(ends).take(substreams) {
@@ -119,7 +126,7 @@ pub(crate) fn read_unit(data: &[u8], substreams: Option<usize>) -> Result<Unit, 
     })
 }
 
-/// Reads a major sync from its sync word on, checking its signature and CRC, and says how
+/// Reads a major sync from its sync word on, checking its CRC and signature, and says how
 /// many bytes it took.
 fn read_major_sync(data: &[u8]) -> Result<(MajorSync, usize), Error> {
     let mut r = BitReader::new(data);
@@ -131,12 +138,7 @@ fn read_major_sync(data: &[u8]) -> Result<(MajorSync, usize), Error> {
     let assignment_6ch = r.read_bits(5)? as u8;
     let _modifier_8ch = r.read_bits(2)?;
     let assignment_8ch = r.read_bits(13)? as u16;
-    if r.read_bits(16)? != u64::from(SIGNATURE) {
-        return Err(Error::Unsupported {
-            at: 8,
-            what: "a TrueHD major sync of a form not observed",
-        });
-    }
+    let signature = r.read_bits(16)?;
     let flags = r.read_bits(16)? as u16;
     let _reserved = r.read_bits(16)?;
     let _rate = r.read_bits(16)?;
@@ -153,8 +155,15 @@ fn read_major_sync(data: &[u8]) -> Result<(MajorSync, usize), Error> {
     }
     let crc_at = usize::try_from(r.position() / 8).unwrap_or(usize::MAX);
     let stored = r.read_bits(16)? as u16;
+    // The CRC first, so that damage reads as damage rather than as a form not observed.
     if check::major_sync_crc(data.get(..crc_at).unwrap_or_default()) != stored {
         return Err(invalid("a TrueHD major sync whose CRC fails"));
+    }
+    if signature != u64::from(SIGNATURE) {
+        return Err(Error::Unsupported {
+            at: 8,
+            what: "a TrueHD major sync of a form not observed",
+        });
     }
     let (sample_rate, frame) = match rate_code {
         0b0000 => (48_000, 40),

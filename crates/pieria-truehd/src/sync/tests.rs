@@ -53,3 +53,25 @@ fn refuses_failed_checks_and_units_before_a_major_sync() {
         Err(Error::Truncated { .. })
     ));
 }
+
+#[test]
+fn checks_the_crc_before_the_signature_and_the_sync_before_the_length() {
+    let good = unit();
+    // A flipped signature bit fails the CRC: damage, not a form not observed.
+    let mut signature = good.clone();
+    signature[4 + 8] ^= 0x01;
+    assert!(matches!(
+        read_unit(&signature, None),
+        Err(Error::Invalid { .. })
+    ));
+    // A unit whose length runs past the data is cut short only if its sync passes its checks.
+    let mut long = good.clone();
+    long[0] ^= 0x01;
+    assert!(matches!(read_unit(&long, None), Err(Error::Invalid { .. })));
+    let mut longer = good.clone();
+    longer[0] ^= 0x11;
+    assert!(matches!(
+        read_unit(&longer, None),
+        Err(Error::Truncated { .. })
+    ));
+}
