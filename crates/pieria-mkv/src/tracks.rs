@@ -59,6 +59,9 @@ pub struct Track {
     /// describes only the first, so neither its frames nor its codec private data are
     /// restored.
     pub chained_compression: bool,
+    /// The highest BlockAddID the track's blocks give their additions ([`crate::BlockMore`]);
+    /// 0 if they carry none.
+    pub max_block_addition_id: u64,
     /// Extra data blocks may carry, such as Dolby Vision's configuration.
     pub block_additions: Vec<BlockAddition>,
 }
@@ -102,21 +105,45 @@ pub struct Compression {
 pub struct BlockAddition {
     /// The number blocks give the addition, if set.
     pub value: Option<u64>,
+    /// Its name, if the file gives one.
+    pub name: Option<String>,
     /// What it is, often a four-character code: `dvcC` or `dvvC` for Dolby Vision.
     pub id_type: u64,
     /// The configuration that goes with it.
     pub extra_data: Vec<u8>,
 }
 
+/// What the block addition mappings of every track so far hold: how many, and the bytes they
+/// take, each counted as its element's data and the room [`BlockAddition`] takes.
+#[derive(Default)]
+struct Mappings {
+    count: u64,
+    bytes: u64,
+}
+
+impl Mappings {
+    /// Counts one more mapping, whose element's data is `len` bytes long, against `limits`, for
+    /// the whole file, before it's read: so one track can't hold millions of tiny mappings,
+    /// nor many tracks a few million each.
+    fn add(&mut self, len: usize, at: u64, limits: &Limits) -> Result<(), Error> {
+        self.count = self.count.saturating_add(1);
+        limits.elements(self.count, at)?;
+        let room = as_u64(std::mem::size_of::<BlockAddition>());
+        self.bytes = self.bytes.saturating_add(as_u64(len)).saturating_add(room);
+        limits.allocation(self.bytes, at).map(|_| ())
+    }
+}
+
 pub(crate) fn parse(body: &[u8], at: u64, limits: &Limits) -> Result<Vec<Track>, Error> {
     let mut tracks: Vec<Track> = Vec::new();
+    let mut mappings = Mappings::default();
     for child in children(body, at) {
         let child = child?;
         if child.id != ids::TRACK_ENTRY {
             continue;
         }
         limits.elements(as_u64(tracks.len()).saturating_add(1), child.at)?;
-        let track = entry(child.body, child.at, limits)?;
+        let track = entry(child.body, child.at, limits, &mut mappings)?;
         if tracks.iter().any(|t| t.number == track.number) {
             return Err(Error::Invalid {
                 at: child.at,
@@ -128,7 +155,7 @@ pub(crate) fn parse(body: &[u8], at: u64, limits: &Limits) -> Result<Vec<Track>,
     Ok(tracks)
 }
 
-fn entry(body: &[u8], at: u64, limits: &Limits) -> Result<Track, Error> {
+fn entry(body: &[u8], at: u64, limits: &Limits, mappings: &mut Mappings) -> Result<Track, Error> {
     let mut t = Track {
         number: 0,
         uid: None,
@@ -153,6 +180,7 @@ fn entry(body: &[u8], at: u64, limits: &Limits) -> Result<Track, Error> {
         compression: None,
         encrypted: false,
         chained_compression: false,
+        max_block_addition_id: 0,
         block_additions: Vec::new(),
     };
     let mut bcp47 = None;
@@ -164,6 +192,9 @@ fn entry(body: &[u8], at: u64, limits: &Limits) -> Result<Track, Error> {
         } else {
             if child.id == ids::CODEC_PRIVATE {
                 private_at = child.at;
+            }
+            if child.id == ids::BLOCK_ADDITION_MAPPING {
+                mappings.add(child.body.len(), child.at, limits)?;
             }
             set(&mut t, &child)?;
         }
@@ -206,6 +237,8 @@ fn set(t: &mut Track, child: &Child<'_>) -> Result<(), Error> {
         ids::VIDEO => t.video = Some(media::video(b, at)?),
         ids::AUDIO => t.audio = Some(media::audio(b, at)?),
         ids::CONTENT_ENCODINGS => encodings(t, b, at)?,
+        // Not needed to read the file, so a malformed value is dropped rather than failing it.
+        ids::MAX_BLOCK_ADDITION_ID => t.max_block_addition_id = uint(b, at).unwrap_or(0),
         ids::BLOCK_ADDITION_MAPPING => t.block_additions.push(addition(b, at)?),
         _ => {}
     }
@@ -276,6 +309,7 @@ fn compressed(c: &mut Compression, body: &[u8], at: u64) -> Result<(), Error> {
 fn addition(body: &[u8], at: u64) -> Result<BlockAddition, Error> {
     let mut a = BlockAddition {
         value: None,
+        name: None,
         id_type: 0,
         extra_data: Vec::new(),
     };
@@ -285,6 +319,9 @@ fn addition(body: &[u8], at: u64) -> Result<BlockAddition, Error> {
             ids::BLOCK_ADD_ID_VALUE => a.value = Some(uint(b, at)?),
             ids::BLOCK_ADD_ID_TYPE => a.id_type = uint(b, at)?,
             ids::BLOCK_ADD_ID_EXTRA_DATA => a.extra_data = b.to_vec(),
+            // Not needed to read the file, so a name that isn't ASCII is dropped rather than
+            // failing the track.
+            ids::BLOCK_ADD_ID_NAME => a.name = string(b, at).ok(),
             _ => {}
         }
     }

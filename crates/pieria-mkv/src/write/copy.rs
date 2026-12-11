@@ -10,9 +10,9 @@ use super::{AttachedFile, Contents, WriteError, Writer};
 use crate::{Matroska, Track, each_frame, read_attachment};
 
 /// Copies the Matroska file `mkv` describes, read from `source`, into a new Matroska file
-/// written to `out` by a [`Writer`]: its title, date, duration, tracks, chapters, tags and
-/// attached files, and every frame in the order stored, at its timestamp and with its duration
-/// and lacing. What the file stores compressed is written restored: frames with header
+/// written to `out` by a [`Writer`]: its title, date, duration, segment links, tracks, chapters,
+/// tags and attached files, and every frame in the order stored, at its timestamp and with its
+/// duration, lacing and block additions. What the file stores compressed is written restored: frames with header
 /// stripping or zlib undone, as [`each_frame`] gives them, and codec private data with zlib
 /// undone. A file with a track encrypted, compressed twice, or compressed in a way the reader
 /// doesn't undo (bzip2 or LZO, or header stripping on codec private data) is refused before
@@ -44,6 +44,9 @@ pub fn copy<S: Source + ?Sized, W: Write + Seek>(
         title: mkv.title.as_deref(),
         date_utc_ns: mkv.date_utc_ns,
         duration_ns: mkv.info.duration_ns,
+        segment_uuid: mkv.segment_uuid,
+        prev_uuid: mkv.prev_uuid,
+        next_uuid: mkv.next_uuid,
         tracks: &tracks,
         chapters: &mkv.chapters,
         tags: &mkv.tags,

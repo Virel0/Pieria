@@ -12,6 +12,8 @@ pub struct Tag {
     /// How broad a thing they describe: 50 an album, movie or episode (the default), 30 a
     /// track, song or chapter, and so on.
     pub target_type_value: u64,
+    /// The name of that level, such as `MOVIE`, `SEASON` or `CHAPTER`, if the file gives one.
+    pub target_type: Option<String>,
     /// The tracks they're about, by UID; empty for all of them.
     pub track_uids: Vec<u64>,
     /// The editions they're about, by UID.
@@ -61,6 +63,7 @@ pub(crate) fn parse(body: &[u8], at: u64, limits: &Limits) -> Result<Vec<Tag>, E
         }
         let mut t = Tag {
             target_type_value: 50,
+            target_type: None,
             track_uids: Vec::new(),
             edition_uids: Vec::new(),
             chapter_uids: Vec::new(),
@@ -87,6 +90,12 @@ fn targets(t: &mut Tag, body: &[u8], at: u64) -> Result<(), Error> {
         let list = match id {
             ids::TARGET_TYPE_VALUE => {
                 t.target_type_value = uint(b, at)?;
+                continue;
+            }
+            // Not needed to read the file, so a name that isn't ASCII is dropped rather than
+            // failing it.
+            ids::TARGET_TYPE => {
+                t.target_type = string(b, at).ok();
                 continue;
             }
             ids::TAG_TRACK_UID => &mut t.track_uids,

@@ -15,6 +15,8 @@ use crate::compressed::{Restore, restore};
 use crate::ebml::{Header, as_u64, children, number, read_body, read_header, sint, uint};
 use crate::{Matroska, ids};
 
+pub(crate) mod additions;
+
 /// How far past the first cluster [`first_frames`] looks.
 const SCAN: u64 = 32 * 1024 * 1024;
 
@@ -42,7 +44,21 @@ pub struct Frame {
     /// dropped after decoding: from the block's end where positive, from its start where
     /// negative (section 5.1.3.5.6). An encoder's padding at the end of a stream.
     pub discard_padding: Option<i64>,
+    /// The data a BlockGroup's BlockAdditions carry beside its block, such as HDR10+ metadata
+    /// or a VP9 picture's alpha channel, given with the block's first frame (lace index 0) and
+    /// left empty on the others.
+    pub additions: Vec<BlockMore>,
     /// The frame, with any stripped header put back or zlib compression undone.
+    pub data: Vec<u8>,
+}
+
+/// One piece of data a block carries beside its frames: a BlockMore element.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockMore {
+    /// Which addition it is (BlockAddID, 1 when the file doesn't say), as the track's
+    /// [`BlockAddition`](crate::BlockAddition) mappings name it.
+    pub id: u64,
+    /// The data (BlockAdditional).
     pub data: Vec<u8>,
 }
 
@@ -74,6 +90,9 @@ pub(crate) struct Block {
     pub(crate) keyframe: bool,
     pub(crate) duration: Option<u64>,
     pub(crate) discard_padding: Option<i64>,
+    /// Where a BlockGroup's BlockAdditions element's data starts, and how many bytes it takes:
+    /// read by [`additions::read`] only for the frames handed out.
+    pub(crate) additions: Option<(u64, u64)>,
     pub(crate) lacing: u8,
     /// Where the block's lacing and frames start, and how many bytes they take.
     pub(crate) data_at: u64,
@@ -118,6 +137,7 @@ pub fn first_frames<S: Source + ?Sized>(
             read_exact_at(&source, b.data_at, &mut data)?;
             let laced = frames(&data, b.lacing, b.data_at)?;
             let laces = Lace::all(laced.len());
+            let mut additions = additions::read(&source, b.additions, limits)?;
             for ((frame, at), lace) in placed(laced, b.data_at, data.len()).zip(laces) {
                 if *left == 0 {
                     break;
@@ -130,6 +150,7 @@ pub fn first_frames<S: Source + ?Sized>(
                     duration: b.duration,
                     lace,
                     discard_padding: b.discard_padding,
+                    additions: std::mem::take(&mut additions),
                     data: restore.frame(frame, at, limits)?,
                 });
             }
@@ -288,6 +309,7 @@ fn simple_block<S: Source + ?Sized>(
         keyframe: flags & 0x80 != 0,
         duration: None,
         discard_padding: None,
+        additions: None,
         lacing: (flags >> 1) & 0x03,
         data_at: child.data_at.saturating_add(as_u64(header_len)),
         data_len: size.saturating_sub(as_u64(header_len)),
@@ -307,6 +329,7 @@ fn block_group<S: Source + ?Sized>(
     let mut references = false;
     let mut duration = None;
     let mut discard_padding = None;
+    let mut additions = None;
     for c in children(&body, child.data_at) {
         let c = c?;
         match c.id {
@@ -314,6 +337,7 @@ fn block_group<S: Source + ?Sized>(
             ids::REFERENCE_BLOCK => references = true,
             ids::BLOCK_DURATION => duration = Some(uint(c.body, c.at)?),
             ids::DISCARD_PADDING => discard_padding = Some(sint(c.body, c.at)?),
+            ids::BLOCK_ADDITIONS => additions = Some((c.at, as_u64(c.body.len()))),
             _ => {}
         }
     }
@@ -327,6 +351,7 @@ fn block_group<S: Source + ?Sized>(
         keyframe: !references,
         duration,
         discard_padding,
+        additions,
         lacing: (flags >> 1) & 0x03,
         data_at: c.at.saturating_add(as_u64(header_len)),
         data_len: as_u64(c.body.len().saturating_sub(header_len)),

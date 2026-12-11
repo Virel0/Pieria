@@ -1,9 +1,10 @@
 //! A block's bytes (RFC 9559, section 10): its header, the lacing that joins several frames into
-//! one block (section 10.3), and what a BlockGroup adds around it (section 5.1.3.5).
+//! one block (section 10.3), and what a BlockGroup adds around it (section 5.1.3.5), its block
+//! additions included.
 
 use pieria_core::Error;
 
-use super::element::{as_u64, number, push_vint, sint, uint};
+use super::element::{as_u64, bytes, master, number, push_vint, sint, uint};
 use crate::{Frame, ids};
 
 /// The most frames one block can hold: its lace count is one byte, less one.
@@ -72,13 +73,25 @@ fn signed(out: &mut Vec<u8>, diff: i128) -> Result<(), Error> {
     })
 }
 
-/// Appends what a BlockGroup holds after its Block: a reference to another block for a frame
-/// that isn't a keyframe, the block's duration and its discard padding, where the frame has them.
+/// Appends what a BlockGroup holds after its Block: the data it carries beside the block, a
+/// reference to another block for a frame that isn't a keyframe, the block's duration and its
+/// discard padding, where the frame has them. Each addition's BlockAddID is written even where
+/// it's RFC 9559's default of 1, as ffmpeg, observed as a black box, writes it.
 pub(crate) fn group_rest(
     out: &mut Vec<u8>,
     frame: &Frame,
     reference: Option<i64>,
 ) -> Result<(), Error> {
+    if !frame.additions.is_empty() {
+        master(out, ids::BLOCK_ADDITIONS, |list| {
+            frame.additions.iter().try_for_each(|more| {
+                master(list, ids::BLOCK_MORE, |m| {
+                    uint(m, ids::BLOCK_ADD_ID, more.id)?;
+                    bytes(m, ids::BLOCK_ADDITIONAL, &more.data)
+                })
+            })
+        })?;
+    }
     if let Some(reference) = reference {
         sint(out, ids::REFERENCE_BLOCK, reference)?;
     }

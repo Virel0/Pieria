@@ -246,3 +246,58 @@ fn a_segment_of_unknown_size_ends_where_the_file_does() {
     let mkv = read(file.as_slice(), &Limits::default()).unwrap();
     assert_eq!(mkv.tracks.len(), 1);
 }
+
+#[test]
+fn reads_the_segments_links_and_drops_a_uuid_that_isnt_sixteen_bytes() {
+    let file = |segment: &[u8], prev: &[u8], next: &[u8]| {
+        let info = master(
+            ids::INFO,
+            &[
+                u(ids::TIMESTAMP_SCALE, 1_000_000),
+                el(ids::SEGMENT_UUID, segment),
+                el(ids::PREV_UUID, prev),
+                el(ids::NEXT_UUID, next),
+            ],
+        );
+        let cluster = el(0x1F43_B675, &[0xE7, 0x81, 0x00]);
+        [
+            ebml_header("matroska"),
+            master(ids::SEGMENT, &[info, tracks(), cluster]),
+        ]
+        .concat()
+    };
+    let (own, before, after) = ([1; 16], [2; 16], [3; 16]);
+    let linked = file(&own, &before, &after);
+    let mkv = read(linked.as_slice(), &Limits::default()).unwrap();
+    assert_eq!(
+        (mkv.segment_uuid, mkv.prev_uuid, mkv.next_uuid),
+        (Some(own), Some(before), Some(after))
+    );
+    let bad = file(&[1; 17], &[], &after);
+    let mkv = read(bad.as_slice(), &Limits::default()).unwrap();
+    assert_eq!(
+        (mkv.segment_uuid, mkv.prev_uuid, mkv.next_uuid),
+        (None, None, Some(after))
+    );
+    assert_eq!(mkv.tracks.len(), 1);
+}
+
+#[test]
+fn an_all_zero_uuid_is_dropped() {
+    let info = master(
+        ids::INFO,
+        &[
+            u(ids::TIMESTAMP_SCALE, 1_000_000),
+            el(ids::SEGMENT_UUID, &[0; 16]),
+            el(ids::NEXT_UUID, &[0; 16]),
+        ],
+    );
+    let cluster = el(0x1F43_B675, &[0xE7, 0x81, 0x00]);
+    let file = [
+        ebml_header("matroska"),
+        master(ids::SEGMENT, &[info, tracks(), cluster]),
+    ]
+    .concat();
+    let mkv = read(file.as_slice(), &Limits::default()).unwrap();
+    assert_eq!((mkv.segment_uuid, mkv.next_uuid), (None, None));
+}

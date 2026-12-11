@@ -53,6 +53,13 @@ pub struct Contents<'a> {
     /// block's duration, its track's default duration, or failing both, as long as the gap
     /// before it.
     pub duration_ns: Option<u64>,
+    /// The segment's UUID, if it has one (as when copying a file that does, so linked segments
+    /// still find it); none is made up.
+    pub segment_uuid: Option<[u8; 16]>,
+    /// The UUID of the segment that plays before this one, if it's linked to one.
+    pub prev_uuid: Option<[u8; 16]>,
+    /// The UUID of the segment that plays after this one, if it's linked to one.
+    pub next_uuid: Option<[u8; 16]>,
     /// The tracks, each with a number of its own. Frames are written as given, so no track may
     /// say its frames are compressed or encrypted in the file. A track without a UID, or with
     /// one an earlier track has, is given one no track has.
@@ -157,6 +164,11 @@ struct TrackState {
     last: Option<i64>,
     /// The cluster the track was last cued in, by position.
     cued_in: Option<u64>,
+    /// The highest BlockAddID the track gives, raised to the highest its frames' additions
+    /// have, and where its room for the MaxBlockAdditionID element is.
+    max_addition: u64,
+    max_addition_given: u64,
+    max_addition_at: u64,
 }
 
 /// The open cluster.
@@ -179,7 +191,7 @@ impl<W: Write + Seek> Writer<W> {
         if scale == 0 {
             return Err(invalid("a timestamp scale of zero").into());
         }
-        let tracks = track_states(contents.tracks)?;
+        let mut tracks = track_states(contents.tracks)?;
         let mut out = Out::new(out)?;
         let mut buf = Vec::new();
         head::ebml_header(&mut buf)?;
@@ -197,7 +209,10 @@ impl<W: Write + Seek> Writer<W> {
         let duration_at =
             (out.at.saturating_add(as_u64(buf.len()))).saturating_sub(head::DURATION_ROOM);
         top(&mut buf, ids::TRACKS);
-        head::tracks(&mut buf, contents.tracks, &track_uids(contents.tracks))?;
+        let rooms = head::tracks(&mut buf, contents.tracks, &track_uids(contents.tracks))?;
+        for (state, room) in tracks.iter_mut().zip(rooms) {
+            state.max_addition_at = out.at.saturating_add(room);
+        }
         if contents.chapters.iter().any(|e| !e.chapters.is_empty()) {
             top(&mut buf, ids::CHAPTERS);
             head::chapters(&mut buf, contents.chapters, limits)?;
@@ -282,6 +297,14 @@ impl<W: Write + Seek> Writer<W> {
         self.close_attachments();
         self.close_cluster()?;
         self.write_cues()?;
+        for t in self
+            .tracks
+            .iter()
+            .filter(|t| t.max_addition > t.max_addition_given)
+        {
+            self.out
+                .patch(t.max_addition_at, &head::max_addition(t.max_addition)?)?;
+        }
         let ticks = match self.duration_ns {
             Some(ns) => ns as f64 / self.scale as f64,
             None => self.end_ticks,
@@ -400,6 +423,9 @@ fn track_states(tracks: &[Track]) -> Result<Vec<TrackState>, Error> {
             default_duration_ns: t.default_duration_ns,
             last: None,
             cued_in: None,
+            max_addition: t.max_block_addition_id,
+            max_addition_given: t.max_block_addition_id,
+            max_addition_at: 0,
         });
     }
     Ok(states)

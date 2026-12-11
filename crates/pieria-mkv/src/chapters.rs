@@ -2,7 +2,7 @@
 
 use pieria_core::{Error, Limits};
 
-use crate::ebml::{Child, children, flag, string, uint, utf8};
+use crate::ebml::{Child, children, flag, string, uint, utf8, uuid};
 use crate::ids;
 
 /// One edition: a way through the file, with its own chapters.
@@ -29,6 +29,9 @@ pub struct Chapter {
     pub end_ns: Option<u64>,
     /// Whether players should leave it out of their chapter list.
     pub hidden: bool,
+    /// The segment it plays from instead of this one, by its SegmentUUID (linked segments), if
+    /// the file says.
+    pub segment_uuid: Option<[u8; 16]>,
     /// Its titles, one per language.
     pub titles: Vec<ChapterTitle>,
     /// The chapters inside it.
@@ -86,6 +89,7 @@ fn atom(child: &Child<'_>, depth: u32, count: &mut u64, limits: &Limits) -> Resu
         start_ns: 0,
         end_ns: None,
         hidden: false,
+        segment_uuid: None,
         titles: Vec::new(),
         chapters: Vec::new(),
     };
@@ -98,6 +102,7 @@ fn atom(child: &Child<'_>, depth: u32, count: &mut u64, limits: &Limits) -> Resu
             ids::CHAPTER_TIME_START => start = Some(uint(b, at)?),
             ids::CHAPTER_TIME_END => c.end_ns = Some(uint(b, at)?),
             ids::CHAPTER_FLAG_HIDDEN => c.hidden = flag(b, at)?,
+            ids::CHAPTER_SEGMENT_UUID => c.segment_uuid = uuid(b),
             ids::CHAPTER_DISPLAY => c.titles.push(title(b, at)?),
             ids::CHAPTER_ATOM => {
                 let nested = atom(&inner, depth.saturating_add(1), count, limits)?;

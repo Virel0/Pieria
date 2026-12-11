@@ -7,7 +7,7 @@ use std::ops::ControlFlow;
 use pieria_core::{Buffered, Error, Limits, Source, read_exact_at};
 
 use crate::Matroska;
-use crate::blocks::{Frame, Lace, frames, placed, walk};
+use crate::blocks::{Frame, Lace, additions, frames, placed, walk};
 use crate::compressed::{Restore, restore};
 
 /// Calls `each` with every frame of `tracks`, in the order they're stored, from the cluster
@@ -59,6 +59,7 @@ pub fn each_frame<S: Source + ?Sized>(
         let len = limits.allocation(b.data_len, b.data_at)?;
         let mut data = pieria_core::buffers::take(len);
         read_exact_at(&source, b.data_at, &mut data)?;
+        let mut additions = additions::read(&source, b.additions, limits)?;
         // Most blocks hold one frame, stored whole: handed on as read, without a copy.
         if b.lacing == 0 && matches!(restore, Restore::Prefix([])) {
             return each(Frame {
@@ -68,6 +69,7 @@ pub fn each_frame<S: Source + ?Sized>(
                 duration: b.duration,
                 lace: Lace::ALONE,
                 discard_padding: b.discard_padding,
+                additions,
                 data,
             });
         }
@@ -81,6 +83,7 @@ pub fn each_frame<S: Source + ?Sized>(
                 duration: b.duration,
                 lace,
                 discard_padding: b.discard_padding,
+                additions: std::mem::take(&mut additions),
                 data: restore.frame(frame, at, limits)?,
             })?;
             if next.is_break() {

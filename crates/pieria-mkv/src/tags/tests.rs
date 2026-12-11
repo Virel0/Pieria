@@ -85,3 +85,28 @@ fn nesting_stays_within_the_limits() {
         Err(Error::TooLarge { .. })
     ));
 }
+
+#[test]
+fn reads_a_target_types_name_and_drops_one_that_isnt_ascii() {
+    let tag = |name: &[u8]| {
+        let targets = master(
+            ids::TARGETS,
+            &[u(ids::TARGET_TYPE_VALUE, 60), el(ids::TARGET_TYPE, name)],
+        );
+        master(ids::TAG, &[targets, simple_tag("TITLE", "A show", &[])])
+    };
+    let tags = parse(&tag(b"SEASON"), 0, &Limits::default()).unwrap();
+    assert_eq!(
+        (tags[0].target_type_value, tags[0].target_type.as_deref()),
+        (60, Some("SEASON"))
+    );
+    let tags = parse(&tag(b"SAISON\xC9"), 0, &Limits::default()).unwrap();
+    assert_eq!(
+        (tags[0].target_type_value, tags[0].target_type.clone()),
+        (60, None)
+    );
+    assert_eq!(tags[0].simple_tags[0].name, "TITLE");
+    let untold = master(ids::TAG, &[simple_tag("TITLE", "A film", &[])]);
+    let tags = parse(&untold, 0, &Limits::default()).unwrap();
+    assert_eq!(tags[0].target_type, None);
+}

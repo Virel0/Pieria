@@ -3,7 +3,7 @@
 
 use pieria_core::Error;
 
-use crate::ebml::{children, float, sint, uint, utf8};
+use crate::ebml::{children, float, sint, uint, utf8, uuid};
 use crate::ids;
 
 /// Matroska's tick when the file doesn't say: one millisecond.
@@ -41,21 +41,35 @@ pub(crate) fn parse(body: &[u8], at: u64) -> Result<Info, Error> {
     })
 }
 
-/// The segment's title and the date it was made (nanoseconds from 2001-01-01T00:00:00 UTC, a
-/// date element of RFC 8794, section 7.6), where its information gives them. Neither is needed
-/// to read the file, so a value that isn't valid, such as a title in Latin-1 rather than UTF-8
-/// or a date longer than eight bytes, is dropped rather than failing the file.
-pub(crate) fn about(body: &[u8], at: u64) -> Result<(Option<String>, Option<i64>), Error> {
-    let (mut title, mut date) = (None, None);
+/// What a segment's information says about it beside its timing.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct About {
+    pub(crate) title: Option<String>,
+    pub(crate) date_utc_ns: Option<i64>,
+    pub(crate) segment_uuid: Option<[u8; 16]>,
+    pub(crate) prev_uuid: Option<[u8; 16]>,
+    pub(crate) next_uuid: Option<[u8; 16]>,
+}
+
+/// The segment's title, the date it was made (nanoseconds from 2001-01-01T00:00:00 UTC, a date
+/// element of RFC 8794, section 7.6), and the UUIDs that link it to the segments before and
+/// after it, where its information gives them. None is needed to read the file, so a value that
+/// isn't valid, such as a title in Latin-1 rather than UTF-8, a date longer than eight bytes or
+/// a UUID that isn't sixteen bytes or is all zeros, is dropped rather than failing the file.
+pub(crate) fn about(body: &[u8], at: u64) -> Result<About, Error> {
+    let mut a = About::default();
     for child in children(body, at) {
         let child = child?;
         match child.id {
-            ids::TITLE => title = utf8(child.body, child.at).ok(),
-            ids::DATE_UTC => date = sint(child.body, child.at).ok(),
+            ids::TITLE => a.title = utf8(child.body, child.at).ok(),
+            ids::DATE_UTC => a.date_utc_ns = sint(child.body, child.at).ok(),
+            ids::SEGMENT_UUID => a.segment_uuid = uuid(child.body),
+            ids::PREV_UUID => a.prev_uuid = uuid(child.body),
+            ids::NEXT_UUID => a.next_uuid = uuid(child.body),
             _ => {}
         }
     }
-    Ok((title, date))
+    Ok(a)
 }
 
 /// A duration of `ticks` (a float in the file) as whole nanoseconds; None if it's not a

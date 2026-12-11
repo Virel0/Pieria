@@ -237,3 +237,168 @@ fn gives_a_block_groups_discard_padding() {
     let padding: Vec<_> = got.iter().map(|f| f.discard_padding).collect();
     assert_eq!(padding, [None, Some(4_000_000)]);
 }
+
+/// A file of one cluster holding `blocks`, after [`tracks`].
+fn one_cluster(blocks: Vec<Vec<u8>>) -> Vec<u8> {
+    let info = master(ids::INFO, &[u(ids::TIMESTAMP_SCALE, 1_000_000)]);
+    let mut children = vec![u(ids::CLUSTER_TIMESTAMP, 0)];
+    children.extend(blocks);
+    let cluster = master(ids::CLUSTER, &children);
+    [
+        ebml_header(),
+        master(ids::SEGMENT, &[info, tracks(), cluster]),
+    ]
+    .concat()
+}
+
+fn block_more(id: Option<u64>, data: &[u8]) -> Vec<u8> {
+    let mut children = Vec::new();
+    if let Some(id) = id {
+        children.push(u(ids::BLOCK_ADD_ID, id));
+    }
+    children.push(el(ids::BLOCK_ADDITIONAL, data));
+    master(ids::BLOCK_MORE, &children)
+}
+
+#[test]
+fn gives_a_block_groups_additions_with_its_first_frame() {
+    // Three frames laced with fixed sizes, carrying an alpha channel (ID 1 by default) and
+    // HDR10+ metadata (ID 4).
+    let block = el(ids::BLOCK, &[0x81, 0, 0, 0x04, 0x02, 7, 7, 8, 8, 9, 9]);
+    let additions = master(
+        ids::BLOCK_ADDITIONS,
+        &[block_more(None, b"alpha"), block_more(Some(4), b"T.35")],
+    );
+    let data = one_cluster(vec![
+        master(ids::BLOCK_GROUP, &[block, additions]),
+        simple(1, 40, 0x00, b"plain"),
+    ]);
+    let mkv = read(data.as_slice(), &Limits::default()).unwrap();
+    let expected = vec![
+        BlockMore {
+            id: 1,
+            data: b"alpha".to_vec(),
+        },
+        BlockMore {
+            id: 4,
+            data: b"T.35".to_vec(),
+        },
+    ];
+    let got = first_frames(data.as_slice(), &mkv, &[1], 9, &Limits::default()).unwrap();
+    let additions: Vec<_> = got.iter().map(|f| f.additions.clone()).collect();
+    assert_eq!(
+        additions,
+        [expected.clone(), Vec::new(), Vec::new(), Vec::new()]
+    );
+    let mut walked = Vec::new();
+    crate::each_frame(data.as_slice(), &mkv, &[1], None, &Limits::default(), |f| {
+        walked.push(f.additions);
+        Ok(ControlFlow::Continue(()))
+    })
+    .unwrap();
+    assert_eq!(walked, [expected, Vec::new(), Vec::new(), Vec::new()]);
+}
+
+#[test]
+fn keeps_block_additions_within_the_limits() {
+    let group = |mores: Vec<Vec<u8>>| {
+        let block = el(ids::BLOCK, &[0x81, 0, 0, 0, 1]);
+        one_cluster(vec![master(
+            ids::BLOCK_GROUP,
+            &[block, master(ids::BLOCK_ADDITIONS, &mores)],
+        )])
+    };
+    let walk = |data: &[u8], limits: &Limits| {
+        let mkv = read(data, &Limits::default()).unwrap();
+        let mut count = 0;
+        crate::each_frame(data, &mkv, &[1], None, limits, |f| {
+            count += f.additions.len();
+            Ok(ControlFlow::Continue(()))
+        })
+        .map(|()| count)
+    };
+    let three = group(vec![block_more(Some(1), b"a"); 3]);
+    let two = Limits {
+        max_elements: 2,
+        ..Limits::default()
+    };
+    assert_eq!(walk(&three, &Limits::default()), Ok(3));
+    assert!(matches!(walk(&three, &two), Err(Error::TooLarge { .. })));
+    // Each addition costs its bytes and 32 more against the allocation limit, so ten empty
+    // ones, 18 bytes each in the file, cost 320.
+    let many = group(vec![block_more(None, b""); 10]);
+    let room = |bytes| Limits {
+        max_allocation: bytes,
+        ..Limits::default()
+    };
+    assert_eq!(walk(&many, &room(320)), Ok(10));
+    assert!(matches!(
+        walk(&many, &room(319)),
+        Err(Error::TooLarge { .. })
+    ));
+}
+
+#[test]
+fn additions_are_read_only_for_the_frames_handed_out() {
+    // Five additions, over a limit of four: only a walk that hands out this block's frame reads
+    // them and finds them over the limit.
+    let block = el(ids::BLOCK, &[0x81, 0, 0, 0, 1]);
+    let group = master(
+        ids::BLOCK_GROUP,
+        &[
+            block,
+            master(ids::BLOCK_ADDITIONS, &vec![block_more(Some(1), b"a"); 5]),
+        ],
+    );
+    let data = one_cluster(vec![group, simple(2, 0, 0x80, &[1])]);
+    let mkv = read(data.as_slice(), &Limits::default()).unwrap();
+    let four = Limits {
+        max_elements: 4,
+        ..Limits::default()
+    };
+    assert_eq!(
+        keyframe_timestamps(data.as_slice(), &mkv, 1, &four).unwrap(),
+        [0]
+    );
+    let walk = |tracks: &[u64]| {
+        crate::each_frame(data.as_slice(), &mkv, tracks, None, &four, |_| {
+            Ok(ControlFlow::Continue(()))
+        })
+    };
+    assert_eq!(walk(&[2]), Ok(()));
+    assert!(matches!(walk(&[1]), Err(Error::TooLarge { .. })));
+    assert!(first_frames(data.as_slice(), &mkv, &[2], 9, &four).is_ok());
+    assert!(first_frames(data.as_slice(), &mkv, &[1], 9, &four).is_err());
+}
+
+#[test]
+fn a_malformed_addition_is_dropped_and_one_cut_short_ends_the_list() {
+    let mores = [
+        block_more(Some(4), b"kept"),
+        block_more(Some(0), b"ID zero"),
+        master(ids::BLOCK_MORE, &[u(ids::BLOCK_ADD_ID, 2)]),
+        master(
+            ids::BLOCK_MORE,
+            &[
+                el(ids::BLOCK_ADD_ID, &[0; 9]),
+                el(ids::BLOCK_ADDITIONAL, b"x"),
+            ],
+        ),
+        block_more(None, b"also kept"),
+        vec![0xA6, 0x88],
+        block_more(Some(5), b"after the cut"),
+    ];
+    let block = el(ids::BLOCK, &[0x81, 0, 0, 0, 1]);
+    let data = one_cluster(vec![master(
+        ids::BLOCK_GROUP,
+        &[block, el(ids::BLOCK_ADDITIONS, &mores.concat())],
+    )]);
+    let mkv = read(data.as_slice(), &Limits::default()).unwrap();
+    let got = first_frames(data.as_slice(), &mkv, &[1], 1, &Limits::default()).unwrap();
+    let kept: Vec<_> = got[0]
+        .additions
+        .iter()
+        .map(|m| (m.id, m.data.as_slice()))
+        .collect();
+    assert_eq!(kept, [(4, &b"kept"[..]), (1, &b"also kept"[..])]);
+}
