@@ -1,6 +1,9 @@
 //! `pieria gpu-decode`'s burn-in: `--subtitles FILE` (ASS, SSA, SubRip or WebVTT, as
 //! `pieria-subs` reads them) drawn by `pieria-ass` and burned into each picture on the GPU after
-//! scaling and tone mapping, as Melete's `subtitles` filter is; `--fonts DIR` names a folder of
+//! scaling and tone mapping, as Melete's `subtitles` filter is. FILE may instead be a Matroska
+//! or WebM file, whose subtitle stream `--subtitle-stream N` names (by its place in `pieria
+//! probe`'s streams; the first subtitle stream by default), text or pictures, with the fonts
+//! attached to it ([`track`]). `--fonts DIR` names a folder of
 //! font files to draw with (every file in it, as `pieria fonts` saves a video's attachments,
 //! whatever their names, that start as TrueType, OpenType or collections do). Each picture's
 //! time is its place among the pictures put out times the stream's frame duration (from
@@ -27,6 +30,11 @@ use pieria_subs::styles::{YcbcrMatrix, ycbcr_matrix};
 
 use crate::{Failure, failure, open};
 
+mod pictures;
+#[cfg(test)]
+mod testing;
+mod track;
+
 /// The most font files taken from `--fonts`: as many faces as `pieria-ass` takes from
 /// attached fonts.
 const MAX_FONTS: usize = 1000;
@@ -39,10 +47,18 @@ const FONT_ALLOCATIONS: u64 = 4;
 /// Apple's `true`), OpenType with CFF outlines (`OTTO`), and collections (`ttcf`).
 const FONT_TAGS: [[u8; 4]; 4] = [[0, 1, 0, 0], *b"true", *b"OTTO", *b"ttcf"];
 
-/// The script and fonts to burn in, shared rather than copied by everything that draws them.
+/// What's burned in: text drawn by `pieria-ass`, or a picture subtitle track.
+#[derive(Clone)]
+pub(crate) enum Kind {
+    Text(Arc<Subtitles>),
+    Pictures(Arc<pictures::Track>),
+}
+
+/// The subtitles and fonts to burn in, shared rather than copied by everything that draws them.
 #[derive(Clone)]
 pub(crate) struct Script {
-    subtitles: Arc<Subtitles>,
+    kind: Kind,
+    /// The fonts of `--fonts`, then those attached to a Matroska file.
     fonts: Vec<Arc<Vec<u8>>>,
     /// What its `YCbCr Matrix` setting says; a file without a script (SubRip, WebVTT) says
     /// nothing, as an ASS script without the setting.
@@ -86,7 +102,13 @@ fn font_size(path: &std::path::Path) -> Option<u64> {
     let mut tag = [0u8; 4];
     file.read_exact(&mut tag).ok()?;
     let size = file.metadata().ok()?.len();
-    FONT_TAGS.contains(&tag).then_some(size)
+    is_font(&tag).then_some(size)
+}
+
+/// Whether `data` starts as a font file does.
+fn is_font(data: &[u8]) -> bool {
+    data.first_chunk::<4>()
+        .is_some_and(|tag| FONT_TAGS.contains(tag))
 }
 
 /// The font files in `dir`, in name order: regular files that start as fonts do, at most
@@ -122,6 +144,8 @@ fn fonts(dir: &OsString, limits: &Limits) -> Result<Vec<Arc<Vec<u8>>>, Failure> 
         .collect()
 }
 
+// The command reads a stream ([`Script::read_stream`]); these read a file's first, for tests.
+#[cfg(test)]
 impl Script {
     /// Reads `subtitles` and the font files in `fonts`.
     pub(crate) fn read(subtitles: &OsString, fonts: Option<&OsString>) -> Result<Self, Failure> {
@@ -134,18 +158,56 @@ impl Script {
         fonts: Option<&OsString>,
         limits: &Limits,
     ) -> Result<Self, Failure> {
+        Self::read_stream(subtitles, None, fonts, limits)
+    }
+}
+
+impl Script {
+    /// Reads the subtitles in `subtitles`, a subtitle file or the subtitle stream at `stream`
+    /// (by default the first) of a Matroska or WebM file, and the font files in `fonts`, then
+    /// the fonts attached to a Matroska file while they fit within the fonts' bounds.
+    pub(crate) fn read_stream(
+        subtitles: &OsString,
+        stream: Option<usize>,
+        fonts: Option<&OsString>,
+        limits: &Limits,
+    ) -> Result<Self, Failure> {
+        let file = open(subtitles)?;
+        let mut head = Vec::new();
+        (&file)
+            .take(4096)
+            .read_to_end(&mut head)
+            .map_err(|e| Failure::new(3, format!("can't read a file: {}", e.kind())))?;
+        let mut fonts = match fonts {
+            Some(dir) => self::fonts(dir, limits)?,
+            None => Vec::new(),
+        };
+        if pieria_subs::format(&head).is_none() {
+            let used: u64 = fonts.iter().map(|f| f.len() as u64).sum();
+            let most = limits.max_allocation.saturating_mul(FONT_ALLOCATIONS);
+            let room = (
+                MAX_FONTS.saturating_sub(fonts.len()),
+                most.saturating_sub(used),
+            );
+            let found = track::read(&file, stream, room, limits)?;
+            fonts.extend(found.fonts);
+            return Ok(Self {
+                kind: found.kind,
+                fonts,
+                ycbcr: found.ycbcr,
+            });
+        }
+        if stream.is_some_and(|s| s != 0) {
+            return Err(Failure::new(4, "a subtitle file has only stream 0"));
+        }
         let text = read(std::path::Path::new(subtitles), limits)?;
         let subtitles = pieria_subs::read_file(&text, limits).map_err(failure)?;
         let ycbcr = subtitles
             .script
             .as_ref()
             .map_or(YcbcrMatrix::Bt601 { full_range: false }, ycbcr_matrix);
-        let fonts = match fonts {
-            Some(dir) => self::fonts(dir, limits)?,
-            None => Vec::new(),
-        };
         Ok(Self {
-            subtitles: Arc::new(subtitles),
+            kind: Kind::Text(Arc::new(subtitles)),
             fonts,
             ycbcr,
         })
@@ -188,20 +250,30 @@ impl Timing {
     }
 }
 
-/// The bitmaps of each picture: the script drawn at the picture's time, at its size.
+/// The bitmaps of each picture: the subtitles showing at the picture's time, at its size.
 pub(crate) struct Burner {
     script: Script,
     timing: Timing,
-    renderer: Option<(Renderer, [u32; 2])>,
+    drawing: Drawing,
+}
+
+/// What draws them: a renderer made for one size, or a picture track as it shows.
+enum Drawing {
+    Text(Option<(Renderer, [u32; 2])>),
+    Pictures(pictures::Shown),
 }
 
 impl Burner {
     /// Draws `script` over pictures timed as `timing` says.
     pub(crate) fn new(script: Script, timing: Timing) -> Self {
+        let drawing = match &script.kind {
+            Kind::Text(_) => Drawing::Text(None),
+            Kind::Pictures(track) => Drawing::Pictures(pictures::Shown::new(track.clone())),
+        };
         Self {
             script,
             timing,
-            renderer: None,
+            drawing,
         }
     }
 }
@@ -231,10 +303,18 @@ pub(crate) fn renderer_limits([width, height]: [u32; 2]) -> Limits {
 
 impl Overlays for Burner {
     fn bitmaps(&mut self, index: u64, size: [u32; 2]) -> Result<Vec<Bitmap>, DecodeError> {
-        let renderer = match self.renderer.take() {
-            Some((renderer, made)) if made == size => renderer,
+        let time = self.timing.of(index)?;
+        let (Drawing::Text(made), Kind::Text(subtitles)) = (&mut self.drawing, &self.script.kind)
+        else {
+            return match &mut self.drawing {
+                Drawing::Pictures(shown) => shown.bitmaps(time, size),
+                Drawing::Text(_) => Ok(Vec::new()),
+            };
+        };
+        let renderer = match made.take() {
+            Some((renderer, at)) if at == size => renderer,
             _ => Renderer::with_shared_fonts(
-                &self.script.subtitles,
+                subtitles,
                 self.script.fonts.clone(),
                 None,
                 size[0],
@@ -242,8 +322,8 @@ impl Overlays for Burner {
                 &renderer_limits(size),
             )?,
         };
-        let (renderer, _) = self.renderer.insert((renderer, size));
-        let images = renderer.render(self.timing.of(index)?)?;
+        let (renderer, _) = made.insert((renderer, size));
+        let images = renderer.render(time)?;
         Ok(images
             .into_iter()
             .map(|i| Bitmap {

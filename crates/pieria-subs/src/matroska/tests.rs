@@ -65,3 +65,30 @@ fn refuses_other_codecs_and_too_many_blocks() {
         Err(Error::TooLarge { .. })
     ));
 }
+
+#[test]
+fn lasts_its_block_duration_else_the_default_else_until_the_next_block() {
+    let s = 1_000_000_000_i64;
+    let blocks = [
+        (0, Some(2 * s)),
+        (s, None),
+        (s, None),
+        (5 * s, Some(-1)),
+        (3 * s, None),
+    ];
+    // Blocks starting together run to the next that starts later (3 s), stored order or not;
+    // the last to start runs to the end.
+    assert_eq!(
+        durations(&blocks, None),
+        vec![2 * s, 2 * s, 2 * s, 0, 2 * s]
+    );
+    let last = [(4 * s, None)];
+    assert_eq!(durations(&last, None), vec![i64::MAX - 4 * s]);
+    assert_eq!(durations(&[(i64::MIN, None)], None), vec![i64::MAX]);
+    // The track's default fills every gap.
+    assert_eq!(
+        durations(&blocks, Some(s / 2)),
+        vec![2 * s, s / 2, s / 2, 0, s / 2]
+    );
+    assert!(durations(&[], None).is_empty());
+}

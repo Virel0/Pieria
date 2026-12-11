@@ -26,14 +26,25 @@ use pieria_subs::{Dvb, Packet, Pgs, Picture, Rect, VobSub};
 use crate::{Failure, failure, open, print_json};
 
 /// A decoder for one of the picture formats.
-enum Decoder {
+pub(crate) enum Decoder {
     Pgs(Pgs),
     Dvb(Dvb),
     VobSub(VobSub),
 }
 
 impl Decoder {
-    fn decode(&mut self, packet: &Packet<'_>) -> Result<Vec<Picture>, Error> {
+    /// A decoder for a Matroska track of `codec_id` whose CodecPrivate is `private`, if it's
+    /// one of the picture formats.
+    pub(crate) fn for_matroska(codec_id: &str, private: &[u8], limits: Limits) -> Option<Self> {
+        Some(match codec_id {
+            "S_HDMV/PGS" => Self::Pgs(Pgs::new(limits)),
+            "S_DVBSUB" => Self::Dvb(Dvb::new(Dvb::pages(private), limits)),
+            "S_VOBSUB" => Self::VobSub(VobSub::from_idx(private, limits)),
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn decode(&mut self, packet: &Packet<'_>) -> Result<Vec<Picture>, Error> {
         match self {
             Self::Pgs(d) => d.decode(packet),
             Self::Dvb(d) => d.decode(packet),
@@ -221,16 +232,8 @@ fn matroska<S: Source + ?Sized>(
         .iter()
         .find(|t| t.number == number)
         .ok_or(Failure::new(5, "a track the file doesn't have"))?;
-    let mut decoder = match track.codec_id.as_str() {
-        "S_HDMV/PGS" => Decoder::Pgs(Pgs::new(*limits)),
-        "S_DVBSUB" => Decoder::Dvb(Dvb::new(Dvb::pages(&track.codec_private), *limits)),
-        "S_VOBSUB" => Decoder::VobSub(VobSub::from_idx(&track.codec_private, *limits)),
-        _ => {
-            return Err(unsupported(
-                "a picture subtitle codec Pieria doesn't decode",
-            ));
-        }
-    };
+    let mut decoder = Decoder::for_matroska(&track.codec_id, &track.codec_private, *limits)
+        .ok_or_else(|| unsupported("a picture subtitle codec Pieria doesn't decode"))?;
     let scale = i64::try_from(mkv.info.timestamp_scale).unwrap_or(i64::MAX);
     let ns = |ticks: i64| ticks.saturating_mul(scale);
     let mut stopped = None;

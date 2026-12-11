@@ -78,3 +78,43 @@ Gaussian window), the sign and the dialogue apart:
 The rest of each picture is the picture drawn on, sample for sample, in both. What differs is
 the drawing itself (`pieria-ass` against libass, `docs/observations/ass-rendering.md` scores
 0.90 to 0.99 on black), not the composite: the scores are in that range.
+
+## Picture subtitles laid over by ffmpeg's `overlay`
+
+Melete burns picture subtitles in with `scale` and `overlay` rather than `subtitles`. ffmpeg
+9.0.2 laid `pieria-subs`'s PGS test stream (`crates/pieria-subs/tests/files/pgs.mkv`, a 1920 ×
+1080 frame) over a flat grey 1920 × 1080 `yuv420p` picture with Melete's filter graph
+(`scale=1920:1080:force_original_aspect_ratio=decrease`, then
+`overlay=x=(W-w)/2:y=H-h:eof_action=pass:repeatlast=0`), with the picture tagged by `setparams`
+or not. The commonest Y', Cb and Cr code values in the object drawn in palette entry 7 (Y' 120,
+Cr 100, Cb 200 in the stream; R'G'B' 71, 121, 255 once decoded by BT.709's matrix, blue
+clipped):
+
+| Picture tagged | Entry 7 |
+|---|---|
+| BT.709 | 119, 192, 101 |
+| BT.601 (`smpte170m`) | 120, 194, 97 |
+| none | 120, 194, 97 |
+
+BT.709's matrix gives 119.1, 191.9 and 100.6 for that R'G'B', BT.601's 120.2, 194.3 and 96.5.
+So `overlay` codes the subtitle's R'G'B' with the picture's own matrix (BT.601 where the picture
+says nothing), in its narrow range: what `YCbCr Matrix: None` does for the `subtitles` filter.
+Pieria codes picture subtitles the same way (`docs/decisions/burn-in-from-matroska.md`); for a
+picture that says nothing, it takes BT.709 above 576 lines as the rest of its burn-in does.
+
+The same graph laid `pieria-subs`'s VobSub test stream (`vobsub.mkv`, a 720 × 576 frame) over a
+1280 × 720 picture: the frame scaled to 900 × 720, 190 pixels in from the left. The box of
+luma samples it changed (by more than 2 code values) in each of its four pictures with an end,
+against the box of pixels more than 8 of 255 opaque in Pieria's `Picture::fitted` on the same
+pictures:
+
+| Rectangle in the frame | ffmpeg | Pieria |
+|---|---|---|
+| 100 × 20 at 40, 400 | 239-366, 501-524 | 239-366, 501-524 |
+| 300 × 30 at 200, 380 | 439-816, 476-512 | 439-816, 476-512 |
+| 64 × 16 at 10, 10 | 202-283, 12-32 | 202-283, 12-33 |
+| 130 × 12 at 500, 450 | 814-978, 563-577 | 814-978, 563-577 |
+
+The places agree to the pixel but for one edge, one pixel lower in Pieria, likely where the
+filters differ. The fifth picture, which never stops, ffmpeg didn't show at all, as
+`docs/decisions/vobsub-subtitles.md` records.

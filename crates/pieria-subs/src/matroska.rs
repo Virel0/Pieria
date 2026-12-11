@@ -68,6 +68,32 @@ pub fn from_matroska<'a>(
     })
 }
 
+/// How long each of a track's blocks lasts, given each block's start and its BlockDuration
+/// where it has one, all in nanoseconds, and the track's DefaultDuration. RFC 9559 makes a
+/// missing BlockDuration the track's DefaultDuration where it has one, and otherwise the time
+/// to the next block in display order: here the next block that starts later, as blocks that
+/// start together are shown together. A block with none of these, the last, lasts to the end.
+/// No duration is below zero.
+pub fn durations(blocks: &[(i64, Option<i64>)], default_ns: Option<i64>) -> Vec<i64> {
+    let mut starts: Vec<i64> = blocks.iter().map(|&(start, _)| start).collect();
+    starts.sort_unstable();
+    starts.dedup();
+    blocks
+        .iter()
+        .map(|&(start, given)| {
+            let next = || {
+                let later = starts.partition_point(|&s| s <= start);
+                starts
+                    .get(later)
+                    .copied()
+                    .unwrap_or(i64::MAX)
+                    .saturating_sub(start)
+            };
+            given.or(default_ns).unwrap_or_else(next).max(0)
+        })
+        .collect()
+}
+
 /// The text of a WebM WebVTT block (WebM's "WebVTT in WebM"): a cue's identifier and settings
 /// lines, then its text.
 fn webm_vtt(block: &str) -> String {

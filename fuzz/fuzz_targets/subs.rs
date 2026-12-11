@@ -1,13 +1,17 @@
 //! Reads any bytes as a subtitle file, as a Matroska subtitle track's CodecPrivate and blocks,
 //! and as a `tx3g` track's sample description and samples, then writes each as WebVTT and ASS:
 //! nothing panics, the writers' output starts as its format does, and every event they write is
-//! one line of ASS.
+//! one line of ASS. Some blocks come without a BlockDuration, and the track with or without a
+//! DefaultDuration: each lasts its own, else the default, else until the next block that
+//! starts later, never below zero and never past the end of time.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use pieria_core::Limits;
-use pieria_subs::{Block, Sample, Subtitles, from_matroska, from_tx3g, read_file, to_ass, to_webvtt};
+use pieria_subs::{
+    Block, Sample, Subtitles, durations, from_matroska, from_tx3g, read_file, to_ass, to_webvtt,
+};
 
 const CODECS: [&str; 6] = [
     "S_TEXT/UTF8",
@@ -47,9 +51,27 @@ fuzz_target!(|data: &[u8]| {
     let head = parts.next().map(|(_, p)| p).unwrap_or_default();
     let parts: Vec<(i64, &[u8])> = parts.collect();
     let codec = CODECS[usize::from(choice) % CODECS.len()];
-    let blocks = parts.iter().map(|&(start_ns, data)| Block {
+    // A block whose first byte is odd has a BlockDuration, which may be below zero.
+    let times: Vec<(i64, Option<i64>)> = parts
+        .iter()
+        .map(|&(start, p)| {
+            let given = p.first().filter(|&&b| b & 1 == 1);
+            (start, given.map(|&b| (i64::from(b) - 128) * 10_000_000))
+        })
+        .collect();
+    let default = (choice & 2 == 2).then_some(i64::from(choice) * 10_000_000);
+    let lasting = durations(&times, default);
+    assert_eq!(lasting.len(), times.len());
+    for (&(start, given), &d) in times.iter().zip(&lasting) {
+        assert!(d >= 0);
+        match given.or(default) {
+            Some(g) => assert_eq!(d, g.max(0)),
+            None => assert!(start.checked_add(d).is_some()),
+        }
+    }
+    let blocks = parts.iter().zip(&lasting).map(|(&(start_ns, data), &duration_ns)| Block {
         start_ns,
-        duration_ns: i64::from(choice) * 10_000_000,
+        duration_ns,
         data,
     });
     if let Ok(subtitles) = from_matroska(codec, head, blocks, &limits) {

@@ -40,7 +40,7 @@ use pieria_core::{Error, Limits};
 
 pub use ass_out::to_ass;
 pub use dvb::Dvb;
-pub use matroska::{Block, from_matroska};
+pub use matroska::{Block, durations, from_matroska};
 pub use pgs::Pgs;
 pub use picture::{Packet, Picture, Rect, Rgba};
 pub use png::png;

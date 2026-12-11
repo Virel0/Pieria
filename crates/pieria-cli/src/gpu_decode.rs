@@ -38,6 +38,8 @@
 //!
 //! `--subtitles FILE` burns subtitles into each picture after that processing, on the GPU, drawn
 //! with the fonts in `--fonts DIR` ([`burn`]); it processes pictures too, so the same holds.
+//! FILE is a subtitle file, or a Matroska or WebM file (the one the stream came from), whose
+//! subtitle stream `--subtitle-stream N` picks, text or pictures, with its attached fonts.
 //! A stream whose headers give no frame rate (and, for AV1 in IVF, no timestamps) can't have
 //! subtitles burned in, nor can PQ or HLG pictures that aren't tone-mapped (exit status 4).
 
@@ -81,9 +83,10 @@ pub(crate) struct Options {
     pub(crate) api: Api,
     /// What to do to the pictures on the GPU before they're written.
     pub(crate) wanted: process::Wanted,
-    /// The subtitles to burn in (`--subtitles`) and the folder of fonts to draw them with
-    /// (`--fonts`).
+    /// The subtitles to burn in (`--subtitles`), the stream of them in a Matroska file
+    /// (`--subtitle-stream`), and the folder of fonts to draw them with (`--fonts`).
     pub(crate) subtitles: Option<OsString>,
+    pub(crate) subtitle_stream: Option<usize>,
     pub(crate) fonts: Option<OsString>,
 }
 
@@ -150,13 +153,14 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
     let mut device = None;
     let mut api = Api::Auto;
     let mut wanted = process::Wanted::default();
-    let (mut subtitles, mut fonts) = (None, None);
+    let (mut subtitles, mut subtitle_stream, mut fonts) = (None, None, None);
     for pair in flags.chunks(2) {
         let [flag, value] = pair else { return None };
         match flag.to_str()? {
             "-o" => output = Some(value.clone()),
             "--subtitles" => subtitles = Some(value.clone()),
             "--fonts" => fonts = Some(value.clone()),
+            "--subtitle-stream" => subtitle_stream = Some(value.to_str()?.parse().ok()?),
             "--device" => device = Some(value.to_str()?.parse().ok()?),
             "--api" => api = Api::named(value.to_str()?)?,
             other => {
@@ -166,8 +170,8 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
             }
         }
     }
-    // Fonts are for subtitles only.
-    if fonts.is_some() && subtitles.is_none() {
+    // Fonts and a stream are for subtitles only.
+    if (fonts.is_some() || subtitle_stream.is_some()) && subtitles.is_none() {
         return None;
     }
     wanted.burn = subtitles.is_some();
@@ -182,6 +186,7 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
         api,
         wanted,
         subtitles,
+        subtitle_stream,
         fonts,
     })
 }
@@ -365,7 +370,12 @@ fn open_input(name: &OsString, limits: &Limits) -> Result<Opened, Failure> {
 fn decode(options: &Options) -> Result<Summary, Failure> {
     let started = Instant::now();
     let script = match &options.subtitles {
-        Some(file) => Some(burn::Script::read(file, options.fonts.as_ref())?),
+        Some(file) => Some(burn::Script::read_stream(
+            file,
+            options.subtitle_stream,
+            options.fonts.as_ref(),
+            &Limits::default(),
+        )?),
         None => None,
     };
     let mut output = Output::create(Path::new(&options.output))?;
