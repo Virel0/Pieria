@@ -295,3 +295,26 @@ fn on_the_way_out(gpu: &Gpu) -> usize {
     }
     devices
 }
+
+#[test]
+fn refuses_buffers_past_the_devices_storage_range() {
+    use crate::picture::burn::Atlas;
+    let mut atlas = Atlas::new(&Limits::default());
+    let pixels: Arc<[u8]> = vec![255u8; 1000 * 100 * 4].into();
+    let bitmap = Bitmap {
+        x: 0,
+        y: 0,
+        width: 1000,
+        height: 100,
+        pixels,
+        alpha: 255,
+    };
+    let packed = atlas.pack(&[bitmap], [1920, 1080]).unwrap().unwrap();
+    // The atlas holds 100,000 pixels, 400,000 bytes; its data rounds up to 64 KiB.
+    assert_eq!(super::room(&packed, 1 << 27).unwrap(), [400_000, 1 << 16]);
+    // 2^16 is the least maxStorageBufferRange a device may have; this atlas passes it.
+    assert!(matches!(
+        super::room(&packed, 1 << 16),
+        Err(DecodeError::Unsupported(_))
+    ));
+}

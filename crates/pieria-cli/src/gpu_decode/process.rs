@@ -82,6 +82,8 @@ pub(crate) struct Stream {
     pub(crate) light: Light,
     /// Seconds per frame, as a fraction, where the stream's timing gives it.
     pub(crate) frame: Option<(u64, u64)>,
+    /// H.265's from its video parameter set, for a sequence whose VUI gives none.
+    pub(crate) vps_frame: Option<(u64, u64)>,
 }
 
 impl Stream {
@@ -107,6 +109,14 @@ impl Stream {
                 _ => {}
             },
             Codec::H265 => match unit.first().map(|h| (h >> 1) & 0x3F) {
+                Some(32) => {
+                    if let Ok(vps) = hevc::parse_video(unit, limits) {
+                        self.vps_frame = vps
+                            .timing
+                            .map(|t| (u64::from(t.num_units_in_tick), u64::from(t.time_scale)));
+                        self.frame = self.frame.or(self.vps_frame);
+                    }
+                }
                 Some(33) => {
                     if let Ok(sps) = hevc::parse_sequence(unit, limits) {
                         let vui = sps.vui.clone().unwrap_or_default();
@@ -116,7 +126,8 @@ impl Stream {
                         self.frame = vui
                             .timing
                             .as_ref()
-                            .map(|t| (u64::from(t.num_units_in_tick), u64::from(t.time_scale)));
+                            .map(|t| (u64::from(t.num_units_in_tick), u64::from(t.time_scale)))
+                            .or(self.vps_frame);
                     }
                 }
                 Some(39) => self.light(hdr::sei_light(unit.get(2..).unwrap_or(&[]))),
@@ -211,6 +222,17 @@ impl Stream {
             };
         }
         if wanted.burn {
+            // Subtitles are drawn in SDR's display R'G'B': on PQ or HLG pictures they would
+            // be coded as HDR signal (white near 10,000 cd/m2 on PQ), so only tone-mapped
+            // pictures take them for now.
+            let transfer = self.colour.map_or(2, |c| c.transfer);
+            if Transfer::from_h273(transfer).is_some() && wanted.tonemap.is_none() {
+                return Err(Failure::new(
+                    4,
+                    "--subtitles on a PQ or HLG stream needs --tonemap: subtitles aren't \
+                     burned into HDR pictures yet",
+                ));
+            }
             // The output's own coding, which a script's `YCbCr Matrix: None` asks for
             // (`super::burn::coding`).
             let matrix = match process.colour {

@@ -50,19 +50,38 @@ buffer, so the pictures still never leave the GPU between decoding and readback.
   before this dispatch's reads) keeps a later picture from overwriting what an earlier one still
   reads. Growing a device buffer waits for the GPU to finish everything submitted.
 - **Bounds:** one picture's bitmaps may take at most `Limits::max_allocation` bytes (64 MiB by
-  default; `pieria-ass` holds the pictures of one time to the same), as may its data, with at
-  most `Limits::max_elements` entries in the tiles' lists and at most 4,096 bitmaps (twice what
-  `pieria-ass` shows at once); past any of these the picture is refused with an error. So the
-  atlas, the data buffer and each staging buffer stay within twice that limit, rounded up to a
-  power of two. Bitmaps whose pixels don't hold their width and height are refused; parts
-  outside the picture are clipped on the host; the shader also checks every index it reads
-  against its buffer's length.
+  default), raised for large pictures to 8 bytes a pixel (two whole pictures of bitmaps, within
+  2 GiB at the decoders' largest, 16,384 across and down), as may its data, with at most
+  `Limits::max_elements` entries in the tiles' lists and at most 4,096 bitmaps (twice what
+  `pieria-ass` shows at once). So the atlas, the data buffer and each staging buffer stay within
+  twice that limit, rounded up to a power of two; the atlas and data buffer, bound whole, must
+  also fit the device's `maxStorageBufferRange`. Past any of these the picture is refused with
+  an error, and decoding stops: a picture put out without its subtitles would be wrong, and a
+  host can run the job another way. Bitmaps whose pixels don't hold their width and height (in
+  64-bit arithmetic that can't overflow) are refused; parts outside the picture are clipped on
+  the host; the shader also checks every index it reads against its buffer's length. A
+  processor that failed (a picture that timed out may still be running) refuses to change its
+  burn-in, as that would destroy objects the GPU may still use.
 - **Times on the command line:** `pieria gpu-decode --subtitles FILE [--fonts DIR]` gives each
   picture the time of its place among the pictures put out, times the stream's frame duration:
-  two ticks of H.264's VUI timing, one of H.265's, AV1's timing info where its pictures are an
-  equal interval apart. A stream without that timing is refused. `--fonts` takes every regular
-  file in the folder (at most 1,000), as `pieria fonts` saves a video's attachments as
-  `font{index}`; no fallback font is given, so text whose font isn't among them isn't drawn.
+  two ticks of H.264's VUI timing, one of H.265's (or of its video parameter set's, where the
+  VUI gives none), AV1's timing info where its pictures are an equal interval apart; else, for
+  AV1 in IVF, IVF's timestamp of the temporal unit (one shown frame each) in IVF's time base. A
+  stream with none of these is refused. Soft-telecined H.264, whose pictures last two or three
+  fields as picture timing SEI messages say, is not timed by those messages: unverified, and
+  likely early. The renderer works within limits raised for large pictures as the atlas's are,
+  so 8K and other pictures past the defaults' 11 megapixels can be drawn.
+- **Fonts on the command line:** `--fonts` takes the regular files in the folder that start as
+  TrueType, OpenType or collection files do (`00 01 00 00`, `true`, `OTTO`, `ttcf`), whatever
+  their names, as `pieria fonts` saves a video's attachments as `font{index}`: at most 1,000,
+  each within `Limits::max_allocation` and all within four times it. They are read once and
+  shared by every renderer. No fallback font is given, so text whose font isn't among them
+  isn't drawn.
+- **Not on HDR pictures yet:** subtitles are display R'G'B' for SDR. Burned into PQ or HLG
+  pictures as they are, white would be coded near PQ's 10,000 cd/m2, so `--subtitles` on a PQ
+  or HLG stream is refused (exit status 4) unless the pictures are tone-mapped to SDR. Drawing
+  them into HDR at BT.2408's HDR reference white of 203 cd/m2, with BT.709's primaries turned
+  into BT.2020's, is for a later change.
 - **Checked against:** the CPU's maths in 64-bit floats (`picture::burn::reference`), straight
   from the bitmaps rather than from the atlas and lists, which the GPU test holds every device
   to within one code value; and ffmpeg's `subtitles` filter as a black box on the same picture,

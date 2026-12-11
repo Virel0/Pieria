@@ -355,6 +355,13 @@ impl Session {
                 .map_or(0.0, |d| d.properties.limits.timestamp_period);
             (bits, period)
         });
+        let max_range = vulkan
+            .devices
+            .iter()
+            .find(|d| d.handle == candidate.handle)
+            .map_or(0, |d| {
+                u64::from(d.properties.limits.max_storage_buffer_range)
+            });
         let (device, queues) = create_device(vulkan, &candidate)?;
         let video = ash::khr::video_queue::Device::new(&vulkan.instance, &device);
         let decode = ash::khr::video_decode_queue::Device::new(&vulkan.instance, &device);
@@ -391,7 +398,7 @@ impl Session {
             started: false,
             status: None,
             unchecked: VecDeque::new(),
-            processing: process.map(|p| process::Processing::new(p, vulkan.limits)),
+            processing: process.map(|p| process::Processing::new(p, vulkan.limits, max_range)),
         };
         session.create_session(&candidate.std_header)?;
         session.create_pictures()?;

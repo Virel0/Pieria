@@ -11,6 +11,8 @@
 
 use std::sync::Arc;
 
+use pieria_core::Limits;
+
 use super::{Layout, Matrix};
 use crate::decode::DecodeError;
 
@@ -62,6 +64,18 @@ pub trait Overlays {
     /// The bitmaps to lay over the picture put out `index`-th (from 0), which is `size` luma
     /// samples across and down, in the order to lay them: each over those before it.
     fn bitmaps(&mut self, index: u64, size: [u32; 2]) -> Result<Vec<Bitmap>, DecodeError>;
+}
+
+/// The limits the atlas works within for pictures of `output`: `limits`, raised for large
+/// pictures to two whole pictures of bitmaps (8 bytes a pixel), as a subtitle renderer may
+/// show one over the whole picture. Sizes are at most [`super::MAX_SIDE`] across and down, so
+/// this stays within 2 GiB.
+pub(crate) fn limits_for(output: &Layout, limits: &Limits) -> Limits {
+    let [w, h] = output.size.map(|s| u64::from(s.min(super::MAX_SIDE)));
+    Limits {
+        max_allocation: limits.max_allocation.max(w * h * 8),
+        ..*limits
+    }
 }
 
 /// The composite shader's work for pictures of one layout, checked.

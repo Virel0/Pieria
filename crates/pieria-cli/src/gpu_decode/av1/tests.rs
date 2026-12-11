@@ -101,3 +101,14 @@ fn refuses_what_its_container_does_not_hold() {
     cut.truncate(cut.len() - 1);
     invalid(units(&cut, Container::Ivf, 1 << 20));
 }
+
+#[test]
+fn keeps_ivfs_time_base_and_timestamps() {
+    let data = ivf(&[&[0x12, 0x00], &[0x12, 0x00], &[0x12, 0x00]], b"AV01");
+    let mut units = TemporalUnits::new(Trickle(&data), Container::Ivf, 1 << 20);
+    while units.next_unit().unwrap().is_some() {}
+    let stamps = units.stamps.borrow();
+    // A time base of 1/24 (its denominator first in the header), a timestamp per frame.
+    assert_eq!(stamps.tick, (1, 24));
+    assert_eq!(stamps.pts, [0, 1, 2]);
+}

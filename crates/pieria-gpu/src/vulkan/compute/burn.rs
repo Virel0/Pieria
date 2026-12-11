@@ -63,17 +63,21 @@ pub(crate) struct Overlay {
     staging: Vec<Buffer>,
     packer: Atlas,
     plan: Plan,
+    /// The device's `maxStorageBufferRange`: the most a storage buffer bound whole may hold.
+    max_range: u64,
 }
 
 impl Overlay {
     /// Creates the pipeline for `pipeline`'s output planes, whose bitmaps' colours turn into
     /// Y'CbCr as `coding` says, with `slots` staging buffers (made when first needed). The device
-    /// is `pipeline`'s, which [`super::unsuitable`] found nothing against.
+    /// is `pipeline`'s, which [`super::unsuitable`] found nothing against, and `max_range` its
+    /// `maxStorageBufferRange`. The atlas and a picture's data are bounded by `limits`, raised
+    /// for large pictures ([`burn::limits_for`]).
     pub(crate) fn new(
         device: &ash::Device,
         pipeline: &Pipeline,
         coding: Coding,
-        slots: usize,
+        (slots, max_range): (usize, u64),
         limits: &Limits,
     ) -> Result<Self, DecodeError> {
         let mut overlay = Self {
@@ -84,8 +88,9 @@ impl Overlay {
             atlas: Buffer::NONE,
             data: Buffer::NONE,
             staging: vec![Buffer::NONE; slots],
-            packer: Atlas::new(limits),
+            packer: Atlas::new(&burn::limits_for(&pipeline.plan().output, limits)),
             plan: burn::plan(&pipeline.plan().output, coding),
+            max_range,
         };
         match overlay.create(device, pipeline) {
             Ok(()) => Ok(overlay),
@@ -264,19 +269,18 @@ impl Overlay {
         packed: &Packed,
     ) -> Result<(), DecodeError> {
         let usage = vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST;
-        let atlas = packed.capacity * 4;
-        if self.atlas.size < atlas {
+        let [atlas, data] = room(packed, self.max_range)?;
+        if self.atlas.size < packed.capacity * 4 {
             // SAFETY: the old buffer isn't in use (the caller's promise).
             unsafe { free(device, &self.atlas) };
             self.atlas = Buffer::NONE;
-            self.atlas = buffer(device, memory, atlas.max(MIN_BUFFER), usage, false)?;
+            self.atlas = buffer(device, memory, atlas, usage, false)?;
         }
-        let data = (packed.words.len() as u64 * 4).next_power_of_two();
-        if self.data.size < data {
+        if self.data.size < packed.words.len() as u64 * 4 {
             // SAFETY: as above.
             unsafe { free(device, &self.data) };
             self.data = Buffer::NONE;
-            self.data = buffer(device, memory, data.max(MIN_BUFFER), usage, false)?;
+            self.data = buffer(device, memory, data, usage, false)?;
         }
         let infos = [self.data, self.atlas].map(|b| {
             [vk::DescriptorBufferInfo::default()
@@ -315,6 +319,24 @@ impl Overlay {
         // SAFETY: as the caller promises; `Pipeline::destroy`'s reasoning holds for these.
         unsafe { super::destroy_made(device, &mut self.made) };
     }
+}
+
+/// The bytes to make the atlas and the data buffer with for `packed`: the atlas as large as its
+/// capacity, the data rounded up to a power of two, each at least [`MIN_BUFFER`]. Refused
+/// where either passes `max_range`, the device's `maxStorageBufferRange`, as each is bound
+/// whole.
+pub(super) fn room(packed: &Packed, max_range: u64) -> Result<[u64; 2], DecodeError> {
+    let atlas = (packed.capacity * 4).max(MIN_BUFFER);
+    let data = (packed.words.len() as u64 * 4)
+        .next_power_of_two()
+        .max(MIN_BUFFER);
+    if atlas.max(data) > max_range {
+        return Err(DecodeError::Unsupported(format!(
+            "subtitle bitmaps needing a {} byte buffer, past the device's {max_range}",
+            atlas.max(data)
+        )));
+    }
+    Ok([atlas, data])
 }
 
 /// A buffer of `size` bytes for `usage`: in host-visible, coherent memory, mapped, if `host`;

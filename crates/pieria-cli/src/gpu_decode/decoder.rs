@@ -1,5 +1,7 @@
 //! A decoder of any codec through any interface: Vulkan Video, VA-API or NVDEC.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use pieria_core::Limits;
@@ -12,7 +14,7 @@ use pieria_gpu::picture::burn::Overlays;
 
 use pieria_subs::styles::YcbcrMatrix;
 
-use super::burn::{Burner, Script, coding};
+use super::burn::{Burner, Script, Stamps, Timing, coding};
 use super::run::{Backend, Stopped};
 use super::{Sink, failure, nvdec, process, vaapi};
 use crate::Failure;
@@ -134,6 +136,8 @@ pub(crate) struct Following<'d, 'g> {
     script: Option<&'d Script>,
     /// What their script's `YCbCr Matrix` says, for every processing given.
     ycbcr: Option<YcbcrMatrix>,
+    /// IVF's timestamps, for an AV1 stream in IVF.
+    stamps: Option<Rc<RefCell<Stamps>>>,
 }
 
 impl<'d, 'g> Following<'d, 'g> {
@@ -142,6 +146,7 @@ impl<'d, 'g> Following<'d, 'g> {
         wanted: &'d process::Wanted,
         codec: Codec,
         script: Option<&'d Script>,
+        stamps: Option<Rc<RefCell<Stamps>>>,
     ) -> Self {
         Self {
             decoder,
@@ -150,6 +155,26 @@ impl<'d, 'g> Following<'d, 'g> {
             stream: process::Stream::default(),
             script,
             ycbcr: script.map(|s| s.ycbcr),
+            stamps,
+        }
+    }
+}
+
+impl Following<'_, '_> {
+    /// Where the pictures' times come from: the stream's frame rate, else IVF's timestamps;
+    /// refused with exit status 4 where there's neither.
+    fn timing(&self) -> Result<Timing, Failure> {
+        if let Some(frame) = self.stream.frame.filter(|&(n, d)| n > 0 && d > 0) {
+            return Ok(Timing::Rate(frame));
+        }
+        match &self.stamps {
+            Some(stamps) if stamps.borrow().tick.0 > 0 && stamps.borrow().tick.1 > 0 => {
+                Ok(Timing::Stamps(stamps.clone()))
+            }
+            _ => Err(Failure::new(
+                4,
+                "--subtitles needs a stream whose headers give its frame rate, or IVF's timestamps",
+            )),
         }
     }
 }
@@ -164,14 +189,7 @@ impl Backend for Following<'_, '_> {
                 }
                 self.decoder.set_process(p).map_err(failure)?;
                 if let Some(script) = self.script.take() {
-                    let frame = self.stream.frame.filter(|&(n, d)| n > 0 && d > 0);
-                    let frame = frame.ok_or_else(|| {
-                        Failure::new(
-                            4,
-                            "--subtitles needs a stream whose headers give its frame rate",
-                        )
-                    })?;
-                    let burner = Burner::new(script.clone(), frame);
+                    let burner = Burner::new(script.clone(), self.timing()?);
                     self.decoder
                         .set_overlays(Box::new(burner))
                         .map_err(failure)?;

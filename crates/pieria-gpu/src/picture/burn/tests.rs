@@ -165,3 +165,15 @@ fn odd_sizes_average_only_the_samples_inside() {
     // The last block holds one sample, all red.
     assert_eq!(planes[2], vec![128, 128, 128, 240]);
 }
+
+#[test]
+fn raises_the_limits_for_large_pictures() {
+    let limits = pieria_core::Limits::default();
+    let small = limits_for(&layout([1920, 1080], 8, false), &limits);
+    assert_eq!(small, limits, "1080p fits the defaults");
+    let eight_k = limits_for(&layout([7680, 4320], 10, false), &limits);
+    assert_eq!(eight_k.max_allocation, 7680 * 4320 * 8);
+    // A whole 8K picture of subtitle pixels takes 133 MB, past the 64 MiB default.
+    assert!(limits.allocation(7680 * 4320 * 4, 0).is_err());
+    assert!(eight_k.allocation(7680 * 4320 * 4, 0).is_ok());
+}

@@ -38,7 +38,8 @@
 //!
 //! `--subtitles FILE` burns subtitles into each picture after that processing, on the GPU, drawn
 //! with the fonts in `--fonts DIR` ([`burn`]); it processes pictures too, so the same holds.
-//! A stream whose headers give no frame rate can't have subtitles burned in (exit status 4).
+//! A stream whose headers give no frame rate (and, for AV1 in IVF, no timestamps) can't have
+//! subtitles burned in, nor can PQ or HLG pictures that aren't tone-mapped (exit status 4).
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -430,6 +431,10 @@ fn attempt(
     let mut decoder = nvdec::open_decoder(&mut gpu, &mut va, api, codec, device, &limits)?;
     let (mut reading, writing) = (Duration::ZERO, output.writing);
     let decoding = Instant::now();
+    let stamps = match &units {
+        Input::Av1(units) => Some(units.stamps.clone()),
+        Input::Nal(_) => None,
+    };
     let mut next = || {
         let start = Instant::now();
         let unit = units.next_unit().map_err(read_failure);
@@ -437,7 +442,8 @@ fn attempt(
         unit
     };
     let mut sink = |frame: &Frame<'_>| output.write(frame);
-    let mut following = decoder::Following::new(&mut decoder, &options.wanted, codec, script);
+    let mut following =
+        decoder::Following::new(&mut decoder, &options.wanted, codec, script, stamps);
     let produced = run::feed(&mut following, first, &mut next, skip, &mut sink)?;
     let spent = decoding.elapsed();
     let format = decoder

@@ -2,9 +2,13 @@
 //! in the low overhead bitstream format (AV1 specification 7.5, each OBU with its size field) or
 //! from an IVF file, whose frames each hold one temporal unit in that format.
 
+use std::cell::RefCell;
 use std::ffi::OsStr;
 use std::io::{self, Read};
 use std::path::Path;
+use std::rc::Rc;
+
+use super::burn::Stamps;
 
 /// The OBU type of a temporal delimiter.
 const TEMPORAL_DELIMITER: u8 = 2;
@@ -54,6 +58,8 @@ pub(crate) struct TemporalUnits<R> {
     started: bool,
     /// The bytes read.
     pub(crate) bytes: u64,
+    /// IVF's timestamps of the units read, and its tick, for timing subtitles.
+    pub(crate) stamps: Rc<RefCell<Stamps>>,
 }
 
 /// An error for data that isn't what the container says.
@@ -70,6 +76,7 @@ impl<R: Read> TemporalUnits<R> {
             next: None,
             started: false,
             bytes: 0,
+            stamps: Rc::default(),
         }
     }
 
@@ -173,12 +180,25 @@ impl<R: Read> TemporalUnits<R> {
             let mut rest = Vec::new();
             self.append(&mut rest, u64::from(length.saturating_sub(32)))?;
             self.started = true;
+            // The time base: its denominator, then its numerator.
+            let word = |at: usize| {
+                header
+                    .get(at..at + 4)
+                    .and_then(|b| b.try_into().ok())
+                    .map_or(0, u32::from_le_bytes)
+            };
+            self.stamps.borrow_mut().tick = (u64::from(word(20)), u64::from(word(16)));
         }
         let mut frame = [0u8; IVF_FRAME_HEADER];
         if !self.fill(&mut frame)? {
             return Ok(None);
         }
         let size = u32::from_le_bytes([frame[0], frame[1], frame[2], frame[3]]);
+        let pts = frame
+            .get(4..12)
+            .and_then(|b| b.try_into().ok())
+            .map_or(0, u64::from_le_bytes);
+        self.stamps.borrow_mut().pts.push(pts);
         let mut unit = Vec::new();
         self.append(&mut unit, u64::from(size))?;
         Ok(Some(unit))

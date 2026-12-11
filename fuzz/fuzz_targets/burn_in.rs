@@ -1,5 +1,5 @@
 //! Packs any bitmaps for the composite shader, picture after picture: any places (past every
-//! edge too), sizes, opacities and picture sizes, pixels shared between bitmaps and kept from one
+//! edge too), sizes (up to u32::MAX across and down, with pixels that don't hold them), opacities and picture sizes, pixels shared between bitmaps and kept from one
 //! picture to the next or dropped, under small limits. Nothing panics; what the shader is given
 //! stays inside its buffers (every record's pixels inside the atlas, every list's entries naming
 //! a record); and an atlas kept up to date by the uploads alone holds, at each record's place,
@@ -114,6 +114,11 @@ fuzz_target!(|data: &[u8]| {
             let choice = input.byte();
             let (width, height, shared) = match pool.get(usize::from(choice % 8)) {
                 Some(kept) if choice & 0x80 != 0 => kept.clone(),
+                // Any width and height, up to u32::MAX, over a few pixels that can't hold them.
+                _ if choice & 0x40 != 0 => {
+                    let mut wide = || u32::from_le_bytes([input.byte(), input.byte(), input.byte(), input.byte()]);
+                    (wide(), wide(), pixels(1, 1, picture))
+                }
                 _ => {
                     let (w, h) = (input.small() % 300, input.small() % 200);
                     let made = (w, h, pixels(w, h, picture.wrapping_mul(16) ^ n as u8));

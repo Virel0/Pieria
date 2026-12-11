@@ -185,3 +185,17 @@ fn forgets_every_bitmap_after_a_refusal() {
     let again = atlas.pack(&[kept], [64, 64]).unwrap().unwrap();
     assert_eq!(again.uploads.len(), 1);
 }
+
+#[test]
+fn refuses_a_size_whose_bytes_overflow() {
+    let mut atlas = Atlas::new(&Limits::default());
+    let huge = Bitmap {
+        width: u32::MAX,
+        height: u32::MAX,
+        ..bitmap(0, 0, 1, 1)
+    };
+    assert!(matches!(
+        atlas.pack(&[huge], [64, 64]),
+        Err(DecodeError::Unsupported(_))
+    ));
+}

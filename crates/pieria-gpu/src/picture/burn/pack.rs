@@ -85,11 +85,13 @@ struct Visible {
 /// its width and height.
 fn visible(index: usize, bitmap: &Bitmap, size: [u32; 2]) -> Result<Option<Visible>, DecodeError> {
     let (w, h) = (u64::from(bitmap.width), u64::from(bitmap.height));
-    if bitmap.pixels.len() as u64 != w * h * 4 {
+    // A width and height whose bytes don't fit 64 bits hold no pixels anyone could give.
+    let bytes = w.checked_mul(h).and_then(|p| p.checked_mul(4));
+    if bytes != Some(bitmap.pixels.len() as u64) {
+        let takes = bytes.map_or_else(|| "more than 2^64".to_owned(), |b| b.to_string());
         return Err(DecodeError::Unsupported(format!(
-            "a bitmap of {} bytes, where {w}x{h} takes {}",
-            bitmap.pixels.len(),
-            w * h * 4
+            "a bitmap of {} bytes, where {w}x{h} takes {takes}",
+            bitmap.pixels.len()
         )));
     }
     let span = |origin: i32, length: u32, side: u32| {

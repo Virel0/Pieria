@@ -55,10 +55,12 @@ pub(crate) struct Processing {
     pub(super) overlay: Option<(Overlay, Coding)>,
     /// The pictures put out so far.
     pub(super) shown: u64,
+    /// The device's `maxStorageBufferRange`, for the composite's buffers.
+    pub(super) max_range: u64,
 }
 
 impl Processing {
-    pub(super) fn new(process: Process, limits: Limits) -> Self {
+    pub(super) fn new(process: Process, limits: Limits, max_range: u64) -> Self {
         Self {
             process,
             pipeline: None,
@@ -67,6 +69,7 @@ impl Processing {
             shader_time: Duration::ZERO,
             overlay: None,
             shown: 0,
+            max_range,
         }
     }
 
@@ -163,7 +166,13 @@ impl Session {
             }
         }
         if let (Some(coding), Some(pipeline)) = (burn_in, processing.pipeline.as_ref()) {
-            let overlay = Overlay::new(&device, pipeline, coding, READBACKS, &processing.limits)?;
+            let overlay = Overlay::new(
+                &device,
+                pipeline,
+                coding,
+                (READBACKS, processing.max_range),
+                &processing.limits,
+            )?;
             processing.overlay = Some((overlay, coding));
         }
         Ok(())

@@ -49,6 +49,8 @@ pub(crate) struct Processor<'v> {
     /// The composite after the shader, where bitmaps are burned in.
     overlay: Option<Overlay>,
     memory: vk::PhysicalDeviceMemoryProperties,
+    /// The device's `maxStorageBufferRange`.
+    max_range: u64,
     limits: Limits,
     name: String,
     shader_time: Duration,
@@ -159,6 +161,7 @@ impl<'v> Processor<'v> {
             pipeline,
             overlay: None,
             memory,
+            max_range: u64::from(physical.properties.limits.max_storage_buffer_range),
             limits,
             name: names::text(&physical.properties.device_name),
             shader_time: Duration::ZERO,
@@ -318,13 +321,28 @@ impl<'v> Processor<'v> {
 
     /// Burns bitmaps into each picture after the shader, their colours turned into Y'CbCr as
     /// `coding` says, or not with `None`.
+    /// Refused after a failure: a submission that timed out may still be running and using
+    /// the composite's objects.
     pub(crate) fn set_burn_in(&mut self, coding: Option<Coding>) -> Result<(), DecodeError> {
+        if self.broken {
+            return Err(DecodeError::Unsupported(
+                "the processor failed earlier".to_owned(),
+            ));
+        }
         if let Some(mut old) = self.overlay.take() {
-            // SAFETY: this device's; every submission was waited for, so none is pending.
+            // SAFETY: this device's. The processor hasn't failed, so every submission was
+            // waited for until its fence signalled (a timeout breaks it, refused above): none
+            // is pending.
             unsafe { old.destroy(&self.device) };
         }
         if let Some(coding) = coding {
-            let overlay = Overlay::new(&self.device, &self.pipeline, coding, 1, &self.limits)?;
+            let overlay = Overlay::new(
+                &self.device,
+                &self.pipeline,
+                coding,
+                (1, self.max_range),
+                &self.limits,
+            )?;
             self.overlay = Some(overlay);
         }
         Ok(())
@@ -453,3 +471,6 @@ fn create_device(
 }
 
 mod run;
+
+#[cfg(test)]
+mod tests;

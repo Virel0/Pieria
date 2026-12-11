@@ -140,7 +140,16 @@ pub(crate) struct Choice {
 impl Fonts {
     /// The faces of `attached`, then of `fallback`; files or faces that can't be read are
     /// left out, and no more than [`MAX_FACES`] are taken from each.
+    #[cfg(test)]
     pub(crate) fn new(attached: Vec<Vec<u8>>, fallback: Option<Vec<u8>>) -> Self {
+        Self::shared(
+            attached.into_iter().map(Arc::new).collect(),
+            fallback.map(Arc::new),
+        )
+    }
+
+    /// As [`Fonts::new`], with the font files shared.
+    pub(crate) fn shared(attached: Vec<Arc<Vec<u8>>>, fallback: Option<Arc<Vec<u8>>>) -> Self {
         let mut faces = Vec::new();
         for data in attached {
             add(&mut faces, data);
@@ -209,8 +218,7 @@ impl Fonts {
 }
 
 /// Adds every face of the font file `data` to `faces`.
-fn add(faces: &mut Vec<Face>, data: Vec<u8>) {
-    let data = Arc::new(data);
+fn add(faces: &mut Vec<Face>, data: Arc<Vec<u8>>) {
     let count =
         guard(|| skrifa::font::Format::new(data.as_slice()).map_or(0, |format| format.num_fonts()))
             .unwrap_or(0);

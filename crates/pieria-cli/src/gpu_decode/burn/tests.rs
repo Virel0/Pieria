@@ -1,9 +1,13 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use pieria_gpu::decode::Codec;
 use pieria_gpu::picture::Matrix;
 use pieria_gpu::picture::burn::Coding;
 use pieria_subs::styles::YcbcrMatrix;
+
+use std::cell::RefCell;
+use std::rc::Rc;
 
 use super::*;
 use crate::gpu_decode::{Api, first_api, options, process};
@@ -137,8 +141,9 @@ fn draws_the_script_at_each_pictures_time() {
     let script = crates().join("pieria-gpu/tests/files/burn.ass");
     let fonts = crates().join("pieria-ass/tests/files/fonts");
     let script = Script::read(&script.into_os_string(), Some(&fonts.into_os_string())).unwrap();
-    assert_eq!(script.fonts.len(), 3, "every file, the licence too");
-    let mut burner = Burner::new(script, (1, 2));
+    assert_eq!(script.fonts.len(), 2, "the fonts, not the licence");
+    let lato = script.fonts[0].clone();
+    let mut burner = Burner::new(script, Timing::Rate((1, 2)));
     // Pictures half a second apart: the first event shows in the first two.
     let first = burner.bitmaps(1, [640, 360]).unwrap();
     assert!(!first.is_empty());
@@ -147,6 +152,8 @@ fn draws_the_script_at_each_pictures_time() {
             .iter()
             .all(|b| b.x >= 0 && b.y >= 0 && b.x as u32 + b.width <= 640)
     );
+    // The renderer shares the font bytes rather than copying them.
+    assert!(Arc::strong_count(&lato) > 2);
     let larger = burner.bitmaps(2, [1280, 720]).unwrap();
     assert!(larger.iter().map(|b| b.width).max() > first.iter().map(|b| b.width).max());
     assert!(
@@ -163,5 +170,152 @@ fn refuses_a_script_it_cannot_read() {
             .err()
             .map(|f| f.code),
         Some(3)
+    );
+}
+
+#[test]
+fn draws_on_pictures_larger_than_the_default_limits_allow() {
+    // 8K: one picture of the frame and its masks take 199 MB, past the 64 MiB default.
+    let script = crates().join("pieria-gpu/tests/files/burn.ass");
+    let fonts = crates().join("pieria-ass/tests/files/fonts");
+    let script = Script::read(&script.into_os_string(), Some(&fonts.into_os_string())).unwrap();
+    let mut burner = Burner::new(script, Timing::Rate((1, 2)));
+    assert!(!burner.bitmaps(1, [7680, 4320]).unwrap().is_empty());
+    let limits = renderer_limits([16_384, 16_384]);
+    assert_eq!(limits.max_allocation, 16_384 * 16_384 * 8);
+    assert_eq!(renderer_limits([64, 64]), Limits::default());
+}
+
+#[test]
+fn takes_only_font_files_within_a_total() {
+    let lato = crates().join("pieria-ass/tests/files/fonts/Lato-Regular.ttf");
+    let dir = std::env::temp_dir().join(format!("pieria-fonts-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for n in 0..5 {
+        std::fs::copy(&lato, dir.join(format!("font{n}"))).unwrap();
+    }
+    std::fs::write(dir.join("notes.txt"), b"not a font").unwrap();
+    let script = crates()
+        .join("pieria-gpu/tests/files/burn.ass")
+        .into_os_string();
+    let read = |max_allocation| {
+        let limits = Limits {
+            max_allocation,
+            ..Limits::default()
+        };
+        Script::read_within(&script, Some(&dir.clone().into_os_string()), &limits)
+    };
+    // Five fonts of 96 KB: within four allocations of 200,000 bytes, past four of 100,000.
+    let read_all = read(200_000);
+    let refused = read(100_000).err().map(|f| f.code);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(read_all.unwrap().fonts.len(), 5, "the text file left out");
+    assert_eq!(refused, Some(4));
+}
+
+#[test]
+fn times_pictures_by_ivfs_timestamps() {
+    let stamps = Rc::new(RefCell::new(Stamps {
+        tick: (1, 1000),
+        pts: vec![0, 40, 1500],
+    }));
+    let timing = Timing::Stamps(stamps);
+    assert_eq!(timing.of(2).unwrap(), 1_500_000_000);
+    assert!(timing.of(3).is_err());
+}
+
+#[test]
+fn refuses_subtitles_on_hdr_pictures_not_tone_mapped() {
+    let mut stream = process::Stream {
+        sequence: true,
+        height: 2160,
+        colour: Some(pieria_headers::Colour {
+            primaries: 9,
+            transfer: 16,
+            matrix: 9,
+            full_range: false,
+        }),
+        ..process::Stream::default()
+    };
+    let burn = process::Wanted {
+        burn: true,
+        ..process::Wanted::default()
+    };
+    assert_eq!(stream.process(&burn).unwrap_err().code, 4, "PQ");
+    let mut scaled = burn;
+    scaled.take("--scale", "1920x1080");
+    assert_eq!(stream.process(&scaled).unwrap_err().code, 4, "PQ, scaled");
+    let mut tone_mapped = burn;
+    tone_mapped.take("--tonemap", "sdr");
+    assert!(
+        stream
+            .process(&tone_mapped)
+            .unwrap()
+            .unwrap()
+            .burn_in
+            .is_some()
+    );
+    stream.colour = stream
+        .colour
+        .map(|c| pieria_headers::Colour { transfer: 18, ..c });
+    assert_eq!(stream.process(&burn).unwrap_err().code, 4, "HLG");
+}
+
+/// Bits written most significant first, as a NAL unit's payload: `(value, bits)` pairs, then
+/// the stop bit, with emulation prevention bytes.
+fn nal(header: [u8; 2], fields: &[(u64, u32)]) -> Vec<u8> {
+    let mut bits = Vec::new();
+    for &(value, n) in fields {
+        bits.extend((0..n).rev().map(|i| (value >> i) & 1 == 1));
+    }
+    bits.push(true);
+    while bits.len() % 8 != 0 {
+        bits.push(false);
+    }
+    let mut out = header.to_vec();
+    let mut zeros = 0;
+    for byte in bits
+        .chunks(8)
+        .map(|b| b.iter().fold(0u8, |a, &bit| a << 1 | u8::from(bit)))
+    {
+        if zeros >= 2 && byte <= 3 {
+            out.push(3);
+            zeros = 0;
+        }
+        zeros = if byte == 0 { zeros + 1 } else { 0 };
+        out.push(byte);
+    }
+    out
+}
+
+/// `value` as an unsigned Exp-Golomb code.
+fn ue(value: u64) -> (u64, u32) {
+    let length = 64 - (value + 1).leading_zeros();
+    (value + 1, 2 * length - 1)
+}
+
+#[test]
+fn reads_h265_timing_from_the_video_parameter_set() {
+    // One layer, one sub-layer, Main profile at level 3, and timing info of 1001/24000 s.
+    let mut fields = vec![(0, 4), (1, 1), (1, 1), (0, 6), (0, 3), (1, 1), (0xFFFF, 16)];
+    fields.extend([
+        (0, 2),
+        (0, 1),
+        (1, 5),
+        (1 << 30, 32),
+        (0b1001, 4),
+        (0, 43),
+        (0, 1),
+    ]);
+    fields.extend([(90, 8), (1, 1), ue(4), ue(2), ue(0), (0, 6), ue(0)]);
+    fields.extend([(1, 1), (1001, 32), (24_000, 32), (0, 1), ue(0), (0, 1)]);
+    let vps = nal([0x40, 0x01], &fields);
+    let mut stream = process::Stream::default();
+    stream.see(Codec::H265, &vps, &Limits::default());
+    assert_eq!(stream.vps_frame, Some((1001, 24_000)));
+    assert_eq!(
+        stream.frame,
+        Some((1001, 24_000)),
+        "until a sequence says otherwise"
     );
 }
