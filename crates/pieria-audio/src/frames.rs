@@ -44,6 +44,8 @@ pub(crate) enum Frames {
     /// WavPack blocks from Matroska, a frame's to a packet, the format version the track's
     /// setup gives, and the speakers of the channel mask last seen.
     WavPack(Box<pieria_wavpack::Decoder>, u16, Option<(u32, Vec<u32>)>),
+    /// TrueHD access units, and the speakers of the channels last decoded.
+    TrueHd(Box<pieria_truehd::Decoder>, Vec<u32>),
 }
 
 /// An AAC stream's decoder, once made, whether its frames are ADTS, its LATM elements if it's
@@ -95,6 +97,11 @@ impl Frames {
     /// A DTS core decoder, likewise.
     pub(crate) fn dts() -> Self {
         Self::Dts(Box::default(), None)
+    }
+
+    /// A TrueHD decoder.
+    pub(crate) fn truehd() -> Self {
+        Self::TrueHd(Box::default(), Vec::new())
     }
 
     /// An MPEG audio decoder, for layers I, II and III.
@@ -285,6 +292,13 @@ impl Frames {
                 Ok(sink
                     .send(&Audio::Int(block), speakers)
                     .map(|flow| (flow, data.len())))
+            }
+            Self::TrueHd(decoder, speakers) => {
+                let (frame, used) = decoder.decode(data)?;
+                speakers::truehd(frame.speakers, speakers);
+                Ok(sink
+                    .send(&Audio::Int(frame.block), speakers)
+                    .map(|flow| (flow, used)))
             }
         }
     }

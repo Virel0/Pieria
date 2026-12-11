@@ -1,0 +1,60 @@
+Decision: Pieria decodes Dolby TrueHD with its own decoder, `pieria-truehd`, written from public
+documents where they reach and from observation where they don't, and bit-exact against
+ffmpeg's decode. It gives the largest presentation of up to eight channels a stream carries in
+every substream up to its last (the 8-channel one in substreams 0 to 2, else the 6-channel one
+in substreams 0 and 1, else the 2-channel one in substream 0): for a stream with Dolby Atmos,
+the 7.1 or 5.1 bed players get. The substream with Atmos's objects isn't decoded. 24-bit
+samples, in the presentation's channel order. Every check the stream carries is made, and a
+failed one is an error: the check nibble, the major sync's CRC, each substream's parity and CRC,
+each restart header's CRC, and each restart header's lossless check of the samples before it.
+What was never observed is refused rather than guessed: the extra error protection, a matrix
+wider than its substream's channels, negative output shifts, and presentations carried in some
+substreams but not those before them. `pieria-audio` decodes TrueHD from raw files, Matroska,
+MP4 and transport streams, where a Blu-ray stream's packets also carry an AC-3 stream's frames.
+The `truehd` crate isn't used.
+
+The sources, and what each gave:
+
+- **Dolby, "Dolby TrueHD (MLP) high-level bitstream description" (7 February 2018)**, read from
+  the Internet Archive's copy of Dolby's developer site: the access unit, the check nibble, the
+  major sync's fields (sample rate, presentations, channel assignments, substream count,
+  signature, flags) and its CRC, the substream directory, the substream segment with its parity
+  and CRC, the restart header's fields and CRC, the block's two leading flags, the last-block
+  flag, the stream terminator, and the channel names. It says it doesn't cover the coding itself.
+- **US 6,611,212 B1** (Craven, Law, Stuart; "Matrix improvements to lossless encoding and
+  decoding"): what the primitive matrices do (a channel replaced by a sum of all channels with
+  coefficients from −2 to 2, 14 fractional bits, rounded to a quantisation step), the bypassed
+  bit, the two 8-bit dither channels from a 23-bit register moved on by 16 bits a sample, the
+  output shift, the channel assignment, and the lossless check (each sample rotated by its
+  channel number, exclusive-ored, its three bytes folded into one).
+- **US 6,664,913 B1** (Craven, Gerzon; "Lossless coding method for waveform data"): prediction
+  with an FIR filter on past samples and an IIR filter on past residuals, quantised to whole
+  steps, and Huffman-coded residuals.
+- **Observation**, recorded in `docs/observations/truehd-decoding.md`: the block header's fields,
+  order, widths and presence bits; the matrix block's two forms; the three Huffman codebooks; how
+  a residual is put together; the filters' rounding and the IIR filter's input; the defaults
+  after a restart; the dither register's exact update; the noise table, its register and its
+  indexing; the terminator's added samples; which interval the lossless check covers. ffmpeg
+  9.0.2 was run as a black box on crafted streams and on six Dolby streams, five with Atmos.
+
+Skipped: the AES papers on MLP (Gerzon, Craven, Stuart, Law and Wilson, "The MLP lossless
+compression system", AES 17th conference, 1999; Craven and Gerzon, "Lossless coding for audio
+discs", JAES 44(9), 1996) and Dolby's AES papers on TrueHD, which the AES sells; the DVD-Audio
+book's MLP reference, which isn't free. No decoder's code was read: not FFmpeg's, nor VLC's,
+GStreamer's, Kodi's or the `truehd` crate's.
+
+Why: Mneme converts TrueHD to E-AC-3 or FLAC for Apple's players, and Melete converts it for
+Mneme until it can, so Pieria needs a TrueHD decoder. The `truehd` crate failed vetting: its
+documents name no source for its syntax. No free specification covers TrueHD's coding, but it is
+lossless: a layout or a rounding is right only if whole streams decode to ffmpeg's samples
+exactly and the stream's own lossless checks pass, which leaves no room for a guess to hide.
+Refusing what was never observed lets a host fall back to ffmpeg rather than get different audio.
+The code was written by an AI model that may have met other decoders' code, FFmpeg's among
+them, in its training, so its first guesses at the block layout may have come from there. No
+guess was kept untested: every fact the code relies on is tied above to Dolby's document, a
+patent, or an observation that confirmed it, as `docs/observations/truehd-atmos.md` does for the
+probe's fields. Where a guess was wrong (the order of the presence bits, what the IIR filter
+takes where the quantisation step is above 0, whether a restart clears the filters' history),
+observation set it right.
+
+Date: 2026-12-11

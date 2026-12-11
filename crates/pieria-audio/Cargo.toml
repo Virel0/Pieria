@@ -22,6 +22,7 @@ pieria-mp4 = { path = "../pieria-mp4" }
 pieria-opus = { path = "../pieria-opus" }
 pieria-pcm = { path = "../pieria-pcm" }
 pieria-probe = { path = "../pieria-probe" }
+pieria-truehd = { path = "../pieria-truehd" }
 pieria-ts = { path = "../pieria-ts" }
 pieria-vorbis = { path = "../pieria-vorbis" }
 pieria-wavpack = { path = "../pieria-wavpack" }

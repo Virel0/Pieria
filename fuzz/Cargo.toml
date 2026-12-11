@@ -44,6 +44,7 @@ pieria-remux = { path = "../crates/pieria-remux" }
 pieria-silence = { path = "../crates/pieria-silence" }
 pieria-resample = { path = "../crates/pieria-resample" }
 pieria-subs = { path = "../crates/pieria-subs" }
+pieria-truehd = { path = "../crates/pieria-truehd" }
 pieria-ts = { path = "../crates/pieria-ts" }
 pieria-vaapi = { path = "../crates/pieria-vaapi" }
 pieria-vorbis = { path = "../crates/pieria-vorbis" }
@@ -165,6 +166,13 @@ bench = false
 [[bin]]
 name = "mp4"
 path = "fuzz_targets/mp4.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "truehd"
+path = "fuzz_targets/truehd.rs"
 test = false
 doc = false
 bench = false

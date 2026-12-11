@@ -1,0 +1,20 @@
+[package]
+name = "pieria-truehd"
+description = "Decoding Dolby TrueHD (MLP) audio to PCM, from Dolby's published bitstream description, the MLP patents and observation."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+pieria-bits = { path = "../pieria-bits" }
+pieria-core = { path = "../pieria-core" }
+pieria-headers = { path = "../pieria-headers" }
+
+[dev-dependencies]
+pieria-mkv = { path = "../pieria-mkv" }
+
+[lints]
+workspace = true

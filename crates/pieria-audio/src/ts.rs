@@ -1,5 +1,6 @@
 //! An audio stream of an MPEG transport stream, its PES packets decoded in file order: AC-3,
-//! E-AC-3, DTS, AAC (ADTS) and MP3 as one run of frames, whatever packets they were cut into,
+//! E-AC-3, DTS, AAC (ADTS), MP3 and TrueHD as one run of frames, whatever packets they were cut
+//! into (TrueHD's without the AC-3 frames Blu-ray puts in the same packets),
 //! Opus likewise as a run of access units, AAC in LATM as a run of LOAS frames, and Blu-ray
 //! LPCM a packet at a time.
 
@@ -44,6 +45,7 @@ pub(crate) fn decode<S: Source + ?Sized>(
     let mut frames = match codec {
         Codec::Ac3 | Codec::Eac3 => Frames::ac3(),
         Codec::Dts => Frames::dts(),
+        Codec::TrueHd => Frames::truehd(),
         Codec::Aac => Frames::adts(),
         Codec::Mp3 | Codec::Mp2 | Codec::Mp1 => Frames::mp3(),
         Codec::Pcm => Frames::BluRay(BluRayDecoder::new(*limits), None),
@@ -56,8 +58,10 @@ pub(crate) fn decode<S: Source + ?Sized>(
     } else {
         let mut stream = ByteStream::default();
         let mut stopped = false;
+        let truehd = *codec == Codec::TrueHd;
         pieria_ts::each_payload(source, &ts, pid, limits, |p| {
-            stream.push(&p.data, limits)?;
+            let data = if truehd { after_ac3(&p.data) } else { &p.data };
+            stream.push(data, limits)?;
             let flow = stream.drain(&mut frames, &mut sink, &mut tally, false)?;
             stopped = flow.is_break();
             Ok(flow)
@@ -68,6 +72,19 @@ pub(crate) fn decode<S: Source + ?Sized>(
     }
     tally.verdict()?;
     Ok(sink.samples)
+}
+
+/// What follows the AC-3 or E-AC-3 frames `data` starts with: a Blu-ray TrueHD stream's
+/// packets carry an AC-3 stream's frames too, ahead of its own access units.
+fn after_ac3(data: &[u8]) -> &[u8] {
+    let mut rest = data;
+    while let Ok(frame) = pieria_headers::ac3::parse_syncframe(rest) {
+        match rest.get(frame.size()..).filter(|_| frame.size() > 0) {
+            Some(after) => rest = after,
+            None => break,
+        }
+    }
+    rest
 }
 
 /// Decodes the Opus stream with packet ID `pid`, its access units read from its PES packets' run

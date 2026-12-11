@@ -1,6 +1,6 @@
 Decision: `pieria-audio` decodes one audio stream of a file with the decoder its codec needs and
 hands it out a planar block at a time, with the speaker each channel feeds. It reads FLAC, WAV,
-RF64, BW64, AIFF, AIFF-C and WavPack files, raw AC-3, E-AC-3, DTS and AAC (ADTS) streams and MP3, MP2
+RF64, BW64, AIFF, AIFF-C and WavPack files, raw AC-3, E-AC-3, DTS, AAC (ADTS) and TrueHD streams and MP3, MP2
 and MP1 files (after an ID3v2 tag; MP3 trimmed as its Xing or Info frame says,
 `docs/observations/mp3-gapless.md`),
 told by their first bytes, and every other file through `pieria_probe`, which names the container
@@ -13,7 +13,9 @@ to the sample tables as AC-3 is) and transport streams (every frame, as ffmpeg d
 there); MP2 and MP1 in the same; AAC LC and HE-AAC in Matroska, MP4 and transport streams
 (`aac-he-signalling.md`), and in LATM in transport streams and Matroska (`aac-latm.md`); ALAC in Matroska and MP4
 (`alac-decoder.md`); WavPack in Matroska (`wavpack-decoder.md`); Vorbis in Matroska; Opus in
-Matroska, WebM, MP4 and transport streams (`opus-decoder.md`); and Vorbis, Opus and FLAC in
+Matroska, WebM, MP4 and transport streams (`opus-decoder.md`); TrueHD in Matroska, MP4 and
+transport streams, where a Blu-ray stream's packets carry an AC-3 stream's frames ahead of its
+own, which are dropped (`truehd.md`); and Vorbis, Opus and FLAC in
 Ogg, through their decoders' own Ogg readers, which take the file's first stream of the codec
 (a second beside it is refused) and trim Vorbis and Opus by their granule positions; they decode on the
 threads `each_block_threaded` is given, and on the calling thread for `each_block`; WavPack
@@ -26,7 +28,7 @@ header, its AAC in LATM as a run of LOAS frames, each stepped over whole if it d
 and its Blu-ray LPCM a packet at a time.
 
 Everything else is refused as unsupported, so a host hands the file to ffmpeg: codecs without a
-Pieria decoder (TrueHD and the rest); WavPack's hybrid mode; HE-AACv2, whose parametric stereo `pieria-aac`
+Pieria decoder; WavPack's hybrid mode; HE-AACv2, whose parametric stereo `pieria-aac`
 doesn't decode yet, as signalled in its setup or found in a frame's SBR data (a stream the probe
 only names HE-AACv2 as ffprobe does is left to the decoder); DTS whose core carries an extension (XCH, X96, XXCH) or comes with
 a DTS-HD substream, as probed (DTS ES, 96/24, HD High Resolution, HD Master Audio, Express) or as
@@ -73,7 +75,9 @@ file's channel mask, FLAC's default order, AIFF's for one to three channels, and
 stored orders by channel code as observed, Vorbis's order (Vorbis I, 4.3.9), AAC's
 channel configurations as `docs/observations/aac-decoding.md` observed them (an HE-AAC mono
 core, which decodes to two channels, gives the front pair), Opus's
-mapping families 0 and 1 in Vorbis's order (none for family 255), ALAC's order
+mapping families 0 and 1 in Vorbis's order (none for family 255), TrueHD's presentation
+channel assignment (its surround pair as the surrounds and its back pair as the rear surrounds,
+as AC-3's names map), ALAC's order
 for its channel count, from Apple's cookie description, where the cookie names no other layout,
 and WavPack's channel mask. PCM in Matroska and
 QuickTime, and files with no mask, give none (0 per channel).
