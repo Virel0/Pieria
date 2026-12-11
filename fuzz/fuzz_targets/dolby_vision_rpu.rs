@@ -5,13 +5,18 @@
 //! reads, with its residual off. Each RPU that reads also goes through profile 5's composer and
 //! conversion on a small picture made of the same bytes: whatever it refuses, nothing panics,
 //! and what it makes are 10-bit codes of the picture's size.
+//!
+//! Bytes that start with [`STRUCTURED`] instead fill an RPU that is valid by construction (any
+//! depths, denominator, pivots, piece kinds, orders and coefficients within CCM's ranges, any
+//! matrices and offsets), so every such input reaches the composer and the conversion, which
+//! must take it.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use pieria_core::Limits;
-use pieria_dolby_vision::{Picture, Rpus, compose, to_hdr10};
-use pieria_headers::dolby_vision::rpu::{Prediction, Rpu, Sequence, To81};
+use pieria_dolby_vision::{Composer, Conversion, Mastering, Picture, Rpus, Step, compose, to_hdr10};
+use pieria_headers::dolby_vision::rpu::{Coef, Dm, Frame, Piece, Prediction, Rpu, Sequence, To81};
 use pieria_headers::nal;
 
 fn earlier() -> Sequence {
@@ -46,17 +51,152 @@ fn profile_5(rpu: &Rpu, data: &[u8]) {
         size: [5, 3],
         planes: [plane(15), plane(6), plane(6)],
     };
+    run(&step, &bl);
+}
+
+/// `bl` composed and converted as `step` says: in range, and of `bl`'s size.
+fn run(step: &Step, bl: &Picture) {
     let limits = Limits::default();
-    let ipt = compose(&step.composer, &bl, &limits).unwrap();
+    let ipt = compose(&step.composer, bl, &limits).unwrap();
     let top = (1u16 << step.composer.hdr_bit_depth()) - 1;
     assert!(ipt.planes.iter().flatten().all(|&v| v <= top));
     let hdr = to_hdr10(&step.conversion, &ipt, &limits).unwrap();
-    assert_eq!(hdr.planes.each_ref().map(Vec::len), [15, 6, 6]);
+    assert_eq!(hdr.planes.each_ref().map(Vec::len), bl.planes.each_ref().map(Vec::len));
     assert!(hdr.planes.iter().flatten().all(|&v| v <= 1023));
     assert!(step.mastering.peak.is_finite() && step.mastering.black.is_finite());
 }
 
+/// The first byte of an input for the structured mode.
+const STRUCTURED: u8 = 0xD5;
+
+/// The input a byte at a time, then zeros.
+struct Bytes<'a>(std::slice::Iter<'a, u8>);
+
+impl Bytes<'_> {
+    fn u8(&mut self) -> u8 {
+        self.0.next().copied().unwrap_or(0)
+    }
+
+    fn u16(&mut self) -> u16 {
+        u16::from_le_bytes([self.u8(), self.u8()])
+    }
+
+    fn u32(&mut self) -> u32 {
+        u32::from_le_bytes([self.u8(), self.u8(), self.u8(), self.u8()])
+    }
+
+    /// A coefficient whose integer part is from `low` for `span` values, with `denom`
+    /// fractional bits.
+    fn coef(&mut self, low: i64, span: i64, denom: u8) -> Coef {
+        Coef {
+            int: low + i64::from(self.u32()).rem_euclid(span),
+            frac: u64::from(self.u32()) & ((1u64 << denom) - 1),
+        }
+    }
+
+    /// A mapping piece: a polynomial, or (`mmr`) a regression.
+    fn piece(&mut self, mmr: bool, denom: u8) -> Piece {
+        if mmr {
+            let order_minus1 = self.u8() % 3;
+            Piece::Mmr {
+                order_minus1,
+                constant: self.coef(-65_536, 131_072, denom),
+                coefs: (0..=order_minus1)
+                    .map(|_| std::array::from_fn(|_| self.coef(-65_536, 131_072, denom)))
+                    .collect(),
+            }
+        } else {
+            let order_minus1 = self.u8() % 2;
+            Piece::Polynomial {
+                order_minus1,
+                coefs: (0..order_minus1 + 2).map(|_| self.coef(-64, 128, denom)).collect(),
+            }
+        }
+    }
+
+    /// `pred_pivot_value`s whose sums stay within `top`, and a piece between each two.
+    fn mapping(&mut self, cmp: usize, top: u32, denom: u8) -> (Vec<u16>, Vec<Piece>) {
+        let count = self.u8() % 16 + 2;
+        let mut left = top;
+        let mut pivots = Vec::new();
+        for _ in 0..count {
+            let p = u32::from(self.u16()) % (left + 1);
+            left -= p;
+            pivots.push(p as u16);
+        }
+        let pieces = (1..count)
+            .map(|_| {
+                let mmr = cmp > 0 && self.u8() & 1 == 1;
+                self.piece(mmr, denom)
+            })
+            .collect();
+        (pivots, pieces)
+    }
+}
+
+/// The structured mode: an RPU's sequence, mapping and display management data made from the
+/// bytes, always valid, through the composer and the conversion on a picture of up to 8 x 8.
+fn structured(data: &[u8]) {
+    let mut b = Bytes(data.iter());
+    let flags = b.u8();
+    let bl = if flags & 1 == 0 { 2 } else { 0 };
+    let hdr = if flags & 2 == 0 { 4 } else { 2 };
+    let denom = b.u8() % 33;
+    let mut sequence = earlier();
+    sequence.coefficient_log2_denom = denom;
+    sequence.bl_bit_depth_minus8 = bl;
+    sequence.vdr_bit_depth_minus8 = hdr;
+    sequence.disable_residual = flags & 4 == 0;
+    let top = (1u32 << (bl + 8)) - 1;
+    let [m0, m1, m2] = [0, 1, 2].map(|cmp| b.mapping(cmp, top, denom));
+    let frame = Frame {
+        vdr_rpu_id: 0,
+        mapping_color_space: 0,
+        mapping_chroma_format_idc: 0,
+        pivots: [m0.0, m1.0, m2.0],
+        nlq_header: None,
+        pieces: [m0.1, m1.1, m2.1],
+        nlq: None,
+    };
+    let composer = Composer::new(&sequence, &frame).unwrap();
+    let dm = Dm {
+        affected_dm_metadata_id: 0,
+        current_dm_metadata_id: 0,
+        scene_refresh_flag: 0,
+        ycc_to_rgb: std::array::from_fn(|_| b.u16() as i16),
+        ycc_to_rgb_offset: std::array::from_fn(|_| b.u32()),
+        rgb_to_lms: std::array::from_fn(|_| b.u16() as i16),
+        signal_eotf: 65_535,
+        signal_eotf_params: [0, 0],
+        signal_eotf_param2: 0,
+        signal_bit_depth: 12,
+        signal_color_space: 2,
+        signal_chroma_format: 0,
+        signal_full_range_flag: 1,
+        source_min_pq: b.u16(),
+        source_max_pq: b.u16(),
+        source_diagonal: 0,
+        ext_blocks: Vec::new(),
+    };
+    let conversion = Conversion::new(&dm, composer.hdr_bit_depth()).unwrap();
+    let step = Step {
+        composer,
+        conversion,
+        mastering: Mastering::of(&dm),
+    };
+    let size = [u32::from(b.u8() % 8 + 1), u32::from(b.u8() % 8 + 1)];
+    let [cw, ch] = size.map(|s| s.div_ceil(2) as usize);
+    let mut plane = |n: usize| (0..n).map(|_| b.u16()).collect::<Vec<_>>();
+    let luma = plane(size[0] as usize * size[1] as usize);
+    let planes = [luma, plane(cw * ch), plane(cw * ch)];
+    run(&step, &Picture { size, planes });
+}
+
 fuzz_target!(|data: &[u8]| {
+    if let Some((&STRUCTURED, rest)) = data.split_first() {
+        structured(rest);
+        return;
+    }
     let mut fixed = vec![0x19];
     fixed.extend_from_slice(data);
     fixed.extend_from_slice(&pieria_bits::crc32_mpeg2(data).to_be_bytes());
