@@ -657,3 +657,76 @@ fn prints_ssim_per_frame_and_plane() {
         assert_eq!(ssim(&source, &noise, bad).status.code(), Some(2), "{bad:?}");
     }
 }
+
+#[test]
+fn prints_nmr_snr_and_each_band() {
+    let source = file("pieria-quality", "nmr-source.f32");
+    let aac = file("pieria-quality", "nmr-aac.f32");
+    let nmr = |a: &Path, b: &Path, extra: &[&str]| {
+        let mut args: Vec<&std::ffi::OsStr> = vec!["nmr".as_ref(), a.as_os_str()];
+        let layout = ["--channels", "2", "--rate", "48000"];
+        args.extend(layout.iter().chain(extra).map(std::ffi::OsStr::new));
+        args.push(b.as_os_str());
+        pieria(&args)
+    };
+    let out = nmr(&source, &aac, &["--delay", "1024"]);
+    assert!(out.status.success(), "{out:?}");
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    // A 64-bit NumPy implementation of the measure gave 6.9994 dB and 16.6831 dB.
+    let (snr, value) = (json["snr"].as_f64().unwrap(), json["nmr"].as_f64().unwrap());
+    assert!(
+        (snr - 6.9994).abs() < 1e-3 && (value - 16.6831).abs() < 1e-3,
+        "{json}"
+    );
+    assert_eq!(json["frames"].as_u64(), Some(20));
+    let bands = json["bands"].as_array().unwrap();
+    assert_eq!(
+        (bands.len(), bands[23]["from"].as_u64()),
+        (26, Some(12_000))
+    );
+    // Without the delay the copy isn't lined up with its source.
+    let late = nmr(&source, &aac, &["--threads", "1"]);
+    let json: serde_json::Value = serde_json::from_slice(&late.stdout).unwrap();
+    assert!(json["snr"].as_f64().unwrap() < 0.0, "{json}");
+    let short = nmr(&source, &aac, &["--delay", "4096"]);
+    assert_eq!(short.status.code(), Some(5), "{short:?}");
+    assert!(String::from_utf8_lossy(&short.stderr).contains("no sample to compare"));
+    let low = nmr(&source, &aac, &["--rate", "32000"]);
+    assert_eq!(low.status.code(), Some(4), "{low:?}");
+    for (bad, says) in [
+        (
+            &["--channels", "0"][..],
+            "--channels wants a whole number from 1 to 65535",
+        ),
+        (
+            &["--delay", "-1"],
+            "--delay wants a whole number of samples",
+        ),
+        (&["--rate", "fast"], "--rate wants a whole number above 0"),
+        (&["--window", "8x8"], "unknown option --window"),
+    ] {
+        let out = nmr(&source, &aac, bad);
+        assert_eq!(out.status.code(), Some(2), "{bad:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(stderr.trim_end(), format!("pieria: {says}"), "{bad:?}");
+    }
+    // At 96 kHz no bin falls in the bands from 200, 400 and 770 Hz: they aren't listed.
+    let out = nmr(&source, &aac, &["--delay", "1024", "--rate", "96000"]);
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let from: Vec<u64> = json["bands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["from"].as_u64().unwrap())
+        .collect();
+    assert_eq!(from.len(), 23, "{json}");
+    assert!(![200, 400, 770].iter().any(|f| from.contains(f)), "{json}");
+    assert!(
+        json["bands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|b| b["nmr"].is_f64()),
+        "{json}"
+    );
+}

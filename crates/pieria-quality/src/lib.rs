@@ -17,16 +17,21 @@
 //!
 //! Frames are raw ([`Format`]), read from two [`Source`](pieria_core::Source)s whose length must
 //! be the same whole number of frames ([`compare`]); nothing is decoded here.
+//!
+//! Audio is scored with a noise-to-mask ratio and a signal-to-noise ratio ([`noise`]), on raw
+//! samples too (`docs/decisions/nmr.md`).
 
 #![forbid(unsafe_code)]
 
 mod block;
 mod compare;
 mod frames;
+mod nmr;
 mod ssim;
 
 pub use compare::{Summary, compare};
 pub use frames::{Format, Frame, Layout};
+pub use nmr::{Audio, BAND_COUNT, BANDS, LARGEST, Noise, noise};
 
 use pieria_core::Error;
 

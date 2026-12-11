@@ -1,6 +1,6 @@
 [package]
 name = "pieria-quality"
-description = "Scoring a video's frames against their source with SSIM, for Pieria's own tests and benchmarks."
+description = "Scoring a video's frames against their source with SSIM, and decoded audio with NMR and SNR, for Pieria's own tests and benchmarks."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 pieria-core = { path = "../pieria-core" }
+pieria-vorbis = { path = "../pieria-vorbis" }
 
 [lints]
 workspace = true
