@@ -9,6 +9,8 @@ use super::Id;
 
 /// `VA_PICTURE_HEVC_INVALID`.
 pub(crate) const PICTURE_INVALID: u32 = 0x1;
+/// `VA_PICTURE_HEVC_RPS_ST_CURR_BEFORE`: a reference in `RefPicSetStCurrBefore`.
+pub(crate) const RPS_ST_CURR_BEFORE: u32 = 0x10;
 
 /// `VAConfigAttribType` values only HEVC encoders answer.
 pub(crate) mod attrib {

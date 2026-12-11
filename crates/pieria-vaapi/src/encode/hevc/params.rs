@@ -4,14 +4,15 @@
 use pieria_gpu::encode::Picture;
 
 use super::{
-    IDR_W_RADL, MERGE_CANDIDATES, MV_LENGTH, SLICE_I, SLICE_P, TRAIL_R, bit_depth_minus8, init_qp,
-    poc, profile_idc,
+    IDR_W_RADL, MERGE_CANDIDATES, MV_LENGTH, SLICE_B, TRAIL_R, bit_depth_minus8, init_qp, poc,
+    profile_idc, slice_type,
 };
 use crate::encode::h264::Targets;
 use crate::encode::plan::Plan;
 use crate::ffi::INVALID_ID;
 use crate::ffi::enc_hevc::{
-    PICTURE_INVALID, Picture as VaPicture, PictureParameter, SequenceParameter, SliceParameter,
+    PICTURE_INVALID, Picture as VaPicture, PictureParameter, RPS_ST_CURR_BEFORE, SequenceParameter,
+    SliceParameter,
 };
 
 /// `VAEncSequenceParameterBufferHEVC` for the plan, matching the SPS.
@@ -69,11 +70,13 @@ fn invalid() -> VaPicture {
     }
 }
 
-/// The picture before `picture`, reconstructed in `surface`.
+/// The picture before `picture`, reconstructed in `surface`: in the picture's
+/// `RefPicSetStCurrBefore`, through the SPS's reference picture set.
 fn previous(picture: &Picture, surface: crate::ffi::Id) -> VaPicture {
     VaPicture {
         picture_id: surface,
         pic_order_cnt: poc(picture) - 1,
+        flags: RPS_ST_CURR_BEFORE,
         ..VaPicture::default()
     }
 }
@@ -119,7 +122,8 @@ pub(crate) fn picture_parameter(
     }
 }
 
-/// `VAEncSliceParameterBufferHEVC` for `picture`: one slice of every coding tree block.
+/// `VAEncSliceParameterBufferHEVC` for `picture`: one slice of every coding tree block. A
+/// low-delay B slice's list 1 holds the same picture as its list 0.
 pub(crate) fn slice_parameter(plan: &Plan, picture: &Picture, targets: &Targets) -> SliceParameter {
     let t = &plan.tools;
     let ctb = 1u32 << t.log2_ctb;
@@ -128,17 +132,23 @@ pub(crate) fn slice_parameter(plan: &Plan, picture: &Picture, targets: &Targets)
     if let (Some(surface), Some(first)) = (targets.reference, list0.first_mut()) {
         *first = previous(picture, surface);
     }
+    let slice_type = slice_type(plan, picture);
+    let list1 = if slice_type == SLICE_B {
+        list0
+    } else {
+        [invalid(); 15]
+    };
     let temporal_mvp = t.temporal_mvp && !picture.idr;
     let slice_fields = 1 // last_slice_of_pic_flag
         | u32::from(temporal_mvp) << 4
         | u32::from(t.sao) << 5
         | u32::from(t.sao) << 6
-        | 1 << 13; // collocated_from_l0_flag, inferred 1 for P slices
+        | 1 << 13; // collocated_from_l0_flag: sent as 1 in B slices, inferred 1 in P slices
     SliceParameter {
         num_ctu_in_slice: width * height,
-        slice_type: if picture.idr { SLICE_I } else { SLICE_P },
+        slice_type,
         ref_pic_list0: list0,
-        ref_pic_list1: [invalid(); 15],
+        ref_pic_list1: list1,
         max_num_merge_cand: MERGE_CANDIDATES,
         slice_fields,
         ..SliceParameter::default()

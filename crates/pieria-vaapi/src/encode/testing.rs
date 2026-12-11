@@ -3,7 +3,7 @@
 use pieria_gpu::encode::{RateControl, Settings};
 
 use super::plan::{Caps, Codec, Plan, plan};
-use crate::ffi::enc::{packed, rc};
+use crate::ffi::enc::{packed, prediction, rc};
 use crate::ffi::{entrypoint, rt_format};
 
 /// What one driver answered for H.264 High through its low-power entrypoint
@@ -72,4 +72,19 @@ pub(crate) fn hevc_low_power() -> Caps {
 pub(crate) fn hevc(codec: Codec, width: u32, height: u32) -> Plan {
     let s = settings(width, height, RateControl::ConstantQp(30));
     plan(&s, codec, &hevc_low_power(), false).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// The same driver with its HuC firmware loaded, as it answered
+/// `VAConfigAttribPredictionDirection` for H.265 there: earlier pictures, both lists filled.
+pub(crate) fn hevc_both_lists() -> Caps {
+    Caps {
+        prediction_direction: prediction::PREVIOUS | prediction::BI_NOT_EMPTY,
+        ..hevc_low_power()
+    }
+}
+
+/// A plan as [`hevc`] makes, on [`hevc_both_lists`]: inter pictures as low-delay B pictures.
+pub(crate) fn hevc_low_delay_b(codec: Codec, width: u32, height: u32) -> Plan {
+    let s = settings(width, height, RateControl::ConstantQp(30));
+    plan(&s, codec, &hevc_both_lists(), false).unwrap_or_else(|e| panic!("{e}"))
 }

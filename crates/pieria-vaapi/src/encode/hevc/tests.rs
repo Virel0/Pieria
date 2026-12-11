@@ -7,8 +7,8 @@ use pieria_headers::hevc::{
 use super::params::{picture_parameter, sequence_parameter, slice_parameter};
 use super::*;
 use crate::encode::h264::Targets;
-use crate::encode::testing::hevc;
-use crate::ffi::enc_hevc::PICTURE_INVALID;
+use crate::encode::testing::{hevc, hevc_low_delay_b};
+use crate::ffi::enc_hevc::{PICTURE_INVALID, RPS_ST_CURR_BEFORE};
 
 fn unit(data: &[u8]) -> &[u8] {
     data.strip_prefix(&[0, 0, 0, 1]).unwrap()
@@ -168,4 +168,78 @@ fn fills_the_structures_as_the_headers_say() {
         (0x13, 0xff)
     );
     assert_eq!(slice_parameter(&plan, &idr, &first).slice_fields & 0x10, 0);
+}
+
+#[test]
+fn writes_low_delay_b_slice_headers() {
+    for codec in [Codec::Hevc, Codec::Hevc10] {
+        let plan = hevc_low_delay_b(codec, 1280, 720);
+        let (idr, _) = slice(&plan, 0);
+        assert_eq!(idr.slice_type, SliceType::I);
+        let (b, bits) = slice(&plan, 5);
+        assert_eq!(b.nal.nal_unit_type, TRAIL_R);
+        assert_eq!(b.slice_type, SliceType::B);
+        assert_eq!(b.slice_pic_order_cnt_lsb, 5);
+        assert!(b.short_term_ref_pic_set_sps_flag && b.slice_temporal_mvp_enabled);
+        assert!(!b.num_ref_idx_active_override);
+        assert_eq!(
+            (
+                b.num_ref_idx_l0_active_minus1,
+                b.num_ref_idx_l1_active_minus1
+            ),
+            (0, 0)
+        );
+        assert!(!b.mvd_l1_zero && b.collocated_from_l0);
+        assert_eq!((b.five_minus_max_num_merge_cand, b.slice_qp_delta), (0, 0));
+        assert_eq!(u64::from(bits), 32 + b.header_bits);
+    }
+}
+
+#[test]
+fn fills_low_delay_b_structures_with_list_1_repeating_list_0() {
+    let plan = hevc_low_delay_b(Codec::Hevc, 1920, 1080);
+    let targets = Targets {
+        reconstructed: 9,
+        reference: Some(8),
+        coded: 30,
+    };
+    let pic = picture(3, 0, plan.log2_max_frame_num);
+    let parameter = picture_parameter(&plan, &pic, &targets);
+    let reference = parameter.reference_frames[0];
+    assert_eq!(
+        (
+            reference.picture_id,
+            reference.pic_order_cnt,
+            reference.flags
+        ),
+        (8, 2, RPS_ST_CURR_BEFORE)
+    );
+    // Not an IDR picture, coding type 2 (no picture refers to a later one), reference: 0x14.
+    assert_eq!(
+        (parameter.pic_fields, parameter.collocated_ref_pic_index),
+        (0x14, 0)
+    );
+    let slice = slice_parameter(&plan, &pic, &targets);
+    assert_eq!(slice.slice_type, SLICE_B);
+    assert_eq!(slice.ref_pic_list0[0], reference);
+    assert_eq!(slice.ref_pic_list1[0], reference);
+    assert_eq!(slice.ref_pic_list1[1].flags, PICTURE_INVALID);
+    assert_eq!(
+        (
+            slice.num_ref_idx_l0_active_minus1,
+            slice.num_ref_idx_l1_active_minus1
+        ),
+        (0, 0)
+    );
+    // Last slice, temporal MVP, SAO luma and chroma, collocated from list 0; mvd_l1_zero_flag
+    // (bit 8) clear.
+    assert_eq!(slice.slice_fields, 0x3071 & !0x1000);
+    let idr = picture(0, 0, plan.log2_max_frame_num);
+    let first = Targets {
+        reference: None,
+        ..targets
+    };
+    let idr_slice = slice_parameter(&plan, &idr, &first);
+    assert_eq!(idr_slice.slice_type, SLICE_I);
+    assert_eq!(idr_slice.ref_pic_list1[0].flags, PICTURE_INVALID);
 }

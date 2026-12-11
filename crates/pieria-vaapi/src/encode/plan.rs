@@ -140,6 +140,9 @@ pub struct Plan {
     pub headers: Headers,
     /// Whether the driver encodes through its low-power entrypoint (`VAEntrypointEncSliceLP`).
     pub low_power: bool,
+    /// For H.265, whether inter pictures are low-delay B pictures (B slices whose list 1
+    /// repeats list 0) rather than P pictures: where the driver wants both lists filled.
+    pub low_delay_b: bool,
     /// The `VA_RC_*` mode asked of the driver.
     pub(crate) rate_control: u32,
     /// For H.265, the block sizes and tools the stream is coded with.
@@ -190,7 +193,7 @@ pub(crate) fn plan(
             "the driver can't keep a reference picture for P pictures",
         ));
     }
-    check_prediction(caps.prediction_direction)?;
+    let low_delay_b = check_prediction(caps.prediction_direction, codec)?;
     let (rate_control, max_bitrate) = rate_control(settings, caps)?;
     let quality_levels = answered(caps.quality_range).unwrap_or(0).max(1);
     if settings.quality_level > quality_levels {
@@ -229,6 +232,7 @@ pub(crate) fn plan(
         coded_capacity,
         headers,
         low_power: caps.entrypoint == entrypoint::ENC_SLICE_LP,
+        low_delay_b,
         rate_control,
         tools,
     })
@@ -316,25 +320,28 @@ fn check_hevc_headers(headers: Headers, rate_control: u32) -> Result<(), EncodeE
     Ok(())
 }
 
-/// Refuses a driver whose `VAConfigAttribPredictionDirection` answer rules out P pictures that
-/// refer to the picture before in list 0 alone: one that can't predict from earlier pictures,
-/// or one that wants list 1 filled too (`VA_PREDICTION_DIRECTION_BI_NOT_EMPTY`). No answer
-/// leaves every direction open.
-fn check_prediction(direction: u32) -> Result<(), EncodeError> {
+/// Reads a driver's `VAConfigAttribPredictionDirection` answer: whether inter pictures must be
+/// low-delay B pictures, or why the driver can't take pictures that refer to the one before.
+/// A driver that can't predict from earlier pictures is refused. One that wants list 1 filled
+/// too (`VA_PREDICTION_DIRECTION_BI_NOT_EMPTY`) gets H.265 B slices whose list 1 repeats list 0
+/// (H.265 8.3.4 builds list 1 from the same set); for H.264 it is refused. No answer leaves
+/// every direction open, and P pictures are sent.
+fn check_prediction(direction: u32, codec: Codec) -> Result<bool, EncodeError> {
     if direction == ATTRIB_NOT_SUPPORTED {
-        return Ok(());
-    }
-    if direction & prediction::BI_NOT_EMPTY != 0 {
-        return Err(unsupported(
-            "the driver wants both reference lists filled, and Pieria's P pictures use one",
-        ));
+        return Ok(false);
     }
     if direction & prediction::PREVIOUS == 0 {
         return Err(unsupported(
             "the driver doesn't predict from an earlier picture",
         ));
     }
-    Ok(())
+    let both = direction & prediction::BI_NOT_EMPTY != 0;
+    if both && !codec.is_hevc() {
+        return Err(unsupported(
+            "the driver wants both reference lists filled, and Pieria's P pictures use one",
+        ));
+    }
+    Ok(both)
 }
 
 /// Refuses settings no encoder could take.

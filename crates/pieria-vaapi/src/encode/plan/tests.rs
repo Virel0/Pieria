@@ -186,6 +186,30 @@ fn refuses_drivers_that_want_both_lists_or_no_earlier_pictures() {
 }
 
 #[test]
+fn sends_h265_inter_pictures_as_low_delay_b_where_the_driver_wants_both_lists() {
+    use crate::encode::testing::{hevc_both_lists, hevc_low_power};
+    use crate::ffi::enc::prediction;
+    let s = settings(1280, 720, RateControl::ConstantQp(30));
+    for codec in [Codec::Hevc, Codec::Hevc10] {
+        let both = plan(&s, codec, &hevc_both_lists(), false).unwrap();
+        assert!(both.low_delay_b);
+        for direction in [prediction::PREVIOUS, crate::ffi::ATTRIB_NOT_SUPPORTED] {
+            let one = Caps {
+                prediction_direction: direction,
+                ..hevc_low_power()
+            };
+            assert!(!plan(&s, codec, &one, false).unwrap().low_delay_b);
+        }
+        let future = Caps {
+            prediction_direction: prediction::FUTURE | prediction::BI_NOT_EMPTY,
+            ..hevc_low_power()
+        };
+        assert!(refusal_in(&s, codec, &future).contains("earlier picture"));
+    }
+    assert!(!h264(640, 360).low_delay_b);
+}
+
+#[test]
 fn leaves_slice_headers_to_the_driver_under_rate_control() {
     let packs = Caps {
         packed_headers: packed::SEQUENCE | packed::PICTURE | packed::SLICE,

@@ -29,9 +29,11 @@ headers compiled with a C compiler.
   where it writes none, Pieria writes them from the same parameters and puts them before each
   IDR picture.
 - **Prediction:** P pictures refer to the picture before through list 0 alone. A driver whose
-  `VAConfigAttribPredictionDirection` answer lacks `VA_PREDICTION_DIRECTION_PREVIOUS`, or has
-  `VA_PREDICTION_DIRECTION_BI_NOT_EMPTY` (both lists filled), is refused before a session
-  opens, rather than sending generalised P/B pictures no driver here could check.
+  `VAConfigAttribPredictionDirection` answer lacks `VA_PREDICTION_DIRECTION_PREVIOUS` is
+  refused before a session opens. One that has `VA_PREDICTION_DIRECTION_BI_NOT_EMPTY` (both
+  lists filled) gets H.265 inter pictures as low-delay B pictures, below; for H.264 it is
+  refused. The attribute is read as the driver returns it: `vainfo` doesn't print the
+  `BI_NOT_EMPTY` bit.
 - **Rate control:** constant QP (the same QP for every picture), CBR or VBR, where the driver
   lists the mode; anything else is refused before a session is opened. CBR and VBR send a
   one-second buffer starting half full and the frame rate; VBR peaks at twice its average. libva
@@ -50,7 +52,7 @@ headers compiled with a C compiler.
   in must be Pieria's where Pieria wrote them. A failure ends the encoder: later segments are refused. Everything the session made is
   destroyed when it's dropped, after waiting for the driver.
 - **H.265:** Main from NV12 and Main 10 from P010, the same way: a VPS, SPS and PPS before
-  each IDR picture (`IDR_W_RADL`), then P pictures (`TRAIL_R`) each referring to the one
+  each IDR picture (`IDR_W_RADL`), then inter pictures (`TRAIL_R`) each referring to the one
   before through the SPS's one short-term reference picture set, the picture order count
   counting pictures from the segment's start, the lowest Main-tier level of tables A.8 and A.9
   that fits, cropping back from whole minimum coding blocks, and the VUI's frame rate and
@@ -61,7 +63,12 @@ headers compiled with a C compiler.
   requires, and a refusal where it requires one Pieria doesn't write (scaling lists, PCM,
   weighted prediction and the like). A driver that answers neither gets 64x64 coding tree
   blocks, 8x8 coding blocks, 4x4 to 32x32 transforms two levels deep, SAO and temporal motion
-  vector prediction. Bindings from
+  vector prediction. Inter pictures are P slices, or, where the driver wants both lists
+  filled, low-delay B slices: list 1 is built from the same reference picture set as list 0
+  (H.265 8.3.4), so both hold the picture before; the slice header sends
+  `mvd_l1_zero_flag` 0 and `collocated_from_l0_flag` 1, and the slice parameters repeat
+  list 0 in list 1. References are marked `VA_PICTURE_HEVC_RPS_ST_CURR_BEFORE` in both kinds.
+  Bindings from
   libva 2.24.1's `va_enc_hevc.h`, checked the same way. H.265 is encoded only at constant QP
   and only where the driver takes packed sequence, picture and slice headers, with Pieria
   writing all of them: libva's H.265 sequence parameters carry neither the SPS's picture order
@@ -81,6 +88,9 @@ exactly what was sent; drivers that take none still work, as the driver's own sl
 follow the parameter buffers Pieria fills. Refusing a rate-control mode the driver doesn't list,
 rather than falling back to another, keeps a host's request meaning the same thing on every
 GPU. The segment shape and stream fields follow the Vulkan encoder's so a host gets the same
-stream whichever path a GPU takes.
+stream whichever path a GPU takes. Low-delay B pictures still refer only to the picture
+before (list 1 holds the same picture), so segments keep their shape and no picture waits for
+a later one; they add only bi-prediction from two blocks of that picture. Some low-power H.265
+encoders accept nothing else, and P pictures stay wherever a driver takes them.
 
 Date: 2026-12-10

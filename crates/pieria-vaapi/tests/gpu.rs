@@ -280,6 +280,7 @@ mod encode_hevc {
     use pieria_gpu::encode::{RateControl, Settings};
     use pieria_headers::hevc::{SliceType, parse_picture, parse_sequence, parse_slice_header};
     use pieria_headers::nal::annex_b;
+    use pieria_vaapi::Vaapi;
     use pieria_vaapi::encode::{self, Codec};
 
     const WIDTH: u32 = 320;
@@ -301,8 +302,46 @@ mod encode_hevc {
         }
     }
 
+    /// The luma PSNR, in dB, of `segment` decoded by Pieria's VA-API decoder against pictures
+    /// `first` on of [`picture`]; it also checks that every picture comes out, in order.
+    fn decoded_psnr(segment: &[u8], first: u32, count: usize, ten_bit: bool) -> f64 {
+        let vaapi = Vaapi::open().unwrap();
+        let mut decoder = vaapi.hevc_decoder(None, &Limits::default());
+        let luma = (WIDTH * HEIGHT) as usize;
+        let bytes = if ten_bit { 2 } else { 1 };
+        let mut source = vec![0; luma * 3 / 2 * bytes];
+        let (mut squared, mut pictures) = (0.0, 0);
+        let mut sink = |frame: &pieria_gpu::decode::Frame<'_>| {
+            assert_eq!(frame.size, [WIDTH, HEIGHT]);
+            assert_eq!(frame.order, pictures as i32);
+            picture(first + pictures, ten_bit, &mut source);
+            let sample = |data: &[u8], i: usize| {
+                if ten_bit {
+                    f64::from(u16::from_le_bytes([data[2 * i], data[2 * i + 1]]) >> 8)
+                } else {
+                    f64::from(data[i])
+                }
+            };
+            for i in 0..luma {
+                let d = sample(frame.data, i) - sample(&source, i);
+                squared += d * d;
+            }
+            pictures += 1;
+            Ok(())
+        };
+        for nal in annex_b(segment) {
+            decoder.push(nal, &mut sink).unwrap();
+        }
+        decoder.finish(&mut sink).unwrap();
+        assert_eq!(pictures as usize, count);
+        let mse = squared / (luma * count) as f64;
+        10.0 * (255.0 * 255.0 / mse.max(1e-9)).log10()
+    }
+
     /// Encodes 50 pictures in segments of 20 and checks each segment: a VPS, SPS and PPS, an IDR
-    /// picture, then P pictures counting on, every header parsed back.
+    /// picture, then inter pictures counting on (low-delay B pictures where the driver wants both
+    /// lists filled, else P), every header parsed back, and Pieria's decoder decoding them all
+    /// close to the source.
     fn encodes(codec: Codec) {
         let settings = Settings {
             width: WIDTH,
@@ -340,15 +379,19 @@ mod encode_hevc {
                 .map(|u| parse_slice_header(u, &sps, &pps, None, &limits).unwrap())
                 .collect();
             assert_eq!(slices.len(), if number == 2 { 10 } else { 20 });
+            let inter = if encoder.plan().low_delay_b {
+                SliceType::B
+            } else {
+                SliceType::P
+            };
             for (position, slice) in slices.iter().enumerate() {
-                let expected = if position == 0 {
-                    SliceType::I
-                } else {
-                    SliceType::P
-                };
+                let expected = if position == 0 { SliceType::I } else { inter };
                 assert_eq!(slice.slice_type, expected);
                 assert_eq!(slice.slice_pic_order_cnt_lsb, position as u32);
+                assert_eq!(slice.num_ref_idx_l1_active_minus1, 0);
             }
+            let psnr = decoded_psnr(&segment, number * 20, slices.len(), ten_bit);
+            assert!(psnr > 35.0, "segment {number}: {psnr:.2} dB");
         }
     }
 

@@ -1,9 +1,11 @@
 //! H.265's headers for a closed segment, written by Pieria from ITU-T H.265 (clauses 7.3.2.1 to
 //! 7.3.2.3, 7.3.3, 7.3.6.1, 7.3.7 and E.2.1) and given to the driver as packed headers beside
 //! libva's parameter structures (`hevc/params.rs`). Main or Main 10, 4:2:0, one slice per
-//! picture, the block sizes and tools of `tools::Tools`; an IDR picture (`IDR_W_RADL`), then P
-//! pictures (`TRAIL_R`) each referring to the one before through the SPS's one short-term
+//! picture, the block sizes and tools of `tools::Tools`; an IDR picture (`IDR_W_RADL`), then
+//! inter pictures (`TRAIL_R`) each referring to the one before through the SPS's one short-term
 //! reference picture set; the picture order count counts pictures from the segment's start.
+//! Inter pictures are P slices, or low-delay B slices where the driver wants both lists filled:
+//! list 1 is then built from the same set (8.3.4), so it holds the same picture as list 0.
 
 pub(crate) mod params;
 pub(crate) mod tools;
@@ -19,7 +21,8 @@ pub(crate) const IDR_W_RADL: u8 = 19;
 pub(crate) const VPS: u8 = 32;
 pub(crate) const SPS: u8 = 33;
 pub(crate) const PPS: u8 = 34;
-/// `slice_type` of P and I slices.
+/// `slice_type` of B, P and I slices.
+pub(crate) const SLICE_B: u8 = 0;
 pub(crate) const SLICE_P: u8 = 1;
 pub(crate) const SLICE_I: u8 = 2;
 /// `five_minus_max_num_merge_cand`: five merge candidates.
@@ -224,6 +227,17 @@ pub(crate) fn pps(plan: &Plan) -> Vec<u8> {
     nal_unit(&header(PPS), b.bytes())
 }
 
+/// `slice_type` of `picture`: I for an IDR picture, else B or P as the plan says.
+pub(crate) fn slice_type(plan: &Plan, picture: &Picture) -> u8 {
+    if picture.idr {
+        SLICE_I
+    } else if plan.low_delay_b {
+        SLICE_B
+    } else {
+        SLICE_P
+    }
+}
+
 /// The picture order count of `picture`: its place in the segment.
 pub(crate) fn poc(picture: &Picture) -> i32 {
     picture.poc / 2
@@ -244,7 +258,8 @@ pub(crate) fn slice_header(plan: &Plan, picture: &Picture) -> (Vec<u8>, u32) {
         b.flag(false); // no_output_of_prior_pics_flag
     }
     b.ue(0); // slice_pic_parameter_set_id
-    b.ue(u32::from(if picture.idr { SLICE_I } else { SLICE_P }));
+    let slice_type = slice_type(plan, picture);
+    b.ue(u32::from(slice_type));
     if !picture.idr {
         let modulus = 1u32 << plan.log2_max_poc_lsb.min(16);
         b.u(
@@ -261,7 +276,15 @@ pub(crate) fn slice_header(plan: &Plan, picture: &Picture) -> (Vec<u8>, u32) {
         b.flag(true); // slice_sao_chroma_flag
     }
     if !picture.idr {
+        // One reference in each list in use: the PPS's defaults.
         b.flag(false); // num_ref_idx_active_override_flag
+        if slice_type == SLICE_B {
+            b.flag(false); // mvd_l1_zero_flag
+            if t.temporal_mvp {
+                // collocated_from_l0_flag; with one reference, no collocated_ref_idx follows.
+                b.flag(true);
+            }
+        }
         b.ue(u32::from(5 - MERGE_CANDIDATES));
     }
     b.se(0); // slice_qp_delta
