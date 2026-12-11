@@ -68,6 +68,25 @@ ffmpeg $quiet -f lavfi -i "$short" -c:v libx265 -preset medium -crf 40 -tag:v hv
 # shellcheck disable=SC2086
 ffmpeg $quiet -f lavfi -i "$short" -c:v libx265 -preset medium -crf 40 -pix_fmt yuv444p \
   -x265-params log-level=error:info=0 hevc-444.mkv
+# HEVC records for parameter sets x265 doesn't write: a frame from x265 with wavefronts on or
+# off, its sequence parameter set given a VUI bitstream restriction with a minimum spatial
+# segmentation of 37, and its picture parameter set given two tile columns or not
+# (segmentation.py), copied by ffmpeg into MP4 with an hvc1 sample entry, as Melete copies HEVC.
+work="$(mktemp -d)"
+for wpp in 1 0; do
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -f lavfi -i "$(frame 64x48)" -frames:v 1 -c:v libx265 -preset ultrafast \
+    -crf 51 -x265-params log-level=error:info=0:ctu=16:wpp=$wpp -f hevc "$work/wpp$wpp.hevc"
+done
+python3 segmentation.py "$work/wpp1.hevc" "$work/wavefronts.hevc" 37
+python3 segmentation.py "$work/wpp0.hevc" "$work/slices.hevc" 37
+python3 segmentation.py "$work/wpp0.hevc" "$work/tiles.hevc" 37 2 1
+python3 segmentation.py "$work/wpp1.hevc" "$work/tiles-wavefronts.hevc" 37 2 1
+for kind in wavefronts slices tiles tiles-wavefronts; do
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -i "$work/$kind.hevc" -c copy -tag:v hvc1 "hevc-segmentation-$kind.mp4"
+done
+rm -r "$work"
 # Apple's encoders and muxer, through avconvert, where it's installed.
 if command -v avconvert > /dev/null; then
   source="$(mktemp -d)/source.mov"

@@ -21,6 +21,8 @@ pub(crate) struct M4a {
     /// Each frame's size, and their total.
     sizes: Vec<u32>,
     bytes: u64,
+    /// The roll group the samples belong to, if any.
+    roll: Option<i16>,
 }
 
 impl M4a {
@@ -34,6 +36,7 @@ impl M4a {
             data_at: ftyp.len() as u64 + 8,
             sizes: Vec::new(),
             bytes: 0,
+            roll: None,
         })
     }
 
@@ -49,6 +52,16 @@ impl M4a {
     /// Frames written so far.
     pub(crate) fn frames(&self) -> usize {
         self.sizes.len()
+    }
+
+    /// Puts every sample in a roll group of `roll` (`Samples::roll`), as ffmpeg does for AAC.
+    pub(crate) fn roll(&mut self, roll: i16) {
+        self.roll = Some(roll);
+    }
+
+    /// Bytes of frames written so far.
+    pub(crate) fn bytes(&self) -> u64 {
+        self.bytes
     }
 
     /// Ends the file: the movie box for `track`, whose frames last `frame_length` ticks each
@@ -67,6 +80,7 @@ impl M4a {
             frame_length,
             last_length,
             priming,
+            roll: self.roll,
         };
         let ftyp = self.data_at - 8;
         // A media data box past 4 GiB takes a 64-bit size, and 8 more bytes of header.

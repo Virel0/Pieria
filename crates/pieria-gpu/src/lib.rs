@@ -25,6 +25,7 @@ pub mod decode;
 mod driver;
 pub mod encode;
 mod names;
+pub mod picture;
 mod query;
 mod report;
 #[allow(unsafe_code)]
@@ -122,6 +123,19 @@ impl Gpu {
         HevcDecoder(vulkan::decoder::Decoder::new(&self.0, device, limits))
     }
 
+    /// A picture processor for `settings` on the device numbered `device` (in the order
+    /// `pieria gpu` lists them), or on the first that runs Pieria's compute shaders: it takes
+    /// NV12 or P010 pictures from the host, one at a time, and hands each on as the settings
+    /// say. `limits` bound each picture's bytes.
+    pub fn picture_processor(
+        &self,
+        device: Option<usize>,
+        settings: &picture::Settings,
+        limits: &Limits,
+    ) -> Result<PictureProcessor<'_>, DecodeError> {
+        vulkan::compute::standalone::open(&self.0, device, settings, limits).map(PictureProcessor)
+    }
+
     /// An AV1 decoder, as [`Gpu::h264_decoder`] opens one for H.264: Main profile streams,
     /// 4:2:0, handed on as NV12 or P010. `limits` bound each temporal unit's OBUs and each
     /// frame's tiles.
@@ -144,6 +158,34 @@ pub struct HevcDecoder<'a>(vulkan::decoder::Decoder<'a, decode::hevc::Stream>);
 /// ([`Stats::grain_left_out`] counts the frames that had some). After a failure it refuses
 /// further work.
 pub struct Av1Decoder<'a>(vulkan::decoder::Decoder<'a, decode::av1::Stream>);
+
+/// Pieria's compute shaders on one GPU, for pictures that come from the host
+/// ([`picture`]). After a failure, other than handing a picture on, it refuses further work.
+pub struct PictureProcessor<'a>(vulkan::compute::standalone::Processor<'a>);
+
+impl PictureProcessor<'_> {
+    /// The device's name.
+    pub fn device_name(&self) -> &str {
+        self.0.name()
+    }
+
+    /// The GPU time spent running the shader so far, from timestamps around it; `None` where
+    /// the device's queue doesn't write timestamps.
+    pub fn shader_time(&self) -> Option<std::time::Duration> {
+        self.0.shader_time()
+    }
+
+    /// Runs the shader on `data`, a picture as the settings' input says, laid out as
+    /// [`Frame::data`], and hands the result to `sink`, numbered `order`.
+    pub fn process(
+        &mut self,
+        data: &[u8],
+        order: i32,
+        sink: &mut dyn FnMut(&Frame<'_>) -> std::io::Result<()>,
+    ) -> Result<(), DecodeError> {
+        self.0.process(data, order, sink)
+    }
+}
 
 /// The methods the decoders share.
 macro_rules! decoder_methods {

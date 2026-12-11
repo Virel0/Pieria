@@ -13,10 +13,14 @@ publish.workspace = true
 # pieria-nvenc.
 libloading = "=0.8.9"
 pieria-core = { path = "../pieria-core" }
-# The encoders' settings and checks shared with the Vulkan encoder, and the headers they read.
+# The streams' front ends (the same the Vulkan decoders use) and the decoded pictures' types;
+# the encoders' settings and checks shared with the Vulkan encoder, and the headers they read.
 pieria-gpu = { path = "../pieria-gpu" }
 pieria-headers = { path = "../pieria-headers" }
 serde = { version = "=1.0.230", features = ["derive"], optional = true }
+
+[dev-dependencies]
+pieria-bits = { path = "../pieria-bits" }
 
 [features]
 # Serialize and Deserialize on the report's types, for the command line's JSON and for hosts

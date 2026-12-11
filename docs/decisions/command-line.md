@@ -32,7 +32,19 @@ told by its first lines), whose only stream is 0, or a Matroska or MP4 file, whe
 stream's place in the probe's report, as `keyframes` takes it, and by default its first
 subtitle stream; its times count from the file's start (`Report::start_ns`), as ffmpeg's
 conversion gives them. A stream that isn't text subtitles, or `original` for a track that isn't
-ASS or SSA, gives status 4. `pieria fonts FILE [DIR]` prints the fonts attached to a Matroska
+ASS or SSA, gives status 4. `pieria subtitles FILE [STREAM] --pictures DIR` decodes a picture
+subtitle stream instead (PGS from Matroska or a Blu-ray transport stream, DVB from Matroska or
+a transport stream, VobSub from Matroska or MP4; by default the first picture subtitle stream),
+saves each picture's rectangles in DIR, which must exist, as PNG files named
+`{picture}-{rect}.png`, and prints `{"pictures": [...], "skipped": N, "skipped_pictures": M}`:
+each picture's `start_ns`, `end_ns`, `width`, `height` and `rects` (`x`, `y`, `width`,
+`height`, `forced`, `file`), its times from the file's start, the packets the decoder refused as
+damaged, and the pictures too large to save as PNG within the limits (their RGBA size is checked
+before it's made); both are passed over, and the job goes on. A picture ends when the next
+starts if its own end (a DVB time-out, a container's duration) would run past it, as a list of
+cues needs, so `end_ns` is `null` only for a last picture lasting until the next; a picture
+left out still ends the one before. A text stream gives status 4, a missing DIR status 1, and
+`--pictures` with `--to` status 2. `pieria fonts FILE [DIR]` prints the fonts attached to a Matroska
 file as a JSON array of `index`, `file_name`, `mime_type` and `size`, the fields of Melete's own
 list, and with DIR also saves each there as `font{index}`; a file without attachments gives
 `[]`.
@@ -81,6 +93,16 @@ given), more than two channels folded into stereo, an ID3v2.4 tag with the tags 
 frame with the encoder's delay and padding. Frames are made on the threads given, with the same
 bytes as on one. A stream Pieria doesn't decode, or fewer channels than `--channels` asks for,
 gives status 4.
+
+`pieria convert [--threads N] FILE OUT --to aac [--bitrate KBPS | --quality Q] [--channels 1|2]
+[--format m4a|adts] [--tag KEY=VALUE]...` writes the first audio stream as AAC LC at OUT
+(`aac-conversion.md`): an M4A file with the tags given and an edit list past the encoder's delay,
+or with `--format adts` a raw stream. Its rate is the nearest AAC has, its bit rate an average one
+in kbit/s (ffmpeg's default for the channels when not given) or a quality from 0 (best) to 9,
+mono to 5.1 kept as they are, more channels folded into 5.1 and `--channels` folding into mono or
+stereo. Frames are made on the threads given, with the same bytes as on one. A stream Pieria
+doesn't decode, a layout it doesn't code or fold (quad, 2.1), or fewer channels than `--channels`
+asks for, gives status 4; a bit rate and a quality together give status 2.
 
 `pieria silence [--threads N] [--noise LEVEL] [--duration SECONDS] FILE [STREAM]` prints an audio
 stream's silences as ffmpeg's `silencedetect` finds them, as one line of JSON (`silence.md`).

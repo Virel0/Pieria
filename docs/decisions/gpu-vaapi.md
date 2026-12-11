@@ -1,6 +1,6 @@
 Decision: Pieria reaches AMD and Intel GPUs through VA-API with bindings of its own, in the
 `pieria-vaapi` crate. They are translated by hand from libva's public headers, `va/va.h` and
-`va/drm/va_drm.h` of the intel/libva repository at tag 2.24.1 (commit 710eb465c627, VA-API 1.24),
+`va/drm/va_drm.h`, and for decoding `va/va_dec_hevc.h`, of the intel/libva repository at tag 2.24.1 (commit 710eb465c627, VA-API 1.24),
 MIT-licensed with Intel's notice kept in the Rust file. Only what Pieria uses is declared, and the
 structures' sizes and field offsets are checked at build time against the values the headers give
 on x86-64 Linux. No bindings crate and no bindgen: Pieria loads `libva.so.2` and `libva-drm.so.2`
@@ -26,12 +26,72 @@ driver's description, and each profile it lists (at most 128) with what it does 
 largest picture it takes. The exit status is 0 when a VA-API driver started, even where Vulkan
 has no device.
 
+Decoding: `pieria gpu-decode` decodes H.264 (Constrained Baseline, Main and High, 8-bit 4:2:0,
+frames and MBAFF) and H.265 (Main and Main 10, 4:2:0) through VA-API as NV12 or P010, from the
+same stream front ends the Vulkan decoders use (`gpu-h264-decode.md`, `gpu-hevc-decode.md`), which
+refuse the same streams (field pictures, data partitioning, slice groups, other profiles and
+formats). VA-API takes each slice's header and reference lists as values, so the front ends' jobs
+carry them, as the decoded picture buffer built them. The buffers of a picture (picture
+parameters, scaling lists, one slice parameter buffer holding every slice's, and the slices' NAL
+units in one slice data buffer) are built as plain values and checked before a driver sees them:
+every slot has a surface, every slice lies inside the slice data after its start code, and every
+list entry names a stored picture. A list entry naming a picture that isn't there names a stored
+one instead (H.264: the first reference, or the picture itself where none is stored; H.265: the
+reference nearest in output order, as the front end's current lists do), so a driver is never
+handed an empty entry. Where nothing is stored to stand in, an H.264 entry names the picture
+itself (its surface exists, so the driver reads only stale samples), but an H.265 entry is an
+index into the stored pictures, and none would be valid, so that picture is dropped instead:
+counted in `dropped_pictures` and not put out, as the front end drops a picture whose current
+lists have nothing to stand in. A slice whose header leaves no slice data is left out, and a
+picture left with none is dropped the same way. A picture's slice parameters and the slice
+headers the front end keeps for it each stay within `Limits::max_allocation`: past it the slice
+parameters are refused with a limit error, and the front end leaves out the slices past it, as it
+does for a bitstream past it. A slice starting past macroblock 65,535, which VA-API's 16 bits
+can't name, makes the stream one VA-API doesn't decode. H.265's `slice_data_byte_offset` counts the slice
+header's bytes with its emulation prevention bytes taken out, as `va_dec_hevc.h` defines it, and
+their number goes beside it. Scaling lists go
+in raster order for both codecs: H.264's header says so, AMD's driver decoded H.265 only so, and Intel's
+decoded it so too (`docs/observations/vaapi-decode.md`). A frame H.264 infers for a gap in `frame_num` is filled by
+copying the last reference picture's surface into its own (`vaGetImage` then `vaPutImage`), as
+the Vulkan decoder does. A session (config, context, one surface per slot) opens on the first
+render node whose driver lists one of the stream's profiles with decoding, the picture format,
+and a size it takes; a size the driver refuses when the context is made counts as not decoding
+the stream (exit status 4). A node where opening the session fails for any reason is passed over
+for the next; when none opens, the reason given is the first from a node whose driver started. Pictures are read out after `vaSyncSurface`, through an image derived
+from the surface (`vaDeriveImage`) or, where the driver can't derive one, through an image of
+Pieria's own that the driver copies into (`vaGetImage`); every plane's rows are checked to lie
+inside the mapped buffer, whose size `Limits` bounds.
+
+`pieria gpu-decode --api auto|vulkan|vaapi|nvdec` chooses the interface, and `--device` counts
+the chosen interface's devices (render nodes for VA-API). `vulkan`, `vaapi` and `nvdec` use that
+interface alone; `vaapi` refuses AV1 (exit status 4). With `auto`, the default, an H.264 or H.265
+stream with no `--device` goes through VA-API where no Vulkan device offers the codec's decoding
+by default and a render node's VA-API driver lists decoding for one of the codec's profiles, as
+`gpu-per-device.md` says; otherwise it goes through Vulkan Video, as does any stream with
+`--device`, whose numbers are Vulkan's there. VA-API is chosen before decoding starts, never as
+a stand-in partway: a stream that fails through VA-API or Vulkan Video isn't decoded again
+through the other. AV1 keeps the order `nvdec.md` gives (Vulkan Video, with NVDEC taking over on
+NVIDIA). The choice looks at the codec only, not the profile or bit depth: a stream whose
+profile the Vulkan device lacks is refused there (exit status 4) rather than sent to VA-API, and
+`--api vaapi` decodes it. The summary's `api` names the interface that finished.
+
+The ignored GPU test (`crates/pieria-vaapi/tests/gpu.rs`) compares every picture of each stream
+with ffmpeg's decoder, bit for bit, except in `h264-gaps-176x144`, whose `frame_num` has a gap:
+there only the four pictures before the gap must match, and the pictures after it must decode
+without an error and come to as many as ffmpeg's decoder gives.
+
 Why: `gpu-per-device.md` makes VA-API the path on GPUs whose drivers don't offer Vulkan Video by
 default, such as Intel's Gen11 graphics and AMD's integrated Raphael graphics, where it decodes
 more codecs than Vulkan would even behind Mesa's debug switches. libva's headers are MIT and
 small enough to translate the part Pieria uses, as the NVENC bindings are (`nvenc.md`), which
 keeps the code Pieria's own and adds no dependency. Loading at run time lets machines without
 libva run Pieria and say so. A host picks a node from the report, so it lists each one with its
-driver's answers rather than one verdict.
+driver's answers rather than one verdict. Building the buffers as values from the front ends Vulkan
+already uses keeps one reading of each stream for both interfaces, and lets tests and fuzzing
+check what reaches a driver without a GPU. The pictures after a gap in `frame_num` predict from
+frames the stream doesn't hold, so H.264 leaves what they decode to undefined, and Intel's and
+AMD's drivers differ there (`docs/observations/vaapi-decode.md`): comparing them would test the
+driver, not Pieria, while the pictures before the gap, the picture count and the absence of
+errors still check that the gap is handled.
 
-Date: 2026-12-09
+Date: 2026-12-10

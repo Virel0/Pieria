@@ -38,6 +38,8 @@ use std::mem::{offset_of, size_of};
 pub(crate) mod enc;
 pub(crate) mod enc_h264;
 pub(crate) mod enc_hevc;
+pub(crate) mod h264;
+pub(crate) mod hevc;
 
 #[cfg(not(target_pointer_width = "64"))]
 compile_error!("libva's structures are laid out here for 64-bit targets only");

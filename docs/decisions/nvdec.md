@@ -46,8 +46,9 @@ picture parameters, as it fills Vulkan's. `libnvcuvid.so.1` is loaded at run tim
   goes on where it stopped: both paths put out every frame as libdav1d does. NVDEC also takes an
   AV1 stream over where Vulkan Video can't decode it at all (no Vulkan, or the stream refused)
   before any frame is written. The summary counts the frames decoded again
-  (`redecoded_frames`). `--api vulkan` and `--api nvdec` use one interface only. H.264 and
-  H.265 go through Vulkan Video.
+  (`redecoded_frames`). `--api vulkan`, `--api vaapi` and `--api nvdec` use one interface
+  only. H.264 and H.265 go through Vulkan Video, or through VA-API where `auto` chooses it
+  before decoding starts (gpu-vaapi.md); NVDEC never takes them over.
 
 Why: NVIDIA's Vulkan driver (580) fails inter frames of AV1 streams of eight tiles or more that
 don't use `use_ref_frame_mvs`, and Pieria's Vulkan decoder stops there (gpu-av1-decode.md);

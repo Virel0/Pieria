@@ -5,7 +5,8 @@
 //! units; builds MP4's dac3, dec3, dOps, dfLa and esds boxes from them, each of which must read
 //! back as what it was built from; splits them into NAL units, by start codes and by length
 //! prefixes, read as H.264 and HEVC sequence parameter sets, and into OBUs whose sequence headers
-//! are read. Nothing panics, a record that reads has 1 to 4 byte length prefixes, a header that
+//! are read; writes an HEVC configuration record from the units, which must read back as what
+//! it was written from. Nothing panics, a record that reads has 1 to 4 byte length prefixes, a header that
 //! reads describes a picture with some size, and an audio frame that reads has some size.
 
 #![no_main]
@@ -131,7 +132,33 @@ fuzz_target!(|data: &[u8]| {
             assert!(sps.width > 0 && sps.height > 0);
         }
     }
+    hevc_record(data);
 });
+
+/// Writes an HEVC configuration record from the first video, sequence and picture parameter
+/// sets among `data`'s NAL units, as `pieria-remux` does for AVI's HEVC: one written must read
+/// back with the same sets, 4-byte lengths, and the sequence parameter set's fields.
+fn hevc_record(data: &[u8]) {
+    let units = nal::annex_b(data);
+    let first = |kind: u8| units.iter().find(|u| u.first().is_some_and(|h| (h >> 1) & 0x3F == kind));
+    let (Some(vps), Some(sps), Some(pps)) = (first(32), first(33), first(34)) else {
+        return;
+    };
+    let limits = pieria_core::Limits::default();
+    let Ok(record) = config::write_hevc_config(vps, sps, pps, &limits) else {
+        return;
+    };
+    let c = config::parse_hevc_config(&record).unwrap();
+    assert_eq!(c.nal_length_size, 4);
+    assert_eq!(c.units(32).collect::<Vec<_>>(), [*vps]);
+    assert_eq!(c.units(33).collect::<Vec<_>>(), [*sps]);
+    assert_eq!(c.units(34).collect::<Vec<_>>(), [*pps]);
+    let s = hevc::parse_sequence(sps, &limits).unwrap();
+    assert_eq!(c.profile_tier_level, s.profile_tier_level.general_bytes());
+    assert_eq!(c.chroma_format_idc, s.chroma_format_idc);
+    assert_eq!(c.bit_depth_luma, s.bit_depth_luma_minus8 + 8);
+    assert_eq!(c.temporal_layers, s.sps_max_sub_layers_minus1 + 1);
+}
 
 /// The boxes `pieria-fmp4` builds from `data`, read back with the readers above.
 fn built_boxes(data: &[u8]) {

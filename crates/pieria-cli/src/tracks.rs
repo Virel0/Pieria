@@ -41,6 +41,10 @@ pub(crate) fn read<S: Source + ?Sized>(
             at: 0,
             what: "text subtitles in an Ogg file",
         }),
+        Container::Avi => Err(Error::Unsupported {
+            at: 0,
+            what: "text subtitles in an AVI file",
+        }),
     }
     .map_err(failure)
 }

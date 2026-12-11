@@ -18,6 +18,7 @@ serde = { version = "=1.0.230", features = ["derive"], optional = true }
 
 [dev-dependencies]
 pieria-bits = { path = "../pieria-bits" }
+pieria-quality = { path = "../pieria-quality" }
 
 [features]
 # Serialize and Deserialize on the report's types, for the command line's JSON and for hosts

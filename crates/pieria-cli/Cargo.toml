@@ -13,18 +13,22 @@ name = "pieria"
 path = "src/main.rs"
 
 [dependencies]
+pieria-aac = { path = "../pieria-aac" }
 pieria-ac3 = { path = "../pieria-ac3" }
 pieria-alac = { path = "../pieria-alac" }
 pieria-audio = { path = "../pieria-audio" }
 pieria-compress = { path = "../pieria-compress" }
+pieria-avi = { path = "../pieria-avi" }
 pieria-core = { path = "../pieria-core" }
 pieria-downmix = { path = "../pieria-downmix" }
 pieria-fmp4 = { path = "../pieria-fmp4" }
 pieria-gpu = { path = "../pieria-gpu", features = ["serde"] }
+pieria-headers = { path = "../pieria-headers" }
 pieria-loudness = { path = "../pieria-loudness" }
 pieria-mkv = { path = "../pieria-mkv" }
 pieria-mp3 = { path = "../pieria-mp3" }
 pieria-mp4 = { path = "../pieria-mp4" }
+pieria-mpeg2 = { path = "../pieria-mpeg2" }
 pieria-nvenc = { path = "../pieria-nvenc" }
 pieria-probe = { path = "../pieria-probe", features = ["serde"] }
 pieria-quality = { path = "../pieria-quality" }
@@ -32,12 +36,10 @@ pieria-remux = { path = "../pieria-remux" }
 pieria-silence = { path = "../pieria-silence" }
 pieria-resample = { path = "../pieria-resample" }
 pieria-subs = { path = "../pieria-subs" }
+pieria-ts = { path = "../pieria-ts" }
 pieria-vaapi = { path = "../pieria-vaapi", features = ["serde"] }
 serde = "=1.0.230"
 serde_json = "=1.0.157"
-
-[dev-dependencies]
-pieria-headers = { path = "../pieria-headers" }
 
 [lints]
 workspace = true

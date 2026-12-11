@@ -1,5 +1,5 @@
-//! A copy's chunks as MPEG-TS, through `pieria-ts`'s writer: H.264 with its audio, each chunk a
-//! transport stream of its own that joins the next.
+//! A copy's chunks as MPEG-TS, through `pieria-ts`'s writer: H.264 or HEVC with its audio, each
+//! chunk a transport stream of its own that joins the next.
 
 use pieria_core::{Error, Limits, Source};
 use pieria_probe::Codec;
@@ -33,22 +33,37 @@ impl Ts {
     /// Sets up the copy of `tracks` from `file`, its times moved by `offset_ns` (on top of the
     /// 1.4 s the writer adds, as ffmpeg's muxer does).
     pub fn new<S: Source + ?Sized>(
-        _source: &S,
+        source: &S,
         file: &File<'_>,
         tracks: &Tracks,
         streams: &Streams<'_>,
         offset_ns: i64,
-        _limits: &Limits,
+        limits: &Limits,
     ) -> Result<Self, Error> {
         let (video_clock, audio_clock) = crate::clocks(file, tracks)?;
-        if streams.video.codec != Codec::H264 {
-            return Err(unsupported("MPEG-TS copies of video other than H.264"));
-        }
+        let id = tracks.video;
+        let codec = match (&streams.video.codec, file) {
+            (Codec::H264, File::Avi(avi, index)) => TsCodec::H264 {
+                record: crate::input::avi::avc_config(source, avi, index, id, limits)?,
+            },
+            (Codec::H264, _) => TsCodec::H264 {
+                record: config(file, id, b"avcC")?,
+            },
+            (Codec::Hevc, File::Avi(avi, index)) => TsCodec::Hevc {
+                record: crate::input::avi::hevc_config(source, avi, index, id, limits)?,
+            },
+            (Codec::Hevc, _) => TsCodec::Hevc {
+                record: config(file, id, b"hvcC")?,
+            },
+            _ => {
+                return Err(unsupported(
+                    "MPEG-TS copies of video other than H.264 or HEVC",
+                ));
+            }
+        };
         let mut setups = vec![StreamSetup {
             pid: VIDEO_PID,
-            codec: TsCodec::H264 {
-                record: config(file, tracks.video, b"avcC")?,
-            },
+            codec,
             language: None,
         }];
         if let (Some(id), Some(stream)) = (tracks.audio, streams.audio) {
@@ -126,6 +141,12 @@ fn config(file: &File<'_>, id: u64, name: &[u8; 4]) -> Result<Vec<u8>, Error> {
             .and_then(|t| t.entries.first())
             .and_then(|e| e.atom(name))
             .map(<[u8]>::to_vec),
+        // A stream's setup data after its format.
+        File::Avi(avi, _) => match &crate::input::avi::stream(avi, id)?.format {
+            pieria_avi::Format::Audio(w) => Some(w.extra.clone()),
+            pieria_avi::Format::Video(b) => Some(b.extra.clone()),
+            pieria_avi::Format::Other(_) => None,
+        },
     };
     found
         .filter(|c| !c.is_empty())
@@ -141,7 +162,7 @@ pub(crate) fn audio(
     Ok(match stream.codec {
         Codec::Aac => {
             let config = match file {
-                File::Matroska(_) => config(file, id, b"esds")?,
+                File::Matroska(_) | File::Avi(..) => config(file, id, b"esds")?,
                 File::Mp4(_) => pieria_headers::esds::parse_esds(&config(file, id, b"esds")?)?
                     .decoder_specific_info
                     .ok_or(unsupported("AAC without its AudioSpecificConfig"))?,

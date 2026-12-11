@@ -1,13 +1,15 @@
 //! Choosing the interface for `pieria gpu-decode`: `--api` names the one a stream is decoded
-//! through, Vulkan Video or NVIDIA's NVDEC (AV1 only).
+//! through, Vulkan Video, VA-API (H.264 and H.265, [`super::vaapi`]) or NVIDIA's NVDEC (AV1
+//! only).
 
 use pieria_core::Limits;
 use pieria_gpu::Gpu;
 use pieria_gpu::decode::Codec;
 use pieria_nvenc::nvdec::Av1Decoder;
+use pieria_vaapi::Vaapi;
 
 use super::run::{Handover, Stopped};
-use super::{Decoder, failure as decode_failure, no_gpu};
+use super::{Decoder, failure as decode_failure, no_gpu, vaapi};
 use crate::Failure;
 
 /// The interface a stream is decoded through.
@@ -17,6 +19,8 @@ pub(crate) enum Api {
     Auto,
     /// Vulkan Video.
     Vulkan,
+    /// VA-API, on AMD and Intel GPUs.
+    Vaapi,
     /// NVIDIA's NVDEC, through CUDA.
     Nvdec,
 }
@@ -27,6 +31,7 @@ impl Api {
         match name {
             "auto" => Some(Self::Auto),
             "vulkan" => Some(Self::Vulkan),
+            "vaapi" => Some(Self::Vaapi),
             "nvdec" => Some(Self::Nvdec),
             _ => None,
         }
@@ -41,7 +46,7 @@ pub(crate) fn chosen(api: Api, codec: Codec) -> Result<bool, Failure> {
     match (api, codec) {
         (Api::Nvdec, Codec::Av1) => Ok(true),
         (Api::Nvdec, _) => Err(Failure::new(4, "NVDEC decodes only AV1 in Pieria so far")),
-        (Api::Auto | Api::Vulkan, _) => Ok(false),
+        (Api::Auto | Api::Vulkan | Api::Vaapi, _) => Ok(false),
     }
 }
 
@@ -52,10 +57,12 @@ pub(crate) fn decoder(device: Option<usize>, limits: &Limits) -> Result<Decoder<
     Ok(Decoder::Nvdec(Box::new(Av1Decoder::new(device, limits))))
 }
 
-/// A decoder of `codec` through `api`, opening Vulkan into `gpu` where it is used. Where
-/// Vulkan can't be opened for AV1, NVDEC may take the stream over.
+/// A decoder of `codec` through `api`, opening Vulkan into `gpu` or VA-API into `va` where it
+/// is used ([`vaapi::chosen`]). Where Vulkan can't be opened for AV1, NVDEC may take the stream
+/// over.
 pub(crate) fn open_decoder<'g>(
     gpu: &'g mut Option<Gpu>,
+    va: &'g mut Option<Vaapi>,
     api: Api,
     codec: Codec,
     device: Option<usize>,
@@ -63,6 +70,10 @@ pub(crate) fn open_decoder<'g>(
 ) -> Result<Decoder<'g>, Stopped> {
     if chosen(api, codec)? {
         return Ok(decoder(device, limits)?);
+    }
+    let vulkan_offers = |codec| vaapi::vulkan_offers(codec, limits);
+    if vaapi::chosen(api, codec, device, &vulkan_offers, &vaapi::vaapi_offers)? {
+        return Ok(vaapi::decoder(va, codec, device, limits)?);
     }
     let opened = Gpu::open(limits).map_err(|e| Stopped {
         failure: no_gpu(e),

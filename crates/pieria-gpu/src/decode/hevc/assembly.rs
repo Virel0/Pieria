@@ -4,9 +4,9 @@
 use std::sync::Arc;
 
 use pieria_core::Limits;
-use pieria_headers::hevc::{Picture, Pps, RefPicSet, SliceHeader, Sps, Vps, slot_count};
+use pieria_headers::hevc::{Picture, Pps, RefLists, RefPicSet, SliceHeader, Sps, Vps, slot_count};
 
-use super::{Job, MOST_CURRENT, PictureInfo, SlotReference};
+use super::{Job, MOST_CURRENT, PictureInfo, Slice, SlotReference};
 use crate::decode::error::unsupported;
 use crate::decode::{Codec, DecodeError, Format};
 
@@ -141,6 +141,7 @@ pub(super) struct Assembly {
     picture: Picture,
     bitstream: Vec<u8>,
     slice_offsets: Vec<u32>,
+    slices: Vec<Slice>,
     /// The most segments it may have: one per coding tree block.
     most_slices: usize,
 }
@@ -167,6 +168,7 @@ impl Assembly {
             picture,
             bitstream: Vec::new(),
             slice_offsets: Vec::new(),
+            slices: Vec::new(),
             most_slices,
         }
     }
@@ -181,9 +183,15 @@ impl Assembly {
         (&self.sps, &self.pps)
     }
 
-    /// Adds the slice segment `nal`, or says it can't: it would pass the most segments a
-    /// picture has, or `limits`' largest allocation.
-    pub(super) fn add(&mut self, nal: &[u8], limits: &Limits) -> bool {
+    /// Adds the slice segment `nal`, whose header is `slice` and reference lists `lists`, or says
+    /// it can't: it would pass the most segments a picture has, or `limits`' largest allocation.
+    pub(super) fn add(
+        &mut self,
+        nal: &[u8],
+        slice: &SliceHeader,
+        lists: RefLists,
+        limits: &Limits,
+    ) -> bool {
         let at = self.bitstream.len();
         let end = (at as u64)
             .saturating_add(START_CODE.len() as u64)
@@ -200,6 +208,10 @@ impl Assembly {
         self.bitstream.extend_from_slice(&START_CODE);
         self.bitstream.extend_from_slice(nal);
         self.slice_offsets.push(offset);
+        self.slices.push(Slice {
+            header: slice.clone(),
+            lists,
+        });
         true
     }
 
@@ -259,6 +271,7 @@ impl Assembly {
             references,
             bitstream: self.bitstream,
             slice_offsets: self.slice_offsets,
+            slices: self.slices,
         };
         Some(job)
     }

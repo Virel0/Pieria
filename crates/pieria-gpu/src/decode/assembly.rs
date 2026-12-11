@@ -10,7 +10,7 @@ use pieria_headers::h264::{
 };
 
 use super::error::unsupported;
-use super::{Codec, DecodeError, Format, Job, PictureInfo, ReferenceInfo, SlotReference};
+use super::{Codec, DecodeError, Format, Job, PictureInfo, ReferenceInfo, Slice, SlotReference};
 
 /// A start code, put before each slice as Vulkan takes them.
 const START_CODE: [u8; 3] = [0, 0, 1];
@@ -153,6 +153,9 @@ pub(super) struct Assembly {
     intra: bool,
     bitstream: Vec<u8>,
     slice_offsets: Vec<u32>,
+    slices: Vec<Slice>,
+    /// The bytes the slices hold ([`Slice::footprint`]).
+    held: u64,
     /// The most slices it may have: one per macroblock.
     most_slices: usize,
 }
@@ -179,6 +182,8 @@ impl Assembly {
             intra: true,
             bitstream: Vec::new(),
             slice_offsets: Vec::new(),
+            slices: Vec::new(),
+            held: 0,
             most_slices,
         }
     }
@@ -188,9 +193,16 @@ impl Assembly {
         self.picture.slot
     }
 
-    /// Adds the slice `nal`, whose header is `slice`, or says it can't: it would pass the most
-    /// slices a picture has, or `limits`' largest allocation.
-    pub(super) fn add(&mut self, nal: &[u8], slice: &SliceHeader, limits: &Limits) -> bool {
+    /// Adds the slice `nal`, whose header is `slice` and reference lists `lists`, or says it
+    /// can't: it would pass the most slices a picture has, or its bitstream or the slices it
+    /// keeps would pass `limits`' largest allocation.
+    pub(super) fn add(
+        &mut self,
+        nal: &[u8],
+        slice: &SliceHeader,
+        lists: RefLists,
+        limits: &Limits,
+    ) -> bool {
         let at = self.bitstream.len();
         let end = (at as u64)
             .saturating_add(START_CODE.len() as u64)
@@ -198,15 +210,23 @@ impl Assembly {
         let Ok(offset) = u32::try_from(at) else {
             return false;
         };
+        let kept = Slice {
+            header: slice.clone(),
+            lists,
+        };
+        let held = self.held.saturating_add(kept.footprint());
         if self.slice_offsets.len() >= self.most_slices
             || end > u64::from(u32::MAX)
             || limits.allocation(end, 0).is_err()
+            || limits.allocation(held, 0).is_err()
         {
             return false;
         }
         self.bitstream.extend_from_slice(&START_CODE);
         self.bitstream.extend_from_slice(nal);
         self.slice_offsets.push(offset);
+        self.slices.push(kept);
+        self.held = held;
         self.intra &= matches!(slice.kind(), SliceKind::I);
         true
     }
@@ -274,6 +294,7 @@ impl Assembly {
             references,
             bitstream: self.bitstream,
             slice_offsets: self.slice_offsets,
+            slices: self.slices,
         })
     }
 }

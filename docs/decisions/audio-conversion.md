@@ -10,7 +10,7 @@ source's one pair at the side or the back; where the speakers aren't known, one 
 in order and 4, 5, 6 and 7 are taken as 4.0, 5.0, 5.1 and 6.1, as ffmpeg takes them. Layouts
 ffmpeg mixes into others (quad, 7.1, three channels of unknown speakers, a mono stream marked
 front left) are refused with status 4, as is any format `pieria convert` doesn't make (it makes
-`alac`, `eac3`, `ac3` and `mp3`), so the host runs ffmpeg instead.
+`alac`, `eac3`, `ac3`, `mp3` and `aac`), so the host runs ffmpeg instead.
 
 The file is laid out as ffmpeg's: the file type (`M4A `), the movie box, then one media data box.
 `pieria-fmp4` makes the boxes (`audio_file_type`, `audio_movie`): the track's time scale is the

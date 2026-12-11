@@ -21,6 +21,7 @@ fn reads_every_option() {
     for (name, api) in [
         ("auto", Api::Auto),
         ("vulkan", Api::Vulkan),
+        ("vaapi", Api::Vaapi),
         ("nvdec", Api::Nvdec),
     ] {
         let o = options(&args(&format!("in.ivf -o out.yuv --api {name}"))).unwrap();
@@ -31,7 +32,7 @@ fn reads_every_option() {
 #[test]
 fn only_nvdec_named_goes_through_nvdec_first() {
     assert_eq!(nvdec::chosen(Api::Nvdec, Codec::Av1).ok(), Some(true));
-    for api in [Api::Auto, Api::Vulkan] {
+    for api in [Api::Auto, Api::Vulkan, Api::Vaapi] {
         assert_eq!(nvdec::chosen(api, Codec::Av1).ok(), Some(false));
     }
     for codec in [Codec::H264, Codec::H265] {
@@ -248,4 +249,53 @@ fn writes_pictures_of_odd_sizes() {
     let mut out = Vec::new();
     y4m::Writer::new().write(&mut out, &frame).unwrap();
     assert!(out.starts_with(b"YUV4MPEG2 W3 H3 Ip A0:0 C420p10"));
+}
+
+#[test]
+fn reads_the_interface_asked_for() {
+    let o = options(&args("in.h265 -o out.yuv --api vaapi")).unwrap();
+    assert_eq!((o.api, o.device), (Api::Vaapi, None));
+    let o = options(&args("in.h265 -o out.yuv --device 0 --api vulkan")).unwrap();
+    assert_eq!((o.api, o.device), (Api::Vulkan, Some(0)));
+    assert_eq!(options(&args("in.h265 -o out.yuv --api cuda")), None);
+    assert_eq!(options(&args("in.h265 -o out.yuv --api")), None);
+}
+
+#[test]
+fn maps_each_vaapi_error_to_its_status() {
+    use pieria_vaapi::DecodeError as E;
+    let code = |e| vaapi::failure(e).code;
+    assert_eq!(code(E::NoLibrary), 4);
+    assert_eq!(code(E::Unsupported("no".to_owned())), 4);
+    assert_eq!(code(E::Write(io::ErrorKind::StorageFull)), 1);
+    assert_eq!(code(E::Va("vaEndPicture", 0x17)), 5);
+    assert_eq!(code(E::Driver("a null mapping")), 5);
+}
+
+/// `auto` sends H.264 and H.265 through VA-API only where no Vulkan device offers the codec's
+/// decoding and a VA-API driver does, and only with no `--device`; AV1 never goes through it, and
+/// the machine is asked only what the answer depends on.
+#[test]
+fn chooses_vaapi_up_front_only_where_vulkan_does_not_decode() {
+    let never = |_: Codec| -> bool { panic!("asked what the choice doesn't depend on") };
+    let (yes, no) = (|_: Codec| true, |_: Codec| false);
+    let chosen =
+        |api, codec, device, vulkan: &dyn Fn(Codec) -> bool, va: &dyn Fn(Codec) -> bool| {
+            vaapi::chosen(api, codec, device, vulkan, va).map_err(|f| f.code)
+        };
+    for codec in [Codec::H264, Codec::H265] {
+        assert_eq!(chosen(Api::Auto, codec, None, &no, &yes), Ok(true));
+        assert_eq!(chosen(Api::Auto, codec, None, &yes, &never), Ok(false));
+        assert_eq!(chosen(Api::Auto, codec, None, &no, &no), Ok(false));
+        assert_eq!(chosen(Api::Auto, codec, Some(0), &never, &never), Ok(false));
+        assert_eq!(chosen(Api::Vaapi, codec, None, &never, &never), Ok(true));
+        assert_eq!(chosen(Api::Vaapi, codec, Some(1), &never, &never), Ok(true));
+        for api in [Api::Vulkan, Api::Nvdec] {
+            assert_eq!(chosen(api, codec, None, &never, &never), Ok(false));
+        }
+    }
+    for api in [Api::Auto, Api::Vulkan, Api::Nvdec] {
+        assert_eq!(chosen(api, Codec::Av1, None, &never, &never), Ok(false));
+    }
+    assert_eq!(chosen(Api::Vaapi, Codec::Av1, None, &never, &never), Err(4));
 }
