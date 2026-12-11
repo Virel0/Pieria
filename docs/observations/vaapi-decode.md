@@ -55,8 +55,9 @@ The ignored GPU test (`crates/pieria-vaapi/tests/gpu.rs`), run with `--test-thre
 GPUs, matched 14 of its 15 streams. The fifteenth, `h264-gaps-176x144`, has a gap in `frame_num`
 filled from the last reference before it: its pictures before the gap matched and those after it
 differed, from the sixth picture on Intel and the fifth on AMD. H.264 leaves those pictures
-undefined, and the Vulkan path differs after the same gap (`vulkan-h264-decode.md`); the test
-still expects every picture, so it fails on that stream until that is decided. The 64x48 `gaps`
+undefined, and the Vulkan path differs after the same gap (`vulkan-h264-decode.md`), so the
+test now compares that stream's pictures only up to the gap and, after it, checks that decoding
+gives no error and the same number of pictures (`docs/decisions/gpu-vaapi.md`). The 64x48 `gaps`
 stream behaves the same on Intel (5 of 9).
 
 ## What drivers take differently from the headers' wording

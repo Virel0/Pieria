@@ -69,6 +69,11 @@ VA-API otherwise, as `gpu-per-device.md` says. That choice looks at the codec on
 profile or bit depth: a stream whose profile the Vulkan device lacks is refused there (exit
 status 4) rather than sent to VA-API, and `--api vaapi` decodes it.
 
+The ignored GPU test (`crates/pieria-vaapi/tests/gpu.rs`) compares every picture of each stream
+with ffmpeg's decoder, bit for bit, except in `h264-gaps-176x144`, whose `frame_num` has a gap:
+there only the four pictures before the gap must match, and the pictures after it must decode
+without an error and come to as many as ffmpeg's decoder gives.
+
 Why: `gpu-per-device.md` makes VA-API the path on GPUs whose drivers don't offer Vulkan Video by
 default, such as Intel's Gen11 graphics and AMD's integrated Raphael graphics, where it decodes
 more codecs than Vulkan would even behind Mesa's debug switches. libva's headers are MIT and
@@ -77,6 +82,10 @@ keeps the code Pieria's own and adds no dependency. Loading at run time lets mac
 libva run Pieria and say so. A host picks a node from the report, so it lists each one with its
 driver's answers rather than one verdict. Building the buffers as values from the front ends Vulkan
 already uses keeps one reading of each stream for both interfaces, and lets tests and fuzzing
-check what reaches a driver without a GPU.
+check what reaches a driver without a GPU. The pictures after a gap in `frame_num` predict from
+frames the stream doesn't hold, so H.264 leaves what they decode to undefined, and Intel's and
+AMD's drivers differ there (`docs/observations/vaapi-decode.md`): comparing them would test the
+driver, not Pieria, while the pictures before the gap, the picture count and the absence of
+errors still check that the gap is handled.
 
 Date: 2026-12-10

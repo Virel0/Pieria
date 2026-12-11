@@ -76,9 +76,25 @@ fn decoded(vaapi: &Vaapi, name: &str) -> Result<Vec<u32>, DecodeError> {
     Ok(crcs)
 }
 
+/// How many of a stream's pictures are compared with ffmpeg's: all of them, except in
+/// `h264-gaps-176x144`. Its `make.sh` drops pictures 4 to 6 of a stream without B-frames, so
+/// the four pictures before the gap in `frame_num` come first in output order too; those after
+/// it predict from frames the stream doesn't hold, which H.264 leaves undefined, and Intel's and
+/// AMD's drivers decode them differently. So only those four must match; for the rest the
+/// stream must decode without an error and give as many pictures as ffmpeg's decoder
+/// (`docs/decisions/gpu-vaapi.md`). A hang shows as the run never finishing, so run it under a
+/// time limit.
+fn compared(name: &str, pictures: usize) -> usize {
+    if name == "h264-gaps-176x144.h264" {
+        4
+    } else {
+        pictures
+    }
+}
+
 /// Each stream's pictures must be those ffmpeg's decoder puts out (the `make.sh` scripts), bit
-/// for bit, in its order. Every stream is decoded before the test fails, naming each that
-/// differs.
+/// for bit, in its order, as many as [`compared`] says, and as many in all. Every stream is
+/// decoded before the test fails, naming each that differs.
 #[test]
 #[ignore = "needs a GPU whose VA-API driver decodes H.264 and H.265 Main and Main 10"]
 fn decodes_every_picture_as_ffmpeg_does() {
@@ -107,8 +123,9 @@ fn decodes_every_picture_as_ffmpeg_does() {
             .lines()
             .map(|l| u32::from_str_radix(l, 16).unwrap())
             .collect();
+        let compared = compared(name, expected.len());
         match decoded(&vaapi, name) {
-            Ok(got) if got == expected => {}
+            Ok(got) if got.len() == expected.len() && got[..compared] == expected[..compared] => {}
             Ok(got) => {
                 let first = got.iter().zip(&expected).position(|(a, b)| a != b);
                 failed.push(format!(
