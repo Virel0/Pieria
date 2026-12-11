@@ -176,7 +176,8 @@ impl Overlay {
             .stage(stage)
             .layout(self.layout)];
         // SAFETY: the module's entry point `main` is a compute shader; each map entry gives a
-        // constant ID the shader declares (all 32-bit floats), 4 bytes within `data`
+        // constant ID the shader declares (each 32 bits: floats, and the `uint` HDR mode at
+        // ID 12), 4 bytes within `data`
         // (VUID-VkSpecializationInfo-offset-00773); the layout holds the set and push constants
         // the shader uses. No pipeline cache, no allocator.
         let pipelines =
