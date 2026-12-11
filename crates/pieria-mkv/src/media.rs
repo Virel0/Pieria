@@ -163,8 +163,10 @@ pub(crate) fn video(body: &[u8], at: u64) -> Result<Video, Error> {
                 };
             }
             ids::COLOUR => v.colour = Some(colour(b, at)?),
-            ids::STEREO_MODE => v.stereo_mode = uint(b, at)?,
-            ids::PROJECTION => v.projection = Some(projection(b, at)?),
+            // Not needed to read the file, so a malformed value is dropped rather than
+            // failing it, as is a projection with any part malformed or out of range.
+            ids::STEREO_MODE => v.stereo_mode = uint(b, at).unwrap_or(v.stereo_mode),
+            ids::PROJECTION => v.projection = projection(b, at),
             _ => {}
         }
     }
@@ -199,28 +201,32 @@ fn colour(body: &[u8], at: u64) -> Result<Colour, Error> {
         match id {
             ids::MATRIX_COEFFICIENTS => c.matrix_coefficients = uint(b, at)?,
             ids::BITS_PER_CHANNEL => c.bits_per_channel = uint(b, at)?,
-            ids::CHROMA_SUBSAMPLING_HORZ => c.chroma_subsampling_horz = Some(uint(b, at)?),
-            ids::CHROMA_SUBSAMPLING_VERT => c.chroma_subsampling_vert = Some(uint(b, at)?),
-            ids::CB_SUBSAMPLING_HORZ => c.cb_subsampling_horz = Some(uint(b, at)?),
-            ids::CB_SUBSAMPLING_VERT => c.cb_subsampling_vert = Some(uint(b, at)?),
-            ids::CHROMA_SITING_HORZ => c.chroma_siting_horz = uint(b, at)?,
-            ids::CHROMA_SITING_VERT => c.chroma_siting_vert = uint(b, at)?,
+            // Not needed to read the file, so a malformed value of these is dropped rather
+            // than failing it.
+            ids::CHROMA_SUBSAMPLING_HORZ => c.chroma_subsampling_horz = uint(b, at).ok(),
+            ids::CHROMA_SUBSAMPLING_VERT => c.chroma_subsampling_vert = uint(b, at).ok(),
+            ids::CB_SUBSAMPLING_HORZ => c.cb_subsampling_horz = uint(b, at).ok(),
+            ids::CB_SUBSAMPLING_VERT => c.cb_subsampling_vert = uint(b, at).ok(),
+            ids::CHROMA_SITING_HORZ => c.chroma_siting_horz = uint(b, at).unwrap_or(0),
+            ids::CHROMA_SITING_VERT => c.chroma_siting_vert = uint(b, at).unwrap_or(0),
             ids::RANGE => c.range = uint(b, at)?,
             ids::TRANSFER_CHARACTERISTICS => c.transfer_characteristics = uint(b, at)?,
             ids::PRIMARIES => c.primaries = uint(b, at)?,
             ids::MAX_CLL => c.max_cll = Some(uint(b, at)?),
             ids::MAX_FALL => c.max_fall = Some(uint(b, at)?),
-            ids::MASTERING_METADATA => c.mastering = Some(mastering(b, at)?),
+            ids::MASTERING_METADATA => c.mastering = mastering(b, at),
             _ => {}
         }
     }
     Ok(c)
 }
 
-fn mastering(body: &[u8], at: u64) -> Result<Mastering, Error> {
+/// The mastering display's values, each dropped where it's malformed or outside what RFC 9559
+/// allows ([`mastering_value_ok`]); None if the element's children are cut short.
+fn mastering(body: &[u8], at: u64) -> Option<Mastering> {
     let mut m = Mastering::default();
     for child in children(body, at) {
-        let Child { id, body: b, at } = child?;
+        let Child { id, body: b, at } = child.ok()?;
         let field = match id {
             ids::PRIMARY_R_CHROMATICITY_X => &mut m.red_x,
             ids::PRIMARY_R_CHROMATICITY_Y => &mut m.red_y,
@@ -234,12 +240,23 @@ fn mastering(body: &[u8], at: u64) -> Result<Mastering, Error> {
             ids::LUMINANCE_MIN => &mut m.luminance_min,
             _ => continue,
         };
-        *field = Some(float(b, at)?);
+        *field = float(b, at).ok().filter(|&v| mastering_value_ok(id, v));
     }
-    Ok(m)
+    Some(m)
 }
 
-fn projection(body: &[u8], at: u64) -> Result<Projection, Error> {
+/// Whether `value` is one RFC 9559 allows for the mastering display's element `id`: a
+/// chromaticity coordinate from 0 to 1, a luminance finite and not below 0.
+pub(crate) fn mastering_value_ok(id: u32, value: f64) -> bool {
+    match id {
+        ids::LUMINANCE_MAX | ids::LUMINANCE_MIN => value.is_finite() && value >= 0.0,
+        _ => (0.0..=1.0).contains(&value),
+    }
+}
+
+/// The projection; None if any part of it is malformed, or a rotation is outside what RFC 9559
+/// allows ([`pose_ok`]), as a projection missing a part would turn the picture another way.
+fn projection(body: &[u8], at: u64) -> Option<Projection> {
     let mut p = Projection {
         kind: 0,
         private: Vec::new(),
@@ -248,17 +265,31 @@ fn projection(body: &[u8], at: u64) -> Result<Projection, Error> {
         roll: 0.0,
     };
     for child in children(body, at) {
-        let Child { id, body: b, at } = child?;
+        let Child { id, body: b, at } = child.ok()?;
         match id {
-            ids::PROJECTION_TYPE => p.kind = uint(b, at)?,
+            ids::PROJECTION_TYPE => p.kind = uint(b, at).ok()?,
             ids::PROJECTION_PRIVATE => p.private = b.to_vec(),
-            ids::PROJECTION_POSE_YAW => p.yaw = float(b, at)?,
-            ids::PROJECTION_POSE_PITCH => p.pitch = float(b, at)?,
-            ids::PROJECTION_POSE_ROLL => p.roll = float(b, at)?,
+            ids::PROJECTION_POSE_YAW => p.yaw = float(b, at).ok()?,
+            ids::PROJECTION_POSE_PITCH => p.pitch = float(b, at).ok()?,
+            ids::PROJECTION_POSE_ROLL => p.roll = float(b, at).ok()?,
             _ => {}
         }
     }
-    Ok(p)
+    let poses = [
+        (ids::PROJECTION_POSE_YAW, p.yaw),
+        (ids::PROJECTION_POSE_PITCH, p.pitch),
+        (ids::PROJECTION_POSE_ROLL, p.roll),
+    ];
+    poses.into_iter().all(|(id, v)| pose_ok(id, v)).then_some(p)
+}
+
+/// Whether `degrees` is a rotation RFC 9559 allows for the projection's element `id`: a pitch
+/// from -90 to 90, a yaw or roll from -180 to 180.
+pub(crate) fn pose_ok(id: u32, degrees: f64) -> bool {
+    match id {
+        ids::PROJECTION_POSE_PITCH => (-90.0..=90.0).contains(&degrees),
+        _ => (-180.0..=180.0).contains(&degrees),
+    }
 }
 
 pub(crate) fn audio(body: &[u8], at: u64) -> Result<Audio, Error> {

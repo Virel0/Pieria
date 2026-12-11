@@ -127,5 +127,8 @@ fn reads_the_segment_a_chapter_plays_from_and_drops_a_uuid_that_isnt_sixteen_byt
     assert_eq!(segments, [Some(uuid), None]);
     let editions = linked(&[0xA5; 15]);
     assert_eq!(editions[0].chapters[0].segment_uuid, None);
+    // RFC 9559 rules out a UUID of all zeros.
+    let editions = linked(&[0; 16]);
+    assert_eq!(editions[0].chapters[0].segment_uuid, None);
     assert_eq!(editions[0].chapters.len(), 2);
 }

@@ -15,7 +15,7 @@ use crate::compressed::{Restore, restore};
 use crate::ebml::{Header, as_u64, children, number, read_body, read_header, sint, uint};
 use crate::{Matroska, ids};
 
-mod additions;
+pub(crate) mod additions;
 
 /// How far past the first cluster [`first_frames`] looks.
 const SCAN: u64 = 32 * 1024 * 1024;
@@ -90,7 +90,9 @@ pub(crate) struct Block {
     pub(crate) keyframe: bool,
     pub(crate) duration: Option<u64>,
     pub(crate) discard_padding: Option<i64>,
-    pub(crate) additions: Vec<BlockMore>,
+    /// Where a BlockGroup's BlockAdditions element's data starts, and how many bytes it takes:
+    /// read by [`additions::read`] only for the frames handed out.
+    pub(crate) additions: Option<(u64, u64)>,
     pub(crate) lacing: u8,
     /// Where the block's lacing and frames start, and how many bytes they take.
     pub(crate) data_at: u64,
@@ -135,7 +137,7 @@ pub fn first_frames<S: Source + ?Sized>(
             read_exact_at(&source, b.data_at, &mut data)?;
             let laced = frames(&data, b.lacing, b.data_at)?;
             let laces = Lace::all(laced.len());
-            let mut additions = b.additions;
+            let mut additions = additions::read(&source, b.additions, limits)?;
             for ((frame, at), lace) in placed(laced, b.data_at, data.len()).zip(laces) {
                 if *left == 0 {
                     break;
@@ -307,7 +309,7 @@ fn simple_block<S: Source + ?Sized>(
         keyframe: flags & 0x80 != 0,
         duration: None,
         discard_padding: None,
-        additions: Vec::new(),
+        additions: None,
         lacing: (flags >> 1) & 0x03,
         data_at: child.data_at.saturating_add(as_u64(header_len)),
         data_len: size.saturating_sub(as_u64(header_len)),
@@ -327,7 +329,7 @@ fn block_group<S: Source + ?Sized>(
     let mut references = false;
     let mut duration = None;
     let mut discard_padding = None;
-    let mut additions = Vec::new();
+    let mut additions = None;
     for c in children(&body, child.data_at) {
         let c = c?;
         match c.id {
@@ -335,7 +337,7 @@ fn block_group<S: Source + ?Sized>(
             ids::REFERENCE_BLOCK => references = true,
             ids::BLOCK_DURATION => duration = Some(uint(c.body, c.at)?),
             ids::DISCARD_PADDING => discard_padding = Some(sint(c.body, c.at)?),
-            ids::BLOCK_ADDITIONS => additions::read(&mut additions, c.body, c.at, limits)?,
+            ids::BLOCK_ADDITIONS => additions = Some((c.at, as_u64(c.body.len()))),
             _ => {}
         }
     }

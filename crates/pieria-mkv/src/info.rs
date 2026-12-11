@@ -55,7 +55,7 @@ pub(crate) struct About {
 /// element of RFC 8794, section 7.6), and the UUIDs that link it to the segments before and
 /// after it, where its information gives them. None is needed to read the file, so a value that
 /// isn't valid, such as a title in Latin-1 rather than UTF-8, a date longer than eight bytes or
-/// a UUID that isn't sixteen, is dropped rather than failing the file.
+/// a UUID that isn't sixteen bytes or is all zeros, is dropped rather than failing the file.
 pub(crate) fn about(body: &[u8], at: u64) -> Result<About, Error> {
     let mut a = About::default();
     for child in children(body, at) {

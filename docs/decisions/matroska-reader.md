@@ -9,10 +9,18 @@ against, compressed twice (more than one compression encoding), or encrypted, ar
 frame says where it sits among the frames laced into its block, so a reader can place it within
 the block's duration without holding the block. A title or date that isn't valid is dropped
 rather than failing the file, and a segment of unknown size ends where the file does, even
-inside an element's header. So is a segment UUID that isn't 16 bytes, and a tag target type or
-block addition name that isn't ASCII. A block's additions (BlockMore) are counted against the
-element limit, and their bytes, each counted with 32 more for what holding it takes, against the
-allocation limit; they come with the block's first frame alone, so a lace doesn't copy them.
+inside an element's header. So is any other value nothing needs to read the file that is
+malformed or outside what RFC 9559 allows: a UUID that isn't 16 bytes or is all zeros, a tag
+target type or block addition name that isn't ASCII, a mastering display value that isn't a
+number in its range (chromaticity from 0 to 1, luminance from 0), a stereo mode, chroma siting or
+subsampling, or highest BlockAddID that isn't a number, and a projection with any part malformed
+or a rotation out of range, dropped whole as a part missing would turn the picture. A block's
+additions (BlockMore) are read only for the frames handed out, not while finding keyframes or
+stepping over other tracks; one with a BlockAddID that isn't a number or is 0, or without its
+data, is dropped, and one cut short ends the list. They're counted against the element limit,
+and their bytes, each counted with 32 more for what holding it takes, against the allocation
+limit before they're copied; they come with the block's first frame alone, so a lace doesn't
+copy them.
 
 Why: matroska-demuxer is careful code (no unsafe, no unwrap, no panics) and permissively
 licensed, but vetted against Pieria's rules it fell short. It doesn't read attachments, which

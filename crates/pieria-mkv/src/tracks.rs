@@ -216,7 +216,8 @@ fn set(t: &mut Track, child: &Child<'_>) -> Result<(), Error> {
         ids::VIDEO => t.video = Some(media::video(b, at)?),
         ids::AUDIO => t.audio = Some(media::audio(b, at)?),
         ids::CONTENT_ENCODINGS => encodings(t, b, at)?,
-        ids::MAX_BLOCK_ADDITION_ID => t.max_block_addition_id = uint(b, at)?,
+        // Not needed to read the file, so a malformed value is dropped rather than failing it.
+        ids::MAX_BLOCK_ADDITION_ID => t.max_block_addition_id = uint(b, at).unwrap_or(0),
         ids::BLOCK_ADDITION_MAPPING => t.block_additions.push(addition(b, at)?),
         _ => {}
     }

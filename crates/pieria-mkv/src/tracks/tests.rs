@@ -181,6 +181,12 @@ fn reads_the_highest_block_addition_id_and_a_mappings_name() {
     assert_eq!(t.max_block_addition_id, 0);
     assert_eq!(t.block_additions[0].name, None);
     assert_eq!(t.block_additions[0].value, Some(4));
+    // A malformed highest ID is dropped; the track still reads.
+    let body = entry_with(1, 1, "V_VP9", &[el(ids::MAX_BLOCK_ADDITION_ID, &[0; 9])]);
+    assert_eq!(
+        parse(&body, 0, &Limits::default()).unwrap()[0].max_block_addition_id,
+        0
+    );
 }
 
 #[test]

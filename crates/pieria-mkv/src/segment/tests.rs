@@ -281,3 +281,23 @@ fn reads_the_segments_links_and_drops_a_uuid_that_isnt_sixteen_bytes() {
     );
     assert_eq!(mkv.tracks.len(), 1);
 }
+
+#[test]
+fn an_all_zero_uuid_is_dropped() {
+    let info = master(
+        ids::INFO,
+        &[
+            u(ids::TIMESTAMP_SCALE, 1_000_000),
+            el(ids::SEGMENT_UUID, &[0; 16]),
+            el(ids::NEXT_UUID, &[0; 16]),
+        ],
+    );
+    let cluster = el(0x1F43_B675, &[0xE7, 0x81, 0x00]);
+    let file = [
+        ebml_header("matroska"),
+        master(ids::SEGMENT, &[info, tracks(), cluster]),
+    ]
+    .concat();
+    let mkv = read(file.as_slice(), &Limits::default()).unwrap();
+    assert_eq!((mkv.segment_uuid, mkv.next_uuid), (None, None));
+}
