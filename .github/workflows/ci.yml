@@ -68,6 +68,12 @@ jobs:
       - name: Tests, Dolby Vision profile 5
         run: cargo test --locked -p pieria-dolby-vision --features dolby-vision-5
 
+      - name: Clippy, Dolby Vision profile 5 on the GPU
+        run: cargo clippy --locked --all-targets --features pieria-cli/dolby-vision-5 -- -D warnings
+
+      - name: Tests, Dolby Vision profile 5 on the GPU
+        run: cargo test --locked -p pieria-gpu -p pieria-cli --features pieria-cli/dolby-vision-5
+
   deny:
     name: deny
     runs-on: ubuntu-24.04

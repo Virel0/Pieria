@@ -58,6 +58,11 @@ pub(super) fn attempt(
         };
         return decode_stream(&target, stream, &mut next, output);
     };
+    // With `--dolby-vision 5`, a profile 5 track's base layer is decoded for the pass.
+    #[cfg(feature = "dolby-vision-5")]
+    let base = super::dovi::as_base_layer(chosen).filter(|_| options.wanted.dolby_vision);
+    #[cfg(feature = "dolby-vision-5")]
+    let chosen = base.as_ref().unwrap_or(chosen);
     container::read(
         &options.input,
         chosen,

@@ -21,6 +21,50 @@ pass is checked against):
   chroma sample takes I through CCM's downsampling filter. HDR10's mastering display luminance
   comes from `source_max_PQ` and `source_min_PQ`, 12-bit PQ codes.
 
+**On the GPU** (the `dolby-vision-5` features of `pieria-gpu` and `pieria-cli`, off by default
+too): a pass of `shaders/dovi5.comp` runs between copying a decoded picture into the picture
+shader's input planes and the picture shader's passes, and does what the CPU reference does. It
+reads the input planes through a sampler, writes planes of its own, and copies them back over
+the input, so the picture shader's planes keep their usage. Luma's polynomial, and chroma's where
+its piece is a polynomial, come as tables the host works out for each picture from the RPU.
+Regression is evaluated in the shader, exactly in CCM's fixed point: each coefficient is split
+into a high and a low part, so every sum fits 64 bits built from 32-bit words. The conversion
+runs in 32-bit floats, and again in double-float arithmetic (pairs of 32-bit floats with
+Dekker's error-free products, no fused multiply-add needed) where a linear RGB component comes
+out of terms that cancel to less than 1 % of their size. There 32-bit floats alone landed up to
+46 codes from the reference, as ST 2084's inverse is steepest near zero; 0.1 % is enough with
+IEEE arithmetic, and the shader's margin is for GPUs' rougher `pow`. Double floats everywhere
+were as exact, but 18 times slower on a low-power GPU (87 ms a 540p picture against 4.7 ms), and
+a 1080p picture would have been one dispatch of about 350 ms, four times that. The pass is dispatched 32 chroma rows at a time, so no dispatch
+runs long whatever the picture holds. The picture shader then takes
+the result as 10-bit narrow-range HDR10 with chroma at location 0; `gpu-decode` describes the
+pictures that way (BT.2020, PQ, narrow range) whatever the base layer's VUI says, so scaling,
+`--tonemap`, `--matrix` and burn-in's HDR placement rest on the pass's output.
+
+`pieria gpu-decode --dolby-vision 5` reads each RPU in decoding order and keeps it under its
+access unit's tag (the file's frame, or a count of pictures in an elementary stream). The
+decoder asks for each picture's RPU by that tag as it puts pictures out in display order. RPUs
+and enhancement layer units are kept from the decoder, and a profile 5 track's record is set
+aside so its base layer decodes as plain H.265. Only Vulkan Video's H.265 decoder takes it, and
+only with its pictures processed. A picture without an RPU, an RPU that doesn't read, or a second
+RPU for one access unit stops the decode. An RPU leaves when its picture is put out, or when the
+decoder says the picture never will be: H.265's front end reports the tag of each picture it
+skips, drops or passes over, and of each whose slot is reused, or whose stream ends, before it
+was put out (`pic_output_flag` 0, or let go unseen at a sequence start). It knows a skipped
+picture at its first slice, before the access unit's RPU, its last unit, comes; so the tag is
+kept and the RPU dropped as it comes (the last 64 such tags are kept). No rule of decoding
+order decides it, as a picture may wait while any number of later ones come out unless the
+stream limits its latency. More than 64 RPUs waiting, beyond any decoded picture buffer, is
+taken as a hostile stream and stops the decode. The front end keeps those tags only when asked,
+so a decoder that never asks, such as VA-API's, holds none.
+
+The pass agrees with the CPU reference within one code value on random narrow-range Y'CbCr
+through a strong mapping, on every GPU tried, and its tests hold it to the tolerance the
+picture shader's tone mapping has: at most one sample in 10,000 more than one code off, and
+none more than 16. With 60 pictures of a synthetic stream through `gpu-decode`, the
+low-power GPU managed 43.8 pictures a second at 1080p and 11.0 at 4K, where ffmpeg's
+`libplacebo` Dolby Vision job, timed as a black box on the same machine, managed 35.2 and 12.2.
+
 What it refuses, and what it chooses where the texts are silent:
 
 - Refused: RPUs for another kind of stream, that is a `signal_eotf` other than PQ's 65535, a

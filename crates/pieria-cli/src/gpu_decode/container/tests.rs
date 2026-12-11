@@ -411,6 +411,42 @@ fn refuses_dolby_vision_profile_5() {
     assert!(read(&p81, &chosen, &limits, false, |_, _| ()).is_ok());
 }
 
+/// With `--dolby-vision 5`, the same profile 5 file's base layer is read for the pass, and
+/// any other stream is left as it is.
+#[cfg(feature = "dolby-vision-5")]
+#[test]
+fn reads_profile_5s_base_layer_for_the_pass() {
+    use crate::gpu_decode::dovi::as_base_layer;
+    let mut data =
+        std::fs::read(crates().join("pieria-remux/tests/files/dolby-vision-81.mp4")).unwrap();
+    let at = data
+        .windows(4)
+        .position(|w| w == b"dvvC" || w == b"dvcC")
+        .unwrap()
+        + 4;
+    let level = ((data[at + 2] & 1) << 5) | (data[at + 3] >> 3);
+    data[at + 2] = (5 << 1) | (level >> 5);
+    data[at + 4] &= 0x0F;
+    let p5 = saved("p5-base.mp4", &data);
+    let limits = Limits::default();
+    let chosen = choose(&p5, None, &limits).unwrap().unwrap();
+    let base = as_base_layer(&chosen).unwrap();
+    let units = read(&p5, &base, &limits, false, |next, _| {
+        let mut n = 0;
+        while next().unwrap().is_some() {
+            n += 1;
+        }
+        n
+    })
+    .unwrap();
+    assert!(units > 0);
+    let p81 = crates()
+        .join("pieria-remux/tests/files/dolby-vision-81.mp4")
+        .into_os_string();
+    let chosen = choose(&p81, None, &limits).unwrap().unwrap();
+    assert_eq!(as_base_layer(&chosen), None);
+}
+
 #[test]
 fn refuses_a_frame_whose_units_overrun_it() {
     let (private, mut stored) = frames(&file("h264-pyramid-176x144.mkv"));

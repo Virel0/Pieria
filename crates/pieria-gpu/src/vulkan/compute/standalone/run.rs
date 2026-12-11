@@ -80,6 +80,8 @@ impl Processor<'_> {
         }
         self.pipeline
             .record_upload(d, self.commands, self.upload.buffer);
+        #[cfg(feature = "dolby-vision-5")]
+        self.record_dovi();
         self.pipeline.record_run(d, self.commands, timestamps, burn);
         self.pipeline
             .record_download(d, self.commands, self.download.buffer);
@@ -156,6 +158,12 @@ impl Drop for Processor<'_> {
         // SAFETY: waiting for the device has no rule beyond a valid device; afterwards nothing
         // made below is in use. A failure (a lost device) leaves nothing running either.
         let _ = unsafe { d.device_wait_idle() };
+        // SAFETY: the device is idle, so nothing uses the pass.
+        #[cfg(feature = "dolby-vision-5")]
+        unsafe {
+            self.destroy_dovi();
+        }
+        let d = &self.device;
         // SAFETY: everything below was made from this device with no allocator, isn't in use
         // (the device is idle), and is destroyed once, before the device; null handles are
         // ignored. The command buffer goes with its pool.

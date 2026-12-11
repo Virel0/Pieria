@@ -24,6 +24,10 @@ pub(crate) struct Wanted {
     pub(crate) tonemap: Option<u32>,
     /// Whether subtitles are burned in (`--subtitles`).
     pub(crate) burn: bool,
+    /// Whether the stream is Dolby Vision profile 5, to turn into HDR10 first
+    /// (`--dolby-vision 5`).
+    #[cfg(feature = "dolby-vision-5")]
+    pub(crate) dolby_vision: bool,
 }
 
 impl Wanted {
@@ -64,11 +68,23 @@ impl Wanted {
                 };
                 self.tonemap = Some(white);
             }
+            #[cfg(feature = "dolby-vision-5")]
+            "--dolby-vision" if value == "5" => self.dolby_vision = true,
             _ => return Some(false),
         }
         Some(true)
     }
 }
+
+/// What Dolby Vision profile 5's pass puts out: BT.2020's primaries and non-constant-luminance
+/// matrix, PQ, narrow range.
+#[cfg(feature = "dolby-vision-5")]
+const PROFILE_5_OUT: Described = Described {
+    primaries: 9,
+    transfer: 16,
+    matrix: 9,
+    full_range: false,
+};
 
 /// What the stream has said of itself so far.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -186,6 +202,17 @@ impl Stream {
     pub(crate) fn process(&self, wanted: &Wanted) -> Result<Option<Process>, Failure> {
         if !wanted.any() || !self.sequence {
             return Ok(None);
+        }
+        // Dolby Vision profile 5's pass puts out narrow-range BT.2020 PQ with chroma at
+        // location 0, whatever the base layer's VUI says: every choice below rests on that.
+        #[cfg(feature = "dolby-vision-5")]
+        if wanted.dolby_vision && (self.colour != Some(PROFILE_5_OUT) || self.siting != 0) {
+            let out = Self {
+                colour: Some(PROFILE_5_OUT),
+                siting: 0,
+                ..*self
+            };
+            return out.process(wanted);
         }
         let full_range = self.colour.is_some_and(|c| c.full_range);
         let siting = Siting::from_type(self.siting).unwrap_or_default();

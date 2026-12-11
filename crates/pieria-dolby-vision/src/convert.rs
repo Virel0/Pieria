@@ -41,7 +41,8 @@ const LMS_ONE: f64 = 16384.0;
 /// The scale of `YCCtoRGB_offset`, as a fraction of the signal's `2^b` codes.
 const OFFSET_ONE: f64 = (1u32 << 28) as f64;
 
-type Matrix3 = [[f64; 3]; 3];
+/// A 3 x 3 matrix, row by row.
+pub type Matrix3 = [[f64; 3]; 3];
 
 /// BT.2020 RGB to LMS, in 1/16384: the `RGBtoLMS` matrix profile 8.1 RPUs carry
 /// (`docs/observations/dolby-vision-rpu.md`).
@@ -57,6 +58,19 @@ pub fn pq_eotf(e: f64) -> f64 {
 pub fn pq_inverse(y: f64) -> f64 {
     let p = y.clamp(0.0, 1.0).powf(M1);
     ((C1 + C2 * p) / (1.0 + C3 * p)).powf(M2)
+}
+
+/// What a [`Conversion`] is made of, for a processor that does it itself (the GPU pass).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ConversionParts {
+    /// `YCCtoRGB`, row by row.
+    pub ycc: Matrix3,
+    /// Each component's offset, in composed codes.
+    pub offset: [f64; 3],
+    /// One code, as a fraction: `1 / (2^b - 1)`.
+    pub scale: f64,
+    /// The RPU's `RGBtoLMS` followed by the inverse of BT.2020's LMS matrix, row by row.
+    pub lms_to_rgb: Matrix3,
 }
 
 /// One RPU's colour conversion, from composed I, P and T codes to BT.2020.
@@ -99,6 +113,16 @@ impl Conversion {
             scale: 1.0 / (codes - 1.0),
             lms_to_rgb,
         })
+    }
+
+    /// Its parts.
+    pub fn parts(&self) -> ConversionParts {
+        ConversionParts {
+            ycc: self.ycc,
+            offset: self.offset,
+            scale: self.scale,
+            lms_to_rgb: self.lms_to_rgb,
+        }
     }
 
     /// PQ-coded L'M'S' for composed I, P and T codes (P and T may be interpolated, so all

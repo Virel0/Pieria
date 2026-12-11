@@ -14,6 +14,24 @@ const POLY_INT: (i64, i64) = (-64, 63);
 /// The bounds CCM 5.3.3.3 puts on `mmr_constant_int` and `mmr_coef_int`.
 const MMR_INT: (i64, i64) = (-65_536, 65_535);
 
+/// What [`Composer::chroma_piece`] finds for a chroma sample.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChromaPiece {
+    /// The composed value: the sample's piece is a polynomial.
+    Value(u16),
+    /// The sample's piece is the regression with this index among its component's pieces.
+    Regression(usize),
+}
+
+/// A regression piece in CCM's fixed point (5.3.3.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Regression {
+    /// `fp_mmr_constant`.
+    pub constant: i128,
+    /// `fp_mmr_coef`, seven for each order.
+    pub coefs: Vec<[i128; 7]>,
+}
+
 /// One frame's composing metadata, checked, with each coefficient in fixed point.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Composer {
@@ -129,13 +147,62 @@ impl Composer {
     /// none; such samples take the last piece, which clamps them to the last pivot.
     fn piece(&self, cmp: usize, s: i64) -> Option<&Mapping> {
         let c = self.components.get(cmp)?;
-        let index = c
-            .pivots
+        c.pieces.get(self.piece_index(cmp, s))
+    }
+
+    /// The index of [`Composer::piece`]'s piece.
+    fn piece_index(&self, cmp: usize, s: i64) -> usize {
+        let Some(c) = self.components.get(cmp) else {
+            return 0;
+        };
+        c.pivots
             .iter()
             .skip(1)
             .position(|&p| s < p)
-            .unwrap_or(c.pieces.len().saturating_sub(1));
-        c.pieces.get(index)
+            .unwrap_or(c.pieces.len().saturating_sub(1))
+    }
+
+    /// `coefficient_log2_denom`.
+    pub fn coefficient_log2_denom(&self) -> u8 {
+        small(self.denom)
+    }
+
+    /// Component `cmp`'s first and last `pivot_value`, which regression clamps its inputs to.
+    pub fn pivot_bounds(&self, cmp: usize) -> Option<[i64; 2]> {
+        match self.components.get(cmp).map(|c| c.pivots.as_slice()) {
+            Some([first, .., last]) => Some([*first, *last]),
+            _ => None,
+        }
+    }
+
+    /// What chroma component `cmp` (1 or 2) does with a sample of its own value `s`, for a
+    /// processor that evaluates regression itself: the composed value where the sample's piece
+    /// is a polynomial, which depends on that sample alone, or which regression piece it is.
+    pub fn chroma_piece(&self, cmp: usize, s: u16) -> Option<ChromaPiece> {
+        let s = self.sample(s);
+        match self.piece(cmp, s)? {
+            Mapping::Polynomial(coefs) => Some(ChromaPiece::Value(
+                self.reconstruct(self.polynomial(cmp, coefs, s)),
+            )),
+            Mapping::Mmr { .. } => Some(ChromaPiece::Regression(self.piece_index(cmp, s))),
+        }
+    }
+
+    /// Component `cmp`'s pieces, each as a [`Regression`] where it is one.
+    pub fn regressions(&self, cmp: usize) -> Vec<Option<Regression>> {
+        let Some(c) = self.components.get(cmp) else {
+            return Vec::new();
+        };
+        c.pieces
+            .iter()
+            .map(|p| match p {
+                Mapping::Mmr { constant, coefs } => Some(Regression {
+                    constant: *constant,
+                    coefs: coefs.clone(),
+                }),
+                Mapping::Polynomial(_) => None,
+            })
+            .collect()
     }
 
     /// `s` clamped to component `cmp`'s first and last pivots.

@@ -14,15 +14,16 @@
 //! or its first ([`container`]). H.264 and H.265 go to the decoder as their elementary streams,
 //! the configuration record's parameter sets first, and AV1 as temporal units after its
 //! record's OBUs. Of Dolby Vision, the base layer is decoded alone; profile 5, which has none to
-//! show alone, is refused (exit status 4). Otherwise the input is an elementary stream: AV1 when
-//! named `*.obu` or `*.av1` (OBUs in the low overhead bitstream format) or `*.ivf` (IVF), or
-//! when it begins as one of those does ([`av1::container`]); H.265 when named `*.h265`,
-//! `*.265`, `*.hevc` or `*.hvc`, H.264 when named `*.h264`, `*.264`, `*.avc` or `*.jsv`, and
-//! otherwise as its first NAL unit says ([`codec_of`]). AV1 frames are written as decoded,
-//! without film grain; the summary counts those that had some (`grain_left_out`). The device
-//! is the first that decodes the stream, unless `--device` names one (in the order `pieria gpu`
-//! lists them: Vulkan's devices, or with `--api vaapi` its render nodes). Exit status 4 means no
-//! GPU here decodes the stream: its profile, format or a coding tool isn't one the GPU path
+//! show alone, is refused (exit status 4), unless the `dolby-vision-5` feature is built and
+//! `--dolby-vision 5` asks for it to be turned into HDR10 (`gpu_decode::dovi`). Otherwise the input
+//! is an elementary stream: AV1 when named `*.obu` or `*.av1` (OBUs in the low overhead bitstream
+//! format) or `*.ivf` (IVF), or when it begins as one of those does ([`av1::container`]); H.265
+//! when named `*.h265`, `*.265`, `*.hevc` or `*.hvc`, H.264 when named `*.h264`, `*.264`, `*.avc`
+//! or `*.jsv`, and otherwise as its first NAL unit says ([`codec_of`]). AV1 frames are written as
+//! decoded, without film grain; the summary counts those that had some (`grain_left_out`). The
+//! device is the first that decodes the stream, unless `--device` names one (in the order `pieria
+//! gpu` lists them: Vulkan's devices, or with `--api vaapi` its render nodes). Exit status 4 means
+//! no GPU here decodes the stream: its profile, format or a coding tool isn't one the GPU path
 //! takes, or no device offers it.
 //!
 //! `--api` chooses the interface ([`nvdec::chosen`], [`vaapi::chosen`]): `vulkan` alone,
@@ -79,6 +80,8 @@ mod av1;
 mod burn;
 mod container;
 mod decoder;
+#[cfg(feature = "dolby-vision-5")]
+mod dovi;
 mod nvdec;
 mod options;
 mod process;

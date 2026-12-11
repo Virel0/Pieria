@@ -25,6 +25,9 @@ pub(super) struct Processed {
     target: vk::Buffer,
     pub(super) timestamps: Option<Timestamps>,
     pub(super) output: Layout,
+    /// The parameter buffer of Dolby Vision profile 5's pass for this picture, if it has one.
+    #[cfg(feature = "dolby-vision-5")]
+    pub(super) dovi: Option<usize>,
 }
 
 /// The bytes the largest picture `process` puts out takes in a readback buffer, for pictures
@@ -43,7 +46,7 @@ pub(super) fn fits(process: &Process, extent: [u32; 2], bit_depth: u8, room: u64
 pub(crate) struct Processing {
     pub(super) process: Process,
     /// The pipeline for the last pictures' size and depth, made when the first comes out.
-    pipeline: Option<Pipeline>,
+    pub(super) pipeline: Option<Pipeline>,
     limits: Limits,
     /// Two timestamp queries for each readback buffer (whose picture is handed on before the
     /// buffer is used again), nanoseconds per tick and the mask of valid bits, where the copy
@@ -59,6 +62,9 @@ pub(crate) struct Processing {
     pub(super) max_range: u64,
     /// The shape of the picture shader's workgroups on the device.
     tiling: Tiling,
+    /// Dolby Vision profile 5's pass and the next picture's parameters.
+    #[cfg(feature = "dolby-vision-5")]
+    pub(super) dovi: super::dovi::DoviState,
 }
 
 impl Processing {
@@ -73,6 +79,8 @@ impl Processing {
             shown: 0,
             max_range,
             tiling,
+            #[cfg(feature = "dolby-vision-5")]
+            dovi: super::dovi::DoviState::default(),
         }
     }
 
@@ -93,6 +101,11 @@ impl Processing {
     ///
     /// `device` is the session's, and nothing submitted is pending.
     pub(super) unsafe fn destroy(&mut self, device: &ash::Device) {
+        // SAFETY: as the caller promises.
+        #[cfg(feature = "dolby-vision-5")]
+        unsafe {
+            self.dovi.destroy(device);
+        }
         if let Some((mut overlay, _)) = self.overlay.take() {
             // SAFETY: as the caller promises.
             unsafe { overlay.destroy(device) };
@@ -166,6 +179,12 @@ impl Session {
             unsafe { old.destroy(&device) };
         }
         if !same_pipeline {
+            // SAFETY: the session's device, and everything submitted finished (waited for
+            // above), so nothing uses the pass made for the old pipeline's planes.
+            #[cfg(feature = "dolby-vision-5")]
+            unsafe {
+                processing.dovi.destroy(&device);
+            }
             let pipeline = Pipeline::new(&device, &self.memory, plan, processing.tiling)?;
             if let Some(mut old) = processing.pipeline.replace(pipeline) {
                 // SAFETY: as above, for the old pipeline.
@@ -239,6 +258,8 @@ impl Session {
                 .timestamps
                 .map(|(pool, _, _)| Timestamps { pool, first }),
             output,
+            #[cfg(feature = "dolby-vision-5")]
+            dovi: None,
         })
     }
 
@@ -264,6 +285,8 @@ impl Session {
             overlay.record_upload(&self.device, commands, staged);
         }
         pipeline.record_from_picture(&self.device, commands, &job.source);
+        #[cfg(feature = "dolby-vision-5")]
+        super::dovi::record(&processing.dovi, &self.device, commands, job.dovi);
         pipeline.record_run(&self.device, commands, job.timestamps, burn);
         pipeline.record_download(&self.device, commands, job.target);
         Ok(())

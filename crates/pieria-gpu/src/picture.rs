@@ -12,6 +12,8 @@ use crate::decode::DecodeError;
 
 pub mod burn;
 mod colour;
+#[cfg(feature = "dolby-vision-5")]
+pub mod dovi;
 mod passes;
 mod tiling;
 

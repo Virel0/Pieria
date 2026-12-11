@@ -11,6 +11,8 @@
 
 pub(crate) mod burn;
 mod descriptors;
+#[cfg(feature = "dolby-vision-5")]
+pub(crate) mod dovi;
 pub(crate) mod standalone;
 
 use ash::vk;
@@ -251,72 +253,10 @@ impl Pipeline {
         device: &ash::Device,
         memory: &vk::PhysicalDeviceMemoryProperties,
         format: vk::Format,
-        [width, height]: [u32; 2],
+        size: [u32; 2],
         usage: vk::ImageUsageFlags,
     ) -> Result<Plane, DecodeError> {
-        let info = vk::ImageCreateInfo::default()
-            .image_type(vk::ImageType::TYPE_2D)
-            .format(format)
-            .extent(vk::Extent3D {
-                width,
-                height,
-                depth: 1,
-            })
-            .mip_levels(1)
-            .array_layers(1)
-            .samples(vk::SampleCountFlags::TYPE_1)
-            .tiling(vk::ImageTiling::OPTIMAL)
-            .usage(usage)
-            .sharing_mode(vk::SharingMode::EXCLUSIVE)
-            .initial_layout(vk::ImageLayout::UNDEFINED);
-        // SAFETY: a format whose optimal tiling the device offers for storage and copies
-        // (`unsuitable`), an extent from 1x1 to 16384x16384, which every Vulkan 1.3 device's
-        // 2D image limit allows; one level, one layer. No allocator.
-        let image = unsafe { device.create_image(&info, None) }
-            .map_err(|e| DecodeError::Vulkan("vkCreateImage", e.as_raw()))?;
-        self.made.push(Made::Image(image));
-        // SAFETY: an image of this device, not disjoint.
-        let requirements = unsafe { device.get_image_memory_requirements(image) };
-        if requirements.size == 0 || requirements.size > MAX_DEVICE_ALLOCATION {
-            return Err(DecodeError::Unsupported(format!(
-                "the driver asks for {} bytes for one plane",
-                requirements.size
-            )));
-        }
-        let count = usize::try_from(memory.memory_type_count).unwrap_or(0);
-        let types = memory.memory_types.get(..count).unwrap_or(&[]);
-        let index = memory_type(
-            types,
-            requirements.memory_type_bits,
-            vk::MemoryPropertyFlags::empty(),
-            vk::MemoryPropertyFlags::DEVICE_LOCAL,
-        )
-        .ok_or_else(|| DecodeError::Unsupported("no memory type suits a plane".to_owned()))?;
-        let info = vk::MemoryAllocateInfo::default()
-            .allocation_size(requirements.size)
-            .memory_type_index(index);
-        // SAFETY: a size that isn't zero, of a type the device lists and the image allows.
-        let bound = unsafe { device.allocate_memory(&info, None) }
-            .map_err(|e| DecodeError::Vulkan("vkAllocateMemory", e.as_raw()))?;
-        self.made.push(Made::Memory(bound));
-        // SAFETY: memory allocated for this image's requirements, bound at offset 0; the image
-        // has no memory yet.
-        unsafe { device.bind_image_memory(image, bound, 0) }
-            .map_err(|e| DecodeError::Vulkan("vkBindImageMemory", e.as_raw()))?;
-        let info = vk::ImageViewCreateInfo::default()
-            .image(image)
-            .view_type(vk::ImageViewType::TYPE_2D)
-            .format(format)
-            .subresource_range(colour_range());
-        // SAFETY: a 2D view of the image's one level and layer, in its own format.
-        let view = unsafe { device.create_image_view(&info, None) }
-            .map_err(|e| DecodeError::Vulkan("vkCreateImageView", e.as_raw()))?;
-        self.made.push(Made::View(view));
-        Ok(Plane {
-            image,
-            view,
-            extent: [width, height],
-        })
+        make_plane(&mut self.made, device, memory, format, size, usage)
     }
 
     /// The plan the pipeline carries out.
@@ -336,6 +276,12 @@ impl Pipeline {
     }
 
     /// Views of the output's luma and chroma planes, as the shader writes them.
+    /// The input planes, luma then chroma.
+    #[cfg(feature = "dolby-vision-5")]
+    fn input_planes(&self) -> [Plane; 2] {
+        [self.planes[0], self.planes[1]]
+    }
+
     pub(crate) fn output_views(&self) -> [vk::ImageView; 2] {
         [self.planes[2].view, self.planes[3].view]
     }
@@ -346,6 +292,81 @@ impl Pipeline {
 /// # Safety
 ///
 /// Each was made from `device` with no allocator, and none is in use or used again.
+/// Makes an image of `format` and `size` for `usage`, in device memory, and a view of it; both
+/// are recorded in `made`.
+fn make_plane(
+    made: &mut Vec<Made>,
+    device: &ash::Device,
+    memory: &vk::PhysicalDeviceMemoryProperties,
+    format: vk::Format,
+    [width, height]: [u32; 2],
+    usage: vk::ImageUsageFlags,
+) -> Result<Plane, DecodeError> {
+    let info = vk::ImageCreateInfo::default()
+        .image_type(vk::ImageType::TYPE_2D)
+        .format(format)
+        .extent(vk::Extent3D {
+            width,
+            height,
+            depth: 1,
+        })
+        .mip_levels(1)
+        .array_layers(1)
+        .samples(vk::SampleCountFlags::TYPE_1)
+        .tiling(vk::ImageTiling::OPTIMAL)
+        .usage(usage)
+        .sharing_mode(vk::SharingMode::EXCLUSIVE)
+        .initial_layout(vk::ImageLayout::UNDEFINED);
+    // SAFETY: a format whose optimal tiling the device offers for storage and copies
+    // (`unsuitable`), an extent from 1x1 to 16384x16384, which every Vulkan 1.3 device's
+    // 2D image limit allows; one level, one layer. No allocator.
+    let image = unsafe { device.create_image(&info, None) }
+        .map_err(|e| DecodeError::Vulkan("vkCreateImage", e.as_raw()))?;
+    made.push(Made::Image(image));
+    // SAFETY: an image of this device, not disjoint.
+    let requirements = unsafe { device.get_image_memory_requirements(image) };
+    if requirements.size == 0 || requirements.size > MAX_DEVICE_ALLOCATION {
+        return Err(DecodeError::Unsupported(format!(
+            "the driver asks for {} bytes for one plane",
+            requirements.size
+        )));
+    }
+    let count = usize::try_from(memory.memory_type_count).unwrap_or(0);
+    let types = memory.memory_types.get(..count).unwrap_or(&[]);
+    let index = memory_type(
+        types,
+        requirements.memory_type_bits,
+        vk::MemoryPropertyFlags::empty(),
+        vk::MemoryPropertyFlags::DEVICE_LOCAL,
+    )
+    .ok_or_else(|| DecodeError::Unsupported("no memory type suits a plane".to_owned()))?;
+    let info = vk::MemoryAllocateInfo::default()
+        .allocation_size(requirements.size)
+        .memory_type_index(index);
+    // SAFETY: a size that isn't zero, of a type the device lists and the image allows.
+    let bound = unsafe { device.allocate_memory(&info, None) }
+        .map_err(|e| DecodeError::Vulkan("vkAllocateMemory", e.as_raw()))?;
+    made.push(Made::Memory(bound));
+    // SAFETY: memory allocated for this image's requirements, bound at offset 0; the image
+    // has no memory yet.
+    unsafe { device.bind_image_memory(image, bound, 0) }
+        .map_err(|e| DecodeError::Vulkan("vkBindImageMemory", e.as_raw()))?;
+    let info = vk::ImageViewCreateInfo::default()
+        .image(image)
+        .view_type(vk::ImageViewType::TYPE_2D)
+        .format(format)
+        .subresource_range(colour_range());
+    // SAFETY: a 2D view of the image's one level and layer, in its own format.
+    let view = unsafe { device.create_image_view(&info, None) }
+        .map_err(|e| DecodeError::Vulkan("vkCreateImageView", e.as_raw()))?;
+    made.push(Made::View(view));
+    Ok(Plane {
+        image,
+        view,
+        extent: [width, height],
+    })
+}
+
 unsafe fn destroy_made(device: &ash::Device, made: &mut Vec<Made>) {
     for made in made.drain(..).rev() {
         // SAFETY: each was created from `device` with no allocator, once, and nothing made
