@@ -1,8 +1,9 @@
 //! ISO 639-1's two-letter language codes and their ISO 639-2 bibliographic (B) codes, the
 //! form Matroska's older Language elements hold (`fre`, `ger`, `chi`). The pairs are the code
 //! list published by ISO 639-2's registration authority, the Library of Congress
-//! ("Codes for the Representation of Names of Languages"): all 184 languages it gives a
-//! two-letter code, in the order of those codes.
+//! ("Codes for the Representation of Names of Languages"): the 183 languages it gives a
+//! two-letter code, plus `bh` (Bihari), since withdrawn from ISO 639-1 but still mapped to its
+//! ISO 639-2 code `bih` for older files, in the order of those codes.
 
 /// Each ISO 639-1 code with its ISO 639-2/B code, sorted by the first.
 const CODES: [(&str, &str); 184] = [
