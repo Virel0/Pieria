@@ -49,6 +49,7 @@ pub(crate) struct Functions {
     pub(crate) create_image: ffi::CreateImage,
     pub(crate) derive_image: ffi::DeriveImage,
     pub(crate) destroy_image: ffi::WithId,
+    pub(crate) get_image: ffi::GetImage,
     pub(crate) put_image: ffi::PutImage,
 }
 
@@ -118,6 +119,7 @@ impl Libva {
             create_image: symbol(&va, b"vaCreateImage\0")?,
             derive_image: symbol(&va, b"vaDeriveImage\0")?,
             destroy_image: symbol(&va, b"vaDestroyImage\0")?,
+            get_image: symbol(&va, b"vaGetImage\0")?,
             put_image: symbol(&va, b"vaPutImage\0")?,
         };
         Ok(Self {
