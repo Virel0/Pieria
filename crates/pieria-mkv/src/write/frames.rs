@@ -16,7 +16,7 @@ impl<W: Write + Seek> Writer<W> {
     /// gives them, and are written as one block. A frame with a duration or discard padding goes
     /// in a BlockGroup, which carries them; any other in a SimpleBlock.
     pub fn frame(&mut self, frame: Frame) -> Result<(), WriteError> {
-        self.close_attachments()?;
+        self.close_attachments();
         self.started = true;
         let count = usize::from(frame.lace.count);
         if count > MAX_LACE {

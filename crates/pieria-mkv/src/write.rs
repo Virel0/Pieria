@@ -5,9 +5,10 @@
 //! stored, and ends it with the cues. It lays the file out as
 //! `docs/decisions/matroska-writer.md` records: a seek head, the information, tracks, chapters,
 //! tags and attachments before the clusters; a cluster for each video keyframe, and at least
-//! every five seconds; the cues after the clusters. Sizes known only at the end (the segment's,
-//! each cluster's) are written as unknown and patched once known, so the output must seek; a
-//! file cut short still reads up to its last whole block. Frames are written as given, so the
+//! every five seconds; the cues after the clusters. The segment's and each cluster's sizes are
+//! written as unknown and patched once known, and the attachments' grows with each file, so the
+//! output must seek; a file cut short anywhere after its header still reads, up to its last
+//! whole block. Frames are written as given, so the
 //! same frames and description always give the same bytes.
 
 use std::io::{self, BufWriter, Seek, SeekFrom, Write};
@@ -234,12 +235,14 @@ impl<W: Write + Seek> Writer<W> {
             return Err(invalid("an attachment with an ID of zero").into());
         }
         if self.attachments.is_none() {
+            // Its size is known at every step, as RFC 9559 allows an unknown size only for a
+            // segment or a cluster: none at first, then each file's once it's whole.
             self.seeks
                 .push((ids::ATTACHMENTS, self.relative(self.out.at)));
             let mut buf = Vec::new();
             element::id(&mut buf, ids::ATTACHMENTS);
             let size_at = self.out.at.saturating_add(as_u64(buf.len()));
-            buf.extend_from_slice(&UNKNOWN_SIZE);
+            buf.extend_from_slice(&fixed_size(0)?);
             self.out.put(&buf)?;
             self.attachments = Some((size_at, self.out.at));
         }
@@ -257,6 +260,10 @@ impl<W: Write + Seek> Writer<W> {
         self.out.put(&buf)?;
         self.out.put(&meta)?;
         self.out.put(file.data)?;
+        if let Some((size_at, data_at)) = self.attachments {
+            let size = fixed_size(self.out.at.saturating_sub(data_at))?;
+            self.out.patch(size_at, &size)?;
+        }
         Ok(())
     }
 
@@ -266,7 +273,7 @@ impl<W: Write + Seek> Writer<W> {
         if !self.pending.is_empty() {
             return Err(invalid("a lace cut short").into());
         }
-        self.close_attachments()?;
+        self.close_attachments();
         self.close_cluster()?;
         self.write_cues()?;
         let ticks = match self.duration_ns {
@@ -303,12 +310,9 @@ impl<W: Write + Seek> Writer<W> {
         at.saturating_sub(self.segment_at)
     }
 
-    fn close_attachments(&mut self) -> Result<(), WriteError> {
-        if let Some((size_at, data_at)) = self.attachments.take() {
-            let size = fixed_size(self.out.at.saturating_sub(data_at))?;
-            self.out.patch(size_at, &size)?;
-        }
-        Ok(())
+    /// Ends the attachments, whose size is already written, at the first frame.
+    fn close_attachments(&mut self) {
+        self.attachments = None;
     }
 
     fn close_cluster(&mut self) -> Result<(), WriteError> {
@@ -326,19 +330,23 @@ impl<W: Write + Seek> Writer<W> {
         }
         self.cues.sort_by_key(|c| c.time);
         self.seeks.push((ids::CUES, self.relative(self.out.at)));
+        // Measured first, so the element has its size from the start, as RFC 9559 allows an
+        // unknown size only for a segment or a cluster.
         let mut buf = Vec::new();
-        element::id(&mut buf, ids::CUES);
-        let size_at = self.out.at.saturating_add(as_u64(buf.len()));
-        buf.extend_from_slice(&UNKNOWN_SIZE);
+        let mut size = 0u64;
+        for same in self.cues.chunk_by(|a, b| a.time == b.time) {
+            buf.clear();
+            cues::point(&mut buf, same)?;
+            size = size.saturating_add(as_u64(buf.len()));
+        }
+        buf.clear();
+        element::head(&mut buf, ids::CUES, size)?;
         self.out.put(&buf)?;
-        let data_at = self.out.at;
         for same in self.cues.chunk_by(|a, b| a.time == b.time) {
             buf.clear();
             cues::point(&mut buf, same)?;
             self.out.put(&buf)?;
         }
-        let size = fixed_size(self.out.at.saturating_sub(data_at))?;
-        self.out.patch(size_at, &size)?;
         Ok(())
     }
 }

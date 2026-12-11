@@ -664,3 +664,114 @@ fn output_failures_are_reported_as_such() {
         Some(WriteError::Output(io::ErrorKind::StorageFull))
     );
 }
+
+/// An output that records every write, so the file can be rebuilt as it stood at any moment.
+#[derive(Default)]
+struct Recorder {
+    pos: u64,
+    writes: Vec<(u64, Vec<u8>)>,
+}
+
+impl Write for Recorder {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.writes.push((self.pos, bytes.to_vec()));
+        self.pos += bytes.len() as u64;
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Seek for Recorder {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.pos = match to {
+            SeekFrom::Start(at) => at,
+            SeekFrom::Current(0) => self.pos,
+            other => panic!("the writer doesn't seek {other:?}"),
+        };
+        Ok(self.pos)
+    }
+}
+
+/// Every state the file passes through while written, each a cut at one more byte: writes that
+/// add to the end are cut at every byte, while those that fill in what's written (sizes, the
+/// seek head) land whole, as a few bytes within a page do.
+fn states(writes: &[(u64, Vec<u8>)]) -> Vec<Vec<u8>> {
+    let mut file: Vec<u8> = Vec::new();
+    let mut out = Vec::new();
+    for (at, bytes) in writes {
+        let at = usize::try_from(*at).unwrap();
+        if at == file.len() {
+            for k in 1..=bytes.len() {
+                out.push([&file[..], &bytes[..k]].concat());
+            }
+            file.extend_from_slice(bytes);
+        } else {
+            file[at..at + bytes.len()].copy_from_slice(bytes);
+            out.push(file.clone());
+        }
+    }
+    out
+}
+
+#[test]
+fn a_file_cut_anywhere_after_its_header_still_reads() {
+    let tracks = tracks();
+    let contents = Contents {
+        timestamp_scale: 1_000_000,
+        title: None,
+        date_utc_ns: None,
+        duration_ns: None,
+        tracks: &tracks,
+        chapters: &[],
+        tags: &[],
+    };
+    let limits = Limits::default();
+    let files: Vec<(u64, Vec<u8>)> = vec![(1, vec![1; 300]), (2, vec![2; 200])];
+    let frames: Vec<Frame> = frames()
+        .into_iter()
+        .map(|f| Frame {
+            data: f.data[..f.data.len().min(50)].to_vec(),
+            ..f
+        })
+        .collect();
+    let mut w = Writer::new(Recorder::default(), &contents, &limits).unwrap();
+    let header = usize::try_from(w.out.at).unwrap();
+    for (uid, data) in &files {
+        let file = AttachedFile {
+            uid: *uid,
+            name: "f",
+            media_type: "font/ttf",
+            description: None,
+            data,
+        };
+        w.attach(&file).unwrap();
+    }
+    for f in frames.clone() {
+        w.frame(f).unwrap();
+    }
+    let recorded = w.finish().unwrap();
+    let mut checked = 0;
+    for state in states(&recorded.writes) {
+        if state.len() < header {
+            continue;
+        }
+        let mkv =
+            read(&state[..], &limits).unwrap_or_else(|e| panic!("{} bytes: {e}", state.len()));
+        assert_eq!(mkv.tracks, tracks);
+        for (a, (uid, data)) in mkv.attachments.iter().zip(&files) {
+            assert_eq!(a.uid, *uid);
+            assert_eq!(&read_attachment(&state[..], a, &limits).unwrap(), data);
+        }
+        let numbers: Vec<u64> = tracks.iter().map(|t| t.number).collect();
+        let mut got = Vec::new();
+        let _ = each_frame(&state[..], &mkv, &numbers, None, &limits, |f| {
+            got.push(f);
+            Ok(ControlFlow::Continue(()))
+        });
+        assert_eq!(got[..], frames[..got.len()], "{} bytes", state.len());
+        checked += 1;
+    }
+    assert!(checked > 900, "{checked}");
+}
