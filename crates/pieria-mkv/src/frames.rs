@@ -68,11 +68,13 @@ pub fn each_frame<S: Source + ?Sized>(
                 duration: b.duration,
                 lace: Lace::ALONE,
                 discard_padding: b.discard_padding,
+                additions: b.additions,
                 data,
             });
         }
         let laced = frames(&data, b.lacing, b.data_at)?;
         let laces = Lace::all(laced.len());
+        let mut additions = b.additions;
         for ((frame, at), lace) in placed(laced, b.data_at, data.len()).zip(laces) {
             let next = each(Frame {
                 track: b.track,
@@ -81,6 +83,7 @@ pub fn each_frame<S: Source + ?Sized>(
                 duration: b.duration,
                 lace,
                 discard_padding: b.discard_padding,
+                additions: std::mem::take(&mut additions),
                 data: restore.frame(frame, at, limits)?,
             })?;
             if next.is_break() {

@@ -36,6 +36,13 @@ fn reads_a_picture_with_its_hdr_colour() {
             primaries: 9,
             max_cll: Some(1000),
             max_fall: Some(400),
+            chroma_subsampling_horz: None,
+            chroma_subsampling_vert: None,
+            cb_subsampling_horz: None,
+            cb_subsampling_vert: None,
+            chroma_siting_horz: 0,
+            chroma_siting_vert: 0,
+            mastering: None,
         })
     );
 }
@@ -76,4 +83,118 @@ fn reads_samples_with_the_specifications_defaults() {
     assert!(audio(&u(ids::CHANNELS, 0), 0).is_err());
     assert!(audio(&f(ids::SAMPLING_FREQUENCY, f64::NAN), 0).is_err());
     assert!(audio(&f(ids::OUTPUT_SAMPLING_FREQUENCY, -1.0), 0).is_err());
+}
+
+#[test]
+fn reads_every_colour_element_with_the_mastering_display_stereo_mode_and_projection() {
+    let mastering = master(
+        ids::MASTERING_METADATA,
+        &[
+            f(ids::PRIMARY_R_CHROMATICITY_X, 0.68),
+            f(ids::PRIMARY_R_CHROMATICITY_Y, 0.32),
+            f(ids::PRIMARY_G_CHROMATICITY_X, 0.265),
+            f(ids::PRIMARY_G_CHROMATICITY_Y, 0.69),
+            f(ids::PRIMARY_B_CHROMATICITY_X, 0.15),
+            f(ids::PRIMARY_B_CHROMATICITY_Y, 0.06),
+            f(ids::WHITE_POINT_CHROMATICITY_X, 0.3127),
+            // A four-byte float, as some muxers write.
+            crate::testing::el(ids::WHITE_POINT_CHROMATICITY_Y, &0.329f32.to_be_bytes()),
+            f(ids::LUMINANCE_MAX, 1000.0),
+            f(ids::LUMINANCE_MIN, 0.0001),
+        ],
+    );
+    let colour = master(
+        ids::COLOUR,
+        &[
+            u(ids::CHROMA_SUBSAMPLING_HORZ, 1),
+            u(ids::CHROMA_SUBSAMPLING_VERT, 1),
+            u(ids::CB_SUBSAMPLING_HORZ, 0),
+            u(ids::CB_SUBSAMPLING_VERT, 0),
+            u(ids::CHROMA_SITING_HORZ, 1),
+            u(ids::CHROMA_SITING_VERT, 2),
+            u(ids::TRANSFER_CHARACTERISTICS, 16),
+            mastering,
+        ],
+    );
+    let projection = master(
+        ids::PROJECTION,
+        &[
+            u(ids::PROJECTION_TYPE, 1),
+            crate::testing::el(ids::PROJECTION_PRIVATE, &[0, 0, 0, 0, 9]),
+            f(ids::PROJECTION_POSE_YAW, 90.0),
+            f(ids::PROJECTION_POSE_PITCH, -45.5),
+            f(ids::PROJECTION_POSE_ROLL, 180.0),
+        ],
+    );
+    let body = [
+        u(ids::PIXEL_WIDTH, 64),
+        u(ids::PIXEL_HEIGHT, 48),
+        u(ids::STEREO_MODE, 3),
+        colour,
+        projection,
+    ]
+    .concat();
+    let v = video(&body, 0).unwrap();
+    assert_eq!(v.stereo_mode, 3);
+    let c = v.colour.unwrap();
+    assert_eq!(
+        (
+            c.chroma_subsampling_horz,
+            c.chroma_subsampling_vert,
+            c.cb_subsampling_horz,
+            c.cb_subsampling_vert
+        ),
+        (Some(1), Some(1), Some(0), Some(0))
+    );
+    assert_eq!((c.chroma_siting_horz, c.chroma_siting_vert), (1, 2));
+    assert_eq!((c.matrix_coefficients, c.transfer_characteristics), (2, 16));
+    assert_eq!(
+        c.mastering,
+        Some(Mastering {
+            red_x: Some(0.68),
+            red_y: Some(0.32),
+            green_x: Some(0.265),
+            green_y: Some(0.69),
+            blue_x: Some(0.15),
+            blue_y: Some(0.06),
+            white_x: Some(0.3127),
+            white_y: Some(f64::from(0.329f32)),
+            luminance_max: Some(1000.0),
+            luminance_min: Some(0.0001),
+        })
+    );
+    assert_eq!(
+        v.projection,
+        Some(Projection {
+            kind: 1,
+            private: vec![0, 0, 0, 0, 9],
+            yaw: 90.0,
+            pitch: -45.5,
+            roll: 180.0,
+        })
+    );
+}
+
+#[test]
+fn a_picture_without_them_has_no_mastering_display_stereo_or_projection() {
+    let body = [
+        u(ids::PIXEL_WIDTH, 2),
+        u(ids::PIXEL_HEIGHT, 2),
+        master(ids::COLOUR, &[master(ids::MASTERING_METADATA, &[])]),
+        master(ids::PROJECTION, &[]),
+    ]
+    .concat();
+    let v = video(&body, 0).unwrap();
+    assert_eq!(v.stereo_mode, 0);
+    let c = v.colour.unwrap();
+    assert_eq!((c.chroma_siting_horz, c.chroma_siting_vert), (0, 0));
+    assert_eq!(c.chroma_subsampling_horz, None);
+    // Present but empty: each value is left unknown, and the projection takes the defaults.
+    assert_eq!(c.mastering, Some(Mastering::default()));
+    let p = v.projection.unwrap();
+    assert_eq!((p.kind, p.yaw, p.pitch, p.roll), (0, 0.0, 0.0, 0.0));
+    assert!(p.private.is_empty());
+    let plain = [u(ids::PIXEL_WIDTH, 2), u(ids::PIXEL_HEIGHT, 2)].concat();
+    let v = video(&plain, 0).unwrap();
+    assert_eq!((v.colour, v.projection), (None, None));
 }

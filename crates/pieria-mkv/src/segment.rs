@@ -42,13 +42,16 @@ pub(crate) fn read<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Ma
         None => Vec::new(),
     };
     let info_body = read_body(source, &info, limits)?;
-    let (title, date_utc_ns) = info::about(&info_body, info.data_at)?;
+    let about = info::about(&info_body, info.data_at)?;
     Ok(Matroska {
         doc_type,
         doc_type_version,
         info: info::parse(&info_body, info.data_at)?,
-        title,
-        date_utc_ns,
+        title: about.title,
+        date_utc_ns: about.date_utc_ns,
+        segment_uuid: about.segment_uuid,
+        prev_uuid: about.prev_uuid,
+        next_uuid: about.next_uuid,
         tracks: tracks::parse(&read_body(source, &tracks, limits)?, tracks.data_at, limits)?,
         chapters,
         attachments,

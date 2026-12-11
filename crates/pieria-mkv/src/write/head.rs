@@ -11,6 +11,7 @@ use super::element::{bytes, flag, float, master, string, uint, utf8, void};
 use super::{Contents, languages};
 use crate::ids;
 use crate::{Audio, BlockAddition, Chapter, ChapterTitle, Colour, Edition, Interlacing};
+use crate::{Mastering, Projection};
 use crate::{SimpleTag, Tag, TagValue, Track, TrackKind, Video};
 
 /// The Matroska version the writer's elements need: 4, for BCP 47 languages, the track flags
@@ -36,8 +37,9 @@ pub(crate) fn ebml_header(out: &mut Vec<u8>) -> Result<(), Error> {
     })
 }
 
-/// Appends the segment's information, with its title and date where given, its last [`DURATION_ROOM`] bytes a void element where the
-/// duration goes once the last frame is in.
+/// Appends the segment's information, with its title, date and segment links where given, its
+/// last [`DURATION_ROOM`] bytes a void element where the duration goes once the last frame is
+/// in.
 pub(crate) fn info(out: &mut Vec<u8>, contents: &Contents<'_>) -> Result<(), Error> {
     master(out, ids::INFO, |i| {
         uint(i, ids::TIMESTAMP_SCALE, contents.timestamp_scale)?;
@@ -47,6 +49,16 @@ pub(crate) fn info(out: &mut Vec<u8>, contents: &Contents<'_>) -> Result<(), Err
         if let Some(date) = contents.date_utc_ns {
             // A date element is eight bytes, or none (RFC 8794, section 7.6).
             bytes(i, ids::DATE_UTC, &date.to_be_bytes())?;
+        }
+        let links = [
+            (ids::SEGMENT_UUID, contents.segment_uuid),
+            (ids::PREV_UUID, contents.prev_uuid),
+            (ids::NEXT_UUID, contents.next_uuid),
+        ];
+        for (id, uuid) in links {
+            if let Some(uuid) = uuid {
+                bytes(i, id, &uuid)?;
+            }
         }
         utf8(i, ids::MUXING_APP, APP)?;
         utf8(i, ids::WRITING_APP, APP)?;
@@ -105,6 +117,9 @@ fn entry(e: &mut Vec<u8>, t: &Track, uid: u64) -> Result<(), Error> {
     if let Some(a) = &t.audio {
         master(e, ids::AUDIO, |m| audio(m, a))?;
     }
+    if t.max_block_addition_id != 0 {
+        uint(e, ids::MAX_BLOCK_ADDITION_ID, t.max_block_addition_id)?;
+    }
     t.block_additions
         .iter()
         .try_for_each(|a| master(e, ids::BLOCK_ADDITION_MAPPING, |m| addition(m, a)))
@@ -161,18 +176,27 @@ fn video(m: &mut Vec<u8>, v: &Video) -> Result<(), Error> {
         Interlacing::Progressive => uint(m, ids::FLAG_INTERLACED, 2)?,
         Interlacing::Undetermined => {}
     }
-    match &v.colour {
-        Some(c) => master(m, ids::COLOUR, |m| colour(m, c)),
+    if v.stereo_mode != 0 {
+        uint(m, ids::STEREO_MODE, v.stereo_mode)?;
+    }
+    if let Some(c) = &v.colour {
+        master(m, ids::COLOUR, |m| colour(m, c))?;
+    }
+    match &v.projection {
+        Some(p) => master(m, ids::PROJECTION, |m| projection(m, p)),
         None => Ok(()),
     }
 }
 
-/// Appends a colour's code points, leaving out each that's RFC 9559's default (2, unspecified,
-/// for the matrix, transfer and primaries; 0 for the bits and the range).
+/// Appends a colour's code points and HDR metadata, leaving out each code point that's RFC
+/// 9559's default (2, unspecified, for the matrix, transfer and primaries; 0 for the bits, the
+/// chroma siting and the range).
 fn colour(m: &mut Vec<u8>, c: &Colour) -> Result<(), Error> {
     let points = [
         (ids::MATRIX_COEFFICIENTS, c.matrix_coefficients, 2),
         (ids::BITS_PER_CHANNEL, c.bits_per_channel, 0),
+        (ids::CHROMA_SITING_HORZ, c.chroma_siting_horz, 0),
+        (ids::CHROMA_SITING_VERT, c.chroma_siting_vert, 0),
         (ids::RANGE, c.range, 0),
         (ids::TRANSFER_CHARACTERISTICS, c.transfer_characteristics, 2),
         (ids::PRIMARIES, c.primaries, 2),
@@ -182,13 +206,63 @@ fn colour(m: &mut Vec<u8>, c: &Colour) -> Result<(), Error> {
             uint(m, id, value)?;
         }
     }
-    if let Some(cll) = c.max_cll {
-        uint(m, ids::MAX_CLL, cll)?;
+    let told = [
+        (ids::CHROMA_SUBSAMPLING_HORZ, c.chroma_subsampling_horz),
+        (ids::CHROMA_SUBSAMPLING_VERT, c.chroma_subsampling_vert),
+        (ids::CB_SUBSAMPLING_HORZ, c.cb_subsampling_horz),
+        (ids::CB_SUBSAMPLING_VERT, c.cb_subsampling_vert),
+        (ids::MAX_CLL, c.max_cll),
+        (ids::MAX_FALL, c.max_fall),
+    ];
+    for (id, value) in told {
+        if let Some(value) = value {
+            uint(m, id, value)?;
+        }
     }
-    match c.max_fall {
-        Some(fall) => uint(m, ids::MAX_FALL, fall),
+    match &c.mastering {
+        Some(d) => master(m, ids::MASTERING_METADATA, |m| mastering(m, d)),
         None => Ok(()),
     }
+}
+
+/// Appends each value of the mastering display the file gave.
+fn mastering(m: &mut Vec<u8>, d: &Mastering) -> Result<(), Error> {
+    let values = [
+        (ids::PRIMARY_R_CHROMATICITY_X, d.red_x),
+        (ids::PRIMARY_R_CHROMATICITY_Y, d.red_y),
+        (ids::PRIMARY_G_CHROMATICITY_X, d.green_x),
+        (ids::PRIMARY_G_CHROMATICITY_Y, d.green_y),
+        (ids::PRIMARY_B_CHROMATICITY_X, d.blue_x),
+        (ids::PRIMARY_B_CHROMATICITY_Y, d.blue_y),
+        (ids::WHITE_POINT_CHROMATICITY_X, d.white_x),
+        (ids::WHITE_POINT_CHROMATICITY_Y, d.white_y),
+        (ids::LUMINANCE_MAX, d.luminance_max),
+        (ids::LUMINANCE_MIN, d.luminance_min),
+    ];
+    values
+        .into_iter()
+        .filter_map(|(id, value)| Some((id, value?)))
+        .try_for_each(|(id, value)| float(m, id, value))
+}
+
+/// Appends a projection, leaving out its type and rotations where they're RFC 9559's defaults
+/// (rectangular, and +0.0 degrees).
+fn projection(m: &mut Vec<u8>, p: &Projection) -> Result<(), Error> {
+    if p.kind != 0 {
+        uint(m, ids::PROJECTION_TYPE, p.kind)?;
+    }
+    if !p.private.is_empty() {
+        bytes(m, ids::PROJECTION_PRIVATE, &p.private)?;
+    }
+    let poses = [
+        (ids::PROJECTION_POSE_YAW, p.yaw),
+        (ids::PROJECTION_POSE_PITCH, p.pitch),
+        (ids::PROJECTION_POSE_ROLL, p.roll),
+    ];
+    poses
+        .into_iter()
+        .filter(|(_, degrees)| degrees.to_bits() != 0)
+        .try_for_each(|(id, degrees)| float(m, id, degrees))
 }
 
 fn audio(m: &mut Vec<u8>, a: &Audio) -> Result<(), Error> {
@@ -206,6 +280,9 @@ fn audio(m: &mut Vec<u8>, a: &Audio) -> Result<(), Error> {
 fn addition(m: &mut Vec<u8>, a: &BlockAddition) -> Result<(), Error> {
     if let Some(value) = a.value {
         uint(m, ids::BLOCK_ADD_ID_VALUE, value)?;
+    }
+    if let Some(name) = &a.name {
+        string(m, ids::BLOCK_ADD_ID_NAME, name)?;
     }
     uint(m, ids::BLOCK_ADD_ID_TYPE, a.id_type)?;
     if a.extra_data.is_empty() {
@@ -274,6 +351,9 @@ fn atom(out: &mut Vec<u8>, c: &Chapter, depth: u32, limits: &Limits) -> Result<(
         if c.hidden {
             flag(m, ids::CHAPTER_FLAG_HIDDEN, true)?;
         }
+        if let Some(uuid) = &c.segment_uuid {
+            bytes(m, ids::CHAPTER_SEGMENT_UUID, uuid)?;
+        }
         c.titles.iter().try_for_each(|t| title(m, t))?;
         let deeper = depth.saturating_add(1);
         c.chapters
@@ -307,6 +387,9 @@ pub(crate) fn tags(out: &mut Vec<u8>, tags: &[Tag], limits: &Limits) -> Result<(
 fn target_list(out: &mut Vec<u8>, t: &Tag) -> Result<(), Error> {
     if t.target_type_value != 50 {
         uint(out, ids::TARGET_TYPE_VALUE, t.target_type_value)?;
+    }
+    if let Some(name) = &t.target_type {
+        string(out, ids::TARGET_TYPE, name)?;
     }
     let lists = [
         (ids::TAG_TRACK_UID, &t.track_uids),

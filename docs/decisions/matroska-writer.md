@@ -17,7 +17,10 @@ date. Offline copies are MP4 and take nothing from it. The file is laid out so:
 - A cluster starts at each video keyframe, unless it holds no video yet (audio stored just
   before the keyframe stays with it), and otherwise when a block comes five seconds or more
   after the cluster's start, or too far from it for a block's 16-bit relative time.
-- A frame goes in a SimpleBlock, or in a BlockGroup when it has a duration or discard padding.
+- A frame goes in a SimpleBlock, or in a BlockGroup when it has a duration, discard padding or
+  block additions (BlockMore: HDR10+ metadata, a VP9 alpha channel). A block's additions come
+  with its first frame, and each one's BlockAddID is written even where it's RFC 9559's default
+  of 1, as ffmpeg, observed as a black box, writes it.
   A BlockGroup that isn't a keyframe references the track's block before it, or, where there
   is none or it has the same time, gives 0, which RFC 9559 reserves for a block that can't be
   decoded alone but whose reference isn't known. Frames laced together stay laced, with
@@ -26,8 +29,8 @@ date. Offline copies are MP4 and take nothing from it. The file is laid out so:
   it. Every video keyframe is cued, and every subtitle block with its duration. In a cluster
   with no video keyframe, as in a song with a cover picture or a long group of pictures, each
   audio track's first keyframe is cued.
-- An optional element whose value is RFC 9559's default is left out, the colour's code points
-  included. Written always, default or not: a track's language and default flag, an audio
+- An optional element whose value is RFC 9559's default is left out, the colour's code points,
+  chroma siting, stereo mode and projection included. Written always, default or not: a track's language and default flag, an audio
   track's sampling frequency and channels, a chapter title's language, and a tag's default flag,
   so no reader's default has to agree. ffmpeg, observed as a black box, takes a tag without the
   flag as not the default.
@@ -42,7 +45,8 @@ date. Offline copies are MP4 and take nothing from it. The file is laid out so:
 - The duration is the one given, as `copy` gives the source's. Otherwise it's where the last
   frame ends: each lasts its block's duration, else its track's default duration, else the gap
   since its track's block before.
-- Nothing random or extra: no CRC-32 elements, no segment UUID. A track without a UID, or with
+- Nothing random or extra: no CRC-32 elements, and no segment UUID unless one is given, as
+  `copy` gives the source's so that linked segments and chapters still find it. A track without a UID, or with
   one an earlier track has, gets the first number from its track number up that no track's
   UID is, so every UID differs and tags still name the track whose UID they give. The same
   frames and description give the same bytes.
@@ -52,9 +56,17 @@ date. Offline copies are MP4 and take nothing from it. The file is laid out so:
   encrypted, compressed twice, or compressed with bzip2 or LZO, or with header stripping on its
   codec private data.
 
-Left out, as the reader doesn't keep them: HDR mastering metadata and chroma siting in a track's
-colour, stereo modes, data blocks carry beside a frame (BlockMore), tag target type names,
-linked segments and other content encodings. `pieria remux` isn't given a Matroska output: it
+What the reader keeps, the writer writes, so `copy` carries: every element of a track's colour
+(HDR mastering metadata, light levels, chroma subsampling and siting included), its stereo mode
+and projection, its block addition mappings and highest BlockAddID, every block's additions, tag
+target type names, and the segment's UUID with the UUIDs of the segments before and after it and
+of the segment a chapter plays from. Left out, as the reader doesn't keep them: a video track's
+alpha mode, field order, cropping, aspect ratio type and uncompressed FourCC; an audio track's
+emphasis; a track's codec name, translations and operations (joined or 3D planes); the segment's
+file names, family and chapter translations; a SimpleBlock's invisible and discardable flags,
+and a BlockGroup's reference priority and codec state; an edition's hidden flag and display
+names, and a chapter's enabled flag, segment edition, process commands, string ID, skip type and
+countries; and other content encodings. `pieria remux` isn't given a Matroska output: it
 writes HLS segments into a folder from chosen keyframes, and a whole file needs another command,
 which the plan doesn't lay out yet; the compression job also needs the HEVC encoder's pipeline.
 
@@ -73,5 +85,13 @@ Decided 2026-12-11, after review: attachments and cues have their sizes from the
 block is 0, as RFC 9559 defines it; the older language element holds only ISO 639-2 codes, a
 two-letter code mapped through the Library of Congress's ISO 639-1 to 639-2/B list, so ffmpeg
 and the players that read through it keep a track's language.
+
+Decided 2026-12-11, for HDR copies: Melete's compression job re-encodes the video and copies the
+rest, and with ffmpeg the copy keeps an HDR source's mastering display, light levels, chroma
+siting, Dolby Vision configuration and HDR10+ metadata, so `copy` keeps them too, with the other
+elements above that ffmpeg reads (stereo mode, projection, target type names) and linked
+segments. On every Matroska, WebM and MKA test file in the repository and on local HDR files,
+ffprobe shows the same colour, mastering, stereo and side data fields on the copy as on the
+source.
 
 Date: 2026-12-10

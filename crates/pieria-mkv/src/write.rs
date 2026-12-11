@@ -53,6 +53,13 @@ pub struct Contents<'a> {
     /// block's duration, its track's default duration, or failing both, as long as the gap
     /// before it.
     pub duration_ns: Option<u64>,
+    /// The segment's UUID, if it has one (as when copying a file that does, so linked segments
+    /// still find it); none is made up.
+    pub segment_uuid: Option<[u8; 16]>,
+    /// The UUID of the segment that plays before this one, if it's linked to one.
+    pub prev_uuid: Option<[u8; 16]>,
+    /// The UUID of the segment that plays after this one, if it's linked to one.
+    pub next_uuid: Option<[u8; 16]>,
     /// The tracks, each with a number of its own. Frames are written as given, so no track may
     /// say its frames are compressed or encrypted in the file. A track without a UID, or with
     /// one an earlier track has, is given one no track has.

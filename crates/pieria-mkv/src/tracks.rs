@@ -59,6 +59,9 @@ pub struct Track {
     /// describes only the first, so neither its frames nor its codec private data are
     /// restored.
     pub chained_compression: bool,
+    /// The highest BlockAddID the track's blocks give their additions ([`crate::BlockMore`]);
+    /// 0 if they carry none.
+    pub max_block_addition_id: u64,
     /// Extra data blocks may carry, such as Dolby Vision's configuration.
     pub block_additions: Vec<BlockAddition>,
 }
@@ -102,6 +105,8 @@ pub struct Compression {
 pub struct BlockAddition {
     /// The number blocks give the addition, if set.
     pub value: Option<u64>,
+    /// Its name, if the file gives one.
+    pub name: Option<String>,
     /// What it is, often a four-character code: `dvcC` or `dvvC` for Dolby Vision.
     pub id_type: u64,
     /// The configuration that goes with it.
@@ -153,6 +158,7 @@ fn entry(body: &[u8], at: u64, limits: &Limits) -> Result<Track, Error> {
         compression: None,
         encrypted: false,
         chained_compression: false,
+        max_block_addition_id: 0,
         block_additions: Vec::new(),
     };
     let mut bcp47 = None;
@@ -164,6 +170,10 @@ fn entry(body: &[u8], at: u64, limits: &Limits) -> Result<Track, Error> {
         } else {
             if child.id == ids::CODEC_PRIVATE {
                 private_at = child.at;
+            }
+            if child.id == ids::BLOCK_ADDITION_MAPPING {
+                let count = as_u64(t.block_additions.len()).saturating_add(1);
+                limits.elements(count, child.at)?;
             }
             set(&mut t, &child)?;
         }
@@ -206,6 +216,7 @@ fn set(t: &mut Track, child: &Child<'_>) -> Result<(), Error> {
         ids::VIDEO => t.video = Some(media::video(b, at)?),
         ids::AUDIO => t.audio = Some(media::audio(b, at)?),
         ids::CONTENT_ENCODINGS => encodings(t, b, at)?,
+        ids::MAX_BLOCK_ADDITION_ID => t.max_block_addition_id = uint(b, at)?,
         ids::BLOCK_ADDITION_MAPPING => t.block_additions.push(addition(b, at)?),
         _ => {}
     }
@@ -276,6 +287,7 @@ fn compressed(c: &mut Compression, body: &[u8], at: u64) -> Result<(), Error> {
 fn addition(body: &[u8], at: u64) -> Result<BlockAddition, Error> {
     let mut a = BlockAddition {
         value: None,
+        name: None,
         id_type: 0,
         extra_data: Vec::new(),
     };
@@ -285,6 +297,9 @@ fn addition(body: &[u8], at: u64) -> Result<BlockAddition, Error> {
             ids::BLOCK_ADD_ID_VALUE => a.value = Some(uint(b, at)?),
             ids::BLOCK_ADD_ID_TYPE => a.id_type = uint(b, at)?,
             ids::BLOCK_ADD_ID_EXTRA_DATA => a.extra_data = b.to_vec(),
+            // Not needed to read the file, so a name that isn't ASCII is dropped rather than
+            // failing the track.
+            ids::BLOCK_ADD_ID_NAME => a.name = string(b, at).ok(),
             _ => {}
         }
     }

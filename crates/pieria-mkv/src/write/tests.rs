@@ -3,8 +3,9 @@ use std::ops::ControlFlow;
 
 use super::*;
 use crate::{
-    Audio, BlockAddition, Chapter, ChapterTitle, Colour, Compression, Edition, Interlacing, Lace,
-    SimpleTag, Tag, TagValue, Video, each_frame, read, read_attachment, read_cues,
+    Audio, BlockAddition, BlockMore, Chapter, ChapterTitle, Colour, Compression, Edition,
+    Interlacing, Lace, Mastering, Projection, SimpleTag, Tag, TagValue, Video, each_frame, read,
+    read_attachment, read_cues,
 };
 
 fn track(number: u64, kind: TrackKind, codec: &str) -> Track {
@@ -32,6 +33,7 @@ fn track(number: u64, kind: TrackKind, codec: &str) -> Track {
         compression: None,
         encrypted: false,
         chained_compression: false,
+        max_block_addition_id: 0,
         block_additions: Vec::new(),
     }
 }
@@ -50,6 +52,8 @@ fn tracks() -> Vec<Track> {
         display_height: Some(1080),
         display_unit: 3,
         interlacing: Interlacing::Progressive,
+        stereo_mode: 0,
+        projection: None,
         colour: Some(Colour {
             matrix_coefficients: 9,
             bits_per_channel: 10,
@@ -58,10 +62,18 @@ fn tracks() -> Vec<Track> {
             primaries: 9,
             max_cll: Some(1000),
             max_fall: Some(400),
+            chroma_subsampling_horz: None,
+            chroma_subsampling_vert: None,
+            cb_subsampling_horz: None,
+            cb_subsampling_vert: None,
+            chroma_siting_horz: 0,
+            chroma_siting_vert: 0,
+            mastering: None,
         }),
     });
     video.block_additions = vec![BlockAddition {
         value: Some(1),
+        name: None,
         id_type: u64::from(u32::from_be_bytes(*b"dvcC")),
         extra_data: vec![1, 0, 16, 53],
     }];
@@ -100,12 +112,14 @@ fn chapters() -> Vec<Edition> {
             start_ns: 0,
             end_ns: Some(2_000_000_000),
             hidden: false,
+            segment_uuid: None,
             titles: vec![title("Début", "fra"), title("Start", "en-US")],
             chapters: vec![Chapter {
                 uid: 12,
                 start_ns: 500_000_000,
                 end_ns: None,
                 hidden: true,
+                segment_uuid: None,
                 titles: vec![title("Inside", "eng")],
                 chapters: Vec::new(),
             }],
@@ -128,6 +142,7 @@ fn tags() -> Vec<Tag> {
     vec![
         Tag {
             target_type_value: 50,
+            target_type: None,
             track_uids: Vec::new(),
             edition_uids: Vec::new(),
             chapter_uids: Vec::new(),
@@ -139,6 +154,7 @@ fn tags() -> Vec<Tag> {
         },
         Tag {
             target_type_value: 30,
+            target_type: None,
             track_uids: vec![1002],
             edition_uids: vec![7],
             chapter_uids: vec![11],
@@ -159,6 +175,7 @@ fn frame(track: u64, timestamp: i64, keyframe: bool, data: &[u8]) -> Frame {
         duration: None,
         lace: Lace { index: 0, count: 1 },
         discard_padding: None,
+        additions: Vec::new(),
         data: data.to_vec(),
     }
 }
@@ -239,6 +256,9 @@ fn what_is_written_reads_back_the_same() {
         title: Some("A film ✓"),
         date_utc_ns: Some(-86_400_000_000_000),
         duration_ns: None,
+        segment_uuid: None,
+        prev_uuid: None,
+        next_uuid: None,
         tracks: &tracks,
         chapters: &chapters,
         tags: &tags,
@@ -305,6 +325,9 @@ fn the_duration_is_where_the_last_frame_ends() {
         title: None,
         date_utc_ns: None,
         duration_ns: None,
+        segment_uuid: None,
+        prev_uuid: None,
+        next_uuid: None,
         tracks: &tracks,
         chapters: &[],
         tags: &[],
@@ -333,6 +356,9 @@ fn the_duration_is_where_the_last_frame_ends() {
     // A duration given beforehand is the one written.
     let given = Contents {
         duration_ns: Some(1_234_567_000),
+        segment_uuid: None,
+        prev_uuid: None,
+        next_uuid: None,
         ..contents
     };
     let data = write(&given, &[], frames());
@@ -367,6 +393,9 @@ fn a_cluster_starts_at_each_video_keyframe_and_every_five_seconds() {
         title: None,
         date_utc_ns: None,
         duration_ns: None,
+        segment_uuid: None,
+        prev_uuid: None,
+        next_uuid: None,
         tracks: &tracks,
         chapters: &[],
         tags: &[],
@@ -398,6 +427,9 @@ fn cues_point_at_their_blocks() {
         title: None,
         date_utc_ns: None,
         duration_ns: None,
+        segment_uuid: None,
+        prev_uuid: None,
+        next_uuid: None,
         tracks: &tracks,
         chapters: &[],
         tags: &[],
@@ -444,6 +476,9 @@ fn without_video_an_audio_track_is_cued_once_a_cluster() {
         title: None,
         date_utc_ns: None,
         duration_ns: None,
+        segment_uuid: None,
+        prev_uuid: None,
+        next_uuid: None,
         tracks: &tracks,
         chapters: &[],
         tags: &[],
@@ -467,6 +502,9 @@ fn a_fine_tick_starts_a_cluster_before_a_block_time_overflows() {
         title: None,
         date_utc_ns: None,
         duration_ns: None,
+        segment_uuid: None,
+        prev_uuid: None,
+        next_uuid: None,
         tracks: &tracks,
         chapters: &[],
         tags: &[],
@@ -492,6 +530,9 @@ fn the_same_frames_give_the_same_bytes() {
         title: Some("t"),
         date_utc_ns: None,
         duration_ns: None,
+        segment_uuid: None,
+        prev_uuid: None,
+        next_uuid: None,
         tracks: &tracks,
         chapters: &[],
         tags: &[],
@@ -510,6 +551,9 @@ fn a_file_cut_short_reads_up_to_its_last_block() {
         title: None,
         date_utc_ns: None,
         duration_ns: None,
+        segment_uuid: None,
+        prev_uuid: None,
+        next_uuid: None,
         tracks: &tracks,
         chapters: &[],
         tags: &[],
@@ -529,18 +573,26 @@ fn a_file_cut_short_reads_up_to_its_last_block() {
     assert_eq!(all_frames(&data), frames);
 }
 
-#[test]
-fn refuses_what_it_cant_write() {
-    let tracks = tracks();
-    let contents = Contents {
+/// What describes a file of `tracks` alone, in milliseconds.
+fn plain(tracks: &[Track]) -> Contents<'_> {
+    Contents {
         timestamp_scale: 1_000_000,
         title: None,
         date_utc_ns: None,
         duration_ns: None,
-        tracks: &tracks,
+        segment_uuid: None,
+        prev_uuid: None,
+        next_uuid: None,
+        tracks,
         chapters: &[],
         tags: &[],
-    };
+    }
+}
+
+#[test]
+fn refuses_what_it_cant_write() {
+    let tracks = tracks();
+    let contents = plain(&tracks);
     let limits = Limits::default();
     let new = || Writer::new(Cursor::new(Vec::new()), &contents, &limits).unwrap();
     let refused = |r: Result<(), WriteError>| matches!(r, Err(WriteError::Input(_)));
@@ -655,6 +707,9 @@ fn output_failures_are_reported_as_such() {
         title: None,
         date_utc_ns: None,
         duration_ns: None,
+        segment_uuid: None,
+        prev_uuid: None,
+        next_uuid: None,
         tracks: &tracks,
         chapters: &[],
         tags: &[],
@@ -724,6 +779,9 @@ fn a_file_cut_anywhere_after_its_header_still_reads() {
         title: None,
         date_utc_ns: None,
         duration_ns: None,
+        segment_uuid: None,
+        prev_uuid: None,
+        next_uuid: None,
         tracks: &tracks,
         chapters: &[],
         tags: &[],
@@ -786,6 +844,7 @@ fn every_track_gets_a_uid_of_its_own_and_tags_keep_theirs() {
     tracks[2].uid = Some(2);
     let tag = Tag {
         target_type_value: 30,
+        target_type: None,
         track_uids: vec![2],
         edition_uids: Vec::new(),
         chapter_uids: Vec::new(),
@@ -804,6 +863,9 @@ fn every_track_gets_a_uid_of_its_own_and_tags_keep_theirs() {
         title: None,
         date_utc_ns: None,
         duration_ns: None,
+        segment_uuid: None,
+        prev_uuid: None,
+        next_uuid: None,
         tracks: &tracks,
         chapters: &[],
         tags: &tags,
@@ -832,6 +894,9 @@ fn audio_is_cued_in_clusters_without_a_video_keyframe() {
         title: None,
         date_utc_ns: None,
         duration_ns: None,
+        segment_uuid: None,
+        prev_uuid: None,
+        next_uuid: None,
         tracks: &tracks,
         chapters: &[],
         tags: &[],
@@ -854,6 +919,9 @@ fn a_block_group_that_isnt_a_keyframe_references_a_real_block_or_none_known() {
         title: None,
         date_utc_ns: None,
         duration_ns: None,
+        segment_uuid: None,
+        prev_uuid: None,
+        next_uuid: None,
         tracks: &tracks,
         chapters: &[],
         tags: &[],
@@ -894,6 +962,13 @@ fn a_colour_leaves_out_its_default_code_points() {
         primaries: 2,
         max_cll: None,
         max_fall: None,
+        chroma_subsampling_horz: None,
+        chroma_subsampling_vert: None,
+        cb_subsampling_horz: None,
+        cb_subsampling_vert: None,
+        chroma_siting_horz: 0,
+        chroma_siting_vert: 0,
+        mastering: None,
     };
     tracks[0].video.as_mut().unwrap().colour = Some(unspecified);
     let contents = Contents {
@@ -901,6 +976,9 @@ fn a_colour_leaves_out_its_default_code_points() {
         title: None,
         date_utc_ns: None,
         duration_ns: None,
+        segment_uuid: None,
+        prev_uuid: None,
+        next_uuid: None,
         tracks: &tracks,
         chapters: &[],
         tags: &[],
@@ -922,6 +1000,9 @@ fn the_older_language_element_holds_only_an_iso_639_2_code() {
             title: None,
             date_utc_ns: None,
             duration_ns: None,
+            segment_uuid: None,
+            prev_uuid: None,
+            next_uuid: None,
             tracks: &tracks,
             chapters: &[],
             tags: &[],
@@ -945,4 +1026,124 @@ fn the_older_language_element_holds_only_an_iso_639_2_code() {
     assert_eq!(older("yue-HK"), "yue");
     assert_eq!(older("xx"), "und");
     assert_eq!(older("x-private"), "und");
+}
+
+#[test]
+fn hdr_stereo_projection_links_and_block_additions_read_back_the_same() {
+    let mut tracks = tracks();
+    tracks[0].max_block_addition_id = 4;
+    tracks[0].block_additions.push(BlockAddition {
+        value: Some(4),
+        name: Some("ITU-T T.35".to_owned()),
+        id_type: 4,
+        extra_data: Vec::new(),
+    });
+    let video = tracks[0].video.as_mut().unwrap();
+    video.stereo_mode = 1;
+    video.projection = Some(Projection {
+        kind: 1,
+        private: vec![0, 0, 0, 0, 1, 2, 3, 4],
+        yaw: -0.0,
+        pitch: 12.5,
+        roll: 90.0,
+    });
+    let colour = video.colour.as_mut().unwrap();
+    colour.chroma_subsampling_horz = Some(1);
+    colour.chroma_subsampling_vert = Some(1);
+    colour.cb_subsampling_horz = Some(0);
+    colour.cb_subsampling_vert = Some(0);
+    colour.chroma_siting_horz = 1;
+    colour.chroma_siting_vert = 2;
+    colour.mastering = Some(Mastering {
+        red_x: Some(0.68),
+        red_y: Some(0.32),
+        green_x: Some(0.265),
+        green_y: Some(0.69),
+        blue_x: Some(0.15),
+        blue_y: Some(0.06),
+        white_x: Some(0.3127),
+        white_y: Some(0.329),
+        luminance_max: Some(1000.0),
+        luminance_min: None,
+    });
+    let mut chapters = chapters();
+    chapters[0].chapters[0].chapters[0].segment_uuid = Some([0xC4; 16]);
+    let mut tags = tags();
+    tags[1].target_type = Some("CHAPTER".to_owned());
+    let contents = Contents {
+        timestamp_scale: 1_000_000,
+        title: None,
+        date_utc_ns: None,
+        duration_ns: None,
+        segment_uuid: Some([1; 16]),
+        prev_uuid: Some([2; 16]),
+        next_uuid: None,
+        tracks: &tracks,
+        chapters: &chapters,
+        tags: &tags,
+    };
+    let more = |id: u64, data: &[u8]| BlockMore {
+        id,
+        data: data.to_vec(),
+    };
+    let mut frames = vec![
+        Frame {
+            additions: vec![more(1, b"alpha"), more(4, &[0xB5, 0, 0x3C])],
+            ..frame(1, 0, true, b"key")
+        },
+        Frame {
+            additions: vec![more(4, b"")],
+            ..frame(1, 40, false, b"delta")
+        },
+    ];
+    // A lace carries its block's additions on its first frame.
+    frames.extend((0..3).map(|i| Frame {
+        lace: Lace { index: i, count: 3 },
+        additions: if i == 0 {
+            vec![more(9, b"x")]
+        } else {
+            Vec::new()
+        },
+        ..frame(2, 50, true, b"same")
+    }));
+    let data = write(&contents, &[], frames.clone());
+    let mkv = read(&data[..], &Limits::default()).unwrap();
+    assert_eq!(mkv.tracks, tracks);
+    assert_eq!(mkv.chapters, chapters);
+    assert_eq!(mkv.tags, tags);
+    assert_eq!(
+        (mkv.segment_uuid, mkv.prev_uuid, mkv.next_uuid),
+        (Some([1; 16]), Some([2; 16]), None)
+    );
+    assert_eq!(all_frames(&data), frames);
+    // A BlockAddID of 1, the default, is written all the same.
+    let alpha = [&[0xA6, 0x8A, 0xEE, 0x81, 0x01, 0xA5, 0x85][..], b"alpha"].concat();
+    assert!(data.windows(alpha.len()).any(|w| w == alpha));
+}
+
+#[test]
+fn a_copy_without_links_or_hdr_metadata_writes_none() {
+    let tracks = tracks();
+    let contents = plain(&tracks);
+    let data = write(&contents, &[], vec![frame(1, 0, true, b"key")]);
+    let mkv = read(&data[..], &Limits::default()).unwrap();
+    assert_eq!(
+        (mkv.segment_uuid, mkv.prev_uuid, mkv.next_uuid),
+        (None, None, None)
+    );
+    for id in [
+        ids::SEGMENT_UUID,
+        ids::MASTERING_METADATA,
+        ids::STEREO_MODE,
+        ids::PROJECTION,
+        ids::MAX_BLOCK_ADDITION_ID,
+        ids::BLOCK_ADDITIONS,
+    ] {
+        let mut bytes = Vec::new();
+        element::id(&mut bytes, id);
+        assert!(
+            !data.windows(bytes.len()).any(|w| w == bytes),
+            "{id:X} is written"
+        );
+    }
 }

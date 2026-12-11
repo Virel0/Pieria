@@ -244,6 +244,11 @@ pub(crate) fn utf8(body: &[u8], at: u64) -> Result<String, Error> {
     })
 }
 
+/// A 16-byte UUID, as Matroska's segment links give them; None if `body` isn't 16 bytes.
+pub(crate) fn uuid(body: &[u8]) -> Option<[u8; 16]> {
+    body.try_into().ok()
+}
+
 /// A 0-or-1 flag; anything else nonzero counts as set.
 pub(crate) fn flag(body: &[u8], at: u64) -> Result<bool, Error> {
     Ok(uint(body, at)? != 0)

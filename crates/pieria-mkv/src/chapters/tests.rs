@@ -103,3 +103,29 @@ fn nesting_and_counts_stay_within_the_limits() {
     ));
     assert!(parse(&edition, 0, &Limits::default()).is_ok());
 }
+
+#[test]
+fn reads_the_segment_a_chapter_plays_from_and_drops_a_uuid_that_isnt_sixteen_bytes() {
+    let linked = |uuid: &[u8]| {
+        let edition = master(
+            ids::EDITION_ENTRY,
+            &[
+                u(ids::EDITION_FLAG_ORDERED, 1),
+                chapter(1, 0, &[crate::testing::el(ids::CHAPTER_SEGMENT_UUID, uuid)]),
+                chapter(2, 5, &[]),
+            ],
+        );
+        parse(&edition, 0, &Limits::default()).unwrap()
+    };
+    let uuid = [0xA5; 16];
+    let editions = linked(&uuid);
+    let segments: Vec<_> = editions[0]
+        .chapters
+        .iter()
+        .map(|c| c.segment_uuid)
+        .collect();
+    assert_eq!(segments, [Some(uuid), None]);
+    let editions = linked(&[0xA5; 15]);
+    assert_eq!(editions[0].chapters[0].segment_uuid, None);
+    assert_eq!(editions[0].chapters.len(), 2);
+}

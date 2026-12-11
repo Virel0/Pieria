@@ -104,6 +104,7 @@ fn reads_compression_encryption_and_dolby_visions_block_addition() {
         t.block_additions,
         vec![BlockAddition {
             value: None,
+            name: None,
             id_type: 0x6476_6343,
             extra_data: vec![1, 0, 0x10]
         }]
@@ -143,4 +144,62 @@ fn keeps_to_the_limit_on_tracks() {
     ));
     let other = parse(&entry_with(1, 99, "X", &[]), 0, &Limits::default()).unwrap();
     assert_eq!(other[0].kind, TrackKind::Other(99));
+}
+
+#[test]
+fn reads_the_highest_block_addition_id_and_a_mappings_name() {
+    let mapping = |name: &[u8]| {
+        master(
+            ids::BLOCK_ADDITION_MAPPING,
+            &[
+                u(ids::BLOCK_ADD_ID_VALUE, 4),
+                el(ids::BLOCK_ADD_ID_NAME, name),
+                u(ids::BLOCK_ADD_ID_TYPE, 4),
+            ],
+        )
+    };
+    let body = entry_with(
+        1,
+        1,
+        "V_VP9",
+        &[u(ids::MAX_BLOCK_ADDITION_ID, 4), mapping(b"ITU-T T.35")],
+    );
+    let t = &parse(&body, 0, &Limits::default()).unwrap()[0];
+    assert_eq!(t.max_block_addition_id, 4);
+    assert_eq!(
+        t.block_additions,
+        vec![BlockAddition {
+            value: Some(4),
+            name: Some("ITU-T T.35".to_owned()),
+            id_type: 4,
+            extra_data: Vec::new(),
+        }]
+    );
+    // A name that isn't ASCII is dropped; the mapping and the track still read.
+    let body = entry_with(1, 1, "V_VP9", &[mapping(b"caf\xE9")]);
+    let t = &parse(&body, 0, &Limits::default()).unwrap()[0];
+    assert_eq!(t.max_block_addition_id, 0);
+    assert_eq!(t.block_additions[0].name, None);
+    assert_eq!(t.block_additions[0].value, Some(4));
+}
+
+#[test]
+fn keeps_to_the_limit_on_block_addition_mappings() {
+    let mapping = master(ids::BLOCK_ADDITION_MAPPING, &[u(ids::BLOCK_ADD_ID_TYPE, 4)]);
+    let three = entry_with(
+        1,
+        1,
+        "V_VP9",
+        &[mapping.clone(), mapping.clone(), mapping.clone()],
+    );
+    let two = Limits {
+        max_elements: 2,
+        ..Limits::default()
+    };
+    assert!(matches!(
+        parse(&three, 0, &two),
+        Err(Error::TooLarge { .. })
+    ));
+    let fits = entry_with(1, 1, "V_VP9", &[mapping.clone(), mapping]);
+    assert_eq!(parse(&fits, 0, &two).unwrap()[0].block_additions.len(), 2);
 }

@@ -2,8 +2,10 @@
 //! that reads has tracks that each have a number, a type and a codec, every cue and attachment
 //! it gives lies inside the data, and frames come only from the tracks asked for, whether the
 //! first few or a walk of every block, each in its place in its block's lace, in order. A file
-//! whose frames read is copied through the writer, and the copy reads back with the same tracks
-//! and frames.
+//! whose frames read is copied through the writer, and the copy reads back with the same tracks,
+//! frames (block additions included), segment links, chapter links, tag target type names,
+//! video settings (colour, HDR mastering metadata, stereo mode, projection) and block addition
+//! mappings.
 
 #![no_main]
 
@@ -13,7 +15,8 @@ use std::io::Cursor;
 use std::ops::ControlFlow;
 
 use pieria_mkv::{
-    Frame, Matroska, TrackKind, copy, each_frame, first_frames, keyframe_timestamps, read, read_attachment, read_cues,
+    Chapter, Frame, Matroska, TrackKind, copy, each_frame, first_frames, keyframe_timestamps, read, read_attachment,
+    read_cues,
 };
 
 fuzz_target!(|data: &[u8]| {
@@ -95,6 +98,39 @@ fn copies_back(data: &[u8], mkv: &Matroska, limits: &Limits) {
             .collect()
     };
     assert_eq!(codecs(&again), codecs(mkv));
+    assert_eq!(metadata(&again), metadata(mkv));
     assert_eq!(frames(&out, &again, limits), Some(before));
     read_cues(&out[..], &again, limits).expect("the copy's cues read");
+}
+
+/// What a copy keeps beside the codecs and frames, as text so that a float that's not a number
+/// compares equal to itself: the segment links, each track's video settings and block addition
+/// mappings, the segment links of the chapters in editions that have any, and the target type
+/// names of tags that hold any.
+fn metadata(m: &Matroska) -> String {
+    fn links(chapters: &[Chapter], out: &mut Vec<Option<[u8; 16]>>) {
+        for c in chapters {
+            out.push(c.segment_uuid);
+            links(&c.chapters, out);
+        }
+    }
+    let mut chapters = Vec::new();
+    for e in m.chapters.iter().filter(|e| !e.chapters.is_empty()) {
+        links(&e.chapters, &mut chapters);
+    }
+    let tracks: Vec<_> = m
+        .tracks
+        .iter()
+        .map(|t| (&t.video, t.max_block_addition_id, &t.block_additions))
+        .collect();
+    let names: Vec<_> = m
+        .tags
+        .iter()
+        .filter(|t| !t.simple_tags.is_empty())
+        .map(|t| &t.target_type)
+        .collect();
+    format!(
+        "{:?}",
+        ((m.segment_uuid, m.prev_uuid, m.next_uuid), tracks, chapters, names)
+    )
 }

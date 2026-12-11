@@ -32,13 +32,13 @@ mod tracks;
 mod write;
 
 pub use attachments::{Attachment, read_attachment};
-pub use blocks::{Frame, Lace, first_frames, keyframe_timestamps};
+pub use blocks::{BlockMore, Frame, Lace, first_frames, keyframe_timestamps};
 pub use chapters::{Chapter, ChapterTitle, Edition};
 pub use cues::CuePoint;
 pub use frames::each_frame;
 pub use header::DocType;
 pub use info::Info;
-pub use media::{Audio, Colour, Interlacing, Video};
+pub use media::{Audio, Colour, Interlacing, Mastering, Projection, Video};
 use pieria_core::{Error, Limits, Source};
 pub use tags::{SimpleTag, Tag, TagValue};
 pub use tracks::{BlockAddition, Compression, Track, TrackKind};
@@ -57,6 +57,12 @@ pub struct Matroska {
     pub title: Option<String>,
     /// When the segment was made, in nanoseconds from 2001-01-01T00:00:00 UTC, if it says.
     pub date_utc_ns: Option<i64>,
+    /// The segment's own UUID, which linked segments name it by, if it has one.
+    pub segment_uuid: Option<[u8; 16]>,
+    /// The UUID of the segment that plays before this one, if it's linked to one.
+    pub prev_uuid: Option<[u8; 16]>,
+    /// The UUID of the segment that plays after this one, if it's linked to one.
+    pub next_uuid: Option<[u8; 16]>,
     /// The tracks, in the order the file lists them.
     pub tracks: Vec<Track>,
     /// The chapter editions; empty if the file has no chapters.

@@ -9,6 +9,7 @@ fn lacing_reads_back_through_the_reader() {
         duration: None,
         lace: crate::Lace { index: 0, count: 1 },
         discard_padding: None,
+        additions: Vec::new(),
         data,
     };
     for sizes in [

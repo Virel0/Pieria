@@ -13,8 +13,9 @@ use crate::{Frame, TrackKind, ids};
 impl<W: Write + Seek> Writer<W> {
     /// Adds a frame, after any frames stored before it. Frames laced into one block come one
     /// after another, each with its place in the lace, as [`each_frame`](crate::each_frame)
-    /// gives them, and are written as one block. A frame with a duration or discard padding goes
-    /// in a BlockGroup, which carries them; any other in a SimpleBlock.
+    /// gives them, and are written as one block, with the first frame's duration, discard padding
+    /// and block additions. A frame with any of those goes in a BlockGroup, which carries them;
+    /// any other in a SimpleBlock.
     pub fn frame(&mut self, frame: Frame) -> Result<(), WriteError> {
         self.close_attachments();
         self.started = true;
@@ -68,7 +69,9 @@ impl<W: Write + Seek> Writer<W> {
         let relative = i16::try_from(first.timestamp.saturating_sub(cluster.timestamp))
             .map_err(|_| invalid("a block too far from its cluster's time"))?;
         let block_at = self.out.at;
-        let group = first.duration.is_some() || first.discard_padding.is_some();
+        let group = first.duration.is_some()
+            || first.discard_padding.is_some()
+            || !first.additions.is_empty();
         self.scratch.clear();
         blocks::header(
             &mut self.scratch,
