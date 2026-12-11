@@ -128,3 +128,19 @@ jobs:
           name: crash-${{ matrix.target }}
           path: fuzz/artifacts/${{ matrix.target }}
           retention-days: 30
+
+  # One check that passes only when every target's run passed, so branch protection can require
+  # this single name and a target added or renamed is covered without changing the rules.
+  all:
+    name: fuzz
+    if: always()
+    needs: fuzz
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check every target passed
+        env:
+          RESULT: ${{ needs.fuzz.result }}
+        run: |
+          echo "fuzz targets: $RESULT"
+          test "$RESULT" = success
