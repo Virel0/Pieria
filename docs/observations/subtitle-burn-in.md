@@ -141,3 +141,44 @@ off again restores the encoder's times. `overlay` needs neither, as the subtitle
 reads was moved by the same seek. In both, the subtitle at time T in the file is drawn on the
 picture at T. The `subtitles` filter itself wasn't run here (this build lacks libass); that
 it draws at each picture's PTS is what `setpts` before it relies on.
+
+## On PQ and HLG pictures
+
+Melete burns subtitles into HDR pictures it doesn't tone-map with the same two filters. ffmpeg
+9.1 with libass drew four 32 × 32 boxes from a script (opaque white, opaque grey 128, opaque
+red, white at alpha `&H80&`) on a black 128 × 32 `yuv420p10le` picture tagged by `setparams`
+as SDR BT.709, PQ or HLG (BT.2020 primaries and matrix, narrow range), with the script's
+`YCbCr Matrix` set to `None`, `TV.709` or left out. Y', Cb and Cr at each box's centre:
+
+| Picture tagged | `YCbCr Matrix` | White | Grey | Red | White at half alpha |
+|---|---|---|---|---|---|
+| BT.709 | `None` or `TV.709` | 939, 514, 514 | 503, 514, 514 | 250, 411, 961 | 498, 514, 514 |
+| BT.709 | left out | 939, 514, 514 | 503, 514, 514 | 325, 362, 961 | 498, 514, 514 |
+| PQ or HLG | `None` | 939, 514, 514 | 503, 514, 514 | 294, 388, 961 | 498, 514, 514 |
+| PQ or HLG | `TV.709` | 939, 514, 514 | 503, 514, 514 | 250, 411, 961 | 498, 514, 514 |
+| PQ or HLG | left out | 939, 514, 514 | 503, 514, 514 | 325, 362, 961 | 498, 514, 514 |
+| PQ, full range | `None` | 1019, 512, 512 | 512, 512, 512 | 268, 369, 1021 | 537, 513, 513 |
+
+`overlay`, in Melete's graph for picture subtitles, laid `pieria-subs`'s PGS stream over black
+1920 × 1080 `yuv420p10le` pictures tagged the same ways. The commonest codes where it drew, in
+a picture showing the stream's palette update (entry 2 grey at alpha 180, entry 7 a blue):
+
+| Picture tagged | Grey | Blue |
+|---|---|---|
+| BT.709 | 188, 512, 512 | 168, 452, 768 |
+| PQ or HLG | 188, 512, 512 | 196, 440, 768 |
+
+So both put SDR code values into PQ and HLG pictures as they are: the transfer and primaries
+are left alone, and only the matrix changes, BT.2020's where the filter takes the picture's
+own (`None`, and `overlay`). Read as PQ, the white code 939 is 9,890 cd/m2, which displays
+clip to their peak; read as HLG on BT.2100's 1,000 cd/m2 reference display, 993 cd/m2. The
+grey, 0.50 of SDR's signal, comes out at 93 cd/m2 on PQ and 51 on HLG. Pieria places SDR's
+white at BT.2408's 203 cd/m2 instead (`docs/decisions/gpu-burn-in.md`):
+10-bit narrow-range codes 573 (PQ) and 721 (HLG) for white, 428 and 454 for the same grey
+(38 cd/m2, as on an SDR display whose white is 203).
+
+Pieria lays subtitles over the picture's PQ or HLG signal, as SDR's are laid over its gamma
+signal. Worked out from PQ's equations rather than measured: black at alpha 128 of 255 over a
+1,000 cd/m2 background comes out at 24 cd/m2 when blended in PQ's signal, against 498 in
+linear light: 2.4 % of the background, where the same blend in SDR's signal leaves 19 %. So
+dark outlines and shadows look heavier on bright HDR backgrounds than on SDR ones.
