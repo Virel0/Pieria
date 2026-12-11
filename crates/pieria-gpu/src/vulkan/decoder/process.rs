@@ -11,7 +11,7 @@ use pieria_core::Limits;
 use super::{READBACKS, Session};
 use crate::decode::{DecodeError, Format};
 use crate::picture::burn::{Coding, Overlays};
-use crate::picture::{Layout, Process};
+use crate::picture::{Layout, Process, Tiling};
 use crate::vulkan::compute::burn::{Overlay, Staged};
 use crate::vulkan::compute::record::{Source, Timestamps};
 use crate::vulkan::compute::{Pipeline, padded_bytes};
@@ -57,10 +57,12 @@ pub(crate) struct Processing {
     pub(super) shown: u64,
     /// The device's `maxStorageBufferRange`, for the composite's buffers.
     pub(super) max_range: u64,
+    /// The shape of the picture shader's workgroups on the device.
+    tiling: Tiling,
 }
 
 impl Processing {
-    pub(super) fn new(process: Process, limits: Limits, max_range: u64) -> Self {
+    pub(super) fn new(process: Process, limits: Limits, max_range: u64, tiling: Tiling) -> Self {
         Self {
             process,
             pipeline: None,
@@ -70,6 +72,7 @@ impl Processing {
             overlay: None,
             shown: 0,
             max_range,
+            tiling,
         }
     }
 
@@ -159,7 +162,7 @@ impl Session {
             unsafe { old.destroy(&device) };
         }
         if !same_pipeline {
-            let pipeline = Pipeline::new(&device, &self.memory, plan)?;
+            let pipeline = Pipeline::new(&device, &self.memory, plan, processing.tiling)?;
             if let Some(mut old) = processing.pipeline.replace(pipeline) {
                 // SAFETY: as above, for the old pipeline.
                 unsafe { old.destroy(&device) };

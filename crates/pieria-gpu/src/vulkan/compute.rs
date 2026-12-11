@@ -1,7 +1,8 @@
-//! Running the picture shader ([`crate::picture`]) on a device: [`Pipeline`] holds its compute
-//! pipeline, the descriptor set naming four storage images (the input's two planes, then the
-//! output's), and those images; it records copying a picture in, running the shader and copying
-//! the result out into command buffers its owner submits. [`standalone`] owns a device for
+//! Running the picture shader ([`crate::picture`]) on a device: [`Pipeline`] holds its two
+//! compute pipelines (`across.comp`, then `picture.comp`), the descriptor set naming the
+//! input's two planes (sampled), the output's two (storage images) and the intermediate buffer
+//! between the passes, and those images, a sampler and that buffer; it records copying a picture in,
+//! running the shader and copying the result out into command buffers its owner submits. [`standalone`] owns a device for
 //! pictures that come from the host.
 //!
 //! The planes are images of their own, in formats every plane of NV12 and P010 copies to (8-bit
@@ -9,6 +10,7 @@
 //! values exactly and any picture, whatever made it, is copied in the same way.
 
 pub(crate) mod burn;
+mod descriptors;
 pub(crate) mod standalone;
 
 use ash::vk;
@@ -16,7 +18,7 @@ use ash::vk;
 use super::encoder::memory::memory_type;
 use super::{PhysicalDevice, Vulkan};
 use crate::decode::DecodeError;
-use crate::picture::{Layout, Plan, words};
+use crate::picture::{Layout, Plan, SIZE_IDS, Tiling, words};
 
 /// The largest allocation a driver may ask for, for one image; a request for more is refused
 /// rather than trusted.
@@ -34,8 +36,10 @@ const PLANE_FORMATS: [vk::Format; 4] = [
 #[derive(Clone, Copy)]
 enum Made {
     Memory(vk::DeviceMemory),
+    Buffer(vk::Buffer),
     Image(vk::Image),
     View(vk::ImageView),
+    Sampler(vk::Sampler),
     Shader(vk::ShaderModule),
     SetLayout(vk::DescriptorSetLayout),
     Layout(vk::PipelineLayout),
@@ -51,20 +55,27 @@ struct Plane {
     extent: [u32; 2],
 }
 
-/// The picture shader's pipeline on one device, with its images.
+/// The picture shader's pipelines on one device, with its images and intermediate buffer.
 pub(crate) struct Pipeline {
     made: Vec<Made>,
     layout: vk::PipelineLayout,
+    /// `across.comp`'s pipeline, the first pass.
+    across: vk::Pipeline,
+    /// `picture.comp`'s, the second.
     pipeline: vk::Pipeline,
     set: vk::DescriptorSet,
     /// The input's luma and chroma planes, then the output's.
     planes: [Plane; 4],
+    /// The intermediate buffer the first pass writes and the second reads.
+    mid: vk::Buffer,
+    /// The shape of the second pass's workgroups.
+    tiling: Tiling,
     plan: Plan,
 }
 
 /// Why `device` can't run the picture shader, if it can't: it needs Vulkan 1.3 with
 /// synchronization2, storage images of the extended formats, and the plane formats as storage
-/// images that copy both ways.
+/// and sampled images that copy both ways.
 pub(in crate::vulkan) fn unsuitable(
     vulkan: &Vulkan,
     device: &PhysicalDevice,
@@ -87,6 +98,7 @@ pub(in crate::vulkan) fn unsuitable(
         return Some("the device lacks synchronization2 or extended storage image formats");
     }
     let needed = vk::FormatFeatureFlags::STORAGE_IMAGE
+        | vk::FormatFeatureFlags::SAMPLED_IMAGE
         | vk::FormatFeatureFlags::TRANSFER_SRC
         | vk::FormatFeatureFlags::TRANSFER_DST;
     let all = PLANE_FORMATS.iter().all(|&format| {
@@ -98,7 +110,7 @@ pub(in crate::vulkan) fn unsuitable(
         };
         p.optimal_tiling_features.contains(needed)
     });
-    (!all).then_some("the device can't use 8 and 16-bit planes as storage images")
+    (!all).then_some("the device can't use 8 and 16-bit planes as storage and sampled images")
 }
 
 /// The image formats of a layout's luma and chroma planes.
@@ -125,19 +137,24 @@ pub(crate) fn padded_bytes(layout: &Layout) -> u64 {
 
 impl Pipeline {
     /// Creates the pipeline and its images on `device`, whose memory types are `memory`, for
-    /// `plan`. The device must be one [`unsuitable`] found nothing against, created with
-    /// synchronization2 and `shaderStorageImageExtendedFormats` on.
+    /// `plan`, the second pass in workgroups of `tiling`'s shape. The device must be one
+    /// [`unsuitable`] found nothing against, created with synchronization2 and
+    /// `shaderStorageImageExtendedFormats` on.
     pub(crate) fn new(
         device: &ash::Device,
         memory: &vk::PhysicalDeviceMemoryProperties,
         plan: Plan,
+        tiling: Tiling,
     ) -> Result<Self, DecodeError> {
         let mut pipeline = Self {
             made: Vec::new(),
             layout: vk::PipelineLayout::null(),
+            across: vk::Pipeline::null(),
             pipeline: vk::Pipeline::null(),
             set: vk::DescriptorSet::null(),
             planes: [Plane::default(); 4],
+            mid: vk::Buffer::null(),
+            tiling,
             plan,
         };
         match pipeline.create(device, memory) {
@@ -155,10 +172,12 @@ impl Pipeline {
         device: &ash::Device,
         memory: &vk::PhysicalDeviceMemoryProperties,
     ) -> Result<(), DecodeError> {
+        let sampler = self.create_sampler(device)?;
         let set_layout = self.create_layouts(device)?;
-        self.create_pipeline(device)?;
+        self.across = self.create_pipeline(device, self.plan.across)?;
+        self.pipeline = self.create_pipeline(device, self.plan.shader)?;
         let [input, output] = [self.plan.input, self.plan.output];
-        let input_usage = vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::TRANSFER_DST;
+        let input_usage = vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST;
         let output_usage = vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::TRANSFER_SRC;
         let [luma, chroma] = plane_formats(&input);
         self.planes[0] = self.plane(device, memory, luma, input.size, input_usage)?;
@@ -166,71 +185,40 @@ impl Pipeline {
         let [luma, chroma] = plane_formats(&output);
         self.planes[2] = self.plane(device, memory, luma, output.size, output_usage)?;
         self.planes[3] = self.plane(device, memory, chroma, output.chroma_size(), output_usage)?;
-        self.create_set(device, set_layout)
+        let usage = vk::BufferUsageFlags::STORAGE_BUFFER;
+        let mid = burn::buffer(device, memory, self.plan.passes.mid_bytes, usage, false)?;
+        self.made.push(Made::Memory(mid.memory));
+        self.made.push(Made::Buffer(mid.buffer));
+        self.mid = mid.buffer;
+        self.create_set(device, set_layout, sampler)
     }
 
-    /// The descriptor set layout (four storage images) and the pipeline layout (that set and
-    /// the push constants).
-    fn create_layouts(
+    /// The shader module and a compute pipeline of `spirv`, specialized as the plan says.
+    fn create_pipeline(
         &mut self,
         device: &ash::Device,
-    ) -> Result<vk::DescriptorSetLayout, DecodeError> {
-        let bindings: Vec<vk::DescriptorSetLayoutBinding<'_>> = (0..4)
-            .map(|binding| {
-                vk::DescriptorSetLayoutBinding::default()
-                    .binding(binding)
-                    .descriptor_type(vk::DescriptorType::STORAGE_IMAGE)
-                    .descriptor_count(1)
-                    .stage_flags(vk::ShaderStageFlags::COMPUTE)
-            })
-            .collect();
-        let info = vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings);
-        // SAFETY: four distinct bindings of one storage image each, for the compute stage
-        // (VUID-VkDescriptorSetLayoutCreateInfo-binding-00279). No allocator.
-        let set_layout = unsafe { device.create_descriptor_set_layout(&info, None) }
-            .map_err(|e| DecodeError::Vulkan("vkCreateDescriptorSetLayout", e.as_raw()))?;
-        self.made.push(Made::SetLayout(set_layout));
-        let ranges = [vk::PushConstantRange::default()
-            .stage_flags(vk::ShaderStageFlags::COMPUTE)
-            .offset(0)
-            .size(u32::try_from(self.plan.push.len()).unwrap_or(0))];
-        let layouts = [set_layout];
-        let info = vk::PipelineLayoutCreateInfo::default()
-            .set_layouts(&layouts)
-            .push_constant_ranges(&ranges);
-        // SAFETY: one set layout of this device; one push constant range for the compute stage
-        // whose size (16 or 32 bytes) is a non-zero multiple of 4 within the 128 bytes every
-        // device offers (VUID-VkPushConstantRange-size-00296, -00297, -00298).
-        let layout = unsafe { device.create_pipeline_layout(&info, None) }
-            .map_err(|e| DecodeError::Vulkan("vkCreatePipelineLayout", e.as_raw()))?;
-        self.made.push(Made::Layout(layout));
-        self.layout = layout;
-        Ok(set_layout)
-    }
-
-    /// The shader module and the compute pipeline, specialized as the plan says.
-    fn create_pipeline(&mut self, device: &ash::Device) -> Result<(), DecodeError> {
-        let code = words(self.plan.shader).ok_or(DecodeError::Internal("a shader not SPIR-V"))?;
+        spirv: &[u8],
+    ) -> Result<vk::Pipeline, DecodeError> {
+        let code = words(spirv).ok_or(DecodeError::Internal("a shader not SPIR-V"))?;
         let info = vk::ShaderModuleCreateInfo::default().code(&code);
         // SAFETY: SPIR-V words starting with the magic number, compiled for Vulkan 1.3 and
         // checked by spirv-val when built (VUID-VkShaderModuleCreateInfo-pCode-08737).
         let module = unsafe { device.create_shader_module(&info, None) }
             .map_err(|e| DecodeError::Vulkan("vkCreateShaderModule", e.as_raw()))?;
         self.made.push(Made::Shader(module));
+        // The plan's constants, then the second pass's workgroup width and height.
+        let ids = (0u32..).take(self.plan.constants.len()).chain(SIZE_IDS);
+        let size = self.tiling.invocations();
+        let values = self.plan.constants.iter().chain(&size);
         let entries: Vec<vk::SpecializationMapEntry> = (0u32..)
-            .zip(&self.plan.constants)
-            .map(|(id, _)| vk::SpecializationMapEntry {
+            .zip(ids)
+            .map(|(i, id)| vk::SpecializationMapEntry {
                 constant_id: id,
-                offset: id * 4,
+                offset: i * 4,
                 size: 4,
             })
             .collect();
-        let data: Vec<u8> = self
-            .plan
-            .constants
-            .iter()
-            .flat_map(|c| c.to_ne_bytes())
-            .collect();
+        let data: Vec<u8> = values.flat_map(|c| c.to_ne_bytes()).collect();
         let specialization = vk::SpecializationInfo::default()
             .map_entries(&entries)
             .data(&data);
@@ -243,16 +231,17 @@ impl Pipeline {
             .stage(stage)
             .layout(self.layout)];
         // SAFETY: the module's entry point `main` is a compute shader; each map entry gives a
-        // constant ID the shader declares, 4 bytes within `data` (booleans as VkBool32, the
-        // others 32-bit) (VUID-VkSpecializationInfo-offset-00773); the layout holds the set and
-        // push constants the shader uses. No pipeline cache, no allocator.
+        // distinct constant ID `picture.comp` declares (`across.comp` declares some of them; the
+        // others don't affect it), 4 bytes within `data` (booleans as VkBool32, the others
+        // 32-bit) (VUID-VkSpecializationInfo-offset-00773); the workgroup's 16 invocations are
+        // within every device's limits of 128 per axis and 128 in all. The layout holds the
+        // set and push constants either shader uses. No pipeline cache, no allocator.
         let pipelines =
             unsafe { device.create_compute_pipelines(vk::PipelineCache::null(), &info, None) }
                 .map_err(|(_, e)| DecodeError::Vulkan("vkCreateComputePipelines", e.as_raw()))?;
         let pipeline = pipelines.first().copied().unwrap_or_default();
         self.made.push(Made::Pipeline(pipeline));
-        self.pipeline = pipeline;
-        Ok(())
+        Ok(pipeline)
     }
 
     /// An image for one plane, in device memory, with a view of it.
@@ -329,56 +318,6 @@ impl Pipeline {
         })
     }
 
-    /// A descriptor pool for the one set, the set, and the set naming the four planes.
-    fn create_set(
-        &mut self,
-        device: &ash::Device,
-        set_layout: vk::DescriptorSetLayout,
-    ) -> Result<(), DecodeError> {
-        let sizes = [vk::DescriptorPoolSize {
-            ty: vk::DescriptorType::STORAGE_IMAGE,
-            descriptor_count: 4,
-        }];
-        let info = vk::DescriptorPoolCreateInfo::default()
-            .max_sets(1)
-            .pool_sizes(&sizes);
-        // SAFETY: one set of four storage images; no allocator.
-        let pool = unsafe { device.create_descriptor_pool(&info, None) }
-            .map_err(|e| DecodeError::Vulkan("vkCreateDescriptorPool", e.as_raw()))?;
-        self.made.push(Made::Pool(pool));
-        let layouts = [set_layout];
-        let info = vk::DescriptorSetAllocateInfo::default()
-            .descriptor_pool(pool)
-            .set_layouts(&layouts);
-        // SAFETY: a pool with room for the set, a layout of this device.
-        let sets = unsafe { device.allocate_descriptor_sets(&info) }
-            .map_err(|e| DecodeError::Vulkan("vkAllocateDescriptorSets", e.as_raw()))?;
-        self.set = sets.first().copied().unwrap_or_default();
-        let images: Vec<[vk::DescriptorImageInfo; 1]> = self
-            .planes
-            .iter()
-            .map(|p| {
-                [vk::DescriptorImageInfo::default()
-                    .image_view(p.view)
-                    .image_layout(vk::ImageLayout::GENERAL)]
-            })
-            .collect();
-        let writes: Vec<vk::WriteDescriptorSet<'_>> = (0u32..)
-            .zip(&images)
-            .map(|(binding, info)| {
-                vk::WriteDescriptorSet::default()
-                    .dst_set(self.set)
-                    .dst_binding(binding)
-                    .descriptor_type(vk::DescriptorType::STORAGE_IMAGE)
-                    .image_info(info)
-            })
-            .collect();
-        // SAFETY: each write names a binding of the set's layout, of its type, with a view of an
-        // image made with STORAGE usage, used in the GENERAL layout; the set isn't in use.
-        unsafe { device.update_descriptor_sets(&writes, &[]) };
-        Ok(())
-    }
-
     /// The plan the pipeline carries out.
     pub(crate) fn plan(&self) -> &Plan {
         &self.plan
@@ -415,8 +354,10 @@ unsafe fn destroy_made(device: &ash::Device, made: &mut Vec<Made>) {
         unsafe {
             match made {
                 Made::Memory(h) => device.free_memory(h, None),
+                Made::Buffer(h) => device.destroy_buffer(h, None),
                 Made::Image(h) => device.destroy_image(h, None),
                 Made::View(h) => device.destroy_image_view(h, None),
+                Made::Sampler(h) => device.destroy_sampler(h, None),
                 Made::Shader(h) => device.destroy_shader_module(h, None),
                 Made::SetLayout(h) => device.destroy_descriptor_set_layout(h, None),
                 Made::Layout(h) => device.destroy_pipeline_layout(h, None),

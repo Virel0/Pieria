@@ -1,25 +1,25 @@
 #version 450
+#extension GL_EXT_control_flow_attributes : require
 // Turns one 4:2:0 picture into another on the GPU: another size, bit depth, range, matrix, or
-// HDR to SDR with BT.2390's tone mapping. A picture
-// is two planes: luma, and Cb and Cr interleaved at half the width and height (rounded up), as
-// NV12 and P010 hold them. Each invocation writes a 2x2 block of output luma samples and the
-// chroma pair that goes with it.
+// HDR to SDR with BT.2390's tone mapping. A picture is two planes: luma, and Cb and Cr
+// interleaved at half the width and height (rounded up), as NV12 and P010 hold them.
 //
-// build.sh compiles this once for each input and output depth (IN_BITS and OUT_BITS, 8 or 10),
-// as a storage image's format is fixed in the shader. A 10-bit sample sits in the top ten bits
-// of 16, as in P010.
+// This is the second of two passes: across.comp has filtered the source's rows across into
+// `mid`, as E' values at the output's columns, and this filters them down to the output's rows,
+// converts colours and writes code values. Each invocation writes a 2x2 block of output chroma
+// samples and the 4x4 block of luma samples that goes with it, for the band of output rows the
+// push constants name: one tap's weight serves four columns, read four floats at a time, and
+// the rows its luma rows (or chroma rows) share are read once.
+//
+// build.sh compiles this for each output depth (OUT_BITS, 8 or 10), as a storage image's format
+// is fixed in the shader, and names the files by input depth too (picture-IN-OUT.spv), as
+// across.comp's are chosen with them. A 10-bit sample sits in the top ten bits of 16, as in
+// P010.
 
-layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
-
-#if IN_BITS == 8
-layout(set = 0, binding = 0, r8ui) uniform readonly uimage2D src_luma;
-layout(set = 0, binding = 1, rg8ui) uniform readonly uimage2D src_chroma;
-const uint IN_SHIFT = 0u;
-#else
-layout(set = 0, binding = 0, r16ui) uniform readonly uimage2D src_luma;
-layout(set = 0, binding = 1, rg16ui) uniform readonly uimage2D src_chroma;
-const uint IN_SHIFT = 6u;
-#endif
+// Workgroups of 4x4 invocations by default; the host may choose another shape when it makes the
+// pipeline (`picture::Tiling`), as the best one differs between GPUs.
+layout(local_size_x_id = 25, local_size_y_id = 26) in;
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 1) in;
 
 #if OUT_BITS == 8
 layout(set = 0, binding = 2, r8ui) uniform writeonly uimage2D dst_luma;
@@ -31,14 +31,29 @@ layout(set = 0, binding = 3, rg16ui) uniform writeonly uimage2D dst_chroma;
 const uint OUT_SHIFT = 6u;
 #endif
 
+// across.comp's results, read two or four floats at a time (each region's rows start on a
+// multiple of four floats, its rows hold a whole number of pairs of output chroma columns).
+layout(std430, set = 0, binding = 4) readonly buffer Mid2 {
+    vec2 mid2[];
+};
+layout(std430, set = 0, binding = 4) readonly buffer Mid4 {
+    vec4 mid4[];
+};
+
 // The pictures' luma sizes (the chroma planes are half as large, rounded up), and where each
 // picture's chroma samples sit, in luma samples right of and below the luma sample with the
-// same index times two (H.273's chroma sample location types: 0 is (0, 0.5)).
+// same index times two (H.273's chroma sample location types: 0 is (0, 0.5)). Then the band:
+// where across.comp's four regions start in `mid` (in floats), the source luma and chroma rows
+// it filtered (the first and how many), and the output chroma rows to write here.
 layout(push_constant) uniform Sizes {
     uvec2 src;
     uvec2 dst;
     vec2 src_siting;
     vec2 dst_siting;
+    uvec4 regions;
+    uvec2 luma_rows;
+    uvec2 chroma_rows;
+    uvec2 blocks;
 } sizes;
 
 // Whether samples use the full range rather than the narrow one (H.273's
@@ -87,23 +102,8 @@ const int MAX_TAPS = 65;
 // Code values as BT.709 and BT.2100 quantise them, for n bits: narrow-range luma from 16 to
 // 235 and chroma from 16 to 240 around 128, each times 2^(n-8); full-range luma from 0 to
 // 2^n - 1 and chroma around 2^(n-1), in steps of 1 / (2^n - 1).
-const float IN_STEP = float(1u << (IN_BITS - 8));
-const float IN_MAX = float((1u << IN_BITS) - 1u);
 const float OUT_STEP = float(1u << (OUT_BITS - 8));
 const float OUT_MAX = float((1u << OUT_BITS) - 1u);
-
-// A luma code value as E'Y, from 0 (black) to 1 (white).
-float luma_in(uint code) {
-    float v = float(code >> IN_SHIFT);
-    return IN_FULL ? v / IN_MAX : (v - 16.0 * IN_STEP) / (219.0 * IN_STEP);
-}
-
-// Chroma code values as E'Cb and E'Cr, from -0.5 to 0.5.
-vec2 chroma_in(uvec2 code) {
-    vec2 v = vec2(code >> IN_SHIFT);
-    return IN_FULL ? (v - float(1u << (IN_BITS - 1))) / IN_MAX
-                   : (v - 128.0 * IN_STEP) / (224.0 * IN_STEP);
-}
 
 // E'Y as the nearest output code value, within the code range.
 uint luma_out(float e) {
@@ -142,59 +142,121 @@ ivec2 span(float p, float s) {
     return ivec2(first, clamp(last - first + 1, 1, MAX_TAPS));
 }
 
-// The weights of the taps along one axis, and their sum.
-float weights(ivec2 taps, float p, float s, out float w[MAX_TAPS]) {
-    float total = 0.0;
-    for (int i = 0; i < taps.y; i++) {
-        w[i] = kernel((float(taps.x + i) - p) / s);
-        total += w[i];
-    }
-    return total;
+// The weight of tap t for a filter at p stretched s times whose taps are `taps`; taps outside
+// them weigh nothing.
+float weight(int t, ivec2 taps, float p, float s) {
+    return t >= taps.x && t < taps.x + taps.y ? kernel((float(t) - p) / s) : 0.0;
 }
 
-// E'Y at position p of the source's luma plane, in its samples, filtered with the filter
-// stretched s times; samples past an edge repeat the edge.
-float luma_at(vec2 p, vec2 s) {
-    ivec2 tx = span(p.x, s.x);
-    ivec2 ty = span(p.y, s.y);
-    float wx[MAX_TAPS];
-    float wy[MAX_TAPS];
-    float total = weights(tx, p.x, s.x, wx) * weights(ty, p.y, s.y, wy);
-    ivec2 last = ivec2(sizes.src) - 1;
-    float sum = 0.0;
-    for (int j = 0; j < ty.y; j++) {
-        int y = clamp(ty.x + j, 0, last.y);
-        float row = 0.0;
-        for (int i = 0; i < tx.y; i++) {
-            int x = clamp(tx.x + i, 0, last.x);
-            row += wx[i] * luma_in(imageLoad(src_luma, ivec2(x, y)).x);
+// Source row y (clamped to the picture's `count` rows) as a row of the band's region that
+// starts at row `rows.x` and has `rows.y` rows.
+uint band_row(int y, int count, uvec2 rows) {
+    int row = clamp(y, 0, count - 1) - int(rows.x);
+    return uint(clamp(row, 0, int(rows.y) - 1));
+}
+
+// The taps filters at p0 to p_last, in order, stretched s times, read between them: the first,
+// and one past the last.
+ivec2 window(float p0, float p_last, float s) {
+    ivec2 first = span(p0, s);
+    ivec2 last = span(p_last, s);
+    return ivec2(first.x, max(first.x + first.y, last.x + last.y));
+}
+
+// Pairs of output chroma columns: a row of a region holds a whole number of them.
+uint pairs() {
+    return (sizes.dst.x + 3u) / 4u;
+}
+
+// E'Y down at rows p[0] to p[3] of the source's luma plane, filtered with the filter stretched
+// s times, at the output luma columns 4c to 4c + 3, from across.comp's luma at luma columns.
+void luma_down(vec4 p, float s, uint c, out vec4 y[4]) {
+    ivec2 t[4] = ivec2[4](span(p.x, s), span(p.y, s), span(p.z, s), span(p.w, s));
+    ivec2 taps = window(p.x, p.w, s);
+    vec4 sum[4] = vec4[4](vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0));
+    vec4 total = vec4(0.0);
+    for (int j = taps.x; j < taps.y; j++) {
+        vec4 w = vec4(weight(j, t[0], p.x, s), weight(j, t[1], p.y, s), weight(j, t[2], p.z, s),
+                      weight(j, t[3], p.w, s));
+        uint row = band_row(j, int(sizes.src.y), sizes.luma_rows);
+        vec4 v = mid4[(sizes.regions.x + row * 4u * pairs()) / 4u + c];
+        [[unroll]] for (uint k = 0u; k < 4u; k++) {
+            sum[k] += w[k] * v;
         }
-        sum += wy[j] * row;
+        total += w;
     }
-    return sum / total;
+    [[unroll]] for (uint k = 0u; k < 4u; k++) {
+        y[k] = sum[k] / total[k];
+    }
 }
 
-// E'Cb and E'Cr at position q of the source's chroma plane, as luma_at.
-vec2 chroma_at(vec2 q, vec2 s) {
-    ivec2 tx = span(q.x, s.x);
-    ivec2 ty = span(q.y, s.y);
-    float wx[MAX_TAPS];
-    float wy[MAX_TAPS];
-    float total = weights(tx, q.x, s.x, wx) * weights(ty, q.y, s.y, wy);
-    ivec2 last = ivec2((sizes.src + 1u) / 2u) - 1;
-    vec2 sum = vec2(0.0);
-    for (int j = 0; j < ty.y; j++) {
-        int y = clamp(ty.x + j, 0, last.y);
-        vec2 row = vec2(0.0);
-        for (int i = 0; i < tx.y; i++) {
-            int x = clamp(tx.x + i, 0, last.x);
-            row += wx[i] * chroma_in(imageLoad(src_chroma, ivec2(x, y)).xy);
+// E'Cb and E'Cr down at rows q[0] to q[3] of the source's chroma plane at the output luma
+// columns 4c to 4c + 3 (Cb, Cr of the first two, then of the last two), from across.comp's
+// chroma at luma columns.
+void chroma_down_at_luma(vec4 q, float s, uint c, out vec4 cl[4][2]) {
+    ivec2 t[4] = ivec2[4](span(q.x, s), span(q.y, s), span(q.z, s), span(q.w, s));
+    ivec2 taps = window(q.x, q.w, s);
+    vec4 a[4] = vec4[4](vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0));
+    vec4 b[4] = vec4[4](vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0));
+    vec4 total = vec4(0.0);
+    for (int j = taps.x; j < taps.y; j++) {
+        vec4 w = vec4(weight(j, t[0], q.x, s), weight(j, t[1], q.y, s), weight(j, t[2], q.z, s),
+                      weight(j, t[3], q.w, s));
+        uint row = band_row(j, int((sizes.src.y + 1u) / 2u), sizes.chroma_rows);
+        uint at = (sizes.regions.y + row * 8u * pairs()) / 4u + 2u * c;
+        vec4 va = mid4[at];
+        vec4 vb = mid4[at + 1u];
+        [[unroll]] for (uint k = 0u; k < 4u; k++) {
+            a[k] += w[k] * va;
+            b[k] += w[k] * vb;
         }
-        sum += wy[j] * row;
+        total += w;
     }
-    return sum / total;
+    [[unroll]] for (uint k = 0u; k < 4u; k++) {
+        cl[k][0] = a[k] / total[k];
+        cl[k][1] = b[k] / total[k];
+    }
 }
 
+// E'Cb and E'Cr down at rows q[0] and q[1] of the source's chroma plane at output chroma
+// columns 2c and 2c + 1, from across.comp's chroma at chroma columns.
+void chroma_down(vec2 q, float s, uint c, out vec4 cc[2]) {
+    ivec2 t0 = span(q.x, s);
+    ivec2 t1 = span(q.y, s);
+    ivec2 taps = window(q.x, q.y, s);
+    vec4 sum0 = vec4(0.0), sum1 = vec4(0.0);
+    vec2 total = vec2(0.0);
+    for (int j = taps.x; j < taps.y; j++) {
+        vec2 w = vec2(weight(j, t0, q.x, s), weight(j, t1, q.y, s));
+        uint row = band_row(j, int((sizes.src.y + 1u) / 2u), sizes.chroma_rows);
+        vec4 v = mid4[(sizes.regions.z + row * 4u * pairs()) / 4u + c];
+        sum0 += w.x * v;
+        sum1 += w.y * v;
+        total += w;
+    }
+    cc[0] = sum0 / total.x;
+    cc[1] = sum1 / total.y;
+}
+
+// E'Y down at rows p[0] and p[1] of the source's luma plane at output chroma columns 2c and
+// 2c + 1, from across.comp's luma at chroma columns.
+void luma_down_at_chroma(vec2 p, float s, uint c, out vec2 lc[2]) {
+    ivec2 t0 = span(p.x, s);
+    ivec2 t1 = span(p.y, s);
+    ivec2 taps = window(p.x, p.y, s);
+    vec2 sum0 = vec2(0.0), sum1 = vec2(0.0);
+    vec2 total = vec2(0.0);
+    for (int j = taps.x; j < taps.y; j++) {
+        vec2 w = vec2(weight(j, t0, p.x, s), weight(j, t1, p.y, s));
+        uint row = band_row(j, int(sizes.src.y), sizes.luma_rows);
+        vec2 v = mid2[(sizes.regions.w + row * 2u * pairs()) / 2u + c];
+        sum0 += w.x * v;
+        sum1 += w.y * v;
+        total += w;
+    }
+    lc[0] = sum0 / total.x;
+    lc[1] = sum1 / total.y;
+}
 
 // Y'CbCr (E'Y, E'Cb, E'Cr) as R'G'B' with the matrix coefficients kr and kb.
 vec3 to_rgb(float y, vec2 c, float kr, float kb) {
@@ -299,11 +361,15 @@ vec3 convert(float y, vec2 c) {
 }
 
 void main() {
-    uvec2 block = gl_GlobalInvocationID.xy;
-    uvec2 chroma_size = (sizes.dst + 1u) / 2u;
-    if (any(greaterThanEqual(block, chroma_size))) {
+    uint c = gl_GlobalInvocationID.x;
+    // The first of the invocation's two output chroma rows, within the band.
+    uint first = gl_GlobalInvocationID.y * 2u;
+    if (c >= pairs() || first >= sizes.blocks.y) {
         return;
     }
+    uint block = sizes.blocks.x + first;
+    // How many of its chroma rows are the band's.
+    uint blocks = min(sizes.blocks.y - first, 2u);
     // Source samples per output sample, and how far the filter stretches: by that ratio when
     // shrinking, so every source sample counts, not at all when enlarging.
     vec2 ratio = vec2(sizes.src) / vec2(sizes.dst);
@@ -312,25 +378,54 @@ void main() {
     // are half as far apart), and chroma needs luma at chroma's bandwidth (the output's chroma
     // samples are twice as far apart as its luma samples).
     vec2 chroma_stretch = max(ratio * 0.5, vec2(1.0));
-    for (uint dy = 0u; dy < 2u; dy++) {
-        for (uint dx = 0u; dx < 2u; dx++) {
-            uvec2 o = block * 2u + uvec2(dx, dy);
-            if (all(lessThan(o, sizes.dst))) {
-                vec2 p = (vec2(o) + 0.5) * ratio - 0.5;
-                float y = luma_at(p, stretch);
-                if (COLOUR != 0u) {
-                    y = convert(y, chroma_at((p - sizes.src_siting) / 2.0, chroma_stretch)).x;
-                }
-                imageStore(dst_luma, ivec2(o), uvec4(luma_out(y)));
+    vec4 p = (vec4(float(block * 2u)) + vec4(0.5, 1.5, 2.5, 3.5)) * ratio.y - 0.5;
+    vec4 y[4];
+    luma_down(p, stretch.y, c, y);
+    vec4 cl[4][2];
+    if (COLOUR != 0u) {
+        chroma_down_at_luma((p - sizes.src_siting.y) / 2.0, chroma_stretch.y, c, cl);
+    }
+    [[unroll]] for (uint dy = 0u; dy < 4u; dy++) {
+        uint oy = block * 2u + dy;
+        if (dy >= blocks * 2u || oy >= sizes.dst.y) {
+            continue;
+        }
+        [[unroll]] for (uint dx = 0u; dx < 4u; dx++) {
+            uint ox = c * 4u + dx;
+            if (ox >= sizes.dst.x) {
+                continue;
             }
+            float e = y[dy][dx];
+            if (COLOUR != 0u) {
+                vec4 pair = cl[dy][dx / 2u];
+                e = convert(e, dx % 2u == 0u ? pair.xy : pair.zw).x;
+            }
+            imageStore(dst_luma, ivec2(ox, oy), uvec4(luma_out(e)));
         }
     }
-    // The output chroma sample's place in source luma samples, then in source chroma samples.
-    vec2 at = (vec2(block * 2u) + sizes.dst_siting + 0.5) * ratio - 0.5;
-    vec2 q = (at - sizes.src_siting) / 2.0;
-    vec2 c = chroma_at(q, stretch);
+    // The output chroma samples' place in source luma rows, then in source chroma rows.
+    vec2 at = (vec2(float(block * 2u)) + vec2(0.0, 2.0) + sizes.dst_siting.y + 0.5) * ratio.y - 0.5;
+    vec4 cc[2];
+    chroma_down((at - sizes.src_siting.y) / 2.0, stretch.y, c, cc);
+    vec2 lc[2];
     if (COLOUR != 0u) {
-        c = convert(luma_at(at, max(ratio * 2.0, vec2(1.0))), c).yz;
+        luma_down_at_chroma(at, max(ratio.y * 2.0, 1.0), c, lc);
     }
-    imageStore(dst_chroma, ivec2(block), uvec4(chroma_out(c), 0u, 0u));
+    uint chroma_width = (sizes.dst.x + 1u) / 2u;
+    [[unroll]] for (uint dy = 0u; dy < 2u; dy++) {
+        if (dy >= blocks) {
+            continue;
+        }
+        [[unroll]] for (uint dx = 0u; dx < 2u; dx++) {
+            uint ox = c * 2u + dx;
+            if (ox >= chroma_width) {
+                continue;
+            }
+            vec2 e = dx == 0u ? cc[dy].xy : cc[dy].zw;
+            if (COLOUR != 0u) {
+                e = convert(lc[dy][dx], e).yz;
+            }
+            imageStore(dst_chroma, ivec2(ox, block + dy), uvec4(chroma_out(e), 0u, 0u));
+        }
+    }
 }

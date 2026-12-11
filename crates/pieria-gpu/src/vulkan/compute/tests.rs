@@ -406,9 +406,12 @@ fn unmade(settings: &Settings) -> super::Pipeline {
     super::Pipeline {
         made: Vec::new(),
         layout: ash::vk::PipelineLayout::null(),
+        across: ash::vk::Pipeline::null(),
         pipeline: ash::vk::Pipeline::null(),
         set: ash::vk::DescriptorSet::null(),
         planes: [super::Plane::default(); 4],
+        mid: ash::vk::Buffer::null(),
+        tiling: crate::picture::Tiling::Square,
         plan: settings.plan(&Limits::default()).unwrap(),
     }
 }

@@ -17,7 +17,7 @@ use crate::decode::{DecodeError, Frame};
 use crate::names;
 use crate::picture::burn::Bitmap;
 use crate::picture::burn::Coding;
-use crate::picture::{Layout, Settings};
+use crate::picture::{Layout, Settings, Tiling};
 use crate::vulkan::encoder::memory::memory_type;
 use crate::vulkan::{MAX_QUEUE_FAMILIES, Vulkan, two_calls};
 
@@ -138,7 +138,8 @@ impl<'v> Processor<'v> {
                 .get_physical_device_memory_properties(physical.handle)
         };
         let (input, output) = (plan.input, plan.output);
-        let pipeline = match Pipeline::new(&device, &memory, plan) {
+        let tiling = Tiling::for_vendor(physical.properties.vendor_id);
+        let pipeline = match Pipeline::new(&device, &memory, plan, tiling) {
             Ok(pipeline) => pipeline,
             Err(e) => {
                 // SAFETY: nothing else was created from the device.

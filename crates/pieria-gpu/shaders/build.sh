@@ -19,6 +19,9 @@ SPIRV_VAL=${SPIRV_VAL:-spirv-val}
     { echo "build.sh: needs spirv-val from SPIRV-Tools v2026.5" >&2; exit 1; }
 
 for in_bits in 8 10; do
+    out=across-$in_bits.spv
+    "$GLSLANG" -V --target-env vulkan1.3 -g0 -O --quiet -DIN_BITS=$in_bits -o "$out" across.comp
+    "$SPIRV_VAL" --target-env vulkan1.3 "$out"
     for out_bits in 8 10; do
         out=picture-$in_bits-$out_bits.spv
         "$GLSLANG" -V --target-env vulkan1.3 -g0 -O --quiet \

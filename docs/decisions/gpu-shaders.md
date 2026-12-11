@@ -22,12 +22,49 @@ added to Pieria's build: no shader compiler, no build script, no new crate.
   - Flags: `-V --target-env vulkan1.3 -g0 -O`: SPIR-V 1.6 for Vulkan 1.3, which every device
     the decoders use already offers; no debug information, so no names or paths of the machine
     that built them; glslang's optimiser on. `spirv-val --target-env vulkan1.3` checks each.
-- **One picture shader:** `picture.comp` turns a 4:2:0 picture into another, each invocation
-  writing a 2x2 block of luma samples and the chroma pair beside it, in workgroups of 8x8. A
-  storage image's format is fixed in the shader, so `build.sh` compiles it once for each input
-  and output depth (`picture-8-8.spv` to `picture-10-10.spv`). What changes with the pictures
-  is given at run time: the full or narrow range as specialization constants, fixed when the
-  pipeline is made, and the sizes as push constants.
+- **The picture shader, in two passes:** `across.comp` filters the input's rows across into an
+  intermediate buffer of E' values at the output's columns, and `picture.comp` filters those
+  down to the output's rows, converts colours and writes code values. The filters are separable
+  (a tap's weight is its weight across times its weight down), so an output sample costs a row's
+  taps plus a column's rather than their product, and a row filtered across serves every output
+  row that reads it. `build.sh` compiles `across.comp` for each input depth (`across-8.spv`,
+  `across-10.spv`) and `picture.comp` for each output depth, a storage image's format being
+  fixed in the shader; the latter's files are named by both depths (`picture-8-8.spv` to
+  `picture-10-10.spv`), the input's not changing them. What changes with the pictures is given
+  at run time: ranges, filter and colours as specialization constants, fixed when the pipelines
+  are made, and the sizes and the band of rows as push constants.
+  - **First pass:** each invocation takes one output chroma column and the two luma columns
+    beside it for four source rows, so each tap's weights are worked out once for four rows and
+    the samples its filters share are read once. It reads the input's planes through a sampler,
+    each read a gather of the 2x2 samples around the corner between two columns and two rows;
+    the sampler clamps to the edge, which repeats edge samples as the filters want.
+  - **Second pass:** each invocation writes a 2x2 block of output chroma samples and the 4x4
+    luma samples that go with them: one tap's weight serves four columns, read four floats at a
+    time, and the rows its output rows share are read once.
+  - **The intermediate:** four regions of 32-bit floats: luma at the output's luma columns and
+    chroma at its chroma columns, and, when colours change, chroma at its luma columns and luma
+    at its chroma columns. Each region's rows start on a multiple of four floats and hold a whole
+    number of pairs of chroma columns. A picture whose regions would pass 32 MiB is done in
+    bands of output rows, each band's first pass filtering only the source rows its rows read
+    (worked out in 64-bit floats, plus two rows at each end for the shader's 32-bit rounding,
+    and the shader clamps every row it reads to the band), so 4K to 1080p with tone mapping
+    takes two bands and a 1080p picture one. The buffer never passes 128 MiB, the
+    `maxStorageBufferRange` every device offers, and counts against `Limits::max_allocation`.
+  - **Workgroups:** `across.comp`'s are 64 invocations across. `picture.comp`'s shape is a
+    pair of specialization constants chosen per device's vendor (`picture::Tiling`): 4x4
+    invocations (8x8 chroma samples) by default, and 16x1 (32x2 chroma samples) on Intel's and
+    AMD's GPUs, where 16 invocations reading the same rows of the intermediate, 256 bytes in a
+    row, made the second pass up to twice as fast on the Intel GPU measured and the whole
+    shader 10 to 17 % faster on the AMD one; on the NVIDIA one both shapes took the same time
+    (docs/observations/gpu-shaders.md).
+  - **32-bit floats throughout:** half floats would halve the intermediate, but they round E'
+    near white by up to 2^-11, about 0.4 of a 10-bit code value and more after the bicubic
+    filter's negative lobes, past the one code value the scaling tests allow; and tone mapping
+    magnifies errors in colours gamut mapping leaves near zero in linear light, where 1e-5
+    already moves a component by two code values. The tone curve is likewise worked out per
+    sample rather than read from a table: it took under a third of the second pass's time when
+    tone mapping (measured, 1080p unscaled), and a table's interpolation error would land in the
+    same steep places.
 - **Scaling:** a picture may change size freely, down to an eighth of its width and height
   (`MAX_SHRINK`, so the filter's taps stay at most 33 along each axis). Sample positions are
   the centres of samples: output luma sample x sits at (x + 0.5) * in / out - 0.5 input
@@ -99,14 +136,14 @@ added to Pieria's build: no shader compiler, no build script, no new crate.
   reference white itself comes out at about 159 cd/m2 (8-bit code 214). With a white of
   100 cd/m2 the knee falls to about 28 cd/m2 and everything below it is twice as bright
   relative to SDR's full signal.
-- **Planes as images of their own:** the shader reads and writes four storage images, the
-  input's luma and chroma planes and the output's, as 8-bit or 16-bit unsigned integers with
-  one or two components (`R8_UINT`, `R8G8_UINT`, `R16_UINT`, `R16G16_UINT`). A picture is
-  copied into the input planes, whether from a buffer the host filled or from a decoder's
-  picture (each plane of NV12 and P010 copies to these formats), and the output planes are
-  copied out. Devices must offer Vulkan 1.3, synchronization2,
-  `shaderStorageImageExtendedFormats`, and those formats as storage images that copy both
-  ways; others are passed over with the reason.
+- **Planes as images of their own:** the shader reads the input's luma and chroma planes as
+  sampled images and writes the output's as storage images, each 8-bit or 16-bit unsigned
+  integers with one or two components (`R8_UINT`, `R8G8_UINT`, `R16_UINT`, `R16G16_UINT`). A
+  picture is copied into the input planes, whether from a buffer the host filled or from a
+  decoder's picture (each plane of NV12 and P010 copies to these formats), and the output planes
+  are copied out. Devices must offer Vulkan 1.3, synchronization2,
+  `shaderStorageImageExtendedFormats`, and those formats as storage and sampled images that copy
+  both ways; others are passed over with the reason.
 - **Code values:** samples are read as BT.709's and BT.2100's quantisation defines them, narrow
   range (luma 16 to 235 and chroma 16 to 240 around 128, times 2^(n-8)) or full range (0 to
   2^n - 1, chroma around 2^(n-1)), turned into E'Y, E'Cb and E'Cr, and written back as the
@@ -153,8 +190,9 @@ added to Pieria's build: no shader compiler, no build script, no new crate.
   leaves with a component at or near zero in linear light, where BT.1886's 1 / 2.4 power is
   infinitely steep, so a rounding error of 1e-5 there moves the encoded component by about two
   code values. The tests allow one sample in 10,000 to be off by up to 16.
-- **Shader time:** where the queue writes timestamps, the time between timestamps before and
-  after the dispatch is added up and reported, as the GPU's time for the shader.
+- **Shader time:** where the queue writes timestamps, the time between timestamps before the
+  first dispatch and after the last (both passes of every band, and the burn-in composite) is
+  added up and reported, as the GPU's time for the shader.
 
 Why: The owner chose offline GLSL on 2026-12-10 over compiling at build time (naga as a
 build-dependency lacks specialization constants and has weaker subgroup support in its SPIR-V)
@@ -168,4 +206,14 @@ offers for them, where using a decoder's images as storage images would depend o
 listing storage use for its video formats. Integer formats let the shader read and write code
 values exactly, with rounding under its own control.
 
-Date: 2026-12-10
+The first version did all of it in one pass, each output sample summing every tap of its 2-D
+window straight from the input planes, and was too slow on low-power GPUs: 1080p PQ to 720p SDR
+took 33 ms a picture on a low-power Intel integrated GPU (Mesa ANV), so the whole job took twice
+ffmpeg's wall time. Profiled there one change at a time, the time followed the taps: about 0.27
+ns of arithmetic each with no reads at all, plus up to about 0.2 ns for each read of a storage
+image, while the tone curve, the per-tap weight arrays and the workgroup's shape each mattered
+little. Two passes cut the taps, gathers cut the reads in the first pass, and the second pass,
+which was then waiting on its reads of the intermediate, became twice as fast there with
+workgroups shaped along rows. The numbers are in docs/observations/gpu-shaders.md.
+
+Date: 2026-12-11

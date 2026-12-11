@@ -29,6 +29,11 @@ pub(crate) struct Source {
     pub(crate) offset: [u32; 2],
 }
 
+/// A dependency of the buffer barriers `b` alone.
+fn mid<'a>(b: &'a [vk::BufferMemoryBarrier2<'a>]) -> vk::DependencyInfo<'a> {
+    vk::DependencyInfo::default().buffer_memory_barriers(b)
+}
+
 /// The copies between a picture in a buffer (its luma plane at 0, its chroma plane at
 /// [`chroma_offset`]) and the planes `planes`.
 fn buffer_copies(layout: &Layout, planes: &[Plane]) -> Vec<vk::BufferImageCopy> {
@@ -226,16 +231,10 @@ impl Pipeline {
         }
     }
 
-    /// Records running the shader on the input planes, copied in, into the output planes,
-    /// then the composite on them if `burn` gives one (its copies recorded before), with
-    /// timestamps around both if `timestamps` names a pool.
-    pub(crate) fn record_run(
-        &self,
-        device: &ash::Device,
-        commands: vk::CommandBuffer,
-        timestamps: Option<Timestamps>,
-        burn: Option<(&Overlay, &Staged)>,
-    ) {
+    /// The barriers before the first pass: the input planes, copied into in this command
+    /// buffer, to GENERAL for the shader's sampled reads, and the output planes to GENERAL for
+    /// its writes.
+    fn planes_to_run(&self) -> Vec<vk::ImageMemoryBarrier2<'static>> {
         let mut before: Vec<_> = self
             .inputs()
             .iter()
@@ -244,7 +243,7 @@ impl Pipeline {
                     p.image,
                     (ImageLayout::TRANSFER_DST_OPTIMAL, ImageLayout::GENERAL),
                     (Stage::COPY, Access::TRANSFER_WRITE),
-                    (Stage::COMPUTE_SHADER, Access::SHADER_STORAGE_READ),
+                    (Stage::COMPUTE_SHADER, Access::SHADER_SAMPLED_READ),
                 )
             })
             .collect();
@@ -256,6 +255,45 @@ impl Pipeline {
                 (Stage::COMPUTE_SHADER, Access::SHADER_STORAGE_WRITE),
             )
         }));
+        before
+    }
+
+    /// A barrier on the intermediate buffer between dispatches: after `src` (the stage is
+    /// always the compute shader's) and before `dst`. Before a first pass it orders the write
+    /// after the last second pass's reads, this picture's or an earlier one's (an execution
+    /// dependency, as nothing read needs making visible); between the passes it makes the
+    /// first pass's writes visible to the second's reads.
+    pub(super) fn mid_barrier(
+        &self,
+        src: Access,
+        dst: Access,
+    ) -> [vk::BufferMemoryBarrier2<'static>; 1] {
+        [vk::BufferMemoryBarrier2::default()
+            .src_stage_mask(Stage::COMPUTE_SHADER)
+            .src_access_mask(src)
+            .dst_stage_mask(Stage::COMPUTE_SHADER)
+            .dst_access_mask(dst)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .buffer(self.mid)
+            .offset(0)
+            .size(vk::WHOLE_SIZE)]
+    }
+
+    /// Records running the shader on the input planes, copied in, into the output planes:
+    /// for each band, the first pass into the intermediate buffer and the second from it. Then
+    /// the composite on them if `burn` gives one (its copies recorded before), with timestamps
+    /// around all of it if `timestamps` names a pool.
+    pub(crate) fn record_run(
+        &self,
+        device: &ash::Device,
+        commands: vk::CommandBuffer,
+        timestamps: Option<Timestamps>,
+        burn: Option<(&Overlay, &Staged)>,
+    ) {
+        let before = self.planes_to_run();
+        let to_write = self.mid_barrier(Access::NONE, Access::SHADER_STORAGE_WRITE);
+        let to_read = self.mid_barrier(Access::SHADER_STORAGE_WRITE, Access::SHADER_STORAGE_READ);
         let after: Vec<_> = self
             .outputs()
             .iter()
@@ -268,26 +306,28 @@ impl Pipeline {
                 )
             })
             .collect();
-        let [x, y] = self.plan.groups;
         // SAFETY: recording on a compute queue. The input planes were copied into in this
         // command buffer (record_upload or a copy from a picture), so they are in
         // TRANSFER_DST_OPTIMAL; the barriers make the copies visible to the shader's reads and
-        // put every plane in GENERAL, the layout the descriptor set names. The pipeline, its
-        // layout and set are this pipeline's; the push constants are the range its layout
-        // declares, written whole. The workgroup counts are at most 1,024 each, within every
-        // device's limit of 65,535. The query pool, if any, holds timestamps at `first` and
-        // `first + 1` on a family with valid timestamp bits (the caller's promise), reset here
-        // before they're written.
+        // put every plane in GENERAL, the layout the descriptor set names. Each first pass's
+        // writes to the intermediate buffer wait for every earlier second pass's reads, and each
+        // second pass's reads for its first pass's writes. Both pipelines, their shared layout
+        // and set are this pipeline's; each band's push constants are the range the layout
+        // declares, written whole. The workgroup counts are at most 1,024 across and 6,144 down
+        // (`picture::MAX_SIDE` rows, four a group), within every device's limit of 65,535. The
+        // query pool, if any, holds timestamps at `first` and `first + 1` on a family with valid
+        // timestamp bits (the caller's promise), reset here before they're written.
         unsafe {
             device.cmd_pipeline_barrier2(
                 commands,
-                &vk::DependencyInfo::default().image_memory_barriers(&before),
+                &vk::DependencyInfo::default()
+                    .buffer_memory_barriers(&to_write)
+                    .image_memory_barriers(&before),
             );
             if let Some(t) = timestamps {
                 device.cmd_reset_query_pool(commands, t.pool, t.first, 2);
                 device.cmd_write_timestamp2(commands, Stage::ALL_COMMANDS, t.pool, t.first);
             }
-            device.cmd_bind_pipeline(commands, vk::PipelineBindPoint::COMPUTE, self.pipeline);
             device.cmd_bind_descriptor_sets(
                 commands,
                 vk::PipelineBindPoint::COMPUTE,
@@ -296,14 +336,21 @@ impl Pipeline {
                 &[self.set],
                 &[],
             );
-            device.cmd_push_constants(
-                commands,
-                self.layout,
-                vk::ShaderStageFlags::COMPUTE,
-                0,
-                &self.plan.push,
-            );
-            device.cmd_dispatch(commands, x, y, 1);
+            for (i, band) in self.plan.passes.bands.iter().enumerate() {
+                if i > 0 {
+                    device.cmd_pipeline_barrier2(commands, &mid(&to_write));
+                }
+                let push = self.plan.band_push(band);
+                let flags = vk::ShaderStageFlags::COMPUTE;
+                device.cmd_push_constants(commands, self.layout, flags, 0, &push);
+                let [x, y] = self.plan.across_groups(band);
+                device.cmd_bind_pipeline(commands, vk::PipelineBindPoint::COMPUTE, self.across);
+                device.cmd_dispatch(commands, x, y, 1);
+                device.cmd_pipeline_barrier2(commands, &mid(&to_read));
+                let [x, y] = self.plan.band_groups(band, self.tiling);
+                device.cmd_bind_pipeline(commands, vk::PipelineBindPoint::COMPUTE, self.pipeline);
+                device.cmd_dispatch(commands, x, y, 1);
+            }
             if let Some((overlay, staged)) = burn {
                 overlay.record_dispatch(device, commands, staged, self.outputs());
             }
