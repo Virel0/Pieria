@@ -32,3 +32,10 @@ dbg_macro = "deny"
 print_stdout = "deny"
 print_stderr = "deny"
 too_many_lines = "deny"
+
+# One code unit and link-time optimization across every crate, for release builds only: the
+# hot loops of a job often span several crates (a reader, a decoder and Pieria's core), and
+# inlining across them made MPEG-2 decoding faster (docs/decisions/release-profile.md).
+[profile.release]
+lto = "fat"
+codegen-units = 1

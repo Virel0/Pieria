@@ -39,8 +39,9 @@ way against.
 
 Fused multiply-add is left out: on aarch64, fusing each product with its sum made 1080i decode
 10 % faster on one thread (and 576i 9 %) without changing a sample, as fusing narrows the error
-the bound allows for, but `simd.md` allows fused multiply-add for Vorbis and Opus only. It can
-return with the owner's agreement. (Measured with the transform as it was first written.)
+the bound allows for, but `simd.md` allows fused multiply-add for Vorbis and Opus only. Decided
+2026-12-10 (owner): it stays out (`release-profile.md`). (Measured with the transform as it was
+first written.)
 
 The tests check it against a double-precision reference: IEEE 1180's procedure (10,000 blocks
 in each of its three ranges and both signs, with a small generator of the test's own rather than
