@@ -5,8 +5,9 @@
 use pieria_gpu::encode::{RateControl, Settings, level, log2_at_least};
 
 use super::error::{EncodeError, unsupported};
+use super::hevc::tools::{self, Tools};
 use crate::ffi::enc::{packed, prediction, rc};
-use crate::ffi::{ATTRIB_NOT_SUPPORTED, entrypoint, profile, rt_format};
+use crate::ffi::{ATTRIB_NOT_SUPPORTED, FOURCC_NV12, FOURCC_P010, entrypoint, profile, rt_format};
 
 /// The codecs Pieria encodes through VA-API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,6 +15,10 @@ use crate::ffi::{ATTRIB_NOT_SUPPORTED, entrypoint, profile, rt_format};
 pub enum Codec {
     /// H.264 High profile, 4:2:0, 8-bit.
     H264,
+    /// H.265 Main profile, 4:2:0, 8-bit, from NV12.
+    Hevc,
+    /// H.265 Main 10 profile, 4:2:0, 10-bit, from P010.
+    Hevc10,
 }
 
 impl Codec {
@@ -21,13 +26,24 @@ impl Codec {
     pub(crate) fn profile(self) -> i32 {
         match self {
             Self::H264 => profile::H264_HIGH,
+            Self::Hevc => profile::HEVC_MAIN,
+            Self::Hevc10 => profile::HEVC_MAIN_10,
         }
     }
 
     /// The `VA_RT_FORMAT_*` of the pictures.
     pub(crate) fn rt_format(self) -> u32 {
         match self {
-            Self::H264 => rt_format::YUV420,
+            Self::H264 | Self::Hevc => rt_format::YUV420,
+            Self::Hevc10 => rt_format::YUV420_10,
+        }
+    }
+
+    /// The image format pictures are uploaded in: NV12, or P010 at 10 bits.
+    pub(crate) fn fourcc(self) -> u32 {
+        match self {
+            Self::H264 | Self::Hevc => FOURCC_NV12,
+            Self::Hevc10 => FOURCC_P010,
         }
     }
 
@@ -35,14 +51,21 @@ impl Codec {
     pub fn name(self) -> &'static str {
         match self {
             Self::H264 => "h264",
+            Self::Hevc | Self::Hevc10 => "h265",
         }
     }
 
-    /// Bytes per sample of the pictures: 1 for NV12.
+    /// Bytes per sample of the pictures: 1 for NV12, 2 for P010.
     pub fn sample_bytes(self) -> u32 {
         match self {
-            Self::H264 => 1,
+            Self::H264 | Self::Hevc => 1,
+            Self::Hevc10 => 2,
         }
+    }
+
+    /// Whether it's H.265.
+    pub(crate) fn is_hevc(self) -> bool {
+        matches!(self, Self::Hevc | Self::Hevc10)
     }
 }
 
@@ -84,6 +107,9 @@ pub(crate) struct Caps {
     pub(crate) quality_range: u32,
     pub(crate) max_width: u32,
     pub(crate) max_height: u32,
+    /// `VAConfigAttribEncHEVCFeatures` and `VAConfigAttribEncHEVCBlockSizes`, for H.265.
+    pub(crate) hevc_features: u32,
+    pub(crate) hevc_block_sizes: u32,
     /// `VAConfigAttribPredictionDirection`: `VA_PREDICTION_DIRECTION_*` bits.
     pub(crate) prediction_direction: u32,
 }
@@ -95,11 +121,12 @@ pub struct Plan {
     pub settings: Settings,
     /// The codec.
     pub codec: Codec,
-    /// The size encoded: the picture rounded up to whole macroblocks; the sequence parameter
-    /// set crops it back to the picture.
+    /// The size encoded: the picture rounded up to whole macroblocks (H.264) or minimum coding
+    /// blocks (H.265); the sequence parameter set crops it back to the picture.
     pub coded_extent: [u32; 2],
-    /// The level the stream declares, as its `level_idc`: the lowest the picture size, frame
-    /// rate and bitrate fit.
+    /// The level the stream declares: H.264's `level_idc` (ten times the level) or H.265's
+    /// `general_level_idc` (thirty times), the lowest the picture size, frame rate and bitrate
+    /// fit.
     pub level_idc: u8,
     /// The peak bitrate for rate control, in bits per second; 0 for constant QP.
     pub max_bitrate: u64,
@@ -113,8 +140,13 @@ pub struct Plan {
     pub headers: Headers,
     /// Whether the driver encodes through its low-power entrypoint (`VAEntrypointEncSliceLP`).
     pub low_power: bool,
+    /// For H.265, whether inter pictures are low-delay B pictures (B slices whose list 1
+    /// repeats list 0) rather than P pictures: where the driver wants both lists filled.
+    pub low_delay_b: bool,
     /// The `VA_RC_*` mode asked of the driver.
     pub(crate) rate_control: u32,
+    /// For H.265, the block sizes and tools the stream is coded with.
+    pub(crate) tools: Tools,
 }
 
 /// The most bytes an H.264 macroblock takes at 8 bits, with room for slice headers (as the
@@ -139,15 +171,29 @@ pub(crate) fn plan(
     check_settings(settings)?;
     let answered = |v: u32| (v != ATTRIB_NOT_SUPPORTED).then_some(v);
     if answered(caps.rt_formats).is_some_and(|f| f & codec.rt_format() == 0) {
-        return Err(unsupported("the driver doesn't encode 4:2:0 pictures"));
+        return Err(unsupported(
+            "the driver doesn't encode 4:2:0 pictures at this bit depth",
+        ));
     }
-    let coded_extent = coded_extent(settings, caps)?;
+    let tools = if codec.is_hevc() {
+        let controlled = !matches!(settings.rate_control, RateControl::ConstantQp(_));
+        tools::choose(caps.hevc_features, caps.hevc_block_sizes, controlled)?
+    } else {
+        Tools::default()
+    };
+    // H.264 codes whole macroblocks, H.265 whole minimum coding blocks.
+    let unit = if codec.is_hevc() {
+        1 << tools.log2_min_cb
+    } else {
+        16
+    };
+    let coded_extent = coded_extent(settings, caps, unit)?;
     if answered(caps.max_ref_frames).is_some_and(|refs| refs & 0xffff == 0) {
         return Err(unsupported(
             "the driver can't keep a reference picture for P pictures",
         ));
     }
-    check_prediction(caps.prediction_direction)?;
+    let low_delay_b = check_prediction(caps.prediction_direction, codec)?;
     let (rate_control, max_bitrate) = rate_control(settings, caps)?;
     let quality_levels = answered(caps.quality_range).unwrap_or(0).max(1);
     if settings.quality_level > quality_levels {
@@ -156,26 +202,39 @@ pub(crate) fn plan(
             settings.quality_level
         )));
     }
-    let level = level(coded_extent, settings.frame_rate, max_bitrate, u32::MAX).map_err(|_| {
-        unsupported("no H.264 level takes this picture size, frame rate and bitrate")
-    })?;
-    let macroblocks = u64::from(coded_extent[0] / 16) * u64::from(coded_extent[1] / 16);
-    let coded_capacity = u32::try_from(macroblocks * MAX_MACROBLOCK_BYTES + PICTURE_HEADROOM)
+    let level_idc = if codec.is_hevc() {
+        tools::level(coded_extent, settings.frame_rate, max_bitrate)?
+    } else {
+        level(coded_extent, settings.frame_rate, max_bitrate, u32::MAX)
+            .map_err(|_| {
+                unsupported("no H.264 level takes this picture size, frame rate and bitrate")
+            })?
+            .idc
+    };
+    // Each 16x16 block's worst case grows with the samples' bits: 10 for Main 10.
+    let blocks = u64::from(coded_extent[0].div_ceil(16)) * u64::from(coded_extent[1].div_ceil(16));
+    let bits = 8 + 2 * u64::from(codec.sample_bytes() - 1);
+    let coded_capacity = u32::try_from(blocks * MAX_MACROBLOCK_BYTES * bits / 8 + PICTURE_HEADROOM)
         .map_err(|_| unsupported("a picture too large for one coded buffer"))?;
     let packed = answered(caps.packed_headers).unwrap_or(packed::NONE);
     let headers = headers(packed, rate_control, driver_headers);
+    if codec.is_hevc() {
+        check_hevc_headers(headers, rate_control)?;
+    }
     Ok(Plan {
         settings: *settings,
         codec,
         coded_extent,
-        level_idc: level.idc,
+        level_idc,
         max_bitrate,
         log2_max_frame_num: log2_at_least(u64::from(settings.gop)),
         log2_max_poc_lsb: log2_at_least(2 * u64::from(settings.gop)),
         coded_capacity,
         headers,
         low_power: caps.entrypoint == entrypoint::ENC_SLICE_LP,
+        low_delay_b,
         rate_control,
+        tools,
     })
 }
 
@@ -196,11 +255,12 @@ impl Plan {
     }
 }
 
-/// The picture rounded up to whole macroblocks, if the driver encodes pictures that large.
-fn coded_extent(settings: &Settings, caps: &Caps) -> Result<[u32; 2], EncodeError> {
+/// The picture rounded up to whole units of `unit` samples, if the driver encodes pictures
+/// that large.
+fn coded_extent(settings: &Settings, caps: &Caps, unit: u32) -> Result<[u32; 2], EncodeError> {
     let coded = [
-        settings.width.next_multiple_of(16),
-        settings.height.next_multiple_of(16),
+        settings.width.next_multiple_of(unit),
+        settings.height.next_multiple_of(unit),
     ];
     let past = |size: u32, max: u32| max != ATTRIB_NOT_SUPPORTED && size > max;
     if past(coded[0], caps.max_width) || past(coded[1], caps.max_height) {
@@ -240,25 +300,48 @@ fn headers(packed: u32, rate_control: u32, driver_headers: bool) -> Headers {
     }
 }
 
-/// Refuses a driver whose `VAConfigAttribPredictionDirection` answer rules out P pictures that
-/// refer to the picture before in list 0 alone: one that can't predict from earlier pictures,
-/// or one that wants list 1 filled too (`VA_PREDICTION_DIRECTION_BI_NOT_EMPTY`). No answer
-/// leaves every direction open.
-fn check_prediction(direction: u32) -> Result<(), EncodeError> {
-    if direction == ATTRIB_NOT_SUPPORTED {
-        return Ok(());
-    }
-    if direction & prediction::BI_NOT_EMPTY != 0 {
+/// Refuses H.265 anywhere Pieria's own slice headers can't be used. libva's H.265 sequence
+/// parameters carry neither the SPS's picture order count length nor its reference picture
+/// sets, so slice headers a driver wrote couldn't be trusted to match Pieria's SPS. And under
+/// rate control the driver picks each picture's QP, which a slice header written ahead of time
+/// can't carry, while libva has no way for a driver to say it rewrites one.
+fn check_hevc_headers(headers: Headers, rate_control: u32) -> Result<(), EncodeError> {
+    if rate_control != rc::CQP {
         return Err(unsupported(
-            "the driver wants both reference lists filled, and Pieria's P pictures use one",
+            "H.265 rate control would need the driver to rewrite Pieria's slice headers, \
+             which libva can't promise: use a constant QP",
         ));
+    }
+    if headers != Headers::Pieria {
+        return Err(unsupported(
+            "H.265 needs a driver that takes packed sequence, picture and slice headers",
+        ));
+    }
+    Ok(())
+}
+
+/// Reads a driver's `VAConfigAttribPredictionDirection` answer: whether inter pictures must be
+/// low-delay B pictures, or why the driver can't take pictures that refer to the one before.
+/// A driver that can't predict from earlier pictures is refused. One that wants list 1 filled
+/// too (`VA_PREDICTION_DIRECTION_BI_NOT_EMPTY`) gets H.265 B slices whose list 1 repeats list 0
+/// (H.265 8.3.4 builds list 1 from the same set); for H.264 it is refused. No answer leaves
+/// every direction open, and P pictures are sent.
+fn check_prediction(direction: u32, codec: Codec) -> Result<bool, EncodeError> {
+    if direction == ATTRIB_NOT_SUPPORTED {
+        return Ok(false);
     }
     if direction & prediction::PREVIOUS == 0 {
         return Err(unsupported(
             "the driver doesn't predict from an earlier picture",
         ));
     }
-    Ok(())
+    let both = direction & prediction::BI_NOT_EMPTY != 0;
+    if both && !codec.is_hevc() {
+        return Err(unsupported(
+            "the driver wants both reference lists filled, and Pieria's P pictures use one",
+        ));
+    }
+    Ok(both)
 }
 
 /// Refuses settings no encoder could take.
@@ -283,7 +366,7 @@ fn check_settings(s: &Settings) -> Result<(), EncodeError> {
     }
     match s.rate_control {
         RateControl::ConstantQp(qp) if qp > 51 => {
-            Err(EncodeError::Invalid("H.264's QP runs from 0 to 51"))
+            Err(EncodeError::Invalid("the QP runs from 0 to 51"))
         }
         RateControl::Cbr(0) | RateControl::Vbr(0) => {
             Err(EncodeError::Invalid("the bitrate must be more than zero"))

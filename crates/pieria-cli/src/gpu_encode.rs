@@ -1,11 +1,13 @@
-//! `pieria gpu-encode IN OUT --width W --height H --fps N/D --codec h264 [--qp N | --bitrate B
-//! [--rate-control cbr|vbr]] [--quality-level L] [--device N] [--gop N] [--pixel-format
-//! nv12|yuv420p] [--api vulkan|vaapi]`: encodes raw pictures to H.264 on a GPU through Vulkan
-//! Video, or through VA-API with `--api vaapi`, a segment of `--gop` pictures at a time, each
-//! starting with an IDR picture, and prints a summary as one line of JSON.
+//! `pieria gpu-encode IN OUT --width W --height H --fps N/D --codec h264|h265 [--qp N |
+//! --bitrate B [--rate-control cbr|vbr]] [--quality-level L] [--device N] [--gop N]
+//! [--pixel-format nv12|yuv420p|p010] [--api vulkan|vaapi]`: encodes raw pictures to H.264 on a
+//! GPU through Vulkan Video, or to H.264 or H.265 through VA-API with `--api vaapi`, a segment
+//! of `--gop` pictures at a time, each starting with an IDR picture, and prints a summary as
+//! one line of JSON.
 //!
-//! The input is raw 8-bit 4:2:0 pictures one after another: NV12 (the default) or yuv420p,
-//! which is converted to NV12 on the CPU. The output is an H.264 Annex B byte stream. Without
+//! The input is raw 4:2:0 pictures one after another: 8-bit NV12 (the default) or yuv420p,
+//! which is converted to NV12 on the CPU, or, for H.265 Main 10, 10-bit P010. The output is an
+//! Annex B byte stream. Without
 //! `--qp` or `--bitrate`, every picture is encoded at QP 23; `--bitrate` (bits per second, or
 //! with a `k` or `M` suffix) uses VBR unless `--rate-control cbr` says otherwise. `--gop`
 //! defaults to two seconds of pictures, `--quality-level` to 0 (the driver's default) and the
@@ -41,6 +43,10 @@ pub(crate) struct Options {
     pub(crate) device: Option<usize>,
     pub(crate) yuv420p: bool,
     pub(crate) api: Api,
+    /// Whether `--codec h265` was asked for.
+    pub(crate) h265: bool,
+    /// Whether the pictures are P010, for H.265 Main 10.
+    pub(crate) p010: bool,
 }
 
 /// The interface `--api` names.
@@ -105,7 +111,8 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
     let mut width = None;
     let mut height = None;
     let mut fps = None;
-    let mut codec = false;
+    let mut codec = None;
+    let mut p010 = false;
     let mut qp = None;
     let mut bitrate = None;
     let mut cbr = None;
@@ -121,7 +128,8 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
             "--width" => width = Some(value.parse().ok()?),
             "--height" => height = Some(value.parse().ok()?),
             "--fps" => fps = Some(fraction(value)?),
-            "--codec" if value == "h264" => codec = true,
+            "--codec" if value == "h264" => codec = Some(false),
+            "--codec" if value == "h265" => codec = Some(true),
             "--qp" => qp = Some(value.parse().ok()?),
             "--bitrate" => bitrate = Some(bits_per_second(value)?),
             "--rate-control" if value == "cbr" => cbr = Some(true),
@@ -129,8 +137,9 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
             "--quality-level" => quality_level = value.parse().ok()?,
             "--device" => device = Some(value.parse().ok()?),
             "--gop" => gop = Some(value.parse().ok()?),
-            "--pixel-format" if value == "nv12" => yuv420p = false,
-            "--pixel-format" if value == "yuv420p" => yuv420p = true,
+            "--pixel-format" if value == "nv12" => (yuv420p, p010) = (false, false),
+            "--pixel-format" if value == "yuv420p" => (yuv420p, p010) = (true, false),
+            "--pixel-format" if value == "p010" => (yuv420p, p010) = (false, true),
             "--api" if value == "vulkan" => api = Api::Vulkan,
             "--api" if value == "vaapi" => api = Api::Vaapi,
             _ => return None,
@@ -146,7 +155,11 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
     };
     let [num, den] = frame_rate.map(u64::from);
     let two_seconds = u32::try_from((2 * num).div_ceil(den.max(1))).unwrap_or(u32::MAX);
-    codec.then_some(Options {
+    let h265 = codec?;
+    if p010 && !h265 {
+        return None;
+    }
+    Some(Options {
         input: input.clone(),
         output: output.clone(),
         settings: Settings {
@@ -160,6 +173,8 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
         device,
         yuv420p,
         api,
+        h265,
+        p010,
     })
 }
 
@@ -199,6 +214,12 @@ pub(crate) fn yuv420p_to_nv12(picture: &[u8], width: usize, height: usize, out: 
 fn encode(options: &Options) -> Result<Summary, Failure> {
     if options.api == Api::Vaapi {
         return vaapi::encode(options);
+    }
+    if options.h265 {
+        return Err(Failure::new(
+            4,
+            "Pieria encodes H.265 through VA-API only so far: use --api vaapi",
+        ));
     }
     let started = Instant::now();
     let settings = &options.settings;
@@ -280,7 +301,7 @@ fn run_segments(
     let mut output = Timed::new(BufWriter::new(output));
     let setup = started.elapsed();
     let (width, height) = (settings.width as usize, settings.height as usize);
-    let picture_bytes = width * height * 3 / 2;
+    let picture_bytes = width * height * 3 / 2 * if options.p010 { 2 } else { 1 };
     let mut raw = vec![0u8; picture_bytes];
     let mut reading = Duration::ZERO;
     let mut next = |picture: &mut [u8]| -> io::Result<bool> {

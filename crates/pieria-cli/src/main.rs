@@ -12,7 +12,7 @@
 //! `--to eac3` or `--to ac3` an audio stream as E-AC-3 or AC-3, raw or in MP4 (see [`encode`]),
 //! and `--to mp3` the first audio stream as an MP3 file (see [`mp3`]). `pieria gpu` describes the
 //! machine's GPUs and their video codec operations (see [`gpu`]), with exit statuses of its own,
-//! and `pieria gpu-encode` encodes raw pictures to H.264 on a GPU (see [`gpu_encode`]);
+//! and `pieria gpu-encode` encodes raw pictures to H.264 or H.265 on a GPU (see [`gpu_encode`]);
 //! `pieria gpu-decode` decodes H.264, H.265 or AV1 to raw pictures on one, through Vulkan Video,
 //! VA-API or NVDEC (see [`gpu_decode`]), and `pieria decode` MPEG-2 video on the processor (see
 //! [`decode`]).
@@ -92,9 +92,10 @@ const USAGE: &str = "usage: pieria probe FILE
        pieria remux FILE DIR --audio N --starts NS,NS,... [--from SEGMENT] [--format ts]
                     [--offset-ms MS]
        pieria gpu
-       pieria gpu-encode IN OUT --width W --height H --fps N/D --codec h264
+       pieria gpu-encode IN OUT --width W --height H --fps N/D --codec h264|h265
                          [--qp N | --bitrate B [--rate-control cbr|vbr]] [--quality-level L]
-                         [--device N] [--gop N] [--pixel-format nv12|yuv420p]
+                         [--device N] [--gop N] [--pixel-format nv12|yuv420p|p010]
+                         [--api vulkan|vaapi]
        pieria gpu-decode IN -o OUT [--device N] [--api auto|vulkan|vaapi|nvdec]
        pieria decode IN -o OUT [--threads N]
        pieria nvenc-encode IN OUT --width W --height H --fps N[/D] --codec h264

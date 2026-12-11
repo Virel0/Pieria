@@ -135,6 +135,33 @@ fn refuses_settings_nothing_could_take() {
 }
 
 #[test]
+fn plans_hevc_in_whole_coding_blocks_at_its_bit_depth() {
+    use crate::encode::testing::{hevc, hevc_low_power};
+    let main = hevc(Codec::Hevc, 1916, 1082);
+    assert_eq!(main.coded_extent, [1920, 1088]);
+    assert_eq!(main.level_idc, 120);
+    assert_eq!(main.coded_capacity, 3_329_536, "as H.264's at 8 bits");
+    let main10 = hevc(Codec::Hevc10, 1920, 1080);
+    assert_eq!(main10.coded_extent, [1920, 1080]);
+    // 8,160 blocks of 400 bytes, a quarter more at 10 bits, and 64 KiB.
+    assert_eq!(main10.coded_capacity, 8_160 * 500 + 65_536);
+    let eight_bit_only = Caps {
+        rt_formats: rt_format::YUV420,
+        ..hevc_low_power()
+    };
+    let s = settings(1920, 1080, RateControl::ConstantQp(30));
+    assert!(refusal_in(&s, Codec::Hevc10, &eight_bit_only).contains("bit depth"));
+    assert!(plan(&s, Codec::Hevc, &eight_bit_only, false).is_ok());
+}
+
+fn refusal_in(s: &Settings, codec: Codec, caps: &Caps) -> String {
+    match plan(s, codec, caps, false) {
+        Err(EncodeError::Unsupported(why)) => why,
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+#[test]
 fn refuses_drivers_that_want_both_lists_or_no_earlier_pictures() {
     use crate::ffi::enc::prediction;
     let s = h264(640, 360).settings;
@@ -156,6 +183,30 @@ fn refuses_drivers_that_want_both_lists_or_no_earlier_pictures() {
         ..low_power()
     };
     assert!(refusal(&s, &future).contains("earlier picture"));
+}
+
+#[test]
+fn sends_h265_inter_pictures_as_low_delay_b_where_the_driver_wants_both_lists() {
+    use crate::encode::testing::{hevc_both_lists, hevc_low_power};
+    use crate::ffi::enc::prediction;
+    let s = settings(1280, 720, RateControl::ConstantQp(30));
+    for codec in [Codec::Hevc, Codec::Hevc10] {
+        let both = plan(&s, codec, &hevc_both_lists(), false).unwrap();
+        assert!(both.low_delay_b);
+        for direction in [prediction::PREVIOUS, crate::ffi::ATTRIB_NOT_SUPPORTED] {
+            let one = Caps {
+                prediction_direction: direction,
+                ..hevc_low_power()
+            };
+            assert!(!plan(&s, codec, &one, false).unwrap().low_delay_b);
+        }
+        let future = Caps {
+            prediction_direction: prediction::FUTURE | prediction::BI_NOT_EMPTY,
+            ..hevc_low_power()
+        };
+        assert!(refusal_in(&s, codec, &future).contains("earlier picture"));
+    }
+    assert!(!h264(640, 360).low_delay_b);
 }
 
 #[test]
@@ -182,4 +233,33 @@ fn leaves_slice_headers_to_the_driver_under_rate_control() {
     let cbr = settings(1280, 720, RateControl::Cbr(4_000_000));
     let plan_sets = plan(&cbr, Codec::H264, &sets_only, false).unwrap();
     assert_eq!(plan_sets.headers, Headers::ParameterSets);
+}
+
+#[test]
+fn takes_hevc_only_with_pieria_s_headers_at_constant_qp() {
+    use crate::encode::testing::hevc_low_power;
+    let qp = settings(1280, 720, RateControl::ConstantQp(30));
+    let ok = plan(&qp, Codec::Hevc, &hevc_low_power(), false).unwrap();
+    assert_eq!(ok.headers, Headers::Pieria);
+    // libva's H.265 sequence parameters can't carry the SPS's POC length or reference picture
+    // sets, so a driver writing the slice headers would write them against another SPS.
+    let none = Caps {
+        packed_headers: packed::NONE,
+        ..hevc_low_power()
+    };
+    assert!(refusal_in(&qp, Codec::Hevc, &none).contains("packed"));
+    assert!(matches!(
+        plan(&qp, Codec::Hevc10, &hevc_low_power(), true),
+        Err(EncodeError::Unsupported(_))
+    ));
+    // Under rate control the slice QP is the driver's, and libva has no way to say it rewrites
+    // a packed slice header.
+    let all = Caps {
+        rate_control: rc::CQP | rc::CBR | rc::VBR,
+        ..hevc_low_power()
+    };
+    for rc in [RateControl::Cbr(4_000_000), RateControl::Vbr(4_000_000)] {
+        let why = refusal_in(&settings(1280, 720, rc), Codec::Hevc, &all);
+        assert!(why.contains("rate control"), "{why}");
+    }
 }

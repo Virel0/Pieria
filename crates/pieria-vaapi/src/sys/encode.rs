@@ -13,6 +13,7 @@ use crate::ffi::enc::{
     attrib as enc_attrib, buffer,
 };
 use crate::ffi::enc_h264::{PictureParameter, SequenceParameter, SliceParameter};
+use crate::ffi::enc_hevc;
 use crate::ffi::{self, ConfigAttrib, INVALID_ID, Id, attrib};
 
 mod io;
@@ -62,6 +63,9 @@ trait Plain: Copy {}
 impl Plain for SequenceParameter {}
 impl Plain for PictureParameter {}
 impl Plain for SliceParameter {}
+impl Plain for enc_hevc::SequenceParameter {}
+impl Plain for enc_hevc::PictureParameter {}
+impl Plain for enc_hevc::SliceParameter {}
 impl Plain for PackedHeaderParameter {}
 impl Plain for Misc<MiscRateControl> {}
 impl Plain for Misc<MiscFrameRate> {}
@@ -285,6 +289,9 @@ impl EncodeSession {
             Param::H264Sequence(p) => self.buffer(buffer::SEQUENCE_PARAMETER, &**p, made),
             Param::H264Picture(p) => self.buffer(buffer::PICTURE_PARAMETER, &**p, made),
             Param::H264Slice(p) => self.buffer(buffer::SLICE_PARAMETER, &**p, made),
+            Param::HevcSequence(p) => self.buffer(buffer::SEQUENCE_PARAMETER, &**p, made),
+            Param::HevcPicture(p) => self.buffer(buffer::PICTURE_PARAMETER, &**p, made),
+            Param::HevcSlice(p) => self.buffer(buffer::SLICE_PARAMETER, &**p, made),
             Param::RateControl(p) => self.buffer(buffer::MISC_PARAMETER, p, made),
             Param::FrameRate(p) => self.buffer(buffer::MISC_PARAMETER, p, made),
             Param::Hrd(p) => self.buffer(buffer::MISC_PARAMETER, p, made),
