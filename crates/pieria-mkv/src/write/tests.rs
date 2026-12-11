@@ -938,8 +938,11 @@ fn the_older_language_element_holds_only_an_iso_639_2_code() {
         String::from_utf8(data[at + 4..at + 7].to_vec()).unwrap()
     };
     assert_eq!(older("fra"), "fra");
-    assert_eq!(older("en-US"), "und");
-    assert_eq!(older("en"), "und");
+    assert_eq!(older("en-US"), "eng");
+    assert_eq!(older("en"), "eng");
+    assert_eq!(older("fr"), "fre");
+    assert_eq!(older("zh-Hant"), "chi");
     assert_eq!(older("yue-HK"), "yue");
+    assert_eq!(older("xx"), "und");
     assert_eq!(older("x-private"), "und");
 }

@@ -24,6 +24,7 @@ mod cues;
 mod element;
 mod frames;
 mod head;
+mod languages;
 
 pub use copy::copy;
 

@@ -34,8 +34,10 @@ date. Offline copies are MP4 and take nothing from it. The file is laid out so:
 - A language of three lower-case letters goes in the older ISO 639-2 element alone. Any other
   goes in the BCP 47 element. The older element, which RFC 9559 defines as ISO 639-2 and which
   ffmpeg 9.0 reads alone, gets the tag's first part where that's three letters (`yue` of
-  `yue-HK`), else `und`: a two-letter first part is ISO 639-1, and Pieria has no table mapping
-  it to ISO 639-2, so `en-US` gives `und` there.
+  `yue-HK`), its ISO 639-2/B code where it's a two-letter ISO 639-1 code (`eng` for `en-US`,
+  `chi` for `zh-Hant`), and otherwise `und`. The 184 pairs are the code list of ISO 639-2's
+  registration authority, the Library of Congress; the bibliographic codes (`fre`, `ger`) are
+  the ones Matroska's older element uses.
 - The duration is the one given, as `copy` gives the source's. Otherwise it's where the last
   frame ends: each lasts its block's duration, else its track's default duration, else the gap
   since its track's block before.
@@ -67,6 +69,8 @@ copy took less time and memory than `ffmpeg -c copy -f matroska` on every file t
 
 Decided 2026-12-11, after review: attachments and cues have their sizes from the start, as RFC
 9559 allows an unknown size only for a segment or a cluster; a ReferenceBlock with no known
-block is 0, as RFC 9559 defines it; the older language element holds only ISO 639-2 codes.
+block is 0, as RFC 9559 defines it; the older language element holds only ISO 639-2 codes, a
+two-letter code mapped through the Library of Congress's ISO 639-1 to 639-2/B list, so ffmpeg
+and the players that read through it keep a track's language.
 
 Date: 2026-12-10
