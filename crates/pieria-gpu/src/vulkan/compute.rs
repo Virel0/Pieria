@@ -8,6 +8,7 @@
 //! or 16-bit unsigned integers, one or two components), so the shader reads and writes code
 //! values exactly and any picture, whatever made it, is copied in the same way.
 
+pub(crate) mod burn;
 pub(crate) mod standalone;
 
 use ash::vk;
@@ -390,22 +391,37 @@ impl Pipeline {
     /// `device` is the one it was made on, and no submission using it is pending; it isn't
     /// used again.
     pub(crate) unsafe fn destroy(&mut self, device: &ash::Device) {
-        for made in self.made.drain(..).rev() {
-            // SAFETY: each was created from `device` with no allocator, once, and nothing made
-            // after it (views after images, the pipeline after its layout) is left, as the list
-            // is reversed; the caller promises none is in use. The descriptor set goes with its
-            // pool.
-            unsafe {
-                match made {
-                    Made::Memory(h) => device.free_memory(h, None),
-                    Made::Image(h) => device.destroy_image(h, None),
-                    Made::View(h) => device.destroy_image_view(h, None),
-                    Made::Shader(h) => device.destroy_shader_module(h, None),
-                    Made::SetLayout(h) => device.destroy_descriptor_set_layout(h, None),
-                    Made::Layout(h) => device.destroy_pipeline_layout(h, None),
-                    Made::Pipeline(h) => device.destroy_pipeline(h, None),
-                    Made::Pool(h) => device.destroy_descriptor_pool(h, None),
-                }
+        // SAFETY: as the caller promises.
+        unsafe { destroy_made(device, &mut self.made) };
+    }
+
+    /// Views of the output's luma and chroma planes, as the shader writes them.
+    pub(crate) fn output_views(&self) -> [vk::ImageView; 2] {
+        [self.planes[2].view, self.planes[3].view]
+    }
+}
+
+/// Destroys everything in `made`, last made first.
+///
+/// # Safety
+///
+/// Each was made from `device` with no allocator, and none is in use or used again.
+unsafe fn destroy_made(device: &ash::Device, made: &mut Vec<Made>) {
+    for made in made.drain(..).rev() {
+        // SAFETY: each was created from `device` with no allocator, once, and nothing made
+        // after it (views after images, the pipeline after its layout) is left, as the list
+        // is reversed; the caller promises none is in use. The descriptor set goes with its
+        // pool.
+        unsafe {
+            match made {
+                Made::Memory(h) => device.free_memory(h, None),
+                Made::Image(h) => device.destroy_image(h, None),
+                Made::View(h) => device.destroy_image_view(h, None),
+                Made::Shader(h) => device.destroy_shader_module(h, None),
+                Made::SetLayout(h) => device.destroy_descriptor_set_layout(h, None),
+                Made::Layout(h) => device.destroy_pipeline_layout(h, None),
+                Made::Pipeline(h) => device.destroy_pipeline(h, None),
+                Made::Pool(h) => device.destroy_descriptor_pool(h, None),
             }
         }
     }

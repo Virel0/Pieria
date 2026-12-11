@@ -8,8 +8,12 @@ use pieria_gpu::picture::Process;
 use pieria_gpu::{Av1Decoder, H264Decoder, HevcDecoder};
 use pieria_nvenc::nvdec::Av1Decoder as NvdecAv1Decoder;
 
+use pieria_gpu::picture::burn::Overlays;
+
+use super::burn::{Burner, Script};
 use super::run::{Backend, Stopped};
 use super::{Sink, failure, nvdec, process, vaapi};
+use crate::Failure;
 
 /// A decoder of any codec, each a few kilobytes of state.
 pub(crate) enum Decoder<'a> {
@@ -58,7 +62,7 @@ impl Backend for Decoder<'_> {
     }
 }
 
-impl Decoder<'_> {
+impl<'a> Decoder<'a> {
     /// The interface it decodes through, as the summary names it.
     pub(crate) fn api(&self) -> &'static str {
         match self {
@@ -90,6 +94,22 @@ impl Decoder<'_> {
             )),
         }
     }
+    /// Has Vulkan Video's decoders burn `overlays`' bitmaps into each picture; the others
+    /// refuse.
+    fn set_overlays(&mut self, overlays: Box<dyn Overlays + 'a>) -> Result<(), DecodeError> {
+        match self {
+            Self::H264(d) => d.set_overlays(Some(overlays)),
+            Self::H265(d) => d.set_overlays(Some(overlays)),
+            Self::Av1(d) => d.set_overlays(Some(overlays)),
+            Self::VaH264(_) | Self::VaH265(_) | Self::Nvdec(_) => {
+                return Err(DecodeError::Unsupported(
+                    "only Vulkan Video's decoders burn subtitles in".to_owned(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// The GPU's time in the picture shader so far, where pictures are processed.
     pub(crate) fn shader_time(&self) -> Option<Duration> {
         match self {
@@ -108,6 +128,8 @@ pub(crate) struct Following<'d, 'g> {
     wanted: &'d process::Wanted,
     codec: Codec,
     stream: process::Stream,
+    /// The subtitles to burn in, until the decoder has them.
+    script: Option<&'d Script>,
 }
 
 impl<'d, 'g> Following<'d, 'g> {
@@ -115,12 +137,14 @@ impl<'d, 'g> Following<'d, 'g> {
         decoder: &'d mut Decoder<'g>,
         wanted: &'d process::Wanted,
         codec: Codec,
+        script: Option<&'d Script>,
     ) -> Self {
         Self {
             decoder,
             wanted,
             codec,
             stream: process::Stream::default(),
+            script,
         }
     }
 }
@@ -131,6 +155,19 @@ impl Backend for Following<'_, '_> {
             self.stream.see(self.codec, unit, &Limits::default());
             if let Some(p) = self.stream.process(self.wanted)? {
                 self.decoder.set_process(p).map_err(failure)?;
+                if let Some(script) = self.script.take() {
+                    let frame = self.stream.frame.filter(|&(n, d)| n > 0 && d > 0);
+                    let frame = frame.ok_or_else(|| {
+                        Failure::new(
+                            4,
+                            "--subtitles needs a stream whose headers give its frame rate",
+                        )
+                    })?;
+                    let burner = Burner::new(script.clone(), frame);
+                    self.decoder
+                        .set_overlays(Box::new(burner))
+                        .map_err(failure)?;
+                }
             }
         }
         self.decoder.push(unit, sink)

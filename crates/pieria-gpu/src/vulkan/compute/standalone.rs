@@ -11,10 +11,12 @@ use std::time::Duration;
 use ash::vk;
 use pieria_core::Limits;
 
+use super::burn::Overlay;
 use super::{Pipeline, padded_bytes, unsuitable};
 use crate::decode::{DecodeError, Frame};
 use crate::names;
-use crate::picture::{Layout, Settings};
+use crate::picture::burn::Bitmap;
+use crate::picture::{Layout, Matrix, Settings};
 use crate::vulkan::encoder::memory::memory_type;
 use crate::vulkan::{MAX_QUEUE_FAMILIES, Vulkan, two_calls};
 
@@ -43,6 +45,10 @@ pub(crate) struct Processor<'v> {
     upload: Mapped,
     download: Mapped,
     pipeline: Pipeline,
+    /// The composite after the shader, where bitmaps are burned in.
+    overlay: Option<Overlay>,
+    memory: vk::PhysicalDeviceMemoryProperties,
+    limits: Limits,
     name: String,
     shader_time: Duration,
     pictures: u64,
@@ -108,7 +114,7 @@ pub(crate) fn open<'v>(
             why = "the device has no compute queue".to_owned();
             continue;
         };
-        return Processor::new(vulkan, physical, family, plan);
+        return Processor::new(vulkan, physical, family, plan, *limits);
     }
     Err(DecodeError::Unsupported(why))
 }
@@ -119,6 +125,7 @@ impl<'v> Processor<'v> {
         physical: &crate::vulkan::PhysicalDevice,
         (family, timestamp_bits): (u32, u32),
         plan: crate::picture::Plan,
+        limits: Limits,
     ) -> Result<Self, DecodeError> {
         let device = create_device(vulkan, physical.handle, family)?;
         // SAFETY: a physical device of this instance; the call has no other rule.
@@ -149,6 +156,9 @@ impl<'v> Processor<'v> {
             upload: blank(),
             download: blank(),
             pipeline,
+            overlay: None,
+            memory,
+            limits,
             name: names::text(&physical.properties.device_name),
             shader_time: Duration::ZERO,
             pictures: 0,
@@ -305,6 +315,20 @@ impl<'v> Processor<'v> {
         }
     }
 
+    /// Burns bitmaps into each picture after the shader, their colours turned into Y'CbCr
+    /// with `matrix`, or not with `None`.
+    pub(crate) fn set_burn_in(&mut self, matrix: Option<Matrix>) -> Result<(), DecodeError> {
+        if let Some(mut old) = self.overlay.take() {
+            // SAFETY: this device's; every submission was waited for, so none is pending.
+            unsafe { old.destroy(&self.device) };
+        }
+        if let Some(matrix) = matrix {
+            let overlay = Overlay::new(&self.device, &self.pipeline, matrix, 1, &self.limits)?;
+            self.overlay = Some(overlay);
+        }
+        Ok(())
+    }
+
     /// Runs the shader on `data`, a picture of the settings' input layout, and hands the
     /// result to `sink` with `order`. A picture of another size is refused, and the processor
     /// goes on; after any other failure but handing the result on, it refuses further work.
@@ -312,6 +336,18 @@ impl<'v> Processor<'v> {
         &mut self,
         data: &[u8],
         order: i32,
+        sink: &mut dyn FnMut(&Frame<'_>) -> std::io::Result<()>,
+    ) -> Result<(), DecodeError> {
+        self.process_with(data, order, &[], sink)
+    }
+
+    /// As [`Processor::process`], burning `bitmaps` in where [`Processor::set_burn_in`] asked
+    /// for it.
+    pub(crate) fn process_with(
+        &mut self,
+        data: &[u8],
+        order: i32,
+        bitmaps: &[Bitmap],
         sink: &mut dyn FnMut(&Frame<'_>) -> std::io::Result<()>,
     ) -> Result<(), DecodeError> {
         if self.broken {
@@ -329,7 +365,7 @@ impl<'v> Processor<'v> {
                 input.frame_bytes()
             )));
         }
-        let result = self.run(data, order, sink);
+        let result = self.run(data, order, bitmaps, sink);
         if result.is_err() && !matches!(result, Err(DecodeError::Write(_))) {
             self.broken = true;
         }
@@ -340,12 +376,14 @@ impl<'v> Processor<'v> {
         &mut self,
         data: &[u8],
         order: i32,
+        bitmaps: &[Bitmap],
         sink: &mut dyn FnMut(&Frame<'_>) -> std::io::Result<()>,
     ) -> Result<(), DecodeError> {
         let input = self.pipeline.plan().input;
         let output = self.pipeline.plan().output;
         self.fill_upload(&input, data)?;
-        self.submit()?;
+        let staged = self.stage(bitmaps)?;
+        self.submit(staged.as_ref())?;
         self.read_timestamps()?;
         self.pictures += 1;
         let bytes = self.take_download(&output)?;

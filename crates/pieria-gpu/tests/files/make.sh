@@ -130,3 +130,16 @@ done
 ffmpeg -hide_banner -loglevel error -c:v libdav1d -export_side_data film_grain \
   -i av1-grain10-256x144.obu -fps_mode passthrough -pix_fmt p010le -f framehash -hash crc32 - |
   awk -F', *' '!/^#/ { print $NF }' > av1-grain10-256x144.crc
+
+# The burn-in references: burn.ass drawn by ffmpeg's `subtitles` filter (libass), run as a
+# black box, on a 640x360 4:2:0 picture whose samples are a formula (geq truncates each to its
+# code value, so the tests make the same picture), tagged BT.709 narrow range, which burn.ass's
+# `YCbCr Matrix: None` has libass convert its colours with. Half a second into each second,
+# each picture's planes are stacked into one grey PNG: Y on top, Cb and Cr side by side below
+# (burn-NN.png). The fonts are pieria-ass's. This needs an ffmpeg built with libass, named by
+# FFMPEG if it isn't `ffmpeg`; the pictures were made with ffmpeg 8.1.3 and libass 0.17.5.
+picture="geq=lum='32+X*176/640+Y*16/360':cb='128+(X-160)/8':cr='128+(Y-90)/4'"
+${FFMPEG:-ffmpeg} -hide_banner -loglevel error -y \
+  -f lavfi -i "color=black:size=640x360:rate=2:duration=3,format=yuv420p,$picture" \
+  -vf "setparams=colorspace=bt709:range=tv,subtitles=burn.ass:fontsdir=../../../pieria-ass/tests/files/fonts,select=mod(n\,2),extractplanes=y+u+v[y][u][v];[u][v]hstack[c];[y][c]vstack,format=gray" \
+  -fps_mode passthrough -pred mixed -start_number 0 burn-%02d.png

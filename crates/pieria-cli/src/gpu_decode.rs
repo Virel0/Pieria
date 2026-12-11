@@ -35,6 +35,10 @@
 //! The summary then gives the output's size and the GPU's time in the shader. Only Vulkan
 //! Video's decoders process pictures so far: with any of these, `auto` means `vulkan`, so
 //! neither VA-API nor NVDEC is chosen or takes over, and `--api vaapi` or `nvdec` is refused.
+//!
+//! `--subtitles FILE` burns subtitles into each picture after that processing, on the GPU, drawn
+//! with the fonts in `--fonts DIR` ([`burn`]); it processes pictures too, so the same holds.
+//! A stream whose headers give no frame rate can't have subtitles burned in (exit status 4).
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -50,6 +54,7 @@ use serde::Serialize;
 use crate::{Failure, USAGE, open, print_json};
 
 mod av1;
+mod burn;
 mod decoder;
 mod nvdec;
 mod process;
@@ -75,6 +80,10 @@ pub(crate) struct Options {
     pub(crate) api: Api,
     /// What to do to the pictures on the GPU before they're written.
     pub(crate) wanted: process::Wanted,
+    /// The subtitles to burn in (`--subtitles`) and the folder of fonts to draw them with
+    /// (`--fonts`).
+    pub(crate) subtitles: Option<OsString>,
+    pub(crate) fonts: Option<OsString>,
 }
 
 /// The summary printed when the decode is done.
@@ -140,10 +149,13 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
     let mut device = None;
     let mut api = Api::Auto;
     let mut wanted = process::Wanted::default();
+    let (mut subtitles, mut fonts) = (None, None);
     for pair in flags.chunks(2) {
         let [flag, value] = pair else { return None };
         match flag.to_str()? {
             "-o" => output = Some(value.clone()),
+            "--subtitles" => subtitles = Some(value.clone()),
+            "--fonts" => fonts = Some(value.clone()),
             "--device" => device = Some(value.to_str()?.parse().ok()?),
             "--api" => api = Api::named(value.to_str()?)?,
             other => {
@@ -153,6 +165,11 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
             }
         }
     }
+    // Fonts are for subtitles only.
+    if fonts.is_some() && subtitles.is_none() {
+        return None;
+    }
+    wanted.burn = subtitles.is_some();
     // Only Vulkan Video's decoders process pictures.
     if wanted.any() && matches!(api, Api::Vaapi | Api::Nvdec) {
         return None;
@@ -163,6 +180,8 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
         device,
         api,
         wanted,
+        subtitles,
+        fonts,
     })
 }
 
@@ -344,14 +363,20 @@ fn open_input(name: &OsString, limits: &Limits) -> Result<Opened, Failure> {
 /// decode it or stops partway ([`run`]). With processing asked for, only Vulkan Video.
 fn decode(options: &Options) -> Result<Summary, Failure> {
     let started = Instant::now();
+    let script = match &options.subtitles {
+        Some(file) => Some(burn::Script::read(file, options.fonts.as_ref())?),
+        None => None,
+    };
     let mut output = Output::create(Path::new(&options.output))?;
     let api = first_api(options);
-    let (done, redecoded) = match attempt(options, api, options.device, &mut output, 0) {
+    let attempt = |api, device, output: &mut Output, skip| {
+        attempt(options, script.as_ref(), api, device, output, skip)
+    };
+    let (done, redecoded) = match attempt(api, options.device, &mut output, 0) {
         Err(stopped) if api == Api::Auto && stopped.nvdec_takes_over(output.written) => {
             // `--device` numbers Vulkan's devices; NVDEC takes the first CUDA device.
             let skip = output.written;
-            let done =
-                attempt(options, Api::Nvdec, None, &mut output, skip).map_err(|s| s.failure)?;
+            let done = attempt(Api::Nvdec, None, &mut output, skip).map_err(|s| s.failure)?;
             (done, skip)
         }
         other => (other.map_err(|s| s.failure)?, 0),
@@ -390,9 +415,10 @@ struct Attempt {
 }
 
 /// Decodes the input through `api` on `device` into `output`, passing over the first `skip`
-/// frames.
+/// frames, with `script` burned in if given.
 fn attempt(
     options: &Options,
+    script: Option<&burn::Script>,
     api: Api,
     device: Option<usize>,
     output: &mut Output,
@@ -411,7 +437,7 @@ fn attempt(
         unit
     };
     let mut sink = |frame: &Frame<'_>| output.write(frame);
-    let mut following = decoder::Following::new(&mut decoder, &options.wanted, codec);
+    let mut following = decoder::Following::new(&mut decoder, &options.wanted, codec, script);
     let produced = run::feed(&mut following, first, &mut next, skip, &mut sink)?;
     let spent = decoding.elapsed();
     let format = decoder

@@ -1,0 +1,149 @@
+#version 450
+// Lays bitmaps (subtitles) over a 4:2:0 picture the picture shader has just written: each
+// bitmap is RGBA with its colours already multiplied by its alpha, laid "over" the picture in
+// the picture's Y'CbCr. Each invocation takes a 2x2 block of luma samples and the chroma pair
+// that goes with it; each workgroup a tile of 16x16 luma samples, with the list of the bitmaps
+// that reach into it, which the host works out (picture::burn).
+//
+// For each luma sample, the bitmaps are laid over it in order. A chroma sample is the mean of
+// what its block's luma samples (those inside the picture) make of it: each laid over the same
+// chroma, so bitmaps cover chroma as much as they cover the block on average.
+//
+// build.sh compiles this once for each output depth (OUT_BITS, 8 or 10), as a storage image's
+// format is fixed in the shader. A 10-bit sample sits in the top ten bits of 16, as in P010.
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+#if OUT_BITS == 8
+layout(set = 0, binding = 0, r8ui) uniform restrict uimage2D luma;
+layout(set = 0, binding = 1, rg8ui) uniform restrict uimage2D chroma;
+const uint SHIFT = 0u;
+#else
+layout(set = 0, binding = 0, r16ui) uniform restrict uimage2D luma;
+layout(set = 0, binding = 1, rg16ui) uniform restrict uimage2D chroma;
+const uint SHIFT = 6u;
+#endif
+
+// What the host gives for one picture: each bitmap's record (8 words: the part of it inside
+// the picture as x, y, width and height; where that part's first pixel is in the atlas and the
+// bitmap's row length there, both in pixels; its opacity, 0 to 255; one word unused), then for
+// each tile of the dispatch where its list starts in the entries (one more than there are
+// tiles, the last where the lists end), then the entries, each a bitmap's number.
+layout(std430, set = 0, binding = 2) restrict readonly buffer Frame {
+    uint words[];
+} frame;
+
+// The bitmaps' pixels, one word each: red in the low byte, then green, blue and alpha.
+layout(std430, set = 0, binding = 3) restrict readonly buffer Atlas {
+    uint pixels[];
+} atlas;
+
+layout(push_constant) uniform Work {
+    // The picture's luma size.
+    uvec2 size;
+    // The first tile of the dispatch, and how many tiles it has across.
+    uvec2 first_tile;
+    uint tiles_across;
+    // Where the tiles' list starts and the entries begin, in words.
+    uint starts_at;
+    uint entries_at;
+    // How many bitmaps the frame has.
+    uint count;
+} work;
+
+// The output's code values for R'G'B' from 0 to 1, row by row (luma, Cb, Cr), each with the
+// code value of zero (black for luma, no colour for chroma): the matrix, range and depth
+// worked out on the host. A colour premultiplied by alpha a gives the row's dot product plus a
+// times the zero.
+layout(constant_id = 0) const float Y_R = 0.0;
+layout(constant_id = 1) const float Y_G = 0.0;
+layout(constant_id = 2) const float Y_B = 0.0;
+layout(constant_id = 3) const float Y_ZERO = 0.0;
+layout(constant_id = 4) const float CB_R = 0.0;
+layout(constant_id = 5) const float CB_G = 0.0;
+layout(constant_id = 6) const float CB_B = 0.0;
+layout(constant_id = 7) const float CB_ZERO = 0.0;
+layout(constant_id = 8) const float CR_R = 0.0;
+layout(constant_id = 9) const float CR_G = 0.0;
+layout(constant_id = 10) const float CR_B = 0.0;
+layout(constant_id = 11) const float CR_ZERO = 0.0;
+
+const float OUT_MAX = float((1u << OUT_BITS) - 1u);
+
+// The word at `at` of the frame's data; 0 past its end, which the host never names.
+uint word(uint at) {
+    return at < uint(frame.words.length()) ? frame.words[at] : 0u;
+}
+
+// A code value rounded to the nearest, within the code range.
+uint code(float v) {
+    return uint(clamp(floor(v + 0.5), 0.0, OUT_MAX)) << SHIFT;
+}
+
+void main() {
+    uvec2 block = gl_GlobalInvocationID.xy + work.first_tile * 8u;
+    uvec2 chroma_size = (work.size + 1u) / 2u;
+    if (any(greaterThanEqual(block, chroma_size))) {
+        return;
+    }
+    uint tile = gl_WorkGroupID.y * work.tiles_across + gl_WorkGroupID.x;
+    uint first = word(work.starts_at + tile);
+    uint last = word(work.starts_at + tile + 1u);
+    // For each luma sample of the block: what the bitmaps add to its luma, Cb and Cr, and how
+    // much of what was there they let through.
+    vec3 added[4] = vec3[4](vec3(0.0), vec3(0.0), vec3(0.0), vec3(0.0));
+    float through[4] = float[4](1.0, 1.0, 1.0, 1.0);
+    for (uint e = first; e < last; e++) {
+        uint n = word(work.entries_at + e);
+        if (n >= work.count) {
+            continue;
+        }
+        uint r = n * 8u;
+        ivec2 at = ivec2(int(word(r)), int(word(r + 1u)));
+        ivec2 extent = ivec2(int(word(r + 2u)), int(word(r + 3u)));
+        uint offset = word(r + 4u);
+        uint stride = word(r + 5u);
+        float opacity = float(word(r + 6u)) / 255.0;
+        for (uint k = 0u; k < 4u; k++) {
+            ivec2 p = ivec2(block * 2u + uvec2(k & 1u, k >> 1u)) - at;
+            if (any(lessThan(p, ivec2(0))) || any(greaterThanEqual(p, extent))) {
+                continue;
+            }
+            uint i = offset + uint(p.y) * stride + uint(p.x);
+            uint px = i < uint(atlas.pixels.length()) ? atlas.pixels[i] : 0u;
+            vec4 c = vec4(px & 0xFFu, (px >> 8u) & 0xFFu, (px >> 16u) & 0xFFu, px >> 24u)
+                * (opacity / 255.0);
+            if (c.a == 0.0) {
+                continue;
+            }
+            vec3 source = vec3(dot(vec3(Y_R, Y_G, Y_B), c.rgb) + c.a * Y_ZERO,
+                               dot(vec3(CB_R, CB_G, CB_B), c.rgb) + c.a * CB_ZERO,
+                               dot(vec3(CR_R, CR_G, CR_B), c.rgb) + c.a * CR_ZERO);
+            added[k] = source + (1.0 - c.a) * added[k];
+            through[k] *= 1.0 - c.a;
+        }
+    }
+    uint inside = 0u;
+    vec2 sum = vec2(0.0);
+    float kept = 0.0;
+    bool touched = false;
+    for (uint k = 0u; k < 4u; k++) {
+        uvec2 o = block * 2u + uvec2(k & 1u, k >> 1u);
+        if (any(greaterThanEqual(o, work.size))) {
+            continue;
+        }
+        inside++;
+        sum += added[k].yz;
+        kept += through[k];
+        if (through[k] < 1.0) {
+            touched = true;
+            float y = float(imageLoad(luma, ivec2(o)).x >> SHIFT);
+            imageStore(luma, ivec2(o), uvec4(code(added[k].x + through[k] * y)));
+        }
+    }
+    if (touched) {
+        vec2 c = vec2(imageLoad(chroma, ivec2(block)).xy >> SHIFT);
+        vec2 v = (sum + kept * c) / float(inside);
+        imageStore(chroma, ivec2(block), uvec4(code(v.x), code(v.y), 0u, 0u));
+    }
+}

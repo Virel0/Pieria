@@ -1,0 +1,20 @@
+[Script Info]
+; Burned into a gradient picture: white dialogue with an outline and shadow, a coloured,
+; half-transparent sign, and a fade.
+ScriptType: v4.00+
+PlayResX: 1920
+PlayResY: 1080
+ScaledBorderAndShadow: yes
+YCbCr Matrix: None
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Lato,72,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,3,3,2,60,60,50,1
+Style: Sign,Lato,64,&H4000C0FF,&H000000FF,&H00802000,&H00000000,0,0,0,0,100,100,0,0,1,4,0,8,60,60,40,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,Burned into the picture
+Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\fad(1000,0)}Fading in, half way
+Dialogue: 0,0:00:01.00,0:00:03.00,Sign,,0,0,0,,An orange sign at the top
+Dialogue: 0,0:00:02.00,0:00:03.00,Default,,0,0,0,,{\c&H80FF80&}Two lines in light green,\Nthe second below the first

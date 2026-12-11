@@ -7,6 +7,7 @@ use ash::vk;
 
 use super::{Pending, Picture, Session, Sink};
 use crate::decode::{DecodeError, Format};
+use crate::picture::burn::Overlays;
 
 /// One layer of a picture image, all planes.
 pub(super) fn layer_range(layer: u32, count: u32) -> vk::ImageSubresourceRange {
@@ -254,6 +255,7 @@ impl Session {
         slot: u8,
         order: i32,
         sink: &mut Sink<'_>,
+        overlays: Option<&mut dyn Overlays>,
     ) -> Result<(), DecodeError> {
         let format = *self
             .slot_formats
@@ -270,11 +272,12 @@ impl Session {
             Some(_) => Some(self.prepare_processed(slot, r)?),
             None => None,
         };
+        let staged = self.prepare_burn(r, overlays)?;
         let (index, buffer) = self.begin_commands(false)?;
         let [_, _, width, height] = format.crop;
         let (size, bytes, query) = match job {
             Some(job) => {
-                if let Err(e) = self.record_processed(buffer, &job) {
+                if let Err(e) = self.record_processed(buffer, &job, staged.as_ref()) {
                     // SAFETY: a command buffer in the recording state with nothing recorded;
                     // ending it leaves it executable, which the next begin resets.
                     let _ = unsafe { self.device.end_command_buffer(buffer) };

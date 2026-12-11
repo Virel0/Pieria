@@ -374,6 +374,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "burn_in"
+path = "fuzz_targets/burn_in.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "subs"
 path = "fuzz_targets/subs.rs"
 test = false

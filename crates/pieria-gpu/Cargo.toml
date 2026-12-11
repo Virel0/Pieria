@@ -17,8 +17,11 @@ pieria-headers = { path = "../pieria-headers" }
 serde = { version = "=1.0.230", features = ["derive"], optional = true }
 
 [dev-dependencies]
+pieria-ass = { path = "../pieria-ass" }
 pieria-bits = { path = "../pieria-bits" }
+pieria-inflate = { path = "../pieria-inflate" }
 pieria-quality = { path = "../pieria-quality" }
+pieria-subs = { path = "../pieria-subs" }
 
 [features]
 # Serialize and Deserialize on the report's types, for the command line's JSON and for hosts
