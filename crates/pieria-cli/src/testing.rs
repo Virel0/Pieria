@@ -102,6 +102,8 @@ impl VideoTrack {
 #[derive(Default)]
 pub(crate) struct Built<'a> {
     pub(crate) title: Option<&'a str>,
+    /// The segment's Duration in nanoseconds, if not where the last frame ends.
+    pub(crate) duration_ns: Option<u64>,
     pub(crate) videos: Vec<VideoTrack>,
     pub(crate) subtitles: Vec<Subtitle>,
     pub(crate) attached: &'a [(&'a str, &'a str, &'a [u8])],
@@ -116,6 +118,7 @@ pub(crate) fn matroska(
 ) -> Vec<u8> {
     write(&Built {
         title: None,
+        duration_ns: None,
         videos: video_ms.into_iter().map(VideoTrack::from).collect(),
         subtitles: vec![subtitle.clone()],
         attached,
@@ -148,7 +151,7 @@ pub(crate) fn write(built: &Built<'_>) -> Vec<u8> {
         timestamp_scale: 1_000_000,
         title: built.title,
         date_utc_ns: None,
-        duration_ns: None,
+        duration_ns: built.duration_ns,
         segment_uuid: None,
         prev_uuid: None,
         next_uuid: None,

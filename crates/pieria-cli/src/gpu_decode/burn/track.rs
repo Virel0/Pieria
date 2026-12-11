@@ -30,6 +30,11 @@ use crate::{Failure, failure};
 /// largest reordering); the first picture shown is the earliest of the first this many.
 const REORDERED: usize = 16;
 
+/// The most frames of a video track read to find its first picture put out: a stream cut
+/// mid-GOP, before its first IRAP picture, has at most a GOP's worth before it, and GOPs run to
+/// a few hundred frames.
+const MOST_AHEAD: usize = 1024;
+
 /// The most bytes of one track's blocks held, in allocations of `Limits`: a feature's picture
 /// subtitles run to tens of megabytes.
 const TRACK_ALLOCATIONS: u64 = 4;
@@ -165,31 +170,45 @@ fn kind(
 }
 
 /// When `video`'s first picture is shown, in nanoseconds on the file's own timeline: the
-/// earliest timestamp among its first [`REORDERED`] frames that a decoder puts out. Of HEVC,
-/// pictures before the first IRAP picture and the RASL pictures of one that starts a sequence
-/// aren't put out, as `pieria-headers`' decoded picture buffer decides by
-/// [`Skipping`]. Refused: frames that can't be read, and a track none of whose first frames
-/// would be put out.
+/// earliest timestamp among the first [`REORDERED`] frames from the first one a decoder puts
+/// out. Of HEVC, pictures before the first IRAP picture and the RASL pictures of one that
+/// starts a sequence aren't put out, as `pieria-headers`' decoded picture buffer decides by
+/// [`Skipping`]; a stream cut mid-GOP is read on to its first IRAP picture, within
+/// [`MOST_AHEAD`] frames. H.264's decoder puts out every picture from the first, recovery
+/// point or not, so its first frames count as they come. Refused: frames that can't be read,
+/// and a track with no picture put out among its first [`MOST_AHEAD`] frames.
 fn first_picture<S: Source + ?Sized>(
     file: &S,
     mkv: &Matroska,
     video: &pieria_mkv::Track,
     limits: &Limits,
 ) -> Result<i64, Error> {
-    let frames = pieria_mkv::first_frames(file, mkv, &[video.number], REORDERED, limits)?;
     let scale = i64::try_from(mkv.info.timestamp_scale).unwrap_or(i64::MAX);
     let hevc = video.codec_id == "V_MPEGH/ISO/HEVC";
     let length_size = pieria_headers::config::parse_hevc_config(&video.codec_private)
         .map_or(4, |c| c.nal_length_size);
     let mut skipping = Skipping::new();
-    frames
-        .iter()
-        .filter(|f| !hevc || shown(&f.data, length_size, &mut skipping))
-        .map(|f| f.timestamp.saturating_mul(scale))
-        .min()
+    let (mut earliest, mut read, mut since): (Option<i64>, usize, usize) = (None, 0, 0);
+    pieria_mkv::each_frame(file, mkv, &[video.number], None, limits, |frame| {
+        read += 1;
+        if !hevc || shown(&frame.data, length_size, &mut skipping) {
+            earliest = Some(earliest.map_or(frame.timestamp, |e| e.min(frame.timestamp)));
+        }
+        if earliest.is_some() {
+            since += 1;
+        }
+        let done = since >= REORDERED || (earliest.is_none() && read >= MOST_AHEAD);
+        Ok(if done {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        })
+    })?;
+    earliest
+        .map(|t| t.saturating_mul(scale))
         .ok_or(Error::Unsupported {
             at: 0,
-            what: "a video track none of whose first frames is shown",
+            what: "a video track with no picture put out among its first 1,024 frames",
         })
 }
 

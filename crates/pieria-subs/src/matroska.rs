@@ -87,7 +87,8 @@ fn block_text(codec_id: &str) -> Option<fn(&str) -> String> {
 /// 5.1.3.5.3). RFC 9559 doesn't say what "next" is for blocks that start together; Pieria takes
 /// the next block that starts later, as blocks that start together are shown together. A block
 /// with none of these, the last, has no next block: it lasts to the segment's end, or where
-/// that isn't known, to the end of time. No duration is below zero.
+/// that isn't known or comes no later than the block's start, to the end of time. No duration
+/// is below zero.
 pub fn durations(
     blocks: &[(i64, Option<i64>)],
     default_ns: Option<i64>,
@@ -101,7 +102,10 @@ pub fn durations(
         .map(|&(start, given)| {
             let next = || {
                 let later = starts.partition_point(|&s| s <= start);
-                let end = starts.get(later).copied().or(end_ns).unwrap_or(i64::MAX);
+                // An end at or before the block's start (a Duration counted from a first
+                // timestamp past zero) says nothing about it.
+                let end = starts.get(later).copied().or(end_ns.filter(|&e| e > start));
+                let end = end.unwrap_or(i64::MAX);
                 end.saturating_sub(start)
             };
             given.or(default_ns).unwrap_or_else(next).max(0)

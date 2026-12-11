@@ -504,3 +504,35 @@ fn reads_a_matroska_file_as_one_whatever_its_title_says() {
         "the ASS track, not the title"
     );
 }
+
+#[test]
+fn reads_on_to_the_first_irap_picture_of_a_stream_cut_mid_gop() {
+    // 40 trailing pictures, then a CRA picture at 2 s: more than 16 before it.
+    let video = |count: i64| {
+        let mut frames: Vec<(i64, Vec<u8>)> = (0..count).map(|i| (i * 40, hevc(1))).collect();
+        frames.push((count * 40 + 400, hevc(21)));
+        frames.push((count * 40 + 440, hevc(1)));
+        VideoTrack {
+            codec_id: "V_MPEGH/ISO/HEVC",
+            private: Vec::new(),
+            frames,
+        }
+    };
+    let built = Built {
+        videos: vec![video(40)],
+        subtitles: vec![srt(2_500)],
+        ..Built::default()
+    };
+    assert_eq!(first_start(&built, Streams::default()).unwrap(), S / 2);
+    // No IRAP picture within 1,024 frames: refused, clearly.
+    let built = Built {
+        videos: vec![video(1_100)],
+        ..built
+    };
+    assert_eq!(
+        first_start(&built, Streams::default())
+            .err()
+            .map(|f| f.code),
+        Some(4)
+    );
+}

@@ -13,7 +13,8 @@ FILE is the file it came from, and in a file with more than one video stream,
   that, the time to the next block in display order, as RFC 9559 says (section 5.1.3.5.3). The
   RFC doesn't say what "next" is for blocks that start together; Pieria takes the next block
   that starts later, since blocks that start together show together. The last such block
-  lasts to the segment's end, or where the file doesn't say, to the end of time
+  lasts to the segment's end, or where the file doesn't say, or says an end no later than the
+  block's start (a Duration counted from a first timestamp past zero), to the end of time
   (`pieria_subs::durations`). `pieria subtitles` times text blocks by the same rule. A picture
   packet without either duration has none, so its picture lasts until the next, as the
   picture decoders already end it; `pieria subtitles --pictures` gives picture packets the
@@ -31,14 +32,17 @@ FILE is the file it came from, and in a file with more than one video stream,
   are coded in the output's own Y'CbCr (`YCbCr Matrix: None`), as ffmpeg's `overlay` codes
   them (`docs/observations/subtitle-burn-in.md`).
 - **Times:** the video track's first picture put out is time zero, as the decoded stream's
-  first picture is: the earliest timestamp among its first 16 frames (the most H.264 and H.265
-  reorder) that a decoder puts out. Of HEVC, the pictures before the first IRAP picture and the
-  RASL pictures of one that starts a sequence aren't put out, as `pieria-headers`' decoded
-  picture buffer decides (`hevc::Skipping`). A video track whose first frames can't be read,
-  or none of which would be put out, is refused. A file without a video track keeps its own
-  times. Times of the pictures that go back (IVF's timestamps come from the file) are held at
-  the latest so far, so a picture track is never decoded again from its start; the summary
-  counts them (`subtitle_times_held`).
+  first picture is: the earliest timestamp among the 16 frames (the most H.264 and H.265
+  reorder) from the first one a decoder puts out. Of HEVC, the pictures before the first IRAP
+  picture and the RASL pictures of one that starts a sequence aren't put out, as
+  `pieria-headers`' decoded picture buffer decides (`hevc::Skipping`), so a stream cut mid-GOP
+  is read on to its first IRAP picture, within 1,024 frames. H.264's decoder puts out every
+  picture from the first, recovery point or not, so its first frames count as they come. A
+  video track whose frames can't be read, or with no picture put out among its first 1,024
+  frames, is refused. A file without a video track keeps its own times. Times of the pictures
+  that go back (IVF's timestamps come from the file) are held at the latest so far, so a
+  picture track is never decoded again from its start; the summary counts them
+  (`subtitle_times_held`).
 - **Fonts:** the file's attachments that `pieria fonts` picks (by media type or name), read and
   kept when they start as a font file does, after `--fonts`' own and within the same bounds
   (1,000 fonts, four allocations of bytes, each within one): attachments past them are left

@@ -1,6 +1,6 @@
 use pieria_core::Limits;
 
-use crate::testing::{Subtitle, matroska, saved};
+use crate::testing::{Built, Subtitle, matroska, saved, write};
 
 #[test]
 fn times_text_blocks_without_a_duration_as_burning_in_does() {
@@ -31,4 +31,23 @@ fn times_text_blocks_without_a_duration_as_burning_in_does() {
         durations(Some(700_000_000)),
         [7 * s / 10, s / 2, 7 * s / 10]
     );
+}
+
+#[test]
+fn shows_a_last_block_whose_segment_seems_to_end_before_it() {
+    // A Duration of 1 s counted from a first timestamp of 4 s: the block still shows.
+    let built = Built {
+        duration_ns: Some(1_000_000_000),
+        subtitles: vec![Subtitle {
+            codec_id: "S_TEXT/UTF8",
+            private: Vec::new(),
+            default_duration_ns: None,
+            blocks: vec![(4_000, None, b"last".to_vec())],
+        }],
+        ..Built::default()
+    };
+    let path = saved("tracks-early-end.mkv", &write(&built));
+    let file = std::fs::File::open(&*path).unwrap();
+    let (subtitles, _) = super::read(&file, None, &Limits::default()).unwrap();
+    assert_eq!(subtitles.events[0].duration_ns, i64::MAX - 4_000_000_000);
 }
