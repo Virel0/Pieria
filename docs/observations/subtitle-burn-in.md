@@ -118,3 +118,26 @@ pictures:
 The places agree to the pixel but for one edge, one pixel lower in Pieria, likely where the
 filters differ. The fifth picture, which never stops, ffmpeg didn't show at all, as
 `docs/decisions/vobsub-subtitles.md` records.
+
+## Times after a seek
+
+Melete starts a transcode part-way into a file with `-ss O` before `-i` and no `-copyts`, and
+burns text subtitles in through `setpts=PTS+O/TB,subtitles=…,setpts=PTS-O/TB`; picture
+subtitles go through `overlay` with no `setpts`. ffmpeg 9.0.2's output, on a 6 s `testsrc2`
+H.264 stream at 25 frames a second with a keyframe every 2 s, in Matroska:
+
+- `-ss 2.000` before `-i`, through `showinfo`: the first picture has PTS 0, the next 0.04. With
+  `-copyts` as well, 2 and 2.04.
+- `-ss 1.000`, a second past the keyframe: the first picture still has PTS 0, so the pictures
+  before the seek point are decoded and dropped and the one at 1 s counts from 0.
+- The same file with an ASS track (events at 1 s and 3 s) or `pieria-subs`'s VobSub test track
+  (pictures at 1, 3, 6, 8 and 10 s), copied out after `-ss 1.000`: the events at 0 and 2 s, the
+  pictures at 0, 2, 5, 7 and 9 s. The seek moves every stream of the input by the same amount.
+
+So after `-ss O` the filters see each picture at its time in the file less O (less the file's
+start, which was 0 here). Adding O back puts the pictures on the times of the ASS file Melete
+converts for burning in, which ffmpeg writes without a seek, from the file's start; taking it
+off again restores the encoder's times. `overlay` needs neither, as the subtitle stream it
+reads was moved by the same seek. In both, the subtitle at time T in the file is drawn on the
+picture at T. The `subtitles` filter itself wasn't run here (this build lacks libass); that
+it draws at each picture's PTS is what `setpts` before it relies on.

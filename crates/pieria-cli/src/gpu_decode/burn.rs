@@ -9,6 +9,10 @@
 //! time is its place among the pictures put out times the stream's frame duration (from
 //! H.264's or H.265's VUI timing, H.265's video parameter set, or AV1's timing info), from the
 //! stream's start; an AV1 stream in IVF without timing info takes IVF's own timestamps.
+//! `--subtitle-offset SECONDS` is added to that time to find the subtitles each picture shows
+//! ([`shifted`]), for a stream cut from a file part-way in: with its first picture's time in
+//! the file (on the subtitles' timeline) as the offset, each picture shows what it showed in
+//! the whole file.
 //!
 //! Colours are coded into Y'CbCr as the script's `YCbCr Matrix` setting says, as ffmpeg's
 //! `subtitles` filter codes them ([`coding`]), so pictures come out as Melete's do today.
@@ -84,6 +88,9 @@ pub(crate) struct Script {
     /// What its `YCbCr Matrix` setting says; a file without a script (SubRip, WebVTT) says
     /// nothing, as an ASS script without the setting.
     pub(crate) ycbcr: YcbcrMatrix,
+    /// Nanoseconds added to each picture's time to find the subtitles it shows
+    /// (`--subtitle-offset`); 0 unless set.
+    pub(crate) offset_ns: i64,
 }
 
 /// How subtitle colours are coded into the output's Y'CbCr for a script whose `YCbCr Matrix`
@@ -219,6 +226,7 @@ impl Script {
                 passed: Rc::default(),
                 fonts,
                 ycbcr: found.ycbcr,
+                offset_ns: 0,
             });
         }
         if streams.video.is_some() {
@@ -241,6 +249,7 @@ impl Script {
             passed: Rc::default(),
             fonts,
             ycbcr,
+            offset_ns: 0,
         })
     }
 }
@@ -321,6 +330,14 @@ pub(crate) fn time(index: u64, (num, den): (u64, u64)) -> i64 {
         .unwrap_or(i64::MAX)
 }
 
+/// The time on the subtitles' timeline of a picture at `picture_ns`: `offset_ns` later,
+/// held at the largest time there is rather than wrapping. Both are at least 0 from the command
+/// line (`--subtitle-offset` takes no sign, and pictures' times count up from 0 or from IVF's
+/// unsigned timestamps).
+pub(crate) fn shifted(picture_ns: i64, offset_ns: i64) -> i64 {
+    picture_ns.saturating_add(offset_ns)
+}
+
 /// The limits a renderer for pictures of `size` works within: the default's, raised for large
 /// pictures to what `pieria-ass` needs for one picture of the whole frame and its masks (6
 /// bytes a pixel) with room for a second, 8 bytes a pixel in all. Sizes are at most the
@@ -336,7 +353,7 @@ pub(crate) fn renderer_limits([width, height]: [u32; 2]) -> Limits {
 
 impl Overlays for Burner {
     fn bitmaps(&mut self, index: u64, size: [u32; 2]) -> Result<Vec<Bitmap>, DecodeError> {
-        let time = self.timing.of(index)?;
+        let time = shifted(self.timing.of(index)?, self.script.offset_ns);
         let (Drawing::Text(made), Kind::Text(subtitles)) = (&mut self.drawing, &self.script.kind)
         else {
             return match &mut self.drawing {

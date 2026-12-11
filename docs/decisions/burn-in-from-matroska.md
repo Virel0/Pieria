@@ -42,7 +42,9 @@ FILE is the file it came from, and in a file with more than one video stream,
   frames, is refused. A file without a video track keeps its own times. Times of the pictures
   that go back (IVF's timestamps come from the file) are held at the latest so far, so a
   picture track is never decoded again from its start; the summary counts them
-  (`subtitle_times_held`).
+  (`subtitle_times_held`). `--subtitle-offset` adds to each picture's time on this timeline
+  (`gpu-burn-in.md`): a stream cut from the file at picture P takes P less the first
+  picture's time as its offset.
 - **Fonts:** the file's attachments that `pieria fonts` picks (by media type or name), read and
   kept when they start as a font file does, after `--fonts`' own and within the same bounds
   (1,000 fonts, four allocations of bytes, each within one): attachments past them are left
