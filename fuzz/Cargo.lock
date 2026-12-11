@@ -556,6 +556,7 @@ name = "pieria-quality"
 version = "0.0.0"
 dependencies = [
  "pieria-core",
+ "pieria-vorbis",
 ]
 
 [[package]]
