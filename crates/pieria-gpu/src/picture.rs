@@ -12,15 +12,25 @@ use crate::decode::DecodeError;
 
 pub mod burn;
 mod colour;
+mod passes;
+mod tiling;
 
 pub use colour::{ASSUMED_PEAK, Colour, Light, Matrix, SDR_WHITE, Transfer};
+#[cfg(test)]
+pub(crate) use passes::MID_TARGET;
+pub(crate) use passes::{ACROSS_GROUP, ACROSS_ROWS, Band};
+pub(crate) use tiling::{SIZE_IDS, Tiling};
 
 /// The largest width or height a picture may have, in samples: H.265's and AV1's largest
 /// frames fit, and every count the shader works out stays far inside 32 bits.
 pub const MAX_SIDE: u32 = 16_384;
 
-/// Invocations per workgroup across and down, as `picture.comp` declares them.
+/// Output chroma samples a workgroup of `picture.comp` writes across and down in its default
+/// shape ([`Tiling::Square`]): its 4x4 invocations take a 2x2 block each.
 const GROUP: u32 = 8;
+
+/// The push constants' bytes: [`Plan::push`], then a band's ([`Plan::band_push`]).
+pub(crate) const PUSH_BYTES: u32 = 72;
 
 /// The most a picture may shrink along either axis: the shader's filters reach at most this
 /// many times their radius, so its work per sample stays bounded.
@@ -165,19 +175,26 @@ impl Process {
     }
 }
 
-/// The shader's work for one [`Settings`], checked.
+/// The shader's work for one [`Settings`], checked: `across.comp` over each band's source
+/// rows, then `picture.comp` over its output rows ([`passes`]).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Plan {
     pub(crate) input: Layout,
     pub(crate) output: Layout,
-    /// The SPIR-V for the input and output depths.
+    /// The SPIR-V of `picture.comp` for the input and output depths.
     pub(crate) shader: &'static [u8],
-    /// The specialization constants, in `constant_id` order, as 32-bit values.
+    /// The SPIR-V of `across.comp` for the input depth.
+    pub(crate) across: &'static [u8],
+    /// The specialization constants, in `constant_id` order, as 32-bit values; both passes
+    /// take them.
     pub(crate) constants: Vec<u32>,
-    /// The push constants' bytes.
+    /// The push constants' bytes every band starts with: the pictures' sizes and sitings.
     pub(crate) push: Vec<u8>,
-    /// The workgroups to dispatch across and down.
+    /// The workgroups of `picture.comp` across and down in its default shape, the picture taken
+    /// as one band.
     pub(crate) groups: [u32; 2],
+    /// The bands, and the intermediate buffer between the passes.
+    pub(crate) passes: passes::Passes,
 }
 
 impl Layout {
@@ -220,6 +237,17 @@ impl Settings {
     /// Checks the settings and works out the shader's work, each picture's bytes bounded by
     /// `limits`.
     pub(crate) fn plan(&self, limits: &Limits) -> Result<Plan, DecodeError> {
+        self.plan_in_bands(limits, passes::MID_TARGET)
+    }
+
+    /// As [`Settings::plan`], with bands whose intermediate takes at most `band_bytes` (and at
+    /// most `limits.max_allocation`) where one output row each allows. Tests choose small bands
+    /// through this, to check the seams between them.
+    pub(crate) fn plan_in_bands(
+        &self,
+        limits: &Limits,
+        band_bytes: u64,
+    ) -> Result<Plan, DecodeError> {
         self.input.check("input")?;
         self.output.check("output")?;
         let shrinks = self
@@ -242,6 +270,14 @@ impl Settings {
         }
         limits.allocation(self.input.frame_bytes(), 0)?;
         limits.allocation(self.output.frame_bytes(), 0)?;
+        let passes = self.passes(band_bytes.min(limits.max_allocation));
+        limits.allocation(passes.mid_bytes, 0)?;
+        if passes.mid_bytes > passes::MID_LIMIT {
+            return Err(DecodeError::Unsupported(format!(
+                "the shader's intermediate would take {} bytes",
+                passes.mid_bytes
+            )));
+        }
         let mut constants = vec![
             u32::from(self.input.full_range),
             u32::from(self.output.full_range),
@@ -266,10 +302,52 @@ impl Settings {
             input: self.input,
             output: self.output,
             shader: shader(self.input.bit_depth, self.output.bit_depth),
+            across: across(self.input.bit_depth),
             constants,
             push,
             groups,
+            passes,
         })
+    }
+}
+
+impl Plan {
+    /// The push constants for `band`: [`Plan::push`], where the intermediate's regions start,
+    /// then the band's rows.
+    pub(crate) fn band_push(&self, band: &Band) -> Vec<u8> {
+        let words = self
+            .passes
+            .regions
+            .iter()
+            .chain(&band.luma_rows)
+            .chain(&band.chroma_rows)
+            .chain(&band.blocks)
+            .flat_map(|w| w.to_ne_bytes());
+        self.push.iter().copied().chain(words).collect()
+    }
+
+    /// The workgroups of `across.comp` for `band`, across and down: a column of
+    /// [`ACROSS_ROWS`] luma rows each, then of chroma rows.
+    pub(crate) fn across_groups(&self, band: &Band) -> [u32; 2] {
+        let across = self.output.chroma_size()[0].div_ceil(ACROSS_GROUP);
+        let down =
+            band.luma_rows[1].div_ceil(ACROSS_ROWS) + band.chroma_rows[1].div_ceil(ACROSS_ROWS);
+        [across, down]
+    }
+
+    /// The workgroups of `picture.comp` for `band`, across and down, in workgroups of
+    /// `tiling`'s shape.
+    pub(crate) fn band_groups(&self, band: &Band, tiling: Tiling) -> [u32; 2] {
+        match tiling {
+            Tiling::Square => [self.groups[0], band.blocks[1].div_ceil(GROUP)],
+            Tiling::Rows => {
+                let [across, down] = tiling.samples();
+                [
+                    self.output.chroma_size()[0].div_ceil(across),
+                    band.blocks[1].div_ceil(down),
+                ]
+            }
+        }
     }
 }
 
@@ -280,6 +358,15 @@ fn shader(input: u8, output: u8) -> &'static [u8] {
         (false, true) => include_bytes!("../shaders/picture-8-10.spv"),
         (true, false) => include_bytes!("../shaders/picture-10-8.spv"),
         (true, true) => include_bytes!("../shaders/picture-10-10.spv"),
+    }
+}
+
+/// The compiled first pass for pictures of `input` bits a sample.
+fn across(input: u8) -> &'static [u8] {
+    if input > 8 {
+        include_bytes!("../shaders/across-10.spv")
+    } else {
+        include_bytes!("../shaders/across-8.spv")
     }
 }
 

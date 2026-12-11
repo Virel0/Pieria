@@ -61,10 +61,11 @@ an SDR white of 203 cd/m2 Pieria's pictures are brighter on average (mean luma c
 out near white in Pieria and in mid-grey in libplacebo. Run again on the merged code, every
 figure above came out the same to the digits shown.
 
-## Speed
+## Speed of the first version
 
-GPU time between timestamps around the dispatch, 30 noise pictures, in pictures a second, on
-the ANV GPU (a low-power part), the NVIDIA GPU and the AMD integrated GPU:
+The first version ran in one pass (each output sample summing its 2-D window from the input
+planes). GPU time between timestamps around the dispatch, 30 noise pictures, in pictures a
+second, on the ANV GPU (a low-power part), the NVIDIA GPU and the AMD integrated GPU:
 
 | Work | ANV | NVIDIA | AMD |
 |---|---|---|---|
@@ -91,3 +92,118 @@ whole input into memory first.
 On that GPU Pieria is faster than ffmpeg at 1080p and slower from 4K, where the shader's own
 time (6 and 12 pictures a second) is the limit; it uses a quarter of ffmpeg's processor time or
 less throughout.
+
+## Two passes (2026-12-11)
+
+The shader now filters across, into an intermediate buffer, then down
+(docs/decisions/gpu-shaders.md). It was profiled on the ANV GPU (Mesa 26.3.1), whose machine
+has 4 cores, changing one thing at a time, then checked and timed on the NVIDIA and AMD GPUs
+above. Shader times come from a harness test (not in the repository) like `times_the_shader`:
+timestamps around the shader, 3 pictures to warm up, then 30 noise pictures, 10 bits in and 8
+out, bicubic, SDR white 203 cd/m2. The cases:
+
+- A: 1080p PQ to 720p SDR;
+- B: 4K PQ to 1080p SDR;
+- C: 1080p PQ to SDR, same size;
+- D: 4K to 1080p, colours kept;
+- E: 1080p to 720p, colours kept.
+
+### Where the first version's time went
+
+Milliseconds a picture on the ANV GPU, each variant compiled with the pinned glslang (case A's
+line was lost to the harness's output filter in this run; as merged it took 33.0 ms):
+
+| First version | B | C | D | E |
+|---|---|---|---|---|
+| As merged | 159.5 | 36.5 | 82.3 | 16.4 |
+| No reads (sample values made up from their coordinates) | 86.5 | 35.5 | 44.5 | 12.5 |
+| No tone curve | 159.3 | 33.7 | 82.0 | 16.3 |
+| Weights worked out at each tap, no arrays | 142.5 | 35.3 | 73.1 | 14.0 |
+| None of the three | 82.3 | 32.4 | 43.2 | 11.7 |
+| Workgroups of 32x2 rather than 8x8 | 138.0 | 36.4 | 71.5 | 14.3 |
+
+Workgroups of 16x4, 4x4 and 16x8 were within 1 % of 8x8. With nothing read, no tone curve and
+no arrays, each case took 0.25 to 0.30 ns a tap (a 2x2 block's taps: 640 in B, 208 in C, 320 in
+D, 180 in E): the arithmetic of the taps themselves, in loops whose length is known only at run
+time. Reads added about 0.22 ns a tap when shrinking 4K (B and D) and little at 1080p. So the
+taps had to go, not the tone curve.
+
+### Step by step
+
+Milliseconds a picture on the ANV GPU; "alone" is one pass with the other's dispatch left out:
+
+| Step | A | B | C | D | E |
+|---|---|---|---|---|---|
+| First version | 33.0 | 159.3 | 36.4 | 82.0 | 16.3 |
+| Two passes, the first reading storage images | 8.2 | 28.2 | 11.7 | 17.1 | 4.2 |
+| First pass alone | 3.5 | 16.0 | 4.0 | 11.5 | 2.8 |
+| Second pass alone | 4.3 | 11.7 | 7.5 | 6.0 | 3.0 |
+| First pass reading through gathers | 7.2 | 21.7 | 11.8 | 10.1 | 3.5 |
+| First pass alone | 3.4 | 9.5 | 4.3 | 4.5 | 2.3 |
+| Second pass: 4x4 luma samples an invocation, not 2x2 | 6.9 | 21.7 | 10.9 | 10.6 | 3.5 |
+| Second pass alone | 4.0 | 10.1 | 6.5 | 6.5 | 3.0 |
+| Second pass in workgroups of 16x1, not 4x4 | 6.5 | 19.4 | 10.3 | 6.8 | 2.9 |
+
+What else was tried, one change at a time:
+
+- First pass, rows an invocation: one row instead of four was slower (A 9.9 against 8.1 ms, C
+  14.5 against 11.7); two or eight rows, and workgroups of 16 to 128 invocations, changed
+  nothing by more than 0.3 ms.
+- Tone curve: leaving it out took 0.7 ms off A, 1.1 off B and 2.2 off C (of C's 7.5 ms in
+  the second pass), so it stays worked out per sample.
+- Second pass, more reads in flight (its loops unrolled by 2, 4 or 8): D's second pass took
+  6.6, 6.9 and 7.5 ms against 6.5.
+- Smaller bands, to keep the intermediate in cache: the same down to 2 MiB (D 10.4 against
+  10.7 ms), slower below as the barriers add up (B 34.4 ms at 1 MiB, 107 at 0.5 MiB).
+- Second pass without its stores: D's second pass 5.5 ms against 6.5. First pass reading
+  cached samples only, or not storing: 0.4 and 0.5 ms less for D.
+- Second pass workgroup shapes, D's second pass: 4x4 invocations 6.5 ms, 8x2 3.9, 16x1 3.2,
+  32x1 3.4. Reading one column only, so 16 invocations' reads fall in one or two cache lines,
+  gave 3.8: what cost was where the reads fell, not how many there were (reading a third
+  fewer rows, with 4x4 rather than 2x2 luma samples an invocation, changed little).
+
+### Each GPU, before and after
+
+Pictures a second of shader time. The NVIDIA GPU keeps workgroups of 4x4, as 16x1 took the
+same time there (A to E: 6,434, 2,196, 3,804, 4,398 and 16,509 a second); the AMD GPU takes
+16x1, which was faster in every case than 4x4 (A to E: 288, 97, 164, 258 and 970 a second).
+
+| Work | ANV before | ANV after | NVIDIA before | NVIDIA after | AMD before | AMD after |
+|---|---|---|---|---|---|---|
+| A: 1080p PQ to 720p SDR | 30 | 154 | 499 | 6,447 | 64 | 336 |
+| B: 4K PQ to 1080p SDR | 6.3 | 51 | 201 | 2,164 | 12 | 113 |
+| C: 1080p PQ to SDR | 27 | 97 | 294 | 3,801 | 87 | 186 |
+| D: 4K to 1080p | 12 | 148 | 660 | 4,293 | 24 | 284 |
+| E: 1080p to 720p | 61 | 341 | 1,441 | 16,498 | 150 | 1,099 |
+
+Every compute test passed on all three, with about as many tone-mapped samples more than one
+code value off as before (at 1080p, 4K to 1080p and 640x360 to 720p: ANV 102, 254 and 32,
+against 102, 254 and 31; NVIDIA 1, 6 and 16, as before; AMD 96, 233 and 79, against 96, 235
+and 80; at most 7 code values off), and the AMD GPU passed them
+again with workgroups of 16x1 forced, as did the ANV GPU with 4x4 forced. On the ANV GPU the
+decoder's processing passed too (H.265 Main 10 tone-mapped and H.264 with a change of matrix,
+every sample within one; and burn-in on the way out).
+
+### Whole jobs on the ANV GPU's machine
+
+`pieria gpu-decode` decoding through Vulkan Video (ANV's decode switch) and processing on the
+GPU, against ffmpeg 9.1 decoding on the processor, with `zscale` and `tonemap` (hable) on the
+processor or `libplacebo` (BT.2390) on the same GPU. Clips from `testsrc2`, HEVC Main 10: 1080p
+PQ, 20 s (480 pictures); 4K PQ and 4K SDR, 10 s (240 pictures). Output 8-bit to `/dev/null`,
+median of three runs, wall / processor time in seconds / peak memory in MiB:
+
+| Job | Pieria before | Pieria after | ffmpeg `zscale` | ffmpeg `libplacebo` |
+|---|---|---|---|---|
+| 1080p PQ to 720p SDR | 17.60 / 0.68 / 19.6 | 4.78 / 0.64 / 22.0 | 8.26 / 27.49 / 199 | 10.99 / 10.95 / 236 |
+| 4K PQ to 1080p SDR | 41.57 / 0.76 / 20.5 | 7.10 / 0.77 / 19.8 | 10.31 / 37.62 / 528 | 15.26 / 15.70 / 518 |
+| 1080p PQ to SDR | 18.39 / 0.65 / 20.3 | 6.26 / 0.65 / 19.9 | 14.42 / 50.77 / 250 | 18.28 / 18.77 / 239 |
+| 4K to 1080p | 22.31 / 1.45 / 20.8 | 4.14 / 1.49 / 20.8 | 4.93 / 18.62 / 446 | 11.53 / 18.90 / 520 |
+
+The first run after a new build took 5.17 s and 39 MiB for the first job, as the driver
+compiled the shaders into its cache. Inside the jobs the shader ran at 158, 51, 98 and 159
+pictures a second (30, 6.1, 28 and 12 before). The rest is decoding, which takes turns with
+processing on the GPU (each submission waits for the one before): decoding alone took 1.3 s for
+the 1080p clip and 2.5 and 2.7 s for the 4K ones, so the 4K to 1080p job is about 2.6 s of
+decoding and 1.5 s of shader. The intermediate buffer is GPU memory: 16.6 MB for 1080p PQ to
+720p and 32 MiB at most; whether the driver counts it in the peaks above wasn't checked.
+

@@ -31,8 +31,8 @@ use self::probe::Candidate;
 use self::profile::Profile;
 use super::Vulkan;
 use crate::decode::{DecodeError, Format, Frame, Stats, Step};
-use crate::picture::Process;
 use crate::picture::burn::Overlays;
+use crate::picture::{Process, Tiling};
 
 /// Where decoded pictures go: called with each in output order.
 pub(crate) type Sink<'a> = dyn FnMut(&Frame<'_>) -> std::io::Result<()> + 'a;
@@ -355,12 +355,13 @@ impl Session {
                 .map_or(0.0, |d| d.properties.limits.timestamp_period);
             (bits, period)
         });
-        let max_range = vulkan
+        let (max_range, vendor) = vulkan
             .devices
             .iter()
             .find(|d| d.handle == candidate.handle)
-            .map_or(0, |d| {
-                u64::from(d.properties.limits.max_storage_buffer_range)
+            .map_or((0, 0), |d| {
+                let range = u64::from(d.properties.limits.max_storage_buffer_range);
+                (range, d.properties.vendor_id)
             });
         let (device, queues) = create_device(vulkan, &candidate)?;
         let video = ash::khr::video_queue::Device::new(&vulkan.instance, &device);
@@ -398,7 +399,10 @@ impl Session {
             started: false,
             status: None,
             unchecked: VecDeque::new(),
-            processing: process.map(|p| process::Processing::new(p, vulkan.limits, max_range)),
+            processing: process.map(|p| {
+                let tiling = Tiling::for_vendor(vendor);
+                process::Processing::new(p, vulkan.limits, max_range, tiling)
+            }),
         };
         session.create_session(&candidate.std_header)?;
         session.create_pictures()?;

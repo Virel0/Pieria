@@ -1,0 +1,240 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+// The picture shader's first pass: filters the source's rows across, from the input's planes
+// into an intermediate buffer of E' values, which picture.comp then filters down. Splitting the
+// filter so (it is separable: each tap's weight is the product of its weight across and its
+// weight down) means a sample costs the taps of a row plus the taps of a column rather than
+// their product, and a row filtered across serves every output row that reads it.
+//
+// For each source row in the band the push constants name, it writes, at each output column:
+// - luma rows: luma at each output luma sample's x (filter stretched as for luma), and, when
+//   colours change, luma at each output chroma sample's x (stretched to chroma's spacing);
+// - chroma rows: chroma at each output chroma sample's x, and, when colours change, chroma at
+//   each output luma sample's x.
+// Each invocation takes one output chroma column (and the two luma columns beside it) for
+// ROWS source rows, so the weights are worked out once for all of them, and reads the source
+// samples the three filters share once. It reads them through the sampler, four at a time: a
+// gather at the corner between two columns and two rows gives the 2x2 samples around it, and
+// clamping to the edge repeats the edge samples, as the filters want.
+//
+// build.sh compiles this once for each input depth (IN_BITS, 8 or 10): a 10-bit sample sits in
+// the top ten bits of 16, as in P010.
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+// The input's planes, sampled with normalised coordinates, clamped to the edge.
+layout(set = 0, binding = 0) uniform usampler2D src_luma;
+layout(set = 0, binding = 1) uniform usampler2D src_chroma;
+#if IN_BITS == 8
+const uint IN_SHIFT = 0u;
+#else
+const uint IN_SHIFT = 6u;
+#endif
+
+// The intermediate values, in four regions (picture.comp reads them).
+layout(std430, set = 0, binding = 4) writeonly buffer Mid {
+    float mid[];
+};
+
+// As picture.comp's: the pictures' sizes and chroma siting, then the band of work this
+// dispatch does.
+layout(push_constant) uniform Sizes {
+    uvec2 src;
+    uvec2 dst;
+    vec2 src_siting;
+    vec2 dst_siting;
+    // Where each region starts in `mid`, in floats: luma across at luma columns, chroma at
+    // luma columns, chroma at chroma columns, luma at chroma columns.
+    uvec4 regions;
+    // The first source luma row filtered and how many; the same for chroma rows.
+    uvec2 luma_rows;
+    uvec2 chroma_rows;
+    // The first output chroma row picture.comp writes, and how many (unused here).
+    uvec2 blocks;
+} sizes;
+
+layout(constant_id = 0) const bool IN_FULL = false;
+layout(constant_id = 2) const uint FILTER = 0u;
+layout(constant_id = 3) const uint COLOUR = 0u;
+
+// Source rows per invocation, gathered two at a time.
+const uint ROWS = 4u;
+// As picture.comp's: the most taps along one axis.
+const int MAX_TAPS = 65;
+
+const float IN_STEP = float(1u << (IN_BITS - 8));
+const float IN_MAX = float((1u << IN_BITS) - 1u);
+
+// A luma code value (filtered, so not whole) as E'Y.
+float luma_in(float v) {
+    return IN_FULL ? v / IN_MAX : (v - 16.0 * IN_STEP) / (219.0 * IN_STEP);
+}
+
+// Chroma code values as E'Cb and E'Cr.
+vec2 chroma_in(vec2 v) {
+    return IN_FULL ? (v - float(1u << (IN_BITS - 1))) / IN_MAX
+                   : (v - 128.0 * IN_STEP) / (224.0 * IN_STEP);
+}
+
+// As picture.comp's.
+float kernel(float x) {
+    x = abs(x);
+    if (FILTER == 0u) {
+        return max(1.0 - x, 0.0);
+    }
+    if (x < 1.0) {
+        return (1.5 * x - 2.5) * x * x + 1.0;
+    }
+    if (x < 2.0) {
+        return ((-0.5 * x + 2.5) * x - 4.0) * x + 2.0;
+    }
+    return 0.0;
+}
+
+// As picture.comp's: the first tap and the number of taps around p.
+ivec2 span(float p, float s) {
+    float reach = (FILTER == 0u ? 1.0 : 2.0) * s;
+    int first = int(floor(p - reach)) + 1;
+    int last = int(ceil(p + reach)) - 1;
+    return ivec2(first, clamp(last - first + 1, 1, MAX_TAPS));
+}
+
+// The weight of tap t for a filter at p stretched s times whose taps are `taps`; taps outside
+// them weigh nothing.
+float weight(int t, ivec2 taps, float p, float s) {
+    return t >= taps.x && t < taps.x + taps.y ? kernel((float(t) - p) / s) : 0.0;
+}
+
+// The source luma rows from `row` on (ROWS of them; those past the band are read, the edge
+// repeating, but not written) across at output luma columns 2c and 2c + 1 and, when colours
+// change, at output chroma column c.
+void luma_rows(uint row, uint c, vec2 ratio) {
+    float s = max(ratio.x, 1.0);
+    float p0 = (float(2u * c) + 0.5) * ratio.x - 0.5;
+    float p1 = p0 + ratio.x;
+    float pc = (float(2u * c) + sizes.dst_siting.x + 0.5) * ratio.x - 0.5;
+    float sc = max(ratio.x * 2.0, 1.0);
+    ivec2 t0 = span(p0, s);
+    ivec2 t1 = span(p1, s);
+    ivec2 tc = COLOUR != 0u ? span(pc, sc) : t0;
+    int first = min(min(t0.x, t1.x), tc.x);
+    int end = max(max(t0.x + t0.y, t1.x + t1.y), tc.x + tc.y);
+    vec2 size = vec2(sizes.src);
+    float a0[ROWS], a1[ROWS], ac[ROWS];
+    [[unroll]] for (uint k = 0u; k < ROWS; k++) {
+        a0[k] = 0.0;
+        a1[k] = 0.0;
+        ac[k] = 0.0;
+    }
+    vec3 total = vec3(0.0);
+    for (int t = first; t < end; t += 2) {
+        // Taps t and t + 1 (past the end, it weighs nothing).
+        vec3 w = vec3(weight(t, t0, p0, s), weight(t, t1, p1, s),
+                      COLOUR != 0u ? weight(t, tc, pc, sc) : 0.0);
+        vec3 u = vec3(weight(t + 1, t0, p0, s), weight(t + 1, t1, p1, s),
+                      COLOUR != 0u ? weight(t + 1, tc, pc, sc) : 0.0);
+        total += w + u;
+        [[unroll]] for (uint k = 0u; k < ROWS; k += 2u) {
+            // Rows row + k and row + k + 1, columns t and t + 1: w, z, then x, y.
+            vec2 corner = vec2(float(t + 1), float(row + k + 1u)) / size;
+            vec4 v = vec4(textureGather(src_luma, corner, 0) >> IN_SHIFT);
+            a0[k] += w.x * v.w + u.x * v.z;
+            a1[k] += w.y * v.w + u.y * v.z;
+            ac[k] += w.z * v.w + u.z * v.z;
+            a0[k + 1u] += w.x * v.x + u.x * v.y;
+            a1[k + 1u] += w.y * v.x + u.y * v.y;
+            ac[k + 1u] += w.z * v.x + u.z * v.y;
+        }
+    }
+    // Rows of each region hold a whole number of pairs of output chroma columns.
+    uint stride = 2u * ((sizes.dst.x + 3u) / 4u);
+    [[unroll]] for (uint k = 0u; k < ROWS; k++) {
+        uint r = row + k - sizes.luma_rows.x;
+        if (r < sizes.luma_rows.y) {
+            uint at = sizes.regions.x + r * 2u * stride + 2u * c;
+            mid[at] = luma_in(a0[k] / total.x);
+            mid[at + 1u] = luma_in(a1[k] / total.y);
+            if (COLOUR != 0u) {
+                mid[sizes.regions.w + r * stride + c] = luma_in(ac[k] / total.z);
+            }
+        }
+    }
+}
+
+// The source chroma rows from `row` on, as luma_rows: across at output chroma column c and,
+// when colours change, at output luma columns 2c and 2c + 1.
+void chroma_rows(uint row, uint c, vec2 ratio) {
+    float s = max(ratio.x, 1.0);
+    float pc = ((float(2u * c) + sizes.dst_siting.x + 0.5) * ratio.x - 0.5
+                - sizes.src_siting.x) / 2.0;
+    float sl = max(ratio.x * 0.5, 1.0);
+    float l0 = (float(2u * c) + 0.5) * ratio.x - 0.5;
+    float p0 = (l0 - sizes.src_siting.x) / 2.0;
+    float p1 = (l0 + ratio.x - sizes.src_siting.x) / 2.0;
+    ivec2 tc = span(pc, s);
+    ivec2 t0 = COLOUR != 0u ? span(p0, sl) : tc;
+    ivec2 t1 = COLOUR != 0u ? span(p1, sl) : tc;
+    int first = min(min(t0.x, t1.x), tc.x);
+    int end = max(max(t0.x + t0.y, t1.x + t1.y), tc.x + tc.y);
+    vec2 size = vec2((sizes.src + 1u) / 2u);
+    vec2 ac[ROWS], a0[ROWS], a1[ROWS];
+    [[unroll]] for (uint k = 0u; k < ROWS; k++) {
+        ac[k] = vec2(0.0);
+        a0[k] = vec2(0.0);
+        a1[k] = vec2(0.0);
+    }
+    vec3 total = vec3(0.0);
+    for (int t = first; t < end; t += 2) {
+        vec3 w = vec3(weight(t, tc, pc, s), COLOUR != 0u ? weight(t, t0, p0, sl) : 0.0,
+                      COLOUR != 0u ? weight(t, t1, p1, sl) : 0.0);
+        vec3 u = vec3(weight(t + 1, tc, pc, s), COLOUR != 0u ? weight(t + 1, t0, p0, sl) : 0.0,
+                      COLOUR != 0u ? weight(t + 1, t1, p1, sl) : 0.0);
+        total += w + u;
+        [[unroll]] for (uint k = 0u; k < ROWS; k += 2u) {
+            vec2 corner = vec2(float(t + 1), float(row + k + 1u)) / size;
+            vec4 cb = vec4(textureGather(src_chroma, corner, 0) >> IN_SHIFT);
+            vec4 cr = vec4(textureGather(src_chroma, corner, 1) >> IN_SHIFT);
+            ac[k] += w.x * vec2(cb.w, cr.w) + u.x * vec2(cb.z, cr.z);
+            a0[k] += w.y * vec2(cb.w, cr.w) + u.y * vec2(cb.z, cr.z);
+            a1[k] += w.z * vec2(cb.w, cr.w) + u.z * vec2(cb.z, cr.z);
+            ac[k + 1u] += w.x * vec2(cb.x, cr.x) + u.x * vec2(cb.y, cr.y);
+            a0[k + 1u] += w.y * vec2(cb.x, cr.x) + u.y * vec2(cb.y, cr.y);
+            a1[k + 1u] += w.z * vec2(cb.x, cr.x) + u.z * vec2(cb.y, cr.y);
+        }
+    }
+    uint stride = 2u * ((sizes.dst.x + 3u) / 4u);
+    [[unroll]] for (uint k = 0u; k < ROWS; k++) {
+        uint r = row + k - sizes.chroma_rows.x;
+        if (r < sizes.chroma_rows.y) {
+            vec2 e = chroma_in(ac[k] / total.x);
+            uint at = sizes.regions.z + r * 2u * stride + 2u * c;
+            mid[at] = e.x;
+            mid[at + 1u] = e.y;
+            if (COLOUR != 0u) {
+                vec2 c0 = chroma_in(a0[k] / total.y);
+                vec2 c1 = chroma_in(a1[k] / total.z);
+                at = sizes.regions.y + r * 4u * stride + 4u * c;
+                mid[at] = c0.x;
+                mid[at + 1u] = c0.y;
+                mid[at + 2u] = c1.x;
+                mid[at + 3u] = c1.y;
+            }
+        }
+    }
+}
+
+void main() {
+    uint column = gl_GlobalInvocationID.x;
+    if (column >= (sizes.dst.x + 1u) / 2u) {
+        return;
+    }
+    vec2 ratio = vec2(sizes.src) / vec2(sizes.dst);
+    // Workgroups down cover the luma rows, ROWS each, then the chroma rows.
+    uint group = gl_WorkGroupID.y;
+    uint luma_groups = (sizes.luma_rows.y + ROWS - 1u) / ROWS;
+    if (group < luma_groups) {
+        luma_rows(sizes.luma_rows.x + group * ROWS, column, ratio);
+    } else {
+        chroma_rows(sizes.chroma_rows.x + (group - luma_groups) * ROWS, column, ratio);
+    }
+}

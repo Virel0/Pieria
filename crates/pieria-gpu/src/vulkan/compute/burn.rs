@@ -36,7 +36,7 @@ const MIN_BUFFER: u64 = 1 << 16;
 #[derive(Clone, Copy)]
 pub(super) struct Buffer {
     pub(super) buffer: vk::Buffer,
-    memory: vk::DeviceMemory,
+    pub(super) memory: vk::DeviceMemory,
     pub(super) pointer: *mut u8,
     pub(super) size: u64,
 }
