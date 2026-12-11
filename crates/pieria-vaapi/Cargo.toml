@@ -11,7 +11,7 @@ publish.workspace = true
 [dependencies]
 # Loads libva at run time (docs/decisions/gpu-vaapi.md); already in the build through ash and
 # pieria-nvenc.
-libloading = "=0.8.9"
+libloading = "=0.9.1"
 pieria-core = { path = "../pieria-core" }
 # The streams' front ends (the same the Vulkan decoders use) and the decoded pictures' types;
 # the encoders' settings and checks shared with the Vulkan encoder, and the headers they read.

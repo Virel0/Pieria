@@ -11,7 +11,7 @@ publish.workspace = true
 [dependencies]
 # Loads NVIDIA's driver libraries at run time (docs/decisions/nvenc.md); already in the build
 # through ash, which pieria-gpu uses the same way.
-libloading = "=0.8.9"
+libloading = "=0.9.1"
 pieria-core = { path = "../pieria-core" }
 # The GPU decode front ends NVDEC shares with the Vulkan Video decoders, and the headers they read.
 pieria-gpu = { path = "../pieria-gpu" }
