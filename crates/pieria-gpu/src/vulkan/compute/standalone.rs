@@ -75,7 +75,32 @@ pub(crate) fn open<'v>(
     settings: &Settings,
     limits: &Limits,
 ) -> Result<Processor<'v>, DecodeError> {
-    let plan = settings.plan(limits)?;
+    open_planned(vulkan, device, settings.plan(limits)?, limits, None)
+}
+
+/// As [`open`], with bands whose intermediate takes at most `band_bytes` and workgroups of
+/// `tiling`'s shape, whatever the device: the tests check band seams and both shapes this way.
+#[cfg(test)]
+pub(crate) fn open_with<'v>(
+    vulkan: &'v Vulkan,
+    device: Option<usize>,
+    settings: &Settings,
+    limits: &Limits,
+    (band_bytes, tiling): (u64, Tiling),
+) -> Result<Processor<'v>, DecodeError> {
+    let plan = settings.plan_in_bands(limits, band_bytes)?;
+    open_planned(vulkan, device, plan, limits, Some(tiling))
+}
+
+/// As [`open`], for `plan`, in workgroups of `tiling`'s shape or else the one chosen for the
+/// device's vendor.
+fn open_planned<'v>(
+    vulkan: &'v Vulkan,
+    device: Option<usize>,
+    plan: crate::picture::Plan,
+    limits: &Limits,
+    tiling: Option<Tiling>,
+) -> Result<Processor<'v>, DecodeError> {
     let indices: Vec<usize> = match device {
         Some(index) => vec![index],
         None => (0..vulkan.devices.len()).collect(),
@@ -117,7 +142,8 @@ pub(crate) fn open<'v>(
             why = "the device has no compute queue".to_owned();
             continue;
         };
-        return Processor::new(vulkan, physical, family, plan, *limits);
+        let tiling = tiling.unwrap_or(Tiling::for_vendor(physical.properties.vendor_id));
+        return Processor::new(vulkan, physical, family, (plan, tiling), *limits);
     }
     Err(DecodeError::Unsupported(why))
 }
@@ -127,7 +153,7 @@ impl<'v> Processor<'v> {
         vulkan: &'v Vulkan,
         physical: &crate::vulkan::PhysicalDevice,
         (family, timestamp_bits): (u32, u32),
-        plan: crate::picture::Plan,
+        (plan, tiling): (crate::picture::Plan, Tiling),
         limits: Limits,
     ) -> Result<Self, DecodeError> {
         let device = create_device(vulkan, physical.handle, family)?;
@@ -138,7 +164,6 @@ impl<'v> Processor<'v> {
                 .get_physical_device_memory_properties(physical.handle)
         };
         let (input, output) = (plan.input, plan.output);
-        let tiling = Tiling::for_vendor(physical.properties.vendor_id);
         let pipeline = match Pipeline::new(&device, &memory, plan, tiling) {
             Ok(pipeline) => pipeline,
             Err(e) => {

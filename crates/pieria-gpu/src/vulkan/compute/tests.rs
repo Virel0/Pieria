@@ -1,11 +1,11 @@
 use pieria_core::Limits;
 
-use super::standalone::open;
+use super::standalone::{Processor, open, open_with};
 use crate::Gpu;
 use crate::decode::DecodeError;
 use crate::picture::reference::{largest_difference, noise, over_one, run};
 use crate::picture::{
-    Colour, Filter, Layout, Light, Matrix, SDR_WHITE, Settings, Siting, Transfer,
+    Colour, Filter, Layout, Light, Matrix, SDR_WHITE, Settings, Siting, Tiling, Transfer,
 };
 
 fn layout(size: [u32; 2], bit_depth: u8, full_range: bool) -> Layout {
@@ -27,45 +27,82 @@ struct Seen {
     devices: usize,
 }
 
-/// Runs `settings` on every device that runs the shader, on a few noise pictures each, and
-/// says how far the GPU's pictures were from the CPU's maths.
+/// What one processor's pictures were: the largest difference from the CPU's maths plane by
+/// plane, samples more than one code value off, and samples.
+fn check_pictures(processor: &mut Processor<'_>, settings: &Settings) -> ([u16; 3], usize, usize) {
+    let mut worst = [0u16; 3];
+    let (mut off, mut samples) = (0, 0);
+    for seed in 0..3 {
+        let picture = noise(&settings.input, seed);
+        let expected = run(settings, &picture);
+        let mut got = Vec::new();
+        let mut sink = |frame: &crate::decode::Frame<'_>| {
+            assert_eq!(frame.size, settings.output.size);
+            assert_eq!(frame.order, seed as i32);
+            got = frame.data.to_vec();
+            Ok(())
+        };
+        processor.process(&picture, seed as i32, &mut sink).unwrap();
+        assert_eq!(got.len(), expected.len());
+        let difference = largest_difference(&settings.output, &expected, &got);
+        off += over_one(&settings.output, &expected, &got);
+        samples += got.len() / settings.output.sample_bytes() as usize;
+        for (w, d) in worst.iter_mut().zip(difference) {
+            *w = (*w).max(d);
+        }
+    }
+    assert!(processor.shader_time().is_none_or(|t| t.as_nanos() > 0));
+    (worst, off, samples)
+}
+
+/// Runs `settings` on every device that runs the shader, on a few noise pictures each, in
+/// workgroups of the shape chosen for the device and again of the other shape, and says how
+/// far the GPU's pictures were from the CPU's maths.
 fn compare(gpu: &Gpu, settings: &Settings) -> Seen {
     let limits = Limits::default();
     let mut worst = [0u16; 3];
     let mut devices = 0;
     let (mut off, mut samples) = (0, 0);
     for index in 0..gpu.0.devices.len() {
-        let mut processor = match open(&gpu.0, Some(index), settings, &limits) {
-            Ok(p) => p,
-            Err(DecodeError::Unsupported(_)) => continue,
-            Err(e) => panic!("device {index}: {e}"),
+        let vendor = gpu
+            .0
+            .devices
+            .get(index)
+            .map_or(0, |d| d.properties.vendor_id);
+        let chosen = Tiling::for_vendor(vendor);
+        let other = match chosen {
+            Tiling::Square => Tiling::Rows,
+            Tiling::Rows => Tiling::Square,
         };
-        devices += 1;
-        for seed in 0..3 {
-            let picture = noise(&settings.input, seed);
-            let expected = run(settings, &picture);
-            let mut got = Vec::new();
-            let mut sink = |frame: &crate::decode::Frame<'_>| {
-                assert_eq!(frame.size, settings.output.size);
-                assert_eq!(frame.order, seed as i32);
-                got = frame.data.to_vec();
-                Ok(())
+        for tiling in [None, Some(other)] {
+            let opened = match tiling {
+                None => open(&gpu.0, Some(index), settings, &limits),
+                Some(t) => {
+                    let band = crate::picture::MID_TARGET;
+                    open_with(&gpu.0, Some(index), settings, &limits, (band, t))
+                }
             };
-            processor.process(&picture, seed as i32, &mut sink).unwrap();
-            assert_eq!(got.len(), expected.len());
-            let difference = largest_difference(&settings.output, &expected, &got);
-            off += over_one(&settings.output, &expected, &got);
-            samples += got.len() / settings.output.sample_bytes() as usize;
-            for (w, d) in worst.iter_mut().zip(difference) {
-                *w = (*w).max(d);
+            let mut processor = match opened {
+                Ok(p) => p,
+                Err(DecodeError::Unsupported(_)) => continue,
+                Err(e) => panic!("device {index}: {e}"),
+            };
+            if tiling.is_none() {
+                devices += 1;
             }
+            let (w, o, n) = check_pictures(&mut processor, settings);
+            off += o;
+            samples += n;
+            for (a, b) in worst.iter_mut().zip(w) {
+                *a = (*a).max(b);
+            }
+            let [width, height] = settings.output.size;
+            let shape = tiling.unwrap_or(chosen);
+            eprintln!(
+                "{} ({shape:?}): to {width}x{height}, at most {w:?} off, {o} of {n} samples more than one",
+                processor.name()
+            );
         }
-        assert!(processor.shader_time().is_none_or(|t| t.as_nanos() > 0));
-        let [w, h] = settings.output.size;
-        eprintln!(
-            "{}: to {w}x{h}, at most {worst:?} off, {off} of {samples} samples more than one",
-            processor.name()
-        );
     }
     Seen {
         worst,
@@ -398,6 +435,88 @@ fn times_the_shader() {
                 }
             }
         }
+    });
+}
+
+/// Needs a GPU, as [`converts_depth_and_range_as_the_cpu_does`] says. Pictures done in small
+/// bands, in both workgroup shapes, must match the CPU's maths within one code value as the
+/// whole picture does: no seam between bands may show. Colours kept and a change of matrix;
+/// odd sizes; a last band shorter than the others; and one output chroma row a band.
+#[test]
+#[ignore = "needs a GPU whose Vulkan driver runs compute shaders"]
+fn hides_the_seams_between_bands() {
+    crate::vulkan::on_gpu_thread(|| {
+        let limits = Limits::default();
+        let gpu = crate::vulkan::shared_gpu();
+        let matrix = Colour::Matrix {
+            from: Matrix::Bt709,
+            to: Matrix::Bt601,
+        };
+        let cases = [
+            // 60 bands of 6 chroma rows; 32 of 17, the last of 13.
+            (
+                [1920, 1080],
+                [1280, 720],
+                Colour::Keep,
+                Filter::Bicubic,
+                256 << 10,
+            ),
+            (
+                [3840, 2160],
+                [1920, 1080],
+                Colour::Keep,
+                Filter::Bilinear,
+                1 << 20,
+            ),
+            // 24 bands of 3; 13 of 3, the last of 2, to an odd height.
+            ([353, 289], [176, 144], matrix, Filter::Bicubic, 64 << 10),
+            ([801, 601], [101, 75], matrix, Filter::Bicubic, 128 << 10),
+            // One chroma row a band: 11 enlarging, 144 to an odd height.
+            ([33, 7], [100, 21], Colour::Keep, Filter::Bicubic, 1),
+            ([352, 288], [352, 287], matrix, Filter::Bicubic, 1),
+        ];
+        let (mut runs, mut short) = (0, 0);
+        for (from, to, colour, filter, band_bytes) in cases {
+            let settings = Settings {
+                input: layout(from, 10, false),
+                output: layout(to, 8, false),
+                filter,
+                colour,
+            };
+            let bands = settings
+                .plan_in_bands(&limits, band_bytes)
+                .unwrap()
+                .passes
+                .bands;
+            assert!(bands.len() > 2, "{from:?} to {to:?}: {} bands", bands.len());
+            let rows = |b: Option<&crate::picture::Band>| b.map_or(0, |b| b.blocks[1]);
+            short += usize::from(rows(bands.last()) < rows(bands.first()));
+            for index in 0..gpu.0.devices.len() {
+                for tiling in [Tiling::Square, Tiling::Rows] {
+                    let shape = (band_bytes, tiling);
+                    let mut processor =
+                        match open_with(&gpu.0, Some(index), &settings, &limits, shape) {
+                            Ok(p) => p,
+                            Err(DecodeError::Unsupported(_)) => continue,
+                            Err(e) => panic!("device {index}: {e}"),
+                        };
+                    runs += 1;
+                    let (worst, off, samples) = check_pictures(&mut processor, &settings);
+                    let (first, last) = (rows(bands.first()), rows(bands.last()));
+                    eprintln!(
+                        "{} ({tiling:?}): to {to:?} in {} bands ({first} rows, last {last}), at most {worst:?} off, {off} of {samples} samples more than one",
+                        processor.name(),
+                        bands.len()
+                    );
+                    assert!(
+                        worst.iter().all(|&d| d <= 1),
+                        "{settings:?} {tiling:?}: {worst:?}"
+                    );
+                }
+            }
+        }
+        assert!(runs > 0, "no device runs the shader");
+        assert_eq!(short, 2, "two cases end on a shorter band");
     });
 }
 
