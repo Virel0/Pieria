@@ -60,6 +60,14 @@ jobs:
       - name: Tests
         run: cargo test --locked
 
+      # Dolby Vision profile 5 is off by default (docs/decisions/dolby-vision-profile-5.md), so
+      # the steps above never build it; these check it with its feature on.
+      - name: Clippy, Dolby Vision profile 5
+        run: cargo clippy --locked -p pieria-dolby-vision --all-targets --features dolby-vision-5 -- -D warnings
+
+      - name: Tests, Dolby Vision profile 5
+        run: cargo test --locked -p pieria-dolby-vision --features dolby-vision-5
+
   deny:
     name: deny
     runs-on: ubuntu-24.04
