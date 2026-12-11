@@ -141,3 +141,68 @@ fn refuses_rectangles_past_the_limits_when_scaled() {
     p.rects.truncate(2);
     assert_eq!(p.fitted(3840, 2160, &Limits::default()).unwrap().len(), 2);
 }
+
+#[test]
+fn bounds_the_weights_of_each_pixel_however_far_a_frame_shrinks() {
+    // A 60,000-pixel frame on 1920 × 1080 shrinks 55 times; the filter widens 16 times at most.
+    let [across, down] = axes([60_000, 60_000], [1920, 1080]);
+    for axis in [across, down] {
+        for at in [0, 500, axis.scaled - 1] {
+            assert!(axis.weights(at).1.len() <= 4 * MOST_WIDENED as usize + 2);
+        }
+    }
+    // A tall rectangle of it is fitted, and every pixel of it is still drawn on.
+    let p = picture([60_000, 60_000], [0, 0], [720, 4096], [255; 4]);
+    let placed = p.fitted(1920, 1080, &Limits::default()).unwrap();
+    // 1080 × 1080 from 60,000: 720 pixels a little over 13 across, with 32 source pixels of
+    // reach each way.
+    assert_eq!([placed[0].width, placed[0].height], [14, 75]);
+}
+
+#[test]
+fn refuses_frames_and_rectangle_counts_past_their_bounds() {
+    let limits = Limits::default();
+    let huge = picture([MOST_FRAME + 1, 32], [0, 0], [4, 4], [255; 4]);
+    assert!(matches!(
+        huge.fitted(64, 32, &limits),
+        Err(Error::Invalid { .. })
+    ));
+    let mut many = picture([64, 32], [0, 0], [1, 1], [255; 4]);
+    many.rects = vec![many.rects[0].clone(); MOST_RECTS + 1];
+    assert!(matches!(
+        many.fitted(64, 32, &limits),
+        Err(Error::TooLarge { .. })
+    ));
+    many.rects.truncate(MOST_RECTS);
+    assert_eq!(many.fitted(64, 32, &limits).unwrap().len(), MOST_RECTS);
+    // Sides whose products pass 64 bits are worked out without overflowing.
+    let [across, down] = axes([u32::MAX, u32::MAX], [u32::MAX, 1]);
+    assert_eq!([across.scaled, down.scaled], [1, 1]);
+}
+
+#[test]
+fn fits_a_tall_rectangle_of_a_1080p_frame_on_4k_within_the_burn_ins_limits() {
+    // What the GPU's burn-in allows a 4K picture: 8 bytes a pixel.
+    let limits = Limits {
+        max_allocation: 3840 * 2160 * 8,
+        ..Limits::default()
+    };
+    let p = picture([1920, 1080], [0, 300], [1920, 760], [255, 255, 255, 255]);
+    let placed = p.fitted(3840, 2160, &limits).unwrap();
+    // Twice the size, with two source rows of reach each way: from 596, 1,528 rows.
+    assert_eq!([placed[0].x, placed[0].y], [0, 596]);
+    assert_eq!([placed[0].width, placed[0].height], [3840, 1528]);
+    // Away from its edges, the strips join without seams.
+    let row = |y: u32| &placed[0].rgba[(y * 3840 * 4) as usize..][..3840 * 4];
+    assert!((8..1520).all(|y| row(y)[32..3840 * 4 - 32].iter().all(|&b| b == 255)));
+}
+
+#[test]
+fn leaves_out_rectangles_that_start_past_the_frame() {
+    // Found by fuzzing: a place past the frame's edge, not just on it.
+    let limits = Limits::default();
+    for at in [[70, 0], [0, 40], [u32::MAX, u32::MAX]] {
+        let p = picture([64, 32], at, [4, 4], [255; 4]);
+        assert!(p.fitted(64, 32, &limits).unwrap().is_empty(), "{at:?}");
+    }
+}

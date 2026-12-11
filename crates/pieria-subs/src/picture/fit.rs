@@ -8,9 +8,14 @@
 //! result is the whole frame scaled, cut to what each rectangle covers. Colours are scaled
 //! multiplied by their alpha, so a rectangle's edges don't darken or fringe, with Catmull-Rom's
 //! cubic, the picture shader's default filter, widened when shrinking so every source pixel
-//! counts.
+//! counts, up to [`MOST_WIDENED`] times.
+//!
+//! The work is bounded whatever a stream says: frames at most [`MOST_FRAME`] pixels across and
+//! down, at most [`MOST_RECTS`] rectangles, at most `4 × MOST_WIDENED + 1` weights for each
+//! pixel put out, and the second pass fed in strips of [`STRIP`] rows, so what is held between
+//! the passes stays small even for a picture filling a 4K frame.
 
-use pieria_core::{Error, Limits};
+use pieria_core::{Error, Limit, Limits};
 
 use super::{Picture, Rect};
 
@@ -39,10 +44,29 @@ struct Axis {
     frame: u32,
 }
 
+/// The largest frame taken, across or down: PGS and DVB code sizes in 16 bits, DVD's
+/// sub-pictures in 12.
+pub const MOST_FRAME: u32 = 65_535;
+
+/// The most rectangles one picture may have: as many bitmaps as the GPU's burn-in takes.
+pub const MOST_RECTS: usize = 4096;
+
+/// The filter is widened at most this many times when shrinking: past it, a frame shrunk
+/// further skips source pixels rather than taking more of them for each pixel put out.
+pub const MOST_WIDENED: f64 = 16.0;
+
+/// Rows put out by each strip of the second pass.
+const STRIP: u32 = 64;
+
 impl Axis {
     /// Source pixels for each pixel put out.
     fn step(self) -> f64 {
         f64::from(self.frame) / f64::from(self.scaled.max(1))
+    }
+
+    /// How much the filter is widened: as much as the frame shrinks, within [`MOST_WIDENED`].
+    fn widen(self) -> f64 {
+        self.step().clamp(1.0, MOST_WIDENED)
     }
 
     /// The pixels put out that a run of source pixels from `start`, `length` long, reaches
@@ -53,7 +77,7 @@ impl Axis {
             return (start, start.saturating_add(length).min(self.scaled));
         }
         let step = self.step();
-        let radius = RADIUS * step.max(1.0);
+        let radius = RADIUS * self.widen();
         let scale = 1.0 / step;
         let from = ((f64::from(start) - radius) * scale).floor().max(0.0);
         let to = ((f64::from(start) + f64::from(length) + radius) * scale).ceil();
@@ -65,7 +89,7 @@ impl Axis {
     /// rectangle count as transparent.
     fn weights(self, at: u32) -> (u32, Vec<f32>) {
         let step = self.step();
-        let widen = step.max(1.0);
+        let widen = self.widen();
         let centre = (f64::from(at) + 0.5) * step;
         let radius = RADIUS * widen;
         let first = (centre - radius).floor().max(0.0) as u32;
@@ -95,11 +119,12 @@ fn catmull_rom(x: f64) -> f64 {
 }
 
 /// A `frame` (width, height) scaled to fit inside `video` with its shape kept: across, then
-/// down. A frame wider than the video for its height is as wide as the
-/// video; the other side is the nearest whole number of pixels, at least one.
+/// down. A frame wider than the video for its height is as wide as the video; the other side
+/// is the nearest whole number of pixels, at least one. Worked out in 128 bits, which no
+/// product of four 32-bit sides overflows.
 fn axes(frame: [u32; 2], video: [u32; 2]) -> [Axis; 2] {
-    let [fw, fh] = frame.map(u64::from);
-    let [vw, vh] = video.map(u64::from);
+    let [fw, fh] = frame.map(u128::from);
+    let [vw, vh] = video.map(u128::from);
     let (sw, sh) = if vw * fh <= vh * fw {
         (vw, ((fh * vw * 2 + fw) / (fw * 2)).clamp(1, vh))
     } else {
@@ -122,12 +147,25 @@ fn axes(frame: [u32; 2], video: [u32; 2]) -> [Axis; 2] {
 
 impl Picture {
     /// Its rectangles laid on video of `width` × `height`, its frame scaled to fit as the
-    /// module says, each within `limits`: their pixels together take at most one allocation.
-    /// Rectangles that cover nothing on the video are left out; a picture whose frame or
-    /// video has no pixels has none.
+    /// module says, each within `limits`: their pixels, and what scaling them holds at once,
+    /// take at most one allocation together. Rectangles that cover nothing on the video are
+    /// left out; a picture whose frame or video has no pixels has none. Refused: a frame past
+    /// [`MOST_FRAME`] or more than [`MOST_RECTS`] rectangles.
     pub fn fitted(&self, width: u32, height: u32, limits: &Limits) -> Result<Vec<Placed>, Error> {
         if [self.width, self.height, width, height].contains(&0) {
             return Ok(Vec::new());
+        }
+        if self.width > MOST_FRAME || self.height > MOST_FRAME {
+            return Err(Error::Invalid {
+                at: 0,
+                what: "a subtitle frame larger than 65,535 pixels",
+            });
+        }
+        if self.rects.len() > MOST_RECTS {
+            return Err(Error::TooLarge {
+                at: 0,
+                limit: Limit::Elements,
+            });
         }
         let axes = axes([self.width, self.height], [width, height]);
         let mut held = 0_u64;
@@ -141,27 +179,30 @@ impl Picture {
     }
 }
 
-/// One rectangle scaled onto the video, counted in `held` against `limits`.
+/// A rectangle's visible part in the frame: (x, width, y, height), or None if nothing of it
+/// is in the frame or its pixels don't fill it.
+fn visible(rect: &Rect, [across, down]: [Axis; 2]) -> Option<[u32; 4]> {
+    let within = |start: u32, length: u32, axis: Axis| {
+        let end = start.saturating_add(length).min(axis.frame);
+        (start < end).then(|| (start, end - start))
+    };
+    let (x, w) = within(rect.x, rect.width, across)?;
+    let (y, h) = within(rect.y, rect.height, down)?;
+    let fills = rect.pixels.len() as u64 == u64::from(rect.width) * u64::from(rect.height);
+    fills.then_some([x, w, y, h])
+}
+
+/// One rectangle scaled onto the video, counted in `held` against `limits` with what scaling
+/// it holds at once: the weights of its columns and one strip's rows between the passes.
 fn fit(
     rect: &Rect,
     [across, down]: [Axis; 2],
     held: &mut u64,
     limits: &Limits,
 ) -> Result<Option<Placed>, Error> {
-    let width = usize::try_from(rect.width).unwrap_or(usize::MAX);
-    let visible = |start: u32, length: u32, axis: Axis| {
-        let end = start.saturating_add(length).min(axis.frame);
-        (start < end).then_some((start, end - start))
-    };
-    let (Some((x, w)), Some((y, h))) = (
-        visible(rect.x, rect.width, across),
-        visible(rect.y, rect.height, down),
-    ) else {
+    let Some([x, w, y, h]) = visible(rect, [across, down]) else {
         return Ok(None);
     };
-    if rect.pixels.len() as u64 != u64::from(rect.width) * u64::from(rect.height) {
-        return Ok(None);
-    }
     let (x0, x1) = across.reach(x, w);
     let (y0, y1) = down.reach(y, h);
     if x0 >= x1 || y0 >= y1 {
@@ -169,11 +210,15 @@ fn fit(
     }
     let (out_w, out_h) = (x1 - x0, y1 - y0);
     let bytes = u64::from(out_w) * u64::from(out_h) * 4;
-    // The rows scaled across, four floats a pixel, are held while the columns are scaled.
-    let between = u64::from(out_w) * u64::from(h) * 16;
+    let taps = (4.0 * MOST_WIDENED) as u64 + 2;
+    let columns = u64::from(out_w) * (taps * 4 + 32);
+    // A strip of rows put out reaches this many source rows, four floats a pixel.
+    let strip_rows = ((f64::from(STRIP) * down.step()).ceil() as u64 + taps).min(u64::from(h));
+    let between = u64::from(out_w) * strip_rows * 16;
     *held = held.saturating_add(bytes);
-    limits.allocation(held.saturating_add(between), 0)?;
+    limits.allocation(held.saturating_add(columns).saturating_add(between), 0)?;
     let colours: Vec<[f32; 4]> = rect.palette.iter().map(|&c| premultiplied(c)).collect();
+    let width = rect.width as usize;
     let pixel = |col: u32, row: u32| -> [f32; 4] {
         let at = (row as usize) * width + col as usize;
         rect.pixels
@@ -181,27 +226,41 @@ fn fit(
             .and_then(|&i| colours.get(usize::from(i)).copied())
             .unwrap_or_default()
     };
-    // Across: each source row of the visible part, to the columns put out.
-    let mut rows = vec![[0.0_f32; 4]; out_w as usize * h as usize];
     let columns: Vec<(u32, Vec<f32>)> = (x0..x1).map(|u| across.weights(u)).collect();
-    // The visible part starts at the rectangle's own corner; only its right and bottom are cut.
-    for (row, line) in (0..).zip(rows.chunks_mut(out_w as usize)) {
-        for (out, (first, weights)) in line.iter_mut().zip(&columns) {
-            *out = sum(weights, *first, x, w, |i| pixel(i - x, row));
-        }
-    }
-    // Down: each column put out, from those rows.
     let mut rgba = Vec::with_capacity(bytes as usize);
-    for v in y0..y1 {
-        let (first, weights) = down.weights(v);
-        for c in 0..out_w as usize {
-            let value = sum(&weights, first, y, h, |i| {
-                rows.get((i - y) as usize * out_w as usize + c)
-                    .copied()
-                    .unwrap_or_default()
-            });
-            rgba.extend(quantised(value));
+    let mut from = y0;
+    while from < y1 {
+        let to = from.saturating_add(STRIP).min(y1);
+        let rows: Vec<(u32, Vec<f32>)> = (from..to).map(|v| down.weights(v)).collect();
+        // The source rows of the rectangle this strip reaches.
+        let lo = rows.iter().map(|r| r.0).min().unwrap_or(y).max(y);
+        let hi = rows
+            .iter()
+            .map(|(first, ws)| first.saturating_add(ws.len() as u32))
+            .max()
+            .unwrap_or(y)
+            .min(y + h);
+        let mut across_rows = vec![[0.0_f32; 4]; out_w as usize * hi.saturating_sub(lo) as usize];
+        // Across: each source row of the strip's reach, to the columns put out. The visible
+        // part starts at the rectangle's own corner; only its right and bottom are cut.
+        for (row, line) in (lo..).zip(across_rows.chunks_mut(out_w as usize)) {
+            for (out, (first, weights)) in line.iter_mut().zip(&columns) {
+                *out = sum(weights, *first, x, w, |i| pixel(i - x, row - y));
+            }
         }
+        // Down: each column put out, from those rows.
+        for (first, weights) in &rows {
+            for c in 0..out_w as usize {
+                let value = sum(weights, *first, lo, hi.saturating_sub(lo), |i| {
+                    across_rows
+                        .get((i - lo) as usize * out_w as usize + c)
+                        .copied()
+                        .unwrap_or_default()
+                });
+                rgba.extend(quantised(value));
+            }
+        }
+        from = to;
     }
     Ok(Some(Placed {
         x: across.offset + x0,
