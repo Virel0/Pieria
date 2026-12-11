@@ -60,16 +60,17 @@ pub(crate) fn duration(ticks: f64) -> Result<Vec<u8>, Error> {
     Ok(out)
 }
 
-/// Appends the track list.
-pub(crate) fn tracks(out: &mut Vec<u8>, tracks: &[Track]) -> Result<(), Error> {
+/// Appends the track list, each track with its UID from `uids`.
+pub(crate) fn tracks(out: &mut Vec<u8>, tracks: &[Track], uids: &[u64]) -> Result<(), Error> {
     master(out, ids::TRACKS, |list| {
         tracks
             .iter()
-            .try_for_each(|t| master(list, ids::TRACK_ENTRY, |e| entry(e, t)))
+            .zip(uids)
+            .try_for_each(|(t, &uid)| master(list, ids::TRACK_ENTRY, |e| entry(e, t, uid)))
     })
 }
 
-fn entry(e: &mut Vec<u8>, t: &Track) -> Result<(), Error> {
+fn entry(e: &mut Vec<u8>, t: &Track, uid: u64) -> Result<(), Error> {
     if t.compression.is_some() || t.encrypted || t.chained_compression {
         return Err(Error::Unsupported {
             at: 0,
@@ -77,7 +78,7 @@ fn entry(e: &mut Vec<u8>, t: &Track) -> Result<(), Error> {
         });
     }
     uint(e, ids::TRACK_NUMBER, t.number)?;
-    uint(e, ids::TRACK_UID, t.uid.unwrap_or(t.number))?;
+    uint(e, ids::TRACK_UID, uid)?;
     uint(e, ids::TRACK_TYPE, kind(t.kind))?;
     string(e, ids::CODEC_ID, &t.codec_id)?;
     if !t.codec_private.is_empty() {

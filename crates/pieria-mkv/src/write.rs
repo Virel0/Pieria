@@ -11,6 +11,7 @@
 //! whole block. Frames are written as given, so the
 //! same frames and description always give the same bytes.
 
+use std::collections::HashSet;
 use std::io::{self, BufWriter, Seek, SeekFrom, Write};
 
 use pieria_core::{Error, Limits};
@@ -52,7 +53,8 @@ pub struct Contents<'a> {
     /// before it.
     pub duration_ns: Option<u64>,
     /// The tracks, each with a number of its own. Frames are written as given, so no track may
-    /// say its frames are compressed or encrypted in the file.
+    /// say its frames are compressed or encrypted in the file. A track without a UID, or with
+    /// one an earlier track has, is given one no track has.
     pub tracks: &'a [Track],
     /// The chapter editions; may be empty.
     pub chapters: &'a [crate::Edition],
@@ -191,7 +193,7 @@ impl<W: Write + Seek> Writer<W> {
         let duration_at =
             (out.at.saturating_add(as_u64(buf.len()))).saturating_sub(head::DURATION_ROOM);
         top(&mut buf, ids::TRACKS);
-        head::tracks(&mut buf, contents.tracks)?;
+        head::tracks(&mut buf, contents.tracks, &track_uids(contents.tracks))?;
         if contents.chapters.iter().any(|e| !e.chapters.is_empty()) {
             top(&mut buf, ids::CHAPTERS);
             head::chapters(&mut buf, contents.chapters, limits)?;
@@ -349,6 +351,30 @@ impl<W: Write + Seek> Writer<W> {
         }
         Ok(())
     }
+}
+
+/// Each track's UID, all different and none zero: its own where it has one that no track before
+/// it took, else the first number from its track number up that no track's own UID is, so tags
+/// naming a UID still find the track that had it.
+fn track_uids(tracks: &[Track]) -> Vec<u64> {
+    let claimed: HashSet<u64> = tracks.iter().filter_map(|t| t.uid).collect();
+    let mut given = HashSet::with_capacity(tracks.len());
+    let mut uids = Vec::with_capacity(tracks.len());
+    for t in tracks {
+        let uid = match t.uid.filter(|&u| u != 0 && !given.contains(&u)) {
+            Some(own) => own,
+            None => {
+                let mut next = t.number.max(1);
+                while claimed.contains(&next) || given.contains(&next) {
+                    next = next.checked_add(1).unwrap_or(1);
+                }
+                next
+            }
+        };
+        given.insert(uid);
+        uids.push(uid);
+    }
+    uids
 }
 
 /// What the writer keeps of `tracks`, which must each have a number, a different one.

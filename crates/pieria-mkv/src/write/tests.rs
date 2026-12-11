@@ -776,3 +776,49 @@ fn a_file_cut_anywhere_after_its_header_still_reads() {
     }
     assert!(checked > 900, "{checked}");
 }
+
+#[test]
+fn every_track_gets_a_uid_of_its_own_and_tags_keep_theirs() {
+    // Track 1 has UID 2; track 2 has none, so its number is taken; track 3 repeats track 1's.
+    let mut tracks = tracks();
+    tracks[0].uid = Some(2);
+    tracks[1].uid = None;
+    tracks[2].uid = Some(2);
+    let tag = Tag {
+        target_type_value: 30,
+        track_uids: vec![2],
+        edition_uids: Vec::new(),
+        chapter_uids: Vec::new(),
+        attachment_uids: Vec::new(),
+        simple_tags: vec![SimpleTag {
+            name: "TITLE".to_owned(),
+            language: "und".to_owned(),
+            default: true,
+            value: TagValue::String("Picture".to_owned()),
+            children: Vec::new(),
+        }],
+    };
+    let tags = [tag];
+    let contents = Contents {
+        timestamp_scale: 1_000_000,
+        title: None,
+        date_utc_ns: None,
+        duration_ns: None,
+        tracks: &tracks,
+        chapters: &[],
+        tags: &tags,
+    };
+    let mkv = read(&write(&contents, &[], Vec::new())[..], &Limits::default()).unwrap();
+    let uids: Vec<_> = mkv.tracks.iter().map(|t| t.uid).collect();
+    assert_eq!(uids, [Some(2), Some(3), Some(4)]);
+    // The tag still names track 1, the one that had UID 2.
+    assert_eq!(mkv.tags[0].track_uids, [2]);
+    assert_eq!(mkv.tracks[0].number, 1);
+    assert_eq!(
+        super::track_uids(&[track(5, TrackKind::Audio, "A_AAC")]),
+        [1005]
+    );
+    let mut none = track(5, TrackKind::Audio, "A_AAC");
+    none.uid = Some(0);
+    assert_eq!(super::track_uids(&[none]), [5]);
+}
