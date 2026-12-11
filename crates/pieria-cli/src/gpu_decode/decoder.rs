@@ -112,6 +112,24 @@ impl<'a> Decoder<'a> {
         Ok(())
     }
 
+    /// Has Vulkan Video's H.265 decoder turn each picture from Dolby Vision profile 5 into
+    /// HDR10 with the RPU `reshaping` gives; the others refuse.
+    #[cfg(feature = "dolby-vision-5")]
+    pub(crate) fn set_reshaping(
+        &mut self,
+        reshaping: Box<dyn pieria_gpu::picture::dovi::Reshaping + 'a>,
+    ) -> Result<(), DecodeError> {
+        match self {
+            Self::H265(d) => {
+                d.set_reshaping(Some(reshaping));
+                Ok(())
+            }
+            _ => Err(DecodeError::Unsupported(
+                "Dolby Vision profile 5 needs H.265 through Vulkan Video".to_owned(),
+            )),
+        }
+    }
+
     /// Tells Vulkan Video's decoders the number of the frame whose units come next, which the
     /// pictures they bring report; the others, which don't burn in, needn't know it.
     fn set_tag(&mut self, tag: Option<u64>) {
@@ -147,6 +165,9 @@ pub(crate) struct Following<'d, 'g> {
     ycbcr: Option<YcbcrMatrix>,
     /// The input's own times: IVF's, or a Matroska or MP4 file's.
     times: Option<Times>,
+    /// Dolby Vision profile 5's RPUs, and whether the decoder has been given them.
+    #[cfg(feature = "dolby-vision-5")]
+    rpu: Option<(super::dovi::Rpu, bool)>,
 }
 
 impl<'d, 'g> Following<'d, 'g> {
@@ -165,6 +186,10 @@ impl<'d, 'g> Following<'d, 'g> {
             script,
             ycbcr: script.map(|s| s.ycbcr),
             times,
+            #[cfg(feature = "dolby-vision-5")]
+            rpu: wanted
+                .dolby_vision
+                .then(|| (super::dovi::Rpu::new(), false)),
         }
     }
 }
@@ -196,6 +221,23 @@ impl Following<'_, '_> {
 
 impl Backend for Following<'_, '_> {
     fn push(&mut self, unit: &[u8], sink: &mut Sink<'_>) -> Result<(), Stopped> {
+        #[cfg(feature = "dolby-vision-5")]
+        if let Some(seen) = self.see_rpu(unit)? {
+            if !seen {
+                return Ok(());
+            }
+            return self.push_unit(unit, sink);
+        }
+        self.push_unit(unit, sink)
+    }
+    fn finish(&mut self, sink: &mut Sink<'_>) -> Result<(), Stopped> {
+        self.decoder.finish(sink)
+    }
+}
+
+impl Following<'_, '_> {
+    /// Takes in `unit` as [`Backend::push`] does, once Dolby Vision's RPUs have had their look.
+    fn push_unit(&mut self, unit: &[u8], sink: &mut Sink<'_>) -> Result<(), Stopped> {
         if self.wanted.any() {
             self.stream.see(self.codec, unit, &Limits::default());
             if let Some(mut p) = self.stream.process(self.wanted)? {
@@ -211,12 +253,44 @@ impl Backend for Following<'_, '_> {
                 }
             }
         }
-        if let Some(Times::Container(presented)) = &self.times {
+        #[cfg(feature = "dolby-vision-5")]
+        let tagged = self.rpu.is_some();
+        #[cfg(not(feature = "dolby-vision-5"))]
+        let tagged = false;
+        if let (false, Some(Times::Container(presented))) = (tagged, &self.times) {
             self.decoder.set_tag(presented.borrow().current());
         }
         self.decoder.push(unit, sink)
     }
-    fn finish(&mut self, sink: &mut Sink<'_>) -> Result<(), Stopped> {
-        self.decoder.finish(sink)
+
+    /// With `--dolby-vision 5`: reads `unit` if it is an RPU, tags the decoder's units with
+    /// their access unit, takes the first RPU's mastering display as the stream's light where
+    /// it gives none, and gives the decoder its RPUs once it processes pictures. Whether the
+    /// decoder should see `unit`; `None` without `--dolby-vision 5`.
+    #[cfg(feature = "dolby-vision-5")]
+    fn see_rpu(&mut self, unit: &[u8]) -> Result<Option<bool>, Stopped> {
+        let file_tag = match &self.times {
+            Some(Times::Container(presented)) => presented.borrow().current(),
+            _ => None,
+        };
+        let Some((rpu, given)) = self.rpu.as_mut() else {
+            return Ok(None);
+        };
+        let (tag, seen) = rpu.see(unit, file_tag)?;
+        self.decoder.set_tag(tag);
+        if let Some(m) = rpu
+            .mastering
+            .filter(|_| self.stream.light.mastering_peak.is_none())
+        {
+            self.stream.light.mastering_peak = Some(m.peak);
+            self.stream.light.mastering_black = Some(m.black);
+        }
+        if !*given && self.stream.sequence {
+            self.decoder
+                .set_reshaping(rpu.reshaping())
+                .map_err(failure)?;
+            *given = true;
+        }
+        Ok(Some(seen))
     }
 }

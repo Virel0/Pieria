@@ -24,6 +24,8 @@ pieria-core = { path = "../pieria-core" }
 pieria-downmix = { path = "../pieria-downmix" }
 pieria-fmp4 = { path = "../pieria-fmp4" }
 pieria-gpu = { path = "../pieria-gpu", features = ["serde"] }
+# Dolby Vision profile 5's reference, with the dolby-vision-5 feature alone.
+pieria-dolby-vision = { path = "../pieria-dolby-vision", optional = true }
 pieria-headers = { path = "../pieria-headers" }
 pieria-loudness = { path = "../pieria-loudness" }
 pieria-mkv = { path = "../pieria-mkv" }
@@ -41,6 +43,15 @@ pieria-ts = { path = "../pieria-ts" }
 pieria-vaapi = { path = "../pieria-vaapi", features = ["serde"] }
 serde = "=1.0.230"
 serde_json = "=1.0.157"
+
+[features]
+# `gpu-decode --dolby-vision 5`: Dolby Vision profile 5 to HDR10. Off by default, never in builds
+# for the App Store (docs/decisions/dolby-vision-profile-5.md).
+dolby-vision-5 = [
+    "dep:pieria-dolby-vision",
+    "pieria-dolby-vision/dolby-vision-5",
+    "pieria-gpu/dolby-vision-5",
+]
 
 [lints]
 workspace = true

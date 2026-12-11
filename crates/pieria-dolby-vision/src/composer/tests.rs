@@ -1,7 +1,7 @@
 use pieria_core::Error;
 use pieria_headers::dolby_vision::rpu::{Coef, Piece};
 
-use super::{Composer, Mapping};
+use super::{ChromaPiece, Composer, Mapping, Regression};
 use crate::testing::{DENOM, coef, frame, identity, mmr, poly, sequence};
 
 fn composer(bl: u8, hdr: u8, f: &pieria_headers::dolby_vision::rpu::Frame) -> Composer {
@@ -545,4 +545,41 @@ fn chroma_handling_the_composer_lacks_is_refused() {
             "{format}"
         );
     }
+}
+
+/// What a processor evaluating regression itself is given agrees with the composer.
+#[test]
+fn the_parts_given_out_agree_with_the_composer() {
+    let orders = [[0.5, 0.25, -0.125, 0.0, 0.0, 0.0, 0.0]];
+    let f = frame(
+        [vec![0, 1023], vec![100, 400, 500], vec![0, 1023]],
+        [
+            vec![poly(&[0.0, 1.0])],
+            vec![poly(&[0.25, 0.5]), mmr(0.125, &orders)],
+            vec![mmr(0.5, &orders)],
+        ],
+    );
+    let c = composer(10, 12, &f);
+    assert_eq!(c.coefficient_log2_denom(), DENOM);
+    assert_eq!(c.pivot_bounds(1), Some([100, 1000]));
+    assert_eq!(c.pivot_bounds(3), None);
+    for s in [0u16, 100, 499, 500, 1023, u16::MAX] {
+        let got = c.chroma_piece(1, s).unwrap();
+        if s < 500 {
+            assert_eq!(got, ChromaPiece::Value(c.chroma([0, s, 0])[0]), "{s}");
+        } else {
+            assert_eq!(got, ChromaPiece::Regression(1), "{s}");
+        }
+        assert_eq!(c.chroma_piece(2, s), Some(ChromaPiece::Regression(0)));
+    }
+    let r = c.regressions(1);
+    assert_eq!(r.len(), 2);
+    assert_eq!(r[0], None);
+    let Some(Regression { constant, coefs }) = &r[1] else {
+        unreachable!("the second piece is a regression")
+    };
+    assert_eq!(*constant, 1 << (DENOM - 3));
+    assert_eq!(coefs.len(), 1);
+    assert_eq!(coefs[0][1], 1 << (DENOM - 2));
+    assert!(c.regressions(5).is_empty());
 }

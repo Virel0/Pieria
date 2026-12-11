@@ -36,9 +36,9 @@ mod rpus;
 mod testing;
 
 #[cfg(feature = "dolby-vision-5")]
-pub use composer::Composer;
+pub use composer::{ChromaPiece, Composer, Regression};
 #[cfg(feature = "dolby-vision-5")]
-pub use convert::{Conversion, Mastering, pq_eotf, pq_inverse};
+pub use convert::{Conversion, ConversionParts, Mastering, Matrix3, pq_eotf, pq_inverse};
 #[cfg(feature = "dolby-vision-5")]
 pub use picture::{Picture, compose, luma_at_chroma, to_hdr10};
 #[cfg(feature = "dolby-vision-5")]

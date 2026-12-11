@@ -1,0 +1,98 @@
+//! Dolby Vision profile 5 in a decoding session (the `dolby-vision-5` feature): each picture
+//! put out is given its RPU's composer and conversion, from the tag of the units it came from,
+//! and [`Dovi`]'s pass runs on it between the copy in and the picture shader.
+
+use super::{FrontEnd, READBACKS, Session};
+use crate::decode::DecodeError;
+use crate::picture::dovi::{Reshaping, params};
+use crate::vulkan::compute::dovi::Dovi;
+
+/// A session's pass, made with its pipeline, and the parameters of the next picture put out.
+#[derive(Default)]
+pub(crate) struct DoviState {
+    pass: Option<Dovi>,
+    next: Option<Vec<u8>>,
+}
+
+impl DoviState {
+    /// Destroys the pass.
+    ///
+    /// # Safety
+    ///
+    /// `device` is the session's, and nothing submitted uses the pass.
+    pub(super) unsafe fn destroy(&mut self, device: &ash::Device) {
+        if let Some(mut pass) = self.pass.take() {
+            // SAFETY: as the caller promises.
+            unsafe { pass.destroy(device) };
+        }
+    }
+}
+
+impl<'v, F: FrontEnd> super::Decoder<'v, F> {
+    /// Asks `reshaping` for the composer and conversion of the picture from units tagged `tag`
+    /// and gives them to the session for its next picture out.
+    pub(super) fn reshape(&mut self, tag: Option<u64>) -> Result<(), DecodeError> {
+        let (Some(reshaping), Some(session)) =
+            (self.reshaping.as_deref_mut(), self.session.as_mut())
+        else {
+            return Ok(());
+        };
+        let step = reshaping.step(tag)?;
+        if let Some(processing) = session.processing.as_mut() {
+            processing.dovi.next = Some(params(&step)?);
+        }
+        Ok(())
+    }
+
+    /// Has `reshaping` give each picture's composer and conversion, which the pass before the
+    /// picture shader applies; `None` turns it off. Pictures must be processed
+    /// ([`super::Decoder::set_process`]) for it to run.
+    pub(crate) fn set_reshaping(&mut self, reshaping: Option<Box<dyn Reshaping + 'v>>) {
+        self.reshaping = reshaping;
+    }
+}
+
+impl Session {
+    /// Stages the next picture's parameters into parameter buffer `slot`, making the pass
+    /// first if need be; whether there are any. No submission may be using buffer `slot`.
+    pub(super) fn prepare_dovi(&mut self, slot: usize) -> Result<bool, DecodeError> {
+        let device = self.device.clone();
+        let memory = self.memory;
+        let Some(processing) = self.processing.as_mut() else {
+            return Ok(false);
+        };
+        let Some(next) = processing.dovi.next.take() else {
+            return Ok(false);
+        };
+        if processing.dovi.pass.is_none() {
+            let pipeline = processing
+                .pipeline
+                .as_ref()
+                .ok_or(DecodeError::Internal("no pipeline"))?;
+            processing.dovi.pass = Some(Dovi::new(&device, &memory, pipeline, READBACKS)?);
+        }
+        let pass = processing
+            .dovi
+            .pass
+            .as_mut()
+            .ok_or(DecodeError::Internal("no Dolby Vision pass"))?;
+        // SAFETY: the caller promises no submission uses buffer `slot`.
+        unsafe { pass.stage(slot, &next)? };
+        Ok(true)
+    }
+}
+
+/// Records the pass for the picture whose parameters are in `slot`, if the session made one.
+pub(super) fn record(
+    state: &DoviState,
+    device: &ash::Device,
+    commands: ash::vk::CommandBuffer,
+    slot: Option<usize>,
+) {
+    if let (Some(pass), Some(slot)) = (state.pass.as_ref(), slot) {
+        pass.record(device, commands, slot);
+    }
+}
+
+#[cfg(test)]
+mod tests;

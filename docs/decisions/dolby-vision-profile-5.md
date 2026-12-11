@@ -21,6 +21,29 @@ pass is checked against):
   chroma sample takes I through CCM's downsampling filter. HDR10's mastering display luminance
   comes from `source_max_PQ` and `source_min_PQ`, 12-bit PQ codes.
 
+**On the GPU** (the `dolby-vision-5` features of `pieria-gpu` and `pieria-cli`, off by default
+too): a pass of `shaders/dovi5.comp` runs before the picture shader's passes and does what the
+CPU reference does. Luma's polynomial, and chroma's where its piece is a polynomial, come as
+tables the host works out for each picture from the RPU. Regression is evaluated in the shader,
+exactly in CCM's fixed point: each coefficient is split into a high and a low part, so every
+sum fits 64 bits built from 32-bit words. The conversion runs in 32-bit floats. The picture
+shader then takes the result as 10-bit narrow-range HDR10 with chroma at location 0, so scaling
+and `--tonemap` work on it as on any HDR10 stream. `pieria gpu-decode --dolby-vision 5`
+reads each RPU in decoding order and keeps it under its access unit's tag (the file's frame, or
+a count of pictures in an elementary stream). The decoder asks for each picture's RPU by that
+tag as it puts pictures out in display order. RPUs and enhancement layer units are kept from the
+decoder, and a profile 5 track's record is set aside so its base layer decodes as plain H.265.
+Only Vulkan Video's H.265 decoder takes it. A picture without an RPU, an RPU that doesn't read,
+or more than 64 RPUs waiting for their pictures stops the decode.
+
+The pass agrees with the CPU reference within one code value except where a colour has a
+linear component near zero beside a bright one, far outside BT.2020. There, ST 2084's inverse
+is so steep that 32-bit and 64-bit floats land a few codes apart. On 20 pictures of a real
+profile 5 stream, the shader's arithmetic done in 32-bit floats differed from the reference by
+more than one code in none of 165,888,000 luma samples. Its tests take the tolerance the
+picture shader's tone mapping already has: at most one sample in 10,000 more than one code off,
+and none more than 16.
+
 What it refuses, and what it chooses where the texts are silent:
 
 - Refused: RPUs for another kind of stream, that is a `signal_eotf` other than PQ's 65535, a

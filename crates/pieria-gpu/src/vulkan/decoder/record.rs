@@ -272,6 +272,15 @@ impl Session {
             Some(_) => Some(self.prepare_processed(slot, r)?),
             None => None,
         };
+        // Dolby Vision profile 5's parameters go in buffer `r`, which nothing in flight uses.
+        #[cfg(feature = "dolby-vision-5")]
+        let job = match job {
+            Some(mut job) => {
+                job.dovi = self.prepare_dovi(r)?.then_some(r);
+                Some(job)
+            }
+            None => None,
+        };
         let staged = self.prepare_burn(r, tag, overlays)?;
         let (index, buffer) = self.begin_commands(false)?;
         let [_, _, width, height] = format.crop;

@@ -13,6 +13,8 @@ publish.workspace = true
 # (docs/decisions/vulkan-bindings.md).
 ash = { version = "=0.38.0", default-features = false, features = ["loaded"] }
 pieria-core = { path = "../pieria-core" }
+# Dolby Vision profile 5's reference, with the dolby-vision-5 feature alone.
+pieria-dolby-vision = { path = "../pieria-dolby-vision", optional = true }
 pieria-headers = { path = "../pieria-headers" }
 serde = { version = "=1.0.230", features = ["derive"], optional = true }
 
@@ -27,6 +29,9 @@ pieria-subs = { path = "../pieria-subs" }
 # Serialize and Deserialize on the report's types, for the command line's JSON and for hosts
 # that read it.
 serde = ["dep:serde"]
+# Dolby Vision profile 5 to HDR10 before the picture shader: off by default, never in builds for
+# the App Store (docs/decisions/dolby-vision-profile-5.md).
+dolby-vision-5 = ["dep:pieria-dolby-vision", "pieria-dolby-vision/dolby-vision-5"]
 
 [lints]
 workspace = true

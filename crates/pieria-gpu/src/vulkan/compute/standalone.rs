@@ -47,6 +47,9 @@ pub(crate) struct Processor<'v> {
     pipeline: Pipeline,
     /// The composite after the shader, where bitmaps are burned in.
     overlay: Option<Overlay>,
+    /// Dolby Vision profile 5's pass, and whether it runs on the next pictures.
+    #[cfg(feature = "dolby-vision-5")]
+    dovi: Option<(super::dovi::Dovi, bool)>,
     memory: vk::PhysicalDeviceMemoryProperties,
     /// The device's `maxStorageBufferRange`.
     max_range: u64,
@@ -185,6 +188,8 @@ impl<'v> Processor<'v> {
             download: blank(),
             pipeline,
             overlay: None,
+            #[cfg(feature = "dolby-vision-5")]
+            dovi: None,
             memory,
             max_range: u64::from(physical.properties.limits.max_storage_buffer_range),
             limits,
@@ -467,6 +472,8 @@ fn create_device(
 }
 
 mod burn_in;
+#[cfg(feature = "dolby-vision-5")]
+mod dovi;
 mod run;
 
 #[cfg(test)]
