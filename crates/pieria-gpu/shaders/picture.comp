@@ -33,6 +33,8 @@ const uint OUT_SHIFT = 6u;
 
 // across.comp's results, read two or four floats at a time (each region's rows start on a
 // multiple of four floats, its rows hold a whole number of pairs of output chroma columns).
+// Where the output's width isn't a multiple of four, a row's last floats are never written;
+// the reads that take them in feed only samples past the output's edge, which aren't stored.
 layout(std430, set = 0, binding = 4) readonly buffer Mid2 {
     vec2 mid2[];
 };

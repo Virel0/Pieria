@@ -233,9 +233,10 @@ impl Pipeline {
         // SAFETY: the module's entry point `main` is a compute shader; each map entry gives a
         // distinct constant ID `picture.comp` declares (`across.comp` declares some of them; the
         // others don't affect it), 4 bytes within `data` (booleans as VkBool32, the others
-        // 32-bit) (VUID-VkSpecializationInfo-offset-00773); the workgroup's 16 invocations are
-        // within every device's limits of 128 per axis and 128 in all. The layout holds the
-        // set and push constants either shader uses. No pipeline cache, no allocator.
+        // 32-bit) (VUID-VkSpecializationInfo-offset-00773). Workgroups are within every
+        // device's limits of 128 invocations per axis and 128 in all: `across.comp`'s 64x1,
+        // `picture.comp`'s 4x4 or 16x1 as `Tiling` gives. The layout holds the set and push
+        // constants either shader uses. No pipeline cache, no allocator.
         let pipelines =
             unsafe { device.create_compute_pipelines(vk::PipelineCache::null(), &info, None) }
                 .map_err(|(_, e)| DecodeError::Vulkan("vkCreateComputePipelines", e.as_raw()))?;
