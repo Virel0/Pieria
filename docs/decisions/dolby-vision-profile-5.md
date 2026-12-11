@@ -22,7 +22,10 @@ pass is checked against):
 
 What it refuses, and what it chooses where the texts are silent:
 
-- Refused: floating-point coefficients; base layers other than 8 and 10 bits and HDR signals
+- Refused: RPUs for another kind of stream, that is a `signal_eotf` other than PQ's 65535, a
+  `signal_color_space` other than 2 (IPT), a `mapping_chroma_format_idc` other than 0 (4:2:0) or
+  an explicit chroma resampling filter, so an HLG or Y'CbCr RPU is never taken as profile 5;
+  floating-point coefficients; base layers other than 8 and 10 bits and HDR signals
   other than 10 and 12 (CCM 5.3.2); pivots past the base layer's largest value; regression for
   luma (5.3.3.1); coefficients outside 5.3.3's ranges; pieces given by their end points
   (`linear_interp_flag`), for which CCM has no composing process; an RPU before any sequence

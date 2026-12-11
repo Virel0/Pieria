@@ -528,3 +528,21 @@ fn regressions_match_ccm_bit_for_bit() {
         }
     }
 }
+
+#[test]
+fn chroma_handling_the_composer_lacks_is_refused() {
+    let mut explicit = sequence(10, 12, DENOM);
+    explicit.chroma_resampling_explicit_filter = true;
+    assert!(matches!(
+        Composer::new(&explicit, &identity()),
+        Err(Error::Unsupported { .. })
+    ));
+    for format in [1, 2, 3, u64::MAX] {
+        let mut f = identity();
+        f.mapping_chroma_format_idc = format;
+        assert!(
+            matches!(refused(&f, 10, 12), Error::Unsupported { .. }),
+            "{format}"
+        );
+    }
+}

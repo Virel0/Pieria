@@ -27,6 +27,13 @@ const C3: f64 = 2392.0 / 4096.0 * 32.0;
 const KR: f64 = 0.2627;
 const KB: f64 = 0.0593;
 
+/// `signal_eotf` for PQ: what every RPU of a PQ profile 8.1 stream observed says
+/// (`docs/observations/dolby-vision-profile-5.md`).
+const PQ_EOTF: u16 = 65_535;
+/// `signal_color_space` for IPT: CCM 6.2.2's table 6 code for an intensity and chroma
+/// representation other than Y'CbCr.
+const IPT: u8 = 2;
+
 /// The scale of `YCCtoRGB_coef`.
 const YCC_ONE: f64 = 8192.0;
 /// The scale of `RGBtoLMS_coef`.
@@ -62,13 +69,20 @@ pub struct Conversion {
 }
 
 impl Conversion {
-    /// The conversion `dm` gives for a composed signal of `hdr_bits` bits (10 or 12).
+    /// The conversion `dm` gives for a composed signal of `hdr_bits` bits (10 or 12). Only
+    /// what profile 5 is is taken: a PQ signal (`signal_eotf` 65535, as every profile 8.1 RPU
+    /// of a PQ stream observed says) in IPT (`signal_color_space` 2, CCM 6.2.2's table 6, as
+    /// IPT-PQ-c2 isn't Y'CbCr). Anything else, such as an HLG or Y'CbCr RPU, is refused.
     pub fn new(dm: &Dm, hdr_bits: u8) -> Result<Self, Error> {
+        let unsupported = |what| Err(Error::Unsupported { at: 0, what });
         if hdr_bits != 10 && hdr_bits != 12 {
-            return Err(Error::Unsupported {
-                at: 0,
-                what: "an HDR signal of other than 10 or 12 bits",
-            });
+            return unsupported("an HDR signal of other than 10 or 12 bits");
+        }
+        if dm.signal_eotf != PQ_EOTF {
+            return unsupported("a signal transfer other than PQ");
+        }
+        if dm.signal_color_space != IPT {
+            return unsupported("a signal colour space other than IPT");
         }
         let codes = f64::from(1u32 << hdr_bits);
         let to_rgb = inverse(&matrix(&BT2020_TO_LMS, LMS_ONE)).ok_or(Error::Invalid {

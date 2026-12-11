@@ -182,3 +182,25 @@ fn mastering_luminance_comes_from_the_pq_codes() {
     d.source_max_pq = u16::MAX;
     assert!(close(Mastering::of(&d).peak, 10_000.0, 1e-6));
 }
+
+/// An RPU for another kind of stream: HLG, or Y'CbCr (profile 8) or a reserved colour space.
+#[test]
+fn only_pq_ipt_signals_are_taken() {
+    for eotf in [0, 1, 2, 18, 65_534] {
+        let mut d = plain_dm();
+        d.signal_eotf = eotf;
+        assert!(
+            matches!(Conversion::new(&d, 12), Err(Error::Unsupported { .. })),
+            "{eotf}"
+        );
+    }
+    for space in [0, 1, 3] {
+        let mut d = plain_dm();
+        d.signal_color_space = space;
+        assert!(
+            matches!(Conversion::new(&d, 12), Err(Error::Unsupported { .. })),
+            "{space}"
+        );
+    }
+    assert!(Conversion::new(&plain_dm(), 12).is_ok());
+}

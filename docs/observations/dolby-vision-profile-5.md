@@ -79,7 +79,15 @@ inverted, `ipt28`'s block centres were up to 226 codes away (Cr 269 against 495)
 **The composer.** `shaped` exercises polynomial pieces either side of a pivot and both orders of
 regression, inside uniform blocks; it agrees within one code.
 
+**What a PQ 4:2:0 stream's RPUs say of it.** ffprobe 9.0.2 over all 1,797 RPUs of the profile
+8.1 video (PQ, 4:2:0, chroma at H.273's location 0): `signal_eotf` 65535,
+`mapping_chroma_format_idc` 0 and `chroma_resampling_explicit_filter_flag` 0 in every one.
+Pieria takes only those values.
+
 ## Chosen, not observed
+
+- `signal_color_space` must be 2. CCM 6.2.2's table 6 gives 0 for Y'CbCr and 2 for intensity
+  and chroma; IPT-PQ-c2 isn't Y'CbCr. No profile 5 RPU has been seen.
 
 - A sample at or above the last pivot takes the last piece (CCM's pseudo-code points one past
   it).

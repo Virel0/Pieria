@@ -44,13 +44,20 @@ enum Mapping {
 
 impl Composer {
     /// The composer for an RPU's `frame`, under `sequence`. Refused: floating-point
-    /// coefficients, base layer depths other than 8 and 10 bits and HDR depths other than 10
+    /// coefficients, an explicit chroma resampling filter or a `mapping_chroma_format_idc` other
+    /// than 0 (4:2:0, which is all CCM's process handles; observed in profile 8.1), base layer depths other than 8 and 10 bits and HDR depths other than 10
     /// and 12 (CCM 5.3.2), pivots past the base layer's largest value, regression for luma
     /// (5.3.3.1), coefficients outside 5.3.3's ranges, and pieces given by their end points
     /// (`linear_interp_flag`), for which CCM has no composing process.
     pub fn new(sequence: &Sequence, frame: &Frame) -> Result<Self, Error> {
         if sequence.coefficient_data_type != 0 {
             return Err(unsupported("floating-point composing coefficients"));
+        }
+        if sequence.chroma_resampling_explicit_filter {
+            return Err(unsupported("an explicit chroma resampling filter"));
+        }
+        if frame.mapping_chroma_format_idc != 0 {
+            return Err(unsupported("a mapping chroma format other than 4:2:0"));
         }
         let bl_bits = u32::from(sequence.bl_bit_depth_minus8) + 8;
         if bl_bits != 8 && bl_bits != 10 {
