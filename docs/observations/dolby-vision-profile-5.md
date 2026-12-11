@@ -4,8 +4,9 @@
 ETSI GS CCM 001 V1.1.1 gives the composer exactly, and its clause 6.2.2 names the display
 management matrices, but three things the conversion needs are left open: the fixed-point scale
 of `YCCtoRGB_offset`, how a composed code is normalised before the matrix, and which LMS the
-`RGBtoLMS` matrix maps from and to in an IPT picture. They were observed as written here. No
-profile 5 file was available, and no other program's code was read.
+`RGBtoLMS` matrix maps from and to in an IPT picture. They were observed as written here, first
+with synthetic streams, then confirmed on a public profile 5 test stream. No other program's
+code was read.
 
 ## Material
 
@@ -84,10 +85,52 @@ regression, inside uniform blocks; it agrees within one code.
 `mapping_chroma_format_idc` 0 and `chroma_resampling_explicit_filter_flag` 0 in every one.
 Pieria takes only those values.
 
-## Chosen, not observed
+## A real profile 5 stream
 
-- `signal_color_space` must be 2. CCM 6.2.2's table 6 gives 0 for Y'CbCr and 2 for intensity
-  and chroma; IPT-PQ-c2 isn't Y'CbCr. No profile 5 RPU has been seen.
+**File:** a public profile 5 test stream (HEVC 4K, level 9), 5,930 pictures. It isn't in the
+repository, and no frame or RPU of it is.
+
+**Its RPUs,** read with `pieria_headers`' reader, one per picture, all 5,930 the same in
+these fields:
+
+| Field | Value |
+|---|---|
+| base layer, HDR signal | 10 bits full range, 12 bits; 23 fractional bits, fixed point |
+| `chroma_resampling_explicit_filter_flag`, `disable_residual_flag` | 0, 1 |
+| `mapping_chroma_format_idc`, `mapping_color_space` | 0, 0 |
+| `signal_eotf`, `signal_color_space`, `signal_bit_depth` | 65535, 2, 12 |
+| `YCCtoRGB_coef0`–`8` | 8192, 799, 1681, 8192, −933, 1091, 8192, 267, −5545 |
+| `YCCtoRGB_offset0`–`2` | 0, 134,217,728 (2^27), 134,217,728 |
+| `RGBtoLMS_coef0`–`8` | 17081, −349, −349, −349, 17081, −349, −349, −349, 17081 |
+| `source_min_PQ`, `source_max_PQ` | 7, 3079 |
+| luma's mapping | 5,232 RPUs with 8 second-order pieces, 640 with 7, 58 with one first-order piece |
+| P's and T's mapping | one first-order polynomial each; no regression in this stream |
+
+Pieria takes all 5,930. Each value it requires (`signal_eotf` 65535, `signal_color_space` 2,
+4:2:0, no explicit filter) is what this stream sends. P's and T's offsets are half of 2^28, as
+read at 2^28. `RGBtoLMS` is US 9,936,199 B2's cross-talk with c = 0.02 undone, at 2^14: the
+diagonal (1 − c) / (1 − 3c) = 1.0426 is 17,081.5, and the rest −c / (1 − 3c) is −348.6. So it
+maps LMS with cross-talk to LMS, as read above, and is not an RGB to LMS matrix.
+
+**Against the black box.** 20 pictures spread through the stream (every 290th from the 150th,
+in display order): the base layer decoded by ffmpeg 9.0.2 and converted by Pieria's CPU
+reference, each with its own RPU, against ffmpeg n9.1's `libplacebo` filter as above, with
+dithering, peak detection and tone mapping off, compared sample by sample:
+
+| Plane | Mean difference | 99th percentile | 99.9th percentile | Largest | Samples more than 1 apart |
+|---|---|---|---|---|---|
+| Y | 0.39 | 1 | 3 | 128 | 0.61 % |
+| Cb | 0.44 | 3 | 11 | 118 | 2.95 % |
+| Cr | 0.60 | 2 | 5 | 136 | 2.14 % |
+
+Per picture, the mean is under 1.5 codes in every plane, and the largest difference ranges from
+10 to 136. Of the 85,700 chroma samples more than 8 apart (0.21 % of them), 86 % sit where
+the luma has an edge (a step of more than 16 codes to the next sample across or down), and
+most of the rest are saturated and dark. So the differences are in how chroma is resampled
+around edges: Pieria interpolates P and T bilinearly and averages I with CCM's filter, and
+the black box resamples its own way. Flat areas agree within a code or two.
+
+## Chosen, not observed
 
 - A sample at or above the last pivot takes the last piece (CCM's pseudo-code points one past
   it).
@@ -95,9 +138,3 @@ Pieria takes only those values.
   which puts the result where chroma sits in H.273's `chroma_sample_loc_type` 0. Uniform blocks
   don't test the filter.
 - Colours outside BT.2020 are clipped per component in linear light.
-
-## Still open
-
-A real profile 5 stream should show an `RGBtoLMS` matrix that undoes cross-talk (near the
-identity, its diagonal above 16,384) and P and T offsets of 2^27. Neither has been seen in a
-real stream yet.
