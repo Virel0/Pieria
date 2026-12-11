@@ -49,6 +49,7 @@ pub(crate) struct BandSet {
     /// What each band's mask is scaled by: its lines per Bark against the densest band's,
     /// which makes narrow bands keep less noise, as a critical band's worth of noise costs fewer
     /// bits there.
+    /// At low bit rates a power under 1 of it (`Settings::weight_power`).
     weight: Vec<f32>,
 }
 
@@ -156,19 +157,23 @@ impl BandSet {
 
     /// Each band's energy and the noise it can take, from the lines of one window: `lines` holds
     /// them in frequency order.
+    #[cfg(test)]
     pub(crate) fn thresholds(&self, lines: &[f32], energy: &mut [f32], allowed: &mut [f32]) {
         let mut tonal = [0.0f32; MAX_BANDS];
-        self.measure(lines, energy, allowed, &mut tonal);
+        self.measure(lines, energy, allowed, &mut tonal, 1.0);
     }
 
-    /// As [`BandSet::thresholds`], and each band's tonality into `tonal`: 0 for noise, 1 for a
-    /// tone, from its lines' spectral flatness.
+    /// As [`BandSet::thresholds`], each band's mask scaled by its weight to the power `power`
+    /// rather than by its weight and the noise offset's rise below Bark 12 by `power` of it, and
+    /// each band's tonality into `tonal`: 0 for noise, 1 for a tone, from its lines' spectral
+    /// flatness.
     pub(crate) fn measure(
         &self,
         lines: &[f32],
         energy: &mut [f32],
         allowed: &mut [f32],
         tonal: &mut [f32],
+        power: f32,
     ) {
         for ((&(lo, hi), e), t) in self
             .ranges
@@ -200,9 +205,11 @@ impl BandSet {
             let spread: f32 = row.iter().zip(energy).map(|(s, e)| s * e).sum();
             let z = f64::from(self.bark.get(b).copied().unwrap_or(0.0));
             let t = f64::from(tonal.get(b).copied().unwrap_or(0.0));
-            let noise = NOISE_OFFSET + (LOW_OFFSET - NOISE_OFFSET) * (1.0 - z / LOW_BARK).max(0.0);
+            // The extra offset low down takes the same power as the weight.
+            let low = (LOW_OFFSET - NOISE_OFFSET) * f64::from(power);
+            let noise = NOISE_OFFSET + low * (1.0 - z / LOW_BARK).max(0.0);
             let offset = t * TONE_OFFSET + (1.0 - t) * noise;
-            let w = self.weight.get(b).copied().unwrap_or(1.0);
+            let w = self.weight.get(b).copied().unwrap_or(1.0).powf(power);
             let q = self.quiet.get(b).copied().unwrap_or(0.0);
             *a = (spread * w * 10f64.powf(-offset / 10.0) as f32).max(q);
         }

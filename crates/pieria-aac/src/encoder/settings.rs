@@ -22,6 +22,9 @@ const BANDWIDTHS: [(f64, f64); 10] = [
     (128.0, 22_050.0),
 ];
 
+/// The bit rate per channel, kbit/s, from which the masks take their bands' full weight.
+const FULL_WEIGHT: f64 = 64.0;
+
 /// The bandwidth of the low-frequency channel, Hz.
 pub(crate) const LFE_BANDWIDTH: f64 = 120.0;
 
@@ -150,15 +153,7 @@ impl Settings {
     /// The highest frequency coded, in hertz: by the bit rate per channel, and for a quality by a
     /// bit rate it stands for; never past 95% of the Nyquist frequency.
     pub(crate) fn bandwidth(&self) -> f64 {
-        let per_channel = match self.rate {
-            Rate::Constant(bits) | Rate::Average(bits) => {
-                f64::from(bits) / 1000.0 / f64::from(self.channels.max(1))
-            }
-            Rate::Quality(q) => {
-                let nominal = [128.0, 112.0, 96.0, 80.0, 72.0, 64.0, 56.0, 48.0, 40.0, 32.0];
-                nominal.get(usize::from(q)).copied().unwrap_or(32.0)
-            }
-        };
+        let per_channel = self.per_channel();
         let width = BANDWIDTHS
             .windows(2)
             .find_map(|pair| match *pair {
@@ -170,6 +165,35 @@ impl Settings {
             })
             .unwrap_or(22_050.0);
         width.min(0.95 * f64::from(self.sample_rate) / 2.0)
+    }
+
+    /// The bit rate per channel, kbit/s, and for a quality a bit rate it stands for.
+    fn per_channel(&self) -> f64 {
+        match self.rate {
+            Rate::Constant(bits) | Rate::Average(bits) => {
+                f64::from(bits) / 1000.0 / f64::from(self.channels.max(1))
+            }
+            Rate::Quality(q) => {
+                let nominal = [128.0, 112.0, 96.0, 80.0, 72.0, 64.0, 56.0, 48.0, 40.0, 32.0];
+                nominal.get(usize::from(q)).copied().unwrap_or(32.0)
+            }
+        }
+    }
+
+    /// The power of each band's weight that scales its mask, and the share of the noise
+    /// offset's rise below Bark 12 that it keeps (`psycho.rs`), at a constant or average bit
+    /// rate: from 0.75 at half of [`FULL_WEIGHT`] a channel to 1 from it on. Short of bits, the
+    /// full weight and rise keep the low bands far under their masks while the higher ones go
+    /// coarse or to noise bands, losing the shape in time of loud highs such as a voice's
+    /// sibilants. A quality sets its offset from the masks with no bits to share, so it keeps
+    /// them whole.
+    pub(crate) fn weight_power(&self) -> f32 {
+        match self.rate {
+            Rate::Constant(_) | Rate::Average(_) => {
+                (0.5 + 0.5 * self.per_channel() / FULL_WEIGHT).clamp(0.75, 1.0) as f32
+            }
+            Rate::Quality(_) => 1.0,
+        }
     }
 
     /// The bits a frame may take on average: the bit rate's share of frame `index`, so that the
