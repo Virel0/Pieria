@@ -601,10 +601,12 @@ fn noise_bands_decode_at_the_energy_of_the_input() {
     // decoder's output with the frame's window, against the same band of the input's
     // transform: the energy the decoder gives noise energy n, 2^((n - 190) / 2)
     // (`docs/observations/aac-decoding.md`), is the input's, to within half of n's 1.5 dB step.
-    // 1040 bands came out 0.37 dB off on average, 0.75 at most.
+    // 518 bands came out 0.37 dB off on average, 0.75 at most.
     let mut settings = Settings::new(48_000, 2);
     settings.rate = Rate::Average(64_000);
-    let len = 3 * 48_000;
+    // Six seconds: coding more of the highs at 64 kbit/s, the encoder sends fewer of these bands
+    // as noise, 286 in three.
+    let len = 6 * 48_000;
     // Scaled under full scale, as the encoder clips what's past it.
     let x: Vec<f32> = vowel(len, 48_000, 0.4).iter().map(|v| 0.4 * v).collect();
     let frames = encode(settings, &x, 4096, 1);
@@ -703,8 +705,8 @@ fn lines_snr(x: &[f32], y: &[Vec<f32>], lines: std::ops::Range<usize>) -> f64 {
 #[test]
 fn highs_over_a_loud_bass_get_their_share_at_64_kbits() {
     // With the masks' full weight and low-band offset, the bass took 26.5 dB of SNR and the
-    // hiss from 4 to 11 kHz 3.7 dB, sent mostly as noise bands that lose its pulsing; at three
-    // quarters of them, 16.0 and 4.4 dB.
+    // hiss from 4 to 11 kHz 3.7 dB, sent mostly as noise bands that lose its pulsing; at half of
+    // them, 11.4 and 5.0 dB.
     let mut settings = Settings::new(48_000, 2);
     settings.rate = Rate::Average(64_000);
     let x = bass_and_sibilant(3 * 48_000, 48_000);
