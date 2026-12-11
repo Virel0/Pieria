@@ -369,5 +369,19 @@ pub(crate) fn on_gpu_thread(test: impl FnOnce() + Send + 'static) {
     }
 }
 
+/// The one Vulkan instance the GPU tests share, opened the first time it's asked for on the
+/// thread asking (the GPU test thread, [`on_gpu_thread`]) and kept for the life of the process.
+/// NVIDIA's driver lists its GPU only in a process's first 18 instances, so tests that each
+/// opened their own could, run together, find no NVIDIA device after the eighteenth.
+#[cfg(test)]
+pub(crate) fn shared_gpu() -> &'static crate::Gpu {
+    thread_local! {
+        static GPU: &'static crate::Gpu = Box::leak(Box::new(
+            crate::Gpu::open(&Limits::default()).expect("a Vulkan instance for the GPU tests"),
+        ));
+    }
+    GPU.with(|gpu| *gpu)
+}
+
 #[cfg(test)]
 mod tests;

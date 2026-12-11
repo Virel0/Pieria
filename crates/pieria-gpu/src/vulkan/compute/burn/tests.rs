@@ -140,8 +140,8 @@ fn decoded(gpu: &Gpu, index: usize, process: Process, burn: bool) -> Result<Deco
 #[ignore = "needs a GPU whose Vulkan driver runs compute shaders"]
 fn burns_bitmaps_in_as_the_cpu_does() {
     crate::vulkan::on_gpu_thread(|| {
-        let gpu = Gpu::open(&Limits::default()).unwrap();
-        let devices = from_the_host(&gpu);
+        let gpu = crate::vulkan::shared_gpu();
+        let devices = from_the_host(gpu);
         assert!(devices > 0, "no device runs the shaders");
     });
 }
@@ -153,9 +153,9 @@ fn burns_bitmaps_in_as_the_cpu_does() {
 #[ignore = "needs a GPU whose Vulkan driver decodes H.265 and runs compute shaders"]
 fn burns_bitmaps_into_pictures_on_their_way_out() {
     crate::vulkan::on_gpu_thread(|| {
-        let gpu = Gpu::open(&Limits::default()).unwrap();
+        let gpu = crate::vulkan::shared_gpu();
         assert!(
-            on_the_way_out(&gpu) > 0,
+            on_the_way_out(gpu) > 0,
             "no device decodes and runs the shaders"
         );
     });

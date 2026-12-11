@@ -14,7 +14,7 @@ use crate::decode::{Codec, DecodeError, Format, Frame};
 #[ignore = "needs a GPU whose Vulkan driver decodes H.264"]
 fn opens_a_session_for_a_1080p_stream() {
     crate::vulkan::on_gpu_thread(|| {
-        let gpu = Gpu::open(&Limits::default()).unwrap();
+        let gpu = crate::vulkan::shared_gpu();
         let format = Format {
             codec: Codec::H264,
             profile_idc: 100,
@@ -55,7 +55,7 @@ fn test_file(name: &str) -> PathBuf {
 /// The CRC-32 of each picture the GPU decodes from `name`, in the order it puts them out.
 fn decoded(name: &str) -> Result<Vec<u32>, DecodeError> {
     let limits = Limits::default();
-    let gpu = Gpu::open(&limits).unwrap();
+    let gpu = crate::vulkan::shared_gpu();
     let mut decoder = gpu.h264_decoder(None, &limits);
     let data = std::fs::read(test_file(&format!("{name}.h264"))).unwrap();
     let mut crcs = Vec::new();
@@ -94,7 +94,7 @@ fn decodes_every_picture_as_ffmpeg_does() {
 /// puts them out, each `bytes` long.
 fn decoded_hevc(name: &str, bytes: usize) -> Result<Vec<u32>, DecodeError> {
     let limits = Limits::default();
-    let gpu = Gpu::open(&limits).unwrap();
+    let gpu = crate::vulkan::shared_gpu();
     let mut decoder = gpu.hevc_decoder(None, &limits);
     let data = std::fs::read(test_file(&format!("{name}.h265"))).unwrap();
     let mut crcs = Vec::new();
@@ -139,7 +139,7 @@ fn decodes_every_hevc_picture_as_ffmpeg_does() {
 /// them out, each `bytes` long.
 fn decoded_av1(name: &str, bytes: usize) -> Result<Vec<u32>, DecodeError> {
     let limits = Limits::default();
-    let gpu = Gpu::open(&limits).unwrap();
+    let gpu = crate::vulkan::shared_gpu();
     let mut decoder = gpu.av1_decoder(None, &limits);
     let data = std::fs::read(test_file(&format!("{name}.obu"))).unwrap();
     let mut crcs = Vec::new();
@@ -232,7 +232,7 @@ fn processes_pictures_on_their_way_out() {
     use crate::picture::reference::{largest_difference, over_one, run};
     use crate::picture::{Colour, Filter, Light, Matrix, Process, SDR_WHITE, Transfer};
     crate::vulkan::on_gpu_thread(|| {
-        let gpu = Gpu::open(&Limits::default()).unwrap();
+        let gpu = crate::vulkan::shared_gpu();
         let tone_map = Process {
             size: Some([97, 55]),
             bit_depth: Some(8),
@@ -259,10 +259,10 @@ fn processes_pictures_on_their_way_out() {
         let mut runs = 0;
         for (name, depth, process) in streams {
             for index in 0..gpu.0.devices.len() {
-                let Ok((expected, _)) = pictures(&gpu, index, name, None) else {
+                let Ok((expected, _)) = pictures(gpu, index, name, None) else {
                     continue;
                 };
-                let (got, time) = match pictures(&gpu, index, name, Some(process)) {
+                let (got, time) = match pictures(gpu, index, name, Some(process)) {
                     Ok(got) => got,
                     Err(DecodeError::Unsupported(_)) => continue,
                     Err(e) => panic!("device {index}: {e}"),
