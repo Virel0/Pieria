@@ -166,6 +166,17 @@ pub fn info(script: &Script) -> Info {
 /// read through the section's `Format:` line.
 pub fn styles(script: &Script) -> Vec<Style> {
     let mut styles = Vec::new();
+    each_style(script, |value, ssa| {
+        if let Some(style) = style(value, ssa) {
+            styles.push(style);
+        }
+    });
+    styles
+}
+
+/// Calls `f` with each style line of `script`'s styles section, as a lookup of its values by
+/// column name, and whether the section is SSA's.
+fn each_style<'a>(script: &'a Script, mut f: impl FnMut(&dyn Fn(&str) -> Option<&'a str>, bool)) {
     let mut section = None;
     let mut columns: Vec<String> = Vec::new();
     for line in &script.header {
@@ -195,12 +206,9 @@ pub fn styles(script: &Script) -> Vec<Style> {
                     .position(|c| c == name)
                     .and_then(|i| values.get(i).copied())
             };
-            if let Some(style) = style(&value, ssa) {
-                styles.push(style);
-            }
+            f(&value, ssa);
         }
     }
-    styles
 }
 
 /// One style from its values by column name; None without a name.
@@ -226,7 +234,7 @@ fn style<'a>(value: &dyn Fn(&str) -> Option<&'a str>, ssa: bool) -> Option<Style
         u8::try_from(alignment).ok().filter(|a| (1..=9).contains(a))
     };
     Some(Style {
-        name: value("name")?.trim_start_matches('*').to_owned(),
+        name: value("name")?.to_owned(),
         font_name: value("fontname").map_or(base.font_name, str::to_owned),
         font_size: number("fontsize", base.font_size),
         primary: colour_of("primarycolour", base.primary),
@@ -306,17 +314,25 @@ pub fn colour(value: &str) -> u32 {
 
 /// The flags of every style of `script`, by name.
 pub(crate) fn read(script: &Script) -> Vec<(String, Flags)> {
-    styles(script)
-        .into_iter()
-        .map(|s| {
-            let flags = Flags {
-                bold: s.bold,
-                italic: s.italic,
-                underline: s.underline,
+    // WebVTT output keeps its own reading of the flags, a whole number other than 0 being on,
+    // so converting a file gives what it always has.
+    let mut flags = Vec::new();
+    each_style(script, |value, _| {
+        let on = |name: &str| {
+            value(name)
+                .and_then(|v| v.parse::<i64>().ok())
+                .is_some_and(|v| v != 0)
+        };
+        if let Some(name) = value("name") {
+            let style = Flags {
+                bold: on("bold"),
+                italic: on("italic"),
+                underline: on("underline"),
             };
-            (s.name, flags)
-        })
-        .collect()
+            flags.push((name.to_owned(), style));
+        }
+    });
+    flags
 }
 
 /// The flags of the style `name` (a leading `*`, an old marker, ignored), or of the `Default`

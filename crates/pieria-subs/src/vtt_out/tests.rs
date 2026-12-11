@@ -100,3 +100,26 @@ fn rounds_times_to_milliseconds() {
     });
     assert!(out.contains("00:00.003 --> 00:00.004"), "{out}");
 }
+
+#[test]
+fn reads_style_flags_as_whole_numbers_and_names_as_written() {
+    // A flag that isn't a whole number is off, and a style named with a leading `*` doesn't
+    // stand for the style of the plain name: the output conversions have always given.
+    let script = Script {
+        header: [
+            "[V4+ Styles]",
+            "Format: Name, Fontname, Bold, Italic",
+            "Style: *Star,Arial,0,0",
+            "Style: Junk,Arial,1abc,-1e0",
+            "Style: Star,Arial,1,0",
+        ]
+        .map(String::from)
+        .to_vec(),
+        trailer: Vec::new(),
+    };
+    let out = vtt(Some(script), &[(0, "Junk", "junk"), (2000, "Star", "star")]);
+    assert_eq!(
+        out,
+        "WEBVTT\n\n00:00.000 --> 00:01.000\njunk\n\n00:02.000 --> 00:03.000\n<b>star</b>\n"
+    );
+}
