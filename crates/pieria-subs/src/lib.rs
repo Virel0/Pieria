@@ -28,7 +28,7 @@ mod pgs;
 pub mod picture;
 mod png;
 mod srt;
-mod styles;
+pub mod styles;
 mod time;
 mod tx3g;
 mod vobsub;

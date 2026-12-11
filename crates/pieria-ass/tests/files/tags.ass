@@ -1,0 +1,28 @@
+[Script Info]
+; Override tags, one or two to an event.
+ScriptType: v4.00+
+PlayResX: 640
+PlayResY: 360
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Lato,32,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,1,2,20,20,20,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,Plain, {\b1}bold{\b0} and {\i1}italic{\i0} words
+Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\c&H0000FF&}Red {\1c&H00FF00&}green{\c} white {\3c&HFF0000&}blue edge
+Dialogue: 0,0:00:02.00,0:00:03.00,Default,,0,0,0,,{\4c&H00FFFF&\shad4}Yellow shadow {\bord5\3c&H404040&}grey border
+Dialogue: 0,0:00:03.00,0:00:04.00,Default,,0,0,0,,{\alpha&H80&}Half {\1a&H00&}solid fill {\3a&HFF&}no edge
+Dialogue: 0,0:00:04.00,0:00:05.00,Default,,0,0,0,,{\fs20}Small {\fs48}large{\fs} back\Nsecond line
+Dialogue: 0,0:00:05.00,0:00:06.00,Default,,0,0,0,,{\an8}Top centre{\an2} (first an wins)
+Dialogue: 0,0:00:06.00,0:00:07.00,Default,,0,0,0,,{\an7\pos(100,80)}At 100,80 top left
+Dialogue: 0,0:00:07.00,0:00:08.00,Default,,0,0,0,,{\pos(320,180)\an5}Centred on the middle
+Dialogue: 0,0:00:08.00,0:00:09.00,Default,,0,0,0,,{\an3\pos(600,300)}Bottom right at 600,300
+Dialogue: 0,0:00:09.00,0:00:10.00,Default,,0,0,0,,{\fad(800,0)}Fading in
+Dialogue: 0,0:00:10.00,0:00:11.00,Default,,0,0,0,,{\fad(0,700)}Fading out
+Dialogue: 0,0:00:11.00,0:00:12.00,Default,,0,0,0,,{\fnLato\bord0\shad0}No outline{\bord1}, thin{\bord}, style's
+Dialogue: 0,0:00:12.00,0:00:13.00,Default,,0,0,0,,Non{\h}breaking{\h}spaces\Nand a hard break
+Dialogue: 0,0:00:13.00,0:00:14.00,Default,,0,0,0,,{\b1\i1}Bold italic {\b700\i0}weight 700
+Dialogue: 0,0:00:14.00,0:00:15.00,Default,,0,0,0,,{a comment}Text, {\c&HFF00FF&\bord3\shad0}magenta{\c\bord\shad} and {\fnLato\i1}italic

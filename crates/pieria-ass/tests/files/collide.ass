@@ -1,0 +1,23 @@
+[Script Info]
+; Events on screen at once: those at the bottom move up, those at the top move down, each
+; keeps its place while it shows, and events with \pos or on another layer don't move.
+ScriptType: v4.00+
+PlayResX: 640
+PlayResY: 360
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Lato,28,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,1,2,20,20,20,1
+Style: Top,Lato,28,&H0000FFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,1,8,20,20,20,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.00,0:00:03.00,Default,,0,0,0,,First, from the start
+Dialogue: 0,0:00:01.00,0:00:04.00,Default,,0,0,0,,Second, above the first
+Dialogue: 0,0:00:02.00,0:00:05.00,Default,,0,0,0,,Third, above both\Ntwo lines
+Dialogue: 0,0:00:03.00,0:00:06.00,Default,,0,0,0,,Fourth, in the first one's place
+Dialogue: 0,0:00:00.00,0:00:02.00,Top,,0,0,0,,Top one
+Dialogue: 0,0:00:01.00,0:00:02.00,Top,,0,0,0,,Top two, below it
+Dialogue: 1,0:00:04.00,0:00:06.00,Default,,0,0,0,,Layer one doesn't move
+Dialogue: 0,0:00:05.00,0:00:06.00,Default,,0,0,0,,{\pos(320,250)}Placed with pos

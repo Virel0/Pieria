@@ -1,0 +1,24 @@
+[package]
+name = "pieria-ass"
+description = "Rendering ASS subtitles to RGBA bitmaps with their positions, for burning them into video."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+harfrust = "=0.16.2"
+pieria-core = { path = "../pieria-core" }
+pieria-subs = { path = "../pieria-subs" }
+skrifa = "=0.50.0"
+tiny-skia = { version = "=0.12.0", default-features = false, features = ["std", "simd"] }
+unicode-bidi = "=0.3.18"
+
+[dev-dependencies]
+pieria-inflate = { path = "../pieria-inflate" }
+pieria-quality = { path = "../pieria-quality" }
+
+[lints]
+workspace = true
