@@ -146,3 +146,51 @@ fn reads_the_script_info() {
     assert_eq!(res("", "PlayResY: 1024"), (1280, 1024));
     assert_eq!(res("PlayResX: 0", "PlayResY: x"), (384, 288));
 }
+
+#[test]
+fn reads_the_ycbcr_matrix() {
+    let read = |value: &str| ycbcr_matrix(&script(&["[Script Info]", value]));
+    assert_eq!(
+        read(""),
+        YcbcrMatrix::Bt601 { full_range: false },
+        "missing"
+    );
+    assert_eq!(read("YCbCr Matrix: None"), YcbcrMatrix::Video);
+    assert_eq!(
+        read("YCbCr Matrix: TV.601"),
+        YcbcrMatrix::Bt601 { full_range: false }
+    );
+    assert_eq!(
+        read("ycbcr matrix:pc.601"),
+        YcbcrMatrix::Bt601 { full_range: true }
+    );
+    assert_eq!(
+        read("YCbCr Matrix: TV.709"),
+        YcbcrMatrix::Bt709 { full_range: false }
+    );
+    assert_eq!(
+        read("YCbCr Matrix: PC.709"),
+        YcbcrMatrix::Bt709 { full_range: true }
+    );
+    assert_eq!(
+        read("YCbCr Matrix: TV.FCC"),
+        YcbcrMatrix::Fcc { full_range: false }
+    );
+    assert_eq!(
+        read("YCbCr Matrix: PC.240M"),
+        YcbcrMatrix::Smpte240m { full_range: true }
+    );
+    for unknown in [
+        "YCbCr Matrix: Bogus",
+        "YCbCr Matrix: TV.2020",
+        "YCbCr Matrix: XX.709",
+    ] {
+        assert_eq!(
+            read(unknown),
+            YcbcrMatrix::Bt601 { full_range: false },
+            "{unknown}"
+        );
+    }
+    let elsewhere = ycbcr_matrix(&script(&["[V4+ Styles]", "YCbCr Matrix: None"]));
+    assert_eq!(elsewhere, YcbcrMatrix::Bt601 { full_range: false });
+}

@@ -5,6 +5,9 @@
 //! whatever their names). Each picture's time is its place among the pictures put out times
 //! the stream's frame duration (from H.264's or H.265's VUI timing or AV1's timing info): a
 //! stream from its start, as a raw stream has no other timestamps.
+//!
+//! Colours are coded into Y'CbCr as the script's `YCbCr Matrix` setting says, as ffmpeg's
+//! `subtitles` filter codes them ([`coding`]), so pictures come out as Melete's do today.
 
 use std::ffi::OsString;
 use std::io::Read;
@@ -12,8 +15,10 @@ use std::io::Read;
 use pieria_ass::Renderer;
 use pieria_core::Limits;
 use pieria_gpu::decode::DecodeError;
-use pieria_gpu::picture::burn::{Bitmap, Overlays};
+use pieria_gpu::picture::Matrix;
+use pieria_gpu::picture::burn::{Bitmap, Coding, Overlays};
 use pieria_subs::Subtitles;
+use pieria_subs::styles::{YcbcrMatrix, ycbcr_matrix};
 
 use crate::{Failure, failure, open};
 
@@ -26,6 +31,28 @@ const MAX_FONTS: usize = 1000;
 pub(crate) struct Script {
     subtitles: Subtitles,
     fonts: Vec<Vec<u8>>,
+    /// What its `YCbCr Matrix` setting says; a file without a script (SubRip, WebVTT) says
+    /// nothing, as an ASS script without the setting.
+    pub(crate) ycbcr: YcbcrMatrix,
+}
+
+/// How subtitle colours are coded into the output's Y'CbCr for a script whose `YCbCr Matrix`
+/// says `ycbcr`, the output's own being `own`, as ffmpeg's `subtitles` filter codes them
+/// (docs/observations/subtitle-burn-in.md): the matrix and range the setting names, put out as
+/// they come whatever the output's; `None`, the output's own; missing or unknown, BT.601's
+/// narrow range. FCC's matrix is taken as BT.601's and SMPTE 240M's as BT.709's, the nearest
+/// Pieria has (their codes differ by a code value or two).
+pub(crate) fn coding(ycbcr: YcbcrMatrix, own: Coding) -> Coding {
+    let (matrix, full_range) = match ycbcr {
+        YcbcrMatrix::Video => return own,
+        YcbcrMatrix::Bt601 { full_range } | YcbcrMatrix::Fcc { full_range } => {
+            (Matrix::Bt601, full_range)
+        }
+        YcbcrMatrix::Bt709 { full_range } | YcbcrMatrix::Smpte240m { full_range } => {
+            (Matrix::Bt709, full_range)
+        }
+    };
+    Coding { matrix, full_range }
 }
 
 /// A file's bytes, refused past `limits`.
@@ -46,6 +73,10 @@ impl Script {
         let limits = Limits::default();
         let text = read(std::path::Path::new(subtitles), &limits)?;
         let subtitles = pieria_subs::read_file(&text, &limits).map_err(failure)?;
+        let ycbcr = subtitles
+            .script
+            .as_ref()
+            .map_or(YcbcrMatrix::Bt601 { full_range: false }, ycbcr_matrix);
         let mut files = Vec::new();
         if let Some(dir) = fonts {
             let entries = std::fs::read_dir(dir)
@@ -64,7 +95,11 @@ impl Script {
             .iter()
             .map(|f| read(f, &limits))
             .collect::<Result<_, _>>()?;
-        Ok(Self { subtitles, fonts })
+        Ok(Self {
+            subtitles,
+            fonts,
+            ycbcr,
+        })
     }
 }
 

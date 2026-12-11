@@ -2,6 +2,8 @@ use std::path::PathBuf;
 
 use pieria_gpu::decode::Codec;
 use pieria_gpu::picture::Matrix;
+use pieria_gpu::picture::burn::Coding;
+use pieria_subs::styles::YcbcrMatrix;
 
 use super::*;
 use crate::gpu_decode::{Api, first_api, options, process};
@@ -57,8 +59,15 @@ fn reads_the_frame_rate_from_the_streams_timing() {
     }
 }
 
+fn tv(matrix: Matrix) -> Coding {
+    Coding {
+        matrix,
+        full_range: false,
+    }
+}
+
 #[test]
-fn burns_in_with_the_outputs_matrix() {
+fn burns_in_with_the_outputs_coding_unless_the_script_names_one() {
     let mut stream = process::Stream {
         sequence: true,
         height: 1080,
@@ -71,21 +80,56 @@ fn burns_in_with_the_outputs_matrix() {
     let keep = stream.process(&wanted).unwrap().unwrap();
     assert_eq!(
         keep.burn_in,
-        Some(Matrix::Bt709),
+        Some(tv(Matrix::Bt709)),
         "the stream's, by its height"
     );
     stream.height = 480;
-    assert_eq!(
-        stream.process(&wanted).unwrap().unwrap().burn_in,
-        Some(Matrix::Bt601)
-    );
+    let p = stream.process(&wanted).unwrap().unwrap();
+    assert_eq!(p.burn_in, Some(tv(Matrix::Bt601)));
     wanted.take("--matrix", "bt709");
-    assert_eq!(
-        stream.process(&wanted).unwrap().unwrap().burn_in,
-        Some(Matrix::Bt709)
-    );
+    let p = stream.process(&wanted).unwrap().unwrap();
+    assert_eq!(p.burn_in, Some(tv(Matrix::Bt709)));
     let plain = process::Wanted::default();
     assert_eq!(stream.process(&plain).unwrap(), None);
+}
+
+#[test]
+fn codes_colours_as_the_scripts_ycbcr_matrix_says() {
+    let own = Coding {
+        matrix: Matrix::Bt709,
+        full_range: true,
+    };
+    let pc = |matrix| Coding {
+        matrix,
+        full_range: true,
+    };
+    for (ycbcr, expected) in [
+        (YcbcrMatrix::Video, own),
+        (YcbcrMatrix::Bt601 { full_range: false }, tv(Matrix::Bt601)),
+        (YcbcrMatrix::Bt601 { full_range: true }, pc(Matrix::Bt601)),
+        (YcbcrMatrix::Bt709 { full_range: false }, tv(Matrix::Bt709)),
+        (YcbcrMatrix::Bt709 { full_range: true }, pc(Matrix::Bt709)),
+        (YcbcrMatrix::Fcc { full_range: true }, pc(Matrix::Bt601)),
+        (
+            YcbcrMatrix::Smpte240m { full_range: false },
+            tv(Matrix::Bt709),
+        ),
+    ] {
+        assert_eq!(coding(ycbcr, own), expected, "{ycbcr:?}");
+    }
+}
+
+#[test]
+fn reads_the_scripts_ycbcr_matrix_and_takes_bt601_without_one() {
+    let files = crates().join("pieria-gpu/tests/files");
+    let script = Script::read(&files.join("burn.ass").into_os_string(), None).unwrap();
+    assert_eq!(script.ycbcr, YcbcrMatrix::Video, "`YCbCr Matrix: None`");
+    let script = Script::read(&files.join("colours.ass").into_os_string(), None).unwrap();
+    assert_eq!(
+        script.ycbcr,
+        YcbcrMatrix::Bt601 { full_range: false },
+        "left out"
+    );
 }
 
 #[test]

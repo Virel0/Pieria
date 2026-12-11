@@ -10,8 +10,8 @@ use pieria_core::Limits;
 
 use super::{READBACKS, Session};
 use crate::decode::{DecodeError, Format};
-use crate::picture::burn::Overlays;
-use crate::picture::{Layout, Matrix, Process};
+use crate::picture::burn::{Coding, Overlays};
+use crate::picture::{Layout, Process};
 use crate::vulkan::compute::burn::{Overlay, Staged};
 use crate::vulkan::compute::record::{Source, Timestamps};
 use crate::vulkan::compute::{Pipeline, padded_bytes};
@@ -50,9 +50,9 @@ pub(crate) struct Processing {
     /// family writes timestamps.
     timestamps: Option<(vk::QueryPool, f64, u64)>,
     shader_time: Duration,
-    /// The composite for the pipeline's pictures where bitmaps are burned in, and the matrix
-    /// it was made for.
-    pub(super) overlay: Option<(Overlay, Matrix)>,
+    /// The composite for the pipeline's pictures where bitmaps are burned in, and the colour
+    /// coding it was made for.
+    pub(super) overlay: Option<(Overlay, Coding)>,
     /// The pictures put out so far.
     pub(super) shown: u64,
 }
@@ -162,9 +162,9 @@ impl Session {
                 unsafe { old.destroy(&device) };
             }
         }
-        if let (Some(matrix), Some(pipeline)) = (burn_in, processing.pipeline.as_ref()) {
-            let overlay = Overlay::new(&device, pipeline, matrix, READBACKS, &processing.limits)?;
-            processing.overlay = Some((overlay, matrix));
+        if let (Some(coding), Some(pipeline)) = (burn_in, processing.pipeline.as_ref()) {
+            let overlay = Overlay::new(&device, pipeline, coding, READBACKS, &processing.limits)?;
+            processing.overlay = Some((overlay, coding));
         }
         Ok(())
     }

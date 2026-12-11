@@ -7,6 +7,7 @@
 
 use pieria_core::Limits;
 use pieria_gpu::decode::Codec;
+use pieria_gpu::picture::burn::Coding;
 use pieria_gpu::picture::{Colour, Filter, Light, Matrix, Process, SDR_WHITE, Siting, Transfer};
 use pieria_headers::{Colour as Described, av1, h264, hdr, hevc};
 
@@ -210,11 +211,16 @@ impl Stream {
             };
         }
         if wanted.burn {
-            // Subtitles' colours turn into the output's Y'CbCr.
-            process.burn_in = Some(match process.colour {
+            // The output's own coding, which a script's `YCbCr Matrix: None` asks for
+            // (`super::burn::coding`).
+            let matrix = match process.colour {
                 Colour::Keep => self.matrix(),
                 Colour::Matrix { to, .. } => to,
                 Colour::ToneMap { .. } => Matrix::Bt709,
+            };
+            process.burn_in = Some(Coding {
+                matrix,
+                full_range: process.output_full_range,
             });
         }
         Ok(Some(process))

@@ -3,9 +3,8 @@
 //! with, sample by sample.
 
 use super::super::Layout;
-use super::super::Matrix;
 use super::super::reference::{pack, unpack};
-use super::{Bitmap, rows};
+use super::{Bitmap, Coding, rows};
 
 /// What the bitmaps add to one luma sample's luma, Cb and Cr, and how much of what was there
 /// they let through.
@@ -16,14 +15,14 @@ struct Covered {
 }
 
 /// `picture` (NV12 or P010 of `layout`) with `bitmaps` laid over it in order, their colours
-/// turned into Y'CbCr with `matrix`.
+/// turned into Y'CbCr as `coding` says.
 pub(crate) fn composite(
     layout: &Layout,
-    matrix: Matrix,
+    coding: Coding,
     picture: &[u8],
     bitmaps: &[Bitmap],
 ) -> Vec<u8> {
-    let covered = cover(layout, matrix, bitmaps);
+    let covered = cover(layout, coding, bitmaps);
     let [w, h] = layout.size.map(|s| s as usize);
     let mut planes = unpack(layout, picture);
     let max = f64::from((1u32 << layout.bit_depth) - 1);
@@ -59,9 +58,9 @@ pub(crate) fn composite(
 }
 
 /// What `bitmaps` do to each luma sample of a picture of `layout`, row by row.
-fn cover(layout: &Layout, matrix: Matrix, bitmaps: &[Bitmap]) -> Vec<Covered> {
+fn cover(layout: &Layout, coding: Coding, bitmaps: &[Bitmap]) -> Vec<Covered> {
     let [w, h] = layout.size.map(|s| s as usize);
-    let rows = rows(layout, matrix);
+    let rows = rows(layout, coding);
     let blank = Covered {
         added: [0.0; 3],
         through: 1.0,

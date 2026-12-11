@@ -10,8 +10,8 @@ use pieria_ass::Renderer;
 use pieria_core::Limits;
 use pieria_quality::{Format, Frame, Scorer, Window};
 
-use super::super::Bitmap;
 use super::super::reference::composite;
+use super::super::{Bitmap, Coding};
 use crate::picture::reference::{pack, unpack};
 use crate::picture::{Layout, Matrix, Siting};
 
@@ -19,10 +19,16 @@ use crate::picture::{Layout, Matrix, Siting};
 /// own pictures against libass's.
 const EACH: f64 = 0.90;
 
+/// The script says `YCbCr Matrix: None` and the picture is BT.709 narrow range.
+const BT709_TV: Coding = Coding {
+    matrix: Matrix::Bt709,
+    full_range: false,
+};
+
 const WIDTH: usize = 640;
 const HEIGHT: usize = 360;
 
-fn files() -> PathBuf {
+pub(super) fn files() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files")
 }
 
@@ -55,7 +61,7 @@ fn picture() -> [Vec<u16>; 3] {
 }
 
 /// A grey PNG file's samples, as ffmpeg writes them: 8 bits, not interlaced.
-fn read_grey_png(path: &Path) -> (usize, usize, Vec<u8>) {
+pub(super) fn read_grey_png(path: &Path) -> (usize, usize, Vec<u8>) {
     let data = std::fs::read(path).unwrap();
     assert_eq!(&data[..8], b"\x89PNG\r\n\x1a\n", "{}", path.display());
     let (mut at, mut width, mut height, mut zlib) = (8, 0, 0, Vec::new());
@@ -160,10 +166,7 @@ fn ours(count: usize) -> Vec<[Vec<u16>; 3]> {
                 })
                 .collect();
             assert!(!bitmaps.is_empty());
-            unpack(
-                &layout(),
-                &composite(&layout(), Matrix::Bt709, &base, &bitmaps),
-            )
+            unpack(&layout(), &composite(&layout(), BT709_TV, &base, &bitmaps))
         })
         .collect()
 }

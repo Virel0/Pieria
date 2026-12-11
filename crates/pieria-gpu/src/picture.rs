@@ -137,10 +137,10 @@ pub struct Process {
     pub output_siting: Siting,
     /// Whether the output's samples use the full range.
     pub output_full_range: bool,
-    /// Burns bitmaps into each picture after the shader, their colours turned into Y'CbCr
-    /// with this matrix (in the output's range and depth); `None` burns nothing in. The
-    /// decoder's [`burn::Overlays`] give the bitmaps.
-    pub burn_in: Option<Matrix>,
+    /// Burns bitmaps into each picture after the shader, their colours turned into Y'CbCr as
+    /// this says (at the output's depth); `None` burns nothing in. The decoder's
+    /// [`burn::Overlays`] give the bitmaps.
+    pub burn_in: Option<burn::Coding>,
 }
 
 impl Process {

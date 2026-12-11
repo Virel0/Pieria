@@ -6,14 +6,19 @@ buffer, so the pictures still never leave the GPU between decoding and readback.
 - **What is laid over:** bitmaps (`picture::burn::Bitmap`), each RGBA with its colours already
   multiplied by its alpha, a place in the output picture and an opacity, as `pieria-ass` draws
   them. A decoder asks its `picture::burn::Overlays` for the bitmaps of each picture it puts
-  out, by its number among them and its size, when `Process::burn_in` names a matrix; the
+  out, by its number among them and its size, when `Process::burn_in` names a coding; the
   command line draws an ASS script at each picture's time.
-- **Colour:** a bitmap's colours are display R'G'B'. They turn into the output's Y'CbCr with the
-  matrix the caller names (the command line names the output's own: BT.709 after tone mapping,
-  the stream's matrix otherwise), quantised to the output's range and depth by BT.709's and
-  BT.2100's rules. As in the picture shader, the constants (three rows of R', G', B'
-  coefficients and the code value of zero, in code values of the output) are worked out on the
-  host in 64-bit floats (`picture::burn::rows`) and given as specialization constants; the
+- **Colour:** a bitmap's colours are display R'G'B'. They turn into Y'CbCr with the matrix and
+  range the caller names (`picture::burn::Coding`), quantised at the output's depth by BT.709's
+  and BT.2100's rules, and the codes go into the output as they come. The command line names
+  what the script's `YCbCr Matrix` setting says, as ffmpeg's `subtitles` filter does
+  (`docs/observations/subtitle-burn-in.md`): `TV.601` and `PC.601` BT.601 in the narrow or full
+  range, `TV.709` and `PC.709` BT.709 likewise, `None` the output's own matrix and range (BT.709
+  narrow after tone mapping, the stream's otherwise), and BT.601's narrow range where the
+  setting is missing or unknown, as for SubRip and WebVTT files, which have no script. FCC's
+  matrix is taken as BT.601's and SMPTE 240M's as BT.709's, the nearest Pieria has. As in the
+  picture shader, the constants (three rows of R', G', B' coefficients and the code value of
+  zero, in code values of the output) are worked out on the host in 64-bit floats (`picture::burn::rows`) and given as specialization constants; the
   shader is compiled once for each output depth (`composite-8.spv`, `composite-10.spv`), as a
   storage image's format is fixed in it. Laying a premultiplied colour over a sample is then
   linear in code values: the row's dot product with the colour, plus alpha times the code value
@@ -74,8 +79,9 @@ covering part of a block tints the block in proportion and edges don't fringe. A
 by `Arc` uploads a subtitle once while it shows, which is how subtitles change: a line stays for
 seconds, so most pictures upload nothing. Tile lists bound the shader's work by what the
 bitmaps cover, so a script with many events small or large costs the GPU no more than their
-pixels. Ffmpeg converts subtitle colours with the script's `YCbCr Matrix` where it names one
-and BT.601 where it is missing (observed); the output's matrix is used here for now, and honouring
-the script's header is left for later.
+pixels. Coding colours as the script's `YCbCr Matrix` says, rather than in the output's own
+Y'CbCr, matches what ffmpeg's `subtitles` filter puts out, so subtitles keep the colours Melete's
+viewers see today; scripts made for VSFilter, which leave the setting out, were authored for
+BT.601's codes.
 
 Date: 2026-12-11

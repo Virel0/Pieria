@@ -5,9 +5,9 @@
 //! Vulkan; `vulkan::compute::burn` runs the shader.
 //!
 //! A bitmap's colours are display R'G'B' premultiplied by alpha. They are laid "over" the
-//! picture in its own Y'CbCr: turned into Y'CbCr with the matrix the caller names, in the
-//! output's range and depth, with constants worked out here in 64-bit floats as the picture
-//! shader's are (docs/decisions/gpu-burn-in.md).
+//! picture in its own Y'CbCr: turned into Y'CbCr with the matrix and range the caller names
+//! ([`Coding`]) at the output's depth, with constants worked out here in 64-bit floats as the
+//! picture shader's are (docs/decisions/gpu-burn-in.md).
 
 use std::sync::Arc;
 
@@ -24,6 +24,18 @@ pub const TILE: u32 = 16;
 
 /// Words of the host's data for each bitmap, as `composite.comp` reads them.
 pub const RECORD_WORDS: usize = 8;
+
+/// How bitmaps' colours turn into Y'CbCr: with which matrix, and into the code values of
+/// which range (at the output's depth). An ASS script names them with its `YCbCr Matrix`
+/// setting, meant to match the video it was made on; the codes are put out as they come,
+/// whatever the output's own matrix and range, as ffmpeg's `subtitles` filter does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Coding {
+    /// The matrix.
+    pub matrix: Matrix,
+    /// Whether the full range of code values rather than the narrow one.
+    pub full_range: bool,
+}
 
 /// A picture to lay over a processed picture, as a subtitle renderer makes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,8 +75,8 @@ pub(crate) struct Plan {
 }
 
 /// The composite shader's work for pictures of `output`, whose bitmaps' colours turn into
-/// Y'CbCr with `matrix`.
-pub(crate) fn plan(output: &Layout, matrix: Matrix) -> Plan {
+/// Y'CbCr as `coding` says.
+pub(crate) fn plan(output: &Layout, coding: Coding) -> Plan {
     let shader: &'static [u8] = if output.bit_depth > 8 {
         include_bytes!("../../shaders/composite-10.spv")
     } else {
@@ -73,7 +85,7 @@ pub(crate) fn plan(output: &Layout, matrix: Matrix) -> Plan {
     Plan {
         output: *output,
         shader,
-        constants: rows(output, matrix)
+        constants: rows(output, coding)
             .into_iter()
             .flatten()
             .map(|f| (f as f32).to_bits())
@@ -81,18 +93,18 @@ pub(crate) fn plan(output: &Layout, matrix: Matrix) -> Plan {
     }
 }
 
-/// The output's code values for R'G'B' from 0 to 1, as rows (luma, Cb, Cr) of the
-/// coefficients of R', G' and B' and the code value of zero: BT.709's and BT.2100's
-/// quantisation of E'Y = KR R' + KG G' + KB B', E'Cb = (B' - E'Y) / (2 (1 - KB)) and
-/// E'Cr = (R' - E'Y) / (2 (1 - KR)), at the output's depth n, narrow range (luma 219 and chroma
-/// 224 steps of 2^(n-8) from 16 and around 128 times that) or full (2^n - 1 steps, chroma
-/// around 2^(n-1)).
-pub(crate) fn rows(output: &Layout, matrix: Matrix) -> [[f64; 4]; 3] {
-    let [kr, kb] = matrix.coefficients();
+/// The code values for R'G'B' from 0 to 1, as rows (luma, Cb, Cr) of the coefficients of R',
+/// G' and B' and the code value of zero: BT.709's and BT.2100's quantisation of
+/// E'Y = KR R' + KG G' + KB B', E'Cb = (B' - E'Y) / (2 (1 - KB)) and
+/// E'Cr = (R' - E'Y) / (2 (1 - KR)) with `coding`'s matrix, at the output's depth n, in
+/// `coding`'s range: narrow (luma 219 and chroma 224 steps of 2^(n-8) from 16 and around 128
+/// times that) or full (2^n - 1 steps, chroma around 2^(n-1)).
+pub(crate) fn rows(output: &Layout, coding: Coding) -> [[f64; 4]; 3] {
+    let [kr, kb] = coding.matrix.coefficients();
     let kg = 1.0 - kr - kb;
     let n = i32::from(output.bit_depth);
     let step = 2f64.powi(n - 8);
-    let (luma, chroma, black, grey) = if output.full_range {
+    let (luma, chroma, black, grey) = if coding.full_range {
         let max = 2f64.powi(n) - 1.0;
         (max, max, 0.0, 2f64.powi(n - 1))
     } else {

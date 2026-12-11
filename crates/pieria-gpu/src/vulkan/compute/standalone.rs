@@ -16,7 +16,8 @@ use super::{Pipeline, padded_bytes, unsuitable};
 use crate::decode::{DecodeError, Frame};
 use crate::names;
 use crate::picture::burn::Bitmap;
-use crate::picture::{Layout, Matrix, Settings};
+use crate::picture::burn::Coding;
+use crate::picture::{Layout, Settings};
 use crate::vulkan::encoder::memory::memory_type;
 use crate::vulkan::{MAX_QUEUE_FAMILIES, Vulkan, two_calls};
 
@@ -315,15 +316,15 @@ impl<'v> Processor<'v> {
         }
     }
 
-    /// Burns bitmaps into each picture after the shader, their colours turned into Y'CbCr
-    /// with `matrix`, or not with `None`.
-    pub(crate) fn set_burn_in(&mut self, matrix: Option<Matrix>) -> Result<(), DecodeError> {
+    /// Burns bitmaps into each picture after the shader, their colours turned into Y'CbCr as
+    /// `coding` says, or not with `None`.
+    pub(crate) fn set_burn_in(&mut self, coding: Option<Coding>) -> Result<(), DecodeError> {
         if let Some(mut old) = self.overlay.take() {
             // SAFETY: this device's; every submission was waited for, so none is pending.
             unsafe { old.destroy(&self.device) };
         }
-        if let Some(matrix) = matrix {
-            let overlay = Overlay::new(&self.device, &self.pipeline, matrix, 1, &self.limits)?;
+        if let Some(coding) = coding {
+            let overlay = Overlay::new(&self.device, &self.pipeline, coding, 1, &self.limits)?;
             self.overlay = Some(overlay);
         }
         Ok(())

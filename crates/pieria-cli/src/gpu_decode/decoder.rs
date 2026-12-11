@@ -10,7 +10,9 @@ use pieria_nvenc::nvdec::Av1Decoder as NvdecAv1Decoder;
 
 use pieria_gpu::picture::burn::Overlays;
 
-use super::burn::{Burner, Script};
+use pieria_subs::styles::YcbcrMatrix;
+
+use super::burn::{Burner, Script, coding};
 use super::run::{Backend, Stopped};
 use super::{Sink, failure, nvdec, process, vaapi};
 use crate::Failure;
@@ -130,6 +132,8 @@ pub(crate) struct Following<'d, 'g> {
     stream: process::Stream,
     /// The subtitles to burn in, until the decoder has them.
     script: Option<&'d Script>,
+    /// What their script's `YCbCr Matrix` says, for every processing given.
+    ycbcr: Option<YcbcrMatrix>,
 }
 
 impl<'d, 'g> Following<'d, 'g> {
@@ -145,6 +149,7 @@ impl<'d, 'g> Following<'d, 'g> {
             codec,
             stream: process::Stream::default(),
             script,
+            ycbcr: script.map(|s| s.ycbcr),
         }
     }
 }
@@ -153,7 +158,10 @@ impl Backend for Following<'_, '_> {
     fn push(&mut self, unit: &[u8], sink: &mut Sink<'_>) -> Result<(), Stopped> {
         if self.wanted.any() {
             self.stream.see(self.codec, unit, &Limits::default());
-            if let Some(p) = self.stream.process(self.wanted)? {
+            if let Some(mut p) = self.stream.process(self.wanted)? {
+                if let (Some(ycbcr), Some(own)) = (self.ycbcr, p.burn_in) {
+                    p.burn_in = Some(coding(ycbcr, own));
+                }
                 self.decoder.set_process(p).map_err(failure)?;
                 if let Some(script) = self.script.take() {
                     let frame = self.stream.frame.filter(|&(n, d)| n > 0 && d > 0);

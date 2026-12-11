@@ -7,11 +7,15 @@ use pieria_headers::nal::annex_b;
 use crate::Gpu;
 use crate::decode::{DecodeError, Frame};
 use crate::picture::burn::reference::composite;
-use crate::picture::burn::{Bitmap, Overlays};
+use crate::picture::burn::{Bitmap, Coding, Overlays};
 use crate::picture::reference::{largest_difference, noise};
 use crate::picture::{
     Colour, Filter, Layout, Light, Matrix, Process, SDR_WHITE, Settings, Siting, Transfer,
 };
+
+fn coding(matrix: Matrix, full_range: bool) -> Coding {
+    Coding { matrix, full_range }
+}
 
 /// A simple generator, so the bitmaps are the same on every run.
 struct Numbers(u32);
@@ -166,15 +170,22 @@ fn burns_bitmaps_into_pictures_on_their_way_out() {
 fn from_the_host(gpu: &Gpu) -> usize {
     let limits = Limits::default();
     let cases = [
-        ([64, 48], [64, 48], 8, false, Matrix::Bt709),
-        ([97, 55], [33, 21], 10, false, Matrix::Bt601),
-        ([352, 288], [1280, 720], 10, true, Matrix::Bt2020),
-        ([5, 3], [3, 1], 8, true, Matrix::Bt709),
+        // The output's range, then the colours' coding: the same range, or the other.
+        ([64, 48], [64, 48], 8, false, coding(Matrix::Bt709, false)),
+        ([97, 55], [33, 21], 10, false, coding(Matrix::Bt601, true)),
+        (
+            [352, 288],
+            [1280, 720],
+            10,
+            true,
+            coding(Matrix::Bt2020, true),
+        ),
+        ([5, 3], [3, 1], 8, true, coding(Matrix::Bt709, false)),
     ];
     let mut devices = 0;
     for index in 0..gpu.0.devices.len() {
         let mut ran = false;
-        for (from, to, bits, full_range, matrix) in cases {
+        for (from, to, bits, full_range, coding) in cases {
             let layout = |size, bit_depth| Layout {
                 size,
                 bit_depth,
@@ -198,14 +209,14 @@ fn from_the_host(gpu: &Gpu) -> usize {
                 continue;
             };
             ran = true;
-            burning.set_burn_in(Some(matrix)).unwrap();
+            burning.set_burn_in(Some(coding)).unwrap();
             let (mut numbers, mut kept) = (Numbers(0x2545_F491), Vec::new());
             for n in 0..6 {
                 let picture = noise(&settings.input, n);
                 let shown = bitmaps(&mut numbers, &mut kept, n, to);
                 let plain = take(&mut plain, &picture, &[]);
                 let burned = take(&mut burning, &picture, &shown);
-                let expected = composite(&settings.output, matrix, &plain, &shown);
+                let expected = composite(&settings.output, coding, &plain, &shown);
                 let worst = largest_difference(&settings.output, &expected, &burned);
                 eprintln!(
                     "{}: {to:?} picture {n}: at most {worst:?} off",
@@ -249,7 +260,7 @@ fn on_the_way_out(gpu: &Gpu) -> usize {
             light: Light::default(),
             target: SDR_WHITE,
         },
-        burn_in: Some(Matrix::Bt709),
+        burn_in: Some(coding(Matrix::Bt709, false)),
         ..Process::default()
     };
     let output = process.settings([176, 144], 10).output;
@@ -269,7 +280,7 @@ fn on_the_way_out(gpu: &Gpu) -> usize {
         assert_eq!(got.len(), expected.len());
         assert_eq!(given.len(), got.len(), "bitmaps asked for each picture");
         for (n, ((picture, plain), shown)) in got.iter().zip(&expected).zip(&given).enumerate() {
-            let want = composite(&output, Matrix::Bt709, plain, shown);
+            let want = composite(&output, coding(Matrix::Bt709, false), plain, shown);
             let worst = largest_difference(&output, &want, picture);
             assert!(
                 worst.iter().all(|&d| d <= 1),

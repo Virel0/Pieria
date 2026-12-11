@@ -143,3 +143,21 @@ ${FFMPEG:-ffmpeg} -hide_banner -loglevel error -y \
   -f lavfi -i "color=black:size=640x360:rate=2:duration=3,format=yuv420p,$picture" \
   -vf "setparams=colorspace=bt709:range=tv,subtitles=burn.ass:fontsdir=../../../pieria-ass/tests/files/fonts,select=mod(n\,2),extractplanes=y+u+v[y][u][v];[u][v]hstack[c];[y][c]vstack,format=gray" \
   -fps_mode passthrough -pred mixed -start_number 0 burn-%02d.png
+
+# The colours references: colours.ass (solid orange text) with each `YCbCr Matrix` setting
+# (left out, TV.601, PC.601, TV.709, PC.709, None) drawn the same way on a flat 320x180 picture
+# tagged BT.709 narrow range (colours-NAME.png).
+flat="geq=lum=100:cb=110:cr=150"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+for matrix in missing TV.601 PC.601 TV.709 PC.709 None; do
+  if [ "$matrix" = missing ]; then
+    cp colours.ass "$work/colours.ass"
+  else
+    sed "s/^ScriptType: v4.00+/&\nYCbCr Matrix: $matrix/" colours.ass > "$work/colours.ass"
+  fi
+  ${FFMPEG:-ffmpeg} -hide_banner -loglevel error -y \
+    -f lavfi -i "color=black:size=320x180:rate=1:duration=1,format=yuv420p,$flat" \
+    -vf "setparams=colorspace=bt709:range=tv,subtitles=$work/colours.ass:fontsdir=../../../pieria-ass/tests/files/fonts,extractplanes=y+u+v[y][u][v];[u][v]hstack[c];[y][c]vstack,format=gray" \
+    -frames:v 1 "colours-$matrix.png"
+done

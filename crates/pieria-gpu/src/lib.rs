@@ -187,9 +187,12 @@ impl PictureProcessor<'_> {
     }
 
     /// Burns bitmaps into each picture after the shader ([`picture::burn`]), their colours
-    /// turned into Y'CbCr with `matrix` in the output's range and depth; `None` stops.
-    pub fn set_burn_in(&mut self, matrix: Option<picture::Matrix>) -> Result<(), DecodeError> {
-        self.0.set_burn_in(matrix)
+    /// turned into Y'CbCr as `coding` says, at the output's depth; `None` stops.
+    pub fn set_burn_in(
+        &mut self,
+        coding: Option<picture::burn::Coding>,
+    ) -> Result<(), DecodeError> {
+        self.0.set_burn_in(coding)
     }
 
     /// As [`PictureProcessor::process`], burning `bitmaps` in, laid over the output picture

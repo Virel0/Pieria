@@ -5,4 +5,6 @@
   premultiplied RGBA bitmaps laid over the output in its own Y'CbCr, chroma averaged over each
   2x2 block, the bitmaps kept in an atlas on the GPU so each is uploaded once while it shows.
 - `pieria gpu-decode --subtitles FILE [--fonts DIR]`: draws the script with `pieria-ass` at each
-  picture's time (its place times the stream's frame duration) and burns it in.
+  picture's time (its place times the stream's frame duration) and burns it in, its colours
+  coded as the script's `YCbCr Matrix` says, as ffmpeg's `subtitles` filter codes them.
+- `pieria-subs`: `styles::ycbcr_matrix` reads a script's `YCbCr Matrix` setting.

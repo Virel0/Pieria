@@ -21,8 +21,8 @@ pub(crate) use record::Staged;
 
 use super::{MAX_DEVICE_ALLOCATION, Made, Pipeline};
 use crate::decode::DecodeError;
-use crate::picture::burn::{self, Atlas, Packed, Plan};
-use crate::picture::{Matrix, words};
+use crate::picture::burn::{self, Atlas, Coding, Packed, Plan};
+use crate::picture::words;
 use crate::vulkan::encoder::memory::memory_type;
 
 /// The size of the push constants (`composite.comp`'s `Work`): eight words.
@@ -67,12 +67,12 @@ pub(crate) struct Overlay {
 
 impl Overlay {
     /// Creates the pipeline for `pipeline`'s output planes, whose bitmaps' colours turn into
-    /// Y'CbCr with `matrix`, with `slots` staging buffers (made when first needed). The device
+    /// Y'CbCr as `coding` says, with `slots` staging buffers (made when first needed). The device
     /// is `pipeline`'s, which [`super::unsuitable`] found nothing against.
     pub(crate) fn new(
         device: &ash::Device,
         pipeline: &Pipeline,
-        matrix: Matrix,
+        coding: Coding,
         slots: usize,
         limits: &Limits,
     ) -> Result<Self, DecodeError> {
@@ -85,7 +85,7 @@ impl Overlay {
             data: Buffer::NONE,
             staging: vec![Buffer::NONE; slots],
             packer: Atlas::new(limits),
-            plan: burn::plan(&pipeline.plan().output, matrix),
+            plan: burn::plan(&pipeline.plan().output, coding),
         };
         match overlay.create(device, pipeline) {
             Ok(()) => Ok(overlay),
