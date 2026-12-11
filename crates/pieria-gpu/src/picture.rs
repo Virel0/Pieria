@@ -154,7 +154,8 @@ pub struct Process {
     /// The output's transfer where it is HDR (PQ or HLG, with BT.2020's primaries and
     /// matrix), so bitmaps burned in are placed with their white at BT.2408's HDR reference
     /// white ([`burn::REFERENCE_WHITE`]) and coded with BT.2020's matrix in the output's range;
-    /// `burn_in` then says how a script meant its colours. `None` for SDR output.
+    /// `burn_in` then says how a script meant its colours. `None` for SDR output. Refused
+    /// unless `colour` is [`Colour::Keep`].
     pub burn_in_hdr: Option<Transfer>,
 }
 
@@ -200,6 +201,8 @@ pub(crate) struct Plan {
     pub(crate) groups: [u32; 2],
     /// The bands, and the intermediate buffer between the passes.
     pub(crate) passes: passes::Passes,
+    /// What happens to colours, which burning in onto HDR output is checked against.
+    pub(crate) colour: Colour,
 }
 
 impl Layout {
@@ -312,6 +315,7 @@ impl Settings {
             push,
             groups,
             passes,
+            colour: self.colour,
         })
     }
 }

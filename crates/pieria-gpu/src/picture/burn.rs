@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use pieria_core::Limits;
 
-use super::{Layout, Matrix};
+use super::{Colour, Layout, Matrix};
 use crate::decode::DecodeError;
 
 pub(crate) mod hdr;
@@ -92,18 +92,26 @@ pub(crate) struct Plan {
     pub(crate) constants: Vec<u32>,
 }
 
-/// The composite shader's work for pictures of `output`, whose bitmaps' colours turn into
-/// Y'CbCr as `target` says: for SDR output, as its coding says; for HDR output, placed at
-/// [`REFERENCE_WHITE`] in its transfer (`hdr`), then coded with BT.2020's matrix in the
-/// output's range.
-pub(crate) fn plan(output: &Layout, target: Target) -> Plan {
+/// The composite shader's work for the pictures `picture` (the picture shader's plan) puts
+/// out, whose bitmaps' colours turn into Y'CbCr as `target` says: for SDR output, as its
+/// coding says; for HDR output, placed at [`REFERENCE_WHITE`] in its transfer (`hdr`), then
+/// coded with BT.2020's matrix in the output's range. HDR output is refused where the picture
+/// shader changes colours: tone mapping or a change of matrix puts out pictures that aren't
+/// the stream's PQ or HLG.
+pub(crate) fn plan(picture: &super::Plan, target: Target) -> Result<Plan, DecodeError> {
+    if target.hdr.is_some() && picture.colour != Colour::Keep {
+        return Err(DecodeError::Unsupported(
+            "subtitles are burned into HDR pictures only where their colours are kept".to_owned(),
+        ));
+    }
+    let output = &picture.output;
     let shader: &'static [u8] = if output.bit_depth > 8 {
         include_bytes!("../../shaders/composite-10.spv")
     } else {
         include_bytes!("../../shaders/composite-8.spv")
     };
     let rows = rows(output, coded_as(output, target));
-    Plan {
+    Ok(Plan {
         output: *output,
         shader,
         constants: rows
@@ -112,7 +120,7 @@ pub(crate) fn plan(output: &Layout, target: Target) -> Plan {
             .map(|f| (f as f32).to_bits())
             .chain(hdr::constants(output, target))
             .collect(),
-    }
+    })
 }
 
 /// How the composite's colours, once placed for the output, turn into its code values: as

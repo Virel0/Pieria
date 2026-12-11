@@ -247,3 +247,57 @@ fn blends_edges_in_the_signal_with_their_colour_taken_out_of_alpha() {
     let same = composite_onto(&out, tv709, Some(Transfer::Pq), &black, &[faded]);
     assert_eq!(unpack(&out, &same)[0], got[0]);
 }
+
+#[test]
+fn refuses_hdr_burn_in_where_the_picture_shader_changes_colours() {
+    use crate::decode::DecodeError;
+    use crate::picture::burn::plan;
+    use crate::picture::{Colour, Filter, Light, SDR_WHITE, Settings};
+    let tone_map = Colour::ToneMap {
+        transfer: Transfer::Pq,
+        light: Light::default(),
+        target: SDR_WHITE,
+    };
+    let matrix = Colour::Matrix {
+        from: Matrix::Bt2020,
+        to: Matrix::Bt709,
+    };
+    let script = coding(Matrix::Bt709, false);
+    for colour in [Colour::Keep, tone_map, matrix] {
+        let settings = Settings {
+            input: layout(10, false),
+            output: layout(10, false),
+            filter: Filter::Bicubic,
+            colour,
+        };
+        let picture = settings.plan(&pieria_core::Limits::default()).unwrap();
+        for transfer in [Transfer::Pq, Transfer::Hlg] {
+            let hdr = plan(
+                &picture,
+                Target {
+                    coding: script,
+                    hdr: Some(transfer),
+                },
+            );
+            if colour == Colour::Keep {
+                assert!(hdr.is_ok(), "{colour:?} {transfer:?}");
+            } else {
+                assert!(
+                    matches!(hdr, Err(DecodeError::Unsupported(_))),
+                    "{colour:?} {transfer:?}"
+                );
+            }
+        }
+        // SDR burn-in goes with any processing.
+        assert!(
+            plan(
+                &picture,
+                Target {
+                    coding: script,
+                    hdr: None
+                }
+            )
+            .is_ok()
+        );
+    }
+}

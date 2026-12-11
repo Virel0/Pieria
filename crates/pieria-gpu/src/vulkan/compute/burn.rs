@@ -89,7 +89,7 @@ impl Overlay {
             data: Buffer::NONE,
             staging: vec![Buffer::NONE; slots],
             packer: Atlas::new(&burn::limits_for(&pipeline.plan().output, limits)),
-            plan: burn::plan(&pipeline.plan().output, target),
+            plan: burn::plan(pipeline.plan(), target)?,
             max_range,
         };
         match overlay.create(device, pipeline) {
