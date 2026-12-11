@@ -10,7 +10,8 @@ use crate::sink::Sink;
 
 /// A raw AC-3, E-AC-3 or DTS stream, as a file or a transport stream's packets run its frames
 /// together: bytes come in, and frames are decoded as soon as enough follow them. Where no frame
-/// decodes, the bytes are stepped over one at a time until one does, as after damage.
+/// decodes, the bytes are stepped over one at a time until one does, as after damage; a TrueHD
+/// unit whose own checks pass is stepped over whole.
 #[derive(Debug, Default)]
 pub(crate) struct ByteStream {
     data: Vec<u8>,
@@ -62,7 +63,10 @@ impl ByteStream {
                 Err(e @ Error::Unsupported { .. }) if frames.checked() => return Err(e),
                 Err(e) => {
                     tally.failed(e)?;
-                    self.at += 1;
+                    // A TrueHD unit whose framing passes its checks but that didn't decode (its
+                    // lossless check failed, or it came before a restart header) is stepped
+                    // over whole, so that the next unit is the one decoded next.
+                    self.at += frames.truehd_unit(rest).unwrap_or(1);
                 }
             }
         }

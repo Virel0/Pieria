@@ -110,3 +110,12 @@ fn a_damaged_signature_in_a_container_is_damage_not_a_new_form() {
         assert!(decoded > 20_000 && decoded < 24_000, "{name}: {decoded}");
     }
 }
+
+#[test]
+fn a_failed_lossless_check_in_a_raw_stream_loses_its_unit_only() {
+    // Two streams one after the other: the second's first restart header checks the samples
+    // before it, which are the first stream's, and fails. Only that unit is lost.
+    let once = read("truehd.thd");
+    let twice = [once.clone(), once].concat();
+    assert_eq!(samples(&twice).unwrap(), 48_000 - 40);
+}
