@@ -65,3 +65,36 @@ fn refuses_other_codecs_and_too_many_blocks() {
         Err(Error::TooLarge { .. })
     ));
 }
+
+#[test]
+fn lasts_its_block_duration_else_the_default_else_until_the_next_block() {
+    let s = 1_000_000_000_i64;
+    let blocks = [
+        (0, Some(2 * s)),
+        (s, None),
+        (s, None),
+        (5 * s, Some(-1)),
+        (3 * s, None),
+    ];
+    // Blocks starting together run to the next that starts later (3 s), stored order or not;
+    // the last to start runs to the end.
+    assert_eq!(
+        durations(&blocks, None, None),
+        vec![2 * s, 2 * s, 2 * s, 0, 2 * s]
+    );
+    let last = [(4 * s, None)];
+    assert_eq!(durations(&last, None, None), vec![i64::MAX - 4 * s]);
+    // Where the segment says when it ends, the last runs to there.
+    assert_eq!(durations(&last, None, Some(9 * s)), vec![5 * s]);
+    // An end no later than the block's start, as a Duration counted from a first timestamp
+    // past zero can give, is taken as unknown, so the block still shows.
+    assert_eq!(durations(&last, None, Some(s)), vec![i64::MAX - 4 * s]);
+    assert_eq!(durations(&last, None, Some(4 * s)), vec![i64::MAX - 4 * s]);
+    assert_eq!(durations(&[(i64::MIN, None)], None, None), vec![i64::MAX]);
+    // The track's default fills every gap.
+    assert_eq!(
+        durations(&blocks, Some(s / 2), None),
+        vec![2 * s, s / 2, s / 2, 0, s / 2]
+    );
+    assert!(durations(&[], None, None).is_empty());
+}

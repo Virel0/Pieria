@@ -6,6 +6,10 @@
 
 use pieria_core::{Error, Limits};
 
+mod fit;
+
+pub use fit::Placed;
+
 /// One packet of a picture subtitle track: a Matroska block, an MP4 sample or a transport
 /// stream's PES packet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

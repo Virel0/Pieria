@@ -125,3 +125,33 @@ fn skips_a_picture_too_large_to_save_and_goes_on() {
     assert_eq!(pictures[0]["end_ns"], 1_000_000_000_i64);
     assert_eq!(pictures[1]["rects"][0]["file"], "1-0.png");
 }
+
+#[test]
+fn lasts_a_matroska_tracks_default_duration_without_a_block_duration() {
+    let shown = display_set(Some((4, 2)));
+    let track = crate::testing::Subtitle {
+        codec_id: "S_HDMV/PGS",
+        private: Vec::new(),
+        default_duration_ns: Some(250_000_000),
+        blocks: vec![(1_000, None, shown.clone()), (3_000, Some(500), shown)],
+    };
+    let mkv = crate::testing::matroska(None, &track, &[]);
+    let path = crate::testing::saved("pictures-default.mkv", &mkv);
+    let file = std::fs::File::open(&*path).unwrap();
+    let dir = std::env::temp_dir().join(format!("pieria-pictures-default-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let limits = Limits::default();
+    let mut output = Output {
+        dir: &dir,
+        listed: Vec::new(),
+        last: None,
+        skipped: 0,
+        skipped_pictures: 0,
+        limits,
+    };
+    matroska(&file, 1, 0, &mut output, &limits).unwrap();
+    let listed = output.finish();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(ends(&listed), [1_250_000_000_i64, 3_500_000_000]);
+}

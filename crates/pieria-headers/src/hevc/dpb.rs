@@ -20,6 +20,9 @@ use crate::invalid;
 mod lists;
 mod output;
 mod rps;
+mod skipping;
+
+pub use skipping::Skipping;
 
 /// The most slots a stream can need: 16 pictures, the most `sps_max_dec_pic_buffering_minus1`
 /// allows with the current one among them, and one spare.
@@ -195,12 +198,8 @@ pub struct Dpb {
     stores: [Option<Store>; MOST_SLOTS],
     active: Option<Params>,
     counts: PicOrderCntState,
-    /// Whether a picture has been begun since the start, the last flush or the last end of
-    /// sequence: an IRAP picture with none before it has `NoRaslOutputFlag` set.
-    started: bool,
-    /// `NoRaslOutputFlag` of the IRAP picture the next pictures are associated with; None
-    /// before the first.
-    irap_no_rasl_output: Option<bool>,
+    /// Which pictures to skip where a sequence starts.
+    skipping: Skipping,
     current: Option<Current>,
 }
 
@@ -245,12 +244,9 @@ impl Dpb {
 
     fn begin(&mut self, sps: &Sps, slice: &SliceHeader) -> Result<Option<Picture>, Error> {
         let nal = slice.nal;
-        let no_rasl_output = nal.is_irap() && (nal.is_idr() || nal.is_bla() || !self.started);
-        match self.irap_no_rasl_output {
-            _ if nal.is_irap() => self.irap_no_rasl_output = Some(no_rasl_output),
-            None => return Ok(None),
-            Some(true) if nal.is_rasl() => return Ok(None),
-            Some(_) => {}
+        let no_rasl_output = self.skipping.no_rasl_output(nal);
+        if self.skipping.skips(nal) {
+            return Ok(None);
         }
         let params = Params::new(sps);
         match self.active {
@@ -283,7 +279,7 @@ impl Dpb {
                 in_dpb: false,
             });
         }
-        self.started = true;
+        self.skipping.begun();
         self.current = Some(Current {
             slot,
             nal,
@@ -334,8 +330,7 @@ impl Dpb {
     /// then drops them unseen, as C.5.2.2 says and ffmpeg does, and an IDR or BLA picture puts
     /// them out unless it sets `no_output_of_prior_pics_flag`.
     pub fn end_of_sequence(&mut self) {
-        self.started = false;
-        self.irap_no_rasl_output = None;
+        self.skipping = Skipping::new();
     }
 
     /// The stored pictures, by slot.
