@@ -53,6 +53,15 @@ cover the methods, and following a published specification doesn't avoid a paten
 describes; research before this work also named US 10,484,684 B2 and US 9,961,237 B2 as
 possibly relevant, and they weren't read for it.
 
+**One brush with a source the project doesn't use.** While the reading of `RGBtoLMS` was being
+settled (`Converter::new` in `convert.rs`: the RPU's matrix taken as cross-talk removal, then
+BT.2020's fixed LMS matrix inverted), a web search's summary quoted one sentence of FFmpeg's
+API documentation about its `rgb_to_lms` field. No page was opened and the sentence wasn't used
+as a source. The reading had already been settled by the black-box comparison with ffmpeg's
+libplacebo filter, and it fits CCM 6.2.2's wording and profile 8.1's matrices; the code was
+changed after the search. Decided: accept it, and record it here, rather than rederive that
+one step without the search.
+
 Why: Dolby's patents on these methods look active. A GPL-3 program that carries patented methods
 meets sections 11 and 12, and an app on the App Store would carry them without having chosen
 to. Off by default, the code is there for a host that decides to build it, such as a media
