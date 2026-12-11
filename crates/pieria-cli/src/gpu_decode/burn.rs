@@ -16,7 +16,7 @@
 use std::ffi::OsString;
 use std::io::Read;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -31,8 +31,6 @@ use pieria_subs::styles::{YcbcrMatrix, ycbcr_matrix};
 use crate::{Failure, failure, open};
 
 mod pictures;
-#[cfg(test)]
-mod testing;
 mod track;
 
 /// The most font files taken from `--fonts`: as many faces as `pieria-ass` takes from
@@ -42,6 +40,9 @@ const MAX_FONTS: usize = 1000;
 /// The most bytes of fonts taken from `--fonts` in all, in allocations of `Limits`: each file
 /// may take one, and a video's fonts together four (a few large CJK fonts).
 const FONT_ALLOCATIONS: u64 = 4;
+
+/// The first four bytes of a Matroska or WebM file: EBML's header ID (RFC 8794).
+const EBML: [u8; 4] = [0x1A, 0x45, 0xDF, 0xA3];
 
 /// The first four bytes of the font files `pieria-ass` reads: TrueType (version 1.0 and
 /// Apple's `true`), OpenType with CFF outlines (`OTTO`), and collections (`ttcf`).
@@ -54,10 +55,30 @@ pub(crate) enum Kind {
     Pictures(Arc<pictures::Track>),
 }
 
+/// The streams of a Matroska file named on the command line, by their places in `pieria
+/// probe`'s report: the subtitles to burn in (`--subtitle-stream`), and the video the decoded
+/// stream came from (`--video-stream`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Streams {
+    pub(crate) subtitles: Option<usize>,
+    pub(crate) video: Option<usize>,
+}
+
+/// What burning in passed over, for the summary: pictures of a picture subtitle track that
+/// couldn't be laid on the output within the limits, and pictures asked for at a time before
+/// one already asked for, which were drawn at that later time instead.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Passed {
+    pub(crate) pictures: u64,
+    pub(crate) times: u64,
+}
+
 /// The subtitles and fonts to burn in, shared rather than copied by everything that draws them.
 #[derive(Clone)]
 pub(crate) struct Script {
     kind: Kind,
+    /// What burning them in passed over, shared by every copy.
+    pub(crate) passed: Rc<Cell<Passed>>,
     /// The fonts of `--fonts`, then those attached to a Matroska file.
     fonts: Vec<Arc<Vec<u8>>>,
     /// What its `YCbCr Matrix` setting says; a file without a script (SubRip, WebVTT) says
@@ -158,17 +179,17 @@ impl Script {
         fonts: Option<&OsString>,
         limits: &Limits,
     ) -> Result<Self, Failure> {
-        Self::read_stream(subtitles, None, fonts, limits)
+        Self::read_stream(subtitles, Streams::default(), fonts, limits)
     }
 }
 
 impl Script {
-    /// Reads the subtitles in `subtitles`, a subtitle file or the subtitle stream at `stream`
-    /// (by default the first) of a Matroska or WebM file, and the font files in `fonts`, then
+    /// Reads the subtitles in `subtitles`, a subtitle file or a subtitle stream of a Matroska
+    /// or WebM file as `streams` say ([`track::read`]), and the font files in `fonts`, then
     /// the fonts attached to a Matroska file while they fit within the fonts' bounds.
     pub(crate) fn read_stream(
         subtitles: &OsString,
-        stream: Option<usize>,
+        streams: Streams,
         fonts: Option<&OsString>,
         limits: &Limits,
     ) -> Result<Self, Failure> {
@@ -182,22 +203,31 @@ impl Script {
             Some(dir) => self::fonts(dir, limits)?,
             None => Vec::new(),
         };
-        if pieria_subs::format(&head).is_none() {
+        // A Matroska file starts with EBML's magic number, so text in it near its start, such
+        // as a title that reads as a SubRip timing line, can't pass for a subtitle file.
+        if head.starts_with(&EBML) || pieria_subs::format(&head).is_none() {
             let used: u64 = fonts.iter().map(|f| f.len() as u64).sum();
             let most = limits.max_allocation.saturating_mul(FONT_ALLOCATIONS);
             let room = (
                 MAX_FONTS.saturating_sub(fonts.len()),
                 most.saturating_sub(used),
             );
-            let found = track::read(&file, stream, room, limits)?;
+            let found = track::read(&file, streams, room, limits)?;
             fonts.extend(found.fonts);
             return Ok(Self {
                 kind: found.kind,
+                passed: Rc::default(),
                 fonts,
                 ycbcr: found.ycbcr,
             });
         }
-        if stream.is_some_and(|s| s != 0) {
+        if streams.video.is_some() {
+            return Err(Failure::new(
+                4,
+                "--video-stream names a stream of a Matroska file",
+            ));
+        }
+        if streams.subtitles.is_some_and(|s| s != 0) {
             return Err(Failure::new(4, "a subtitle file has only stream 0"));
         }
         let text = read(std::path::Path::new(subtitles), limits)?;
@@ -208,6 +238,7 @@ impl Script {
             .map_or(YcbcrMatrix::Bt601 { full_range: false }, ycbcr_matrix);
         Ok(Self {
             kind: Kind::Text(Arc::new(subtitles)),
+            passed: Rc::default(),
             fonts,
             ycbcr,
         })
@@ -268,7 +299,9 @@ impl Burner {
     pub(crate) fn new(script: Script, timing: Timing) -> Self {
         let drawing = match &script.kind {
             Kind::Text(_) => Drawing::Text(None),
-            Kind::Pictures(track) => Drawing::Pictures(pictures::Shown::new(track.clone())),
+            Kind::Pictures(track) => {
+                Drawing::Pictures(pictures::Shown::new(track.clone(), script.passed.clone()))
+            }
         };
         Self {
             script,

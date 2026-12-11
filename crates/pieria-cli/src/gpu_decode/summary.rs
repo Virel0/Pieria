@@ -4,15 +4,17 @@ use std::time::Instant;
 
 use pieria_gpu::decode::Codec;
 
+use super::burn::Passed;
 use super::run::Output;
 use super::{Attempt, Summary, process};
 
-/// The summary of a decode finished by `done`, after `redecoded` frames were decoded again.
+/// The summary of a decode finished by `done`, after `redecoded` frames were decoded again,
+/// with what burning in subtitles `passed` over, if they were.
 pub(super) fn summary(
     done: &Attempt,
     wanted: &process::Wanted,
     output: &Output,
-    redecoded: u64,
+    (redecoded, passed): (u64, Option<Passed>),
     started: Instant,
 ) -> Summary {
     let (format, stats) = (done.format, done.stats);
@@ -64,5 +66,7 @@ pub(super) fn summary(
             .shader
             .filter(|&s| s > 0.0)
             .map(|s| output.written as f64 / s),
+        subtitle_pictures_skipped: passed.map(|p| p.pictures),
+        subtitle_times_held: passed.map(|p| p.times),
     }
 }

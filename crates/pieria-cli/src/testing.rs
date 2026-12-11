@@ -1,5 +1,5 @@
-//! Matroska files for the burn-in tests, written by `pieria-mkv`'s writer: a video track of
-//! stand-in frames, one subtitle track, and attached files; and an ASS script turned into the
+//! Matroska files for the subtitle tests, written by `pieria-mkv`'s writer: video tracks of
+//! stand-in frames, subtitle tracks, and attached files; and an ASS script turned into the
 //! CodecPrivate and blocks Matroska stores it as.
 
 use std::ffi::OsString;
@@ -13,6 +13,7 @@ use pieria_mkv::{
 
 /// A subtitle track to write: its codec, CodecPrivate, DefaultDuration, and blocks as (time,
 /// BlockDuration if any, data), in milliseconds.
+#[derive(Clone)]
 pub(crate) struct Subtitle {
     pub(crate) codec_id: &'static str,
     pub(crate) private: Vec<u8>,
@@ -74,24 +75,78 @@ fn frame(track: u64, timestamp: i64, duration: Option<u64>, data: Vec<u8>) -> Fr
     }
 }
 
-/// A Matroska file in milliseconds: with `video_ms`, a video track (number 1) of 25 stand-in
-/// frames 40 ms apart from then on, the first stored second; then `subtitle` (number 2), and
-/// `attached` files (name, media type, bytes).
+/// A video track to write: its codec, CodecPrivate, and frames as stored (time in
+/// milliseconds, data).
+pub(crate) struct VideoTrack {
+    pub(crate) codec_id: &'static str,
+    pub(crate) private: Vec<u8>,
+    pub(crate) frames: Vec<(i64, Vec<u8>)>,
+}
+
+impl VideoTrack {
+    /// 25 stand-in H.264 frames 40 ms apart from `start_ms`, the first stored second, as a
+    /// B-frame is stored after the picture it refers to.
+    pub(crate) fn from(start_ms: i64) -> Self {
+        let mut frames = vec![(start_ms + 40, vec![0; 8]), (start_ms, vec![0; 8])];
+        frames.extend((2..25).map(|i| (start_ms + i * 40, vec![0; 8])));
+        Self {
+            codec_id: "V_MPEG4/ISO/AVC",
+            private: Vec::new(),
+            frames,
+        }
+    }
+}
+
+/// What a Matroska file holds, in milliseconds: its title, its video tracks (numbered from 1),
+/// then its subtitle tracks, then its attached files (name, media type, bytes).
+#[derive(Default)]
+pub(crate) struct Built<'a> {
+    pub(crate) title: Option<&'a str>,
+    pub(crate) videos: Vec<VideoTrack>,
+    pub(crate) subtitles: Vec<Subtitle>,
+    pub(crate) attached: &'a [(&'a str, &'a str, &'a [u8])],
+}
+
+/// A Matroska file in milliseconds: with `video_ms`, a video track of [`VideoTrack::from`] it;
+/// then `subtitle`, and `attached` files (name, media type, bytes).
 pub(crate) fn matroska(
     video_ms: Option<i64>,
     subtitle: &Subtitle,
     attached: &[(&str, &str, &[u8])],
 ) -> Vec<u8> {
+    write(&Built {
+        title: None,
+        videos: video_ms.into_iter().map(VideoTrack::from).collect(),
+        subtitles: vec![subtitle.clone()],
+        attached,
+    })
+}
+
+/// The Matroska file `built` describes. Frames are stored in time order, each track's in the
+/// order given: a frame stored before one of an earlier time sorts as that one.
+pub(crate) fn write(built: &Built<'_>) -> Vec<u8> {
     let mut tracks = Vec::new();
-    if video_ms.is_some() {
-        tracks.push(track(1, TrackKind::Video, "V_MPEGH/ISO/HEVC", &[]));
+    let mut frames: Vec<(i64, Frame)> = Vec::new();
+    for (number, v) in (1..).zip(&built.videos) {
+        tracks.push(track(number, TrackKind::Video, v.codec_id, &v.private));
+        let mut latest = i64::MIN;
+        for (at, data) in &v.frames {
+            latest = latest.max(*at);
+            frames.push((latest, frame(number, *at, None, data.clone())));
+        }
     }
-    let mut sub = track(2, TrackKind::Subtitle, subtitle.codec_id, &subtitle.private);
-    sub.default_duration_ns = subtitle.default_duration_ns;
-    tracks.push(sub);
+    let first = built.videos.len() as u64 + 1;
+    for (number, sub) in (first..).zip(&built.subtitles) {
+        let mut entry = track(number, TrackKind::Subtitle, sub.codec_id, &sub.private);
+        entry.default_duration_ns = sub.default_duration_ns;
+        tracks.push(entry);
+        for (at, duration, data) in &sub.blocks {
+            frames.push((*at, frame(number, *at, *duration, data.clone())));
+        }
+    }
     let contents = Contents {
         timestamp_scale: 1_000_000,
-        title: None,
+        title: built.title,
         date_utc_ns: None,
         duration_ns: None,
         segment_uuid: None,
@@ -102,7 +157,7 @@ pub(crate) fn matroska(
         tags: &[],
     };
     let mut writer = Writer::new(Cursor::new(Vec::new()), &contents, &Limits::default()).unwrap();
-    for (uid, (name, media_type, data)) in (1..).zip(attached) {
+    for (uid, (name, media_type, data)) in (1..).zip(built.attached) {
         let file = AttachedFile {
             uid,
             name,
@@ -112,20 +167,8 @@ pub(crate) fn matroska(
         };
         writer.attach(&file).unwrap();
     }
-    let mut frames: Vec<Frame> = Vec::new();
-    if let Some(start) = video_ms {
-        // The second frame is shown first, as a B-frame stored after its reference can be.
-        frames.push(frame(1, start + 40, None, vec![0; 8]));
-        frames.push(frame(1, start, None, vec![0; 8]));
-        frames.extend((2..25).map(|i| frame(1, start + i * 40, None, vec![0; 8])));
-    }
-    for (at, duration, data) in &subtitle.blocks {
-        frames.push(frame(2, *at, *duration, data.clone()));
-    }
-    // Stored in time order, except that the video's first picture comes after the next, as a
-    // B-frame is stored after the picture it refers to: nothing sorts before that one.
-    frames.sort_by_key(|f| (f.timestamp.max(video_ms.unwrap_or(i64::MIN) + 40), f.track));
-    for f in frames {
+    frames.sort_by_key(|(at, f)| (*at, f.track));
+    for (_, f) in frames {
         writer.frame(f).unwrap();
     }
     writer.finish().unwrap().into_inner()
@@ -187,10 +230,13 @@ impl Drop for Saved {
     }
 }
 
-/// `data` saved under a name of its own in the system's temporary folder.
+/// `data` saved under a name of its own in the system's temporary folder, numbered so tests
+/// running at once never share one.
 pub(crate) fn saved(name: &str, data: &[u8]) -> Saved {
+    static SAVED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = SAVED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let path: PathBuf =
-        std::env::temp_dir().join(format!("pieria-burn-{}-{name}", std::process::id()));
+        std::env::temp_dir().join(format!("pieria-burn-{}-{n}-{name}", std::process::id()));
     std::fs::write(&path, data).unwrap();
     Saved(path.into_os_string())
 }

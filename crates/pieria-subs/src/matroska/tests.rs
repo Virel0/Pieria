@@ -79,16 +79,19 @@ fn lasts_its_block_duration_else_the_default_else_until_the_next_block() {
     // Blocks starting together run to the next that starts later (3 s), stored order or not;
     // the last to start runs to the end.
     assert_eq!(
-        durations(&blocks, None),
+        durations(&blocks, None, None),
         vec![2 * s, 2 * s, 2 * s, 0, 2 * s]
     );
     let last = [(4 * s, None)];
-    assert_eq!(durations(&last, None), vec![i64::MAX - 4 * s]);
-    assert_eq!(durations(&[(i64::MIN, None)], None), vec![i64::MAX]);
+    assert_eq!(durations(&last, None, None), vec![i64::MAX - 4 * s]);
+    // Where the segment says when it ends, the last runs to there.
+    assert_eq!(durations(&last, None, Some(9 * s)), vec![5 * s]);
+    assert_eq!(durations(&last, None, Some(s)), vec![0]);
+    assert_eq!(durations(&[(i64::MIN, None)], None, None), vec![i64::MAX]);
     // The track's default fills every gap.
     assert_eq!(
-        durations(&blocks, Some(s / 2)),
+        durations(&blocks, Some(s / 2), None),
         vec![2 * s, s / 2, s / 2, 0, s / 2]
     );
-    assert!(durations(&[], None).is_empty());
+    assert!(durations(&[], None, None).is_empty());
 }

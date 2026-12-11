@@ -39,7 +39,11 @@
 //! `--subtitles FILE` burns subtitles into each picture after that processing, on the GPU, drawn
 //! with the fonts in `--fonts DIR` ([`burn`]); it processes pictures too, so the same holds.
 //! FILE is a subtitle file, or a Matroska or WebM file (the one the stream came from), whose
-//! subtitle stream `--subtitle-stream N` picks, text or pictures, with its attached fonts.
+//! subtitle stream `--subtitle-stream N` picks, text or pictures, with its attached fonts; in a
+//! file with more than one video stream, `--video-stream N` names the one decoded, which the
+//! subtitles are timed from. The summary then counts subtitle pictures left out
+//! (`subtitle_pictures_skipped`) and pictures timed before one already drawn
+//! (`subtitle_times_held`).
 //! A stream whose headers give no frame rate (and, for AV1 in IVF, no timestamps) can't have
 //! subtitles burned in, nor can PQ or HLG pictures that aren't tone-mapped (exit status 4).
 
@@ -60,6 +64,7 @@ mod av1;
 mod burn;
 mod decoder;
 mod nvdec;
+mod options;
 mod process;
 mod run;
 mod summary;
@@ -70,25 +75,10 @@ use decoder::Decoder;
 use run::{Output, Stopped};
 
 pub(crate) use nvdec::Api;
+pub(crate) use options::{Options, options};
 
 /// How much of the input is read at a time.
 const CHUNK: usize = 1 << 20;
-
-/// What the command was asked to do.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Options {
-    pub(crate) input: OsString,
-    pub(crate) output: OsString,
-    pub(crate) device: Option<usize>,
-    pub(crate) api: Api,
-    /// What to do to the pictures on the GPU before they're written.
-    pub(crate) wanted: process::Wanted,
-    /// The subtitles to burn in (`--subtitles`), the stream of them in a Matroska file
-    /// (`--subtitle-stream`), and the folder of fonts to draw them with (`--fonts`).
-    pub(crate) subtitles: Option<OsString>,
-    pub(crate) subtitle_stream: Option<usize>,
-    pub(crate) fonts: Option<OsString>,
-}
 
 /// The summary printed when the decode is done.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -135,6 +125,12 @@ pub(crate) struct Summary {
     pub(crate) shader_seconds: Option<f64>,
     /// Frames for each second of `shader_seconds`.
     pub(crate) shader_pictures_per_second: Option<f64>,
+    /// With subtitles burned in from a picture track, its pictures left out as they couldn't
+    /// be laid on the output within the limits; null without subtitles.
+    pub(crate) subtitle_pictures_skipped: Option<u64>,
+    /// With subtitles burned in, pictures whose time came before one already drawn, drawn at
+    /// that later time instead; null without subtitles.
+    pub(crate) subtitle_times_held: Option<u64>,
 }
 
 /// Runs the command on its arguments (those after `gpu-decode`).
@@ -142,53 +138,6 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
     let options = options(args).ok_or_else(|| Failure::new(2, USAGE.trim_end()))?;
     let summary = decode(&options)?;
     print_json(&summary)
-}
-
-/// Reads the arguments, or `None` where they aren't understood.
-pub(crate) fn options(args: &[OsString]) -> Option<Options> {
-    let [input, flags @ ..] = args else {
-        return None;
-    };
-    let mut output = None;
-    let mut device = None;
-    let mut api = Api::Auto;
-    let mut wanted = process::Wanted::default();
-    let (mut subtitles, mut subtitle_stream, mut fonts) = (None, None, None);
-    for pair in flags.chunks(2) {
-        let [flag, value] = pair else { return None };
-        match flag.to_str()? {
-            "-o" => output = Some(value.clone()),
-            "--subtitles" => subtitles = Some(value.clone()),
-            "--fonts" => fonts = Some(value.clone()),
-            "--subtitle-stream" => subtitle_stream = Some(value.to_str()?.parse().ok()?),
-            "--device" => device = Some(value.to_str()?.parse().ok()?),
-            "--api" => api = Api::named(value.to_str()?)?,
-            other => {
-                if !wanted.take(other, value.to_str()?)? {
-                    return None;
-                }
-            }
-        }
-    }
-    // Fonts and a stream are for subtitles only.
-    if (fonts.is_some() || subtitle_stream.is_some()) && subtitles.is_none() {
-        return None;
-    }
-    wanted.burn = subtitles.is_some();
-    // Only Vulkan Video's decoders process pictures.
-    if wanted.any() && matches!(api, Api::Vaapi | Api::Nvdec) {
-        return None;
-    }
-    Some(Options {
-        input: input.clone(),
-        output: output?,
-        device,
-        api,
-        wanted,
-        subtitles,
-        subtitle_stream,
-        fonts,
-    })
 }
 
 /// The NAL units of an Annex B byte stream read a piece at a time: each runs from after a start
@@ -372,7 +321,10 @@ fn decode(options: &Options) -> Result<Summary, Failure> {
     let script = match &options.subtitles {
         Some(file) => Some(burn::Script::read_stream(
             file,
-            options.subtitle_stream,
+            burn::Streams {
+                subtitles: options.subtitle_stream,
+                video: options.video_stream,
+            },
             options.fonts.as_ref(),
             &Limits::default(),
         )?),
@@ -393,11 +345,12 @@ fn decode(options: &Options) -> Result<Summary, Failure> {
         other => (other.map_err(|s| s.failure)?, 0),
     };
     output.flush()?;
+    let passed = script.as_ref().map(|s| s.passed.get());
     Ok(summary::summary(
         &done,
         &options.wanted,
         &output,
-        redecoded,
+        (redecoded, passed),
         started,
     ))
 }

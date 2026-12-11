@@ -3,10 +3,10 @@ use std::ffi::OsString;
 use pieria_core::Limits;
 use pieria_subs::styles::YcbcrMatrix;
 
-use super::super::testing::{Subtitle, ass_track, crates, matroska, saved};
+use crate::testing::{Built, Subtitle, VideoTrack, ass_track, crates, matroska, saved, write};
 use pieria_gpu::picture::burn::Overlays;
 
-use super::super::{Burner, Kind, Script, Timing};
+use super::super::{Burner, Kind, Script, Streams, Timing};
 
 const S: i64 = 1_000_000_000;
 
@@ -26,8 +26,15 @@ fn lato(name: &str) -> Vec<u8> {
     std::fs::read(crates().join("pieria-ass/tests/files/fonts").join(name)).unwrap()
 }
 
+fn subtitles(stream: Option<usize>) -> Streams {
+    Streams {
+        subtitles: stream,
+        video: None,
+    }
+}
+
 fn read(path: &OsString, stream: Option<usize>) -> Result<Script, crate::Failure> {
-    Script::read_stream(path, stream, None, &Limits::default())
+    Script::read_stream(path, subtitles(stream), None, &Limits::default())
 }
 
 fn text(script: &Script) -> &pieria_subs::Subtitles {
@@ -97,7 +104,8 @@ fn times_subrip_blocks_without_a_duration_until_the_next() {
             (6_000, None, b"last".to_vec()),
         ],
     };
-    // Without a video track, the file's own times.
+    // Without a video track, the file's own times. The last runs to the segment's end, at 7 s
+    // as the writer sets it (the block's start plus the gap before it).
     let script = read(
         &saved("srt.mkv", &matroska(None, &subtitle(None), &[])),
         None,
@@ -111,7 +119,7 @@ fn times_subrip_blocks_without_a_duration_until_the_next() {
             (3 * S, 2 * S),
             (3 * S, 2 * S),
             (5 * S, S / 2),
-            (6 * S, i64::MAX - 6 * S)
+            (6 * S, S)
         ]
     );
     assert_eq!(script.ycbcr, YcbcrMatrix::Bt601 { full_range: false });
@@ -143,7 +151,12 @@ fn draws_the_same_bitmaps_from_a_track_as_from_its_file() {
         ("notes.txt", "text/plain", b"not a font"),
         ("italic", "font/ttf", &italic),
     ];
-    let from_file = Script::read_stream(&path, None, Some(&fonts_dir()), &Limits::default());
+    let from_file = Script::read_stream(
+        &path,
+        Streams::default(),
+        Some(&fonts_dir()),
+        &Limits::default(),
+    );
     let from_file = from_file.unwrap();
     for shift in [0, 2_500] {
         let mkv = matroska(
@@ -189,7 +202,7 @@ fn takes_attached_fonts_only_within_the_room_left() {
     let file = std::fs::File::open(&*path).unwrap();
     let size = regular.len() as u64;
     let fonts = |room| {
-        super::read(&file, None, room, &Limits::default())
+        super::read(&file, Streams::default(), room, &Limits::default())
             .unwrap()
             .fonts
     };
@@ -199,7 +212,8 @@ fn takes_attached_fonts_only_within_the_room_left() {
     assert!(fonts((10, size - 1)).is_empty());
     // After `--fonts`' own fonts, which the file's can't crowd out.
     let dir = fonts_dir();
-    let script = Script::read_stream(&path, None, Some(&dir), &Limits::default()).unwrap();
+    let script =
+        Script::read_stream(&path, Streams::default(), Some(&dir), &Limits::default()).unwrap();
     let names = ["Lato-Regular.ttf", "Lato-RegularItalic.ttf"];
     let given: Vec<Vec<u8>> = names.iter().map(|n| lato(n)).collect();
     assert_eq!(script.fonts.len(), 4);
@@ -263,7 +277,7 @@ fn holds_a_tracks_blocks_within_the_limits() {
             max_elements,
             ..Limits::default()
         };
-        Script::read_stream(&path, None, None, &limits).map(|_| ())
+        Script::read_stream(&path, Streams::default(), None, &limits).map(|_| ())
     };
     assert!(within(1 << 20, 1 << 16).is_ok());
     // 40 blocks of a kilobyte take more than four allocations of 8 KiB.
@@ -358,4 +372,135 @@ fn burns_the_same_pictures_in_from_a_track_as_from_its_file() {
     let pictures = gpu_decode("pgs.yuv", &[&subtitles, &mkv]);
     assert_eq!(pictures.len(), unburned.len());
     assert!(pictures != unburned, "the picture subtitle burned in");
+}
+
+/// A SubRip track with one block at `at_ms`, lasting a second.
+fn srt(at_ms: i64) -> Subtitle {
+    Subtitle {
+        codec_id: "S_TEXT/UTF8",
+        private: Vec::new(),
+        default_duration_ns: None,
+        blocks: vec![(at_ms, Some(1_000), b"line".to_vec())],
+    }
+}
+
+/// An HEVC frame of one NAL unit of `nal_unit_type`, after its four-byte length.
+fn hevc(nal_unit_type: u8) -> Vec<u8> {
+    vec![0, 0, 0, 3, nal_unit_type << 1, 1, 0xAA]
+}
+
+fn first_start(built: &Built<'_>, streams: Streams) -> Result<i64, crate::Failure> {
+    let path = saved("first.mkv", &write(built));
+    let script = Script::read_stream(&path, streams, None, &Limits::default())?;
+    Ok(text(&script).events[0].start_ns)
+}
+
+#[test]
+fn times_from_the_first_hevc_picture_a_decoder_puts_out() {
+    // Cut before a CRA picture: a trailing picture first, then the CRA picture at 1 s, then
+    // its RASL pictures, shown before it but skipped by a decoder starting there.
+    let frames = vec![
+        (880, hevc(1)),
+        (1_000, hevc(21)),
+        (920, hevc(8)),
+        (960, hevc(8)),
+        (1_040, hevc(1)),
+    ];
+    let video = |frames| VideoTrack {
+        codec_id: "V_MPEGH/ISO/HEVC",
+        private: Vec::new(),
+        frames,
+    };
+    let built = Built {
+        videos: vec![video(frames.clone())],
+        subtitles: vec![srt(1_500)],
+        ..Built::default()
+    };
+    assert_eq!(first_start(&built, Streams::default()).unwrap(), S / 2);
+    // RADL pictures are put out: the earliest of them is the first.
+    let mut radl = frames.clone();
+    radl[2].1 = hevc(6);
+    let built = Built {
+        videos: vec![video(radl)],
+        ..built
+    };
+    assert_eq!(
+        first_start(&built, Streams::default()).unwrap(),
+        580 * S / 1000
+    );
+    // No picture a decoder would put out among the first frames: refused.
+    let skipped = vec![(920, hevc(8)), (960, hevc(1))];
+    let built = Built {
+        videos: vec![video(skipped)],
+        ..built
+    };
+    assert_eq!(
+        first_start(&built, Streams::default())
+            .err()
+            .map(|f| f.code),
+        Some(4)
+    );
+}
+
+#[test]
+fn needs_the_video_stream_named_when_there_are_several() {
+    let built = Built {
+        videos: vec![VideoTrack::from(0), VideoTrack::from(1_000)],
+        subtitles: vec![srt(1_500)],
+        ..Built::default()
+    };
+    let code = |streams| first_start(&built, streams).err().map(|f| f.code);
+    assert_eq!(code(Streams::default()), Some(4), "which video?");
+    let video = |video| Streams {
+        subtitles: None,
+        video: Some(video),
+    };
+    assert_eq!(first_start(&built, video(0)).unwrap(), 3 * S / 2);
+    assert_eq!(first_start(&built, video(1)).unwrap(), S / 2);
+    assert_eq!(code(video(2)), Some(4), "the subtitle stream");
+    assert_eq!(code(video(3)), Some(4), "no such stream");
+    // A subtitle file has no video stream to name.
+    let (ass, _) = burn_ass();
+    let refused = Script::read_stream(&ass, video(0), None, &Limits::default());
+    assert_eq!(refused.err().map(|f| f.code), Some(4));
+}
+
+#[test]
+fn takes_the_first_subtitle_stream_pieria_burns_in_by_default() {
+    let kate = Subtitle {
+        codec_id: "S_KATE",
+        ..srt(500)
+    };
+    let built = Built {
+        subtitles: vec![kate, srt(2_000)],
+        ..Built::default()
+    };
+    assert_eq!(first_start(&built, Streams::default()).unwrap(), 2 * S);
+    let named = Streams {
+        subtitles: Some(0),
+        video: None,
+    };
+    assert_eq!(first_start(&built, named).err().map(|f| f.code), Some(4));
+}
+
+#[test]
+fn reads_a_matroska_file_as_one_whatever_its_title_says() {
+    // A title that reads as a SubRip timing line near the file's start.
+    let (_, script) = burn_ass();
+    let built = Built {
+        title: Some("1\n00:00:01,000 --> 00:00:02,000\nnot a subtitle\n"),
+        subtitles: vec![ass_track("S_TEXT/ASS", &script, 0)],
+        ..Built::default()
+    };
+    let path = saved("title.mkv", &write(&built));
+    let head = std::fs::read(&*path).unwrap();
+    assert!(
+        pieria_subs::format(&head[..4096.min(head.len())]).is_some(),
+        "it does"
+    );
+    let script = read(&path, None).unwrap();
+    assert!(
+        text(&script).script.is_some(),
+        "the ASS track, not the title"
+    );
 }

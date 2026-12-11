@@ -29,19 +29,11 @@ pub fn from_matroska<'a>(
     blocks: impl IntoIterator<Item = Block<'a>>,
     limits: &Limits,
 ) -> Result<Subtitles, Error> {
-    let ass = matches!(codec_id, "S_TEXT/ASS" | "S_TEXT/SSA" | "S_ASS" | "S_SSA");
-    let text: fn(&str) -> String = match codec_id {
-        "S_TEXT/UTF8" => srt::block_text,
-        "S_TEXT/WEBVTT" => vtt::block_text,
-        "D_WEBVTT/SUBTITLES" | "D_WEBVTT/CAPTIONS" => webm_vtt,
-        _ if ass => str::to_owned,
-        _ => {
-            return Err(Error::Unsupported {
-                at: 0,
-                what: "a subtitle codec that isn't SubRip, ASS, SSA or WebVTT",
-            });
-        }
-    };
+    let ass = is_ass(codec_id);
+    let text = block_text(codec_id).ok_or(Error::Unsupported {
+        at: 0,
+        what: "a subtitle codec that isn't SubRip, ASS, SSA or WebVTT",
+    })?;
     let mut events = Vec::new();
     for block in blocks {
         limits.elements(count(events.len()).saturating_add(1), 0)?;
@@ -68,13 +60,39 @@ pub fn from_matroska<'a>(
     })
 }
 
+/// Whether [`from_matroska`] reads tracks of `codec_id`.
+pub fn reads_matroska(codec_id: &str) -> bool {
+    block_text(codec_id).is_some()
+}
+
+fn is_ass(codec_id: &str) -> bool {
+    matches!(codec_id, "S_TEXT/ASS" | "S_TEXT/SSA" | "S_ASS" | "S_SSA")
+}
+
+/// How a block of a track of `codec_id` gives an event's text, if it's one Pieria reads.
+fn block_text(codec_id: &str) -> Option<fn(&str) -> String> {
+    Some(match codec_id {
+        "S_TEXT/UTF8" => srt::block_text,
+        "S_TEXT/WEBVTT" => vtt::block_text,
+        "D_WEBVTT/SUBTITLES" | "D_WEBVTT/CAPTIONS" => webm_vtt,
+        _ if is_ass(codec_id) => str::to_owned,
+        _ => return None,
+    })
+}
+
 /// How long each of a track's blocks lasts, given each block's start and its BlockDuration
-/// where it has one, all in nanoseconds, and the track's DefaultDuration. RFC 9559 makes a
-/// missing BlockDuration the track's DefaultDuration where it has one, and otherwise the time
-/// to the next block in display order: here the next block that starts later, as blocks that
-/// start together are shown together. A block with none of these, the last, lasts to the end.
-/// No duration is below zero.
-pub fn durations(blocks: &[(i64, Option<i64>)], default_ns: Option<i64>) -> Vec<i64> {
+/// where it has one, all in nanoseconds, the track's DefaultDuration, and when the segment
+/// ends where it says. RFC 9559 makes a missing BlockDuration the track's DefaultDuration
+/// where it has one, and otherwise the time to the next block in display order (section
+/// 5.1.3.5.3). RFC 9559 doesn't say what "next" is for blocks that start together; Pieria takes
+/// the next block that starts later, as blocks that start together are shown together. A block
+/// with none of these, the last, has no next block: it lasts to the segment's end, or where
+/// that isn't known, to the end of time. No duration is below zero.
+pub fn durations(
+    blocks: &[(i64, Option<i64>)],
+    default_ns: Option<i64>,
+    end_ns: Option<i64>,
+) -> Vec<i64> {
     let mut starts: Vec<i64> = blocks.iter().map(|&(start, _)| start).collect();
     starts.sort_unstable();
     starts.dedup();
@@ -83,11 +101,8 @@ pub fn durations(blocks: &[(i64, Option<i64>)], default_ns: Option<i64>) -> Vec<
         .map(|&(start, given)| {
             let next = || {
                 let later = starts.partition_point(|&s| s <= start);
-                starts
-                    .get(later)
-                    .copied()
-                    .unwrap_or(i64::MAX)
-                    .saturating_sub(start)
+                let end = starts.get(later).copied().or(end_ns).unwrap_or(i64::MAX);
+                end.saturating_sub(start)
             };
             given.or(default_ns).unwrap_or_else(next).max(0)
         })

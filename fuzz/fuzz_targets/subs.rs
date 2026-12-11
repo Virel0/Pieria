@@ -2,8 +2,9 @@
 //! and as a `tx3g` track's sample description and samples, then writes each as WebVTT and ASS:
 //! nothing panics, the writers' output starts as its format does, and every event they write is
 //! one line of ASS. Some blocks come without a BlockDuration, and the track with or without a
-//! DefaultDuration: each lasts its own, else the default, else until the next block that
-//! starts later, never below zero and never past the end of time.
+//! DefaultDuration, and the segment with or without an end: each lasts its own, else the
+//! default, else until the next block that starts later or the segment's end, never below
+//! zero and never past the end of time.
 
 #![no_main]
 
@@ -60,7 +61,8 @@ fuzz_target!(|data: &[u8]| {
         })
         .collect();
     let default = (choice & 2 == 2).then_some(i64::from(choice) * 10_000_000);
-    let lasting = durations(&times, default);
+    let end = (choice & 4 == 4).then_some(i64::from(choice) * 50_000_000);
+    let lasting = durations(&times, default, end);
     assert_eq!(lasting.len(), times.len());
     for (&(start, given), &d) in times.iter().zip(&lasting) {
         assert!(d >= 0);

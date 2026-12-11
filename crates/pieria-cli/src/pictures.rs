@@ -236,11 +236,19 @@ fn matroska<S: Source + ?Sized>(
         .ok_or_else(|| unsupported("a picture subtitle codec Pieria doesn't decode"))?;
     let scale = i64::try_from(mkv.info.timestamp_scale).unwrap_or(i64::MAX);
     let ns = |ticks: i64| ticks.saturating_mul(scale);
+    // A block without a BlockDuration lasts the track's DefaultDuration, as RFC 9559 says;
+    // failing both, its picture lasts until the next.
+    let default = track
+        .default_duration_ns
+        .map(|d| i64::try_from(d).unwrap_or(i64::MAX));
     let mut stopped = None;
     pieria_mkv::each_frame(file, &mkv, &[number], None, limits, |frame| {
         let packet = Packet {
             pts_ns: ns(frame.timestamp).saturating_sub(start),
-            duration_ns: frame.duration.and_then(|d| i64::try_from(d).ok()).map(ns),
+            duration_ns: frame
+                .duration
+                .map(|d| ns(i64::try_from(d).unwrap_or(i64::MAX)))
+                .or(default),
             data: &frame.data,
         };
         Ok(match output.packet(&mut decoder, &packet) {

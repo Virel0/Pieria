@@ -4,9 +4,9 @@
 //! (`S_HDMV/PGS`, `S_VOBSUB`, `S_DVBSUB`) held as stored and decoded as it shows
 //! ([`super::pictures`]). The fonts attached to the file are offered to the renderer too.
 //!
-//! Times are moved onto the pictures' timeline: the first video track's first picture, the
-//! earliest of its first frames, is time zero, as the decoded stream's first picture is; a
-//! file without a video track keeps its own times. A text block without a BlockDuration lasts
+//! Times are moved onto the pictures' timeline: the video track's first picture put out is
+//! time zero, as the decoded stream's first picture is; a file without a video track keeps its
+//! own times. A file with more than one video track needs `--video-stream N` to say which. A text block without a BlockDuration lasts
 //! as RFC 9559 says ([`pieria_subs::durations`]); a picture packet without one has the track's
 //! DefaultDuration, or none, so the picture lasts until the next.
 
@@ -15,13 +15,15 @@ use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use pieria_core::{Error, Limits, Source};
-use pieria_mkv::{Matroska, TrackKind};
-use pieria_probe::{Container, Details};
+use pieria_headers::hevc::{Skipping, nal_header};
+use pieria_mkv::Matroska;
+use pieria_probe::{Container, Details, Report, Stream};
 use pieria_subs::Subtitles;
 use pieria_subs::styles::{YcbcrMatrix, ycbcr_matrix};
 
 use super::pictures::{Held, Track};
-use super::{Kind, is_font};
+use super::{Kind, Streams, is_font};
+use crate::pictures::Decoder;
 use crate::{Failure, failure};
 
 /// The most frames a decoder holds back to put pictures in display order (H.264's and H.265's
@@ -41,12 +43,13 @@ pub(super) struct Found {
     pub(super) fonts: Vec<Arc<Vec<u8>>>,
 }
 
-/// The subtitle stream at `stream` in the probe's report of `file` (by default its first),
+/// The subtitle stream `streams` name in the probe's report of `file` (by default the first
+/// Pieria burns in), timed from the video stream they name (by default the file's only one),
 /// within `limits`, with at most `room` more fonts and bytes of fonts taken from its
 /// attachments.
 pub(super) fn read(
     file: &File,
-    stream: Option<usize>,
+    streams: Streams,
     room: (usize, u64),
     limits: &Limits,
 ) -> Result<Found, Failure> {
@@ -57,24 +60,30 @@ pub(super) fn read(
             "--subtitles takes a subtitle file, or a Matroska or WebM file",
         ));
     }
-    let chosen = match stream {
-        Some(index) => report.streams.get(index),
+    let mkv = pieria_mkv::read(file, limits).map_err(failure)?;
+    let track_of = |s: &Stream| mkv.tracks.iter().find(|t| t.number == s.id);
+    let is_subtitle = |s: &&Stream| matches!(s.details, Details::Subtitle(_));
+    let chosen = match streams.subtitles {
+        Some(index) => report.streams.get(index).filter(is_subtitle),
         None => report
             .streams
             .iter()
-            .find(|s| matches!(s.details, Details::Subtitle(_))),
+            .filter(is_subtitle)
+            .find(|s| track_of(s).is_some_and(burned)),
     }
-    .filter(|s| matches!(s.details, Details::Subtitle(_)))
     .ok_or(Failure::new(4, "the file has no such subtitle stream"))?;
-    let mkv = pieria_mkv::read(file, limits).map_err(failure)?;
-    let track = mkv
-        .tracks
-        .iter()
-        .find(|t| t.number == chosen.id)
-        .ok_or(Failure::new(5, "a track the file doesn't have"))?;
-    let anchor = first_picture(file, &mkv, limits).map_err(failure)?;
+    let track = track_of(chosen).ok_or(Failure::new(5, "a track the file doesn't have"))?;
+    let anchor = match video(&report, streams.video)?.and_then(track_of) {
+        Some(video) => first_picture(file, &mkv, video, limits).map_err(failure)?,
+        None => 0,
+    };
     let blocks = blocks(file, &mkv, track.number, anchor, limits).map_err(failure)?;
-    let (kind, ycbcr) = kind(track, blocks, limits).map_err(failure)?;
+    // The segment's end on the pictures' timeline, where the last text block may run to.
+    let end = mkv
+        .info
+        .duration_ns
+        .map(|d| i64::try_from(d).unwrap_or(i64::MAX).saturating_sub(anchor));
+    let (kind, ycbcr) = kind(track, blocks, end, limits).map_err(failure)?;
     Ok(Found {
         kind,
         ycbcr,
@@ -82,11 +91,40 @@ pub(super) fn read(
     })
 }
 
+/// Whether Pieria burns in a track like `track`: text it reads, or pictures it decodes.
+fn burned(track: &pieria_mkv::Track) -> bool {
+    pieria_subs::reads_matroska(&track.codec_id)
+        || Decoder::for_matroska(&track.codec_id, &track.codec_private, Limits::default()).is_some()
+}
+
+/// The video stream the decoded stream came from: the one at `wanted` in the report, or the
+/// file's only one; none in a file without video. A file with more than one is refused unless
+/// one is named, as timing from the wrong one would put every subtitle out by the difference.
+fn video(report: &Report, wanted: Option<usize>) -> Result<Option<&Stream>, Failure> {
+    let is_video = |s: &&Stream| matches!(s.details, Details::Video(_));
+    if let Some(index) = wanted {
+        let stream = report.streams.get(index).filter(is_video);
+        return stream
+            .map(Some)
+            .ok_or(Failure::new(4, "the file has no such video stream"));
+    }
+    let mut videos = report.streams.iter().filter(is_video);
+    match (videos.next(), videos.next()) {
+        (first, None) => Ok(first),
+        _ => Err(Failure::new(
+            4,
+            "the file has more than one video stream: --video-stream names the one decoded",
+        )),
+    }
+}
+
 /// The subtitles of `track` from its `blocks`, and how their colours are coded: a picture
-/// track's packets held as stored, or a text track read whole.
+/// track's packets held as stored, or a text track read whole, its last block running to `end`
+/// at most.
 fn kind(
     track: &pieria_mkv::Track,
     blocks: Vec<Block>,
+    end: Option<i64>,
     limits: &Limits,
 ) -> Result<(Kind, YcbcrMatrix), Error> {
     let default = track
@@ -111,11 +149,12 @@ fn kind(
         let track = Track { packets, ..picture };
         return Ok((Kind::Pictures(Arc::new(track)), YcbcrMatrix::Video));
     }
+    let timing = (default, end);
     let subtitles = text(
         &track.codec_id,
         &track.codec_private,
         &blocks,
-        default,
+        timing,
         limits,
     )?;
     let ycbcr = subtitles
@@ -125,24 +164,53 @@ fn kind(
     Ok((Kind::Text(Arc::new(subtitles)), ycbcr))
 }
 
-/// When the first video track's first picture is shown, in nanoseconds on the file's own
-/// timeline: the earliest timestamp among its first [`REORDERED`] frames. Zero without a
-/// video track, or one whose frames can't be read.
+/// When `video`'s first picture is shown, in nanoseconds on the file's own timeline: the
+/// earliest timestamp among its first [`REORDERED`] frames that a decoder puts out. Of HEVC,
+/// pictures before the first IRAP picture and the RASL pictures of one that starts a sequence
+/// aren't put out, as `pieria-headers`' decoded picture buffer decides by
+/// [`Skipping`]. Refused: frames that can't be read, and a track none of whose first frames
+/// would be put out.
 fn first_picture<S: Source + ?Sized>(
     file: &S,
     mkv: &Matroska,
+    video: &pieria_mkv::Track,
     limits: &Limits,
 ) -> Result<i64, Error> {
-    let Some(video) = mkv.tracks.iter().find(|t| t.kind == TrackKind::Video) else {
-        return Ok(0);
-    };
     let frames = pieria_mkv::first_frames(file, mkv, &[video.number], REORDERED, limits)?;
     let scale = i64::try_from(mkv.info.timestamp_scale).unwrap_or(i64::MAX);
-    Ok(frames
+    let hevc = video.codec_id == "V_MPEGH/ISO/HEVC";
+    let length_size = pieria_headers::config::parse_hevc_config(&video.codec_private)
+        .map_or(4, |c| c.nal_length_size);
+    let mut skipping = Skipping::new();
+    frames
         .iter()
+        .filter(|f| !hevc || shown(&f.data, length_size, &mut skipping))
         .map(|f| f.timestamp.saturating_mul(scale))
         .min()
-        .unwrap_or(0))
+        .ok_or(Error::Unsupported {
+            at: 0,
+            what: "a video track none of whose first frames is shown",
+        })
+}
+
+/// Whether an HEVC frame of NAL units each after its `length_size`-byte length is put out:
+/// it holds a slice of the base layer, and `skipping` doesn't skip it.
+fn shown(frame: &[u8], length_size: u8, skipping: &mut Skipping) -> bool {
+    let Ok(units) = pieria_headers::nal::length_prefixed(frame, length_size) else {
+        return false;
+    };
+    let slice = units
+        .iter()
+        .filter_map(|u| nal_header(u).ok())
+        .find(|h| h.is_slice() && h.nuh_layer_id == 0);
+    let Some(header) = slice else {
+        return false;
+    };
+    let put_out = !skipping.skips(header);
+    if put_out {
+        skipping.begun();
+    }
+    put_out
 }
 
 /// A block's time on the pictures' timeline, its BlockDuration if it has one, both in
@@ -184,16 +252,17 @@ fn blocks<S: Source + ?Sized>(
     Ok(blocks)
 }
 
-/// A text track's subtitles from its blocks, each lasting as [`pieria_subs::durations`] says.
+/// A text track's subtitles from its blocks, each lasting as [`pieria_subs::durations`] says
+/// with the track's DefaultDuration and the segment's end.
 fn text(
     codec_id: &str,
     private: &[u8],
     blocks: &[Block],
-    default: Option<i64>,
+    (default, end): (Option<i64>, Option<i64>),
     limits: &Limits,
 ) -> Result<Subtitles, Error> {
     let times: Vec<(i64, Option<i64>)> = blocks.iter().map(|(at, d, _)| (*at, *d)).collect();
-    let durations = pieria_subs::durations(&times, default);
+    let durations = pieria_subs::durations(&times, default, end);
     let blocks = blocks
         .iter()
         .zip(durations)
