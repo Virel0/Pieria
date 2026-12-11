@@ -17,7 +17,8 @@ pub(crate) struct Options {
     /// (`--subtitle-stream`), and the folder of fonts to draw them with (`--fonts`).
     pub(crate) subtitles: Option<OsString>,
     pub(crate) subtitle_stream: Option<usize>,
-    /// The video stream of a Matroska file the decoded stream came from (`--video-stream`).
+    /// The video stream to decode from a Matroska or MP4 input, or, for an elementary stream,
+    /// that of the Matroska file of `--subtitles` it came from (`--video-stream`).
     pub(crate) video_stream: Option<usize>,
     pub(crate) fonts: Option<OsString>,
     /// Nanoseconds added to each picture's time to find the subtitles it shows
@@ -77,8 +78,8 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
             }
         }
     }
-    // Fonts, streams and an offset are for subtitles only.
-    let streams = fonts.is_some() || subtitle_stream.is_some() || video_stream.is_some();
+    // Fonts, a subtitle stream and an offset are for subtitles only.
+    let streams = fonts.is_some() || subtitle_stream.is_some();
     if (streams || subtitle_offset_ns.is_some()) && subtitles.is_none() {
         return None;
     }

@@ -1,7 +1,5 @@
 //! A decoder of any codec through any interface: Vulkan Video, VA-API or NVDEC.
 
-use std::cell::RefCell;
-use std::rc::Rc;
 use std::time::Duration;
 
 use pieria_core::Limits;
@@ -14,7 +12,7 @@ use pieria_gpu::picture::burn::Overlays;
 
 use pieria_subs::styles::YcbcrMatrix;
 
-use super::burn::{Burner, Script, Stamps, Timing, coding};
+use super::burn::{Burner, Script, Times, Timing, coding};
 use super::run::{Backend, Stopped};
 use super::{Sink, failure, nvdec, process, vaapi};
 use crate::Failure;
@@ -136,8 +134,8 @@ pub(crate) struct Following<'d, 'g> {
     script: Option<&'d Script>,
     /// What their script's `YCbCr Matrix` says, for every processing given.
     ycbcr: Option<YcbcrMatrix>,
-    /// IVF's timestamps, for an AV1 stream in IVF.
-    stamps: Option<Rc<RefCell<Stamps>>>,
+    /// The input's own times: IVF's, or a Matroska or MP4 file's.
+    times: Option<Times>,
 }
 
 impl<'d, 'g> Following<'d, 'g> {
@@ -146,7 +144,7 @@ impl<'d, 'g> Following<'d, 'g> {
         wanted: &'d process::Wanted,
         codec: Codec,
         script: Option<&'d Script>,
-        stamps: Option<Rc<RefCell<Stamps>>>,
+        times: Option<Times>,
     ) -> Self {
         Self {
             decoder,
@@ -155,20 +153,26 @@ impl<'d, 'g> Following<'d, 'g> {
             stream: process::Stream::default(),
             script,
             ycbcr: script.map(|s| s.ycbcr),
-            stamps,
+            times,
         }
     }
 }
 
 impl Following<'_, '_> {
-    /// Where the pictures' times come from: the stream's frame rate, else IVF's timestamps;
-    /// refused with exit status 4 where there's neither.
+    /// Where the pictures' times come from: a Matroska or MP4 file's timestamps, else the
+    /// stream's frame rate, else IVF's timestamps; refused with exit status 4 where there's
+    /// none.
     fn timing(&self) -> Result<Timing, Failure> {
+        if let Some(Times::Container(presented)) = &self.times {
+            return Ok(Timing::Presented(presented.clone()));
+        }
         if let Some(frame) = self.stream.frame.filter(|&(n, d)| n > 0 && d > 0) {
             return Ok(Timing::Rate(frame));
         }
-        match &self.stamps {
-            Some(stamps) if stamps.borrow().tick.0 > 0 && stamps.borrow().tick.1 > 0 => {
+        match &self.times {
+            Some(Times::Ivf(stamps))
+                if stamps.borrow().tick.0 > 0 && stamps.borrow().tick.1 > 0 =>
+            {
                 Ok(Timing::Stamps(stamps.clone()))
             }
             _ => Err(Failure::new(

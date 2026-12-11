@@ -1,0 +1,228 @@
+//! A video track of a Matroska or MP4 file as the elementary stream a decoder takes, a unit at a
+//! time, with each frame's presentation time: what lets a decoder of H.264, HEVC or AV1 byte
+//! streams decode the video stored in those files.
+//!
+//! H.264 and HEVC come as NAL units: the configuration record's (`avcC`, `hvcC`, or Matroska's
+//! CodecPrivate holding the same) parameter sets, and any SEI units it holds, first; then each
+//! frame's units, split at the lengths before them, parameter sets carried in the frames kept.
+//! AV1 comes as temporal units: the configuration record's OBUs (`av1C`) first as a unit of
+//! their own, then each frame, which MP4 and Matroska store as one temporal unit without its
+//! delimiter, as it is.
+//!
+//! Dolby Vision's base layer is decoded alone, as the plain HEVC (or H.264, or AV1) it is: in
+//! HEVC, the units of the two types Dolby uses for its RPUs and enhancement layer (62 and 63,
+//! unspecified in H.265's table 7-1) are left out. A track whose base layer isn't meant to be
+//! shown without Dolby Vision's processing (profile 5, or any record without a compatible base
+//! layer other than profile 7's) is refused.
+
+use std::ops::ControlFlow;
+
+use pieria_core::{Error, Limits, Source};
+use pieria_headers::{av1, config, nal};
+use pieria_probe::{Codec, Details, Stream};
+
+use crate::File;
+
+/// HEVC NAL unit types Dolby Vision gives its RPUs (62) and enhancement layer (63).
+const DOLBY_VISION_UNITS: [u8; 2] = [62, 63];
+
+/// One frame of the track as stored, and when it's shown, in the track's ticks
+/// ([`Elementary::tick`]) on its own timeline: Matroska's block timestamp, MP4's presentation
+/// time before any edit list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VideoFrame {
+    /// When it's shown.
+    pub pts: i64,
+    /// Its bytes, as stored.
+    pub data: Vec<u8>,
+}
+
+/// How a frame is split into the units a decoder takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Split {
+    /// NAL units after lengths of this many bytes, less those of the types listed (HEVC's).
+    Nal {
+        length_size: u8,
+        hevc: bool,
+        dropped: &'static [u8],
+    },
+    /// A temporal unit, whole.
+    Av1,
+}
+
+/// A video track read as its elementary stream: the units to hand a decoder before the first
+/// frame, and each frame's units.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Elementary {
+    split: Split,
+    config: Vec<Vec<u8>>,
+    tick: (u64, u64),
+}
+
+fn unsupported(what: &'static str) -> Error {
+    Error::Unsupported { at: 0, what }
+}
+
+impl Elementary {
+    /// The video stream `stream` (of the probe's report of `file`) as its elementary stream.
+    /// Refused: a stream that isn't H.264, HEVC or AV1 video, a Dolby Vision track without a
+    /// base layer to show alone, an H.264 or HEVC track without a configuration record that
+    /// reads, an AV1 track whose record doesn't read, and a track of an AVI file.
+    pub fn new(file: &File<'_>, stream: &Stream) -> Result<Self, Error> {
+        let Details::Video(video) = &stream.details else {
+            return Err(unsupported("a stream that isn't video"));
+        };
+        if matches!(file, File::Avi(..)) {
+            return Err(unsupported("decoding an AVI file's video"));
+        }
+        if let Some(dv) = &video.dolby_vision
+            && (dv.profile == 5 || (dv.compatibility == 0 && dv.profile != 7))
+        {
+            return Err(unsupported(
+                "Dolby Vision without a base layer to show alone, such as profile 5",
+            ));
+        }
+        let id = stream.id;
+        let (split, config) = match stream.codec {
+            Codec::H264 => {
+                let c = config::parse_avc_config(&crate::ts::config(file, id, b"avcC")?)?;
+                let split = Split::Nal {
+                    length_size: c.nal_length_size,
+                    hevc: false,
+                    dropped: &[],
+                };
+                (split, c.sps.into_iter().chain(c.pps).collect())
+            }
+            Codec::Hevc => {
+                let c = config::parse_hevc_config(&crate::ts::config(file, id, b"hvcC")?)?;
+                let dropped: &'static [u8] = match video.dolby_vision {
+                    Some(_) => &DOLBY_VISION_UNITS,
+                    None => &[],
+                };
+                let units = c
+                    .arrays
+                    .into_iter()
+                    .filter(|a| !dropped.contains(&a.nal_type));
+                let split = Split::Nal {
+                    length_size: c.nal_length_size,
+                    hevc: true,
+                    dropped,
+                };
+                (split, units.flat_map(|a| a.units).collect())
+            }
+            Codec::Av1 => {
+                // Matroska's CodecPrivate, which holds the record, may be left out.
+                let obus = match crate::ts::config(file, id, b"av1C") {
+                    Ok(record) => av1::parse_av1_config(&record)?.config_obus,
+                    Err(_) => Vec::new(),
+                };
+                let config = if obus.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![obus]
+                };
+                (Split::Av1, config)
+            }
+            _ => return Err(unsupported("decoding video other than H.264, HEVC or AV1")),
+        };
+        Ok(Self {
+            split,
+            config,
+            tick: tick(file, id)?,
+        })
+    }
+
+    /// The units to hand the decoder before the first frame's.
+    pub fn config(&self) -> &[Vec<u8>] {
+        &self.config
+    }
+
+    /// The seconds of one of the track's ticks, as a fraction (numerator, denominator).
+    pub fn tick(&self) -> (u64, u64) {
+        self.tick
+    }
+
+    /// Whether the units are HEVC's.
+    pub fn is_hevc(&self) -> bool {
+        matches!(self.split, Split::Nal { hevc: true, .. })
+    }
+
+    /// The units of `frame`, as stored, in order. A frame whose lengths run past its end, or
+    /// give a unit of no bytes, is refused.
+    pub fn units<'a>(&self, frame: &'a [u8]) -> Result<Vec<&'a [u8]>, Error> {
+        match self.split {
+            Split::Nal {
+                length_size,
+                dropped,
+                ..
+            } => {
+                let mut units = nal::length_prefixed(frame, length_size)?;
+                if !dropped.is_empty() {
+                    units.retain(|u| {
+                        !u.first()
+                            .is_some_and(|b| dropped.contains(&((b >> 1) & 0x3F)))
+                    });
+                }
+                Ok(units)
+            }
+            Split::Av1 if frame.is_empty() => Ok(Vec::new()),
+            Split::Av1 => Ok(vec![frame]),
+        }
+    }
+}
+
+/// The seconds of one tick of track `id` of `file`: Matroska's timestamp scale, MP4's media
+/// time scale. A scale of 0 is refused.
+fn tick(file: &File<'_>, id: u64) -> Result<(u64, u64), Error> {
+    let tick = match file {
+        File::Matroska(mkv) => (mkv.info.timestamp_scale, 1_000_000_000),
+        File::Mp4(movie) => {
+            let track = movie.tracks.iter().find(|t| u64::from(t.id) == id);
+            (1, track.map_or(0, |t| u64::from(t.timescale)))
+        }
+        File::Avi(..) => (0, 0),
+    };
+    if tick.0 == 0 || tick.1 == 0 {
+        return Err(Error::Invalid {
+            at: 0,
+            what: "a track whose time scale is 0",
+        });
+    }
+    Ok(tick)
+}
+
+/// Calls `each` with every frame of the video track `id` (Matroska's track number, MP4's track
+/// ID) of `file`, in the order they're stored, until the file ends or `each` says to stop.
+/// Within `limits`: no frame larger than they allow is read.
+pub fn each_video_frame<S: Source + ?Sized>(
+    source: &S,
+    file: &File<'_>,
+    id: u64,
+    limits: &Limits,
+    mut each: impl FnMut(VideoFrame) -> Result<ControlFlow<()>, Error>,
+) -> Result<(), Error> {
+    match file {
+        File::Matroska(mkv) => pieria_mkv::each_frame(source, mkv, &[id], None, limits, |f| {
+            each(VideoFrame {
+                pts: f.timestamp,
+                data: f.data,
+            })
+        }),
+        File::Mp4(movie) => {
+            let id = u32::try_from(id).map_err(|_| Error::Invalid {
+                at: 0,
+                what: "a track ID out of range",
+            })?;
+            pieria_mp4::each_sample(source, movie, &[id], None, limits, |s| {
+                each(VideoFrame {
+                    pts: s.sample.presentation_time,
+                    data: s.data,
+                })
+            })
+        }
+        File::Avi(..) => Err(unsupported("decoding an AVI file's video")),
+    }
+}
+
+#[cfg(test)]
+mod tests;
