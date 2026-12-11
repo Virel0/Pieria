@@ -118,8 +118,9 @@ added to Pieria's build: no shader compiler, no build script, no new crate.
   the GPU tests (ignored in CI, run on a machine with a GPU through the shared GPU test thread)
   compare every sample of noise pictures, odd sizes included, on every device that runs the
   shader. The GPU computes in 32-bit floats, so a sample may differ by one code value where the
-  exact result lies half way between two. Tone-mapped pictures may differ by more in about one
-  sample in 50,000 (at most 8 code values seen, on noise pictures): colours that gamut mapping
+  exact result lies half way between two. Tone-mapped pictures may differ by more in up to
+  about one sample in 37,000 (at most 7 code values seen at the default SDR white and 8 at
+  100 cd/m2, on noise pictures): colours that gamut mapping
   leaves with a component at or near zero in linear light, where BT.1886's 1 / 2.4 power is
   infinitely steep, so a rounding error of 1e-5 there moves the encoded component by about two
   code values. The tests allow one sample in 10,000 to be off by up to 16.
