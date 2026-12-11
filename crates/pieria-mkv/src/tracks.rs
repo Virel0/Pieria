@@ -113,15 +113,37 @@ pub struct BlockAddition {
     pub extra_data: Vec<u8>,
 }
 
+/// What the block addition mappings of every track so far hold: how many, and the bytes they
+/// take, each counted as its element's data and the room [`BlockAddition`] takes.
+#[derive(Default)]
+struct Mappings {
+    count: u64,
+    bytes: u64,
+}
+
+impl Mappings {
+    /// Counts one more mapping, whose element's data is `len` bytes long, against `limits`, for
+    /// the whole file, before it's read: so one track can't hold millions of tiny mappings,
+    /// nor many tracks a few million each.
+    fn add(&mut self, len: usize, at: u64, limits: &Limits) -> Result<(), Error> {
+        self.count = self.count.saturating_add(1);
+        limits.elements(self.count, at)?;
+        let room = as_u64(std::mem::size_of::<BlockAddition>());
+        self.bytes = self.bytes.saturating_add(as_u64(len)).saturating_add(room);
+        limits.allocation(self.bytes, at).map(|_| ())
+    }
+}
+
 pub(crate) fn parse(body: &[u8], at: u64, limits: &Limits) -> Result<Vec<Track>, Error> {
     let mut tracks: Vec<Track> = Vec::new();
+    let mut mappings = Mappings::default();
     for child in children(body, at) {
         let child = child?;
         if child.id != ids::TRACK_ENTRY {
             continue;
         }
         limits.elements(as_u64(tracks.len()).saturating_add(1), child.at)?;
-        let track = entry(child.body, child.at, limits)?;
+        let track = entry(child.body, child.at, limits, &mut mappings)?;
         if tracks.iter().any(|t| t.number == track.number) {
             return Err(Error::Invalid {
                 at: child.at,
@@ -133,7 +155,7 @@ pub(crate) fn parse(body: &[u8], at: u64, limits: &Limits) -> Result<Vec<Track>,
     Ok(tracks)
 }
 
-fn entry(body: &[u8], at: u64, limits: &Limits) -> Result<Track, Error> {
+fn entry(body: &[u8], at: u64, limits: &Limits, mappings: &mut Mappings) -> Result<Track, Error> {
     let mut t = Track {
         number: 0,
         uid: None,
@@ -172,8 +194,7 @@ fn entry(body: &[u8], at: u64, limits: &Limits) -> Result<Track, Error> {
                 private_at = child.at;
             }
             if child.id == ids::BLOCK_ADDITION_MAPPING {
-                let count = as_u64(t.block_additions.len()).saturating_add(1);
-                limits.elements(count, child.at)?;
+                mappings.add(child.body.len(), child.at, limits)?;
             }
             set(&mut t, &child)?;
         }

@@ -209,3 +209,30 @@ fn keeps_to_the_limit_on_block_addition_mappings() {
     let fits = entry_with(1, 1, "V_VP9", &[mapping.clone(), mapping]);
     assert_eq!(parse(&fits, 0, &two).unwrap()[0].block_additions.len(), 2);
 }
+
+#[test]
+fn block_addition_mappings_are_counted_across_the_file_with_their_bytes() {
+    let mapping = master(ids::BLOCK_ADDITION_MAPPING, &[u(ids::BLOCK_ADD_ID_TYPE, 4)]);
+    let two = |number| entry_with(number, 1, "V_VP9", &[mapping.clone(), mapping.clone()]);
+    let file = [two(1), two(2)].concat();
+    // Two tracks of two mappings: four in the file, though no track has more than two.
+    let limit = |max_elements, max_allocation| Limits {
+        max_elements,
+        max_allocation,
+        ..Limits::default()
+    };
+    let roomy = Limits::default().max_allocation;
+    assert_eq!(parse(&file, 0, &limit(4, roomy)).unwrap().len(), 2);
+    assert!(matches!(
+        parse(&file, 0, &limit(3, roomy)),
+        Err(Error::TooLarge { .. })
+    ));
+    // Each counts its element's data (all but its two-byte ID and eight-byte size) and the room
+    // a mapping takes.
+    let each = (mapping.len() - 10 + std::mem::size_of::<BlockAddition>()) as u64;
+    assert!(parse(&file, 0, &limit(4, 4 * each)).is_ok());
+    assert!(matches!(
+        parse(&file, 0, &limit(4, 4 * each - 1)),
+        Err(Error::TooLarge { .. })
+    ));
+}

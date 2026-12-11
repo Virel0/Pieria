@@ -20,7 +20,9 @@ stepping over other tracks; one with a BlockAddID that isn't a number or is 0, o
 data, is dropped, and one cut short ends the list. They're counted against the element limit,
 and their bytes, each counted with 32 more for what holding it takes, against the allocation
 limit before they're copied; they come with the block's first frame alone, so a lace doesn't
-copy them.
+copy them. Block addition mappings are counted across the file, not per track, against the
+element limit, and with their bytes and the room each takes against the allocation limit, before
+each is read.
 
 Why: matroska-demuxer is careful code (no unsafe, no unwrap, no panics) and permissively
 licensed, but vetted against Pieria's rules it fell short. It doesn't read attachments, which
