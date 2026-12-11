@@ -1,0 +1,393 @@
+use pieria_core::Error;
+use pieria_headers::dolby_vision::rpu::{Coef, Piece};
+
+use super::Composer;
+use crate::testing::{DENOM, coef, frame, identity, mmr, poly, sequence};
+
+fn composer(bl: u8, hdr: u8, f: &pieria_headers::dolby_vision::rpu::Frame) -> Composer {
+    Composer::new(&sequence(bl, hdr, DENOM), f).unwrap()
+}
+
+/// Luma alone mapped by `pieces` between `pivots`; chroma the identity.
+fn luma_only(pivots: Vec<u16>, pieces: Vec<Piece>) -> Composer {
+    let one = || vec![poly(&[0.0, 1.0])];
+    composer(
+        10,
+        12,
+        &frame(
+            [pivots, vec![0, 1023], vec![0, 1023]],
+            [pieces, one(), one()],
+        ),
+    )
+}
+
+#[test]
+fn the_identity_scales_10_bits_to_12() {
+    let c = composer(10, 12, &identity());
+    assert_eq!((c.bl_bit_depth(), c.hdr_bit_depth()), (10, 12));
+    for s in 0..1024u16 {
+        assert_eq!(c.luma(s), 4 * s);
+        assert_eq!(c.chroma([0, s, 1023 - s]), [4 * s, 4 * (1023 - s)]);
+    }
+}
+
+#[test]
+fn the_identity_keeps_10_bits_and_scales_8_bits() {
+    let c = composer(10, 10, &identity());
+    for s in 0..1024u16 {
+        assert_eq!(c.luma(s), s);
+    }
+    let one = || vec![poly(&[0.0, 1.0])];
+    let eight = frame(
+        [vec![0, 255], vec![0, 255], vec![0, 255]],
+        [one(), one(), one()],
+    );
+    let c = composer(8, 12, &eight);
+    for s in 0..256u16 {
+        assert_eq!(c.luma(s), 16 * s);
+        assert_eq!(c.chroma([0, s, s]), [16 * s, 16 * s]);
+    }
+}
+
+/// CCM's polynomial, worked out exactly for 1/8 + x/2 + x^2/4 with x = s/1024: its fixed
+/// point sum over 2^(4 + denom) is (2^17 + 512 s + s^2 / 4) / 16.
+#[test]
+fn a_second_order_polynomial_is_exact() {
+    let c = luma_only(vec![0, 1023], vec![poly(&[0.125, 0.5, 0.25])]);
+    for s in 0..1024u64 {
+        let v = (4 * 131_072 + 2048 * s + s * s) / 64;
+        let h = ((v + 8) >> 4).min(4095);
+        assert_eq!(u64::from(c.luma(s as u16)), h, "sample {s}");
+    }
+}
+
+#[test]
+fn mapped_values_clip_at_both_ends() {
+    let c = luma_only(vec![0, 1023], vec![poly(&[-0.5, 0.25])]);
+    assert_eq!(c.luma(0), 0);
+    assert_eq!(c.luma(1023), 0);
+    let c = luma_only(vec![0, 1023], vec![poly(&[0.5, 2.0])]);
+    assert_eq!(c.luma(0), 2048);
+    assert_eq!(c.luma(1023), 4095);
+}
+
+#[test]
+fn pivots_choose_the_piece_and_clamp_the_ends() {
+    // Pivots at 100, 512 and 1012; the identity on both pieces, offset on the second.
+    let c = luma_only(
+        vec![100, 412, 500],
+        vec![poly(&[0.0, 1.0]), poly(&[0.25, 1.0])],
+    );
+    assert_eq!(c.luma(0), 400, "below the first pivot: clamped to it");
+    assert_eq!(c.luma(100), 400);
+    assert_eq!(c.luma(511), 4 * 511);
+    assert_eq!(c.luma(512), 1024 + 4 * 512, "at a pivot: the next piece");
+    assert_eq!(c.luma(1011), 4095);
+    let c = luma_only(
+        vec![100, 412, 500],
+        vec![poly(&[0.0, 1.0]), poly(&[0.0, 1.0])],
+    );
+    assert_eq!(c.luma(1012), 4 * 1012);
+    assert_eq!(
+        c.luma(1023),
+        4 * 1012,
+        "above the last pivot: the last piece, clamped"
+    );
+}
+
+#[test]
+fn seventeen_pivots_give_sixteen_pieces() {
+    let mut pivots = vec![0u16];
+    pivots.extend([64u16; 15]);
+    pivots.push(63);
+    let pieces = (0..16).map(|k| poly(&[f64::from(k) / 16.0, 0.0])).collect();
+    let c = luma_only(pivots, pieces);
+    for s in 0..1024u16 {
+        assert_eq!(c.luma(s), 256 * (s / 64), "sample {s}");
+    }
+}
+
+/// The 21 regression terms of CCM 5.4.2.3.3, in its order, for x = s / 2^bits: the first
+/// order's seven, then their squares, then their cubes.
+fn terms(x: [f64; 3]) -> [f64; 21] {
+    let first = [
+        x[0],
+        x[1],
+        x[2],
+        x[0] * x[1],
+        x[0] * x[2],
+        x[1] * x[2],
+        x[0] * x[1] * x[2],
+    ];
+    let mut all = [0.0; 21];
+    for (k, t) in first.iter().enumerate() {
+        all[k] = *t;
+        all[7 + k] = t * t;
+        all[14 + k] = t * t * t;
+    }
+    all
+}
+
+/// Each regression term alone, with its coefficient 1, against the term worked out in floats:
+/// within one code, as each term is truncated to 20 fractional bits on the way.
+#[test]
+fn each_regression_term_is_its_product() {
+    let values = [0u16, 1, 77, 300, 511, 512, 700, 1000, 1023];
+    for k in 0..21 {
+        let mut orders = [[0.0; 7]; 3];
+        orders[k / 7][k % 7] = 1.0;
+        let chroma = || vec![mmr(0.0, &orders)];
+        let f = frame(
+            [vec![0, 1023], vec![0, 1023], vec![0, 1023]],
+            [vec![poly(&[0.0, 1.0])], chroma(), chroma()],
+        );
+        let c = composer(10, 12, &f);
+        for &a in &values {
+            for &b in &values {
+                for &d in &values {
+                    let x = [a, b, d].map(|v| f64::from(v) / 1024.0);
+                    let want = (terms(x)[k] * 4096.0).min(4095.0);
+                    let got = c.chroma([a, b, d]);
+                    for g in got {
+                        assert!(
+                            (f64::from(g) - want).abs() <= 1.0,
+                            "term {k} at {a}, {b}, {d}: {g} against {want}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_regression_mixes_its_terms_and_constant() {
+    let orders = [
+        [0.5, 0.25, -0.125, 0.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    ];
+    let f = frame(
+        [vec![0, 1023], vec![0, 1023], vec![0, 1023]],
+        [
+            vec![poly(&[0.0, 1.0])],
+            vec![mmr(0.125, &orders)],
+            vec![mmr(0.5, &orders[..1])],
+        ],
+    );
+    let c = composer(10, 12, &f);
+    for (s0, s1, s2) in [
+        (0u16, 0u16, 0u16),
+        (1023, 512, 256),
+        (512, 1023, 0),
+        (100, 900, 1023),
+    ] {
+        let x = [s0, s1, s2].map(|v| f64::from(v) / 1024.0);
+        let mix = 0.5 * x[0] + 0.25 * x[1] - 0.125 * x[2];
+        let want = [0.125 + mix, 0.5 + mix].map(|v| (v * 4096.0).clamp(0.0, 4095.0));
+        let got = c.chroma([s0, s1, s2]);
+        for (g, w) in got.iter().zip(want) {
+            assert!((f64::from(*g) - w).abs() <= 1.0, "{got:?} against {want:?}");
+        }
+    }
+    // A constant alone is exact: 1/2 of 16 bits, rounded to 12.
+    let f = frame(
+        [vec![0, 1023], vec![0, 1023], vec![0, 1023]],
+        [
+            vec![poly(&[0.0, 1.0])],
+            vec![mmr(0.5, &[[0.0; 7]])],
+            vec![mmr(0.5, &[[0.0; 7]])],
+        ],
+    );
+    assert_eq!(composer(10, 12, &f).chroma([5, 6, 7]), [2048, 2048]);
+}
+
+#[test]
+fn a_regression_clamps_each_input_to_its_own_pivots() {
+    let only_s1 = [[0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]];
+    let only_s0 = [[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]];
+    let f = frame(
+        [vec![200, 600], vec![100, 800], vec![0, 1023]],
+        [
+            vec![poly(&[0.0, 1.0])],
+            vec![mmr(0.0, &only_s1)],
+            vec![mmr(0.0, &only_s0)],
+        ],
+    );
+    let c = composer(10, 12, &f);
+    assert_eq!(c.chroma([0, 0, 0]), [400, 800]);
+    assert_eq!(c.chroma([1023, 1023, 0]), [3600, 3200]);
+    assert_eq!(c.chroma([500, 500, 0]), [2000, 2000]);
+}
+
+#[test]
+fn samples_past_the_base_layer_depth_are_its_largest() {
+    let c = composer(10, 12, &identity());
+    assert_eq!(c.luma(u16::MAX), 4092);
+    assert_eq!(c.chroma([u16::MAX; 3]), [4092, 4092]);
+}
+
+fn refused(f: &pieria_headers::dolby_vision::rpu::Frame, bl: u8, hdr: u8) -> Error {
+    Composer::new(&sequence(bl, hdr, DENOM), f).unwrap_err()
+}
+
+#[test]
+fn what_ccm_does_not_allow_is_refused() {
+    let mut floats = sequence(10, 12, DENOM);
+    floats.coefficient_data_type = 1;
+    assert!(matches!(
+        Composer::new(&floats, &identity()),
+        Err(Error::Unsupported { .. })
+    ));
+    for (bl, hdr) in [(12, 12), (9, 12), (16, 12), (10, 8), (10, 14), (10, 16)] {
+        assert!(matches!(
+            refused(&identity(), bl, hdr),
+            Error::Unsupported { .. }
+        ));
+    }
+    let one = || vec![poly(&[0.0, 1.0])];
+    let past = frame(
+        [vec![0, 1024], vec![0, 1023], vec![0, 1023]],
+        [one(), one(), one()],
+    );
+    assert!(matches!(refused(&past, 10, 12), Error::Invalid { .. }));
+    let summed = frame(
+        [vec![0, 600, 424], vec![0, 1023], vec![0, 1023]],
+        [vec![poly(&[0.0, 1.0]), poly(&[0.0, 1.0])], one(), one()],
+    );
+    assert!(matches!(refused(&summed, 10, 12), Error::Invalid { .. }));
+    let luma_mmr = frame(
+        [vec![0, 1023], vec![0, 1023], vec![0, 1023]],
+        [vec![mmr(0.0, &[[0.0; 7]])], one(), one()],
+    );
+    assert!(matches!(refused(&luma_mmr, 10, 12), Error::Invalid { .. }));
+    let linear = frame(
+        [vec![0, 1023], vec![0, 1023], vec![0, 1023]],
+        [
+            one(),
+            vec![Piece::Linear(vec![coef(0.0, DENOM), coef(1.0, DENOM)])],
+            one(),
+        ],
+    );
+    assert!(matches!(
+        refused(&linear, 10, 12),
+        Error::Unsupported { .. }
+    ));
+    let short = frame(
+        [vec![0, 512, 511], vec![0, 1023], vec![0, 1023]],
+        [one(), one(), one()],
+    );
+    assert!(matches!(refused(&short, 10, 12), Error::Invalid { .. }));
+    let lone = frame(
+        [vec![0], vec![0, 1023], vec![0, 1023]],
+        [vec![], one(), one()],
+    );
+    assert!(matches!(refused(&lone, 10, 12), Error::Invalid { .. }));
+}
+
+#[test]
+fn coefficients_outside_their_ranges_are_refused() {
+    let with = |luma: Piece, chroma: Piece| {
+        frame(
+            [vec![0, 1023], vec![0, 1023], vec![0, 1023]],
+            [vec![luma], vec![chroma.clone()], vec![chroma]],
+        )
+    };
+    let poly_int = |int: i64| Piece::Polynomial {
+        order_minus1: 0,
+        coefs: vec![Coef { int, frac: 0 }, Coef { int: 0, frac: 0 }],
+    };
+    let mmr_int = |int: i64| Piece::Mmr {
+        order_minus1: 0,
+        constant: Coef { int, frac: 0 },
+        coefs: vec![[Coef::default(); 7]],
+    };
+    let fine = poly(&[0.0, 1.0]);
+    for int in [-64, 63] {
+        assert!(
+            Composer::new(&sequence(10, 12, DENOM), &with(poly_int(int), fine.clone())).is_ok()
+        );
+    }
+    for int in [-65, 64, i64::MIN, i64::MAX] {
+        assert!(matches!(
+            refused(&with(poly_int(int), fine.clone()), 10, 12),
+            Error::Invalid { .. }
+        ));
+    }
+    for int in [-65_536, 65_535] {
+        assert!(Composer::new(&sequence(10, 12, DENOM), &with(fine.clone(), mmr_int(int))).is_ok());
+    }
+    for int in [-65_537, 65_536, i64::MIN, i64::MAX] {
+        assert!(matches!(
+            refused(&with(fine.clone(), mmr_int(int)), 10, 12),
+            Error::Invalid { .. }
+        ));
+    }
+    let wide_frac = Piece::Polynomial {
+        order_minus1: 0,
+        coefs: vec![
+            Coef {
+                int: 0,
+                frac: 1 << DENOM,
+            },
+            Coef::default(),
+        ],
+    };
+    assert!(matches!(
+        refused(&with(wide_frac, fine.clone()), 10, 12),
+        Error::Invalid { .. }
+    ));
+    let cubic = Piece::Polynomial {
+        order_minus1: 1,
+        coefs: vec![Coef::default(); 4],
+    };
+    assert!(matches!(
+        refused(&with(cubic, fine.clone()), 10, 12),
+        Error::Invalid { .. }
+    ));
+    let quartic_mmr = Piece::Mmr {
+        order_minus1: 2,
+        constant: Coef::default(),
+        coefs: vec![[Coef::default(); 7]; 4],
+    };
+    assert!(matches!(
+        refused(&with(fine, quartic_mmr), 10, 12),
+        Error::Invalid { .. }
+    ));
+}
+
+/// Every coefficient at the end of its range, with 0 and 32 fractional bits, over every
+/// sample: nothing overflows, and every output is a 12-bit code.
+#[test]
+fn extreme_coefficients_stay_in_range() {
+    for denom in [0u8, 1, 23, 32] {
+        let top = if denom == 32 {
+            u64::from(u32::MAX)
+        } else {
+            (1u64 << denom) - 1
+        };
+        for (pi, mi) in [(-64i64, -65_536i64), (63, 65_535)] {
+            let p = Coef { int: pi, frac: top };
+            let m = Coef { int: mi, frac: top };
+            let luma = Piece::Polynomial {
+                order_minus1: 1,
+                coefs: vec![p; 3],
+            };
+            let chroma = Piece::Mmr {
+                order_minus1: 2,
+                constant: m,
+                coefs: vec![[m; 7]; 3],
+            };
+            let f = frame(
+                [vec![0, 1023], vec![0, 1023], vec![0, 1023]],
+                [vec![luma], vec![chroma.clone()], vec![chroma]],
+            );
+            let c = Composer::new(&sequence(10, 12, denom), &f).unwrap();
+            for s in (0..1024u16).step_by(31).chain([1023]) {
+                assert!(c.luma(s) <= 4095);
+                for got in c.chroma([s, 1023 - s, s / 2]) {
+                    assert!(got <= 4095);
+                }
+            }
+        }
+    }
+}

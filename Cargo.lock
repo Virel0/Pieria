@@ -346,6 +346,14 @@ name = "pieria-core"
 version = "0.0.0"
 
 [[package]]
+name = "pieria-dolby-vision"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
+ "pieria-headers",
+]
+
+[[package]]
 name = "pieria-downmix"
 version = "0.0.0"
 dependencies = [
