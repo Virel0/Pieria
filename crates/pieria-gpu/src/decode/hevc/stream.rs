@@ -58,6 +58,9 @@ pub struct Stream {
     shown: [bool; MOST_SLOTS],
     #[cfg(feature = "dolby-vision-5")]
     unshown: Vec<Option<u64>>,
+    /// Whether anyone takes those tags ([`Stream::report_unshown`]); nothing is kept unless so.
+    #[cfg(feature = "dolby-vision-5")]
+    reporting: bool,
     stats: Stats,
 }
 
@@ -80,6 +83,8 @@ impl Stream {
             shown: [false; MOST_SLOTS],
             #[cfg(feature = "dolby-vision-5")]
             unshown: Vec::new(),
+            #[cfg(feature = "dolby-vision-5")]
+            reporting: false,
             stats: Stats::default(),
         }
     }
@@ -130,7 +135,16 @@ impl Stream {
         }
     }
 
-    /// The tags of the pictures that won't be put out, since the last call: those skipped or
+    /// Has the stream keep, from now on, the tags of the pictures that won't be put out, for
+    /// [`Stream::take_unshown`], or not. It keeps none until asked, so a caller that never asks
+    /// holds nothing.
+    #[cfg(feature = "dolby-vision-5")]
+    pub fn report_unshown(&mut self, on: bool) {
+        self.reporting = on;
+    }
+
+    /// The tags of the pictures that won't be put out, since the last call: those whose first
+    /// segment is passed over (no parameter sets, an unreadable header), those skipped or
     /// dropped, and those whose slot went to another picture, or the stream ended, before they
     /// were put out (`pic_output_flag` 0, a sequence start dropping them unseen, or no
     /// samples). Each picture's tag comes here or in a [`Step::Output`], once.
@@ -139,15 +153,24 @@ impl Stream {
         std::mem::take(&mut self.unshown)
     }
 
+    /// Keeps `tag` as a picture's that won't be put out, where asked to.
+    #[cfg(feature = "dolby-vision-5")]
+    fn note_unshown(&mut self, tag: Option<u64>) {
+        if self.reporting {
+            self.unshown.push(tag);
+        }
+    }
+
     /// Notes that slot `slot`'s picture is gone: unshown, if it was never put out.
     #[cfg(feature = "dolby-vision-5")]
     fn reuse(&mut self, slot: u8) {
         let at = usize::from(slot);
         if let (Some(tag), Some(shown)) = (self.tags.get_mut(at), self.shown.get_mut(at)) {
-            if let Some(gone) = tag.take().filter(|_| !*shown) {
-                self.unshown.push(Some(gone));
-            }
+            let gone = tag.take().filter(|_| !*shown);
             *shown = false;
+            if gone.is_some() {
+                self.note_unshown(gone);
+            }
         }
     }
 
@@ -242,10 +265,14 @@ impl Stream {
             self.end_picture(steps);
             let Some(sets) = self.sets_for(nal) else {
                 self.stats.skipped_slices += 1;
+                #[cfg(feature = "dolby-vision-5")]
+                self.note_unshown(self.tag);
                 return Ok(());
             };
             let Ok(slice) = parse_slice_header(nal, &sets.1, &sets.2, None, &self.limits) else {
                 self.stats.skipped_slices += 1;
+                #[cfg(feature = "dolby-vision-5")]
+                self.note_unshown(self.tag);
                 return Ok(());
             };
             self.begin_picture(sets, &slice, steps)?;
@@ -306,13 +333,13 @@ impl Stream {
                 self.stats.skipped_pictures += 1;
                 self.leaving_out = true;
                 #[cfg(feature = "dolby-vision-5")]
-                self.unshown.push(self.tag);
+                self.note_unshown(self.tag);
             }
             Err(_) => {
                 self.stats.dropped_pictures += 1;
                 self.leaving_out = true;
                 #[cfg(feature = "dolby-vision-5")]
-                self.unshown.push(self.tag);
+                self.note_unshown(self.tag);
             }
         }
         Ok(())

@@ -54,10 +54,10 @@ pub(crate) trait FrontEnd {
     fn stats(&self) -> Stats;
     /// Tags the units pushed from now on.
     fn set_tag(&mut self, tag: Option<u64>);
-    /// The tags of pictures that won't be put out, since the last call; H.265 alone reports
-    /// them, for Dolby Vision profile 5's RPUs.
+    /// Keeps the tags of pictures that won't be put out from now on if `keep`, and takes those
+    /// kept since the last call; H.265 alone reports them, for Dolby Vision profile 5's RPUs.
     #[cfg(feature = "dolby-vision-5")]
-    fn take_unshown(&mut self) -> Vec<Option<u64>> {
+    fn take_unshown(&mut self, _keep: bool) -> Vec<Option<u64>> {
         Vec::new()
     }
 }

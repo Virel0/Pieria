@@ -373,6 +373,7 @@ fn reports_each_pictures_tag_once_shown_or_not() {
     ] {
         let data = stream_file(&format!("{name}.h265"));
         let mut stream = Stream::new(&Limits::default());
+        stream.report_unshown(true);
         let mut steps = Vec::new();
         let mut gone = Vec::new();
         let mut units = 0u64;
@@ -399,4 +400,20 @@ fn reports_each_pictures_tag_once_shown_or_not() {
         let all: Vec<Option<u64>> = (1..=units).map(Some).collect();
         assert_eq!(every, all, "{name}");
     }
+}
+
+/// A stream nobody asks for unshown pictures keeps none of their tags, however many it skips.
+#[cfg(feature = "dolby-vision-5")]
+#[test]
+fn keeps_no_unshown_tags_unless_asked() {
+    let data = stream_file("mid.h265");
+    let mut stream = Stream::new(&Limits::default());
+    let mut steps = Vec::new();
+    for (tag, nal) in (1u64..).zip(annex_b(&data)) {
+        stream.set_tag(Some(tag));
+        stream.push(nal, &mut steps).unwrap();
+    }
+    stream.finish(&mut steps);
+    assert!(stream.stats().skipped_pictures > 0);
+    assert!(stream.take_unshown().is_empty());
 }
