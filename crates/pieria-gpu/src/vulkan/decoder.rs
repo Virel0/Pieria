@@ -7,8 +7,10 @@ mod coding;
 mod h264;
 mod h265;
 mod objects;
+mod opening;
 mod parameter_sets;
 mod probe;
+mod process;
 mod profile;
 mod record;
 mod session;
@@ -22,10 +24,14 @@ use ash::vk;
 use pieria_core::Limits;
 
 use self::objects::{Mapped, Owned};
+#[cfg(test)]
+use self::opening::open;
+use self::opening::{create_device, open_for};
 use self::probe::Candidate;
 use self::profile::Profile;
 use super::Vulkan;
 use crate::decode::{DecodeError, Format, Frame, Stats, Step};
+use crate::picture::Process;
 
 /// Where decoded pictures go: called with each in output order.
 pub(crate) type Sink<'a> = dyn FnMut(&Frame<'_>) -> std::io::Result<()> + 'a;
@@ -99,8 +105,12 @@ struct Pending {
     readback: usize,
     done_at: u64,
     order: i32,
-    /// The picture's width and height, after cropping.
+    /// The picture's width and height, after cropping (and processing).
     size: [u32; 2],
+    /// Bytes per sample: 1 for NV12, 2 for P010.
+    bytes: u64,
+    /// The first of its two timestamp queries, where the picture shader's time is measured.
+    query: Option<u32>,
 }
 
 /// A decoder on one device, with its own logical device, session, parameters and pictures.
@@ -147,6 +157,8 @@ pub(crate) struct Session {
     /// The decodes whose status is still to be read: the count at which each is done, and its
     /// command buffer (and query).
     unchecked: VecDeque<(u64, usize)>,
+    /// The picture shader pictures go through on their way out, if any.
+    processing: Option<process::Processing>,
 }
 
 /// A decoder: a stream's front end, and the session its first picture opened.
@@ -160,6 +172,8 @@ pub(crate) struct Decoder<'v, F: FrontEnd> {
     setup: Duration,
     /// Whether a failure left the session in a state not worth going on from.
     broken: bool,
+    /// What the picture shader does to pictures on their way out, if anything.
+    process: Option<Process>,
     _instance: PhantomData<&'v Vulkan>,
 }
 
@@ -175,6 +189,7 @@ impl<'v, F: FrontEnd> Decoder<'v, F> {
             session: None,
             setup: Duration::ZERO,
             broken: false,
+            process: None,
             _instance: PhantomData,
         }
     }
@@ -197,6 +212,46 @@ impl<'v, F: FrontEnd> Decoder<'v, F> {
     /// How long opening the session took: the device, the session and its pictures.
     pub(crate) fn setup_time(&self) -> Duration {
         self.setup
+    }
+
+    /// Has pictures go through the picture shader as `process` says on their way out, or not
+    /// with `None`. A session opened without one can't take one later: it must be given before
+    /// the first picture. It may change afterwards, but not to one whose pictures are larger
+    /// than the session's readback buffers, sized for the first, hold.
+    pub(crate) fn set_process(&mut self, process: Option<Process>) -> Result<(), DecodeError> {
+        if let Some(session) = self.session.as_mut() {
+            match (session.processing.is_some(), process) {
+                (true, Some(p)) if !session.takes(&p) => {
+                    return Err(DecodeError::Unsupported(
+                        "processing that puts out larger pictures than the session's buffers \
+                         hold can't be given once pictures are decoded: give the largest first"
+                            .to_owned(),
+                    ));
+                }
+                (true, Some(p)) => {
+                    if let Some(processing) = session.processing.as_mut() {
+                        processing.process = p;
+                    }
+                }
+                (false, None) => {}
+                _ => {
+                    return Err(DecodeError::Unsupported(
+                        "processing can't be turned on or off once pictures are decoded".to_owned(),
+                    ));
+                }
+            }
+        }
+        self.process = process;
+        Ok(())
+    }
+
+    /// The GPU time spent in the picture shader so far, where the copy queue writes
+    /// timestamps.
+    pub(crate) fn shader_time(&self) -> Option<Duration> {
+        self.session
+            .as_ref()
+            .and_then(|s| s.processing.as_ref())
+            .and_then(process::Processing::shader_time)
     }
 
     /// Takes the stream's next NAL unit and does what it allows, handing decoded pictures to
@@ -245,7 +300,9 @@ impl<'v, F: FrontEnd> Decoder<'v, F> {
                 Step::Decode(job) => {
                     if self.session.is_none() {
                         let started = Instant::now();
-                        self.session = Some(open(self.vulkan, self.device, job.format())?);
+                        let format = job.format();
+                        let session = open_for(self.vulkan, self.device, format, self.process)?;
+                        self.session = Some(session);
                         self.setup = started.elapsed();
                     }
                     if let Some(session) = self.session.as_mut() {
@@ -272,7 +329,21 @@ impl<'v, F: FrontEnd> Decoder<'v, F> {
 }
 
 impl Session {
-    fn new(vulkan: &Vulkan, candidate: Candidate, format: Format) -> Result<Self, DecodeError> {
+    fn new(
+        vulkan: &Vulkan,
+        candidate: Candidate,
+        format: Format,
+        process: Option<Process>,
+    ) -> Result<Self, DecodeError> {
+        let timing = process.map(|_| {
+            let bits = process::timestamp_bits(vulkan, candidate.handle, candidate.families.1);
+            let period = vulkan
+                .devices
+                .iter()
+                .find(|d| d.handle == candidate.handle)
+                .map_or(0.0, |d| d.properties.limits.timestamp_period);
+            (bits, period)
+        });
         let (device, queues) = create_device(vulkan, &candidate)?;
         let video = ash::khr::video_queue::Device::new(&vulkan.instance, &device);
         let decode = ash::khr::video_decode_queue::Device::new(&vulkan.instance, &device);
@@ -309,10 +380,14 @@ impl Session {
             started: false,
             status: None,
             unchecked: VecDeque::new(),
+            processing: process.map(|p| process::Processing::new(p, vulkan.limits)),
         };
         session.create_session(&candidate.std_header)?;
         session.create_pictures()?;
         session.create_commands()?;
+        if let Some((bits, period)) = timing {
+            session.create_timestamps(bits, period)?;
+        }
         if candidate.status_queries {
             session.create_status_queries()?;
         }
@@ -340,6 +415,10 @@ impl Drop for Session {
         // failure (a lost device) leaves nothing running either.
         let _ = unsafe { d.device_wait_idle() };
         let video = self.video.fp();
+        if let Some(processing) = self.processing.as_mut() {
+            // SAFETY: the session's device, idle, so nothing submitted is pending.
+            unsafe { processing.destroy(d) };
+        }
         if self.parameters.handle != vk::VideoSessionParametersKHR::null() {
             // SAFETY: parameters of this device and session, not in use (the device is idle),
             // destroyed once and before the session (in `owned`). No allocator.
@@ -370,103 +449,6 @@ impl Drop for Session {
         // (VUID-vkDestroyDevice-device-05137), and its queues are idle.
         unsafe { d.destroy_device(None) };
     }
-}
-
-/// Opens a session for `format` on the device numbered `device`, or on the first that decodes
-/// it.
-fn open(vulkan: &Vulkan, device: Option<usize>, format: &Format) -> Result<Session, DecodeError> {
-    let count = vulkan.devices.len();
-    let devices: Vec<usize> = match device {
-        Some(index) if index < count => vec![index],
-        Some(_) => {
-            return Err(DecodeError::Unsupported(
-                "there's no device of that number".to_owned(),
-            ));
-        }
-        None => (0..count).collect(),
-    };
-    // The reason given is the first from a device that decodes the codec at all, as it says
-    // what stands in the way; failing that, the last device's.
-    let mut why = DecodeError::Unsupported("Vulkan lists no device".to_owned());
-    let mut specific = false;
-    for index in devices {
-        match probe::candidate(vulkan, index, format) {
-            Ok(candidate) => return Session::new(vulkan, candidate, *format),
-            Err(e @ DecodeError::Unsupported(_)) if !specific => {
-                specific = probe::decodes(vulkan, index, Profile::of(format));
-                why = e;
-            }
-            Err(DecodeError::Unsupported(_)) => {}
-            Err(e) => return Err(e),
-        }
-    }
-    Err(why)
-}
-
-/// Creates the logical device: one decode queue and one copy queue, the video extensions,
-/// synchronization2 and timeline semaphores (core in Vulkan 1.3 and 1.2, which the candidate's
-/// device is).
-fn create_device(
-    vulkan: &Vulkan,
-    candidate: &Candidate,
-) -> Result<(ash::Device, Queues), DecodeError> {
-    let (decode_family, copy_family) = candidate.families;
-    let priority = [1.0f32];
-    let mut queue_infos = vec![
-        vk::DeviceQueueCreateInfo::default()
-            .queue_family_index(decode_family)
-            .queue_priorities(&priority),
-    ];
-    if copy_family != decode_family {
-        queue_infos.push(
-            vk::DeviceQueueCreateInfo::default()
-                .queue_family_index(copy_family)
-                .queue_priorities(&priority),
-        );
-    }
-    let extensions = candidate.profile.extensions().map(std::ffi::CStr::as_ptr);
-    let mut vulkan_12 = vk::PhysicalDeviceVulkan12Features::default().timeline_semaphore(true);
-    let mut vulkan_13 = vk::PhysicalDeviceVulkan13Features::default().synchronization2(true);
-    let info = vk::DeviceCreateInfo::default()
-        .queue_create_infos(&queue_infos)
-        .enabled_extension_names(&extensions)
-        .push_next(&mut vulkan_12)
-        .push_next(&mut vulkan_13);
-    // SAFETY: the physical device belongs to this instance and is Vulkan 1.3, so
-    // VkPhysicalDeviceVulkan12Features and 13Features may be chained, and it reported both
-    // features enabled (timelineSemaphore, synchronization2). Each queue family index is one it
-    // listed with at least one queue, each named once with one queue
-    // (VUID-VkDeviceCreateInfo-queueFamilyIndex-02802). Every extension is one it lists, and
-    // VK_KHR_video_decode_queue's and the codec's decode extension's dependencies
-    // (video_queue, synchronization2) are enabled.
-    let device = unsafe {
-        vulkan
-            .instance
-            .create_device(candidate.handle, &info, None)
-            .map_err(|e| DecodeError::Vulkan("vkCreateDevice", e.as_raw()))?
-    };
-    if let Err(e) = probe::device_functions(vulkan, &device) {
-        // SAFETY: nothing was created from the device yet.
-        unsafe { device.destroy_device(None) };
-        return Err(e);
-    }
-    // SAFETY: each family was created with one queue, so queue 0 of it exists
-    // (VUID-vkGetDeviceQueue-queueIndex-00385).
-    let (decode, copy) = unsafe {
-        (
-            device.get_device_queue(decode_family, 0),
-            device.get_device_queue(copy_family, 0),
-        )
-    };
-    Ok((
-        device,
-        Queues {
-            decode_family,
-            decode,
-            copy_family,
-            copy,
-        },
-    ))
 }
 
 #[cfg(test)]

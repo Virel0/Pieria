@@ -4,7 +4,8 @@
 use pieria_core::Limits;
 use pieria_quality::{Format, Frame};
 
-use super::{Filter, Layout, Settings};
+use super::colour::{C1, C2, C3, Eetf, M1, M2, bt2020_to_bt709, hlg_gamma, pq_inverse};
+use super::{ASSUMED_PEAK, Colour, Filter, Layout, Matrix, Settings, Transfer};
 
 /// A picture's Y, Cb and Cr planes as code values (0 to 1023 at 10 bits).
 pub(crate) type Planes = [Vec<u16>; 3];
@@ -154,7 +155,7 @@ pub(crate) fn sample(plane: &Plane<'_>, filter: Filter, p: [f64; 2], s: [f64; 2]
 /// The source positions the shader samples: each output luma sample's in source luma samples,
 /// and each output chroma sample's in source chroma samples, with the filter's stretch.
 pub(crate) struct Positions {
-    ratio: [f64; 2],
+    pub(crate) ratio: [f64; 2],
     pub(crate) stretch: [f64; 2],
     from: [f64; 2],
     to: [f64; 2],
@@ -199,33 +200,163 @@ pub(crate) fn values(layout: &Layout, bytes: &[u8]) -> [Vec<f64>; 3] {
     ]
 }
 
+/// PQ's EOTF: a PQ value from 0 to 1 as light, 1 being 10,000 cd/m2.
+pub(crate) fn pq_eotf(e: f64) -> f64 {
+    let p = e.clamp(0.0, 1.0).powf(1.0 / M2);
+    ((p - C1).max(0.0) / (C2 - C3 * p)).powf(1.0 / M1)
+}
+
+/// HLG's inverse OETF: an HLG value as scene light from 0 to 1 (BT.2100 table 5).
+pub(crate) fn hlg_scene(e: f64) -> f64 {
+    let a: f64 = 0.178_832_77;
+    let b = 1.0 - 4.0 * a;
+    let c = 0.5 - a * (4.0 * a).ln();
+    let e = e.clamp(0.0, 1.0);
+    if e <= 0.5 {
+        e * e / 3.0
+    } else {
+        (((e - c) / a).exp() + b) / 12.0
+    }
+}
+
+/// BT.2390's EETF on a PQ value.
+pub(crate) fn eetf(eetf: &Eetf, e: f64) -> f64 {
+    let e1 = ((e - eetf.black) / (eetf.white - eetf.black)).clamp(0.0, 1.0);
+    let ks = eetf.knee;
+    let e2 = if e1 >= ks && ks < 1.0 {
+        let t = (e1 - ks) / (1.0 - ks);
+        let (t2, t3) = (t * t, t * t * t);
+        (2.0 * t3 - 3.0 * t2 + 1.0) * ks
+            + (t3 - 2.0 * t2 + t) * (1.0 - ks)
+            + (-2.0 * t3 + 3.0 * t2) * eetf.max_lum
+    } else {
+        e1
+    };
+    let e3 = e2 + eetf.min_lum * (1.0 - e2).powi(4);
+    e3 * (eetf.white - eetf.black) + eetf.black
+}
+
+/// Y'CbCr as R'G'B' with `matrix`.
+fn to_rgb(y: f64, [cb, cr]: [f64; 2], matrix: Matrix) -> [f64; 3] {
+    let [kr, kb] = matrix.coefficients();
+    let r = y + 2.0 * (1.0 - kr) * cr;
+    let b = y + 2.0 * (1.0 - kb) * cb;
+    [r, (y - kr * r - kb * b) / (1.0 - kr - kb), b]
+}
+
+/// R'G'B' as Y'CbCr with `matrix`.
+fn to_ycc([r, g, b]: [f64; 3], matrix: Matrix) -> [f64; 3] {
+    let [kr, kb] = matrix.coefficients();
+    let y = kr * r + (1.0 - kr - kb) * g + kb * b;
+    [
+        y,
+        (b - y) / (2.0 * (1.0 - kb)),
+        (r - y) / (2.0 * (1.0 - kr)),
+    ]
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+/// HDR R'G'B' (BT.2020) as linear BT.709 RGB for an SDR display whose white is `target`.
+pub(crate) fn tone_map(rgb: [f64; 3], transfer: Transfer, eetf: &Eetf, target: f64) -> [f64; 3] {
+    const BT2020_Y: [f64; 3] = [0.2627, 0.6780, 0.0593];
+    let mut light = match transfer {
+        Transfer::Pq => rgb.map(pq_eotf),
+        Transfer::Hlg => {
+            let scene = rgb.map(hlg_scene);
+            let ys = dot(scene, BT2020_Y);
+            let gain = if ys > 0.0 {
+                ys.powf(hlg_gamma(ASSUMED_PEAK) - 1.0)
+            } else {
+                0.0
+            };
+            scene.map(|e| e * gain * ASSUMED_PEAK / 10_000.0)
+        }
+    };
+    let y1 = dot(light, BT2020_Y);
+    if y1 > 0.0 {
+        let scale = pq_eotf(self::eetf(eetf, pq_inverse(y1))) / y1;
+        light = light.map(|l| l * scale);
+    }
+    let sdr = bt2020_to_bt709().map(|row| dot(row, light) * 10_000.0 / target);
+    let y = (dot(light, BT2020_Y) * 10_000.0 / target).clamp(0.0, 1.0);
+    let keep = sdr.iter().fold(1.0f64, |keep, &c| {
+        if c > 1.0 {
+            keep.min((1.0 - y) / (c - y))
+        } else if c < 0.0 {
+            keep.min(y / (y - c))
+        } else {
+            keep
+        }
+    });
+    sdr.map(|c| (y + keep * (c - y)).clamp(0.0, 1.0))
+}
+
+/// Input E'Y, E'Cb and E'Cr as the output's, as `colour` says.
+pub(crate) fn convert(colour: &Colour, y: f64, c: [f64; 2]) -> [f64; 3] {
+    match *colour {
+        Colour::Keep => [y, c[0], c[1]],
+        Colour::Matrix { from, to } => to_ycc(to_rgb(y, c, from), to),
+        Colour::ToneMap {
+            transfer,
+            light,
+            target,
+        } => {
+            let [black, white] = match transfer {
+                Transfer::Pq => light.range(target),
+                Transfer::Hlg => [0.0, ASSUMED_PEAK],
+            };
+            let eetf = Eetf::new(black, white, 0.0, target);
+            let rgb = to_rgb(y, c, Matrix::Bt2020).map(|v| v.clamp(0.0, 1.0));
+            let linear = tone_map(rgb, transfer, &eetf, target);
+            to_ycc(linear.map(|l| l.powf(1.0 / 2.4)), Matrix::Bt709)
+        }
+    }
+}
+
 /// What the shader makes of `input`, a picture as `settings.input` says.
 pub(crate) fn run(settings: &Settings, input: &[u8]) -> Vec<u8> {
     let [y, cb, cr] = values(&settings.input, input);
     let to = Codes::of(&settings.output);
     let at = Positions::new(settings);
     let filter = settings.filter;
+    let keep = settings.colour == Colour::Keep;
     let luma = Plane {
         values: &y,
         size: settings.input.size,
     };
+    let size = settings.input.chroma_size();
+    let chroma = |q: [f64; 2], s: [f64; 2]| {
+        [&cb, &cr].map(|values| sample(&Plane { values, size }, filter, q, s))
+    };
+    let chroma_stretch = at.ratio.map(|r| (r / 2.0).max(1.0));
     let [w, h] = settings.output.size;
     let mut planes: Planes = [Vec::new(), Vec::new(), Vec::new()];
     for oy in 0..h {
         for ox in 0..w {
             let p = at.luma([ox, oy]);
-            planes[0].push(to.luma_out(sample(&luma, filter, p, at.stretch)));
+            let mut e = sample(&luma, filter, p, at.stretch);
+            if !keep {
+                e = convert(&settings.colour, e, chroma(at.in_chroma(p), chroma_stretch))[0];
+            }
+            planes[0].push(to.luma_out(e));
         }
     }
-    let size = settings.input.chroma_size();
+    let luma_stretch = at.ratio.map(|r| (r * 2.0).max(1.0));
     let [cw, ch] = settings.output.chroma_size();
     for j in 0..ch {
         for i in 0..cw {
-            let q = at.in_chroma(at.chroma_in_luma([i, j]));
-            for (k, values) in [(1, &cb), (2, &cr)] {
-                let plane = Plane { values, size };
-                planes[k].push(to.chroma_out(sample(&plane, filter, q, at.stretch)));
+            let place = at.chroma_in_luma([i, j]);
+            let mut c = chroma(at.in_chroma(place), at.stretch);
+            if !keep {
+                let e = sample(&luma, filter, place, luma_stretch);
+                let [_, cb, cr] = convert(&settings.colour, e, c);
+                c = [cb, cr];
             }
+            planes[1].push(to.chroma_out(c[0]));
+            planes[2].push(to.chroma_out(c[1]));
         }
     }
     pack(&settings.output, &planes)
@@ -241,6 +372,15 @@ pub(crate) fn largest_difference(layout: &Layout, a: &[u8], b: &[u8]) -> [u16; 3
             .max()
             .unwrap_or(0)
     })
+}
+
+/// How many samples of two pictures of `layout` differ by more than one code value.
+pub(crate) fn over_one(layout: &Layout, a: &[u8], b: &[u8]) -> usize {
+    let (a, b) = (unpack(layout, a), unpack(layout, b));
+    a.iter()
+        .zip(&b)
+        .map(|(a, b)| a.iter().zip(b).filter(|(x, y)| x.abs_diff(**y) > 1).count())
+        .sum()
 }
 
 /// A picture of `layout` whose samples come from a simple generator seeded with `seed`, so

@@ -6,7 +6,8 @@
 //! back as what it was built from; splits them into NAL units, by start codes and by length
 //! prefixes, read as H.264 and HEVC sequence parameter sets, and into OBUs whose sequence headers
 //! are read; writes an HEVC configuration record from the units, which must read back as what
-//! it was written from. Nothing panics, a record that reads has 1 to 4 byte length prefixes, a header that
+//! it was written from; and reads them as an SEI payload and an AV1 metadata OBU for HDR light.
+//! Nothing panics, a record that reads has 1 to 4 byte length prefixes, a header that
 //! reads describes a picture with some size, and an audio frame that reads has some size.
 
 #![no_main]
@@ -14,11 +15,13 @@
 use libfuzzer_sys::fuzz_target;
 use pieria_fmp4::setup;
 use pieria_headers::{
-    aac, ac3, av1, config, dolby_vision, dts, dts_hd, dts_uhd, eac3, esds, flac, h264, hevc,
+    aac, ac3, av1, config, dolby_vision, dts, dts_hd, dts_uhd, eac3, esds, flac, h264, hdr, hevc,
     lpcm_bluray, mpeg2, nal, opus, truehd, vorbis,
 };
 
 fuzz_target!(|data: &[u8]| {
+    let _ = hdr::sei_light(data);
+    let _ = hdr::av1_light(5, data);
     if let Ok(c) = config::parse_avc_config(data) {
         assert!((1..=4).contains(&c.nal_length_size));
     }

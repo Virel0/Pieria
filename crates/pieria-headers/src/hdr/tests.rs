@@ -1,0 +1,120 @@
+use super::*;
+
+/// x265's `--master-display` for a P3 display of 1,000 to 0.0001 cd/m2: G(13250,34500)
+/// B(7500,3000) R(34000,16000) WP(15635,16450) L(10000000,1).
+const P3: [u8; 24] = [
+    0x33, 0xC2, 0x86, 0xC4, 0x1D, 0x4C, 0x0B, 0xB8, 0x84, 0xD0, 0x3E, 0x80, 0x3D, 0x13, 0x40, 0x42,
+    0x00, 0x98, 0x96, 0x80, 0x00, 0x00, 0x00, 0x01,
+];
+
+fn p3() -> Mastering {
+    Mastering {
+        primaries: [[13250, 34500], [7500, 3000], [34000, 16000]],
+        white: [15635, 16450],
+        max_luminance: 10_000_000,
+        min_luminance: 1,
+    }
+}
+
+#[test]
+fn reads_both_sei_messages() {
+    let mut payload = vec![137, 24];
+    payload.extend(P3);
+    payload.extend([144, 4, 0x03, 0xE8, 0x01, 0x90, 0x80]);
+    let light = sei_light(&payload);
+    assert_eq!(light.mastering, Some(p3()));
+    assert_eq!(
+        light.content,
+        Some(ContentLight {
+            max_cll: 1000,
+            max_fall: 400
+        })
+    );
+}
+
+#[test]
+fn takes_emulation_prevention_out_and_skips_other_messages() {
+    // A user data message of 300 bytes (255 + 45), then a content light level of 0, 3 coded
+    // with an emulation prevention byte: 00 00 03 03.
+    let mut payload = vec![5, 0xFF, 45];
+    payload.extend([0x11; 300]);
+    payload.extend([144, 4, 0x00, 0x00, 0x03, 0x00, 0x03, 0x80]);
+    let light = sei_light(&payload);
+    assert_eq!(light.mastering, None);
+    assert_eq!(
+        light.content,
+        Some(ContentLight {
+            max_cll: 0,
+            max_fall: 3
+        })
+    );
+}
+
+#[test]
+fn leaves_out_messages_cut_short() {
+    let mut payload = vec![137, 24];
+    payload.extend(&P3[..20]);
+    assert_eq!(
+        sei_light(&payload),
+        HdrLight::default(),
+        "the message runs past"
+    );
+    let mut short = vec![137, 20];
+    short.extend(&P3[..20]);
+    short.push(0x80);
+    assert_eq!(
+        sei_light(&short),
+        HdrLight::default(),
+        "too short for its syntax"
+    );
+    assert_eq!(sei_light(&[0xFF; 9]), HdrLight::default());
+    assert_eq!(sei_light(&[]), HdrLight::default());
+}
+
+#[test]
+fn reads_av1s_metadata_in_its_own_units() {
+    // R, G, B and white in 0.16 fixed point, then 1,000 cd/m2 in 24.8 and 0.005 in 18.14.
+    let mut mdcv = vec![HDR_MDCV as u8];
+    mdcv.extend(&P3[..16]);
+    mdcv.extend((1000u32 * 256).to_be_bytes());
+    mdcv.extend(82u32.to_be_bytes());
+    mdcv.push(0x80);
+    let light = av1_light(5, &mdcv);
+    let m = light.mastering.unwrap();
+    assert_eq!(m.max_luminance, 10_000_000);
+    assert_eq!(m.min_luminance, 50, "82 / 16384 cd/m2, rounded down");
+    let cll = av1_light(5, &[HDR_CLL as u8, 0x02, 0x58, 0x00, 0xC8, 0x80]);
+    assert_eq!(
+        cll.content,
+        Some(ContentLight {
+            max_cll: 600,
+            max_fall: 200
+        })
+    );
+    assert_eq!(
+        av1_light(6, &mdcv),
+        HdrLight::default(),
+        "not a metadata OBU"
+    );
+    assert_eq!(
+        av1_light(5, &[4, 1, 2]),
+        HdrLight::default(),
+        "another type"
+    );
+    assert_eq!(av1_light(5, &[HDR_CLL as u8, 1]), HdrLight::default());
+}
+
+#[test]
+fn turns_av1s_chromaticities_into_sei_steps() {
+    // BT.2020's red, 0.708 0.292, and D65, 0.3127 0.3290, in AV1's 0.16 fixed point.
+    let fixed = |v: f64| ((v * 65_536.0).round() as u16).to_be_bytes();
+    let mut mdcv = vec![HDR_MDCV as u8];
+    for v in [0.708, 0.292, 0.170, 0.797, 0.131, 0.046, 0.3127, 0.3290] {
+        mdcv.extend(fixed(v));
+    }
+    mdcv.extend((1000u32 * 256).to_be_bytes());
+    mdcv.extend(82u32.to_be_bytes());
+    let m = av1_light(5, &mdcv).mastering.unwrap();
+    assert_eq!(m.primaries[0], [35_400, 14_600]);
+    assert_eq!(m.white, [15_635, 16_450]);
+}

@@ -1,0 +1,169 @@
+//! What a video stream says of its HDR light: SMPTE ST 2086's mastering display and CTA-861.3's
+//! content light level, as H.264's and H.265's SEI messages carry them (payload types 137 and
+//! 144; H.265 annex D.2.28 and D.2.35, H.264 annex D.1.29 and D.1.31) and AV1's metadata OBUs
+//! (`METADATA_TYPE_HDR_MDCV` and `METADATA_TYPE_HDR_CLL`, 5.8.4 and 5.8.5). Luminances are
+//! given here in H.265's units, 0.0001 cd/m2, and chromaticities in its steps of 0.00002,
+//! whichever stream they came from.
+
+use crate::nal::rbsp;
+
+/// The SEI payload types of a mastering display colour volume and a content light level.
+const MASTERING_DISPLAY: u64 = 137;
+const CONTENT_LIGHT: u64 = 144;
+/// AV1's metadata OBU type and its two HDR metadata types.
+const OBU_METADATA: u8 = 5;
+const HDR_CLL: u64 = 1;
+const HDR_MDCV: u64 = 2;
+
+/// A mastering display, as ST 2086 describes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mastering {
+    /// The x and y chromaticities of its three primaries, in steps of 0.00002 (G, B, R in
+    /// SEI messages; R, G, B in AV1's, whose 0.16 fixed point is turned into these steps).
+    pub primaries: [[u16; 2]; 3],
+    /// The x and y chromaticities of its white, in steps of 0.00002 likewise.
+    pub white: [u16; 2],
+    /// Its peak luminance, in 0.0001 cd/m2.
+    pub max_luminance: u64,
+    /// Its black, its minimum luminance, in 0.0001 cd/m2.
+    pub min_luminance: u64,
+}
+
+/// A content light level, as CTA-861.3 describes it, in cd/m2.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContentLight {
+    /// `MaxCLL`: the brightest pixel; 0 where unknown.
+    pub max_cll: u16,
+    /// `MaxFALL`: the brightest frame's average; 0 where unknown.
+    pub max_fall: u16,
+}
+
+/// What one SEI NAL unit or metadata OBU said, where it said anything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct HdrLight {
+    /// The mastering display, if given.
+    pub mastering: Option<Mastering>,
+    /// The content light level, if given.
+    pub content: Option<ContentLight>,
+}
+
+fn u16_at(data: &[u8], at: usize) -> Option<u16> {
+    let bytes = data.get(at..at.checked_add(2)?)?;
+    Some(u16::from_be_bytes([*bytes.first()?, *bytes.get(1)?]))
+}
+
+fn u32_at(data: &[u8], at: usize) -> Option<u32> {
+    let high = u16_at(data, at)?;
+    let low = u16_at(data, at.checked_add(2)?)?;
+    Some(u32::from(high) << 16 | u32::from(low))
+}
+
+/// Primaries, white and the two luminances as both syntaxes lay them out: 16 bits each for six
+/// primary values and two white values, then two 32-bit luminances.
+fn mastering(data: &[u8], scale: impl Fn(u32, u32) -> (u64, u64)) -> Option<Mastering> {
+    let value = |i: usize| u16_at(data, i * 2);
+    let pair = |i: usize| Some([value(i)?, value(i + 1)?]);
+    let (max_luminance, min_luminance) = scale(u32_at(data, 16)?, u32_at(data, 20)?);
+    Some(Mastering {
+        primaries: [pair(0)?, pair(2)?, pair(4)?],
+        white: pair(6)?,
+        max_luminance,
+        min_luminance,
+    })
+}
+
+fn content_light(data: &[u8]) -> Option<ContentLight> {
+    Some(ContentLight {
+        max_cll: u16_at(data, 0)?,
+        max_fall: u16_at(data, 2)?,
+    })
+}
+
+/// The HDR light the SEI messages of an SEI NAL unit's payload (after its header, with its
+/// emulation prevention bytes) give: each message's type and size are runs of 255 then a last
+/// byte, summed (H.264 clause 7.3.2.3.1, H.265 clause 7.3.5). A message cut short, or one of
+/// the two too short for its syntax, is left out; messages after a cut one are not read.
+pub fn sei_light(payload: &[u8]) -> HdrLight {
+    let data = rbsp(payload);
+    let mut rest = data.as_slice();
+    let mut light = HdrLight::default();
+    while let Some(&first) = rest.first() {
+        if first == 0x80 && rest.len() == 1 {
+            break; // the RBSP's trailing bits
+        }
+        let Some((kind, after)) = sei_number(rest) else {
+            break;
+        };
+        let Some((size, after)) = sei_number(after) else {
+            break;
+        };
+        let Some(message) = usize::try_from(size).ok().and_then(|s| after.get(..s)) else {
+            break;
+        };
+        match kind {
+            MASTERING_DISPLAY => {
+                if let Some(m) = mastering(message, |max, min| (max.into(), min.into())) {
+                    light.mastering = Some(m);
+                }
+            }
+            CONTENT_LIGHT => light.content = content_light(message).or(light.content),
+            _ => {}
+        }
+        rest = after.get(message.len()..).unwrap_or(&[]);
+    }
+    light
+}
+
+/// An SEI message's type or size: bytes of 255, each adding 255, then a last byte added. At
+/// most a few thousand bytes of 255 can come before the NAL unit ends, so the sum stays small.
+fn sei_number(data: &[u8]) -> Option<(u64, &[u8])> {
+    let mut value = 0u64;
+    for (i, &byte) in data.iter().enumerate() {
+        value = value.saturating_add(u64::from(byte));
+        if byte != 0xFF {
+            return Some((value, data.get(i + 1..)?));
+        }
+    }
+    None
+}
+
+/// An AV1 chromaticity, in 0.16 fixed point (1/65,536), in SEI messages' steps of 0.00002
+/// (1/50,000), to the nearest.
+fn chromaticity_steps(value: u16) -> u16 {
+    u16::try_from((u32::from(value) * 50_000 + 32_768) / 65_536).unwrap_or(u16::MAX)
+}
+
+/// The HDR light an AV1 OBU gives, if it is a metadata OBU of an HDR type: `payload` is what
+/// follows its header and size. AV1 codes the mastering display's peak in 1/256 cd/m2 and its
+/// black in 1/16384, both turned into 0.0001 cd/m2, rounding down, and its chromaticities in
+/// 0.16 fixed point, turned into steps of 0.00002, to the nearest.
+pub fn av1_light(obu_type: u8, payload: &[u8]) -> HdrLight {
+    let mut light = HdrLight::default();
+    if obu_type != OBU_METADATA {
+        return light;
+    }
+    let Some((kind, data)) = crate::av1::metadata_type(payload) else {
+        return light;
+    };
+    match kind {
+        HDR_CLL => light.content = content_light(data),
+        HDR_MDCV => {
+            light.mastering = mastering(data, |max, min| {
+                (
+                    u64::from(max) * 10_000 / 256,
+                    u64::from(min) * 10_000 / 16_384,
+                )
+            })
+            .map(|m| Mastering {
+                primaries: m.primaries.map(|xy| xy.map(chromaticity_steps)),
+                white: m.white.map(chromaticity_steps),
+                ..m
+            });
+        }
+        _ => {}
+    }
+    light
+}
+
+#[cfg(test)]
+mod tests;

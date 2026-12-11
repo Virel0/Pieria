@@ -1,0 +1,201 @@
+//! `pieria gpu-decode`'s processing on the GPU: `--scale WxH`, `--filter bilinear|bicubic`,
+//! `--depth 8|10`, `--matrix bt709|bt601` and `--tonemap sdr` (or `--tonemap N`, an SDR white of
+//! N cd/m2), and what the stream says of itself that they need: its transfer, matrix, range and
+//! chroma siting from its sequence parameter set or AV1 sequence header, and its HDR light from
+//! SEI messages or AV1 metadata OBUs, read as the units go by.
+
+use pieria_core::Limits;
+use pieria_gpu::decode::Codec;
+use pieria_gpu::picture::{Colour, Filter, Light, Matrix, Process, SDR_WHITE, Siting, Transfer};
+use pieria_headers::{Colour as Described, av1, h264, hdr, hevc};
+
+use crate::Failure;
+
+/// What processing the command was asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Wanted {
+    pub(crate) scale: Option<[u32; 2]>,
+    pub(crate) depth: Option<u8>,
+    pub(crate) filter: Option<Filter>,
+    pub(crate) matrix: Option<Matrix>,
+    /// The SDR white to tone-map to, in cd/m2.
+    pub(crate) tonemap: Option<u32>,
+}
+
+impl Wanted {
+    /// Whether anything was asked for.
+    pub(crate) fn any(&self) -> bool {
+        *self != Self::default()
+    }
+
+    /// Takes `flag` and its `value` if it is one of these: `Some(true)` when taken,
+    /// `Some(false)` when it isn't one of these, `None` when the value isn't understood.
+    pub(crate) fn take(&mut self, flag: &str, value: &str) -> Option<bool> {
+        match flag {
+            "--scale" => {
+                let (w, h) = value.split_once('x')?;
+                let size = [w.parse().ok()?, h.parse().ok()?];
+                self.scale = Some(size).filter(|s| s.iter().all(|&v| v > 0));
+                self.scale?;
+            }
+            "--depth" => self.depth = Some(value.parse().ok().filter(|d| matches!(d, 8 | 10))?),
+            "--filter" => {
+                self.filter = Some(match value {
+                    "bilinear" => Filter::Bilinear,
+                    "bicubic" => Filter::Bicubic,
+                    _ => return None,
+                });
+            }
+            "--matrix" => {
+                self.matrix = Some(match value {
+                    "bt709" => Matrix::Bt709,
+                    "bt601" => Matrix::Bt601,
+                    _ => return None,
+                });
+            }
+            "--tonemap" => {
+                let white = match value {
+                    "sdr" => SDR_WHITE as u32,
+                    n => n.parse().ok().filter(|n| (1..=10_000).contains(n))?,
+                };
+                self.tonemap = Some(white);
+            }
+            _ => return Some(false),
+        }
+        Some(true)
+    }
+}
+
+/// What the stream has said of itself so far.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub(crate) struct Stream {
+    /// Whether a sequence parameter set or sequence header has come.
+    pub(crate) sequence: bool,
+    pub(crate) colour: Option<Described>,
+    /// H.273's chroma sample location type, 0 where not given.
+    pub(crate) siting: u8,
+    pub(crate) height: u32,
+    pub(crate) light: Light,
+}
+
+impl Stream {
+    /// Takes in what `unit` says, if it is a sequence parameter set or header, an SEI message
+    /// or metadata OBU; units that don't read are passed over, as the decoder says what's
+    /// wrong with them.
+    pub(crate) fn see(&mut self, codec: Codec, unit: &[u8], limits: &Limits) {
+        match codec {
+            Codec::H264 => match unit.first().map(|h| h & 0x1F) {
+                Some(7) => {
+                    if let Ok(sps) = h264::parse_sequence(unit, limits) {
+                        let vui = sps.vui.clone().unwrap_or_default();
+                        let siting = vui.chroma_sample_loc.map_or(0, |(top, _)| top);
+                        let (_, height) = sps.cropped_size();
+                        self.sequence(vui.colour, u8::try_from(siting).unwrap_or(0), height);
+                    }
+                }
+                Some(6) => self.light(hdr::sei_light(unit.get(1..).unwrap_or(&[]))),
+                _ => {}
+            },
+            Codec::H265 => match unit.first().map(|h| (h >> 1) & 0x3F) {
+                Some(33) => {
+                    if let Ok(sps) = hevc::parse_sequence(unit, limits) {
+                        let vui = sps.vui.clone().unwrap_or_default();
+                        let siting = vui.chroma_sample_loc.map_or(0, |(top, _)| top);
+                        let (_, height) = sps.cropped_size();
+                        self.sequence(vui.colour(), siting, height);
+                    }
+                }
+                Some(39) => self.light(hdr::sei_light(unit.get(2..).unwrap_or(&[]))),
+                _ => {}
+            },
+            Codec::Av1 => self.see_av1(unit),
+        }
+    }
+
+    fn see_av1(&mut self, unit: &[u8]) {
+        let Ok(obus) = av1::obus(unit) else { return };
+        for obu in obus {
+            if obu.obu_type == 1 {
+                if let Ok(s) = av1::parse_sequence_header(obu.payload) {
+                    // AV1's chroma sample position: 1 vertical is type 0, 2 colocated type 2.
+                    let siting = if s.chroma_sample_position == 2 { 2 } else { 0 };
+                    self.sequence(Some(s.colour), siting, s.height);
+                }
+            } else {
+                self.light(hdr::av1_light(obu.obu_type, obu.payload));
+            }
+        }
+    }
+
+    fn sequence(&mut self, colour: Option<Described>, siting: u8, height: u32) {
+        self.sequence = true;
+        self.colour = colour;
+        self.siting = siting;
+        self.height = height;
+    }
+
+    fn light(&mut self, light: hdr::HdrLight) {
+        let cd = |v: u64| v as f64 / 10_000.0;
+        if let Some(m) = light.mastering {
+            self.light.mastering_peak = Some(cd(m.max_luminance));
+            self.light.mastering_black = Some(cd(m.min_luminance));
+        }
+        if let Some(c) = light.content.filter(|c| c.max_cll > 0) {
+            self.light.max_cll = Some(f64::from(c.max_cll));
+        }
+    }
+
+    /// The processing `wanted` comes to for this stream, once its sequence has come; refused
+    /// with exit status 4 where tone mapping is asked of a stream that isn't PQ or HLG.
+    pub(crate) fn process(&self, wanted: &Wanted) -> Result<Option<Process>, Failure> {
+        if !wanted.any() || !self.sequence {
+            return Ok(None);
+        }
+        let full_range = self.colour.is_some_and(|c| c.full_range);
+        let siting = Siting::from_type(self.siting).unwrap_or_default();
+        let mut process = Process {
+            size: wanted.scale,
+            bit_depth: wanted.depth,
+            filter: wanted.filter.unwrap_or_default(),
+            colour: Colour::Keep,
+            input_siting: siting,
+            input_full_range: full_range,
+            output_siting: siting,
+            output_full_range: full_range,
+        };
+        if let Some(white) = wanted.tonemap {
+            let code = self.colour.map_or(2, |c| c.transfer);
+            let transfer = Transfer::from_h273(code).ok_or_else(|| {
+                Failure::new(
+                    4,
+                    format!("--tonemap needs a PQ or HLG stream; its transfer is {code}"),
+                )
+            })?;
+            process.colour = Colour::ToneMap {
+                transfer,
+                light: self.light,
+                target: f64::from(white),
+            };
+            process.output_siting = Siting::Left;
+            process.output_full_range = false;
+        } else if let Some(to) = wanted.matrix {
+            process.colour = Colour::Matrix {
+                from: self.matrix(),
+                to,
+            };
+        }
+        Ok(Some(process))
+    }
+
+    /// The stream's matrix: as it says, else BT.601 for pictures up to 576 rows and BT.709 for
+    /// taller ones, as SD and HD video are made.
+    fn matrix(&self) -> Matrix {
+        self.colour
+            .and_then(|c| Matrix::from_h273(c.matrix))
+            .unwrap_or(if self.height <= 576 {
+                Matrix::Bt601
+            } else {
+                Matrix::Bt709
+            })
+    }
+}

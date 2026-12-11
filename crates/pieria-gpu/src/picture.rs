@@ -10,6 +10,10 @@ use pieria_core::Limits;
 
 use crate::decode::DecodeError;
 
+mod colour;
+
+pub use colour::{ASSUMED_PEAK, Colour, Light, Matrix, SDR_WHITE, Transfer};
+
 /// The largest width or height a picture may have, in samples: H.265's and AV1's largest
 /// frames fit, and every count the shader works out stays far inside 32 bits.
 pub const MAX_SIDE: u32 = 16_384;
@@ -99,7 +103,7 @@ pub struct Layout {
 
 /// What to turn pictures into: the pictures that come in, and those to put out, at any size
 /// down to an eighth of the input's along each axis ([`MAX_SHRINK`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Settings {
     /// The pictures given.
     pub input: Layout,
@@ -107,10 +111,57 @@ pub struct Settings {
     pub output: Layout,
     /// The filter for a change of size or chroma siting.
     pub filter: Filter,
+    /// What happens to colours.
+    pub colour: Colour,
+}
+
+/// What a GPU decoder does to each picture before handing it on, whatever the stream's size and
+/// depth turn out to be ([`Process::settings`]). The stream's chroma siting and range are the
+/// caller's to give, from its parameter sets.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Process {
+    /// The size to put pictures out at; `None` keeps each picture's.
+    pub size: Option<[u32; 2]>,
+    /// The bit depth to put pictures out at, 8 or 10; `None` keeps the stream's.
+    pub bit_depth: Option<u8>,
+    /// The filter for a change of size or chroma siting.
+    pub filter: Filter,
+    /// What happens to colours.
+    pub colour: Colour,
+    /// Where the stream's chroma samples sit.
+    pub input_siting: Siting,
+    /// Whether the stream's samples use the full range.
+    pub input_full_range: bool,
+    /// Where the output's chroma samples sit.
+    pub output_siting: Siting,
+    /// Whether the output's samples use the full range.
+    pub output_full_range: bool,
+}
+
+impl Process {
+    /// The settings for pictures of `size` (after cropping) at `bit_depth` bits.
+    pub fn settings(&self, size: [u32; 2], bit_depth: u8) -> Settings {
+        Settings {
+            input: Layout {
+                size,
+                bit_depth,
+                full_range: self.input_full_range,
+                siting: self.input_siting,
+            },
+            output: Layout {
+                size: self.size.unwrap_or(size),
+                bit_depth: self.bit_depth.unwrap_or(bit_depth),
+                full_range: self.output_full_range,
+                siting: self.output_siting,
+            },
+            filter: self.filter,
+            colour: self.colour,
+        }
+    }
 }
 
 /// The shader's work for one [`Settings`], checked.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Plan {
     pub(crate) input: Layout,
     pub(crate) output: Layout,
@@ -177,9 +228,16 @@ impl Settings {
                 "pictures may shrink at most {MAX_SHRINK} times along each axis"
             )));
         }
+        if let Colour::ToneMap { target, .. } = self.colour
+            && !(1.0..=10_000.0).contains(&target)
+        {
+            return Err(DecodeError::Unsupported(format!(
+                "an SDR white of {target} cd/m2, outside 1 to 10,000"
+            )));
+        }
         limits.allocation(self.input.frame_bytes(), 0)?;
         limits.allocation(self.output.frame_bytes(), 0)?;
-        let constants = vec![
+        let mut constants = vec![
             u32::from(self.input.full_range),
             u32::from(self.output.full_range),
             match self.filter {
@@ -187,6 +245,7 @@ impl Settings {
                 Filter::Bicubic => 1,
             },
         ];
+        constants.extend(colour::constants(&self.colour));
         let [iw, ih] = self.input.size;
         let [ow, oh] = self.output.size;
         let sizes = [iw, ih, ow, oh].into_iter().flat_map(u32::to_ne_bytes);

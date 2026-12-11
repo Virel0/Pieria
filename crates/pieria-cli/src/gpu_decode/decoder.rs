@@ -2,12 +2,14 @@
 
 use std::time::Duration;
 
-use pieria_gpu::decode::{Format, Stats};
+use pieria_core::Limits;
+use pieria_gpu::decode::{Codec, DecodeError, Format, Stats};
+use pieria_gpu::picture::Process;
 use pieria_gpu::{Av1Decoder, H264Decoder, HevcDecoder};
 use pieria_nvenc::nvdec::Av1Decoder as NvdecAv1Decoder;
 
 use super::run::{Backend, Stopped};
-use super::{Sink, failure, nvdec, vaapi};
+use super::{Sink, failure, nvdec, process, vaapi};
 
 /// A decoder of any codec, each a few kilobytes of state.
 pub(crate) enum Decoder<'a> {
@@ -76,5 +78,64 @@ impl Decoder<'_> {
     }
     pub(crate) fn device_name(&self) -> Option<&str> {
         either!(self, d => d.device_name())
+    }
+    /// Has Vulkan Video's decoders process each picture as `p` says; the others refuse.
+    fn set_process(&mut self, p: Process) -> Result<(), DecodeError> {
+        match self {
+            Self::H264(d) => d.set_process(Some(p)),
+            Self::H265(d) => d.set_process(Some(p)),
+            Self::Av1(d) => d.set_process(Some(p)),
+            Self::VaH264(_) | Self::VaH265(_) | Self::Nvdec(_) => Err(DecodeError::Unsupported(
+                "only Vulkan Video's decoders process pictures".to_owned(),
+            )),
+        }
+    }
+    /// The GPU's time in the picture shader so far, where pictures are processed.
+    pub(crate) fn shader_time(&self) -> Option<Duration> {
+        match self {
+            Self::H264(d) => d.shader_time(),
+            Self::H265(d) => d.shader_time(),
+            Self::Av1(d) => d.shader_time(),
+            Self::VaH264(_) | Self::VaH265(_) | Self::Nvdec(_) => None,
+        }
+    }
+}
+
+/// A decoder that takes in what each unit says of the stream before decoding it and, with
+/// processing wanted, has its pictures processed as that comes to.
+pub(crate) struct Following<'d, 'g> {
+    decoder: &'d mut Decoder<'g>,
+    wanted: &'d process::Wanted,
+    codec: Codec,
+    stream: process::Stream,
+}
+
+impl<'d, 'g> Following<'d, 'g> {
+    pub(crate) fn new(
+        decoder: &'d mut Decoder<'g>,
+        wanted: &'d process::Wanted,
+        codec: Codec,
+    ) -> Self {
+        Self {
+            decoder,
+            wanted,
+            codec,
+            stream: process::Stream::default(),
+        }
+    }
+}
+
+impl Backend for Following<'_, '_> {
+    fn push(&mut self, unit: &[u8], sink: &mut Sink<'_>) -> Result<(), Stopped> {
+        if self.wanted.any() {
+            self.stream.see(self.codec, unit, &Limits::default());
+            if let Some(p) = self.stream.process(self.wanted)? {
+                self.decoder.set_process(p).map_err(failure)?;
+            }
+        }
+        self.decoder.push(unit, sink)
+    }
+    fn finish(&mut self, sink: &mut Sink<'_>) -> Result<(), Stopped> {
+        self.decoder.finish(sink)
     }
 }

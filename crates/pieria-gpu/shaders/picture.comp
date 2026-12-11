@@ -1,5 +1,6 @@
 #version 450
-// Turns one 4:2:0 picture into another on the GPU: another size, bit depth or range. A picture
+// Turns one 4:2:0 picture into another on the GPU: another size, bit depth, range, matrix, or
+// HDR to SDR with BT.2390's tone mapping. A picture
 // is two planes: luma, and Cb and Cr interleaved at half the width and height (rounded up), as
 // NV12 and P010 hold them. Each invocation writes a 2x2 block of output luma samples and the
 // chroma pair that goes with it.
@@ -46,10 +47,42 @@ layout(constant_id = 0) const bool IN_FULL = false;
 layout(constant_id = 1) const bool OUT_FULL = false;
 // The resampling filter: 0 bilinear (a triangle of radius 1), 1 bicubic (Catmull-Rom, radius 2).
 layout(constant_id = 2) const uint FILTER = 0u;
+// What happens to colours: 0 nothing; 1 a change of matrix, R'G'B' kept; 2 PQ and 3 HLG
+// (BT.2100, BT.2020 primaries) tone-mapped to SDR (BT.709 primaries, BT.1886's gamma).
+layout(constant_id = 3) const uint COLOUR = 0u;
+// The input's and output's matrix coefficients KR and KB (BT.601, BT.709 or BT.2020).
+layout(constant_id = 4) const float IN_KR = 0.2126;
+layout(constant_id = 5) const float IN_KB = 0.0722;
+layout(constant_id = 6) const float OUT_KR = 0.2126;
+layout(constant_id = 7) const float OUT_KB = 0.0722;
+// Linear BT.2020 RGB to linear BT.709 RGB, row by row.
+layout(constant_id = 8) const float G00 = 1.0;
+layout(constant_id = 9) const float G01 = 0.0;
+layout(constant_id = 10) const float G02 = 0.0;
+layout(constant_id = 11) const float G10 = 0.0;
+layout(constant_id = 12) const float G11 = 1.0;
+layout(constant_id = 13) const float G12 = 0.0;
+layout(constant_id = 14) const float G20 = 0.0;
+layout(constant_id = 15) const float G21 = 0.0;
+layout(constant_id = 16) const float G22 = 1.0;
+// BT.2390's EETF (Report BT.2390-8, 5.4.1): the mastering display's black and white as PQ
+// values, minLum and maxLum (the target display's, normalised to the mastering display's), and
+// the knee's start KS.
+layout(constant_id = 17) const float PQ_BLACK = 0.0;
+layout(constant_id = 18) const float PQ_WHITE = 0.7518;
+layout(constant_id = 19) const float MIN_LUM = 0.0;
+layout(constant_id = 20) const float MAX_LUM = 1.0;
+layout(constant_id = 21) const float KNEE = 1.0;
+// The SDR display's white, in cd/m2, which SDR's full signal stands for.
+layout(constant_id = 22) const float TARGET = 100.0;
+// HLG's OOTF (BT.2100 table 5): the display's nominal peak in cd/m2 and the system gamma.
+layout(constant_id = 23) const float HLG_PEAK = 1000.0;
+layout(constant_id = 24) const float HLG_GAMMA = 1.2;
 
-// The most taps along one axis: a radius of 2 stretched 8 times when shrinking 8 times (the
-// most Pieria allows), both ends left out as their weight is 0, plus the middle.
-const int MAX_TAPS = 33;
+// The most taps along one axis: a radius of 2 stretched 16 times (luma read at the output's
+// chroma samples, when shrinking 8 times, the most Pieria allows), both ends left out as their
+// weight is 0, plus the middle.
+const int MAX_TAPS = 65;
 
 // Code values as BT.709 and BT.2100 quantise them, for n bits: narrow-range luma from 16 to
 // 235 and chroma from 16 to 240 around 128, each times 2^(n-8); full-range luma from 0 to
@@ -162,6 +195,109 @@ vec2 chroma_at(vec2 q, vec2 s) {
     return sum / total;
 }
 
+
+// Y'CbCr (E'Y, E'Cb, E'Cr) as R'G'B' with the matrix coefficients kr and kb.
+vec3 to_rgb(float y, vec2 c, float kr, float kb) {
+    float r = y + 2.0 * (1.0 - kr) * c.y;
+    float b = y + 2.0 * (1.0 - kb) * c.x;
+    float g = (y - kr * r - kb * b) / (1.0 - kr - kb);
+    return vec3(r, g, b);
+}
+
+// R'G'B' as Y'CbCr with the matrix coefficients kr and kb.
+vec3 to_ycc(vec3 rgb, float kr, float kb) {
+    float y = kr * rgb.r + (1.0 - kr - kb) * rgb.g + kb * rgb.b;
+    return vec3(y, (rgb.b - y) / (2.0 * (1.0 - kb)), (rgb.r - y) / (2.0 * (1.0 - kr)));
+}
+
+// ST 2084's constants, as BT.2100 table 4 gives them.
+const float M1 = 2610.0 / 16384.0;
+const float M2 = 2523.0 / 4096.0 * 128.0;
+const float C1 = 3424.0 / 4096.0;
+const float C2 = 2413.0 / 4096.0 * 32.0;
+const float C3 = 2392.0 / 4096.0 * 32.0;
+
+// PQ's EOTF: a PQ value from 0 to 1 as light, 1 being 10,000 cd/m2.
+float pq_eotf(float e) {
+    float p = pow(clamp(e, 0.0, 1.0), 1.0 / M2);
+    return pow(max(p - C1, 0.0) / (C2 - C3 * p), 1.0 / M1);
+}
+
+// PQ's inverse EOTF: light, 1 being 10,000 cd/m2, as a PQ value.
+float pq_inverse(float y) {
+    float p = pow(clamp(y, 0.0, 1.0), M1);
+    return pow((C1 + C2 * p) / (1.0 + C3 * p), M2);
+}
+
+// HLG's inverse OETF (BT.2100 table 5): an HLG value as scene light from 0 to 1.
+float hlg_scene(float e) {
+    const float a = 0.17883277;
+    const float b = 1.0 - 4.0 * a;
+    const float c = 0.5 - a * log(4.0 * a);
+    e = clamp(e, 0.0, 1.0);
+    return e <= 0.5 ? e * e / 3.0 : (exp((e - c) / a) + b) / 12.0;
+}
+
+// BT.2390's EETF on a PQ value: normalised to the mastering display, the knee's Hermite spline
+// above KS, the black lift b (1 - E2)^4, and back.
+float eetf(float e) {
+    float e1 = clamp((e - PQ_BLACK) / (PQ_WHITE - PQ_BLACK), 0.0, 1.0);
+    float e2 = e1;
+    if (e1 >= KNEE && KNEE < 1.0) {
+        float t = (e1 - KNEE) / (1.0 - KNEE);
+        float t2 = t * t;
+        float t3 = t2 * t;
+        e2 = (2.0 * t3 - 3.0 * t2 + 1.0) * KNEE + (t3 - 2.0 * t2 + t) * (1.0 - KNEE)
+            + (-2.0 * t3 + 3.0 * t2) * MAX_LUM;
+    }
+    float e3 = e2 + MIN_LUM * pow(1.0 - e2, 4.0);
+    return e3 * (PQ_WHITE - PQ_BLACK) + PQ_BLACK;
+}
+
+// HDR R'G'B' as linear BT.709 RGB for the SDR display, 1 its white: display light (HLG's
+// through its OOTF), BT.2390's EETF on the luminance with R, G and B scaled alike (the
+// report's YRGB option), BT.2020's primaries turned into BT.709's, and colours past the
+// display's gamut or white brought in towards the grey of their luminance.
+vec3 tone_map(vec3 rgb) {
+    vec3 light;
+    if (COLOUR == 2u) {
+        light = vec3(pq_eotf(rgb.r), pq_eotf(rgb.g), pq_eotf(rgb.b));
+    } else {
+        vec3 scene = vec3(hlg_scene(rgb.r), hlg_scene(rgb.g), hlg_scene(rgb.b));
+        float ys = dot(scene, vec3(0.2627, 0.6780, 0.0593));
+        float gain = ys > 0.0 ? pow(ys, HLG_GAMMA - 1.0) : 0.0;
+        light = scene * gain * (HLG_PEAK / 10000.0);
+    }
+    float y1 = dot(light, vec3(0.2627, 0.6780, 0.0593));
+    if (y1 > 0.0) {
+        light *= pq_eotf(eetf(pq_inverse(y1))) / y1;
+    }
+    vec3 sdr = vec3(dot(vec3(G00, G01, G02), light), dot(vec3(G10, G11, G12), light),
+                    dot(vec3(G20, G21, G22), light)) * (10000.0 / TARGET);
+    // The luminance the primaries' change keeps, taken before it, where no component is
+    // negative: after it, a dark colour far outside BT.709 has components that cancel.
+    float y = clamp(dot(light, vec3(0.2627, 0.6780, 0.0593)) * (10000.0 / TARGET), 0.0, 1.0);
+    float keep = 1.0;
+    for (int i = 0; i < 3; i++) {
+        if (sdr[i] > 1.0) {
+            keep = min(keep, (1.0 - y) / (sdr[i] - y));
+        } else if (sdr[i] < 0.0) {
+            keep = min(keep, y / (y - sdr[i]));
+        }
+    }
+    return clamp(y + keep * (sdr - y), 0.0, 1.0);
+}
+
+// Input Y'CbCr as output Y'CbCr, as COLOUR says.
+vec3 convert(float y, vec2 c) {
+    vec3 rgb = to_rgb(y, c, IN_KR, IN_KB);
+    if (COLOUR >= 2u) {
+        vec3 linear = tone_map(clamp(rgb, 0.0, 1.0));
+        rgb = pow(linear, vec3(1.0 / 2.4));
+    }
+    return to_ycc(rgb, OUT_KR, OUT_KB);
+}
+
 void main() {
     uvec2 block = gl_GlobalInvocationID.xy;
     uvec2 chroma_size = (sizes.dst + 1u) / 2u;
@@ -172,12 +308,20 @@ void main() {
     // shrinking, so every source sample counts, not at all when enlarging.
     vec2 ratio = vec2(sizes.src) / vec2(sizes.dst);
     vec2 stretch = max(ratio, vec2(1.0));
+    // With colours converted, luma needs chroma at its own place (the input's chroma samples
+    // are half as far apart), and chroma needs luma at chroma's bandwidth (the output's chroma
+    // samples are twice as far apart as its luma samples).
+    vec2 chroma_stretch = max(ratio * 0.5, vec2(1.0));
     for (uint dy = 0u; dy < 2u; dy++) {
         for (uint dx = 0u; dx < 2u; dx++) {
             uvec2 o = block * 2u + uvec2(dx, dy);
             if (all(lessThan(o, sizes.dst))) {
                 vec2 p = (vec2(o) + 0.5) * ratio - 0.5;
-                imageStore(dst_luma, ivec2(o), uvec4(luma_out(luma_at(p, stretch))));
+                float y = luma_at(p, stretch);
+                if (COLOUR != 0u) {
+                    y = convert(y, chroma_at((p - sizes.src_siting) / 2.0, chroma_stretch)).x;
+                }
+                imageStore(dst_luma, ivec2(o), uvec4(luma_out(y)));
             }
         }
     }
@@ -185,5 +329,8 @@ void main() {
     vec2 at = (vec2(block * 2u) + sizes.dst_siting + 0.5) * ratio - 0.5;
     vec2 q = (at - sizes.src_siting) / 2.0;
     vec2 c = chroma_at(q, stretch);
+    if (COLOUR != 0u) {
+        c = convert(luma_at(at, max(ratio * 2.0, vec2(1.0))), c).yz;
+    }
     imageStore(dst_chroma, ivec2(block), uvec4(chroma_out(c), 0u, 0u));
 }

@@ -27,6 +27,14 @@
 //! before any frame is written, or stops partway because the driver failed: the stream is
 //! decoded again from its start and the frames already written are passed over, counted in
 //! `redecoded_frames` ([`run`]).
+//!
+//! `--scale`, `--filter`, `--depth`, `--matrix` and `--tonemap` put each picture through
+//! Pieria's picture shader on the GPU before it's copied out ([`process`]): a new size, a
+//! resampling filter (bicubic unless asked), an output bit depth, a change of Y'CbCr matrix,
+//! or HDR (PQ or HLG) tone-mapped to SDR BT.709 for an SDR white of 203 cd/m2 (`sdr`) or N.
+//! The summary then gives the output's size and the GPU's time in the shader. Only Vulkan
+//! Video's decoders process pictures so far: with any of these, `auto` means `vulkan`, so
+//! neither VA-API nor NVDEC is chosen or takes over, and `--api vaapi` or `nvdec` is refused.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -44,7 +52,9 @@ use crate::{Failure, USAGE, open, print_json};
 mod av1;
 mod decoder;
 mod nvdec;
+mod process;
 mod run;
+mod summary;
 mod vaapi;
 mod y4m;
 
@@ -63,6 +73,8 @@ pub(crate) struct Options {
     pub(crate) output: OsString,
     pub(crate) device: Option<usize>,
     pub(crate) api: Api,
+    /// What to do to the pictures on the GPU before they're written.
+    pub(crate) wanted: process::Wanted,
 }
 
 /// The summary printed when the decode is done.
@@ -80,6 +92,10 @@ pub(crate) struct Summary {
     pub(crate) coded_height: u32,
     pub(crate) interlaced: bool,
     pub(crate) bit_depth: u8,
+    /// The pictures written: their size after processing on the GPU, if asked for.
+    pub(crate) output_width: u32,
+    pub(crate) output_height: u32,
+    /// The pixel format written, at the output's depth.
     pub(crate) pixel_format: &'static str,
     pub(crate) frames: u64,
     /// Frames decoded again, not written again, where NVDEC took the stream over from Vulkan
@@ -101,6 +117,11 @@ pub(crate) struct Summary {
     pub(crate) decode_seconds: f64,
     /// Frames for each second of `decode_seconds`.
     pub(crate) pictures_per_second: f64,
+    /// With processing asked for, the GPU's time in the picture shader, from timestamps around
+    /// it, where the queue writes them; null otherwise.
+    pub(crate) shader_seconds: Option<f64>,
+    /// Frames for each second of `shader_seconds`.
+    pub(crate) shader_pictures_per_second: Option<f64>,
 }
 
 /// Runs the command on its arguments (those after `gpu-decode`).
@@ -118,20 +139,30 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
     let mut output = None;
     let mut device = None;
     let mut api = Api::Auto;
+    let mut wanted = process::Wanted::default();
     for pair in flags.chunks(2) {
         let [flag, value] = pair else { return None };
         match flag.to_str()? {
             "-o" => output = Some(value.clone()),
             "--device" => device = Some(value.to_str()?.parse().ok()?),
             "--api" => api = Api::named(value.to_str()?)?,
-            _ => return None,
+            other => {
+                if !wanted.take(other, value.to_str()?)? {
+                    return None;
+                }
+            }
         }
+    }
+    // Only Vulkan Video's decoders process pictures.
+    if wanted.any() && matches!(api, Api::Vaapi | Api::Nvdec) {
+        return None;
     }
     Some(Options {
         input: input.clone(),
         output: output?,
         device,
         api,
+        wanted,
     })
 }
 
@@ -310,12 +341,13 @@ fn open_input(name: &OsString, limits: &Limits) -> Result<Opened, Failure> {
 
 /// Decodes the input as the options say: through the interface `--api` names, or as Pieria
 /// chooses, through VA-API or Vulkan Video, with NVDEC taking AV1 over where Vulkan Video can't
-/// decode it or stops partway ([`run`]).
+/// decode it or stops partway ([`run`]). With processing asked for, only Vulkan Video.
 fn decode(options: &Options) -> Result<Summary, Failure> {
     let started = Instant::now();
     let mut output = Output::create(Path::new(&options.output))?;
-    let (done, redecoded) = match attempt(options, options.api, options.device, &mut output, 0) {
-        Err(stopped) if options.api == Api::Auto && stopped.nvdec_takes_over(output.written) => {
+    let api = first_api(options);
+    let (done, redecoded) = match attempt(options, api, options.device, &mut output, 0) {
+        Err(stopped) if api == Api::Auto && stopped.nvdec_takes_over(output.written) => {
             // `--device` numbers Vulkan's devices; NVDEC takes the first CUDA device.
             let skip = output.written;
             let done =
@@ -325,11 +357,27 @@ fn decode(options: &Options) -> Result<Summary, Failure> {
         other => (other.map_err(|s| s.failure)?, 0),
     };
     output.flush()?;
-    Ok(summary(&done, &output, redecoded, started))
+    Ok(summary::summary(
+        &done,
+        &options.wanted,
+        &output,
+        redecoded,
+        started,
+    ))
+}
+
+/// The interface to decode through first: as `--api` says, but Vulkan Video for `auto` where
+/// pictures are processed, as only its decoders process them.
+fn first_api(options: &Options) -> Api {
+    match options.api {
+        Api::Auto if options.wanted.any() => Api::Vulkan,
+        api => api,
+    }
 }
 
 /// What one decoder did: the stream's format and what it held, its device, the frames it put
-/// out (those passed over included), and its setup and decoding time.
+/// out (those passed over included), its setup and decoding time, and its time in the picture
+/// shader.
 struct Attempt {
     api: &'static str,
     format: Format,
@@ -338,6 +386,7 @@ struct Attempt {
     produced: u64,
     setup: Duration,
     decode: f64,
+    shader: Option<f64>,
 }
 
 /// Decodes the input through `api` on `device` into `output`, passing over the first `skip`
@@ -362,7 +411,8 @@ fn attempt(
         unit
     };
     let mut sink = |frame: &Frame<'_>| output.write(frame);
-    let produced = run::feed(&mut decoder, first, &mut next, skip, &mut sink)?;
+    let mut following = decoder::Following::new(&mut decoder, &options.wanted, codec);
+    let produced = run::feed(&mut following, first, &mut next, skip, &mut sink)?;
     let spent = decoding.elapsed();
     let format = decoder
         .format()
@@ -381,52 +431,8 @@ fn attempt(
         produced,
         setup,
         decode,
+        shader: decoder.shader_time().map(|t| t.as_secs_f64()),
     })
-}
-
-/// The summary of a decode finished by `done`, after `redecoded` frames were decoded again.
-fn summary(done: &Attempt, output: &Output, redecoded: u64, started: Instant) -> Summary {
-    let (format, stats) = (done.format, done.stats);
-    let [_, _, width, height] = format.crop;
-    Summary {
-        api: done.api,
-        device: done.device.clone(),
-        codec: match format.codec {
-            Codec::H264 => "h264",
-            Codec::H265 => "hevc",
-            Codec::Av1 => "av1",
-        },
-        profile_idc: format.profile_idc,
-        level_idc: format.level_idc,
-        width,
-        height,
-        coded_width: format.coded_extent[0],
-        coded_height: format.coded_extent[1],
-        interlaced: format.interlaced,
-        bit_depth: format.bit_depth,
-        pixel_format: match (output.is_y4m(), format.bit_depth > 8) {
-            (false, false) => "nv12",
-            (false, true) => "p010",
-            (true, false) => "yuv420p",
-            (true, true) => "yuv420p10le",
-        },
-        frames: output.written,
-        redecoded_frames: redecoded,
-        skipped_slices: stats.skipped_slices,
-        redundant_slices: stats.redundant_slices,
-        dropped_pictures: stats.dropped_pictures,
-        skipped_pictures: stats.skipped_pictures,
-        missing_references: stats.missing_references,
-        grain_left_out: stats.grain_left_out,
-        wall_seconds: started.elapsed().as_secs_f64(),
-        setup_seconds: done.setup.as_secs_f64(),
-        decode_seconds: done.decode,
-        pictures_per_second: if done.decode > 0.0 {
-            done.produced as f64 / done.decode
-        } else {
-            0.0
-        },
-    }
 }
 
 /// The exit status and message when Vulkan can't be opened.

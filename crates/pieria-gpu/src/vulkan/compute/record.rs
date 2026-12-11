@@ -18,6 +18,16 @@ pub(crate) struct Timestamps {
     pub(crate) first: u32,
 }
 
+/// A decoded picture to copy in: one layer of an NV12 or P010 image, in `layout`, cropped
+/// from `offset` (even, as the decoders' crops are) to the plan's input size.
+#[derive(Clone, Copy)]
+pub(crate) struct Source {
+    pub(crate) image: vk::Image,
+    pub(crate) layer: u32,
+    pub(crate) layout: vk::ImageLayout,
+    pub(crate) offset: [u32; 2],
+}
+
 /// The copies between a picture in a buffer (its luma plane at 0, its chroma plane at
 /// [`chroma_offset`]) and the planes `planes`.
 fn buffer_copies(layout: &Layout, planes: &[Plane]) -> Vec<vk::BufferImageCopy> {
@@ -107,6 +117,111 @@ impl Pipeline {
                     std::slice::from_ref(copy),
                 );
             }
+        }
+    }
+
+    /// The barriers around copying `source` in: the source's layer to TRANSFER_SRC_OPTIMAL and
+    /// the input planes ready for the copy ([`Pipeline::inputs_to_copy`], after the last
+    /// dispatch's reads) before; the source's layer back to its layout after.
+    pub(super) fn picture_barriers(
+        &self,
+        source: &Source,
+    ) -> (
+        Vec<vk::ImageMemoryBarrier2<'static>>,
+        [vk::ImageMemoryBarrier2<'static>; 1],
+    ) {
+        let range = vk::ImageSubresourceRange {
+            base_array_layer: source.layer,
+            ..super::colour_range()
+        };
+        let picture =
+            |from, to, src: (Stage, Access), dst: (Stage, Access)| vk::ImageMemoryBarrier2 {
+                subresource_range: range,
+                ..barrier(source.image, (from, to), src, dst)
+            };
+        let mut before = vec![picture(
+            source.layout,
+            ImageLayout::TRANSFER_SRC_OPTIMAL,
+            (Stage::ALL_COMMANDS, Access::NONE),
+            (Stage::COPY, Access::TRANSFER_READ),
+        )];
+        before.extend(self.inputs_to_copy());
+        let after = [picture(
+            ImageLayout::TRANSFER_SRC_OPTIMAL,
+            source.layout,
+            (Stage::COPY, Access::NONE),
+            (Stage::ALL_COMMANDS, Access::NONE),
+        )];
+        (before, after)
+    }
+
+    /// Records copying a decoded picture's two planes into the input planes. The source image
+    /// must allow transfer reads, be shared with or owned by this queue's family, and hold the
+    /// crop; it is left in its layout.
+    pub(crate) fn record_from_picture(
+        &self,
+        device: &ash::Device,
+        commands: vk::CommandBuffer,
+        source: &Source,
+    ) {
+        let (before, after) = self.picture_barriers(source);
+        let [x, y] = source.offset;
+        let planes = [
+            (vk::ImageAspectFlags::PLANE_0, [x, y]),
+            (vk::ImageAspectFlags::PLANE_1, [x / 2, y / 2]),
+        ];
+        // SAFETY: recording on a compute queue, which copies parts of images. The source layer
+        // is moved to TRANSFER_SRC_OPTIMAL and back, each submission on the queue waiting for the
+        // one before; the input planes from UNDEFINED, their last contents unneeded. Each region
+        // copies one plane of the source (an NV12 or P010 plane, whose formats are R8 or R16
+        // with one or two components, compatible with the input planes' unsigned integer
+        // formats of the same sizes) from the crop's offset, halved for chroma, to a whole input
+        // plane, which lies inside the source as the crop does (the caller's promise).
+        unsafe {
+            device.cmd_pipeline_barrier2(
+                commands,
+                &vk::DependencyInfo::default().image_memory_barriers(&before),
+            );
+            for ((aspect, [ox, oy]), plane) in planes.into_iter().zip(self.inputs()) {
+                let [width, height] = plane.extent;
+                let region = vk::ImageCopy {
+                    src_subresource: vk::ImageSubresourceLayers {
+                        aspect_mask: aspect,
+                        mip_level: 0,
+                        base_array_layer: source.layer,
+                        layer_count: 1,
+                    },
+                    src_offset: vk::Offset3D {
+                        x: i32::try_from(ox).unwrap_or(0),
+                        y: i32::try_from(oy).unwrap_or(0),
+                        z: 0,
+                    },
+                    dst_subresource: vk::ImageSubresourceLayers {
+                        aspect_mask: vk::ImageAspectFlags::COLOR,
+                        mip_level: 0,
+                        base_array_layer: 0,
+                        layer_count: 1,
+                    },
+                    dst_offset: vk::Offset3D::default(),
+                    extent: vk::Extent3D {
+                        width,
+                        height,
+                        depth: 1,
+                    },
+                };
+                device.cmd_copy_image(
+                    commands,
+                    source.image,
+                    ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    plane.image,
+                    ImageLayout::TRANSFER_DST_OPTIMAL,
+                    &[region],
+                );
+            }
+            device.cmd_pipeline_barrier2(
+                commands,
+                &vk::DependencyInfo::default().image_memory_barriers(&after),
+            );
         }
     }
 

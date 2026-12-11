@@ -17,6 +17,7 @@ fn settings(input: Layout, output: Layout) -> Settings {
         input,
         output,
         filter: Filter::Bicubic,
+        colour: Colour::Keep,
     }
 }
 
@@ -26,7 +27,12 @@ fn plans_a_workgroup_for_every_8x8_chroma_samples() {
     let plan = s.plan(&Limits::default()).unwrap();
     // 961x9 chroma samples, so 121x2 groups of 8x8.
     assert_eq!(plan.groups, [121, 2]);
-    assert_eq!(plan.constants, [0, 1, 1]);
+    assert_eq!(
+        plan.constants[..4],
+        [0, 1, 1, 0],
+        "ranges, bicubic, colours kept"
+    );
+    assert_eq!(plan.constants.len(), 25);
     assert_eq!(plan.push.len(), 32);
     assert_eq!(plan.push[..4], 1921u32.to_ne_bytes());
     assert_eq!(
@@ -216,4 +222,181 @@ fn moves_chroma_to_another_siting() {
         &run(&settings(input, output), &pack(&input, &planes)),
     );
     assert_eq!(out[1], [10, 20, 30, 40], "the same siting");
+}
+
+/// A picture of `layout` of one colour, given as code values.
+fn flat(layout: &Layout, [y, cb, cr]: [u16; 3]) -> Vec<u8> {
+    let [w, h] = layout.size;
+    let [cw, ch] = layout.chroma_size();
+    let chroma = (cw * ch) as usize;
+    pack(
+        layout,
+        &[
+            vec![y; (w * h) as usize],
+            vec![cb; chroma],
+            vec![cr; chroma],
+        ],
+    )
+}
+
+/// The one colour of a picture of `layout`, as code values (its first samples).
+fn colour_of(layout: &Layout, bytes: &[u8]) -> [u16; 3] {
+    unpack(layout, bytes).map(|plane| plane[0])
+}
+
+fn tone_map(transfer: Transfer, light: Light) -> Colour {
+    Colour::ToneMap {
+        transfer,
+        light,
+        target: SDR_WHITE,
+    }
+}
+
+#[test]
+fn changes_the_matrix_keeping_greys_and_colours() {
+    let l = layout([4, 4], 8, false);
+    let to_709 = Settings {
+        colour: Colour::Matrix {
+            from: Matrix::Bt601,
+            to: Matrix::Bt709,
+        },
+        ..settings(l, l)
+    };
+    assert_eq!(
+        colour_of(&l, &run(&to_709, &flat(&l, [100, 128, 128]))),
+        [100, 128, 128]
+    );
+    // 75 % red (R'G'B' 0.75, 0, 0) as each matrix codes it: Y' 0.2243, Cb -0.1266, Cr 0.375
+    // with BT.601's, Y' 0.1595, Cb -0.0859, Cr 0.375 with BT.709's.
+    let red_601 = [65, 100, 212];
+    assert_eq!(
+        colour_of(&l, &run(&to_709, &flat(&l, red_601))),
+        [51, 109, 212]
+    );
+    let back = Settings {
+        colour: Colour::Matrix {
+            from: Matrix::Bt709,
+            to: Matrix::Bt601,
+        },
+        ..settings(l, l)
+    };
+    assert_eq!(
+        colour_of(&l, &run(&back, &flat(&l, [51, 109, 212]))),
+        red_601
+    );
+}
+
+#[test]
+fn tone_maps_pq_white_black_and_grey() {
+    let hdr = layout([4, 4], 10, false);
+    let sdr = layout([4, 4], 8, false);
+    let s = Settings {
+        colour: tone_map(Transfer::Pq, Light::default()),
+        ..settings(hdr, sdr)
+    };
+    let pq = |nits: f64| {
+        let e = super::colour::pq_inverse(nits / 10_000.0);
+        (e * 876.0 + 64.0).round() as u16
+    };
+    let grey = |nits| colour_of(&sdr, &run(&s, &flat(&hdr, [pq(nits), 512, 512])));
+    assert_eq!(grey(0.0), [16, 128, 128], "black");
+    assert_eq!(
+        grey(1000.0),
+        [235, 128, 128],
+        "the assumed master's white is SDR white"
+    );
+    assert_eq!(grey(4000.0), [235, 128, 128], "past it clips");
+    // 5 cd/m2 lies below the knee (about 88 cd/m2 here), so stays 5 cd/m2: (5 / 203) ^ (1 / 2.4)
+    // of SDR's range.
+    assert_eq!(
+        grey(5.0)[0],
+        ((5.0 / SDR_WHITE).powf(1.0 / 2.4) * 219.0 + 16.0).round() as u16
+    );
+    let mid = grey(203.0)[0];
+    assert!(
+        (150..235).contains(&mid),
+        "HDR reference white below SDR white: {mid}"
+    );
+    // MaxCLL of 203 cd/m2 makes it the white.
+    let bright = Settings {
+        colour: tone_map(
+            Transfer::Pq,
+            Light {
+                max_cll: Some(203.0),
+                ..Light::default()
+            },
+        ),
+        ..s
+    };
+    let at_cll = run(&bright, &flat(&hdr, [pq(203.0), 512, 512]));
+    assert_eq!(colour_of(&sdr, &at_cll), [235, 128, 128]);
+}
+
+#[test]
+fn tone_maps_hlg_with_its_reference_display() {
+    let hdr = layout([4, 4], 10, false);
+    let sdr = layout([4, 4], 8, false);
+    let s = Settings {
+        colour: tone_map(Transfer::Hlg, Light::default()),
+        ..settings(hdr, sdr)
+    };
+    let grey = |signal: f64| {
+        let code = (signal * 876.0 + 64.0).round() as u16;
+        colour_of(&sdr, &run(&s, &flat(&hdr, [code, 512, 512])))
+    };
+    assert_eq!(grey(0.0), [16, 128, 128]);
+    assert_eq!(
+        grey(1.0),
+        [235, 128, 128],
+        "1,000 cd/m2 is the master's white"
+    );
+    let reference = grey(0.75)[0];
+    assert!((150..235).contains(&reference), "{reference}");
+}
+
+#[test]
+fn brings_colours_past_bt709_into_its_gamut() {
+    let hdr = layout([2, 2], 10, false);
+    let sdr = layout([2, 2], 8, false);
+    let s = Settings {
+        colour: tone_map(Transfer::Pq, Light::default()),
+        ..settings(hdr, sdr)
+    };
+    // BT.2020's green primary at 100 cd/m2 or so: past BT.709's gamut.
+    let green = colour_of(&sdr, &run(&s, &flat(&hdr, [500, 300, 250])));
+    let [y, cb, cr] = green.map(f64::from);
+    let e = [
+        (y - 16.0) / 219.0,
+        (cb - 128.0) / 224.0,
+        (cr - 128.0) / 224.0,
+    ];
+    let r = e[0] + 1.5748 * e[2];
+    let b = e[0] + 1.8556 * e[1];
+    let g = (e[0] - 0.2126 * r - 0.0722 * b) / 0.7152;
+    for v in [r, g, b] {
+        assert!((-0.02..=1.02).contains(&v), "{green:?}: {r} {g} {b}");
+    }
+    assert!(g > r && g > b, "still green: {green:?}");
+}
+
+#[test]
+fn a_mastering_black_past_sdr_white_doesnt_put_out_black() {
+    // An SEI message's mastering display of 200 to 1,000 cd/m2, and blacks at and past SDR
+    // white.
+    let hdr = layout([4, 4], 10, false);
+    let sdr = layout([4, 4], 8, false);
+    for black in [200.0, SDR_WHITE, 250.0] {
+        let light = Light {
+            mastering_peak: Some(1000.0),
+            mastering_black: Some(black),
+            max_cll: None,
+        };
+        let s = Settings {
+            colour: tone_map(Transfer::Pq, light),
+            ..settings(hdr, sdr)
+        };
+        let code = (super::colour::pq_inverse(0.1) * 876.0 + 64.0).round() as u16;
+        let white = colour_of(&sdr, &run(&s, &flat(&hdr, [code, 512, 512])));
+        assert_eq!(white, [235, 128, 128], "black {black}");
+    }
 }

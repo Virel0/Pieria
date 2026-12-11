@@ -64,7 +64,10 @@ pub(crate) struct Pipeline {
 /// Why `device` can't run the picture shader, if it can't: it needs Vulkan 1.3 with
 /// synchronization2, storage images of the extended formats, and the plane formats as storage
 /// images that copy both ways.
-fn unsuitable(vulkan: &Vulkan, device: &PhysicalDevice) -> Option<&'static str> {
+pub(in crate::vulkan) fn unsuitable(
+    vulkan: &Vulkan,
+    device: &PhysicalDevice,
+) -> Option<&'static str> {
     if device.properties.api_version < vk::API_VERSION_1_3 {
         return Some("the device lacks Vulkan 1.3");
     }
@@ -439,7 +442,7 @@ fn barrier(
         .subresource_range(colour_range())
 }
 
-mod record;
+pub(crate) mod record;
 
 #[cfg(test)]
 mod tests;
