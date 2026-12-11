@@ -26,9 +26,11 @@ use crate::nodes::Node;
 use crate::query::{MAX_ENTRYPOINTS, MAX_PROFILES, MAX_VENDOR};
 
 mod decode;
+mod encode;
 mod load;
 
 pub(crate) use decode::{Session, Setup};
+pub(crate) use encode::{EncodeSession, EncodeSetup};
 
 /// The most profiles or entrypoints a driver may say it lists before Pieria refuses to make room
 /// for them: several times what libva names.

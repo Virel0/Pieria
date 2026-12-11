@@ -258,6 +258,7 @@ fn job(
         setup: setup_info(h),
         names: decode.references,
         references,
+        pictures: decode.pictures,
         bitstream,
         tiles,
     })

@@ -1,7 +1,7 @@
-//! `pieria gpu-decode IN -o OUT [--device N] [--api vulkan|vaapi]`: decodes an H.264 or H.265
-//! Annex B byte stream, or an AV1 stream, on a GPU through Vulkan Video or VA-API and writes the
-//! pictures in output order, cropped as the stream says, then prints a summary as one line of
-//! JSON, which names the interface used (`api`).
+//! `pieria gpu-decode IN -o OUT [--device N] [--api auto|vulkan|vaapi|nvdec]`: decodes an H.264
+//! or H.265 Annex B byte stream, or an AV1 stream, on a GPU through Vulkan Video, VA-API or
+//! NVIDIA's NVDEC and writes the pictures in output order, cropped as the stream says, then
+//! prints a summary as one line of JSON, which names the interface that finished (`api`).
 //!
 //! The pictures are raw, one after another: NV12 at 8 bits (each picture's luma plane, then its
 //! Cb and Cr samples interleaved at half size), P010 at 10 bits (the same, each sample in the
@@ -13,31 +13,45 @@
 //! H.265 when the input is named `*.h265`, `*.265`, `*.hevc` or `*.hvc`, H.264 when named
 //! `*.h264`, `*.264`, `*.avc` or `*.jsv`, and otherwise as its first NAL unit says
 //! ([`codec_of`]). AV1 frames are written as decoded, without film grain; the summary counts
-//! those that had some (`grain_left_out`). The device is the first that decodes the stream, unless `--device` names one
-//! (in the order `pieria gpu` lists them: Vulkan's devices, or with `--api vaapi` its render
-//! nodes). Without `--api`, Vulkan Video decodes where a Vulkan device offers the codec by
-//! default, or where `--device` is given, and VA-API elsewhere ([`backend::choose`]). Exit status
-//! 4 means no GPU here decodes the stream: its profile, format or a coding tool isn't one the GPU
-//! path takes, or no device offers it.
+//! those that had some (`grain_left_out`). The device is the first that decodes the stream,
+//! unless `--device` names one (in the order `pieria gpu` lists them: Vulkan's devices, or with
+//! `--api vaapi` its render nodes). Exit status 4 means no GPU here decodes the stream: its
+//! profile, format or a coding tool isn't one the GPU path takes, or no device offers it.
+//!
+//! `--api` chooses the interface ([`nvdec::chosen`], [`vaapi::chosen`]): `vulkan` alone,
+//! `vaapi` alone for H.264 and H.265, or `nvdec` alone for AV1 on the CUDA device `--device`
+//! numbers (0 by default). Without it, or with `auto`, an H.264 or H.265 stream with no
+//! `--device` goes through VA-API where no Vulkan device offers the codec's decoding and a VA-API
+//! driver does, chosen before decoding starts; any other stream goes through Vulkan Video, and
+//! NVDEC (on the first CUDA device) takes an AV1 stream over where Vulkan Video can't decode it,
+//! before any frame is written, or stops partway because the driver failed: the stream is
+//! decoded again from its start and the frames already written are passed over, counted in
+//! `redecoded_frames` ([`run`]).
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use pieria_core::Limits;
-use pieria_gpu::decode::{Codec, DecodeError, Frame};
+use pieria_gpu::decode::{Codec, DecodeError, Format, Frame, Stats};
 use pieria_gpu::encode::EncodeError;
 use serde::Serialize;
 
 use crate::{Failure, USAGE, open, print_json};
 
 mod av1;
-mod backend;
+mod decoder;
+mod nvdec;
+mod run;
+mod vaapi;
 mod y4m;
 
-pub(crate) use backend::Api;
+use decoder::Decoder;
+use run::{Output, Stopped};
+
+pub(crate) use nvdec::Api;
 
 /// How much of the input is read at a time.
 const CHUNK: usize = 1 << 20;
@@ -48,13 +62,13 @@ pub(crate) struct Options {
     pub(crate) input: OsString,
     pub(crate) output: OsString,
     pub(crate) device: Option<usize>,
-    pub(crate) api: Option<Api>,
+    pub(crate) api: Api,
 }
 
 /// The summary printed when the decode is done.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct Summary {
-    /// `vulkan` or `vaapi`.
+    /// `vulkan`, `vaapi` or `nvdec`.
     pub(crate) api: &'static str,
     pub(crate) device: String,
     pub(crate) codec: &'static str,
@@ -68,6 +82,9 @@ pub(crate) struct Summary {
     pub(crate) bit_depth: u8,
     pub(crate) pixel_format: &'static str,
     pub(crate) frames: u64,
+    /// Frames decoded again, not written again, where NVDEC took the stream over from Vulkan
+    /// Video partway.
+    pub(crate) redecoded_frames: u64,
     pub(crate) skipped_slices: u64,
     pub(crate) redundant_slices: u64,
     pub(crate) dropped_pictures: u64,
@@ -100,13 +117,13 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
     };
     let mut output = None;
     let mut device = None;
-    let mut api = None;
+    let mut api = Api::Auto;
     for pair in flags.chunks(2) {
         let [flag, value] = pair else { return None };
         match flag.to_str()? {
             "-o" => output = Some(value.clone()),
             "--device" => device = Some(value.to_str()?.parse().ok()?),
-            "--api" => api = Some(Api::named(value.to_str()?)?),
+            "--api" => api = Api::named(value.to_str()?)?,
             _ => return None,
         }
     }
@@ -262,7 +279,7 @@ impl<R: Read> Input<R> {
 }
 
 /// Where decoded pictures go.
-pub(crate) type Sink<'a> = dyn FnMut(&Frame<'_>) -> io::Result<()> + 'a;
+type Sink<'a> = dyn FnMut(&Frame<'_>) -> io::Result<()> + 'a;
 
 /// Why reading the input failed.
 fn read_failure(e: io::Error) -> Failure {
@@ -291,59 +308,89 @@ fn open_input(name: &OsString, limits: &Limits) -> Result<Opened, Failure> {
     Ok((units, first, codec))
 }
 
-/// Decodes the input as the options say.
+/// Decodes the input as the options say: through the interface `--api` names, or as Pieria
+/// chooses, through VA-API or Vulkan Video, with NVDEC taking AV1 over where Vulkan Video can't
+/// decode it or stops partway ([`run`]).
 fn decode(options: &Options) -> Result<Summary, Failure> {
     let started = Instant::now();
+    let mut output = Output::create(Path::new(&options.output))?;
+    let (done, redecoded) = match attempt(options, options.api, options.device, &mut output, 0) {
+        Err(stopped) if options.api == Api::Auto && stopped.nvdec_takes_over(output.written) => {
+            // `--device` numbers Vulkan's devices; NVDEC takes the first CUDA device.
+            let skip = output.written;
+            let done =
+                attempt(options, Api::Nvdec, None, &mut output, skip).map_err(|s| s.failure)?;
+            (done, skip)
+        }
+        other => (other.map_err(|s| s.failure)?, 0),
+    };
+    output.flush()?;
+    Ok(summary(&done, &output, redecoded, started))
+}
+
+/// What one decoder did: the stream's format and what it held, its device, the frames it put
+/// out (those passed over included), and its setup and decoding time.
+struct Attempt {
+    api: &'static str,
+    format: Format,
+    stats: Stats,
+    device: String,
+    produced: u64,
+    setup: Duration,
+    decode: f64,
+}
+
+/// Decodes the input through `api` on `device` into `output`, passing over the first `skip`
+/// frames.
+fn attempt(
+    options: &Options,
+    api: Api,
+    device: Option<usize>,
+    output: &mut Output,
+    skip: u64,
+) -> Result<Attempt, Stopped> {
     let limits = Limits::default();
     let (mut units, first, codec) = open_input(&options.input, &limits)?;
-    let api = backend::choose(options.api, options.device, codec, &limits);
-    let backend = backend::open(api, &limits)?;
-    let mut decoder = backend.decoder(codec, options.device, &limits)?;
-    let output = File::create(&options.output)
-        .map_err(|e| Failure::new(1, format!("can't create the output: {}", e.kind())))?;
-    let mut output = BufWriter::with_capacity(CHUNK, output);
-    let y4m = Path::new(&options.output)
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("y4m"));
-    let mut writer = y4m.then(y4m::Writer::new);
-    let (mut frames, mut reading, mut writing) = (0u64, Duration::ZERO, Duration::ZERO);
-    let mut sink = |frame: &Frame<'_>| -> io::Result<()> {
-        let start = Instant::now();
-        match writer.as_mut() {
-            Some(w) => w.write(&mut output, frame)?,
-            None => output.write_all(frame.data)?,
-        }
-        writing += start.elapsed();
-        frames += 1;
-        Ok(())
-    };
+    let (mut gpu, mut va) = (None, None);
+    let mut decoder = nvdec::open_decoder(&mut gpu, &mut va, api, codec, device, &limits)?;
+    let (mut reading, writing) = (Duration::ZERO, output.writing);
     let decoding = Instant::now();
-    let mut next = first;
-    while let Some(unit) = next {
-        decoder.push(&unit, &mut sink)?;
+    let mut next = || {
         let start = Instant::now();
-        next = units.next_unit().map_err(read_failure)?;
+        let unit = units.next_unit().map_err(read_failure);
         reading += start.elapsed();
-    }
-    decoder.finish(&mut sink)?;
+        unit
+    };
+    let mut sink = |frame: &Frame<'_>| output.write(frame);
+    let produced = run::feed(&mut decoder, first, &mut next, skip, &mut sink)?;
     let spent = decoding.elapsed();
-    output
-        .flush()
-        .map_err(|e| Failure::new(1, format!("can't write the output: {}", e.kind())))?;
     let format = decoder
         .format()
         .ok_or_else(|| Failure::new(5, "the input holds no picture to decode"))?;
     let setup = decoder.setup_time();
     let decode = spent
         .saturating_sub(reading)
-        .saturating_sub(writing)
+        .saturating_sub(output.writing.saturating_sub(writing))
         .saturating_sub(setup)
         .as_secs_f64();
-    let stats = decoder.stats();
-    let [_, _, width, height] = format.crop;
-    Ok(Summary {
-        api: api.name(),
+    Ok(Attempt {
+        api: decoder.api(),
+        format,
+        stats: decoder.stats(),
         device: decoder.device_name().unwrap_or_default().to_owned(),
+        produced,
+        setup,
+        decode,
+    })
+}
+
+/// The summary of a decode finished by `done`, after `redecoded` frames were decoded again.
+fn summary(done: &Attempt, output: &Output, redecoded: u64, started: Instant) -> Summary {
+    let (format, stats) = (done.format, done.stats);
+    let [_, _, width, height] = format.crop;
+    Summary {
+        api: done.api,
+        device: done.device.clone(),
         codec: match format.codec {
             Codec::H264 => "h264",
             Codec::H265 => "hevc",
@@ -357,13 +404,14 @@ fn decode(options: &Options) -> Result<Summary, Failure> {
         coded_height: format.coded_extent[1],
         interlaced: format.interlaced,
         bit_depth: format.bit_depth,
-        pixel_format: match (y4m, format.bit_depth > 8) {
+        pixel_format: match (output.is_y4m(), format.bit_depth > 8) {
             (false, false) => "nv12",
             (false, true) => "p010",
             (true, false) => "yuv420p",
             (true, true) => "yuv420p10le",
         },
-        frames,
+        frames: output.written,
+        redecoded_frames: redecoded,
         skipped_slices: stats.skipped_slices,
         redundant_slices: stats.redundant_slices,
         dropped_pictures: stats.dropped_pictures,
@@ -371,30 +419,19 @@ fn decode(options: &Options) -> Result<Summary, Failure> {
         missing_references: stats.missing_references,
         grain_left_out: stats.grain_left_out,
         wall_seconds: started.elapsed().as_secs_f64(),
-        setup_seconds: setup.as_secs_f64(),
-        decode_seconds: decode,
-        pictures_per_second: if decode > 0.0 {
-            frames as f64 / decode
+        setup_seconds: done.setup.as_secs_f64(),
+        decode_seconds: done.decode,
+        pictures_per_second: if done.decode > 0.0 {
+            done.produced as f64 / done.decode
         } else {
             0.0
         },
-    })
+    }
 }
 
 /// The exit status and message when Vulkan can't be opened.
-pub(crate) fn no_gpu(e: EncodeError) -> Failure {
+fn no_gpu(e: EncodeError) -> Failure {
     Failure::new(4, e.to_string())
-}
-
-/// The exit status and message for a decoding error through VA-API.
-pub(crate) fn va_failure(e: pieria_vaapi::DecodeError) -> Failure {
-    use pieria_vaapi::DecodeError as E;
-    let code = match e {
-        E::NoLibrary | E::Unsupported(_) => 4,
-        E::Write(_) => 1,
-        _ => 5,
-    };
-    Failure::new(code, e.to_string())
 }
 
 /// The exit status and message for a decoding error.

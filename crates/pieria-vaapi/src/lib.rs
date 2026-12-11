@@ -18,6 +18,7 @@
 
 mod decoder;
 mod driver;
+pub mod encode;
 mod error;
 #[allow(
     dead_code,

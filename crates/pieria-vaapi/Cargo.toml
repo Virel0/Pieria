@@ -13,7 +13,8 @@ publish.workspace = true
 # pieria-nvenc.
 libloading = "=0.8.9"
 pieria-core = { path = "../pieria-core" }
-# The streams' front ends (the same the Vulkan decoders use) and the decoded pictures' types.
+# The streams' front ends (the same the Vulkan decoders use) and the decoded pictures' types;
+# the encoders' settings and checks shared with the Vulkan encoder, and the headers they read.
 pieria-gpu = { path = "../pieria-gpu" }
 pieria-headers = { path = "../pieria-headers" }
 serde = { version = "=1.0.230", features = ["derive"], optional = true }

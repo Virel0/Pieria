@@ -33,6 +33,7 @@
 //! zero, as the header asks, without `unsafe` to make them.
 
 pub(crate) mod cuda;
+pub(crate) mod cuvid;
 
 use std::ffi::c_void;
 use std::mem::{align_of, offset_of, size_of};

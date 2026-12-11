@@ -190,6 +190,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pieria-avi"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
+ "pieria-headers",
+]
+
+[[package]]
 name = "pieria-bits"
 version = "0.0.0"
 dependencies = [
@@ -204,9 +212,11 @@ version = "0.0.0"
 name = "pieria-cli"
 version = "0.0.0"
 dependencies = [
+ "pieria-aac",
  "pieria-ac3",
  "pieria-alac",
  "pieria-audio",
+ "pieria-avi",
  "pieria-compress",
  "pieria-core",
  "pieria-downmix",
@@ -217,6 +227,7 @@ dependencies = [
  "pieria-mkv",
  "pieria-mp3",
  "pieria-mp4",
+ "pieria-mpeg2",
  "pieria-nvenc",
  "pieria-probe",
  "pieria-quality",
@@ -224,6 +235,7 @@ dependencies = [
  "pieria-resample",
  "pieria-silence",
  "pieria-subs",
+ "pieria-ts",
  "pieria-vaapi",
  "serde",
  "serde_json",
@@ -289,6 +301,7 @@ dependencies = [
  "pieria-bits",
  "pieria-core",
  "pieria-headers",
+ "pieria-quality",
  "serde",
 ]
 
@@ -346,11 +359,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "pieria-mpeg2"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
+]
+
+[[package]]
 name = "pieria-nvenc"
 version = "0.0.0"
 dependencies = [
  "libloading",
+ "pieria-bits",
  "pieria-core",
+ "pieria-gpu",
+ "pieria-headers",
 ]
 
 [[package]]
@@ -389,6 +412,7 @@ name = "pieria-probe"
 version = "0.0.0"
 dependencies = [
  "pieria-aac",
+ "pieria-avi",
  "pieria-core",
  "pieria-headers",
  "pieria-mkv",
@@ -410,6 +434,7 @@ dependencies = [
 name = "pieria-remux"
 version = "0.0.0"
 dependencies = [
+ "pieria-avi",
  "pieria-bits",
  "pieria-core",
  "pieria-fmp4",
@@ -440,7 +465,13 @@ dependencies = [
 name = "pieria-subs"
 version = "0.0.0"
 dependencies = [
+ "pieria-bits",
  "pieria-core",
+ "pieria-headers",
+ "pieria-inflate",
+ "pieria-mkv",
+ "pieria-mp4",
+ "pieria-ts",
 ]
 
 [[package]]

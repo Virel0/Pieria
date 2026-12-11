@@ -8,7 +8,7 @@
 //! `cuCtxPopCurrent_v2` take a context and a place for one, as the reference's context pages
 //! give them.
 
-use std::ffi::c_void;
+use std::ffi::{c_char, c_void};
 use std::mem::{offset_of, size_of};
 
 /// `CUdeviceptr`: an unsigned integer the size of a pointer.
@@ -16,12 +16,14 @@ pub(crate) type DevicePtr = u64;
 
 pub(crate) const SUCCESS: u32 = 0;
 pub(crate) const ERROR_NO_DEVICE: u32 = 100;
+pub(crate) const ERROR_NOT_SUPPORTED: u32 = 801;
 pub(crate) const MEMORYTYPE_HOST: u32 = 0x01;
 pub(crate) const MEMORYTYPE_DEVICE: u32 = 0x02;
 
 pub(crate) type Init = unsafe extern "C" fn(u32) -> u32;
 pub(crate) type DeviceGetCount = unsafe extern "C" fn(*mut i32) -> u32;
 pub(crate) type DeviceGet = unsafe extern "C" fn(*mut i32, i32) -> u32;
+pub(crate) type DeviceGetName = unsafe extern "C" fn(*mut c_char, i32, i32) -> u32;
 pub(crate) type CtxCreate = unsafe extern "C" fn(*mut *mut c_void, u32, i32) -> u32;
 pub(crate) type CtxDestroy = unsafe extern "C" fn(*mut c_void) -> u32;
 pub(crate) type CtxPushCurrent = unsafe extern "C" fn(*mut c_void) -> u32;

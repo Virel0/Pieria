@@ -62,12 +62,18 @@ from the surface (`vaDeriveImage`) or, where the driver can't derive one, throug
 Pieria's own that the driver copies into (`vaGetImage`); every plane's rows are checked to lie
 inside the mapped buffer, whose size `Limits` bounds.
 
-`pieria gpu-decode --api vaapi` or `--api vulkan` chooses the interface, and `--device` counts
-the chosen interface's devices (render nodes for VA-API). Without `--api`, Vulkan Video decodes
-where a Vulkan device offers the codec's decoding by default, or where `--device` is given, and
-VA-API otherwise, as `gpu-per-device.md` says. That choice looks at the codec only, not the
-profile or bit depth: a stream whose profile the Vulkan device lacks is refused there (exit
-status 4) rather than sent to VA-API, and `--api vaapi` decodes it.
+`pieria gpu-decode --api auto|vulkan|vaapi|nvdec` chooses the interface, and `--device` counts
+the chosen interface's devices (render nodes for VA-API). `vulkan`, `vaapi` and `nvdec` use that
+interface alone; `vaapi` refuses AV1 (exit status 4). With `auto`, the default, an H.264 or H.265
+stream with no `--device` goes through VA-API where no Vulkan device offers the codec's decoding
+by default and a render node's VA-API driver lists decoding for one of the codec's profiles, as
+`gpu-per-device.md` says; otherwise it goes through Vulkan Video, as does any stream with
+`--device`, whose numbers are Vulkan's there. VA-API is chosen before decoding starts, never as
+a stand-in partway: a stream that fails through VA-API or Vulkan Video isn't decoded again
+through the other. AV1 keeps the order `nvdec.md` gives (Vulkan Video, with NVDEC taking over on
+NVIDIA). The choice looks at the codec only, not the profile or bit depth: a stream whose
+profile the Vulkan device lacks is refused there (exit status 4) rather than sent to VA-API, and
+`--api vaapi` decodes it. The summary's `api` names the interface that finished.
 
 The ignored GPU test (`crates/pieria-vaapi/tests/gpu.rs`) compares every picture of each stream
 with ffmpeg's decoder, bit for bit, except in `h264-gaps-176x144`, whose `frame_num` has a gap:

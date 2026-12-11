@@ -18,6 +18,7 @@ pieria-aac = { path = "../crates/pieria-aac" }
 pieria-ac3 = { path = "../crates/pieria-ac3" }
 pieria-alac = { path = "../crates/pieria-alac" }
 pieria-audio = { path = "../crates/pieria-audio" }
+pieria-avi = { path = "../crates/pieria-avi" }
 pieria-bits = { path = "../crates/pieria-bits" }
 pieria-compress = { path = "../crates/pieria-compress" }
 pieria-core = { path = "../crates/pieria-core" }
@@ -32,6 +33,7 @@ pieria-loudness = { path = "../crates/pieria-loudness" }
 pieria-mkv = { path = "../crates/pieria-mkv" }
 pieria-mp3 = { path = "../crates/pieria-mp3" }
 pieria-mp4 = { path = "../crates/pieria-mp4" }
+pieria-mpeg2 = { path = "../crates/pieria-mpeg2" }
 pieria-nvenc = { path = "../crates/pieria-nvenc" }
 pieria-ogg = { path = "../crates/pieria-ogg" }
 pieria-opus = { path = "../crates/pieria-opus" }
@@ -79,6 +81,13 @@ bench = false
 [[bin]]
 name = "audio_threads"
 path = "fuzz_targets/audio_threads.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "avi"
+path = "fuzz_targets/avi.rs"
 test = false
 doc = false
 bench = false
@@ -371,6 +380,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "aac_encode"
+path = "fuzz_targets/aac_encode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "aac_twins"
 path = "fuzz_targets/aac_twins.rs"
 test = false
@@ -380,6 +396,13 @@ bench = false
 [[bin]]
 name = "ac3"
 path = "fuzz_targets/ac3.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "nvdec_av1"
+path = "fuzz_targets/nvdec_av1.rs"
 test = false
 doc = false
 bench = false
@@ -485,6 +508,41 @@ bench = false
 [[bin]]
 name = "wavpack"
 path = "fuzz_targets/wavpack.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pgs"
+path = "fuzz_targets/pgs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dvb"
+path = "fuzz_targets/dvb.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vobsub"
+path = "fuzz_targets/vobsub.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mpeg2"
+path = "fuzz_targets/mpeg2.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mpeg2_twins"
+path = "fuzz_targets/mpeg2_twins.rs"
 test = false
 doc = false
 bench = false

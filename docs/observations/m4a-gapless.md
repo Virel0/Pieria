@@ -107,3 +107,26 @@ padding not, as the movie atom's tables hold no samples.
   delay of 2,112 samples there. With the output rate changed to the core's 22050 Hz, ffmpeg
   drops 1,056 decoded samples, whether the delay is 2,111, 2,112 or 2,113 samples at 44100 Hz:
   the delay at 22050 Hz, not doubled.
+
+## ffmpeg's roll group, and AudioToolbox's edit list
+
+ffmpeg writes AAC into MP4 with an edit list skipping 1,024 samples (`m4a-writing.md`) and, after
+the chunk offsets in the sample table, two boxes:
+
+| Box | Bytes after its header |
+|---|---|
+| `sgpd` | `01 000000` (version 1), `roll`, `00000002` (each entry 2 bytes), `00000001` (one entry), `FFFF` (-1) |
+| `sbgp` | `00000000` (version 0), `roll`, `00000001` (one run), the track's sample count, `00000001` (group 1) |
+
+AudioToolbox reads the edit list of an AAC track only with them. One second of stereo 44.1 kHz
+sine through ffmpeg (`-f ipod`), and the same file with both boxes' types changed to `skip`:
+
+| File | `afinfo`'s count | `afconvert`'s samples |
+|---|---|---|
+| ffmpeg's | 44,100 valid + 1,024 priming + 956 remainder | 44,100 |
+| without the group | 43,968 valid + 2,112 priming + 0 remainder | 43,968 |
+
+Without the group it takes its own encoder's 2,112 samples of priming and none at the end, as it
+does for a file of Pieria's AAC with the edit list alone (352,192 of 352,800 samples); with the
+group added it gives all 352,800, within 6e-8 of ffmpeg's decoding. ffmpeg's decoder trims by the
+edit list with or without the group.

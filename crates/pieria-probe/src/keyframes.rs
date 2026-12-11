@@ -47,7 +47,8 @@ pub struct Keyframe {
 /// The keyframes of the video stream at `stream` in the file's report, or of its first video
 /// stream when `stream` is None. Matroska's come from its cues, or a walk of its clusters when it
 /// has none for the stream; MP4's from its sync samples, fragments included; a transport
-/// stream's from its random access points, which takes a walk of the whole file.
+/// stream's from its random access points, which takes a walk of the whole file; AVI's from its
+/// index, or its frames' data where the index doesn't say.
 pub fn keyframes<S: Source + ?Sized>(
     source: &S,
     limits: &Limits,
@@ -64,6 +65,7 @@ pub fn keyframes<S: Source + ?Sized>(
         Container::MpegTs => ts(source, s.id, &s.codec, limits)?,
         // Theora, Ogg's only video, isn't described as video.
         Container::Ogg => return Err(not_video()),
+        Container::Avi => avi(source, s.id, limits)?,
     };
     keyframes.sort_by_key(|k| k.pts_ns);
     keyframes.dedup();
@@ -75,6 +77,28 @@ pub fn keyframes<S: Source + ?Sized>(
         reorder_frames: video.reorder_frames,
         keyframes,
     })
+}
+
+/// An AVI stream's keyframes, shown as `pieria_avi::keyframes` works out: AVI stores no
+/// presentation or decode times of its own beside the frame count, so no decode time is given.
+fn avi<S: Source + ?Sized>(source: &S, id: u64, limits: &Limits) -> Result<Vec<Keyframe>, Error> {
+    let file = pieria_avi::read(source, limits)?;
+    let index = pieria_avi::read_index(source, &file, limits)?;
+    let place = usize::try_from(id).unwrap_or(usize::MAX);
+    let Some(s) = file.streams.get(place) else {
+        return Err(not_video());
+    };
+    let (scale, rate) = (u128::from(s.scale), u128::from(s.rate.max(1)));
+    Ok(pieria_avi::keyframes(source, &file, &index, place, limits)?
+        .iter()
+        .filter_map(|k| {
+            let ns = u128::from(k.time) * scale * 1_000_000_000 / rate;
+            Some(Keyframe {
+                pts_ns: i64::try_from(ns).ok()?,
+                dts_ns: None,
+            })
+        })
+        .collect())
 }
 
 fn not_video() -> Error {
