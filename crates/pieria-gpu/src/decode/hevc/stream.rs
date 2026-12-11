@@ -47,6 +47,11 @@ pub struct Stream {
     /// Whether each slot's last picture was handed on to decode: one left without segments
     /// isn't put out or referred to, as its slot holds nothing of it.
     decoded: [bool; MOST_SLOTS],
+    /// The tag given for the units pushed now ([`Stream::set_tag`]), the tag of the picture
+    /// being gathered, and the tag of each slot's last picture.
+    tag: Option<u64>,
+    current_tag: Option<u64>,
+    tags: [Option<u64>; MOST_SLOTS],
     stats: Stats,
 }
 
@@ -62,8 +67,18 @@ impl Stream {
             current: None,
             leaving_out: false,
             decoded: [false; MOST_SLOTS],
+            tag: None,
+            current_tag: None,
+            tags: [None; MOST_SLOTS],
             stats: Stats::default(),
         }
+    }
+
+    /// Tags the units pushed from now on with `tag`, such as the place of the frame of a file they
+    /// came from: the pictures whose first segment they hold report it when put out
+    /// ([`Step::Output`](crate::decode::Step)).
+    pub fn set_tag(&mut self, tag: Option<u64>) {
+        self.tag = tag;
     }
 
     /// What the stream held besides its pictures, so far.
@@ -246,6 +261,7 @@ impl Stream {
         match self.dpb.begin_picture(&sets.1, slice) {
             Ok(Some(picture)) => {
                 self.output(&picture.output, steps);
+                self.current_tag = self.tag;
                 let first = slice.clone();
                 self.current = Some(Assembly::new(format, sets, first, picture, &self.limits));
             }
@@ -303,6 +319,9 @@ impl Stream {
         if let Some(entry) = self.decoded.get_mut(usize::from(slot)) {
             *entry = job.is_some();
         }
+        if let Some(entry) = self.tags.get_mut(usize::from(slot)) {
+            *entry = self.current_tag;
+        }
         match job {
             Some(job) => {
                 steps.push(Step::Decode(Box::new(job)));
@@ -322,6 +341,7 @@ impl Stream {
         steps.extend(out.iter().filter(decoded).map(|o| Step::Output {
             slot: o.slot,
             order: o.poc,
+            tag: self.tags.get(usize::from(o.slot)).copied().flatten(),
         }));
     }
 }

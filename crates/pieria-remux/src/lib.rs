@@ -2,7 +2,8 @@
 //! keyframes, as Melete's remux job has ffmpeg do: the frames of a video and an audio track of a
 //! Matroska or MP4 file, on the file's timeline, with decode times worked out where Matroska
 //! stores none, put into the segments that start at chosen keyframes. An audio track can also
-//! be copied alone into MPEG-TS segments ([`AudioTs`]).
+//! be copied alone into MPEG-TS segments ([`AudioTs`]), and a video track read as the elementary
+//! stream a decoder takes ([`Elementary`]).
 
 #![forbid(unsafe_code)]
 
@@ -10,6 +11,7 @@ mod audio_ts;
 mod chunks;
 mod decode_times;
 mod dolby_vision;
+mod elementary;
 mod fmp4;
 mod input;
 mod sample_times;
@@ -21,6 +23,7 @@ pub use audio_ts::{AudioTs, Ended, HAND_ON, HELD_AT_MOST, Step};
 pub use chunks::{Chunk, Chunker, Frame};
 pub use decode_times::DecodeTimes;
 pub use dolby_vision::To81;
+pub use elementary::{Elementary, VideoFrame, each_video_frame};
 pub use fmp4::{Fmp4, Streams};
 pub use input::{
     Clock, File, Packet, Role, Start, Tracks, audio_clock, clocks, each_audio_packet, each_packet,

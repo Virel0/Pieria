@@ -5,7 +5,9 @@
 //! probe`'s streams; the first subtitle stream by default), text or pictures, with the fonts
 //! attached to it ([`track`]). `--fonts DIR` names a folder of
 //! font files to draw with (every file in it, as `pieria fonts` saves a video's attachments,
-//! whatever their names, that start as TrueType, OpenType or collections do). Each picture's
+//! whatever their names, that start as TrueType, OpenType or collections do). A stream read
+//! from a Matroska, WebM, MP4 or QuickTime file times each picture by the file's timestamps,
+//! from its first picture's ([`super::container::Presented`]). An elementary stream's picture
 //! time is its place among the pictures put out times the stream's frame duration (from
 //! H.264's or H.265's VUI timing, H.265's video parameter set, or AV1's timing info), from the
 //! stream's start; an AV1 stream in IVF without timing info takes IVF's own timestamps.
@@ -32,6 +34,7 @@ use pieria_gpu::picture::{MAX_SIDE, Matrix};
 use pieria_subs::Subtitles;
 use pieria_subs::styles::{YcbcrMatrix, ycbcr_matrix};
 
+use super::container::Presented;
 use crate::{Failure, failure, open};
 
 mod pictures;
@@ -262,17 +265,36 @@ pub(crate) struct Stamps {
     pub(crate) pts: Vec<u64>,
 }
 
+/// Where an input's own times come from, besides its stream's frame rate.
+#[derive(Clone)]
+pub(crate) enum Times {
+    /// IVF's timestamps, taken where the stream gives no frame rate.
+    Ivf(Rc<RefCell<Stamps>>),
+    /// A Matroska or MP4 file's timestamps, taken before the stream's frame rate.
+    Container(Rc<RefCell<Presented>>),
+}
+
 /// Where each picture's time comes from.
 pub(crate) enum Timing {
     /// Pictures this many seconds apart, as a fraction, from 0.
     Rate((u64, u64)),
     /// IVF's timestamps.
     Stamps(Rc<RefCell<Stamps>>),
+    /// A Matroska or MP4 file's timestamps, from the first picture's: each picture's is that
+    /// of the frame it came from, by the tag the decoder reports.
+    Presented(Rc<RefCell<Presented>>),
 }
 
 impl Timing {
-    /// The time of picture `index`, in nanoseconds.
+    /// The time of picture `index`, in nanoseconds, whatever frame it came from: what the
+    /// tests ask; the decoders give each picture's frame ([`Timing::of_tagged`]).
+    #[cfg(test)]
     fn of(&self, index: u64) -> Result<i64, DecodeError> {
+        self.of_tagged(index, None)
+    }
+
+    /// The time of picture `index`, of the frame tagged `tag`, in nanoseconds.
+    fn of_tagged(&self, index: u64, tag: Option<u64>) -> Result<i64, DecodeError> {
         match self {
             Self::Rate(frame) => Ok(time(index, *frame)),
             Self::Stamps(stamps) => {
@@ -286,6 +308,7 @@ impl Timing {
                 let (num, den) = stamps.tick;
                 Ok(time(pts, (num, den)))
             }
+            Self::Presented(presented) => presented.borrow_mut().of(tag),
         }
     }
 }
@@ -353,7 +376,16 @@ pub(crate) fn renderer_limits([width, height]: [u32; 2]) -> Limits {
 
 impl Overlays for Burner {
     fn bitmaps(&mut self, index: u64, size: [u32; 2]) -> Result<Vec<Bitmap>, DecodeError> {
-        let time = shifted(self.timing.of(index)?, self.script.offset_ns);
+        self.tagged_bitmaps(index, None, size)
+    }
+
+    fn tagged_bitmaps(
+        &mut self,
+        index: u64,
+        tag: Option<u64>,
+        size: [u32; 2],
+    ) -> Result<Vec<Bitmap>, DecodeError> {
+        let time = shifted(self.timing.of_tagged(index, tag)?, self.script.offset_ns);
         let (Drawing::Text(made), Kind::Text(subtitles)) = (&mut self.drawing, &self.script.kind)
         else {
             return match &mut self.drawing {

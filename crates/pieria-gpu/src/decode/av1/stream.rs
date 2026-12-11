@@ -31,6 +31,8 @@ pub struct Stream {
     decoded: [bool; SLOTS as usize],
     /// The frames read out so far, numbering the next.
     shown: i32,
+    /// The tag given for the temporal unit pushed now ([`Stream::set_tag`]).
+    tag: Option<u64>,
     stats: Stats,
 }
 
@@ -41,6 +43,13 @@ impl Stream {
             limits: *limits,
             ..Self::default()
         }
+    }
+
+    /// Tags the units pushed from now on with `tag`, such as the place of the frame of a file they
+    /// came from: the frames they show report it when put out
+    /// ([`Step::Output`](crate::decode::Step)).
+    pub fn set_tag(&mut self, tag: Option<u64>) {
+        self.tag = tag;
     }
 
     /// What the stream held besides its frames, so far: frames skipped before the first key
@@ -147,6 +156,7 @@ impl Stream {
         steps.push(Step::Output {
             slot: shown.slot,
             order: self.shown,
+            tag: self.tag,
         });
         self.shown = self.shown.wrapping_add(1);
         Ok(())

@@ -267,6 +267,13 @@ macro_rules! decoder_methods {
                 self.0.set_overlays(overlays)
             }
 
+            /// Tags the units pushed from now on with `tag`, such as the place of the frame of
+            /// a file they came from: the bitmaps burned into the pictures they bring are asked
+            /// for with it ([`picture::burn::Overlays::tagged_bitmaps`]).
+            pub fn set_tag(&mut self, tag: Option<u64>) {
+                self.0.set_tag(tag)
+            }
+
             /// The GPU time spent in the picture shader so far, from timestamps around it;
             /// `None` without processing, or where the queue doesn't write timestamps.
             pub fn shader_time(&self) -> Option<std::time::Duration> {

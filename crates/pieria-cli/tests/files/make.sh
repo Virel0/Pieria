@@ -1,0 +1,51 @@
+#!/bin/sh
+# Makes the files `gpu-decode`'s tests of video read from Matroska, WebM and MP4 files use, with
+# ffmpeg run as a black box. Run it from this folder; the files are committed, so this is only
+# needed to change them.
+#
+# Each video is stored three ways: in Matroska (or WebM), copied into MP4, and as its elementary
+# stream, so decoding it from a file can be checked against decoding the stream alone. NAME.crc
+# holds the CRC-32 of each picture ffmpeg's decoder puts out from the elementary stream, as NV12,
+# in output order.
+set -eu
+
+quiet='-hide_banner -loglevel error -y -bitexact'
+source='testsrc2=size=176x144:rate=24'
+crc() {
+  ffmpeg -hide_banner -loglevel error -i "$1" -fps_mode passthrough -pix_fmt nv12 \
+    -f framehash -hash crc32 - | awk -F', *' '!/^#/ { print $NF }' > "${1%.*}.crc"
+}
+
+# H.264 by libx264 from ffmpeg's testsrc2 at 24 fps: a B-pyramid of three B-frames with four
+# references, an IDR picture every 12 frames, SEI units dropped. Matroska stores it in
+# milliseconds, MP4 in its own ticks with composition offsets and an edit list.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$source" -frames:v 24 -c:v libx264 -profile:v high -bf 3 -g 12 \
+  -x264-params b-pyramid=normal:ref=4 -bsf:v filter_units=remove_types=6 h264-pyramid-176x144.mkv
+# shellcheck disable=SC2086
+ffmpeg $quiet -i h264-pyramid-176x144.mkv -c copy h264-pyramid-176x144.mp4
+# shellcheck disable=SC2086
+ffmpeg $quiet -i h264-pyramid-176x144.mkv -c copy -bsf:v h264_mp4toannexb -f h264 \
+  h264-pyramid-176x144.h264
+crc h264-pyramid-176x144.h264
+
+# H.265 by libx265 the same way: B-pyramids of three B-frames, a CRA picture every 8 frames
+# whose leading pictures are RASL, SEI units dropped.
+x265='info=0:log-level=error'
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$source" -frames:v 24 -c:v libx265 -x265-params \
+  "$x265:bframes=3:b-pyramid=1:keyint=8:min-keyint=8:scenecut=0:open-gop=1:ref=3" \
+  -bsf:v 'filter_units=remove_types=39|40' hevc-open-gop-176x144.mkv
+# shellcheck disable=SC2086
+ffmpeg $quiet -i hevc-open-gop-176x144.mkv -c copy -tag:v hvc1 hevc-open-gop-176x144.mp4
+# shellcheck disable=SC2086
+ffmpeg $quiet -i hevc-open-gop-176x144.mkv -c copy -bsf:v hevc_mp4toannexb -f hevc \
+  hevc-open-gop-176x144.h265
+crc hevc-open-gop-176x144.h265
+
+# AV1: pieria-gpu's av1-access-256x144.obu (its CRCs are there too) in WebM and MP4.
+gpu=../../../pieria-gpu/tests/files
+# shellcheck disable=SC2086
+ffmpeg $quiet -i "$gpu/av1-access-256x144.obu" -c copy av1-access-256x144.webm
+# shellcheck disable=SC2086
+ffmpeg $quiet -i "$gpu/av1-access-256x144.obu" -c copy av1-access-256x144.mp4

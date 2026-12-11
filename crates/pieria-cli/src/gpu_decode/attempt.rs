@@ -1,0 +1,145 @@
+//! One decode of `pieria gpu-decode`'s input through one interface: the input opened as an
+//! elementary stream or read from its file ([`super::container`]), its units fed to the decoder,
+//! and what the decoder did.
+
+use std::time::{Duration, Instant};
+
+use pieria_core::Limits;
+use pieria_gpu::decode::{Codec, Format, Frame, Stats};
+
+use super::run::{Output, Stopped};
+use super::{Api, Input, Options, burn, container, decoder, nvdec, open_input, read_failure, run};
+use crate::Failure;
+
+/// What one decoder did: the stream's format and what it held, its device, the frames it put
+/// out (those passed over included), its setup and decoding time, and its time in the picture
+/// shader.
+pub(super) struct Attempt {
+    pub(super) api: &'static str,
+    pub(super) format: Format,
+    pub(super) stats: Stats,
+    pub(super) device: String,
+    pub(super) produced: u64,
+    pub(super) setup: Duration,
+    pub(super) decode: f64,
+    pub(super) shader: Option<f64>,
+}
+
+/// Decodes the input, as `input`'s options and chosen video stream say, through `api` on
+/// `device` into `output`, passing over the first `skip` frames, with `script` burned in if
+/// given.
+pub(super) fn attempt(
+    (options, chosen): (&Options, Option<&container::Chosen>),
+    script: Option<&burn::Script>,
+    api: Api,
+    device: Option<usize>,
+    output: &mut Output,
+    skip: u64,
+) -> Result<Attempt, Stopped> {
+    let limits = Limits::default();
+    let target = Target {
+        options,
+        script,
+        api,
+        device,
+        skip,
+    };
+    let Some(chosen) = chosen else {
+        let (mut units, first, codec) = open_input(&options.input, &limits)?;
+        let times = match &units {
+            Input::Av1(units) => Some(burn::Times::Ivf(units.stamps.clone())),
+            Input::Nal(_) => None,
+        };
+        let mut next = || units.next_unit().map_err(read_failure);
+        let stream = Stream {
+            codec,
+            first,
+            times,
+        };
+        return decode_stream(&target, stream, &mut next, output);
+    };
+    container::read(
+        &options.input,
+        chosen,
+        &limits,
+        script.is_some(),
+        |next, presented| {
+            let stream = Stream {
+                codec: chosen.codec,
+                first: next()?,
+                times: presented.map(burn::Times::Container),
+            };
+            decode_stream(&target, stream, next, output)
+        },
+    )?
+}
+
+/// What a decode runs with: the options, the subtitles, the interface and device, and the
+/// frames to pass over.
+struct Target<'a> {
+    options: &'a Options,
+    script: Option<&'a burn::Script>,
+    api: Api,
+    device: Option<usize>,
+    skip: u64,
+}
+
+/// The stream to decode: its codec, its first unit, and its own times, if it has some.
+struct Stream {
+    codec: Codec,
+    first: Option<Vec<u8>>,
+    times: Option<burn::Times>,
+}
+
+/// Decodes `stream`, its units after the first read by `next`, as `target` says, into
+/// `output`.
+fn decode_stream(
+    target: &Target<'_>,
+    stream: Stream,
+    next: &mut container::Next<'_>,
+    output: &mut Output,
+) -> Result<Attempt, Stopped> {
+    let limits = Limits::default();
+    let (api, device, codec) = (target.api, target.device, stream.codec);
+    let (mut gpu, mut va) = (None, None);
+    let mut decoder = nvdec::open_decoder(&mut gpu, &mut va, api, codec, device, &limits)?;
+    let (mut reading, writing) = (Duration::ZERO, output.writing);
+    let decoding = Instant::now();
+    let mut timed_next = || {
+        let start = Instant::now();
+        let unit = next();
+        reading += start.elapsed();
+        unit
+    };
+    let mut sink = |frame: &Frame<'_>| output.write(frame);
+    let (wanted, script) = (&target.options.wanted, target.script);
+    let mut following = decoder::Following::new(&mut decoder, wanted, codec, script, stream.times);
+    let skip = target.skip;
+    let produced = run::feed(
+        &mut following,
+        stream.first,
+        &mut timed_next,
+        skip,
+        &mut sink,
+    )?;
+    let spent = decoding.elapsed();
+    let format = decoder
+        .format()
+        .ok_or_else(|| Failure::new(5, "the input holds no picture to decode"))?;
+    let setup = decoder.setup_time();
+    let decode = spent
+        .saturating_sub(reading)
+        .saturating_sub(output.writing.saturating_sub(writing))
+        .saturating_sub(setup)
+        .as_secs_f64();
+    Ok(Attempt {
+        api: decoder.api(),
+        format,
+        stats: decoder.stats(),
+        device: decoder.device_name().unwrap_or_default().to_owned(),
+        produced,
+        setup,
+        decode,
+        shader: decoder.shader_time().map(|t| t.as_secs_f64()),
+    })
+}

@@ -247,6 +247,9 @@ impl FrontEnd for front::Stream {
     fn stats(&self) -> Stats {
         front::Stream::stats(self)
     }
+    fn set_tag(&mut self, tag: Option<u64>) {
+        front::Stream::set_tag(self, tag);
+    }
 }
 
 #[cfg(test)]

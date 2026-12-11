@@ -9,6 +9,10 @@
 //! second, at starts taken from the data: nothing panics, segments never go back, none comes
 //! before the first asked for, each is whole transport packets, and the bytes held at once stay
 //! within `HELD_AT_MOST`.
+//!
+//! And reads its first video stream as the elementary stream a decoder takes: nothing panics,
+//! every unit is a non-empty part of its frame, no Dolby Vision RPU or enhancement layer unit
+//! comes through, and a Dolby Vision profile 5 stream is refused.
 
 #![no_main]
 
@@ -19,8 +23,8 @@ use pieria_core::Limits;
 use pieria_probe::{Container, Details};
 use pieria_probe::Report;
 use pieria_remux::{
-    AudioTs, Chunker, HELD_AT_MOST, File, Fmp4, Segmenter, Streams, To81, Tracks, Ts, clocks, each_audio_packet,
-    each_packet, start_at, audio_samples,
+    AudioTs, Chunker, Elementary, HELD_AT_MOST, File, Fmp4, Segmenter, Streams, To81, Tracks, Ts,
+    clocks, each_audio_packet, each_packet, each_video_frame, start_at, audio_samples,
 };
 
 fuzz_target!(|data: &[u8]| {
@@ -81,6 +85,7 @@ fuzz_target!(|data: &[u8]| {
         }
         Container::MpegTs | Container::Ogg => return,
     };
+    elementary(data, &file, &report.streams[index], &limits);
     let Ok(clocks) = clocks(&file, &tracks) else {
         return;
     };
@@ -231,4 +236,40 @@ fn audio_only(data: &[u8], report: &Report, limits: &Limits) {
             check(e.segment, e.bytes);
         }
     }
+}
+
+/// Reads the video stream `stream` as its elementary stream, as described above.
+fn elementary(data: &[u8], file: &File<'_>, stream: &pieria_probe::Stream, limits: &Limits) {
+    let dolby_vision = match &stream.details {
+        Details::Video(v) => v.dolby_vision.as_ref(),
+        _ => None,
+    };
+    let Ok(e) = Elementary::new(file, stream) else {
+        return;
+    };
+    assert!(dolby_vision.is_none_or(|d| d.profile != 5));
+    let (num, den) = e.tick();
+    assert!(num > 0 && den > 0);
+    assert!(e.config().iter().all(|u| !u.is_empty()));
+    let mut seen = 0u32;
+    let _ = each_video_frame(data, file, stream.id, limits, |f| {
+        if let Ok(units) = e.units(&f.data) {
+            let bytes: usize = units.iter().map(|u| u.len()).sum();
+            assert!(bytes <= f.data.len());
+            for unit in units {
+                assert!(!unit.is_empty());
+                let start = unit.as_ptr() as usize - f.data.as_ptr() as usize;
+                assert!(start + unit.len() <= f.data.len());
+                if e.is_hevc() && dolby_vision.is_some() {
+                    assert!(!matches!((unit[0] >> 1) & 0x3F, 62 | 63));
+                }
+            }
+        }
+        seen += 1;
+        Ok(if seen < 100_000 {
+            ControlFlow::Continue(())
+        } else {
+            ControlFlow::Break(())
+        })
+    });
 }

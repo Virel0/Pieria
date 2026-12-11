@@ -275,6 +275,7 @@ impl Session {
     pub(super) fn prepare_burn(
         &mut self,
         slot: usize,
+        tag: Option<u64>,
         overlays: Option<&mut dyn Overlays>,
     ) -> Result<Option<Staged>, DecodeError> {
         let Some(processing) = self.processing.as_mut() else {
@@ -285,7 +286,7 @@ impl Session {
         let (Some(overlays), Some((overlay, _))) = (overlays, processing.overlay.as_mut()) else {
             return Ok(None);
         };
-        let bitmaps = overlays.bitmaps(index, overlay.size())?;
+        let bitmaps = overlays.tagged_bitmaps(index, tag, overlay.size())?;
         let Some(packed) = overlay.pack(&bitmaps)? else {
             return Ok(None);
         };

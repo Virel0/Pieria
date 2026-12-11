@@ -68,6 +68,18 @@ pub trait Overlays {
     /// The bitmaps to lay over the picture put out `index`-th (from 0), which is `size` luma
     /// samples across and down, in the order to lay them: each over those before it.
     fn bitmaps(&mut self, index: u64, size: [u32; 2]) -> Result<Vec<Bitmap>, DecodeError>;
+
+    /// As [`Overlays::bitmaps`], for a picture that came from the unit tagged `tag`, where the
+    /// stream's units were tagged (`set_tag`); by default the tag is passed over.
+    fn tagged_bitmaps(
+        &mut self,
+        index: u64,
+        tag: Option<u64>,
+        size: [u32; 2],
+    ) -> Result<Vec<Bitmap>, DecodeError> {
+        let _ = tag;
+        self.bitmaps(index, size)
+    }
 }
 
 /// The limits the atlas works within for pictures of `output`: `limits`, raised for large

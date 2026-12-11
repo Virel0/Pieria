@@ -174,7 +174,7 @@ impl<'v, F: FrontEnd> Decoder<'v, F> {
                         s.conceal(from, to)?;
                     }
                 }
-                Step::Output { slot, order } => {
+                Step::Output { slot, order, .. } => {
                     if let Some(s) = self.session.as_mut() {
                         s.output(slot, order, sink)?;
                     }

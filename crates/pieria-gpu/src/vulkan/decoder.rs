@@ -50,6 +50,8 @@ pub(crate) trait FrontEnd {
     fn finish(&mut self, steps: &mut Vec<Step<Self::Job>>);
     /// What the stream held besides its pictures.
     fn stats(&self) -> Stats;
+    /// Tags the units pushed from now on.
+    fn set_tag(&mut self, tag: Option<u64>);
 }
 
 /// A picture to decode as a session takes it, whatever its codec.
@@ -255,6 +257,12 @@ impl<'v, F: FrontEnd> Decoder<'v, F> {
         self.overlays = overlays;
     }
 
+    /// Tags the units pushed from now on with `tag`, which the bitmaps of the pictures they
+    /// bring are asked for with ([`Overlays::tagged_bitmaps`]).
+    pub(crate) fn set_tag(&mut self, tag: Option<u64>) {
+        self.stream.set_tag(tag);
+    }
+
     /// The GPU time spent in the picture shader so far, where the copy queue writes
     /// timestamps.
     pub(crate) fn shader_time(&self) -> Option<Duration> {
@@ -324,10 +332,10 @@ impl<'v, F: FrontEnd> Decoder<'v, F> {
                         session.conceal(from, to)?;
                     }
                 }
-                Step::Output { slot, order } => {
+                Step::Output { slot, order, tag } => {
                     if let Some(session) = self.session.as_mut() {
-                        let overlays = self.overlays.as_deref_mut();
-                        session.output(slot, order, sink, overlays.map(|o| o as _))?;
+                        let overlays = self.overlays.as_deref_mut().map(|o| o as _);
+                        session.output(slot, (order, tag), sink, overlays)?;
                     }
                 }
             }
