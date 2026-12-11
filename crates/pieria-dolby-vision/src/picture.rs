@@ -47,22 +47,20 @@ impl Picture {
 }
 
 /// CCM 5.4.2.3.3's luma downsampling at chroma sample `at` (i across, j down): [1 2 1] across
-/// row 2j and row 2j + 1, each rounded, then their mean rounded. Samples past an edge repeat it.
+/// row 2j and row 2j + 1, each rounded, then their mean rounded. Samples past an edge repeat it,
+/// whatever `at` is.
 pub fn luma_at_chroma(luma: &[u16], size: [u32; 2], at: [u32; 2]) -> u16 {
-    let [w, h] = size.map(|s| s.max(1));
-    let x = 2 * at[0];
-    let sample = |x: i64, y: u32| {
-        let x = u64::try_from(x.clamp(0, i64::from(w) - 1)).unwrap_or(0);
-        let y = u64::from(y.min(h - 1));
-        let i = usize::try_from(y * u64::from(w) + x).unwrap_or(usize::MAX);
-        u32::from(luma.get(i).copied().unwrap_or(0))
+    let [w, h] = size.map(|s| u64::from(s.max(1)));
+    let [i, j] = at.map(u64::from);
+    let sample = |x: u64, y: u64| {
+        let at = y.min(h - 1) * w + x.min(w - 1);
+        let at = usize::try_from(at).unwrap_or(usize::MAX);
+        u32::from(luma.get(at).copied().unwrap_or(0))
     };
-    let row = |y: u32| {
-        let x = i64::from(x);
-        (sample(x - 1, y) + 2 * sample(x, y) + sample(x + 1, y) + 2) >> 2
-    };
-    let j = 2 * at[1];
-    let v = (row(j) + row(j + 1) + 1) >> 1;
+    let x = 2 * i;
+    let row =
+        |y: u64| (sample(x.saturating_sub(1), y) + 2 * sample(x, y) + sample(x + 1, y) + 2) >> 2;
+    let v = (row(2 * j) + row(2 * j + 1) + 1) >> 1;
     u16::try_from(v).unwrap_or(u16::MAX)
 }
 

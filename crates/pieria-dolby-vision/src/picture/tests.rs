@@ -243,3 +243,15 @@ fn pictures_must_match_their_size_and_the_limits() {
     let hdr = to_hdr10(&conversion, &ipt, &limits).unwrap();
     assert_eq!(hdr.planes.map(|p| p.len()), [1, 1, 1]);
 }
+
+#[test]
+fn luma_downsampling_takes_any_place() {
+    let small: Vec<u16> = (0..9).map(|k| 100 * k).collect();
+    // Far past both edges: the bottom-right sample, repeated.
+    assert_eq!(luma_at_chroma(&small, [3, 3], [u32::MAX, u32::MAX]), 800);
+    assert_eq!(luma_at_chroma(&small, [3, 3], [u32::MAX, 0]), 350);
+    assert_eq!(
+        luma_at_chroma(&small, [u32::MAX, u32::MAX], [u32::MAX, u32::MAX]),
+        0
+    );
+}
