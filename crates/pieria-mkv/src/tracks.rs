@@ -55,6 +55,10 @@ pub struct Track {
     pub compression: Option<Compression>,
     /// Whether the frames are encrypted.
     pub encrypted: bool,
+    /// Whether the track has more than one compression encoding: [`Track::compression`]
+    /// describes only the first, so neither its frames nor its codec private data are
+    /// restored.
+    pub chained_compression: bool,
     /// Extra data blocks may carry, such as Dolby Vision's configuration.
     pub block_additions: Vec<BlockAddition>,
 }
@@ -148,6 +152,7 @@ fn entry(body: &[u8], at: u64, limits: &Limits) -> Result<Track, Error> {
         audio: None,
         compression: None,
         encrypted: false,
+        chained_compression: false,
         block_additions: Vec::new(),
     };
     let mut bcp47 = None;
@@ -248,6 +253,8 @@ fn encodings(t: &mut Track, body: &[u8], at: u64) -> Result<(), Error> {
             t.encrypted = true;
         } else if t.compression.is_none() {
             t.compression = Some(compression);
+        } else {
+            t.chained_compression = true;
         }
     }
     Ok(())

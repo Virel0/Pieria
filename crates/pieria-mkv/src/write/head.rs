@@ -70,7 +70,7 @@ pub(crate) fn tracks(out: &mut Vec<u8>, tracks: &[Track]) -> Result<(), Error> {
 }
 
 fn entry(e: &mut Vec<u8>, t: &Track) -> Result<(), Error> {
-    if t.compression.is_some() || t.encrypted {
+    if t.compression.is_some() || t.encrypted || t.chained_compression {
         return Err(Error::Unsupported {
             at: 0,
             what: "a track compressed or encrypted in the file, as frames are written as given",

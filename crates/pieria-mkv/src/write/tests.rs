@@ -31,6 +31,7 @@ fn track(number: u64, kind: TrackKind, codec: &str) -> Track {
         audio: None,
         compression: None,
         encrypted: false,
+        chained_compression: false,
         block_additions: Vec::new(),
     }
 }
