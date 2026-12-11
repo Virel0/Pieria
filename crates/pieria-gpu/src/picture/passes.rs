@@ -1,7 +1,8 @@
 //! The picture shader's two passes over a picture: `across.comp` filters the source's rows
 //! across into an intermediate buffer, `picture.comp` filters that down and converts colours.
-//! The intermediate holds a band of source rows at a time: [`bands`] splits the output's rows
-//! so each band's rows fit in [`MID_TARGET`] bytes, and says which source rows each band reads.
+//! The intermediate holds a band of source rows at a time: [`Settings::passes`] splits the
+//! output's rows so each band's rows fit in [`MID_TARGET`] bytes (or fewer, where
+//! `Limits::max_allocation` is smaller), and says which source rows each band reads.
 //!
 //! The positions here are `picture.comp`'s, worked out in 64-bit floats; the shader works in
 //! 32-bit floats, so each band takes [`MARGIN`] more rows at each end than the maths says,
@@ -141,8 +142,8 @@ impl Settings {
     }
 
     /// Splits the output's chroma rows into as few bands as keep the intermediate within
-    /// [`MID_TARGET`] (or as near as one output row each allows), halving them until it does.
-    pub(crate) fn passes(&self) -> Passes {
+    /// `target` bytes (or as near as one output row each allows), halving them until it does.
+    pub(crate) fn passes(&self, target: u64) -> Passes {
         let [_, chroma_rows] = self.output.chroma_size();
         let mut count = 1u32;
         loop {
@@ -152,7 +153,7 @@ impl Settings {
                 .map(|first| self.band([first, per.min(chroma_rows - first)]))
                 .collect();
             let (regions, mid_bytes) = self.mid(&bands);
-            if mid_bytes <= MID_TARGET || per == 1 {
+            if mid_bytes <= target || per == 1 {
                 return Passes {
                     bands,
                     regions,

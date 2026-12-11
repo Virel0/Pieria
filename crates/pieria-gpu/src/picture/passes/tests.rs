@@ -100,7 +100,7 @@ fn check(s: &Settings, passes: &Passes) {
 #[test]
 fn takes_a_1080p_picture_in_one_band() {
     let s = settings([1920, 1080], [1280, 720], pq(), Filter::Bicubic);
-    let passes = s.passes();
+    let passes = s.passes(MID_TARGET);
     check(&s, &passes);
     assert_eq!(passes.bands.len(), 1);
     let band = passes.bands[0];
@@ -127,7 +127,7 @@ fn splits_4k_into_bands_that_fit() {
         ([7680, 4320], pq(), Filter::Bicubic),
     ] {
         let s = settings([3840, 2160], to, colour, filter);
-        let passes = s.passes();
+        let passes = s.passes(MID_TARGET);
         check(&s, &passes);
         assert!(
             passes.mid_bytes <= MID_TARGET,
@@ -136,13 +136,13 @@ fn splits_4k_into_bands_that_fit() {
         );
     }
     let s = settings([3840, 2160], [1920, 1080], pq(), Filter::Bicubic);
-    assert_eq!(s.passes().bands.len(), 2, "about 50 MB in one");
+    assert_eq!(s.passes(MID_TARGET).bands.len(), 2, "about 50 MB in one");
 }
 
 #[test]
 fn keeps_no_regions_for_colours_kept() {
     let s = settings([1920, 1080], [1280, 720], Colour::Keep, Filter::Bicubic);
-    let passes = s.passes();
+    let passes = s.passes(MID_TARGET);
     check(&s, &passes);
     let [lh, cl, cc, lc] = passes.regions;
     assert_eq!([lh, cl], [0, 1080 * 1280]);
@@ -168,7 +168,7 @@ fn covers_odd_and_tiny_pictures() {
         for filter in [Filter::Bilinear, Filter::Bicubic] {
             for colour in [Colour::Keep, pq()] {
                 let s = settings(from, to, colour, filter);
-                check(&s, &s.passes());
+                check(&s, &s.passes(MID_TARGET));
             }
         }
     }
@@ -218,4 +218,111 @@ fn pushes_the_band_after_the_sizes() {
         [15, down],
         "960 chroma columns, 64 a group"
     );
+}
+
+#[test]
+fn bands_within_a_smaller_allocation_limit() {
+    // 1080p PQ to 720p takes 16,588,800 bytes in one band, past a 12 MiB limit: smaller bands
+    // fit, as the picture itself does.
+    let limits = Limits {
+        max_allocation: 12 << 20,
+        ..Limits::default()
+    };
+    let s = settings([1920, 1080], [1280, 720], pq(), Filter::Bicubic);
+    let plan = s.plan(&limits).unwrap();
+    assert!(plan.passes.bands.len() > 1);
+    assert!(plan.passes.mid_bytes <= limits.max_allocation);
+    check(&s, &plan.passes);
+}
+
+/// Every source row (luma, chroma) `picture.comp` reads for output chroma row `b`, found by
+/// trying each row of the picture against each position the shader filters at, worked out in
+/// 32-bit floats as the shader does: a row is read when it lies strictly within the filter's
+/// reach of a position. Rows past an edge are read as the edge.
+fn read_by_brute_force(s: &Settings, b: u32) -> [Vec<u32>; 2] {
+    let ratio = s.input.size[1] as f32 / s.output.size[1] as f32;
+    let radius = match s.filter {
+        Filter::Bilinear => 1.0f32,
+        Filter::Bicubic => 2.0,
+    };
+    let stretch = ratio.max(1.0);
+    let in_y = s.input.siting.offset()[1];
+    let out_y = s.output.siting.offset()[1];
+    let colour = !matches!(s.colour, Colour::Keep);
+    // (position, stretch, luma) for each filter run down at this chroma row.
+    let mut filters = vec![];
+    for y in [2 * b, 2 * b + 1]
+        .into_iter()
+        .filter(|&y| y < s.output.size[1])
+    {
+        let p = (y as f32 + 0.5) * ratio - 0.5;
+        filters.push((p, stretch, true));
+        if colour {
+            filters.push(((p - in_y) / 2.0, (ratio * 0.5).max(1.0), false));
+        }
+    }
+    let at = (2.0 * b as f32 + out_y + 0.5) * ratio - 0.5;
+    filters.push(((at - in_y) / 2.0, stretch, false));
+    if colour {
+        filters.push((at, (ratio * 2.0).max(1.0), true));
+    }
+    let heights = [s.input.size[1], s.input.chroma_size()[1]];
+    let mut rows = [vec![], vec![]];
+    for (p, stretch, luma) in filters {
+        let plane = usize::from(!luma);
+        let reach = f64::from(radius * stretch);
+        // Try every row a little past each edge too, as edge rows stand in for them.
+        for i in -70..i64::from(heights[plane]) + 70 {
+            if (i as f64 - f64::from(p)).abs() < reach {
+                let row = i.clamp(0, i64::from(heights[plane]) - 1) as u32;
+                rows[plane].push(row);
+            }
+        }
+    }
+    rows
+}
+
+#[test]
+fn bands_hold_every_row_found_by_brute_force() {
+    let cases = [
+        ([1920, 1080], [1280, 720], pq()),
+        ([1920, 1080], [1280, 720], Colour::Keep),
+        ([3840, 2160], [1920, 1080], Colour::Keep),
+        ([353, 289], [176, 144], Colour::Keep),
+        ([801, 601], [101, 75], pq()),
+        ([33, 7], [100, 21], pq()),
+        ([640, 360], [1280, 720], pq()),
+        ([65, 33], [33, 17], pq()),
+    ];
+    for (from, to, colour) in cases {
+        for filter in [Filter::Bilinear, Filter::Bicubic] {
+            let s = settings(from, to, colour, filter);
+            // One band, a few, and one output chroma row each.
+            for target in [MID_TARGET, 64 << 10, 1] {
+                let passes = s.passes(target);
+                check(&s, &passes);
+                for band in &passes.bands {
+                    let [first, count] = band.blocks;
+                    for b in first..first + count {
+                        let [luma, chroma] = read_by_brute_force(&s, b);
+                        assert!(!luma.is_empty() && !chroma.is_empty(), "{s:?}: row {b}");
+                        let within =
+                            |rows: [u32; 2], r: &u32| (rows[0]..rows[0] + rows[1]).contains(r);
+                        for r in &luma {
+                            assert!(
+                                within(band.luma_rows, r),
+                                "{s:?} {band:?}: luma row {r} for {b}"
+                            );
+                        }
+                        for r in &chroma {
+                            assert!(
+                                within(band.chroma_rows, r),
+                                "{s:?} {band:?}: chroma row {r} for {b}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

@@ -16,6 +16,8 @@ mod passes;
 mod tiling;
 
 pub use colour::{ASSUMED_PEAK, Colour, Light, Matrix, SDR_WHITE, Transfer};
+#[cfg(test)]
+pub(crate) use passes::MID_TARGET;
 pub(crate) use passes::{ACROSS_GROUP, ACROSS_ROWS, Band};
 pub(crate) use tiling::{SIZE_IDS, Tiling};
 
@@ -235,6 +237,17 @@ impl Settings {
     /// Checks the settings and works out the shader's work, each picture's bytes bounded by
     /// `limits`.
     pub(crate) fn plan(&self, limits: &Limits) -> Result<Plan, DecodeError> {
+        self.plan_in_bands(limits, passes::MID_TARGET)
+    }
+
+    /// As [`Settings::plan`], with bands whose intermediate takes at most `band_bytes` (and at
+    /// most `limits.max_allocation`) where one output row each allows. Tests choose small bands
+    /// through this, to check the seams between them.
+    pub(crate) fn plan_in_bands(
+        &self,
+        limits: &Limits,
+        band_bytes: u64,
+    ) -> Result<Plan, DecodeError> {
         self.input.check("input")?;
         self.output.check("output")?;
         let shrinks = self
@@ -257,7 +270,7 @@ impl Settings {
         }
         limits.allocation(self.input.frame_bytes(), 0)?;
         limits.allocation(self.output.frame_bytes(), 0)?;
-        let passes = self.passes();
+        let passes = self.passes(band_bytes.min(limits.max_allocation));
         limits.allocation(passes.mid_bytes, 0)?;
         if passes.mid_bytes > passes::MID_LIMIT {
             return Err(DecodeError::Unsupported(format!(
