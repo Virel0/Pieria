@@ -3,7 +3,7 @@
 //!
 //! [`each_block`] opens a file, picks an audio stream by its place in `pieria_probe`'s report
 //! (or the first), and hands its audio to the caller a planar block at a time, as Pieria's
-//! decoders give it: integers from FLAC, ALAC, WavPack and PCM, floats from AC-3, E-AC-3, DTS,
+//! decoders give it: integers from FLAC, ALAC, WavPack, TrueHD and PCM, floats from AC-3, E-AC-3, DTS,
 //! Opus and float PCM.
 //! With each block come the speakers its channels feed. The containers and codecs:
 //!
@@ -23,6 +23,9 @@
 //!   too, as LOAS frames in transport streams (type 0x11) and in Matroska's `A_MS/ACM`.
 //! - **ALAC** (`pieria-alac`): in MP4 and Matroska.
 //! - **WavPack** (`pieria-wavpack`): WavPack files, and in Matroska; not its hybrid mode.
+//! - **TrueHD** (`pieria-truehd`): raw, and in Matroska, MP4 and Blu-ray transport streams
+//!   (beside the AC-3 stream that shares its packets); its presentation of up to eight
+//!   channels, the bed of a stream with Dolby Atmos.
 //! - FLAC in Ogg, through `pieria-flac` too.
 //!
 //! Anything else is refused as [`Error::Unsupported`], so a host can hand the file to another
@@ -46,6 +49,7 @@ mod native;
 mod ogg;
 mod sink;
 mod speakers;
+mod stream;
 mod ts;
 
 use std::ops::ControlFlow;
@@ -128,6 +132,7 @@ fn choose<S: Source + ?Sized>(
             Native::Mp1 => Codec::Mp1,
             Native::Aac => Codec::Aac,
             Native::WavPack => Codec::WavPack,
+            Native::TrueHd => Codec::TrueHd,
         };
         return Ok((Chosen::Native(native), codec));
     }
@@ -158,7 +163,8 @@ fn choose<S: Source + ?Sized>(
         | Codec::Mp2
         | Codec::Mp1
         | Codec::Alac
-        | Codec::WavPack => true,
+        | Codec::WavPack
+        | Codec::TrueHd => true,
         Codec::Dts => audio.profile.is_none_or(|p| p == AudioProfile::Dts),
         // AAC LC, HE-AAC and HE-AACv2 (parametric stereo) all decode; what the decoder
         // refuses, SBR with more than two channels, ends the job.

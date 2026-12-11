@@ -276,6 +276,7 @@ dependencies = [
  "pieria-opus",
  "pieria-pcm",
  "pieria-probe",
+ "pieria-truehd",
  "pieria-ts",
  "pieria-vorbis",
  "pieria-wavpack",
@@ -569,6 +570,16 @@ dependencies = [
  "pieria-mkv",
  "pieria-mp4",
  "pieria-ts",
+]
+
+[[package]]
+name = "pieria-truehd"
+version = "0.0.0"
+dependencies = [
+ "pieria-bits",
+ "pieria-core",
+ "pieria-headers",
+ "pieria-mkv",
 ]
 
 [[package]]

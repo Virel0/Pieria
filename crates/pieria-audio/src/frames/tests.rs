@@ -63,3 +63,43 @@ fn refuses_a_flac_frame_whose_channels_differ_from_its_streams() {
     let got = decode(1, vec![4], &stereo_frame());
     assert!(matches!(got, Err(Error::Invalid { .. })), "{got:?}");
 }
+
+/// The access units of the raw TrueHD test file, each whole.
+fn truehd_units() -> Vec<Vec<u8>> {
+    let data = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files/truehd.thd"),
+    )
+    .unwrap();
+    let mut units = Vec::new();
+    let mut rest = data.as_slice();
+    while let [a, b, ..] = *rest {
+        let len = ((usize::from(a & 0x0F) << 8) | usize::from(b)) * 2;
+        units.push(rest[..len].to_vec());
+        rest = &rest[len..];
+    }
+    units
+}
+
+#[test]
+fn a_packet_of_truehd_units_loses_only_the_one_that_fails() {
+    let units = truehd_units();
+    let mut damaged = units[1].clone();
+    let last = damaged.len() - 6;
+    damaged[last] ^= 0x10;
+    // A unit with a restart, a damaged one, and the next unit with a restart.
+    let packet = [units[0].clone(), damaged, units[16].clone()].concat();
+    let mut frames = Frames::truehd();
+    let mut samples = 0;
+    let mut each = |audio: &Audio<'_>, _: &[u32]| {
+        if let Audio::Int(b) = audio {
+            samples += b.len;
+        }
+        Ok(ControlFlow::Continue(()))
+    };
+    let mut sink = Sink::new(&mut each, Trim::default());
+    let mut tally = Tally::default();
+    let flow = frames.packet(&packet, &mut sink, &mut tally).unwrap();
+    assert!(flow.is_continue());
+    assert_eq!((tally.decoded, samples), (2, 80));
+    assert!(tally.first_error.is_some());
+}

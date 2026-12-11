@@ -203,6 +203,7 @@ fn frames(
         }
         Codec::Ac3 | Codec::Eac3 => Frames::ac3(),
         Codec::Dts => Frames::dts(),
+        Codec::TrueHd => Frames::truehd(),
         Codec::Mp3 | Codec::Mp2 | Codec::Mp1 => Frames::mp3(),
         Codec::Alac => {
             let atom = entry

@@ -109,6 +109,7 @@ fn frames(track: &Track, codec: &Codec, limits: &Limits) -> Result<(Frames, u32)
             Frames::Vorbis(Box::new(decoder), order)
         }
         Codec::Dts => Frames::dts(),
+        Codec::TrueHd => Frames::truehd(),
         Codec::Mp3 | Codec::Mp2 | Codec::Mp1 => Frames::mp3(),
         // Opus decodes at 48 kHz, whatever rate the track gives.
         Codec::Opus => {

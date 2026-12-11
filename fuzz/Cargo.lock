@@ -330,6 +330,7 @@ dependencies = [
  "pieria-opus",
  "pieria-pcm",
  "pieria-probe",
+ "pieria-truehd",
  "pieria-ts",
  "pieria-vorbis",
  "pieria-wavpack",
@@ -430,6 +431,7 @@ dependencies = [
  "pieria-resample",
  "pieria-silence",
  "pieria-subs",
+ "pieria-truehd",
  "pieria-ts",
  "pieria-vaapi",
  "pieria-vorbis",
@@ -595,6 +597,15 @@ dependencies = [
  "pieria-bits",
  "pieria-core",
  "pieria-inflate",
+]
+
+[[package]]
+name = "pieria-truehd"
+version = "0.0.0"
+dependencies = [
+ "pieria-bits",
+ "pieria-core",
+ "pieria-headers",
 ]
 
 [[package]]

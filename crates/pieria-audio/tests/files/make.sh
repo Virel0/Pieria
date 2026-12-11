@@ -90,6 +90,12 @@ make alac-apple.m4a 0.5 8000 stereo "$stereo" -c:a alac_at
 make wavpack.wv 0.5 8000 5.1 "$surround" -c:a wavpack -sample_fmt s16p
 make wavpack.mka 0.5 8000 stereo "$stereo" -c:a wavpack -sample_fmt s16p
 make wavpack-float.wv 0.5 8000 stereo "$stereo" -c:a wavpack
+# TrueHD from ffmpeg's encoder: raw, and copied into Matroska and MP4. (ffmpeg doesn't find the
+# stream again in a transport stream it writes this short.)
+make truehd.thd 0.5 48000 stereo "$stereo" -c:a truehd -strict -2 -sample_fmt s16p -f truehd
+for container in mka mp4; do
+  ffmpeg $quiet -f truehd -i truehd.thd -c copy -strict -2 "truehd.$container"
+done
 # Stereo after ac3.ac3's 5.1: a stream whose layout changes, put together by the tests.
 make ac3-stereo.ac3 0.5 32000 stereo "$stereo" -c:a ac3 -b:a 64k
 # Opus from libopus's encoder through ffmpeg: stereo in Ogg, Matroska and MP4, mono in WebM,
@@ -305,10 +311,14 @@ for file in flac.flac flac.mka flac.mp4 pcm.wav pcm-rf64.wav pcm.aiff pcm-float.
   aac-he.aac aac-he.m4a aac-he.mka aac-he-mono.ts aac-apple-lc.m4a aac-apple-he.m4a \
   aac-apple-he-mono.m4a aac-apple-lc-frag.m4a aac-apple-lc-two.m4a aac-hev2.aac aac-hev2.m4a \
   aac-hev2.mka aac-hev2.ts aac-apple-hev2.m4a alac.m4a alac.mka alac-apple.m4a wavpack.wv wavpack.mka wavpack-float.wv opus.opus opus.mka \
-  opus.mp4 opus.webm opus-5.1.opus opus-5.1.ts opus-255.mka opus-255-four.opus; do
-  samples=$(ffmpeg -hide_banner -loglevel error -i "$file" -map 0:a:0 -f s32le - | wc -c)
-  channels=$(ffprobe -v error -select_streams a:0 -show_entries stream=channels -of default=nw=1:nk=1 "$file" | head -n 1)
-  ebur128=$(ffmpeg -hide_banner -nostats -loglevel error -i "$file" -map 0:a:0 \
+  opus.mp4 opus.webm opus-5.1.opus opus-5.1.ts opus-255.mka opus-255-four.opus truehd.thd \
+  truehd.mka truehd.mp4; do
+  # ffmpeg doesn't recognise a raw TrueHD stream this short unless told.
+  given=
+  case $file in *.thd) given='-f truehd' ;; esac
+  samples=$(ffmpeg -hide_banner -loglevel error $given -i "$file" -map 0:a:0 -f s32le - | wc -c)
+  channels=$(ffprobe -v error $given -select_streams a:0 -show_entries stream=channels -of default=nw=1:nk=1 "$file" | head -n 1)
+  ebur128=$(ffmpeg -hide_banner -nostats -loglevel error $given -i "$file" -map 0:a:0 \
     -af 'ebur128=peak=true+sample:metadata=1,ametadata=print:file=-' -f null - |
     awk -F= '
       /^lavfi.r128.I=/ { i = $2 }

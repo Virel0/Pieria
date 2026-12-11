@@ -1,5 +1,7 @@
 //! An audio stream of an MPEG transport stream, its PES packets decoded in file order: AC-3,
-//! E-AC-3, DTS, AAC (ADTS) and MP3 as one run of frames, whatever packets they were cut into,
+//! E-AC-3, DTS, AAC (ADTS), MP3 and TrueHD as one run of frames, whatever packets they were cut
+//! into (TrueHD's without the AC-3 frames Blu-ray puts in the same packets, before and between
+//! its access units),
 //! Opus likewise as a run of access units, AAC in LATM as a run of LOAS frames, and Blu-ray
 //! LPCM a packet at a time.
 
@@ -44,6 +46,7 @@ pub(crate) fn decode<S: Source + ?Sized>(
     let mut frames = match codec {
         Codec::Ac3 | Codec::Eac3 => Frames::ac3(),
         Codec::Dts => Frames::dts(),
+        Codec::TrueHd => Frames::truehd(),
         Codec::Aac => Frames::adts(),
         Codec::Mp3 | Codec::Mp2 | Codec::Mp1 => Frames::mp3(),
         Codec::Pcm => Frames::BluRay(BluRayDecoder::new(*limits), None),
@@ -56,8 +59,14 @@ pub(crate) fn decode<S: Source + ?Sized>(
     } else {
         let mut stream = ByteStream::default();
         let mut stopped = false;
+        let truehd = *codec == Codec::TrueHd;
         pieria_ts::each_payload(source, &ts, pid, limits, |p| {
-            stream.push(&p.data, limits)?;
+            let data = if truehd {
+                without_ac3(&frames, &p.data)
+            } else {
+                std::borrow::Cow::Borrowed(p.data.as_slice())
+            };
+            stream.push(&data, limits)?;
             let flow = stream.drain(&mut frames, &mut sink, &mut tally, false)?;
             stopped = flow.is_break();
             Ok(flow)
@@ -68,6 +77,40 @@ pub(crate) fn decode<S: Source + ?Sized>(
     }
     tally.verdict()?;
     Ok(sink.samples)
+}
+
+/// A Blu-ray TrueHD stream's PES payload without the AC-3 or E-AC-3 frames its packets also
+/// carry: those at its start, and those between whole TrueHD access units after them. A unit
+/// whose checks pass is never taken for an AC-3 frame. Where neither starts, the rest is kept
+/// as it is: the tail of a unit cut across packets, which the stream decodes as it comes.
+fn without_ac3<'a>(frames: &Frames, data: &'a [u8]) -> std::borrow::Cow<'a, [u8]> {
+    let mut kept: Option<Vec<u8>> = None;
+    let mut at = 0;
+    while let Some(rest) = data.get(at..).filter(|r| !r.is_empty()) {
+        if let Some(len) = frames.truehd_unit(rest) {
+            if let Some(kept) = kept.as_mut() {
+                kept.extend_from_slice(rest.get(..len).unwrap_or_default());
+            }
+            at += len;
+            continue;
+        }
+        let ac3 = pieria_headers::ac3::parse_syncframe(rest)
+            .ok()
+            .map(|f| f.size())
+            .filter(|&size| size > 0 && size <= rest.len());
+        let Some(size) = ac3 else {
+            break;
+        };
+        kept.get_or_insert_with(|| data.get(..at).unwrap_or_default().to_vec());
+        at += size;
+    }
+    match kept {
+        None => std::borrow::Cow::Borrowed(data),
+        Some(mut kept) => {
+            kept.extend_from_slice(data.get(at..).unwrap_or_default());
+            std::borrow::Cow::Owned(kept)
+        }
+    }
 }
 
 /// Decodes the Opus stream with packet ID `pid`, its access units read from its PES packets' run
@@ -121,3 +164,6 @@ fn opus<S: Source + ?Sized>(
     })?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;
