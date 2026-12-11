@@ -24,6 +24,10 @@ const SHADERS: [&[u8]; 2] = [
 /// Chroma samples a workgroup takes across and down.
 const GROUP: u32 = 8;
 
+/// Chroma rows each dispatch takes, so that one never runs long: at 4K, 61,440 conversions,
+/// each in 32-bit floats but where the exact path is needed.
+const BAND_ROWS: u32 = 32;
+
 /// The pass for one [`Pipeline`]'s pictures.
 pub(crate) struct Dovi {
     made: Vec<Made>,
@@ -35,7 +39,9 @@ pub(crate) struct Dovi {
     inputs: [Plane; 2],
     composed: [Plane; 2],
     output: [Plane; 2],
-    groups: [u32; 2],
+    /// Workgroups across, and the chroma rows.
+    groups: u32,
+    rows: u32,
 }
 
 impl Dovi {
@@ -62,7 +68,8 @@ impl Dovi {
             inputs: pipeline.input_planes(),
             composed: [Plane::default(); 2],
             output: [Plane::default(); 2],
-            groups: input.chroma_size().map(|s| s.div_ceil(GROUP)),
+            groups: input.chroma_size()[0].div_ceil(GROUP),
+            rows: input.chroma_size()[1],
         };
         match dovi.create(device, memory, input.size, slots) {
             Ok(()) => Ok(dovi),
@@ -157,8 +164,15 @@ impl Dovi {
             .map_err(|e| DecodeError::Vulkan("vkCreateDescriptorSetLayout", e.as_raw()))?;
         self.made.push(Made::SetLayout(set_layout));
         let layouts = [set_layout];
-        let info = vk::PipelineLayoutCreateInfo::default().set_layouts(&layouts);
-        // SAFETY: one set layout of this device, no push constants.
+        let ranges = [vk::PushConstantRange::default()
+            .stage_flags(vk::ShaderStageFlags::COMPUTE)
+            .offset(0)
+            .size(4)];
+        let info = vk::PipelineLayoutCreateInfo::default()
+            .set_layouts(&layouts)
+            .push_constant_ranges(&ranges);
+        // SAFETY: one set layout of this device; one push constant range for the compute stage
+        // of 4 bytes, a non-zero multiple of 4 within the 128 every device offers.
         let layout = unsafe { device.create_pipeline_layout(&info, None) }
             .map_err(|e| DecodeError::Vulkan("vkCreatePipelineLayout", e.as_raw()))?;
         self.made.push(Made::Layout(layout));

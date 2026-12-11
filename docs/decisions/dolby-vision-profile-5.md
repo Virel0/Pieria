@@ -29,10 +29,14 @@ the input, so the picture shader's planes keep their usage. Luma's polynomial, a
 its piece is a polynomial, come as tables the host works out for each picture from the RPU.
 Regression is evaluated in the shader, exactly in CCM's fixed point: each coefficient is split
 into a high and a low part, so every sum fits 64 bits built from 32-bit words. The conversion
-runs in double-float arithmetic, pairs of 32-bit floats with Dekker's error-free products (no
-fused multiply-add needed), as near a colour's edge 32-bit floats alone landed up to 46 codes
-from the reference: where a linear component is near zero beside a bright one, it comes out of
-LMS values that cancel, and ST 2084's inverse is steepest there. The picture shader then takes
+runs in 32-bit floats, and again in double-float arithmetic (pairs of 32-bit floats with
+Dekker's error-free products, no fused multiply-add needed) where a linear RGB component comes
+out of terms that cancel to less than 1 % of their size. There 32-bit floats alone landed up to
+46 codes from the reference, as ST 2084's inverse is steepest near zero; 0.1 % is enough with
+IEEE arithmetic, and the shader's margin is for GPUs' rougher `pow`. Double floats everywhere
+were as exact, but 18 times slower on a low-power GPU (87 ms a 540p picture against 4.7 ms), and
+a 1080p picture would have been one dispatch of about 350 ms, four times that. The pass is dispatched 32 chroma rows at a time, so no dispatch
+runs long whatever the picture holds. The picture shader then takes
 the result as 10-bit narrow-range HDR10 with chroma at location 0; `gpu-decode` describes the
 pictures that way (BT.2020, PQ, narrow range) whatever the base layer's VUI says, so scaling,
 `--tonemap`, `--matrix` and burn-in's HDR placement rest on the pass's output.
@@ -42,15 +46,21 @@ access unit's tag (the file's frame, or a count of pictures in an elementary str
 decoder asks for each picture's RPU by that tag as it puts pictures out in display order. RPUs
 and enhancement layer units are kept from the decoder, and a profile 5 track's record is set
 aside so its base layer decodes as plain H.265. Only Vulkan Video's H.265 decoder takes it, and
-only with its pictures processed. A picture without an RPU, an RPU that doesn't read, a second
-RPU for one access unit, or more than 64 RPUs waiting stops the decode. RPUs of pictures more
-than 32 behind the one asked for in decoding order belong to pictures never put out (such as
-those before a stream's first random access point) and are dropped.
+only with its pictures processed. A picture without an RPU, an RPU that doesn't read, or a second
+RPU for one access unit stops the decode. An RPU leaves when its picture is put out, or when the
+decoder says the picture never will be: H.265's front end reports the tag of each picture it
+skips or drops, and of each whose slot is reused, or whose stream ends, before it was put out
+(`pic_output_flag` 0, or let go unseen at a sequence start). No rule of decoding order decides
+it, as a picture may wait while any number of later ones come out unless the stream limits its
+latency. More than 64 RPUs waiting, beyond any decoded picture buffer, is taken as a hostile
+stream and stops the decode.
 
 The pass agrees with the CPU reference within one code value on random narrow-range Y'CbCr
 through a strong mapping, on every GPU tried, and its tests hold it to the tolerance the
 picture shader's tone mapping has: at most one sample in 10,000 more than one code off, and
-none more than 16.
+none more than 16. With 60 pictures of a synthetic stream through `gpu-decode`, the
+low-power GPU managed 43.8 pictures a second at 1080p and 11.0 at 4K, where ffmpeg's
+`libplacebo` Dolby Vision job, timed as a black box on the same machine, managed 35.2 and 12.2.
 
 What it refuses, and what it chooses where the texts are silent:
 

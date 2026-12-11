@@ -4,7 +4,7 @@
 use ash::vk;
 
 use super::super::{Plane, barrier};
-use super::Dovi;
+use super::{BAND_ROWS, Dovi};
 
 type Stage = vk::PipelineStageFlags2;
 type Access = vk::AccessFlags2;
@@ -88,7 +88,6 @@ impl Dovi {
                 (Stage::COPY, Access::TRANSFER_WRITE),
             )
         }));
-        let [x, y] = self.groups;
         // SAFETY: recording on a compute queue. The input planes were copied into in this
         // command buffer, so they are in TRANSFER_DST_OPTIMAL; the first barrier makes that copy
         // visible to the first stage's sampled reads in GENERAL, the layout the set names. The
@@ -97,8 +96,9 @@ impl Dovi {
         // the second, which writes the output planes; the last barriers make those writes
         // visible to the copy and put the input planes back in TRANSFER_DST_OPTIMAL after the
         // first stage's reads. The set is this pass's; its parameter buffer `slot` was written
-        // by the host before submission. The workgroup counts are at most 1,024 each way
-        // (`picture::MAX_SIDE`, halved, over 8).
+        // by the host before submission. Each band's push constant is the range the layout
+        // declares, written whole; its workgroup counts are at most 1,024 across
+        // (`picture::MAX_SIDE`, halved, over 8) and 4 down.
         unsafe {
             device.cmd_pipeline_barrier2(
                 commands,
@@ -112,20 +112,42 @@ impl Dovi {
                 &[set],
                 &[],
             );
-            device.cmd_bind_pipeline(commands, vk::PipelineBindPoint::COMPUTE, self.stages[0]);
-            device.cmd_dispatch(commands, x, y, 1);
+            self.dispatch_bands(device, commands, self.stages[0]);
             device.cmd_pipeline_barrier2(
                 commands,
                 &vk::DependencyInfo::default().image_memory_barriers(&between),
             );
-            device.cmd_bind_pipeline(commands, vk::PipelineBindPoint::COMPUTE, self.stages[1]);
-            device.cmd_dispatch(commands, x, y, 1);
+            self.dispatch_bands(device, commands, self.stages[1]);
             device.cmd_pipeline_barrier2(
                 commands,
                 &vk::DependencyInfo::default().image_memory_barriers(&after),
             );
         }
         self.record_copy(device, commands);
+    }
+
+    /// Records `stage` over the picture, a band of [`BAND_ROWS`] chroma rows at a time.
+    ///
+    /// # Safety
+    ///
+    /// Recording on a compute queue, with this pass's set bound.
+    unsafe fn dispatch_bands(
+        &self,
+        device: &ash::Device,
+        commands: vk::CommandBuffer,
+        stage: vk::Pipeline,
+    ) {
+        // SAFETY: as the caller promises; the pipeline is this pass's, of its layout, whose
+        // push constant range is the 4 bytes written; at most 4 workgroups down per band.
+        unsafe {
+            device.cmd_bind_pipeline(commands, vk::PipelineBindPoint::COMPUTE, stage);
+            for first in (0..self.rows).step_by(BAND_ROWS as usize) {
+                let flags = vk::ShaderStageFlags::COMPUTE;
+                device.cmd_push_constants(commands, self.layout, flags, 0, &first.to_ne_bytes());
+                let down = (self.rows - first).min(BAND_ROWS).div_ceil(super::GROUP);
+                device.cmd_dispatch(commands, self.groups, down, 1);
+            }
+        }
     }
 
     /// Records copying the output planes over the input planes, each whole.

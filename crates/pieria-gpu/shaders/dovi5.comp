@@ -7,12 +7,19 @@
 // build.sh compiles this twice. STAGE 0 composes (ETSI GS CCM 001 5.4): I from a table the host
 // worked out per picture, as luma's polynomial depends on the sample alone; P and T from a
 // table where their piece is a polynomial, else by regression (MMR) here, exactly in CCM's
-// fixed point. STAGE 1 converts the composed planes to BT.2020 in double-float arithmetic
-// (pairs of 32-bit floats), as near a colour's edge ST 2084's inverse is too steep for 32-bit
-// floats alone, and writes the pass's output planes, which the host then copies over the input.
-// Each invocation takes one chroma sample and its 2x2 luma samples.
+// fixed point. STAGE 1 converts the composed planes to BT.2020 in 32-bit floats, and again in
+// double-float arithmetic (pairs of 32-bit floats) where a linear RGB component comes out of
+// terms that nearly cancel: there 32-bit floats alone land codes away, as ST 2084's inverse is
+// steepest near zero. It writes the pass's output planes, which the host then copies over the
+// input. Each invocation takes one chroma sample and its 2x2 luma samples; the host dispatches
+// a band of chroma rows at a time, from the row the push constant names, so no dispatch is long.
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+// The first chroma row of this dispatch's band.
+layout(push_constant) uniform Band {
+    uint first_row;
+} band;
 
 // The input planes, sampled: 10-bit samples in the top bits of 16, as P010 holds them.
 layout(set = 0, binding = 0) uniform usampler2D src_luma;
@@ -169,7 +176,7 @@ uint downsampled(bool composed, ivec2 p, uint shift) {
 #if STAGE == 0
 
 void main() {
-    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy) + ivec2(0, int(band.first_row));
     ivec2 chroma_size = textureSize(src_chroma, 0);
     if (p.x >= chroma_size.x || p.y >= chroma_size.y) {
         return;
@@ -321,8 +328,8 @@ vec2 pq_inverse(vec2 y) {
     return dpow(b, vec2(M2, 0.0));
 }
 
-// Composed I, P and T codes as BT.2020 E'Y, E'Cb and E'Cr.
-vec3 to_ycbcr(vec3 ipt) {
+// Composed I, P and T codes as BT.2020 E'Y, E'Cb and E'Cr, in double-float arithmetic.
+vec3 to_ycbcr_exact(vec3 ipt) {
     vec2 x[3];
     for (int i = 0; i < 3; i++) {
         vec2 code = dadd(vec2(ipt[i], 0.0), -vec2(params.offset_hi[i], params.offset_lo[i]));
@@ -349,6 +356,32 @@ vec3 to_ycbcr(vec3 ipt) {
     return vec3(y, (e.b - y) / (2.0 * (1.0 - KB)), (e.r - y) / (2.0 * (1.0 - KR)));
 }
 
+// A linear RGB component whose terms cancel to less than this fraction of their size is worked
+// out again in double floats: ten times what 32-bit floats with IEEE pow need on random base
+// layers (picture/dovi/tests/convert.rs), for GPUs' rougher pow.
+const float STEEP = 0.01;
+
+// Composed I, P and T codes as BT.2020 E'Y, E'Cb and E'Cr: in 32-bit floats, unless a linear RGB
+// component is steep, then `to_ycbcr_exact`.
+vec3 to_ycbcr(vec3 ipt) {
+    vec3 x = (ipt - params.offset_hi.xyz) * params.offset_hi.w;
+    vec3 lp = vec3(dot(params.ycc[0].xyz, x), dot(params.ycc[1].xyz, x), dot(params.ycc[2].xyz, x));
+    vec3 p = pow(clamp(lp, 0.0, 1.0), vec3(1.0 / M2));
+    vec3 lms = pow(max(p - C1, 0.0) / (C2 - C3 * p), vec3(1.0 / M1));
+    vec3 rgb;
+    for (int r = 0; r < 3; r++) {
+        vec3 terms = params.lms_hi[r].xyz * lms;
+        rgb[r] = terms.x + terms.y + terms.z;
+        if (abs(rgb[r]) < STEEP * (abs(terms.x) + abs(terms.y) + abs(terms.z))) {
+            return to_ycbcr_exact(ipt);
+        }
+    }
+    vec3 q = pow(clamp(rgb, 0.0, 1.0), vec3(M1));
+    vec3 e = pow((C1 + C2 * q) / (1.0 + C3 * q), vec3(M2));
+    float y = KR * e.r + (1.0 - KR - KB) * e.g + KB * e.b;
+    return vec3(y, (e.b - y) / (2.0 * (1.0 - KB)), (e.r - y) / (2.0 * (1.0 - KR)));
+}
+
 uint luma_code(float e) {
     return uint(clamp(floor(876.0 * e + 64.5), 0.0, 1023.0));
 }
@@ -371,7 +404,7 @@ vec2 chroma_at(vec2 at) {
 }
 
 void main() {
-    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy) + ivec2(0, int(band.first_row));
     ivec2 chroma_size = imageSize(ipt_chroma);
     if (p.x >= chroma_size.x || p.y >= chroma_size.y) {
         return;
