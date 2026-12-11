@@ -118,9 +118,9 @@ fn track_start(movie: &Movie, t: &Track, timing: &Timing) -> Option<i64> {
     Some(ns(i128::from(empty), movie.timescale).saturating_add(ns(late, t.timescale)))
 }
 
-/// The object type in an `mp4a` or `mp4v` description's `esds`.
+/// The object type in an `mp4a`, `mp4v` or `mp4s` description's `esds`.
 fn object_type(e: &Entry) -> Option<u8> {
-    matches!(&e.format.bytes(), b"mp4a" | b"mp4v")
+    matches!(&e.format.bytes(), b"mp4a" | b"mp4v" | b"mp4s")
         .then(|| esds::parse_esds(e.atom(b"esds")?).ok())
         .flatten()
         .map(|d| d.object_type)
@@ -194,7 +194,7 @@ fn stream(
     let details = match (&t.handler.bytes(), entry) {
         (b"vide", Some(e)) => Details::Video(video_details(&codec, t, timing, e, frame)),
         (b"soun", Some(e)) => Details::Audio(audio_details(&codec, t, e, frames)),
-        (b"sbtl" | b"text" | b"subt", _) => Details::Subtitle(Subtitle {
+        (b"sbtl" | b"text" | b"subt" | b"subp", _) => Details::Subtitle(Subtitle {
             text: codec.is_text(),
         }),
         _ => Details::Other,

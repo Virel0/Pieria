@@ -1,0 +1,108 @@
+//! Runs pieria-mpeg2's code for wider instructions and its twins on any bytes and checks they
+//! agree, bit for bit, and that the inverse DCT's faster ways give the samples of the transform
+//! they replace: a block of coefficients the bytes give (places, values, the order read) added
+//! to a prediction, and predictions from a plane the bytes fill, at places, sizes and
+//! half-sample positions they pick, one block or both chroma blocks at once, inside the plane
+//! or past it. Where the processor lacks the instructions, the twins run twice.
+
+#![no_main]
+
+use libfuzzer_sys::fuzz_target;
+use pieria_mpeg2::twins::{self, Prediction};
+
+/// The next byte of `data`, or 0.
+fn byte(data: &mut &[u8]) -> u8 {
+    let (&b, rest) = data.split_first().unwrap_or((&0, &[]));
+    *data = rest;
+    b
+}
+
+/// A block of coefficients and a prediction from the bytes: a count, then for each a place and
+/// a 12-bit value, then the prediction.
+fn block(mut data: &[u8], intra: bool) {
+    let count = usize::from(byte(&mut data)) % 65;
+    let small = byte(&mut data) % 12;
+    let coefficients: Vec<(usize, i32)> = (0..count)
+        .map(|_| {
+            let at = usize::from(byte(&mut data)) % 64;
+            let v = i32::from(i16::from_le_bytes([byte(&mut data), byte(&mut data)]));
+            (at, (v >> 4) >> small)
+        })
+        .collect();
+    let prediction: [u8; 64] = std::array::from_fn(|_| byte(&mut data));
+    let a = twins::idct_add(&coefficients, &prediction, intra);
+    if let Some(wide) = a.wide {
+        assert_eq!(wide, a.twin, "wide and twin differ");
+    }
+    assert_eq!(
+        a.decoder, a.reference,
+        "the decoder's way and the reference differ"
+    );
+    if let Some(twin) = a.twin {
+        assert_eq!(twin, a.reference, "the twin and the reference differ");
+    }
+}
+
+/// A prediction from the bytes: its shape and place, then the plane's and the output's samples.
+fn prediction<'a>(data: &mut &'a [u8], size: usize) -> Prediction<'a> {
+    let width = size + usize::from(byte(data)) % 33;
+    let height = 1 + usize::from(byte(data)) % 40;
+    let lines = 1 + usize::from(byte(data)) % 16;
+    let f = byte(data);
+    let field = (f & 1 == 1).then_some(usize::from(f >> 1 & 1));
+    let flags = (f & 4 != 0, f & 8 != 0, f & 16 != 0);
+    let x = usize::from(byte(data)) % (width + 4);
+    let y = usize::from(byte(data)) % (height + 4);
+    let stride = size + usize::from(byte(data)) % 33;
+    let offset = usize::from(byte(data)) % 9;
+    let out_len = offset + stride * lines - usize::from(byte(data) % 2);
+    let out = (0..out_len).map(|_| byte(data)).collect();
+    let (plane, rest) = data.split_at(data.len().min(width * height));
+    *data = rest;
+    Prediction {
+        plane,
+        width,
+        height,
+        field,
+        x,
+        y,
+        size,
+        lines,
+        flags,
+        out,
+        offset,
+        stride,
+    }
+}
+
+fuzz_target!(|data: &[u8]| {
+    let Some((&choice, mut rest)) = data.split_first() else {
+        return;
+    };
+    match choice % 4 {
+        0 | 1 => block(rest, choice % 4 == 1),
+        2 => {
+            let p = prediction(&mut rest, if choice & 4 == 0 { 8 } else { 16 });
+            let (wide, twin) = twins::predict(&p);
+            assert_eq!(wide, twin, "wide and twin predictions differ");
+        }
+        _ => {
+            let cb = prediction(&mut rest, 8);
+            let cr = if choice & 4 == 0 {
+                Prediction {
+                    plane: rest.get(..cb.plane.len()).unwrap_or(rest),
+                    out: cb.out.iter().map(|b| b ^ 0x5A).collect(),
+                    ..cb.clone()
+                }
+            } else {
+                prediction(&mut rest, 8)
+            };
+            let [wide_cb, wide_cr, twin_cb, twin_cr] = twins::predict_pair(&cb, &cr);
+            assert_eq!(
+                (wide_cb, wide_cr),
+                (twin_cb, twin_cr),
+                "paired predictions differ"
+            );
+        }
+    }
+});

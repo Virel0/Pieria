@@ -277,7 +277,7 @@ impl Stream {
         let added = self
             .current
             .as_mut()
-            .is_some_and(|c| c.add(nal, &self.limits));
+            .is_some_and(|c| c.add(nal, slice, lists, &self.limits));
         if !added {
             self.stats.skipped_slices += 1;
         }

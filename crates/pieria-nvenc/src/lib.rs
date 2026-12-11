@@ -1,6 +1,7 @@
 //! H.264 encoding on NVIDIA GPUs through NVENC, NVIDIA's own encoding interface, beside the
 //! Vulkan Video encoder in `pieria-gpu`, so the two can be compared on the same GPU
-//! (`docs/decisions/nvenc.md`).
+//! (`docs/decisions/nvenc.md`); and AV1 decoding through NVDEC, NVIDIA's own decoding interface,
+//! with `pieria-gpu`'s AV1 front end ([`nvdec::Av1Decoder`], `docs/decisions/nvdec.md`).
 //!
 //! [`open`] loads NVIDIA's driver libraries at run time (`libcuda.so.1` and
 //! `libnvidia-encode.so.1`), so Pieria runs on machines without them and says so
@@ -26,6 +27,7 @@ mod error;
     reason = "the structures mirror C's: fields are there for their layout"
 )]
 mod ffi;
+pub mod nvdec;
 mod settings;
 #[allow(unsafe_code)]
 mod sys;

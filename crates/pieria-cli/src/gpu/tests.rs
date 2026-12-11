@@ -110,3 +110,50 @@ fn exits_with_a_status_that_says_whether_there_is_a_gpu() {
     }
     assert_eq!(outcome(Status::Failed).map(|(code, _)| code), Some(5));
 }
+
+#[test]
+fn prints_vaapi_beside_the_vulkan_report() {
+    let vulkan = Capabilities {
+        schema: SCHEMA,
+        vulkan: Status::NoLibrary,
+        detail: None,
+        loader_version: None,
+        devices: vec![],
+    };
+    let vaapi = pieria_vaapi::Capabilities {
+        status: pieria_vaapi::Status::Available,
+        detail: None,
+        devices: vec![pieria_vaapi::Device {
+            node: "renderD128".to_owned(),
+            pci_bus: Some("0000:00:02.0".to_owned()),
+            status: pieria_vaapi::DeviceStatus::Available,
+            detail: None,
+            api_version: Some("1.20".to_owned()),
+            vendor: Some("driver".to_owned()),
+            profiles: vec![pieria_vaapi::Profile {
+                profile: "hevc-main-10".to_owned(),
+                entrypoints: vec!["decode".to_owned()],
+                decode: Some(pieria_vaapi::Decode {
+                    formats: vec!["4:2:0 10-bit".to_owned()],
+                    max_width: Some(8192),
+                    max_height: Some(4352),
+                }),
+            }],
+            problems: vec![],
+        }],
+    };
+    let json = serde_json::to_string(&Report {
+        vulkan: &vulkan,
+        vaapi: &vaapi,
+    })
+    .unwrap();
+    let expected = concat!(
+        r#"{"schema":1,"vulkan":"no-library","detail":null,"loader_version":null,"devices":[],"#,
+        r#""vaapi":{"status":"available","detail":null,"devices":[{"node":"renderD128","#,
+        r#""pci_bus":"0000:00:02.0","status":"available","detail":null,"api_version":"1.20","#,
+        r#""vendor":"driver","profiles":[{"profile":"hevc-main-10","entrypoints":["decode"],"#,
+        r#""decode":{"formats":["4:2:0 10-bit"],"max_width":8192,"max_height":4352}}],"#,
+        r#""problems":[]}]}}"#,
+    );
+    assert_eq!(json, expected);
+}

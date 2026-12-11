@@ -302,3 +302,33 @@ fn skips_what_it_cant_read() {
     assert_eq!(stream.stats().skipped_slices, 2);
     assert!(steps.is_empty());
 }
+
+#[test]
+fn keeps_a_pictures_slices_within_the_largest_allocation() {
+    // Two slices a picture; room for one slice's header and lists, not two.
+    let data = stream_file("baseline.h264");
+    let limits = Limits {
+        max_allocation: 300,
+        ..Limits::default()
+    };
+    let mut stream = Stream::new(&limits);
+    let mut steps = Vec::new();
+    for nal in annex_b(&data) {
+        stream.push(nal, &mut steps).unwrap();
+    }
+    stream.finish(&mut steps);
+    let jobs: Vec<&Job> = steps
+        .iter()
+        .filter_map(|s| match s {
+            Step::Decode(job) => Some(&**job),
+            _ => None,
+        })
+        .collect();
+    assert!(!jobs.is_empty());
+    for job in jobs {
+        assert_eq!(job.slices.len(), 1);
+        let held: u64 = job.slices.iter().map(Slice::footprint).sum();
+        assert!(held <= limits.max_allocation);
+    }
+    assert!(stream.stats().skipped_slices > 0);
+}

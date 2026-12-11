@@ -11,7 +11,7 @@ use crate::tables;
 const MAX_QUANTIZED: usize = 8191 + 15;
 
 /// |q|^(4/3) for every magnitude.
-fn powers() -> &'static [f32] {
+pub(crate) fn powers() -> &'static [f32] {
     static POWERS: OnceLock<Vec<f32>> = OnceLock::new();
     POWERS.get_or_init(|| {
         (0..=MAX_QUANTIZED)

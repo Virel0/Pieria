@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 pieria-aac = { path = "../pieria-aac" }
+pieria-avi = { path = "../pieria-avi" }
 pieria-core = { path = "../pieria-core" }
 pieria-headers = { path = "../pieria-headers" }
 pieria-mkv = { path = "../pieria-mkv" }

@@ -31,6 +31,13 @@ fn shared() -> &'static Shared {
     })
 }
 
+/// The rising half of the decoder's long (`long`) or short window of shape `shape` (0 sine, 1
+/// Kaiser-Bessel-derived), which the encoder's forward transform windows with too.
+pub(crate) fn rising(long: bool, shape: usize) -> &'static [f32] {
+    let s = shared();
+    half(if long { &s.long } else { &s.short }, shape)
+}
+
 /// The rising half of the sine window of length `n`: sin(pi (i + 1/2) / n).
 fn sine(n: usize) -> Vec<f32> {
     (0..n / 2)

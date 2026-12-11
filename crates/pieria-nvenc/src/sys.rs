@@ -1,6 +1,6 @@
-//! The only code that calls NVIDIA's libraries, behind [`Nvidia`]'s safe methods. Both are
-//! loaded at run time by their standard names, so a machine without NVIDIA's driver gets
-//! [`Error::NoDriver`] rather than failing to start. Each `unsafe` block says what makes its
+//! The only code that calls NVIDIA's libraries, behind [`Nvidia`]'s safe methods and those of
+//! NVDEC's decoder (`nvdec`). The libraries are loaded at run time by their standard names, so
+//! a machine without NVIDIA's driver gets [`Error::NoDriver`] rather than failing to start. Each `unsafe` block says what makes its
 //! call sound. Every value the driver hands back is checked before it's used: handles for
 //! null, the row pitch and each picture's size against bounds, and statuses for success.
 //!
@@ -24,8 +24,10 @@ use crate::settings::{self, Settings};
 
 mod encode;
 mod load;
+mod nvdec;
 
 pub(crate) use encode::Session;
+pub(crate) use nvdec::{Nvdec, Submission};
 
 const CUDA_LIBRARY: &str = "libcuda.so.1";
 const NVENC_LIBRARY: &str = "libnvidia-encode.so.1";
@@ -77,6 +79,40 @@ fn nvenc_ok(status: u32, call: &'static str) -> Result<(), Error> {
     }
 }
 
+/// Creates a CUDA context on the device numbered `ordinal`, and gives the device. The context
+/// is written to `context` as soon as the driver gives one, so the caller destroys it even when
+/// a later check fails; it's left current on no thread.
+fn create_context(cuda: &Cuda, ordinal: u32, context: &mut *mut c_void) -> Result<i32, Error> {
+    // SAFETY: cuInit takes flags, which must be 0.
+    cuda_ok(unsafe { (cuda.init)(0) }, "cuInit")?;
+    let mut count = 0;
+    // SAFETY: writes one int through a pointer to a live local.
+    let code = unsafe { (cuda.device_get_count)(&mut count) };
+    cuda_ok(code, "cuDeviceGetCount")?;
+    let ordinal = i32::try_from(ordinal).map_err(|_| Error::NoDevice)?;
+    if ordinal >= count {
+        return Err(Error::NoDevice);
+    }
+    let mut device = 0;
+    // SAFETY: `ordinal` is below the count just read; writes one int to a live local.
+    cuda_ok(
+        unsafe { (cuda.device_get)(&mut device, ordinal) },
+        "cuDeviceGet",
+    )?;
+    let mut created = ptr::null_mut();
+    // SAFETY: `device` came from cuDeviceGet; flags 0 is the default scheduling; the context
+    // handle is written to a live local.
+    let code = unsafe { (cuda.ctx_create)(&mut created, 0, device) };
+    *context = created;
+    cuda_ok(code, "cuCtxCreate")?;
+    if created.is_null() {
+        return Err(Error::Driver("cuCtxCreate gave no context"));
+    }
+    // cuCtxCreate leaves the new context current; take it off so the thread's own is back.
+    drop(Current(cuda.ctx_pop));
+    Ok(device)
+}
+
 impl Nvidia {
     /// The stream's sequence and picture parameter sets, as Annex B.
     pub fn parameter_sets(&self) -> &[u8] {
@@ -108,7 +144,7 @@ impl Nvidia {
             _nvenc_library: nvenc_library,
             _cuda_library: cuda_library,
         };
-        gpu.create_context(device)?;
+        create_context(&gpu.cuda, device, &mut gpu.context)?;
         let current = gpu.make_current()?;
         gpu.open_session(settings)?;
         gpu.read_parameter_sets()?;
@@ -128,37 +164,6 @@ impl Nvidia {
             "cuCtxPushCurrent",
         )?;
         Ok(Current(self.cuda.ctx_pop))
-    }
-
-    fn create_context(&mut self, ordinal: u32) -> Result<(), Error> {
-        // SAFETY: cuInit takes flags, which must be 0.
-        cuda_ok(unsafe { (self.cuda.init)(0) }, "cuInit")?;
-        let mut count = 0;
-        // SAFETY: writes one int through a pointer to a live local.
-        let code = unsafe { (self.cuda.device_get_count)(&mut count) };
-        cuda_ok(code, "cuDeviceGetCount")?;
-        let ordinal = i32::try_from(ordinal).map_err(|_| Error::NoDevice)?;
-        if ordinal >= count {
-            return Err(Error::NoDevice);
-        }
-        let mut device = 0;
-        // SAFETY: `ordinal` is below the count just read; writes one int to a live local.
-        cuda_ok(
-            unsafe { (self.cuda.device_get)(&mut device, ordinal) },
-            "cuDeviceGet",
-        )?;
-        let mut context = ptr::null_mut();
-        // SAFETY: `device` came from cuDeviceGet; flags 0 is the default scheduling; the
-        // context handle is written to a live local.
-        let code = unsafe { (self.cuda.ctx_create)(&mut context, 0, device) };
-        self.context = context;
-        cuda_ok(code, "cuCtxCreate")?;
-        if context.is_null() {
-            return Err(Error::Driver("cuCtxCreate gave no context"));
-        }
-        // cuCtxCreate leaves the new context current; take it off so the thread's own is back.
-        drop(Current(self.cuda.ctx_pop));
-        Ok(())
     }
 
     fn open_session(&mut self, settings: &Settings) -> Result<(), Error> {

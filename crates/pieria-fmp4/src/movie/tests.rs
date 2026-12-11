@@ -31,6 +31,7 @@ fn file(sizes: &[u32], tags: &[Tag]) -> Vec<u8> {
         frame_length: 4096,
         last_length: 1000,
         priming: 0,
+        roll: None,
     };
     let data: Vec<u8> = sizes
         .iter()
@@ -109,6 +110,7 @@ fn offsets_past_32_bits_take_64() {
         frame_length: 4096,
         last_length: 4096,
         priming: 0,
+        roll: None,
     };
     let narrow = audio_movie(&track(), &samples, u64::from(u32::MAX), &[]).unwrap();
     let wide = audio_movie(&track(), &samples, u64::from(u32::MAX) + 1, &[]).unwrap();
@@ -132,6 +134,7 @@ fn tags_are_laid_out_as_ffmpeg_writes_them() {
             frame_length: 4096,
             last_length: 1,
             priming: 0,
+            roll: None,
         },
         0,
         &tags,
@@ -160,6 +163,7 @@ fn refuses_a_track_it_cant_write() {
         frame_length: 4096,
         last_length: 0,
         priming: 0,
+        roll: None,
     };
     assert!(audio_movie(&bad, &samples, 0, &[]).is_err());
 }
@@ -173,6 +177,7 @@ fn an_encoders_priming_is_edited_out() {
         frame_length: 1536,
         last_length: 640,
         priming: 256,
+        roll: None,
     };
     let mut t = track();
     t.timescale = 48_000;
@@ -200,4 +205,31 @@ fn an_encoders_priming_is_edited_out() {
         &moov[at..at + 28],
         b"\x00\x00\x00\x1celst\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\xbb\x80\x00\x00\x01\x00\x00\x01\x00\x00"
     );
+}
+
+#[test]
+fn a_roll_group_follows_the_chunk_offsets() {
+    // ffmpeg's AAC in MP4: every sample in one roll group of -1, after the chunk offsets.
+    let samples = Samples {
+        sizes: &[100; 45],
+        frame_length: 1024,
+        last_length: 68,
+        priming: 1024,
+        roll: Some(-1),
+    };
+    let moov = audio_movie(&track(), &samples, 0, &[]).unwrap();
+    let sgpd: &[u8] = b"\0\0\0\x1asgpd\x01\0\0\0roll\0\0\0\x02\0\0\0\x01\xff\xff";
+    let sbgp: &[u8] = b"\0\0\0\x1csbgp\0\0\0\0roll\0\0\0\x01\0\0\0\x2d\0\0\0\x01";
+    let mut groups = sgpd.to_vec();
+    groups.extend_from_slice(sbgp);
+    let stco = moov.windows(4).position(|w| w == b"stco").unwrap() - 4;
+    let size = u32::from_be_bytes(moov[stco..stco + 4].try_into().unwrap()) as usize;
+    assert_eq!(&moov[stco + size..stco + size + groups.len()], &groups[..]);
+    // Without one, none.
+    let plain = Samples {
+        roll: None,
+        ..samples
+    };
+    let moov = audio_movie(&track(), &plain, 0, &[]).unwrap();
+    assert!(!moov.windows(4).any(|w| w == b"sgpd" || w == b"sbgp"));
 }

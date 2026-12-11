@@ -1,16 +1,17 @@
-//! Loading NVIDIA's two libraries and looking up the functions Pieria calls.
+//! Loading NVIDIA's libraries and looking up the functions Pieria calls.
 
 use libloading::Library;
 
 use super::nvenc_ok;
 use crate::Error;
-use crate::ffi::{self, cuda};
+use crate::ffi::{self, cuda, cuvid};
 
 /// The CUDA functions Pieria calls.
 pub(super) struct Cuda {
     pub(super) init: cuda::Init,
     pub(super) device_get_count: cuda::DeviceGetCount,
     pub(super) device_get: cuda::DeviceGet,
+    pub(super) device_get_name: cuda::DeviceGetName,
     pub(super) ctx_create: cuda::CtxCreate,
     pub(super) ctx_destroy: cuda::CtxDestroy,
     pub(super) ctx_push: cuda::CtxPushCurrent,
@@ -18,6 +19,17 @@ pub(super) struct Cuda {
     pub(super) mem_alloc_pitch: cuda::MemAllocPitch,
     pub(super) mem_free: cuda::MemFree,
     pub(super) memcpy_2d: cuda::Memcpy2d,
+}
+
+/// The NVDEC functions Pieria calls.
+pub(super) struct Cuvid {
+    pub(super) get_caps: cuvid::GetDecoderCaps,
+    pub(super) create: cuvid::CreateDecoder,
+    pub(super) destroy: cuvid::DestroyDecoder,
+    pub(super) decode: cuvid::DecodePicture,
+    pub(super) status: cuvid::GetDecodeStatus,
+    pub(super) map: cuvid::MapVideoFrame,
+    pub(super) unmap: cuvid::UnmapVideoFrame,
 }
 
 /// The NVENC functions Pieria calls, from the driver's function list.
@@ -66,6 +78,7 @@ impl Cuda {
             init: symbol(lib, b"cuInit\0", missing)?,
             device_get_count: symbol(lib, b"cuDeviceGetCount\0", missing)?,
             device_get: symbol(lib, b"cuDeviceGet\0", missing)?,
+            device_get_name: symbol(lib, b"cuDeviceGetName\0", missing)?,
             ctx_create: symbol(lib, b"cuCtxCreate_v2\0", missing)?,
             ctx_destroy: symbol(lib, b"cuCtxDestroy_v2\0", missing)?,
             ctx_push: symbol(lib, b"cuCtxPushCurrent_v2\0", missing)?,
@@ -73,6 +86,21 @@ impl Cuda {
             mem_alloc_pitch: symbol(lib, b"cuMemAllocPitch_v2\0", missing)?,
             mem_free: symbol(lib, b"cuMemFree_v2\0", missing)?,
             memcpy_2d: symbol(lib, b"cuMemcpy2D_v2\0", missing)?,
+        })
+    }
+}
+
+impl Cuvid {
+    pub(super) fn load(lib: &Library) -> Result<Self, Error> {
+        let missing = "libnvcuvid.so.1 lacks a function Pieria calls";
+        Ok(Self {
+            get_caps: symbol(lib, b"cuvidGetDecoderCaps\0", missing)?,
+            create: symbol(lib, b"cuvidCreateDecoder\0", missing)?,
+            destroy: symbol(lib, b"cuvidDestroyDecoder\0", missing)?,
+            decode: symbol(lib, b"cuvidDecodePicture\0", missing)?,
+            status: symbol(lib, b"cuvidGetDecodeStatus\0", missing)?,
+            map: symbol(lib, b"cuvidMapVideoFrame64\0", missing)?,
+            unmap: symbol(lib, b"cuvidUnmapVideoFrame64\0", missing)?,
         })
     }
 }

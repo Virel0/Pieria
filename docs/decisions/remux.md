@@ -20,7 +20,7 @@ containers' own framing:
 - Audio decoded before the copy's first keyframe goes in that keyframe's chunk, as ffmpeg's
   first chunk holds it, rather than in a chunk of its own.
 - H.264 into MPEG-TS (`seg{n}.ts`) and HEVC into fMP4 (`init.mp4`, `seg{n}.m4s`) unless
-  `--format` says otherwise, as Melete chooses; `pieria-ts`'s and `pieria-fmp4`'s writers make
+  `--format` says otherwise, as Melete chooses (either codec goes into either format); `pieria-ts`'s and `pieria-fmp4`'s writers make
   the bytes. A segment holds one fragment, or one run of transport packets, per keyframe, as
   ffmpeg's chunks put together do.
 - fMP4 keeps an MP4 source's time scales and writes a Matroska source's video in 90 kHz ticks,

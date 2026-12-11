@@ -177,7 +177,7 @@ fn describe(ts: &TransportStream, s: &TsStream, own: &[&Payload]) -> Vec<(Codec,
             }
             vec![(codec, Details::Audio(a))]
         }
-        Codec::DvbSub => vec![(codec, Details::Subtitle(Subtitle { text: false }))],
+        Codec::DvbSub | Codec::Pgs => vec![(codec, Details::Subtitle(Subtitle { text: false }))],
         _ => vec![(codec, Details::Other)],
     }
 }
@@ -239,6 +239,10 @@ fn codec(ts: &TransportStream, s: &TsStream, own: &[&Payload]) -> Codec {
     let blu_ray = ts.packet_size == 192 || s.registration.as_ref() == Some(b"HDMV");
     if s.stream_type == 0x80 && blu_ray {
         return Codec::Pcm;
+    }
+    // Blu-ray's presentation graphics, as ffprobe names them.
+    if s.stream_type == 0x90 && blu_ray {
+        return Codec::Pgs;
     }
     let other = Codec::Other(format!("ts.{:02X}", s.stream_type));
     // Named by type whatever the packets hold, as ffprobe names them: ATSC's AC-3 (E-AC-3 when

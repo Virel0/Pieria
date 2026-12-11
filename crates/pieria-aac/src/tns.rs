@@ -51,6 +51,16 @@ impl Tns {
         Ok(())
     }
 
+    /// The band each window's first filter starts at, in a window of `bands` bands.
+    #[cfg(test)]
+    pub(crate) fn starts(&self, bands: usize) -> Vec<usize> {
+        let windows = self.filters.iter().zip(&self.count);
+        windows
+            .filter(|(_, count)| **count > 0)
+            .filter_map(|(f, _)| Some(bands.saturating_sub(f.first()?.length)))
+            .collect()
+    }
+
     /// Runs every window's filters over `spectrum`.
     pub(crate) fn apply(&self, spectrum: &mut [f32], info: &Info, rate: &Rate) {
         self.apply_on::<false>(spectrum, info, rate);
@@ -141,7 +151,7 @@ fn read_filter(
 
 /// A filter's predictor coefficients: the first `order` of `a`.
 #[derive(Debug, Clone, Copy)]
-struct Predictor {
+pub(crate) struct Predictor {
     a: [f32; MAX_ORDER],
     order: usize,
 }
@@ -156,7 +166,7 @@ impl std::ops::Deref for Predictor {
 
 /// The predictor coefficients of reflection coefficients `k` (at most [`MAX_ORDER`]), by the
 /// step-up recursion.
-fn predictor(k: &[f32]) -> Predictor {
+pub(crate) fn predictor(k: &[f32]) -> Predictor {
     let mut p = Predictor {
         a: [0.0; MAX_ORDER],
         order: 0,

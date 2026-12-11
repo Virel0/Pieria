@@ -53,6 +53,8 @@ pub enum Container {
     MpegTs,
     /// Ogg (`.ogg`, `.oga`, `.opus`).
     Ogg,
+    /// AVI (`.avi`).
+    Avi,
 }
 
 /// One stream.
