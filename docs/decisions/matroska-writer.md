@@ -18,7 +18,9 @@ date. Offline copies are MP4 and take nothing from it. The file is laid out so:
   before the keyframe stays with it), and otherwise when a block comes five seconds or more
   after the cluster's start, or too far from it for a block's 16-bit relative time.
 - A frame goes in a SimpleBlock, or in a BlockGroup when it has a duration or discard padding.
-  A BlockGroup that isn't a keyframe references the track's block before it. Frames laced
+  A BlockGroup that isn't a keyframe references the track's block before it, or, where there
+  is none or it has the same time, gives 0, which RFC 9559 reserves for a block that can't be
+  decoded alone but whose reference isn't known. Frames laced
   together stay laced, with fixed-size lacing when their sizes are equal and EBML lacing
   otherwise.
 - Cues go after the clusters, sorted by time. Each points at its cluster and its block within

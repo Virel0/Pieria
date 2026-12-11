@@ -845,3 +845,40 @@ fn audio_is_cued_in_clusters_without_a_video_keyframe() {
     let cued: Vec<_> = cues.iter().map(|c| (c.time, c.track)).collect();
     assert_eq!(cued, [(0, 1), (5000, 2), (10_000, 2)]);
 }
+
+#[test]
+fn a_block_group_that_isnt_a_keyframe_references_a_real_block_or_none_known() {
+    let tracks = tracks();
+    let contents = Contents {
+        timestamp_scale: 1_000_000,
+        title: None,
+        date_utc_ns: None,
+        duration_ns: None,
+        tracks: &tracks,
+        chapters: &[],
+        tags: &[],
+    };
+    let with_duration = |timestamp, keyframe| Frame {
+        duration: Some(40),
+        ..frame(1, timestamp, keyframe, b"v")
+    };
+    let references = |frames: Vec<Frame>| -> Vec<Vec<u8>> {
+        let data = write(&contents, &[], frames.clone());
+        assert_eq!(all_frames(&data), frames);
+        data.windows(3)
+            .filter(|w| w[0] == 0xFB && w[1] & 0x80 != 0)
+            .map(|w| w.to_vec())
+            .collect()
+    };
+    // The first block of its track, and one at the same time as the block before: 0, "not
+    // decodable alone, reference unknown".
+    assert_eq!(
+        references(vec![with_duration(0, false)]),
+        [[0xFB, 0x81, 0x00]]
+    );
+    let same = vec![frame(1, 0, true, b"k"), with_duration(0, false)];
+    assert_eq!(references(same), [[0xFB, 0x81, 0x00]]);
+    // Otherwise the block before, 40 ticks back.
+    let after = vec![frame(1, 0, true, b"k"), with_duration(40, false)];
+    assert_eq!(references(after), [[0xFB, 0x81, 0xD8]]);
+}

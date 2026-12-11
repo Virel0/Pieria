@@ -80,11 +80,11 @@ impl<W: Write + Seek> Writer<W> {
         let block_size = as_u64(self.scratch.len()).saturating_add(data);
         let mut head = Vec::with_capacity(24);
         if group {
+            // The track's block before, relative to this one; else 0, which RFC 9559 reserves
+            // for a block that can't be decoded alone but whose reference isn't known.
             let reference = (!first.keyframe).then(|| {
-                let back = last
-                    .flatten()
-                    .map_or(0, |l| l.saturating_sub(first.timestamp));
-                if back == 0 { -1 } else { back }
+                last.flatten()
+                    .map_or(0, |l| l.saturating_sub(first.timestamp))
             });
             self.rest.clear();
             blocks::group_rest(&mut self.rest, first, reference)?;
