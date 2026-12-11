@@ -6,16 +6,19 @@ in substreams 0 and 1, else the 2-channel one in substream 0): for a stream with
 the 7.1 or 5.1 bed players get. The substream with Atmos's objects isn't decoded. 24-bit
 samples, in the presentation's channel order. Every check the stream carries is made, and a
 failed one is an error: the check nibble, the major sync's CRC, each substream's parity and CRC,
-each restart header's CRC, and each restart header's lossless check of the samples before it.
+each restart header's CRC, and the lossless check of the samples before it in each restart
+header of the substream that completes the presentation.
 After an access unit that fails, every unit is refused until each substream decoded has had a
 restart header again, as decoding needs what the failed unit would have left; the decoder then
 starts as new. A restart header whose lossless check fails is applied and its unit decoded, as
 its own data passed their checks, but the unit is refused to report the samples before it. A
 unit's sync and CRCs are checked before anything about its form, so damage always reads as
 damage. What was never observed is refused rather than guessed: the extra error protection, a
-matrix wider than its substream's channels, negative output shifts, presentations carried in
-some substreams but not those before them, and more than 8 channels; codes the description
-calls illegal are errors. `pieria-audio` decodes TrueHD from raw files, Matroska,
+matrix wider than its substream's channels, negative output shifts, more than 24 LSBs, samples
+outside 24 bits, a restart header after a segment's first block, substreams whose channels
+don't follow on from those before them, presentations carried in some substreams but not those
+before them, and more than 8 channels; codes the description calls illegal are errors.
+`pieria-audio` decodes TrueHD from raw files, Matroska,
 MP4 and transport streams, where a Blu-ray stream's packets also carry an AC-3 stream's frames,
 dropped where they come before or between TrueHD access units whose checks pass (a unit whose
 checks pass is never taken for one). Since TrueHD's checks rule out false syncs, a raw file or
@@ -60,12 +63,18 @@ documents name no source for its syntax. No free specification covers TrueHD's c
 lossless: a layout or a rounding is right only if whole streams decode to ffmpeg's samples
 exactly and the stream's own lossless checks pass, which leaves no room for a guess to hide.
 Refusing what was never observed lets a host fall back to ffmpeg rather than get different audio.
-The code was written by an AI model that may have met other decoders' code, FFmpeg's among
-them, in its training, so its first guesses at the block layout may have come from there. No
-guess was kept untested: every fact the code relies on is tied above to Dolby's document, a
-patent, or an observation that confirmed it, as `docs/observations/truehd-atmos.md` does for the
-probe's fields. Where a guess was wrong (the order of the presence bits, what the IIR filter
-takes where the quantisation step is above 0, whether a restart clears the filters' history),
-observation set it right.
+The code was first written by an AI model that may have met other decoders' code, FFmpeg's
+among them, in its training, so its first guesses at the block layout may have come from there.
+So the parts that rest on observation were rederived on 2026-12-11 by a separate author, who
+didn't read the earlier code or its history: the block header, the parameters, the matrix
+block, the codebooks, the residual, the filters and their rounding, the IIR input, the defaults,
+the decode flow, the test helper that crafts streams, and their unit tests. The sources were
+Dolby's description, the two patents, the observations recorded before, and new black-box runs
+of ffmpeg on crafted streams and on the six Dolby streams, each fact checked again
+(`docs/observations/truehd-decoding.md`, "Rederivation"). The rest (the sync, the restart
+header, the checks, the channel layout and the noise) came from Dolby's description and the
+earlier observations. Every fact the code relies on is tied above to Dolby's document, a patent,
+or an observation that confirmed it, as `docs/observations/truehd-atmos.md` does for the
+probe's fields.
 
 Date: 2026-12-11

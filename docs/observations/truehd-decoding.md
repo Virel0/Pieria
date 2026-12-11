@@ -159,3 +159,67 @@ exclusive-ored together, and the three bytes exclusive-ored. Which interval, the
 the rotation (left) and the numbering (the matrix channel, before the channel assignment) were
 told apart on a Dolby stream with every other choice failing; every restart header of the six
 Dolby streams and both ffmpeg streams then checked.
+
+## Rederivation (2026-12-11)
+
+The block header, the parameters, the matrix block, the codebooks, the residual, the filters
+and their rounding, the IIR input, the defaults and the decode flow were written again by a
+separate author, who didn't read the earlier code or its history. The sources were the sections
+above, Dolby's description and black-box runs of ffmpeg 9.0.2, made again rather than taken on
+trust. Dolby's developer site no longer resolves, so the description was read from the Internet
+Archive's copy (SHA-256 `8ddaa441b4522e6df7a69fa1433d6447dc3237998b850cffaaaa51577c9283a6`).
+It gave the `block()` and `substream_segment()` syntax (section 3.3), the 8-sample minimum
+block (section 2.4) and the terminator (section 4.6).
+
+Each run built access units around hand-written bits, with every check right, and decoded them
+with `ffmpeg -f truehd -i unit.thd -c:a pcm_s32le -f s32le -`; a mismatched layout shows as
+"substream 0 length mismatch". The results:
+
+- **Defaults.** A restart header, then a header with every flag clear and 16 samples of 24
+  bits, gave 8 samples per channel, each its bits less 2^23.
+- **Presence bits.** New presence bits of 0 followed only by the two channels' flags decoded;
+  the same with a flag for the next header's fields, or without the channels' flags, didn't.
+  New presence bits apply from the field after them. A second block's header with presence 0
+  decoded only without the flags, and a header after the next restart header only with them,
+  so they last until a restart header sets them all again. Presence 0x80 alone then read only
+  the block size's flag.
+- **Codebooks.** Each of the 6,138 patterns of 1 to 10 bits was repeated eight times as a mono
+  channel's codes, under each book, with no LSBs. The shortest patterns that decoded to eight
+  equal values are the codes in `crates/pieria-truehd/src/huffman.rs`. Every book's Kraft sum
+  is 510/512, missing `000000000` and `010000000`, as recorded above.
+- **Residuals.** 864 cases ran: no codebook and books 1 to 3, LSBs 0 to 11, steps 0 to 2,
+  offsets 0, 5 and −7, two random sample sets each. Every case matched
+  `((v · 2^n + b) − c + o) · 2^q` with `n` the LSBs less the step, and `c = 2^(n−1)` for no
+  codebook and book 3 when `n` is above 0, else 0. The exceptions were the 54 cases where a
+  codebook's step is above its LSBs, which ffmpeg refuses ("quant_step_size larger than
+  huff_lsbs").
+- **Filters.** 3,000 random cases ran: FIR order 0 to 4, IIR order 0 to 4, coefficient bits
+  and shifts, steps 0 to 2, an IIR state half the time, and two blocks, the second without a
+  header. All 1,861 whose samples stay within 24 bits matched the rule above, including the
+  IIR input before the rounding to the step and the history carried from block to block. In
+  the 1,139 others ffmpeg keeps 24 bits of each sample, in a way not modelled. Pieria refuses a
+  sample outside 24 bits, which no stream was seen to need. ffmpeg refused coefficients of 0
+  bits ("FIR filter coeff_bits must be between 1 and 16"), coefficient bits and shift adding to
+  more than 16, an IIR order of 9 ("greater than maximum 4"), and block sizes 0, 4 and, at 48
+  kHz, 41 ("Invalid blocksize"). Pieria refuses the same. ffmpeg decoded 25 and 31 LSBs by
+  keeping 24 bits; Pieria refuses more than 24.
+- **Matrices.** 1,500 random cases ran, one and two channels, sync words 0x31EA and 0x31EB.
+  Each had 0 to 3 matrices with 0 to 14 fractional bits, bypassed bits half the time,
+  coefficients left out 40% of the time, noise shifts 0 to 15, dither shifts 0 to 3, output
+  shifts 0 to 3, steps 0 to 2, and two blocks of 8. Every case matched the rules above. The
+  dither register moves on every sample whether or not a matrix uses it. A unit of 16 samples
+  at 48 kHz draws 64 noise values, so the count comes from the sample rate's unit size, not the
+  samples the unit holds.
+- **Whole streams.** The restart headers of the six Dolby streams split the 8 channels as
+  substream 0 for channels 0 and 1, 1 for 2 to 5, and 2 for 6 and 7. Pieria refuses any other
+  split. Computed on the samples after the output shift, every lossless check passed; computed
+  before it, the checks of two Atmos streams failed. Only the restart headers of the
+  substream that completes the presentation are checked: the checks of the substreams before
+  it were never tied to any samples.
+- **Results.** The test files decode to `reference.txt` exactly. All 2,484,359 access units of
+  the six Dolby streams decoded, 99,374,330 samples per channel, every lossless check passing,
+  byte for byte equal to ffmpeg's `-c:a pcm_s24le` output once its 7.1 order (FL, FR, FC, LFE,
+  BL, BR, SL, SR) is mapped from the presentation's (L, R, C, LFE, Ls, Rs, Lb, Rb). One stream's
+  terminator dropped 30 samples. The crafted units of the crate's unit tests decode as ffmpeg
+  decodes them. The exceptions are the units Pieria refuses after damage, after a failed
+  lossless check, and for forms never observed, which ffmpeg decodes.
