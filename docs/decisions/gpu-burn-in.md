@@ -109,12 +109,13 @@ buffer, so the pictures still never leave the GPU between decoding and readback.
   placed so that SDR's full signal lands at BT.2408's HDR reference white of 203 cd/m2
   (`picture::burn::hdr`), in 64-bit floats on the host for the constants and the CPU's
   reference, as above:
-  1. The script's `YCbCr Matrix` rule is kept by reading the codes it gives as BT.709 in the
-     output's range: the colour a viewer would see on the same pictures tone-mapped to SDR.
-     `None` and picture subtitles (the output's own coding, taken as BT.709 in its range)
-     leave colours as they are; a missing setting moves colours as BT.601's codes on BT.709
-     video do; full-range codes in a narrow-range picture go past white and black. The result
-     is clamped to 0 to 1, as an SDR display shows it, so no subtitle passes 203 cd/m2.
+  1. The script's `YCbCr Matrix` rule is kept by reading the codes it gives with BT.709's
+     matrix in the range it names (narrow for `TV.*`, full for `PC.*`): the colour BT.709
+     video would show for them. Only the matrix moves colours, so white stays at 203 cd/m2
+     and black at 0 whatever the output's range. `None` and picture subtitles (taken as
+     BT.709) leave colours as they are; a missing setting moves colours as BT.601's codes on
+     BT.709 video do. The result is clamped to 0 to 1, as an SDR display shows it, so no
+     subtitle passes 203 cd/m2.
   2. Display light by BT.1886's EOTF with a black of 0 (a power of 2.4), the inverse of
      tone mapping's last step (`gpu-shaders.md`), so a colour placed in HDR and tone-mapped
      back keeps its light below the EETF's knee (a test holds it to that).

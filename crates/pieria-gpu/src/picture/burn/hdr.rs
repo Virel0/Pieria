@@ -37,17 +37,18 @@ pub(crate) struct Target {
     pub(crate) hdr: Option<Transfer>,
 }
 
-/// The display R'G'B' that SDR colours coded as `coding` say show as in SDR BT.709 pictures of
-/// the output's range and depth, as rows of R', G' and B' coefficients and an offset: the
-/// codes of `coding` read back with BT.709's matrix. This is the script's `YCbCr Matrix` rule
-/// carried over to HDR pictures, whose Y'CbCr isn't SDR's: a subtitle shows the colour it
-/// would on the same pictures tone-mapped to SDR (BT.709 in the output's range), and
-/// `YCbCr Matrix: None` leaves colours as they are. The result may leave 0 to 1, as codes
-/// past black and white do; it is clamped there, as an SDR display would show it.
+/// The display R'G'B' that SDR colours coded as `coding` says show as on BT.709 video, as
+/// rows of R', G' and B' coefficients and an offset: the codes of `coding` read back with
+/// BT.709's matrix in the range `coding` names (narrow for `TV.*`, full for `PC.*`), at the
+/// output's depth. This is the script's `YCbCr Matrix` rule carried over to HDR pictures,
+/// whose Y'CbCr isn't SDR's: only the matrix moves colours, so white stays white and black
+/// black whatever the output's range, and `YCbCr Matrix: None` (BT.709) leaves colours as
+/// they are. The result may leave 0 to 1 (BT.601's codes of saturated colours read with
+/// BT.709's matrix); it is clamped there, as an SDR display would show it.
 pub(crate) fn adjustment(output: &Layout, coding: Coding) -> [[f64; 4]; 3] {
     let reference = Coding {
         matrix: Matrix::Bt709,
-        full_range: output.full_range,
+        full_range: coding.full_range,
     };
     let coded = rows(output, coding);
     let read = rows(output, reference);

@@ -224,8 +224,8 @@ impl Stream {
         }
         if wanted.burn {
             // Subtitles are SDR: on PQ or HLG pictures not tone-mapped, they're placed at
-            // BT.2408's HDR reference white, and a script's coding is read as on the same
-            // pictures tone-mapped (BT.709 in the output's range).
+            // BT.2408's HDR reference white, and a script's coding moves colours as its codes
+            // would on BT.709 video (`pieria_gpu::picture::burn`'s HDR rules).
             let transfer = self.colour.map_or(2, |c| c.transfer);
             let hdr = Transfer::from_h273(transfer).filter(|_| wanted.tonemap.is_none());
             if hdr.is_some() {

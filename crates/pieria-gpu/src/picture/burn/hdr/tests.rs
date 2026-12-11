@@ -108,33 +108,68 @@ fn adjusted(rows: [[f64; 4]; 3], rgb: [f64; 3]) -> [f64; 3] {
 }
 
 #[test]
-fn carries_the_scripts_coding_over_as_bt709_in_the_outputs_range() {
+fn carries_the_scripts_matrix_over_as_bt709_video_shows_it() {
     let near = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-12);
     let colour = [0.8, 0.3, 0.1];
-    for full_range in [false, true] {
-        let out = layout(10, full_range);
-        // The output's own coding (`YCbCr Matrix: None`) leaves colours as they are.
-        let own = adjustment(&out, coding(Matrix::Bt709, full_range));
-        assert!(near(adjusted(own, colour), colour), "{full_range}");
+    for (output_full, script_full) in [(false, false), (true, true), (false, true), (true, false)] {
+        let out = layout(10, output_full);
+        // BT.709 (`YCbCr Matrix: None`, `TV.709`, `PC.709`) leaves colours as they are,
+        // whatever the output's range or the script's.
+        let bt709 = adjustment(&out, coding(Matrix::Bt709, script_full));
+        assert!(
+            near(adjusted(bt709, colour), colour),
+            "{output_full} {script_full}"
+        );
+        assert!(near(adjusted(bt709, WHITE), WHITE));
+        assert!(near(adjusted(bt709, BLACK), BLACK));
         // BT.601's matrix leaves greys alone and moves colours: coded with BT.601, read with
-        // BT.709, so BT.709's codes of the adjusted colour are BT.601's of the colour.
-        let bt601 = adjustment(&out, coding(Matrix::Bt601, full_range));
+        // BT.709 in the same range, so BT.709's codes of the adjusted colour are BT.601's of
+        // the colour.
+        let bt601 = adjustment(&out, coding(Matrix::Bt601, script_full));
         assert!(near(adjusted(bt601, GREY), GREY));
         let moved = adjusted(bt601, colour);
-        let rows709 = rows(&out, coding(Matrix::Bt709, full_range));
-        let rows601 = rows(&out, coding(Matrix::Bt601, full_range));
+        let rows709 = rows(&out, coding(Matrix::Bt709, script_full));
+        let rows601 = rows(&out, coding(Matrix::Bt601, script_full));
         assert!(near(adjusted(rows709, moved), adjusted(rows601, colour)));
         assert!((moved[0] - colour[0]).abs() > 0.01, "{moved:?}");
     }
-    // Full-range codes in a narrow-range output: white past SDR's white, clamped there, so it
-    // still lands at 203 cd/m2; black below black.
-    let narrow = layout(10, false);
-    let pc = adjustment(&narrow, coding(Matrix::Bt709, true));
-    let white = adjusted(pc, WHITE);
-    // Code 1,023 read as narrow range: (1,023 - 64) / 876.
-    let past = (1023.0 - 64.0) / 876.0;
-    assert!(white.iter().all(|&v| (v - past).abs() < 1e-12), "{white:?}");
-    assert_eq!(signal(Transfer::Pq, white), signal(Transfer::Pq, WHITE));
+}
+
+#[test]
+fn keeps_white_at_203_and_black_at_0_in_full_range_pq_for_every_script() {
+    // Full-range 10-bit PQ: white is code 594, black 0, chroma 512, for a script saying
+    // `TV.709`, `PC.709` or nothing (BT.601's narrow range), as for narrow-range output
+    // (573 and 64).
+    for (full_range, white, black) in [(true, 594, 0), (false, 573, 64)] {
+        let out = layout(10, full_range);
+        let picture = flat_picture(&out, 300, [400, 600]);
+        for script in [
+            coding(Matrix::Bt709, false),
+            coding(Matrix::Bt709, true),
+            coding(Matrix::Bt601, false),
+        ] {
+            for (rgba, y) in [([255; 4], white), ([0, 0, 0, 255], black)] {
+                let bitmap = over_all(&out, rgba, 255);
+                let got = composite_onto(&out, script, Some(Transfer::Pq), &picture, &[bitmap]);
+                let planes = unpack(&out, &got);
+                assert!(
+                    planes[0].iter().all(|&v| v == y),
+                    "{script:?} {rgba:?}: {:?}",
+                    planes[0]
+                );
+                assert!(planes[1].iter().chain(&planes[2]).all(|&c| c == 512));
+            }
+        }
+    }
+}
+
+#[test]
+fn codes_white_at_203_in_eight_bit_narrow_range() {
+    // 8-bit HDR output isn't refused; BT.2408's white there is 16 + 219 times the signal.
+    let eight = layout(8, false);
+    assert_eq!(codes(&eight, Transfer::Pq, WHITE), [143, 128, 128]);
+    assert_eq!(codes(&eight, Transfer::Hlg, WHITE), [180, 128, 128]);
+    assert_eq!(codes(&eight, Transfer::Pq, BLACK), [16, 128, 128]);
 }
 
 /// A picture of `output` whose every luma sample is `y` and chroma pair `c`.
