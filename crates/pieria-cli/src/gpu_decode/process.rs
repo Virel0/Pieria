@@ -248,15 +248,23 @@ impl Stream {
         Ok(Some(process))
     }
 
-    /// Refuses (exit status 4) burning subtitles into this PQ or HLG stream's pictures
-    /// untone-mapped where they wouldn't be BT.2100's Y'CbCr: a matrix other than BT.2020's
-    /// non-constant luminance (unless unsaid), or one `--matrix` asks for.
+    /// Refuses (exit status 4) burning subtitles into this stream's pictures untone-mapped
+    /// as HDR where they wouldn't be BT.2100's: a transfer other than PQ or HLG, primaries
+    /// other than BT.2020's or a matrix other than BT.2020's non-constant luminance (either
+    /// unless unsaid), or a matrix `--matrix` asks for.
     fn hdr_burn_in(&self, wanted: &Wanted) -> Result<(), Failure> {
-        let matrix = self.colour.map_or(2, |c| c.matrix);
-        if wanted.matrix.is_some() || !matches!(matrix, 2 | 9) {
+        let (primaries, transfer, matrix) = self
+            .colour
+            .map_or((2, 2, 2), |c| (c.primaries, c.transfer, c.matrix));
+        let bt2100 = matches!(primaries, 2 | 9)
+            && matches!(transfer, 16 | 18)
+            && matches!(matrix, 2 | 9)
+            && wanted.matrix.is_none();
+        if !bt2100 {
             return Err(Failure::new(
                 4,
-                "--subtitles on PQ or HLG pictures needs BT.2020's matrix (or --tonemap)",
+                "--subtitles on PQ or HLG pictures needs BT.2020's primaries and matrix \
+                 (or --tonemap)",
             ));
         }
         Ok(())

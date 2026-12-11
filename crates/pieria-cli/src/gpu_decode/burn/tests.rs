@@ -286,6 +286,39 @@ fn burns_subtitles_into_hdr_pictures_at_reference_white() {
     );
 }
 
+#[test]
+fn refuses_hdr_burn_in_on_primaries_other_than_bt2020s() {
+    let colour = pieria_headers::Colour {
+        primaries: 1,
+        transfer: 16,
+        matrix: 9,
+        full_range: false,
+    };
+    let mut stream = process::Stream {
+        sequence: true,
+        height: 1080,
+        colour: Some(colour),
+        ..process::Stream::default()
+    };
+    let burn = process::Wanted {
+        burn: true,
+        ..process::Wanted::default()
+    };
+    assert_eq!(
+        stream.process(&burn).unwrap_err().code,
+        4,
+        "BT.709's primaries"
+    );
+    for primaries in [2, 9] {
+        stream.colour = Some(pieria_headers::Colour {
+            primaries,
+            ..colour
+        });
+        let p = stream.process(&burn).unwrap().unwrap();
+        assert_eq!(p.burn_in_hdr, Some(Transfer::Pq), "primaries {primaries}");
+    }
+}
+
 /// Bits written most significant first, as a NAL unit's payload: `(value, bits)` pairs, then
 /// the stop bit, with emulation prevention bytes.
 fn nal(header: [u8; 2], fields: &[(u64, u32)]) -> Vec<u8> {

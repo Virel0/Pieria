@@ -134,8 +134,10 @@ buffer, so the pictures still never leave the GPU between decoding and readback.
   stays linear in code values as for SDR: laid over the picture's PQ or HLG signal, chroma
   averaged over each block likewise. The command line does this where the stream's transfer
   is PQ or HLG and `--tonemap` isn't given; a stream whose matrix is neither BT.2020's
-  non-constant luminance nor unsaid, or `--matrix`, is refused with exit status 4, as its
-  Y'CbCr wouldn't be BT.2100's.
+  non-constant luminance nor unsaid, or whose primaries are neither BT.2020's nor unsaid, or
+  `--matrix`, is refused with exit status 4, as its pictures wouldn't be BT.2100's. In the
+  library, burning into HDR output is refused unless the picture shader keeps colours (no
+  tone mapping, no change of matrix).
 - **Checked against:** the CPU's maths in 64-bit floats (`picture::burn::reference`), straight
   from the bitmaps rather than from the atlas and lists, which the GPU test holds every device
   to within one code value; and ffmpeg's `subtitles` filter as a black box on the same picture,
