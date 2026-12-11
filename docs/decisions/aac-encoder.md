@@ -17,7 +17,7 @@ this encoder's own:
 
 - **Psychoacoustic model**: `pieria-mp3`'s encoder's (`mp3-encoder.md`) over AAC's bands: Bark
   spreading, tonality from spectral flatness, the threshold in quiet as the floor, masks scaled
-  by lines per Bark. Its offsets below the spread energy are measured for AAC: 14 dB for a tone
+  by lines per Bark (to a power under 1 at low bit rates, below). Its offsets below the spread energy are measured for AAC: 14 dB for a tone
   at every Bark (the MP3 model's 14.5 dB plus the band's Bark asked up to 38 dB of tonal bands
   high up), and for noise 3 dB from Bark 12 up, growing to 18 dB at Bark 0 (6 and 24 before). A
   short frame's band in a group may take as many times its quietest window's mask as the group
@@ -182,5 +182,32 @@ Noise bands decode at the input's level. Each only-long frame's noise bands on t
 came out 0.00 dB from the input's band energy on average, 0.37 dB either way, and 0.75 dB at most,
 half the 1.5 dB step of a noise energy; Pieria's decoder, ffmpeg's and afconvert's gave the same
 energies to 0.005 dB.
+
+Low bit rates' masks. A second blind test, of the same clips at 64 and 96 kbit/s after the noise
+bands, came out tied but for one set: a voice at 64 kbit/s, Pieria's last. On that clip, sibilants
+loud from 4 to 8 kHz over a strong bass were sent as noise bands, which lose their level's pulsing
+within a frame (in one passage, the error from 4 to 7 kHz was 0.6 to 4.2 dB over the signal, where
+ffmpeg's was 18 dB under it at 5.9 kHz and AudioToolbox's 9 to 13 dB under), while the bands from
+160 to 350 Hz were coded 16 to 19 dB under the measure's mask (AudioToolbox's 10 to 11). The masks'
+scaling by lines per Bark, and the noise offset's rise to 18 dB at Bark 0, both keep the narrow low
+bands far under their masks, a fair trade when bits are plenty that starves the higher bands when
+they are short. At a constant or average bit rate both now take a power of 0.75 at 32 kbit/s a
+channel (64 for stereo), rising to 1 at 64 a channel, so 128 kbit/s stereo is unchanged; a quality
+keeps them whole, as it sets its offset from the masks with no bits to share (quality 9's SNR on
+the test signal fell from 13.6 to 0.8 dB with them at half). On the seven clips the noise-to-mask
+ratio fell from 8.7 to 8.3 dB at 64 kbit/s (ffmpeg 7.9, AudioToolbox 5.0) and from 6.3 to 5.9 at 96
+(6.0, 2.0), on every clip; in the voice's bands from 1.5 to 4 kHz it went from -0.5 to -0.6 dB at
+64 (ffmpeg 0.7, AudioToolbox 0.6) and rose from -5.1 to -4.4 at 96 (-3.0 both). A measure of the
+highs' shape in time, the 256-sample levels from 4 kHz up within each 1024-sample frame against the
+input's, in bands within 6 dB of the frame's loudest from 200 Hz up, went from 3.2 to 2.6 dB off at
+64 kbit/s (ffmpeg 1.6, AudioToolbox 1.1) and from 1.48 to 1.41 at 96 (1.0, 0.9); on the voice clip,
+from 3.2 to 2.8 at 64. Half the weight and rise at 32 kbit/s a channel did more (2.0 dB off at 64
+kbit/s, the voice clip 1.8, the noise-to-mask ratio 7.7 dB, the sibilants' passage coded 6 to 10 dB
+under the signal from 4 to 6 kHz against 1.8 dB over to 0.7 under now) but left 286 noise bands
+where the noise bands' level test needs 500 to measure, so it waits on that test's change being
+agreed. Measured and not kept: no weight at all (the voice's bands 3.6 to 7.1 dB worse than
+before), keeping noise bands off the frame's loudest bands (more holes) or off frames whose highs'
+level varies by 3 to 6 dB across the short windows (no better, the bands then coded coarsely).
+Encoding took 3.4% longer at 64 kbit/s and no longer at 128.
 
 Date: 2026-12-11

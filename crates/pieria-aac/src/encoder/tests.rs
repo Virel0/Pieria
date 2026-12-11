@@ -654,3 +654,61 @@ fn noise_bands_decode_at_the_energy_of_the_input() {
         "{count}: mean {mean} worst {worst}"
     );
 }
+
+/// A bass at 50 Hz, 0.5 of full scale, under a hiss from 4 kHz up whose level pulses 40 times a
+/// second, as a voice's sibilants do: white noise twice differenced (rising 12 dB an octave),
+/// times sin^4 of the pulse's phase, the same in both channels.
+fn bass_and_sibilant(len: usize, rate: u32) -> Vec<f32> {
+    let mut x = 0x5eed_1234u32;
+    let mut next = move || {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        (x >> 8) as f32 / (1u32 << 24) as f32 - 0.5
+    };
+    let tau = std::f32::consts::TAU;
+    let mut out = vec![0.0f32; 2 * len];
+    let (mut a, mut b) = (0.0f32, 0.0f32);
+    for n in 0..len {
+        let t = n as f32 / rate as f32;
+        let w = next();
+        let hiss = w - 2.0 * a + b;
+        (b, a) = (a, w);
+        let pulse = (tau / 2.0 * 40.0 * t).sin().powi(4);
+        let v = 0.5 * (tau * 50.0 * t).sin() + 0.05 * pulse * hiss;
+        out[n] = v;
+        out[len + n] = v;
+    }
+    out
+}
+
+/// The SNR of decoded `y`'s first channel against input `x`'s over the long-window lines
+/// `lines`, every frame after the first half second at 48 kHz, dB.
+fn lines_snr(x: &[f32], y: &[Vec<f32>], lines: std::ops::Range<usize>) -> f64 {
+    let len = x.len() / y.len();
+    let mut transform = Transform::default();
+    let (mut a, mut b) = ([0.0f32; 1024], [0.0f32; 1024]);
+    let (mut signal, mut noise) = (0.0f64, 0.0f64);
+    for start in (24_000..len - 2048).step_by(1024) {
+        transform.long(&x[start..start + 2048], LONG, &mut a);
+        transform.long(&y[0][start + DELAY..start + DELAY + 2048], LONG, &mut b);
+        for l in lines.clone() {
+            signal += f64::from(a[l] * a[l]);
+            noise += f64::from((a[l] - b[l]) * (a[l] - b[l]));
+        }
+    }
+    10.0 * (signal / noise).log10()
+}
+
+#[test]
+fn highs_over_a_loud_bass_get_their_share_at_64_kbits() {
+    // With the masks' full weight and low-band offset, the bass took 26.5 dB of SNR and the
+    // hiss from 4 to 11 kHz 3.7 dB, sent mostly as noise bands that lose its pulsing; at three
+    // quarters of them, 16.0 and 4.4 dB.
+    let mut settings = Settings::new(48_000, 2);
+    settings.rate = Rate::Average(64_000);
+    let x = bass_and_sibilant(3 * 48_000, 48_000);
+    let y = decode(&settings, &encode(settings, &x, 4096, 1));
+    let (bass, highs) = (lines_snr(&x, &y, 0..8), lines_snr(&x, &y, 171..469));
+    assert!(highs > 4.0 && (8.0..20.0).contains(&bass), "{highs} {bass}");
+}

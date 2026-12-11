@@ -60,6 +60,7 @@ impl Analysed {
     /// Transforms one channel's `span` (2048 samples) with the window information `info`, keeps
     /// `top` bands (those below the bandwidth, `cut` lines of a long window), and finds what
     /// noise each band can take.
+    #[cfg(test)]
     pub(crate) fn new(
         model: &Model,
         transform: &mut Transform,
@@ -67,6 +68,20 @@ impl Analysed {
         info: Info,
         top: (usize, usize),
         cut: usize,
+    ) -> Self {
+        Self::weighted(model, transform, span, info, top, cut, 1.0)
+    }
+
+    /// As [`Analysed::new`], each band's mask scaled by its weight to the power `power`
+    /// (`psycho.rs`).
+    pub(crate) fn weighted(
+        model: &Model,
+        transform: &mut Transform,
+        span: &[f32],
+        info: Info,
+        top: (usize, usize),
+        cut: usize,
+        power: f32,
     ) -> Self {
         let mut lines = [0.0f32; LINES];
         let mut out = Self {
@@ -84,7 +99,7 @@ impl Analysed {
             let mut tonal = [0.0f32; MAX_BANDS];
             model
                 .long
-                .measure(&lines, &mut energy, &mut allowed, &mut tonal);
+                .measure(&lines, &mut energy, &mut allowed, &mut tonal, power);
             let reach = (model.rate, model.tns_reach.0, top.0);
             let parts = (&mut energy[..], &mut allowed[..]);
             out.tns.filters[0] = shaped(&model.long, reach, &mut lines, parts, false);
@@ -115,19 +130,20 @@ impl Analysed {
                 rest.fill(0.0);
             }
         }
-        out.short_bands(model, &mut lines, top.1);
+        out.short_bands(model, &mut lines, top.1, power);
         out
     }
 
     /// A short frame's bands from its windows' `lines` (window w at 128 w), each window shaped by
     /// its own TNS filter where one pays, grouped as its window information says, the lines put
     /// in the coded order.
-    fn short_bands(&mut self, model: &Model, lines: &mut [f32; LINES], top: usize) {
+    fn short_bands(&mut self, model: &Model, lines: &mut [f32; LINES], top: usize, power: f32) {
         let mut energy = [[0.0f32; MAX_BANDS]; 8];
         let mut allowed = [[0.0f32; MAX_BANDS]; 8];
         let windows = lines.chunks_mut(128).zip(&mut energy).zip(&mut allowed);
         for (((window, e), a), filter) in windows.zip(&mut self.tns.filters) {
-            model.short.thresholds(window, e, a);
+            let mut tonal = [0.0f32; MAX_BANDS];
+            model.short.measure(window, e, a, &mut tonal, power);
             let reach = (model.rate, model.tns_reach.1, top);
             *filter = shaped(&model.short, reach, window, (e, a), true);
         }
