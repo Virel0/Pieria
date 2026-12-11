@@ -104,11 +104,37 @@ buffer, so the pictures still never leave the GPU between decoding and readback.
   each within `Limits::max_allocation` and all within four times it. They are read once and
   shared by every renderer. No fallback font is given, so text whose font isn't among them
   isn't drawn.
-- **Not on HDR pictures yet:** subtitles are display R'G'B' for SDR. Burned into PQ or HLG
-  pictures as they are, white would be coded near PQ's 10,000 cd/m2, so `--subtitles` on a PQ
-  or HLG stream is refused (exit status 4) unless the pictures are tone-mapped to SDR. Drawing
-  them into HDR at BT.2408's HDR reference white of 203 cd/m2, with BT.709's primaries turned
-  into BT.2020's, is for a later change.
+- **On HDR pictures:** subtitles are SDR display R'G'B'. On PQ or HLG pictures that aren't
+  tone-mapped (BT.2100: BT.2020's primaries and non-constant-luminance matrix), each colour is
+  placed so that SDR's full signal lands at BT.2408's HDR reference white of 203 cd/m2
+  (`picture::burn::hdr`), in 64-bit floats on the host for the constants and the CPU's
+  reference, as above:
+  1. The script's `YCbCr Matrix` rule is kept by reading the codes it gives as BT.709 in the
+     output's range: the colour a viewer would see on the same pictures tone-mapped to SDR.
+     `None` and picture subtitles (the output's own coding, taken as BT.709 in its range)
+     leave colours as they are; a missing setting moves colours as BT.601's codes on BT.709
+     video do; full-range codes in a narrow-range picture go past white and black. The result
+     is clamped to 0 to 1, as an SDR display shows it, so no subtitle passes 203 cd/m2.
+  2. Display light by BT.1886's EOTF with a black of 0 (a power of 2.4), the inverse of
+     tone mapping's last step (`gpu-shaders.md`), so a colour placed in HDR and tone-mapped
+     back keeps its light below the EETF's knee (a test holds it to that).
+  3. BT.709's primaries to BT.2020's by the 3x3 matrix worked out from both sets of primaries
+     and D65 (the inverse of tone mapping's), times 203 cd/m2. BT.709's gamut lies inside
+     BT.2020's, so every component stays from 0 to 203 cd/m2.
+  4. PQ: SMPTE ST 2084's inverse EOTF (white 0.5807, 10-bit narrow code 573). HLG: BT.2100's
+     inverse OOTF for its reference display of 1,000 cd/m2 and system gamma 1.2 (display
+     light Fd of luminance Yd is scene light Fd Yd^((1 - 1.2) / 1.2), Yd from BT.2020's
+     coefficients), then the OETF (white 0.7499, code 721), BT.2408's 75 % HLG reference
+     level; the same display tone mapping assumes for HLG.
+  5. BT.2020's matrix in the output's range, at its depth, as in step 1 of SDR's coding.
+
+  A pixel's colour is taken out of its own alpha first (its premultiplied R'G'B' divided by
+  its alpha, at most 1), placed, and multiplied by its alpha and opacity again, so the "over"
+  stays linear in code values as for SDR: laid over the picture's PQ or HLG signal, chroma
+  averaged over each block likewise. The command line does this where the stream's transfer
+  is PQ or HLG and `--tonemap` isn't given; a stream whose matrix is neither BT.2020's
+  non-constant luminance nor unsaid, or `--matrix`, is refused with exit status 4, as its
+  Y'CbCr wouldn't be BT.2100's.
 - **Checked against:** the CPU's maths in 64-bit floats (`picture::burn::reference`), straight
   from the bitmaps rather than from the atlas and lists, which the GPU test holds every device
   to within one code value; and ffmpeg's `subtitles` filter as a black box on the same picture,
@@ -134,5 +160,24 @@ neither seeks nor drops pictures, which a name like `--start` would suggest. Rea
 decimal digits rather than a float keeps `NaN`, infinities, signs and rounding out at the
 command line, and refusing a negative offset costs nothing, as a stream's first picture is
 never before its subtitles' zero.
+
+On HDR pictures, ffmpeg's `subtitles` filter and `overlay`, which Melete uses, put SDR code
+values in as they are (`docs/observations/subtitle-burn-in.md`): white text at about
+9,900 cd/m2 on PQ, which displays clip to their peak, and a mid grey at 93 cd/m2 rather than
+38. BT.2408 places SDR's white at 203 cd/m2 when SDR and HDR are mixed, the level it gives
+graphics and a white card, so subtitles sit where the picture's own white does; and as tone
+mapping's white is 203 too, a subtitle colour below its knee keeps its light on the same
+pictures tone-mapped. Blending
+in the output's non-linear signal rather than in linear light keeps the composite as it is for
+SDR: linear in code values, samples no bitmap covers exactly as the picture shader wrote them,
+and chroma averaged in the same space as luma, so 4:2:0 edges don't fringe. Linear light would
+instead turn every covered luma sample, with the chroma it shares with three others, through
+PQ's EOTF or HLG's OOTF and back, rounding the picture under every outline and shadow. ASS and
+picture subtitles are drawn for blending in SDR's non-linear signal, and PQ and HLG are
+non-linear signals spaced for the eye too, so edges stay close to SDR's look: a white pixel
+half covering black comes out at 9.0 cd/m2 on PQ and 25.7 on HLG, against 38.8 for the same
+blend in SDR at 203 cd/m2 and 102 in linear light. Taking each colour out of its alpha before
+placing it is what keeps edges right: placing the premultiplied colour (a darker grey at the
+same alpha) would darken every edge twice.
 
 Date: 2026-12-11

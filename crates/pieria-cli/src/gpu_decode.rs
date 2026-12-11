@@ -46,8 +46,10 @@
 //! part-way into its file. The summary then counts subtitle pictures left out
 //! (`subtitle_pictures_skipped`) and pictures timed before one already drawn
 //! (`subtitle_times_held`).
-//! A stream whose headers give no frame rate (and, for AV1 in IVF, no timestamps) can't have
-//! subtitles burned in, nor can PQ or HLG pictures that aren't tone-mapped (exit status 4).
+//! On PQ or HLG pictures that aren't tone-mapped, subtitles' white is placed at BT.2408's HDR
+//! reference white of 203 cd/m2. A stream whose headers give no frame rate (and, for AV1 in
+//! IVF, no timestamps) can't have subtitles burned in, nor can PQ or HLG pictures that aren't
+//! tone-mapped and whose matrix isn't BT.2020's or is changed by `--matrix` (exit status 4).
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;

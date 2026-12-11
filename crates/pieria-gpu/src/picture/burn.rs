@@ -7,7 +7,8 @@
 //! A bitmap's colours are display R'G'B' premultiplied by alpha. They are laid "over" the
 //! picture in its own Y'CbCr: turned into Y'CbCr with the matrix and range the caller names
 //! ([`Coding`]) at the output's depth, with constants worked out here in 64-bit floats as the
-//! picture shader's are (docs/decisions/gpu-burn-in.md).
+//! picture shader's are (docs/decisions/gpu-burn-in.md). On PQ or HLG pictures their white is
+//! placed at BT.2408's HDR reference white ([`REFERENCE_WHITE`], `hdr`).
 
 use std::sync::Arc;
 
@@ -16,8 +17,11 @@ use pieria_core::Limits;
 use super::{Layout, Matrix};
 use crate::decode::DecodeError;
 
+pub(crate) mod hdr;
 mod pack;
 
+pub use hdr::REFERENCE_WHITE;
+pub(crate) use hdr::Target;
 pub use pack::{Atlas, MAX_BITMAPS, Packed, Upload};
 
 /// Luma samples across and down each tile of the composite shader: one workgroup of 8x8
@@ -89,21 +93,37 @@ pub(crate) struct Plan {
 }
 
 /// The composite shader's work for pictures of `output`, whose bitmaps' colours turn into
-/// Y'CbCr as `coding` says.
-pub(crate) fn plan(output: &Layout, coding: Coding) -> Plan {
+/// Y'CbCr as `target` says: for SDR output, as its coding says; for HDR output, placed at
+/// [`REFERENCE_WHITE`] in its transfer (`hdr`), then coded with BT.2020's matrix in the
+/// output's range.
+pub(crate) fn plan(output: &Layout, target: Target) -> Plan {
     let shader: &'static [u8] = if output.bit_depth > 8 {
         include_bytes!("../../shaders/composite-10.spv")
     } else {
         include_bytes!("../../shaders/composite-8.spv")
     };
+    let rows = rows(output, coded_as(output, target));
     Plan {
         output: *output,
         shader,
-        constants: rows(output, coding)
+        constants: rows
             .into_iter()
             .flatten()
             .map(|f| (f as f32).to_bits())
+            .chain(hdr::constants(output, target))
             .collect(),
+    }
+}
+
+/// How the composite's colours, once placed for the output, turn into its code values: as
+/// the coding says for SDR output, with BT.2020's matrix in the output's range for HDR.
+pub(crate) fn coded_as(output: &Layout, target: Target) -> Coding {
+    match target.hdr {
+        None => target.coding,
+        Some(_) => Coding {
+            matrix: Matrix::Bt2020,
+            full_range: output.full_range,
+        },
     }
 }
 

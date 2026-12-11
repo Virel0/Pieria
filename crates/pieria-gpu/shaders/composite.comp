@@ -5,6 +5,11 @@
 // that goes with it; each workgroup a tile of 16x16 luma samples, with the list of the bitmaps
 // that reach into it, which the host works out (picture::burn).
 //
+// On HDR pictures (PQ or HLG), each colour is first taken out of its alpha, placed so that
+// SDR's white lands at BT.2408's HDR reference white of 203 cd/m2 (constants from the host,
+// picture::burn::hdr) and put back under its alpha, so it is laid over the picture's signal as
+// an SDR colour is laid over SDR's.
+//
 // For each luma sample, the bitmaps are laid over it in order. A chroma sample is the mean of
 // what its block's luma samples (those inside the picture) make of it: each laid over the same
 // chroma, so bitmaps cover chroma as much as they cover the block on average.
@@ -68,7 +73,84 @@ layout(constant_id = 9) const float CR_G = 0.0;
 layout(constant_id = 10) const float CR_B = 0.0;
 layout(constant_id = 11) const float CR_ZERO = 0.0;
 
+// Whether the output is HDR: 0 it isn't, and colours are coded as they are; 1 PQ; 2 HLG. On
+// HDR output the rows above are BT.2020's in the output's range, and each colour (taken out
+// of its alpha) is first adjusted as the script's coding says (rows of R', G', B' and an
+// offset, clamped to 0 to 1), turned into display light by BT.1886's EOTF, and into BT.2020's
+// primaries scaled so that 1 is the transfer's peak (10,000 cd/m2 for PQ, the HLG display's
+// for HLG), then coded as PQ or HLG.
+layout(constant_id = 12) const uint HDR = 0u;
+layout(constant_id = 13) const float A00 = 1.0;
+layout(constant_id = 14) const float A01 = 0.0;
+layout(constant_id = 15) const float A02 = 0.0;
+layout(constant_id = 16) const float A03 = 0.0;
+layout(constant_id = 17) const float A10 = 0.0;
+layout(constant_id = 18) const float A11 = 1.0;
+layout(constant_id = 19) const float A12 = 0.0;
+layout(constant_id = 20) const float A13 = 0.0;
+layout(constant_id = 21) const float A20 = 0.0;
+layout(constant_id = 22) const float A21 = 0.0;
+layout(constant_id = 23) const float A22 = 1.0;
+layout(constant_id = 24) const float A23 = 0.0;
+layout(constant_id = 25) const float L00 = 1.0;
+layout(constant_id = 26) const float L01 = 0.0;
+layout(constant_id = 27) const float L02 = 0.0;
+layout(constant_id = 28) const float L10 = 0.0;
+layout(constant_id = 29) const float L11 = 1.0;
+layout(constant_id = 30) const float L12 = 0.0;
+layout(constant_id = 31) const float L20 = 0.0;
+layout(constant_id = 32) const float L21 = 0.0;
+layout(constant_id = 33) const float L22 = 1.0;
+// HLG's OOTF (BT.2100 table 5): the reference display's system gamma, and BT.2020's luminance
+// coefficients.
+layout(constant_id = 34) const float HLG_GAMMA = 1.2;
+layout(constant_id = 35) const float LUM_R = 0.2627;
+layout(constant_id = 36) const float LUM_G = 0.6780;
+layout(constant_id = 37) const float LUM_B = 0.0593;
+
 const float OUT_MAX = float((1u << OUT_BITS) - 1u);
+
+// SMPTE ST 2084's constants, as BT.2100 table 4 gives them.
+const float M1 = 2610.0 / 16384.0;
+const float M2 = 2523.0 / 4096.0 * 128.0;
+const float C1 = 3424.0 / 4096.0;
+const float C2 = 2413.0 / 4096.0 * 32.0;
+const float C3 = 2392.0 / 4096.0 * 32.0;
+
+// PQ's inverse EOTF: light, 1 being 10,000 cd/m2, as a PQ value.
+float pq_inverse(float y) {
+    float p = pow(clamp(y, 0.0, 1.0), M1);
+    return pow((C1 + C2 * p) / (1.0 + C3 * p), M2);
+}
+
+// HLG's OETF (BT.2100 table 5): scene light from 0 to 1 as an HLG value.
+float hlg_oetf(float e) {
+    const float a = 0.17883277;
+    const float b = 1.0 - 4.0 * a;
+    const float c = 0.5 - a * log(4.0 * a);
+    return e <= 1.0 / 12.0 ? sqrt(3.0 * max(e, 0.0)) : a * log(12.0 * e - b) + c;
+}
+
+// The HDR signal (BT.2020 R'G'B') of an SDR colour, not multiplied by its alpha.
+vec3 to_hdr(vec3 sdr) {
+    vec3 s = clamp(vec3(dot(vec3(A00, A01, A02), sdr) + A03,
+                        dot(vec3(A10, A11, A12), sdr) + A13,
+                        dot(vec3(A20, A21, A22), sdr) + A23), 0.0, 1.0);
+    vec3 linear = pow(s, vec3(2.4));
+    vec3 light = vec3(dot(vec3(L00, L01, L02), linear),
+                      dot(vec3(L10, L11, L12), linear),
+                      dot(vec3(L20, L21, L22), linear));
+    if (HDR == 1u) {
+        return vec3(pq_inverse(light.r), pq_inverse(light.g), pq_inverse(light.b));
+    }
+    // HLG's inverse OOTF: display light Fd of luminance Yd is scene light Fd Yd^((1-g)/g).
+    float y = dot(vec3(LUM_R, LUM_G, LUM_B), light);
+    if (y <= 0.0) {
+        return vec3(0.0);
+    }
+    vec3 scene = light * pow(y, (1.0 - HLG_GAMMA) / HLG_GAMMA);
+    return vec3(hlg_oetf(scene.r), hlg_oetf(scene.g), hlg_oetf(scene.b));
+}
 
 // The word at `at` of the frame's data; 0 past its end, which the host never names.
 uint word(uint at) {
@@ -111,10 +193,13 @@ void main() {
             }
             uint i = offset + uint(p.y) * stride + uint(p.x);
             uint px = i < uint(atlas.pixels.length()) ? atlas.pixels[i] : 0u;
-            vec4 c = vec4(px & 0xFFu, (px >> 8u) & 0xFFu, (px >> 16u) & 0xFFu, px >> 24u)
-                * (opacity / 255.0);
+            vec4 raw = vec4(px & 0xFFu, (px >> 8u) & 0xFFu, (px >> 16u) & 0xFFu, px >> 24u);
+            vec4 c = raw * (opacity / 255.0);
             if (c.a == 0.0) {
                 continue;
+            }
+            if (HDR != 0u) {
+                c.rgb = to_hdr(min(raw.rgb / raw.a, vec3(1.0))) * c.a;
             }
             vec3 source = vec3(dot(vec3(Y_R, Y_G, Y_B), c.rgb) + c.a * Y_ZERO,
                                dot(vec3(CB_R, CB_G, CB_B), c.rgb) + c.a * CB_ZERO,

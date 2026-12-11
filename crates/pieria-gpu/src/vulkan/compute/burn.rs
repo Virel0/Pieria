@@ -21,7 +21,7 @@ pub(crate) use record::Staged;
 
 use super::{MAX_DEVICE_ALLOCATION, Made, Pipeline};
 use crate::decode::DecodeError;
-use crate::picture::burn::{self, Atlas, Coding, Packed, Plan};
+use crate::picture::burn::{self, Atlas, Packed, Plan, Target};
 use crate::picture::words;
 use crate::vulkan::encoder::memory::memory_type;
 
@@ -69,14 +69,14 @@ pub(crate) struct Overlay {
 
 impl Overlay {
     /// Creates the pipeline for `pipeline`'s output planes, whose bitmaps' colours turn into
-    /// Y'CbCr as `coding` says, with `slots` staging buffers (made when first needed). The device
+    /// Y'CbCr as `target` says, with `slots` staging buffers (made when first needed). The device
     /// is `pipeline`'s, which [`super::unsuitable`] found nothing against, and `max_range` its
     /// `maxStorageBufferRange`. The atlas and a picture's data are bounded by `limits`, raised
     /// for large pictures ([`burn::limits_for`]).
     pub(crate) fn new(
         device: &ash::Device,
         pipeline: &Pipeline,
-        coding: Coding,
+        target: Target,
         (slots, max_range): (usize, u64),
         limits: &Limits,
     ) -> Result<Self, DecodeError> {
@@ -89,7 +89,7 @@ impl Overlay {
             data: Buffer::NONE,
             staging: vec![Buffer::NONE; slots],
             packer: Atlas::new(&burn::limits_for(&pipeline.plan().output, limits)),
-            plan: burn::plan(&pipeline.plan().output, coding),
+            plan: burn::plan(&pipeline.plan().output, target),
             max_range,
         };
         match overlay.create(device, pipeline) {

@@ -2,8 +2,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use pieria_gpu::decode::Codec;
-use pieria_gpu::picture::Matrix;
 use pieria_gpu::picture::burn::Coding;
+use pieria_gpu::picture::{Matrix, Transfer};
 use pieria_subs::styles::YcbcrMatrix;
 
 use std::cell::RefCell;
@@ -225,7 +225,7 @@ fn times_pictures_by_ivfs_timestamps() {
 }
 
 #[test]
-fn refuses_subtitles_on_hdr_pictures_not_tone_mapped() {
+fn burns_subtitles_into_hdr_pictures_at_reference_white() {
     let mut stream = process::Stream {
         sequence: true,
         height: 2160,
@@ -241,24 +241,49 @@ fn refuses_subtitles_on_hdr_pictures_not_tone_mapped() {
         burn: true,
         ..process::Wanted::default()
     };
-    assert_eq!(stream.process(&burn).unwrap_err().code, 4, "PQ");
+    let hdr = |stream: &process::Stream, wanted: &process::Wanted| {
+        let p = stream.process(wanted).unwrap().unwrap();
+        (p.burn_in, p.burn_in_hdr)
+    };
+    // A script's coding is read against BT.709 in the output's range, the pictures' white
+    // placed at 203 cd/m2 in their transfer.
+    let pq = (Some(tv(Matrix::Bt709)), Some(Transfer::Pq));
+    assert_eq!(hdr(&stream, &burn), pq, "PQ");
     let mut scaled = burn;
     scaled.take("--scale", "1920x1080");
-    assert_eq!(stream.process(&scaled).unwrap_err().code, 4, "PQ, scaled");
+    assert_eq!(hdr(&stream, &scaled), pq, "PQ, scaled");
     let mut tone_mapped = burn;
     tone_mapped.take("--tonemap", "sdr");
-    assert!(
-        stream
-            .process(&tone_mapped)
-            .unwrap()
-            .unwrap()
-            .burn_in
-            .is_some()
+    assert_eq!(
+        hdr(&stream, &tone_mapped),
+        (Some(tv(Matrix::Bt709)), None),
+        "tone-mapped to SDR"
     );
-    stream.colour = stream
-        .colour
-        .map(|c| pieria_headers::Colour { transfer: 18, ..c });
-    assert_eq!(stream.process(&burn).unwrap_err().code, 4, "HLG");
+    // Pictures that wouldn't be BT.2100's Y'CbCr are refused.
+    let mut matrix = burn;
+    matrix.take("--matrix", "bt709");
+    assert_eq!(stream.process(&matrix).unwrap_err().code, 4, "--matrix");
+    let colour = stream.colour;
+    stream.colour = colour.map(|c| pieria_headers::Colour { matrix: 1, ..c });
+    assert_eq!(
+        stream.process(&burn).unwrap_err().code,
+        4,
+        "BT.709's matrix"
+    );
+    stream.colour = colour.map(|c| pieria_headers::Colour {
+        transfer: 18,
+        full_range: true,
+        ..c
+    });
+    let full = Coding {
+        matrix: Matrix::Bt709,
+        full_range: true,
+    };
+    assert_eq!(
+        hdr(&stream, &burn),
+        (Some(full), Some(Transfer::Hlg)),
+        "HLG"
+    );
 }
 
 /// Bits written most significant first, as a NAL unit's payload: `(value, bits)` pairs, then

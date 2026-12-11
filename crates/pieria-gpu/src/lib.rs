@@ -195,6 +195,17 @@ impl PictureProcessor<'_> {
         self.0.set_burn_in(coding)
     }
 
+    /// As [`PictureProcessor::set_burn_in`], onto output whose transfer is `hdr` (PQ or HLG),
+    /// as [`picture::Process::burn_in_hdr`] says; `None` for SDR output.
+    pub fn set_burn_in_hdr(
+        &mut self,
+        coding: Option<picture::burn::Coding>,
+        hdr: Option<picture::Transfer>,
+    ) -> Result<(), DecodeError> {
+        let target = coding.map(|coding| picture::burn::Target { coding, hdr });
+        self.0.set_burn_in_to(target)
+    }
+
     /// As [`PictureProcessor::process`], burning `bitmaps` in, laid over the output picture
     /// in order, where [`PictureProcessor::set_burn_in`] asked for it.
     pub fn process_with(

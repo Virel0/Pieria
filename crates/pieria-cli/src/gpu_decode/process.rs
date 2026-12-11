@@ -199,6 +199,7 @@ impl Stream {
             output_siting: siting,
             output_full_range: full_range,
             burn_in: None,
+            burn_in_hdr: None,
         };
         if let Some(white) = wanted.tonemap {
             let code = self.colour.map_or(2, |c| c.transfer);
@@ -222,20 +223,18 @@ impl Stream {
             };
         }
         if wanted.burn {
-            // Subtitles are drawn in SDR's display R'G'B': on PQ or HLG pictures they would
-            // be coded as HDR signal (white near 10,000 cd/m2 on PQ), so only tone-mapped
-            // pictures take them for now.
+            // Subtitles are SDR: on PQ or HLG pictures not tone-mapped, they're placed at
+            // BT.2408's HDR reference white, and a script's coding is read as on the same
+            // pictures tone-mapped (BT.709 in the output's range).
             let transfer = self.colour.map_or(2, |c| c.transfer);
-            if Transfer::from_h273(transfer).is_some() && wanted.tonemap.is_none() {
-                return Err(Failure::new(
-                    4,
-                    "--subtitles on a PQ or HLG stream needs --tonemap: subtitles aren't \
-                     burned into HDR pictures yet",
-                ));
+            let hdr = Transfer::from_h273(transfer).filter(|_| wanted.tonemap.is_none());
+            if hdr.is_some() {
+                self.hdr_burn_in(wanted)?;
             }
             // The output's own coding, which a script's `YCbCr Matrix: None` asks for
             // (`super::burn::coding`).
             let matrix = match process.colour {
+                _ if hdr.is_some() => Matrix::Bt709,
                 Colour::Keep => self.matrix(),
                 Colour::Matrix { to, .. } => to,
                 Colour::ToneMap { .. } => Matrix::Bt709,
@@ -244,8 +243,23 @@ impl Stream {
                 matrix,
                 full_range: process.output_full_range,
             });
+            process.burn_in_hdr = hdr;
         }
         Ok(Some(process))
+    }
+
+    /// Refuses (exit status 4) burning subtitles into this PQ or HLG stream's pictures
+    /// untone-mapped where they wouldn't be BT.2100's Y'CbCr: a matrix other than BT.2020's
+    /// non-constant luminance (unless unsaid), or one `--matrix` asks for.
+    fn hdr_burn_in(&self, wanted: &Wanted) -> Result<(), Failure> {
+        let matrix = self.colour.map_or(2, |c| c.matrix);
+        if wanted.matrix.is_some() || !matches!(matrix, 2 | 9) {
+            return Err(Failure::new(
+                4,
+                "--subtitles on PQ or HLG pictures needs BT.2020's matrix (or --tonemap)",
+            ));
+        }
+        Ok(())
     }
 
     /// The stream's matrix: as it says, else BT.601 for pictures up to 576 rows and BT.709 for

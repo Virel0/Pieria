@@ -10,7 +10,7 @@ use pieria_core::Limits;
 
 use super::{READBACKS, Session};
 use crate::decode::{DecodeError, Format};
-use crate::picture::burn::{Coding, Overlays};
+use crate::picture::burn::{Overlays, Target};
 use crate::picture::{Layout, Process, Tiling};
 use crate::vulkan::compute::burn::{Overlay, Staged};
 use crate::vulkan::compute::record::{Source, Timestamps};
@@ -52,7 +52,7 @@ pub(crate) struct Processing {
     shader_time: Duration,
     /// The composite for the pipeline's pictures where bitmaps are burned in, and the colour
     /// coding it was made for.
-    pub(super) overlay: Option<(Overlay, Coding)>,
+    pub(super) overlay: Option<(Overlay, Target)>,
     /// The pictures put out so far.
     pub(super) shown: u64,
     /// The device's `maxStorageBufferRange`, for the composite's buffers.
@@ -145,7 +145,11 @@ impl Session {
             .process
             .settings([width, height], format.bit_depth);
         let plan = settings.plan(&processing.limits)?;
-        let burn_in = processing.process.burn_in;
+        let hdr = processing.process.burn_in_hdr;
+        let burn_in = processing
+            .process
+            .burn_in
+            .map(|coding| Target { coding, hdr });
         let same_overlay = processing.overlay.as_ref().map(|(_, m)| *m) == burn_in;
         let same_pipeline = processing.pipeline.as_ref().map(Pipeline::plan) == Some(&plan);
         if same_pipeline && same_overlay {
@@ -168,15 +172,15 @@ impl Session {
                 unsafe { old.destroy(&device) };
             }
         }
-        if let (Some(coding), Some(pipeline)) = (burn_in, processing.pipeline.as_ref()) {
+        if let (Some(target), Some(pipeline)) = (burn_in, processing.pipeline.as_ref()) {
             let overlay = Overlay::new(
                 &device,
                 pipeline,
-                coding,
+                target,
                 (READBACKS, processing.max_range),
                 &processing.limits,
             )?;
-            processing.overlay = Some((overlay, coding));
+            processing.overlay = Some((overlay, target));
         }
         Ok(())
     }
