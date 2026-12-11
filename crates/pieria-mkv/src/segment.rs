@@ -123,7 +123,12 @@ fn walk<S: Source + ?Sized>(source: &S, segment: &Header, limits: &Limits) -> Re
     while at < end {
         step += 1;
         limits.elements(step, at)?;
-        let header = read_header(source, at)?;
+        let header = match read_header(source, at) {
+            // A segment of unknown size ends where the file does, even inside an element's
+            // header, as in a file whose writing stopped part way.
+            Err(Error::Truncated { .. }) if segment.size.is_none() => break,
+            other => other?,
+        };
         if header.id == ids::CLUSTER {
             found.first_cluster.get_or_insert(at);
             if found.info.is_some() && found.tracks.is_some() {
