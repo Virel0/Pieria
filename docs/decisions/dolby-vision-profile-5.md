@@ -1,0 +1,74 @@
+Decision: Pieria turns Dolby Vision profile 5 into HDR10 only in builds that ask for it: the
+crate `pieria-dolby-vision` does the work behind its Cargo feature `dolby-vision-5`, which is off
+by default. Default builds, `cargo test` without the feature, and every build for the App Store
+leave it out; without the feature the crate compiles to nothing and pulls in no dependency.
+`cargo deny` checks every feature (`deny.toml`), this one included, and it adds no dependency
+from outside the workspace. The fuzz workspace turns it on so the RPU fuzz target covers it.
+
+With the feature, each picture's RPU drives two steps on the processor (the reference a GPU
+pass is checked against):
+
+- **Composing** (ETSI GS CCM 001 V1.1.1, 5.3 and 5.4): each 10-bit (or 8-bit) base layer sample
+  goes through its component's polynomial or regression (MMR) piece between the RPU's pivots,
+  in CCM's fixed point, then is rounded and clipped to the HDR depth of 5.4.3.3 with the residual
+  off, as 5.3.2 says it is without an enhancement layer. Regression reads luma through CCM's
+  downsampling filter. The result is 12-bit IPT-PQ-c2.
+- **Converting**: the RPU's `YCCtoRGB` matrix and offsets give PQ-coded L'M'S'; SMPTE ST 2084's
+  EOTF makes that linear; the RPU's `RGBtoLMS` matrix takes it to LMS without cross-talk; the
+  inverse of BT.2020's RGB to LMS matrix (the one profile 8.1 RPUs carry) gives linear BT.2020
+  RGB, clipped at 0 and 1 and coded with ST 2084's inverse EOTF as 10-bit narrow-range BT.2020
+  Y'CbCr. Each output luma sample takes P and T interpolated bilinearly at its place; each
+  chroma sample takes I through CCM's downsampling filter. HDR10's mastering display luminance
+  comes from `source_max_PQ` and `source_min_PQ`, 12-bit PQ codes.
+
+What it refuses, and what it chooses where the texts are silent:
+
+- Refused: RPUs for another kind of stream, that is a `signal_eotf` other than PQ's 65535, a
+  `signal_color_space` other than 2 (IPT), a `mapping_chroma_format_idc` other than 0 (4:2:0) or
+  an explicit chroma resampling filter, so an HLG or Y'CbCr RPU is never taken as profile 5;
+  floating-point coefficients; base layers other than 8 and 10 bits and HDR signals
+  other than 10 and 12 (CCM 5.3.2); pivots past the base layer's largest value; regression for
+  luma (5.3.3.1); coefficients outside 5.3.3's ranges; pieces given by their end points
+  (`linear_interp_flag`), for which CCM has no composing process; an RPU before any sequence
+  information or display management data, or naming a mapping never sent.
+- Base layer samples above `BL_bit_depth` bits are clamped to its largest value before
+  regression's luma downsampling, not after. CCM is silent, as its samples can't exceed that;
+  clamping first keeps one out-of-range sample from moving its neighbours' averages.
+- A sample at or above the last pivot takes the last piece, clamped to that pivot; CCM's
+  pseudo-code gives it an index one past the last piece, where the RPU sends none.
+- An RPU without display management data keeps the last one sent.
+- The scale of `YCCtoRGB_offset` (2^28 of the signal's codes), how a code is normalised (over
+  `2^b - 1`) and the order of the two LMS matrices were settled by observation
+  (`docs/observations/dolby-vision-profile-5.md`).
+- Extension blocks (level 1 scene levels, level 2 trims, level 6 and the rest) aren't used: none
+  of the sources below gives level 6's meaning, and levels 1 and 2 steer Dolby's display
+  management, which this conversion doesn't do.
+
+**What the work draws on.** Specifications: ETSI GS CCM 001 V1.1.1 (5.3, 5.4 and 6.2.2), SMPTE
+ST 2084 as ITU-R BT.2100 gives it, and ITU-R BT.2020. Dolby's patents: US 10,701,399 B2 annex
+A and US 10,587,897 B2 for the RPU's syntax (through `pieria_headers::dolby_vision::rpu`), and
+US 9,936,199 B2 for IPT-PQ with colour cross-talk and the order a decoder undoes it in. Black-box
+output of ffprobe 9.0.2 and of ffmpeg's libplacebo filter, never their code. These patents
+cover the methods, and following a published specification doesn't avoid a patent on what it
+describes; research before this work also named US 10,484,684 B2 and US 9,961,237 B2 as
+possibly relevant, and they weren't read for it.
+
+**One brush with a source the project doesn't use.** While the reading of `RGBtoLMS` was being
+settled (`Converter::new` in `convert.rs`: the RPU's matrix taken as cross-talk removal, then
+BT.2020's fixed LMS matrix inverted), a web search's summary quoted one sentence of FFmpeg's
+API documentation about its `rgb_to_lms` field. No page was opened and the sentence wasn't used
+as a source. The reading had already been settled by the black-box comparison with ffmpeg's
+libplacebo filter, and it fits CCM 6.2.2's wording and profile 8.1's matrices; the code was
+changed after the search. Decided: accept it, and record it here, rather than rederive that
+one step without the search.
+
+Why: Dolby's patents on these methods look active. A GPL-3 program that carries patented methods
+meets sections 11 and 12, and an app on the App Store would carry them without having chosen
+to. Off by default, the code is there for a host that decides to build it, such as a media
+server converting for players that can't show profile 5, and nowhere else. Mneme plays profile 5
+itself, so the App Store builds lose nothing. A crate of its own keeps the gate in one place:
+nothing else compiles the code unless its own feature asks for this one. Writing it from the
+texts above, with the gaps observed, needed no new dependency, and every length it reads is
+bounded by the data.
+
+Date: 2026-12-11

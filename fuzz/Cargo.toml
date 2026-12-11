@@ -23,6 +23,9 @@ pieria-avi = { path = "../crates/pieria-avi" }
 pieria-bits = { path = "../crates/pieria-bits" }
 pieria-compress = { path = "../crates/pieria-compress" }
 pieria-core = { path = "../crates/pieria-core" }
+# Profile 5's composer and conversion, which no default build has, fuzzed with the RPUs that
+# feed them.
+pieria-dolby-vision = { path = "../crates/pieria-dolby-vision", features = ["dolby-vision-5"] }
 pieria-downmix = { path = "../crates/pieria-downmix" }
 pieria-dts = { path = "../crates/pieria-dts" }
 pieria-flac = { path = "../crates/pieria-flac" }
