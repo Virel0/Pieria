@@ -5,11 +5,13 @@ use std::time::Duration;
 
 use ash::vk;
 
+use super::super::burn::Staged;
 use super::super::record::Timestamps;
 use super::super::{chroma_offset, padded_bytes};
 use super::{Processor, TIMEOUT};
 use crate::decode::DecodeError;
 use crate::picture::Layout;
+use crate::picture::burn::Bitmap;
 
 impl Processor<'_> {
     /// Copies `data`, a picture of `layout` with no padding, into the upload buffer, its chroma
@@ -41,8 +43,27 @@ impl Processor<'_> {
         Ok(())
     }
 
-    /// Records the picture's work, submits it and waits for it.
-    pub(super) fn submit(&mut self) -> Result<(), DecodeError> {
+    /// Packs and stages `bitmaps` for the composite, where bitmaps are burned in and any
+    /// shows, making room for them first.
+    pub(super) fn stage(&mut self, bitmaps: &[Bitmap]) -> Result<Option<Staged>, DecodeError> {
+        let Some(overlay) = self.overlay.as_mut() else {
+            return Ok(None);
+        };
+        let Some(packed) = overlay.pack(bitmaps)? else {
+            return Ok(None);
+        };
+        if overlay.needs_room(&packed) {
+            // SAFETY: every submission was waited for, so the GPU uses nothing of the overlay.
+            unsafe { overlay.make_room(&self.device, &self.memory, &packed)? };
+        }
+        // SAFETY: as above, so the staging buffer isn't read by a pending submission.
+        let staged = unsafe { overlay.stage(&self.device, &self.memory, 0, &packed, bitmaps)? };
+        Ok(Some(staged))
+    }
+
+    /// Records the picture's work (with `staged`'s composite, if any), submits it and waits
+    /// for it.
+    pub(super) fn submit(&mut self, staged: Option<&Staged>) -> Result<(), DecodeError> {
         let d = &self.device;
         let info = vk::CommandBufferBeginInfo::default()
             .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
@@ -53,9 +74,13 @@ impl Processor<'_> {
         let timestamps = self
             .timestamps
             .map(|(pool, _, _)| Timestamps { pool, first: 0 });
+        let burn = self.overlay.as_ref().zip(staged);
+        if let Some((overlay, staged)) = burn {
+            overlay.record_upload(d, self.commands, staged);
+        }
         self.pipeline
             .record_upload(d, self.commands, self.upload.buffer);
-        self.pipeline.record_run(d, self.commands, timestamps);
+        self.pipeline.record_run(d, self.commands, timestamps, burn);
         self.pipeline
             .record_download(d, self.commands, self.download.buffer);
         // SAFETY: a command buffer in the recording state with nothing left open.
@@ -135,6 +160,9 @@ impl Drop for Processor<'_> {
         // (the device is idle), and is destroyed once, before the device; null handles are
         // ignored. The command buffer goes with its pool.
         unsafe {
+            if let Some(overlay) = self.overlay.as_mut() {
+                overlay.destroy(d);
+            }
             self.pipeline.destroy(d);
             self.free(&self.upload);
             self.free(&self.download);

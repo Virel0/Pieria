@@ -1,5 +1,4 @@
 use ash::vk;
-use pieria_core::Limits;
 
 use super::memory::memory_type;
 use super::probe::families;
@@ -112,7 +111,7 @@ fn two_segments(rate_control: RateControl) -> Vec<u8> {
         quality_level: 0,
         gop: 5,
     };
-    let gpu = crate::Gpu::open(&Limits::default()).unwrap();
+    let gpu = crate::vulkan::shared_gpu();
     let mut encoder = gpu.h264_encoder(None, &settings).unwrap();
     let mut n = 0;
     let mut next = |picture: &mut [u8]| {
@@ -168,7 +167,7 @@ fn opens_an_encoder_and_reads_back_its_parameter_sets() {
             quality_level: 0,
             gop: 5,
         };
-        let gpu = crate::Gpu::open(&Limits::default()).unwrap();
+        let gpu = crate::vulkan::shared_gpu();
         let encoder = gpu.h264_encoder(None, &settings).unwrap();
         check_parameter_sets(&encoder);
     });
@@ -203,7 +202,7 @@ fn encodes_closed_segments_at_a_constant_bitrate() {
 #[ignore = "needs a GPU whose Vulkan driver encodes H.264"]
 fn refuses_a_picture_no_device_takes() {
     crate::vulkan::on_gpu_thread(|| {
-        let gpu = crate::Gpu::open(&Limits::default()).unwrap();
+        let gpu = crate::vulkan::shared_gpu();
         let settings = Settings {
             width: 16_384,
             height: 16_384,

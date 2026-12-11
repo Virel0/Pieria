@@ -1,0 +1,106 @@
+Decision: Subtitles are burned into decoded pictures on the GPU, after the picture shader has
+scaled and tone-mapped them (the order of the `subtitles` filter in an ffmpeg chain that scales
+and tone-maps first), by a second compute shader on the same output planes in the same command
+buffer, so the pictures still never leave the GPU between decoding and readback.
+
+- **What is laid over:** bitmaps (`picture::burn::Bitmap`), each RGBA with its colours already
+  multiplied by its alpha, a place in the output picture and an opacity, as `pieria-ass` draws
+  them. A decoder asks its `picture::burn::Overlays` for the bitmaps of each picture it puts
+  out, by its number among them and its size, when `Process::burn_in` names a coding; the
+  command line draws an ASS script at each picture's time.
+- **Colour:** a bitmap's colours are display R'G'B'. They turn into Y'CbCr with the matrix and
+  range the caller names (`picture::burn::Coding`), quantised at the output's depth by BT.709's
+  and BT.2100's rules, and the codes go into the output as they come. The command line names
+  what the script's `YCbCr Matrix` setting says, as ffmpeg's `subtitles` filter does
+  (`docs/observations/subtitle-burn-in.md`): `TV.601` and `PC.601` BT.601 in the narrow or full
+  range, `TV.709` and `PC.709` BT.709 likewise, `None` the output's own matrix and range (BT.709
+  narrow after tone mapping, the stream's otherwise), and BT.601's narrow range where the
+  setting is missing or unknown, as for SubRip and WebVTT files, which have no script. FCC's
+  matrix is taken as BT.601's and SMPTE 240M's as BT.709's, the nearest Pieria has. As in the
+  picture shader, the constants (three rows of R', G', B' coefficients and the code value of
+  zero, in code values of the output) are worked out on the host in 64-bit floats (`picture::burn::rows`) and given as specialization constants; the
+  shader is compiled once for each output depth (`composite-8.spv`, `composite-10.spv`), as a
+  storage image's format is fixed in it. Laying a premultiplied colour over a sample is then
+  linear in code values: the row's dot product with the colour, plus alpha times the code value
+  of zero, plus one minus alpha times the sample.
+- **Chroma for 4:2:0:** each luma sample has the bitmaps laid over it in order, and a chroma
+  sample is the mean of what the luma samples of its 2x2 block (those inside the picture, so odd
+  sizes average fewer) make of it, each laid over the chroma sample as it was. This is coverage
+  averaged over the chroma sample: a block half covered by an opaque colour takes half of it. A
+  sample no bitmap covers is never written, so it keeps its exact code value.
+- **Rounding:** each result is the nearest code value, clamped to the code range only, as the
+  picture shader's are.
+- **Uploading only what changed:** bitmaps' pixels live in an atlas, one storage buffer of
+  32-bit pixels in device memory, each bitmap's rows one after another at a place of its own.
+  A bitmap is known by its pixels' `Arc` (`pieria-ass` keeps an event's picture while it shows),
+  and the atlas keeps a clone while the bitmap is there, so no other bitmap's pixels can take
+  its address. Each picture, bitmaps the atlas holds stay where they are; those no longer shown
+  leave; new ones go in the first gap that holds them, or, where none does, the atlas is packed
+  afresh from its start, made larger first if their total needs it (twice as large, at least
+  65,536 pixels). Only new bitmaps are uploaded.
+- **Tiles:** the shader runs one workgroup of 8x8 invocations (2x2 luma samples each) for each
+  16x16 tile of the box the bitmaps reach, and each tile has the list of the bitmaps that reach
+  into it, in order, worked out on the host. A picture's work follows what its bitmaps cover,
+  not their number times the picture.
+- **Pictures in flight:** each picture's data (8 words of record for each bitmap, the tiles'
+  lists) and new bitmaps go into a host-visible staging buffer of its own (one for each readback
+  buffer of a decoder, which is free once its picture is handed on), and are copied into the
+  device buffers at the start of the picture's command buffer. Every picture is submitted on one
+  queue, so a barrier there (every earlier compute shader's reads before the copies, the copies
+  before this dispatch's reads) keeps a later picture from overwriting what an earlier one still
+  reads. Growing a device buffer waits for the GPU to finish everything submitted.
+- **Bounds:** one picture's bitmaps may take at most `Limits::max_allocation` bytes (64 MiB by
+  default), raised for large pictures to 8 bytes a pixel (two whole pictures of bitmaps, within
+  2 GiB at the decoders' largest, 16,384 across and down), as may its data, with at most
+  `Limits::max_elements` entries in the tiles' lists and at most 4,096 bitmaps (twice what
+  `pieria-ass` shows at once). So the atlas, the data buffer and each staging buffer stay within
+  twice that limit, rounded up to a power of two; the atlas and data buffer, bound whole, must
+  also fit the device's `maxStorageBufferRange`. Past any of these the picture is refused with
+  an error, and decoding stops: a picture put out without its subtitles would be wrong, and a
+  host can run the job another way. Bitmaps whose pixels don't hold their width and height (in
+  64-bit arithmetic that can't overflow) are refused; parts outside the picture are clipped on
+  the host; the shader also checks every index it reads against its buffer's length. A
+  processor that failed (a picture that timed out may still be running) refuses to change its
+  burn-in, as that would destroy objects the GPU may still use.
+- **Times on the command line:** `pieria gpu-decode --subtitles FILE [--fonts DIR]` gives each
+  picture the time of its place among the pictures put out, times the stream's frame duration:
+  two ticks of H.264's VUI timing, one of H.265's (or of its video parameter set's, where the
+  VUI gives none), AV1's timing info where its pictures are an equal interval apart; else, for
+  AV1 in IVF, IVF's timestamp of the temporal unit (one shown frame each) in IVF's time base. A
+  stream with none of these is refused. Soft-telecined H.264, whose pictures last two or three
+  fields as picture timing SEI messages say, is not timed by those messages: unverified, and
+  likely early. The renderer works within limits raised for large pictures as the atlas's are,
+  so 8K and other pictures past the defaults' 11 megapixels can be drawn.
+- **Fonts on the command line:** `--fonts` takes the regular files in the folder that start as
+  TrueType, OpenType or collection files do (`00 01 00 00`, `true`, `OTTO`, `ttcf`), whatever
+  their names, as `pieria fonts` saves a video's attachments as `font{index}`: at most 1,000,
+  each within `Limits::max_allocation` and all within four times it. They are read once and
+  shared by every renderer. No fallback font is given, so text whose font isn't among them
+  isn't drawn.
+- **Not on HDR pictures yet:** subtitles are display R'G'B' for SDR. Burned into PQ or HLG
+  pictures as they are, white would be coded near PQ's 10,000 cd/m2, so `--subtitles` on a PQ
+  or HLG stream is refused (exit status 4) unless the pictures are tone-mapped to SDR. Drawing
+  them into HDR at BT.2408's HDR reference white of 203 cd/m2, with BT.709's primaries turned
+  into BT.2020's, is for a later change.
+- **Checked against:** the CPU's maths in 64-bit floats (`picture::burn::reference`), straight
+  from the bitmaps rather than from the atlas and lists, which the GPU test holds every device
+  to within one code value; and ffmpeg's `subtitles` filter as a black box on the same picture,
+  scored with SSIM over the text (`docs/observations/subtitle-burn-in.md`).
+
+Why: Drawing on the GPU after the picture shader keeps decoded pictures on the GPU, as the
+decoder's processing does, where ffmpeg's chain brings each picture back to the CPU to draw on
+it. Compositing in the output's Y'CbCr rather than converting the picture to RGB and back
+touches only the samples a bitmap covers, and leaves the rest exactly as the picture shader
+wrote them. Constants worked out on the host keep the shader to arithmetic the CPU reference
+repeats in 64-bit floats, as the picture shader's are. Averaging what each luma sample makes of
+the chroma sample is the box filter over premultiplied colour, which is linear, so a bitmap
+covering part of a block tints the block in proportion and edges don't fringe. An atlas known
+by `Arc` uploads a subtitle once while it shows, which is how subtitles change: a line stays for
+seconds, so most pictures upload nothing. Tile lists bound the shader's work by what the
+bitmaps cover, so a script with many events small or large costs the GPU no more than their
+pixels. Coding colours as the script's `YCbCr Matrix` says, rather than in the output's own
+Y'CbCr, matches what ffmpeg's `subtitles` filter puts out, so subtitles keep the colours Melete's
+viewers see today; scripts made for VSFilter, which leave the setting out, were authored for
+BT.601's codes.
+
+Date: 2026-12-11

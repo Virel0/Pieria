@@ -185,12 +185,33 @@ impl PictureProcessor<'_> {
     ) -> Result<(), DecodeError> {
         self.0.process(data, order, sink)
     }
+
+    /// Burns bitmaps into each picture after the shader ([`picture::burn`]), their colours
+    /// turned into Y'CbCr as `coding` says, at the output's depth; `None` stops.
+    pub fn set_burn_in(
+        &mut self,
+        coding: Option<picture::burn::Coding>,
+    ) -> Result<(), DecodeError> {
+        self.0.set_burn_in(coding)
+    }
+
+    /// As [`PictureProcessor::process`], burning `bitmaps` in, laid over the output picture
+    /// in order, where [`PictureProcessor::set_burn_in`] asked for it.
+    pub fn process_with(
+        &mut self,
+        data: &[u8],
+        order: i32,
+        bitmaps: &[picture::burn::Bitmap],
+        sink: &mut dyn FnMut(&Frame<'_>) -> std::io::Result<()>,
+    ) -> Result<(), DecodeError> {
+        self.0.process_with(data, order, bitmaps, sink)
+    }
 }
 
 /// The methods the decoders share.
 macro_rules! decoder_methods {
     ($decoder:ident, $push:literal) => {
-        impl $decoder<'_> {
+        impl<'a> $decoder<'a> {
             /// The device's name, once the first picture opened a session.
             pub fn device_name(&self) -> Option<&str> {
                 self.0.name()
@@ -223,6 +244,16 @@ macro_rules! decoder_methods {
                 process: Option<picture::Process>,
             ) -> Result<(), DecodeError> {
                 self.0.set_process(process)
+            }
+
+            /// Has `overlays` give the bitmaps burned into each picture put out, where the
+            /// processing asks for it ([`picture::Process::burn_in`]), after the picture
+            /// shader; `None` gives none.
+            pub fn set_overlays(
+                &mut self,
+                overlays: Option<Box<dyn picture::burn::Overlays + 'a>>,
+            ) {
+                self.0.set_overlays(overlays)
             }
 
             /// The GPU time spent in the picture shader so far, from timestamps around it;

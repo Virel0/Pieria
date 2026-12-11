@@ -10,7 +10,9 @@ use pieria_core::Limits;
 
 use super::{READBACKS, Session};
 use crate::decode::{DecodeError, Format};
+use crate::picture::burn::{Coding, Overlays};
 use crate::picture::{Layout, Process};
+use crate::vulkan::compute::burn::{Overlay, Staged};
 use crate::vulkan::compute::record::{Source, Timestamps};
 use crate::vulkan::compute::{Pipeline, padded_bytes};
 use crate::vulkan::{MAX_QUEUE_FAMILIES, two_calls};
@@ -48,16 +50,26 @@ pub(crate) struct Processing {
     /// family writes timestamps.
     timestamps: Option<(vk::QueryPool, f64, u64)>,
     shader_time: Duration,
+    /// The composite for the pipeline's pictures where bitmaps are burned in, and the colour
+    /// coding it was made for.
+    pub(super) overlay: Option<(Overlay, Coding)>,
+    /// The pictures put out so far.
+    pub(super) shown: u64,
+    /// The device's `maxStorageBufferRange`, for the composite's buffers.
+    pub(super) max_range: u64,
 }
 
 impl Processing {
-    pub(super) fn new(process: Process, limits: Limits) -> Self {
+    pub(super) fn new(process: Process, limits: Limits, max_range: u64) -> Self {
         Self {
             process,
             pipeline: None,
             limits,
             timestamps: None,
             shader_time: Duration::ZERO,
+            overlay: None,
+            shown: 0,
+            max_range,
         }
     }
 
@@ -78,6 +90,10 @@ impl Processing {
     ///
     /// `device` is the session's, and nothing submitted is pending.
     pub(super) unsafe fn destroy(&mut self, device: &ash::Device) {
+        if let Some((mut overlay, _)) = self.overlay.take() {
+            // SAFETY: as the caller promises.
+            unsafe { overlay.destroy(device) };
+        }
         if let Some(mut pipeline) = self.pipeline.take() {
             // SAFETY: as the caller promises.
             unsafe { pipeline.destroy(device) };
@@ -115,7 +131,8 @@ impl Session {
     }
 
     /// Makes the pipeline for pictures of `format`, cropped, unless the one made last is for
-    /// the same settings; a new one waits for the GPU to finish with the old.
+    /// the same settings, and the composite for it where bitmaps are burned in; a new one
+    /// waits for the GPU to finish with the old.
     pub(super) fn prepare_pipeline(&mut self, format: &Format) -> Result<(), DecodeError> {
         let Some(processing) = self.processing.as_ref() else {
             return Ok(());
@@ -125,18 +142,38 @@ impl Session {
             .process
             .settings([width, height], format.bit_depth);
         let plan = settings.plan(&processing.limits)?;
-        if processing.pipeline.as_ref().map(Pipeline::plan) == Some(&plan) {
+        let burn_in = processing.process.burn_in;
+        let same_overlay = processing.overlay.as_ref().map(|(_, m)| *m) == burn_in;
+        let same_pipeline = processing.pipeline.as_ref().map(Pipeline::plan) == Some(&plan);
+        if same_pipeline && same_overlay {
             return Ok(());
         }
         self.wait_for(self.submitted)?;
-        let pipeline = Pipeline::new(&self.device, &self.memory, plan)?;
         let device = self.device.clone();
-        if let Some(processing) = self.processing.as_mut()
-            && let Some(mut old) = processing.pipeline.replace(pipeline)
-        {
+        let Some(processing) = self.processing.as_mut() else {
+            return Ok(());
+        };
+        if let Some((mut old, _)) = processing.overlay.take() {
             // SAFETY: the session's device, and everything submitted finished (waited for
-            // above), so nothing uses the old pipeline.
+            // above), so nothing uses the old composite.
             unsafe { old.destroy(&device) };
+        }
+        if !same_pipeline {
+            let pipeline = Pipeline::new(&device, &self.memory, plan)?;
+            if let Some(mut old) = processing.pipeline.replace(pipeline) {
+                // SAFETY: as above, for the old pipeline.
+                unsafe { old.destroy(&device) };
+            }
+        }
+        if let (Some(coding), Some(pipeline)) = (burn_in, processing.pipeline.as_ref()) {
+            let overlay = Overlay::new(
+                &device,
+                pipeline,
+                coding,
+                (READBACKS, processing.max_range),
+                &processing.limits,
+            )?;
+            processing.overlay = Some((overlay, coding));
         }
         Ok(())
     }
@@ -198,22 +235,70 @@ impl Session {
         })
     }
 
-    /// Records `job`'s copy in, the shader and the copy out into `commands`. Fails only where
-    /// the pipeline [`Session::prepare_processed`] found is gone, recording nothing.
+    /// Records `job`'s copy in, the shader, the composite of `staged` if any, and the copy
+    /// out into `commands`. Fails only where the pipeline [`Session::prepare_processed`] found
+    /// is gone, recording nothing.
     pub(super) fn record_processed(
         &self,
         commands: vk::CommandBuffer,
         job: &Processed,
+        staged: Option<&Staged>,
     ) -> Result<(), DecodeError> {
-        let pipeline = self
+        let processing = self
             .processing
             .as_ref()
-            .and_then(|p| p.pipeline.as_ref())
+            .ok_or(DecodeError::Internal("no processing"))?;
+        let pipeline = processing
+            .pipeline
+            .as_ref()
             .ok_or(DecodeError::Internal("no pipeline"))?;
+        let burn = processing.overlay.as_ref().map(|(o, _)| o).zip(staged);
+        if let Some((overlay, staged)) = burn {
+            overlay.record_upload(&self.device, commands, staged);
+        }
         pipeline.record_from_picture(&self.device, commands, &job.source);
-        pipeline.record_run(&self.device, commands, job.timestamps);
+        pipeline.record_run(&self.device, commands, job.timestamps, burn);
         pipeline.record_download(&self.device, commands, job.target);
         Ok(())
+    }
+
+    /// Packs and stages the bitmaps `overlays` gives for the next picture put out, into
+    /// staging buffer `slot`, where bitmaps are burned in; makes room for them first, after
+    /// waiting for the GPU, if need be. No submission may be reading that staging buffer.
+    pub(super) fn prepare_burn(
+        &mut self,
+        slot: usize,
+        overlays: Option<&mut dyn Overlays>,
+    ) -> Result<Option<Staged>, DecodeError> {
+        let Some(processing) = self.processing.as_mut() else {
+            return Ok(None);
+        };
+        let index = processing.shown;
+        processing.shown += 1;
+        let (Some(overlays), Some((overlay, _))) = (overlays, processing.overlay.as_mut()) else {
+            return Ok(None);
+        };
+        let bitmaps = overlays.bitmaps(index, overlay.size())?;
+        let Some(packed) = overlay.pack(&bitmaps)? else {
+            return Ok(None);
+        };
+        if overlay.needs_room(&packed) {
+            self.wait_for(self.submitted)?;
+        }
+        let (device, memory) = (&self.device, &self.memory);
+        let overlay = self
+            .processing
+            .as_mut()
+            .and_then(|p| p.overlay.as_mut())
+            .map(|(o, _)| o)
+            .ok_or(DecodeError::Internal("no composite"))?;
+        if overlay.needs_room(&packed) {
+            // SAFETY: everything submitted finished (waited for above).
+            unsafe { overlay.make_room(device, memory, &packed)? };
+        }
+        // SAFETY: the caller promises no submission reads staging buffer `slot`.
+        let staged = unsafe { overlay.stage(device, memory, slot, &packed, &bitmaps)? };
+        Ok(Some(staged))
     }
 
     /// Adds the shader's time for a picture, from its two timestamps at `first`, once its copy

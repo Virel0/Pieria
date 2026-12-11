@@ -32,6 +32,7 @@ use self::profile::Profile;
 use super::Vulkan;
 use crate::decode::{DecodeError, Format, Frame, Stats, Step};
 use crate::picture::Process;
+use crate::picture::burn::Overlays;
 
 /// Where decoded pictures go: called with each in output order.
 pub(crate) type Sink<'a> = dyn FnMut(&Frame<'_>) -> std::io::Result<()> + 'a;
@@ -174,6 +175,8 @@ pub(crate) struct Decoder<'v, F: FrontEnd> {
     broken: bool,
     /// What the picture shader does to pictures on their way out, if anything.
     process: Option<Process>,
+    /// Where the bitmaps burned into each picture come from.
+    overlays: Option<Box<dyn Overlays + 'v>>,
     _instance: PhantomData<&'v Vulkan>,
 }
 
@@ -190,6 +193,7 @@ impl<'v, F: FrontEnd> Decoder<'v, F> {
             setup: Duration::ZERO,
             broken: false,
             process: None,
+            overlays: None,
             _instance: PhantomData,
         }
     }
@@ -243,6 +247,12 @@ impl<'v, F: FrontEnd> Decoder<'v, F> {
         }
         self.process = process;
         Ok(())
+    }
+
+    /// Has `overlays` give the bitmaps burned into each picture put out, where the processing
+    /// asks for burning in ([`Process::burn_in`]); `None` gives none.
+    pub(crate) fn set_overlays(&mut self, overlays: Option<Box<dyn Overlays + 'v>>) {
+        self.overlays = overlays;
     }
 
     /// The GPU time spent in the picture shader so far, where the copy queue writes
@@ -316,7 +326,8 @@ impl<'v, F: FrontEnd> Decoder<'v, F> {
                 }
                 Step::Output { slot, order } => {
                     if let Some(session) = self.session.as_mut() {
-                        session.output(slot, order, sink)?;
+                        let overlays = self.overlays.as_deref_mut();
+                        session.output(slot, order, sink, overlays.map(|o| o as _))?;
                     }
                 }
             }
@@ -344,6 +355,13 @@ impl Session {
                 .map_or(0.0, |d| d.properties.limits.timestamp_period);
             (bits, period)
         });
+        let max_range = vulkan
+            .devices
+            .iter()
+            .find(|d| d.handle == candidate.handle)
+            .map_or(0, |d| {
+                u64::from(d.properties.limits.max_storage_buffer_range)
+            });
         let (device, queues) = create_device(vulkan, &candidate)?;
         let video = ash::khr::video_queue::Device::new(&vulkan.instance, &device);
         let decode = ash::khr::video_decode_queue::Device::new(&vulkan.instance, &device);
@@ -380,7 +398,7 @@ impl Session {
             started: false,
             status: None,
             unchecked: VecDeque::new(),
-            processing: process.map(|p| process::Processing::new(p, vulkan.limits)),
+            processing: process.map(|p| process::Processing::new(p, vulkan.limits, max_range)),
         };
         session.create_session(&candidate.std_header)?;
         session.create_pictures()?;

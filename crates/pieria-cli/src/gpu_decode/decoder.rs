@@ -1,5 +1,7 @@
 //! A decoder of any codec through any interface: Vulkan Video, VA-API or NVDEC.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use pieria_core::Limits;
@@ -8,8 +10,14 @@ use pieria_gpu::picture::Process;
 use pieria_gpu::{Av1Decoder, H264Decoder, HevcDecoder};
 use pieria_nvenc::nvdec::Av1Decoder as NvdecAv1Decoder;
 
+use pieria_gpu::picture::burn::Overlays;
+
+use pieria_subs::styles::YcbcrMatrix;
+
+use super::burn::{Burner, Script, Stamps, Timing, coding};
 use super::run::{Backend, Stopped};
 use super::{Sink, failure, nvdec, process, vaapi};
+use crate::Failure;
 
 /// A decoder of any codec, each a few kilobytes of state.
 pub(crate) enum Decoder<'a> {
@@ -58,7 +66,7 @@ impl Backend for Decoder<'_> {
     }
 }
 
-impl Decoder<'_> {
+impl<'a> Decoder<'a> {
     /// The interface it decodes through, as the summary names it.
     pub(crate) fn api(&self) -> &'static str {
         match self {
@@ -90,6 +98,22 @@ impl Decoder<'_> {
             )),
         }
     }
+    /// Has Vulkan Video's decoders burn `overlays`' bitmaps into each picture; the others
+    /// refuse.
+    fn set_overlays(&mut self, overlays: Box<dyn Overlays + 'a>) -> Result<(), DecodeError> {
+        match self {
+            Self::H264(d) => d.set_overlays(Some(overlays)),
+            Self::H265(d) => d.set_overlays(Some(overlays)),
+            Self::Av1(d) => d.set_overlays(Some(overlays)),
+            Self::VaH264(_) | Self::VaH265(_) | Self::Nvdec(_) => {
+                return Err(DecodeError::Unsupported(
+                    "only Vulkan Video's decoders burn subtitles in".to_owned(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// The GPU's time in the picture shader so far, where pictures are processed.
     pub(crate) fn shader_time(&self) -> Option<Duration> {
         match self {
@@ -108,6 +132,12 @@ pub(crate) struct Following<'d, 'g> {
     wanted: &'d process::Wanted,
     codec: Codec,
     stream: process::Stream,
+    /// The subtitles to burn in, until the decoder has them.
+    script: Option<&'d Script>,
+    /// What their script's `YCbCr Matrix` says, for every processing given.
+    ycbcr: Option<YcbcrMatrix>,
+    /// IVF's timestamps, for an AV1 stream in IVF.
+    stamps: Option<Rc<RefCell<Stamps>>>,
 }
 
 impl<'d, 'g> Following<'d, 'g> {
@@ -115,12 +145,36 @@ impl<'d, 'g> Following<'d, 'g> {
         decoder: &'d mut Decoder<'g>,
         wanted: &'d process::Wanted,
         codec: Codec,
+        script: Option<&'d Script>,
+        stamps: Option<Rc<RefCell<Stamps>>>,
     ) -> Self {
         Self {
             decoder,
             wanted,
             codec,
             stream: process::Stream::default(),
+            script,
+            ycbcr: script.map(|s| s.ycbcr),
+            stamps,
+        }
+    }
+}
+
+impl Following<'_, '_> {
+    /// Where the pictures' times come from: the stream's frame rate, else IVF's timestamps;
+    /// refused with exit status 4 where there's neither.
+    fn timing(&self) -> Result<Timing, Failure> {
+        if let Some(frame) = self.stream.frame.filter(|&(n, d)| n > 0 && d > 0) {
+            return Ok(Timing::Rate(frame));
+        }
+        match &self.stamps {
+            Some(stamps) if stamps.borrow().tick.0 > 0 && stamps.borrow().tick.1 > 0 => {
+                Ok(Timing::Stamps(stamps.clone()))
+            }
+            _ => Err(Failure::new(
+                4,
+                "--subtitles needs a stream whose headers give its frame rate, or IVF's timestamps",
+            )),
         }
     }
 }
@@ -129,8 +183,17 @@ impl Backend for Following<'_, '_> {
     fn push(&mut self, unit: &[u8], sink: &mut Sink<'_>) -> Result<(), Stopped> {
         if self.wanted.any() {
             self.stream.see(self.codec, unit, &Limits::default());
-            if let Some(p) = self.stream.process(self.wanted)? {
+            if let Some(mut p) = self.stream.process(self.wanted)? {
+                if let (Some(ycbcr), Some(own)) = (self.ycbcr, p.burn_in) {
+                    p.burn_in = Some(coding(ycbcr, own));
+                }
                 self.decoder.set_process(p).map_err(failure)?;
+                if let Some(script) = self.script.take() {
+                    let burner = Burner::new(script.clone(), self.timing()?);
+                    self.decoder
+                        .set_overlays(Box::new(burner))
+                        .map_err(failure)?;
+                }
             }
         }
         self.decoder.push(unit, sink)

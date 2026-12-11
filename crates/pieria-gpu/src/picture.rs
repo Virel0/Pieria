@@ -10,6 +10,7 @@ use pieria_core::Limits;
 
 use crate::decode::DecodeError;
 
+pub mod burn;
 mod colour;
 
 pub use colour::{ASSUMED_PEAK, Colour, Light, Matrix, SDR_WHITE, Transfer};
@@ -136,6 +137,10 @@ pub struct Process {
     pub output_siting: Siting,
     /// Whether the output's samples use the full range.
     pub output_full_range: bool,
+    /// Burns bitmaps into each picture after the shader, their colours turned into Y'CbCr as
+    /// this says (at the output's depth); `None` burns nothing in. The decoder's
+    /// [`burn::Overlays`] give the bitmaps.
+    pub burn_in: Option<burn::Coding>,
 }
 
 impl Process {

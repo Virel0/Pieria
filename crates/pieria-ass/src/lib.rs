@@ -112,6 +112,21 @@ impl Renderer {
         height: u32,
         limits: &Limits,
     ) -> Result<Self, Error> {
+        let attached = attached.into_iter().map(Arc::new).collect();
+        let fallback = fallback.map(Arc::new);
+        Self::with_shared_fonts(subtitles, attached, fallback, width, height, limits)
+    }
+
+    /// As [`Renderer::new`], with the font files shared rather than taken, so renderers for
+    /// several frame sizes, or several scripts, hold one copy of each.
+    pub fn with_shared_fonts(
+        subtitles: &Subtitles,
+        attached: Vec<Arc<Vec<u8>>>,
+        fallback: Option<Arc<Vec<u8>>>,
+        width: u32,
+        height: u32,
+        limits: &Limits,
+    ) -> Result<Self, Error> {
         if width == 0 || height == 0 {
             return Err(Error::Invalid {
                 at: 0,
@@ -150,7 +165,7 @@ impl Renderer {
             latest_end,
             styles,
             info,
-            fonts: fonts::Fonts::new(attached, fallback),
+            fonts: fonts::Fonts::shared(attached, fallback),
             frame: (width, height),
             limits: *limits,
             scalers: outline::Scalers::default(),

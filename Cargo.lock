@@ -307,6 +307,7 @@ dependencies = [
  "pieria-aac",
  "pieria-ac3",
  "pieria-alac",
+ "pieria-ass",
  "pieria-audio",
  "pieria-avi",
  "pieria-compress",
@@ -390,10 +391,13 @@ name = "pieria-gpu"
 version = "0.0.0"
 dependencies = [
  "ash",
+ "pieria-ass",
  "pieria-bits",
  "pieria-core",
  "pieria-headers",
+ "pieria-inflate",
  "pieria-quality",
+ "pieria-subs",
  "serde",
 ]
 

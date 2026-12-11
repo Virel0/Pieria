@@ -26,3 +26,10 @@ for in_bits in 8 10; do
         "$SPIRV_VAL" --target-env vulkan1.3 "$out"
     done
 done
+
+for out_bits in 8 10; do
+    out=composite-$out_bits.spv
+    "$GLSLANG" -V --target-env vulkan1.3 -g0 -O --quiet -DOUT_BITS=$out_bits -o "$out" \
+        composite.comp
+    "$SPIRV_VAL" --target-env vulkan1.3 "$out"
+done

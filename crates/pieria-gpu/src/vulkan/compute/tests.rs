@@ -91,7 +91,7 @@ fn against_the_cpu(gpu: &Gpu, settings: &Settings) -> ([u16; 3], usize) {
 #[ignore = "needs a GPU whose Vulkan driver runs compute shaders"]
 fn converts_depth_and_range_as_the_cpu_does() {
     crate::vulkan::on_gpu_thread(|| {
-        let gpu = Gpu::open(&Limits::default()).unwrap();
+        let gpu = crate::vulkan::shared_gpu();
         let cases = [
             ([1, 1], 8, false, 10, false),
             ([3, 5], 10, false, 8, false),
@@ -106,7 +106,7 @@ fn converts_depth_and_range_as_the_cpu_does() {
                 filter: Filter::Bicubic,
                 colour: Colour::Keep,
             };
-            let (worst, devices) = against_the_cpu(&gpu, &settings);
+            let (worst, devices) = against_the_cpu(gpu, &settings);
             assert!(devices > 0, "no device runs the shader");
             assert!(worst.iter().all(|&d| d <= 1), "{settings:?}: {worst:?}");
         }
@@ -117,7 +117,7 @@ fn converts_depth_and_range_as_the_cpu_does() {
             filter: Filter::Bilinear,
             colour: Colour::Keep,
         };
-        assert_eq!(against_the_cpu(&gpu, &copy).0, [0, 0, 0], "a copy");
+        assert_eq!(against_the_cpu(gpu, &copy).0, [0, 0, 0], "a copy");
     });
 }
 
@@ -128,7 +128,7 @@ fn converts_depth_and_range_as_the_cpu_does() {
 #[ignore = "needs a GPU whose Vulkan driver runs compute shaders"]
 fn scales_as_the_cpu_does() {
     crate::vulkan::on_gpu_thread(|| {
-        let gpu = Gpu::open(&Limits::default()).unwrap();
+        let gpu = crate::vulkan::shared_gpu();
         let cases = [
             (
                 [1920, 1080],
@@ -207,7 +207,7 @@ fn scales_as_the_cpu_does() {
                 filter,
                 colour: Colour::Keep,
             };
-            let (worst, devices) = against_the_cpu(&gpu, &settings);
+            let (worst, devices) = against_the_cpu(gpu, &settings);
             assert!(devices > 0, "no device runs the shader");
             assert!(worst.iter().all(|&d| d <= 1), "{settings:?}: {worst:?}");
         }
@@ -225,7 +225,7 @@ fn scales_as_the_cpu_does() {
 #[ignore = "needs a GPU whose Vulkan driver runs compute shaders"]
 fn converts_colours_as_the_cpu_does() {
     crate::vulkan::on_gpu_thread(|| {
-        let gpu = Gpu::open(&Limits::default()).unwrap();
+        let gpu = crate::vulkan::shared_gpu();
         let hdr10 = Light {
             mastering_peak: Some(4000.0),
             mastering_black: Some(0.005),
@@ -288,7 +288,7 @@ fn converts_colours_as_the_cpu_does() {
                 filter: Filter::Bicubic,
                 colour,
             };
-            let seen = compare(&gpu, &settings);
+            let seen = compare(gpu, &settings);
             assert!(seen.devices > 0, "no device runs the shader");
             let worst = seen.worst;
             if let Colour::ToneMap { .. } = colour {
@@ -307,7 +307,7 @@ fn converts_colours_as_the_cpu_does() {
 fn refuses_a_picture_of_another_size() {
     crate::vulkan::on_gpu_thread(|| {
         let limits = Limits::default();
-        let gpu = Gpu::open(&limits).unwrap();
+        let gpu = crate::vulkan::shared_gpu();
         let same = layout([16, 16], 8, false);
         let settings = Settings {
             input: same,
@@ -337,7 +337,7 @@ fn refuses_a_picture_of_another_size() {
 fn times_the_shader() {
     crate::vulkan::on_gpu_thread(|| {
         let limits = Limits::default();
-        let gpu = Gpu::open(&limits).unwrap();
+        let gpu = crate::vulkan::shared_gpu();
         let pq = Colour::ToneMap {
             transfer: Transfer::Pq,
             light: Light::default(),

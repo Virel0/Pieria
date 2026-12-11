@@ -117,26 +117,8 @@ pub struct Info {
 /// 384×288; with one, the other follows at 4:3, except that 1280 wide goes with 1024 high, as
 /// renderers have long read them. A wrap style outside 0 to 3 is 0.
 pub fn info(script: &Script) -> Info {
-    let mut values: [Option<&str>; 4] = [None; 4];
     let keys = ["playresx", "playresy", "wrapstyle", "scaledborderandshadow"];
-    let mut in_info = false;
-    for line in &script.header {
-        let line = line.trim();
-        if line.starts_with('[') {
-            in_info = line.eq_ignore_ascii_case("[Script Info]");
-            continue;
-        }
-        let Some((key, value)) = line.split_once(':').filter(|_| in_info) else {
-            continue;
-        };
-        let key = key.trim().to_ascii_lowercase();
-        if let Some(i) = keys.iter().position(|k| *k == key)
-            && let Some(slot) = values.get_mut(i)
-        {
-            *slot = Some(value.trim());
-        }
-    }
-    let [x, y, wrap, scaled] = values;
+    let [x, y, wrap, scaled] = info_values(script, keys);
     let size = |v: Option<&str>| {
         v.and_then(|v| leading_number(v).parse::<u32>().ok())
             .filter(|&v| v > 0)
@@ -159,6 +141,84 @@ pub fn info(script: &Script) -> Info {
         play_res_y: play_res_y.max(1),
         wrap_style,
         scaled_border_and_shadow,
+    }
+}
+
+/// The values of `keys` (lower case) in `script`'s `[Script Info]` section, the last of each
+/// where one is given twice; keys are matched without case.
+fn info_values<'a, const N: usize>(script: &'a Script, keys: [&str; N]) -> [Option<&'a str>; N] {
+    let mut values = [None; N];
+    let mut in_info = false;
+    for line in &script.header {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_info = line.eq_ignore_ascii_case("[Script Info]");
+            continue;
+        }
+        let Some((key, value)) = line.split_once(':').filter(|_| in_info) else {
+            continue;
+        };
+        let key = key.trim().to_ascii_lowercase();
+        if let Some(i) = keys.iter().position(|k| *k == key)
+            && let Some(slot) = values.get_mut(i)
+        {
+            *slot = Some(value.trim());
+        }
+    }
+    values
+}
+
+/// The Y'CbCr matrix a script's colours are meant to be coded with, as its `YCbCr Matrix`
+/// setting names it (`TV.601`, `PC.709` and the like: a matrix, and TV for the narrow range or
+/// PC for the full one), so that they match the video's colours where it was made. Renderers
+/// made for VSFilter's scripts code colours with BT.601's narrow range where the setting is
+/// missing; libass, through ffmpeg, does so too for values it doesn't know
+/// (`docs/observations/subtitle-burn-in.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum YcbcrMatrix {
+    /// `None`: the video's own matrix and range.
+    Video,
+    /// BT.601's (`TV.601`, `PC.601`), and where the setting is missing or unknown.
+    Bt601 {
+        /// Whether the full range (`PC`) rather than the narrow one (`TV`).
+        full_range: bool,
+    },
+    /// BT.709's (`TV.709`, `PC.709`).
+    Bt709 {
+        /// Whether the full range.
+        full_range: bool,
+    },
+    /// The FCC's of 47 CFR 73.682 (`TV.FCC`, `PC.FCC`): KR 0.30, KB 0.11.
+    Fcc {
+        /// Whether the full range.
+        full_range: bool,
+    },
+    /// SMPTE 240M's (`TV.240M`, `PC.240M`): KR 0.212, KB 0.087.
+    Smpte240m {
+        /// Whether the full range.
+        full_range: bool,
+    },
+}
+
+/// The `YCbCr Matrix` setting of `script` ([`YcbcrMatrix`]).
+pub fn ycbcr_matrix(script: &Script) -> YcbcrMatrix {
+    let [value] = info_values(script, ["ycbcr matrix"]);
+    let value = value.unwrap_or_default().to_ascii_lowercase();
+    if value == "none" {
+        return YcbcrMatrix::Video;
+    }
+    let (range, matrix) = value.split_once('.').unwrap_or_default();
+    let full_range = match range {
+        "tv" => false,
+        "pc" => true,
+        _ => return YcbcrMatrix::Bt601 { full_range: false },
+    };
+    match matrix {
+        "601" => YcbcrMatrix::Bt601 { full_range },
+        "709" => YcbcrMatrix::Bt709 { full_range },
+        "fcc" => YcbcrMatrix::Fcc { full_range },
+        "240m" => YcbcrMatrix::Smpte240m { full_range },
+        _ => YcbcrMatrix::Bt601 { full_range: false },
     }
 }
 

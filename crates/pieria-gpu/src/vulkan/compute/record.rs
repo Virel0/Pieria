@@ -4,6 +4,7 @@
 
 use ash::vk;
 
+use super::burn::{Overlay, Staged};
 use super::{Pipeline, Plane, barrier, chroma_offset};
 use crate::picture::Layout;
 
@@ -226,12 +227,14 @@ impl Pipeline {
     }
 
     /// Records running the shader on the input planes, copied in, into the output planes,
-    /// with timestamps around it if `timestamps` names a pool.
+    /// then the composite on them if `burn` gives one (its copies recorded before), with
+    /// timestamps around both if `timestamps` names a pool.
     pub(crate) fn record_run(
         &self,
         device: &ash::Device,
         commands: vk::CommandBuffer,
         timestamps: Option<Timestamps>,
+        burn: Option<(&Overlay, &Staged)>,
     ) {
         let mut before: Vec<_> = self
             .inputs()
@@ -301,6 +304,9 @@ impl Pipeline {
                 &self.plan.push,
             );
             device.cmd_dispatch(commands, x, y, 1);
+            if let Some((overlay, staged)) = burn {
+                overlay.record_dispatch(device, commands, staged, self.outputs());
+            }
             if let Some(t) = timestamps {
                 device.cmd_write_timestamp2(commands, Stage::ALL_COMMANDS, t.pool, t.first + 1);
             }
