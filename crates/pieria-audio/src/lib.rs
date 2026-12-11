@@ -224,6 +224,7 @@ impl Chosen {
             }
             Container::MpegTs => ts::decode(source, id, codec, limits, each),
             Container::Ogg => ogg::decode(source, report, stream.index, limits, threads, each),
+            Container::Avi => Err(unsupported("decoding audio from an AVI file")),
         }
     }
 }

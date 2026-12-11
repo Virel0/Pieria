@@ -306,10 +306,11 @@ fn tone_maps_pq_white_black_and_grey() {
         "the assumed master's white is SDR white"
     );
     assert_eq!(grey(4000.0), [235, 128, 128], "past it clips");
-    // 5 cd/m2 lies below the knee, so stays 5 cd/m2: 0.05 ^ (1 / 2.4) of SDR's range.
+    // 5 cd/m2 lies below the knee (about 88 cd/m2 here), so stays 5 cd/m2: (5 / 203) ^ (1 / 2.4)
+    // of SDR's range.
     assert_eq!(
         grey(5.0)[0],
-        (0.05f64.powf(1.0 / 2.4) * 219.0 + 16.0).round() as u16
+        ((5.0 / SDR_WHITE).powf(1.0 / 2.4) * 219.0 + 16.0).round() as u16
     );
     let mid = grey(203.0)[0];
     assert!(
@@ -380,19 +381,22 @@ fn brings_colours_past_bt709_into_its_gamut() {
 
 #[test]
 fn a_mastering_black_past_sdr_white_doesnt_put_out_black() {
-    // An SEI message's mastering display of 200 to 1,000 cd/m2.
+    // An SEI message's mastering display of 200 to 1,000 cd/m2, and blacks at and past SDR
+    // white.
     let hdr = layout([4, 4], 10, false);
     let sdr = layout([4, 4], 8, false);
-    let light = Light {
-        mastering_peak: Some(1000.0),
-        mastering_black: Some(200.0),
-        max_cll: None,
-    };
-    let s = Settings {
-        colour: tone_map(Transfer::Pq, light),
-        ..settings(hdr, sdr)
-    };
-    let code = (super::colour::pq_inverse(0.1) * 876.0 + 64.0).round() as u16;
-    let white = colour_of(&sdr, &run(&s, &flat(&hdr, [code, 512, 512])));
-    assert_eq!(white, [235, 128, 128]);
+    for black in [200.0, SDR_WHITE, 250.0] {
+        let light = Light {
+            mastering_peak: Some(1000.0),
+            mastering_black: Some(black),
+            max_cll: None,
+        };
+        let s = Settings {
+            colour: tone_map(Transfer::Pq, light),
+            ..settings(hdr, sdr)
+        };
+        let code = (super::colour::pq_inverse(0.1) * 876.0 + 64.0).round() as u16;
+        let white = colour_of(&sdr, &run(&s, &flat(&hdr, [code, 512, 512])));
+        assert_eq!(white, [235, 128, 128], "black {black}");
+    }
 }

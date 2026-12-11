@@ -316,7 +316,7 @@ impl Channel {
 }
 
 /// Reads one band's lines with spectral book `book` (1 to 11).
-fn read_band(bits: &mut Bits<'_>, book: u8, lines: &mut [i32]) -> Result<(), Error> {
+pub(crate) fn read_band(bits: &mut Bits<'_>, book: u8, lines: &mut [i32]) -> Result<(), Error> {
     let (huffman, _) = books()
         .spectral
         .get(usize::from(book) - 1)

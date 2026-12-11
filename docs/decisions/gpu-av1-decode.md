@@ -68,6 +68,8 @@ as decoded keeps one behaviour on every device, and the counts say where grain w
 can be added on the CPU (7.18.3) or kept as parameters for an encoder. NVIDIA's driver fails some
 frames of streams with eight or more tiles and puts a reference out in their place, and the
 result status query is the one sign of it; stopping lets a host decode the stream another way
-instead of showing wrong pictures.
+instead of showing wrong pictures. On NVIDIA that way is NVDEC (nvdec.md): `pieria gpu-decode`
+decodes the stream again from its start through NVDEC and passes over the frames already
+written (owner, 2026-12-10: Vulkan Video first, NVDEC as the fallback).
 
 Date: 2026-12-09

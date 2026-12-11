@@ -19,7 +19,7 @@
 
 use std::sync::Arc;
 
-use pieria_headers::hevc::{Pps, Sps, Vps};
+use pieria_headers::hevc::{Pps, RefLists, SliceHeader, Sps, Vps};
 
 use super::{Format, Step};
 
@@ -103,6 +103,19 @@ pub struct Job {
     pub bitstream: Vec<u8>,
     /// Where each segment's start code is in [`Job::bitstream`], in increasing order.
     pub slice_offsets: Vec<u32>,
+    /// Each segment's header and reference lists, in the order of [`Job::slice_offsets`]:
+    /// Vulkan reads the headers itself, VA-API takes them as values.
+    pub slices: Vec<Slice>,
+}
+
+/// One slice segment of a picture, as a decoder that doesn't read slice headers itself takes
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Slice {
+    /// Its header; a dependent segment's holds its slice's fields, as 7.4.7 infers them.
+    pub header: SliceHeader,
+    /// Its reference lists, with slots for the pictures.
+    pub lists: RefLists,
 }
 
 /// What a GPU decoder must do next with an H.265 stream; it is never told to conceal.

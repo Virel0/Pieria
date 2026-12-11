@@ -16,7 +16,7 @@
 
 use std::sync::Arc;
 
-use pieria_headers::h264::{Pps, Sps};
+use pieria_headers::h264::{Pps, RefLists, SliceHeader, Sps};
 
 mod assembly;
 pub mod av1;
@@ -145,6 +145,44 @@ pub struct Job {
     pub bitstream: Vec<u8>,
     /// Where each slice's start code is in [`Job::bitstream`], in increasing order.
     pub slice_offsets: Vec<u32>,
+    /// Each slice's header and reference lists, in the order of [`Job::slice_offsets`]: Vulkan
+    /// reads the headers itself, VA-API takes them as values.
+    pub slices: Vec<Slice>,
+}
+
+/// One slice of a picture, as a decoder that doesn't read slice headers itself takes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Slice {
+    /// Its header.
+    pub header: SliceHeader,
+    /// Its reference lists, with slots for the pictures; empty where the decoded picture buffer
+    /// couldn't build them, which counts as missing references.
+    pub lists: RefLists,
+}
+
+impl Slice {
+    /// The bytes it holds: itself, and its lists, list modifications, weights and marking
+    /// operations, which a picture's slices are kept within the largest allocation by.
+    pub fn footprint(&self) -> u64 {
+        use std::mem::size_of_val;
+        let h = &self.header;
+        let marking = match &h.dec_ref_pic_marking {
+            Some(pieria_headers::h264::RefPicMarking::Adaptive(ops)) => size_of_val(&ops[..]),
+            _ => 0,
+        };
+        let weights = h
+            .pred_weight_table
+            .as_ref()
+            .map_or(0, |t| size_of_val(&t.l0[..]) + size_of_val(&t.l1[..]));
+        let bytes = size_of::<Self>()
+            + size_of_val(&h.modifications_l0[..])
+            + size_of_val(&h.modifications_l1[..])
+            + weights
+            + marking
+            + size_of_val(&self.lists.l0[..])
+            + size_of_val(&self.lists.l1[..]);
+        bytes as u64
+    }
 }
 
 /// What a GPU decoder must do next, with `J` the codec's picture to decode: [`Job`] for H.264,

@@ -125,7 +125,7 @@ fn names_h273s_code_points() {
 #[test]
 fn ignores_a_black_or_maxcll_no_hdr_display_has() {
     // An SEI message's 200 to 1,000 cd/m2 (2,000,000 and 10,000,000 in its units): a black
-    // past ST 2086's range, and past SDR white, is taken as 0.
+    // past ST 2086's range is taken as 0, as is one at or past SDR white.
     let bright_black = Light {
         mastering_peak: Some(1000.0),
         mastering_black: Some(200.0),
@@ -140,6 +140,17 @@ fn ignores_a_black_or_maxcll_no_hdr_display_has() {
         ..bright_black
     };
     assert_eq!(six.range(SDR_WHITE)[0], 0.0, "past 5 cd/m2");
+    for black in [SDR_WHITE, 250.0] {
+        let past = Light {
+            mastering_black: Some(black),
+            ..bright_black
+        };
+        assert_eq!(
+            past.range(SDR_WHITE)[0],
+            0.0,
+            "at or past SDR white: {black}"
+        );
+    }
     let five = Light {
         mastering_black: Some(5.0),
         ..bright_black
@@ -152,6 +163,17 @@ fn ignores_a_black_or_maxcll_no_hdr_display_has() {
         ..bright_black
     };
     assert_eq!(dim.range(SDR_WHITE)[1], 1000.0);
+    // 150 cd/m2 is below the default SDR white of 203; 203 itself is taken.
+    let below = Light {
+        max_cll: Some(150.0),
+        ..bright_black
+    };
+    assert_eq!(below.range(SDR_WHITE)[1], 1000.0);
+    let at = Light {
+        max_cll: Some(SDR_WHITE),
+        ..bright_black
+    };
+    assert_eq!(at.range(SDR_WHITE)[1], SDR_WHITE);
     let alone = Light {
         max_cll: Some(50.0),
         ..Light::default()

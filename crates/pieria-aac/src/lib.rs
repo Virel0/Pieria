@@ -28,11 +28,15 @@
 //! - `docs/observations/aac-program-config.md`: program configurations, and the speakers ffmpeg
 //!   gives their channels.
 //! - `docs/observations/aac-coupling.md`: coupling channel elements.
+//!
+//! The [`encoder`] writes AAC LC with the same tables and syntax, run backwards
+//! (`docs/decisions/aac-encoder.md`).
 
 #![deny(unsafe_code)]
 
 mod bits;
 mod decoder;
+pub mod encoder;
 mod huffman;
 mod ics;
 mod program;

@@ -31,7 +31,8 @@ pub enum Tag {
 
 /// An audio file's samples: each one's size, all lasting `frame_length` ticks of the track's
 /// time scale but the last, which lasts `last_length`, the first `priming` ticks of them an
-/// encoder's priming, which the file's edit list skips.
+/// encoder's priming, which the file's edit list skips; and the roll group they all belong to,
+/// if any.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Samples<'a> {
     /// Each sample's size in bytes, in order.
@@ -42,6 +43,11 @@ pub struct Samples<'a> {
     pub last_length: u32,
     /// Ticks at the start that aren't the audio: an encoder's priming, 0 for none.
     pub priming: u32,
+    /// A roll group every sample belongs to: how many samples away the one a decoder must start
+    /// from to decode it lies, -1 for the one before, as ffmpeg writes it for AAC, whose frames
+    /// overlap. AudioToolbox applies an AAC track's edit list only where it has one
+    /// (`docs/observations/m4a-gapless.md`). `None` writes no group.
+    pub roll: Option<i16>,
 }
 
 impl Samples<'_> {
@@ -156,6 +162,30 @@ fn tables(w: &mut Writer, samples: &Samples<'_>, data_at: u64) -> Result<(), Err
                 w.u32(at as u32);
             }
         }
+        Ok(())
+    })?;
+    match samples.roll {
+        Some(roll) => roll_group(w, roll, n as u32),
+        None => Ok(()),
+    }
+}
+
+/// The roll group of `count` samples, as ffmpeg writes it after the chunk offsets: a group
+/// description (`sgpd`, version 1) of type `roll` with entries of 2 bytes, one entry holding
+/// `roll`, then the samples' groups (`sbgp`): one run of all of them in group 1.
+fn roll_group(w: &mut Writer, roll: i16, count: u32) -> Result<(), Error> {
+    w.full(b"sgpd", 1, 0, |w| {
+        w.bytes(b"roll");
+        w.u32(2);
+        w.u32(1);
+        w.u16(roll as u16);
+        Ok(())
+    })?;
+    w.full(b"sbgp", 0, 0, |w| {
+        w.bytes(b"roll");
+        w.u32(1);
+        w.u32(count);
+        w.u32(1);
         Ok(())
     })
 }

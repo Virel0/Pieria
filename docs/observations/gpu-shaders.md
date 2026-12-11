@@ -53,7 +53,7 @@ with luma filtered to chroma's bandwidth. Tone mapping differs most: ffmpeg's ow
 filter has no BT.2390 curve, so libplacebo's (through ffmpeg) is the nearest, and it does more
 than BT.2390 describes (its own handling of HDR reference white, black point and gamut). With
 an SDR white of 203 cd/m2 Pieria's pictures are brighter on average (mean luma code 140 against
-120); with 100, much brighter (178). The HLG clip, made with SDR white near HLG's peak, comes
+120); with 100, much brighter (178). That is why 203 cd/m2 became the default. The HLG clip, made with SDR white near HLG's peak, comes
 out near white in Pieria and in mid-grey in libplacebo.
 
 ## Speed

@@ -26,6 +26,11 @@ afterwards. Threads are used in two ways:
   for every thread count. A worker holds its streams' state, so one that stops unexpectedly
   ends the job with `Error::Thread` instead of being stood in for. A track of one stream only
   has its reading pipelined: its packets depend on the ones before.
+- **Row-parallel decoding,** where a picture's parts decode apart: MPEG-2 video's slices each
+  reset every predictor and stay within one macroblock row (H.262 6.1.2), and a picture reads only
+  its reference frames, so worker threads decode a picture's rows, each into a buffer of its own,
+  at most two for each worker in hand at once, and the calling thread copies them into the frame,
+  conceals what no slice decoded and puts the frames out in order (`mpeg2-decoder.md`).
 - **Frame-parallel encoding,** where a codec's frames are made from their own samples: the AC-3
   and E-AC-3 encoder gathers eight frames' samples for each thread, each worker makes an equal
   run of them, and the calling thread hands the frames out in order (`ac3-encoder.md`).

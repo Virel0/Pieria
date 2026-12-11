@@ -49,6 +49,9 @@ pub struct Decode {
     /// Every frame the reference slots hold before this one, once each, with its picture
     /// buffer slot.
     pub stored: Vec<(u8, RefFrame)>,
+    /// The picture buffer slot of the frame each reference slot holds before this one, as
+    /// [`Stream::pictures`] gives them; none where a slot holds nothing.
+    pub pictures: [Option<u8>; NUM_REF_FRAMES],
 }
 
 /// A frame put out: the current one (`show_frame`) or one decoded before
@@ -447,6 +450,7 @@ impl Stream {
             slot,
             references,
             stored,
+            pictures: self.state.pictures,
         }
     }
 }

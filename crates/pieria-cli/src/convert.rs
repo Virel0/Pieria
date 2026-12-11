@@ -20,7 +20,7 @@ use crate::{Failure, USAGE, failure, open};
 mod compressing;
 mod mixing;
 mod samples;
-mod tags;
+pub(crate) mod tags;
 
 use compressing::Compressing;
 use mixing::Mixing;

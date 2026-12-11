@@ -227,6 +227,16 @@ fn keeps_other_entries_whole_and_tables_without_descriptions_empty() {
 }
 
 #[test]
+fn reads_the_atoms_of_an_mpeg4_systems_entry() {
+    // DVD subtitles in MP4: an `mp4s` entry in a `subp` track, holding only its `esds`.
+    let esds = atom(b"esds", &[0, 0, 0, 0, 3, 1, 2]);
+    let mp4s = atom(b"mp4s", &be(&[&[0; 6], &1u16.to_be_bytes(), &esds]));
+    let e = &descriptions(&stbl(&[mp4s]), 0, FourCc(*b"subp"), &Limits::default()).unwrap()[0];
+    assert_eq!(e.atom(b"esds"), Some(&[0, 0, 0, 0, 3, 1, 2][..]));
+    assert_eq!(e.kind, EntryKind::Other { data: esds });
+}
+
+#[test]
 fn a_cut_or_overlong_description_is_an_error() {
     let cut = stbl(&[atom(b"avc1", &[0; 20])]);
     assert!(matches!(
