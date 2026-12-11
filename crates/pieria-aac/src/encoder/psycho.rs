@@ -25,6 +25,9 @@ const LOW_BARK: f64 = 12.0;
 const LOW_OFFSET: f64 = 18.0;
 /// The offset for a tone, dB, at every Bark.
 const TONE_OFFSET: f64 = 14.0;
+/// Where the threshold in quiet stops rising, kHz: at 21 dB SPL. Risen to 66 dB SPL by 16 kHz,
+/// it left the bands above 12 kHz out of most frames, holes in cymbals and breath.
+const QUIET_HELD_FROM: f64 = 12.0;
 /// The level a full-scale sine is taken to play at, dB SPL, to place the threshold in quiet.
 const FULL_SCALE_SPL: f64 = 96.0;
 /// The lines' energy for a full-scale sine in a long frame: 1, as the transform's lines are
@@ -78,9 +81,10 @@ pub(crate) fn bark(f: f64) -> f64 {
     13.0 * (0.00076 * f).atan() + 3.5 * (f / 7500.0).powi(2).atan()
 }
 
-/// The threshold in quiet in dB SPL (Terhardt's approximation), held at its 16 kHz value above.
+/// The threshold in quiet in dB SPL (Terhardt's approximation), held at its value at
+/// [`QUIET_HELD_FROM`] above.
 fn quiet_db(f: f64) -> f64 {
-    let k = (f.max(20.0) / 1000.0).min(16.0);
+    let k = (f.max(20.0) / 1000.0).min(QUIET_HELD_FROM);
     3.64 * k.powf(-0.8) - 6.5 * (-0.6 * (k - 3.3).powi(2)).exp() + 1e-3 * k.powi(4)
 }
 
@@ -154,7 +158,24 @@ impl BandSet {
     /// them in frequency order.
     pub(crate) fn thresholds(&self, lines: &[f32], energy: &mut [f32], allowed: &mut [f32]) {
         let mut tonal = [0.0f32; MAX_BANDS];
-        for ((&(lo, hi), e), t) in self.ranges.iter().zip(energy.iter_mut()).zip(&mut tonal) {
+        self.measure(lines, energy, allowed, &mut tonal);
+    }
+
+    /// As [`BandSet::thresholds`], and each band's tonality into `tonal`: 0 for noise, 1 for a
+    /// tone, from its lines' spectral flatness.
+    pub(crate) fn measure(
+        &self,
+        lines: &[f32],
+        energy: &mut [f32],
+        allowed: &mut [f32],
+        tonal: &mut [f32],
+    ) {
+        for ((&(lo, hi), e), t) in self
+            .ranges
+            .iter()
+            .zip(energy.iter_mut())
+            .zip(tonal.iter_mut())
+        {
             let (mut sum, mut logs) = (0.0f32, 0.0f32);
             for &v in lines.get(lo..hi).unwrap_or_default() {
                 let p = v * v;

@@ -3,6 +3,7 @@
 //! band where that codes for fewer bits.
 
 use super::mdct::{LINES, SHORT, Transform};
+use super::noise;
 use super::psycho::{BandSet, MAX_BANDS, Model};
 use super::tns::{self, Filter, Shaping};
 use crate::ics::Info;
@@ -22,6 +23,12 @@ pub(crate) struct Band {
     pub(crate) band: u8,
     /// Where it lies in frequency, 0 at the bottom to 1 at the Nyquist frequency.
     pub(crate) place: f32,
+    /// Whether its lines may be sent as a noise band (`noise.rs`): noise-like, high enough, in
+    /// a long window without TNS.
+    pub(crate) noisy: bool,
+    /// The energy of the channel's own lines, which a noise band carries: left's or right's
+    /// where the band is coded as mid and side.
+    pub(crate) own: f32,
 }
 
 impl Band {
@@ -74,19 +81,28 @@ impl Analysed {
                 rest.fill(0.0);
             }
             let (mut energy, mut allowed) = ([0.0f32; MAX_BANDS], [0.0f32; MAX_BANDS]);
-            model.long.thresholds(&lines, &mut energy, &mut allowed);
+            let mut tonal = [0.0f32; MAX_BANDS];
+            model
+                .long
+                .measure(&lines, &mut energy, &mut allowed, &mut tonal);
             let reach = (model.rate, model.tns_reach.0, top.0);
             let parts = (&mut energy[..], &mut allowed[..]);
             out.tns.filters[0] = shaped(&model.long, reach, &mut lines, parts, false);
+            let plain = out.tns.filters[0].is_none();
+            let lowest = noise::lowest_line(model.rate);
             for (b, &(lo, hi)) in model.long.ranges.iter().enumerate().take(top.0) {
+                let energy = energy.get(b).copied().unwrap_or(0.0);
+                let tonal = tonal.get(b).copied().unwrap_or(1.0);
                 out.bands.push(Band {
                     start: lo,
                     end: hi,
-                    energy: energy.get(b).copied().unwrap_or(0.0),
+                    energy,
                     allowed: allowed.get(b).copied().unwrap_or(0.0),
                     group: 0,
                     band: b as u8,
                     place: lo as f32 / LINES as f32,
+                    noisy: plain && lo >= lowest && noise::noise_like(tonal),
+                    own: energy,
                 });
             }
             out.xr = lines;
@@ -144,6 +160,8 @@ impl Analysed {
                     group: g as u8,
                     band: b as u8,
                     place: lo as f32 / 128.0,
+                    noisy: false,
+                    own: e,
                 });
             }
             first += size;
@@ -216,6 +234,9 @@ pub(crate) fn mid_side(left: &Analysed, right: &Analysed) -> [Analysed; 2] {
         let least = l.allowed.min(r.allowed);
         (m.energy, s.energy) = (energy(&mid.xr, m), energy(&side.xr, s));
         (m.allowed, s.allowed) = (0.5 * least, 0.5 * least);
+        // A noise band coded as mid and side is noise in both channels, at left's and right's
+        // energies (`noise.rs`).
+        (m.noisy, s.noisy) = (l.noisy && r.noisy, l.noisy && r.noisy);
     }
     [mid, side]
 }
@@ -250,7 +271,10 @@ pub(crate) fn joint(left: Analysed, right: Analysed) -> ([Analysed; 2], Vec<bool
             if !flag {
                 continue;
             }
-            *band = *source;
+            *band = Band {
+                own: band.own,
+                ..*source
+            };
             let (Some(to), Some(lines)) = (
                 a.xr.get_mut(band.start..band.end),
                 from.xr.get(band.start..band.end),

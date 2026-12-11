@@ -21,7 +21,8 @@ this encoder's own:
   at every Bark (the MP3 model's 14.5 dB plus the band's Bark asked up to 38 dB of tonal bands
   high up), and for noise 3 dB from Bark 12 up, growing to 18 dB at Bark 0 (6 and 24 before). A
   short frame's band in a group may take as many times its quietest window's mask as the group
-  has windows.
+  has windows. The threshold in quiet stops rising at 12 kHz, at 21 dB SPL with full scale at
+  96 dB SPL.
 - **Window shape**: the Kaiser-Bessel-derived window in every frame. Against the sine window at
   the same average bit rates (64, 128 and 256 kbit/s), it lowered the noise-to-mask ratio by 11 to
   23 dB on tones and the band signal and by 6.2 dB on music at 256 kbit/s, raised it by 1.3 dB on
@@ -47,10 +48,15 @@ this encoder's own:
   nothing there and isn't written, so a frame whose bands all come out zero carries no filter
   bits. Mid and side are made from the filtered lines, as the decoder undoes mid/side before
   TNS.
+- **Noise bands** (perceptual noise substitution): in a long window without a TNS filter, a band
+  from 4 kHz up whose tonality is 0.3 or less is sent as its energy alone, book 13, where the
+  frame's offset would code it with less than 6 dB between its energy and its noise. In a band
+  coded as mid and side, both channels are noise or neither, each at its own channel's energy,
+  as neither decoder applies mid/side to noise bands (`aac-decoding.md`).
 - **Mid/side** band by band where the perceptual entropy of mid and side, (L + R) / 2 and
   (L - R) / 2, each allowed half the lesser of the two channels' noise, is at most 10% above that
   of left and right (and 0.01 bit, so equal channels flag every band); the mask field says none,
-  all or each band. Intensity stereo and noise bands aren't written.
+  all or each band. Intensity stereo isn't written.
 - **Quantization**: each band's coarsest step whose noise stays under its mask is found first;
   one offset for the whole frame then moves every band's step, in quarters of a 1.5 dB step that
   each band rounds at its own place among four, faster for the higher bands when the offset is
@@ -69,7 +75,8 @@ this encoder's own:
   below empty; the frame's offset is the lowest whose bits fit. A constant bit rate pads with
   fill elements where the buffer would overflow, carrying the bits short of a byte to the next
   frame's padding and padding them in the last frame where the buffer can give the rest of a
-  byte, so the stream holds the bit rate to the byte; an average one doesn't pad. A quality
+  byte, so the stream holds the bit rate to the byte; an average one doesn't pad, and once the
+  stream's end is known shares what the buffer saved out over the frames left. A quality
   codes at offset 2q - 4 (quality 2 at the masks) within the buffer.
 - **Batches and threads**: as `pieria-mp3`'s encoder, frames go in batches of 16 whose analysis
   and searches depend on each frame's own samples and whose budgets are planned in order from the
@@ -77,7 +84,7 @@ this encoder's own:
   (`threads.md`).
 
 The decoded stream runs 1024 samples behind the input (`DELAY`), and `finish` pads with silence
-until every sample given has come out. Not written: intensity stereo, noise bands, pulses, the
+until every sample given has come out. Not written: intensity stereo, pulses, the
 sine window, configurations 4 and 7 and program configurations, HE-AAC, and CRCs.
 
 Why: Melete converts music, trailers and lossy streams to AAC with ffmpeg's encoder, and Pieria
@@ -137,4 +144,43 @@ most one to ten times its allowed noise; and the bands from 11.5 kHz up in a ban
 30 to 50%, at 64 to 128 kbit/s. Every setting raised the noise-to-mask ratio on average, by 0.27
 to 0.73 dB, so it isn't written.
 
-Date: 2026-12-10
+Voice at low bit rates. A blind listening test of seven 15-second music clips at 44.1 and
+48 kHz (singing, piano, drums), Pieria against ffmpeg's encoder and AudioToolbox at 64, 96 and 128
+kbit/s, ranked Pieria's last in 7 of 7 sets at 64, 6 of 7 at 96 and about even at 128, the voice
+heard as rough, though its noise-to-mask ratio was close to AudioToolbox's and 3 dB under
+ffmpeg's. Decoded and measured on the same clips, the cause was holes: at 64 kbit/s, 11% of the
+audible (frame, band) cells from 4 to 8 kHz and 71% from 8 to 11 kHz came out 8 dB or more below
+the input, and 26% of its noise-like cells from 4 kHz decoded as a few lone lines, against 0.0 to
+0.1% and 3 to 4% for the other two (at 96 kbit/s, 16% from 8 to 15 kHz, and 15% lone lines). As
+the offset rose, the higher bands' noise came over their energy and they were left at zero or
+kept as a few values, frame by frame. ffmpeg fills such bands with noise (45 to 61% of its bands
+from 4.1 kHz at 64 kbit/s on one clip), and AudioToolbox codes 64 kbit/s at 32 kHz
+(`aac-encoding.md`). Counting these cells ranks Pieria's streams last in all 7 sets at 64 and at
+96 kbit/s, as the ear did, and at 128 too, where the counts are a ninth of 64's.
+
+With noise bands, the threshold in quiet held from 12 kHz and the buffer spent at the end, the
+cells lost at 64 kbit/s fell to 0.3% from 4 to 8 kHz and 0.5% from 8 to 11 kHz, within half a
+percent of the other two's, and the lone lines to 0.9% (0.3% at 96, 0.2% at 128), fewer than
+theirs. The bandwidth that holds its level rose from 10.3 to 13.2 kHz at 96 kbit/s and from 12.1 to
+14.3 at 128. The noise-to-mask ratio, which counts a noise band's lines as noise, rose from 5.2 to
+8.7 dB at 64 kbit/s, 2.4 to 6.3 at 96 and -0.4 to 2.9 at 128 (ffmpeg's: 7.9, 6.0 and 3.4), while in
+the voice's bands from 1.5 to 4 kHz it fell by 0.5, 1.1 and 0.5 dB. Measured and not kept (in runs
+that read the three 44.1 kHz clips as 48 kHz): noise bands from 5 or 7 kHz (1% and 15% of the cells
+from 4 to 8 kHz stayed holes); below 3 dB rather than 6 (a few more lone lines) or below 9 or 12 dB
+(0.7 and 1.3 dB more noise at 96 kbit/s, the holes the same); tonality up to 0.15 (more holes: 1.6%
+from 4 to 8 kHz against 1.0) or 0.5 (within 0.4% of 0.3 by every count; 0.3 takes fewer voiced
+bands as noise); the tilt at 0, 0.25 or 1 (trading the voice bands' ratio against the whole's by up
+to 0.5 dB); the threshold in quiet held from 10 kHz (0.1 dB more noise) or 14 (2.5% lone lines left
+at 96 kbit/s). Coding every band at most 1 dB under its energy, rather than noise bands, ended the
+holes but raised the ratio from 1.5 to 5 kHz by 4 to 5 dB at 64 kbit/s on three clips, and at most
+3 dB under overran the bit rate by 6%. Average rates came out 0.2 to 0.4% under on these clips
+(63.7, 95.8 and 127.8 kbit/s as MP4 reports them), the buffer's 30% never spent; they now come out
+at 64.0, 96.0 and 128.0.
+
+Noise bands decode at the input's level. Each only-long frame's noise bands on the seven clips at
+64 and 96 kbit/s (178,000 bands), transformed back from the decoded output with the frame's window,
+came out 0.00 dB from the input's band energy on average, 0.37 dB either way, and 0.75 dB at most,
+half the 1.5 dB step of a noise energy; Pieria's decoder, ffmpeg's and afconvert's gave the same
+energies to 0.005 dB.
+
+Date: 2026-12-11

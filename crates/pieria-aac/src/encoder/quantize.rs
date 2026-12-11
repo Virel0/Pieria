@@ -12,6 +12,7 @@ use std::sync::OnceLock;
 
 use super::analysis::{Analysed, Band};
 use super::codes::MOST;
+use super::noise;
 use crate::spectrum::powers;
 use crate::tables::UNIT_SCALE_FACTOR;
 
@@ -163,19 +164,49 @@ impl Quantizer {
         })
     }
 
-    /// Quantizes with every need raised by `offset` quarter steps.
+    /// Quantizes with every need raised by `offset` quarter steps, without noise bands.
+    #[cfg(test)]
     pub(crate) fn at(&self, offset: i32, out: &mut Quantized) {
+        self.at_with(offset, out, &mut Vec::new(), None);
+    }
+
+    /// Quantizes with every need raised by `offset` quarter steps; puts the noise energy of each
+    /// band sent as noise in `noise` (`noise.rs`), its values left at zero. The second channel of
+    /// a pair follows the first's choice, `lead` (its noise and the mid/side flags), in the bands
+    /// coded as mid and side: noise in both or in neither.
+    pub(crate) fn at_with(
+        &self,
+        offset: i32,
+        out: &mut Quantized,
+        noise: &mut Vec<Option<i32>>,
+        lead: Option<(&[Option<i32>], &[bool])>,
+    ) {
         let bands = &self.analysed.bands;
         out.exponents.clear();
+        noise.clear();
         let steps = offset as f32 / QUARTERS as f32;
         // Short of bits, the higher bands give way first: the offset grows with frequency.
         for (i, (b, n)) in bands.iter().zip(&self.needs).enumerate() {
+            let raised = if steps > 0.0 {
+                steps * (1.0 + TILT * b.place)
+            } else {
+                steps
+            };
+            let led = lead.and_then(|(n, flags)| {
+                let flag = flags.get(i).copied().unwrap_or(false);
+                flag.then(|| n.get(i).copied().flatten().is_some())
+            });
+            let substitute = match led {
+                Some(follow) => follow,
+                None => noise::substitute(b, raised),
+            };
+            if substitute {
+                noise.push(Some(noise::level(b.own)));
+                out.exponents.push(None);
+                continue;
+            }
+            noise.push(None);
             let target = n.and_then(|n| {
-                let raised = if steps > 0.0 {
-                    steps * (1.0 + TILT * b.place)
-                } else {
-                    steps
-                };
                 let place = (i % QUARTERS as usize) as f32 / QUARTERS as f32;
                 (b.energy > b.allowed * 10f32.powf(0.15 * raised))
                     .then(|| (n.coarsest + (raised + n.shift + place).floor() as i32).max(n.finest))

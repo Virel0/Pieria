@@ -34,6 +34,9 @@ pub(crate) struct Planner {
     average: f32,
     /// Frames planned.
     index: u64,
+    /// The stream's last frame, once known: an average bit rate spends what the buffer saved
+    /// over the frames left, rather than ending with it unspent.
+    last: Option<u64>,
 }
 
 impl Planner {
@@ -42,7 +45,13 @@ impl Planner {
             settings,
             average: 0.0,
             index: 0,
+            last: None,
         }
+    }
+
+    /// Marks frame `frame` (counted from 0) as the stream's last.
+    pub(crate) fn last(&mut self, frame: u64) {
+        self.last = Some(frame);
     }
 
     /// The budgets of the next frames, of perceptual entropy `entropy` each, the first with
@@ -76,7 +85,13 @@ impl Planner {
                         1.0
                     };
                     let level = (LEVEL * (most - own) as f32) as i64;
-                    let steer = ((saved - level) as f32 * STEER) as i64;
+                    let steer = match (s.rate, self.last) {
+                        // Near the end, the saved bits are shared out over the frames left.
+                        (Rate::Average(_), Some(last)) if last >= self.index => {
+                            saved / (last - self.index + 1) as i64
+                        }
+                        _ => ((saved - level) as f32 * STEER) as i64,
+                    };
                     // Bits the buffer can't keep are spent rather than lost.
                     let least = (room - (most - own)).max(0);
                     let target =
