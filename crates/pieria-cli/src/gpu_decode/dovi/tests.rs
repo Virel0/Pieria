@@ -8,7 +8,8 @@ use pieria_headers::nal;
 use super::Rpu;
 use crate::gpu_decode::options::options;
 use crate::gpu_decode::process::Stream;
-use pieria_gpu::picture::{Colour, Siting, Transfer};
+use pieria_gpu::picture::{Colour, Matrix, Siting, Transfer};
+use pieria_headers::Colour as Described;
 
 /// A profile 5 RPU NAL unit whose luma piece is the identity plus `offset` sixteenths.
 fn rpu_unit(offset: u64, max_pq: u16) -> Vec<u8> {
@@ -185,4 +186,67 @@ fn processing_takes_the_pass_output_as_hdr10() {
         (p.output_siting, p.output_full_range),
         (Siting::Left, false)
     );
+}
+
+/// A profile 5 stream whose base layer's VUI says nothing of its colour (as a real one's
+/// doesn't): what is burned in goes in as onto PQ, at BT.2408's 203 cd/m2, and `--matrix`
+/// converts from BT.2020, as the pass's output is BT.2020 PQ whatever the VUI says.
+#[test]
+fn burn_in_and_matrix_take_the_pass_output_as_bt2020_pq() {
+    let unsaid = Described {
+        primaries: 2,
+        transfer: 2,
+        matrix: 2,
+        full_range: true,
+    };
+    let stream = Stream {
+        sequence: true,
+        colour: Some(unsaid),
+        siting: 2,
+        height: 2160,
+        ..Stream::default()
+    };
+    let mut burn = options(&args("in.h265 -o out.yuv --dolby-vision 5"))
+        .unwrap()
+        .wanted;
+    burn.burn = true;
+    let p = stream.process(&burn).unwrap().unwrap();
+    assert_eq!(p.burn_in_hdr, Some(Transfer::Pq));
+    assert_eq!((p.input_full_range, p.input_siting), (false, Siting::Left));
+    let o = options(&args("in.h265 -o out.yuv --dolby-vision 5 --matrix bt709")).unwrap();
+    let p = stream.process(&o.wanted).unwrap().unwrap();
+    assert_eq!(
+        p.colour,
+        Colour::Matrix {
+            from: Matrix::Bt2020,
+            to: Matrix::Bt709
+        }
+    );
+}
+
+#[test]
+fn a_second_rpu_for_an_access_unit_is_refused() {
+    let mut rpu = Rpu::new();
+    rpu.see(&slice(true), None).unwrap();
+    rpu.see(&rpu_unit(0, 3079), None).unwrap();
+    assert_eq!(
+        rpu.see(&rpu_unit(1, 3079), None).err().map(|f| f.code),
+        Some(5)
+    );
+}
+
+/// Pictures the decoder never puts out (every other one here, as many as 100) leave their RPUs
+/// behind; those are dropped as later pictures come out, so the decode goes on.
+#[test]
+fn rpus_of_pictures_never_put_out_are_dropped() {
+    let mut rpu = Rpu::new();
+    let mut given = rpu.reshaping();
+    for unit in 1..=200u64 {
+        rpu.see(&slice(true), None).unwrap();
+        rpu.see(&rpu_unit(0, 3079), None).unwrap();
+        if unit % 2 == 0 {
+            assert!(given.step(Some(unit)).is_ok(), "{unit}");
+        }
+    }
+    assert!(rpu.waiting.borrow().len() <= super::KEPT_BEHIND as usize / 2 + 1);
 }

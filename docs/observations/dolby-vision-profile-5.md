@@ -112,6 +112,11 @@ read at 2^28. `RGBtoLMS` is US 9,936,199 B2's cross-talk with c = 0.02 undone, a
 diagonal (1 − c) / (1 − 3c) = 1.0426 is 17,081.5, and the rest −c / (1 − 3c) is −348.6. So it
 maps LMS with cross-talk to LMS, as read above, and is not an RGB to LMS matrix.
 
+**Its H.265 VUI** (ffprobe 9.0.2): full range, primaries, transfer and matrix all unspecified
+(2), chroma at location 0. The base layer's own description says nothing of PQ or BT.2020, so
+`gpu-decode` bases its processing (range, siting, `--tonemap`'s transfer, `--matrix`'s source and
+burn-in's HDR placement) on what the pass puts out, narrow-range BT.2020 PQ, not on the VUI.
+
 **Against the black box.** 20 pictures spread through the stream (every 290th from the 150th,
 in display order): the base layer decoded by ffmpeg 9.0.2 and converted by Pieria's CPU
 reference, each with its own RPU, against ffmpeg n9.1's `libplacebo` filter as above, with

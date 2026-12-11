@@ -23,6 +23,12 @@ use crate::Failure;
 /// picture buffer holds.
 const MAX_WAITING: usize = 64;
 
+/// How far back in decoding order a picture's RPU is kept once a later picture is asked for:
+/// twice H.265's largest decoded picture buffer (16), as a picture comes out no later than
+/// that many pictures after it is decoded. Older RPUs belong to pictures the decoder never puts
+/// out, such as those before a stream's first random access point, and are dropped.
+const KEPT_BEHIND: u64 = 32;
+
 /// The RPUs read and not yet asked for, by tag.
 type Waiting = Rc<RefCell<HashMap<Option<u64>, Step>>>;
 
@@ -54,8 +60,8 @@ impl Rpu {
 
     /// Takes in H.265 NAL unit `unit`, whose access unit the file tags `file_tag` if it is a
     /// file: gives the tag to push it with, and whether the decoder should see it at all (RPUs
-    /// and enhancement layer units are kept from it). An RPU that doesn't read, or too many
-    /// waiting, stops the decode with exit status 5.
+    /// and enhancement layer units are kept from it). An RPU that doesn't read, a second one
+    /// for an access unit, or too many waiting stops the decode with exit status 5.
     pub(crate) fn see(
         &mut self,
         unit: &[u8],
@@ -78,7 +84,9 @@ impl Rpu {
                 if waiting.len() >= MAX_WAITING {
                     return Err(Failure::new(5, "Dolby Vision RPUs without their pictures"));
                 }
-                waiting.insert(self.tag, step);
+                if waiting.insert(self.tag, step).is_some() {
+                    return Err(Failure::new(5, "two Dolby Vision RPUs in one access unit"));
+                }
                 Ok((self.tag, false))
             }
             Some(63) => Ok((self.tag, false)),
@@ -108,7 +116,12 @@ struct Given(Waiting);
 
 impl Reshaping for Given {
     fn step(&mut self, tag: Option<u64>) -> Result<Step, DecodeError> {
-        self.0.borrow_mut().remove(&tag).ok_or_else(|| {
+        let mut waiting = self.0.borrow_mut();
+        if let Some(asked) = tag {
+            let oldest = asked.saturating_sub(KEPT_BEHIND);
+            waiting.retain(|&t, _| t.is_some_and(|t| t >= oldest));
+        }
+        waiting.remove(&tag).ok_or_else(|| {
             DecodeError::Unsupported("a picture without a Dolby Vision RPU".to_owned())
         })
     }

@@ -76,6 +76,16 @@ impl Wanted {
     }
 }
 
+/// What Dolby Vision profile 5's pass puts out: BT.2020's primaries and non-constant-luminance
+/// matrix, PQ, narrow range.
+#[cfg(feature = "dolby-vision-5")]
+const PROFILE_5_OUT: Described = Described {
+    primaries: 9,
+    transfer: 16,
+    matrix: 9,
+    full_range: false,
+};
+
 /// What the stream has said of itself so far.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub(crate) struct Stream {
@@ -194,16 +204,18 @@ impl Stream {
             return Ok(None);
         }
         // Dolby Vision profile 5's pass puts out narrow-range BT.2020 PQ with chroma at
-        // location 0, whatever the base layer's VUI says.
+        // location 0, whatever the base layer's VUI says: every choice below rests on that.
         #[cfg(feature = "dolby-vision-5")]
-        let profile_5 = wanted.dolby_vision;
-        #[cfg(not(feature = "dolby-vision-5"))]
-        let profile_5 = false;
-        let full_range = !profile_5 && self.colour.is_some_and(|c| c.full_range);
-        let siting = match profile_5 {
-            true => Siting::Left,
-            false => Siting::from_type(self.siting).unwrap_or_default(),
-        };
+        if wanted.dolby_vision && (self.colour != Some(PROFILE_5_OUT) || self.siting != 0) {
+            let out = Self {
+                colour: Some(PROFILE_5_OUT),
+                siting: 0,
+                ..*self
+            };
+            return out.process(wanted);
+        }
+        let full_range = self.colour.is_some_and(|c| c.full_range);
+        let siting = Siting::from_type(self.siting).unwrap_or_default();
         let mut process = Process {
             size: wanted.scale,
             bit_depth: wanted.depth,
@@ -217,10 +229,7 @@ impl Stream {
             burn_in_hdr: None,
         };
         if let Some(white) = wanted.tonemap {
-            let code = match profile_5 {
-                true => 16,
-                false => self.colour.map_or(2, |c| c.transfer),
-            };
+            let code = self.colour.map_or(2, |c| c.transfer);
             let transfer = Transfer::from_h273(code).ok_or_else(|| {
                 Failure::new(
                     4,
