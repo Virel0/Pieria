@@ -265,8 +265,10 @@ impl Following<'_, '_> {
 
     /// With `--dolby-vision 5`: reads `unit` if it is an RPU, tags the decoder's units with
     /// their access unit, takes the first RPU's mastering display as the stream's light where
-    /// it gives none, and gives the decoder its RPUs once it processes pictures. Whether the
-    /// decoder should see `unit`; `None` without `--dolby-vision 5`.
+    /// it gives none, and gives the decoder its RPUs from the first unit on, so it hears of the
+    /// pictures skipped before the first sequence (no picture comes out before processing is
+    /// set, in the push that brings the sequence). Whether the decoder should see `unit`; `None`
+    /// without `--dolby-vision 5`.
     #[cfg(feature = "dolby-vision-5")]
     fn see_rpu(&mut self, unit: &[u8]) -> Result<Option<bool>, Stopped> {
         let file_tag = match &self.times {
@@ -285,7 +287,7 @@ impl Following<'_, '_> {
             self.stream.light.mastering_peak = Some(m.peak);
             self.stream.light.mastering_black = Some(m.black);
         }
-        if !*given && self.stream.sequence {
+        if !*given {
             self.decoder
                 .set_reshaping(rpu.reshaping())
                 .map_err(failure)?;

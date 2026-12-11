@@ -7,7 +7,7 @@
 //! the picture shader makes HDR10 of it ([`pieria_gpu::picture::dovi`]).
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
 use pieria_dolby_vision::{Mastering, Rpus, Step};
@@ -24,8 +24,17 @@ use crate::Failure;
 /// picture is put out, or when the decoder says its picture never will be.
 const MAX_WAITING: usize = 64;
 
-/// The RPUs read and not yet asked for, by tag.
-type Waiting = Rc<RefCell<HashMap<Option<u64>, Step>>>;
+/// The RPUs read and not yet asked for, by tag, and the tags of pictures the decoder let go
+/// before their RPUs came (an access unit's RPU is its last unit, and the decoder may know at
+/// its first slice that the picture won't come out): those RPUs are dropped as they come. At
+/// most [`MAX_WAITING`] such tags are kept, the oldest let go, for RPUs that never come.
+#[derive(Default)]
+struct Pending {
+    rpus: HashMap<Option<u64>, Step>,
+    released: VecDeque<Option<u64>>,
+}
+
+type Waiting = Rc<RefCell<Pending>>;
 
 /// What the RPUs read so far say, and the tag of the access unit being read.
 pub(crate) struct Rpu {
@@ -33,6 +42,8 @@ pub(crate) struct Rpu {
     waiting: Waiting,
     units: u64,
     tag: Option<u64>,
+    /// The access unit of the last RPU read.
+    last_rpu: Option<Option<u64>>,
     /// The mastering display of the first RPU, for tone mapping.
     pub(crate) mastering: Option<Mastering>,
 }
@@ -44,6 +55,7 @@ impl Rpu {
             waiting: Rc::default(),
             units: 0,
             tag: None,
+            last_rpu: None,
             mastering: None,
         }
     }
@@ -75,16 +87,21 @@ impl Rpu {
                     .next(&nal::rbsp(unit.get(2..).unwrap_or(&[])))
                     .map_err(|e| Failure::new(5, format!("a Dolby Vision RPU: {e}")))?;
                 self.mastering = self.mastering.or(Some(step.mastering));
+                if self.last_rpu.replace(self.tag) == Some(self.tag) {
+                    return Err(Failure::new(5, "two Dolby Vision RPUs in one access unit"));
+                }
                 let mut waiting = self.waiting.borrow_mut();
-                if waiting.len() >= MAX_WAITING {
+                if let Some(at) = waiting.released.iter().position(|&t| t == self.tag) {
+                    waiting.released.remove(at);
+                    return Ok((self.tag, false));
+                }
+                if waiting.rpus.len() >= MAX_WAITING {
                     return Err(Failure::new(
                         5,
                         "more than 64 Dolby Vision RPUs waiting for their pictures",
                     ));
                 }
-                if waiting.insert(self.tag, step).is_some() {
-                    return Err(Failure::new(5, "two Dolby Vision RPUs in one access unit"));
-                }
+                waiting.rpus.insert(self.tag, step);
                 Ok((self.tag, false))
             }
             Some(63) => Ok((self.tag, false)),
@@ -114,13 +131,19 @@ struct Given(Waiting);
 
 impl Reshaping for Given {
     fn step(&mut self, tag: Option<u64>) -> Result<Step, DecodeError> {
-        self.0.borrow_mut().remove(&tag).ok_or_else(|| {
+        self.0.borrow_mut().rpus.remove(&tag).ok_or_else(|| {
             DecodeError::Unsupported("a picture without a Dolby Vision RPU".to_owned())
         })
     }
 
     fn unshown(&mut self, tag: Option<u64>) {
-        self.0.borrow_mut().remove(&tag);
+        let mut waiting = self.0.borrow_mut();
+        if waiting.rpus.remove(&tag).is_none() {
+            if waiting.released.len() >= MAX_WAITING {
+                waiting.released.pop_front();
+            }
+            waiting.released.push_back(tag);
+        }
     }
 }
 

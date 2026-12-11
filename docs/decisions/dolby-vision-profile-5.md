@@ -49,11 +49,14 @@ aside so its base layer decodes as plain H.265. Only Vulkan Video's H.265 decode
 only with its pictures processed. A picture without an RPU, an RPU that doesn't read, or a second
 RPU for one access unit stops the decode. An RPU leaves when its picture is put out, or when the
 decoder says the picture never will be: H.265's front end reports the tag of each picture it
-skips or drops, and of each whose slot is reused, or whose stream ends, before it was put out
-(`pic_output_flag` 0, or let go unseen at a sequence start). No rule of decoding order decides
-it, as a picture may wait while any number of later ones come out unless the stream limits its
-latency. More than 64 RPUs waiting, beyond any decoded picture buffer, is taken as a hostile
-stream and stops the decode.
+skips, drops or passes over, and of each whose slot is reused, or whose stream ends, before it
+was put out (`pic_output_flag` 0, or let go unseen at a sequence start). It knows a skipped
+picture at its first slice, before the access unit's RPU, its last unit, comes; so the tag is
+kept and the RPU dropped as it comes (the last 64 such tags are kept). No rule of decoding
+order decides it, as a picture may wait while any number of later ones come out unless the
+stream limits its latency. More than 64 RPUs waiting, beyond any decoded picture buffer, is
+taken as a hostile stream and stops the decode. The front end keeps those tags only when asked,
+so a decoder that never asks, such as VA-API's, holds none.
 
 The pass agrees with the CPU reference within one code value on random narrow-range Y'CbCr
 through a strong mapping, on every GPU tried, and its tests hold it to the tolerance the

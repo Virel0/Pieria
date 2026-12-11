@@ -269,5 +269,102 @@ fn rpus_of_skipped_pictures_go_when_the_decoder_says_so() {
             given.unshown(Some(unit));
         }
     }
-    assert!(rpu.waiting.borrow().is_empty());
+    assert!(rpu.waiting.borrow().rpus.is_empty());
+}
+
+/// The decoder knows a skipped picture won't come out at its first slice, before the access
+/// unit's RPU, its last unit, is read: the RPU is let go as it comes, so 100 skipped pictures, more
+/// than the 64 that may wait, don't stop the decode.
+#[test]
+fn rpus_released_before_they_come_are_dropped_as_they_come() {
+    let mut rpu = Rpu::new();
+    let mut given = rpu.reshaping();
+    for unit in 1..=100u64 {
+        assert_eq!(rpu.see(&slice(true), None).unwrap(), (Some(unit), true));
+        given.unshown(Some(unit));
+        rpu.see(&rpu_unit(0, 3079), None).unwrap();
+    }
+    let waiting = rpu.waiting.borrow();
+    assert!(waiting.rpus.is_empty() && waiting.released.is_empty());
+}
+
+/// The late-CRA stream (a stream cut mid-GOP: 79 pictures before its first IRAP picture, with
+/// no parameter sets yet, then its CRA picture's RASL pictures, all skipped, 16 pictures put out)
+/// as Dolby Vision profile 5, an RPU as the last unit of each access unit.
+fn cut_mid_gop() -> Vec<u8> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../pieria-gpu/tests/files/hevc-late-cra-176x144.h265");
+    let data = std::fs::read(path).unwrap();
+    let (mut out, mut open) = (Vec::new(), false);
+    let mut put = |unit: &[u8]| out.extend([&[0, 0, 0, 1], unit].concat());
+    for unit in nal::annex_b(&data) {
+        let kind = (unit[0] >> 1) & 0x3F;
+        if open && ((32..=35).contains(&kind) || (kind < 32 && unit[2] & 0x80 != 0)) {
+            put(&rpu_unit(0, 3079));
+            open = false;
+        }
+        put(unit);
+        open |= kind < 32;
+    }
+    put(&rpu_unit(0, 3079));
+    out
+}
+
+/// Through the H.265 front end, units in the order `Decoder::run` takes them, a stream cut
+/// mid-GOP: every RPU of a picture put out is there when it is asked for, and none of the
+/// skipped pictures' RPUs is left waiting.
+#[test]
+fn a_stream_cut_mid_gop_leaves_no_rpus_behind() {
+    use pieria_gpu::decode::Step;
+    use pieria_gpu::decode::hevc::Stream;
+    let data = cut_mid_gop();
+    let mut stream = Stream::new(&pieria_core::Limits::default());
+    stream.report_unshown(true);
+    let mut rpu = Rpu::new();
+    let mut given = rpu.reshaping();
+    let (mut shown, mut steps) = (0, Vec::new());
+    let mut hand_over = |stream: &mut Stream, steps: &mut Vec<_>| {
+        for step in steps.drain(..) {
+            if let Step::Output { tag, .. } = step {
+                given.step(tag).unwrap();
+                shown += 1;
+            }
+        }
+        stream
+            .take_unshown()
+            .into_iter()
+            .for_each(|t| given.unshown(t));
+    };
+    for unit in nal::annex_b(&data) {
+        let (tag, seen) = rpu.see(unit, None).unwrap();
+        stream.set_tag(tag);
+        if seen {
+            stream.push(unit, &mut steps).unwrap();
+        }
+        hand_over(&mut stream, &mut steps);
+    }
+    stream.finish(&mut steps);
+    hand_over(&mut stream, &mut steps);
+    assert!(stream.stats().skipped_pictures + stream.stats().skipped_slices > 64);
+    assert_eq!(shown, 16);
+    let waiting = rpu.waiting.borrow();
+    assert!(waiting.rpus.is_empty() && waiting.released.is_empty());
+}
+
+/// Run on a machine whose GPU decodes H.265 through Vulkan Video and runs compute shaders:
+/// `gpu-decode --dolby-vision 5` decodes the stream cut mid-GOP, its skipped pictures' RPUs let
+/// go, and writes its 16 pictures.
+#[test]
+#[ignore = "needs a GPU whose Vulkan driver decodes H.265 and runs compute shaders"]
+fn decodes_profile_5_cut_mid_gop() {
+    let dir = std::env::temp_dir().join(format!("pieria-dovi-cut-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (input, output) = (dir.join("cut.h265"), dir.join("cut.yuv"));
+    std::fs::write(&input, cut_mid_gop()).unwrap();
+    let mut args = vec![input.into_os_string(), "-o".into(), output.into_os_string()];
+    args.extend(self::args("--dolby-vision 5"));
+    let decoded = crate::gpu_decode::decode(&options(&args).unwrap());
+    let _ = std::fs::remove_dir_all(&dir);
+    let summary = decoded.unwrap_or_else(|f| panic!("{} {}", f.code, f.message));
+    assert_eq!(summary.frames, 16);
 }
