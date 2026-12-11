@@ -146,10 +146,9 @@ pub(crate) fn read_channel(
     channel.book = r.read_bits(2)? as u8;
     channel.lsbs = r.read_bits(5)? as u32;
     if channel.lsbs > MAX_LSBS {
-        return Err(Error::Unsupported {
-            at: 0,
-            what: "a TrueHD channel of more than 24 LSBs, never observed",
-        });
+        return Err(invalid(
+            "a TrueHD channel of more than 24 LSBs, never observed",
+        ));
     }
     Ok(())
 }

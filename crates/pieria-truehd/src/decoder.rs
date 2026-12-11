@@ -9,19 +9,20 @@ use pieria_core::Error;
 use pieria_core::audio::Block;
 
 use crate::block::{self, Data, Samples};
-use crate::check::{self, LosslessCheck};
+use crate::check::LosslessCheck;
 use crate::layout::{self, Presentation, Speaker};
 use crate::matrix::{self, Inputs, MAX_FRAME};
 use crate::noise::{self, MAX_NOISE};
 use crate::params::{History, Params};
 use crate::restart::{self, MAX_CHANNELS, Restart};
-use crate::sync::{self, MAX_SUBSTREAMS, MajorSync, Unit};
+use crate::sync::{self, MajorSync};
+
+mod framing;
+
+use framing::{end_of_segment, reader_at, segments};
 
 /// The most substreams a presentation of up to eight channels takes.
 const MAX_DECODED: usize = 3;
-/// The stream terminator that may follow the last access unit's padding (Dolby's description,
-/// section 4.6).
-const TERMINATOR: u64 = 0x348D3;
 
 /// A decoded access unit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,14 +156,15 @@ impl Decoder {
         for (s, &(from, to)) in segments.iter().enumerate().take(presentation.top + 1) {
             let segment = data.get(from..to).unwrap_or_default();
             let top = s == presentation.top;
-            let (n, z, check) =
-                self.substream(s, top, segment, major.frame)
-                    .map_err(|e| match e {
-                        Error::Truncated { .. } => {
-                            invalid("a TrueHD substream whose blocks run past its segment")
-                        }
-                        e => e,
-                    })?;
+            let restart = unit.major.is_some();
+            let (n, z, check) = self
+                .substream(s, (top, restart), segment, major.frame)
+                .map_err(|e| match e {
+                    Error::Truncated { .. } => {
+                        invalid("a TrueHD substream whose blocks run past its segment")
+                    }
+                    e => e,
+                })?;
             if len.is_some_and(|l| l != n) {
                 return Err(invalid("TrueHD substreams of different lengths"));
             }
@@ -175,11 +177,13 @@ impl Decoder {
 
     /// Decodes substream `s`'s segment, applying its matrices if it is the `top` one: how many
     /// samples it holds, how many of them the stream's terminator says were added, and whether
-    /// the lossless check of a restart header in it passed.
+    /// the lossless check of a restart header in it passed. The segment starts with a restart
+    /// header if and only if its unit has a major sync (`restart`; Dolby's description, section
+    /// 2.5); one that doesn't is damage.
     fn substream(
         &mut self,
         s: usize,
-        top: bool,
+        (top, restart): (bool, bool),
         segment: &[u8],
         frame: usize,
     ) -> Result<(usize, usize, bool), Error> {
@@ -196,8 +200,15 @@ impl Decoder {
         let mut r = BitReader::new(segment);
         let (mut at, mut first, mut passed) = (0, true, true);
         loop {
-            if r.read_bit()? {
-                if r.read_bit()? {
+            let header = r.read_bit()?;
+            let restarts = header && r.read_bit()?;
+            if first && restarts != restart {
+                return Err(invalid(
+                    "a TrueHD segment whose restart header disagrees with its sync",
+                ));
+            }
+            if header {
+                if restarts {
                     if !first {
                         return Err(Error::Unsupported {
                             at: 0,
@@ -263,24 +274,15 @@ impl Decoder {
         len: usize,
         zeros: usize,
     ) -> Result<(), Error> {
-        let restarts: Vec<Restart> = self
+        let restarts = self
             .substreams
             .iter()
             .take(presentation.top + 1)
-            .filter_map(|s| s.restart)
-            .collect();
+            .map(|s| s.restart)
+            .collect::<Option<Vec<Restart>>>()
+            .ok_or(refused())?;
+        let width = framing::width(&restarts)?;
         let top = restarts.last().ok_or(refused())?;
-        let mut next = 0;
-        for restart in &restarts {
-            if restart.min_channel != next {
-                return Err(unobserved_channels());
-            }
-            next = restart.max_channel + 1;
-        }
-        let width = top.max_matrix_channel + 1;
-        if next != width {
-            return Err(unobserved_channels());
-        }
         self.speakers = match (presentation.speakers.len(), width) {
             (n, w) if n == w => presentation.speakers.clone(),
             (2, 1) if presentation.top == 0 => vec![Speaker::C],
@@ -301,10 +303,7 @@ impl Decoder {
                 *s = i32::try_from(shifted)
                     .ok()
                     .filter(|v| (-(1 << 23)..1 << 23).contains(v))
-                    .ok_or(Error::Unsupported {
-                        at: 0,
-                        what: "a TrueHD sample outside 24 bits, never observed",
-                    })?;
+                    .ok_or(invalid("a TrueHD sample outside 24 bits"))?;
             }
             self.check.add(ch, samples);
             let place = usize::from(top.assignment.get(ch).copied().unwrap_or(0));
@@ -317,59 +316,6 @@ impl Decoder {
     }
 }
 
-/// Where each substream's segment lies in `data`, without its checks, which are made.
-fn segments(data: &[u8], unit: &Unit) -> Result<[(usize, usize); MAX_SUBSTREAMS], Error> {
-    let mut segments = [(0, 0); MAX_SUBSTREAMS];
-    let mut from = unit.start;
-    for (entry, segment) in unit.entries.iter().zip(&mut segments) {
-        if entry.end == 0 {
-            break;
-        }
-        let to = entry.end - if entry.checked { 2 } else { 0 };
-        if entry.checked {
-            let bytes = data.get(from..to).unwrap_or_default();
-            let stored = data.get(to..entry.end).unwrap_or_default();
-            let (crc, parity) = check::segment_checks(bytes);
-            if stored != [parity, crc] {
-                return Err(invalid("a TrueHD substream whose parity or CRC fails"));
-            }
-        }
-        *segment = (from, to);
-        from = entry.end;
-    }
-    Ok(segments)
-}
-
-/// The number of samples the stream's terminator says were added, if the segment's last block,
-/// ending at bit `pos`, is followed by one after its padding; else 0, for blocks that end in the
-/// segment's last 16-bit word.
-fn end_of_segment(segment: &[u8], pos: u64) -> Result<usize, Error> {
-    let total = u64::try_from(segment.len())
-        .unwrap_or(u64::MAX)
-        .saturating_mul(8);
-    let padded = pos.div_ceil(16) * 16;
-    if padded == total {
-        return Ok(0);
-    }
-    if padded + 32 == total {
-        let mut r = reader_at(segment, padded)?;
-        if r.read_bits(18)? == TERMINATOR {
-            let zeros = if r.read_bit()? { r.read_bits(13)? } else { 0 };
-            return Ok(usize::try_from(zeros).unwrap_or(usize::MAX));
-        }
-    }
-    Err(invalid(
-        "a TrueHD substream whose blocks don't fill its segment",
-    ))
-}
-
-/// A reader of `data` at bit `pos`.
-fn reader_at(data: &[u8], pos: u64) -> Result<BitReader<'_>, Error> {
-    let mut r = BitReader::new(data);
-    r.skip_bits(pos)?;
-    Ok(r)
-}
-
 fn refused() -> Error {
     invalid("a TrueHD access unit before its substreams' restart headers")
 }
@@ -377,7 +323,7 @@ fn refused() -> Error {
 fn unobserved_channels() -> Error {
     Error::Unsupported {
         at: 0,
-        what: "a TrueHD substream whose channels weren't observed",
+        what: "a TrueHD presentation whose channels weren't observed",
     }
 }
 

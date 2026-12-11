@@ -29,7 +29,8 @@ fn reads_a_major_sync_and_its_directory() {
         unit.entries[0],
         Entry {
             end: data.len(),
-            checked: true
+            checked: true,
+            restart_nonexistent: false,
         }
     );
 }

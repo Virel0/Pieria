@@ -10,21 +10,38 @@ each restart header's CRC, and the lossless check of the samples before it in ea
 header of the substream that completes the presentation.
 After an access unit that fails, every unit is refused until each substream decoded has had a
 restart header again, as decoding needs what the failed unit would have left; the decoder then
-starts as new. A restart header whose lossless check fails is applied and its unit decoded, as
-its own data passed their checks, but the unit is refused to report the samples before it. A
-unit's sync and CRCs are checked before anything about its form, so damage always reads as
-damage. What was never observed is refused rather than guessed: the extra error protection, a
-matrix wider than its substream's channels, negative output shifts, more than 24 LSBs, samples
-outside 24 bits, a restart header after a segment's first block, substreams whose channels
-don't follow on from those before them, presentations carried in some substreams but not those
-before them, and more than 8 channels; codes the description calls illegal are errors.
-`pieria-audio` decodes TrueHD from raw files, Matroska,
-MP4 and transport streams, where a Blu-ray stream's packets also carry an AC-3 stream's frames,
-dropped where they come before or between TrueHD access units whose checks pass (a unit whose
-checks pass is never taken for one). Since TrueHD's checks rule out false syncs, a raw file or
-transport stream refuses a form not observed as Matroska and MP4 do, and a unit that seems to
-run past the end of the data is stepped over like other damage rather than ending the stream; a
-Matroska block or MP4 sample of several units loses only a unit that fails. The `truehd` crate
+starts as new. Starting at a restart header without the history before it gave the same samples
+at every restart point of the six Dolby streams observed. A restart header whose lossless check
+fails is applied and its unit decoded, as its own data passed their checks, but the unit is
+refused to report the samples before it, and decoding goes on. A unit's sync and CRCs are
+checked before anything about its form, so damage always reads as damage. The description's
+rules for restart headers are kept: a unit with a major sync has one at the start of every
+substream's segment, and a unit without has none, as the directory's flag says; a unit that
+breaks them is damage.
+
+What was never observed is refused rather than guessed. Forms that restart headers and major
+syncs give are refused as unsupported, which ends a stream: the extra error protection, a matrix
+wider than its substream's channels, substreams coding other channels than those observed
+(substream 0 channels 0 and 1, or channel 0 alone, substream 1 channels 2 to 5, substream 2
+channels 6 and 7), a restart header after a segment's first block, presentations carried in some
+substreams but not those before them, and more than 8 channels. What block headers and samples
+give is refused as damage, as damage that passes a segment's checks could give it too: negative
+output shifts, more than 24 LSBs, and samples outside 24 bits. A segment without a parity and CRC
+is refused as damage too, as nothing tells it from a false sync. Codes the description calls
+illegal are errors.
+
+The lossless check has a limit: it rejects samples only after they have gone out. A whole unit
+lost without a trace, or damage that passes a segment's parity and CRC (about one time in 2^16),
+gives wrong samples as decoded audio until the next restart header, whose check then fails.
+
+`pieria-audio` decodes TrueHD from raw files, Matroska, MP4 and transport streams, where a
+Blu-ray stream's packets also carry an AC-3 stream's frames, dropped where they come before or
+between TrueHD access units whose checks pass (a unit whose checks pass is never taken for one).
+Since TrueHD's checks rule out false syncs, a raw file or transport stream refuses a form not
+observed as Matroska and MP4 do, and a unit that seems to run past the end of the data is stepped
+over like other damage rather than ending the stream. A unit whose checks pass but that doesn't
+decode is stepped over whole, in a raw file or transport stream as in a Matroska block or MP4
+sample of several units, so that only that unit is lost. The `truehd` crate
 isn't used.
 
 The sources, and what each gave:

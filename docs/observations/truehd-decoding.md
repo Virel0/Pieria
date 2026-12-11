@@ -211,8 +211,9 @@ with `ffmpeg -f truehd -i unit.thd -c:a pcm_s32le -f s32le -`; a mismatched layo
   at 48 kHz draws 64 noise values, so the count comes from the sample rate's unit size, not the
   samples the unit holds.
 - **Whole streams.** The restart headers of the six Dolby streams split the 8 channels as
-  substream 0 for channels 0 and 1, 1 for 2 to 5, and 2 for 6 and 7. Pieria refuses any other
-  split. Computed on the samples after the output shift, every lossless check passed; computed
+  substream 0 for channels 0 and 1, 1 for 2 to 5, and 2 for 6 and 7; ffmpeg's encoder splits 5.1
+  as 0 and 1, then 2 to 5, and codes mono as channel 0 alone. Pieria refuses any other split.
+  Computed on the samples after the output shift, every lossless check passed; computed
   before it, the checks of two Atmos streams failed. Only the restart headers of the
   substream that completes the presentation are checked: the checks of the substreams before
   it were never tied to any samples.
@@ -223,3 +224,35 @@ with `ffmpeg -f truehd -i unit.thd -c:a pcm_s32le -f s32le -`; a mismatched layo
   terminator dropped 30 samples. The crafted units of the crate's unit tests decode as ffmpeg
   decodes them. The exceptions are the units Pieria refuses after damage, after a failed
   lossless check, and for forms never observed, which ffmpeg decodes.
+
+### After review (2026-12-11)
+
+Further runs, by the same author and with the same sources, pinned facts the first pass relied
+on but no test held. Each crafted case below is now a unit test, and ffmpeg decoded each test's
+units as Pieria does, except where Pieria refuses (noted).
+
+- **Cold starts.** A fresh decoder was started at every restart header of the six Dolby streams
+  but the first and last few, 19,518 starts in all, and decoded through the next two restart
+  intervals. Every unit matched the continuous decode, so a decode from a restart header needs
+  none of the history before it in these streams.
+- **Restart flags.** In every directory entry of the six streams the CRC flag is set, and the
+  restart-nonexistent flag is clear in each unit with a major sync and set in each without one.
+  ffmpeg refused a unit whose flag disagreed with its sync either way ("Invalid
+  nonrestart_substr"), and a unit with a major sync whose segment had no restart header ("No
+  restart header present"). It decoded a segment with a restart header in a unit without a major
+  sync, and a segment without a CRC. Pieria refuses all four.
+- **Channel assignment.** With matrix channel 0 assigned to place 1 and channel 1 to place 0,
+  ffmpeg gave the second coded channel first.
+- **Lossless check.** With that assignment, ffmpeg reported a check of 0xE1, the one numbering
+  channels by place, as failed ("expected e1, calculated c3"); 0xC3, by matrix channel, passed.
+  With channel 0 shifted up by 1, it reported 0xCB, the check before the shift, as failed
+  ("expected cb, calculated d3").
+- **History.** An FIR filter of order 1 with coefficient 1 ran 5, 10 … 40 over a unit; after a
+  restart header that set the same filter, residuals of 0 gave 40 throughout.
+- **Registers.** A matrix copying dither channel A, over a unit with a restart header and one
+  without, gave the dither register's values for 16 samples running on. A matrix adding noise
+  shifted by 15, over two units of a whole frame each, fitted 64 values a unit at 48 kHz, 128 at
+  96 kHz and 256 at 192 kHz, the register running on, and no other count.
+- **Refused where ffmpeg decodes.** ffmpeg decoded a restart header after a segment's first
+  block, substreams coding channels 0 and 1 then 3 to 5, and a coded sample outside 24 bits
+  that a matrix brought back within them. Pieria refuses all three.

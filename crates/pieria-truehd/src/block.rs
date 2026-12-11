@@ -44,10 +44,8 @@ pub(crate) fn read_header(
     if presence & params::OUTPUT_SHIFTS != 0 && r.read_bit()? {
         let shifts = params.output_shifts.iter_mut();
         for shift in shifts.take(restart.max_matrix_channel + 1) {
-            *shift = u32::try_from(signed(r.read_bits(4)?, 4)).map_err(|_| Error::Unsupported {
-                at: 0,
-                what: "a negative TrueHD output shift, never observed",
-            })?;
+            *shift = u32::try_from(signed(r.read_bits(4)?, 4))
+                .map_err(|_| invalid("a negative TrueHD output shift, never observed"))?;
         }
     }
     if presence & params::QUANT_STEPS != 0 && r.read_bit()? {
@@ -217,10 +215,7 @@ fn predict(
         .ok()
         .filter(|s| (-(1 << 23)..1 << 23).contains(s));
     let (Some(sample), Ok(input)) = (sample, input) else {
-        return Err(Error::Unsupported {
-            at: 0,
-            what: "a TrueHD sample outside 24 bits, never observed",
-        });
+        return Err(invalid("a TrueHD sample outside 24 bits"));
     };
     history.samples.copy_within(..MAX_TAPS - 1, 1);
     history.inputs.copy_within(..MAX_TAPS - 1, 1);

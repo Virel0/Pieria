@@ -136,10 +136,8 @@ pub(crate) fn apply(
             }
             let q = inputs.quant.get(m.channel).copied().unwrap_or(0);
             let value = ((sum >> FRACTION) >> q << q) + i64::from((bypass >> k) & 1);
-            let value = i32::try_from(value).map_err(|_| Error::Unsupported {
-                at: 0,
-                what: "a TrueHD matrix whose sum runs past 32 bits, never observed",
-            })?;
+            let value = i32::try_from(value)
+                .map_err(|_| invalid("a TrueHD matrix whose sum runs past 32 bits"))?;
             if let Some(sample) = channels.get_mut(m.channel).and_then(|c| c.get_mut(i)) {
                 *sample = value;
             }

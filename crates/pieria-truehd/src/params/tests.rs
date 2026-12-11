@@ -63,8 +63,7 @@ fn refuses_what_ffmpeg_refuses_and_lsbs_never_observed() {
     for bits in invalid {
         assert!(matches!(read(bits), Err(Error::Invalid { .. })), "{bits}");
     }
-    assert!(matches!(
-        read("0 0 0 00 11001"),
-        Err(Error::Unsupported { .. })
-    ));
+    // More than 24 LSBs, never observed, is refused like damage: it comes from a block header,
+    // which may be one that damage passing the segment's checks left.
+    assert!(matches!(read("0 0 0 00 11001"), Err(Error::Invalid { .. })));
 }

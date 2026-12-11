@@ -43,6 +43,9 @@ pub(crate) struct Entry {
     pub(crate) end: usize,
     /// Whether the segment ends with a parity byte and a CRC.
     pub(crate) checked: bool,
+    /// Whether the segment has no restart header: set in units without a major sync, clear in
+    /// those with one (section 4.5.2).
+    pub(crate) restart_nonexistent: bool,
 }
 
 /// An access unit's sync and directory, read.
@@ -82,7 +85,7 @@ pub(crate) fn read_unit(data: &[u8], substreams: Option<usize>) -> Result<Unit, 
     let mut ends = [0usize; MAX_SUBSTREAMS];
     for (entry, end) in entries.iter_mut().zip(&mut ends).take(substreams) {
         let extra = r.read_bit()?;
-        let _restart_nonexistent = r.read_bit()?;
+        entry.restart_nonexistent = r.read_bit()?;
         entry.checked = r.read_bit()?;
         let _reserved = r.read_bit()?;
         *end = usize::try_from(r.read_bits(12)?).unwrap_or(usize::MAX);

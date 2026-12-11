@@ -316,7 +316,8 @@ fn refuses_forms_ffmpeg_refuses_or_that_were_never_observed() {
             "{header}: {got:?}"
         );
     }
-    // ffmpeg decodes these, but no stream was seen to use them.
+    // ffmpeg decodes these, but no stream was seen to use them. They come from block headers,
+    // so they are refused as damage, not as forms that end a stream.
     let negative_shift = stereo("0 0 0 1 1111 0000  0 0  0");
     let mut lsbs = Bits::default();
     lsbs.text("0 0 0 0 0  1 0 0 0 00 11001");
@@ -325,6 +326,181 @@ fn refuses_forms_ffmpeg_refuses_or_that_were_never_observed() {
     }
     for unit in [negative_shift, mono(&lsbs)] {
         let got = decode(&[unit]);
-        assert!(matches!(got[0], Err(Error::Unsupported { .. })), "{got:?}");
+        assert!(matches!(got[0], Err(Error::Invalid { .. })), "{got:?}");
     }
+}
+
+#[test]
+fn the_channel_assignment_puts_each_matrix_channel_in_its_place() {
+    // Matrix channel 0 goes to place 1 and channel 1 to place 0: ffmpeg gave the second coded
+    // channel first.
+    let mut seg = craft::restart(Restart {
+        assignment: Some([1, 0, 0, 0, 0, 0, 0, 0]),
+        ..Restart::default()
+    });
+    seg.text("0 0 0 0 0  0 0");
+    plain_block(&mut seg, 0, true);
+    let got = decode(&[craft::unit(&seg, true)]);
+    let coded = plain_samples(&[0]);
+    assert_eq!(
+        got[0].as_ref().unwrap(),
+        &[&coded[8..], &coded[..8]].concat()
+    );
+}
+
+/// Two units with restart headers, the second's lossless check `check`, each block header
+/// `header` and a plain block from `first`.
+fn checked(restart: Restart, header: &str, first: u64, check: u8) -> Vec<Result<Vec<i32>, Error>> {
+    let unit = |check| {
+        let mut seg = craft::restart(Restart { check, ..restart });
+        seg.text(header);
+        plain_block(&mut seg, first, true);
+        craft::unit(&seg, true)
+    };
+    decode(&[unit(0x55), unit(check)])
+}
+
+#[test]
+fn the_lossless_check_numbers_channels_by_matrix_channel() {
+    // With the assignment swapped, ffmpeg calculated 0xC3 and reported a check of 0xE1, which
+    // numbering by place gives, as failed.
+    let swapped = Restart {
+        assignment: Some([1, 0, 0, 0, 0, 0, 0, 0]),
+        ..Restart::default()
+    };
+    let header = "0 0 0 0 0  0 0";
+    assert!(checked(swapped, header, 0, 0xC3)[1].is_ok());
+    assert!(checked(swapped, header, 0, 0xE1)[1].is_err());
+}
+
+#[test]
+fn the_lossless_check_takes_the_samples_after_the_output_shift() {
+    // Channel 0 shifted up by 1: ffmpeg calculated 0xD3 and reported 0xCB, the check of the
+    // samples before the shift, as failed.
+    let header = "0 0 0 1 0001 0000  0  0 0";
+    let right = checked(Restart::default(), header, 1, 0xD3);
+    assert!(right[1].is_ok());
+    assert_eq!(
+        &right[1].as_ref().unwrap()[..8],
+        &[2, 4, 6, 8, 10, 12, 14, 16]
+    );
+    assert!(checked(Restart::default(), header, 1, 0xCB)[1].is_err());
+}
+
+#[test]
+fn filter_history_carries_on_through_a_restart_header() {
+    // An FIR filter of order 1 and coefficient 1 on channel 0: a unit of residuals 5, then
+    // after a restart header the same filter and residuals 0. ffmpeg went on from 40.
+    let unit = |step: u64, check: u8| {
+        let mut seg = craft::restart(Restart {
+            check,
+            ..Restart::default()
+        });
+        seg.text("0 0 0 0 0  1 1 0001 0000 00010 000 01 0  0 0 00 11000  0");
+        for _ in 0..8 {
+            seg.put((1 << 23) + step, 24).put(1 << 23, 24);
+        }
+        seg.flag(true);
+        craft::unit(&seg, true)
+    };
+    let first: Vec<i32> = (1..=8).map(|i| 5 * i).collect();
+    let mut check = LosslessCheck::default();
+    check.add(0, &first);
+    check.add(1, &[0; 8]);
+    let got = decode(&[unit(5, 0), unit(0, check.value())]);
+    assert_eq!(got[0].as_ref().unwrap()[..8], first);
+    assert_eq!(got[1].as_ref().unwrap()[..8], [40; 8]);
+}
+
+#[test]
+fn the_dither_register_runs_on_across_units() {
+    // Channel 1 = dither A, in a unit with a restart header and one without.
+    let seed = 0x41_2345;
+    let mut first = craft::restart(Restart {
+        seed,
+        ..Restart::default()
+    });
+    first.text("0 0 1 0001  0001 0000 0  0 0 1 01 0  0 0  0 0");
+    let mut second = Bits::default();
+    second.flag(false);
+    for seg in [&mut first, &mut second] {
+        for _ in 0..8 {
+            seg.put(1 << 23, 24).put(1 << 23, 24);
+        }
+        seg.flag(true);
+    }
+    let got = decode(&[craft::unit(&first, true), craft::unit(&second, false)]);
+    let dither: Vec<i32> = [&got[0], &got[1]]
+        .iter()
+        .flat_map(|g| g.as_ref().unwrap()[8..].to_vec())
+        .collect();
+    let mut r = seed as u32;
+    let model: Vec<i32> = (0..16).map(|_| noise::dither(&mut r).0).collect();
+    assert_eq!(dither, model);
+    // As ffmpeg gave them.
+    assert_eq!(dither[6..10], [-79, 11, -40, 21]);
+}
+
+#[test]
+fn noise_runs_on_across_units_drawing_a_power_of_two_for_the_rate() {
+    // Channel 1 = noise · 2^8 (a noise shift of 15) in two units at 48, 96 and 192 kHz, each
+    // one block of a whole unit: ffmpeg's output fitted 64, 128 and 256 values a unit.
+    for (rate, frame, count) in [(0, 40usize, 64usize), (1, 80, 128), (2, 160, 256)] {
+        let seed = 0x12_3456;
+        let mut first = craft::restart(Restart {
+            sync: 0x31EB,
+            seed,
+            ..Restart::default()
+        });
+        first.text("0 1").put(frame as u64, 9);
+        first.text("1 0001  0001 0000 0  0 0  1111  0 0  0 0");
+        let mut second = Bits::default();
+        second.flag(false);
+        for seg in [&mut first, &mut second] {
+            for _ in 0..frame {
+                seg.put(1 << 23, 24).put(1 << 23, 24);
+            }
+            seg.flag(true);
+        }
+        let sync = craft::Sync {
+            rate,
+            ..craft::Sync::two(2)
+        };
+        let units = [
+            craft::unit_of(&first, Some(sync.bytes())),
+            craft::unit(&second, false),
+        ];
+        let got = decode(&units);
+        let mut r = seed as u32;
+        let mut values = [0; MAX_NOISE];
+        for unit in &got {
+            noise::fill(&mut r, &mut values, count);
+            let expected: Vec<i32> = (0..frame)
+                .map(|i| values[(1 + 3 * i) % count] << 8)
+                .collect();
+            assert_eq!(
+                unit.as_ref().unwrap()[frame..],
+                expected,
+                "rate code {rate}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_coded_sample_outside_24_bits_is_damage_even_if_a_matrix_brings_it_back() {
+    // Channel 0: 24 LSBs of all ones and an offset of 5, 2^23 + 4; then halved by a matrix.
+    let mut seg = craft::restart(Restart::default());
+    seg.text("0 0 1 0001  0000 0001 0  1 001 0 0 0  0 0");
+    seg.text("1 0 0 1")
+        .signed(5, 15)
+        .put(0, 2)
+        .put(24, 5)
+        .text("0");
+    for _ in 0..8 {
+        seg.put((1 << 24) - 1, 24).put(1 << 23, 24);
+    }
+    seg.flag(true);
+    let got = decode(&[craft::unit(&seg, true)]);
+    assert!(matches!(got[0], Err(Error::Invalid { .. })), "{got:?}");
 }
