@@ -130,10 +130,11 @@ fn reads_at_most_max_chars_of_text() {
     );
     // Braces that never close are text, read once, not searched for again and again.
     let braces = "{".repeat(200_000);
-    let start = std::time::Instant::now();
+    crate::work::take();
     let parsed = read(&braces);
     assert_eq!(parsed.spans[0].text.len(), MAX_CHARS);
-    assert!(start.elapsed().as_secs_f64() < 1.0, "{:?}", start.elapsed());
+    let scanned = crate::work::take().scanned;
+    assert!(scanned <= braces.len() as u64, "{scanned}");
 }
 
 #[test]
@@ -141,7 +142,11 @@ fn finds_repeated_looks_without_comparing_each() {
     let text: String = (0..3000)
         .map(|i| format!("{{\\1c&H{:06X}&}}x", i % 1500))
         .collect();
+    crate::work::take();
     let parsed = read(&text);
     assert_eq!(parsed.looks.len(), 1500);
     assert_eq!(parsed.spans.len(), 3000);
+    // One look found per run of text; comparing with each came to over two million.
+    let looks = crate::work::take().looks;
+    assert!(looks <= 3000, "{looks}");
 }

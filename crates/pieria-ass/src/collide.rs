@@ -69,6 +69,7 @@ impl Places {
 /// order from where it starts, each one it would overlap moving it beyond. Sorting makes this
 /// O(n log n) for n boxes, where trying each box again after every move was O(n²).
 fn fit(area: &Area, taken: &[Area]) -> f32 {
+    crate::work::count(|w| w.compared += taken.len() as u64);
     let mut spans: Vec<(f32, f32)> = taken
         .iter()
         .filter(|t| t.layer == area.layer && area.left < t.right && t.left < area.right)

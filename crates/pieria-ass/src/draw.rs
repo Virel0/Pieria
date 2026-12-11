@@ -108,6 +108,7 @@ pub(crate) fn draw(
             if paint(&mut pixmap, (area.x(), area.y()), *b, &parts, layer, canvas)? {
                 budget -= size;
                 cost.painted += size;
+                crate::work::count(|w| w.painted += size);
             }
         }
     }

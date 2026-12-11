@@ -158,6 +158,7 @@ pub(crate) fn outlines(
             }
         })
         .collect();
+    crate::work::count(|w| w.points += points as u64);
     (shapes, points)
 }
 

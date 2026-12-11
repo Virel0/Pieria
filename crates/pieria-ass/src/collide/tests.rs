@@ -67,15 +67,18 @@ fn fits_into_gaps_between_boxes() {
 }
 
 #[test]
-fn places_thousands_of_events_quickly() {
+fn places_thousands_of_events_looking_at_each_box_once() {
     let mut places = Places::default();
     let events: Vec<(usize, Area)> = (0..crate::MAX_SHOWN)
         .map(|i| (i, area(0, i % 2 == 0, 300.0)))
         .collect();
-    let start = std::time::Instant::now();
+    crate::work::take();
     let moves = places.place(&events);
-    // Trying every box again after each move took over 20 seconds here in a debug build.
-    assert!(start.elapsed().as_secs_f64() < 5.0, "{:?}", start.elapsed());
+    // Each event looks at the boxes placed before it once; trying every box again after each
+    // move looked at them over and over.
+    let n = events.len() as u64;
+    let compared = crate::work::take().compared;
+    assert!(compared <= n * (n - 1) / 2, "{compared}");
     assert_eq!(moves[2], -20.0);
     assert_eq!(moves[3], 40.0, "below the first, and the second moved down");
 }

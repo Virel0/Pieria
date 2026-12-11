@@ -121,12 +121,16 @@ pub(crate) fn parse(text: &str, style: &Style, hard_n: bool) -> Parsed {
         }
         rest = rest.get(c.len_utf8()..).unwrap_or_default();
         match c {
-            '{' => match rest.split_once('}').filter(|_| closed) {
+            '{' => match closed.then(|| rest.split_once('}')).flatten() {
                 Some((block, after)) => {
+                    crate::work::count(|w| w.scanned += block.len() as u64 + 1);
                     rest = after;
                     reader.block(block);
                 }
                 None => {
+                    if closed {
+                        crate::work::count(|w| w.scanned += rest.len() as u64);
+                    }
                     closed = false;
                     reader.push('{');
                 }
@@ -188,6 +192,7 @@ impl Reader {
         if self.text.is_empty() {
             return;
         }
+        crate::work::count(|w| w.looks += 1);
         let looks = &mut self.parsed.looks;
         let look = *self.known.entry(self.look.key()).or_insert_with(|| {
             looks.push(self.look.clone());

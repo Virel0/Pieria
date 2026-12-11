@@ -1,4 +1,5 @@
 use super::*;
+use crate::work;
 
 fn lato() -> Vec<Vec<u8>> {
     fonts::tests::lato()
@@ -168,45 +169,81 @@ fn draws_huge_outlines_and_shadows_without_panicking() {
     }
 }
 
-/// Renders `events` once at 1080p, returning how many pictures and how long it took.
-fn timed(events: &str, width: u32, height: u32) -> (usize, std::time::Duration) {
+/// Renders `events` once on a `width` × `height` frame, giving the pictures and the work it
+/// took (counted, not timed, so the bounds hold on any machine and build).
+fn measured(events: &str, width: u32, height: u32) -> (Vec<Image>, work::Work) {
     let subtitles = big(events, true, 1920);
     let mut r = Renderer::new(&subtitles, lato(), None, width, height, &Limits::default()).unwrap();
-    let start = std::time::Instant::now();
+    work::take();
     let images = r.render(1_000_000_000).unwrap();
-    (images.len(), start.elapsed())
+    (images, work::take())
+}
+
+fn pixels(images: &[Image]) -> u64 {
+    images
+        .iter()
+        .map(|i| u64::from(i.width) * u64::from(i.height))
+        .sum()
 }
 
 #[test]
 fn many_looks_in_one_event_stay_cheap() {
     let looks: String = (0..1600).map(|i| format!("{{\\1c&H{i:06X}&}}W ")).collect();
-    let (images, took) = timed(&line("Default", &looks), 1920, 1080);
-    assert_eq!(images, 1);
-    // Painting the whole picture for each look took 4.4 seconds in a release build.
-    assert!(took.as_secs_f64() < 20.0, "{took:?}");
+    let (images, work) = measured(&line("Default", &looks), 1920, 1080);
+    assert_eq!(images.len(), 1);
+    // Painting is bounded by the picture, not by the looks: every look and layer painting
+    // the whole picture came to thousands of times its pixels.
+    assert!(
+        work.painted <= draw::PAINT_BUDGET * pixels(&images),
+        "{work:?}"
+    );
+    // One look found per run of text, where comparing with each came to over a million.
+    assert!(work.looks <= 1600, "{work:?}");
 }
 
 #[test]
 fn many_events_at_once_stay_cheap() {
     let offscreen = line("Default", "{\\an8}The same line").replace(",0,0,0,,", ",0,0,-100000,,");
-    let (images, took) = timed(&offscreen.repeat(4000), 640, 360);
-    assert_eq!(images, 0);
-    // Placing them took 7.5 seconds in a release build, trying each box again after each move.
-    assert!(took.as_secs_f64() < 20.0, "off the frame: {took:?}");
-    let (_, took) = timed(
+    let (images, some) = measured(&offscreen.repeat(3000), 640, 360);
+    assert!(images.is_empty());
+    let (_, more) = measured(&offscreen.repeat(6000), 640, 360);
+    // Placing events apart looks at each box once per event placed, at most MAX_SHOWN of
+    // them, however many the script has.
+    let most = (MAX_SHOWN * MAX_SHOWN / 2) as u64;
+    assert_eq!(some.compared, more.compared);
+    assert!(more.compared <= most, "{more:?}");
+    let (images, work) = measured(
         &line("Default", "The same line of dialogue").repeat(4000),
         640,
         360,
     );
-    assert!(took.as_secs_f64() < 20.0, "on the frame: {took:?}");
+    // Events new on screen are drawn within the budget of one call, plus the one that
+    // passed it.
+    assert!(
+        work.points <= NEW_POINTS + outline::MAX_POINTS as u64,
+        "{work:?}"
+    );
+    let frame = 640 * 360;
+    assert!(
+        work.painted <= NEW_PAINT * frame + draw::PAINT_BUDGET * frame,
+        "{work:?}"
+    );
+    assert!(!images.is_empty());
 }
 
 #[test]
 fn a_huge_event_stays_cheap() {
-    let (images, took) = timed(&line("Default", &"a".repeat(1_000_000)), 1920, 1080);
-    assert_eq!(images, 1);
-    // Pathing every glyph took 47 seconds and 7.8 GB in a release build.
-    assert!(took.as_secs_f64() < 5.0, "{took:?}");
+    // 300 letters already run past both sides of the frame.
+    let (images, wide) = measured(&line("Default", &"a".repeat(300)), 1920, 1080);
+    assert_eq!(images.len(), 1);
+    let (images, work) = measured(&line("Default", &"a".repeat(1_000_000)), 1920, 1080);
+    assert_eq!(images.len(), 1);
+    // Only the letters near the frame are pathed, as many as for the 300 (give or take one at
+    // each side); every letter of the million was.
+    assert!(
+        work.points <= wide.points * 11 / 10,
+        "{work:?} against {wide:?}"
+    );
 }
 
 #[test]
