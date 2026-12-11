@@ -3,7 +3,7 @@
 
 use pieria_core::Error;
 
-use crate::ebml::{children, float, uint};
+use crate::ebml::{children, float, sint, uint, utf8};
 use crate::ids;
 
 /// Matroska's tick when the file doesn't say: one millisecond.
@@ -39,6 +39,21 @@ pub(crate) fn parse(body: &[u8], at: u64) -> Result<Info, Error> {
         timestamp_scale: scale,
         duration_ns: duration.and_then(|ticks| nanoseconds(ticks, scale)),
     })
+}
+
+/// The segment's title and the date it was made (nanoseconds from 2001-01-01T00:00:00 UTC, a
+/// date element of RFC 8794, section 7.6), where its information gives them.
+pub(crate) fn about(body: &[u8], at: u64) -> Result<(Option<String>, Option<i64>), Error> {
+    let (mut title, mut date) = (None, None);
+    for child in children(body, at) {
+        let child = child?;
+        match child.id {
+            ids::TITLE => title = Some(utf8(child.body, child.at)?),
+            ids::DATE_UTC => date = Some(sint(child.body, child.at)?),
+            _ => {}
+        }
+    }
+    Ok((title, date))
 }
 
 /// A duration of `ticks` (a float in the file) as whole nanoseconds; None if it's not a

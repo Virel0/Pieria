@@ -1,0 +1,666 @@
+use std::io::Cursor;
+use std::ops::ControlFlow;
+
+use super::*;
+use crate::{
+    Audio, BlockAddition, Chapter, ChapterTitle, Colour, Compression, Edition, Interlacing, Lace,
+    SimpleTag, Tag, TagValue, Video, each_frame, read, read_attachment, read_cues,
+};
+
+fn track(number: u64, kind: TrackKind, codec: &str) -> Track {
+    Track {
+        number,
+        uid: Some(1000 + number),
+        kind,
+        codec_id: codec.to_owned(),
+        codec_private: Vec::new(),
+        name: None,
+        language: "und".to_owned(),
+        enabled: true,
+        default: true,
+        forced: false,
+        hearing_impaired: None,
+        visual_impaired: None,
+        text_descriptions: None,
+        original: None,
+        commentary: None,
+        default_duration_ns: None,
+        codec_delay_ns: 0,
+        seek_pre_roll_ns: 0,
+        video: None,
+        audio: None,
+        compression: None,
+        encrypted: false,
+        block_additions: Vec::new(),
+    }
+}
+
+/// A video track with every field the writer writes set, an audio track and a subtitle track.
+fn tracks() -> Vec<Track> {
+    let mut video = track(1, TrackKind::Video, "V_MPEGH/ISO/HEVC");
+    video.codec_private = vec![1, 2, 3, 4];
+    video.name = Some("Picture ✓".to_owned());
+    video.language = "en-GB".to_owned();
+    video.default_duration_ns = Some(41_708_333);
+    video.video = Some(Video {
+        pixel_width: 1920,
+        pixel_height: 800,
+        display_width: Some(1920),
+        display_height: Some(1080),
+        display_unit: 3,
+        interlacing: Interlacing::Progressive,
+        colour: Some(Colour {
+            matrix_coefficients: 9,
+            bits_per_channel: 10,
+            range: 1,
+            transfer_characteristics: 16,
+            primaries: 9,
+            max_cll: Some(1000),
+            max_fall: Some(400),
+        }),
+    });
+    video.block_additions = vec![BlockAddition {
+        value: Some(1),
+        id_type: u64::from(u32::from_be_bytes(*b"dvcC")),
+        extra_data: vec![1, 0, 16, 53],
+    }];
+    let mut audio = track(2, TrackKind::Audio, "A_OPUS");
+    audio.language = "fra".to_owned();
+    audio.default = false;
+    audio.enabled = false;
+    audio.original = Some(true);
+    audio.commentary = Some(false);
+    audio.codec_delay_ns = 6_500_000;
+    audio.seek_pre_roll_ns = 80_000_000;
+    audio.default_duration_ns = Some(20_000_000);
+    audio.audio = Some(Audio {
+        sampling_frequency: 48_000.0,
+        output_sampling_frequency: Some(96_000.0),
+        channels: 6,
+        bit_depth: Some(24),
+    });
+    let mut subs = track(3, TrackKind::Subtitle, "S_TEXT/UTF8");
+    subs.forced = true;
+    subs.hearing_impaired = Some(true);
+    vec![video, audio, subs]
+}
+
+fn chapters() -> Vec<Edition> {
+    let title = |text: &str, language: &str| ChapterTitle {
+        text: text.to_owned(),
+        language: language.to_owned(),
+    };
+    vec![Edition {
+        uid: Some(7),
+        default: true,
+        ordered: false,
+        chapters: vec![Chapter {
+            uid: 11,
+            start_ns: 0,
+            end_ns: Some(2_000_000_000),
+            hidden: false,
+            titles: vec![title("Début", "fra"), title("Start", "en-US")],
+            chapters: vec![Chapter {
+                uid: 12,
+                start_ns: 500_000_000,
+                end_ns: None,
+                hidden: true,
+                titles: vec![title("Inside", "eng")],
+                chapters: Vec::new(),
+            }],
+        }],
+    }]
+}
+
+fn tags() -> Vec<Tag> {
+    let simple = |name: &str, value: TagValue| SimpleTag {
+        name: name.to_owned(),
+        language: "und".to_owned(),
+        default: true,
+        value,
+        children: Vec::new(),
+    };
+    let mut nested = simple("ACTOR", TagValue::String("Alice".to_owned()));
+    nested.children = vec![simple("CHARACTER", TagValue::String("Bob".to_owned()))];
+    nested.language = "de-AT".to_owned();
+    nested.default = false;
+    vec![
+        Tag {
+            target_type_value: 50,
+            track_uids: Vec::new(),
+            edition_uids: Vec::new(),
+            chapter_uids: Vec::new(),
+            attachment_uids: Vec::new(),
+            simple_tags: vec![
+                simple("TITLE", TagValue::String("A film".to_owned())),
+                nested,
+            ],
+        },
+        Tag {
+            target_type_value: 30,
+            track_uids: vec![1002],
+            edition_uids: vec![7],
+            chapter_uids: vec![11],
+            attachment_uids: vec![99],
+            simple_tags: vec![
+                simple("BLOB", TagValue::Binary(vec![0, 1, 2])),
+                simple("EMPTY", TagValue::None),
+            ],
+        },
+    ]
+}
+
+fn frame(track: u64, timestamp: i64, keyframe: bool, data: &[u8]) -> Frame {
+    Frame {
+        track,
+        timestamp,
+        keyframe,
+        duration: None,
+        lace: Lace { index: 0, count: 1 },
+        discard_padding: None,
+        data: data.to_vec(),
+    }
+}
+
+/// Frames of every kind the writer has a rule for: keyframes and not, laced audio with
+/// sizes alike and not, BlockGroups for durations, discard padding and a reference.
+fn frames() -> Vec<Frame> {
+    let laced = |timestamp: i64, sizes: &[usize]| {
+        let count = u16::try_from(sizes.len()).unwrap();
+        sizes
+            .iter()
+            .enumerate()
+            .map(|(i, &size)| Frame {
+                lace: Lace {
+                    index: u16::try_from(i).unwrap(),
+                    count,
+                },
+                ..frame(2, timestamp, true, &vec![u8::try_from(i).unwrap(); size])
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut out = vec![
+        frame(1, 0, true, b"key"),
+        frame(2, -7, true, b"early"),
+        frame(1, 125, false, b"delta"),
+    ];
+    out.extend(laced(20, &[3, 3, 3]));
+    out.extend(laced(80, &[1, 400, 2, 70_000]));
+    out.push(Frame {
+        duration: Some(500),
+        ..frame(3, 40, true, b"Hello")
+    });
+    out.push(Frame {
+        duration: Some(42),
+        ..frame(1, 83, false, b"delta with a duration")
+    });
+    out.push(frame(1, 1000, true, b"second key"));
+    out.push(Frame {
+        discard_padding: Some(-1_000_000),
+        ..frame(2, 1001, true, b"padded at the start")
+    });
+    out.push(Frame {
+        discard_padding: Some(3_250_000),
+        duration: Some(18),
+        ..frame(2, 1021, true, b"padded at the end")
+    });
+    out
+}
+
+fn write(contents: &Contents<'_>, attach: &[AttachedFile<'_>], frames: Vec<Frame>) -> Vec<u8> {
+    let mut w = Writer::new(Cursor::new(Vec::new()), contents, &Limits::default()).unwrap();
+    for a in attach {
+        w.attach(a).unwrap();
+    }
+    for f in frames {
+        w.frame(f).unwrap();
+    }
+    w.finish().unwrap().into_inner()
+}
+
+fn all_frames(data: &[u8]) -> Vec<Frame> {
+    let mkv = read(data, &Limits::default()).unwrap();
+    let numbers: Vec<u64> = mkv.tracks.iter().map(|t| t.number).collect();
+    let mut out = Vec::new();
+    each_frame(data, &mkv, &numbers, None, &Limits::default(), |f| {
+        out.push(f);
+        Ok(ControlFlow::Continue(()))
+    })
+    .unwrap();
+    out
+}
+
+#[test]
+fn what_is_written_reads_back_the_same() {
+    let (tracks, chapters, tags) = (tracks(), chapters(), tags());
+    let contents = Contents {
+        timestamp_scale: 1_000_000,
+        title: Some("A film ✓"),
+        date_utc_ns: Some(-86_400_000_000_000),
+        duration_ns: None,
+        tracks: &tracks,
+        chapters: &chapters,
+        tags: &tags,
+    };
+    let font = AttachedFile {
+        uid: 99,
+        name: "Font ✓.ttf",
+        media_type: "font/ttf",
+        description: Some("A font"),
+        data: &[7; 3000],
+    };
+    let notes = AttachedFile {
+        uid: 100,
+        name: "notes.txt",
+        media_type: "text/plain",
+        description: None,
+        data: b"",
+    };
+    let data = write(&contents, &[font, notes], frames());
+    let mkv = read(&data[..], &Limits::default()).unwrap();
+    assert_eq!(mkv.doc_type, crate::DocType::Matroska);
+    assert_eq!(mkv.doc_type_version, 4);
+    assert_eq!(mkv.title.as_deref(), Some("A film ✓"));
+    assert_eq!(mkv.date_utc_ns, Some(-86_400_000_000_000));
+    assert_eq!(mkv.info.timestamp_scale, 1_000_000);
+    assert_eq!(mkv.tracks, tracks);
+    assert_eq!(mkv.chapters, chapters);
+    assert_eq!(mkv.tags, tags);
+    let files: Vec<_> = mkv
+        .attachments
+        .iter()
+        .map(|a| {
+            let bytes = read_attachment(&data[..], a, &Limits::default()).unwrap();
+            (
+                a.uid,
+                a.name.as_str(),
+                a.media_type.as_str(),
+                a.description.clone(),
+                bytes,
+            )
+        })
+        .collect();
+    assert_eq!(
+        files,
+        [
+            (
+                99,
+                "Font ✓.ttf",
+                "font/ttf",
+                Some("A font".to_owned()),
+                vec![7; 3000]
+            ),
+            (100, "notes.txt", "text/plain", None, Vec::new()),
+        ]
+    );
+    assert_eq!(all_frames(&data), frames());
+}
+
+#[test]
+fn the_duration_is_where_the_last_frame_ends() {
+    let tracks = tracks();
+    let contents = Contents {
+        timestamp_scale: 1_000_000,
+        title: None,
+        date_utc_ns: None,
+        duration_ns: None,
+        tracks: &tracks,
+        chapters: &[],
+        tags: &[],
+    };
+    let mkv_of = |frames| read(&write(&contents, &[], frames)[..], &Limits::default()).unwrap();
+    // The video's last frame lasts the track's default duration (1000 + 41.708333 ms), past
+    // the audio's last block, which lasts its BlockDuration (1021 + 18 ms).
+    assert_eq!(mkv_of(frames()).info.duration_ns, Some(1_041_708_333));
+    // A video frame without one lasts the track's default duration.
+    let mkv = mkv_of(vec![frame(1, 2000, true, b"k")]);
+    assert_eq!(mkv.info.duration_ns, Some(2_041_708_333));
+    assert_eq!(mkv.title, None);
+    assert!(mkv.chapters.is_empty() && mkv.tags.is_empty() && mkv.attachments.is_empty());
+    // No frames, no duration.
+    assert_eq!(mkv_of(Vec::new()).info.duration_ns, None);
+    // A frame with no duration of its own or its track's lasts as long as the gap before it.
+    let subtitles = |times: &[i64]| times.iter().map(|&t| frame(3, t, true, b"s")).collect();
+    assert_eq!(
+        mkv_of(subtitles(&[0, 32, 64])).info.duration_ns,
+        Some(96_000_000)
+    );
+    assert_eq!(
+        mkv_of(subtitles(&[100])).info.duration_ns,
+        Some(100_000_000)
+    );
+    // A duration given beforehand is the one written.
+    let given = Contents {
+        duration_ns: Some(1_234_567_000),
+        ..contents
+    };
+    let data = write(&given, &[], frames());
+    let mkv = read(&data[..], &Limits::default()).unwrap();
+    assert_eq!(mkv.info.duration_ns, Some(1_234_567_000));
+}
+
+/// The clusters' timestamps, in the file's order, found by walking the blocks' headers.
+fn cluster_times(data: &[u8]) -> Vec<u64> {
+    let mut times = Vec::new();
+    let mut at = 0;
+    while let Some(i) = data[at..]
+        .windows(4)
+        .position(|w| w == [0x1F, 0x43, 0xB6, 0x75])
+    {
+        let cluster = at + i;
+        // Four ID bytes, eight size bytes, then the Timestamp element: E7, its size, its value.
+        assert_eq!(data[cluster + 12], 0xE7);
+        let len = usize::from(data[cluster + 13] & 0x7F);
+        let value = &data[cluster + 14..cluster + 14 + len];
+        times.push(value.iter().fold(0, |v, b| (v << 8) | u64::from(*b)));
+        at = cluster + 4;
+    }
+    times
+}
+
+#[test]
+fn a_cluster_starts_at_each_video_keyframe_and_every_five_seconds() {
+    let tracks = tracks();
+    let contents = Contents {
+        timestamp_scale: 1_000_000,
+        title: None,
+        date_utc_ns: None,
+        duration_ns: None,
+        tracks: &tracks,
+        chapters: &[],
+        tags: &[],
+    };
+    // Audio stored before the first keyframe shares its cluster.
+    let mut frames = vec![frame(2, 0, true, b"a"), frame(1, 0, true, b"k")];
+    // A long group of pictures: video and audio, a frame a second, no keyframe for 12 s.
+    for s in 1..12 {
+        frames.push(frame(1, s * 1000, false, b"d"));
+        frames.push(frame(2, s * 1000, true, b"a"));
+    }
+    frames.push(frame(2, 12_000, true, b"a"));
+    frames.push(frame(1, 12_040, true, b"k"));
+    let data = write(&contents, &[], frames.clone());
+    assert_eq!(cluster_times(&data), [0, 5000, 10_000, 12_040]);
+    assert_eq!(all_frames(&data), frames);
+    // Only video keyframes are cued when there's video.
+    let mkv = read(&data[..], &Limits::default()).unwrap();
+    let cues = read_cues(&data[..], &mkv, &Limits::default()).unwrap();
+    let cued: Vec<_> = cues.iter().map(|c| (c.time, c.track)).collect();
+    assert_eq!(cued, [(0, 1), (12_040, 1)]);
+}
+
+#[test]
+fn cues_point_at_their_blocks() {
+    let tracks = tracks();
+    let contents = Contents {
+        timestamp_scale: 1_000_000,
+        title: None,
+        date_utc_ns: None,
+        duration_ns: None,
+        tracks: &tracks,
+        chapters: &[],
+        tags: &[],
+    };
+    let data = write(&contents, &[], frames());
+    let mkv = read(&data[..], &Limits::default()).unwrap();
+    let cues = read_cues(&data[..], &mkv, &Limits::default()).unwrap();
+    let cued: Vec<_> = cues.iter().map(|c| (c.time, c.track)).collect();
+    // The video keyframes and the subtitle, in time order.
+    assert_eq!(cued, [(0, 1), (40, 3), (1000, 1)]);
+    for cue in &cues {
+        // Each cue's cluster and relative position lead to a block of its track at its time.
+        let first = all_from(&data, cue.cluster_at, cue.track);
+        assert_eq!(first.timestamp, i64::try_from(cue.time).unwrap());
+        let cluster_data = usize::try_from(cue.cluster_at).unwrap() + 12;
+        let block = cluster_data + usize::try_from(cue.relative_position.unwrap()).unwrap();
+        assert!(matches!(data[block], 0xA3 | 0xA0), "a block at {block}");
+    }
+}
+
+fn all_from(data: &[u8], cluster_at: u64, track: u64) -> Frame {
+    let mkv = read(data, &Limits::default()).unwrap();
+    let mut found = None;
+    each_frame(
+        data,
+        &mkv,
+        &[track],
+        Some(cluster_at),
+        &Limits::default(),
+        |f| {
+            found = Some(f);
+            Ok(ControlFlow::Break(()))
+        },
+    )
+    .unwrap();
+    found.unwrap()
+}
+
+#[test]
+fn without_video_an_audio_track_is_cued_once_a_cluster() {
+    let tracks = vec![tracks().remove(1)];
+    let contents = Contents {
+        timestamp_scale: 1_000_000,
+        title: None,
+        date_utc_ns: None,
+        duration_ns: None,
+        tracks: &tracks,
+        chapters: &[],
+        tags: &[],
+    };
+    let frames: Vec<_> = (0..300).map(|i| frame(2, i * 40, true, b"a")).collect();
+    let data = write(&contents, &[], frames.clone());
+    assert_eq!(cluster_times(&data), [0, 5000, 10_000]);
+    let mkv = read(&data[..], &Limits::default()).unwrap();
+    let cues = read_cues(&data[..], &mkv, &Limits::default()).unwrap();
+    let cued: Vec<_> = cues.iter().map(|c| c.time).collect();
+    assert_eq!(cued, [0, 5000, 10_000]);
+    assert_eq!(all_frames(&data), frames);
+}
+
+#[test]
+fn a_fine_tick_starts_a_cluster_before_a_block_time_overflows() {
+    // Microsecond ticks: a block can be at most 32,767 ticks after its cluster's start.
+    let tracks = vec![tracks().remove(1)];
+    let contents = Contents {
+        timestamp_scale: 1000,
+        title: None,
+        date_utc_ns: None,
+        duration_ns: None,
+        tracks: &tracks,
+        chapters: &[],
+        tags: &[],
+    };
+    let frames: Vec<_> = (0..5).map(|i| frame(2, i * 20_000, true, b"a")).collect();
+    let data = write(&contents, &[], frames.clone());
+    assert_eq!(cluster_times(&data), [0, 40_000, 80_000]);
+    assert_eq!(all_frames(&data), frames);
+    assert_eq!(
+        read(&data[..], &Limits::default())
+            .unwrap()
+            .info
+            .timestamp_scale,
+        1000
+    );
+}
+
+#[test]
+fn the_same_frames_give_the_same_bytes() {
+    let tracks = tracks();
+    let contents = Contents {
+        timestamp_scale: 1_000_000,
+        title: Some("t"),
+        date_utc_ns: None,
+        duration_ns: None,
+        tracks: &tracks,
+        chapters: &[],
+        tags: &[],
+    };
+    assert_eq!(
+        write(&contents, &[], frames()),
+        write(&contents, &[], frames())
+    );
+}
+
+#[test]
+fn a_file_cut_short_reads_up_to_its_last_block() {
+    let tracks = tracks();
+    let contents = Contents {
+        timestamp_scale: 1_000_000,
+        title: None,
+        date_utc_ns: None,
+        duration_ns: None,
+        tracks: &tracks,
+        chapters: &[],
+        tags: &[],
+    };
+    let mut w = Writer::new(Cursor::new(Vec::new()), &contents, &Limits::default()).unwrap();
+    let frames = vec![
+        frame(1, 0, true, b"key"),
+        frame(1, 40, false, b"delta"),
+        frame(1, 1000, true, b"key"),
+    ];
+    for f in frames.clone() {
+        w.frame(f).unwrap();
+    }
+    // Flushed but never finished: the segment's and the last cluster's sizes stay unknown.
+    w.out.file.flush().unwrap();
+    let data = w.out.file.get_ref().get_ref().clone();
+    assert_eq!(all_frames(&data), frames);
+}
+
+#[test]
+fn refuses_what_it_cant_write() {
+    let tracks = tracks();
+    let contents = Contents {
+        timestamp_scale: 1_000_000,
+        title: None,
+        date_utc_ns: None,
+        duration_ns: None,
+        tracks: &tracks,
+        chapters: &[],
+        tags: &[],
+    };
+    let limits = Limits::default();
+    let new = || Writer::new(Cursor::new(Vec::new()), &contents, &limits).unwrap();
+    let refused = |r: Result<(), WriteError>| matches!(r, Err(WriteError::Input(_)));
+
+    assert!(
+        refused(new().frame(frame(9, 0, true, b"x"))),
+        "an unknown track"
+    );
+    let second = Frame {
+        lace: Lace { index: 1, count: 2 },
+        ..frame(2, 0, true, b"x")
+    };
+    assert!(
+        refused(new().frame(second.clone())),
+        "a lace's second frame first"
+    );
+    let mut w = new();
+    w.frame(Frame {
+        lace: Lace { index: 0, count: 2 },
+        ..frame(2, 0, true, b"x")
+    })
+    .unwrap();
+    assert!(
+        refused(w.frame(frame(1, 0, true, b"x"))),
+        "another frame inside a lace"
+    );
+    let mut w = new();
+    w.frame(Frame {
+        lace: Lace { index: 0, count: 2 },
+        ..frame(2, 0, true, b"x")
+    })
+    .unwrap();
+    assert!(
+        matches!(w.finish(), Err(WriteError::Input(_))),
+        "a lace cut short"
+    );
+    let mut w = new();
+    w.frame(frame(1, 0, true, b"x")).unwrap();
+    let late = AttachedFile {
+        uid: 1,
+        name: "a",
+        media_type: "text/plain",
+        description: None,
+        data: b"",
+    };
+    assert!(refused(w.attach(&late)), "an attachment after a frame");
+    assert!(
+        refused(new().attach(&AttachedFile { uid: 0, ..late })),
+        "a zero ID"
+    );
+    let bad_type = AttachedFile {
+        media_type: "text/plain\n",
+        ..late
+    };
+    assert!(
+        refused(new().attach(&bad_type)),
+        "a media type outside ASCII"
+    );
+    assert!(
+        refused(new().frame(frame(1, -40_000, true, b"x"))),
+        "a block long before zero"
+    );
+
+    let mut compressed = tracks.clone();
+    compressed[2].compression = Some(Compression {
+        algorithm: 0,
+        settings: Vec::new(),
+        scope: 1,
+    });
+    let mut encrypted = tracks.clone();
+    encrypted[0].encrypted = true;
+    let mut doubled = tracks.clone();
+    doubled[1].number = 1;
+    let mut bad_codec = tracks.clone();
+    bad_codec[0].codec_id = "V_ÜBER".to_owned();
+    for (what, tracks, scale) in [
+        ("compressed", &compressed, 1_000_000),
+        ("encrypted", &encrypted, 1_000_000),
+        ("one number twice", &doubled, 1_000_000),
+        ("a codec ID outside ASCII", &bad_codec, 1_000_000),
+        ("a zero tick", &tracks, 0),
+    ] {
+        let contents = Contents {
+            timestamp_scale: scale,
+            tracks,
+            ..contents
+        };
+        let made = Writer::new(Cursor::new(Vec::new()), &contents, &limits);
+        assert!(matches!(made, Err(WriteError::Input(_))), "{what}");
+    }
+}
+
+#[test]
+fn output_failures_are_reported_as_such() {
+    struct Full;
+    impl Write for Full {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::StorageFull.into())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::ErrorKind::StorageFull.into())
+        }
+    }
+    impl Seek for Full {
+        fn seek(&mut self, _: SeekFrom) -> io::Result<u64> {
+            Ok(0)
+        }
+    }
+    let tracks = tracks();
+    let contents = Contents {
+        timestamp_scale: 1_000_000,
+        title: None,
+        date_utc_ns: None,
+        duration_ns: None,
+        tracks: &tracks,
+        chapters: &[],
+        tags: &[],
+    };
+    let w = Writer::new(Full, &contents, &Limits::default()).unwrap();
+    assert_eq!(
+        w.finish().err(),
+        Some(WriteError::Output(io::ErrorKind::StorageFull))
+    );
+}

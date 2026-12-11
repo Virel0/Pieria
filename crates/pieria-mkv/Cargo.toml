@@ -1,6 +1,6 @@
 [package]
 name = "pieria-mkv"
-description = "Reading Matroska and WebM files, from RFC 9559 and RFC 8794."
+description = "Reading Matroska and WebM files and writing Matroska, from RFC 9559 and RFC 8794."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

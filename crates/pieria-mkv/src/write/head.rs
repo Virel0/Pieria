@@ -1,0 +1,321 @@
+//! What comes before the clusters: the EBML header (RFC 8794, section 11.2), and the segment's
+//! information, tracks, chapters and tags (RFC 9559, sections 5.1.2, 5.1.4, 5.1.7 and 5.1.8).
+//! A value the reader takes as the default when its element is missing is left out, except a
+//! track's language and default flag and a tag's default flag, written always: ffmpeg, observed
+//! as a black box, takes a tag without the flag as not the default.
+
+use pieria_core::{Error, Limits};
+
+use super::Contents;
+use super::element::{bytes, flag, float, master, string, uint, utf8, void};
+use crate::ids;
+use crate::{Audio, BlockAddition, Chapter, ChapterTitle, Colour, Edition, Interlacing};
+use crate::{SimpleTag, Tag, TagValue, Track, TrackKind, Video};
+
+/// The Matroska version the writer's elements need: 4, for BCP 47 languages, the track flags
+/// RFC 9559 added and block addition mappings.
+const DOC_TYPE_VERSION: u64 = 4;
+/// The version a reader must know: 2, for SimpleBlocks.
+const DOC_TYPE_READ_VERSION: u64 = 2;
+/// The name written as the muxing and the writing application, which RFC 9559 requires.
+const APP: &str = "pieria";
+/// The bytes Info's Duration takes once known: a 2-byte ID, a 1-byte size and an 8-byte float.
+pub(crate) const DURATION_ROOM: u64 = 11;
+
+/// Appends the EBML header.
+pub(crate) fn ebml_header(out: &mut Vec<u8>) -> Result<(), Error> {
+    master(out, ids::EBML, |h| {
+        uint(h, ids::EBML_VERSION, 1)?;
+        uint(h, ids::EBML_READ_VERSION, 1)?;
+        uint(h, ids::EBML_MAX_ID_LENGTH, 4)?;
+        uint(h, ids::EBML_MAX_SIZE_LENGTH, 8)?;
+        string(h, ids::DOC_TYPE, "matroska")?;
+        uint(h, ids::DOC_TYPE_VERSION, DOC_TYPE_VERSION)?;
+        uint(h, ids::DOC_TYPE_READ_VERSION, DOC_TYPE_READ_VERSION)
+    })
+}
+
+/// Appends the segment's information, with its title and date where given, its last [`DURATION_ROOM`] bytes a void element where the
+/// duration goes once the last frame is in.
+pub(crate) fn info(out: &mut Vec<u8>, contents: &Contents<'_>) -> Result<(), Error> {
+    master(out, ids::INFO, |i| {
+        uint(i, ids::TIMESTAMP_SCALE, contents.timestamp_scale)?;
+        if let Some(title) = contents.title {
+            utf8(i, ids::TITLE, title)?;
+        }
+        if let Some(date) = contents.date_utc_ns {
+            // A date element is eight bytes, or none (RFC 8794, section 7.6).
+            bytes(i, ids::DATE_UTC, &date.to_be_bytes())?;
+        }
+        utf8(i, ids::MUXING_APP, APP)?;
+        utf8(i, ids::WRITING_APP, APP)?;
+        void(i, DURATION_ROOM)
+    })
+}
+
+/// The Duration element filling the room [`info`] left, `ticks` long.
+pub(crate) fn duration(ticks: f64) -> Result<Vec<u8>, Error> {
+    let mut out = Vec::new();
+    float(&mut out, ids::DURATION, ticks)?;
+    Ok(out)
+}
+
+/// Appends the track list.
+pub(crate) fn tracks(out: &mut Vec<u8>, tracks: &[Track]) -> Result<(), Error> {
+    master(out, ids::TRACKS, |list| {
+        tracks
+            .iter()
+            .try_for_each(|t| master(list, ids::TRACK_ENTRY, |e| entry(e, t)))
+    })
+}
+
+fn entry(e: &mut Vec<u8>, t: &Track) -> Result<(), Error> {
+    if t.compression.is_some() || t.encrypted {
+        return Err(Error::Unsupported {
+            at: 0,
+            what: "a track compressed or encrypted in the file, as frames are written as given",
+        });
+    }
+    uint(e, ids::TRACK_NUMBER, t.number)?;
+    uint(e, ids::TRACK_UID, t.uid.unwrap_or(t.number))?;
+    uint(e, ids::TRACK_TYPE, kind(t.kind))?;
+    string(e, ids::CODEC_ID, &t.codec_id)?;
+    if !t.codec_private.is_empty() {
+        bytes(e, ids::CODEC_PRIVATE, &t.codec_private)?;
+    }
+    if let Some(name) = &t.name {
+        utf8(e, ids::NAME, name)?;
+    }
+    language(e, ids::LANGUAGE, ids::LANGUAGE_BCP47, &t.language)?;
+    flags(e, t)?;
+    if let Some(ns) = t.default_duration_ns {
+        uint(e, ids::DEFAULT_DURATION, ns)?;
+    }
+    if t.codec_delay_ns != 0 {
+        uint(e, ids::CODEC_DELAY, t.codec_delay_ns)?;
+    }
+    if t.seek_pre_roll_ns != 0 {
+        uint(e, ids::SEEK_PRE_ROLL, t.seek_pre_roll_ns)?;
+    }
+    if let Some(v) = &t.video {
+        master(e, ids::VIDEO, |m| video(m, v))?;
+    }
+    if let Some(a) = &t.audio {
+        master(e, ids::AUDIO, |m| audio(m, a))?;
+    }
+    t.block_additions
+        .iter()
+        .try_for_each(|a| master(e, ids::BLOCK_ADDITION_MAPPING, |m| addition(m, a)))
+}
+
+fn kind(kind: TrackKind) -> u64 {
+    match kind {
+        TrackKind::Video => 1,
+        TrackKind::Audio => 2,
+        TrackKind::Complex => 3,
+        TrackKind::Logo => 16,
+        TrackKind::Subtitle => 17,
+        TrackKind::Buttons => 18,
+        TrackKind::Control => 32,
+        TrackKind::Metadata => 33,
+        TrackKind::Other(n) => n,
+    }
+}
+
+fn flags(e: &mut Vec<u8>, t: &Track) -> Result<(), Error> {
+    if !t.enabled {
+        flag(e, ids::FLAG_ENABLED, false)?;
+    }
+    flag(e, ids::FLAG_DEFAULT, t.default)?;
+    if t.forced {
+        flag(e, ids::FLAG_FORCED, true)?;
+    }
+    let told = [
+        (ids::FLAG_HEARING_IMPAIRED, t.hearing_impaired),
+        (ids::FLAG_VISUAL_IMPAIRED, t.visual_impaired),
+        (ids::FLAG_TEXT_DESCRIPTIONS, t.text_descriptions),
+        (ids::FLAG_ORIGINAL, t.original),
+        (ids::FLAG_COMMENTARY, t.commentary),
+    ];
+    told.into_iter()
+        .filter_map(|(id, value)| Some((id, value?)))
+        .try_for_each(|(id, value)| flag(e, id, value))
+}
+
+fn video(m: &mut Vec<u8>, v: &Video) -> Result<(), Error> {
+    uint(m, ids::PIXEL_WIDTH, v.pixel_width)?;
+    uint(m, ids::PIXEL_HEIGHT, v.pixel_height)?;
+    if let Some(w) = v.display_width {
+        uint(m, ids::DISPLAY_WIDTH, w)?;
+    }
+    if let Some(h) = v.display_height {
+        uint(m, ids::DISPLAY_HEIGHT, h)?;
+    }
+    if v.display_unit != 0 {
+        uint(m, ids::DISPLAY_UNIT, v.display_unit)?;
+    }
+    match v.interlacing {
+        Interlacing::Interlaced => uint(m, ids::FLAG_INTERLACED, 1)?,
+        Interlacing::Progressive => uint(m, ids::FLAG_INTERLACED, 2)?,
+        Interlacing::Undetermined => {}
+    }
+    match &v.colour {
+        Some(c) => master(m, ids::COLOUR, |m| colour(m, c)),
+        None => Ok(()),
+    }
+}
+
+fn colour(m: &mut Vec<u8>, c: &Colour) -> Result<(), Error> {
+    uint(m, ids::MATRIX_COEFFICIENTS, c.matrix_coefficients)?;
+    uint(m, ids::BITS_PER_CHANNEL, c.bits_per_channel)?;
+    uint(m, ids::RANGE, c.range)?;
+    uint(m, ids::TRANSFER_CHARACTERISTICS, c.transfer_characteristics)?;
+    uint(m, ids::PRIMARIES, c.primaries)?;
+    if let Some(cll) = c.max_cll {
+        uint(m, ids::MAX_CLL, cll)?;
+    }
+    match c.max_fall {
+        Some(fall) => uint(m, ids::MAX_FALL, fall),
+        None => Ok(()),
+    }
+}
+
+fn audio(m: &mut Vec<u8>, a: &Audio) -> Result<(), Error> {
+    float(m, ids::SAMPLING_FREQUENCY, a.sampling_frequency)?;
+    if let Some(rate) = a.output_sampling_frequency {
+        float(m, ids::OUTPUT_SAMPLING_FREQUENCY, rate)?;
+    }
+    uint(m, ids::CHANNELS, a.channels)?;
+    match a.bit_depth {
+        Some(bits) => uint(m, ids::BIT_DEPTH, bits),
+        None => Ok(()),
+    }
+}
+
+fn addition(m: &mut Vec<u8>, a: &BlockAddition) -> Result<(), Error> {
+    if let Some(value) = a.value {
+        uint(m, ids::BLOCK_ADD_ID_VALUE, value)?;
+    }
+    uint(m, ids::BLOCK_ADD_ID_TYPE, a.id_type)?;
+    if a.extra_data.is_empty() {
+        return Ok(());
+    }
+    bytes(m, ids::BLOCK_ADD_ID_EXTRA_DATA, &a.extra_data)
+}
+
+/// Appends a language: an ISO 639-2 code (three lower-case letters) as Matroska's older element
+/// alone; any other tag as a BCP 47 tag in the newer element, and in the older one, for readers
+/// that know only it, the tag's first part where that's two or three letters (`en` of `en-US`),
+/// else `und`.
+fn language(out: &mut Vec<u8>, older: u32, bcp47: u32, tag: &str) -> Result<(), Error> {
+    if tag.len() == 3 && tag.bytes().all(|b| b.is_ascii_lowercase()) {
+        return string(out, older, tag);
+    }
+    let primary = tag.split('-').next().unwrap_or_default();
+    let letters =
+        (2..=3).contains(&primary.len()) && primary.bytes().all(|b| b.is_ascii_alphabetic());
+    string(out, older, if letters { primary } else { "und" })?;
+    string(out, bcp47, tag)
+}
+
+/// Appends the chapters, leaving out editions without any (RFC 9559 requires one at least).
+pub(crate) fn chapters(
+    out: &mut Vec<u8>,
+    editions: &[Edition],
+    limits: &Limits,
+) -> Result<(), Error> {
+    master(out, ids::CHAPTERS, |list| {
+        for e in editions.iter().filter(|e| !e.chapters.is_empty()) {
+            master(list, ids::EDITION_ENTRY, |m| {
+                if let Some(uid) = e.uid {
+                    uint(m, ids::EDITION_UID, uid)?;
+                }
+                if e.default {
+                    flag(m, ids::EDITION_FLAG_DEFAULT, true)?;
+                }
+                if e.ordered {
+                    flag(m, ids::EDITION_FLAG_ORDERED, true)?;
+                }
+                e.chapters.iter().try_for_each(|c| atom(m, c, 1, limits))
+            })?;
+        }
+        Ok(())
+    })
+}
+
+fn atom(out: &mut Vec<u8>, c: &Chapter, depth: u32, limits: &Limits) -> Result<(), Error> {
+    limits.depth(depth, 0)?;
+    master(out, ids::CHAPTER_ATOM, |m| {
+        uint(m, ids::CHAPTER_UID, c.uid)?;
+        uint(m, ids::CHAPTER_TIME_START, c.start_ns)?;
+        if let Some(end) = c.end_ns {
+            uint(m, ids::CHAPTER_TIME_END, end)?;
+        }
+        if c.hidden {
+            flag(m, ids::CHAPTER_FLAG_HIDDEN, true)?;
+        }
+        c.titles.iter().try_for_each(|t| title(m, t))?;
+        let deeper = depth.saturating_add(1);
+        c.chapters
+            .iter()
+            .try_for_each(|c| atom(m, c, deeper, limits))
+    })
+}
+
+fn title(out: &mut Vec<u8>, t: &ChapterTitle) -> Result<(), Error> {
+    master(out, ids::CHAPTER_DISPLAY, |m| {
+        utf8(m, ids::CHAP_STRING, &t.text)?;
+        language(m, ids::CHAP_LANGUAGE, ids::CHAP_LANGUAGE_BCP47, &t.language)
+    })
+}
+
+/// Appends the tags, leaving out any without a simple tag (RFC 9559 requires one at least).
+pub(crate) fn tags(out: &mut Vec<u8>, tags: &[Tag], limits: &Limits) -> Result<(), Error> {
+    master(out, ids::TAGS, |list| {
+        for t in tags.iter().filter(|t| !t.simple_tags.is_empty()) {
+            master(list, ids::TAG, |m| {
+                master(m, ids::TARGETS, |targets| target_list(targets, t))?;
+                t.simple_tags
+                    .iter()
+                    .try_for_each(|s| simple(m, s, 1, limits))
+            })?;
+        }
+        Ok(())
+    })
+}
+
+fn target_list(out: &mut Vec<u8>, t: &Tag) -> Result<(), Error> {
+    if t.target_type_value != 50 {
+        uint(out, ids::TARGET_TYPE_VALUE, t.target_type_value)?;
+    }
+    let lists = [
+        (ids::TAG_TRACK_UID, &t.track_uids),
+        (ids::TAG_EDITION_UID, &t.edition_uids),
+        (ids::TAG_CHAPTER_UID, &t.chapter_uids),
+        (ids::TAG_ATTACHMENT_UID, &t.attachment_uids),
+    ];
+    for (id, uids) in lists {
+        uids.iter().try_for_each(|&uid| uint(out, id, uid))?;
+    }
+    Ok(())
+}
+
+fn simple(out: &mut Vec<u8>, s: &SimpleTag, depth: u32, limits: &Limits) -> Result<(), Error> {
+    limits.depth(depth, 0)?;
+    master(out, ids::SIMPLE_TAG, |m| {
+        utf8(m, ids::TAG_NAME, &s.name)?;
+        if s.language != "und" {
+            language(m, ids::TAG_LANGUAGE, ids::TAG_LANGUAGE_BCP47, &s.language)?;
+        }
+        flag(m, ids::TAG_DEFAULT, s.default)?;
+        match &s.value {
+            TagValue::String(text) => utf8(m, ids::TAG_STRING, text)?,
+            TagValue::Binary(data) => bytes(m, ids::TAG_BINARY, data)?,
+            TagValue::None => {}
+        }
+        let deeper = depth.saturating_add(1);
+        s.children
+            .iter()
+            .try_for_each(|c| simple(m, c, deeper, limits))
+    })
+}

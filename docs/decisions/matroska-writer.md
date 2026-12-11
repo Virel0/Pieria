@@ -1,0 +1,55 @@
+Decision: Pieria writes Matroska with its own writer in `pieria-mkv` (`Writer`, and `copy` for
+a whole file), written from RFC 9559 and RFC 8794 beside the reader, rather than with the
+webm-iterable crate. It writes what Melete's one Matroska job, make-room compression
+(`-f matroska` in `src/make_room/compressing.rs`), has ffmpeg carry: the video and every audio
+and subtitle track as given, attached fonts, chapters, global and track tags, the title and the
+date. Offline copies are MP4 and take nothing from it. The file is laid out so:
+- The EBML header names `matroska`, version 4 (for BCP 47 languages, RFC 9559's track flags and
+  block addition mappings) and read version 2 (for SimpleBlocks).
+- The segment starts with 131 bytes kept for the seek head. Then come the information (the
+  tick, title, date, `pieria` as both muxing and writing application, room for the duration),
+  the tracks, chapters, tags and attachments, the clusters, and last the cues.
+- The seek head, the duration and the sizes of the segment, each cluster, the attachments and
+  the cues are filled in once known. Until then the sizes say unknown, so the output must seek,
+  and a file cut short still reads up to its last whole block.
+- A cluster starts at each video keyframe, unless it holds no video yet (audio stored just
+  before the keyframe stays with it), and otherwise when a block comes five seconds or more
+  after the cluster's start, or too far from it for a block's 16-bit relative time.
+- A frame goes in a SimpleBlock, or in a BlockGroup when it has a duration or discard padding.
+  A BlockGroup that isn't a keyframe references the track's block before it. Frames laced
+  together stay laced, with fixed-size lacing when their sizes are equal and EBML lacing
+  otherwise.
+- Cues go after the clusters, sorted by time. Each points at its cluster and its block within
+  it. Every video keyframe is cued, and every subtitle block with its duration; a file without
+  video cues an audio track's first keyframe in each cluster.
+- A value whose element would be the reader's default is left out, but for three, always
+  written: a track's language and default flag, and a tag's default flag. ffmpeg, observed as a
+  black box, takes a tag without the flag as not the default.
+- A language of three lower-case letters goes in the older ISO 639-2 element alone. Any other
+  goes in the BCP 47 element, with its first part in the older one where that's two or three
+  letters (`en` for `en-US`), else `und`, as ffmpeg 9.0 reads only the older one.
+- The duration is the one given, as `copy` gives the source's. Otherwise it's where the last
+  frame ends: each lasts its block's duration, else its track's default duration, else the gap
+  since its track's block before.
+- Nothing random or extra: no CRC-32 elements, no segment UUID, a track without a UID gets its
+  number. The same frames and description give the same bytes.
+- Frames are written as given. A track that says its frames are compressed or encrypted in the
+  file is refused; `copy` writes the reader's restored frames as uncompressed tracks.
+
+Left out, as the reader doesn't keep them: HDR mastering metadata and chroma siting in a track's
+colour, stereo modes, data blocks carry beside a frame (BlockMore), tag target type names,
+linked segments and other content encodings. `pieria remux` isn't given a Matroska output: it
+writes HLS segments into a folder from chosen keyframes, and a whole file needs another command,
+which the plan doesn't lay out yet; the compression job also needs the HEVC encoder's pipeline.
+
+Why: The plan recorded the owner's choice (2026-12-10) of an own writer, since `pieria-mkv`
+already reads EBML and its types describe a file whole. A cluster per video keyframe makes the video of
+every cluster start where decoding can, and the five-second bound keeps audio-only
+files seekable. Cues and sizes come at the end because they're known only then: keeping room at
+the front would mean guessing their size, and players find the cues through the seek head. The
+sizes being patched rather than buffered keeps memory flat whatever a cluster holds. Every
+packet of 94 Matroska test files and 13 local samples came out the same in ffmpeg's `framemd5`
+as in the source, with the same messages from ffmpeg, and the copy took less time and memory
+than `ffmpeg -c copy -f matroska` on every file timed.
+
+Date: 2026-12-10
