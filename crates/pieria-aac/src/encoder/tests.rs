@@ -476,3 +476,100 @@ fn starved_frames_carry_no_filter_above_their_bands() {
     }
     assert!(filtered[1] > 0, "{filtered:?}");
 }
+
+/// A sung vowel's harmonics of 140 Hz with vibrato up to 3.9 kHz, the same in both channels,
+/// over noise falling 6 dB an octave from 300 Hz, from a source of `noise` amplitude shared by
+/// the channels and half that in each alone: breath, and music's highs.
+fn vowel(len: usize, rate: u32, noise: f32) -> Vec<f32> {
+    let mut x = 0x0bad_5eedu32;
+    let mut next = move || {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        (x >> 8) as f32 / (1u32 << 24) as f32 - 0.5
+    };
+    let tau = std::f32::consts::TAU;
+    let mut out = vec![0.0f32; 2 * len];
+    let (mut shared, mut owns) = (0.0f32, [0.0f32; 2]);
+    for n in 0..len {
+        let t = n as f32 / rate as f32;
+        // Vibrato: 5 Hz, 2% either way.
+        let phase = tau * 140.0 * (t - 0.02 / (tau * 5.0) * (tau * 5.0 * t).cos());
+        let sung: f32 = (1..=28)
+            .map(|h| 0.15 / (h as f32).sqrt() * (phase * h as f32 + h as f32).sin())
+            .sum();
+        shared = 0.96 * shared + noise * next();
+        for (c, own) in owns.iter_mut().enumerate() {
+            *own = 0.96 * *own + 0.5 * noise * next();
+            out[c * len + n] = sung + shared + *own;
+        }
+    }
+    out
+}
+
+/// The share of (frame, band) cells from `from` to `to` hertz, of a long transform every 1024
+/// samples after the first half second, where decoded `y` falls 8 dB or more below input `x`.
+fn lost(x: &[f32], y: &[Vec<f32>], rate: u32, (from, to): (f64, f64)) -> f64 {
+    let len = x.len() / y.len();
+    let index = psycho::RATES.iter().position(|&r| r == rate).unwrap();
+    let line = |hz: f64| (hz / (f64::from(rate) / 2.0) * 1024.0) as usize;
+    let bands: Vec<(usize, usize)> = psycho::model(index)
+        .long
+        .ranges
+        .iter()
+        .copied()
+        .filter(|&(lo, hi)| lo >= line(from) && hi <= line(to))
+        .collect();
+    assert!(bands.len() >= 3);
+    let mut transform = Transform::default();
+    let (mut a, mut b) = ([0.0f32; 1024], [0.0f32; 1024]);
+    let (mut cells, mut holes) = (0, 0);
+    for (c, y) in y.iter().enumerate() {
+        let x = &x[c * len..(c + 1) * len];
+        for start in (rate as usize / 2..len - 2048).step_by(1024) {
+            transform.long(&x[start..start + 2048], LONG, &mut a);
+            transform.long(&y[start + DELAY..start + DELAY + 2048], LONG, &mut b);
+            for &(lo, hi) in &bands {
+                let e = |v: &[f32]| v[lo..hi].iter().map(|v| v * v).sum::<f32>();
+                cells += 1;
+                holes += usize::from(e(&b) < e(&a) * 10f32.powf(-0.8));
+            }
+        }
+    }
+    holes as f64 / cells as f64
+}
+
+#[test]
+fn breath_above_a_sung_vowel_keeps_its_level_at_64_kbits() {
+    // Coded rather than sent as noise bands, the bands from 4 to 11 kHz fell 8 dB or more below
+    // the input in 25% and 31% of frames (from 8 kHz, 82% and 89%).
+    for noise in [0.2, 0.4] {
+        let mut settings = Settings::new(48_000, 2);
+        settings.rate = Rate::Average(64_000);
+        let x = vowel(3 * 48_000, 48_000, noise);
+        let y = decode(&settings, &encode(settings, &x, 4096, 1));
+        let share = lost(&x, &y, 48_000, (4000.0, 11_000.0));
+        assert!(share < 0.05, "{noise}: {share}");
+    }
+}
+
+#[test]
+fn average_bit_rates_end_with_their_buffer_spent() {
+    // Steered to keep 30% of what it can, the buffer used to end the stream that far short of
+    // its bits; the last frames now share out what it saved.
+    let x = signal(6 * 44_100, 44_100, 2);
+    for kbps in [64, 128, 192] {
+        let mut settings = Settings::new(44_100, 2);
+        settings.rate = Rate::Average(kbps * 1000);
+        let frames = encode(settings, &x, 4096, 1);
+        let bits: u64 = frames.iter().map(|f| 8 * f.len() as u64).sum();
+        let own: u64 = (0..frames.len() as u64)
+            .map(|i| u64::from(settings.frame_bits(i)))
+            .sum();
+        let keep = u64::from(settings.most_bits() - settings.frame_bits(0));
+        assert!(
+            bits <= own && own - bits < keep / 10,
+            "{kbps}: {bits} {own} {keep}"
+        );
+    }
+}

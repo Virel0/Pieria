@@ -6,7 +6,7 @@ use super::analysis::Band;
 use super::codes::{book, scale_bits, write_scale};
 use super::mdct::SHORT;
 use super::quantize::Quantized;
-use super::sections::{self, KEPT_ZEROS, Work, choose};
+use super::sections::{self, KEPT_ZEROS, NOISE_BAND, NOISE_BOOK, Work, choose};
 use super::tns::Shaping;
 use super::writer::Writer;
 use crate::ics::Info;
@@ -36,22 +36,44 @@ pub(crate) fn info_bits(info: &Info) -> u32 {
 }
 
 /// The bands coded: those below `max_sfb` in each group.
+#[cfg(test)]
 pub(crate) fn max_sfb(bands: &[Band], q: &Quantized) -> usize {
+    max_sfb_with(bands, q, &[])
+}
+
+/// The bands coded, the noise bands of `noise` (by band, its noise energy) among them.
+pub(crate) fn max_sfb_with(bands: &[Band], q: &Quantized, noise: &[Option<i32>]) -> usize {
     bands
         .iter()
+        .enumerate()
         .zip(q.exponents.iter().zip(&q.most))
-        .filter(|(_, (e, m))| e.is_some() || **m > 0)
-        .map(|(b, _)| usize::from(b.band) + 1)
+        .filter(|((i, _), (e, m))| {
+            e.is_some() || **m > 0 || noise.get(*i).is_some_and(Option::is_some)
+        })
+        .map(|((_, b), _)| usize::from(b.band) + 1)
         .max()
         .unwrap_or(0)
 }
 
 /// Codes quantized `q` of `bands` with window information `info`, `max_sfb` bands in each
 /// group: chooses the books and counts the bits.
+#[cfg(test)]
 pub(crate) fn code(
     info: Info,
     bands: &[Band],
     q: &Quantized,
+    max_sfb: usize,
+    work: &mut Work,
+) -> Coded {
+    code_with(info, bands, q, &[], max_sfb, work)
+}
+
+/// As [`code`], with the noise bands of `noise` (by band, its noise energy) in book 13.
+pub(crate) fn code_with(
+    info: Info,
+    bands: &[Band],
+    q: &Quantized,
+    noise: &[Option<i32>],
     max_sfb: usize,
     work: &mut Work,
 ) -> Coded {
@@ -82,39 +104,59 @@ pub(crate) fn code(
             lines.push(q.values.get(b.start..b.end).unwrap_or_default());
             let m = q.most.get(i).copied().unwrap_or(0);
             let kept = m == 0 && q.exponents.get(i).is_some_and(Option::is_some);
-            most.push(if kept { KEPT_ZEROS } else { m });
+            most.push(if noise.get(i).is_some_and(Option::is_some) {
+                NOISE_BAND
+            } else if kept {
+                KEPT_ZEROS
+            } else {
+                m
+            });
         }
         let books = coded.books.get_mut(at..at + coded_here).unwrap_or_default();
         coded.bits += choose(&lines, &most, short, work, books);
         // A group with fewer bands than max_sfb (none here) would need book 0 sections.
         at += count;
     }
-    coded.bits += scale_factors(&mut coded, q);
+    coded.bits += scale_factors(&mut coded, q, noise);
     coded
 }
 
 /// Sets the global gain and each coded band's scale factor, a band of zeros given a spectral
-/// book taking the one before; gives their bits.
-fn scale_factors(coded: &mut Coded, q: &Quantized) -> u32 {
+/// book taking the one before, and each noise band's energy from `noise`; gives their bits. The
+/// first noise energy is 9 bits from the global gain less 256, each later one a difference from
+/// the one before, as scale factors are (`docs/observations/aac-decoding.md`).
+fn scale_factors(coded: &mut Coded, q: &Quantized, noise: &[Option<i32>]) -> u32 {
     let first = coded
         .books
         .iter()
         .zip(&q.exponents)
-        .find_map(|(&b, e)| if b != 0 { *e } else { None });
-    let Some(first) = first else {
-        return 0;
-    };
-    let gain = first + UNIT_SCALE_FACTOR;
+        .find_map(|(&b, e)| if b != 0 && b != NOISE_BOOK { *e } else { None });
+    let gain = first.map_or(i32::from(SILENT_GAIN), |f| f + UNIT_SCALE_FACTOR);
     coded.global_gain = gain.clamp(0, 255) as u8;
     let mut before = gain;
+    let mut noise_before: Option<i32> = None;
     let mut bits = 0;
-    for ((&b, e), sf) in coded
-        .books
-        .iter()
-        .zip(&q.exponents)
-        .zip(coded.scale_factors.iter_mut())
-    {
+    let books = coded.books.iter().zip(&q.exponents);
+    for (i, ((&b, e), sf)) in books.zip(coded.scale_factors.iter_mut()).enumerate() {
         if b == 0 {
+            continue;
+        }
+        if b == NOISE_BOOK {
+            let wanted = noise.get(i).copied().flatten().unwrap_or(0);
+            let n = match noise_before {
+                None => {
+                    bits += 9;
+                    let g = i32::from(coded.global_gain);
+                    wanted.clamp(g - 256, g + 255)
+                }
+                Some(p) => {
+                    let n = wanted.clamp(p - 60, p + 60);
+                    bits += scale_bits(n - p);
+                    n
+                }
+            };
+            noise_before = Some(n);
+            *sf = n;
             continue;
         }
         // A band of zeros without an exponent is counted with its book, as a difference of 0.
@@ -142,10 +184,20 @@ pub(crate) fn write(w: &mut Writer, coded: &Coded, bands: &[Band], q: &Quantized
             .zip(coded.books.iter().zip(&coded.scale_factors))
             .filter(move |(b, (k, _))| usize::from(b.band) < max_sfb && **k != 0)
     };
-    let mut before = i32::from(coded.global_gain);
-    for (_, (_, &sf)) in coded_bands() {
-        write_scale(w, sf - before);
-        before = sf;
+    let gain = i32::from(coded.global_gain);
+    let mut before = gain;
+    let mut noise_before: Option<i32> = None;
+    for (_, (&k, &sf)) in coded_bands() {
+        if k != NOISE_BOOK {
+            write_scale(w, sf - before);
+            before = sf;
+            continue;
+        }
+        match noise_before {
+            None => w.put((sf - gain + 256) as u32, 9),
+            Some(p) => write_scale(w, sf - p),
+        }
+        noise_before = Some(sf);
     }
     // No pulses, the TNS data, no gain control.
     w.put(0, 1);
