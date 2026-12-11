@@ -49,6 +49,7 @@ mod native;
 mod ogg;
 mod sink;
 mod speakers;
+mod stream;
 mod ts;
 
 use std::ops::ControlFlow;
