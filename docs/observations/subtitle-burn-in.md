@@ -176,3 +176,9 @@ grey, 0.50 of SDR's signal, comes out at 93 cd/m2 on PQ and 51 on HLG. Pieria pl
 white at BT.2408's 203 cd/m2 instead (`docs/decisions/gpu-burn-in.md`):
 10-bit narrow-range codes 573 (PQ) and 721 (HLG) for white, 428 and 454 for the same grey
 (38 cd/m2, as on an SDR display whose white is 203).
+
+Pieria lays subtitles over the picture's PQ or HLG signal, as SDR's are laid over its gamma
+signal. Worked out from PQ's equations rather than measured: black at alpha 128 of 255 over a
+1,000 cd/m2 background comes out at 24 cd/m2 when blended in PQ's signal, against 498 in
+linear light: 2.4 % of the background, where the same blend in SDR's signal leaves 19 %. So
+dark outlines and shadows look heavier on bright HDR backgrounds than on SDR ones.
