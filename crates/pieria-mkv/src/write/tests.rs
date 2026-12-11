@@ -882,3 +882,32 @@ fn a_block_group_that_isnt_a_keyframe_references_a_real_block_or_none_known() {
     let after = vec![frame(1, 0, true, b"k"), with_duration(40, false)];
     assert_eq!(references(after), [[0xFB, 0x81, 0xD8]]);
 }
+
+#[test]
+fn a_colour_leaves_out_its_default_code_points() {
+    let mut tracks = vec![tracks().remove(0)];
+    let unspecified = Colour {
+        matrix_coefficients: 2,
+        bits_per_channel: 0,
+        range: 0,
+        transfer_characteristics: 2,
+        primaries: 2,
+        max_cll: None,
+        max_fall: None,
+    };
+    tracks[0].video.as_mut().unwrap().colour = Some(unspecified);
+    let contents = Contents {
+        timestamp_scale: 1_000_000,
+        title: None,
+        date_utc_ns: None,
+        duration_ns: None,
+        tracks: &tracks,
+        chapters: &[],
+        tags: &[],
+    };
+    let data = write(&contents, &[], Vec::new());
+    // An empty Colour element: its ID and a size of zero.
+    assert!(data.windows(3).any(|w| w == [0x55, 0xB0, 0x80]));
+    let mkv = read(&data[..], &Limits::default()).unwrap();
+    assert_eq!(mkv.tracks, tracks);
+}

@@ -27,9 +27,11 @@ date. Offline copies are MP4 and take nothing from it. The file is laid out so:
   it. Every video keyframe is cued, and every subtitle block with its duration. In a cluster
   with no video keyframe, as in a song with a cover picture or a long group of pictures, each
   audio track's first keyframe is cued.
-- A value whose element would be the reader's default is left out, but for three, always
-  written: a track's language and default flag, and a tag's default flag. ffmpeg, observed as a
-  black box, takes a tag without the flag as not the default.
+- An optional element whose value is RFC 9559's default is left out, the colour's code points
+  included. Written always, default or not: a track's language and default flag, an audio
+  track's sampling frequency and channels, a chapter title's language, and a tag's default flag,
+  so no reader's default has to agree. ffmpeg, observed as a black box, takes a tag without the
+  flag as not the default.
 - A language of three lower-case letters goes in the older ISO 639-2 element alone. Any other
   goes in the BCP 47 element, with its first part in the older one where that's two or three
   letters (`en` for `en-US`), else `und`, as ffmpeg 9.0 reads only the older one.

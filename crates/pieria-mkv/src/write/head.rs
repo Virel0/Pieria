@@ -1,8 +1,9 @@
 //! What comes before the clusters: the EBML header (RFC 8794, section 11.2), and the segment's
 //! information, tracks, chapters and tags (RFC 9559, sections 5.1.2, 5.1.4, 5.1.7 and 5.1.8).
-//! A value the reader takes as the default when its element is missing is left out, except a
-//! track's language and default flag and a tag's default flag, written always: ffmpeg, observed
-//! as a black box, takes a tag without the flag as not the default.
+//! An optional element whose value is its default is left out. Written always, default or not:
+//! a track's language and default flag, an audio track's sampling frequency and channels, a
+//! chapter title's language, and a tag's default flag. ffmpeg, observed as a black box, takes a
+//! tag without the flag as not the default.
 
 use pieria_core::{Error, Limits};
 
@@ -166,12 +167,21 @@ fn video(m: &mut Vec<u8>, v: &Video) -> Result<(), Error> {
     }
 }
 
+/// Appends a colour's code points, leaving out each that's RFC 9559's default (2, unspecified,
+/// for the matrix, transfer and primaries; 0 for the bits and the range).
 fn colour(m: &mut Vec<u8>, c: &Colour) -> Result<(), Error> {
-    uint(m, ids::MATRIX_COEFFICIENTS, c.matrix_coefficients)?;
-    uint(m, ids::BITS_PER_CHANNEL, c.bits_per_channel)?;
-    uint(m, ids::RANGE, c.range)?;
-    uint(m, ids::TRANSFER_CHARACTERISTICS, c.transfer_characteristics)?;
-    uint(m, ids::PRIMARIES, c.primaries)?;
+    let points = [
+        (ids::MATRIX_COEFFICIENTS, c.matrix_coefficients, 2),
+        (ids::BITS_PER_CHANNEL, c.bits_per_channel, 0),
+        (ids::RANGE, c.range, 0),
+        (ids::TRANSFER_CHARACTERISTICS, c.transfer_characteristics, 2),
+        (ids::PRIMARIES, c.primaries, 2),
+    ];
+    for (id, value, default) in points {
+        if value != default {
+            uint(m, id, value)?;
+        }
+    }
     if let Some(cll) = c.max_cll {
         uint(m, ids::MAX_CLL, cll)?;
     }
