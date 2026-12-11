@@ -1,0 +1,19 @@
+[Script Info]
+; As ffmpeg writes a SubRip file as ASS, on a 384x288 frame, drawn on a 16:9 frame,
+; with the font changed to one that can be committed.
+ScriptType: v4.00+
+PlayResX: 384
+PlayResY: 288
+ScaledBorderAndShadow: yes
+YCbCr Matrix: None
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Lato,16,&Hffffff,&Hffffff,&H0,&H0,0,0,0,0,100,100,0,0,1,1,0,2,10,10,10,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,A line of dialogue
+Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Two lines,\Nas a subtitle file often has
+Dialogue: 0,0:00:02.00,0:00:03.00,Default,,0,0,0,,{\i1}In italics{\i0} and {\b1}bold{\b0}
+Dialogue: 0,0:00:03.00,0:00:04.00,Default,,0,0,0,,{\c&H00ffff&}Coloured{\c} text and a line long enough to wrap onto a second
