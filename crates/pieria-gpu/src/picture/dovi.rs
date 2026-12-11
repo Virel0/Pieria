@@ -18,9 +18,14 @@ pub trait Reshaping {
 pub(crate) const PIECES: usize = 16;
 /// A regression piece's constant and coefficients, all three orders.
 pub(crate) const TERMS: usize = 22;
-/// Where the tables start in [`params`]' bytes: three rows of each matrix and the offsets as
-/// four floats each, three bounds as four integers, then four words.
-pub(crate) const TABLES: usize = 16 * 7 + 16 * 3 + 16;
+/// Where each component's pivot bounds start in [`params`]' bytes: after `YCCtoRGB`'s three
+/// rows, the LMS-to-RGB rows' high parts and low parts, and the offsets' and scale's high and
+/// low parts, each four floats.
+pub(crate) const BOUNDS: usize = 16 * 3 * 3 + 16 * 2;
+/// Where the denominator and the HDR depth are.
+pub(crate) const WORDS: usize = BOUNDS + 16 * 3;
+/// Where the tables start: after the bounds as four integers each, and four words.
+pub(crate) const TABLES: usize = WORDS + 16;
 /// Where the luma table, the chroma tables, the orders and the coefficients start.
 pub(crate) const LUMA: usize = TABLES;
 pub(crate) const CHROMA: usize = LUMA + 4 * 1024;
@@ -31,7 +36,9 @@ pub(crate) const PARAMS_BYTES: usize = COEFS + 8 * 2 * PIECES * TERMS;
 /// The bit of a chroma table's entry that says it names a regression piece.
 pub(crate) const REGRESSION: u32 = 0x8000_0000;
 
-/// `step` laid out as `dovi5.comp`'s `Params`: the conversion's matrices and offsets as floats,
+/// `step` laid out as `dovi5.comp`'s `Params`: the conversion's matrices and offsets as floats
+/// (the LMS-to-RGB matrix, the offsets and the scale as high and low parts, which sum to them
+/// within 2^-48 of their size),
 /// each component's pivot bounds, the denominator and HDR depth, I for each base layer value,
 /// P's and T's composed value for each of theirs (or the regression piece to evaluate), and each
 /// regression piece's coefficients split as `hi * 2^20 + lo`. Only a 10-bit base layer is taken,
@@ -46,14 +53,21 @@ pub fn params(step: &Step) -> Result<Vec<u8>, DecodeError> {
     let parts = step.conversion.parts();
     let mut out = Vec::with_capacity(PARAMS_BYTES);
     let float = |out: &mut Vec<u8>, v: f64| out.extend_from_slice(&(v as f32).to_le_bytes());
-    for matrix in [parts.ycc, parts.lms_to_rgb] {
-        for row in matrix {
-            row.iter().for_each(|&v| float(&mut out, v));
+    let low = |v: f64| v - f64::from(v as f32);
+    for row in parts.ycc {
+        row.iter().for_each(|&v| float(&mut out, v));
+        float(&mut out, 0.0);
+    }
+    for part in [|v: f64| v, low] {
+        for row in parts.lms_to_rgb {
+            row.iter().for_each(|&v| float(&mut out, part(v)));
             float(&mut out, 0.0);
         }
     }
-    parts.offset.iter().for_each(|&v| float(&mut out, v));
-    float(&mut out, parts.scale);
+    for part in [|v: f64| v, low] {
+        parts.offset.iter().for_each(|&v| float(&mut out, part(v)));
+        float(&mut out, part(parts.scale));
+    }
     for cmp in 0..3 {
         let [first, last] = composer.pivot_bounds(cmp).unwrap_or([0, 0]);
         for v in [first, last, 0, 0] {

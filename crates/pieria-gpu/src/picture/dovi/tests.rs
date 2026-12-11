@@ -1,7 +1,9 @@
 use pieria_dolby_vision::{Composer, Conversion, Mastering, Step};
 use pieria_headers::dolby_vision::rpu::{Coef, Dm, Frame, Piece, Sequence};
 
-use super::{CHROMA, COEFS, LUMA, ORDERS, PARAMS_BYTES, REGRESSION, TABLES, TERMS, params};
+use super::{
+    BOUNDS, CHROMA, COEFS, LUMA, ORDERS, PARAMS_BYTES, REGRESSION, TABLES, TERMS, WORDS, params,
+};
 
 /// A simple generator, so every run sees the same RPUs.
 pub(crate) struct Rng(pub(crate) u64);
@@ -131,8 +133,8 @@ fn mul20(a: u32, b: u32) -> u32 {
 fn shader_regression(bytes: &[u8], k: usize, piece: usize, s: [u32; 3]) -> u32 {
     let c: Vec<u32> = (0..3)
         .map(|i| {
-            let first = word(bytes, 112 + 16 * i) as i32;
-            let last = word(bytes, 116 + 16 * i) as i32;
+            let first = word(bytes, BOUNDS + 16 * i) as i32;
+            let last = word(bytes, BOUNDS + 4 + 16 * i) as i32;
             (s[i] as i32).clamp(first, last) as u32
         })
         .collect();
@@ -168,7 +170,7 @@ fn shader_regression(bytes: &[u8], k: usize, piece: usize, s: [u32; 3]) -> u32 {
     }
     let whole = add64(high, ((low.0 >> 20) | (low.1 << 12), low.1 >> 20));
     let rest = low.0 & 0xF_FFFF;
-    let denom = word(bytes, 160);
+    let denom = word(bytes, WORDS);
     let v = if (whole.1 as i32) < 0 {
         0
     } else {
@@ -189,7 +191,7 @@ fn shader_regression(bytes: &[u8], k: usize, piece: usize, s: [u32; 3]) -> u32 {
             }
         }
     };
-    let b = word(bytes, 164);
+    let b = word(bytes, WORDS + 4);
     ((v.min(0xFFFF) + (1 << (15 - b))) >> (16 - b)).min((1 << b) - 1)
 }
 
@@ -317,5 +319,83 @@ fn only_a_10_bit_base_layer_is_taken() {
     };
     let composer = Composer::new(&seq, &f).unwrap();
     assert!(params(&step(composer)).is_err());
-    assert_eq!(TABLES, 176);
+    assert_eq!(TABLES, 240);
+}
+
+mod convert;
+
+fn fixed(x: f64) -> Coef {
+    let fp = (x * f64::from(1u32 << 23)).round() as i64;
+    Coef {
+        int: fp.div_euclid(1 << 23),
+        frac: fp.rem_euclid(1 << 23) as u64,
+    }
+}
+
+/// The RPU the GPU tests use for the picture from access unit `tag`: luma in two pieces whose
+/// offset follows the tag, so a picture given another's RPU shows; P by second-order regression
+/// and T by a polynomial in one piece and regression in the other, all strong, so ordinary
+/// pictures come out with colours far past BT.2020's edge. Its display management matrices are
+/// made up, or with `real` those a public profile 5 stream carries
+/// (`docs/observations/dolby-vision-profile-5.md`).
+pub(crate) fn fixture(tag: u64, real: bool) -> Step {
+    let offset = 0.01 * (tag % 7) as f64;
+    let poly = |c: &[f64]| Piece::Polynomial {
+        order_minus1: (c.len() - 2) as u8,
+        coefs: c.iter().map(|&x| fixed(x)).collect(),
+    };
+    let mmr = |k: f64, o: &[[f64; 7]]| Piece::Mmr {
+        order_minus1: (o.len() - 1) as u8,
+        constant: fixed(k),
+        coefs: o.iter().map(|r| r.map(fixed)).collect(),
+    };
+    let frame = Frame {
+        vdr_rpu_id: 0,
+        mapping_color_space: 0,
+        mapping_chroma_format_idc: 0,
+        pivots: [vec![0, 400, 623], vec![30, 970], vec![0, 512, 511]],
+        nlq_header: None,
+        pieces: [
+            vec![poly(&[offset, 0.9, 0.1]), poly(&[0.05, 1.05])],
+            vec![mmr(
+                0.1,
+                &[
+                    [0.3, 0.6, -0.1, 0.05, 0.1, -0.2, 0.3],
+                    [0.1, -0.05, 0.02, 0.0, 0.3, 0.1, -0.1],
+                ],
+            )],
+            vec![
+                poly(&[0.02, 0.95]),
+                mmr(0.2, &[[-0.1, 0.1, 0.7, 0.1, -0.1, 0.05, 0.4]]),
+            ],
+        ],
+        nlq: None,
+    };
+    let mut dm = dm();
+    if real {
+        dm.ycc_to_rgb = [8192, 799, 1681, 8192, -933, 1091, 8192, 267, -5545];
+        dm.rgb_to_lms = [17_081, -349, -349, -349, 17_081, -349, -349, -349, 17_081];
+    } else {
+        dm.rgb_to_lms = [17_082, -349, -349, -349, 17_082, -349, -349, -349, 17_082];
+    }
+    let composer = Composer::new(&sequence(23, 12), &frame).unwrap();
+    let conversion = Conversion::new(&dm, composer.hdr_bit_depth()).unwrap();
+    Step {
+        composer,
+        conversion,
+        mastering: Mastering::of(&dm),
+    }
+}
+
+/// A picture of `size` with random narrow-range Y'CbCr codes (luma 64 to 940, chroma 64 to 960),
+/// as any base layer may hold.
+pub(crate) fn narrow_noise(rng: &mut Rng, size: [u32; 2]) -> pieria_dolby_vision::Picture {
+    let [w, h] = size.map(|s| s as usize);
+    let [cw, ch] = size.map(|s| s.div_ceil(2) as usize);
+    let mut codes =
+        |n: usize, top: u64| (0..n).map(|_| (64 + rng.below(top - 63)) as u16).collect();
+    pieria_dolby_vision::Picture {
+        size,
+        planes: [codes(w * h, 940), codes(cw * ch, 960), codes(cw * ch, 960)],
+    }
 }

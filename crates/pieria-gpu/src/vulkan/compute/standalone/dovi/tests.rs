@@ -3,7 +3,7 @@ use pieria_dolby_vision::{Composer, Picture, compose, to_hdr10};
 
 use super::super::open;
 use crate::decode::{DecodeError, Frame};
-use crate::picture::dovi::tests::{Rng, frame, sequence, step};
+use crate::picture::dovi::tests::{Rng, fixture, frame, narrow_noise, sequence, step};
 use crate::picture::{Colour, Filter, Layout, Settings, Siting};
 
 /// `picture` as P010 bytes.
@@ -114,5 +114,64 @@ fn the_pass_matches_the_cpu_reference() {
         eprintln!("{name}: 40 RPUs, largest differences {worst:?}, {off} of {samples} over one");
         assert!(worst.iter().all(|&d| d <= 16), "{worst:?}");
         assert!(off * 10_000 <= samples, "{off} of {samples}");
+    });
+}
+
+/// Needs a GPU whose Vulkan driver runs compute shaders. Random narrow-range Y'CbCr, as any base
+/// layer may hold, through the strong fixture with a real stream's matrices, so many colours land
+/// far past BT.2020's edge, where ST 2084's inverse is steepest: within one code value of the CPU
+/// reference but for one sample in 10,000, and never more than 16 off, in luma and in chroma
+/// each, as the picture shader's tone mapping is held to.
+#[test]
+#[ignore = "needs a GPU whose Vulkan driver runs compute shaders"]
+fn converts_any_base_layer_as_the_cpu_reference_does() {
+    crate::vulkan::on_gpu_thread(|| {
+        let gpu = crate::vulkan::shared_gpu();
+        let size = [512, 512];
+        let layout = Layout {
+            size,
+            bit_depth: 10,
+            full_range: false,
+            siting: Siting::Left,
+        };
+        let settings = Settings {
+            input: layout,
+            output: layout,
+            filter: Filter::Bicubic,
+            colour: Colour::Keep,
+        };
+        let limits = Limits::default();
+        let mut processor = match open(&gpu.0, None, &settings, &limits) {
+            Ok(p) => p,
+            Err(DecodeError::Unsupported(why)) => panic!("no device runs the shaders: {why}"),
+            Err(e) => panic!("{e}"),
+        };
+        let mut rng = Rng(0xD1B5_4A32_D192_ED03);
+        let mut seen = [(0usize, 0u16, 0usize); 3];
+        for tag in 0..8 {
+            let step = fixture(tag, true);
+            let bl = narrow_noise(&mut rng, size);
+            let ipt = compose(&step.composer, &bl, &limits).unwrap();
+            let want = to_hdr10(&step.conversion, &ipt, &limits).unwrap();
+            processor.set_reshaped(Some(&step)).unwrap();
+            let mut got = Vec::new();
+            let mut sink = |f: &Frame<'_>| {
+                got = f.data.to_vec();
+                Ok(())
+            };
+            processor.process(&p010(&bl), 0, &mut sink).unwrap();
+            for ((s, a), b) in seen.iter_mut().zip(&want.planes).zip(planes(&got, size)) {
+                for (x, y) in a.iter().zip(&b) {
+                    let d = x.abs_diff(*y);
+                    *s = (s.0 + usize::from(d > 1), s.1.max(d), s.2 + 1);
+                }
+            }
+        }
+        let name = processor.name();
+        for (plane, (off, worst, n)) in ["Y", "Cb", "Cr"].iter().zip(seen) {
+            eprintln!("{name}: {plane} {off} of {n} more than one off, worst {worst}");
+            assert!(worst <= 16, "{plane}: worst {worst}");
+            assert!(off * 10_000 <= n, "{plane}: {off} of {n}");
+        }
     });
 }

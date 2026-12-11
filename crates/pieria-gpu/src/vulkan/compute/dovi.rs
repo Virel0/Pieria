@@ -1,19 +1,19 @@
 //! Dolby Vision profile 5's pass on a device (the `dolby-vision-5` feature): [`Dovi`] holds
-//! `dovi5.comp`'s two pipelines, the composed planes between them, and a parameter buffer and
-//! descriptor set for each picture that may be in flight. It runs on a [`Pipeline`]'s input
-//! planes after a picture is copied in and before the picture shader, leaving HDR10 in them.
+//! `dovi5.comp`'s two pipelines, the composed planes between them, the pass's output planes, and
+//! a parameter buffer and descriptor set for each picture that may be in flight. It runs on a
+//! [`Pipeline`]'s input planes after a picture is copied in, reading them through a sampler, and
+//! copies its HDR10 output back over them before the picture shader, so the pipeline's planes
+//! keep their usage and the picture shader finds them as a copy leaves them.
 
 use ash::vk;
 
 use super::burn::{Buffer, buffer};
-use super::{Made, Pipeline, Plane, barrier, destroy_made, make_plane};
+use super::{Made, Pipeline, Plane, destroy_made, make_plane};
 use crate::decode::DecodeError;
 use crate::picture::dovi::PARAMS_BYTES;
 use crate::picture::words;
 
-type Stage = vk::PipelineStageFlags2;
-type Access = vk::AccessFlags2;
-type ImageLayout = vk::ImageLayout;
+mod record;
 
 /// The composing stage's SPIR-V, then the converting stage's.
 const SHADERS: [&[u8]; 2] = [
@@ -34,6 +34,7 @@ pub(crate) struct Dovi {
     params: Vec<Buffer>,
     inputs: [Plane; 2],
     composed: [Plane; 2],
+    output: [Plane; 2],
     groups: [u32; 2],
 }
 
@@ -60,6 +61,7 @@ impl Dovi {
             params: Vec::new(),
             inputs: pipeline.input_planes(),
             composed: [Plane::default(); 2],
+            output: [Plane::default(); 2],
             groups: input.chroma_size().map(|s| s.div_ceil(GROUP)),
         };
         match dovi.create(device, memory, input.size, slots) {
@@ -79,26 +81,20 @@ impl Dovi {
         size: [u32; 2],
         slots: usize,
     ) -> Result<(), DecodeError> {
-        let usage = vk::ImageUsageFlags::STORAGE;
         let chroma = size.map(|s| s.div_ceil(2));
-        self.composed = [
-            make_plane(
-                &mut self.made,
-                device,
-                memory,
-                vk::Format::R16_UINT,
-                size,
-                usage,
-            )?,
-            make_plane(
-                &mut self.made,
-                device,
-                memory,
-                vk::Format::R16G16_UINT,
-                chroma,
-                usage,
-            )?,
-        ];
+        let formats = [vk::Format::R16_UINT, vk::Format::R16G16_UINT];
+        let storage = vk::ImageUsageFlags::STORAGE;
+        let copied = storage | vk::ImageUsageFlags::TRANSFER_SRC;
+        for (i, (format, extent)) in formats.into_iter().zip([size, chroma]).enumerate() {
+            let made = &mut self.made;
+            let composed = make_plane(made, device, memory, format, extent, storage)?;
+            let output = make_plane(made, device, memory, format, extent, copied)?;
+            if let (Some(c), Some(o)) = (self.composed.get_mut(i), self.output.get_mut(i)) {
+                *c = composed;
+                *o = output;
+            }
+        }
+        let sampler = self.create_sampler(device)?;
         let set_layout = self.create_layouts(device)?;
         for (stage, spirv) in self.stages.iter_mut().zip(SHADERS) {
             *stage = create_pipeline(device, &mut self.made, self.layout, spirv)?;
@@ -110,29 +106,52 @@ impl Dovi {
             self.made.push(Made::Buffer(b.buffer));
             self.params.push(b);
         }
-        self.create_sets(device, set_layout, slots)
+        self.create_sets(device, set_layout, sampler, slots)
+    }
+
+    fn create_sampler(&mut self, device: &ash::Device) -> Result<vk::Sampler, DecodeError> {
+        let edge = vk::SamplerAddressMode::CLAMP_TO_EDGE;
+        let info = vk::SamplerCreateInfo::default()
+            .mag_filter(vk::Filter::NEAREST)
+            .min_filter(vk::Filter::NEAREST)
+            .mipmap_mode(vk::SamplerMipmapMode::NEAREST)
+            .address_mode_u(edge)
+            .address_mode_v(edge)
+            .address_mode_w(edge)
+            .max_lod(0.0);
+        // SAFETY: nearest filtering, which integer formats allow; no anisotropy, no compare,
+        // normalised coordinates (the shader reads with texelFetch). No allocator.
+        let sampler = unsafe { device.create_sampler(&info, None) }
+            .map_err(|e| DecodeError::Vulkan("vkCreateSampler", e.as_raw()))?;
+        self.made.push(Made::Sampler(sampler));
+        Ok(sampler)
+    }
+
+    /// The type of binding `binding`: the input planes sampled, the composed and output planes
+    /// as storage images, the parameters a storage buffer.
+    fn kind(binding: u32) -> vk::DescriptorType {
+        match binding {
+            0 | 1 => vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
+            4 => vk::DescriptorType::STORAGE_BUFFER,
+            _ => vk::DescriptorType::STORAGE_IMAGE,
+        }
     }
 
     fn create_layouts(
         &mut self,
         device: &ash::Device,
     ) -> Result<vk::DescriptorSetLayout, DecodeError> {
-        let bindings: Vec<vk::DescriptorSetLayoutBinding<'_>> = (0..5)
+        let bindings: Vec<vk::DescriptorSetLayoutBinding<'_>> = (0..7)
             .map(|binding| {
-                let kind = if binding < 4 {
-                    vk::DescriptorType::STORAGE_IMAGE
-                } else {
-                    vk::DescriptorType::STORAGE_BUFFER
-                };
                 vk::DescriptorSetLayoutBinding::default()
                     .binding(binding)
-                    .descriptor_type(kind)
+                    .descriptor_type(Self::kind(binding))
                     .descriptor_count(1)
                     .stage_flags(vk::ShaderStageFlags::COMPUTE)
             })
             .collect();
         let info = vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings);
-        // SAFETY: five distinct bindings of one descriptor each, for the compute stage. No
+        // SAFETY: seven distinct bindings of one descriptor each, for the compute stage. No
         // allocator.
         let set_layout = unsafe { device.create_descriptor_set_layout(&info, None) }
             .map_err(|e| DecodeError::Vulkan("vkCreateDescriptorSetLayout", e.as_raw()))?;
@@ -151,23 +170,24 @@ impl Dovi {
         &mut self,
         device: &ash::Device,
         set_layout: vk::DescriptorSetLayout,
+        sampler: vk::Sampler,
         slots: usize,
     ) -> Result<(), DecodeError> {
         let count = u32::try_from(slots).map_err(|_| DecodeError::Internal("too many slots"))?;
+        let size = |ty, n: u32| vk::DescriptorPoolSize {
+            ty,
+            descriptor_count: n * count,
+        };
         let sizes = [
-            vk::DescriptorPoolSize {
-                ty: vk::DescriptorType::STORAGE_IMAGE,
-                descriptor_count: 4 * count,
-            },
-            vk::DescriptorPoolSize {
-                ty: vk::DescriptorType::STORAGE_BUFFER,
-                descriptor_count: count,
-            },
+            size(vk::DescriptorType::COMBINED_IMAGE_SAMPLER, 2),
+            size(vk::DescriptorType::STORAGE_IMAGE, 4),
+            size(vk::DescriptorType::STORAGE_BUFFER, 1),
         ];
         let info = vk::DescriptorPoolCreateInfo::default()
             .max_sets(count)
             .pool_sizes(&sizes);
-        // SAFETY: `slots` sets of four storage images and a storage buffer; no allocator.
+        // SAFETY: `slots` sets of two sampled images, four storage images and a storage
+        // buffer; no allocator.
         let pool = unsafe { device.create_descriptor_pool(&info, None) }
             .map_err(|e| DecodeError::Vulkan("vkCreateDescriptorPool", e.as_raw()))?;
         self.made.push(Made::Pool(pool));
@@ -178,28 +198,32 @@ impl Dovi {
         // SAFETY: a pool with room for every set, a layout of this device.
         self.sets = unsafe { device.allocate_descriptor_sets(&info) }
             .map_err(|e| DecodeError::Vulkan("vkAllocateDescriptorSets", e.as_raw()))?;
-        let planes = [
-            self.inputs[0],
-            self.inputs[1],
-            self.composed[0],
-            self.composed[1],
-        ];
-        let images: Vec<[vk::DescriptorImageInfo; 1]> = planes
-            .iter()
-            .map(|p| {
-                [vk::DescriptorImageInfo::default()
-                    .image_view(p.view)
-                    .image_layout(ImageLayout::GENERAL)]
-            })
-            .collect();
+        let [i0, i1] = self.inputs;
+        let [c0, c1] = self.composed;
+        let [o0, o1] = self.output;
+        let images: Vec<(u32, [vk::DescriptorImageInfo; 1])> =
+            [(0, i0), (1, i1), (2, c0), (3, c1), (5, o0), (6, o1)]
+                .into_iter()
+                .map(|(binding, p)| {
+                    let info = vk::DescriptorImageInfo::default()
+                        .sampler(if binding < 2 {
+                            sampler
+                        } else {
+                            vk::Sampler::null()
+                        })
+                        .image_view(p.view)
+                        .image_layout(vk::ImageLayout::GENERAL);
+                    (binding, [info])
+                })
+                .collect();
         for (set, params) in self.sets.iter().zip(&self.params) {
-            let mut writes: Vec<vk::WriteDescriptorSet<'_>> = (0u32..)
-                .zip(&images)
+            let mut writes: Vec<vk::WriteDescriptorSet<'_>> = images
+                .iter()
                 .map(|(binding, info)| {
                     vk::WriteDescriptorSet::default()
                         .dst_set(*set)
-                        .dst_binding(binding)
-                        .descriptor_type(vk::DescriptorType::STORAGE_IMAGE)
+                        .dst_binding(*binding)
+                        .descriptor_type(Self::kind(*binding))
                         .image_info(info)
                 })
                 .collect();
@@ -214,9 +238,10 @@ impl Dovi {
                     .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
                     .buffer_info(&whole),
             );
-            // SAFETY: each write names a binding of the set's layout, of its type: a view of an
-            // image made with STORAGE usage (the input planes with the feature on, the composed
-            // planes always), used in the GENERAL layout, or the whole of a storage buffer.
+            // SAFETY: each write names a binding of the set's layout, of its type: the sampler
+            // and a view of an input plane (made with SAMPLED usage), or a view of an image
+            // made with STORAGE usage (the composed and output planes), each used in the GENERAL
+            // layout; or the whole of a storage buffer.
             unsafe { device.update_descriptor_sets(&writes, &[]) };
         }
         Ok(())
@@ -241,108 +266,6 @@ impl Dovi {
         let out = unsafe { std::slice::from_raw_parts_mut(target.pointer, PARAMS_BYTES) };
         out.copy_from_slice(params);
         Ok(())
-    }
-
-    /// Records the pass on the input planes, just copied into (in TRANSFER_DST_OPTIMAL), with
-    /// parameter buffer `slot`, leaving them in TRANSFER_DST_OPTIMAL with their writes made
-    /// available, as the picture shader's first barrier expects of a copy.
-    pub(crate) fn record(&self, device: &ash::Device, commands: vk::CommandBuffer, slot: usize) {
-        let Some(&set) = self.sets.get(slot) else {
-            return;
-        };
-        let rw = Access::SHADER_STORAGE_READ | Access::SHADER_STORAGE_WRITE;
-        let compute = Stage::COMPUTE_SHADER;
-        let mut before: Vec<_> = self
-            .inputs
-            .iter()
-            .map(|p| {
-                barrier(
-                    p.image,
-                    (ImageLayout::TRANSFER_DST_OPTIMAL, ImageLayout::GENERAL),
-                    (Stage::COPY, Access::TRANSFER_WRITE),
-                    (compute, rw),
-                )
-            })
-            .collect();
-        before.extend(self.composed.iter().map(|p| {
-            barrier(
-                p.image,
-                (ImageLayout::UNDEFINED, ImageLayout::GENERAL),
-                (compute, Access::SHADER_STORAGE_READ),
-                (compute, Access::SHADER_STORAGE_WRITE),
-            )
-        }));
-        let mut between: Vec<_> = self
-            .composed
-            .iter()
-            .map(|p| {
-                let general = (ImageLayout::GENERAL, ImageLayout::GENERAL);
-                barrier(
-                    p.image,
-                    general,
-                    (compute, Access::SHADER_STORAGE_WRITE),
-                    (compute, Access::SHADER_STORAGE_READ),
-                )
-            })
-            .collect();
-        between.extend(self.inputs.iter().map(|p| {
-            let general = (ImageLayout::GENERAL, ImageLayout::GENERAL);
-            barrier(
-                p.image,
-                general,
-                (compute, Access::SHADER_STORAGE_READ),
-                (compute, Access::SHADER_STORAGE_WRITE),
-            )
-        }));
-        let after: Vec<_> = self
-            .inputs
-            .iter()
-            .map(|p| {
-                barrier(
-                    p.image,
-                    (ImageLayout::GENERAL, ImageLayout::TRANSFER_DST_OPTIMAL),
-                    (compute, Access::SHADER_STORAGE_WRITE),
-                    (Stage::COPY, Access::TRANSFER_WRITE),
-                )
-            })
-            .collect();
-        let [x, y] = self.groups;
-        // SAFETY: recording on a compute queue. The input planes were copied into in this
-        // command buffer, so they are in TRANSFER_DST_OPTIMAL; the composed planes' last
-        // contents are unneeded, so they start from UNDEFINED, after the last picture's reads.
-        // The first stage reads the inputs and writes the composed planes; the barrier between
-        // makes those writes visible to the second, which reads them and writes the inputs.
-        // The last barrier puts the inputs back where a copy leaves them, its writes made
-        // available, so the picture shader's barrier from TRANSFER_DST_OPTIMAL takes them. The
-        // set is this pass's, naming its planes in GENERAL and parameter buffer `slot`, written
-        // by the host before submission. The workgroup counts are at most 1,024 each way
-        // (`picture::MAX_SIDE`, halved, over 8).
-        unsafe {
-            device.cmd_pipeline_barrier2(
-                commands,
-                &vk::DependencyInfo::default().image_memory_barriers(&before),
-            );
-            device.cmd_bind_descriptor_sets(
-                commands,
-                vk::PipelineBindPoint::COMPUTE,
-                self.layout,
-                0,
-                &[set],
-                &[],
-            );
-            device.cmd_bind_pipeline(commands, vk::PipelineBindPoint::COMPUTE, self.stages[0]);
-            device.cmd_dispatch(commands, x, y, 1);
-            device.cmd_pipeline_barrier2(
-                commands,
-                &vk::DependencyInfo::default().image_memory_barriers(&between),
-            );
-            device.cmd_bind_pipeline(commands, vk::PipelineBindPoint::COMPUTE, self.stages[1]);
-            device.cmd_dispatch(commands, x, y, 1);
-            device.cmd_pipeline_barrier2(
-                commands,
-                &vk::DependencyInfo::default().image_memory_barriers(&after),
-            );
-        }
     }
 
     /// Destroys everything the pass made.

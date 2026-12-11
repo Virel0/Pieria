@@ -22,27 +22,35 @@ pass is checked against):
   comes from `source_max_PQ` and `source_min_PQ`, 12-bit PQ codes.
 
 **On the GPU** (the `dolby-vision-5` features of `pieria-gpu` and `pieria-cli`, off by default
-too): a pass of `shaders/dovi5.comp` runs before the picture shader's passes and does what the
-CPU reference does. Luma's polynomial, and chroma's where its piece is a polynomial, come as
-tables the host works out for each picture from the RPU. Regression is evaluated in the shader,
-exactly in CCM's fixed point: each coefficient is split into a high and a low part, so every
-sum fits 64 bits built from 32-bit words. The conversion runs in 32-bit floats. The picture
-shader then takes the result as 10-bit narrow-range HDR10 with chroma at location 0, so scaling
-and `--tonemap` work on it as on any HDR10 stream. `pieria gpu-decode --dolby-vision 5`
-reads each RPU in decoding order and keeps it under its access unit's tag (the file's frame, or
-a count of pictures in an elementary stream). The decoder asks for each picture's RPU by that
-tag as it puts pictures out in display order. RPUs and enhancement layer units are kept from the
-decoder, and a profile 5 track's record is set aside so its base layer decodes as plain H.265.
-Only Vulkan Video's H.265 decoder takes it. A picture without an RPU, an RPU that doesn't read,
-or more than 64 RPUs waiting for their pictures stops the decode.
+too): a pass of `shaders/dovi5.comp` runs between copying a decoded picture into the picture
+shader's input planes and the picture shader's passes, and does what the CPU reference does. It
+reads the input planes through a sampler, writes planes of its own, and copies them back over
+the input, so the picture shader's planes keep their usage. Luma's polynomial, and chroma's where
+its piece is a polynomial, come as tables the host works out for each picture from the RPU.
+Regression is evaluated in the shader, exactly in CCM's fixed point: each coefficient is split
+into a high and a low part, so every sum fits 64 bits built from 32-bit words. The conversion
+runs in double-float arithmetic, pairs of 32-bit floats with Dekker's error-free products (no
+fused multiply-add needed), as near a colour's edge 32-bit floats alone landed up to 46 codes
+from the reference: where a linear component is near zero beside a bright one, it comes out of
+LMS values that cancel, and ST 2084's inverse is steepest there. The picture shader then takes
+the result as 10-bit narrow-range HDR10 with chroma at location 0; `gpu-decode` describes the
+pictures that way (BT.2020, PQ, narrow range) whatever the base layer's VUI says, so scaling,
+`--tonemap`, `--matrix` and burn-in's HDR placement rest on the pass's output.
 
-The pass agrees with the CPU reference within one code value except where a colour has a
-linear component near zero beside a bright one, far outside BT.2020. There, ST 2084's inverse
-is so steep that 32-bit and 64-bit floats land a few codes apart. On 20 pictures of a real
-profile 5 stream, the shader's arithmetic done in 32-bit floats differed from the reference by
-more than one code in none of 165,888,000 luma samples. Its tests take the tolerance the
-picture shader's tone mapping already has: at most one sample in 10,000 more than one code off,
-and none more than 16.
+`pieria gpu-decode --dolby-vision 5` reads each RPU in decoding order and keeps it under its
+access unit's tag (the file's frame, or a count of pictures in an elementary stream). The
+decoder asks for each picture's RPU by that tag as it puts pictures out in display order. RPUs
+and enhancement layer units are kept from the decoder, and a profile 5 track's record is set
+aside so its base layer decodes as plain H.265. Only Vulkan Video's H.265 decoder takes it, and
+only with its pictures processed. A picture without an RPU, an RPU that doesn't read, a second
+RPU for one access unit, or more than 64 RPUs waiting stops the decode. RPUs of pictures more
+than 32 behind the one asked for in decoding order belong to pictures never put out (such as
+those before a stream's first random access point) and are dropped.
+
+The pass agrees with the CPU reference within one code value on random narrow-range Y'CbCr
+through a strong mapping, on every GPU tried, and its tests hold it to the tolerance the
+picture shader's tone mapping has: at most one sample in 10,000 more than one code off, and
+none more than 16.
 
 What it refuses, and what it chooses where the texts are silent:
 

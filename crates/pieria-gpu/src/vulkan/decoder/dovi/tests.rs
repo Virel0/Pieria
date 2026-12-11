@@ -2,107 +2,13 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use pieria_core::Limits;
-use pieria_dolby_vision::{Composer, Conversion, Mastering, Picture, Step, compose, to_hdr10};
-use pieria_headers::dolby_vision::rpu::{Coef, Dm, Frame as RpuFrame, Piece, Sequence};
+use pieria_dolby_vision::{Picture, Step, compose, to_hdr10};
 use pieria_headers::nal::annex_b;
 
 use crate::decode::{DecodeError, Frame};
 use crate::picture::Process;
 use crate::picture::dovi::Reshaping;
-
-fn coef(x: f64) -> Coef {
-    let fp = (x * f64::from(1u32 << 23)).round() as i64;
-    Coef {
-        int: fp.div_euclid(1 << 23),
-        frac: fp.rem_euclid(1 << 23) as u64,
-    }
-}
-
-fn poly(c: &[f64]) -> Piece {
-    Piece::Polynomial {
-        order_minus1: (c.len() - 2) as u8,
-        coefs: c.iter().map(|&x| coef(x)).collect(),
-    }
-}
-
-/// The RPU of the picture from access unit `tag`: luma in two pieces whose offset follows the
-/// tag, so a picture given another's RPU shows; P by second-order regression and T by a
-/// polynomial in one piece and regression in the other, each halving the test picture's chroma
-/// (made as Y'CbCr, it is far more saturated than a profile 5 base layer, whose chroma its RPU
-/// widens again) with small cross terms; and the display management matrices a public profile 5
-/// stream carries (`docs/observations/dolby-vision-profile-5.md`). Colours far past BT.2020's
-/// edge, where 32-bit floats part from the reference, are `the_pass_matches_the_cpu_reference`'s
-/// to cover.
-fn step(tag: u64) -> Step {
-    let offset = 0.01 * (tag % 7) as f64;
-    let mmr = |k: f64, o: &[[f64; 7]]| Piece::Mmr {
-        order_minus1: (o.len() - 1) as u8,
-        constant: coef(k),
-        coefs: o.iter().map(|r| r.map(coef)).collect(),
-    };
-    let frame = RpuFrame {
-        vdr_rpu_id: 0,
-        mapping_color_space: 0,
-        mapping_chroma_format_idc: 0,
-        pivots: [vec![0, 400, 623], vec![30, 970], vec![0, 512, 511]],
-        nlq_header: None,
-        pieces: [
-            vec![poly(&[offset, 0.9, 0.1]), poly(&[0.05, 1.05])],
-            vec![mmr(
-                0.25,
-                &[
-                    [0.01, 0.49, 0.0, 0.02, -0.01, 0.01, 0.01],
-                    [0.0, 0.0, 0.0, -0.01, 0.01, 0.0, 0.0],
-                ],
-            )],
-            vec![
-                poly(&[0.26, 0.48]),
-                mmr(0.25, &[[-0.01, 0.01, 0.49, 0.01, -0.01, 0.0, 0.01]]),
-            ],
-        ],
-        nlq: None,
-    };
-    let sequence = Sequence {
-        chroma_resampling_explicit_filter: false,
-        coefficient_data_type: 0,
-        coefficient_log2_denom: 23,
-        vdr_rpu_normalized_idc: 1,
-        bl_video_full_range: true,
-        bl_bit_depth_minus8: 2,
-        el_bit_depth_minus8: 2,
-        vdr_bit_depth_minus8: 4,
-        spatial_resampling_filter: false,
-        reserved_zero_3bits: 0,
-        el_spatial_resampling_filter: false,
-        disable_residual: true,
-    };
-    let dm = Dm {
-        affected_dm_metadata_id: 0,
-        current_dm_metadata_id: 0,
-        scene_refresh_flag: 1,
-        ycc_to_rgb: [8192, 799, 1681, 8192, -933, 1091, 8192, 267, -5545],
-        ycc_to_rgb_offset: [0, 1 << 27, 1 << 27],
-        rgb_to_lms: [17_081, -349, -349, -349, 17_081, -349, -349, -349, 17_081],
-        signal_eotf: 65_535,
-        signal_eotf_params: [0, 0],
-        signal_eotf_param2: 0,
-        signal_bit_depth: 12,
-        signal_color_space: 2,
-        signal_chroma_format: 0,
-        signal_full_range_flag: 1,
-        source_min_pq: 62,
-        source_max_pq: 3079,
-        source_diagonal: 42,
-        ext_blocks: Vec::new(),
-    };
-    let composer = Composer::new(&sequence, &frame).unwrap();
-    let conversion = Conversion::new(&dm, composer.hdr_bit_depth()).unwrap();
-    Step {
-        composer,
-        conversion,
-        mastering: Mastering::of(&dm),
-    }
-}
+use crate::picture::dovi::tests::fixture;
 
 /// Gives each picture its access unit's RPU, noting the tags asked for, in output order.
 struct Recorder(Rc<RefCell<Vec<Option<u64>>>>);
@@ -110,7 +16,7 @@ struct Recorder(Rc<RefCell<Vec<Option<u64>>>>);
 impl Reshaping for Recorder {
     fn step(&mut self, tag: Option<u64>) -> Result<Step, DecodeError> {
         self.0.borrow_mut().push(tag);
-        Ok(step(tag.unwrap_or(0)))
+        Ok(fixture(tag.unwrap_or(0), false))
     }
 }
 
@@ -135,6 +41,14 @@ fn planes(data: &[u8], [w, h]: [u32; 2]) -> Picture {
     }
 }
 
+/// Whether the decoder is given RPUs, and whether it processes pictures.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reshape {
+    No,
+    Processed,
+    Unprocessed,
+}
+
 /// Pictures put out, each its P010 bytes and size.
 type Pictures = Vec<(Vec<u8>, [u32; 2])>;
 
@@ -143,7 +57,7 @@ type Pictures = Vec<(Vec<u8>, [u32; 2])>;
 fn decode(
     gpu: &crate::Gpu,
     index: usize,
-    reshape: bool,
+    reshape: Reshape,
 ) -> Result<(Pictures, Vec<Option<u64>>), DecodeError> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let data = std::fs::read(path.join("tests/files/hevc-main10-176x144.h265")).unwrap();
@@ -155,8 +69,10 @@ fn decode(
         Ok(())
     };
     let mut decoder = gpu.hevc_decoder(Some(index), &limits);
-    if reshape {
-        decoder.set_process(Some(Process::default()))?;
+    if reshape != Reshape::No {
+        if reshape == Reshape::Processed {
+            decoder.set_process(Some(Process::default()))?;
+        }
         decoder.set_reshaping(Some(Box::new(Recorder(tags.clone()))));
     }
     let mut unit = 0u64;
@@ -178,9 +94,7 @@ fn decode(
 /// every such device, each 10-bit picture through Dolby Vision profile 5's pass and the picture
 /// shader (size and depth kept) must be what the CPU reference makes of the same picture decoded
 /// without it, with the RPU of the access unit it came from, within one code value but for one
-/// sample in 10,000 (and never more than 16), as `processes_pictures_on_their_way_out` allows:
-/// where a colour's linear component is near 0, ST 2084's inverse is so steep that 32-bit and
-/// 64-bit floats can land a few codes apart.
+/// sample in 10,000 (and never more than 16), as `processes_pictures_on_their_way_out` allows.
 #[test]
 #[ignore = "needs a GPU whose Vulkan driver decodes H.265 and runs compute shaders"]
 fn turns_profile_5_into_hdr10_as_the_cpu_reference_does() {
@@ -188,10 +102,10 @@ fn turns_profile_5_into_hdr10_as_the_cpu_reference_does() {
         let gpu = crate::vulkan::shared_gpu();
         let mut runs = 0;
         for index in 0..gpu.0.devices.len() {
-            let Ok((base, _)) = decode(gpu, index, false) else {
+            let Ok((base, _)) = decode(gpu, index, Reshape::No) else {
                 continue;
             };
-            let (got, tags) = match decode(gpu, index, true) {
+            let (got, tags) = match decode(gpu, index, Reshape::Processed) {
                 Ok(got) => got,
                 Err(DecodeError::Unsupported(_)) => continue,
                 Err(e) => panic!("device {index}: {e}"),
@@ -210,7 +124,7 @@ fn turns_profile_5_into_hdr10_as_the_cpu_reference_does() {
             let limits = Limits::default();
             let (mut samples, mut worst, mut off) = (0, [0u16; 3], 0);
             for (((picture, size), (decoded, _)), tag) in got.iter().zip(&base).zip(&tags) {
-                let step = step(tag.unwrap_or(0));
+                let step = fixture(tag.unwrap_or(0), false);
                 let ipt = compose(&step.composer, &planes(decoded, *size), &limits).unwrap();
                 let want = to_hdr10(&step.conversion, &ipt, &limits).unwrap();
                 let have = planes(picture, *size);
@@ -247,5 +161,28 @@ fn turns_profile_5_into_hdr10_as_the_cpu_reference_does() {
             );
         }
         assert!(runs > 0, "no device decodes H.265 and runs the shader");
+    });
+}
+
+/// Run on a machine whose GPU decodes H.265 through Vulkan Video. RPUs given to a decoder that
+/// doesn't process its pictures are refused, rather than the pictures put out as IPT.
+#[test]
+#[ignore = "needs a GPU whose Vulkan driver decodes H.265"]
+fn refuses_rpus_without_processing() {
+    crate::vulkan::on_gpu_thread(|| {
+        let gpu = crate::vulkan::shared_gpu();
+        let mut runs = 0;
+        for index in 0..gpu.0.devices.len() {
+            if decode(gpu, index, Reshape::No).is_err() {
+                continue;
+            }
+            runs += 1;
+            let refused = decode(gpu, index, Reshape::Unprocessed);
+            assert!(
+                matches!(refused, Err(DecodeError::Unsupported(_))),
+                "device {index}"
+            );
+        }
+        assert!(runs > 0, "no device decodes H.265");
     });
 }

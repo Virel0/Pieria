@@ -7,25 +7,33 @@
 // build.sh compiles this twice. STAGE 0 composes (ETSI GS CCM 001 5.4): I from a table the host
 // worked out per picture, as luma's polynomial depends on the sample alone; P and T from a
 // table where their piece is a polynomial, else by regression (MMR) here, exactly in CCM's
-// fixed point. STAGE 1 converts the composed planes to BT.2020 and writes them back over the
-// input. Each invocation takes one chroma sample and its 2x2 luma samples.
+// fixed point. STAGE 1 converts the composed planes to BT.2020 in double-float arithmetic
+// (pairs of 32-bit floats), as near a colour's edge ST 2084's inverse is too steep for 32-bit
+// floats alone, and writes the pass's output planes, which the host then copies over the input.
+// Each invocation takes one chroma sample and its 2x2 luma samples.
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
-// The input planes: 10-bit samples in the top bits of 16, as P010 holds them.
-layout(set = 0, binding = 0, r16ui) uniform uimage2D src_luma;
-layout(set = 0, binding = 1, rg16ui) uniform uimage2D src_chroma;
+// The input planes, sampled: 10-bit samples in the top bits of 16, as P010 holds them.
+layout(set = 0, binding = 0) uniform usampler2D src_luma;
+layout(set = 0, binding = 1) uniform usampler2D src_chroma;
 // The composed planes: I, then P and T, as codes of the HDR depth (12 bits for profile 5).
 layout(set = 0, binding = 2, r16ui) uniform uimage2D ipt_luma;
 layout(set = 0, binding = 3, rg16ui) uniform uimage2D ipt_chroma;
+// The pass's output: 10-bit narrow-range BT.2020 PQ Y'CbCr, as P010 holds it.
+layout(set = 0, binding = 5, r16ui) uniform writeonly uimage2D out_luma;
+layout(set = 0, binding = 6, rg16ui) uniform writeonly uimage2D out_chroma;
 
 // One picture's RPU, as `picture::dovi::params` lays it out.
 layout(std430, set = 0, binding = 4) readonly buffer Params {
-    // YCCtoRGB and LMS (RPU's RGBtoLMS, then BT.2020's LMS matrix inverted) to RGB, by rows.
+    // YCCtoRGB (exact in 32 bits), and LMS (RPU's RGBtoLMS, then BT.2020's LMS matrix
+    // inverted) to RGB as the high and low parts of each coefficient, by rows.
     vec4 ycc[3];
-    vec4 lms_to_rgb[3];
-    // The three offsets in composed codes, and one code as a fraction.
-    vec4 offset;
+    vec4 lms_hi[3];
+    vec4 lms_lo[3];
+    // The three offsets in composed codes, and one code as a fraction: high parts, low parts.
+    vec4 offset_hi;
+    vec4 offset_lo;
     // Each component's first and last pivot, which regression clamps its inputs to.
     ivec4 bounds[3];
     uint denom;
@@ -143,14 +151,14 @@ uint reconstruct(uint v) {
 // each rounded, then their mean rounded; edges repeat. `shift` takes P010's samples down to 10
 // bits (6) or leaves composed codes (0).
 uint downsampled(bool composed, ivec2 p, uint shift) {
-    ivec2 last = (composed ? imageSize(ipt_luma) : imageSize(src_luma)) - 1;
+    ivec2 last = (composed ? imageSize(ipt_luma) : textureSize(src_luma, 0)) - 1;
     uint rows[2];
     for (int r = 0; r < 2; r++) {
         int y = min(2 * p.y + r, last.y);
         uint sum = 2u;
         for (int dx = -1; dx <= 1; dx++) {
             ivec2 at = ivec2(clamp(2 * p.x + dx, 0, last.x), y);
-            uint v = (composed ? imageLoad(ipt_luma, at).x : imageLoad(src_luma, at).x) >> shift;
+            uint v = (composed ? imageLoad(ipt_luma, at).x : texelFetch(src_luma, at, 0).x) >> shift;
             sum += dx == 0 ? 2u * v : v;
         }
         rows[r] = sum >> 2;
@@ -162,21 +170,21 @@ uint downsampled(bool composed, ivec2 p, uint shift) {
 
 void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
-    ivec2 chroma_size = imageSize(src_chroma);
+    ivec2 chroma_size = textureSize(src_chroma, 0);
     if (p.x >= chroma_size.x || p.y >= chroma_size.y) {
         return;
     }
-    ivec2 luma_size = imageSize(src_luma);
+    ivec2 luma_size = textureSize(src_luma, 0);
     for (int dy = 0; dy < 2; dy++) {
         for (int dx = 0; dx < 2; dx++) {
             ivec2 at = 2 * p + ivec2(dx, dy);
             if (at.x < luma_size.x && at.y < luma_size.y) {
-                uint s = imageLoad(src_luma, at).x >> 6;
+                uint s = texelFetch(src_luma, at, 0).x >> 6;
                 imageStore(ipt_luma, at, uvec4(params.luma_lut[s]));
             }
         }
     }
-    uvec3 s = uvec3(downsampled(false, p, 6u), imageLoad(src_chroma, p).xy >> 6);
+    uvec3 s = uvec3(downsampled(false, p, 6u), texelFetch(src_chroma, p, 0).xy >> 6);
     uint out_pt[2];
     for (uint k = 0u; k < 2u; k++) {
         uint entry = params.chroma_lut[k * 1024u + s[k + 1u]];
@@ -189,7 +197,7 @@ void main() {
 
 #else
 
-// ST 2084's constants, as BT.2100 table 4 gives them.
+// ST 2084's constants, as BT.2100 table 4 gives them, each exact in 32 bits.
 const float M1 = 2610.0 / 16384.0;
 const float M2 = 2523.0 / 4096.0 * 128.0;
 const float C1 = 3424.0 / 4096.0;
@@ -199,25 +207,144 @@ const float C3 = 2392.0 / 4096.0 * 32.0;
 const float KR = 0.2627;
 const float KB = 0.0593;
 
-vec3 pq_eotf(vec3 e) {
-    vec3 p = pow(clamp(e, 0.0, 1.0), vec3(1.0 / M2));
-    return pow(max(p - C1, 0.0) / (C2 - C3 * p), vec3(1.0 / M1));
+// Double-float arithmetic: a number is (high, low), their sum, with the low part below half an
+// ulp of the high one. Products split each factor into halves (Veltkamp's 4097), so no fused
+// multiply-add is needed; `precise` keeps the compiler from fusing or reordering. Constants not
+// exact in 32 bits are pairs: 1/M2, 1/M1, ln 2, log2(e) and 1/k.
+const vec2 INV_M2 = vec2(0.012683313339948654, 1.75707309812978e-10);
+const vec2 INV_M1 = vec2(6.277394771575928, -1.355605974140417e-07);
+const vec2 LN2 = vec2(0.6931471824645996, -1.9046542121259336e-09);
+const vec2 LOG2E = vec2(1.4426950216293335, 1.925963033500011e-08);
+const vec2 INV_K[13] = vec2[13](vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.5, 0.0),
+    vec2(0.3333333432674408, -9.934107758624577e-09), vec2(0.25, 0.0),
+    vec2(0.20000000298023224, -2.9802322831784522e-09),
+    vec2(0.1666666716337204, -4.967053879312289e-09),
+    vec2(0.1428571492433548, -6.38621200366174e-09), vec2(0.125, 0.0),
+    vec2(0.1111111119389534, -8.278422947149977e-10),
+    vec2(0.10000000149011612, -1.4901161415892261e-09),
+    vec2(0.09090909361839294, -2.709302115988521e-09),
+    vec2(0.0833333358168602, -2.4835269396561444e-09));
+
+vec2 two_sum(float a, float b) {
+    precise float s = a + b;
+    precise float bb = s - a;
+    precise float e = (a - (s - bb)) + (b - bb);
+    return vec2(s, e);
 }
 
-vec3 pq_inverse(vec3 y) {
-    vec3 p = pow(clamp(y, 0.0, 1.0), vec3(M1));
-    return pow((C1 + C2 * p) / (1.0 + C3 * p), vec3(M2));
+vec2 quick_sum(float a, float b) {
+    precise float s = a + b;
+    precise float e = b - (s - a);
+    return vec2(s, e);
+}
+
+vec2 halves(float a) {
+    precise float t = 4097.0 * a;
+    precise float hi = t - (t - a);
+    precise float lo = a - hi;
+    return vec2(hi, lo);
+}
+
+vec2 two_product(float a, float b) {
+    precise float p = a * b;
+    vec2 x = halves(a);
+    vec2 y = halves(b);
+    precise float e = ((x.x * y.x - p) + x.x * y.y + x.y * y.x) + x.y * y.y;
+    return vec2(p, e);
+}
+
+vec2 dadd(vec2 x, vec2 y) {
+    vec2 s = two_sum(x.x, y.x);
+    vec2 t = two_sum(x.y, y.y);
+    precise float a = s.y + t.x;
+    s = quick_sum(s.x, a);
+    precise float b = s.y + t.y;
+    return quick_sum(s.x, b);
+}
+
+vec2 dmul(vec2 x, vec2 y) {
+    vec2 p = two_product(x.x, y.x);
+    precise float e = p.y + (x.x * y.y + x.y * y.x);
+    return quick_sum(p.x, e);
+}
+
+vec2 ddiv(vec2 x, vec2 y) {
+    precise float q1 = x.x / y.x;
+    vec2 r = dadd(x, dmul(vec2(-q1, 0.0), y));
+    precise float q2 = r.x / y.x;
+    r = dadd(r, dmul(vec2(-q2, 0.0), y));
+    precise float q3 = r.x / y.x;
+    return dadd(quick_sum(q1, q2), vec2(q3, 0.0));
+}
+
+// 2^t: 2^n times e^(f ln 2) for the nearest integer n, by Taylor's series to the 12th power.
+vec2 dexp2(vec2 t) {
+    float n = floor(t.x + 0.5);
+    vec2 r = dmul(dadd(t, vec2(-n, 0.0)), LN2);
+    vec2 s = vec2(1.0, 0.0);
+    for (int k = 12; k >= 1; k--) {
+        s = dadd(vec2(1.0, 0.0), dmul(r, dmul(s, INV_K[k])));
+    }
+    return vec2(ldexp(s.x, int(n)), ldexp(s.y, int(n)));
+}
+
+// log2(x) for x above 0: the 32-bit logarithm, corrected by log2(1 + e) for the rest e.
+vec2 dlog2(vec2 x) {
+    float l0 = log2(x.x);
+    vec2 e = dadd(dmul(x, dexp2(vec2(-l0, 0.0))), vec2(-1.0, 0.0));
+    vec2 t = dmul(e, dadd(vec2(1.0, 0.0), dmul(e, vec2(-0.5, 0.0))));
+    return dadd(vec2(l0, 0.0), dmul(t, LOG2E));
+}
+
+vec2 dpow(vec2 x, vec2 k) {
+    return x.x <= 0.0 ? vec2(0.0) : dexp2(dmul(dlog2(x), k));
+}
+
+vec2 unit(vec2 x) {
+    return x.x < 0.0 ? vec2(0.0) : (x.x >= 1.0 ? vec2(1.0, 0.0) : x);
+}
+
+vec2 pq_eotf(vec2 e) {
+    vec2 p = dpow(unit(e), INV_M2);
+    vec2 num = dadd(p, vec2(-C1, 0.0));
+    if (num.x <= 0.0) {
+        return vec2(0.0);
+    }
+    vec2 den = dadd(vec2(C2, 0.0), dmul(vec2(-C3, 0.0), p));
+    return dpow(ddiv(num, den), INV_M1);
+}
+
+vec2 pq_inverse(vec2 y) {
+    vec2 p = dpow(unit(y), vec2(M1, 0.0));
+    vec2 b = ddiv(dadd(vec2(C1, 0.0), dmul(vec2(C2, 0.0), p)),
+                  dadd(vec2(1.0, 0.0), dmul(vec2(C3, 0.0), p)));
+    return dpow(b, vec2(M2, 0.0));
 }
 
 // Composed I, P and T codes as BT.2020 E'Y, E'Cb and E'Cr.
 vec3 to_ycbcr(vec3 ipt) {
-    vec3 x = (ipt - params.offset.xyz) * params.offset.w;
-    vec3 lms_pq = vec3(dot(params.ycc[0].xyz, x), dot(params.ycc[1].xyz, x),
-                       dot(params.ycc[2].xyz, x));
-    vec3 lms = pq_eotf(lms_pq);
-    vec3 rgb = vec3(dot(params.lms_to_rgb[0].xyz, lms), dot(params.lms_to_rgb[1].xyz, lms),
-                    dot(params.lms_to_rgb[2].xyz, lms));
-    vec3 e = pq_inverse(rgb);
+    vec2 x[3];
+    for (int i = 0; i < 3; i++) {
+        vec2 code = dadd(vec2(ipt[i], 0.0), -vec2(params.offset_hi[i], params.offset_lo[i]));
+        x[i] = dmul(code, vec2(params.offset_hi.w, params.offset_lo.w));
+    }
+    vec2 lms[3];
+    for (int r = 0; r < 3; r++) {
+        vec2 sum = vec2(0.0);
+        for (int k = 0; k < 3; k++) {
+            sum = dadd(sum, dmul(vec2(params.ycc[r][k], 0.0), x[k]));
+        }
+        lms[r] = pq_eotf(sum);
+    }
+    vec3 e;
+    for (int r = 0; r < 3; r++) {
+        vec2 sum = vec2(0.0);
+        for (int k = 0; k < 3; k++) {
+            sum = dadd(sum, dmul(vec2(params.lms_hi[r][k], params.lms_lo[r][k]), lms[k]));
+        }
+        vec2 o = pq_inverse(sum);
+        e[r] = o.x + o.y;
+    }
     float y = KR * e.r + (1.0 - KR - KB) * e.g + KB * e.b;
     return vec3(y, (e.b - y) / (2.0 * (1.0 - KB)), (e.r - y) / (2.0 * (1.0 - KR)));
 }
@@ -258,12 +385,12 @@ void main() {
                 vec2 pt = chroma_at(vec2(at.x * 0.5, (at.y - 0.5) * 0.5));
                 float i = float(imageLoad(ipt_luma, at).x);
                 uint code = luma_code(to_ycbcr(vec3(i, pt)).x);
-                imageStore(src_luma, at, uvec4(code << 6));
+                imageStore(out_luma, at, uvec4(code << 6));
             }
         }
     }
     vec3 e = to_ycbcr(vec3(float(downsampled(true, p, 0u)), vec2(imageLoad(ipt_chroma, p).xy)));
-    imageStore(src_chroma, p, uvec4(chroma_code(e.y) << 6, chroma_code(e.z) << 6, 0u, 0u));
+    imageStore(out_chroma, p, uvec4(chroma_code(e.y) << 6, chroma_code(e.z) << 6, 0u, 0u));
 }
 
 #endif

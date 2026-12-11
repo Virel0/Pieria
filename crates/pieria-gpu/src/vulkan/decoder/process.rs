@@ -179,7 +179,8 @@ impl Session {
             unsafe { old.destroy(&device) };
         }
         if !same_pipeline {
-            // SAFETY: as below, for the pass made for the old pipeline's planes.
+            // SAFETY: the session's device, and everything submitted finished (waited for
+            // above), so nothing uses the pass made for the old pipeline's planes.
             #[cfg(feature = "dolby-vision-5")]
             unsafe {
                 processing.dovi.destroy(&device);

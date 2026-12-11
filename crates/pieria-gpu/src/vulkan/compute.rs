@@ -180,9 +180,6 @@ impl Pipeline {
         self.pipeline = self.create_pipeline(device, self.plan.shader)?;
         let [input, output] = [self.plan.input, self.plan.output];
         let input_usage = vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST;
-        // Dolby Vision profile 5's pass writes HDR10 over the input planes.
-        #[cfg(feature = "dolby-vision-5")]
-        let input_usage = input_usage | vk::ImageUsageFlags::STORAGE;
         let output_usage = vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::TRANSFER_SRC;
         let [luma, chroma] = plane_formats(&input);
         self.planes[0] = self.plane(device, memory, luma, input.size, input_usage)?;

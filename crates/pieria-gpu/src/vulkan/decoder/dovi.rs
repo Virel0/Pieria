@@ -30,17 +30,21 @@ impl DoviState {
 
 impl<'v, F: FrontEnd> super::Decoder<'v, F> {
     /// Asks `reshaping` for the composer and conversion of the picture from units tagged `tag`
-    /// and gives them to the session for its next picture out.
+    /// and gives them to the session for its next picture out. Refused where pictures aren't
+    /// processed, as the pass runs only before the picture shader and the picture would come
+    /// out as its base layer's IPT.
     pub(super) fn reshape(&mut self, tag: Option<u64>) -> Result<(), DecodeError> {
         let (Some(reshaping), Some(session)) =
             (self.reshaping.as_deref_mut(), self.session.as_mut())
         else {
             return Ok(());
         };
-        let step = reshaping.step(tag)?;
-        if let Some(processing) = session.processing.as_mut() {
-            processing.dovi.next = Some(params(&step)?);
-        }
+        let processing = session.processing.as_mut().ok_or_else(|| {
+            DecodeError::Unsupported(
+                "Dolby Vision profile 5 without processing the pictures".to_owned(),
+            )
+        })?;
+        processing.dovi.next = Some(params(&reshaping.step(tag)?)?);
         Ok(())
     }
 
