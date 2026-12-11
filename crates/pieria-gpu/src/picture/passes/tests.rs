@@ -289,7 +289,7 @@ fn bands_hold_every_row_found_by_brute_force() {
         ([1920, 1080], [1280, 720], Colour::Keep),
         ([3840, 2160], [1920, 1080], Colour::Keep),
         ([353, 289], [176, 144], Colour::Keep),
-        ([801, 601], [101, 75], pq()),
+        ([801, 591], [101, 75], pq()),
         ([33, 7], [100, 21], pq()),
         ([640, 360], [1280, 720], pq()),
         ([65, 33], [33, 17], pq()),
@@ -299,7 +299,8 @@ fn bands_hold_every_row_found_by_brute_force() {
             let s = settings(from, to, colour, filter);
             // One band, a few, and one output chroma row each.
             for target in [MID_TARGET, 64 << 10, 1] {
-                let passes = s.passes(target);
+                // Through the plan, which refuses settings the shader doesn't take.
+                let passes = s.plan_in_bands(&Limits::default(), target).unwrap().passes;
                 check(&s, &passes);
                 for band in &passes.bands {
                     let [first, count] = band.blocks;

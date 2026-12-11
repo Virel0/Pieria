@@ -470,7 +470,7 @@ fn hides_the_seams_between_bands() {
             ),
             // 24 bands of 3; 13 of 3, the last of 2, to an odd height.
             ([353, 289], [176, 144], matrix, Filter::Bicubic, 64 << 10),
-            ([801, 601], [101, 75], matrix, Filter::Bicubic, 128 << 10),
+            ([801, 591], [101, 75], matrix, Filter::Bicubic, 128 << 10),
             // One chroma row a band: 11 enlarging, 144 to an odd height.
             ([33, 7], [100, 21], Colour::Keep, Filter::Bicubic, 1),
             ([352, 288], [352, 287], matrix, Filter::Bicubic, 1),
