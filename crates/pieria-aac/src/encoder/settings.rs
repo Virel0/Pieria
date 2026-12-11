@@ -182,7 +182,7 @@ impl Settings {
 
     /// The power of each band's weight that scales its mask, and the share of the noise
     /// offset's rise below Bark 12 that it keeps (`psycho.rs`), at a constant or average bit
-    /// rate: from 0.75 at half of [`FULL_WEIGHT`] a channel to 1 from it on. Short of bits, the
+    /// rate: the bit rate per channel over [`FULL_WEIGHT`], from 0.5 to 1. Short of bits, the
     /// full weight and rise keep the low bands far under their masks while the higher ones go
     /// coarse or to noise bands, losing the shape in time of loud highs such as a voice's
     /// sibilants. A quality sets its offset from the masks with no bits to share, so it keeps
@@ -190,7 +190,7 @@ impl Settings {
     pub(crate) fn weight_power(&self) -> f32 {
         match self.rate {
             Rate::Constant(_) | Rate::Average(_) => {
-                (0.5 + 0.5 * self.per_channel() / FULL_WEIGHT).clamp(0.75, 1.0) as f32
+                (self.per_channel() / FULL_WEIGHT).clamp(0.5, 1.0) as f32
             }
             Rate::Quality(_) => 1.0,
         }

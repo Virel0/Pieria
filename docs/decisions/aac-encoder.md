@@ -201,13 +201,20 @@ ratio fell from 8.7 to 8.3 dB at 64 kbit/s (ffmpeg 7.9, AudioToolbox 5.0) and fr
 highs' shape in time, the 256-sample levels from 4 kHz up within each 1024-sample frame against the
 input's, in bands within 6 dB of the frame's loudest from 200 Hz up, went from 3.2 to 2.6 dB off at
 64 kbit/s (ffmpeg 1.6, AudioToolbox 1.1) and from 1.48 to 1.41 at 96 (1.0, 0.9); on the voice clip,
-from 3.2 to 2.8 at 64. Half the weight and rise at 32 kbit/s a channel did more (2.0 dB off at 64
-kbit/s, the voice clip 1.8, the noise-to-mask ratio 7.7 dB, the sibilants' passage coded 6 to 10 dB
-under the signal from 4 to 6 kHz against 1.8 dB over to 0.7 under now) but left 286 noise bands
-where the noise bands' level test needs 500 to measure, so it waits on that test's change being
-agreed. Measured and not kept: no weight at all (the voice's bands 3.6 to 7.1 dB worse than
-before), keeping noise bands off the frame's loudest bands (more holes) or off frames whose highs'
-level varies by 3 to 6 dB across the short windows (no better, the bands then coded coarsely).
-Encoding took 3.4% longer at 64 kbit/s and no longer at 128.
+from 3.2 to 2.8 at 64. That was a power of 0.75 at 32 kbit/s a channel. It is now the bit rate per
+channel over 64 kbit/s, from 0.5 to 1: half at 64 kbit/s stereo, three quarters at 96, and still 1
+from 128, whose streams came out byte for byte the same. Against 0.75 on the seven clips: the
+noise-to-mask ratio fell from 8.3 to 7.7 dB at 64 kbit/s and from 5.9 to 5.4 at 96, and the highs'
+shape from 2.6 to 2.0 dB off at 64 (the voice clip 2.8 to 1.8) and from 1.41 to 1.25 at 96, both on
+every clip; in the voice's bands from 1.5 to 4 kHz the ratio rose from -0.6 to 0.3 dB at 64 and
+from -4.4 to -3.7 at 96, still under ffmpeg's and AudioToolbox's (0.7 and 0.6; -3.0), and the SNR,
+most of it the bass's, fell from 13.7 to 13.0 dB at 64. In the sibilants' passage the error from 4
+to 6 kHz is now 6 to 10 dB under the signal, against 1.8 dB over to 0.7 under at 0.75. With fewer
+noise bands, the noise bands' level test reads six seconds of its signal rather than three (518
+bands, 286 in three). Measured and not kept: no weight at all (the voice's bands 3.6 to 7.1 dB
+worse than before), keeping noise bands off the frame's loudest bands (more holes) or off frames
+whose highs' level varies by 3 to 6 dB across the short windows (no better, the bands then coded
+coarsely). Encoding took 5.6% longer at 64 kbit/s than before the masks changed, 2% of it from 0.75
+to 0.5, and no longer at 128.
 
 Date: 2026-12-11
