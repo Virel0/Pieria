@@ -19,15 +19,10 @@ use pieria_probe::Details;
 use super::container::Chosen;
 use crate::Failure;
 
-/// The most pictures whose RPUs may wait for their turn to be put out: more than any decoded
-/// picture buffer holds.
+/// The most RPUs that may wait for their pictures: a bound on what a hostile stream can make
+/// Pieria keep, far above any decoded picture buffer (16 pictures). An RPU leaves when its
+/// picture is put out, or when the decoder says its picture never will be.
 const MAX_WAITING: usize = 64;
-
-/// How far back in decoding order a picture's RPU is kept once a later picture is asked for:
-/// twice H.265's largest decoded picture buffer (16), as a picture comes out no later than
-/// that many pictures after it is decoded. Older RPUs belong to pictures the decoder never puts
-/// out, such as those before a stream's first random access point, and are dropped.
-const KEPT_BEHIND: u64 = 32;
 
 /// The RPUs read and not yet asked for, by tag.
 type Waiting = Rc<RefCell<HashMap<Option<u64>, Step>>>;
@@ -82,7 +77,10 @@ impl Rpu {
                 self.mastering = self.mastering.or(Some(step.mastering));
                 let mut waiting = self.waiting.borrow_mut();
                 if waiting.len() >= MAX_WAITING {
-                    return Err(Failure::new(5, "Dolby Vision RPUs without their pictures"));
+                    return Err(Failure::new(
+                        5,
+                        "more than 64 Dolby Vision RPUs waiting for their pictures",
+                    ));
                 }
                 if waiting.insert(self.tag, step).is_some() {
                     return Err(Failure::new(5, "two Dolby Vision RPUs in one access unit"));
@@ -116,14 +114,13 @@ struct Given(Waiting);
 
 impl Reshaping for Given {
     fn step(&mut self, tag: Option<u64>) -> Result<Step, DecodeError> {
-        let mut waiting = self.0.borrow_mut();
-        if let Some(asked) = tag {
-            let oldest = asked.saturating_sub(KEPT_BEHIND);
-            waiting.retain(|&t, _| t.is_some_and(|t| t >= oldest));
-        }
-        waiting.remove(&tag).ok_or_else(|| {
+        self.0.borrow_mut().remove(&tag).ok_or_else(|| {
             DecodeError::Unsupported("a picture without a Dolby Vision RPU".to_owned())
         })
+    }
+
+    fn unshown(&mut self, tag: Option<u64>) {
+        self.0.borrow_mut().remove(&tag);
     }
 }
 

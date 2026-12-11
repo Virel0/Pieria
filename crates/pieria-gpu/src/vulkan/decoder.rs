@@ -54,6 +54,12 @@ pub(crate) trait FrontEnd {
     fn stats(&self) -> Stats;
     /// Tags the units pushed from now on.
     fn set_tag(&mut self, tag: Option<u64>);
+    /// The tags of pictures that won't be put out, since the last call; H.265 alone reports
+    /// them, for Dolby Vision profile 5's RPUs.
+    #[cfg(feature = "dolby-vision-5")]
+    fn take_unshown(&mut self) -> Vec<Option<u64>> {
+        Vec::new()
+    }
 }
 
 /// A picture to decode as a session takes it, whatever its codec.
@@ -349,6 +355,8 @@ impl<'v, F: FrontEnd> Decoder<'v, F> {
                 }
             }
         }
+        #[cfg(feature = "dolby-vision-5")]
+        self.forget_unshown();
         match self.session.as_mut() {
             Some(session) => session.hand_on(sink, end),
             None => Ok(()),

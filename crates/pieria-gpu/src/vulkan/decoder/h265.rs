@@ -324,6 +324,10 @@ impl FrontEnd for hevc::Stream {
     fn set_tag(&mut self, tag: Option<u64>) {
         hevc::Stream::set_tag(self, tag);
     }
+    #[cfg(feature = "dolby-vision-5")]
+    fn take_unshown(&mut self) -> Vec<Option<u64>> {
+        hevc::Stream::take_unshown(self)
+    }
 }
 
 #[cfg(test)]

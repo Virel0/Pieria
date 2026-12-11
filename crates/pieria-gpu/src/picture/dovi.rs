@@ -12,6 +12,10 @@ use crate::decode::DecodeError;
 pub trait Reshaping {
     /// What the RPU of the picture that came from the units tagged `tag` (`set_tag`) says.
     fn step(&mut self, tag: Option<u64>) -> Result<Step, DecodeError>;
+
+    /// The picture from the units tagged `tag` won't be put out (skipped, dropped, never meant
+    /// for output, or let go unseen), so its RPU won't be asked for.
+    fn unshown(&mut self, tag: Option<u64>);
 }
 
 /// Regression pieces each chroma component may have: 17 pivots at most.

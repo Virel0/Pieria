@@ -52,6 +52,12 @@ pub struct Stream {
     tag: Option<u64>,
     current_tag: Option<u64>,
     tags: [Option<u64>; MOST_SLOTS],
+    /// Whether each slot's last picture was put out, and the tags of pictures that never will
+    /// be ([`Stream::take_unshown`]).
+    #[cfg(feature = "dolby-vision-5")]
+    shown: [bool; MOST_SLOTS],
+    #[cfg(feature = "dolby-vision-5")]
+    unshown: Vec<Option<u64>>,
     stats: Stats,
 }
 
@@ -70,6 +76,10 @@ impl Stream {
             tag: None,
             current_tag: None,
             tags: [None; MOST_SLOTS],
+            #[cfg(feature = "dolby-vision-5")]
+            shown: [false; MOST_SLOTS],
+            #[cfg(feature = "dolby-vision-5")]
+            unshown: Vec::new(),
             stats: Stats::default(),
         }
     }
@@ -114,6 +124,31 @@ impl Stream {
         self.end_picture(steps);
         let flushed = self.dpb.flush();
         self.output(&flushed, steps);
+        #[cfg(feature = "dolby-vision-5")]
+        for slot in 0..MOST_SLOTS {
+            self.reuse(u8::try_from(slot).unwrap_or(u8::MAX));
+        }
+    }
+
+    /// The tags of the pictures that won't be put out, since the last call: those skipped or
+    /// dropped, and those whose slot went to another picture, or the stream ended, before they
+    /// were put out (`pic_output_flag` 0, a sequence start dropping them unseen, or no
+    /// samples). Each picture's tag comes here or in a [`Step::Output`], once.
+    #[cfg(feature = "dolby-vision-5")]
+    pub fn take_unshown(&mut self) -> Vec<Option<u64>> {
+        std::mem::take(&mut self.unshown)
+    }
+
+    /// Notes that slot `slot`'s picture is gone: unshown, if it was never put out.
+    #[cfg(feature = "dolby-vision-5")]
+    fn reuse(&mut self, slot: u8) {
+        let at = usize::from(slot);
+        if let (Some(tag), Some(shown)) = (self.tags.get_mut(at), self.shown.get_mut(at)) {
+            if let Some(gone) = tag.take().filter(|_| !*shown) {
+                self.unshown.push(Some(gone));
+            }
+            *shown = false;
+        }
     }
 
     fn video(&mut self, nal: &[u8]) {
@@ -261,6 +296,8 @@ impl Stream {
         match self.dpb.begin_picture(&sets.1, slice) {
             Ok(Some(picture)) => {
                 self.output(&picture.output, steps);
+                #[cfg(feature = "dolby-vision-5")]
+                self.reuse(picture.slot);
                 self.current_tag = self.tag;
                 let first = slice.clone();
                 self.current = Some(Assembly::new(format, sets, first, picture, &self.limits));
@@ -268,10 +305,14 @@ impl Stream {
             Ok(None) => {
                 self.stats.skipped_pictures += 1;
                 self.leaving_out = true;
+                #[cfg(feature = "dolby-vision-5")]
+                self.unshown.push(self.tag);
             }
             Err(_) => {
                 self.stats.dropped_pictures += 1;
                 self.leaving_out = true;
+                #[cfg(feature = "dolby-vision-5")]
+                self.unshown.push(self.tag);
             }
         }
         Ok(())
@@ -336,7 +377,15 @@ impl Stream {
     }
 
     /// Puts out the pictures `out` names, but any whose slot holds nothing of it.
-    fn output(&self, out: &[Output], steps: &mut Vec<HevcStep>) {
+    fn output(&mut self, out: &[Output], steps: &mut Vec<HevcStep>) {
+        #[cfg(feature = "dolby-vision-5")]
+        for o in out {
+            if self.decoded.get(usize::from(o.slot)) == Some(&true)
+                && let Some(shown) = self.shown.get_mut(usize::from(o.slot))
+            {
+                *shown = true;
+            }
+        }
         let decoded = |o: &&Output| self.decoded.get(usize::from(o.slot)) == Some(&true);
         steps.extend(out.iter().filter(decoded).map(|o| Step::Output {
             slot: o.slot,

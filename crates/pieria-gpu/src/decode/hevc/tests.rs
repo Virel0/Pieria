@@ -357,3 +357,46 @@ fn leaves_out_dependent_segments_after_one_it_left_out() {
     assert_eq!(jobs[1].slice_offsets.len(), 2);
     assert_eq!(stream.stats().skipped_slices, 2);
 }
+
+/// Each picture's tag comes back once: in its output, or among those the stream won't put out,
+/// which are the pictures skipped (RASL pictures and those before a stream's first IRAP
+/// picture) and those a sequence start drops unseen.
+#[cfg(feature = "dolby-vision-5")]
+#[test]
+fn reports_each_pictures_tag_once_shown_or_not() {
+    for (name, unshown) in [
+        ("cut", 3),
+        ("mid", 6),
+        ("eos", 5),
+        ("pyramid", 0),
+        ("open-gop", 0),
+    ] {
+        let data = stream_file(&format!("{name}.h265"));
+        let mut stream = Stream::new(&Limits::default());
+        let mut steps = Vec::new();
+        let mut gone = Vec::new();
+        let mut units = 0u64;
+        for nal in annex_b(&data) {
+            if nal_type(nal) < 32 && nal[2] & 0x80 != 0 {
+                units += 1;
+                stream.set_tag(Some(units));
+            }
+            stream.push(nal, &mut steps).unwrap();
+            gone.extend(stream.take_unshown());
+        }
+        stream.finish(&mut steps);
+        gone.extend(stream.take_unshown());
+        let shown: Vec<Option<u64>> = steps
+            .iter()
+            .filter_map(|s| match s {
+                Step::Output { tag, .. } => Some(*tag),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(gone.len(), unshown, "{name}: {gone:?}");
+        let mut every: Vec<Option<u64>> = shown.into_iter().chain(gone).collect();
+        every.sort_unstable();
+        let all: Vec<Option<u64>> = (1..=units).map(Some).collect();
+        assert_eq!(every, all, "{name}");
+    }
+}

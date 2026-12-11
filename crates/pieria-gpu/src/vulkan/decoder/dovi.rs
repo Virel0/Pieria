@@ -48,6 +48,14 @@ impl<'v, F: FrontEnd> super::Decoder<'v, F> {
         Ok(())
     }
 
+    /// Tells `reshaping` of the pictures the stream won't put out, whose RPUs it can let go.
+    pub(super) fn forget_unshown(&mut self) {
+        let unshown = self.stream.take_unshown();
+        if let Some(reshaping) = self.reshaping.as_deref_mut() {
+            unshown.into_iter().for_each(|tag| reshaping.unshown(tag));
+        }
+    }
+
     /// Has `reshaping` give each picture's composer and conversion, which the pass before the
     /// picture shader applies; `None` turns it off. Pictures must be processed
     /// ([`super::Decoder::set_process`]) for it to run.

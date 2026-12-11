@@ -235,10 +235,29 @@ fn a_second_rpu_for_an_access_unit_is_refused() {
     );
 }
 
-/// Pictures the decoder never puts out (every other one here, as many as 100) leave their RPUs
-/// behind; those are dropped as later pictures come out, so the decode goes on.
+/// A picture can wait while many later ones come out before it (a high order count, with no
+/// latency limit): its RPU waits as long as it takes.
 #[test]
-fn rpus_of_pictures_never_put_out_are_dropped() {
+fn an_rpu_waits_through_deep_reordering() {
+    let mut rpu = Rpu::new();
+    let mut given = rpu.reshaping();
+    for _ in 1..=50 {
+        rpu.see(&slice(true), None).unwrap();
+        rpu.see(&rpu_unit(0, 3079), None).unwrap();
+    }
+    for unit in 2..=50u64 {
+        assert!(given.step(Some(unit)).is_ok(), "{unit}");
+    }
+    assert!(
+        given.step(Some(1)).is_ok(),
+        "the first picture, after 49 later ones"
+    );
+}
+
+/// A stream that starts at a CRA picture has its RASL pictures skipped, here 100 of them, more
+/// than the 64 RPUs that may wait: the decoder says they won't be put out, and their RPUs go.
+#[test]
+fn rpus_of_skipped_pictures_go_when_the_decoder_says_so() {
     let mut rpu = Rpu::new();
     let mut given = rpu.reshaping();
     for unit in 1..=200u64 {
@@ -246,7 +265,9 @@ fn rpus_of_pictures_never_put_out_are_dropped() {
         rpu.see(&rpu_unit(0, 3079), None).unwrap();
         if unit % 2 == 0 {
             assert!(given.step(Some(unit)).is_ok(), "{unit}");
+        } else {
+            given.unshown(Some(unit));
         }
     }
-    assert!(rpu.waiting.borrow().len() <= super::KEPT_BEHIND as usize / 2 + 1);
+    assert!(rpu.waiting.borrow().is_empty());
 }

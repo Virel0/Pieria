@@ -18,6 +18,8 @@ impl Reshaping for Recorder {
         self.0.borrow_mut().push(tag);
         Ok(fixture(tag.unwrap_or(0), false))
     }
+
+    fn unshown(&mut self, _: Option<u64>) {}
 }
 
 /// A P010 picture's planes, as 10-bit codes.
