@@ -32,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [aac, aac_encode, aac_twins, ac3, ac3_encode, ac3_threads, ac3_twins, alac, alac_encode, audio, audio_threads, av1, av1_decode, avi, bit_reader, compress, core, dolby_vision_rpu, downmix, dts, dts_twins, dvb, flac, flac_encode, flac_simd, flac_threads, gpu, gpu_encode, h264, h264_decode, headers, hevc, hevc_decode, inflate, latm, loudness, mkv, mp3, mp3_encode, mp3_twins, mp4, mpeg2, mpeg2_twins, nvdec_av1, nvenc, ogg, opus_celt, opus_containers, opus_fused, opus_packet, opus_range, opus_silk, opus_threads, opus_twins, pcm, pgs, probe, ps, quality, remux, resample, sbr, silence, subs, ts, vaapi, vobsub, vorbis, vorbis_twins, wavpack]
+        target: [aac, aac_encode, aac_twins, ac3, ac3_encode, ac3_threads, ac3_twins, alac, alac_encode, audio, audio_threads, av1, av1_decode, avi, bit_reader, compress, core, dolby_vision_rpu, downmix, dts, dts_twins, dvb, flac, flac_encode, flac_simd, flac_threads, gpu, gpu_encode, h264, h264_decode, headers, hevc, hevc_decode, inflate, latm, loudness, mkv, mp3, mp3_encode, mp3_twins, mp4, mpeg2, mpeg2_twins, nvdec_av1, nvenc, ogg, opus_celt, opus_containers, opus_fused, opus_packet, opus_range, opus_silk, opus_threads, opus_twins, pcm, pgs, probe, ps, quality, remux, resample, sbr, silence, subs, ts, vaapi, vaapi_decode, vobsub, vorbis, vorbis_twins, wavpack]
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
