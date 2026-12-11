@@ -911,3 +911,35 @@ fn a_colour_leaves_out_its_default_code_points() {
     let mkv = read(&data[..], &Limits::default()).unwrap();
     assert_eq!(mkv.tracks, tracks);
 }
+
+#[test]
+fn the_older_language_element_holds_only_an_iso_639_2_code() {
+    let older = |tag: &str| -> String {
+        let mut tracks = vec![tracks().remove(2)];
+        tracks[0].language = tag.to_owned();
+        let contents = Contents {
+            timestamp_scale: 1_000_000,
+            title: None,
+            date_utc_ns: None,
+            duration_ns: None,
+            tracks: &tracks,
+            chapters: &[],
+            tags: &[],
+        };
+        let data = write(&contents, &[], Vec::new());
+        let mkv = read(&data[..], &Limits::default()).unwrap();
+        assert_eq!(mkv.tracks[0].language, tag);
+        // The Language element (22 B5 9C) and its three letters.
+        let at = data
+            .windows(3)
+            .position(|w| w == [0x22, 0xB5, 0x9C])
+            .unwrap();
+        assert_eq!(data[at + 3], 0x83, "{tag}");
+        String::from_utf8(data[at + 4..at + 7].to_vec()).unwrap()
+    };
+    assert_eq!(older("fra"), "fra");
+    assert_eq!(older("en-US"), "und");
+    assert_eq!(older("en"), "und");
+    assert_eq!(older("yue-HK"), "yue");
+    assert_eq!(older("x-private"), "und");
+}

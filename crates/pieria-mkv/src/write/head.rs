@@ -215,17 +215,21 @@ fn addition(m: &mut Vec<u8>, a: &BlockAddition) -> Result<(), Error> {
 }
 
 /// Appends a language: an ISO 639-2 code (three lower-case letters) as Matroska's older element
-/// alone; any other tag as a BCP 47 tag in the newer element, and in the older one, for readers
-/// that know only it, the tag's first part where that's two or three letters (`en` of `en-US`),
-/// else `und`.
+/// alone; any other tag in the newer BCP 47 element. The older element, which RFC 9559 defines as
+/// ISO 639-2, then gets the tag's first part where that's three letters (`yue` of `yue-HK`), and
+/// otherwise `und`: a two-letter first part is ISO 639-1, which Pieria has no table to map.
 fn language(out: &mut Vec<u8>, older: u32, bcp47: u32, tag: &str) -> Result<(), Error> {
     if tag.len() == 3 && tag.bytes().all(|b| b.is_ascii_lowercase()) {
         return string(out, older, tag);
     }
     let primary = tag.split('-').next().unwrap_or_default();
-    let letters =
-        (2..=3).contains(&primary.len()) && primary.bytes().all(|b| b.is_ascii_alphabetic());
-    string(out, older, if letters { primary } else { "und" })?;
+    let three = primary.len() == 3 && primary.bytes().all(|b| b.is_ascii_alphabetic());
+    let code = if three {
+        primary.to_ascii_lowercase()
+    } else {
+        "und".to_owned()
+    };
+    string(out, older, &code)?;
     string(out, bcp47, tag)
 }
 

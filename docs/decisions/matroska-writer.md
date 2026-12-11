@@ -33,8 +33,10 @@ date. Offline copies are MP4 and take nothing from it. The file is laid out so:
   so no reader's default has to agree. ffmpeg, observed as a black box, takes a tag without the
   flag as not the default.
 - A language of three lower-case letters goes in the older ISO 639-2 element alone. Any other
-  goes in the BCP 47 element, with its first part in the older one where that's two or three
-  letters (`en` for `en-US`), else `und`, as ffmpeg 9.0 reads only the older one.
+  goes in the BCP 47 element. The older element, which RFC 9559 defines as ISO 639-2 and which
+  ffmpeg 9.0 reads alone, gets the tag's first part where that's three letters (`yue` of
+  `yue-HK`), else `und`: a two-letter first part is ISO 639-1, and Pieria has no table mapping
+  it to ISO 639-2, so `en-US` gives `und` there.
 - The duration is the one given, as `copy` gives the source's. Otherwise it's where the last
   frame ends: each lasts its block's duration, else its track's default duration, else the gap
   since its track's block before.
