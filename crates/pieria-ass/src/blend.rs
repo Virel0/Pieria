@@ -5,53 +5,61 @@ use crate::Image;
 /// Lays `images` over `frame`, RGBA pixels `width` × `height`, in order: each pixel becomes
 /// the picture's (its colours already multiplied by its alpha, times the picture's `alpha`)
 /// plus the frame's times what the picture lets through. The frame's alpha is treated the same
-/// way. A picture is clipped to the frame; a frame of the wrong length is left alone.
+/// way. A picture is clipped to the frame and to the pixels it holds, whatever its place and
+/// size say; a frame of the wrong length is left alone.
 pub fn blend(frame: &mut [u8], width: u32, height: u32, images: &[Image]) {
-    let (width, height) = (width as usize, height as usize);
-    if frame.len() != width.saturating_mul(height).saturating_mul(4) {
+    let (fw, fh) = (i64::from(width), i64::from(height));
+    let bytes = u64::from(width)
+        .checked_mul(u64::from(height))
+        .and_then(|p| p.checked_mul(4));
+    if bytes != Some(frame.len() as u64) {
         return;
     }
     for image in images {
-        let opacity = u32::from(image.alpha);
-        let (w, h) = (image.width as usize, image.height as usize);
-        for row in 0..h {
-            let y = i64::from(image.y) + row as i64;
-            if y < 0 || y >= height as i64 {
-                continue;
-            }
-            let x0 = i64::from(image.x);
-            let left = (-x0).clamp(0, w as i64) as usize;
-            let right = ((width as i64 - x0).clamp(0, w as i64)) as usize;
-            let (Some(src), Some(dst)) = (
-                image
-                    .pixels
-                    .get((row * w + left) * 4..(row * w + right) * 4),
-                frame.get_mut(
-                    (y as usize * width + (x0 + left as i64) as usize) * 4
-                        ..(y as usize * width + (x0 + right as i64) as usize) * 4,
-                ),
-            ) else {
+        let w = i64::from(image.width);
+        if w == 0 {
+            continue;
+        }
+        // The rows it holds, whatever its height says.
+        let rows = i64::from(image.height).min(image.pixels.len() as i64 / (w * 4));
+        let (x0, y0) = (i64::from(image.x), i64::from(image.y));
+        // Its columns and rows inside the frame, in its own pixels.
+        let (left, right) = ((-x0).clamp(0, w), (fw - x0).clamp(0, w));
+        let (top, bottom) = ((-y0).clamp(0, rows), (fh - y0).clamp(0, rows));
+        if left >= right {
+            continue;
+        }
+        for row in top..bottom {
+            let src = ((row * w + left) * 4) as usize..((row * w + right) * 4) as usize;
+            let at = ((y0 + row) * fw + x0 + left) * 4;
+            let dst = at as usize..(at + (right - left) * 4) as usize;
+            let (Some(src), Some(dst)) = (image.pixels.get(src), frame.get_mut(dst)) else {
                 continue;
             };
-            for (s, d) in src
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .zip(dst.as_chunks_mut::<4>().0)
-            {
-                let alpha = scale(u32::from(s.get(3).copied().unwrap_or(0)), opacity);
-                if alpha == 0 {
-                    continue;
-                }
-                for (c, (&sc, dc)) in s.iter().zip(d.iter_mut()).enumerate() {
-                    let sc = if c == 3 {
-                        alpha
-                    } else {
-                        scale(u32::from(sc), opacity)
-                    };
-                    *dc = (sc + scale(u32::from(*dc), 255 - alpha)).min(255) as u8;
-                }
-            }
+            over_row(src, dst, u32::from(image.alpha));
+        }
+    }
+}
+
+/// Lays one row of picture pixels over one row of the frame, at `opacity`.
+fn over_row(src: &[u8], dst: &mut [u8], opacity: u32) {
+    for (s, d) in src
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(dst.as_chunks_mut::<4>().0)
+    {
+        let alpha = scale(u32::from(s[3]), opacity);
+        if alpha == 0 {
+            continue;
+        }
+        for (c, (&sc, dc)) in s.iter().zip(d.iter_mut()).enumerate() {
+            let sc = if c == 3 {
+                alpha
+            } else {
+                scale(u32::from(sc), opacity)
+            };
+            *dc = (sc + scale(u32::from(*dc), 255 - alpha)).min(255) as u8;
         }
     }
 }

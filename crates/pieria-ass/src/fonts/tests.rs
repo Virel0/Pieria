@@ -88,3 +88,51 @@ fn leaves_out_what_is_not_a_font() {
     }
     let _ = fonts.choose("Lato", 400, false);
 }
+
+/// A collection of `count` faces, every one Lato Regular: one copy of its tables, each face's
+/// directory moved after the collection's header.
+fn collection(count: u32) -> Vec<u8> {
+    let font = lato().remove(0);
+    let tables = u16::from_be_bytes([font[4], font[5]]) as usize;
+    let directory = 12 + 16 * tables;
+    let header = 12 + 4 * count as usize;
+    let mut out = b"ttcf\x00\x01\x00\x00".to_vec();
+    out.extend(count.to_be_bytes());
+    for _ in 0..count {
+        out.extend((header as u32).to_be_bytes());
+    }
+    let mut moved = font.clone();
+    for t in 0..tables {
+        let at = 12 + 16 * t + 8;
+        let offset = u32::from_be_bytes(moved[at..at + 4].try_into().unwrap());
+        moved[at..at + 4].copy_from_slice(&(offset + header as u32).to_be_bytes());
+    }
+    out.extend(&moved[..directory]);
+    out.extend(&font[directory..]);
+    out
+}
+
+#[test]
+fn always_loads_the_fallback() {
+    let attached = collection(1200);
+    let italic = lato().remove(1);
+    let fonts = Fonts::new(vec![attached], Some(italic));
+    assert_eq!(fonts.faces.len(), MAX_FACES + 1);
+    let other = fonts.choose("Arial", 400, false).unwrap();
+    assert_eq!(
+        other.face, MAX_FACES,
+        "the fallback, after the attached faces"
+    );
+}
+
+#[test]
+fn guards_sizes_against_a_line_of_no_height() {
+    let mut face = Fonts::new(lato(), None).faces.remove(0);
+    assert_eq!(face.ppem(24.0), 20.0);
+    face.ascent = 0.0;
+    face.descent = 0.0;
+    assert_eq!(face.ppem(24.0), 24.0);
+    face.units_per_em = 0.0;
+    face.ascent = 1.0;
+    assert!(face.ppem(24.0).is_finite());
+}

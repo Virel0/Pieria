@@ -3,144 +3,131 @@
 //! outlines, then all fills, so no outline covers a neighbouring letter's fill. The outline is
 //! the glyphs widened by the border width on every side (a stroke with round joins, plus the
 //! glyphs themselves); the shadow is the outline's shape (or the glyphs', without one) moved
-//! down and right by the shadow distance. A face without bold is made bolder by widening its
-//! glyphs, and a face without italic is slanted.
+//! down and right by the shadow distance. Each look is painted only within its own box, and an
+//! event paints at most [`PAINT_BUDGET`] times its picture's area.
 
-use std::collections::HashMap;
-
-use pieria_core::{Error, Limits};
-use skrifa::font::glyph::outline::PathSink;
-use skrifa::{DrawMemory, GlyphId, ScalerFont};
+use pieria_core::{Error, Limit};
 use tiny_skia::{
-    Color, FillRule, IntRect, LineCap, LineJoin, Mask, Paint, Path, PathBuilder, Pixmap, Rect,
-    Stroke, Transform,
+    FillRule, IntRect, LineCap, LineJoin, Mask, Path, Pixmap, Rect, Stroke, Transform,
 };
 
 use crate::Image;
-use crate::fonts::{Fonts, guard};
+use crate::fonts::guard;
 use crate::layout::Block;
+use crate::outline::{Canvas, Scalers, Shapes, outlines};
 use crate::tags::Look;
 
-/// How far a slanted face leans: x moves by this much of the height above the baseline, as
-/// libass was seen to slant (about 18.8 degrees).
-const SLANT: f32 = 0.34;
-/// How much a face is made bolder, as a share of its pixels per em: its outline grows by this
-/// much across and up, its left and bottom edges staying put and its advance unchanged, as
-/// libass was seen to embolden.
-const EMBOLDEN: f32 = 1.0 / 64.0;
+/// Bytes a picture takes per pixel while it's drawn: its RGBA pixels and two masks of a byte.
+pub(crate) const BYTES_PER_PIXEL: u64 = 6;
+/// The most an event may paint, as a multiple of its picture's pixels, over all its looks and
+/// layers; looks past that aren't drawn. Each look paints only the box its text, outline and
+/// shadow take, so real events stay far below it.
+pub(crate) const PAINT_BUDGET: u64 = 8;
 
-/// Scalers by face and size, kept between events.
-#[derive(Default)]
-pub(crate) struct Scalers {
-    scalers: HashMap<(usize, u32), Option<ScalerFont>>,
-}
-
-impl Scalers {
-    fn get(&mut self, fonts: &Fonts, face: usize, ppem: f32) -> Option<&ScalerFont> {
-        // Cached scalers are kept for the renderer's life; a script's sizes are few.
-        self.scalers
-            .entry((face, ppem.to_bits()))
-            .or_insert_with(|| {
-                let font = fonts.faces.get(face)?.font.clone();
-                guard(|| ScalerFont::unhinted(font, Some(ppem)))
-            })
-            .as_ref()
-    }
-}
-
-/// One look's glyphs as paths in frame pixels: the glyphs, and the widening that makes them
-/// bold if their face isn't.
-struct Shapes {
-    fill: Option<Path>,
-    embolden: Option<Path>,
-    /// How much `embolden` widens the glyphs, in pixels.
-    grow: f32,
-}
-
-/// What [`draw`] needs besides the block.
-pub(crate) struct Canvas<'a> {
-    pub(crate) fonts: &'a Fonts,
-    pub(crate) looks: &'a [Look],
-    /// Frame pixels per script pixel, across and down, for outlines and shadows.
-    pub(crate) border_scale: (f32, f32),
-    pub(crate) frame: (u32, u32),
-    pub(crate) limits: &'a Limits,
+/// The work drawing an event took: the points of its glyph paths, and the pixels it painted
+/// over all its looks and layers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Cost {
+    pub(crate) points: u64,
+    pub(crate) painted: u64,
 }
 
 /// Draws `block`, its top left at `origin` in the frame, as a picture of the part inside the
-/// frame; None if nothing of it is.
+/// frame (None if nothing of it is), with the work it took.
 pub(crate) fn draw(
     block: &Block,
     origin: (f32, f32),
     canvas: &Canvas<'_>,
     scalers: &mut Scalers,
-) -> Result<Option<Image>, Error> {
-    let shapes = outlines(block, origin, canvas, scalers);
-    let mut bounds: Option<Rect> = None;
-    for (look, shape) in shapes.iter().enumerate() {
-        let Some(fill) = &shape.fill else { continue };
-        let style = canvas.looks.get(look);
-        let (sx, sy) = canvas.border_scale;
-        let grow = style.map_or(0.0, |l| (l.border * 2.0 + l.shadow) as f32 * sx.max(sy))
-            + shape.grow
-            + 2.0;
-        let b = fill.bounds();
-        let grown = Rect::from_ltrb(
-            b.left() - grow,
-            b.top() - grow,
-            b.right() + grow,
-            b.bottom() + grow,
-        );
-        bounds = match (bounds, grown) {
-            (Some(a), Some(b)) => Rect::from_ltrb(
-                a.left().min(b.left()),
-                a.top().min(b.top()),
-                a.right().max(b.right()),
-                a.bottom().max(b.bottom()),
-            ),
-            (a, b) => a.or(b),
-        };
-    }
-    let Some(area) = bounds.and_then(|b| clip(b, canvas.frame)) else {
-        return Ok(None);
+) -> Result<(Option<Image>, Cost), Error> {
+    let (shapes, points) = outlines(block, origin, canvas, scalers);
+    let mut cost = Cost {
+        points: points as u64,
+        painted: 0,
     };
-    // The picture, and two masks of a byte a pixel to draw it through.
-    let bytes = u64::from(area.width()) * u64::from(area.height()) * 6;
-    canvas.limits.allocation(bytes, 0)?;
+    // Each look's box in the frame: its glyphs, grown by its outline and shadow.
+    let boxes: Vec<Option<IntRect>> = shapes
+        .iter()
+        .zip(canvas.looks)
+        .map(|(shape, look)| {
+            let b = shape.fill.as_ref()?.bounds();
+            let grow = canvas.margin(look) + shape.grow + 2.0;
+            let grown = Rect::from_ltrb(
+                b.left() - grow,
+                b.top() - grow,
+                b.right() + grow,
+                b.bottom() + grow,
+            )?;
+            clip(grown, canvas.frame)
+        })
+        .collect();
+    let Some(area) = boxes.iter().flatten().copied().reduce(|a, b| {
+        IntRect::from_ltrb(
+            a.left().min(b.left()),
+            a.top().min(b.top()),
+            a.right().max(b.right()),
+            a.bottom().max(b.bottom()),
+        )
+        .unwrap_or(a)
+    }) else {
+        return Ok((None, cost));
+    };
+    let pixels = u64::from(area.width()) * u64::from(area.height());
+    canvas.limits.allocation(pixels * BYTES_PER_PIXEL, 0)?;
     let Some(mut pixmap) = Pixmap::new(area.width(), area.height()) else {
-        return Ok(None);
+        return Ok((None, cost));
     };
-    let (Some(mask), Some(under)) = (
-        Mask::new(area.width(), area.height()),
-        Mask::new(area.width(), area.height()),
-    ) else {
-        return Ok(None);
-    };
-    let mut masks = [mask, under];
-    let to_local = Transform::from_translate(-(area.x() as f32), -(area.y() as f32));
-    for layer in [Layer::Shadow, Layer::Outline, Layer::Fill] {
-        for (look, shape) in shapes.iter().enumerate() {
-            if let Some(style) = canvas.looks.get(look) {
-                paint(
-                    &mut pixmap,
-                    &mut masks,
-                    shape,
-                    style,
-                    layer,
-                    canvas.border_scale,
-                    to_local,
-                );
+    let mut budget = pixels.saturating_mul(PAINT_BUDGET);
+    // Each look's glyphs widened by its outline, made once for its shadow and outline both.
+    let widened: Vec<Option<Path>> = shapes
+        .iter()
+        .zip(canvas.looks)
+        .map(|(shape, look)| {
+            let (sx, sy) = canvas.border_scale;
+            let border = (look.border as f32 * sx, look.border as f32 * sy);
+            let fill = shape.fill.as_ref()?;
+            (border.0 > 0.0 && border.1 > 0.0)
+                .then(|| guard(|| widen(fill, border, shape.grow)).flatten())
+                .flatten()
+        })
+        .collect();
+    'layers: for layer in [Layer::Shadow, Layer::Outline, Layer::Fill] {
+        for (((shape, look), b), widened) in
+            shapes.iter().zip(canvas.looks).zip(&boxes).zip(&widened)
+        {
+            let Some(b) = b else { continue };
+            let size = u64::from(b.width()) * u64::from(b.height());
+            if size > budget {
+                break 'layers;
+            }
+            let parts = Parts {
+                shape,
+                widened: widened.as_ref(),
+                look,
+            };
+            if paint(&mut pixmap, (area.x(), area.y()), *b, &parts, layer, canvas)? {
+                budget -= size;
+                cost.painted += size;
             }
         }
     }
-    Ok(Some(Image {
+    let image = Image {
         x: area.x(),
         y: area.y(),
         width: area.width(),
         height: area.height(),
         pixels: pixmap.take().into(),
         alpha: 255,
-    }))
+    };
+    Ok((Some(image), cost))
+}
+
+/// One look's paths and values.
+struct Parts<'a> {
+    shape: &'a Shapes,
+    /// Its glyphs widened by its outline, if it has one.
+    widened: Option<&'a Path>,
+    look: &'a Look,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -150,20 +137,24 @@ enum Layer {
     Fill,
 }
 
-/// Paints one look's `layer` onto `pixmap`, through the first of `masks`; the second holds the
-/// glyphs, which the outline leaves out: under a clear or see-through fill, the outline
-/// doesn't show through the letters. Under a wholly clear fill the shadow leaves them out too,
-/// so it's the outline's alone. Both as libass was seen to draw them.
+/// Paints one look's `layer` onto `pixmap` (whose top left is at `corner` in the frame),
+/// within the look's box `b`, through a mask of the box's size; whether it painted. The
+/// glyphs are left out of the outline: under a clear or see-through fill, the outline doesn't
+/// show through the letters. Under a wholly clear fill the shadow leaves them out too, so it's
+/// the outline's alone. Both as libass was seen to draw them.
 fn paint(
     pixmap: &mut Pixmap,
-    [mask, under]: &mut [Mask; 2],
-    shape: &Shapes,
-    look: &Look,
+    corner: (i32, i32),
+    b: IntRect,
+    parts: &Parts<'_>,
     layer: Layer,
-    (sx, sy): (f32, f32),
-    to_local: Transform,
-) {
-    let Some(fill) = &shape.fill else { return };
+    canvas: &Canvas<'_>,
+) -> Result<bool, Error> {
+    let (shape, look) = (parts.shape, parts.look);
+    let Some(fill) = &shape.fill else {
+        return Ok(false);
+    };
+    let (sx, sy) = canvas.border_scale;
     let border = (look.border as f32 * sx, look.border as f32 * sy);
     let shadow = (look.shadow as f32 * sx, look.shadow as f32 * sy);
     let (colour, alpha) = match layer {
@@ -172,48 +163,95 @@ fn paint(
         Layer::Shadow => (look.colours[3], look.alphas[3]),
     };
     let has_border = border.0 > 0.0 && border.1 > 0.0;
+    let clear_fill = look.alphas[0] == 255;
     if alpha == 255
         || (layer == Layer::Outline && !has_border)
-        || (layer == Layer::Shadow && shadow.0 <= 0.0 && shadow.1 <= 0.0)
+        || (layer == Layer::Shadow
+            && ((shadow.0 <= 0.0 && shadow.1 <= 0.0) || (clear_fill && !has_border)))
     {
-        return;
+        return Ok(false);
     }
-    let glyphs: Vec<&Path> = std::iter::once(fill).chain(&shape.embolden).collect();
-    let widened = (layer != Layer::Fill && has_border)
-        .then(|| widen(fill, border, shape.grow))
-        .flatten();
-    let at = match layer {
-        Layer::Shadow => to_local.pre_translate(shadow.0, shadow.1),
-        _ => to_local,
+    let (Some(mut mask), Some(mut under)) = (
+        Mask::new(b.width(), b.height()),
+        Mask::new(b.width(), b.height()),
+    ) else {
+        return Ok(false);
     };
-    mask.clear();
-    for path in glyphs.iter().copied().chain(&widened) {
-        mask.fill_path(path, FillRule::Winding, true, at);
+    let glyphs: Vec<&Path> = std::iter::once(fill).chain(&shape.embolden).collect();
+    let widened = parts.widened.filter(|_| layer != Layer::Fill && has_border);
+    let mut at = Transform::from_translate(-(b.x() as f32), -(b.y() as f32));
+    if layer == Layer::Shadow {
+        at = at.pre_translate(shadow.0, shadow.1);
     }
-    let clear_fill = look.alphas[0] == 255;
-    if layer == Layer::Shadow && clear_fill && !has_border {
-        return;
-    }
-    if layer == Layer::Outline || (layer == Layer::Shadow && clear_fill) {
-        under.clear();
-        for path in &glyphs {
-            under.fill_path(path, FillRule::Winding, true, at);
+    let cut = layer == Layer::Outline || (layer == Layer::Shadow && clear_fill);
+    let filled = guard(|| {
+        for path in glyphs.iter().copied().chain(widened) {
+            mask.fill_path(path, FillRule::Winding, true, at);
         }
+        if cut {
+            for path in &glyphs {
+                under.fill_path(path, FillRule::Winding, true, at);
+            }
+        }
+    });
+    if filled.is_none() {
+        return Ok(false);
+    }
+    if cut {
         for (m, u) in mask.data_mut().iter_mut().zip(under.data()) {
             *m = m.saturating_sub(*u);
         }
     }
-    let mut paint = Paint::default();
-    paint.set_color(Color::from_rgba8(
-        (colour & 0xFF) as u8,
-        (colour >> 8 & 0xFF) as u8,
-        (colour >> 16 & 0xFF) as u8,
-        255 - alpha,
-    ));
-    let whole = Rect::from_xywh(0.0, 0.0, pixmap.width() as f32, pixmap.height() as f32);
-    if let Some(whole) = whole {
-        pixmap.fill_rect(whole, &paint, Transform::identity(), Some(mask));
+    let place = (b.x() - corner.0, b.y() - corner.1);
+    over(pixmap, place, &mask, colour, 255 - alpha).ok_or(Error::TooLarge {
+        at: 0,
+        limit: Limit::Allocation,
+    })?;
+    Ok(true)
+}
+
+/// Lays `colour` (0xBBGGRR) at `opacity` over `pixmap` through `mask`, whose top left is at
+/// `place` in the pixmap; None if the mask doesn't fit there.
+fn over(
+    pixmap: &mut Pixmap,
+    place: (i32, i32),
+    mask: &Mask,
+    colour: u32,
+    opacity: u8,
+) -> Option<()> {
+    let (pw, mw) = (pixmap.width() as usize, mask.width() as usize);
+    let (x, y) = (
+        usize::try_from(place.0).ok()?,
+        usize::try_from(place.1).ok()?,
+    );
+    if x + mw > pw || y + mask.height() as usize > pixmap.height() as usize {
+        return None;
     }
+    let rgb = [colour & 0xFF, colour >> 8 & 0xFF, colour >> 16 & 0xFF];
+    let opacity = u32::from(opacity);
+    let data = pixmap.data_mut();
+    for (row, coverage) in mask.data().chunks(mw.max(1)).enumerate() {
+        let start = ((y + row) * pw + x) * 4;
+        let line = data.get_mut(start..start + mw * 4)?;
+        for (pixel, &m) in line.as_chunks_mut::<4>().0.iter_mut().zip(coverage) {
+            let a = scale(u32::from(m), opacity);
+            if a == 0 {
+                continue;
+            }
+            let keep = 255 - a;
+            for (c, &value) in pixel.iter_mut().zip(&rgb) {
+                *c = (scale(value, a) + scale(u32::from(*c), keep)).min(255) as u8;
+            }
+            pixel[3] = (a + scale(u32::from(pixel[3]), keep)).min(255) as u8;
+        }
+    }
+    Some(())
+}
+
+/// `a` × `b` / 255, rounded.
+fn scale(a: u32, b: u32) -> u32 {
+    let t = a * b + 128;
+    (t + (t >> 8)) >> 8
 }
 
 /// `path` widened by `border` across and down (an ellipse's radii) plus `extra` on every
@@ -235,108 +273,6 @@ fn widen(path: &Path, (bx, by): (f32, f32), extra: f32) -> Option<Path> {
         .transform(Transform::from_scale(1.0, stretch))?
         .stroke(&stroke, 1.0)?
         .transform(Transform::from_scale(1.0, 1.0 / stretch))
-}
-
-/// The glyph paths of `block` at `origin`, one set per look.
-fn outlines(
-    block: &Block,
-    origin: (f32, f32),
-    canvas: &Canvas<'_>,
-    scalers: &mut Scalers,
-) -> Vec<Shapes> {
-    let mut builders: Vec<PathBuilder> = canvas.looks.iter().map(|_| PathBuilder::new()).collect();
-    let mut widths: Vec<f32> = vec![0.0; canvas.looks.len()];
-    for glyph in &block.glyphs {
-        let Some(scaler) = scalers.get(canvas.fonts, glyph.choice.face, glyph.ppem) else {
-            continue;
-        };
-        let Some(builder) = builders.get_mut(glyph.look) else {
-            continue;
-        };
-        let shift = if glyph.choice.embolden {
-            glyph.ppem * EMBOLDEN / 2.0
-        } else {
-            0.0
-        };
-        let mut pen = Pen {
-            builder,
-            x: origin.0 + glyph.x + shift,
-            y: origin.1 + glyph.y - shift,
-            slant: if glyph.choice.slant { SLANT } else { 0.0 },
-        };
-        let drawn = guard(|| {
-            scaler
-                .outline(GlyphId::new(glyph.id))
-                .map(|outline| outline.draw(DrawMemory::Scratch, &mut pen))
-        });
-        // A glyph that fails or panics part way leaves an open contour; closing it keeps the
-        // path well formed.
-        if !matches!(drawn, Some(Some(Ok(_)))) {
-            pen.builder.close();
-        }
-        if glyph.choice.embolden
-            && let Some(w) = widths.get_mut(glyph.look)
-        {
-            *w = w.max(glyph.ppem * EMBOLDEN);
-        }
-    }
-    builders
-        .into_iter()
-        .zip(widths)
-        .map(|(builder, width)| {
-            let fill = builder.finish();
-            let embolden = fill.as_ref().filter(|_| width > 0.0).and_then(|f| {
-                let stroke = Stroke {
-                    width,
-                    line_join: LineJoin::Round,
-                    ..Stroke::default()
-                };
-                f.stroke(&stroke, 1.0)
-            });
-            Shapes {
-                fill,
-                embolden,
-                grow: width,
-            }
-        })
-        .collect()
-}
-
-/// Turns a glyph's outline, in pixels with y up from its origin, into frame pixels.
-struct Pen<'a> {
-    builder: &'a mut PathBuilder,
-    x: f32,
-    y: f32,
-    slant: f32,
-}
-
-impl Pen<'_> {
-    fn at(&self, x: f32, y: f32) -> (f32, f32) {
-        (self.x + x + y * self.slant, self.y - y)
-    }
-}
-
-impl PathSink for Pen<'_> {
-    fn move_to(&mut self, x: f32, y: f32) {
-        let (x, y) = self.at(x, y);
-        self.builder.move_to(x, y);
-    }
-    fn line_to(&mut self, x: f32, y: f32) {
-        let (x, y) = self.at(x, y);
-        self.builder.line_to(x, y);
-    }
-    fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
-        let ((cx, cy), (x, y)) = (self.at(cx, cy), self.at(x, y));
-        self.builder.quad_to(cx, cy, x, y);
-    }
-    fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
-        let ((cx0, cy0), (cx1, cy1), (x, y)) =
-            (self.at(cx0, cy0), self.at(cx1, cy1), self.at(x, y));
-        self.builder.cubic_to(cx0, cy0, cx1, cy1, x, y);
-    }
-    fn close(&mut self) {
-        self.builder.close();
-    }
 }
 
 /// `bounds` rounded out to whole pixels and cut to the frame; None if nothing's left.

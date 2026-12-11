@@ -115,3 +115,33 @@ fn keeps_one_look_for_equal_runs() {
     let looks: Vec<usize> = parsed.spans.iter().map(|s| s.look).collect();
     assert_eq!(looks, [0, 1, 0]);
 }
+
+#[test]
+fn reads_at_most_max_chars_of_text() {
+    let long = format!("{}{{\\b1}}", "a".repeat(MAX_CHARS + 10));
+    let parsed = read(&long);
+    assert_eq!(
+        parsed
+            .spans
+            .iter()
+            .map(|s| s.text.chars().count())
+            .sum::<usize>(),
+        MAX_CHARS
+    );
+    // Braces that never close are text, read once, not searched for again and again.
+    let braces = "{".repeat(200_000);
+    let start = std::time::Instant::now();
+    let parsed = read(&braces);
+    assert_eq!(parsed.spans[0].text.len(), MAX_CHARS);
+    assert!(start.elapsed().as_secs_f64() < 1.0, "{:?}", start.elapsed());
+}
+
+#[test]
+fn finds_repeated_looks_without_comparing_each() {
+    let text: String = (0..3000)
+        .map(|i| format!("{{\\1c&H{:06X}&}}x", i % 1500))
+        .collect();
+    let parsed = read(&text);
+    assert_eq!(parsed.looks.len(), 1500);
+    assert_eq!(parsed.spans.len(), 3000);
+}

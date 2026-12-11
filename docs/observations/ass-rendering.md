@@ -74,7 +74,7 @@ each side than libass's.
 
 | Script | Frames | Lowest | Mean |
 |---|---|---|---|
-| styles | 11 | 0.9404 | 0.9725 |
+| styles | 11 | 0.9403 | 0.9724 |
 | tags | 15 | 0.9689 | 0.9844 |
 | wrap, WrapStyle 0 | 3 | 0.9540 | 0.9618 |
 | wrap, WrapStyle 1 | 3 | 0.9497 | 0.9643 |

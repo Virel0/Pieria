@@ -5,11 +5,13 @@
 //! Text that isn't a script is drawn as one event's text. Every event is drawn at a few times
 //! and laid over a frame: nothing panics, and every picture lies inside the frame.
 //!
-//! Attached fonts are untrusted, and the font crates can still panic on some malformed fonts,
-//! so the renderer catches panics at the font boundary. libFuzzer's panic hook aborts on any
-//! panic, caught or not, so this target puts its own hook in front: a panic raised inside the
-//! font crates (harfrust, skrifa, read-fonts, font-types) is left to unwind to the renderer's
-//! catch, and any other panic, in Pieria's own code above all, still aborts.
+//! Attached fonts are untrusted, and the font crates and `tiny-skia` can still panic on some
+//! malformed fonts or paths, so the renderer catches panics around every call into them.
+//! libFuzzer's panic hook aborts on any panic, caught or not, so this target puts its own hook
+//! in front: a panic raised in Pieria's own code (its crates or this target) aborts at once,
+//! and any other is left to unwind. That covers panics std raises on a font crate's behalf,
+//! such as a capacity overflow, whose location is in std, not in the crate. A panic nothing
+//! catches still ends the run: libFuzzer's wrapper aborts when the input's call unwinds.
 
 #![no_main]
 
@@ -32,7 +34,8 @@ const HEADER: &str = "[Script Info]\nPlayResX: 640\nPlayResY: 360\nWrapStyle: 0\
     [Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n\
     Dialogue: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,,";
 
-const FONT_CRATES: [&str; 4] = ["/harfrust-", "/skrifa-", "/read-fonts-", "/font-types-"];
+/// Where Pieria's own code lives, by path.
+const OWN_CODE: [&str; 2] = ["crates/pieria-", "fuzz_targets/"];
 
 static HOOK: Once = Once::new();
 
@@ -40,10 +43,10 @@ fn install_hook() {
     HOOK.call_once(|| {
         let abort = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            let in_font_crate = info
+            let own = info
                 .location()
-                .is_some_and(|l| FONT_CRATES.iter().any(|c| l.file().contains(c)));
-            if !in_font_crate {
+                .is_none_or(|l| OWN_CODE.iter().any(|c| l.file().contains(c)));
+            if own {
                 abort(info);
             }
         }));

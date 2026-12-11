@@ -1,9 +1,12 @@
 use super::*;
-use crate::fonts::Choice;
 use crate::fonts::tests::lato;
+use crate::fonts::{Choice, Fonts};
 use crate::layout::Placed;
+use crate::outline::{Canvas, Scalers};
 use crate::tags::Look;
+use pieria_core::Limits;
 use pieria_subs::styles::Style;
+use tiny_skia::PathBuilder;
 
 fn look(border: f64, shadow: f64, fill_alpha: u8) -> Look {
     let mut look = Look::of(&Style {
@@ -50,7 +53,9 @@ fn draw_i(looks: &[Look], embolden: bool) -> Option<(i32, i32, u32, u32, u64)> {
         frame: (200, 100),
         limits: &Limits::default(),
     };
-    let image = draw(&block, (20.0, 70.0), &canvas, &mut Scalers::default()).unwrap()?;
+    let image = draw(&block, (20.0, 70.0), &canvas, &mut Scalers::default())
+        .unwrap()
+        .0?;
     let alpha = image.pixels.chunks(4).map(|p| u64::from(p[3])).sum();
     Some((image.x, image.y, image.width, image.height, alpha))
 }
@@ -126,6 +131,7 @@ fn draws_nothing_outside_the_frame() {
         assert!(
             draw(&block, origin, &canvas, &mut Scalers::default())
                 .unwrap()
+                .0
                 .is_none()
         );
     }

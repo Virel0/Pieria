@@ -4,7 +4,7 @@
 //! event keeps the place it was given for as long as it shows, so text doesn't jump when an
 //! event below it ends.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// An event's box in the frame, in pixels, and how it may move.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -19,14 +19,6 @@ pub(crate) struct Area {
 }
 
 impl Area {
-    fn overlaps(&self, other: &Self) -> bool {
-        self.layer == other.layer
-            && self.left < other.right
-            && other.left < self.right
-            && self.top < other.bottom
-            && other.top < self.bottom
-    }
-
     fn moved(self, dy: f32) -> Self {
         Self {
             top: self.top + dy,
@@ -46,8 +38,8 @@ impl Places {
     /// How far each of `events` (event, its unmoved area), given in the order they came on
     /// screen, moves down (negative for up). Events no longer listed lose their places.
     pub(crate) fn place(&mut self, events: &[(usize, Area)]) -> Vec<f32> {
-        self.moves
-            .retain(|id, _| events.iter().any(|(e, _)| e == id));
+        let listed: HashSet<usize> = events.iter().map(|(id, _)| *id).collect();
+        self.moves.retain(|id, _| listed.contains(id));
         let mut taken: Vec<Area> = Vec::with_capacity(events.len());
         let mut moves = Vec::with_capacity(events.len());
         // Events placed before keep their places; new ones fit around them.
@@ -72,22 +64,41 @@ impl Places {
     }
 }
 
-/// How far `area` moves to overlap none of `taken`.
+/// How far `area` moves to overlap none of `taken`: the spans down the frame that the boxes it
+/// could meet (same layer, overlapping across) take are sorted and joined, then passed in
+/// order from where it starts, each one it would overlap moving it beyond. Sorting makes this
+/// O(n log n) for n boxes, where trying each box again after every move was O(n²).
 fn fit(area: &Area, taken: &[Area]) -> f32 {
-    let mut dy = 0.0;
-    // Each move clears one box for good, so at most one move per box is needed.
-    for _ in 0..=taken.len() {
-        let here = area.moved(dy);
-        let Some(other) = taken.iter().find(|t| here.overlaps(t)) else {
-            break;
-        };
-        dy = if area.up {
-            other.top - area.bottom
-        } else {
-            other.bottom - area.top
-        };
+    let mut spans: Vec<(f32, f32)> = taken
+        .iter()
+        .filter(|t| t.layer == area.layer && area.left < t.right && t.left < area.right)
+        .filter(|t| t.top < t.bottom)
+        .map(|t| (t.top, t.bottom))
+        .collect();
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut joined: Vec<(f32, f32)> = Vec::with_capacity(spans.len());
+    for (top, bottom) in spans {
+        match joined.last_mut() {
+            Some(last) if top <= last.1 => last.1 = last.1.max(bottom),
+            _ => joined.push((top, bottom)),
+        }
     }
-    dy
+    let height = area.bottom - area.top;
+    let (mut top, mut bottom) = (area.top, area.bottom);
+    if area.up {
+        for &(t, b) in joined.iter().rev() {
+            if t < bottom && top < b {
+                (top, bottom) = (t - height, t);
+            }
+        }
+    } else {
+        for &(t, b) in &joined {
+            if t < bottom && top < b {
+                (top, bottom) = (b, b + height);
+            }
+        }
+    }
+    top - area.top
 }
 
 #[cfg(test)]

@@ -56,3 +56,31 @@ fn moves_pictures_and_cuts_them_to_the_frame() {
     assert!(moved(&picture, 20, (10, 10)).is_none());
     assert!(moved(&picture, -20, (10, 10)).is_none());
 }
+
+#[test]
+fn clips_pictures_whatever_their_place_and_size_say() {
+    let mut frame = [9u8; 4].repeat(16);
+    let before = frame.clone();
+    let mut odd = image(-5, 0, 2, 2, [255; 4], 255);
+    blend(&mut frame, 4, 4, &[odd.clone()]);
+    odd.x = i32::MIN;
+    odd.y = i32::MIN;
+    blend(&mut frame, 4, 4, &[odd.clone()]);
+    odd.x = i32::MAX;
+    blend(&mut frame, 4, 4, &[odd.clone()]);
+    assert_eq!(frame, before);
+    // A height far past the pixels it holds: only the rows it holds are laid.
+    let mut tall = image(0, 0, 2, 1, [255; 4], 255);
+    tall.height = u32::MAX;
+    blend(&mut frame, 4, 4, &[tall]);
+    assert_eq!(&frame[..8], [255; 8]);
+    assert_eq!(&frame[16..], &before[16..]);
+    let mut huge = vec![0u8; 16];
+    blend(
+        &mut huge,
+        u32::MAX,
+        u32::MAX,
+        &[image(0, 0, 1, 1, [255; 4], 255)],
+    );
+    assert_eq!(huge, vec![0u8; 16]);
+}

@@ -30,11 +30,12 @@ mod draw;
 mod event;
 mod fonts;
 mod layout;
+mod outline;
 mod shape;
 mod tags;
 mod wrap;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use pieria_core::{Error, Limits};
@@ -42,6 +43,17 @@ use pieria_subs::Subtitles;
 use pieria_subs::styles::{self, Info, Style};
 
 pub use blend::blend;
+
+/// The most events drawn at one time: those that started first. A script from a file can make
+/// any number of events show at once, and each costs time to draw and to keep apart from the
+/// others; heavy typesetting shows a few hundred.
+pub const MAX_SHOWN: usize = 2048;
+
+/// The most glyph-path points one call to [`Renderer::render`] draws for events new on
+/// screen, as a multiple of what one event may take.
+const NEW_POINTS: u64 = 4 * outline::MAX_POINTS as u64;
+/// The most pixels one call paints for events new on screen, as a multiple of the frame's.
+const NEW_PAINT: u64 = 16;
 
 /// An event's picture and where it goes in the frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,9 +87,14 @@ pub struct Renderer {
     fonts: fonts::Fonts,
     frame: (u32, u32),
     limits: Limits,
-    scalers: draw::Scalers,
+    scalers: outline::Scalers,
     drawn: HashMap<usize, event::Drawn>,
     places: collide::Places,
+    /// The events showing at the last time asked for, by start; how many events, by start,
+    /// had started by then; and that time. Times asked in order only add and drop events.
+    active: Vec<usize>,
+    started: usize,
+    last: Option<i64>,
 }
 
 impl Renderer {
@@ -100,7 +117,11 @@ impl Renderer {
                 what: "a frame with no pixels",
             });
         }
-        limits.allocation(u64::from(width) * u64::from(height) * 4, 0)?;
+        // As much as drawing one event over the whole frame takes.
+        limits.allocation(
+            u64::from(width) * u64::from(height) * draw::BYTES_PER_PIXEL,
+            0,
+        )?;
         let (info, styles) = match &subtitles.script {
             Some(script) => (styles::info(script), styles::styles(script)),
             None => {
@@ -131,22 +152,36 @@ impl Renderer {
             fonts: fonts::Fonts::new(attached, fallback),
             frame: (width, height),
             limits: *limits,
-            scalers: draw::Scalers::default(),
+            scalers: outline::Scalers::default(),
             drawn: HashMap::new(),
             places: collide::Places::default(),
+            active: Vec::new(),
+            started: 0,
+            last: None,
         })
     }
 
     /// The pictures of the events showing at `time_ns` (shown from their start up to, not
     /// including, their end), in the order to lay them over the frame: by layer, then as the
-    /// script lists them. Refused if their pictures together would pass the limits.
+    /// script lists them. Refused if their pictures together would pass the limits. At most
+    /// [`MAX_SHOWN`] events are drawn at once.
     pub fn render(&mut self, time_ns: i64) -> Result<Vec<Image>, Error> {
         let showing = self.showing(time_ns);
-        self.drawn.retain(|id, _| showing.contains(id));
+        let shown: HashSet<usize> = showing.iter().copied().collect();
+        self.drawn.retain(|id, _| shown.contains(id));
         let mut bytes: u64 = 0;
+        // Events new on screen are drawn until this call's work passes its budget; the rest
+        // wait for the next call, so a pile of events can't make one frame take seconds.
+        let (mut points, mut painted) = (0u64, 0u64);
+        let paint_budget = u64::from(self.frame.0) * u64::from(self.frame.1) * NEW_PAINT;
         for &id in &showing {
             if !self.drawn.contains_key(&id) {
+                if points > NEW_POINTS || painted > paint_budget {
+                    continue;
+                }
                 let drawn = self.draw_event(id)?;
+                points = points.saturating_add(drawn.cost.points);
+                painted = painted.saturating_add(drawn.cost.painted);
                 self.drawn.insert(id, drawn);
             }
             let size = self
@@ -161,18 +196,18 @@ impl Renderer {
             .iter()
             .filter_map(|&id| Some((id, self.drawn.get(&id)?.area?)))
             .collect();
-        let moves = self.places.place(&areas);
+        let moves: HashMap<usize, f32> = areas
+            .iter()
+            .map(|(id, _)| *id)
+            .zip(self.places.place(&areas))
+            .collect();
         let mut images = Vec::with_capacity(showing.len());
         for &id in &showing {
             let (Some(drawn), Some(event)) = (self.drawn.get(&id), self.events.get(id)) else {
                 continue;
             };
             let Some(image) = &drawn.image else { continue };
-            let dy = areas
-                .iter()
-                .zip(&moves)
-                .find(|((e, _), _)| *e == id)
-                .map_or(0.0, |(_, &dy)| dy);
+            let dy = moves.get(&id).copied().unwrap_or(0.0);
             let mut image = image.clone();
             image.alpha = event.fade_alpha(drawn.fade, time_ns);
             if let Some(moved) = blend::moved(&image, dy.round() as i32, self.frame) {
@@ -183,8 +218,31 @@ impl Renderer {
         Ok(images.into_iter().map(|(_, _, image)| image).collect())
     }
 
-    /// The events showing at `time_ns`, in the order they came on screen.
-    fn showing(&self, time_ns: i64) -> Vec<usize> {
+    /// The events showing at `time_ns`, in the order they came on screen, at most
+    /// [`MAX_SHOWN`]. A later time than the last one asked for only adds the events started
+    /// since and drops those ended; an earlier one looks them up afresh.
+    fn showing(&mut self, time_ns: i64) -> Vec<usize> {
+        match self.last {
+            Some(last) if time_ns >= last => {
+                while let Some(&i) = self.by_start.get(self.started) {
+                    if self.events.get(i).is_none_or(|e| e.start > time_ns) {
+                        break;
+                    }
+                    self.active.push(i);
+                    self.started += 1;
+                }
+                let events = &self.events;
+                self.active
+                    .retain(|&i| events.get(i).is_some_and(|e| e.end > time_ns));
+            }
+            _ => (self.active, self.started) = self.look_up(time_ns),
+        }
+        self.last = Some(time_ns);
+        self.active.iter().take(MAX_SHOWN).copied().collect()
+    }
+
+    /// The events showing at `time_ns` by start, and how many events had started.
+    fn look_up(&self, time_ns: i64) -> (Vec<usize>, usize) {
         let started = self
             .by_start
             .partition_point(|&i| self.events.get(i).is_some_and(|e| e.start <= time_ns));
@@ -200,7 +258,7 @@ impl Renderer {
             }
         }
         showing.reverse();
-        showing
+        (showing, started)
     }
 
     fn draw_event(&mut self, id: usize) -> Result<event::Drawn, Error> {

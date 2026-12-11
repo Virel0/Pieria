@@ -45,3 +45,37 @@ fn leaves_other_layers_and_apart_events_alone() {
     ]);
     assert_eq!(moves, [0.0, 0.0, 0.0]);
 }
+
+#[test]
+fn fits_into_gaps_between_boxes() {
+    let mut places = Places::default();
+    let at = |top: f32, height: f32| Area {
+        bottom: top + height,
+        ..area(0, true, top)
+    };
+    let moves = places.place(&[
+        (0, at(300.0, 20.0)),
+        (1, at(260.0, 20.0)),
+        (2, at(300.0, 20.0)),
+        (3, at(300.0, 30.0)),
+    ]);
+    assert_eq!(
+        moves,
+        [0.0, 0.0, -20.0, -70.0],
+        "into the gap, then above all three"
+    );
+}
+
+#[test]
+fn places_thousands_of_events_quickly() {
+    let mut places = Places::default();
+    let events: Vec<(usize, Area)> = (0..crate::MAX_SHOWN)
+        .map(|i| (i, area(0, i % 2 == 0, 300.0)))
+        .collect();
+    let start = std::time::Instant::now();
+    let moves = places.place(&events);
+    // Trying every box again after each move took over 20 seconds here in a debug build.
+    assert!(start.elapsed().as_secs_f64() < 5.0, "{:?}", start.elapsed());
+    assert_eq!(moves[2], -20.0);
+    assert_eq!(moves[3], 40.0, "below the first, and the second moved down");
+}

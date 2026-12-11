@@ -31,13 +31,40 @@ family, full or PostScript names, in any language, without case), the nearest in
 slant; then among the faces of the fallback font the caller gives, which also draws characters
 the chosen face lacks. System fonts are not searched. A face without bold or italic is made
 bolder or slanted. Attached fonts are untrusted: a font that can't be read is left out, at most
-1,000 faces are taken, and every call into the font crates (loading, shaping, drawing a glyph)
-runs under `catch_unwind`, as they can still panic on some malformed fonts; a font that panics
-is left out or its text isn't drawn. This relies on the workspace not setting `panic = "abort"`.
+1,000 faces are taken from the attached fonts and, apart, 1,000 from the fallback, so attached
+fonts can't crowd the fallback out. Every call into the font crates (loading, shaping, drawing a
+glyph) and into `tiny-skia` (stroking, filling, building paths, which fonts feed with geometry)
+runs under `catch_unwind`, as they can still panic on some malformed fonts or paths; a font that
+panics is left out or its text isn't drawn. This relies on the workspace not setting
+`panic = "abort"`.
 
-Everything a script can make large goes through `Limits`: each picture is cut to the frame, and
-the pictures of one time together, with the masks drawing them takes, must fit in one
-allocation.
+Scripts and fonts come from files, so a hostile one must not panic, take gigabytes, or take
+seconds a frame. Everything they can make large is bounded:
+
+- **Memory:** each picture is cut to the frame. A renderer is refused unless one picture of
+  the whole frame, with the two masks of a byte a pixel it's drawn through (6 bytes a pixel),
+  fits in `Limits::max_allocation`, and the pictures of one time together must fit in it too.
+- **Sizes:** a font is drawn at most twice the frame's longer side high, and an outline or
+  shadow at most that side wide; `\pos` is kept within 16 times that side of the frame. Larger
+  values draw nothing more and would make paths too large for `tiny-skia`.
+- **Text:** only the first 4,096 characters of an event are read. Looks are found again by
+  hashing, not by comparing with each, and an opening brace without a closing one is read as
+  text without searching again.
+- **Glyphs:** a glyph whose reach (its face's bounding box, at most 4 ems each way, plus the
+  look's outline and shadow) misses the frame isn't pathed, and an event's paths hold at most
+  65,536 points; glyphs past that aren't drawn.
+- **Painting:** each look is painted only within its own box, and an event paints at most 8
+  times its picture's pixels over all its looks and layers; looks past that aren't drawn.
+- **Events at once:** at most 2,048 events are drawn at one time, those that started first.
+  Placing them apart sorts and joins the boxes each one could meet, O(n log n) each. Times
+  asked in order only add the events started since and drop those ended.
+- **Work per frame:** one call draws events new on screen until they've taken 262,144 path
+  points (four events' worth at most) or painted 16 times the frame's pixels; the rest wait
+  for the following calls, so a pile of events comes in over a few frames instead of holding
+  one up.
+- **Scalers:** at most 16 are kept, one per face and size, the oldest dropped first. A font
+  asking for the most hinting memory takes about 1.25 MB a size, so this holds them to about
+  20 MB.
 
 Four crates do the font work, pinned and with no features beyond those named:
 

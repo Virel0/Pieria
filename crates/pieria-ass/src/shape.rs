@@ -134,7 +134,11 @@ fn shape_item(text: &str, item: &Item, fonts: &Fonts) -> Vec<Glyph> {
     let Some(run) = text.get(item.start..item.end) else {
         return Vec::new();
     };
-    let to_px = item.ppem / face.units_per_em;
+    let to_px = if face.units_per_em > 0.0 {
+        item.ppem / face.units_per_em
+    } else {
+        0.0
+    };
     guard(|| {
         let mut buffer = Buffer::new();
         buffer.push_str(run);

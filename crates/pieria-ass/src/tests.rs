@@ -128,3 +128,117 @@ fn draws_subtitles_without_a_script() {
     .unwrap();
     assert_eq!(r.render(0).unwrap().len(), 1);
 }
+
+fn big(events: &str, scaled: bool, play_res: u32) -> Subtitles {
+    let text = format!(
+        "[Script Info]\nPlayResX: {play_res}\nPlayResY: {play_res}\nScaledBorderAndShadow: {}\n\n\
+         [V4+ Styles]\nFormat: Name, Fontname, Fontsize, Outline, Shadow, Alignment\n\
+         Style: Default,Lato,60,2,2,2\nStyle: Wide,Lato,60,1000000000000,0,2\n\n[Events]\n\
+         Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n{events}",
+        if scaled { "yes" } else { "no" }
+    );
+    pieria_subs::read_file(text.as_bytes(), &Limits::default()).unwrap()
+}
+
+fn line(style: &str, text: &str) -> String {
+    format!("Dialogue: 0,0:00:00.00,0:00:05.00,{style},,0,0,0,,{text}\n")
+}
+
+#[test]
+fn draws_huge_outlines_and_shadows_without_panicking() {
+    let cases = [
+        (line("Default", "{\\bord10000000000}Hi"), false, 1920),
+        (line("Default", "{\\bord1000000000000000000}Hi"), true, 1920),
+        (line("Default", "{\\shad1e15\\fs1e30}Hi"), true, 1920),
+        (line("Default", "{\\bord10000000}Hi"), true, 1),
+        (line("Wide", "Hi"), true, 1920),
+        (
+            line("Default", "{\\pos(1e30,-1e30)\\bord1e12}Hi"),
+            true,
+            1920,
+        ),
+    ];
+    for (events, scaled, play_res) in cases {
+        let subtitles = big(&events, scaled, play_res);
+        let mut r =
+            Renderer::new(&subtitles, lato(), None, 1920, 1080, &Limits::default()).unwrap();
+        for image in r.render(1_000_000_000).unwrap() {
+            assert!(image.width <= 1920 && image.height <= 1080, "{events}");
+        }
+    }
+}
+
+/// Renders `events` once at 1080p, returning how many pictures and how long it took.
+fn timed(events: &str, width: u32, height: u32) -> (usize, std::time::Duration) {
+    let subtitles = big(events, true, 1920);
+    let mut r = Renderer::new(&subtitles, lato(), None, width, height, &Limits::default()).unwrap();
+    let start = std::time::Instant::now();
+    let images = r.render(1_000_000_000).unwrap();
+    (images.len(), start.elapsed())
+}
+
+#[test]
+fn many_looks_in_one_event_stay_cheap() {
+    let looks: String = (0..1600).map(|i| format!("{{\\1c&H{i:06X}&}}W ")).collect();
+    let (images, took) = timed(&line("Default", &looks), 1920, 1080);
+    assert_eq!(images, 1);
+    // Painting the whole picture for each look took 4.4 seconds in a release build.
+    assert!(took.as_secs_f64() < 20.0, "{took:?}");
+}
+
+#[test]
+fn many_events_at_once_stay_cheap() {
+    let offscreen = line("Default", "{\\an8}The same line").replace(",0,0,0,,", ",0,0,-100000,,");
+    let (images, took) = timed(&offscreen.repeat(4000), 640, 360);
+    assert_eq!(images, 0);
+    // Placing them took 7.5 seconds in a release build, trying each box again after each move.
+    assert!(took.as_secs_f64() < 20.0, "off the frame: {took:?}");
+    let (_, took) = timed(
+        &line("Default", "The same line of dialogue").repeat(4000),
+        640,
+        360,
+    );
+    assert!(took.as_secs_f64() < 20.0, "on the frame: {took:?}");
+}
+
+#[test]
+fn a_huge_event_stays_cheap() {
+    let (images, took) = timed(&line("Default", &"a".repeat(1_000_000)), 1920, 1080);
+    assert_eq!(images, 1);
+    // Pathing every glyph took 47 seconds and 7.8 GB in a release build.
+    assert!(took.as_secs_f64() < 5.0, "{took:?}");
+}
+
+#[test]
+fn draws_a_pile_of_new_events_over_several_frames() {
+    let heavy = line(
+        "Default",
+        &format!("{{\\pos(960,540)\\fs12\\bord3}}{}", "W@ ".repeat(1365)),
+    );
+    let subtitles = big(&heavy.repeat(6), true, 1920);
+    let mut r = Renderer::new(&subtitles, lato(), None, 1920, 1080, &Limits::default()).unwrap();
+    let first = r.render(1_000_000_000).unwrap().len();
+    assert!((1..6).contains(&first), "{first}");
+    let mut later = first;
+    for frame in 1..6 {
+        later = r.render(1_000_000_000 + frame).unwrap().len();
+    }
+    assert_eq!(later, 6, "the rest come in on the following frames");
+}
+
+#[test]
+fn a_frame_that_passes_new_can_be_drawn_whole() {
+    let subtitles = big(&line("Default", "{\\fs2000}W"), true, 1920);
+    let (w, h) = (64u32, 36u32);
+    let exact = Limits {
+        max_allocation: u64::from(w * h) * 6,
+        ..Limits::default()
+    };
+    let mut r = Renderer::new(&subtitles, lato(), None, w, h, &exact).unwrap();
+    assert_eq!(r.render(1_000_000_000).unwrap().len(), 1);
+    let short = Limits {
+        max_allocation: u64::from(w * h) * 5,
+        ..Limits::default()
+    };
+    assert!(Renderer::new(&subtitles, lato(), None, w, h, &short).is_err());
+}

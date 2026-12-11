@@ -8,8 +8,17 @@
 //! `\pos` and `\fad`; the others are recognised so their names don't read as one of these
 //! (`\blur` isn't `\b`), and skipped. Text in drawing mode (`\p1` and up) isn't drawn, as
 //! drawings aren't. A block without a backslash is a comment.
+//!
+//! Only the first [`MAX_CHARS`] characters of an event's text are read: scripts come from
+//! files, and a line of a million characters would otherwise be shaped and laid out whole.
+
+use std::collections::HashMap;
 
 use pieria_subs::styles::{Style, colour};
+
+/// The most characters of one event's text drawn; the rest is left out. Real dialogue and
+/// signs are a few hundred at most.
+pub(crate) const MAX_CHARS: usize = 4096;
 
 /// How a span of text is drawn: the style's values, changed by the tags before it.
 #[derive(Debug, Clone, PartialEq)]
@@ -30,7 +39,24 @@ pub(crate) struct Look {
     pub(crate) shadow: f64,
 }
 
+/// A look's values in a form that can be hashed, to find a look already used in a hash map
+/// instead of comparing with each.
+type LookKey = (String, u64, u16, bool, [u32; 4], [u8; 4], u64, u64);
+
 impl Look {
+    fn key(&self) -> LookKey {
+        (
+            self.font.clone(),
+            self.size.to_bits(),
+            self.weight,
+            self.italic,
+            self.colours,
+            self.alphas,
+            self.border.to_bits(),
+            self.shadow.to_bits(),
+        )
+    }
+
     /// The look `style` gives before any tag.
     pub(crate) fn of(style: &Style) -> Self {
         let colours = [
@@ -83,17 +109,27 @@ pub(crate) fn parse(text: &str, style: &Style, hard_n: bool) -> Parsed {
         look: base,
         drawing: false,
         text: String::new(),
+        known: HashMap::new(),
+        chars: 0,
     };
     let mut rest = text;
+    // Once a `{` has no `}` after it, none later has either: they're all text.
+    let mut closed = true;
     while let Some(c) = rest.chars().next() {
+        if reader.chars >= MAX_CHARS {
+            break;
+        }
         rest = rest.get(c.len_utf8()..).unwrap_or_default();
         match c {
-            '{' => match rest.split_once('}') {
+            '{' => match rest.split_once('}').filter(|_| closed) {
                 Some((block, after)) => {
                     rest = after;
                     reader.block(block);
                 }
-                None => reader.push('{'),
+                None => {
+                    closed = false;
+                    reader.push('{');
+                }
             },
             '\\' => {
                 let shown = match rest.chars().next() {
@@ -125,6 +161,10 @@ struct Reader {
     drawing: bool,
     /// Text read with the current look, not yet a span.
     text: String,
+    /// The looks used so far, by their values.
+    known: HashMap<LookKey, usize>,
+    /// Characters of text read so far.
+    chars: usize,
 }
 
 /// Tag names, longest first where one starts another, so the first that matches is the tag.
@@ -139,6 +179,7 @@ impl Reader {
     fn push(&mut self, c: char) {
         if !self.drawing {
             self.text.push(c);
+            self.chars += 1;
         }
     }
 
@@ -147,13 +188,11 @@ impl Reader {
         if self.text.is_empty() {
             return;
         }
-        let look = match self.parsed.looks.iter().position(|l| *l == self.look) {
-            Some(i) => i,
-            None => {
-                self.parsed.looks.push(self.look.clone());
-                self.parsed.looks.len() - 1
-            }
-        };
+        let looks = &mut self.parsed.looks;
+        let look = *self.known.entry(self.look.key()).or_insert_with(|| {
+            looks.push(self.look.clone());
+            looks.len() - 1
+        });
         let text = std::mem::take(&mut self.text);
         match self.parsed.spans.last_mut() {
             Some(last) if last.look == look => last.text.push_str(&text),
