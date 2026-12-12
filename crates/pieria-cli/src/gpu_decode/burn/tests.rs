@@ -378,3 +378,15 @@ fn reads_h265_timing_from_the_video_parameter_set() {
     );
 }
 mod offset;
+
+#[test]
+fn draws_text_whose_font_is_given_nowhere() {
+    // Lato is named but no fonts are given: the system's fonts or the built-in one draw it.
+    let script = crates().join("pieria-gpu/tests/files/burn.ass");
+    let script = Script::read(&script.into_os_string(), None).unwrap();
+    assert!(script.fonts.is_empty());
+    let sources = script.sources();
+    assert!(sources.bundled && sources.folders == pieria_ass::system_folders());
+    let mut burner = Burner::new(script, Timing::Rate((1, 2)));
+    assert!(!burner.bitmaps(1, [640, 360]).unwrap().is_empty());
+}

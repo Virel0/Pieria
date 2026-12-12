@@ -102,8 +102,9 @@ buffer, so the pictures still never leave the GPU between decoding and readback.
   TrueType, OpenType or collection files do (`00 01 00 00`, `true`, `OTTO`, `ttcf`), whatever
   their names, as `pieria fonts` saves a video's attachments as `font{index}`: at most 1,000,
   each within `Limits::max_allocation` and all within four times it. They are read once and
-  shared by every renderer. No fallback font is given, so text whose font isn't among them
-  isn't drawn.
+  shared by every renderer. A family or character they and the video's attached fonts lack is
+  looked for in the system's font folders, then drawn with Noto Sans, built in
+  (`fallback-font.md`).
 - **On HDR pictures:** subtitles are SDR display R'G'B'. On PQ or HLG pictures that aren't
   tone-mapped (BT.2100: BT.2020's primaries and non-constant-luminance matrix), each colour is
   placed so that SDR's full signal lands at BT.2408's HDR reference white of 203 cd/m2

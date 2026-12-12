@@ -5,7 +5,10 @@
 //! probe`'s streams; the first subtitle stream by default), text or pictures, with the fonts
 //! attached to it ([`track`]). `--fonts DIR` names a folder of
 //! font files to draw with (every file in it, as `pieria fonts` saves a video's attachments,
-//! whatever their names, that start as TrueType, OpenType or collections do). A stream read
+//! whatever their names, that start as TrueType, OpenType or collections do). Fonts are
+//! searched as `pieria-ass` searches [`FontSources`]: the Matroska file's attached fonts, then
+//! those of `--fonts`, then the system's font folders, read only when a family or character is
+//! missing from both, then Noto Sans, built in. A stream read
 //! from a Matroska, WebM, MP4 or QuickTime file times each picture by the file's timestamps,
 //! from its first picture's ([`super::container::Presented`]). An elementary stream's picture
 //! time is its place among the pictures put out times the stream's frame duration (from
@@ -26,7 +29,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use pieria_ass::Renderer;
+use pieria_ass::{FontSources, Renderer};
 use pieria_core::Limits;
 use pieria_gpu::decode::DecodeError;
 use pieria_gpu::picture::burn::{Bitmap, Coding, Overlays};
@@ -88,6 +91,8 @@ pub(crate) struct Script {
     pub(crate) passed: Rc<Cell<Passed>>,
     /// The fonts of `--fonts`, then those attached to a Matroska file.
     fonts: Vec<Arc<Vec<u8>>>,
+    /// How many of `fonts` came from `--fonts`.
+    given: usize,
     /// What its `YCbCr Matrix` setting says; a file without a script (SubRip, WebVTT) says
     /// nothing, as an ASS script without the setting.
     pub(crate) ycbcr: YcbcrMatrix,
@@ -213,6 +218,7 @@ impl Script {
             Some(dir) => self::fonts(dir, limits)?,
             None => Vec::new(),
         };
+        let given = fonts.len();
         // A Matroska file starts with EBML's magic number, so text in it near its start, such
         // as a title that reads as a SubRip timing line, can't pass for a subtitle file.
         if head.starts_with(&EBML) || pieria_subs::format(&head).is_none() {
@@ -228,6 +234,7 @@ impl Script {
                 kind: found.kind,
                 passed: Rc::default(),
                 fonts,
+                given,
                 ycbcr: found.ycbcr,
                 offset_ns: 0,
             });
@@ -251,9 +258,24 @@ impl Script {
             kind: Kind::Text(Arc::new(subtitles)),
             passed: Rc::default(),
             fonts,
+            given,
             ycbcr,
             offset_ns: 0,
         })
+    }
+}
+
+impl Script {
+    /// Where its renderers find fonts: those attached to the Matroska file, then those of
+    /// `--fonts`, then the system's font folders, then the built-in font.
+    fn sources(&self) -> FontSources {
+        let (given, attached) = self.fonts.split_at(self.given.min(self.fonts.len()));
+        FontSources {
+            attached: attached.to_vec(),
+            given: given.to_vec(),
+            folders: pieria_ass::system_folders(),
+            bundled: true,
+        }
     }
 }
 
@@ -395,10 +417,9 @@ impl Overlays for Burner {
         };
         let renderer = match made.take() {
             Some((renderer, at)) if at == size => renderer,
-            _ => Renderer::with_shared_fonts(
+            _ => Renderer::with_sources(
                 subtitles,
-                self.script.fonts.clone(),
-                None,
+                self.script.sources(),
                 size[0],
                 size[1],
                 &renderer_limits(size),

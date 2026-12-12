@@ -116,6 +116,7 @@ const USAGE: &str = "usage: pieria probe FILE
        pieria ssim [--threads N] [--window gaussian|8x8] --width W --height H
                    --format yuv420p|yuv420p10le|nv12|p010 REFERENCE COPY
        pieria nmr [--threads N] [--delay SAMPLES] --channels C --rate HZ REFERENCE COPY
+       pieria licences
        pieria --version
 ";
 
@@ -181,6 +182,7 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
         [command, rest @ ..] if command == "nvenc-encode" => nvenc::run(rest),
         [command, rest @ ..] if command == "ssim" => ssim::run(rest),
         [command, rest @ ..] if command == "nmr" => nmr::run(rest),
+        [command] if command == "licences" => write_out(|out| licences(out)),
         [flag] if flag == "--version" => {
             write_out(|out| writeln!(out, "pieria {}", env!("CARGO_PKG_VERSION")))
         }
@@ -189,6 +191,17 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
         }
         _ => Err(Failure::new(2, USAGE.trim_end())),
     }
+}
+
+/// Writes the notices of what is built into the program under its own licence: the font
+/// burned-in subtitles fall back to, under the SIL Open Font License 1.1.
+fn licences(out: &mut impl Write) -> io::Result<()> {
+    writeln!(
+        out,
+        "Noto Sans Regular 2.015 is built in to draw burned-in subtitles. Its notice and licence:"
+    )?;
+    writeln!(out)?;
+    out.write_all(pieria_ass::BUILT_IN_FONT_LICENCE.as_bytes())
 }
 
 /// Describes the file at `path` and prints its report.

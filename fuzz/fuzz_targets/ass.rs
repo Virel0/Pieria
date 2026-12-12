@@ -2,8 +2,12 @@
 //! when even, the bytes after the next 0xFF are the font file and those before are the
 //! script; when odd, the font is the committed Lato with bytes of the data written over it at
 //! places the data picks, which reaches far deeper into the font crates than random bytes do.
-//! Text that isn't a script is drawn as one event's text. Every event is drawn at a few times
-//! and laid over a frame: nothing panics, and every picture lies inside the frame.
+//! Text that isn't a script is drawn as one event's text. When the first byte's second bit is
+//! set, the font goes into a folder the renderer searches only when it lacks a family or a
+//! character, as it searches the system's font folders (its file found by walking the folder,
+//! indexed from a few of its tables, then loaded), with the built-in font last; otherwise it
+//! is attached, with Lato as the fallback. Every event is drawn at a few times and laid over a
+//! frame: nothing panics, and every picture lies inside the frame.
 //!
 //! Attached fonts are untrusted, and the font crates and `tiny-skia` can still panic on some
 //! malformed fonts or paths, so the renderer catches panics around every call into them.
@@ -15,10 +19,11 @@
 
 #![no_main]
 
-use std::sync::Once;
+use std::path::PathBuf;
+use std::sync::{Once, OnceLock};
 
 use libfuzzer_sys::fuzz_target;
-use pieria_ass::{Renderer, blend};
+use pieria_ass::{FontSources, Renderer, blend};
 use pieria_core::Limits;
 
 const LATO: &[u8] = include_bytes!("../../crates/pieria-ass/tests/files/fonts/Lato-Regular.ttf");
@@ -51,6 +56,34 @@ fn install_hook() {
             }
         }));
     });
+}
+
+/// A folder of this process's own, for the font when it goes into a folder.
+fn folder() -> Option<&'static PathBuf> {
+    static FOLDER: OnceLock<Option<PathBuf>> = OnceLock::new();
+    FOLDER
+        .get_or_init(|| {
+            let dir = std::env::temp_dir().join(format!("pieria-fuzz-ass-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).ok()?;
+            Some(dir)
+        })
+        .as_ref()
+}
+
+/// A renderer drawing `subtitles` with `font` in a folder searched when needed.
+fn in_folder(
+    subtitles: &pieria_subs::Subtitles,
+    font: &[u8],
+    (width, height): (u32, u32),
+) -> Option<Renderer> {
+    let dir = folder()?;
+    std::fs::write(dir.join("font"), font).ok()?;
+    let sources = FontSources {
+        folders: vec![dir.clone()],
+        bundled: true,
+        ..FontSources::default()
+    };
+    Renderer::with_sources(subtitles, sources, width, height, &LIMITS).ok()
 }
 
 /// The font and the script text `data` gives.
@@ -88,8 +121,13 @@ fuzz_target!(|data: &[u8]| {
         }
     };
     let (width, height) = (160, 90);
-    let Ok(mut renderer) = Renderer::new(&subtitles, vec![font], Some(LATO.to_vec()), width, height, &LIMITS)
-    else {
+    let folder = data.first().is_some_and(|choice| choice & 2 != 0);
+    let renderer = if folder {
+        in_folder(&subtitles, &font, (width, height))
+    } else {
+        Renderer::new(&subtitles, vec![font], Some(LATO.to_vec()), width, height, &LIMITS).ok()
+    };
+    let Some(mut renderer) = renderer else {
         return;
     };
     let mut frame = vec![0u8; (width * height * 4) as usize];

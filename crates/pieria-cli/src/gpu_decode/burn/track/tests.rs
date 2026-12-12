@@ -223,6 +223,26 @@ fn takes_attached_fonts_only_within_the_room_left() {
 }
 
 #[test]
+fn searches_the_files_fonts_before_those_given() {
+    let (_, script) = burn_ass();
+    let regular = lato("Lato-Regular.ttf");
+    let attached: [(&str, &str, &[u8]); 1] = [("a.ttf", "font/ttf", &regular)];
+    let mkv = matroska(None, &ass_track("S_TEXT/ASS", &script, 0), &attached);
+    let path = saved("order.mkv", &mkv);
+    let script = Script::read_stream(
+        &path,
+        Streams::default(),
+        Some(&fonts_dir()),
+        &Limits::default(),
+    )
+    .unwrap();
+    let sources = script.sources();
+    assert_eq!(sources.attached.len(), 1);
+    assert_eq!(*sources.attached[0], regular);
+    assert_eq!(sources.given.len(), 2, "the two fonts of --fonts");
+}
+
+#[test]
 fn refuses_streams_that_are_not_subtitles_and_files_that_are_not_matroska() {
     let (path, script) = burn_ass();
     let mkv = saved(

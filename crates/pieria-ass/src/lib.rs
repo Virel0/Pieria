@@ -18,9 +18,12 @@
 //! scaling, spacing, underline, opaque boxes) is left out for now: such text is drawn plainly,
 //! and drawings not at all.
 //!
-//! Fonts are matched by family name among the attached fonts, then a fallback font the caller
-//! gives stands in; system fonts aren't searched. Attached fonts are untrusted, so a font that
-//! makes the font crates panic is caught and left out (see `fonts`).
+//! Fonts are matched by family name, then weight and slant, among the fonts attached to the
+//! video, then the font files the host gives, then the fonts in folders searched only when
+//! needed (the system's: [`system_folders`]); a family found nowhere is drawn with Noto Sans,
+//! built in. A character the chosen face lacks is drawn with the first face, in that order,
+//! that has it ([`FontSources`]). Attached fonts are untrusted, so a font that makes the font
+//! crates panic is caught and left out (see `fonts`), and folders are read within bounds.
 
 #![forbid(unsafe_code)]
 
@@ -44,6 +47,7 @@ use pieria_subs::Subtitles;
 use pieria_subs::styles::{self, Info, Style};
 
 pub use blend::blend;
+pub use fonts::{BUILT_IN_FONT_LICENCE, FontSources, system_folders};
 
 /// The most events drawn at one time: those that started first. A script from a file can make
 /// any number of events show at once, and each costs time to draw and to keep apart from the
@@ -127,6 +131,30 @@ impl Renderer {
         height: u32,
         limits: &Limits,
     ) -> Result<Self, Error> {
+        let fonts = fonts::Fonts::shared(attached, fallback);
+        Self::with_fonts(subtitles, fonts, width, height, limits)
+    }
+
+    /// A renderer for `subtitles` on frames `width` × `height` pixels, with the fonts of
+    /// `sources`, searched in their order. Refused as [`Renderer::new`] is.
+    pub fn with_sources(
+        subtitles: &Subtitles,
+        sources: FontSources,
+        width: u32,
+        height: u32,
+        limits: &Limits,
+    ) -> Result<Self, Error> {
+        let fonts = fonts::Fonts::from_sources(sources);
+        Self::with_fonts(subtitles, fonts, width, height, limits)
+    }
+
+    fn with_fonts(
+        subtitles: &Subtitles,
+        fonts: fonts::Fonts,
+        width: u32,
+        height: u32,
+        limits: &Limits,
+    ) -> Result<Self, Error> {
         if width == 0 || height == 0 {
             return Err(Error::Invalid {
                 at: 0,
@@ -165,7 +193,7 @@ impl Renderer {
             latest_end,
             styles,
             info,
-            fonts: fonts::Fonts::shared(attached, fallback),
+            fonts,
             frame: (width, height),
             limits: *limits,
             scalers: outline::Scalers::default(),
@@ -282,13 +310,13 @@ impl Renderer {
             return Ok(event::Drawn::default());
         };
         let style = event::style(&self.styles, &event.style);
-        let scene = event::Scene {
-            fonts: &self.fonts,
+        let mut scene = event::Scene {
+            fonts: &mut self.fonts,
             info: &self.info,
             frame: self.frame,
             limits: &self.limits,
         };
-        event.draw(&style, &scene, &mut self.scalers)
+        event.draw(&style, &mut scene, &mut self.scalers)
     }
 }
 

@@ -13,12 +13,14 @@ This first version follows:
   down separately and font sizes by the height;
 - styles: font, size, bold, italic, the four colours and their alphas, outline width, shadow
   distance, alignment and margins (an event's own margins where it sets them);
-- wrap styles 0 to 3, and `\N`, `\n` and `\h`;
+- wrap styles 0 to 3, and `\N`, `\n` and `\h`, a line fitting its width when its ink does (the
+  blank either side of its outer glyphs not counted);
 - the override tags `\b`, `\i`, `\fn`, `\fs`, `\c`, `\1c` to `\4c`, `\alpha`, `\1a` to `\4a`,
   `\bord`, `\shad`, `\an`, `\pos` and `\fad`;
 - events kept apart when they would overlap, each keeping its place while it shows;
 - text laid out by Unicode's bidirectional algorithm (UAX #9) and shaped with OpenType, without
-  kerning.
+  kerning; text after italic text moved on by how far the last italic glyph (not a space)
+  reaches past its advance, in left-to-right runs.
 
 The rest is left out for later pull requests and its text drawn plainly: karaoke (`\k` and the
 like), `\move`, `\t`, `\clip` and `\iclip`, drawings (`\p`, whose commands aren't drawn), `\blur`
@@ -29,10 +31,12 @@ opaque boxes (BorderStyle 3), and the `Kerning` setting.
 Fonts are chosen among the attached fonts by family name (any of a face's family, typographic
 family, full or PostScript names, in any language, without case), the nearest in weight and
 slant; then among the faces of the fallback font the caller gives, which also draws characters
-the chosen face lacks. System fonts are not searched. A face without bold or italic is made
-bolder or slanted. Attached fonts are untrusted: a font that can't be read is left out, at most
-1,000 faces are taken from the attached fonts and, apart, 1,000 from the fallback, so attached
-fonts can't crowd the fallback out. Every call into the font crates (loading, shaping, drawing a
+the chosen face lacks. A renderer made with `Renderer::with_sources` searches the attached
+fonts, the fonts the host gives, folders of fonts such as the system's, then Noto Sans, built in,
+as `fallback-font.md` says; the other constructors search no folders. A face without bold or
+italic is made bolder or slanted. Attached fonts are untrusted: a font that can't be read is left
+out, at most 1,000 faces are taken from the attached fonts and, apart, 1,000 from each other
+source, so attached fonts can't crowd the others out. Every call into the font crates (loading, shaping, drawing a
 glyph) and into `tiny-skia` (stroking, filling, building paths, which fonts feed with geometry)
 runs under `catch_unwind`, as they can still panic on some malformed fonts or paths; a font that
 panics is left out or its text isn't drawn. This relies on the workspace not setting
