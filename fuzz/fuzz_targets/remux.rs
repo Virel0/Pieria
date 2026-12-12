@@ -171,7 +171,6 @@ fuzz_target!(|data: &[u8]| {
     }
 });
 
-/// Copies the first audio stream alone, as described above.
 /// Copies every stream into Matroska and reads the copy back.
 fn into_matroska(data: &[u8], report: &Report, limits: &Limits) {
     let (mkv, movie);
@@ -214,6 +213,7 @@ fn into_matroska(data: &[u8], report: &Report, limits: &Limits) {
     .expect("a copy's frames read back");
 }
 
+/// Copies the first audio stream alone, as described above.
 fn audio_only(data: &[u8], report: &Report, limits: &Limits) {
     let Some(stream) = report
         .streams
