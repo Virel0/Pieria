@@ -53,7 +53,7 @@ pub(super) fn timing(
             let start = edit.media_time.unwrap_or(0);
             let shown = ticks(edit.duration, track.timescale, movie.timescale);
             Ok(Timing {
-                shift: edit_shift(movie, track),
+                shift: edit_shift(movie, track)?,
                 start,
                 end: Some(start.saturating_add(shown)),
                 edited: true,

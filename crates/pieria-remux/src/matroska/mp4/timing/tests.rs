@@ -116,3 +116,18 @@ fn an_edit_starting_past_the_media_is_left_aside() {
     let t = timing(&m, &m.tracks[0], &Codec::Aac, &times(&m)).unwrap();
     assert_eq!((t.shift, t.start, t.end), (0, 0, None));
 }
+
+#[test]
+fn an_edit_list_moving_times_past_a_timestamp_is_refused() {
+    // An empty edit of 2^40 ticks of a movie counting one a second, for a track counting 2^24 a
+    // second: 2^64 of the track's ticks.
+    let mut m = movie();
+    m.timescale = 1;
+    m.tracks[0].timescale = 1 << 24;
+    m.tracks[0].edits = vec![
+        edit(1 << 40, None, NORMAL_RATE),
+        edit(1, Some(0), NORMAL_RATE),
+    ];
+    let refused = timing(&m, &m.tracks[0], &Codec::Aac, &times(&m));
+    assert!(matches!(refused, Err(Error::Invalid { .. })), "{refused:?}");
+}
