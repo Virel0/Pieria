@@ -174,8 +174,9 @@ added to Pieria's build: no shader compiler, no build script, no new crate.
   its layout while it's read. The rest (the bitmaps' upload, Dolby Vision profile 5's pass, the
   shader and the copy into the readback buffer) goes on a second timeline semaphore, after its
   copy in and the rest before it, so the next pictures decode on the decode queue meanwhile. The
-  next copy in waits for the last rest too, as it overwrites the input planes the shader reads:
-  one picture is processed while the next ones decode, and the readback buffers bound the
+  next copy in waits for the last rest too, as it overwrites the input planes the shader reads,
+  and nothing else does (decodes and the fills of frames inferred for a gap touch only the
+  decoded pictures): one picture is processed while the next ones decode, and the readback buffers bound the
   pictures in flight as before. Pictures are handed on in the order they were put out, once both
   timelines reach them. The decoded pictures are shared by both families concurrently, as they
   were, and everything the rest uses lives on the copy queue alone, so nothing changes queue

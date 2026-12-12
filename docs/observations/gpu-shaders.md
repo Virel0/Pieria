@@ -241,3 +241,22 @@ with the decodes (a decode may reference or overwrite the slot, and the copy cha
 layout), and the next copy waits for the last picture's shader, as the pipeline has one set of
 input planes. Where the shader takes longer than decoding (4K PQ to 1080p, profile 5), the job
 is the shader's time plus those copies.
+
+On the NVIDIA GPU, the same clips and jobs, Pieria alone (release builds, median of three runs
+after one to warm up), wall seconds:
+
+| Job | Before | After |
+|---|---|---|
+| 1080p PQ to 720p SDR | 0.49 | 0.40 |
+| 4K PQ to 1080p SDR | 0.74 | 0.63 |
+| 1080p PQ to SDR | 0.61 | 0.47 |
+| 4K to 1080p | 0.70 | 0.61 |
+| 4K, no processing | 0.99 | 0.99 |
+| 4K profile 5 to HDR10 | 0.45 | 0.37 |
+
+Processor time stayed between 0.17 and 0.26 s and peak memory the same (about 197 MiB at 1080p,
+341 MiB at 4K) before and after. The shader's own time grew a little with decoding beside it
+(4K PQ to 1080p: 0.107 to 0.114 s for 240 pictures).
+
+Vulkan's validation layers, synchronization validation included, aren't installed on either
+machine, so the decoders with processing on two timelines haven't been run under them.

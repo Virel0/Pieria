@@ -232,7 +232,7 @@ fn waits_for_a_full_ring_without_deadlock() {
         let shown = expected_pictures(name) as u64;
         assert!(shown > READBACKS as u64);
         let case = (matrix(Some([97, 55])), true);
-        let mut runs = 0;
+        let (mut runs, mut beside) = (0, 0);
         for index in 0..gpu.0.devices.len() {
             let (free, counts) = run(gpu, index, name, case, (false, false));
             let free = match free {
@@ -241,6 +241,7 @@ fn waits_for_a_full_ring_without_deadlock() {
                 Err(e) => panic!("device {index}: {e}"),
             };
             let tails = counts.tails;
+            beside += usize::from(tails > 0);
             for serial in [false, true] {
                 let (held, counts) = run(gpu, index, name, case, (serial, true));
                 let held = held.unwrap();
@@ -252,11 +253,66 @@ fn waits_for_a_full_ring_without_deadlock() {
                 let want = Counts {
                     tails: if serial { 0 } else { tails },
                     ring_full: shown - READBACKS as u64,
+                    tail_waits: if serial { 0 } else { tails },
+                    fills: 0,
                 };
                 assert_eq!(counts, want, "device {index}, serial {serial}");
                 eprintln!("device {index}, serial {serial}: {counts:?}");
             }
         }
         assert!(runs > 0, "no device decodes H.265 and runs the shader");
+        assert!(beside > 0, "no device processes on a queue of its own");
+    });
+}
+
+/// Run on a machine whose GPU decodes H.264 through Vulkan Video and runs compute shaders. A
+/// stream with three pictures dropped, whose frames inferred for the gap are filled from another
+/// picture where the driver lets decoded pictures be copied: processed while later pictures
+/// decode, its pictures must be those processed one after another, byte for byte, and only the
+/// copies into the shader's input planes, one a picture, may wait for the shader, not the
+/// fills. Somewhere the fills must have run beside the second timeline.
+#[test]
+#[ignore = "needs a GPU whose Vulkan driver decodes H.264 and runs compute shaders"]
+fn fills_gaps_without_waiting_for_the_shader() {
+    crate::vulkan::on_gpu_thread(|| {
+        let gpu = crate::vulkan::shared_gpu();
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../pieria-headers/tests/files/h264/gaps.h264");
+        let units: Vec<Vec<u8>> = annex_b(&std::fs::read(path).unwrap())
+            .into_iter()
+            .map(<[u8]>::to_vec)
+            .collect();
+        let process = matrix(Some([33, 21]));
+        let decode = |index, serial| {
+            hooked(serial, false, || {
+                decode::<crate::decode::Stream>(gpu, index, &units, process, true)
+            })
+        };
+        let (mut runs, mut filled) = (0, 0);
+        for index in 0..gpu.0.devices.len() {
+            let (serial, counts) = decode(index, true);
+            let serial = match serial {
+                Ok(out) => out,
+                Err(DecodeError::Unsupported(_)) => continue,
+                Err(e) => panic!("device {index}: {e}"),
+            };
+            assert_eq!((counts.tails, counts.tail_waits), (0, 0), "device {index}");
+            let (overlapped, counts) = decode(index, false);
+            let overlapped = overlapped.unwrap();
+            runs += 1;
+            assert_eq!(serial.pictures.len(), 9, "device {index}");
+            assert!(serial == overlapped, "device {index}: other pictures");
+            assert_eq!(
+                counts.tail_waits, counts.tails,
+                "device {index}: {counts:?}"
+            );
+            filled += usize::from(counts.tails > 0 && counts.fills > 0);
+            eprintln!("device {index}: 9 pictures the same, {counts:?}");
+        }
+        assert!(runs > 0, "no device decodes H.264 and runs the shader");
+        assert!(
+            filled > 0,
+            "no device filled a gap beside the second timeline"
+        );
     });
 }

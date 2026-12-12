@@ -77,13 +77,14 @@ impl Session {
     }
 
     /// Ends and submits `buffer`, number `index` of its ring, after everything submitted
-    /// before it (on the copy queue, the second timeline's too); gives the count at which it is
-    /// done.
+    /// before it on the session's timeline, and if `after_tail` (a copy into the pipeline's
+    /// input planes) on the second timeline too; gives the count at which it is done.
     fn submit(
         &mut self,
         decode: bool,
         index: usize,
         buffer: vk::CommandBuffer,
+        after_tail: bool,
     ) -> Result<u64, DecodeError> {
         // SAFETY: a command buffer in the recording state, every scope begun in it ended.
         unsafe { self.device.end_command_buffer(buffer) }
@@ -95,8 +96,14 @@ impl Session {
                 .value(self.submitted)
                 .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
         ];
-        if !decode {
-            wait.extend(self.tail_wait());
+        if after_tail {
+            let tail = self.tail_wait();
+            #[cfg(test)]
+            if tail.is_some() {
+                let waits = &super::overlap::hooks::TAIL_WAITS;
+                waits.set(waits.get() + 1);
+            }
+            wait.extend(tail);
         }
         let signal = [vk::SemaphoreSubmitInfo::default()
             .semaphore(self.timeline)
@@ -167,7 +174,7 @@ impl Session {
         let recorded = job.recorded(self, source, range);
         self.record_status_reset(buffer, index);
         super::coding::record(self, buffer, &recorded, self.status_query(index));
-        let value = self.submit(true, index, buffer)?;
+        let value = self.submit(true, index, buffer, false)?;
         self.awaiting_status(index, value);
         // The structures the decode names live until the GPU is done with its command buffer:
         // the last ones kept for this buffer are dropped now, its earlier use having finished.
@@ -324,7 +331,7 @@ impl Session {
                 ([width, height], self.profile.sample_bytes(), None)
             }
         };
-        let done_at = self.submit(false, index, buffer)?;
+        let done_at = self.submit(false, index, buffer, true)?;
         // The rest of the picture's processing, where it runs beside later decodes. Should this
         // fail, the copy in alone was submitted, and the decoder refuses to go on.
         let tail_at = match job {
@@ -353,7 +360,11 @@ impl Session {
         }
         let (index, buffer) = self.begin_commands(false)?;
         super::coding::record_conceal(self, buffer, from, to);
-        self.submit(false, index, buffer)?;
+        // The fill copies between slots, which the second timeline never touches, so it waits
+        // only for the session's timeline.
+        self.submit(false, index, buffer, false)?;
+        #[cfg(test)]
+        super::overlap::hooks::FILLS.set(super::overlap::hooks::FILLS.get() + 1);
         Ok(())
     }
 

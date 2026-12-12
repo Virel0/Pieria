@@ -77,8 +77,9 @@ impl Session {
         self.tail.is_some()
     }
 
-    /// The wait a submission on the copy queue on the session's timeline adds for the second
-    /// timeline's last submission, whose input planes, buffers and queries it may overwrite.
+    /// The wait a copy in adds for the second timeline's last submission, whose shader reads
+    /// the input planes the copy overwrites. Nothing else on the session's timeline waits for
+    /// it: decodes and the fills of frames inferred for a gap touch only the decoded pictures.
     pub(super) fn tail_wait(&self) -> Option<vk::SemaphoreSubmitInfo<'static>> {
         self.tail.as_ref().map(|t| wait(t.semaphore, t.submitted))
     }
@@ -230,6 +231,10 @@ pub(super) mod hooks {
         pub(in crate::vulkan::decoder) static RING_FULL: Cell<u64> = const { Cell::new(0) };
         /// Pictures whose processing was submitted on the second timeline.
         pub(in crate::vulkan::decoder) static TAILS: Cell<u64> = const { Cell::new(0) };
+        /// Submissions on the session's timeline that waited for the second timeline.
+        pub(in crate::vulkan::decoder) static TAIL_WAITS: Cell<u64> = const { Cell::new(0) };
+        /// Frames inferred for a gap that were filled from another picture.
+        pub(in crate::vulkan::decoder) static FILLS: Cell<u64> = const { Cell::new(0) };
     }
 
     /// What a run with the hooks set counted.
@@ -239,6 +244,10 @@ pub(super) mod hooks {
         pub(in crate::vulkan::decoder) tails: u64,
         /// Pictures put out that found the ring of readback buffers full.
         pub(in crate::vulkan::decoder) ring_full: u64,
+        /// Submissions on the session's timeline that waited for the second timeline.
+        pub(in crate::vulkan::decoder) tail_waits: u64,
+        /// Frames inferred for a gap that were filled.
+        pub(in crate::vulkan::decoder) fills: u64,
     }
 
     /// Puts the hooks back as they were, even where a test fails.
@@ -262,12 +271,15 @@ pub(super) mod hooks {
         let _reset = Reset;
         SERIAL.set(serial);
         HOLD.set(hold);
-        TAILS.set(0);
-        RING_FULL.set(0);
+        for counter in [&TAILS, &RING_FULL, &TAIL_WAITS, &FILLS] {
+            counter.set(0);
+        }
         let out = f();
         let counts = Counts {
             tails: TAILS.get(),
             ring_full: RING_FULL.get(),
+            tail_waits: TAIL_WAITS.get(),
+            fills: FILLS.get(),
         };
         (out, counts)
     }
