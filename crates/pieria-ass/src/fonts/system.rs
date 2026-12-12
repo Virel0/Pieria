@@ -11,7 +11,6 @@
 //! [`Bounds::face_bytes`] each are loaded, within [`Bounds::loaded_bytes`] in all.
 
 use std::collections::HashSet;
-use std::fs::File;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -163,7 +162,7 @@ impl Folders {
             .index()
             .get(entry)
             .map(|e| (e.path.clone(), e.offset))?;
-        let mut file = File::open(&path).ok()?;
+        let mut file = walk::open(&path)?;
         let directory = sfnt::directory(&mut file, offset).ok()?;
         let data = sfnt::subset(&mut file, &directory, |_| Some(u32::MAX), &mut room).ok()?;
         self.loaded_bytes = self.loaded_bytes.saturating_add(data.len() as u64);
@@ -207,12 +206,9 @@ fn index(roots: &[PathBuf], bounds: &Bounds) -> (Vec<Entry>, u64) {
         if entries.len() >= bounds.faces || budget == 0 {
             break;
         }
-        let Ok(mut file) = File::open(&path) else {
+        let Some(mut file) = walk::open(&path) else {
             continue;
         };
-        if !file.metadata().is_ok_and(|m| m.is_file()) {
-            continue;
-        }
         budget = budget.saturating_sub(12);
         let Ok(offsets) = sfnt::faces(&mut file) else {
             continue;

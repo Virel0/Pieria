@@ -115,3 +115,56 @@ fn linked_file(link: &Path, root: &Path) -> Option<PathBuf> {
     let inside = target.starts_with(root);
     (inside && fs::metadata(&target).ok()?.is_file()).then_some(target)
 }
+
+/// `O_NONBLOCK`, which std doesn't name: opening a FIFO with it doesn't wait for a writer.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) const NONBLOCK: i32 = 0o4000;
+/// `O_NONBLOCK` on Apple's systems.
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
+pub(crate) const NONBLOCK: i32 = 0x4;
+
+/// The file at `path` opened for reading, if it is a regular file. Its type was checked when
+/// its folder was listed, but the file may have been replaced since, by a FIFO for one, which
+/// a plain open would wait on for a writer: it's opened without waiting (`O_NONBLOCK`, which
+/// changes nothing for a regular file's reads) and its type checked again on the open handle.
+/// On a Unix-like system whose `O_NONBLOCK` isn't known here, nothing is opened.
+pub(crate) fn open(path: &Path) -> Option<fs::File> {
+    let file = open_without_waiting(path)?;
+    file.metadata().ok()?.is_file().then_some(file)
+}
+
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos"
+))]
+fn open_without_waiting(path: &Path) -> Option<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(NONBLOCK)
+        .open(path)
+        .ok()
+}
+
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos"
+    ))
+))]
+fn open_without_waiting(_: &Path) -> Option<fs::File> {
+    None
+}
+
+/// Elsewhere there are no FIFOs in folders to wait on.
+#[cfg(not(unix))]
+fn open_without_waiting(path: &Path) -> Option<fs::File> {
+    fs::File::open(path).ok()
+}

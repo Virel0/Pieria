@@ -211,3 +211,61 @@ fn truncated_and_broken_fonts_do_no_harm() {
     }
     fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Makes a FIFO at `path` with the system's `mkfifo`.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn fifo(path: &Path) {
+    let made = std::process::Command::new("mkfifo").arg(path).status();
+    assert!(made.unwrap().success());
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_font_replaced_by_a_fifo_is_left_out_without_waiting() {
+    let dir = folder("fifo");
+    let path = dir.join("lato.ttf");
+    fs::write(&path, lato().remove(0)).unwrap();
+    let mut folders = searched(&[&dir], Bounds::default());
+    assert_eq!(folders.indexed(), 1);
+    // Swapped for a FIFO between indexing and loading: opening it must not wait for a writer.
+    fs::remove_file(&path).unwrap();
+    fifo(&path);
+    let (sent, got) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sent.send(folders.family("lato", 400, false).is_some());
+    });
+    let loaded = got.recv_timeout(Duration::from_secs(3));
+    // Lets a blocked opener go, so the test ends either way.
+    let _ = fs::OpenOptions::new()
+        .write(true)
+        .custom_flags_nonblocking()
+        .open(&path);
+    assert_eq!(loaded, Ok(false), "the FIFO was waited on or loaded");
+    // Opening for the index takes the same care.
+    let (sent, got) = std::sync::mpsc::channel();
+    let fifo_path = path.clone();
+    std::thread::spawn(move || {
+        let _ = sent.send(walk::open(&fifo_path).is_some());
+    });
+    let opened = got.recv_timeout(Duration::from_secs(3));
+    let _ = fs::OpenOptions::new()
+        .write(true)
+        .custom_flags_nonblocking()
+        .open(&path);
+    assert_eq!(opened, Ok(false));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Opening a FIFO's writing end without waiting for a reader.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+trait NonBlocking {
+    fn custom_flags_nonblocking(&mut self) -> &mut Self;
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl NonBlocking for fs::OpenOptions {
+    fn custom_flags_nonblocking(&mut self) -> &mut Self {
+        use std::os::unix::fs::OpenOptionsExt;
+        self.custom_flags(walk::NONBLOCK)
+    }
+}
