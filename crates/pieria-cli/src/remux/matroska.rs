@@ -4,13 +4,14 @@
 //!
 //! The streams are the ones at the places `--streams` gives in the probe's report, or by
 //! default every video, audio and subtitle stream. Chapters, tags and attached files come
-//! along. OUT is written under a temporary name of this run's own (OUT with `.{process ID}.part`
-//! added), made only if no file has that name, and renamed once whole, so a reader never sees
-//! half a file and two copies to one OUT don't write into each other's; a copy that fails
-//! removes the temporary file it made, and nothing else. An OUT that exists is replaced, as the
-//! other commands replace theirs, unless it's FILE itself, which is refused (status 2). Prints
-//! one line of JSON: the streams copied, the chapters and attached files carried, and the
-//! output's size in bytes.
+//! along. OUT is written under a temporary name of this run's own, OUT with `.{process ID}.{N}.part`
+//! added, N the first from 0 that no file has: made only if no file has the name, so a file one
+//! run left, even one killed under the same process ID, is never written over, nor stops a later
+//! run. It's renamed once whole, so a reader never sees half a file and two copies to one OUT
+//! don't write into each other's; a copy that fails removes the temporary file it made, and
+//! nothing else. An OUT that exists is replaced, as the other commands replace theirs, unless it's
+//! FILE itself, which is refused (status 2). Prints one line of JSON: the streams copied, the
+//! chapters and attached files carried, and the output's size in bytes.
 
 use std::ffi::OsString;
 use std::fs::OpenOptions;
@@ -114,13 +115,7 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
             }));
         }
     };
-    let part = part(&o.out);
-    // Made new, so a file of that name that's already there is never written over or removed.
-    let out = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&part)
-        .map_err(|e| write_failure(&e))?;
+    let (part, out) = new_part(&o.out)?;
     let written = to_matroska(&source, &file, &report, &streams, out, &limits)
         .map_err(write_error)
         .and_then(|out| {
@@ -152,10 +147,31 @@ fn default_streams(report: &Report) -> Vec<usize> {
         .collect()
 }
 
-/// Where this run writes the output until it's whole: a name of its own beside OUT.
-fn part(out: &Path) -> PathBuf {
+/// How many temporary names beside OUT a run tries before giving up.
+const PART_NAMES: u32 = 1000;
+
+/// The file this run writes the output into until it's whole, and its name: the first of
+/// [`part`]'s names that no file has, made new, so a file already there is never written over or
+/// removed.
+fn new_part(out: &Path) -> Result<(PathBuf, std::fs::File), Failure> {
+    for n in 0..PART_NAMES {
+        let path = part(out, n);
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(write_failure(&e)),
+        }
+    }
+    Err(Failure::new(
+        1,
+        "can't write the output: every temporary name beside it is taken",
+    ))
+}
+
+/// The `n`th temporary name for this run's output: OUT with the process ID and `n` added.
+fn part(out: &Path, n: u32) -> PathBuf {
     let mut name = out.as_os_str().to_owned();
-    name.push(format!(".{}.part", std::process::id()));
+    name.push(format!(".{}.{n}.part", std::process::id()));
     PathBuf::from(name)
 }
 

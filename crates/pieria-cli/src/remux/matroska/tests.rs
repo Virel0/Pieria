@@ -79,7 +79,7 @@ fn copies_an_mp4_files_streams_into_matroska() {
     let mkv = pieria_mkv::read(&data[..], &Limits::default()).unwrap();
     let codecs: Vec<&str> = mkv.tracks.iter().map(|t| t.codec_id.as_str()).collect();
     assert_eq!(codecs, ["A_AAC", "V_MPEG4/ISO/AVC"]);
-    assert!(!part(&target).exists());
+    assert!(!part(&target, 0).exists());
     std::fs::remove_file(&target).unwrap();
 }
 
@@ -145,14 +145,21 @@ fn files_this_run_didnt_make_are_left_alone() {
     std::fs::write(&other, b"another copy's").unwrap();
     assert_eq!(copy_to(&text, &target, "2"), Err(4));
     assert_eq!(std::fs::read(&other).unwrap(), b"another copy's");
-    // A file already holding this run's own temporary name fails the copy, untouched.
+    // Files already holding this run's first temporary names, as a run killed under the same
+    // process ID leaves them: the copy takes the next name, and leaves them as they are.
     let languages = crates().join("pieria-remux/tests/files/h264-languages.mp4");
-    std::fs::write(part(&target), b"not ours").unwrap();
-    assert_eq!(copy_to(&languages, &target, "0"), Err(1));
-    assert_eq!(std::fs::read(part(&target)).unwrap(), b"not ours");
-    assert!(!target.exists());
+    for n in 0..2 {
+        std::fs::write(part(&target, n), b"not ours").unwrap();
+    }
+    copy_to(&languages, &target, "0").unwrap();
+    for n in 0..2 {
+        assert_eq!(std::fs::read(part(&target, n)).unwrap(), b"not ours");
+        std::fs::remove_file(part(&target, n)).unwrap();
+    }
+    assert!(!part(&target, 2).exists());
+    assert!(target.exists());
     std::fs::remove_file(&other).unwrap();
-    std::fs::remove_file(part(&target)).unwrap();
+    std::fs::remove_file(&target).unwrap();
 }
 
 #[test]
