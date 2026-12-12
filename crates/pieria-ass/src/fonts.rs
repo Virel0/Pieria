@@ -56,8 +56,9 @@ pub struct FontSources {
     pub given: Vec<Arc<Vec<u8>>>,
     /// Folders of fonts searched only when the fonts above lack a family or a character,
     /// such as [`system_folders`]: walked and indexed the first time, and a face read when
-    /// one is picked. Bounded (at most 65,536 entries looked at, 16 folders deep, links never
-    /// followed out of a folder, 256 MiB read to index, 64 faces of 64 MiB each loaded).
+    /// one is picked. Bounded (65,536 entries looked at under each folder, 16 folders deep,
+    /// links never followed out of a folder, files replaced by FIFOs not waited on, 256 MiB
+    /// read and kept to index, 16 MiB of it a file, 64 faces of 64 MiB each loaded).
     pub folders: Vec<PathBuf>,
     /// Whether Noto Sans Regular, built into Pieria (Latin, Greek and Cyrillic), stands in last.
     pub bundled: bool,

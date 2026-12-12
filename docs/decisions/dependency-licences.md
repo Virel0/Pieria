@@ -19,6 +19,9 @@ Data built into Pieria rather than code keeps its own licence and its text besid
 |---|---|---|
 | `crates/pieria-ass` (`fonts/NotoSans-Regular.ttf`) | Noto Sans Regular 2.015, the fallback font for burned-in subtitles (`fallback-font.md`) | SIL Open Font License 1.1, Copyright 2022 The Noto Project Authors (`fonts/OFL.txt`) |
 
+A crate that builds such data in names its licence beside its own (`pieria-ass`:
+`GPL-3.0-or-later AND OFL-1.1`), and `pieria licences` prints the notice.
+
 Why: Permissive code puts no conditions on Pieria's own licence or on its App Store permission,
 which only works if every dependency allows it.
 

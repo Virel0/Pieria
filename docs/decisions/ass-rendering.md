@@ -20,7 +20,7 @@ This first version follows:
 - events kept apart when they would overlap, each keeping its place while it shows;
 - text laid out by Unicode's bidirectional algorithm (UAX #9) and shaped with OpenType, without
   kerning; text after italic text moved on by how far the last italic glyph (not a space)
-  reaches past its advance.
+  reaches past its advance, in left-to-right runs.
 
 The rest is left out for later pull requests and its text drawn plainly: karaoke (`\k` and the
 like), `\move`, `\t`, `\clip` and `\iclip`, drawings (`\p`, whose commands aren't drawn), `\blur`

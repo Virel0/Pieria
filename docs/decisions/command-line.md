@@ -49,7 +49,9 @@ left out still ends the one before. A text stream gives status 4, a missing DIR 
 `--pictures` with `--to` status 2. `pieria fonts FILE [DIR]` prints the fonts attached to a Matroska
 file as a JSON array of `index`, `file_name`, `mime_type` and `size`, the fields of Melete's own
 list, and with DIR also saves each there as `font{index}`; a file without attachments gives
-`[]`.
+`[]`. `pieria licences` prints the copyright notice and licence of what is built into the
+program under its own licence: Noto Sans, the fallback font for burned-in subtitles, under the
+SIL Open Font License 1.1 (`fallback-font.md`).
 
 `pieria loudness FILE [STREAM]` measures an audio stream by EBU R 128, the stream at that place in
 the report or the first audio stream, as Melete's `-map 0:a:0` picks it, and prints one line of

@@ -20,16 +20,31 @@ The system's folders are searched lazily and within bounds, as their files are r
 runs:
 
 - **Walking:** the first time a family or character is missing from the attached and given
-  fonts, each folder is walked, at most 16 folders deep and 65,536 directory entries in all,
-  keeping at most 8,192 files, in name order. A link to a file is followed only when the file
-  it names lies inside the folder searched; a link to a folder is never entered, so a link loop
-  can't make the walk go round and no link leads out of the folder.
+  fonts, each folder is walked, at most 16 folders deep, in name order. Each folder searched has
+  an allowance of 65,536 directory entries: one past it ends only its own walk, so an oversized
+  `/usr/share/fonts` can't hide `~/.local/share/fonts`. At most 16,384 files are kept. A link to
+  a file is followed only when the file it names lies inside the folder searched; a link to a
+  folder is never entered, so a link loop can't make the walk go round and no link leads out of
+  the folder.
+- **Opening:** a file's type is checked when its folder is listed, but it may be replaced
+  before it's read, by a FIFO for one. So it's opened without waiting (`O_NONBLOCK`, named per
+  system since std doesn't name it; on a Unix-like system whose value isn't known here nothing
+  is opened) and the open handle is checked to be a regular file, for indexing and loading.
 - **Indexing:** of each file, only the header, each face's table directory and five tables are
   read: `name` (up to 1 MiB), `cmap` (up to 4 MiB), `OS/2`, `head` and `maxp` (4 KiB each); a
-  longer table is left out. At most 256 faces of a collection, 256 records of a face, 4,096
-  faces in all and 256 MiB of reading go into the index. Each face's names, weight, slant and
-  characters (at most 131,072 read, kept as at most 16,384 ranges; past either the face is taken
-  to have every character after its last, and checked when loaded) are kept, about 1 KB a face.
+  longer table, or one running past the end of the file, is left out and costs nothing. At most
+  256 faces of a collection, 256 records of a face and 16,384 faces in all are indexed, within a
+  budget of 256 MiB, of which each file may take at most 16 MiB, so one file can't use it up.
+  Each face's names, weight, slant and characters (at most 131,072 read, kept as at most 16,384
+  ranges, 128 KiB; past either the face is taken to have every character after its last, and
+  checked when loaded) are kept, and what an entry keeps is charged against the same budget as
+  the bytes read. A desktop system's fonts (787 faces in 370 files) took 17.8 MB of it, 2.7 MB of
+  that the entries kept.
+- **Cuts in name order:** the files and faces kept are cut in name order, and on some systems a
+  family's folder sorts before its CJK one (`noto` before `noto-cjk`). The caps are therefore
+  set well above a system with every Noto family (some thousands of files), and the reading
+  budget, which the entries are charged against, is what bounds the index; a fairer order wasn't
+  needed.
 - **Loading:** a face is read, its own tables only (not the rest of a collection), when a family
   or character picks it: each at most once, at most 64 faces and 64 MiB each, 256 MiB in all; at
   most four faces are tried for one character. Families and characters looked up and not found
@@ -56,7 +71,9 @@ and Cyrillic, from the Noto project's own release:
   `crates/pieria-ass/fonts/NotoSans-Regular.ttf`
 - Licence: SIL Open Font License 1.1, its text (`OFL.txt` from the same archive, SHA-256
   `cee9892f9f0cc8fe882c9e9537ee6a89621d86ee7ceaf70b02e2b2b1c25c061a`) at
-  `crates/pieria-ass/fonts/OFL.txt`
+  `crates/pieria-ass/fonts/OFL.txt`. `pieria-ass`'s licence is `GPL-3.0-or-later AND OFL-1.1`, it
+  exports the notice as `BUILT_IN_FONT_LICENCE`, and `pieria licences` prints it, so every
+  binary carries the font's copyright notice and licence as the OFL asks.
 
 It is built in with `include_bytes!`: the release `pieria` binary grew by 468,512 bytes, from
 8,538,800 to 9,007,312 (aarch64), the font's 431,364 and the search's code. Bold is drawn by making
