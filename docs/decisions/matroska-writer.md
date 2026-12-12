@@ -75,9 +75,14 @@ emphasis; a track's codec name, translations and operations (joined or 3D planes
 file names, family and chapter translations; a SimpleBlock's invisible and discardable flags,
 and a BlockGroup's reference priority and codec state; an edition's hidden flag and display
 names, and a chapter's enabled flag, segment edition, process commands, string ID, skip type and
-countries; and other content encodings. `pieria remux` isn't given a Matroska output: it
-writes HLS segments into a folder from chosen keyframes, and a whole file needs another command,
-which the plan doesn't lay out yet; the compression job also needs the HEVC encoder's pipeline.
+countries; and other content encodings. The compression job also needs the HEVC encoder's
+pipeline.
+
+Decided 2026-12-11, for copies of chosen streams: `copy_tracks` copies only the tracks named,
+in the order named, keeping their numbers and UIDs, every chapter and attachment, and every tag
+but those that named only tracks left out; a tag naming a UID no track has stays, as in a whole
+copy. `pieria remux FILE OUT --format mkv` runs it, and copies MP4 files too
+(`docs/decisions/matroska-copy.md`).
 
 Why: The plan recorded the owner's choice (2026-12-10) of an own writer, since `pieria-mkv`
 already reads EBML and its types describe a file whole. A cluster per video keyframe makes the

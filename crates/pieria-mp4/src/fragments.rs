@@ -61,7 +61,10 @@ const TRUN_OBSERVED: u32 = DATA_OFFSET | FIRST_FLAGS | DURATIONS | SIZES | COMPO
 const NON_SYNC: u32 = 0x1_0000;
 
 /// The samples in `movie`'s fragments, in file order, read from `source` within `limits`. Empty
-/// for a file that isn't fragmented. One movie fragment is held at a time.
+/// for a file that isn't fragmented. One movie fragment is held at a time, with the samples it
+/// lists of the tracks given ([`Fragments::only`]), and a movie fragment listing more samples
+/// than the file has bytes is refused: every sample takes at least a byte, so a well-formed
+/// file's never do, and the samples held stay within the file's size.
 pub fn fragments<'a, S: Source + ?Sized>(
     source: &'a S,
     movie: &'a Movie,
@@ -80,6 +83,8 @@ pub fn fragments<'a, S: Source + ?Sized>(
         steps: 0,
         next,
         pending: VecDeque::new(),
+        only: None,
+        listed: 0,
     }
 }
 
@@ -105,6 +110,11 @@ pub struct Fragments<'a, S: Source + ?Sized> {
     /// Each track's ID, with the number of its last sample so far.
     next: Vec<(u32, (u32, u64))>,
     pending: VecDeque<FragmentSample>,
+    /// The tracks whose samples are given; None for all. Other tracks' samples are stepped over
+    /// without being held.
+    only: Option<Vec<u32>>,
+    /// The samples the movie fragment being read lists so far, of every track.
+    listed: u64,
 }
 
 impl<S: Source + ?Sized> Iterator for Fragments<'_, S> {
@@ -128,6 +138,14 @@ impl<S: Source + ?Sized> Iterator for Fragments<'_, S> {
 }
 
 impl<S: Source + ?Sized> Fragments<'_, S> {
+    /// Gives only the samples of the tracks with these IDs, stepping over the others' without
+    /// holding them.
+    #[must_use]
+    pub fn only(mut self, tracks: &[u32]) -> Self {
+        self.only = Some(tracks.to_vec());
+        self
+    }
+
     /// Reads the top-level atom at `at`, and the samples in it if it's a movie fragment.
     fn step(&mut self, at: u64) -> Result<(), Error> {
         if self.source.size().is_some_and(|size| at >= size) {
@@ -140,6 +158,7 @@ impl<S: Source + ?Sized> Fragments<'_, S> {
         self.at = header.end;
         if &header.kind == b"moof" {
             let body = read_body(self.source, &header, self.limits)?;
+            self.listed = 0;
             self.movie_fragment(&body, at, header.data_at)?;
         }
         Ok(())
@@ -201,6 +220,11 @@ impl<S: Source + ?Sized> Fragments<'_, S> {
                 what: "a track fragment for a track the movie doesn't have",
             })?;
         state.1 = decode_time;
+        let held = self.only.as_ref().is_none_or(|t| t.contains(&track));
+        let room = Room {
+            limits: self.limits,
+            bytes: self.source.size(),
+        };
         let mut end = base;
         for child in children(body, at) {
             let child = child?;
@@ -210,7 +234,8 @@ impl<S: Source + ?Sized> Fragments<'_, S> {
                     base,
                     defaults,
                 };
-                end = run.samples(child.body, child.at, state, &mut self.pending, self.limits)?;
+                let out = held.then_some(&mut self.pending);
+                end = run.samples(child.body, child.at, state, out, &mut self.listed, &room)?;
             }
         }
         Ok(end)
@@ -280,6 +305,26 @@ struct Defaults {
     flags: u32,
 }
 
+/// How many samples a movie fragment may list: within the limits, and no more than the file has
+/// bytes, where its size is known.
+struct Room<'a> {
+    limits: &'a Limits,
+    bytes: Option<u64>,
+}
+
+impl Room<'_> {
+    fn check(&self, listed: u64, at: u64) -> Result<(), Error> {
+        self.limits.elements(listed, at)?;
+        if self.bytes.is_some_and(|bytes| listed > bytes) {
+            return Err(Error::Invalid {
+                at,
+                what: "a movie fragment listing more samples than the file has bytes",
+            });
+        }
+        Ok(())
+    }
+}
+
 /// What a track run needs from its track fragment.
 struct Run {
     track: u32,
@@ -288,15 +333,17 @@ struct Run {
 }
 
 impl Run {
-    /// Queues a track run's samples, moving the track's sample number and decode time on;
-    /// returns where its data ends.
+    /// Queues a track run's samples into `out`, or steps over them where there's none, moving
+    /// the track's sample number and decode time on and counting them into `listed`, the
+    /// movie fragment's, within `room`; returns where its data ends.
     fn samples(
         &self,
         body: &[u8],
         at: u64,
         state: &mut (u32, u64),
-        out: &mut VecDeque<FragmentSample>,
-        limits: &Limits,
+        mut out: Option<&mut VecDeque<FragmentSample>>,
+        listed: &mut u64,
+        room: &Room<'_>,
     ) -> Result<u64, Error> {
         let mut r = Reader::new(body, at);
         let (version, flags) = r.version_and_flags()?;
@@ -307,7 +354,8 @@ impl Run {
             });
         }
         let count = r.u32()?;
-        limits.elements(as_u64(out.len()).saturating_add(u64::from(count)), at)?;
+        *listed = listed.saturating_add(u64::from(count));
+        room.check(*listed, at)?;
         let mut offset =
             self.base
                 .checked_add_signed(i64::from(r.i32()?))
@@ -336,6 +384,11 @@ impl Run {
             };
             let (number, decode_time) = state;
             *number = number.saturating_add(1);
+            let Some(out) = out.as_deref_mut() else {
+                *decode_time = decode_time.saturating_add(u64::from(duration));
+                offset = offset.saturating_add(u64::from(size));
+                continue;
+            };
             out.push_back(FragmentSample {
                 track: self.track,
                 sample: Sample {

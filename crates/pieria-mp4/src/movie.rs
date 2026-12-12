@@ -87,7 +87,7 @@ pub(crate) fn read<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Mo
 }
 
 /// The file type and movie atoms among the top-level atoms, found by their headers alone.
-fn top_level<S: Source + ?Sized>(
+pub(crate) fn top_level<S: Source + ?Sized>(
     source: &S,
     limits: &Limits,
 ) -> Result<(Option<Header>, Option<Header>), Error> {

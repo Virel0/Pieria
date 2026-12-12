@@ -8,6 +8,7 @@ use pieria_mkv::Matroska;
 use pieria_mp4::{Movie, Track};
 
 use crate::DecodeTimes;
+use crate::budget::Budget;
 use crate::sample_times::{Counted, counted_clock};
 
 pub(crate) mod avi;
@@ -174,7 +175,7 @@ pub fn start_at<S: Source + ?Sized>(
         }
         File::Mp4(movie) => {
             let track = mp4_track(movie, video)?;
-            let shift = edit_shift(movie, track);
+            let shift = edit_shift(movie, track)?;
             pieria_mp4::keyframes(&track.sample_tables, limits)?
                 .iter()
                 .find(|k| k.presentation_time.saturating_add(shift) == keyframe_pts)
@@ -420,8 +421,9 @@ fn mp4_track(movie: &Movie, id: u64) -> Result<&Track, Error> {
 
 /// How far a track's media times move to land on the movie's timeline, in the track's ticks:
 /// past the leading empty edits, counted from the first edit's media time, as Apple's
-/// QuickTime File Format describes the edit list.
-fn edit_shift(movie: &Movie, track: &Track) -> i64 {
+/// QuickTime File Format describes the edit list. An edit list moving them further than a
+/// timestamp holds is refused rather than taken as no move.
+pub(crate) fn edit_shift(movie: &Movie, track: &Track) -> Result<i64, Error> {
     let empty: u64 = track
         .edits
         .iter()
@@ -431,7 +433,10 @@ fn edit_shift(movie: &Movie, track: &Track) -> i64 {
     let media_time = track.edits.iter().find_map(|e| e.media_time).unwrap_or(0);
     let empty_ticks =
         i128::from(empty) * i128::from(track.timescale) / i128::from(movie.timescale.max(1));
-    i64::try_from(empty_ticks - i128::from(media_time)).unwrap_or(0)
+    i64::try_from(empty_ticks - i128::from(media_time)).map_err(|_| Error::Invalid {
+        at: 0,
+        what: "an edit list moving times further than a timestamp holds",
+    })
 }
 
 fn mp4<S: Source + ?Sized>(
@@ -451,13 +456,16 @@ fn mp4<S: Source + ?Sized>(
     };
     let video = tracks.video.map(id).transpose()?;
     let audio = tracks.audio.map(id).transpose()?;
-    let shift = |n: u32| mp4_track(movie, u64::from(n)).map(|t| edit_shift(movie, t));
+    let shift = |n: u32| mp4_track(movie, u64::from(n)).and_then(|t| edit_shift(movie, t));
     let shifts = (
         video.map(shift).transpose()?.unwrap_or(0),
         audio.map(shift).transpose()?.unwrap_or(0),
     );
     let ids: Vec<u32> = video.into_iter().chain(audio).collect();
+    // What's read from the file is counted, so an index can't copy its bytes many times over.
+    let mut budget = Budget::of(source);
     pieria_mp4::each_sample(source, movie, &ids, from, limits, |s| {
+        budget.take(u64::from(s.sample.size), s.sample.offset)?;
         let (role, shift) = if Some(s.track) == video {
             (Role::Video, shifts.0)
         } else {

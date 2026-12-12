@@ -250,3 +250,70 @@ fn keeps_to_the_limit_on_samples() {
     let file = [head(), atom(b"moof", &traf)].concat();
     assert!(matches!(all(&file), Err(Error::TooLarge { .. })));
 }
+
+#[test]
+fn refuses_a_fragment_listing_more_samples_than_the_file_has_bytes() {
+    // A million samples of the defaults' size (here none) in a few hundred bytes: within the
+    // limit on elements, but no well-formed file lists more samples than it has bytes.
+    let run = |count: u32| {
+        atom(
+            b"traf",
+            &[
+                tfhd(DEFAULT_SIZE, 1, &[&0u32.to_be_bytes()]),
+                tfdt(0, 0),
+                trun(0, DATA_OFFSET, count, &[&0i32.to_be_bytes()], &[]),
+            ]
+            .concat(),
+        )
+    };
+    let file = [
+        head(),
+        atom(b"moof", &[run(500_000), run(500_000)].concat()),
+    ]
+    .concat();
+    assert!(matches!(all(&file), Err(Error::Invalid { .. })));
+    // As many as the file has bytes are read.
+    let small = [head(), atom(b"moof", &run(10))].concat();
+    assert_eq!(all(&small).unwrap().len(), 10);
+}
+
+#[test]
+fn only_gives_the_tracks_asked_for() {
+    // Track 1's run is stepped over but still ends where track 2's data starts.
+    let moof = atom(
+        b"moof",
+        &[
+            atom(
+                b"traf",
+                &[
+                    tfhd(DEFAULT_SIZE, 1, &[&4u32.to_be_bytes()]),
+                    tfdt(0, 0),
+                    trun(0, DATA_OFFSET, 2, &[&200i32.to_be_bytes()], &[]),
+                ]
+                .concat(),
+            ),
+            atom(
+                b"traf",
+                &[
+                    tfhd(0, 2, &[]),
+                    tfdt(0, 5000),
+                    trun(0, DATA_OFFSET, 1, &[&0i32.to_be_bytes()], &[]),
+                ]
+                .concat(),
+            ),
+        ]
+        .concat(),
+    );
+    let at = u64::try_from(head().len()).unwrap();
+    let file = [head(), moof].concat();
+    let limits = Limits::default();
+    let movie = crate::read(&file[..], &limits).unwrap();
+    let given: Vec<FragmentSample> = fragments(&file[..], &movie, &limits)
+        .only(&[2])
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        given,
+        [sample(2, 1, (5000, 5000), (at + 208, 10), false, 1024)]
+    );
+}

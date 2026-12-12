@@ -6,7 +6,8 @@
 //! back into the same types. `pieria keyframes FILE [STREAM]` prints a video stream's
 //! [`KeyframeList`](pieria_probe::KeyframeList) the same way: the stream at that place in the
 //! report's streams, or the first video stream. `pieria remux FILE DIR ...` copies a video and
-//! an audio stream into HLS segments in a folder (see [`remux`]). `pieria loudness [--threads N]
+//! an audio stream into HLS segments in a folder (see [`remux`]), and `pieria remux FILE OUT
+//! --format mkv` chosen streams into a Matroska file (see [`remux::matroska`]). `pieria loudness [--threads N]
 //! FILE [STREAM]` measures an audio stream's loudness (see [`loudness`]). `pieria convert FILE
 //! OUT --to alac` writes the first audio stream as ALAC in an M4A file (see [`convert`]), and
 //! `--to eac3` or `--to ac3` an audio stream as E-AC-3 or AC-3, raw or in MP4 (see [`encode`]),
@@ -95,6 +96,7 @@ const USAGE: &str = "usage: pieria probe FILE
                     [--threads N]
        pieria remux FILE DIR --audio N --starts NS,NS,... [--from SEGMENT] [--format ts]
                     [--offset-ms MS]
+       pieria remux FILE OUT --format mkv [--streams N,N,...]
        pieria gpu
        pieria gpu-encode IN OUT --width W --height H --fps N/D --codec h264|h265
                          [--qp N | --bitrate B [--rate-control cbr|vbr]] [--quality-level L]
@@ -165,6 +167,9 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
         [command, rest @ ..] if command == "convert" && mp3::wanted(rest) => mp3::run(rest),
         [command, rest @ ..] if command == "convert" && aac::wanted(rest) => aac::run(rest),
         [command, rest @ ..] if command == "convert" => convert::run(rest),
+        [command, rest @ ..] if command == "remux" && remux::matroska::wanted(rest) => {
+            remux::matroska::run(rest)
+        }
         [command, rest @ ..] if command == "remux" => {
             let options = remux::options(rest).ok_or(Failure::new(2, USAGE.trim_end()))?;
             remux::remux(&options)

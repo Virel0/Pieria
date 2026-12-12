@@ -14,6 +14,7 @@ use pieria_core::{Error, Limits, Source};
 use pieria_headers::{config, hevc, nal};
 
 use super::{Packet, Role, Start, Wanted};
+use crate::budget::Budget;
 use crate::{Clock, DecodeTimes};
 
 /// NAL unit types (H.264, table 7-1): the parameter sets.
@@ -352,7 +353,12 @@ pub(super) fn each<S: Source + ?Sized>(
         _ => video_from,
     };
     let mut stopped = false;
+    // The chunks' bytes as read, before Annex B start codes become longer lengths, are counted,
+    // so an index can't copy the file's bytes many times over.
+    let mut budget = Budget::of(source);
     each_chunk(source, avi, index, &streams, from, limits, |c| {
+        let read = u64::try_from(c.data.len()).unwrap_or(u64::MAX);
+        budget.take(read, c.offset)?;
         let flow = if Some(c.stream) == video && c.offset < video_from {
             pieria_core::buffers::give(c.data);
             ControlFlow::Continue(())
