@@ -48,7 +48,8 @@ FILE is the file it came from, and in a file with more than one video stream,
 - **Fonts:** the file's attachments that `pieria fonts` picks (by media type or name), read and
   kept when they start as a font file does, after `--fonts`' own and within the same bounds
   (1,000 fonts, four allocations of bytes, each within one): attachments past them are left
-  out, so a file can't crowd out the fonts given, nor stop the job.
+  out, so a file can't crowd out the fonts given, nor stop the job. Those kept are searched
+  first, before `--fonts`' own (`fallback-font.md`).
 - **Bounds:** the blocks' bytes, each counted with the room its entry takes, within four
   allocations, and their number within the element limit. Laying a picture on the output
   takes frames of at most 65,535 pixels across and down (PGS and DVB code sizes in 16 bits,

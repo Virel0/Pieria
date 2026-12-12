@@ -44,3 +44,20 @@ fn breaks_only_at_plain_spaces() {
     );
     assert_eq!(lines(" lead  two", 40.0, 1), [" lead", "two"]);
 }
+
+#[test]
+fn a_line_fits_when_its_ink_does() {
+    // Ten bytes of 10 pixels, each glyph inked 1 pixel in from each side: 100 pixels of
+    // advances, 98 of ink.
+    let text = "aaaa bbbbb";
+    let advances = vec![10.0; text.len()];
+    let bearings = vec![(1.0, 1.0); text.len()];
+    let fit = |width| -> Vec<&str> {
+        super::lines(text, (&advances, &bearings), width, 1)
+            .into_iter()
+            .map(|r| &text[r])
+            .collect()
+    };
+    assert_eq!(fit(98.0), ["aaaa bbbbb"]);
+    assert_eq!(fit(97.0), ["aaaa", "bbbbb"]);
+}

@@ -1,0 +1,213 @@
+use std::fs;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use super::*;
+use crate::fonts::tests::{folder, lato};
+use crate::fonts::{FontSources, Fonts};
+
+/// How long a search of a hostile folder may take: it reads a few megabytes at most.
+const QUICK: Duration = Duration::from_secs(10);
+
+fn searched(roots: &[&Path], bounds: Bounds) -> Folders {
+    Folders::new(roots.iter().map(|r| r.to_path_buf()).collect(), bounds)
+}
+
+#[test]
+fn indexes_faces_and_loads_each_one_once_when_picked() {
+    let dir = folder("index");
+    fs::create_dir_all(dir.join("a/b")).unwrap();
+    let [regular, italic] = <[Vec<u8>; 2]>::try_from(lato()).unwrap();
+    fs::write(dir.join("a/b/regular.ttf"), &regular).unwrap();
+    fs::write(dir.join("a/italic"), &italic).unwrap();
+    fs::write(dir.join("a/notes.txt"), b"not a font").unwrap();
+    let mut folders = searched(&[&dir], Bounds::default());
+    assert_eq!(folders.searched(), None, "nothing read before it's needed");
+    assert_eq!(folders.indexed(), 2);
+    assert!(
+        folders
+            .names()
+            .iter()
+            .all(|(_, n)| n.contains(&"lato".to_owned()))
+    );
+    let face = folders.family("lato", 400, true).unwrap();
+    assert!(face.italic && face.tier == Tier::System);
+    assert!(folders.family("lato", 400, true).is_none(), "loaded once");
+    let regular = folders.family("lato", 700, false).unwrap();
+    assert!(!regular.italic);
+    assert!(folders.family("other", 400, false).is_none());
+    assert!(
+        folders.character('a', 400, false).is_empty(),
+        "both faces were tried"
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_huge_file_is_read_only_as_far_as_its_tables_are_wanted() {
+    let dir = folder("huge");
+    // Lato whose naming table claims to be 4 GB long, far into a sparse 6 GiB file, and a
+    // 6 GiB file of zeros.
+    let mut font = lato().remove(0);
+    let tables = u16::from_be_bytes([font[4], font[5]]) as usize;
+    for t in 0..tables {
+        let at = 12 + 16 * t;
+        if &font[at..at + 4] == b"name" || &font[at..at + 4] == b"cmap" {
+            font[at + 8..at + 12]
+                .copy_from_slice(&0x1_0000_0000u64.saturating_sub(64).to_be_bytes()[4..]);
+            font[at + 12..at + 16].copy_from_slice(&0xFFFF_FFF0u32.to_be_bytes());
+        }
+    }
+    let huge = fs::File::create(dir.join("huge.ttf")).unwrap();
+    std::io::Write::write_all(&mut &huge, &font).unwrap();
+    huge.set_len(6 << 30).unwrap();
+    fs::File::create(dir.join("zeros.ttf"))
+        .unwrap()
+        .set_len(6 << 30)
+        .unwrap();
+    let started = Instant::now();
+    let mut folders = searched(&[&dir], Bounds::default());
+    let indexed = folders.indexed();
+    let read = folders.searched().unwrap();
+    assert!(indexed <= 1);
+    assert!(read < 1 << 20, "{read} bytes read");
+    let mut fonts = Fonts::from_sources(FontSources {
+        folders: vec![dir.clone()],
+        bundled: true,
+        ..FontSources::default()
+    });
+    fonts.prepare(&[("Lato", 400, false)], "aЖ".chars().map(|c| (c, 0)));
+    assert!(started.elapsed() < QUICK, "{:?}", started.elapsed());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn many_files_and_deep_folders_stop_at_the_bounds() {
+    let dir = folder("many");
+    let regular = lato().remove(0);
+    for n in 0..300 {
+        let data: &[u8] = if n % 10 == 0 { &regular } else { b"junk" };
+        fs::write(dir.join(format!("{n:03}")), data).unwrap();
+    }
+    let bounds = Bounds {
+        entries: 400,
+        files: 100,
+        faces: 5,
+        ..Bounds::default()
+    };
+    let found = walk::files(std::slice::from_ref(&dir), &bounds);
+    assert!(found.len() <= 100);
+    assert_eq!(searched(&[&dir], bounds).indexed(), 5);
+    let entries = Bounds {
+        entries: 150,
+        ..Bounds::default()
+    };
+    assert!(
+        walk::files(std::slice::from_ref(&dir), &entries).is_empty(),
+        "a folder of more entries than allowed isn't taken"
+    );
+    assert_eq!(searched(&[&dir], Bounds::default()).indexed(), 30);
+    // A font 20 folders down is past the depth walked.
+    let mut deep = dir.join("deep");
+    for n in 0..20 {
+        deep = deep.join(format!("{n}"));
+    }
+    fs::create_dir_all(&deep).unwrap();
+    fs::write(deep.join("font.ttf"), &regular).unwrap();
+    let depth = Bounds {
+        depth: 25,
+        ..Bounds::default()
+    };
+    let deep_root = dir.join("deep");
+    assert_eq!(searched(&[&deep_root], depth).indexed(), 1);
+    assert_eq!(searched(&[&deep_root], Bounds::default()).indexed(), 0);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn links_never_lead_out_of_the_folder_or_round_a_loop() {
+    use std::os::unix::fs::symlink;
+    let root = folder("links");
+    let (fonts, outside) = (root.join("fonts"), root.join("outside"));
+    fs::create_dir_all(&fonts).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    let [regular, italic] = <[Vec<u8>; 2]>::try_from(lato()).unwrap();
+    fs::write(fonts.join("a.ttf"), &regular).unwrap();
+    fs::write(outside.join("b.ttf"), &italic).unwrap();
+    symlink(&fonts, fonts.join("loop")).unwrap();
+    symlink(&root, fonts.join("up")).unwrap();
+    symlink(fonts.join("self"), fonts.join("self")).unwrap();
+    symlink(fonts.join("a.ttf"), fonts.join("inside.ttf")).unwrap();
+    symlink(outside.join("b.ttf"), fonts.join("out.ttf")).unwrap();
+    let started = Instant::now();
+    let found = walk::files(std::slice::from_ref(&fonts), &Bounds::default());
+    assert_eq!(found, [fs::canonicalize(fonts.join("a.ttf")).unwrap()]);
+    let mut folders = searched(&[&fonts], Bounds::default());
+    assert_eq!(folders.indexed(), 1);
+    let face = folders.family("lato", 400, true).unwrap();
+    assert!(!face.italic, "the italic outside the folder isn't found");
+    assert!(started.elapsed() < QUICK);
+    // A link to a file inside the folder is taken.
+    let linked = folder("links-inside");
+    fs::create_dir_all(linked.join("real")).unwrap();
+    fs::write(linked.join("real/c.ttf"), &italic).unwrap();
+    symlink(linked.join("real/c.ttf"), linked.join("c.ttf")).unwrap();
+    let real = fs::canonicalize(linked.join("real/c.ttf")).unwrap();
+    assert_eq!(
+        walk::files(std::slice::from_ref(&linked), &Bounds::default()),
+        [real]
+    );
+    fs::remove_dir_all(&root).unwrap();
+    fs::remove_dir_all(&linked).unwrap();
+}
+
+#[test]
+fn truncated_and_broken_fonts_do_no_harm() {
+    let dir = folder("broken");
+    let regular = lato().remove(0);
+    for cut in [
+        0,
+        4,
+        12,
+        30,
+        200,
+        2000,
+        regular.len() / 2,
+        regular.len() - 1,
+    ] {
+        fs::write(dir.join(format!("cut-{cut}.ttf")), &regular[..cut]).unwrap();
+    }
+    let mut flipped = regular.clone();
+    for byte in flipped.iter_mut().skip(300).step_by(7) {
+        *byte ^= 0x5A;
+    }
+    fs::write(dir.join("flipped.ttf"), &flipped).unwrap();
+    // A face claiming 65,535 tables, every one at the font's start.
+    let mut many = regular.clone();
+    many[4..6].copy_from_slice(&u16::MAX.to_be_bytes());
+    fs::write(dir.join("many.ttf"), &many).unwrap();
+    let mut folders = searched(&[&dir], Bounds::default());
+    let _ = folders.indexed();
+    for c in ['a', 'Ж', '\u{4E00}'] {
+        let _ = folders.character(c, 400, false);
+    }
+    let _ = folders.family("lato", 400, false);
+    // Drawn through a renderer, any face that loaded draws or is left out, without a panic.
+    let script = "[Script Info]\nPlayResX: 64\nPlayResY: 36\n\n[V4+ Styles]\n\
+        Format: Name, Fontname, Fontsize, Outline, Shadow, Alignment\nStyle: Default,Lato,20,1,1,2\n\n\
+        [Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n\
+        Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,Text Жж {\\i1}one\n";
+    let limits = pieria_core::Limits::default();
+    let subtitles = pieria_subs::read_file(script.as_bytes(), &limits).unwrap();
+    let sources = FontSources {
+        folders: vec![dir.clone()],
+        bundled: true,
+        ..FontSources::default()
+    };
+    let mut renderer = crate::Renderer::with_sources(&subtitles, sources, 64, 36, &limits).unwrap();
+    for image in renderer.render(0).unwrap() {
+        assert!(image.x >= 0 && image.x as u32 + image.width <= 64);
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}

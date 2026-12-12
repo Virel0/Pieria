@@ -2,7 +2,9 @@
 //! (`tests/files/make.sh`): each event is laid over a black frame and the part of the frame
 //! either draws on, plus a margin, is scored with SSIM (`pieria-quality`'s Gaussian window, on
 //! both pictures turned into 4:2:0 YCbCr the same way). Thresholds and the scores measured are
-//! in `docs/observations/ass-rendering.md`.
+//! in `docs/observations/ass-rendering.md`. The same scripts drawn with no fonts but Noto Sans,
+//! the font built into Pieria, are scored against libass drawing them with only that font
+//! installed (`noto-*.png`).
 
 #![allow(
     clippy::unwrap_used,
@@ -14,7 +16,7 @@
 
 use std::path::{Path, PathBuf};
 
-use pieria_ass::{Renderer, blend};
+use pieria_ass::{FontSources, Renderer, blend};
 use pieria_core::Limits;
 use pieria_quality::{Format, Frame, Layout, Scorer, Window};
 
@@ -109,13 +111,27 @@ fn read_png(path: &Path) -> (u32, u32, Vec<u8>) {
 
 /// Pieria's frames for `script`, half a second into each of its first `count` seconds, RGB.
 fn render(script: &str, wrap_style: Option<u8>, count: usize) -> Vec<Vec<u8>> {
+    render_with(script, wrap_style, count, None)
+}
+
+/// As [`render`], with the fonts of `sources` if given, else the Lato fonts attached.
+fn render_with(
+    script: &str,
+    wrap_style: Option<u8>,
+    count: usize,
+    sources: Option<FontSources>,
+) -> Vec<Vec<u8>> {
     let mut text = std::fs::read_to_string(files().join(script)).unwrap();
     if let Some(style) = wrap_style {
         text = text.replace("WrapStyle: 0", &format!("WrapStyle: {style}"));
     }
     let limits = Limits::default();
     let subtitles = pieria_subs::read_file(text.as_bytes(), &limits).unwrap();
-    let mut renderer = Renderer::new(&subtitles, fonts(), None, WIDTH, HEIGHT, &limits).unwrap();
+    let mut renderer = match sources {
+        Some(sources) => Renderer::with_sources(&subtitles, sources, WIDTH, HEIGHT, &limits),
+        None => Renderer::new(&subtitles, fonts(), None, WIDTH, HEIGHT, &limits),
+    }
+    .unwrap();
     (0..count)
         .map(|second| {
             let images = renderer
@@ -195,6 +211,11 @@ fn score(reference: &[u8], ours: &[u8]) -> f64 {
 /// reach `each`.
 fn compare(script: &str, name: &str, wrap_style: Option<u8>, count: usize, each: f64) {
     let ours = render(script, wrap_style, count);
+    score_each(&ours, name, each);
+}
+
+/// Scores each of `ours` against its reference picture `name-NN.png`; each must reach `each`.
+fn score_each(ours: &[Vec<u8>], name: &str, each: f64) {
     let mut scores = Vec::new();
     for (n, frame) in ours.iter().enumerate() {
         let (w, h, reference) = read_png(&files().join(format!("{name}-{n:02}.png")));
@@ -239,4 +260,30 @@ fn right_to_left_text_looks_as_libass_draws_it() {
 #[test]
 fn converted_subtitles_look_as_libass_draws_them() {
     compare("converted.ass", "converted", None, 4, EACH);
+}
+
+#[test]
+fn the_built_in_font_looks_as_libass_draws_it_where_no_font_is_found() {
+    // No attached, given or system fonts: every family falls back to Noto Sans.
+    let sources = || {
+        Some(FontSources {
+            bundled: true,
+            ..FontSources::default()
+        })
+    };
+    let scripts = [
+        ("styles.ass", "styles", 11),
+        ("tags.ass", "tags", 15),
+        ("collide.ass", "collide", 6),
+        ("bidi.ass", "bidi", 2),
+        ("converted.ass", "converted", 4),
+    ];
+    for (script, name, count) in scripts {
+        let ours = render_with(script, None, count, sources());
+        score_each(&ours, &format!("noto-{name}"), EACH);
+    }
+    for style in 0..4 {
+        let ours = render_with("wrap.ass", Some(style), 3, sources());
+        score_each(&ours, &format!("noto-wrap{style}"), EACH);
+    }
 }

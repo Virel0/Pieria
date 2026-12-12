@@ -45,7 +45,9 @@
 //! neither VA-API nor NVDEC is chosen or takes over, and `--api vaapi` or `nvdec` is refused.
 //!
 //! `--subtitles FILE` burns subtitles into each picture after that processing, on the GPU, drawn
-//! with the fonts in `--fonts DIR` ([`burn`]); it processes pictures too, so the same holds.
+//! with the fonts in `--fonts DIR` ([`burn`]), and where a family or character is missing from
+//! them and FILE's attached fonts, the system's fonts, then Noto Sans, built in; it processes
+//! pictures too, so the same holds.
 //! FILE is a subtitle file, or a Matroska or WebM file (the input itself, or the one an
 //! elementary stream came from), whose subtitle stream `--subtitle-stream N` picks, text or
 //! pictures, with its attached fonts. Its subtitles are timed from the video stream decoded:
