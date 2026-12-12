@@ -1,7 +1,9 @@
 //! Recording and submitting the work: each picture's decode on the decode queue, and each
 //! picture's copy out on the copy queue, in the order the stream's steps give. Every submission
 //! waits for the one before through the timeline semaphore, so the GPU does them one after
-//! another while the host reads the next pictures' slices and hands on earlier pictures.
+//! another while the host reads the next pictures' slices and hands on earlier pictures; where
+//! pictures are processed on a queue of their own, the processing after each copy in runs on a
+//! second timeline beside them ([`super::overlap`]).
 
 use ash::vk;
 
@@ -58,17 +60,25 @@ impl Session {
             // first.
             self.check_statuses(commands.done_at)?;
         }
-        let info = vk::CommandBufferBeginInfo::default()
-            .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
-        // SAFETY: a command buffer of a pool made with RESET_COMMAND_BUFFER, so beginning it
-        // resets it; its last submission has finished (waited for above), so it isn't pending.
-        unsafe { self.device.begin_command_buffer(commands.buffer, &info) }
-            .map_err(|e| DecodeError::Vulkan("vkBeginCommandBuffer", e.as_raw()))?;
+        self.begin(commands.buffer)?;
         Ok((next, commands.buffer))
     }
 
+    /// Begins `buffer` for one submission: one of the session's command buffers whose last
+    /// submission has finished.
+    pub(super) fn begin(&self, buffer: vk::CommandBuffer) -> Result<(), DecodeError> {
+        let info = vk::CommandBufferBeginInfo::default()
+            .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+        // SAFETY: a command buffer of a pool made with RESET_COMMAND_BUFFER, so beginning it
+        // resets it; its last submission has finished (the caller waited for it), so it isn't
+        // pending.
+        unsafe { self.device.begin_command_buffer(buffer, &info) }
+            .map_err(|e| DecodeError::Vulkan("vkBeginCommandBuffer", e.as_raw()))
+    }
+
     /// Ends and submits `buffer`, number `index` of its ring, after everything submitted
-    /// before it; gives the count at which it is done.
+    /// before it (on the copy queue, the second timeline's too); gives the count at which it is
+    /// done.
     fn submit(
         &mut self,
         decode: bool,
@@ -79,10 +89,15 @@ impl Session {
         unsafe { self.device.end_command_buffer(buffer) }
             .map_err(|e| DecodeError::Vulkan("vkEndCommandBuffer", e.as_raw()))?;
         let value = self.submitted + 1;
-        let wait = [vk::SemaphoreSubmitInfo::default()
-            .semaphore(self.timeline)
-            .value(self.submitted)
-            .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
+        let mut wait = vec![
+            vk::SemaphoreSubmitInfo::default()
+                .semaphore(self.timeline)
+                .value(self.submitted)
+                .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
+        ];
+        if !decode {
+            wait.extend(self.tail_wait());
+        }
         let signal = [vk::SemaphoreSubmitInfo::default()
             .semaphore(self.timeline)
             .value(value)
@@ -100,7 +115,8 @@ impl Session {
         // SAFETY: the command buffer was recorded on this queue's family and isn't pending. The
         // timeline semaphore is waited for at the value the last submission signals and
         // signalled one higher, so its values only rise
-        // (VUID-VkSubmitInfo2-semaphore-03882); every wait has a signal submitted before it.
+        // (VUID-VkSubmitInfo2-semaphore-03882); every wait has a signal submitted before it,
+        // the second timeline's at the count its last submission signals.
         unsafe {
             self.device
                 .queue_submit2(queue, &[submit], vk::Fence::null())
@@ -263,6 +279,8 @@ impl Session {
             .ok_or(DecodeError::Internal("a slot past the session's"))?;
         let r = self.next_readback;
         while self.pending.iter().any(|p| p.readback == r) {
+            #[cfg(test)]
+            super::overlap::hooks::RING_FULL.set(super::overlap::hooks::RING_FULL.get() + 1);
             self.hand_on_one(sink)?;
         }
         self.prepare_pipeline(&format)?;
@@ -284,9 +302,15 @@ impl Session {
         let staged = self.prepare_burn(r, tag, overlays)?;
         let (index, buffer) = self.begin_commands(false)?;
         let [_, _, width, height] = format.crop;
+        let overlaps = self.overlaps();
         let (size, bytes, query) = match job {
             Some(job) => {
-                if let Err(e) = self.record_processed(buffer, &job, staged.as_ref()) {
+                let recorded = if overlaps {
+                    self.record_copy_in(buffer, &job)
+                } else {
+                    self.record_processed(buffer, &job, staged.as_ref())
+                };
+                if let Err(e) = recorded {
                     // SAFETY: a command buffer in the recording state with nothing recorded;
                     // ending it leaves it executable, which the next begin resets.
                     let _ = unsafe { self.device.end_command_buffer(buffer) };
@@ -301,9 +325,16 @@ impl Session {
             }
         };
         let done_at = self.submit(false, index, buffer)?;
+        // The rest of the picture's processing, where it runs beside later decodes. Should this
+        // fail, the copy in alone was submitted, and the decoder refuses to go on.
+        let tail_at = match job {
+            Some(job) if overlaps => Some(self.submit_rest(&job, staged.as_ref(), done_at)?),
+            _ => None,
+        };
         self.pending.push_back(Pending {
             readback: r,
             done_at,
+            tail_at,
             order,
             size,
             bytes,
@@ -329,13 +360,20 @@ impl Session {
     /// Hands on the pictures copied out, in order: all of them if `all`, else those the GPU
     /// has already copied.
     pub(super) fn hand_on(&mut self, sink: &mut Sink<'_>, all: bool) -> Result<(), DecodeError> {
+        #[cfg(test)]
+        if !all && super::overlap::hooks::HOLD.get() {
+            return Ok(());
+        }
         let mut reached = self.reached()?;
+        let mut tail_reached = self.tail_reached()?;
         while let Some(front) = self.pending.front().copied() {
-            if !all && front.done_at > reached {
+            let tail_done = front.tail_at.is_none_or(|t| t <= tail_reached);
+            if !all && (front.done_at > reached || !tail_done) {
                 break;
             }
             self.hand_on_one(sink)?;
             reached = reached.max(front.done_at);
+            tail_reached = tail_reached.max(front.tail_at.unwrap_or(0));
         }
         Ok(())
     }
@@ -346,6 +384,9 @@ impl Session {
             return Ok(());
         };
         self.wait_for(p.done_at)?;
+        if let Some(tail_at) = p.tail_at {
+            self.wait_tail(tail_at)?;
+        }
         // Every decode before the copy finished with it; none may have failed.
         self.check_statuses(p.done_at)?;
         if let Some(first) = p.query {

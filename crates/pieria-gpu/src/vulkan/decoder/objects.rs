@@ -296,3 +296,50 @@ impl Session {
         Ok(view)
     }
 }
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let d = &self.device;
+        // Unbounded, as destroying anything below needs the device idle and Vulkan has no wait
+        // for idle with a time limit; the instance must outlive every device made from it, so
+        // leaving the objects instead would not help.
+        // SAFETY: waiting for the device to go idle has no valid-usage rule beyond a valid
+        // device, and makes every submission finish, so nothing destroyed below is in use. A
+        // failure (a lost device) leaves nothing running either.
+        let _ = unsafe { d.device_wait_idle() };
+        let video = self.video.fp();
+        if let Some(processing) = self.processing.as_mut() {
+            // SAFETY: the session's device, idle, so nothing submitted is pending.
+            unsafe { processing.destroy(d) };
+        }
+        if self.parameters.handle != vk::VideoSessionParametersKHR::null() {
+            // SAFETY: parameters of this device and session, not in use (the device is idle),
+            // destroyed once and before the session (in `owned`). No allocator.
+            unsafe {
+                (video.destroy_video_session_parameters_khr)(
+                    d.handle(),
+                    self.parameters.handle,
+                    std::ptr::null(),
+                );
+            }
+        }
+        for b in &self.bitstreams {
+            // SAFETY: a buffer and its memory, made from this device for this session, not in
+            // use (the device is idle), each destroyed once.
+            unsafe {
+                d.destroy_buffer(b.mapped.buffer, None);
+                d.free_memory(b.memory, None);
+            }
+        }
+        for owned in self.owned.iter().rev() {
+            // SAFETY: each handle was created from this device, is destroyed once, after
+            // everything created from it (views before images, parameters before sessions,
+            // sessions before their memory, as the list is reversed), and with no allocator, as
+            // it was created.
+            unsafe { owned.destroy(d, video) };
+        }
+        // SAFETY: every object created from the device was destroyed above
+        // (VUID-vkDestroyDevice-device-05137), and its queues are idle.
+        unsafe { d.destroy_device(None) };
+    }
+}

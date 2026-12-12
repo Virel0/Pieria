@@ -188,3 +188,44 @@ fn refuses_rpus_without_processing() {
         assert!(runs > 0, "no device decodes H.265");
     });
 }
+
+/// Run as [`turns_profile_5_into_hdr10_as_the_cpu_reference_does`]. On every such device, each
+/// picture through Dolby Vision profile 5's pass and the picture shader while later pictures
+/// decode must be the one made with everything one after another, byte for byte, in the same
+/// order, from the RPUs of the same tags.
+#[test]
+#[ignore = "needs a GPU whose Vulkan driver decodes H.265 and runs compute shaders"]
+fn reshapes_beside_decoding_as_one_after_another() {
+    use super::super::overlap::hooks::hooked;
+    crate::vulkan::on_gpu_thread(|| {
+        let gpu = crate::vulkan::shared_gpu();
+        let (mut runs, mut beside) = (0, 0);
+        for index in 0..gpu.0.devices.len() {
+            let (serial, counts) = hooked(true, false, || decode(gpu, index, Reshape::Processed));
+            let (serial, serial_tags) = match serial {
+                Ok(got) => got,
+                Err(DecodeError::Unsupported(_)) => continue,
+                Err(e) => panic!("device {index}: {e}"),
+            };
+            assert_eq!(counts.tails, 0, "device {index}");
+            let (overlapped, counts) =
+                hooked(false, false, || decode(gpu, index, Reshape::Processed));
+            let (overlapped, tags) = overlapped.unwrap();
+            runs += 1;
+            assert_eq!(overlapped.len(), serial.len(), "device {index}");
+            for (i, (a, b)) in serial.iter().zip(&overlapped).enumerate() {
+                assert!(a == b, "device {index}: picture {i} differs");
+            }
+            assert_eq!(tags, serial_tags, "device {index}");
+            let shown = serial.len() as u64;
+            assert!(counts.tails == 0 || counts.tails == shown, "{counts:?}");
+            beside += usize::from(counts.tails > 0);
+            eprintln!(
+                "device {index}: {shown} pictures the same, {} beside decoding",
+                counts.tails
+            );
+        }
+        assert!(runs > 0, "no device decodes H.265 and runs the shader");
+        assert!(beside > 0, "no device processes on a queue of its own");
+    });
+}

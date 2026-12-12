@@ -78,7 +78,12 @@ pub(super) fn check(result: vk::Result, call: &'static str) -> Result<(), Decode
 impl Session {
     /// Waits until the timeline semaphore reaches `value`.
     pub(super) fn wait_for(&self, value: u64) -> Result<(), DecodeError> {
-        let semaphores = [self.timeline];
+        self.wait_on(self.timeline, value)
+    }
+
+    /// Waits until `semaphore`, one of the session's timelines, reaches `value`.
+    pub(super) fn wait_on(&self, semaphore: vk::Semaphore, value: u64) -> Result<(), DecodeError> {
+        let semaphores = [semaphore];
         let values = [value];
         let info = vk::SemaphoreWaitInfo::default()
             .semaphores(&semaphores)
@@ -247,6 +252,12 @@ impl Session {
     pub(super) fn create_commands(&mut self) -> Result<(), DecodeError> {
         self.decode_commands = self.command_buffers(self.queues.decode_family)?;
         self.copy_commands = self.command_buffers(self.queues.copy_family)?;
+        self.timeline = self.new_timeline()?;
+        Ok(())
+    }
+
+    /// A timeline semaphore at 0, owned by the session.
+    pub(super) fn new_timeline(&mut self) -> Result<vk::Semaphore, DecodeError> {
         let mut kind = vk::SemaphoreTypeCreateInfo::default()
             .semaphore_type(vk::SemaphoreType::TIMELINE)
             .initial_value(0);
@@ -256,12 +267,11 @@ impl Session {
         let timeline = unsafe { self.device.create_semaphore(&info, None) }
             .map_err(|e| DecodeError::Vulkan("vkCreateSemaphore", e.as_raw()))?;
         self.own(Owned::Semaphore(timeline));
-        self.timeline = timeline;
-        Ok(())
+        Ok(timeline)
     }
 
     /// A command pool on `family` and [`COMMANDS`] command buffers from it.
-    fn command_buffers(&mut self, family: u32) -> Result<Vec<Commands>, DecodeError> {
+    pub(super) fn command_buffers(&mut self, family: u32) -> Result<Vec<Commands>, DecodeError> {
         let info = vk::CommandPoolCreateInfo::default()
             .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER)
             .queue_family_index(family);
