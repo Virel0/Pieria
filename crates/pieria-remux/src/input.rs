@@ -421,7 +421,7 @@ fn mp4_track(movie: &Movie, id: u64) -> Result<&Track, Error> {
 /// How far a track's media times move to land on the movie's timeline, in the track's ticks:
 /// past the leading empty edits, counted from the first edit's media time, as Apple's
 /// QuickTime File Format describes the edit list.
-fn edit_shift(movie: &Movie, track: &Track) -> i64 {
+pub(crate) fn edit_shift(movie: &Movie, track: &Track) -> i64 {
     let empty: u64 = track
         .edits
         .iter()

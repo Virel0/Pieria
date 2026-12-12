@@ -384,3 +384,14 @@ for segment in hls/seg*.ts; do
 done
 mv hls/ffmpeg.m3u8 audio-latm-mkv.m3u8
 rm -r hls
+
+# For copies into Matroska: the HDR10 test file of pieria-mkv in MP4, where ffmpeg writes its
+# colour as `colr`, its mastering display as `mdcv`, its light levels as `clli` and its rotation
+# as the track header's matrix; and the H.264 file with its audio twice, in German and French, the
+# French track the default, a second of it.
+# shellcheck disable=SC2086
+ffmpeg $quiet -i ../../../pieria-mkv/tests/files/hevc-mastering.mkv -c copy -tag:v hvc1 hevc-hdr.mp4
+# shellcheck disable=SC2086
+ffmpeg $quiet -i h264-bframes.mp4 -t 1 -map 0:v -map 0:a -map 0:a -c copy \
+  -metadata:s:a:0 language=deu -metadata:s:a:1 language=fra \
+  -disposition:a:0 0 -disposition:a:1 default h264-languages.mp4
