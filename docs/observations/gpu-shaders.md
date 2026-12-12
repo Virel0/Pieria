@@ -207,3 +207,56 @@ the 1080p clip and 2.5 and 2.7 s for the 4K ones, so the 4K to 1080p job is abou
 decoding and 1.5 s of shader. The intermediate buffer is GPU memory: 16.6 MB for 1080p PQ to
 720p and 32 MiB at most; whether the driver counts it in the peaks above wasn't checked.
 
+
+## Decoding beside processing (2026-12-11)
+
+The decoders now process each picture on the compute queue under a second timeline semaphore,
+after its copy out of the decoded picture, so the next pictures decode meanwhile
+(docs/decisions/gpu-shaders.md). Measured on the ANV GPU's machine as the whole jobs above, on
+new clips made the same way (`testsrc2`, HEVC Main 10 by x265's `fast` preset: 1080p PQ, 480
+pictures; 4K PQ and 4K SDR, 240 pictures; PQ with a mastering display of 1,000 to
+0.005 cd/m2 and `MaxCLL` 1,000), and a 4K Dolby Vision profile 5 stream of 60 pictures: a Main
+10 base layer with an RPU after each access unit (luma in two polynomial pieces, chroma by
+regression). Pieria before is the code before this change, after is with it; ffmpeg 9.1 as
+before, decoding on the processor with `zscale` and `tonemap` (hable) or `libplacebo`
+(BT.2390), and for profile 5 `libplacebo` with `apply_dolbyvision`, decoding through Vulkan
+Video (or on the processor, in brackets). Output to `/dev/null`, median of three runs after a
+run to warm the driver's shader cache, wall / processor time in seconds / peak memory in MiB:
+
+| Job | Pieria before | Pieria after | ffmpeg `zscale` | ffmpeg `libplacebo` |
+|---|---|---|---|---|
+| 1080p PQ to 720p SDR | 4.73 / 0.76 / 19.7 | 4.20 / 0.88 / 19.9 | 8.13 / 28.57 / 198.9 | 10.20 / 11.35 / 237.4 |
+| 4K PQ to 1080p SDR | 6.91 / 0.93 / 19.9 | 5.85 / 0.82 / 20.0 | 10.66 / 39.76 / 538.1 | 14.44 / 18.24 / 528.2 |
+| 1080p PQ to SDR | 6.20 / 0.76 / 19.9 | 5.75 / 0.97 / 19.7 | 14.03 / 50.49 / 238.1 | 16.21 / 12.98 / 237.3 |
+| 4K to 1080p | 3.73 / 0.94 / 19.7 | 3.08 / 0.93 / 20.1 | 5.00 / 18.35 / 451.9 | 11.18 / 19.48 / 527.7 |
+| 4K, no processing | 2.33 / 0.74 / 18.7 | 2.33 / 0.74 / 18.6 | | |
+| 4K profile 5 to HDR10 | 5.42 / 0.39 / 21.4 | 5.13 / 0.34 / 21.9 | | 4.56 / 1.79 / 255.9 (4.92 / 5.13 / 543.0) |
+
+So the four jobs of the table above took 7 to 17 % less wall time, decoding alone took the same,
+and profile 5 at 4K went from 11.1 to 11.7 pictures a second, still below ffmpeg's 13.2.
+
+The jobs don't reach the longer of decoding and processing alone. Decoding the 4K SDR clip
+alone took 2.33 s, and with processing 3.08 s: each picture's copy out of its slot stays in line
+with the decodes (a decode may reference or overwrite the slot, and the copy changes the slot's
+layout), and the next copy waits for the last picture's shader, as the pipeline has one set of
+input planes. Where the shader takes longer than decoding (4K PQ to 1080p, profile 5), the job
+is the shader's time plus those copies.
+
+On the NVIDIA GPU, the same clips and jobs, Pieria alone (release builds, median of three runs
+after one to warm up), wall seconds:
+
+| Job | Before | After |
+|---|---|---|
+| 1080p PQ to 720p SDR | 0.49 | 0.40 |
+| 4K PQ to 1080p SDR | 0.74 | 0.63 |
+| 1080p PQ to SDR | 0.61 | 0.47 |
+| 4K to 1080p | 0.70 | 0.61 |
+| 4K, no processing | 0.99 | 0.99 |
+| 4K profile 5 to HDR10 | 0.45 | 0.37 |
+
+Processor time stayed between 0.17 and 0.26 s and peak memory the same (about 197 MiB at 1080p,
+341 MiB at 4K) before and after. The shader's own time grew a little with decoding beside it
+(4K PQ to 1080p: 0.107 to 0.114 s for 240 pictures).
+
+Vulkan's validation layers, synchronization validation included, aren't installed on either
+machine, so the decoders with processing on two timelines haven't been run under them.

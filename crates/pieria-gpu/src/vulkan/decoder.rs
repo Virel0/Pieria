@@ -10,6 +10,7 @@ mod h264;
 mod h265;
 mod objects;
 mod opening;
+mod overlap;
 mod parameter_sets;
 mod probe;
 mod process;
@@ -115,6 +116,8 @@ struct Bitstream {
 struct Pending {
     readback: usize,
     done_at: u64,
+    /// Where its processing runs on the second timeline ([`overlap`]), the count it's done at.
+    tail_at: Option<u64>,
     order: i32,
     /// The picture's width and height, after cropping (and processing).
     size: [u32; 2],
@@ -170,6 +173,8 @@ pub(crate) struct Session {
     unchecked: VecDeque<(u64, usize)>,
     /// The picture shader pictures go through on their way out, if any.
     processing: Option<process::Processing>,
+    /// The second timeline, where processing runs while later pictures decode, if it does.
+    tail: Option<overlap::Tail>,
 }
 
 /// A decoder: a stream's front end, and the session its first picture opened.
@@ -428,10 +433,12 @@ impl Session {
                 let tiling = Tiling::for_vendor(vendor);
                 process::Processing::new(p, vulkan.limits, max_range, tiling)
             }),
+            tail: None,
         };
         session.create_session(&candidate.std_header)?;
         session.create_pictures()?;
         session.create_commands()?;
+        session.create_tail()?;
         if let Some((bits, period)) = timing {
             session.create_timestamps(bits, period)?;
         }
@@ -448,53 +455,6 @@ impl Session {
         // SAFETY: a valid device; waiting has no other rule. Its failure leaves nothing running
         // either.
         let _ = unsafe { self.device.device_wait_idle() };
-    }
-}
-
-impl Drop for Session {
-    fn drop(&mut self) {
-        let d = &self.device;
-        // Unbounded, as destroying anything below needs the device idle and Vulkan has no wait
-        // for idle with a time limit; the instance must outlive every device made from it, so
-        // leaving the objects instead would not help.
-        // SAFETY: waiting for the device to go idle has no valid-usage rule beyond a valid
-        // device, and makes every submission finish, so nothing destroyed below is in use. A
-        // failure (a lost device) leaves nothing running either.
-        let _ = unsafe { d.device_wait_idle() };
-        let video = self.video.fp();
-        if let Some(processing) = self.processing.as_mut() {
-            // SAFETY: the session's device, idle, so nothing submitted is pending.
-            unsafe { processing.destroy(d) };
-        }
-        if self.parameters.handle != vk::VideoSessionParametersKHR::null() {
-            // SAFETY: parameters of this device and session, not in use (the device is idle),
-            // destroyed once and before the session (in `owned`). No allocator.
-            unsafe {
-                (video.destroy_video_session_parameters_khr)(
-                    d.handle(),
-                    self.parameters.handle,
-                    std::ptr::null(),
-                );
-            }
-        }
-        for b in &self.bitstreams {
-            // SAFETY: a buffer and its memory, made from this device for this session, not in
-            // use (the device is idle), each destroyed once.
-            unsafe {
-                d.destroy_buffer(b.mapped.buffer, None);
-                d.free_memory(b.memory, None);
-            }
-        }
-        for owned in self.owned.iter().rev() {
-            // SAFETY: each handle was created from this device, is destroyed once, after
-            // everything created from it (views before images, parameters before sessions,
-            // sessions before their memory, as the list is reversed), and with no allocator, as
-            // it was created.
-            unsafe { owned.destroy(d, video) };
-        }
-        // SAFETY: every object created from the device was destroyed above
-        // (VUID-vkDestroyDevice-device-05137), and its queues are idle.
-        unsafe { d.destroy_device(None) };
     }
 }
 

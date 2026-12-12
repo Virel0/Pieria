@@ -1,7 +1,9 @@
 //! Decoded pictures through the picture shader on their way out, so they never leave the GPU
 //! between decoding and processing: each picture is copied from its slot into the pipeline's
-//! input planes, the shader runs, and its output planes are copied into a readback buffer, all in
-//! the one submission on the copy queue, which computes where a session processes pictures.
+//! input planes, the shader runs, and its output planes are copied into a readback buffer, on the
+//! copy queue, which computes where a session processes pictures: all in one submission, or, where
+//! that queue isn't the decode queue, in two, so later pictures decode while the shader runs
+//! ([`super::overlap`]).
 
 use std::time::Duration;
 
@@ -21,8 +23,8 @@ use crate::vulkan::{MAX_QUEUE_FAMILIES, two_calls};
 /// goes to, its timestamps, and the layout put out.
 #[derive(Clone, Copy)]
 pub(super) struct Processed {
-    source: Source,
-    target: vk::Buffer,
+    pub(super) source: Source,
+    pub(super) target: vk::Buffer,
     pub(super) timestamps: Option<Timestamps>,
     pub(super) output: Layout,
     /// The parameter buffer of Dolby Vision profile 5's pass for this picture, if it has one.
@@ -168,7 +170,7 @@ impl Session {
         if same_pipeline && same_overlay {
             return Ok(());
         }
-        self.wait_for(self.submitted)?;
+        self.wait_all()?;
         let device = self.device.clone();
         let Some(processing) = self.processing.as_mut() else {
             return Ok(());
@@ -314,7 +316,7 @@ impl Session {
             return Ok(None);
         };
         if overlay.needs_room(&packed) {
-            self.wait_for(self.submitted)?;
+            self.wait_all()?;
         }
         let (device, memory) = (&self.device, &self.memory);
         let overlay = self

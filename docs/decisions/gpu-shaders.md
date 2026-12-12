@@ -166,6 +166,22 @@ added to Pieria's build: no shader compiler, no build script, no new crate.
   that can fail is made before a picture's command buffer is begun.
   Encoders take NV12 from the host for now, so the processed picture is read back once, as an
   unprocessed one was.
+- **Decoding beside processing:** where the session's copy queue is of another family than its
+  decode queue, so a queue of its own, each picture put out goes in two submissions on the copy
+  queue. The copy from its slot into the pipeline's input planes stays on the session's timeline
+  semaphore, which every decode, copy out and concealed frame waits on in turn, so it reads the
+  samples it would read with everything in one line, and no decode overwrites a slot or changes
+  its layout while it's read. The rest (the bitmaps' upload, Dolby Vision profile 5's pass, the
+  shader and the copy into the readback buffer) goes on a second timeline semaphore, after its
+  copy in and the rest before it, so the next pictures decode on the decode queue meanwhile. The
+  next copy in waits for the last rest too, as it overwrites the input planes the shader reads,
+  and nothing else does (decodes and the fills of frames inferred for a gap touch only the
+  decoded pictures): one picture is processed while the next ones decode, and the readback buffers bound the
+  pictures in flight as before. Pictures are handed on in the order they were put out, once both
+  timelines reach them. The decoded pictures are shared by both families concurrently, as they
+  were, and everything the rest uses lives on the copy queue alone, so nothing changes queue
+  family. A device whose decode and compute share their one queue, and decoding without
+  processing, keep every submission in one line.
 - **What the stream says, for the command line:** `pieria gpu-decode` reads the stream's
   transfer, matrix, range and chroma siting from its sequence parameter sets (VUI) or AV1
   sequence header, and its light from SEI messages (mastering display colour volume, payload
@@ -215,5 +231,15 @@ image, while the tone curve, the per-tap weight arrays and the workgroup's shape
 little. Two passes cut the taps, gathers cut the reads in the first pass, and the second pass,
 which was then waiting on its reads of the intermediate, became twice as fast there with
 workgroups shaped along rows. The numbers are in docs/observations/gpu-shaders.md.
+
+Decoding and processing took turns while every submission waited for the one before, so a job
+took the sum of both, though the GPUs measured decode on hardware of its own beside their
+shaders. Splitting each picture's processing at its copy in keeps everything that reads or
+changes the decoded pictures in the order the stream's steps give, so the pictures put out stay
+the same byte for byte, and takes 7 to 17 % off the whole jobs measured on the low-power GPU.
+Holding a slot until its picture's shader is done, instead of copying it out first, would make
+every later decode that references the slot wait for the shader too. A second set of input
+planes was left out: the next copy in runs on the same queue as the last shader, so it could
+gain only where a driver runs one queue's submissions side by side, which wasn't measured.
 
 Date: 2026-12-11
