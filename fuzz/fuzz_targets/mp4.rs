@@ -3,7 +3,8 @@
 //! samples come numbered in order, key frames come in increasing sample order, each within its
 //! track's samples, and each fragment sample belongs to a track the movie has, numbered on from
 //! that track's last. Reading every sample's data gives each the size its tables or fragment
-//! say, from the tracks asked for.
+//! say, from the tracks asked for. Each track's display matrix reads, one for each track with
+//! the movie's IDs, and a rotation is a quarter turn or two.
 
 #![no_main]
 
@@ -11,13 +12,22 @@ use libfuzzer_sys::fuzz_target;
 use pieria_core::Limits;
 use std::ops::ControlFlow;
 
-use pieria_mp4::{each_sample, fragments, keyframes, read, samples};
+use pieria_mp4::{each_sample, fragments, keyframes, matrices, read, samples};
 
 fuzz_target!(|data: &[u8]| {
     let Ok(movie) = read(data, &Limits::default()) else {
         return;
     };
     assert!(movie.timescale != 0);
+    let found = matrices(data, &Limits::default()).expect("a movie that reads has its matrices");
+    let ids: Vec<u32> = movie.tracks.iter().map(|t| t.id).collect();
+    assert_eq!(found.iter().map(|m| m.track).collect::<Vec<_>>(), ids);
+    assert!(
+        found
+            .iter()
+            .filter_map(|m| m.rotation())
+            .all(|r| [0, 90, 180, -90].contains(&r))
+    );
     for track in &movie.tracks {
         assert!(track.timescale != 0);
         if let Ok(walk) = samples(&track.sample_tables) {

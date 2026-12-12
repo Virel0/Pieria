@@ -7,7 +7,8 @@
 //! descriptions, with each codec's configuration atoms (such as `avcC`, `hvcC`, `dvcC` or
 //! `dOps`) kept as they are, and their sample tables. [`samples`] walks those tables to each
 //! sample's times and place in the file, and [`keyframes`] keeps the ones playback can start
-//! from. [`each_sample`] reads the samples' data, for jobs that copy it. [`Movie::gapless`] is
+//! from. [`matrices`] gives each track's display matrix, which turns a picture to be shown.
+//! [`each_sample`] reads the samples' data, for jobs that copy it. [`Movie::gapless`] is
 //! Apple's note of an encoder's priming and padding, as observed in its files
 //! (`docs/observations/m4a-gapless.md`).
 //!
@@ -23,6 +24,7 @@ mod fragments;
 mod gapless;
 mod keyframes;
 mod language;
+mod matrix;
 mod movie;
 mod reading;
 mod samples;
@@ -34,6 +36,7 @@ pub use entry::{Entry, EntryKind, ExtraAtom};
 pub use fragments::{FragmentDefaults, FragmentSample, Fragments, fragments};
 pub use gapless::Gapless;
 pub use keyframes::{Keyframe, keyframes};
+pub use matrix::{Matrix, matrices};
 pub use movie::Movie;
 use pieria_core::{Error, Limits, Source};
 pub use reading::{TrackSample, each_sample};
