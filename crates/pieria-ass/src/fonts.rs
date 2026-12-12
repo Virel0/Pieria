@@ -166,6 +166,14 @@ impl Face {
         .flatten()
     }
 
+    /// Whether it has a glyph for `c`: a character map entry naming glyph 0, the missing
+    /// glyph, doesn't count.
+    pub(crate) fn maps(&self, c: char) -> bool {
+        guard(|| self.font.charmap().map_unicode(c))
+            .flatten()
+            .is_some_and(|g| g.to_u32() != 0)
+    }
+
     /// Pixels per em for a font size of `size` pixels: the size is the height of the face's
     /// line, ascent plus descent.
     pub(crate) fn ppem(&self, size: f32) -> f32 {
@@ -330,10 +338,7 @@ impl Fonts {
 
     /// Whether face `i` has a glyph for `c`.
     pub(crate) fn has(&self, i: usize, c: char) -> bool {
-        self.faces
-            .get(i)
-            .and_then(|f| guard(|| f.font.charmap().map_unicode(c)).flatten())
-            .is_some_and(|g| g.to_u32() != 0)
+        self.faces.get(i).is_some_and(|f| f.maps(c))
     }
 
     /// Of the faces `among`, the one nearest `weight` and `italic`: a slant that differs counts

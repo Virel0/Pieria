@@ -136,9 +136,7 @@ impl Folders {
         let mut loaded = Vec::new();
         for entry in maps.into_iter().take(TRIED_PER_CHARACTER) {
             if let Some(face) = self.load(entry) {
-                let has = guard(|| face.font.charmap().map_unicode(c))
-                    .flatten()
-                    .is_some();
+                let has = face.maps(c);
                 loaded.push(face);
                 if has {
                     break;
