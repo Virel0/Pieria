@@ -4,13 +4,17 @@
 //!
 //! The streams are the ones at the places `--streams` gives in the probe's report, or by
 //! default every video, audio and subtitle stream. Chapters, tags and attached files come
-//! along. OUT is written under a temporary name (OUT with `.part` added) and renamed once
-//! whole, so a reader never sees half a file and FILE is never written over while it's read;
-//! a copy that fails removes its temporary file. Prints one line of JSON: the streams copied,
-//! the chapters and attached files carried, and the output's size in bytes.
+//! along. OUT is written under a temporary name of this run's own (OUT with `.{process ID}.part`
+//! added), made only if no file has that name, and renamed once whole, so a reader never sees
+//! half a file and two copies to one OUT don't write into each other's; a copy that fails
+//! removes the temporary file it made, and nothing else. An OUT that exists is replaced, as the
+//! other commands replace theirs, unless it's FILE itself, which is refused (status 2). Prints
+//! one line of JSON: the streams copied, the chapters and attached files carried, and the
+//! output's size in bytes.
 
-use std::ffi::{OsStr, OsString};
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::fs::OpenOptions;
+use std::path::{Path, PathBuf};
 
 use pieria_core::Limits;
 use pieria_mkv::WriteError;
@@ -78,6 +82,9 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
 pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
     let o = options(args).ok_or(Failure::new(2, USAGE.trim_end()))?;
     let source = open(&o.file)?;
+    if same_file(&source, Path::new(&o.file), &o.out) {
+        return Err(Failure::new(2, "OUT is FILE itself"));
+    }
     let limits = Limits::default();
     let report = pieria_probe::probe(&source, &limits).map_err(failure)?;
     let streams = match &o.streams {
@@ -108,11 +115,14 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
         }
     };
     let part = part(&o.out);
-    let written = std::fs::File::create(&part)
-        .map_err(|e| write_failure(&e))
-        .and_then(|out| {
-            to_matroska(&source, &file, &report, &streams, out, &limits).map_err(write_error)
-        })
+    // Made new, so a file of that name that's already there is never written over or removed.
+    let out = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&part)
+        .map_err(|e| write_failure(&e))?;
+    let written = to_matroska(&source, &file, &report, &streams, out, &limits)
+        .map_err(write_error)
         .and_then(|out| {
             drop(out);
             std::fs::rename(&part, &o.out).map_err(|e| write_failure(&e))
@@ -142,11 +152,32 @@ fn default_streams(report: &Report) -> Vec<usize> {
         .collect()
 }
 
-/// Where the output is written until it's whole.
-fn part(out: &std::path::Path) -> PathBuf {
+/// Where this run writes the output until it's whole: a name of its own beside OUT.
+fn part(out: &Path) -> PathBuf {
     let mut name = out.as_os_str().to_owned();
-    name.push(OsStr::new(".part"));
+    name.push(format!(".{}.part", std::process::id()));
     PathBuf::from(name)
+}
+
+/// Whether `out` names the file `source` is open on, by any path: the same device and inode.
+/// An `out` that doesn't exist isn't it.
+#[cfg(unix)]
+fn same_file(source: &std::fs::File, _: &Path, out: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (source.metadata(), std::fs::metadata(out)) {
+        (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
+        _ => false,
+    }
+}
+
+/// Whether `out` names the file at `path`, both made absolute with links followed: where there
+/// are no inodes to compare.
+#[cfg(not(unix))]
+fn same_file(_: &std::fs::File, path: &Path, out: &Path) -> bool {
+    match (std::fs::canonicalize(path), std::fs::canonicalize(out)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
 }
 
 fn write_error(e: WriteError) -> Failure {

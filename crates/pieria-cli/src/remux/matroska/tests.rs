@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use super::*;
 use crate::testing::crates;
 
@@ -93,27 +95,88 @@ fn every_video_audio_and_subtitle_stream_by_default() {
     assert_eq!(default_streams(&report), [0]);
 }
 
+/// Runs a copy of `streams` of `file` to `target`; its status if it fails.
+fn copy_to(file: &Path, target: &Path, streams: &str) -> Result<(), u8> {
+    let given: Vec<OsString> = [
+        file.as_os_str(),
+        target.as_os_str(),
+        "--format".as_ref(),
+        "mkv".as_ref(),
+        "--streams".as_ref(),
+        streams.as_ref(),
+    ]
+    .iter()
+    .map(|s| s.to_os_string())
+    .collect();
+    run(&given).map_err(|f| f.code)
+}
+
+/// The files in `target`'s folder whose names start with its name.
+fn beside(target: &Path) -> Vec<String> {
+    let name = target.file_name().unwrap().to_string_lossy().into_owned();
+    let mut found: Vec<String> = std::fs::read_dir(target.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(&name))
+        .collect();
+    found.sort();
+    found
+}
+
 #[test]
 fn a_copy_that_fails_leaves_nothing_behind() {
-    let run_on = |file: &std::path::Path, streams: &str, target: &std::path::Path| {
-        let given: Vec<OsString> = [
-            file.as_os_str(),
-            target.as_os_str(),
-            "--format".as_ref(),
-            "mkv".as_ref(),
-            "--streams".as_ref(),
-            streams.as_ref(),
-        ]
-        .iter()
-        .map(|s| s.to_os_string())
-        .collect();
-        run(&given).map_err(|f| f.code)
-    };
     let target = out("refused.mkv");
-    // QuickTime text subtitles, which Matroska takes only converted: status 4.
+    // QuickTime text subtitles, which Matroska takes only converted: refused (status 4) once the
+    // temporary file has been made.
     let text = crates().join("pieria-mp4/tests/files/h264-aac-text.mp4");
-    assert_eq!(run_on(&text, "2", &target), Err(4));
-    // A stream the file doesn't have: status 2.
-    assert_eq!(run_on(&text, "9", &target), Err(2));
-    assert!(!target.exists() && !part(&target).exists());
+    assert_eq!(copy_to(&text, &target, "2"), Err(4));
+    assert_eq!(beside(&target), Vec::<String>::new());
+    // A stream the file doesn't have: status 2, before anything is made.
+    assert_eq!(copy_to(&text, &target, "9"), Err(2));
+    assert_eq!(beside(&target), Vec::<String>::new());
+}
+
+#[test]
+fn files_this_run_didnt_make_are_left_alone() {
+    let text = crates().join("pieria-mp4/tests/files/h264-aac-text.mp4");
+    let target = out("others.mkv");
+    // Another run's temporary file, under the name a copy used to take.
+    let other = PathBuf::from(format!("{}.part", target.display()));
+    std::fs::write(&other, b"another copy's").unwrap();
+    assert_eq!(copy_to(&text, &target, "2"), Err(4));
+    assert_eq!(std::fs::read(&other).unwrap(), b"another copy's");
+    // A file already holding this run's own temporary name fails the copy, untouched.
+    let languages = crates().join("pieria-remux/tests/files/h264-languages.mp4");
+    std::fs::write(part(&target), b"not ours").unwrap();
+    assert_eq!(copy_to(&languages, &target, "0"), Err(1));
+    assert_eq!(std::fs::read(part(&target)).unwrap(), b"not ours");
+    assert!(!target.exists());
+    std::fs::remove_file(&other).unwrap();
+    std::fs::remove_file(part(&target)).unwrap();
+}
+
+#[test]
+fn refuses_to_write_over_its_source_and_replaces_any_other_out() {
+    let languages = crates().join("pieria-remux/tests/files/h264-languages.mp4");
+    let source = out("source.mp4");
+    std::fs::copy(&languages, &source).unwrap();
+    let before = std::fs::read(&source).unwrap();
+    // By its own path, and by another spelling of it.
+    let respelled = source
+        .parent()
+        .unwrap()
+        .join(".")
+        .join(source.file_name().unwrap());
+    for target in [&source, &respelled] {
+        assert_eq!(copy_to(&source, target, "0"), Err(2));
+        assert_eq!(std::fs::read(&source).unwrap(), before);
+    }
+    // An OUT that's another file is replaced, as the other commands replace theirs.
+    let target = out("replaced.mkv");
+    std::fs::write(&target, b"an older copy").unwrap();
+    copy_to(&source, &target, "0").unwrap();
+    let data = std::fs::read(&target).unwrap();
+    assert!(pieria_mkv::read(&data[..], &Limits::default()).is_ok());
+    std::fs::remove_file(&target).unwrap();
+    std::fs::remove_file(&source).unwrap();
 }
