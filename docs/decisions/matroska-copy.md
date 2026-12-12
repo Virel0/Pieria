@@ -5,8 +5,12 @@ matroska`). It's a form of `remux` rather than a command of its own, as `remux` 
 that copies frames from one container into another and `--format` already names the output;
 the form that writes HLS segments keeps its arguments, and refuses `mkv`. The streams are the
 ones at the places `--streams` gives in the probe's report, by default every video, audio and
-subtitle stream. OUT is written under OUT with `.part` added and renamed once whole, and
-removed if the copy fails, so FILE is never written over while it's read. The command prints
+subtitle stream. OUT is written under a temporary name of the run's own, OUT with
+`.{process ID}.{N}.part` added for the first N from 0 that no file has, made only if no file has
+it, renamed once whole, and removed if the copy fails: a file the run didn't make, such as one
+a killed run left, is never written over or removed. OUT naming FILE itself, by any path (the
+same device and inode), is refused with status 2; any other OUT is replaced, as the other
+commands replace their output. The command prints
 one line of JSON: `streams`, `chapters`, `attachments` and `bytes`. Exit statuses are the other
 commands': 4 for what Pieria can't carry, so the host runs ffmpeg instead.
 
