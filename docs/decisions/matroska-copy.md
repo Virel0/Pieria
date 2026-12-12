@@ -57,8 +57,8 @@ Why: Melete's compression job needs the streams it doesn't encode in a Matroska 
 nothing lost that a player uses, and a host must be able to tell from the status when to hand
 the file to ffmpeg. Timing in milliseconds and the codec delay as ffmpeg gives them keep a
 copy's packets equal to ffmpeg's, which is what the job used to make. Every
-packet of the 139 streams copied from the repository's MP4, M4A and MOV test files has the
-source's size and MD5 hash; ffprobe gives 134 of the 138 streams ffmpeg also copies the same
+packet of the 141 streams copied from the repository's MP4, M4A and MOV test files has the
+source's size and MD5 hash; ffprobe gives 136 of the 140 streams ffmpeg also copies the same
 times as ffmpeg's copy; the other 4 are the cases `docs/observations/mp4-to-matroska.md`
 explains. On 11 real MP4 files, every packet of Pieria's copy has ffmpeg's copy's time,
 duration, size and hash. Every packet of 103 Matroska test files and 5 real ones equals the

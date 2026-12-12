@@ -73,11 +73,11 @@ Dolby Vision profile 5: "Tag dvh1 incompatible with output codec id".
 
 ## Where Pieria's copy differs
 
-Of the repository's 132 MP4, M4A and MOV test files, Pieria copies 115 and refuses 17 (PCM,
-QuickTime text and DVD subtitles), and ffmpeg copies 114 of the 115. Every packet of the 139
-streams copied has the source's size and MD5 hash. Of the 138 streams both copy, ffprobe lists
-82 the same in both copies, packet for packet, and 52 with the same times, sizes and hashes but
-other durations or skip side data on some packets:
+Of the repository's 134 MP4, M4A and MOV test files, Pieria copies 116 and refuses 18 (PCM,
+QuickTime text and DVD subtitles, and an index whose samples overlap), and ffmpeg copies 115 of
+the 116. Every packet of the 141 streams copied has the source's size and MD5 hash. Of the 140
+streams both copy, ffprobe lists 83 the same in both copies, packet for packet, and 53 with the
+same times, sizes and hashes but other durations or skip side data on some packets:
 - the last packet of AC-3, E-AC-3, DTS and MP2 tracks that an edit list cuts: Pieria gives the
   time table's duration;
 - ALAC, for which Pieria writes a DefaultDuration;
