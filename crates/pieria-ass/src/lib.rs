@@ -47,7 +47,7 @@ use pieria_subs::Subtitles;
 use pieria_subs::styles::{self, Info, Style};
 
 pub use blend::blend;
-pub use fonts::{FontSources, system_folders};
+pub use fonts::{BUILT_IN_FONT_LICENCE, FontSources, system_folders};
 
 /// The most events drawn at one time: those that started first. A script from a file can make
 /// any number of events show at once, and each costs time to draw and to keep apart from the

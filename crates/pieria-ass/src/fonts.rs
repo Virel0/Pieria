@@ -35,6 +35,10 @@ pub(crate) const MAX_FACES: usize = 1000;
 /// Font License 1.1 (`fonts/OFL.txt` beside it).
 const NOTO_SANS: &[u8] = include_bytes!("../fonts/NotoSans-Regular.ttf");
 
+/// The built-in font's copyright notice and licence, the SIL Open Font License 1.1, as it ships
+/// beside the font; a program that builds `pieria-ass` in shows it to its users.
+pub const BUILT_IN_FONT_LICENCE: &str = include_str!("../fonts/OFL.txt");
+
 /// The most characters whose fallback face is remembered.
 const MAX_FOUND: usize = 1 << 16;
 
