@@ -323,3 +323,46 @@ fn one_file_takes_only_its_share_of_the_indexing() {
     assert!(read <= 17 << 20, "{read} bytes charged");
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_folder_past_the_entries_hides_no_later_folder() {
+    let (first, second) = (folder("roots-first"), folder("roots-second"));
+    for n in 0..200 {
+        fs::write(first.join(format!("{n:03}")), b"junk").unwrap();
+    }
+    fs::write(second.join("lato.ttf"), lato().remove(0)).unwrap();
+    let bounds = Bounds {
+        entries: 150,
+        ..Bounds::default()
+    };
+    let found = walk::files(&[first.clone(), second.clone()], &bounds);
+    let lato = fs::canonicalize(second.join("lato.ttf")).unwrap();
+    fs::remove_dir_all(&first).unwrap();
+    fs::remove_dir_all(&second).unwrap();
+    assert_eq!(found, [lato], "each folder searched has its own allowance");
+}
+
+#[test]
+fn the_index_counts_what_it_keeps_against_the_budget() {
+    let dir = folder("memory");
+    fs::write(dir.join("noto.ttf"), crate::fonts::NOTO_SANS).unwrap();
+    let mut folders = searched(&[&dir], Bounds::default());
+    assert_eq!(folders.indexed(), 1);
+    let kept = folders.kept();
+    let read = folders.searched().unwrap();
+    assert!(kept > 300, "{kept} bytes kept");
+    // Its tables are read, then what the entry keeps is charged on top.
+    let mut file = fs::File::open(dir.join("noto.ttf")).unwrap();
+    let directory = sfnt::directory(&mut file, 0).unwrap();
+    let tables: u64 = directory
+        .records
+        .iter()
+        .filter(|r| INDEX_TABLES.iter().any(|(t, _)| *t == r.tag))
+        .map(|r| u64::from(r.length))
+        .sum();
+    assert!(
+        read >= tables + kept,
+        "{read} read, {tables} of tables, {kept} kept"
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}

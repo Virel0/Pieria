@@ -1,5 +1,6 @@
 //! Finding the files in font folders, bounded and inside each folder: at most
-//! [`Bounds::entries`] directory entries are looked at and [`Bounds::files`] files kept, folders
+//! [`Bounds::entries`] directory entries are looked at under each folder searched (past them,
+//! that folder's walk ends and the next folder's starts) and [`Bounds::files`] files kept, folders
 //! are entered at most [`Bounds::depth`] deep, and links are never followed out of the folder.
 //! A link to a file is taken only where the file it names lies inside the folder searched; a
 //! link to a folder is never entered, so a link loop can't make the walk go round. Within each
@@ -14,7 +15,7 @@ use std::path::{Path, PathBuf};
 pub(crate) struct Bounds {
     /// How many folders deep the walk goes below each folder searched.
     pub(crate) depth: usize,
-    /// The most directory entries looked at, in all folders together.
+    /// The most directory entries looked at under each folder searched.
     pub(crate) entries: usize,
     /// The most files kept.
     pub(crate) files: usize,
@@ -36,13 +37,16 @@ impl Default for Bounds {
     /// Enough for a desktop system's fonts, several times over (a few hundred files and under
     /// a thousand faces, whose naming and character tables take under 20 MB, the largest file
     /// about 2 MB of them), and for its largest outline fonts (the faces of a CJK collection
-    /// take tens of megabytes).
+    /// take tens of megabytes). The files and faces kept are cut in name order, so they are
+    /// set high enough that a Linux system with every Noto family (some thousands of files,
+    /// where `noto` sorts before `noto-cjk`) is indexed whole: the reading budget, which the
+    /// index's own entries are charged against, is what bounds it.
     fn default() -> Self {
         Self {
             depth: 16,
             entries: 65_536,
-            files: 8_192,
-            faces: 4_096,
+            files: 16_384,
+            faces: 16_384,
             scan_bytes: 256 << 20,
             file_bytes: 16 << 20,
             face_bytes: 64 << 20,
@@ -52,20 +56,21 @@ impl Default for Bounds {
     }
 }
 
-/// The files under `roots`, in the order the roots are given, at most `bounds.files`.
+/// The files under `roots`, in the order the roots are given, at most `bounds.files`. Each
+/// root has its own allowance of entries, so one past it ends only its own walk.
 pub(crate) fn files(roots: &[PathBuf], bounds: &Bounds) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut seen = HashSet::new();
-    let mut entries = 0usize;
     for root in roots {
         // A folder that doesn't exist, or can't be read, has no fonts.
         let Ok(root) = fs::canonicalize(root) else {
             continue;
         };
+        let mut entries = 0usize;
         let mut folders = vec![(root.clone(), 0usize)];
         while let Some((folder, depth)) = folders.pop() {
             let Some(names) = listing(&folder, &mut entries, bounds.entries) else {
-                return found;
+                break;
             };
             let mut below = Vec::new();
             for entry in names {

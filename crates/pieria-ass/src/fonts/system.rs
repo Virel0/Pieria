@@ -171,6 +171,15 @@ impl Folders {
     }
 }
 
+impl Entry {
+    /// About how many bytes it holds: its path, names and ranges, and a little for itself.
+    fn size(&self) -> u64 {
+        let names: usize = self.names.iter().map(String::len).sum();
+        let held = self.path.as_os_str().len() + names + 8 * self.ranges.len();
+        held as u64 + 128
+    }
+}
+
 /// Whether `ranges`, in order, hold `code`.
 fn maps_code(ranges: &[(u32, u32)], code: u32) -> bool {
     let at = ranges.partition_point(|&(_, last)| last < code);
@@ -246,6 +255,8 @@ fn index_file(path: &Path, budget: &mut u64, faces: usize, entries: &mut Vec<Ent
             continue;
         };
         if let Some(entry) = describe(tables, path, offset) {
+            // What the index keeps comes out of the same budget as what it reads.
+            *budget = budget.saturating_sub(entry.size());
             entries.push(entry);
         }
     }
@@ -309,6 +320,11 @@ impl Folders {
     /// Whether the folders were searched, and how many bytes that read.
     pub(crate) fn searched(&self) -> Option<u64> {
         self.index.as_ref().map(|_| self.scanned)
+    }
+
+    /// The bytes the index keeps, as charged against its budget.
+    pub(crate) fn kept(&mut self) -> u64 {
+        self.index().iter().map(Entry::size).sum()
     }
 
     /// Each indexed face's file and names.
