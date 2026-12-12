@@ -79,8 +79,9 @@ countries; and other content encodings. The compression job also needs the HEVC 
 pipeline.
 
 Decided 2026-12-11, for copies of chosen streams: `copy_tracks` copies only the tracks named,
-in the order named, keeping their numbers and UIDs, every chapter and attachment, and the tags that still name
-something in the copy; `pieria remux FILE OUT --format mkv` runs it, and copies MP4 files too
+in the order named, keeping their numbers and UIDs, every chapter and attachment, and every tag
+but those that named only tracks left out; a tag naming a UID no track has stays, as in a whole
+copy. `pieria remux FILE OUT --format mkv` runs it, and copies MP4 files too
 (`docs/decisions/matroska-copy.md`).
 
 Why: The plan recorded the owner's choice (2026-12-10) of an own writer, since `pieria-mkv`
