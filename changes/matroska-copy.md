@@ -10,3 +10,11 @@
 - `pieria_mkv::copy_tracks` copies chosen tracks of a Matroska file.
 - `pieria_mp4::matrices` reads each track's display matrix, and `Matrix::rotation` the quarter
   turns it makes.
+- `pieria_mp4::Fragments::only` walks the fragments of chosen tracks alone, holding only their
+  samples.
+
+### Security
+
+- A copy from an MP4 or AVI file refuses an index whose frames hold more bytes than the file, or
+  outnumber its bytes, and the MP4 fragment walk refuses a fragment listing more samples than
+  the file has bytes, so a small crafted file can't make a huge copy or take gigabytes of memory.

@@ -148,7 +148,12 @@ fn prepare<'m, S: Source + ?Sized>(
     limits: &Limits,
 ) -> Result<(Vec<Track>, Vec<Copied<'m>>), Error> {
     let matrices = pieria_mp4::matrices(source, limits)?;
-    let fragment_times = fragment_times(source, movie, limits)?;
+    let ids: Vec<u32> = streams
+        .iter()
+        .filter_map(|&i| report.streams.get(i))
+        .filter_map(|s| u32::try_from(s.id).ok())
+        .collect();
+    let fragment_times = fragment_times(source, movie, &ids, limits)?;
     let mut tracks = Vec::with_capacity(streams.len());
     let mut copied = Vec::with_capacity(streams.len());
     for (number, &index) in (1u64..).zip(streams) {
@@ -317,6 +322,7 @@ fn first_bytes<S: Source + ?Sized>(
     let sample = match first {
         Some(Ok(s)) => Some(*s),
         Some(Err(_)) | None if movie.fragmented => pieria_mp4::fragments(source, movie, limits)
+            .only(&[track.id])
             .filter_map(Result::ok)
             .find(|f| f.track == track.id)
             .map(|f| f.sample),

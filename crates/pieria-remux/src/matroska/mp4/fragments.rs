@@ -1,14 +1,15 @@
 //! A fragmented MP4 file's fragments: what their samples last, and the samples themselves,
 //! merged across the tracks by decode time as the movie atom's are, whatever order the file
-//! holds them in. Each track walks the fragments on its own, one movie fragment held at a time,
-//! so the merge holds a fragment's samples for each track, never the file's.
+//! holds them in. Each track walks the fragments on its own, one movie fragment held at a time
+//! with that track's samples alone, so the merge holds a fragment's samples of each track, never
+//! the file's; the walk refuses a fragment listing more samples than the file has bytes.
 
 use std::io::{Seek, Write};
 use std::iter::Peekable;
 
 use pieria_core::{Buffered, Error, Limits, Source};
 use pieria_mkv::{WriteError, Writer};
-use pieria_mp4::{FragmentSample, Fragments, Movie, TimeRun};
+use pieria_mp4::{Fragments, Movie, TimeRun};
 
 use super::{Copied, with_data};
 use crate::budget::Budget;
@@ -22,10 +23,11 @@ pub(super) struct Fragmented {
     pub end: u64,
 }
 
-/// What each fragmented track's fragments hold, within `limits`.
+/// What the fragments of the tracks `ids` hold, within `limits`.
 pub(super) fn fragment_times<S: Source + ?Sized>(
     source: &S,
     movie: &Movie,
+    ids: &[u32],
     limits: &Limits,
 ) -> Result<Vec<Fragmented>, Error> {
     let mut out: Vec<Fragmented> = Vec::new();
@@ -33,7 +35,7 @@ pub(super) fn fragment_times<S: Source + ?Sized>(
         return Ok(out);
     }
     let mut runs = 0u64;
-    for f in pieria_mp4::fragments(source, movie, limits) {
+    for f in pieria_mp4::fragments(source, movie, limits).only(ids) {
         let f = f?;
         let at = match out.iter().position(|t| t.track == f.track) {
             Some(at) => at,
@@ -65,22 +67,6 @@ pub(super) fn fragment_times<S: Source + ?Sized>(
     Ok(out)
 }
 
-/// One track's samples in the fragments, in the order the file holds them.
-struct OfTrack<'a, S: Source + ?Sized> {
-    all: Fragments<'a, S>,
-    track: u32,
-}
-
-impl<S: Source + ?Sized> Iterator for OfTrack<'_, S> {
-    type Item = Result<FragmentSample, Error>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        self.all
-            .by_ref()
-            .find(|f| f.as_ref().map_or(true, |f| f.track == self.track))
-    }
-}
-
 /// The samples of the movie's fragments, each track's next taken in turn by the earliest decode
 /// time, the first track listed first among equals, each track reading through a window of its
 /// own.
@@ -95,14 +81,12 @@ pub(super) fn write_fragments<S: Source + ?Sized, W: Write + Seek>(
     if !movie.fragmented {
         return Ok(());
     }
-    let mut heads: Vec<Peekable<OfTrack<'_, S>>> = copied
+    let mut heads: Vec<Peekable<Fragments<'_, S>>> = copied
         .iter()
         .map(|c| {
-            OfTrack {
-                all: pieria_mp4::fragments(source, movie, limits),
-                track: c.id,
-            }
-            .peekable()
+            pieria_mp4::fragments(source, movie, limits)
+                .only(&[c.id])
+                .peekable()
         })
         .collect();
     let windows: Vec<Buffered<'_, S>> = copied.iter().map(|_| Buffered::new(source)).collect();
@@ -124,7 +108,7 @@ pub(super) fn write_fragments<S: Source + ?Sized, W: Write + Seek>(
 /// The track whose next fragment sample is decoded first, if any has one left.
 fn earliest<S: Source + ?Sized>(
     copied: &[Copied<'_>],
-    heads: &mut [Peekable<OfTrack<'_, S>>],
+    heads: &mut [Peekable<Fragments<'_, S>>],
 ) -> Result<Option<usize>, Error> {
     let mut next: Option<(usize, i128)> = None;
     for (i, (c, head)) in copied.iter().zip(heads.iter_mut()).enumerate() {
