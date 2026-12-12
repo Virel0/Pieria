@@ -98,3 +98,22 @@ fn chosen_tracks_are_listed_in_the_order_given() {
         Err(WriteError::Input(Error::Invalid { .. }))
     ));
 }
+
+#[test]
+fn a_tag_naming_a_track_the_file_doesnt_have_stays() {
+    let limits = Limits::default();
+    let data = bytes("tests/files/h264-aac-srt.mkv");
+    let mut mkv = read(&data[..], &limits).unwrap();
+    // A tag for a UID no track has, as a fuzzed file held: a whole copy keeps it as it is, and
+    // so does a copy of some tracks.
+    let mut dangling = mkv.tags[1].clone();
+    dangling.track_uids = vec![12_345];
+    mkv.tags.push(dangling.clone());
+    for numbers in [&[1, 2, 3][..], &[1]] {
+        let out = copy_tracks(&data[..], &mkv, numbers, Cursor::new(Vec::new()), &limits)
+            .unwrap()
+            .into_inner();
+        let copy = read(&out[..], &limits).unwrap();
+        assert!(copy.tags.contains(&dangling), "{numbers:?}");
+    }
+}

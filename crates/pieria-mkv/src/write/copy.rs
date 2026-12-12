@@ -28,10 +28,11 @@ pub fn copy<S: Source + ?Sized, W: Write + Seek>(
 }
 
 /// Copies as [`copy`] does, but only the tracks numbered in `numbers`, listed in that order,
-/// with their numbers and UIDs kept. Chapters and attachments are all kept; a tag that names
-/// tracks keeps the ones copied, and is left out if it names no other target and none of its
-/// tracks are copied. Only the tracks copied need to be ones the reader restores. A number the
-/// file doesn't have, or one named twice, is refused.
+/// with their numbers and UIDs kept. Chapters and attachments are all kept; a tag loses the
+/// tracks it names that are left out, and is left out itself if it named tracks, all of them
+/// left out, and no other target. A UID no track of the file has stays, as in a whole copy.
+/// Only the tracks copied need to be ones the reader restores. A number the file doesn't have,
+/// or one named twice, is refused.
 pub fn copy_tracks<S: Source + ?Sized, W: Write + Seek>(
     source: &S,
     mkv: &Matroska,
@@ -72,7 +73,7 @@ pub fn copy_tracks<S: Source + ?Sized, W: Write + Seek>(
             ..(*t).clone()
         })
         .collect();
-    let tags = kept_tags(&mkv.tags, &tracks);
+    let tags = kept_tags(&mkv.tags, &mkv.tracks, &tracks);
     let contents = Contents {
         timestamp_scale: mkv.info.timestamp_scale,
         title: mkv.title.as_deref(),
@@ -113,13 +114,22 @@ pub fn copy_tracks<S: Source + ?Sized, W: Write + Seek>(
     writer.finish()
 }
 
-/// The tags that still apply once only `tracks` are copied: each keeps the tracks it names that
-/// are copied, and one that named tracks, none of them copied, and nothing else is left out.
-fn kept_tags(tags: &[Tag], tracks: &[Track]) -> Vec<Tag> {
-    let copied = |uid: &u64| tracks.iter().any(|t| t.uid == Some(*uid));
+/// The tags that still apply once only `copied` of the file's `tracks` are copied: each loses the
+/// tracks it names that are left out, and one that named tracks, all of them left out, and
+/// nothing else is dropped. A UID no track of the file has is kept as it is, as a whole copy
+/// keeps it.
+fn kept_tags(tags: &[Tag], tracks: &[Track], copied: &[Track]) -> Vec<Tag> {
+    let left_out = |uid: &u64| {
+        tracks.iter().any(|t| t.uid == Some(*uid)) && !copied.iter().any(|t| t.uid == Some(*uid))
+    };
     tags.iter()
         .filter_map(|tag| {
-            let track_uids: Vec<u64> = tag.track_uids.iter().copied().filter(copied).collect();
+            let track_uids: Vec<u64> = tag
+                .track_uids
+                .iter()
+                .copied()
+                .filter(|u| !left_out(u))
+                .collect();
             let other_targets = !tag.edition_uids.is_empty()
                 || !tag.chapter_uids.is_empty()
                 || !tag.attachment_uids.is_empty();
