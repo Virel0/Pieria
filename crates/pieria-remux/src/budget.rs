@@ -5,7 +5,11 @@
 //! (`docs/decisions/matroska-copy.md`). A Matroska file stores each block once, so its blocks
 //! aren't counted.
 
+use std::ops::ControlFlow;
+
 use pieria_core::{Error, Source};
+
+use crate::{File, Packet};
 
 /// The bytes a copy may still take from its file's frames.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +37,23 @@ impl Budget {
             what: "frames that together hold more bytes than the file: an index that overlaps",
         })?;
         Ok(())
+    }
+}
+
+/// `each`, refusing an MP4 or AVI file once its frames hold more bytes than it does
+/// ([`Budget`]).
+pub(crate) fn counted_against<S: Source + ?Sized>(
+    source: &S,
+    file: &File<'_>,
+    mut each: impl FnMut(Packet) -> Result<ControlFlow<()>, Error>,
+) -> impl FnMut(Packet) -> Result<ControlFlow<()>, Error> {
+    let mut budget = Budget::of(source);
+    let indexed = !matches!(file, File::Matroska(_));
+    move |packet: Packet| {
+        if indexed {
+            budget.take(u64::try_from(packet.data.len()).unwrap_or(u64::MAX), 0)?;
+        }
+        each(packet)
     }
 }
 

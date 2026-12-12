@@ -8,7 +8,7 @@ use pieria_mkv::Matroska;
 use pieria_mp4::{Movie, Track};
 
 use crate::DecodeTimes;
-use crate::budget::Budget;
+use crate::budget::counted_against;
 use crate::sample_times::{Counted, counted_clock};
 
 pub(crate) mod avi;
@@ -222,23 +222,6 @@ pub fn each_packet<S: Source + ?Sized>(
         // AVI's audio is stored a frame or a set number of samples a chunk: its times count
         // samples already.
         File::Avi(a, index) => avi::each(source, a, index, wanted, start, limits, &mut each),
-    }
-}
-
-/// `each`, refusing an MP4 or AVI file once its frames hold more bytes than it does
-/// ([`Budget`]).
-fn counted_against<S: Source + ?Sized>(
-    source: &S,
-    file: &File<'_>,
-    mut each: impl FnMut(Packet) -> Result<ControlFlow<()>, Error>,
-) -> impl FnMut(Packet) -> Result<ControlFlow<()>, Error> {
-    let mut budget = Budget::of(source);
-    let indexed = !matches!(file, File::Matroska(_));
-    move |packet: Packet| {
-        if indexed {
-            budget.take(u64::try_from(packet.data.len()).unwrap_or(u64::MAX), 0)?;
-        }
-        each(packet)
     }
 }
 
