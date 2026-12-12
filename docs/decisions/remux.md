@@ -72,6 +72,13 @@ or missing:
   keyframe. ffmpeg's restart skips those frames (two or three of AAC at 44.1 kHz, measured),
   leaving a gap.
 
+Decided 2026-12-11: a copy from an MP4 or AVI file, whose index says where each frame is, is
+refused (status 5) once its frames together hold more bytes than the file, as only an index
+pointing frames at the same bytes makes them do, and copying those would write a small file's
+data many times over (`docs/decisions/matroska-copy.md`). A Matroska file stores each block
+once, so its frames aren't counted. An edit list moving times further than a 64-bit timestamp
+holds is refused too, rather than taken as no move.
+
 A segment made by Pieria and one made by ffmpeg don't share an init segment (time scales and a
 few header fields differ), so a host should make all of one session's segments with the same
 tool.

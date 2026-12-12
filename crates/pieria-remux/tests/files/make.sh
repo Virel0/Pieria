@@ -403,3 +403,7 @@ ffmpeg $quiet -i h264-bframes.mp4 -c copy \
   -movflags frag_keyframe+empty_moov+separate_moof+default_base_moof fragmented.mp4
 python3 -I tracks-apart.py fragmented.mp4 h264-tracks-apart.mp4
 rm fragmented.mp4
+
+# A hostile index: the AAC file's 119 samples made chunks of their own, all at the media data's
+# start and each as long as all of it, as overlap.py rewrites them.
+python3 -I overlap.py audio-aac.mp4 audio-overlapping.mp4

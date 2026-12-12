@@ -11,6 +11,7 @@ use pieria_mkv::{WriteError, Writer};
 use pieria_mp4::{FragmentSample, Fragments, Movie, TimeRun};
 
 use super::{Copied, with_data};
+use crate::budget::Budget;
 
 /// What a fragmented track's fragments hold, which its tables don't give.
 pub(super) struct Fragmented {
@@ -89,6 +90,7 @@ pub(super) fn write_fragments<S: Source + ?Sized, W: Write + Seek>(
     copied: &[Copied<'_>],
     writer: &mut Writer<W>,
     limits: &Limits,
+    budget: &mut Budget,
 ) -> Result<(), WriteError> {
     if !movie.fragmented {
         return Ok(());
@@ -113,7 +115,7 @@ pub(super) fn write_fragments<S: Source + ?Sized, W: Write + Seek>(
             continue;
         };
         if let Some(frame) = c.frame(&f.sample, u64::from(f.duration)) {
-            writer.frame(with_data(window, frame, &f.sample, limits)?)?;
+            writer.frame(with_data(window, frame, &f.sample, limits, budget)?)?;
         }
     }
     Ok(())

@@ -8,6 +8,7 @@ use pieria_mkv::Matroska;
 use pieria_mp4::{Movie, Track};
 
 use crate::DecodeTimes;
+use crate::budget::Budget;
 use crate::sample_times::{Counted, counted_clock};
 
 pub(crate) mod avi;
@@ -196,10 +197,11 @@ pub fn each_packet<S: Source + ?Sized>(
     tracks: &Tracks,
     start: Option<Start>,
     limits: &Limits,
-    mut each: impl FnMut(Packet) -> Result<ControlFlow<()>, Error>,
+    each: impl FnMut(Packet) -> Result<ControlFlow<()>, Error>,
 ) -> Result<(), Error> {
     let wanted = Wanted::from(tracks);
     let mut counted = counting(file, tracks)?;
+    let mut each = counted_against(source, file, each);
     match file {
         File::Matroska(mkv) => {
             let counted = counted.as_mut();
@@ -220,6 +222,23 @@ pub fn each_packet<S: Source + ?Sized>(
         // AVI's audio is stored a frame or a set number of samples a chunk: its times count
         // samples already.
         File::Avi(a, index) => avi::each(source, a, index, wanted, start, limits, &mut each),
+    }
+}
+
+/// `each`, refusing an MP4 or AVI file once its frames hold more bytes than it does
+/// ([`Budget`]).
+fn counted_against<S: Source + ?Sized>(
+    source: &S,
+    file: &File<'_>,
+    mut each: impl FnMut(Packet) -> Result<ControlFlow<()>, Error>,
+) -> impl FnMut(Packet) -> Result<ControlFlow<()>, Error> {
+    let mut budget = Budget::of(source);
+    let indexed = !matches!(file, File::Matroska(_));
+    move |packet: Packet| {
+        if indexed {
+            budget.take(u64::try_from(packet.data.len()).unwrap_or(u64::MAX), 0)?;
+        }
+        each(packet)
     }
 }
 
@@ -247,7 +266,7 @@ pub fn each_audio_packet<S: Source + ?Sized>(
     file: &File<'_>,
     audio: u64,
     limits: &Limits,
-    mut each: impl FnMut(Packet) -> Result<ControlFlow<()>, Error>,
+    each: impl FnMut(Packet) -> Result<ControlFlow<()>, Error>,
 ) -> Result<(), Error> {
     let wanted = Wanted {
         video: None,
@@ -255,6 +274,7 @@ pub fn each_audio_packet<S: Source + ?Sized>(
         reorder_frames: 0,
         frame_rate: (1, 1),
     };
+    let mut each = counted_against(source, file, each);
     match file {
         File::Matroska(mkv) => matroska(source, mkv, wanted, None, limits, None, &mut each),
         File::Mp4(movie) => mp4(source, movie, wanted, None, limits, None, &mut each),

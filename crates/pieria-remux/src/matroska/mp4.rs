@@ -21,6 +21,7 @@ use pieria_mp4::{Movie, Sample, Samples};
 use pieria_probe::{Codec, Details, Report};
 
 use super::describe::{self, commonest, describe, ns_rounded};
+use crate::budget::Budget;
 use fragments::{fragment_times, write_fragments};
 use timing::{Timing, length, timing};
 
@@ -132,8 +133,9 @@ pub(super) fn copy<S: Source + ?Sized, W: Write + Seek>(
     let chapters = chapters(report);
     let contents = contents(&tracks, &chapters);
     let mut writer = Writer::new(out, &contents, limits)?;
-    write_tables(source, &mut copied, &mut writer, limits)?;
-    write_fragments(source, movie, &copied, &mut writer, limits)?;
+    let mut budget = Budget::of(source);
+    write_tables(source, &mut copied, &mut writer, limits, &mut budget)?;
+    write_fragments(source, movie, &copied, &mut writer, limits, &mut budget)?;
     writer.finish()
 }
 
@@ -246,6 +248,7 @@ fn write_tables<S: Source + ?Sized, W: Write + Seek>(
     copied: &mut [Copied<'_>],
     writer: &mut Writer<W>,
     limits: &Limits,
+    budget: &mut Budget,
 ) -> Result<(), WriteError> {
     let windows: Vec<Buffered<'_, S>> = copied.iter().map(|_| Buffered::new(source)).collect();
     while let Some(i) = earliest(copied)? {
@@ -264,7 +267,7 @@ fn write_tables<S: Source + ?Sized, W: Write + Seek>(
             return Ok(());
         };
         if let Some(frame) = c.frame(&sample, next.saturating_sub(sample.decode_time)) {
-            writer.frame(with_data(window, frame, &sample, limits)?)?;
+            writer.frame(with_data(window, frame, &sample, limits, budget)?)?;
         }
     }
     Ok(())
@@ -287,13 +290,15 @@ fn earliest(copied: &mut [Copied<'_>]) -> Result<Option<usize>, Error> {
     Ok(next.map(|(i, _)| i))
 }
 
-/// `frame` with `sample`'s bytes, read from `source`.
+/// `frame` with `sample`'s bytes, read from `source`, once `budget` has room for them.
 pub(super) fn with_data<S: Source + ?Sized>(
     source: &S,
     mut frame: Frame,
     sample: &Sample,
     limits: &Limits,
+    budget: &mut Budget,
 ) -> Result<Frame, Error> {
+    budget.take(u64::from(sample.size), sample.offset)?;
     let len = limits.allocation(u64::from(sample.size), sample.offset)?;
     frame.data = pieria_core::buffers::take(len);
     read_exact_at(source, sample.offset, &mut frame.data)?;

@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 mod audio_ts;
+mod budget;
 mod chunks;
 mod decode_times;
 mod dolby_vision;
