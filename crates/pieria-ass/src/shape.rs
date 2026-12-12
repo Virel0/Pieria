@@ -124,7 +124,7 @@ pub(crate) fn shape(text: String, looks: Vec<usize>, cx: &Context<'_>) -> Shaped
 /// Moves text that follows italic text on, as libass was seen to: where a character in an
 /// italic look is followed by one that isn't, the last italic character that isn't a space
 /// gets a wider advance, by how far its glyph (slanted where its face isn't italic) reaches
-/// past it.
+/// past it, where that character is laid out left to right.
 fn correct_italics(text: &str, looks: &[usize], items: &mut [Item], cx: &Context<'_>) {
     let italic = |look: usize| cx.looks.get(look).is_some_and(|l| l.italic);
     let mut last: Option<usize> = None;
@@ -149,7 +149,12 @@ fn correct_italics(text: &str, looks: &[usize], items: &mut [Item], cx: &Context
 /// Widens the advance of the glyph for the character at byte `at` by how far its ink reaches
 /// past that advance, if it does.
 fn add_overhang(items: &mut [Item], at: usize, cx: &Context<'_>) {
-    let Some(item) = items.iter_mut().find(|it| it.start <= at && at < it.end) else {
+    // Only left to right: in a right-to-left run the widened advance would open a gap inside
+    // the italic word (and break joining in Arabic); libass wasn't measured there.
+    let Some(item) = items
+        .iter_mut()
+        .find(|it| it.start <= at && at < it.end && !it.level.is_rtl())
+    else {
         return;
     };
     let (Some(choice), ppem) = (item.choice, item.ppem) else {
