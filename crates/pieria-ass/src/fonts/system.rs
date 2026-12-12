@@ -10,7 +10,7 @@
 //! character after the last, and checked when loaded). At most [`Bounds::loaded`] faces of
 //! [`Bounds::face_bytes`] each are loaded, within [`Bounds::loaded_bytes`] in all.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -37,6 +37,9 @@ const TRIED_PER_CHARACTER: usize = 4;
 /// The most families looked up and not found that are remembered.
 const MISSES: usize = 4096;
 
+/// The characters a face maps, as ranges from the first to the last, in order.
+type Ranges = Arc<Vec<(u32, u32)>>;
+
 /// One face of a file in the folders.
 struct Entry {
     path: PathBuf,
@@ -46,8 +49,9 @@ struct Entry {
     names: Vec<String>,
     weight: f32,
     italic: bool,
-    /// The characters it maps, as ranges from the first to the last, in order.
-    ranges: Vec<(u32, u32)>,
+    /// The characters it maps, as ranges from the first to the last, in order; shared by the
+    /// faces of a file that share a character map.
+    ranges: Ranges,
 }
 
 /// The folders, their index once made, and what was loaded from them.
@@ -233,6 +237,9 @@ fn index_file(path: &Path, budget: &mut u64, faces: usize, entries: &mut Vec<Ent
         return;
     };
     *budget = budget.saturating_sub(4 * offsets.len() as u64);
+    // Tables and character ranges the file's faces share, read and charged once.
+    let mut shared = sfnt::Shared::default();
+    let mut maps: HashMap<(u32, u32), Ranges> = HashMap::new();
     for offset in offsets {
         if entries.len() >= faces || *budget == 0 {
             return;
@@ -249,20 +256,39 @@ fn index_file(path: &Path, budget: &mut u64, faces: usize, entries: &mut Vec<Ent
                 .find(|(t, _)| *t == tag)
                 .map(|(_, n)| *n)
         };
-        let Ok(tables) = sfnt::subset(&mut file, &directory, wanted, budget) else {
+        let Ok(tables) = sfnt::subset_sharing(&mut file, &directory, wanted, budget, &mut shared)
+        else {
             continue;
         };
-        if let Some(entry) = describe(tables, path, offset) {
-            // What the index keeps comes out of the same budget as what it reads.
-            *budget = budget.saturating_sub(entry.size());
+        let cmap = directory
+            .records
+            .iter()
+            .find(|r| r.tag == *b"cmap")
+            .map(sfnt::Record::location);
+        let known = cmap.and_then(|at| maps.get(&at)).cloned();
+        let reused = known.is_some();
+        if let Some(entry) = describe(tables, path, offset, known) {
+            // What the index keeps comes out of the same budget as what it reads; ranges shared
+            // with an earlier face were charged with it.
+            let ranges = if reused { 8 * entry.ranges.len() } else { 0 };
+            *budget = budget.saturating_sub(entry.size() - ranges as u64);
+            if let Some(at) = cmap {
+                maps.entry(at).or_insert_with(|| entry.ranges.clone());
+            }
             entries.push(entry);
         }
     }
 }
 
 /// The entry for a face of `tables` (its naming, weight and character tables) at `offset` in
-/// the file at `path`; None if `skrifa` can't read them or panics.
-fn describe(tables: Vec<u8>, path: &std::path::Path, offset: u32) -> Option<Entry> {
+/// the file at `path`, with `ranges` if another face's character map, the same as its own,
+/// already gave them; None if `skrifa` can't read them or panics.
+fn describe(
+    tables: Vec<u8>,
+    path: &std::path::Path,
+    offset: u32,
+    ranges: Option<Ranges>,
+) -> Option<Entry> {
     let data: Data = Arc::new(tables);
     guard(|| {
         let font = Font::new(data, 0)?;
@@ -273,7 +299,7 @@ fn describe(tables: Vec<u8>, path: &std::path::Path, offset: u32) -> Option<Entr
             names: names(&font),
             weight: attributes.weight.value(),
             italic: !matches!(attributes.style, Style::Normal),
-            ranges: ranges(&font),
+            ranges: ranges.unwrap_or_else(|| Arc::new(self::ranges(&font))),
         })
     })
     .flatten()

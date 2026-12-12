@@ -366,3 +366,18 @@ fn the_index_counts_what_it_keeps_against_the_budget() {
     );
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn faces_sharing_a_table_read_and_pay_for_it_once() {
+    // 256 faces of one collection sharing a 600 KB character map, as the weights of a CJK
+    // collection do: charged once each, they'd pass the file's 16 MiB share by face 28.
+    let dir = folder("shared");
+    let mut font = collection_of_cmaps(8192, 600_000);
+    font.resize(8192 + 600_000, 0);
+    fs::write(dir.join("0.ttc"), &font).unwrap();
+    let mut folders = searched(&[&dir], Bounds::default());
+    assert_eq!(folders.indexed(), 256, "every face indexed");
+    let read = folders.searched().unwrap();
+    assert!(read < 2 << 20, "{read} bytes charged");
+    fs::remove_dir_all(&dir).unwrap();
+}

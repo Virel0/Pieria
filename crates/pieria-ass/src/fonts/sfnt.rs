@@ -9,6 +9,8 @@
 //! [`MAX_FACES_PER_FILE`] faces of a collection and [`MAX_TABLES`] records of a face are read,
 //! and no table is read until its length has been checked against what the caller allows.
 
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::io::{self, Read, Seek, SeekFrom};
 
 /// The first four bytes of a collection.
@@ -28,6 +30,13 @@ pub(crate) struct Record {
     pub(crate) tag: [u8; 4],
     offset: u32,
     pub(crate) length: u32,
+}
+
+impl Record {
+    /// Where the table lies in its file: its offset and length.
+    pub(crate) fn location(&self) -> (u32, u32) {
+        (self.offset, self.length)
+    }
 }
 
 /// One face's directory: its version tag and table records.
@@ -126,6 +135,26 @@ pub(crate) fn subset<R: Read + Seek>(
     keep: impl Fn([u8; 4]) -> Option<u32>,
     budget: &mut u64,
 ) -> io::Result<Vec<u8>> {
+    subset_sharing(file, face, keep, budget, &mut Shared::default())
+}
+
+/// The tables of one file read so far, by where they lie: the faces of a collection often
+/// share tables (a CJK collection's weights share one large character map), which are then
+/// read, and charged, once.
+#[derive(Default)]
+pub(crate) struct Shared {
+    tables: HashMap<(u32, u32), Vec<u8>>,
+}
+
+/// As [`subset`], reading and charging only the tables `shared` doesn't hold yet, and keeping
+/// those it reads there for the file's other faces.
+pub(crate) fn subset_sharing<R: Read + Seek>(
+    file: &mut R,
+    face: &Directory,
+    keep: impl Fn([u8; 4]) -> Option<u32>,
+    budget: &mut u64,
+    shared: &mut Shared,
+) -> io::Result<Vec<u8>> {
     // A table running past the end of the file can't be read, so it's left out before anything
     // is charged for it.
     let size = file.seek(SeekFrom::End(0))?;
@@ -138,10 +167,15 @@ pub(crate) fn subset<R: Read + Seek>(
         .collect();
     kept.sort_by_key(|r| r.tag);
     let bytes: u64 = kept.iter().map(|r| u64::from(r.length) + 3).sum();
-    if bytes > *budget {
+    let new: u64 = kept
+        .iter()
+        .filter(|r| !shared.tables.contains_key(&r.location()))
+        .map(|r| u64::from(r.length) + 3)
+        .sum();
+    if new > *budget {
         return Err(invalid("tables too large"));
     }
-    *budget -= bytes;
+    *budget -= new;
     let count = kept.len() as u16;
     let start = 12 + 16 * usize::from(count);
     let mut out = Vec::with_capacity(start + bytes as usize);
@@ -167,10 +201,15 @@ pub(crate) fn subset<R: Read + Seek>(
         at += (record.length as usize).next_multiple_of(4);
     }
     for record in &kept {
-        let from = out.len();
-        out.resize(from + record.length as usize, 0);
-        let into = out.get_mut(from..).unwrap_or_default();
-        read_at(file, u64::from(record.offset), into)?;
+        let table = match shared.tables.entry(record.location()) {
+            Entry::Occupied(held) => held.into_mut(),
+            Entry::Vacant(room) => {
+                let mut table = vec![0u8; record.length as usize];
+                read_at(file, u64::from(record.offset), &mut table)?;
+                room.insert(table)
+            }
+        };
+        out.extend_from_slice(table);
         out.resize(out.len().next_multiple_of(4), 0);
     }
     Ok(out)

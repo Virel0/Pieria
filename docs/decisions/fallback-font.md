@@ -28,8 +28,9 @@ runs:
   the folder.
 - **Opening:** a file's type is checked when its folder is listed, but it may be replaced
   before it's read, by a FIFO for one. So it's opened without waiting (`O_NONBLOCK`, named per
-  system since std doesn't name it; on a Unix-like system whose value isn't known here nothing
-  is opened) and the open handle is checked to be a regular file, for indexing and loading.
+  system since std doesn't name it: Linux, Android, Apple's systems and FreeBSD; on another
+  Unix-like system nothing is opened) and the open handle is checked to be a regular file, for
+  indexing and loading.
 - **Indexing:** of each file, only the header, each face's table directory and five tables are
   read: `name` (up to 1 MiB), `cmap` (up to 4 MiB), `OS/2`, `head` and `maxp` (4 KiB each); a
   longer table, or one running past the end of the file, is left out and costs nothing. At most
@@ -38,7 +39,10 @@ runs:
   Each face's names, weight, slant and characters (at most 131,072 read, kept as at most 16,384
   ranges, 128 KiB; past either the face is taken to have every character after its last, and
   checked when loaded) are kept, and what an entry keeps is charged against the same budget as
-  the bytes read. A desktop system's fonts (787 faces in 370 files) took 17.8 MB of it, 2.7 MB of
+  the bytes read. Within one file, a table the faces of a collection share (the same offset and
+  length) is read and charged once, and its character ranges are worked out once and shared, so
+  a collection of every weight of a CJK family, each with a character map of about 0.5 MB, is
+  indexed whole within its share. A desktop system's fonts (787 faces in 370 files) took 17.8 MB of it, 2.7 MB of
   that the entries kept.
 - **Cuts in name order:** the files and faces kept are cut in name order, and on some systems a
   family's folder sorts before its CJK one (`noto` before `noto-cjk`). The caps are therefore
@@ -49,6 +53,10 @@ runs:
   or character picks it: each at most once, at most 64 faces and 64 MiB each, 256 MiB in all; at
   most four faces are tried for one character. Families and characters looked up and not found
   are remembered (4,096 and 65,536 at most), so later events don't search again.
+- **Known limit:** one file can't use up the budget, but many can: twenty sparse files of
+  17 MiB of wanted tables each, put in a font folder, nearly fill it, and fonts read after them
+  go unindexed. Doing that takes write access to a font folder, which already lets someone
+  install any font; it's left as it is.
 - **Untrusted bytes:** every call into the font crates runs under `catch_unwind`, as for
   attached fonts (`ass-rendering.md`). Reads go through `Read` and `Seek` on the file, so a huge
   or sparse file costs only the bytes asked for, and a table is read only after its length was

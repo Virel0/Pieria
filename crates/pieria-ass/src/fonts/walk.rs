@@ -127,8 +127,13 @@ fn linked_file(link: &Path, root: &Path) -> Option<PathBuf> {
 /// `O_NONBLOCK`, which std doesn't name: opening a FIFO with it doesn't wait for a writer.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) const NONBLOCK: i32 = 0o4000;
-/// `O_NONBLOCK` on Apple's systems.
-#[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
+/// `O_NONBLOCK` on Apple's systems and FreeBSD.
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "freebsd"
+))]
 pub(crate) const NONBLOCK: i32 = 0x4;
 
 /// The file at `path` opened for reading, if it is a regular file. Its type was checked when
@@ -146,7 +151,8 @@ pub(crate) fn open(path: &Path) -> Option<fs::File> {
     target_os = "android",
     target_os = "macos",
     target_os = "ios",
-    target_os = "tvos"
+    target_os = "tvos",
+    target_os = "freebsd"
 ))]
 fn open_without_waiting(path: &Path) -> Option<fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -164,7 +170,8 @@ fn open_without_waiting(path: &Path) -> Option<fs::File> {
         target_os = "android",
         target_os = "macos",
         target_os = "ios",
-        target_os = "tvos"
+        target_os = "tvos",
+        target_os = "freebsd"
     ))
 ))]
 fn open_without_waiting(_: &Path) -> Option<fs::File> {
