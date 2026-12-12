@@ -1,6 +1,6 @@
 //! Copies chosen tracks of a Matroska test file through [`pieria_mkv::copy_tracks`]: the copy has
-//! those tracks alone, with their numbers, UIDs and frames, every chapter and attachment, and
-//! the tags that still name something in it.
+//! those tracks alone, in the order given, with their numbers, UIDs and frames, every chapter and
+//! attachment, and the tags that still name something in it.
 
 #![allow(
     clippy::unwrap_used,
@@ -66,6 +66,35 @@ fn a_track_the_file_doesnt_have_is_refused() {
     let refused = copy_tracks(&data[..], &mkv, &[1, 9], Cursor::new(Vec::new()), &limits);
     assert!(matches!(
         refused,
+        Err(WriteError::Input(Error::Invalid { .. }))
+    ));
+}
+
+#[test]
+fn chosen_tracks_are_listed_in_the_order_given() {
+    let limits = Limits::default();
+    let data = bytes("tests/files/h264-aac-srt.mkv");
+    let mkv = read(&data[..], &limits).unwrap();
+    let out = copy_tracks(
+        &data[..],
+        &mkv,
+        &[3, 1, 2],
+        Cursor::new(Vec::new()),
+        &limits,
+    )
+    .unwrap()
+    .into_inner();
+    let copy = read(&out[..], &limits).unwrap();
+    let numbers: Vec<u64> = copy.tracks.iter().map(|t| t.number).collect();
+    assert_eq!(numbers, [3, 1, 2]);
+    assert_eq!(
+        frames(&out, &copy, &[1, 2, 3]),
+        frames(&data, &mkv, &[1, 2, 3])
+    );
+    // A track named twice is refused.
+    let twice = copy_tracks(&data[..], &mkv, &[1, 1], Cursor::new(Vec::new()), &limits);
+    assert!(matches!(
+        twice,
         Err(WriteError::Input(Error::Invalid { .. }))
     ));
 }

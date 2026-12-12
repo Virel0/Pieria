@@ -10,9 +10,10 @@ removed if the copy fails, so FILE is never written over while it's read. The co
 one line of JSON: `streams`, `chapters`, `attachments` and `bytes`. Exit statuses are the other
 commands': 4 for what Pieria can't carry, so the host runs ffmpeg instead.
 
-From Matroska, `pieria_mkv::copy_tracks` copies the chosen tracks in the file's order with their
-numbers and UIDs, every chapter and attached file, and the tags that still name something in
-the copy, through the writer `docs/decisions/matroska-writer.md` describes.
+From Matroska, `pieria_mkv::copy_tracks` copies the chosen tracks in the order given, as the
+MP4 copy and the printed `streams` list them, with their numbers and UIDs, every chapter and
+attached file, and the tags that still name something in the copy, through the writer
+`docs/decisions/matroska-writer.md` describes.
 
 From MP4 (`pieria_remux::to_matroska`), each chosen track becomes a Matroska track numbered from
 1 in the order chosen, timed in milliseconds as ffmpeg's copies are, and written as

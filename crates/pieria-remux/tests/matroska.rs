@@ -274,16 +274,26 @@ fn matroska_sources_copy_the_chosen_tracks() {
         &data[..],
         &File::Matroska(&source),
         &report,
-        &[1],
+        &[1, 0],
         Cursor::new(Vec::new()),
         &limits,
     )
     .unwrap()
     .into_inner();
     let copy = pieria_mkv::read(&out[..], &limits).unwrap();
-    assert_eq!(copy.tracks.len(), 1);
-    assert_eq!(copy.tracks[0].number, report.streams[1].id);
-    assert_eq!(copy.tracks[0].codec_id, "A_AAC");
+    // In the order given, as from MP4, each keeping its number.
+    let said: Vec<(u64, &str)> = copy
+        .tracks
+        .iter()
+        .map(|t| (t.number, t.codec_id.as_str()))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            (report.streams[1].id, "A_AAC"),
+            (report.streams[0].id, "V_MPEG4/ISO/AVC")
+        ]
+    );
 }
 
 #[test]

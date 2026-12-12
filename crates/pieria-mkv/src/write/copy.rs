@@ -27,11 +27,11 @@ pub fn copy<S: Source + ?Sized, W: Write + Seek>(
     copy_tracks(source, mkv, &numbers, out, limits)
 }
 
-/// Copies as [`copy`] does, but only the tracks numbered in `numbers`, in the file's order, with
-/// their numbers and UIDs kept. Chapters and attachments are all kept; a tag that names tracks
-/// keeps the ones copied, and is left out if it names no other target and none of its tracks
-/// are copied. Only the tracks copied need to be ones the reader restores. A number the file
-/// doesn't have is refused.
+/// Copies as [`copy`] does, but only the tracks numbered in `numbers`, listed in that order,
+/// with their numbers and UIDs kept. Chapters and attachments are all kept; a tag that names
+/// tracks keeps the ones copied, and is left out if it names no other target and none of its
+/// tracks are copied. Only the tracks copied need to be ones the reader restores. A number the
+/// file doesn't have, or one named twice, is refused.
 pub fn copy_tracks<S: Source + ?Sized, W: Write + Seek>(
     source: &S,
     mkv: &Matroska,
@@ -39,37 +39,37 @@ pub fn copy_tracks<S: Source + ?Sized, W: Write + Seek>(
     out: W,
     limits: &Limits,
 ) -> Result<W, WriteError> {
-    if numbers
+    let twice = numbers
         .iter()
-        .any(|n| !mkv.tracks.iter().any(|t| t.number == *n))
-    {
-        return Err(Error::Invalid {
-            at: 0,
-            what: "a track the file doesn't have",
+        .enumerate()
+        .any(|(i, n)| numbers.iter().skip(i + 1).any(|m| m == n));
+    let chosen: Option<Vec<&Track>> = numbers
+        .iter()
+        .map(|n| mkv.tracks.iter().find(|t| t.number == *n))
+        .collect();
+    let chosen = match chosen {
+        Some(chosen) if !twice => chosen,
+        _ => {
+            return Err(Error::Invalid {
+                at: 0,
+                what: "a track the file doesn't have, or one named twice",
+            }
+            .into());
         }
-        .into());
-    }
-    let chosen = |t: &&Track| numbers.contains(&t.number);
+    };
     // Each track is stored uncompressed, so all it holds must come out of the reader restored.
-    if !mkv
-        .tracks
-        .iter()
-        .filter(chosen)
-        .all(crate::compressed::restored)
-    {
+    if !chosen.iter().all(|t| crate::compressed::restored(t)) {
         return Err(Error::Unsupported {
             at: 0,
             what: "a track encrypted or compressed in a way the reader doesn't undo",
         }
         .into());
     }
-    let tracks: Vec<Track> = mkv
-        .tracks
+    let tracks: Vec<Track> = chosen
         .iter()
-        .filter(chosen)
         .map(|t| Track {
             compression: None,
-            ..t.clone()
+            ..(*t).clone()
         })
         .collect();
     let tags = kept_tags(&mkv.tags, &tracks);
