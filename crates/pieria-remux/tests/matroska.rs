@@ -297,3 +297,42 @@ fn a_lossless_codecs_short_last_frame_carries_no_padding() {
     let (_, _, frames) = copied("../pieria-audio/tests/files/opus.mp4", None);
     assert!(frames.last().unwrap().discard_padding.is_some());
 }
+
+#[test]
+fn fragments_are_interleaved_by_time_whatever_order_the_file_holds_them_in() {
+    // A fragmented file holding all its video fragments before all its audio fragments.
+    let name = "tests/files/h264-tracks-apart.mp4";
+    let data = std::fs::read(path(name)).unwrap();
+    let limits = Limits::default();
+    let report = pieria_probe::probe(&data[..], &limits).unwrap();
+    let movie = pieria_mp4::read(&data[..], &limits).unwrap();
+    assert!(movie.fragmented);
+    let out = to_matroska(
+        &data[..],
+        &File::Mp4(&movie),
+        &report,
+        &[0, 1],
+        Cursor::new(Vec::new()),
+        &limits,
+    )
+    .unwrap()
+    .into_inner();
+    let (_, mkv, frames) = copied(name, None);
+    // Stored by decode time: no block comes long before one stored ahead of it, only by the
+    // video's frames held back.
+    let mut latest = i64::MIN;
+    for f in &frames {
+        assert!(
+            f.timestamp > latest.saturating_sub(500),
+            "{} after {latest}",
+            f.timestamp
+        );
+        latest = latest.max(f.timestamp);
+    }
+    assert_eq!(of_track(&frames, 2).len(), samples(name, 2).len());
+    // So the cues, in time order, point at clusters in the order they're stored.
+    let cues = pieria_mkv::read_cues(&out[..], &mkv, &limits).unwrap();
+    let mut by_time: Vec<_> = cues.iter().map(|c| (c.time, c.cluster_at)).collect();
+    by_time.sort_unstable();
+    assert!(by_time.windows(2).all(|w| w[0].1 <= w[1].1), "{by_time:?}");
+}

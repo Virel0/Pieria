@@ -395,3 +395,11 @@ ffmpeg $quiet -i ../../../pieria-mkv/tests/files/hevc-mastering.mkv -c copy -tag
 ffmpeg $quiet -i h264-bframes.mp4 -t 1 -map 0:v -map 0:a -map 0:a -c copy \
   -metadata:s:a:0 language=deu -metadata:s:a:1 language=fra \
   -disposition:a:0 0 -disposition:a:1 default h264-languages.mp4
+
+# A fragmented copy of the H.264 file whose fragments aren't interleaved: every video fragment,
+# then every audio fragment, as tracks-apart.py moves them.
+# shellcheck disable=SC2086
+ffmpeg $quiet -i h264-bframes.mp4 -c copy \
+  -movflags frag_keyframe+empty_moov+separate_moof+default_base_moof fragmented.mp4
+python3 -I tracks-apart.py fragmented.mp4 h264-tracks-apart.mp4
+rm fragmented.mp4

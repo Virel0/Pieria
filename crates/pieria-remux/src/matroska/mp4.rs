@@ -17,12 +17,14 @@ use std::iter::Peekable;
 
 use pieria_core::{Buffered, Error, Limits, Source, read_exact_at};
 use pieria_mkv::{ChapterTitle, Contents, Edition, Frame, Lace, Track, WriteError, Writer};
-use pieria_mp4::{Movie, Sample, Samples, TimeRun};
+use pieria_mp4::{Movie, Sample, Samples};
 use pieria_probe::{Codec, Details, Report};
 
 use super::describe::{self, commonest, describe, ns_rounded};
+use fragments::{fragment_times, write_fragments};
 use timing::{Timing, length, timing};
 
+mod fragments;
 mod timing;
 
 /// A Matroska tick, one millisecond: ffmpeg's, so the times it gives a copy are the same.
@@ -54,7 +56,7 @@ struct Copied<'a> {
 
 impl Copied<'_> {
     /// When `sample` is decoded on the movie's timeline, in nanoseconds.
-    fn decode_ns(&self, sample: &Sample) -> i128 {
+    pub(super) fn decode_ns(&self, sample: &Sample) -> i128 {
         let ticks = i128::from(sample.decode_time) + i128::from(self.timing.shift);
         ticks * 1_000_000_000 / i128::from(self.timescale.max(1))
     }
@@ -70,7 +72,7 @@ impl Copied<'_> {
     /// `sample`, lasting `duration` ticks, as a Matroska frame without its bytes: at its
     /// presentation time on the timeline plus the codec delay, as ffmpeg times its blocks. None
     /// for audio starting where the media shown has ended.
-    fn frame(&self, sample: &Sample, duration: u64) -> Option<Frame> {
+    pub(super) fn frame(&self, sample: &Sample, duration: u64) -> Option<Frame> {
         let at = sample.presentation_time;
         let timestamp = self
             .in_ticks(i128::from(at) + i128::from(self.timing.shift))
@@ -236,58 +238,6 @@ fn contents<'a>(tracks: &'a [Track], chapters: &'a [Edition]) -> Contents<'a> {
     }
 }
 
-/// What a fragmented track's fragments hold, which its tables don't give.
-struct Fragmented {
-    track: u32,
-    /// Its samples' durations, as runs of equal durations.
-    times: Vec<TimeRun>,
-    /// Where its last sample ends, in its ticks.
-    end: u64,
-}
-
-/// What each fragmented track's fragments hold, within `limits`.
-fn fragment_times<S: Source + ?Sized>(
-    source: &S,
-    movie: &Movie,
-    limits: &Limits,
-) -> Result<Vec<Fragmented>, Error> {
-    let mut out: Vec<Fragmented> = Vec::new();
-    if !movie.fragmented {
-        return Ok(out);
-    }
-    let mut runs = 0u64;
-    for f in pieria_mp4::fragments(source, movie, limits) {
-        let f = f?;
-        let at = match out.iter().position(|t| t.track == f.track) {
-            Some(at) => at,
-            None => {
-                out.push(Fragmented {
-                    track: f.track,
-                    times: Vec::new(),
-                    end: 0,
-                });
-                out.len() - 1
-            }
-        };
-        let Some(Fragmented { times, end, .. }) = out.get_mut(at) else {
-            continue;
-        };
-        *end = (*end).max(f.sample.decode_time.saturating_add(u64::from(f.duration)));
-        match times.last_mut() {
-            Some(run) if run.duration == f.duration => run.count = run.count.saturating_add(1),
-            _ => {
-                runs += 1;
-                limits.elements(runs, f.sample.offset)?;
-                times.push(TimeRun {
-                    count: 1,
-                    duration: f.duration,
-                });
-            }
-        }
-    }
-    Ok(out)
-}
-
 /// The samples of the movie atom's tables, each track's next taken in turn by the earliest
 /// decode time, the first track listed first among equals. Each track reads through a window of
 /// its own, as its samples lie together in the file but apart from the other tracks'.
@@ -337,32 +287,8 @@ fn earliest(copied: &mut [Copied<'_>]) -> Result<Option<usize>, Error> {
     Ok(next.map(|(i, _)| i))
 }
 
-/// The samples of the movie's fragments, in the order the file holds them.
-fn write_fragments<S: Source + ?Sized, W: Write + Seek>(
-    source: &S,
-    movie: &Movie,
-    copied: &[Copied<'_>],
-    writer: &mut Writer<W>,
-    limits: &Limits,
-) -> Result<(), WriteError> {
-    if !movie.fragmented {
-        return Ok(());
-    }
-    let window = Buffered::new(source);
-    for f in pieria_mp4::fragments(source, movie, limits) {
-        let f = f?;
-        let Some(c) = copied.iter().find(|c| c.id == f.track) else {
-            continue;
-        };
-        if let Some(frame) = c.frame(&f.sample, u64::from(f.duration)) {
-            writer.frame(with_data(&window, frame, &f.sample, limits)?)?;
-        }
-    }
-    Ok(())
-}
-
 /// `frame` with `sample`'s bytes, read from `source`.
-fn with_data<S: Source + ?Sized>(
+pub(super) fn with_data<S: Source + ?Sized>(
     source: &S,
     mut frame: Frame,
     sample: &Sample,
