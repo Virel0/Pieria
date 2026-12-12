@@ -44,12 +44,14 @@ From MP4 (`pieria_remux::to_matroska`), each chosen track becomes a Matroska tra
   the picture is refused), its Dolby Vision configuration as a block addition mapping, and its
   average frame as DefaultDuration. Audio keeps its rates (AAC's core rate, and SBR's as
   OutputSamplingFrequency), channels and bit depth, and its usual frame as DefaultDuration.
-- An MP4 file whose samples together hold more bytes than the file is refused (status 5) as
-  soon as they do: a well-formed file's samples don't overlap, and an index pointing many
-  samples at the same bytes would otherwise copy a small file into a huge one (an 11 KB file
-  whose 119 samples each held all its media data made a 1.2 MB copy, ffmpeg's too). The HLS
-  copy of MP4 and AVI files counts its frames against the file's size the same way
-  (`remux.md`).
+- An MP4 file whose samples together hold more bytes than the file, or outnumber its bytes, is
+  refused (status 5) as soon as they do: a well-formed file's samples don't overlap and each
+  takes at least a byte, and an index pointing many samples at the same bytes, or listing
+  millions of empty samples in a few, would otherwise copy a small file into a huge one (an
+  11 KB file whose 119 samples each held all its media data made a 1.2 MB copy, ffmpeg's too;
+  a 15 KB file listing 7.8 million empty samples made 358 MB). The bytes counted are the ones
+  read from the file, not what a copy makes of them. The HLS copy of MP4 and AVI files counts
+  its frames against the file's size the same way (`remux.md`).
 - A QuickTime chapter list becomes one edition. MP4's metadata (`ilst` titles and the like),
   Nero chapters (`chpl`) and track names aren't read, so they aren't carried.
 

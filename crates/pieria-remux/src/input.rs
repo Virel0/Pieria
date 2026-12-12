@@ -8,7 +8,7 @@ use pieria_mkv::Matroska;
 use pieria_mp4::{Movie, Track};
 
 use crate::DecodeTimes;
-use crate::budget::counted_against;
+use crate::budget::Budget;
 use crate::sample_times::{Counted, counted_clock};
 
 pub(crate) mod avi;
@@ -197,11 +197,10 @@ pub fn each_packet<S: Source + ?Sized>(
     tracks: &Tracks,
     start: Option<Start>,
     limits: &Limits,
-    each: impl FnMut(Packet) -> Result<ControlFlow<()>, Error>,
+    mut each: impl FnMut(Packet) -> Result<ControlFlow<()>, Error>,
 ) -> Result<(), Error> {
     let wanted = Wanted::from(tracks);
     let mut counted = counting(file, tracks)?;
-    let mut each = counted_against(source, file, each);
     match file {
         File::Matroska(mkv) => {
             let counted = counted.as_mut();
@@ -249,7 +248,7 @@ pub fn each_audio_packet<S: Source + ?Sized>(
     file: &File<'_>,
     audio: u64,
     limits: &Limits,
-    each: impl FnMut(Packet) -> Result<ControlFlow<()>, Error>,
+    mut each: impl FnMut(Packet) -> Result<ControlFlow<()>, Error>,
 ) -> Result<(), Error> {
     let wanted = Wanted {
         video: None,
@@ -257,7 +256,6 @@ pub fn each_audio_packet<S: Source + ?Sized>(
         reorder_frames: 0,
         frame_rate: (1, 1),
     };
-    let mut each = counted_against(source, file, each);
     match file {
         File::Matroska(mkv) => matroska(source, mkv, wanted, None, limits, None, &mut each),
         File::Mp4(movie) => mp4(source, movie, wanted, None, limits, None, &mut each),
@@ -464,7 +462,10 @@ fn mp4<S: Source + ?Sized>(
         audio.map(shift).transpose()?.unwrap_or(0),
     );
     let ids: Vec<u32> = video.into_iter().chain(audio).collect();
+    // What's read from the file is counted, so an index can't copy its bytes many times over.
+    let mut budget = Budget::of(source);
     pieria_mp4::each_sample(source, movie, &ids, from, limits, |s| {
+        budget.take(u64::from(s.sample.size), s.sample.offset)?;
         let (role, shift) = if Some(s.track) == video {
             (Role::Video, shifts.0)
         } else {

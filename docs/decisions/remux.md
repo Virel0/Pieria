@@ -73,9 +73,12 @@ or missing:
   leaving a gap.
 
 Decided 2026-12-11: a copy from an MP4 or AVI file, whose index says where each frame is, is
-refused (status 5) once its frames together hold more bytes than the file, as only an index
-pointing frames at the same bytes makes them do, and copying those would write a small file's
-data many times over (`docs/decisions/matroska-copy.md`). A Matroska file stores each block
+refused (status 5) once its frames together hold more bytes than the file, or outnumber its
+bytes, as only an index pointing frames at the same bytes, or listing empty ones by the million,
+makes them do, and copying those would write a small file's data many times over
+(`docs/decisions/matroska-copy.md`). The bytes counted are the ones read: AVI's H.264 and HEVC
+frames grow when their 3-byte start codes become 4-byte lengths, by a byte a slice, and a
+stream of many slices a picture grows past the file's size. A Matroska file stores each block
 once, so its frames aren't counted. An edit list moving times further than a 64-bit timestamp
 holds is refused too, rather than taken as no move.
 

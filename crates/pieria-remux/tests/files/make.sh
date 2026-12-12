@@ -407,3 +407,15 @@ rm fragmented.mp4
 # A hostile index: the AAC file's 119 samples made chunks of their own, all at the media data's
 # start and each as long as all of it, as overlap.py rewrites them.
 python3 -I overlap.py audio-aac.mp4 audio-overlapping.mp4
+
+# H.264 in AVI with a slice per macroblock, as broadcast and hardware encoders cut pictures
+# into many slices: 300 slices a picture, each after a 3-byte start code, which the copy turns
+# into a 4-byte length, so the copy holds more bytes than the file.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i 'color=c=gray:size=320x240:rate=12:duration=2' \
+  -c:v libx264 -preset fast -crf 51 -x264-params log-level=error:slice-max-mbs=1:keyint=24 \
+  -pix_fmt yuv420p h264-slices.avi
+
+# Empty samples: the fragmented H.264 file with three fragments of 10,000 empty audio samples
+# each after it, as empty-samples.py appends them: 30,000 samples in a file of 15 KB.
+python3 -I empty-samples.py h264-tracks-apart.mp4 h264-empty-samples.mp4 2 3 10000
