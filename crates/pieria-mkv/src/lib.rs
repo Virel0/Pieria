@@ -11,7 +11,7 @@
 //!
 //! [`Writer`] writes Matroska files: what describes the file, then its frames in storage order,
 //! as `docs/decisions/matroska-writer.md` lays them out; [`copy`] copies a file whole through
-//! it.
+//! it, and [`copy_tracks`] chosen tracks of it.
 
 #![forbid(unsafe_code)]
 
@@ -42,7 +42,7 @@ pub use media::{Audio, Colour, Interlacing, Mastering, Projection, Video};
 use pieria_core::{Error, Limits, Source};
 pub use tags::{SimpleTag, Tag, TagValue};
 pub use tracks::{BlockAddition, Compression, Track, TrackKind};
-pub use write::{AttachedFile, Contents, WriteError, Writer, copy};
+pub use write::{AttachedFile, Contents, WriteError, Writer, copy, copy_tracks};
 
 /// What a Matroska or WebM file holds, as far as Pieria reads it.
 #[derive(Debug, Clone, PartialEq)]

@@ -1,5 +1,5 @@
-//! Copying a Matroska file whole into a new one: every track, chapter, tag and attachment, and
-//! every frame as stored.
+//! Copying a Matroska file into a new one, whole or chosen tracks of it: every track, chapter,
+//! tag and attachment, and every frame as stored.
 
 use std::io::{Seek, Write};
 use std::ops::ControlFlow;
@@ -7,7 +7,7 @@ use std::ops::ControlFlow;
 use pieria_core::{Error, Limits, Source};
 
 use super::{AttachedFile, Contents, WriteError, Writer};
-use crate::{Matroska, Track, each_frame, read_attachment};
+use crate::{Matroska, Tag, Track, each_frame, read_attachment};
 
 /// Copies the Matroska file `mkv` describes, read from `source`, into a new Matroska file
 /// written to `out` by a [`Writer`]: its title, date, duration, segment links, tracks, chapters,
@@ -23,8 +23,40 @@ pub fn copy<S: Source + ?Sized, W: Write + Seek>(
     out: W,
     limits: &Limits,
 ) -> Result<W, WriteError> {
+    let numbers: Vec<u64> = mkv.tracks.iter().map(|t| t.number).collect();
+    copy_tracks(source, mkv, &numbers, out, limits)
+}
+
+/// Copies as [`copy`] does, but only the tracks numbered in `numbers`, in the file's order, with
+/// their numbers and UIDs kept. Chapters and attachments are all kept; a tag that names tracks
+/// keeps the ones copied, and is left out if it names no other target and none of its tracks
+/// are copied. Only the tracks copied need to be ones the reader restores. A number the file
+/// doesn't have is refused.
+pub fn copy_tracks<S: Source + ?Sized, W: Write + Seek>(
+    source: &S,
+    mkv: &Matroska,
+    numbers: &[u64],
+    out: W,
+    limits: &Limits,
+) -> Result<W, WriteError> {
+    if numbers
+        .iter()
+        .any(|n| !mkv.tracks.iter().any(|t| t.number == *n))
+    {
+        return Err(Error::Invalid {
+            at: 0,
+            what: "a track the file doesn't have",
+        }
+        .into());
+    }
+    let chosen = |t: &&Track| numbers.contains(&t.number);
     // Each track is stored uncompressed, so all it holds must come out of the reader restored.
-    if !mkv.tracks.iter().all(crate::compressed::restored) {
+    if !mkv
+        .tracks
+        .iter()
+        .filter(chosen)
+        .all(crate::compressed::restored)
+    {
         return Err(Error::Unsupported {
             at: 0,
             what: "a track encrypted or compressed in a way the reader doesn't undo",
@@ -34,11 +66,13 @@ pub fn copy<S: Source + ?Sized, W: Write + Seek>(
     let tracks: Vec<Track> = mkv
         .tracks
         .iter()
+        .filter(chosen)
         .map(|t| Track {
             compression: None,
             ..t.clone()
         })
         .collect();
+    let tags = kept_tags(&mkv.tags, &tracks);
     let contents = Contents {
         timestamp_scale: mkv.info.timestamp_scale,
         title: mkv.title.as_deref(),
@@ -49,7 +83,7 @@ pub fn copy<S: Source + ?Sized, W: Write + Seek>(
         next_uuid: mkv.next_uuid,
         tracks: &tracks,
         chapters: &mkv.chapters,
-        tags: &mkv.tags,
+        tags: &tags,
     };
     let mut writer = Writer::new(out, &contents, limits)?;
     for a in &mkv.attachments {
@@ -77,4 +111,23 @@ pub fn copy<S: Source + ?Sized, W: Write + Seek>(
         return Err(e);
     }
     writer.finish()
+}
+
+/// The tags that still apply once only `tracks` are copied: each keeps the tracks it names that
+/// are copied, and one that named tracks, none of them copied, and nothing else is left out.
+fn kept_tags(tags: &[Tag], tracks: &[Track]) -> Vec<Tag> {
+    let copied = |uid: &u64| tracks.iter().any(|t| t.uid == Some(*uid));
+    tags.iter()
+        .filter_map(|tag| {
+            let track_uids: Vec<u64> = tag.track_uids.iter().copied().filter(copied).collect();
+            let other_targets = !tag.edition_uids.is_empty()
+                || !tag.chapter_uids.is_empty()
+                || !tag.attachment_uids.is_empty();
+            let dropped = !tag.track_uids.is_empty() && track_uids.is_empty() && !other_targets;
+            (!dropped).then(|| Tag {
+                track_uids,
+                ..tag.clone()
+            })
+        })
+        .collect()
 }
