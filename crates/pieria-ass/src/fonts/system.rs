@@ -11,7 +11,7 @@
 //! [`Bounds::face_bytes`] each are loaded, within [`Bounds::loaded_bytes`] in all.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use skrifa::font::Font;
@@ -206,39 +206,49 @@ fn index(roots: &[PathBuf], bounds: &Bounds) -> (Vec<Entry>, u64) {
         if entries.len() >= bounds.faces || budget == 0 {
             break;
         }
-        let Some(mut file) = walk::open(&path) else {
-            continue;
-        };
-        budget = budget.saturating_sub(12);
-        let Ok(offsets) = sfnt::faces(&mut file) else {
-            continue;
-        };
-        budget = budget.saturating_sub(4 * offsets.len() as u64);
-        for offset in offsets {
-            if entries.len() >= bounds.faces || budget == 0 {
-                break;
-            }
-            // A directory read takes its header, and its records if it has them.
-            budget = budget.saturating_sub(12);
-            let Ok(directory) = sfnt::directory(&mut file, offset) else {
-                continue;
-            };
-            budget = budget.saturating_sub(16 * directory.records.len() as u64);
-            let wanted = |tag| {
-                INDEX_TABLES
-                    .iter()
-                    .find(|(t, _)| *t == tag)
-                    .map(|(_, n)| *n)
-            };
-            let Ok(tables) = sfnt::subset(&mut file, &directory, wanted, &mut budget) else {
-                continue;
-            };
-            if let Some(entry) = describe(tables, &path, offset) {
-                entries.push(entry);
-            }
-        }
+        // Each file reads within a share of what's left, so one can't use it all up.
+        let share = budget.min(bounds.file_bytes);
+        let mut left = share;
+        index_file(&path, &mut left, bounds.faces, &mut entries);
+        budget -= share - left;
     }
     (entries, bounds.scan_bytes - budget)
+}
+
+/// Adds the faces of the file at `path` to `entries`, at most `faces` in all, reading within
+/// `budget`.
+fn index_file(path: &Path, budget: &mut u64, faces: usize, entries: &mut Vec<Entry>) {
+    let Some(mut file) = walk::open(path) else {
+        return;
+    };
+    *budget = budget.saturating_sub(12);
+    let Ok(offsets) = sfnt::faces(&mut file) else {
+        return;
+    };
+    *budget = budget.saturating_sub(4 * offsets.len() as u64);
+    for offset in offsets {
+        if entries.len() >= faces || *budget == 0 {
+            return;
+        }
+        // A directory read takes its header, and its records if it has them.
+        *budget = budget.saturating_sub(12);
+        let Ok(directory) = sfnt::directory(&mut file, offset) else {
+            continue;
+        };
+        *budget = budget.saturating_sub(16 * directory.records.len() as u64);
+        let wanted = |tag| {
+            INDEX_TABLES
+                .iter()
+                .find(|(t, _)| *t == tag)
+                .map(|(_, n)| *n)
+        };
+        let Ok(tables) = sfnt::subset(&mut file, &directory, wanted, budget) else {
+            continue;
+        };
+        if let Some(entry) = describe(tables, path, offset) {
+            entries.push(entry);
+        }
+    }
 }
 
 /// The entry for a face of `tables` (its naming, weight and character tables) at `offset` in

@@ -87,16 +87,20 @@ fn bounds_what_a_header_asks_for() {
 }
 
 #[test]
-fn refuses_a_table_past_the_end_of_the_file() {
+fn leaves_out_tables_past_the_end_of_the_file_uncharged() {
     let font = lato().remove(0);
     let mut cut = font.clone();
     cut.truncate(font.len() / 2);
     let mut file = Cursor::new(&cut);
     let directory = directory(&mut file, 0).unwrap();
+    let within = directory
+        .records
+        .iter()
+        .filter(|r| u64::from(r.offset) + u64::from(r.length) <= cut.len() as u64)
+        .count();
+    assert!(within < directory.records.len());
     let mut budget = 1 << 30;
-    assert!(subset(&mut file, &directory, |_| Some(u32::MAX), &mut budget).is_err());
-    assert!(
-        budget < 1 << 30,
-        "what was to be read is taken from the budget"
-    );
+    let tables = subset(&mut file, &directory, |_| Some(u32::MAX), &mut budget).unwrap();
+    assert_eq!(u16::from_be_bytes([tables[4], tables[5]]) as usize, within);
+    assert!((1 << 30) - budget <= cut.len() as u64 + 3 * within as u64);
 }

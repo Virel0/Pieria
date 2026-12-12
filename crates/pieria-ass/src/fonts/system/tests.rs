@@ -269,3 +269,57 @@ impl NonBlocking for fs::OpenOptions {
         self.custom_flags(walk::NONBLOCK)
     }
 }
+
+/// A collection of 256 faces, each of one `cmap` table `length` bytes long at `offset`.
+fn collection_of_cmaps(offset: u32, length: u32) -> Vec<u8> {
+    let count: u32 = 256;
+    let mut out = b"ttcf\x00\x01\x00\x00".to_vec();
+    out.extend(count.to_be_bytes());
+    let directories = 12 + 4 * count;
+    for n in 0..count {
+        out.extend((directories + n * 28).to_be_bytes());
+    }
+    for _ in 0..count {
+        out.extend([0, 1, 0, 0]);
+        out.extend(1u16.to_be_bytes());
+        out.extend([0u8; 6]);
+        out.extend(b"cmap");
+        out.extend(0u32.to_be_bytes());
+        out.extend(offset.to_be_bytes());
+        out.extend(length.to_be_bytes());
+    }
+    out
+}
+
+#[test]
+fn tables_past_the_end_of_a_file_cost_nothing() {
+    // An 8 KB collection whose 256 faces each claim a 4 MiB character map far past its end
+    // would take the whole 256 MiB of indexing if each were charged.
+    let dir = folder("past-end");
+    fs::write(
+        dir.join("0.ttc"),
+        collection_of_cmaps(0x7000_0000, (4 << 20) - 64),
+    )
+    .unwrap();
+    fs::write(dir.join("1.ttf"), lato().remove(0)).unwrap();
+    let mut folders = searched(&[&dir], Bounds::default());
+    assert!(folders.family("lato", 400, false).is_some());
+    let read = folders.searched().unwrap();
+    assert!(read < 1 << 20, "{read} bytes charged");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn one_file_takes_only_its_share_of_the_indexing() {
+    // 256 faces sharing one 4 MiB character map inside the file: 1 GiB if each were read.
+    let dir = folder("share");
+    let mut cmaps = collection_of_cmaps(8192, (4 << 20) - 64);
+    cmaps.resize(8192 + (4 << 20), 0);
+    fs::write(dir.join("0.ttc"), &cmaps).unwrap();
+    fs::write(dir.join("1.ttf"), lato().remove(0)).unwrap();
+    let mut folders = searched(&[&dir], Bounds::default());
+    assert!(folders.family("lato", 400, false).is_some());
+    let read = folders.searched().unwrap();
+    assert!(read <= 17 << 20, "{read} bytes charged");
+    fs::remove_dir_all(&dir).unwrap();
+}

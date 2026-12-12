@@ -115,7 +115,8 @@ pub(crate) fn directory<R: Read + Seek>(file: &mut R, offset: u32) -> io::Result
 }
 
 /// A font of the tables of `face` for which `keep` gives a largest length, read from `file`:
-/// a table longer than that is left out. The kept tables together are taken from `budget`
+/// a table longer than that, or running past the end of the file, is left out. The kept tables
+/// together are taken from `budget`
 /// before they're read, whether reading them then succeeds or not; if they would take more than
 /// is left, nothing is read. The tables follow a directory sorted by tag, each at a multiple of
 /// four bytes, as a font file lays them out.
@@ -125,10 +126,14 @@ pub(crate) fn subset<R: Read + Seek>(
     keep: impl Fn([u8; 4]) -> Option<u32>,
     budget: &mut u64,
 ) -> io::Result<Vec<u8>> {
+    // A table running past the end of the file can't be read, so it's left out before anything
+    // is charged for it.
+    let size = file.seek(SeekFrom::End(0))?;
     let mut kept: Vec<Record> = face
         .records
         .iter()
         .filter(|r| keep(r.tag).is_some_and(|most| r.length <= most))
+        .filter(|r| u64::from(r.offset) + u64::from(r.length) <= size)
         .copied()
         .collect();
     kept.sort_by_key(|r| r.tag);

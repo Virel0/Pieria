@@ -21,8 +21,9 @@ pub(crate) struct Bounds {
     /// The most faces indexed.
     pub(crate) faces: usize,
     /// The most bytes read to index the files (their headers, directories and the tables
-    /// indexing reads).
+    /// indexing reads), and the most of that one file may take.
     pub(crate) scan_bytes: u64,
+    pub(crate) file_bytes: u64,
     /// The most bytes one face loaded from a file may take.
     pub(crate) face_bytes: u64,
     /// The most bytes all faces loaded from files may take together, and how many there may
@@ -33,8 +34,9 @@ pub(crate) struct Bounds {
 
 impl Default for Bounds {
     /// Enough for a desktop system's fonts, several times over (a few hundred files and under
-    /// a thousand faces, whose naming and character tables take under 20 MB), and for its
-    /// largest outline fonts (the faces of a CJK collection take tens of megabytes).
+    /// a thousand faces, whose naming and character tables take under 20 MB, the largest file
+    /// about 2 MB of them), and for its largest outline fonts (the faces of a CJK collection
+    /// take tens of megabytes).
     fn default() -> Self {
         Self {
             depth: 16,
@@ -42,6 +44,7 @@ impl Default for Bounds {
             files: 8_192,
             faces: 4_096,
             scan_bytes: 256 << 20,
+            file_bytes: 16 << 20,
             face_bytes: 64 << 20,
             loaded_bytes: 256 << 20,
             loaded: 64,
