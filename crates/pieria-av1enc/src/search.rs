@@ -259,10 +259,15 @@ impl<'a> Search<'a> {
             let mut dequant = vec![0; n];
             self.quantizer.dequantize(&levels, tx, &mut dequant);
             let mut res = vec![0; n];
-            inverse_2d(&dequant, tx, kind, self.frame.bit_depth, &mut res);
-            let max = (1i32 << self.frame.bit_depth) - 1;
-            for (r, d) in recon.iter_mut().zip(&res) {
-                *r = (*r + d).clamp(0, max);
+            if inverse_2d(&dequant, tx, kind, self.frame.bit_depth, &mut res) {
+                let max = (1i32 << self.frame.bit_depth) - 1;
+                for (r, d) in recon.iter_mut().zip(&res) {
+                    *r = (*r + d).clamp(0, max);
+                }
+            } else {
+                // Coefficients whose inverse transform leaves the ranges 7.13.2 requires
+                // aren't sent: the block is coded without them, as its prediction.
+                levels.fill(0);
             }
         }
         let w = 4usize << tx;

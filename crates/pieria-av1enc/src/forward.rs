@@ -90,7 +90,8 @@ fn measure(n: u32, adst: bool) -> Vec<f64> {
         if let Some(x) = t.get_mut(k) {
             *x = PROBE;
         }
-        inverse_1d(&mut t, n, adst, 40);
+        // At 40 bits nothing a single coefficient makes is out of range.
+        inverse_1d(&mut t, n, adst, 40, &mut true);
         for (v, &s) in vector.iter_mut().zip(&t) {
             *v = f64::from(s) / f64::from(PROBE);
         }

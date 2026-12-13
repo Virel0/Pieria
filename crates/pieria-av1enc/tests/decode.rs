@@ -11,7 +11,7 @@
 
 use std::path::Path;
 
-use pieria_av1enc::{Encoder, Picture, Settings};
+use pieria_av1enc::{Encoder, Picture, Settings, ivf_frame_header, ivf_header};
 use pieria_bits::crc32_ieee;
 use pieria_core::Limits;
 
@@ -51,6 +51,29 @@ fn encode(picture: &[u8], settings: Settings) -> (Vec<u8>, Vec<u8>) {
     (stream, decoded)
 }
 
+/// The picture `files/make.sh` makes for the name `synthetic`: per plane `p`, sample `(x, y)`
+/// is `(3x² + 5y² + 7xy + 91p + (13x xor 29y)) mod 251`, times 4 plus `(x + y) mod 4` at 10
+/// bits, as raw `yuv420p` or `yuv420p10le` bytes.
+fn synthetic(settings: Settings) -> Vec<u8> {
+    let (w, h) = (settings.width as u64, settings.height as u64);
+    let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+    let mut out = Vec::new();
+    for (p, (pw, ph)) in [(w, h), (cw, ch), (cw, ch)].into_iter().enumerate() {
+        for y in 0..ph {
+            for x in 0..pw {
+                let v = (3 * x * x + 5 * y * y + 7 * x * y + 91 * p as u64 + ((13 * x) ^ (29 * y)))
+                    % 251;
+                if settings.bit_depth > 8 {
+                    out.extend_from_slice(&((v * 4 + (x + y) % 4) as u16).to_le_bytes());
+                } else {
+                    out.push(v as u8);
+                }
+            }
+        }
+    }
+    out
+}
+
 #[test]
 fn reconstructions_match_the_black_box_decoder() {
     let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files");
@@ -77,7 +100,11 @@ fn reconstructions_match_the_black_box_decoder() {
             bit_depth: bits.parse().unwrap(),
             quantizer: quantizer.parse().unwrap(),
         };
-        let picture = std::fs::read(pictures.join(name)).unwrap();
+        let picture = if name == "synthetic" {
+            synthetic(settings)
+        } else {
+            std::fs::read(pictures.join(name)).unwrap()
+        };
         let (stream, decoded) = encode(&picture, settings);
         assert_eq!(
             format!("{:08x}", crc32_ieee(&stream)),
@@ -92,7 +119,7 @@ fn reconstructions_match_the_black_box_decoder() {
         );
         checked += 1;
     }
-    assert_eq!(checked, 10);
+    assert_eq!(checked, 15);
 }
 
 #[test]
@@ -110,7 +137,7 @@ fn the_configuration_record_reads_back() {
         let sequence = pieria_headers::av1::find_sequence_header(&config.config_obus)
             .unwrap()
             .unwrap();
-        assert_eq!((config.profile, config.level, config.tier), (0, 31, 0));
+        assert_eq!((config.profile, config.level, config.tier), (0, 0, 0));
         assert_eq!(config.high_bitdepth, bit_depth == 10);
         assert!(config.subsampling_x && config.subsampling_y && !config.monochrome);
         assert_eq!(config.initial_presentation_delay, None);
@@ -193,4 +220,60 @@ fn settings_out_of_range_are_refused() {
             })
             .is_err()
     );
+}
+
+#[test]
+fn ivf_headers_hold_sizes_up_to_16_bits() {
+    let header = ivf_header(65_535, 1, 25, 1, 3).unwrap();
+    assert_eq!(&header[..12], b"DKIF\0\0\x20\0AV01");
+    assert_eq!(&header[12..16], &[0xff, 0xff, 1, 0]);
+    assert_eq!(&header[16..28], &[25, 0, 0, 0, 1, 0, 0, 0, 3, 0, 0, 0]);
+    assert_eq!(ivf_header(1, 65_536, 25, 1, 1), None);
+    assert_eq!(ivf_header(65_536, 1, 25, 1, 1), None);
+    assert_eq!(
+        ivf_frame_header(258, 1),
+        [2, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]
+    );
+}
+
+#[test]
+fn the_largest_allocation_is_checked_against_one_allocation_s_limit() {
+    let settings = Settings {
+        width: 3840,
+        height: 2160,
+        bit_depth: 10,
+        quantizer: 100,
+    };
+    assert!(Encoder::new(settings, &Limits::default()).is_ok());
+    // The coded tile is given up to 4 bytes a luma sample, of 3840 x 2176 once extended.
+    let tile = 3840 * 2176 * 4;
+    let limits = |max_allocation| Limits {
+        max_allocation,
+        ..Limits::default()
+    };
+    assert!(Encoder::new(settings, &limits(tile)).is_ok());
+    assert!(Encoder::new(settings, &limits(tile - 1)).is_err());
+}
+
+#[test]
+fn the_configuration_record_claims_the_sequence_header_s_level() {
+    for (width, height, level) in [(64, 36, 0), (1920, 1080, 8), (4096, 2304, 16), (64, 15, 31)] {
+        let settings = Settings {
+            width,
+            height,
+            bit_depth: 8,
+            quantizer: 100,
+        };
+        let encoder = Encoder::new(settings, &Limits::default()).unwrap();
+        let config = pieria_headers::av1::parse_av1_config(&encoder.config_record()).unwrap();
+        let sequence = pieria_headers::av1::find_sequence_header(&config.config_obus)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (config.level, sequence.level),
+            (level, level),
+            "{width} x {height}"
+        );
+        assert_eq!((config.tier, sequence.tier), (0, 0));
+    }
 }

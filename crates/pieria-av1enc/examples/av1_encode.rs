@@ -30,20 +30,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::File::open(input)?.read_to_end(&mut data)?;
     let frames: Vec<&[u8]> = data.chunks_exact(frame_bytes).collect();
     let ivf = output.ends_with(".ivf");
+    let header = if ivf {
+        let count = u32::try_from(frames.len())?;
+        let header = ivf_header(settings.width, settings.height, 25, 1, count);
+        Some(header.ok_or("IVF holds sizes up to 65535 x 65535: write an .obu file instead")?)
+    } else {
+        None
+    };
     let mut out = std::io::BufWriter::new(std::fs::File::create(output)?);
     let mut recon = rest
         .first()
         .map(std::fs::File::create)
         .transpose()?
         .map(std::io::BufWriter::new);
-    if ivf {
-        out.write_all(&ivf_header(
-            u16::try_from(w)?,
-            u16::try_from(h)?,
-            25,
-            1,
-            u32::try_from(frames.len())?,
-        ))?;
+    if let Some(header) = header {
+        out.write_all(&header)?;
     }
     for (n, raw) in frames.iter().enumerate() {
         let samples: Vec<u16> = if wide {
