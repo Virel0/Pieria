@@ -425,6 +425,7 @@ dependencies = [
  "pieria-gpu",
  "pieria-headers",
  "pieria-inflate",
+ "pieria-jpeg",
  "pieria-loudness",
  "pieria-mkv",
  "pieria-mp3",
@@ -467,6 +468,13 @@ dependencies = [
 
 [[package]]
 name = "pieria-inflate"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
+]
+
+[[package]]
+name = "pieria-jpeg"
 version = "0.0.0"
 dependencies = [
  "pieria-core",
