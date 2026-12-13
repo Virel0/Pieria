@@ -17,8 +17,8 @@ use pieria_fmp4::{AudioCodec, SampleEntry, Tag, TrackSetup};
 use crate::m4a::M4a;
 use crate::{Failure, USAGE, failure, open};
 
-mod compressing;
-mod mixing;
+pub(crate) mod compressing;
+pub(crate) mod mixing;
 mod samples;
 pub(crate) mod tags;
 

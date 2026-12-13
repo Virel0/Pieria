@@ -78,15 +78,15 @@ use crate::{Failure, USAGE, open, print_json};
 
 mod attempt;
 mod av1;
-mod burn;
-mod container;
-mod decoder;
+pub(crate) mod burn;
+pub(crate) mod container;
+pub(crate) mod decoder;
 #[cfg(feature = "dolby-vision-5")]
 mod dovi;
-mod nvdec;
+pub(crate) mod nvdec;
 mod options;
-mod process;
-mod run;
+pub(crate) mod process;
+pub(crate) mod run;
 mod summary;
 mod vaapi;
 mod y4m;
@@ -374,7 +374,7 @@ fn decode(options: &Options) -> Result<Summary, Failure> {
 }
 
 /// Whether `a` and `b` name the same file.
-fn same_file(a: &OsString, b: &OsString) -> bool {
+pub(crate) fn same_file(a: &OsString, b: &OsString) -> bool {
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
         (Ok(a), Ok(b)) => a == b,
         _ => false,

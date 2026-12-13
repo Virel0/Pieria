@@ -1,0 +1,251 @@
+//! Reading `pieria transcode`'s arguments.
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+use pieria_gpu::encode::RateControl;
+
+use super::audio;
+use super::encoders::{Choice, VideoCodec, Wanted as EncoderWanted};
+use crate::convert::mixing;
+use crate::gpu_decode::process::Wanted as Processing;
+
+/// The QP used when neither `--qp` nor `--bitrate` is given, as `gpu-encode` uses.
+const DEFAULT_QP: u8 = 23;
+/// NVENC's preset unless `--preset` says: P4, as Melete asks ffmpeg for.
+const DEFAULT_PRESET: u8 = 4;
+
+/// What the command was asked to do.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Options {
+    pub(crate) file: OsString,
+    pub(crate) dir: PathBuf,
+    pub(crate) video: usize,
+    pub(crate) audio: Option<audio::Wanted>,
+    /// Each segment's start, in nanoseconds on the file's timeline.
+    pub(crate) starts: Vec<i64>,
+    pub(crate) from: usize,
+    /// fMP4 when true, MPEG-TS when false, by the codec when not given.
+    pub(crate) fmp4: Option<bool>,
+    pub(crate) offset_ms: i64,
+    pub(crate) encoder: EncoderWanted,
+    /// The bit depth to encode at, when `--depth` gives it.
+    pub(crate) depth: Option<u8>,
+    /// The height to scale to, the width following as ffmpeg's `scale=-2:H` makes it.
+    pub(crate) height: Option<u32>,
+    /// The GPU's processing: `--scale`, `--filter`, `--matrix`, `--tonemap`.
+    pub(crate) processing: Processing,
+    pub(crate) subtitles: Option<OsString>,
+    pub(crate) subtitle_stream: Option<usize>,
+    pub(crate) fonts: Option<OsString>,
+}
+
+impl Options {
+    /// Whether the segments are fMP4: as `--format` says, or for H.265, as Melete chooses.
+    pub(crate) fn is_fmp4(&self) -> bool {
+        self.fmp4.unwrap_or(self.encoder.codec == VideoCodec::H265)
+    }
+}
+
+/// What the flags gave, before they're checked together.
+#[derive(Default)]
+struct Given {
+    codec: Option<VideoCodec>,
+    qp: Option<u8>,
+    bitrate: Option<u64>,
+    cbr: Option<bool>,
+    choice: Option<Choice>,
+    quality_level: u32,
+    preset: Option<u8>,
+    device: Option<usize>,
+    audio: Option<usize>,
+    channels: Option<u8>,
+    audio_bitrate: Option<u32>,
+    levels: Option<pieria_downmix::Levels>,
+    compress: Option<pieria_compress::Settings>,
+}
+
+/// Reads the arguments, after the command's name, or `None` where they aren't understood.
+pub(crate) fn options(args: &[OsString]) -> Option<Options> {
+    let [file, dir, flags @ ..] = args else {
+        return None;
+    };
+    let mut o = Options {
+        file: file.clone(),
+        dir: PathBuf::from(dir),
+        video: usize::MAX,
+        audio: None,
+        starts: Vec::new(),
+        from: 0,
+        fmp4: None,
+        offset_ms: 0,
+        encoder: EncoderWanted {
+            codec: VideoCodec::H264,
+            choice: Choice::Auto,
+            rate_control: RateControl::ConstantQp(DEFAULT_QP),
+            quality_level: 0,
+            preset: DEFAULT_PRESET,
+            device: None,
+        },
+        depth: None,
+        height: None,
+        processing: Processing::default(),
+        subtitles: None,
+        subtitle_stream: None,
+        fonts: None,
+    };
+    let mut given = Given::default();
+    for pair in flags.chunks(2) {
+        let [flag, value] = pair else { return None };
+        take(&mut o, &mut given, flag.to_str()?, value)?;
+    }
+    finish(o, given)
+}
+
+/// Takes one flag and its value.
+fn take(o: &mut Options, g: &mut Given, flag: &str, value: &OsString) -> Option<()> {
+    if let Some(taken) = take_path(o, flag, value) {
+        return taken.then_some(());
+    }
+    let value = value.to_str()?;
+    let number = |v: &str| v.parse::<usize>().ok();
+    match flag {
+        "--video" => o.video = number(value)?,
+        "--audio" => g.audio = Some(number(value)?),
+        "--from" => o.from = number(value)?,
+        "--offset-ms" => o.offset_ms = value.parse().ok()?,
+        "--starts" => {
+            o.starts = value
+                .split(',')
+                .map(|s| s.parse().ok())
+                .collect::<Option<_>>()?;
+        }
+        "--format" => o.fmp4 = Some(fmp4(value)?),
+        "--codec" => g.codec = Some(codec(value)?),
+        "--qp" => g.qp = Some(value.parse().ok()?),
+        "--bitrate" => g.bitrate = Some(bits_per_second(value)?),
+        "--rate-control" => g.cbr = Some(cbr(value)?),
+        "--encoder" => g.choice = Some(Choice::named(value)?),
+        "--quality-level" => g.quality_level = value.parse().ok()?,
+        "--preset" => g.preset = Some(preset(value)?),
+        "--device" => g.device = Some(number(value)?),
+        "--depth" => o.depth = Some(value.parse().ok().filter(|d| matches!(d, 8 | 10))?),
+        "--height" => o.height = Some(value.parse().ok().filter(|&h: &u32| h > 0)?),
+        "--subtitle-stream" => o.subtitle_stream = Some(number(value)?),
+        "--channels" => g.channels = Some(value.parse().ok().filter(|c| [1, 2, 6].contains(c))?),
+        "--audio-bitrate" => g.audio_bitrate = Some(value.parse().ok().filter(|&k| k > 0)?),
+        "--levels" => g.levels = Some(mixing::levels(value)?),
+        "--compress" => g.compress = Some(pieria_compress::parse(value)?),
+        other => {
+            if !o.processing.take(other, value)? {
+                return None;
+            }
+        }
+    }
+    Some(())
+}
+
+/// Takes a flag whose value is a path: `Some(true)` when taken, `None` when it isn't one.
+fn take_path(o: &mut Options, flag: &str, value: &OsString) -> Option<bool> {
+    match flag {
+        "--subtitles" => o.subtitles = Some(value.clone()),
+        "--fonts" => o.fonts = Some(value.clone()),
+        _ => return None,
+    }
+    Some(true)
+}
+
+/// Checks the flags together and fills in what they leave to defaults.
+fn finish(mut o: Options, g: Given) -> Option<Options> {
+    let rising = o.starts.windows(2).all(|w| matches!(w, [a, b] if a < b));
+    if o.video == usize::MAX || !rising || o.from >= o.starts.len() {
+        return None;
+    }
+    // `--scale` and `--height` both size the picture; `--depth` is the command's own.
+    if o.height.is_some() && o.processing.scale.is_some() {
+        return None;
+    }
+    o.encoder.codec = g.codec?;
+    o.encoder.rate_control = match (g.qp, g.bitrate, g.cbr) {
+        (Some(_), Some(_), _) | (Some(_), None, Some(_)) | (None, None, Some(_)) => return None,
+        (Some(qp), None, None) => RateControl::ConstantQp(qp),
+        (None, Some(b), Some(true)) => RateControl::Cbr(b),
+        (None, Some(b), _) => RateControl::Vbr(b),
+        (None, None, None) => RateControl::ConstantQp(DEFAULT_QP),
+    };
+    o.encoder.choice = g.choice.unwrap_or(Choice::Auto);
+    o.encoder.quality_level = g.quality_level;
+    o.encoder.preset = g.preset.unwrap_or(DEFAULT_PRESET);
+    o.encoder.device = g.device;
+    if o.depth == Some(10) && o.encoder.codec == VideoCodec::H264 {
+        return None;
+    }
+    // Fonts and a subtitle stream are for subtitles only.
+    if (o.fonts.is_some() || o.subtitle_stream.is_some()) && o.subtitles.is_none() {
+        return None;
+    }
+    o.processing.burn = o.subtitles.is_some();
+    let audio_flags = g.channels.is_some()
+        || g.audio_bitrate.is_some()
+        || g.levels.is_some()
+        || g.compress.is_some();
+    o.audio = match g.audio {
+        Some(stream) => Some(audio::Wanted {
+            stream,
+            channels: g.channels.unwrap_or(2),
+            bit_rate: g.audio_bitrate,
+            levels: g.levels,
+            compress: g.compress,
+        }),
+        None if audio_flags => return None,
+        None => None,
+    };
+    Some(o)
+}
+
+fn fmp4(value: &str) -> Option<bool> {
+    match value {
+        "fmp4" => Some(true),
+        "ts" => Some(false),
+        _ => None,
+    }
+}
+
+fn codec(value: &str) -> Option<VideoCodec> {
+    match value {
+        "h264" => Some(VideoCodec::H264),
+        "h265" => Some(VideoCodec::H265),
+        _ => None,
+    }
+}
+
+fn cbr(value: &str) -> Option<bool> {
+    match value {
+        "cbr" => Some(true),
+        "vbr" => Some(false),
+        _ => None,
+    }
+}
+
+/// NVENC's preset, `p1` to `p7`.
+fn preset(value: &str) -> Option<u8> {
+    let n: u8 = value.strip_prefix('p')?.parse().ok()?;
+    (1..=7).contains(&n).then_some(n)
+}
+
+/// Bits per second: a number, or a number with `k` (thousands) or `M` (millions) after it.
+fn bits_per_second(text: &str) -> Option<u64> {
+    let (number, scale) = match text.as_bytes().last()? {
+        b'k' => (text.get(..text.len() - 1)?, 1_000),
+        b'M' => (text.get(..text.len() - 1)?, 1_000_000),
+        _ => (text, 1),
+    };
+    number
+        .parse::<u64>()
+        .ok()?
+        .checked_mul(scale)
+        .filter(|&b| b > 0)
+}
+
+#[cfg(test)]
+mod tests;

@@ -21,6 +21,8 @@
 //! [`nvenc`]). `pieria ssim REFERENCE COPY --width W --height H --format FORMAT` scores raw
 //! frames against their source with SSIM (see [`ssim`]), and `pieria nmr REFERENCE COPY
 //! --channels C --rate HZ` raw audio with a noise-to-mask ratio and SNR (see [`nmr`]).
+//! `pieria transcode FILE DIR ...` decodes a video stream on the GPU, processes and encodes it
+//! there again, converts an audio stream to AAC, and writes HLS segments (see [`transcode`]).
 //! `pieria subtitles FILE [STREAM] --pictures DIR` saves a picture subtitle stream's pictures as
 //! PNG files and lists them (see [`pictures`]).
 //!
@@ -68,6 +70,7 @@ mod subtitles;
 #[cfg(test)]
 mod testing;
 mod tracks;
+mod transcode;
 
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -107,6 +110,15 @@ const USAGE: &str = "usage: pieria probe FILE
                          [--depth 8|10] [--matrix bt709|bt601] [--tonemap sdr|N]
                          [--subtitles FILE [--subtitle-stream N] [--fonts DIR]
                                           [--subtitle-offset SECONDS]]
+       pieria transcode FILE DIR --video N --starts NS,NS,... [--from SEGMENT]
+                        --codec h264|h265 [--bitrate B [--rate-control cbr|vbr] | --qp N]
+                        [--format ts|fmp4] [--offset-ms MS]
+                        [--encoder auto|vulkan|vaapi|nvenc] [--quality-level L]
+                        [--preset p1..p7] [--device N] [--scale WxH | --height H]
+                        [--filter bilinear|bicubic] [--depth 8|10] [--matrix bt709|bt601]
+                        [--tonemap sdr|N] [--subtitles FILE [--subtitle-stream N] [--fonts DIR]]
+                        [--audio N [--channels 1|2|6] [--audio-bitrate KBPS]
+                                   [--levels CENTRE,SURROUND,LFE] [--compress OPTIONS]]
        pieria decode IN -o OUT [--threads N]
        pieria nvenc-encode IN OUT --width W --height H --fps N[/D] --codec h264
                     [--qp N | --bitrate B [--rate-control cbr|vbr]] [--device N] [--gop N]
@@ -179,6 +191,7 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
         [command, rest @ ..] if command == "gpu-encode" => gpu_encode::run(rest),
         [command, rest @ ..] if command == "gpu-decode" => gpu_decode::run(rest),
         [command, rest @ ..] if command == "decode" => decode::run(rest),
+        [command, rest @ ..] if command == "transcode" => transcode::run(rest),
         [command, rest @ ..] if command == "nvenc-encode" => nvenc::run(rest),
         [command, rest @ ..] if command == "ssim" => ssim::run(rest),
         [command, rest @ ..] if command == "nmr" => nmr::run(rest),
