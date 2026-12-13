@@ -27,7 +27,7 @@ const LEFT_OUT: [&str; 3] = [
 /// The tags in a comment block's contents. Fields after one cut short, or without a `=`, are
 /// left out.
 pub(super) fn comments(data: &[u8]) -> Vec<(String, String)> {
-    let mut tags = Vec::new();
+    let mut tags = super::Gathered::default();
     let mut at = 0usize;
     let next = |at: &mut usize| -> Option<&[u8]> {
         let len = u32::from_le_bytes(data.get(*at..at.checked_add(4)?)?.try_into().ok()?);
@@ -37,14 +37,14 @@ pub(super) fn comments(data: &[u8]) -> Vec<(String, String)> {
         data.get(start..end)
     };
     if next(&mut at).is_none() {
-        return tags;
+        return tags.into_vec();
     }
     let Some(count) = data
         .get(at..at + 4)
         .and_then(|b| b.try_into().ok())
         .map(u32::from_le_bytes)
     else {
-        return tags;
+        return tags.into_vec();
     };
     at += 4;
     for _ in 0..count {
@@ -62,9 +62,9 @@ pub(super) fn comments(data: &[u8]) -> Vec<(String, String)> {
             .iter()
             .find(|(from, _)| from.eq_ignore_ascii_case(name))
             .map_or(name, |(_, to)| to);
-        super::add(&mut tags, name, value);
+        tags.add(name, value);
     }
-    tags
+    tags.into_vec()
 }
 
 /// The tags of an Ogg stream's packet, if it is a comment header: Vorbis's (type 3, `vorbis`,

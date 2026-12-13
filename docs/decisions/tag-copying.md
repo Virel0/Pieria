@@ -6,7 +6,11 @@ of FLAC files and of an Ogg file's first stream (Vorbis, Opus or FLAC), the ID3v
 file's start (versions 2.2, 2.3 and 2.4, written from id3.org's documents), and an MP4 file's
 metadata items (`pieria_mp4::items`, Apple's QuickTime File Format), each with ffmpeg's renamings
 and quirks as observed: repeated Vorbis names joined by `;`, ID3v2.3's year and day as one date,
-ID3v1 genre numbers as names, comments and lyrics named as ffmpeg names them. Each target writes
+ID3v1 genre numbers as names, comments and lyrics named as ffmpeg names them; ID3 frames' grouping
+identity bytes are stepped over, and an ID3v2.2 tag marked compressed (a scheme the format never
+defined) or any tag larger than the limits allow is left unread, as a damaged one is. A name that
+comes again is found by its lower case in a map, so tags gather in time proportional to their
+number, and the writers merge names the same way. Each target writes
 them as ffmpeg's muxer does: FLAC every tag as a Vorbis comment (`ALBUMARTIST`, `TRACKNUMBER`,
 `DISCNUMBER` and `DESCRIPTION` for `album_artist`, `track`, `disc` and `comment`, other names in
 capitals, `ENCODER=Pieria` last, no padding), M4A its 16 names (`audio-conversion.md`), MP3 its

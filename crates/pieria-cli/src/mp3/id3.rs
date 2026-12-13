@@ -85,13 +85,18 @@ pub(super) fn gapless(delay: u64, padding: u64, samples: u64) -> Vec<u8> {
 /// given for each.
 pub(super) fn tag(given: &[(String, String)]) -> Tag {
     let mut names: Vec<(&str, &str)> = Vec::new();
+    // Each name's place in `names`, by its lower case: a tag of many names stays quick.
+    let mut at: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for (name, value) in given {
         if name.eq_ignore_ascii_case("encoder") {
             continue;
         }
-        match names.iter_mut().find(|(n, _)| n.eq_ignore_ascii_case(name)) {
+        match at.get(&name.to_lowercase()).and_then(|&i| names.get_mut(i)) {
             Some(slot) => slot.1 = value,
-            None => names.push((name, value)),
+            None => {
+                at.insert(name.to_lowercase(), names.len());
+                names.push((name, value));
+            }
         }
     }
     let mut frames = Vec::new();
@@ -176,5 +181,15 @@ mod tests {
                 .unwrap()
                 .starts_with(" 00000000 0000020F 000003E8 000000000000AC44")
         );
+    }
+
+    #[test]
+    fn many_names_take_time_in_proportion() {
+        let given: Vec<(String, String)> = (0..200_000)
+            .map(|i| (format!("name{}", i % 100_000), i.to_string()))
+            .collect();
+        let started = std::time::Instant::now();
+        let _ = tag(&given);
+        assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
     }
 }
