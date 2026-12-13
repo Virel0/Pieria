@@ -17,10 +17,14 @@ the decoder decodes on to rebuild its filter banks, LFE interpolation and ADPCM 
 each frame back as damage until all of them are right again, so that one damaged frame leaves a gap
 a few frames long rather than ending the job. A rebuild that lasts more than a second of frames, as
 where ADPCM carries from frame to frame without a break, turns into a refusal, and the host falls
-back to ffmpeg for the stream. Two details of joining the core to the lossless channels were read
-from ffmpeg the same way: a core's surround pair is under the lossless set's side surrounds where
-the set has those and no surrounds, and the core, once scaled back up and rounded to the MSB part's
-scale, is kept to 24 bits (`docs/observations/dts-lossless.md`).
+back to ffmpeg for the stream. `pieria-audio` says a frame was lost where it can tell: in a raw or
+transport stream, where a core frame doesn't start where the one before it ended or lossless audio
+comes without its core; in Matroska, where the timestamps jump by more than half a frame. A frame
+cut cleanly out of a raw stream can't be told from the stream, and ffmpeg's decoder doesn't tell it
+either. Two details of joining the core to the lossless channels were read from ffmpeg the same way:
+a core's surround pair is under the lossless set's side surrounds where the set has those and no
+surrounds, and the core, once scaled back up and rounded to the MSB part's scale, is kept to 24 bits
+(`docs/observations/dts-lossless.md`).
 
 Why: Every Blu-ray DTS-HD Master Audio track examined codes its core channels as the residual
 over the core, so without the core's exact integer decode none of them could be decoded and the

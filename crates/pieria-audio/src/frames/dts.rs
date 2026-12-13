@@ -14,6 +14,15 @@ pub(crate) struct DtsFrames {
     fixed: pieria_dts::FixedDecoder,
     /// Whether a frame of the stream had lossless audio.
     lossless_seen: bool,
+    /// Whether a core frame was decoded for lossless audio.
+    core_seen: bool,
+    /// Where the frame about to be decoded starts, as the caller knows it, and where the next
+    /// core frame should start after the last one decoded, give or take the second value.
+    pub(super) place: Option<Place>,
+    next: Option<(Place, u64)>,
+    /// Where the substream of the last core frame decoded starts in a raw stream: stepped onto
+    /// after the frame fails, it isn't lossless audio without its core.
+    substream: Option<Place>,
     lossless: pieria_dts::Lossless,
     /// The core's channels as `pieria_headers::ac3::location` bits, and their speakers.
     layout: Option<(u16, Vec<u32>)>,
@@ -24,6 +33,36 @@ pub(crate) struct DtsFrames {
     /// Whether the last frame's lossless audio was refused after its headers' CRCs passed: a
     /// form this decoder doesn't decode, which ends the stream rather than leave a gap.
     pub(super) refused: bool,
+}
+
+/// Where a frame starts: a byte of a raw stream, or a container's timestamp in nanoseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Place {
+    Byte(u64),
+    Time(u64),
+}
+
+/// Whether a frame starting at `at` comes after one that was missed, by where the one after the
+/// last decoded should have started.
+fn gap(at: Option<Place>, next: Option<(Place, u64)>) -> bool {
+    match (at, next) {
+        (Some(Place::Byte(at)), Some((Place::Byte(next), _))) => at != next,
+        (Some(Place::Time(at)), Some((Place::Time(next), within))) => at > next + within,
+        _ => false,
+    }
+}
+
+/// Where the frame after one starting at `at` should start, give or take: `size` bytes on in a
+/// raw stream, where the frame's checked headers give it; half its duration either way in a
+/// container's timestamps, `samples` at `rate`.
+fn after(at: Option<Place>, size: Option<usize>, samples: u32, rate: u32) -> Option<(Place, u64)> {
+    match at? {
+        Place::Byte(at) => Some((Place::Byte(at + size? as u64), 0)),
+        Place::Time(at) => {
+            let ns = u64::from(samples) * 1_000_000_000 / u64::from(rate.max(1));
+            Some((Place::Time(at + ns), ns / 2))
+        }
+    }
 }
 
 /// Decodes a DTS frame: its DTS-HD substream's lossless audio, where it has some, as the
@@ -38,14 +77,40 @@ pub(super) fn dts(
     sink: &mut Sink<'_, '_>,
 ) -> Result<Sent, Error> {
     frames.refused = false;
+    let at = frames.place.take();
     let found = pieria_dts::lossless_data(data);
     // Once the stream has shown lossless audio, its core is decoded in fixed point in every
     // frame that has one, lossless data damaged or not, as the core's prediction and filter
     // banks carry on from frame to frame.
     frames.lossless_seen |= matches!(found, Ok(Some(_)));
     let sync = data.first_chunk::<4>().map(|s| u32::from_be_bytes(*s));
-    let fixed = (frames.lossless_seen && sync == Some(pieria_headers::dts::CORE_SYNC))
-        .then(|| frames.fixed.decode(data));
+    let has_core = sync == Some(pieria_headers::dts::CORE_SYNC);
+    // Lossless audio without the core it lies over is damage: its core frame is missing, and the
+    // core's state lost a frame, unless it's the substream of the last core frame decoded,
+    // stepped onto after that frame failed. A core frame after a gap lost one too.
+    let without_core = frames.core_seen && !has_core && matches!(found, Ok(Some(_)));
+    let own = at.is_some() && at == frames.substream;
+    if (without_core && !own) || (frames.core_seen && has_core && gap(at, frames.next)) {
+        frames.fixed.missed();
+    }
+    if without_core {
+        return Err(Error::Invalid {
+            at: 0,
+            what: "DTS-HD lossless audio without the core frame it lies over",
+        });
+    }
+    let fixed = (frames.lossless_seen && has_core).then(|| {
+        frames.core_seen = true;
+        // The frame's size only where the substream's CRCs vouch for it.
+        let size = found.as_ref().ok().and_then(Option::as_ref).map(|f| f.size);
+        let core = pieria_headers::dts::parse_core(data).ok();
+        frames.next = core.and_then(|c| after(at, size, c.samples, c.sample_rate));
+        frames.substream = match (at, core) {
+            (Some(Place::Byte(at)), Some(c)) => Some(Place::Byte(at + c.size as u64)),
+            _ => None,
+        };
+        frames.fixed.decode(data)
+    });
     let found = match found {
         Err(e @ Error::Unsupported { .. }) => {
             frames.refused = true;

@@ -11,7 +11,7 @@ use pieria_headers::opus::parse_opus_head;
 use pieria_mkv::Track;
 use pieria_probe::Codec;
 
-use crate::frames::{Frames, Tally};
+use crate::frames::{Frames, Place, Tally};
 use crate::sink::{Each, Sink, Trim};
 use crate::{speakers, unsupported};
 
@@ -65,6 +65,9 @@ pub(crate) fn decode<S: Source + Sync + ?Sized>(
         // end's is dropped.
         let padding = frame.discard_padding.and_then(|ns| u64::try_from(ns).ok());
         sink.cut_next(padding.map_or(0, |ns| samples_in(ns, rate)), None);
+        if let Ok(ticks) = u64::try_from(frame.timestamp) {
+            frames.place(Place::Time(ticks.saturating_mul(mkv.info.timestamp_scale)));
+        }
         let flow = frames.packet(&frame.data, &mut sink, &mut tally);
         sink.cut_next(0, None);
         pieria_core::buffers::give(frame.data);

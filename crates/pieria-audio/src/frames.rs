@@ -17,6 +17,7 @@ pub(crate) use crate::stream::ByteStream;
 
 mod dts;
 
+pub(crate) use dts::Place;
 use dts::{DtsFrames, dts};
 
 /// The most bytes a raw stream keeps ahead of the frame being decoded: more than an E-AC-3
@@ -257,6 +258,14 @@ impl Frames {
             }
         }
         Ok(ControlFlow::Continue(()))
+    }
+
+    /// Says where the frame [`Self::decode`] gets next starts, for decoders whose state carries
+    /// from frame to frame and must know when one was lost.
+    pub(crate) fn place(&mut self, place: Place) {
+        if let Self::Dts(frames) = self {
+            frames.place = Some(place);
+        }
     }
 
     /// Decodes the frame `data` starts with, sends it on, and says how many bytes it took. The

@@ -183,3 +183,59 @@ fn damaged_lossless_data_doesnt_leave_the_core_behind() {
         assert_eq!(samples, &expected, "speaker {speaker:#x}");
     }
 }
+
+/// Each channel's samples by speaker bit, decoding `data` through the audio jobs' entry point.
+fn decode_bytes(data: &[u8]) -> Result<BTreeMap<u32, Vec<i32>>, Error> {
+    let mut out: BTreeMap<u32, Vec<i32>> = BTreeMap::new();
+    each_block(data, None, &Limits::default(), |audio, speakers| {
+        let Audio::Int(block) = audio else {
+            panic!("lossless audio as floats");
+        };
+        for (c, &speaker) in speakers.iter().enumerate() {
+            out.entry(speaker)
+                .or_default()
+                .extend_from_slice(block.channel(c).unwrap());
+        }
+        Ok(ControlFlow::Continue(()))
+    })
+    .map(|_| out)
+}
+
+#[test]
+fn a_damaged_core_frame_leaves_a_gap_not_the_end() {
+    // xll-core.dtshd three times over, raw, with the second frame's core sync word damaged:
+    // that frame goes, the next is held back while the core's state is rebuilt, and the rest
+    // come out as in the whole stream.
+    let once = std::fs::read(here("../pieria-dts/tests/files/xll-core.dtshd")).unwrap();
+    let whole: Vec<u8> = once.iter().copied().cycle().take(once.len() * 3).collect();
+    let first = pieria_dts::lossless_data(&whole).unwrap().unwrap().size;
+    let mut damaged = whole.clone();
+    damaged[first] ^= 0x01;
+    let want = decode_bytes(&whole).unwrap();
+    let got = decode_bytes(&damaged).unwrap();
+    assert_eq!(got.len(), want.len());
+    for (speaker, samples) in &got {
+        let all = &want[speaker];
+        assert_eq!(all.len(), 9 * 512);
+        let frames: Vec<Option<usize>> = samples
+            .chunks(512)
+            .map(|c| all.chunks(512).position(|w| w == c))
+            .collect();
+        eprintln!("DBG got {} frames match {:?}", samples.len() / 512, frames);
+        let expected: Vec<i32> = all[..512].iter().chain(&all[3 * 512..]).copied().collect();
+        assert_eq!(samples, &expected, "speaker {speaker:#x}");
+    }
+}
+
+#[test]
+fn a_frame_lost_from_a_container_holds_the_next_back() {
+    // xll-core.dtshd in Matroska without its second frame, the timestamps showing the gap: the
+    // third frame's core would run a frame behind, so it's held back, not given wrong.
+    let whole = decode_bytes(&std::fs::read(here("tests/files/xll-core.mka")).unwrap()).unwrap();
+    let lost =
+        decode_bytes(&std::fs::read(here("tests/files/xll-core-lost.mka")).unwrap()).unwrap();
+    assert_eq!(lost.len(), whole.len());
+    for (speaker, samples) in &lost {
+        assert_eq!(samples[..], whole[speaker][..512], "speaker {speaker:#x}");
+    }
+}

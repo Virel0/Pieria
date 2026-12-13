@@ -5,7 +5,7 @@ use std::ops::ControlFlow;
 
 use pieria_core::{Error, Limits};
 
-use crate::frames::{AHEAD, Frames, Tally};
+use crate::frames::{AHEAD, Frames, Place, Tally};
 use crate::sink::Sink;
 
 /// A raw AC-3, E-AC-3 or DTS stream, as a file or a transport stream's packets run its frames
@@ -17,6 +17,8 @@ use crate::sink::Sink;
 pub(crate) struct ByteStream {
     data: Vec<u8>,
     at: usize,
+    /// The stream's bytes already let go of.
+    gone: u64,
 }
 
 impl ByteStream {
@@ -24,6 +26,7 @@ impl ByteStream {
     pub(crate) fn push(&mut self, bytes: &[u8], limits: &Limits) -> Result<(), Error> {
         if self.at > 0 {
             self.data.drain(..self.at);
+            self.gone += self.at as u64;
             self.at = 0;
         }
         let held = self.data.len().saturating_add(bytes.len());
@@ -46,6 +49,7 @@ impl ByteStream {
             if rest.is_empty() || (!end && rest.len() < AHEAD) {
                 return Ok(ControlFlow::Continue(()));
             }
+            frames.place(Place::Byte(self.gone + self.at as u64));
             match frames.decode(rest, sink) {
                 Ok(sent) => {
                     let (flow, used) = sent?;
