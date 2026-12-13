@@ -49,3 +49,28 @@ fn a_moved_pattern_is_found_to_a_quarter_sample() {
     };
     assert!(sad(mv) < sad([16, 48]));
 }
+
+#[test]
+fn vectors_stay_within_the_specification_s_range() {
+    // A 4096-wide ramp whose best match for an 8 × 8 block at the left edge lies past the right
+    // edge, where the clamped reference repeats the last column: from [0, 16000] the search
+    // pulls right, but no component may reach 1 << 14 (is_mv_valid, 6.10.25).
+    let (w, h) = (4096usize, 8usize);
+    let luma: Vec<u16> = (0..h)
+        .flat_map(|_| (0..w).map(|x| (x / 16) as u16))
+        .collect();
+    let chroma = vec![128; (w / 2) * (h / 2)];
+    let planes = [luma, chroma.clone(), chroma];
+    let r = Reference::new(&planes, w, h).unwrap();
+    let source = vec![255; 64];
+    let t = Target {
+        source: &source,
+        x: 0,
+        y: 0,
+        n: 8,
+        frame: (w, h),
+        bit_depth: 8,
+    };
+    let mv = search(&r, &t, &[[0, 16000]], 0.0);
+    assert!(mv.iter().all(|v| v.abs() < 1 << 14), "{mv:?}");
+}

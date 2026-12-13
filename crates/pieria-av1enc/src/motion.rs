@@ -3,7 +3,8 @@
 //! plus a rate term. Whole samples first, from the best of a few starting vectors by a diamond
 //! search whose step halves from 16 samples to 1, then half and quarter samples around the
 //! best through the decoder's own interpolation (`inter::predict`), so the vector found is the
-//! one whose prediction was measured.
+//! one whose prediction was measured. Every candidate, refinements included, is clamped to at
+//! most 16 samples past the frame's edges and to the range is_mv_valid allows (6.10.25).
 
 use crate::frame::{ALLOW_HIGH_PRECISION_MV, Mv};
 use crate::inter::{Reference, predict};
@@ -12,6 +13,9 @@ use crate::mvcode;
 /// The farthest a vector may point past the frame's edges, in samples beyond the block's
 /// own size: past it the clamped reference only repeats edge samples.
 const MARGIN: i32 = 16;
+/// The largest whole-sample component, in eighths: is_mv_valid (6.10.25) requires every
+/// component of a vector below `1 << 14`.
+const MV_LIMIT: i32 = (1 << 14) - 8;
 
 /// The block searched for: its luma samples and where they lie.
 pub(crate) struct Target<'a> {
@@ -50,6 +54,7 @@ pub(crate) fn search(reference: &Reference<'_>, t: &Target<'_>, starts: &[Mv], r
         (t.frame.1 as i32 - t.y as i32 + MARGIN) * 8,
         (t.frame.0 as i32 - t.x as i32 + MARGIN) * 8,
     ];
+    let (lo, hi) = (lo.map(|v| v.max(-MV_LIMIT)), hi.map(|v| v.min(MV_LIMIT)));
     let clamp = |mv: Mv| [mv[0].clamp(lo[0], hi[0]), mv[1].clamp(lo[1], hi[1])];
     let mut buffer = vec![0; t.n * t.n];
     let cost = |mv: Mv, buffer: &mut Vec<i32>| {
@@ -106,7 +111,7 @@ pub(crate) fn search(reference: &Reference<'_>, t: &Target<'_>, starts: &[Mv], r
                 if dr == 0 && dc == 0 {
                     continue;
                 }
-                let mv = [centre[0] + dr * step, centre[1] + dc * step];
+                let mv = clamp([centre[0] + dr * step, centre[1] + dc * step]);
                 let c = cost(mv, &mut buffer);
                 if c < best.cost {
                     best = Best { mv, cost: c };

@@ -108,7 +108,13 @@ impl TileWriter<'_> {
         if first.is_some() && idx_coded != inter.ref_mv_idx {
             return Err(mismatch);
         }
-        // assign_mv( 0 ).
+        // assign_mv( 0 ), whose result is_mv_valid (6.10.25) must accept.
+        if inter.mv.iter().any(|v| v.abs() >= 1 << 14) {
+            return Err(Error::Invalid {
+                at: 0,
+                what: "AV1 encoder: a motion vector past the specification's range",
+            });
+        }
         let pred = stack.pred(inter.mode, inter.ref_mv_idx);
         if new {
             let diff = [inter.mv[0] - pred[0], inter.mv[1] - pred[1]];
@@ -120,3 +126,6 @@ impl TileWriter<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

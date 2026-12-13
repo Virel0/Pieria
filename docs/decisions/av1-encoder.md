@@ -112,8 +112,10 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   samples, runs a diamond search whose step halves from 16 samples to 1, then tries the eight
   neighbours at half and then quarter samples through the decoder's own interpolation; each
   position costs its sum of absolute differences plus the square root of the multiplier times
-  a guess at the difference's bits, and vectors reach at most 16 samples past the frame's
-  edges. Motion vector differences are coded as 5.11.32 reads them, without the high
+  a guess at the difference's bits. Every position tried, refinements included, lies at most
+  16 samples past the frame's edges and within the range is_mv_valid allows (each component
+  below 2^14 eighths, so 16,376 for whole samples); the tile writer refuses any vector outside
+  that range. Motion vector differences are coded as 5.11.32 reads them, without the high
   precision bit.
 - **Later stages,** as planned: (3) the deblocking filter, CDEF and loop restoration, and rate
   control; (4) tiles, threads, SIMD with safe twins and speed presets; then quality and speed
