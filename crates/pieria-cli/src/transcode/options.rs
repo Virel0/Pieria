@@ -310,5 +310,18 @@ fn bits_per_second(text: &str) -> Option<u64> {
         .filter(|&b| b > 0)
 }
 
+/// Refuses `--api vaapi` (status 2) where the run processes pictures, which only Vulkan Video's
+/// decoders do: a depth the source doesn't have needs them as scaling does. Known only once the
+/// source's depth is, so checked before anything starts rather than with the other flags.
+pub(crate) fn check_api(o: &Options, processing: &Processing) -> Result<(), crate::Failure> {
+    if o.api == Api::Vaapi && processing.any() {
+        return Err(crate::Failure::new(
+            2,
+            "--api vaapi decodes without processing: this run changes the pictures' depth or size",
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests;

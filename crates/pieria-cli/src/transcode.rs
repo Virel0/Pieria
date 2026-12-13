@@ -182,6 +182,7 @@ fn transcode(o: &Options) -> Result<Summary, Failure> {
     if let Some(h) = o.height {
         processing.scale = Some([even_width(details.width, details.height, h), h]);
     }
+    options::check_api(o, &processing)?;
     let script = script(o, start.as_ref().map(|s| s.1))?;
     let input = video::Input {
         source: &source,
