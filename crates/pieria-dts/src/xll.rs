@@ -24,6 +24,10 @@ use header::{ChannelSet, Common, Context};
 const MAX_CHANNELS: usize = 32;
 /// The width of the lossy core's samples.
 const INTERNAL: u32 = 24;
+/// The core's samples scaled back up are kept to 24 bits, as ffmpeg's decoder keeps them
+/// (`docs/observations/dts-lossless.md`).
+const HIGHEST: i64 = (1 << (INTERNAL - 1)) - 1;
+const LOWEST: i64 = -(1 << (INTERNAL - 1));
 
 /// The integer samples of a lossy core, for the channels coded as the residual over it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -233,7 +237,7 @@ impl Lossless {
                 if let Some(s) = self.samples.get_mut(first + ch) {
                     for (x, &c) in s.iter_mut().zip(source) {
                         let c = (i64::from(c) * scale + (1 << 15)) >> 16;
-                        let c = rounded(rounded(c, down), msb) << msb;
+                        let c = rounded(rounded(c, down), msb).clamp(LOWEST, HIGHEST) << msb;
                         *x = x.wrapping_add(c as i32);
                     }
                 }

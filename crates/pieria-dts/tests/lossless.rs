@@ -193,3 +193,39 @@ fn a_damaged_sync_word_is_damage_not_a_split() {
     let e = lossless_data(&data).unwrap_err();
     assert!(matches!(e, Error::Invalid { .. }), "{e:?}");
 }
+
+#[test]
+fn the_scaled_up_core_is_kept_to_24_bits() {
+    // The side surrounds carry the rear ones' downmix at −3 dB, so the core's are scaled back up
+    // by 92682 / 2^16 before the residual is added; ffmpeg's decoder keeps the result to 24
+    // bits. Lss is the fifth core channel of C, L, R, LFE1, Lss, Rss and the seventh decoded
+    // one of C, L, R, LFE1, Lsr, Rsr, Lss, Rss.
+    const INVERSE: i64 = 92682;
+    let data = bytes("xll-core.dtshd");
+    let found = lossless_data(&data).unwrap().unwrap();
+    let stored = core_samples("xll-core.dtshd").unwrap()[..6 * 512].to_vec();
+    let decode_with = |core: &[i32]| {
+        let mut decoder = Lossless::default();
+        let core = Core {
+            mask: CORE_MASK,
+            len: 512,
+            samples: core,
+        };
+        let frame = decoder.decode(found.xll, true, Some(core)).unwrap();
+        frame.audio.channel(6).unwrap().to_vec()
+    };
+    let before = decode_with(&stored);
+    let scaled = |c: i32| (i64::from(c) * INVERSE + (1 << 15)) >> 16;
+    // A sample whose residual is far enough below the scaled core for the sum to stay in range.
+    let at = (0..512)
+        .find(|&i| i64::from(before[i]) - scaled(stored[4 * 512 + i]) < -1_000_000)
+        .unwrap();
+    let with_scaled = |target: i64| {
+        let mut core = stored.clone();
+        core[4 * 512 + at] = ((target << 16) / INVERSE) as i32;
+        decode_with(&core)[at]
+    };
+    let top = 1 << 23;
+    assert_ne!(with_scaled(top - 200_000), with_scaled(top - 100_000));
+    assert_eq!(with_scaled(top + 100_000), with_scaled(top + 200_000));
+}
