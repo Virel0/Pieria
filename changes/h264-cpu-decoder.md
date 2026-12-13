@@ -9,3 +9,9 @@
 - `pieria decode` takes H.264 Annex B streams and writes raw planes; exit status 4 for what the
   decoder refuses. It decodes on one thread and refuses `--threads` for H.264; its summary lists
   the frames' sizes where a stream changes size.
+
+### Fixed
+
+- H.264's decoded picture buffer (`pieria-headers`, which the GPU decoders use too) puts out the
+  frames waiting at an IDR picture that changes the picture's size or the buffer's, instead of
+  dropping them, so a stream joined from parts of different sizes loses no frames.
