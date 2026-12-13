@@ -37,8 +37,7 @@ h264 cabac-weights 128x96 10 -vf fade=in:0:10 -bf 2 -x264-params weightp=2:weigh
 h264 cabac-idc1 128x96 8 -bf 2 -x264-params cabac-idc=1:8x8dct=0
 # Cropped from whole macroblocks, coded as possibly interlaced but in progressive frames.
 h264 crop-122x92 122x92 6 -profile:v high -coder 0 -bf 2 -x264-params fake-interlaced=1
-# Refused until the contexts of cabac_init_idc 2, and 1's 8x8 contexts, are checked against the
-# specification's text: idc 2 with and without 8x8 transforms, idc 1 with them.
+# CABAC with cabac_init_idc 2, with and without 8x8 transforms, and 1 with them.
 h264 cabac-idc2 64x48 2 -bf 0 -x264-params cabac-idc=2
 h264 cabac-idc2-4x4 128x96 8 -bf 2 -x264-params cabac-idc=2:8x8dct=0
 h264 cabac-idc1-8x8 128x96 8 -bf 2 -x264-params cabac-idc=1
