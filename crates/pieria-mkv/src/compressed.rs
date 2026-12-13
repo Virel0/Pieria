@@ -61,8 +61,8 @@ pub(crate) fn codec_private(t: &mut Track, at: u64, limits: &Limits) -> Result<(
 /// Whether the reader gives `t`'s frames and codec private data as its codec expects them, so
 /// they can be stored again uncompressed: nothing encrypted or compressed twice, frames the
 /// frame readers restore, and codec private data that's empty, untouched by the compression,
-/// or compressed with zlib, the one algorithm [`codec_private`] undoes.
-pub(crate) fn restored(t: &Track) -> bool {
+/// or compressed with zlib, the one algorithm the reader undoes in codec private data.
+pub fn restored(t: &Track) -> bool {
     let Some(c) = &t.compression else {
         return !t.encrypted && !t.chained_compression;
     };

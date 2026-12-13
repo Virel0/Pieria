@@ -1,0 +1,192 @@
+//! What a `pieria transcode` run is set up with, from its options and the file: the bit depth
+//! and size to encode at, the subtitles, where the audio starts, the colour the container
+//! describes, the frame rate the encoder is told, and the segments.
+
+use pieria_core::Limits;
+use pieria_probe::{Details, Report};
+use pieria_remux::File;
+
+use super::encoders::{MOST_PICTURES, VideoCodec};
+use super::options::Options;
+use crate::gpu_decode::burn::{self, Script};
+use crate::{Failure, failure};
+
+/// The bit depth to encode at: `--depth`, or 8 for H.264 and tone-mapped pictures, else the
+/// source's.
+pub(crate) fn target_depth(o: &Options, source: u8) -> u8 {
+    match (o.depth, o.encoder.codec) {
+        (Some(d), _) => d,
+        (None, VideoCodec::H264) => 8,
+        (None, VideoCodec::H265) if o.processing.tonemap.is_some() => 8,
+        (None, VideoCodec::H265) => {
+            if source > 8 {
+                10
+            } else {
+                8
+            }
+        }
+    }
+}
+
+/// The width ffmpeg's `scale=-2:H` gives a `width` by `height` picture scaled to `to` high: the
+/// even number nearest to the width that keeps its shape.
+pub(crate) fn even_width(width: u32, height: u32, to: u32) -> u32 {
+    let exact = u64::from(width) * u64::from(to);
+    let pairs = (exact + u64::from(height)) / (2 * u64::from(height.max(1)));
+    u32::try_from(pairs * 2).unwrap_or(u32::MAX).max(2)
+}
+
+/// The subtitles to burn in, timed from the video's first picture: `offset_ns` is how far the
+/// keyframe reading starts at comes after the stream's first.
+pub(crate) fn script(o: &Options, offset_ns: Option<i64>) -> Result<Option<Script>, Failure> {
+    let Some(file) = &o.subtitles else {
+        return Ok(None);
+    };
+    let same = crate::gpu_decode::same_file(file, &o.file);
+    let streams = burn::Streams {
+        subtitles: o.subtitle_stream,
+        video: same.then_some(o.video),
+    };
+    let limits = Limits::default();
+    let mut script = Script::read_stream(file, streams, o.fonts.as_ref(), &limits)?;
+    script.offset_ns = offset_ns.unwrap_or(0);
+    Ok(Some(script))
+}
+
+/// When the audio stream's first sample is shown: a Matroska track's first block's time; in an
+/// MP4 file, where its empty edits end ([`empty_edits_ns`]), as `pieria-audio` decodes from the
+/// first edit that shows media and the video's times include the empty edits.
+pub(crate) fn audio_zero(
+    source: &std::fs::File,
+    file: &File<'_>,
+    report: &Report,
+    o: &Options,
+) -> Result<i64, Failure> {
+    let Some(wanted) = &o.audio else {
+        return Ok(0);
+    };
+    let stream = report
+        .streams
+        .get(wanted.stream)
+        .filter(|s| matches!(s.details, Details::Audio(_)))
+        .ok_or_else(|| Failure::new(2, "--audio names a stream that isn't audio"))?;
+    let mkv = match file {
+        File::Matroska(mkv) => mkv,
+        File::Mp4(movie) => {
+            let track = movie.tracks.iter().find(|t| u64::from(t.id) == stream.id);
+            return Ok(track.map_or(0, |t| empty_edits_ns(&t.edits, movie.timescale)));
+        }
+        File::Avi(..) => return Ok(0),
+    };
+    let limits = Limits::default();
+    let first = pieria_mkv::first_frames(source, mkv, &[stream.id], 1, &limits).map_err(failure)?;
+    let scale = i64::try_from(mkv.info.timestamp_scale).unwrap_or(1_000_000);
+    Ok(first
+        .first()
+        .map_or(0, |f| f.timestamp.saturating_mul(scale)))
+}
+
+/// How long an MP4 track's leading empty edits last, in nanoseconds: `edits`' durations are in
+/// ticks of the movie's `timescale`.
+pub(crate) fn empty_edits_ns(edits: &[pieria_mp4::Edit], timescale: u32) -> i64 {
+    let ticks: u64 = edits
+        .iter()
+        .take_while(|e| e.media_time.is_none())
+        .map(|e| e.duration)
+        .fold(0, u64::saturating_add);
+    let ns = u128::from(ticks) * 1_000_000_000 / u128::from(timescale.max(1));
+    i64::try_from(ns).unwrap_or(i64::MAX)
+}
+
+/// The colour of the pictures encoded, as the container describes it: BT.709 where tone-mapped,
+/// else the source's with the matrix `--matrix` names; none where the source says nothing.
+pub(crate) fn colour(
+    source: Option<&pieria_probe::Colour>,
+    processing: &crate::gpu_decode::process::Wanted,
+) -> Option<([u8; 3], bool)> {
+    if processing.tonemap.is_some() {
+        return Some(([1, 1, 1], false));
+    }
+    let c = source?;
+    let matrix = match processing.matrix {
+        Some(pieria_gpu::picture::Matrix::Bt709) => 1,
+        Some(pieria_gpu::picture::Matrix::Bt601) => 6,
+        Some(pieria_gpu::picture::Matrix::Bt2020) => 9,
+        None => c.matrix,
+    };
+    let codes = [c.primaries, c.transfer, matrix];
+    (codes != [2, 2, 2]).then_some((codes, c.full_range.unwrap_or(false)))
+}
+
+/// The frame rate the encoder is told, as `[numerator, denominator]`: the stream's, or 24 a
+/// second where it gives none.
+pub(crate) fn frame_rate(rate: Option<(u64, u64)>) -> [u32; 2] {
+    let fit = |v: u64| u32::try_from(v).ok().filter(|&v| v > 0);
+    rate.and_then(|(n, d)| Some([fit(n)?, fit(d)?]))
+        .unwrap_or([24, 1])
+}
+
+/// How often a whole file gets a keyframe, as Melete has ffmpeg force them.
+pub(crate) const WHOLE_KEYFRAMES_NS: i64 = 6_000_000_000;
+
+/// The longest stretch one encoder call takes, so what's held in memory stays bounded however
+/// long a segment runs.
+const MOST_CALL_NS: i64 = 20_000_000_000;
+
+/// Where segments start, the one the run starts with, the last it must reach, and the most
+/// pictures one encoder call takes; for a whole file, the interval segments start at instead.
+pub(crate) struct Plan {
+    pub(crate) starts: Vec<i64>,
+    pub(crate) from: usize,
+    pub(crate) last: Option<usize>,
+    pub(crate) gop: u32,
+    pub(crate) every: Option<i64>,
+}
+
+/// The run's segments: those `--starts` gives, or for a whole file one at the first picture
+/// [`WHOLE_KEYFRAMES_NS`] or more after the last one's first, from the first picture on,
+/// whatever the file says of its length.
+pub(crate) fn plan(o: &Options, frame_rate: [u32; 2]) -> Plan {
+    if !o.format().whole() {
+        return Plan {
+            starts: o.starts.clone(),
+            from: o.from,
+            last: Some(o.starts.len() - 1),
+            gop: gop(&o.starts, o.from, frame_rate),
+            every: None,
+        };
+    }
+    Plan {
+        // No audio is cut: it all goes in.
+        starts: vec![i64::MIN],
+        from: 0,
+        last: None,
+        gop: gop(&[0, WHOLE_KEYFRAMES_NS], 0, frame_rate),
+        every: Some(WHOLE_KEYFRAMES_NS),
+    }
+}
+
+/// Which segment each picture falls in, as `plan` says.
+pub(crate) fn cuts(plan: &Plan) -> super::video::Cuts {
+    match plan.every {
+        Some(interval) => super::video::Cuts::every(interval),
+        None => super::video::Cuts::new(plan.starts.clone(), plan.from),
+    }
+}
+
+/// The most pictures one encoder call takes: the longest segment's, but at most
+/// [`MOST_CALL_NS`]' worth, with two to spare; at least one, at most [`MOST_PICTURES`].
+pub(crate) fn gop(starts: &[i64], from: usize, [num, den]: [u32; 2]) -> u32 {
+    let longest = starts
+        .iter()
+        .skip(from)
+        .zip(starts.iter().skip(from + 1))
+        .map(|(a, b)| b.saturating_sub(*a))
+        .max()
+        .unwrap_or(6_000_000_000)
+        .min(MOST_CALL_NS);
+    let pictures = i128::from(longest) * i128::from(num) / (i128::from(den.max(1)) * 1_000_000_000);
+    u32::try_from(pictures + 2)
+        .unwrap_or(MOST_PICTURES)
+        .clamp(1, MOST_PICTURES)
+}

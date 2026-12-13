@@ -415,7 +415,7 @@ fn write<S: pieria_core::Source + ?Sized>(
 /// before it: built again with the samples moved by its size until that size settles. A box
 /// grows only where a track's offsets pass 32 bits and its `stco` becomes a `co64`, once per
 /// track, so `tracks` growths, one first build and one that confirms the size suffice.
-fn settle(
+pub(crate) fn settle(
     tracks: usize,
     before: u64,
     mut build: impl FnMut(u64) -> Result<Vec<u8>, Failure>,

@@ -23,14 +23,15 @@ const DEFAULT_PRESET: u8 = 4;
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Options {
     pub(crate) file: OsString,
+    /// The folder of HLS segments, or the file for MP4 and Matroska.
     pub(crate) dir: PathBuf,
     pub(crate) video: usize,
     pub(crate) audio: Option<audio::Wanted>,
     /// Each segment's start, in nanoseconds on the file's timeline.
     pub(crate) starts: Vec<i64>,
     pub(crate) from: usize,
-    /// fMP4 when true, MPEG-TS when false, by the codec when not given.
-    pub(crate) fmp4: Option<bool>,
+    /// What's written: as `--format` says, or HLS segments in the format the codec takes.
+    pub(crate) format: Option<Format>,
     pub(crate) offset_ms: i64,
     pub(crate) encoder: EncoderWanted,
     /// The bit depth to encode at, when `--depth` gives it.
@@ -46,10 +47,44 @@ pub(crate) struct Options {
     pub(crate) api: Api,
 }
 
+/// What `--format` names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Format {
+    /// HLS segments in MPEG-TS.
+    Ts,
+    /// HLS segments in fMP4.
+    Fmp4,
+    /// One MP4 file, its movie box first.
+    Mp4,
+    /// One Matroska file, the other tracks copied.
+    Mkv,
+}
+
+impl Format {
+    /// Its name, as `--format` and the summary give it.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Ts => "ts",
+            Self::Fmp4 => "fmp4",
+            Self::Mp4 => "mp4",
+            Self::Mkv => "mkv",
+        }
+    }
+
+    /// Whether it's one whole file rather than HLS segments.
+    pub(crate) fn whole(self) -> bool {
+        matches!(self, Self::Mp4 | Self::Mkv)
+    }
+}
+
 impl Options {
-    /// Whether the segments are fMP4: as `--format` says, or for H.265, as Melete chooses.
-    pub(crate) fn is_fmp4(&self) -> bool {
-        self.fmp4.unwrap_or(self.encoder.codec == VideoCodec::H265)
+    /// What's written: as `--format` says, or for H.265 fMP4 segments and for H.264 MPEG-TS
+    /// segments, as Melete chooses.
+    pub(crate) fn format(&self) -> Format {
+        self.format.unwrap_or(match self.encoder.codec {
+            VideoCodec::H265 => Format::Fmp4,
+            VideoCodec::H264 => Format::Ts,
+        })
     }
 }
 
@@ -83,7 +118,7 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
         audio: None,
         starts: Vec::new(),
         from: 0,
-        fmp4: None,
+        format: None,
         offset_ms: 0,
         encoder: EncoderWanted {
             codec: VideoCodec::H264,
@@ -127,7 +162,7 @@ fn take(o: &mut Options, g: &mut Given, flag: &str, value: &OsString) -> Option<
                 .map(|s| s.parse().ok())
                 .collect::<Option<_>>()?;
         }
-        "--format" => o.fmp4 = Some(fmp4(value)?),
+        "--format" => o.format = Some(format(value)?),
         "--codec" => g.codec = Some(codec(value)?),
         "--qp" => g.qp = Some(value.parse().ok()?),
         "--bitrate" => g.bitrate = Some(bits_per_second(value)?),
@@ -167,7 +202,18 @@ fn take_path(o: &mut Options, flag: &str, value: &OsString) -> Option<bool> {
 /// Checks the flags together and fills in what they leave to defaults.
 fn finish(mut o: Options, g: Given) -> Option<Options> {
     let rising = o.starts.windows(2).all(|w| matches!(w, [a, b] if a < b));
-    if o.video == usize::MAX || !rising || o.from >= o.starts.len() {
+    let whole = o.format.is_some_and(Format::whole);
+    // A whole file is made from the start, keyframes every few seconds: no starts, no offset.
+    let placed = if whole {
+        o.starts.is_empty() && o.from == 0 && o.offset_ms == 0
+    } else {
+        rising && o.from < o.starts.len()
+    };
+    if o.video == usize::MAX || !placed {
+        return None;
+    }
+    // Matroska copies every audio track as it is.
+    if o.format == Some(Format::Mkv) && g.audio.is_some() {
         return None;
     }
     // `--scale` and `--height` both size the picture; `--depth` is the command's own.
@@ -216,18 +262,16 @@ fn finish(mut o: Options, g: Given) -> Option<Options> {
     // fMP4 can't hold a time before zero, and the AAC encoder's first frame starts 1,024
     // samples before the audio: with audio, fMP4 needs its times moved on. Refused up front,
     // before an init segment or a first segment is written.
-    if o.is_fmp4() && o.audio.is_some() && o.offset_ms < FMP4_AUDIO_OFFSET_MS {
+    if o.format() == Format::Fmp4 && o.audio.is_some() && o.offset_ms < FMP4_AUDIO_OFFSET_MS {
         return None;
     }
     Some(o)
 }
 
-fn fmp4(value: &str) -> Option<bool> {
-    match value {
-        "fmp4" => Some(true),
-        "ts" => Some(false),
-        _ => None,
-    }
+fn format(value: &str) -> Option<Format> {
+    [Format::Ts, Format::Fmp4, Format::Mp4, Format::Mkv]
+        .into_iter()
+        .find(|f| f.name() == value)
 }
 
 fn codec(value: &str) -> Option<VideoCodec> {

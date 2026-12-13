@@ -1,3 +1,4 @@
+use super::encoders::{MOST_PICTURES, VideoCodec};
 use super::*;
 
 #[test]
@@ -26,7 +27,9 @@ fn a_call_takes_the_longest_segment_with_two_to_spare() {
     assert_eq!(gop(&[0, 6 * s, 20 * s], 1, [25, 1]), 352);
     // One segment: six seconds' worth.
     assert_eq!(gop(&[0], 0, [30, 1]), 182);
-    assert_eq!(gop(&[0, 100_000 * s], 0, [60, 1]), MOST_PICTURES);
+    // A very long segment is encoded twenty seconds at a time.
+    assert_eq!(gop(&[0, 100_000 * s], 0, [60, 1]), 1202);
+    assert_eq!(gop(&[0, 100_000 * s], 0, [10_000, 1]), MOST_PICTURES);
 }
 
 #[test]
