@@ -451,3 +451,7 @@ ffmpeg $quiet -f lavfi -i "$glide" -c:a libopus -b:a 24k -cluster_time_limit 100
 # The MP4 ramp starting half a second late, by an empty edit.
 # shellcheck disable=SC2086
 ffmpeg $quiet -itsoffset 0.5 -i pcm-ramp.mp4 -c copy pcm-ramp-late.mp4
+# The AAC glide half a second after a picture, so its frames start off the stream's grid.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "testsrc2=size=32x32:rate=4:duration=6" -f lavfi -itsoffset 0.5 \
+  -i "$glide" -c:v libx264 -g 4 -c:a aac -b:a 32k -cluster_time_limit 1000 window-aac-late.mkv

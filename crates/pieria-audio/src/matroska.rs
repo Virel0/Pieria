@@ -68,10 +68,19 @@ pub(crate) fn decode<S: Source + Sync + ?Sized>(
             | Codec::Mp1
             | Codec::Opus
     );
+    let at_time = |timestamp: i64| timestamp as f64 * scale as f64 * rate_f / 1e9 - skip;
+    // Frames start every frame's length from the track's first block, which needn't be the
+    // timeline's 0 (sound that starts after the picture): the grid is anchored there, at the
+    // nearest sample to its time, where decoding from the start puts it.
+    let grid = if fixed {
+        first_block(source, &mkv, number, limits)?.map(|t| at_time(t).round())
+    } else {
+        None
+    };
     let placed = |timestamp: i64| Placed {
-        at: timestamp as f64 * scale as f64 * rate_f / 1e9 - skip,
+        at: at_time(timestamp),
         within: scale as f64 * rate_f / 1e9,
-        frames_from: fixed.then_some(-skip),
+        frames_from: grid,
     };
     let mut tally = Tally::default();
     if let Some(config) = frames.alac_config().filter(|_| threads.get() > 1) {
@@ -208,6 +217,22 @@ fn cluster_before<S: Source + ?Sized>(
         (Ok(()), Some(t)) if u64::try_from(t).is_ok_and(|t| t <= ticks) => Some(at),
         _ => None,
     })
+}
+
+/// The time of track `number`'s first block, in the segment's ticks; `None` for a track
+/// without any.
+fn first_block<S: Source + ?Sized>(
+    source: &S,
+    mkv: &pieria_mkv::Matroska,
+    number: u64,
+    limits: &Limits,
+) -> Result<Option<i64>, Error> {
+    let mut first = None;
+    pieria_mkv::each_frame(source, mkv, &[number], None, limits, |frame| {
+        first = Some(frame.timestamp);
+        Ok(ControlFlow::Break(()))
+    })?;
+    Ok(first)
 }
 
 /// A Cluster element's ID (Matroska, RFC 9559).
