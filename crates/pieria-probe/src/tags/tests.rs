@@ -1,3 +1,5 @@
+use pieria_core::Limits;
+
 use super::*;
 
 fn syncsafe_bytes(n: usize) -> [u8; 4] {
@@ -106,4 +108,56 @@ fn sizes_an_id3v2_tag() {
     assert_eq!(id3::tag_size(b"ID3\x04\x00\x10\x00\x00\x00\x01"), Some(21));
     assert_eq!(id3::tag_size(b"ID3\x04\x00\x00\x80\x00\x00\x00"), None);
     assert_eq!(id3::tag_size(b"ID3\x05\x00\x00\x00\x00\x00\x00"), None);
+}
+
+#[test]
+fn many_comments_take_time_in_proportion() {
+    // 100,000 fields of 50,000 names: each name once, its two values joined, quickly (merging
+    // by searching the list took 25 s for as many).
+    let mut data = vec![0, 0, 0, 0];
+    data.extend(100_000u32.to_le_bytes());
+    for i in 0..100_000 {
+        let field = format!("N{}={i}", i % 50_000);
+        data.extend((field.len() as u32).to_le_bytes());
+        data.extend(field.as_bytes());
+    }
+    let started = std::time::Instant::now();
+    let tags = vorbis::comments(&data);
+    assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+    assert_eq!(tags.len(), 50_000);
+    assert_eq!(tags[7].1, "7;50007");
+}
+
+#[test]
+fn steps_over_grouping_identity_bytes() {
+    // ID3v2.3's flag 0x0020 and ID3v2.4's 0x0040: one byte of group before the frame's data.
+    let v23 = frame(b"TIT2", 4u32.to_be_bytes(), [0, 0x20], b"\x07\x00Hi");
+    assert_eq!(
+        id3::frames(&tag(3, 0, &v23)),
+        [("title".to_owned(), "Hi".to_owned())]
+    );
+    let v24 = frame(b"TIT2", syncsafe_bytes(4), [0, 0x40], b"\x07\x03Hi");
+    assert_eq!(
+        id3::frames(&tag(4, 0, &v24)),
+        [("title".to_owned(), "Hi".to_owned())]
+    );
+}
+
+#[test]
+fn leaves_a_compressed_id3v2_2_tag_unread() {
+    let frames = b"TT2\x00\x00\x03\x00Hi";
+    assert!(!id3::frames(&tag(2, 0, frames)).is_empty());
+    assert!(id3::frames(&tag(2, 0x40, frames)).is_empty());
+}
+
+#[test]
+fn a_tag_past_the_limits_is_left_unread() {
+    // An ID3v2 tag saying it holds 4 KiB, read with 1 KiB allowed: no tags, and no error.
+    let mut file = tag(4, 0, &vec![0u8; 4096]);
+    file.extend_from_slice(&[0xFF, 0xFB, 0x90, 0x00]);
+    let limits = Limits {
+        max_allocation: 1024,
+        ..Limits::default()
+    };
+    assert_eq!(read(file.as_slice(), &limits).unwrap(), []);
 }

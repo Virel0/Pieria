@@ -5,6 +5,8 @@
 //! with `--copy-tags`, the source's, as `pieria_probe::tags` reads them (ffmpeg's
 //! `-map_metadata 0`), then those given with `--tag`, which win for the same name.
 
+use std::collections::HashMap;
+
 use pieria_core::{Limits, Source};
 use pieria_fmp4::Tag;
 
@@ -51,6 +53,8 @@ const VORBIS: [(&str, &str); 4] = [
 /// or with `=`) is left out.
 pub(crate) fn vorbis_names(given: &[(String, String)]) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
+    // Each name's place in `out`: a tag of many names stays quick.
+    let mut at: HashMap<String, usize> = HashMap::new();
     for (name, value) in given {
         let valid = !name.is_empty()
             && name
@@ -63,9 +67,12 @@ pub(crate) fn vorbis_names(given: &[(String, String)]) -> Vec<(String, String)> 
             .iter()
             .find(|(from, _)| from.eq_ignore_ascii_case(name))
             .map_or_else(|| name.to_ascii_uppercase(), |(_, to)| (*to).to_owned());
-        match out.iter_mut().find(|(n, _)| *n == name) {
+        match at.get(&name).and_then(|&i| out.get_mut(i)) {
             Some((_, v)) => v.clone_from(value),
-            None => out.push((name, value.clone())),
+            None => {
+                at.insert(name.clone(), out.len());
+                out.push((name, value.clone()));
+            }
         }
     }
     out.push(("ENCODER".to_owned(), "Pieria".to_owned()));
@@ -178,5 +185,19 @@ mod tests {
         assert_eq!(position("2/x"), Some((2, 0)));
         assert_eq!(position("/3"), None);
         assert_eq!(position("70000"), None);
+    }
+
+    #[test]
+    fn many_names_take_time_in_proportion() {
+        // 100,000 names, each given twice: kept once each, last value, quickly (quadratic
+        // merging took 25 s for as many).
+        let given: Vec<(String, String)> = (0..200_000)
+            .map(|i| (format!("NAME{}", i % 100_000), i.to_string()))
+            .collect();
+        let started = std::time::Instant::now();
+        let names = vorbis_names(&given);
+        assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+        assert_eq!(names.len(), 100_001);
+        assert_eq!(names[5], ("NAME5".to_owned(), "100005".to_owned()));
     }
 }

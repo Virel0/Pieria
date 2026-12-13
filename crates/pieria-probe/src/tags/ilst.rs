@@ -26,7 +26,7 @@ const UTF8: u32 = 1;
 
 /// The tags `items` give.
 pub(super) fn tags(items: &[Item]) -> Vec<(String, String)> {
-    let mut tags = Vec::new();
+    let mut tags = super::Gathered::default();
     for item in items {
         let text = || String::from_utf8_lossy(&item.data).into_owned();
         let value = match (&item.kind, &item.named) {
@@ -41,10 +41,10 @@ pub(super) fn tags(items: &[Item]) -> Vec<(String, String)> {
             _ => None,
         };
         if let Some((name, value)) = value {
-            super::add(&mut tags, &name, &value);
+            tags.add(&name, &value);
         }
     }
-    tags
+    tags.into_vec()
 }
 
 /// A track or disc item's number and total: two bytes reserved, the number, the total.

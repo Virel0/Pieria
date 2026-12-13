@@ -156,10 +156,14 @@ pub(super) fn tag_size(head: &[u8]) -> Option<u64> {
 
 /// The tags of a whole ID3v2 tag. A frame cut short ends the reading.
 pub(super) fn frames(tag: &[u8]) -> Vec<(String, String)> {
-    let mut tags = Vec::new();
+    let mut tags = super::Gathered::default();
     let Some(&[_, _, _, major, _, flags, a, b, c, d]) = tag.get(..10) else {
-        return tags;
+        return tags.into_vec();
     };
+    // ID3v2.2's compression flag: its scheme was never defined, so the tag can't be read.
+    if major == 2 && flags & 0x40 != 0 {
+        return tags.into_vec();
+    }
     let size = usize::try_from(syncsafe([a, b, c, d])).unwrap_or(usize::MAX);
     let body = tag.get(10..).unwrap_or_default();
     let body = body.get(..size.min(body.len())).unwrap_or_default();
@@ -192,9 +196,9 @@ pub(super) fn frames(tag: &[u8]) -> Vec<(String, String)> {
             ),
             None => year,
         };
-        super::add(&mut tags, "date", &date);
+        tags.add("date", &date);
     }
-    tags
+    tags.into_vec()
 }
 
 /// Where the frames start after any extended header.
@@ -245,13 +249,20 @@ fn frame(body: &[u8], at: usize, major: u8) -> Option<([u8; 4], u16, &[u8], usiz
     Some((id, flags, body.get(start..end)?, end))
 }
 
-/// A frame's data, its own unsynchronisation undone and a data length indicator dropped (ID3v2.4);
-/// None for one compressed or encrypted.
+/// A frame's data, a grouping identity byte and (ID3v2.4) a data length indicator dropped and its
+/// own unsynchronisation undone; None for one compressed or encrypted.
 fn frame_data(data: &[u8], major: u8, flags: u16) -> Option<Vec<u8>> {
     match major {
         3 if flags & 0x00C0 != 0 => None,
+        // A grouping identity byte comes before the data.
+        3 if flags & 0x0020 != 0 => Some(data.get(1..)?.to_vec()),
         4 if flags & 0x000C != 0 => None,
         4 => {
+            let data = if flags & 0x0040 != 0 {
+                data.get(1..)?
+            } else {
+                data
+            };
             let data = if flags & 0x0001 != 0 {
                 data.get(4..)?
             } else {
@@ -268,7 +279,7 @@ fn frame_data(data: &[u8], major: u8, flags: u16) -> Option<Vec<u8>> {
 }
 
 /// Adds what frame `id` with `data` gives to `tags`.
-fn read_frame(tags: &mut Vec<(String, String)>, id: &[u8; 4], data: &[u8]) {
+fn read_frame(tags: &mut super::Gathered, id: &[u8; 4], data: &[u8]) {
     match id {
         b"TXXX" => {
             let mut strings = strings(data);
@@ -280,7 +291,7 @@ fn read_frame(tags: &mut Vec<(String, String)>, id: &[u8; 4], data: &[u8]) {
                     .find(|(frame, _)| frame.as_slice() == name.as_bytes())
                     .map(|(_, n)| *n)
                     .or((name == "USLT").then_some("lyrics"));
-                super::add(tags, renamed.unwrap_or(&name), &value);
+                tags.add(renamed.unwrap_or(&name), &value);
             }
         }
         b"COMM" | b"USLT" => {
@@ -301,7 +312,7 @@ fn read_frame(tags: &mut Vec<(String, String)>, id: &[u8; 4], data: &[u8]) {
                 // Lyrics with a description weren't observed.
                 (_, false) => return,
             };
-            super::add(tags, &name, &text);
+            tags.add(&name, &text);
         }
         b"TSSE" => {}
         [b'T', ..] => {
@@ -310,9 +321,9 @@ fn read_frame(tags: &mut Vec<(String, String)>, id: &[u8; 4], data: &[u8]) {
             };
             let value = if id == b"TCON" { genre(&value) } else { value };
             match NAMES.iter().find(|(frame, _)| *frame == id) {
-                Some((_, name)) => super::add(tags, name, &value),
+                Some((_, name)) => tags.add(name, &value),
                 None if id.iter().all(u8::is_ascii_alphanumeric) => {
-                    super::add(tags, &String::from_utf8_lossy(id), &value);
+                    tags.add(&String::from_utf8_lossy(id), &value);
                 }
                 None => {}
             }
