@@ -42,8 +42,15 @@ pub struct Limiter {
     release: f64,
     /// Each phase's taps (an eighth, a quarter … seven eighths past a sample), `2 × SIDE` each.
     taps: [[f32; 2 * SIDE]; PHASES],
-    /// The last `2 × SIDE` samples of each channel, oldest first, for the interpolation.
-    history: Vec<VecDeque<f32>>,
+    /// The last `2 × SIDE` samples of each channel, for the interpolation, written twice over
+    /// (at `at` and `at + 2 × SIDE`) so the window is always one slice, oldest first, from
+    /// `at + 1`.
+    history: Vec<[f32; 4 * SIDE]>,
+    /// Where the newest sample of each channel's history was written.
+    at: usize,
+    /// The most a phase's taps can multiply a sample's size by: where a window's largest sample
+    /// times this stays under the ceiling, no point between can pass it.
+    gain_bound: f32,
     /// The samples waiting for their gain, frames of `channels`, oldest first.
     delayed: VecDeque<f32>,
     /// The needs of the samples not yet past the look-ahead's least, with their index: a
@@ -92,7 +99,12 @@ impl Limiter {
             lookahead,
             release: 1.0 - (-1.0 / (RELEASE * rate)).exp(),
             taps,
-            history: vec![VecDeque::from(vec![0.0; 2 * SIDE]); channels],
+            history: vec![[0.0; 4 * SIDE]; channels],
+            at: 2 * SIDE - 1,
+            gain_bound: taps
+                .iter()
+                .map(|p| p.iter().map(|t| t.abs()).sum::<f32>())
+                .fold(0.0, f32::max),
             delayed: VecDeque::new(),
             least: VecDeque::new(),
             recent: VecDeque::new(),
@@ -143,13 +155,25 @@ impl Limiter {
         // The largest of the points between the middle two samples of each channel's window.
         let mut between = 0f32;
         let mut middle = 0f32;
+        self.at = (self.at + 1) % (2 * SIDE);
+        let at = self.at;
         for (c, history) in self.history.iter_mut().enumerate() {
-            history.pop_front();
-            history.push_back(frame.get(c).copied().unwrap_or(0.0));
-            middle = middle.max(history.get(SIDE - 1).copied().unwrap_or(0.0).abs());
+            let x = frame.get(c).copied().unwrap_or(0.0);
+            for slot in [at, at + 2 * SIDE] {
+                if let Some(s) = history.get_mut(slot) {
+                    *s = x;
+                }
+            }
+            let window = history.get(at + 1..at + 1 + 2 * SIDE).unwrap_or_default();
+            middle = middle.max(window.get(SIDE - 1).copied().unwrap_or(0.0).abs());
+            let largest = window.iter().fold(0f32, |m, v| m.max(v.abs()));
+            if largest * self.gain_bound <= self.ceiling {
+                // Nothing between can pass the ceiling: the bound stands for the points.
+                between = between.max(largest * self.gain_bound);
+                continue;
+            }
             for phase in &self.taps {
-                let value: f32 = phase.iter().zip(history.iter()).map(|(t, x)| t * x).sum();
-                between = between.max(value.abs());
+                between = between.max(dot(phase, window).abs());
             }
         }
         // The sample SIDE behind the newest: itself, and the points on either side.
@@ -198,6 +222,17 @@ impl Limiter {
             .collect();
         Some(out)
     }
+}
+
+/// The sum of the products of `taps` and `window`, in eight running sums so it vectorises.
+fn dot(taps: &[f32], window: &[f32]) -> f32 {
+    let mut sums = [0f32; 8];
+    for (t, w) in taps.as_chunks::<8>().0.iter().zip(window.as_chunks::<8>().0) {
+        for ((s, a), b) in sums.iter_mut().zip(t).zip(w) {
+            *s += a * b;
+        }
+    }
+    sums.iter().sum()
 }
 
 /// The modified Bessel function of the first kind, order 0, by its power series.
