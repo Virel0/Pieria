@@ -1,0 +1,79 @@
+use std::path::PathBuf;
+
+use super::*;
+
+pub(crate) fn file(name: &str) -> std::ffi::OsString {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/files/stills")
+        .join(name)
+        .into_os_string()
+}
+
+#[test]
+fn counts_the_clock_on_across_its_wrap() {
+    assert_eq!(clock_ns(90_000, 180_000), 1_000_000_000);
+    assert_eq!(clock_ns(90_000, 0), -1_000_000_000);
+    // A time just past the 33-bit wrap is after one just before it.
+    assert_eq!(clock_ns((1 << 33) - 90_000, 0), 1_000_000_000);
+    assert_eq!(ticks_ns(90_000), 1_000_000_000);
+    assert_eq!(scaled_ns(1001, (1, 24_000)), 41_708_333);
+    assert_eq!(scaled_ns(-3, (1_000_000, 1_000_000_000)), -3_000_000);
+}
+
+#[test]
+fn reads_a_transport_streams_video_from_its_own_start() {
+    let opened = open_video(&file("mpeg2-keys-96x64.ts"), None, &Limits::default()).unwrap();
+    assert_eq!(opened.codec, Codec::Mpeg2);
+    assert_eq!(opened.size, (96, 64));
+    assert_eq!(opened.frame_ns, 200_000_000);
+    // The sound starts half a second before the video, which ffmpeg's times start from.
+    assert!(opened.origin_ns - opened.start_ns >= 500_000_000);
+    let mut frames = Vec::new();
+    opened
+        .each_frame(None, &Limits::default(), &mut |f| {
+            frames.push((f.pts_ns, f.keyframe));
+            Ok(ControlFlow::Continue(()))
+        })
+        .unwrap();
+    assert_eq!(frames.len(), 60);
+    // ffprobe counts 19 I-pictures.
+    assert_eq!(frames.iter().filter(|f| f.1).count(), 19);
+    assert_eq!(frames[0], (Some(opened.origin_ns), true));
+}
+
+#[test]
+fn starts_matroska_at_the_cued_keyframe_before_a_time() {
+    let opened = open_video(&file("mpeg2-share-96x64.mkv"), None, &Limits::default()).unwrap();
+    assert_eq!(opened.origin_ns, opened.start_ns);
+    let mut first = None;
+    let from = opened.start_ns + 7_000_000_000;
+    opened
+        .each_frame(Some(from), &Limits::default(), &mut |f| {
+            first = Some((f.pts_ns, f.keyframe));
+            Ok(ControlFlow::Break(()))
+        })
+        .unwrap();
+    let (pts, keyframe) = first.unwrap();
+    assert!(keyframe && pts.unwrap() <= from && pts.unwrap() > from - 2_000_000_000);
+}
+
+#[test]
+fn refuses_what_stills_are_not_made_from() {
+    let audio = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../pieria-flac/tests/files")
+        .read_dir()
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|e| e == "flac"))
+        .unwrap();
+    let refused = open_video(&audio.into_os_string(), None, &Limits::default());
+    assert_eq!(refused.err().map(|f| f.code), Some(4));
+    let ts = file("mpeg2-keys-96x64.ts");
+    assert_eq!(
+        open_video(&ts, Some(1), &Limits::default())
+            .err()
+            .map(|f| f.code),
+        Some(4)
+    );
+}

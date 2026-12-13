@@ -80,13 +80,13 @@ mod attempt;
 mod av1;
 mod burn;
 mod container;
-mod decoder;
+pub(crate) mod decoder;
 #[cfg(feature = "dolby-vision-5")]
 mod dovi;
-mod nvdec;
+pub(crate) mod nvdec;
 mod options;
 mod process;
-mod run;
+pub(crate) mod run;
 mod summary;
 mod vaapi;
 mod y4m;
@@ -96,7 +96,7 @@ use decoder::Decoder;
 use run::Output;
 
 pub(crate) use nvdec::Api;
-pub(crate) use options::{Options, options};
+pub(crate) use options::{Options, options, seconds_ns};
 
 /// How much of the input is read at a time.
 const CHUNK: usize = 1 << 20;
@@ -305,7 +305,7 @@ impl<R: Read> Input<R> {
 }
 
 /// Where decoded pictures go.
-type Sink<'a> = dyn FnMut(&Frame<'_>) -> io::Result<()> + 'a;
+pub(crate) type Sink<'a> = dyn FnMut(&Frame<'_>) -> io::Result<()> + 'a;
 
 /// Why reading the input failed.
 fn read_failure(e: io::Error) -> Failure {

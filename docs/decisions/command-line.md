@@ -111,6 +111,14 @@ asks for, gives status 4; a bit rate and a quality together give status 2.
 `pieria silence [--threads N] [--noise LEVEL] [--duration SECONDS] FILE [STREAM]` prints an audio
 stream's silences as ffmpeg's `silencedetect` finds them, as one line of JSON (`silence.md`).
 
+`pieria trickplay FILE DIR --width W [--height H] [--interval SECONDS] [--columns N] [--rows N]
+[--stream N] [--api auto|vulkan|vaapi|nvdec] [--threads N]` writes seek-bar previews from a
+video's keyframes into DIR as JPEG sheets and prints Melete's index of them as one line of JSON
+(`trickplay.md`). `pieria black-frames FILE [STREAM] [--start SECONDS] [--length SECONDS]
+[--threshold LEVEL] [--width W] [--api auto|vulkan|vaapi|nvdec] [--threads N]` prints each
+second's share of black over a window of a video as ffmpeg's `blackframe` measures it
+(`black-frames.md`). Both refuse a stream they don't decode with status 4.
+
 `pieria nvenc-encode IN OUT --width W --height H --fps N[/D] --codec h264 [--qp N | --bitrate B
 [--rate-control cbr|vbr]] [--device N] [--gop N] [--pixel-format nv12|yuv420p] [--preset p1..p7]
 [--tuning high-quality|low-latency|ultra-low-latency] [--lookahead N] [--aq] [--frames N]` encodes

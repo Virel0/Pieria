@@ -141,6 +141,16 @@ impl<'a> Decoder<'a> {
         }
     }
 
+    /// Has VA-API's decoders read out only the pictures `wanted` asks for, as it's asked just
+    /// before each; the others read out every picture.
+    pub(crate) fn set_wanted(&mut self, wanted: impl FnMut() -> bool + 'static) {
+        match self {
+            Self::VaH264(d) => d.set_wanted(Some(Box::new(wanted))),
+            Self::VaH265(d) => d.set_wanted(Some(Box::new(wanted))),
+            Self::H264(_) | Self::H265(_) | Self::Av1(_) | Self::Nvdec(_) => {}
+        }
+    }
+
     /// The GPU's time in the picture shader so far, where pictures are processed.
     pub(crate) fn shader_time(&self) -> Option<Duration> {
         match self {

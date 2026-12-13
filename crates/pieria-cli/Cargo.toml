@@ -27,6 +27,7 @@ pieria-gpu = { path = "../pieria-gpu", features = ["serde"] }
 # Dolby Vision profile 5's reference, with the dolby-vision-5 feature alone.
 pieria-dolby-vision = { path = "../pieria-dolby-vision", optional = true }
 pieria-headers = { path = "../pieria-headers" }
+pieria-jpeg = { path = "../pieria-jpeg" }
 pieria-loudness = { path = "../pieria-loudness" }
 pieria-mkv = { path = "../pieria-mkv" }
 pieria-mp3 = { path = "../pieria-mp3" }
@@ -43,6 +44,10 @@ pieria-ts = { path = "../pieria-ts" }
 pieria-vaapi = { path = "../pieria-vaapi", features = ["serde"] }
 serde = "=1.0.230"
 serde_json = "=1.0.157"
+
+[dev-dependencies]
+# The JPEG encoder's own reader, to check the sheets written.
+pieria-jpeg = { path = "../pieria-jpeg", features = ["check"] }
 
 [features]
 # `gpu-decode --dolby-vision 5`: Dolby Vision profile 5 to HDR10. Off by default, never in builds
