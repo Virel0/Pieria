@@ -158,9 +158,18 @@ fn open_nvenc(
     shape: &Shape,
     device: Option<usize>,
 ) -> Result<Box<dyn VideoEncoder + 'static>, Failure> {
-    match (wanted.codec, shape.depth) {
-        (VideoCodec::H264, 8) => nvenc(wanted, shape, device, &Limits::default()),
-        _ => Err(unsupported("NVENC encodes H.264 at 8 bits so far")),
+    let codec = nvenc_codec(wanted.codec, shape.depth)
+        .ok_or_else(|| unsupported("NVENC encodes H.264 at 8 bits, H.265 at 8 or 10"))?;
+    nvenc(wanted, shape, (codec, device), &Limits::default())
+}
+
+/// NVENC's codec for `codec` at `depth` bits, where it has one.
+fn nvenc_codec(codec: VideoCodec, depth: u8) -> Option<pieria_nvenc::Codec> {
+    match (codec, depth) {
+        (VideoCodec::H264, 8) => Some(pieria_nvenc::Codec::H264),
+        (VideoCodec::H265, 8) => Some(pieria_nvenc::Codec::Hevc),
+        (VideoCodec::H265, 10) => Some(pieria_nvenc::Codec::Hevc10),
+        _ => None,
     }
 }
 
@@ -245,7 +254,7 @@ struct Nvenc {
 fn nvenc(
     wanted: &Wanted,
     shape: &Shape,
-    device: Option<usize>,
+    (codec, device): (pieria_nvenc::Codec, Option<usize>),
     limits: &Limits,
 ) -> Result<Box<dyn VideoEncoder + 'static>, Failure> {
     let rate_control = match wanted.rate_control {
@@ -268,9 +277,10 @@ fn nvenc(
     let device = u32::try_from(device.unwrap_or(0))
         .map_err(|_| unsupported("no CUDA device of that number"))?;
     let bytes = limits
-        .allocation(settings.frame_bytes(), 0)
+        .allocation(codec.frame_bytes(&settings), 0)
         .map_err(crate::failure)?;
-    let encoder = pieria_nvenc::open(settings, device, limits).map_err(|e| nvenc_failure(&e))?;
+    let encoder =
+        pieria_nvenc::open_codec(codec, settings, device, limits).map_err(|e| nvenc_failure(&e))?;
     Ok(Box::new(Nvenc {
         encoder,
         picture: vec![0; bytes],
@@ -345,3 +355,6 @@ fn nvenc_failure(e: &pieria_nvenc::Error) -> Failure {
     };
     Failure::new(code, e.to_string())
 }
+
+#[cfg(test)]
+mod tests;

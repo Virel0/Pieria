@@ -117,3 +117,26 @@ fn fmp4_with_audio_needs_its_times_moved_on() {
         assert!(options(&args(taken)).is_some(), "{taken}");
     }
 }
+
+#[test]
+fn the_decoding_interface_can_be_named() {
+    assert_eq!(options(&args(BASE)).unwrap().api, Api::Auto);
+    let o = options(&args(&format!("{BASE} --api vulkan --encoder vulkan"))).unwrap();
+    assert_eq!((o.api, o.encoder.choice), (Api::Vulkan, Choice::Vulkan));
+    assert_eq!(
+        options(&args(&format!("{BASE} --api vaapi"))).unwrap().api,
+        Api::Vaapi
+    );
+    for refused in [
+        "--api nvdec",
+        "--api vaapi --height 720",
+        "--api vaapi --tonemap sdr",
+        "--api cuda",
+    ] {
+        assert_eq!(
+            options(&args(&format!("{BASE} {refused}"))),
+            None,
+            "{refused}"
+        );
+    }
+}

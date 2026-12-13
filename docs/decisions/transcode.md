@@ -27,7 +27,8 @@ codec of its own:
   or decode error) the segment it was in is neither written nor listed, and the list isn't
   ended.
 - **Encoding** a segment at a time behind one interface (`transcode/encoders.rs`): Vulkan Video's
-  H.264 encoder, VA-API's H.264 and H.265, and NVENC's H.264. With `--encoder auto`, Vulkan Video,
+  H.264 encoder, VA-API's H.264 and H.265, and NVENC's H.264 and H.265 (8 and 10-bit; its AV1 waits
+  for AV1 in the containers). With `--encoder auto`, Vulkan Video,
   then VA-API where Vulkan Video can't take the settings (a constant-QP-only driver, a level too
   low), both only on the GPU that decoded the stream: Vulkan's decoding device by its number
   (two cards may share a name), then matched by its place on the PCI bus, a render node's read

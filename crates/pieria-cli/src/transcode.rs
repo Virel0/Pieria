@@ -6,7 +6,8 @@
 //! pieria transcode FILE DIR --video N --starts NS,NS,... [--from SEGMENT]
 //!                  --codec h264|h265 [--bitrate B [--rate-control cbr|vbr] | --qp N]
 //!                  [--format ts|fmp4] [--offset-ms MS]
-//!                  [--encoder auto|vulkan|vaapi|nvenc] [--quality-level L] [--preset p1..p7]
+//!                  [--api auto|vulkan|vaapi] [--encoder auto|vulkan|vaapi|nvenc]
+//!                  [--quality-level L] [--preset p1..p7]
 //!                  [--device N] [--scale WxH | --height H] [--filter bilinear|bicubic]
 //!                  [--depth 8|10] [--matrix bt709|bt601] [--tonemap sdr|N]
 //!                  [--subtitles FILE [--subtitle-stream N] [--fonts DIR]]
@@ -19,7 +20,8 @@
 //! `gpu-decode` decodes it ([`video`]): through Vulkan Video where its pictures are processed,
 //! which only Vulkan Video's decoders do; otherwise through VA-API where no Vulkan device
 //! decodes an H.264 or H.265 stream and a VA-API driver does, and Vulkan Video elsewhere. NVDEC
-//! isn't used. `--device` numbers the decoder's devices and the encoder's, each as its
+//! isn't used. `--api vulkan` or `vaapi` names one (VA-API only without processing).
+//! `--device` numbers the decoder's devices and the encoder's, each as its
 //! interface lists them.
 //!
 //! **Segments.** Segment n holds the pictures shown from the n-th of `--starts` (nanoseconds on
@@ -228,10 +230,9 @@ fn run_threads(
     let (mut gpu, mut va) = (None, None);
     let device = o.encoder.device;
     // As `gpu-decode` chooses: only Vulkan Video's decoders process pictures.
-    let api = if processing.wanted.any() {
-        Api::Vulkan
-    } else {
-        Api::Auto
+    let api = match o.api {
+        Api::Auto if processing.wanted.any() => Api::Vulkan,
+        api => api,
     };
     let mut decoder = open_decoder(&mut gpu, &mut va, api, input.codec, device, &limits)
         .map_err(|s| s.failure)?;

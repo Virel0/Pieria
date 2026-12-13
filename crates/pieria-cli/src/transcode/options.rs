@@ -8,6 +8,7 @@ use pieria_gpu::encode::RateControl;
 use super::audio;
 use super::encoders::{Choice, VideoCodec, Wanted as EncoderWanted};
 use crate::convert::mixing;
+use crate::gpu_decode::Api;
 use crate::gpu_decode::process::Wanted as Processing;
 
 /// The QP used when neither `--qp` nor `--bitrate` is given, as `gpu-encode` uses.
@@ -41,6 +42,8 @@ pub(crate) struct Options {
     pub(crate) subtitles: Option<OsString>,
     pub(crate) subtitle_stream: Option<usize>,
     pub(crate) fonts: Option<OsString>,
+    /// The decoding interface `--api` names: as `gpu-decode` chooses with `auto`.
+    pub(crate) api: Api,
 }
 
 impl Options {
@@ -96,6 +99,7 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
         subtitles: None,
         subtitle_stream: None,
         fonts: None,
+        api: Api::Auto,
     };
     let mut given = Given::default();
     for pair in flags.chunks(2) {
@@ -132,6 +136,8 @@ fn take(o: &mut Options, g: &mut Given, flag: &str, value: &OsString) -> Option<
         "--quality-level" => g.quality_level = value.parse().ok()?,
         "--preset" => g.preset = Some(preset(value)?),
         "--device" => g.device = Some(number(value)?),
+        // NVDEC isn't used: its pictures carry no times.
+        "--api" => o.api = Some(Api::named(value)?).filter(|a| *a != Api::Nvdec)?,
         "--depth" => o.depth = Some(value.parse().ok().filter(|d| matches!(d, 8 | 10))?),
         "--height" => o.height = Some(value.parse().ok().filter(|&h: &u32| h > 0)?),
         "--subtitle-stream" => o.subtitle_stream = Some(number(value)?),
@@ -188,6 +194,10 @@ fn finish(mut o: Options, g: Given) -> Option<Options> {
         return None;
     }
     o.processing.burn = o.subtitles.is_some();
+    // Only Vulkan Video's decoders process pictures, as in `gpu-decode`.
+    if o.api == Api::Vaapi && (o.processing.any() || o.height.is_some()) {
+        return None;
+    }
     let audio_flags = g.channels.is_some()
         || g.audio_bitrate.is_some()
         || g.levels.is_some()
