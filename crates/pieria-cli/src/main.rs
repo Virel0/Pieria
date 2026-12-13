@@ -223,18 +223,29 @@ fn keyframes(path: &OsString, stream: Option<usize>) -> Result<(), Failure> {
     print_json(&list)
 }
 
-/// Creates the output `path` with `options` (whatever was there is replaced), then runs `write`
-/// on it; if that fails, the output is removed again, so a failed conversion leaves no file.
+/// Opens the output `path` with `options`, then runs `write` on it. If that fails, the output
+/// is removed again, so a failed conversion leaves no file behind; but only a regular file this
+/// run created. Whatever was at `path` before (a file, a device such as `/dev/null`, a FIFO)
+/// is left where it is.
 pub(crate) fn write_output<T>(
     path: &OsString,
     options: &std::fs::OpenOptions,
     write: impl FnOnce(std::fs::File) -> Result<T, Failure>,
 ) -> Result<T, Failure> {
-    let file = options
-        .open(path)
-        .map_err(|e| Failure::new(1, format!("can't create the output: {}", e.kind())))?;
+    let cant = |e: io::Error| Failure::new(1, format!("can't create the output: {}", e.kind()));
+    // Created new where nothing was there, so that "this run created it" holds even if
+    // something appears at the path meanwhile; that is then opened as it is.
+    let fresh = options.clone().create_new(true).open(path);
+    let (file, created) = match fresh {
+        Ok(file) => (file, true),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            (options.open(path).map_err(cant)?, false)
+        }
+        Err(e) => return Err(cant(e)),
+    };
+    let regular = file.metadata().is_ok_and(|m| m.is_file());
     let written = write(file);
-    if written.is_err() {
+    if written.is_err() && created && regular {
         // Nothing useful can be done if this fails too: the conversion's own failure is reported.
         let _ = std::fs::remove_file(path);
     }

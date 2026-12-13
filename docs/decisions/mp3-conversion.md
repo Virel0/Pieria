@@ -24,8 +24,9 @@ or a checked `Lavc`. So ffmpeg plays these files with the encoder's 527 samples 
 padding left in, where LAME's files through ffmpeg come out trimmed; AudioToolbox trims them by
 the `iTunSMPB` comment, and Pieria's decoder by its own name.
 
-A conversion that fails, whatever the reason, removes the output it started, so no file is
-left that looks like a conversion.
+A conversion that fails, whatever the reason, removes the output it created, so no file is
+left that looks like a conversion: only a regular file that wasn't there before the run. Whatever
+was at the path before (a file, a device such as `/dev/null`, a FIFO) stays where it is.
 
 Why: Melete keeps the tags it reads and passes them, as for ALAC (`audio-conversion.md`), and
 files laid out as ffmpeg's read in the same players. A name in the Info frame says which encoder
