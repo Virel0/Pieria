@@ -1,0 +1,67 @@
+use super::{Cdfs, at};
+
+/// Every CDF in `table` (of `len` entries) rises to 32768 and ends in a zero count.
+fn well_formed(name: &str, table: &[u16], len: usize) {
+    assert_eq!(table.len() % len, 0, "{name}");
+    for (i, cdf) in table.chunks(len).enumerate() {
+        let (count, values) = cdf.split_last().unwrap();
+        assert_eq!(*count, 0, "{name} {i}");
+        assert_eq!(*values.last().unwrap(), 32768, "{name} {i}");
+        assert!(
+            values.windows(2).all(|w| w[0] <= w[1]),
+            "{name} {i}: {values:?}"
+        );
+    }
+}
+
+#[test]
+fn the_copied_defaults_are_cdfs() {
+    for q in [0, 21, 61, 121] {
+        let c = Cdfs::new(q);
+        well_formed("y_mode", &c.y_mode, 14);
+        well_formed("uv_mode_cfl", &c.uv_mode_cfl, 15);
+        well_formed("angle_delta", &c.angle_delta, 8);
+        well_formed("partition_8", &c.partition_8, 5);
+        well_formed("partition_16", &c.partition_16, 11);
+        well_formed("partition_32", &c.partition_32, 11);
+        well_formed("partition_64", &c.partition_64, 11);
+        well_formed("skip", &c.skip, 3);
+        well_formed("tx_set1", &c.tx_set1, 8);
+        well_formed("tx_set2", &c.tx_set2, 6);
+        let k = &c.coeff;
+        well_formed("txb_skip", &k.txb_skip, 3);
+        well_formed("eob_pt_16", &k.eob_pt_16, 6);
+        well_formed("eob_pt_64", &k.eob_pt_64, 8);
+        well_formed("eob_pt_256", &k.eob_pt_256, 10);
+        well_formed("eob_pt_1024", &k.eob_pt_1024, 12);
+        well_formed("eob_extra", &k.eob_extra, 3);
+        well_formed("dc_sign", &k.dc_sign, 3);
+        well_formed("coeff_base_eob", &k.coeff_base_eob, 4);
+        well_formed("coeff_base", &k.coeff_base, 5);
+        well_formed("coeff_br", &k.coeff_br, 5);
+    }
+}
+
+#[test]
+fn entries_match_the_specification_where_spot_checked() {
+    // Default_Skip_Cdf's contexts, and the first of Default_Intra_Frame_Y_Mode_Cdf (10.3).
+    let c = Cdfs::new(0);
+    assert_eq!(c.skip, [31671, 32768, 0, 16515, 32768, 0, 4576, 32768, 0]);
+    assert_eq!(&c.y_mode[..3], &[15588, 17027, 19338]);
+    // Default_Dc_Sign_Cdf is written as products in the text: 128 * 125 and so on.
+    assert_eq!(&c.coeff.dc_sign[..3], &[128 * 125, 32768, 0]);
+    // The quantizer contexts differ: Default_Txb_Skip_Cdf's first entry of each.
+    let firsts: Vec<u16> = [0, 21, 61, 121]
+        .iter()
+        .map(|&q| Cdfs::new(q).coeff.txb_skip[0])
+        .collect();
+    assert_eq!(firsts[0], 31849);
+    assert!(firsts.windows(2).any(|w| w[0] != w[1]));
+}
+
+#[test]
+fn at_picks_one_cdf_and_refuses_past_the_end() {
+    let mut c = Cdfs::new(0);
+    assert_eq!(at(&mut c.skip, 2, 3).unwrap(), &[4576, 32768, 0]);
+    assert!(at(&mut c.skip, 3, 3).is_err());
+}
