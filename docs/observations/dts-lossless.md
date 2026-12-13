@@ -50,6 +50,17 @@ streams' frames and samples come out right:
 - **Adaptive prediction (8.5.4)**, as in the table above: the formula adds the prediction, the
   code and ffmpeg take it away.
 
+## Band CRCs and the end of the MSB part
+
+None of the seven real test tracks carries band CRCs: `nBandDataCRCEn` is 0 in every frame that
+passes its header CRC. So where they sit is read from table 8-2 and 8.4.4 alone: one ending each
+channel set's MSB part in a segment, and from mode 2 one ending its LSB part, each over its own
+part. ffmpeg's decoder doesn't check them: a stream written that way with one LSB byte flipped
+decodes, to other samples, without an error. A mismatch is therefore taken as damage, the frame
+stepped over like any other damaged frame, and never as a reason to refuse the stream. That
+each channel set's MSB part ends, byte-aligned, exactly where its size says (8.5.2.2) held on
+every frame of the seven tracks (18,013 frames in all, up to 40 seconds each).
+
 ## What ffmpeg's decoder refuses or does otherwise
 
 - A channel set past the primary ones outside the hierarchy (`bHierChSet` clear), with or
