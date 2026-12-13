@@ -351,6 +351,10 @@ impl crate::decoder::FrontEnd for pieria_gpu::decode::Stream {
     fn stats(&self) -> pieria_gpu::decode::Stats {
         Self::stats(self)
     }
+
+    fn set_tag(&mut self, tag: Option<u64>) {
+        Self::set_tag(self, tag);
+    }
 }
 
 impl crate::decoder::Picture for Job {

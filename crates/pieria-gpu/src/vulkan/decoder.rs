@@ -119,6 +119,8 @@ struct Pending {
     /// Where its processing runs on the second timeline ([`overlap`]), the count it's done at.
     tail_at: Option<u64>,
     order: i32,
+    /// The tag of the unit it came from.
+    tag: Option<u64>,
     /// The picture's width and height, after cropping (and processing).
     size: [u32; 2],
     /// Bytes per sample: 1 for NV12, 2 for P010.

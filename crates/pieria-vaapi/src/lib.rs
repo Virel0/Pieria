@@ -135,6 +135,12 @@ macro_rules! decoder_methods {
                 self.0.set_wanted(wanted);
             }
 
+            /// Tags the units that follow: each picture they bring reports the tag
+            /// ([`Frame::tag`]), as the Vulkan decoders' do.
+            pub fn set_tag(&mut self, tag: Option<u64>) {
+                self.0.set_tag(tag);
+            }
+
             /// Ends the stream: decodes what's left and hands on every picture still waiting.
             pub fn finish(
                 &mut self,

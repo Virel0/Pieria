@@ -65,6 +65,16 @@ impl NvidiaEncoder {
         self.0.push(picture, out)
     }
 
+    /// As [`Encoder::push_idr`].
+    pub fn push_idr(&mut self, picture: &[u8], out: &mut Vec<Packet>) -> Result<(), Error> {
+        self.0.push_idr(picture, out)
+    }
+
+    /// As [`Encoder::flush`].
+    pub fn flush(&mut self, out: &mut Vec<Packet>) -> Result<(), Error> {
+        self.0.flush(out)
+    }
+
     /// As [`Encoder::finish`].
     pub fn finish(&mut self, out: &mut Vec<Packet>) -> Result<(), Error> {
         self.0.finish(out)

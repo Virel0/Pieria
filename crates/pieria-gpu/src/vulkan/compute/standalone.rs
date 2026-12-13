@@ -411,6 +411,7 @@ impl<'v> Processor<'v> {
             size: output.size,
             data: bytes,
             order,
+            tag: None,
         };
         sink(&frame).map_err(|e| DecodeError::Write(e.kind()))
     }
