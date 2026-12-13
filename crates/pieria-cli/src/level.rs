@@ -112,8 +112,14 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
     }
     let track = video::track(&movie)
         .ok_or_else(|| failure(unsupported("a movie without H.264 or HEVC video")))?;
-    let video = video::read(track, &limits).map_err(failure)?;
-    let sound = encode(&source, &o, &limits)?;
+    let video = video::read(&movie, track, &limits).map_err(failure)?;
+    let mut sound = encode(&source, &o, &limits)?;
+    // Sound that starts after the picture starts as late in the copy.
+    sound.delay = movie
+        .tracks
+        .iter()
+        .find(|t| &t.handler.bytes() == b"soun")
+        .map_or(0, |t| video::leading_empty(t, movie.timescale, o.rate));
     let out = File::create(&o.output)
         .map_err(|e| Failure::new(1, format!("can't create the output: {}", e.kind())))?;
     write(&source, &video, &sound, out)
@@ -130,6 +136,8 @@ pub(crate) struct Sound {
     sizes: Vec<u32>,
     fed: u64,
     setup: TrackSetup,
+    /// The source's empty edits before its sound, in the sound's ticks.
+    delay: u64,
 }
 
 /// Decodes the first audio stream, folds it to channels AAC holds where it must, resamples it
@@ -339,6 +347,7 @@ impl Job {
             sizes,
             fed,
             setup,
+            delay: 0,
         })
     }
 }
@@ -394,17 +403,30 @@ fn write<S: pieria_core::Source + ?Sized>(
     let plan = layout::Plan::new(video, &sound.sizes, sound.setup.timescale);
     let none = (Vec::new(), Vec::new());
     let ftyp = pieria_fmp4::file_type(&whole(video_setup, video, sound, &durations, &none));
-    // The movie box's size changes with its offsets only where they pass 32 bits.
-    let mut moov_len = 0u64;
-    for _ in 0..3 {
-        let data_at = ftyp.len() as u64 + moov_len + layout::MDAT_HEADER;
+    let moov = settle(2, ftyp.len() as u64 + layout::MDAT_HEADER, |data_at| {
         let chunks = plan.offsets(data_at);
-        let moov = pieria_fmp4::whole_movie(&whole(video_setup, video, sound, &durations, &chunks))
-            .map_err(failure)?;
-        if moov.len() as u64 == moov_len {
-            return plan.write(source, &ftyp, &moov, &video.offsets, &sound.data, out);
+        pieria_fmp4::whole_movie(&whole(video_setup, video, sound, &durations, &chunks))
+            .map_err(failure)
+    })?;
+    plan.write(source, &ftyp, &moov, &video.offsets, &sound.data, out)
+}
+
+/// The movie box `build` makes for samples starting after it, `before` bytes of other boxes
+/// before it: built again with the samples moved by its size until that size settles. A box
+/// grows only where a track's offsets pass 32 bits and its `stco` becomes a `co64`, once per
+/// track, so `tracks` growths, one first build and one that confirms the size suffice.
+fn settle(
+    tracks: usize,
+    before: u64,
+    mut build: impl FnMut(u64) -> Result<Vec<u8>, Failure>,
+) -> Result<Vec<u8>, Failure> {
+    let mut len = 0u64;
+    for _ in 0..tracks + 2 {
+        let moov = build(before + len)?;
+        if moov.len() as u64 == len {
+            return Ok(moov);
         }
-        moov_len = moov.len() as u64;
+        len = moov.len() as u64;
     }
     Err(failure(Error::Invalid {
         at: 0,
@@ -428,7 +450,9 @@ fn whole<'a>(
             composition: &video.composition,
             sync: &video.sync,
             chunks: &chunks.0,
-            skip: video.skip,
+            media_start: video.skip,
+            trim: 0,
+            delay: video.delay,
             roll: None,
         },
         WholeTrack {
@@ -438,7 +462,9 @@ fn whole<'a>(
             composition: &[],
             sync: &[],
             chunks: &chunks.1,
-            skip: DELAY as u64,
+            media_start: DELAY as u64,
+            trim: DELAY as u64,
+            delay: sound.delay,
             roll: Some(-1),
         },
     ]

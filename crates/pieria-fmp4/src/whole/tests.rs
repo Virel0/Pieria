@@ -69,7 +69,9 @@ fn a_whole_file_reads_back_as_written() {
                 composition: &v_comp,
                 sync: &v_sync,
                 chunks: &chunks.0,
-                skip: 1024,
+                media_start: 1024,
+                trim: 0,
+                delay: 0,
                 roll: None,
             },
             WholeTrack {
@@ -79,7 +81,9 @@ fn a_whole_file_reads_back_as_written() {
                 composition: &[],
                 sync: &[],
                 chunks: &chunks.1,
-                skip: 0,
+                media_start: 0,
+                trim: 0,
+                delay: 4800,
                 roll: Some(-1),
             },
         ])
@@ -115,8 +119,13 @@ fn a_whole_file_reads_back_as_written() {
     assert_eq!(sync, v_sync);
     assert_eq!(samples[3].offset, data_at + 19 + 21);
     assert_eq!(v.edits[0].media_time, Some(1024));
-    // The edit lasts the 3,072 ticks less the 1,024 skipped, in the movie's milliseconds.
-    assert_eq!(v.edits[0].duration, 166);
+    // The edit shows every frame, 3,072 ticks (250 ms), from the first composition offset on:
+    // that offset moves the frames, it cuts none.
+    assert_eq!(v.edits[0].duration, 250);
+    // The sound starts 0.1 s in, after an empty edit.
+    let a = &movie.tracks[1];
+    assert_eq!((a.edits[0].media_time, a.edits[0].duration), (None, 100));
+    assert_eq!(a.edits[1].media_time, Some(0));
     // Every sample's bytes are where its offset says.
     let mut read = Vec::new();
     pieria_mp4::each_sample(

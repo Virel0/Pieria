@@ -57,3 +57,7 @@ ffmpeg $quiet -i "$gpu/av1-access-256x144.obu" -c copy av1-access-256x144.mp4
 ffmpeg $quiet -f lavfi -i "testsrc2=size=64x48:rate=24:duration=2" -f lavfi \
   -i "aevalsrc=0.1*sin(2*PI*440*t)+if(between(t\,1\,1.01)\,0.8*sin(2*PI*3000*t)\,0)|0.1*sin(2*PI*550*t):s=48000:d=2" \
   -c:v libx264 -bf 2 -g 12 -c:a aac -b:a 64k -movflags +faststart level.mp4
+# The same with its sound half a second late: an empty edit before the sound track's own.
+# shellcheck disable=SC2086
+ffmpeg $quiet -i level.mp4 -itsoffset 0.5 -i level.mp4 -map 0:v -map 1:a -c copy \
+  -movflags +faststart level-late.mp4

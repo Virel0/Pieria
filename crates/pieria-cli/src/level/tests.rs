@@ -57,10 +57,29 @@ fn lays_chunks_out_by_time() {
         sync: vec![true; 6],
         times: vec![0, 400, 800, 1200, 1600, 2000],
         skip: 0,
+        delay: 0,
     };
     let plan = layout::Plan::new(&video, &[5, 5, 5], 1024);
     let (v, a) = plan.offsets(100);
     // Video 0-0.8 s (3 samples), sound at 0 and 1 s, video 1.2-2.0 s, sound at 2 s.
     assert_eq!(v, [(100, 3), (140, 3)]);
     assert_eq!(a, [(130, 1), (135, 1), (170, 1)]);
+}
+
+#[test]
+fn the_movie_box_settles_after_each_track_grows() {
+    // A box of 96 bytes that grows by 4 a track as the samples move past a limit: the first
+    // track's once they start at 96, the second's at 100. Four builds settle it at 104.
+    let build = |at: u64| -> Result<Vec<u8>, Failure> {
+        let grown = usize::from(at >= 96) + usize::from(at >= 100);
+        Ok(vec![0; 96 + 4 * grown])
+    };
+    assert_eq!(settle(2, 0, build).unwrap().len(), 104);
+    // One that never settles is refused.
+    let mut n = 0;
+    let growing = |_: u64| -> Result<Vec<u8>, Failure> {
+        n += 4;
+        Ok(vec![0; n])
+    };
+    assert!(settle(2, 0, growing).is_err());
 }

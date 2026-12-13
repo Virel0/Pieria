@@ -60,6 +60,44 @@ fn video(path: &Path) -> Vec<(Vec<u8>, u64, i64, bool)> {
     out
 }
 
+/// How many video frames the movie's edit list shows, and how late (in seconds) it starts its
+/// sound: what a player shows and when it starts the sound, which the samples alone don't say.
+fn shown(path: &Path) -> (usize, f64) {
+    let data = std::fs::read(path).unwrap();
+    let movie = pieria_mp4::read(data.as_slice(), &Limits::default()).unwrap();
+    let kind = |k: &[u8; 4]| {
+        movie
+            .tracks
+            .iter()
+            .find(|t| &t.handler.bytes() == k)
+            .unwrap()
+    };
+    let (video, audio) = (kind(b"vide"), kind(b"soun"));
+    let in_media = |movie_ticks: u64, track: &pieria_mp4::Track| {
+        movie_ticks as f64 / f64::from(movie.timescale) * f64::from(track.timescale)
+    };
+    let edit = video.edits.iter().find(|e| e.media_time.is_some()).unwrap();
+    let (from, length) = (
+        edit.media_time.unwrap() as f64,
+        in_media(edit.duration, video),
+    );
+    let frames = pieria_mp4::samples(&video.sample_tables)
+        .unwrap()
+        .map(Result::unwrap)
+        .filter(|s| {
+            let at = s.presentation_time as f64 - from;
+            at >= 0.0 && at < length - 0.5
+        })
+        .count();
+    let empty: u64 = audio
+        .edits
+        .iter()
+        .take_while(|e| e.media_time.is_none())
+        .map(|e| e.duration)
+        .sum();
+    (frames, empty as f64 / f64::from(movie.timescale))
+}
+
 fn loudness(path: &Path) -> pieria_loudness::Loudness {
     let file = std::fs::File::open(path).unwrap();
     pieria_loudness::measure_file(&file, None, &Limits::default())
@@ -78,6 +116,10 @@ fn moves_the_sound_by_the_gain_and_copies_the_picture() {
         String::from_utf8_lossy(&done.stderr)
     );
     assert_eq!(video(&out), video(&trailer()));
+    // Every one of the 48 frames is shown, though B-frames delay the first by its composition
+    // offset.
+    assert_eq!(shown(&trailer()).0, 48);
+    assert_eq!(shown(&out).0, 48);
     let (before, after) = (loudness(&trailer()), loudness(&out));
     assert_eq!(after.samples, before.samples);
     let moved = after.integrated.unwrap() - before.integrated.unwrap();
@@ -122,4 +164,29 @@ fn refuses_what_it_cant_level() {
         .output()
         .unwrap();
     assert_eq!(done.status.code(), Some(4));
+}
+
+#[test]
+fn starts_late_sound_as_late() {
+    let late = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files/level-late.mp4");
+    let out = scratch("late");
+    let done = Command::new(env!("CARGO_BIN_EXE_pieria"))
+        .arg("level")
+        .arg(&late)
+        .arg(&out)
+        .args(["--gain", "-6", "--true-peak", "-1"])
+        .output()
+        .unwrap();
+    assert!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    let (source, levelled) = (shown(&late), shown(&out));
+    assert!(source.1 > 0.4, "{source:?}");
+    assert!(
+        (levelled.1 - source.1).abs() < 0.002,
+        "{levelled:?} against {source:?}"
+    );
+    assert_eq!(levelled.0, 48);
 }
