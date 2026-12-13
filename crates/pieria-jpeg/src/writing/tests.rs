@@ -172,3 +172,34 @@ fn refuses_what_it_cant_encode() {
     };
     assert!(encode(&ok, &Settings::default(), &tight).is_err());
 }
+
+#[test]
+fn memory_follows_the_output_not_the_symbols() {
+    // Noise with steps of 1 needs about 64 symbols a block. Its file takes well under a byte a
+    // symbol, so a limit that holds the file must be enough, however many symbols there are.
+    let (w, h) = (512_u16, 512_u16);
+    let (cw, ch) = Picture::chroma_size(w, h);
+    let luma = noise(512 * 512, 3);
+    let (cb, cr) = (noise(cw * ch, 4), noise(cw * ch, 5));
+    let picture = Picture {
+        width: w,
+        height: h,
+        luma: &luma,
+        chroma: Some([&cb, &cr]),
+    };
+    let finest = Settings { scale: 1 };
+    let file = encode(&picture, &finest, &Limits::default()).unwrap();
+    let blocks = 512 * 512 / 64 * 3 / 2;
+    assert!(file.len() < blocks * 64 * 4 / 2, "{} bytes", file.len());
+    let room = Limits {
+        max_allocation: file.len() as u64,
+        ..Limits::default()
+    };
+    let again = encode(&picture, &finest, &room).unwrap();
+    assert_eq!(again, file);
+    let short = Limits {
+        max_allocation: file.len() as u64 - 1,
+        ..Limits::default()
+    };
+    assert!(encode(&picture, &finest, &short).is_err());
+}

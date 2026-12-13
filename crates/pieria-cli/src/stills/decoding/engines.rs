@@ -1,0 +1,298 @@
+//! The two decoders: a GPU's, through whichever interface takes the stream, and Pieria's
+//! MPEG-2 decoder on the processor.
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::ops::ControlFlow;
+use std::rc::Rc;
+
+use pieria_core::{Limits, Threads};
+use pieria_gpu::decode::{Codec as GpuCodec, Frame, Stats};
+use pieria_mpeg2::Picture;
+
+use super::{Each, Picker, Plan, View, Waiting, Want, disposable, left_out, show, time_of};
+use crate::gpu_decode::Api;
+use crate::gpu_decode::decoder::Decoder;
+use crate::gpu_decode::nvdec;
+use crate::gpu_decode::run::{Backend, Stopped};
+use crate::stills::reading::{Coded, Opened};
+use crate::{Failure, failure};
+
+/// Where reading starts for `plan`: a window's start, or the file's.
+fn from(plan: Plan) -> Option<i64> {
+    match plan {
+        Plan::Window { from_ns, .. } => Some(from_ns),
+        Plan::Keyframes { .. } => None,
+    }
+}
+
+/// Pictures a decoder left out: skipped, or dropped as unreadable.
+fn lost(s: Stats) -> u64 {
+    s.skipped_pictures.saturating_add(s.dropped_pictures)
+}
+
+/// Frames read before the oldest is fed, their times waiting already, so that when a picture
+/// comes out the times of those after it are known: more than a decoder holds back.
+const READ_AHEAD: usize = 16;
+
+/// A GPU decoder being fed, and what its pictures go to.
+struct Feed<'d, 'g, 'e, 'f> {
+    decoder: &'d mut Decoder<'g>,
+    waiting: Rc<RefCell<Waiting>>,
+    each: &'e mut Each<'f>,
+    failed: Option<Failure>,
+    shown: &'d mut u64,
+    latest: Option<i64>,
+    /// Frames read and not yet fed, with their times.
+    ahead: VecDeque<(Coded, i64)>,
+    /// What is wanted of a window's pictures; none for keyframes, which are all fed.
+    window: Option<Want>,
+}
+
+impl Feed<'_, '_, '_, '_> {
+    /// Hands `unit` to the decoder, or ends the stream without one.
+    fn push(&mut self, unit: Option<&[u8]>) -> Result<(), Stopped> {
+        let (waiting, each, failed, shown) = (
+            &*self.waiting,
+            &mut *self.each,
+            &mut self.failed,
+            &mut *self.shown,
+        );
+        let mut sink = |frame: &Frame<'_>| {
+            *shown += 1;
+            show(waiting, each, failed, View::Gpu(frame))
+        };
+        let pushed = match unit {
+            Some(unit) => self.decoder.push(unit, &mut sink),
+            None => self.decoder.finish(&mut sink),
+        };
+        match self.failed.take() {
+            Some(f) => Err(f.into()),
+            None => pushed,
+        }
+    }
+
+    /// Reads one frame: its time waits for its picture, and the oldest frame read is fed once
+    /// enough are ahead of it (all of them at the end, without `f`).
+    fn read(
+        &mut self,
+        opened: &Opened,
+        f: Option<Coded>,
+        first_key: Option<i64>,
+    ) -> Result<(), Stopped> {
+        let keep = match f {
+            Some(f) => {
+                let t = time_of(&f, &mut self.latest, opened.frame_ns);
+                self.waiting.borrow_mut().add(t);
+                self.ahead.push_back((f, t));
+                READ_AHEAD
+            }
+            None => 0,
+        };
+        while self.ahead.len() > keep {
+            if let Some((f, t)) = self.ahead.pop_front() {
+                if unwanted(self.window.as_ref(), &self.waiting, opened, (&f, t)) {
+                    continue;
+                }
+                self.feed(opened, &f, t, first_key)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Feeds one frame's units; a picture the decoder leaves out takes a time with it.
+    fn feed(
+        &mut self,
+        opened: &Opened,
+        f: &Coded,
+        t: i64,
+        first_key: Option<i64>,
+    ) -> Result<(), Stopped> {
+        let before = lost(self.decoder.stats());
+        match &opened.elementary {
+            Some(e) => {
+                for unit in e.units(&f.data).map_err(failure)? {
+                    self.push(Some(unit))?;
+                }
+            }
+            None => {
+                for unit in annex_b(&f.data) {
+                    self.push(Some(unit))?;
+                }
+            }
+        }
+        for _ in before..lost(self.decoder.stats()) {
+            left_out(&mut self.waiting.borrow_mut(), first_key, t);
+        }
+        Ok(())
+    }
+}
+
+/// Whether frame `f`, shown at `t`, is left out of decoding, its time with it: in a window, a
+/// frame no other is decoded from whose picture isn't wanted.
+fn unwanted(
+    window: Option<&Want>,
+    waiting: &RefCell<Waiting>,
+    opened: &Opened,
+    (f, t): (&Coded, i64),
+) -> bool {
+    let Some(want) = window else {
+        return false;
+    };
+    let drop = !want(t, &waiting.borrow()) && disposable(opened, &f.data);
+    if drop {
+        waiting.borrow_mut().remove(t);
+    }
+    drop
+}
+
+/// The wants of a window, which may leave frames out; none for keyframes.
+fn window(plan: Plan, want: &Want) -> Option<Want> {
+    matches!(plan, Plan::Window { .. }).then(|| Rc::clone(want))
+}
+
+/// Decodes on a GPU through `api`, counting the pictures shown in `shown`.
+pub(super) fn gpu(
+    opened: &Opened,
+    plan: Plan,
+    (api, codec): (Api, GpuCodec),
+    limits: &Limits,
+    (want, each): (&Want, &mut Each<'_>),
+    shown: &mut u64,
+) -> Result<&'static str, Stopped> {
+    let (mut gpu, mut va) = (None, None);
+    let mut decoder = nvdec::open_decoder(&mut gpu, &mut va, api, codec, None, limits)?;
+    let waiting = Rc::new(RefCell::new(Waiting::default()));
+    let (asked, wanted) = (Rc::clone(&waiting), Rc::clone(want));
+    decoder.set_wanted(move || {
+        let w = asked.borrow();
+        w.next().is_none_or(|t| wanted(t, &w))
+    });
+    let mut feed = Feed {
+        decoder: &mut decoder,
+        waiting,
+        each,
+        failed: None,
+        shown,
+        latest: None,
+        ahead: VecDeque::new(),
+        window: window(plan, want),
+    };
+    if let Some(e) = &opened.elementary {
+        for unit in e.config() {
+            feed.push(Some(unit))?;
+        }
+    }
+    let mut picker = Picker::new(plan);
+    let mut stopped = None;
+    opened.each_frame(from(plan), limits, &mut |coded| {
+        for f in picker.take(coded, limits)? {
+            if let Err(s) = feed.read(opened, Some(f), picker.first_key) {
+                stopped = Some(s);
+                return Ok(ControlFlow::Break(()));
+            }
+        }
+        Ok(if picker.stop {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        })
+    })?;
+    if let Some(s) = stopped {
+        return Err(s);
+    }
+    feed.read(opened, None, picker.first_key)?;
+    feed.push(None)?;
+    Ok(decoder.api())
+}
+
+/// The NAL units of an Annex B byte stream held whole: each from after a start code to the
+/// next, less the zero bytes before that one.
+pub(crate) fn annex_b(data: &[u8]) -> Vec<&[u8]> {
+    let starts: Vec<usize> = data
+        .windows(3)
+        .enumerate()
+        .filter(|(_, w)| *w == [0, 0, 1])
+        .map(|(at, _)| at + 3)
+        .collect();
+    starts
+        .iter()
+        .enumerate()
+        .filter_map(|(k, &start)| {
+            let end = starts.get(k + 1).map_or(data.len(), |&next| next - 3);
+            let unit = data.get(start..end.max(start))?;
+            let zeros = unit.iter().rev().take_while(|&&b| b == 0).count();
+            unit.get(..unit.len() - zeros).filter(|u| !u.is_empty())
+        })
+        .collect()
+}
+
+/// Decodes MPEG-2 on the processor with `threads`, reading ahead as the GPU's decoders do.
+pub(super) fn mpeg2(
+    opened: &Opened,
+    plan: Plan,
+    threads: Threads,
+    limits: &Limits,
+    (want, each): (&Want, &mut Each<'_>),
+) -> Result<(), Failure> {
+    let waiting = RefCell::new(Waiting::default());
+    let failed: RefCell<Option<Failure>> = RefCell::new(None);
+    let window = window(plan, want);
+    let ran = pieria_mpeg2::decode_threaded(threads, *limits, |d| {
+        let mut out = |p: &Picture<'_>| {
+            let mut stop = failed.borrow_mut();
+            if stop.is_none() {
+                let _ = show(&waiting, each, &mut stop, View::Mpeg2(p));
+            }
+        };
+        let header = opened.mpeg2_header();
+        if !header.is_empty() {
+            d.push(&header, &mut out).map_err(failure)?;
+        }
+        let (mut picker, mut latest) = (Picker::new(plan), None);
+        let mut ahead: VecDeque<(Coded, i64)> = VecDeque::new();
+        // Feeds the frames read past those kept ahead (all of them at the end).
+        let feed = |ahead: &mut VecDeque<(Coded, i64)>,
+                    keep,
+                    first_key,
+                    d: &mut pieria_mpeg2::Decoder,
+                    out: &mut dyn FnMut(&Picture<'_>)| {
+            while ahead.len() > keep {
+                let Some((f, t)) = ahead.pop_front() else {
+                    break;
+                };
+                if unwanted(window.as_ref(), &waiting, opened, (&f, t)) {
+                    continue;
+                }
+                let before = d.stats();
+                d.push(&f.data, out)?;
+                let lost = |s: pieria_mpeg2::Stats| s.skipped.saturating_add(s.broken_link);
+                for _ in lost(before)..lost(d.stats()) {
+                    left_out(&mut waiting.borrow_mut(), first_key, t);
+                }
+            }
+            Ok::<(), pieria_core::Error>(())
+        };
+        opened.each_frame(from(plan), limits, &mut |coded| {
+            for f in picker.take(coded, limits)? {
+                let t = time_of(&f, &mut latest, opened.frame_ns);
+                waiting.borrow_mut().add(t);
+                ahead.push_back((f, t));
+            }
+            feed(&mut ahead, READ_AHEAD, picker.first_key, d, &mut out)?;
+            let done = picker.stop || failed.borrow().is_some();
+            Ok(if done {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            })
+        })?;
+        feed(&mut ahead, 0, picker.first_key, d, &mut out).map_err(failure)?;
+        d.finish(&mut out).map_err(failure)
+    });
+    ran.map_err(failure)??;
+    match failed.into_inner() {
+        Some(f) => Err(f),
+        None => Ok(()),
+    }
+}

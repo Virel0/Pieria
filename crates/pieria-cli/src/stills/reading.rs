@@ -1,0 +1,331 @@
+//! A file's video stream read a coded frame at a time, in decode order, with each frame's
+//! presentation time in nanoseconds on the file's timeline and whether it's a keyframe: from
+//! Matroska, MP4 or a transport stream, from the start or from a keyframe at or before a time.
+
+use std::fs::File;
+use std::ops::ControlFlow;
+
+use pieria_core::{Error, Limits};
+use pieria_mkv::Matroska;
+use pieria_mp4::Movie;
+use pieria_probe::{Container, Details, Stream};
+use pieria_remux::Elementary;
+use pieria_ts::TransportStream;
+
+use crate::{Failure, failure, open};
+
+/// The codecs stills are decoded from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Codec {
+    H264,
+    H265,
+    Av1,
+    Mpeg2,
+}
+
+/// One coded frame, as the container stores it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Coded {
+    /// When it's shown, in nanoseconds on the file's timeline, where the container says.
+    pub(crate) pts_ns: Option<i64>,
+    /// Whether decoding can start at it.
+    pub(crate) keyframe: bool,
+    pub(crate) data: Vec<u8>,
+}
+
+/// The file's container, read.
+enum Kind {
+    Matroska(Box<Matroska>),
+    /// The movie, and the video track's edit list shift in its ticks.
+    Mp4(Box<Movie>, i64),
+    /// The stream, the video's PID, and its first presentation time in 90 kHz ticks.
+    Ts(Box<TransportStream>, u16, u64),
+}
+
+/// A file opened for its video stream's frames.
+pub(crate) struct Opened {
+    file: File,
+    kind: Kind,
+    pub(crate) codec: Codec,
+    pub(crate) stream: Stream,
+    /// The file's start: its earliest presentation time over every stream, as the probe gives
+    /// it, which ffmpeg's `-ss` counts from.
+    pub(crate) start_ns: i64,
+    /// Where ffmpeg's times start for this stream without `-ss`: the file's start, but in a
+    /// transport stream the video stream's own first presentation time
+    /// (`docs/observations/stills.md`).
+    pub(crate) origin_ns: i64,
+    /// The width and height of the pictures.
+    pub(crate) size: (u32, u32),
+    /// One frame's duration, from the stream's frame rate (or 1/25 s where it gives none).
+    pub(crate) frame_ns: i64,
+    /// Whether samples use the full range.
+    pub(crate) full_range: bool,
+    /// The colour matrix the probe found (ITU-T H.273's numbers), if any.
+    pub(crate) matrix: Option<u8>,
+    /// For H.264, H.265 and AV1 from Matroska or MP4: their units as the decoder takes them.
+    pub(crate) elementary: Option<Elementary>,
+}
+
+/// The transport stream types of MPEG-2, H.264 and H.265 video (H.222.0, table 2-34).
+const TS_TYPES: [(u8, Codec); 3] = [
+    (0x02, Codec::Mpeg2),
+    (0x1B, Codec::H264),
+    (0x24, Codec::H265),
+];
+
+/// Opens the file named `path` for its video stream at `wanted` in the probe's report, or its
+/// first. Refused (status 4): a stream that isn't video, a codec stills aren't decoded from,
+/// and a container other than Matroska, MP4 or a transport stream.
+pub(crate) fn open_video(
+    path: &std::ffi::OsString,
+    wanted: Option<usize>,
+    limits: &Limits,
+) -> Result<Opened, Failure> {
+    let file = open(path)?;
+    let report = pieria_probe::probe(&file, limits).map_err(failure)?;
+    let is_video = |s: &&Stream| matches!(s.details, Details::Video(_));
+    let stream = match wanted {
+        Some(i) => report.streams.get(i).filter(is_video),
+        None => report.streams.iter().find(is_video),
+    }
+    .cloned()
+    .ok_or(Failure::new(4, "the file has no such video stream"))?;
+    let Details::Video(video) = &stream.details else {
+        return Err(Failure::new(4, "the file has no such video stream"));
+    };
+    let codec = match stream.codec {
+        pieria_probe::Codec::H264 => Codec::H264,
+        pieria_probe::Codec::Hevc => Codec::H265,
+        pieria_probe::Codec::Av1 => Codec::Av1,
+        pieria_probe::Codec::Mpeg2Video => Codec::Mpeg2,
+        _ => {
+            return Err(Failure::new(
+                4,
+                "stills come from H.264, H.265, AV1 and MPEG-2 video",
+            ));
+        }
+    };
+    let start_ns = report.start_ns.unwrap_or(0);
+    let (kind, origin_ns) = match report.container {
+        Container::Matroska | Container::WebM => {
+            let mkv = pieria_mkv::read(&file, limits).map_err(failure)?;
+            (Kind::Matroska(Box::new(mkv)), start_ns)
+        }
+        Container::Mp4 | Container::QuickTime => {
+            let movie = pieria_mp4::read(&file, limits).map_err(failure)?;
+            let track = movie.tracks.iter().find(|t| u64::from(t.id) == stream.id);
+            let track = track.ok_or(Failure::new(5, "the movie has no such track"))?;
+            let shift = pieria_remux::edit_shift(&movie, track).map_err(failure)?;
+            (Kind::Mp4(Box::new(movie), shift), start_ns)
+        }
+        Container::MpegTs => {
+            let ts = pieria_ts::read(&file, limits).map_err(failure)?;
+            let (pid, first) = ts_video(&ts, stream.id)?;
+            (Kind::Ts(Box::new(ts), pid, first), ticks_ns(first))
+        }
+        _ => {
+            return Err(Failure::new(
+                4,
+                "stills come from Matroska, MP4 and transport streams",
+            ));
+        }
+    };
+    let elementary = match (&kind, codec) {
+        (_, Codec::Mpeg2) | (Kind::Ts(..), _) => None,
+        (Kind::Matroska(mkv), _) => Some(pieria_remux::File::Matroska(mkv)),
+        (Kind::Mp4(movie, _), _) => Some(pieria_remux::File::Mp4(movie)),
+    }
+    .map(|f| Elementary::new(&f, &stream))
+    .transpose()
+    .map_err(failure)?;
+    if codec == Codec::Mpeg2 && matches!(kind, Kind::Mp4(..)) {
+        return Err(Failure::new(
+            4,
+            "stills come from MPEG-2 in Matroska and transport streams",
+        ));
+    }
+    let frame_ns = video
+        .frame_rate
+        .filter(|&(n, d)| n > 0 && d > 0)
+        .map_or(40_000_000, |(n, d)| {
+            i64::try_from(d * 1_000_000_000 / n).unwrap_or(40_000_000)
+        });
+    Ok(Opened {
+        file,
+        kind,
+        codec,
+        size: (video.width, video.height),
+        full_range: video
+            .colour
+            .as_ref()
+            .and_then(|c| c.full_range)
+            .unwrap_or(false),
+        matrix: video.colour.as_ref().map(|c| c.matrix),
+        stream,
+        start_ns,
+        origin_ns,
+        frame_ns,
+        elementary,
+    })
+}
+
+/// A transport stream's video stream `id`: its PID and first presentation time in 90 kHz
+/// ticks. Refused (status 4): a stream of another type than MPEG-2, H.264 or H.265 video.
+fn ts_video(ts: &TransportStream, id: u64) -> Result<(u16, u64), Failure> {
+    let pid = u16::try_from(id).map_err(|_| Failure::new(5, "a PID out of range"))?;
+    let first = ts
+        .programs
+        .iter()
+        .flat_map(|p| &p.streams)
+        .find(|s| s.pid == pid && TS_TYPES.iter().any(|t| t.0 == s.stream_type))
+        .ok_or(Failure::new(
+            4,
+            "stills come from MPEG-2, H.264 and H.265 in a transport stream",
+        ))?
+        .first_pts
+        .unwrap_or(0);
+    Ok((pid, first))
+}
+
+/// 90 kHz ticks in nanoseconds.
+fn ticks_ns(ticks: u64) -> i64 {
+    i64::try_from(u128::from(ticks) * 1_000_000_000 / 90_000).unwrap_or(i64::MAX)
+}
+
+/// `n` ticks of `num / den` seconds each, in nanoseconds.
+fn scaled_ns(n: i64, (num, den): (u64, u64)) -> i64 {
+    let ns = i128::from(n) * i128::from(num) * 1_000_000_000 / i128::from(den.max(1));
+    i64::try_from(ns).unwrap_or(if ns < 0 { i64::MIN } else { i64::MAX })
+}
+
+impl Opened {
+    /// The data to give an MPEG-2 decoder before the first frame: Matroska's CodecPrivate,
+    /// which holds the sequence header.
+    pub(crate) fn mpeg2_header(&self) -> Vec<u8> {
+        match &self.kind {
+            Kind::Matroska(mkv) => mkv
+                .tracks
+                .iter()
+                .find(|t| t.number == self.stream.id)
+                .map(|t| t.codec_private.clone())
+                .unwrap_or_default(),
+            Kind::Mp4(..) | Kind::Ts(..) => Vec::new(),
+        }
+    }
+
+    /// Calls `each` with every frame, in decode order, from the file's start or, with `from_ns`,
+    /// from a keyframe the index places at or before that time (Matroska's cues, MP4's sync
+    /// samples; a transport stream has none and is read from its start), until the file ends
+    /// or `each` says to stop.
+    pub(crate) fn each_frame(
+        &self,
+        from_ns: Option<i64>,
+        limits: &Limits,
+        each: &mut dyn FnMut(Coded) -> Result<ControlFlow<()>, Error>,
+    ) -> Result<(), Failure> {
+        match &self.kind {
+            Kind::Matroska(mkv) => self.matroska(mkv, from_ns, limits, each),
+            Kind::Mp4(movie, shift) => self.mp4(movie, *shift, from_ns, limits, each),
+            Kind::Ts(ts, pid, first) => self.ts(ts, *pid, *first, limits, each),
+        }
+        .map_err(failure)
+    }
+
+    fn matroska(
+        &self,
+        mkv: &Matroska,
+        from_ns: Option<i64>,
+        limits: &Limits,
+        each: &mut dyn FnMut(Coded) -> Result<ControlFlow<()>, Error>,
+    ) -> Result<(), Error> {
+        let scale = mkv.info.timestamp_scale.max(1);
+        let id = self.stream.id;
+        let from = match from_ns {
+            Some(target) => pieria_mkv::read_cues(&self.file, mkv, limits)?
+                .iter()
+                .filter(|c| c.track == id)
+                .filter(|c| {
+                    scaled_ns(
+                        i64::try_from(c.time).unwrap_or(i64::MAX),
+                        (scale, 1_000_000_000),
+                    ) <= target
+                })
+                .map(|c| c.cluster_at)
+                .max(),
+            None => None,
+        };
+        pieria_mkv::each_frame(&self.file, mkv, &[id], from, limits, |f| {
+            each(Coded {
+                pts_ns: Some(scaled_ns(f.timestamp, (scale, 1_000_000_000))),
+                keyframe: f.keyframe,
+                data: f.data,
+            })
+        })
+    }
+
+    fn mp4(
+        &self,
+        movie: &Movie,
+        shift: i64,
+        from_ns: Option<i64>,
+        limits: &Limits,
+        each: &mut dyn FnMut(Coded) -> Result<ControlFlow<()>, Error>,
+    ) -> Result<(), Error> {
+        let id = u32::try_from(self.stream.id).unwrap_or(u32::MAX);
+        let track = movie.tracks.iter().find(|t| t.id == id);
+        let timescale = u64::from(track.map_or(1, |t| t.timescale).max(1));
+        let ns = |pt: i64| scaled_ns(pt.saturating_add(shift), (1, timescale));
+        let from = match (from_ns, track) {
+            (Some(target), Some(t)) => pieria_mp4::keyframes(&t.sample_tables, limits)?
+                .iter()
+                .filter(|k| ns(k.presentation_time) <= target)
+                .map(|k| k.offset)
+                .max(),
+            _ => None,
+        };
+        pieria_mp4::each_sample(&self.file, movie, &[id], from, limits, |s| {
+            each(Coded {
+                pts_ns: Some(ns(s.sample.presentation_time)),
+                keyframe: s.sample.sync,
+                data: s.data,
+            })
+        })
+    }
+
+    fn ts(
+        &self,
+        ts: &TransportStream,
+        pid: u16,
+        first: u64,
+        limits: &Limits,
+        each: &mut dyn FnMut(Coded) -> Result<ControlFlow<()>, Error>,
+    ) -> Result<(), Error> {
+        let codec = self.codec;
+        pieria_ts::each_payload(&self.file, ts, pid, limits, |p| {
+            let keyframe = match codec {
+                Codec::H264 => pieria_headers::h264::starts_keyframe(&p.data),
+                Codec::H265 => pieria_headers::hevc::starts_keyframe(&p.data),
+                Codec::Mpeg2 => pieria_headers::mpeg2::starts_keyframe(&p.data),
+                Codec::Av1 => false,
+            };
+            each(Coded {
+                pts_ns: p.pts.map(|pts| ticks_ns(first) + clock_ns(first, pts)),
+                keyframe,
+                data: p.data.clone(),
+            })
+        })
+    }
+}
+
+/// Nanoseconds from `first` to `ticks` on the 33-bit clock, across its wrap: within half its
+/// range before `first` counts as before.
+fn clock_ns(first: u64, ticks: u64) -> i64 {
+    const MASK: u64 = (1 << 33) - 1;
+    let ahead = ticks.wrapping_sub(first) & MASK;
+    let signed = i64::try_from(ahead).unwrap_or(0) - if ahead > MASK / 2 { 1 << 33 } else { 0 };
+    scaled_ns(signed, (1, 90_000))
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

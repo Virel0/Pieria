@@ -6,7 +6,9 @@ edges repeating the last column and row. The quantization tables are T.81's exam
 luma, K.2 for chroma), each value scaled by `Settings::scale` percent, rounded, and kept within
 1 to 255. The DCT is A.3.3's definition in floating point, and each coefficient is divided by its
 step and rounded to the nearest whole number. The Huffman tables are made for each picture from
-its own symbol counts, as annex K.2 describes, codes limited to 16 bits and none all ones. The
+its own symbol counts, as annex K.2 describes, codes limited to 16 bits and none all ones: a first
+pass over the blocks counts the symbols, and a second quantizes them again and writes them, so
+no symbols are held between the two and only the output is bounded by `Limits`. The
 file is SOI, a JFIF APP0 (version 1.02, square pixels, no thumbnail), DQT, SOF0, DHT, SOS, the
 coded data and EOI, without restart markers. A reader of exactly these files (`check`, behind a
 feature of that name) exists for the tests and the fuzz target only; Pieria has no JPEG decoder.

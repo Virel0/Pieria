@@ -423,7 +423,7 @@ fn mp4_track(movie: &Movie, id: u64) -> Result<&Track, Error> {
 /// past the leading empty edits, counted from the first edit's media time, as Apple's
 /// QuickTime File Format describes the edit list. An edit list moving them further than a
 /// timestamp holds is refused rather than taken as no move.
-pub(crate) fn edit_shift(movie: &Movie, track: &Track) -> Result<i64, Error> {
+pub fn edit_shift(movie: &Movie, track: &Track) -> Result<i64, Error> {
     let empty: u64 = track
         .edits
         .iter()

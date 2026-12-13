@@ -22,29 +22,54 @@ pub(crate) static BASIS: LazyLock<[[f32; 8]; 8]> = LazyLock::new(|| {
     basis
 });
 
+/// The 8-point DCT of `line` with the [`BASIS`]: since `basis[u][7 − x]` is `basis[u][x]`
+/// for even `u` and its negative for odd `u`, each even coefficient takes the sums
+/// `s[x] + s[7 − x]` and each odd one the differences, half the products of the plain sum.
+fn forward(line: &[f32; 8]) -> [f32; 8] {
+    let basis = &*BASIS;
+    let mut sums = [0.0_f32; 4];
+    let mut differences = [0.0_f32; 4];
+    for (x, (sum, difference)) in sums.iter_mut().zip(&mut differences).enumerate() {
+        let (a, b) = (
+            line.get(x).copied().unwrap_or(0.0),
+            line.get(7 - x).copied().unwrap_or(0.0),
+        );
+        (*sum, *difference) = (a + b, a - b);
+    }
+    let mut out = [0.0_f32; 8];
+    for (u, (o, b)) in out.iter_mut().zip(basis).enumerate() {
+        let half = if u % 2 == 0 { &sums } else { &differences };
+        *o = b.iter().zip(half).map(|(c, s)| c * s).sum();
+    }
+    out
+}
+
 /// The DCT coefficients of `block` (samples row by row), quantized by `table` (row by row):
 /// each coefficient divided by its step and rounded to the nearest whole number (A.3.4), row
-/// by row.
+/// by row. A flat block, all its samples alike, has only its DC coefficient, `8 (s − 128)`.
 pub(crate) fn quantized(block: &[u8; 64], table: &[u8; 64]) -> [i16; 64] {
-    let basis = &*BASIS;
+    let mut out = [0_i16; 64];
+    let step = |k: usize| f32::from(table.get(k).copied().unwrap_or(1).max(1));
+    if block.iter().all(|&s| s == block[0]) {
+        out[0] = (8.0 * (f32::from(block[0]) - 128.0) / step(0)).round() as i16;
+        return out;
+    }
     let shifted: [f32; 64] = block.map(|s| f32::from(s) - 128.0);
-    // Along the rows, each result stored down a column: columns[u][y] = Σx basis[u][x] · s[y][x].
+    // Along the rows, each result stored down a column: columns[u][y].
     let mut columns = [[0.0_f32; 8]; 8];
     for (y, samples) in shifted.as_chunks::<8>().0.iter().enumerate() {
-        for (column, b) in columns.iter_mut().zip(basis) {
-            let sum = b.iter().zip(samples).map(|(c, s)| c * s).sum();
+        for (column, value) in columns.iter_mut().zip(forward(samples)) {
             if let Some(at) = column.get_mut(y) {
-                *at = sum;
+                *at = value;
             }
         }
     }
-    // Down the columns: S[v][u] = Σy basis[v][y] · columns[u][y], then quantized.
-    let mut out = [0_i16; 64];
-    let steps = table.as_chunks::<8>().0;
-    for ((line, b), steps) in out.as_chunks_mut::<8>().0.iter_mut().zip(basis).zip(steps) {
-        for ((o, column), &q) in line.iter_mut().zip(&columns).zip(steps) {
-            let s: f32 = b.iter().zip(column).map(|(c, r)| c * r).sum();
-            *o = (s / f32::from(q.max(1))).round() as i16;
+    // Down the columns, then quantized: out[v][u] from columns[u].
+    for (u, column) in columns.iter().enumerate() {
+        for (v, value) in forward(column).iter().enumerate() {
+            if let Some(o) = out.get_mut(v * 8 + u) {
+                *o = (value / step(v * 8 + u)).round() as i16;
+            }
         }
     }
     out

@@ -23,12 +23,17 @@
 //! --channels C --rate HZ` raw audio with a noise-to-mask ratio and SNR (see [`nmr`]).
 //! `pieria subtitles FILE [STREAM] --pictures DIR` saves a picture subtitle stream's pictures as
 //! PNG files and lists them (see [`pictures`]).
+//! `pieria trickplay FILE DIR --width W` makes seek-bar previews from a video's keyframes, tiled
+//! into JPEG sheets (see [`trickplay`]), and `pieria black-frames FILE` measures how much of each
+//! second's picture is black over a window of a video (see [`black_frames`]); both decode on a
+//! GPU, or MPEG-2 on the processor ([`stills`]).
 //!
-//! Without `--threads`, `loudness`, `silence`, `convert`, `decode`, `ssim` and `nmr` work on as
-//! many threads as the machine has cores free when they start (`Threads::free`), so a job takes
-//! every core of an idle machine and fewer when other work is running; `loudness` takes at most
-//! 4, as its measuring bounds it. A host that runs them in the background should also start them
-//! at a low priority (`docs/decisions/threads.md`).
+//! Without `--threads`, `loudness`, `silence`, `convert`, `decode`, `ssim`, `nmr`, and
+//! `trickplay` and `black-frames` on MPEG-2, work on as many threads as the machine has cores
+//! free when they start (`Threads::free`), so a job takes every core of an idle machine and fewer
+//! when other work is running; `loudness` takes at most 4, as its measuring bounds it. A host
+//! that runs them in the background should also start them at a low priority
+//! (`docs/decisions/threads.md`).
 //! `--threads N` sets the count, and `--threads 1` runs the job on one thread. `remux` starts at
 //! most one thread beside its own, to read ahead, so it doesn't measure.
 //!
@@ -48,6 +53,7 @@
 #![forbid(unsafe_code)]
 
 mod aac;
+mod black_frames;
 mod convert;
 mod decode;
 mod encode;
@@ -64,10 +70,12 @@ mod pictures;
 mod remux;
 mod silence;
 mod ssim;
+mod stills;
 mod subtitles;
 #[cfg(test)]
 mod testing;
 mod tracks;
+mod trickplay;
 
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -113,6 +121,11 @@ const USAGE: &str = "usage: pieria probe FILE
                     [--pixel-format nv12|yuv420p] [--preset p1..p7]
                     [--tuning high-quality|low-latency|ultra-low-latency] [--lookahead N]
                     [--aq] [--frames N]
+       pieria trickplay FILE DIR --width W [--height H] [--interval SECONDS] [--columns N]
+                        [--rows N] [--stream N] [--api auto|vulkan|vaapi|nvdec] [--threads N]
+       pieria black-frames FILE [STREAM] [--start SECONDS] [--length SECONDS]
+                           [--threshold LEVEL] [--width W] [--api auto|vulkan|vaapi|nvdec]
+                           [--threads N]
        pieria ssim [--threads N] [--window gaussian|8x8] --width W --height H
                    --format yuv420p|yuv420p10le|nv12|p010 REFERENCE COPY
        pieria nmr [--threads N] [--delay SAMPLES] --channels C --rate HZ REFERENCE COPY
@@ -180,6 +193,8 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
         [command, rest @ ..] if command == "gpu-decode" => gpu_decode::run(rest),
         [command, rest @ ..] if command == "decode" => decode::run(rest),
         [command, rest @ ..] if command == "nvenc-encode" => nvenc::run(rest),
+        [command, rest @ ..] if command == "trickplay" => trickplay::run(rest),
+        [command, rest @ ..] if command == "black-frames" => black_frames::run(rest),
         [command, rest @ ..] if command == "ssim" => ssim::run(rest),
         [command, rest @ ..] if command == "nmr" => nmr::run(rest),
         [command] if command == "licences" => write_out(|out| licences(out)),
