@@ -22,7 +22,7 @@ mod size;
 mod store;
 
 use size::Params;
-pub use size::{dpb_frames, slot_count};
+pub use size::{dpb_frames, level_frames, slot_count};
 use store::Store;
 
 /// The most slots a stream can need: 16 stored frames and the picture being decoded.
@@ -189,12 +189,23 @@ pub struct Dpb {
     current: Option<Current>,
     /// The slot of the last picture, when it was a first field, which the next may pair with.
     first_field: Option<usize>,
+    /// The most frames the buffer holds, below its sequence's size, as a decoder asked
+    /// ([`Dpb::set_most_frames`]).
+    most_frames: Option<usize>,
 }
 
 impl Dpb {
     /// An empty buffer for the start of a stream.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Holds the buffer to at most `most` frames (never fewer than the sequence's reference
+    /// frames), below what its sequence parameter set gives, or lifts that with None: for a
+    /// decoder keeping large pictures' memory down. It takes effect from the next picture, and
+    /// should only change at an IDR picture, as the buffer's size may.
+    pub fn set_most_frames(&mut self, most: Option<usize>) {
+        self.most_frames = most;
     }
 
     /// Begins the picture whose first slice header is `slice`, under `sps`: infers the frames
@@ -218,7 +229,10 @@ impl Dpb {
     }
 
     fn begin(&mut self, sps: &Sps, slice: &SliceHeader) -> Result<Picture, Error> {
-        let params = Params::new(sps);
+        let mut params = Params::new(sps);
+        if let Some(most) = self.most_frames {
+            params.frames = params.frames.min(most.max(params.references));
+        }
         let structure = Structure::of(slice);
         let mut output = Vec::new();
         let paired = self.pairs_with(slice, structure);

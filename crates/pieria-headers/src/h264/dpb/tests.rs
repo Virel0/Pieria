@@ -372,3 +372,40 @@ fn a_stream_may_start_at_a_picture_that_isnt_idr() {
     run.flush();
     assert_eq!(run.out, [6, 10]);
 }
+
+#[test]
+fn level_frames_take_the_largest_level_for_one_the_table_lacks() {
+    let mut s = sequence(1, 4, false);
+    // 64 × 64 macroblocks.
+    (s.pic_width_in_mbs_minus1, s.pic_height_in_map_units_minus1) = (63, 63);
+    s.level_idc = 40; // MaxDpbMbs 32,768: 8 frames
+    assert_eq!(level_frames(&s), 8);
+    s.level_idc = 255; // 696,320 ÷ 4,096 = 170, at most 16
+    assert_eq!(level_frames(&s), 16);
+    s.level_idc = 10; // 396: none, but never fewer than the references, nor than 1
+    assert_eq!(level_frames(&s), 1);
+    s.max_num_ref_frames = 3;
+    assert_eq!(level_frames(&s), 3);
+}
+
+#[test]
+fn a_cap_on_frames_puts_pictures_out_sooner() {
+    // A buffer of 4 frames holds the pictures back until the stream ends; capped at 2, the
+    // first two go out as the B pictures come.
+    let pictures = [
+        frame('D', 0, 0, true),
+        frame('P', 1, 6, true),
+        frame('B', 2, 2, false),
+        frame('B', 2, 4, false),
+    ];
+    for (cap, out) in [(None, &[][..]), (Some(2), &[0, 2][..])] {
+        let mut run = Run::new(sequence(1, 4, false));
+        run.dpb.set_most_frames(cap);
+        for p in &pictures {
+            run.picture(p);
+        }
+        assert_eq!(run.out, out, "{cap:?}");
+        run.flush();
+        assert_eq!(run.out, [0, 2, 4, 6]);
+    }
+}
