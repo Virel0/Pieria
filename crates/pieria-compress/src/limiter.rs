@@ -3,10 +3,12 @@
 //! look-ahead limiter whose gain never lets a peak it sees through.
 //!
 //! - **Peaks:** each sample's peak is the largest, over its channels, of the sample and of the
-//!   signal at each eighth of the way to each neighbour, worked out by 24-tap Kaiser-windowed
-//!   sincs (β 7), each phase scaled to unity gain: the true peak, oversampled eight times where
-//!   ITU-R BS.1770's annex 2 asks for four, so a tone anywhere below 0.4 of the rate reads
-//!   within 0.15 dB of its peak. Samples that aren't finite numbers count as silence.
+//!   signal at each eighth of the way to each neighbour, worked out by 128-tap Kaiser-windowed
+//!   sincs (β 4, as `pieria-loudness`'s true-peak meter's long filter), each phase scaled to
+//!   unity gain: the true peak, oversampled eight times where ITU-R BS.1770's annex 2 asks for
+//!   four. The limiter aims [`HEADROOM_DB`] under the ceiling, for the ringing at sharp onsets
+//!   near the top of the band that no filter of workable length reads in full. Samples that
+//!   aren't finite numbers count as silence.
 //! - **Gain:** each sample needs at most `ceiling / peak`. The gain applied is the least of the
 //!   needs over the look-ahead before it, held there and let back up towards 1 over the release
 //!   time, then averaged over the look-ahead after it: every sample comes out at or under the
@@ -23,13 +25,20 @@ const LOOKAHEAD: f64 = 0.005;
 const RELEASE: f64 = 0.1;
 
 /// Taps on each side of a point between samples, for its interpolation.
-const SIDE: usize = 12;
+const SIDE: usize = 64;
 
 /// Points between two samples whose values are worked out: each eighth of the way.
 const PHASES: usize = 7;
 
 /// The Kaiser window's β.
-const BETA: f64 = 7.0;
+const BETA: f64 = 4.0;
+
+/// How far under the ceiling the limiter aims, in decibels. A sharp onset of content near the
+/// top of the band rings between its samples further out than any filter of workable length
+/// reaches (a full-scale 21 kHz burst after a quiet stretch peaked 0.16 dB over what 128 taps
+/// read, by a sinc 8,000 samples long); aiming this much lower keeps such edges under the
+/// ceiling, and steady audio this little under it.
+const HEADROOM_DB: f32 = 0.2;
 
 /// Limits planar `f32` audio of a fixed channel count, a block at a time.
 #[derive(Debug)]
@@ -95,7 +104,7 @@ impl Limiter {
         let channels = usize::from(channels.max(1));
         Self {
             channels,
-            ceiling,
+            ceiling: ceiling * 10f32.powf(-HEADROOM_DB / 20.0),
             lookahead,
             release: 1.0 - (-1.0 / (RELEASE * rate)).exp(),
             taps,
@@ -227,7 +236,12 @@ impl Limiter {
 /// The sum of the products of `taps` and `window`, in eight running sums so it vectorises.
 fn dot(taps: &[f32], window: &[f32]) -> f32 {
     let mut sums = [0f32; 8];
-    for (t, w) in taps.as_chunks::<8>().0.iter().zip(window.as_chunks::<8>().0) {
+    for (t, w) in taps
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .zip(window.as_chunks::<8>().0)
+    {
         for ((s, a), b) in sums.iter_mut().zip(t).zip(w) {
             *s += a * b;
         }

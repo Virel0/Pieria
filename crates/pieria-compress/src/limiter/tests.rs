@@ -119,8 +119,8 @@ fn true_peak(x: &[f32], rate: u32) -> f64 {
 #[test]
 fn holds_the_true_peak_of_tones_anywhere_in_the_band() {
     // Full-scale tones at frequencies whose samples miss their peaks, limited to -6 dBTP: each
-    // comes out at the ceiling within 0.15 dB, between its samples as well as at them. (A sweep
-    // in 250 Hz steps found the filter at most 0.02 dB over.)
+    // comes out at or under the ceiling, between its samples as well as at them, and no more
+    // than the headroom and a little under it.
     // A quarter and a third of the rate with their samples an eighth of a turn off the peaks
     // are the worst: every sample misses the peak by the most it can.
     let eighth = std::f64::consts::FRAC_PI_4;
@@ -167,4 +167,32 @@ fn takes_samples_that_arent_numbers_as_silence() {
     assert!(y.iter().all(|v| v.is_finite() && v.abs() <= 0.5));
     assert_eq!((y[100], y[200], y[300]), (0.0, 0.0, 0.0));
     assert!((y[2_000] - 0.25).abs() < 1e-6);
+}
+
+/// A quiet stretch at 0.001, then 400 samples of a full-scale tone at `hz`, then quiet again,
+/// at 48 kHz.
+fn burst(hz: f64) -> Vec<f32> {
+    (0..48_000)
+        .map(|n| {
+            let t = n as f64 / 48_000.0;
+            let level = if (24_000..24_400).contains(&n) {
+                1.0
+            } else {
+                0.001
+            };
+            (level * (std::f64::consts::TAU * hz * t).sin()) as f32
+        })
+        .collect()
+}
+
+#[test]
+fn holds_sharp_onsets_under_the_ceiling() {
+    // A 400-sample full-scale burst after a quiet stretch rings between its samples at its
+    // edges: with 24 taps and no headroom these read -5.81, -5.62 and -5.30 dBTP at 17, 19 and
+    // 21 kHz against a -6.02 dBTP ceiling.
+    for hz in [17_000.0, 19_000.0, 21_000.0, 21_500.0] {
+        let y = limit(&burst(hz), 48_000, 0.5);
+        let peak = true_peak(&y, 48_000);
+        assert!(peak <= -6.02, "{hz} Hz: {peak} dBTP");
+    }
 }
