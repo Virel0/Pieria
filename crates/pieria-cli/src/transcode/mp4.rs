@@ -5,13 +5,14 @@
 //! video then a chunk of audio per segment; at the end, OUT is put together under a temporary
 //! name (the file type, the movie box, then the samples copied after their header) and renamed
 //! into place. The video counts 90 kHz ticks, each picture lasting until the next; the audio its
-//! samples, its edit list skipping what comes before the first picture (the AAC encoder's
-//! priming), so both start together.
+//! samples, its edit list skipping the AAC encoder's priming and what comes before the first
+//! picture, so both start together, or the sound behind an empty edit where it starts later.
 
 use std::fs::File;
 use std::io::{BufWriter, Seek, Write};
 use std::path::{Path, PathBuf};
 
+use pieria_aac::encoder::DELAY;
 use pieria_fmp4::{WholeTrack, file_type, whole_movie};
 
 use super::audio::{AudioSetup, FRAME};
@@ -137,12 +138,14 @@ impl<'a> Mp4File<'a> {
             roll: None,
         }];
         if let (Some(setup), Some(audio)) = (&audio_setup, &self.audio) {
-            // What comes before the first picture, the encoder's priming, is skipped, and the
-            // edit ends that much sooner; audio that starts after it waits behind an empty edit.
+            // The edit skips the encoder's priming and whatever comes before the first
+            // picture, and ends that much sooner; sound that starts after the picture waits
+            // behind an empty edit for as long as it starts later.
             let start = ticks(self.first_ns.unwrap_or(0), audio.sample_rate);
             let lead = start.saturating_sub(self.first_audio.unwrap_or(start));
-            let skip = lead.max(0);
-            let delay = lead.saturating_neg().max(0);
+            let priming = i64::try_from(DELAY).unwrap_or(0);
+            let skip = lead.max(priming);
+            let delay = skip.saturating_sub(lead);
             tracks.push(WholeTrack {
                 setup,
                 sizes: &a.sizes,

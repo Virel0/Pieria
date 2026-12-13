@@ -169,9 +169,11 @@ fn audio_that_starts_after_the_video_waits_behind_an_empty_edit() {
     let edits = &movie.tracks[1].edits;
     assert_eq!(edits.len(), 2, "{edits:?}");
     assert_eq!(edits[0].media_time, None);
-    // 50 ms of the movie's time scale.
-    assert_eq!(edits[0].duration * 20, u64::from(movie.timescale));
-    assert_eq!(edits[1].media_time, Some(0));
+    // The sound itself starts 1,024 samples into the frame, 71.33 ms after the picture: 71 of
+    // the movie's ticks of 1 ms, its priming skipped rather than played.
+    assert_eq!(movie.timescale, 1000);
+    assert_eq!(edits[0].duration, 71);
+    assert_eq!(edits[1].media_time, Some(1024));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

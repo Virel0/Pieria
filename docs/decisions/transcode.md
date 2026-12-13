@@ -66,9 +66,9 @@ codec of its own:
   samples go to a file beside OUT as they're encoded, a chunk of video and one of audio per
   part; at the end the movie box is worked out until its size settles (offsets moving to 64
   bits grow it), the samples move up in their own file to make room for it, and that file takes
-  OUT's place, so the samples are on disk once, not twice. The audio's edit list skips what comes
-  before the first picture (the encoder's priming), or where the audio starts after the
-  picture, waits behind an empty edit. Matroska, Melete's make-room compression, is from
+  OUT's place, so the samples are on disk once, not twice. The audio's edit list always skips
+  the encoder's priming, and whatever comes before the first picture; sound that starts after
+  the picture waits behind an empty edit. Matroska, Melete's make-room compression, is from
   Matroska sources only: the video track described anew (codec, record, size) and every audio
   and subtitle track, attachment, chapter and tag copied, as ffmpeg's `-map 0:v:N -map 0:a?
   -map 0:s? -map 0:t? -c copy` keeps them; the encoded pictures wait in a file beside OUT, and
