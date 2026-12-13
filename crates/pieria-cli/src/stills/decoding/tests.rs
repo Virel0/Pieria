@@ -15,7 +15,10 @@ fn times(frames: &[Coded]) -> Vec<i64> {
 
 #[test]
 fn keyframes_alone_go_to_the_decoder() {
-    let mut p = Picker::new(Plan::Keyframes { every_ns: 10 });
+    let mut p = Picker::new(Plan::Keyframes {
+        every_ns: 10,
+        from_ns: 0,
+    });
     let limits = Limits::default();
     assert!(p.take(frame(0, false), &limits).unwrap().is_empty());
     assert_eq!(times(&p.take(frame(10, true), &limits).unwrap()), [10]);
@@ -24,6 +27,15 @@ fn keyframes_alone_go_to_the_decoder() {
     assert!(p.take(frame(19, true), &limits).unwrap().is_empty());
     assert_eq!(times(&p.take(frame(20, true), &limits).unwrap()), [20]);
     assert_eq!(p.first_key, Some(10));
+    // A keyframe before the file's start, as an edit list leaves one, isn't decoded and starts
+    // no interval: the next is due at once.
+    let mut p = Picker::new(Plan::Keyframes {
+        every_ns: 10,
+        from_ns: 0,
+    });
+    assert!(p.take(frame(-15, true), &limits).unwrap().is_empty());
+    assert_eq!(times(&p.take(frame(5, true), &limits).unwrap()), [5]);
+    assert_eq!(p.first_key, Some(5));
 }
 
 #[test]

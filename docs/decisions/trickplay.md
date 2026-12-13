@@ -8,7 +8,10 @@ Melete's even height unless `--height` says) with ffmpeg's default cubic, widens
 and tiles it into sheets of `--columns` by `--rows` (10 by 10), written as `DIR/0.jpg`, `1.jpg`…
 by `pieria-jpeg` at T.81's example tables scaled to 40 percent. It prints Melete's index as JSON:
 `width`, `height`, `columns`, `rows`, `sheets`, `times` (seconds, counted as `showinfo` counts
-them: from the file's start, or a transport stream's video start), and the `decoder` used.
+them: from the file's start, or a transport stream's video start), and the `decoder` used. Pictures shown before
+the file's start, which an MP4 edit list leaves out, are never taken. Status 5 means no keyframe
+could be decoded, as Melete refuses ffmpeg's previews then; status 2, sheets over 65535 pixels a
+side (JPEG's most) or larger than the limits, refused before anything is decoded.
 
 MPEG-2 and AV1 keyframes the interval passes over aren't decoded at all: each decodes alone
 and they come out in the order they go in. H.265 and H.264 keyframes are all decoded, as

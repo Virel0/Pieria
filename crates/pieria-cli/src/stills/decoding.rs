@@ -35,7 +35,8 @@ pub(crate) enum Plan {
     /// least `every_ns` after the last one decoded, as those need no others to decode and come
     /// out in the order they go in; for H.264 and H.265 every keyframe, as their order counts
     /// are only sure to come out in order across the gaps an encoder leaves between keyframes.
-    Keyframes { every_ns: i64 },
+    /// Keyframes shown before `from_ns`, which an edit list leaves out, start no interval.
+    Keyframes { every_ns: i64, from_ns: i64 },
     /// Every frame shown from `from_ns` to `until_ns`, from the last keyframe at or before
     /// `from_ns`.
     Window { from_ns: i64, until_ns: i64 },
@@ -129,8 +130,9 @@ impl Picker {
     fn take(&mut self, f: Coded, limits: &Limits) -> Result<Vec<Coded>, pieria_core::Error> {
         let (from_ns, until_ns) = match self.plan {
             Plan::Window { from_ns, until_ns } => (from_ns, until_ns),
-            Plan::Keyframes { every_ns } => {
+            Plan::Keyframes { every_ns, from_ns } => {
                 let due = match (self.last_key, f.pts_ns) {
+                    (_, Some(t)) if t < from_ns => false,
                     (Some(last), Some(t)) => t.saturating_sub(last) >= every_ns,
                     _ => true,
                 };
@@ -187,7 +189,10 @@ pub(crate) fn decode(
     each: &mut Each<'_>,
 ) -> Result<&'static str, Failure> {
     let plan = match (plan, opened.codec) {
-        (Plan::Keyframes { .. }, Codec::H264 | Codec::H265) => Plan::Keyframes { every_ns: 0 },
+        (Plan::Keyframes { from_ns, .. }, Codec::H264 | Codec::H265) => Plan::Keyframes {
+            every_ns: 0,
+            from_ns,
+        },
         _ => plan,
     };
     let codec = match opened.codec {

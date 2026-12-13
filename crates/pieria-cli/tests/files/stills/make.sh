@@ -24,11 +24,31 @@ ffmpeg $quiet -f lavfi -i "nullsrc=size=96x64:rate=5:duration=12,format=yuv420p,
 # shellcheck disable=SC2086
 ffmpeg $quiet -i mpeg2-share-96x64.ts -c copy mpeg2-share-96x64.mkv
 
-# Melete's previews (src/trickplay/making.rs) at a 2-second interval: the times showinfo logs.
-for f in mpeg2-keys-96x64.ts mpeg2-keys-96x64.mkv; do
+# MPEG-2 with one I-picture, at its start, cut away with the sequence header before it by
+# dropping the first 20 transport packets: nothing in it can be decoded.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i testsrc2=size=96x64:rate=5:duration=4 -c:v mpeg2video -q:v 24 -g 100 \
+  -bf 0 one-key.tmp.ts
+dd if=one-key.tmp.ts of=mpeg2-no-keys-96x64.ts bs=188 skip=20 2>/dev/null
+rm one-key.tmp.ts
+
+# H.264 at 96x64 and 6 fps, an IDR picture every 2 s, cut from 1.5 s with -c copy into MP4:
+# the cut starts at the keyframe before it, at -1.5 s, which the edit list leaves out.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i testsrc2=size=96x64:rate=6 -t 12 -c:v libx264 -g 12 -bf 3 \
+  -bsf:v filter_units=remove_types=6 cut.tmp.mkv
+# shellcheck disable=SC2086
+ffmpeg $quiet -ss 1.5 -i cut.tmp.mkv -c copy -t 8 h264-cut-96x64.mp4
+rm cut.tmp.mkv
+
+# Melete's previews (src/trickplay/making.rs) at a 2-second interval, 3 for the cut: the times
+# showinfo logs.
+for f in mpeg2-keys-96x64.ts mpeg2-keys-96x64.mkv h264-cut-96x64.mp4; do
+  interval=2
+  [ "$f" = h264-cut-96x64.mp4 ] && interval=3
   rm -rf sheets && mkdir sheets
   ffmpeg -hide_banner -nostdin -v info -skip_frame nokey -i "file:$f" -map 0:v:0 -an -sn -dn \
-    -vf "select='isnan(prev_selected_t)+gte(t-prev_selected_t,2)',scale=48:32,showinfo,tile=4x2" \
+    -vf "select='isnan(prev_selected_t)+gte(t-prev_selected_t,$interval)',scale=48:32,showinfo,tile=4x2" \
     -fps_mode vfr -q:v 5 -start_number 0 -f image2 sheets/%d.jpg 2>&1 |
     grep -o 'pts_time:[0-9.]*' | cut -d: -f2 > "${f%.*}.${f##*.}.times"
   rm -rf sheets

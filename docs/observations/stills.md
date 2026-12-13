@@ -16,6 +16,11 @@ so each output names the frame it came from) and on test encodes.
   stream's own first time instead: with the sound 0.7 or 1.4 s earlier, or with the file cut
   mid-GOP so that frames come before the first keyframe, the times counted from the video's
   first frame.
+- **Edit lists.** An MP4 cut with `-c copy` starts at the keyframe before the cut, which its
+  edit list leaves out: ffprobe flags that packet as discarded, at −1.5 s in a cut from 1.5 s.
+  No picture before the file's start is taken, and the interval counts from the first one at or
+  after it: with keyframes at −1.5, 0.5, 2.5 and 4.5 s and an interval of 3 s, `showinfo` logged
+  0.5 and 4.5.
 - **Keyframes.** Every picture the container marks as a keyframe is decoded, open-GOP I-pictures
   with a recovery point included; the `select` then takes the first and each at least the
   interval after the last one taken.

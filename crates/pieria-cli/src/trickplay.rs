@@ -65,7 +65,8 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
     print_json(&make(&options)?)
 }
 
-/// Reads the arguments, or `None` where they aren't understood. Sizes are even and at least 2.
+/// Reads the arguments, or `None` where they aren't understood. Sizes are even and at least 2,
+/// and the sheets they make within [`sheet_size`]'s bounds as far as they're known.
 pub(crate) fn options(args: &[OsString]) -> Option<Options> {
     let [input, dir, flags @ ..] = args else {
         return None;
@@ -101,7 +102,25 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
             _ => return None,
         }
     }
-    (o.width > 0).then_some(o)
+    let sizes = (o.width, o.height.unwrap_or(2), o.columns, o.rows);
+    (o.width > 0 && sheet_size(sizes, &Limits::default()).is_ok()).then_some(o)
+}
+
+/// The width and height of a sheet of `columns` by `rows` pictures `width` by `height`: at most
+/// 65535 a side, as JPEG's frame header holds, and its planes within `limits`. Refused with
+/// status 2.
+fn sheet_size(
+    (width, height, columns, rows): (usize, usize, usize, usize),
+    limits: &Limits,
+) -> Result<(usize, usize), Failure> {
+    let (sw, sh) = (width.saturating_mul(columns), height.saturating_mul(rows));
+    if sw > 65535 || sh > 65535 {
+        return Err(Failure::new(2, "sheets of at most 65535 pixels a side"));
+    }
+    limits
+        .allocation((sw * sh * 3 / 2) as u64, 0)
+        .map_err(|_| Failure::new(2, "sheets larger than the limits allow"))?;
+    Ok((sw, sh))
 }
 
 /// The height of a picture `wide` pixels wide in the shape of a video `width` by `height`: even,
@@ -109,6 +128,13 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
 pub(crate) fn picture_height(wide: usize, (width, height): (u32, u32)) -> usize {
     let h = (wide as f64 * f64::from(height) / f64::from(width.max(1)) / 2.0).round() as usize * 2;
     h.clamp(2, wide * 4)
+}
+
+/// Whether the picture `at` nanoseconds after the file's start is taken, the last taken at
+/// `last`: the first one at or after the start, then each `interval` or more after the last.
+/// Pictures before the start are ones an edit list leaves out, as ffmpeg does.
+fn takes(at: i64, last: Option<i64>, interval: i64) -> bool {
+    at >= 0 && last.is_none_or(|l| at.saturating_sub(l) >= interval)
 }
 
 /// One sheet being filled: its planes, full range, black where no picture is.
@@ -127,7 +153,7 @@ fn make(o: &Options) -> Result<Index, Failure> {
         .height
         .unwrap_or_else(|| picture_height(o.width, opened.size));
     let (w, h) = (o.width, height);
-    let (sw, sh) = (w * o.columns, h * o.rows);
+    let (sw, sh) = sheet_size((w, h, o.columns, o.rows), &limits)?;
     let per_sheet = o.columns * o.rows;
     let blank = || Sheet {
         luma: vec![0; sw * sh],
@@ -140,10 +166,10 @@ fn make(o: &Options) -> Result<Index, Failure> {
     // The time of the last picture taken, shared with what tells the decoder which to read.
     let last: Rc<Cell<Option<i64>>> = Rc::new(Cell::new(None));
     let (origin, interval, taken) = (opened.origin_ns, o.interval_ns, Rc::clone(&last));
-    let want: Want = Rc::new(move |pts, _| {
-        let at = pts.saturating_sub(origin);
-        taken.get().is_none_or(|l| at.saturating_sub(l) >= interval)
-    });
+    // Pictures shown before the file's start, which an edit list leaves out as ffmpeg does, are
+    // never taken (`docs/observations/stills.md`).
+    let want: Want =
+        Rc::new(move |pts, _| takes(pts.saturating_sub(origin), taken.get(), interval));
     let full = opened.full_range;
     let mut take = |shown: Shown<'_>| -> Result<(), Failure> {
         if !want(shown.pts_ns, shown.waiting) {
@@ -184,12 +210,20 @@ fn make(o: &Options) -> Result<Index, Failure> {
         &opened,
         Plan::Keyframes {
             every_ns: o.interval_ns,
+            from_ns: opened.origin_ns,
         },
         (o.api, threads),
         &limits,
         &want,
         &mut take,
     )?;
+    if times.is_empty() {
+        // As Melete refuses ffmpeg's previews when it finds no keyframes.
+        return Err(Failure::new(
+            5,
+            "no keyframe in the video stream could be decoded",
+        ));
+    }
     if sheet.held > 0 {
         write_sheet(&o.dir, sheets, &sheet, (sw, sh), &limits)?;
         sheets += 1;

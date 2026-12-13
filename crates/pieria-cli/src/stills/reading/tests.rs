@@ -77,3 +77,19 @@ fn refuses_what_stills_are_not_made_from() {
         Some(4)
     );
 }
+
+#[test]
+fn an_mp4_cut_with_an_edit_list_starts_at_a_keyframe_before_its_start() {
+    let opened = open_video(&file("h264-cut-96x64.mp4"), None, &Limits::default()).unwrap();
+    assert_eq!(opened.origin_ns, 0);
+    let mut keys = Vec::new();
+    opened
+        .each_frame(None, &Limits::default(), &mut |f| {
+            if f.keyframe {
+                keys.push(f.pts_ns.unwrap());
+            }
+            Ok(ControlFlow::Continue(()))
+        })
+        .unwrap();
+    assert_eq!(keys[..2], [-1_500_000_000, 500_000_000]);
+}
