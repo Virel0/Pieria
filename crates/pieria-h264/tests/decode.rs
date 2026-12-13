@@ -166,3 +166,17 @@ fn refuses_contexts_not_yet_checked() {
         assert!(!expected(&path).is_empty(), "{name}");
     }
 }
+
+#[test]
+fn a_joined_stream_puts_out_every_frame_of_each_size() {
+    // 128x96, 96x64, 128x96, six frames each with B-frames: the frames waiting at each IDR
+    // picture that changes the size go out before it, none dropped.
+    let path = crates().join("pieria-h264/tests/files/joined-a-b-a.h264");
+    matches(&path, None);
+    let (_, sizes, _) = decode(&path).unwrap();
+    let want: Vec<[u32; 2]> = [[128, 96], [96, 64], [128, 96]]
+        .iter()
+        .flat_map(|&s| [s; 6])
+        .collect();
+    assert_eq!(sizes, want);
+}

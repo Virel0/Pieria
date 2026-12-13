@@ -138,6 +138,8 @@ pub(crate) fn cavlc(
             }
             mb += 1;
             if e.bits.overrun() {
+                // The macroblock read past the slice's data: what it read there isn't its own.
+                forget(pic, mb - 1);
                 return Err(Corrupt);
             }
             if !e.bits.more_data() {
@@ -180,6 +182,8 @@ pub(crate) fn cabac(
                 return Ok(());
             }
             if e.overrun() {
+                // The macroblock read past the slice's data: what it read there isn't its own.
+                forget(pic, mb - 1);
                 return Err(Corrupt);
             }
         }
