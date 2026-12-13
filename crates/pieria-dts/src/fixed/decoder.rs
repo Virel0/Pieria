@@ -61,8 +61,10 @@ pub struct FixedDecoder {
     channels: usize,
     /// The `AMODE` and LFE flag of the frame before.
     layout: Option<(u8, bool)>,
-    /// Since a frame after the first wasn't decoded, how far the state has been rebuilt.
+    /// Since a frame wasn't decoded, how far the state has been rebuilt.
     rebuilding: Option<Rebuilding>,
+    /// The last frame's sample rate.
+    rate: u32,
 }
 
 /// How much of the decoder's state is known right again since a frame was missed: the filter
@@ -75,6 +77,8 @@ struct Rebuilding {
     /// Slots and decimated LFE samples decoded right since.
     slots: usize,
     lfe: usize,
+    /// Samples decoded while rebuilding.
+    waited: usize,
 }
 
 /// The slots the filter banks remember, and the decimated LFE samples the interpolation does.
@@ -94,6 +98,7 @@ impl Default for FixedDecoder {
             channels: 0,
             layout: None,
             rebuilding: None,
+            rate: 0,
         }
     }
 }
@@ -104,19 +109,28 @@ fn unsupported(what: &'static str) -> Error {
 }
 
 impl FixedDecoder {
-    /// Decodes the core frame `data` starts with, which must be whole. Once a frame after the
-    /// first fails, the filter banks, LFE interpolation and ADPCM prediction no longer follow
-    /// the stream, so the frames after it are decoded to rebuild them but refused
-    /// ([`Error::Unsupported`]) until every sample they give is right again.
+    /// Decodes the core frame `data` starts with, which must be whole. Once a frame fails, or
+    /// the host says one was missed ([`Self::missed`]), the filter banks, LFE interpolation and
+    /// ADPCM prediction no longer follow the stream, so the frames after it are decoded to
+    /// rebuild them but not given until every sample they give is right again: as damage
+    /// ([`Error::Invalid`]) for up to a second of them, then as a stream this decoder can't
+    /// follow ([`Error::Unsupported`]), as where ADPCM carries from frame to frame unbroken.
     pub fn decode(&mut self, data: &[u8]) -> Result<FixedFrame<'_>, Error> {
         let before = self.rebuilding;
         match self.frame(data) {
             Ok(fresh) => {
-                if before.is_some() && !fresh {
-                    return Err(unsupported(
-                        "a DTS core frame decoded while the decoder's state is rebuilt after \
-                         a frame it missed",
-                    ));
+                if let Some(state) = self.rebuilding.filter(|_| before.is_some() && !fresh) {
+                    if state.waited > self.rate as usize {
+                        return Err(unsupported(
+                            "a DTS core whose decoder's state wasn't rebuilt within a second \
+                             after a frame it missed",
+                        ));
+                    }
+                    return Err(Error::Invalid {
+                        at: 0,
+                        what: "a DTS core frame decoded while the decoder's state is rebuilt \
+                               after a frame it missed",
+                    });
                 }
                 Ok(FixedFrame {
                     samples: &self.samples,
@@ -125,12 +139,22 @@ impl FixedDecoder {
                 })
             }
             Err(e) => {
+                // A frame that got past its header was a frame of the stream, the first
+                // included: its layout is taken there. Before that, it was one only if frames
+                // came before it.
                 if self.layout.is_some() {
-                    self.rebuilding = Some(Rebuilding::default());
+                    self.missed();
                 }
                 Err(e)
             }
         }
+    }
+
+    /// Says that a frame of the stream was missed, as where a container's timestamps jump or
+    /// bytes of a raw stream were stepped over, so that the frames after it are held back
+    /// until the state is rebuilt.
+    pub fn missed(&mut self) {
+        self.rebuilding = Some(Rebuilding::default());
     }
 
     /// Decodes a frame into the decoder's buffers; gives whether all its samples are right,
@@ -146,9 +170,16 @@ impl FixedDecoder {
         })?;
         let mut r = Bits::new(bytes);
         let h = Header::read(bytes, &mut r)?;
+        self.rate = core.sample_rate;
         refuse(&h)?;
         let layout = (core.amode, h.lff > 0);
-        if self.layout != Some(layout) || !h.history {
+        if self.layout != Some(layout) {
+            self.synthesis = Default::default();
+            self.lfe = LfeInterpolator::default();
+            self.layout = Some(layout);
+            *self.history = [[[0; 4]; BANDS]; CHANNELS];
+        }
+        if !h.history {
             *self.history = [[[0; 4]; BANDS]; CHANNELS];
         }
         for slot in self.subbands.iter_mut().flatten() {
@@ -173,12 +204,6 @@ impl FixedDecoder {
         }
         measured(&self.subbands)?;
         subframe::keep(&self.subbands, h.blocks, &mut self.history);
-        if self.layout != Some(layout) {
-            self.synthesis = Default::default();
-            self.lfe = LfeInterpolator::default();
-            self.layout = Some(layout);
-            self.rebuilding = None;
-        }
         self.speakers = self.synthesize(&h, core.amode);
         self.channels = self.speakers.count_ones() as usize;
         Ok(self.rebuilt(&h, reads_history))
@@ -196,6 +221,7 @@ impl FixedDecoder {
             state.slots += h.blocks;
             state.lfe += self.decimated.len();
         }
+        state.waited += h.blocks * BANDS;
         let lfe = h.lff == 0 || before.lfe >= LFE_MEMORY;
         let fresh = state.prediction && before.slots >= BANK_SLOTS && lfe;
         self.rebuilding = (!fresh).then_some(state);

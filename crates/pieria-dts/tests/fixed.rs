@@ -95,20 +95,34 @@ fn lossless_channels_over_the_core_take_the_fixed_point_core() {
     }
 }
 
-/// Each frame of a core stream, as the fixed-point decoder gives it, or its error.
-fn frames(data: &[u8], skip: Option<usize>) -> Vec<Result<Vec<i32>, pieria_core::Error>> {
+/// How a frame is damaged in [`frames`].
+#[derive(Clone, Copy, PartialEq)]
+enum Damage {
+    /// Cut short before its header ends.
+    Cut,
+    /// Its second half zeroed, past its header.
+    Zeroed,
+}
+
+/// Each frame of a core stream, as the fixed-point decoder gives it, or its error; frame
+/// `skip` damaged as `damage` says.
+fn frames(data: &[u8], skip: Option<(usize, Damage)>) -> Vec<Result<Vec<i32>, pieria_core::Error>> {
     let mut decoder = FixedDecoder::default();
     let mut out = Vec::new();
     let mut at = 0;
     while at + 4 <= data.len() {
         let size = pieria_headers::dts::parse_core(&data[at..]).unwrap().size;
-        let frame = if skip == Some(out.len()) {
-            // A damaged frame: cut short.
-            decoder
-                .decode(&data[at..at + 16])
-                .map(|f| f.samples.to_vec())
-        } else {
-            decoder.decode(&data[at..]).map(|f| f.samples.to_vec())
+        let frame = match skip {
+            Some((f, damage)) if f == out.len() => {
+                let mut damaged = data[at..at + size].to_vec();
+                if damage == Damage::Cut {
+                    damaged.truncate(16);
+                } else {
+                    damaged[size / 2..].fill(0);
+                }
+                decoder.decode(&damaged).map(|f| f.samples.to_vec())
+            }
+            _ => decoder.decode(&data[at..]).map(|f| f.samples.to_vec()),
         };
         out.push(frame);
         at += size;
@@ -116,8 +130,31 @@ fn frames(data: &[u8], skip: Option<usize>) -> Vec<Result<Vec<i32>, pieria_core:
     out
 }
 
+/// Checks that after damaged frame `skip`, each frame is held back as damage or given right,
+/// the next one held back.
+fn held_back_then_right(
+    name: &str,
+    whole: &[Result<Vec<i32>, pieria_core::Error>],
+    damaged: &[Result<Vec<i32>, pieria_core::Error>],
+    skip: usize,
+) {
+    assert_eq!(damaged[..skip], whole[..skip], "{name}");
+    assert!(damaged[skip].is_err(), "{name}");
+    assert!(
+        matches!(damaged[skip + 1], Err(pieria_core::Error::Invalid { .. })),
+        "{name}: {:?}",
+        damaged[skip + 1].as_ref().err()
+    );
+    for (f, (got, want)) in damaged.iter().zip(whole).enumerate().skip(skip + 1) {
+        match got {
+            Ok(samples) => assert_eq!(samples, want.as_ref().unwrap(), "{name} frame {f}"),
+            Err(e) => assert!(matches!(e, pieria_core::Error::Invalid { .. }), "{e:?}"),
+        }
+    }
+}
+
 #[test]
-fn after_a_missed_frame_the_core_is_refused_until_its_state_is_rebuilt() {
+fn after_a_missed_frame_the_core_is_held_back_until_its_state_is_rebuilt() {
     // (stream, whether its state is rebuilt within the frames after the third): ADPCM carried
     // from frame to frame keeps the missed frame's mark on every one after it in adpcm.dts.
     for (name, rebuilt) in [
@@ -128,21 +165,38 @@ fn after_a_missed_frame_the_core_is_refused_until_its_state_is_rebuilt() {
         let data = bytes(name);
         let whole = frames(&data, None);
         assert!(whole.iter().all(Result::is_ok), "{name}");
-        let skipped = frames(&data, Some(2));
-        assert_eq!(skipped[..2], whole[..2], "{name}");
-        // The frame after the missed one is refused, as its filter banks are a frame behind.
-        assert!(
-            matches!(skipped[3], Err(pieria_core::Error::Unsupported { .. })),
-            "{name}"
-        );
-        for (f, (got, want)) in skipped.iter().zip(&whole).enumerate().skip(3) {
-            match got {
-                Ok(samples) => assert_eq!(samples, want.as_ref().unwrap(), "{name} frame {f}"),
-                Err(e) => assert!(matches!(e, pieria_core::Error::Unsupported { .. }), "{e:?}"),
-            }
-        }
-        assert_eq!(skipped.last().unwrap().is_ok(), rebuilt, "{name}");
+        let damaged = frames(&data, Some((2, Damage::Cut)));
+        held_back_then_right(name, &whole, &damaged, 2);
+        assert_eq!(damaged.last().unwrap().is_ok(), rebuilt, "{name}");
     }
+}
+
+#[test]
+fn a_damaged_first_frame_starts_the_rebuild_too() {
+    let data = bytes("5.1-768.dts");
+    let whole = frames(&data, None);
+    let damaged = frames(&data, Some((0, Damage::Zeroed)));
+    held_back_then_right("5.1-768.dts", &whole, &damaged, 0);
+    assert!(damaged.last().unwrap().is_ok());
+}
+
+#[test]
+fn a_core_not_rebuilt_within_a_second_is_refused() {
+    // adpcm.dts's ADPCM carries from frame to frame unbroken: repeated past a second of
+    // frames, its rebuild never ends, and the decoder gives up on the stream.
+    let once = bytes("adpcm.dts");
+    let data: Vec<u8> = once.iter().copied().cycle().take(once.len() * 12).collect();
+    let damaged = frames(&data, Some((2, Damage::Cut)));
+    let held = damaged[3..]
+        .iter()
+        .take_while(|f| matches!(f, Err(pieria_core::Error::Invalid { .. })))
+        .count();
+    // 512 samples a frame at 48 kHz: 94 frames a second.
+    assert!((90..100).contains(&held), "{held}");
+    assert!(matches!(
+        damaged.last().unwrap(),
+        Err(pieria_core::Error::Unsupported { .. })
+    ));
 }
 
 #[test]
