@@ -6,6 +6,9 @@
 //!
 //! On several threads, packets are read on a thread of their own and a multistream track's
 //! streams decoded side by side, through [`StreamDecoder::decode_threaded`].
+//!
+//! [`Writer`] writes a stream: its headers ([`opus_head`], [`opus_tags`]) and packets in pages,
+//! trimmed at the end to the samples given.
 
 use std::ops::ControlFlow;
 use std::sync::mpsc;
@@ -19,6 +22,9 @@ use crate::decoder::FloatBlock;
 use trim::Trim;
 
 mod trim;
+mod write;
+
+pub use write::{Writer, opus_head, opus_tags};
 
 /// What [`each_block`] did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
