@@ -227,11 +227,6 @@ fn macroblock(
     }
 }
 
-/// Runs the deblocking filter over the picture.
-pub(crate) fn picture(pic: &mut Current) {
-    rows(pic, 0..pic.mbs_y);
-}
-
 /// Runs the deblocking filter over macroblock rows `range` of the picture, in order; the rows
 /// above them must have been filtered already.
 pub(crate) fn rows(pic: &mut Current, range: std::ops::Range<usize>) {

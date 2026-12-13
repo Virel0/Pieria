@@ -1,6 +1,7 @@
 //! [`Decoder`]: an H.264 stream taken a NAL unit at a time, decoded picture by picture, and the
 //! pictures handed on in output order through the decoded picture buffer of `pieria-headers`.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use pieria_core::Limits;
@@ -10,15 +11,21 @@ use pieria_headers::h264::{
 };
 
 use crate::error::{DecodeError, unsupported};
+use crate::frame::Pool;
 use crate::output::{Frame, Stats, nv12};
-use crate::picture::Current;
-use crate::recon::Coeffs;
 use crate::store::Stored;
 
 mod checks;
+mod job;
+mod ledger;
 mod picture;
+mod threaded;
 
+use job::{Done, Worker};
+use ledger::Ledger;
 use picture::Pending;
+use threaded::Workers;
+pub use threaded::decode_threaded;
 
 /// NAL unit types (table 7-1).
 const NON_IDR: u8 = 1;
@@ -54,6 +61,10 @@ struct Kept<T> {
 /// (`Error::Unsupported`) as the first picture needing them begins. A stream may start
 /// anywhere: slices before the parameter sets they name are skipped, and pictures referring to
 /// pictures that aren't there predict from another picture instead, which is counted.
+///
+/// Once the sink fails, the decoder is finished: every later `push` and `finish` gives the
+/// sink's error again and does nothing, and the stats stay as they were when it failed, on any
+/// number of threads.
 #[derive(Debug)]
 pub struct Decoder {
     limits: Limits,
@@ -75,12 +86,24 @@ pub struct Decoder {
     tags: [Option<u64>; MOST_SLOTS],
     /// The slot of the last reference picture decoded.
     last_reference: Option<usize>,
-    /// The grids of the picture being decoded, kept between pictures.
-    work: Option<Current>,
-    coeffs: Box<Coeffs>,
+    /// What decodes pictures on the calling thread, with no workers.
+    worker: Worker,
+    /// The worker threads pictures go to, if any.
+    workers: Option<Workers>,
+    /// Buffers of pictures no longer needed.
+    pool: Pool,
     /// A mid-grey picture that missing references stand for.
     grey: Option<Stored>,
     next_id: i32,
+    /// Pictures put out, to hand on in order once each is finished.
+    ready: VecDeque<Ready>,
+    /// What each picture's decoding found, by its place in decoding order.
+    ledger: Ledger,
+    /// The sink's error, once it failed: the decoder is finished.
+    failed: Option<std::io::ErrorKind>,
+    /// For tests: every picture's worker panics.
+    #[cfg(test)]
+    pub(crate) panic_jobs: bool,
     out: Vec<u8>,
     stats: Stats,
 }
@@ -102,10 +125,16 @@ impl Decoder {
             tag: None,
             tags: [None; MOST_SLOTS],
             last_reference: None,
-            work: None,
-            coeffs: Box::default(),
+            worker: Worker::default(),
+            workers: None,
+            pool: Pool::default(),
             grey: None,
             next_id: 0,
+            ready: VecDeque::new(),
+            ledger: Ledger::default(),
+            failed: None,
+            #[cfg(test)]
+            panic_jobs: false,
             out: Vec::new(),
             stats: Stats::default(),
         }
@@ -117,7 +146,9 @@ impl Decoder {
         self.tag = tag;
     }
 
-    /// What the stream held besides its pictures, so far.
+    /// What the stream held besides its pictures, so far. With worker threads, the damaged
+    /// slices and concealed macroblocks of pictures still with the workers aren't counted yet;
+    /// once the stream is finished the totals are those of one thread.
     pub fn stats(&self) -> Stats {
         self.stats
     }
@@ -126,6 +157,23 @@ impl Decoder {
     /// are ready, in output order. Refuses a stream the decoder doesn't decode, and stops when
     /// the sink fails.
     pub fn push(&mut self, nal: &[u8], sink: &mut Sink<'_>) -> Result<(), DecodeError> {
+        if let Some(kind) = self.failed {
+            return Err(DecodeError::Write(kind));
+        }
+        let result = self.take(nal, sink);
+        if let Err(e) = &result
+            && self.workers.is_some()
+        {
+            // One thread would have decoded and handed on every picture before the error: so
+            // do the workers, before the error ends the stream.
+            let hand_on = !matches!(e, DecodeError::Write(_));
+            self.settle(sink, hand_on);
+        }
+        result
+    }
+
+    /// Takes one NAL unit, as [`Decoder::push`] says.
+    fn take(&mut self, nal: &[u8], sink: &mut Sink<'_>) -> Result<(), DecodeError> {
         let Some(&header) = nal.first() else {
             return Ok(());
         };
@@ -152,11 +200,35 @@ impl Decoder {
         }
     }
 
+    /// Waits for the pictures with the workers and, if `hand_on`, hands on every finished
+    /// picture queued, as far as that goes without a further error. A sink that failed isn't
+    /// called again: one thread would have stopped at its failure.
+    fn settle(&mut self, sink: &mut Sink<'_>, hand_on: bool) {
+        if let Some(Ok(found)) = self.workers.as_mut().map(Workers::drain) {
+            found.into_iter().for_each(|d| self.take_back(Some(d)));
+        }
+        if hand_on {
+            let _ = self.hand_on(sink, true);
+        }
+    }
+
     /// Ends the stream: decodes the last picture and hands on every picture still waiting.
     pub fn finish(&mut self, sink: &mut Sink<'_>) -> Result<(), DecodeError> {
-        self.end_picture(sink)?;
+        if let Some(kind) = self.failed {
+            return Err(DecodeError::Write(kind));
+        }
+        if let Err(e) = self.end_picture(sink) {
+            if self.workers.is_some() {
+                self.settle(sink, !matches!(e, DecodeError::Write(_)));
+            }
+            return Err(e);
+        }
+        if let Some(w) = self.workers.as_mut() {
+            w.drain()?.into_iter().for_each(|d| self.take_back(Some(d)));
+        }
         let flushed = self.dpb.flush();
         self.output(&flushed, sink)?;
+        self.hand_on(sink, true)?;
         self.last = None;
         self.last_reference = None;
         self.concealed = [None; MOST_SLOTS];
@@ -229,7 +301,9 @@ impl Decoder {
         Some((Arc::clone(&sps.set), Arc::clone(&pps.set)))
     }
 
-    /// Hands on the pictures `out` names, but any whose slot holds no decoded picture.
+    /// Hands on the pictures `out` names, but any whose slot holds no decoded picture: each
+    /// joins the queue of pictures to hand on, which goes out in order as its pictures are
+    /// finished.
     fn output(&mut self, out: &[Output], sink: &mut Sink<'_>) -> Result<(), DecodeError> {
         for o in out {
             let slot = usize::from(o.slot);
@@ -239,17 +313,88 @@ impl Decoder {
             let Some(Some(stored)) = self.stores.get(slot) else {
                 continue;
             };
-            let crop = stored.crop;
-            nv12(&stored.planes, crop, &mut self.out);
+            self.ready.push_back(Ready {
+                stored: stored.clone(),
+                order: o.order.picture(),
+                tag: self.tags.get(slot).copied().flatten(),
+                stats: self.stats,
+                decoded: self.ledger.next(),
+            });
+        }
+        self.hand_on(sink, false)
+    }
+
+    /// Hands on the queued pictures from the front that are finished, waiting for the front
+    /// one while more are queued than may be decoding, or for all of them when `all`.
+    fn hand_on(&mut self, sink: &mut Sink<'_>, all: bool) -> Result<(), DecodeError> {
+        // As many as may be decoding at once wait for the front one: fewer stall the workers,
+        // more hold more pictures.
+        let most = self.workers.as_ref().map_or(0, Workers::window);
+        while let Some(front) = self.ready.front() {
+            let wait = all || self.ready.len() > most;
+            if !wait && !front.stored.frame.finished() {
+                return Ok(());
+            }
+            let Some(r) = self.ready.pop_front() else {
+                return Ok(());
+            };
+            let crop = r.stored.crop;
+            r.stored.frame.wait_all();
+            nv12(&r.stored.frame, crop, &mut self.out);
             let frame = Frame {
                 size: [crop[2] as u32, crop[3] as u32],
                 data: &self.out,
-                order: o.order.picture(),
-                tag: self.tags.get(slot).copied().flatten(),
+                order: r.order,
+                tag: r.tag,
             };
-            sink(&frame).map_err(|e| DecodeError::Write(e.kind()))?;
+            if let Err(e) = sink(&frame) {
+                self.failed_at(&r);
+                self.failed = Some(e.kind());
+                return Err(DecodeError::Write(e.kind()));
+            }
             self.stats.frames += 1;
+            self.ledger
+                .settle_before(self.ready.front().map_or(r.decoded, |f| f.decoded));
         }
         Ok(())
     }
+
+    /// Adds what a picture's decoding found, if one came back, to the stats.
+    fn take_back(&mut self, found: Option<Done>) {
+        if let Some(d) = found {
+            self.stats.damaged_slices += d.damaged_slices;
+            self.stats.concealed_macroblocks += d.concealed_macroblocks;
+            self.ledger.record(d.index, d);
+        }
+        // Only pictures from the first one waiting to be handed on may be asked about apart,
+        // so the ledger holds no more than the pictures in flight and waiting.
+        let first = self.ready.front().map_or(self.ledger.next(), |r| r.decoded);
+        self.ledger.settle_before(first);
+    }
+
+    /// Sets the stats to what they were when `r`, whose handing on just failed, was put out,
+    /// as one thread stops there: pictures decoded on threads after it don't count.
+    fn failed_at(&mut self, r: &Ready) {
+        if let Some(Ok(found)) = self.workers.as_mut().map(Workers::drain) {
+            found.into_iter().for_each(|d| self.take_back(Some(d)));
+        }
+        let found = self.ledger.sum_before(r.decoded);
+        self.stats = Stats {
+            frames: self.stats.frames,
+            damaged_slices: found.damaged_slices,
+            concealed_macroblocks: found.concealed_macroblocks,
+            ..r.stats
+        };
+    }
+}
+
+/// A picture the decoded picture buffer put out, waiting to be handed on.
+#[derive(Debug)]
+struct Ready {
+    stored: Stored,
+    order: i32,
+    tag: Option<u64>,
+    /// The stats as they stood when it was put out, and how many pictures were decoded by then.
+    stats: Stats,
+    decoded: u64,
 }

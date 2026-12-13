@@ -55,3 +55,12 @@ for name in cavlc-intra-nodb cavlc-intra cavlc-main cavlc-high cabac-temporal ca
     -noautoscale -pix_fmt nv12 \
     -f framehash -hash crc32 - | awk -F', *' '!/^#/ { print $NF }' > "$name.crc"
 done
+
+# Taller than wide, 24 macroblock rows: pictures on threads wait for rows of their references
+# far from the top. CABAC with B-frames, moving down and across.
+ffmpeg $quiet -f lavfi -i "testsrc2=size=64x384:rate=24" -frames:v 10 \
+  -vf "scroll=v=0.05:h=0.02" -bf 2 -x264-params ref=3:me=umh:merange=48 \
+  -c:v libx264 -bsf:v filter_units=remove_types=6 -f h264 tall-64x384.h264
+ffmpeg -hide_banner -loglevel error -cpuflags 0 -i tall-64x384.h264 -fps_mode passthrough \
+  -noautoscale -pix_fmt nv12 -f framehash -hash crc32 - | awk -F', *' '!/^#/ { print $NF }' \
+  > tall-64x384.crc

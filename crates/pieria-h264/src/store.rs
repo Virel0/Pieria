@@ -1,14 +1,16 @@
-//! A decoded picture kept in a slot of the decoded picture buffer: its samples, its motion for
-//! later pictures' direct prediction, and what identifies it.
+//! A decoded picture kept in a slot of the decoded picture buffer: its samples and motion,
+//! shared with the pictures predicting from it, and what identifies it.
 
+use std::sync::Arc;
+
+use crate::frame::Frame;
 use crate::output::Crop;
-use crate::picture::{Motion, Planes};
 
 /// A picture in a slot.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub(crate) struct Stored {
-    pub(crate) planes: Planes,
-    pub(crate) motion: Motion,
+    /// Its samples and motion, published as they are decoded.
+    pub(crate) frame: Arc<Frame>,
     /// A number no other picture of the stream has, so references to it can be told apart
     /// from references to others: the deblocking filter and temporal direct prediction compare
     /// pictures, not reference indices (8.7.2.1, 8.4.1.2.3).

@@ -2,9 +2,8 @@
 //! raw pictures in display order, then prints a summary as one line of JSON.
 //!
 //! An input named `*.h264`, `*.264`, `*.avc` or `*.jsv`, or whose first start code leads to an
-//! H.264 NAL unit, is an H.264 Annex B byte stream, decoded on one thread ([`h264`], which
-//! refuses `--threads`): the
-//! Constrained Baseline, Baseline, Main and High profiles in progressive frames at 4:2:0 and
+//! H.264 NAL unit, is an H.264 Annex B byte stream, its pictures decoded on threads ([`h264`]):
+//! the Constrained Baseline, Baseline, Main and High profiles in progressive frames at 4:2:0 and
 //! 8 bits; anything else exits with status 4. Its frames are written once each, in output
 //! order, as raw planes; YUV4MPEG2 output is refused for it. The rest of this text is MPEG-2's.
 //!

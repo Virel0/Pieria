@@ -1,0 +1,279 @@
+//! A picture's decoding as one piece of work, on the calling thread or on a worker: its slices'
+//! data and reference lists, gathered as the stream came in, decoded into a picture's grids,
+//! then concealed where no slice reached, deblocked and published as its rows are finished.
+
+use std::sync::{Arc, PoisonError};
+
+use pieria_core::{Error, Limits};
+use pieria_headers::h264::{Pps, SliceHeader, SliceKind as HeaderKind, Sps};
+use pieria_headers::nal::rbsp;
+
+use crate::bits::Bits;
+use crate::frame::{Frame, Pool};
+use crate::inter;
+use crate::picture::{Current, Kind, Motion, Planes};
+use crate::recon::Coeffs;
+use crate::rows::Rows;
+use crate::slice::{self, RefPic, Slice, SliceKind};
+use crate::store::Stored;
+use crate::transform::LevelScales;
+use crate::weights::Weights;
+
+/// A slice of the picture: its NAL unit, header, and the pictures its lists name, each with
+/// whether it is a long-term reference.
+#[derive(Debug)]
+pub(crate) struct SliceJob {
+    pub(crate) nal: Vec<u8>,
+    pub(crate) header: SliceHeader,
+    pub(crate) refs: [Vec<(Stored, bool)>; 2],
+}
+
+/// A picture to decode.
+#[derive(Debug)]
+pub(crate) struct Job {
+    pub(crate) sps: Arc<Sps>,
+    pub(crate) pps: Arc<Pps>,
+    /// Its `PicOrderCnt()`.
+    pub(crate) poc: i32,
+    pub(crate) scales: Box<LevelScales>,
+    pub(crate) slices: Vec<SliceJob>,
+    /// Where it goes.
+    pub(crate) frame: Arc<Frame>,
+    /// The last reference picture decoded before it, which concealment copies from.
+    pub(crate) conceal_from: Option<Stored>,
+    /// Whether other threads read its rows as they are finished.
+    pub(crate) shared: bool,
+    pub(crate) limits: Limits,
+    /// Its place in decoding order.
+    pub(crate) index: u64,
+    /// For tests: its worker panics.
+    #[cfg(test)]
+    pub(crate) panic: bool,
+}
+
+impl Drop for Job {
+    /// A picture whose job goes without being decoded, as when every worker has stopped and
+    /// the queue is dropped with it waiting, is given up, so no thread waits for it forever.
+    fn drop(&mut self) {
+        self.frame.give_up();
+    }
+}
+
+/// What decoding a picture found.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Done {
+    /// The picture's place in decoding order.
+    pub(crate) index: u64,
+    pub(crate) damaged_slices: u64,
+    pub(crate) concealed_macroblocks: u64,
+}
+
+impl Done {
+    /// The findings of two pictures together.
+    pub(crate) fn plus(self, other: Self) -> Self {
+        Self {
+            index: self.index.max(other.index),
+            damaged_slices: self.damaged_slices + other.damaged_slices,
+            concealed_macroblocks: self.concealed_macroblocks + other.concealed_macroblocks,
+        }
+    }
+}
+
+/// What a thread keeps between the pictures it decodes: the grids of the picture being
+/// decoded and a macroblock's coefficients.
+#[derive(Debug, Default)]
+pub(crate) struct Worker {
+    current: Option<Current>,
+    coeffs: Box<Coeffs>,
+}
+
+/// Says every row of a picture is published when its decoding ends, finished or not, so no
+/// thread waits for it forever, even if decoding stopped unexpectedly.
+struct Release<'a>(&'a Frame);
+
+impl Drop for Release<'_> {
+    fn drop(&mut self) {
+        self.0.give_up();
+    }
+}
+
+impl Worker {
+    /// Decodes `job` into its frame; spare buffers come from `pool`.
+    pub(crate) fn run(&mut self, job: &Job, pool: &Pool) -> Result<Done, Error> {
+        let frame = &*job.frame;
+        let _release = Release(frame);
+        #[cfg(test)]
+        if job.panic {
+            panic!("a worker stopping unexpectedly, for a test");
+        }
+        let (mbs_x, mbs_y) = (frame.mbs_x, frame.mbs_y);
+        let fits = |c: &Current| c.mbs_x == mbs_x && c.mbs_y == mbs_y;
+        if !self.current.as_ref().is_some_and(fits) {
+            self.current = Some(Current::new(mbs_x, mbs_y, &job.limits)?);
+        }
+        let Some(pic) = self.current.as_mut() else {
+            return Ok(Done::default());
+        };
+        if pic.planes.y.is_empty() {
+            let spare = pool
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .wholes
+                .pop();
+            match spare {
+                Some((planes, motion))
+                    if planes.width == mbs_x * 16 && planes.height == mbs_y * 16 =>
+                {
+                    (pic.planes, pic.motion) = (planes, motion);
+                }
+                _ => {
+                    pic.planes = Planes::new(mbs_x, mbs_y, 0, &job.limits)?;
+                    pic.motion = Motion::new(mbs_x * mbs_y, &job.limits)?;
+                }
+            }
+        }
+        pic.reset();
+        let mut done = Done {
+            index: job.index,
+            ..Done::default()
+        };
+        let mut rows = Rows::new(pic, job.shared.then_some(frame));
+        for (num, s) in (1..).zip(&job.slices) {
+            if decode_slice(job, s, num, pic, &mut self.coeffs, &mut rows) {
+                done.damaged_slices += 1;
+                // A block that broke off may have left levels its macroblock never cleared.
+                *self.coeffs = Coeffs::default();
+            }
+        }
+        done.concealed_macroblocks = conceal(pic, job.conceal_from.as_ref());
+        rows.finish(pic);
+        if !job.shared {
+            let whole = (
+                std::mem::take(&mut pic.planes),
+                std::mem::take(&mut pic.motion),
+            );
+            frame.publish_whole(whole);
+        }
+        Ok(done)
+    }
+}
+
+/// Decodes slice `s`, the `num`-th of the picture. Says whether its data broke off.
+fn decode_slice(
+    job: &Job,
+    s: &SliceJob,
+    num: u32,
+    pic: &mut Current,
+    coeffs: &mut Coeffs,
+    rows: &mut Rows<'_>,
+) -> bool {
+    let refs = s.refs.each_ref().map(|list| {
+        list.iter()
+            .map(|(frame, long_term)| RefPic {
+                frame,
+                poc: frame.poc,
+                long_term: *long_term,
+            })
+            .collect()
+    });
+    let mut ctx = slice_context(job, &s.header, num, refs);
+    let data = rbsp(s.nal.get(1..).unwrap_or_default());
+    let start = usize::try_from(s.header.header_bits.saturating_sub(8)).unwrap_or(usize::MAX);
+    let bits = Bits::new(&data, start);
+    let first = s.header.first_mb_in_slice as usize;
+    let (_, result) = if job.pps.entropy_coding_mode {
+        slice::cabac(&mut ctx, pic, coeffs, bits, (first, rows))
+    } else {
+        slice::cavlc(&mut ctx, pic, coeffs, bits, (first, rows))
+    };
+    result.is_err()
+}
+
+/// What a slice with header `h`, the `num`-th of `job`'s picture, shares among its
+/// macroblocks.
+fn slice_context<'a>(
+    job: &'a Job,
+    h: &SliceHeader,
+    num: u32,
+    refs: [Vec<RefPic<'a>>; 2],
+) -> Slice<'a> {
+    let kind = match h.kind() {
+        HeaderKind::P | HeaderKind::Sp => SliceKind::P,
+        HeaderKind::B => SliceKind::B,
+        _ => SliceKind::I,
+    };
+    let weights = match (kind, &h.pred_weight_table) {
+        (SliceKind::P | SliceKind::B, Some(table)) => Weights::Explicit(table.clone()),
+        (SliceKind::B, None) if job.pps.weighted_bipred_idc == 2 => Weights::Implicit,
+        _ => Weights::Default,
+    };
+    let qp = 26 + i32::from(job.pps.pic_init_qp_minus26) + i32::from(h.slice_qp_delta);
+    Slice {
+        kind,
+        num,
+        qp,
+        slice_qp: qp,
+        cabac_init_idc: h.cabac_init_idc,
+        constrained_intra: job.pps.constrained_intra_pred,
+        transform_8x8_mode: job.pps.transform_8x8_mode,
+        direct_8x8_inference: job.sps.direct_8x8_inference,
+        direct_spatial: h.direct_spatial_mv_pred,
+        chroma_offsets: [
+            job.pps.chroma_qp_index_offset,
+            job.pps.second_chroma_qp_index_offset,
+        ],
+        filter: (
+            h.disable_deblocking_filter_idc,
+            h.slice_alpha_c0_offset_div2.saturating_mul(2),
+            h.slice_beta_offset_div2.saturating_mul(2),
+        ),
+        scales: &job.scales,
+        refs,
+        weights,
+        poc: job.poc,
+    }
+}
+
+/// Conceals every macroblock of `pic` no slice decoded: its samples from the same place in
+/// `source`, the last reference picture, or mid-grey without one. Gives how many there were.
+fn conceal(pic: &mut Current, source: Option<&Stored>) -> u64 {
+    let mut count = 0;
+    for mb in 0..pic.mbs.len() {
+        if pic.mb(mb).kind != Kind::None {
+            continue;
+        }
+        if count == 0
+            && let Some(s) = source
+        {
+            s.frame.wait_all();
+        }
+        count += 1;
+        inter::no_motion(pic, mb);
+        let (mx, my) = (mb % pic.mbs_x, mb / pic.mbs_x);
+        let w = pic.planes.width;
+        let from = source.map(|s| &*s.frame);
+        for comp in 0..3 {
+            let (plane, stride, n) = match comp {
+                0 => (&mut pic.planes.y, w, 16),
+                1 => (&mut pic.planes.cb, w / 2, 8),
+                _ => (&mut pic.planes.cr, w / 2, 8),
+            };
+            for row in 0..n {
+                let y = my * n + row;
+                let at = y * stride + mx * n;
+                let Some(dst) = plane.get_mut(at..at + n) else {
+                    continue;
+                };
+                let line = from.map(|f| match comp {
+                    0 => f.luma(y),
+                    c => f.chroma(c - 1, y),
+                });
+                match line.and_then(|l| l.get(mx * n..mx * n + n)) {
+                    Some(src) => dst.copy_from_slice(src),
+                    None => dst.fill(128),
+                }
+            }
+        }
+    }
+    count
+}

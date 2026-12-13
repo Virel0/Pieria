@@ -1,7 +1,7 @@
 //! Pictures handed on: the [`Frame`] a decoder gives its sink, and what a stream held besides
 //! its pictures ([`Stats`]).
 
-use crate::picture::Planes;
+use crate::frame::Frame as Picture;
 
 /// A decoded picture, handed on in output order, as the GPU decoders hand theirs on.
 #[derive(Debug)]
@@ -44,20 +44,17 @@ pub struct Stats {
 /// Where a picture's output rectangle lies: left, top, width and height in luma samples.
 pub(crate) type Crop = [usize; 4];
 
-/// Writes the `crop` part of `planes` to `out` as NV12.
-pub(crate) fn nv12(planes: &Planes, crop: Crop, out: &mut Vec<u8>) {
+/// Writes the `crop` part of `picture`, which is finished, to `out` as NV12.
+pub(crate) fn nv12(picture: &Picture, crop: Crop, out: &mut Vec<u8>) {
     let [left, top, w, h] = crop;
     out.clear();
     for y in top..top + h {
-        let start = y * planes.width + left;
-        out.extend_from_slice(planes.y.get(start..start + w).unwrap_or_default());
+        out.extend_from_slice(picture.luma(y).get(left..left + w).unwrap_or_default());
     }
-    let cw = planes.width / 2;
     let (cl, ct, cwid, ch) = (left / 2, top / 2, w.div_ceil(2), h.div_ceil(2));
     for y in ct..ct + ch {
-        let start = y * cw + cl;
-        let cb = planes.cb.get(start..start + cwid).unwrap_or_default();
-        let cr = planes.cr.get(start..start + cwid).unwrap_or_default();
+        let cb = picture.chroma(0, y).get(cl..cl + cwid).unwrap_or_default();
+        let cr = picture.chroma(1, y).get(cl..cl + cwid).unwrap_or_default();
         let at = out.len();
         out.resize(at + 2 * cb.len().min(cr.len()), 0);
         let row = out.get_mut(at..).unwrap_or_default();

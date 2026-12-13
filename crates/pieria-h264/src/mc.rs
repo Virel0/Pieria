@@ -11,6 +11,11 @@ use crate::weights::{self, Weight};
 
 mod interp;
 
+/// The lines of a plane held whole, `width` apart.
+fn lines_of<'a>(plane: &'a [u8], width: usize) -> impl Fn(usize) -> &'a [u8] {
+    move |y| plane.get(y * width..(y + 1) * width).unwrap_or_default()
+}
+
 /// The predictions of one block from each list it uses, before weighting.
 struct Preds {
     luma: [[u8; 256]; 2],
@@ -49,14 +54,28 @@ fn block(
         let mv = mvs
             .get(list)
             .map_or([0, 0], |m| [i32::from(m[0]), i32::from(m[1])]);
-        let f = &rp.frame.planes;
+        let f = &*rp.frame.frame;
+        // The rows the 6-tap filter reaches below the block, three past its last line, must
+        // be finished in the reference; chroma's reach less far.
+        let bottom = (y + h + 2) as isize + (mv[1] >> 2) as isize;
+        f.wait(usize::try_from(bottom).unwrap_or(0) / 16 + 1);
         if let (Some(l), Some(cb), Some(cr)) =
             (p.luma.get_mut(list), p.cb.get_mut(list), p.cr.get_mut(list))
         {
-            interp::luma(&f.y, (f.width, f.height), (x, y), mv, (w, h), l);
-            let size = (f.width / 2, f.height / 2);
-            interp::chroma(&f.cb, size, (x / 2, y / 2), mv, (w / 2, h / 2), cb);
-            interp::chroma(&f.cr, size, (x / 2, y / 2), mv, (w / 2, h / 2), cr);
+            let size = (f.width(), f.height());
+            let at = (x / 2, y / 2);
+            let (cw, ch) = (size.0 / 2, size.1 / 2);
+            // A picture held whole is read straight from its planes; one published in rows,
+            // a row at a time.
+            if let Some([py, pcb, pcr]) = f.whole_planes() {
+                interp::luma_lines(lines_of(py, size.0), size, (x, y), mv, (w, h), l);
+                interp::chroma_lines(lines_of(pcb, cw), (cw, ch), at, mv, (w / 2, h / 2), cb);
+                interp::chroma_lines(lines_of(pcr, cw), (cw, ch), at, mv, (w / 2, h / 2), cr);
+            } else {
+                interp::luma_lines(|y| f.luma(y), size, (x, y), mv, (w, h), l);
+                interp::chroma_lines(|y| f.chroma(0, y), (cw, ch), at, mv, (w / 2, h / 2), cb);
+                interp::chroma_lines(|y| f.chroma(1, y), (cw, ch), at, mv, (w / 2, h / 2), cr);
+            }
         }
         if let Some(u) = used.get_mut(list) {
             *u = Some(rp);

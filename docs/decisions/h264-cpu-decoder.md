@@ -21,7 +21,9 @@ slice headers, picture order counts, the decoded picture buffer and the referenc
   NV12, in output order through the decoded picture buffer's bumping (C.4), with its picture
   order count and the tag of the unit its first slice came in (`Decoder::set_tag`), so
   `transcode`, `trickplay` and `black-frames` can take it as their CPU fallback.
-- **Damage:** slice data that breaks a rule stops its slice; every macroblock no slice decoded
+- **Damage:** slice data that breaks a rule stops its slice, as does a slice reaching a
+  macroblock an earlier slice of the picture decoded (its row may already be filtered and read
+  by other pictures); every macroblock no slice decoded
   is copied from the same place in the last reference picture (mid-grey without one), left out
   of the deblocking filter, and counted. A list entry H.264 calls "no reference picture" (a
   stream starting mid-way, a lost picture) predicts from the last reference picture decoded
@@ -82,8 +84,20 @@ and in interpolation. The plan, in steps:
   once per edge, edges of strength 0 skipped, horizontal edges filtered as lanes the compiler
   vectorizes and vertical edges a row at a time; interpolation from a window of the reference,
   by rows; residual levels read straight into their raster places. No macroblock allocates.
-- **Threads** (`threads.md`): pictures decoded in a wavefront on `std::thread`, each waiting
-  only for the rows of its references its vectors reach, and a picture's slices in parallel.
+- **Threads** (done, `threads.md`, `docs/benchmarks/2026-12-13-h264-cpu-threads.md`):
+  `decode_threaded` decodes pictures on worker threads in a wavefront, each waiting only for
+  the rows of its references its vectors reach; `pieria decode --threads N` takes it, and
+  without the flag as many threads as the machine has cores free. Every thread count gives the
+  same frames and stats, damaged streams' included: on one thread too, the deblocking filter
+  runs a row behind the decoding (a row is filtered once the row below it is decoded, as intra
+  prediction reads unfiltered samples), and a picture is published row by row on threads or
+  moved in whole on one thread. A reference picture keeps, for later pictures' direct
+  prediction, only its macroblocks' corner vectors where `direct_8x8_inference_flag` is set,
+  and a picture no other refers to keeps none. Each worker holds one picture's grids and
+  planes, and each picture decoding or waiting to be handed on its own planes, so threads add
+  up to three pictures each to the memory the budget above counts. A picture's slices are not
+  decoded in parallel: the pictures around it already keep every thread busy, and a slice apart
+  would need grids of its own, adding memory the speed rule counts.
 - **Vector code** with safe twins (`simd.md`) for the 6-tap interpolation, the inverse
   transforms and the deblocking filter, on x86-64 and aarch64.
 

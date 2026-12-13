@@ -13,7 +13,7 @@
 use std::path::{Path, PathBuf};
 
 use pieria_bits::crc32_ieee;
-use pieria_core::{Error, Limits};
+use pieria_core::{Error, Limits, Threads};
 use pieria_h264::{DecodeError, Decoder, Frame, Stats};
 use pieria_headers::nal::annex_b;
 
@@ -207,4 +207,259 @@ fn a_slice_cut_mid_residual_leaves_no_levels_behind() {
         ]
     );
     assert_eq!((stats.damaged_slices, stats.concealed_macroblocks), (1, 15));
+}
+
+/// Decodes `path` with its pictures on `threads` worker threads.
+fn decode_on(path: &Path, threads: usize) -> Result<Decoded, DecodeError> {
+    decode_bytes(&std::fs::read(path).unwrap(), threads).1
+}
+
+/// Decodes `data` with its pictures on `threads` worker threads: the frames' CRC-32s handed
+/// on before any error, and the result.
+fn decode_bytes(data: &[u8], threads: usize) -> (Vec<u32>, Result<Decoded, DecodeError>) {
+    let mut before = Vec::new();
+    let result = pieria_h264::decode_threaded(Threads::new(threads), Limits::default(), |d| {
+        let mut crcs = Vec::new();
+        let mut sizes = Vec::new();
+        let mut sink = |f: &Frame<'_>| {
+            crcs.push(crc32_ieee(f.data));
+            sizes.push(f.size);
+            Ok(())
+        };
+        let mut run = || {
+            for nal in annex_b(data) {
+                d.push(nal, &mut sink)?;
+            }
+            d.finish(&mut sink)
+        };
+        let r = run();
+        before.clone_from(&crcs);
+        r.map(|()| (crcs, sizes, d.stats()))
+    })
+    .unwrap();
+    (before, result)
+}
+
+#[test]
+fn every_thread_count_gives_the_same_frames_and_stats() {
+    let own = [
+        "cavlc-intra-nodb",
+        "cavlc-intra",
+        "cavlc-main",
+        "cavlc-high",
+        "cabac-temporal",
+        "cabac-weights",
+        "cabac-idc1",
+        "crop-122x92",
+        "joined-a-b-a",
+    ]
+    .map(|n| format!("pieria-h264/tests/files/{n}.h264"));
+    let others = [
+        "pieria-gpu/tests/files/high-176x144.h264",
+        "pieria-gpu/tests/files/pyramid-176x144.h264",
+        "pieria-vaapi/tests/files/h264-cavlc-176x144.h264",
+        "pieria-vaapi/tests/files/h264-cqm-176x144.h264",
+        "pieria-vaapi/tests/files/h264-baseline-174x142.h264",
+        "pieria-vaapi/tests/files/h264-gaps-176x144.h264",
+    ]
+    .map(String::from);
+    for path in own.iter().chain(&others) {
+        let path = crates().join(path);
+        let one = decode(&path).unwrap();
+        for threads in [2, 3, 8] {
+            let many = decode_on(&path, threads).unwrap();
+            assert_eq!(many.0, one.0, "{}: {threads} threads", path.display());
+            assert_eq!(many.1, one.1, "{}: {threads} threads", path.display());
+            assert_eq!(many.2, one.2, "{}: {threads} threads", path.display());
+        }
+    }
+}
+
+#[test]
+fn threads_hand_on_what_one_thread_does_before_a_refusal() {
+    // A stream that turns to MBAFF frames after ten pictures: every frame one thread hands on
+    // before refusing it, threads hand on too, then the same refusal.
+    let mut data =
+        std::fs::read(crates().join("pieria-h264/tests/files/cabac-weights.h264")).unwrap();
+    data.extend(
+        std::fs::read(crates().join("pieria-headers/tests/files/h264/mbaff.h264")).unwrap(),
+    );
+    let (one, refused) = decode_bytes(&data, 1);
+    assert!(matches!(
+        refused,
+        Err(DecodeError::Stream(Error::Unsupported { .. }))
+    ));
+    assert!(!one.is_empty());
+    for threads in [2, 3, 8] {
+        let (many, refused) = decode_bytes(&data, threads);
+        assert_eq!(many, one, "{threads} threads");
+        assert!(matches!(
+            refused,
+            Err(DecodeError::Stream(Error::Unsupported { .. }))
+        ));
+    }
+}
+
+#[test]
+fn threads_refuse_what_one_thread_refuses() {
+    let path = crates().join("pieria-headers/tests/files/h264/mbaff.h264");
+    match decode_on(&path, 3) {
+        Err(DecodeError::Stream(Error::Unsupported { what, .. })) => {
+            assert_eq!(what, "H.264 MBAFF frames");
+        }
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+/// Decodes `path` on `threads` threads into a sink that fails on its `fail`-th call: how many
+/// times it was called, the error, and the stats.
+fn failing_sink(path: &Path, threads: usize, fail: usize) -> (usize, String, Stats) {
+    let data = std::fs::read(path).unwrap();
+    pieria_h264::decode_threaded(Threads::new(threads), Limits::default(), |d| {
+        let mut calls = 0;
+        let mut sink = |_: &Frame<'_>| {
+            calls += 1;
+            if calls == fail {
+                return Err(std::io::Error::other("full"));
+            }
+            Ok(())
+        };
+        let mut run = || {
+            for nal in annex_b(&data) {
+                d.push(nal, &mut sink)?;
+            }
+            d.finish(&mut sink)
+        };
+        let error = run().unwrap_err();
+        let error = format!("{error:?}");
+        (calls, error, d.stats())
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_failing_sink_is_called_alike_on_every_thread_count() {
+    let path = crates().join("pieria-h264/tests/files/cabac-temporal.h264");
+    for fail in [1, 3, 7] {
+        let one = failing_sink(&path, 1, fail);
+        assert_eq!(one.0, fail);
+        for threads in [2, 3, 8] {
+            let many = failing_sink(&path, threads, fail);
+            assert_eq!(many, one, "sink failing on call {fail}, {threads} threads");
+        }
+    }
+}
+
+#[test]
+fn a_tall_picture_matches_ffmpeg_on_every_thread_count() {
+    // 24 macroblock rows, B-frames and motion down the picture: pictures wait for rows of
+    // their references far below the first window of rows.
+    let path = crates().join("pieria-h264/tests/files/tall-64x384.h264");
+    matches(&path, None);
+    let want = expected(&path);
+    for threads in [2, 3, 8] {
+        let (crcs, _, stats) = decode_on(&path, threads).unwrap();
+        assert_eq!(crcs, want, "{threads} threads");
+        assert_eq!(stats.damaged_slices, 0);
+    }
+}
+
+/// Damaged copies of the committed streams: each cut short, or with bytes flipped, inside one
+/// of its slices.
+fn damaged() -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    for name in [
+        "cavlc-main",
+        "cabac-temporal",
+        "cabac-weights",
+        "tall-64x384",
+    ] {
+        let data =
+            std::fs::read(crates().join(format!("pieria-h264/tests/files/{name}.h264"))).unwrap();
+        let nals = annex_b(&data);
+        for (k, (target, how)) in [(3, 0), (5, 1), (7, 2), (9, 0), (11, 1)].iter().enumerate() {
+            let mut copy = Vec::new();
+            for (i, nal) in nals.iter().enumerate() {
+                copy.extend_from_slice(&[0, 0, 1]);
+                let mut nal = nal.to_vec();
+                if i == *target && nal.len() > 8 {
+                    let at = 4 + (nal.len() - 4) * (k + 2) / 9;
+                    match how {
+                        0 => nal.truncate(at),
+                        1 => nal[at] ^= 0x5A,
+                        _ => nal[at..].iter_mut().step_by(7).for_each(|b| *b = !*b),
+                    }
+                }
+                copy.extend_from_slice(&nal);
+            }
+            out.push(copy);
+        }
+    }
+    out
+}
+
+#[test]
+fn damaged_streams_decode_alike_on_every_thread_count() {
+    let mut damaged_slices = 0;
+    for (i, data) in damaged().iter().enumerate() {
+        let (_, one) = decode_bytes(data, 1);
+        let one = one.unwrap();
+        damaged_slices += one.2.damaged_slices;
+        for threads in [2, 3, 8] {
+            let (_, many) = decode_bytes(data, threads);
+            let many = many.unwrap();
+            assert_eq!(many.0, one.0, "copy {i}, {threads} threads");
+            assert_eq!(many.2, one.2, "copy {i}, {threads} threads");
+        }
+    }
+    // The copies are damaged: most break a slice off.
+    assert!(damaged_slices >= 10, "{damaged_slices}");
+}
+
+#[test]
+fn after_the_sink_fails_the_decoder_is_finished_on_every_thread_count() {
+    // The sink fails on its 2nd call; the caller goes on pushing every unit and finishing.
+    // Each call from the failure on is refused with the same error (on threads the failure
+    // may come out of a later call than on one), the sink isn't called again, and the stats
+    // stay where they were when it failed.
+    let data = std::fs::read(crates().join("pieria-h264/tests/files/cabac-temporal.h264")).unwrap();
+    let run = |threads: usize| {
+        pieria_h264::decode_threaded(Threads::new(threads), Limits::default(), |d| {
+            let mut calls = 0;
+            let mut sink = |_: &Frame<'_>| {
+                calls += 1;
+                if calls == 2 {
+                    return Err(std::io::Error::other("full"));
+                }
+                Ok(())
+            };
+            let mut errors = Vec::new();
+            let mut at_failure = None;
+            for nal in annex_b(&data) {
+                if let Err(e) = d.push(nal, &mut sink) {
+                    at_failure.get_or_insert(d.stats());
+                    errors.push(e);
+                }
+            }
+            errors.push(d.finish(&mut sink).unwrap_err());
+            at_failure.get_or_insert(d.stats());
+            // Finishing again is refused too, with nothing changed.
+            errors.push(d.finish(&mut sink).unwrap_err());
+            (
+                calls,
+                errors.first().cloned(),
+                errors.iter().all(|e| *e == errors[0]),
+                at_failure,
+                d.stats(),
+            )
+        })
+        .unwrap()
+    };
+    let one = run(1);
+    assert_eq!(one.0, 2);
+    assert!(one.2, "every call refused alike");
+    assert_eq!(one.3, Some(one.4), "stats moved after the failure");
+    for threads in [2, 3, 8] {
+        assert_eq!(run(threads), one, "{threads} threads");
+    }
 }

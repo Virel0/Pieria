@@ -31,6 +31,17 @@ afterwards. Threads are used in two ways:
   its reference frames, so worker threads decode a picture's rows, each into a buffer of its own,
   at most two for each worker in hand at once, and the calling thread copies them into the frame,
   conceals what no slice decoded and puts the frames out in order (`mpeg2-decoder.md`).
+- **Picture-parallel decoding in a wavefront,** where a codec's pictures predict from earlier
+  ones a few rows at a time: H.264's pictures decode one to a worker thread, several at once.
+  The calling thread reads the stream, keeps the decoded picture buffer and hands each picture
+  out, with the pictures it predicts from, once its last slice is in. A worker publishes a
+  picture's macroblock rows as they are finished (deblocked, and the row below deblocked too),
+  and a picture predicting from it waits, block by block, only for the rows its vectors reach,
+  6-tap filter included, or the row of its co-located block; so a picture starts as soon as its
+  references' first rows are done. Pictures go out in decoding order and each waits only for
+  earlier ones, so the earliest always runs. Pictures to hand on wait in a queue, in output
+  order, until they are finished, so the calling thread rarely waits for one; at most as many
+  wait as may be decoding (`h264-cpu-decoder.md`).
 - **Frame-parallel encoding,** where a codec's frames are made from their own samples: the AC-3
   and E-AC-3 encoder gathers eight frames' samples for each thread, each worker makes an equal
   run of them, and the calling thread hands the frames out in order (`ac3-encoder.md`).

@@ -78,19 +78,20 @@ fn colocated(s: &Slice<'_>, pic: &Current, x: usize, y: usize) -> ([i32; 2], i8,
     let Some(col) = s.reference(1, 0) else {
         return ([0, 0], -1, -1);
     };
-    let m = &col.frame.motion;
-    let b8 = (y / 2) * pic.mbs_x * 2 + x / 2;
-    let refs = m.refs.get(b8).copied().unwrap_or([-1, -1]);
-    let pics = m.pics.get(b8).copied().unwrap_or([-1, -1]);
+    let f = &*col.frame.frame;
+    // The co-located block's row of macroblocks must be finished.
+    f.wait(y / 4 + 1);
+    let _ = pic;
+    let (refs, pics) = f.refs(x / 2, y / 2);
     let list = match refs {
         [r, _] if r >= 0 => 0,
         [_, r] if r >= 0 => 1,
         _ => return ([0, 0], -1, -1),
     };
-    let mv =
-        m.mv.get(y * pic.w4() + x)
-            .and_then(|m| m.get(list))
-            .map_or([0, 0], |v| [i32::from(v[0]), i32::from(v[1])]);
+    let mv = f
+        .mv(x, y)
+        .get(list)
+        .map_or([0, 0], |v| [i32::from(v[0]), i32::from(v[1])]);
     (
         mv,
         refs.get(list).copied().unwrap_or(-1),

@@ -10,6 +10,7 @@ use crate::inter;
 use crate::layer::macroblock;
 use crate::picture::{Current, Kind, MbInfo};
 use crate::recon::Coeffs;
+use crate::rows::Rows;
 use crate::store::Stored;
 use crate::transform::LevelScales;
 use crate::weights::Weights;
@@ -103,13 +104,15 @@ fn skipped(s: &Slice<'_>, pic: &mut Current, mb: usize) {
 }
 
 /// Decodes the slice data of a CAVLC slice from `bits`, starting at macroblock `first`. Gives
-/// how many macroblocks it decoded before it ended or broke off.
+/// how many macroblocks it decoded before it ended or broke off. A slice reaching a macroblock
+/// an earlier slice of the picture decoded breaks off there, leaving it as it was: its row may
+/// already be filtered and handed to other pictures.
 pub(crate) fn cavlc(
     s: &mut Slice<'_>,
     pic: &mut Current,
     coeffs: &mut Coeffs,
     bits: Bits<'_>,
-    first: usize,
+    (first, rows): (usize, &mut Rows<'_>),
 ) -> (usize, Result<(), Corrupt>) {
     let total = pic.mbs.len();
     let mut e = Cavlc::new(bits, s.kind);
@@ -122,14 +125,18 @@ pub(crate) fn cavlc(
                     return Err(Corrupt);
                 }
                 for _ in 0..run {
+                    if rows.taken(mb) {
+                        return Err(Corrupt);
+                    }
                     skipped(s, pic, mb);
+                    rows.decoded(pic, mb);
                     mb += 1;
                 }
                 if run > 0 && !e.bits.more_data() {
                     return Ok(());
                 }
             }
-            if mb >= total {
+            if mb >= total || rows.taken(mb) {
                 return Err(Corrupt);
             }
             if let Err(c) = macroblock(&mut e, s, pic, coeffs, mb) {
@@ -142,6 +149,7 @@ pub(crate) fn cavlc(
                 forget(pic, mb - 1);
                 return Err(Corrupt);
             }
+            rows.decoded(pic, mb - 1);
             if !e.bits.more_data() {
                 return Ok(());
             }
@@ -157,7 +165,7 @@ pub(crate) fn cabac(
     pic: &mut Current,
     coeffs: &mut Coeffs,
     mut bits: Bits<'_>,
-    first: usize,
+    (first, rows): (usize, &mut Rows<'_>),
 ) -> (usize, Result<(), Corrupt>) {
     let total = pic.mbs.len();
     bits.align();
@@ -167,7 +175,7 @@ pub(crate) fn cabac(
     };
     let result = (|| {
         loop {
-            if mb >= total {
+            if mb >= total || rows.taken(mb) {
                 return Err(Corrupt);
             }
             if s.kind != SliceKind::I && e.skip_flag(s, pic, mb)? {
@@ -184,6 +192,7 @@ pub(crate) fn cabac(
                 forget(pic, mb - 1);
                 return Err(Corrupt);
             }
+            rows.decoded(pic, mb - 1);
             if e.end_of_slice()? {
                 return Ok(());
             }
