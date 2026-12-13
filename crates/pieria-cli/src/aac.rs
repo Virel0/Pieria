@@ -318,7 +318,7 @@ impl Job {
 /// is one AAC's configurations have here, and otherwise folded into 5.1 with the side pair (or
 /// 5.0 without a low-frequency channel), as the E-AC-3 conversion folds such sources. Layouts
 /// of fewer channels than that, as quad and 2.1, are refused.
-fn fold_and_order(
+pub(crate) fn fold_and_order(
     channels: Option<u8>,
     speakers: &[u32],
 ) -> Result<(Option<Downmix>, Vec<usize>), Failure> {

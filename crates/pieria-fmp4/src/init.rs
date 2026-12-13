@@ -153,11 +153,27 @@ pub(crate) fn trak(
     skip: u64,
     tables: impl FnOnce(&mut Writer) -> Result<(), Error>,
 ) -> Result<(), Error> {
+    trak_in(w, track, duration, skip, track.timescale, tables)
+}
+
+/// [`trak`] in a movie whose time scale is `movie_timescale`: the track header's and the edit's
+/// durations in the movie's ticks, the edit's start in the media's.
+pub(crate) fn trak_in(
+    w: &mut Writer,
+    track: &TrackSetup,
+    duration: u64,
+    skip: u64,
+    movie_timescale: u32,
+    tables: impl FnOnce(&mut Writer) -> Result<(), Error>,
+) -> Result<(), Error> {
     let shown = duration.saturating_sub(skip);
+    let in_movie =
+        u128::from(shown) * u128::from(movie_timescale) / u128::from(track.timescale.max(1));
+    let shown_in_movie = u64::try_from(in_movie).unwrap_or(u64::MAX);
     w.boxed(b"trak", |w| {
-        track_header(w, track, shown)?;
+        track_header(w, track, shown_in_movie)?;
         if duration > 0 {
-            edit_list(w, shown, skip)?;
+            edit_list(w, shown_in_movie, skip)?;
         }
         w.boxed(b"mdia", |w| {
             let version = u8::from(duration > u64::from(u32::MAX));
