@@ -57,9 +57,13 @@ pub(crate) struct Sink<'a, 'f> {
 pub(crate) struct Placed {
     /// The sample, on the stream's timeline, as exactly as the container's time gives it.
     pub(crate) at: f64,
-    /// How far the container's time may be from the sample's, rounded to its precision: half
-    /// a tick, or 0 for times in samples.
+    /// How far the container's time may be from the sample's: a tick, as a muxer may round a
+    /// time twice (the frame's and the codec delay's), or 0 for times in samples.
     pub(crate) within: f64,
+    /// For codecs whose frames all last the same, a sample a frame starts at (the stream's first,
+    /// before its delay): where the range the times allow holds one frame's start, that is the
+    /// block's place, however the times round.
+    pub(crate) frames_from: Option<f64>,
 }
 
 impl<'a, 'f> Sink<'a, 'f> {
@@ -131,6 +135,15 @@ impl<'a, 'f> Sink<'a, 'f> {
         };
         let len = len as f64;
         self.bounds = Some((lo + len, hi + len));
+        if let Some(from) = placed.frames_from.filter(|_| len > 0.0) {
+            let from = from * ratio;
+            let (first, last) = (((lo - from) / len).ceil(), ((hi - from) / len).floor());
+            if first == last {
+                let at = from + first * len;
+                self.bounds = Some((at + len, at + len));
+                return at.round() as i64;
+            }
+        }
         ((lo + hi) / 2.0).round() as i64
     }
 

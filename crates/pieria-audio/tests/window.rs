@@ -107,3 +107,112 @@ fn reading_starts_near_the_time_asked_for() {
         assert!(first >= 1_400 * 4_410 / 1_000, "{name}: {first}");
     }
 }
+
+/// Every sample of channel 0 decoded from `from_ns`, by its position.
+fn by_position(data: &[u8], from_ns: u64) -> std::collections::BTreeMap<i64, f32> {
+    let mut out = std::collections::BTreeMap::new();
+    each_block_from(
+        data,
+        None,
+        &Limits::default(),
+        from_ns,
+        |_| {},
+        |audio, _, at| {
+            let Audio::Float(b) = audio else {
+                panic!("lossy codecs decode to floats")
+            };
+            for (i, &x) in b.channel(0).unwrap().iter().enumerate() {
+                out.insert(at + i as i64, x);
+            }
+            Ok(ControlFlow::Continue(()))
+        },
+    )
+    .unwrap();
+    out
+}
+
+#[test]
+fn lossy_windows_sit_where_decoding_from_the_start_puts_them() {
+    // AAC timed from its priming before 0 (a millisecond time 16 samples off its frame) and Opus
+    // whose delay rounds to the millisecond: a second after a seek to the cluster before 3.5 s,
+    // each sample sits where decoding from the start puts it.
+    for name in ["window-aac.mka", "window-opus.mka"] {
+        let data = read(name);
+        let whole = by_position(&data, 0);
+        let seeked = by_position(&data, 3_500_000_000);
+        let first = *seeked.keys().next().unwrap();
+        assert!(first > 48_000, "{name}: the seek read from {first}");
+        let (mut worst, mut compared) = (0f32, 0);
+        for (at, x) in seeked.range(3 * 48_000..4 * 48_000) {
+            worst = worst.max((x - whole[at]).abs());
+            compared += 1;
+        }
+        assert_eq!(compared, 48_000, "{name}");
+        // AAC's frames overlap only their neighbours: bit for bit. Opus's state settles within
+        // the second of pre-roll, to well under a 16-bit step.
+        assert!(worst < 1e-5, "{name}: {worst}");
+    }
+}
+
+/// `data`, a Matroska file, with every cue's cluster position (CueClusterPosition, 0xF1)
+/// set by `to` from what it was.
+fn with_cues(data: &[u8], to: impl Fn(u64) -> u64) -> Vec<u8> {
+    let mut out = data.to_vec();
+    let cues = data
+        .windows(4)
+        .position(|w| w == [0x1C, 0x53, 0xBB, 0x6B])
+        .unwrap();
+    let mut at = cues;
+    while let Some(i) = out[at..].iter().position(|&b| b == 0xF1) {
+        let i = at + i;
+        let size = usize::from(out[i + 1] & 0x7F);
+        // A one-byte size (0x80 | n) and n bytes of value.
+        if out[i + 1] & 0x80 == 0 || size == 0 || size > 8 || i + 2 + size > out.len() {
+            at = i + 1;
+            continue;
+        }
+        let value = out[i + 2..i + 2 + size]
+            .iter()
+            .fold(0u64, |n, &b| n << 8 | u64::from(b));
+        let new = to(value).min((1 << (8 * size as u32)) - 1);
+        for k in 0..size {
+            out[i + 2 + k] = (new >> (8 * (size - 1 - k))) as u8;
+        }
+        at = i + 2 + size;
+    }
+    out
+}
+
+#[test]
+fn cues_that_dont_hold_mean_decoding_from_the_start() {
+    let data = read("pcm-ramp.mka");
+    let good = blocks(&data, 3_500_000_000);
+    for (what, bad) in [
+        ("past the end", with_cues(&data, |_| 1 << 30)),
+        ("inside a cluster", with_cues(&data, |v| v + 3)),
+        ("before the first cluster", with_cues(&data, |_| 0)),
+    ] {
+        let read = blocks(&bad, 3_500_000_000);
+        assert_eq!(read[0].0, 0, "{what}: read from the start");
+        // The same samples, in the same places, past the window's start.
+        let tail = |b: &[(i64, i32, usize)]| -> Vec<(i64, i32)> {
+            b.iter()
+                .filter(|x| x.0 >= 3_500 * 4_410 / 1_000)
+                .map(|x| (x.0, x.1))
+                .collect()
+        };
+        assert_eq!(tail(&read), tail(&good), "{what}");
+    }
+}
+
+#[test]
+fn an_empty_edit_starts_the_stream_late() {
+    // The ramp after an empty edit of 0.5 s: sample n of the stream sits at n + 2,205.
+    let data = read("pcm-ramp-late.mp4");
+    for from_ns in [0, 1_500_000_000, 3_000_000_000] {
+        let blocks = blocks(&data, from_ns);
+        for &(at, first, _) in &blocks {
+            assert_eq!(first, ramp(at - 2_205), "from {from_ns}, block at {at}");
+        }
+    }
+}

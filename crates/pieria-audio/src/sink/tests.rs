@@ -128,6 +128,7 @@ fn told(times: &[i64], len: usize) -> Vec<i64> {
         sink.place(Placed {
             at: ms as f64 * 44.1,
             within: 22.05,
+            frames_from: None,
         });
         let block = Block {
             sample_rate: 44_100,
