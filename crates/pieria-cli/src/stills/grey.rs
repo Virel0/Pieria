@@ -78,29 +78,29 @@ pub(crate) fn grey(
     };
     let kg = 1.0 - kr - kb;
     let ((w, h), (cw, ch)) = (p.size, p.chroma_size);
-    let chroma = |plane: &[u8], x: usize, y: usize| {
-        let at = (y * ch / h.max(1)) * cw + x * cw / w.max(1);
-        f64::from(plane.get(at).copied().unwrap_or(128))
-    };
-    let full: Vec<f64> = p
-        .luma
-        .iter()
-        .enumerate()
-        .map(|(i, &y)| {
-            let (x, row) = (i % w.max(1), i / w.max(1));
+    // The chroma sample over each column, worked out once.
+    let columns: Vec<usize> = (0..w).map(|x| x * cw / w.max(1)).collect();
+    let mut full = Vec::with_capacity(w * h);
+    for (row, line) in p.luma.chunks(w.max(1)).enumerate() {
+        let at = row * ch / h.max(1) * cw;
+        let (cb, cr) = (
+            p.cb.get(at..at + cw).unwrap_or_default(),
+            p.cr.get(at..at + cw).unwrap_or_default(),
+        );
+        for (&y, &x) in line.iter().zip(&columns) {
+            let chroma = |plane: &[u8]| f64::from(plane.get(x).copied().unwrap_or(128)) - 128.0;
             let luma = (f64::from(y) - 16.0) * 255.0 / 219.0;
-            let pb = (chroma(&p.cb, x, row) - 128.0) * 255.0 / 224.0;
-            let pr = (chroma(&p.cr, x, row) - 128.0) * 255.0 / 224.0;
+            let (pb, pr) = (chroma(cb) * 255.0 / 224.0, chroma(cr) * 255.0 / 224.0);
             let r = luma + 2.0 * (1.0 - kr) * pr;
             let b = luma + 2.0 * (1.0 - kb) * pb;
             let g = (luma - kr * r - kb * b) / kg;
-            [r, g, b]
-                .iter()
-                .zip(GREY)
-                .map(|(&c, weight)| c.clamp(0.0, 255.0) * weight)
-                .sum()
-        })
-        .collect();
+            full.push(
+                r.clamp(0.0, 255.0) * GREY[0]
+                    + g.clamp(0.0, 255.0) * GREY[1]
+                    + b.clamp(0.0, 255.0) * GREY[2],
+            );
+        }
+    }
     let ratio = (w as f64 / to.0.max(1) as f64).max(h as f64 / to.1.max(1) as f64);
     let offset = offset(ratio.max(1.0));
     resize_values(&full, p.size, to)
