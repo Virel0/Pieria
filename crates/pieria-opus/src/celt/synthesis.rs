@@ -12,7 +12,7 @@ use super::{
 use crate::simd::madd;
 
 /// The post-filter's three taps for each tap set (4.3.7.1).
-const GAINS: [[f32; 3]; 3] = [
+pub(super) const GAINS: [[f32; 3]; 3] = [
     [10048.0 / 32768.0, 7112.0 / 32768.0, 4248.0 / 32768.0],
     [15200.0 / 32768.0, 8784.0 / 32768.0, 0.0],
     [26208.0 / 32768.0, 3280.0 / 32768.0, 0.0],
