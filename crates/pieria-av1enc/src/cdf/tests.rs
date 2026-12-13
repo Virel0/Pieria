@@ -65,3 +65,13 @@ fn at_picks_one_cdf_and_refuses_past_the_end() {
     assert_eq!(at(&mut c.skip, 2, 3).unwrap(), &[4576, 32768, 0]);
     assert!(at(&mut c.skip, 3, 3).is_err());
 }
+
+#[test]
+fn the_inter_defaults_are_cdfs_with_entries_as_specified() {
+    let k = Cdfs::new(0).inter;
+    well_formed("y_mode", &k.y_mode, 14);
+    well_formed("is_inter", &k.is_inter, 3);
+    // Default_Is_Inter_Cdf's first context and Default_Y_Mode_Cdf's first entry (10.3).
+    assert_eq!(&k.is_inter[..3], &[806, 32768, 0]);
+    assert_eq!(k.y_mode[0], 22801);
+}

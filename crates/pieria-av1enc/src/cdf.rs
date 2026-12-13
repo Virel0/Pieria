@@ -1,13 +1,15 @@
 //! The CDFs a tile codes with (8.3.2), from the defaults of section 10.3 that
 //! `init_non_coeff_cdfs` and `init_coeff_cdfs` copy: only those of the syntax elements an intra
 //! frame without screen content tools, segmentation, delta quantizers, CDEF or loop restoration
-//! codes, in square blocks of up to 32 × 32 (so chroma from luma is always allowed).
+//! codes, in square blocks of up to 32 × 32 (so chroma from luma is always allowed), and those
+//! inter frames add for such blocks.
 
 mod coeff0;
 mod coeff1;
 mod coeff2;
 mod coeff3;
 mod defaults;
+mod inter;
 
 use pieria_core::Error;
 
@@ -62,6 +64,17 @@ pub(crate) struct Cdfs {
     pub(crate) tx_set2: [u16; 234],
     /// The coefficient CDFs.
     pub(crate) coeff: CoeffDefaults,
+    /// The CDFs inter frames add.
+    pub(crate) inter: InterCdfs,
+}
+
+/// The CDFs of the syntax elements of inter frames.
+#[derive(Debug, Clone)]
+pub(crate) struct InterCdfs {
+    /// `YModeCdf[ BLOCK_SIZE_GROUPS ][ 14 ]`, for intra blocks outside intra frames.
+    pub(crate) y_mode: [u16; 56],
+    /// `IsInterCdf[ 4 ][ 3 ]`.
+    pub(crate) is_inter: [u16; 12],
 }
 
 impl Cdfs {
@@ -86,6 +99,10 @@ impl Cdfs {
             tx_set1: defaults::INTRA_TX_TYPE_SET1,
             tx_set2: defaults::INTRA_TX_TYPE_SET2,
             coeff,
+            inter: InterCdfs {
+                y_mode: inter::Y_MODE,
+                is_inter: inter::IS_INTER,
+            },
         }
     }
 }

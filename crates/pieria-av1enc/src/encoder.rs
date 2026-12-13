@@ -46,7 +46,8 @@ pub struct Encoded {
     pub reconstruction: [Vec<u16>; 3],
 }
 
-/// Encodes pictures as AV1 key frames.
+/// Encodes pictures as AV1 key frames, or as inter frames following the reconstruction of an
+/// earlier one ([`crate::Gop`] keeps the order).
 #[derive(Debug, Clone)]
 pub struct Encoder {
     settings: Settings,
@@ -124,9 +125,36 @@ impl Encoder {
     /// [`obu::max_frame_bytes`] is coded again at coarser quantizers, then if need be without
     /// coefficients, so no frame breaks its level's least compression ratio.
     pub fn encode(&self, picture: &Picture<'_>) -> Result<Encoded, Error> {
+        self.code(picture, false)
+    }
+
+    /// Encodes `picture` as an inter frame following `reference`, which must be the
+    /// reconstruction of the frame a decoder decoded just before (as [`Encoded`] gives it):
+    /// the frame refreshes reference slot 0 only, and every reference it names is slot 0, which
+    /// the frame before refreshed. Its blocks are all intra so far. Its bytes are held to the
+    /// same bound as a key frame's.
+    pub fn encode_inter(
+        &self,
+        picture: &Picture<'_>,
+        reference: &[Vec<u16>; 3],
+    ) -> Result<Encoded, Error> {
+        let (w, h) = (self.settings.width as usize, self.settings.height as usize);
+        let chroma = w.div_ceil(2) * h.div_ceil(2);
+        if reference.iter().map(Vec::len).ne([w * h, chroma, chroma]) {
+            return Err(Error::Invalid {
+                at: 0,
+                what: "AV1 encoder reference planes",
+            });
+        }
+        self.code(picture, true)
+    }
+
+    /// Codes `picture` as a key frame, or an inter frame if `inter`, at the quantizer or
+    /// coarser ones until it fits.
+    fn code(&self, picture: &Picture<'_>, inter: bool) -> Result<Encoded, Error> {
         let mut qindex = self.settings.quantizer;
         loop {
-            if let Some(coded) = self.attempt(picture, qindex, true)? {
+            if let Some(coded) = self.attempt(picture, qindex, true, inter)? {
                 return Ok(coded);
             }
             if qindex == u8::MAX {
@@ -134,20 +162,21 @@ impl Encoder {
             }
             qindex = qindex.saturating_add((qindex / 2).max(32));
         }
-        self.attempt(picture, u8::MAX, false)?
+        self.attempt(picture, u8::MAX, false, inter)?
             .ok_or(Error::Invalid {
                 at: 0,
                 what: "AV1 encoder: a frame without coefficients past its byte bound",
             })
     }
 
-    /// Codes `picture` at `qindex`, with coefficients if `coefficients`; none if the frame's
-    /// OBU would be more than its bound.
+    /// Codes `picture` at `qindex`, with coefficients if `coefficients`, as an inter frame if
+    /// `inter`; none if the frame's OBU would be more than its bound.
     fn attempt(
         &self,
         picture: &Picture<'_>,
         qindex: u8,
         coefficients: bool,
+        inter: bool,
     ) -> Result<Option<Encoded>, Error> {
         let mut frame = self.frame(picture, qindex)?;
         let mut nodes = Vec::new();
@@ -171,6 +200,7 @@ impl Encoder {
                 qindex,
             },
             bound,
+            inter,
         );
         for (r, c, node) in &nodes {
             if *c == 0 {
@@ -181,7 +211,11 @@ impl Encoder {
         let Some(tile) = tile.finish() else {
             return Ok(None);
         };
-        let payload = obu::frame(&stream, qindex, &tile);
+        let payload = if inter {
+            obu::inter_frame(&stream, qindex, &tile)
+        } else {
+            obu::frame(&stream, qindex, &tile)
+        };
         let sequence_header = obu::sequence_header(&stream);
         let mut data = Vec::with_capacity(payload.len() + sequence_header.len() + 24);
         obu::obu(kind::TEMPORAL_DELIMITER, &[], &mut data);

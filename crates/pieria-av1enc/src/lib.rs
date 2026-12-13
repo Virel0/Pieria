@@ -1,10 +1,12 @@
 //! Encoding AV1 video on the CPU, written from the AV1 Bitstream & Decoding Process
 //! Specification (v1.0.0 with errata 1) alone (`docs/decisions/av1-encoder.md`).
 //!
-//! An [`Encoder`] codes each [`Picture`] (4:2:0, 8 or 10 bits) as a shown key frame at a fixed
-//! quantizer, into a temporal unit of OBUs, and gives back the reconstruction a decoder makes
-//! of it. Square partitions from 32 × 32 down to 8 × 8, every intra prediction mode but chroma
-//! from luma, palette and filter intra, without angle deltas; DCT and ADST transforms; no loop
+//! An [`Encoder`] codes each [`Picture`] (4:2:0, 8 or 10 bits) at a fixed quantizer as a shown
+//! key frame, or as an inter frame following the reconstruction of the frame before, into a
+//! temporal unit of OBUs, and gives back the reconstruction a decoder makes of it; a [`Gop`]
+//! puts a key frame every so many frames and inter frames between. Square partitions from
+//! 32 × 32 down to 8 × 8, intra blocks only so far; every intra prediction mode but chroma from
+//! luma, palette and filter intra, without angle deltas; DCT and ADST transforms; no loop
 //! filters, CDEF or loop restoration. [`ivf_header`] and [`ivf_frame_header`] wrap the units in
 //! IVF.
 
@@ -17,6 +19,7 @@ mod ec;
 mod encoder;
 mod forward;
 mod frame;
+mod gop;
 mod ivf;
 mod obu;
 mod plane;
@@ -28,4 +31,5 @@ mod transform;
 mod write;
 
 pub use encoder::{Encoded, Encoder, Picture, Settings};
+pub use gop::Gop;
 pub use ivf::{ivf_frame_header, ivf_header};

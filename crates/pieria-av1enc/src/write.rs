@@ -1,5 +1,8 @@
-//! Writing a tile: the partition (5.11.4), each block's intra mode info (5.11.7) and its
-//! residual (5.11.34), from the decisions of the search, with the contexts of 8.3.2.
+//! Writing a tile: the partition (5.11.4), each block's mode info (5.11.6: intra frame mode
+//! info, or for inter frames that of `inter`) and its residual (5.11.34), from the decisions
+//! of the search, with the contexts of 8.3.2.
+
+mod inter;
 
 use pieria_core::Error;
 
@@ -19,18 +22,21 @@ pub(crate) struct TileWriter<'a> {
     ctx: Contexts,
     grid: &'a Grid,
     frame: Frame,
+    /// Whether this is an inter frame.
+    inter: bool,
 }
 
 impl<'a> TileWriter<'a> {
     /// A writer for a tile covering the whole frame, whose blocks `grid` describes, of at most
-    /// `budget` bytes.
-    pub(crate) fn new(grid: &'a Grid, frame: Frame, budget: usize) -> Self {
+    /// `budget` bytes, of an inter frame if `inter`.
+    pub(crate) fn new(grid: &'a Grid, frame: Frame, budget: usize, inter: bool) -> Self {
         Self {
             w: SymbolWriter::new(true, budget),
             cdfs: Cdfs::new(frame.qindex),
             ctx: Contexts::new(frame.mi_cols, frame.mi_rows),
             grid,
             frame,
+            inter,
         }
     }
 
@@ -96,14 +102,26 @@ impl<'a> TileWriter<'a> {
         }
     }
 
-    /// `decode_block( )` for an intra block of an intra frame.
+    /// `decode_block( )` for an intra block.
     fn block(&mut self, b: &Block) -> Result<(), Error> {
         let (r, c) = (b.r, b.c);
-        // intra_frame_mode_info( ): skip, then the modes.
+        // read_skip( ), whose context is the same in every frame, then the modes.
         let skip_ctx = usize::from(r > 0 && self.grid.skip(r - 1, c))
             + usize::from(c > 0 && self.grid.skip(r, c - 1));
         self.w
             .symbol(usize::from(b.skip), at(&mut self.cdfs.skip, skip_ctx, 3)?);
+        if self.inter {
+            self.inter_frame_mode_info(b)?;
+        } else {
+            self.intra_frame_y_mode(b)?;
+        }
+        self.chroma_modes(b)?;
+        self.residual(b)
+    }
+
+    /// `intra_frame_y_mode`, in the context of the modes above and to the left.
+    fn intra_frame_y_mode(&mut self, b: &Block) -> Result<(), Error> {
+        let (r, c) = (b.r, b.c);
         let context =
             |m: u8| usize::from(INTRA_MODE_CONTEXT.get(usize::from(m)).copied().unwrap_or(0));
         let above = context(if r > 0 {
@@ -118,17 +136,26 @@ impl<'a> TileWriter<'a> {
         });
         let cdf = at(&mut self.cdfs.y_mode, above * 5 + left, 14)?;
         self.w.symbol(usize::from(b.y_mode), cdf);
+        Ok(())
+    }
+
+    /// `angle_delta_y`, then `uv_mode` and `angle_delta_uv`.
+    fn chroma_modes(&mut self, b: &Block) -> Result<(), Error> {
         self.angle_delta(b.y_mode)?;
         // Chroma from luma is allowed for blocks up to 32 × 32, and never chosen here.
         let cdf = at(&mut self.cdfs.uv_mode_cfl, usize::from(b.y_mode), 15)?;
         self.w.symbol(usize::from(b.uv_mode), cdf);
-        self.angle_delta(b.uv_mode)?;
+        self.angle_delta(b.uv_mode)
+    }
+
+    /// `residual( )`: one transform block per plane, the size of the block (`TX_MODE_LARGEST`).
+    fn residual(&mut self, b: &Block) -> Result<(), Error> {
+        let (r, c) = (b.r, b.c);
         let n = 1usize << b.bsl;
         if b.skip {
             self.ctx.reset_block(r, c, n);
             return Ok(());
         }
-        // residual( ): one transform block per plane, the size of the block.
         let tx = b.bsl as usize;
         let chroma_kind = {
             let kind = MODE_TO_TXFM

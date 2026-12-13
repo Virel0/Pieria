@@ -1,19 +1,21 @@
-//! Encodes any bytes as a small picture with `pieria-av1enc`, at a size, bit depth and
-//! quantizer the first bytes choose, and reads the temporal unit back with Pieria's own AV1
-//! header parser: nothing panics, the unit holds one shown key frame of the size asked for, at
-//! the quantizer asked for or a coarser one, within Annex A's least compression ratio, its one
-//! tile runs to the end of the frame OBU, and the reconstruction has the picture's shape.
-//! Whether the tile decodes is checked against a real decoder in the crate's tests, not here.
+//! Encodes any bytes as a short sequence of small pictures with `pieria-av1enc`, at a size,
+//! bit depth, quantizer, key frame interval and frame count the first bytes choose, and reads
+//! each temporal unit back with Pieria's own AV1 header parser, which follows the references:
+//! nothing panics, each unit holds one shown frame of the size asked for, a key frame at the
+//! start of each interval and an inter frame otherwise, at the quantizer asked for or a coarser
+//! one, within Annex A's least compression ratio, its one tile runs to the end of the frame
+//! OBU, and the reconstruction has the picture's shape. Whether the tiles decode is checked
+//! against a real decoder in the crate's tests, not here.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use pieria_av1enc::{Encoder, Picture, Settings};
+use pieria_av1enc::{Gop, Picture, Settings};
 use pieria_core::Limits;
 use pieria_headers::av1::{FrameType, Stream};
 
 fuzz_target!(|data: &[u8]| {
-    let Some((&[a, b, c, d], samples)) = data.split_first_chunk::<4>() else {
+    let Some((&[a, b, c, d, e], samples)) = data.split_first_chunk::<5>() else {
         return;
     };
     let settings = Settings {
@@ -22,6 +24,9 @@ fuzz_target!(|data: &[u8]| {
         bit_depth: if c & 1 == 1 { 10 } else { 8 },
         quantizer: 1 + d % 255,
     };
+    // Bits 0-1 of `e`: 1 to 4 frames; bits 2-3: a key frame every 1 to 4.
+    let frames = 1 + usize::from(e & 3);
+    let key_interval = 1 + u32::from((e >> 2) & 3);
     let (w, h) = (settings.width as usize, settings.height as usize);
     let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
     let max = (1u16 << settings.bit_depth) - 1;
@@ -36,39 +41,44 @@ fuzz_target!(|data: &[u8]| {
             })
             .collect()
     };
-    let (y, u, v) = (plane(w * h), plane(cw * ch), plane(cw * ch));
-    let encoder = Encoder::new(settings, &Limits::default()).unwrap();
-    let coded = encoder
-        .encode(&Picture {
-            y: &y,
-            u: &u,
-            v: &v,
-        })
-        .unwrap();
-    let frames = Stream::new()
-        .temporal_unit(&coded.data, &Limits::default())
-        .unwrap();
-    assert_eq!(frames.len(), 1);
-    let header = &frames[0].header;
-    assert_eq!(header.frame_type, FrameType::Key);
-    assert!(header.show_frame);
-    assert_eq!(
-        (header.size.frame_width, header.size.frame_height),
-        (settings.width, settings.height)
-    );
-    // A frame past its byte bound is coded again coarser, never finer.
-    assert!(header.quantization.base_q_idx >= settings.quantizer);
-    // Annex A's least compression ratio: the frame OBU within 128 bytes plus 1.25 times the
-    // uncompressed size.
-    let frame_obu = (coded.data.len() - 2 - encoder.sequence_header().len()) as u64;
-    let uncompressed = (u64::from(settings.width) * u64::from(settings.height) * 15) >> 3;
-    assert!(frame_obu <= 128 + uncompressed * 5 / 4);
-    let tiles = &frames[0].tiles;
-    assert_eq!(tiles.len(), 1);
-    assert_eq!(tiles[0].offset + tiles[0].size, coded.data.len());
-    // The tile ends in its trailing bit: the last byte isn't zero.
-    assert_ne!(coded.data.last(), Some(&0));
-    let sizes: Vec<usize> = coded.reconstruction.iter().map(Vec::len).collect();
-    assert_eq!(sizes, [w * h, cw * ch, cw * ch]);
-    assert!(coded.reconstruction.iter().flatten().all(|&s| s <= max));
+    let mut gop = Gop::new(settings, key_interval, &Limits::default()).unwrap();
+    let mut reader = Stream::new();
+    for n in 0..frames {
+        let (y, u, v) = (plane(w * h), plane(cw * ch), plane(cw * ch));
+        let coded = gop
+            .encode(&Picture {
+                y: &y,
+                u: &u,
+                v: &v,
+            })
+            .unwrap();
+        let frames = reader
+            .temporal_unit(&coded.data, &Limits::default())
+            .unwrap();
+        assert_eq!(frames.len(), 1);
+        let header = &frames[0].header;
+        let key = n % key_interval as usize == 0;
+        let kind = if key { FrameType::Key } else { FrameType::Inter };
+        assert_eq!(header.frame_type, kind);
+        assert!(header.show_frame);
+        assert_eq!(
+            (header.size.frame_width, header.size.frame_height),
+            (settings.width, settings.height)
+        );
+        // A frame past its byte bound is coded again coarser, never finer.
+        assert!(header.quantization.base_q_idx >= settings.quantizer);
+        // Annex A's least compression ratio: the frame OBU within 128 bytes plus 1.25 times
+        // the uncompressed size.
+        let frame_obu = (coded.data.len() - 2 - gop.encoder().sequence_header().len()) as u64;
+        let uncompressed = (u64::from(settings.width) * u64::from(settings.height) * 15) >> 3;
+        assert!(frame_obu <= 128 + uncompressed * 5 / 4);
+        let tiles = &frames[0].tiles;
+        assert_eq!(tiles.len(), 1);
+        assert_eq!(tiles[0].offset + tiles[0].size, coded.data.len());
+        // The tile ends in its trailing bit: the last byte isn't zero.
+        assert_ne!(coded.data.last(), Some(&0));
+        let sizes: Vec<usize> = coded.reconstruction.iter().map(Vec::len).collect();
+        assert_eq!(sizes, [w * h, cw * ch, cw * ch]);
+        assert!(coded.reconstruction.iter().flatten().all(|&s| s <= max));
+    }
 });

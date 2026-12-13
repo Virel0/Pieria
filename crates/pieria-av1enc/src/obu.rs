@@ -1,11 +1,15 @@
 //! OBUs (5.3): the temporal delimiter, the sequence header (5.5) and a frame OBU (5.10) holding
-//! a key frame's uncompressed header (5.9) and its one tile group (5.11.1).
+//! a frame's uncompressed header (5.9) and its one tile group (5.11.1).
 //!
-//! The sequence header turns off every tool stage 1 doesn't use: 64 × 64 superblocks, no filter
-//! intra or intra edge filter, no inter tools (no order hints), no screen content tools, no
-//! superres, CDEF or loop restoration, no film grain. Each frame is a shown key frame with the
-//! default CDFs, one tile, loop filter levels of 0, no segmentation, quantizer deltas or
-//! quantizer matrices, and `TX_MODE_LARGEST`.
+//! The sequence header turns off every tool the encoder doesn't use: 64 × 64 superblocks, no
+//! filter intra or intra edge filter, no compound, warped or dual-filter tools and no order
+//! hints (so no motion field from earlier frames and no skip mode), no screen content tools, no
+//! superres, CDEF or loop restoration, no film grain. Each frame is shown: a key frame, or an
+//! inter frame predicting from the frame before, which every reference slot names and only
+//! slot 0 is refreshed with. Every frame starts from the default CDFs and doesn't save its
+//! own, and has one tile, loop filter levels of 0, no segmentation, quantizer deltas or
+//! quantizer matrices, and `TX_MODE_LARGEST`; inter frames use the regular eight-tap filter,
+//! single references, no global motion and no motion modes.
 
 use crate::bits::{BitWriter, leb128};
 
@@ -181,13 +185,47 @@ pub(crate) fn fits_one_tile(width: u32, height: u32) -> bool {
 /// The payload of a frame OBU: a shown key frame's uncompressed header at `base_q_idx`, then
 /// its tile group of the one tile `tile`.
 pub(crate) fn frame(stream: &Stream, base_q_idx: u8, tile: &[u8]) -> Vec<u8> {
+    uncompressed(stream, base_q_idx, false, tile)
+}
+
+/// The payload of a frame OBU of a shown inter frame at `base_q_idx`, then its tile.
+pub(crate) fn inter_frame(stream: &Stream, base_q_idx: u8, tile: &[u8]) -> Vec<u8> {
+    uncompressed(stream, base_q_idx, true, tile)
+}
+
+/// `PRIMARY_REF_NONE`: the frame loads nothing from a reference frame.
+const PRIMARY_REF_NONE: u32 = 7;
+/// `REFS_PER_FRAME`.
+const REFS_PER_FRAME: usize = 7;
+
+/// A frame OBU's payload: a key frame's header, or an inter frame's if `inter`, then the tile.
+fn uncompressed(stream: &Stream, base_q_idx: u8, inter: bool, tile: &[u8]) -> Vec<u8> {
     let mut w = BitWriter::new();
     w.flag(false); // show_existing_frame
-    w.f(2, 0); // frame_type: KEY_FRAME
+    w.f(2, u32::from(inter)); // frame_type: KEY_FRAME or INTER_FRAME
     w.flag(true); // show_frame
+    if inter {
+        w.flag(false); // error_resilient_mode
+    }
     w.flag(false); // disable_cdf_update
     w.flag(false); // frame_size_override_flag
+    // order_hint takes no bits without order hints.
+    if inter {
+        w.f(3, PRIMARY_REF_NONE); // primary_ref_frame
+        w.f(8, 1); // refresh_frame_flags: slot 0, which every reference names.
+        for _ in 0..REFS_PER_FRAME {
+            w.f(3, 0); // ref_frame_idx[ i ]
+        }
+    }
+    // frame_size( ) takes no bits without an override or superres.
     w.flag(false); // render_and_frame_size_different
+    if inter {
+        w.flag(false); // allow_high_precision_mv: quarter samples
+        w.flag(false); // is_filter_switchable
+        w.f(2, 0); // interpolation_filter: EIGHTTAP
+        w.flag(false); // is_motion_mode_switchable
+        // use_ref_frame_mvs isn't coded without enable_ref_frame_mvs.
+    }
     w.flag(true); // disable_frame_end_update_cdf
     tile_info(stream, &mut w);
     // quantization_params( ) (5.9.12).
@@ -206,7 +244,17 @@ pub(crate) fn frame(stream: &Stream, base_q_idx: u8, tile: &[u8]) -> Vec<u8> {
     w.f(3, 0); // loop_filter_sharpness
     w.flag(false); // loop_filter_delta_enabled
     w.flag(false); // tx_mode_select: TX_MODE_LARGEST
+    if inter {
+        w.flag(false); // reference_select
+        // skip_mode_present isn't coded without reference_select, nor allow_warped_motion
+        // without enable_warped_motion.
+    }
     w.flag(false); // reduced_tx_set
+    if inter {
+        for _ in 0..REFS_PER_FRAME {
+            w.flag(false); // is_global: IDENTITY
+        }
+    }
     // frame_obu( ): byte_alignment( ), then the tile group, whose one tile needs no header.
     w.byte_alignment();
     let mut out = w.into_bytes();

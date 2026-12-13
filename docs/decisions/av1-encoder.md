@@ -13,13 +13,13 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   layout (a 32-byte file header, a 12-byte header per frame, little-endian) and checked by both
   decoders reading it.
 - **Tables:** the default CDFs (10.3), the default scans, the quantizer lookups, the smooth
-  weights, `Dr_Intra_Derivative`, `Cos128_Lookup` and the context offset tables are copied out of
-  the specification's text by `crates/pieria-av1enc/src/tables/extract.py`, which finds each
-  table by name and checks its count against the dimensions; the few tables of names
-  (`Mode_To_Txfm`, the intra transform sets) are written out by hand from section 5.11. Each
-  generated file names its source: the av1-spec repository, commit 5e04f3f, and the Alliance
-  for Open Media's copyright. Decided 2026-12-13: these tables are treated as the ITU-T
-  (H.262) and ETSI (AC-3, DTS) tables Pieria already holds are, as functional data every
+  weights, `Dr_Intra_Derivative`, `Cos128_Lookup`, `Size_Group` and the context offset tables
+  are copied out of the specification's text by `crates/pieria-av1enc/src/tables/extract.py`,
+  which finds each table by name and checks its count against the dimensions; the few tables
+  of names (`Mode_To_Txfm`, the intra transform sets) are written out by hand from section
+  5.11. Each generated file names its source: the av1-spec repository, commit 5e04f3f, and the
+  Alliance for Open Media's copyright. Decided 2026-12-13: these tables are treated as the
+  ITU-T (H.262) and ETSI (AC-3, DTS) tables Pieria already holds are, as functional data every
   implementation must contain, copied number for number with their source recorded. The
   repository's LICENSE gives a copyright line and points to aomedia.org/license, which covers
   AOMedia's patent licence and its software but says nothing about copying the
@@ -60,11 +60,15 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
 - **Checking bit-exactness:** `tests/files/make.sh` encodes test pictures at several
   quantizers, and synthetic pictures from one sample to 64 superblocks across, decodes each
   stream with dav1d (which must print nothing), and records checksums of the stream and of the
-  decoded frames; `tests/decode.rs` encodes the same
-  pictures and needs both, so a stream that changes has to pass through the decoder again. Each
-  pull request adds what it ran besides: larger frames and random sizes and quantizers through
-  dav1d. The fuzz target `av1_encode` encodes random small pictures and reads every unit back
-  with Pieria's own AV1 header parser; the decoder check stays in the tests.
+  decoded frames; `tests/decode.rs` encodes the same pictures and needs both, so a stream that
+  changes has to pass through the decoder again. Sequences of key and inter frames go the same
+  way through `sequences.txt` and `tests/sequences.rs`: the test pictures, and moving patterns
+  (a pan by fractions of a sample, a zoom, and noise that changes every frame) that the script
+  and the test both make in integers alone. Each pull request adds what it ran besides: larger
+  frames, random sizes, quantizers, key frame intervals and motion, and 1080p clips, through
+  dav1d. The fuzz target `av1_encode` encodes short random sequences and reads every unit back
+  with Pieria's own AV1 header parser, which follows the references; the decoder check stays
+  in the tests.
 - **Stage 1:** shown key frames only, at a fixed quantizer (`base_q_idx` 1 to 255, not
   lossless), 8 and 10 bits 4:2:0 (Main profile), one tile, so at most 64 superblocks of 64 × 64
   wide and 2304 in all (5.9.15), counting the partial superblocks at the edges, which allows
@@ -78,11 +82,22 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   one-dimensional transform types. The command-line tool has no AV1 command yet; the example
   `av1_encode` encodes raw video to IVF or OBU files for checking and timing, since nothing an
   app runs can use intra-only frames at a fixed quantizer.
-- **Later stages,** as planned: (2) inter frames, references and motion search; (3) the
-  deblocking filter, CDEF and loop restoration, and rate control; (4) tiles, threads, SIMD
-  with safe twins and speed presets; then quality and speed against SVT-AV1. The speed rule
-  (`speed-and-memory.md`) holds: apps keep CPU AV1 encoding on ffmpeg until this encoder is
-  faster than SVT-AV1 at equal quality and uses no more memory.
+- **Stage 2: inter frames.** `Gop` codes a key frame, then inter frames, with a key frame
+  again every so many frames, all at the one quantizer. An inter frame predicts from the frame
+  before alone: every one of its seven references names slot 0, the only slot it refreshes (a
+  key frame refreshes all eight). The sequence header is stage 1's, so there are no order
+  hints, hence no motion field from earlier frames and no `skip_mode`, which needs two
+  references. The frame header starts from the default CDFs as a key frame does
+  (`primary_ref_frame` none, no frame end update), and signals the regular eight-tap filter,
+  quarter-sample motion vectors (no `allow_high_precision_mv`), no switchable motion modes, no
+  compound references and no global motion; the loop filter, CDEF and loop restoration stay
+  off and are signalled off. The first step codes every block of an inter frame as an intra
+  block (`is_inter` 0, its luma mode with the CDF for its size); inter blocks follow.
+- **Later stages,** as planned: (3) the deblocking filter, CDEF and loop restoration, and rate
+  control; (4) tiles, threads, SIMD with safe twins and speed presets; then quality and speed
+  against SVT-AV1. The speed rule (`speed-and-memory.md`) holds: apps keep CPU AV1 encoding
+  on ffmpeg until this encoder is faster than SVT-AV1 at equal quality and uses no more
+  memory.
 
 Why: AV1 encoding on the CPU was the job left to ffmpeg without a replacement. The Rust
 encoder that passed vetting, rav1e, was slower than SVT-AV1 at every setting a timing trial

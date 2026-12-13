@@ -78,3 +78,8 @@ pub(crate) const MAG_REF_OFFSET: [u8; 18] = [0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 0, 2,
 /// `Transform_Row_Shift[19]`.
 pub(crate) const TRANSFORM_ROW_SHIFT: [u8; 19] =
     [0, 1, 2, 2, 2, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2];
+
+/// `Size_Group[22]`.
+pub(crate) const SIZE_GROUP: [u8; 22] = [
+    0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 0, 0, 1, 1, 2, 2,
+];

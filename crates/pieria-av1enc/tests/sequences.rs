@@ -1,0 +1,201 @@
+//! Sequences of key and inter frames against a black-box decoder: `files/make.sh` ran dav1d
+//! on the streams the encoder made of pieria-quality's test pictures and of moving patterns,
+//! and recorded checksums of each stream and of the frames decoded. The streams must still be
+//! the same, and the reconstructions must be the decoded frames, bit for bit.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "a test stops at the first surprise"
+)]
+
+use std::path::Path;
+
+use pieria_av1enc::{Gop, Picture, Settings};
+use pieria_bits::crc32_ieee;
+use pieria_core::Limits;
+use pieria_headers::av1::{FrameType, Stream};
+
+/// The stream and the reconstructions, as raw video, of every frame of `raw`.
+fn encode(raw: &[u8], settings: Settings, key_interval: u32) -> (Vec<u8>, Vec<u8>) {
+    let mut gop = Gop::new(settings, key_interval, &Limits::default()).unwrap();
+    let (w, h) = (settings.width as usize, settings.height as usize);
+    let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+    let wide = settings.bit_depth > 8;
+    let bytes = (w * h + 2 * cw * ch) * if wide { 2 } else { 1 };
+    let (mut stream, mut decoded) = (Vec::new(), Vec::new());
+    for frame in raw.chunks_exact(bytes) {
+        let samples: Vec<u16> = if wide {
+            let pairs = frame.as_chunks::<2>().0;
+            pairs.iter().map(|&b| u16::from_le_bytes(b)).collect()
+        } else {
+            frame.iter().map(|&b| u16::from(b)).collect()
+        };
+        let (y, chroma) = samples.split_at(w * h);
+        let (u, v) = chroma.split_at(cw * ch);
+        let coded = gop.encode(&Picture { y, u, v }).unwrap();
+        stream.extend_from_slice(&coded.data);
+        for &s in coded.reconstruction.iter().flatten() {
+            if wide {
+                decoded.extend_from_slice(&s.to_le_bytes());
+            } else {
+                decoded.push(s as u8);
+            }
+        }
+    }
+    (stream, decoded)
+}
+
+/// `T( t, P, A )` of `files/make.sh`: a triangle wave of period `p` from 0 to `a`.
+fn tri(t: i64, p: i64, a: i64) -> i64 {
+    (2 * t.rem_euclid(p) - p).abs() * a / p
+}
+
+/// The moving pictures `files/make.sh` makes for `pan`, `zoom` and `noise`, as raw
+/// `yuv420p` or `yuv420p10le` bytes: see `moving` there.
+fn moving(kind: &str, settings: Settings, frames: i64) -> Vec<u8> {
+    let (w, h) = (i64::from(settings.width), i64::from(settings.height));
+    let wide = settings.bit_depth > 8;
+    let mut out = Vec::new();
+    for f in 0..frames {
+        let planes = [
+            (w, h, 1),
+            ((w + 1) / 2, (h + 1) / 2, 2),
+            ((w + 1) / 2, (h + 1) / 2, 2),
+        ];
+        for (p, (pw, ph, s)) in (0i64..).zip(planes) {
+            for y in 0..ph {
+                for x in 0..pw {
+                    let v = if kind == "noise" {
+                        let n = (2_654_435_761 * x
+                            + 2_246_822_519 * y
+                            + 3_266_489_917 * p
+                            + 668_265_263 * f)
+                            & 0xFFFF_FFFF;
+                        (n ^ (n >> 15)) & ((1 << settings.bit_depth) - 1)
+                    } else {
+                        let (mut gx, mut gy) = (16 * s * x, 16 * s * y);
+                        if kind == "pan" {
+                            (gx, gy) = (gx + 38 * f, gy - 26 * f);
+                        } else {
+                            gx = (64 * gx + 8 * w * f).div_euclid(64 + f);
+                            gy = (64 * gy + 8 * h * f).div_euclid(64 + f);
+                        }
+                        let v = 20
+                            + tri(gx, 640, 90)
+                            + tri(gy + gx.div_euclid(3), 448, 70)
+                            + tri(gx - 2 * gy + 448 * p, 1024, 60);
+                        if wide { v * 4 + (x + y) % 4 } else { v }
+                    };
+                    if wide {
+                        out.extend_from_slice(&(v as u16).to_le_bytes());
+                    } else {
+                        out.push(v as u8);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn sequences_match_the_black_box_decoder() {
+    let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files");
+    let pictures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../pieria-quality/tests/files");
+    let list = std::fs::read_to_string(here.join("sequences.txt")).unwrap();
+    let mut checked = 0;
+    for line in list.lines() {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        let [
+            name,
+            width,
+            height,
+            bits,
+            quantizer,
+            interval,
+            frames,
+            stream_crc,
+            decoded_crc,
+        ] = f[..]
+        else {
+            panic!("bad line {line:?}");
+        };
+        let settings = Settings {
+            width: width.parse().unwrap(),
+            height: height.parse().unwrap(),
+            bit_depth: bits.parse().unwrap(),
+            quantizer: quantizer.parse().unwrap(),
+        };
+        let raw = if ["pan", "zoom", "noise"].contains(&name) {
+            moving(name, settings, frames.parse().unwrap())
+        } else {
+            std::fs::read(pictures.join(name)).unwrap()
+        };
+        let (stream, decoded) = encode(&raw, settings, interval.parse().unwrap());
+        assert_eq!(
+            format!("{:08x}", crc32_ieee(&stream)),
+            stream_crc,
+            "{line}: the stream changed, so run tests/files/make.sh to check it against the \
+             decoder again"
+        );
+        assert_eq!(
+            format!("{:08x}", crc32_ieee(&decoded)),
+            decoded_crc,
+            "{line}: the reconstruction differs from the decoder's output"
+        );
+        checked += 1;
+    }
+    assert_eq!(checked, 12);
+}
+
+fn pan(frames: i64) -> (Settings, Vec<u8>) {
+    let settings = Settings {
+        width: 64,
+        height: 48,
+        bit_depth: 8,
+        quantizer: 100,
+    };
+    (settings, moving("pan", settings, frames))
+}
+
+#[test]
+fn key_frames_come_at_the_interval_and_inter_frames_between() {
+    let (settings, raw) = pan(7);
+    let mut gop = Gop::new(settings, 3, &Limits::default()).unwrap();
+    let mut reader = Stream::new();
+    let mut kinds = Vec::new();
+    let luma = 64 * 48;
+    for frame in raw.chunks_exact(luma * 3 / 2) {
+        let samples: Vec<u16> = frame.iter().map(|&b| u16::from(b)).collect();
+        let (y, chroma) = samples.split_at(luma);
+        let (u, v) = chroma.split_at(luma / 4);
+        let coded = gop.encode(&Picture { y, u, v }).unwrap();
+        let frames = reader
+            .temporal_unit(&coded.data, &Limits::default())
+            .unwrap();
+        assert_eq!(frames.len(), 1);
+        let h = &frames[0].header;
+        assert!(h.show_frame);
+        if h.frame_type == FrameType::Inter {
+            // From slot 0 alone, which it refreshes; default CDFs; quarter samples; the
+            // regular filter; no motion modes, compound references or loop filter.
+            assert_eq!((h.ref_frame_idx, h.refresh_frame_flags), ([0; 7], 1));
+            assert_eq!(h.primary_ref_frame, 7);
+            assert!(!h.allow_high_precision_mv && !h.is_filter_switchable);
+            assert_eq!(h.interpolation_filter, 0);
+            assert!(!h.is_motion_mode_switchable && !h.reference_select && !h.error_resilient_mode);
+            assert_eq!(h.loop_filter.loop_filter_level, [0; 4]);
+        }
+        kinds.push(h.frame_type);
+    }
+    use FrameType::{Inter, Key};
+    assert_eq!(kinds, [Key, Inter, Inter, Key, Inter, Inter, Key]);
+}
+
+#[test]
+fn a_key_frame_interval_of_zero_is_refused() {
+    let (settings, _) = pan(1);
+    assert!(Gop::new(settings, 0, &Limits::default()).is_err());
+    assert!(Gop::new(settings, 1, &Limits::default()).is_ok());
+}
