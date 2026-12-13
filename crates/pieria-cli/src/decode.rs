@@ -2,7 +2,8 @@
 //! raw pictures in display order, then prints a summary as one line of JSON.
 //!
 //! An input named `*.h264`, `*.264`, `*.avc` or `*.jsv`, or whose first start code leads to an
-//! H.264 NAL unit, is an H.264 Annex B byte stream, decoded on one thread ([`h264`]): the
+//! H.264 NAL unit, is an H.264 Annex B byte stream, decoded on one thread ([`h264`], which
+//! refuses `--threads`): the
 //! Constrained Baseline, Baseline, Main and High profiles in progressive frames at 4:2:0 and
 //! 8 bits; anything else exits with status 4. Its frames are written once each, in output
 //! order, as raw planes; YUV4MPEG2 output is refused for it. The rest of this text is MPEG-2's.
@@ -83,7 +84,11 @@ pub(crate) struct Summary {
 pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
     let options = options(args).ok_or_else(|| Failure::new(2, USAGE.trim_end()))?;
     if h264::is_h264(&options.input) {
-        return print_json(&h264::decode(&options.input, &options.output)?);
+        return print_json(&h264::decode(
+            &options.input,
+            &options.output,
+            options.threads,
+        )?);
     }
     let summary = decode(&options)?;
     print_json(&summary)

@@ -104,7 +104,7 @@ fn decodes_h264_to_raw_planes() {
     let input = h264_file("pieria-h264/tests/files/cabac-weights.h264");
     assert!(h264::is_h264(&input));
     let out = std::env::temp_dir().join(format!("pieria-decode-h264-{}.yuv", std::process::id()));
-    let summary = h264::decode(&input, &out.clone().into()).unwrap();
+    let summary = h264::decode(&input, &out.clone().into(), None).unwrap();
     let written = std::fs::read(&out).unwrap();
     std::fs::remove_file(&out).unwrap();
     assert_eq!(
@@ -119,8 +119,28 @@ fn decodes_h264_to_raw_planes() {
 fn refuses_h264_it_does_not_decode_with_status_4() {
     let out = std::env::temp_dir().join(format!("pieria-decode-422-{}.yuv", std::process::id()));
     let input = h264_file("pieria-headers/tests/files/h264-422.h264");
-    let failure = h264::decode(&input, &out.clone().into()).unwrap_err();
+    let failure = h264::decode(&input, &out.clone().into(), None).unwrap_err();
     let _ = std::fs::remove_file(&out);
     assert_eq!(failure.code, 4);
     assert!(!h264::is_h264(&mpeg2_file("interlaced.m2v").into()));
+}
+
+#[test]
+fn refuses_threads_for_h264_and_lists_each_size() {
+    let out = std::env::temp_dir().join(format!("pieria-decode-joined-{}.yuv", std::process::id()));
+    let input = h264_file("pieria-h264/tests/files/joined-a-b-a.h264");
+    let failure = h264::decode(&input, &out.clone().into(), Some(Threads::new(2))).unwrap_err();
+    assert_eq!(failure.code, 2);
+    let summary = h264::decode(&input, &out.clone().into(), None).unwrap();
+    std::fs::remove_file(&out).unwrap();
+    let runs: Vec<(u32, u32, u64)> = summary
+        .sizes
+        .iter()
+        .map(|s| (s.width, s.height, s.frames))
+        .collect();
+    assert_eq!(runs, [(128, 96, 6), (96, 64, 6), (128, 96, 6)]);
+    assert_eq!(
+        (summary.width, summary.height, summary.frames),
+        (128, 96, 18)
+    );
 }

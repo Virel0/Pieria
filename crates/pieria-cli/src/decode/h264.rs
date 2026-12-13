@@ -1,5 +1,7 @@
 //! `pieria decode` on H.264: an Annex B byte stream decoded on the processor by `pieria-h264`,
 //! each frame's displayed part written as raw planes, Y, Cb then Cr, 8 bits a sample, 4:2:0.
+//! It decodes on one thread, so `--threads` is refused (status 2) rather than passed over. The
+//! summary lists the frames' sizes in runs, as a stream may change size at an IDR picture.
 //! Exit status 4 means the stream needs what the decoder doesn't do (`pieria_h264::Decoder`
 //! names what it refuses).
 
@@ -17,12 +19,24 @@ use super::write_failed;
 use crate::gpu_decode::Units;
 use crate::{Failure, failure, open};
 
+/// A run of frames of one size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub(crate) struct Sizes {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) frames: u64,
+}
+
 /// The summary printed when the decode is done.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct Summary {
     pub(crate) codec: &'static str,
+    /// The first frame's size.
     pub(crate) width: u32,
     pub(crate) height: u32,
+    /// Every frame's size, in runs of frames of one size in output order: more than one where
+    /// the stream changes size at an IDR picture.
+    pub(crate) sizes: Vec<Sizes>,
     pub(crate) chroma: &'static str,
     pub(crate) frames: u64,
     pub(crate) pictures: u64,
@@ -81,7 +95,17 @@ fn write_frame(out: &mut impl Write, f: &Frame<'_>, planar: &mut Vec<u8>) -> std
 }
 
 /// Decodes the H.264 stream `input` into `output`.
-pub(crate) fn decode(input: &OsString, output: &OsString) -> Result<Summary, Failure> {
+pub(crate) fn decode(
+    input: &OsString,
+    output: &OsString,
+    threads: Option<pieria_core::Threads>,
+) -> Result<Summary, Failure> {
+    if threads.is_some() {
+        return Err(Failure::new(
+            2,
+            "--threads is for MPEG-2: H.264 decodes on one thread for now",
+        ));
+    }
     let started = Instant::now();
     if Path::new(output)
         .extension()
@@ -99,9 +123,16 @@ pub(crate) fn decode(input: &OsString, output: &OsString) -> Result<Summary, Fai
     let mut out = BufWriter::with_capacity(1 << 20, out);
     let mut units = Units::new(file, &limits);
     let mut d = Decoder::new(&limits);
-    let (mut size, mut planar) = ([0u32; 2], Vec::new());
+    let (mut sizes, mut planar) = (Vec::<Sizes>::new(), Vec::new());
     let mut sink = |f: &Frame<'_>| {
-        size = f.size;
+        match sizes.last_mut() {
+            Some(run) if [run.width, run.height] == f.size => run.frames += 1,
+            _ => sizes.push(Sizes {
+                width: f.size[0],
+                height: f.size[1],
+                frames: 1,
+            }),
+        }
         write_frame(&mut out, f, &mut planar)
     };
     while let Some(nal) = units
@@ -116,10 +147,16 @@ pub(crate) fn decode(input: &OsString, output: &OsString) -> Result<Summary, Fai
     if stats.frames == 0 {
         return Err(Failure::new(5, "no H.264 picture in the input"));
     }
+    let first = sizes.first().copied().unwrap_or(Sizes {
+        width: 0,
+        height: 0,
+        frames: 0,
+    });
     Ok(Summary {
         codec: "h264",
-        width: size[0],
-        height: size[1],
+        width: first.width,
+        height: first.height,
+        sizes,
         chroma: "4:2:0",
         frames: stats.frames,
         pictures: stats.pictures,

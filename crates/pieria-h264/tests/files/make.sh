@@ -2,7 +2,8 @@
 # Makes the streams the CPU decoder's tests decode, encoded by libx264 through ffmpeg as a black
 # box from ffmpeg's testsrc2, as Annex B byte streams with SEI units dropped, each a few KB.
 # Run it from this folder; the files are committed, so this is only needed to change them.
-# NAME.crc holds the CRC-32 of each picture ffmpeg's decoder puts out, as NV12, in output order.
+# NAME.crc holds the CRC-32 of each picture ffmpeg's decoder puts out, as NV12, in output order,
+# from its C code alone (-cpuflags 0), so weighted prediction is compared with C, not assembly.
 set -eu
 
 quiet='-hide_banner -loglevel error -y -bitexact'
@@ -50,7 +51,7 @@ rm part-a.h264 part-b.h264
 
 for name in cavlc-intra-nodb cavlc-intra cavlc-main cavlc-high cabac-temporal cabac-weights \
   cabac-idc1 crop-122x92 cabac-idc2 cabac-idc2-4x4 cabac-idc1-8x8 joined-a-b-a; do
-  ffmpeg -hide_banner -loglevel error -i "$name.h264" -fps_mode passthrough -noautoscale \
-    -pix_fmt nv12 \
+  ffmpeg -hide_banner -loglevel error -cpuflags 0 -i "$name.h264" -fps_mode passthrough \
+    -noautoscale -pix_fmt nv12 \
     -f framehash -hash crc32 - | awk -F', *' '!/^#/ { print $NF }' > "$name.crc"
 done
