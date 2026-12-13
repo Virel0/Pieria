@@ -168,9 +168,9 @@ fn idct4(d: [i32; 4]) -> [i32; 4] {
     [e0 + e3, e1 + e2, e1 - e2, e0 - e3]
 }
 
-/// Adds the inverse transform of the scaled 4x4 block `d` to the 4x4 samples of `plane` at
-/// `offset` with rows `stride` apart, clipped to 8 bits (8.5.12.2 and 8.5.14).
-pub(crate) fn add_4x4(d: &[i32; 16], plane: &mut [u8], offset: usize, stride: usize) {
+/// The inverse transform of the scaled 4x4 block `d`, rows then columns, each result rounded
+/// (8.5.12.2): what is added to the prediction.
+pub(crate) fn idct4_block(d: &[i32; 16]) -> [[i32; 4]; 4] {
     let mut f = [[0i32; 4]; 4];
     for (row, out) in d.as_chunks::<4>().0.iter().zip(f.iter_mut()) {
         *out = idct4(*row);
@@ -184,7 +184,28 @@ pub(crate) fn add_4x4(d: &[i32; 16], plane: &mut [u8], offset: usize, stride: us
             }
         }
     }
-    add_rows(&r, plane, offset, stride);
+    r
+}
+
+/// Adds the inverse transform of the scaled 4x4 block `d` to the 4x4 samples of `plane` at
+/// `offset` with rows `stride` apart, clipped to 8 bits (8.5.12.2 and 8.5.14), with vector
+/// instructions where the processor has them ([`crate::simd::idct4_add`]).
+pub(crate) fn add_4x4(d: &[i32; 16], plane: &mut [u8], offset: usize, stride: usize) {
+    let mut px = [[0u8; 4]; 4];
+    for (y, row) in px.iter_mut().enumerate() {
+        let at = offset + y * stride;
+        let Some(run) = plane.get(at..).and_then(<[u8]>::first_chunk::<4>) else {
+            return;
+        };
+        *row = *run;
+    }
+    let out = crate::simd::idct4_add(d, &px);
+    for (y, row) in out.iter().enumerate() {
+        let at = offset + y * stride;
+        if let Some(run) = plane.get_mut(at..).and_then(<[u8]>::first_chunk_mut::<4>) {
+            *run = *row;
+        }
+    }
 }
 
 /// Adds a 4x4 block that is its DC term alone: every sample `(dc + 32) >> 6`.

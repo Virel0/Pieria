@@ -325,6 +325,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "h264_simd"
+path = "fuzz_targets/h264_simd.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "av1"
 path = "fuzz_targets/av1.rs"
 test = false
