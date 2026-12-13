@@ -85,9 +85,10 @@ tags() {
 for source in tags.flac tags-taggers.flac tags.mp3 tags-v23.mp3 tags.m4a tags.opus; do
   echo "$source"
   tags "$source"
-  for target in flac:flac alac:ipod aac:ipod mp3:mp3; do
+  for target in flac:flac alac:ipod aac:ipod mp3:mp3 opus:ogg; do
     codec=${target%:*} container=${target#*:}
     [ "$codec" = mp3 ] && codec=libmp3lame
+    [ "$codec" = opus ] && codec=libopus
     out=$(mktemp)
     # shellcheck disable=SC2086
     ffmpeg $quiet -i "$source" -map 0:a:0 -map_metadata 0 -vn -c:a "$codec" -f "$container" "$out"

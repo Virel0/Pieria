@@ -1,5 +1,6 @@
 //! `pieria convert [--threads N] FILE OUT --to opus [--bitrate KBPS] [--channels 1|2]
-//! [--tag KEY=VALUE]...`: the file's first audio stream as an Ogg Opus file, as Melete's music
+//! [--copy-tags] [--tag KEY=VALUE]...`: the file's first audio stream as an Ogg Opus file, with
+//! the source's tags first where `--copy-tags` asks, as Melete's music
 //! conversion has ffmpeg make it (`-map 0:a:0 -map_metadata 0 -vn -c:a libopus [-ac 2]
 //! -b:a KBPS -f ogg`), from Pieria's own encoder (`docs/decisions/opus-conversion.md`).
 
@@ -33,6 +34,8 @@ pub(crate) struct Options {
     /// 1 or 2, or the source's (two where it has more).
     pub(crate) channels: Option<u8>,
     pub(crate) tags: Vec<(String, String)>,
+    /// Whether to copy the source's tags first (`--copy-tags`).
+    pub(crate) copy_tags: bool,
     pub(crate) threads: Threads,
 }
 
@@ -51,6 +54,7 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
         bit_rate: None,
         channels: None,
         tags: Vec::new(),
+        copy_tags: false,
         threads: Threads::ONE,
     };
     let mut to = None;
@@ -70,6 +74,7 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
                 let (key, value) = value()?.split_once('=')?;
                 o.tags.push((key.to_owned(), value.to_owned()));
             }
+            Some("--copy-tags") => o.copy_tags = true,
             Some("--threads") => {
                 given = Some(Threads::new(
                     value()?.parse().ok().filter(|&n: &usize| n > 0)?,
@@ -93,8 +98,17 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
 
 /// Runs the command on its arguments.
 pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
-    let o = options(args).ok_or(Failure::new(2, USAGE.trim_end()))?;
+    let mut o = options(args).ok_or(Failure::new(2, USAGE.trim_end()))?;
     let source = open(&o.input)?;
+    if o.copy_tags {
+        // The source's tags, then those given, each name once with its last value, as the other
+        // conversions take them (`docs/decisions/tag-copying.md`).
+        let given = crate::convert::tags::Given {
+            copy: true,
+            tags: std::mem::take(&mut o.tags),
+        };
+        o.tags = crate::convert::tags::last_wins(&given.with_source(&source, &Limits::default())?);
+    }
     let options = File::options()
         .write(true)
         .create(true)

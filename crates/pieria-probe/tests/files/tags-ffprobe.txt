@@ -74,6 +74,20 @@ comment=A comment
 REPLAYGAIN_TRACK_GAIN=-6.50 dB
 REPLAYGAIN_TRACK_PEAK=0.988000
 encoder=Lavf63.1.102
+tags.flac -> opus
+encoder=Lavc63.1.102 libopus
+title=Tone Title
+artist=Some Artist
+album=An Album
+album_artist=Album Artist
+track=3/12
+disc=1/2
+date=2024-05-01
+genre=Ambient
+composer=A Composer
+comment=A comment
+REPLAYGAIN_TRACK_GAIN=-6.50 dB
+REPLAYGAIN_TRACK_PEAK=0.988000
 tags-taggers.flac
 TITLE=Tone Title
 ARTIST=Some Artist;Second Artist
@@ -145,6 +159,19 @@ comment=A comment
 compilation=1
 REPLAYGAIN_TRACK_GAIN=-6.50 dB
 encoder=Lavf63.1.102
+tags-taggers.flac -> opus
+encoder=Lavc63.1.102 libopus
+TITLE=Tone Title
+ARTIST=Some Artist;Second Artist
+album_artist=Album Artist
+track=3
+TRACKTOTAL=12
+disc=1
+DATE=2024
+GENRE=Ambient
+comment=A comment
+COMPILATION=1
+REPLAYGAIN_TRACK_GAIN=-6.50 dB
 tags.mp3
 title=Tone Title
 artist=Some Artist
@@ -221,6 +248,20 @@ comment=A comment
 REPLAYGAIN_TRACK_GAIN=-6.50 dB
 REPLAYGAIN_TRACK_PEAK=0.988000
 encoder=Lavf63.1.102
+tags.mp3 -> opus
+encoder=Lavc63.1.102 libopus
+title=Tone Title
+artist=Some Artist
+album=An Album
+album_artist=Album Artist
+track=3/12
+disc=1/2
+date=2024-05-01
+genre=Ambient
+composer=A Composer
+comment=A comment
+REPLAYGAIN_TRACK_GAIN=-6.50 dB
+REPLAYGAIN_TRACK_PEAK=0.988000
 tags-v23.mp3
 title=Tone Title
 artist=Some Artist
@@ -294,6 +335,19 @@ genre=Ambient
 comment=A comment
 compilation=1
 encoder=Lavf63.1.102
+tags-v23.mp3 -> opus
+encoder=Lavc63.1.102 libopus
+title=Tone Title
+artist=Some Artist
+album=An Album
+album_artist=Album Artist
+track=3/12
+disc=1/2
+REPLAYGAIN_TRACK_GAIN=-6.50 dB
+date=2024-05-03
+genre=Ambient
+comment=A comment
+compilation=1
 tags.m4a
 language=und
 handler_name=SoundHandler
@@ -375,6 +429,23 @@ comment=A comment
 genre=Ambient
 track=3/12
 encoder=Lavf63.1.102
+tags.m4a -> opus
+encoder=Lavc63.1.102 libopus
+language=und
+handler_name=SoundHandler
+major_brand=M4A 
+minor_version=512
+compatible_brands=M4A isomiso2
+title=Tone Title
+artist=Some Artist
+album_artist=Album Artist
+composer=A Composer
+album=An Album
+date=2024-05-01
+disc=1/2
+comment=A comment
+genre=Ambient
+track=3/12
 tags.opus
 encoder=Lavc63.1.102 libopus
 title=Tone Title
@@ -407,3 +478,17 @@ compatible_brands=M4A isomiso2
 encoder=Lavf63.1.102
 tags.opus -> mp3
 encoder=Lavf63.1.102
+tags.opus -> opus
+encoder=Lavc63.1.102 libopus
+title=Tone Title
+artist=Some Artist
+album=An Album
+album_artist=Album Artist
+track=3/12
+disc=1/2
+date=2024-05-01
+genre=Ambient
+composer=A Composer
+comment=A comment
+REPLAYGAIN_TRACK_GAIN=-6.50 dB
+REPLAYGAIN_TRACK_PEAK=0.988000

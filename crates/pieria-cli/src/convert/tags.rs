@@ -39,6 +39,22 @@ impl Given {
     }
 }
 
+/// `given` tags, each name (letter case aside) once, at its first place with its last value.
+pub(crate) fn last_wins(given: &[(String, String)]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut at: HashMap<String, usize> = HashMap::new();
+    for (name, value) in given {
+        match at.get(&name.to_lowercase()).and_then(|&i| out.get_mut(i)) {
+            Some((_, v)) => v.clone_from(value),
+            None => {
+                at.insert(name.to_lowercase(), out.len());
+                out.push((name.clone(), value.clone()));
+            }
+        }
+    }
+    out
+}
+
 /// The names ffmpeg's FLAC muxer writes as others in Vorbis comments.
 const VORBIS: [(&str, &str); 4] = [
     ("album_artist", "ALBUMARTIST"),

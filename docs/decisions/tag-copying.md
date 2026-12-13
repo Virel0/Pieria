@@ -1,5 +1,5 @@
 Decision: `pieria convert ... --copy-tags` copies the source's tags into the file it writes, as
-Melete's `-map_metadata 0` has ffmpeg copy them, for every target (`flac`, `alac`, `aac`, `mp3`);
+Melete's `-map_metadata 0` has ffmpeg copy them, for every target (`flac`, `alac`, `aac`, `mp3`, `opus`);
 tags given with `--tag` follow them and win for the same name. `pieria_probe::tags::read` reads
 them, named as ffmpeg's demuxers name them (`docs/observations/tag-copying.md`): Vorbis comments
 of FLAC files and of an Ogg file's first stream (Vorbis, Opus or FLAC), the ID3v2 tag at an MP3
@@ -14,11 +14,12 @@ number, and the writers merge names the same way. Each target writes
 them as ffmpeg's muxer does: FLAC every tag as a Vorbis comment (`ALBUMARTIST`, `TRACKNUMBER`,
 `DISCNUMBER` and `DESCRIPTION` for `album_artist`, `track`, `disc` and `comment`, other names in
 capitals, `ENCODER=Pieria` last, no padding), M4A its 16 names (`audio-conversion.md`), MP3 its
-frames and `TXXX` (`mp3-conversion.md`). No picture is written, as Melete's command maps none.
+frames and `TXXX` (`mp3-conversion.md`), Opus each name once with its last value as a comment,
+renamed as for FLAC but in the letter case given (`opus-conversion.md`). No picture is written, as Melete's command maps none.
 
 Three things ffmpeg does aren't copied. An Ogg file's comments are copied, where ffmpeg copies
 none (they are the stream's, which `-map_metadata 0` doesn't take). An MP4 source's file type
-brand, version and compatible brands aren't tags, where ffmpeg writes them into FLAC and MP3
+brand, version and compatible brands aren't tags, where ffmpeg writes them into FLAC, MP3 and Opus
 files as `major_brand` and the like. The source's encoder isn't kept: each writer names Pieria.
 Not read yet: WAV's `INFO` list, WavPack's APEv2 tag, Matroska's tags, ID3v1, MP4 metadata in
 QuickTime's `mdta` keys (what ffmpeg writes with `use_metadata_tags`), lyrics with a description,
@@ -27,8 +28,8 @@ and ID3v1 genres numbered past 79 (kept as written); their sources convert witho
 Why: Melete's conversions keep a track's tags today, and devices show them; reading them from the
 file, as ffmpeg does, keeps a conversion independent of what Melete's database holds. Matching
 ffmpeg's names keeps what a device shows the same. On 6 test sources (ffmpeg's own tags and
-taggers' FLAC and ID3v2.3 conventions) times 4 targets, the tags Pieria wrote, read back, equal
-what ffprobe read of ffmpeg's conversions in all 24, setting aside the three differences above;
+taggers' FLAC and ID3v2.3 conventions) times 5 targets, the tags Pieria wrote, read back, equal
+what ffprobe read of ffmpeg's conversions in all 30, setting aside the three differences above;
 ffprobe read the same tags as `pieria_probe::tags::read` from all 6 sources. Copying an Ogg file's
 comments fixes a loss in Melete's command rather than repeating it; brand fields and an old
 encoder's name describe the old file, not the music.

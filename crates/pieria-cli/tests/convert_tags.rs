@@ -107,6 +107,7 @@ fn copies_tags_as_ffmpeg_does() {
             ("alac", "m4a"),
             ("aac", "m4a"),
             ("mp3", "mp3"),
+            ("opus", "opus"),
         ] {
             let out = dir.join(format!("{source}.{ext}"));
             convert(&probe_file(source), &out, to, &["--copy-tags"]);
@@ -180,4 +181,19 @@ fn flac_keeps_every_sample() {
         convert(&audio(name), &out, "flac", &[]);
         assert_eq!(samples(&out), samples(&audio(name)), "{name}");
     }
+}
+
+#[test]
+fn tags_given_win_in_opus_too() {
+    let dir = scratch("given-opus");
+    let out = dir.join("given.opus");
+    convert(
+        &probe_file("tags.flac"),
+        &out,
+        "opus",
+        &["--copy-tags", "--tag", "title=Another"],
+    );
+    let tags = tags_of(&out);
+    assert_eq!(tags["title"], "Another");
+    assert_eq!(tags["artist"], "Some Artist");
 }
