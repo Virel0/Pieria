@@ -2,10 +2,10 @@
 //! 2024 edition of the specification, which the ITU offers free
 //! (`docs/decisions/h264-cpu-decoder.md`).
 //!
-//! The decoder comes in parts. This one holds what every macroblock is rebuilt with: the bit
-//! reader and its Exp-Golomb codes, the scans and quantisation tables, scaling and the inverse
-//! transforms, and intra prediction. The parts that read macroblocks and pictures with them
-//! come next.
+//! The decoder comes in parts. So far: what every macroblock is rebuilt with (the bit reader and
+//! its Exp-Golomb codes, the scans and quantisation tables, scaling and the inverse transforms,
+//! intra prediction), CAVLC's residual blocks, the macroblock types, and the picture-wide grids
+//! macroblocks leave for their neighbours. The macroblock layer and the decoder come next.
 
 #![forbid(unsafe_code)]
 #![allow(
@@ -14,8 +14,11 @@
 )]
 
 mod bits;
+mod cavlc;
 mod error;
 mod intra;
+mod mbtype;
+mod picture;
 mod tables;
 mod transform;
 
