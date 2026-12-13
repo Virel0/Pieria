@@ -3,8 +3,10 @@
 //! checked against ffmpeg and dav1d reading the files back (`docs/decisions/av1-encoder.md`).
 
 /// The file header for `frames` temporal units of `width` × `height` video, at `rate` units
-/// per second, each unit `scale` long (frame timestamps count units).
-pub fn ivf_header(width: u16, height: u16, rate: u32, scale: u32, frames: u32) -> [u8; 32] {
+/// per second, each unit `scale` long (frame timestamps count units); none for a side over
+/// 65535, which IVF's 16-bit fields can't hold.
+pub fn ivf_header(width: u32, height: u32, rate: u32, scale: u32, frames: u32) -> Option<[u8; 32]> {
+    let (width, height) = (u16::try_from(width).ok()?, u16::try_from(height).ok()?);
     let mut h = [0u8; 32];
     let fields: [(usize, &[u8]); 8] = [
         (0, b"DKIF"),
@@ -24,7 +26,7 @@ pub fn ivf_header(width: u16, height: u16, rate: u32, scale: u32, frames: u32) -
     if let Some(dst) = h.get_mut(24..28) {
         dst.copy_from_slice(&frames.to_le_bytes());
     }
-    h
+    Some(h)
 }
 
 /// The frame header of a temporal unit of `size` bytes at `timestamp`.

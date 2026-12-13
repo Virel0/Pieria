@@ -1,7 +1,7 @@
 use pieria_core::Limits;
 use pieria_headers::av1::{FrameType, Stream as Reader, parse_sequence};
 
-use super::{Stream, fits_one_tile, frame, kind, level, obu, sequence_header};
+use super::{Stream, fits_one_tile, frame, kind, level, max_frame_bytes, obu, sequence_header};
 
 fn unit(stream: &Stream, q: u8, tile: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
@@ -137,4 +137,16 @@ fn the_level_is_the_smallest_whose_picture_limits_hold() {
     assert_eq!(level(3840, 2160), 12);
     assert_eq!(level(4096, 2304), 16);
     assert_eq!(level(15, 100), 31);
+}
+
+#[test]
+fn a_frame_may_take_up_to_1_25_times_its_uncompressed_size_plus_128() {
+    // UnCompressedSize of 64 x 48 in the Main profile is 64 · 48 · 15 / 8 = 5760 bytes; a
+    // ratio of 0.8 allows 7200, and CompressedSize leaves out 128.
+    assert_eq!(max_frame_bytes(64, 48), 7328);
+    assert_eq!(max_frame_bytes(1, 1), 129);
+    assert_eq!(
+        max_frame_bytes(4096, 2304),
+        128 + 4096 * 2304 * 15 / 8 * 5 / 4
+    );
 }

@@ -1,0 +1,107 @@
+//! The forward transforms, which the specification leaves to the encoder: each the
+//! least-squares inverse of the decoder's own inverse transform (`transform`).
+//!
+//! The DCT and ADST of AV1 are orthogonal, so the inverse transform's 1D basis vectors, measured
+//! by running it on single coefficients, are orthogonal too, up to the rounding of their
+//! integer arithmetic; a coefficient is then the residual's dot product with its basis vector
+//! over the vector's squared length. The 2D inverse divides by `2^(rowShift + 4)` (7.13.3), so
+//! the forward transform multiplies by it. Nothing here has to match a decoder bit for bit: the
+//! encoder reconstructs from the coefficients it sends, with the decoder's inverse.
+
+use crate::tables::{TRANSFORM_ROW_SHIFT, tx_type};
+use crate::transform::{Row, inverse_1d};
+
+/// How large the single coefficients are that the bases are measured with: large enough that
+/// the inverse's rounding is lost in it.
+const PROBE: i32 = 1 << 16;
+
+/// The 1D forward bases of every size and kind.
+#[derive(Debug, Clone)]
+pub(crate) struct Forward {
+    /// `[size][kind]` (size 0 to 3 for 4 to 32 points, kind 0 DCT and 1 ADST): `N × N`
+    /// values, row `k` the analysis vector of coefficient `k`.
+    bases: [[Vec<f64>; 2]; 4],
+}
+
+impl Forward {
+    /// Measures the bases.
+    pub(crate) fn new() -> Self {
+        let mut bases: [[Vec<f64>; 2]; 4] = Default::default();
+        for (size, row) in bases.iter_mut().enumerate() {
+            let n = size as u32 + 2;
+            for (adst, basis) in row.iter_mut().enumerate() {
+                // There is no 32-point ADST; its slot stays a DCT and is never asked for.
+                *basis = measure(n, adst == 1 && n <= 4);
+            }
+        }
+        Self { bases }
+    }
+
+    /// The 2D forward transform of `residual` (by rows, `4 << tx` square) for transform type
+    /// `kind`, into `out` the same way, in the units `Dequant` holds.
+    pub(crate) fn transform(&self, residual: &[i32], tx: usize, kind: u8, out: &mut [f64]) {
+        let w = 4usize << tx;
+        let column_adst = matches!(kind, tx_type::ADST_DCT | tx_type::ADST_ADST);
+        let row_adst = matches!(kind, tx_type::DCT_ADST | tx_type::ADST_ADST);
+        let (Some(rows), Some(columns)) = (self.basis(tx, row_adst), self.basis(tx, column_adst))
+        else {
+            return;
+        };
+        let shift = TRANSFORM_ROW_SHIFT.get(tx).copied().unwrap_or(0) + 4;
+        let scale = f64::from(1u32 << shift);
+        // Rows first: tmp[y][j] = Σx rows[j][x] · residual[y][x].
+        let mut tmp = vec![0.0; w * w];
+        for (line, input) in tmp.chunks_mut(w).zip(residual.chunks(w)) {
+            for (t, basis) in line.iter_mut().zip(rows.chunks(w)) {
+                *t = basis
+                    .iter()
+                    .zip(input)
+                    .map(|(b, &r)| b * f64::from(r))
+                    .sum();
+            }
+        }
+        // Then columns: out[i][j] = Σy columns[i][y] · tmp[y][j].
+        for (line, basis) in out.chunks_mut(w).zip(columns.chunks(w)) {
+            for (j, o) in line.iter_mut().enumerate() {
+                let sum: f64 = basis
+                    .iter()
+                    .zip(tmp.iter().skip(j).step_by(w))
+                    .map(|(b, t)| b * t)
+                    .sum();
+                *o = sum * scale;
+            }
+        }
+    }
+
+    fn basis(&self, tx: usize, adst: bool) -> Option<&[f64]> {
+        self.bases
+            .get(tx)?
+            .get(usize::from(adst))
+            .map(Vec::as_slice)
+    }
+}
+
+/// The analysis vectors of the `1 << n`-point inverse DCT or ADST, by rows.
+fn measure(n: u32, adst: bool) -> Vec<f64> {
+    let size = 1usize << n;
+    let mut synthesis = vec![0.0; size * size];
+    for (k, vector) in synthesis.chunks_mut(size).enumerate() {
+        let mut t: Row = [0; 32];
+        if let Some(x) = t.get_mut(k) {
+            *x = PROBE;
+        }
+        // At 40 bits nothing a single coefficient makes is out of range.
+        inverse_1d(&mut t, n, adst, 40, &mut true);
+        for (v, &s) in vector.iter_mut().zip(&t) {
+            *v = f64::from(s) / f64::from(PROBE);
+        }
+    }
+    for vector in synthesis.chunks_mut(size) {
+        let length: f64 = vector.iter().map(|v| v * v).sum();
+        vector.iter_mut().for_each(|v| *v /= length);
+    }
+    synthesis
+}
+
+#[cfg(test)]
+mod tests;

@@ -121,6 +121,16 @@ pub(crate) fn level(width: u32, height: u32) -> u32 {
         .map_or(LEVEL_UNCONSTRAINED, |&(idx, ..)| idx)
 }
 
+/// The most bytes a frame's OBU of `width` × `height` may take: Annex A requires every level
+/// but 31 to keep `CompressedRatio` at 0.8 or more at any frame rate, where `CompressedSize` is
+/// the frame's OBU bytes less 128 and `UnCompressedSize` is `(width × height × 15) >> 3` in the
+/// Main profile. The encoder holds frames claiming level 31 to the same bound, which keeps its
+/// buffers to it.
+pub(crate) fn max_frame_bytes(width: u32, height: u32) -> u64 {
+    let uncompressed = (u64::from(width) * u64::from(height) * 15) >> 3;
+    128 + uncompressed * 5 / 4
+}
+
 /// Bits needed for `value`, at least 1.
 fn bits_for(value: u32) -> u32 {
     (32 - value.leading_zeros()).max(1)

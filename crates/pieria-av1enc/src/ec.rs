@@ -21,10 +21,14 @@ const PROB_SHIFT: u32 = 6;
 /// `EC_MIN_PROB` (3).
 const MIN_PROB: u32 = 4;
 
-/// Arithmetic-codes symbols into the bytes of one tile.
+/// Arithmetic-codes symbols into the bytes of one tile, at most a budget of them.
 #[derive(Debug, Clone)]
 pub(crate) struct SymbolWriter {
     out: Vec<u8>,
+    /// The most bytes the tile may take, and its buffer hold.
+    budget: usize,
+    /// Whether the tile ran past `budget`, which makes it unusable.
+    over: bool,
     /// The low end of the interval, less the bytes already out shifted up by `pending`.
     low: u64,
     /// Bits of `low` not yet given out as bytes.
@@ -37,10 +41,13 @@ pub(crate) struct SymbolWriter {
 
 impl SymbolWriter {
     /// A writer for a new tile, as `init_symbol` starts its decoder; `adapt` updates each CDF
-    /// after coding with it.
-    pub(crate) fn new(adapt: bool) -> Self {
+    /// after coding with it. The tile may take at most `budget` bytes: its buffer never grows
+    /// past that, and a tile that would is refused by [`SymbolWriter::finish`].
+    pub(crate) fn new(adapt: bool, budget: usize) -> Self {
         Self {
             out: Vec::new(),
+            budget,
+            over: false,
             low: 0,
             pending: 15,
             range: 1 << 15,
@@ -105,7 +112,21 @@ impl SymbolWriter {
         if value > 0xff {
             self.carry();
         }
-        self.out.push(value as u8);
+        self.push(value as u8);
+    }
+
+    /// Appends `byte`, growing the buffer by doubling but never past the budget; past it, the
+    /// tile is marked as over and the byte dropped.
+    fn push(&mut self, byte: u8) {
+        let len = self.out.len();
+        if len >= self.budget {
+            self.over = true;
+            return;
+        }
+        if len == self.out.capacity() {
+            self.out.reserve_exact(len.max(64).min(self.budget - len));
+        }
+        self.out.push(byte);
     }
 
     /// Adds one to the bytes given out so far, as a number.
@@ -119,8 +140,9 @@ impl SymbolWriter {
         }
     }
 
-    /// Ends the tile (8.2.4) and gives its bytes.
-    pub(crate) fn finish(mut self) -> Vec<u8> {
+    /// Ends the tile (8.2.4) and gives its bytes, or none if they would be more than the
+    /// budget.
+    pub(crate) fn finish(mut self) -> Option<Vec<u8>> {
         // The value in [low, low + range) whose bit 14 is the trailing one, with zeros below.
         let value = ((self.low + 0x3fff) & !0x7fff) | 0x4000;
         let bits = self.pending - 14;
@@ -132,9 +154,15 @@ impl SymbolWriter {
             value &= (1 << total) - 1;
         }
         for k in (0..total / 8).rev() {
-            self.out.push((value >> (8 * k)) as u8);
+            self.push((value >> (8 * k)) as u8);
         }
-        self.out
+        (!self.over).then_some(self.out)
+    }
+
+    /// The bytes the buffer holds room for.
+    #[cfg(test)]
+    pub(crate) fn capacity(&self) -> usize {
+        self.out.capacity()
     }
 }
 
