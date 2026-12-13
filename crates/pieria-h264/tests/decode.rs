@@ -145,12 +145,24 @@ fn refuses_what_it_does_not_decode() {
             "pieria-gpu/tests/files/mbaff-176x144.h264",
             "H.264 MBAFF frames",
         ),
-        (
-            "pieria-h264/tests/files/cabac-idc2.h264",
-            "H.264 CABAC with cabac_init_idc 2, or 1 with the 8x8 transform",
-        ),
     ];
     for (path, what) in cases {
         assert_eq!(refusal(&crates().join(path)), what, "{path}");
+    }
+}
+
+#[test]
+fn refuses_contexts_not_yet_checked() {
+    // cabac_init_idc 2, with and without 8x8 transforms, and 1 with them: refused until their
+    // context values are checked against the specification's text. ffmpeg's frames are ready
+    // beside each, so these become matching tests then.
+    for name in ["cabac-idc2", "cabac-idc2-4x4", "cabac-idc1-8x8"] {
+        let path = crates().join(format!("pieria-h264/tests/files/{name}.h264"));
+        assert_eq!(
+            refusal(&path),
+            "H.264 CABAC with cabac_init_idc 2, or 1 with the 8x8 transform",
+            "{name}"
+        );
+        assert!(!expected(&path).is_empty(), "{name}");
     }
 }
