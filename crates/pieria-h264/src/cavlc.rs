@@ -34,6 +34,8 @@ fn coeff_token(bits: &mut Bits<'_>, nc: i32) -> Result<(u8, u8), Corrupt> {
         0 | 1 => 0,
         2 | 3 => 1,
         4..=7 => 2,
+        // −1 is 4:2:0 chroma DC's alone; other negative values are no nC 9.2.1 gives.
+        ..-1 => return Err(Corrupt),
         _ => {
             // A 6-bit fixed-length code: TotalCoeff − 1 and TrailingOnes, with 3 for none.
             let v = bits.read(6);

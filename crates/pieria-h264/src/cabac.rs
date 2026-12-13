@@ -155,6 +155,7 @@ impl<'a> Cabac<'a> {
     /// Decodes a bin with context `ctx` (9.3.3.2.1).
     #[inline]
     pub(crate) fn decision(&mut self, ctx: usize) -> u8 {
+        debug_assert!(ctx < CONTEXTS, "a context past the frame contexts: {ctx}");
         let Some(state) = self.ctx.get_mut(ctx) else {
             return 0;
         };

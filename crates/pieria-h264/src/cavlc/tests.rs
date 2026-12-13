@@ -61,3 +61,11 @@ fn escapes_large_levels() {
     assert_eq!(residual_block(&mut b, 0, 16, &mut coeffs), Ok(1));
     assert_eq!(coeffs[0], 1000);
 }
+
+#[test]
+fn refuses_negative_nc_other_than_chroma_dc() {
+    let data = bytes("1");
+    let mut b = crate::bits::Bits::new(&data, 0);
+    let mut coeffs = [0; 16];
+    assert!(residual_block(&mut b, -2, 16, &mut coeffs).is_err());
+}

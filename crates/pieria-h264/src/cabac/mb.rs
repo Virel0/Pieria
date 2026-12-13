@@ -99,10 +99,9 @@ impl Cabac<'_> {
         }
     }
 
-    /// A B slice's `mb_type` (tables 9-37 and 9-39, ctxIdxOffset 27). The third bin's context
-    /// was settled against ffmpeg's decoder as a black box: ctxIdx 32 after a second bin of 0
-    /// and 31 after a 1, the later bins 32; the other way round, x264's B slices desynchronise
-    /// at their first macroblock.
+    /// A B slice's `mb_type` (tables 9-37 and 9-39, ctxIdxOffset 27). The third bin's
+    /// `ctxIdxInc` comes from the second bin's value (table 9-41): 4 after a 1, 5 after a 0, so
+    /// ctxIdx 31 or 32; the bins after it take 32.
     fn mb_type_b(&mut self, pic: &Current, at: Here) -> u32 {
         let inc = self.inc_ab(pic, at, |p, n| {
             !matches!(p.mb(n).kind, Kind::BSkip | Kind::BDirect)
