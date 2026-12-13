@@ -18,15 +18,18 @@ last packet with the pre-skip, the last page marked as the stream's end at the p
 samples given, so a decoder trims the padding off and gives back exactly the input. One logical
 stream, of a fixed serial number. The vendor string is `Pieria`; the comments are
 `encoder=Pieria`, then the tags given with `--tag`, by the names ffmpeg's metadata uses, as its Ogg
-muxer writes them: in the order given, each name once at its first place with its last value,
-`album_artist`, `track`, `disc` and `comment` renamed `ALBUMARTIST`, `TRACKNUMBER`, `DISCNUMBER`
-and `DESCRIPTION`, the others as given. A name a comment can't hold (outside ASCII from space to
-`}`, or with `=`) is left out, as is an `encoder` given.
+muxer writes them: in the order given, `album_artist`, `track`, `disc` and `comment` renamed
+`ALBUMARTIST`, `TRACKNUMBER`, `DISCNUMBER` and `DESCRIPTION`, the others as given. A name given
+with several values gets a comment for each, as Vorbis comments allow (`artist=A` and `artist=B`
+both), and the same name and value given again is written once; renaming never merges two names,
+so `comment` and `description` both keep their values. A name a comment can't hold (outside
+ASCII from space to `}`, or with `=`) is left out, as is an `encoder` given.
 
 Why: Melete offers Opus at 160 kbit/s among its music conversions, and keeps the tags it reads
 from a library in its own database, so it passes them as it does for the other formats. ffmpeg's
 libopus files are what Melete's players get now; matching their paging and naming keeps what
-they show the same. The `OpusHead`'s rate is the source's, as RFC 7845 (5.1) defines that field,
+they show the same. ffmpeg keeps one value per name, the last; Pieria keeps every value given,
+since a track can have several artists and Vorbis comments carry each one. The `OpusHead`'s rate is the source's, as RFC 7845 (5.1) defines that field,
 where ffmpeg writes the 48 kHz it gave the encoder; decoders play Opus at 48 kHz either way. A
 pre-skip of 120 is the CELT encoder's whole delay, against libopus's 312, so less is decoded only
 to be dropped. A fixed serial number makes the same input give the same bytes, which a random one
