@@ -129,6 +129,7 @@ impl Av1Decoder {
                         size: s.layout.size(),
                         data: &self.picture,
                         order,
+                        tag: None,
                     };
                     sink(&frame).map_err(|e| DecodeError::Write(e.kind()))?;
                 }

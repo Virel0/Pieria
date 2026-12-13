@@ -197,3 +197,51 @@ fn converts_planar_pictures_to_nv12() {
     nv12_from_yuv420p(&planar, 4, 2, &mut nv12);
     assert_eq!(nv12, [1, 2, 3, 4, 5, 6, 7, 8, 10, 20, 11, 21]);
 }
+
+#[test]
+fn pictures_pushed_as_idr_start_segments_wherever_they_fall() {
+    let mut encoder =
+        Encoder::new(Fake::new(4, 0), settings(u32::MAX, 0), &Limits::default()).unwrap();
+    let mut out = Vec::new();
+    for n in 0..7u8 {
+        if [0, 2, 5].contains(&n) {
+            encoder.push_idr(&[n; 12], &mut out).unwrap();
+        } else {
+            encoder.push(&[n; 12], &mut out).unwrap();
+        }
+    }
+    encoder.finish(&mut out).unwrap();
+    let idr: Vec<bool> = out.iter().map(|p| p.idr).collect();
+    assert_eq!(idr, [true, false, true, false, false, true, false]);
+    for packet in &out {
+        assert_eq!(packet.bytes.starts_with(SPS_PPS), packet.idr);
+        let picture = packet.bytes.strip_prefix(SPS_PPS).unwrap_or(&packet.bytes);
+        assert_eq!(picture[4], if packet.idr { 0x65 } else { 0x41 });
+        assert_eq!(u64::from(picture[5]), packet.index);
+    }
+}
+
+#[test]
+fn flushing_takes_every_picture_and_the_stream_goes_on() {
+    let mut encoder =
+        Encoder::new(Fake::new(4, 0), settings(u32::MAX, 0), &Limits::default()).unwrap();
+    let mut out = Vec::new();
+    for n in 0..3u8 {
+        encoder.push(&[n; 12], &mut out).unwrap();
+    }
+    encoder.flush(&mut out).unwrap();
+    assert_eq!(out.iter().map(|p| p.index).collect::<Vec<_>>(), [0, 1, 2]);
+    encoder.push_idr(&[3; 12], &mut out).unwrap();
+    encoder.finish(&mut out).unwrap();
+    assert_eq!(out.len(), 4);
+    assert!(out[3].idr);
+}
+
+#[test]
+fn flushing_is_refused_with_lookahead() {
+    let mut encoder = Encoder::new(Fake::new(6, 2), settings(30, 2), &Limits::default()).unwrap();
+    let mut out = Vec::new();
+    encoder.push(&[0; 12], &mut out).unwrap();
+    assert!(matches!(encoder.flush(&mut out), Err(Error::Settings(_))));
+    assert!(out.is_empty());
+}

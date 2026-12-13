@@ -54,8 +54,9 @@ pub struct Encoder<H> {
     settings: Settings,
     frame_bytes: usize,
     max_picture: usize,
-    /// Pictures submitted and not yet taken, oldest first.
-    pending: VecDeque<u64>,
+    /// Pictures submitted and not yet taken, oldest first, each with whether it's an IDR
+    /// picture.
+    pending: VecDeque<(u64, bool)>,
     submitted: u64,
     ended: bool,
     /// Whether a call failed: pictures may be lost, so the stream can't go on.
@@ -93,10 +94,38 @@ impl<H: Hardware> Encoder<H> {
         if self.ended {
             return Err(Error::Settings("a picture after the end of the stream"));
         }
-        self.guard(|encoder| encoder.push_picture(picture, out))
+        self.guard(|encoder| encoder.push_picture(picture, false, out))
     }
 
-    fn push_picture(&mut self, picture: &[u8], out: &mut Vec<Packet>) -> Result<(), Error> {
+    /// As [`Encoder::push`], but the picture starts a segment whatever [`Settings::gop`] says:
+    /// it's an IDR picture after the parameter sets, and nothing after it refers to a picture
+    /// before it. For segments whose lengths vary, as HLS segments cut at given times do.
+    pub fn push_idr(&mut self, picture: &[u8], out: &mut Vec<Packet>) -> Result<(), Error> {
+        if picture.len() != self.frame_bytes {
+            return Err(Error::Settings("a picture of the wrong size"));
+        }
+        if self.ended {
+            return Err(Error::Settings("a picture after the end of the stream"));
+        }
+        self.guard(|encoder| encoder.push_picture(picture, true, out))
+    }
+
+    /// Appends to `out` every picture submitted so far, without ending the stream: for a caller
+    /// that writes a segment once its last picture is in. Only without lookahead, as pictures
+    /// still in the lookahead can't be taken.
+    pub fn flush(&mut self, out: &mut Vec<Packet>) -> Result<(), Error> {
+        if self.settings.lookahead > 0 {
+            return Err(Error::Settings("flushing an encoder that looks ahead"));
+        }
+        self.guard(|encoder| encoder.drain(0, out))
+    }
+
+    fn push_picture(
+        &mut self,
+        picture: &[u8],
+        force_idr: bool,
+        out: &mut Vec<Packet>,
+    ) -> Result<(), Error> {
         let slots = self.settings.slots();
         if self.pending.len() >= slots {
             return Err(Error::Driver("it held more pictures than its lookahead"));
@@ -104,9 +133,9 @@ impl<H: Hardware> Encoder<H> {
         let index = self.submitted;
         let slot = slot_of(index, slots);
         self.hardware.upload(slot, picture)?;
-        self.pending.push_back(index);
+        let idr = force_idr || self.settings.starts_segment(index);
+        self.pending.push_back((index, idr));
         self.submitted += 1;
-        let idr = self.settings.starts_segment(index);
         match self.hardware.submit(Some((slot, idr)))? {
             // Pictures past the lookahead's are ready, but up to all slots but one stay in flight
             // so the GPU works while the next picture is uploaded.
@@ -143,10 +172,9 @@ impl<H: Hardware> Encoder<H> {
     fn drain(&mut self, keep: usize, out: &mut Vec<Packet>) -> Result<(), Error> {
         let slots = self.settings.slots();
         while self.pending.len() > keep {
-            let Some(&index) = self.pending.front() else {
+            let Some(&(index, idr)) = self.pending.front() else {
                 break;
             };
-            let idr = self.settings.starts_segment(index);
             let mut bytes = Vec::new();
             if idr {
                 bytes.extend_from_slice(self.hardware.parameter_sets());

@@ -29,6 +29,8 @@ pub(crate) trait FrontEnd {
     fn finish(&mut self, steps: &mut Vec<Step<Self::Job>>);
     /// What the stream held besides its pictures.
     fn stats(&self) -> Stats;
+    /// Tags the units that follow, as the pictures they bring report it.
+    fn set_tag(&mut self, tag: Option<u64>);
 }
 
 /// A picture to decode as a session takes it, whatever its codec.
@@ -124,6 +126,11 @@ impl<'v, F: FrontEnd> Decoder<'v, F> {
         self.setup
     }
 
+    /// Tags the units that follow: the pictures they bring report it ([`Frame::tag`]).
+    pub(crate) fn set_tag(&mut self, tag: Option<u64>) {
+        self.stream.set_tag(tag);
+    }
+
     /// Takes the stream's next unit and does what it allows, handing decoded pictures to `sink`.
     pub(crate) fn push(&mut self, unit: &[u8], sink: &mut Sink<'_>) -> Result<(), DecodeError> {
         self.guarded(|d| {
@@ -174,9 +181,9 @@ impl<'v, F: FrontEnd> Decoder<'v, F> {
                         s.conceal(from, to)?;
                     }
                 }
-                Step::Output { slot, order, .. } => {
+                Step::Output { slot, order, tag } => {
                     if let Some(s) = self.session.as_mut() {
-                        s.output(slot, order, sink)?;
+                        s.output(slot, (order, tag), sink)?;
                     }
                 }
             }
@@ -250,7 +257,12 @@ impl Opened {
     }
 
     /// Reads out the picture in `slot` and hands it on, unless the slot holds nothing decoded.
-    fn output(&mut self, slot: u8, order: i32, sink: &mut Sink<'_>) -> Result<(), DecodeError> {
+    fn output(
+        &mut self,
+        slot: u8,
+        (order, tag): (i32, Option<u64>),
+        sink: &mut Sink<'_>,
+    ) -> Result<(), DecodeError> {
         if self.holds.get(usize::from(slot)) != Some(&true) {
             return Ok(());
         }
@@ -271,6 +283,7 @@ impl Opened {
             size: [width, height],
             data: &self.frame,
             order,
+            tag,
         };
         sink(&frame).map_err(|e| DecodeError::Write(e.kind()))
     }
