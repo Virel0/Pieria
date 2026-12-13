@@ -4,7 +4,7 @@ Decision: Pieria reaches AMD and Intel GPUs through VA-API with bindings of its 
 MIT-licensed with Intel's notice kept in the Rust file. Only what Pieria uses is declared, and the
 structures' sizes and field offsets are checked at build time against the values the headers give
 on x86-64 Linux. No bindings crate and no bindgen: Pieria loads `libva.so.2` and `libva-drm.so.2`
-itself at run time with `libloading` 0.8 (already in the build through `ash`). Nothing else is
+itself at run time with `libloading` 0.9 (`ash` brings 0.8 for Vulkan). Nothing else is
 read to write this code: not the drivers' sources (Mesa, Intel's media driver) and not other
 projects' VA-API code; libva's headers and documentation, the codec specifications, and drivers'
 answers observed as a black box.

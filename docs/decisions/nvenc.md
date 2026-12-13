@@ -5,7 +5,7 @@ of nv-codec-headers at tag n12.1.14.1 (NVENC API 12.1), MIT-licensed with NVIDIA
 the Rust file; only what Pieria uses is translated, and the structures' sizes and field offsets are
 checked at build time. Nothing else from that repository is read or used: its loader and CUDA
 headers are FFmpeg contributors' code. Pieria loads `libcuda.so.1` and `libnvidia-encode.so.1`
-itself at run time with `libloading` 0.8 (already in the build through `ash`), refuses drivers whose
+itself at run time with `libloading` 0.9 (`ash` brings 0.8 for Vulkan), refuses drivers whose
 NVENC is older than 12.1, and declares the ten CUDA driver calls it makes (initialise, find the
 first device, create, destroy, push and pop a context, allocate, free and copy pitched memory) from NVIDIA's
 public CUDA Driver API reference. Every call into either library is in one module, each `unsafe`
