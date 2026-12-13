@@ -56,9 +56,30 @@ pub struct FixedDecoder {
     history: Box<History<i32>>,
     decimated: Vec<i32>,
     samples: Vec<i32>,
+    /// The last frame's speaker bits and channels.
+    speakers: u32,
+    channels: usize,
     /// The `AMODE` and LFE flag of the frame before.
     layout: Option<(u8, bool)>,
+    /// Since a frame after the first wasn't decoded, how far the state has been rebuilt.
+    rebuilding: Option<Rebuilding>,
 }
+
+/// How much of the decoder's state is known right again since a frame was missed: the filter
+/// banks hold 16 slots and carry from the one before, the LFE interpolation holds 8 decimated
+/// samples, and ADPCM prediction carries from frame to frame until a frame starts afresh.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Rebuilding {
+    /// Whether ADPCM's history is right again.
+    prediction: bool,
+    /// Slots and decimated LFE samples decoded right since.
+    slots: usize,
+    lfe: usize,
+}
+
+/// The slots the filter banks remember, and the decimated LFE samples the interpolation does.
+const BANK_SLOTS: usize = 16;
+const LFE_MEMORY: usize = 8;
 
 impl Default for FixedDecoder {
     fn default() -> Self {
@@ -69,7 +90,10 @@ impl Default for FixedDecoder {
             history: Box::new([[[0; 4]; BANDS]; CHANNELS]),
             decimated: Vec::with_capacity(LFE_SAMPLES),
             samples: Vec::new(),
+            speakers: 0,
+            channels: 0,
             layout: None,
+            rebuilding: None,
         }
     }
 }
@@ -80,8 +104,38 @@ fn unsupported(what: &'static str) -> Error {
 }
 
 impl FixedDecoder {
-    /// Decodes the core frame `data` starts with, which must be whole.
+    /// Decodes the core frame `data` starts with, which must be whole. Once a frame after the
+    /// first fails, the filter banks, LFE interpolation and ADPCM prediction no longer follow
+    /// the stream, so the frames after it are decoded to rebuild them but refused
+    /// ([`Error::Unsupported`]) until every sample they give is right again.
     pub fn decode(&mut self, data: &[u8]) -> Result<FixedFrame<'_>, Error> {
+        let before = self.rebuilding;
+        match self.frame(data) {
+            Ok(fresh) => {
+                if before.is_some() && !fresh {
+                    return Err(unsupported(
+                        "a DTS core frame decoded while the decoder's state is rebuilt after \
+                         a frame it missed",
+                    ));
+                }
+                Ok(FixedFrame {
+                    samples: &self.samples,
+                    len: self.samples.len() / self.channels.max(1),
+                    speakers: self.speakers,
+                })
+            }
+            Err(e) => {
+                if self.layout.is_some() {
+                    self.rebuilding = Some(Rebuilding::default());
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// Decodes a frame into the decoder's buffers; gives whether all its samples are right,
+    /// which they are but while the state is rebuilt.
+    fn frame(&mut self, data: &[u8]) -> Result<bool, Error> {
         let core = parse_core(data)?;
         let bytes = data.get(..core.size).ok_or(Error::Truncated {
             at: data.len() as u64,
@@ -97,7 +151,7 @@ impl FixedDecoder {
             slot.fill(0);
         }
         self.decimated.clear();
-        let mut at = 0;
+        let (mut at, mut reads_history) = (0, false);
         for _ in 0..h.subframes {
             let d = subframe::decode(
                 &mut r,
@@ -108,6 +162,7 @@ impl FixedDecoder {
                 &mut self.decimated,
             )?;
             at += d.slots;
+            reads_history |= d.history;
         }
         if at != h.blocks {
             return Err(r.invalid("DTS subframes with fewer samples than the frame"));
@@ -124,13 +179,29 @@ impl FixedDecoder {
             self.synthesis = Default::default();
             self.lfe = LfeInterpolator::default();
             self.layout = Some(layout);
+            self.rebuilding = None;
         }
-        let speakers = self.synthesize(&h, core.amode);
-        Ok(FixedFrame {
-            samples: &self.samples,
-            len: h.blocks * BANDS,
-            speakers,
-        })
+        self.speakers = self.synthesize(&h, core.amode);
+        self.channels = self.speakers.count_ones() as usize;
+        Ok(self.rebuilt(&h, reads_history))
+    }
+
+    /// Counts a frame towards rebuilding the state; gives whether every sample it gave is
+    /// right: its subband samples, and the slots and LFE samples before them its output takes.
+    fn rebuilt(&mut self, h: &Header, reads_history: bool) -> bool {
+        let Some(mut state) = self.rebuilding else {
+            return true;
+        };
+        let before = state;
+        state.prediction |= !h.history || !reads_history;
+        if state.prediction {
+            state.slots += h.blocks;
+            state.lfe += self.decimated.len();
+        }
+        let lfe = h.lff == 0 || before.lfe >= LFE_MEMORY;
+        let fresh = state.prediction && before.slots >= BANK_SLOTS && lfe;
+        self.rebuilding = (!fresh).then_some(state);
+        fresh
     }
 
     /// Runs each channel's subband samples through its filter bank, and the LFE channel's

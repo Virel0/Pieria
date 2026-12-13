@@ -48,6 +48,8 @@ pub(crate) struct Decoded {
     pub(crate) slots: usize,
     /// Its dynamic range coefficient's index (D.4), if the frame carries them.
     pub(crate) range: Option<u8>,
+    /// Whether ADPCM prediction took samples from the frame before.
+    pub(crate) history: bool,
 }
 
 /// Decodes the subframe `r` is at into `out` from slot `at`, and its LFE samples onto `lfe`;
@@ -84,7 +86,17 @@ pub(crate) fn decode<S: Sample>(
         }
     }
     joint(h, &side, at..at + slots, out);
-    Ok(Decoded { slots, range })
+    // Only a frame's first slots are predicted from the frame before.
+    let history = at < 4
+        && (0..h.channels).any(|ch| {
+            let predicted = side.pvq.get(ch).into_iter().flatten().take(coded(h, ch));
+            predicted.into_iter().any(Option::is_some)
+        });
+    Ok(Decoded {
+        slots,
+        range,
+        history,
+    })
 }
 
 /// Reads a subframe's side information up to the dynamic range coefficient.

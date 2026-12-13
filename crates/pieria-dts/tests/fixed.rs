@@ -94,3 +94,53 @@ fn lossless_channels_over_the_core_take_the_fixed_point_core() {
         }
     }
 }
+
+/// Each frame of a core stream, as the fixed-point decoder gives it, or its error.
+fn frames(data: &[u8], skip: Option<usize>) -> Vec<Result<Vec<i32>, pieria_core::Error>> {
+    let mut decoder = FixedDecoder::default();
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at + 4 <= data.len() {
+        let size = pieria_headers::dts::parse_core(&data[at..]).unwrap().size;
+        let frame = if skip == Some(out.len()) {
+            // A damaged frame: cut short.
+            decoder
+                .decode(&data[at..at + 16])
+                .map(|f| f.samples.to_vec())
+        } else {
+            decoder.decode(&data[at..]).map(|f| f.samples.to_vec())
+        };
+        out.push(frame);
+        at += size;
+    }
+    out
+}
+
+#[test]
+fn after_a_missed_frame_the_core_is_refused_until_its_state_is_rebuilt() {
+    // (stream, whether its state is rebuilt within the frames after the third): ADPCM carried
+    // from frame to frame keeps the missed frame's mark on every one after it in adpcm.dts.
+    for (name, rebuilt) in [
+        ("5.1-768.dts", true),
+        ("stereo-48k.dts", true),
+        ("adpcm.dts", false),
+    ] {
+        let data = bytes(name);
+        let whole = frames(&data, None);
+        assert!(whole.iter().all(Result::is_ok), "{name}");
+        let skipped = frames(&data, Some(2));
+        assert_eq!(skipped[..2], whole[..2], "{name}");
+        // The frame after the missed one is refused, as its filter banks are a frame behind.
+        assert!(
+            matches!(skipped[3], Err(pieria_core::Error::Unsupported { .. })),
+            "{name}"
+        );
+        for (f, (got, want)) in skipped.iter().zip(&whole).enumerate().skip(3) {
+            match got {
+                Ok(samples) => assert_eq!(samples, want.as_ref().unwrap(), "{name} frame {f}"),
+                Err(e) => assert!(matches!(e, pieria_core::Error::Unsupported { .. }), "{e:?}"),
+            }
+        }
+        assert_eq!(skipped.last().unwrap().is_ok(), rebuilt, "{name}");
+    }
+}
