@@ -28,6 +28,28 @@ streams were DTS-HD Master Audio test tracks posted for testing, which aren't in
 | A target over the core with an LSB part | The core joins the MSB part: rounded, half up, to the MSB part's scale. Adding it after the LSB part was one off in about half the samples of the three frames of a 40-second DTS:X track whose targets had an LSB part |
 | A negative scale code | ffmpeg's decoder drops the sign. C.9 gives it a sign, which `pieria-dts` keeps; no stream observed has one |
 
+## Where the clause's own text disagrees with ffmpeg's decoder
+
+`pieria-dts` reads these as ffmpeg's decoder does, since the readings below are what lets real
+streams' frames and samples come out right:
+
+- **The resolution shift (8.3.2, `nBitWidth`).** The field's description says decoded samples
+  "shall be shifted to the right" by `nBitWidth − nBitResolution`. ffmpeg shifts them left, as
+  8.6.1's last sentence has it ("shifted left by NumEmptyLSBs"): 20-bit samples in a 24-bit
+  stream come out with four empty low bits, and shifting right gave every sample wrong.
+- **A primary set's downmix matrix (8.3.2, `DownmixCoeffs`).** The description gives the matrix
+  `nChSetLLChannel + 1` rows, "the extra row" holding scales, and for a primary set takes the
+  rows from the primary group's channels. ffmpeg reads a primary set's matrix with one row per
+  channel and no row of scales; with the extra row the rest of the sub-header read wrong and
+  ffmpeg refused the stream ("Invalid XLL channel mask").
+- **The navigation index (8.4.2's pseudo-code).** The listing reads a `SegmentSize[Band][Seg]`
+  field of `nBits4SSize` bits before each segment's channel set sizes. There is no such field:
+  in the real streams observed, the sizes add up to the frame's only without it. In the first
+  frame of a 7.1 test track, the segments' sizes without it leave the 2 bytes that pad the
+  frame to four; read with it, they claim 95 bytes where 6 remain.
+- **Adaptive prediction (8.5.4)**, as in the table above: the formula adds the prediction, the
+  code and ffmpeg take it away.
+
 ## What ffmpeg's decoder refuses or does otherwise
 
 - A channel set past the primary ones outside the hierarchy (`bHierChSet` clear), with or
