@@ -10,7 +10,7 @@ use pieria_core::Error;
 
 use crate::boxes::Writer;
 use crate::entry::{SampleEntry, VideoCodec};
-use crate::init::{TrackSetup, check, movie_header, trak_in};
+use crate::init::{EditPlan, TrackSetup, check, movie_header, trak_in};
 
 /// The movie's time scale, as ffmpeg's `mp4` muxer writes it.
 pub const MOVIE_TIMESCALE: u32 = 1000;
@@ -30,9 +30,16 @@ pub struct WholeTrack<'a> {
     pub sync: &'a [bool],
     /// Where each chunk starts in the file and how many samples it holds, in order.
     pub chunks: &'a [(u64, u32)],
-    /// Ticks of the media the edit list skips at its start: an encoder's priming, or the first
-    /// composition offset of video with reordered frames.
-    pub skip: u64,
+    /// Where in the media the edit list starts showing it, in the track's ticks: an encoder's
+    /// priming, or the first composition offset of video with reordered frames.
+    pub media_start: u64,
+    /// Ticks of the media not shown at its end beyond those before `media_start`: what an
+    /// encoder's priming adds to its length (for AAC, the priming again), 0 for video, whose
+    /// composition offset moves the frames without cutting any.
+    pub trim: u64,
+    /// How long the movie shows nothing of the track before it starts, in the track's ticks,
+    /// written as an empty edit: sound that starts after the picture.
+    pub delay: u64,
     /// A roll group every sample belongs to, as for AAC (`movie::Samples::roll`).
     pub roll: Option<i16>,
 }
@@ -40,6 +47,20 @@ pub struct WholeTrack<'a> {
 impl WholeTrack<'_> {
     fn duration(&self) -> u64 {
         self.durations.iter().map(|&d| u64::from(d)).sum()
+    }
+
+    /// Its edits in the movie's ticks and the media's.
+    fn edit(&self) -> EditPlan {
+        let in_movie = |ticks: u64| {
+            let n = u128::from(ticks) * u128::from(MOVIE_TIMESCALE)
+                / u128::from(self.setup.timescale.max(1));
+            u64::try_from(n).unwrap_or(u64::MAX)
+        };
+        EditPlan {
+            empty: in_movie(self.delay),
+            media_time: self.media_start,
+            shown: self.duration().saturating_sub(self.trim),
+        }
     }
 }
 
@@ -91,9 +112,10 @@ pub fn whole_movie(tracks: &[WholeTrack<'_>]) -> Result<Vec<u8>, Error> {
     let longest = tracks
         .iter()
         .map(|t| {
-            let shown = t.duration().saturating_sub(t.skip);
-            let ticks = u128::from(shown) * u128::from(MOVIE_TIMESCALE);
-            u64::try_from(ticks / u128::from(t.setup.timescale.max(1))).unwrap_or(u64::MAX)
+            let edit = t.edit();
+            let ticks = u128::from(edit.shown) * u128::from(MOVIE_TIMESCALE);
+            let shown = u64::try_from(ticks / u128::from(t.setup.timescale.max(1)));
+            edit.empty.saturating_add(shown.unwrap_or(u64::MAX))
         })
         .max()
         .unwrap_or(0);
@@ -102,7 +124,7 @@ pub fn whole_movie(tracks: &[WholeTrack<'_>]) -> Result<Vec<u8>, Error> {
     w.boxed(b"moov", |w| {
         movie_header(w, &setups, MOVIE_TIMESCALE, longest)?;
         for t in tracks {
-            trak_in(w, t.setup, t.duration(), t.skip, MOVIE_TIMESCALE, |w| {
+            trak_in(w, t.setup, t.duration(), t.edit(), MOVIE_TIMESCALE, |w| {
                 tables(w, t)
             })?;
         }

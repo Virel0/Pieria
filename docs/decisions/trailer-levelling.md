@@ -12,11 +12,20 @@ loudness` (target less integrated loudness) and decides whether to level at all,
 with the first pass. Only MP4 and QuickTime sources with H.264 or HEVC are taken; others give
 status 4, so the host runs ffmpeg.
 
+Edits: the video's edit list shows every frame, from its first composition offset on, for as long
+as its frames last (the offset moves the frames; it cuts none); the sound's skips the AAC
+encoder's priming. A source track that starts late, after empty edits, starts as late: its empty
+edits become one empty edit (media time -1) before its own.
+
 The limiter looks 5 ms ahead. Each sample's peak is the largest, over the channels, of the sample
-and of the signal a quarter, half and three quarters of the way to each neighbour (an 8-tap
-Hann-windowed sinc, BS.1770's annex 2 in spirit); each sample needs `ceiling / peak` at most; the
+and of the signal at each eighth of the way to each neighbour (24-tap Kaiser-windowed sincs, β 7,
+each phase scaled to unity gain: BS.1770's annex 2 oversamples four times, this eight, so a tone
+anywhere in the band reads within 0.15 dB of its peak where an 8-tap Hann sinc read up to 0.64 dB
+low at 18 kHz); samples that aren't numbers count as silence; each sample needs `ceiling / peak`
+at most; the
 gain is the least need over the 5 ms before, let back towards 1 over 100 ms, averaged over the 5
-ms after, so no sample comes out over the ceiling and the gain moves smoothly.
+ms after, capped by the sample's own need, so no sample comes out over the ceiling, whatever the
+rounding of the running average, and the gain moves smoothly.
 
 How this differs from `loudnorm`: where one gain would push the true peak over the target or
 the measured range is over the target range, `loudnorm` drops its linear mode for its dynamic

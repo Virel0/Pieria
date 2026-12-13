@@ -25,6 +25,22 @@ pub(super) struct Video {
     /// Each sample's decode time, in the track's ticks.
     pub(super) times: Vec<u64>,
     pub(super) skip: u64,
+    /// The empty edits before the track's first shown one, in its ticks: a picture that starts
+    /// late.
+    pub(super) delay: u64,
+}
+
+/// How long `track`'s edit list shows nothing before it first shows its media, at `rate` ticks a
+/// second: its leading empty edits, which count in `movie_timescale`.
+pub(super) fn leading_empty(track: &Track, movie_timescale: u32, rate: u32) -> u64 {
+    let empty: u64 = track
+        .edits
+        .iter()
+        .take_while(|e| e.media_time.is_none())
+        .map(|e| e.duration)
+        .fold(0, u64::saturating_add);
+    let ticks = u128::from(empty) * u128::from(rate) / u128::from(movie_timescale.max(1));
+    u64::try_from(ticks).unwrap_or(u64::MAX)
 }
 
 /// The first enabled video track of `movie` that is H.264 or HEVC.
@@ -50,8 +66,8 @@ fn config(entry: &pieria_mp4::Entry) -> Option<VideoCodec> {
     })
 }
 
-/// The samples of `track`, read from its sample tables within `limits`.
-pub(super) fn read(track: &Track, limits: &Limits) -> Result<Video, Error> {
+/// The samples of `track` of `movie`, read from its sample tables within `limits`.
+pub(super) fn read(movie: &Movie, track: &Track, limits: &Limits) -> Result<Video, Error> {
     let unsupported = |what| Error::Unsupported { at: 0, what };
     let entry = track
         .entries
@@ -83,6 +99,7 @@ pub(super) fn read(track: &Track, limits: &Limits) -> Result<Video, Error> {
             extra,
         }),
         skip: track.edits.iter().find_map(|e| e.media_time).unwrap_or(0),
+        delay: leading_empty(track, movie.timescale, track.timescale),
         ..Video::default()
     };
     let durations = track
