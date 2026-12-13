@@ -1,0 +1,146 @@
+//! A slice being decoded: what its header and parameter sets fix for its macroblocks
+//! ([`Slice`]), and its slice data (ITU-T H.264, 7.3.4): the macroblocks in order, skipped
+//! ones among them, read with CAVLC.
+
+use crate::bits::Bits;
+use crate::cavlc::mb::Cavlc;
+use crate::error::Corrupt;
+use crate::inter;
+use crate::layer::macroblock;
+use crate::picture::{Current, Kind, MbInfo};
+use crate::recon::Coeffs;
+use crate::store::Stored;
+use crate::transform::LevelScales;
+
+/// What a slice is coded as, of the types decoded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SliceKind {
+    I,
+    P,
+    B,
+}
+
+/// A reference picture as a slice's list names it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RefPic<'a> {
+    pub(crate) frame: &'a Stored,
+    /// Its `PicOrderCnt()`.
+    pub(crate) poc: i32,
+    pub(crate) long_term: bool,
+}
+
+/// What the macroblocks of a slice share.
+#[derive(Debug)]
+pub(crate) struct Slice<'a> {
+    pub(crate) kind: SliceKind,
+    /// The slice's number in its picture, from 1.
+    pub(crate) num: u32,
+    /// `QPY` as it stands: `SliceQPY`, then each macroblock's.
+    pub(crate) qp: i32,
+    /// `SliceQPY`, which CABAC's contexts start from.
+    pub(crate) slice_qp: i32,
+    pub(crate) cabac_init_idc: u8,
+    pub(crate) constrained_intra: bool,
+    pub(crate) transform_8x8_mode: bool,
+    pub(crate) direct_8x8_inference: bool,
+    pub(crate) direct_spatial: bool,
+    pub(crate) chroma_offsets: [i8; 2],
+    /// `disable_deblocking_filter_idc` and `FilterOffsetA` and `FilterOffsetB`.
+    pub(crate) filter: (u8, i8, i8),
+    pub(crate) scales: &'a LevelScales,
+    /// `RefPicList0` and `RefPicList1`, as long as the slice's active references.
+    pub(crate) refs: [Vec<RefPic<'a>>; 2],
+    /// The picture's `PicOrderCnt()`.
+    pub(crate) poc: i32,
+}
+
+impl Slice<'_> {
+    /// What a macroblock of kind `kind` in this slice leaves for its neighbours, before its
+    /// syntax says more.
+    pub(crate) fn info(&self, kind: Kind) -> MbInfo {
+        MbInfo {
+            slice: self.num,
+            kind,
+            qp: u8::try_from(self.qp).unwrap_or(0),
+            filter: self.filter,
+            chroma_offsets: self.chroma_offsets,
+            ..MbInfo::default()
+        }
+    }
+
+    /// Reference `index` of list `list`, if the list has it.
+    pub(crate) fn reference(&self, list: usize, index: i8) -> Option<&RefPic<'_>> {
+        let index = usize::try_from(index).ok()?;
+        self.refs.get(list)?.get(index)
+    }
+}
+
+/// Takes back a macroblock whose syntax broke off, to be concealed with the others no slice
+/// decoded.
+fn forget(pic: &mut Current, mb: usize) {
+    if let Some(m) = pic.mbs.get_mut(mb) {
+        *m = MbInfo::default();
+    }
+}
+
+/// Decodes a skipped macroblock: P_Skip or B_Skip (7.4.4).
+fn skipped(s: &Slice<'_>, pic: &mut Current, mb: usize) {
+    let kind = if s.kind == SliceKind::B {
+        Kind::BSkip
+    } else {
+        Kind::PSkip
+    };
+    if let Some(m) = pic.mbs.get_mut(mb) {
+        *m = s.info(kind);
+    }
+    inter::skipped(s, pic, mb);
+    crate::residual::none(pic, mb);
+    crate::layer::set_modes(pic, mb, 2);
+    inter::predict(s, pic, mb);
+}
+
+/// Decodes the slice data of a CAVLC slice from `bits`, starting at macroblock `first`. Gives
+/// how many macroblocks it decoded before it ended or broke off.
+pub(crate) fn cavlc(
+    s: &mut Slice<'_>,
+    pic: &mut Current,
+    coeffs: &mut Coeffs,
+    bits: Bits<'_>,
+    first: usize,
+) -> (usize, Result<(), Corrupt>) {
+    let total = pic.mbs.len();
+    let mut e = Cavlc::new(bits, s.kind);
+    let mut mb = first;
+    let result = (|| {
+        loop {
+            if s.kind != SliceKind::I {
+                let run = e.bits.ue() as usize;
+                if run > total.saturating_sub(mb) {
+                    return Err(Corrupt);
+                }
+                for _ in 0..run {
+                    skipped(s, pic, mb);
+                    mb += 1;
+                }
+                if run > 0 && !e.bits.more_data() {
+                    return Ok(());
+                }
+            }
+            if mb >= total {
+                return Err(Corrupt);
+            }
+            if let Err(c) = macroblock(&mut e, s, pic, coeffs, mb) {
+                forget(pic, mb);
+                return Err(c);
+            }
+            mb += 1;
+            if e.bits.overrun() {
+                return Err(Corrupt);
+            }
+            if !e.bits.more_data() {
+                return Ok(());
+            }
+        }
+    })();
+    (mb - first, result)
+}

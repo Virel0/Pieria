@@ -1,8 +1,10 @@
-//! CAVLC (ITU-T H.264, 9.2): residual blocks coded with context-adaptive variable-length codes.
+//! CAVLC (ITU-T H.264, 9.2): residual blocks coded with context-adaptive variable-length codes,
+//! and the macroblock layer of CAVLC slices ([`mb`]).
 
 use crate::bits::Bits;
 use crate::error::Corrupt;
 
+pub(crate) mod mb;
 mod runs;
 mod tables;
 

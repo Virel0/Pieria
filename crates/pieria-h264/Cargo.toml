@@ -12,5 +12,8 @@ publish.workspace = true
 pieria-core = { path = "../pieria-core" }
 pieria-headers = { path = "../pieria-headers" }
 
+[dev-dependencies]
+pieria-bits = { path = "../pieria-bits" }
+
 [lints]
 workspace = true
