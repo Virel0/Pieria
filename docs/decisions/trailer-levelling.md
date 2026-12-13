@@ -18,14 +18,18 @@ encoder's priming. A source track that starts late, after empty edits, starts as
 edits become one empty edit (media time -1) before its own.
 
 The limiter looks 5 ms ahead. Each sample's peak is the largest, over the channels, of the sample
-and of the signal at each eighth of the way to each neighbour (24-tap Kaiser-windowed sincs, β 7,
-each phase scaled to unity gain: BS.1770's annex 2 oversamples four times, this eight, so a tone
-anywhere in the band reads within 0.15 dB of its peak where an 8-tap Hann sinc read up to 0.64 dB
-low at 18 kHz); samples that aren't numbers count as silence; each sample needs `ceiling / peak`
-at most; the
-gain is the least need over the 5 ms before, let back towards 1 over 100 ms, averaged over the 5
-ms after, capped by the sample's own need, so no sample comes out over the ceiling, whatever the
-rounding of the running average, and the gain moves smoothly.
+and of the signal at each eighth of the way to each neighbour (128-tap Kaiser-windowed sincs, β 4
+as the loudness meter's long filter, each phase scaled to unity gain: BS.1770's annex 2
+oversamples four times, this eight); samples that aren't numbers count as silence; each sample
+needs `ceiling / peak` at most, the ceiling taken 0.2 dB lower. That headroom is for sharp onsets
+near the top of the band, which ring between their samples further out than any workable filter
+reaches: a full-scale 21 kHz burst after a quiet stretch peaked 0.16 dB over what 128 taps read,
+by a sinc 8,000 samples long, and with 24 taps and no headroom such bursts at 17, 19 and 21 kHz
+came out 0.21, 0.40 and 0.72 dB over the ceiling (now 0.19, 0.19 and 0.09 dB under). Steady audio
+comes out that 0.2 dB under the ceiling. The gain is the least need over the 5 ms before, let
+back towards 1 over 100 ms, averaged over the 5 ms after, capped by the sample's own need, so no
+sample comes out over the aim, whatever the rounding of the running average, and the gain moves
+smoothly.
 
 How this differs from `loudnorm`: where one gain would push the true peak over the target or
 the measured range is over the target range, `loudnorm` drops its linear mode for its dynamic
@@ -37,16 +41,18 @@ ceiling, as it lifted `loudnorm`'s.
 
 Why: Melete's command asks for the linear mode, a level change that keeps the trailer as mixed;
 `loudnorm`'s fallback reshapes the mix, which Melete didn't ask for. On the four test trailers of
-the observation, levelled to -24 LUFS and -2 dBTP, Pieria's came out at -24.00, -23.99, -28.36
-and -24.01 LUFS, true peaks -13.96, -13.20, -1.45 and -12.96 dBTP, ranges unchanged where the limiter didn't
-act (0.1, 8.47 and 18.46 LU; 5.59 where it held the bursts down), against ffmpeg's -24.02, -24.01, -25.63 and -24.03 LUFS and -13.86, -13.14,
--1.65 and -12.89 dBTP: within 0.03 LU and 0.1 dB of ffmpeg's where its mode was linear; where
-it wasn't, 2.7 LU quieter with the range kept, the true peak 0.2 dB above ffmpeg's and, as
-ffmpeg's, over the ceiling after AAC (by 0.55 dB). The copied video's packets, times and flags equalled the
-source's in all four. A 2.5-minute 1080p trailer with AAC stereo took 1.16 s for both passes
-(`pieria loudness` then `pieria level`) against ffmpeg's 9.78 s, with 15 MiB of memory against
-140 MiB; with AAC 5.1, 2.24 s against 16.13 s and 22 MiB against 176 MiB; the second pass alone
-0.96 and 1.53 s against 5.62 and 5.91 s. The limiter works out the points between samples only
-where a window's largest sample could pass the ceiling through the filter; elsewhere none can. All on arm64.
+the observation, levelled to -24 LUFS and -2 dBTP, Pieria's came out at -24.00, -23.99, -28.48
+and -24.01 LUFS, true peaks -13.96, -13.20, -1.16 and -12.96 dBTP, ranges unchanged where the
+limiter didn't act (0.1, 8.47 and 18.46 LU; 5.43 where it held the bursts down), against ffmpeg's
+-24.02, -24.01, -25.63 and -24.03 LUFS and -13.86, -13.14, -1.65 and -12.89 dBTP: within 0.03 LU
+and 0.1 dB of ffmpeg's where its mode was linear. Where it wasn't, Pieria's came out 2.9 LU
+quieter with more of the range kept and, as ffmpeg's, over the ceiling after AAC: by 0.84 dB
+against ffmpeg's 0.35 dB, AAC's coding lifting the 4 ms bursts the limiter had held 0.2 dB under.
+The copied video's packets, times and flags equalled the source's in all four. A 2.5-minute 1080p
+trailer with AAC stereo took 1.13 s for both passes (`pieria loudness` then `pieria level`)
+against ffmpeg's 9.73 s, with 16 MiB of memory against 135 MiB; with AAC 5.1, 2.08 s against
+16.20 s and 21 MiB against 176 MiB; the second pass alone 0.92 and 1.47 s against 6.19 and 5.17
+s. The limiter works out the points between samples only where a window's largest sample could
+pass the ceiling through the filter; elsewhere none can. All on arm64.
 
 Date: 2026-12-13
