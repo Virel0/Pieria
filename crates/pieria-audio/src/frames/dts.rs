@@ -12,6 +12,8 @@ pub(crate) struct DtsFrames {
     core: pieria_dts::Decoder,
     /// The core in the fixed-point arithmetic lossless channels over it were coded against.
     fixed: pieria_dts::FixedDecoder,
+    /// Whether a frame of the stream had lossless audio.
+    lossless_seen: bool,
     lossless: pieria_dts::Lossless,
     /// The core's channels as `pieria_headers::ac3::location` bits, and their speakers.
     layout: Option<(u16, Vec<u32>)>,
@@ -36,7 +38,15 @@ pub(super) fn dts(
     sink: &mut Sink<'_, '_>,
 ) -> Result<Sent, Error> {
     frames.refused = false;
-    let found = match pieria_dts::lossless_data(data) {
+    let found = pieria_dts::lossless_data(data);
+    // Once the stream has shown lossless audio, its core is decoded in fixed point in every
+    // frame that has one, lossless data damaged or not, as the core's prediction and filter
+    // banks carry on from frame to frame.
+    frames.lossless_seen |= matches!(found, Ok(Some(_)));
+    let sync = data.first_chunk::<4>().map(|s| u32::from_be_bytes(*s));
+    let fixed = (frames.lossless_seen && sync == Some(pieria_headers::dts::CORE_SYNC))
+        .then(|| frames.fixed.decode(data));
+    let found = match found {
         Err(e @ Error::Unsupported { .. }) => {
             frames.refused = true;
             return Err(e);
@@ -45,21 +55,16 @@ pub(super) fn dts(
     };
     if let Some(found) = found {
         frames.one_to_one = found.one_to_one.or(frames.one_to_one);
-        // The core is decoded in every frame that has one, as its prediction and filter banks
-        // carry on from frame to frame; one it doesn't decode is left out, so that lossless
-        // audio needing it is refused.
-        let sync = data.first_chunk::<4>().map(|s| u32::from_be_bytes(*s));
-        let core = match sync == Some(pieria_headers::dts::CORE_SYNC) {
-            true => match frames.fixed.decode(data) {
-                Ok(f) => Some(pieria_dts::Core {
-                    mask: f.speakers,
-                    len: f.len,
-                    samples: f.samples,
-                }),
-                Err(Error::Unsupported { .. }) => None,
-                Err(e) => return Err(e),
-            },
-            false => None,
+        // A core the fixed-point decoder doesn't decode is left out, so that lossless audio
+        // needing it is refused.
+        let core = match fixed {
+            Some(Ok(f)) => Some(pieria_dts::Core {
+                mask: f.speakers,
+                len: f.len,
+                samples: f.samples,
+            }),
+            Some(Err(Error::Unsupported { .. })) | None => None,
+            Some(Err(e)) => return Err(e),
         };
         let decoded = match frames.one_to_one {
             Some(one_to_one) => frames.lossless.decode(found.xll, one_to_one, core),

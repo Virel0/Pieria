@@ -146,3 +146,40 @@ fn a_refused_frame_ends_a_raw_stream_rather_than_leave_a_gap() {
         "{result:?}"
     );
 }
+
+#[test]
+fn damaged_lossless_data_doesnt_leave_the_core_behind() {
+    // A raw stream over the lossy core whose second frame's substream header is damaged: that
+    // frame is skipped, and the third, whose core carries on from the second's, decodes as it
+    // does in the whole stream.
+    let whole = std::fs::read(here("../pieria-dts/tests/files/xll-core.dtshd")).unwrap();
+    let decode = |data: &[u8]| {
+        let mut out: BTreeMap<u32, Vec<i32>> = BTreeMap::new();
+        each_block(data, None, &Limits::default(), |audio, speakers| {
+            let Audio::Int(block) = audio else {
+                panic!("lossless audio as floats");
+            };
+            for (c, &speaker) in speakers.iter().enumerate() {
+                out.entry(speaker)
+                    .or_default()
+                    .extend_from_slice(block.channel(c).unwrap());
+            }
+            Ok(ControlFlow::Continue(()))
+        })
+        .map(|_| out)
+    };
+    let mut damaged = whole.clone();
+    let first = pieria_dts::lossless_data(&whole).unwrap().unwrap().size;
+    let second = &whole[first..];
+    let core = pieria_headers::dts::parse_core(second).unwrap().size;
+    // A byte of the substream header, under its CRC.
+    damaged[first + core + 6] ^= 0x01;
+    let want = decode(&whole).unwrap();
+    let got = decode(&damaged).unwrap();
+    assert_eq!(got.len(), want.len());
+    for (speaker, samples) in &got {
+        let all = &want[speaker];
+        let expected: Vec<i32> = all[..512].iter().chain(&all[1024..]).copied().collect();
+        assert_eq!(samples, &expected, "speaker {speaker:#x}");
+    }
+}
