@@ -2,6 +2,8 @@
 //!
 //! Copied from the AV1 specification's text by `tables/extract.py`: run the script rather
 //! than edit this file by hand.
+//!
+//! Source: AOMediaCodec/av1-spec, commit 5e04f3f, (c) 2018 The Alliance for Open Media.
 
 /// `Default_Scan_4x4[16]`.
 pub(crate) const DEFAULT_SCAN_4X4: [u16; 16] =

@@ -5,8 +5,8 @@ as Rust beside this script (`../cdf/defaults.rs`, `../cdf/coeff0.rs` to `coeff3.
     python3 extract.py SPEC_DIR
 
 SPEC_DIR holds the Markdown sources of the AV1 Bitstream & Decoding Process Specification, as
-the Alliance for Open Media publishes them (the av1-spec repository: 08.decoding.process.md,
-09.parsing.process.md, 10.additional.tables.md). Each table is found by its name, every number
+the Alliance for Open Media publishes them (the av1-spec repository at commit 5e04f3f, version
+1.0.0 with errata 1: 08.decoding.process.md, 09.parsing.process.md, 10.additional.tables.md). Each table is found by its name, every number
 in its braces is taken in order, and the count must equal the product of the dimensions given
 here, so a table that moved or changed shape stops the script instead of coming out wrong.
 Standard library only.
@@ -18,6 +18,8 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+# Where the numbers come from, noted in every file written (docs/decisions/av1-encoder.md).
+SOURCE = "Source: AOMediaCodec/av1-spec, commit 5e04f3f, (c) 2018 The Alliance for Open Media."
 SRC = os.path.dirname(HERE)
 
 # (Rust name, spec name, spec file, Rust type, dimensions).
@@ -121,7 +123,8 @@ def header(what):
     return (
         f"//! {what}.\n//!\n"
         "//! Copied from the AV1 specification's text by `tables/extract.py`: run the script rather\n"
-        "//! than edit this file by hand.\n\n"
+        "//! than edit this file by hand.\n//!\n"
+        f"//! {SOURCE}\n\n"
     )
 
 

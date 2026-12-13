@@ -2,6 +2,8 @@
 //!
 //! Copied from the AV1 specification's text by `tables/extract.py`: run the script rather
 //! than edit this file by hand.
+//!
+//! Source: AOMediaCodec/av1-spec, commit 5e04f3f, (c) 2018 The Alliance for Open Media.
 
 /// `Mode_To_Angle[13]`.
 pub(crate) const MODE_TO_ANGLE: [u16; 13] = [0, 90, 180, 45, 135, 113, 157, 203, 67, 0, 0, 0, 0];

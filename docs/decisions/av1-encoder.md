@@ -16,7 +16,14 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   weights, `Dr_Intra_Derivative`, `Cos128_Lookup` and the context offset tables are copied out of
   the specification's text by `crates/pieria-av1enc/src/tables/extract.py`, which finds each
   table by name and checks its count against the dimensions; the few tables of names
-  (`Mode_To_Txfm`, the intra transform sets) are written out by hand from section 5.11.
+  (`Mode_To_Txfm`, the intra transform sets) are written out by hand from section 5.11. Each
+  generated file names its source: the av1-spec repository, commit 5e04f3f, and the Alliance
+  for Open Media's copyright. Decided 2026-12-13: these tables are treated as the ITU-T
+  (H.262) and ETSI (AC-3, DTS) tables Pieria already holds are, as functional data every
+  implementation must contain, copied number for number with their source recorded. The
+  repository's LICENSE gives a copyright line and points to aomedia.org/license, which covers
+  AOMedia's patent licence and its software but says nothing about copying the
+  specification.
 - **Pipeline:** a picture is extended to whole 64 × 64 superblocks by repeating its edge
   samples. Each superblock is searched, then written. The search tries each square from 32 × 32
   down to 8 × 8 whole and as four quarters, keeping the cheaper by squared error plus a Lagrange

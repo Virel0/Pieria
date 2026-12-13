@@ -2,6 +2,8 @@
 //!
 //! Copied from the AV1 specification's text by `tables/extract.py`: run the script rather
 //! than edit this file by hand.
+//!
+//! Source: AOMediaCodec/av1-spec, commit 5e04f3f, (c) 2018 The Alliance for Open Media.
 
 /// `Default_Intra_Frame_Y_Mode_Cdf[5][5][14]`, flattened.
 pub(crate) const INTRA_FRAME_Y_MODE: [u16; 350] = [
