@@ -18,12 +18,20 @@ codec of its own:
   says), written by `pieria-ts` and `pieria-fmp4` as `pieria remux` writes its segments: under a
   temporary name renamed once whole, and listed in `segments.m3u8`, each as long as its pictures.
   Times stay on the file's timeline, moved on by `--offset-ms` (and 1.4 s more in MPEG-TS, as
-  ffmpeg's muxer adds). A segment no picture falls in fails the run (status 5), as `remux` fails
-  one, since the host waits for every segment its starts name.
+  ffmpeg's muxer adds). fMP4 can't hold a time before zero and the AAC encoder's first frame
+  starts 1,024 samples before the audio, so fMP4 with audio needs `--offset-ms` of 1,000 or
+  more (Melete gives 10,000) and is refused below that (status 2), before anything is written.
+  A segment no picture falls in fails the run (status 5), as `remux` fails one, since the host
+  waits for every segment its starts name. A segment is written only once it's whole: the
+  decoding side says when the stream has ended, and where it stops without saying so (a read
+  or decode error) the segment it was in is neither written nor listed, and the list isn't
+  ended.
 - **Encoding** a segment at a time behind one interface (`transcode/encoders.rs`): Vulkan Video's
   H.264 encoder, VA-API's H.264 and H.265, and NVENC's H.264. With `--encoder auto`, Vulkan Video,
   then VA-API where Vulkan Video can't take the settings (a constant-QP-only driver, a level too
-  low); NVENC only when asked, as stored copies use it and live segments Vulkan Video
+  low), both only on the GPU that decoded the stream, matched by its place on the PCI bus
+  (`transcode/placement.rs`): on a machine with two GPUs, `auto` never wakes the other one, and
+  a refusal there is status 4. NVENC only when asked, as stored copies use it and live segments Vulkan Video
   (`docs/decisions/nvenc.md`). NVENC starts a segment where the caller says (`push_idr`) and hands
   over every picture at a segment's end (`flush`), which it can only without lookahead. Another
   encoder joins by implementing the interface; the command and its outputs don't change. A
@@ -37,8 +45,9 @@ codec of its own:
   samples before the first segment's start dropped, folded down and compressed as `pieria
   convert` does (`--levels`, `--compress`), resampled where the rate isn't one of AAC's, and
   encoded to AAC LC at `--audio-bitrate` (192 kbit/s up to two channels and 384 above, Melete's
-  defaults). The stream's first sample is shown at its first Matroska block's time, or at an MP4
-  file's start; each AAC frame 1,024 samples before the audio it carries, as ffmpeg's encoder
+  defaults). The stream's first sample is shown at its first Matroska block's time, or in MP4
+  where its track's leading empty edits end (`pieria-audio` decodes from the first edit that
+  shows media, and the video's times include its own edits); each AAC frame 1,024 samples before the audio it carries, as ffmpeg's encoder
   times them. A segment holds the frames shown before the next segment's first picture.
 - **Threads**: the calling thread reads (with a reading thread of its own) and decodes, a second
   thread encodes and writes, a third converts the audio. Pictures cross as host memory, up to

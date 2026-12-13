@@ -2,10 +2,11 @@
 //! closed group of pictures at a time ([`VideoEncoder::segment`]), so a segment starts with an
 //! IDR picture wherever the caller ends the one before.
 //!
-//! [`open`] chooses one: the encoder `--encoder` names, or with `auto` the first of Vulkan Video
-//! and VA-API that takes the settings. NVENC is used only when asked for (stored copies use it,
-//! live segments Vulkan Video). Another encoder joins by implementing [`VideoEncoder`] and
-//! getting an arm in [`open_one`]; the command and its outputs don't change.
+//! [`open`] opens the first of the encoders [`super::placement`] chose that takes the settings:
+//! the one `--encoder` names, or with `auto` Vulkan Video then VA-API on the GPU that decoded.
+//! NVENC is used only when asked for (stored copies use it, live segments Vulkan Video). Another
+//! encoder joins by implementing [`VideoEncoder`], a [`Placement`] of its own and an arm in
+//! [`open`]; the command and its outputs don't change.
 
 use std::io;
 
@@ -14,6 +15,7 @@ use pieria_gpu::Gpu;
 use pieria_gpu::encode::{EncodeError, RateControl, Settings};
 use pieria_vaapi::encode::Codec as VaCodec;
 
+use super::placement::Placement;
 use crate::Failure;
 
 /// The most pictures one call encodes; a segment longer than that gets another IDR picture
@@ -99,50 +101,66 @@ pub(crate) trait VideoEncoder {
     fn segment(&mut self, next: &mut Next<'_>, out: &mut Vec<u8>) -> Result<u32, Failure>;
 }
 
-/// Opens the encoder `wanted` asks for, for pictures of `shape`: Vulkan Video's opens into
-/// `gpu`. With `auto`, VA-API where Vulkan Video can't take the settings (status 4).
+/// Opens the first encoder of `placements` ([`super::placement`]) that takes `wanted` for
+/// pictures of `shape`: Vulkan Video's opens into `gpu`. One that refuses the settings (status
+/// 4) passes to the next; the last refusal is given where all refuse.
 pub(crate) fn open<'g>(
     gpu: &'g mut Option<Gpu>,
     wanted: &Wanted,
     shape: &Shape,
+    placements: &[Placement],
 ) -> Result<Box<dyn VideoEncoder + 'g>, Failure> {
-    match wanted.choice {
-        Choice::Vulkan => open_vulkan(gpu, wanted, shape),
-        Choice::Vaapi | Choice::Nvenc => open_one(wanted.choice, wanted, shape),
-        Choice::Auto => match open_vulkan(gpu, wanted, shape) {
-            Err(f) if f.code == 4 => open_one(Choice::Vaapi, wanted, shape),
-            other => other,
-        },
+    let mut refused = None;
+    let mut gpu = Some(gpu);
+    for &placement in placements {
+        let opened = match placement {
+            Placement::Vulkan(device) => match gpu.take() {
+                Some(gpu) => open_vulkan(gpu, wanted, shape, device),
+                None => continue,
+            },
+            Placement::Vaapi(device) => open_vaapi(wanted, shape, device),
+            Placement::Nvenc(device) => open_nvenc(wanted, shape, device),
+        };
+        match opened {
+            Ok(encoder) => return Ok(encoder),
+            Err(f) if f.code == 4 => refused = Some(f),
+            Err(f) => return Err(f),
+        }
     }
+    Err(refused.unwrap_or_else(|| unsupported("no encoder here takes these settings")))
 }
 
-/// Opens one of the encoders that don't borrow a [`Gpu`].
-fn open_one(
-    choice: Choice,
+/// VA-API's encoder on render node `device`, or the first that takes the settings.
+fn open_vaapi(
     wanted: &Wanted,
     shape: &Shape,
+    device: Option<usize>,
 ) -> Result<Box<dyn VideoEncoder + 'static>, Failure> {
-    let limits = Limits::default();
-    match (choice, wanted.codec, shape.depth) {
-        (Choice::Vaapi, codec, depth) => {
-            let va_codec = match (codec, depth) {
-                (VideoCodec::H264, 8) => VaCodec::H264,
-                (VideoCodec::H265, 8) => VaCodec::Hevc,
-                (VideoCodec::H265, 10) => VaCodec::Hevc10,
-                _ => {
-                    return Err(unsupported(
-                        "VA-API encodes H.264 at 8 bits, H.265 at 8 or 10",
-                    ));
-                }
-            };
-            let settings = settings(wanted, shape);
-            let encoder = pieria_vaapi::encode::open(va_codec, wanted.device, &settings, &limits)
-                .map_err(|e| vaapi_failure(&e))?;
-            Ok(Box::new(Vaapi(encoder)))
+    let va_codec = match (wanted.codec, shape.depth) {
+        (VideoCodec::H264, 8) => VaCodec::H264,
+        (VideoCodec::H265, 8) => VaCodec::Hevc,
+        (VideoCodec::H265, 10) => VaCodec::Hevc10,
+        _ => {
+            return Err(unsupported(
+                "VA-API encodes H.264 at 8 bits, H.265 at 8 or 10",
+            ));
         }
-        (Choice::Nvenc, VideoCodec::H264, 8) => nvenc(wanted, shape, &limits),
-        (Choice::Nvenc, ..) => Err(unsupported("NVENC encodes H.264 at 8 bits so far")),
-        (Choice::Auto | Choice::Vulkan, ..) => Err(unsupported("no such encoder")),
+    };
+    let settings = settings(wanted, shape);
+    let encoder = pieria_vaapi::encode::open(va_codec, device, &settings, &Limits::default())
+        .map_err(|e| vaapi_failure(&e))?;
+    Ok(Box::new(Vaapi(encoder)))
+}
+
+/// NVENC's encoder on CUDA device `device` (0 if none).
+fn open_nvenc(
+    wanted: &Wanted,
+    shape: &Shape,
+    device: Option<usize>,
+) -> Result<Box<dyn VideoEncoder + 'static>, Failure> {
+    match (wanted.codec, shape.depth) {
+        (VideoCodec::H264, 8) => nvenc(wanted, shape, device, &Limits::default()),
+        _ => Err(unsupported("NVENC encodes H.264 at 8 bits so far")),
     }
 }
 
@@ -151,6 +169,7 @@ fn open_vulkan<'g>(
     gpu: &'g mut Option<Gpu>,
     wanted: &Wanted,
     shape: &Shape,
+    device: Option<usize>,
 ) -> Result<Box<dyn VideoEncoder + 'g>, Failure> {
     if wanted.codec != VideoCodec::H264 || shape.depth != 8 {
         return Err(unsupported("Vulkan Video encodes H.264 at 8 bits so far"));
@@ -161,7 +180,7 @@ fn open_vulkan<'g>(
         None => gpu.insert(Gpu::open(&limits).map_err(|e| vulkan_failure(&e))?),
     };
     let encoder = gpu
-        .h264_encoder(wanted.device, &settings(wanted, shape))
+        .h264_encoder(device, &settings(wanted, shape))
         .map_err(|e| vulkan_failure(&e))?;
     Ok(Box::new(Vulkan(encoder)))
 }
@@ -226,6 +245,7 @@ struct Nvenc {
 fn nvenc(
     wanted: &Wanted,
     shape: &Shape,
+    device: Option<usize>,
     limits: &Limits,
 ) -> Result<Box<dyn VideoEncoder + 'static>, Failure> {
     let rate_control = match wanted.rate_control {
@@ -245,7 +265,7 @@ fn nvenc(
         lookahead: 0,
         adaptive_quantisation: false,
     };
-    let device = u32::try_from(wanted.device.unwrap_or(0))
+    let device = u32::try_from(device.unwrap_or(0))
         .map_err(|_| unsupported("no CUDA device of that number"))?;
     let bytes = limits
         .allocation(settings.frame_bytes(), 0)

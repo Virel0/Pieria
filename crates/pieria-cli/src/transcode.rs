@@ -32,8 +32,10 @@
 //! for H.265 ([`hls`]); each is written under a temporary name and renamed once complete, and
 //! `segments.m3u8` lists those finished, each as long as its pictures, ending with
 //! `#EXT-X-ENDLIST` when the run is done. Pictures keep their times, moved on by
-//! `--offset-ms`. A segment no picture falls in fails the run (status 5), as a host waiting
-//! for it would wait for ever.
+//! `--offset-ms`; fMP4 with audio needs 1,000 or more, as it can't hold the AAC encoder's first
+//! frame before zero (status 2 below that). A segment no picture falls in fails the run
+//! (status 5), as a host waiting for it would wait for ever; where decoding stops part way, the
+//! segment it was in is neither written nor listed.
 //!
 //! **Whole files.** With `--format mp4` or `mkv`, OUT is one file and `--starts`, `--from` and
 //! `--offset-ms` aren't taken: pictures get an IDR picture every 6 s, as Melete forces
@@ -48,7 +50,8 @@
 //! subtitles in as `gpu-decode` does, timed from the video stream's first picture.
 //!
 //! **Encoding.** [`encoders`]: `--encoder auto` takes Vulkan Video, or VA-API where Vulkan
-//! Video can't encode the settings; `vaapi`, `vulkan` and `nvenc` one alone (NVENC's preset is
+//! Video can't encode the settings, only on the GPU that decoded ([`placement`]); `vaapi`,
+//! `vulkan` and `nvenc` one alone (NVENC's preset is
 //! `--preset`, P4 by default). `--bitrate` (bits per second, or with `k` or `M`) is VBR unless
 //! `--rate-control cbr`; without it, QP 23 or `--qp`.
 //!
@@ -83,11 +86,12 @@ mod matroska;
 mod mp4;
 mod options;
 mod output;
+mod placement;
 mod setup;
 mod units;
 mod video;
 
-use encode::{Decoded, Encoded, Encoding};
+use encode::{Decoded, Encoded, Encoding, Fed};
 use options::{Format, Options};
 use output::Output;
 use setup::*;
@@ -264,8 +268,9 @@ fn run_threads(
     let mut decoder = open_decoder(&mut gpu, &mut va, api, input.codec, device, &limits)
         .map_err(|s| s.failure)?;
     let from_ns = plan.starts.get(plan.from).copied().unwrap_or(0);
-    let (pictures, receive) = mpsc::sync_channel::<Decoded>(PICTURES_AHEAD);
+    let (pictures, receive) = mpsc::sync_channel::<Fed>(PICTURES_AHEAD);
     let (back, returned) = mpsc::channel::<Vec<u8>>();
+    let (tell, decoded_on) = mpsc::channel::<placement::DecodedOn>();
     let result = thread::scope(|scope| {
         let mut audio_thread = None;
         if let Some(wanted) = &o.audio {
@@ -278,7 +283,9 @@ fn run_threads(
             audio_thread = Some(spawned.map_err(|_| failure(Error::Thread))?);
         }
         let encoder = thread::Builder::new()
-            .spawn_scoped(scope, move || encode::run(encoding, &receive, &back))
+            .spawn_scoped(scope, move || {
+                encode::run(encoding, (&receive, &decoded_on), &back)
+            })
             .map_err(|_| failure(Error::Thread))?;
         let mut cuts = video::Cuts::new(plan.starts.clone(), plan.from);
         let mut stopped = false;
@@ -296,12 +303,21 @@ fn run_threads(
                 ns,
                 segment,
             };
-            pictures.send(picture).map_err(|_| {
+            pictures.send(Fed::Picture(picture)).map_err(|_| {
                 stopped = true;
                 std::io::Error::other("the encoder stopped")
             })
         };
-        let decoded = video::decode(input, &mut decoder, processing, &mut out);
+        let mut on_device = |on| {
+            // The encoder may have stopped already; its failure is given below.
+            let _ = tell.send(on);
+        };
+        let decoded = video::decode(input, &mut decoder, processing, (&mut out, &mut on_device));
+        // Only a decode that finished says so: otherwise the encoder writes nothing more.
+        if decoded.is_ok() {
+            // The encoder may have stopped already; its failure is given below.
+            let _ = pictures.send(Fed::End);
+        }
         drop(pictures);
         let encoded = encoder.join().map_err(|_| failure(Error::Thread))?;
         if let Some(t) = audio_thread {

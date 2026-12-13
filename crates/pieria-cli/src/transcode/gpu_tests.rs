@@ -278,3 +278,58 @@ fn writes_matroska_with_the_video_encoded_again() {
     assert_eq!(times, source);
     let _ = std::fs::remove_file(out);
 }
+
+/// Each PES packet's time on packet ID `pid` of every segment, in 90 kHz ticks less the
+/// muxer's 1.4 s.
+fn ts_times(dir: &std::path::Path, segments: usize, pid: u16) -> Vec<i64> {
+    let limits = Limits::default();
+    let mut out = Vec::new();
+    for n in 0..segments {
+        let data = std::fs::read(dir.join(format!("seg{n}.ts"))).unwrap();
+        let ts = pieria_ts::read(&data, &limits).unwrap();
+        pieria_ts::each_payload(&data, &ts, pid, &limits, |p| {
+            out.push(p.pts.unwrap() as i64 - 126_000);
+            Ok(ControlFlow::Continue(()))
+        })
+        .unwrap();
+    }
+    out
+}
+
+#[test]
+#[ignore = "needs a GPU that decodes and encodes H.264"]
+fn keeps_late_audio_in_its_place_against_the_video() {
+    // ffprobe starts both files' video at 0 and their audio at 78.667 ms (MP4: an empty edit)
+    // and 79 ms (Matroska): the AAC encoder's first frame comes 1,024 samples (1,920 ticks)
+    // before that.
+    for (input, audio_at) in [
+        ("av-late-audio-176x144.mp4", 7080),
+        ("av-late-audio-176x144.mkv", 7110),
+    ] {
+        let (dir, summary) = run(
+            input,
+            input,
+            "0,500000000",
+            &["--codec", "h264", "--qp", "30", "--audio", "1"],
+        );
+        let video = ts_times(&dir, 2, 0x100);
+        let audio = ts_times(&dir, 2, 0x101);
+        assert_eq!(video.iter().min(), Some(&0), "{input}");
+        assert_eq!(audio[0], audio_at - 1920, "{input}: the audio's start");
+        // Packets of whole frames, each frame 1,920 ticks after the one before: no drift.
+        for pair in audio.windows(2) {
+            let step = pair[1] - pair[0];
+            assert!(
+                step > 0 && (step % 1920 <= 1 || 1920 - step % 1920 <= 1),
+                "{input}: {pair:?}"
+            );
+        }
+        // Every sample of the source's audio (0.917 s) comes out, after the frame of priming.
+        let covered = summary.audio_frames as i64 * 1024;
+        assert!(
+            (44_032 + 1024..44_032 + 2 * 1024).contains(&covered),
+            "{input}: {covered}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

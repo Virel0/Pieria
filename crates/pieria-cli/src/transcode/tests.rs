@@ -104,3 +104,83 @@ fn the_containers_colour_follows_the_processing() {
         None
     );
 }
+
+/// The audio's start and the video's first picture, in nanoseconds on the file's timeline, as
+/// the transcode times them, for the committed test file `name`.
+fn starts_of(name: &str) -> (i64, i64) {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/files")
+        .join(name);
+    let args: Vec<OsString> = [
+        path.as_os_str(),
+        "out".as_ref(),
+        "--video".as_ref(),
+        "0".as_ref(),
+    ]
+    .into_iter()
+    .chain(["--starts", "0", "--codec", "h264", "--audio", "1"].map(std::ffi::OsStr::new))
+    .map(OsString::from)
+    .collect();
+    let o = options::options(&args).unwrap();
+    let limits = Limits::default();
+    let source = open(&o.file).unwrap();
+    let report = pieria_probe::probe(&source, &limits).unwrap();
+    let read = match report.container {
+        Container::Matroska => Read::Matroska(pieria_mkv::read(&source, &limits).unwrap()),
+        _ => Read::Mp4(pieria_mp4::read(&source, &limits).unwrap()),
+    };
+    let file = read.file();
+    let audio = audio_zero(&source, &file, &report, &o).unwrap();
+    let tracks = Tracks {
+        video: report.streams[0].id,
+        audio: None,
+        reorder_frames: 0,
+        frame_rate: (24, 1),
+        audio_samples: None,
+    };
+    let (clock, _) = pieria_remux::clocks(&file, &tracks).unwrap();
+    let mut first = i64::MAX;
+    pieria_remux::each_packet(&source, &file, &tracks, None, &limits, |p| {
+        first = first.min(p.pts);
+        Ok(std::ops::ControlFlow::Continue(()))
+    })
+    .unwrap();
+    let video =
+        i64::try_from(i128::from(first) * 1_000_000_000 / i128::from(clock.timescale)).unwrap();
+    (audio, video)
+}
+
+#[test]
+fn audio_that_starts_late_keeps_its_place_against_the_video() {
+    // ffprobe gives these files' audio a start of 0.078667 s (MP4: an empty edit, then the
+    // audio from its first sample) and 0.079 s (Matroska: its first block), the video 0.
+    let (audio, video) = starts_of("av-late-audio-176x144.mp4");
+    assert_eq!(video, 0);
+    assert!(
+        (audio - 78_666_667).abs() < 1_000,
+        "MP4 audio at {audio} ns"
+    );
+    let (audio, video) = starts_of("av-late-audio-176x144.mkv");
+    assert_eq!((audio, video), (79_000_000, 0));
+}
+
+#[test]
+fn empty_edits_count_until_the_first_that_shows_media() {
+    let edit = |duration, media_time| pieria_mp4::Edit {
+        duration,
+        media_time,
+        rate: 0x10000,
+    };
+    let edits = [
+        edit(3776, None),
+        edit(500, None),
+        edit(44_032, Some(0)),
+        edit(9, None),
+    ];
+    assert_eq!(
+        empty_edits_ns(&edits, 48_000),
+        4276 * 1_000_000_000 / 48_000
+    );
+    assert_eq!(empty_edits_ns(&[edit(100, Some(1024))], 48_000), 0);
+    assert_eq!(empty_edits_ns(&[], 0), 0);
+}

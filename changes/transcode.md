@@ -9,6 +9,8 @@
   attachment, chapter and tag copied (make-room compression), a keyframe every 6 s.
 - `pieria-fmp4` writes whole video files (`whole_movie`, `video_file_type`), and `pieria-mkv`
   says whether a track's frames come out restored (`restored`).
+- `pieria-vaapi` lists the render nodes and their GPUs' places on the PCI bus without opening a
+  driver (`render_nodes`).
 - Decoded pictures carry the tag of the units they came from through VA-API's decoders too, as
   through Vulkan Video's.
 - `pieria-nvenc`: `push_idr` starts a segment at any picture, and `flush` takes every picture

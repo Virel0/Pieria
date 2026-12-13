@@ -19,6 +19,7 @@ use pieria_core::pipeline::{self, Batch, Drain};
 use pieria_gpu::decode::{Codec, Frame};
 use pieria_remux::{Elementary, File, Packet, Start, Tracks, each_packet};
 
+use super::placement::DecodedOn;
 use crate::gpu_decode::burn::{Script, Times};
 use crate::gpu_decode::container::Presented;
 use crate::gpu_decode::decoder::{Decoder, Following};
@@ -91,13 +92,55 @@ pub(crate) struct Processing<'a> {
 /// Where each picture goes, with its time in nanoseconds on the file's timeline.
 pub(crate) type Out<'a> = dyn FnMut(&Frame<'_>, i64) -> io::Result<()> + 'a;
 
+/// What hears of the device decoding, once its session is open.
+pub(crate) type OnDevice<'a> = dyn FnMut(DecodedOn) + 'a;
+
+/// A decoder whose device is told once it's known: after the unit that opened its session.
+struct Watched<'f, 'd, 'g> {
+    following: Following<'d, 'g>,
+    on_device: &'f mut OnDevice<'f>,
+    told: bool,
+}
+
+impl Watched<'_, '_, '_> {
+    fn tell(&mut self) {
+        if self.told {
+            return;
+        }
+        let decoder = self.following.decoder();
+        if let Some(name) = decoder.device_name() {
+            let on = DecodedOn {
+                api: decoder.api(),
+                name: name.to_owned(),
+            };
+            (self.on_device)(on);
+            self.told = true;
+        }
+    }
+}
+
+impl run::Backend for Watched<'_, '_, '_> {
+    fn push(&mut self, unit: &[u8], sink: &mut Sink<'_>) -> Result<(), run::Stopped> {
+        self.following.push(unit, sink)?;
+        self.tell();
+        Ok(())
+    }
+    fn finish(&mut self, sink: &mut Sink<'_>) -> Result<(), run::Stopped> {
+        self.tell();
+        self.following.finish(sink)
+    }
+}
+
+/// Where a decoder hands its pictures.
+type Sink<'a> = dyn FnMut(&Frame<'_>) -> io::Result<()> + 'a;
+
 /// Decodes `input` with `decoder`, processed as `processing` says, handing each picture to
 /// `out`; gives the pictures put out.
-pub(crate) fn decode(
+pub(crate) fn decode<'f>(
     input: &Input<'_>,
     decoder: &mut Decoder<'_>,
     processing: &Processing<'_>,
-    out: &mut Out<'_>,
+    (out, on_device): (&mut Out<'_>, &'f mut OnDevice<'f>),
 ) -> Result<u64, Failure> {
     let limits = Limits::default();
     let elementary = Elementary::new(input.file, input.stream).map_err(failure)?;
@@ -131,13 +174,18 @@ pub(crate) fn decode(
             presented: &presented,
         };
         let times = Some(Times::Container(presented.clone()));
-        let mut following = Following::new(
+        let following = Following::new(
             decoder,
             processing.wanted,
             input.codec,
             processing.script,
             times,
         );
+        let mut watched = Watched {
+            following,
+            on_device,
+            told: false,
+        };
         let mut sink = |frame: &Frame<'_>| {
             let ns = frame
                 .tag
@@ -148,7 +196,7 @@ pub(crate) fn decode(
         };
         let mut next = || units.next(packets);
         let first = next()?;
-        run::feed(&mut following, first, &mut next, 0, &mut sink).map_err(|s| s.failure)
+        run::feed(&mut watched, first, &mut next, 0, &mut sink).map_err(|s| s.failure)
     })
     .map_err(failure)?
 }

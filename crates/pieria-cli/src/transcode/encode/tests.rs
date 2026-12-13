@@ -49,7 +49,8 @@ impl VideoEncoder for Fake {
         let mut picture = vec![0; self.size];
         let mut n = 0;
         out.extend_from_slice(&self.sets);
-        while n < self.gop && next(&mut picture).unwrap() {
+        let mut filled = |p: &mut [u8]| next(p).map_err(|e| Failure::new(3, e.to_string()));
+        while n < self.gop && filled(&mut picture)? {
             let kind = if n == 0 { 0x65 } else { 0x41 };
             // A last byte that isn't zero, which Annex B would take for the next start code's.
             out.extend_from_slice(&[0, 0, 0, 1, kind, 0x88, picture[0], 0x80]);
@@ -89,7 +90,7 @@ fn encode(
     pictures: Vec<Decoded>,
     gop: u32,
     audio: Option<Vec<Message>>,
-    fmp4: bool,
+    (fmp4, ended): (bool, bool),
 ) -> (Result<Encoded, Failure>, Vec<u32>) {
     let hls = Hls::new(
         dir,
@@ -137,7 +138,10 @@ fn encode(
     let mut pictures = pictures.into_iter();
     let first = pictures.next().unwrap();
     for p in pictures {
-        send.send(p).unwrap();
+        send.send(Fed::Picture(p)).unwrap();
+    }
+    if ended {
+        send.send(Fed::End).unwrap();
     }
     drop(send);
     let (back, _returned) = mpsc::channel();
@@ -175,7 +179,7 @@ fn writes_mpeg_ts_segments_that_start_with_idr_pictures_at_their_starts() {
         pictures(0, 30, &starts, 0),
         100,
         None,
-        false,
+        (false, true),
     );
     let done = done.unwrap();
     assert_eq!((done.segments, done.pictures), (3, 30));
@@ -210,7 +214,7 @@ fn starts_at_a_later_segment_and_leaves_earlier_pictures_out() {
     // Decoding started at a keyframe at 200 ms: the pictures before 400 ms are left out.
     let pictures = pictures(200 * MS, 25, &starts, 1);
     assert_eq!(pictures[0].ns, 400 * MS);
-    let (done, _) = encode(&dir, (&starts, 1), pictures, 100, None, false);
+    let (done, _) = encode(&dir, (&starts, 1), pictures, 100, None, (false, true));
     assert_eq!(done.unwrap().segments, 2);
     assert!(!dir.join("seg0.ts").exists());
     let list = std::fs::read_to_string(dir.join("segments.m3u8")).unwrap();
@@ -228,7 +232,7 @@ fn a_segment_longer_than_one_call_gets_another_idr_picture() {
         pictures(0, 16, &starts, 0),
         4,
         None,
-        false,
+        (false, true),
     );
     assert_eq!(done.unwrap().pictures, 16);
     // Segment 0's ten pictures took three calls, segment 1's six two.
@@ -246,7 +250,7 @@ fn a_segment_no_picture_falls_in_fails_the_run() {
         pictures(0, 30, &starts, 0),
         100,
         None,
-        false,
+        (false, true),
     );
     assert_eq!(done.unwrap_err().code, 5);
     // And so does one at the end that nothing reaches.
@@ -258,7 +262,7 @@ fn a_segment_no_picture_falls_in_fails_the_run() {
         pictures(0, 30, &starts, 0),
         100,
         None,
-        false,
+        (false, true),
     );
     assert_eq!(done.unwrap_err().code, 5);
     let _ = std::fs::remove_dir_all(dir);
@@ -295,7 +299,7 @@ fn puts_each_audio_frame_in_the_segment_it_starts_before_the_next_ones_first_pic
         pictures(0, 30, &starts, 0),
         100,
         Some(audio(-1024, 57)),
-        false,
+        (false, true),
     );
     assert_eq!(done.unwrap().audio_frames, 57);
     let mut seen = 0;
@@ -322,7 +326,7 @@ fn writes_fmp4_with_an_init_segment_and_continuous_decode_times() {
         pictures(0, 30, &starts, 0),
         100,
         Some(audio(-1024, 57)),
-        true,
+        (true, true),
     );
     done.unwrap();
     let mut whole = std::fs::read(dir.join("init.mp4")).unwrap();
@@ -355,5 +359,24 @@ fn writes_fmp4_with_an_init_segment_and_continuous_decode_times() {
         assert_eq!(time, 480_000 - 1024 + k as u64 * 1024);
         assert_eq!(duration, 1024);
     }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn decoding_that_stops_part_way_leaves_the_segment_it_was_in_unwritten() {
+    let dir = scratch("aborted");
+    let starts = [0, 400 * MS, 800 * MS];
+    // The decoder stopped after 25 pictures, without saying the stream ended.
+    let pictures = pictures(0, 25, &starts, 0);
+    let (done, _) = encode(&dir, (&starts, 0), pictures, 100, None, (false, false));
+    assert_eq!(done.unwrap_err().code, 5);
+    // Segments 0 and 1 were whole; segment 2, cut short, was neither written nor listed.
+    assert!(dir.join("seg1.ts").exists());
+    assert!(!dir.join("seg2.ts").exists() && !dir.join("seg2.ts.part").exists());
+    let list = std::fs::read_to_string(dir.join("segments.m3u8")).unwrap();
+    assert!(
+        !list.contains("seg2.ts") && !list.contains("#EXT-X-ENDLIST"),
+        "{list}"
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
