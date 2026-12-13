@@ -51,20 +51,31 @@ fn encode(picture: &[u8], settings: Settings) -> (Vec<u8>, Vec<u8>) {
     (stream, decoded)
 }
 
-/// The picture `files/make.sh` makes for the name `synthetic`: per plane `p`, sample `(x, y)`
-/// is `(3x² + 5y² + 7xy + 91p + (13x xor 29y)) mod 251`, times 4 plus `(x + y) mod 4` at 10
-/// bits, as raw `yuv420p` or `yuv420p10le` bytes.
-fn synthetic(settings: Settings) -> Vec<u8> {
-    let (w, h) = (settings.width as u64, settings.height as u64);
+/// The pictures `files/make.sh` makes for the names `synthetic` and `noise`, as raw
+/// `yuv420p` or `yuv420p10le` bytes. Per plane `p`, sample `(x, y)` is, for `synthetic`,
+/// `(3x² + 5y² + 7xy + 91p + (13x xor 29y)) mod 251`, times 4 plus `(x + y) mod 4` at 10 bits;
+/// for `noise`, `h = (2654435761x + 2246822519y + 3266489917p) mod 2³²`, then `h xor (h >> 15)`
+/// masked to the bit depth.
+fn synthetic(kind: &str, settings: Settings) -> Vec<u8> {
+    let (w, h) = (u64::from(settings.width), u64::from(settings.height));
     let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+    let wide = settings.bit_depth > 8;
     let mut out = Vec::new();
     for (p, (pw, ph)) in [(w, h), (cw, ch), (cw, ch)].into_iter().enumerate() {
+        let p = p as u64;
         for y in 0..ph {
             for x in 0..pw {
-                let v = (3 * x * x + 5 * y * y + 7 * x * y + 91 * p as u64 + ((13 * x) ^ (29 * y)))
-                    % 251;
-                if settings.bit_depth > 8 {
-                    out.extend_from_slice(&((v * 4 + (x + y) % 4) as u16).to_le_bytes());
+                let v = if kind == "noise" {
+                    let n =
+                        (2_654_435_761 * x + 2_246_822_519 * y + 3_266_489_917 * p) & 0xFFFF_FFFF;
+                    (n ^ (n >> 15)) & ((1 << settings.bit_depth) - 1)
+                } else {
+                    let v =
+                        (3 * x * x + 5 * y * y + 7 * x * y + 91 * p + ((13 * x) ^ (29 * y))) % 251;
+                    if wide { v * 4 + (x + y) % 4 } else { v }
+                };
+                if wide {
+                    out.extend_from_slice(&(v as u16).to_le_bytes());
                 } else {
                     out.push(v as u8);
                 }
@@ -100,8 +111,8 @@ fn reconstructions_match_the_black_box_decoder() {
             bit_depth: bits.parse().unwrap(),
             quantizer: quantizer.parse().unwrap(),
         };
-        let picture = if name == "synthetic" {
-            synthetic(settings)
+        let picture = if name == "synthetic" || name == "noise" {
+            synthetic(name, settings)
         } else {
             std::fs::read(pictures.join(name)).unwrap()
         };
@@ -119,7 +130,7 @@ fn reconstructions_match_the_black_box_decoder() {
         );
         checked += 1;
     }
-    assert_eq!(checked, 15);
+    assert_eq!(checked, 16);
 }
 
 #[test]
@@ -245,14 +256,36 @@ fn the_largest_allocation_is_checked_against_one_allocation_s_limit() {
         quantizer: 100,
     };
     assert!(Encoder::new(settings, &Limits::default()).is_ok());
-    // The coded tile is given up to 4 bytes a luma sample, of 3840 x 2176 once extended.
-    let tile = 3840 * 2176 * 4;
+    // The temporal unit: the frame's bound, 128 + 1.25 · (3840 · 2160 · 15 / 8), and 64 bytes
+    // for the other OBUs; more than a luma plane of 3840 x 2176 at 2 bytes.
+    let unit = 128 + 3840 * 2160 * 15 / 8 * 5 / 4 + 64;
     let limits = |max_allocation| Limits {
         max_allocation,
         ..Limits::default()
     };
-    assert!(Encoder::new(settings, &limits(tile)).is_ok());
-    assert!(Encoder::new(settings, &limits(tile - 1)).is_err());
+    assert!(Encoder::new(settings, &limits(unit)).is_ok());
+    assert!(Encoder::new(settings, &limits(unit - 1)).is_err());
+}
+
+#[test]
+fn a_frame_past_its_level_s_compression_ratio_is_coded_coarser() {
+    // Full-scale 10-bit noise at the finest quantizer takes nearly 3 bytes a luma sample;
+    // Annex A allows a 64 x 48 frame (level 2.0) 7328 bytes of OBU.
+    let settings = Settings {
+        width: 64,
+        height: 48,
+        bit_depth: 10,
+        quantizer: 1,
+    };
+    let encoder = Encoder::new(settings, &Limits::default()).unwrap();
+    let picture = synthetic("noise", settings);
+    let (stream, _) = encode(&picture, settings);
+    let frame_obu = stream.len() - 2 - encoder.sequence_header().len();
+    assert!(frame_obu <= 7328, "{frame_obu} bytes");
+    let frames = pieria_headers::av1::Stream::new()
+        .temporal_unit(&stream, &Limits::default())
+        .unwrap();
+    assert!(frames[0].header.quantization.base_q_idx > 1);
 }
 
 #[test]

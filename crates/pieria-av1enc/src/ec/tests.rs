@@ -154,7 +154,7 @@ fn random_cdf(rng: &mut Lcg, n: usize) -> Vec<u16> {
 
 #[test]
 fn an_empty_tile_is_the_trailing_bit_alone() {
-    let bytes = SymbolWriter::new(true).finish();
+    let bytes = SymbolWriter::new(true, usize::MAX).finish().unwrap();
     assert_eq!(bytes, [0x80]);
     SymbolReader::new(&bytes, true).exit();
 }
@@ -164,9 +164,9 @@ fn a_zero_bool_worked_by_hand() {
     // cur(0) = ((32768 >> 8) * (16384 >> 6) >> 1) + 4 = 16388. Symbol 0 keeps the top
     // 32768 - 16388 = 16380 of the range with L = 0; two bits of renormalization leave 17 bits
     // shifted in, so the trailing one is bit 2: 0b001, padded to 0x20.
-    let mut w = SymbolWriter::new(true);
+    let mut w = SymbolWriter::new(true, usize::MAX);
     w.bool(false);
-    let bytes = w.finish();
+    let bytes = w.finish().unwrap();
     assert_eq!(bytes, [0x20]);
     let mut r = SymbolReader::new(&bytes, true);
     assert!(!r.bool());
@@ -178,9 +178,9 @@ fn a_one_bool_worked_by_hand() {
     // Symbol 1 adds 32768 - 16388 = 16380 to L and keeps 16388; one bit of renormalization
     // gives L = 32760 in 16 bits. The value with bit 14 set and zeros below it at or above L is
     // 49152 = 0b11 << 14, so the bytes are 0b11 then the padding: 0xc0.
-    let mut w = SymbolWriter::new(true);
+    let mut w = SymbolWriter::new(true, usize::MAX);
     w.bool(true);
-    let bytes = w.finish();
+    let bytes = w.finish().unwrap();
     assert_eq!(bytes, [0xc0]);
     let mut r = SymbolReader::new(&bytes, true);
     assert!(r.bool());
@@ -193,12 +193,12 @@ fn a_three_symbol_cdf_worked_by_hand() {
     // (32768 - 31671) / 32768. cur(0) = (128 * ((32768 - 31671) >> 6) >> 1) + 4 = 1092, so
     // symbol 1 keeps the bottom 1092 of the range, L = 32768 - 1092 = 31676.
     let mut cdf = [31671, 32768, 0];
-    let mut w = SymbolWriter::new(true);
+    let mut w = SymbolWriter::new(true, usize::MAX);
     w.symbol(1, &mut cdf);
     // The adaptation of 8.2.6 with rate 3 + 0 + 0 + 1 = 4 moves cdf[0], below the symbol
     // coded, towards 0: 31671 - (31671 >> 4).
     assert_eq!(cdf, [31671 - (31671 >> 4), 32768, 1]);
-    let bytes = w.finish();
+    let bytes = w.finish().unwrap();
     let mut read = [31671, 32768, 0];
     let mut r = SymbolReader::new(&bytes, true);
     assert_eq!(r.symbol(&mut read), 1);
@@ -208,10 +208,10 @@ fn a_three_symbol_cdf_worked_by_hand() {
 
 #[test]
 fn literals_go_most_significant_first() {
-    let mut w = SymbolWriter::new(false);
+    let mut w = SymbolWriter::new(false, usize::MAX);
     w.literal(5, 0b10110);
     w.literal(12, 0xabc);
-    let bytes = w.finish();
+    let bytes = w.finish().unwrap();
     let mut r = SymbolReader::new(&bytes, false);
     let mut read = |n: u32| (0..n).fold(0, |x, _| 2 * x + u32::from(r.bool()));
     assert_eq!(read(5), 0b10110);
@@ -231,7 +231,7 @@ fn round_trip(seed: u64, count: usize, adapt: bool) {
         .collect();
     let start = tables.clone();
     let mut coded = Vec::new();
-    let mut w = SymbolWriter::new(adapt);
+    let mut w = SymbolWriter::new(adapt, usize::MAX);
     for _ in 0..count {
         let t = rng.below(tables.len() as u32) as usize;
         let n = tables[t].len() - 1;
@@ -251,7 +251,7 @@ fn round_trip(seed: u64, count: usize, adapt: bool) {
             coded.push((t, s));
         }
     }
-    let bytes = w.finish();
+    let bytes = w.finish().unwrap();
     let mut tables = start;
     let mut r = SymbolReader::new(&bytes, adapt);
     for (i, &(t, s)) in coded.iter().enumerate() {
@@ -277,7 +277,7 @@ fn long_runs_carry_through_many_bytes() {
     // carry has to cross.
     for seed in 0..20 {
         let mut rng = Lcg(seed);
-        let mut w = SymbolWriter::new(false);
+        let mut w = SymbolWriter::new(false, usize::MAX);
         let cdf = [32700u16, 32768, 0];
         let mut coded = Vec::new();
         for _ in 0..20_000 {
@@ -285,11 +285,37 @@ fn long_runs_carry_through_many_bytes() {
             w.symbol(s, &mut cdf.clone());
             coded.push(s);
         }
-        let bytes = w.finish();
+        let bytes = w.finish().unwrap();
         let mut r = SymbolReader::new(&bytes, false);
         for &s in &coded {
             assert_eq!(r.symbol(&mut cdf.clone()), s);
         }
         r.exit();
     }
+}
+
+#[test]
+fn the_buffer_never_grows_past_the_budget() {
+    // Even odds: each bool takes a bit. 20,000 of them need 2,500 bytes; a budget of 1,000
+    // stops the buffer there and refuses the tile, and one of 3,000 holds it.
+    let mut rng = Lcg(9);
+    let bits: Vec<bool> = (0..20_000).map(|_| rng.below(2) == 1).collect();
+    let mut w = SymbolWriter::new(false, 1000);
+    for &b in &bits {
+        w.bool(b);
+        assert!(w.capacity() <= 1000);
+    }
+    assert!(w.finish().is_none());
+    let mut w = SymbolWriter::new(false, 3000);
+    for &b in &bits {
+        w.bool(b);
+        assert!(w.capacity() <= 3000);
+    }
+    let bytes = w.finish().unwrap();
+    assert!(bytes.len() >= 2500);
+    let mut r = SymbolReader::new(&bytes, false);
+    for &b in &bits {
+        assert_eq!(r.bool(), b);
+    }
+    r.exit();
 }
