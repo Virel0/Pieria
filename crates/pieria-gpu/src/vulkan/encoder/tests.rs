@@ -241,9 +241,9 @@ fn textured(n: u32) -> Vec<u8> {
     picture
 }
 
-/// Encodes 10 pictures of 352x288 in H.265 Main at `rate_control`, in segments of 5, and checks
-/// each segment is the VPS, SPS and PPS, an IDR picture and trailing pictures, and the driver's
-/// SPS for Main at 8 bits. Gives the stream and its source pictures.
+/// Encodes 12 pictures of 352x288 in H.265 Main at `rate_control`, in segments of 5 (the last of
+/// 2), and checks each segment is the VPS, SPS and PPS, an IDR picture and trailing pictures,
+/// and the driver's SPS for Main at 8 bits. Gives the stream and its source pictures.
 fn two_h265_segments(rate_control: RateControl) -> (Vec<u8>, Vec<Vec<u8>>) {
     let settings = Settings {
         width: 352,
@@ -267,7 +267,7 @@ fn two_h265_segments(rate_control: RateControl) -> (Vec<u8>, Vec<Vec<u8>>) {
     let mut sources = Vec::new();
     let mut next = |picture: &mut [u8]| {
         let n = sources.len() as u32;
-        if n == 10 {
+        if n == 12 {
             return Ok(false);
         }
         picture.copy_from_slice(&textured(n));
@@ -275,7 +275,7 @@ fn two_h265_segments(rate_control: RateControl) -> (Vec<u8>, Vec<Vec<u8>>) {
         Ok(true)
     };
     let mut out = Vec::new();
-    let sizes: Vec<u32> = (0..3)
+    let sizes: Vec<u32> = (0..4)
         .map(|_| {
             encoder
                 .encode_segment(&mut next, &mut out)
@@ -283,7 +283,11 @@ fn two_h265_segments(rate_control: RateControl) -> (Vec<u8>, Vec<Vec<u8>>) {
                 .pictures
         })
         .collect();
-    assert_eq!(sizes, [5, 5, 0], "two segments, then nothing");
+    assert_eq!(
+        sizes,
+        [5, 5, 2, 0],
+        "two whole segments, a short one, then nothing"
+    );
     let types: Vec<u8> = pieria_headers::nal::annex_b(&out)
         .iter()
         .map(|unit| (unit[0] >> 1) & 0x3f)
@@ -292,7 +296,9 @@ fn two_h265_segments(rate_control: RateControl) -> (Vec<u8>, Vec<Vec<u8>>) {
         .collect();
     assert_eq!(
         types,
-        [32, 33, 34, 19, 1, 1, 1, 1, 32, 33, 34, 19, 1, 1, 1, 1]
+        [
+            32, 33, 34, 19, 1, 1, 1, 1, 32, 33, 34, 19, 1, 1, 1, 1, 32, 33, 34, 19, 1
+        ]
     );
     let sps = pieria_headers::nal::annex_b(encoder.header())
         .into_iter()
@@ -360,7 +366,21 @@ fn encodes_closed_h265_segments_that_decode_to_their_source() {
         for rate_control in [RateControl::ConstantQp(30), RateControl::Vbr(8_000_000)] {
             let (stream, sources) = two_h265_segments(rate_control);
             let scores = decoded_ssim(&stream, &sources);
-            eprintln!("{rate_control:?}: SSIM {scores:.3?}");
+            eprintln!(
+                "{rate_control:?}: {} bytes, SSIM {scores:.3?}",
+                stream.len()
+            );
+            if let RateControl::Vbr(rate) = rate_control {
+                // 12 pictures at 25 a second: 0.48 s, 480 kB at the average (one NVIDIA driver
+                // wrote 552 kB). Rate control lost, the driver falling back to a QP of its own,
+                // wouldn't keep near it: at QP 30 the same pictures take 337 kB.
+                let target = rate * 12 / 25 / 8;
+                let bytes = stream.len() as u64;
+                assert!(
+                    (target * 3 / 4..=target * 13 / 10).contains(&bytes),
+                    "{bytes} bytes for a target of {target}"
+                );
+            }
             let worst = scores.iter().copied().fold(1.0, f64::min);
             assert!(worst > 0.8, "{rate_control:?}: SSIM down to {worst:.3}");
         }
