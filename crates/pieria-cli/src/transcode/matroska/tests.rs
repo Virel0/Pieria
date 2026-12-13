@@ -35,6 +35,7 @@ fn encodes_the_video_again_and_copies_the_rest() {
             pictures: &first,
             end_ns: 400_000_000,
             audio: &[],
+            ends: true,
         },
         &sets,
     )
@@ -45,6 +46,7 @@ fn encodes_the_video_again_and_copies_the_rest() {
             pictures: &second,
             end_ns: 600_000_000,
             audio: &[],
+            ends: true,
         },
         &sets,
     )
@@ -139,4 +141,38 @@ fn pictures_given_another_colour_are_described_by_its_codes() {
     assert_eq!(codes, [1, 1, 1, 1]);
     drop(out);
     let _ = std::fs::remove_file(crate::transcode::mp4::beside(&path, ".pictures.part"));
+}
+
+#[test]
+fn a_run_that_stops_leaves_no_temporary_file() {
+    let subtitle = ass_track("S_TEXT/ASS", SCRIPT, 0);
+    let source_path = saved("transcode-stopped.mkv", &matroska(Some(0), &subtitle, &[]));
+    let source = std::fs::File::open(&*source_path).unwrap();
+    let mkv = pieria_mkv::read(&source, &Limits::default()).unwrap();
+    let dir =
+        std::env::temp_dir().join(format!("pieria-transcode-mkv-stop-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("stopped.mkv");
+    let mut out: Box<dyn Output> = Box::new(MkvFile::create((&source, &mkv), 1, &path).unwrap());
+    out.set_streams(
+        VideoSetup {
+            codec: VideoCodec::H264,
+            size: [176, 144],
+            colour: None,
+        },
+        None,
+    );
+    let segment = Segment {
+        number: 0,
+        pictures: &pictures(0, 5),
+        end_ns: 200_000_000,
+        audio: &[],
+        ends: true,
+    };
+    out.write(&segment, &sets()).unwrap();
+    assert!(dir.join("stopped.mkv.pictures.part").exists());
+    drop(out);
+    let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().collect();
+    assert!(left.is_empty(), "{left:?}");
+    std::fs::remove_dir_all(dir).unwrap();
 }

@@ -8,7 +8,8 @@ use pieria_gpu::encode::RateControl;
 use super::*;
 use crate::transcode::audio::{AudioFrame, AudioSetup, Message, Queue};
 use crate::transcode::encoders::{Choice, Next, VideoCodec};
-use crate::transcode::hls::Hls;
+use crate::transcode::hls::{Hls, Segment, VideoSetup};
+use crate::transcode::output::Output;
 use crate::transcode::video::Cuts;
 
 const MS: i64 = 1_000_000;
@@ -377,6 +378,139 @@ fn decoding_that_stops_part_way_leaves_the_segment_it_was_in_unwritten() {
     assert!(
         !list.contains("seg2.ts") && !list.contains("#EXT-X-ENDLIST"),
         "{list}"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Each part's segment, pictures and whether the segment ended.
+type Parts = Vec<(usize, usize, bool)>;
+
+/// What an output was given: each part's segment, pictures and whether the segment ended.
+#[derive(Default, Clone)]
+struct Recorder(std::sync::Arc<std::sync::Mutex<Parts>>);
+
+impl Output for Recorder {
+    fn set_streams(&mut self, _: VideoSetup, _: Option<crate::transcode::audio::AudioSetup>) {}
+    fn write(
+        &mut self,
+        segment: &Segment<'_>,
+        _: &crate::transcode::units::ParameterSets,
+    ) -> Result<(), Failure> {
+        let part = (segment.number, segment.pictures.len(), segment.ends);
+        self.0.lock().unwrap().push(part);
+        Ok(())
+    }
+    fn finish(self: Box<Self>) -> Result<(), Failure> {
+        Ok(())
+    }
+}
+
+/// Encodes pictures shown at `seconds` into `recorder`, placed as a run of `args` plans,
+/// a call taking at most `gop` pictures.
+fn record(args: &str, seconds: &[f64], gop: u32) -> (Result<Encoded, Failure>, Parts) {
+    let args: Vec<std::ffi::OsString> = args.split_whitespace().map(Into::into).collect();
+    let o = crate::transcode::options::options(&args).unwrap();
+    let plan = crate::transcode::setup::plan(&o, [25, 1]);
+    let mut cuts = crate::transcode::setup::cuts(&plan);
+    let recorder = Recorder::default();
+    let encoding = Encoding {
+        wanted: o.encoder,
+        frame_rate: [25, 1],
+        gop,
+        colour: None,
+        last: plan.last,
+        output: Box::new(recorder.clone()),
+        audio: None,
+    };
+    let shape = Shape {
+        size: SIZE,
+        depth: 8,
+        frame_rate: [25, 1],
+        gop,
+    };
+    let (send, receive) = mpsc::channel();
+    let mut first = None;
+    for (i, &s) in seconds.iter().enumerate() {
+        let ns = (s * 1e9) as i64;
+        let Some(segment) = cuts.place(ns) else {
+            continue;
+        };
+        let p = Decoded {
+            data: vec![i as u8; BYTES],
+            size: SIZE,
+            depth: 8,
+            ns,
+            segment,
+        };
+        match first {
+            None => first = Some(p),
+            Some(_) => send.send(Fed::Picture(p)).unwrap(),
+        }
+    }
+    send.send(Fed::End).unwrap();
+    let mut fake = Fake {
+        sets: parameter_sets(),
+        size: BYTES,
+        gop,
+        calls: Vec::new(),
+    };
+    let (back, _returned) = mpsc::channel();
+    let done = encode_all(
+        &mut fake,
+        (first.unwrap(), &shape),
+        encoding,
+        &receive,
+        &back,
+    );
+    let parts = recorder.0.lock().unwrap().clone();
+    (done, parts)
+}
+
+#[test]
+fn a_whole_file_keeps_going_past_a_long_still_picture() {
+    // A title card shown for 13 s, past two 6 s marks, then a few more pictures.
+    let seconds = [0.0, 13.0, 14.0, 20.0];
+    let whole = "in.mkv out.mp4 --video 0 --codec h264 --format mp4";
+    let (done, parts) = record(whole, &seconds, 300);
+    assert_eq!(done.unwrap().pictures, 4);
+    // A segment at 0, then at the first picture 6 s or more after each one's first.
+    let segments: Vec<(usize, usize)> = parts.iter().map(|&(n, p, _)| (n, p)).collect();
+    assert_eq!(segments, [(0, 1), (1, 2), (2, 1)]);
+}
+
+#[test]
+fn a_long_segment_is_written_a_call_at_a_time() {
+    // One HLS segment of 25 pictures, a call taking at most 10: written in three parts, the
+    // last ending it, so no more than a call's output is held at once.
+    let seconds: Vec<f64> = (0..25).map(|i| f64::from(i) * 0.04).collect();
+    let hls = "in.mkv out --video 0 --codec h264 --starts 0";
+    let (done, parts) = record(hls, &seconds, 10);
+    assert_eq!(done.unwrap().segments, 1);
+    assert_eq!(parts, [(0, 10, false), (0, 10, false), (0, 5, true)]);
+}
+
+#[test]
+fn a_run_stopped_part_way_through_a_long_segment_leaves_no_part_file() {
+    let dir = scratch("aborted-parts");
+    let starts = [0];
+    // 30 pictures, a call taking 4: parts were written to seg0.ts.part when decoding stopped.
+    let (done, _) = encode(
+        &dir,
+        (&starts, 0),
+        pictures(0, 30, &starts, 0),
+        4,
+        None,
+        (false, false),
+    );
+    assert_eq!(done.unwrap_err().code, 5);
+    let left: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+    assert!(
+        !left.iter().any(|n| n.to_string_lossy().starts_with("seg0")),
+        "{left:?}"
     );
     std::fs::remove_dir_all(dir).unwrap();
 }

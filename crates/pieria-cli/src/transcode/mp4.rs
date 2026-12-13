@@ -9,7 +9,7 @@
 //! priming), so both start together.
 
 use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::{BufWriter, Seek, Write};
 use std::path::{Path, PathBuf};
 
 use pieria_fmp4::{WholeTrack, video_file_type, whole_movie};
@@ -17,7 +17,7 @@ use pieria_fmp4::{WholeTrack, video_file_type, whole_movie};
 use super::audio::{AudioSetup, FRAME};
 use super::encoders::VideoCodec;
 use super::hls::{Segment, VideoSetup, audio_track, ticks, video_track};
-use super::output::Output;
+use super::output::{Leftovers, Output};
 use super::units::ParameterSets;
 use crate::remux::output::write_failure;
 use crate::{Failure, failure};
@@ -50,6 +50,8 @@ pub(crate) struct Mp4File<'a> {
     /// The first picture's time, and the first audio frame's in samples.
     first_ns: Option<i64>,
     first_audio: Option<i64>,
+    /// The samples' file, removed if the run stops before OUT is in place.
+    leftovers: Leftovers,
 }
 
 impl<'a> Mp4File<'a> {
@@ -57,6 +59,8 @@ impl<'a> Mp4File<'a> {
     pub(crate) fn create(path: &'a Path) -> Result<Self, Failure> {
         let data_path = beside(path, ".samples.part");
         let data = File::create(&data_path).map_err(|e| write_failure(&e))?;
+        let mut leftovers = Leftovers::default();
+        leftovers.add(data_path.clone());
         Ok(Self {
             path,
             data: BufWriter::with_capacity(1 << 20, data),
@@ -68,6 +72,7 @@ impl<'a> Mp4File<'a> {
             tables: [Table::default(), Table::default()],
             first_ns: None,
             first_audio: None,
+            leftovers,
         })
     }
 
@@ -116,14 +121,16 @@ impl<'a> Mp4File<'a> {
             sync: Some(&v.sync),
             chunks: &video_chunks,
             skip: 0,
+            delay: 0,
             roll: None,
         }];
         if let (Some(setup), Some(audio)) = (&audio_setup, &self.audio) {
-            // What comes before the first picture, the encoder's priming, is skipped.
+            // What comes before the first picture, the encoder's priming, is skipped; audio
+            // that starts after it waits behind an empty edit.
             let start = ticks(self.first_ns.unwrap_or(0), audio.sample_rate);
-            let skip = start
-                .saturating_sub(self.first_audio.unwrap_or(start))
-                .max(0);
+            let lead = start.saturating_sub(self.first_audio.unwrap_or(start));
+            let skip = lead.max(0);
+            let delay = lead.saturating_neg().max(0);
             tracks.push(WholeTrack {
                 setup,
                 sizes: &a.sizes,
@@ -131,11 +138,49 @@ impl<'a> Mp4File<'a> {
                 sync: None,
                 chunks: &audio_chunks,
                 skip: u64::try_from(skip).unwrap_or(0),
+                delay: u64::try_from(delay).unwrap_or(0),
                 roll: Some(-1),
             });
         }
         whole_movie(&tracks).map_err(failure)
     }
+
+    /// The movie box for samples that start after `before` bytes and the box itself: its
+    /// size depends on whether the offsets need 64 bits, which depends on its size, so it's
+    /// worked out again until it stays the same.
+    fn settled_movie(&self, before: u64) -> Result<Vec<u8>, Failure> {
+        let mut moov = self.movie(0)?;
+        // Each pass can only grow it, a track's offsets moving to 64 bits: two tracks settle
+        // in three.
+        for _ in 0..8 {
+            let next = self.movie(before + moov.len() as u64)?;
+            if next.len() == moov.len() {
+                return Ok(next);
+            }
+            moov = next;
+        }
+        Err(Failure::new(5, "a movie box whose size doesn't settle"))
+    }
+}
+
+/// Moves the first `len` bytes of `file` up by `by`, from the end down, a `chunk` at a time,
+/// so the file needs no second copy beside it.
+fn shift_up(file: &mut File, len: u64, by: u64, chunk: usize) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    file.set_len(len + by)?;
+    let mut buffer = vec![0u8; chunk.max(1)];
+    let mut end = len;
+    while end > 0 {
+        let take = (end).min(buffer.len() as u64);
+        let start = end - take;
+        let piece = buffer.get_mut(..take as usize).unwrap_or_default();
+        file.seek(SeekFrom::Start(start))?;
+        file.read_exact(piece)?;
+        file.seek(SeekFrom::Start(start + by))?;
+        file.write_all(piece)?;
+        end = start;
+    }
+    Ok(())
 }
 
 impl Output for Mp4File<'_> {
@@ -175,34 +220,37 @@ impl Output for Mp4File<'_> {
         self.data.flush().map_err(|e| write_failure(&e))?;
         let ftyp = video_file_type(self.video.is_some_and(|v| v.codec == VideoCodec::H264));
         let wide = self.written > u64::from(u32::MAX) - 16;
-        let header = if wide { 16 } else { 8 };
-        // The movie box's size changes only where offsets need 64 bits: work it out twice.
-        let guess = self.movie(0)?.len() as u64;
-        let mut moov = self.movie(ftyp.len() as u64 + guess + header)?;
-        if moov.len() as u64 != guess {
-            moov = self.movie(ftyp.len() as u64 + moov.len() as u64 + header)?;
-        }
-        let part = beside(self.path, ".part");
-        let mut out =
-            BufWriter::with_capacity(1 << 20, File::create(&part).map_err(|e| write_failure(&e))?);
-        let mut put = |bytes: &[u8]| out.write_all(bytes).map_err(|e| write_failure(&e));
-        put(&ftyp)?;
-        put(&moov)?;
-        if wide {
-            put(&1u32.to_be_bytes())?;
-            put(b"mdat")?;
-            put(&(self.written + 16).to_be_bytes())?;
+        let header: &[u8] = &if wide {
+            let mut h = 1u32.to_be_bytes().to_vec();
+            h.extend_from_slice(b"mdat");
+            h.extend_from_slice(&(self.written + 16).to_be_bytes());
+            h
         } else {
             let size = u32::try_from(self.written + 8).map_err(|_| too_large())?;
-            put(&size.to_be_bytes())?;
-            put(b"mdat")?;
+            let mut h = size.to_be_bytes().to_vec();
+            h.extend_from_slice(b"mdat");
+            h
+        };
+        let moov = self.settled_movie((ftyp.len() + header.len()) as u64)?;
+        // The samples move up in their own file to make room for what goes before them, so the
+        // file is never on disk twice; then it takes OUT's place.
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&self.data_path)
+            .map_err(|e| write_failure(&e))?;
+        let before = (ftyp.len() + moov.len() + header.len()) as u64;
+        shift_up(&mut file, self.written, before, 1 << 20).map_err(|e| write_failure(&e))?;
+        file.seek(std::io::SeekFrom::Start(0))
+            .map_err(|e| write_failure(&e))?;
+        for bytes in [&ftyp[..], &moov, header] {
+            file.write_all(bytes).map_err(|e| write_failure(&e))?;
         }
-        let mut data = File::open(&self.data_path).map_err(|e| write_failure(&e))?;
-        std::io::copy(&mut data, &mut out).map_err(|e| write_failure(&e))?;
-        out.flush().map_err(|e| write_failure(&e))?;
-        drop(out);
-        std::fs::rename(&part, self.path).map_err(|e| write_failure(&e))?;
-        std::fs::remove_file(&self.data_path).map_err(|e| write_failure(&e))
+        file.flush().map_err(|e| write_failure(&e))?;
+        drop(file);
+        std::fs::rename(&self.data_path, self.path).map_err(|e| write_failure(&e))?;
+        self.leftovers.forget(&self.data_path);
+        Ok(())
     }
 }
 

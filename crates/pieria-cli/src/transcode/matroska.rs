@@ -21,7 +21,7 @@ use super::audio::AudioSetup;
 use super::encoders::VideoCodec;
 use super::hls::{Segment, VideoSetup};
 use super::mp4::beside;
-use super::output::Output;
+use super::output::{Leftovers, Output};
 use super::units::ParameterSets;
 use crate::remux::output::write_failure;
 use crate::{Failure, failure};
@@ -47,6 +47,9 @@ pub(crate) struct MkvFile<'a> {
     stored: Vec<Stored>,
     video: Option<VideoSetup>,
     record: Option<Vec<u8>>,
+    /// The pictures' file and the file being written, removed if the run stops before OUT is
+    /// in place.
+    leftovers: Leftovers,
 }
 
 impl<'a> MkvFile<'a> {
@@ -58,6 +61,8 @@ impl<'a> MkvFile<'a> {
     ) -> Result<Self, Failure> {
         let pictures_path = beside(path, ".pictures.part");
         let pictures = File::create(&pictures_path).map_err(|e| write_failure(&e))?;
+        let mut leftovers = Leftovers::default();
+        leftovers.add(pictures_path.clone());
         Ok(Self {
             source,
             mkv,
@@ -68,6 +73,7 @@ impl<'a> MkvFile<'a> {
             stored: Vec::new(),
             video: None,
             record: None,
+            leftovers,
         })
     }
 
@@ -296,9 +302,12 @@ impl Output for MkvFile<'_> {
 
     fn finish(mut self: Box<Self>) -> Result<(), Failure> {
         let part = beside(self.path, ".part");
+        self.leftovers.add(part.clone());
         self.write_file(&part)?;
         std::fs::rename(&part, self.path).map_err(|e| write_failure(&e))?;
-        std::fs::remove_file(&self.pictures_path).map_err(|e| write_failure(&e))
+        self.leftovers.forget(&part);
+        // The pictures' file goes with the leftovers.
+        Ok(())
     }
 }
 

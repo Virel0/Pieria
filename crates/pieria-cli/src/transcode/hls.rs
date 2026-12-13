@@ -19,7 +19,7 @@ use pieria_ts::{Codec as TsCodec, StreamSetup, Writer};
 
 use super::audio::{AudioFrame, AudioSetup, FRAME};
 use super::encoders::VideoCodec;
-use super::output::Output;
+use super::output::{Leftovers, Output};
 use super::units::{ParameterSets, Sample};
 use crate::remux::output::{Output as Segments, write_atomically, write_failure};
 use crate::{Failure, failure};
@@ -47,6 +47,9 @@ pub(crate) struct Segment<'a> {
     /// a frame's duration at the end of the stream.
     pub(crate) end_ns: i64,
     pub(crate) audio: &'a [AudioFrame],
+    /// Whether the segment ends with these pictures: a segment longer than one encoder call
+    /// takes comes in parts.
+    pub(crate) ends: bool,
 }
 
 /// The video's codec, picture size and colour.
@@ -69,6 +72,10 @@ pub(crate) struct Hls<'a> {
     /// Made from the first segment's parameter sets.
     muxer: Option<Muxer>,
     fmp4: bool,
+    /// The segment written in parts so far, if one is under way, and its first picture's time.
+    open: Option<(usize, i64)>,
+    /// Its temporary file, removed if the run stops before the segment is whole.
+    leftovers: Leftovers,
 }
 
 enum Muxer {
@@ -93,6 +100,8 @@ impl<'a> Hls<'a> {
             audio: None,
             muxer: None,
             fmp4,
+            open: None,
+            leftovers: Leftovers::default(),
         })
     }
 
@@ -153,7 +162,20 @@ impl Output for Hls<'_> {
             None => Ok(Vec::new()),
         }
         .map_err(failure)?;
-        let start = segment.pictures.first().map_or(segment.end_ns, |p| p.ns);
+        let first = segment.pictures.first().map_or(segment.end_ns, |p| p.ns);
+        let (_, start) = *self.open.get_or_insert((segment.number, first));
+        let part = self.dir.join(format!(
+            "seg{}.{}.part",
+            segment.number,
+            if self.fmp4 { "m4s" } else { "ts" }
+        ));
+        if !segment.ends {
+            // Written on to the segment's temporary file; it's put in place once whole.
+            self.leftovers.add(part);
+            return self.out.append(segment.number, &bytes);
+        }
+        self.open = None;
+        self.leftovers.forget(&part);
         let length = seconds(segment.end_ns.saturating_sub(start));
         self.out.end(segment.number, &bytes, length)
     }

@@ -138,15 +138,19 @@ fn encode_all(
     let mut writing = Writing::start(encoding, encoder, shape)?;
     let mut held = Some(first);
     let mut number = None;
+    // Whether the last part written ended its segment.
+    let mut ended = true;
     while let Some(first) = held.take() {
-        if number.is_some_and(|n: usize| first.segment != n + 1) {
+        if ended && number.is_some_and(|n: usize| first.segment != n + 1) {
             return Err(missing());
         }
         let n = first.segment;
         number = Some(n);
-        let done = segment(encoder, first, receive, back, shape)?;
+        let done = part(encoder, first, receive, back, shape)?;
         held = done.next;
-        writing.write(n, &done.bytes, done.times, held.as_ref().map(|p| p.ns))?;
+        ended = done.ends;
+        let next_ns = held.as_ref().map(|p| p.ns);
+        writing.write(n, &done.bytes, done.times, (next_ns, ended))?;
     }
     if writing.last.is_some_and(|last| number != Some(last)) {
         return Err(missing());
@@ -205,15 +209,15 @@ impl<'a> Writing<'a> {
         })
     }
 
-    /// Writes segment `n`: the encoder's output `bytes`, its pictures shown at `times`, with
-    /// the audio shown before `next_ns`, the next segment's first picture's time (or all that's
-    /// left, without one).
+    /// Writes a part of segment `n`: the encoder's output `bytes`, its pictures shown at
+    /// `times`, with the audio shown before `next_ns`, the next picture's time (or all that's
+    /// left, without one); `ends` when the segment ends with it.
     fn write(
         &mut self,
         n: usize,
         bytes: &[u8],
         times: Vec<i64>,
-        next_ns: Option<i64>,
+        (next_ns, ends): (Option<i64>, bool),
     ) -> Result<(), Failure> {
         let samples = units::samples(self.codec, bytes, &mut self.sets).map_err(failure)?;
         if samples.len() != times.len() {
@@ -237,10 +241,11 @@ impl<'a> Writing<'a> {
             pictures: &pictures,
             end_ns: next_ns.unwrap_or(last_ns.saturating_add(self.frame_ns)),
             audio: &frames,
+            ends,
         };
         self.output.write(&segment, &self.sets)?;
         let done = &mut self.done;
-        done.segments += 1;
+        done.segments += u64::from(ends);
         done.pictures += pictures.len() as u64;
         done.video_bytes += pictures
             .iter()
@@ -256,18 +261,22 @@ impl<'a> Writing<'a> {
     }
 }
 
-/// One segment encoded.
+/// One encoder call's part of a segment.
 struct Done {
     /// The encoder's output.
     bytes: Vec<u8>,
     /// Each picture's time.
     times: Vec<i64>,
-    /// The next segment's first picture, if one came.
+    /// The next picture, if one came: of this segment, or the next one's first.
     next: Option<Decoded>,
+    /// Whether the segment ends with this part.
+    ends: bool,
 }
 
-/// Encodes the pictures of `first`'s segment.
-fn segment(
+/// Encodes `first` and the pictures of its segment after it, as many as one encoder call takes
+/// ([`Shape::gop`]): a segment longer than that is written a part at a time, each starting with
+/// an IDR picture, so what's held in memory is bounded by the call, not the segment.
+fn part(
     encoder: &mut dyn VideoEncoder,
     first: Decoded,
     receive: &Receiver<Fed>,
@@ -281,7 +290,7 @@ fn segment(
     let mut bytes = Vec::new();
     let mut stopped = false;
     let mut aborted = None;
-    while !stopped {
+    {
         let mut next = |picture: &mut [u8]| {
             let p = match current.take() {
                 Some(p) => p,
@@ -316,11 +325,23 @@ fn segment(
             return Err(f);
         }
         encoded?;
+        if !stopped {
+            // The call took all it takes: the next picture says whether the segment goes on.
+            let next = take(receive)?;
+            let ends = next.as_ref().is_none_or(|p| p.segment != n);
+            return Ok(Done {
+                bytes,
+                times,
+                next,
+                ends,
+            });
+        }
     }
     Ok(Done {
         bytes,
         times,
         next: held,
+        ends: true,
     })
 }
 

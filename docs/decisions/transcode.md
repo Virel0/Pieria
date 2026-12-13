@@ -55,17 +55,27 @@ codec of its own:
   has ended.
 
 - **Whole files** (`--format mp4|mkv`, OUT a file rather than a folder, no `--starts`): the same
-  pipeline with a keyframe every 6 s, as Melete forces them. MP4, Melete's offline copies, is one
-  file with its movie box before the samples, as ffmpeg's `+faststart` writes it
-  (`docs/observations/mp4-whole-file.md`): the samples go to a file beside OUT as they're
-  encoded, a chunk of video and one of audio per 6 s, and OUT is put together at the end, its
-  audio's edit list skipping what comes before the first picture. Matroska, Melete's make-room
-  compression, is from Matroska sources only: the video track described anew (codec, record,
-  size) and every audio and subtitle track, attachment, chapter and tag copied, as ffmpeg's
-  `-map 0:v:N -map 0:a? -map 0:s? -map 0:t? -c copy` keeps them; the encoded pictures wait in a
-  file beside OUT, and OUT is written at the end through `pieria-mkv`'s writer with the copied
-  frames as the source stores them and the pictures put among them by time. Both are written
-  under a temporary name and renamed into place.
+  pipeline, a new segment (and IDR picture) at the first picture 6 s or more after the last
+  one's first, as Melete forces keyframes, counted from the pictures themselves: a long still
+  picture leaves no segment empty, and whatever the file says of its length (or doesn't) makes
+  no difference. MP4, Melete's offline copies, is one file with its movie box before the
+  samples, as ffmpeg's `+faststart` writes it (`docs/observations/mp4-whole-file.md`): the
+  samples go to a file beside OUT as they're encoded, a chunk of video and one of audio per
+  part; at the end the movie box is worked out until its size settles (offsets moving to 64
+  bits grow it), the samples move up in their own file to make room for it, and that file takes
+  OUT's place, so the samples are on disk once, not twice. The audio's edit list skips what comes
+  before the first picture (the encoder's priming), or where the audio starts after the
+  picture, waits behind an empty edit. Matroska, Melete's make-room compression, is from
+  Matroska sources only: the video track described anew (codec, record, size) and every audio
+  and subtitle track, attachment, chapter and tag copied, as ffmpeg's `-map 0:v:N -map 0:a?
+  -map 0:s? -map 0:t? -c copy` keeps them; the encoded pictures wait in a file beside OUT, and
+  OUT is written at the end through `pieria-mkv`'s writer with the copied frames as the source
+  stores them and the pictures put among them by time, so the encoded video is on disk twice
+  until the end. Both are written under a temporary name and renamed into place; a run that
+  stops removes its temporary files.
+- **Memory:** one encoder call takes at most 20 s of pictures, and each call's output is written
+  as it comes (a long HLS segment in parts to its temporary file), so what's held stays bounded
+  however long a segment or file runs.
 
 Refused with status 4, so the host falls back to ffmpeg: files other than Matroska and MP4,
 video other than H.264, H.265 and AV1, processing where no Vulkan device decodes the stream,

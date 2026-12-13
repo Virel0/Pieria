@@ -49,7 +49,7 @@ pub fn init_segment(tracks: &[TrackSetup]) -> Result<Vec<u8>, Error> {
     w.boxed(b"moov", |w| {
         movie_header(w, tracks, MOVIE_TIMESCALE, 0)?;
         for track in tracks {
-            trak(w, track, (0, 0), MOVIE_TIMESCALE, empty_tables)?;
+            trak(w, track, (0, 0, 0), MOVIE_TIMESCALE, empty_tables)?;
         }
         w.boxed(b"mvex", |w| {
             for track in tracks {
@@ -144,23 +144,27 @@ fn matrix(w: &mut Writer) {
 /// A track (`trak`) whose media lasts `duration` ticks of its own time scale, with the sample
 /// tables `tables` writes; 0 for a fragmented movie's tracks. A track that lasts adds an edit
 /// list (`edts`) of one edit, as ffmpeg writes one: the media from `skip` ticks in, the priming
-/// an encoder put before the audio, to its end. The track lasts as long as the edit, in the
-/// movie's time scale, `movie_timescale` ticks a second.
+/// an encoder put before the audio, to its end; after an empty edit of `delay` ticks where the
+/// track starts that late. The track lasts as long as its edits, in the movie's time scale,
+/// `movie_timescale` ticks a second.
 pub(crate) fn trak(
     w: &mut Writer,
     track: &TrackSetup,
-    (duration, skip): (u64, u64),
+    (duration, skip, delay): (u64, u64, u64),
     movie_timescale: u32,
     tables: impl FnOnce(&mut Writer) -> Result<(), Error>,
 ) -> Result<(), Error> {
-    let shown = duration.saturating_sub(skip);
-    let in_movie =
-        u128::from(shown) * u128::from(movie_timescale) / u128::from(track.timescale.max(1));
-    let in_movie = u64::try_from(in_movie).unwrap_or(u64::MAX);
+    let in_movie = |ticks: u64| {
+        let ticks =
+            u128::from(ticks) * u128::from(movie_timescale) / u128::from(track.timescale.max(1));
+        u64::try_from(ticks).unwrap_or(u64::MAX)
+    };
+    let shown = in_movie(duration.saturating_sub(skip));
+    let delay = in_movie(delay);
     w.boxed(b"trak", |w| {
-        track_header(w, track, in_movie)?;
+        track_header(w, track, shown.saturating_add(delay))?;
         if duration > 0 {
-            edit_list(w, in_movie, skip)?;
+            edit_list(w, (shown, skip), delay)?;
         }
         w.boxed(b"mdia", |w| {
             let version = u8::from(duration > u64::from(u32::MAX));
@@ -176,21 +180,32 @@ pub(crate) fn trak(
     })
 }
 
-/// An edit list of one edit: `duration` ticks of the movie, of the media from its time `from`,
-/// at rate 1.0.
-fn edit_list(w: &mut Writer, duration: u64, from: u64) -> Result<(), Error> {
+/// An edit list: `duration` ticks of the movie, of the media from its time `from`, at rate
+/// 1.0; first an empty edit of `delay` ticks of the movie (its media time -1, as ffmpeg writes
+/// it) where that's more than zero.
+fn edit_list(w: &mut Writer, (duration, from): (u64, u64), delay: u64) -> Result<(), Error> {
+    let mut edits = Vec::with_capacity(2);
+    if delay > 0 {
+        edits.push((delay, u64::MAX));
+    }
+    edits.push((duration, from));
     w.boxed(b"edts", |w| {
-        let version = u8::from(duration.max(from) > u64::from(u32::MAX));
-        w.full(b"elst", version, 0, |w| {
-            w.u32(1);
-            if version == 1 {
-                w.u64(duration);
-                w.u64(from);
-            } else {
-                w.u32(duration as u32);
-                w.u32(from as u32);
+        let wide = edits
+            .iter()
+            .any(|&(d, f)| d > u64::from(u32::MAX) || (f != u64::MAX && f > u64::from(u32::MAX)));
+        w.full(b"elst", u8::from(wide), 0, |w| {
+            w.u32(edits.len() as u32);
+            for &(duration, from) in &edits {
+                // u64::MAX is -1 in either width: an empty edit.
+                if wide {
+                    w.u64(duration);
+                    w.u64(from);
+                } else {
+                    w.u32(duration as u32);
+                    w.u32(from as u32);
+                }
+                w.u32(0x0001_0000);
             }
-            w.u32(0x0001_0000);
             Ok(())
         })
     })

@@ -31,6 +31,9 @@ pub struct WholeTrack<'a> {
     pub chunks: &'a [(u64, u32)],
     /// Ticks at the start the edit list skips: an audio encoder's priming.
     pub skip: u64,
+    /// Ticks the track starts after the movie does, as an empty edit before its own; 0 for
+    /// none.
+    pub delay: u64,
     /// A roll group every sample belongs to, as for AAC (see [`crate::Samples::roll`]).
     pub roll: Option<i16>,
 }
@@ -72,7 +75,9 @@ pub fn whole_movie(tracks: &[WholeTrack<'_>]) -> Result<Vec<u8>, Error> {
     let duration = tracks
         .iter()
         .map(|t| {
-            let shown = total(t.durations).saturating_sub(t.skip);
+            let shown = total(t.durations)
+                .saturating_sub(t.skip)
+                .saturating_add(t.delay);
             let movie =
                 u128::from(shown) * u128::from(timescale) / u128::from(t.setup.timescale.max(1));
             u64::try_from(movie).unwrap_or(u64::MAX)
@@ -85,7 +90,9 @@ pub fn whole_movie(tracks: &[WholeTrack<'_>]) -> Result<Vec<u8>, Error> {
         movie_header(w, &setups, timescale, duration)?;
         for t in tracks {
             let lasts = total(t.durations);
-            trak(w, t.setup, (lasts, t.skip), timescale, |w| tables(w, t))?;
+            trak(w, t.setup, (lasts, t.skip, t.delay), timescale, |w| {
+                tables(w, t)
+            })?;
         }
         Ok(())
     })?;

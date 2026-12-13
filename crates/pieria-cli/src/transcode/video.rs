@@ -40,6 +40,9 @@ pub(crate) struct Cuts {
     current: usize,
     /// Whether a picture has fallen in one.
     started: bool,
+    /// For a whole file: a segment starts at the first picture this long after the last
+    /// segment's first, whatever the starts say (none are given).
+    every: Option<(i64, i64)>,
 }
 
 impl Cuts {
@@ -49,6 +52,19 @@ impl Cuts {
             starts,
             current: from,
             started: false,
+            every: None,
+        }
+    }
+
+    /// Segments for a whole file: the first at the first picture, each next one at the first
+    /// picture `interval_ns` or more after the last one's first. A long still picture or a
+    /// gap leaves no segment empty, and how long the file says it lasts doesn't matter.
+    pub(crate) fn every(interval_ns: i64) -> Self {
+        Self {
+            starts: Vec::new(),
+            current: 0,
+            started: false,
+            every: Some((interval_ns, 0)),
         }
     }
 
@@ -56,6 +72,15 @@ impl Cuts {
     /// never one before the last picture's. None for a picture before the first segment's
     /// start that comes before any picture placed: those are left out.
     pub(crate) fn place(&mut self, ns: i64) -> Option<usize> {
+        if let Some((interval, since)) = self.every.as_mut() {
+            if !self.started {
+                (self.started, *since) = (true, ns);
+            } else if ns.saturating_sub(*since) >= *interval {
+                self.current += 1;
+                *since = ns;
+            }
+            return Some(self.current);
+        }
         let first = self.starts.get(self.current).copied().unwrap_or(i64::MAX);
         if !self.started && ns < first {
             return None;

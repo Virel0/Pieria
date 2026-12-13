@@ -129,40 +129,53 @@ pub(crate) fn frame_rate(rate: Option<(u64, u64)>) -> [u32; 2] {
 /// How often a whole file gets a keyframe, as Melete has ffmpeg force them.
 pub(crate) const WHOLE_KEYFRAMES_NS: i64 = 6_000_000_000;
 
+/// The longest stretch one encoder call takes, so what's held in memory stays bounded however
+/// long a segment runs.
+const MOST_CALL_NS: i64 = 20_000_000_000;
+
 /// Where segments start, the one the run starts with, the last it must reach, and the most
-/// pictures one encoder call takes.
+/// pictures one encoder call takes; for a whole file, the interval segments start at instead.
 pub(crate) struct Plan {
     pub(crate) starts: Vec<i64>,
     pub(crate) from: usize,
     pub(crate) last: Option<usize>,
     pub(crate) gop: u32,
+    pub(crate) every: Option<i64>,
 }
 
-/// The run's segments: those `--starts` gives, or for a whole file one every
-/// [`WHOLE_KEYFRAMES_NS`] through its `duration_ns`, the first taking every picture before the
-/// second.
-pub(crate) fn plan(o: &Options, duration_ns: Option<i64>, frame_rate: [u32; 2]) -> Plan {
+/// The run's segments: those `--starts` gives, or for a whole file one at the first picture
+/// [`WHOLE_KEYFRAMES_NS`] or more after the last one's first, from the first picture on,
+/// whatever the file says of its length.
+pub(crate) fn plan(o: &Options, frame_rate: [u32; 2]) -> Plan {
     if !o.format().whole() {
         return Plan {
             starts: o.starts.clone(),
             from: o.from,
             last: Some(o.starts.len() - 1),
             gop: gop(&o.starts, o.from, frame_rate),
+            every: None,
         };
     }
-    let count = duration_ns.unwrap_or(0).max(0) / WHOLE_KEYFRAMES_NS;
-    let mut starts = vec![i64::MIN];
-    starts.extend((1..=count).map(|k| k * WHOLE_KEYFRAMES_NS));
     Plan {
-        starts,
+        // No audio is cut: it all goes in.
+        starts: vec![i64::MIN],
         from: 0,
         last: None,
         gop: gop(&[0, WHOLE_KEYFRAMES_NS], 0, frame_rate),
+        every: Some(WHOLE_KEYFRAMES_NS),
     }
 }
 
-/// The most pictures one encoder call takes: the longest segment's, with two to spare, at
-/// least one, at most [`MOST_PICTURES`].
+/// Which segment each picture falls in, as `plan` says.
+pub(crate) fn cuts(plan: &Plan) -> super::video::Cuts {
+    match plan.every {
+        Some(interval) => super::video::Cuts::every(interval),
+        None => super::video::Cuts::new(plan.starts.clone(), plan.from),
+    }
+}
+
+/// The most pictures one encoder call takes: the longest segment's, but at most
+/// [`MOST_CALL_NS`]' worth, with two to spare; at least one, at most [`MOST_PICTURES`].
 pub(crate) fn gop(starts: &[i64], from: usize, [num, den]: [u32; 2]) -> u32 {
     let longest = starts
         .iter()
@@ -170,7 +183,8 @@ pub(crate) fn gop(starts: &[i64], from: usize, [num, den]: [u32; 2]) -> u32 {
         .zip(starts.iter().skip(from + 1))
         .map(|(a, b)| b.saturating_sub(*a))
         .max()
-        .unwrap_or(6_000_000_000);
+        .unwrap_or(6_000_000_000)
+        .min(MOST_CALL_NS);
     let pictures = i128::from(longest) * i128::from(num) / (i128::from(den.max(1)) * 1_000_000_000);
     u32::try_from(pictures + 2)
         .unwrap_or(MOST_PICTURES)

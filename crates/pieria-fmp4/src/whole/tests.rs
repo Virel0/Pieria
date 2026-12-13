@@ -48,6 +48,7 @@ fn file() -> Vec<u8> {
                 sync: Some(&sync),
                 chunks: &shifted[0],
                 skip: 0,
+                delay: 0,
                 roll: None,
             },
             WholeTrack {
@@ -57,6 +58,7 @@ fn file() -> Vec<u8> {
                 sync: None,
                 chunks: &shifted[1],
                 skip: 1024,
+                delay: 0,
                 roll: Some(-1),
             },
         ])
@@ -140,6 +142,7 @@ fn tables_that_disagree_are_refused() {
         sync: None,
         chunks: &[(0, 3)],
         skip: 0,
+        delay: 0,
         roll: None,
     };
     assert!(whole_movie(&[track]).is_err());
@@ -156,4 +159,47 @@ fn h264_files_are_compatible_with_avc1() {
     let ftyp = video_file_type(true);
     assert_eq!(&ftyp[4..8], b"ftyp");
     assert_eq!(&ftyp[16..], b"isomiso2avc1mp41");
+}
+
+#[test]
+fn a_track_that_starts_late_gets_an_empty_edit_first() {
+    let setups = tracks();
+    let sizes = [10u32, 10];
+    let durations = [1024u32, 1024];
+    let audio = WholeTrack {
+        setup: &setups[1],
+        sizes: &sizes,
+        durations: &durations,
+        sync: None,
+        chunks: &[(0, 2)],
+        skip: 0,
+        // 50 ms at 48 kHz.
+        delay: 2400,
+        roll: None,
+    };
+    let moov = whole_movie(&[audio]).unwrap();
+    let mut file = video_file_type(false);
+    file.extend_from_slice(&moov);
+    file.extend_from_slice(&28u32.to_be_bytes());
+    file.extend_from_slice(b"mdat");
+    file.extend_from_slice(&[0; 20]);
+    let movie = pieria_mp4::read(&file[..], &Limits::default()).unwrap();
+    let track = &movie.tracks[0];
+    assert_eq!(
+        track.edits,
+        [
+            Edit {
+                duration: 2400,
+                media_time: None,
+                rate: 0x10000
+            },
+            Edit {
+                duration: 2048,
+                media_time: Some(0),
+                rate: 0x10000
+            }
+        ]
+    );
+    // The track, and the movie, last as long as both edits.
+    assert_eq!((track.duration, movie.duration), (4448, 4448));
 }

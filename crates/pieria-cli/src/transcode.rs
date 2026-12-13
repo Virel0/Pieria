@@ -38,10 +38,11 @@
 //! segment it was in is neither written nor listed.
 //!
 //! **Whole files.** With `--format mp4` or `mkv`, OUT is one file and `--starts`, `--from` and
-//! `--offset-ms` aren't taken: pictures get an IDR picture every 6 s, as Melete forces
-//! keyframes. MP4 ([`mp4`]) has its movie box before the samples, as ffmpeg's `+faststart`
-//! writes it; Matroska ([`matroska`]), from a Matroska file only, keeps every audio and subtitle
-//! track, attachment, chapter and tag of the source and takes no `--audio`.
+//! `--offset-ms` aren't taken: a new segment, with an IDR picture, starts at the first picture
+//! 6 s or more after the last one's first, as Melete forces keyframes. MP4 ([`mp4`]) has its
+//! movie box before the samples, as ffmpeg's `+faststart` writes it; Matroska ([`matroska`]),
+//! from a Matroska file only, keeps every audio and subtitle track, attachment, chapter and tag
+//! of the source and takes no `--audio`.
 //!
 //! **Pictures.** `--scale WxH`, `--filter`, `--matrix` and `--tonemap` are `gpu-decode`'s;
 //! `--height H` scales to that height and the width ffmpeg's `scale=-2:H` gives (the nearest
@@ -194,8 +195,7 @@ fn transcode(o: &Options) -> Result<Summary, Failure> {
     };
     let zero_ns = audio_zero(&source, &file, &report, o)?;
     let frame_rate = frame_rate(details.frame_rate);
-    let duration_ns = report.duration_ns.and_then(|d| i64::try_from(d).ok());
-    let plan = plan(o, duration_ns, frame_rate);
+    let plan = plan(o, frame_rate);
     let output: Box<dyn Output + '_> = match (o.format(), &read) {
         (Format::Mp4, _) => Box::new(mp4::Mp4File::create(&o.dir)?),
         (Format::Mkv, Read::Matroska(mkv)) => Box::new(matroska::MkvFile::create(
@@ -287,7 +287,7 @@ fn run_threads(
                 encode::run(encoding, (&receive, &decoded_on), &back)
             })
             .map_err(|_| failure(Error::Thread))?;
-        let mut cuts = video::Cuts::new(plan.starts.clone(), plan.from);
+        let mut cuts = cuts(plan);
         let mut stopped = false;
         let mut out = |frame: &pieria_gpu::decode::Frame<'_>, ns: i64| {
             let Some(segment) = cuts.place(ns) else {

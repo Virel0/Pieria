@@ -94,7 +94,7 @@ pub fn audio_movie(
             track.timescale,
             duration - skip,
         )?;
-        trak(w, track, (duration, skip), track.timescale, |w| {
+        trak(w, track, (duration, skip, 0), track.timescale, |w| {
             tables(w, samples, data_at)
         })?;
         if tags.is_empty() {
