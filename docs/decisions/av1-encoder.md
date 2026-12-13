@@ -1,0 +1,66 @@
+Decision: Pieria encodes AV1 on the CPU with an encoder of its own, the crate `pieria-av1enc`,
+written from the AV1 Bitstream & Decoding Process Specification (v1.0.0 with errata 1, the
+Alliance for Open Media's text as its av1-spec repository publishes it, commit 5e04f3f) and, for
+the configuration record, the AV1 Codec ISO Media File Format Binding.
+- **Sources:** those specifications and the published AV1 papers only. No AV1 encoder's or
+  decoder's source is read (libaom, SVT-AV1, rav1e, dav1d, rav1d, FFmpeg, GStreamer or any
+  other), nor writing that quotes it. Decoders are black boxes: dav1d and ffmpeg's libdav1d
+  decoder are run on the encoder's streams to check that each decodes without a message and that
+  the frames decoded equal the encoder's own reconstruction bit for bit. What the specification
+  leaves to an encoder (forward transforms, quantizer rounding, the choice of partitions and
+  modes, how the arithmetic encoder carries and ends) is worked out here from the decoding
+  process it has to invert. IVF, which no AV1 specification covers, is written in its common
+  layout (a 32-byte file header, a 12-byte header per frame, little-endian) and checked by both
+  decoders reading it.
+- **Tables:** the default CDFs (10.3), the default scans, the quantizer lookups, the smooth
+  weights, `Dr_Intra_Derivative`, `Cos128_Lookup` and the context offset tables are copied out of
+  the specification's text by `crates/pieria-av1enc/src/tables/extract.py`, which finds each
+  table by name and checks its count against the dimensions; the few tables of names
+  (`Mode_To_Txfm`, the intra transform sets) are written out by hand from section 5.11.
+- **Pipeline:** a picture is extended to whole 64 × 64 superblocks by repeating its edge
+  samples. Each superblock is searched, then written. The search tries each square from 32 × 32
+  down to 8 × 8 whole and as four quarters, keeping the cheaper by squared error plus a Lagrange
+  multiplier times an estimate of the bits; 64 × 64 squares are always split. A block's luma mode
+  is the best of the four modes that predict it best by summed absolute difference, each tried
+  with every transform type its size allows; its chroma mode likewise, with the transform type
+  the mode implies. The tile is then written: partitions, modes and coefficients with CDFs that
+  adapt as they code (8.3), then the OBUs: a temporal delimiter, the sequence header, and a frame
+  OBU of the uncompressed header and the one tile.
+- **Reconstruction loop:** every trial is reconstructed with the decoder's own processes: intra
+  prediction with its edges, `BlockDecoded` flags and availability (7.11.2), dequantization
+  (7.12.3), the inverse transforms step by step (7.13) and the clip to the bit depth. The block
+  chosen is kept in the reconstruction, from which later blocks predict, so the encoder and a
+  decoder see the same samples.
+- **Entropy coder:** the mirror of the symbol decoder (8.2): the same interval arithmetic and
+  CDF adaptation, bytes given out once no later symbol can change them but by a carry, and the
+  end written so the exit process finds its trailing one bit at `n - 15` with zeros after it.
+- **Checking bit-exactness:** `tests/files/make.sh` encodes test pictures at several
+  quantizers, decodes each stream with ffmpeg's libdav1d decoder (which must print nothing), and
+  records checksums of the stream and of the decoded frames; `tests/decode.rs` encodes the same
+  pictures and needs both, so a stream that changes has to pass through the decoder again. Each
+  pull request adds what it ran besides: larger frames and random sizes and quantizers through
+  dav1d. The fuzz target `av1_encode` encodes random small pictures and reads every unit back
+  with Pieria's own AV1 header parser; the decoder check stays in the tests.
+- **Stage 1:** shown key frames only, at a fixed quantizer (`base_q_idx` 1 to 255, not
+  lossless), 8 and 10 bits 4:2:0 (Main profile), one tile, so at most 4096 samples wide and
+  4096 × 2304 in all; `seq_level_idx` 31 (no level claimed) and no timing information. Off and
+  signalled off: the loop filter (levels 0), CDEF and loop restoration, the intra edge filter,
+  filter intra, superres, film grain, screen content tools. Not used: chroma from luma, angle
+  deltas, 64 × 64 and rectangular blocks, transform splits (`TX_MODE_LARGEST`), the identity and
+  one-dimensional transform types. The command-line tool has no AV1 command yet; the example
+  `av1_encode` encodes raw video to IVF or OBU files for checking and timing, since nothing an
+  app runs can use intra-only frames at a fixed quantizer.
+- **Later stages,** as planned: (2) inter frames, references and motion search; (3) the
+  deblocking filter, CDEF and loop restoration, and rate control; (4) tiles, threads, SIMD
+  with safe twins and speed presets; then quality and speed against SVT-AV1. The speed rule
+  (`speed-and-memory.md`) holds: apps keep CPU AV1 encoding on ffmpeg until this encoder is
+  faster than SVT-AV1 at equal quality and uses no more memory.
+
+Why: AV1 encoding on the CPU was the job left to ffmpeg without a replacement. The Rust
+encoder that passed vetting, rav1e, was slower than SVT-AV1 at every setting a timing trial
+tried, so adding it wouldn't meet the speed rule; an encoder of Pieria's own can be shaped around
+its threads and its GPU paths and owes nothing to another codebase. Writing it from the
+specification alone, with decoders only as black boxes, keeps it free of any question of being
+derived from another encoder.
+
+Date: 2026-12-12

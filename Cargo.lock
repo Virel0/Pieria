@@ -283,6 +283,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pieria-av1enc"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
+ "pieria-headers",
+]
+
+[[package]]
 name = "pieria-avi"
 version = "0.0.0"
 dependencies = [

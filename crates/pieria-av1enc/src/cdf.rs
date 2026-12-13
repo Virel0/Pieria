@@ -1,0 +1,104 @@
+//! The CDFs a tile codes with (8.3.2), from the defaults of section 10.3 that
+//! `init_non_coeff_cdfs` and `init_coeff_cdfs` copy: only those of the syntax elements an intra
+//! frame without screen content tools, segmentation, delta quantizers, CDEF or loop restoration
+//! codes, in square blocks of up to 32 × 32 (so chroma from luma is always allowed).
+
+mod coeff0;
+mod coeff1;
+mod coeff2;
+mod coeff3;
+mod defaults;
+
+use pieria_core::Error;
+
+/// The coefficient CDFs of one quantizer context, each flattened in the order of its
+/// dimensions in 10.3 (without the quantizer context, which picks the whole set).
+#[derive(Debug, Clone)]
+pub(crate) struct CoeffDefaults {
+    /// `TxbSkipCdf[ TX_SIZES ][ TXB_SKIP_CONTEXTS ][ 3 ]`.
+    pub(crate) txb_skip: [u16; 195],
+    /// `EobPt16Cdf[ PLANE_TYPES ][ 2 ][ 6 ]`.
+    pub(crate) eob_pt_16: [u16; 24],
+    /// `EobPt64Cdf[ PLANE_TYPES ][ 2 ][ 8 ]`.
+    pub(crate) eob_pt_64: [u16; 32],
+    /// `EobPt256Cdf[ PLANE_TYPES ][ 2 ][ 10 ]`.
+    pub(crate) eob_pt_256: [u16; 40],
+    /// `EobPt1024Cdf[ PLANE_TYPES ][ 12 ]`.
+    pub(crate) eob_pt_1024: [u16; 24],
+    /// `EobExtraCdf[ TX_SIZES ][ PLANE_TYPES ][ EOB_COEF_CONTEXTS ][ 3 ]`.
+    pub(crate) eob_extra: [u16; 270],
+    /// `DcSignCdf[ PLANE_TYPES ][ DC_SIGN_CONTEXTS ][ 3 ]`.
+    pub(crate) dc_sign: [u16; 18],
+    /// `CoeffBaseEobCdf[ TX_SIZES ][ PLANE_TYPES ][ SIG_COEF_CONTEXTS_EOB ][ 4 ]`.
+    pub(crate) coeff_base_eob: [u16; 160],
+    /// `CoeffBaseCdf[ TX_SIZES ][ PLANE_TYPES ][ SIG_COEF_CONTEXTS ][ 5 ]`.
+    pub(crate) coeff_base: [u16; 2100],
+    /// `CoeffBrCdf[ TX_SIZES ][ PLANE_TYPES ][ LEVEL_CONTEXTS ][ BR_CDF_SIZE + 1 ]`.
+    pub(crate) coeff_br: [u16; 1050],
+}
+
+/// The CDFs of one tile, adapted as it is coded.
+#[derive(Debug, Clone)]
+pub(crate) struct Cdfs {
+    /// `IntraFrameYModeCdf[ 5 ][ 5 ][ 14 ]`.
+    pub(crate) y_mode: [u16; 350],
+    /// `UVModeCflAllowedCdf[ 13 ][ 15 ]`.
+    pub(crate) uv_mode_cfl: [u16; 195],
+    /// `AngleDeltaCdf[ 8 ][ 8 ]`.
+    pub(crate) angle_delta: [u16; 64],
+    /// `PartitionW8Cdf[ 4 ][ 5 ]`.
+    pub(crate) partition_8: [u16; 20],
+    /// `PartitionW16Cdf[ 4 ][ 11 ]`.
+    pub(crate) partition_16: [u16; 44],
+    /// `PartitionW32Cdf[ 4 ][ 11 ]`.
+    pub(crate) partition_32: [u16; 44],
+    /// `PartitionW64Cdf[ 4 ][ 11 ]`.
+    pub(crate) partition_64: [u16; 44],
+    /// `SkipCdf[ 3 ][ 3 ]`.
+    pub(crate) skip: [u16; 9],
+    /// `IntraTxTypeSet1Cdf[ 2 ][ 13 ][ 8 ]`.
+    pub(crate) tx_set1: [u16; 208],
+    /// `IntraTxTypeSet2Cdf[ 3 ][ 13 ][ 6 ]`.
+    pub(crate) tx_set2: [u16; 234],
+    /// The coefficient CDFs.
+    pub(crate) coeff: CoeffDefaults,
+}
+
+impl Cdfs {
+    /// The CDFs a frame without a primary reference frame starts each tile with, for its
+    /// `base_q_idx` (7.20's `init_non_coeff_cdfs` and `init_coeff_cdfs`).
+    pub(crate) fn new(base_q_idx: u8) -> Self {
+        let coeff = match base_q_idx {
+            0..=20 => coeff0::COEFF_Q0,
+            21..=60 => coeff1::COEFF_Q1,
+            61..=120 => coeff2::COEFF_Q2,
+            _ => coeff3::COEFF_Q3,
+        };
+        Self {
+            y_mode: defaults::INTRA_FRAME_Y_MODE,
+            uv_mode_cfl: defaults::UV_MODE_CFL_ALLOWED,
+            angle_delta: defaults::ANGLE_DELTA,
+            partition_8: defaults::PARTITION_W8,
+            partition_16: defaults::PARTITION_W16,
+            partition_32: defaults::PARTITION_W32,
+            partition_64: defaults::PARTITION_W64,
+            skip: defaults::SKIP,
+            tx_set1: defaults::INTRA_TX_TYPE_SET1,
+            tx_set2: defaults::INTRA_TX_TYPE_SET2,
+            coeff,
+        }
+    }
+}
+
+/// The CDF at `index` of a flattened table of CDFs `len` entries long each.
+pub(crate) fn at(table: &mut [u16], index: usize, len: usize) -> Result<&mut [u16], Error> {
+    table
+        .get_mut(index * len..(index + 1) * len)
+        .ok_or(Error::Invalid {
+            at: 0,
+            what: "AV1 encoder: a CDF context out of range",
+        })
+}
+
+#[cfg(test)]
+mod tests;
