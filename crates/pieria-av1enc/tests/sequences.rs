@@ -207,6 +207,18 @@ fn inter_frames_copy_a_still_picture() {
 }
 
 #[test]
+fn inter_frames_take_fewer_bits_on_motion() {
+    // Past the first frame, which both code alike, inter frames take under half the bytes
+    // key frames take for the same moving pictures, headers included.
+    let (settings, raw) = pan(4);
+    let (first, _) = encode(&raw[..64 * 48 * 3 / 2], settings, 1);
+    let (keys, _) = encode(&raw, settings, 1);
+    let (inter, _) = encode(&raw, settings, 10);
+    let (keys, inter) = (keys.len() - first.len(), inter.len() - first.len());
+    assert!(inter * 2 < keys, "{inter} vs {keys}");
+}
+
+#[test]
 fn a_key_frame_interval_of_zero_is_refused() {
     let (settings, _) = pan(1);
     assert!(Gop::new(settings, 0, &Limits::default()).is_err());

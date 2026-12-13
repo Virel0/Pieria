@@ -85,12 +85,44 @@ pub(crate) struct InterCdfs {
     pub(crate) ref_mv: [u16; 18],
     /// `DrlModeCdf[ 3 ][ 3 ]`.
     pub(crate) drl_mode: [u16; 9],
+    /// The motion vector CDFs of `MvCtx` 0 (`MV_INTRABC_CONTEXT`, the other, is for intra
+    /// block copy).
+    pub(crate) mv: MvCdfs,
     /// `InterTxTypeSet1Cdf[ 2 ][ 17 ]`.
     pub(crate) tx_set1: [u16; 34],
     /// `InterTxTypeSet2Cdf[ 13 ]`.
     pub(crate) tx_set2: [u16; 13],
     /// `InterTxTypeSet3Cdf[ 4 ][ 3 ]`.
     pub(crate) tx_set3: [u16; 12],
+}
+
+/// The motion vector CDFs of one `MvCtx`, those of each component (`comp`, 0 for rows)
+/// side by side.
+#[derive(Debug, Clone)]
+pub(crate) struct MvCdfs {
+    /// `MvJointCdf[ MvCtx ][ 5 ]`.
+    pub(crate) joint: [u16; 5],
+    /// `MvClassCdf[ MvCtx ][ comp ][ 12 ]`.
+    pub(crate) class: [u16; 24],
+    /// `MvClass0BitCdf[ MvCtx ][ comp ][ 3 ]`.
+    pub(crate) class0_bit: [u16; 6],
+    /// `MvClass0FrCdf[ MvCtx ][ comp ][ mv_class0_bit ][ 5 ]`.
+    pub(crate) class0_fr: [u16; 20],
+    /// `MvClass0HpCdf[ MvCtx ][ comp ][ 3 ]`.
+    pub(crate) class0_hp: [u16; 6],
+    /// `MvSignCdf[ MvCtx ][ comp ][ 3 ]`.
+    pub(crate) sign: [u16; 6],
+    /// `MvBitCdf[ MvCtx ][ comp ][ i ][ 3 ]`.
+    pub(crate) bit: [u16; 60],
+    /// `MvFrCdf[ MvCtx ][ comp ][ 5 ]`.
+    pub(crate) fr: [u16; 10],
+    /// `MvHpCdf[ MvCtx ][ comp ][ 3 ]`.
+    pub(crate) hp: [u16; 6],
+}
+
+/// Two copies of `cdf` side by side: one for each motion vector component.
+fn twice<const N: usize, const M: usize>(cdf: &[u16; N]) -> [u16; M] {
+    std::array::from_fn(|i| cdf.get(i % N).copied().unwrap_or(0))
 }
 
 impl InterCdfs {
@@ -103,6 +135,17 @@ impl InterCdfs {
             zero_mv: inter::ZERO_MV,
             ref_mv: inter::REF_MV,
             drl_mode: inter::DRL_MODE,
+            mv: MvCdfs {
+                joint: inter::MV_JOINT,
+                class: inter::MV_CLASS,
+                class0_bit: twice(&inter::MV_CLASS0_BIT),
+                class0_fr: inter::MV_CLASS0_FR,
+                class0_hp: twice(&inter::MV_CLASS0_HP),
+                sign: twice(&inter::MV_SIGN),
+                bit: twice(&inter::MV_BIT),
+                fr: inter::MV_FR,
+                hp: twice(&inter::MV_HP),
+            },
             tx_set1: inter::INTER_TX_TYPE_SET1,
             tx_set2: inter::INTER_TX_TYPE_SET2,
             tx_set3: inter::INTER_TX_TYPE_SET3,

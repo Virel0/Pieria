@@ -80,10 +80,24 @@ fn the_inter_defaults_are_cdfs_with_entries_as_specified() {
         ("tx_set1", &k.tx_set1[..], 17),
         ("tx_set2", &k.tx_set2[..], 13),
         ("tx_set3", &k.tx_set3[..], 3),
+        ("mv joint", &k.mv.joint[..], 5),
+        ("mv class", &k.mv.class[..], 12),
+        ("mv class0_bit", &k.mv.class0_bit[..], 3),
+        ("mv class0_fr", &k.mv.class0_fr[..], 5),
+        ("mv class0_hp", &k.mv.class0_hp[..], 3),
+        ("mv sign", &k.mv.sign[..], 3),
+        ("mv bit", &k.mv.bit[..], 3),
+        ("mv fr", &k.mv.fr[..], 5),
+        ("mv hp", &k.mv.hp[..], 3),
     ] {
         well_formed(name, table, len);
     }
     // Default_Is_Inter_Cdf's first context and Default_Y_Mode_Cdf's first entry (10.3).
     assert_eq!(&k.is_inter[..3], &[806, 32768, 0]);
     assert_eq!(k.y_mode[0], 22801);
+    // The motion vector CDFs written once in 10.3 are copied for both components, the
+    // products of the text worked out.
+    assert_eq!(k.mv.class0_hp, [160 * 128, 32768, 0, 160 * 128, 32768, 0]);
+    assert_eq!(&k.mv.bit[..3], &[136 * 128, 32768, 0]);
+    assert_eq!(&k.mv.bit[..30], &k.mv.bit[30..]);
 }

@@ -1,13 +1,14 @@
 //! `inter_frame_mode_info( )` (5.11.18) after `skip`: `is_inter`, then an intra block's modes
-//! (5.11.22) or an inter block's reference frame, mode and stack index (5.11.23 to 5.11.26),
-//! with no segmentation, CDEF, delta quantizers, compound prediction, motion modes or
-//! switchable filters to code.
+//! (5.11.22) or an inter block's reference frame, mode, stack index and motion vector
+//! (5.11.23 to 5.11.26), with no segmentation, CDEF, delta quantizers, compound prediction,
+//! motion modes or switchable filters to code.
 
 use pieria_core::Error;
 
 use super::TileWriter;
 use crate::cdf::at;
 use crate::frame::{ALLOW_HIGH_PRECISION_MV, Block, Entry, Inter, inter_mode};
+use crate::mvcode;
 use crate::mvstack;
 use crate::tables::SIZE_GROUP;
 
@@ -109,8 +110,10 @@ impl TileWriter<'_> {
         }
         // assign_mv( 0 ).
         let pred = stack.pred(inter.mode, inter.ref_mv_idx);
-        // Motion vector differences (`NEWMV`) aren't coded yet.
-        if !new && pred == inter.mv {
+        if new {
+            let diff = [inter.mv[0] - pred[0], inter.mv[1] - pred[1]];
+            mvcode::write(&mut self.w, &mut k.mv, diff, ALLOW_HIGH_PRECISION_MV)
+        } else if pred == inter.mv {
             Ok(())
         } else {
             Err(mismatch)

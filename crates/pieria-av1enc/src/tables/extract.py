@@ -37,7 +37,7 @@ CDFS = [
 ]
 
 # The CDFs inter frames add: intra modes outside key frames, the reference frame, the inter
-# modes, and the inter transform types.
+# modes, the motion vector differences, and the inter transform types.
 INTER_CDFS = [
     ("Y_MODE", "Default_Y_Mode_Cdf", [4, 14]),
     ("IS_INTER", "Default_Is_Inter_Cdf", [4, 3]),
@@ -46,6 +46,15 @@ INTER_CDFS = [
     ("ZERO_MV", "Default_Zero_Mv_Cdf", [2, 3]),
     ("REF_MV", "Default_Ref_Mv_Cdf", [6, 3]),
     ("DRL_MODE", "Default_Drl_Mode_Cdf", [3, 3]),
+    ("MV_JOINT", "Default_Mv_Joint_Cdf", [5]),
+    ("MV_CLASS", "Default_Mv_Class_Cdf", [2, 12]),
+    ("MV_CLASS0_BIT", "Default_Mv_Class0_Bit_Cdf", [3]),
+    ("MV_CLASS0_FR", "Default_Mv_Class0_Fr_Cdf", [2, 2, 5]),
+    ("MV_CLASS0_HP", "Default_Mv_Class0_Hp_Cdf", [3]),
+    ("MV_SIGN", "Default_Mv_Sign_Cdf", [3]),
+    ("MV_BIT", "Default_Mv_Bit_Cdf", [10, 3]),
+    ("MV_FR", "Default_Mv_Fr_Cdf", [2, 5]),
+    ("MV_HP", "Default_Mv_Hp_Cdf", [3]),
     ("INTER_TX_TYPE_SET1", "Default_Inter_Tx_Type_Set1_Cdf", [2, 17]),
     ("INTER_TX_TYPE_SET2", "Default_Inter_Tx_Type_Set2_Cdf", [13]),
     ("INTER_TX_TYPE_SET3", "Default_Inter_Tx_Type_Set3_Cdf", [4, 3]),

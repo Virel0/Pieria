@@ -7,8 +7,8 @@
 //! puts a key frame every so many frames and inter frames between. Square partitions from
 //! 32 × 32 down to 8 × 8, and 64 × 64 inter blocks without residual; every intra prediction mode
 //! but chroma from luma, palette and filter intra, without angle deltas; inter blocks from the
-//! frame before with the motion vector stack's candidates; DCT and ADST transforms; no loop
-//! filters, CDEF or loop restoration.
+//! frame before with the motion vector stack's candidates or a searched vector at quarter
+//! samples; DCT and ADST transforms; no loop filters, CDEF or loop restoration.
 //! [`ivf_header`] and [`ivf_frame_header`] wrap the units in IVF.
 
 #![forbid(unsafe_code)]
@@ -23,6 +23,8 @@ mod frame;
 mod gop;
 mod inter;
 mod ivf;
+mod motion;
+mod mvcode;
 mod mvstack;
 mod obu;
 mod plane;

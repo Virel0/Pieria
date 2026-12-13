@@ -44,6 +44,42 @@ pub(crate) const REF_MV: [u16; 18] = [
 /// `Default_Drl_Mode_Cdf[3][3]`, flattened.
 pub(crate) const DRL_MODE: [u16; 9] = [13104, 32768, 0, 24560, 32768, 0, 18945, 32768, 0];
 
+/// `Default_Mv_Joint_Cdf[5]`.
+pub(crate) const MV_JOINT: [u16; 5] = [4096, 11264, 19328, 32768, 0];
+
+/// `Default_Mv_Class_Cdf[2][12]`, flattened.
+pub(crate) const MV_CLASS: [u16; 24] = [
+    28672, 30976, 31858, 32320, 32551, 32656, 32740, 32757, 32762, 32767, 32768, 0, 28672, 30976,
+    31858, 32320, 32551, 32656, 32740, 32757, 32762, 32767, 32768, 0,
+];
+
+/// `Default_Mv_Class0_Bit_Cdf[3]`.
+pub(crate) const MV_CLASS0_BIT: [u16; 3] = [27648, 32768, 0];
+
+/// `Default_Mv_Class0_Fr_Cdf[2][2][5]`, flattened.
+pub(crate) const MV_CLASS0_FR: [u16; 20] = [
+    16384, 24576, 26624, 32768, 0, 12288, 21248, 24128, 32768, 0, 16384, 24576, 26624, 32768, 0,
+    12288, 21248, 24128, 32768, 0,
+];
+
+/// `Default_Mv_Class0_Hp_Cdf[3]`.
+pub(crate) const MV_CLASS0_HP: [u16; 3] = [20480, 32768, 0];
+
+/// `Default_Mv_Sign_Cdf[3]`.
+pub(crate) const MV_SIGN: [u16; 3] = [16384, 32768, 0];
+
+/// `Default_Mv_Bit_Cdf[10][3]`, flattened.
+pub(crate) const MV_BIT: [u16; 30] = [
+    17408, 32768, 0, 17920, 32768, 0, 18944, 32768, 0, 20480, 32768, 0, 22528, 32768, 0, 24576,
+    32768, 0, 28672, 32768, 0, 29952, 32768, 0, 29952, 32768, 0, 30720, 32768, 0,
+];
+
+/// `Default_Mv_Fr_Cdf[2][5]`, flattened.
+pub(crate) const MV_FR: [u16; 10] = [8192, 17408, 21248, 32768, 0, 8192, 17408, 21248, 32768, 0];
+
+/// `Default_Mv_Hp_Cdf[3]`.
+pub(crate) const MV_HP: [u16; 3] = [16384, 32768, 0];
+
 /// `Default_Inter_Tx_Type_Set1_Cdf[2][17]`, flattened.
 pub(crate) const INTER_TX_TYPE_SET1: [u16; 34] = [
     4458, 5560, 7695, 9709, 13330, 14789, 17537, 20266, 21504, 22848, 23934, 25474, 27727, 28915,

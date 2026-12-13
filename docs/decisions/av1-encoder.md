@@ -93,20 +93,28 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   `allow_high_precision_mv`), no switchable motion modes, no compound references and no global
   motion; the loop filter, CDEF and loop restoration stay off and are signalled off. A block of
   an inter frame is intra, as in a key frame, or an inter block from `LAST_FRAME` of one of the
-  modes `NEARESTMV`, `NEARMV` (at each stack index `drl_mode` can reach) and `GLOBALMV` (a zero
-  vector, the global motion being the identity); `NEWMV`, which codes a vector of its own,
-  follows with the motion search. The motion vector stack follows 7.10.2 step by step for a
-  single reference without the temporal candidates, and is built again when the tile is written,
-  from what was coded before each block. Inter blocks are predicted with 7.11.3's motion vector
-  scaling and block inter prediction (two passes of `Subpel_Filters` with its rounding, the
-  four-tap filter for sides of 4, samples clamped to the reference frame's visible edge), and
-  take one transform their size: DCT or ADST each way up to 16 × 16, DCT at 32 × 32, the chroma
-  type following luma's as 5.11.40 does. 64 × 64 squares may be coded whole as inter blocks
-  without residual; every other block is still 8 × 8 to 32 × 32.
-- **Choosing inter blocks:** a block's candidates are the stack's vectors. Each distinct
-  vector is predicted as the decoder will and coded without residual and with it, by squared
-  error plus the Lagrange multiplier times a guess at the bits, and the cheapest is set against
-  the best intra block.
+  modes `NEARESTMV`, `NEARMV` (at each stack index `drl_mode` can reach), `GLOBALMV` (a zero
+  vector, the global motion being the identity) and `NEWMV`, which codes the difference from a
+  stack entry. The motion vector stack follows 7.10.2 step by step for a single reference
+  without the temporal candidates, and is built again when the tile is written, from what was
+  coded before each block. Inter blocks are predicted with 7.11.3's motion vector scaling and
+  block inter prediction (two passes of `Subpel_Filters` with its rounding, the four-tap filter
+  for sides of 4, samples clamped to the reference frame's visible edge), and take one transform
+  their size: DCT or ADST each way up to 16 × 16, DCT at 32 × 32, the chroma type following
+  luma's as 5.11.40 does. 64 × 64 squares may be coded whole as inter blocks without residual;
+  every other block is still 8 × 8 to 32 × 32.
+- **Choosing inter blocks:** a block's candidates are the stack's vectors and the motion
+  search's, the latter as `NEWMV` from the stack entry whose difference is guessed cheapest.
+  Each distinct vector is predicted as the decoder will and coded without residual and with
+  it, by squared error plus the Lagrange multiplier times a guess at the bits, and the
+  cheapest is set against the best intra block. The motion search, which the specification
+  leaves to the encoder, starts from the stack's first two vectors and zero, rounded to whole
+  samples, runs a diamond search whose step halves from 16 samples to 1, then tries the eight
+  neighbours at half and then quarter samples through the decoder's own interpolation; each
+  position costs its sum of absolute differences plus the square root of the multiplier times
+  a guess at the difference's bits, and vectors reach at most 16 samples past the frame's
+  edges. Motion vector differences are coded as 5.11.32 reads them, without the high
+  precision bit.
 - **Later stages,** as planned: (3) the deblocking filter, CDEF and loop restoration, and rate
   control; (4) tiles, threads, SIMD with safe twins and speed presets; then quality and speed
   against SVT-AV1. The speed rule (`speed-and-memory.md`) holds: apps keep CPU AV1 encoding

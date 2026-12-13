@@ -1,13 +1,16 @@
 //! The inter blocks of an inter frame. A block's candidates are the vectors the motion vector
-//! stack offers (`NEARESTMV`, `NEARMV` at each index the stack can code, `GLOBALMV`). Each
-//! distinct vector is tried in full: predicted as the decoder will (7.11.3), then coded
-//! without residual (`skip`) and with it, with the transform types the size allows, by squared
-//! error plus the multiplier times a guess at the bits. The cheapest wins, against the best intra block where
+//! stack offers (`NEARESTMV`, `NEARMV` at each index the stack can code, `GLOBALMV`) and the
+//! motion search's (`NEWMV`, from the stack entry whose difference costs least). Each distinct
+//! vector is tried in full: predicted as the decoder will (7.11.3), then coded without
+//! residual (`skip`) and with it, with the transform types the size allows, by squared error
+//! plus the multiplier times a guess at the bits. The cheapest wins, against the best intra block where
 //! one is allowed; a 64 × 64 square is only ever an inter block without residual.
 
 use super::{Search, Trial, block};
 use crate::frame::{ALLOW_HIGH_PRECISION_MV, Block, Inter, Node, inter_mode};
 use crate::inter::{Reference, predict};
+use crate::motion::{self, Target};
+use crate::mvcode;
 use crate::mvstack::{self, Stack};
 use crate::tables::{inter_chroma_tx_type, tx_type};
 
@@ -71,7 +74,7 @@ impl Search<'_> {
             block(&self.frame.source[1], x / 2, y / 2, n / 2),
             block(&self.frame.source[2], x / 2, y / 2, n / 2),
         ];
-        let mut candidates = inter_candidates(&stack);
+        let mut candidates = self.inter_candidates(&stack, reference, &sources[0], x, y, n);
         candidates.sort_by(|a, b| a.bits.total_cmp(&b.bits));
         let mut tried: Vec<[i32; 2]> = Vec::with_capacity(candidates.len());
         let mut best: Option<Choice> = None;
@@ -97,6 +100,69 @@ impl Search<'_> {
             recon: Default::default(),
             cost: f64::MAX,
         })
+    }
+
+    /// The vectors to try for the block at sample `x`, `y`, `n` square, with `stack` its
+    /// motion vector stack and `source` its luma samples.
+    fn inter_candidates(
+        &self,
+        stack: &Stack,
+        reference: &Reference,
+        source: &[i32],
+        x: usize,
+        y: usize,
+        n: usize,
+    ) -> Vec<Candidate> {
+        let candidate = |mode, ref_mv_idx, bits| Candidate {
+            inter: Inter {
+                mode,
+                ref_mv_idx,
+                mv: stack.pred(mode, ref_mv_idx),
+            },
+            bits,
+        };
+        let mut out = vec![
+            candidate(inter_mode::NEARESTMV, 0, 1.0),
+            candidate(inter_mode::GLOBALMV, 0, 2.5),
+        ];
+        for idx in 1..4 {
+            if idx == 1 || stack.found > idx {
+                out.push(candidate(inter_mode::NEARMV, idx, 2.0 + idx as f64));
+            }
+        }
+        let target = Target {
+            source,
+            x,
+            y,
+            n,
+            frame: (self.frame.width, self.frame.height),
+            bit_depth: self.frame.bit_depth,
+        };
+        let starts = [stack.mv(0), stack.mv(1), [0, 0]];
+        let mv = motion::search(reference, &target, &starts, self.lambda.sqrt());
+        // RefMvIdx 0 always, and 1 and 2 where the stack holds more entries.
+        let last = stack.found.clamp(1, 3) - 1;
+        let new = (0..=last)
+            .filter_map(|idx| {
+                let pred = stack.pred(inter_mode::NEWMV, idx);
+                let diff = [mv[0] - pred[0], mv[1] - pred[1]];
+                let codable = diff
+                    .iter()
+                    .all(|&d| mvcode::codable(d, ALLOW_HIGH_PRECISION_MV));
+                codable.then(|| (idx, 1.0 + idx as f64 + mvcode::estimate_bits(diff)))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        if let Some((ref_mv_idx, bits)) = new {
+            out.push(Candidate {
+                inter: Inter {
+                    mode: inter_mode::NEWMV,
+                    ref_mv_idx,
+                    mv,
+                },
+                bits,
+            });
+        }
+        out
     }
 
     /// Codes the block at sample `x`, `y` of `sources` predicted as `candidate` says, the
@@ -211,26 +277,4 @@ impl Search<'_> {
         self.frame.grid.store(&block);
         (Node::Block(Box::new(block)), choice.cost)
     }
-}
-
-/// The vectors to try for a block whose motion vector stack is `stack`.
-fn inter_candidates(stack: &Stack) -> Vec<Candidate> {
-    let candidate = |mode, ref_mv_idx, bits| Candidate {
-        inter: Inter {
-            mode,
-            ref_mv_idx,
-            mv: stack.pred(mode, ref_mv_idx),
-        },
-        bits,
-    };
-    let mut out = vec![
-        candidate(inter_mode::NEARESTMV, 0, 1.0),
-        candidate(inter_mode::GLOBALMV, 0, 2.5),
-    ];
-    for idx in 1..4 {
-        if idx == 1 || stack.found > idx {
-            out.push(candidate(inter_mode::NEARMV, idx, 2.0 + idx as f64));
-        }
-    }
-    out
 }
