@@ -9,8 +9,8 @@
 //! [`ts`] reads Opus's framing in MPEG transport streams.
 //! `docs/decisions/opus-decoder.md` says what is decoded and why.
 //!
-//! An [`Encoder`] encodes 48 kHz mono or stereo into CELT packets of 20 ms
-//! (`docs/decisions/opus-encoder.md`).
+//! An [`Encoder`] encodes 48 kHz mono or stereo into CELT packets of 20 ms, and
+//! [`ogg::Writer`] puts them in an Ogg file (`docs/decisions/opus-encoder.md`).
 //!
 //! RFC 6716 makes its reference decoder's source code the normative specification; the tables,
 //! and SILK's fixed-point arithmetic, follow it, under the notice in `LICENSE-RFC6716`.

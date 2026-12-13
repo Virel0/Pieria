@@ -92,5 +92,8 @@ and 1.6 dB higher. At equal rate it was within 1 dB of libopus or better on 12 o
 and speech signals, better by 1.3 to 6.2 dB on three of them, and 1.4 to 2.0 dB worse on the
 thirteenth, a recording; the rest of the gap is on the five signals of steady sine waves (4 to 13
 dB), where libopus also spends up to twice the bits.
+Converting 5 minutes of stereo FLAC took 1.3 to 1.6 s against ffmpeg's 2.3 to 2.5 s on an ARM64
+desktop, and 3.5 to 4.5 s against 5.0 to 5.1 s on a low-power x86-64 machine, with 6 to 18 MiB
+of memory against 17 to 56 (`docs/benchmarks/2026-12-13-opus-encode.md`).
 
 Date: 2026-12-13

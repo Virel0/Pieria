@@ -34,6 +34,7 @@ pieria-mp3 = { path = "../pieria-mp3" }
 pieria-mp4 = { path = "../pieria-mp4" }
 pieria-mpeg2 = { path = "../pieria-mpeg2" }
 pieria-nvenc = { path = "../pieria-nvenc" }
+pieria-opus = { path = "../pieria-opus" }
 pieria-probe = { path = "../pieria-probe", features = ["serde"] }
 pieria-quality = { path = "../pieria-quality" }
 pieria-remux = { path = "../pieria-remux" }
