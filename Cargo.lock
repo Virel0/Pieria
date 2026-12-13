@@ -439,6 +439,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pieria-jpeg"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
+]
+
+[[package]]
 name = "pieria-loudness"
 version = "0.0.0"
 dependencies = [
