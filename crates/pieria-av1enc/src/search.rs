@@ -55,7 +55,7 @@ pub(crate) struct Search<'a> {
     /// Whether blocks may have coefficients; without, every block is its prediction.
     coefficients: bool,
     /// The frame inter blocks predict from, in an inter frame.
-    reference: Option<&'a Reference>,
+    reference: Option<&'a Reference<'a>>,
 }
 
 impl<'a> Search<'a> {
@@ -65,7 +65,7 @@ impl<'a> Search<'a> {
         frame: &'a mut FrameState,
         forward: &'a Forward,
         coefficients: bool,
-        reference: Option<&'a Reference>,
+        reference: Option<&'a Reference<'a>>,
     ) -> Self {
         let quantizer = Quantizer::new(frame.bit_depth, frame.qindex);
         let step = f64::from(quantizer.ac()) / 8.0;

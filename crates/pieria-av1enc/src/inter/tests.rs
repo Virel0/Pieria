@@ -1,14 +1,14 @@
 use super::{Reference, predict, start};
 
-/// A reference frame of `w` × `h` luma samples whose sample at `x`, `y` is `f( x, y )`, with
-/// chroma planes of 100.
-fn reference(w: usize, h: usize, f: impl Fn(usize, usize) -> u16) -> Reference {
+/// The planes of a frame of `w` × `h` luma samples whose sample at `x`, `y` is `f( x, y )`,
+/// with chroma planes of 100.
+fn planes(w: usize, h: usize, f: impl Fn(usize, usize) -> u16) -> [Vec<u16>; 3] {
     let luma = (0..h)
         .flat_map(|y| (0..w).map(move |x| (x, y)))
         .map(|(x, y)| f(x, y))
         .collect();
     let chroma = vec![100; w.div_ceil(2) * h.div_ceil(2)];
-    Reference::new(&[luma, chroma.clone(), chroma], w, h).unwrap()
+    [luma, chroma.clone(), chroma]
 }
 
 #[test]
@@ -21,7 +21,8 @@ fn planes_of_the_wrong_size_are_refused() {
 
 #[test]
 fn whole_sample_vectors_copy_and_clamp_at_the_edges() {
-    let r = reference(16, 16, |x, y| (x + 16 * y) as u16);
+    let p = planes(16, 16, |x, y| (x + 16 * y) as u16);
+    let r = Reference::new(&p, 16, 16).unwrap();
     let mut out = vec![0; 16];
     // Two samples right and one up, from 0, 0: the top row repeats above the frame.
     predict(&r, 0, 0, 0, 4, 4, [-8, 16], 8, &mut out);
@@ -38,7 +39,8 @@ fn whole_sample_vectors_copy_and_clamp_at_the_edges() {
 fn a_half_sample_on_a_ramp_lands_halfway() {
     // The regular filter at phase 8 is symmetric and sums to 128: on a ramp it gives the
     // midpoint exactly, with the rounding of 7.11.3.2 losing nothing.
-    let r = reference(32, 32, |x, _| (4 * x) as u16);
+    let p = planes(32, 32, |x, _| (4 * x) as u16);
+    let r = Reference::new(&p, 32, 32).unwrap();
     let mut out = vec![0; 64];
     predict(&r, 0, 8, 8, 8, 8, [0, 4], 8, &mut out);
     for row in out.chunks(8) {
@@ -58,4 +60,13 @@ fn chroma_moves_half_as_far_in_finer_steps() {
     assert_eq!(start(0, 8, 0), 1024 + 32);
     assert_eq!(start(0, 8, 1), 512 + 32);
     assert_eq!(start(3, -2, 1), 3 * 1024 - 128 + 32);
+}
+
+#[test]
+fn the_planes_are_borrowed_not_copied() {
+    let planes = [vec![1u16; 16], vec![2; 4], vec![3; 4]];
+    let r = Reference::new(&planes, 4, 4).unwrap();
+    for (borrowed, given) in r.planes.iter().zip(&planes) {
+        assert!(std::ptr::eq(borrowed.as_ptr(), given.as_ptr()));
+    }
 }

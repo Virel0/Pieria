@@ -39,7 +39,7 @@ impl Search<'_> {
         r: usize,
         c: usize,
         bsl: u32,
-        reference: &Reference,
+        reference: &Reference<'_>,
     ) -> (Node, f64) {
         let choice = self.inter_choice(r, c, bsl, reference);
         if bsl == 4 {
@@ -60,7 +60,7 @@ impl Search<'_> {
     }
 
     /// The cheapest way to code the square at `r`, `c` as an inter block.
-    fn inter_choice(&self, r: usize, c: usize, bsl: u32, reference: &Reference) -> Choice {
+    fn inter_choice(&self, r: usize, c: usize, bsl: u32, reference: &Reference<'_>) -> Choice {
         let grid = &self.frame.grid;
         let written = |r, c| grid.entry(r, c).written;
         let stack = mvstack::find(grid, written, r, c, bsl, ALLOW_HIGH_PRECISION_MV);
@@ -105,7 +105,7 @@ impl Search<'_> {
         &self,
         candidate: &Candidate,
         (x, y, bsl): (usize, usize, u32),
-        reference: &Reference,
+        reference: &Reference<'_>,
         sources: &[Vec<i32>; 3],
     ) -> Choice {
         let n = 4usize << bsl;
