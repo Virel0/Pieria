@@ -3,6 +3,7 @@
 //! then its horizontal edges top to bottom, luma and both chroma components.
 
 use crate::picture::{Current, Kind, MbInfo};
+use crate::simd;
 use crate::tables::chroma_qp;
 
 use filter::{CHROMA_LINES, LUMA_LINES, Thresholds};
@@ -139,6 +140,35 @@ fn vertical_edge<const N: usize, const K: usize>(
     }
 }
 
+/// Filters a vertical luma edge of a plane `width` wide whose first line's first sample past
+/// the edge is at `q0`: its 16 rows of 8 samples turned into 8 lanes of 16 lines
+/// ([`simd::rows_to_lanes`]), filtered side by side, and turned back.
+fn vertical_luma(plane: &mut [u8], width: usize, q0: usize, t: &Thresholds<LUMA_LINES>) {
+    let Some(first) = q0.checked_sub(4) else {
+        return;
+    };
+    let mut rows = [[0u8; 8]; LUMA_LINES];
+    for (i, row) in rows.iter_mut().enumerate() {
+        let at = first + i * width;
+        let Some(run) = plane.get(at..).and_then(<[u8]>::first_chunk::<8>) else {
+            return;
+        };
+        *row = *run;
+    }
+    let lanes = simd::rows_to_lanes(&rows);
+    let mut v = lanes.map(|l| l.map(i16::from));
+    if !filter::luma(&mut v, t) {
+        return;
+    }
+    let rows = simd::lanes_to_rows(&v.map(|l| l.map(|s| s as u8)));
+    for (i, row) in rows.iter().enumerate() {
+        let at = first + i * width;
+        if let Some(run) = plane.get_mut(at..).and_then(<[u8]>::first_chunk_mut::<8>) {
+            *run = *row;
+        }
+    }
+}
+
 /// A macroblock's `QPY` as the filter takes it: 0 for I_PCM (8.7.2.2).
 fn qp(m: &MbInfo) -> i32 {
     if m.kind == Kind::Pcm {
@@ -184,9 +214,7 @@ fn macroblock(
         let p = across(0, k);
         let t = thresholds::<LUMA_LINES>(b, (qp(p) + qp(q) + 1) >> 1, offsets);
         let q0 = my * width + mx + 4 * k;
-        vertical_edge::<LUMA_LINES, 8>(&mut pic.planes.y, width, q0, |l, i| {
-            filter::luma_row(l, &t, i);
-        });
+        vertical_luma(&mut pic.planes.y, width, q0, &t);
         if k % 2 == 1 {
             continue;
         }

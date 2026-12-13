@@ -40,8 +40,8 @@ slice headers, picture order counts, the decoded picture buffer and the referenc
   is bounded by the picture's macroblocks or a fixed count; Exp-Golomb codes past 31 zeros,
   levels past 16 bits and the like are refused or clamped where a conformant stream can't
   reach them, so nothing overflows. A macroblock that reads past its slice's data is concealed
-  with the rest. No `unsafe`. The `h264_cpu` fuzz target checks that nothing panics or hangs
-  and that every frame is a whole NV12 picture.
+  with the rest. No `unsafe` outside the `simd` module (below). The `h264_cpu` fuzz target
+  checks that nothing panics or hangs and that every frame is a whole NV12 picture.
 - **Tables:** the CAVLC code tables, CABAC's range and transition tables, context
   initialisation values, scans, quantisation and deblocking tables were written from the
   specification's tables. The tests check what can be checked without the text: each VLC table
@@ -98,7 +98,13 @@ and in interpolation. The plan, in steps:
   up to three pictures each to the memory the budget above counts. A picture's slices are not
   decoded in parallel: the pictures around it already keep every thread busy, and a slice apart
   would need grids of its own, adding memory the speed rule counts.
-- **Vector code** with safe twins (`simd.md`) for the 6-tap interpolation, the inverse
-  transforms and the deblocking filter, on x86-64 and aarch64.
+- **Vector code** (`simd.md`, `docs/benchmarks/2026-12-13-h264-cpu-simd.md`): the crate's
+  `simd` module, `unsafe` allowed there alone, with NEON on aarch64 and SSE2 on x86-64, each
+  checked for at run time. It turns a vertical edge's 16 rows of 8 samples into 8 lanes of 16
+  and back, so the deblocking filter filters vertical edges in the same vectorized lanes as
+  horizontal ones, and does the 4x4 inverse transform and its addition in 32-bit lanes. Each
+  has a plain-Rust twin, which the tests and the `h264_simd` fuzz target compare it with, bit
+  for bit. The 8x8 inverse transform and interpolation stay in plain Rust, which the compiler
+  vectorizes; vector code for them waits for a benchmark showing a gain.
 
 Date: 2026-12-13

@@ -136,8 +136,9 @@ pub(crate) fn luma(v: &mut [[i16; LUMA_LINES]; 8], t: &Thresholds<LUMA_LINES>) -
 
 /// Filters one luma line across an edge in place, its samples p3 to q3 in `line`, with the
 /// strength and tC0 of `quarter` of the edge `t`: how vertical edges are filtered, a line at a
-/// time, as their lines are rows of the plane.
-#[inline]
+/// time, as their lines are rows of the plane. Vertical edges now go through the lanes, so this
+/// stays for the tests, which check it against the model.
+#[cfg(test)]
 pub(crate) fn luma_row(line: &mut [u8; 8], t: &Thresholds<LUMA_LINES>, i: usize) {
     let (bs, tc0) = (
         t.bs.get(i).copied().unwrap_or(0),
