@@ -14,7 +14,9 @@ pub struct Gop {
     key_interval: u32,
     /// Frames coded since the last key frame, that one included.
     since_key: u32,
-    /// The reconstruction of the frame before.
+    /// The reconstruction of the frame before, while the next frame is an inter frame: one
+    /// allocation per plane, none larger than the luma plane [`Encoder::new`] checks against
+    /// [`Limits`]' `max_allocation`.
     reference: Option<[Vec<u16>; 3]>,
 }
 
@@ -42,19 +44,24 @@ impl Gop {
     }
 
     /// Encodes the next picture: a key frame at the start of each interval, else an inter
-    /// frame.
+    /// frame. A picture that fails to code changes nothing, so the next one takes its place.
     pub fn encode(&mut self, picture: &Picture<'_>) -> Result<Encoded, Error> {
-        let coded = match self.reference.as_ref() {
-            Some(reference) if self.since_key < self.key_interval => {
-                self.encoder.encode_inter(picture, reference)?
-            }
-            _ => {
-                self.since_key = 0;
-                self.encoder.encode(picture)?
-            }
+        let reference = self
+            .reference
+            .as_ref()
+            .filter(|_| self.since_key < self.key_interval);
+        let inter = reference.is_some();
+        let coded = match reference {
+            Some(reference) => self.encoder.encode_inter(picture, reference)?,
+            None => self.encoder.encode(picture)?,
         };
-        self.since_key += 1;
-        self.reference = Some(coded.reconstruction.clone());
+        self.since_key = if inter { self.since_key + 1 } else { 1 };
+        // The reconstruction is kept only while the next frame predicts from it, so key
+        // frames alone (an interval of 1) hold no copy.
+        self.reference = (self.since_key < self.key_interval).then(|| coded.reconstruction.clone());
         Ok(coded)
     }
 }
+
+#[cfg(test)]
+mod tests;
