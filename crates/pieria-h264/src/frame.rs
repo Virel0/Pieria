@@ -49,6 +49,9 @@ pub(crate) type Whole = (Planes, Motion);
 /// whole pictures.
 #[derive(Debug, Default)]
 pub(crate) struct Spare {
+    /// The luma width of the pictures the buffers are from: a picture of another size empties
+    /// the pool, so a stream that turns smaller doesn't keep the larger pictures' buffers.
+    width: usize,
     rows: Vec<Row>,
     pub(crate) wholes: Vec<Whole>,
 }
@@ -86,6 +89,15 @@ impl Frame {
         limits.allocation((mbs_x * mbs_y * 256) as u64, 0)?;
         limits.elements((mbs_x * mbs_y * 16) as u64, 0)?;
         limits.allocation((mbs_x * mbs_y * 16 * 8) as u64, 0)?;
+        if let Some(p) = &pool {
+            let mut spare = p.lock().unwrap_or_else(PoisonError::into_inner);
+            if spare.width != mbs_x * 16 {
+                *spare = Spare {
+                    width: mbs_x * 16,
+                    ..Spare::default()
+                };
+            }
+        }
         Ok(Self {
             mbs_x,
             mbs_y,
@@ -305,9 +317,15 @@ impl Drop for Frame {
             return;
         };
         let mut spare = pool.lock().unwrap_or_else(PoisonError::into_inner);
+        if spare.width != self.width() {
+            return;
+        }
         spare
             .rows
             .extend(self.rows.iter_mut().filter_map(OnceLock::take));
         spare.wholes.extend(self.whole.take());
     }
 }
+
+#[cfg(test)]
+mod tests;
