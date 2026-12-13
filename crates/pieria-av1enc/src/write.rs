@@ -22,10 +22,11 @@ pub(crate) struct TileWriter<'a> {
 }
 
 impl<'a> TileWriter<'a> {
-    /// A writer for a tile covering the whole frame, whose blocks `grid` describes.
-    pub(crate) fn new(grid: &'a Grid, frame: Frame) -> Self {
+    /// A writer for a tile covering the whole frame, whose blocks `grid` describes, of at most
+    /// `budget` bytes.
+    pub(crate) fn new(grid: &'a Grid, frame: Frame, budget: usize) -> Self {
         Self {
-            w: SymbolWriter::new(true),
+            w: SymbolWriter::new(true, budget),
             cdfs: Cdfs::new(frame.qindex),
             ctx: Contexts::new(frame.mi_cols, frame.mi_rows),
             grid,
@@ -43,8 +44,8 @@ impl<'a> TileWriter<'a> {
         self.partition(node, r, c, 4)
     }
 
-    /// The tile's bytes.
-    pub(crate) fn finish(self) -> Vec<u8> {
+    /// The tile's bytes, or none if they would be more than the budget.
+    pub(crate) fn finish(self) -> Option<Vec<u8>> {
         self.w.finish()
     }
 

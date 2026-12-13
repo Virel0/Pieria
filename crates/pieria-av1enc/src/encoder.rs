@@ -54,8 +54,9 @@ pub struct Encoder {
 }
 
 impl Encoder {
-    /// An encoder for `settings`, refused if its largest allocation, the coded tile at up to 4
-    /// bytes per luma sample, would pass `limits`' `max_allocation`.
+    /// An encoder for `settings`, refused if its largest allocation would pass `limits`'
+    /// `max_allocation`: a frame's bytes, held to [`obu::max_frame_bytes`], or a luma plane
+    /// extended to whole superblocks, 2 bytes a sample, whichever is larger.
     pub fn new(settings: Settings, limits: &Limits) -> Result<Self, Error> {
         let Settings {
             width,
@@ -75,11 +76,10 @@ impl Encoder {
                 what: "AV1 frames larger than one tile, or over 65536 tall",
             });
         }
-        // `max_allocation` bounds one allocation. The largest is the coded tile: white noise
-        // at the finest quantizer takes about 3 bytes per luma sample, and the buffer may
-        // grow to twice what it holds; the next largest, each luma plane, takes 2.
-        let samples = u64::from(width.div_ceil(64) * 64) * u64::from(height.div_ceil(64) * 64);
-        limits.allocation(samples * 4, 0)?;
+        // The temporal unit holds the frame OBU and at most 64 bytes of other OBUs; the tile's
+        // buffer and the frame OBU's payload are smaller.
+        let plane = u64::from(width.div_ceil(64) * 64) * u64::from(height.div_ceil(64) * 64) * 2;
+        limits.allocation(plane.max(obu::max_frame_bytes(width, height) + 64), 0)?;
         Ok(Self {
             settings,
             forward: Forward::new(),
@@ -120,20 +120,49 @@ impl Encoder {
         out
     }
 
-    /// Encodes `picture` as a key frame.
+    /// Encodes `picture` as a key frame. A frame whose OBU would be more than
+    /// [`obu::max_frame_bytes`] is coded again at coarser quantizers, then if need be without
+    /// coefficients, so no frame breaks its level's least compression ratio.
     pub fn encode(&self, picture: &Picture<'_>) -> Result<Encoded, Error> {
-        let mut frame = self.frame(picture)?;
+        let mut qindex = self.settings.quantizer;
+        loop {
+            if let Some(coded) = self.attempt(picture, qindex, true)? {
+                return Ok(coded);
+            }
+            if qindex == u8::MAX {
+                break;
+            }
+            qindex = qindex.saturating_add((qindex / 2).max(32));
+        }
+        self.attempt(picture, u8::MAX, false)?
+            .ok_or(Error::Invalid {
+                at: 0,
+                what: "AV1 encoder: a frame without coefficients past its byte bound",
+            })
+    }
+
+    /// Codes `picture` at `qindex`, with coefficients if `coefficients`; none if the frame's
+    /// OBU would be more than its bound.
+    fn attempt(
+        &self,
+        picture: &Picture<'_>,
+        qindex: u8,
+        coefficients: bool,
+    ) -> Result<Option<Encoded>, Error> {
+        let mut frame = self.frame(picture, qindex)?;
         let mut nodes = Vec::new();
-        let qindex = frame.qindex;
         let (cols, rows) = (frame.mi_cols, frame.mi_rows);
         {
-            let mut search = Search::new(&mut frame, &self.forward);
+            let mut search = Search::new(&mut frame, &self.forward, coefficients);
             for r in (0..rows).step_by(SB4) {
                 for c in (0..cols).step_by(SB4) {
                     nodes.push((r, c, search.superblock(r, c)));
                 }
             }
         }
+        let stream = self.stream();
+        let bound = obu::max_frame_bytes(stream.width, stream.height);
+        let bound = usize::try_from(bound).unwrap_or(usize::MAX);
         let mut tile = TileWriter::new(
             &frame.grid,
             Frame {
@@ -141,6 +170,7 @@ impl Encoder {
                 mi_rows: rows,
                 qindex,
             },
+            bound,
         );
         for (r, c, node) in &nodes {
             if *c == 0 {
@@ -148,29 +178,32 @@ impl Encoder {
             }
             tile.superblock(node, *r, *c)?;
         }
-        let tile = tile.finish();
-        let stream = self.stream();
-        let mut data = Vec::with_capacity(tile.len() + 64);
+        let Some(tile) = tile.finish() else {
+            return Ok(None);
+        };
+        let payload = obu::frame(&stream, qindex, &tile);
+        let sequence_header = obu::sequence_header(&stream);
+        let mut data = Vec::with_capacity(payload.len() + sequence_header.len() + 24);
         obu::obu(kind::TEMPORAL_DELIMITER, &[], &mut data);
-        obu::obu(
-            kind::SEQUENCE_HEADER,
-            &obu::sequence_header(&stream),
-            &mut data,
-        );
-        obu::obu(kind::FRAME, &obu::frame(&stream, qindex, &tile), &mut data);
-        Ok(Encoded {
+        obu::obu(kind::SEQUENCE_HEADER, &sequence_header, &mut data);
+        let before = data.len();
+        obu::obu(kind::FRAME, &payload, &mut data);
+        if data.len() - before > bound {
+            return Ok(None);
+        }
+        Ok(Some(Encoded {
             data,
             reconstruction: std::array::from_fn(|plane| crop(&frame, plane)),
-        })
+        }))
     }
 
     /// The frame state for `picture`: its planes extended to whole superblocks.
-    fn frame(&self, picture: &Picture<'_>) -> Result<FrameState, Error> {
+    fn frame(&self, picture: &Picture<'_>, qindex: u8) -> Result<FrameState, Error> {
         let Settings {
             width,
             height,
             bit_depth,
-            quantizer,
+            ..
         } = self.settings;
         let (width, height) = (width as usize, height as usize);
         let mi_cols = 2 * width.div_ceil(8);
@@ -206,7 +239,7 @@ impl Encoder {
         }
         Ok(FrameState {
             bit_depth,
-            qindex: quantizer,
+            qindex,
             width,
             height,
             mi_cols,

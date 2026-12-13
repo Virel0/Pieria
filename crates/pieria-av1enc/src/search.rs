@@ -48,11 +48,14 @@ pub(crate) struct Search<'a> {
     forward: &'a Forward,
     quantizer: Quantizer,
     lambda: f64,
+    /// Whether blocks may have coefficients; without, every block is its prediction.
+    coefficients: bool,
 }
 
 impl<'a> Search<'a> {
-    /// A search over `frame` with the transforms of `forward`.
-    pub(crate) fn new(frame: &'a mut FrameState, forward: &'a Forward) -> Self {
+    /// A search over `frame` with the transforms of `forward`, sending coefficients if
+    /// `coefficients`.
+    pub(crate) fn new(frame: &'a mut FrameState, forward: &'a Forward, coefficients: bool) -> Self {
         let quantizer = Quantizer::new(frame.bit_depth, frame.qindex);
         let step = f64::from(quantizer.ac()) / 8.0;
         Self {
@@ -60,6 +63,7 @@ impl<'a> Search<'a> {
             forward,
             quantizer,
             lambda: LAMBDA * step * step,
+            coefficients,
         }
     }
 
@@ -254,6 +258,9 @@ impl<'a> Search<'a> {
         self.quantizer.quantize(&coefficients, tx, &mut levels);
         let step = f64::from(self.quantizer.ac()) / if tx >= 3 { 2.0 } else { 1.0 };
         trim(&coefficients, &mut levels, tx, step, self.lambda);
+        if !self.coefficients {
+            levels.fill(0);
+        }
         let mut recon = pred.to_vec();
         if end_of_block(&levels, tx) > 0 {
             let mut dequant = vec![0; n];

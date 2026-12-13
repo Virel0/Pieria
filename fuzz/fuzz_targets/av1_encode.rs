@@ -1,9 +1,9 @@
 //! Encodes any bytes as a small picture with `pieria-av1enc`, at a size, bit depth and
 //! quantizer the first bytes choose, and reads the temporal unit back with Pieria's own AV1
-//! header parser: nothing panics, the unit holds one shown key frame of the size and quantizer
-//! asked for, its one tile runs to the end of the frame OBU, and the reconstruction has the
-//! picture's shape. Whether the tile decodes is checked against a real decoder in the crate's
-//! tests, not here.
+//! header parser: nothing panics, the unit holds one shown key frame of the size asked for, at
+//! the quantizer asked for or a coarser one, within Annex A's least compression ratio, its one
+//! tile runs to the end of the frame OBU, and the reconstruction has the picture's shape.
+//! Whether the tile decodes is checked against a real decoder in the crate's tests, not here.
 
 #![no_main]
 
@@ -38,14 +38,31 @@ fuzz_target!(|data: &[u8]| {
     };
     let (y, u, v) = (plane(w * h), plane(cw * ch), plane(cw * ch));
     let encoder = Encoder::new(settings, &Limits::default()).unwrap();
-    let coded = encoder.encode(&Picture { y: &y, u: &u, v: &v }).unwrap();
-    let frames = Stream::new().temporal_unit(&coded.data, &Limits::default()).unwrap();
+    let coded = encoder
+        .encode(&Picture {
+            y: &y,
+            u: &u,
+            v: &v,
+        })
+        .unwrap();
+    let frames = Stream::new()
+        .temporal_unit(&coded.data, &Limits::default())
+        .unwrap();
     assert_eq!(frames.len(), 1);
     let header = &frames[0].header;
     assert_eq!(header.frame_type, FrameType::Key);
     assert!(header.show_frame);
-    assert_eq!((header.size.frame_width, header.size.frame_height), (settings.width, settings.height));
-    assert_eq!(header.quantization.base_q_idx, settings.quantizer);
+    assert_eq!(
+        (header.size.frame_width, header.size.frame_height),
+        (settings.width, settings.height)
+    );
+    // A frame past its byte bound is coded again coarser, never finer.
+    assert!(header.quantization.base_q_idx >= settings.quantizer);
+    // Annex A's least compression ratio: the frame OBU within 128 bytes plus 1.25 times the
+    // uncompressed size.
+    let frame_obu = (coded.data.len() - 2 - encoder.sequence_header().len()) as u64;
+    let uncompressed = (u64::from(settings.width) * u64::from(settings.height) * 15) >> 3;
+    assert!(frame_obu <= 128 + uncompressed * 5 / 4);
     let tiles = &frames[0].tiles;
     assert_eq!(tiles.len(), 1);
     assert_eq!(tiles[0].offset + tiles[0].size, coded.data.len());

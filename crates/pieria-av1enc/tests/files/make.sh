@@ -7,7 +7,9 @@
 # with the CRC-32 (ISO 3309, as zlib computes it) of the stream and of the decoded frames, in
 # hex. A picture named `synthetic` is one frame made by the formula below, which
 # tests/decode.rs's `synthetic` repeats, for sizes the test pictures don't cover: one sample,
-# several superblocks each way, and 64 superblocks across, the widest one tile holds. The test
+# several superblocks each way, and 64 superblocks across, the widest one tile holds. One
+# named `noise` is full-scale noise from a hash, so fine that the frame must be coded again
+# coarser to stay within its level's least compression ratio. The test
 # encodes the same pictures and checks both: a stream that changed has to come through here
 # again. Run from this folder; needs cargo, dav1d and python3. ffmpeg's libdav1d decoder gives
 # the same frames, but its raw video writer warns about the bit rate of tiny frames.
@@ -18,29 +20,35 @@ trap 'rm -rf "$tmp"' EXIT
 cargo build --quiet --release --example av1_encode
 encode=../../../../target/release/examples/av1_encode
 crc() { python3 -c 'import sys, zlib; print("%08x" % zlib.crc32(open(sys.argv[1], "rb").read()))' "$1"; }
-# synthetic WIDTH HEIGHT BITS OUT: per plane p, sample (x, y) is
-# (3x^2 + 5y^2 + 7xy + 91p + (13x xor 29y)) mod 251, times 4 plus (x + y) mod 4 at 10 bits.
+# synthetic KIND WIDTH HEIGHT BITS OUT: per plane p, sample (x, y) is, for `synthetic`,
+# (3x^2 + 5y^2 + 7xy + 91p + (13x xor 29y)) mod 251, times 4 plus (x + y) mod 4 at 10 bits;
+# for `noise`, h = (2654435761x + 2246822519y + 3266489917p) mod 2^32, then h xor (h >> 15),
+# masked to the bit depth.
 synthetic() {
   python3 - "$@" <<'PY'
 import sys
-w, h, bits, out = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
+kind = sys.argv[1]
+w, h, bits, out = int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), sys.argv[5]
 data = bytearray()
 for p, (pw, ph) in enumerate([(w, h), ((w + 1) // 2, (h + 1) // 2), ((w + 1) // 2, (h + 1) // 2)]):
     for y in range(ph):
         for x in range(pw):
-            v = (3 * x * x + 5 * y * y + 7 * x * y + 91 * p + ((13 * x) ^ (29 * y))) % 251
-            if bits == 10:
-                data += (v * 4 + (x + y) % 4).to_bytes(2, "little")
+            if kind == "noise":
+                n = (2654435761 * x + 2246822519 * y + 3266489917 * p) & 0xFFFFFFFF
+                v = (n ^ (n >> 15)) & ((1 << bits) - 1)
             else:
-                data.append(v)
+                v = (3 * x * x + 5 * y * y + 7 * x * y + 91 * p + ((13 * x) ^ (29 * y))) % 251
+                if bits == 10:
+                    v = v * 4 + (x + y) % 4
+            data += v.to_bytes(2, "little") if bits == 10 else bytes([v])
 open(out, "wb").write(data)
 PY
 }
 : > decoded.txt
 while read -r picture width height bits quantizer; do
   source="$pictures/$picture"
-  if [ "$picture" = synthetic ]; then
-    synthetic "$width" "$height" "$bits" "$tmp/p.yuv"
+  if [ "$picture" = synthetic ] || [ "$picture" = noise ]; then
+    synthetic "$picture" "$width" "$height" "$bits" "$tmp/p.yuv"
     source="$tmp/p.yuv"
   fi
   "$encode" "$source" "$width" "$height" "$bits" "$quantizer" "$tmp/s.obu"
@@ -66,4 +74,5 @@ synthetic 129 67 8 60
 synthetic 200 130 10 160
 synthetic 200 130 10 255
 synthetic 4096 72 8 180
+noise 64 48 10 1
 LIST
