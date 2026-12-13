@@ -1,6 +1,8 @@
-//! Encoding a picture: its blocks quantized and turned into Huffman symbols, counted, the
-//! tables made from the counts, and the file written: SOI, APP0 (JFIF), DQT, SOF0, DHT, SOS,
-//! the scan's coded data, EOI (T.81 annex B).
+//! Encoding a picture in two passes over its blocks: the first quantizes them and counts the
+//! Huffman symbols they need, the tables are made from the counts, and the second quantizes them
+//! again and writes the file: SOI, APP0 (JFIF), DQT, SOF0, DHT, SOS, the scan's coded data, EOI
+//! (T.81 annex B). Nothing is kept between the passes but the counts, so the memory an encode
+//! takes beyond its output doesn't grow with the picture.
 
 use pieria_core::{Error, Limits};
 
@@ -15,13 +17,8 @@ const AC_LUMA: u8 = 1;
 const DC_CHROMA: u8 = 2;
 const AC_CHROMA: u8 = 3;
 
-/// A symbol to write: its table, the symbol, and the bits after its code, as
-/// `table << 23 | symbol << 15 | length << 11 | bits`.
-type Token = u32;
-
-/// Encodes `picture` as a baseline JPEG file in JFIF, as `settings` say, holding no more than
-/// `limits` allow for its symbols while the tables are made. Refused: a picture with no pixels
-/// or planes of the wrong sizes, and a scale of 0.
+/// Encodes `picture` as a baseline JPEG file in JFIF, as `settings` say, its output held within
+/// `limits`. Refused: a picture with no pixels or planes of the wrong sizes, and a scale of 0.
 pub fn encode(
     picture: &Picture<'_>,
     settings: &Settings,
@@ -35,46 +32,65 @@ pub fn encode(
         scaled(&LUMA, settings.scale),
         scaled(&CHROMA, settings.scale),
     ];
-    let mut coder = Coder {
-        tokens: Vec::new(),
-        counts: [[0; 256]; 4],
-        previous: [0; 3],
+    let mut counting = Coder::new(Out::Count(Box::new([[0; 256]; 4])));
+    counting.scan(picture, &steps, limits)?;
+    let Out::Count(counts) = counting.out else {
+        return Err(invalid("a first pass that wrote"));
     };
-    match picture.chroma {
-        Some(chroma) => coder.colour(picture, chroma, &steps, limits)?,
-        None => coder.grey(picture, &steps[0], limits)?,
-    }
     let colour = picture.chroma.is_some();
-    let tables: Vec<Table> = coder
-        .counts
+    let tables: Vec<Table> = counts
         .iter()
         .take(if colour { 4 } else { 2 })
         .map(Table::optimal)
         .collect();
     let mut out = Vec::new();
     headers(&mut out, picture, &steps, &tables);
-    let mut bits = Bits::after(out);
-    for &token in &coder.tokens {
-        let table = tables.get((token >> 23) as usize);
-        let (code, length) = table.map_or((0, 0), |t| t.code((token >> 15) as u8));
-        bits.put(code, length);
-        bits.put((token & 0x7FF) as u16, ((token >> 11) & 0xF) as u8);
-    }
+    let mut writing = Coder::new(Out::Write(tables, Bits::after(out)));
+    writing.scan(picture, &steps, limits)?;
+    let Out::Write(_, mut bits) = writing.out else {
+        return Err(invalid("a second pass that counted"));
+    };
     bits.pad();
     let mut out = bits.out;
     out.extend_from_slice(&[0xFF, 0xD9]);
+    limits.allocation(out.len() as u64, 0)?;
     Ok(out)
 }
 
-/// The symbols of a scan, in order, and how often each table's symbols are used.
+/// Where a pass's symbols go: counted for each table, or written with the tables made.
+enum Out {
+    Count(Box<[Counts; 4]>),
+    Write(Vec<Table>, Bits),
+}
+
+/// One pass over a picture's blocks.
 struct Coder {
-    tokens: Vec<Token>,
-    counts: [Counts; 4],
+    out: Out,
     /// Each component's last DC coefficient, which the next is coded against (F.1.2.1).
     previous: [i32; 3],
 }
 
 impl Coder {
+    fn new(out: Out) -> Self {
+        Self {
+            out,
+            previous: [0; 3],
+        }
+    }
+
+    /// Codes every block of `picture`.
+    fn scan(
+        &mut self,
+        picture: &Picture<'_>,
+        steps: &[[u8; 64]; 2],
+        limits: &Limits,
+    ) -> Result<(), Error> {
+        match picture.chroma {
+            Some(chroma) => self.colour(picture, chroma, steps, limits),
+            None => self.grey(picture, &steps[0], limits),
+        }
+    }
+
     /// Codes the blocks of a 4:2:0 picture, a minimum coded unit at a time: four luma blocks
     /// in a square, left to right and top to bottom, then a Cb and a Cr block (A.2.3).
     fn colour(
@@ -122,10 +138,12 @@ impl Coder {
         Ok(())
     }
 
-    /// Whether the symbols so far are within `limits`.
+    /// Whether the output so far is within `limits`.
     fn check(&self, limits: &Limits) -> Result<(), Error> {
-        let bytes = self.tokens.capacity().saturating_mul(size_of::<Token>());
-        limits.allocation(bytes as u64, 0).map(|_| ())
+        match &self.out {
+            Out::Write(_, bits) => limits.allocation(bits.out.len() as u64, 0).map(|_| ()),
+            Out::Count(_) => Ok(()),
+        }
     }
 
     /// Codes one block of `component` (F.1.2): its DC coefficient as the difference from the
@@ -167,18 +185,23 @@ impl Coder {
     }
 
     fn push(&mut self, table: u8, symbol: u8, length: u8, bits: u16) {
-        if let Some(c) = self
-            .counts
-            .get_mut(usize::from(table))
-            .and_then(|c| c.get_mut(usize::from(symbol)))
-        {
-            *c += 1;
+        match &mut self.out {
+            Out::Count(counts) => {
+                if let Some(c) = counts
+                    .get_mut(usize::from(table))
+                    .and_then(|c| c.get_mut(usize::from(symbol)))
+                {
+                    *c += 1;
+                }
+            }
+            Out::Write(tables, out) => {
+                let (code, size) = tables
+                    .get(usize::from(table))
+                    .map_or((0, 0), |t| t.code(symbol));
+                out.put(code, size);
+                out.put(bits, length);
+            }
         }
-        let token = u32::from(table) << 23
-            | u32::from(symbol) << 15
-            | u32::from(length & 0xF) << 11
-            | u32::from(bits & 0x7FF);
-        self.tokens.push(token);
     }
 }
 
