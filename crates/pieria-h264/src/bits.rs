@@ -1,0 +1,138 @@
+//! A bit reader over a slice's RBSP, most significant bit first, with the Exp-Golomb codes of
+//! clause 9.1. A peek loads the eight bytes at the bit position and shifts the field out; past
+//! the data's end the load is zeros, so a peek never fails, and [`Bits::overrun`] tells
+//! afterwards whether a read went past the end.
+
+/// The eight bytes of `data` from byte `at`, zeros past the end.
+#[inline]
+fn load(data: &[u8], at: usize) -> u64 {
+    if let Some(bytes) = data.get(at..).and_then(<[u8]>::first_chunk::<8>) {
+        return u64::from_be_bytes(*bytes);
+    }
+    let tail = data.get(at..).unwrap_or_default();
+    tail.iter()
+        .take(8)
+        .enumerate()
+        .fold(0, |word, (i, &b)| word | u64::from(b) << (56 - 8 * i))
+}
+
+/// Reads a slice's data most significant bit first.
+#[derive(Debug, Clone)]
+pub(crate) struct Bits<'a> {
+    data: &'a [u8],
+    /// Bits read so far.
+    pos: usize,
+    /// Where the RBSP's stop bit is, in bits: the data before it is the syntax.
+    end: usize,
+}
+
+impl<'a> Bits<'a> {
+    /// A reader at bit `pos` of `data`, an RBSP ending in its trailing bits.
+    pub(crate) fn new(data: &'a [u8], pos: usize) -> Self {
+        Self {
+            data,
+            pos,
+            end: stop_bit(data),
+        }
+    }
+
+    /// Whether reads went past the data's end. The arithmetic decoder reads its last bits as
+    /// far as the stop bit and may hold them before the slice's last bin, so it is held to the
+    /// data, not to the stop bit.
+    pub(crate) fn past_data(&self) -> bool {
+        self.pos > self.data.len().saturating_mul(8)
+    }
+
+    /// Whether reads went past the RBSP's stop bit.
+    pub(crate) fn overrun(&self) -> bool {
+        self.pos > self.end
+    }
+
+    /// `more_rbsp_data()` (7.2): whether the syntax goes on before the stop bit.
+    pub(crate) fn more_data(&self) -> bool {
+        self.pos < self.end
+    }
+
+    /// Moves to the next byte boundary.
+    pub(crate) fn align(&mut self) {
+        self.pos = self.pos.saturating_add(7) & !7;
+    }
+
+    /// The next 32 bits, without moving past them; zeros past the end.
+    #[inline]
+    pub(crate) fn peek32(&self) -> u32 {
+        let word = load(self.data, self.pos / 8) << (self.pos % 8);
+        (word >> 32) as u32
+    }
+
+    /// Moves past `n` bits, even past the end (see [`Bits::overrun`]).
+    #[inline]
+    pub(crate) fn skip(&mut self, n: u32) {
+        self.pos = self.pos.saturating_add(n as usize);
+    }
+
+    /// Reads `n` bits, 0 to 32.
+    #[inline]
+    pub(crate) fn read(&mut self, n: u32) -> u32 {
+        if n == 0 {
+            return 0;
+        }
+        let v = self.peek32() >> (32 - n.min(32));
+        self.skip(n);
+        v
+    }
+
+    /// Reads one bit.
+    #[inline]
+    pub(crate) fn bit(&mut self) -> bool {
+        self.read(1) == 1
+    }
+
+    /// `ue(v)` (9.1), up to 31 leading zeros; longer codes read as `u32::MAX`, which every
+    /// caller refuses as out of range.
+    #[inline]
+    pub(crate) fn ue(&mut self) -> u32 {
+        let zeros = self.peek32().leading_zeros();
+        if zeros > 15 {
+            return self.long_ue();
+        }
+        let v = self.read(2 * zeros + 1);
+        v - 1
+    }
+
+    /// An Exp-Golomb code too long for one peek.
+    fn long_ue(&mut self) -> u32 {
+        let mut zeros = 0;
+        while !self.bit() {
+            zeros += 1;
+            if zeros > 31 || self.overrun() {
+                return u32::MAX;
+            }
+        }
+        let rest = self.read(zeros);
+        ((1u64 << zeros) - 1 + u64::from(rest))
+            .try_into()
+            .unwrap_or(u32::MAX)
+    }
+
+    /// `se(v)` (9.1.1).
+    #[inline]
+    pub(crate) fn se(&mut self) -> i32 {
+        let k = self.ue();
+        let magnitude = i32::try_from(k.div_ceil(2)).unwrap_or(i32::MAX);
+        if k % 2 == 1 { magnitude } else { -magnitude }
+    }
+}
+
+/// Where the RBSP's stop bit is, in bits from its start: the last bit set, trailing zero bytes
+/// (`cabac_zero_word`s and stuffing) passed over. Data with no bit set has none: 0.
+fn stop_bit(data: &[u8]) -> usize {
+    let Some(last) = data.iter().rposition(|&b| b != 0) else {
+        return 0;
+    };
+    let byte = data.get(last).copied().unwrap_or(0);
+    last * 8 + 7 - byte.trailing_zeros() as usize
+}
+
+#[cfg(test)]
+mod tests;

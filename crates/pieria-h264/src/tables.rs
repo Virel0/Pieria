@@ -1,0 +1,170 @@
+//! Fixed tables of ITU-T H.264 the decoding stages share: the scans, the quantisation tables,
+//! and the coded block pattern mapping of CAVLC.
+
+/// The zig-zag scan of a 4x4 block for frame macroblocks (table 8-13): the raster position,
+/// `4 * row + column`, of each coefficient in the order the bitstream codes them.
+pub(crate) const ZIGZAG_4X4: [u8; 16] = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15];
+
+/// The zig-zag scan of an 8x8 block for frame macroblocks (table 8-14): raster positions,
+/// `8 * row + column`.
+pub(crate) const ZIGZAG_8X8: [u8; 64] = [
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20,
+    13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59,
+    52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
+];
+
+/// `normAdjust4x4` (8-315): for `QP % 6`, the value at positions with both coordinates even,
+/// both odd, and the rest.
+const NORM_4X4: [[u16; 3]; 6] = [
+    [10, 16, 13],
+    [11, 18, 14],
+    [13, 20, 16],
+    [14, 23, 18],
+    [16, 25, 20],
+    [18, 29, 23],
+];
+
+/// `normAdjust8x8` (8-318): for `QP % 6`, the six values of `v`.
+const NORM_8X8: [[u16; 6]; 6] = [
+    [20, 18, 32, 19, 25, 24],
+    [22, 19, 35, 21, 28, 26],
+    [26, 23, 42, 24, 33, 31],
+    [28, 25, 45, 26, 35, 33],
+    [32, 28, 51, 30, 40, 38],
+    [36, 32, 58, 34, 46, 43],
+];
+
+/// `normAdjust4x4(m, i, j)` at raster position `pos`.
+pub(crate) fn norm_4x4(m: usize, pos: usize) -> u16 {
+    let (i, j) = (pos / 4, pos % 4);
+    let column = match (i % 2, j % 2) {
+        (0, 0) => 0,
+        (1, 1) => 1,
+        _ => 2,
+    };
+    NORM_4X4
+        .get(m)
+        .and_then(|row| row.get(column))
+        .copied()
+        .unwrap_or(0)
+}
+
+/// `normAdjust8x8(m, i, j)` at raster position `pos`.
+pub(crate) fn norm_8x8(m: usize, pos: usize) -> u16 {
+    let (i, j) = (pos / 8, pos % 8);
+    let column = if i % 4 == 0 && j % 4 == 0 {
+        0
+    } else if i % 2 == 1 && j % 2 == 1 {
+        1
+    } else if i % 4 == 2 && j % 4 == 2 {
+        2
+    } else if (i % 4 == 0 && j % 2 == 1) || (i % 2 == 1 && j % 4 == 0) {
+        3
+    } else if (i % 4 == 0 && j % 4 == 2) || (i % 4 == 2 && j % 4 == 0) {
+        4
+    } else {
+        5
+    };
+    NORM_8X8
+        .get(m)
+        .and_then(|row| row.get(column))
+        .copied()
+        .unwrap_or(0)
+}
+
+/// `QPC` for `qPI` from 30 to 51 (table 8-15); below 30 it is `qPI` itself.
+const CHROMA_QP: [u8; 22] = [
+    29, 30, 31, 32, 32, 33, 34, 34, 35, 35, 36, 36, 37, 37, 37, 38, 38, 38, 39, 39, 39, 39,
+];
+
+/// The chroma QP for luma QP `qp` (0 to 51) and offset `offset` (−12 to 12) at 8 bits
+/// (8.5.8 and table 8-15).
+pub(crate) fn chroma_qp(qp: i32, offset: i32) -> u8 {
+    let qpi = (qp + offset).clamp(0, 51);
+    let qpi = u8::try_from(qpi).unwrap_or(0);
+    match qpi.checked_sub(30) {
+        Some(i) => CHROMA_QP.get(usize::from(i)).copied().unwrap_or(39),
+        None => qpi,
+    }
+}
+
+/// The coded block pattern of each `codeNum` of `coded_block_pattern` (table 9-4, chroma
+/// formats 4:2:0 and 4:2:2): first for Intra_4x4 and Intra_8x8 macroblocks, then for inter.
+pub(crate) const CBP_CODES: [[u8; 2]; 48] = [
+    [47, 0],
+    [31, 16],
+    [15, 1],
+    [0, 2],
+    [23, 4],
+    [27, 8],
+    [29, 32],
+    [30, 3],
+    [7, 5],
+    [11, 10],
+    [13, 12],
+    [14, 15],
+    [39, 47],
+    [43, 7],
+    [45, 11],
+    [46, 13],
+    [16, 14],
+    [3, 6],
+    [5, 9],
+    [10, 31],
+    [12, 35],
+    [19, 37],
+    [21, 42],
+    [26, 44],
+    [28, 33],
+    [35, 34],
+    [37, 36],
+    [42, 40],
+    [44, 39],
+    [1, 43],
+    [2, 45],
+    [4, 46],
+    [8, 17],
+    [17, 18],
+    [18, 20],
+    [20, 24],
+    [24, 19],
+    [6, 21],
+    [9, 26],
+    [22, 28],
+    [25, 23],
+    [32, 27],
+    [33, 29],
+    [34, 30],
+    [36, 22],
+    [40, 25],
+    [38, 38],
+    [41, 41],
+];
+
+/// The position of each 4x4 luma block (`luma4x4BlkIdx`, 6.4.3) in its macroblock, in 4x4
+/// blocks across and down.
+pub(crate) const BLOCK_XY: [(u8, u8); 16] = [
+    (0, 0),
+    (1, 0),
+    (0, 1),
+    (1, 1),
+    (2, 0),
+    (3, 0),
+    (2, 1),
+    (3, 1),
+    (0, 2),
+    (1, 2),
+    (0, 3),
+    (1, 3),
+    (2, 2),
+    (3, 2),
+    (2, 3),
+    (3, 3),
+];
+
+/// `luma4x4BlkIdx` of the 4x4 block at raster position `4 * y + x` of its macroblock: the
+/// inverse of [`BLOCK_XY`].
+pub(crate) const BLOCK_INDEX: [u8; 16] = [0, 1, 4, 5, 2, 3, 6, 7, 8, 9, 12, 13, 10, 11, 14, 15];
+
+#[cfg(test)]
+mod tests;

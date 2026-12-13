@@ -422,6 +422,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pieria-h264"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
+ "pieria-headers",
+]
+
+[[package]]
 name = "pieria-headers"
 version = "0.0.0"
 dependencies = [
