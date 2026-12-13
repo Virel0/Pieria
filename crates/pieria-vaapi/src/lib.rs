@@ -154,6 +154,12 @@ decoder_methods!(
      decoded pictures to `sink` as they're ready, in output order."
 );
 
+/// The machine's render nodes in the order `pieria gpu` numbers them, each with its GPU's
+/// place on the PCI bus, from the system's device files alone: no driver is opened.
+pub fn render_nodes() -> Vec<NodeAnswer> {
+    nodes::list().0.into_iter().map(|n| n.answer).collect()
+}
+
 /// Loads libva and asks each render node's driver what it offers.
 pub fn capabilities() -> Capabilities {
     let answer = |status, detail: Option<&str>| Capabilities {
