@@ -1,0 +1,229 @@
+//! The encoder: settings, pictures in, temporal units and reconstructions out.
+
+use pieria_core::{Error, Limits};
+
+use crate::coeffs::Frame;
+use crate::forward::Forward;
+use crate::frame::{Decoded, FrameState, Grid, SB4};
+use crate::obu::{self, Stream, fits_one_tile, kind};
+use crate::plane::Plane;
+use crate::search::Search;
+use crate::write::TileWriter;
+
+/// What to encode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Settings {
+    /// The pictures' width in luma samples, 1 to 4096.
+    pub width: u32,
+    /// Their height, 1 to 65536 (the sequence header's 16 bits), with `width × height` at most
+    /// 4096 × 2304 (one tile).
+    pub height: u32,
+    /// 8 or 10.
+    pub bit_depth: u8,
+    /// `base_q_idx`, 1 (finest) to 255 (coarsest); 0, lossless, isn't supported.
+    pub quantizer: u8,
+}
+
+/// A 4:2:0 picture: three planes of samples, each by rows without padding, the chroma planes
+/// half the luma size rounded up. Samples are at most `2^bit_depth - 1`.
+#[derive(Debug, Clone, Copy)]
+pub struct Picture<'a> {
+    /// The luma plane, `width × height` samples.
+    pub y: &'a [u16],
+    /// The Cb plane, `⌈width / 2⌉ × ⌈height / 2⌉` samples.
+    pub u: &'a [u16],
+    /// The Cr plane, the size of `u`.
+    pub v: &'a [u16],
+}
+
+/// A coded picture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Encoded {
+    /// A temporal unit in the low overhead format (5.2): a temporal delimiter, the sequence
+    /// header, and a frame OBU.
+    pub data: Vec<u8>,
+    /// The picture as a decoder reconstructs it, planes laid out as [`Picture`]'s.
+    pub reconstruction: [Vec<u16>; 3],
+}
+
+/// Encodes pictures as AV1 key frames.
+#[derive(Debug, Clone)]
+pub struct Encoder {
+    settings: Settings,
+    forward: Forward,
+}
+
+impl Encoder {
+    /// An encoder for `settings`. Its planes, a few times a picture's size, are sized within
+    /// `limits`.
+    pub fn new(settings: Settings, limits: &Limits) -> Result<Self, Error> {
+        let Settings {
+            width,
+            height,
+            bit_depth,
+            quantizer,
+        } = settings;
+        if width == 0 || height == 0 || !(bit_depth == 8 || bit_depth == 10) || quantizer == 0 {
+            return Err(Error::Invalid {
+                at: 0,
+                what: "AV1 encoder settings",
+            });
+        }
+        if !fits_one_tile(width, height) || height > 1 << 16 {
+            return Err(Error::Unsupported {
+                at: 0,
+                what: "AV1 frames larger than one tile, or over 65536 tall",
+            });
+        }
+        // Source and reconstruction, 1.5 planes of 2-byte samples each, plus the levels of a
+        // frame as 4-byte numbers and the per-block grid.
+        let samples = u64::from(width.div_ceil(64) * 64) * u64::from(height.div_ceil(64) * 64);
+        limits.allocation(samples * (2 * 3 + 6 + 3), 0)?;
+        Ok(Self {
+            settings,
+            forward: Forward::new(),
+        })
+    }
+
+    fn stream(&self) -> Stream {
+        Stream {
+            width: self.settings.width,
+            height: self.settings.height,
+            bit_depth: self.settings.bit_depth,
+        }
+    }
+
+    /// The sequence header OBU, as an AV1 configuration record's `configOBUs` carry it.
+    pub fn sequence_header(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        obu::obu(
+            kind::SEQUENCE_HEADER,
+            &obu::sequence_header(&self.stream()),
+            &mut out,
+        );
+        out
+    }
+
+    /// The AV1 configuration record MP4's `av1C` box and Matroska's `CodecPrivate` hold (AV1
+    /// Codec ISO Media File Format Binding, 2.3.3): marker and version, the sequence header's
+    /// profile, level, tier, bit depth and chroma format, no presentation delay, and the
+    /// sequence header OBU as its `configOBUs`.
+    pub fn config_record(&self) -> Vec<u8> {
+        let high_bitdepth = u8::from(self.settings.bit_depth > 8);
+        // seq_profile 0 and seq_level_idx_0 31; seq_tier_0 0, high_bitdepth, twelve_bit 0,
+        // monochrome 0, chroma_subsampling_x and _y 1, chroma_sample_position 0 (unknown).
+        let mut out = vec![0x81, 31, (high_bitdepth << 6) | 0b1100, 0];
+        out.extend_from_slice(&self.sequence_header());
+        out
+    }
+
+    /// Encodes `picture` as a key frame.
+    pub fn encode(&self, picture: &Picture<'_>) -> Result<Encoded, Error> {
+        let mut frame = self.frame(picture)?;
+        let mut nodes = Vec::new();
+        let qindex = frame.qindex;
+        let (cols, rows) = (frame.mi_cols, frame.mi_rows);
+        {
+            let mut search = Search::new(&mut frame, &self.forward);
+            for r in (0..rows).step_by(SB4) {
+                for c in (0..cols).step_by(SB4) {
+                    nodes.push((r, c, search.superblock(r, c)));
+                }
+            }
+        }
+        let mut tile = TileWriter::new(
+            &frame.grid,
+            Frame {
+                mi_cols: cols,
+                mi_rows: rows,
+                qindex,
+            },
+        );
+        for (r, c, node) in &nodes {
+            if *c == 0 {
+                tile.new_row();
+            }
+            tile.superblock(node, *r, *c)?;
+        }
+        let tile = tile.finish();
+        let stream = self.stream();
+        let mut data = Vec::with_capacity(tile.len() + 64);
+        obu::obu(kind::TEMPORAL_DELIMITER, &[], &mut data);
+        obu::obu(
+            kind::SEQUENCE_HEADER,
+            &obu::sequence_header(&stream),
+            &mut data,
+        );
+        obu::obu(kind::FRAME, &obu::frame(&stream, qindex, &tile), &mut data);
+        Ok(Encoded {
+            data,
+            reconstruction: std::array::from_fn(|plane| crop(&frame, plane)),
+        })
+    }
+
+    /// The frame state for `picture`: its planes extended to whole superblocks.
+    fn frame(&self, picture: &Picture<'_>) -> Result<FrameState, Error> {
+        let Settings {
+            width,
+            height,
+            bit_depth,
+            quantizer,
+        } = self.settings;
+        let (width, height) = (width as usize, height as usize);
+        let mi_cols = 2 * width.div_ceil(8);
+        let mi_rows = 2 * height.div_ceil(8);
+        let (padded_w, padded_h) = (mi_cols.div_ceil(SB4) * 64, mi_rows.div_ceil(SB4) * 64);
+        let max = (1u16 << bit_depth) - 1;
+        let mut source: [Plane; 3] = Default::default();
+        let mut recon: [Plane; 3] = Default::default();
+        for (plane, samples) in [picture.y, picture.u, picture.v].into_iter().enumerate() {
+            let sub = usize::from(plane > 0);
+            let (w, h) = (width.div_ceil(1 << sub), height.div_ceil(1 << sub));
+            if samples.len() != w * h || samples.iter().any(|&s| s > max) {
+                return Err(Error::Invalid {
+                    at: 0,
+                    what: "AV1 encoder picture planes",
+                });
+            }
+            let (pw, ph) = (padded_w >> sub, padded_h >> sub);
+            let mut p = Plane::new(pw, ph, 0);
+            for y in 0..ph {
+                let line = samples
+                    .get(y.min(h - 1) * w..(y.min(h - 1) + 1) * w)
+                    .unwrap_or(&[]);
+                let last = line.last().copied().unwrap_or(0);
+                for (x, dst) in p.row_mut(0, y, pw).iter_mut().enumerate() {
+                    *dst = line.get(x).copied().unwrap_or(last);
+                }
+            }
+            if let (Some(s), Some(r)) = (source.get_mut(plane), recon.get_mut(plane)) {
+                *s = p;
+                *r = Plane::new(pw, ph, 0);
+            }
+        }
+        Ok(FrameState {
+            bit_depth,
+            qindex: quantizer,
+            width,
+            height,
+            mi_cols,
+            mi_rows,
+            source,
+            recon,
+            grid: Grid::new(mi_cols, mi_rows),
+            decoded: Decoded::default(),
+        })
+    }
+}
+
+/// The visible part of `plane` of the reconstruction, by rows.
+fn crop(frame: &FrameState, plane: usize) -> Vec<u16> {
+    let (w, h) = frame.visible(plane);
+    let mut out = Vec::with_capacity(w * h);
+    if let Some(p) = frame.recon.get(plane) {
+        for y in 0..h {
+            out.extend_from_slice(p.row(0, y, w));
+        }
+    }
+    out
+}

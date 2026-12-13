@@ -1,0 +1,10 @@
+source8.yuv 64 36 8 1 68be6da9 f063b061
+source8.yuv 64 36 8 60 76215d51 8690bee3
+source8.yuv 64 36 8 140 97fbbd4a fe776cef
+source8.yuv 64 36 8 255 7f59e987 0cf161d3
+noise8.yuv 64 36 8 30 d640b4a3 db04cc65
+odd8.yuv 45 31 8 90 c8dc9437 07c217e3
+odd-noise8.yuv 45 31 8 200 d4402240 8345d08d
+source10.yuv 64 36 10 1 7623f077 37b056ab
+source10.yuv 64 36 10 100 753e0716 31e3dc9c
+blur10.yuv 64 36 10 220 da4abf96 cef09fb0
