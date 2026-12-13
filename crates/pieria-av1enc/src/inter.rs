@@ -1,0 +1,172 @@
+//! Inter prediction (7.11.3) as the frames here use it: one reference frame the size of the
+//! frame, so no scaling, no compound prediction, no warped or overlapped motion, and the
+//! `EIGHTTAP` (regular) filter throughout, as the frame header says. The motion vector scaling
+//! process (7.11.3.3) reduces to a start position in 1/1024 sample units and a step of 1024;
+//! the block inter prediction process (7.11.3.4) filters rows, then columns, with the rounding
+//! of 7.11.3.2, from samples clamped to the reference frame's last row and column.
+
+use crate::frame::Mv;
+use crate::tables::SUBPEL_FILTERS;
+
+/// `REF_SCALE_SHIFT`.
+const REF_SCALE_SHIFT: u32 = 14;
+/// `SUBPEL_BITS`.
+const SUBPEL_BITS: u32 = 4;
+/// `SCALE_SUBPEL_BITS`.
+const SCALE_SUBPEL_BITS: u32 = 10;
+/// `InterRound0` at 8 and 10 bits.
+const ROUND0: u32 = 3;
+/// `InterRound1` for single prediction; `InterPostRound` is then 0.
+const ROUND1: u32 = 11;
+
+/// A reference frame: the decoded planes of an earlier frame, each by rows at its visible
+/// size (`RefUpscaledWidth` and `RefFrameHeight`, halved and rounded up for chroma), borrowed
+/// rather than copied.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Reference<'a> {
+    planes: &'a [Vec<u16>; 3],
+    widths: [usize; 3],
+    heights: [usize; 3],
+}
+
+impl<'a> Reference<'a> {
+    /// The reference made of `planes`, a frame of `width` × `height` luma samples, 4:2:0;
+    /// none if the planes have other sizes.
+    pub(crate) fn new(planes: &'a [Vec<u16>; 3], width: usize, height: usize) -> Option<Self> {
+        let (cw, ch) = (width.div_ceil(2), height.div_ceil(2));
+        let widths = [width, cw, cw];
+        let heights = [height, ch, ch];
+        let fits = planes
+            .iter()
+            .zip(widths.iter().zip(&heights))
+            .all(|(p, (w, h))| p.len() == w * h && *w > 0);
+        fits.then_some(Self {
+            planes,
+            widths,
+            heights,
+        })
+    }
+
+    /// The sample of `plane` at column `x`, row `y`, each clamped into the plane
+    /// (`Clip3( 0, lastX, … )`).
+    fn at(&self, plane: usize, x: i64, y: i64) -> i32 {
+        let (Some(&w), Some(&h), Some(p)) = (
+            self.widths.get(plane),
+            self.heights.get(plane),
+            self.planes.get(plane),
+        ) else {
+            return 0;
+        };
+        let x = x.clamp(0, w as i64 - 1) as usize;
+        let y = y.clamp(0, h as i64 - 1) as usize;
+        i32::from(p.get(y * w + x).copied().unwrap_or(0))
+    }
+
+    /// Copies the `w` × `h` samples of `plane` whose top left is at `x`, `y` (which may lie
+    /// outside the plane) into `out`, by rows.
+    pub(crate) fn window(&self, plane: usize, x: i64, y: i64, w: usize, h: usize, out: &mut [i32]) {
+        let (Some(&pw), Some(&ph), Some(p)) = (
+            self.widths.get(plane),
+            self.heights.get(plane),
+            self.planes.get(plane),
+        ) else {
+            return;
+        };
+        let inside = x >= 0 && y >= 0 && x as usize + w <= pw && y as usize + h <= ph;
+        for (i, line) in out.chunks_mut(w).take(h).enumerate() {
+            if inside {
+                let start = (y as usize + i) * pw + x as usize;
+                if let Some(src) = p.get(start..start + w) {
+                    for (d, &s) in line.iter_mut().zip(src) {
+                        *d = i32::from(s);
+                    }
+                }
+            } else {
+                for (j, d) in line.iter_mut().enumerate() {
+                    *d = self.at(plane, x + j as i64, y + i as i64);
+                }
+            }
+        }
+    }
+}
+
+/// `Round2Signed( x, n )`.
+fn round2_signed(x: i64, n: u32) -> i64 {
+    let round = |x: i64| (x + (1 << (n - 1))) >> n;
+    if x >= 0 { round(x) } else { -round(-x) }
+}
+
+/// The motion vector scaling process (7.11.3.3) at equal frame sizes: `startX` (or `startY`)
+/// for a block at sample `pos` of a plane subsampled by `sub`, moved by the component `mv`.
+fn start(pos: usize, mv: i32, sub: u32) -> i64 {
+    let scale: i64 = 1 << REF_SCALE_SHIFT;
+    let half: i64 = 1 << (SUBPEL_BITS - 1);
+    let orig = ((pos as i64) << SUBPEL_BITS) + (i64::from(2 * mv) >> sub) + half;
+    let base = orig * scale - (half << REF_SCALE_SHIFT);
+    let off = (1 << (SCALE_SUBPEL_BITS - SUBPEL_BITS)) / 2;
+    round2_signed(base, REF_SCALE_SHIFT + SUBPEL_BITS - SCALE_SUBPEL_BITS) + off
+}
+
+/// The taps of `Subpel_Filters[ filter ][ phase ]`.
+fn taps(filter: usize, phase: usize) -> [i32; 8] {
+    let mut out = [0; 8];
+    let from = (filter * 16 + phase) * 8;
+    if let Some(t) = SUBPEL_FILTERS.get(from..from + 8) {
+        for (o, &v) in out.iter_mut().zip(t) {
+            *o = i32::from(v);
+        }
+    }
+    out
+}
+
+/// Predicts the `w` × `h` block of `plane` at `x`, `y` from `reference` moved by `mv`, into
+/// `out` by rows: the block inter prediction process (7.11.3.4) and the clip of 7.11.3.1.
+#[allow(clippy::too_many_arguments, reason = "the process's own inputs")]
+pub(crate) fn predict(
+    reference: &Reference<'_>,
+    plane: usize,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    mv: Mv,
+    bit_depth: u8,
+    out: &mut [i32],
+) {
+    let sub = u32::from(plane > 0);
+    let (sx, sy) = (start(x, mv[1], sub), start(y, mv[0], sub));
+    let (fx, fy) = (((sx >> 6) & 15) as usize, ((sy >> 6) & 15) as usize);
+    let (ix, iy) = (sx >> SCALE_SUBPEL_BITS, sy >> SCALE_SUBPEL_BITS);
+    if fx == 0 && fy == 0 {
+        // Both filters are `{ 0, 0, 0, 128, 0, 0, 0, 0 }`: the rounding leaves a copy.
+        reference.window(plane, ix, iy, w, h, out);
+        return;
+    }
+    let (ww, wh) = (w + 7, h + 7);
+    let mut window = vec![0; ww * wh];
+    reference.window(plane, ix - 3, iy - 3, ww, wh, &mut window);
+    // EIGHTTAP, or its four-tap form (filter 4) for a side of 4 or less.
+    let hf = taps(if w <= 4 { 4 } else { 0 }, fx);
+    let vf = taps(if h <= 4 { 4 } else { 0 }, fy);
+    let mut intermediate = vec![0; w * wh];
+    for (line, src) in intermediate.chunks_mut(w).zip(window.chunks(ww)) {
+        for (c, d) in line.iter_mut().enumerate() {
+            let s: i32 = src.iter().skip(c).zip(&hf).map(|(a, b)| a * b).sum();
+            *d = (s + (1 << (ROUND0 - 1))) >> ROUND0;
+        }
+    }
+    let max = (1 << bit_depth) - 1;
+    for (r, line) in out.chunks_mut(w).take(h).enumerate() {
+        for (c, d) in line.iter_mut().enumerate() {
+            let s: i32 = (0..8)
+                .map(|t| intermediate.get((r + t) * w + c).copied().unwrap_or(0))
+                .zip(&vf)
+                .map(|(a, b)| a * b)
+                .sum();
+            *d = ((s + (1 << (ROUND1 - 1))) >> ROUND1).clamp(0, max);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

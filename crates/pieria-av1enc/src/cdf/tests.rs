@@ -65,3 +65,39 @@ fn at_picks_one_cdf_and_refuses_past_the_end() {
     assert_eq!(at(&mut c.skip, 2, 3).unwrap(), &[4576, 32768, 0]);
     assert!(at(&mut c.skip, 3, 3).is_err());
 }
+
+#[test]
+fn the_inter_defaults_are_cdfs_with_entries_as_specified() {
+    let k = Cdfs::new(0).inter;
+    for (name, table, len) in [
+        ("y_mode", &k.y_mode[..], 14),
+        ("is_inter", &k.is_inter[..], 3),
+        ("single_ref", &k.single_ref[..], 3),
+        ("new_mv", &k.new_mv[..], 3),
+        ("zero_mv", &k.zero_mv[..], 3),
+        ("ref_mv", &k.ref_mv[..], 3),
+        ("drl_mode", &k.drl_mode[..], 3),
+        ("tx_set1", &k.tx_set1[..], 17),
+        ("tx_set2", &k.tx_set2[..], 13),
+        ("tx_set3", &k.tx_set3[..], 3),
+        ("mv joint", &k.mv.joint[..], 5),
+        ("mv class", &k.mv.class[..], 12),
+        ("mv class0_bit", &k.mv.class0_bit[..], 3),
+        ("mv class0_fr", &k.mv.class0_fr[..], 5),
+        ("mv class0_hp", &k.mv.class0_hp[..], 3),
+        ("mv sign", &k.mv.sign[..], 3),
+        ("mv bit", &k.mv.bit[..], 3),
+        ("mv fr", &k.mv.fr[..], 5),
+        ("mv hp", &k.mv.hp[..], 3),
+    ] {
+        well_formed(name, table, len);
+    }
+    // Default_Is_Inter_Cdf's first context and Default_Y_Mode_Cdf's first entry (10.3).
+    assert_eq!(&k.is_inter[..3], &[806, 32768, 0]);
+    assert_eq!(k.y_mode[0], 22801);
+    // The motion vector CDFs written once in 10.3 are copied for both components, the
+    // products of the text worked out.
+    assert_eq!(k.mv.class0_hp, [160 * 128, 32768, 0, 160 * 128, 32768, 0]);
+    assert_eq!(&k.mv.bit[..3], &[136 * 128, 32768, 0]);
+    assert_eq!(&k.mv.bit[..30], &k.mv.bit[30..]);
+}

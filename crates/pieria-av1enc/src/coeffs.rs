@@ -1,6 +1,6 @@
 //! Coding a transform block's coefficients: `coeffs( )` (5.11.39) with the CDF selection of
 //! 8.3.2 for `all_zero`, `eob_pt_*`, `eob_extra`, `coeff_base_eob`, `coeff_base`, `coeff_br` and
-//! `dc_sign`, and the intra transform type (5.11.47). Square transforms of the 2D class only.
+//! `dc_sign`, and the transform type (5.11.47). Square transforms of the 2D class only.
 
 use pieria_core::Error;
 
@@ -8,8 +8,8 @@ use crate::cdf::{Cdfs, at};
 use crate::ec::SymbolWriter;
 use crate::quant::end_of_block;
 use crate::tables::{
-    COEFF_BASE_CTX_OFFSET, INTRA_INV_SET1, INTRA_INV_SET2, MAG_REF_OFFSET, SIG_REF_DIFF_OFFSET,
-    scan,
+    COEFF_BASE_CTX_OFFSET, INTER_INV_SET1, INTER_INV_SET2, INTER_INV_SET3, INTRA_INV_SET1,
+    INTRA_INV_SET2, MAG_REF_OFFSET, SIG_REF_DIFF_OFFSET, inter_set, scan,
 };
 
 /// `NUM_BASE_LEVELS + COEFF_BASE_RANGE` (3): levels above it continue in Exp-Golomb.
@@ -83,8 +83,10 @@ pub(crate) struct Coded<'a> {
     pub(crate) tx: usize,
     /// `PlaneTxType`.
     pub(crate) kind: u8,
-    /// `YMode`, the context of the luma transform type.
+    /// `YMode`, the context of an intra block's luma transform type.
     pub(crate) y_mode: u8,
+    /// `is_inter`.
+    pub(crate) inter: bool,
     /// The levels, by rows.
     pub(crate) levels: &'a [i32],
 }
@@ -232,13 +234,16 @@ fn golomb(w: &mut SymbolWriter, x: u32) {
     w.literal(length - 1, x);
 }
 
-/// The intra transform type (5.11.47) of a luma block with coefficients.
+/// The transform type (5.11.47) of a luma block with coefficients.
 fn transform_type(
     w: &mut SymbolWriter,
     cdfs: &mut Cdfs,
     f: Frame,
     b: &Coded<'_>,
 ) -> Result<(), Error> {
+    if b.inter {
+        return inter_transform_type(w, cdfs, f, b);
+    }
     // get_tx_set( ) with reduced_tx_set 0: 32 × 32 is DCT only, 16 × 16 TX_SET_INTRA_2.
     if b.tx >= 3 || f.qindex == 0 {
         return Ok(());
@@ -256,6 +261,35 @@ fn transform_type(
             .position(|&t| t == b.kind)
             .unwrap_or(1);
         w.symbol(symbol, at(&mut cdfs.tx_set1, context, 8)?);
+    }
+    Ok(())
+}
+
+/// `inter_tx_type` (5.11.47), with `reduced_tx_set` 0.
+fn inter_transform_type(
+    w: &mut SymbolWriter,
+    cdfs: &mut Cdfs,
+    f: Frame,
+    b: &Coded<'_>,
+) -> Result<(), Error> {
+    let set = inter_set(b.tx);
+    if set == 0 || f.qindex == 0 {
+        return Ok(());
+    }
+    let position = |inverse: &[u8]| {
+        inverse
+            .iter()
+            .position(|&t| t == b.kind)
+            .ok_or(Error::Invalid {
+                at: 0,
+                what: "AV1 encoder: a transform type outside its set",
+            })
+    };
+    let k = &mut cdfs.inter;
+    match set {
+        1 => w.symbol(position(&INTER_INV_SET1)?, at(&mut k.tx_set1, b.tx, 17)?),
+        2 => w.symbol(position(&INTER_INV_SET2)?, &mut k.tx_set2),
+        _ => w.symbol(position(&INTER_INV_SET3)?, at(&mut k.tx_set3, b.tx, 3)?),
     }
     Ok(())
 }

@@ -13,17 +13,17 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   layout (a 32-byte file header, a 12-byte header per frame, little-endian) and checked by both
   decoders reading it.
 - **Tables:** the default CDFs (10.3), the default scans, the quantizer lookups, the smooth
-  weights, `Dr_Intra_Derivative`, `Cos128_Lookup` and the context offset tables are copied out of
-  the specification's text by `crates/pieria-av1enc/src/tables/extract.py`, which finds each
-  table by name and checks its count against the dimensions; the few tables of names
-  (`Mode_To_Txfm`, the intra transform sets) are written out by hand from section 5.11. Each
-  generated file names its source: the av1-spec repository, commit 5e04f3f, and the Alliance
-  for Open Media's copyright. Decided 2026-12-13: these tables are treated as the ITU-T
-  (H.262) and ETSI (AC-3, DTS) tables Pieria already holds are, as functional data every
-  implementation must contain, copied number for number with their source recorded. The
-  repository's LICENSE gives a copyright line and points to aomedia.org/license, which covers
-  AOMedia's patent licence and its software but says nothing about copying the
-  specification.
+  weights, `Dr_Intra_Derivative`, `Cos128_Lookup`, `Size_Group`, `Subpel_Filters` and the
+  context offset tables are copied out of the specification's text by
+  `crates/pieria-av1enc/src/tables/extract.py`, which finds each table by name and checks its
+  count against the dimensions; the few tables of names (`Mode_To_Txfm`, the intra and inter
+  transform sets) are written out by hand from section 5.11. Each generated file names its
+  source: the av1-spec repository, commit 5e04f3f, and the Alliance for Open Media's
+  copyright. Decided 2026-12-13: these tables are treated as the ITU-T (H.262) and ETSI
+  (AC-3, DTS) tables Pieria already holds are, as functional data every implementation must
+  contain, copied number for number with their source recorded. The repository's LICENSE
+  gives a copyright line and points to aomedia.org/license, which covers AOMedia's patent
+  licence and its software but says nothing about copying the specification.
 - **Pipeline:** a picture is extended to whole 64 × 64 superblocks by repeating its edge
   samples. Each superblock is searched, then written. The search tries each square from 32 × 32
   down to 8 × 8 whole and as four quarters, keeping the cheaper by squared error plus a Lagrange
@@ -60,11 +60,15 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
 - **Checking bit-exactness:** `tests/files/make.sh` encodes test pictures at several
   quantizers, and synthetic pictures from one sample to 64 superblocks across, decodes each
   stream with dav1d (which must print nothing), and records checksums of the stream and of the
-  decoded frames; `tests/decode.rs` encodes the same
-  pictures and needs both, so a stream that changes has to pass through the decoder again. Each
-  pull request adds what it ran besides: larger frames and random sizes and quantizers through
-  dav1d. The fuzz target `av1_encode` encodes random small pictures and reads every unit back
-  with Pieria's own AV1 header parser; the decoder check stays in the tests.
+  decoded frames; `tests/decode.rs` encodes the same pictures and needs both, so a stream that
+  changes has to pass through the decoder again. Sequences of key and inter frames go the same
+  way through `sequences.txt` and `tests/sequences.rs`: the test pictures, and moving patterns
+  (a pan by fractions of a sample, a zoom, and noise that changes every frame) that the script
+  and the test both make in integers alone. Each pull request adds what it ran besides: larger
+  frames, random sizes, quantizers, key frame intervals and motion, and 1080p clips, through
+  dav1d. The fuzz target `av1_encode` encodes short random sequences and reads every unit back
+  with Pieria's own AV1 header parser, which follows the references; the decoder check stays
+  in the tests.
 - **Stage 1:** shown key frames only, at a fixed quantizer (`base_q_idx` 1 to 255, not
   lossless), 8 and 10 bits 4:2:0 (Main profile), one tile, so at most 64 superblocks of 64 × 64
   wide and 2304 in all (5.9.15), counting the partial superblocks at the edges, which allows
@@ -78,11 +82,46 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   one-dimensional transform types. The command-line tool has no AV1 command yet; the example
   `av1_encode` encodes raw video to IVF or OBU files for checking and timing, since nothing an
   app runs can use intra-only frames at a fixed quantizer.
-- **Later stages,** as planned: (2) inter frames, references and motion search; (3) the
-  deblocking filter, CDEF and loop restoration, and rate control; (4) tiles, threads, SIMD
-  with safe twins and speed presets; then quality and speed against SVT-AV1. The speed rule
-  (`speed-and-memory.md`) holds: apps keep CPU AV1 encoding on ffmpeg until this encoder is
-  faster than SVT-AV1 at equal quality and uses no more memory.
+- **Stage 2: inter frames.** `Gop` codes a key frame, then inter frames, with a key frame again
+  every so many frames, all at the one quantizer. An inter frame predicts from the frame before
+  alone: every one of its seven references names slot 0, the only slot it refreshes (a key frame
+  refreshes all eight). The sequence header is stage 1's, so there are no order hints, hence no
+  motion field from earlier frames and no `skip_mode`, which needs two references; a block
+  without residual is coded with the `skip` flag instead. The frame header starts from the
+  default CDFs as a key frame does (`primary_ref_frame` none, no frame end update), uses the
+  regular eight-tap filter throughout, quarter-sample motion vectors (no
+  `allow_high_precision_mv`), no switchable motion modes, no compound references and no global
+  motion; the loop filter, CDEF and loop restoration stay off and are signalled off. A block of
+  an inter frame is intra, as in a key frame, or an inter block from `LAST_FRAME` of one of the
+  modes `NEARESTMV`, `NEARMV` (at each stack index `drl_mode` can reach), `GLOBALMV` (a zero
+  vector, the global motion being the identity) and `NEWMV`, which codes the difference from a
+  stack entry. The motion vector stack follows 7.10.2 step by step for a single reference
+  without the temporal candidates, and is built again when the tile is written, from what was
+  coded before each block. Inter blocks are predicted with 7.11.3's motion vector scaling and
+  block inter prediction (two passes of `Subpel_Filters` with its rounding, the four-tap filter
+  for sides of 4, samples clamped to the reference frame's visible edge), and take one transform
+  their size: DCT or ADST each way up to 16 × 16, DCT at 32 × 32, the chroma type following
+  luma's as 5.11.40 does. 64 × 64 squares may be coded whole as inter blocks without residual;
+  every other block is still 8 × 8 to 32 × 32.
+- **Choosing inter blocks:** a block's candidates are the stack's vectors and the motion
+  search's, the latter as `NEWMV` from the stack entry whose difference is guessed cheapest.
+  Each distinct vector is predicted as the decoder will and coded without residual and with
+  it, by squared error plus the Lagrange multiplier times a guess at the bits, and the
+  cheapest is set against the best intra block. The motion search, which the specification
+  leaves to the encoder, starts from the stack's first two vectors and zero, rounded to whole
+  samples, runs a diamond search whose step halves from 16 samples to 1, then tries the eight
+  neighbours at half and then quarter samples through the decoder's own interpolation; each
+  position costs its sum of absolute differences plus the square root of the multiplier times
+  a guess at the difference's bits. Every position tried, refinements included, lies at most
+  16 samples past the frame's edges and within the range is_mv_valid allows (each component
+  below 2^14 eighths, so 16,376 for whole samples); the tile writer refuses any vector outside
+  that range. Motion vector differences are coded as 5.11.32 reads them, without the high
+  precision bit.
+- **Later stages,** as planned: (3) the deblocking filter, CDEF and loop restoration, and rate
+  control; (4) tiles, threads, SIMD with safe twins and speed presets; then quality and speed
+  against SVT-AV1. The speed rule (`speed-and-memory.md`) holds: apps keep CPU AV1 encoding
+  on ffmpeg until this encoder is faster than SVT-AV1 at equal quality and uses no more
+  memory.
 
 Why: AV1 encoding on the CPU was the job left to ffmpeg without a replacement. The Rust
 encoder that passed vetting, rav1e, was slower than SVT-AV1 at every setting a timing trial

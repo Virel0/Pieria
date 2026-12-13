@@ -1,6 +1,6 @@
 """Copies the tables the encoder needs out of the AV1 specification's own text and writes them
-as Rust beside this script (`../cdf/defaults.rs`, `../cdf/coeff0.rs` to `coeff3.rs`,
-`scans.rs`, `quant.rs` and `spec.rs`), then runs rustfmt on them.
+as Rust beside this script (`../cdf/defaults.rs`, `../cdf/inter.rs`, `../cdf/coeff0.rs` to
+`coeff3.rs`, `scans.rs`, `quant.rs` and `spec.rs`), then runs rustfmt on them.
 
     python3 extract.py SPEC_DIR
 
@@ -34,6 +34,30 @@ CDFS = [
     ("SKIP", "Default_Skip_Cdf", [3, 3]),
     ("INTRA_TX_TYPE_SET1", "Default_Intra_Tx_Type_Set1_Cdf", [2, 13, 8]),
     ("INTRA_TX_TYPE_SET2", "Default_Intra_Tx_Type_Set2_Cdf", [3, 13, 6]),
+]
+
+# The CDFs inter frames add: intra modes outside key frames, the reference frame, the inter
+# modes, the motion vector differences, and the inter transform types.
+INTER_CDFS = [
+    ("Y_MODE", "Default_Y_Mode_Cdf", [4, 14]),
+    ("IS_INTER", "Default_Is_Inter_Cdf", [4, 3]),
+    ("SINGLE_REF", "Default_Single_Ref_Cdf", [3, 6, 3]),
+    ("NEW_MV", "Default_New_Mv_Cdf", [6, 3]),
+    ("ZERO_MV", "Default_Zero_Mv_Cdf", [2, 3]),
+    ("REF_MV", "Default_Ref_Mv_Cdf", [6, 3]),
+    ("DRL_MODE", "Default_Drl_Mode_Cdf", [3, 3]),
+    ("MV_JOINT", "Default_Mv_Joint_Cdf", [5]),
+    ("MV_CLASS", "Default_Mv_Class_Cdf", [2, 12]),
+    ("MV_CLASS0_BIT", "Default_Mv_Class0_Bit_Cdf", [3]),
+    ("MV_CLASS0_FR", "Default_Mv_Class0_Fr_Cdf", [2, 2, 5]),
+    ("MV_CLASS0_HP", "Default_Mv_Class0_Hp_Cdf", [3]),
+    ("MV_SIGN", "Default_Mv_Sign_Cdf", [3]),
+    ("MV_BIT", "Default_Mv_Bit_Cdf", [10, 3]),
+    ("MV_FR", "Default_Mv_Fr_Cdf", [2, 5]),
+    ("MV_HP", "Default_Mv_Hp_Cdf", [3]),
+    ("INTER_TX_TYPE_SET1", "Default_Inter_Tx_Type_Set1_Cdf", [2, 17]),
+    ("INTER_TX_TYPE_SET2", "Default_Inter_Tx_Type_Set2_Cdf", [13]),
+    ("INTER_TX_TYPE_SET3", "Default_Inter_Tx_Type_Set3_Cdf", [4, 3]),
 ]
 
 # The coefficient CDFs, each with the four quantizer contexts first. The square transforms
@@ -72,6 +96,8 @@ SMALL = [
     ("SIG_REF_DIFF_OFFSET", "Sig_Ref_Diff_Offset", "10.additional.tables.md", "u8", [3, 5, 2]),
     ("MAG_REF_OFFSET", "Mag_Ref_Offset_With_Tx_Class", "09.parsing.process.md", "u8", [3, 3, 2]),
     ("TRANSFORM_ROW_SHIFT", "Transform_Row_Shift", "08.decoding.process.md", "u8", [19]),
+    ("SIZE_GROUP", "Size_Group", "10.additional.tables.md", "u8", [22]),
+    ("SUBPEL_FILTERS", "Subpel_Filters", "08.decoding.process.md", "i16", [6, 16, 8]),
 ]
 
 
@@ -145,6 +171,12 @@ def main():
         numbers = table(spec, tables, name, product(dims))
         text += f"{dims_doc(name, dims)}\npub(crate) const {rust}: [u16; {len(numbers)}] = {array(numbers)};\n\n"
     write(os.path.join(SRC, "cdf", "defaults.rs"), text)
+
+    text = header("The default CDFs of the syntax elements inter frames add (10.3)")
+    for rust, name, dims in INTER_CDFS:
+        numbers = table(spec, tables, name, product(dims))
+        text += f"{dims_doc(name, dims)}\npub(crate) const {rust}: [u16; {len(numbers)}] = {array(numbers)};\n\n"
+    write(os.path.join(SRC, "cdf", "inter.rs"), text)
 
     per_q = {}
     for field, name, dims in COEFF_CDFS:

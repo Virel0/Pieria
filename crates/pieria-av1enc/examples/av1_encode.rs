@@ -1,19 +1,22 @@
-//! Encodes raw 4:2:0 video to AV1 key frames, for checking against decoders and timing:
-//! `av1_encode IN WIDTH HEIGHT BITS QUANTIZER OUT [RECON]`. IN is raw `yuv420p` (8 bits) or
-//! `yuv420p10le` (10 bits), as ffmpeg's `-f rawvideo` writes it. OUT is written as IVF if its
-//! name ends in `.ivf`, else as a plain OBU stream (the low overhead format, `.obu`). RECON, if
-//! given, gets the encoder's reconstruction in IN's format, for comparing with a decoder's
-//! output byte for byte.
+//! Encodes raw 4:2:0 video to AV1, for checking against decoders and timing:
+//! `av1_encode IN WIDTH HEIGHT BITS QUANTIZER OUT [RECON [KEY_INTERVAL]]`. IN is raw `yuv420p`
+//! (8 bits) or `yuv420p10le` (10 bits), as ffmpeg's `-f rawvideo` writes it. OUT is written as
+//! IVF if its name ends in `.ivf`, else as a plain OBU stream (the low overhead format,
+//! `.obu`). RECON, if given and not `-`, gets the encoder's reconstruction in IN's format, for
+//! comparing with a decoder's output byte for byte. KEY_INTERVAL, 1 if not given, puts a key
+//! frame every so many frames and inter frames between.
 
 use std::io::{Read, Write};
 
-use pieria_av1enc::{Encoder, Picture, Settings, ivf_frame_header, ivf_header};
+use pieria_av1enc::{Gop, Picture, Settings, ivf_frame_header, ivf_header};
 use pieria_core::Limits;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [input, width, height, bits, quantizer, output, rest @ ..] = args.as_slice() else {
-        return Err("usage: av1_encode IN WIDTH HEIGHT BITS QUANTIZER OUT [RECON]".into());
+        return Err(
+            "usage: av1_encode IN WIDTH HEIGHT BITS QUANTIZER OUT [RECON [KEY_INTERVAL]]".into(),
+        );
     };
     let settings = Settings {
         width: width.parse()?,
@@ -21,7 +24,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         bit_depth: bits.parse()?,
         quantizer: quantizer.parse()?,
     };
-    let encoder = Encoder::new(settings, &Limits::default())?;
+    let key_interval = rest.get(1).map(|k| k.parse()).transpose()?.unwrap_or(1);
+    let mut gop = Gop::new(settings, key_interval, &Limits::default())?;
     let (w, h) = (settings.width as usize, settings.height as usize);
     let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
     let wide = settings.bit_depth > 8;
@@ -40,6 +44,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut out = std::io::BufWriter::new(std::fs::File::create(output)?);
     let mut recon = rest
         .first()
+        .filter(|name| name.as_str() != "-")
         .map(std::fs::File::create)
         .transpose()?
         .map(std::io::BufWriter::new);
@@ -58,7 +63,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         let (y, chroma) = samples.split_at(w * h);
         let (u, v) = chroma.split_at(cw * ch);
-        let coded = encoder.encode(&Picture { y, u, v })?;
+        let coded = gop.encode(&Picture { y, u, v })?;
         if ivf {
             out.write_all(&ivf_frame_header(
                 u32::try_from(coded.data.len())?,

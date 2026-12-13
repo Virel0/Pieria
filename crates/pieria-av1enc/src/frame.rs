@@ -7,6 +7,35 @@ use crate::plane::Plane;
 /// A superblock's side in 4 × 4 blocks (`use_128x128_superblock` is 0).
 pub(crate) const SB4: usize = 16;
 
+/// A motion vector, row then column, in eighths of a luma sample (`Mv[ 0 ]`).
+pub(crate) type Mv = [i32; 2];
+
+/// `allow_high_precision_mv` of every inter frame: motion vectors are in quarter samples.
+pub(crate) const ALLOW_HIGH_PRECISION_MV: bool = false;
+
+/// The inter modes (6.10.22's `YMode` values past the intra modes).
+pub(crate) mod inter_mode {
+    /// `NEARESTMV`: the first candidate of the motion vector stack.
+    pub(crate) const NEARESTMV: u8 = 14;
+    /// `NEARMV`: a later candidate.
+    pub(crate) const NEARMV: u8 = 15;
+    /// `GLOBALMV`: the global motion, here always none.
+    pub(crate) const GLOBALMV: u8 = 16;
+    /// `NEWMV`: a candidate plus a coded difference.
+    pub(crate) const NEWMV: u8 = 17;
+}
+
+/// How an inter block predicts: from `LAST_FRAME`, one motion vector.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Inter {
+    /// `YMode`, one of [`inter_mode`].
+    pub(crate) mode: u8,
+    /// `RefMvIdx`: the stack entry `NEARMV` and `NEWMV` start from.
+    pub(crate) ref_mv_idx: usize,
+    /// `Mv[ 0 ]`.
+    pub(crate) mv: Mv,
+}
+
 /// The coding decisions of one block: a square of `4 << bsl` luma samples at 4 × 4 block row
 /// `r`, column `c`.
 #[derive(Debug, Clone, Default)]
@@ -15,11 +44,11 @@ pub(crate) struct Block {
     pub(crate) r: usize,
     /// `MiCol`.
     pub(crate) c: usize,
-    /// `Mi_Width_Log2[ MiSize ]`: 1 for 8 × 8 up to 3 for 32 × 32.
+    /// `Mi_Width_Log2[ MiSize ]`: 1 for 8 × 8 up to 4 for 64 × 64.
     pub(crate) bsl: u32,
-    /// `YMode`.
+    /// `YMode`: an intra mode, or the inter mode of an inter block.
     pub(crate) y_mode: u8,
-    /// `UVMode`.
+    /// `UVMode` of an intra block.
     pub(crate) uv_mode: u8,
     /// The luma transform type.
     pub(crate) tx_type: u8,
@@ -27,6 +56,8 @@ pub(crate) struct Block {
     pub(crate) skip: bool,
     /// The quantized coefficients of each plane's one transform block, by rows.
     pub(crate) levels: [Vec<i32>; 3],
+    /// The prediction of an inter block; none for an intra block.
+    pub(crate) inter: Option<Inter>,
 }
 
 /// A partition of a square: one block, four quarters, or nothing (outside the frame).
@@ -40,15 +71,33 @@ pub(crate) enum Node {
     Outside,
 }
 
-/// What the blocks decoded so far were coded with, per 4 × 4 block (`MiSizes`, `YModes`,
-/// `Skips`).
+/// What one 4 × 4 block was coded with: `MiSizes`, `YModes`, `Skips`, `IsInters` (with
+/// `RefFrames[ 0 ]` `LAST_FRAME` for an inter block, `INTRA_FRAME` otherwise, and
+/// `RefFrames[ 1 ]` always `NONE`), `Mvs[ 0 ]`, and whether it has been coded yet in this
+/// frame.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Entry {
+    /// `Mi_Width_Log2[ MiSizes[ r ][ c ] ]` (square blocks only).
+    pub(crate) size: u8,
+    /// `YModes[ r ][ c ]`.
+    pub(crate) y_mode: u8,
+    /// `Skips[ r ][ c ]`.
+    pub(crate) skip: bool,
+    /// `IsInters[ r ][ c ]`.
+    pub(crate) inter: bool,
+    /// `Mvs[ r ][ c ][ 0 ]`, of an inter block.
+    pub(crate) mv: Mv,
+    /// Whether the block was coded before the one in hand (`RefFrames[ r ][ c ][ 0 ]` "has been
+    /// written for this frame").
+    pub(crate) written: bool,
+}
+
+/// What the blocks decoded so far were coded with, per 4 × 4 block.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Grid {
     cols: usize,
     rows: usize,
-    size: Vec<u8>,
-    y_mode: Vec<u8>,
-    skip: Vec<bool>,
+    entries: Vec<Entry>,
 }
 
 impl Grid {
@@ -57,86 +106,86 @@ impl Grid {
         Self {
             cols,
             rows,
-            size: vec![0; cols * rows],
-            y_mode: vec![0; cols * rows],
-            skip: vec![false; cols * rows],
+            entries: vec![Entry::default(); cols * rows],
         }
     }
 
-    fn index(&self, r: usize, c: usize) -> Option<usize> {
-        (r < self.rows && c < self.cols).then_some(r * self.cols + c)
+    /// `MiCols` and `MiRows`.
+    pub(crate) fn dims(&self) -> (usize, usize) {
+        (self.cols, self.rows)
+    }
+
+    /// The entry at `r`, `c`; an empty one outside the grid.
+    pub(crate) fn entry(&self, r: usize, c: usize) -> Entry {
+        if r < self.rows && c < self.cols {
+            self.entries
+                .get(r * self.cols + c)
+                .copied()
+                .unwrap_or_default()
+        } else {
+            Entry::default()
+        }
     }
 
     /// `Mi_Width_Log2[ MiSizes[ r ][ c ] ]` (square blocks only).
     pub(crate) fn size(&self, r: usize, c: usize) -> u8 {
-        self.index(r, c)
-            .and_then(|i| self.size.get(i))
-            .copied()
-            .unwrap_or(0)
+        self.entry(r, c).size
     }
 
     /// `YModes[ r ][ c ]`.
     pub(crate) fn y_mode(&self, r: usize, c: usize) -> u8 {
-        self.index(r, c)
-            .and_then(|i| self.y_mode.get(i))
-            .copied()
-            .unwrap_or(0)
+        self.entry(r, c).y_mode
     }
 
     /// `Skips[ r ][ c ]`.
     pub(crate) fn skip(&self, r: usize, c: usize) -> bool {
-        self.index(r, c)
-            .and_then(|i| self.skip.get(i))
-            .copied()
-            .unwrap_or(false)
+        self.entry(r, c).skip
     }
 
     /// Records `block` over the 4 × 4 blocks it covers inside the frame.
     pub(crate) fn store(&mut self, block: &Block) {
-        let n = 1usize << block.bsl;
-        for r in block.r..(block.r + n).min(self.rows) {
-            for c in block.c..(block.c + n).min(self.cols) {
-                let i = r * self.cols + c;
-                if let (Some(s), Some(m), Some(k)) = (
-                    self.size.get_mut(i),
-                    self.y_mode.get_mut(i),
-                    self.skip.get_mut(i),
-                ) {
-                    (*s, *m, *k) = (block.bsl as u8, block.y_mode, block.skip);
+        let entry = Entry {
+            size: block.bsl as u8,
+            y_mode: block.y_mode,
+            skip: block.skip,
+            inter: block.inter.is_some(),
+            mv: block.inter.map_or([0, 0], |i| i.mv),
+            written: true,
+        };
+        self.fill(block.r, block.c, 1 << block.bsl, entry);
+    }
+
+    /// Sets the square of `n` 4 × 4 blocks at `r`, `c` (inside the frame) to `entry`.
+    pub(crate) fn fill(&mut self, r: usize, c: usize, n: usize, entry: Entry) {
+        for r in r..(r + n).min(self.rows) {
+            for c in c..(c + n).min(self.cols) {
+                if let Some(e) = self.entries.get_mut(r * self.cols + c) {
+                    *e = entry;
                 }
             }
         }
     }
 
     /// The entries of the square of `n` 4 × 4 blocks at `r`, `c`, to put back later.
-    pub(crate) fn save(&self, r: usize, c: usize, n: usize) -> Vec<(u8, u8, bool)> {
+    pub(crate) fn save(&self, r: usize, c: usize, n: usize) -> Vec<Entry> {
         let mut out = Vec::with_capacity(n * n);
         for r in r..(r + n).min(self.rows) {
             for c in c..(c + n).min(self.cols) {
-                let i = r * self.cols + c;
-                out.push((
-                    self.size.get(i).copied().unwrap_or(0),
-                    self.y_mode.get(i).copied().unwrap_or(0),
-                    self.skip.get(i).copied().unwrap_or(false),
-                ));
+                out.push(self.entry(r, c));
             }
         }
         out
     }
 
     /// Puts back what [`Grid::save`] took for the same square.
-    pub(crate) fn restore(&mut self, r: usize, c: usize, n: usize, saved: &[(u8, u8, bool)]) {
+    pub(crate) fn restore(&mut self, r: usize, c: usize, n: usize, saved: &[Entry]) {
         let mut entries = saved.iter();
         for r in r..(r + n).min(self.rows) {
             for c in c..(c + n).min(self.cols) {
-                let i = r * self.cols + c;
-                if let (Some(&(s, m, k)), Some(ds), Some(dm), Some(dk)) = (
-                    entries.next(),
-                    self.size.get_mut(i),
-                    self.y_mode.get_mut(i),
-                    self.skip.get_mut(i),
-                ) {
-                    (*ds, *dm, *dk) = (s, m, k);
+                if let (Some(&e), Some(d)) =
+                    (entries.next(), self.entries.get_mut(r * self.cols + c))
+                {
+                    *d = e;
                 }
             }
         }

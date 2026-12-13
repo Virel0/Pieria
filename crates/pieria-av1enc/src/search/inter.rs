@@ -1,0 +1,280 @@
+//! The inter blocks of an inter frame. A block's candidates are the vectors the motion vector
+//! stack offers (`NEARESTMV`, `NEARMV` at each index the stack can code, `GLOBALMV`) and the
+//! motion search's (`NEWMV`, from the stack entry whose difference costs least). Each distinct
+//! vector is tried in full: predicted as the decoder will (7.11.3), then coded without
+//! residual (`skip`) and with it, with the transform types the size allows, by squared error
+//! plus the multiplier times a guess at the bits. The cheapest wins, against the best intra block where
+//! one is allowed; a 64 × 64 square is only ever an inter block without residual.
+
+use super::{Search, Trial, block};
+use crate::frame::{ALLOW_HIGH_PRECISION_MV, Block, Inter, Node, inter_mode};
+use crate::inter::{Reference, predict};
+use crate::motion::{self, Target};
+use crate::mvcode;
+use crate::mvstack::{self, Stack};
+use crate::tables::{inter_chroma_tx_type, tx_type};
+
+/// A guess at the bits of `is_inter` and the reference frame of an inter block.
+const INTER_BITS: f64 = 1.0;
+/// A guess at the bits of `is_inter` for an intra block, which inter frames rarely hold.
+const INTRA_BITS: f64 = 3.0;
+
+/// An inter block, coded one way.
+struct Choice {
+    inter: Inter,
+    tx_type: u8,
+    skip: bool,
+    levels: [Vec<i32>; 3],
+    recon: [Vec<i32>; 3],
+    cost: f64,
+}
+
+/// What a candidate is predicted from and costs before its residual.
+struct Candidate {
+    inter: Inter,
+    bits: f64,
+}
+
+impl Search<'_> {
+    /// Codes the square at `r`, `c` of an inter frame as one block, inter or intra.
+    pub(super) fn inter_frame_leaf(
+        &mut self,
+        r: usize,
+        c: usize,
+        bsl: u32,
+        reference: &Reference<'_>,
+    ) -> (Node, f64) {
+        let choice = self.inter_choice(r, c, bsl, reference);
+        if bsl == 4 {
+            return self.apply_inter(r, c, bsl, choice);
+        }
+        let before = self.save(r, c, bsl);
+        let (inter, inter_cost) = self.apply_inter(r, c, bsl, choice);
+        let after = self.save(r, c, bsl);
+        self.restore(&before);
+        let (intra, intra_cost) = self.intra_leaf(r, c, bsl);
+        let intra_cost = intra_cost + self.lambda * INTRA_BITS;
+        if inter_cost <= intra_cost {
+            self.restore(&after);
+            (inter, inter_cost)
+        } else {
+            (intra, intra_cost)
+        }
+    }
+
+    /// The cheapest way to code the square at `r`, `c` as an inter block.
+    fn inter_choice(&self, r: usize, c: usize, bsl: u32, reference: &Reference<'_>) -> Choice {
+        let grid = &self.frame.grid;
+        let written = |r, c| grid.entry(r, c).written;
+        let stack = mvstack::find(grid, written, r, c, bsl, ALLOW_HIGH_PRECISION_MV);
+        let n = 4usize << bsl;
+        let (x, y) = (c * 4, r * 4);
+        let sources = [
+            block(&self.frame.source[0], x, y, n),
+            block(&self.frame.source[1], x / 2, y / 2, n / 2),
+            block(&self.frame.source[2], x / 2, y / 2, n / 2),
+        ];
+        let mut candidates = self.inter_candidates(&stack, reference, &sources[0], x, y, n);
+        candidates.sort_by(|a, b| a.bits.total_cmp(&b.bits));
+        let mut tried: Vec<[i32; 2]> = Vec::with_capacity(candidates.len());
+        let mut best: Option<Choice> = None;
+        for candidate in candidates {
+            if tried.contains(&candidate.inter.mv) {
+                continue;
+            }
+            tried.push(candidate.inter.mv);
+            let choice = self.evaluate(&candidate, (x, y, bsl), reference, &sources);
+            if best.as_ref().is_none_or(|b| choice.cost < b.cost) {
+                best = Some(choice);
+            }
+        }
+        best.unwrap_or_else(|| Choice {
+            inter: Inter {
+                mode: inter_mode::GLOBALMV,
+                ref_mv_idx: 0,
+                mv: [0, 0],
+            },
+            tx_type: tx_type::DCT_DCT,
+            skip: true,
+            levels: Default::default(),
+            recon: Default::default(),
+            cost: f64::MAX,
+        })
+    }
+
+    /// The vectors to try for the block at sample `x`, `y`, `n` square, with `stack` its
+    /// motion vector stack and `source` its luma samples.
+    fn inter_candidates(
+        &self,
+        stack: &Stack,
+        reference: &Reference<'_>,
+        source: &[i32],
+        x: usize,
+        y: usize,
+        n: usize,
+    ) -> Vec<Candidate> {
+        let candidate = |mode, ref_mv_idx, bits| Candidate {
+            inter: Inter {
+                mode,
+                ref_mv_idx,
+                mv: stack.pred(mode, ref_mv_idx),
+            },
+            bits,
+        };
+        let mut out = vec![
+            candidate(inter_mode::NEARESTMV, 0, 1.0),
+            candidate(inter_mode::GLOBALMV, 0, 2.5),
+        ];
+        for idx in 1..4 {
+            if idx == 1 || stack.found > idx {
+                out.push(candidate(inter_mode::NEARMV, idx, 2.0 + idx as f64));
+            }
+        }
+        let target = Target {
+            source,
+            x,
+            y,
+            n,
+            frame: (self.frame.width, self.frame.height),
+            bit_depth: self.frame.bit_depth,
+        };
+        let starts = [stack.mv(0), stack.mv(1), [0, 0]];
+        let mv = motion::search(reference, &target, &starts, self.lambda.sqrt());
+        // RefMvIdx 0 always, and 1 and 2 where the stack holds more entries.
+        let last = stack.found.clamp(1, 3) - 1;
+        let new = (0..=last)
+            .filter_map(|idx| {
+                let pred = stack.pred(inter_mode::NEWMV, idx);
+                let diff = [mv[0] - pred[0], mv[1] - pred[1]];
+                let codable = diff
+                    .iter()
+                    .all(|&d| mvcode::codable(d, ALLOW_HIGH_PRECISION_MV));
+                codable.then(|| (idx, 1.0 + idx as f64 + mvcode::estimate_bits(diff)))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        if let Some((ref_mv_idx, bits)) = new {
+            out.push(Candidate {
+                inter: Inter {
+                    mode: inter_mode::NEWMV,
+                    ref_mv_idx,
+                    mv,
+                },
+                bits,
+            });
+        }
+        out
+    }
+
+    /// Codes the block at sample `x`, `y` of `sources` predicted as `candidate` says, the
+    /// cheaper of without residual and with.
+    fn evaluate(
+        &self,
+        candidate: &Candidate,
+        (x, y, bsl): (usize, usize, u32),
+        reference: &Reference<'_>,
+        sources: &[Vec<i32>; 3],
+    ) -> Choice {
+        let n = 4usize << bsl;
+        let bit_depth = self.frame.bit_depth;
+        let preds: [Vec<i32>; 3] = std::array::from_fn(|plane| {
+            let (side, sub) = if plane == 0 { (n, 0) } else { (n / 2, 1) };
+            let mut out = vec![0; side * side];
+            let mv = candidate.inter.mv;
+            predict(
+                reference,
+                plane,
+                x >> sub,
+                y >> sub,
+                side,
+                side,
+                mv,
+                bit_depth,
+                &mut out,
+            );
+            out
+        });
+        let mode_cost = self.lambda * (INTER_BITS + candidate.bits);
+        let skip_cost = (0..3)
+            .zip(preds.iter().zip(sources))
+            .map(|(p, (pred, source))| {
+                let sub = usize::from(p > 0);
+                self.distortion(p, x >> sub, y >> sub, pred, source)
+            })
+            .sum::<f64>()
+            + mode_cost;
+        let skipped = Choice {
+            inter: candidate.inter,
+            tx_type: tx_type::DCT_DCT,
+            skip: true,
+            levels: preds.clone().map(|p| vec![0; p.len()]),
+            recon: preds.clone(),
+            cost: skip_cost,
+        };
+        if bsl == 4 || !self.coefficients {
+            return skipped;
+        }
+        let tx = bsl as usize;
+        let kinds: &[u8] = if tx >= 3 {
+            &[tx_type::DCT_DCT]
+        } else {
+            &[
+                tx_type::DCT_DCT,
+                tx_type::ADST_DCT,
+                tx_type::DCT_ADST,
+                tx_type::ADST_ADST,
+            ]
+        };
+        let mut luma: Option<(u8, Trial)> = None;
+        for &kind in kinds {
+            let trial = self.trial(0, x, y, tx, kind, &preds[0], &sources[0]);
+            if luma.as_ref().is_none_or(|(_, b)| trial.cost < b.cost) {
+                luma = Some((kind, trial));
+            }
+        }
+        let Some((kind, luma)) = luma else {
+            return skipped;
+        };
+        let coded = luma.levels.iter().any(|&l| l != 0);
+        let chroma_kind = inter_chroma_tx_type(kind, tx - 1, coded);
+        let u = self.trial(1, x / 2, y / 2, tx - 1, chroma_kind, &preds[1], &sources[1]);
+        let v = self.trial(2, x / 2, y / 2, tx - 1, chroma_kind, &preds[2], &sources[2]);
+        let cost = luma.cost + u.cost + v.cost + mode_cost;
+        if cost >= skip_cost {
+            return skipped;
+        }
+        let skip = [&luma, &u, &v]
+            .iter()
+            .all(|t| t.levels.iter().all(|&l| l == 0));
+        Choice {
+            inter: candidate.inter,
+            tx_type: kind,
+            skip,
+            levels: [luma.levels, u.levels, v.levels],
+            recon: [luma.recon, u.recon, v.recon],
+            cost,
+        }
+    }
+
+    /// Puts `choice` for the square at `r`, `c` into the reconstruction and the grid.
+    fn apply_inter(&mut self, r: usize, c: usize, bsl: u32, choice: Choice) -> (Node, f64) {
+        let n = 4usize << bsl;
+        for (plane, recon) in choice.recon.iter().enumerate() {
+            let sub = usize::from(plane > 0);
+            self.apply(plane, (c * 4) >> sub, (r * 4) >> sub, n >> sub, recon);
+            self.mark(plane, r, c, (1 << bsl) >> sub);
+        }
+        let block = Block {
+            r,
+            c,
+            bsl,
+            y_mode: choice.inter.mode,
+            uv_mode: 0,
+            tx_type: choice.tx_type,
+            skip: choice.skip,
+            levels: choice.levels,
+            inter: Some(choice.inter),
+        };
+        self.frame.grid.store(&block);
+        (Node::Block(Box::new(block)), choice.cost)
+    }
+}

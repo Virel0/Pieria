@@ -5,6 +5,7 @@ use pieria_core::{Error, Limits};
 use crate::coeffs::Frame;
 use crate::forward::Forward;
 use crate::frame::{Decoded, FrameState, Grid, SB4};
+use crate::inter::Reference;
 use crate::obu::{self, Stream, fits_one_tile, kind};
 use crate::plane::Plane;
 use crate::search::Search;
@@ -46,7 +47,8 @@ pub struct Encoded {
     pub reconstruction: [Vec<u16>; 3],
 }
 
-/// Encodes pictures as AV1 key frames.
+/// Encodes pictures as AV1 key frames, or as inter frames predicting from the reconstruction
+/// of an earlier one ([`crate::Gop`] keeps the order).
 #[derive(Debug, Clone)]
 pub struct Encoder {
     settings: Settings,
@@ -124,9 +126,37 @@ impl Encoder {
     /// [`obu::max_frame_bytes`] is coded again at coarser quantizers, then if need be without
     /// coefficients, so no frame breaks its level's least compression ratio.
     pub fn encode(&self, picture: &Picture<'_>) -> Result<Encoded, Error> {
+        self.code(picture, None)
+    }
+
+    /// Encodes `picture` as an inter frame predicting from `reference`, which must be the
+    /// reconstruction of the frame a decoder decoded just before (as [`Encoded`] gives it):
+    /// the frame refreshes reference slot 0 only, and every reference it names is slot 0, which
+    /// the frame before refreshed. Its bytes are held to the same bound as a key frame's.
+    pub fn encode_inter(
+        &self,
+        picture: &Picture<'_>,
+        reference: &[Vec<u16>; 3],
+    ) -> Result<Encoded, Error> {
+        let (w, h) = (self.settings.width, self.settings.height);
+        let reference =
+            Reference::new(reference, w as usize, h as usize).ok_or(Error::Invalid {
+                at: 0,
+                what: "AV1 encoder reference planes",
+            })?;
+        self.code(picture, Some(&reference))
+    }
+
+    /// Codes `picture` as a key frame, or an inter frame from `reference`, at the quantizer
+    /// or coarser ones until it fits.
+    fn code(
+        &self,
+        picture: &Picture<'_>,
+        reference: Option<&Reference<'_>>,
+    ) -> Result<Encoded, Error> {
         let mut qindex = self.settings.quantizer;
         loop {
-            if let Some(coded) = self.attempt(picture, qindex, true)? {
+            if let Some(coded) = self.attempt(picture, qindex, true, reference)? {
                 return Ok(coded);
             }
             if qindex == u8::MAX {
@@ -134,7 +164,7 @@ impl Encoder {
             }
             qindex = qindex.saturating_add((qindex / 2).max(32));
         }
-        self.attempt(picture, u8::MAX, false)?
+        self.attempt(picture, u8::MAX, false, reference)?
             .ok_or(Error::Invalid {
                 at: 0,
                 what: "AV1 encoder: a frame without coefficients past its byte bound",
@@ -148,12 +178,13 @@ impl Encoder {
         picture: &Picture<'_>,
         qindex: u8,
         coefficients: bool,
+        reference: Option<&Reference<'_>>,
     ) -> Result<Option<Encoded>, Error> {
         let mut frame = self.frame(picture, qindex)?;
         let mut nodes = Vec::new();
         let (cols, rows) = (frame.mi_cols, frame.mi_rows);
         {
-            let mut search = Search::new(&mut frame, &self.forward, coefficients);
+            let mut search = Search::new(&mut frame, &self.forward, coefficients, reference);
             for r in (0..rows).step_by(SB4) {
                 for c in (0..cols).step_by(SB4) {
                     nodes.push((r, c, search.superblock(r, c)));
@@ -163,6 +194,7 @@ impl Encoder {
         let stream = self.stream();
         let bound = obu::max_frame_bytes(stream.width, stream.height);
         let bound = usize::try_from(bound).unwrap_or(usize::MAX);
+        let inter = reference.is_some();
         let mut tile = TileWriter::new(
             &frame.grid,
             Frame {
@@ -171,6 +203,7 @@ impl Encoder {
                 qindex,
             },
             bound,
+            inter,
         );
         for (r, c, node) in &nodes {
             if *c == 0 {
@@ -181,7 +214,11 @@ impl Encoder {
         let Some(tile) = tile.finish() else {
             return Ok(None);
         };
-        let payload = obu::frame(&stream, qindex, &tile);
+        let payload = if inter {
+            obu::inter_frame(&stream, qindex, &tile)
+        } else {
+            obu::frame(&stream, qindex, &tile)
+        };
         let sequence_header = obu::sequence_header(&stream);
         let mut data = Vec::with_capacity(payload.len() + sequence_header.len() + 24);
         obu::obu(kind::TEMPORAL_DELIMITER, &[], &mut data);
