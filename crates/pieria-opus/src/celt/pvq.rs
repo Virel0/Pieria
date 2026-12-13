@@ -54,8 +54,20 @@ fn codebook_sizes() -> &'static [u32] {
     })
 }
 
+/// V(n, k) for every `k` up to [`MAX_K`], as [`codebook_sizes`] holds them; empty past
+/// [`MAX_N`].
+#[allow(
+    dead_code,
+    reason = "the CELT frame encoder, which uses it, comes in a following change"
+)]
+pub(super) fn sizes(n: usize) -> &'static [u32] {
+    codebook_sizes()
+        .get(n * ROW + PAD..(n + 1) * ROW)
+        .unwrap_or_default()
+}
+
 /// V(n, k), saturated at `u32::MAX` as [`codebook_sizes`] holds it.
-fn v(n: usize, k: usize) -> u32 {
+pub(super) fn v(n: usize, k: usize) -> u32 {
     if n > MAX_N || k > MAX_K {
         return u32::MAX;
     }

@@ -4,7 +4,11 @@
 
 use super::tables::{ALLOCATION, CACHE_BITS, CACHE_CAPS, CACHE_INDEX, EBANDS, LOG_N, LOG2_FRAC};
 use super::{BANDS, MAX_FINE_BITS};
-use crate::range::{BITRES, RangeDecoder};
+use crate::range::BITRES;
+
+mod choices;
+
+pub(super) use choices::Choices;
 
 /// Allocation vectors in [`ALLOCATION`].
 const VECTORS: usize = 11;
@@ -136,7 +140,7 @@ pub(super) struct Request<'a> {
     clippy::indexing_slicing,
     reason = "bands run over start..end, clamped here to the arrays' length"
 )]
-pub(super) fn compute(rd: &mut RangeDecoder<'_>, req: &Request<'_>) -> Allocation {
+pub(super) fn compute(rd: &mut impl Choices, req: &Request<'_>) -> Allocation {
     let end = req.end.clamp(1, BANDS);
     let req = &Request {
         start: req.start.min(end - 1),
@@ -266,7 +270,7 @@ struct Curve<'a> {
 /// Finds the point on the curve that spends the bits, then decodes which bands are skipped and
 /// the stereo parameters (`interp_bits2pulses`).
 fn interpolate(
-    rd: &mut RangeDecoder<'_>,
+    rd: &mut impl Choices,
     req: &Request<'_>,
     curve: &Curve<'_>,
     total: i32,
@@ -294,13 +298,13 @@ fn interpolate(
     let mut intensity = 0;
     let mut dual_stereo_rsv = curve.dual_stereo_rsv;
     if intensity_rsv > 0 {
-        intensity = start + rd.uint((coded + 1 - start) as u32) as usize;
+        intensity = rd.intensity(start, coded);
     }
     if intensity <= start {
         total += dual_stereo_rsv;
         dual_stereo_rsv = 0;
     }
-    let dual_stereo = dual_stereo_rsv > 0 && rd.bit_logp(1);
+    let dual_stereo = dual_stereo_rsv > 0 && rd.dual_stereo();
     let span = start_bin(coded) - start_bin(start);
     let mut left = total - psum;
     let percoeff = left / span;
@@ -383,18 +387,13 @@ struct Skipped {
     intensity_rsv: i32,
 }
 
-/// Decodes which bands at the top are skipped, from the top down, giving their bits back to
+/// Codes which bands at the top are skipped, from the top down, giving their bits back to
 /// the bands below (4.3.3).
 #[expect(
     clippy::indexing_slicing,
     reason = "j runs down from end - 1, which compute clamps to the arrays' length"
 )]
-fn skip(
-    rd: &mut RangeDecoder<'_>,
-    req: &Request<'_>,
-    curve: &Curve<'_>,
-    mut s: Skipped,
-) -> Skipped {
+fn skip(rd: &mut impl Choices, req: &Request<'_>, curve: &Curve<'_>, mut s: Skipped) -> Skipped {
     let start = req.start;
     let alloc_floor = (req.channels as i32) << BITRES;
     loop {
@@ -411,7 +410,7 @@ fn skip(
         let band_width = start_bin(s.coded) - start_bin(j);
         let mut band_bits = s.bits[j] + percoeff * band_width + rem;
         if band_bits >= curve.thresh[j].max(alloc_floor + (1 << BITRES)) {
-            if rd.bit_logp(1) {
+            if rd.keep(j, band_bits, band_width, req.lm) {
                 break;
             }
             s.psum += 1 << BITRES;

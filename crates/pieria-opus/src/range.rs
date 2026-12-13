@@ -257,7 +257,10 @@ pub(crate) fn ilog(v: u32) -> u32 {
     32 - v.leading_zeros()
 }
 
-#[cfg(test)]
+#[allow(
+    dead_code,
+    reason = "the CELT frame encoder, which uses it, comes in a following change"
+)]
 pub(crate) mod encoder;
 #[cfg(test)]
 mod tests;
