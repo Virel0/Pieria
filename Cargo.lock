@@ -327,6 +327,7 @@ dependencies = [
  "pieria-downmix",
  "pieria-fmp4",
  "pieria-gpu",
+ "pieria-h264",
  "pieria-headers",
  "pieria-jpeg",
  "pieria-loudness",
@@ -422,6 +423,15 @@ dependencies = [
  "pieria-quality",
  "pieria-subs",
  "serde",
+]
+
+[[package]]
+name = "pieria-h264"
+version = "0.0.0"
+dependencies = [
+ "pieria-bits",
+ "pieria-core",
+ "pieria-headers",
 ]
 
 [[package]]

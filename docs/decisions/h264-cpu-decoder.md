@@ -1,0 +1,82 @@
+Decision: Pieria decodes H.264 on the processor in its own crate, `pieria-h264`, written from
+ITU-T H.264's free 2024 edition, with no other decoder's code read, so servers with no usable GPU
+can transcode. It reuses `pieria-headers` for everything before the slice data: parameter sets,
+slice headers, picture order counts, the decoded picture buffer and the reference lists
+(`h264-headers.md`, `h264-dpb.md`).
+
+- **Scope of this first part:** the Constrained Baseline, Baseline, Main and High profiles in
+  progressive frames at 4:2:0 and 8 bits: CAVLC and CABAC, intra 4x4, 8x8 and 16x16 prediction,
+  inter prediction at quarter samples (luma) and eighth samples (chroma) from up to 16
+  references, B pictures with spatial and temporal direct prediction, explicit and implicit
+  weighted prediction, the 8x8 transform and scaling matrices, I_PCM, constrained intra
+  prediction, several slices a picture in any order, and the deblocking filter. A stream coded
+  as possibly interlaced (`frame_mbs_only_flag` clear) is decoded while its pictures are frames.
+- **Refused as unsupported** (`Error::Unsupported`, exit status 4 from `pieria decode`), as the
+  first picture needing them begins: field pictures (PAFF), MBAFF frames, profiles other than
+  66, 77 and 100 (High 10, High 4:2:2, the 4:4:4 profiles, Extended), monochrome, 4:2:2 and
+  4:4:4, more than 8 bits, slice groups, data partitioning, SP and SI slices; and CABAC slices
+  with `cabac_init_idc` 2, or 1 with the 8x8 transform on, whose context initialisation values
+  aren't yet checked against a reference decoder.
+- **Output** matches the GPU decoders' ([`pieria_gpu::decode::Frame`]): each frame cropped, as
+  NV12, in output order through the decoded picture buffer's bumping (C.4), with its picture
+  order count and the tag of the unit its first slice came in (`Decoder::set_tag`), so
+  `transcode`, `trickplay` and `black-frames` can take it as their CPU fallback.
+- **Damage:** slice data that breaks a rule stops its slice; every macroblock no slice decoded
+  is copied from the same place in the last reference picture (mid-grey without one), left out
+  of the deblocking filter, and counted. A list entry H.264 calls "no reference picture" (a
+  stream starting mid-way, a lost picture) predicts from the last reference picture decoded
+  (mid-grey before there is one), and frames inferred for a gap in `frame_num` are filled from
+  it, as the GPU path fills them. After memory management operation 5, a picture is kept with
+  its counts less its own (`tempPicOrderCnt`, 8.2.1), as later pictures' temporal direct
+  prediction and implicit weights see it. Redundant slices are passed over.
+- **Hostile input:** every picture's planes and grids are allocations within `Limits`, and
+  all of the decoder's pictures together (the buffer's frames, the picture being decoded and a
+  grey stand-in, the decoding picture's grids and the frame handed on) stay within 16 of the
+  largest allocations the limits allow: past that, the
+  buffer is held to the frames the level allows (a level table A-1 lacks counts as its
+  largest), and a stream that doesn't fit even so is refused (`Error::TooLarge`). Every loop
+  is bounded by the picture's macroblocks or a fixed count; Exp-Golomb codes past 31 zeros,
+  levels past 16 bits and the like are refused or clamped where a conformant stream can't
+  reach them, so nothing overflows. A macroblock that reads past its slice's data is concealed
+  with the rest. No `unsafe`. The `h264_cpu` fuzz target checks that nothing panics or hangs
+  and that every frame is a whole NV12 picture.
+- **Tables:** the CAVLC code tables, CABAC's range and transition tables, context
+  initialisation values, scans, quantisation and deblocking tables were written from the
+  specification's tables. The tests check what can be checked without the text: each VLC table
+  is a prefix code whose Kraft sum leaves only the codes H.264 leaves unused, the scans and
+  coded block pattern maps are permutations, and every stream decodes bit for bit as ffmpeg's
+  decoder does. Two entries were wrong when first written and found that way: `coeff_token`'s
+  codes for 3 trailing ones with 11 and 12 coefficients (0 ≤ nC < 2) were swapped, and its code
+  for 3 trailing ones with 4 coefficients (2 ≤ nC < 4) is `0100`. The third bin of a B slice's
+  `mb_type` (CABAC) takes ctxIdx 32 after a second bin of 0 and 31 after a 1: the other way round,
+  every x264 B slice desynchronises at its first macroblock.
+
+Why: Melete transcodes on whatever server it runs on, and many have no GPU that decodes H.264, or
+none at all (decided 2026-12-12). Reusing the headers and the buffer the GPU path already trusts
+keeps one reading of H.264's high-level syntax. Refusing what isn't decoded bit for bit yet is
+better than handing on wrong pictures: Melete can fall back to ffmpeg for those files.
+
+Checked against ffmpeg 9.0's decoder used as a black box, frame by frame (CRC-32 of each NV12
+picture, or the raw planes compared byte for byte): 7 streams of this crate's own made by x264
+(`tests/files/make.sh`), 5 of the GPU decoders' test streams (High with a B-pyramid, CAVLC with
+slices, scaling matrices, Constrained Baseline cropped to 174 × 142) and the gap stream up to
+its gap; 37 more x264 streams covering both entropy coders, QPs 1 and 51, temporal and spatial
+direct prediction, weighted prediction, 16 references, every partition size, constrained intra
+prediction, four slices a picture, deblocking offsets, `cabac_init_idc` 1 without the 8x8
+transform and fake-interlaced coding, and three streams of a hardware encoder (Baseline, Main
+and High); and 240 frames each of 1080p High and 720p Main CAVLC with noise added: every one bit
+for bit. Not exercised by any stream at hand: explicit weights in B slices
+(`weighted_bipred_idc` 1), I_PCM, `direct_8x8_inference_flag` 0 and long-term references; ITU-T
+H.264.1's conformance bitstreams would cover them, but their download carries no licence for use
+in tests, so they are neither committed nor fetched.
+
+Speed, on one thread (`docs/benchmarks/2026-12-13-h264-cpu-decode.md`): 3.0 times ffmpeg's
+single-threaded decode on 1080p High and 4.8 times on 720p Main CAVLC, with about 60 % of its
+peak memory; a sample spends about a quarter of the time each in the deblocking filter, in CABAC
+and in interpolation. The plan, in later parts: decode each picture's macroblock rows in a
+wavefront and independent pictures in parallel on `std::thread` (`threads.md`); vector code with
+safe twins (`simd.md`) for the 6-tap interpolation, the inverse transforms and the deblocking
+filter; and in safe code, interpolation by rows rather than per sample, CABAC's residual
+decoding with fewer calls, and fewer bounds checks in the hot loops.
+
+Date: 2026-12-13

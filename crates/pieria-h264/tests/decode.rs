@@ -1,0 +1,182 @@
+//! Decodes H.264 streams made by x264 and compares every frame put out with what ffmpeg's
+//! decoder puts out for it, as CRC-32s of NV12 pictures in output order (`files/make.sh`, and
+//! the GPU decoders' streams beside their crates), and checks what is refused.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    reason = "a test stops at the first surprise"
+)]
+
+use std::path::{Path, PathBuf};
+
+use pieria_bits::crc32_ieee;
+use pieria_core::{Error, Limits};
+use pieria_h264::{DecodeError, Decoder, Frame, Stats};
+use pieria_headers::nal::annex_b;
+
+fn crates() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
+/// Each frame's CRC-32 and size, and the stats.
+type Decoded = (Vec<u32>, Vec<[u32; 2]>, Stats);
+
+/// Decodes the Annex B stream at `path`.
+fn decode(path: &Path) -> Result<Decoded, DecodeError> {
+    let data = std::fs::read(path).unwrap();
+    let mut d = Decoder::new(&Limits::default());
+    let mut crcs = Vec::new();
+    let mut sizes = Vec::new();
+    let mut sink = |f: &Frame<'_>| {
+        crcs.push(crc32_ieee(f.data));
+        sizes.push(f.size);
+        Ok(())
+    };
+    for nal in annex_b(&data) {
+        d.push(nal, &mut sink)?;
+    }
+    d.finish(&mut sink)?;
+    Ok((crcs, sizes, d.stats()))
+}
+
+/// The CRC-32s a `.crc` file beside a stream lists, one hex value a line.
+fn expected(path: &Path) -> Vec<u32> {
+    std::fs::read_to_string(path.with_extension("crc"))
+        .unwrap()
+        .lines()
+        .map(|l| u32::from_str_radix(l.trim().trim_start_matches("0x"), 16).unwrap())
+        .collect()
+}
+
+/// Checks that the stream at `path` decodes to ffmpeg's frames, the first `upto` of them if
+/// given, cleanly.
+fn matches(path: &Path, upto: Option<usize>) {
+    let (crcs, _, stats) = decode(path).unwrap();
+    let want = expected(path);
+    let n = upto.unwrap_or(want.len());
+    assert_eq!(crcs.len(), want.len(), "{}: frame count", path.display());
+    assert_eq!(&crcs[..n], &want[..n], "{}: frames", path.display());
+    if upto.is_none() {
+        assert_eq!(stats.damaged_slices, 0, "{}", path.display());
+        assert_eq!(stats.concealed_macroblocks, 0, "{}", path.display());
+    }
+}
+
+#[test]
+fn own_streams_match_ffmpeg() {
+    for name in [
+        "cavlc-intra-nodb",
+        "cavlc-intra",
+        "cavlc-main",
+        "cavlc-high",
+        "cabac-temporal",
+        "cabac-weights",
+        "cabac-idc1",
+        "crop-122x92",
+    ] {
+        matches(
+            &crates().join(format!("pieria-h264/tests/files/{name}.h264")),
+            None,
+        );
+    }
+}
+
+#[test]
+fn gpu_streams_match_ffmpeg() {
+    for path in [
+        "pieria-gpu/tests/files/high-176x144.h264",
+        "pieria-gpu/tests/files/pyramid-176x144.h264",
+        "pieria-vaapi/tests/files/h264-cavlc-176x144.h264",
+        "pieria-vaapi/tests/files/h264-cqm-176x144.h264",
+        "pieria-vaapi/tests/files/h264-baseline-174x142.h264",
+    ] {
+        matches(&crates().join(path), None);
+    }
+}
+
+#[test]
+fn a_gap_matches_up_to_it() {
+    // Pictures 4 to 6 were dropped: the pictures after the gap refer to frames H.264 leaves
+    // undefined, so only those before it are compared. The rest decode, concealed as the GPU
+    // path conceals them, with no slice damaged.
+    let path = crates().join("pieria-vaapi/tests/files/h264-gaps-176x144.h264");
+    matches(&path, Some(4));
+    let (_, _, stats) = decode(&path).unwrap();
+    assert_eq!(stats.damaged_slices, 0);
+}
+
+#[test]
+fn cropping_gives_the_output_size() {
+    let (_, sizes, _) = decode(&crates().join("pieria-h264/tests/files/crop-122x92.h264")).unwrap();
+    assert!(sizes.iter().all(|&s| s == [122, 92]), "{sizes:?}");
+}
+
+/// What decoding `path` is refused for.
+fn refusal(path: &Path) -> &'static str {
+    match decode(path) {
+        Err(DecodeError::Stream(Error::Unsupported { what, .. })) => what,
+        other => panic!("{}: not refused: {other:?}", path.display()),
+    }
+}
+
+#[test]
+fn refuses_what_it_does_not_decode() {
+    let cases = [
+        (
+            "pieria-headers/tests/files/h264-422.h264",
+            "H.264 High 4:2:2 profile",
+        ),
+        (
+            "pieria-headers/tests/files/h264-hdr10.h264",
+            "H.264 High 10 profile",
+        ),
+        (
+            "pieria-headers/tests/files/h264/high444.h264",
+            "H.264 High 4:4:4 profiles",
+        ),
+        (
+            "pieria-headers/tests/files/h264/mbaff.h264",
+            "H.264 MBAFF frames",
+        ),
+        (
+            "pieria-gpu/tests/files/mbaff-176x144.h264",
+            "H.264 MBAFF frames",
+        ),
+    ];
+    for (path, what) in cases {
+        assert_eq!(refusal(&crates().join(path)), what, "{path}");
+    }
+}
+
+#[test]
+fn refuses_contexts_not_yet_checked() {
+    // cabac_init_idc 2, with and without 8x8 transforms, and 1 with them: refused until their
+    // context values are checked against the specification's text. ffmpeg's frames are ready
+    // beside each, so these become matching tests then.
+    for name in ["cabac-idc2", "cabac-idc2-4x4", "cabac-idc1-8x8"] {
+        let path = crates().join(format!("pieria-h264/tests/files/{name}.h264"));
+        assert_eq!(
+            refusal(&path),
+            "H.264 CABAC with cabac_init_idc 2, or 1 with the 8x8 transform",
+            "{name}"
+        );
+        assert!(!expected(&path).is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn a_joined_stream_puts_out_every_frame_of_each_size() {
+    // 128x96, 96x64, 128x96, six frames each with B-frames: the frames waiting at each IDR
+    // picture that changes the size go out before it, none dropped.
+    let path = crates().join("pieria-h264/tests/files/joined-a-b-a.h264");
+    matches(&path, None);
+    let (_, sizes, _) = decode(&path).unwrap();
+    let want: Vec<[u32; 2]> = [[128, 96], [96, 64], [128, 96]]
+        .iter()
+        .flat_map(|&s| [s; 6])
+        .collect();
+    assert_eq!(sizes, want);
+}

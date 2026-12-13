@@ -1,5 +1,12 @@
-//! `pieria decode IN -o OUT [--threads N]`: decodes MPEG-2 video on the processor to raw
-//! pictures in display order, then prints a summary as one line of JSON.
+//! `pieria decode IN -o OUT [--threads N]`: decodes MPEG-2 or H.264 video on the processor to
+//! raw pictures in display order, then prints a summary as one line of JSON.
+//!
+//! An input named `*.h264`, `*.264`, `*.avc` or `*.jsv`, or whose first start code leads to an
+//! H.264 NAL unit, is an H.264 Annex B byte stream, decoded on one thread ([`h264`], which
+//! refuses `--threads`): the
+//! Constrained Baseline, Baseline, Main and High profiles in progressive frames at 4:2:0 and
+//! 8 bits; anything else exits with status 4. Its frames are written once each, in output
+//! order, as raw planes; YUV4MPEG2 output is refused for it. The rest of this text is MPEG-2's.
 //!
 //! The input is an MPEG-2 video elementary stream, or a transport stream whose first MPEG-2
 //! video stream (stream type 2) is decoded. The output is each frame's displayed part, its Y,
@@ -27,6 +34,7 @@ use serde::Serialize;
 
 use crate::{Failure, USAGE, failure, open, print_json};
 
+mod h264;
 mod y4m;
 
 use y4m::Output;
@@ -75,6 +83,13 @@ pub(crate) struct Summary {
 /// Runs the command on its arguments (those after `decode`).
 pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
     let options = options(args).ok_or_else(|| Failure::new(2, USAGE.trim_end()))?;
+    if h264::is_h264(&options.input) {
+        return print_json(&h264::decode(
+            &options.input,
+            &options.output,
+            options.threads,
+        )?);
+    }
     let summary = decode(&options)?;
     print_json(&summary)
 }
