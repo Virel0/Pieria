@@ -23,6 +23,8 @@ mod subframe;
 mod tables;
 #[doc(hidden)]
 pub mod twins;
+mod xll;
 
 pub use decoder::{Decoder, FloatBlock, Frame, Options};
 pub use layout::Layout;
+pub use xll::{Core, Lossless, LosslessData, LosslessFrame, lossless_data};

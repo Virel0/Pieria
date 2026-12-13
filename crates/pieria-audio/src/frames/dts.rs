@@ -1,0 +1,63 @@
+//! A DTS stream's frames: the core, or a DTS-HD substream's lossless audio where it has some.
+
+use pieria_core::Error;
+use pieria_pcm::Audio;
+
+use super::{Sent, cached};
+use crate::sink::Sink;
+
+/// A DTS stream's decoders, and the speakers of the channels last decoded.
+#[derive(Default)]
+pub(crate) struct DtsFrames {
+    core: pieria_dts::Decoder,
+    lossless: pieria_dts::Lossless,
+    /// The core's channels as `pieria_headers::ac3::location` bits, and their speakers.
+    layout: Option<(u16, Vec<u32>)>,
+    /// The lossless asset's `bOne2OneMapChannels2Speakers`, as the last static fields said.
+    one_to_one: Option<bool>,
+    /// The lossless channels' speaker bits, and their speakers in order.
+    speakers: (u32, Vec<u32>),
+}
+
+/// Decodes a DTS frame: its DTS-HD substream's lossless audio, where it has some, as the
+/// integers ffmpeg gives, else the core alone. A frame with extensions to its core other than
+/// lossless audio is refused, as ffmpeg decodes it to other audio; so is lossless audio this
+/// decoder doesn't decode (`pieria_dts::Lossless`), above all channels coded over the core,
+/// whose fixed-point decoding isn't specified.
+pub(super) fn dts(
+    frames: &mut DtsFrames,
+    data: &[u8],
+    sink: &mut Sink<'_, '_>,
+) -> Result<Sent, Error> {
+    if let Some(found) = pieria_dts::lossless_data(data)? {
+        frames.one_to_one = found.one_to_one.or(frames.one_to_one);
+        let one_to_one = frames.one_to_one.ok_or(Error::Unsupported {
+            at: 0,
+            what: "DTS-HD lossless audio before the substream's static fields",
+        })?;
+        let frame = frames.lossless.decode(found.xll, one_to_one, None)?;
+        if frames.speakers.0 != frame.speakers || frames.speakers.1.is_empty() {
+            let bits = (0..32).map(|b| 1u32 << b);
+            frames.speakers = (
+                frame.speakers,
+                bits.filter(|b| frame.speakers & b != 0).collect(),
+            );
+        }
+        return Ok(sink
+            .send(&Audio::Int(frame.audio), &frames.speakers.1)
+            .map(|flow| (flow, found.size)));
+    }
+    let (frame, used) = frames.core.decode(data)?;
+    // ffmpeg decodes these too, to more channels, a higher rate or lossless audio, so the core
+    // alone wouldn't be the same audio.
+    if frame.substream || frame.core.extension.is_some() {
+        return Err(Error::Unsupported {
+            at: 0,
+            what: "DTS with extensions to its core",
+        });
+    }
+    let order = cached(&mut frames.layout, frame.locations);
+    Ok(sink
+        .send(&Audio::Float(frame.audio), order)
+        .map(|flow| (flow, used)))
+}

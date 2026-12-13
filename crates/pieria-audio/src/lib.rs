@@ -165,7 +165,11 @@ fn choose<S: Source + ?Sized>(
         | Codec::Alac
         | Codec::WavPack
         | Codec::TrueHd => true,
-        Codec::Dts => audio.profile.is_none_or(|p| p == AudioProfile::Dts),
+        // DTS-HD Master Audio decodes where its lossless audio does; what the lossless decoder
+        // refuses ends the job.
+        Codec::Dts => audio
+            .profile
+            .is_none_or(|p| matches!(p, AudioProfile::Dts | AudioProfile::DtsHdMa)),
         // AAC LC, HE-AAC and HE-AACv2 (parametric stereo) all decode; what the decoder
         // refuses, SBR with more than two channels, ends the job.
         Codec::Aac | Codec::AacLatm => audio.profile.is_none_or(|p| {

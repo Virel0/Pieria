@@ -15,6 +15,10 @@ use crate::speakers;
 
 pub(crate) use crate::stream::ByteStream;
 
+mod dts;
+
+use dts::{DtsFrames, dts};
+
 /// The most bytes a raw stream keeps ahead of the frame being decoded: more than an E-AC-3
 /// frame with its dependent substreams, or a DTS core frame with a DTS-HD substream, can take.
 pub(crate) const AHEAD: usize = 64 * 1024;
@@ -29,8 +33,8 @@ pub(crate) enum Frames {
     BluRay(BluRayDecoder, Option<(u8, Vec<u32>)>),
     /// AC-3 and E-AC-3 sync frames, and the speakers of the channels last decoded.
     Ac3(Box<pieria_ac3::Decoder>, Option<(u16, Vec<u32>)>),
-    /// DTS core frames, likewise.
-    Dts(Box<pieria_dts::Decoder>, Option<(u16, Vec<u32>)>),
+    /// DTS frames: the core, or a DTS-HD substream's lossless audio where it has some.
+    Dts(Box<DtsFrames>),
     /// Vorbis packets, each overlapped with the one before.
     Vorbis(Box<pieria_vorbis::Decoder>, Vec<u32>),
     /// Opus packets, each holding a packet of every stream of the track, at 48 kHz.
@@ -96,9 +100,9 @@ impl Frames {
         Self::Ac3(Box::default(), None)
     }
 
-    /// A DTS core decoder, likewise.
+    /// A DTS decoder, likewise.
     pub(crate) fn dts() -> Self {
-        Self::Dts(Box::default(), None)
+        Self::Dts(Box::default())
     }
 
     /// A TrueHD decoder.
@@ -274,21 +278,7 @@ impl Frames {
                     .send(&Audio::Float(frame.audio), order)
                     .map(|flow| (flow, used)))
             }
-            Self::Dts(decoder, layout) => {
-                let (frame, used) = decoder.decode(data)?;
-                // ffmpeg decodes these too, to more channels, a higher rate or lossless audio,
-                // so the core alone wouldn't be the same audio.
-                if frame.substream || frame.core.extension.is_some() {
-                    return Err(Error::Unsupported {
-                        at: 0,
-                        what: "DTS with extensions to its core",
-                    });
-                }
-                let order = cached(layout, frame.locations);
-                Ok(sink
-                    .send(&Audio::Float(frame.audio), order)
-                    .map(|flow| (flow, used)))
-            }
+            Self::Dts(frames) => dts(frames, data, sink),
             Self::Mp3(decoder, speakers) => {
                 let (block, used) = decoder.decode(data)?;
                 if speakers.len() != usize::from(block.channels) {
@@ -461,7 +451,7 @@ pub(crate) fn wavpack_audio<'a, 'b>(
 }
 
 /// The speakers of `locations`, worked out again only when they change.
-fn cached(layout: &mut Option<(u16, Vec<u32>)>, locations: u16) -> &[u32] {
+pub(crate) fn cached(layout: &mut Option<(u16, Vec<u32>)>, locations: u16) -> &[u32] {
     if layout.as_ref().is_none_or(|(l, _)| *l != locations) {
         *layout = Some((locations, speakers::from_locations(locations)));
     }

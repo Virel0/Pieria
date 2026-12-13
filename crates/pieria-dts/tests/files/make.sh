@@ -65,3 +65,8 @@ ffmpeg $quiet -i 5.1-768.dts -c copy -bitexact 5.1.mp4
 ffmpeg $quiet -i 5.1-768.dts -c copy -bitexact 5.1.ts
 
 python3 reference.py . > reference.txt
+
+# DTS-HD Master Audio's lossless extension, which no free encoder writes: streams written by
+# xll.py from PCM made there, two of them over cores from ffmpeg's encoder, and
+# xll-reference.txt; xll.py checks that ffmpeg's decoder gives each stream back as written.
+python3 xll.py
