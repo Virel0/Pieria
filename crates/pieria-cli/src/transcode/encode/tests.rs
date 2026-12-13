@@ -8,6 +8,7 @@ use pieria_gpu::encode::RateControl;
 use super::*;
 use crate::transcode::audio::{AudioFrame, AudioSetup, Message, Queue};
 use crate::transcode::encoders::{Choice, Next, VideoCodec};
+use crate::transcode::hls::Hls;
 use crate::transcode::video::Cuts;
 
 const MS: i64 = 1_000_000;
@@ -116,8 +117,8 @@ fn encode(
         frame_rate: [25, 1],
         gop,
         colour: Some(([1, 1, 1], false)),
-        last: starts.len() - 1,
-        hls,
+        last: Some(starts.len() - 1),
+        output: Box::new(hls),
         audio,
     };
     let shape = Shape {

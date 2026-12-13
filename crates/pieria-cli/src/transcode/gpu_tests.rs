@@ -194,3 +194,87 @@ fn scales_on_the_gpu_before_encoding() {
     assert_eq!(summary.decode_api, "vulkan");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Runs `transcode FILE OUT --video 0 EXTRA` for a whole file.
+fn run_whole(name: &str, input: &str, extra: &[&str]) -> (PathBuf, Summary) {
+    let out = std::env::temp_dir().join(format!(
+        "pieria-transcode-gpu-{name}-{}",
+        std::process::id()
+    ));
+    let mut args: Vec<OsString> = vec![file(input), out.clone().into_os_string()];
+    for a in ["--video", "0"].iter().chain(extra) {
+        args.push(OsString::from(a));
+    }
+    let o = options::options(&args).unwrap();
+    let summary = transcode(&o).unwrap_or_else(|f| panic!("{name}: {} {}", f.code, f.message));
+    (out, summary)
+}
+
+#[test]
+#[ignore = "needs a GPU that decodes and encodes H.264"]
+fn writes_one_mp4_file_of_every_picture() {
+    let (out, summary) = run_whole(
+        "whole-mp4",
+        "h264-pyramid-176x144.mkv",
+        &["--codec", "h264", "--qp", "30", "--format", "mp4"],
+    );
+    assert_eq!((summary.format, summary.pictures), ("mp4", 24));
+    let limits = Limits::default();
+    let bytes = std::fs::read(&out).unwrap();
+    let movie = pieria_mp4::read(&bytes, &limits).unwrap();
+    assert!(!movie.fragmented);
+    let mut times = Vec::new();
+    pieria_mp4::each_sample(&bytes, &movie, &[1], None, &limits, |s| {
+        times.push(s.sample.decode_time as i64);
+        Ok(ControlFlow::Continue(()))
+    })
+    .unwrap();
+    // The source's times, from its first picture.
+    let source = source_times("h264-pyramid-176x144.mkv");
+    let want: Vec<i64> = source.iter().map(|t| t - source[0]).collect();
+    assert_eq!(times, want);
+    let _ = std::fs::remove_file(out);
+}
+
+#[test]
+#[ignore = "needs a GPU that decodes H.264 and encodes H.265 through VA-API"]
+fn writes_matroska_with_the_video_encoded_again() {
+    let (out, summary) = run_whole(
+        "whole-mkv",
+        "h264-pyramid-176x144.mkv",
+        &[
+            "--codec",
+            "h265",
+            "--qp",
+            "30",
+            "--format",
+            "mkv",
+            "--encoder",
+            "vaapi",
+        ],
+    );
+    assert_eq!((summary.format, summary.pictures), ("mkv", 24));
+    let limits = Limits::default();
+    let written = std::fs::File::open(&out).unwrap();
+    let mkv = pieria_mkv::read(&written, &limits).unwrap();
+    assert_eq!(mkv.tracks[0].codec_id, "V_MPEGH/ISO/HEVC");
+    let mut times = Vec::new();
+    pieria_mkv::each_frame(
+        &written,
+        &mkv,
+        &[mkv.tracks[0].number],
+        None,
+        &limits,
+        |f| {
+            times.push(f.timestamp);
+            Ok(ControlFlow::Continue(()))
+        },
+    )
+    .unwrap();
+    let source: Vec<i64> = source_times("h264-pyramid-176x144.mkv")
+        .iter()
+        .map(|t| t / 90)
+        .collect();
+    assert_eq!(times, source);
+    let _ = std::fs::remove_file(out);
+}

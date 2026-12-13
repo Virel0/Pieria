@@ -1,3 +1,4 @@
+use super::encoders::{MOST_PICTURES, VideoCodec};
 use super::*;
 
 #[test]

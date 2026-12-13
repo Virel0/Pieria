@@ -1,0 +1,315 @@
+//! `pieria transcode FILE OUT --format mkv`: the video encoded again, every audio and subtitle
+//! track and attached file copied, into one Matroska file, as Melete's make-room compression
+//! has ffmpeg write it (`-map 0:v:N -map 0:a? -map 0:s? -map 0:t? -c copy`). From Matroska
+//! sources only.
+//!
+//! The encoded pictures go to a file of their own beside OUT as they come. At the end, OUT is
+//! written under a temporary name through `pieria-mkv`'s writer: the source's description with
+//! the video track's codec, record and size changed and its other video and data tracks left
+//! out, its chapters, tags and attachments, then the copied tracks' frames as the source stores
+//! them with the pictures put among them by time; then it's renamed into place.
+
+use std::fs::File;
+use std::io::{BufReader, BufWriter, Read, Write};
+use std::ops::ControlFlow;
+use std::path::{Path, PathBuf};
+
+use pieria_core::Limits;
+use pieria_mkv::{AttachedFile, Contents, Frame, Lace, Matroska, Track, TrackKind, Writer};
+
+use super::audio::AudioSetup;
+use super::encoders::VideoCodec;
+use super::hls::{Segment, VideoSetup};
+use super::mp4::beside;
+use super::output::Output;
+use super::units::ParameterSets;
+use crate::remux::output::write_failure;
+use crate::{Failure, failure};
+
+/// An encoded picture waiting in the pictures' file: its time in the file's ticks, whether
+/// it's a keyframe, and its size.
+#[derive(Debug, Clone, Copy)]
+struct Stored {
+    timestamp: i64,
+    keyframe: bool,
+    size: u32,
+}
+
+/// A Matroska file being written.
+pub(crate) struct MkvFile<'a> {
+    source: &'a File,
+    mkv: &'a Matroska,
+    /// The video track being encoded again.
+    video_number: u64,
+    path: &'a Path,
+    pictures: BufWriter<File>,
+    pictures_path: PathBuf,
+    stored: Vec<Stored>,
+    video: Option<VideoSetup>,
+    record: Option<Vec<u8>>,
+}
+
+impl<'a> MkvFile<'a> {
+    /// A file at `path` from `mkv`, read from `source`, its track `video_number` encoded again.
+    pub(crate) fn create(
+        (source, mkv): (&'a File, &'a Matroska),
+        video_number: u64,
+        path: &'a Path,
+    ) -> Result<Self, Failure> {
+        let pictures_path = beside(path, ".pictures.part");
+        let pictures = File::create(&pictures_path).map_err(|e| write_failure(&e))?;
+        Ok(Self {
+            source,
+            mkv,
+            video_number,
+            path,
+            pictures: BufWriter::with_capacity(1 << 20, pictures),
+            pictures_path,
+            stored: Vec::new(),
+            video: None,
+            record: None,
+        })
+    }
+
+    /// The tracks written: the video, described anew, then the source's audio and subtitle
+    /// tracks as they are.
+    fn tracks(&self, video: VideoSetup, record: Vec<u8>) -> Result<Vec<Track>, Failure> {
+        let source = self
+            .mkv
+            .tracks
+            .iter()
+            .find(|t| t.number == self.video_number)
+            .ok_or_else(|| Failure::new(5, "the video track went missing"))?;
+        let mut encoded = Track {
+            codec_id: match video.codec {
+                VideoCodec::H264 => "V_MPEG4/ISO/AVC",
+                VideoCodec::H265 => "V_MPEGH/ISO/HEVC",
+            }
+            .to_owned(),
+            codec_private: record,
+            compression: None,
+            encrypted: false,
+            chained_compression: false,
+            max_block_addition_id: 0,
+            block_additions: Vec::new(),
+            ..source.clone()
+        };
+        if let Some(v) = encoded.video.as_mut() {
+            v.pixel_width = u64::from(video.size[0]);
+            v.pixel_height = u64::from(video.size[1]);
+            // The display size keeps the source's shape where it gave one.
+            if v.display_width.is_none() {
+                v.display_height = None;
+            }
+            // The source's colour stays where the pictures keep it; tone-mapped or given
+            // another matrix, they're described by their codes alone.
+            let kept = v.colour.as_ref().is_some_and(|c| {
+                let codes = [
+                    c.primaries,
+                    c.transfer_characteristics,
+                    c.matrix_coefficients,
+                ];
+                video.colour.map(|(c, _)| c.map(u64::from)) == Some(codes)
+            });
+            if !kept {
+                v.colour = video.colour.map(|([p, t, m], full)| pieria_mkv::Colour {
+                    matrix_coefficients: u64::from(m),
+                    bits_per_channel: 0,
+                    chroma_subsampling_horz: None,
+                    chroma_subsampling_vert: None,
+                    cb_subsampling_horz: None,
+                    cb_subsampling_vert: None,
+                    chroma_siting_horz: 0,
+                    chroma_siting_vert: 0,
+                    range: if full { 2 } else { 1 },
+                    transfer_characteristics: u64::from(t),
+                    primaries: u64::from(p),
+                    max_cll: None,
+                    max_fall: None,
+                    mastering: None,
+                });
+            }
+        }
+        let mut tracks = vec![encoded];
+        let copied = self
+            .mkv
+            .tracks
+            .iter()
+            .filter(|t| matches!(t.kind, TrackKind::Audio | TrackKind::Subtitle));
+        for t in copied {
+            if !pieria_mkv::restored(t) {
+                return Err(Failure::new(
+                    4,
+                    "a track compressed or encrypted in a way Pieria doesn't undo",
+                ));
+            }
+            tracks.push(Track {
+                compression: None,
+                ..t.clone()
+            });
+        }
+        Ok(tracks)
+    }
+
+    /// Writes the file under a temporary name: the description, the attachments, then the
+    /// frames.
+    fn write_file(&mut self, part: &Path) -> Result<(), Failure> {
+        let limits = Limits::default();
+        let (Some(video), Some(record)) = (self.video, self.record.clone()) else {
+            return Err(Failure::new(5, "no picture was encoded"));
+        };
+        let tracks = self.tracks(video, record)?;
+        let mkv = self.mkv;
+        let contents = Contents {
+            timestamp_scale: mkv.info.timestamp_scale,
+            title: mkv.title.as_deref(),
+            date_utc_ns: mkv.date_utc_ns,
+            duration_ns: mkv.info.duration_ns,
+            segment_uuid: None,
+            prev_uuid: None,
+            next_uuid: None,
+            tracks: &tracks,
+            chapters: &mkv.chapters,
+            tags: &mkv.tags,
+        };
+        let out = File::create(part).map_err(|e| write_failure(&e))?;
+        let mut writer = Writer::new(out, &contents, &limits).map_err(write_error)?;
+        for a in &mkv.attachments {
+            let data = pieria_mkv::read_attachment(self.source, a, &limits).map_err(failure)?;
+            let file = AttachedFile {
+                uid: a.uid,
+                name: &a.name,
+                media_type: &a.media_type,
+                description: a.description.as_deref(),
+                data: &data,
+            };
+            writer.attach(&file).map_err(write_error)?;
+        }
+        self.frames(&mut writer, &tracks)?;
+        writer.finish().map_err(write_error)?;
+        Ok(())
+    }
+
+    /// Writes the copied tracks' frames as the source stores them, each picture before the
+    /// first copied frame shown after it.
+    fn frames(&mut self, writer: &mut Writer<File>, tracks: &[Track]) -> Result<(), Failure> {
+        let limits = Limits::default();
+        self.pictures.flush().map_err(|e| write_failure(&e))?;
+        let read = File::open(&self.pictures_path).map_err(|e| write_failure(&e))?;
+        let mut pictures = Pictures {
+            read: BufReader::with_capacity(1 << 20, read),
+            stored: &self.stored,
+            next: 0,
+            number: self.video_number,
+        };
+        let copied: Vec<u64> = tracks.iter().skip(1).map(|t| t.number).collect();
+        let mut failed = None;
+        let mut each = |frame: Frame| -> Result<(), Failure> {
+            pictures.write_until(writer, Some(frame.timestamp))?;
+            writer.frame(frame).map_err(write_error)
+        };
+        if !copied.is_empty() {
+            pieria_mkv::each_frame(self.source, self.mkv, &copied, None, &limits, |frame| {
+                Ok(match each(frame) {
+                    Ok(()) => ControlFlow::Continue(()),
+                    Err(f) => {
+                        failed = Some(f);
+                        ControlFlow::Break(())
+                    }
+                })
+            })
+            .map_err(failure)?;
+        }
+        if let Some(f) = failed {
+            return Err(f);
+        }
+        pictures.write_until(writer, None)
+    }
+}
+
+/// The encoded pictures, read back in order.
+struct Pictures<'s> {
+    read: BufReader<File>,
+    stored: &'s [Stored],
+    next: usize,
+    number: u64,
+}
+
+impl Pictures<'_> {
+    /// Writes the pictures shown at or before `until`, or all that are left.
+    fn write_until(
+        &mut self,
+        writer: &mut Writer<File>,
+        until: Option<i64>,
+    ) -> Result<(), Failure> {
+        while let Some(&p) = self.stored.get(self.next) {
+            if until.is_some_and(|t| p.timestamp > t) {
+                break;
+            }
+            let mut data = vec![0; p.size as usize];
+            self.read
+                .read_exact(&mut data)
+                .map_err(|e| write_failure(&e))?;
+            let frame = Frame {
+                track: self.number,
+                timestamp: p.timestamp,
+                keyframe: p.keyframe,
+                duration: None,
+                lace: Lace { index: 0, count: 1 },
+                discard_padding: None,
+                additions: Vec::new(),
+                data,
+            };
+            writer.frame(frame).map_err(write_error)?;
+            self.next += 1;
+        }
+        Ok(())
+    }
+}
+
+impl Output for MkvFile<'_> {
+    fn set_streams(&mut self, video: VideoSetup, _audio: Option<AudioSetup>) {
+        self.video = Some(video);
+    }
+
+    fn write(&mut self, segment: &Segment<'_>, sets: &ParameterSets) -> Result<(), Failure> {
+        if self.record.is_none() {
+            let codec = self.video.map_or(VideoCodec::H264, |v| v.codec);
+            self.record = Some(sets.record(codec).map_err(failure)?);
+        }
+        let scale = i64::try_from(self.mkv.info.timestamp_scale.max(1)).unwrap_or(1_000_000);
+        for p in segment.pictures {
+            let data = &p.sample.data;
+            self.pictures
+                .write_all(data)
+                .map_err(|e| write_failure(&e))?;
+            self.stored.push(Stored {
+                // Nanoseconds in the file's ticks, rounded to the nearest.
+                timestamp: (p.ns + scale / 2).div_euclid(scale),
+                keyframe: p.sample.keyframe,
+                size: u32::try_from(data.len())
+                    .map_err(|_| Failure::new(5, "a picture too large"))?,
+            });
+        }
+        Ok(())
+    }
+
+    fn finish(mut self: Box<Self>) -> Result<(), Failure> {
+        let part = beside(self.path, ".part");
+        self.write_file(&part)?;
+        std::fs::rename(&part, self.path).map_err(|e| write_failure(&e))?;
+        std::fs::remove_file(&self.pictures_path).map_err(|e| write_failure(&e))
+    }
+}
+
+fn write_error(e: pieria_mkv::WriteError) -> Failure {
+    match e {
+        pieria_mkv::WriteError::Input(e) => failure(e),
+        pieria_mkv::WriteError::Output(kind) => {
+            Failure::new(1, format!("can't write the output: {kind}"))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

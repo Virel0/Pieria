@@ -45,11 +45,24 @@ codec of its own:
   four ahead of the encoder. The decoder's device is destroyed only after the encoding thread
   has ended.
 
+- **Whole files** (`--format mp4|mkv`, OUT a file rather than a folder, no `--starts`): the same
+  pipeline with a keyframe every 6 s, as Melete forces them. MP4, Melete's offline copies, is one
+  file with its movie box before the samples, as ffmpeg's `+faststart` writes it
+  (`docs/observations/mp4-whole-file.md`): the samples go to a file beside OUT as they're
+  encoded, a chunk of video and one of audio per 6 s, and OUT is put together at the end, its
+  audio's edit list skipping what comes before the first picture. Matroska, Melete's make-room
+  compression, is from Matroska sources only: the video track described anew (codec, record,
+  size) and every audio and subtitle track, attachment, chapter and tag copied, as ffmpeg's
+  `-map 0:v:N -map 0:a? -map 0:s? -map 0:t? -c copy` keeps them; the encoded pictures wait in a
+  file beside OUT, and OUT is written at the end through `pieria-mkv`'s writer with the copied
+  frames as the source stores them and the pictures put among them by time. Both are written
+  under a temporary name and renamed into place.
+
 Refused with status 4, so the host falls back to ffmpeg: files other than Matroska and MP4,
 video other than H.264, H.265 and AV1, processing where no Vulkan device decodes the stream,
-encoder settings no encoder here takes, and audio AAC can't carry. Not done yet: whole-file MP4
-and Matroska outputs (offline copies, compressing), Melete's levelled audio mode (one-pass
-loudness), seeking within the audio (a run from a later segment decodes its audio from the
+encoder settings no encoder here takes, audio AAC can't carry, Matroska output from MP4, and
+tracks compressed in a way the Matroska reader doesn't undo. Not done yet: Melete's levelled
+audio mode (one-pass loudness), progress lines while a whole file is made, seeking within the audio (a run from a later segment decodes its audio from the
 stream's start), the HDR mastering display and light level in the outputs, and AV1 encoding.
 
 Why: Melete's transcode is the largest ffmpeg job left, and every part of it already exists in

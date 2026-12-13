@@ -94,7 +94,9 @@ pub fn audio_movie(
             track.timescale,
             duration - skip,
         )?;
-        trak(w, track, duration, skip, |w| tables(w, samples, data_at))?;
+        trak(w, track, (duration, skip), track.timescale, |w| {
+            tables(w, samples, data_at)
+        })?;
         if tags.is_empty() {
             return Ok(());
         }
@@ -173,7 +175,7 @@ fn tables(w: &mut Writer, samples: &Samples<'_>, data_at: u64) -> Result<(), Err
 /// The roll group of `count` samples, as ffmpeg writes it after the chunk offsets: a group
 /// description (`sgpd`, version 1) of type `roll` with entries of 2 bytes, one entry holding
 /// `roll`, then the samples' groups (`sbgp`): one run of all of them in group 1.
-fn roll_group(w: &mut Writer, roll: i16, count: u32) -> Result<(), Error> {
+pub(crate) fn roll_group(w: &mut Writer, roll: i16, count: u32) -> Result<(), Error> {
     w.full(b"sgpd", 1, 0, |w| {
         w.bytes(b"roll");
         w.u32(2);

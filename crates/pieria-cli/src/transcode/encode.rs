@@ -12,7 +12,8 @@ use pieria_gpu::Gpu;
 
 use super::audio::Queue;
 use super::encoders::{self, Shape, VideoEncoder, Wanted};
-use super::hls::{Hls, Picture, Segment, VideoSetup};
+use super::hls::{Picture, Segment, VideoSetup};
+use super::output::Output;
 use super::units::{self, ParameterSets};
 use crate::{Failure, failure};
 
@@ -50,9 +51,11 @@ pub(crate) struct Encoding<'a> {
     pub(crate) gop: u32,
     /// The pictures' colour, as the container describes it.
     pub(crate) colour: Option<([u8; 3], bool)>,
-    /// The last segment's number.
-    pub(crate) last: usize,
-    pub(crate) hls: Hls<'a>,
+    /// The last segment's number, which the run must reach: a host waits for every segment of
+    /// a list it gave; none for a whole file.
+    pub(crate) last: Option<usize>,
+    /// Where the segments go.
+    pub(crate) output: Box<dyn Output + 'a>,
     pub(crate) audio: Option<Queue>,
 }
 
@@ -98,7 +101,7 @@ fn encode_all(
         held = done.next;
         writing.write(n, &done.bytes, done.times, held.as_ref().map(|p| p.ns))?;
     }
-    if number != Some(writing.last) {
+    if writing.last.is_some_and(|last| number != Some(last)) {
         return Err(missing());
     }
     writing.finish()
@@ -106,10 +109,10 @@ fn encode_all(
 
 /// The segments being written, and what's been written so far.
 struct Writing<'a> {
-    hls: Hls<'a>,
+    output: Box<dyn Output + 'a>,
     audio: Option<Queue>,
     codec: encoders::VideoCodec,
-    last: usize,
+    last: Option<usize>,
     frame_ns: i64,
     sets: ParameterSets,
     done: Encoded,
@@ -127,7 +130,7 @@ impl<'a> Writing<'a> {
             frame_rate,
             colour,
             last,
-            mut hls,
+            mut output,
             mut audio,
             ..
         } = encoding;
@@ -137,9 +140,9 @@ impl<'a> Writing<'a> {
             size: shape.size,
             colour,
         };
-        hls.set_streams(video, audio_setup);
+        output.set_streams(video, audio_setup);
         Ok(Self {
-            hls,
+            output,
             audio,
             codec: wanted.codec,
             last,
@@ -188,7 +191,7 @@ impl<'a> Writing<'a> {
             end_ns: next_ns.unwrap_or(last_ns.saturating_add(self.frame_ns)),
             audio: &frames,
         };
-        self.hls.write(&segment, &self.sets)?;
+        self.output.write(&segment, &self.sets)?;
         let done = &mut self.done;
         done.segments += 1;
         done.pictures += pictures.len() as u64;
@@ -201,7 +204,7 @@ impl<'a> Writing<'a> {
     }
 
     fn finish(self) -> Result<Encoded, Failure> {
-        self.hls.finish()?;
+        self.output.finish()?;
         Ok(self.done)
     }
 }

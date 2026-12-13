@@ -49,7 +49,7 @@ pub fn init_segment(tracks: &[TrackSetup]) -> Result<Vec<u8>, Error> {
     w.boxed(b"moov", |w| {
         movie_header(w, tracks, MOVIE_TIMESCALE, 0)?;
         for track in tracks {
-            trak(w, track, 0, 0, empty_tables)?;
+            trak(w, track, (0, 0), MOVIE_TIMESCALE, empty_tables)?;
         }
         w.boxed(b"mvex", |w| {
             for track in tracks {
@@ -145,19 +145,22 @@ fn matrix(w: &mut Writer) {
 /// tables `tables` writes; 0 for a fragmented movie's tracks. A track that lasts adds an edit
 /// list (`edts`) of one edit, as ffmpeg writes one: the media from `skip` ticks in, the priming
 /// an encoder put before the audio, to its end. The track lasts as long as the edit, in the
-/// movie's time scale, which is the track's here.
+/// movie's time scale, `movie_timescale` ticks a second.
 pub(crate) fn trak(
     w: &mut Writer,
     track: &TrackSetup,
-    duration: u64,
-    skip: u64,
+    (duration, skip): (u64, u64),
+    movie_timescale: u32,
     tables: impl FnOnce(&mut Writer) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let shown = duration.saturating_sub(skip);
+    let in_movie =
+        u128::from(shown) * u128::from(movie_timescale) / u128::from(track.timescale.max(1));
+    let in_movie = u64::try_from(in_movie).unwrap_or(u64::MAX);
     w.boxed(b"trak", |w| {
-        track_header(w, track, shown)?;
+        track_header(w, track, in_movie)?;
         if duration > 0 {
-            edit_list(w, shown, skip)?;
+            edit_list(w, in_movie, skip)?;
         }
         w.boxed(b"mdia", |w| {
             let version = u8::from(duration > u64::from(u32::MAX));
@@ -173,7 +176,8 @@ pub(crate) fn trak(
     })
 }
 
-/// An edit list of one edit: `duration` ticks of the media from its time `from`, at rate 1.0.
+/// An edit list of one edit: `duration` ticks of the movie, of the media from its time `from`,
+/// at rate 1.0.
 fn edit_list(w: &mut Writer, duration: u64, from: u64) -> Result<(), Error> {
     w.boxed(b"edts", |w| {
         let version = u8::from(duration.max(from) > u64::from(u32::MAX));
