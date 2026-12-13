@@ -1,8 +1,8 @@
 //! The CDFs a tile codes with (8.3.2), from the defaults of section 10.3 that
-//! `init_non_coeff_cdfs` and `init_coeff_cdfs` copy: only those of the syntax elements an intra
-//! frame without screen content tools, segmentation, delta quantizers, CDEF or loop restoration
-//! codes, in square blocks of up to 32 × 32 (so chroma from luma is always allowed), and those
-//! inter frames add for such blocks.
+//! `init_non_coeff_cdfs` and `init_coeff_cdfs` copy: only those of the syntax elements frames
+//! without screen content tools, segmentation, delta quantizers, CDEF, loop restoration,
+//! compound prediction, switchable filters or motion modes code, in square blocks whose intra
+//! blocks are at most 32 × 32 (so chroma from luma is always allowed).
 
 mod coeff0;
 mod coeff1;
@@ -75,6 +75,39 @@ pub(crate) struct InterCdfs {
     pub(crate) y_mode: [u16; 56],
     /// `IsInterCdf[ 4 ][ 3 ]`.
     pub(crate) is_inter: [u16; 12],
+    /// `SingleRefCdf[ 3 ][ 6 ][ 3 ]`.
+    pub(crate) single_ref: [u16; 54],
+    /// `NewMvCdf[ 6 ][ 3 ]`.
+    pub(crate) new_mv: [u16; 18],
+    /// `ZeroMvCdf[ 2 ][ 3 ]`.
+    pub(crate) zero_mv: [u16; 6],
+    /// `RefMvCdf[ 6 ][ 3 ]`.
+    pub(crate) ref_mv: [u16; 18],
+    /// `DrlModeCdf[ 3 ][ 3 ]`.
+    pub(crate) drl_mode: [u16; 9],
+    /// `InterTxTypeSet1Cdf[ 2 ][ 17 ]`.
+    pub(crate) tx_set1: [u16; 34],
+    /// `InterTxTypeSet2Cdf[ 13 ]`.
+    pub(crate) tx_set2: [u16; 13],
+    /// `InterTxTypeSet3Cdf[ 4 ][ 3 ]`.
+    pub(crate) tx_set3: [u16; 12],
+}
+
+impl InterCdfs {
+    fn new() -> Self {
+        Self {
+            y_mode: inter::Y_MODE,
+            is_inter: inter::IS_INTER,
+            single_ref: inter::SINGLE_REF,
+            new_mv: inter::NEW_MV,
+            zero_mv: inter::ZERO_MV,
+            ref_mv: inter::REF_MV,
+            drl_mode: inter::DRL_MODE,
+            tx_set1: inter::INTER_TX_TYPE_SET1,
+            tx_set2: inter::INTER_TX_TYPE_SET2,
+            tx_set3: inter::INTER_TX_TYPE_SET3,
+        }
+    }
 }
 
 impl Cdfs {
@@ -99,10 +132,7 @@ impl Cdfs {
             tx_set1: defaults::INTRA_TX_TYPE_SET1,
             tx_set2: defaults::INTRA_TX_TYPE_SET2,
             coeff,
-            inter: InterCdfs {
-                y_mode: inter::Y_MODE,
-                is_inter: inter::IS_INTER,
-            },
+            inter: InterCdfs::new(),
         }
     }
 }

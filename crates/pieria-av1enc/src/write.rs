@@ -10,7 +10,7 @@ use crate::cdf::{Cdfs, at};
 use crate::coeffs::{Coded, Contexts, Frame, write as write_coeffs};
 use crate::ec::SymbolWriter;
 use crate::frame::{Block, Grid, Node};
-use crate::tables::{INTRA_MODE_CONTEXT, MODE_TO_TXFM, in_intra_set, mode, tx_type};
+use crate::tables::{INTRA_MODE_CONTEXT, chroma_tx_type, mode};
 
 /// `PARTITION_SPLIT` (6.10.4).
 const PARTITION_SPLIT: usize = 3;
@@ -24,6 +24,8 @@ pub(crate) struct TileWriter<'a> {
     frame: Frame,
     /// Whether this is an inter frame.
     inter: bool,
+    /// Which 4 × 4 blocks are written so far, by rows.
+    done: Vec<bool>,
 }
 
 impl<'a> TileWriter<'a> {
@@ -37,6 +39,7 @@ impl<'a> TileWriter<'a> {
             grid,
             frame,
             inter,
+            done: vec![false; frame.mi_cols * frame.mi_rows],
         }
     }
 
@@ -102,10 +105,10 @@ impl<'a> TileWriter<'a> {
         }
     }
 
-    /// `decode_block( )` for an intra block.
+    /// `decode_block( )`: the mode info, then the residual.
     fn block(&mut self, b: &Block) -> Result<(), Error> {
         let (r, c) = (b.r, b.c);
-        // read_skip( ), whose context is the same in every frame, then the modes.
+        // read_skip( ), whose context is the same in every frame.
         let skip_ctx = usize::from(r > 0 && self.grid.skip(r - 1, c))
             + usize::from(c > 0 && self.grid.skip(r, c - 1));
         self.w
@@ -113,14 +116,26 @@ impl<'a> TileWriter<'a> {
         if self.inter {
             self.inter_frame_mode_info(b)?;
         } else {
-            self.intra_frame_y_mode(b)?;
+            self.intra_frame_modes(b)?;
         }
-        self.chroma_modes(b)?;
-        self.residual(b)
+        self.residual(b)?;
+        let n = 1usize << b.bsl;
+        let (cols, rows) = (self.frame.mi_cols, self.frame.mi_rows);
+        for row in r..(r + n).min(rows) {
+            for flag in self
+                .done
+                .iter_mut()
+                .skip(row * cols + c)
+                .take(n.min(cols - c))
+            {
+                *flag = true;
+            }
+        }
+        Ok(())
     }
 
-    /// `intra_frame_y_mode`, in the context of the modes above and to the left.
-    fn intra_frame_y_mode(&mut self, b: &Block) -> Result<(), Error> {
+    /// The modes of `intra_frame_mode_info( )` after `skip`.
+    fn intra_frame_modes(&mut self, b: &Block) -> Result<(), Error> {
         let (r, c) = (b.r, b.c);
         let context =
             |m: u8| usize::from(INTRA_MODE_CONTEXT.get(usize::from(m)).copied().unwrap_or(0));
@@ -136,7 +151,7 @@ impl<'a> TileWriter<'a> {
         });
         let cdf = at(&mut self.cdfs.y_mode, above * 5 + left, 14)?;
         self.w.symbol(usize::from(b.y_mode), cdf);
-        Ok(())
+        self.chroma_modes(b)
     }
 
     /// `angle_delta_y`, then `uv_mode` and `angle_delta_uv`.
@@ -148,27 +163,17 @@ impl<'a> TileWriter<'a> {
         self.angle_delta(b.uv_mode)
     }
 
-    /// `residual( )`: one transform block per plane, the size of the block (`TX_MODE_LARGEST`).
+    /// `residual( )`: one transform block per plane, the size of the block (`TX_MODE_LARGEST`),
+    /// for a block that isn't skipped.
     fn residual(&mut self, b: &Block) -> Result<(), Error> {
         let (r, c) = (b.r, b.c);
-        let n = 1usize << b.bsl;
         if b.skip {
-            self.ctx.reset_block(r, c, n);
+            self.ctx.reset_block(r, c, 1 << b.bsl);
             return Ok(());
         }
         let tx = b.bsl as usize;
-        let chroma_kind = {
-            let kind = MODE_TO_TXFM
-                .get(usize::from(b.uv_mode))
-                .copied()
-                .unwrap_or(0);
-            let set = if tx > 2 { 2 } else { 1 };
-            if in_intra_set(set, kind) {
-                kind
-            } else {
-                tx_type::DCT_DCT
-            }
-        };
+        let luma_coded = b.levels.first().is_some_and(|l| l.iter().any(|&x| x != 0));
+        let chroma_kind = chroma_tx_type(b, tx - 1, luma_coded);
         for (plane, levels) in b.levels.iter().enumerate() {
             let coded = Coded {
                 plane,
@@ -177,6 +182,7 @@ impl<'a> TileWriter<'a> {
                 tx: if plane == 0 { tx } else { tx - 1 },
                 kind: if plane == 0 { b.tx_type } else { chroma_kind },
                 y_mode: b.y_mode,
+                inter: b.inter.is_some(),
                 levels,
             };
             write_coeffs(

@@ -69,8 +69,20 @@ fn at_picks_one_cdf_and_refuses_past_the_end() {
 #[test]
 fn the_inter_defaults_are_cdfs_with_entries_as_specified() {
     let k = Cdfs::new(0).inter;
-    well_formed("y_mode", &k.y_mode, 14);
-    well_formed("is_inter", &k.is_inter, 3);
+    for (name, table, len) in [
+        ("y_mode", &k.y_mode[..], 14),
+        ("is_inter", &k.is_inter[..], 3),
+        ("single_ref", &k.single_ref[..], 3),
+        ("new_mv", &k.new_mv[..], 3),
+        ("zero_mv", &k.zero_mv[..], 3),
+        ("ref_mv", &k.ref_mv[..], 3),
+        ("drl_mode", &k.drl_mode[..], 3),
+        ("tx_set1", &k.tx_set1[..], 17),
+        ("tx_set2", &k.tx_set2[..], 13),
+        ("tx_set3", &k.tx_set3[..], 3),
+    ] {
+        well_formed(name, table, len);
+    }
     // Default_Is_Inter_Cdf's first context and Default_Y_Mode_Cdf's first entry (10.3).
     assert_eq!(&k.is_inter[..3], &[806, 32768, 0]);
     assert_eq!(k.y_mode[0], 22801);

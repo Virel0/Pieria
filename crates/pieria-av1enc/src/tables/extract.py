@@ -36,10 +36,19 @@ CDFS = [
     ("INTRA_TX_TYPE_SET2", "Default_Intra_Tx_Type_Set2_Cdf", [3, 13, 6]),
 ]
 
-# The CDFs inter frames add: intra modes outside key frames, and whether a block is inter.
+# The CDFs inter frames add: intra modes outside key frames, the reference frame, the inter
+# modes, and the inter transform types.
 INTER_CDFS = [
     ("Y_MODE", "Default_Y_Mode_Cdf", [4, 14]),
     ("IS_INTER", "Default_Is_Inter_Cdf", [4, 3]),
+    ("SINGLE_REF", "Default_Single_Ref_Cdf", [3, 6, 3]),
+    ("NEW_MV", "Default_New_Mv_Cdf", [6, 3]),
+    ("ZERO_MV", "Default_Zero_Mv_Cdf", [2, 3]),
+    ("REF_MV", "Default_Ref_Mv_Cdf", [6, 3]),
+    ("DRL_MODE", "Default_Drl_Mode_Cdf", [3, 3]),
+    ("INTER_TX_TYPE_SET1", "Default_Inter_Tx_Type_Set1_Cdf", [2, 17]),
+    ("INTER_TX_TYPE_SET2", "Default_Inter_Tx_Type_Set2_Cdf", [13]),
+    ("INTER_TX_TYPE_SET3", "Default_Inter_Tx_Type_Set3_Cdf", [4, 3]),
 ]
 
 # The coefficient CDFs, each with the four quantizer contexts first. The square transforms
@@ -79,6 +88,7 @@ SMALL = [
     ("MAG_REF_OFFSET", "Mag_Ref_Offset_With_Tx_Class", "09.parsing.process.md", "u8", [3, 3, 2]),
     ("TRANSFORM_ROW_SHIFT", "Transform_Row_Shift", "08.decoding.process.md", "u8", [19]),
     ("SIZE_GROUP", "Size_Group", "10.additional.tables.md", "u8", [22]),
+    ("SUBPEL_FILTERS", "Subpel_Filters", "08.decoding.process.md", "i16", [6, 16, 8]),
 ]
 
 

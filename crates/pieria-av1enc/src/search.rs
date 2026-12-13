@@ -7,10 +7,14 @@
 //! each of the transform types its size allows; its chroma mode likewise, with the transform
 //! type the mode implies (`Mode_To_Txfm`). Levels are rounded with a dead zone, and levels of
 //! ±1 that cost more than they save are dropped. Every trial is reconstructed exactly as 7.11.2
-//! and 7.12.3 do, since later blocks predict from the result.
+//! and 7.12.3 do, since later blocks predict from the result. Inter frames add the inter
+//! blocks of `inter`, and squares of 64 × 64 coded whole as inter blocks without residual.
+
+mod inter;
 
 use crate::forward::Forward;
-use crate::frame::{Block, Decoded, FrameState, Node, SB4};
+use crate::frame::{Block, Decoded, Entry, FrameState, Node, SB4};
+use crate::inter::Reference;
 use crate::plane::Plane;
 use crate::predict::{Edges, Place, edges, predict};
 use crate::quant::{Quantizer, end_of_block, estimate_bits, trim};
@@ -38,7 +42,7 @@ struct Snapshot {
     c: usize,
     n: usize,
     planes: [Vec<u16>; 3],
-    grid: Vec<(u8, u8, bool)>,
+    grid: Vec<Entry>,
     decoded: Decoded,
 }
 
@@ -50,12 +54,19 @@ pub(crate) struct Search<'a> {
     lambda: f64,
     /// Whether blocks may have coefficients; without, every block is its prediction.
     coefficients: bool,
+    /// The frame inter blocks predict from, in an inter frame.
+    reference: Option<&'a Reference>,
 }
 
 impl<'a> Search<'a> {
     /// A search over `frame` with the transforms of `forward`, sending coefficients if
-    /// `coefficients`.
-    pub(crate) fn new(frame: &'a mut FrameState, forward: &'a Forward, coefficients: bool) -> Self {
+    /// `coefficients`, and predicting from `reference` too in an inter frame.
+    pub(crate) fn new(
+        frame: &'a mut FrameState,
+        forward: &'a Forward,
+        coefficients: bool,
+        reference: Option<&'a Reference>,
+    ) -> Self {
         let quantizer = Quantizer::new(frame.bit_depth, frame.qindex);
         let step = f64::from(quantizer.ac()) / 8.0;
         Self {
@@ -64,6 +75,7 @@ impl<'a> Search<'a> {
             quantizer,
             lambda: LAMBDA * step * step,
             coefficients,
+            reference,
         }
     }
 
@@ -71,7 +83,11 @@ impl<'a> Search<'a> {
     pub(crate) fn superblock(&mut self, r: usize, c: usize) -> Node {
         let (cols, rows) = (self.frame.mi_cols, self.frame.mi_rows);
         self.frame.decoded.clear(r, c, cols, rows);
-        self.split(r, c, 4).0
+        if self.reference.is_some() {
+            self.partition(r, c, 4).0
+        } else {
+            self.split(r, c, 4).0
+        }
     }
 
     fn split(&mut self, r: usize, c: usize, bsl: u32) -> (Node, f64) {
@@ -111,8 +127,17 @@ impl<'a> Search<'a> {
         }
     }
 
-    /// Codes the square at `r`, `c` as one block.
+    /// Codes the square at `r`, `c` as one block: intra, or in an inter frame the cheaper of
+    /// inter and intra.
     fn leaf(&mut self, r: usize, c: usize, bsl: u32) -> (Node, f64) {
+        match self.reference {
+            Some(reference) => self.inter_frame_leaf(r, c, bsl, reference),
+            None => self.intra_leaf(r, c, bsl),
+        }
+    }
+
+    /// Codes the square at `r`, `c` as an intra block.
+    fn intra_leaf(&mut self, r: usize, c: usize, bsl: u32) -> (Node, f64) {
         let (y_mode, tx_type, luma, luma_cost) = self.luma(r, c, bsl);
         let (uv_mode, u, v, chroma_cost) = self.chroma(r, c, bsl);
         let skip = [&luma, &u, &v].iter().all(|l| l.iter().all(|&x| x == 0));
@@ -125,6 +150,7 @@ impl<'a> Search<'a> {
             tx_type,
             skip,
             levels: [luma, u, v],
+            inter: None,
         };
         self.frame.grid.store(&block);
         (
@@ -277,7 +303,19 @@ impl<'a> Search<'a> {
                 levels.fill(0);
             }
         }
-        let w = 4usize << tx;
+        let distortion = self.distortion(plane, x, y, &recon, source);
+        let cost = distortion + self.lambda * estimate_bits(&levels, tx);
+        Trial {
+            levels,
+            recon,
+            cost,
+        }
+    }
+
+    /// The squared error of `recon` against `source`, square blocks of `plane` at `x`, `y`,
+    /// over the samples inside the visible frame.
+    fn distortion(&self, plane: usize, x: usize, y: usize, recon: &[i32], source: &[i32]) -> f64 {
+        let w = recon.len().isqrt();
         let (vw, vh) = self.frame.visible(plane);
         let mut distortion = 0.0;
         for (i, (rs, ss)) in recon.chunks(w).zip(source.chunks(w)).enumerate() {
@@ -292,12 +330,7 @@ impl<'a> Search<'a> {
                 .map(|(a, b)| f64::from((a - b).pow(2)))
                 .sum::<f64>();
         }
-        let cost = distortion + self.lambda * estimate_bits(&levels, tx);
-        Trial {
-            levels,
-            recon,
-            cost,
-        }
+        distortion
     }
 
     /// 7.11.2's inputs for the transform block at `x`, `y` of `plane`, of the block at `r`,

@@ -1,0 +1,61 @@
+use super::{Reference, predict, start};
+
+/// A reference frame of `w` × `h` luma samples whose sample at `x`, `y` is `f( x, y )`, with
+/// chroma planes of 100.
+fn reference(w: usize, h: usize, f: impl Fn(usize, usize) -> u16) -> Reference {
+    let luma = (0..h)
+        .flat_map(|y| (0..w).map(move |x| (x, y)))
+        .map(|(x, y)| f(x, y))
+        .collect();
+    let chroma = vec![100; w.div_ceil(2) * h.div_ceil(2)];
+    Reference::new(&[luma, chroma.clone(), chroma], w, h).unwrap()
+}
+
+#[test]
+fn planes_of_the_wrong_size_are_refused() {
+    let p = vec![0u16; 16];
+    assert!(Reference::new(&[p.clone(), vec![0; 4], vec![0; 4]], 4, 4).is_some());
+    assert!(Reference::new(&[p.clone(), vec![0; 3], vec![0; 4]], 4, 4).is_none());
+    assert!(Reference::new(&[p, vec![0; 4], vec![0; 4]], 4, 3).is_none());
+}
+
+#[test]
+fn whole_sample_vectors_copy_and_clamp_at_the_edges() {
+    let r = reference(16, 16, |x, y| (x + 16 * y) as u16);
+    let mut out = vec![0; 16];
+    // Two samples right and one up, from 0, 0: the top row repeats above the frame.
+    predict(&r, 0, 0, 0, 4, 4, [-8, 16], 8, &mut out);
+    assert_eq!(&out[..4], &[2, 3, 4, 5]);
+    assert_eq!(&out[4..8], &[2, 3, 4, 5]);
+    assert_eq!(&out[8..12], &[18, 19, 20, 21]);
+    // Far past the right edge: the last column throughout.
+    predict(&r, 0, 12, 0, 4, 4, [0, 800], 8, &mut out);
+    assert!(out.chunks(4).all(|row| row.iter().all(|&s| s == row[0])));
+    assert_eq!(out[0], 15);
+}
+
+#[test]
+fn a_half_sample_on_a_ramp_lands_halfway() {
+    // The regular filter at phase 8 is symmetric and sums to 128: on a ramp it gives the
+    // midpoint exactly, with the rounding of 7.11.3.2 losing nothing.
+    let r = reference(32, 32, |x, _| (4 * x) as u16);
+    let mut out = vec![0; 64];
+    predict(&r, 0, 8, 8, 8, 8, [0, 4], 8, &mut out);
+    for row in out.chunks(8) {
+        assert_eq!(row, &[34, 38, 42, 46, 50, 54, 58, 62]);
+    }
+    // The four-tap form for blocks 4 wide gives the same on a ramp.
+    let mut out = vec![0; 16];
+    predict(&r, 0, 8, 8, 4, 4, [0, 4], 8, &mut out);
+    assert_eq!(&out[..4], &[34, 38, 42, 46]);
+}
+
+#[test]
+fn chroma_moves_half_as_far_in_finer_steps() {
+    // startX is in 1/1024 samples, plus 32 (`off`): a luma sample's vector (8) moves chroma
+    // half a sample (phase 8 of 16).
+    assert_eq!(start(0, 0, 0), 32);
+    assert_eq!(start(0, 8, 0), 1024 + 32);
+    assert_eq!(start(0, 8, 1), 512 + 32);
+    assert_eq!(start(3, -2, 1), 3 * 1024 - 128 + 32);
+}

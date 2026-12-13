@@ -194,6 +194,19 @@ fn key_frames_come_at_the_interval_and_inter_frames_between() {
 }
 
 #[test]
+fn inter_frames_copy_a_still_picture() {
+    // The same picture four times: each inter frame keeps the key frame's reconstruction, for
+    // a few bytes of headers and skipped 64 × 64 blocks.
+    let (settings, raw) = pan(1);
+    let still: Vec<u8> = raw.repeat(4);
+    let (stream, decoded) = encode(&still, settings, 10);
+    let (key, first) = encode(&raw, settings, 10);
+    assert_eq!(decoded, first.repeat(4));
+    let inter = stream.len() - key.len();
+    assert!(inter < 3 * 40, "{inter} bytes for three inter frames");
+}
+
+#[test]
 fn a_key_frame_interval_of_zero_is_refused() {
     let (settings, _) = pan(1);
     assert!(Gop::new(settings, 0, &Limits::default()).is_err());

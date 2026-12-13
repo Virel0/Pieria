@@ -12,6 +12,7 @@
 //! single references, no global motion and no motion modes.
 
 use crate::bits::{BitWriter, leb128};
+use crate::frame::ALLOW_HIGH_PRECISION_MV;
 
 /// OBU types (6.2.2).
 pub(crate) mod kind {
@@ -220,7 +221,7 @@ fn uncompressed(stream: &Stream, base_q_idx: u8, inter: bool, tile: &[u8]) -> Ve
     // frame_size( ) takes no bits without an override or superres.
     w.flag(false); // render_and_frame_size_different
     if inter {
-        w.flag(false); // allow_high_precision_mv: quarter samples
+        w.flag(ALLOW_HIGH_PRECISION_MV); // allow_high_precision_mv
         w.flag(false); // is_filter_switchable
         w.f(2, 0); // interpolation_filter: EIGHTTAP
         w.flag(false); // is_motion_mode_switchable

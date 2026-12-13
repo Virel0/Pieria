@@ -2,13 +2,14 @@
 //! Specification (v1.0.0 with errata 1) alone (`docs/decisions/av1-encoder.md`).
 //!
 //! An [`Encoder`] codes each [`Picture`] (4:2:0, 8 or 10 bits) at a fixed quantizer as a shown
-//! key frame, or as an inter frame following the reconstruction of the frame before, into a
-//! temporal unit of OBUs, and gives back the reconstruction a decoder makes of it; a [`Gop`]
+//! key frame, or as an inter frame predicting from the reconstruction of the frame before, into
+//! a temporal unit of OBUs, and gives back the reconstruction a decoder makes of it; a [`Gop`]
 //! puts a key frame every so many frames and inter frames between. Square partitions from
-//! 32 × 32 down to 8 × 8, intra blocks only so far; every intra prediction mode but chroma from
-//! luma, palette and filter intra, without angle deltas; DCT and ADST transforms; no loop
-//! filters, CDEF or loop restoration. [`ivf_header`] and [`ivf_frame_header`] wrap the units in
-//! IVF.
+//! 32 × 32 down to 8 × 8, and 64 × 64 inter blocks without residual; every intra prediction mode
+//! but chroma from luma, palette and filter intra, without angle deltas; inter blocks from the
+//! frame before with the motion vector stack's candidates; DCT and ADST transforms; no loop
+//! filters, CDEF or loop restoration.
+//! [`ivf_header`] and [`ivf_frame_header`] wrap the units in IVF.
 
 #![forbid(unsafe_code)]
 
@@ -20,7 +21,9 @@ mod encoder;
 mod forward;
 mod frame;
 mod gop;
+mod inter;
 mod ivf;
+mod mvstack;
 mod obu;
 mod plane;
 mod predict;

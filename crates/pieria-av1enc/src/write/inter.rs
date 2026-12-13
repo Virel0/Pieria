@@ -1,30 +1,119 @@
-//! `inter_frame_mode_info( )` (5.11.18) after `skip`, for the intra blocks that are all an
-//! inter frame holds so far: `is_inter` 0, then the luma mode of 5.11.22 by the block's size.
-//! There is no segmentation, CDEF or delta quantizer to code.
+//! `inter_frame_mode_info( )` (5.11.18) after `skip`: `is_inter`, then an intra block's modes
+//! (5.11.22) or an inter block's reference frame, mode and stack index (5.11.23 to 5.11.26),
+//! with no segmentation, CDEF, delta quantizers, compound prediction, motion modes or
+//! switchable filters to code.
 
 use pieria_core::Error;
 
 use super::TileWriter;
 use crate::cdf::at;
-use crate::frame::Block;
+use crate::frame::{ALLOW_HIGH_PRECISION_MV, Block, Entry, Inter, inter_mode};
+use crate::mvstack;
 use crate::tables::SIZE_GROUP;
 
 impl TileWriter<'_> {
-    /// `is_inter` and `y_mode` of the intra block `b`.
+    /// The rest of `inter_frame_mode_info( )` for block `b`.
     pub(super) fn inter_frame_mode_info(&mut self, b: &Block) -> Result<(), Error> {
-        // is_inter's context (8.3.2) counts intra neighbours: with both above and left
-        // available and intra 3, with one of them 2, with neither 0.
-        let ctx = match (b.r > 0, b.c > 0) {
-            (true, true) => 3,
-            (false, false) => 0,
-            _ => 2,
+        let above = (b.r > 0).then(|| self.grid.entry(b.r - 1, b.c));
+        let left = (b.c > 0).then(|| self.grid.entry(b.r, b.c - 1));
+        // is_inter, in the context of 8.3.2: an unavailable neighbour counts as neither.
+        let intra = |e: Option<Entry>| e.is_some_and(|e| !e.inter);
+        let ctx = match (above, left) {
+            (Some(_), Some(_)) if intra(above) && intra(left) => 3,
+            (Some(_), Some(_)) => usize::from(intra(above) || intra(left)),
+            (Some(_), None) => 2 * usize::from(intra(above)),
+            (None, Some(_)) => 2 * usize::from(intra(left)),
+            (None, None) => 0,
         };
         let cdf = at(&mut self.cdfs.inter.is_inter, ctx, 3)?;
-        self.w.symbol(0, cdf);
-        // y_mode: intra blocks of inter frames use YModeCdf by size (MiSize 3 · bsl).
-        let group = SIZE_GROUP.get(3 * b.bsl as usize).copied().unwrap_or(0);
-        let cdf = at(&mut self.cdfs.inter.y_mode, usize::from(group), 14)?;
-        self.w.symbol(usize::from(b.y_mode), cdf);
-        Ok(())
+        self.w.symbol(usize::from(b.inter.is_some()), cdf);
+        match b.inter {
+            Some(inter) => self.inter_block(b, inter, [above, left]),
+            None => {
+                // y_mode: intra blocks of inter frames use YModeCdf by size (MiSize 3 · bsl).
+                let group = SIZE_GROUP.get(3 * b.bsl as usize).copied().unwrap_or(0);
+                let cdf = at(&mut self.cdfs.inter.y_mode, usize::from(group), 14)?;
+                self.w.symbol(usize::from(b.y_mode), cdf);
+                self.chroma_modes(b)
+            }
+        }
+    }
+
+    /// `inter_block_mode_info( )` of block `b`, predicted as `inter`, whose neighbours above
+    /// and to the left are `neighbours`.
+    fn inter_block(
+        &mut self,
+        b: &Block,
+        inter: Inter,
+        neighbours: [Option<Entry>; 2],
+    ) -> Result<(), Error> {
+        // read_ref_frames( ): single_ref_p1, p3 and p4 all 0 for LAST_FRAME. Their contexts
+        // compare the neighbours using LAST_FRAME with those using frames that never occur
+        // here, so all three are 1 without such a neighbour and 2 with one.
+        let last = neighbours.iter().flatten().filter(|e| e.inter).count();
+        let ctx = if last == 0 { 1 } else { 2 };
+        for k in [0, 2, 3] {
+            let cdf = at(&mut self.cdfs.inter.single_ref, ctx * 6 + k, 3)?;
+            self.w.symbol(0, cdf);
+        }
+        let cols = self.frame.mi_cols;
+        let done = &self.done;
+        let stack = mvstack::find(
+            self.grid,
+            |r, c| done.get(r * cols + c).copied().unwrap_or(false),
+            b.r,
+            b.c,
+            b.bsl,
+            ALLOW_HIGH_PRECISION_MV,
+        );
+        let k = &mut self.cdfs.inter;
+        let new = inter.mode == inter_mode::NEWMV;
+        self.w
+            .symbol(usize::from(!new), at(&mut k.new_mv, stack.new_ctx, 3)?);
+        if !new {
+            let global = inter.mode == inter_mode::GLOBALMV;
+            let cdf = at(&mut k.zero_mv, stack.zero_ctx, 3)?;
+            self.w.symbol(usize::from(!global), cdf);
+            if !global {
+                let near = inter.mode == inter_mode::NEARMV;
+                let cdf = at(&mut k.ref_mv, stack.ref_ctx, 3)?;
+                self.w.symbol(usize::from(near), cdf);
+            }
+        }
+        // drl_mode: each says whether RefMvIdx goes past the entry idx.
+        let first = match inter.mode {
+            inter_mode::NEWMV => Some(0),
+            inter_mode::NEARMV => Some(1),
+            _ => None,
+        };
+        let mut idx_coded = first.unwrap_or(0);
+        if let Some(first) = first {
+            for idx in first..first + 2 {
+                if stack.found > idx + 1 {
+                    let more = inter.ref_mv_idx > idx;
+                    let cdf = at(&mut k.drl_mode, stack.drl_ctx(idx), 3)?;
+                    self.w.symbol(usize::from(more), cdf);
+                    idx_coded = idx + usize::from(more);
+                    if !more {
+                        break;
+                    }
+                }
+            }
+        }
+        let mismatch = Error::Invalid {
+            at: 0,
+            what: "AV1 encoder: an inter block the motion vector stack can't code",
+        };
+        if first.is_some() && idx_coded != inter.ref_mv_idx {
+            return Err(mismatch);
+        }
+        // assign_mv( 0 ).
+        let pred = stack.pred(inter.mode, inter.ref_mv_idx);
+        // Motion vector differences (`NEWMV`) aren't coded yet.
+        if !new && pred == inter.mv {
+            Ok(())
+        } else {
+            Err(mismatch)
+        }
     }
 }
