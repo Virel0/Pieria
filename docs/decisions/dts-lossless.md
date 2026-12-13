@@ -17,12 +17,11 @@ matrix is laid out and rounded, that samples are stored with the bits below the 
 empty and held to the storage width, and how a lossy core joins the channels coded over it.
 
 Channels coded as the residual over the lossy core, which is how Blu-ray streams carry every
-channel of their core, need the core decoded with the fixed-point arithmetic DTS's reference
-decoder uses, so that core and residual add up to the original bit for bit. ETSI TS 102 114
-gives the core only in real numbers (C.3), and the arithmetic wasn't identified from ffmpeg's
-output (the observation records how far it got). So the decoder takes the core's integer samples
-from its host (`Core`) and, without them, refuses such a frame; `pieria-audio` has none to give,
-so it refuses these streams and the host falls back to ffmpeg, as before. Also refused: frequency
+channel of their core, need the core decoded with the fixed-point arithmetic ffmpeg's decoder
+uses, so that core and residual add up to the original bit for bit. ETSI TS 102 114 gives the
+core only in real numbers (C.3), so the decoder takes the core's integer samples from its host
+(`Core`) and, without them, refuses such a frame; `pieria-audio` gives it the core as
+`FixedDecoder` decodes it (`docs/decisions/dts-fixed-core.md`). Also refused: frequency
 bands past the first (rates above 96 kHz), channel sets of different rates or widths,
 replacement sets, channels that aren't speaker feeds, speakers placed by angle, channel sets
 outside the hierarchy and parallel downmixes (ffmpeg's decoder refuses both), downmixes embedded
@@ -42,7 +41,7 @@ tells the readings apart. Refusing what can't be matched keeps a host's fallback
 honest: a core decoded in floating point and added to the residual would be lossy without
 saying so. With ffmpeg's own integer core decode handed in, the decoder matches ffmpeg's output
 bit for bit on every channel of seven Blu-ray-style test tracks (16 and 24 bits, 4.0 to 7.1,
-DTS:X among them), which shows the rest is right; the core is the one missing piece. DTS:X
+DTS:X among them), which shows the rest is right. DTS:X
 streams decode to the 7.1 bed their lossless channel sets carry, as ffmpeg's decoder gives them;
 their objects aren't decoded.
 

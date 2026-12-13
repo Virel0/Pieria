@@ -10,6 +10,8 @@ use crate::sink::Sink;
 #[derive(Default)]
 pub(crate) struct DtsFrames {
     core: pieria_dts::Decoder,
+    /// The core in the fixed-point arithmetic lossless channels over it were coded against.
+    fixed: pieria_dts::FixedDecoder,
     lossless: pieria_dts::Lossless,
     /// The core's channels as `pieria_headers::ac3::location` bits, and their speakers.
     layout: Option<(u16, Vec<u32>)>,
@@ -23,10 +25,11 @@ pub(crate) struct DtsFrames {
 }
 
 /// Decodes a DTS frame: its DTS-HD substream's lossless audio, where it has some, as the
-/// integers ffmpeg gives, else the core alone. A frame with extensions to its core other than
+/// integers ffmpeg gives, else the core alone. Lossless channels coded over the core take it as
+/// `pieria_dts::FixedDecoder` decodes it. A frame with extensions to its core other than
 /// lossless audio is refused, as ffmpeg decodes it to other audio; so is lossless audio this
-/// decoder doesn't decode (`pieria_dts::Lossless`), above all channels coded over the core,
-/// whose fixed-point decoding isn't specified.
+/// decoder doesn't decode (`pieria_dts::Lossless`), and lossless channels over a core the
+/// fixed-point decoder doesn't decode.
 pub(super) fn dts(
     frames: &mut DtsFrames,
     data: &[u8],
@@ -42,8 +45,24 @@ pub(super) fn dts(
     };
     if let Some(found) = found {
         frames.one_to_one = found.one_to_one.or(frames.one_to_one);
+        // The core is decoded in every frame that has one, as its prediction and filter banks
+        // carry on from frame to frame; one it doesn't decode is left out, so that lossless
+        // audio needing it is refused.
+        let sync = data.first_chunk::<4>().map(|s| u32::from_be_bytes(*s));
+        let core = match sync == Some(pieria_headers::dts::CORE_SYNC) {
+            true => match frames.fixed.decode(data) {
+                Ok(f) => Some(pieria_dts::Core {
+                    mask: f.speakers,
+                    len: f.len,
+                    samples: f.samples,
+                }),
+                Err(Error::Unsupported { .. }) => None,
+                Err(e) => return Err(e),
+            },
+            false => None,
+        };
         let decoded = match frames.one_to_one {
-            Some(one_to_one) => frames.lossless.decode(found.xll, one_to_one, None),
+            Some(one_to_one) => frames.lossless.decode(found.xll, one_to_one, core),
             None => Err(Error::Unsupported {
                 at: 0,
                 what: "DTS-HD lossless audio before the substream's static fields",

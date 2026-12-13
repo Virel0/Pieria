@@ -1,7 +1,7 @@
 //! DTS-HD Master Audio's lossless audio, decoded through the audio jobs' entry point from
 //! Matroska and MP4: bit for bit the PCM the stream was written from, which ffmpeg's decoder
-//! gives back too (`pieria-dts`'s `tests/files/xll.py` checks it); and a stream coded over its
-//! lossy core is refused, as its core's fixed-point decoding isn't specified.
+//! gives back too (`pieria-dts`'s `tests/files/xll.py` checks it), a stream coded over its lossy
+//! core included.
 
 #![allow(
     clippy::unwrap_used,
@@ -73,10 +73,33 @@ fn lossless_audio_is_the_pcm_written() {
 }
 
 #[test]
-fn audio_over_the_lossy_core_is_refused() {
+fn audio_over_the_lossy_core_is_the_pcm_written() {
+    // The core decoded in fixed point, as the residual over it was taken.
+    let reference =
+        std::fs::read_to_string(here("../pieria-dts/tests/files/xll-reference.txt")).unwrap();
+    let want: BTreeMap<u32, u32> = reference
+        .lines()
+        .filter_map(|l| l.strip_prefix("xll-core.dtshd "))
+        .map(|l| {
+            let f: Vec<&str> = l.split(' ').collect();
+            (
+                f[1].parse().unwrap(),
+                u32::from_str_radix(f[3], 16).unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(want.len(), 8);
     for name in ["xll-core.mka", "xll-core.mp4"] {
-        let e = decode(name).unwrap_err();
-        assert!(matches!(e, Error::Unsupported { .. }), "{name}: {e:?}");
+        let (channels, bits) = decode(name).unwrap();
+        assert_eq!(bits, 24, "{name}");
+        let got: BTreeMap<u32, u32> = channels
+            .iter()
+            .map(|(&speaker, samples)| {
+                let raw: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+                (speaker, pieria_bits::crc32_ieee(&raw))
+            })
+            .collect();
+        assert_eq!(got, want, "{name}");
     }
 }
 
