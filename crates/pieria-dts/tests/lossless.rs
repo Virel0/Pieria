@@ -170,3 +170,26 @@ fn checks_band_crcs() {
     let e = decode(&data, None).unwrap_err();
     assert!(matches!(e, Error::Invalid { .. }), "{e:?}");
 }
+
+#[test]
+fn a_damaged_channel_set_header_is_damage_not_a_refusal() {
+    let mut data = bytes("xll-stereo.dtshd");
+    let found = lossless_data(&data).unwrap().unwrap();
+    let xll = found.size - found.xll.len();
+    let common = usize::from(((data[xll + 4] & 0x0F) << 4) | (data[xll + 5] >> 4)) + 1;
+    // The set's replacement-set field, 32 bits in for a stereo set, its CRC left as it was.
+    data[xll + common + 4] ^= 0x80;
+    let e = decode(&data, None).unwrap_err();
+    assert!(matches!(e, Error::Invalid { .. }), "{e:?}");
+}
+
+#[test]
+fn a_damaged_sync_word_is_damage_not_a_split() {
+    // The asset says its lossless frame starts at its data, so a missing sync word is damage.
+    let mut data = bytes("xll-stereo.dtshd");
+    let found = lossless_data(&data).unwrap().unwrap();
+    let xll = found.size - found.xll.len();
+    data[xll] ^= 0x01;
+    let e = lossless_data(&data).unwrap_err();
+    assert!(matches!(e, Error::Invalid { .. }), "{e:?}");
+}

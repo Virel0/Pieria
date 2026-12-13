@@ -372,7 +372,15 @@ pub fn lossless_data(data: &[u8]) -> Result<Option<LosslessData<'_>>, Error> {
         at: data.len() as u64,
     })?;
     if xll.first_chunk::<4>().map(|s| u32::from_be_bytes(*s)) != Some(header::SYNC) {
-        return Err(split);
+        // Without a sync word here the asset's data go on from a frame before; with one said to
+        // be at the start but missing, the data are damaged.
+        if place.sync.is_none() {
+            return Err(split);
+        }
+        return Err(Error::Invalid {
+            at: start as u64,
+            what: "DTS-HD lossless data without the sync word its asset gives",
+        });
     }
     // A frame that runs on past this substream's lossless data goes on in the next one.
     if header::Common::read(xll)?.frame_size > xll.len() {

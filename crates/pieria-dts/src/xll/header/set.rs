@@ -22,6 +22,8 @@ impl ChannelSet {
     pub(crate) fn read(data: &[u8], ctx: &Context<'_>) -> Result<Self, Error> {
         let mut r = Bits::new(data);
         let size = r.read(10)? as usize + 1;
+        // The CRC first, so that only a sub-header that passes it is refused for what it says.
+        check(data, 0, size)?;
         let channels = r.read(4)? as usize + 1;
         let original = r.read(channels as u32)? as u16;
         let resolution = r.read(5)? + 1;
@@ -89,7 +91,6 @@ impl ChannelSet {
         if r.position() + 16 > size * 8 {
             return Err(r.invalid("a DTS-HD lossless channel set header shorter than its fields"));
         }
-        check(data, 0, size)?;
         Ok(Self {
             size,
             channels,
