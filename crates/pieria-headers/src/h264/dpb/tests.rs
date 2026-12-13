@@ -225,14 +225,21 @@ fn an_idr_picture_puts_out_or_drops_what_came_before() {
     run.picture(&quiet);
     run.flush();
     assert_eq!(run.out, [0, 4, 8, 2]);
-    // So does a change of the buffer's size, at an IDR picture.
+    // A change of the buffer's size at an IDR picture empties it too, but puts out what is
+    // waiting first, as a joined stream's frames must all be seen.
     let mut run = Run::new(sequence(2, 4, false));
     run.picture(&frame('D', 0, 0, true));
     run.picture(&frame('P', 1, 8, true));
+    run.picture(&frame('B', 2, 4, false));
     run.sps = sequence(2, 3, false);
     run.picture(&frame('D', 0, 2, true));
+    assert_eq!(
+        run.out,
+        [0, 4, 8],
+        "put out before the new sequence's picture"
+    );
     run.flush();
-    assert_eq!(run.out, [2]);
+    assert_eq!(run.out, [0, 4, 8, 2]);
 }
 
 #[test]

@@ -33,8 +33,10 @@ and gives the pictures put out.
   when they have order counts. A modification naming a picture that isn't a reference as it
   says, or a frame inferred for a gap (which H.264 forbids), refuses the slice's lists.
 - **IDR pictures** drop the pictures before them unseen when they set
-  `no_output_of_prior_pics_flag`, and when the picture's size or the buffer's changes, as
-  C.4.4 infers it. Between IDR pictures, a sequence parameter set that would change the buffer
+  `no_output_of_prior_pics_flag`. When the picture's size or the buffer's changes, C.4.4 has
+  the HRD infer the flag, but its note asks decoders to handle such changes more gracefully:
+  the pictures waiting are put out first, then the buffer is emptied (decided 2026-12-13), so
+  a stream joined from parts of different sizes loses no frames. Between IDR pictures, a sequence parameter set that would change the buffer
   is refused.
 - **Gaps in `frame_num` (8.2.5.2):** the frames left out are inferred, sliding window and all,
   whether or not the sequence allows gaps, as lost pictures leave them and later pictures refer
