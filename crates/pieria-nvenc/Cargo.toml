@@ -1,6 +1,6 @@
 [package]
 name = "pieria-nvenc"
-description = "H.264 encoding through NVENC and AV1 decoding through NVDEC on NVIDIA GPUs, loaded from the driver at run time."
+description = "H.264, H.265 and AV1 encoding through NVENC and AV1 decoding through NVDEC on NVIDIA GPUs, loaded from the driver at run time."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

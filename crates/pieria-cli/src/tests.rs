@@ -195,3 +195,14 @@ fn prints_loudness_with_its_units_and_nulls_for_what_silence_lacks() {
     let json = serde_json::to_value(&silent).unwrap();
     assert!(json["integrated_lufs"].is_null() && json["replaygain_peak"].is_null());
 }
+
+#[test]
+fn prints_the_built_in_fonts_notice_and_licence() {
+    let mut out = Vec::new();
+    licences(&mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("Copyright 2022 The Noto Project Authors"));
+    assert!(text.contains("SIL OPEN FONT LICENSE Version 1.1"));
+    assert!(text.contains("Noto Sans Regular 2.015"));
+    assert!(run(&args(&["licences"])).is_ok());
+}

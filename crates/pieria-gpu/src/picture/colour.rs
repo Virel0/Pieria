@@ -198,13 +198,13 @@ const BT2020: Primaries = [
 
 type Matrix3 = [[f64; 3]; 3];
 
-fn multiply(a: &Matrix3, b: &Matrix3) -> Matrix3 {
+pub(crate) fn multiply(a: &Matrix3, b: &Matrix3) -> Matrix3 {
     let [[b00, b01, b02], [b10, b11, b12], [b20, b21, b22]] = *b;
     let columns = [[b00, b10, b20], [b01, b11, b21], [b02, b12, b22]];
     a.map(|row| columns.map(|column| row.iter().zip(column).map(|(x, y)| x * y).sum()))
 }
 
-fn inverse(m: &Matrix3) -> Matrix3 {
+pub(crate) fn inverse(m: &Matrix3) -> Matrix3 {
     let [[a, b, c], [d, e, f], [g, h, i]] = *m;
     let det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
     [
@@ -240,6 +240,11 @@ fn to_xyz(primaries: &Primaries) -> Matrix3 {
 /// Linear BT.2020 RGB to linear BT.709 RGB.
 pub(crate) fn bt2020_to_bt709() -> Matrix3 {
     multiply(&inverse(&to_xyz(&BT709)), &to_xyz(&BT2020))
+}
+
+/// Linear BT.709 RGB to linear BT.2020 RGB.
+pub(crate) fn bt709_to_bt2020() -> Matrix3 {
+    multiply(&inverse(&to_xyz(&BT2020)), &to_xyz(&BT709))
 }
 
 /// The shader's colour constants, `constant_id` 3 to 24, as 32-bit values.

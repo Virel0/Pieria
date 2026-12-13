@@ -5,6 +5,7 @@
 mod alloc;
 mod band;
 mod bands;
+pub(crate) mod encoder;
 mod energy;
 pub(crate) mod fft;
 mod mdct;
@@ -336,7 +337,7 @@ impl CeltDecoder {
 }
 
 /// Decodes each band's time-frequency change (4.3.4.5).
-fn tf_decode(
+pub(super) fn tf_decode(
     rd: &mut RangeDecoder<'_>,
     range: (usize, usize),
     transient: bool,

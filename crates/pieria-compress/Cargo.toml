@@ -11,5 +11,8 @@ publish.workspace = true
 [dependencies]
 pieria-core = { path = "../pieria-core" }
 
+[dev-dependencies]
+pieria-loudness = { path = "../pieria-loudness" }
+
 [lints]
 workspace = true

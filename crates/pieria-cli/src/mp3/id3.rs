@@ -85,13 +85,18 @@ pub(super) fn gapless(delay: u64, padding: u64, samples: u64) -> Vec<u8> {
 /// given for each.
 pub(super) fn tag(given: &[(String, String)]) -> Tag {
     let mut names: Vec<(&str, &str)> = Vec::new();
+    // Each name's place in `names`, by its lower case: a tag of many names stays quick.
+    let mut at: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for (name, value) in given {
         if name.eq_ignore_ascii_case("encoder") {
             continue;
         }
-        match names.iter_mut().find(|(n, _)| n.eq_ignore_ascii_case(name)) {
+        match at.get(&name.to_lowercase()).and_then(|&i| names.get_mut(i)) {
             Some(slot) => slot.1 = value,
-            None => names.push((name, value)),
+            None => {
+                at.insert(name.to_lowercase(), names.len());
+                names.push((name, value));
+            }
         }
     }
     let mut frames = Vec::new();
@@ -176,5 +181,30 @@ mod tests {
                 .unwrap()
                 .starts_with(" 00000000 0000020F 000003E8 000000000000AC44")
         );
+    }
+
+    #[test]
+    fn many_names_take_time_in_proportion() {
+        // Four times the names take about four times as long (searching the list, 16 times).
+        let twice = |n: usize| -> Vec<(String, String)> {
+            (0..2 * n)
+                .map(|i| (format!("name{}", i % n), i.to_string()))
+                .collect()
+        };
+        let (small, large) = (twice(10_000), twice(40_000));
+        let ratio = shortest(|| drop(tag(&large))).as_secs_f64()
+            / shortest(|| drop(tag(&small))).as_secs_f64();
+        assert!(ratio < 8.0, "{ratio}");
+    }
+    /// The shortest of three runs of `f`.
+    fn shortest(mut f: impl FnMut()) -> std::time::Duration {
+        (0..3)
+            .map(|_| {
+                let started = std::time::Instant::now();
+                f();
+                started.elapsed()
+            })
+            .min()
+            .unwrap_or_default()
     }
 }

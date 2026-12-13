@@ -5,7 +5,7 @@ use std::ptr;
 
 use ash::vk;
 
-use super::{Encoder, NV12, Owned};
+use super::{Encoder, Owned};
 use crate::encode::EncodeError;
 
 /// The most memory bindings Pieria reads for a session; drivers ask for a few.
@@ -21,23 +21,24 @@ impl Encoder<'_> {
         let device = self.device.handle();
         let family = self.queues.encode_family;
         let mut session = vk::VideoSessionKHR::null();
+        let format = self.profile.format();
         let result = self.profile.with(|profile, _| {
             let info = vk::VideoSessionCreateInfoKHR {
                 queue_family_index: family,
                 p_video_profile: profile,
-                picture_format: NV12,
+                picture_format: format,
                 max_coded_extent: vk::Extent2D { width, height },
-                reference_picture_format: NV12,
+                reference_picture_format: format,
                 max_dpb_slots: 2,
                 max_active_reference_pictures: 1,
                 p_std_header_version: std_header,
                 ..Default::default()
             };
             // SAFETY: the family is the encode family the device was created with, which
-            // offers H.264 encoding (VUID-vkCreateVideoSessionKHR-pCreateInfo-04876). The
+            // offers the codec's encoding (VUID-vkCreateVideoSessionKHR-pCreateInfo-04876). The
             // profile is one the driver gave capabilities for, and the plan keeps the extent
             // within its smallest and largest, two DPB slots and one reference within its
-            // maxima, NV12 among the formats it offers for pictures and references, and the
+            // maxima, the format among those it offers for pictures and references, and the
             // header named as it named it, at a version no newer
             // (VUID-VkVideoSessionCreateInfoKHR-pStdHeaderVersion-07191). No allocator.
             unsafe { create(device, &info, ptr::null(), &mut session) }

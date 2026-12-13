@@ -60,7 +60,7 @@ fn joint_intensity_copies_the_source_scaled() {
         pvq: [[None; BANDS]; CHANNELS],
         abits: [[0; BANDS]; CHANNELS],
         tmode: [[0; BANDS]; CHANNELS],
-        scales: [[[0.0; 2]; BANDS]; CHANNELS],
+        scales: [[[0; 2]; BANDS]; CHANNELS],
         joint: [[0.0; BANDS]; CHANNELS],
     };
     for (n, s) in side.joint[1].iter_mut().enumerate() {

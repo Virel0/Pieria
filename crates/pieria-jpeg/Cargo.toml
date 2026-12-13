@@ -1,0 +1,19 @@
+[package]
+name = "pieria-jpeg"
+description = "A baseline JPEG encoder written from ITU-T T.81 and JFIF: 4:2:0 and greyscale."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+pieria-core = { path = "../pieria-core" }
+
+[features]
+# A reader of what this encoder writes, for its tests and its fuzz target only.
+check = []
+
+[lints]
+workspace = true

@@ -5,7 +5,7 @@
 
 use crate::fonts::Choice;
 use crate::shape::{self, Context, Shaped, visual_order};
-use crate::wrap::wrap;
+use crate::wrap;
 
 /// A glyph placed in the block, its origin on the baseline, in pixels from the block's top left.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -53,9 +53,9 @@ pub(crate) fn lay_out(text: &str, looks: &[usize], cx: &Context<'_>, settings: &
         // An empty line keeps the look of the break before it, for its height.
         let look = looks.get(start.min(looks.len().saturating_sub(1))).copied();
         let shaped = shape::shape(hard.to_owned(), line_looks, cx);
-        for range in wrap(
+        for range in wrap::lines(
             &shaped.text,
-            &shaped.advances,
+            (&shaped.advances, &shaped.bearings),
             settings.wrap_width,
             settings.wrap_style,
         ) {

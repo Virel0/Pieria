@@ -65,7 +65,7 @@ pub fn each_sample<S: Source + ?Sized>(
             return Ok(());
         }
     }
-    for f in fragments(source, movie, limits) {
+    for f in fragments(source, movie, limits).only(tracks) {
         let f = f?;
         if tracks.contains(&f.track)
             && f.sample.offset >= from

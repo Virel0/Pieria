@@ -2,9 +2,10 @@
 //! bitmaps rather than from the atlas and tile lists: what the tests compare the GPU's pictures
 //! with, sample by sample.
 
-use super::super::Layout;
 use super::super::reference::{pack, unpack};
-use super::{Bitmap, Coding, rows};
+use super::super::{Layout, Transfer};
+use super::hdr::{self, Target};
+use super::{Bitmap, Coding, coded_as, rows};
 
 /// What the bitmaps add to one luma sample's luma, Cb and Cr, and how much of what was there
 /// they let through.
@@ -22,7 +23,21 @@ pub(crate) fn composite(
     picture: &[u8],
     bitmaps: &[Bitmap],
 ) -> Vec<u8> {
-    let covered = cover(layout, coding, bitmaps);
+    composite_onto(layout, coding, None, picture, bitmaps)
+}
+
+/// As [`composite`], onto pictures whose transfer is `hdr` where they are HDR: each colour
+/// taken out of its alpha, placed at BT.2408's reference white ([`hdr::signal`], after the
+/// script's coding as [`hdr::adjustment`] carries it over), coded with BT.2020's matrix in the
+/// output's range and put back under its alpha, so it is laid over the picture's signal.
+pub(crate) fn composite_onto(
+    layout: &Layout,
+    coding: Coding,
+    hdr: Option<Transfer>,
+    picture: &[u8],
+    bitmaps: &[Bitmap],
+) -> Vec<u8> {
+    let covered = cover(layout, Target { coding, hdr }, bitmaps);
     let [w, h] = layout.size.map(|s| s as usize);
     let mut planes = unpack(layout, picture);
     let max = f64::from((1u32 << layout.bit_depth) - 1);
@@ -58,9 +73,10 @@ pub(crate) fn composite(
 }
 
 /// What `bitmaps` do to each luma sample of a picture of `layout`, row by row.
-fn cover(layout: &Layout, coding: Coding, bitmaps: &[Bitmap]) -> Vec<Covered> {
+fn cover(layout: &Layout, target: Target, bitmaps: &[Bitmap]) -> Vec<Covered> {
     let [w, h] = layout.size.map(|s| s as usize);
-    let rows = rows(layout, coding);
+    let rows = rows(layout, coded_as(layout, target));
+    let adjust = hdr::adjustment(layout, target.coding);
     let blank = Covered {
         added: [0.0; 3],
         through: 1.0,
@@ -75,9 +91,16 @@ fn cover(layout: &Layout, coding: Coding, bitmaps: &[Bitmap]) -> Vec<Covered> {
         for (n, p) in bitmap.pixels.chunks(4).enumerate() {
             let x = i64::from(bitmap.x) + (n % bw) as i64;
             let y = i64::from(bitmap.y) + (n / bw) as i64;
-            let c = [p[0], p[1], p[2], p[3]].map(|v| f64::from(v) / 255.0 * opacity);
+            let mut c = [p[0], p[1], p[2], p[3]].map(|v| f64::from(v) / 255.0 * opacity);
             if x < 0 || y < 0 || x >= w as i64 || y >= h as i64 || c[3] == 0.0 {
                 continue;
+            }
+            if let Some(transfer) = target.hdr {
+                let straight = [0, 1, 2].map(|i| (f64::from(p[i]) / f64::from(p[3])).min(1.0));
+                let sdr = adjust
+                    .map(|r| r[0] * straight[0] + r[1] * straight[1] + r[2] * straight[2] + r[3]);
+                let e = hdr::signal(transfer, sdr);
+                c = [e[0] * c[3], e[1] * c[3], e[2] * c[3], c[3]];
             }
             let sample = &mut covered[y as usize * w + x as usize];
             for (added, r) in sample.added.iter_mut().zip(&rows) {

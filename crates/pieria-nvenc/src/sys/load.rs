@@ -35,6 +35,8 @@ pub(super) struct Cuvid {
 /// The NVENC functions Pieria calls, from the driver's function list.
 pub(super) struct Nvenc {
     pub(super) open_session: ffi::OpenEncodeSessionEx,
+    pub(super) encode_guids: ffi::GetEncodeGuids,
+    pub(super) encode_caps: ffi::GetEncodeCaps,
     pub(super) preset_config: ffi::GetEncodePresetConfigEx,
     pub(super) initialize: ffi::InitializeEncoder,
     pub(super) create_bitstream: ffi::CreateBitstream,
@@ -127,6 +129,8 @@ impl Nvenc {
         nvenc_ok(unsafe { create(&mut list) }, "NvEncodeAPICreateInstance")?;
         Ok(Self {
             open_session: present(list.open_encode_session_ex)?,
+            encode_guids: present(list.get_encode_guids)?,
+            encode_caps: present(list.get_encode_caps)?,
             preset_config: present(list.get_encode_preset_config_ex)?,
             initialize: present(list.initialize_encoder)?,
             create_bitstream: present(list.create_bitstream_buffer)?,
@@ -148,7 +152,11 @@ fn empty_function_list() -> ffi::FunctionList {
     ffi::FunctionList {
         version: ffi::FUNCTION_LIST_VER,
         reserved: 0,
-        skip1: [0; 11],
+        skip1: [0; 4],
+        get_encode_guids: None,
+        skip1b: [0; 2],
+        get_encode_caps: None,
+        skip1c: [0; 3],
         initialize_encoder: None,
         skip2: [0; 2],
         create_bitstream_buffer: None,

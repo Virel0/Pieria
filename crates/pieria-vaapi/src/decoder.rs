@@ -29,6 +29,8 @@ pub(crate) trait FrontEnd {
     fn finish(&mut self, steps: &mut Vec<Step<Self::Job>>);
     /// What the stream held besides its pictures.
     fn stats(&self) -> Stats;
+    /// Tags the units that follow, as the pictures they bring report it.
+    fn set_tag(&mut self, tag: Option<u64>);
 }
 
 /// A picture to decode as a session takes it, whatever its codec.
@@ -65,6 +67,8 @@ pub(crate) struct Decoder<'v, F: FrontEnd> {
     setup: Duration,
     /// Whether a failure left the session in a state not worth going on from.
     broken: bool,
+    /// Asked before each picture is read out; where it says no, the picture isn't.
+    wanted: Option<Box<dyn FnMut() -> bool>>,
 }
 
 /// A session and what the decoder keeps beside it.
@@ -78,6 +82,9 @@ struct Opened {
     filled: Vec<bool>,
     /// Whether each slot holds a picture handed to the driver, which it may put out.
     holds: Vec<bool>,
+    /// Whether each slot holds a picture put out unread and not waited for: it is waited for
+    /// before the slot is decoded or copied into again.
+    unwaited: Vec<bool>,
     /// Pictures dropped before the driver saw them.
     dropped: u64,
     /// The picture being handed on.
@@ -97,7 +104,15 @@ impl<'v, F: FrontEnd> Decoder<'v, F> {
             session: None,
             setup: Duration::ZERO,
             broken: false,
+            wanted: None,
         }
+    }
+
+    /// Has each picture read out only where `wanted`, asked just before, says so. A picture it
+    /// passes over reaches the sink with its size and order and no samples, and is waited for
+    /// only before its slot is used again. None reads every picture.
+    pub(crate) fn set_wanted(&mut self, wanted: Option<Box<dyn FnMut() -> bool>>) {
+        self.wanted = wanted;
     }
 
     /// The node and its driver's description of itself, once a session is open.
@@ -122,6 +137,11 @@ impl<'v, F: FrontEnd> Decoder<'v, F> {
     /// How long opening the session took.
     pub(crate) fn setup_time(&self) -> Duration {
         self.setup
+    }
+
+    /// Tags the units that follow: the pictures they bring report it ([`Frame::tag`]).
+    pub(crate) fn set_tag(&mut self, tag: Option<u64>) {
+        self.stream.set_tag(tag);
     }
 
     /// Takes the stream's next unit and does what it allows, handing decoded pictures to `sink`.
@@ -174,9 +194,10 @@ impl<'v, F: FrontEnd> Decoder<'v, F> {
                         s.conceal(from, to)?;
                     }
                 }
-                Step::Output { slot, order } => {
+                Step::Output { slot, order, tag } => {
                     if let Some(s) = self.session.as_mut() {
-                        s.output(slot, order, sink)?;
+                        let read = self.wanted.as_mut().is_none_or(|w| w());
+                        s.output(slot, (order, tag), read, sink)?;
                     }
                 }
             }
@@ -194,6 +215,7 @@ impl<'v, F: FrontEnd> Decoder<'v, F> {
             slot_formats: vec![*format; usize::from(format.slots)],
             filled: vec![false; usize::from(format.slots)],
             holds: vec![false; usize::from(format.slots)],
+            unwaited: vec![false; usize::from(format.slots)],
             dropped: 0,
             frame: Vec::new(),
         })
@@ -216,6 +238,7 @@ impl Opened {
             ));
         }
         let slot = usize::from(job.slot());
+        self.settle(slot)?;
         if let Some(entry) = self.slot_formats.get_mut(slot) {
             *entry = *f;
         }
@@ -232,8 +255,22 @@ impl Opened {
         Ok(())
     }
 
+    /// Waits for the picture in `slot` if it went out unread and wasn't waited for: the
+    /// driver fails a later wait on a surface decoded into again before the last decode into
+    /// it was waited for.
+    fn settle(&mut self, slot: usize) -> Result<(), DecodeError> {
+        if let Some(entry) = self.unwaited.get_mut(slot)
+            && std::mem::replace(entry, false)
+        {
+            self.session.wait(slot)?;
+        }
+        Ok(())
+    }
+
     /// Fills slot `to`, a frame inferred for a gap, from slot `from`.
     fn conceal(&mut self, from: u8, to: u8) -> Result<(), DecodeError> {
+        self.settle(usize::from(from))?;
+        self.settle(usize::from(to))?;
         self.session.copy(usize::from(from), usize::from(to))?;
         if let Some(entry) = self.filled.get_mut(usize::from(to)) {
             *entry = true;
@@ -249,8 +286,15 @@ impl Opened {
         Ok(())
     }
 
-    /// Reads out the picture in `slot` and hands it on, unless the slot holds nothing decoded.
-    fn output(&mut self, slot: u8, order: i32, sink: &mut Sink<'_>) -> Result<(), DecodeError> {
+    /// Reads out the picture in `slot` and hands it on, unless the slot holds nothing decoded;
+    /// without `read`, hands it on with no samples.
+    fn output(
+        &mut self,
+        slot: u8,
+        (order, tag): (i32, Option<u64>),
+        read: bool,
+        sink: &mut Sink<'_>,
+    ) -> Result<(), DecodeError> {
         if self.holds.get(usize::from(slot)) != Some(&true) {
             return Ok(());
         }
@@ -265,12 +309,25 @@ impl Opened {
             size: [width, height],
             bytes: if format.bit_depth > 8 { 2 } else { 1 },
         };
+        if !read {
+            if let Some(entry) = self.unwaited.get_mut(usize::from(slot)) {
+                *entry = true;
+            }
+            let frame = Frame {
+                size: [width, height],
+                data: &[],
+                order,
+                tag,
+            };
+            return sink(&frame).map_err(|e| DecodeError::Write(e.kind()));
+        }
         self.session
             .read(usize::from(slot), &crop, &mut self.frame)?;
         let frame = Frame {
             size: [width, height],
             data: &self.frame,
             order,
+            tag,
         };
         sink(&frame).map_err(|e| DecodeError::Write(e.kind()))
     }

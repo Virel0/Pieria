@@ -1,0 +1,326 @@
+//! Intra prediction (ITU-T H.264, 8.3): 4x4 and 8x8 luma blocks, 16x16 luma, and 4:2:0 chroma.
+//! Each predictor reads the neighbouring samples from the picture being decoded, before
+//! deblocking, and writes the prediction in the block's place.
+
+/// Which neighbouring samples a block may predict from (8.3.1.2 and on): those left of it,
+/// above it, above and right of it, and the one above and left.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Edges {
+    pub(crate) left: bool,
+    pub(crate) top: bool,
+    pub(crate) top_right: bool,
+    pub(crate) top_left: bool,
+}
+
+/// A block of a plane: where its top-left sample is and how far apart rows are.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct At {
+    pub(crate) offset: usize,
+    pub(crate) stride: usize,
+}
+
+impl At {
+    fn get(self, plane: &[u8], x: isize, y: isize) -> i32 {
+        let i = self.offset as isize + y * self.stride as isize + x;
+        usize::try_from(i)
+            .ok()
+            .and_then(|i| plane.get(i))
+            .map_or(128, |&v| i32::from(v))
+    }
+
+    fn put(self, plane: &mut [u8], x: usize, y: usize, v: i32) {
+        if let Some(s) = plane.get_mut(self.offset + y * self.stride + x) {
+            *s = v.clamp(0, 255) as u8;
+        }
+    }
+}
+
+/// The samples around an NxN block: `top[x]` is p[x, −1] for x from 0 to 2N − 1, `left[y]`
+/// p[−1, y], and `corner` p[−1, −1].
+struct Around<const T: usize, const L: usize> {
+    top: [i32; T],
+    left: [i32; L],
+    corner: i32,
+}
+
+impl<const T: usize, const L: usize> Around<T, L> {
+    /// Reads them, with p[x, −1] for x from N on taken from p[N − 1, −1] where the samples
+    /// above and right aren't there (8.3.1.2, 8.3.2.2).
+    fn read(plane: &[u8], at: At, edges: Edges) -> Self {
+        let n = L as isize;
+        let mut top = [128; T];
+        if edges.top {
+            for (x, t) in top.iter_mut().enumerate() {
+                let x = x as isize;
+                *t = if x < n || edges.top_right {
+                    at.get(plane, x, -1)
+                } else {
+                    at.get(plane, n - 1, -1)
+                };
+            }
+        }
+        let mut left = [128; L];
+        if edges.left {
+            for (y, l) in left.iter_mut().enumerate() {
+                *l = at.get(plane, -1, y as isize);
+            }
+        }
+        let corner = if edges.top_left {
+            at.get(plane, -1, -1)
+        } else {
+            128
+        };
+        Self { top, left, corner }
+    }
+
+    /// p[x, −1] for x from −1 on.
+    fn t(&self, x: isize) -> i32 {
+        if x < 0 {
+            return self.corner;
+        }
+        self.top.get(x as usize).copied().unwrap_or(0)
+    }
+
+    /// p[−1, y] for y from −1 on.
+    fn l(&self, y: isize) -> i32 {
+        if y < 0 {
+            return self.corner;
+        }
+        self.left.get(y as usize).copied().unwrap_or(0)
+    }
+}
+
+/// The directional modes 3 to 8 of 4x4 and 8x8 prediction (8.3.1.2.4 to 8.3.1.2.9 and
+/// 8.3.2.2.5 to 8.3.2.2.10), for a block of `n` samples, at (x, y).
+fn directional<const T: usize, const L: usize>(
+    p: &Around<T, L>,
+    n: isize,
+    mode: u8,
+    x: isize,
+    y: isize,
+) -> i32 {
+    let three = |a: i32, b: i32, c: i32| (a + 2 * b + c + 2) >> 2;
+    let two = |a: i32, b: i32| (a + b + 1) >> 1;
+    match mode {
+        3 if x == n - 1 && y == n - 1 => (p.t(2 * n - 2) + 3 * p.t(2 * n - 1) + 2) >> 2,
+        3 => three(p.t(x + y), p.t(x + y + 1), p.t(x + y + 2)),
+        4 if x > y => three(p.t(x - y - 2), p.t(x - y - 1), p.t(x - y)),
+        4 if x < y => three(p.l(y - x - 2), p.l(y - x - 1), p.l(y - x)),
+        4 => three(p.t(0), p.corner, p.l(0)),
+        5 => {
+            let z = 2 * x - y;
+            let i = x - (y >> 1);
+            match z {
+                0.. if z % 2 == 0 => two(p.t(i - 1), p.t(i)),
+                0.. => three(p.t(i - 2), p.t(i - 1), p.t(i)),
+                -1 => three(p.l(0), p.corner, p.t(0)),
+                _ => three(p.l(y - 2 * x - 1), p.l(y - 2 * x - 2), p.l(y - 2 * x - 3)),
+            }
+        }
+        6 => {
+            let z = 2 * y - x;
+            let i = y - (x >> 1);
+            match z {
+                0.. if z % 2 == 0 => two(p.l(i - 1), p.l(i)),
+                0.. => three(p.l(i - 2), p.l(i - 1), p.l(i)),
+                -1 => three(p.l(0), p.corner, p.t(0)),
+                _ => three(p.t(x - 2 * y - 1), p.t(x - 2 * y - 2), p.t(x - 2 * y - 3)),
+            }
+        }
+        7 => {
+            let i = x + (y >> 1);
+            if y % 2 == 0 {
+                two(p.t(i), p.t(i + 1))
+            } else {
+                three(p.t(i), p.t(i + 1), p.t(i + 2))
+            }
+        }
+        _ => {
+            let z = x + 2 * y;
+            let i = y + (x >> 1);
+            let last = 2 * n - 3;
+            if z > last {
+                p.l(n - 1)
+            } else if z == last {
+                (p.l(n - 2) + 3 * p.l(n - 1) + 2) >> 2
+            } else if z % 2 == 0 {
+                two(p.l(i), p.l(i + 1))
+            } else {
+                three(p.l(i), p.l(i + 1), p.l(i + 2))
+            }
+        }
+    }
+}
+
+/// The DC of `n` samples above and `n` left as far as they're there (8.3.1.2.3 and on).
+fn dc(top: &[i32], left: &[i32], edges: Edges) -> i32 {
+    let n = top.len() as i32;
+    let shift = n.trailing_zeros();
+    let sum = |s: &[i32]| s.iter().sum::<i32>();
+    match (edges.top, edges.left) {
+        (true, true) => (sum(top) + sum(left) + n) >> (shift + 1),
+        (false, true) => (sum(left) + n / 2) >> shift,
+        (true, false) => (sum(top) + n / 2) >> shift,
+        (false, false) => 128,
+    }
+}
+
+/// Predicts the 4x4 luma block at `at` with `Intra4x4PredMode` `mode` (8.3.1.2).
+pub(crate) fn predict_4x4(plane: &mut [u8], at: At, mode: u8, edges: Edges) {
+    let p = Around::<8, 4>::read(plane, at, edges);
+    let dc = dc(p.top.get(..4).unwrap_or_default(), &p.left, edges);
+    for y in 0..4 {
+        for x in 0..4 {
+            let v = match mode {
+                0 => p.t(x),
+                1 => p.l(y),
+                2 => dc,
+                _ => directional(&p, 4, mode, x, y),
+            };
+            at.put(plane, x as usize, y as usize, v);
+        }
+    }
+}
+
+/// Predicts the 8x8 luma block at `at` with `Intra8x8PredMode` `mode` (8.3.2.2), after
+/// filtering the samples it predicts from (8.3.2.2.1).
+pub(crate) fn predict_8x8(plane: &mut [u8], at: At, mode: u8, edges: Edges) {
+    let raw = Around::<16, 8>::read(plane, at, edges);
+    let p = filtered(&raw, edges);
+    let dc = dc(p.top.get(..8).unwrap_or_default(), &p.left, edges);
+    for y in 0..8 {
+        for x in 0..8 {
+            let v = match mode {
+                0 => p.t(x),
+                1 => p.l(y),
+                2 => dc,
+                _ => directional(&p, 8, mode, x, y),
+            };
+            at.put(plane, x as usize, y as usize, v);
+        }
+    }
+}
+
+/// The reference sample filtering of 8x8 prediction (8.3.2.2.1).
+fn filtered(p: &Around<16, 8>, edges: Edges) -> Around<16, 8> {
+    let mut out = Around {
+        top: p.top,
+        left: p.left,
+        corner: p.corner,
+    };
+    let three = |a: i32, b: i32, c: i32| (a + 2 * b + c + 2) >> 2;
+    if edges.top {
+        for (x, t) in out.top.iter_mut().enumerate() {
+            let x = x as isize;
+            *t = match x {
+                0 if edges.top_left => three(p.corner, p.t(0), p.t(1)),
+                0 => (3 * p.t(0) + p.t(1) + 2) >> 2,
+                15 => (p.t(14) + 3 * p.t(15) + 2) >> 2,
+                _ => three(p.t(x - 1), p.t(x), p.t(x + 1)),
+            };
+        }
+    }
+    if edges.top_left {
+        out.corner = match (edges.top, edges.left) {
+            (true, true) => three(p.t(0), p.corner, p.l(0)),
+            (true, false) => (3 * p.corner + p.t(0) + 2) >> 2,
+            (false, true) => (3 * p.corner + p.l(0) + 2) >> 2,
+            (false, false) => p.corner,
+        };
+    }
+    if edges.left {
+        for (y, l) in out.left.iter_mut().enumerate() {
+            let y = y as isize;
+            *l = match y {
+                0 if edges.top_left => three(p.corner, p.l(0), p.l(1)),
+                0 => (3 * p.l(0) + p.l(1) + 2) >> 2,
+                7 => (p.l(6) + 3 * p.l(7) + 2) >> 2,
+                _ => three(p.l(y - 1), p.l(y), p.l(y + 1)),
+            };
+        }
+    }
+    out
+}
+
+/// Predicts a whole 16x16 luma macroblock (8.3.3) or a 4:2:0 chroma component's 8x8 block
+/// (8.3.4), with `Intra16x16PredMode` `mode` for luma or `intra_chroma_pred_mode` for chroma.
+pub(crate) fn predict_square<const N: usize>(plane: &mut [u8], at: At, mode: u8, edges: Edges) {
+    let edges = Edges {
+        top_right: false,
+        ..edges
+    };
+    let p = Around::<N, N>::read(plane, at, edges);
+    // Luma's modes are vertical, horizontal, DC, plane; chroma's DC, horizontal, vertical,
+    // plane.
+    let mode = match (N, mode) {
+        (8, 0) => 2,
+        (8, 2) => 0,
+        _ => mode,
+    };
+    match mode {
+        0 => fill(plane, at, N, |x, _| p.top.get(x).copied().unwrap_or(128)),
+        1 => fill(plane, at, N, |_, y| p.left.get(y).copied().unwrap_or(128)),
+        2 if N == 16 => {
+            let v = dc(&p.top, &p.left, edges);
+            fill(plane, at, N, |_, _| v);
+        }
+        2 => chroma_dc(plane, at, &p.top, &p.left, edges),
+        _ => plane_mode(plane, at, &p),
+    }
+}
+
+/// Writes `f(x, y)` to every sample of an NxN block.
+fn fill(plane: &mut [u8], at: At, n: usize, f: impl Fn(usize, usize) -> i32) {
+    for y in 0..n {
+        for x in 0..n {
+            at.put(plane, x, y, f(x, y));
+        }
+    }
+}
+
+/// Chroma DC prediction (8.3.4.1 to 8.3.4.3): each 4x4 block from the samples above or left
+/// of it, which it prefers depending on where it lies.
+fn chroma_dc(plane: &mut [u8], at: At, top: &[i32], left: &[i32], edges: Edges) {
+    for (bx, by) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+        let t = top.get(4 * bx..4 * bx + 4).unwrap_or_default();
+        let l = left.get(4 * by..4 * by + 4).unwrap_or_default();
+        let sum = |s: &[i32]| s.iter().sum::<i32>();
+        let v = match (bx, by) {
+            (1, 0) if edges.top => (sum(t) + 2) >> 2,
+            (1, 0) if edges.left => (sum(l) + 2) >> 2,
+            (0, 1) if edges.left => (sum(l) + 2) >> 2,
+            (0, 1) if edges.top => (sum(t) + 2) >> 2,
+            (1, 0) | (0, 1) => 128,
+            _ => dc(t, l, edges),
+        };
+        let block = At {
+            offset: at.offset + 4 * bx + 4 * by * at.stride,
+            ..at
+        };
+        fill(plane, block, 4, |_, _| v);
+    }
+}
+
+/// Plane prediction of a 16x16 luma block (8.3.3.4) or 8x8 4:2:0 chroma block (8.3.4.4).
+fn plane_mode<const N: usize>(plane: &mut [u8], at: At, p: &Around<N, N>) {
+    let half = N as isize / 2;
+    let (mut h, mut v) = (0, 0);
+    for i in 0..half {
+        let w = (i + 1) as i32;
+        h += w * (p.t(half + i) - p.t(half - 2 - i));
+        v += w * (p.l(half + i) - p.l(half - 2 - i));
+    }
+    let a = 16 * (p.l(N as isize - 1) + p.t(N as isize - 1));
+    let (b, c) = if N == 16 {
+        ((5 * h + 32) >> 6, (5 * v + 32) >> 6)
+    } else {
+        ((34 * h + 32) >> 6, (34 * v + 32) >> 6)
+    };
+    let centre = half as i32 - 1;
+    fill(plane, at, N, |x, y| {
+        (a + b * (x as i32 - centre) + c * (y as i32 - centre) + 16) >> 5
+    });
+}
+
+#[cfg(test)]
+mod tests;

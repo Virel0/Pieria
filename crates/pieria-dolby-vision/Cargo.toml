@@ -1,0 +1,21 @@
+[package]
+name = "pieria-dolby-vision"
+description = "Dolby Vision profile 5 as HDR10: the composer of ETSI GS CCM 001 and the conversion from IPT-PQ-c2 to BT.2020. Empty unless built with the dolby-vision-5 feature."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+pieria-core = { path = "../pieria-core", optional = true }
+pieria-headers = { path = "../pieria-headers", optional = true }
+
+[features]
+# Off by default, and never in builds for the App Store: the methods come from Dolby's patents
+# (docs/decisions/dolby-vision-profile-5.md). Without it this crate compiles to nothing.
+dolby-vision-5 = ["dep:pieria-core", "dep:pieria-headers"]
+
+[lints]
+workspace = true

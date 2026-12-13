@@ -57,7 +57,8 @@ pub(crate) struct Drawn {
 
 /// What every event is drawn in.
 pub(crate) struct Scene<'a> {
-    pub(crate) fonts: &'a Fonts,
+    /// Searched further for what an event needs before it's drawn.
+    pub(crate) fonts: &'a mut Fonts,
     pub(crate) info: &'a Info,
     pub(crate) frame: (u32, u32),
     pub(crate) limits: &'a Limits,
@@ -143,7 +144,7 @@ impl Event {
     pub(crate) fn draw(
         &self,
         style: &Style,
-        scene: &Scene<'_>,
+        scene: &mut Scene<'_>,
         scalers: &mut Scalers,
     ) -> Result<Drawn, Error> {
         let info = scene.info;
@@ -171,10 +172,19 @@ impl Event {
             text.push_str(&span.text);
             looks.extend(std::iter::repeat_n(span.look, span.text.len()));
         }
-        let choices: Vec<_> = parsed
+        let wanted: Vec<(&str, u16, bool)> = parsed
             .looks
             .iter()
-            .map(|l| scene.fonts.choose(&l.font, l.weight, l.italic))
+            .map(|l| (l.font.as_str(), l.weight, l.italic))
+            .collect();
+        let chars = text
+            .char_indices()
+            .map(|(i, c)| (c, looks.get(i).copied().unwrap_or(0)));
+        scene.fonts.prepare(&wanted, chars);
+        let fonts: &Fonts = scene.fonts;
+        let choices: Vec<_> = wanted
+            .iter()
+            .map(|&(family, weight, italic)| fonts.choose(family, weight, italic))
             .collect();
         let alignment = parsed.alignment.unwrap_or(style.alignment);
         let across = (alignment.saturating_sub(1)) % 3;
@@ -186,7 +196,7 @@ impl Event {
         .map(|m| m as f32);
         let (ml, mr, mv) = (ml * sx, mr * sx, mv * sy);
         let context = Context {
-            fonts: scene.fonts,
+            fonts,
             looks: &parsed.looks,
             choices: &choices,
             scale: sy,
@@ -205,7 +215,7 @@ impl Event {
         };
         let origin = origin(parsed.pos, alignment, (bw, bh), &frame);
         let canvas = Canvas {
-            fonts: scene.fonts,
+            fonts,
             looks: &parsed.looks,
             border_scale,
             frame: scene.frame,

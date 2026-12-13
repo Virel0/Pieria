@@ -88,6 +88,15 @@ rm -r "$lists"
 cra=$(ffprobe -v error -show_entries packet=pos,flags -of csv=p=0 hevc-open-gop-176x144.h265 |
   awk -F, '$2 ~ /K/ { n++ } n == 2 { print $1; exit }')
 tail -c +$((cra + 1)) hevc-open-gop-176x144.h265 > hevc-cut-176x144.h265
+# A long open GOP in Main 10 (a CRA picture every 80 frames, its parameter sets repeated) without
+# its first picture, as a stream cut mid-GOP is: 79 pictures before the first IRAP picture, then
+# the CRA picture's RASL pictures, are skipped. Dolby Vision profile 5's tests give it RPUs.
+hevc hevc-long-gop-176x144 -frames:v 96 -pix_fmt yuv420p10le -c:v libx265 -crf 45 -x265-params \
+  "$x265:keyint=80:min-keyint=80:scenecut=0:open-gop=1:bframes=3:repeat-headers=1"
+second=$(ffprobe -v error -show_entries packet=pos -of csv=p=0 hevc-long-gop-176x144.h265 |
+  sed -n 2p)
+tail -c +$((second + 1)) hevc-long-gop-176x144.h265 > hevc-late-cra-176x144.h265
+rm hevc-long-gop-176x144.h265
 
 for name in hevc-open-gop-176x144 hevc-slices-176x144 hevc-scaling-176x144 \
   hevc-pyramid-176x144 hevc-cut-176x144; do

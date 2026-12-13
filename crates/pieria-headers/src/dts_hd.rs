@@ -85,6 +85,29 @@ pub struct DtsHdAsset {
     /// specification says (`docs/observations/dts-x.md`). `None` for other assets, and where the
     /// descriptor holds something not observed.
     pub dts_x: Option<bool>,
+    /// The asset's bytes in the substream (`nuAssetFsize`); its data follow the header, after
+    /// the assets before it.
+    pub size: usize,
+    /// Whether each channel feeds one speaker (`bOne2OneMapChannels2Speakers`), if the static
+    /// fields say.
+    pub one_to_one: Option<bool>,
+    /// Where the asset's lossless (XLL) data are, if it has any.
+    pub xll: Option<XllPlace>,
+}
+
+/// Where an asset's lossless (XLL) data sit among its data, and how they're scheduled (table
+/// 7-7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct XllPlace {
+    /// Bytes from the start of the asset's data, past the components before it.
+    pub offset: usize,
+    /// Its bytes (`nuExSSXLLFsize`).
+    pub size: usize,
+    /// Where the asset says an XLL frame starts in this substream: the bytes from the start of
+    /// the XLL data to its sync word (`nuExSSXLLSyncOffset`) and the frames to wait before
+    /// decoding it after synchronizing (`nuInitLLDecDlyFrames`). `None` where the asset has no
+    /// sync word here (`bExSSXLLSyncPresent` clear).
+    pub sync: Option<(usize, u32)>,
 }
 
 /// What the substream header says that its asset descriptors depend on.
@@ -145,10 +168,15 @@ pub fn parse_substream(data: &[u8]) -> Result<DtsHdSubstream, Error> {
             }
         }
     }
-    r.skip_bits(u64::from(asset_count) * u64::from(size_bits))?; // nuAssetFsize
-    let mut assets = Vec::new();
+    let mut sizes = Vec::new();
     for _ in 0..asset_count {
-        assets.push(asset(&mut r, &ctx)?);
+        sizes.push(small(&mut r, size_bits)? + 1); // nuAssetFsize
+    }
+    let mut assets = Vec::new();
+    for size in sizes {
+        let mut a = asset(&mut r, &ctx)?;
+        a.size = usize::try_from(size).unwrap_or(usize::MAX);
+        assets.push(a);
     }
     Ok(DtsHdSubstream {
         index,
@@ -185,7 +213,7 @@ fn asset(r: &mut BitReader<'_>, ctx: &Context) -> Result<DtsHdAsset, Error> {
     };
     let mixing = dynamic_metadata(r, ctx, &s)?;
     let coding_mode = byte(r, 2)?;
-    let components = navigation(r, coding_mode, ctx.size_bits)?;
+    let (components, xll) = navigation(r, coding_mode, ctx.size_bits)?;
     let end = start.saturating_add(size * 8);
     let dts_x = if decoder_settings(r, end, ctx, &s, mixing, components)? {
         dts_x(r, end, components)?
@@ -206,11 +234,20 @@ fn asset(r: &mut BitReader<'_>, ctx: &Context) -> Result<DtsHdAsset, Error> {
         coding_mode,
         components,
         dts_x,
+        size: 0,
+        one_to_one: ctx.static_fields.then_some(s.one_to_one),
+        xll,
     })
 }
 
-/// Reads the coding components and their navigation fields (table 7-7, by `nuCodingMode`).
-fn navigation(r: &mut BitReader<'_>, coding_mode: u8, size_bits: u32) -> Result<u16, Error> {
+/// Reads the coding components and their navigation fields (table 7-7, by `nuCodingMode`),
+/// and where the lossless data are among the asset's data: after the components before it, in
+/// the order the table gives their sizes.
+fn navigation(
+    r: &mut BitReader<'_>,
+    coding_mode: u8,
+    size_bits: u32,
+) -> Result<(u16, Option<XllPlace>), Error> {
     let components = match coding_mode {
         0 => u16::try_from(r.read_bits(12)?).unwrap_or(0),
         1 => components::XLL,
@@ -218,30 +255,40 @@ fn navigation(r: &mut BitReader<'_>, coding_mode: u8, size_bits: u32) -> Result<
         _ => 0,
     };
     let has = |c: u16| components & c != 0;
+    let mut before: u64 = 0;
     if coding_mode == 0 && has(components::EXSS_CORE) {
-        r.skip_bits(14)?; // nuExSSCoreFsize
+        before += r.read_bits(14)? + 1; // nuExSSCoreFsize
         skip_if(r, 2)?; // nuExSSCoreSyncDistInFrames
     }
-    if coding_mode == 0 && has(components::XBR) {
-        r.skip_bits(14)?;
-    }
-    if coding_mode == 0 && has(components::XXCH) {
-        r.skip_bits(14)?;
-    }
-    if coding_mode == 0 && has(components::X96) {
-        r.skip_bits(12)?;
+    for (component, bits) in [
+        (components::XBR, 14),
+        (components::XXCH, 14),
+        (components::X96, 12),
+    ] {
+        if coding_mode == 0 && has(component) {
+            before += r.read_bits(bits)? + 1;
+        }
     }
     if has(components::LBR) {
-        r.skip_bits(14)?; // nuExSSLBRFsize
+        before += r.read_bits(14)? + 1; // nuExSSLBRFsize
         skip_if(r, 2)?;
     }
+    let mut xll = None;
     if has(components::XLL) {
-        r.skip_bits(u64::from(size_bits))?; // nuExSSXLLFsize
+        let size = r.read_bits(size_bits)? + 1; // nuExSSXLLFsize
+        let mut sync = None;
         if r.read_bit()? {
             r.skip_bits(4)?; // nuPeakBRCntrlBuffSzkB
             let delay_bits = small(r, 5)? + 1;
-            r.skip_bits(u64::from(delay_bits) + u64::from(size_bits))?;
+            let delay = small(r, delay_bits)?;
+            let offset = r.read_bits(size_bits)?;
+            sync = Some((usize::try_from(offset).unwrap_or(usize::MAX), delay));
         }
+        xll = Some(XllPlace {
+            offset: usize::try_from(before).unwrap_or(usize::MAX),
+            size: usize::try_from(size).unwrap_or(usize::MAX),
+            sync,
+        });
     }
     if coding_mode == 0 {
         r.skip_bits(16 * u64::from((components >> 10).count_ones()))?; // RESERVED_1, RESERVED_2
@@ -250,7 +297,7 @@ fn navigation(r: &mut BitReader<'_>, coding_mode: u8, size_bits: u32) -> Result<
         r.skip_bits(14 + 8)?; // nuExSSAuxFsize, nuAuxCodecID
         skip_if(r, 3)?;
     }
-    Ok(components)
+    Ok((components, xll))
 }
 
 /// Steps over the fields after the navigation data (table 7-7): the DTS-HD stream ID,

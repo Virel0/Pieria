@@ -330,9 +330,17 @@ dependencies = [
  "pieria-opus",
  "pieria-pcm",
  "pieria-probe",
+ "pieria-truehd",
  "pieria-ts",
  "pieria-vorbis",
  "pieria-wavpack",
+]
+
+[[package]]
+name = "pieria-av1enc"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
 ]
 
 [[package]]
@@ -360,6 +368,14 @@ dependencies = [
 [[package]]
 name = "pieria-core"
 version = "0.0.0"
+
+[[package]]
+name = "pieria-dolby-vision"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
+ "pieria-headers",
+]
 
 [[package]]
 name = "pieria-downmix"
@@ -404,17 +420,21 @@ dependencies = [
  "pieria-alac",
  "pieria-ass",
  "pieria-audio",
+ "pieria-av1enc",
  "pieria-avi",
  "pieria-bits",
  "pieria-compress",
  "pieria-core",
+ "pieria-dolby-vision",
  "pieria-downmix",
  "pieria-dts",
  "pieria-flac",
  "pieria-fmp4",
  "pieria-gpu",
+ "pieria-h264",
  "pieria-headers",
  "pieria-inflate",
+ "pieria-jpeg",
  "pieria-loudness",
  "pieria-mkv",
  "pieria-mp3",
@@ -430,6 +450,7 @@ dependencies = [
  "pieria-resample",
  "pieria-silence",
  "pieria-subs",
+ "pieria-truehd",
  "pieria-ts",
  "pieria-vaapi",
  "pieria-vorbis",
@@ -447,6 +468,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pieria-h264"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
+ "pieria-headers",
+]
+
+[[package]]
 name = "pieria-headers"
 version = "0.0.0"
 dependencies = [
@@ -456,6 +485,13 @@ dependencies = [
 
 [[package]]
 name = "pieria-inflate"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
+]
+
+[[package]]
+name = "pieria-jpeg"
 version = "0.0.0"
 dependencies = [
  "pieria-core",
@@ -595,6 +631,15 @@ dependencies = [
  "pieria-bits",
  "pieria-core",
  "pieria-inflate",
+]
+
+[[package]]
+name = "pieria-truehd"
+version = "0.0.0"
+dependencies = [
+ "pieria-bits",
+ "pieria-core",
+ "pieria-headers",
 ]
 
 [[package]]

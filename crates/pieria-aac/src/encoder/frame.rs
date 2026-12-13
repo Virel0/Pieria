@@ -5,7 +5,7 @@
 //! is given are planned in order (`output.rs`).
 
 use super::analysis::{Analysed, joint};
-use super::channel::{self, Coded, info_bits, max_sfb};
+use super::channel::{self, Coded, info_bits, max_sfb_with};
 use super::mdct::SHORT;
 use super::quantize::{HIGHEST, LOWEST, QUARTERS, Quantized, Quantizer};
 use super::sections::Work;
@@ -82,6 +82,8 @@ pub(crate) struct Budget {
 #[derive(Debug, Clone, Default)]
 struct Try {
     quantized: Vec<Quantized>,
+    /// Each channel's noise energies, by band, where a band is sent as noise.
+    noise: Vec<Vec<Option<i32>>>,
     coded: Vec<Coded>,
     /// Each pair's M/S mask field, by element.
     masks: Vec<u8>,
@@ -100,6 +102,7 @@ impl Try {
                 };
                 channels
             ],
+            noise: vec![Vec::new(); channels],
             coded: Vec::with_capacity(channels),
             masks: vec![0; prepared.parts.len()],
             bits: 0,
@@ -110,25 +113,32 @@ impl Try {
     fn at(&mut self, prepared: &Prepared, offset: i32, work: &mut Work) {
         self.coded.clear();
         self.bits = END_BITS;
-        let mut slots = self.quantized.iter_mut();
+        let mut slots = self.quantized.iter_mut().zip(self.noise.iter_mut());
         for (part, mask) in prepared.parts.iter().zip(self.masks.iter_mut()) {
-            let mut quantized: Vec<&mut Quantized> = Vec::with_capacity(2);
+            let mut quantized: Vec<(&mut Quantized, &mut Vec<Option<i32>>)> = Vec::with_capacity(2);
             for q in &part.channels {
-                let Some(slot) = slots.next() else { return };
-                q.at(offset, slot);
-                quantized.push(slot);
+                let Some((slot, noise)) = slots.next() else {
+                    return;
+                };
+                // A pair's second channel follows the first's noise bands where they are coded
+                // as mid and side.
+                let lead = quantized
+                    .first()
+                    .map(|(_, n)| (n.as_slice(), part.mid_side.as_slice()));
+                q.at_with(offset, slot, noise, lead);
+                quantized.push((slot, noise));
             }
             let top = part
                 .channels
                 .iter()
                 .zip(&quantized)
-                .map(|(c, q)| max_sfb(&c.analysed.bands, q))
+                .map(|(c, (q, n))| max_sfb_with(&c.analysed.bands, q, n))
                 .max()
                 .unwrap_or(0);
             self.bits += 3 + 4;
-            for (c, q) in part.channels.iter().zip(&quantized) {
+            for (c, (q, n)) in part.channels.iter().zip(&quantized) {
                 let a = &c.analysed;
-                let mut coded = channel::code(a.info, &a.bands, q, top, work);
+                let mut coded = channel::code_with(a.info, &a.bands, q, n, top, work);
                 coded.tns = a.tns.below(top);
                 coded.bits += coded.tns.bits(a.info.sequence == SHORT);
                 self.bits += coded.bits;

@@ -10,6 +10,7 @@ use pieria_core::{Error, Limits, Source, Threads};
 use pieria_pcm::Audio;
 use pieria_probe::Codec;
 
+use crate::window::Seek;
 use crate::{Decoded, choose, decode};
 
 /// How many blocks, and how many bytes of samples, the decoding thread hands over at a time: a
@@ -51,12 +52,21 @@ pub fn each_block_with_codec<S: Source + Sync + ?Sized>(
     mut each: impl FnMut(&Audio<'_>, &[u32]) -> Result<ControlFlow<()>, Error>,
 ) -> Result<Decoded, Error> {
     if threads.get() == 1 {
-        return decode(source, stream, limits, Threads::ONE, &mut found, &mut each);
+        return decode(
+            source,
+            stream,
+            limits,
+            Threads::ONE,
+            &Seek::default(),
+            &mut found,
+            &mut each,
+        );
     }
     let (chosen, codec) = choose(source, stream, limits)?;
     found(&codec);
     if chosen.reads_on_own_thread(&codec) {
-        let samples = chosen.decode(source, &codec, limits, threads, &mut each)?;
+        let samples =
+            chosen.decode(source, &codec, limits, threads, &Seek::default(), &mut each)?;
         return Ok(Decoded { codec, samples });
     }
     let spare = Spare::default();
@@ -78,7 +88,7 @@ pub fn each_block_with_codec<S: Source + Sync + ?Sized>(
                 })
             };
             chosen
-                .decode(source, &codec, limits, threads, &mut send)
+                .decode(source, &codec, limits, threads, &Seek::default(), &mut send)
                 .map(|_| ())
         },
         |blocks| -> Result<(), Error> {
@@ -98,7 +108,8 @@ pub fn each_block_with_codec<S: Source + Sync + ?Sized>(
         Ok(result) => result?,
         // The thread couldn't start, so nothing was decoded yet.
         Err(_) => {
-            let samples = chosen.decode(source, &codec, limits, Threads::ONE, &mut each)?;
+            let seek = Seek::default();
+            let samples = chosen.decode(source, &codec, limits, Threads::ONE, &seek, &mut each)?;
             return Ok(Decoded { codec, samples });
         }
     }

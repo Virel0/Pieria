@@ -153,11 +153,41 @@ pub(crate) fn trak(
     skip: u64,
     tables: impl FnOnce(&mut Writer) -> Result<(), Error>,
 ) -> Result<(), Error> {
-    let shown = duration.saturating_sub(skip);
+    let edit = EditPlan {
+        empty: 0,
+        media_time: skip,
+        shown: duration.saturating_sub(skip),
+    };
+    trak_in(w, track, duration, edit, track.timescale, tables)
+}
+
+/// What a track's edit list says: `empty` ticks of the movie with nothing shown first, then
+/// `shown` ticks of the media from its time `media_time`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct EditPlan {
+    pub(crate) empty: u64,
+    pub(crate) media_time: u64,
+    pub(crate) shown: u64,
+}
+
+/// [`trak`] in a movie whose time scale is `movie_timescale`, its media `duration` ticks long,
+/// edited as `edit` says: the track header's and the edits' durations in the movie's ticks, the
+/// shown edit's start in the media's.
+pub(crate) fn trak_in(
+    w: &mut Writer,
+    track: &TrackSetup,
+    duration: u64,
+    edit: EditPlan,
+    movie_timescale: u32,
+    tables: impl FnOnce(&mut Writer) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let in_movie =
+        u128::from(edit.shown) * u128::from(movie_timescale) / u128::from(track.timescale.max(1));
+    let shown_in_movie = u64::try_from(in_movie).unwrap_or(u64::MAX);
     w.boxed(b"trak", |w| {
-        track_header(w, track, shown)?;
+        track_header(w, track, edit.empty.saturating_add(shown_in_movie))?;
         if duration > 0 {
-            edit_list(w, shown, skip)?;
+            edit_list(w, edit.empty, shown_in_movie, edit.media_time)?;
         }
         w.boxed(b"mdia", |w| {
             let version = u8::from(duration > u64::from(u32::MAX));
@@ -173,20 +203,28 @@ pub(crate) fn trak(
     })
 }
 
-/// An edit list of one edit: `duration` ticks of the media from its time `from`, at rate 1.0.
-fn edit_list(w: &mut Writer, duration: u64, from: u64) -> Result<(), Error> {
+/// An edit list: where `empty` isn't 0, an empty edit of that many movie ticks (media time
+/// -1); then `duration` ticks of the media from its time `from`, at rate 1.0.
+fn edit_list(w: &mut Writer, empty: u64, duration: u64, from: u64) -> Result<(), Error> {
     w.boxed(b"edts", |w| {
-        let version = u8::from(duration.max(from) > u64::from(u32::MAX));
+        let version = u8::from(empty.max(duration).max(from) > u64::from(u32::MAX >> 1));
+        let entries: Vec<(u64, i64)> = (empty > 0)
+            .then_some((empty, -1))
+            .into_iter()
+            .chain([(duration, i64::try_from(from).unwrap_or(i64::MAX))])
+            .collect();
         w.full(b"elst", version, 0, |w| {
-            w.u32(1);
-            if version == 1 {
-                w.u64(duration);
-                w.u64(from);
-            } else {
-                w.u32(duration as u32);
-                w.u32(from as u32);
+            w.u32(entries.len() as u32);
+            for (duration, time) in entries {
+                if version == 1 {
+                    w.u64(duration);
+                    w.u64(time as u64);
+                } else {
+                    w.u32(duration as u32);
+                    w.u32(time as i32 as u32);
+                }
+                w.u32(0x0001_0000);
             }
-            w.u32(0x0001_0000);
             Ok(())
         })
     })

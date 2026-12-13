@@ -20,7 +20,7 @@ mod usability;
 
 pub use dpb::{
     Dpb, ListEntry, MOST_SLOTS, Marking, Output, Picture, RefLists, Reference, Structure,
-    dpb_frames, slot_count,
+    dpb_frames, level_frames, slot_count,
 };
 pub use poc::{PicOrderCnt, PicOrderCntState};
 pub use pps::{Pps, SliceGroupMap, SliceGroups, parse_picture, picture_ids};

@@ -1,7 +1,5 @@
 //! A decoder of any codec through any interface: Vulkan Video, VA-API or NVDEC.
 
-use std::cell::RefCell;
-use std::rc::Rc;
 use std::time::Duration;
 
 use pieria_core::Limits;
@@ -14,7 +12,7 @@ use pieria_gpu::picture::burn::Overlays;
 
 use pieria_subs::styles::YcbcrMatrix;
 
-use super::burn::{Burner, Script, Stamps, Timing, coding};
+use super::burn::{Burner, Script, Times, Timing, coding};
 use super::run::{Backend, Stopped};
 use super::{Sink, failure, nvdec, process, vaapi};
 use crate::Failure;
@@ -87,6 +85,16 @@ impl<'a> Decoder<'a> {
     pub(crate) fn device_name(&self) -> Option<&str> {
         either!(self, d => d.device_name())
     }
+    /// Vulkan's number for the device decoding, once its session is open; none through VA-API
+    /// or NVDEC, which number their own.
+    pub(crate) fn device_index(&self) -> Option<usize> {
+        match self {
+            Self::H264(d) => d.device_index(),
+            Self::H265(d) => d.device_index(),
+            Self::Av1(d) => d.device_index(),
+            Self::VaH264(_) | Self::VaH265(_) | Self::Nvdec(_) => None,
+        }
+    }
     /// Has Vulkan Video's decoders process each picture as `p` says; the others refuse.
     fn set_process(&mut self, p: Process) -> Result<(), DecodeError> {
         match self {
@@ -114,6 +122,48 @@ impl<'a> Decoder<'a> {
         Ok(())
     }
 
+    /// Has Vulkan Video's H.265 decoder turn each picture from Dolby Vision profile 5 into
+    /// HDR10 with the RPU `reshaping` gives; the others refuse.
+    #[cfg(feature = "dolby-vision-5")]
+    pub(crate) fn set_reshaping(
+        &mut self,
+        reshaping: Box<dyn pieria_gpu::picture::dovi::Reshaping + 'a>,
+    ) -> Result<(), DecodeError> {
+        match self {
+            Self::H265(d) => {
+                d.set_reshaping(Some(reshaping));
+                Ok(())
+            }
+            _ => Err(DecodeError::Unsupported(
+                "Dolby Vision profile 5 needs H.265 through Vulkan Video".to_owned(),
+            )),
+        }
+    }
+
+    /// Tells the decoder the number of the frame whose units come next, which the pictures they
+    /// bring report: Vulkan Video's and VA-API's decoders. NVDEC's, which neither burns in nor
+    /// times pictures for `pieria transcode`, needn't know it.
+    fn set_tag(&mut self, tag: Option<u64>) {
+        match self {
+            Self::H264(d) => d.set_tag(tag),
+            Self::H265(d) => d.set_tag(tag),
+            Self::Av1(d) => d.set_tag(tag),
+            Self::VaH264(d) => d.set_tag(tag),
+            Self::VaH265(d) => d.set_tag(tag),
+            Self::Nvdec(_) => {}
+        }
+    }
+
+    /// Has VA-API's decoders read out only the pictures `wanted` asks for, as it's asked just
+    /// before each; the others read out every picture.
+    pub(crate) fn set_wanted(&mut self, wanted: impl FnMut() -> bool + 'static) {
+        match self {
+            Self::VaH264(d) => d.set_wanted(Some(Box::new(wanted))),
+            Self::VaH265(d) => d.set_wanted(Some(Box::new(wanted))),
+            Self::H264(_) | Self::H265(_) | Self::Av1(_) | Self::Nvdec(_) => {}
+        }
+    }
+
     /// The GPU's time in the picture shader so far, where pictures are processed.
     pub(crate) fn shader_time(&self) -> Option<Duration> {
         match self {
@@ -136,8 +186,11 @@ pub(crate) struct Following<'d, 'g> {
     script: Option<&'d Script>,
     /// What their script's `YCbCr Matrix` says, for every processing given.
     ycbcr: Option<YcbcrMatrix>,
-    /// IVF's timestamps, for an AV1 stream in IVF.
-    stamps: Option<Rc<RefCell<Stamps>>>,
+    /// The input's own times: IVF's, or a Matroska or MP4 file's.
+    times: Option<Times>,
+    /// Dolby Vision profile 5's RPUs, and whether the decoder has been given them.
+    #[cfg(feature = "dolby-vision-5")]
+    rpu: Option<(super::dovi::Rpu, bool)>,
 }
 
 impl<'d, 'g> Following<'d, 'g> {
@@ -146,7 +199,7 @@ impl<'d, 'g> Following<'d, 'g> {
         wanted: &'d process::Wanted,
         codec: Codec,
         script: Option<&'d Script>,
-        stamps: Option<Rc<RefCell<Stamps>>>,
+        times: Option<Times>,
     ) -> Self {
         Self {
             decoder,
@@ -155,20 +208,37 @@ impl<'d, 'g> Following<'d, 'g> {
             stream: process::Stream::default(),
             script,
             ycbcr: script.map(|s| s.ycbcr),
-            stamps,
+            times,
+            #[cfg(feature = "dolby-vision-5")]
+            rpu: wanted
+                .dolby_vision
+                .then(|| (super::dovi::Rpu::new(), false)),
         }
     }
 }
 
+impl<'g> Following<'_, 'g> {
+    /// The decoder it feeds.
+    pub(crate) fn decoder(&self) -> &Decoder<'g> {
+        self.decoder
+    }
+}
+
 impl Following<'_, '_> {
-    /// Where the pictures' times come from: the stream's frame rate, else IVF's timestamps;
-    /// refused with exit status 4 where there's neither.
+    /// Where the pictures' times come from: a Matroska or MP4 file's timestamps, else the
+    /// stream's frame rate, else IVF's timestamps; refused with exit status 4 where there's
+    /// none.
     fn timing(&self) -> Result<Timing, Failure> {
+        if let Some(Times::Container(presented)) = &self.times {
+            return Ok(Timing::Presented(presented.clone()));
+        }
         if let Some(frame) = self.stream.frame.filter(|&(n, d)| n > 0 && d > 0) {
             return Ok(Timing::Rate(frame));
         }
-        match &self.stamps {
-            Some(stamps) if stamps.borrow().tick.0 > 0 && stamps.borrow().tick.1 > 0 => {
+        match &self.times {
+            Some(Times::Ivf(stamps))
+                if stamps.borrow().tick.0 > 0 && stamps.borrow().tick.1 > 0 =>
+            {
                 Ok(Timing::Stamps(stamps.clone()))
             }
             _ => Err(Failure::new(
@@ -181,6 +251,23 @@ impl Following<'_, '_> {
 
 impl Backend for Following<'_, '_> {
     fn push(&mut self, unit: &[u8], sink: &mut Sink<'_>) -> Result<(), Stopped> {
+        #[cfg(feature = "dolby-vision-5")]
+        if let Some(seen) = self.see_rpu(unit)? {
+            if !seen {
+                return Ok(());
+            }
+            return self.push_unit(unit, sink);
+        }
+        self.push_unit(unit, sink)
+    }
+    fn finish(&mut self, sink: &mut Sink<'_>) -> Result<(), Stopped> {
+        self.decoder.finish(sink)
+    }
+}
+
+impl Following<'_, '_> {
+    /// Takes in `unit` as [`Backend::push`] does, once Dolby Vision's RPUs have had their look.
+    fn push_unit(&mut self, unit: &[u8], sink: &mut Sink<'_>) -> Result<(), Stopped> {
         if self.wanted.any() {
             self.stream.see(self.codec, unit, &Limits::default());
             if let Some(mut p) = self.stream.process(self.wanted)? {
@@ -196,9 +283,46 @@ impl Backend for Following<'_, '_> {
                 }
             }
         }
+        #[cfg(feature = "dolby-vision-5")]
+        let tagged = self.rpu.is_some();
+        #[cfg(not(feature = "dolby-vision-5"))]
+        let tagged = false;
+        if let (false, Some(Times::Container(presented))) = (tagged, &self.times) {
+            self.decoder.set_tag(presented.borrow().current());
+        }
         self.decoder.push(unit, sink)
     }
-    fn finish(&mut self, sink: &mut Sink<'_>) -> Result<(), Stopped> {
-        self.decoder.finish(sink)
+
+    /// With `--dolby-vision 5`: reads `unit` if it is an RPU, tags the decoder's units with
+    /// their access unit, takes the first RPU's mastering display as the stream's light where
+    /// it gives none, and gives the decoder its RPUs from the first unit on, so it hears of the
+    /// pictures skipped before the first sequence (no picture comes out before processing is
+    /// set, in the push that brings the sequence). Whether the decoder should see `unit`; `None`
+    /// without `--dolby-vision 5`.
+    #[cfg(feature = "dolby-vision-5")]
+    fn see_rpu(&mut self, unit: &[u8]) -> Result<Option<bool>, Stopped> {
+        let file_tag = match &self.times {
+            Some(Times::Container(presented)) => presented.borrow().current(),
+            _ => None,
+        };
+        let Some((rpu, given)) = self.rpu.as_mut() else {
+            return Ok(None);
+        };
+        let (tag, seen) = rpu.see(unit, file_tag)?;
+        self.decoder.set_tag(tag);
+        if let Some(m) = rpu
+            .mastering
+            .filter(|_| self.stream.light.mastering_peak.is_none())
+        {
+            self.stream.light.mastering_peak = Some(m.peak);
+            self.stream.light.mastering_black = Some(m.black);
+        }
+        if !*given {
+            self.decoder
+                .set_reshaping(rpu.reshaping())
+                .map_err(failure)?;
+            *given = true;
+        }
+        Ok(Some(seen))
     }
 }

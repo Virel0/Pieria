@@ -90,3 +90,60 @@ fn says_what_it_cant_decode() {
     std::fs::remove_file(&out).unwrap();
     assert_eq!(f.code, 5);
 }
+
+/// A test file of `pieria-h264` or `pieria-headers`.
+fn h264_file(path: &str) -> OsString {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join(path)
+        .into()
+}
+
+#[test]
+fn decodes_h264_to_raw_planes() {
+    let input = h264_file("pieria-h264/tests/files/cabac-weights.h264");
+    assert!(h264::is_h264(&input));
+    let out = std::env::temp_dir().join(format!("pieria-decode-h264-{}.yuv", std::process::id()));
+    let summary = h264::decode(&input, &out.clone().into(), None).unwrap();
+    let written = std::fs::read(&out).unwrap();
+    std::fs::remove_file(&out).unwrap();
+    assert_eq!(
+        (summary.frames, summary.width, summary.height),
+        (10, 128, 96)
+    );
+    assert_eq!(written.len(), 10 * 128 * 96 * 3 / 2);
+    assert_eq!(summary.damaged_slices, 0);
+}
+
+#[test]
+fn refuses_h264_it_does_not_decode_with_status_4() {
+    let out = std::env::temp_dir().join(format!("pieria-decode-422-{}.yuv", std::process::id()));
+    let input = h264_file("pieria-headers/tests/files/h264-422.h264");
+    let failure = h264::decode(&input, &out.clone().into(), None).unwrap_err();
+    let _ = std::fs::remove_file(&out);
+    assert_eq!(failure.code, 4);
+    assert!(!h264::is_h264(&mpeg2_file("interlaced.m2v").into()));
+}
+
+#[test]
+fn decodes_h264_alike_on_any_threads_and_lists_each_size() {
+    let out = std::env::temp_dir().join(format!("pieria-decode-joined-{}.yuv", std::process::id()));
+    let input = h264_file("pieria-h264/tests/files/joined-a-b-a.h264");
+    let one = h264::decode(&input, &out.clone().into(), Some(Threads::new(1))).unwrap();
+    let written = std::fs::read(&out).unwrap();
+    assert_eq!(one.threads, 1);
+    let summary = h264::decode(&input, &out.clone().into(), Some(Threads::new(3))).unwrap();
+    assert_eq!(summary.threads, 3);
+    assert_eq!(std::fs::read(&out).unwrap(), written);
+    std::fs::remove_file(&out).unwrap();
+    let runs: Vec<(u32, u32, u64)> = summary
+        .sizes
+        .iter()
+        .map(|s| (s.width, s.height, s.frames))
+        .collect();
+    assert_eq!(runs, [(128, 96, 6), (96, 64, 6), (128, 96, 6)]);
+    assert_eq!(
+        (summary.width, summary.height, summary.frames),
+        (128, 96, 18)
+    );
+}

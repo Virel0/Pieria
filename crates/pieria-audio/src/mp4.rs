@@ -10,20 +10,24 @@ use pieria_mp4::{EntryKind, Gapless, Movie, Track};
 use pieria_probe::Codec;
 
 use crate::frames::{Frames, Tally};
-use crate::sink::{Each, Sink, Trim};
+use crate::sink::{Each, Placed, Sink, Trim};
+use crate::window::Seek;
 use crate::{speakers, unsupported};
 
 /// How many bytes of PCM samples to read at once.
 const PCM_READ: usize = 128 * 1024;
 
 /// Decodes track `id` of the MP4 or QuickTime file in `source`, whose codec is `codec`, and
-/// says how many samples per channel it handed out. ALAC decodes on `threads` threads.
+/// says how many samples per channel it handed out. ALAC decodes on `threads` threads. Where
+/// `seek` gives a time, a track whose sample tables hold its samples is read from the last
+/// sample decoded at or before it.
 pub(crate) fn decode<S: Source + Sync + ?Sized>(
     file: &S,
     id: u64,
     codec: &Codec,
     limits: &Limits,
     threads: Threads,
+    seek: &Seek<'_>,
     each: &mut Each<'_>,
 ) -> Result<u64, Error> {
     let source = file;
@@ -57,6 +61,7 @@ pub(crate) fn decode<S: Source + Sync + ?Sized>(
             // PCM's samples are its frames: what the edit keeps is exact.
             let keep = edit.end.map(|end| samples(end.saturating_sub(edit.start)));
             let mut sink = Sink::new(each, Trim { skip, keep });
+            seek.tell(&mut sink);
             pcm(
                 &source,
                 track,
@@ -69,7 +74,17 @@ pub(crate) fn decode<S: Source + Sync + ?Sized>(
             sink.samples
         }
         None => {
+            let (start, empty_ns) = seek_start(seek, &movie, track, edit.start)?;
+            let skip = if start.is_some() { 0 } else { skip };
             let mut sink = Sink::new(each, Trim { skip, keep: None });
+            seek.tell(&mut sink);
+            let per_tick = f64::from(rate) / f64::from(track.timescale.max(1));
+            let late = empty_ns as f64 * f64::from(rate) / 1e9;
+            let placed = |decode_time: u64| Placed {
+                at: (decode_time as f64 - edit.start as f64) * per_tick + late,
+                within: 0.0,
+                frames_from: None,
+            };
             // HE-AAC decodes at twice the rate the sample entry gives in Apple's files.
             if *codec == Codec::Aac {
                 sink.counted_at(rate);
@@ -97,10 +112,13 @@ pub(crate) fn decode<S: Source + Sync + ?Sized>(
                 crate::alac::decode(config, limits, threads, &mut sink, &mut tally, read)?;
                 return finish(sink.samples, tally, gapless, track, movie.fragmented);
             }
-            pieria_mp4::each_sample(&source, &movie, &[track.id], None, limits, |s| {
+            pieria_mp4::each_sample(&source, &movie, &[track.id], start, limits, |s| {
                 let from = s.sample.decode_time;
                 if edit.end.is_some_and(|end| from >= end) {
                     return Ok(ControlFlow::Break(()));
+                }
+                if seek.from_ns.is_some() {
+                    sink.place(placed(from));
                 }
                 // The part of the sample past the edit's end, by the tables' times, is dropped
                 // from what it decodes to. AC-3's frames last 1,536 samples and AAC's 1,024, which
@@ -203,6 +221,7 @@ fn frames(
         }
         Codec::Ac3 | Codec::Eac3 => Frames::ac3(),
         Codec::Dts => Frames::dts(),
+        Codec::TrueHd => Frames::truehd(),
         Codec::Mp3 | Codec::Mp2 | Codec::Mp1 => Frames::mp3(),
         Codec::Alac => {
             let atom = entry
@@ -230,6 +249,56 @@ fn frames(
         _ => return Err(unsupported("a codec Pieria doesn't decode")),
     };
     Ok((frames, rate, None))
+}
+
+/// Where a seek starts reading `track` of `movie`, if it does, and how late the track's leading
+/// empty edits start it on the movie's timeline, in nanoseconds.
+fn seek_start(
+    seek: &Seek<'_>,
+    movie: &Movie,
+    track: &Track,
+    edit_start: u64,
+) -> Result<(Option<u64>, u64), Error> {
+    let empty_ns = leading_empty_ns(movie, track);
+    let start = match seek.read_from_ns() {
+        Some(ns) if !movie.fragmented => {
+            sample_before(track, ns.saturating_sub(empty_ns), edit_start)?
+        }
+        _ => None,
+    };
+    Ok((start, empty_ns))
+}
+
+/// How long `track`'s leading empty edits last, in nanoseconds of the movie's time.
+fn leading_empty_ns(movie: &Movie, track: &Track) -> u64 {
+    let ticks: u64 = track
+        .edits
+        .iter()
+        .take_while(|e| e.media_time.is_none())
+        .map(|e| e.duration)
+        .fold(0, u64::saturating_add);
+    let ns = u128::from(ticks) * 1_000_000_000 / u128::from(movie.timescale.max(1));
+    u64::try_from(ns).unwrap_or(u64::MAX)
+}
+
+/// Where the last sample of `track` decoded at or before `ns` nanoseconds of its media after
+/// `edit_start` (in its ticks) starts in the file; `None` where that is its first.
+fn sample_before(track: &Track, ns: u64, edit_start: u64) -> Result<Option<u64>, Error> {
+    let ticks = u128::from(ns) * u128::from(track.timescale) / 1_000_000_000;
+    let ticks = u64::try_from(ticks)
+        .unwrap_or(u64::MAX)
+        .saturating_add(edit_start);
+    let mut found = None;
+    for sample in pieria_mp4::samples(&track.sample_tables)? {
+        let sample = sample?;
+        if sample.decode_time > ticks {
+            break;
+        }
+        if sample.number > 1 {
+            found = Some(sample.offset);
+        }
+    }
+    Ok(found)
 }
 
 /// The pre-skip of an Opus track's `dOps` atom; `None` for other codecs.

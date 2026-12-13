@@ -120,7 +120,7 @@ impl Av1Decoder {
         for step in std::mem::take(&mut self.steps) {
             match step {
                 Step::Decode(job) => self.decode(&job)?,
-                Step::Output { slot, order } => {
+                Step::Output { slot, order, .. } => {
                     let Some(s) = self.session.as_mut() else {
                         continue;
                     };
@@ -129,6 +129,7 @@ impl Av1Decoder {
                         size: s.layout.size(),
                         data: &self.picture,
                         order,
+                        tag: None,
                     };
                     sink(&frame).map_err(|e| DecodeError::Write(e.kind()))?;
                 }

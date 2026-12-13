@@ -257,7 +257,6 @@ pub(crate) fn ilog(v: u32) -> u32 {
     32 - v.leading_zeros()
 }
 
-#[cfg(test)]
 pub(crate) mod encoder;
 #[cfg(test)]
 mod tests;

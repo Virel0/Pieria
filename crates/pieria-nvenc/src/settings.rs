@@ -5,8 +5,9 @@ use std::ptr;
 
 use pieria_core::Limits;
 
-use crate::Error;
+use crate::ffi::codec::{self as union, field};
 use crate::ffi::{self, Config, InitializeParams};
+use crate::{Codec, Error};
 
 /// What the caller asks of the encoder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,19 +88,26 @@ impl Tuning {
 /// Pictures past the lookahead the encoder keeps in flight, as the Vulkan encoder does.
 pub const IN_FLIGHT: usize = 4;
 
-/// The largest picture side NVENC encodes in H.264.
-const MAX_SIDE: u32 = 4096;
 /// The most bytes an H.264 macroblock takes, 4:2:0 at 8 bits (3,200 bits, H.264 clause A.3.1).
 const MAX_MACROBLOCK_BYTES: u64 = 400;
 /// Room for a picture's slice headers and SEI beyond its macroblocks.
 const PICTURE_HEADROOM: u64 = 64 * 1024;
 
 impl Settings {
-    /// Refuses settings no encoder could take.
+    /// Refuses settings no encoder could take, for H.264.
     pub fn check(&self) -> Result<(), Error> {
-        let side = 2..=MAX_SIDE;
+        self.check_for(Codec::H264)
+    }
+
+    /// Refuses settings no encoder could take in `codec`.
+    pub fn check_for(&self, codec: Codec) -> Result<(), Error> {
+        let side = 2..=codec.max_side();
         if !side.contains(&self.width) || !side.contains(&self.height) {
-            return Err(Error::Settings("each side must be from 2 to 4,096"));
+            return Err(Error::Settings(if codec == Codec::H264 {
+                "each side must be from 2 to 4,096"
+            } else {
+                "each side must be from 2 to 8,192"
+            }));
         }
         if !self.width.is_multiple_of(2) || !self.height.is_multiple_of(2) {
             return Err(Error::Settings("4:2:0 needs an even width and height"));
@@ -119,8 +127,12 @@ impl Settings {
             return Err(Error::Settings("lookahead runs from 0 to 31 pictures"));
         }
         match self.rate_control {
-            RateControl::ConstantQp(qp) if qp > 51 => {
-                Err(Error::Settings("H.264's QP runs from 0 to 51"))
+            RateControl::ConstantQp(qp) if qp > codec.max_qp() => {
+                Err(Error::Settings(if codec == Codec::H264 {
+                    "H.264's QP runs from 0 to 51"
+                } else {
+                    "H.265's QP runs from 0 to 51"
+                }))
             }
             RateControl::Cbr(rate) | RateControl::Vbr(rate)
                 if rate == 0 || rate.saturating_mul(2) > u64::from(u32::MAX) =>
@@ -226,18 +238,71 @@ pub(crate) const EMPTY_CONFIG: Config = Config {
     reserved2: [0; 64],
 };
 
-/// Changes the preset's configuration, as the driver gave it, to encode `settings`: High
-/// profile, IDR then P pictures only in fixed segments, the rate control asked for, and no
-/// parameter sets in the pictures (Pieria puts them before each IDR picture itself).
+/// Changes the preset's configuration, as the driver gave it, to encode `settings` in H.264:
+/// as [`configure_codec`].
+#[cfg(test)]
 pub(crate) fn configure(config: &mut Config, settings: &Settings) {
+    configure_codec(config, settings, Codec::H264);
+}
+
+/// Changes the preset's configuration, as the driver gave it, to encode `settings` in `codec`:
+/// its profile, IDR (or AV1 key) then P pictures only in fixed segments, the rate control asked
+/// for, and no parameter sets or sequence headers in the pictures (Pieria puts them before each
+/// IDR picture itself).
+pub(crate) fn configure_codec(config: &mut Config, settings: &Settings, codec: Codec) {
     config.version = ffi::CONFIG_VER;
-    config.profile_guid = ffi::H264_PROFILE_HIGH;
+    config.profile_guid = codec.profile_guid();
     config.gop_length = settings.gop;
     // 1 is IPP...: no B pictures.
     config.frame_interval_p = 1;
-    config.h264.idr_period = settings.gop;
-    config.h264.flags = (config.h264.flags | ffi::H264_DISABLE_SPSPPS)
-        & !(ffi::H264_REPEAT_SPSPPS | ffi::H264_OUTPUT_AUD);
+    match codec {
+        Codec::H264 => {
+            config.h264.idr_period = settings.gop;
+            config.h264.flags = (config.h264.flags | ffi::H264_DISABLE_SPSPPS)
+                & !(ffi::H264_REPEAT_SPSPPS | ffi::H264_OUTPUT_AUD);
+        }
+        Codec::Hevc | Codec::Hevc10 => configure_hevc(config, settings, codec),
+        Codec::Av1 | Codec::Av1_10 => configure_av1(config, settings, codec),
+    }
+    configure_rate(config, settings);
+}
+
+/// H.265: no VPS, SPS or PPS in the pictures and no access unit delimiters; 4:2:0 at the
+/// codec's depth.
+fn configure_hevc(config: &mut Config, settings: &Settings, codec: Codec) {
+    let depth = u32::from(codec.bit_depth() - 8);
+    let (chroma_mask, chroma) = field(1, union::HEVC_CHROMA_FORMAT_SHIFT, 2);
+    let (depth_mask, depth) = field(depth, union::HEVC_BIT_DEPTH_SHIFT, 3);
+    let flags = config.h264.word(union::FLAGS_WORD);
+    let cleared =
+        flags & !(union::HEVC_REPEAT_SPSPPS | union::HEVC_OUTPUT_AUD | chroma_mask | depth_mask);
+    let flags = cleared | union::HEVC_DISABLE_SPSPPS | chroma | depth;
+    config.h264.set_word(union::FLAGS_WORD, flags);
+    config.h264.set_word(union::IDR_PERIOD_WORD, settings.gop);
+}
+
+/// AV1: OBUs in the low overhead format, not annex B; no sequence header in the pictures; 4:2:0
+/// at the codec's depth, in and out.
+fn configure_av1(config: &mut Config, settings: &Settings, codec: Codec) {
+    let depth = u32::from(codec.bit_depth() - 8);
+    let (chroma_mask, chroma) = field(1, union::AV1_CHROMA_FORMAT_SHIFT, 2);
+    let (input_mask, input) = field(depth, union::AV1_INPUT_BIT_DEPTH_SHIFT, 3);
+    let (depth_mask, depth) = field(depth, union::AV1_BIT_DEPTH_SHIFT, 3);
+    let flags = config.h264.word(union::FLAGS_WORD);
+    let cleared = flags
+        & !(union::AV1_ANNEX_B
+            | union::AV1_REPEAT_SEQUENCE_HEADER
+            | chroma_mask
+            | input_mask
+            | depth_mask);
+    let flags = cleared | union::AV1_DISABLE_SEQUENCE_HEADER | chroma | input | depth;
+    config.h264.set_word(union::FLAGS_WORD, flags);
+    config.h264.set_word(union::IDR_PERIOD_WORD, settings.gop);
+}
+
+/// The rate control asked for, a one-second buffer for CBR and VBR, and lookahead and adaptive
+/// quantisation only when asked.
+fn configure_rate(config: &mut Config, settings: &Settings) {
     let rc = &mut config.rc_params;
     rc.version = ffi::RC_PARAMS_VER;
     match settings.rate_control {
@@ -280,12 +345,23 @@ pub(crate) fn configure(config: &mut Config, settings: &Settings) {
     rc.flags = flags;
 }
 
-/// `NV_ENC_INITIALIZE_PARAMS` for `settings`, pointing at `config`: synchronous encoding, the
-/// driver deciding picture types (Pieria forces each segment's IDR picture).
+/// `NV_ENC_INITIALIZE_PARAMS` for `settings` in H.264, pointing at `config`: as
+/// [`initialize_codec_params`].
+#[cfg(test)]
 pub(crate) fn initialize_params(settings: &Settings, config: *mut Config) -> InitializeParams {
+    initialize_codec_params(settings, Codec::H264, config)
+}
+
+/// `NV_ENC_INITIALIZE_PARAMS` for `settings` in `codec`, pointing at `config`: synchronous
+/// encoding, the driver deciding picture types (Pieria forces each segment's IDR picture).
+pub(crate) fn initialize_codec_params(
+    settings: &Settings,
+    codec: Codec,
+    config: *mut Config,
+) -> InitializeParams {
     InitializeParams {
         version: ffi::INITIALIZE_PARAMS_VER,
-        encode_guid: ffi::CODEC_H264,
+        encode_guid: codec.guid(),
         preset_guid: settings.preset_guid(),
         encode_width: settings.width,
         encode_height: settings.height,
@@ -312,4 +388,4 @@ pub(crate) fn initialize_params(settings: &Settings, config: *mut Config) -> Ini
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

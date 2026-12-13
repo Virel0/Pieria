@@ -1,0 +1,178 @@
+//! A DTS stream's frames: the core, or a DTS-HD substream's lossless audio where it has some.
+
+use pieria_core::Error;
+use pieria_pcm::Audio;
+
+use super::{Sent, cached};
+use crate::sink::Sink;
+
+/// A DTS stream's decoders, and the speakers of the channels last decoded.
+#[derive(Default)]
+pub(crate) struct DtsFrames {
+    core: pieria_dts::Decoder,
+    /// The core in the fixed-point arithmetic lossless channels over it were coded against.
+    fixed: pieria_dts::FixedDecoder,
+    /// Whether a frame of the stream had lossless audio.
+    lossless_seen: bool,
+    /// Whether a core frame was decoded for lossless audio.
+    core_seen: bool,
+    /// Where the frame about to be decoded starts, as the caller knows it, and where the next
+    /// core frame should start after the last one decoded, give or take the second value.
+    pub(super) place: Option<Place>,
+    next: Option<(Place, u64)>,
+    /// Where the substream of the last core frame decoded starts in a raw stream: stepped onto
+    /// after the frame fails, it isn't lossless audio without its core.
+    substream: Option<Place>,
+    lossless: pieria_dts::Lossless,
+    /// The core's channels as `pieria_headers::ac3::location` bits, and their speakers.
+    layout: Option<(u16, Vec<u32>)>,
+    /// The lossless asset's `bOne2OneMapChannels2Speakers`, as the last static fields said.
+    one_to_one: Option<bool>,
+    /// The lossless channels' speaker bits, and their speakers in order.
+    speakers: (u32, Vec<u32>),
+    /// Whether the last frame's lossless audio was refused after its headers' CRCs passed: a
+    /// form this decoder doesn't decode, which ends the stream rather than leave a gap.
+    pub(super) refused: bool,
+}
+
+/// Where a frame starts: a byte of a raw stream, or a container's timestamp in nanoseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Place {
+    Byte(u64),
+    Time(u64),
+}
+
+/// Whether a frame starting at `at` comes after one that was missed, by where the one after the
+/// last decoded should have started.
+fn gap(at: Option<Place>, next: Option<(Place, u64)>) -> bool {
+    match (at, next) {
+        (Some(Place::Byte(at)), Some((Place::Byte(next), _))) => at != next,
+        (Some(Place::Time(at)), Some((Place::Time(next), within))) => at > next + within,
+        _ => false,
+    }
+}
+
+/// Where the frame after one starting at `at` should start, give or take: `size` bytes on in a
+/// raw stream, where the frame's checked headers give it; half its duration either way in a
+/// container's timestamps, `samples` at `rate`.
+fn after(at: Option<Place>, size: Option<usize>, samples: u32, rate: u32) -> Option<(Place, u64)> {
+    match at? {
+        Place::Byte(at) => Some((Place::Byte(at + size? as u64), 0)),
+        Place::Time(at) => {
+            let ns = u64::from(samples) * 1_000_000_000 / u64::from(rate.max(1));
+            Some((Place::Time(at + ns), ns / 2))
+        }
+    }
+}
+
+/// Decodes a DTS frame: its DTS-HD substream's lossless audio, where it has some, as the
+/// integers ffmpeg gives, else the core alone. Lossless channels coded over the core take it as
+/// `pieria_dts::FixedDecoder` decodes it. A frame with extensions to its core other than
+/// lossless audio is refused, as ffmpeg decodes it to other audio; so is lossless audio this
+/// decoder doesn't decode (`pieria_dts::Lossless`), and lossless channels over a core the
+/// fixed-point decoder doesn't decode.
+pub(super) fn dts(
+    frames: &mut DtsFrames,
+    data: &[u8],
+    sink: &mut Sink<'_, '_>,
+) -> Result<Sent, Error> {
+    frames.refused = false;
+    let at = frames.place.take();
+    let found = pieria_dts::lossless_data(data);
+    // Once the stream has shown lossless audio, its core is decoded in fixed point in every
+    // frame that has one, lossless data damaged or not, as the core's prediction and filter
+    // banks carry on from frame to frame.
+    frames.lossless_seen |= matches!(found, Ok(Some(_)));
+    let sync = data.first_chunk::<4>().map(|s| u32::from_be_bytes(*s));
+    let has_core = sync == Some(pieria_headers::dts::CORE_SYNC);
+    // Lossless audio without the core it lies over is damage: its core frame is missing, and the
+    // core's state lost a frame, unless it's the substream of the last core frame decoded,
+    // stepped onto after that frame failed. A core frame after a gap lost one too.
+    let without_core = frames.core_seen && !has_core && matches!(found, Ok(Some(_)));
+    let own = at.is_some() && at == frames.substream;
+    if (without_core && !own) || (frames.core_seen && has_core && gap(at, frames.next)) {
+        frames.fixed.missed();
+    }
+    if without_core {
+        return Err(Error::Invalid {
+            at: 0,
+            what: "DTS-HD lossless audio without the core frame it lies over",
+        });
+    }
+    let fixed = (frames.lossless_seen && has_core).then(|| {
+        frames.core_seen = true;
+        // The frame's size only where the substream's CRCs vouch for it.
+        let size = found.as_ref().ok().and_then(Option::as_ref).map(|f| f.size);
+        let core = pieria_headers::dts::parse_core(data).ok();
+        // A frame laced into a container's block after its first has no timestamp of its own:
+        // it starts where the one before it should have ended.
+        let from = at.or(frames
+            .next
+            .map(|(next, _)| next)
+            .filter(|n| matches!(n, Place::Time(_))));
+        frames.next = core.and_then(|c| after(from, size, c.samples, c.sample_rate));
+        frames.substream = match (at, core) {
+            (Some(Place::Byte(at)), Some(c)) => Some(Place::Byte(at + c.size as u64)),
+            _ => None,
+        };
+        frames.fixed.decode(data)
+    });
+    let found = match found {
+        Err(e @ Error::Unsupported { .. }) => {
+            frames.refused = true;
+            return Err(e);
+        }
+        found => found?,
+    };
+    if let Some(found) = found {
+        frames.one_to_one = found.one_to_one.or(frames.one_to_one);
+        // A core the fixed-point decoder doesn't decode is left out, so that lossless audio
+        // needing it is refused.
+        let core = match fixed {
+            Some(Ok(f)) => Some(pieria_dts::Core {
+                mask: f.speakers,
+                len: f.len,
+                samples: f.samples,
+            }),
+            Some(Err(Error::Unsupported { .. })) | None => None,
+            Some(Err(e)) => return Err(e),
+        };
+        let decoded = match frames.one_to_one {
+            Some(one_to_one) => frames.lossless.decode(found.xll, one_to_one, core),
+            None => Err(Error::Unsupported {
+                at: 0,
+                what: "DTS-HD lossless audio before the substream's static fields",
+            }),
+        };
+        let frame = match decoded {
+            Err(e @ Error::Unsupported { .. }) => {
+                frames.refused = true;
+                return Err(e);
+            }
+            frame => frame?,
+        };
+        if frames.speakers.0 != frame.speakers || frames.speakers.1.is_empty() {
+            let bits = (0..32).map(|b| 1u32 << b);
+            frames.speakers = (
+                frame.speakers,
+                bits.filter(|b| frame.speakers & b != 0).collect(),
+            );
+        }
+        return Ok(sink
+            .send(&Audio::Int(frame.audio), &frames.speakers.1)
+            .map(|flow| (flow, found.size)));
+    }
+    let (frame, used) = frames.core.decode(data)?;
+    // ffmpeg decodes these too, to more channels, a higher rate or lossless audio, so the core
+    // alone wouldn't be the same audio.
+    if frame.substream || frame.core.extension.is_some() {
+        return Err(Error::Unsupported {
+            at: 0,
+            what: "DTS with extensions to its core",
+        });
+    }
+    let order = cached(&mut frames.layout, frame.locations);
+    Ok(sink
+        .send(&Audio::Float(frame.audio), order)
+        .map(|flow| (flow, used)))
+}

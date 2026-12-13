@@ -10,7 +10,7 @@ use pieria_remux::Chunk;
 use crate::Failure;
 
 /// The segment files and the list of finished ones.
-pub(super) struct Output<'a> {
+pub(crate) struct Output<'a> {
     dir: &'a Path,
     first: usize,
     /// Each segment's start, in seconds.
@@ -26,7 +26,7 @@ pub(super) struct Output<'a> {
 }
 
 impl<'a> Output<'a> {
-    pub(super) fn new(
+    pub(crate) fn new(
         dir: &'a Path,
         first: usize,
         starts_ns: &[i64],
@@ -44,7 +44,7 @@ impl<'a> Output<'a> {
         }
     }
 
-    pub(super) fn add(&mut self, chunk: &Chunk, bytes: &[u8]) -> Result<(), Failure> {
+    pub(crate) fn add(&mut self, chunk: &Chunk, bytes: &[u8]) -> Result<(), Failure> {
         self.append(chunk.segment, bytes)?;
         if let Some((_, _, end)) = self.current.as_mut() {
             *end = end.max(video_end(chunk, self.scale));
@@ -53,7 +53,7 @@ impl<'a> Output<'a> {
     }
 
     /// Writes `bytes` on to segment `n`'s file, finishing the segment before when it's another.
-    pub(super) fn append(&mut self, n: usize, bytes: &[u8]) -> Result<(), Failure> {
+    pub(crate) fn append(&mut self, n: usize, bytes: &[u8]) -> Result<(), Failure> {
         if self.current.as_ref().is_some_and(|(open, ..)| *open != n) {
             self.close(None)?;
         }
@@ -69,7 +69,7 @@ impl<'a> Output<'a> {
 
     /// Writes segment `n`'s last bytes and finishes it, `length` seconds long: an audio-only
     /// copy's, whose length comes from its frames rather than the start times.
-    pub(super) fn end(&mut self, n: usize, bytes: &[u8], length: f64) -> Result<(), Failure> {
+    pub(crate) fn end(&mut self, n: usize, bytes: &[u8], length: f64) -> Result<(), Failure> {
         self.append(n, bytes)?;
         self.close(Some(length))
     }
@@ -100,7 +100,7 @@ impl<'a> Output<'a> {
         self.dir.join(format!("{}.part", self.name(n)))
     }
 
-    pub(super) fn finish(mut self) -> Result<(), Failure> {
+    pub(crate) fn finish(mut self) -> Result<(), Failure> {
         self.close(None)?;
         self.write_list(true)
     }
@@ -149,12 +149,12 @@ fn video_end(chunk: &Chunk, scale: u32) -> f64 {
 }
 
 /// Ticks of a clock in nanoseconds.
-pub(super) fn rescale_ns_back(ticks: i64, timescale: u32) -> i64 {
+pub(crate) fn rescale_ns_back(ticks: i64, timescale: u32) -> i64 {
     let ns = i128::from(ticks) * 1_000_000_000 / i128::from(timescale.max(1));
     i64::try_from(ns).unwrap_or(0)
 }
 
-pub(super) fn seconds(ns: i64) -> f64 {
+pub(crate) fn seconds(ns: i64) -> f64 {
     // Lossy only past 2^53 ns, about 104 days.
     #[allow(
         clippy::cast_precision_loss,
@@ -166,13 +166,13 @@ pub(super) fn seconds(ns: i64) -> f64 {
 
 /// Writes `bytes` to `path` through a temporary file renamed into place, so a reader never sees
 /// it half written.
-pub(super) fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), Failure> {
+pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), Failure> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(OsStr::new(".part"));
     std::fs::write(&tmp, bytes).map_err(|e| write_failure(&e))?;
     std::fs::rename(&tmp, path).map_err(|e| write_failure(&e))
 }
 
-pub(super) fn write_failure(e: &std::io::Error) -> Failure {
+pub(crate) fn write_failure(e: &std::io::Error) -> Failure {
     Failure::new(1, format!("can't write the output: {}", e.kind()))
 }

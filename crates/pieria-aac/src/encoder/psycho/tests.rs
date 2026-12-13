@@ -69,3 +69,25 @@ fn a_tones_offset_is_the_same_low_and_high() {
     assert!((low - TONE_OFFSET as f32).abs() < 0.1, "{low}");
     assert!((high - TONE_OFFSET as f32).abs() < 0.1, "{high}");
 }
+
+#[test]
+fn quiet_highs_above_12_khz_are_heard() {
+    // A sine of -70 dBFS from 12 to 18 kHz alone: the threshold in quiet, held from 12 kHz at
+    // 21 dB SPL (-75 dBFS), lets it be coded. Risen to 66 dB SPL by 16 kHz, it left such bands
+    // out.
+    let m = model(3);
+    for hz in [12_500.0f64, 14_000.0, 15_500.0, 18_000.0] {
+        let mut lines = [0.0f32; 1024];
+        let line = (hz / 24_000.0 * 1024.0) as usize;
+        lines[line] = 10f32.powf(-70.0 / 20.0);
+        let (mut energy, mut allowed) = ([0.0f32; MAX_BANDS], [0.0f32; MAX_BANDS]);
+        m.long.thresholds(&lines, &mut energy, &mut allowed);
+        let b = m
+            .long
+            .ranges
+            .iter()
+            .position(|r| r.0 <= line && line < r.1)
+            .unwrap();
+        assert!(allowed[b] < energy[b], "{hz}: {} {}", allowed[b], energy[b]);
+    }
+}

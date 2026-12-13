@@ -24,6 +24,6 @@ mod meter;
 mod peak;
 mod range;
 
-pub use file::{measure_file, measure_file_threaded, roles};
+pub use file::{Each, Found, measure_file, measure_file_threaded, measure_with, roles};
 pub use gain::{REFERENCE_LUFS, ReplayGain};
 pub use meter::{Loudness, MAX_CHANNELS, Meter, Role, standard_roles};

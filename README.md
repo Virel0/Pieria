@@ -20,4 +20,17 @@ and ffmpeg for that.
 
 GPL-3.0-or-later ([`LICENSE`](LICENSE)), with an additional permission to ship through app stores
 whose terms add usage restrictions ([`LICENSE-EXCEPTION`](LICENSE-EXCEPTION)). Dependencies are
-permissively licensed only.
+permissively licensed only. The font built in for burned-in subtitles, Noto Sans, is under the
+SIL Open Font License 1.1 ([`crates/pieria-ass/fonts/OFL.txt`](crates/pieria-ass/fonts/OFL.txt));
+[`docs/decisions/dependency-licences.md`](docs/decisions/dependency-licences.md) lists what is
+built in and translated, with its licence.
+
+## Patents
+
+The licence covers copyright only: it grants no patent licence. Some formats Pieria handles,
+such as H.264, HEVC, VC-1, AAC and the DTS extensions, are covered by patents in some countries;
+others, such as AV1, VP9 and Opus, come with royalty-free patent grants. Patent law differs from
+country to country, and whether a use needs a licence depends on where and how it happens.
+Whoever builds, ships or uses Pieria is responsible for any patent licence that use needs. This
+isn't legal advice; the reasoning is in
+[`docs/decisions/patents.md`](docs/decisions/patents.md).

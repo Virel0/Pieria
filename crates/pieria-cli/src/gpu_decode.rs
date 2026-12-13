@@ -1,22 +1,30 @@
 //! `pieria gpu-decode IN -o OUT [--device N] [--api auto|vulkan|vaapi|nvdec]`: decodes an H.264
-//! or H.265 Annex B byte stream, or an AV1 stream, on a GPU through Vulkan Video, VA-API or
-//! NVIDIA's NVDEC and writes the pictures in output order, cropped as the stream says, then
-//! prints a summary as one line of JSON, which names the interface that finished (`api`).
+//! or H.265 Annex B byte stream, an AV1 stream, or the H.264, H.265 or AV1 video of a Matroska
+//! or MP4 file, on a GPU through Vulkan Video, VA-API or NVIDIA's NVDEC and writes the pictures
+//! in output order, cropped as the stream says, then prints a summary as one line of JSON, which
+//! names the interface that finished (`api`).
 //!
 //! The pictures are raw, one after another: NV12 at 8 bits (each picture's luma plane, then its
 //! Cb and Cr samples interleaved at half size), P010 at 10 bits (the same, each sample in the
 //! top ten bits of two little-endian bytes). An output named `*.y4m` gets a YUV4MPEG2 stream
 //! instead, with planar samples (`C420mpeg2`, or `C420p10` at 10 bits).
 //!
-//! The stream is AV1 when the input is named `*.obu` or `*.av1` (OBUs in the low overhead
-//! bitstream format) or `*.ivf` (IVF), or begins as one of those does ([`av1::container`]). It is
-//! H.265 when the input is named `*.h265`, `*.265`, `*.hevc` or `*.hvc`, H.264 when named
-//! `*.h264`, `*.264`, `*.avc` or `*.jsv`, and otherwise as its first NAL unit says
-//! ([`codec_of`]). AV1 frames are written as decoded, without film grain; the summary counts
-//! those that had some (`grain_left_out`). The device is the first that decodes the stream,
-//! unless `--device` names one (in the order `pieria gpu` lists them: Vulkan's devices, or with
-//! `--api vaapi` its render nodes). Exit status 4 means no GPU here decodes the stream: its
-//! profile, format or a coding tool isn't one the GPU path takes, or no device offers it.
+//! An input that is a Matroska, WebM, MP4 or QuickTime file (by its first bytes) has its video
+//! stream decoded: the one `--video-stream N` names, numbered as `pieria probe` lists streams,
+//! or its first ([`container`]). H.264 and H.265 go to the decoder as their elementary streams,
+//! the configuration record's parameter sets first, and AV1 as temporal units after its
+//! record's OBUs. Of Dolby Vision, the base layer is decoded alone; profile 5, which has none to
+//! show alone, is refused (exit status 4), unless the `dolby-vision-5` feature is built and
+//! `--dolby-vision 5` asks for it to be turned into HDR10 (`gpu_decode::dovi`). Otherwise the input
+//! is an elementary stream: AV1 when named `*.obu` or `*.av1` (OBUs in the low overhead bitstream
+//! format) or `*.ivf` (IVF), or when it begins as one of those does ([`av1::container`]); H.265
+//! when named `*.h265`, `*.265`, `*.hevc` or `*.hvc`, H.264 when named `*.h264`, `*.264`, `*.avc`
+//! or `*.jsv`, and otherwise as its first NAL unit says ([`codec_of`]). AV1 frames are written as
+//! decoded, without film grain; the summary counts those that had some (`grain_left_out`). The
+//! device is the first that decodes the stream, unless `--device` names one (in the order `pieria
+//! gpu` lists them: Vulkan's devices, or with `--api vaapi` its render nodes). Exit status 4 means
+//! no GPU here decodes the stream: its profile, format or a coding tool isn't one the GPU path
+//! takes, or no device offers it.
 //!
 //! `--api` chooses the interface ([`nvdec::chosen`], [`vaapi::chosen`]): `vulkan` alone,
 //! `vaapi` alone for H.264 and H.265, or `nvdec` alone for AV1 on the CUDA device `--device`
@@ -36,56 +44,62 @@
 //! Video's decoders process pictures so far: with any of these, `auto` means `vulkan`, so
 //! neither VA-API nor NVDEC is chosen or takes over, and `--api vaapi` or `nvdec` is refused.
 //!
-//! `--subtitles FILE` burns subtitles into each picture after that processing, on the GPU, drawn
-//! with the fonts in `--fonts DIR` ([`burn`]); it processes pictures too, so the same holds.
-//! A stream whose headers give no frame rate (and, for AV1 in IVF, no timestamps) can't have
-//! subtitles burned in, nor can PQ or HLG pictures that aren't tone-mapped (exit status 4).
+//! `--subtitles FILE` burns subtitles into each picture after that processing, on the GPU
+//! ([`burn`]). Fonts are searched in order: FILE's attached fonts, those in `--fonts DIR`, the
+//! system's fonts, then Noto Sans, built in. It processes pictures too, so the same holds.
+//! FILE is a subtitle file, or a Matroska or WebM file (the input itself, or the one an
+//! elementary stream came from), whose subtitle stream `--subtitle-stream N` picks, text or
+//! pictures, with its attached fonts. Its subtitles are timed from the video stream decoded:
+//! `--video-stream N` names the one stream both for decoding and for the subtitles' time zero,
+//! the first picture the decoder puts out. Pictures of a stream read from a file are timed by
+//! the file's timestamps. `--subtitle-offset SECONDS` (digits, up to nine after a point)
+//! draws on each picture the subtitles due that much after its time, for a stream that starts
+//! part-way into its file. The summary then counts subtitle pictures left out
+//! (`subtitle_pictures_skipped`) and pictures timed before one already drawn
+//! (`subtitle_times_held`).
+//! On PQ or HLG pictures that aren't tone-mapped, subtitles' white is placed at BT.2408's HDR
+//! reference white of 203 cd/m2. An elementary stream whose headers give no frame rate (and,
+//! for AV1 in IVF, no timestamps) can't have subtitles burned in, nor can PQ or HLG pictures
+//! that aren't tone-mapped and whose matrix isn't BT.2020's or is changed by `--matrix` (exit
+//! status 4).
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use pieria_core::Limits;
-use pieria_gpu::decode::{Codec, DecodeError, Format, Frame, Stats};
+use pieria_gpu::decode::{Codec, DecodeError, Frame};
 use pieria_gpu::encode::EncodeError;
 use serde::Serialize;
 
 use crate::{Failure, USAGE, open, print_json};
 
+mod attempt;
 mod av1;
-mod burn;
-mod decoder;
-mod nvdec;
-mod process;
-mod run;
+pub(crate) mod burn;
+pub(crate) mod container;
+pub(crate) mod decoder;
+#[cfg(feature = "dolby-vision-5")]
+mod dovi;
+pub(crate) mod nvdec;
+mod options;
+pub(crate) mod process;
+pub(crate) mod run;
 mod summary;
 mod vaapi;
 mod y4m;
 
+use attempt::{Attempt, attempt};
 use decoder::Decoder;
-use run::{Output, Stopped};
+use run::Output;
 
 pub(crate) use nvdec::Api;
+pub(crate) use options::{Options, options, seconds_ns};
 
 /// How much of the input is read at a time.
 const CHUNK: usize = 1 << 20;
-
-/// What the command was asked to do.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Options {
-    pub(crate) input: OsString,
-    pub(crate) output: OsString,
-    pub(crate) device: Option<usize>,
-    pub(crate) api: Api,
-    /// What to do to the pictures on the GPU before they're written.
-    pub(crate) wanted: process::Wanted,
-    /// The subtitles to burn in (`--subtitles`) and the folder of fonts to draw them with
-    /// (`--fonts`).
-    pub(crate) subtitles: Option<OsString>,
-    pub(crate) fonts: Option<OsString>,
-}
 
 /// The summary printed when the decode is done.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -132,6 +146,12 @@ pub(crate) struct Summary {
     pub(crate) shader_seconds: Option<f64>,
     /// Frames for each second of `shader_seconds`.
     pub(crate) shader_pictures_per_second: Option<f64>,
+    /// With subtitles burned in from a picture track, its pictures left out as they couldn't
+    /// be laid on the output within the limits; null without subtitles.
+    pub(crate) subtitle_pictures_skipped: Option<u64>,
+    /// With subtitles burned in, pictures whose time came before one already drawn, drawn at
+    /// that later time instead; null without subtitles.
+    pub(crate) subtitle_times_held: Option<u64>,
 }
 
 /// Runs the command on its arguments (those after `gpu-decode`).
@@ -139,51 +159,6 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
     let options = options(args).ok_or_else(|| Failure::new(2, USAGE.trim_end()))?;
     let summary = decode(&options)?;
     print_json(&summary)
-}
-
-/// Reads the arguments, or `None` where they aren't understood.
-pub(crate) fn options(args: &[OsString]) -> Option<Options> {
-    let [input, flags @ ..] = args else {
-        return None;
-    };
-    let mut output = None;
-    let mut device = None;
-    let mut api = Api::Auto;
-    let mut wanted = process::Wanted::default();
-    let (mut subtitles, mut fonts) = (None, None);
-    for pair in flags.chunks(2) {
-        let [flag, value] = pair else { return None };
-        match flag.to_str()? {
-            "-o" => output = Some(value.clone()),
-            "--subtitles" => subtitles = Some(value.clone()),
-            "--fonts" => fonts = Some(value.clone()),
-            "--device" => device = Some(value.to_str()?.parse().ok()?),
-            "--api" => api = Api::named(value.to_str()?)?,
-            other => {
-                if !wanted.take(other, value.to_str()?)? {
-                    return None;
-                }
-            }
-        }
-    }
-    // Fonts are for subtitles only.
-    if fonts.is_some() && subtitles.is_none() {
-        return None;
-    }
-    wanted.burn = subtitles.is_some();
-    // Only Vulkan Video's decoders process pictures.
-    if wanted.any() && matches!(api, Api::Vaapi | Api::Nvdec) {
-        return None;
-    }
-    Some(Options {
-        input: input.clone(),
-        output: output?,
-        device,
-        api,
-        wanted,
-        subtitles,
-        fonts,
-    })
 }
 
 /// The NAL units of an Annex B byte stream read a piece at a time: each runs from after a start
@@ -330,7 +305,7 @@ impl<R: Read> Input<R> {
 }
 
 /// Where decoded pictures go.
-type Sink<'a> = dyn FnMut(&Frame<'_>) -> io::Result<()> + 'a;
+pub(crate) type Sink<'a> = dyn FnMut(&Frame<'_>) -> io::Result<()> + 'a;
 
 /// Why reading the input failed.
 fn read_failure(e: io::Error) -> Failure {
@@ -364,14 +339,19 @@ fn open_input(name: &OsString, limits: &Limits) -> Result<Opened, Failure> {
 /// decode it or stops partway ([`run`]). With processing asked for, only Vulkan Video.
 fn decode(options: &Options) -> Result<Summary, Failure> {
     let started = Instant::now();
-    let script = match &options.subtitles {
-        Some(file) => Some(burn::Script::read(file, options.fonts.as_ref())?),
-        None => None,
-    };
+    let chosen = container::choose(&options.input, options.video_stream, &Limits::default())?;
+    if chosen.is_none() && options.video_stream.is_some() && options.subtitles.is_none() {
+        return Err(Failure::new(
+            4,
+            "--video-stream names a video stream of a Matroska or MP4 file",
+        ));
+    }
+    let script = script(options)?;
     let mut output = Output::create(Path::new(&options.output))?;
     let api = first_api(options);
     let attempt = |api, device, output: &mut Output, skip| {
-        attempt(options, script.as_ref(), api, device, output, skip)
+        let input = (options, chosen.as_ref());
+        attempt(input, script.as_ref(), api, device, output, skip)
     };
     let (done, redecoded) = match attempt(api, options.device, &mut output, 0) {
         Err(stopped) if api == Api::Auto && stopped.nvdec_takes_over(output.written) => {
@@ -383,13 +363,48 @@ fn decode(options: &Options) -> Result<Summary, Failure> {
         other => (other.map_err(|s| s.failure)?, 0),
     };
     output.flush()?;
+    let passed = script.as_ref().map(|s| s.passed.get());
     Ok(summary::summary(
         &done,
         &options.wanted,
         &output,
-        redecoded,
+        (redecoded, passed),
         started,
     ))
+}
+
+/// Whether `a` and `b` name the same file.
+pub(crate) fn same_file(a: &OsString, b: &OsString) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// The subtitles to burn in, as the options name them, with their offset. Where the video is
+/// read from a file and the subtitles come from the same file, they're timed from the video
+/// stream decoded; from another file, from that file's own video, as for an elementary stream.
+fn script(options: &Options) -> Result<Option<burn::Script>, Failure> {
+    let Some(file) = &options.subtitles else {
+        return Ok(None);
+    };
+    let limits = Limits::default();
+    let video = if same_file(file, &options.input) {
+        let chosen = container::choose(&options.input, options.video_stream, &limits)?;
+        chosen.map(|c| c.index).or(options.video_stream)
+    } else if container::sniffed(&options.input) {
+        // `--video-stream` names the input's stream, not one of the subtitles' file.
+        None
+    } else {
+        options.video_stream
+    };
+    let streams = burn::Streams {
+        subtitles: options.subtitle_stream,
+        video,
+    };
+    let mut script = burn::Script::read_stream(file, streams, options.fonts.as_ref(), &limits)?;
+    script.offset_ns = options.subtitle_offset_ns.unwrap_or(0);
+    Ok(Some(script))
 }
 
 /// The interface to decode through first: as `--api` says, but Vulkan Video for `auto` where
@@ -399,72 +414,6 @@ fn first_api(options: &Options) -> Api {
         Api::Auto if options.wanted.any() => Api::Vulkan,
         api => api,
     }
-}
-
-/// What one decoder did: the stream's format and what it held, its device, the frames it put
-/// out (those passed over included), its setup and decoding time, and its time in the picture
-/// shader.
-struct Attempt {
-    api: &'static str,
-    format: Format,
-    stats: Stats,
-    device: String,
-    produced: u64,
-    setup: Duration,
-    decode: f64,
-    shader: Option<f64>,
-}
-
-/// Decodes the input through `api` on `device` into `output`, passing over the first `skip`
-/// frames, with `script` burned in if given.
-fn attempt(
-    options: &Options,
-    script: Option<&burn::Script>,
-    api: Api,
-    device: Option<usize>,
-    output: &mut Output,
-    skip: u64,
-) -> Result<Attempt, Stopped> {
-    let limits = Limits::default();
-    let (mut units, first, codec) = open_input(&options.input, &limits)?;
-    let (mut gpu, mut va) = (None, None);
-    let mut decoder = nvdec::open_decoder(&mut gpu, &mut va, api, codec, device, &limits)?;
-    let (mut reading, writing) = (Duration::ZERO, output.writing);
-    let decoding = Instant::now();
-    let stamps = match &units {
-        Input::Av1(units) => Some(units.stamps.clone()),
-        Input::Nal(_) => None,
-    };
-    let mut next = || {
-        let start = Instant::now();
-        let unit = units.next_unit().map_err(read_failure);
-        reading += start.elapsed();
-        unit
-    };
-    let mut sink = |frame: &Frame<'_>| output.write(frame);
-    let mut following =
-        decoder::Following::new(&mut decoder, &options.wanted, codec, script, stamps);
-    let produced = run::feed(&mut following, first, &mut next, skip, &mut sink)?;
-    let spent = decoding.elapsed();
-    let format = decoder
-        .format()
-        .ok_or_else(|| Failure::new(5, "the input holds no picture to decode"))?;
-    let setup = decoder.setup_time();
-    let decode = spent
-        .saturating_sub(reading)
-        .saturating_sub(output.writing.saturating_sub(writing))
-        .saturating_sub(setup)
-        .as_secs_f64();
-    Ok(Attempt {
-        api: decoder.api(),
-        format,
-        stats: decoder.stats(),
-        device: decoder.device_name().unwrap_or_default().to_owned(),
-        produced,
-        setup,
-        decode,
-        shader: decoder.shader_time().map(|t| t.as_secs_f64()),
-    })
 }
 
 /// The exit status and message when Vulkan can't be opened.

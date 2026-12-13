@@ -97,7 +97,7 @@ impl Nvidia {
     fn picture_params(&self) -> ffi::PicParams {
         ffi::PicParams {
             version: ffi::PIC_PARAMS_VER,
-            input_width: self.width as u32,
+            input_width: self.width,
             input_height: self.height,
             input_pitch: 0,
             encode_pic_flags: ffi::PIC_FLAG_EOS,
@@ -107,18 +107,18 @@ impl Nvidia {
             input_buffer: ptr::null_mut(),
             output_bitstream: ptr::null_mut(),
             completion_event: ptr::null_mut(),
-            buffer_fmt: ffi::BUFFER_FORMAT_NV12,
+            buffer_fmt: self.codec.buffer_format(),
             picture_struct: ffi::PIC_STRUCT_FRAME,
             picture_type: 0,
             rest: [0; 410],
         }
     }
 
-    /// Copies an NV12 picture into `slot`'s CUDA memory, with the context current.
+    /// Copies an NV12 or P010 picture into `slot`'s CUDA memory, with the context current.
     fn upload(&mut self, slot: usize, picture: &[u8]) -> Result<(), Error> {
         let rows = self.height as usize * 3 / 2;
         let s = self.slot(slot)?;
-        if picture.len() != self.width * rows {
+        if picture.len() != self.row_bytes * rows {
             return Err(Error::Settings("a picture of the wrong size"));
         }
         let copy = cuda::Memcpy2D {
@@ -128,7 +128,7 @@ impl Nvidia {
             src_host: picture.as_ptr().cast(),
             src_device: 0,
             src_array: ptr::null_mut(),
-            src_pitch: self.width,
+            src_pitch: self.row_bytes,
             dst_x_in_bytes: 0,
             dst_y: 0,
             dst_memory_type: cuda::MEMORYTYPE_DEVICE,
@@ -136,11 +136,12 @@ impl Nvidia {
             dst_device: s.device,
             dst_array: ptr::null_mut(),
             dst_pitch: s.pitch,
-            width_in_bytes: self.width,
+            width_in_bytes: self.row_bytes,
             height: rows,
         };
         // SAFETY: the session's context is current (`Session`); `picture` holds exactly `rows`
-        // rows of `width` bytes and the slot's memory `rows` rows of `pitch` >= `width` bytes.
+        // rows of `row_bytes` bytes and the slot's memory `rows` rows of `pitch` >= `row_bytes`
+        // bytes.
         // From pageable memory the call returns once `picture` is staged, which may be before
         // the copy reaches the GPU; NVENC reads the slot on the same default stream, after it.
         cuda_ok(unsafe { (self.cuda.memcpy_2d)(&copy) }, "cuMemcpy2D")
@@ -152,6 +153,7 @@ impl Nvidia {
         if let Some((slot, idr)) = slot {
             let encoder = self.encoder;
             let map_input = self.nvenc.map;
+            let format = self.codec.buffer_format();
             let s = self
                 .slots
                 .get_mut(slot)
@@ -171,8 +173,10 @@ impl Nvidia {
             let status = unsafe { map_input(encoder, &mut map) };
             s.mapped = map.mapped_resource;
             nvenc_ok(status, "nvEncMapInputResource")?;
-            if s.mapped.is_null() || map.mapped_buffer_fmt != ffi::BUFFER_FORMAT_NV12 {
-                return Err(Error::Driver("a mapped picture that's null or not NV12"));
+            if s.mapped.is_null() || map.mapped_buffer_fmt != format {
+                return Err(Error::Driver(
+                    "a mapped picture that's null or not in the format registered",
+                ));
             }
             pic.input_pitch = s.pitch as u32;
             pic.encode_pic_flags = if idr { ffi::PIC_FLAG_FORCEIDR } else { 0 };
@@ -216,7 +220,7 @@ impl Nvidia {
         let size = lock.bitstream_size_in_bytes as usize;
         let copied = if size > max {
             Err(Error::Driver(
-                "a picture larger than H.264 allows at this size",
+                "a picture larger than the codec allows at this size",
             ))
         } else if lock.bitstream_buffer_ptr.is_null() {
             Err(Error::Driver("a locked picture at a null address"))

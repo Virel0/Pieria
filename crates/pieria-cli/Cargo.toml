@@ -22,15 +22,21 @@ pieria-compress = { path = "../pieria-compress" }
 pieria-avi = { path = "../pieria-avi" }
 pieria-core = { path = "../pieria-core" }
 pieria-downmix = { path = "../pieria-downmix" }
+pieria-flac = { path = "../pieria-flac" }
 pieria-fmp4 = { path = "../pieria-fmp4" }
 pieria-gpu = { path = "../pieria-gpu", features = ["serde"] }
+pieria-h264 = { path = "../pieria-h264" }
+# Dolby Vision profile 5's reference, with the dolby-vision-5 feature alone.
+pieria-dolby-vision = { path = "../pieria-dolby-vision", optional = true }
 pieria-headers = { path = "../pieria-headers" }
+pieria-jpeg = { path = "../pieria-jpeg" }
 pieria-loudness = { path = "../pieria-loudness" }
 pieria-mkv = { path = "../pieria-mkv" }
 pieria-mp3 = { path = "../pieria-mp3" }
 pieria-mp4 = { path = "../pieria-mp4" }
 pieria-mpeg2 = { path = "../pieria-mpeg2" }
 pieria-nvenc = { path = "../pieria-nvenc" }
+pieria-opus = { path = "../pieria-opus" }
 pieria-probe = { path = "../pieria-probe", features = ["serde"] }
 pieria-quality = { path = "../pieria-quality" }
 pieria-remux = { path = "../pieria-remux" }
@@ -41,6 +47,19 @@ pieria-ts = { path = "../pieria-ts" }
 pieria-vaapi = { path = "../pieria-vaapi", features = ["serde"] }
 serde = "=1.0.230"
 serde_json = "=1.0.157"
+
+[dev-dependencies]
+# The JPEG encoder's own reader, to check the sheets written.
+pieria-jpeg = { path = "../pieria-jpeg", features = ["check"] }
+
+[features]
+# `gpu-decode --dolby-vision 5`: Dolby Vision profile 5 to HDR10. Off by default, never in builds
+# for the App Store (docs/decisions/dolby-vision-profile-5.md).
+dolby-vision-5 = [
+    "dep:pieria-dolby-vision",
+    "pieria-dolby-vision/dolby-vision-5",
+    "pieria-gpu/dolby-vision-5",
+]
 
 [lints]
 workspace = true

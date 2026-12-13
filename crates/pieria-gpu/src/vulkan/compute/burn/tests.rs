@@ -13,6 +13,8 @@ use crate::picture::{
     Colour, Filter, Layout, Light, Matrix, Process, SDR_WHITE, Settings, Siting, Transfer,
 };
 
+mod hdr;
+
 fn coding(matrix: Matrix, full_range: bool) -> Coding {
     Coding { matrix, full_range }
 }

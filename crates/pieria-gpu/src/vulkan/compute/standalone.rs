@@ -16,7 +16,6 @@ use super::{Pipeline, padded_bytes, unsuitable};
 use crate::decode::{DecodeError, Frame};
 use crate::names;
 use crate::picture::burn::Bitmap;
-use crate::picture::burn::Coding;
 use crate::picture::{Layout, Settings, Tiling};
 use crate::vulkan::encoder::memory::memory_type;
 use crate::vulkan::{MAX_QUEUE_FAMILIES, Vulkan, two_calls};
@@ -48,6 +47,9 @@ pub(crate) struct Processor<'v> {
     pipeline: Pipeline,
     /// The composite after the shader, where bitmaps are burned in.
     overlay: Option<Overlay>,
+    /// Dolby Vision profile 5's pass, and whether it runs on the next pictures.
+    #[cfg(feature = "dolby-vision-5")]
+    dovi: Option<(super::dovi::Dovi, bool)>,
     memory: vk::PhysicalDeviceMemoryProperties,
     /// The device's `maxStorageBufferRange`.
     max_range: u64,
@@ -186,6 +188,8 @@ impl<'v> Processor<'v> {
             download: blank(),
             pipeline,
             overlay: None,
+            #[cfg(feature = "dolby-vision-5")]
+            dovi: None,
             memory,
             max_range: u64::from(physical.properties.limits.max_storage_buffer_range),
             limits,
@@ -345,35 +349,6 @@ impl<'v> Processor<'v> {
         }
     }
 
-    /// Burns bitmaps into each picture after the shader, their colours turned into Y'CbCr as
-    /// `coding` says, or not with `None`.
-    /// Refused after a failure: a submission that timed out may still be running and using
-    /// the composite's objects.
-    pub(crate) fn set_burn_in(&mut self, coding: Option<Coding>) -> Result<(), DecodeError> {
-        if self.broken {
-            return Err(DecodeError::Unsupported(
-                "the processor failed earlier".to_owned(),
-            ));
-        }
-        if let Some(mut old) = self.overlay.take() {
-            // SAFETY: this device's. The processor hasn't failed, so every submission was
-            // waited for until its fence signalled (a timeout breaks it, refused above): none
-            // is pending.
-            unsafe { old.destroy(&self.device) };
-        }
-        if let Some(coding) = coding {
-            let overlay = Overlay::new(
-                &self.device,
-                &self.pipeline,
-                coding,
-                (1, self.max_range),
-                &self.limits,
-            )?;
-            self.overlay = Some(overlay);
-        }
-        Ok(())
-    }
-
     /// Runs the shader on `data`, a picture of the settings' input layout, and hands the
     /// result to `sink` with `order`. A picture of another size is refused, and the processor
     /// goes on; after any other failure but handing the result on, it refuses further work.
@@ -436,6 +411,7 @@ impl<'v> Processor<'v> {
             size: output.size,
             data: bytes,
             order,
+            tag: None,
         };
         sink(&frame).map_err(|e| DecodeError::Write(e.kind()))
     }
@@ -496,6 +472,9 @@ fn create_device(
     Ok(device)
 }
 
+mod burn_in;
+#[cfg(feature = "dolby-vision-5")]
+mod dovi;
 mod run;
 
 #[cfg(test)]

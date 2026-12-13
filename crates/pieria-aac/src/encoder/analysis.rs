@@ -3,6 +3,7 @@
 //! band where that codes for fewer bits.
 
 use super::mdct::{LINES, SHORT, Transform};
+use super::noise;
 use super::psycho::{BandSet, MAX_BANDS, Model};
 use super::tns::{self, Filter, Shaping};
 use crate::ics::Info;
@@ -22,6 +23,12 @@ pub(crate) struct Band {
     pub(crate) band: u8,
     /// Where it lies in frequency, 0 at the bottom to 1 at the Nyquist frequency.
     pub(crate) place: f32,
+    /// Whether its lines may be sent as a noise band (`noise.rs`): noise-like, high enough, in
+    /// a long window without TNS.
+    pub(crate) noisy: bool,
+    /// The energy of the channel's own lines, which a noise band carries: left's or right's
+    /// where the band is coded as mid and side.
+    pub(crate) own: f32,
 }
 
 impl Band {
@@ -53,6 +60,7 @@ impl Analysed {
     /// Transforms one channel's `span` (2048 samples) with the window information `info`, keeps
     /// `top` bands (those below the bandwidth, `cut` lines of a long window), and finds what
     /// noise each band can take.
+    #[cfg(test)]
     pub(crate) fn new(
         model: &Model,
         transform: &mut Transform,
@@ -60,6 +68,20 @@ impl Analysed {
         info: Info,
         top: (usize, usize),
         cut: usize,
+    ) -> Self {
+        Self::weighted(model, transform, span, info, top, cut, 1.0)
+    }
+
+    /// As [`Analysed::new`], each band's mask scaled by its weight to the power `power`
+    /// (`psycho.rs`).
+    pub(crate) fn weighted(
+        model: &Model,
+        transform: &mut Transform,
+        span: &[f32],
+        info: Info,
+        top: (usize, usize),
+        cut: usize,
+        power: f32,
     ) -> Self {
         let mut lines = [0.0f32; LINES];
         let mut out = Self {
@@ -74,19 +96,28 @@ impl Analysed {
                 rest.fill(0.0);
             }
             let (mut energy, mut allowed) = ([0.0f32; MAX_BANDS], [0.0f32; MAX_BANDS]);
-            model.long.thresholds(&lines, &mut energy, &mut allowed);
+            let mut tonal = [0.0f32; MAX_BANDS];
+            model
+                .long
+                .measure(&lines, &mut energy, &mut allowed, &mut tonal, power);
             let reach = (model.rate, model.tns_reach.0, top.0);
             let parts = (&mut energy[..], &mut allowed[..]);
             out.tns.filters[0] = shaped(&model.long, reach, &mut lines, parts, false);
+            let plain = out.tns.filters[0].is_none();
+            let lowest = noise::lowest_line(model.rate);
             for (b, &(lo, hi)) in model.long.ranges.iter().enumerate().take(top.0) {
+                let energy = energy.get(b).copied().unwrap_or(0.0);
+                let tonal = tonal.get(b).copied().unwrap_or(1.0);
                 out.bands.push(Band {
                     start: lo,
                     end: hi,
-                    energy: energy.get(b).copied().unwrap_or(0.0),
+                    energy,
                     allowed: allowed.get(b).copied().unwrap_or(0.0),
                     group: 0,
                     band: b as u8,
                     place: lo as f32 / LINES as f32,
+                    noisy: plain && lo >= lowest && noise::noise_like(tonal),
+                    own: energy,
                 });
             }
             out.xr = lines;
@@ -99,19 +130,20 @@ impl Analysed {
                 rest.fill(0.0);
             }
         }
-        out.short_bands(model, &mut lines, top.1);
+        out.short_bands(model, &mut lines, top.1, power);
         out
     }
 
     /// A short frame's bands from its windows' `lines` (window w at 128 w), each window shaped by
     /// its own TNS filter where one pays, grouped as its window information says, the lines put
     /// in the coded order.
-    fn short_bands(&mut self, model: &Model, lines: &mut [f32; LINES], top: usize) {
+    fn short_bands(&mut self, model: &Model, lines: &mut [f32; LINES], top: usize, power: f32) {
         let mut energy = [[0.0f32; MAX_BANDS]; 8];
         let mut allowed = [[0.0f32; MAX_BANDS]; 8];
         let windows = lines.chunks_mut(128).zip(&mut energy).zip(&mut allowed);
         for (((window, e), a), filter) in windows.zip(&mut self.tns.filters) {
-            model.short.thresholds(window, e, a);
+            let mut tonal = [0.0f32; MAX_BANDS];
+            model.short.measure(window, e, a, &mut tonal, power);
             let reach = (model.rate, model.tns_reach.1, top);
             *filter = shaped(&model.short, reach, window, (e, a), true);
         }
@@ -144,6 +176,8 @@ impl Analysed {
                     group: g as u8,
                     band: b as u8,
                     place: lo as f32 / 128.0,
+                    noisy: false,
+                    own: e,
                 });
             }
             first += size;
@@ -216,6 +250,9 @@ pub(crate) fn mid_side(left: &Analysed, right: &Analysed) -> [Analysed; 2] {
         let least = l.allowed.min(r.allowed);
         (m.energy, s.energy) = (energy(&mid.xr, m), energy(&side.xr, s));
         (m.allowed, s.allowed) = (0.5 * least, 0.5 * least);
+        // A noise band coded as mid and side is noise in both channels, at left's and right's
+        // energies (`noise.rs`).
+        (m.noisy, s.noisy) = (l.noisy && r.noisy, l.noisy && r.noisy);
     }
     [mid, side]
 }
@@ -250,7 +287,10 @@ pub(crate) fn joint(left: Analysed, right: Analysed) -> ([Analysed; 2], Vec<bool
             if !flag {
                 continue;
             }
-            *band = *source;
+            *band = Band {
+                own: band.own,
+                ..*source
+            };
             let (Some(to), Some(lines)) = (
                 a.xr.get_mut(band.start..band.end),
                 from.xr.get(band.start..band.end),

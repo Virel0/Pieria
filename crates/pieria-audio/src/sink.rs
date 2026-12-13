@@ -1,6 +1,7 @@
 //! Where decoded blocks go: through the container's trim, which drops an encoder's delay at the
 //! start and its padding at the end, to the caller.
 
+use std::cell::Cell;
 use std::ops::ControlFlow;
 
 use pieria_core::Error;
@@ -36,6 +37,33 @@ pub(crate) struct Sink<'a, 'f> {
     ratio: Option<(u64, u64)>,
     ints: Vec<i32>,
     floats: Vec<f32>,
+    /// Where the next decoded sample sits on the stream's timeline, in samples at the decoded
+    /// rate, once the first block came; the trim's start counts before 0.
+    position: Option<i64>,
+    /// The container's word on where the next block starts, from [`place`](Sink::place).
+    placed: Option<Placed>,
+    /// Where the next block can start, by every placed block since the last gap, as the samples
+    /// decoded since each moved it: the range their times allow, at the decoded rate.
+    bounds: Option<(f64, f64)>,
+    /// Where the position of each block's first handed-out sample is told, if anywhere.
+    told: Option<&'a Cell<i64>>,
+    /// The first block's time, in ticks of a clock with that many ticks a second, where the
+    /// container gives a time rather than a sample.
+    timed: Option<(u64, u64)>,
+}
+
+/// Where a container says a block starts, at the rate it counts samples at.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Placed {
+    /// The sample, on the stream's timeline, as exactly as the container's time gives it.
+    pub(crate) at: f64,
+    /// How far the container's time may be from the sample's: a tick, as a muxer may round a
+    /// time twice (the frame's and the codec delay's), or 0 for times in samples.
+    pub(crate) within: f64,
+    /// For codecs whose frames all last the same, a sample a frame starts at (the track's first
+    /// block's): where the range the times allow holds one frame's start, that is the block's
+    /// place, however the times round.
+    pub(crate) frames_from: Option<f64>,
 }
 
 impl<'a, 'f> Sink<'a, 'f> {
@@ -51,7 +79,72 @@ impl<'a, 'f> Sink<'a, 'f> {
             ratio: None,
             ints: Vec::new(),
             floats: Vec::new(),
+            position: None,
+            placed: None,
+            bounds: None,
+            told: None,
+            timed: None,
         }
+    }
+
+    /// Tells `cell` the position on the stream's timeline of each block's first sample handed
+    /// out, just before the block goes to the caller.
+    pub(crate) fn tell(&mut self, cell: &'a Cell<i64>) {
+        self.told = Some(cell);
+    }
+
+    /// Says where the next block starts on the stream's timeline. A block's position is the
+    /// middle of what its time and every placed block's before it (moved on by the samples
+    /// decoded since) allow, so times coarser than a sample, as Matroska's milliseconds, narrow
+    /// down to it; a block whose time can't follow on from those before (a packet that didn't
+    /// decode, a gap) starts the narrowing again.
+    pub(crate) fn place(&mut self, placed: Placed) {
+        self.placed = Some(placed);
+    }
+
+    /// Says the first block plays at `ticks` of a clock with `per_second` ticks a second: its
+    /// position is that time at the rate it decodes at.
+    pub(crate) fn place_at_time(&mut self, ticks: u64, per_second: u64) {
+        self.timed = Some((ticks, per_second.max(1)));
+    }
+
+    /// The position of the block of `len` samples at `rate` about to be handed out.
+    fn position_of(&mut self, len: u64, rate: u32) -> i64 {
+        let counted = self.position;
+        if let (None, Some((ticks, per_second))) = (counted, self.timed) {
+            let at = (u128::from(ticks) * u128::from(rate) + u128::from(per_second / 2))
+                / u128::from(per_second);
+            return i64::try_from(at).unwrap_or(i64::MAX);
+        }
+        let Some(placed) = self.placed.take() else {
+            return counted.unwrap_or_else(|| -(self.trim.skip.min(i64::MAX as u64) as i64));
+        };
+        let ratio = match self.ratio {
+            Some((decoded, counted)) if counted > 0 => decoded as f64 / counted as f64,
+            _ => 1.0,
+        };
+        let (lo, hi) = (
+            (placed.at - placed.within) * ratio,
+            (placed.at + placed.within) * ratio,
+        );
+        let (lo, hi) = match self.bounds {
+            Some((was_lo, was_hi)) if was_lo.max(lo) <= was_hi.min(hi) + 1e-6 => {
+                (was_lo.max(lo), was_hi.min(hi))
+            }
+            _ => (lo, hi),
+        };
+        let len = len as f64;
+        self.bounds = Some((lo + len, hi + len));
+        if let Some(from) = placed.frames_from.filter(|_| len > 0.0) {
+            let from = from * ratio;
+            let (first, last) = (((lo - from) / len).ceil(), ((hi - from) / len).floor());
+            if first == last {
+                let at = from + first * len;
+                self.bounds = Some((at + len, at + len));
+                return at.round() as i64;
+            }
+        }
+        ((lo + hi) / 2.0).round() as i64
     }
 
     /// Drops `samples` samples per channel from the end of the next block, and keeps at most
@@ -100,6 +193,12 @@ impl<'a, 'f> Sink<'a, 'f> {
             self.trim.keep = self.trim.keep.map(|k| self.scaled(k));
         }
         let whole = audio.len() as u64;
+        let rate = match audio {
+            Audio::Int(b) => b.sample_rate,
+            Audio::Float(b) => b.sample_rate,
+        };
+        let position = self.position_of(whole, rate);
+        self.position = Some(position.saturating_add(i64::try_from(whole).unwrap_or(i64::MAX)));
         let tail = std::mem::take(&mut self.tail);
         let tail = self.scaled(tail);
         let cut = whole - tail.min(whole);
@@ -110,6 +209,9 @@ impl<'a, 'f> Sink<'a, 'f> {
         let left = self.trim.keep.map_or(u64::MAX, |k| k - self.samples.min(k));
         let taken = (len - dropped).min(left);
         if taken > 0 {
+            if let Some(told) = self.told {
+                told.set(position.saturating_add(dropped as i64));
+            }
             let flow = if dropped == 0 && taken == whole {
                 (self.each)(audio, speakers)?
             } else {

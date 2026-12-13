@@ -16,7 +16,7 @@ use pieria_mp3::Encoder;
 use pieria_mp3::encoder::{Rate, Settings};
 use pieria_resample::Resampler;
 
-use crate::{Failure, USAGE, failure, open};
+use crate::{Failure, USAGE, failure, open, write_output};
 
 mod id3;
 mod output;
@@ -33,6 +33,8 @@ pub(crate) struct Options {
     /// 1 or 2, or the source's (two where it has more).
     pub(crate) channels: Option<u8>,
     pub(crate) tags: Vec<(String, String)>,
+    /// Whether to copy the source's tags first (`--copy-tags`).
+    pub(crate) copy_tags: bool,
     pub(crate) threads: Threads,
 }
 
@@ -51,6 +53,7 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
         bit_rate: None,
         channels: None,
         tags: Vec::new(),
+        copy_tags: false,
         // Measured once the arguments are known to be good: `Threads::free` takes 50 ms.
         threads: Threads::ONE,
     };
@@ -69,6 +72,7 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
                 let (key, value) = value()?.split_once('=')?;
                 o.tags.push((key.to_owned(), value.to_owned()));
             }
+            Some("--copy-tags") => o.copy_tags = true,
             Some("--threads") => {
                 given = Some(Threads::new(
                     value()?.parse().ok().filter(|&n: &usize| n > 0)?,
@@ -94,22 +98,30 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
     let o = options(args).ok_or(Failure::new(2, USAGE.trim_end()))?;
     let source = open(&o.input)?;
     // Read too, as the Info frame and the tag are filled in at the end.
-    let created = File::options()
+    let options = File::options()
         .read(true)
         .write(true)
         .create(true)
         .truncate(true)
-        .open(&o.output)
-        .map_err(|e| Failure::new(1, format!("can't create the output: {}", e.kind())))?;
-    let mut out = Output::new(created, &o.tags);
+        .clone();
+    write_output(&o.output, &options, |created| convert(&o, &source, created))
+}
+
+/// Converts `source` as `o` asks into the file `created`.
+fn convert(o: &Options, source: &File, created: File) -> Result<(), Failure> {
+    let limits = Limits::default();
+    let given = crate::convert::tags::Given {
+        copy: o.copy_tags,
+        tags: o.tags.clone(),
+    };
+    let mut out = Output::new(created, &given.with_source(source, &limits)?);
     let mut job: Option<Job> = None;
     let mut refused: Option<Failure> = None;
-    let limits = Limits::default();
     let decoded =
-        pieria_audio::each_block_threaded(&source, None, &limits, o.threads, |audio, speakers| {
+        pieria_audio::each_block_threaded(source, None, &limits, o.threads, |audio, speakers| {
             let job = match &mut job {
                 Some(job) => job,
-                None => match Job::new(&o, audio, speakers, &limits, &mut out) {
+                None => match Job::new(o, audio, speakers, &limits, &mut out) {
                     Ok(made) => job.insert(made),
                     Err(why) => {
                         refused = Some(why);

@@ -1,0 +1,74 @@
+#!/bin/sh
+# Makes the files `gpu-decode`'s tests of video read from Matroska, WebM and MP4 files use, with
+# ffmpeg run as a black box. Run it from this folder; the files are committed, so this is only
+# needed to change them.
+#
+# Each video is stored three ways: in Matroska (or WebM), copied into MP4, and as its elementary
+# stream, so decoding it from a file can be checked against decoding the stream alone. NAME.crc
+# holds the CRC-32 of each picture ffmpeg's decoder puts out from the elementary stream, as NV12,
+# in output order.
+set -eu
+
+quiet='-hide_banner -loglevel error -y -bitexact'
+source='testsrc2=size=176x144:rate=24'
+crc() {
+  ffmpeg -hide_banner -loglevel error -i "$1" -fps_mode passthrough -pix_fmt nv12 \
+    -f framehash -hash crc32 - | awk -F', *' '!/^#/ { print $NF }' > "${1%.*}.crc"
+}
+
+# H.264 by libx264 from ffmpeg's testsrc2 at 24 fps: a B-pyramid of three B-frames with four
+# references, an IDR picture every 12 frames, SEI units dropped. Matroska stores it in
+# milliseconds, MP4 in its own ticks with composition offsets and an edit list.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$source" -frames:v 24 -c:v libx264 -profile:v high -bf 3 -g 12 \
+  -x264-params b-pyramid=normal:ref=4 -bsf:v filter_units=remove_types=6 h264-pyramid-176x144.mkv
+# shellcheck disable=SC2086
+ffmpeg $quiet -i h264-pyramid-176x144.mkv -c copy h264-pyramid-176x144.mp4
+# shellcheck disable=SC2086
+ffmpeg $quiet -i h264-pyramid-176x144.mkv -c copy -bsf:v h264_mp4toannexb -f h264 \
+  h264-pyramid-176x144.h264
+crc h264-pyramid-176x144.h264
+
+# H.265 by libx265 the same way: B-pyramids of three B-frames, a CRA picture every 8 frames
+# whose leading pictures are RASL, SEI units dropped.
+x265='info=0:log-level=error'
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$source" -frames:v 24 -c:v libx265 -x265-params \
+  "$x265:bframes=3:b-pyramid=1:keyint=8:min-keyint=8:scenecut=0:open-gop=1:ref=3" \
+  -bsf:v 'filter_units=remove_types=39|40' hevc-open-gop-176x144.mkv
+# shellcheck disable=SC2086
+ffmpeg $quiet -i hevc-open-gop-176x144.mkv -c copy -tag:v hvc1 hevc-open-gop-176x144.mp4
+# shellcheck disable=SC2086
+ffmpeg $quiet -i hevc-open-gop-176x144.mkv -c copy -bsf:v hevc_mp4toannexb -f hevc \
+  hevc-open-gop-176x144.h265
+crc hevc-open-gop-176x144.h265
+
+# AV1: pieria-gpu's av1-access-256x144.obu (its CRCs are there too) in WebM and MP4.
+gpu=../../../pieria-gpu/tests/files
+# shellcheck disable=SC2086
+ffmpeg $quiet -i "$gpu/av1-access-256x144.obu" -c copy av1-access-256x144.webm
+# shellcheck disable=SC2086
+ffmpeg $quiet -i "$gpu/av1-access-256x144.obu" -c copy av1-access-256x144.mp4
+
+# Audio that starts 0.1 s after the video, for checking the two line up: H.264 with B-frames
+# (an edit list in MP4) and AAC delayed by -itsoffset, which ffmpeg's MP4 muxer writes as an
+# empty edit before the audio's own and Matroska as blocks from 100 ms. ffprobe gives the video
+# a start of 0 and the audio 0.1 s in both.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$source" -itsoffset 0.1 -f lavfi -i sine=frequency=440:sample_rate=48000 \
+  -t 1 -map 0 -map 1 -c:v libx264 -profile:v high -bf 2 -g 24 -c:a aac -b:a 64k \
+  -shortest av-late-audio-176x144.mp4
+# shellcheck disable=SC2086
+ffmpeg $quiet -i av-late-audio-176x144.mp4 -c copy av-late-audio-176x144.mkv
+
+# `level`'s trailer: two seconds of H.264 (B-frames, so composition offsets and an edit list)
+# and of AAC stereo at 48 kHz, a tone at -20 dBFS with a louder burst, in MP4 as ffmpeg writes
+# one with its index first.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "testsrc2=size=64x48:rate=24:duration=2" -f lavfi \
+  -i "aevalsrc=0.1*sin(2*PI*440*t)+if(between(t\,1\,1.01)\,0.8*sin(2*PI*3000*t)\,0)|0.1*sin(2*PI*550*t):s=48000:d=2" \
+  -c:v libx264 -bf 2 -g 12 -c:a aac -b:a 64k -movflags +faststart level.mp4
+# The same with its sound half a second late: an empty edit before the sound track's own.
+# shellcheck disable=SC2086
+ffmpeg $quiet -i level.mp4 -itsoffset 0.5 -i level.mp4 -map 0:v -map 1:a -c copy \
+  -movflags +faststart level-late.mp4

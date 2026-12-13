@@ -279,3 +279,45 @@ fn a_frame_that_passes_new_can_be_drawn_whole() {
     };
     assert!(Renderer::new(&subtitles, lato(), None, w, h, &short).is_err());
 }
+
+#[test]
+fn draws_text_whose_font_is_missing_with_the_built_in_font() {
+    let subtitles = script("Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,{\\fnNone}Text Ωж\n");
+    let sources = FontSources {
+        bundled: true,
+        ..FontSources::default()
+    };
+    let limits = Limits::default();
+    let mut r = Renderer::with_sources(&subtitles, sources, 640, 360, &limits).unwrap();
+    let images = r.render(0).unwrap();
+    assert_eq!(images.len(), 1);
+    assert!(images[0].pixels.chunks(4).filter(|p| p[3] > 0).count() > 500);
+}
+
+#[test]
+fn moves_text_after_italic_text_on_by_its_overhang() {
+    // libass moved an upright H after a slanted Noto Sans H by about 9.5 pixels at size 100
+    // (the slanted H's reach past its advance), and an upright H after a slanted full stop not
+    // at all.
+    let place = |text: &str| {
+        let line = format!(
+            "Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,{{\\an7\\pos(10,10)\\fs100\\bord0\\shad0}}{text}\n"
+        );
+        let sources = FontSources {
+            bundled: true,
+            ..FontSources::default()
+        };
+        let mut r =
+            Renderer::with_sources(&script(&line), sources, 640, 360, &Limits::default()).unwrap();
+        let image = r.render(0).unwrap().remove(0);
+        image.x + image.width as i32
+    };
+    let shift = place("{\\i1}H{\\i0}H") - place("HH");
+    assert!((9..=10).contains(&shift), "{shift}");
+    assert_eq!(place("{\\i1}H.{\\i0}H"), place("H.H"));
+    assert_eq!(
+        place("{\\i1}HH"),
+        place("{\\i1}H{\\b1}H") - 1,
+        "no move between italic looks"
+    );
+}

@@ -208,6 +208,10 @@ pub enum Step<J = Job> {
         slot: u8,
         /// Its `PicOrderCnt()`.
         order: i32,
+        /// The tag the caller gave the unit the picture came from (`set_tag` on the stream):
+        /// for H.264 and H.265, the unit holding the picture's first slice; for AV1, the
+        /// temporal unit that shows it. `None` where no tag was given.
+        tag: Option<u64>,
     },
 }
 
@@ -222,6 +226,9 @@ pub struct Frame<'a> {
     pub data: &'a [u8],
     /// Its `PicOrderCnt()`; for AV1, its number among the frames shown, from 0.
     pub order: i32,
+    /// The tag the caller gave the unit it came from (`set_tag`), as [`Step::Output`] carries
+    /// it; `None` where no tag was given or the decoder keeps none.
+    pub tag: Option<u64>,
 }
 
 /// What a stream held besides the pictures decoded.

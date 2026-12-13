@@ -9,9 +9,17 @@
 //! second, at starts taken from the data: nothing panics, segments never go back, none comes
 //! before the first asked for, each is whole transport packets, and the bytes held at once stay
 //! within `HELD_AT_MOST`.
+//!
+//! And reads its first video stream as the elementary stream a decoder takes: nothing panics,
+//! every unit is a non-empty part of its frame, no Dolby Vision RPU or enhancement layer unit
+//! comes through, and a Dolby Vision profile 5 stream is refused.
+//!
+//! And copies every stream of a Matroska or MP4 file into Matroska: nothing panics, and a copy
+//! that's made reads back with a track for each stream and frames only of those tracks.
 
 #![no_main]
 
+use std::io::Cursor;
 use std::ops::ControlFlow;
 
 use libfuzzer_sys::fuzz_target;
@@ -19,8 +27,9 @@ use pieria_core::Limits;
 use pieria_probe::{Container, Details};
 use pieria_probe::Report;
 use pieria_remux::{
-    AudioTs, Chunker, HELD_AT_MOST, File, Fmp4, Segmenter, Streams, To81, Tracks, Ts, clocks, each_audio_packet,
-    each_packet, start_at, audio_samples,
+    AudioTs, Chunker, Elementary, HELD_AT_MOST, File, Fmp4, Segmenter, Streams, To81, Tracks, Ts,
+    clocks, each_audio_packet, each_packet, each_video_frame, start_at, audio_samples,
+    to_matroska,
 };
 
 fuzz_target!(|data: &[u8]| {
@@ -29,6 +38,7 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     audio_only(data, &report, &limits);
+    into_matroska(data, &report, &limits);
     let Some((index, video)) =
         report
             .streams
@@ -81,6 +91,7 @@ fuzz_target!(|data: &[u8]| {
         }
         Container::MpegTs | Container::Ogg => return,
     };
+    elementary(data, &file, &report.streams[index], &limits);
     let Ok(clocks) = clocks(&file, &tracks) else {
         return;
     };
@@ -160,6 +171,48 @@ fuzz_target!(|data: &[u8]| {
     }
 });
 
+/// Copies every stream into Matroska and reads the copy back.
+fn into_matroska(data: &[u8], report: &Report, limits: &Limits) {
+    let (mkv, movie);
+    let file = match report.container {
+        Container::Matroska | Container::WebM => {
+            let Ok(m) = pieria_mkv::read(data, limits) else {
+                return;
+            };
+            mkv = m;
+            File::Matroska(&mkv)
+        }
+        Container::Mp4 | Container::QuickTime => {
+            let Ok(m) = pieria_mp4::read(data, limits) else {
+                return;
+            };
+            movie = m;
+            File::Mp4(&movie)
+        }
+        _ => return,
+    };
+    let streams: Vec<usize> = (0..report.streams.len()).collect();
+    let Ok(out) = to_matroska(data, &file, report, &streams, Cursor::new(Vec::new()), limits)
+    else {
+        return;
+    };
+    let out = out.into_inner();
+    let copy = pieria_mkv::read(&out[..], limits).expect("a copy reads back");
+    assert_eq!(copy.tracks.len(), streams.len());
+    let numbers: Vec<u64> = copy.tracks.iter().map(|t| t.number).collect();
+    let mut seen = 0u32;
+    pieria_mkv::each_frame(&out[..], &copy, &numbers, None, limits, |f| {
+        assert!(numbers.contains(&f.track));
+        seen += 1;
+        Ok(if seen < 100_000 {
+            ControlFlow::Continue(())
+        } else {
+            ControlFlow::Break(())
+        })
+    })
+    .expect("a copy's frames read back");
+}
+
 /// Copies the first audio stream alone, as described above.
 fn audio_only(data: &[u8], report: &Report, limits: &Limits) {
     let Some(stream) = report
@@ -231,4 +284,40 @@ fn audio_only(data: &[u8], report: &Report, limits: &Limits) {
             check(e.segment, e.bytes);
         }
     }
+}
+
+/// Reads the video stream `stream` as its elementary stream, as described above.
+fn elementary(data: &[u8], file: &File<'_>, stream: &pieria_probe::Stream, limits: &Limits) {
+    let dolby_vision = match &stream.details {
+        Details::Video(v) => v.dolby_vision.as_ref(),
+        _ => None,
+    };
+    let Ok(e) = Elementary::new(file, stream) else {
+        return;
+    };
+    assert!(dolby_vision.is_none_or(|d| d.profile != 5));
+    let (num, den) = e.tick();
+    assert!(num > 0 && den > 0);
+    assert!(e.config().iter().all(|u| !u.is_empty()));
+    let mut seen = 0u32;
+    let _ = each_video_frame(data, file, stream.id, limits, |f| {
+        if let Ok(units) = e.units(&f.data) {
+            let bytes: usize = units.iter().map(|u| u.len()).sum();
+            assert!(bytes <= f.data.len());
+            for unit in units {
+                assert!(!unit.is_empty());
+                let start = unit.as_ptr() as usize - f.data.as_ptr() as usize;
+                assert!(start + unit.len() <= f.data.len());
+                if e.is_hevc() && dolby_vision.is_some() {
+                    assert!(!matches!((unit[0] >> 1) & 0x3F, 62 | 63));
+                }
+            }
+        }
+        seen += 1;
+        Ok(if seen < 100_000 {
+            ControlFlow::Continue(())
+        } else {
+            ControlFlow::Break(())
+        })
+    });
 }

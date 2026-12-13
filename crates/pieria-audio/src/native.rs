@@ -1,5 +1,5 @@
 //! Files that are one audio stream with no container around it: FLAC, WAV, AIFF and WavPack
-//! files, and raw AC-3, E-AC-3, DTS and AAC (ADTS) streams.
+//! files, and raw AC-3, E-AC-3, DTS, AAC (ADTS) and TrueHD streams.
 
 use pieria_core::{Error, Limits, Source, Threads};
 use pieria_pcm::Audio;
@@ -53,7 +53,7 @@ pub(crate) fn wavpack<S: Source + Sync + ?Sized>(
     Ok(())
 }
 
-/// A raw AC-3, E-AC-3, DTS or ADTS stream, read a window at a time.
+/// A raw AC-3, E-AC-3, DTS, ADTS or TrueHD stream, read a window at a time.
 pub(crate) fn raw<S: Source + ?Sized>(
     source: &S,
     mut frames: Frames,
@@ -98,6 +98,9 @@ pub(crate) enum Native {
     Aac,
     /// A WavPack block.
     WavPack,
+    /// A TrueHD access unit with a major sync, as Dolby's TrueHD files start (Dolby's bitstream
+    /// description, section 5.3).
+    TrueHd,
 }
 
 impl Native {
@@ -133,6 +136,7 @@ impl Native {
             | [b'B', b'W', b'6', b'4', ..]
             | [b'F', b'O', b'R', b'M', ..] => Some(Self::Pcm),
             [0x0B, 0x77, ..] => Some(Self::Ac3),
+            [_, _, _, _, 0xF8, 0x72, 0x6F, 0xBA, ..] => Some(Self::TrueHd),
             [b'w', b'v', b'p', b'k', ..] => Some(Self::WavPack),
             [0x7F, 0xFE, 0x80, 0x01, ..] | [0x64, 0x58, 0x20, 0x25, ..] => Some(Self::Dts),
             // ADTS's sync word and its two bits after the ID clear; MPEG audio sets them
@@ -208,6 +212,7 @@ impl Native {
             Self::Mp3 | Self::Mp2 | Self::Mp1 => raw(source, Frames::mp3(), start, limits, sink),
             Self::Aac => raw(source, Frames::adts(), start, limits, sink),
             Self::WavPack => wavpack(source, limits, threads, sink),
+            Self::TrueHd => raw(source, Frames::truehd(), start, limits, sink),
         }
     }
 }

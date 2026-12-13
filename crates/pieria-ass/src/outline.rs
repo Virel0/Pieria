@@ -190,6 +190,62 @@ fn reaches_frame(glyph: &Placed, origin: (f32, f32), canvas: &Canvas<'_>) -> boo
     })
 }
 
+/// How far right of its origin glyph `id` of `font` reaches at `ppem` pixels per em, slanted
+/// and made bolder as `slant` and `embolden` say: the rightmost point of its outline, control
+/// points included. None if it has no outline or reading it fails.
+pub(crate) fn ink_right(
+    font: &skrifa::font::Font,
+    id: u32,
+    ppem: f32,
+    slant: bool,
+    embolden: bool,
+) -> Option<f32> {
+    let scaler = guard(|| ScalerFont::unhinted(font.clone(), Some(ppem)))?;
+    let mut reach = Reach {
+        slant: if slant { SLANT } else { 0.0 },
+        right: None,
+    };
+    guard(|| {
+        scaler
+            .outline(GlyphId::new(id))
+            .map(|outline| outline.draw(DrawMemory::Scratch, &mut reach))
+    });
+    let grow = if embolden { ppem * EMBOLDEN } else { 0.0 };
+    reach.right.map(|r| r + grow).filter(|r| r.is_finite())
+}
+
+/// The rightmost point of an outline, slanted.
+struct Reach {
+    slant: f32,
+    right: Option<f32>,
+}
+
+impl Reach {
+    fn at(&mut self, x: f32, y: f32) {
+        let x = x + y * self.slant;
+        self.right = Some(self.right.map_or(x, |r| r.max(x)));
+    }
+}
+
+impl PathSink for Reach {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.at(x, y);
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.at(x, y);
+    }
+    fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
+        self.at(cx, cy);
+        self.at(x, y);
+    }
+    fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+        self.at(cx0, cy0);
+        self.at(cx1, cy1);
+        self.at(x, y);
+    }
+    fn close(&mut self) {}
+}
+
 /// Turns a glyph's outline, in pixels with y up from its origin, into frame pixels, counting
 /// the points it adds.
 struct Pen<'a> {

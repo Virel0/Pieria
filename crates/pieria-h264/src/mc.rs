@@ -1,0 +1,225 @@
+//! Inter prediction samples (ITU-T H.264, 8.4.2): each block of a macroblock predicted from its
+//! reference pictures at its vectors, luma at quarter samples through the 6-tap filter
+//! (8.4.2.2.1), chroma at eighth samples bilinearly (8.4.2.2.2), then weighted (8.4.2.3).
+//!
+//! The vectors and references come from the picture's grids, so a macroblock is predicted in
+//! blocks as large as its motion allows: the samples don't depend on how a block is split.
+
+use crate::picture::Current;
+use crate::slice::Slice;
+use crate::weights::{self, Weight};
+
+mod interp;
+
+/// The lines of a plane held whole, `width` apart.
+fn lines_of<'a>(plane: &'a [u8], width: usize) -> impl Fn(usize) -> &'a [u8] {
+    move |y| plane.get(y * width..(y + 1) * width).unwrap_or_default()
+}
+
+/// The predictions of one block from each list it uses, before weighting.
+struct Preds {
+    luma: [[u8; 256]; 2],
+    cb: [[u8; 64]; 2],
+    cr: [[u8; 64]; 2],
+}
+
+/// Predicts the block of `w` x `h` luma samples at 4x4 block (`bx`, `by`) of the grid.
+fn block(
+    s: &Slice<'_>,
+    pic: &mut Current,
+    (bx, by): (usize, usize),
+    (w, h): (usize, usize),
+    p: &mut Preds,
+) {
+    let w8 = pic.mbs_x * 2;
+    let refs = pic
+        .motion
+        .refs
+        .get((by / 2) * w8 + bx / 2)
+        .copied()
+        .unwrap_or([-1, -1]);
+    let mvs = pic
+        .motion
+        .mv
+        .get(by * pic.w4() + bx)
+        .copied()
+        .unwrap_or_default();
+    let (x, y) = (bx * 4, by * 4);
+    let mut used = [None, None];
+    for list in 0..2 {
+        let r = refs.get(list).copied().unwrap_or(-1);
+        let Some(rp) = s.reference(list, r) else {
+            continue;
+        };
+        let mv = mvs
+            .get(list)
+            .map_or([0, 0], |m| [i32::from(m[0]), i32::from(m[1])]);
+        let f = &*rp.frame.frame;
+        // The rows the 6-tap filter reaches below the block, three past its last line, must
+        // be finished in the reference; chroma's reach less far.
+        let bottom = (y + h + 2) as isize + (mv[1] >> 2) as isize;
+        f.wait(usize::try_from(bottom).unwrap_or(0) / 16 + 1);
+        if let (Some(l), Some(cb), Some(cr)) =
+            (p.luma.get_mut(list), p.cb.get_mut(list), p.cr.get_mut(list))
+        {
+            let size = (f.width(), f.height());
+            let at = (x / 2, y / 2);
+            let (cw, ch) = (size.0 / 2, size.1 / 2);
+            // A picture held whole is read straight from its planes; one published in rows,
+            // a row at a time.
+            if let Some([py, pcb, pcr]) = f.whole_planes() {
+                interp::luma_lines(lines_of(py, size.0), size, (x, y), mv, (w, h), l);
+                interp::chroma_lines(lines_of(pcb, cw), (cw, ch), at, mv, (w / 2, h / 2), cb);
+                interp::chroma_lines(lines_of(pcr, cw), (cw, ch), at, mv, (w / 2, h / 2), cr);
+            } else {
+                interp::luma_lines(|y| f.luma(y), size, (x, y), mv, (w, h), l);
+                interp::chroma_lines(|y| f.chroma(0, y), (cw, ch), at, mv, (w / 2, h / 2), cb);
+                interp::chroma_lines(|y| f.chroma(1, y), (cw, ch), at, mv, (w / 2, h / 2), cr);
+            }
+        }
+        if let Some(u) = used.get_mut(list) {
+            *u = Some(rp);
+        }
+    }
+    let [u0, u1] = used;
+    if u0.is_none() && u1.is_none() {
+        return;
+    }
+    let width = pic.planes.width;
+    let used = (u0.is_some(), u1.is_some());
+    let [l0, l1] = &p.luma;
+    let wt = s.weights.of(0, refs, [u0, u1], s.poc);
+    let area = Area {
+        stride: width,
+        x,
+        y,
+        w,
+        h,
+        pitch: 16,
+    };
+    put(&mut pic.planes.y, area, (l0, l1), used, wt.as_ref());
+    let area = Area {
+        stride: width / 2,
+        x: x / 2,
+        y: y / 2,
+        w: w / 2,
+        h: h / 2,
+        pitch: 8,
+    };
+    let [c0, c1] = &p.cb;
+    let wt = s.weights.of(1, refs, [u0, u1], s.poc);
+    put(&mut pic.planes.cb, area, (c0, c1), used, wt.as_ref());
+    let [c0, c1] = &p.cr;
+    let wt = s.weights.of(2, refs, [u0, u1], s.poc);
+    put(&mut pic.planes.cr, area, (c0, c1), used, wt.as_ref());
+}
+
+/// Where a predicted block goes in a plane: the plane's stride, the block's place and size,
+/// and the distance between rows of its predictions.
+#[derive(Debug, Clone, Copy)]
+struct Area {
+    stride: usize,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    pitch: usize,
+}
+
+/// Writes the block's samples from predictions `p` of the lists `used`, weighted by `wt`, each
+/// case in a loop of its own.
+fn put(plane: &mut [u8], a: Area, p: (&[u8], &[u8]), used: (bool, bool), wt: Option<&Weight>) {
+    for yy in 0..a.h {
+        let start = (a.y + yy) * a.stride + a.x;
+        let Some(row) = plane.get_mut(start..start + a.w) else {
+            continue;
+        };
+        let at = yy * a.pitch;
+        let r0 = p.0.get(at..at + a.w).unwrap_or_default();
+        let r1 = p.1.get(at..at + a.w).unwrap_or_default();
+        match (used, wt) {
+            ((true, true), None) => {
+                for ((o, &s0), &s1) in row.iter_mut().zip(r0).zip(r1) {
+                    *o = ((u16::from(s0) + u16::from(s1) + 1) >> 1) as u8;
+                }
+            }
+            ((true, true), Some(w)) => {
+                for ((o, &s0), &s1) in row.iter_mut().zip(r0).zip(r1) {
+                    *o = weights::two(s0, s1, w);
+                }
+            }
+            ((true, false), Some(w)) => {
+                for (o, &s0) in row.iter_mut().zip(r0) {
+                    *o = weights::one(s0, w.w[0], w.o[0], w.log_wd);
+                }
+            }
+            ((false, true), Some(w)) => {
+                for (o, &s1) in row.iter_mut().zip(r1) {
+                    *o = weights::one(s1, w.w[1], w.o[1], w.log_wd);
+                }
+            }
+            ((false, true), None) => copy_row(row, r1),
+            _ => copy_row(row, r0),
+        }
+    }
+}
+
+/// Copies a row of a block's prediction, as a fixed-size copy for the widths blocks have
+/// rather than a call to copy memory.
+#[inline]
+fn copy_row(dst: &mut [u8], src: &[u8]) {
+    fn fixed<const N: usize>(dst: &mut [u8], src: &[u8]) -> bool {
+        match (dst.first_chunk_mut::<N>(), src.first_chunk::<N>()) {
+            (Some(d), Some(s)) => {
+                *d = *s;
+                true
+            }
+            _ => false,
+        }
+    }
+    let done = match dst.len() {
+        16 => fixed::<16>(dst, src),
+        8 => fixed::<8>(dst, src),
+        4 => fixed::<4>(dst, src),
+        2 => fixed::<2>(dst, src),
+        _ => false,
+    };
+    if !done {
+        dst.iter_mut().zip(src).for_each(|(o, &s)| *o = s);
+    }
+}
+
+/// Forms the inter prediction of macroblock `mb` in the picture, from the motion in its grids.
+pub(crate) fn predict(s: &Slice<'_>, pic: &mut Current, mb: usize) {
+    let (ox, oy) = ((mb % pic.mbs_x) * 4, (mb / pic.mbs_x) * 4);
+    let mut p = Preds {
+        luma: [[0; 256]; 2],
+        cb: [[0; 64]; 2],
+        cr: [[0; 64]; 2],
+    };
+    let same = |pic: &Current, a: (usize, usize), b: (usize, usize)| {
+        let w4 = pic.w4();
+        let w8 = pic.mbs_x * 2;
+        pic.motion.mv.get(a.1 * w4 + a.0) == pic.motion.mv.get(b.1 * w4 + b.0)
+            && pic.motion.refs.get((a.1 / 2) * w8 + a.0 / 2)
+                == pic.motion.refs.get((b.1 / 2) * w8 + b.0 / 2)
+    };
+    let all = (0..16).all(|i| same(pic, (ox, oy), (ox + i % 4, oy + i / 4)));
+    if all {
+        block(s, pic, (ox, oy), (16, 16), &mut p);
+        return;
+    }
+    for b8 in 0..4 {
+        let (bx, by) = (ox + 2 * (b8 % 2), oy + 2 * (b8 / 2));
+        let whole = [(1, 0), (0, 1), (1, 1)]
+            .iter()
+            .all(|&(dx, dy)| same(pic, (bx, by), (bx + dx, by + dy)));
+        if whole {
+            block(s, pic, (bx, by), (8, 8), &mut p);
+        } else {
+            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                block(s, pic, (bx + dx, by + dy), (4, 4), &mut p);
+            }
+        }
+    }
+}

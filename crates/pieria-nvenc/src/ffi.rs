@@ -32,11 +32,17 @@
 //! the header reserves are `u64` here: the same size and alignment on 64-bit targets, and
 //! zero, as the header asks, without `unsafe` to make them.
 
+pub(crate) mod codec;
 pub(crate) mod cuda;
 pub(crate) mod cuvid;
 
 use std::ffi::c_void;
 use std::mem::{align_of, offset_of, size_of};
+
+pub(crate) use codec::{
+    AV1_PROFILE_MAIN, CODEC_AV1, CODEC_HEVC, GetEncodeCaps, GetEncodeGuids, HEVC_PROFILE_MAIN,
+    HEVC_PROFILE_MAIN10,
+};
 
 #[cfg(not(target_pointer_width = "64"))]
 compile_error!("NVENC's structures are laid out here for 64-bit targets only");
@@ -48,7 +54,7 @@ pub(crate) const API_MINOR: u32 = 1;
 pub(crate) const API_VERSION: u32 = API_MAJOR | (API_MINOR << 24);
 
 /// `NVENCAPI_STRUCT_VERSION(ver)`.
-const fn struct_version(ver: u32) -> u32 {
+pub(crate) const fn struct_version(ver: u32) -> u32 {
     API_VERSION | (ver << 16) | (0x7 << 28)
 }
 
@@ -67,7 +73,7 @@ pub(crate) const SEQUENCE_PARAM_PAYLOAD_VER: u32 = struct_version(1);
 
 /// `GUID`.
 #[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct Guid {
     pub data1: u32,
     pub data2: u16,
@@ -122,6 +128,8 @@ pub(crate) const TUNING_LOW_LATENCY: u32 = 2;
 pub(crate) const TUNING_ULTRA_LOW_LATENCY: u32 = 3;
 // NV_ENC_BUFFER_FORMAT, NV_ENC_PIC_STRUCT, NV_ENC_PIC_FLAGS.
 pub(crate) const BUFFER_FORMAT_NV12: u32 = 0x1;
+/// `NV_ENC_BUFFER_FORMAT_YUV420_10BIT`: P010, each sample in the top ten bits of 16.
+pub(crate) const BUFFER_FORMAT_YUV420_10BIT: u32 = 0x1_0000;
 pub(crate) const PIC_STRUCT_FRAME: u32 = 0x1;
 pub(crate) const PIC_FLAG_FORCEIDR: u32 = 0x2;
 pub(crate) const PIC_FLAG_EOS: u32 = 0x8;
@@ -211,7 +219,8 @@ pub(crate) struct ConfigH264 {
 }
 
 /// `NV_ENC_CONFIG`. The header's `encodeCodecConfig` is a union whose largest member is
-/// [`ConfigH264`], so the H.264 member stands in for it with the union's size and alignment.
+/// [`ConfigH264`], so the H.264 member stands in for it with the union's size and alignment;
+/// the H.265 and AV1 members are set through its words (`codec`).
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct Config {
@@ -404,8 +413,14 @@ pub(crate) type GetMaxSupportedVersion = unsafe extern "C" fn(*mut u32) -> u32;
 pub(crate) struct FunctionList {
     pub version: u32,
     pub reserved: u32,
-    /// `nvEncOpenEncodeSession` to `nvEncGetEncodePresetConfig`.
-    pub skip1: [usize; 11],
+    /// `nvEncOpenEncodeSession` to `nvEncGetEncodeProfileGUIDs`.
+    pub skip1: [usize; 4],
+    pub get_encode_guids: Option<GetEncodeGuids>,
+    /// `nvEncGetInputFormatCount`, `nvEncGetInputFormats`.
+    pub skip1b: [usize; 2],
+    pub get_encode_caps: Option<GetEncodeCaps>,
+    /// `nvEncGetEncodePresetCount` to `nvEncGetEncodePresetConfig`.
+    pub skip1c: [usize; 3],
     pub initialize_encoder: Option<InitializeEncoder>,
     /// `nvEncCreateInputBuffer`, `nvEncDestroyInputBuffer`.
     pub skip2: [usize; 2],
@@ -468,6 +483,8 @@ const _: () = {
     assert!(offset_of!(LockBitstream, rest) == 72 && size_of::<LockBitstream>() == 1552);
     assert!(offset_of!(SequenceParamPayload, out_sps_pps_payload_size) == 24);
     assert!(size_of::<SequenceParamPayload>() == 1544);
+    assert!(offset_of!(FunctionList, get_encode_guids) == 40);
+    assert!(offset_of!(FunctionList, get_encode_caps) == 64);
     assert!(offset_of!(FunctionList, initialize_encoder) == 96);
     assert!(offset_of!(FunctionList, create_bitstream_buffer) == 120);
     assert!(offset_of!(FunctionList, encode_picture) == 136);

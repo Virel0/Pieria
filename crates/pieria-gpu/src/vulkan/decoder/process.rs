@@ -1,7 +1,9 @@
 //! Decoded pictures through the picture shader on their way out, so they never leave the GPU
 //! between decoding and processing: each picture is copied from its slot into the pipeline's
-//! input planes, the shader runs, and its output planes are copied into a readback buffer, all in
-//! the one submission on the copy queue, which computes where a session processes pictures.
+//! input planes, the shader runs, and its output planes are copied into a readback buffer, on the
+//! copy queue, which computes where a session processes pictures: all in one submission, or, where
+//! that queue isn't the decode queue, in two, so later pictures decode while the shader runs
+//! ([`super::overlap`]).
 
 use std::time::Duration;
 
@@ -10,7 +12,7 @@ use pieria_core::Limits;
 
 use super::{READBACKS, Session};
 use crate::decode::{DecodeError, Format};
-use crate::picture::burn::{Coding, Overlays};
+use crate::picture::burn::{Overlays, Target};
 use crate::picture::{Layout, Process, Tiling};
 use crate::vulkan::compute::burn::{Overlay, Staged};
 use crate::vulkan::compute::record::{Source, Timestamps};
@@ -21,10 +23,13 @@ use crate::vulkan::{MAX_QUEUE_FAMILIES, two_calls};
 /// goes to, its timestamps, and the layout put out.
 #[derive(Clone, Copy)]
 pub(super) struct Processed {
-    source: Source,
-    target: vk::Buffer,
+    pub(super) source: Source,
+    pub(super) target: vk::Buffer,
     pub(super) timestamps: Option<Timestamps>,
     pub(super) output: Layout,
+    /// The parameter buffer of Dolby Vision profile 5's pass for this picture, if it has one.
+    #[cfg(feature = "dolby-vision-5")]
+    pub(super) dovi: Option<usize>,
 }
 
 /// The bytes the largest picture `process` puts out takes in a readback buffer, for pictures
@@ -43,7 +48,7 @@ pub(super) fn fits(process: &Process, extent: [u32; 2], bit_depth: u8, room: u64
 pub(crate) struct Processing {
     pub(super) process: Process,
     /// The pipeline for the last pictures' size and depth, made when the first comes out.
-    pipeline: Option<Pipeline>,
+    pub(super) pipeline: Option<Pipeline>,
     limits: Limits,
     /// Two timestamp queries for each readback buffer (whose picture is handed on before the
     /// buffer is used again), nanoseconds per tick and the mask of valid bits, where the copy
@@ -52,13 +57,16 @@ pub(crate) struct Processing {
     shader_time: Duration,
     /// The composite for the pipeline's pictures where bitmaps are burned in, and the colour
     /// coding it was made for.
-    pub(super) overlay: Option<(Overlay, Coding)>,
+    pub(super) overlay: Option<(Overlay, Target)>,
     /// The pictures put out so far.
     pub(super) shown: u64,
     /// The device's `maxStorageBufferRange`, for the composite's buffers.
     pub(super) max_range: u64,
     /// The shape of the picture shader's workgroups on the device.
     tiling: Tiling,
+    /// Dolby Vision profile 5's pass and the next picture's parameters.
+    #[cfg(feature = "dolby-vision-5")]
+    pub(super) dovi: super::dovi::DoviState,
 }
 
 impl Processing {
@@ -73,6 +81,8 @@ impl Processing {
             shown: 0,
             max_range,
             tiling,
+            #[cfg(feature = "dolby-vision-5")]
+            dovi: super::dovi::DoviState::default(),
         }
     }
 
@@ -93,6 +103,11 @@ impl Processing {
     ///
     /// `device` is the session's, and nothing submitted is pending.
     pub(super) unsafe fn destroy(&mut self, device: &ash::Device) {
+        // SAFETY: as the caller promises.
+        #[cfg(feature = "dolby-vision-5")]
+        unsafe {
+            self.dovi.destroy(device);
+        }
         if let Some((mut overlay, _)) = self.overlay.take() {
             // SAFETY: as the caller promises.
             unsafe { overlay.destroy(device) };
@@ -145,13 +160,17 @@ impl Session {
             .process
             .settings([width, height], format.bit_depth);
         let plan = settings.plan(&processing.limits)?;
-        let burn_in = processing.process.burn_in;
+        let hdr = processing.process.burn_in_hdr;
+        let burn_in = processing
+            .process
+            .burn_in
+            .map(|coding| Target { coding, hdr });
         let same_overlay = processing.overlay.as_ref().map(|(_, m)| *m) == burn_in;
         let same_pipeline = processing.pipeline.as_ref().map(Pipeline::plan) == Some(&plan);
         if same_pipeline && same_overlay {
             return Ok(());
         }
-        self.wait_for(self.submitted)?;
+        self.wait_all()?;
         let device = self.device.clone();
         let Some(processing) = self.processing.as_mut() else {
             return Ok(());
@@ -162,21 +181,27 @@ impl Session {
             unsafe { old.destroy(&device) };
         }
         if !same_pipeline {
+            // SAFETY: the session's device, and everything submitted finished (waited for
+            // above), so nothing uses the pass made for the old pipeline's planes.
+            #[cfg(feature = "dolby-vision-5")]
+            unsafe {
+                processing.dovi.destroy(&device);
+            }
             let pipeline = Pipeline::new(&device, &self.memory, plan, processing.tiling)?;
             if let Some(mut old) = processing.pipeline.replace(pipeline) {
                 // SAFETY: as above, for the old pipeline.
                 unsafe { old.destroy(&device) };
             }
         }
-        if let (Some(coding), Some(pipeline)) = (burn_in, processing.pipeline.as_ref()) {
+        if let (Some(target), Some(pipeline)) = (burn_in, processing.pipeline.as_ref()) {
             let overlay = Overlay::new(
                 &device,
                 pipeline,
-                coding,
+                target,
                 (READBACKS, processing.max_range),
                 &processing.limits,
             )?;
-            processing.overlay = Some((overlay, coding));
+            processing.overlay = Some((overlay, target));
         }
         Ok(())
     }
@@ -235,6 +260,8 @@ impl Session {
                 .timestamps
                 .map(|(pool, _, _)| Timestamps { pool, first }),
             output,
+            #[cfg(feature = "dolby-vision-5")]
+            dovi: None,
         })
     }
 
@@ -260,6 +287,8 @@ impl Session {
             overlay.record_upload(&self.device, commands, staged);
         }
         pipeline.record_from_picture(&self.device, commands, &job.source);
+        #[cfg(feature = "dolby-vision-5")]
+        super::dovi::record(&processing.dovi, &self.device, commands, job.dovi);
         pipeline.record_run(&self.device, commands, job.timestamps, burn);
         pipeline.record_download(&self.device, commands, job.target);
         Ok(())
@@ -271,6 +300,7 @@ impl Session {
     pub(super) fn prepare_burn(
         &mut self,
         slot: usize,
+        tag: Option<u64>,
         overlays: Option<&mut dyn Overlays>,
     ) -> Result<Option<Staged>, DecodeError> {
         let Some(processing) = self.processing.as_mut() else {
@@ -281,12 +311,12 @@ impl Session {
         let (Some(overlays), Some((overlay, _))) = (overlays, processing.overlay.as_mut()) else {
             return Ok(None);
         };
-        let bitmaps = overlays.bitmaps(index, overlay.size())?;
+        let bitmaps = overlays.tagged_bitmaps(index, tag, overlay.size())?;
         let Some(packed) = overlay.pack(&bitmaps)? else {
             return Ok(None);
         };
         if overlay.needs_room(&packed) {
-            self.wait_for(self.submitted)?;
+            self.wait_all()?;
         }
         let (device, memory) = (&self.device, &self.memory);
         let overlay = self

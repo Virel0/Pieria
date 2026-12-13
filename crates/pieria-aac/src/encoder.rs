@@ -18,6 +18,7 @@ mod channel;
 mod codes;
 mod frame;
 mod mdct;
+mod noise;
 mod output;
 mod parallel;
 mod psycho;
@@ -184,6 +185,7 @@ impl Encoder {
     ) -> Result<Summary, Error> {
         let needed = (self.given + DELAY as u64).div_ceil(LINES as u64);
         self.output.last(needed.saturating_sub(1));
+        self.planner.last(needed.saturating_sub(1));
         while self.output.frames() < needed {
             let frames = (needed - self.output.frames()).min(BATCH as u64) as usize;
             for pcm in &mut self.pcm {
@@ -297,6 +299,7 @@ fn analyse_run(
         )
     };
     let lfe = s.elements().last() == Some(&Element::Low);
+    let power = s.weight_power();
     let mut transform = Transform::default();
     let mut out = Vec::with_capacity(run.len());
     for f in run {
@@ -310,7 +313,7 @@ fn analyse_run(
                 let lines = cut(if low { LFE_BANDWIDTH } else { s.bandwidth() });
                 let start = KEEP + LINES * f;
                 let span = p.get(start..start + SPAN).unwrap_or_default();
-                Analysed::new(model, &mut transform, span, info, top(lines), lines)
+                Analysed::weighted(model, &mut transform, span, info, top(lines), lines, power)
             })
             .collect();
         out.push(prepare(s, analysed));

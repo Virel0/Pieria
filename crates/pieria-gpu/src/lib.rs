@@ -15,9 +15,9 @@
 //! NV12 or P010 pictures in output order; [`decode`] holds the streams' front ends, which say
 //! what the GPU does with each picture.
 //!
-//! [`Gpu::h264_encoder`] opens an H.264 encoder on a device through Vulkan Video, which encodes
-//! a segment at a time ([`H264Encoder::encode_segment`]); [`encode`] holds its settings, the
-//! plan made from a driver's answers, and the checks on what the driver writes.
+//! [`Gpu::encoder`] opens an H.264 or H.265 encoder on a device through Vulkan Video, which
+//! encodes a segment at a time ([`VideoEncoder::encode_segment`]); [`encode`] holds its
+//! settings, the plan made from a driver's answers, and the checks on what the driver writes.
 
 #![deny(unsafe_code)]
 
@@ -106,7 +106,19 @@ impl Gpu {
         device: Option<usize>,
         settings: &Settings,
     ) -> Result<H264Encoder<'_>, EncodeError> {
-        vulkan::encoder::open(&self.0, device, settings).map(H264Encoder)
+        self.encoder(encode::Codec::H264, device, settings)
+    }
+
+    /// Opens an encoder for `settings` in `codec` (H.264, or H.265 Main or Main 10) on the
+    /// device numbered `device` (in the order `pieria gpu` lists them), or on the first device
+    /// that takes them.
+    pub fn encoder(
+        &self,
+        codec: encode::Codec,
+        device: Option<usize>,
+        settings: &Settings,
+    ) -> Result<VideoEncoder<'_>, EncodeError> {
+        vulkan::encoder::open(&self.0, codec, device, settings).map(VideoEncoder)
     }
 
     /// An H.264 decoder that opens its session on the device numbered `device` (in the order
@@ -195,6 +207,29 @@ impl PictureProcessor<'_> {
         self.0.set_burn_in(coding)
     }
 
+    /// As [`PictureProcessor::set_burn_in`], onto output whose transfer is `hdr` (PQ or HLG),
+    /// as [`picture::Process::burn_in_hdr`] says; `None` for SDR output.
+    pub fn set_burn_in_hdr(
+        &mut self,
+        coding: Option<picture::burn::Coding>,
+        hdr: Option<picture::Transfer>,
+    ) -> Result<(), DecodeError> {
+        let target = coding.map(|coding| picture::burn::Target { coding, hdr });
+        self.0.set_burn_in_to(target)
+    }
+
+    /// Has a pass before the shader turn the next pictures, each a 10-bit Dolby Vision
+    /// profile 5 base layer, into HDR10 as `step` (its RPU's composer and conversion) says
+    /// (the `dolby-vision-5` feature); the settings' input must then say 10-bit narrow-range
+    /// with chroma at location 0, as the pass puts out. `None` stops.
+    #[cfg(feature = "dolby-vision-5")]
+    pub fn set_reshaped(
+        &mut self,
+        step: Option<&pieria_dolby_vision::Step>,
+    ) -> Result<(), DecodeError> {
+        self.0.set_reshaped(step)
+    }
+
     /// As [`PictureProcessor::process`], burning `bitmaps` in, laid over the output picture
     /// in order, where [`PictureProcessor::set_burn_in`] asked for it.
     pub fn process_with(
@@ -215,6 +250,12 @@ macro_rules! decoder_methods {
             /// The device's name, once the first picture opened a session.
             pub fn device_name(&self) -> Option<&str> {
                 self.0.name()
+            }
+
+            /// The device's number, in the order `pieria gpu` lists them, once the first
+            /// picture opened a session: two devices may share a name.
+            pub fn device_index(&self) -> Option<usize> {
+                self.0.index()
             }
 
             /// The format the session was opened for, once it is.
@@ -254,6 +295,25 @@ macro_rules! decoder_methods {
                 overlays: Option<Box<dyn picture::burn::Overlays + 'a>>,
             ) {
                 self.0.set_overlays(overlays)
+            }
+
+            /// Has `reshaping` give each picture's Dolby Vision profile 5 RPU, as its tag finds
+            /// it, so a pass before the picture shader turns the picture into HDR10 (the
+            /// `dolby-vision-5` feature); `None` turns it off. Pictures must be processed
+            /// ([`Self::set_process`]), as 10-bit HDR10 input with chroma at location 0.
+            #[cfg(feature = "dolby-vision-5")]
+            pub fn set_reshaping(
+                &mut self,
+                reshaping: Option<Box<dyn picture::dovi::Reshaping + 'a>>,
+            ) {
+                self.0.set_reshaping(reshaping)
+            }
+
+            /// Tags the units pushed from now on with `tag`, such as the place of the frame of
+            /// a file they came from: the bitmaps burned into the pictures they bring are asked
+            /// for with it ([`picture::burn::Overlays::tagged_bitmaps`]).
+            pub fn set_tag(&mut self, tag: Option<u64>) {
+                self.0.set_tag(tag)
             }
 
             /// The GPU time spent in the picture shader so far, from timestamps around it;
@@ -298,11 +358,14 @@ decoder_methods!(
      it shows to `sink` as they're ready, in order."
 );
 
-/// An H.264 encoder on one GPU, encoding a segment at a time: each segment starts with the
-/// parameter sets and an IDR picture, and no picture refers outside its segment.
-pub struct H264Encoder<'a>(vulkan::encoder::Encoder<'a>);
+/// An H.264 or H.265 encoder on one GPU, encoding a segment at a time: each segment starts
+/// with the parameter sets and an IDR picture, and no picture refers outside its segment.
+pub struct VideoEncoder<'a>(vulkan::encoder::Encoder<'a>);
 
-impl H264Encoder<'_> {
+/// The encoder [`Gpu::h264_encoder`] opens: a [`VideoEncoder`] encoding H.264.
+pub type H264Encoder<'a> = VideoEncoder<'a>;
+
+impl VideoEncoder<'_> {
     /// The device's name.
     pub fn device_name(&self) -> &str {
         self.0.name()
@@ -318,17 +381,23 @@ impl H264Encoder<'_> {
         self.0.profile().tuning()
     }
 
-    /// The parameter sets every segment starts with, as the driver wrote them, and whether it
-    /// changed any field Pieria gave it.
+    /// H.264's parameter sets every segment starts with, as the driver wrote them (none for
+    /// H.265), and whether it changed any field Pieria gave it.
     pub fn parameter_sets(&self) -> (Option<&ParameterSets>, bool) {
         self.0.parameter_sets()
     }
 
+    /// The parameter sets every segment starts with, as Annex B: H.264's SPS and PPS, or
+    /// H.265's VPS, SPS and PPS, as the driver wrote them.
+    pub fn header(&self) -> &[u8] {
+        self.0.header()
+    }
+
     /// Encodes one segment of up to the planned number of pictures, each read by `next`, which
-    /// fills an NV12 picture of the planned size (the luma plane, then Cb and Cr interleaved at
-    /// half size) and says whether it did; it says no at the end of the input. The segment is
-    /// written to `out` as an H.264 Annex B byte stream. After a failure the encoder refuses
-    /// further segments.
+    /// fills a picture of the planned size, NV12 or for H.265 Main 10 P010 (the luma plane,
+    /// then Cb and Cr interleaved at half size), and says whether it did; it says no at the end
+    /// of the input. The segment is written to `out` as an Annex B byte stream. After a failure
+    /// the encoder refuses further segments.
     pub fn encode_segment(
         &mut self,
         next: &mut dyn FnMut(&mut [u8]) -> std::io::Result<bool>,

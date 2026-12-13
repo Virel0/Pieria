@@ -110,6 +110,21 @@ counted in the second channel of each pair, out of about 13,500 a stream at 64 k
 - **Bits**: on the piano at 96 kbit/s a frame's sections took 95 bits, its scale factors 284 and
   its values 1,751, where Pieria's took 239, 273 and 1,613.
 
+## Low bit rates
+
+Seven 15-second stereo music clips at 44.1 and 48 kHz (singing, piano, drums), through ffmpeg
+9.0.2's encoder (`-c:a aac -b:a K`) and AudioToolbox (`afconvert -d aac -b K -s 1`, an average bit
+rate), read back with Pieria's decoder as "AudioToolbox's tools" counts:
+
+- **Sample rate.** AudioToolbox wrote 32 kHz streams at 64 kbit/s from both rates, and kept the
+  source's rate at 96 and 128. ffmpeg kept the source's rate.
+- **Noise bands.** On a clip of singing at 48 kHz, ffmpeg sent 45 to 61% of its channels' bands
+  from 4.1 kHz to its bandwidth as noise bands at 64 kbit/s, 17 to 31% at 96 and 5 to 20% at 128,
+  none below 4.1 kHz; on a clip of cymbals at 128, 2 to 28%. AudioToolbox sent none; at 96 kbit/s,
+  10 to 44% of its bands from 2.2 kHz up were intensity bands, counted over both channels.
+- **Bit rate.** As MP4 reports it, ffmpeg's streams came out from 0.1% under to 1.6% over the rate
+  asked for, and AudioToolbox's from 3.7% under to 2.4% over.
+
 ## Temporal noise shaping
 
 ffmpeg's encoder can turn its TNS off (`-aac_tns 0`). On 8 s of noise bursts over quiet pink

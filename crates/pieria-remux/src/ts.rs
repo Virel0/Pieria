@@ -127,7 +127,7 @@ fn unsupported(what: &'static str) -> Error {
 }
 
 /// A track's configuration: Matroska's codec private data, or MP4's box `name`.
-fn config(file: &File<'_>, id: u64, name: &[u8; 4]) -> Result<Vec<u8>, Error> {
+pub(crate) fn config(file: &File<'_>, id: u64, name: &[u8; 4]) -> Result<Vec<u8>, Error> {
     let found = match file {
         File::Matroska(mkv) => mkv
             .tracks

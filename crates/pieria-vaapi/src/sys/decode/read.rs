@@ -27,6 +27,11 @@ impl Session {
         })
     }
 
+    /// Waits for the picture in `slot` to be decoded, without reading it.
+    pub(crate) fn wait(&self, slot: usize) -> Result<(), DecodeError> {
+        self.sync(self.surface(slot)?)
+    }
+
     /// Waits for the picture in `slot`, then copies the part `crop` names to `out`, as NV12 or
     /// P010 with no padding.
     pub(crate) fn read(

@@ -15,3 +15,25 @@ for size in 255x143 1279x719; do
   ffmpeg -hide_banner -loglevel error -c:v libdav1d -i "$name.obu" -fps_mode passthrough \
     -pix_fmt nv12 -f framehash -hash crc32 - | awk -F', *' '!/^#/ { print $NF }' > "$name.crc"
 done
+
+# The AV1 streams the checks on NVENC's AV1 output are tested on: a key frame then an inter
+# frame, each shown as it's decoded (SVT-AV1's low delay), twice, at 8 and 10 bits, as NVENC
+# encodes two segments of two pictures.
+for depth in 8 10; do
+  format=yuv420p
+  [ "$depth" = 10 ] && format=yuv420p10le
+  ffmpeg -hide_banner -loglevel error -y -bitexact -f lavfi -i testsrc2=size=64x64:rate=30 \
+    -frames:v 4 -pix_fmt "$format" -c:v libsvtav1 -preset 12 -crf 60 -g 2 \
+    -svtav1-params pred-struct=1:enable-tf=0 -f obu "av1-ipp-$depth-64x64.obu" 2>&1 |
+    grep -v '^Svt' || true
+done
+
+# The H.265 streams the checks on NVENC's H.265 output are tested on: Main and Main 10, an IDR
+# picture then a P picture, no B pictures, at 64x48.
+for profile in main main10; do
+  format=yuv420p
+  [ "$profile" = main10 ] && format=yuv420p10le
+  ffmpeg -hide_banner -loglevel error -y -bitexact -f lavfi -i testsrc2=size=64x48:rate=30 \
+    -frames:v 2 -pix_fmt "$format" -c:v libx265 -preset ultrafast -crf 40 \
+    -x265-params log-level=error:info=0:bframes=0:keyint=2 "hevc-$profile-64x48.h265"
+done

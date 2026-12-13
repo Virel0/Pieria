@@ -26,7 +26,7 @@ mod frames;
 mod head;
 mod languages;
 
-pub use copy::copy;
+pub use copy::{copy, copy_tracks};
 
 use cues::Cue;
 use element::{UNKNOWN_SIZE, as_u64, fixed_size};

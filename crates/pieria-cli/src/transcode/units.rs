@@ -1,0 +1,181 @@
+//! An encoder's Annex B output turned into the samples containers store: one access unit per
+//! picture, each NAL unit after a 4-byte length, the parameter sets taken out into the stream's
+//! configuration record (`avcC`, `hvcC`), as MP4, Matroska and the MPEG-TS writer take them.
+//!
+//! The encoders here write IDR and P pictures in the order they were given, the parameter sets
+//! before each IDR picture, so a picture starts at its first slice (H.264's `first_mb_in_slice`
+//! of 0, H.265's `first_slice_segment_in_pic_flag`), and any units before that slice that
+//! aren't slices belong to it.
+
+use pieria_core::{Error, Limits};
+use pieria_headers::{config, nal};
+
+use super::encoders::VideoCodec;
+
+/// One encoded picture, as a container stores it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Sample {
+    /// Its NAL units, each after a 4-byte big-endian length, the parameter sets left out.
+    pub(crate) data: Vec<u8>,
+    /// Whether it's an IDR picture.
+    pub(crate) keyframe: bool,
+}
+
+/// The parameter sets the stream's record is made from, as the first segment had them.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct ParameterSets {
+    /// H.265's video parameter set.
+    pub(crate) vps: Option<Vec<u8>>,
+    pub(crate) sps: Option<Vec<u8>>,
+    pub(crate) pps: Option<Vec<u8>>,
+}
+
+impl ParameterSets {
+    /// The configuration record for samples of 4-byte lengths.
+    pub(crate) fn record(&self, codec: VideoCodec) -> Result<Vec<u8>, Error> {
+        let missing = Error::Invalid {
+            at: 0,
+            what: "an encoder's output without its parameter sets",
+        };
+        let (Some(sps), Some(pps)) = (&self.sps, &self.pps) else {
+            return Err(missing);
+        };
+        match codec {
+            VideoCodec::H264 => config::write_avc_config(sps, pps),
+            VideoCodec::H265 => {
+                let vps = self.vps.as_ref().ok_or(missing)?;
+                config::write_hevc_config(vps, sps, pps, &Limits::default())
+            }
+        }
+    }
+}
+
+/// What a NAL unit is, for splitting a stream into pictures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unit {
+    Vps,
+    Sps,
+    Pps,
+    /// A slice: whether it's an IDR picture's, and whether it's its picture's first.
+    Slice {
+        idr: bool,
+        first: bool,
+    },
+    Other,
+}
+
+/// What `unit` (header first) is in `codec`.
+fn unit(codec: VideoCodec, unit: &[u8]) -> Unit {
+    match codec {
+        VideoCodec::H264 => {
+            let kind = unit.first().map_or(0, |h| h & 0x1F);
+            // first_mb_in_slice is ue(v): 0 is the single bit 1.
+            let first = unit.get(1).is_some_and(|b| b & 0x80 != 0);
+            match kind {
+                1 | 5 => Unit::Slice {
+                    idr: kind == 5,
+                    first,
+                },
+                7 => Unit::Sps,
+                8 => Unit::Pps,
+                _ => Unit::Other,
+            }
+        }
+        VideoCodec::H265 => {
+            let kind = unit.first().map_or(0, |h| (h >> 1) & 0x3F);
+            let first = unit.get(2).is_some_and(|b| b & 0x80 != 0);
+            match kind {
+                0..=31 => Unit::Slice {
+                    idr: matches!(kind, 19 | 20),
+                    first,
+                },
+                32 => Unit::Vps,
+                33 => Unit::Sps,
+                34 => Unit::Pps,
+                _ => Unit::Other,
+            }
+        }
+    }
+}
+
+/// Splits `annex_b`, one call's output of an encoder of `codec`, into its pictures in order,
+/// noting in `sets` the parameter sets it carries that `sets` doesn't hold yet. Refused: a
+/// slice before any picture's first, and parameter sets that differ from those noted, as
+/// every segment of a stream shares one record.
+pub(crate) fn samples(
+    codec: VideoCodec,
+    annex_b: &[u8],
+    sets: &mut ParameterSets,
+) -> Result<Vec<Sample>, Error> {
+    let mut out: Vec<Sample> = Vec::new();
+    let mut leading: Vec<&[u8]> = Vec::new();
+    for data in nal::annex_b(annex_b) {
+        let kind = unit(codec, data);
+        let slot = match kind {
+            Unit::Vps => Some(&mut sets.vps),
+            Unit::Sps => Some(&mut sets.sps),
+            Unit::Pps => Some(&mut sets.pps),
+            Unit::Slice { .. } | Unit::Other => None,
+        };
+        if let Some(slot) = slot {
+            note(slot, data)?;
+            continue;
+        }
+        match kind {
+            Unit::Slice { idr, first: true } => {
+                let mut sample = Sample {
+                    data: Vec::with_capacity(data.len() + 64),
+                    keyframe: idr,
+                };
+                for u in leading.drain(..) {
+                    push(&mut sample.data, u);
+                }
+                push(&mut sample.data, data);
+                out.push(sample);
+            }
+            Unit::Slice { first: false, .. } => {
+                let sample = out
+                    .last_mut()
+                    .filter(|_| leading.is_empty())
+                    .ok_or(invalid("a slice that starts no picture before any picture"))?;
+                push(&mut sample.data, data);
+            }
+            _ => leading.push(data),
+        }
+    }
+    // Units after the last slice (an end of sequence, say) stay with the last picture.
+    if let Some(sample) = out.last_mut() {
+        for u in leading {
+            push(&mut sample.data, u);
+        }
+    }
+    Ok(out)
+}
+
+/// Notes a parameter set in `slot`, refusing one that differs from the set noted before.
+fn note(slot: &mut Option<Vec<u8>>, data: &[u8]) -> Result<(), Error> {
+    match slot {
+        Some(known) if known.as_slice() != data => {
+            Err(invalid("parameter sets that change between segments"))
+        }
+        Some(_) => Ok(()),
+        None => {
+            *slot = Some(data.to_vec());
+            Ok(())
+        }
+    }
+}
+
+/// Appends `unit` after its 4-byte length.
+fn push(out: &mut Vec<u8>, unit: &[u8]) {
+    let length = u32::try_from(unit.len()).unwrap_or(u32::MAX);
+    out.extend_from_slice(&length.to_be_bytes());
+    out.extend_from_slice(unit);
+}
+
+fn invalid(what: &'static str) -> Error {
+    Error::Invalid { at: 0, what }
+}
+
+#[cfg(test)]
+mod tests;

@@ -21,7 +21,7 @@ pub(crate) use record::Staged;
 
 use super::{MAX_DEVICE_ALLOCATION, Made, Pipeline};
 use crate::decode::DecodeError;
-use crate::picture::burn::{self, Atlas, Coding, Packed, Plan};
+use crate::picture::burn::{self, Atlas, Packed, Plan, Target};
 use crate::picture::words;
 use crate::vulkan::encoder::memory::memory_type;
 
@@ -69,14 +69,14 @@ pub(crate) struct Overlay {
 
 impl Overlay {
     /// Creates the pipeline for `pipeline`'s output planes, whose bitmaps' colours turn into
-    /// Y'CbCr as `coding` says, with `slots` staging buffers (made when first needed). The device
+    /// Y'CbCr as `target` says, with `slots` staging buffers (made when first needed). The device
     /// is `pipeline`'s, which [`super::unsuitable`] found nothing against, and `max_range` its
     /// `maxStorageBufferRange`. The atlas and a picture's data are bounded by `limits`, raised
     /// for large pictures ([`burn::limits_for`]).
     pub(crate) fn new(
         device: &ash::Device,
         pipeline: &Pipeline,
-        coding: Coding,
+        target: Target,
         (slots, max_range): (usize, u64),
         limits: &Limits,
     ) -> Result<Self, DecodeError> {
@@ -89,7 +89,7 @@ impl Overlay {
             data: Buffer::NONE,
             staging: vec![Buffer::NONE; slots],
             packer: Atlas::new(&burn::limits_for(&pipeline.plan().output, limits)),
-            plan: burn::plan(&pipeline.plan().output, coding),
+            plan: burn::plan(pipeline.plan(), target)?,
             max_range,
         };
         match overlay.create(device, pipeline) {
@@ -176,7 +176,8 @@ impl Overlay {
             .stage(stage)
             .layout(self.layout)];
         // SAFETY: the module's entry point `main` is a compute shader; each map entry gives a
-        // constant ID the shader declares (all 32-bit floats), 4 bytes within `data`
+        // constant ID the shader declares (each 32 bits: floats, and the `uint` HDR mode at
+        // ID 12), 4 bytes within `data`
         // (VUID-VkSpecializationInfo-offset-00773); the layout holds the set and push constants
         // the shader uses. No pipeline cache, no allocator.
         let pipelines =

@@ -7,7 +7,10 @@
 //!              [--threads N]
 //! pieria remux FILE DIR --audio N --starts NS,NS,... [--from SEGMENT] [--format ts]
 //!              [--offset-ms MS]
+//! pieria remux FILE OUT --format mkv [--streams N,N,...]
 //! ```
+//!
+//! With `--format mkv`, streams are copied into one Matroska file instead (`remux/matroska.rs`).
 //!
 //! Without `--video`, the audio stream is copied alone into MPEG-TS segments, on one thread
 //! (`remux/audio.rs`): segment n starts at the first audio frame shown at or after the n-th of
@@ -40,7 +43,8 @@ use pieria_remux::{
 use crate::{Failure, failure, open};
 
 mod audio;
-mod output;
+pub(crate) mod matroska;
+pub(crate) mod output;
 
 use output::{Output, write_atomically, write_failure};
 

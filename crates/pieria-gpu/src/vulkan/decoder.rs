@@ -4,10 +4,13 @@
 
 mod av1;
 mod coding;
+#[cfg(feature = "dolby-vision-5")]
+mod dovi;
 mod h264;
 mod h265;
 mod objects;
 mod opening;
+mod overlap;
 mod parameter_sets;
 mod probe;
 mod process;
@@ -50,6 +53,14 @@ pub(crate) trait FrontEnd {
     fn finish(&mut self, steps: &mut Vec<Step<Self::Job>>);
     /// What the stream held besides its pictures.
     fn stats(&self) -> Stats;
+    /// Tags the units pushed from now on.
+    fn set_tag(&mut self, tag: Option<u64>);
+    /// Keeps the tags of pictures that won't be put out from now on if `keep`, and takes those
+    /// kept since the last call; H.265 alone reports them, for Dolby Vision profile 5's RPUs.
+    #[cfg(feature = "dolby-vision-5")]
+    fn take_unshown(&mut self, _keep: bool) -> Vec<Option<u64>> {
+        Vec::new()
+    }
 }
 
 /// A picture to decode as a session takes it, whatever its codec.
@@ -105,7 +116,11 @@ struct Bitstream {
 struct Pending {
     readback: usize,
     done_at: u64,
+    /// Where its processing runs on the second timeline ([`overlap`]), the count it's done at.
+    tail_at: Option<u64>,
     order: i32,
+    /// The tag of the unit it came from.
+    tag: Option<u64>,
     /// The picture's width and height, after cropping (and processing).
     size: [u32; 2],
     /// Bytes per sample: 1 for NV12, 2 for P010.
@@ -127,6 +142,8 @@ pub(crate) struct Session {
     format: Format,
     caps: probe::DecodeCaps,
     name: String,
+    /// The device's number, in the order `pieria gpu` lists them.
+    index: Option<usize>,
     session: vk::VideoSessionKHR,
     parameters: session::Parameters,
     /// The DPB's pictures, a layer per slot, and with `DPB_AND_OUTPUT_DISTINCT` the pictures
@@ -160,6 +177,8 @@ pub(crate) struct Session {
     unchecked: VecDeque<(u64, usize)>,
     /// The picture shader pictures go through on their way out, if any.
     processing: Option<process::Processing>,
+    /// The second timeline, where processing runs while later pictures decode, if it does.
+    tail: Option<overlap::Tail>,
 }
 
 /// A decoder: a stream's front end, and the session its first picture opened.
@@ -177,6 +196,9 @@ pub(crate) struct Decoder<'v, F: FrontEnd> {
     process: Option<Process>,
     /// Where the bitmaps burned into each picture come from.
     overlays: Option<Box<dyn Overlays + 'v>>,
+    /// Where each picture's Dolby Vision RPU comes from.
+    #[cfg(feature = "dolby-vision-5")]
+    reshaping: Option<Box<dyn crate::picture::dovi::Reshaping + 'v>>,
     _instance: PhantomData<&'v Vulkan>,
 }
 
@@ -194,6 +216,8 @@ impl<'v, F: FrontEnd> Decoder<'v, F> {
             broken: false,
             process: None,
             overlays: None,
+            #[cfg(feature = "dolby-vision-5")]
+            reshaping: None,
             _instance: PhantomData,
         }
     }
@@ -201,6 +225,11 @@ impl<'v, F: FrontEnd> Decoder<'v, F> {
     /// The device's name, once a session is open.
     pub(crate) fn name(&self) -> Option<&str> {
         self.session.as_ref().map(|s| s.name.as_str())
+    }
+
+    /// The device's number, in the order `pieria gpu` lists them, once a session is open.
+    pub(crate) fn index(&self) -> Option<usize> {
+        self.session.as_ref().and_then(|s| s.index)
     }
 
     /// The format the session was opened for, once it is.
@@ -253,6 +282,12 @@ impl<'v, F: FrontEnd> Decoder<'v, F> {
     /// asks for burning in ([`Process::burn_in`]); `None` gives none.
     pub(crate) fn set_overlays(&mut self, overlays: Option<Box<dyn Overlays + 'v>>) {
         self.overlays = overlays;
+    }
+
+    /// Tags the units pushed from now on with `tag`, which the bitmaps of the pictures they
+    /// bring are asked for with ([`Overlays::tagged_bitmaps`]).
+    pub(crate) fn set_tag(&mut self, tag: Option<u64>) {
+        self.stream.set_tag(tag);
     }
 
     /// The GPU time spent in the picture shader so far, where the copy queue writes
@@ -324,14 +359,18 @@ impl<'v, F: FrontEnd> Decoder<'v, F> {
                         session.conceal(from, to)?;
                     }
                 }
-                Step::Output { slot, order } => {
+                Step::Output { slot, order, tag } => {
+                    #[cfg(feature = "dolby-vision-5")]
+                    self.reshape(tag)?;
                     if let Some(session) = self.session.as_mut() {
-                        let overlays = self.overlays.as_deref_mut();
-                        session.output(slot, order, sink, overlays.map(|o| o as _))?;
+                        let overlays = self.overlays.as_deref_mut().map(|o| o as _);
+                        session.output(slot, (order, tag), sink, overlays)?;
                     }
                 }
             }
         }
+        #[cfg(feature = "dolby-vision-5")]
+        self.forget_unshown();
         match self.session.as_mut() {
             Some(session) => session.hand_on(sink, end),
             None => Ok(()),
@@ -363,6 +402,10 @@ impl Session {
                 let range = u64::from(d.properties.limits.max_storage_buffer_range);
                 (range, d.properties.vendor_id)
             });
+        let index = vulkan
+            .devices
+            .iter()
+            .position(|d| d.handle == candidate.handle);
         let (device, queues) = create_device(vulkan, &candidate)?;
         let video = ash::khr::video_queue::Device::new(&vulkan.instance, &device);
         let decode = ash::khr::video_decode_queue::Device::new(&vulkan.instance, &device);
@@ -378,6 +421,7 @@ impl Session {
             format,
             caps: candidate.caps,
             name: candidate.name,
+            index,
             session: vk::VideoSessionKHR::null(),
             parameters: session::Parameters::default(),
             dpb: vk::Image::null(),
@@ -403,10 +447,12 @@ impl Session {
                 let tiling = Tiling::for_vendor(vendor);
                 process::Processing::new(p, vulkan.limits, max_range, tiling)
             }),
+            tail: None,
         };
         session.create_session(&candidate.std_header)?;
         session.create_pictures()?;
         session.create_commands()?;
+        session.create_tail()?;
         if let Some((bits, period)) = timing {
             session.create_timestamps(bits, period)?;
         }
@@ -423,53 +469,6 @@ impl Session {
         // SAFETY: a valid device; waiting has no other rule. Its failure leaves nothing running
         // either.
         let _ = unsafe { self.device.device_wait_idle() };
-    }
-}
-
-impl Drop for Session {
-    fn drop(&mut self) {
-        let d = &self.device;
-        // Unbounded, as destroying anything below needs the device idle and Vulkan has no wait
-        // for idle with a time limit; the instance must outlive every device made from it, so
-        // leaving the objects instead would not help.
-        // SAFETY: waiting for the device to go idle has no valid-usage rule beyond a valid
-        // device, and makes every submission finish, so nothing destroyed below is in use. A
-        // failure (a lost device) leaves nothing running either.
-        let _ = unsafe { d.device_wait_idle() };
-        let video = self.video.fp();
-        if let Some(processing) = self.processing.as_mut() {
-            // SAFETY: the session's device, idle, so nothing submitted is pending.
-            unsafe { processing.destroy(d) };
-        }
-        if self.parameters.handle != vk::VideoSessionParametersKHR::null() {
-            // SAFETY: parameters of this device and session, not in use (the device is idle),
-            // destroyed once and before the session (in `owned`). No allocator.
-            unsafe {
-                (video.destroy_video_session_parameters_khr)(
-                    d.handle(),
-                    self.parameters.handle,
-                    std::ptr::null(),
-                );
-            }
-        }
-        for b in &self.bitstreams {
-            // SAFETY: a buffer and its memory, made from this device for this session, not in
-            // use (the device is idle), each destroyed once.
-            unsafe {
-                d.destroy_buffer(b.mapped.buffer, None);
-                d.free_memory(b.memory, None);
-            }
-        }
-        for owned in self.owned.iter().rev() {
-            // SAFETY: each handle was created from this device, is destroyed once, after
-            // everything created from it (views before images, parameters before sessions,
-            // sessions before their memory, as the list is reversed), and with no allocator, as
-            // it was created.
-            unsafe { owned.destroy(d, video) };
-        }
-        // SAFETY: every object created from the device was destroyed above
-        // (VUID-vkDestroyDevice-device-05137), and its queues are idle.
-        unsafe { d.destroy_device(None) };
     }
 }
 

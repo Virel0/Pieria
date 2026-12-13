@@ -26,7 +26,8 @@ mod vps;
 mod build;
 
 pub use dpb::{
-    Dpb, ListEntry, MOST_SLOTS, Output, Picture, RefLists, RefPicSet, Reference, slot_count,
+    Dpb, ListEntry, MOST_SLOTS, Output, Picture, RefLists, RefPicSet, Reference, Skipping,
+    slot_count,
 };
 pub use hrd::{CpbSchedule, Hrd, HrdSubLayer};
 pub use poc::PicOrderCntState;

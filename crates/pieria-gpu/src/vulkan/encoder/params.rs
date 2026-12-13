@@ -1,7 +1,7 @@
 //! The session parameters: H.264's sequence and picture parameter sets given to the driver
 //! through the Vulkan video headers' structures (`StdVideoH264SequenceParameterSet` and
-//! `StdVideoH264PictureParameterSet`), then read back as the driver encodes them with
-//! `vkGetEncodedVideoSessionParametersKHR`.
+//! `StdVideoH264PictureParameterSet`), or H.265's three (`super::h265`), then read back as the
+//! driver encodes them with `vkGetEncodedVideoSessionParametersKHR`.
 
 use std::ffi::c_void;
 use std::ptr;
@@ -9,9 +9,10 @@ use std::ptr;
 use ash::vk;
 use ash::vk::native as std_video;
 
+use super::h265::StdSets;
 use super::session::check;
 use super::{Encoder, Owned};
-use crate::encode::{EncodeError, Plan, parameter_sets};
+use crate::encode::{EncodeError, Plan, h265_parameter_sets, parameter_sets};
 
 /// The most bytes Pieria reads of the encoded parameter sets; an SPS and a PPS take well under
 /// a hundred.
@@ -151,6 +152,9 @@ impl Encoder<'_> {
     /// Creates the session parameters at the planned quality level and reads back the
     /// parameter sets as the driver encodes them.
     pub(super) fn create_parameters(&mut self) -> Result<(), EncodeError> {
+        if self.plan.codec.is_hevc() {
+            return self.create_h265_parameters();
+        }
         let vui = vui(&self.plan);
         let sps = [sps(&self.plan, &vui)];
         let pps = [pps()];
@@ -182,6 +186,95 @@ impl Encoder<'_> {
         self.read_parameter_sets()
     }
 
+    /// As [`Encoder::create_parameters`], for H.265.
+    fn create_h265_parameters(&mut self) -> Result<(), EncodeError> {
+        let sets = StdSets::new(&self.plan);
+        let add = vk::VideoEncodeH265SessionParametersAddInfoKHR::default()
+            .std_vp_ss(std::slice::from_ref(&sets.vps))
+            .std_sp_ss(std::slice::from_ref(&sets.sps))
+            .std_pp_ss(std::slice::from_ref(&sets.pps));
+        let mut h265 = vk::VideoEncodeH265SessionParametersCreateInfoKHR::default()
+            .max_std_vps_count(1)
+            .max_std_sps_count(1)
+            .max_std_pps_count(1)
+            .parameters_add_info(&add);
+        let mut quality = vk::VideoEncodeQualityLevelInfoKHR::default()
+            .quality_level(self.plan.settings.quality_level);
+        let info = vk::VideoSessionParametersCreateInfoKHR::default()
+            .video_session(self.session)
+            .push_next(&mut h265)
+            .push_next(&mut quality);
+        let create = self.video.fp().create_video_session_parameters_khr;
+        let mut parameters = vk::VideoSessionParametersKHR::null();
+        // SAFETY: the session is this device's H.265 encode session, so the H.265 encode
+        // parameters structure is the one to chain, with one VPS, SPS and PPS, IDs 0, within the
+        // counts given; the SPS names the VPS and the PPS both. The quality level is below the
+        // driver's count (the plan checked). Every pointer the sets hold is into `sets`, boxed
+        // and alive until the call returns. No template, no allocator.
+        let result = unsafe { create(self.device.handle(), &info, ptr::null(), &mut parameters) };
+        check(result, "vkCreateVideoSessionParametersKHR")?;
+        self.parameters = parameters;
+        self.own(Owned::Parameters(parameters));
+        self.read_h265_parameter_sets()
+    }
+
+    /// Reads the VPS, SPS and PPS as the driver encodes them, and checks them.
+    fn read_h265_parameter_sets(&mut self) -> Result<(), EncodeError> {
+        let mut h265 = vk::VideoEncodeH265SessionParametersGetInfoKHR::default()
+            .write_std_vps(true)
+            .write_std_sps(true)
+            .write_std_pps(true);
+        let info = vk::VideoEncodeSessionParametersGetInfoKHR::default()
+            .video_session_parameters(self.parameters)
+            .push_next(&mut h265);
+        let mut h265_feedback = vk::VideoEncodeH265SessionParametersFeedbackInfoKHR::default();
+        let mut feedback = vk::VideoEncodeSessionParametersFeedbackInfoKHR {
+            p_next: ptr::from_mut(&mut h265_feedback).cast::<c_void>(),
+            ..Default::default()
+        };
+        let data = self.encoded_parameters(&info, &mut feedback)?;
+        // Block sizes and tools the driver changed fail here; any other change is noted.
+        self.header = h265_parameter_sets(&data, &self.plan)?;
+        self.overridden = feedback.has_overrides == vk::TRUE
+            || h265_feedback.has_std_vps_overrides == vk::TRUE
+            || h265_feedback.has_std_sps_overrides == vk::TRUE
+            || h265_feedback.has_std_pps_overrides == vk::TRUE;
+        Ok(())
+    }
+
+    /// The parameter sets `info` names, as the driver encodes them, its feedback in `feedback`.
+    fn encoded_parameters(
+        &self,
+        info: &vk::VideoEncodeSessionParametersGetInfoKHR<'_>,
+        feedback: &mut vk::VideoEncodeSessionParametersFeedbackInfoKHR<'_>,
+    ) -> Result<Vec<u8>, EncodeError> {
+        let get = self.encode.fp().get_encoded_video_session_parameters_khr;
+        let device = self.device.handle();
+        let mut size = 0usize;
+        // SAFETY: parameters of this device's encode session holding the sets `info` names
+        // (IDs 0), with the codec's get and feedback structures chained; a null data pointer
+        // asks for the size alone.
+        let result = unsafe { get(device, info, feedback, &mut size, ptr::null_mut()) };
+        check(result, "vkGetEncodedVideoSessionParametersKHR")?;
+        if size == 0 || size > MAX_PARAMETER_BYTES {
+            return Err(EncodeError::Output("parameter sets of an unlikely size"));
+        }
+        let mut data = vec![0u8; size];
+        // SAFETY: as above, with `data` holding `size` bytes for the driver to write.
+        let result = unsafe {
+            get(
+                device,
+                info,
+                feedback,
+                &mut size,
+                data.as_mut_ptr().cast::<c_void>(),
+            )
+        };
+        check(result, "vkGetEncodedVideoSessionParametersKHR")?;
+        data.truncate(size);
+        Ok(data)
+    }
+
     /// Reads the SPS and PPS as the driver encodes them, and checks them.
     fn read_parameter_sets(&mut self) -> Result<(), EncodeError> {
         let mut h264 = vk::VideoEncodeH264SessionParametersGetInfoKHR::default()
@@ -195,32 +288,10 @@ impl Encoder<'_> {
             p_next: ptr::from_mut(&mut h264_feedback).cast::<c_void>(),
             ..Default::default()
         };
-        let get = self.encode.fp().get_encoded_video_session_parameters_khr;
-        let device = self.device.handle();
-        let mut size = 0usize;
-        // SAFETY: parameters of this device's H.264 encode session holding SPS 0 and PPS 0, the
-        // IDs asked for (VUID-vkGetEncodedVideoSessionParametersKHR-pVideoSessionParametersInfo-
-        // 08263 and -08264); the H.264 get and feedback structures are the ones its codec
-        // allows. A null data pointer asks for the size alone.
-        let result = unsafe { get(device, &info, &mut feedback, &mut size, ptr::null_mut()) };
-        check(result, "vkGetEncodedVideoSessionParametersKHR")?;
-        if size == 0 || size > MAX_PARAMETER_BYTES {
-            return Err(EncodeError::Output("parameter sets of an unlikely size"));
-        }
-        let mut data = vec![0u8; size];
-        // SAFETY: as above, with `data` holding `size` bytes for the driver to write.
-        let result = unsafe {
-            get(
-                device,
-                &info,
-                &mut feedback,
-                &mut size,
-                data.as_mut_ptr().cast::<c_void>(),
-            )
-        };
-        check(result, "vkGetEncodedVideoSessionParametersKHR")?;
-        data.truncate(size);
-        self.parameter_sets = Some(parameter_sets(&data, &self.plan.settings)?);
+        let data = self.encoded_parameters(&info, &mut feedback)?;
+        let sets = parameter_sets(&data, &self.plan.settings)?;
+        self.header = sets.bytes.clone();
+        self.parameter_sets = Some(sets);
         self.overridden = feedback.has_overrides == vk::TRUE
             || h264_feedback.has_std_sps_overrides == vk::TRUE
             || h264_feedback.has_std_pps_overrides == vk::TRUE;

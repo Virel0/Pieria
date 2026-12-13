@@ -71,17 +71,74 @@ buffer, so the pictures still never leave the GPU between decoding and readback.
   fields as picture timing SEI messages say, is not timed by those messages: unverified, and
   likely early. The renderer works within limits raised for large pictures as the atlas's are,
   so 8K and other pictures past the defaults' 11 megapixels can be drawn.
+- **Streams cut part-way in:** `--subtitle-offset SECONDS` draws on a picture at time t the
+  subtitles due at t + SECONDS on the subtitles' timeline, for text and picture subtitles,
+  from a file or a Matroska track alike. Picture times are as above: frame-rate timing counts
+  from 0 at the first picture put out; IVF's timestamps are taken as they are, so an IVF
+  stream that kept its file's timestamps needs no offset. The subtitles' timeline is a
+  subtitle file's own times, or for a Matroska track its file's times less the video's first
+  picture put out (`burn-in-from-matroska.md`). So for a stream whose first picture is at P in
+  its file, the offset is P less that timeline's zero: P less the file's start for a subtitle
+  file converted as Melete converts it (ffmpeg writes its times from the file's start), P less
+  the first video picture for a track. SECONDS is digits with at most nine after a point, read
+  exactly to the nanosecond; a sign, an exponent, `NaN`, infinity, more places, a value past
+  an `i64` of nanoseconds (9,223,372,036.854775807 s) or the option without `--subtitles` is
+  refused with exit status 2. A picture's time plus the offset past the largest time is held
+  there. Only the subtitles' clock moves: no picture is dropped or retimed.
+- **Melete's ffmpeg call, which this takes over:** Melete seeks with `-ss O` before `-i` and no
+  `-copyts`, so ffmpeg decodes from the keyframe before O, drops the pictures before O and
+  gives the filters each picture at its time in the file less the file's start and O
+  (`docs/observations/subtitle-burn-in.md`). Text subtitles, converted to an ASS file with
+  times from the file's start, are drawn between `setpts=PTS+O/TB` and `setpts=PTS-O/TB`, so
+  on the file's timeline. Picture subtitles come from the same seeked input (`[0:N]` into
+  `overlay`), moved by the same seek, so they're paired with no `setpts`. In both, the
+  subtitle at T in the file is drawn on the picture at T. With Pieria, Melete hands
+  `gpu-decode` a stream starting at its picture at O and `--subtitle-offset` the same `O` it
+  writes into `-ss` and `setpts` (`{:.3}` seconds), for an ASS file it converted; for a
+  Matroska track, O less the video's first picture's time from the file's start, which is O
+  where the video starts the file. Where the stream starts at an earlier keyframe K, the
+  offset is K's time instead, and the pictures before O are for the caller to drop.
 - **Fonts on the command line:** `--fonts` takes the regular files in the folder that start as
   TrueType, OpenType or collection files do (`00 01 00 00`, `true`, `OTTO`, `ttcf`), whatever
   their names, as `pieria fonts` saves a video's attachments as `font{index}`: at most 1,000,
   each within `Limits::max_allocation` and all within four times it. They are read once and
-  shared by every renderer. No fallback font is given, so text whose font isn't among them
-  isn't drawn.
-- **Not on HDR pictures yet:** subtitles are display R'G'B' for SDR. Burned into PQ or HLG
-  pictures as they are, white would be coded near PQ's 10,000 cd/m2, so `--subtitles` on a PQ
-  or HLG stream is refused (exit status 4) unless the pictures are tone-mapped to SDR. Drawing
-  them into HDR at BT.2408's HDR reference white of 203 cd/m2, with BT.709's primaries turned
-  into BT.2020's, is for a later change.
+  shared by every renderer. A family or character they and the video's attached fonts lack is
+  looked for in the system's font folders, then drawn with Noto Sans, built in
+  (`fallback-font.md`).
+- **On HDR pictures:** subtitles are SDR display R'G'B'. On PQ or HLG pictures that aren't
+  tone-mapped (BT.2100: BT.2020's primaries and non-constant-luminance matrix), each colour is
+  placed so that SDR's full signal lands at BT.2408's HDR reference white of 203 cd/m2
+  (`picture::burn::hdr`), in 64-bit floats on the host for the constants and the CPU's
+  reference, as above:
+  1. The script's `YCbCr Matrix` rule is kept by reading the codes it gives with BT.709's
+     matrix in the range it names (narrow for `TV.*`, full for `PC.*`): the colour BT.709
+     video would show for them. Only the matrix moves colours, so white stays at 203 cd/m2
+     and black at 0 whatever the output's range. `None` and picture subtitles (taken as
+     BT.709) leave colours as they are; a missing setting moves colours as BT.601's codes on
+     BT.709 video do. The result is clamped to 0 to 1, as an SDR display shows it, so no
+     subtitle passes 203 cd/m2.
+  2. Display light by BT.1886's EOTF with a black of 0 (a power of 2.4), the inverse of
+     tone mapping's last step (`gpu-shaders.md`), so a colour placed in HDR and tone-mapped
+     back keeps its light below the EETF's knee (a test holds it to that).
+  3. BT.709's primaries to BT.2020's by the 3x3 matrix worked out from both sets of primaries
+     and D65 (the inverse of tone mapping's), times 203 cd/m2. BT.709's gamut lies inside
+     BT.2020's, so every component stays from 0 to 203 cd/m2.
+  4. PQ: SMPTE ST 2084's inverse EOTF (white 0.5807, 10-bit narrow code 573). HLG: BT.2100's
+     inverse OOTF for its reference display of 1,000 cd/m2 and system gamma 1.2 (display
+     light Fd of luminance Yd is scene light Fd Yd^((1 - 1.2) / 1.2), Yd from BT.2020's
+     coefficients), then the OETF (white 0.7499, code 721), BT.2408's 75 % HLG reference
+     level; the same display tone mapping assumes for HLG.
+  5. BT.2020's matrix in the output's range, at its depth, as in step 1 of SDR's coding.
+
+  A pixel's colour is taken out of its own alpha first (its premultiplied R'G'B' divided by
+  its alpha, at most 1), placed, and multiplied by its alpha and opacity again, so the "over"
+  stays linear in code values as for SDR: laid over the picture's PQ or HLG signal, chroma
+  averaged over each block likewise. The command line does this where the stream's transfer
+  is PQ or HLG and `--tonemap` isn't given; a stream whose matrix is neither BT.2020's
+  non-constant luminance nor unsaid, or whose primaries are neither BT.2020's nor unsaid, or
+  `--matrix`, is refused with exit status 4, as its pictures wouldn't be BT.2100's. In the
+  library, burning into HDR output is refused unless the picture shader keeps colours (no
+  tone mapping, no change of matrix).
 - **Checked against:** the CPU's maths in 64-bit floats (`picture::burn::reference`), straight
   from the bitmaps rather than from the atlas and lists, which the GPU test holds every device
   to within one code value; and ffmpeg's `subtitles` filter as a black box on the same picture,
@@ -101,6 +158,30 @@ bitmaps cover, so a script with many events small or large costs the GPU no more
 pixels. Coding colours as the script's `YCbCr Matrix` says, rather than in the output's own
 Y'CbCr, matches what ffmpeg's `subtitles` filter puts out, so subtitles keep the colours Melete's
 viewers see today; scripts made for VSFilter, which leave the setting out, were authored for
-BT.601's codes.
+BT.601's codes. `--subtitle-offset` takes seconds written as Melete writes them for `-ss` and
+`setpts`, so it can pass the same string; it's named for what it moves, as `gpu-decode`
+neither seeks nor drops pictures, which a name like `--start` would suggest. Reading it as
+decimal digits rather than a float keeps `NaN`, infinities, signs and rounding out at the
+command line, and refusing a negative offset costs nothing, as a stream's first picture is
+never before its subtitles' zero.
+
+On HDR pictures, ffmpeg's `subtitles` filter and `overlay`, which Melete uses, put SDR code
+values in as they are (`docs/observations/subtitle-burn-in.md`): white text at about
+9,900 cd/m2 on PQ, which displays clip to their peak, and a mid grey at 93 cd/m2 rather than
+38. BT.2408 places SDR's white at 203 cd/m2 when SDR and HDR are mixed, the level it gives
+graphics and a white card, so subtitles sit where the picture's own white does; and as tone
+mapping's white is 203 too, a subtitle colour below its knee keeps its light on the same
+pictures tone-mapped. Blending
+in the output's non-linear signal rather than in linear light keeps the composite as it is for
+SDR: linear in code values, samples no bitmap covers exactly as the picture shader wrote them,
+and chroma averaged in the same space as luma, so 4:2:0 edges don't fringe. Linear light would
+instead turn every covered luma sample, with the chroma it shares with three others, through
+PQ's EOTF or HLG's OOTF and back, rounding the picture under every outline and shadow. ASS and
+picture subtitles are drawn for blending in SDR's non-linear signal, and PQ and HLG are
+non-linear signals spaced for the eye too, so edges stay close to SDR's look: a white pixel
+half covering black comes out at 9.0 cd/m2 on PQ and 25.7 on HLG, against 38.8 for the same
+blend in SDR at 203 cd/m2 and 102 in linear light. Taking each colour out of its alpha before
+placing it is what keeps edges right: placing the premultiplied colour (a darker grey at the
+same alpha) would darken every edge twice.
 
 Date: 2026-12-11

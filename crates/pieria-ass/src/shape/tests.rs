@@ -117,3 +117,33 @@ fn draws_missing_characters_with_the_fallback() {
         .collect();
     assert_eq!(faces, [0, 1]);
 }
+
+#[test]
+fn moves_on_after_italic_text_only_left_to_right() {
+    // Lato Italic's f reaches past its advance, so upright text after it moves on; within a
+    // right-to-left run that would open a gap inside the italic word instead.
+    let mut italic = look();
+    italic.italic = true;
+    let all = [look(), italic];
+    let advances = |text: &str| -> Vec<f32> {
+        let looks = text
+            .char_indices()
+            .flat_map(|(i, c)| {
+                let look = usize::from(i < text.len() - 1);
+                std::iter::repeat_n(look, c.len_utf8())
+            })
+            .collect();
+        let shaped = shaped(text, looks, &all);
+        let mut glyphs: Vec<&Glyph> = shaped.items.iter().flat_map(|i| &i.glyphs).collect();
+        glyphs.sort_by_key(|g| g.cluster);
+        glyphs.iter().map(|g| g.advance).collect()
+    };
+    let ltr = advances("ffH");
+    assert!(ltr[1] > ltr[0], "the last italic f is widened: {ltr:?}");
+    // U+202E starts a right-to-left override; its own glyph comes first.
+    let rtl = advances("\u{202E}ffH");
+    assert_eq!(
+        rtl[1], rtl[2],
+        "both italic f's keep their advance: {rtl:?}"
+    );
+}

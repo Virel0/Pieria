@@ -90,6 +90,23 @@ make alac-apple.m4a 0.5 8000 stereo "$stereo" -c:a alac_at
 make wavpack.wv 0.5 8000 5.1 "$surround" -c:a wavpack -sample_fmt s16p
 make wavpack.mka 0.5 8000 stereo "$stereo" -c:a wavpack -sample_fmt s16p
 make wavpack-float.wv 0.5 8000 stereo "$stereo" -c:a wavpack
+# TrueHD from ffmpeg's encoder: raw, and copied into Matroska and MP4. (ffmpeg doesn't find the
+# stream again in a transport stream it writes this short.)
+make truehd.thd 0.5 48000 stereo "$stereo" -c:a truehd -strict -2 -sample_fmt s16p -f truehd
+for container in mka mp4; do
+  ffmpeg $quiet -f truehd -i truehd.thd -c copy -strict -2 "truehd.$container"
+done
+# DTS-HD Master Audio streams pieria-dts's tests/files/xll.py writes (lossless alone, and over
+# a lossy core), copied into Matroska and MP4.
+for name in xll-16bit xll-core; do
+  for container in mka mp4; do
+    ffmpeg $quiet -f dts -i "../../../pieria-dts/tests/files/$name.dtshd" -c copy -bitexact \
+      "$name.$container"
+  done
+done
+# The one over the core with its second frame lost, its timestamps left as they were.
+ffmpeg $quiet -f dts -i ../../../pieria-dts/tests/files/xll-core.dtshd -c copy \
+  -bsf:a 'noise=drop=eq(n\,1)' -bitexact xll-core-lost.mka
 # Stereo after ac3.ac3's 5.1: a stream whose layout changes, put together by the tests.
 make ac3-stereo.ac3 0.5 32000 stereo "$stereo" -c:a ac3 -b:a 64k
 # Opus from libopus's encoder through ffmpeg: stereo in Ogg, Matroska and MP4, mono in WebM,
@@ -305,10 +322,14 @@ for file in flac.flac flac.mka flac.mp4 pcm.wav pcm-rf64.wav pcm.aiff pcm-float.
   aac-he.aac aac-he.m4a aac-he.mka aac-he-mono.ts aac-apple-lc.m4a aac-apple-he.m4a \
   aac-apple-he-mono.m4a aac-apple-lc-frag.m4a aac-apple-lc-two.m4a aac-hev2.aac aac-hev2.m4a \
   aac-hev2.mka aac-hev2.ts aac-apple-hev2.m4a alac.m4a alac.mka alac-apple.m4a wavpack.wv wavpack.mka wavpack-float.wv opus.opus opus.mka \
-  opus.mp4 opus.webm opus-5.1.opus opus-5.1.ts opus-255.mka opus-255-four.opus; do
-  samples=$(ffmpeg -hide_banner -loglevel error -i "$file" -map 0:a:0 -f s32le - | wc -c)
-  channels=$(ffprobe -v error -select_streams a:0 -show_entries stream=channels -of default=nw=1:nk=1 "$file" | head -n 1)
-  ebur128=$(ffmpeg -hide_banner -nostats -loglevel error -i "$file" -map 0:a:0 \
+  opus.mp4 opus.webm opus-5.1.opus opus-5.1.ts opus-255.mka opus-255-four.opus truehd.thd \
+  truehd.mka truehd.mp4; do
+  # ffmpeg doesn't recognise a raw TrueHD stream this short unless told.
+  given=
+  case $file in *.thd) given='-f truehd' ;; esac
+  samples=$(ffmpeg -hide_banner -loglevel error $given -i "$file" -map 0:a:0 -f s32le - | wc -c)
+  channels=$(ffprobe -v error $given -select_streams a:0 -show_entries stream=channels -of default=nw=1:nk=1 "$file" | head -n 1)
+  ebur128=$(ffmpeg -hide_banner -nostats -loglevel error $given -i "$file" -map 0:a:0 \
     -af 'ebur128=peak=true+sample:metadata=1,ametadata=print:file=-' -f null - |
     awk -F= '
       /^lavfi.r128.I=/ { i = $2 }
@@ -392,3 +413,45 @@ PY
 
 # The same at 96 kHz, 11,851 samples: the description says 48,000.
 make aac-96000.m4a 0.12345 96000 mono "$(tone 440 0.5)" -c:a aac -b:a 64k
+
+# Windows (`each_block_from`, `pieria pcm`): a ramp at 4,410 Hz whose every sample is its place
+# in the stream (from -15000, rising by one, back to -15000 after 30000), in FLAC frames of 512
+# samples, in Matroska with a cluster and cue every second and in MP4, so a block's first sample
+# says where it sits. The MP4 file is encoded again rather than copied, as a copy would take
+# Matroska's times in milliseconds for its own.
+ramp='aevalsrc=exprs=(mod(n\,30000)-15000)/32768:s=4410:d=5'
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$ramp" -c:a flac -sample_fmt s16 -compression_level 12 \
+  -frame_size 512 -cluster_time_limit 1000 pcm-ramp.mka
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$ramp" -c:a flac -sample_fmt s16 -compression_level 12 \
+  -frame_size 512 pcm-ramp.mp4
+# What ffmpeg writes for Melete's windows of the MP4 file (-ss FROM -t LENGTH before -i): each
+# line the window, the samples at 4,410 Hz and the first, and the samples resampled to 3 kHz.
+for window in 0:1 1.25:2.5 2.345:1.234 4.5:5; do
+  from=${window%:*} length=${window#*:}
+  window() {
+    ffmpeg -nostdin -loglevel error -ss "$from" -t "$length" -i pcm-ramp.mp4 -map 0:a:0 "$@" \
+      -f s16le -
+  }
+  samples=$(($(window | wc -c) / 2))
+  first=$(window | od -An -td2 -N2 | tr -d ' ')
+  resampled=$(($(window -ar 3000 | wc -c) / 2))
+  echo "$from $length $samples $first $resampled"
+done > pcm-windows.txt
+
+# Lossy windows through a seek: five seconds of a gliding tone as AAC and as Opus in Matroska,
+# a cluster and cue every second, timed as ffmpeg times them (AAC's priming before 0, Opus's
+# delay in milliseconds that round).
+glide='aevalsrc=0.3*sin(2*PI*(200*t+40*t*t)):s=48000:d=5'
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$glide" -c:a aac -b:a 32k -cluster_time_limit 1000 window-aac.mka
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$glide" -c:a libopus -b:a 24k -cluster_time_limit 1000 window-opus.mka
+# The MP4 ramp starting half a second late, by an empty edit.
+# shellcheck disable=SC2086
+ffmpeg $quiet -itsoffset 0.5 -i pcm-ramp.mp4 -c copy pcm-ramp-late.mp4
+# The AAC glide half a second after a picture, so its frames start off the stream's grid.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "testsrc2=size=32x32:rate=4:duration=6" -f lavfi -itsoffset 0.5 \
+  -i "$glide" -c:v libx264 -g 4 -c:a aac -b:a 32k -cluster_time_limit 1000 window-aac-late.mkv

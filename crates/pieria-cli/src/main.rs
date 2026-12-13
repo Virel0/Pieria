@@ -6,28 +6,40 @@
 //! back into the same types. `pieria keyframes FILE [STREAM]` prints a video stream's
 //! [`KeyframeList`](pieria_probe::KeyframeList) the same way: the stream at that place in the
 //! report's streams, or the first video stream. `pieria remux FILE DIR ...` copies a video and
-//! an audio stream into HLS segments in a folder (see [`remux`]). `pieria loudness [--threads N]
-//! FILE [STREAM]` measures an audio stream's loudness (see [`loudness`]). `pieria convert FILE
+//! an audio stream into HLS segments in a folder (see [`remux`]), and `pieria remux FILE OUT
+//! --format mkv` chosen streams into a Matroska file (see [`remux::matroska`]). `pieria loudness [--threads N]
+//! FILE [STREAM]` measures an audio stream's loudness (see [`loudness`]), and `pieria pcm FILE
+//! --format s16le|f32le` writes an audio stream, or a window of it, as raw PCM (see [`pcm`]).
+//! `pieria convert FILE
 //! OUT --to alac` writes the first audio stream as ALAC in an M4A file (see [`convert`]), and
 //! `--to eac3` or `--to ac3` an audio stream as E-AC-3 or AC-3, raw or in MP4 (see [`encode`]),
-//! and `--to mp3` the first audio stream as an MP3 file (see [`mp3`]). `pieria gpu` describes the
+//! and `--to mp3` the first audio stream as an MP3 file (see [`mp3`]), `--to opus` as an Ogg
+//! Opus file (see [`opus`]), and `--to flac` as a FLAC file (see [`convert::flac`]); with
+//! `--copy-tags`, they copy the source's tags. `pieria gpu` describes the
 //! machine's GPUs and their video codec operations (see [`gpu`]), with exit statuses of its own,
 //! and `pieria gpu-encode` encodes raw pictures to H.264 or H.265 on a GPU (see [`gpu_encode`]);
 //! `pieria gpu-decode` decodes H.264, H.265 or AV1 to raw pictures on one, through Vulkan Video,
-//! VA-API or NVDEC (see [`gpu_decode`]), and `pieria decode` MPEG-2 video on the processor (see
-//! [`decode`]).
-//! `pieria nvenc-encode` encodes raw pictures to H.264 with NVIDIA's NVENC, for measuring (see
-//! [`nvenc`]). `pieria ssim REFERENCE COPY --width W --height H --format FORMAT` scores raw
-//! frames against their source with SSIM (see [`ssim`]), and `pieria nmr REFERENCE COPY
-//! --channels C --rate HZ` raw audio with a noise-to-mask ratio and SNR (see [`nmr`]).
+//! VA-API or NVDEC (see [`gpu_decode`]), and `pieria decode` MPEG-2 or H.264 video on the
+//! processor (see [`decode`]).
+//! `pieria nvenc-encode` encodes raw pictures to H.264, H.265 or AV1 with NVIDIA's NVENC, for
+//! measuring (see [`nvenc`]). `pieria ssim REFERENCE COPY --width W --height H --format FORMAT`
+//! scores raw frames against their source with SSIM (see [`ssim`]), and `pieria nmr REFERENCE
+//! COPY --channels C --rate HZ` raw audio with a noise-to-mask ratio and SNR (see [`nmr`]).
+//! `pieria transcode FILE DIR ...` decodes a video stream on the GPU, processes and encodes it
+//! there again, converts an audio stream to AAC, and writes HLS segments (see [`transcode`]).
 //! `pieria subtitles FILE [STREAM] --pictures DIR` saves a picture subtitle stream's pictures as
 //! PNG files and lists them (see [`pictures`]).
+//! `pieria trickplay FILE DIR --width W` makes seek-bar previews from a video's keyframes, tiled
+//! into JPEG sheets (see [`trickplay`]), and `pieria black-frames FILE` measures how much of each
+//! second's picture is black over a window of a video (see [`black_frames`]); both decode on a
+//! GPU, or MPEG-2 on the processor ([`stills`]).
 //!
-//! Without `--threads`, `loudness`, `silence`, `convert`, `decode`, `ssim` and `nmr` work on as
-//! many threads as the machine has cores free when they start (`Threads::free`), so a job takes
-//! every core of an idle machine and fewer when other work is running; `loudness` takes at most
-//! 4, as its measuring bounds it. A host that runs them in the background should also start them
-//! at a low priority (`docs/decisions/threads.md`).
+//! Without `--threads`, `loudness`, `silence`, `convert`, `decode`, `ssim`, `nmr`, and
+//! `trickplay` and `black-frames` on MPEG-2, work on as many threads as the machine has cores
+//! free when they start (`Threads::free`), so a job takes every core of an idle machine and fewer
+//! when other work is running; `loudness` takes at most 4, as its measuring bounds it. A host
+//! that runs them in the background should also start them at a low priority
+//! (`docs/decisions/threads.md`).
 //! `--threads N` sets the count, and `--threads 1` runs the job on one thread. `remux` starts at
 //! most one thread beside its own, to read ahead, so it doesn't measure.
 //!
@@ -47,6 +59,7 @@
 #![forbid(unsafe_code)]
 
 mod aac;
+mod black_frames;
 mod convert;
 mod decode;
 mod encode;
@@ -54,17 +67,25 @@ mod fonts;
 mod gpu;
 mod gpu_decode;
 mod gpu_encode;
+mod level;
 mod loudness;
 mod m4a;
 mod mp3;
 mod nmr;
 mod nvenc;
+mod opus;
+mod pcm;
 mod pictures;
 mod remux;
 mod silence;
 mod ssim;
+mod stills;
 mod subtitles;
+#[cfg(test)]
+mod testing;
 mod tracks;
+mod transcode;
+mod trickplay;
 
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -79,38 +100,65 @@ const USAGE: &str = "usage: pieria probe FILE
        pieria fonts FILE [DIR]
        pieria loudness [--threads N] FILE [STREAM]
        pieria loudness [--threads N] --album FILE...
+       pieria pcm FILE [STREAM] --format s16le|f32le [--from SECONDS] [--duration SECONDS]
+                  [--channels 1|2] [--rate HZ] [--loudness]
+       pieria level FILE OUT --gain DB --true-peak DBTP [--bitrate KBPS] [--rate HZ]
+                    [--threads N]
        pieria silence [--threads N] [--noise LEVEL] [--duration SECONDS] FILE [STREAM]
        pieria convert [--threads N] FILE OUT --to alac [--channels 1|2|6]
-                      [--levels CENTRE,SURROUND,LFE] [--compress OPTIONS] [--tag KEY=VALUE]...
+                      [--levels CENTRE,SURROUND,LFE] [--compress OPTIONS] [--copy-tags]
+                      [--tag KEY=VALUE]...
+       pieria convert [--threads N] FILE OUT --to flac [--channels 1|2] [--copy-tags]
+                      [--tag KEY=VALUE]...
        pieria convert [--threads N] FILE OUT --to eac3|ac3 [--stream N] [--bitrate KBPS]
                       [--dialnorm DB] [--format raw|mp4]
        pieria convert [--threads N] FILE OUT --to mp3 [--bitrate KBPS] [--channels 1|2]
-                      [--tag KEY=VALUE]...
+                      [--copy-tags] [--tag KEY=VALUE]...
        pieria convert [--threads N] FILE OUT --to aac [--bitrate KBPS | --quality Q]
-                      [--channels 1|2] [--format m4a|adts] [--tag KEY=VALUE]...
+                      [--channels 1|2] [--format m4a|adts] [--copy-tags] [--tag KEY=VALUE]...
+       pieria convert [--threads N] FILE OUT --to opus [--bitrate KBPS] [--channels 1|2]
+                      [--copy-tags] [--tag KEY=VALUE]...
        pieria remux FILE DIR --video N [--audio N] --starts NS,NS,... [--from SEGMENT]
                     [--format fmp4|ts] [--offset-ms MS] [--dolby-vision] [--dolby-vision-81]
                     [--threads N]
        pieria remux FILE DIR --audio N --starts NS,NS,... [--from SEGMENT] [--format ts]
                     [--offset-ms MS]
+       pieria remux FILE OUT --format mkv [--streams N,N,...]
        pieria gpu
        pieria gpu-encode IN OUT --width W --height H --fps N/D --codec h264|h265
                          [--qp N | --bitrate B [--rate-control cbr|vbr]] [--quality-level L]
                          [--device N] [--gop N] [--pixel-format nv12|yuv420p|p010]
                          [--api vulkan|vaapi]
        pieria gpu-decode IN -o OUT [--device N] [--api auto|vulkan|vaapi|nvdec]
-                         [--scale WxH] [--filter bilinear|bicubic] [--depth 8|10]
-                         [--matrix bt709|bt601] [--tonemap sdr|N]
-                         [--subtitles FILE [--fonts DIR]]
+                         [--video-stream N] [--scale WxH] [--filter bilinear|bicubic]
+                         [--depth 8|10] [--matrix bt709|bt601] [--tonemap sdr|N]
+                         [--subtitles FILE [--subtitle-stream N] [--fonts DIR]
+                                          [--subtitle-offset SECONDS]]
+       pieria transcode FILE DIR --video N --starts NS,NS,... [--from SEGMENT]
+                        --codec h264|h265 [--bitrate B [--rate-control cbr|vbr] | --qp N]
+                        [--format ts|fmp4] [--offset-ms MS]
+                        [--api auto|vulkan|vaapi] [--encoder auto|vulkan|vaapi|nvenc]
+                        [--quality-level L]
+                        [--preset p1..p7] [--device N] [--scale WxH | --height H]
+                        [--filter bilinear|bicubic] [--depth 8|10] [--matrix bt709|bt601]
+                        [--tonemap sdr|N] [--subtitles FILE [--subtitle-stream N] [--fonts DIR]]
+                        [--audio N [--channels 1|2|6] [--audio-bitrate KBPS]
+                                   [--levels CENTRE,SURROUND,LFE] [--compress OPTIONS]]
        pieria decode IN -o OUT [--threads N]
-       pieria nvenc-encode IN OUT --width W --height H --fps N[/D] --codec h264
+       pieria nvenc-encode IN OUT --width W --height H --fps N[/D] --codec h264|h265|av1
                     [--qp N | --bitrate B [--rate-control cbr|vbr]] [--device N] [--gop N]
-                    [--pixel-format nv12|yuv420p] [--preset p1..p7]
+                    [--pixel-format nv12|yuv420p|p010] [--preset p1..p7]
                     [--tuning high-quality|low-latency|ultra-low-latency] [--lookahead N]
                     [--aq] [--frames N]
+       pieria trickplay FILE DIR --width W [--height H] [--interval SECONDS] [--columns N]
+                        [--rows N] [--stream N] [--api auto|vulkan|vaapi|nvdec] [--threads N]
+       pieria black-frames FILE [STREAM] [--start SECONDS] [--length SECONDS]
+                           [--threshold LEVEL] [--width W] [--api auto|vulkan|vaapi|nvdec]
+                           [--threads N]
        pieria ssim [--threads N] [--window gaussian|8x8] --width W --height H
                    --format yuv420p|yuv420p10le|nv12|p010 REFERENCE COPY
        pieria nmr [--threads N] [--delay SAMPLES] --channels C --rate HZ REFERENCE COPY
+       pieria licences
        pieria --version
 ";
 
@@ -158,10 +206,19 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
         [command, file, dir] if command == "fonts" => fonts::run(file, Some(dir)),
         [command, rest @ ..] if command == "loudness" => loudness::run(rest),
         [command, rest @ ..] if command == "silence" => silence::run(rest),
+        [command, rest @ ..] if command == "pcm" => pcm::run(rest),
+        [command, rest @ ..] if command == "level" => level::run(rest),
         [command, rest @ ..] if command == "convert" && encode::wanted(rest) => encode::run(rest),
         [command, rest @ ..] if command == "convert" && mp3::wanted(rest) => mp3::run(rest),
         [command, rest @ ..] if command == "convert" && aac::wanted(rest) => aac::run(rest),
+        [command, rest @ ..] if command == "convert" && opus::wanted(rest) => opus::run(rest),
+        [command, rest @ ..] if command == "convert" && convert::flac::wanted(rest) => {
+            convert::flac::run(rest)
+        }
         [command, rest @ ..] if command == "convert" => convert::run(rest),
+        [command, rest @ ..] if command == "remux" && remux::matroska::wanted(rest) => {
+            remux::matroska::run(rest)
+        }
         [command, rest @ ..] if command == "remux" => {
             let options = remux::options(rest).ok_or(Failure::new(2, USAGE.trim_end()))?;
             remux::remux(&options)
@@ -170,9 +227,13 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
         [command, rest @ ..] if command == "gpu-encode" => gpu_encode::run(rest),
         [command, rest @ ..] if command == "gpu-decode" => gpu_decode::run(rest),
         [command, rest @ ..] if command == "decode" => decode::run(rest),
+        [command, rest @ ..] if command == "transcode" => transcode::run(rest),
         [command, rest @ ..] if command == "nvenc-encode" => nvenc::run(rest),
+        [command, rest @ ..] if command == "trickplay" => trickplay::run(rest),
+        [command, rest @ ..] if command == "black-frames" => black_frames::run(rest),
         [command, rest @ ..] if command == "ssim" => ssim::run(rest),
         [command, rest @ ..] if command == "nmr" => nmr::run(rest),
+        [command] if command == "licences" => write_out(|out| licences(out)),
         [flag] if flag == "--version" => {
             write_out(|out| writeln!(out, "pieria {}", env!("CARGO_PKG_VERSION")))
         }
@@ -181,6 +242,17 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
         }
         _ => Err(Failure::new(2, USAGE.trim_end())),
     }
+}
+
+/// Writes the notices of what is built into the program under its own licence: the font
+/// burned-in subtitles fall back to, under the SIL Open Font License 1.1.
+fn licences(out: &mut impl Write) -> io::Result<()> {
+    writeln!(
+        out,
+        "Noto Sans Regular 2.015 is built in to draw burned-in subtitles. Its notice and licence:"
+    )?;
+    writeln!(out)?;
+    out.write_all(pieria_ass::BUILT_IN_FONT_LICENCE.as_bytes())
 }
 
 /// Describes the file at `path` and prints its report.
@@ -195,6 +267,35 @@ fn keyframes(path: &OsString, stream: Option<usize>) -> Result<(), Failure> {
     let file = open(path)?;
     let list = pieria_probe::keyframes(&file, &Limits::default(), stream).map_err(failure)?;
     print_json(&list)
+}
+
+/// Opens the output `path` with `options`, then runs `write` on it. If that fails, the output
+/// is removed again, so a failed conversion leaves no file behind; but only a regular file this
+/// run created. Whatever was at `path` before (a file, a device such as `/dev/null`, a FIFO)
+/// is left where it is.
+pub(crate) fn write_output<T>(
+    path: &OsString,
+    options: &std::fs::OpenOptions,
+    write: impl FnOnce(std::fs::File) -> Result<T, Failure>,
+) -> Result<T, Failure> {
+    let cant = |e: io::Error| Failure::new(1, format!("can't create the output: {}", e.kind()));
+    // Created new where nothing was there, so that "this run created it" holds even if
+    // something appears at the path meanwhile; that is then opened as it is.
+    let fresh = options.clone().create_new(true).open(path);
+    let (file, created) = match fresh {
+        Ok(file) => (file, true),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            (options.open(path).map_err(cant)?, false)
+        }
+        Err(e) => return Err(cant(e)),
+    };
+    let regular = file.metadata().is_ok_and(|m| m.is_file());
+    let written = write(file);
+    if written.is_err() && created && regular {
+        // Nothing useful can be done if this fails too: the conversion's own failure is reported.
+        let _ = std::fs::remove_file(path);
+    }
+    written
 }
 
 pub(crate) fn open(path: &OsString) -> Result<std::fs::File, Failure> {

@@ -49,6 +49,8 @@ pub(crate) fn read<S: Source + ?Sized>(
     .map_err(failure)
 }
 
+/// The subtitles of the Matroska track numbered `number`, times less `start`, and whether
+/// they're ASS or SSA.
 fn matroska<S: Source + ?Sized>(
     file: &S,
     number: u64,
@@ -66,16 +68,11 @@ fn matroska<S: Source + ?Sized>(
         })?;
     let scale = i64::try_from(mkv.info.timestamp_scale).unwrap_or(i64::MAX);
     let ns = |ticks: i64| ticks.saturating_mul(scale);
-    let default = track
-        .default_duration_ns
-        .and_then(|d| i64::try_from(d).ok())
-        .unwrap_or(0);
     let mut frames = Vec::new();
     pieria_mkv::each_frame(file, &mkv, &[number], None, limits, |frame| {
         let duration = frame
             .duration
-            .and_then(|d| i64::try_from(d).ok())
-            .map_or(default, ns);
+            .map(|d| ns(i64::try_from(d).unwrap_or(i64::MAX)));
         frames.push((
             ns(frame.timestamp).saturating_sub(start),
             duration,
@@ -83,11 +80,22 @@ fn matroska<S: Source + ?Sized>(
         ));
         Ok(ControlFlow::Continue(()))
     })?;
+    // A block without a BlockDuration lasts as RFC 9559 says, as burning it in takes it.
+    let default = track
+        .default_duration_ns
+        .map(|d| i64::try_from(d).unwrap_or(i64::MAX));
+    let times: Vec<(i64, Option<i64>)> = frames.iter().map(|(at, d, _)| (*at, *d)).collect();
+    let end = mkv
+        .info
+        .duration_ns
+        .map(|d| i64::try_from(d).unwrap_or(i64::MAX).saturating_sub(start));
+    let durations = pieria_subs::durations(&times, default, end);
     let blocks = frames
         .iter()
-        .map(|(start_ns, duration_ns, data)| pieria_subs::Block {
+        .zip(durations)
+        .map(|((start_ns, _, data), duration_ns)| pieria_subs::Block {
             start_ns: *start_ns,
-            duration_ns: *duration_ns,
+            duration_ns,
             data,
         });
     let subtitles =
@@ -143,3 +151,6 @@ fn mp4<S: Source + ?Sized>(
         });
     Ok((pieria_subs::from_tx3g(description, samples, limits)?, false))
 }
+
+#[cfg(test)]
+mod tests;

@@ -45,7 +45,7 @@ fn every_container_and_codec_measures_as_ffmpeg_does() {
         }
         checked += 1;
     }
-    assert_eq!(checked, 69);
+    assert_eq!(checked, 72);
 }
 
 #[test]

@@ -19,17 +19,23 @@ pieria-ac3 = { path = "../crates/pieria-ac3" }
 pieria-alac = { path = "../crates/pieria-alac" }
 pieria-ass = { path = "../crates/pieria-ass" }
 pieria-audio = { path = "../crates/pieria-audio" }
+pieria-av1enc = { path = "../crates/pieria-av1enc" }
 pieria-avi = { path = "../crates/pieria-avi" }
 pieria-bits = { path = "../crates/pieria-bits" }
 pieria-compress = { path = "../crates/pieria-compress" }
 pieria-core = { path = "../crates/pieria-core" }
+# Profile 5's composer and conversion, which no default build has, fuzzed with the RPUs that
+# feed them.
+pieria-dolby-vision = { path = "../crates/pieria-dolby-vision", features = ["dolby-vision-5"] }
 pieria-downmix = { path = "../crates/pieria-downmix" }
 pieria-dts = { path = "../crates/pieria-dts" }
 pieria-flac = { path = "../crates/pieria-flac" }
 pieria-fmp4 = { path = "../crates/pieria-fmp4" }
 pieria-gpu = { path = "../crates/pieria-gpu" }
+pieria-h264 = { path = "../crates/pieria-h264" }
 pieria-headers = { path = "../crates/pieria-headers" }
 pieria-inflate = { path = "../crates/pieria-inflate" }
+pieria-jpeg = { path = "../crates/pieria-jpeg", features = ["check"] }
 pieria-loudness = { path = "../crates/pieria-loudness" }
 pieria-mkv = { path = "../crates/pieria-mkv" }
 pieria-mp3 = { path = "../crates/pieria-mp3" }
@@ -45,6 +51,7 @@ pieria-remux = { path = "../crates/pieria-remux" }
 pieria-silence = { path = "../crates/pieria-silence" }
 pieria-resample = { path = "../crates/pieria-resample" }
 pieria-subs = { path = "../crates/pieria-subs" }
+pieria-truehd = { path = "../crates/pieria-truehd" }
 pieria-ts = { path = "../crates/pieria-ts" }
 pieria-vaapi = { path = "../crates/pieria-vaapi" }
 pieria-vorbis = { path = "../crates/pieria-vorbis" }
@@ -171,6 +178,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "truehd"
+path = "fuzz_targets/truehd.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "ts"
 path = "fuzz_targets/ts.rs"
 test = false
@@ -194,6 +208,20 @@ bench = false
 [[bin]]
 name = "dts"
 path = "fuzz_targets/dts.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dts_fixed"
+path = "fuzz_targets/dts_fixed.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dts_lossless"
+path = "fuzz_targets/dts_lossless.rs"
 test = false
 doc = false
 bench = false
@@ -283,6 +311,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "h264_cpu"
+path = "fuzz_targets/h264_cpu.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "h264_decode"
 path = "fuzz_targets/h264_decode.rs"
 test = false
@@ -311,6 +346,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "av1_encode"
+path = "fuzz_targets/av1_encode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "headers"
 path = "fuzz_targets/headers.rs"
 test = false
@@ -320,6 +362,13 @@ bench = false
 [[bin]]
 name = "probe"
 path = "fuzz_targets/probe.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tags"
+path = "fuzz_targets/tags.rs"
 test = false
 doc = false
 bench = false
@@ -458,6 +507,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "opus_encode"
+path = "fuzz_targets/opus_encode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "opus_celt"
 path = "fuzz_targets/opus_celt.rs"
 test = false
@@ -558,6 +614,13 @@ bench = false
 [[bin]]
 name = "mpeg2_twins"
 path = "fuzz_targets/mpeg2_twins.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jpeg_encode"
+path = "fuzz_targets/jpeg_encode.rs"
 test = false
 doc = false
 bench = false

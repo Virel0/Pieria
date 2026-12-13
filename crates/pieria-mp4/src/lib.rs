@@ -7,9 +7,10 @@
 //! descriptions, with each codec's configuration atoms (such as `avcC`, `hvcC`, `dvcC` or
 //! `dOps`) kept as they are, and their sample tables. [`samples`] walks those tables to each
 //! sample's times and place in the file, and [`keyframes`] keeps the ones playback can start
-//! from. [`each_sample`] reads the samples' data, for jobs that copy it. [`Movie::gapless`] is
+//! from. [`matrices`] gives each track's display matrix, which turns a picture to be shown.
+//! [`each_sample`] reads the samples' data, for jobs that copy it. [`Movie::gapless`] is
 //! Apple's note of an encoder's priming and padding, as observed in its files
-//! (`docs/observations/m4a-gapless.md`).
+//! (`docs/observations/m4a-gapless.md`), and [`items`] the movie's metadata items, its tags.
 //!
 //! Version 1 headers (64-bit times, as used for very long files) aren't described by these
 //! specifications, so they're refused as unsupported. QuickTime's version 1 and 2 sound
@@ -21,8 +22,10 @@ mod atom;
 mod entry;
 mod fragments;
 mod gapless;
+mod items;
 mod keyframes;
 mod language;
+mod matrix;
 mod movie;
 mod reading;
 mod samples;
@@ -33,7 +36,9 @@ pub use atom::FourCc;
 pub use entry::{Entry, EntryKind, ExtraAtom};
 pub use fragments::{FragmentDefaults, FragmentSample, Fragments, fragments};
 pub use gapless::Gapless;
+pub use items::{Item, items};
 pub use keyframes::{Keyframe, keyframes};
+pub use matrix::{Matrix, matrices};
 pub use movie::Movie;
 use pieria_core::{Error, Limits, Source};
 pub use reading::{TrackSample, each_sample};

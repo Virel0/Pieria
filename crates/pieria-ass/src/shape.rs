@@ -3,9 +3,11 @@
 //! `unicode-bidi`), and each run of one look, face and level shaped through `harfrust`.
 
 use harfrust::{Buffer, Direction, Feature, ShapeOptions, ShaperFont, Tag};
+use skrifa::GlyphId;
 use unicode_bidi::{BidiInfo, Level};
 
 use crate::fonts::{Choice, Fonts, guard};
+use crate::outline;
 use crate::tags::Look;
 
 /// A shaped glyph, in pixels.
@@ -17,6 +19,8 @@ pub(crate) struct Glyph {
     pub(crate) advance: f32,
     pub(crate) x_offset: f32,
     pub(crate) y_offset: f32,
+    /// Where its ink starts and ends across, from its origin; both 0 if it has none.
+    pub(crate) ink: (f32, f32),
 }
 
 /// A run of the line in one look, face and direction, with its glyphs in visual order.
@@ -42,6 +46,9 @@ pub(crate) struct Shaped {
     pub(crate) items: Vec<Item>,
     /// The width each byte adds to the line where it starts a character, in pixels.
     pub(crate) advances: Vec<f32>,
+    /// Where it starts a character, how far its ink starts after the pen and ends before the
+    /// pen's next place, in pixels.
+    pub(crate) bearings: Vec<(f32, f32)>,
 }
 
 /// What shaping needs to know about the event.
@@ -83,10 +90,20 @@ pub(crate) fn shape(text: String, looks: Vec<usize>, cx: &Context<'_>) -> Shaped
             }
         }
     }
-    let mut advances = vec![0.0; text.len()];
     for item in &mut items {
         item.glyphs = shape_item(&text, item, cx.fonts);
+    }
+    correct_italics(&text, &looks, &mut items, cx);
+    let mut advances = vec![0.0; text.len()];
+    let mut bearings: Vec<Option<(f32, f32)>> = vec![None; text.len()];
+    for item in &items {
         for glyph in &item.glyphs {
+            let ink = (glyph.x_offset + glyph.ink.0, glyph.x_offset + glyph.ink.1);
+            if let Some(b) = bearings.get_mut(glyph.cluster) {
+                // A character of several glyphs: its first glyph's start, its last one's end.
+                let lead = b.map_or(ink.0, |(lead, _)| lead);
+                *b = Some((lead, glyph.advance - ink.1));
+            }
             if let Some(a) = advances.get_mut(glyph.cluster) {
                 *a += glyph.advance;
             }
@@ -97,6 +114,69 @@ pub(crate) fn shape(text: String, looks: Vec<usize>, cx: &Context<'_>) -> Shaped
         looks,
         items,
         advances,
+        bearings: bearings
+            .into_iter()
+            .map(Option::unwrap_or_default)
+            .collect(),
+    }
+}
+
+/// Moves text that follows italic text on, as libass was seen to: where a character in an
+/// italic look is followed by one that isn't, the last italic character that isn't a space
+/// gets a wider advance, by how far its glyph (slanted where its face isn't italic) reaches
+/// past it, where that character is laid out left to right.
+fn correct_italics(text: &str, looks: &[usize], items: &mut [Item], cx: &Context<'_>) {
+    let italic = |look: usize| cx.looks.get(look).is_some_and(|l| l.italic);
+    let mut last: Option<usize> = None;
+    let mut was_italic = false;
+    for (i, c) in text.char_indices() {
+        let now = italic(looks.get(i).copied().unwrap_or(0));
+        if was_italic
+            && !now
+            && let Some(at) = last.take()
+        {
+            add_overhang(items, at, cx);
+        }
+        if !now {
+            last = None;
+        } else if !c.is_whitespace() {
+            last = Some(i);
+        }
+        was_italic = now;
+    }
+}
+
+/// Widens the advance of the glyph for the character at byte `at` by how far its ink reaches
+/// past that advance, if it does.
+fn add_overhang(items: &mut [Item], at: usize, cx: &Context<'_>) {
+    // Only left to right: in a right-to-left run the widened advance would open a gap inside
+    // the italic word (and break joining in Arabic); libass wasn't measured there.
+    let Some(item) = items
+        .iter_mut()
+        .find(|it| it.start <= at && at < it.end && !it.level.is_rtl())
+    else {
+        return;
+    };
+    let (Some(choice), ppem) = (item.choice, item.ppem) else {
+        return;
+    };
+    let Some(face) = cx.fonts.faces.get(choice.face) else {
+        return;
+    };
+    let glyph = item
+        .glyphs
+        .iter_mut()
+        .filter(|g| g.cluster <= at)
+        .max_by_key(|g| g.cluster);
+    let Some(glyph) = glyph else {
+        return;
+    };
+    let right = outline::ink_right(&face.font, glyph.id, ppem, choice.slant, choice.embolden);
+    if let Some(right) = right {
+        let over = right + glyph.x_offset - glyph.advance;
+        if over > 0.0 {
+            glyph.advance += over;
+        }
     }
 }
 
@@ -139,6 +219,18 @@ fn shape_item(text: &str, item: &Item, fonts: &Fonts) -> Vec<Glyph> {
     } else {
         0.0
     };
+    let metrics = face.font.glyph_metrics();
+    let ink = |id: u32| {
+        let extents = guard(|| metrics.extents(GlyphId::new(id))).flatten();
+        extents.map_or((0.0, 0.0), |e| {
+            let (left, width) = (e.x_bearing * to_px, e.width * to_px);
+            if left.is_finite() && width.is_finite() {
+                (left, left + width)
+            } else {
+                (0.0, 0.0)
+            }
+        })
+    };
     guard(|| {
         let mut buffer = Buffer::new();
         buffer.push_str(run);
@@ -165,6 +257,7 @@ fn shape_item(text: &str, item: &Item, fonts: &Fonts) -> Vec<Glyph> {
                 advance: pos.x_advance as f32 * to_px,
                 x_offset: pos.x_offset as f32 * to_px,
                 y_offset: pos.y_offset as f32 * to_px,
+                ink: ink(info.glyph_id),
             })
             .collect()
     })

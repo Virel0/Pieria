@@ -126,6 +126,21 @@ macro_rules! decoder_methods {
                 self.0.push(unit, sink)
             }
 
+            /// Has each picture read out only where `wanted`, asked just before, says so: a
+            /// picture it passes over isn't copied out of the GPU, nor waited for until its slot
+            /// is decoded into again, and reaches the sink with its size and order and no
+            /// samples (`data` empty), which saves reading pictures the caller won't look at.
+            /// None, as at the start, reads every picture.
+            pub fn set_wanted(&mut self, wanted: Option<Box<dyn FnMut() -> bool>>) {
+                self.0.set_wanted(wanted);
+            }
+
+            /// Tags the units that follow: each picture they bring reports the tag
+            /// ([`Frame::tag`]), as the Vulkan decoders' do.
+            pub fn set_tag(&mut self, tag: Option<u64>) {
+                self.0.set_tag(tag);
+            }
+
             /// Ends the stream: decodes what's left and hands on every picture still waiting.
             pub fn finish(
                 &mut self,
@@ -147,6 +162,12 @@ decoder_methods!(
     "Takes the next NAL unit, whole with its header and without its start code, and hands \
      decoded pictures to `sink` as they're ready, in output order."
 );
+
+/// The machine's render nodes in the order `pieria gpu` numbers them, each with its GPU's
+/// place on the PCI bus, from the system's device files alone: no driver is opened.
+pub fn render_nodes() -> Vec<NodeAnswer> {
+    nodes::list().0.into_iter().map(|n| n.answer).collect()
+}
 
 /// Loads libva and asks each render node's driver what it offers.
 pub fn capabilities() -> Capabilities {

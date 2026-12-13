@@ -2,12 +2,16 @@
 //! bits: a search over the bands in order, keeping for each book the cheapest way to end a band
 //! in a section of it, either carrying on that book's section or starting a new one. A band of
 //! zeros takes book 0 for nothing, or a spectral book's zero codewords (and a scale factor equal
-//! to the band's before) where that saves a section.
+//! to the band's before) where that saves a section; a noise band takes book 13.
 
 use super::codes::{book, first_book};
 
-/// The books searched: 0 and spectral books 1 to 11.
-const BOOKS: usize = 12;
+/// The books searched: 0, spectral books 1 to 11, and 13, the noise bands' (12 is never
+/// used).
+const BOOKS: usize = 14;
+
+/// The noise bands' book.
+pub(crate) const NOISE_BOOK: u8 = 13;
 
 /// A band's bits in each book; `u32::MAX` where the book can't hold it.
 type Costs = [u32; BOOKS];
@@ -16,6 +20,9 @@ type Costs = [u32; BOOKS];
 /// spectral book, as book 0 has none.
 pub(crate) const KEPT_ZEROS: i32 = -1;
 
+/// Marks, in a band's largest magnitude, a noise band: it takes book 13, and no spectral bits.
+pub(crate) const NOISE_BAND: i32 = -2;
+
 /// The bits of each band's lines (`lines(b)`, with largest magnitude `most[b]`) in each book
 /// worth trying: book 0 for zeros, the smallest pair of books that holds the band and the pair
 /// after it.
@@ -23,7 +30,11 @@ fn costs(lines: &[&[i32]], most: &[i32], out: &mut Vec<Costs>) {
     out.clear();
     for (&lines, &most) in lines.iter().zip(most) {
         let mut c = [u32::MAX; BOOKS];
-        if most <= 0 {
+        if most == NOISE_BAND {
+            if let Some(slot) = c.get_mut(usize::from(NOISE_BOOK)) {
+                *slot = 0;
+            }
+        } else if most <= 0 {
             // The zero codewords, and for a band of zeros whose scale factor isn't coded, one bit
             // for a difference of 0 from the band before; or book 0.
             let kept = most == KEPT_ZEROS;

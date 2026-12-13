@@ -384,3 +384,38 @@ for segment in hls/seg*.ts; do
 done
 mv hls/ffmpeg.m3u8 audio-latm-mkv.m3u8
 rm -r hls
+
+# For copies into Matroska: the HDR10 test file of pieria-mkv in MP4, where ffmpeg writes its
+# colour as `colr`, its mastering display as `mdcv`, its light levels as `clli` and its rotation
+# as the track header's matrix; and the H.264 file with its audio twice, in German and French, the
+# French track the default, a second of it.
+# shellcheck disable=SC2086
+ffmpeg $quiet -i ../../../pieria-mkv/tests/files/hevc-mastering.mkv -c copy -tag:v hvc1 hevc-hdr.mp4
+# shellcheck disable=SC2086
+ffmpeg $quiet -i h264-bframes.mp4 -t 1 -map 0:v -map 0:a -map 0:a -c copy \
+  -metadata:s:a:0 language=deu -metadata:s:a:1 language=fra \
+  -disposition:a:0 0 -disposition:a:1 default h264-languages.mp4
+
+# A fragmented copy of the H.264 file whose fragments aren't interleaved: every video fragment,
+# then every audio fragment, as tracks-apart.py moves them.
+# shellcheck disable=SC2086
+ffmpeg $quiet -i h264-bframes.mp4 -c copy \
+  -movflags frag_keyframe+empty_moov+separate_moof+default_base_moof fragmented.mp4
+python3 -I tracks-apart.py fragmented.mp4 h264-tracks-apart.mp4
+rm fragmented.mp4
+
+# A hostile index: the AAC file's 119 samples made chunks of their own, all at the media data's
+# start and each as long as all of it, as overlap.py rewrites them.
+python3 -I overlap.py audio-aac.mp4 audio-overlapping.mp4
+
+# H.264 in AVI with a slice per macroblock, as broadcast and hardware encoders cut pictures
+# into many slices: 300 slices a picture, each after a 3-byte start code, which the copy turns
+# into a 4-byte length, so the copy holds more bytes than the file.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i 'color=c=gray:size=320x240:rate=12:duration=2' \
+  -c:v libx264 -preset fast -crf 51 -x264-params log-level=error:slice-max-mbs=1:keyint=24 \
+  -pix_fmt yuv420p h264-slices.avi
+
+# Empty samples: the fragmented H.264 file with three fragments of 10,000 empty audio samples
+# each after it, as empty-samples.py appends them: 30,000 samples in a file of 15 KB.
+python3 -I empty-samples.py h264-tracks-apart.mp4 h264-empty-samples.mp4 2 3 10000

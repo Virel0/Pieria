@@ -13,6 +13,13 @@ use crate::latm::Latm;
 use crate::sink::Sink;
 use crate::speakers;
 
+pub(crate) use crate::stream::ByteStream;
+
+mod dts;
+
+pub(crate) use dts::Place;
+use dts::{DtsFrames, dts};
+
 /// The most bytes a raw stream keeps ahead of the frame being decoded: more than an E-AC-3
 /// frame with its dependent substreams, or a DTS core frame with a DTS-HD substream, can take.
 pub(crate) const AHEAD: usize = 64 * 1024;
@@ -27,8 +34,8 @@ pub(crate) enum Frames {
     BluRay(BluRayDecoder, Option<(u8, Vec<u32>)>),
     /// AC-3 and E-AC-3 sync frames, and the speakers of the channels last decoded.
     Ac3(Box<pieria_ac3::Decoder>, Option<(u16, Vec<u32>)>),
-    /// DTS core frames, likewise.
-    Dts(Box<pieria_dts::Decoder>, Option<(u16, Vec<u32>)>),
+    /// DTS frames: the core, or a DTS-HD substream's lossless audio where it has some.
+    Dts(Box<DtsFrames>),
     /// Vorbis packets, each overlapped with the one before.
     Vorbis(Box<pieria_vorbis::Decoder>, Vec<u32>),
     /// Opus packets, each holding a packet of every stream of the track, at 48 kHz.
@@ -44,6 +51,8 @@ pub(crate) enum Frames {
     /// WavPack blocks from Matroska, a frame's to a packet, the format version the track's
     /// setup gives, and the speakers of the channel mask last seen.
     WavPack(Box<pieria_wavpack::Decoder>, u16, Option<(u32, Vec<u32>)>),
+    /// TrueHD access units, and the speakers of the channels last decoded.
+    TrueHd(Box<pieria_truehd::Decoder>, Vec<u32>),
 }
 
 /// An AAC stream's decoder, once made, whether its frames are ADTS, its LATM elements if it's
@@ -92,9 +101,14 @@ impl Frames {
         Self::Ac3(Box::default(), None)
     }
 
-    /// A DTS core decoder, likewise.
+    /// A DTS decoder, likewise.
     pub(crate) fn dts() -> Self {
-        Self::Dts(Box::default(), None)
+        Self::Dts(Box::default())
+    }
+
+    /// A TrueHD decoder.
+    pub(crate) fn truehd() -> Self {
+        Self::TrueHd(Box::default(), Vec::new())
     }
 
     /// An MPEG audio decoder, for layers I, II and III.
@@ -166,6 +180,44 @@ impl Frames {
         )
     }
 
+    /// Whether the frames carry checks that make a false sync practically impossible, so that
+    /// what decoding reports is believed even in a raw stream: a frame cut short at the end can
+    /// only be damage unless the data really ends there, and a form not observed is refused
+    /// rather than stepped over. TrueHD's do (check nibble, CRCs and parity).
+    pub(crate) fn checked(&self) -> bool {
+        matches!(self, Self::TrueHd(..))
+    }
+
+    /// Whether the frame that just failed was refused as a form not decoded after its own
+    /// checks passed, which ends a raw stream rather than be stepped over: a TrueHD unit, or a
+    /// DTS frame's lossless audio whose headers' CRCs passed.
+    pub(crate) fn refused(&self) -> bool {
+        match self {
+            Self::TrueHd(..) => true,
+            Self::Dts(frames) => frames.refused,
+            _ => false,
+        }
+    }
+
+    /// For TrueHD, the length the access unit at the start of `data` gives in its first two
+    /// bytes, if it lies within `data`: where the next unit starts after one that failed.
+    fn unit_length(&self, data: &[u8]) -> Option<usize> {
+        if !self.checked() {
+            return None;
+        }
+        let [a, b, ..] = *data else { return None };
+        let len = ((usize::from(a & 0x0F) << 8) | usize::from(b)) * 2;
+        (4..=data.len()).contains(&len).then_some(len)
+    }
+
+    /// For TrueHD, the length of the access unit `data` starts with if its checks pass.
+    pub(crate) fn truehd_unit(&self, data: &[u8]) -> Option<usize> {
+        match self {
+            Self::TrueHd(decoder, _) => decoder.check(data),
+            _ => None,
+        }
+    }
+
     /// The stream's ALAC setup, for an ALAC decoder.
     pub(crate) fn alac_config(&self) -> Option<pieria_alac::Config> {
         match self {
@@ -196,11 +248,24 @@ impl Frames {
                 Err(e @ Error::Unsupported { .. }) => return Err(e),
                 Err(e) => {
                     tally.failed(e)?;
-                    break;
+                    // TrueHD's units say their length, so a packet of several loses only
+                    // the one that failed.
+                    match self.unit_length(data) {
+                        Some(len) => data = data.get(len..).unwrap_or_default(),
+                        None => break,
+                    }
                 }
             }
         }
         Ok(ControlFlow::Continue(()))
+    }
+
+    /// Says where the frame [`Self::decode`] gets next starts, for decoders whose state carries
+    /// from frame to frame and must know when one was lost.
+    pub(crate) fn place(&mut self, place: Place) {
+        if let Self::Dts(frames) = self {
+            frames.place = Some(place);
+        }
     }
 
     /// Decodes the frame `data` starts with, sends it on, and says how many bytes it took. The
@@ -233,21 +298,7 @@ impl Frames {
                     .send(&Audio::Float(frame.audio), order)
                     .map(|flow| (flow, used)))
             }
-            Self::Dts(decoder, layout) => {
-                let (frame, used) = decoder.decode(data)?;
-                // ffmpeg decodes these too, to more channels, a higher rate or lossless audio,
-                // so the core alone wouldn't be the same audio.
-                if frame.substream || frame.core.extension.is_some() {
-                    return Err(Error::Unsupported {
-                        at: 0,
-                        what: "DTS with extensions to its core",
-                    });
-                }
-                let order = cached(layout, frame.locations);
-                Ok(sink
-                    .send(&Audio::Float(frame.audio), order)
-                    .map(|flow| (flow, used)))
-            }
+            Self::Dts(frames) => dts(frames, data, sink),
             Self::Mp3(decoder, speakers) => {
                 let (block, used) = decoder.decode(data)?;
                 if speakers.len() != usize::from(block.channels) {
@@ -285,6 +336,13 @@ impl Frames {
                 Ok(sink
                     .send(&Audio::Int(block), speakers)
                     .map(|flow| (flow, data.len())))
+            }
+            Self::TrueHd(decoder, speakers) => {
+                let (frame, used) = decoder.decode(data)?;
+                speakers::truehd(frame.speakers, speakers);
+                Ok(sink
+                    .send(&Audio::Int(frame.block), speakers)
+                    .map(|flow| (flow, used)))
             }
         }
     }
@@ -413,7 +471,7 @@ pub(crate) fn wavpack_audio<'a, 'b>(
 }
 
 /// The speakers of `locations`, worked out again only when they change.
-fn cached(layout: &mut Option<(u16, Vec<u32>)>, locations: u16) -> &[u32] {
+pub(crate) fn cached(layout: &mut Option<(u16, Vec<u32>)>, locations: u16) -> &[u32] {
     if layout.as_ref().is_none_or(|(l, _)| *l != locations) {
         *layout = Some((locations, speakers::from_locations(locations)));
     }
@@ -421,61 +479,6 @@ fn cached(layout: &mut Option<(u16, Vec<u32>)>, locations: u16) -> &[u32] {
         .as_ref()
         .map(|(_, o)| o.as_slice())
         .unwrap_or_default()
-}
-
-/// A raw AC-3, E-AC-3 or DTS stream, as a file or a transport stream's packets run its frames
-/// together: bytes come in, and frames are decoded as soon as enough follow them. Where no frame
-/// decodes, the bytes are stepped over one at a time until one does, as after damage.
-#[derive(Debug, Default)]
-pub(crate) struct ByteStream {
-    data: Vec<u8>,
-    at: usize,
-}
-
-impl ByteStream {
-    /// Takes `bytes` in, within `limits`.
-    pub(crate) fn push(&mut self, bytes: &[u8], limits: &Limits) -> Result<(), Error> {
-        if self.at > 0 {
-            self.data.drain(..self.at);
-            self.at = 0;
-        }
-        let held = self.data.len().saturating_add(bytes.len());
-        limits.allocation(held as u64, 0)?;
-        self.data.extend_from_slice(bytes);
-        Ok(())
-    }
-
-    /// Decodes and sends on every frame with at least [`AHEAD`] bytes after its start, or, at
-    /// the stream's `end`, every frame there is.
-    pub(crate) fn drain(
-        &mut self,
-        frames: &mut Frames,
-        sink: &mut Sink<'_, '_>,
-        tally: &mut Tally,
-        end: bool,
-    ) -> Result<ControlFlow<()>, Error> {
-        loop {
-            let rest = self.data.get(self.at..).unwrap_or_default();
-            if rest.is_empty() || (!end && rest.len() < AHEAD) {
-                return Ok(ControlFlow::Continue(()));
-            }
-            match frames.decode(rest, sink) {
-                Ok(sent) => {
-                    let (flow, used) = sent?;
-                    tally.decoded += 1;
-                    self.at += used.clamp(1, rest.len());
-                    if flow.is_break() {
-                        return Ok(flow);
-                    }
-                }
-                Err(Error::Truncated { .. }) if end => return Ok(ControlFlow::Continue(())),
-                Err(e) => {
-                    tally.failed(e)?;
-                    self.at += 1;
-                }
-            }
-        }
-    }
 }
 
 #[cfg(test)]

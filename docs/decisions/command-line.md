@@ -14,7 +14,9 @@ DIR --audio N --starts NS,... [--from SEGMENT] [--format ts] [--offset-ms MS]` c
 stream alone into MPEG-TS segments, each starting at the first frame shown at or after its start
 (`docs/decisions/ts-audio-only.md`); `--format fmp4` gives status 4, the Dolby Vision options
 status 2, and `--threads` changes nothing. In either form, a start that would leave its segment
-missing gives status 5. The exit status
+missing gives status 5. `pieria remux FILE OUT --format mkv [--streams N,N,...]` copies streams
+into one Matroska file instead (`docs/decisions/matroska-copy.md`), and prints `{"streams": [...],
+"chapters": N, "attachments": N, "bytes": N}`. The exit status
 tells a file to hand to another tool from one nothing can read: 2 for arguments not understood,
 3 for a file that can't be read, 4 for one Pieria doesn't describe, 5 for one it reads but finds
 damaged or past its limits, 1 for output that can't be written. A one-line message on standard
@@ -47,7 +49,9 @@ left out still ends the one before. A text stream gives status 4, a missing DIR 
 `--pictures` with `--to` status 2. `pieria fonts FILE [DIR]` prints the fonts attached to a Matroska
 file as a JSON array of `index`, `file_name`, `mime_type` and `size`, the fields of Melete's own
 list, and with DIR also saves each there as `font{index}`; a file without attachments gives
-`[]`.
+`[]`. `pieria licences` prints the copyright notice and licence of what is built into the
+program under its own licence: Noto Sans, the fallback font for burned-in subtitles, under the
+SIL Open Font License 1.1 (`fallback-font.md`).
 
 `pieria loudness FILE [STREAM]` measures an audio stream by EBU R 128, the stream at that place in
 the report or the first audio stream, as Melete's `-map 0:a:0` picks it, and prints one line of
@@ -107,6 +111,14 @@ asks for, gives status 4; a bit rate and a quality together give status 2.
 `pieria silence [--threads N] [--noise LEVEL] [--duration SECONDS] FILE [STREAM]` prints an audio
 stream's silences as ffmpeg's `silencedetect` finds them, as one line of JSON (`silence.md`).
 
+`pieria trickplay FILE DIR --width W [--height H] [--interval SECONDS] [--columns N] [--rows N]
+[--stream N] [--api auto|vulkan|vaapi|nvdec] [--threads N]` writes seek-bar previews from a
+video's keyframes into DIR as JPEG sheets and prints Melete's index of them as one line of JSON
+(`trickplay.md`). `pieria black-frames FILE [STREAM] [--start SECONDS] [--length SECONDS]
+[--threshold LEVEL] [--width W] [--api auto|vulkan|vaapi|nvdec] [--threads N]` prints each
+second's share of black over a window of a video as ffmpeg's `blackframe` measures it
+(`black-frames.md`). Both refuse a stream they don't decode with status 4.
+
 `pieria nvenc-encode IN OUT --width W --height H --fps N[/D] --codec h264 [--qp N | --bitrate B
 [--rate-control cbr|vbr]] [--device N] [--gop N] [--pixel-format nv12|yuv420p] [--preset p1..p7]
 [--tuning high-quality|low-latency|ultra-low-latency] [--lookahead N] [--aq] [--frames N]` encodes
@@ -120,6 +132,12 @@ Vulkan's, and `--quality-level` isn't taken, as NVENC has no such setting; NVIDI
 default), tuning (high-quality by default), lookahead and adaptive quantisation are NVENC's own
 options. No NVIDIA driver, no such CUDA device or an older driver gives status 4, settings NVENC
 can't take status 2, and a driver that refuses or fails status 5.
+
+`pieria transcode FILE DIR --video N --starts NS,... --codec h264|h265 ...` decodes, processes
+and encodes a video stream on the GPU and converts an audio stream to AAC, into HLS segments
+starting at `--starts` (`docs/decisions/transcode.md`), and prints one line of JSON: the
+decoder's and encoder's interfaces and devices, the codec and format, the pictures' size and
+depth, and `segments`, `pictures`, `video_bytes`, `audio_frames` and `wall_seconds`.
 
 Why: Melete starts Pieria as a separate process, as it does ffmpeg, so a crash or a hostile file
 can't take the server down, and it needs to tell from the status alone whether to fall back to

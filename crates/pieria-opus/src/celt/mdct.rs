@@ -50,12 +50,7 @@ impl Mdct {
             let t1 = inputs.iter().map(|&i| at(t1, i)).collect();
             (t0, t1)
         });
-        let mut window = [0f32; OVERLAP];
-        for (i, w) in window.iter_mut().enumerate() {
-            let half_pi = 0.5 * std::f64::consts::PI;
-            let s = (half_pi * (i as f64 + 0.5) / OVERLAP as f64).sin();
-            *w = (half_pi * s * s).sin() as f32;
-        }
+        let window = celt_window();
         Self {
             rotations,
             pre,
@@ -134,6 +129,17 @@ impl Mdct {
         }
         window::<FMA>(g, out, &self.window, n2);
     }
+}
+
+/// CELT's window's rising half: sin(pi/2 sin^2(pi/2 (i + 1/2) / OVERLAP)) (4.3.7).
+pub(super) fn celt_window() -> [f32; OVERLAP] {
+    let mut window = [0f32; OVERLAP];
+    for (i, w) in window.iter_mut().enumerate() {
+        let half_pi = 0.5 * std::f64::consts::PI;
+        let s = (half_pi * (i as f64 + 0.5) / OVERLAP as f64).sin();
+        *w = (half_pi * s * s).sin() as f32;
+    }
+    window
 }
 
 /// The inputs of the pre-rotation in the order the FFT reads them, place `p` of `x` from

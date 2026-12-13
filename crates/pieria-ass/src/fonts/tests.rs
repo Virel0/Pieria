@@ -136,3 +136,172 @@ fn guards_sizes_against_a_line_of_no_height() {
     face.ascent = 1.0;
     assert!(face.ppem(24.0).is_finite());
 }
+
+/// A folder of the test's own under the system's temporary folder, emptied first.
+pub(crate) fn folder(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("pieria-ass-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Fonts from `sources`, the built-in one last.
+fn with(sources: FontSources) -> Fonts {
+    Fonts::from_sources(FontSources {
+        bundled: true,
+        ..sources
+    })
+}
+
+fn shared(files: Vec<Vec<u8>>) -> Vec<Arc<Vec<u8>>> {
+    files.into_iter().map(Arc::new).collect()
+}
+
+#[test]
+fn a_missing_family_falls_through_to_the_folders_then_the_built_in_font() {
+    let dir = folder("family");
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    std::fs::write(dir.join("sub/regular.ttf"), &lato()[0]).unwrap();
+    let empty = folder("family-empty");
+    let looks = [("Lato", 400, false), ("Nothing", 400, false)];
+    let mut fonts = with(FontSources {
+        folders: vec![empty.clone(), dir.clone()],
+        ..FontSources::default()
+    });
+    fonts.prepare(&looks, "ab".chars().map(|c| (c, 0)));
+    let lato = fonts.choose("Lato", 400, false).unwrap();
+    assert_eq!(
+        fonts.faces[lato.face].tier,
+        Tier::System,
+        "the folders' Lato"
+    );
+    let other = fonts.choose("Nothing", 400, false).unwrap();
+    assert_eq!(fonts.faces[other.face].tier, Tier::Fallback);
+    assert!(
+        fonts.faces[other.face]
+            .names
+            .contains(&"noto sans".to_owned())
+    );
+    // With nothing in the folders, Lato is missing too.
+    let mut without = with(FontSources {
+        folders: vec![empty.clone()],
+        ..FontSources::default()
+    });
+    without.prepare(&looks, "ab".chars().map(|c| (c, 0)));
+    let lato = without.choose("Lato", 400, false).unwrap();
+    assert_eq!(without.faces[lato.face].tier, Tier::Fallback);
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&empty).unwrap();
+}
+
+#[test]
+fn searches_attached_then_given_fonts_then_the_folders() {
+    let [regular, italic] = <[Vec<u8>; 2]>::try_from(lato()).unwrap();
+    let dir = folder("order");
+    std::fs::write(dir.join("italic.ttf"), &italic).unwrap();
+    let looks = [("Lato", 400, false)];
+    let mut fonts = with(FontSources {
+        attached: shared(vec![italic.clone()]),
+        given: shared(vec![regular.clone()]),
+        folders: vec![dir.clone()],
+        ..FontSources::default()
+    });
+    fonts.prepare(&looks, "ab".chars().map(|c| (c, 0)));
+    let chosen = fonts.choose("Lato", 400, false).unwrap();
+    assert_eq!(
+        fonts.faces[chosen.face].tier,
+        Tier::Attached,
+        "the attached italic, though the given regular is nearer"
+    );
+    assert_eq!(
+        fonts.folders().unwrap().searched(),
+        None,
+        "nothing was missing, so the folders weren't read"
+    );
+    let mut given = with(FontSources {
+        given: shared(vec![regular]),
+        folders: vec![dir.clone()],
+        ..FontSources::default()
+    });
+    given.prepare(&looks, "ab".chars().map(|c| (c, 0)));
+    let chosen = given.choose("Lato", 400, true).unwrap();
+    assert_eq!(given.faces[chosen.face].tier, Tier::Given);
+    assert!(
+        chosen.slant,
+        "the given regular, slanted, before the folders' italic"
+    );
+    assert_eq!(given.folders().unwrap().searched(), None);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_character_the_chosen_face_lacks_comes_from_the_first_face_that_has_it() {
+    // Lato 1.105 has no Cyrillic; Noto Sans, in the folder and built in, has.
+    let dir = folder("character");
+    std::fs::write(dir.join("noto.ttf"), NOTO_SANS).unwrap();
+    let looks = [("Lato", 400, false)];
+    let text = "aЖ\u{5D0}";
+    let mut fonts = with(FontSources {
+        attached: shared(vec![lato().remove(0)]),
+        folders: vec![dir.clone()],
+        ..FontSources::default()
+    });
+    fonts.prepare(&looks, text.chars().map(|c| (c, 0)));
+    let lato = fonts.choose("Lato", 400, false).unwrap().face;
+    assert!(fonts.has(lato, 'a') && !fonts.has(lato, 'Ж'));
+    let found = fonts.fallback_for('Ж', lato).unwrap();
+    assert_eq!(
+        fonts.faces[found].tier,
+        Tier::System,
+        "before the built-in font"
+    );
+    assert!(fonts.has(found, 'Ж'));
+    assert_eq!(
+        fonts.fallback_for('\u{5D0}', lato),
+        None,
+        "no face has Hebrew"
+    );
+    let read = fonts.folders().unwrap().searched().unwrap();
+    assert!(
+        read > 0 && read < 1 << 20,
+        "{read} bytes read to index one font"
+    );
+    let mut built_in = with(FontSources {
+        attached: shared(vec![lato_regular()]),
+        ..FontSources::default()
+    });
+    built_in.prepare(&looks, text.chars().map(|c| (c, 0)));
+    let found = built_in.fallback_for('Ж', 0).unwrap();
+    assert_eq!(built_in.faces[found].tier, Tier::Fallback);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+fn lato_regular() -> Vec<u8> {
+    lato().remove(0)
+}
+
+#[test]
+fn the_built_in_font_covers_latin_greek_and_cyrillic() {
+    let fonts = with(FontSources::default());
+    assert_eq!(fonts.faces.len(), 1);
+    for c in "Aaßéŋ€ΩλЖжё".chars() {
+        assert!(fonts.has(0, c), "{c}");
+    }
+    let chosen = fonts.choose("Anything", 700, true).unwrap();
+    assert_eq!(
+        (chosen.face, chosen.embolden, chosen.slant),
+        (0, true, true)
+    );
+}
+
+#[test]
+fn lists_the_systems_font_folders() {
+    let folders = system_folders();
+    if cfg!(target_os = "linux") {
+        assert!(folders.starts_with(&["/usr/share/fonts".into(), "/usr/local/share/fonts".into()]));
+    }
+    if cfg!(target_os = "macos") {
+        assert!(folders.starts_with(&["/System/Library/Fonts".into(), "/Library/Fonts".into()]));
+    }
+    assert!(folders.iter().all(|f| f.is_absolute()));
+}
