@@ -86,12 +86,12 @@ fn measures_the_frames_ffmpeg_measures() {
 
 #[test]
 fn measures_a_bt709_frame_as_ffmpegs_grey_does() {
-    // Dark colours near the black level in MPEG-2 tagged BT.709, where ffmpeg's grey isn't the
-    // luma (which comes 1 to 3 points off it here): every second within a point of ffmpeg's,
-    // on the same side of Melete's cut-off of 80, and most to the point.
+    // Dark colours near the black level in MPEG-2 tagged BT.709, where Melete's ffmpeg's grey
+    // isn't the luma: every second within a point of ffmpeg's, on the same side of Melete's
+    // cut-off of 80, and most to the point.
     let (mut seconds, mut exact) = (0, 0);
-    for (start, length, want) in ffmpeg_windows("mpeg2-dark709-96x64.blackframe") {
-        let mut command = vec![file("mpeg2-dark709-96x64.mkv")];
+    for (start, length, want) in ffmpeg_windows("mpeg2-dark709-320x180.blackframe") {
+        let mut command = vec![file("mpeg2-dark709-320x180.mkv")];
         command.extend(args(&format!("--start {start} --length {length}")));
         let report = measure(&options(&command).unwrap()).unwrap();
         assert_eq!(report.frames.len(), want.len());
@@ -110,4 +110,4 @@ fn measures_a_bt709_frame_as_ffmpegs_grey_does() {
 }
 
 /// The seconds of the dark clip measured to the point, of 25.
-const EXACT_DARK: usize = 21;
+const EXACT_DARK: usize = 10;

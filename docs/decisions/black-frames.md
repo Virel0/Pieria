@@ -12,8 +12,10 @@ percent, rounded down. Decided 2026-12-13: the flags (`pblack` of 80 or more, Me
 must be ffmpeg's, so the grey follows ffmpeg's as observed: luma widened for untagged and
 BT.601 frames, and for frames tagged with another matrix (BT.709, BT.2020, SMPTE 240M, FCC)
 R'G'B' from that matrix at the frame's size, weighed with BT.601's luma weights, resized, then
-lowered by 1.85 levels where the picture shrinks and 0.3 otherwise (`stills::grey`). The matrix
-is the one MPEG-2's sequence names, or the probe's for other codecs.
+lowered by an offset that grows with the shrink ratio, measured from the ffmpeg Melete pins
+(jellyfin-ffmpeg 8.1.3), which other ffmpeg versions don't share (`stills::grey`). The matrix is
+the one MPEG-2's sequence names, or the probe's for other codecs. The model isn't exact: values
+can be a point off ffmpeg's where many samples sit at the threshold.
 
 Two differences are kept. A transport stream is decoded from the keyframe before the start, as
 ffmpeg does for Matroska and MP4, where ffmpeg enters it at a keyframe after the start and
@@ -33,7 +35,7 @@ file through VA-API (33 of 149 values, one flag), for a reason not yet found
 
 Why: Melete looks for credits on black at the end of every episode and film, and the seconds it
 flags must stay the same when Pieria answers instead of ffmpeg. Luma alone was off by 4 points on
-every second of a BT.709 demo clip; the model gave ffmpeg's value on each of them. Reading every frame back from the
+every second of a BT.709 demo clip against Melete's ffmpeg; the model gave its value on each. Reading every frame back from the
 GPU made the job four times slower than ffmpeg's on a low-power machine, and waiting for every
 frame still slower than ffmpeg's there; leaving out what isn't looked at made it faster on 1080p
 films.

@@ -59,23 +59,31 @@ so each output names the frame it came from) and on test encodes.
   `bt470bg`). Full-range luma is kept, but for a level of 32, which came out 31.
 - **Grey of other matrices.** Frames tagged with another matrix (BT.709, BT.2020, SMPTE 240M,
   FCC) go through R'G'B' instead; only the matrix tag matters, not the primaries or transfer.
-  - **The colour.** ffmpeg's own R'G'B' of such a frame (`format=rgb24`) is the matrix's within
-    a level (fixed-point offsets of about −0.14, −0.22 and −0.18 by a least-squares fit), each
-    kept within 0 to 255, and its grey is `round(0.299 R' + 0.587 G' + 0.114 B')` of that R'G'B'
-    for 390 of 392 flat colours: BT.601's weights, whatever the frame's matrix. Flat Y 60 with Cb
-    90 came out 50, not 51; with Cr 90, 47.
+  ffmpeg versions differ here, so the reference is the one Melete pins, jellyfin-ffmpeg 8.1.3;
+  ffmpeg n9.1 gave the same bytes on the test files, and 9.0.2 did not.
+  - **The colour.** ffmpeg's R'G'B' of such a frame (`format=rgb24`) is the matrix's within a
+    level, each kept within 0 to 255, and its grey is `round(0.299 R' + 0.587 G' + 0.114 B')` of
+    that R'G'B' for 390 of 392 flat colours (9.0.2): BT.601's weights, whatever the frame's
+    matrix. Flat Y 60 with Cb 90 came out 50, not 51; with Cr 90, 47.
   - **The order.** The conversion happens at the frame's own size, each sample taking the chroma
     sample over it, and the grey picture is resized after: on a 96×64 BT.709 clip enlarged to
-    160×106, that order put 99.9% of samples within a level of ffmpeg's, against 76% for
+    160×106, that order put 99.9% of samples within a level of 9.0.2's, against 76% for
     converting after resizing.
-  - **The offset.** Resized, the grey comes out lower than that: where either side shrinks, flat
-    greys of every level tried came out between 1.79 and 1.94 levels below (60 gave 49, not 51;
-    235 gave 253); where nothing shrinks, an offset of 0.3 matched most samples of the enlarged
-    clip. Enlarged in both directions, flat grey 60 still gave 51. The model that follows from
-    this (`stills::grey`) gave ffmpeg's `pblack` for all 22 measured frames of a 1080p demo clip
-    tagged BT.709, where luma alone gave it for 2 (75 against 71 every second), and for 6 of 7
-    frames of a 10-bit BT.2020 clip, one a point low, where luma alone gave 5. Flat colours came
-    within a level of ffmpeg's, 306 of 392 (BT.709) and 320 (BT.2020) to the level.
+  - **The offset.** Resized, the grey comes out lower than that, by an amount that grows with how
+    far the picture shrinks, unevenly and by up to a level from one grey level to the next. Flat
+    greys 40, 60, 128 and 200 shrunk to 160×90 from 16:9 widths came out lower by 0.46 on
+    average at the same size, 1.46 from 320, 1.96 from 640, 1.71 from 960, 2.46 from 1280, 4.21
+    from 1920 and 7.21 from 3840 (eleven widths measured; `stills::grey` interpolates them).
+    9.0.2 lowered every shrink by about 1.85 instead.
+  - **How close the model comes.** Against 8.1.3's `pblack`: all 10 seconds measured of a 1080p
+    demo clip tagged BT.709 (where luma alone is 4 points off every second), 6 of 7 of a 10-bit
+    BT.2020 clip, and a dark BT.709 test clip shrunk by two within a point on all 25 seconds,
+    10 of them to the point. Flat colours at their own size came within 2 levels (BT.709) and 1
+    (BT.2020). Enlarged pictures fit worst, at most 57% of samples to the level; `black-frames`
+    shrinks anything wider than 160.
+- **Untagged grey, by version.** 8.1.3 widens untagged luma resized to 160×90 as
+  `round((Y − 16) × 1.16445)` for 254 of 256 flat levels, as 9.0.2 does; at larger ratios the
+  levels it gives stray by a level now and then, near 1920 wide by up to one level either way.
 - **`blackframe`.** A sample is black when it's below the threshold (31 of a flat frame was, 32
   and 33 weren't); `pblack` is the share of black samples in whole percent rounded down (79.8%
   gave 79, 80.0% gave 80), and `amount=0` reports every tick.

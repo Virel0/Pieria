@@ -4,18 +4,48 @@
 //! (BT.709, BT.2020, SMPTE 240M, FCC) go through R'G'B' instead, at their own size: each
 //! sample with the chroma sample over it, turned into R'G'B' with the frame's own matrix, each
 //! kept within 0 to 255, and weighed with BT.601's luma weights; that grey picture is then
-//! resized, and lowered by [`SHRINK_OFFSET`] where it shrinks either way and [`OFFSET`]
-//! otherwise. Full-range frames give their luma as it is.
+//! resized and lowered by an offset that grows with how far it shrinks ([`OFFSETS`]), as Melete's
+//! ffmpeg (jellyfin-ffmpeg 8.1.3) does. Other ffmpeg versions differ here: 9.0.2 lowered every
+//! shrink by about 1.85. Full-range frames give their luma as it is.
 
 use super::picture::Planes;
 use super::scale::{Range, resize, resize_values};
 
-/// How far ffmpeg's grey of a tagged frame comes out below the model where the picture shrinks,
-/// in levels: flat frames bounded it between 1.79 and 1.94.
-const SHRINK_OFFSET: f64 = 1.85;
+/// How far ffmpeg's grey of a tagged frame comes out below the model, by how many times the
+/// picture shrinks (the larger of the two sides' ratios, 1 where it doesn't): flat greys from
+/// 40 to 200, each source width shrunk to 160 by Melete's ffmpeg (jellyfin-ffmpeg 8.1.3), on
+/// average. Between ratios it's interpolated, past the last carried on as its last step does.
+const OFFSETS: [(f64, f64); 11] = [
+    (1.0, 0.46),
+    (1.5, 1.21),
+    (2.0, 1.46),
+    (3.0, 1.71),
+    (4.0, 1.96),
+    (6.0, 1.71),
+    (8.0, 2.46),
+    (9.0, 2.21),
+    (12.0, 4.21),
+    (16.0, 5.46),
+    (24.0, 7.21),
+];
 
-/// The same where it doesn't shrink: the value that matched most samples of a clip enlarged.
-const OFFSET: f64 = 0.3;
+/// [`OFFSETS`] at `ratio`.
+fn offset(ratio: f64) -> f64 {
+    let mut below = (1.0, 0.46);
+    for &(r, o) in &OFFSETS {
+        if ratio <= r {
+            let span = r - below.0;
+            return if span > 0.0 {
+                below.1 + (o - below.1) * (ratio - below.0) / span
+            } else {
+                o
+            };
+        }
+        below = (r, o);
+    }
+    // Past the table: on as its last step goes, (16, 5.46) to (24, 7.21).
+    7.21 + (ratio - 24.0) * (7.21 - 5.46) / 8.0
+}
 
 /// BT.601's luma weights, which ffmpeg's grey takes R'G'B' with.
 const GREY: [f64; 3] = [0.299, 0.587, 0.114];
@@ -71,11 +101,8 @@ pub(crate) fn grey(
                 .sum()
         })
         .collect();
-    let offset = if to.0 < w || to.1 < h {
-        SHRINK_OFFSET
-    } else {
-        OFFSET
-    };
+    let ratio = (w as f64 / to.0.max(1) as f64).max(h as f64 / to.1.max(1) as f64);
+    let offset = offset(ratio.max(1.0));
     resize_values(&full, p.size, to)
         .iter()
         .map(|v| (v - offset + 0.5).floor().clamp(0.0, 255.0) as u8)

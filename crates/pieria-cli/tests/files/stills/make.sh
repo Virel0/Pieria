@@ -1,8 +1,11 @@
 #!/bin/sh
 # Makes the files `trickplay`'s and `black-frames`' tests use, with ffmpeg run as a black box,
 # and records what ffmpeg makes of them with Melete's own command lines. Run it from this
-# folder; the files are committed, so this is only needed to change them.
+# folder; the files are committed, so this is only needed to change them. The answers recorded
+# come from $FFMPEG, which should be the ffmpeg Melete pins (jellyfin-ffmpeg 8.1.3): other
+# versions turn some frames to grey differently (`docs/observations/stills.md`).
 set -eu
+reference=${FFMPEG:-ffmpeg}
 
 quiet='-hide_banner -loglevel error -y -bitexact'
 
@@ -49,15 +52,16 @@ colours="$colours:cb='16+37*mod(floor((floor(X/4)+32*floor(Y/4))/8)\,7)'"
 colours="$colours:cr='16+37*mod(floor((floor(X/4)+32*floor(Y/4))/56)\,7)'"
 for matrix in bt709 bt2020nc; do
   # shellcheck disable=SC2086
-  ffmpeg $quiet -f lavfi -i "nullsrc=size=256x104:rate=1:duration=1,format=yuv420p,geq=$colours" \
+  "$reference" $quiet -f lavfi -i "nullsrc=size=256x104:rate=1:duration=1,format=yuv420p,geq=$colours" \
     -vf "setparams=range=tv:colorspace=$matrix,format=gray" -f rawvideo "grey-$matrix.gray"
 done
 
-# Dark MPEG-2 tagged BT.709, its colours near the black level: testsrc2's luma times 0.38.
+# Dark MPEG-2 tagged BT.709 at 320x180, two frames a second, its colours near the black level:
+# testsrc2's luma times 0.38. Measured at 160 wide, it shrinks by two.
 # shellcheck disable=SC2086
-ffmpeg $quiet -f lavfi -i "testsrc2=size=96x64:rate=5:duration=12,lutyuv=y='val*0.38'" \
-  -c:v mpeg2video -q:v 4 -g 5 -bf 2 -color_primaries bt709 -color_trc bt709 -colorspace bt709 \
-  mpeg2-dark709-96x64.mkv
+ffmpeg $quiet -f lavfi -i "testsrc2=size=320x180:rate=2:duration=12,lutyuv=y='val*0.38'" \
+  -c:v mpeg2video -q:v 4 -g 4 -bf 1 -color_primaries bt709 -color_trc bt709 -colorspace bt709 \
+  mpeg2-dark709-320x180.mkv
 
 # Melete's previews (src/trickplay/making.rs) at a 2-second interval, 3 for the cut: the times
 # showinfo logs.
@@ -65,7 +69,7 @@ for f in mpeg2-keys-96x64.ts mpeg2-keys-96x64.mkv h264-cut-96x64.mp4; do
   interval=2
   [ "$f" = h264-cut-96x64.mp4 ] && interval=3
   rm -rf sheets && mkdir sheets
-  ffmpeg -hide_banner -nostdin -v info -skip_frame nokey -i "file:$f" -map 0:v:0 -an -sn -dn \
+  "$reference" -hide_banner -nostdin -v info -skip_frame nokey -i "file:$f" -map 0:v:0 -an -sn -dn \
     -vf "select='isnan(prev_selected_t)+gte(t-prev_selected_t,$interval)',scale=48:32,showinfo,tile=4x2" \
     -fps_mode vfr -q:v 5 -start_number 0 -f image2 sheets/%d.jpg 2>&1 |
     grep -o 'pts_time:[0-9.]*' | cut -d: -f2 > "${f%.*}.${f##*.}.times"
@@ -81,7 +85,7 @@ blackframe_all() {
     # shellcheck disable=SC2086
     set -- $window
     printf '%s %s:' "$1" "$2"
-    ffmpeg -nostdin -hide_banner -nostats -loglevel info -ss "$1" -t "$2" \
+    "$reference" -nostdin -hide_banner -nostats -loglevel info -ss "$1" -t "$2" \
       -i "$input" -map 0:v:0 -an -sn -dn \
       -vf 'fps=1,scale=160:-2,format=gray,blackframe=amount=0:threshold=32' -f null - 2>&1 |
       grep -o 'pblack:[0-9]* pts:[0-9]* t:[0-9.]*' |
@@ -90,4 +94,4 @@ blackframe_all() {
   done
 }
 blackframe_all mpeg2-share-96x64.mkv > mpeg2-share-96x64.blackframe
-blackframe_all mpeg2-dark709-96x64.mkv > mpeg2-dark709-96x64.blackframe
+blackframe_all mpeg2-dark709-320x180.mkv > mpeg2-dark709-320x180.blackframe
