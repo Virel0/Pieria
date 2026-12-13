@@ -75,10 +75,16 @@ fn check_slice(sps: &Sps, slice: &SliceHeader) -> Result<(), DecodeError> {
     Ok(())
 }
 
-/// Refuses what this part of the decoder doesn't decode yet: CABAC.
-fn check_contexts(pps: &Pps, _: &SliceHeader) -> Result<(), DecodeError> {
-    if pps.entropy_coding_mode {
-        return Err(unsupported("H.264 CABAC (a later part of this decoder)"));
+/// Refuses CABAC slices whose context tables aren't yet checked against a reference decoder:
+/// `cabac_init_idc` 2, and 1 with the 8x8 transform.
+fn check_contexts(pps: &Pps, slice: &SliceHeader) -> Result<(), DecodeError> {
+    let inter = matches!(slice.kind(), HeaderKind::P | HeaderKind::B);
+    let unchecked =
+        slice.cabac_init_idc == 2 || (slice.cabac_init_idc == 1 && pps.transform_8x8_mode);
+    if pps.entropy_coding_mode && inter && unchecked {
+        return Err(unsupported(
+            "H.264 CABAC with cabac_init_idc 2, or 1 with the 8x8 transform",
+        ));
     }
     Ok(())
 }
@@ -136,6 +142,7 @@ impl Decoder {
             return Ok(());
         }
         let order_type = sps.pic_order_cnt.idc();
+        check_contexts(&pps, &header)?;
         let new = self
             .last
             .as_ref()
@@ -145,7 +152,6 @@ impl Decoder {
             self.begin_picture(sps, pps, &header, sink)?;
         } else {
             check_slice(&sps, &header)?;
-            check_contexts(&pps, &header)?;
         }
         self.last = Some(header.clone());
         self.decode_slice(nal, &header);
@@ -168,7 +174,6 @@ impl Decoder {
             ));
         }
         check_slice(&sps, slice)?;
-        check_contexts(&pps, slice)?;
         let picture = match self.dpb.begin_picture(&sps, slice) {
             Ok(p) => p,
             Err(_) => {
@@ -345,7 +350,11 @@ impl Decoder {
         let start = usize::try_from(header.header_bits.saturating_sub(8)).unwrap_or(usize::MAX);
         let bits = Bits::new(&data, start);
         let first = header.first_mb_in_slice as usize;
-        let (_, result) = slice::cavlc(&mut s, work, coeffs, bits, first);
+        let (_, result) = if p.pps.entropy_coding_mode {
+            slice::cabac(&mut s, work, coeffs, bits, first)
+        } else {
+            slice::cavlc(&mut s, work, coeffs, bits, first)
+        };
         if result.is_err() {
             stats.damaged_slices += 1;
         }

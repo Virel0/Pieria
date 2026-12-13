@@ -1,8 +1,9 @@
 //! A slice being decoded: what its header and parameter sets fix for its macroblocks
 //! ([`Slice`]), and its slice data (ITU-T H.264, 7.3.4): the macroblocks in order, skipped
-//! ones among them, read with CAVLC.
+//! ones among them, read with CAVLC or CABAC.
 
 use crate::bits::Bits;
+use crate::cabac::Cabac;
 use crate::cavlc::mb::Cavlc;
 use crate::error::Corrupt;
 use crate::inter;
@@ -141,6 +142,45 @@ pub(crate) fn cavlc(
             }
             if !e.bits.more_data() {
                 return Ok(());
+            }
+        }
+    })();
+    (mb - first, result)
+}
+
+/// Decodes the slice data of a CABAC slice from `bits`, starting at macroblock `first`, as
+/// [`cavlc`] does.
+pub(crate) fn cabac(
+    s: &mut Slice<'_>,
+    pic: &mut Current,
+    coeffs: &mut Coeffs,
+    mut bits: Bits<'_>,
+    first: usize,
+) -> (usize, Result<(), Corrupt>) {
+    let total = pic.mbs.len();
+    bits.align();
+    let mut mb = first;
+    let Ok(mut e) = Cabac::new(bits, s) else {
+        return (0, Err(Corrupt));
+    };
+    let result = (|| {
+        loop {
+            if mb >= total {
+                return Err(Corrupt);
+            }
+            if s.kind != SliceKind::I && e.skip_flag(s, pic, mb)? {
+                skipped(s, pic, mb);
+                e.no_qp_delta_skip();
+            } else if let Err(c) = macroblock(&mut e, s, pic, coeffs, mb) {
+                forget(pic, mb);
+                return Err(c);
+            }
+            mb += 1;
+            if e.end_of_slice()? {
+                return Ok(());
+            }
+            if e.overrun() {
+                return Err(Corrupt);
             }
         }
     })();

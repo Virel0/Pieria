@@ -72,6 +72,9 @@ fn own_streams_match_ffmpeg() {
         "cavlc-intra",
         "cavlc-main",
         "cavlc-high",
+        "cabac-temporal",
+        "cabac-weights",
+        "cabac-idc1",
         "crop-122x92",
     ] {
         matches(
@@ -84,7 +87,10 @@ fn own_streams_match_ffmpeg() {
 #[test]
 fn gpu_streams_match_ffmpeg() {
     for path in [
+        "pieria-gpu/tests/files/high-176x144.h264",
+        "pieria-gpu/tests/files/pyramid-176x144.h264",
         "pieria-vaapi/tests/files/h264-cavlc-176x144.h264",
+        "pieria-vaapi/tests/files/h264-cqm-176x144.h264",
         "pieria-vaapi/tests/files/h264-baseline-174x142.h264",
     ] {
         matches(&crates().join(path), None);
@@ -92,9 +98,19 @@ fn gpu_streams_match_ffmpeg() {
 }
 
 #[test]
+fn a_gap_matches_up_to_it() {
+    // Pictures 4 to 6 were dropped: the pictures after the gap refer to frames H.264 leaves
+    // undefined, so only those before it are compared. The rest decode, concealed as the GPU
+    // path conceals them, with no slice damaged.
+    let path = crates().join("pieria-vaapi/tests/files/h264-gaps-176x144.h264");
+    matches(&path, Some(4));
+    let (_, _, stats) = decode(&path).unwrap();
+    assert_eq!(stats.damaged_slices, 0);
+}
+
+#[test]
 fn cropping_gives_the_output_size() {
-    let path = crates().join("pieria-h264/tests/files/crop-122x92.h264");
-    let (_, sizes, _) = decode(&path).unwrap();
+    let (_, sizes, _) = decode(&crates().join("pieria-h264/tests/files/crop-122x92.h264")).unwrap();
     assert!(sizes.iter().all(|&s| s == [122, 92]), "{sizes:?}");
 }
 
@@ -130,8 +146,8 @@ fn refuses_what_it_does_not_decode() {
             "H.264 MBAFF frames",
         ),
         (
-            "pieria-gpu/tests/files/high-176x144.h264",
-            "H.264 CABAC (a later part of this decoder)",
+            "pieria-h264/tests/files/cabac-idc2.h264",
+            "H.264 CABAC with cabac_init_idc 2, or 1 with the 8x8 transform",
         ),
     ];
     for (path, what) in cases {

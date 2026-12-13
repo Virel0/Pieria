@@ -26,10 +26,21 @@ h264 cavlc-main 128x96 10 -vf fade=in:0:10 -profile:v main -coder 0 -bf 2 \
   -x264-params slices=3:ref=3:weightp=2:partitions=all
 # CAVLC High: 8x8 transforms, the JVT scaling matrices, temporal direct prediction.
 h264 cavlc-high 128x96 10 -profile:v high -coder 0 -bf 2 -x264-params cqm=jvt:direct=temporal
+# CABAC High: a B-pyramid, temporal direct prediction, four references, every partition size,
+# deblocking offsets.
+h264 cabac-temporal 128x96 12 -bf 3 \
+  -x264-params b-pyramid=normal:direct=temporal:ref=4:partitions=all:deblock=-2,2
+# CABAC High: explicit weights in P pictures and implicit ones in B pictures, on a fade.
+h264 cabac-weights 128x96 10 -vf fade=in:0:10 -bf 2 -x264-params weightp=2:weightb=1
+# CABAC with cabac_init_idc 1, without 8x8 transforms.
+h264 cabac-idc1 128x96 8 -bf 2 -x264-params cabac-idc=1:8x8dct=0
 # Cropped from whole macroblocks, coded as possibly interlaced but in progressive frames.
 h264 crop-122x92 122x92 6 -profile:v high -coder 0 -bf 2 -x264-params fake-interlaced=1
+# Refused: cabac_init_idc 2.
+h264 cabac-idc2 64x48 2 -bf 0 -x264-params cabac-idc=2
 
-for name in cavlc-intra-nodb cavlc-intra cavlc-main cavlc-high crop-122x92; do
+for name in cavlc-intra-nodb cavlc-intra cavlc-main cavlc-high cabac-temporal cabac-weights \
+  cabac-idc1 crop-122x92; do
   ffmpeg -hide_banner -loglevel error -i "$name.h264" -fps_mode passthrough -pix_fmt nv12 \
     -f framehash -hash crc32 - | awk -F', *' '!/^#/ { print $NF }' > "$name.crc"
 done
