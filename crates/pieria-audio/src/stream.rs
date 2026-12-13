@@ -11,7 +11,8 @@ use crate::sink::Sink;
 /// A raw AC-3, E-AC-3 or DTS stream, as a file or a transport stream's packets run its frames
 /// together: bytes come in, and frames are decoded as soon as enough follow them. Where no frame
 /// decodes, the bytes are stepped over one at a time until one does, as after damage; a TrueHD
-/// unit whose own checks pass is stepped over whole.
+/// unit whose own checks pass is stepped over whole. A form not decoded, found in a frame whose
+/// own checks pass, ends the stream instead, so that no job succeeds with a gap.
 #[derive(Debug, Default)]
 pub(crate) struct ByteStream {
     data: Vec<u8>,
@@ -60,7 +61,7 @@ impl ByteStream {
                 // Checked frames that look cut short are stepped over a byte at a time like any
                 // other damage: a false sync's length can run past the end of the data, and
                 // nothing after a real cut-short frame decodes.
-                Err(e @ Error::Unsupported { .. }) if frames.checked() => return Err(e),
+                Err(e @ Error::Unsupported { .. }) if frames.refused() => return Err(e),
                 Err(e) => {
                     tally.failed(e)?;
                     // A TrueHD unit whose framing passes its checks but that didn't decode (its

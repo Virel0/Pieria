@@ -165,8 +165,9 @@ fn choose<S: Source + ?Sized>(
         | Codec::Alac
         | Codec::WavPack
         | Codec::TrueHd => true,
-        // DTS-HD Master Audio decodes where its lossless audio does; what the lossless decoder
-        // refuses ends the job.
+        // DTS-HD Master Audio is left to the frames: its lossless audio decodes where
+        // `pieria_dts::Lossless` decodes it, and a frame whose lossless audio it refuses ends the
+        // job as unsupported, in a container or a raw stream alike.
         Codec::Dts => audio
             .profile
             .is_none_or(|p| matches!(p, AudioProfile::Dts | AudioProfile::DtsHdMa)),

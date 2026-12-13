@@ -187,6 +187,17 @@ impl Frames {
         matches!(self, Self::TrueHd(..))
     }
 
+    /// Whether the frame that just failed was refused as a form not decoded after its own
+    /// checks passed, which ends a raw stream rather than be stepped over: a TrueHD unit, or a
+    /// DTS frame's lossless audio whose headers' CRCs passed.
+    pub(crate) fn refused(&self) -> bool {
+        match self {
+            Self::TrueHd(..) => true,
+            Self::Dts(frames) => frames.refused,
+            _ => false,
+        }
+    }
+
     /// For TrueHD, the length the access unit at the start of `data` gives in its first two
     /// bytes, if it lies within `data`: where the next unit starts after one that failed.
     fn unit_length(&self, data: &[u8]) -> Option<usize> {

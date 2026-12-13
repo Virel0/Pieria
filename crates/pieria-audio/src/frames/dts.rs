@@ -17,6 +17,9 @@ pub(crate) struct DtsFrames {
     one_to_one: Option<bool>,
     /// The lossless channels' speaker bits, and their speakers in order.
     speakers: (u32, Vec<u32>),
+    /// Whether the last frame's lossless audio was refused after its headers' CRCs passed: a
+    /// form this decoder doesn't decode, which ends the stream rather than leave a gap.
+    pub(super) refused: bool,
 }
 
 /// Decodes a DTS frame: its DTS-HD substream's lossless audio, where it has some, as the
@@ -29,13 +32,30 @@ pub(super) fn dts(
     data: &[u8],
     sink: &mut Sink<'_, '_>,
 ) -> Result<Sent, Error> {
-    if let Some(found) = pieria_dts::lossless_data(data)? {
+    frames.refused = false;
+    let found = match pieria_dts::lossless_data(data) {
+        Err(e @ Error::Unsupported { .. }) => {
+            frames.refused = true;
+            return Err(e);
+        }
+        found => found?,
+    };
+    if let Some(found) = found {
         frames.one_to_one = found.one_to_one.or(frames.one_to_one);
-        let one_to_one = frames.one_to_one.ok_or(Error::Unsupported {
-            at: 0,
-            what: "DTS-HD lossless audio before the substream's static fields",
-        })?;
-        let frame = frames.lossless.decode(found.xll, one_to_one, None)?;
+        let decoded = match frames.one_to_one {
+            Some(one_to_one) => frames.lossless.decode(found.xll, one_to_one, None),
+            None => Err(Error::Unsupported {
+                at: 0,
+                what: "DTS-HD lossless audio before the substream's static fields",
+            }),
+        };
+        let frame = match decoded {
+            Err(e @ Error::Unsupported { .. }) => {
+                frames.refused = true;
+                return Err(e);
+            }
+            frame => frame?,
+        };
         if frames.speakers.0 != frame.speakers || frames.speakers.1.is_empty() {
             let bits = (0..32).map(|b| 1u32 << b);
             frames.speakers = (

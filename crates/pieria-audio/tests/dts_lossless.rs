@@ -79,3 +79,47 @@ fn audio_over_the_lossy_core_is_refused() {
         assert!(matches!(e, Error::Unsupported { .. }), "{name}: {e:?}");
     }
 }
+
+/// Annex B's CRC-CCITT.
+fn crc16(data: &[u8]) -> u16 {
+    data.iter().fold(0xFFFF, |crc, &b| {
+        (0..8).fold(crc ^ (u16::from(b) << 8), |c, _| {
+            if c & 0x8000 != 0 {
+                (c << 1) ^ 0x1021
+            } else {
+                c << 1
+            }
+        })
+    })
+}
+
+/// A raw stream of `xll-16bit.dtshd`'s frames with the second frame's XLL syntax version
+/// raised and its header's CRC made right again: a form not decoded, not damage.
+fn raw_with_later_version() -> Vec<u8> {
+    let mut data = std::fs::read(here("../pieria-dts/tests/files/xll-16bit.dtshd")).unwrap();
+    let mut at = 0;
+    let mut starts = Vec::new();
+    while at < data.len() {
+        let found = pieria_dts::lossless_data(&data[at..]).unwrap().unwrap();
+        starts.push(at + found.size - found.xll.len());
+        at += found.size;
+    }
+    let xll = starts[1];
+    data[xll + 4] |= 0x10;
+    let header = usize::from(((data[xll + 4] & 0x0F) << 4) | (data[xll + 5] >> 4)) + 1;
+    let crc = crc16(&data[xll + 4..xll + header - 2]);
+    data[xll + header - 2..xll + header].copy_from_slice(&crc.to_be_bytes());
+    data
+}
+
+#[test]
+fn a_refused_frame_ends_a_raw_stream_rather_than_leave_a_gap() {
+    let data = raw_with_later_version();
+    let result = each_block(&data, None, &Limits::default(), |_, _| {
+        Ok(ControlFlow::Continue(()))
+    });
+    assert!(
+        matches!(result, Err(Error::Unsupported { .. })),
+        "{result:?}"
+    );
+}
