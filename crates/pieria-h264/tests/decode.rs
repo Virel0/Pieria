@@ -152,18 +152,14 @@ fn refuses_what_it_does_not_decode() {
 }
 
 #[test]
-fn refuses_contexts_not_yet_checked() {
-    // cabac_init_idc 2, with and without 8x8 transforms, and 1 with them: refused until their
-    // context values are checked against the specification's text. ffmpeg's frames are ready
-    // beside each, so these become matching tests then.
+fn every_cabac_init_idc_matches_ffmpeg() {
+    // cabac_init_idc 2, with and without 8x8 transforms, and 1 with them: the context values
+    // of tables 9-21 and 9-24 those use, beyond idc 0's and idc 1's without 8x8 transforms.
     for name in ["cabac-idc2", "cabac-idc2-4x4", "cabac-idc1-8x8"] {
-        let path = crates().join(format!("pieria-h264/tests/files/{name}.h264"));
-        assert_eq!(
-            refusal(&path),
-            "H.264 CABAC with cabac_init_idc 2, or 1 with the 8x8 transform",
-            "{name}"
+        matches(
+            &crates().join(format!("pieria-h264/tests/files/{name}.h264")),
+            None,
         );
-        assert!(!expected(&path).is_empty(), "{name}");
     }
 }
 

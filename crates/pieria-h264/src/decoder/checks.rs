@@ -2,9 +2,7 @@
 //! refuses, where a picture starts, what part of it is put out, and how much memory its
 //! pictures may take.
 
-use pieria_headers::h264::{
-    Pps, SliceHeader, SliceKind as HeaderKind, Sps, dpb_frames, level_frames,
-};
+use pieria_headers::h264::{SliceHeader, SliceKind as HeaderKind, Sps, dpb_frames, level_frames};
 
 use crate::error::{DecodeError, unsupported};
 use crate::output::Crop;
@@ -47,20 +45,6 @@ pub(super) fn check_slice(sps: &Sps, slice: &SliceHeader) -> Result<(), DecodeEr
     }
     if matches!(slice.kind(), HeaderKind::Sp | HeaderKind::Si) {
         return Err(unsupported("H.264 SP and SI slices"));
-    }
-    Ok(())
-}
-
-/// Refuses CABAC slices whose context tables aren't yet checked against the specification's
-/// text: `cabac_init_idc` 2, and 1 with the 8x8 transform.
-pub(super) fn check_contexts(pps: &Pps, slice: &SliceHeader) -> Result<(), DecodeError> {
-    let inter = matches!(slice.kind(), HeaderKind::P | HeaderKind::B);
-    let unchecked =
-        slice.cabac_init_idc == 2 || (slice.cabac_init_idc == 1 && pps.transform_8x8_mode);
-    if pps.entropy_coding_mode && inter && unchecked {
-        return Err(unsupported(
-            "H.264 CABAC with cabac_init_idc 2, or 1 with the 8x8 transform",
-        ));
     }
     Ok(())
 }

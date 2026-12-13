@@ -14,9 +14,7 @@ slice headers, picture order counts, the decoded picture buffer and the referenc
 - **Refused as unsupported** (`Error::Unsupported`, exit status 4 from `pieria decode`), as the
   first picture needing them begins: field pictures (PAFF), MBAFF frames, profiles other than
   66, 77 and 100 (High 10, High 4:2:2, the 4:4:4 profiles, Extended), monochrome, 4:2:2 and
-  4:4:4, more than 8 bits, slice groups, data partitioning, SP and SI slices; and CABAC slices
-  with `cabac_init_idc` 2, or 1 with the 8x8 transform on, whose context initialisation values
-  aren't yet checked against a reference decoder.
+  4:4:4, more than 8 bits, slice groups, data partitioning, SP and SI slices.
 - **Output** matches the GPU decoders' ([`pieria_gpu::decode::Frame`]): each frame cropped, as
   NV12, in output order through the decoded picture buffer's bumping (C.4), with its picture
   order count and the tag of the unit its first slice came in (`Decoder::set_tag`), so
@@ -51,7 +49,11 @@ slice headers, picture order counts, the decoded picture buffer and the referenc
   codes for 3 trailing ones with 11 and 12 coefficients (0 ≤ nC < 2) were swapped, and its code
   for 3 trailing ones with 4 coefficients (2 ≤ nC < 4) is `0100`. The third bin of a B slice's
   `mb_type` (CABAC) takes ctxIdx 32 after a second bin of 0 and 31 after a 1: the other way round,
-  every x264 B slice desynchronises at its first macroblock.
+  every x264 B slice desynchronises at its first macroblock. Two ranges of context values were
+  wrong too, `cabac_init_idc` 1's ctxIdx 417 to 435 and 2's 227 to 275, and were refused until
+  checked against the 08/2024 edition's text (decided 2026-12-13): a script extracted tables
+  9-12 to 9-24 from it, every other value matched, and the tests check those two ranges entry
+  by entry.
 
 Why: Melete transcodes on whatever server it runs on, and many have no GPU that decodes H.264, or
 none at all (decided 2026-12-12). Reusing the headers and the buffer the GPU path already trusts
@@ -64,10 +66,10 @@ picture, or the raw planes compared byte for byte): 7 streams of this crate's ow
 slices, scaling matrices, Constrained Baseline cropped to 174 × 142) and the gap stream up to
 its gap; 37 more x264 streams covering both entropy coders, QPs 1 and 51, temporal and spatial
 direct prediction, weighted prediction, 16 references, every partition size, constrained intra
-prediction, four slices a picture, deblocking offsets, `cabac_init_idc` 1 without the 8x8
-transform and fake-interlaced coding, and three streams of a hardware encoder (Baseline, Main
-and High); and 240 frames each of 1080p High and 720p Main CAVLC with noise added: every one bit
-for bit. Not exercised by any stream at hand: explicit weights in B slices
+prediction, four slices a picture, deblocking offsets, every `cabac_init_idc` with and without
+the 8x8 transform, and fake-interlaced coding, and three streams of a hardware encoder
+(Baseline, Main and High); and 240 frames each of 1080p High and 720p Main CAVLC with noise
+added: every one bit for bit. Not exercised by any stream at hand: explicit weights in B slices
 (`weighted_bipred_idc` 1), I_PCM, `direct_8x8_inference_flag` 0 and long-term references; ITU-T
 H.264.1's conformance bitstreams would cover them, but their download carries no licence for use
 in tests, so they are neither committed nor fetched.

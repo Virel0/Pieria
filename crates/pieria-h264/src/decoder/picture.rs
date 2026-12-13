@@ -6,9 +6,7 @@ use std::sync::Arc;
 
 use pieria_headers::h264::{Picture, Pps, SliceHeader, SliceKind as HeaderKind, Sps};
 
-use super::checks::{
-    check_contexts, check_format, check_slice, crop_of, frame_budget, starts_picture,
-};
+use super::checks::{check_format, check_slice, crop_of, frame_budget, starts_picture};
 use super::job::{Job, SliceJob};
 use super::{Decoder, Sink};
 use crate::error::{DecodeError, unsupported};
@@ -54,7 +52,6 @@ impl Decoder {
             return Ok(());
         }
         let order_type = sps.pic_order_cnt.idc();
-        check_contexts(&pps, &header)?;
         let new = self
             .last
             .as_ref()

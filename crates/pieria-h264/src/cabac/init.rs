@@ -4,10 +4,9 @@
 //! and those a slice type never uses (11 to 59 in I slices, 0 to 10 in P and B slices), are left
 //! at (0, 0): no frame reads them.
 //!
-//! Those of I slices and of `cabac_init_idc` 0 and 1 are checked by decoding x264's streams bit
-//! for bit as ffmpeg does, but not `cabac_init_idc` 1's 8x8 contexts (399 to 435) nor any of 2's:
-//! those decode wrongly, so the decoder refuses their slices until they are checked against the
-//! specification's text.
+//! Every value was checked against the 08/2024 edition's text (the tests check `cabac_init_idc`
+//! 1's ctxIdx 417 to 435 and 2's 227 to 275, written wrongly at first, entry by entry), and
+//! streams of every slice type and `cabac_init_idc` decode bit for bit as ffmpeg's decoder does.
 
 /// Contexts of I slices. Each line's comment gives its first ctxIdx.
 #[rustfmt::skip]
