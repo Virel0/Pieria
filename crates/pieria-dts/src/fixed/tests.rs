@@ -125,3 +125,18 @@ fn decimated_lfe_samples_are_held_to_24_bits() {
     assert_eq!(i32::lfe(-128, RMS_7[124]), -(1 << 23));
     assert_eq!(i32::lfe(-128, RMS_7[100]), -1_783_520);
 }
+
+#[test]
+fn steady_full_scale_lfe_comes_out_as_ffmpegs() {
+    // Decimated samples held at 2^23 − 1 for 16 in a row: once the filter is full, 22 of its
+    // 64 phases sum to less than full scale, down to 8,387,386, as ffmpeg's decoder gives them;
+    // clipping only the output would give 2^23 − 1 throughout.
+    let mut lfe = LfeInterpolator::default();
+    let decimated = [i32::lfe(127, RMS_7[124]); 16];
+    let mut out = [0; 16 * 64];
+    lfe.run(&decimated, &mut out);
+    let full = &out[8 * 64..9 * 64];
+    assert_eq!(full.iter().filter(|&&x| x < (1 << 23) - 1).count(), 22);
+    assert_eq!(full.iter().min(), Some(&8_387_386));
+    assert!(full.contains(&8_387_590) && full.contains(&8_387_768));
+}
