@@ -74,17 +74,16 @@ pub(crate) fn decode<S: Source + Sync + ?Sized>(
             sink.samples
         }
         None => {
-            let start = match seek.read_from_ns() {
-                Some(ns) if !movie.fragmented => sample_before(track, ns, edit.start)?,
-                _ => None,
-            };
+            let (start, empty_ns) = seek_start(seek, &movie, track, edit.start)?;
             let skip = if start.is_some() { 0 } else { skip };
             let mut sink = Sink::new(each, Trim { skip, keep: None });
             seek.tell(&mut sink);
             let per_tick = f64::from(rate) / f64::from(track.timescale.max(1));
+            let late = empty_ns as f64 * f64::from(rate) / 1e9;
             let placed = |decode_time: u64| Placed {
-                at: (decode_time as f64 - edit.start as f64) * per_tick,
+                at: (decode_time as f64 - edit.start as f64) * per_tick + late,
                 within: 0.0,
+                frames_from: None,
             };
             // HE-AAC decodes at twice the rate the sample entry gives in Apple's files.
             if *codec == Codec::Aac {
@@ -250,6 +249,36 @@ fn frames(
         _ => return Err(unsupported("a codec Pieria doesn't decode")),
     };
     Ok((frames, rate, None))
+}
+
+/// Where a seek starts reading `track` of `movie`, if it does, and how late the track's leading
+/// empty edits start it on the movie's timeline, in nanoseconds.
+fn seek_start(
+    seek: &Seek<'_>,
+    movie: &Movie,
+    track: &Track,
+    edit_start: u64,
+) -> Result<(Option<u64>, u64), Error> {
+    let empty_ns = leading_empty_ns(movie, track);
+    let start = match seek.read_from_ns() {
+        Some(ns) if !movie.fragmented => {
+            sample_before(track, ns.saturating_sub(empty_ns), edit_start)?
+        }
+        _ => None,
+    };
+    Ok((start, empty_ns))
+}
+
+/// How long `track`'s leading empty edits last, in nanoseconds of the movie's time.
+fn leading_empty_ns(movie: &Movie, track: &Track) -> u64 {
+    let ticks: u64 = track
+        .edits
+        .iter()
+        .take_while(|e| e.media_time.is_none())
+        .map(|e| e.duration)
+        .fold(0, u64::saturating_add);
+    let ns = u128::from(ticks) * 1_000_000_000 / u128::from(movie.timescale.max(1));
+    u64::try_from(ns).unwrap_or(u64::MAX)
 }
 
 /// Where the last sample of `track` decoded at or before `ns` nanoseconds of its media after
