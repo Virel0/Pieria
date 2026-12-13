@@ -60,9 +60,9 @@ pub(crate) struct Placed {
     /// How far the container's time may be from the sample's: a tick, as a muxer may round a
     /// time twice (the frame's and the codec delay's), or 0 for times in samples.
     pub(crate) within: f64,
-    /// For codecs whose frames all last the same, a sample a frame starts at (the stream's first,
-    /// before its delay): where the range the times allow holds one frame's start, that is the
-    /// block's place, however the times round.
+    /// For codecs whose frames all last the same, a sample a frame starts at (the track's first
+    /// block's): where the range the times allow holds one frame's start, that is the block's
+    /// place, however the times round.
     pub(crate) frames_from: Option<f64>,
 }
 

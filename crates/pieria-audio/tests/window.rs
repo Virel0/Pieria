@@ -216,3 +216,23 @@ fn an_empty_edit_starts_the_stream_late() {
         }
     }
 }
+
+#[test]
+fn lossy_frames_follow_the_track_s_own_first_block() {
+    // AAC starting half a second after the picture: its frames' starts aren't on a grid from
+    // the timeline's 0 (they were 16 samples off before), so seeked windows follow the first
+    // block.
+    let data = read("window-aac-late.mkv");
+    let whole = by_position(&data, 0);
+    for from_ns in [3_500_000_000, 4_200_000_000] {
+        let seeked = by_position(&data, from_ns);
+        let first = *seeked.keys().next().unwrap();
+        assert!(first > 48_000, "from {from_ns}: read from {first}");
+        let start = i64::try_from(from_ns / 1_000_000 * 48).unwrap();
+        let mut worst = 0f32;
+        for (at, x) in seeked.range(start..start + 24_000) {
+            worst = worst.max((x - whole[at]).abs());
+        }
+        assert!(worst < 1e-5, "from {from_ns}: {worst}");
+    }
+}
