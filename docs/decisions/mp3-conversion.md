@@ -24,6 +24,9 @@ or a checked `Lavc`. So ffmpeg plays these files with the encoder's 527 samples 
 padding left in, where LAME's files through ffmpeg come out trimmed; AudioToolbox trims them by
 the `iTunSMPB` comment, and Pieria's decoder by its own name.
 
+A conversion that fails, whatever the reason, removes the output it started, so no file is
+left that looks like a conversion.
+
 Why: Melete keeps the tags it reads and passes them, as for ALAC (`audio-conversion.md`), and
 files laid out as ffmpeg's read in the same players. A name in the Info frame says which encoder
 made the file; writing another encoder's would make the file trim in more decoders but misstate

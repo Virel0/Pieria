@@ -25,6 +25,9 @@ both), and the same name and value given again is written once; renaming never m
 so `comment` and `description` both keep their values. A name a comment can't hold (outside
 ASCII from space to `}`, or with `=`) is left out, as is an `encoder` given.
 
+A conversion that fails, whatever the reason, removes the output it started, so no file is
+left that looks like a conversion.
+
 Why: Melete offers Opus at 160 kbit/s among its music conversions, and keeps the tags it reads
 from a library in its own database, so it passes them as it does for the other formats. ffmpeg's
 libopus files are what Melete's players get now; matching their paging and naming keeps what

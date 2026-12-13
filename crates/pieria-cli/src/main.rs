@@ -238,6 +238,24 @@ fn keyframes(path: &OsString, stream: Option<usize>) -> Result<(), Failure> {
     print_json(&list)
 }
 
+/// Creates the output `path` with `options` (whatever was there is replaced), then runs `write`
+/// on it; if that fails, the output is removed again, so a failed conversion leaves no file.
+pub(crate) fn write_output<T>(
+    path: &OsString,
+    options: &std::fs::OpenOptions,
+    write: impl FnOnce(std::fs::File) -> Result<T, Failure>,
+) -> Result<T, Failure> {
+    let file = options
+        .open(path)
+        .map_err(|e| Failure::new(1, format!("can't create the output: {}", e.kind())))?;
+    let written = write(file);
+    if written.is_err() {
+        // Nothing useful can be done if this fails too: the conversion's own failure is reported.
+        let _ = std::fs::remove_file(path);
+    }
+    written
+}
+
 pub(crate) fn open(path: &OsString) -> Result<std::fs::File, Failure> {
     std::fs::File::open(path)
         .map_err(|e| Failure::new(3, format!("can't open the file: {}", e.kind())))
