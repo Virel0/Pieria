@@ -1,21 +1,27 @@
-//! The encoding loop, over any [`Hardware`]: pictures in, Annex B pictures out in the order they
-//! went in, each segment's IDR picture led by the stream's parameter sets. The loop holds no
-//! `unsafe`; NVIDIA's driver is one [`Hardware`], and tests and fuzzing give others.
+//! The encoding loop, over any [`Hardware`]: pictures in, encoded pictures out in the order they
+//! went in, each segment's IDR picture led by the stream's parameter sets (H.264 and H.265, as
+//! Annex B), or each picture a temporal unit and each segment's key frame led by the sequence
+//! header (AV1, as OBUs). The loop holds no `unsafe`; NVIDIA's driver is one [`Hardware`], and
+//! tests and fuzzing give others.
 
 use std::collections::VecDeque;
 
 use pieria_core::Limits;
 
-use crate::annex_b::{check_parameter_sets, check_picture};
-use crate::{Error, Settings};
+use crate::annex_b::{
+    check_hevc_parameter_sets, check_hevc_picture, check_parameter_sets, check_picture,
+};
+use crate::av1::{Units, check_sequence_header};
+use crate::{Codec, Error, Settings};
 
 /// What the encoding loop asks of a GPU encoder. Pictures go into numbered slots, from 0 to
 /// [`Settings::slots`] less one; a slot stays busy from [`Hardware::upload`] until
 /// [`Hardware::take`] has read its picture.
 pub trait Hardware {
-    /// The stream's sequence and picture parameter sets, as Annex B.
+    /// The stream's parameter sets, as Annex B (H.264 and H.265), or its sequence header OBU
+    /// (AV1).
     fn parameter_sets(&self) -> &[u8];
-    /// Copies an NV12 picture into `slot`.
+    /// Copies an NV12 or P010 picture into `slot`.
     fn upload(&mut self, slot: usize, picture: &[u8]) -> Result<(), Error>;
     /// Encodes the picture in `slot`, as an IDR picture if `idr`; with `None`, says the stream
     /// has ended. The answer says which pictures submitted can now be taken.
@@ -42,16 +48,22 @@ pub enum Submitted {
 pub struct Packet {
     /// Its place in the stream, from 0.
     pub index: u64,
-    /// Whether it's an IDR picture, starting a segment.
+    /// Whether it's an IDR picture (an AV1 key frame), starting a segment.
     pub idr: bool,
-    /// The picture as Annex B, after the parameter sets when it's an IDR picture.
+    /// The picture as Annex B, after the parameter sets when it's an IDR picture; in AV1, a
+    /// temporal unit, its temporal delimiter then the sequence header when it's a key frame.
     pub bytes: Vec<u8>,
 }
 
 /// Encodes pictures on `H`, a segment at a time.
 pub struct Encoder<H> {
     hardware: H,
+    codec: Codec,
     settings: Settings,
+    /// The parameter sets, or AV1's sequence header OBU, as checked.
+    header: Vec<u8>,
+    /// AV1's temporal units, read as they're written.
+    units: Option<Units>,
     frame_bytes: usize,
     max_picture: usize,
     /// Pictures submitted and not yet taken, oldest first.
@@ -63,14 +75,35 @@ pub struct Encoder<H> {
 }
 
 impl<H: Hardware> Encoder<H> {
-    /// Starts encoding `settings` on `hardware`, checking its parameter sets.
+    /// Starts encoding `settings` in H.264 on `hardware`, checking its parameter sets.
     pub fn new(hardware: H, settings: Settings, limits: &Limits) -> Result<Self, Error> {
-        settings.check()?;
-        check_parameter_sets(hardware.parameter_sets())?;
+        Self::with_codec(hardware, Codec::H264, settings, limits)
+    }
+
+    /// Starts encoding `settings` in `codec` on `hardware`, checking its parameter sets or
+    /// sequence header.
+    pub fn with_codec(
+        hardware: H,
+        codec: Codec,
+        settings: Settings,
+        limits: &Limits,
+    ) -> Result<Self, Error> {
+        settings.check_for(codec)?;
+        let sets = hardware.parameter_sets();
+        let header = match codec {
+            Codec::H264 => check_parameter_sets(sets).map(|()| sets.to_vec())?,
+            Codec::Hevc | Codec::Hevc10 => {
+                check_hevc_parameter_sets(sets, codec, &settings).map(|()| sets.to_vec())?
+            }
+            Codec::Av1 | Codec::Av1_10 => check_sequence_header(sets, codec, &settings, limits)?,
+        };
         Ok(Self {
-            frame_bytes: limits.allocation(settings.frame_bytes(), 0)?,
-            max_picture: settings.max_picture_bytes(limits)?,
+            frame_bytes: limits.allocation(codec.frame_bytes(&settings), 0)?,
+            max_picture: codec.max_picture_bytes(&settings, limits)?,
+            units: codec.is_av1().then(|| Units::new(&settings, limits)),
+            header,
             hardware,
+            codec,
             settings,
             pending: VecDeque::new(),
             submitted: 0,
@@ -79,13 +112,20 @@ impl<H: Hardware> Encoder<H> {
         })
     }
 
-    /// The stream's sequence and picture parameter sets, as Annex B.
+    /// The stream's parameter sets, as Annex B (H.264 and H.265), or its sequence header OBU
+    /// (AV1).
     pub fn parameter_sets(&self) -> &[u8] {
-        self.hardware.parameter_sets()
+        &self.header
     }
 
-    /// Encodes one NV12 picture of [`Settings::frame_bytes`] bytes, appending to `out` the
-    /// pictures the encoder has finished. After a failure, every later call fails.
+    /// The codec encoded.
+    pub fn codec(&self) -> Codec {
+        self.codec
+    }
+
+    /// Encodes one picture of [`Codec::frame_bytes`] bytes, NV12 or, for 10-bit codecs, P010,
+    /// appending to `out` the pictures the encoder has finished. After a failure, every later
+    /// call fails.
     pub fn push(&mut self, picture: &[u8], out: &mut Vec<Packet>) -> Result<(), Error> {
         if picture.len() != self.frame_bytes {
             return Err(Error::Settings("a picture of the wrong size"));
@@ -147,19 +187,36 @@ impl<H: Hardware> Encoder<H> {
                 break;
             };
             let idr = self.settings.starts_segment(index);
-            let mut bytes = Vec::new();
-            if idr {
-                bytes.extend_from_slice(self.hardware.parameter_sets());
-            }
-            let at = bytes.len();
+            let mut picture = Vec::new();
             self.hardware
-                .take(slot_of(index, slots), &mut bytes, self.max_picture)?;
+                .take(slot_of(index, slots), &mut picture, self.max_picture)?;
             self.pending.pop_front();
-            let picture = bytes.get(at..).unwrap_or_default();
-            check_picture(picture, idr)?;
+            let bytes = self.assemble(&picture, idr)?;
             out.push(Packet { index, idr, bytes });
         }
         Ok(())
+    }
+}
+
+impl<H> Encoder<H> {
+    /// Checks one picture as the driver gave it and puts it together as it's written: after
+    /// the parameter sets if it starts a segment, or as AV1's temporal unit.
+    fn assemble(&mut self, picture: &[u8], idr: bool) -> Result<Vec<u8>, Error> {
+        let mut bytes = Vec::with_capacity(picture.len() + self.header.len() + 2);
+        if let Some(units) = &mut self.units {
+            units.push(&self.header, picture, idr, &mut bytes)?;
+            return Ok(bytes);
+        }
+        if self.codec == Codec::H264 {
+            check_picture(picture, idr)?;
+        } else {
+            check_hevc_picture(picture, idr)?;
+        }
+        if idr {
+            bytes.extend_from_slice(&self.header);
+        }
+        bytes.extend_from_slice(picture);
+        Ok(bytes)
     }
 }
 

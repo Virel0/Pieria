@@ -17,10 +17,10 @@
 //! `pieria gpu-decode` decodes H.264, H.265 or AV1 to raw pictures on one, through Vulkan Video,
 //! VA-API or NVDEC (see [`gpu_decode`]), and `pieria decode` MPEG-2 video on the processor (see
 //! [`decode`]).
-//! `pieria nvenc-encode` encodes raw pictures to H.264 with NVIDIA's NVENC, for measuring (see
-//! [`nvenc`]). `pieria ssim REFERENCE COPY --width W --height H --format FORMAT` scores raw
-//! frames against their source with SSIM (see [`ssim`]), and `pieria nmr REFERENCE COPY
-//! --channels C --rate HZ` raw audio with a noise-to-mask ratio and SNR (see [`nmr`]).
+//! `pieria nvenc-encode` encodes raw pictures to H.264, H.265 or AV1 with NVIDIA's NVENC, for
+//! measuring (see [`nvenc`]). `pieria ssim REFERENCE COPY --width W --height H --format FORMAT`
+//! scores raw frames against their source with SSIM (see [`ssim`]), and `pieria nmr REFERENCE
+//! COPY --channels C --rate HZ` raw audio with a noise-to-mask ratio and SNR (see [`nmr`]).
 //! `pieria subtitles FILE [STREAM] --pictures DIR` saves a picture subtitle stream's pictures as
 //! PNG files and lists them (see [`pictures`]).
 //! `pieria trickplay FILE DIR --width W` makes seek-bar previews from a video's keyframes, tiled
@@ -116,9 +116,9 @@ const USAGE: &str = "usage: pieria probe FILE
                          [--subtitles FILE [--subtitle-stream N] [--fonts DIR]
                                           [--subtitle-offset SECONDS]]
        pieria decode IN -o OUT [--threads N]
-       pieria nvenc-encode IN OUT --width W --height H --fps N[/D] --codec h264
+       pieria nvenc-encode IN OUT --width W --height H --fps N[/D] --codec h264|h265|av1
                     [--qp N | --bitrate B [--rate-control cbr|vbr]] [--device N] [--gop N]
-                    [--pixel-format nv12|yuv420p] [--preset p1..p7]
+                    [--pixel-format nv12|yuv420p|p010] [--preset p1..p7]
                     [--tuning high-quality|low-latency|ultra-low-latency] [--lookahead N]
                     [--aq] [--frames N]
        pieria trickplay FILE DIR --width W [--height H] [--interval SECONDS] [--columns N]

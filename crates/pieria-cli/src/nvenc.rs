@@ -1,9 +1,16 @@
-//! `pieria nvenc-encode IN OUT --width W --height H --fps N/D --codec h264 [--qp N | --bitrate B
-//! [--rate-control cbr|vbr]] [--device N] [--gop N] [--pixel-format nv12|yuv420p] [--preset
-//! p1..p7] [--tuning high-quality|low-latency|ultra-low-latency] [--lookahead N] [--aq] [--frames
-//! N]`: encodes raw 4:2:0 pictures to an H.264 Annex B file with NVIDIA's NVENC, and prints a
-//! summary as one line of JSON (`docs/decisions/nvenc.md`). It's a measuring tool for comparing
-//! NVENC with the Vulkan Video encoder on the same GPU, not yet a job Melete runs.
+//! `pieria nvenc-encode IN OUT --width W --height H --fps N/D --codec h264|h265|av1 [--qp N |
+//! --bitrate B [--rate-control cbr|vbr]] [--device N] [--gop N] [--pixel-format
+//! nv12|yuv420p|p010] [--preset p1..p7] [--tuning high-quality|low-latency|ultra-low-latency]
+//! [--lookahead N] [--aq] [--frames N]`: encodes raw 4:2:0 pictures with NVIDIA's NVENC to an
+//! H.264 or H.265 Annex B file, or AV1 OBUs in the low overhead bitstream format, and prints a
+//! summary as one line of JSON (`docs/decisions/nvenc.md`, `docs/decisions/nvenc-hevc-av1.md`).
+//! It's a measuring tool for comparing NVENC with the Vulkan Video encoder on the same GPU, not
+//! yet a job Melete runs.
+//!
+//! H.265 is Main profile from NV12, or Main 10 from P010 (`--pixel-format p010`, each sample
+//! in the top ten bits of two little-endian bytes); AV1 is Main profile, 8-bit from NV12 or
+//! 10-bit from P010. AV1's `--qp` is its quantiser index, from 0 to 255; without `--qp` or
+//! `--bitrate` AV1 is encoded at 90, about the quality the others get at QP 23.
 //!
 //! The options and the summary are `pieria gpu-encode`'s, so the two can be compared directly:
 //! QP 23 without `--qp` or `--bitrate`; `--bitrate` in bits per second (or with `k` or `M`), VBR
@@ -24,19 +31,23 @@ use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::time::{Duration, Instant};
 
 use pieria_core::Limits;
-use pieria_nvenc::{Packet, RateControl, Settings, Tuning, nv12_from_yuv420p};
+use pieria_nvenc::{Codec, Packet, RateControl, Settings, Tuning, nv12_from_yuv420p};
 use serde::Serialize;
 
 use crate::{Failure, USAGE, open, print_json};
 
 /// The QP used when neither `--qp` nor `--bitrate` is given, as `gpu-encode`'s.
 const DEFAULT_QP: u8 = 23;
+/// AV1's quantiser index used then: about the quality of H.264's and H.265's QP 23 on NVENC at
+/// P4, by luma SSIM (`docs/decisions/nvenc-hevc-av1.md`).
+const DEFAULT_AV1_QP: u8 = 90;
 
 /// The command's options.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Options {
     input: OsString,
     output: OsString,
+    codec: Codec,
     yuv420p: bool,
     device: u32,
     frames: Option<u64>,
@@ -49,6 +60,8 @@ struct Summary {
     encoder: &'static str,
     device: String,
     codec: &'static str,
+    profile: &'static str,
+    bit_depth: u8,
     width: u32,
     height: u32,
     fps: String,
@@ -89,8 +102,8 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
         lookahead: 0,
         adaptive_quantisation: false,
     };
-    let (mut codec, mut qp, mut bitrate, mut cbr, mut gop) = (false, None, None, None, None);
-    let (mut yuv420p, mut device, mut frames) = (false, 0, None);
+    let (mut codec, mut qp, mut bitrate, mut cbr, mut gop) = (None, None, None, None, None);
+    let (mut format, mut device, mut frames) = ((false, false), 0, None);
     let mut rest = flags;
     while let [flag, more @ ..] = rest {
         if flag == "--aq" {
@@ -106,13 +119,13 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
             "--width" => settings.width = value.parse().ok()?,
             "--height" => settings.height = value.parse().ok()?,
             "--fps" => settings.frame_rate = fraction(value)?,
-            "--codec" => codec = value == "h264",
+            "--codec" => codec = Some(codec_named(value)?),
             "--qp" => qp = Some(value.parse().ok()?),
             "--bitrate" => bitrate = Some(bits_per_second(value)?),
             "--rate-control" => cbr = Some(rate_control(value)?),
             "--device" => device = value.parse().ok()?,
             "--gop" => gop = Some(value.parse().ok()?),
-            "--pixel-format" => yuv420p = pixel_format(value)?,
+            "--pixel-format" => format = pixel_format(value)?,
             "--preset" => settings.preset = value.strip_prefix('p')?.parse().ok()?,
             "--tuning" => settings.tuning = tuning(value)?,
             "--lookahead" => settings.lookahead = value.parse().ok()?,
@@ -126,14 +139,23 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
         (Some(qp), None, None) => RateControl::ConstantQp(qp),
         (None, Some(b), Some(true)) => RateControl::Cbr(b),
         (None, Some(b), _) => RateControl::Vbr(b),
+        (None, None, None) if codec == Some(Codec::Av1) => RateControl::ConstantQp(DEFAULT_AV1_QP),
         (None, None, None) => RateControl::ConstantQp(DEFAULT_QP),
     };
     let [num, den] = settings.frame_rate.map(u64::from);
     let two_seconds = u32::try_from((2 * num).div_ceil(den.max(1))).unwrap_or(u32::MAX);
     settings.gop = gop.unwrap_or(two_seconds.max(1));
-    (codec && num > 0).then(|| Options {
+    let (yuv420p, p010) = format;
+    let codec = match (codec?, p010) {
+        (Codec::H264, true) => return None,
+        (Codec::Hevc, true) => Codec::Hevc10,
+        (Codec::Av1, true) => Codec::Av1_10,
+        (codec, _) => codec,
+    };
+    (num > 0).then(|| Options {
         input: input.clone(),
         output: output.clone(),
+        codec,
         yuv420p,
         device,
         frames,
@@ -167,11 +189,22 @@ fn rate_control(value: &str) -> Option<bool> {
     }
 }
 
-/// Whether `--pixel-format` asks for planar `yuv420p`.
-fn pixel_format(value: &str) -> Option<bool> {
+/// The codec `--codec` names, at 8 bits.
+fn codec_named(value: &str) -> Option<Codec> {
     match value {
-        "nv12" => Some(false),
-        "yuv420p" => Some(true),
+        "h264" => Some(Codec::H264),
+        "h265" => Some(Codec::Hevc),
+        "av1" => Some(Codec::Av1),
+        _ => None,
+    }
+}
+
+/// Whether `--pixel-format` asks for planar `yuv420p`, then whether for 10-bit `p010`.
+fn pixel_format(value: &str) -> Option<(bool, bool)> {
+    match value {
+        "nv12" => Some((false, false)),
+        "yuv420p" => Some((true, false)),
+        "p010" => Some((false, true)),
         _ => None,
     }
 }
@@ -225,16 +258,16 @@ fn read_picture(input: &mut impl Read, buffer: &mut [u8]) -> Result<bool, Failur
 pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
     let started = Instant::now();
     let options = options(args).ok_or_else(|| Failure::new(2, USAGE.trim_end()))?;
-    let settings = options.settings;
-    settings.check().map_err(|e| refused(&e))?;
+    let (settings, codec) = (options.settings, options.codec);
+    settings.check_for(codec).map_err(|e| refused(&e))?;
     let limits = Limits::default();
     let mut input = BufReader::new(open(&options.input)?);
-    let mut encoder =
-        pieria_nvenc::open(settings, options.device, &limits).map_err(|e| refused(&e))?;
+    let mut encoder = pieria_nvenc::open_codec(codec, settings, options.device, &limits)
+        .map_err(|e| refused(&e))?;
     let file = File::create(&options.output).map_err(|e| write_failed(&e))?;
     let mut output = BufWriter::new(file);
     let setup = started.elapsed();
-    let size = usize::try_from(settings.frame_bytes()).unwrap_or(usize::MAX);
+    let size = usize::try_from(codec.frame_bytes(&settings)).unwrap_or(usize::MAX);
     let (mut raw, mut nv12) = (vec![0_u8; size], Vec::with_capacity(size));
     let (mut frames, mut segments, mut bytes) = (0_u64, 0_u64, 0_u64);
     let mut encoding = Duration::ZERO;
@@ -279,7 +312,9 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
     print_json(&Summary {
         encoder: "nvenc",
         device: format!("CUDA device {}", options.device),
-        codec: "h264",
+        codec: codec.name(),
+        profile: codec.profile(),
+        bit_depth: codec.bit_depth(),
         width: settings.width,
         height: settings.height,
         fps: format!("{num}/{den}"),

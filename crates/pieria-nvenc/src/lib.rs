@@ -1,15 +1,18 @@
-//! H.264 encoding on NVIDIA GPUs through NVENC, NVIDIA's own encoding interface, beside the
-//! Vulkan Video encoder in `pieria-gpu`, so the two can be compared on the same GPU
-//! (`docs/decisions/nvenc.md`); and AV1 decoding through NVDEC, NVIDIA's own decoding interface,
-//! with `pieria-gpu`'s AV1 front end ([`nvdec::Av1Decoder`], `docs/decisions/nvdec.md`).
+//! H.264, H.265 and AV1 encoding on NVIDIA GPUs through NVENC, NVIDIA's own encoding interface,
+//! beside the Vulkan Video encoders in `pieria-gpu`, so the two can be compared on the same GPU
+//! (`docs/decisions/nvenc.md`, `docs/decisions/nvenc-hevc-av1.md`); and AV1 decoding through
+//! NVDEC, NVIDIA's own decoding interface, with `pieria-gpu`'s AV1 front end
+//! ([`nvdec::Av1Decoder`], `docs/decisions/nvdec.md`).
 //!
-//! [`open`] loads NVIDIA's driver libraries at run time (`libcuda.so.1` and
+//! [`open`] and [`open_codec`] load NVIDIA's driver libraries at run time (`libcuda.so.1` and
 //! `libnvidia-encode.so.1`), so Pieria runs on machines without them and says so
-//! ([`Error::unavailable`]). Pictures are raw NV12 in host memory; each is copied into CUDA
-//! memory and encoded there. The stream is cut into segments of [`Settings::gop`] pictures, each
-//! an IDR picture then P pictures only, with no B pictures and nothing referring across a
-//! segment's start, and each IDR picture comes after the stream's parameter sets, so every
-//! segment decodes on its own as Annex B.
+//! ([`Error::unavailable`]). Pictures are raw NV12, or P010 for 10-bit [`Codec`]s, in host
+//! memory; each is copied into CUDA memory and encoded there. The stream is cut into segments
+//! of [`Settings::gop`] pictures, each an IDR picture (an AV1 key frame) then P pictures only,
+//! with no B pictures and nothing referring across a segment's start. In H.264 and H.265 each
+//! IDR picture comes after the stream's parameter sets, so every segment decodes on its own as
+//! Annex B; in AV1 each picture is a temporal unit of OBUs in the low overhead bitstream format,
+//! and each key frame comes after the sequence header.
 //!
 //! The calls into NVIDIA's libraries are in one module, `sys`, each `unsafe` block saying what
 //! makes it sound; the structures they take are translated by hand from NVIDIA's header in
@@ -20,6 +23,8 @@
 #![deny(unsafe_code)]
 
 mod annex_b;
+mod av1;
+mod codec;
 mod encoder;
 mod error;
 #[allow(
@@ -34,6 +39,7 @@ mod sys;
 
 use pieria_core::Limits;
 
+pub use codec::Codec;
 pub use encoder::{Encoder, Hardware, Packet, Submitted, nv12_from_yuv420p};
 pub use error::Error;
 pub use settings::{RateControl, Settings, Tuning};
@@ -43,9 +49,15 @@ pub use sys::Nvidia;
 pub struct NvidiaEncoder(Encoder<sys::Session>);
 
 impl NvidiaEncoder {
-    /// The stream's sequence and picture parameter sets, as Annex B.
+    /// The stream's parameter sets, as Annex B (H.264 and H.265), or its sequence header OBU
+    /// (AV1).
     pub fn parameter_sets(&self) -> &[u8] {
         self.0.parameter_sets()
+    }
+
+    /// The codec encoded.
+    pub fn codec(&self) -> Codec {
+        self.0.codec()
     }
 
     /// As [`Encoder::push`].
@@ -59,8 +71,8 @@ impl NvidiaEncoder {
     }
 }
 
-/// Opens an NVENC session for `settings` on the CUDA device numbered `device` from 0, ready to
-/// take pictures. Dropping the encoder before [`NvidiaEncoder::finish`] ends the stream and
+/// Opens an NVENC session for `settings` in H.264 on the CUDA device numbered `device` from 0,
+/// ready to take pictures, as [`open_codec`] does. Dropping the encoder before [`NvidiaEncoder::finish`] ends the stream and
 /// waits for the driver before freeing anything.
 ///
 /// The session is driven only through the encoder returned: NVIDIA's driver crashes when a
@@ -74,6 +86,18 @@ impl NvidiaEncoder {
 /// }
 /// ```
 pub fn open(settings: Settings, device: u32, limits: &Limits) -> Result<NvidiaEncoder, Error> {
-    let nvidia = Nvidia::open_on(device, &settings, limits)?;
-    Encoder::new(sys::Session(nvidia), settings, limits).map(NvidiaEncoder)
+    open_codec(Codec::H264, settings, device, limits)
+}
+
+/// Opens an NVENC session for `settings` in `codec` on the CUDA device numbered `device` from
+/// 0, ready to take pictures of [`Codec::frame_bytes`] bytes. A GPU whose NVENC doesn't encode
+/// the codec gives [`Error::NoCodec`].
+pub fn open_codec(
+    codec: Codec,
+    settings: Settings,
+    device: u32,
+    limits: &Limits,
+) -> Result<NvidiaEncoder, Error> {
+    let nvidia = Nvidia::open_codec_on(device, codec, &settings, limits)?;
+    Encoder::with_codec(sys::Session(nvidia), codec, settings, limits).map(NvidiaEncoder)
 }
