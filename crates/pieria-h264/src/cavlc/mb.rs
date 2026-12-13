@@ -127,7 +127,7 @@ impl Entropy for Cavlc<'_> {
         pic: &Current,
         at: Here,
         block: Block,
-        coeffs: &mut [i32],
+        out: (&mut [i32], &[u8]),
         max: usize,
     ) -> Result<u8, Corrupt> {
         let nc = match block {
@@ -140,7 +140,7 @@ impl Entropy for Cavlc<'_> {
             Block::ChromaAc(comp, blk) => Self::chroma_nc(pic, at, comp, blk),
             Block::Luma8x8(_) => return Err(Corrupt),
         };
-        super::residual_block(&mut self.bits, nc, max, coeffs)
+        super::residual_block_into(&mut self.bits, nc, max, out)
     }
 
     fn pcm(&mut self, samples: &mut [u8; 384]) -> Result<(), Corrupt> {

@@ -58,3 +58,18 @@ fn norm_adjust_classes() {
     assert_eq!(norm_8x8(5, 3), 34);
     assert_eq!(norm_8x8(5, 10), 43);
 }
+
+#[test]
+fn interleaved_8x8_parts_follow_the_8x8_scan() {
+    for (b, part) in ZIGZAG_8X8_PARTS.iter().enumerate() {
+        for (i, &pos) in part.iter().enumerate() {
+            assert_eq!(pos, ZIGZAG_8X8[4 * i + b]);
+        }
+    }
+    assert!(
+        CODED_ORDER
+            .iter()
+            .enumerate()
+            .all(|(i, &p)| usize::from(p) == i)
+    );
+}

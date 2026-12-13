@@ -346,13 +346,14 @@ impl Entropy for Cabac<'_> {
         pic: &Current,
         at: Here,
         block: Block,
-        coeffs: &mut [i32],
+        out: (&mut [i32], &[u8]),
         max: usize,
     ) -> Result<u8, Corrupt> {
-        self.residual_block(pic, at, block, coeffs, max)
+        self.residual_block(pic, at, block, out, max)
     }
 
     fn pcm(&mut self, samples: &mut [u8; 384]) -> Result<(), Corrupt> {
+        self.unread();
         self.bits.align();
         for s in samples.iter_mut() {
             *s = self.bits.read(8) as u8;
@@ -395,19 +396,10 @@ impl Cabac<'_> {
     }
 
     /// A `k`-th order Exp-Golomb value in bypass bins (9.3.2.3).
-    pub(crate) fn exp_golomb(&mut self, mut k: u32) -> Result<u32, Corrupt> {
-        let mut v = 0u32;
-        while self.bypass() == 1 {
-            v = v.checked_add(1 << k).ok_or(Corrupt)?;
-            k += 1;
-            if k > 24 {
-                return Err(Corrupt);
-            }
-        }
-        while k > 0 {
-            k -= 1;
-            v += u32::from(self.bypass()) << k;
-        }
-        Ok(v)
+    pub(crate) fn exp_golomb(&mut self, k: u32) -> Result<u32, Corrupt> {
+        let mut e = self.engine();
+        let v = e.exp_golomb(k);
+        self.put_back(e);
+        v
     }
 }

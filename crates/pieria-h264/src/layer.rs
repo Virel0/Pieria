@@ -73,14 +73,15 @@ pub(crate) trait Entropy {
     fn cbp(&mut self, pic: &Current, at: Here, intra: bool) -> Result<u8, Corrupt>;
     /// `mb_qp_delta`.
     fn qp_delta(&mut self) -> Result<i32, Corrupt>;
-    /// One residual block, into `coeffs` in the order coded, at most `max` coefficients: its
-    /// count of coefficients for CAVLC, or its `coded_block_flag` for CABAC.
+    /// One residual block of at most `max` coefficients, the one coded `i`-th put in the first
+    /// of `out` at the place the second gives at `i`, only nonzero ones written. Gives its count
+    /// of coefficients for CAVLC, or its `coded_block_flag` for CABAC.
     fn residual(
         &mut self,
         pic: &Current,
         at: Here,
         block: Block,
-        coeffs: &mut [i32],
+        out: (&mut [i32], &[u8]),
         max: usize,
     ) -> Result<u8, Corrupt>;
     /// An I_PCM macroblock's 384 samples.

@@ -73,10 +73,18 @@ in tests, so they are neither committed nor fetched.
 Speed, on one thread (`docs/benchmarks/2026-12-13-h264-cpu-decode.md`): 3.0 times ffmpeg's
 single-threaded decode on 1080p High and 4.8 times on 720p Main CAVLC, with about 60 % of its
 peak memory; a sample spends about a quarter of the time each in the deblocking filter, in CABAC
-and in interpolation. The plan, in later parts: decode each picture's macroblock rows in a
-wavefront and independent pictures in parallel on `std::thread` (`threads.md`); vector code with
-safe twins (`simd.md`) for the 6-tap interpolation, the inverse transforms and the deblocking
-filter; and in safe code, interpolation by rows rather than per sample, CABAC's residual
-decoding with fewer calls, and fewer bounds checks in the hot loops.
+and in interpolation. The plan, in steps:
+
+- **Plain Rust** (done, `docs/benchmarks/2026-12-13-h264-cpu-plain-rust.md`: 1.8 to 2.4 times
+  ffmpeg's single-threaded time on aarch64, 2.9 to 3.6 on x86-64): CABAC's registers held in
+  locals through a block's bins, with `codIOffset` at a fixed bit and the data read a word
+  ahead, and each bin's outcome chosen by masks; the deblocking filter's strengths worked out
+  once per edge, edges of strength 0 skipped, horizontal edges filtered as lanes the compiler
+  vectorizes and vertical edges a row at a time; interpolation from a window of the reference,
+  by rows; residual levels read straight into their raster places. No macroblock allocates.
+- **Threads** (`threads.md`): pictures decoded in a wavefront on `std::thread`, each waiting
+  only for the rows of its references its vectors reach, and a picture's slices in parallel.
+- **Vector code** with safe twins (`simd.md`) for the 6-tap interpolation, the inverse
+  transforms and the deblocking filter, on x86-64 and aarch64.
 
 Date: 2026-12-13
