@@ -8,7 +8,10 @@ use pieria_headers::h264::{H264Sps, parse_sps};
 use pieria_headers::hevc;
 use pieria_headers::nal::annex_b;
 
-use super::{Codec, EncodeError, Settings};
+use pieria_core::Limits;
+
+use super::h265::Tools;
+use super::{Codec, EncodeError, Plan, Settings};
 
 /// NAL unit types (table 7-1).
 const NON_IDR_SLICE: u8 = 1;
@@ -96,14 +99,14 @@ fn hevc_type(unit: &[u8]) -> Option<u8> {
     unit.first().map(|header| (header >> 1) & 0x3f)
 }
 
-/// Checks the H.265 parameter sets a driver wrote: a VPS, an SPS and a PPS, as Annex B,
-/// the SPS describing pictures of `settings`' size in `codec`'s profile, 4:2:0 at its depth.
-/// Gives them back.
-pub fn h265_parameter_sets(
-    data: &[u8],
-    settings: &Settings,
-    codec: Codec,
-) -> Result<Vec<u8>, EncodeError> {
+/// Checks the H.265 parameter sets a driver wrote for `plan`: a VPS, an SPS and a PPS, as Annex
+/// B, the SPS describing pictures of the planned size in the planned codec's profile, 4:2:0 at
+/// its depth, and coded with exactly the planned block sizes and tools (coding tree, coding and
+/// transform block sizes, both transform depths, asymmetric motion partitions, SAO and temporal
+/// motion vector prediction). A driver changing any of those has written a stream other than
+/// the one asked for: with a shallower transform depth, one NVIDIA driver's slices couldn't be
+/// read (docs/observations/vulkan-h265-encode.md). Gives the sets back.
+pub fn h265_parameter_sets(data: &[u8], plan: &Plan) -> Result<Vec<u8>, EncodeError> {
     if !starts_with_start_code(data) {
         return Err(EncodeError::Output("parameter sets without a start code"));
     }
@@ -115,20 +118,41 @@ pub fn h265_parameter_sets(
     if types != [Some(HEVC_VPS), Some(HEVC_SPS), Some(HEVC_PPS)] {
         return Err(EncodeError::Output("not one VPS, SPS and PPS"));
     }
-    let parsed =
-        hevc::parse_sps(sps).map_err(|_| EncodeError::Output("an SPS that can't be read"))?;
-    let depth = if codec.ten_bit() { 10 } else { 8 };
-    let expected = parsed.profile_idc == if codec.ten_bit() { 2 } else { 1 }
+    let parsed = hevc::parse_sequence(sps, &Limits::default())
+        .map_err(|_| EncodeError::Output("an SPS that can't be read"))?;
+    let (settings, ten_bit) = (&plan.settings, plan.codec.ten_bit());
+    let depth = if ten_bit { 2 } else { 0 };
+    let expected = parsed.profile_tier_level.general.profile_idc == if ten_bit { 2 } else { 1 }
         && parsed.chroma_format_idc == 1
-        && parsed.bit_depth_luma == depth
-        && parsed.bit_depth_chroma == depth
-        && (parsed.width, parsed.height) == (settings.width, settings.height);
+        && parsed.bit_depth_luma_minus8 == depth
+        && parsed.bit_depth_chroma_minus8 == depth
+        && parsed.cropped_size() == (settings.width, settings.height);
     if !expected {
         return Err(EncodeError::Output(
             "an SPS for another profile, format or size",
         ));
     }
+    if plan.h265.is_none_or(|tools| !coded_with(&parsed, &tools)) {
+        return Err(EncodeError::Output(
+            "an SPS with other block sizes or tools than asked",
+        ));
+    }
     Ok(data.to_vec())
+}
+
+/// Whether `sps` is coded with exactly `tools`.
+fn coded_with(sps: &hevc::Sps, tools: &Tools) -> bool {
+    let log2_min_cb = sps.log2_min_luma_coding_block_size_minus3 + 3;
+    let log2_min_tb = sps.log2_min_luma_transform_block_size_minus2 + 2;
+    log2_min_cb == tools.log2_min_cb
+        && log2_min_cb + sps.log2_diff_max_min_luma_coding_block_size == tools.log2_ctb
+        && log2_min_tb == tools.log2_min_tb
+        && log2_min_tb + sps.log2_diff_max_min_luma_transform_block_size == tools.log2_max_tb
+        && sps.max_transform_hierarchy_depth_inter == tools.depth
+        && sps.max_transform_hierarchy_depth_intra == tools.depth
+        && sps.amp_enabled == tools.amp
+        && sps.sample_adaptive_offset_enabled == tools.sao
+        && sps.sps_temporal_mvp_enabled == tools.temporal_mvp
 }
 
 /// Checks one H.265 picture's bitstream: Annex B from its first byte, with at least one slice,

@@ -1,6 +1,7 @@
 use std::io::Cursor;
 
 use super::*;
+use pieria_gpu::encode::Codec;
 
 fn args(text: &str) -> Vec<OsString> {
     text.split_whitespace().map(OsString::from).collect()
@@ -218,13 +219,39 @@ fn reads_h265_and_p010() {
 }
 
 #[test]
-fn takes_h265_through_vulkan_as_it_takes_h264() {
-    // H.265 is no longer refused before anything is opened: the input is opened first, as for
-    // H.264.
-    for codec in ["h264", "h265 --pixel-format p010"] {
-        let mut options = parsed(&format!("{BASE} --codec {codec}")).unwrap();
+fn chooses_the_vulkan_codec_from_the_options() {
+    let codec = |flags: &str| vulkan_codec(&parsed(&format!("{BASE} {flags}")).unwrap());
+    assert_eq!(codec("--codec h264").ok(), Some(Codec::H264));
+    assert_eq!(
+        codec("--codec h264 --pixel-format yuv420p").ok(),
+        Some(Codec::H264)
+    );
+    assert_eq!(codec("--codec h265").ok(), Some(Codec::Hevc));
+    assert_eq!(
+        codec("--codec h265 --pixel-format p010")
+            .map_err(|f| f.code)
+            .err(),
+        Some(4),
+        "Main 10 isn't encoded through Vulkan yet"
+    );
+}
+
+#[test]
+fn opens_the_input_for_h264_and_h265_and_refuses_main_10_first() {
+    // H.264 and H.265 open the input before the GPU; Main 10 through Vulkan is refused before
+    // either, so no GPU is needed to see it.
+    for (flags, code) in [
+        ("--codec h264", 3),
+        ("--codec h265", 3),
+        ("--codec h265 --pixel-format p010", 4),
+    ] {
+        let mut options = parsed(&format!("{BASE} {flags}")).unwrap();
         options.input = OsString::from("/nonexistent/in.yuv");
-        assert_eq!(encode(&options).map_err(|f| f.code), Err(3), "{codec}");
+        assert_eq!(
+            encode(&options).map_err(|f| f.code).err(),
+            Some(code),
+            "{flags}"
+        );
     }
 }
 

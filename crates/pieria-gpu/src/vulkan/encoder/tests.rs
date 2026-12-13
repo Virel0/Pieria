@@ -218,10 +218,33 @@ fn refuses_a_picture_no_device_takes() {
     });
 }
 
-/// Encodes 8 pictures of 352x288 in `codec` in segments of 5, checks each segment is the VPS,
-/// SPS and PPS, an IDR picture and trailing pictures, and that the driver's SPS is for the
-/// codec's profile and depth, and returns the stream.
-fn two_h265_segments(codec: crate::encode::Codec, rate_control: RateControl) -> Vec<u8> {
+/// Picture `n` of a 352x288 source as NV12, with detail an encoder can't predict away: a moving
+/// gradient with noise on it in luma, and chroma that changes across the picture.
+fn textured(n: u32) -> Vec<u8> {
+    let (w, h) = (352usize, 288usize);
+    let mut state = 0x9E37_79B9u32 ^ n.wrapping_mul(0x85EB_CA6B);
+    let mut noise = || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        (state % 48) as usize
+    };
+    let mut picture = vec![0u8; w * h * 3 / 2];
+    for (i, sample) in picture.iter_mut().enumerate() {
+        *sample = if i < w * h {
+            ((i % w + i / w + 3 * n as usize + noise()) % 256) as u8
+        } else {
+            let c = i - w * h;
+            ((64 + (c % w) / 3 + (c / w) * 2 + noise() / 4) % 256) as u8
+        };
+    }
+    picture
+}
+
+/// Encodes 10 pictures of 352x288 in H.265 Main at `rate_control`, in segments of 5, and checks
+/// each segment is the VPS, SPS and PPS, an IDR picture and trailing pictures, and the driver's
+/// SPS for Main at 8 bits. Gives the stream and its source pictures.
+fn two_h265_segments(rate_control: RateControl) -> (Vec<u8>, Vec<Vec<u8>>) {
     let settings = Settings {
         width: 352,
         height: 288,
@@ -231,28 +254,25 @@ fn two_h265_segments(codec: crate::encode::Codec, rate_control: RateControl) -> 
         gop: 5,
     };
     let gpu = crate::vulkan::shared_gpu();
-    let mut encoder = gpu.encoder(codec, None, &settings).unwrap();
+    let mut encoder = gpu
+        .encoder(crate::encode::Codec::Hevc, None, &settings)
+        .unwrap();
     // What was asked of the driver, for the record (`--nocapture`).
     eprintln!(
-        "{codec:?}: tools {:?}, level {:?}, sets overridden {}",
+        "tools {:?}, level {:?}, sets overridden {}",
         encoder.plan().h265,
         encoder.plan().level,
         encoder.parameter_sets().1
     );
-    let ten_bit = codec.ten_bit();
-    let mut n = 0;
-    let mut nv12 = vec![0u8; 352 * 288 * 3 / 2];
+    let mut sources = Vec::new();
     let mut next = |picture: &mut [u8]| {
-        n += 1;
-        gradient(&mut nv12, &settings, n);
-        if ten_bit {
-            for (out, &v) in picture.as_chunks_mut::<2>().0.iter_mut().zip(&nv12) {
-                *out = (u16::from(v) << 8).to_le_bytes();
-            }
-        } else {
-            picture.copy_from_slice(&nv12);
+        let n = sources.len() as u32;
+        if n == 10 {
+            return Ok(false);
         }
-        Ok(n <= 8)
+        picture.copy_from_slice(&textured(n));
+        sources.push(picture.to_vec());
+        Ok(true)
     };
     let mut out = Vec::new();
     let sizes: Vec<u32> = (0..3)
@@ -263,42 +283,87 @@ fn two_h265_segments(codec: crate::encode::Codec, rate_control: RateControl) -> 
                 .pictures
         })
         .collect();
-    assert_eq!(sizes, [5, 3, 0], "two segments, then nothing");
+    assert_eq!(sizes, [5, 5, 0], "two segments, then nothing");
     let types: Vec<u8> = pieria_headers::nal::annex_b(&out)
         .iter()
         .map(|unit| (unit[0] >> 1) & 0x3f)
         .filter(|&t| !matches!(t, 35 | 39 | 40))
         .map(|t| if t == 20 { 19 } else { t })
         .collect();
-    assert_eq!(types, [32, 33, 34, 19, 1, 1, 1, 1, 32, 33, 34, 19, 1, 1]);
+    assert_eq!(
+        types,
+        [32, 33, 34, 19, 1, 1, 1, 1, 32, 33, 34, 19, 1, 1, 1, 1]
+    );
     let sps = pieria_headers::nal::annex_b(encoder.header())
         .into_iter()
         .find(|u| (u[0] >> 1) & 0x3f == 33)
         .unwrap();
     let sps = pieria_headers::hevc::parse_sps(sps).unwrap();
-    let depth = if ten_bit { 10 } else { 8 };
     assert_eq!((sps.width, sps.height), (352, 288));
-    assert_eq!(
-        (sps.bit_depth_luma, sps.profile_idc),
-        (depth, u8::from(ten_bit) + 1)
-    );
+    assert_eq!((sps.bit_depth_luma, sps.profile_idc), (8, 1));
     assert!(encoder.parameter_sets().0.is_none(), "no H.264 sets");
-    out
+    (out, sources)
 }
 
-/// Needs a GPU whose Vulkan driver encodes H.265, as [`encodes_closed_segments_at_constant_qp`]
-/// says.
+/// Decodes `stream` a segment at a time, each from a decoder of its own, with the GPU's own
+/// H.265 decoder, and gives each picture's SSIM (all planes) against its source in `sources`.
+fn decoded_ssim(stream: &[u8], sources: &[Vec<u8>]) -> Vec<f64> {
+    use crate::decode::Frame;
+    use pieria_quality::{Format, Layout, Scorer, Window};
+    let limits = pieria_core::Limits::default();
+    let gpu = crate::vulkan::shared_gpu();
+    let mut segments: Vec<Vec<&[u8]>> = Vec::new();
+    for unit in pieria_headers::nal::annex_b(stream) {
+        if (unit[0] >> 1) & 0x3f == 32 {
+            segments.push(Vec::new());
+        }
+        segments.last_mut().unwrap().push(unit);
+    }
+    let mut pictures: Vec<Vec<u8>> = Vec::new();
+    for segment in segments {
+        let mut decoder = gpu.hevc_decoder(None, &limits);
+        let mut sink = |frame: &Frame<'_>| {
+            assert_eq!(frame.size, [352, 288]);
+            pictures.push(frame.data.to_vec());
+            Ok(())
+        };
+        for unit in segment {
+            decoder.push(unit, &mut sink).unwrap();
+        }
+        decoder.finish(&mut sink).unwrap();
+    }
+    assert_eq!(pictures.len(), sources.len(), "every picture decoded");
+    let layout = Layout::new(Format::Nv12, 352, 288, &limits).unwrap();
+    let mut scorer = Scorer::new(layout, Window::Gaussian).unwrap();
+    let mut reference = pieria_quality::Frame::default();
+    let mut decoded = pieria_quality::Frame::default();
+    pictures
+        .iter()
+        .zip(sources)
+        .map(|(picture, source)| {
+            reference.unpack(&layout, source, 0, "source").unwrap();
+            decoded.unpack(&layout, picture, 0, "decoded").unwrap();
+            scorer.frame(&reference, &decoded).unwrap().all
+        })
+        .collect()
+}
+
+/// Needs a GPU whose Vulkan driver encodes and decodes H.265, as
+/// [`encodes_closed_segments_at_constant_qp`] says. Each segment is decoded on its own by
+/// Pieria's own Vulkan decoder and every picture compared with its source: a stream whose SPS
+/// doesn't match what the driver coded (as with one NVIDIA driver at transform depth 2,
+/// `docs/observations/vulkan-h265-encode.md`), or scrambled pictures, score far below.
 #[test]
-#[ignore = "needs a GPU whose Vulkan driver encodes H.265"]
-fn encodes_closed_h265_segments_in_main() {
-    use crate::encode::Codec;
+#[ignore = "needs a GPU whose Vulkan driver encodes and decodes H.265"]
+fn encodes_closed_h265_segments_that_decode_to_their_source() {
     crate::vulkan::on_gpu_thread(|| {
-        two_h265_segments(Codec::Hevc, RateControl::ConstantQp(30));
-        let out = two_h265_segments(Codec::Hevc, RateControl::Vbr(1_000_000));
-        assert!(
-            out.len() < 100_000,
-            "about 40 kB for 8 pictures at 1 Mbit/s"
-        );
+        for rate_control in [RateControl::ConstantQp(30), RateControl::Vbr(8_000_000)] {
+            let (stream, sources) = two_h265_segments(rate_control);
+            let scores = decoded_ssim(&stream, &sources);
+            eprintln!("{rate_control:?}: SSIM {scores:.3?}");
+            let worst = scores.iter().copied().fold(1.0, f64::min);
+            assert!(worst > 0.8, "{rate_control:?}: SSIM down to {worst:.3}");
+        }
     });
 }
 

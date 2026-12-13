@@ -233,7 +233,8 @@ impl Encoder<'_> {
             ..Default::default()
         };
         let data = self.encoded_parameters(&info, &mut feedback)?;
-        self.header = h265_parameter_sets(&data, &self.plan.settings, self.plan.codec)?;
+        // Block sizes and tools the driver changed fail here; any other change is noted.
+        self.header = h265_parameter_sets(&data, &self.plan)?;
         self.overridden = feedback.has_overrides == vk::TRUE
             || h265_feedback.has_std_vps_overrides == vk::TRUE
             || h265_feedback.has_std_sps_overrides == vk::TRUE

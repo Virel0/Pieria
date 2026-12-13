@@ -86,6 +86,8 @@ pub struct Tools {
     pub log2_max_tb: u8,
     /// `max_transform_hierarchy_depth_inter` and `_intra`: as deep as the sizes allow.
     pub depth: u8,
+    /// Asymmetric motion partitions.
+    pub amp: bool,
     /// Sample adaptive offset.
     pub sao: bool,
     /// Temporal motion vector prediction.
@@ -126,6 +128,8 @@ pub fn tools(caps: &H265Caps) -> Result<Tools, EncodeError> {
         log2_min_tb,
         log2_max_tb,
         depth: log2_ctb - log2_min_tb,
+        // NVIDIA's driver turns them on whatever it's given.
+        amp: true,
         sao: caps.std_syntax_flags & STD_SAO != 0,
         temporal_mvp: caps.std_syntax_flags & STD_TEMPORAL_MVP != 0,
     })

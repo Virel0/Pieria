@@ -113,18 +113,20 @@ fuzz_target!(|data: &[u8]| {
         transform_block_sizes: u32::from(input.byte()),
         std_syntax_flags: input.u32(),
     };
-    if let Ok(plan) = plan_for(codec, &settings, &caps, &h265) {
+    let planned = plan_for(codec, &settings, &caps, &h265);
+    if let Ok(plan) = &planned {
         let [w, h] = plan.coded_extent;
         assert!(w >= settings.width && h >= settings.height);
         assert!(plan.level.std <= caps.max_level);
         let t = plan.h265.unwrap();
         assert!((4..=6).contains(&t.log2_ctb) && h265.ctb_sizes >> (t.log2_ctb - 4) & 1 == 1);
+        assert!(t.amp);
         assert!(t.log2_min_tb < t.log2_min_cb && t.log2_min_cb <= t.log2_ctb);
         assert!(t.log2_min_tb <= t.log2_max_tb && t.log2_max_tb <= t.log2_ctb.min(5));
         assert_eq!(t.depth, t.log2_ctb - t.log2_min_tb);
         assert_eq!(plan.bitstream_capacity % caps.bitstream_size_alignment.max(1), 0);
+        let _ = h265_parameter_sets(rest, plan);
     }
-    let _ = h265_parameter_sets(rest, &settings, codec);
     let _ = check_h265_picture(rest, idr);
     let mut out = Vec::new();
     let mut segment = Segment::for_codec(codec, &mut out, params);

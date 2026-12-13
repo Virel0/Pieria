@@ -215,11 +215,7 @@ fn encode(options: &Options) -> Result<Summary, Failure> {
     if options.api == Api::Vaapi {
         return vaapi::encode(options);
     }
-    let codec = match (options.h265, options.p010) {
-        (false, _) => Codec::H264,
-        (true, false) => Codec::Hevc,
-        (true, true) => Codec::Hevc10,
-    };
+    let codec = vulkan_codec(options)?;
     let started = Instant::now();
     let settings = &options.settings;
     let mut input = open(&options.input)?;
@@ -264,6 +260,21 @@ fn encode(options: &Options) -> Result<Summary, Failure> {
         encode_seconds: run.encode_seconds,
         setup_seconds: run.setup_seconds,
     })
+}
+
+/// The codec the Vulkan encoder is asked for: H.264, or H.265 Main. H.265 Main 10
+/// (`--pixel-format p010`) is refused with exit status 4 before anything is opened: Pieria
+/// doesn't encode it through Vulkan Video yet (`docs/decisions/vulkan-h265-encode.md`).
+pub(crate) fn vulkan_codec(options: &Options) -> Result<Codec, Failure> {
+    match (options.h265, options.p010) {
+        (false, _) => Ok(Codec::H264),
+        (true, false) => Ok(Codec::Hevc),
+        (true, true) => Err(Failure::new(
+            4,
+            "Pieria doesn't encode H.265 Main 10 through Vulkan Video yet: use --api vaapi, \
+             or pieria nvenc-encode",
+        )),
+    }
 }
 
 /// The constant QP, or the bitrate, the settings ask for.

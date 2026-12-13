@@ -61,8 +61,9 @@ fn refuses_block_sizes_no_stream_can_have() {
 }
 
 use crate::encode::{
-    Codec, EncodeError, EncoderCaps, RATE_CONTROL_CBR, RATE_CONTROL_DISABLED, RATE_CONTROL_VBR,
-    RateControl, Segment, Settings, check_h265_picture, h265_parameter_sets, pad_p010, plan_for,
+    Codec, EncodeError, EncoderCaps, Plan, RATE_CONTROL_CBR, RATE_CONTROL_DISABLED,
+    RATE_CONTROL_VBR, RateControl, Segment, Settings, check_h265_picture, h265_parameter_sets,
+    pad_p010, plan_for,
 };
 
 /// An answer for H.265 Main encoding like NVIDIA's driver's
@@ -172,38 +173,100 @@ fn small() -> Settings {
     }
 }
 
+/// The tools a stream's SPS was coded with, as a plan would name them.
+fn tools_of(sets: &[u8]) -> Tools {
+    let sps = units(sets)[1];
+    let at = sps.iter().position(|&b| b == 1).unwrap() + 1;
+    let sps =
+        pieria_headers::hevc::parse_sequence(&sps[at..], &pieria_core::Limits::default()).unwrap();
+    let log2_min_cb = sps.log2_min_luma_coding_block_size_minus3 + 3;
+    let log2_min_tb = sps.log2_min_luma_transform_block_size_minus2 + 2;
+    assert_eq!(
+        sps.max_transform_hierarchy_depth_inter,
+        sps.max_transform_hierarchy_depth_intra
+    );
+    Tools {
+        log2_ctb: log2_min_cb + sps.log2_diff_max_min_luma_coding_block_size,
+        log2_min_cb,
+        log2_min_tb,
+        log2_max_tb: log2_min_tb + sps.log2_diff_max_min_luma_transform_block_size,
+        depth: sps.max_transform_hierarchy_depth_inter,
+        amp: sps.amp_enabled,
+        sao: sps.sample_adaptive_offset_enabled,
+        temporal_mvp: sps.sps_temporal_mvp_enabled,
+    }
+}
+
+/// A plan of `codec` for `settings`, with the tools `sets` were coded with.
+fn plan_of(codec: Codec, settings: &Settings, sets: &[u8]) -> Plan {
+    let (caps, h265) = nvidia();
+    let mut plan = plan_for(codec, &hd(RateControl::ConstantQp(28)), &caps, &h265).unwrap();
+    plan.settings = *settings;
+    plan.h265 = Some(tools_of(sets));
+    plan
+}
+
 #[test]
 fn reads_h265_parameter_sets_for_the_codec_and_size() {
     let main = units(MAIN)[..3].concat();
     let main10 = units(MAIN10)[..3].concat();
-    assert_eq!(
-        h265_parameter_sets(&main, &small(), Codec::Hevc),
-        Ok(main.clone())
-    );
-    assert_eq!(
-        h265_parameter_sets(&main10, &small(), Codec::Hevc10),
-        Ok(main10.clone())
-    );
+    let plan = plan_of(Codec::Hevc, &small(), &main);
+    let plan10 = plan_of(Codec::Hevc10, &small(), &main10);
+    assert_eq!(h265_parameter_sets(&main, &plan), Ok(main.clone()));
+    assert_eq!(h265_parameter_sets(&main10, &plan10), Ok(main10.clone()));
     let other = Err(EncodeError::Output(
         "an SPS for another profile, format or size",
     ));
-    assert_eq!(h265_parameter_sets(&main, &small(), Codec::Hevc10), other);
-    assert_eq!(
-        h265_parameter_sets(&main10, &hd(RateControl::ConstantQp(28)), Codec::Hevc10),
-        other
-    );
+    let as_main10 = Plan {
+        codec: Codec::Hevc10,
+        ..plan
+    };
+    assert_eq!(h265_parameter_sets(&main, &as_main10), other);
+    let larger = Plan {
+        settings: hd(RateControl::ConstantQp(28)),
+        ..plan10
+    };
+    assert_eq!(h265_parameter_sets(&main10, &larger), other);
     let not_three = Err(EncodeError::Output("not one VPS, SPS and PPS"));
     let without_pps = units(MAIN)[..2].concat();
-    assert_eq!(
-        h265_parameter_sets(&without_pps, &small(), Codec::Hevc),
-        not_three
-    );
+    assert_eq!(h265_parameter_sets(&without_pps, &plan), not_three);
     let with_picture = units(MAIN)[..4].concat();
-    assert_eq!(
-        h265_parameter_sets(&with_picture, &small(), Codec::Hevc),
-        not_three
-    );
-    assert!(h265_parameter_sets(&main[4..], &small(), Codec::Hevc).is_err());
+    assert_eq!(h265_parameter_sets(&with_picture, &plan), not_three);
+    assert!(h265_parameter_sets(&main[4..], &plan).is_err());
+}
+
+#[test]
+fn refuses_h265_sets_coded_with_other_block_sizes_or_tools() {
+    // What NVIDIA's driver did with a transform depth of 2 gave streams that couldn't be read:
+    // any difference from the plan's tools is the driver's stream, not the one asked for.
+    let main = units(MAIN)[..3].concat();
+    let plan = plan_of(Codec::Hevc, &small(), &main);
+    let tools = plan.h265.unwrap();
+    let changes: [fn(&mut Tools); 9] = [
+        |t| t.log2_ctb += 1,
+        |t| t.log2_min_cb += 1,
+        |t| t.log2_min_tb += 1,
+        |t| t.log2_max_tb -= 1,
+        |t| t.depth += 1,
+        |t| t.amp = !t.amp,
+        |t| t.sao = !t.sao,
+        |t| t.temporal_mvp = !t.temporal_mvp,
+        |t| t.log2_ctb -= 1,
+    ];
+    let refused = Err(EncodeError::Output(
+        "an SPS with other block sizes or tools than asked",
+    ));
+    for (i, change) in changes.iter().enumerate() {
+        let mut other = tools;
+        change(&mut other);
+        let asked = Plan {
+            h265: Some(other),
+            ..plan
+        };
+        assert_eq!(h265_parameter_sets(&main, &asked), refused, "change {i}");
+    }
+    let no_tools = Plan { h265: None, ..plan };
+    assert_eq!(h265_parameter_sets(&main, &no_tools), refused);
 }
 
 #[test]

@@ -40,6 +40,7 @@ impl StdSets {
             log2_min_tb: 2,
             log2_max_tb: 5,
             depth: 3,
+            amp: true,
             sao: false,
             temporal_mvp: false,
         });
@@ -198,8 +199,7 @@ fn sps(plan: &Plan, tools: &Tools) -> std_video::StdVideoH265SequenceParameterSe
     flags.set_sps_temporal_id_nesting_flag(1);
     flags.set_conformance_window_flag(u32::from(right != 0 || bottom != 0));
     flags.set_sps_sub_layer_ordering_info_present_flag(1);
-    // Asymmetric motion partitions on: NVIDIA's driver turns them on whatever it's given.
-    flags.set_amp_enabled_flag(1);
+    flags.set_amp_enabled_flag(u32::from(tools.amp));
     flags.set_sample_adaptive_offset_enabled_flag(u32::from(tools.sao));
     flags.set_sps_temporal_mvp_enabled_flag(u32::from(tools.temporal_mvp));
     flags.set_vui_parameters_present_flag(1);
