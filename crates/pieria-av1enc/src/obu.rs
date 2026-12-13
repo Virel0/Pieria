@@ -19,8 +19,21 @@ pub(crate) mod kind {
     pub(crate) const FRAME: u8 = 6;
 }
 
-/// `seq_level_idx` 31: no level's limits are claimed.
+/// `seq_level_idx` 31, the maximum parameters level: no level's limits are claimed.
 const LEVEL_UNCONSTRAINED: u32 = 31;
+
+/// Annex A's levels whose picture size limits differ from the level before, smallest first:
+/// `seq_level_idx` (2.0, 2.1, 3.0, 3.1, 4.0, 5.0, 6.0), `MaxPicSize`, `MaxHSize`, `MaxVSize`.
+/// The levels between share these limits and differ only in rates.
+const LEVELS: [(u32, u32, u32, u32); 7] = [
+    (0, 147_456, 2048, 1152),
+    (1, 278_784, 2816, 1584),
+    (4, 665_856, 4352, 2448),
+    (5, 1_065_024, 5504, 3096),
+    (8, 2_359_296, 6144, 3456),
+    (12, 8_912_896, 8192, 4352),
+    (16, 35_651_584, 16384, 8704),
+];
 /// `MAX_TILE_WIDTH` (3).
 const MAX_TILE_WIDTH: u32 = 4096;
 /// `MAX_TILE_AREA` (3).
@@ -55,8 +68,11 @@ pub(crate) fn sequence_header(stream: &Stream) -> Vec<u8> {
     w.flag(false); // initial_display_delay_present_flag
     w.f(5, 0); // operating_points_cnt_minus_1
     w.f(12, 0); // operating_point_idc[ 0 ]
-    w.f(5, LEVEL_UNCONSTRAINED); // seq_level_idx[ 0 ]
-    w.flag(false); // seq_tier[ 0 ], present as the level is above 7
+    let level = level(stream.width, stream.height);
+    w.f(5, level); // seq_level_idx[ 0 ]
+    if level > 7 {
+        w.flag(false); // seq_tier[ 0 ]: Main
+    }
     let width_bits = bits_for(stream.width - 1);
     let height_bits = bits_for(stream.height - 1);
     w.f(4, width_bits - 1);
@@ -89,6 +105,22 @@ pub(crate) fn sequence_header(stream: &Stream) -> Vec<u8> {
     w.into_bytes()
 }
 
+/// The `seq_level_idx` claimed for frames of `width` × `height`: the smallest level of annex A
+/// whose `MaxPicSize`, `MaxHSize` and `MaxVSize` hold them, or 31 (maximum parameters) where
+/// none does or a side is under 16, the smallest annex A allows. The limits on rates, tiles
+/// per second and compression depend on the frame rate and sizes, which the encoder doesn't
+/// know, so they are the host's to keep.
+pub(crate) fn level(width: u32, height: u32) -> u32 {
+    if width < 16 || height < 16 {
+        return LEVEL_UNCONSTRAINED;
+    }
+    let size = u64::from(width) * u64::from(height);
+    LEVELS
+        .iter()
+        .find(|&&(_, pic, h, v)| size <= u64::from(pic) && width <= h && height <= v)
+        .map_or(LEVEL_UNCONSTRAINED, |&(idx, ..)| idx)
+}
+
 /// Bits needed for `value`, at least 1.
 fn bits_for(value: u32) -> u32 {
     (32 - value.leading_zeros()).max(1)
@@ -103,9 +135,37 @@ fn tile_log2(block: u32, target: u32) -> u32 {
     k
 }
 
-/// Whether one tile can hold a frame of `width` × `height` (5.9.15's limits).
+/// What `tile_info( )` (5.9.15) derives from a frame's size before reading anything.
+struct TileLimits {
+    min_log2_tile_cols: u32,
+    max_log2_tile_cols: u32,
+    max_log2_tile_rows: u32,
+    min_log2_tiles: u32,
+}
+
+/// [`TileLimits`] for a frame of `width` × `height` with 64 × 64 superblocks.
+fn tile_limits(width: u32, height: u32) -> TileLimits {
+    let mi_cols = 2 * width.div_ceil(8);
+    let mi_rows = 2 * height.div_ceil(8);
+    let sb_cols = (mi_cols + 15) >> 4;
+    let sb_rows = (mi_rows + 15) >> 4;
+    let max_tile_width_sb = MAX_TILE_WIDTH >> 6;
+    let max_tile_area_sb = MAX_TILE_AREA >> 12;
+    let min_log2_tile_cols = tile_log2(max_tile_width_sb, sb_cols);
+    TileLimits {
+        min_log2_tile_cols,
+        max_log2_tile_cols: tile_log2(1, sb_cols.min(64)),
+        max_log2_tile_rows: tile_log2(1, sb_rows.min(64)),
+        min_log2_tiles: min_log2_tile_cols
+            .max(tile_log2(max_tile_area_sb, sb_rows.saturating_mul(sb_cols))),
+    }
+}
+
+/// Whether one tile can hold a frame of `width` × `height`: 5.9.15 allows a tile at most 64
+/// superblocks wide and 2304 superblocks in all, counted in whole 64 × 64 superblocks, so
+/// that `minLog2Tiles` is 0.
 pub(crate) fn fits_one_tile(width: u32, height: u32) -> bool {
-    width <= MAX_TILE_WIDTH && u64::from(width) * u64::from(height) <= u64::from(MAX_TILE_AREA)
+    tile_limits(width, height).min_log2_tiles == 0
 }
 
 /// The payload of a frame OBU: a shown key frame's uncompressed header at `base_q_idx`, then
@@ -146,16 +206,12 @@ pub(crate) fn frame(stream: &Stream, base_q_idx: u8, tile: &[u8]) -> Vec<u8> {
 
 /// `tile_info( )` (5.9.15) for one tile with uniform spacing: no increments.
 fn tile_info(stream: &Stream, w: &mut BitWriter) {
-    let mi_cols = 2 * stream.width.div_ceil(8);
-    let mi_rows = 2 * stream.height.div_ceil(8);
-    let sb_cols = (mi_cols + 15) >> 4;
-    let sb_rows = (mi_rows + 15) >> 4;
-    let max_tile_width_sb = MAX_TILE_WIDTH >> 6;
-    let max_tile_area_sb = MAX_TILE_AREA >> 12;
-    let min_log2_tile_cols = tile_log2(max_tile_width_sb, sb_cols);
-    let max_log2_tile_cols = tile_log2(1, sb_cols.min(64));
-    let max_log2_tile_rows = tile_log2(1, sb_rows.min(64));
-    let min_log2_tiles = min_log2_tile_cols.max(tile_log2(max_tile_area_sb, sb_rows * sb_cols));
+    let TileLimits {
+        min_log2_tile_cols,
+        max_log2_tile_cols,
+        max_log2_tile_rows,
+        min_log2_tiles,
+    } = tile_limits(stream.width, stream.height);
     w.flag(true); // uniform_tile_spacing_flag
     if min_log2_tile_cols < max_log2_tile_cols {
         w.flag(false); // increment_tile_cols_log2

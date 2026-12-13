@@ -16,7 +16,14 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   weights, `Dr_Intra_Derivative`, `Cos128_Lookup` and the context offset tables are copied out of
   the specification's text by `crates/pieria-av1enc/src/tables/extract.py`, which finds each
   table by name and checks its count against the dimensions; the few tables of names
-  (`Mode_To_Txfm`, the intra transform sets) are written out by hand from section 5.11.
+  (`Mode_To_Txfm`, the intra transform sets) are written out by hand from section 5.11. Each
+  generated file names its source: the av1-spec repository, commit 5e04f3f, and the Alliance
+  for Open Media's copyright. Decided 2026-12-13: these tables are treated as the ITU-T
+  (H.262) and ETSI (AC-3, DTS) tables Pieria already holds are, as functional data every
+  implementation must contain, copied number for number with their source recorded. The
+  repository's LICENSE gives a copyright line and points to aomedia.org/license, which covers
+  AOMedia's patent licence and its software but says nothing about copying the
+  specification.
 - **Pipeline:** a picture is extended to whole 64 × 64 superblocks by repeating its edge
   samples. Each superblock is searched, then written. The search tries each square from 32 × 32
   down to 8 × 8 whole and as four quarters, keeping the cheaper by squared error plus a Lagrange
@@ -42,8 +49,12 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   dav1d. The fuzz target `av1_encode` encodes random small pictures and reads every unit back
   with Pieria's own AV1 header parser; the decoder check stays in the tests.
 - **Stage 1:** shown key frames only, at a fixed quantizer (`base_q_idx` 1 to 255, not
-  lossless), 8 and 10 bits 4:2:0 (Main profile), one tile, so at most 4096 samples wide and
-  4096 × 2304 in all; `seq_level_idx` 31 (no level claimed) and no timing information. Off and
+  lossless), 8 and 10 bits 4:2:0 (Main profile), one tile, so at most 64 superblocks of 64 × 64
+  wide and 2304 in all (5.9.15), counting the partial superblocks at the edges, which allows
+  4096 × 2304 but not 4000 × 2359. The level is the smallest of annex A whose picture size,
+  width and height limits hold the frame, or 31 (maximum parameters) where none does or a side
+  is under 16; its limits on rates and compression depend on the frame rate, which the stream
+  doesn't carry (no timing information), so they are the host's to keep. Off and
   signalled off: the loop filter (levels 0), CDEF and loop restoration, the intra edge filter,
   filter intra, superres, film grain, screen content tools. Not used: chroma from luma, angle
   deltas, 64 × 64 and rectangular blocks, transform splits (`TX_MODE_LARGEST`), the identity and

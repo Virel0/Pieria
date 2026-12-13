@@ -2,6 +2,8 @@
 //!
 //! Copied from the AV1 specification's text by `tables/extract.py`: run the script rather
 //! than edit this file by hand.
+//!
+//! Source: AOMediaCodec/av1-spec, commit 5e04f3f, (c) 2018 The Alliance for Open Media.
 
 /// `Dc_Qlookup[0..2][256]`, flattened: 8 bits, then 10.
 pub(crate) const DC_QLOOKUP: [u16; 512] = [
