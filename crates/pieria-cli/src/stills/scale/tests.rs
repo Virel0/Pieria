@@ -81,3 +81,80 @@ fn a_flat_plane_stays_flat_and_widens_as_ffmpeg_does() {
         [129]
     );
 }
+
+/// `values` resized in floating point as first written: across, then down, each output value
+/// summed over its taps in order.
+fn values_resized_as_first_written(
+    values: &[f64],
+    (width, height): (usize, usize),
+    (to_width, to_height): (usize, usize),
+) -> Vec<f64> {
+    let one = f64::from(1_u32 << WEIGHT);
+    let apply = |t: &Taps, line: &mut dyn Iterator<Item = f64>| -> f64 {
+        t.weights
+            .iter()
+            .zip(line)
+            .map(|(&w, v)| f64::from(w) / one * v)
+            .sum()
+    };
+    let across = taps(width, to_width);
+    let mut rows = vec![0.0; to_width * height];
+    for (row, line) in rows
+        .chunks_mut(to_width.max(1))
+        .zip(values.chunks(width.max(1)))
+    {
+        for (out, t) in row.iter_mut().zip(&across) {
+            *out = apply(
+                t,
+                &mut line.get(t.first..).unwrap_or_default().iter().copied(),
+            );
+        }
+    }
+    let mut out = vec![0.0; to_width * to_height];
+    for (line, t) in out
+        .chunks_mut(to_width.max(1))
+        .zip(&taps(height, to_height))
+    {
+        for (x, o) in line.iter_mut().enumerate() {
+            let column = rows.get(t.first * to_width + x..).unwrap_or_default();
+            *o = apply(t, &mut column.iter().step_by(to_width.max(1)).copied());
+        }
+    }
+    out
+}
+
+#[test]
+fn resizes_rows_as_first_written_on_any_thread_count() {
+    let mut state = 1_u64;
+    let mut next = move || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 11) as f64 / (1_u64 << 53) as f64 * 300.0 - 20.0
+    };
+    for (from, to) in [
+        ((640, 360), (160, 90)),
+        ((333, 187), (160, 90)),
+        ((96, 64), (160, 106)),
+        ((7, 5), (3, 2)),
+        ((1, 1), (2, 2)),
+    ] {
+        let values: Vec<f64> = (0..from.0 * from.1).map(|_| next()).collect();
+        let want = values_resized_as_first_written(&values, from, to);
+        let row = |r: usize, out: &mut Vec<f64>| {
+            if let Some(line) = values.chunks(from.0).nth(r) {
+                out.extend_from_slice(line);
+            }
+        };
+        for threads in [1, 2, 4, 1000] {
+            let got = resize_rows(from, to, threads, &row);
+            assert!(
+                got.iter()
+                    .zip(&want)
+                    .all(|(a, b)| a.to_bits() == b.to_bits())
+                    && got.len() == want.len(),
+                "{from:?} to {to:?} on {threads} threads"
+            );
+        }
+    }
+}

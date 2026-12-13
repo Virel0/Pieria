@@ -160,6 +160,60 @@ fn leaves_out_only_pictures_nothing_is_decoded_from() {
     let hevc = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/files/hevc-open-gop-176x144.mkv");
     let hevc = open_video(&hevc.into_os_string(), None, &limits).unwrap();
-    // H.265's frames are all kept, a TRAIL_N picture's (type 0, temporal ID 0) too.
-    assert!(!disposable(&hevc, &[0, 0, 0, 3, 0, 1, 0x80]));
+    let top = hevc.hevc_top_layer.unwrap();
+    // A two-byte NAL header after a 4-byte length: the unit's type, then its temporal ID plus
+    // one.
+    let unit = |kind: u8, layer: u8| [vec![0, 0, 0, 3], vec![kind << 1, layer + 1, 0x80]].concat();
+    for (kind, name) in [
+        (0, "TRAIL_N"),
+        (2, "TSA_N"),
+        (4, "STSA_N"),
+        (6, "RADL_N"),
+        (8, "RASL_N"),
+    ] {
+        assert!(disposable(&hevc, &unit(kind, top)), "{name}");
+    }
+    for (kind, name) in [
+        (1, "TRAIL_R"),
+        (9, "RASL_R"),
+        (10, "reserved"),
+        (19, "IDR_W_RADL"),
+        (21, "CRA"),
+    ] {
+        assert!(!disposable(&hevc, &unit(kind, top)), "{name}");
+    }
+    // Below the highest sub-layer, a sub-layer non-reference picture may be referred to by a
+    // higher one; above it, a picture tells of another configuration.
+    assert!(
+        !disposable(&hevc, &unit(0, top + 1)),
+        "a layer above the top"
+    );
+    assert!(!disposable(&hevc, &[unit(0, top), unit(1, top)].concat()));
+    // A parameter set or SEI alone is no picture to leave out.
+    assert!(!disposable(&hevc, &unit(39, top)));
+    // From a transport stream, which has no configuration, H.265's frames are all kept.
+    let mut plain = hevc;
+    plain.hevc_top_layer = None;
+    assert!(!disposable(&plain, &unit(0, 0)));
+}
+
+/// Leaving out a leading picture of an open GOP, while the decoder leaves out another one fed
+/// beside it, takes one leading time each: here the decoder's left out took the earliest
+/// (9), and leaving out the frame at 9 itself takes the next (10) rather than nothing. Taking
+/// its own time alone left 10 waiting and shifted every later picture's time by a frame.
+#[test]
+fn a_leading_picture_left_out_takes_one_leading_time() {
+    let mut w = Waiting::default();
+    for t in [12, 10, 9, 11, 14, 13] {
+        w.add(t);
+    }
+    // The keyframe at 12 is fed first; the decoder leaves out the leading picture at 10.
+    left_out(&mut w, Some(12), 10);
+    dropped(&mut w, Some(12), 9);
+    dropped(&mut w, Some(12), 11);
+    assert_eq!(w.earliest(), Some(12));
+    // After the keyframe, a frame left out takes its own time.
+    dropped(&mut w, Some(12), 14);
+    assert_eq!(w.earliest(), Some(13));
+    assert_eq!(w.earliest(), None);
 }

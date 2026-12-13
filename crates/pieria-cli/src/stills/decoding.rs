@@ -217,10 +217,10 @@ pub(crate) fn decode(
 }
 
 /// Whether a frame's pictures are ones no other picture is decoded from, so that leaving it
-/// out changes nothing else: H.264 slices with `nal_ref_idc` 0 (ITU-T H.264, 7.4.1) and MPEG-2
-/// B-pictures (ITU-T H.262, 6.3.9). H.265's and AV1's frames are all kept: leaving out H.265's
-/// sub-layer non-reference pictures moved the seconds measured on one file, for a reason not yet
-/// found (`docs/decisions/black-frames.md`).
+/// out changes nothing else: H.264 slices with `nal_ref_idc` 0 (ITU-T H.264, 7.4.1); H.265
+/// sub-layer non-reference pictures (`TRAIL_N`, `TSA_N`, `STSA_N`, `RADL_N` and `RASL_N`) of
+/// the highest sub-layer, where a Matroska or MP4 configuration says which that is (ITU-T
+/// H.265, 7.4.2.2); MPEG-2 B-pictures (ITU-T H.262, 6.3.9). AV1's frames are all kept.
 pub(crate) fn disposable(opened: &Opened, data: &[u8]) -> bool {
     let units = || match &opened.elementary {
         Some(e) => e.units(data).unwrap_or_default(),
@@ -243,7 +243,21 @@ pub(crate) fn disposable(opened: &Opened, data: &[u8]) -> bool {
                 .collect();
             !types.is_empty() && types.iter().all(|&t| t == 3)
         }
-        Codec::H265 | Codec::Av1 => false,
+        Codec::H265 => {
+            let Some(top) = opened.hevc_top_layer else {
+                return false;
+            };
+            let pictures: Vec<(u8, Option<u8>)> = units()
+                .iter()
+                .filter_map(|u| Some(((u.first()? >> 1) & 0x3F, (u.get(1)? & 7).checked_sub(1))))
+                .filter(|&(kind, _)| kind < 32)
+                .collect();
+            !pictures.is_empty()
+                && pictures
+                    .iter()
+                    .all(|&(kind, layer)| matches!(kind, 0 | 2 | 4 | 6 | 8) && layer == Some(top))
+        }
+        Codec::Av1 => false,
     }
 }
 
@@ -266,6 +280,18 @@ fn left_out(waiting: &mut Waiting, first_key: Option<i64>, own: i64) {
         .copied()
         .filter(|&t| first_key.is_some_and(|k| t < k));
     waiting.remove(leading.unwrap_or(own));
+}
+
+/// Takes the time of a frame left out before it's fed out of `waiting`: for a leading picture
+/// (shown before `first_key`), as [`left_out`] takes a time for one the decoder leaves out, the
+/// earliest waiting, so that the two never take the same time twice and leave another; for any
+/// other, `own`.
+fn dropped(waiting: &mut Waiting, first_key: Option<i64>, own: i64) {
+    if first_key.is_some_and(|k| own < k) {
+        left_out(waiting, first_key, own);
+    } else {
+        waiting.remove(own);
+    }
 }
 
 /// Hands a picture to `each` with the earliest time waiting; a picture with no frame fed for

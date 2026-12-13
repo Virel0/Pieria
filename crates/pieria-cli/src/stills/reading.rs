@@ -65,6 +65,9 @@ pub(crate) struct Opened {
     pub(crate) matrix: Option<u8>,
     /// For H.264, H.265 and AV1 from Matroska or MP4: their units as the decoder takes them.
     pub(crate) elementary: Option<Elementary>,
+    /// For H.265 from Matroska or MP4, the highest temporal sub-layer the sequence parameter
+    /// set in its configuration allows (`sps_max_sub_layers_minus1`).
+    pub(crate) hevc_top_layer: Option<u8>,
 }
 
 /// The transport stream types of MPEG-2, H.264 and H.265 video (H.222.0, table 2-34).
@@ -145,6 +148,10 @@ pub(crate) fn open_video(
             "stills come from MPEG-2 in Matroska and transport streams",
         ));
     }
+    let hevc_top_layer = elementary
+        .as_ref()
+        .filter(|_| codec == Codec::H265)
+        .and_then(|e| top_layer(e, limits));
     let frame_ns = video
         .frame_rate
         .filter(|&(n, d)| n > 0 && d > 0)
@@ -167,8 +174,24 @@ pub(crate) fn open_video(
         origin_ns,
         frame_ns,
         elementary,
+        hevc_top_layer,
     })
 }
+
+/// The highest temporal sub-layer the first H.265 sequence parameter set of `e`'s configuration
+/// allows, if it has one that reads.
+fn top_layer(e: &Elementary, limits: &Limits) -> Option<u8> {
+    let sps = e
+        .config()
+        .iter()
+        .find(|u| u.first().is_some_and(|&h| (h >> 1) & 0x3F == HEVC_SPS))?;
+    pieria_headers::hevc::parse_sequence(sps, limits)
+        .ok()
+        .map(|s| s.sps_max_sub_layers_minus1)
+}
+
+/// H.265's NAL unit type for a sequence parameter set (ITU-T H.265, table 7-1).
+const HEVC_SPS: u8 = 33;
 
 /// A transport stream's video stream `id`: its PID and first presentation time in 90 kHz
 /// ticks. Refused (status 4): a stream of another type than MPEG-2, H.264 or H.265 video.

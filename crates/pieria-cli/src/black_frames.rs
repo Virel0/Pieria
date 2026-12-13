@@ -19,15 +19,16 @@
 
 use std::ffi::OsString;
 use std::rc::Rc;
+use std::sync::mpsc::{self, SyncSender};
 
 use pieria_core::{Limits, Threads};
 use serde::Serialize;
 
 use crate::gpu_decode::{Api, seconds_ns};
 use crate::stills::decoding::{Plan, Shown, Want, decode};
-use crate::stills::grey::grey;
+use crate::stills::grey::{grey, needs_chroma};
 use crate::stills::picture::Planes;
-use crate::stills::reading::open_video;
+use crate::stills::reading::{Opened, open_video};
 use crate::{Failure, USAGE, print_json};
 
 const SECOND: i64 = 1_000_000_000;
@@ -119,7 +120,8 @@ fn tick(rel: i64) -> i64 {
     rel.saturating_add(SECOND / 2).div_euclid(SECOND)
 }
 
-/// The frame chosen for the seconds from `tick` on: its luma plane and size.
+/// The frame chosen for the seconds from `tick` on: its planes (its luma alone where its grey
+/// needs no more) and size.
 struct Chosen {
     tick: i64,
     planes: Planes,
@@ -127,27 +129,83 @@ struct Chosen {
     matrix: Option<u8>,
 }
 
-/// Decodes the window and measures each second.
+/// How many chosen frames may wait for the measuring thread, each a copy of a picture.
+const QUEUED: usize = 2;
+
+/// What every second is measured with.
+#[derive(Clone, Copy)]
+struct Measuring {
+    to: (usize, usize),
+    threshold: u8,
+    full_range: bool,
+    threads: usize,
+}
+
+impl Measuring {
+    /// The share of `c`'s grey samples below the threshold, in whole percent rounded down.
+    fn pblack(&self, c: &Chosen) -> u32 {
+        let grey = grey(&c.planes, self.to, c.matrix, self.full_range, self.threads);
+        let black = grey.iter().filter(|&&s| s < self.threshold).count();
+        (black * 100 / grey.len().max(1)) as u32
+    }
+}
+
+/// Decodes the window and measures each second. The frames chosen are measured on a thread of
+/// their own while the next are decoded.
 fn measure(o: &Options) -> Result<Report, Failure> {
     let limits = Limits::default();
     let opened = open_video(&o.input, o.stream, &limits)?;
     let height = crate::trickplay::picture_height(o.width, opened.size);
+    let threads = o.threads.unwrap_or_else(Threads::free);
+    let measuring = Measuring {
+        to: (o.width, height),
+        threshold: o.threshold,
+        full_range: opened.full_range,
+        threads: threads.get(),
+    };
+    let (send, chosen) = mpsc::sync_channel::<(Chosen, i64)>(QUEUED);
+    let (frames, decoder) = std::thread::scope(|scope| {
+        let measured = scope.spawn(move || {
+            let mut frames = Vec::new();
+            for (c, until_tick) in chosen {
+                let pblack = measuring.pblack(&c);
+                frames.extend((c.tick..until_tick).map(|t| Second { t, pblack }));
+            }
+            frames
+        });
+        let decoded = choose(o, &opened, (threads, &limits), &send);
+        drop(send);
+        let frames = measured
+            .join()
+            .map_err(|_| Failure::new(5, "measuring the frames failed"))?;
+        decoded.map(|decoder| (frames, decoder))
+    })?;
+    Ok(Report {
+        frames,
+        width: o.width,
+        height,
+        decoder,
+    })
+}
+
+/// Decodes the window and sends each second's frame, with the tick after the seconds it stands
+/// for, to `send`. Gives the decoder used.
+fn choose(
+    o: &Options,
+    opened: &Opened,
+    (threads, limits): (Threads, &Limits),
+    send: &SyncSender<(Chosen, i64)>,
+) -> Result<&'static str, Failure> {
     let from_ns = opened.start_ns.saturating_add(o.start_ns);
     let length = o.length_ns.unwrap_or(i64::MAX / 4);
     let until_ns = from_ns.saturating_add(length);
-    let full_range = opened.full_range;
-    let share = |c: &Chosen| -> u32 {
-        let grey = grey(&c.planes, (o.width, height), c.matrix, full_range);
-        let black = grey.iter().filter(|&&s| s < o.threshold).count();
-        (black * 100 / grey.len().max(1)) as u32
-    };
-    let mut frames = Vec::new();
-    let mut emit = |c: &Chosen, until_tick: i64| {
+    let colour = |matrix| needs_chroma(matrix, opened.full_range);
+    let emit = |c: Chosen, until_tick: i64| -> Result<(), Failure> {
         if c.tick >= until_tick {
-            return;
+            return Ok(());
         }
-        let pblack = share(c);
-        frames.extend((c.tick..until_tick).map(|t| Second { t, pblack }));
+        send.send((c, until_tick))
+            .map_err(|_| Failure::new(5, "measuring the frames stopped"))
     };
     // A frame is measured where it's in the window and no later frame of its second is
     // waiting: it may be the second's last.
@@ -166,30 +224,29 @@ fn measure(o: &Options) -> Result<Report, Failure> {
         let t = tick(rel);
         last_rel = Some(last_rel.map_or(rel, |l: i64| l.max(rel)));
         if let Some(c) = chosen.take_if(|c| c.tick < t) {
-            emit(&c, t);
+            emit(c, t)?;
         }
         if !want(shown.pts_ns, shown.waiting) {
             return Ok(());
         }
+        let matrix = shown.view.matrix().or(opened.matrix);
         chosen = Some(Chosen {
             tick: chosen.as_ref().map_or(t, |c| c.tick.min(t)),
-            planes: shown.view.planes(),
-            matrix: shown.view.matrix().or(opened.matrix),
+            planes: if colour(matrix) {
+                shown.view.planes()
+            } else {
+                shown.view.luma_planes()
+            },
+            matrix,
         });
         Ok(())
     };
-    let threads = o.threads.unwrap_or_else(Threads::free);
     let plan = Plan::Window { from_ns, until_ns };
-    let decoder = decode(&opened, plan, (o.api, threads), &limits, &want, &mut take)?;
+    let decoder = decode(opened, plan, (o.api, threads), limits, &want, &mut take)?;
     if let (Some(c), Some(rel)) = (chosen, last_rel) {
-        emit(&c, tick(rel.saturating_add(opened.frame_ns)));
+        emit(c, tick(rel.saturating_add(opened.frame_ns)))?;
     }
-    Ok(Report {
-        frames,
-        width: o.width,
-        height,
-        decoder,
-    })
+    Ok(decoder)
 }
 
 #[cfg(test)]

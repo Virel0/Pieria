@@ -108,34 +108,46 @@ pub(crate) fn resize(
         .collect()
 }
 
-/// `values`, `width` by `height` row after row, resized with [`resize`]'s taps in floating
-/// point, nothing rounded.
-pub(crate) fn resize_values(
-    values: &[f64],
+/// Values `width` by `height`, made a row at a time by `row` (which fills its buffer with that
+/// row's values, at most `width` of them, none for a row there isn't), resized with
+/// [`resize`]'s taps in floating point, nothing rounded. The rows are made and resized across on
+/// up to `threads` threads, each output value summed in the same order whatever their number.
+pub(crate) fn resize_rows(
     (width, height): (usize, usize),
     (to_width, to_height): (usize, usize),
+    threads: usize,
+    row: &(dyn Fn(usize, &mut Vec<f64>) + Sync),
 ) -> Vec<f64> {
     let one = f64::from(1_u32 << WEIGHT);
-    let apply = |t: &Taps, line: &mut dyn Iterator<Item = f64>| -> f64 {
-        t.weights
-            .iter()
-            .zip(line)
-            .map(|(&w, v)| f64::from(w) / one * v)
-            .sum()
-    };
     let across = taps(width, to_width);
     let mut rows = vec![0.0; to_width * height];
-    for (row, line) in rows
-        .chunks_mut(to_width.max(1))
-        .zip(values.chunks(width.max(1)))
-    {
-        for (out, t) in row.iter_mut().zip(&across) {
-            *out = apply(
-                t,
-                &mut line.get(t.first..).unwrap_or_default().iter().copied(),
-            );
+    let per = height.div_ceil(threads.clamp(1, height.max(1))).max(1);
+    let across = &across;
+    // Each thread makes its share of the rows and resizes them across.
+    let work = |first: usize, part: &mut [f64]| {
+        let mut line = Vec::with_capacity(width);
+        for (k, out) in part.chunks_mut(to_width.max(1)).enumerate() {
+            line.clear();
+            row(first + k, &mut line);
+            for (o, t) in out.iter_mut().zip(across) {
+                *o = apply(
+                    t,
+                    line.get(t.first..).unwrap_or_default().iter().copied(),
+                    one,
+                );
+            }
         }
-    }
+    };
+    let mut parts = rows.chunks_mut((to_width * per).max(1)).enumerate();
+    std::thread::scope(|scope| {
+        let mine = parts.next();
+        for (k, part) in parts {
+            scope.spawn(move || work(k * per, part));
+        }
+        if let Some((_, part)) = mine {
+            work(0, part);
+        }
+    });
     let mut out = vec![0.0; to_width * to_height];
     for (line, t) in out
         .chunks_mut(to_width.max(1))
@@ -143,10 +155,19 @@ pub(crate) fn resize_values(
     {
         for (x, o) in line.iter_mut().enumerate() {
             let column = rows.get(t.first * to_width + x..).unwrap_or_default();
-            *o = apply(t, &mut column.iter().step_by(to_width.max(1)).copied());
+            *o = apply(t, column.iter().step_by(to_width.max(1)).copied(), one);
         }
     }
     out
+}
+
+/// One output value of `t`'s taps over `line`, in floating point.
+fn apply(t: &Taps, line: impl Iterator<Item = f64>, one: f64) -> f64 {
+    t.weights
+        .iter()
+        .zip(line)
+        .map(|(&w, v)| f64::from(w) / one * v)
+        .sum()
 }
 
 /// Each resized sample, with `WEIGHT + BETWEEN` fraction bits.

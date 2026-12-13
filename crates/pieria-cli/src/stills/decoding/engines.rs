@@ -10,7 +10,9 @@ use pieria_core::{Limits, Threads};
 use pieria_gpu::decode::{Codec as GpuCodec, Frame, Stats};
 use pieria_mpeg2::Picture;
 
-use super::{Each, Picker, Plan, View, Waiting, Want, disposable, left_out, show, time_of};
+use super::{
+    Each, Picker, Plan, View, Waiting, Want, disposable, dropped, left_out, show, time_of,
+};
 use crate::gpu_decode::Api;
 use crate::gpu_decode::decoder::Decoder;
 use crate::gpu_decode::nvdec;
@@ -91,7 +93,13 @@ impl Feed<'_, '_, '_, '_> {
         };
         while self.ahead.len() > keep {
             if let Some((f, t)) = self.ahead.pop_front() {
-                if unwanted(self.window.as_ref(), &self.waiting, opened, (&f, t)) {
+                if unwanted(
+                    self.window.as_ref(),
+                    &self.waiting,
+                    opened,
+                    (&f, t),
+                    first_key,
+                ) {
                     continue;
                 }
                 self.feed(opened, &f, t, first_key)?;
@@ -128,20 +136,22 @@ impl Feed<'_, '_, '_, '_> {
     }
 }
 
-/// Whether frame `f`, shown at `t`, is left out of decoding, its time with it: in a window, a
-/// frame no other is decoded from whose picture isn't wanted.
+/// Whether frame `f`, shown at `t`, is left out of decoding, a time with it: in a window, a
+/// frame no other is decoded from whose picture isn't wanted. The time goes as [`dropped`]
+/// says, `first_key` being the time of the first keyframe fed.
 fn unwanted(
     window: Option<&Want>,
     waiting: &RefCell<Waiting>,
     opened: &Opened,
     (f, t): (&Coded, i64),
+    first_key: Option<i64>,
 ) -> bool {
     let Some(want) = window else {
         return false;
     };
     let drop = !want(t, &waiting.borrow()) && disposable(opened, &f.data);
     if drop {
-        waiting.borrow_mut().remove(t);
+        dropped(&mut waiting.borrow_mut(), first_key, t);
     }
     drop
 }
@@ -261,7 +271,7 @@ pub(super) fn mpeg2(
                 let Some((f, t)) = ahead.pop_front() else {
                     break;
                 };
-                if unwanted(window.as_ref(), &waiting, opened, (&f, t)) {
+                if unwanted(window.as_ref(), &waiting, opened, (&f, t), first_key) {
                     continue;
                 }
                 let before = d.stats();

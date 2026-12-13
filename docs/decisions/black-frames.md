@@ -27,19 +27,31 @@ full-range file was measured.
 
 Frames are read 16 ahead of the decoder, so that the times of those after a frame are known
 when it's fed and when its picture comes out. A frame no other is decoded from (H.264's with
-`nal_ref_idc` 0, MPEG-2's B-pictures) that can't be a second's last isn't decoded at all, and
-VA-API's decoders (`set_wanted`) read out only the pictures that may be a second's last. A picture they don't read
-is waited for only before its surface is decoded into again: waiting for none of them made a
-VA-API driver fail later waits. H.265's sub-layer non-reference pictures of the top sub-layer
-should be as safe to leave out, but leaving them out moved the seconds measured on one x265
-file through VA-API (33 of 149 values, one flag), for a reason not yet found
-(`docs/observations/stills.md`, Open), so H.265 keeps every frame.
+`nal_ref_idc` 0, H.265's sub-layer non-reference pictures of the highest sub-layer where a
+Matroska or MP4 configuration names it, MPEG-2's B-pictures) that can't be a second's last isn't
+decoded at all, and VA-API's decoders (`set_wanted`) read out only the pictures that may be a
+second's last. A picture they don't read is waited for only before its surface is decoded into
+again: waiting for none of them made a VA-API driver fail later waits. A leading picture of an
+open GOP left out before decoding takes a time from before the first keyframe fed, the earliest,
+as one the decoder leaves out does: taking its own instead, while the decoder had already taken
+that one for a leading picture it left out, kept one leading time waiting and moved every later
+picture's time by a frame or two (33 of 149 seconds of an x265 film, one flag), which is why
+H.265's frames were all decoded at first.
+
+The frames chosen are measured on a thread of their own while the next are decoded, at most two
+waiting, and only their luma is copied where their grey needs no more. A tagged frame's R'G'B'
+grey is worked out a row at a time, from tables of each level's share made with the same sums,
+and resized across on up to `--threads` threads; every value is the same, bit for bit, as
+working out the whole picture first gave.
 
 Why: Melete looks for credits on black at the end of every episode and film, and the seconds it
 flags must stay the same when Pieria answers instead of ffmpeg. Luma alone was off by 4 points on
 every second of a BT.709 demo clip against Melete's ffmpeg; the model gave its value on each. Reading every frame back from the
 GPU made the job four times slower than ffmpeg's on a low-power machine, and waiting for every
 frame still slower than ffmpeg's there; leaving out what isn't looked at made it faster on 1080p
-films.
+films. On smaller pictures it was still up to 76% slower there, as the grey was worked out
+between decodes and H.265 decoded every frame; measuring on its own thread and leaving out
+H.265's non-reference pictures made every one of 21 test files at least as fast as ffmpeg's
+there, with the same values as before.
 
 Date: 2026-12-13
