@@ -126,6 +126,15 @@ macro_rules! decoder_methods {
                 self.0.push(unit, sink)
             }
 
+            /// Has each picture read out only where `wanted`, asked just before, says so: a
+            /// picture it passes over isn't copied out of the GPU, nor waited for until its slot
+            /// is decoded into again, and reaches the sink with its size and order and no
+            /// samples (`data` empty), which saves reading pictures the caller won't look at.
+            /// None, as at the start, reads every picture.
+            pub fn set_wanted(&mut self, wanted: Option<Box<dyn FnMut() -> bool>>) {
+                self.0.set_wanted(wanted);
+            }
+
             /// Ends the stream: decodes what's left and hands on every picture still waiting.
             pub fn finish(
                 &mut self,

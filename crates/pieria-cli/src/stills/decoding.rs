@@ -1,0 +1,298 @@
+//! Decoding the frames a plan picks — keyframes only, or every frame of a window — on a GPU
+//! (H.264, H.265, AV1) or on the processor (MPEG-2), handing on each picture with its time.
+//!
+//! Decoders put pictures out in presentation order without their times, so the times come from
+//! the frames fed: each picture takes the earliest time of the frames fed and not yet shown. A
+//! frame the decoder leaves out (H.265's RASL pictures and MPEG-2's open-GOP B-pictures where
+//! decoding starts, AV1's frames before a key frame, pictures dropped as unreadable) takes its
+//! time out with it: one shown before the first keyframe fed, as those are, or else its own.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::io;
+use std::rc::Rc;
+
+use pieria_core::{Limits, Threads};
+use pieria_gpu::decode::Codec as GpuCodec;
+
+use super::picture::View;
+use super::reading::{Codec, Coded, Opened};
+use crate::Failure;
+use crate::gpu_decode::Api;
+
+mod engines;
+
+use engines::{gpu, mpeg2};
+
+/// How far past a window's end frames are still read, for pictures shown before its end that
+/// are decoded later.
+const PAST_END_NS: i64 = 1_000_000_000;
+
+/// Which frames are decoded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Plan {
+    /// Keyframes only, each decoded alone: for MPEG-2 and AV1, the first and each shown at
+    /// least `every_ns` after the last one decoded, as those need no others to decode and come
+    /// out in the order they go in; for H.264 and H.265 every keyframe, as their order counts
+    /// are only sure to come out in order across the gaps an encoder leaves between keyframes.
+    /// Keyframes shown before `from_ns`, which an edit list leaves out, start no interval.
+    Keyframes { every_ns: i64, from_ns: i64 },
+    /// Every frame shown from `from_ns` to `until_ns`, from the last keyframe at or before
+    /// `from_ns`.
+    Window { from_ns: i64, until_ns: i64 },
+}
+
+/// The times of the frames fed and not yet shown, earliest first.
+#[derive(Debug, Default)]
+pub(crate) struct Waiting {
+    times: BTreeMap<i64, u32>,
+}
+
+impl Waiting {
+    fn add(&mut self, t: i64) {
+        *self.times.entry(t).or_default() += 1;
+    }
+
+    fn remove(&mut self, t: i64) {
+        if let Some(n) = self.times.get_mut(&t) {
+            *n -= 1;
+            if *n == 0 {
+                self.times.remove(&t);
+            }
+        }
+    }
+
+    /// The time of the next picture to come out.
+    fn next(&self) -> Option<i64> {
+        self.times.keys().next().copied()
+    }
+
+    fn earliest(&mut self) -> Option<i64> {
+        let t = *self.times.keys().next()?;
+        self.remove(t);
+        Some(t)
+    }
+
+    /// Whether a frame waiting is shown after `low` and before `high`.
+    pub(crate) fn any_between(&self, low: i64, high: i64) -> bool {
+        low < high
+            && self
+                .times
+                .range(low.saturating_add(1)..high)
+                .next()
+                .is_some()
+    }
+}
+
+/// A picture with its time, and the times of the frames still to come out.
+pub(crate) struct Shown<'a> {
+    pub(crate) pts_ns: i64,
+    pub(crate) view: View<'a>,
+    pub(crate) waiting: &'a Waiting,
+}
+
+/// What takes each picture.
+pub(crate) type Each<'a> = dyn FnMut(Shown<'_>) -> Result<(), Failure> + 'a;
+
+/// Whether the picture shown at a time, with the times still to come out beside it, is wanted:
+/// a GPU that can leaves the others' samples where they are. The taker asks the same.
+pub(crate) type Want = Rc<dyn Fn(i64, &Waiting) -> bool>;
+
+/// Which frames of the file go to the decoder, as a plan says.
+struct Picker {
+    plan: Plan,
+    /// In a window, the frames from the last keyframe at or before its start, until a frame
+    /// shown from its start on comes.
+    held: Vec<Coded>,
+    held_bytes: u64,
+    started: bool,
+    stop: bool,
+    /// The time of the first keyframe fed.
+    first_key: Option<i64>,
+    /// The time of the last keyframe fed.
+    last_key: Option<i64>,
+}
+
+impl Picker {
+    fn new(plan: Plan) -> Self {
+        Self {
+            plan,
+            held: Vec::new(),
+            held_bytes: 0,
+            started: false,
+            stop: false,
+            first_key: None,
+            last_key: None,
+        }
+    }
+
+    /// The frames to feed now that `f` has been read.
+    fn take(&mut self, f: Coded, limits: &Limits) -> Result<Vec<Coded>, pieria_core::Error> {
+        let (from_ns, until_ns) = match self.plan {
+            Plan::Window { from_ns, until_ns } => (from_ns, until_ns),
+            Plan::Keyframes { every_ns, from_ns } => {
+                let due = match (self.last_key, f.pts_ns) {
+                    (_, Some(t)) if t < from_ns => false,
+                    (Some(last), Some(t)) => t.saturating_sub(last) >= every_ns,
+                    _ => true,
+                };
+                if !(f.keyframe && due) {
+                    return Ok(Vec::new());
+                }
+                self.first_key = self.first_key.or(f.pts_ns);
+                self.last_key = f.pts_ns.or(self.last_key);
+                return Ok(vec![f]);
+            }
+        };
+        if self.started {
+            if f.pts_ns
+                .is_some_and(|t| t >= until_ns.saturating_add(PAST_END_NS))
+            {
+                self.stop = true;
+                return Ok(Vec::new());
+            }
+            return Ok(vec![f]);
+        }
+        if f.keyframe && f.pts_ns.is_none_or(|t| t <= from_ns) {
+            self.first_key = f.pts_ns;
+            self.held.clear();
+            self.held_bytes = 0;
+        } else if self.held.is_empty() && !f.keyframe {
+            // Before any keyframe: nothing can be decoded from it.
+            return Ok(Vec::new());
+        } else if f.keyframe || f.pts_ns.is_some_and(|t| t >= from_ns) {
+            if self.held.is_empty() {
+                self.first_key = f.pts_ns;
+            }
+            self.started = true;
+            let mut out = std::mem::take(&mut self.held);
+            out.push(f);
+            return Ok(out);
+        }
+        self.held_bytes = self.held_bytes.saturating_add(f.data.len() as u64);
+        limits.allocation(self.held_bytes, 0)?;
+        self.held.push(f);
+        Ok(Vec::new())
+    }
+}
+
+/// Decodes what `plan` picks of `opened`'s video, handing each picture to `each`, through a
+/// GPU (`api` choosing the interface) or, for MPEG-2, on the processor with `threads`. Gives
+/// the decoder used: `vulkan`, `vaapi`, `nvdec` or `cpu`. Pictures `want` passes over may come
+/// to `each` or not.
+pub(crate) fn decode(
+    opened: &Opened,
+    plan: Plan,
+    (api, threads): (Api, Threads),
+    limits: &Limits,
+    want: &Want,
+    each: &mut Each<'_>,
+) -> Result<&'static str, Failure> {
+    let plan = match (plan, opened.codec) {
+        (Plan::Keyframes { from_ns, .. }, Codec::H264 | Codec::H265) => Plan::Keyframes {
+            every_ns: 0,
+            from_ns,
+        },
+        _ => plan,
+    };
+    let codec = match opened.codec {
+        Codec::Mpeg2 => return mpeg2(opened, plan, threads, limits, (want, each)).map(|()| "cpu"),
+        Codec::H264 => GpuCodec::H264,
+        Codec::H265 => GpuCodec::H265,
+        Codec::Av1 => GpuCodec::Av1,
+    };
+    let mut shown = 0;
+    match gpu(opened, plan, (api, codec), limits, (want, each), &mut shown) {
+        Err(stopped) if api == Api::Auto && shown == 0 && stopped.nvdec_takes_over(0) => gpu(
+            opened,
+            plan,
+            (Api::Nvdec, codec),
+            limits,
+            (want, each),
+            &mut shown,
+        ),
+        other => other,
+    }
+    .map_err(|s| s.failure)
+}
+
+/// Whether a frame's pictures are ones no other picture is decoded from, so that leaving it
+/// out changes nothing else: H.264 slices with `nal_ref_idc` 0 (ITU-T H.264, 7.4.1) and MPEG-2
+/// B-pictures (ITU-T H.262, 6.3.9). H.265's and AV1's frames are all kept: leaving out H.265's
+/// sub-layer non-reference pictures moved the seconds measured on one file, for a reason not yet
+/// found (`docs/decisions/black-frames.md`).
+pub(crate) fn disposable(opened: &Opened, data: &[u8]) -> bool {
+    let units = || match &opened.elementary {
+        Some(e) => e.units(data).unwrap_or_default(),
+        None => engines::annex_b(data),
+    };
+    match opened.codec {
+        Codec::H264 => {
+            let slices: Vec<u8> = units()
+                .iter()
+                .filter_map(|u| u.first().copied())
+                .filter(|h| matches!(h & 0x1F, 1 | 5))
+                .collect();
+            !slices.is_empty() && slices.iter().all(|h| h & 0x60 == 0)
+        }
+        Codec::Mpeg2 => {
+            let types: Vec<u8> = data
+                .windows(6)
+                .filter(|w| w.starts_with(&[0, 0, 1, 0]))
+                .filter_map(|w| w.get(5).map(|b| (b >> 3) & 7))
+                .collect();
+            !types.is_empty() && types.iter().all(|&t| t == 3)
+        }
+        Codec::H265 | Codec::Av1 => false,
+    }
+}
+
+/// The frame time to keep for a frame fed without one: a frame after the latest so far.
+fn time_of(f: &Coded, latest: &mut Option<i64>, frame_ns: i64) -> i64 {
+    let t = f
+        .pts_ns
+        .unwrap_or_else(|| latest.map_or(0, |l| l.saturating_add(frame_ns)));
+    *latest = Some(latest.map_or(t, |l| l.max(t)));
+    t
+}
+
+/// Takes the time of a frame the decoder left out out of `waiting`: the earliest before
+/// `first_key`, or `own`.
+fn left_out(waiting: &mut Waiting, first_key: Option<i64>, own: i64) {
+    let leading = waiting
+        .times
+        .keys()
+        .next()
+        .copied()
+        .filter(|&t| first_key.is_some_and(|k| t < k));
+    waiting.remove(leading.unwrap_or(own));
+}
+
+/// Hands a picture to `each` with the earliest time waiting; a picture with no frame fed for
+/// it (none waiting), or brought without its samples, is passed over.
+fn show(
+    waiting: &RefCell<Waiting>,
+    each: &mut Each<'_>,
+    failed: &mut Option<Failure>,
+    view: View<'_>,
+) -> io::Result<()> {
+    let Some(pts_ns) = waiting.borrow_mut().earliest() else {
+        return Ok(());
+    };
+    if matches!(view, View::Gpu(f) if f.data.is_empty()) {
+        return Ok(());
+    }
+    let w = waiting.borrow();
+    each(Shown {
+        pts_ns,
+        view,
+        waiting: &w,
+    })
+    .map_err(|f| {
+        *failed = Some(f);
+        io::Error::other("stopped")
+    })
+}
+
+#[cfg(test)]
+mod tests;

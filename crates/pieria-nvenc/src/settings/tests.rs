@@ -171,3 +171,52 @@ fn initializes_synchronously_with_the_preset_and_tuning_asked() {
     assert_eq!((init.enable_encode_async, init.enable_ptd), (0, 1));
     assert_eq!(init.encode_config, &raw mut config);
 }
+
+#[test]
+fn configures_hevc_main10_without_parameter_sets_in_pictures() {
+    use crate::ffi::codec as union;
+    let mut config = preset_config();
+    let preset_flags = union::HEVC_REPEAT_SPSPPS | union::HEVC_OUTPUT_AUD | 1 << 9;
+    config.h264.set_word(union::FLAGS_WORD, preset_flags | 1);
+    configure_codec(&mut config, &settings(), Codec::Hevc10);
+    assert_eq!(config.profile_guid, ffi::HEVC_PROFILE_MAIN10);
+    assert_eq!(config.frame_interval_p, 1, "no B pictures");
+    // Constrained intra prediction, as the preset had it, kept; 4:2:0, 10 bits.
+    let wanted = 1 | union::HEVC_DISABLE_SPSPPS | 1 << 9 | 2 << 11;
+    assert_eq!(config.h264.word(union::FLAGS_WORD), wanted);
+    assert_eq!(config.h264.word(union::IDR_PERIOD_WORD), 60);
+    assert_eq!(config.rc_params.rate_control_mode, ffi::RC_CONSTQP);
+    configure_codec(&mut config, &settings(), Codec::Hevc);
+    assert_eq!(config.profile_guid, ffi::HEVC_PROFILE_MAIN);
+    let wanted = 1 | union::HEVC_DISABLE_SPSPPS | 1 << 9;
+    assert_eq!(config.h264.word(union::FLAGS_WORD), wanted);
+}
+
+#[test]
+fn configures_av1_as_obus_without_sequence_headers_in_pictures() {
+    use crate::ffi::codec as union;
+    let mut config = preset_config();
+    let preset_flags = union::AV1_ANNEX_B | union::AV1_REPEAT_SEQUENCE_HEADER | 1 << 7;
+    config.h264.set_word(union::FLAGS_WORD, preset_flags);
+    configure_codec(&mut config, &settings(), Codec::Av1_10);
+    assert_eq!(config.profile_guid, ffi::AV1_PROFILE_MAIN);
+    let wanted = union::AV1_DISABLE_SEQUENCE_HEADER | 1 << 7 | 2 << 12 | 2 << 15;
+    assert_eq!(config.h264.word(union::FLAGS_WORD), wanted);
+    assert_eq!(config.h264.word(union::IDR_PERIOD_WORD), 60);
+    configure_codec(&mut config, &settings(), Codec::Av1);
+    let wanted = union::AV1_DISABLE_SEQUENCE_HEADER | 1 << 7;
+    assert_eq!(config.h264.word(union::FLAGS_WORD), wanted);
+}
+
+#[test]
+fn initializes_each_codec_with_its_guid() {
+    let mut config = EMPTY_CONFIG;
+    for (codec, guid) in [
+        (Codec::H264, ffi::CODEC_H264),
+        (Codec::Hevc10, ffi::CODEC_HEVC),
+        (Codec::Av1, ffi::CODEC_AV1),
+    ] {
+        let init = initialize_codec_params(&settings(), codec, &mut config);
+        assert_eq!(init.encode_guid, guid);
+    }
+}

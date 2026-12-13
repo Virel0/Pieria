@@ -197,3 +197,92 @@ fn converts_planar_pictures_to_nv12() {
     nv12_from_yuv420p(&planar, 4, 2, &mut nv12);
     assert_eq!(nv12, [1, 2, 3, 4, 5, 6, 7, 8, 10, 20, 11, 21]);
 }
+
+/// A made-up AV1 encoder with no lookahead, whose pictures are those of an SVT-AV1 stream of
+/// two segments of two frames, in order, as NVENC hands them over (no delimiter, no header).
+struct Av1Fake {
+    header: Vec<u8>,
+    pictures: std::vec::IntoIter<Vec<u8>>,
+    pending: Vec<usize>,
+}
+
+impl Hardware for Av1Fake {
+    fn parameter_sets(&self) -> &[u8] {
+        &self.header
+    }
+    fn upload(&mut self, slot: usize, picture: &[u8]) -> Result<(), Error> {
+        assert_eq!(picture.len(), 64 * 64 * 3 / 2);
+        self.pending.push(slot);
+        Ok(())
+    }
+    fn submit(&mut self, _: Option<(usize, bool)>) -> Result<Submitted, Error> {
+        Ok(Submitted::Ready)
+    }
+    fn take(&mut self, slot: usize, out: &mut Vec<u8>, _: usize) -> Result<(), Error> {
+        assert_eq!(self.pending.remove(0), slot);
+        out.extend(self.pictures.next().expect("a picture for each taken"));
+        Ok(())
+    }
+}
+
+#[test]
+fn av1_pictures_come_out_as_temporal_units_with_the_header_before_each_key_frame() {
+    use pieria_headers::av1::{kind, obus, temporal_units};
+    let stream = include_bytes!("../../tests/files/av1-ipp-8-64x64.obu");
+    let limits = Limits::default();
+    let mut header = Vec::new();
+    let mut pictures = Vec::new();
+    for unit in temporal_units(stream, &limits).unwrap() {
+        let mut picture = Vec::new();
+        for obu in obus(unit).unwrap() {
+            let bytes = &unit[obu.offset..obu.payload_offset + obu.payload.len()];
+            match obu.obu_type {
+                kind::SEQUENCE_HEADER => header = bytes.to_vec(),
+                kind::TEMPORAL_DELIMITER => {}
+                _ => picture.extend_from_slice(bytes),
+            }
+        }
+        pictures.push(picture);
+    }
+    let fake = Av1Fake {
+        header: header.clone(),
+        pictures: pictures.clone().into_iter(),
+        pending: Vec::new(),
+    };
+    let s = Settings {
+        width: 64,
+        height: 64,
+        ..settings(2, 0)
+    };
+    let mut encoder = Encoder::with_codec(fake, Codec::Av1, s, &limits).unwrap();
+    assert_eq!(encoder.parameter_sets(), header);
+    assert_eq!(encoder.codec(), Codec::Av1);
+    let mut out = Vec::new();
+    for _ in 0..4 {
+        encoder.push(&[0; 64 * 64 * 3 / 2], &mut out).unwrap();
+    }
+    encoder.finish(&mut out).unwrap();
+    assert_eq!(out.len(), 4);
+    for (n, packet) in out.iter().enumerate() {
+        assert_eq!(packet.idr, n % 2 == 0);
+        let lead = if packet.idr { &header[..] } else { &[] };
+        assert_eq!(packet.bytes, [&[0x12, 0][..], lead, &pictures[n]].concat());
+    }
+}
+
+#[test]
+fn av1_refuses_a_driver_whose_sequence_header_is_for_another_depth() {
+    let stream = include_bytes!("../../tests/files/av1-ipp-8-64x64.obu");
+    let header = stream[2..].to_vec();
+    let fake = Av1Fake {
+        header,
+        pictures: Vec::new().into_iter(),
+        pending: Vec::new(),
+    };
+    let s = Settings {
+        width: 64,
+        height: 64,
+        ..settings(2, 0)
+    };
+    assert!(Encoder::with_codec(fake, Codec::Av1_10, s, &Limits::default()).is_err());
+}

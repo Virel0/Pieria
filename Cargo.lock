@@ -326,6 +326,7 @@ dependencies = [
  "pieria-fmp4",
  "pieria-gpu",
  "pieria-headers",
+ "pieria-jpeg",
  "pieria-loudness",
  "pieria-mkv",
  "pieria-mp3",

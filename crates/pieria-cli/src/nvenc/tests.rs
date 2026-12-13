@@ -167,3 +167,54 @@ fn a_cut_input_with_lookahead_stops_with_status_3_after_ending_the_stream() {
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(result.unwrap_err().code, 3);
 }
+
+#[test]
+fn reads_h265_and_av1_at_8_and_10_bits() {
+    let codec = |extra: &[&str]| {
+        let mut list = BASE.to_vec();
+        list.truncate(8);
+        options(&args(&[&list[..], extra].concat())).map(|o| (o.codec, o.yuv420p))
+    };
+    assert_eq!(codec(&["--codec", "h264"]), Some((Codec::H264, false)));
+    assert_eq!(codec(&["--codec", "h265"]), Some((Codec::Hevc, false)));
+    assert_eq!(codec(&["--codec", "av1"]), Some((Codec::Av1, false)));
+    let p010 = ["--pixel-format", "p010"];
+    assert_eq!(
+        codec(&[&["--codec", "h265"][..], &p010].concat()),
+        Some((Codec::Hevc10, false))
+    );
+    assert_eq!(
+        codec(&[&p010[..], &["--codec", "av1"]].concat()),
+        Some((Codec::Av1_10, false))
+    );
+    assert_eq!(
+        codec(&["--codec", "av1", "--pixel-format", "yuv420p"]),
+        Some((Codec::Av1, true))
+    );
+    assert_eq!(codec(&[&["--codec", "h264"][..], &p010].concat()), None);
+    assert_eq!(codec(&["--codec", "vp9"]), None);
+}
+
+#[test]
+fn a_gpu_without_the_codec_is_unavailable() {
+    use pieria_nvenc::Error;
+    assert_eq!(refused(&Error::NoCodec("x")).code, 4);
+}
+
+#[test]
+fn encodes_av1_at_an_index_near_qp_23s_quality_by_default() {
+    let base = &BASE[..8];
+    let av1 = options(&args(&[base, &["--codec", "av1"]].concat())).unwrap();
+    assert_eq!(av1.settings.rate_control, RateControl::ConstantQp(90));
+    let av1_10 = options(&args(
+        &[base, &["--codec", "av1", "--pixel-format", "p010"]].concat(),
+    ));
+    assert_eq!(
+        av1_10.unwrap().settings.rate_control,
+        RateControl::ConstantQp(90)
+    );
+    let hevc = options(&args(&[base, &["--codec", "h265"]].concat())).unwrap();
+    assert_eq!(hevc.settings.rate_control, RateControl::ConstantQp(23));
+    let asked = options(&args(&[base, &["--codec", "av1", "--qp", "23"]].concat())).unwrap();
+    assert_eq!(asked.settings.rate_control, RateControl::ConstantQp(23));
+}
