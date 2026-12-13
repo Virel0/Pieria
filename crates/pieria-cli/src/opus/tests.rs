@@ -195,3 +195,21 @@ fn tells_why_it_stopped() {
     std::fs::write(&text, b"not audio").unwrap();
     assert_eq!(fail(&[&text, &out, "--to", "opus"]), 4);
 }
+
+#[test]
+fn leaves_no_output_when_it_fails() {
+    // Nothing to encode in an empty file or one that isn't audio: the conversion fails, and
+    // the output made for it, and whatever was there before, are gone.
+    let dir = Scratch::new("gone");
+    let out = dir.path("out.opus");
+    for (name, data) in [("empty.flac", &b""[..]), ("text.txt", &b"not audio"[..])] {
+        let source = dir.path(name);
+        std::fs::write(&source, data).unwrap();
+        std::fs::write(&out, b"older").unwrap();
+        assert!(
+            run(&args(&[&source, &out, "--to", "opus"])).is_err(),
+            "{name}"
+        );
+        assert!(!Path::new(&out).exists(), "{name}");
+    }
+}

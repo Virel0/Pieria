@@ -16,7 +16,7 @@ use pieria_opus::encoder::{DELAY, PACKET_SAMPLES, Settings};
 use pieria_opus::{Encoder, ogg};
 use pieria_resample::Resampler;
 
-use crate::{Failure, USAGE, failure, open};
+use crate::{Failure, USAGE, failure, open, write_output};
 
 mod comments;
 
@@ -95,8 +95,16 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
 pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
     let o = options(args).ok_or(Failure::new(2, USAGE.trim_end()))?;
     let source = open(&o.input)?;
-    let created = File::create(&o.output)
-        .map_err(|e| Failure::new(1, format!("can't create the output: {}", e.kind())))?;
+    let options = File::options()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .clone();
+    write_output(&o.output, &options, |created| convert(&o, &source, created))
+}
+
+/// Converts `source` as `o` asks into the file `created`.
+fn convert(o: &Options, source: &File, created: File) -> Result<(), Failure> {
     let mut out = Output {
         file: BufWriter::with_capacity(1 << 20, created),
         failed: None,
@@ -105,10 +113,10 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
     let mut refused: Option<Failure> = None;
     let limits = Limits::default();
     let decoded =
-        pieria_audio::each_block_threaded(&source, None, &limits, o.threads, |audio, speakers| {
+        pieria_audio::each_block_threaded(source, None, &limits, o.threads, |audio, speakers| {
             let job = match &mut job {
                 Some(job) => job,
-                None => match Job::new(&o, audio, speakers, &limits, &mut out) {
+                None => match Job::new(o, audio, speakers, &limits, &mut out) {
                     Ok(made) => job.insert(made),
                     Err(why) => {
                         refused = Some(why);
