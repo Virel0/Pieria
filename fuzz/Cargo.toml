@@ -493,6 +493,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "opus_encode"
+path = "fuzz_targets/opus_encode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "opus_celt"
 path = "fuzz_targets/opus_celt.rs"
 test = false

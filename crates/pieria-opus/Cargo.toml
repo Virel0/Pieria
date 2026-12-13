@@ -1,6 +1,6 @@
 [package]
 name = "pieria-opus"
-description = "Decoding Opus audio to PCM, from RFC 6716 and RFC 8251."
+description = "Decoding and encoding Opus audio, from RFC 6716 and RFC 8251."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

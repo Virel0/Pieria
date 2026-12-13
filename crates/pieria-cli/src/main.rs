@@ -11,7 +11,8 @@
 //! FILE [STREAM]` measures an audio stream's loudness (see [`loudness`]). `pieria convert FILE
 //! OUT --to alac` writes the first audio stream as ALAC in an M4A file (see [`convert`]), and
 //! `--to eac3` or `--to ac3` an audio stream as E-AC-3 or AC-3, raw or in MP4 (see [`encode`]),
-//! and `--to mp3` the first audio stream as an MP3 file (see [`mp3`]). `pieria gpu` describes the
+//! and `--to mp3` the first audio stream as an MP3 file (see [`mp3`]), and `--to opus` as an
+//! Ogg Opus file (see [`opus`]). `pieria gpu` describes the
 //! machine's GPUs and their video codec operations (see [`gpu`]), with exit statuses of its own,
 //! and `pieria gpu-encode` encodes raw pictures to H.264 or H.265 on a GPU (see [`gpu_encode`]);
 //! `pieria gpu-decode` decodes H.264, H.265 or AV1 to raw pictures on one, through Vulkan Video,
@@ -68,6 +69,7 @@ mod m4a;
 mod mp3;
 mod nmr;
 mod nvenc;
+mod opus;
 mod pictures;
 mod remux;
 mod silence;
@@ -102,6 +104,8 @@ const USAGE: &str = "usage: pieria probe FILE
                       [--tag KEY=VALUE]...
        pieria convert [--threads N] FILE OUT --to aac [--bitrate KBPS | --quality Q]
                       [--channels 1|2] [--format m4a|adts] [--tag KEY=VALUE]...
+       pieria convert [--threads N] FILE OUT --to opus [--bitrate KBPS] [--channels 1|2]
+                      [--tag KEY=VALUE]...
        pieria remux FILE DIR --video N [--audio N] --starts NS,NS,... [--from SEGMENT]
                     [--format fmp4|ts] [--offset-ms MS] [--dolby-vision] [--dolby-vision-81]
                     [--threads N]
@@ -193,6 +197,7 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
         [command, rest @ ..] if command == "convert" && encode::wanted(rest) => encode::run(rest),
         [command, rest @ ..] if command == "convert" && mp3::wanted(rest) => mp3::run(rest),
         [command, rest @ ..] if command == "convert" && aac::wanted(rest) => aac::run(rest),
+        [command, rest @ ..] if command == "convert" && opus::wanted(rest) => opus::run(rest),
         [command, rest @ ..] if command == "convert" => convert::run(rest),
         [command, rest @ ..] if command == "remux" && remux::matroska::wanted(rest) => {
             remux::matroska::run(rest)
@@ -245,6 +250,35 @@ fn keyframes(path: &OsString, stream: Option<usize>) -> Result<(), Failure> {
     let file = open(path)?;
     let list = pieria_probe::keyframes(&file, &Limits::default(), stream).map_err(failure)?;
     print_json(&list)
+}
+
+/// Opens the output `path` with `options`, then runs `write` on it. If that fails, the output
+/// is removed again, so a failed conversion leaves no file behind; but only a regular file this
+/// run created. Whatever was at `path` before (a file, a device such as `/dev/null`, a FIFO)
+/// is left where it is.
+pub(crate) fn write_output<T>(
+    path: &OsString,
+    options: &std::fs::OpenOptions,
+    write: impl FnOnce(std::fs::File) -> Result<T, Failure>,
+) -> Result<T, Failure> {
+    let cant = |e: io::Error| Failure::new(1, format!("can't create the output: {}", e.kind()));
+    // Created new where nothing was there, so that "this run created it" holds even if
+    // something appears at the path meanwhile; that is then opened as it is.
+    let fresh = options.clone().create_new(true).open(path);
+    let (file, created) = match fresh {
+        Ok(file) => (file, true),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            (options.open(path).map_err(cant)?, false)
+        }
+        Err(e) => return Err(cant(e)),
+    };
+    let regular = file.metadata().is_ok_and(|m| m.is_file());
+    let written = write(file);
+    if written.is_err() && created && regular {
+        // Nothing useful can be done if this fails too: the conversion's own failure is reported.
+        let _ = std::fs::remove_file(path);
+    }
+    written
 }
 
 pub(crate) fn open(path: &OsString) -> Result<std::fs::File, Failure> {
