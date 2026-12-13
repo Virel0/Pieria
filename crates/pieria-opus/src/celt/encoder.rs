@@ -2,7 +2,8 @@
 //! variable bit rate around a target, as the reference's float encoder (`celt_encode_with_ec`)
 //! codes it. The bitstream is the decoder's (`super::CeltDecoder`), so every frame decodes to
 //! the same final range in both; what to code is decided as the reference's encoder decides it
-//! (`docs/decisions/opus-encoder.md`).
+//! (`docs/decisions/opus-encoder.md`). The pre-filter's and the silence's constants are copied
+//! from its code; `LICENSE-RFC6716` holds the notice they came with.
 
 use super::alloc::{self, Choices, Request, caps, width};
 use super::synthesis::PREEMPHASIS;
@@ -379,3 +380,6 @@ fn analysis_bins(band: usize) -> std::ops::Range<usize> {
 }
 
 mod code;
+
+#[cfg(test)]
+mod tests;

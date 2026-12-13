@@ -91,11 +91,11 @@ impl Encoder {
     }
 
     /// Adds `block`, which must have the settings' channels at 48 kHz; calls `each` with every
-    /// packet it completes. Samples that aren't numbers are taken as silence.
+    /// packet it completes and the packet's final range, which a decoder ends the packet on. Samples that aren't numbers are taken as silence.
     pub fn push(
         &mut self,
         block: &FloatBlock<'_>,
-        mut each: impl FnMut(&[u8]) -> Result<(), Error>,
+        mut each: impl FnMut(&[u8], u32) -> Result<(), Error>,
     ) -> Result<(), Error> {
         let channels = usize::from(self.settings.channels);
         if usize::from(block.channels) != channels || block.sample_rate != SAMPLE_RATE {
@@ -138,10 +138,11 @@ impl Encoder {
     }
 
     /// Encodes what's left, padded with silence, in as many packets as it takes for every
-    /// sample given to come out of a decoder after the [`DELAY`]; calls `each` with them.
+    /// sample given to come out of a decoder after the [`DELAY`]; calls `each` with them and
+    /// their final ranges.
     pub fn finish(
         mut self,
-        mut each: impl FnMut(&[u8]) -> Result<(), Error>,
+        mut each: impl FnMut(&[u8], u32) -> Result<(), Error>,
     ) -> Result<Summary, Error> {
         let needed = (self.given + DELAY as u64).div_ceil(FRAME as u64);
         while self.packets < needed {
@@ -158,8 +159,11 @@ impl Encoder {
         })
     }
 
-    /// Codes the frame held into a packet and gives it to `each`.
-    fn packet(&mut self, each: &mut impl FnMut(&[u8]) -> Result<(), Error>) -> Result<(), Error> {
+    /// Codes the frame held into a packet and gives it to `each` with its final range.
+    fn packet(
+        &mut self,
+        each: &mut impl FnMut(&[u8], u32) -> Result<(), Error>,
+    ) -> Result<(), Error> {
         let stereo = u8::from(self.settings.channels == 2);
         let bitrate = i32::try_from(self.settings.bitrate).unwrap_or(i32::MAX);
         let frame = self.celt.encode(&self.pcm, bitrate);
@@ -168,7 +172,7 @@ impl Encoder {
         packet.extend_from_slice(&frame);
         self.held = 0;
         self.packets += 1;
-        each(&packet)
+        each(&packet, self.celt.final_range())
     }
 }
 

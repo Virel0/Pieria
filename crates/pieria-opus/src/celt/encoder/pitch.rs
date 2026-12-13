@@ -1,7 +1,9 @@
 //! The pitch the pre-filter takes out before the transform and the decoder's post-filter puts
 //! back (RFC 6716, 4.3.7.1): the reference float encoder's search on a signal downsampled by
 //! two, whitened by a short prediction filter, then searched coarsely at a quarter of the rate,
-//! refined, and checked for a period a whole fraction of the one found (`pitch.c`).
+//! refined, and checked for a period a whole fraction of the one found (`pitch.c`). Its
+//! constants (the fractions checked, `SECOND_CHECK`, the lag window, the thresholds and
+//! weights) are copied from that code; `LICENSE-RFC6716` holds the notice they came with.
 
 use crate::celt::synthesis::GAINS;
 use crate::celt::{MAX_PERIOD, MIN_PERIOD};

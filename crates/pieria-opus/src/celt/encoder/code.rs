@@ -1,6 +1,8 @@
 //! The second half of a CELT frame: after the header and the analysis, the energies, the
 //! time-frequency changes, the spreading, the boosts and trim, the frame's size, the stereo
-//! choices, the allocation and the shapes, in the order the decoder reads them (4.3).
+//! choices, the allocation and the shapes, in the order the decoder reads them (4.3). The
+//! intensity bands by rate and the rate's constants are copied from RFC 6716's reference code;
+//! `LICENSE-RFC6716` holds the notice they came with.
 
 use super::analysis::{self, SPREAD_NORMAL};
 use super::energy::{self, Coarse};
@@ -45,16 +47,7 @@ impl CeltEncoder {
         };
         energy::coarse(enc, &coarse, &f.log_e, &mut self.old, &mut error);
         analysis::tf_encode(enc, BANDS, f.transient, &mut tf_res, LM, 0);
-        self.spreading.last = SPREAD_NORMAL;
-        let mut spread = SPREAD_NORMAL;
-        if enc.tell() + 4 <= budget.total_bits {
-            if !f.transient && budget.available >= 10 * c as i32 {
-                let update_hf = f.pf_on && !f.transient;
-                spread = analysis::spreading(x, &mut self.spreading, update_hf, BANDS, c, LM);
-            }
-            enc.icdf(spread as usize, &SPREAD_ICDF, 5);
-        }
-        self.spreading.last = spread;
+        let spread = self.spread(enc, f, budget, x);
         let caps = caps(LM, c);
         let (offsets, total_boost) = self.boosts(enc, f, budget, &caps);
         let mut trim = 5;
@@ -113,6 +106,29 @@ impl CeltEncoder {
         let fine = (&alloc.fine, &alloc.priority);
         energy::finalise(enc, &mut self.old, &error, fine, left, (BANDS, c));
         self.x = bands;
+    }
+
+    /// Decides and codes the frame's spreading (4.3.4.3), where the frame has room: from the
+    /// bands' shapes, with hysteresis from the frame before's decision, normal for a transient
+    /// frame or one of under 10 bytes a channel.
+    pub(super) fn spread(
+        &mut self,
+        enc: &mut Encoder,
+        f: &Frame,
+        budget: &Budget,
+        x: [&[f32]; 2],
+    ) -> u32 {
+        let c = self.channels;
+        let mut spread = SPREAD_NORMAL;
+        if enc.tell() + 4 <= budget.total_bits {
+            if !f.transient && budget.available >= 10 * c as i32 {
+                let update_hf = f.pf_on && !f.transient;
+                spread = analysis::spreading(x, &mut self.spreading, update_hf, BANDS, c, LM);
+            }
+            enc.icdf(spread as usize, &SPREAD_ICDF, 5);
+        }
+        self.spreading.last = spread;
+        spread
     }
 
     /// Codes each band's boost, as many steps of it as the band wants and the frame has room

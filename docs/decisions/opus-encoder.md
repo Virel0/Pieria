@@ -47,8 +47,10 @@ the input at 16-bit scale after pre-emphasis by 1 − 0.85 z⁻¹:
   fall a band's energy may make in one frame is bounded by the frame's size. Fine energy and the
   bits left at the end go as the decoder reads them, rounding to the nearest.
 - **Spreading**: from the share of each band's values below a quarter, a sixteenth and a
-  sixty-fourth of the band's mean energy, averaged over frames, with hysteresis; none for
-  transient frames.
+  sixty-fourth of the band's mean energy, averaged over frames, with hysteresis from the frame
+  before's decision; normal for transient frames. The reference resets the decision it compares
+  against to normal every frame, which leaves its hysteresis without effect; Pieria keeps it, so
+  a score near a threshold doesn't switch the spreading frame to frame.
 - **Boosts**: a band whose log energy stands above its neighbours' (twice its own less theirs)
   by 12 or 24 dB gets one or two quanta more, in frames of more than 50 bytes.
 - **Allocation trim**: from the channels' correlation over the first eight bands and the
@@ -79,8 +81,8 @@ split angles by their distortion would need; the prediction of RFC 7845 (section
 first sample, which starts from silence instead.
 
 Why: Melete's music conversion offers Opus at 160 kbit/s through ffmpeg's libopus, and Pieria
-writes its own encoder for it (decided 2026-12-12 by the owner); the crates with encoders failed
-vetting (`opus-decoder.md`). The reference encoder's analysis is a complete, published design
+writes its own encoder for it. Decided 2026-12-12. The crates with encoders failed vetting
+(`opus-decoder.md`). The reference encoder's analysis is a complete, published design
 whose every step the RFC covers, so following it gave a working encoder without guessing at
 another's; sharing the decoder's allocation and tables is what makes every frame decode exactly
 as coded. Against ffmpeg 9.0.2 with libopus 1.6.1 at the same settings, on 18 signals at 96, 128

@@ -1,7 +1,9 @@
 //! The encoder's analysis of a frame, as the reference's float encoder makes it: whether the
 //! frame has a transient, each band's time-frequency resolution, the spreading, the allocation
 //! trim, dual stereo and the bands' boosts. None of these are normative; they are what the
-//! reference encoder decides (`docs/decisions/opus-encoder.md`).
+//! reference encoder decides (`docs/decisions/opus-encoder.md`). Their constants (the
+//! filters, thresholds, biases and weights) are copied from its code; `LICENSE-RFC6716` holds the
+//! notice they came with.
 
 use crate::celt::alloc::start_bin;
 use crate::celt::band::haar;
