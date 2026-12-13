@@ -17,7 +17,7 @@ fn load(data: &[u8], at: usize) -> u64 {
 }
 
 /// Reads a slice's data most significant bit first.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct Bits<'a> {
     data: &'a [u8],
     /// Bits read so far.
@@ -39,8 +39,26 @@ impl<'a> Bits<'a> {
     /// Whether reads went past the data's end. The arithmetic decoder reads its last bits as
     /// far as the stop bit and may hold them before the slice's last bin, so it is held to the
     /// data, not to the stop bit.
+    #[cfg(test)]
     pub(crate) fn past_data(&self) -> bool {
-        self.pos > self.data.len().saturating_mul(8)
+        self.past_data_behind(0)
+    }
+
+    /// Whether reads went past the data's end but for the last `ahead` bits read, which a
+    /// reader read ahead of what it took.
+    pub(crate) fn past_data_behind(&self, ahead: u32) -> bool {
+        self.pos.saturating_sub(ahead as usize) > self.data.len().saturating_mul(8)
+    }
+
+    /// The bits read so far.
+    #[cfg(test)]
+    pub(crate) fn position(&self) -> usize {
+        self.pos
+    }
+
+    /// Moves back over the last `n` bits read.
+    pub(crate) fn back(&mut self, n: u32) {
+        self.pos = self.pos.saturating_sub(n as usize);
     }
 
     /// Whether reads went past the RBSP's stop bit.

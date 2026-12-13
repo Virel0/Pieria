@@ -58,9 +58,11 @@ pub(crate) fn nv12(planes: &Planes, crop: Crop, out: &mut Vec<u8>) {
         let start = y * cw + cl;
         let cb = planes.cb.get(start..start + cwid).unwrap_or_default();
         let cr = planes.cr.get(start..start + cwid).unwrap_or_default();
-        for (&u, &v) in cb.iter().zip(cr) {
-            out.push(u);
-            out.push(v);
+        let at = out.len();
+        out.resize(at + 2 * cb.len().min(cr.len()), 0);
+        let row = out.get_mut(at..).unwrap_or_default();
+        for (pair, (&u, &v)) in row.as_chunks_mut::<2>().0.iter_mut().zip(cb.iter().zip(cr)) {
+            *pair = [u, v];
         }
     }
 }

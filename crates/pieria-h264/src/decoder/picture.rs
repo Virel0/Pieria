@@ -15,6 +15,7 @@ use crate::bits::Bits;
 use crate::error::{DecodeError, unsupported};
 use crate::output::Crop;
 use crate::picture::{Current, Kind, Motion, Planes};
+use crate::recon::Coeffs;
 use crate::slice::{self, RefPic, Slice, SliceKind};
 use crate::store::Stored;
 use crate::transform::LevelScales;
@@ -286,6 +287,8 @@ impl Decoder {
         };
         if result.is_err() {
             stats.damaged_slices += 1;
+            // A block that broke off may have left levels its macroblock never cleared.
+            **coeffs = Coeffs::default();
         }
     }
 

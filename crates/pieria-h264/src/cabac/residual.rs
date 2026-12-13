@@ -2,7 +2,7 @@
 //! context follows the neighbouring blocks (9.3.3.1.1.9), its significance map, and its levels
 //! from the highest frequency down (9.3.3.1.3).
 
-use super::Cabac;
+use super::{CONTEXTS, Cabac, Engine};
 use crate::error::Corrupt;
 use crate::layer::{Block, Here};
 use crate::picture::{Current, Kind, block_xy};
@@ -104,93 +104,128 @@ impl Cabac<'_> {
         usize::from(terms.0) + 2 * usize::from(terms.1)
     }
 
-    /// Decodes one residual block into `coeffs` in coded order, at most `max` coefficients.
-    /// Gives its `coded_block_flag` (1 for an 8x8 block, which has none and is coded).
+    /// Decodes one residual block of at most `max` coefficients, the one coded `i`-th into
+    /// `out.0` at `out.1[i]`. Gives its `coded_block_flag` (1 for an 8x8 block, which has none
+    /// and is coded). Its bins are decoded with the engine's registers held in a local.
     pub(super) fn residual_block(
         &mut self,
         pic: &Current,
         at: Here,
         block: Block,
-        coeffs: &mut [i32],
+        out: (&mut [i32], &[u8]),
         max: usize,
     ) -> Result<u8, Corrupt> {
         let (cat, coded_base, sig_base, abs_base) = category(block);
-        if cat != 5 && self.decision(coded_base + Self::coded_inc(pic, at, block)) == 0 {
-            return Ok(0);
-        }
-        let last_base = if cat == 5 { 417 } else { sig_base + 61 };
-        let mut positions = [0u8; 64];
-        let mut count = 0;
-        let mut ended = false;
-        for i in 0..max.saturating_sub(1) {
-            let (sig, last) = match cat {
-                5 => (
-                    sig_base + usize::from(SIG_8X8.get(i).copied().unwrap_or(0)),
-                    last_base + usize::from(LAST_8X8.get(i).copied().unwrap_or(0)),
-                ),
-                3 => (sig_base + i.min(2), last_base + i.min(2)),
-                _ => (sig_base + i, last_base + i),
-            };
-            if self.decision(sig) == 1 {
-                if let Some(p) = positions.get_mut(count) {
-                    *p = i as u8;
-                }
-                count += 1;
-                if self.decision(last) == 1 {
-                    ended = true;
-                    break;
-                }
-            }
-        }
-        if !ended {
+        let coded_ctx = coded_base + Self::coded_inc(pic, at, block);
+        let mut e = self.engine();
+        let result = block_bins(
+            &mut e,
+            &mut self.ctx,
+            cat,
+            (coded_ctx, sig_base, abs_base),
+            max,
+            out,
+        );
+        self.put_back(e);
+        result
+    }
+}
+
+/// The bins of a residual block of category `cat`: its `coded_block_flag` with context
+/// `coded_ctx` (none for 8x8 blocks), its significance map with contexts from `sig_base`, and
+/// its levels with contexts from `abs_base`.
+#[inline(always)]
+fn block_bins(
+    e: &mut Engine<'_>,
+    ctx: &mut [u8; CONTEXTS],
+    cat: u8,
+    (coded_ctx, sig_base, abs_base): (usize, usize, usize),
+    max: usize,
+    out: (&mut [i32], &[u8]),
+) -> Result<u8, Corrupt> {
+    let mut bin = |e: &mut Engine<'_>, i: usize| ctx.get_mut(i).map_or(0, |s| e.decision(s));
+    if cat != 5 && bin(e, coded_ctx) == 0 {
+        return Ok(0);
+    }
+    let last_base = if cat == 5 { 417 } else { sig_base + 61 };
+    let mut positions = [0u8; 64];
+    let mut count = 0;
+    let mut ended = false;
+    for i in 0..max.saturating_sub(1) {
+        let (sig, last) = match cat {
+            5 => (
+                sig_base + usize::from(SIG_8X8.get(i).copied().unwrap_or(0)),
+                last_base + usize::from(LAST_8X8.get(i).copied().unwrap_or(0)),
+            ),
+            3 => (sig_base + i.min(2), last_base + i.min(2)),
+            _ => (sig_base + i, last_base + i),
+        };
+        if bin(e, sig) == 1 {
             if let Some(p) = positions.get_mut(count) {
-                *p = max.saturating_sub(1) as u8;
+                *p = i as u8;
             }
             count += 1;
+            if bin(e, last) == 1 {
+                ended = true;
+                break;
+            }
         }
-        self.levels(
-            cat,
-            abs_base,
-            positions.get(..count).unwrap_or_default(),
-            coeffs,
-        )?;
-        Ok(1)
     }
+    if !ended {
+        if let Some(p) = positions.get_mut(count) {
+            *p = max.saturating_sub(1) as u8;
+        }
+        count += 1;
+    }
+    levels(
+        e,
+        ctx,
+        (cat, abs_base),
+        positions.get(..count).unwrap_or_default(),
+        out,
+    )?;
+    Ok(1)
+}
 
-    /// The levels of the coefficients at `positions`, the last first (9.3.2.3 and 9.3.3.1.3).
-    fn levels(
-        &mut self,
-        cat: u8,
-        base: usize,
-        positions: &[u8],
-        coeffs: &mut [i32],
-    ) -> Result<(), Corrupt> {
-        let (mut gt1, mut eq1) = (0usize, 0usize);
-        let most_gt1 = if cat == 3 { 3 } else { 4 };
-        for &pos in positions.iter().rev() {
-            let first = base + if gt1 != 0 { 0 } else { (1 + eq1).min(4) };
-            let mut v = 0u32;
-            if self.decision(first) == 1 {
-                v = 1;
-                let rest = base + 5 + gt1.min(most_gt1);
-                while v < 14 && self.decision(rest) == 1 {
-                    v += 1;
-                }
-                if v == 14 {
-                    v += self.exp_golomb(0)?;
-                }
+/// The levels of the coefficients at `positions`, the last first (9.3.2.3 and 9.3.3.1.3), each
+/// put in `out` where `scan` places it.
+#[inline(always)]
+fn levels(
+    e: &mut Engine<'_>,
+    ctx: &mut [u8; CONTEXTS],
+    (cat, base): (u8, usize),
+    positions: &[u8],
+    (out, scan): (&mut [i32], &[u8]),
+) -> Result<(), Corrupt> {
+    let (mut gt1, mut eq1) = (0usize, 0usize);
+    let most_gt1 = if cat == 3 { 3 } else { 4 };
+    let mut bin = |e: &mut Engine<'_>, i: usize| ctx.get_mut(i).map_or(0, |s| e.decision(s));
+    for &pos in positions.iter().rev() {
+        let first = base + if gt1 != 0 { 0 } else { (1 + eq1).min(4) };
+        let mut v = 0u32;
+        if bin(e, first) == 1 {
+            v = 1;
+            let rest = base + 5 + gt1.min(most_gt1);
+            while v < 14 && bin(e, rest) == 1 {
+                v += 1;
             }
-            let level = i32::try_from(v + 1).map_err(|_| Corrupt)?.min(32768);
-            let level = if self.bypass() == 1 { -level } else { level };
-            if let Some(c) = coeffs.get_mut(usize::from(pos)) {
-                *c = level;
-            }
-            if v == 0 {
-                eq1 += 1;
-            } else {
-                gt1 += 1;
+            if v == 14 {
+                v += e.exp_golomb(0)?;
             }
         }
-        Ok(())
+        let level = i32::try_from(v + 1).map_err(|_| Corrupt)?.min(32768);
+        let level = if e.bypass() == 1 { -level } else { level };
+        if let Some(c) = scan
+            .get(usize::from(pos))
+            .and_then(|&p| out.get_mut(usize::from(p)))
+        {
+            *c = level;
+        }
+        if v == 0 {
+            eq1 += 1;
+        } else {
+            gt1 += 1;
+        }
     }
+    Ok(())
 }

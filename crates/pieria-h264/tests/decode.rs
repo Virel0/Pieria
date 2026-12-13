@@ -180,3 +180,31 @@ fn a_joined_stream_puts_out_every_frame_of_each_size() {
         .collect();
     assert_eq!(sizes, want);
 }
+
+#[test]
+fn a_slice_cut_mid_residual_leaves_no_levels_behind() {
+    // `cavlc-main` with its sixth NAL unit, the second slice of its second picture, cut to its
+    // first 104 bytes, inside a macroblock's residual. The levels of that macroblock's blocks
+    // read before the cut must not reach the next macroblock decoded (in the next slice): the
+    // CRC-32s below are of the frames decoded with them cleared. Left behind, they change
+    // every frame from the second on.
+    let data = std::fs::read(crates().join("pieria-h264/tests/files/cavlc-main.h264")).unwrap();
+    let mut cut = Vec::new();
+    for (i, nal) in annex_b(&data).into_iter().enumerate() {
+        cut.extend_from_slice(&[0, 0, 1]);
+        cut.extend_from_slice(if i == 5 { &nal[..104] } else { nal });
+    }
+    let path = std::env::temp_dir().join(format!("pieria-h264-cut-{}.h264", std::process::id()));
+    std::fs::write(&path, &cut).unwrap();
+    let decoded = decode(&path);
+    std::fs::remove_file(&path).unwrap();
+    let (crcs, _, stats) = decoded.unwrap();
+    assert_eq!(
+        crcs,
+        [
+            0x404096ea, 0xed7eaf22, 0x9a61e252, 0x76cd69a8, 0xc4e14d18, 0x858dbbf0, 0x9d59e48a,
+            0xe22eca12, 0x8a75f8fe, 0xed9d7b8d,
+        ]
+    );
+    assert_eq!((stats.damaged_slices, stats.concealed_macroblocks), (1, 15));
+}
