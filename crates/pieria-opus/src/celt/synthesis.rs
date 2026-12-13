@@ -18,7 +18,7 @@ pub(super) const GAINS: [[f32; 3]; 3] = [
     [26208.0 / 32768.0, 3280.0 / 32768.0, 0.0],
 ];
 /// The de-emphasis filter's coefficient.
-const PREEMPHASIS: f32 = 0.850_006_1;
+pub(super) const PREEMPHASIS: f32 = 0.850_006_1;
 
 impl CeltDecoder {
     /// Turns the decoded bands in `self.x` into `n` samples per channel in `out`, and keeps what
