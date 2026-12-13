@@ -28,8 +28,15 @@ h264 cavlc-main 128x96 10 -vf fade=in:0:10 -profile:v main -coder 0 -bf 2 \
 h264 cavlc-high 128x96 10 -profile:v high -coder 0 -bf 2 -x264-params cqm=jvt:direct=temporal
 # Cropped from whole macroblocks, coded as possibly interlaced but in progressive frames.
 h264 crop-122x92 122x92 6 -profile:v high -coder 0 -bf 2 -x264-params fake-interlaced=1
+# Three streams joined, 128x96, 96x64, then 128x96 again, each with B-frames waiting at the
+# IDR picture that changes the size.
+h264 part-a 128x96 6 -profile:v main -coder 0 -bf 2
+h264 part-b 96x64 6 -profile:v main -coder 0 -bf 2
+cat part-a.h264 part-b.h264 part-a.h264 > joined-a-b-a.h264
+rm part-a.h264 part-b.h264
 
-for name in cavlc-intra-nodb cavlc-intra cavlc-main cavlc-high crop-122x92; do
-  ffmpeg -hide_banner -loglevel error -i "$name.h264" -fps_mode passthrough -pix_fmt nv12 \
+for name in cavlc-intra-nodb cavlc-intra cavlc-main cavlc-high crop-122x92 joined-a-b-a; do
+  ffmpeg -hide_banner -loglevel error -i "$name.h264" -fps_mode passthrough -noautoscale \
+    -pix_fmt nv12 \
     -f framehash -hash crc32 - | awk -F', *' '!/^#/ { print $NF }' > "$name.crc"
 done

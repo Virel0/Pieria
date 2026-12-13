@@ -27,7 +27,11 @@ pub(super) struct Pending {
     sps: Arc<Sps>,
     pps: Arc<Pps>,
     slot: usize,
+    /// Its `PicOrderCnt()` as it is decoded.
     poc: i32,
+    /// Its `PicOrderCnt()` as later pictures see it: after memory management operation 5, less
+    /// itself (`tempPicOrderCnt`, 8.2.1), so 0 for a frame.
+    stored_poc: i32,
     id: i32,
     reference: bool,
     /// Slices decoded so far.
@@ -112,6 +116,11 @@ impl Decoder {
             pps,
             slot,
             poc: picture.order.picture(),
+            stored_poc: if slice.resets_counts() {
+                picture.order.after_reset().picture()
+            } else {
+                picture.order.picture()
+            },
             id: self.next_id,
             reference: slice.nal_ref_idc != 0,
             slices: 0,
@@ -224,6 +233,7 @@ impl Decoder {
             stats,
             decoded,
             concealed,
+            last_reference,
             ..
         } = self;
         let (Some(p), Some(work), Some(grey)) = (current.as_mut(), work.as_mut(), grey.as_ref())
@@ -231,6 +241,12 @@ impl Decoder {
             return;
         };
         p.slices += 1;
+        // "No reference picture" stands for the last reference picture decoded, as a frame
+        // inferred for a gap does, or mid-grey before there is one.
+        let stand_in = last_reference
+            .and_then(|s| stores.get(s))
+            .and_then(Option::as_ref)
+            .unwrap_or(grey);
         let mut missing = false;
         let mut refs = [Vec::new(), Vec::new()];
         for (list, (l, count)) in refs.iter_mut().zip([0, 1].into_iter().zip(active)) {
@@ -252,8 +268,8 @@ impl Decoder {
                 });
                 missing |= found.is_none();
                 list.push(found.unwrap_or(RefPic {
-                    frame: grey,
-                    poc: 0,
+                    frame: stand_in,
+                    poc: stand_in.poc,
                     long_term: false,
                 }));
             }
@@ -289,7 +305,7 @@ impl Decoder {
             planes: std::mem::take(&mut work.planes),
             motion: std::mem::take(&mut work.motion),
             id: p.id,
-            poc: p.poc,
+            poc: p.stored_poc,
             crop: p.crop,
         };
         if let Some(s) = self.stores.get_mut(p.slot) {

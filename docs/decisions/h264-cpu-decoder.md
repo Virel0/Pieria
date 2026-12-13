@@ -21,12 +21,14 @@ slice headers, picture order counts, the decoded picture buffer and the referenc
   NV12, in output order through the decoded picture buffer's bumping (C.4), with its picture
   order count and the tag of the unit its first slice came in (`Decoder::set_tag`), so
   `transcode`, `trickplay` and `black-frames` can take it as their CPU fallback.
-- **Damage:** slice data that breaks a rule stops its slice; every macroblock no slice decoded is
-  copied from the same place in the last reference picture (mid-grey without one), left out of
-  the deblocking filter, and counted. A list entry H.264 calls "no reference picture" (a stream
-  starting mid-way, a lost picture) predicts from a mid-grey picture, and frames inferred for a
-  gap in `frame_num` are filled from the last reference picture, as the GPU path fills them.
-  Redundant slices are passed over.
+- **Damage:** slice data that breaks a rule stops its slice; every macroblock no slice decoded
+  is copied from the same place in the last reference picture (mid-grey without one), left out
+  of the deblocking filter, and counted. A list entry H.264 calls "no reference picture" (a
+  stream starting mid-way, a lost picture) predicts from the last reference picture decoded
+  (mid-grey before there is one), and frames inferred for a gap in `frame_num` are filled from
+  it, as the GPU path fills them. After memory management operation 5, a picture is kept with
+  its counts less its own (`tempPicOrderCnt`, 8.2.1), as later pictures' temporal direct
+  prediction and implicit weights see it. Redundant slices are passed over.
 - **Hostile input:** every picture's planes and grids are allocations within `Limits`, and
   all of the decoder's pictures together (the buffer's frames, the picture being decoded and a
   grey stand-in) stay within 16 of the largest allocations the limits allow: past that, the

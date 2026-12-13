@@ -1,5 +1,6 @@
 //! Hand-made streams for what no encoder at hand makes: a macroblock that reads past its
-//! slice's data, and parameter sets asking for more memory than the limits allow.
+//! slice's data, parameter sets asking for more memory than the limits allow, temporal direct
+//! prediction after memory management operation 5, and references that aren't there.
 
 #![allow(clippy::unwrap_used, reason = "a test stops at the first surprise")]
 
@@ -9,12 +10,15 @@ use pieria_core::{Error, Limits};
 use pieria_h264::{DecodeError, Decoder, Frame, Stats};
 use synth::{Slice, Writer, pps, sps};
 
-/// Decodes `units` under `limits`: the frames' sizes, the stats, and any error.
-fn run(units: &[Vec<u8>], limits: &Limits) -> (Vec<[u32; 2]>, Stats, Option<DecodeError>) {
+/// What decoding a stream gave: each frame's size and samples, the stats, and any error.
+type Decoded = (Vec<([u32; 2], Vec<u8>)>, Stats, Option<DecodeError>);
+
+/// Decodes `units` under `limits`.
+fn decode(units: &[Vec<u8>], limits: &Limits) -> Decoded {
     let mut d = Decoder::new(limits);
-    let mut sizes = Vec::new();
+    let mut frames = Vec::new();
     let mut sink = |f: &Frame<'_>| {
-        sizes.push(f.size);
+        frames.push((f.size, f.data.to_vec()));
         Ok(())
     };
     let mut error = None;
@@ -27,7 +31,17 @@ fn run(units: &[Vec<u8>], limits: &Limits) -> (Vec<[u32; 2]>, Stats, Option<Deco
     if error.is_none() {
         error = d.finish(&mut sink).err();
     }
-    (sizes, d.stats(), error)
+    (frames, d.stats(), error)
+}
+
+/// Decodes `units` under `limits`: the frames' sizes, the stats, and any error.
+fn run(units: &[Vec<u8>], limits: &Limits) -> (Vec<[u32; 2]>, Stats, Option<DecodeError>) {
+    let (frames, stats, error) = decode(units, limits);
+    (
+        frames.into_iter().map(|(size, _)| size).collect(),
+        stats,
+        error,
+    )
 }
 
 /// An IDR picture's slice holding `mbs` hand-written macroblocks.
@@ -91,4 +105,95 @@ fn pictures_are_held_within_a_budget_of_the_limits() {
     assert!(error.is_none(), "{error:?}");
     assert_eq!(sizes, [[1024, 1024]]);
     assert_eq!(stats.concealed_macroblocks, 4095);
+}
+
+/// A slice of a picture after the IDR one, its macroblocks written by `mbs`.
+fn slice(s: &Slice, mbs: impl Fn(&mut Writer)) -> Vec<u8> {
+    let mut w = s.header();
+    mbs(&mut w);
+    w.nal(s.nal_header(), true)
+}
+
+/// A slice header's fields for a picture after the IDR one.
+fn after(reference: u8, slice_type: u32, frame_num: u64, order_lsb: u64) -> Slice {
+    Slice {
+        reference,
+        idr: false,
+        slice_type,
+        frame_num,
+        order_lsb,
+        spatial: false,
+        active: None,
+        mmco5: false,
+    }
+}
+
+/// A P_L0_16x16 macroblock alone in its picture, of reference `ref_idx` (coded only where the
+/// list has two) moved by `mv`, with no residual.
+fn p16(w: &mut Writer, ref_idx: Option<bool>, mv: (i32, i32)) {
+    w.ue(0).ue(0); // mb_skip_run, mb_type
+    if let Some(second) = ref_idx {
+        w.u(1, u64::from(!second)); // te(v) of two references: one inverted bit
+    }
+    w.se(mv.0).se(mv.1).ue(0); // mvd (the prediction is zero), no coded block pattern
+}
+
+#[test]
+fn temporal_direct_after_operation_5_scales_by_the_reset_counts() {
+    // IDR (count 0), P1 (count 16) with operation 5, which leaves it at count 0 for later
+    // pictures, P2 (count 24) moved 3 samples from P1, then a B picture at count 8 whose one
+    // macroblock is B_Skip with temporal direct prediction. Its co-located block, in P2, moved
+    // 12 quarter samples from P1; scaled by tb 8 and td 24 (8.4.1.2.3, DistScaleFactor 85)
+    // that gives P1 at +4 and P2 at −8. The same picture coded as B_Bi_16x16 with those
+    // vectors must decode the same. With P1 kept at count 16, tb would be −8 and td 8, and the
+    // vectors −12 and −24.
+    let mut p1 = after(2, 5, 1, 16);
+    p1.mmco5 = true;
+    let p2 = after(2, 5, 1, 24);
+    let mut b = after(0, 6, 2, 8);
+    b.active = Some((2, 2));
+    let head = vec![
+        sps(30, (1, 1), 2, None),
+        pps(),
+        idr_slice(|w| synth::pcm(w, 16, 13), true),
+        slice(&p1, |w| p16(w, None, (0, 0))),
+        slice(&p2, |w| p16(w, None, (12, 0))),
+    ];
+    let mut direct = head.clone();
+    direct.push(slice(&b, |w| {
+        w.ue(1); // one B_Skip macroblock
+    }));
+    let mut explicit = head;
+    explicit.push(slice(&b, |w| {
+        w.ue(0).ue(3).u(1, 1).u(1, 1); // B_Bi_16x16, both reference indices 0
+        w.se(4).se(0).se(-8).se(0).ue(0);
+    }));
+    let (direct, stats, error) = decode(&direct, &Limits::default());
+    assert!(
+        error.is_none() && stats.damaged_slices == 0,
+        "{error:?} {stats:?}"
+    );
+    let (explicit, _, _) = decode(&explicit, &Limits::default());
+    assert_eq!(direct.len(), 4, "{stats:?}");
+    assert_eq!(direct, explicit);
+}
+
+#[test]
+fn a_reference_that_is_not_there_stands_for_the_last_one() {
+    // After the IDR picture, a P picture asks for two references and predicts from the second,
+    // which isn't there: it stands for the last reference picture, so the P picture repeats the
+    // IDR picture rather than turning grey.
+    let mut p = after(2, 5, 1, 2);
+    p.active = Some((2, 0));
+    let units = [
+        sps(30, (1, 1), 2, None),
+        pps(),
+        idr_slice(|w| synth::pcm(w, 16, 13), true),
+        slice(&p, |w| p16(w, Some(true), (0, 0))),
+    ];
+    let (frames, stats, error) = decode(&units, &Limits::default());
+    assert!(error.is_none(), "{error:?}");
+    assert_eq!(stats.missing_references, 1);
+    assert_eq!(frames.len(), 2);
+    assert_eq!(frames[0], frames[1]);
 }
