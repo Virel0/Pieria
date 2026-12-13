@@ -178,12 +178,17 @@ pub(crate) fn cabac(
                 return Err(c);
             }
             mb += 1;
+            if e.overrun() {
+                // The macroblock read past the slice's data: what it read there isn't its own,
+                // nor is an end_of_slice_flag read from there.
+                forget(pic, mb - 1);
+                return Err(Corrupt);
+            }
             if e.end_of_slice()? {
                 return Ok(());
             }
             if e.overrun() {
-                // The macroblock read past the slice's data: what it read there isn't its own.
-                forget(pic, mb - 1);
+                // The flag read past the data: the slice breaks off before another macroblock.
                 return Err(Corrupt);
             }
         }

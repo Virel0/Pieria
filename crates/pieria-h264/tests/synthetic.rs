@@ -197,3 +197,24 @@ fn a_reference_that_is_not_there_stands_for_the_last_one() {
     assert_eq!(frames.len(), 2);
     assert_eq!(frames[0], frames[1]);
 }
+
+#[test]
+fn a_cabac_macroblock_reading_past_its_slice_is_concealed() {
+    // The fourth NAL unit of an x264 CABAC stream, a slice, cut to 574 bytes: its last
+    // macroblock reads past the cut, and the end_of_slice_flag after it would be read from past
+    // there too. That macroblock is concealed with the 27 the slice never reached, not kept.
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files/cabac-weights.h264");
+    let data = std::fs::read(path).unwrap();
+    let mut units: Vec<Vec<u8>> = pieria_headers::nal::annex_b(&data)
+        .into_iter()
+        .map(<[u8]>::to_vec)
+        .collect();
+    let slice = units.get_mut(3).unwrap();
+    assert!(matches!(slice.first(), Some(h) if h & 0x1F == 1 || h & 0x1F == 5));
+    slice.truncate(574);
+    let (_, stats, error) = decode(&units, &Limits::default());
+    assert!(error.is_none(), "{error:?}");
+    assert_eq!(stats.damaged_slices, 1);
+    assert_eq!(stats.concealed_macroblocks, 28);
+}
