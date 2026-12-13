@@ -4,7 +4,7 @@
 
 use pieria_core::Error;
 
-use super::header::{ChannelSet, Common, SET_CHANNELS};
+use super::header::{ChannelSet, Common, SET_CHANNELS, crc16};
 use crate::bits::Bits;
 
 /// One channel's coding parameters, or every channel's (8.5.2.2).
@@ -192,16 +192,29 @@ pub(crate) fn segment(
         let codes = (q.rice, q.abit0, q.abit, q.aux);
         channel(&mut r, out, part1, codes, loci_bits)?;
     }
-    let lsb_crc = if common.band_crcs >= 2 { 2 } else { 0 };
+    // Band 0's CRC words (table 8-2): one ending the MSB part, and with `nBandDataCRCEn` 2 or
+    // more one ending the LSB part, each over its part.
+    let lsb_crc = if common.band_crcs >= 2 && set.band.lsb_size > 0 {
+        2
+    } else {
+        0
+    };
+    let msb_crc = if common.band_crcs >= 1 { 2 } else { 0 };
     let msb_end = data
         .len()
         .checked_sub(set.band.lsb_size + lsb_crc)
         .ok_or(r.invalid("a DTS-HD lossless LSB part larger than its segment"))?;
-    if r.position().div_ceil(8) > msb_end {
-        return Err(r.invalid("a DTS-HD lossless segment longer than its size"));
+    // The MSB part ends, byte-aligned, exactly where its size says (8.5.2.2).
+    if r.position().div_ceil(8) + msb_crc != msb_end {
+        return Err(r.invalid("a DTS-HD lossless segment whose size doesn't match its data"));
+    }
+    let msb = data.get(..msb_end).unwrap_or_default();
+    let lsb = data.get(msb_end..).unwrap_or_default();
+    if (msb_crc > 0 && crc16(msb) != 0) || (lsb_crc > 0 && crc16(lsb) != 0) {
+        return Err(r.invalid("a DTS-HD lossless segment whose CRC doesn't match"));
     }
     if set.band.lsb_size > 0 {
-        lsb_part(data.get(msb_end..).unwrap_or_default(), set, place, lsbs)?;
+        lsb_part(lsb, set, place, lsbs)?;
     }
     Ok(())
 }

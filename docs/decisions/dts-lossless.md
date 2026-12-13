@@ -1,7 +1,8 @@
 Decision: `pieria-dts` decodes the lossless extension of DTS-HD Master Audio (XLL) with its own
 code, written from ETSI TS 102 114 v1.6.1 clause 8, a frame at a time to integer PCM at the
 channels' storage width: the common header, channel set sub-headers and navigation index, each
-checked by its CRC; binary, Rice and hybrid Rice codes, with per-channel or common parameters
+checked by its CRC, and band data checked by theirs where `nBandDataCRCEn` says they're there
+and by ending exactly where their size says; binary, Rice and hybrid Rice codes, with per-channel or common parameters
 and segments that reuse the parameters before them; fixed and adaptive prediction; pairwise
 channel decorrelation and the original channel order; MSB and LSB parts with authoring's width
 reductions; samples below the source's resolution; channel sets of up to 16 channels each, 32
@@ -26,7 +27,10 @@ bands past the first (rates above 96 kHz), channel sets of different rates or wi
 replacement sets, channels that aren't speaker feeds, speakers placed by angle, channel sets
 outside the hierarchy and parallel downmixes (ffmpeg's decoder refuses both), downmixes embedded
 other than into the primary sets, widths above 24 bits, syntax versions past the first, and
-lossless frames split across substreams by a peak bit rate buffer. A negative downmix scale is
+lossless frames split across substreams by a peak bit rate buffer (found from the asset's sync
+fields, or from a frame whose `nLLFrameSize` runs past the asset's lossless data). A frame is
+refused only once the substream header's and the lossless headers' CRCs pass, and in a raw or
+transport stream a refused frame ends the job, as in a container, rather than leave a gap. A negative downmix scale is
 read with its sign, as C.9 gives it; ffmpeg's decoder drops the sign, and no stream observed has
 one.
 

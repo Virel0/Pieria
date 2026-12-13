@@ -48,7 +48,8 @@ fn downmix_tables_follow_their_decibels() {
 
 #[test]
 fn finds_no_lossless_data_in_a_core_alone() {
-    let mut core = vec![0x7F, 0xFE, 0x80, 0x01];
-    core.resize(16, 0);
-    assert!(lossless_data(&core).is_err() || lossless_data(&core).unwrap().is_none());
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/files/stereo-48k.dts");
+    let data = std::fs::read(path).unwrap();
+    assert!(pieria_headers::dts::parse_core(&data).is_ok());
+    assert_eq!(lossless_data(&data).unwrap(), None);
 }

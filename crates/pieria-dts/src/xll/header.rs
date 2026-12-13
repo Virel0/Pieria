@@ -83,9 +83,7 @@ impl Common {
         if r.read(32)? != SYNC {
             return Err(r.invalid("a DTS-HD lossless frame without its sync word"));
         }
-        if r.read(4)? != 0 {
-            return Err(r.unsupported("a DTS-HD lossless frame of a later syntax version"));
-        }
+        let version = r.read(4)?;
         let size = r.read(8)? as usize + 1;
         let frame_bits = r.read(5)? + 1;
         let frame_size = r.read(frame_bits)? as usize + 1;
@@ -100,7 +98,11 @@ impl Common {
         if r.position() + 16 > size * 8 {
             return Err(r.invalid("a DTS-HD lossless header shorter than its fields"));
         }
+        // The CRC first, so that only a header that passes it is refused for its version.
         check(data, 4, size)?;
+        if version != 0 {
+            return Err(r.unsupported("a DTS-HD lossless frame of a later syntax version"));
+        }
         if segment_samples > MAX_SEGMENT || segments * segment_samples > MAX_FRAME {
             return Err(r.invalid("a DTS-HD lossless frame longer than the format allows"));
         }

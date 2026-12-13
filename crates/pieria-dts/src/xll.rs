@@ -339,13 +339,28 @@ pub fn lossless_data(data: &[u8]) -> Result<Option<LosslessData<'_>>, Error> {
             at: data.len() as u64,
         });
     }
-    if place.sync.is_some_and(|sync| sync != (0, 0)) {
-        return Err(Error::Unsupported {
-            at: 0,
-            what: "DTS-HD lossless frames split across substreams",
+    let substream_at = whole.core.map_or(0, |c| c.size);
+    // The substream header's CRC (table 7-2) covers everything after the user-defined bits,
+    // so that what the header says is believed before a frame is refused for it.
+    let header = data
+        .get(substream_at + 5..substream_at + substream.header_size)
+        .ok_or(Error::Truncated {
+            at: data.len() as u64,
+        })?;
+    if header::crc16(header) != 0 {
+        return Err(Error::Invalid {
+            at: substream_at as u64,
+            what: "a DTS-HD substream header whose CRC doesn't match",
         });
     }
-    let start = whole.core.map_or(0, |c| c.size) + substream.header_size + place.offset;
+    let split = Error::Unsupported {
+        at: 0,
+        what: "DTS-HD lossless frames split across substreams",
+    };
+    if place.sync.is_some_and(|sync| sync != (0, 0)) {
+        return Err(split);
+    }
+    let start = substream_at + substream.header_size + place.offset;
     let end = start.saturating_add(place.size);
     if place.offset.saturating_add(place.size) > asset.size || end > whole.size() {
         return Err(Error::Invalid {
@@ -357,10 +372,11 @@ pub fn lossless_data(data: &[u8]) -> Result<Option<LosslessData<'_>>, Error> {
         at: data.len() as u64,
     })?;
     if xll.first_chunk::<4>().map(|s| u32::from_be_bytes(*s)) != Some(header::SYNC) {
-        return Err(Error::Unsupported {
-            at: start as u64,
-            what: "DTS-HD lossless frames split across substreams",
-        });
+        return Err(split);
+    }
+    // A frame that runs on past this substream's lossless data goes on in the next one.
+    if header::Common::read(xll)?.frame_size > xll.len() {
+        return Err(split);
     }
     Ok(Some(LosslessData {
         xll,

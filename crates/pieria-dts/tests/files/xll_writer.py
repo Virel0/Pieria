@@ -179,7 +179,7 @@ def rice(w, u, k):
         w.put(u & ((1 << k) - 1), k)
 
 
-def segment(cs, sets, samples, seg, abits, lsbs):
+def segment(cs, sets, samples, seg, abits, lsbs, crcs=0):
     """One channel set's data in one segment (8.5.2): parameters, entropy codes, LSB part."""
     w = Bits()
     n = cs["nch"]
@@ -233,6 +233,9 @@ def segment(cs, sets, samples, seg, abits, lsbs):
             else:
                 rice(w, fold(v), a)
     data = w.bytes()
+    # Band CRCs (table 8-2): after the MSB part, and after the LSB part from mode 2 on.
+    if crcs >= 1:
+        data += crc16(data).to_bytes(2, "big")
     if lsbs is None:
         return data
     l = Bits()
@@ -240,7 +243,10 @@ def segment(cs, sets, samples, seg, abits, lsbs):
         for v in values:
             if cs["lsb"][0][ch]:
                 l.put(v, cs["lsb"][0][ch])
-    return data + l.bytes()
+    low = l.bytes()
+    if crcs >= 2 and low:
+        low += crc16(low).to_bytes(2, "big")
+    return data + low
 
 
 def linear_abits(cs, residuals, segments, length):
@@ -261,16 +267,19 @@ def linear_abits(cs, residuals, segments, length):
     return out
 
 
-def xll_frame(sets, residuals, segments=2, length=256, lsbs=None, mask_bits=11):
+def xll_frame(sets, residuals, segments=2, length=256, lsbs=None, mask_bits=11, crcs=0,
+              fixed_lsb=0):
     """A lossless frame (8.3): `residuals` per set and coded channel, `lsbs` per set and
-    channel where the sets split samples into MSB and LSB parts (each set names `lsb`)."""
+    channel where the sets split samples into MSB and LSB parts (each set names `lsb`), with
+    band CRCs by `nBandDataCRCEn` (`crcs`) and the LSB part's fixed width if any."""
     split = lsbs is not None
     for cs in sets:
         if split:
             cs["lsb_size"] = (sum(cs["lsb"][0]) * length + 7) // 8
     abits = [linear_abits(cs, r, segments, length) for cs, r in zip(sets, residuals)]
     data = [[segment(cs, len(sets), [c[s * length:(s + 1) * length] for c in r], s, ab,
-                     [c[s * length:(s + 1) * length] for c in lsbs[k]] if split else None)
+                     [c[s * length:(s + 1) * length] for c in lsbs[k]] if split else None,
+                     crcs)
              for k, (cs, r, ab) in enumerate(zip(sets, residuals, abits))]
             for s in range(segments)]
     sizes = [len(x) for row in data for x in row]
@@ -284,11 +293,11 @@ def xll_frame(sets, residuals, segments=2, length=256, lsbs=None, mask_bits=11):
     for frame_bits in range(8, 33):
         rest = Bits()
         for v, n in ((len(sets) - 1, 4), (segments.bit_length() - 1, 4),
-                     (length.bit_length() - 1, 4), (size_bits - 1, 5), (0, 2),
+                     (length.bit_length() - 1, 4), (size_bits - 1, 5), (crcs, 2),
                      (1 if split else 0, 1), (mask_bits - 1, 5)):
             rest.put(v, n)
         if split:
-            rest.put(0, 4)
+            rest.put(fixed_lsb, 4)
         header_size = (49 + frame_bits + len(rest.bits) + 7) // 8 + 2
         total = header_size + len(body)
         total += -total % 4

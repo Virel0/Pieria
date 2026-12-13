@@ -6,7 +6,8 @@ channel. Standard library only, and ffmpeg.
 
     python3 xll.py
 
-Every stream but two is lossless alone, from PCM made here (tones and noise), so the reference
+xll-split.dtshd holds a frame split across substreams, which the decoder refuses. Every
+other stream but two is lossless alone, from PCM made here (tones and noise), so the reference
 is that PCM. The two others carry the residual over a lossy core that ffmpeg's DTS encoder
 writes, as Blu-ray streams do: the residual is the PCM less ffmpeg's integer decode of the core,
 and xll-core*.s32 hold that decode (24-bit samples, planar per frame, channel by channel in
@@ -42,7 +43,8 @@ def bits_of(mask):
     return [1 << b for b in range(32) if mask >> b & 1]
 
 
-def lossless(name, sets, frames=3, segments=2, length=256, split=False, speakers=0x7, level=0.5):
+def lossless(name, sets, frames=3, segments=2, length=256, split=False, speakers=0x7, level=0.5,
+             crcs=0, fixed_lsb=0):
     """A lossless-only stream: each frame's PCM per set (by original channel), encoded."""
     out, pcm = [], {}
     for _ in range(frames):
@@ -54,7 +56,8 @@ def lossless(name, sets, frames=3, segments=2, length=256, split=False, speakers
                 pcm.setdefault(b, []).extend(v << (cs["bits"] - res) for v in ch)
             if split:
                 widths, adjust = cs["lsb"]
-                shifts = [w - 1 + a if a and w else w + a for w, a in zip(widths, adjust)]
+                shifts = [fixed_lsb if fixed_lsb else w - 1 + a if a and w else w + a
+                          for w, a in zip(widths, adjust)]
                 low = [[R.randint(0, (1 << w) - 1) if w else 0 for _ in ch]
                        for w, ch in zip(widths, x)]
                 # The decoder puts each channel back as MSB << shift + LSB << adjust.
@@ -66,7 +69,8 @@ def lossless(name, sets, frames=3, segments=2, length=256, split=False, speakers
             else:
                 residuals.append(encode(cs, x))
         frame = xll_frame([dict(cs) for cs in sets], residuals, segments, length,
-                          lsbs if split else None, mask_bits=cs_mask_bits(sets))
+                          lsbs if split else None, mask_bits=cs_mask_bits(sets), crcs=crcs,
+                          fixed_lsb=fixed_lsb)
         out.append(substream(frame, sum(c["nch"] for c in sets), sets[0]["bits"], speakers,
                              core=False))
     write(name, b"".join(out), pcm)
@@ -170,24 +174,58 @@ def over_core(name, width, frames=3):
         struct.pack(f"<{len(planar)}i", *planar))
 
 
+# ffmpeg's channel names in its output order for the layouts these streams decode to.
+LAYOUTS = {
+    "stereo": ["FL", "FR"], "3.0": ["FL", "FR", "FC"], "quad": ["FL", "FR", "BL", "BR"],
+    "quad(side)": ["FL", "FR", "SL", "SR"], "5.1": ["FL", "FR", "FC", "LFE", "BL", "BR"],
+    "5.1(side)": ["FL", "FR", "FC", "LFE", "SL", "SR"],
+    "7.1": ["FL", "FR", "FC", "LFE", "BL", "BR", "SL", "SR"],
+}
+# Table 6-22's bits each of ffmpeg's names can stand for.
+NAMES = {"FL": [0x2], "FR": [0x4], "FC": [0x1], "LFE": [0x20], "SL": [0x200, 0x8],
+         "SR": [0x400, 0x10], "BL": [0x80, 0x8], "BR": [0x100, 0x10]}
+
+
+def ffmpeg_speakers(path, mask):
+    """The speaker bit of each channel of ffmpeg's decode of `path`, in its output order."""
+    layout = subprocess.run(["ffprobe", "-v", "error", "-f", "dts", "-show_entries",
+                             "stream=channel_layout", "-of", "csv=p=0", path],
+                            capture_output=True, check=True, text=True).stdout.strip()
+    bits = []
+    for name in LAYOUTS[layout]:
+        found = [b for b in NAMES[name] if mask & b and b not in bits]
+        assert len(found) >= 1, (path, layout, name)
+        bits.append(found[0])
+    return bits
+
+
 def check():
-    """ffmpeg's decode of each stream must hold the same channels as the reference. ffmpeg's
-    decoder gives the first frame of a stream over a core as the core alone, so that frame
-    is left out there (`docs/observations/dts-lossless.md`)."""
+    """ffmpeg's decode of each stream must give each speaker's channel as the reference has it.
+    ffmpeg's decoder gives the first frame of a stream over a core as the core alone, so that
+    frame is left out there (`docs/observations/dts-lossless.md`)."""
     bad = 0
     for name, pcm in EXPECTED.items():
-        data = open(os.path.join(HERE, name), "rb").read()
+        path = os.path.join(HERE, name)
+        data = open(path, "rb").read()
         width = max(len(format(max(map(abs, v)), "b")) for v in pcm.values()) + 1
         width = 16 if width <= 16 else 24
         got = ffmpeg_decode(data, len(pcm), width)
         skip = FRAME if "core" in name else 0
-        crc = lambda v: zlib.crc32(struct.pack(f"<{len(v) - skip}i", *v[skip:]))
-        want = sorted(crc(v) for v in pcm.values())
-        have = sorted(crc(v) for v in got)
-        if want != have:
-            print(f"{name}: ffmpeg's decode differs", file=sys.stderr)
-            bad += 1
+        speakers = ffmpeg_speakers(path, sum(pcm))
+        for bit, samples in zip(speakers, got):
+            if samples[skip:] != pcm[bit][skip:]:
+                print(f"{name}: ffmpeg's decode differs for speaker {bit:#x}", file=sys.stderr)
+                bad += 1
     return bad
+
+
+def split():
+    """xll-split.dtshd: a substream holding only the first part of its lossless frame, the rest
+    being due in the next substream, as a peak bit rate buffer spreads frames."""
+    pcm = [tone(24) for _ in range(2)]
+    frame = xll_frame([dict(nch=2, bits=24, mask=0x6)], [pcm])
+    data = substream(frame[:len(frame) - 64], 2, 24, 0x2, core=False)
+    open(os.path.join(HERE, "xll-split.dtshd"), "wb").write(data)
 
 
 def main():
@@ -213,6 +251,10 @@ def main():
              speakers=0x6)
     over_core("xll-core.dtshd", 24)
     over_core("xll-core16.dtshd", 16)
+    lossless("xll-crc.dtshd", [dict(nch=2, bits=24, mask=0x6, adapt=[3, 0],
+                                    refl=[[20, -9, 4], []], lsb=([3, 3], [0, 0]))],
+             split=True, speakers=0x2, crcs=2, fixed_lsb=3)
+    split()
     with open(os.path.join(HERE, "xll-reference.txt"), "w") as f:
         f.write("\n".join(REFERENCE) + "\n")
     sys.exit(1 if check() else 0)

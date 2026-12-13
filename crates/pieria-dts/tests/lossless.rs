@@ -89,7 +89,7 @@ fn matches_the_pcm_ffmpeg_gives_back() {
             u32::from_str_radix(crc, 16).unwrap(),
         ));
     }
-    assert_eq!(files.len(), 9);
+    assert_eq!(files.len(), 10);
     for (name, channels) in files {
         let core = core_samples(name);
         let (decoded, _, _) = decode(&bytes(name), core.as_deref()).unwrap();
@@ -149,4 +149,24 @@ fn every_cut_of_a_frame_is_an_error_not_a_panic() {
         );
     }
     assert!(decoder.decode(found.xll, true, None).is_ok());
+}
+
+#[test]
+fn refuses_a_frame_split_across_substreams() {
+    // Rather than take it for a frame cut short by damage.
+    let e = lossless_data(&bytes("xll-split.dtshd")).unwrap_err();
+    assert!(matches!(e, Error::Unsupported { .. }), "{e:?}");
+}
+
+#[test]
+fn checks_band_crcs() {
+    let mut data = bytes("xll-crc.dtshd");
+    assert!(decode(&data, None).is_ok());
+    // A byte of the last segment's LSB part, just before its CRC: only the CRC can tell.
+    let found = lossless_data(&data).unwrap().unwrap();
+    let xll = found.size - found.xll.len();
+    let end = xll + found.xll.len() - found.xll.iter().rev().take_while(|&&b| b == 0).count();
+    data[end - 3] ^= 0x01;
+    let e = decode(&data, None).unwrap_err();
+    assert!(matches!(e, Error::Invalid { .. }), "{e:?}");
 }

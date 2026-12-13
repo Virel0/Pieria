@@ -36,3 +36,5 @@ xll-core16.dtshd 4 128 1536 75e47fb5
 xll-core16.dtshd 5 256 1536 7ccb5bba
 xll-core16.dtshd 6 512 1536 0f3d9609
 xll-core16.dtshd 7 1024 1536 0a3b8612
+xll-crc.dtshd 0 2 1536 fe44a340
+xll-crc.dtshd 1 4 1536 fd6f48db
