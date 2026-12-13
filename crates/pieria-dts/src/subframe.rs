@@ -7,6 +7,7 @@ use pieria_core::Error;
 use crate::bits::Bits;
 use crate::header::{BANDS, CHANNELS, Header};
 use crate::huffman;
+use crate::sample::Sample;
 use crate::tables::{JOINT, RMS_6, RMS_7, STEP};
 
 pub(crate) use prediction::{History, keep};
@@ -16,14 +17,12 @@ pub(crate) const SLOTS: usize = 128;
 /// The LFE channel's decimated samples in a frame at most: 4 per subsubframe at `LFF` 2, and at
 /// most 16 subsubframes in a frame's 128 slots.
 pub(crate) const LFE_SAMPLES: usize = 64;
-/// The LFE samples' quantizer step (5.6).
-const LFE_STEP: f32 = 0.035;
 /// Subband samples per subsubframe.
 const PER_SUBSUBFRAME: usize = 8;
 
 /// Each primary channel's subband samples over a frame, by channel, slot and subband: a slot's
 /// 32 together, as the filter bank takes them.
-pub(crate) type Subbands = [[[f32; BANDS]; SLOTS]; CHANNELS];
+pub(crate) type Subbands<S = f32> = [[[S; BANDS]; SLOTS]; CHANNELS];
 
 /// What a subframe's side information says (table 5-28).
 #[derive(Debug, Clone)]
@@ -36,8 +35,8 @@ struct Side {
     abits: [[u8; BANDS]; CHANNELS],
     /// Each subband's transient mode, `TMODE`: the subsubframe its second scale factor starts.
     tmode: [[u8; BANDS]; CHANNELS],
-    /// Each subband's scale factors, before and after a transient.
-    scales: [[[f32; 2]; BANDS]; CHANNELS],
+    /// Each subband's scale factors, before and after a transient: levels of D.1.
+    scales: [[[u32; 2]; BANDS]; CHANNELS],
     /// Each subband's scale factor for joint intensity coding.
     joint: [[f32; BANDS]; CHANNELS],
 }
@@ -49,17 +48,19 @@ pub(crate) struct Decoded {
     pub(crate) slots: usize,
     /// Its dynamic range coefficient's index (D.4), if the frame carries them.
     pub(crate) range: Option<u8>,
+    /// Whether ADPCM prediction took samples from the frame before.
+    pub(crate) history: bool,
 }
 
 /// Decodes the subframe `r` is at into `out` from slot `at`, and its LFE samples onto `lfe`;
 /// ADPCM prediction takes the frame's first slots from `before`.
-pub(crate) fn decode(
+pub(crate) fn decode<S: Sample>(
     r: &mut Bits<'_>,
     h: &Header,
     at: usize,
-    out: &mut Subbands,
-    before: &History,
-    lfe: &mut Vec<f32>,
+    out: &mut Subbands<S>,
+    before: &History<S>,
+    lfe: &mut Vec<S>,
 ) -> Result<Decoded, Error> {
     let side = side(r, h)?;
     let range = if h.dynamic_range {
@@ -85,7 +86,17 @@ pub(crate) fn decode(
         }
     }
     joint(h, &side, at..at + slots, out);
-    Ok(Decoded { slots, range })
+    // Only a frame's first slots are predicted from the frame before.
+    let history = at < 4
+        && (0..h.channels).any(|ch| {
+            let predicted = side.pvq.get(ch).into_iter().flatten().take(coded(h, ch));
+            predicted.into_iter().any(Option::is_some)
+        });
+    Ok(Decoded {
+        slots,
+        range,
+        history,
+    })
 }
 
 /// Reads a subframe's side information up to the dynamic range coefficient.
@@ -99,7 +110,7 @@ fn side(r: &mut Bits<'_>, h: &Header) -> Result<Side, Error> {
         pvq: [[None; BANDS]; CHANNELS],
         abits: [[0; BANDS]; CHANNELS],
         tmode: [[0; BANDS]; CHANNELS],
-        scales: [[[0.0; 2]; BANDS]; CHANNELS],
+        scales: [[[0; 2]; BANDS]; CHANNELS],
         joint: [[0.0; BANDS]; CHANNELS],
     };
     predictors(r, h, &mut side)?;
@@ -222,7 +233,7 @@ fn scale_factors(r: &mut Bits<'_>, h: &Header, ch: usize, side: &mut Side) -> Re
     for scale in coded_bands.chain(vq_bands) {
         sum = scale_index(r, shuff, sum)?;
         let level = usize::try_from(sum).ok().and_then(|s| table.get(s));
-        *scale = *level.ok_or(r.invalid("a DTS scale factor index past its table"))? as f32;
+        *scale = *level.ok_or(r.invalid("a DTS scale factor index past its table"))?;
     }
     Ok(())
 }
@@ -263,25 +274,22 @@ fn joint_scales(r: &mut Bits<'_>, h: &Header, side: &mut Side) -> Result<(), Err
 }
 
 /// Reads a subframe's decimated LFE samples and their scale factor onto `lfe`.
-fn read_lfe(
+fn read_lfe<S: Sample>(
     r: &mut Bits<'_>,
     h: &Header,
     subsubframes: usize,
-    lfe: &mut Vec<f32>,
+    lfe: &mut Vec<S>,
 ) -> Result<(), Error> {
     let count = 2 * usize::from(h.lff) * subsubframes;
-    let start = lfe.len();
-    for _ in 0..count {
-        lfe.push(r.signed(8)? as f32);
+    let mut codes = [0i32; 2 * 2 * 4];
+    for code in codes.iter_mut().take(count) {
+        *code = r.signed(8)?;
     }
     let index = r.read(8)? as usize;
     let scale = *RMS_7
         .get(index)
-        .ok_or(r.invalid("a DTS LFE scale factor index past its table"))? as f32
-        * LFE_STEP;
-    for x in lfe.get_mut(start..).into_iter().flatten() {
-        *x *= scale;
-    }
+        .ok_or(r.invalid("a DTS LFE scale factor index past its table"))?;
+    lfe.extend(codes.iter().take(count).map(|&c| S::lfe(c, scale)));
     Ok(())
 }
 
@@ -299,14 +307,14 @@ const BLOCK_CODES: [(u32, u32); 7] = [
 /// Reads one subsubframe's eight samples of every coded subband of every channel into slot `at`
 /// on, scaled by their quantizers' steps and their scale factors (table 5-29), then undoes ADPCM
 /// where it was used, the frame's first slots predicted from `before`.
-fn audio(
+fn audio<S: Sample>(
     r: &mut Bits<'_>,
     h: &Header,
     side: &Side,
     sub: usize,
     at: usize,
-    out: &mut Subbands,
-    before: &History,
+    out: &mut Subbands<S>,
+    before: &History<S>,
 ) -> Result<(), Error> {
     for ch in 0..h.channels {
         let (Some(abits), Some(tmode), Some(scales), Some(pvq), Some(bands), Some(before)) = (
@@ -323,30 +331,21 @@ fn audio(
         for n in 0..coded(h, ch) {
             let a = abits.get(n).copied().unwrap_or(0);
             let mut q = [0i32; PER_SUBSUBFRAME];
-            let mut scale = 0.0;
+            // Subbands past the active ones are zero (5.4.3), whatever they code.
+            let mut scale = None;
             if a > 0 {
                 let adjust = samples(r, h, ch, a, &mut q)?;
                 let t = usize::from(tmode.get(n).copied().unwrap_or(0));
                 let which = usize::from(t > 0 && sub >= t);
-                let factor = scales
-                    .get(n)
-                    .and_then(|p| p.get(which))
-                    .copied()
-                    .unwrap_or(0.0);
-                let step = STEP.get(usize::from(a)).copied().unwrap_or(0) as f32 / (1 << 22) as f32;
-                // Subbands past the active ones are zero (5.4.3), whatever they code.
-                scale = if n < active {
-                    step * factor * adjust
-                } else {
-                    0.0
-                };
+                let factor = scales.get(n).and_then(|p| p.get(which)).copied();
+                scale = factor.filter(|_| n < active).map(|f| (f, adjust));
             }
             let slots = bands
                 .get_mut(at..at + PER_SUBSUBFRAME)
                 .into_iter()
                 .flatten();
             for (x, &q) in slots.filter_map(|slot| slot.get_mut(n)).zip(&q) {
-                *x = q as f32 * scale;
+                *x = scale.map_or(S::default(), |(f, adjust)| S::dequantize(q, a, f, adjust));
             }
             // Predicted even with no bits: the residual is then zero (5.6).
             if let Some(index) = pvq.get(n).copied().flatten() {
@@ -360,12 +359,12 @@ fn audio(
 
 /// Reads each channel's vector-quantized subbands' code book indexes, `HFREQ`, and fills their
 /// samples at `slots` from the vectors, scaled by their scale factors (table 5-29).
-fn vectors(
+fn vectors<S: Sample>(
     r: &mut Bits<'_>,
     h: &Header,
     side: &Side,
     slots: std::ops::Range<usize>,
-    out: &mut Subbands,
+    out: &mut Subbands<S>,
 ) -> Result<(), Error> {
     for ch in 0..h.channels {
         let (Some(scales), Some(bands)) = (side.scales.get(ch), out.get_mut(ch)) else {
@@ -375,7 +374,7 @@ fn vectors(
         for n in coded(h, ch)..active {
             let index = r.read(10)? as u16;
             let scale = scales.get(n).and_then(|p| p.first()).copied();
-            let scale = scale.unwrap_or(0.0);
+            let scale = scale.unwrap_or(0);
             prediction::vector(bands, n, slots.start, slots.len(), index, scale);
         }
     }
@@ -425,7 +424,7 @@ fn samples(r: &mut Bits<'_>, h: &Header, ch: usize, a: u8, q: &mut [i32; 8]) -> 
 }
 
 /// Fills the subbands each channel takes from its joint intensity source, slots `range`.
-fn joint(h: &Header, side: &Side, range: std::ops::Range<usize>, out: &mut Subbands) {
+fn joint<S: Sample>(h: &Header, side: &Side, range: std::ops::Range<usize>, out: &mut Subbands<S>) {
     for ch in 0..h.channels {
         let Some(source) = h.joint.get(ch).copied().flatten() else {
             continue;
@@ -446,7 +445,7 @@ fn joint(h: &Header, side: &Side, range: std::ops::Range<usize>, out: &mut Subba
             };
             let bands = slot.iter_mut().zip(input).skip(from);
             for ((x, s), scale) in bands.zip(scales) {
-                *x = s * scale;
+                *x = S::scaled(s, *scale);
             }
         }
     }

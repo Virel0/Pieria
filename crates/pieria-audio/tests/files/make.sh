@@ -104,6 +104,9 @@ for name in xll-16bit xll-core; do
       "$name.$container"
   done
 done
+# The one over the core with its second frame lost, its timestamps left as they were.
+ffmpeg $quiet -f dts -i ../../../pieria-dts/tests/files/xll-core.dtshd -c copy \
+  -bsf:a 'noise=drop=eq(n\,1)' -bitexact xll-core-lost.mka
 # Stereo after ac3.ac3's 5.1: a stream whose layout changes, put together by the tests.
 make ac3-stereo.ac3 0.5 32000 stereo "$stereo" -c:a ac3 -b:a 64k
 # Opus from libopus's encoder through ffmpeg: stereo in Ogg, Matroska and MP4, mono in WebM,

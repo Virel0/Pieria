@@ -5,7 +5,8 @@
 //! samples (fixed and adaptive prediction, pairwise decorrelation, the MSB and LSB parts), and
 //! the downmixes the encoder embedded in lower sets undone. A channel coded as the residual
 //! over the lossy core needs the core's samples as the format's fixed-point core decoder gives
-//! them, which ETSI TS 102 114 doesn't specify; without them such a frame is refused.
+//! them, which ETSI TS 102 114 doesn't specify and [`crate::FixedDecoder`] decodes as ffmpeg's
+//! decoder does; without them such a frame is refused.
 //! `docs/decisions/dts-lossless.md` says what is decoded, what is refused and why.
 
 use pieria_core::Error;
@@ -23,6 +24,10 @@ use header::{ChannelSet, Common, Context};
 const MAX_CHANNELS: usize = 32;
 /// The width of the lossy core's samples.
 const INTERNAL: u32 = 24;
+/// The core's samples scaled back up are kept to 24 bits, as ffmpeg's decoder keeps them
+/// (`docs/observations/dts-lossless.md`).
+const HIGHEST: i64 = (1 << (INTERNAL - 1)) - 1;
+const LOWEST: i64 = -(1 << (INTERNAL - 1));
 
 /// The integer samples of a lossy core, for the channels coded as the residual over it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -213,14 +218,23 @@ impl Lossless {
                         what: "DTS-HD lossless audio coded over its lossy core",
                     });
                 };
-                let place = (c.mask & (speaker - 1)).count_ones() as usize;
-                let source = (c.mask & speaker != 0 && c.len >= len)
-                    .then(|| c.samples.get(place * c.len..place * c.len + len))
-                    .flatten()
-                    .ok_or(Error::Invalid {
+                let speaker = core_speaker(c.mask, set.mask, speaker);
+                // A core at another rate, as under a 96 kHz stream, or without the channel, as
+                // a core whose extension codes it: lossless audio this decoder doesn't decode.
+                if c.mask & speaker == 0 || c.len != len {
+                    return Err(Error::Unsupported {
                         at: 0,
-                        what: "a DTS-HD lossless channel over a core channel that isn't there",
-                    })?;
+                        what: "DTS-HD lossless audio over a core channel the core decoded doesn't hold",
+                    });
+                }
+                let place = (c.mask & (speaker - 1)).count_ones() as usize;
+                let source =
+                    c.samples
+                        .get(place * len..(place + 1) * len)
+                        .ok_or(Error::Invalid {
+                            at: 0,
+                            what: "a DTS-HD lossless core with fewer samples than its channels",
+                        })?;
                 // The core's 24-bit samples, scaled back up first if need be, are rounded to
                 // the channel's width, as ffmpeg's decoder does it
                 // (`docs/observations/dts-lossless.md`).
@@ -231,7 +245,7 @@ impl Lossless {
                 if let Some(s) = self.samples.get_mut(first + ch) {
                     for (x, &c) in s.iter_mut().zip(source) {
                         let c = (i64::from(c) * scale + (1 << 15)) >> 16;
-                        let c = rounded(rounded(c, down), msb) << msb;
+                        let c = rounded(rounded(c, down), msb).clamp(LOWEST, HIGHEST) << msb;
                         *x = x.wrapping_add(c as i32);
                     }
                 }
@@ -317,6 +331,19 @@ pub struct LosslessData<'a> {
     pub one_to_one: Option<bool>,
     /// The bytes the whole DTS frame takes: the core frame, if any, and the substream.
     pub size: usize,
+}
+
+/// The core channel under lossless channel `speaker` of a set feeding `set`: the core's
+/// surround pair is under the set's side surrounds where the set has those and no surrounds, as
+/// in ffmpeg's decoder (`docs/observations/dts-fixed-core.md`).
+fn core_speaker(core: u32, set: u32, speaker: u32) -> u32 {
+    const SURROUNDS: u32 = 0x18;
+    const SIDES: u32 = 0x600;
+    if core & speaker == 0 && speaker & SIDES != 0 && set & SURROUNDS == 0 {
+        speaker >> 6
+    } else {
+        speaker
+    }
 }
 
 /// Finds the lossless data of the DTS frame `data` starts with (a core frame and an extension
