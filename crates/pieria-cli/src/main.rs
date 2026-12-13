@@ -8,7 +8,9 @@
 //! report's streams, or the first video stream. `pieria remux FILE DIR ...` copies a video and
 //! an audio stream into HLS segments in a folder (see [`remux`]), and `pieria remux FILE OUT
 //! --format mkv` chosen streams into a Matroska file (see [`remux::matroska`]). `pieria loudness [--threads N]
-//! FILE [STREAM]` measures an audio stream's loudness (see [`loudness`]). `pieria convert FILE
+//! FILE [STREAM]` measures an audio stream's loudness (see [`loudness`]), and `pieria pcm FILE
+//! --format s16le|f32le` writes an audio stream, or a window of it, as raw PCM (see [`pcm`]).
+//! `pieria convert FILE
 //! OUT --to alac` writes the first audio stream as ALAC in an M4A file (see [`convert`]), and
 //! `--to eac3` or `--to ac3` an audio stream as E-AC-3 or AC-3, raw or in MP4 (see [`encode`]),
 //! and `--to mp3` the first audio stream as an MP3 file (see [`mp3`]). `pieria gpu` describes the
@@ -60,6 +62,7 @@ mod m4a;
 mod mp3;
 mod nmr;
 mod nvenc;
+mod pcm;
 mod pictures;
 mod remux;
 mod silence;
@@ -82,6 +85,8 @@ const USAGE: &str = "usage: pieria probe FILE
        pieria fonts FILE [DIR]
        pieria loudness [--threads N] FILE [STREAM]
        pieria loudness [--threads N] --album FILE...
+       pieria pcm FILE [STREAM] --format s16le|f32le [--from SECONDS] [--duration SECONDS]
+                  [--channels 1|2] [--rate HZ] [--loudness]
        pieria silence [--threads N] [--noise LEVEL] [--duration SECONDS] FILE [STREAM]
        pieria convert [--threads N] FILE OUT --to alac [--channels 1|2|6]
                       [--levels CENTRE,SURROUND,LFE] [--compress OPTIONS] [--tag KEY=VALUE]...
@@ -164,6 +169,7 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
         [command, file, dir] if command == "fonts" => fonts::run(file, Some(dir)),
         [command, rest @ ..] if command == "loudness" => loudness::run(rest),
         [command, rest @ ..] if command == "silence" => silence::run(rest),
+        [command, rest @ ..] if command == "pcm" => pcm::run(rest),
         [command, rest @ ..] if command == "convert" && encode::wanted(rest) => encode::run(rest),
         [command, rest @ ..] if command == "convert" && mp3::wanted(rest) => mp3::run(rest),
         [command, rest @ ..] if command == "convert" && aac::wanted(rest) => aac::run(rest),

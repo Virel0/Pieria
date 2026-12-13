@@ -11,6 +11,14 @@ through os.wait4 on Darwin, through GNU time (/usr/bin/time) on Linux.
   -read_intervals. Their times add up; the larger of their peaks counts.
 - loudness: `pieria loudness FILE` against Melete's ffmpeg run for ReplayGain at import
   (src/sound/decoding.rs, loudness_of): the first audio stream through loudnorm, to nothing.
+- pcm: `pieria pcm` against Melete's ffmpeg runs for intro and credit fingerprints
+  (src/segments/mod.rs, decode and audio): the opening quarter (at most 600 s) and the last
+  quarter (at most 360 s) of the first audio stream, mono, at 8 kHz, as s16le; both runs add up.
+  The file's length comes from `pieria probe`. pcm-matched runs ffmpeg the same way with
+  `aresample`'s filter_size=128, the quality `docs/decisions/resampling.md` holds Pieria to.
+- analysis: `pieria pcm FILE --format f32le --loudness` against Melete's one ffmpeg run for
+  music analysis (src/sound/decoding.rs, decode): the first audio stream at its own layout as
+  f32le to a pipe, and through loudnorm beside it.
 
 Each command runs --runs times per file. The first run is reported apart, as the only one that
 may read from disk rather than the page cache (dropping the cache needs root); the rest give the
@@ -85,6 +93,30 @@ def keyframe_commands(ffprobe, path):
     return [first, second]
 
 
+def windows(pieria, path):
+    """Melete's intro and credit windows for the file at `path`, as (start, length) pairs."""
+    report = json.loads(subprocess.run([pieria, "probe", path], capture_output=True).stdout)
+    duration = report["duration_ns"] / 1e9
+    opening = min(duration * 0.25, 600.0)
+    end = min(duration * 0.25, 360.0)
+    credits_from = max(duration - end, opening)
+    return [(0.0, opening), (credits_from, duration - credits_from)]
+
+
+def pcm_commands(pieria, ffmpeg, path, matched):
+    """Pieria's and Melete's commands for the fingerprint windows of `path`."""
+    ours, theirs = [], []
+    for start, length in windows(pieria, path):
+        ss, t = f"{start:.3f}", f"{length:.3f}"
+        ours.append([pieria, "pcm", path, "--from", ss, "--duration", t, "--channels", "1",
+                     "--rate", "8000", "--format", "s16le"])
+        quality = ["-af", "aresample=filter_size=128"] if matched else []
+        theirs.append([ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-ss", ss,
+                       "-t", t, "-i", path, "-map", "0:a:0", "-vn", "-sn", "-dn", "-ac", "1",
+                       *quality, "-ar", "8000", "-f", "s16le", "pipe:1"])
+    return ours, theirs
+
+
 def measure(commands, runs):
     """Runs a job (one or more commands one after another) `runs` times."""
     results = []
@@ -111,9 +143,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--pieria", required=True)
     parser.add_argument("--ffprobe", help="for the probe and keyframes jobs")
-    parser.add_argument("--ffmpeg", help="for the loudness job")
+    parser.add_argument("--ffmpeg", help="for the loudness, pcm and analysis jobs")
     parser.add_argument("--jobs", default="probe,keyframes",
-                        help="comma-separated: probe, keyframes, loudness")
+                        help="comma-separated: probe, keyframes, loudness, pcm, pcm-matched, "
+                             "analysis")
     parser.add_argument("--runs", type=int, default=7)
     parser.add_argument("files", nargs="+")
     args = parser.parse_args()
@@ -140,6 +173,18 @@ def main():
                 [[args.ffmpeg, "-hide_banner", "-nostats", "-v", "info", "-nostdin", "-i",
                   "file:" + path, "-vn", "-map", "0:a:0", "-af", "loudnorm=print_format=json",
                   "-f", "null", "-"]],
+            )
+        for job in ("pcm", "pcm-matched"):
+            if job in wanted:
+                jobs[job] = pcm_commands(args.pieria, args.ffmpeg, path, job == "pcm-matched")
+        if "analysis" in wanted:
+            jobs["analysis"] = (
+                [[args.pieria, "pcm", path, "--format", "f32le", "--loudness"]],
+                [[args.ffmpeg, "-hide_banner", "-nostats", "-v", "info", "-nostdin", "-i",
+                  "file:" + path, "-vn", "-filter_complex",
+                  "[0:a:0]asplit=2[raw][loud];[loud]loudnorm=print_format=json[measured]",
+                  "-map", "[raw]", "-f", "f32le", "pipe:1", "-map", "[measured]", "-f", "null",
+                  "-"]],
             )
         for job, (pieria, melete) in jobs.items():
             ours = measure(pieria, args.runs)

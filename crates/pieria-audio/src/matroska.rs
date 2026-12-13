@@ -12,17 +12,20 @@ use pieria_mkv::Track;
 use pieria_probe::Codec;
 
 use crate::frames::{Frames, Tally};
-use crate::sink::{Each, Sink, Trim};
+use crate::sink::{Each, Placed, Sink, Trim};
+use crate::window::Seek;
 use crate::{speakers, unsupported};
 
 /// Decodes track `number` of the Matroska file in `source`, whose codec is `codec`, and says
-/// how many samples per channel it handed out. ALAC decodes on `threads` threads.
+/// how many samples per channel it handed out. ALAC decodes on `threads` threads. Where `seek`
+/// gives a time and the file has cues, reading starts at the last cluster a cue puts before it.
 pub(crate) fn decode<S: Source + Sync + ?Sized>(
     source: &S,
     number: u64,
     codec: &Codec,
     limits: &Limits,
     threads: Threads,
+    seek: &Seek<'_>,
     each: &mut Each<'_>,
 ) -> Result<u64, Error> {
     let mkv = pieria_mkv::read(source, limits)?;
@@ -39,14 +42,29 @@ pub(crate) fn decode<S: Source + Sync + ?Sized>(
     if skip == 0 && *codec == Codec::Opus {
         skip = u64::from(parse_opus_head(&track.codec_private)?.pre_skip);
     }
-    let trim = Trim { skip, keep: None };
+    let scale = mkv.info.timestamp_scale;
+    let from = match seek.read_from_ns() {
+        Some(ns) => cluster_before(source, &mkv, ns / scale.max(1), limits)?,
+        None => None,
+    };
+    // Read from a cluster midway, the codec's delay is behind: the blocks' times place them.
+    let trim = Trim {
+        skip: if from.is_some() { 0 } else { skip },
+        keep: None,
+    };
     // Even where HE-AAC decodes at twice the rate the track gives, ffmpeg drops the codec delay
     // as samples at the track's rate (`docs/observations/m4a-gapless.md`).
     let mut sink = Sink::new(each, trim);
+    seek.tell(&mut sink);
+    let (skip, rate_f) = (skip as f64, f64::from(rate));
+    let placed = |timestamp: i64| Placed {
+        at: timestamp as f64 * scale as f64 * rate_f / 1e9 - skip,
+        within: scale as f64 * rate_f / 2e9,
+    };
     let mut tally = Tally::default();
     if let Some(config) = frames.alac_config().filter(|_| threads.get() > 1) {
         let read = |feed: &mut crate::alac::Read<'_>| {
-            pieria_mkv::each_frame(source, &mkv, &[number], None, limits, |frame| {
+            pieria_mkv::each_frame(source, &mkv, &[number], from, limits, |frame| {
                 let padding = frame.discard_padding.and_then(|ns| u64::try_from(ns).ok());
                 let cut = padding.map_or(0, |ns| samples_in(ns, rate));
                 Ok(if feed(frame.data, cut) {
@@ -60,7 +78,14 @@ pub(crate) fn decode<S: Source + Sync + ?Sized>(
         tally.verdict()?;
         return Ok(sink.samples);
     }
-    pieria_mkv::each_frame(source, &mkv, &[number], None, limits, |frame| {
+    let mut first = true;
+    pieria_mkv::each_frame(source, &mkv, &[number], from, limits, |frame| {
+        // From the start, counting is exact and the first block's time says where the stream
+        // starts; after a seek, every block's time narrows down where they sit.
+        if frame.lace.index == 0 && (from.is_some() || first) {
+            sink.place(placed(frame.timestamp));
+            first = false;
+        }
         // Padding at a block's start (a negative value) wasn't seen from any writer: only the
         // end's is dropped.
         let padding = frame.discard_padding.and_then(|ns| u64::try_from(ns).ok());
@@ -129,6 +154,22 @@ fn frames(track: &Track, codec: &Codec, limits: &Limits) -> Result<(Frames, u32)
         _ => return Err(unsupported("a codec Pieria doesn't decode")),
     };
     Ok((frames, rate))
+}
+
+/// Where the last cluster that a cue puts at or before `ticks` starts in the file; `None`
+/// where no cue does, or the file has none.
+fn cluster_before<S: Source + ?Sized>(
+    source: &S,
+    mkv: &pieria_mkv::Matroska,
+    ticks: u64,
+    limits: &Limits,
+) -> Result<Option<u64>, Error> {
+    let cues = pieria_mkv::read_cues(source, mkv, limits)?;
+    Ok(cues
+        .iter()
+        .filter(|c| c.time <= ticks)
+        .max_by_key(|c| (c.time, c.cluster_at))
+        .map(|c| c.cluster_at))
 }
 
 /// The whole samples at `rate` nearest to `ns` nanoseconds.
