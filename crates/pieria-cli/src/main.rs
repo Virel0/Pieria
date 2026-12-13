@@ -15,8 +15,8 @@
 //! machine's GPUs and their video codec operations (see [`gpu`]), with exit statuses of its own,
 //! and `pieria gpu-encode` encodes raw pictures to H.264 or H.265 on a GPU (see [`gpu_encode`]);
 //! `pieria gpu-decode` decodes H.264, H.265 or AV1 to raw pictures on one, through Vulkan Video,
-//! VA-API or NVDEC (see [`gpu_decode`]), and `pieria decode` MPEG-2 video on the processor (see
-//! [`decode`]).
+//! VA-API or NVDEC (see [`gpu_decode`]), and `pieria decode` MPEG-2 or H.264 video on the
+//! processor (see [`decode`]).
 //! `pieria nvenc-encode` encodes raw pictures to H.264, H.265 or AV1 with NVIDIA's NVENC, for
 //! measuring (see [`nvenc`]). `pieria ssim REFERENCE COPY --width W --height H --format FORMAT`
 //! scores raw frames against their source with SSIM (see [`ssim`]), and `pieria nmr REFERENCE

@@ -1,0 +1,135 @@
+//! `pieria decode` on H.264: an Annex B byte stream decoded on the processor by `pieria-h264`,
+//! each frame's displayed part written as raw planes, Y, Cb then Cr, 8 bits a sample, 4:2:0.
+//! Exit status 4 means the stream needs what the decoder doesn't do (`pieria_h264::Decoder`
+//! names what it refuses).
+
+use std::ffi::{OsStr, OsString};
+use std::fs::File;
+use std::io::{BufWriter, Read, Write};
+use std::path::Path;
+use std::time::Instant;
+
+use pieria_core::Limits;
+use pieria_h264::{DecodeError, Decoder, Frame};
+use serde::Serialize;
+
+use super::write_failed;
+use crate::gpu_decode::Units;
+use crate::{Failure, failure, open};
+
+/// The summary printed when the decode is done.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct Summary {
+    pub(crate) codec: &'static str,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) chroma: &'static str,
+    pub(crate) frames: u64,
+    pub(crate) pictures: u64,
+    pub(crate) skipped_slices: u64,
+    pub(crate) damaged_slices: u64,
+    pub(crate) concealed_macroblocks: u64,
+    pub(crate) dropped_pictures: u64,
+    pub(crate) missing_references: u64,
+    pub(crate) redundant_slices: u64,
+    pub(crate) threads: usize,
+    pub(crate) wall_seconds: f64,
+}
+
+/// Whether the input named `name` is H.264: by its extension, else by its first start code
+/// leading to an H.264 NAL unit header rather than an MPEG-2 start code (0xB3, 0xB5, 0xB8, 0x00).
+pub(crate) fn is_h264(name: &OsString) -> bool {
+    let extension = Path::new(name)
+        .extension()
+        .and_then(OsStr::to_str)
+        .map(str::to_ascii_lowercase);
+    if matches!(extension.as_deref(), Some("h264" | "264" | "avc" | "jsv")) {
+        return true;
+    }
+    let mut head = Vec::new();
+    let read = File::open(name).and_then(|f| f.take(64).read_to_end(&mut head));
+    if read.is_err() {
+        return false;
+    }
+    let after = head
+        .windows(3)
+        .position(|w| w == [0, 0, 1])
+        .map(|at| at + 3);
+    // An access unit delimiter, a parameter set, an SEI message or a slice, forbidden bit clear.
+    after
+        .and_then(|at| head.get(at))
+        .is_some_and(|&h| h & 0x80 == 0 && matches!(h & 0x1F, 1 | 5..=9))
+}
+
+/// The exit status and message for a decoding error.
+fn decode_failure(e: DecodeError) -> Failure {
+    match e {
+        DecodeError::Stream(e) => failure(e),
+        DecodeError::Write(kind) => Failure::new(1, format!("can't write the output: {kind}")),
+    }
+}
+
+/// Writes a frame's planes: the NV12 frame's luma, then its interleaved chroma split in two.
+fn write_frame(out: &mut impl Write, f: &Frame<'_>, planar: &mut Vec<u8>) -> std::io::Result<()> {
+    let (w, h) = (f.size[0] as usize, f.size[1] as usize);
+    let (luma, chroma) = f.data.split_at(w * h);
+    out.write_all(luma)?;
+    planar.clear();
+    planar.extend(chroma.iter().step_by(2));
+    planar.extend(chroma.iter().skip(1).step_by(2));
+    out.write_all(planar)
+}
+
+/// Decodes the H.264 stream `input` into `output`.
+pub(crate) fn decode(input: &OsString, output: &OsString) -> Result<Summary, Failure> {
+    let started = Instant::now();
+    if Path::new(output)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("y4m"))
+    {
+        return Err(Failure::new(
+            2,
+            "YUV4MPEG2 output is MPEG-2 only: H.264 is written as raw planes",
+        ));
+    }
+    let limits = Limits::default();
+    let file = open(input)?;
+    let out = File::create(output)
+        .map_err(|e| Failure::new(1, format!("can't create the output: {}", e.kind())))?;
+    let mut out = BufWriter::with_capacity(1 << 20, out);
+    let mut units = Units::new(file, &limits);
+    let mut d = Decoder::new(&limits);
+    let (mut size, mut planar) = ([0u32; 2], Vec::new());
+    let mut sink = |f: &Frame<'_>| {
+        size = f.size;
+        write_frame(&mut out, f, &mut planar)
+    };
+    while let Some(nal) = units
+        .next_unit()
+        .map_err(|e| Failure::new(3, format!("can't read the file: {}", e.kind())))?
+    {
+        d.push(&nal, &mut sink).map_err(decode_failure)?;
+    }
+    d.finish(&mut sink).map_err(decode_failure)?;
+    out.flush().map_err(|e| write_failed(&e))?;
+    let stats = d.stats();
+    if stats.frames == 0 {
+        return Err(Failure::new(5, "no H.264 picture in the input"));
+    }
+    Ok(Summary {
+        codec: "h264",
+        width: size[0],
+        height: size[1],
+        chroma: "4:2:0",
+        frames: stats.frames,
+        pictures: stats.pictures,
+        skipped_slices: stats.skipped_slices,
+        damaged_slices: stats.damaged_slices,
+        concealed_macroblocks: stats.concealed_macroblocks,
+        dropped_pictures: stats.dropped_pictures,
+        missing_references: stats.missing_references,
+        redundant_slices: stats.redundant_slices,
+        threads: 1,
+        wall_seconds: started.elapsed().as_secs_f64(),
+    })
+}

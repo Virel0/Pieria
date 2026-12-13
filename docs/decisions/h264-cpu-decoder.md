@@ -64,11 +64,13 @@ for bit. Not exercised by any stream at hand: explicit weights in B slices
 H.264.1's conformance bitstreams would cover them, but their download carries no licence for use
 in tests, so they are neither committed nor fetched.
 
-Speed (one thread, measured in `docs/benchmarks/2026-12-13-h264-cpu-decode.md`): about five
-times ffmpeg's single-threaded decode. The plan, in later parts: decode each picture's
-macroblock rows in a wavefront and independent pictures in parallel on `std::thread`
-(`threads.md`); then vector code with safe twins (`simd.md`) for the 6-tap interpolation, the
-inverse transforms and the deblocking filter, which take most of the time; and in safe code,
-interpolation by rows rather than per sample, and fewer bounds checks in the hot loops.
+Speed, on one thread (`docs/benchmarks/2026-12-13-h264-cpu-decode.md`): 3.0 times ffmpeg's
+single-threaded decode on 1080p High and 4.8 times on 720p Main CAVLC, with about 60 % of its
+peak memory; a sample spends about a quarter of the time each in the deblocking filter, in CABAC
+and in interpolation. The plan, in later parts: decode each picture's macroblock rows in a
+wavefront and independent pictures in parallel on `std::thread` (`threads.md`); vector code with
+safe twins (`simd.md`) for the 6-tap interpolation, the inverse transforms and the deblocking
+filter; and in safe code, interpolation by rows rather than per sample, CABAC's residual
+decoding with fewer calls, and fewer bounds checks in the hot loops.
 
 Date: 2026-12-13
