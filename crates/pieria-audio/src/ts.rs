@@ -16,14 +16,18 @@ use pieria_ts::TransportStream;
 use crate::frames::{ByteStream, Frames, Tally};
 use crate::sink::{Each, Sink, Trim};
 use crate::unsupported;
+use crate::window::Seek;
 
 /// Decodes the stream with packet ID `pid` of the transport stream in `source`, whose codec is
-/// `codec`, and says how many samples per channel it handed out.
+/// `codec`, and says how many samples per channel it handed out. Where `seek` asks, the first
+/// block is placed by the presentation time of the first packet with one, and later ones by
+/// counting.
 pub(crate) fn decode<S: Source + ?Sized>(
     source: &S,
     pid: u64,
     codec: &Codec,
     limits: &Limits,
+    seek: &Seek<'_>,
     each: &mut Each<'_>,
 ) -> Result<u64, Error> {
     let ts = pieria_ts::read(source, limits)?;
@@ -32,6 +36,10 @@ pub(crate) fn decode<S: Source + ?Sized>(
         what: "a packet ID out of range",
     })?;
     let mut sink = Sink::new(each, Trim::default());
+    seek.tell(&mut sink);
+    if seek.from_ns.is_some() {
+        place_first(source, &ts, pid, limits, &mut sink)?;
+    }
     let mut tally = Tally::default();
     if *codec == Codec::Opus {
         opus(source, &ts, pid, limits, &mut sink, &mut tally)?;
@@ -78,6 +86,33 @@ pub(crate) fn decode<S: Source + ?Sized>(
     tally.verdict()?;
     Ok(sink.samples)
 }
+
+/// Places the stream's first block at the presentation time of its first packet that gives
+/// one, as the nearest sample at the rate its first block decodes at.
+fn place_first<S: Source + ?Sized>(
+    source: &S,
+    ts: &TransportStream,
+    pid: u16,
+    limits: &Limits,
+    sink: &mut Sink<'_, '_>,
+) -> Result<(), Error> {
+    let mut first = None;
+    pieria_ts::each_payload(source, ts, pid, limits, |p| {
+        first = p.pts;
+        Ok(if first.is_some() {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        })
+    })?;
+    if let Some(pts) = first {
+        sink.place_at_time(pts, CLOCK);
+    }
+    Ok(())
+}
+
+/// A transport stream's clock, in ticks a second.
+const CLOCK: u64 = 90_000;
 
 /// A Blu-ray TrueHD stream's PES payload without the AC-3 or E-AC-3 frames its packets also
 /// carry: those at its start, and those between whole TrueHD access units after them. A unit

@@ -413,3 +413,29 @@ PY
 
 # The same at 96 kHz, 11,851 samples: the description says 48,000.
 make aac-96000.m4a 0.12345 96000 mono "$(tone 440 0.5)" -c:a aac -b:a 64k
+
+# Windows (`each_block_from`, `pieria pcm`): a ramp at 4,410 Hz whose every sample is its place
+# in the stream (from -15000, rising by one, back to -15000 after 30000), in FLAC frames of 512
+# samples, in Matroska with a cluster and cue every second and in MP4, so a block's first sample
+# says where it sits. The MP4 file is encoded again rather than copied, as a copy would take
+# Matroska's times in milliseconds for its own.
+ramp='aevalsrc=exprs=(mod(n\,30000)-15000)/32768:s=4410:d=5'
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$ramp" -c:a flac -sample_fmt s16 -compression_level 12 \
+  -frame_size 512 -cluster_time_limit 1000 pcm-ramp.mka
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$ramp" -c:a flac -sample_fmt s16 -compression_level 12 \
+  -frame_size 512 pcm-ramp.mp4
+# What ffmpeg writes for Melete's windows of the MP4 file (-ss FROM -t LENGTH before -i): each
+# line the window, the samples at 4,410 Hz and the first, and the samples resampled to 3 kHz.
+for window in 0:1 1.25:2.5 2.345:1.234 4.5:5; do
+  from=${window%:*} length=${window#*:}
+  window() {
+    ffmpeg -nostdin -loglevel error -ss "$from" -t "$length" -i pcm-ramp.mp4 -map 0:a:0 "$@" \
+      -f s16le -
+  }
+  samples=$(($(window | wc -c) / 2))
+  first=$(window | od -An -td2 -N2 | tr -d ' ')
+  resampled=$(($(window -ar 3000 | wc -c) / 2))
+  echo "$from $length $samples $first $resampled"
+done > pcm-windows.txt

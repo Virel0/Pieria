@@ -10,20 +10,24 @@ use pieria_mp4::{EntryKind, Gapless, Movie, Track};
 use pieria_probe::Codec;
 
 use crate::frames::{Frames, Tally};
-use crate::sink::{Each, Sink, Trim};
+use crate::sink::{Each, Placed, Sink, Trim};
+use crate::window::Seek;
 use crate::{speakers, unsupported};
 
 /// How many bytes of PCM samples to read at once.
 const PCM_READ: usize = 128 * 1024;
 
 /// Decodes track `id` of the MP4 or QuickTime file in `source`, whose codec is `codec`, and
-/// says how many samples per channel it handed out. ALAC decodes on `threads` threads.
+/// says how many samples per channel it handed out. ALAC decodes on `threads` threads. Where
+/// `seek` gives a time, a track whose sample tables hold its samples is read from the last
+/// sample decoded at or before it.
 pub(crate) fn decode<S: Source + Sync + ?Sized>(
     file: &S,
     id: u64,
     codec: &Codec,
     limits: &Limits,
     threads: Threads,
+    seek: &Seek<'_>,
     each: &mut Each<'_>,
 ) -> Result<u64, Error> {
     let source = file;
@@ -57,6 +61,7 @@ pub(crate) fn decode<S: Source + Sync + ?Sized>(
             // PCM's samples are its frames: what the edit keeps is exact.
             let keep = edit.end.map(|end| samples(end.saturating_sub(edit.start)));
             let mut sink = Sink::new(each, Trim { skip, keep });
+            seek.tell(&mut sink);
             pcm(
                 &source,
                 track,
@@ -69,7 +74,18 @@ pub(crate) fn decode<S: Source + Sync + ?Sized>(
             sink.samples
         }
         None => {
+            let start = match seek.read_from_ns() {
+                Some(ns) if !movie.fragmented => sample_before(track, ns, edit.start)?,
+                _ => None,
+            };
+            let skip = if start.is_some() { 0 } else { skip };
             let mut sink = Sink::new(each, Trim { skip, keep: None });
+            seek.tell(&mut sink);
+            let per_tick = f64::from(rate) / f64::from(track.timescale.max(1));
+            let placed = |decode_time: u64| Placed {
+                at: (decode_time as f64 - edit.start as f64) * per_tick,
+                within: 0.0,
+            };
             // HE-AAC decodes at twice the rate the sample entry gives in Apple's files.
             if *codec == Codec::Aac {
                 sink.counted_at(rate);
@@ -97,10 +113,13 @@ pub(crate) fn decode<S: Source + Sync + ?Sized>(
                 crate::alac::decode(config, limits, threads, &mut sink, &mut tally, read)?;
                 return finish(sink.samples, tally, gapless, track, movie.fragmented);
             }
-            pieria_mp4::each_sample(&source, &movie, &[track.id], None, limits, |s| {
+            pieria_mp4::each_sample(&source, &movie, &[track.id], start, limits, |s| {
                 let from = s.sample.decode_time;
                 if edit.end.is_some_and(|end| from >= end) {
                     return Ok(ControlFlow::Break(()));
+                }
+                if seek.from_ns.is_some() {
+                    sink.place(placed(from));
                 }
                 // The part of the sample past the edit's end, by the tables' times, is dropped
                 // from what it decodes to. AC-3's frames last 1,536 samples and AAC's 1,024, which
@@ -231,6 +250,26 @@ fn frames(
         _ => return Err(unsupported("a codec Pieria doesn't decode")),
     };
     Ok((frames, rate, None))
+}
+
+/// Where the last sample of `track` decoded at or before `ns` nanoseconds of its media after
+/// `edit_start` (in its ticks) starts in the file; `None` where that is its first.
+fn sample_before(track: &Track, ns: u64, edit_start: u64) -> Result<Option<u64>, Error> {
+    let ticks = u128::from(ns) * u128::from(track.timescale) / 1_000_000_000;
+    let ticks = u64::try_from(ticks)
+        .unwrap_or(u64::MAX)
+        .saturating_add(edit_start);
+    let mut found = None;
+    for sample in pieria_mp4::samples(&track.sample_tables)? {
+        let sample = sample?;
+        if sample.decode_time > ticks {
+            break;
+        }
+        if sample.number > 1 {
+            found = Some(sample.offset);
+        }
+    }
+    Ok(found)
 }
 
 /// The pre-skip of an Opus track's `dOps` atom; `None` for other codecs.

@@ -6,17 +6,20 @@ use pieria_pcm::Audio;
 use pieria_probe::{Codec, Report};
 
 use crate::sink::{Each, Sink, Trim};
+use crate::window::Seek;
 use crate::{speakers, unsupported};
 
 /// Decodes stream `index` of `report`, an Ogg file's, on `threads` threads, and says how many
 /// samples per channel it handed out. Only the first stream of its codec is decoded, as the
-/// decoders' readers take the first; a second beside it is refused.
+/// decoders' readers take the first; a second beside it is refused. Blocks are placed by
+/// counting from the stream's start, whatever `seek` asks.
 pub(crate) fn decode<S: Source + Sync + ?Sized>(
     source: &S,
     report: &Report,
     index: usize,
     limits: &Limits,
     threads: Threads,
+    seek: &Seek<'_>,
     each: &mut Each<'_>,
 ) -> Result<u64, Error> {
     let codec = report
@@ -28,6 +31,7 @@ pub(crate) fn decode<S: Source + Sync + ?Sized>(
         return Err(unsupported("an Ogg stream after another of its codec"));
     }
     let mut sink = Sink::new(each, Trim::default());
+    seek.tell(&mut sink);
     match codec {
         Codec::Vorbis => {
             let mut order = Vec::new();

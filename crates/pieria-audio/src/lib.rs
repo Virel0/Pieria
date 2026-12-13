@@ -51,6 +51,7 @@ mod sink;
 mod speakers;
 mod stream;
 mod ts;
+mod window;
 
 use std::ops::ControlFlow;
 
@@ -59,6 +60,8 @@ use pieria_core::{Error, Limits, Source, Threads};
 pub use pieria_pcm::Audio;
 use pieria_probe::{AudioProfile, Codec, Container, Details, Report};
 pub use speakers::alac_order;
+use window::Seek;
+pub use window::each_block_from;
 
 use crate::native::Native;
 use crate::sink::Sink;
@@ -84,7 +87,16 @@ pub fn each_block<S: Source + Sync + ?Sized>(
     limits: &Limits,
     mut each: impl FnMut(&Audio<'_>, &[u32]) -> Result<ControlFlow<()>, Error>,
 ) -> Result<Decoded, Error> {
-    decode(source, stream, limits, Threads::ONE, &mut |_| {}, &mut each)
+    let seek = Seek::default();
+    decode(
+        source,
+        stream,
+        limits,
+        Threads::ONE,
+        &seek,
+        &mut |_| {},
+        &mut each,
+    )
 }
 
 /// [`each_block`], calling `found` with the stream's codec once it is known, before the first
@@ -95,12 +107,13 @@ fn decode<S: Source + Sync + ?Sized>(
     stream: Option<usize>,
     limits: &Limits,
     threads: Threads,
+    seek: &Seek<'_>,
     found: &mut dyn FnMut(&Codec),
     each: &mut sink::Each<'_>,
 ) -> Result<Decoded, Error> {
     let (chosen, codec) = choose(source, stream, limits)?;
     found(&codec);
-    let samples = chosen.decode(source, &codec, limits, threads, each)?;
+    let samples = chosen.decode(source, &codec, limits, threads, seek, each)?;
     Ok(Decoded { codec, samples })
 }
 
@@ -203,19 +216,22 @@ impl Chosen {
     }
 
     /// Decodes the stream, whose codec is `codec`, calling `each` with every block, and says
-    /// how many samples per channel it handed out.
+    /// how many samples per channel it handed out. Where `seek` says, from near a time, telling
+    /// where blocks sit.
     fn decode<S: Source + Sync + ?Sized>(
         &self,
         source: &S,
         codec: &Codec,
         limits: &Limits,
         threads: Threads,
+        seek: &Seek<'_>,
         mut each: &mut sink::Each<'_>,
     ) -> Result<u64, Error> {
         let (report, place) = match self {
             Self::Native(native) => {
                 let (start, trim) = native.start(source)?;
                 let mut sink = Sink::new(&mut each, trim);
+                seek.tell(&mut sink);
                 native.decode(source, start, limits, threads, &mut sink)?;
                 return Ok(sink.samples);
             }
@@ -228,13 +244,15 @@ impl Chosen {
         let id = stream.id;
         match report.container {
             Container::Matroska | Container::WebM => {
-                matroska::decode(source, id, codec, limits, threads, each)
+                matroska::decode(source, id, codec, limits, threads, seek, each)
             }
             Container::Mp4 | Container::QuickTime => {
-                mp4::decode(source, id, codec, limits, threads, each)
+                mp4::decode(source, id, codec, limits, threads, seek, each)
             }
-            Container::MpegTs => ts::decode(source, id, codec, limits, each),
-            Container::Ogg => ogg::decode(source, report, stream.index, limits, threads, each),
+            Container::MpegTs => ts::decode(source, id, codec, limits, seek, each),
+            Container::Ogg => {
+                ogg::decode(source, report, stream.index, limits, threads, seek, each)
+            }
             Container::Avi => Err(unsupported("decoding audio from an AVI file")),
         }
     }
