@@ -110,22 +110,41 @@ fn sizes_an_id3v2_tag() {
     assert_eq!(id3::tag_size(b"ID3\x05\x00\x00\x00\x00\x00\x00"), None);
 }
 
-#[test]
-fn many_comments_take_time_in_proportion() {
-    // 100,000 fields of 50,000 names: each name once, its two values joined, quickly (merging
-    // by searching the list took 25 s for as many).
+/// The shortest of three runs of `f`.
+fn shortest(mut f: impl FnMut()) -> std::time::Duration {
+    (0..3)
+        .map(|_| {
+            let started = std::time::Instant::now();
+            f();
+            started.elapsed()
+        })
+        .min()
+        .unwrap_or_default()
+}
+
+/// Vorbis comments of `n` fields of `n / 2` names.
+fn comments_of(n: usize) -> Vec<u8> {
     let mut data = vec![0, 0, 0, 0];
-    data.extend(100_000u32.to_le_bytes());
-    for i in 0..100_000 {
-        let field = format!("N{}={i}", i % 50_000);
+    data.extend((n as u32).to_le_bytes());
+    for i in 0..n {
+        let field = format!("N{}={i}", i % (n / 2));
         data.extend((field.len() as u32).to_le_bytes());
         data.extend(field.as_bytes());
     }
-    let started = std::time::Instant::now();
-    let tags = vorbis::comments(&data);
-    assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+    data
+}
+
+#[test]
+fn many_comments_take_time_in_proportion() {
+    // Each name once, its two values joined; four times the fields take about four times as
+    // long (merging by searching the list, 16 times; it took 25 s for 100,000 fields).
+    let tags = vorbis::comments(&comments_of(100_000));
     assert_eq!(tags.len(), 50_000);
     assert_eq!(tags[7].1, "7;50007");
+    let (small, large) = (comments_of(20_000), comments_of(80_000));
+    let ratio = shortest(|| drop(vorbis::comments(&large))).as_secs_f64()
+        / shortest(|| drop(vorbis::comments(&small))).as_secs_f64();
+    assert!(ratio < 8.0, "{ratio}");
 }
 
 #[test]
