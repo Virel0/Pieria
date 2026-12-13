@@ -41,10 +41,21 @@ pub fn measure_file_threaded<S: Source + Sync + ?Sized>(
 }
 
 /// The function a decode calls with the stream's codec, before the first block.
-type Found<'a> = dyn FnMut(&Codec) + 'a;
+pub type Found<'a> = dyn FnMut(&Codec) + 'a;
 
-/// The function a decode calls with each block.
-type Each<'a> = dyn FnMut(&Audio<'_>, &[u32]) -> Result<ControlFlow<()>, Error> + 'a;
+/// The function a decode calls with each block and the speakers its channels feed.
+pub type Each<'a> = dyn FnMut(&Audio<'_>, &[u32]) -> Result<ControlFlow<()>, Error> + 'a;
+
+/// Measures what `decode` hands the functions it is given, within `limits`, as
+/// [`measure_file`] measures a stream: for a job that decodes for itself, such as one that
+/// writes the audio out as it measures it, and hands the meter the part it measures. `None`
+/// where nothing was handed.
+pub fn measure_with(
+    limits: &Limits,
+    decode: impl FnOnce(&mut Found<'_>, &mut Each<'_>) -> Result<(), Error>,
+) -> Result<Option<Meter>, Error> {
+    measure(limits, decode)
+}
 
 /// Measures what `decode` hands its function, within `limits`.
 fn measure(

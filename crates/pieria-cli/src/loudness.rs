@@ -53,7 +53,7 @@ pub(crate) struct Album {
 }
 
 /// What nothing measured gives: a stream without audio.
-const NOTHING: Loudness = Loudness {
+pub(crate) const NOTHING: Loudness = Loudness {
     integrated: None,
     range: None,
     true_peak: None,

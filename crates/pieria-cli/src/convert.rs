@@ -18,6 +18,7 @@ use crate::m4a::M4a;
 use crate::{Failure, USAGE, failure, open};
 
 pub(crate) mod compressing;
+pub(crate) mod flac;
 pub(crate) mod mixing;
 mod samples;
 pub(crate) mod tags;
@@ -32,14 +33,19 @@ struct Options {
     output: OsString,
     threads: Threads,
     tags: Vec<Tag>,
+    /// The tags given, and whether to copy the source's first.
+    given: tags::Given,
     mixing: Option<Mixing>,
     compressing: Option<Compressing>,
 }
 
 /// Runs the command on its arguments (those after `convert`).
 pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
-    let options = parse(args)?;
+    let mut options = parse(args)?;
     let source = open(&options.input)?;
+    if options.given.copy {
+        options.tags = tags::tags(&options.given.with_source(&source, &Limits::default())?);
+    }
     // Read too, as the frames move up once the movie box is known.
     let out = File::options()
         .read(true)
@@ -103,7 +109,14 @@ fn parse(args: &[OsString]) -> Result<Options, Failure> {
     }
     let mut given = Vec::new();
     let (mut to, mut levels, mut compressing) = (None, None, None);
-    let mut more = more;
+    // `--copy-tags` alone takes no value.
+    let copy_tags = more.iter().any(|a| a == "--copy-tags");
+    let rest: Vec<OsString> = more
+        .iter()
+        .filter(|a| *a != "--copy-tags")
+        .cloned()
+        .collect();
+    let mut more = rest.as_slice();
     while let [flag, value, after @ ..] = more {
         let value = value.to_str().ok_or_else(usage)?;
         if flag == "--tag" {
@@ -135,6 +148,10 @@ fn parse(args: &[OsString]) -> Result<Options, Failure> {
         output: output.clone(),
         threads: threads.unwrap_or_else(Threads::free),
         tags: tags::tags(&given),
+        given: tags::Given {
+            copy: copy_tags,
+            tags: given,
+        },
         mixing,
         compressing,
     })

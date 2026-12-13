@@ -1,3 +1,5 @@
+use std::cell::Cell;
+
 use super::*;
 
 /// Sends blocks of `lens` samples through a sink with `trim`, cutting the block at `cut` (its
@@ -108,4 +110,59 @@ fn counts_at_a_container_rate_follow_the_decoded_one() {
     // 6 skipped and 2 kept; then the cut drops 2 from the end and keeps at most 6.
     assert_eq!(out, [2, 6]);
     assert_eq!(handed_out, 8);
+}
+
+/// Sends blocks of `len` samples whose containers place them at `times` (in milliseconds, at
+/// 44.1 kHz), and gives where the sink tells each sits.
+fn told(times: &[i64], len: usize) -> Vec<i64> {
+    let cell = Cell::new(0);
+    let mut at = Vec::new();
+    let mut each = |_: &Audio<'_>, _: &[u32]| {
+        at.push(cell.get());
+        Ok(ControlFlow::Continue(()))
+    };
+    let mut sink = Sink::new(&mut each, Trim::default());
+    sink.tell(&cell);
+    let samples = vec![0i32; len];
+    for &ms in times {
+        sink.place(Placed {
+            at: ms as f64 * 44.1,
+            within: 22.05,
+            frames_from: None,
+        });
+        let block = Block {
+            sample_rate: 44_100,
+            bits_per_sample: 16,
+            channels: 1,
+            len,
+            samples: &samples,
+        };
+        assert!(sink.send(&Audio::Int(block), &[0]).unwrap().is_continue());
+    }
+    at
+}
+
+#[test]
+fn block_times_narrow_down_where_blocks_sit() {
+    // Blocks of 1,024 samples from sample 5 × 1,024, their times in whole milliseconds as a
+    // muxer rounds them: the first is placed within half a millisecond, later ones exactly.
+    let times: Vec<i64> = (5..40)
+        .map(|k| (k as f64 * 1024.0 / 44.1).round() as i64)
+        .collect();
+    let at = told(&times, 1024);
+    assert!((at[0] - 5 * 1024).abs() <= 22);
+    for (k, &a) in at.iter().enumerate().skip(20) {
+        assert_eq!(a, (k as i64 + 5) * 1024);
+    }
+}
+
+#[test]
+fn a_block_that_cant_follow_on_starts_again() {
+    // A gap of a second after the tenth block: the eleventh is placed by its own time.
+    let mut times: Vec<i64> = (0..10)
+        .map(|k| (k as f64 * 1024.0 / 44.1).round() as i64)
+        .collect();
+    times.push(times[9] + 1_000);
+    let at = told(&times, 1024);
+    assert!((at[10] - (at[9] + 1024 + 44_100 - 1024)).abs() <= 44);
 }

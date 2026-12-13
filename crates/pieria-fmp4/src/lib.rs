@@ -19,6 +19,9 @@
 //! fragmented, as ffmpeg's `ipod` muxer writes music: its sample tables find every frame in one
 //! media data box, and its tags follow (`docs/observations/m4a-writing.md`).
 //!
+//! [`file_type`] and [`whole_movie`] write a whole file of several tracks, video among them, as
+//! ffmpeg's `mp4` muxer writes one with `+faststart`, the samples in chunks the caller lays out.
+//!
 //! [`setup`] builds the configuration boxes the sample descriptions take from what Matroska
 //! and AC-3 frames carry instead.
 //!
@@ -33,11 +36,13 @@ mod fragment;
 mod init;
 mod movie;
 pub mod setup;
+mod whole;
 
 pub use entry::{AudioCodec, DolbyVision, ExtraBox, SampleEntry, VideoCodec};
 pub use fragment::{Sample, TrackRun, fragment, fragment_into};
 pub use init::{TrackSetup, init_segment};
 pub use movie::{Samples, Tag, audio_file_type, audio_movie};
+pub use whole::{MOVIE_TIMESCALE, WholeTrack, file_type, whole_movie};
 
 #[cfg(test)]
 mod testing;

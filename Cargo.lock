@@ -325,6 +325,7 @@ dependencies = [
  "pieria-core",
  "pieria-dolby-vision",
  "pieria-downmix",
+ "pieria-flac",
  "pieria-fmp4",
  "pieria-gpu",
  "pieria-h264",
@@ -354,6 +355,7 @@ name = "pieria-compress"
 version = "0.0.0"
 dependencies = [
  "pieria-core",
+ "pieria-loudness",
 ]
 
 [[package]]

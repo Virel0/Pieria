@@ -39,6 +39,8 @@ pub(crate) struct Options {
     pub(crate) channels: Option<u8>,
     pub(crate) adts: bool,
     pub(crate) tags: Vec<Tag>,
+    /// The tags given with `--tag`, and whether to copy the source's first (`--copy-tags`).
+    pub(crate) given: crate::convert::tags::Given,
     pub(crate) threads: Threads,
 }
 
@@ -59,6 +61,7 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
         channels: None,
         adts: false,
         tags: Vec::new(),
+        given: crate::convert::tags::Given::default(),
         // Measured once the arguments are known to be good: `Threads::free` takes 50 ms.
         threads: Threads::ONE,
     };
@@ -84,6 +87,7 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
                 let (key, value) = value()?.split_once('=')?;
                 tags.push((key.to_owned(), value.to_owned()));
             }
+            Some("--copy-tags") => o.given.copy = true,
             Some("--threads") => {
                 given = Some(Threads::new(
                     value()?.parse().ok().filter(|&n: &usize| n > 0)?,
@@ -101,14 +105,19 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
     }
     (o.input, o.output) = (input.clone(), output.clone());
     o.tags = crate::convert::tags::tags(&tags);
+    o.given.tags = tags;
     o.threads = given.unwrap_or_else(Threads::free);
     Some(o)
 }
 
 /// Runs the command on its arguments.
 pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
-    let o = options(args).ok_or(Failure::new(2, USAGE.trim_end()))?;
+    let mut o = options(args).ok_or(Failure::new(2, USAGE.trim_end()))?;
     let source = open(&o.input)?;
+    if o.given.copy {
+        let all = o.given.with_source(&source, &Limits::default())?;
+        o.tags = crate::convert::tags::tags(&all);
+    }
     // Read too, as an M4A file's frames move up once its movie box is known.
     let created = File::options()
         .read(true)
@@ -318,7 +327,7 @@ impl Job {
 /// is one AAC's configurations have here, and otherwise folded into 5.1 with the side pair (or
 /// 5.0 without a low-frequency channel), as the E-AC-3 conversion folds such sources. Layouts
 /// of fewer channels than that, as quad and 2.1, are refused.
-fn fold_and_order(
+pub(crate) fn fold_and_order(
     channels: Option<u8>,
     speakers: &[u32],
 ) -> Result<(Option<Downmix>, Vec<usize>), Failure> {

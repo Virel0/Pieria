@@ -12,17 +12,20 @@ use pieria_mkv::Track;
 use pieria_probe::Codec;
 
 use crate::frames::{Frames, Place, Tally};
-use crate::sink::{Each, Sink, Trim};
+use crate::sink::{Each, Placed, Sink, Trim};
+use crate::window::Seek;
 use crate::{speakers, unsupported};
 
 /// Decodes track `number` of the Matroska file in `source`, whose codec is `codec`, and says
-/// how many samples per channel it handed out. ALAC decodes on `threads` threads.
+/// how many samples per channel it handed out. ALAC decodes on `threads` threads. Where `seek`
+/// gives a time and the file has cues, reading starts at the last cluster a cue puts before it.
 pub(crate) fn decode<S: Source + Sync + ?Sized>(
     source: &S,
     number: u64,
     codec: &Codec,
     limits: &Limits,
     threads: Threads,
+    seek: &Seek<'_>,
     each: &mut Each<'_>,
 ) -> Result<u64, Error> {
     let mkv = pieria_mkv::read(source, limits)?;
@@ -39,14 +42,50 @@ pub(crate) fn decode<S: Source + Sync + ?Sized>(
     if skip == 0 && *codec == Codec::Opus {
         skip = u64::from(parse_opus_head(&track.codec_private)?.pre_skip);
     }
-    let trim = Trim { skip, keep: None };
+    let scale = mkv.info.timestamp_scale;
+    let from = match seek.read_from_ns() {
+        Some(ns) => cluster_before(source, &mkv, number, ns / scale.max(1), limits)?,
+        None => None,
+    };
+    // Read from a cluster midway, the codec's delay is behind: the blocks' times place them.
+    let trim = Trim {
+        skip: if from.is_some() { 0 } else { skip },
+        keep: None,
+    };
     // Even where HE-AAC decodes at twice the rate the track gives, ffmpeg drops the codec delay
     // as samples at the track's rate (`docs/observations/m4a-gapless.md`).
     let mut sink = Sink::new(each, trim);
+    seek.tell(&mut sink);
+    let (skip, rate_f) = (skip as f64, f64::from(rate));
+    let fixed = matches!(
+        codec,
+        Codec::Aac
+            | Codec::Ac3
+            | Codec::Eac3
+            | Codec::Dts
+            | Codec::Mp3
+            | Codec::Mp2
+            | Codec::Mp1
+            | Codec::Opus
+    );
+    let at_time = |timestamp: i64| timestamp as f64 * scale as f64 * rate_f / 1e9 - skip;
+    // Frames start every frame's length from the track's first block, which needn't be the
+    // timeline's 0 (sound that starts after the picture): the grid is anchored there, at the
+    // nearest sample to its time, where decoding from the start puts it.
+    let grid = if fixed {
+        first_block(source, &mkv, number, limits)?.map(|t| at_time(t).round())
+    } else {
+        None
+    };
+    let placed = |timestamp: i64| Placed {
+        at: at_time(timestamp),
+        within: scale as f64 * rate_f / 1e9,
+        frames_from: grid,
+    };
     let mut tally = Tally::default();
     if let Some(config) = frames.alac_config().filter(|_| threads.get() > 1) {
         let read = |feed: &mut crate::alac::Read<'_>| {
-            pieria_mkv::each_frame(source, &mkv, &[number], None, limits, |frame| {
+            pieria_mkv::each_frame(source, &mkv, &[number], from, limits, |frame| {
                 let padding = frame.discard_padding.and_then(|ns| u64::try_from(ns).ok());
                 let cut = padding.map_or(0, |ns| samples_in(ns, rate));
                 Ok(if feed(frame.data, cut) {
@@ -60,7 +99,14 @@ pub(crate) fn decode<S: Source + Sync + ?Sized>(
         tally.verdict()?;
         return Ok(sink.samples);
     }
-    pieria_mkv::each_frame(source, &mkv, &[number], None, limits, |frame| {
+    let mut first = true;
+    pieria_mkv::each_frame(source, &mkv, &[number], from, limits, |frame| {
+        // From the start, counting is exact and the first block's time says where the stream
+        // starts; after a seek, every block's time narrows down where they sit.
+        if frame.lace.index == 0 && (from.is_some() || first) {
+            sink.place(placed(frame.timestamp));
+            first = false;
+        }
         // Padding at a block's start (a negative value) wasn't seen from any writer: only the
         // end's is dropped.
         let padding = frame.discard_padding.and_then(|ns| u64::try_from(ns).ok());
@@ -137,6 +183,60 @@ fn frames(track: &Track, codec: &Codec, limits: &Limits) -> Result<(Frames, u32)
     };
     Ok((frames, rate))
 }
+
+/// Where the last cluster that a cue puts at or before `ticks` starts in the file, if the cue
+/// holds: it names a cluster (its ID there, from the first cluster on, before the file's end)
+/// whose first block of track `number` comes no later than `ticks`. `None` where no cue does, the
+/// file has none, or the cue doesn't hold, so the stream is decoded from its start.
+fn cluster_before<S: Source + ?Sized>(
+    source: &S,
+    mkv: &pieria_mkv::Matroska,
+    number: u64,
+    ticks: u64,
+    limits: &Limits,
+) -> Result<Option<u64>, Error> {
+    let cues = pieria_mkv::read_cues(source, mkv, limits)?;
+    let Some(at) = cues
+        .iter()
+        .filter(|c| c.time <= ticks)
+        .max_by_key(|c| (c.time, c.cluster_at))
+        .map(|c| c.cluster_at)
+    else {
+        return Ok(None);
+    };
+    let mut id = [0u8; 4];
+    if pieria_core::read_exact_at(source, at, &mut id).is_err() || id != CLUSTER_ID {
+        return Ok(None);
+    }
+    let mut first = None;
+    let walked = pieria_mkv::each_frame(source, mkv, &[number], Some(at), limits, |frame| {
+        first = Some(frame.timestamp);
+        Ok(ControlFlow::Break(()))
+    });
+    Ok(match (walked, first) {
+        (Ok(()), Some(t)) if u64::try_from(t).is_ok_and(|t| t <= ticks) => Some(at),
+        _ => None,
+    })
+}
+
+/// The time of track `number`'s first block, in the segment's ticks; `None` for a track
+/// without any.
+fn first_block<S: Source + ?Sized>(
+    source: &S,
+    mkv: &pieria_mkv::Matroska,
+    number: u64,
+    limits: &Limits,
+) -> Result<Option<i64>, Error> {
+    let mut first = None;
+    pieria_mkv::each_frame(source, mkv, &[number], None, limits, |frame| {
+        first = Some(frame.timestamp);
+        Ok(ControlFlow::Break(()))
+    })?;
+    Ok(first)
+}
+
+/// A Cluster element's ID (Matroska, RFC 9559).
+const CLUSTER_ID: [u8; 4] = [0x1F, 0x43, 0xB6, 0x75];
 
 /// The whole samples at `rate` nearest to `ns` nanoseconds.
 pub(crate) fn samples_in(ns: u64, rate: u32) -> u64 {
