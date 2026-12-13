@@ -163,6 +163,13 @@ impl Presented {
         self.current
     }
 
+    /// The presentation time, in the file's ticks, of the frame numbered `tag`, if it's among
+    /// those still held; unlike [`Presented::of`], it notes nothing.
+    pub(crate) fn pts(&self, tag: u64) -> Option<i64> {
+        let at = usize::try_from(tag.checked_sub(self.base)?).ok()?;
+        self.frames.get(at).map(|&(pts, _)| pts)
+    }
+
     /// The time, in nanoseconds from the first picture's, of a picture of the frame numbered
     /// `tag`: its presentation time. A picture of no frame read (a frame a decoder inferred)
     /// is held at the last picture's time, and one shown before the first at 0. Refused: a

@@ -1,0 +1,64 @@
+Decision: `pieria transcode FILE DIR` is Melete's HLS transcode job as one command: a Matroska or
+MP4 file's video decoded on the GPU, its pictures processed there (scaling, tone mapping, burned-in
+subtitles) and encoded on the GPU again, an audio stream converted to AAC LC, written as HLS
+segments that start where the host's `--starts` say. It joins pieces Pieria already has, with no
+codec of its own:
+
+- **Decoding** as `pieria gpu-decode` chooses: through Vulkan Video wherever pictures are
+  processed, as only its decoders process them; otherwise through VA-API where no Vulkan device
+  decodes an H.264 or H.265 stream and a VA-API driver does. NVDEC isn't used. Each picture's
+  time is its frame's presentation time in the file: the decoders tag the units of each frame
+  read, and every picture put out carries its frame's tag (`Frame::tag`), through Vulkan Video's
+  and VA-API's decoders alike.
+- **Segments**: segment n holds the pictures shown from its start to the next segment's; its first
+  picture, the first shown at or after its start, is encoded as an IDR picture, so every segment
+  decodes on its own and a run from a later segment makes the same segments. That run reads from
+  the last keyframe shown at or before its start and leaves the pictures before the start out.
+  The segments are MPEG-TS or fMP4 by `--format` (MPEG-TS for H.264 and fMP4 for H.265 unless it
+  says), written by `pieria-ts` and `pieria-fmp4` as `pieria remux` writes its segments: under a
+  temporary name renamed once whole, and listed in `segments.m3u8`, each as long as its pictures.
+  Times stay on the file's timeline, moved on by `--offset-ms` (and 1.4 s more in MPEG-TS, as
+  ffmpeg's muxer adds). A segment no picture falls in fails the run (status 5), as `remux` fails
+  one, since the host waits for every segment its starts name.
+- **Encoding** a segment at a time behind one interface (`transcode/encoders.rs`): Vulkan Video's
+  H.264 encoder, VA-API's H.264 and H.265, and NVENC's H.264. With `--encoder auto`, Vulkan Video,
+  then VA-API where Vulkan Video can't take the settings (a constant-QP-only driver, a level too
+  low); NVENC only when asked, as stored copies use it and live segments Vulkan Video
+  (`docs/decisions/nvenc.md`). NVENC starts a segment where the caller says (`push_idr`) and hands
+  over every picture at a segment's end (`flush`), which it can only without lookahead. Another
+  encoder joins by implementing the interface; the command and its outputs don't change. A
+  segment longer than one call takes (32,768 pictures) gets another IDR picture part way.
+- **Containers**: each segment's pictures become samples of 4-byte-length NAL units with the
+  parameter sets taken out into the stream's record (`avcC`, `hvcC`), which must stay the same
+  for every segment. fMP4 counts video in 90 kHz ticks, each picture lasting until the next, and
+  its sample description gets a `colr` (`nclx`) box: BT.709 for tone-mapped pictures, otherwise
+  the source's description with any `--matrix` change.
+- **Audio**: decoded with `pieria-audio` from the stream's start on a thread of its own, the
+  samples before the first segment's start dropped, folded down and compressed as `pieria
+  convert` does (`--levels`, `--compress`), resampled where the rate isn't one of AAC's, and
+  encoded to AAC LC at `--audio-bitrate` (192 kbit/s up to two channels and 384 above, Melete's
+  defaults). The stream's first sample is shown at its first Matroska block's time, or at an MP4
+  file's start; each AAC frame 1,024 samples before the audio it carries, as ffmpeg's encoder
+  times them. A segment holds the frames shown before the next segment's first picture.
+- **Threads**: the calling thread reads (with a reading thread of its own) and decodes, a second
+  thread encodes and writes, a third converts the audio. Pictures cross as host memory, up to
+  four ahead of the encoder. The decoder's device is destroyed only after the encoding thread
+  has ended.
+
+Refused with status 4, so the host falls back to ffmpeg: files other than Matroska and MP4,
+video other than H.264, H.265 and AV1, processing where no Vulkan device decodes the stream,
+encoder settings no encoder here takes, and audio AAC can't carry. Not done yet: whole-file MP4
+and Matroska outputs (offline copies, compressing), Melete's levelled audio mode (one-pass
+loudness), seeking within the audio (a run from a later segment decodes its audio from the
+stream's start), the HDR mastering display and light level in the outputs, and AV1 encoding.
+
+Why: Melete's transcode is the largest ffmpeg job left, and every part of it already exists in
+Pieria, checked on its own against ffmpeg; joining them gives the job without new codec code.
+Segments made a closed group of pictures at a time match how Pieria's encoders already work
+(`docs/decisions/gpu-encode-segments.md`) and let a run start at any segment with the same output.
+Keeping the encoder behind one interface lets NVIDIA's HEVC and AV1 encoders, being built
+separately, plug in without touching the command. Pictures cross through host memory because
+the decoders and encoders each own their device and memory today; handing GPU memory across
+would be a change to each of them.
+
+Date: 2026-12-12
