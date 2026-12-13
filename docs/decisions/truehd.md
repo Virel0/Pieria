@@ -44,6 +44,17 @@ decode is stepped over whole, in a raw file or transport stream as in a Matroska
 sample of several units, so that only that unit is lost. The `truehd` crate
 isn't used.
 
+Since 2026-12-13 the decoder is arranged for speed, giving the same samples and the same errors
+at the same places as before: matrices applied a matrix at a time over a block, skipping zero
+coefficients; a bit reader that holds its next bits in a word; filters set up once a block; the
+segment CRC eight bytes at a time; and no allocation per access unit. It uses no vector
+instructions by hand and no threads: an access unit is a few microseconds of work, and a
+channel's prediction waits on its previous sample. It decodes the Dolby streams in 0.84 to 0.94
+times ffmpeg's wall time on low-power x86-64 (four of the six timed there), where main took up to
+1.11 times, and in 0.18 to 0.30 times on desktop-class aarch64, with far less memory on both
+(`docs/benchmarks/2026-12-13-truehd-speed.md`), so it meets the speed rule
+(`speed-and-memory.md`).
+
 The sources, and what each gave:
 
 - **Dolby, "Dolby TrueHD (MLP) high-level bitstream description" (7 February 2018)**, read from

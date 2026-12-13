@@ -17,7 +17,7 @@ pub(crate) const SYNC_NOISE: u16 = 0x31EB;
 pub(crate) const MAX_CHANNELS: usize = 16;
 
 /// What a restart header says.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Restart {
     /// Whether the substream's matrices take two dither channels (sync word 0x31EA) or a noise
     /// shift (0x31EB).

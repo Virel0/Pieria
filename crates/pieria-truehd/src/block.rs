@@ -74,7 +74,7 @@ pub(crate) fn read_header(
 }
 
 /// How one channel's samples are coded in a block.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 struct Coding {
     /// The Huffman codebook, or 0.
     book: u8,
@@ -137,6 +137,34 @@ pub(crate) struct Data<'a> {
     pub(crate) history: &'a mut [History; MAX_CHANNELS],
 }
 
+/// A channel's filters, ready for [`predict`].
+#[derive(Debug, Clone, Copy, Default)]
+struct Filters {
+    /// The FIR filter's coefficients, for the most recent past sample first.
+    fir: [i32; MAX_TAPS],
+    /// The IIR filter's coefficients, for the most recent past input first.
+    iir: [i32; MAX_TAPS],
+    /// How many coefficients the FIR filter has.
+    fir_order: usize,
+    /// How many coefficients the IIR filter has.
+    iir_order: usize,
+    /// How far the prediction is shifted down.
+    shift: u32,
+}
+
+impl Filters {
+    fn new(channel: &Channel) -> Self {
+        let (fir, iir) = (&channel.fir, &channel.iir);
+        Self {
+            fir: fir.coefs,
+            iir: iir.coefs,
+            fir_order: fir.order,
+            iir_order: iir.order,
+            shift: if fir.order > 0 { fir.shift } else { iir.shift },
+        }
+    }
+}
+
 /// Reads a block's coded samples from bit `pos` of `segment`, for samples `from` on of the
 /// access unit, and says where they end.
 pub(crate) fn read_data(
@@ -148,38 +176,38 @@ pub(crate) fn read_data(
     data: &mut Data<'_>,
 ) -> Result<u64, Error> {
     let mut bits = Bits::new(segment, pos);
-    let coded = restart.min_channel..=restart.max_channel;
-    let mut coding = [None; MAX_CHANNELS];
-    for ch in coded.clone() {
-        if let (Some(c), Some(channel), Some(&q)) = (
-            coding.get_mut(ch),
-            params.channels.get(ch),
-            params.quant.get(ch),
-        ) {
-            *c = Some(Coding::new(channel, q));
-        }
+    let (first, last) = (restart.min_channel, restart.max_channel);
+    let count = (last + 1).saturating_sub(first);
+    let mut coding = [(Coding::default(), Filters::default()); MAX_CHANNELS];
+    let channels = params.channels.iter().zip(&params.quant).skip(first);
+    for (c, (channel, &q)) in coding.iter_mut().zip(channels).take(count) {
+        *c = (Coding::new(channel, q), Filters::new(channel));
     }
-    for i in from..from + params.block_size {
-        let mut mask = 0u16;
-        for (k, m) in params.matrices.used().iter().enumerate() {
-            if m.bypass {
-                mask |= (bits.bit()? as u16) << k;
+    let coding = coding.get(..count).unwrap_or_default();
+    let history = data.history.get_mut(first..).unwrap_or_default();
+    let size = params.block_size;
+    let bypassed = params.matrices.used().iter().any(|m| m.bypass);
+    if !bypassed {
+        let block = data.bypass.get_mut(from..from + size).unwrap_or_default();
+        block.fill(0);
+    }
+    for i in from..from + size {
+        if bypassed {
+            let mut mask = 0u16;
+            for (k, m) in params.matrices.used().iter().enumerate() {
+                if m.bypass {
+                    mask |= (bits.bit()? as u16) << k;
+                }
+            }
+            if let Some(b) = data.bypass.get_mut(i) {
+                *b = mask;
             }
         }
-        if let Some(b) = data.bypass.get_mut(i) {
-            *b = mask;
-        }
-        for ch in coded.clone() {
-            let (Some(Some(coding)), Some(channel), Some(history)) = (
-                coding.get(ch),
-                params.channels.get(ch),
-                data.history.get_mut(ch),
-            ) else {
-                continue;
-            };
+        let rows = data.samples.iter_mut().skip(first);
+        for (((coding, filters), history), row) in coding.iter().zip(history.iter_mut()).zip(rows) {
             let residual = coding.residual(&mut bits)?;
-            let sample = predict(channel, coding.quant, residual, history)?;
-            if let Some(s) = data.samples.get_mut(ch).and_then(|c| c.get_mut(i)) {
+            let sample = predict(filters, coding.quant, residual, history)?;
+            if let Some(s) = row.get_mut(i) {
                 *s = sample;
             }
         }
@@ -194,21 +222,21 @@ pub(crate) fn read_data(
 /// bits is refused: ffmpeg keeps its low 24 bits, which no stream was seen to need.
 #[inline(always)]
 fn predict(
-    channel: &Channel,
+    filters: &Filters,
     quant: u32,
     residual: i64,
     history: &mut History,
 ) -> Result<i32, Error> {
-    let (fir, iir) = (&channel.fir, &channel.iir);
+    let fir = filters.fir.iter().zip(&history.samples);
+    let iir = filters.iir.iter().zip(&history.inputs);
     let mut sum = 0i64;
-    for (c, s) in fir.coefs.iter().zip(&history.samples).take(fir.order) {
+    for (c, s) in fir.take(filters.fir_order) {
         sum += i64::from(*c) * i64::from(*s);
     }
-    for (c, s) in iir.coefs.iter().zip(&history.inputs).take(iir.order) {
+    for (c, s) in iir.take(filters.iir_order) {
         sum += i64::from(*c) * i64::from(*s);
     }
-    let shift = if fir.order > 0 { fir.shift } else { iir.shift };
-    let prediction = sum >> shift;
+    let prediction = sum >> filters.shift;
     let sample = residual + (prediction >> quant << quant);
     let input = i32::try_from(sample - prediction);
     let sample = i32::try_from(sample)
@@ -217,12 +245,12 @@ fn predict(
     let (Some(sample), Ok(input)) = (sample, input) else {
         return Err(invalid("a TrueHD sample outside 24 bits"));
     };
-    history.samples.copy_within(..MAX_TAPS - 1, 1);
-    history.inputs.copy_within(..MAX_TAPS - 1, 1);
-    if let (Some(s), Some(x)) = (history.samples.first_mut(), history.inputs.first_mut()) {
-        *s = sample;
-        *x = input;
-    }
+    // Whole arrays are written, so the next sample's loads of them come straight from these
+    // stores.
+    let [a, b, c, d, e, f, g, _] = history.samples;
+    history.samples = [sample, a, b, c, d, e, f, g];
+    let [a, b, c, d, e, f, g, _] = history.inputs;
+    history.inputs = [input, a, b, c, d, e, f, g];
     Ok(sample)
 }
 

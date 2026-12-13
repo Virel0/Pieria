@@ -100,7 +100,9 @@ pub(crate) struct Inputs<'a> {
 }
 
 /// Applies `matrices` to samples `from..to` of the access unit in `channels`, moving the dither
-/// register `seed` on by one step a sample in substreams with dither.
+/// register `seed` on by one step a sample in substreams with dither. A matrix's samples
+/// depend on each other's channels only at the same sample, so each matrix is applied to the
+/// whole block before the next, a channel at a time, skipping the coefficients that are zero.
 pub(crate) fn apply(
     matrices: &Matrices,
     channels: &mut [[i32; MAX_FRAME]; MAX_CHANNELS],
@@ -111,36 +113,52 @@ pub(crate) fn apply(
     let restart = inputs.restart;
     let width = restart.max_matrix_channel + 1;
     let count = matrices.count;
-    for i in from..to {
-        let dither = if restart.dither {
-            let (a, b) = noise::dither(seed);
-            [a << restart.dither_shift, b << restart.dither_shift]
-        } else {
-            [0, 0]
-        };
-        let bypass = inputs.bypass.get(i).copied().unwrap_or(0);
-        for (k, m) in matrices.used().iter().enumerate() {
-            let mut sum = 0i64;
-            for (coef, channel) in m.coefs.iter().zip(channels.iter()).take(width) {
-                let sample = channel.get(i).copied().unwrap_or(0);
-                sum += i64::from(*coef) * i64::from(sample);
+    let n = to.saturating_sub(from);
+    let mut dither = [[0i32; MAX_FRAME]; 2];
+    if restart.dither {
+        let [a, b] = &mut dither;
+        for (a, b) in a.iter_mut().zip(b.iter_mut()).take(n) {
+            let (x, y) = noise::dither(seed);
+            (*a, *b) = (x << restart.dither_shift, y << restart.dither_shift);
+        }
+    }
+    let bypass = inputs.bypass.get(from..to).unwrap_or_default();
+    let mut sums = [0i64; MAX_FRAME];
+    for (k, m) in matrices.used().iter().enumerate() {
+        let sums = sums.get_mut(..n).unwrap_or_default();
+        sums.fill(0);
+        let block = channels.iter().map(|c| c.get(from..to).unwrap_or_default());
+        let dithers = dither.iter().map(|d| d.get(..n).unwrap_or_default());
+        let rows = block.take(width).chain(dithers);
+        let extra = m.coefs.get(width..width + 2).unwrap_or_default();
+        for (&coef, row) in m.coefs.iter().take(width).chain(extra).zip(rows) {
+            if coef == 0 {
+                continue;
             }
-            let extra = m.coefs.get(width..width + 2).unwrap_or_default();
-            for (coef, d) in extra.iter().zip(dither) {
-                sum += i64::from(*coef) * i64::from(d);
+            for (sum, &sample) in sums.iter_mut().zip(row) {
+                *sum += i64::from(coef) * i64::from(sample);
             }
-            if m.noise_shift > 0 {
+        }
+        if m.noise_shift > 0 {
+            for (i, sum) in (from..to).zip(sums.iter_mut()) {
                 let at = noise::index(k, count, i, inputs.noise_len);
                 let t = inputs.noise.get(at).copied().unwrap_or(0);
-                sum += i64::from(t) << (m.noise_shift + 7);
+                *sum += i64::from(t) << (m.noise_shift + 7);
             }
-            let q = inputs.quant.get(m.channel).copied().unwrap_or(0);
-            let value = ((sum >> FRACTION) >> q << q) + i64::from((bypass >> k) & 1);
-            let value = i32::try_from(value)
-                .map_err(|_| invalid("a TrueHD matrix whose sum runs past 32 bits"))?;
-            if let Some(sample) = channels.get_mut(m.channel).and_then(|c| c.get_mut(i)) {
-                *sample = value;
-            }
+        }
+        let q = inputs.quant.get(m.channel).copied().unwrap_or(0);
+        let out = channels
+            .get_mut(m.channel)
+            .and_then(|c| c.get_mut(from..to))
+            .unwrap_or_default();
+        let mut fits = true;
+        for ((sample, &sum), &bits) in out.iter_mut().zip(sums.iter()).zip(bypass) {
+            let value = ((sum >> FRACTION) >> q << q) + i64::from((bits >> k) & 1);
+            fits &= i32::try_from(value).is_ok();
+            *sample = value as i32;
+        }
+        if !fits {
+            return Err(invalid("a TrueHD matrix whose sum runs past 32 bits"));
         }
     }
     Ok(())

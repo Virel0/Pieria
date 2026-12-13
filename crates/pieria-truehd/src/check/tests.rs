@@ -75,3 +75,15 @@ fn lossless_check_rotates_each_channel_by_its_number() {
     // 0xFF ^ 0xFF ^ 0xFB.
     assert_eq!(check.value(), 0xFB);
 }
+
+#[test]
+fn segment_checks_take_eight_bytes_at_a_time_as_one() {
+    // Every length from none to five words and a few bytes, so that each count of bytes left
+    // after the words is met.
+    for n in 0..=44 {
+        let data = bytes(n);
+        let (crc, parity) = segment_checks(&data);
+        assert_eq!(u32::from(crc), by_bits(&data, 0x163, 8, 0xA2), "{n}");
+        assert_eq!(parity, data.iter().fold(0xA9, |p, b| p ^ b), "{n}");
+    }
+}
