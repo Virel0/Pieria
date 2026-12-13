@@ -29,7 +29,11 @@ Frames are read 16 ahead of the decoder, so that the times of those after a fram
 when it's fed and when its picture comes out. A frame no other is decoded from (H.264's with
 `nal_ref_idc` 0, H.265's sub-layer non-reference pictures of the highest sub-layer where a
 Matroska or MP4 configuration names it, MPEG-2's B-pictures) that can't be a second's last isn't
-decoded at all, and VA-API's decoders (`set_wanted`) read out only the pictures that may be a
+decoded at all. The highest H.265 sub-layer is the most any sequence parameter set of the
+configuration allows; from the first frame that shows more (an in-band sequence parameter set
+allowing more, or one that doesn't read, or a picture above it), as a later coded video sequence
+can, nothing more is left out, since a picture of the old highest sub-layer may then be referred
+to from above. VA-API's decoders (`set_wanted`) read out only the pictures that may be a
 second's last. A picture they don't read is waited for only before its surface is decoded into
 again: waiting for none of them made a VA-API driver fail later waits. A leading picture of an
 open GOP left out before decoding takes a time from before the first keyframe fed, the earliest,
@@ -41,7 +45,8 @@ H.265's frames were all decoded at first.
 The frames chosen are measured on a thread of their own while the next are decoded, at most two
 waiting, and only their luma is copied where their grey needs no more. A tagged frame's R'G'B'
 grey is worked out a row at a time, from tables of each level's share made with the same sums,
-and resized across on up to `--threads` threads; every value is the same, bit for bit, as
+and resized across on up to `--threads` threads (one for MPEG-2, whose decoding threads keep the
+processors busy); every value is the same, bit for bit, as
 working out the whole picture first gave.
 
 Why: Melete looks for credits on black at the end of every episode and film, and the seconds it

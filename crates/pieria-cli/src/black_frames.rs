@@ -28,7 +28,7 @@ use crate::gpu_decode::{Api, seconds_ns};
 use crate::stills::decoding::{Plan, Shown, Want, decode};
 use crate::stills::grey::{grey, needs_chroma};
 use crate::stills::picture::Planes;
-use crate::stills::reading::{Opened, open_video};
+use crate::stills::reading::{Codec, Opened, open_video};
 use crate::{Failure, USAGE, print_json};
 
 const SECOND: i64 = 1_000_000_000;
@@ -161,7 +161,11 @@ fn measure(o: &Options) -> Result<Report, Failure> {
         to: (o.width, height),
         threshold: o.threshold,
         full_range: opened.full_range,
-        threads: threads.get(),
+        // MPEG-2's decoding threads already keep the processors busy.
+        threads: match opened.codec {
+            Codec::Mpeg2 => 1,
+            _ => threads.get(),
+        },
     };
     let (send, chosen) = mpsc::sync_channel::<(Chosen, i64)>(QUEUED);
     let (frames, decoder) = std::thread::scope(|scope| {

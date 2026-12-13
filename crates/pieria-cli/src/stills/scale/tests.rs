@@ -84,7 +84,7 @@ fn a_flat_plane_stays_flat_and_widens_as_ffmpeg_does() {
 
 /// `values` resized in floating point as first written: across, then down, each output value
 /// summed over its taps in order.
-fn values_resized_as_first_written(
+pub(crate) fn values_resized_as_first_written(
     values: &[f64],
     (width, height): (usize, usize),
     (to_width, to_height): (usize, usize),

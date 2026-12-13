@@ -139,13 +139,7 @@ fn tagged_as_first_written(p: &Planes, to: (usize, usize), (kr, kb): (f64, f64))
             );
         }
     }
-    // The resize as first written, which `scale`'s tests hold `resize_rows` to.
-    let row = |r: usize, out: &mut Vec<f64>| {
-        if let Some(line) = full.chunks(w.max(1)).nth(r) {
-            out.extend_from_slice(line);
-        }
-    };
-    resize_rows(p.size, to, 1, &row)
+    crate::stills::scale::tests::values_resized_as_first_written(&full, p.size, to)
 }
 
 /// Whether two lists of values are the same, bit for bit.

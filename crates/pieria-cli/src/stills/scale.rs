@@ -229,4 +229,4 @@ fn mapped(sum: i64, range: Range) -> u8 {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -1,5 +1,6 @@
 use super::engines::annex_b;
 use super::*;
+use crate::stills::reading::most_sub_layers;
 
 fn frame(pts: i64, keyframe: bool) -> Coded {
     Coded {
@@ -216,4 +217,74 @@ fn a_leading_picture_left_out_takes_one_leading_time() {
     dropped(&mut w, Some(12), 14);
     assert_eq!(w.earliest(), Some(13));
     assert_eq!(w.earliest(), None);
+}
+
+/// The fixture's frames in decoding order, its two coded video sequences: the first with one
+/// temporal sub-layer, which the Matroska configuration names, the second with two, its
+/// sequence parameter set sent in band.
+fn layered_frames() -> (Opened, Vec<Coded>) {
+    use crate::stills::reading::open_video;
+    use crate::stills::reading::tests::file;
+    let limits = Limits::default();
+    let opened = open_video(&file("hevc-layers-96x64.mkv"), None, &limits).unwrap();
+    let mut frames = Vec::new();
+    opened
+        .each_frame(None, &limits, &mut |f| {
+            frames.push(f);
+            Ok(std::ops::ControlFlow::Continue(()))
+        })
+        .unwrap();
+    (opened, frames)
+}
+
+#[test]
+fn the_highest_sub_layer_is_the_most_any_sequence_parameter_set_allows() {
+    let (opened, frames) = layered_frames();
+    let limits = Limits::default();
+    assert_eq!(opened.hevc_top_layer, Some(0));
+    let e = opened.elementary.as_ref().unwrap();
+    let in_band: Vec<Vec<u8>> = frames
+        .iter()
+        .flat_map(|f| e.units(&f.data).unwrap())
+        .filter(|u| hevc_type(u) == Some(HEVC_SPS))
+        .map(<[u8]>::to_vec)
+        .collect();
+    let configured = e.config().iter().map(Vec::as_slice);
+    assert_eq!(most_sub_layers(configured.clone(), &limits), Some(0));
+    // With the second sequence's beside the first's, the most is two sub-layers.
+    let both = configured.chain(in_band.iter().map(Vec::as_slice));
+    assert_eq!(most_sub_layers(both, &limits), Some(1));
+    // A set that doesn't read leaves the highest unknown; no set, too.
+    let broken: [&[u8]; 2] = [&[HEVC_SPS << 1, 1, 0xFF], &in_band[0]];
+    assert_eq!(most_sub_layers(broken.into_iter(), &limits), None);
+    assert_eq!(most_sub_layers(std::iter::empty(), &limits), None);
+}
+
+/// Once the stream shows a second sub-layer, a picture of the first may be referred to from
+/// above it, so nothing more is left out: a `TRAIL_N` of sub-layer 0 after the second
+/// sequence's start is kept, though it was left out before.
+#[test]
+fn stops_leaving_out_once_a_sequence_allows_more_sub_layers() {
+    let (opened, frames) = layered_frames();
+    let skipping = Skipping::new(&Limits::default());
+    // Matroska's units, each after a 4-byte length: a TRAIL_N of sub-layer 0.
+    let trail_n = [0, 0, 0, 3, 0, 1, 0x80];
+    assert!(skipping.may_leave_out(&opened, &trail_n));
+    let keys: Vec<usize> = (0..frames.len()).filter(|&k| frames[k].keyframe).collect();
+    let second = keys[keys.len() / 2];
+    let mut left_out = Vec::new();
+    for (k, f) in frames.iter().enumerate() {
+        if skipping.may_leave_out(&opened, &f.data) {
+            left_out.push(k);
+        }
+    }
+    assert!(
+        !left_out.is_empty() && left_out.iter().all(|&k| k < second),
+        "{left_out:?}"
+    );
+    assert!(!skipping.may_leave_out(&opened, &trail_n));
+    // A picture above the configuration's highest sub-layer stops it too.
+    let skipping = Skipping::new(&Limits::default());
+    assert!(!skipping.may_leave_out(&opened, &[0, 0, 0, 3, 2 << 1, 2, 0x80]));
+    assert!(!skipping.may_leave_out(&opened, &trail_n));
 }

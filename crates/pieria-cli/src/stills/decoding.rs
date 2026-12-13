@@ -7,7 +7,7 @@
 //! decoding starts, AV1's frames before a key frame, pictures dropped as unreadable) takes its
 //! time out with it: one shown before the first keyframe fed, as those are, or else its own.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::io;
 use std::rc::Rc;
@@ -16,7 +16,7 @@ use pieria_core::{Limits, Threads};
 use pieria_gpu::decode::Codec as GpuCodec;
 
 use super::picture::View;
-use super::reading::{Codec, Coded, Opened};
+use super::reading::{Codec, Coded, HEVC_SPS, Opened, hevc_type, sub_layers};
 use crate::Failure;
 use crate::gpu_decode::Api;
 
@@ -259,6 +259,61 @@ pub(crate) fn disposable(opened: &Opened, data: &[u8]) -> bool {
         }
         Codec::Av1 => false,
     }
+}
+
+/// Whether frames may still be left out as [`disposable`] says, as a window's frames go by in
+/// decoding order. An H.265 stream whose configuration names a highest sub-layer can later
+/// start a coded video sequence with more (a sequence parameter set sent in band), where a
+/// picture of the old highest sub-layer may be referred to by one above it: from the first
+/// frame that shows that, a sequence parameter set allowing more sub-layers, one that doesn't
+/// read, or a picture above the configuration's highest, nothing more is left out.
+#[derive(Debug)]
+pub(crate) struct Skipping {
+    limits: Limits,
+    stopped: Cell<bool>,
+}
+
+impl Skipping {
+    /// A stream's start, where frames may be left out, sequence parameter sets read within
+    /// `limits`.
+    pub(crate) fn new(limits: &Limits) -> Self {
+        Self {
+            limits: *limits,
+            stopped: Cell::new(false),
+        }
+    }
+
+    /// Takes in frame `data`, the next in decoding order, and says whether it may be left out:
+    /// whether it's [`disposable`] and nothing yet has stopped leaving frames out. Every frame
+    /// must be shown to it, those not to be left out too.
+    pub(crate) fn may_leave_out(&self, opened: &Opened, data: &[u8]) -> bool {
+        if !self.stopped.get() && raises_layers(opened, data, &self.limits) {
+            self.stopped.set(true);
+        }
+        !self.stopped.get() && disposable(opened, data)
+    }
+}
+
+/// Whether H.265 frame `data` shows more temporal sub-layers than `opened`'s configuration
+/// allows: a sequence parameter set allowing more, or one that doesn't read, or a picture of a
+/// sub-layer above the highest.
+fn raises_layers(opened: &Opened, data: &[u8], limits: &Limits) -> bool {
+    let (Codec::H265, Some(top), Some(e)) =
+        (opened.codec, opened.hevc_top_layer, &opened.elementary)
+    else {
+        return false;
+    };
+    e.units(data)
+        .unwrap_or_default()
+        .iter()
+        .any(|u| match hevc_type(u) {
+            Some(HEVC_SPS) => sub_layers(u, limits).is_none_or(|n| n > top),
+            Some(kind) if kind < 32 => u
+                .get(1)
+                .and_then(|h| (h & 7).checked_sub(1))
+                .is_none_or(|layer| layer > top),
+            _ => false,
+        })
 }
 
 /// The frame time to keep for a frame fed without one: a frame after the latest so far.
