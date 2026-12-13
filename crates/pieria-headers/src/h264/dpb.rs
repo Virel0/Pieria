@@ -226,7 +226,7 @@ impl Dpb {
             self.finish_first_field(&mut output);
         }
         self.first_field = None;
-        self.activate(slice, params)?;
+        self.activate(slice, params, &mut output)?;
         if paired.is_none()
             && !slice.idr
             && let Some(prev) = self.prev_ref_frame_num
@@ -273,10 +273,18 @@ impl Dpb {
         })
     }
 
-    /// Takes `params` as the sequence's at an IDR picture, emptying the buffer without output
-    /// where H.264 infers `no_output_of_prior_pics_flag` (C.4.4: the picture's size or the
-    /// buffer's changed) or the picture sets it; elsewhere they must be the sequence's.
-    fn activate(&mut self, slice: &SliceHeader, params: Params) -> Result<(), Error> {
+    /// Takes `params` as the sequence's at an IDR picture, emptying the buffer: without output
+    /// where the picture sets `no_output_of_prior_pics_flag`, and after putting out the pictures
+    /// waiting, into `output`, where only the picture's size or the buffer's changed. C.4.4 has
+    /// the HRD infer the flag there, but its note asks decoders to handle such changes more
+    /// gracefully, and a joined stream would lose its last frames. Elsewhere they must be the
+    /// sequence's.
+    fn activate(
+        &mut self,
+        slice: &SliceHeader,
+        params: Params,
+        output: &mut Vec<Output>,
+    ) -> Result<(), Error> {
         match self.active {
             _ if slice.idr => {
                 let no_output = matches!(
@@ -289,6 +297,9 @@ impl Dpb {
                 let changed = self
                     .active
                     .is_some_and(|a| a.frames != params.frames || a.size != params.size);
+                if changed && !no_output {
+                    while self.bump(output).is_ok() {}
+                }
                 if no_output || changed {
                     self.stores = [None; MOST_SLOTS];
                 }
