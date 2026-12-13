@@ -27,16 +27,20 @@ fn signal(channels: usize, len: usize, seed: u32) -> Vec<f32> {
     out
 }
 
-/// Encodes `pcm` (planar) and gives the packets with each one's final range.
-fn encode(settings: Settings, pcm: &[f32]) -> (Vec<(Vec<u8>, u32)>, Summary) {
+/// Encodes `pcm` (planar) in blocks of `block` samples and gives the packets with each one's
+/// final range, as `push` and `finish` report them.
+fn encode_in(settings: Settings, pcm: &[f32], block: usize) -> (Vec<(Vec<u8>, u32)>, Summary) {
     let channels = usize::from(settings.channels);
     let len = pcm.len() / channels;
     let mut enc = Encoder::new(settings, &Limits::default()).unwrap();
     let mut packets = Vec::new();
-    // Blocks of an odd length, so frames straddle them.
+    let mut keep = |p: &[u8], range: u32| {
+        packets.push((p.to_vec(), range));
+        Ok(())
+    };
     let mut at = 0;
     while at < len {
-        let n = 777.min(len - at);
+        let n = block.min(len - at);
         let samples: Vec<f32> = (0..channels)
             .flat_map(|c| pcm[c * len + at..c * len + at + n].iter().copied())
             .collect();
@@ -46,40 +50,17 @@ fn encode(settings: Settings, pcm: &[f32]) -> (Vec<(Vec<u8>, u32)>, Summary) {
             len: n,
             samples: &samples,
         };
-        let mut got = Vec::new();
-        enc.push(&block, |p| {
-            got.push(p.to_vec());
-            Ok(())
-        })
-        .unwrap();
-        // Each packet's range is the encoder's after it; push makes at most one here.
-        assert!(got.len() <= 1);
-        packets.extend(got.into_iter().map(|p| (p, enc.final_range())));
+        enc.push(&block, &mut keep).unwrap();
         at += n;
     }
-    let mut rest = Vec::new();
-    let mut ranges = Vec::new();
-    let mut last = enc.clone();
-    let summary = {
-        // Finish one packet at a time to read each one's range.
-        let needed = (last.given + DELAY as u64).div_ceil(FRAME as u64);
-        while last.packets < needed {
-            let channels = usize::from(last.settings.channels);
-            let held = last.held;
-            last.pcm.get_mut(held * channels..).unwrap().fill(0.0);
-            last.packet(&mut |p: &[u8]| {
-                rest.push(p.to_vec());
-                Ok(())
-            })
-            .unwrap();
-            ranges.push(last.final_range());
-        }
-        let summary = enc.finish(|_| Ok(())).unwrap();
-        assert_eq!(summary.packets, last.packets);
-        summary
-    };
-    packets.extend(rest.into_iter().zip(ranges));
+    let summary = enc.finish(&mut keep).unwrap();
+    assert_eq!(summary.packets as usize, packets.len());
     (packets, summary)
+}
+
+/// [`encode_in`] in blocks of an odd length, so frames straddle them.
+fn encode(settings: Settings, pcm: &[f32]) -> (Vec<(Vec<u8>, u32)>, Summary) {
+    encode_in(settings, pcm, 777)
 }
 
 /// Decodes `packets` with Pieria's decoder, checking each one ends on the encoder's range, and
@@ -145,6 +126,23 @@ fn every_packet_decodes_to_the_encoders_final_range() {
             }
         }
     }
+}
+
+#[test]
+fn blocks_of_several_packets_give_each_its_range() {
+    // Blocks of over five frames make several packets a push, and the 900 samples left at
+    // the end two from finish: each comes with its own range, the same packets as in small
+    // blocks.
+    let len = 51 * 960 + 900;
+    let pcm = signal(2, len, 5);
+    let settings = Settings {
+        channels: 2,
+        bitrate: 128_000,
+    };
+    let (big, _) = encode_in(settings, &pcm, 5_000);
+    let (small, _) = encode(settings, &pcm);
+    assert_eq!(big, small);
+    decode(2, &big, len);
 }
 
 #[test]
@@ -221,6 +219,6 @@ fn bad_settings_and_blocks_are_refused() {
             len,
             samples: &samples,
         };
-        assert!(enc.push(&block, |_| Ok(())).is_err());
+        assert!(enc.push(&block, |_, _| Ok(())).is_err());
     }
 }
