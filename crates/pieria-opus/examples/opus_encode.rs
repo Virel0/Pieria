@@ -62,10 +62,12 @@ fn main() {
             samples: &planar,
         };
         encoder
-            .push(&block, |p| writer.packet(p, 960, &mut put))
+            .push(&block, |p, _| writer.packet(p, 960, &mut put))
             .unwrap();
     }
-    let summary = encoder.finish(|p| writer.packet(p, 960, &mut put)).unwrap();
+    let summary = encoder
+        .finish(|p, _| writer.packet(p, 960, &mut put))
+        .unwrap();
     writer
         .finish(DELAY as u64 + summary.samples, &mut put)
         .unwrap();

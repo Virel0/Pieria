@@ -291,7 +291,7 @@ impl Job {
         };
         let (encoder, writer) = (&mut self.encoder, &mut self.writer);
         let mut each =
-            |packet: &[u8]| writer.packet(packet, PACKET_SAMPLES as u64, |page| out.write(page));
+            |packet: &[u8], _| writer.packet(packet, PACKET_SAMPLES as u64, |page| out.write(page));
         match &mut self.resampler {
             Some(r) => r.push(&block, &mut |b| encoder.push(&b, &mut each)),
             None => encoder.push(&block, &mut each),
@@ -303,11 +303,11 @@ impl Job {
     fn finish(mut self, out: &mut Output) -> Result<(), Error> {
         let (encoder, writer) = (&mut self.encoder, &mut self.writer);
         let mut each =
-            |packet: &[u8]| writer.packet(packet, PACKET_SAMPLES as u64, |page| out.write(page));
+            |packet: &[u8], _| writer.packet(packet, PACKET_SAMPLES as u64, |page| out.write(page));
         if let Some(r) = &mut self.resampler {
             r.finish(&mut |b| encoder.push(&b, &mut each))?;
         }
-        let summary = self.encoder.finish(|packet| {
+        let summary = self.encoder.finish(|packet, _| {
             self.writer
                 .packet(packet, PACKET_SAMPLES as u64, |page| out.write(page))
         })?;

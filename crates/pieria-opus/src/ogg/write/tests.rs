@@ -44,10 +44,10 @@ fn file(channels: u8, len: usize, comments: &[String]) -> Vec<u8> {
         len,
         samples: &samples,
     };
-    enc.push(&block, |p| w.packet(p, PACKET_SAMPLES as u64, &mut put))
+    enc.push(&block, |p, _| w.packet(p, PACKET_SAMPLES as u64, &mut put))
         .unwrap();
     let summary = enc
-        .finish(|p| w.packet(p, PACKET_SAMPLES as u64, &mut put))
+        .finish(|p, _| w.packet(p, PACKET_SAMPLES as u64, &mut put))
         .unwrap();
     w.finish(DELAY as u64 + summary.samples, &mut put).unwrap();
     out
