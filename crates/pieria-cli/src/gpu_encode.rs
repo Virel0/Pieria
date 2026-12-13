@@ -1,9 +1,9 @@
 //! `pieria gpu-encode IN OUT --width W --height H --fps N/D --codec h264|h265 [--qp N |
 //! --bitrate B [--rate-control cbr|vbr]] [--quality-level L] [--device N] [--gop N]
-//! [--pixel-format nv12|yuv420p|p010] [--api vulkan|vaapi]`: encodes raw pictures to H.264 on a
-//! GPU through Vulkan Video, or to H.264 or H.265 through VA-API with `--api vaapi`, a segment
-//! of `--gop` pictures at a time, each starting with an IDR picture, and prints a summary as
-//! one line of JSON.
+//! [--pixel-format nv12|yuv420p|p010] [--api vulkan|vaapi]`: encodes raw pictures to H.264 or
+//! H.265 on a GPU through Vulkan Video, or through VA-API with `--api vaapi`, a segment of
+//! `--gop` pictures at a time, each starting with an IDR picture, and prints a summary as one
+//! line of JSON.
 //!
 //! The input is raw 4:2:0 pictures one after another: 8-bit NV12 (the default) or yuv420p,
 //! which is converted to NV12 on the CPU, or, for H.265 Main 10, 10-bit P010. The output is an
@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use pieria_core::Limits;
 use pieria_gpu::Gpu;
-use pieria_gpu::encode::{EncodeError, RateControl, SegmentStats, Settings};
+use pieria_gpu::encode::{Codec, EncodeError, RateControl, SegmentStats, Settings};
 use serde::Serialize;
 
 use crate::{Failure, USAGE, open, print_json};
@@ -215,18 +215,17 @@ fn encode(options: &Options) -> Result<Summary, Failure> {
     if options.api == Api::Vaapi {
         return vaapi::encode(options);
     }
-    if options.h265 {
-        return Err(Failure::new(
-            4,
-            "Pieria encodes H.265 through VA-API only so far: use --api vaapi",
-        ));
-    }
+    let codec = match (options.h265, options.p010) {
+        (false, _) => Codec::H264,
+        (true, false) => Codec::Hevc,
+        (true, true) => Codec::Hevc10,
+    };
     let started = Instant::now();
     let settings = &options.settings;
     let mut input = open(&options.input)?;
     let gpu = Gpu::open(&Limits::default()).map_err(failure)?;
     let mut encoder = gpu
-        .h264_encoder(options.device, settings)
+        .encoder(codec, options.device, settings)
         .map_err(failure)?;
     let run = run_segments(options, &mut input, started, &mut |next, out| {
         encoder.encode_segment(next, out).map_err(failure)
@@ -237,13 +236,17 @@ fn encode(options: &Options) -> Result<Summary, Failure> {
     Ok(Summary {
         api: "vulkan",
         device: encoder.device_name().to_owned(),
-        codec: "h264",
+        codec: codec.name(),
         width: settings.width,
         height: settings.height,
         coded_width: plan.coded_extent[0],
         coded_height: plan.coded_extent[1],
         fps: format!("{}/{}", settings.frame_rate[0], settings.frame_rate[1]),
-        level: format!("{}.{}", plan.level.idc / 10, plan.level.idc % 10),
+        level: if codec.is_hevc() {
+            format!("{}.{}", plan.level.idc / 30, plan.level.idc % 30 / 3)
+        } else {
+            format!("{}.{}", plan.level.idc / 10, plan.level.idc % 10)
+        },
         tuning: Some(encoder.tuning()),
         headers: None,
         low_power: None,

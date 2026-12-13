@@ -92,6 +92,7 @@ impl Encoder<'_> {
         let d = &self.device;
         let cmd = slot.transfer_commands;
         let [width, height] = self.plan.coded_extent;
+        let sample_bytes = if self.plan.codec.ten_bit() { 2 } else { 1 };
         let to_copy = vk::ImageMemoryBarrier2::default()
             .dst_stage_mask(vk::PipelineStageFlags2::COPY)
             .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
@@ -129,7 +130,7 @@ impl Encoder<'_> {
             plane(vk::ImageAspectFlags::PLANE_0, 0, width, height),
             plane(
                 vk::ImageAspectFlags::PLANE_1,
-                u64::from(width) * u64::from(height),
+                u64::from(width) * u64::from(height) * sample_bytes,
                 width / 2,
                 height / 2,
             ),
@@ -258,13 +259,16 @@ impl Encoder<'_> {
 }
 
 /// The rate control state: the mode, and for CBR and VBR one layer at the planned bitrates and
-/// frame rate (with H.264's layer structure, leaving QPs to the driver) and H.264's group of
-/// pictures. Pointers go between the members, so it's built in
-/// place by [`RateState::link`] and must not move after.
+/// frame rate (with the codec's layer structure, leaving QPs to the driver) and the codec's
+/// group of pictures. Pointers go between the members, so it's built in place by
+/// [`RateState::link`] and must not move after.
 pub(super) struct RateState {
+    hevc: bool,
     pub(super) h264_layer: vk::VideoEncodeH264RateControlLayerInfoKHR<'static>,
+    pub(super) h265_layer: vk::VideoEncodeH265RateControlLayerInfoKHR<'static>,
     pub(super) layer: vk::VideoEncodeRateControlLayerInfoKHR<'static>,
     pub(super) h264: vk::VideoEncodeH264RateControlInfoKHR<'static>,
+    pub(super) h265: vk::VideoEncodeH265RateControlInfoKHR<'static>,
     pub(super) info: vk::VideoEncodeRateControlInfoKHR<'static>,
 }
 
@@ -277,7 +281,9 @@ impl RateState {
             RateControl::Cbr(bitrate) | RateControl::Vbr(bitrate) => bitrate,
         };
         Self {
+            hevc: plan.codec.is_hevc(),
             h264_layer: vk::VideoEncodeH264RateControlLayerInfoKHR::default(),
+            h265_layer: vk::VideoEncodeH265RateControlLayerInfoKHR::default(),
             layer: vk::VideoEncodeRateControlLayerInfoKHR::default()
                 .average_bitrate(average)
                 .max_bitrate(plan.max_bitrate)
@@ -292,6 +298,15 @@ impl RateState {
                 .idr_period(plan.settings.gop)
                 .consecutive_b_frame_count(0)
                 .temporal_layer_count(1),
+            h265: vk::VideoEncodeH265RateControlInfoKHR::default()
+                .flags(
+                    vk::VideoEncodeH265RateControlFlagsKHR::REGULAR_GOP
+                        | vk::VideoEncodeH265RateControlFlagsKHR::REFERENCE_PATTERN_FLAT,
+                )
+                .gop_frame_count(plan.settings.gop)
+                .idr_period(plan.settings.gop)
+                .consecutive_b_frame_count(0)
+                .sub_layer_count(1),
             info: vk::VideoEncodeRateControlInfoKHR::default().rate_control_mode(
                 vk::VideoEncodeRateControlModeFlagsKHR::from_raw(plan.settings.rate_control.mode()),
             ),
@@ -299,19 +314,25 @@ impl RateState {
     }
 
     /// Links the members and returns the first structure to chain: the rate control info,
-    /// followed by H.264's for CBR and VBR (which extends the same structures), then `next`.
+    /// followed by the codec's for CBR and VBR (which extends the same structures), then `next`.
     pub(super) fn link(&mut self, next: *const std::ffi::c_void) -> *const std::ffi::c_void {
         let with_layer = self.layer.average_bitrate > 0;
         if with_layer {
             self.info.layer_count = 1;
             // Chained though Vulkan makes it optional: one driver fails the command buffer
             // without it (docs/observations/vulkan-h264-encode.md).
-            self.layer.p_next = ptr::from_ref(&self.h264_layer).cast();
             self.info.p_layers = ptr::from_ref(&self.layer);
             self.info.virtual_buffer_size_in_ms = VIRTUAL_BUFFER_MS;
             self.info.initial_virtual_buffer_size_in_ms = INITIAL_VIRTUAL_BUFFER_MS;
-            self.h264.p_next = next;
-            self.info.p_next = ptr::from_ref(&self.h264).cast();
+            if self.hevc {
+                self.layer.p_next = ptr::from_ref(&self.h265_layer).cast();
+                self.h265.p_next = next;
+                self.info.p_next = ptr::from_ref(&self.h265).cast();
+            } else {
+                self.layer.p_next = ptr::from_ref(&self.h264_layer).cast();
+                self.h264.p_next = next;
+                self.info.p_next = ptr::from_ref(&self.h264).cast();
+            }
         } else {
             self.info.p_next = next;
         }

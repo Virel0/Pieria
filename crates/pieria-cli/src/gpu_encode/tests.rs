@@ -218,14 +218,14 @@ fn reads_h265_and_p010() {
 }
 
 #[test]
-fn sends_h265_through_vaapi_only() {
-    let mut options = parsed(&format!("{BASE} --codec h265")).unwrap();
-    options.input = OsString::from("/nonexistent/in.yuv");
-    assert_eq!(
-        encode(&options).map_err(|f| f.code),
-        Err(4),
-        "refused before the input is opened"
-    );
+fn takes_h265_through_vulkan_as_it_takes_h264() {
+    // H.265 is no longer refused before anything is opened: the input is opened first, as for
+    // H.264.
+    for codec in ["h264", "h265 --pixel-format p010"] {
+        let mut options = parsed(&format!("{BASE} --codec {codec}")).unwrap();
+        options.input = OsString::from("/nonexistent/in.yuv");
+        assert_eq!(encode(&options).map_err(|f| f.code), Err(3), "{codec}");
+    }
 }
 
 #[test]

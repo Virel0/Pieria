@@ -1,14 +1,16 @@
-//! A driver's answers about its H.264 encoder and the bytes it writes, all from the input: any
-//! sizes, granularities, alignments, rate control modes, levels and QP ranges, against any
-//! settings, then any bytes as parameter sets and pictures. Planning never panics, and a plan
-//! it accepts stays within what the driver answered; checking the driver's output never panics
-//! and a segment writes nothing but what it was given; padding never panics.
+//! A driver's answers about its H.264 or H.265 encoder and the bytes it writes, all from the
+//! input: any sizes, granularities, alignments, rate control modes, levels, QP ranges and H.265
+//! block sizes, against any settings, then any bytes as parameter sets and pictures. Planning
+//! never panics, and a plan it accepts stays within what the driver answered; checking the
+//! driver's output never panics and a segment writes nothing but what it was given; padding
+//! never panics.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use pieria_gpu::encode::{
-    EncoderCaps, RateControl, Segment, Settings, check_picture, pad_nv12, parameter_sets, plan,
+    Codec, EncoderCaps, H265Caps, RateControl, Segment, Settings, check_h265_picture,
+    check_picture, h265_parameter_sets, pad_nv12, pad_p010, parameter_sets, plan, plan_for,
 };
 
 struct Input<'a> {
@@ -103,4 +105,31 @@ fuzz_target!(|data: &[u8]| {
     let coded = [u32::from(input.byte() % 80), u32::from(input.byte() % 80)];
     let mut padded = vec![0u8; usize::from(input.byte()) * 40];
     pad_nv12(rest, size, coded, &mut padded);
+    pad_p010(rest, size, coded, &mut padded);
+
+    let codec = if input.byte() % 2 == 0 { Codec::Hevc } else { Codec::Hevc10 };
+    let h265 = H265Caps {
+        ctb_sizes: u32::from(input.byte()),
+        transform_block_sizes: u32::from(input.byte()),
+        std_syntax_flags: input.u32(),
+    };
+    if let Ok(plan) = plan_for(codec, &settings, &caps, &h265) {
+        let [w, h] = plan.coded_extent;
+        assert!(w >= settings.width && h >= settings.height);
+        assert!(plan.level.std <= caps.max_level);
+        let t = plan.h265.unwrap();
+        assert!((4..=6).contains(&t.log2_ctb) && h265.ctb_sizes >> (t.log2_ctb - 4) & 1 == 1);
+        assert!(t.log2_min_tb < t.log2_min_cb && t.log2_min_cb <= t.log2_ctb);
+        assert!(t.log2_min_tb <= t.log2_max_tb && t.log2_max_tb <= t.log2_ctb.min(5));
+        assert_eq!(t.depth, t.log2_ctb - t.log2_min_tb);
+        assert_eq!(plan.bitstream_capacity % caps.bitstream_size_alignment.max(1), 0);
+    }
+    let _ = h265_parameter_sets(rest, &settings, codec);
+    let _ = check_h265_picture(rest, idr);
+    let mut out = Vec::new();
+    let mut segment = Segment::for_codec(codec, &mut out, params);
+    for picture in pictures.split(|&b| b == 0xFF) {
+        let _ = segment.picture(picture);
+    }
+    assert_eq!(segment.bytes(), out.len() as u64);
 });

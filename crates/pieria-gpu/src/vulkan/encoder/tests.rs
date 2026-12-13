@@ -217,3 +217,109 @@ fn refuses_a_picture_no_device_takes() {
         ));
     });
 }
+
+/// Encodes 8 pictures of 352x288 in `codec` in segments of 5, checks each segment is the VPS,
+/// SPS and PPS, an IDR picture and trailing pictures, and that the driver's SPS is for the
+/// codec's profile and depth, and returns the stream.
+fn two_h265_segments(codec: crate::encode::Codec, rate_control: RateControl) -> Vec<u8> {
+    let settings = Settings {
+        width: 352,
+        height: 288,
+        frame_rate: [25, 1],
+        rate_control,
+        quality_level: 0,
+        gop: 5,
+    };
+    let gpu = crate::vulkan::shared_gpu();
+    let mut encoder = gpu.encoder(codec, None, &settings).unwrap();
+    // What was asked of the driver, for the record (`--nocapture`).
+    eprintln!(
+        "{codec:?}: tools {:?}, level {:?}, sets overridden {}",
+        encoder.plan().h265,
+        encoder.plan().level,
+        encoder.parameter_sets().1
+    );
+    let ten_bit = codec.ten_bit();
+    let mut n = 0;
+    let mut nv12 = vec![0u8; 352 * 288 * 3 / 2];
+    let mut next = |picture: &mut [u8]| {
+        n += 1;
+        gradient(&mut nv12, &settings, n);
+        if ten_bit {
+            for (out, &v) in picture.as_chunks_mut::<2>().0.iter_mut().zip(&nv12) {
+                *out = (u16::from(v) << 8).to_le_bytes();
+            }
+        } else {
+            picture.copy_from_slice(&nv12);
+        }
+        Ok(n <= 8)
+    };
+    let mut out = Vec::new();
+    let sizes: Vec<u32> = (0..3)
+        .map(|_| {
+            encoder
+                .encode_segment(&mut next, &mut out)
+                .unwrap()
+                .pictures
+        })
+        .collect();
+    assert_eq!(sizes, [5, 3, 0], "two segments, then nothing");
+    let types: Vec<u8> = pieria_headers::nal::annex_b(&out)
+        .iter()
+        .map(|unit| (unit[0] >> 1) & 0x3f)
+        .filter(|&t| !matches!(t, 35 | 39 | 40))
+        .map(|t| if t == 20 { 19 } else { t })
+        .collect();
+    assert_eq!(types, [32, 33, 34, 19, 1, 1, 1, 1, 32, 33, 34, 19, 1, 1]);
+    let sps = pieria_headers::nal::annex_b(encoder.header())
+        .into_iter()
+        .find(|u| (u[0] >> 1) & 0x3f == 33)
+        .unwrap();
+    let sps = pieria_headers::hevc::parse_sps(sps).unwrap();
+    let depth = if ten_bit { 10 } else { 8 };
+    assert_eq!((sps.width, sps.height), (352, 288));
+    assert_eq!(
+        (sps.bit_depth_luma, sps.profile_idc),
+        (depth, u8::from(ten_bit) + 1)
+    );
+    assert!(encoder.parameter_sets().0.is_none(), "no H.264 sets");
+    out
+}
+
+/// Needs a GPU whose Vulkan driver encodes H.265, as [`encodes_closed_segments_at_constant_qp`]
+/// says.
+#[test]
+#[ignore = "needs a GPU whose Vulkan driver encodes H.265"]
+fn encodes_closed_h265_segments_in_main() {
+    use crate::encode::Codec;
+    crate::vulkan::on_gpu_thread(|| {
+        two_h265_segments(Codec::Hevc, RateControl::ConstantQp(30));
+        let out = two_h265_segments(Codec::Hevc, RateControl::Vbr(1_000_000));
+        assert!(
+            out.len() < 100_000,
+            "about 40 kB for 8 pictures at 1 Mbit/s"
+        );
+    });
+}
+
+/// Needs a Vulkan loader, as [`encodes_closed_segments_at_constant_qp`] says; Main 10 is refused
+/// before any device is looked at.
+#[test]
+#[ignore = "needs a Vulkan loader"]
+fn refuses_h265_main_10_for_now() {
+    crate::vulkan::on_gpu_thread(|| {
+        let settings = Settings {
+            width: 352,
+            height: 288,
+            frame_rate: [25, 1],
+            rate_control: RateControl::ConstantQp(30),
+            quality_level: 0,
+            gop: 5,
+        };
+        let gpu = crate::vulkan::shared_gpu();
+        assert!(matches!(
+            gpu.encoder(crate::encode::Codec::Hevc10, None, &settings),
+            Err(EncodeError::Unsupported(_))
+        ));
+    });
+}
