@@ -13,7 +13,7 @@
 use std::path::{Path, PathBuf};
 
 use pieria_bits::crc32_ieee;
-use pieria_core::{Error, Limits};
+use pieria_core::{Error, Limits, Threads};
 use pieria_h264::{DecodeError, Decoder, Frame, Stats};
 use pieria_headers::nal::annex_b;
 
@@ -207,4 +207,106 @@ fn a_slice_cut_mid_residual_leaves_no_levels_behind() {
         ]
     );
     assert_eq!((stats.damaged_slices, stats.concealed_macroblocks), (1, 15));
+}
+
+/// Decodes `path` with its pictures on `threads` worker threads.
+fn decode_on(path: &Path, threads: usize) -> Result<Decoded, DecodeError> {
+    decode_bytes(&std::fs::read(path).unwrap(), threads).1
+}
+
+/// Decodes `data` with its pictures on `threads` worker threads: the frames' CRC-32s handed
+/// on before any error, and the result.
+fn decode_bytes(data: &[u8], threads: usize) -> (Vec<u32>, Result<Decoded, DecodeError>) {
+    let mut before = Vec::new();
+    let result = pieria_h264::decode_threaded(Threads::new(threads), Limits::default(), |d| {
+        let mut crcs = Vec::new();
+        let mut sizes = Vec::new();
+        let mut sink = |f: &Frame<'_>| {
+            crcs.push(crc32_ieee(f.data));
+            sizes.push(f.size);
+            Ok(())
+        };
+        let mut run = || {
+            for nal in annex_b(data) {
+                d.push(nal, &mut sink)?;
+            }
+            d.finish(&mut sink)
+        };
+        let r = run();
+        before.clone_from(&crcs);
+        r.map(|()| (crcs, sizes, d.stats()))
+    })
+    .unwrap();
+    (before, result)
+}
+
+#[test]
+fn every_thread_count_gives_the_same_frames_and_stats() {
+    let own = [
+        "cavlc-intra-nodb",
+        "cavlc-intra",
+        "cavlc-main",
+        "cavlc-high",
+        "cabac-temporal",
+        "cabac-weights",
+        "cabac-idc1",
+        "crop-122x92",
+        "joined-a-b-a",
+    ]
+    .map(|n| format!("pieria-h264/tests/files/{n}.h264"));
+    let others = [
+        "pieria-gpu/tests/files/high-176x144.h264",
+        "pieria-gpu/tests/files/pyramid-176x144.h264",
+        "pieria-vaapi/tests/files/h264-cavlc-176x144.h264",
+        "pieria-vaapi/tests/files/h264-cqm-176x144.h264",
+        "pieria-vaapi/tests/files/h264-baseline-174x142.h264",
+        "pieria-vaapi/tests/files/h264-gaps-176x144.h264",
+    ]
+    .map(String::from);
+    for path in own.iter().chain(&others) {
+        let path = crates().join(path);
+        let one = decode(&path).unwrap();
+        for threads in [2, 3, 8] {
+            let many = decode_on(&path, threads).unwrap();
+            assert_eq!(many.0, one.0, "{}: {threads} threads", path.display());
+            assert_eq!(many.1, one.1, "{}: {threads} threads", path.display());
+            assert_eq!(many.2, one.2, "{}: {threads} threads", path.display());
+        }
+    }
+}
+
+#[test]
+fn threads_hand_on_what_one_thread_does_before_a_refusal() {
+    // A stream that turns to MBAFF frames after ten pictures: every frame one thread hands on
+    // before refusing it, threads hand on too, then the same refusal.
+    let mut data =
+        std::fs::read(crates().join("pieria-h264/tests/files/cabac-weights.h264")).unwrap();
+    data.extend(
+        std::fs::read(crates().join("pieria-headers/tests/files/h264/mbaff.h264")).unwrap(),
+    );
+    let (one, refused) = decode_bytes(&data, 1);
+    assert!(matches!(
+        refused,
+        Err(DecodeError::Stream(Error::Unsupported { .. }))
+    ));
+    assert!(!one.is_empty());
+    for threads in [2, 3, 8] {
+        let (many, refused) = decode_bytes(&data, threads);
+        assert_eq!(many, one, "{threads} threads");
+        assert!(matches!(
+            refused,
+            Err(DecodeError::Stream(Error::Unsupported { .. }))
+        ));
+    }
+}
+
+#[test]
+fn threads_refuse_what_one_thread_refuses() {
+    let path = crates().join("pieria-headers/tests/files/h264/mbaff.h264");
+    match decode_on(&path, 3) {
+        Err(DecodeError::Stream(Error::Unsupported { what, .. })) => {
+            assert_eq!(what, "H.264 MBAFF frames");
+        }
+        other => panic!("not refused: {other:?}"),
+    }
 }

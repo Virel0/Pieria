@@ -126,12 +126,15 @@ fn refuses_h264_it_does_not_decode_with_status_4() {
 }
 
 #[test]
-fn refuses_threads_for_h264_and_lists_each_size() {
+fn decodes_h264_alike_on_any_threads_and_lists_each_size() {
     let out = std::env::temp_dir().join(format!("pieria-decode-joined-{}.yuv", std::process::id()));
     let input = h264_file("pieria-h264/tests/files/joined-a-b-a.h264");
-    let failure = h264::decode(&input, &out.clone().into(), Some(Threads::new(2))).unwrap_err();
-    assert_eq!(failure.code, 2);
-    let summary = h264::decode(&input, &out.clone().into(), None).unwrap();
+    let one = h264::decode(&input, &out.clone().into(), Some(Threads::new(1))).unwrap();
+    let written = std::fs::read(&out).unwrap();
+    assert_eq!(one.threads, 1);
+    let summary = h264::decode(&input, &out.clone().into(), Some(Threads::new(3))).unwrap();
+    assert_eq!(summary.threads, 3);
+    assert_eq!(std::fs::read(&out).unwrap(), written);
     std::fs::remove_file(&out).unwrap();
     let runs: Vec<(u32, u32, u64)> = summary
         .sizes

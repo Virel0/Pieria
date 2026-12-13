@@ -1,6 +1,7 @@
 //! [`Decoder`]: an H.264 stream taken a NAL unit at a time, decoded picture by picture, and the
 //! pictures handed on in output order through the decoded picture buffer of `pieria-headers`.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use pieria_core::Limits;
@@ -10,15 +11,19 @@ use pieria_headers::h264::{
 };
 
 use crate::error::{DecodeError, unsupported};
+use crate::frame::Pool;
 use crate::output::{Frame, Stats, nv12};
-use crate::picture::Current;
-use crate::recon::Coeffs;
 use crate::store::Stored;
 
 mod checks;
+mod job;
 mod picture;
+mod threaded;
 
+use job::Worker;
 use picture::Pending;
+use threaded::Workers;
+pub use threaded::decode_threaded;
 
 /// NAL unit types (table 7-1).
 const NON_IDR: u8 = 1;
@@ -75,12 +80,17 @@ pub struct Decoder {
     tags: [Option<u64>; MOST_SLOTS],
     /// The slot of the last reference picture decoded.
     last_reference: Option<usize>,
-    /// The grids of the picture being decoded, kept between pictures.
-    work: Option<Current>,
-    coeffs: Box<Coeffs>,
+    /// What decodes pictures on the calling thread, with no workers.
+    worker: Worker,
+    /// The worker threads pictures go to, if any.
+    workers: Option<Workers>,
+    /// Buffers of pictures no longer needed.
+    pool: Pool,
     /// A mid-grey picture that missing references stand for.
     grey: Option<Stored>,
     next_id: i32,
+    /// Pictures put out, to hand on in order once each is finished.
+    ready: VecDeque<Ready>,
     out: Vec<u8>,
     stats: Stats,
 }
@@ -102,10 +112,12 @@ impl Decoder {
             tag: None,
             tags: [None; MOST_SLOTS],
             last_reference: None,
-            work: None,
-            coeffs: Box::default(),
+            worker: Worker::default(),
+            workers: None,
+            pool: Pool::default(),
             grey: None,
             next_id: 0,
+            ready: VecDeque::new(),
             out: Vec::new(),
             stats: Stats::default(),
         }
@@ -126,6 +138,17 @@ impl Decoder {
     /// are ready, in output order. Refuses a stream the decoder doesn't decode, and stops when
     /// the sink fails.
     pub fn push(&mut self, nal: &[u8], sink: &mut Sink<'_>) -> Result<(), DecodeError> {
+        let result = self.take(nal, sink);
+        if result.is_err() && self.workers.is_some() {
+            // One thread would have decoded and handed on every picture before the error: so
+            // do the workers, before the error ends the stream.
+            self.settle(sink);
+        }
+        result
+    }
+
+    /// Takes one NAL unit, as [`Decoder::push`] says.
+    fn take(&mut self, nal: &[u8], sink: &mut Sink<'_>) -> Result<(), DecodeError> {
         let Some(&header) = nal.first() else {
             return Ok(());
         };
@@ -152,11 +175,34 @@ impl Decoder {
         }
     }
 
+    /// Waits for the pictures with the workers and hands on every finished picture queued, as
+    /// far as that goes without a further error.
+    fn settle(&mut self, sink: &mut Sink<'_>) {
+        if let Some(w) = self.workers.as_mut()
+            && let Ok(found) = w.drain()
+        {
+            self.stats.damaged_slices += found.damaged_slices;
+            self.stats.concealed_macroblocks += found.concealed_macroblocks;
+        }
+        let _ = self.hand_on(sink, true);
+    }
+
     /// Ends the stream: decodes the last picture and hands on every picture still waiting.
     pub fn finish(&mut self, sink: &mut Sink<'_>) -> Result<(), DecodeError> {
-        self.end_picture(sink)?;
+        if let Err(e) = self.end_picture(sink) {
+            if self.workers.is_some() {
+                self.settle(sink);
+            }
+            return Err(e);
+        }
+        if let Some(w) = self.workers.as_mut() {
+            let found = w.drain()?;
+            self.stats.damaged_slices += found.damaged_slices;
+            self.stats.concealed_macroblocks += found.concealed_macroblocks;
+        }
         let flushed = self.dpb.flush();
         self.output(&flushed, sink)?;
+        self.hand_on(sink, true)?;
         self.last = None;
         self.last_reference = None;
         self.concealed = [None; MOST_SLOTS];
@@ -229,7 +275,9 @@ impl Decoder {
         Some((Arc::clone(&sps.set), Arc::clone(&pps.set)))
     }
 
-    /// Hands on the pictures `out` names, but any whose slot holds no decoded picture.
+    /// Hands on the pictures `out` names, but any whose slot holds no decoded picture: each
+    /// joins the queue of pictures to hand on, which goes out in order as its pictures are
+    /// finished.
     fn output(&mut self, out: &[Output], sink: &mut Sink<'_>) -> Result<(), DecodeError> {
         for o in out {
             let slot = usize::from(o.slot);
@@ -239,17 +287,49 @@ impl Decoder {
             let Some(Some(stored)) = self.stores.get(slot) else {
                 continue;
             };
-            let crop = stored.crop;
-            nv12(&stored.planes, crop, &mut self.out);
+            self.ready.push_back(Ready {
+                stored: stored.clone(),
+                order: o.order.picture(),
+                tag: self.tags.get(slot).copied().flatten(),
+            });
+        }
+        self.hand_on(sink, false)
+    }
+
+    /// Hands on the queued pictures from the front that are finished, waiting for the front
+    /// one while more are queued than may be decoding, or for all of them when `all`.
+    fn hand_on(&mut self, sink: &mut Sink<'_>, all: bool) -> Result<(), DecodeError> {
+        // As many as may be decoding at once wait for the front one: fewer stall the workers,
+        // more hold more pictures.
+        let most = self.workers.as_ref().map_or(0, Workers::window);
+        while let Some(front) = self.ready.front() {
+            let wait = all || self.ready.len() > most;
+            if !wait && !front.stored.frame.finished() {
+                return Ok(());
+            }
+            let Some(r) = self.ready.pop_front() else {
+                return Ok(());
+            };
+            let crop = r.stored.crop;
+            r.stored.frame.wait_all();
+            nv12(&r.stored.frame, crop, &mut self.out);
             let frame = Frame {
                 size: [crop[2] as u32, crop[3] as u32],
                 data: &self.out,
-                order: o.order.picture(),
-                tag: self.tags.get(slot).copied().flatten(),
+                order: r.order,
+                tag: r.tag,
             };
             sink(&frame).map_err(|e| DecodeError::Write(e.kind()))?;
             self.stats.frames += 1;
         }
         Ok(())
     }
+}
+
+/// A picture the decoded picture buffer put out, waiting to be handed on.
+#[derive(Debug)]
+struct Ready {
+    stored: Stored,
+    order: i32,
+    tag: Option<u64>,
 }

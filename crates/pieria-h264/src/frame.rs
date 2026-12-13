@@ -1,0 +1,305 @@
+//! A decoded picture as the pictures that predict from it read it: its samples and motion, a
+//! macroblock row at a time, each row published once it won't change again, so a picture
+//! decoding on another thread can predict from the rows above while the rest are decoded
+//! (`docs/decisions/h264-cpu-decoder.md`).
+//!
+//! A row is final once the deblocking filter has passed the row below it, whose top edges
+//! change its last lines. Rows are written once each, into [`OnceLock`]s, and the count of
+//! rows published so far is kept under a lock with a condition variable for readers to wait
+//! on. On one thread nothing reads a picture before it is done, so its planes and motion are
+//! moved in whole instead, with no copy. Buffers come back to a pool when the picture is
+//! dropped, so a stream doesn't allocate a picture's worth of memory for every picture.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
+
+use pieria_core::{Error, Limits};
+
+use crate::picture::{Current, Motion, Planes};
+
+/// One macroblock row of a picture: 16 luma lines and 8 lines of each chroma component, and
+/// the motion of its blocks (four rows of 4x4 blocks, two of 8x8 blocks).
+#[derive(Debug, Default)]
+pub(crate) struct Row {
+    y: Vec<u8>,
+    cb: Vec<u8>,
+    cr: Vec<u8>,
+    mv: Vec<[[i16; 2]; 2]>,
+    refs: Vec<[i8; 2]>,
+    pics: Vec<[i32; 2]>,
+}
+
+/// What a picture's rows keep of its motion for later pictures' direct prediction, which reads
+/// only the co-located blocks of a reference picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Keep {
+    /// Every 4x4 block's vectors.
+    All,
+    /// The vectors of each macroblock's four corner blocks alone, all that direct prediction
+    /// reads with `direct_8x8_inference_flag` set (8-189).
+    Corners,
+    /// None: a picture no other picture refers to.
+    Nothing,
+}
+
+/// A whole picture's planes and motion.
+pub(crate) type Whole = (Planes, Motion);
+
+/// Buffers of pictures no longer needed, to be written over by later pictures: rows, and
+/// whole pictures.
+#[derive(Debug, Default)]
+pub(crate) struct Spare {
+    rows: Vec<Row>,
+    pub(crate) wholes: Vec<Whole>,
+}
+
+/// The spare buffers a decoder's pictures share.
+pub(crate) type Pool = Arc<Mutex<Spare>>;
+
+/// A picture's rows and how many are published.
+#[derive(Debug)]
+pub(crate) struct Frame {
+    pub(crate) mbs_x: usize,
+    pub(crate) mbs_y: usize,
+    rows: Vec<OnceLock<Row>>,
+    whole: OnceLock<Whole>,
+    keep: Keep,
+    /// Rows published, from the top: read without the lock when enough are.
+    published: AtomicUsize,
+    lock: Mutex<usize>,
+    more: Condvar,
+    pool: Option<Pool>,
+}
+
+impl Frame {
+    /// A picture of `mbs_x` by `mbs_y` macroblocks with no row published, its buffers taken
+    /// from `pool` where it has them and returned to it when dropped. Its planes are
+    /// allocations within `limits`.
+    pub(crate) fn new(
+        mbs_x: usize,
+        mbs_y: usize,
+        limits: &Limits,
+        pool: Option<Pool>,
+    ) -> Result<Self, Error> {
+        // What decoding the picture allocates is checked here, on the calling thread, so a
+        // picture too large is refused at the same point however many threads decode.
+        limits.allocation((mbs_x * mbs_y * 256) as u64, 0)?;
+        limits.elements((mbs_x * mbs_y * 16) as u64, 0)?;
+        limits.allocation((mbs_x * mbs_y * 16 * 8) as u64, 0)?;
+        Ok(Self {
+            mbs_x,
+            mbs_y,
+            rows: (0..mbs_y).map(|_| OnceLock::new()).collect(),
+            whole: OnceLock::new(),
+            keep: Keep::All,
+            published: AtomicUsize::new(0),
+            lock: Mutex::new(0),
+            more: Condvar::new(),
+            pool,
+        })
+    }
+
+    /// The frame, its rows keeping `keep` of its motion.
+    pub(crate) fn keeping(mut self, keep: Keep) -> Self {
+        self.keep = keep;
+        self
+    }
+
+    /// The luma width in samples.
+    pub(crate) fn width(&self) -> usize {
+        self.mbs_x * 16
+    }
+
+    /// The luma height in samples.
+    pub(crate) fn height(&self) -> usize {
+        self.mbs_y * 16
+    }
+
+    /// Copies rows `range` of `pic`, the picture this frame is for, out to be read, then says
+    /// they are published. Rows already published are left as they are.
+    pub(crate) fn publish(&self, pic: &Current, range: std::ops::Range<usize>) {
+        let end = range.end.min(self.mbs_y);
+        // Only this frame's own thread publishes, so the rows below the count are set.
+        let start = range.start.max(self.published.load(Ordering::Acquire));
+        for r in start..end {
+            if let Some(cell) = self.rows.get(r)
+                && cell.get().is_none()
+            {
+                let _ = cell.set(self.copy_row(pic, r));
+            }
+        }
+        self.say_published(end);
+    }
+
+    /// Row `r` of `pic`, in buffers from the pool where it has some.
+    fn copy_row(&self, pic: &Current, r: usize) -> Row {
+        let mut row = self
+            .pool
+            .as_ref()
+            .and_then(|p| p.lock().unwrap_or_else(PoisonError::into_inner).rows.pop())
+            .unwrap_or_default();
+        let w = self.width();
+        let (w4, w8) = (self.mbs_x * 4, self.mbs_x * 2);
+        let fill = |dst: &mut Vec<u8>, src: &[u8], at: usize, n: usize| {
+            dst.clear();
+            dst.extend_from_slice(src.get(at..at + n).unwrap_or_default());
+        };
+        fill(&mut row.y, &pic.planes.y, r * 16 * w, 16 * w);
+        fill(&mut row.cb, &pic.planes.cb, r * 8 * (w / 2), 8 * (w / 2));
+        fill(&mut row.cr, &pic.planes.cr, r * 8 * (w / 2), 8 * (w / 2));
+        let m = &pic.motion;
+        row.mv.clear();
+        row.refs.clear();
+        row.pics.clear();
+        if self.keep == Keep::Nothing {
+            return row;
+        }
+        let lines = m.mv.get(r * 4 * w4..(r + 1) * 4 * w4).unwrap_or_default();
+        if self.keep == Keep::Corners {
+            for line in lines.chunks(w4.max(1)).step_by(3) {
+                row.mv
+                    .extend(line.chunks(4).flat_map(|b| [b.first(), b.get(3)]).flatten());
+            }
+        } else {
+            row.mv.extend_from_slice(lines);
+        }
+        row.refs
+            .extend_from_slice(m.refs.get(r * 2 * w8..(r + 1) * 2 * w8).unwrap_or_default());
+        row.pics
+            .extend_from_slice(m.pics.get(r * 2 * w8..(r + 1) * 2 * w8).unwrap_or_default());
+        row
+    }
+
+    /// Takes a whole decoded picture's planes and motion and says every row is published.
+    pub(crate) fn publish_whole(&self, whole: Whole) {
+        let _ = self.whole.set(whole);
+        self.say_published(self.mbs_y);
+    }
+
+    /// Says the first `n` rows are published, waking the threads waiting for them.
+    fn say_published(&self, n: usize) {
+        let mut done = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        if n > *done {
+            *done = n;
+            self.published.store(n, Ordering::Release);
+            self.more.notify_all();
+        }
+    }
+
+    /// Says every row is published, those never written read as empty: for a picture whose
+    /// decoding stopped, so no thread waits for it forever.
+    pub(crate) fn give_up(&self) {
+        self.say_published(self.mbs_y);
+    }
+
+    /// Waits until the first `n` rows are published (all of them, for `n` past the picture).
+    pub(crate) fn wait(&self, n: usize) {
+        let n = n.min(self.mbs_y);
+        if self.published.load(Ordering::Acquire) >= n {
+            return;
+        }
+        let mut done = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        while *done < n {
+            done = self.more.wait(done).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// Whether the whole picture is published.
+    pub(crate) fn finished(&self) -> bool {
+        self.published.load(Ordering::Acquire) >= self.mbs_y
+    }
+
+    /// Waits until the whole picture is published.
+    pub(crate) fn wait_all(&self) {
+        self.wait(self.mbs_y);
+    }
+
+    /// Luma line `y`, whose row must be published; empty where it isn't.
+    pub(crate) fn luma(&self, y: usize) -> &[u8] {
+        let w = self.width();
+        if let Some((planes, _)) = self.whole.get() {
+            return planes.y.get(y * w..(y + 1) * w).unwrap_or_default();
+        }
+        self.rows
+            .get(y / 16)
+            .and_then(OnceLock::get)
+            .and_then(|r| r.y.get((y % 16) * w..(y % 16 + 1) * w))
+            .unwrap_or_default()
+    }
+
+    /// Line `y` of chroma component `comp` (0 for Cb, 1 for Cr).
+    pub(crate) fn chroma(&self, comp: usize, y: usize) -> &[u8] {
+        let w = self.width() / 2;
+        if let Some((planes, _)) = self.whole.get() {
+            let plane = if comp == 0 { &planes.cb } else { &planes.cr };
+            return plane.get(y * w..(y + 1) * w).unwrap_or_default();
+        }
+        self.rows
+            .get(y / 8)
+            .and_then(OnceLock::get)
+            .and_then(|r| {
+                let plane = if comp == 0 { &r.cb } else { &r.cr };
+                plane.get((y % 8) * w..(y % 8 + 1) * w)
+            })
+            .unwrap_or_default()
+    }
+
+    /// The vectors of 4x4 block (`x`, `y`) of the picture's grid.
+    /// What isn't kept reads as zero vectors, whether the picture came in rows or whole, so
+    /// every thread count reads the same.
+    pub(crate) fn mv(&self, x: usize, y: usize) -> [[i16; 2]; 2] {
+        let w4 = self.mbs_x * 4;
+        let corner = (y % 4).is_multiple_of(3) && (x % 4).is_multiple_of(3);
+        if self.keep == Keep::Nothing || (self.keep == Keep::Corners && !corner) {
+            return [[0; 2]; 2];
+        }
+        if let Some((_, motion)) = self.whole.get() {
+            return motion.mv.get(y * w4 + x).copied().unwrap_or_default();
+        }
+        let at = match self.keep {
+            Keep::All => (y % 4) * w4 + x,
+            // Only corners are kept: the first and last block of each macroblock, in its first
+            // and last line.
+            _ => (y % 4 / 3) * (w4 / 2) + (x / 4) * 2 + x % 4 / 3,
+        };
+        self.rows
+            .get(y / 4)
+            .and_then(OnceLock::get)
+            .and_then(|r| r.mv.get(at))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// The reference indices and the pictures they name of 8x8 block (`x`, `y`) of the
+    /// picture's 8x8 grid; −1 for none.
+    pub(crate) fn refs(&self, x: usize, y: usize) -> ([i8; 2], [i32; 2]) {
+        let w8 = self.mbs_x * 2;
+        if self.keep == Keep::Nothing {
+            return ([-1, -1], [-1, -1]);
+        }
+        if let Some((_, motion)) = self.whole.get() {
+            let at = y * w8 + x;
+            let refs = motion.refs.get(at).copied().unwrap_or([-1, -1]);
+            let pics = motion.pics.get(at).copied().unwrap_or([-1, -1]);
+            return (refs, pics);
+        }
+        let row = self.rows.get(y / 2).and_then(OnceLock::get);
+        let at = (y % 2) * w8 + x;
+        let refs = row.and_then(|r| r.refs.get(at)).copied();
+        let pics = row.and_then(|r| r.pics.get(at)).copied();
+        (refs.unwrap_or([-1, -1]), pics.unwrap_or([-1, -1]))
+    }
+}
+
+impl Drop for Frame {
+    fn drop(&mut self) {
+        let Some(pool) = self.pool.take() else {
+            return;
+        };
+        let mut spare = pool.lock().unwrap_or_else(PoisonError::into_inner);
+        spare
+            .rows
+            .extend(self.rows.iter_mut().filter_map(OnceLock::take));
+        spare.wholes.extend(self.whole.take());
+    }
+}

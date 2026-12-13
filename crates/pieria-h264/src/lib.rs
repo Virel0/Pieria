@@ -28,6 +28,7 @@ mod deblock;
 mod decoder;
 mod direct;
 mod error;
+mod frame;
 mod inter;
 mod intra;
 mod layer;
@@ -38,13 +39,14 @@ mod output;
 mod picture;
 mod recon;
 mod residual;
+mod rows;
 mod slice;
 mod store;
 mod tables;
 mod transform;
 mod weights;
 
-pub use decoder::{Decoder, Sink};
+pub use decoder::{Decoder, Sink, decode_threaded};
 pub use error::DecodeError;
 pub use output::{Frame, Stats};
 

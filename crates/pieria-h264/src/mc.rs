@@ -49,14 +49,20 @@ fn block(
         let mv = mvs
             .get(list)
             .map_or([0, 0], |m| [i32::from(m[0]), i32::from(m[1])]);
-        let f = &rp.frame.planes;
+        let f = &*rp.frame.frame;
+        // The rows the 6-tap filter reaches below the block, three past its last line, must
+        // be finished in the reference; chroma's reach less far.
+        let bottom = (y + h + 2) as isize + (mv[1] >> 2) as isize;
+        f.wait(usize::try_from(bottom).unwrap_or(0) / 16 + 1);
         if let (Some(l), Some(cb), Some(cr)) =
             (p.luma.get_mut(list), p.cb.get_mut(list), p.cr.get_mut(list))
         {
-            interp::luma(&f.y, (f.width, f.height), (x, y), mv, (w, h), l);
-            let size = (f.width / 2, f.height / 2);
-            interp::chroma(&f.cb, size, (x / 2, y / 2), mv, (w / 2, h / 2), cb);
-            interp::chroma(&f.cr, size, (x / 2, y / 2), mv, (w / 2, h / 2), cr);
+            let size = (f.width(), f.height());
+            interp::luma_lines(|y| f.luma(y), size, (x, y), mv, (w, h), l);
+            let size = (size.0 / 2, size.1 / 2);
+            let at = (x / 2, y / 2);
+            interp::chroma_lines(|y| f.chroma(0, y), size, at, mv, (w / 2, h / 2), cb);
+            interp::chroma_lines(|y| f.chroma(1, y), size, at, mv, (w / 2, h / 2), cr);
         }
         if let Some(u) = used.get_mut(list) {
             *u = Some(rp);

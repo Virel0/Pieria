@@ -1,26 +1,22 @@
-//! A picture's life in the [`Decoder`]: begun with its first slice, given its slot and the
-//! references it predicts from, its slices decoded into it, then concealed where no slice
-//! reached, deblocked, stored and ended in the decoded picture buffer.
+//! A picture's life in the [`Decoder`]: begun with its first slice, given its slot, its slices
+//! gathered with the references they predict from, then decoded as one job (on the calling
+//! thread or a worker), stored and ended in the decoded picture buffer.
 
 use std::sync::Arc;
 
 use pieria_headers::h264::{Picture, Pps, SliceHeader, SliceKind as HeaderKind, Sps};
-use pieria_headers::nal::rbsp;
 
 use super::checks::{
     check_contexts, check_format, check_slice, crop_of, frame_budget, starts_picture,
 };
+use super::job::{Job, SliceJob};
 use super::{Decoder, Sink};
-use crate::bits::Bits;
 use crate::error::{DecodeError, unsupported};
+use crate::frame::{Frame, Keep};
 use crate::output::Crop;
-use crate::picture::{Current, Kind, Motion, Planes};
-use crate::recon::Coeffs;
-use crate::slice::{self, RefPic, Slice, SliceKind};
+use crate::picture::{Motion, Planes};
 use crate::store::Stored;
 use crate::transform::LevelScales;
-use crate::weights::Weights;
-use crate::{deblock, inter};
 
 /// The picture being decoded.
 #[derive(Debug)]
@@ -35,8 +31,8 @@ pub(super) struct Pending {
     stored_poc: i32,
     id: i32,
     reference: bool,
-    /// Slices decoded so far.
-    slices: u32,
+    /// Its slices so far.
+    slices: Vec<SliceJob>,
     crop: Crop,
     scales: Box<LevelScales>,
 }
@@ -70,7 +66,7 @@ impl Decoder {
             check_slice(&sps, &header)?;
         }
         self.last = Some(header.clone());
-        self.decode_slice(nal, &header);
+        self.gather_slice(nal, header);
         Ok(())
     }
 
@@ -103,7 +99,7 @@ impl Decoder {
         let crop = crop_of(&sps);
         let slot = usize::from(picture.slot);
         self.prepare(&sps, slot, crop)?;
-        self.conceal_gaps(&picture, crop);
+        self.conceal_gaps(&picture, crop)?;
         let scales = Box::new(LevelScales::new(&pps.scaling_lists(&sps)));
         if let Some(t) = self.tags.get_mut(slot) {
             *t = self.tag;
@@ -123,7 +119,7 @@ impl Decoder {
             },
             id: self.next_id,
             reference: slice.nal_ref_idc != 0,
-            slices: 0,
+            slices: Vec::new(),
             crop,
             scales,
         });
@@ -131,53 +127,37 @@ impl Decoder {
         Ok(())
     }
 
-    /// Readies the grids and planes for a picture of `sps` in `slot`, reusing the planes of the
-    /// picture that slot held where they fit.
+    /// Readies the grey stand-in for pictures of `sps` and empties `slot` for the picture to
+    /// come; a change of size empties every slot.
     fn prepare(&mut self, sps: &Sps, slot: usize, crop: Crop) -> Result<(), DecodeError> {
         let mbs_x = sps.width_in_mbs() as usize;
         let mbs_y = sps.frame_height_in_mbs() as usize;
-        let fits = |c: &Current| c.mbs_x == mbs_x && c.mbs_y == mbs_y;
-        if !self.work.as_ref().is_some_and(fits) {
-            self.work = Some(Current::new(mbs_x, mbs_y, &self.limits)?);
+        let fits = |s: &Stored| s.frame.mbs_x == mbs_x && s.frame.mbs_y == mbs_y;
+        if !self.grey.as_ref().is_some_and(fits) {
             self.stores.iter_mut().for_each(|s| *s = None);
-        }
-        let grey_fits = self
-            .grey
-            .as_ref()
-            .is_some_and(|g| g.planes.width == mbs_x * 16 && g.planes.height == mbs_y * 16);
-        if !grey_fits {
+            let frame = Frame::new(mbs_x, mbs_y, &self.limits, None)?;
+            frame.publish_whole((
+                Planes::new(mbs_x, mbs_y, 128, &self.limits)?,
+                Motion::new(mbs_x * mbs_y, &self.limits)?,
+            ));
             self.grey = Some(Stored {
-                planes: Planes::new(mbs_x, mbs_y, 128, &self.limits)?,
-                motion: Motion::new(mbs_x * mbs_y, &self.limits)?,
+                frame: Arc::new(frame),
                 id: -2,
                 poc: 0,
                 crop,
             });
         }
-        let old = self.stores.get_mut(slot).and_then(Option::take);
-        let Some(work) = self.work.as_mut() else {
-            return Ok(());
-        };
-        if work.planes.y.is_empty() {
-            match old {
-                Some(old) if old.planes.width == mbs_x * 16 && old.planes.height == mbs_y * 16 => {
-                    work.planes = old.planes;
-                    work.motion = old.motion;
-                }
-                _ => {
-                    work.planes = Planes::new(mbs_x, mbs_y, 0, &self.limits)?;
-                    work.motion = Motion::new(mbs_x * mbs_y, &self.limits)?;
-                }
-            }
+        // The slot's picture goes now, as one decoder would have reused its buffers.
+        if let Some(s) = self.stores.get_mut(slot) {
+            *s = None;
         }
-        work.reset();
         Ok(())
     }
 
     /// Fills each frame `picture` may refer to that was inferred for a gap in `frame_num` and
     /// not yet filled, from the last reference picture decoded, as lost pictures leave such
-    /// gaps and later pictures refer to them.
-    fn conceal_gaps(&mut self, picture: &Picture, crop: Crop) {
+    /// gaps and later pictures refer to them: a copy of its samples, with no motion.
+    fn conceal_gaps(&mut self, picture: &Picture, crop: Crop) -> Result<(), DecodeError> {
         for r in picture.references.iter().filter(|r| r.non_existing) {
             let slot = usize::from(r.slot);
             if self.concealed.get(slot) == Some(&Some(r.frame_num)) {
@@ -189,13 +169,9 @@ impl Decoder {
                 .and_then(Option::as_ref)
                 .or(self.grey.as_ref());
             let Some(source) = source else { continue };
+            let frame = copy_of(&source.frame, &self.limits)?;
             let filled = Stored {
-                planes: source.planes.clone(),
-                motion: self
-                    .grey
-                    .as_ref()
-                    .map(|g| g.motion.clone())
-                    .unwrap_or_default(),
+                frame: Arc::new(frame),
                 id: self.next_id,
                 poc: r.order.picture(),
                 crop,
@@ -208,11 +184,12 @@ impl Decoder {
                 *c = Some(r.frame_num);
             }
         }
+        Ok(())
     }
 
-    /// Decodes one slice of the picture begun, if one was.
-    fn decode_slice(&mut self, nal: &[u8], header: &SliceHeader) {
-        let lists = self.dpb.lists(header).ok();
+    /// Gathers one slice of the picture begun, if one was, with the pictures its lists name.
+    fn gather_slice(&mut self, nal: &[u8], header: SliceHeader) {
+        let lists = self.dpb.lists(&header).ok();
         let active = match header.kind() {
             HeaderKind::B => [
                 header.num_ref_idx_l0_active_minus1,
@@ -224,27 +201,14 @@ impl Decoder {
             }
             _ => [0, 0],
         };
-        let Decoder {
-            current,
-            stores,
-            grey,
-            work,
-            coeffs,
-            stats,
-            decoded,
-            concealed,
-            last_reference,
-            ..
-        } = self;
-        let (Some(p), Some(work), Some(grey)) = (current.as_mut(), work.as_mut(), grey.as_ref())
-        else {
+        let (Some(p), Some(grey)) = (self.current.as_mut(), self.grey.as_ref()) else {
             return;
         };
-        p.slices += 1;
         // "No reference picture" stands for the last reference picture decoded, as a frame
         // inferred for a gap does, or mid-grey before there is one.
-        let stand_in = last_reference
-            .and_then(|s| stores.get(s))
+        let stand_in = self
+            .last_reference
+            .and_then(|s| self.stores.get(s))
             .and_then(Option::as_ref)
             .unwrap_or(grey);
         let mut missing = false;
@@ -257,59 +221,65 @@ impl Decoder {
                 });
                 let found = entry.and_then(|e| {
                     let slot = usize::from(e.slot);
-                    let usable = decoded.get(slot) == Some(&true)
-                        || concealed.get(slot).is_some_and(Option::is_some);
-                    let frame = stores.get(slot)?.as_ref().filter(|_| usable)?;
-                    Some(RefPic {
-                        frame,
-                        poc: frame.poc,
-                        long_term: e.long_term,
-                    })
+                    let usable = self.decoded.get(slot) == Some(&true)
+                        || self.concealed.get(slot).is_some_and(Option::is_some);
+                    let frame = self.stores.get(slot)?.as_ref().filter(|_| usable)?;
+                    Some((frame.clone(), e.long_term))
                 });
                 missing |= found.is_none();
-                list.push(found.unwrap_or(RefPic {
-                    frame: stand_in,
-                    poc: stand_in.poc,
-                    long_term: false,
-                }));
+                list.push(found.unwrap_or_else(|| (stand_in.clone(), false)));
             }
         }
-        stats.missing_references += u64::from(missing);
-        let mut s = slice_context(p, header, refs);
-        let data = rbsp(nal.get(1..).unwrap_or_default());
-        let start = usize::try_from(header.header_bits.saturating_sub(8)).unwrap_or(usize::MAX);
-        let bits = Bits::new(&data, start);
-        let first = header.first_mb_in_slice as usize;
-        let (_, result) = if p.pps.entropy_coding_mode {
-            slice::cabac(&mut s, work, coeffs, bits, first)
-        } else {
-            slice::cavlc(&mut s, work, coeffs, bits, first)
-        };
-        if result.is_err() {
-            stats.damaged_slices += 1;
-            // A block that broke off may have left levels its macroblock never cleared.
-            **coeffs = Coeffs::default();
-        }
+        self.stats.missing_references += u64::from(missing);
+        p.slices.push(SliceJob {
+            nal: nal.to_vec(),
+            header,
+            refs,
+        });
     }
 
-    /// Ends the picture being decoded, if any: conceals the macroblocks no slice decoded,
-    /// deblocks it, stores it, and hands on what the buffer puts out.
+    /// Ends the picture being decoded, if any: has it decoded (on a worker, if there are
+    /// any), stores it, and hands on what the buffer puts out.
     pub(super) fn end_picture(&mut self, sink: &mut Sink<'_>) -> Result<(), DecodeError> {
         let Some(p) = self.current.take() else {
             return Ok(());
         };
-        let Some(work) = self.work.as_mut() else {
-            return Ok(());
+        let mbs_x = p.sps.width_in_mbs() as usize;
+        let mbs_y = p.sps.frame_height_in_mbs() as usize;
+        let shared = self.workers.is_some();
+        let pool = Some(self.pool.clone());
+        let keep = if !p.reference {
+            Keep::Nothing
+        } else if p.sps.direct_8x8_inference {
+            Keep::Corners
+        } else {
+            Keep::All
         };
-        let source = self
+        let frame = Arc::new(Frame::new(mbs_x, mbs_y, &self.limits, pool)?.keeping(keep));
+        let conceal_from = self
             .last_reference
             .and_then(|s| self.stores.get(s))
-            .and_then(Option::as_ref);
-        self.stats.concealed_macroblocks += conceal(work, source);
-        deblock::picture(work);
+            .and_then(Option::as_ref)
+            .cloned();
+        let job = Job {
+            sps: p.sps,
+            pps: p.pps,
+            poc: p.poc,
+            scales: p.scales,
+            slices: p.slices,
+            frame: Arc::clone(&frame),
+            conceal_from,
+            shared,
+            limits: self.limits,
+        };
+        let found = match self.workers.as_mut() {
+            Some(w) => w.send(job)?,
+            None => self.worker.run(&job, &self.pool)?,
+        };
+        self.stats.damaged_slices += found.damaged_slices;
+        self.stats.concealed_macroblocks += found.concealed_macroblocks;
         let stored = Stored {
-            planes: std::mem::take(&mut work.planes),
-            motion: std::mem::take(&mut work.motion),
+            frame,
             id: p.id,
             poc: p.stored_poc,
             crop: p.crop,
@@ -339,74 +309,25 @@ impl Decoder {
     }
 }
 
-/// What a slice of picture `p` with header `h` shares among its macroblocks.
-fn slice_context<'a>(p: &'a Pending, h: &SliceHeader, refs: [Vec<RefPic<'a>>; 2]) -> Slice<'a> {
-    let kind = match h.kind() {
-        HeaderKind::P | HeaderKind::Sp => SliceKind::P,
-        HeaderKind::B => SliceKind::B,
-        _ => SliceKind::I,
-    };
-    let weights = match (kind, &h.pred_weight_table) {
-        (SliceKind::P | SliceKind::B, Some(table)) => Weights::Explicit(table.clone()),
-        (SliceKind::B, None) if p.pps.weighted_bipred_idc == 2 => Weights::Implicit,
-        _ => Weights::Default,
-    };
-    let qp = 26 + i32::from(p.pps.pic_init_qp_minus26) + i32::from(h.slice_qp_delta);
-    Slice {
-        kind,
-        num: p.slices,
-        qp,
-        slice_qp: qp,
-        cabac_init_idc: h.cabac_init_idc,
-        constrained_intra: p.pps.constrained_intra_pred,
-        transform_8x8_mode: p.pps.transform_8x8_mode,
-        direct_8x8_inference: p.sps.direct_8x8_inference,
-        direct_spatial: h.direct_spatial_mv_pred,
-        chroma_offsets: [
-            p.pps.chroma_qp_index_offset,
-            p.pps.second_chroma_qp_index_offset,
-        ],
-        filter: (
-            h.disable_deblocking_filter_idc,
-            h.slice_alpha_c0_offset_div2.saturating_mul(2),
-            h.slice_beta_offset_div2.saturating_mul(2),
-        ),
-        scales: &p.scales,
-        refs,
-        weights,
-        poc: p.poc,
-    }
-}
-
-/// Conceals every macroblock of `pic` no slice decoded: its samples from the same place in
-/// `source`, the last reference picture, or mid-grey without one. Gives how many there were.
-fn conceal(pic: &mut Current, source: Option<&Stored>) -> u64 {
-    let mut count = 0;
-    for mb in 0..pic.mbs.len() {
-        if pic.mb(mb).kind != Kind::None {
-            continue;
+/// A finished copy of `source`'s samples, once it is finished, with no motion.
+fn copy_of(source: &Frame, limits: &pieria_core::Limits) -> Result<Frame, DecodeError> {
+    source.wait_all();
+    let (mbs_x, mbs_y) = (source.mbs_x, source.mbs_y);
+    let mut planes = Planes::new(mbs_x, mbs_y, 0, limits)?;
+    let (w, cw) = (planes.width, planes.width / 2);
+    for (y, line) in planes.y.chunks_exact_mut(w.max(1)).enumerate() {
+        for (d, &s) in line.iter_mut().zip(source.luma(y)) {
+            *d = s;
         }
-        count += 1;
-        inter::no_motion(pic, mb);
-        let (mx, my) = (mb % pic.mbs_x, mb / pic.mbs_x);
-        let w = pic.planes.width;
-        let planes = [
-            (&mut pic.planes.y, source.map(|s| &s.planes.y), w, 16),
-            (&mut pic.planes.cb, source.map(|s| &s.planes.cb), w / 2, 8),
-            (&mut pic.planes.cr, source.map(|s| &s.planes.cr), w / 2, 8),
-        ];
-        for (plane, from, stride, n) in planes {
-            for row in 0..n {
-                let at = (my * n + row) * stride + mx * n;
-                let Some(dst) = plane.get_mut(at..at + n) else {
-                    continue;
-                };
-                match from.and_then(|f| f.get(at..at + n)) {
-                    Some(src) => dst.copy_from_slice(src),
-                    None => dst.fill(128),
-                }
+    }
+    for (comp, plane) in [&mut planes.cb, &mut planes.cr].into_iter().enumerate() {
+        for (y, line) in plane.chunks_exact_mut(cw.max(1)).enumerate() {
+            for (d, &s) in line.iter_mut().zip(source.chroma(comp, y)) {
+                *d = s;
             }
         }
     }
-    count
+    let frame = Frame::new(mbs_x, mbs_y, limits, None)?;
+    frame.publish_whole((planes, Motion::new(mbs_x * mbs_y, limits)?));
+    Ok(frame)
 }

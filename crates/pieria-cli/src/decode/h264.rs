@@ -1,7 +1,8 @@
 //! `pieria decode` on H.264: an Annex B byte stream decoded on the processor by `pieria-h264`,
 //! each frame's displayed part written as raw planes, Y, Cb then Cr, 8 bits a sample, 4:2:0.
-//! It decodes on one thread, so `--threads` is refused (status 2) rather than passed over. The
-//! summary lists the frames' sizes in runs, as a stream may change size at an IDR picture.
+//! Pictures decode on `--threads` worker threads, or as many as the machine has cores free;
+//! every count gives the same bytes. The summary lists the frames' sizes in runs, as a stream
+//! may change size at an IDR picture.
 //! Exit status 4 means the stream needs what the decoder doesn't do (`pieria_h264::Decoder`
 //! names what it refuses).
 
@@ -12,7 +13,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use pieria_core::Limits;
-use pieria_h264::{DecodeError, Decoder, Frame};
+use pieria_h264::{DecodeError, Frame, Stats, decode_threaded};
 use serde::Serialize;
 
 use super::write_failed;
@@ -100,12 +101,6 @@ pub(crate) fn decode(
     output: &OsString,
     threads: Option<pieria_core::Threads>,
 ) -> Result<Summary, Failure> {
-    if threads.is_some() {
-        return Err(Failure::new(
-            2,
-            "--threads is for MPEG-2: H.264 decodes on one thread for now",
-        ));
-    }
     let started = Instant::now();
     if Path::new(output)
         .extension()
@@ -121,29 +116,32 @@ pub(crate) fn decode(
     let out = File::create(output)
         .map_err(|e| Failure::new(1, format!("can't create the output: {}", e.kind())))?;
     let mut out = BufWriter::with_capacity(1 << 20, out);
+    let threads = threads.unwrap_or_else(pieria_core::Threads::free);
     let mut units = Units::new(file, &limits);
-    let mut d = Decoder::new(&limits);
     let (mut sizes, mut planar) = (Vec::<Sizes>::new(), Vec::new());
-    let mut sink = |f: &Frame<'_>| {
-        match sizes.last_mut() {
-            Some(run) if [run.width, run.height] == f.size => run.frames += 1,
-            _ => sizes.push(Sizes {
-                width: f.size[0],
-                height: f.size[1],
-                frames: 1,
-            }),
+    let decoded = decode_threaded(threads, limits, |d| -> Result<Stats, Failure> {
+        let mut sink = |f: &Frame<'_>| {
+            match sizes.last_mut() {
+                Some(run) if [run.width, run.height] == f.size => run.frames += 1,
+                _ => sizes.push(Sizes {
+                    width: f.size[0],
+                    height: f.size[1],
+                    frames: 1,
+                }),
+            }
+            write_frame(&mut out, f, &mut planar)
+        };
+        while let Some(nal) = units
+            .next_unit()
+            .map_err(|e| Failure::new(3, format!("can't read the file: {}", e.kind())))?
+        {
+            d.push(&nal, &mut sink).map_err(decode_failure)?;
         }
-        write_frame(&mut out, f, &mut planar)
-    };
-    while let Some(nal) = units
-        .next_unit()
-        .map_err(|e| Failure::new(3, format!("can't read the file: {}", e.kind())))?
-    {
-        d.push(&nal, &mut sink).map_err(decode_failure)?;
-    }
-    d.finish(&mut sink).map_err(decode_failure)?;
+        d.finish(&mut sink).map_err(decode_failure)?;
+        Ok(d.stats())
+    });
+    let stats = decoded.map_err(failure)??;
     out.flush().map_err(|e| write_failed(&e))?;
-    let stats = d.stats();
     if stats.frames == 0 {
         return Err(Failure::new(5, "no H.264 picture in the input"));
     }
@@ -166,7 +164,7 @@ pub(crate) fn decode(
         dropped_pictures: stats.dropped_pictures,
         missing_references: stats.missing_references,
         redundant_slices: stats.redundant_slices,
-        threads: 1,
+        threads: threads.get(),
         wall_seconds: started.elapsed().as_secs_f64(),
     })
 }
