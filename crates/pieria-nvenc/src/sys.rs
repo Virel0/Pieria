@@ -18,9 +18,9 @@ use libloading::Library;
 use load::{Cuda, Nvenc, load};
 use pieria_core::Limits;
 
-use crate::Error;
 use crate::ffi::{self, cuda};
 use crate::settings::{self, Settings};
+use crate::{Codec, Error};
 
 mod encode;
 mod load;
@@ -33,8 +33,10 @@ const CUDA_LIBRARY: &str = "libcuda.so.1";
 const NVENC_LIBRARY: &str = "libnvidia-encode.so.1";
 /// Bytes offered for the parameter sets; the header's `NV_MAX_SEQ_HDR_LEN` is 512.
 const PARAMETER_SETS_CAPACITY: u32 = 1024;
-/// The widest row pitch taken from `cuMemAllocPitch`, beyond any 4,096-sample row's.
+/// The widest row pitch taken from `cuMemAllocPitch`, beyond any 8,192-sample row of P010's.
 const MAX_PITCH: usize = 1 << 16;
+/// The most codecs read from the driver's list; it lists three.
+const MAX_CODECS: usize = 16;
 
 /// One picture's place: its CUDA memory, NVENC's handles for it, and its output buffer.
 struct Slot {
@@ -47,14 +49,18 @@ struct Slot {
     queued: Option<u64>,
 }
 
-/// An NVENC session on the machine's first CUDA device, encoding H.264.
+/// An NVENC session on a CUDA device, encoding one [`Codec`].
 pub struct Nvidia {
     cuda: Cuda,
     nvenc: Nvenc,
     context: *mut c_void,
     encoder: *mut c_void,
     slots: Vec<Slot>,
-    width: usize,
+    codec: Codec,
+    /// The pictures' width, in samples.
+    width: u32,
+    /// The bytes of each row of a picture: its width, twice that for P010.
+    row_bytes: usize,
     height: u32,
     parameter_sets: Vec<u8>,
     /// Pictures the driver has taken.
@@ -119,8 +125,8 @@ impl Nvidia {
         &self.parameter_sets
     }
 
-    /// Loads NVIDIA's driver, opens an NVENC session for `settings` on the first CUDA device,
-    /// and makes room for [`Settings::slots`] pictures.
+    /// Loads NVIDIA's driver, opens an NVENC session for `settings` in H.264 on the first CUDA
+    /// device, and makes room for [`Settings::slots`] pictures.
     pub fn open(settings: &Settings, limits: &Limits) -> Result<Self, Error> {
         Self::open_on(0, settings, limits)
     }
@@ -128,7 +134,18 @@ impl Nvidia {
     /// As [`Nvidia::open`], on the CUDA device numbered `device` from 0 in the driver's order;
     /// one past the last gives [`Error::NoDevice`].
     pub fn open_on(device: u32, settings: &Settings, limits: &Limits) -> Result<Self, Error> {
-        settings.check()?;
+        Self::open_codec_on(device, Codec::H264, settings, limits)
+    }
+
+    /// As [`Nvidia::open_on`], encoding `codec`. A GPU whose NVENC doesn't list the codec gives
+    /// [`Error::NoCodec`].
+    pub fn open_codec_on(
+        device: u32,
+        codec: Codec,
+        settings: &Settings,
+        limits: &Limits,
+    ) -> Result<Self, Error> {
+        settings.check_for(codec)?;
         let cuda_library = load(CUDA_LIBRARY, "libcuda.so.1 couldn't be loaded")?;
         let nvenc_library = load(NVENC_LIBRARY, "libnvidia-encode.so.1 couldn't be loaded")?;
         let mut gpu = Self {
@@ -137,7 +154,9 @@ impl Nvidia {
             context: ptr::null_mut(),
             encoder: ptr::null_mut(),
             slots: Vec::new(),
-            width: settings.width as usize,
+            codec,
+            width: settings.width,
+            row_bytes: settings.width as usize * if codec.ten_bit() { 2 } else { 1 },
             height: settings.height,
             parameter_sets: Vec::new(),
             submissions: 0,
@@ -186,6 +205,7 @@ impl Nvidia {
         if encoder.is_null() {
             return Err(Error::Driver("nvEncOpenEncodeSessionEx gave no session"));
         }
+        self.check_codec()?;
         let mut preset = ffi::PresetConfig {
             version: ffi::PRESET_CONFIG_VER,
             preset_cfg: settings::EMPTY_CONFIG,
@@ -193,7 +213,7 @@ impl Nvidia {
             reserved2: [0; 64],
         };
         let (codec, guid, tuning) = (
-            ffi::CODEC_H264,
+            self.codec.guid(),
             settings.preset_guid(),
             settings.tuning_value(),
         );
@@ -203,12 +223,35 @@ impl Nvidia {
             unsafe { (self.nvenc.preset_config)(encoder, codec, guid, tuning, &mut preset) };
         nvenc_ok(status, "nvEncGetEncodePresetConfigEx")?;
         let mut config = preset.preset_cfg;
-        settings::configure(&mut config, settings);
-        let mut init = settings::initialize_params(settings, &mut config);
+        settings::configure_codec(&mut config, settings, self.codec);
+        let mut init = settings::initialize_codec_params(settings, self.codec, &mut config);
         // SAFETY: an open session and live, versioned structures; `init` points at `config`,
         // which outlives the call.
         let status = unsafe { (self.nvenc.initialize)(encoder, &mut init) };
         nvenc_ok(status, "nvEncInitializeEncoder")
+    }
+
+    /// Checks the session's NVENC lists the codec among those it encodes.
+    fn check_codec(&self) -> Result<(), Error> {
+        let mut listed = [ffi::Guid::default(); MAX_CODECS];
+        let mut count = 0_u32;
+        // SAFETY: an open session; the driver writes at most `MAX_CODECS` GUIDs to `listed`,
+        // which holds that many, and their number to `count`, both live for the call.
+        let status = unsafe {
+            (self.nvenc.encode_guids)(
+                self.encoder,
+                listed.as_mut_ptr(),
+                MAX_CODECS as u32,
+                &mut count,
+            )
+        };
+        nvenc_ok(status, "nvEncGetEncodeGUIDs")?;
+        let listed = listed.get(..count as usize).unwrap_or(&listed);
+        if listed.contains(&self.codec.guid()) {
+            Ok(())
+        } else {
+            Err(Error::NoCodec(self.codec.missing()))
+        }
     }
 
     fn read_parameter_sets(&mut self) -> Result<(), Error> {
@@ -241,8 +284,9 @@ impl Nvidia {
         let (mut device, mut pitch) = (0, 0);
         // SAFETY: `open` made the session's context current; the allocation's address and
         // pitch are written to live locals; 16 is an element size the call takes.
-        let code =
-            unsafe { (self.cuda.mem_alloc_pitch)(&mut device, &mut pitch, self.width, rows, 16) };
+        let code = unsafe {
+            (self.cuda.mem_alloc_pitch)(&mut device, &mut pitch, self.row_bytes, rows, 16)
+        };
         cuda_ok(code, "cuMemAllocPitch")?;
         self.slots.push(Slot {
             device,
@@ -252,7 +296,7 @@ impl Nvidia {
             bitstream: ptr::null_mut(),
             queued: None,
         });
-        if device == 0 || !(self.width..=MAX_PITCH).contains(&pitch) {
+        if device == 0 || !(self.row_bytes..=MAX_PITCH).contains(&pitch) {
             return Err(Error::Driver(
                 "cuMemAllocPitch gave no memory or a pitch out of bounds",
             ));
@@ -261,13 +305,13 @@ impl Nvidia {
         let mut register = ffi::RegisterResource {
             version: ffi::REGISTER_RESOURCE_VER,
             resource_type: ffi::RESOURCE_CUDA_DEVICE_PTR,
-            width: self.width as u32,
+            width: self.width,
             height: self.height,
             pitch: pitch as u32,
             sub_resource_index: 0,
             resource_to_register: device as *mut c_void,
             registered_resource: ptr::null_mut(),
-            buffer_format: ffi::BUFFER_FORMAT_NV12,
+            buffer_format: self.codec.buffer_format(),
             buffer_usage: ffi::USAGE_INPUT_IMAGE,
             input_fence_point: ptr::null_mut(),
             chroma_offset: [0; 2],
@@ -275,7 +319,8 @@ impl Nvidia {
             reserved2: [0; 61],
         };
         // SAFETY: an initialised session and a live, versioned structure describing CUDA
-        // memory of `pitch` x `rows` bytes this session allocated.
+        // memory of `pitch` x `rows` bytes this session allocated, `pitch` at least a row of
+        // `width` samples in the format named.
         let status = unsafe { (self.nvenc.register)(self.encoder, &mut register) };
         let mut bitstream = ffi::CreateBitstreamBuffer {
             version: ffi::CREATE_BITSTREAM_BUFFER_VER,

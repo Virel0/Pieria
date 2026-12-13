@@ -14,6 +14,8 @@ pub enum Error {
     NoDriver(&'static str),
     /// The driver lists no CUDA device.
     NoDevice,
+    /// The GPU's NVENC doesn't encode the codec asked for: this.
+    NoCodec(&'static str),
     /// The driver offers NVENC only up to this API version, older than Pieria's.
     DriverTooOld {
         /// The driver's newest API version, major and minor.
@@ -47,7 +49,7 @@ impl Error {
     pub fn unavailable(&self) -> bool {
         matches!(
             self,
-            Self::NoDriver(_) | Self::NoDevice | Self::DriverTooOld { .. }
+            Self::NoDriver(_) | Self::NoDevice | Self::NoCodec(_) | Self::DriverTooOld { .. }
         )
     }
 }
@@ -58,6 +60,7 @@ impl fmt::Display for Error {
             Self::Settings(rule) => write!(f, "settings NVENC can't take: {rule}"),
             Self::NoDriver(what) => write!(f, "no NVIDIA driver: {what}"),
             Self::NoDevice => f.write_str("the NVIDIA driver lists no CUDA device"),
+            Self::NoCodec(what) => f.write_str(what),
             Self::DriverTooOld {
                 offers: (major, minor),
             } => write!(

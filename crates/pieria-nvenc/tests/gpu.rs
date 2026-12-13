@@ -8,7 +8,7 @@
 )]
 
 use pieria_core::Limits;
-use pieria_nvenc::{Nvidia, Packet, RateControl, Settings, Tuning, open};
+use pieria_nvenc::{Codec, Nvidia, Packet, RateControl, Settings, Tuning, open, open_codec};
 
 fn settings() -> Settings {
     Settings {
@@ -178,4 +178,72 @@ fn encoders_on_one_thread_dropped_in_creation_order_leave_a_third_working() {
     let packets = encode(s);
     let idr: Vec<u64> = packets.iter().filter(|p| p.idr).map(|p| p.index).collect();
     assert_eq!(idr, [0, 5, 10]);
+}
+
+/// Picture `n` of the moving square as P010: each 8-bit sample in the top bits of 16.
+fn picture_p010(settings: &Settings, n: usize) -> Vec<u8> {
+    picture(settings, n)
+        .into_iter()
+        .flat_map(|v| (u16::from(v) << 8).to_le_bytes())
+        .collect()
+}
+
+/// Twelve pictures of the moving square in `codec`, at constant QP `qp`.
+fn encode_codec(codec: Codec, qp: u8) -> Vec<Packet> {
+    let s = Settings {
+        rate_control: RateControl::ConstantQp(qp),
+        ..settings()
+    };
+    let mut encoder = open_codec(codec, s, 0, &Limits::default()).unwrap();
+    assert_eq!(encoder.codec(), codec);
+    let mut out = Vec::new();
+    for n in 0..12 {
+        let picture = if codec.ten_bit() {
+            picture_p010(&s, n)
+        } else {
+            picture(&s, n)
+        };
+        encoder.push(&picture, &mut out).unwrap();
+    }
+    encoder.finish(&mut out).unwrap();
+    out
+}
+
+#[test]
+#[ignore = "needs an NVIDIA GPU and driver"]
+fn encodes_h265_and_av1_segments_each_starting_with_a_key_picture() {
+    for (codec, qp) in [
+        (Codec::Hevc, 28),
+        (Codec::Hevc10, 28),
+        (Codec::Av1, 120),
+        (Codec::Av1_10, 120),
+    ] {
+        let packets = encode_codec(codec, qp);
+        assert_eq!(packets.len(), 12, "{codec:?}");
+        let idr: Vec<u64> = packets.iter().filter(|p| p.idr).map(|p| p.index).collect();
+        assert_eq!(idr, [0, 5, 10], "{codec:?}");
+        let first = &packets[0].bytes;
+        if codec.is_av1() {
+            assert!(
+                first.starts_with(&[0x12, 0x00, 0x0a]),
+                "{codec:?}: TD then header"
+            );
+        } else {
+            assert_eq!((first[4] >> 1) & 0x3f, 32, "{codec:?}: a VPS first");
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs an NVIDIA GPU and driver"]
+fn frees_each_h265_and_av1_session_so_many_can_be_opened_in_turn() {
+    for n in 0..12 {
+        let codec = [Codec::Hevc, Codec::Hevc10, Codec::Av1, Codec::Av1_10][n % 4];
+        let s = Settings {
+            lookahead: (n % 3) as u8 * 4,
+            rate_control: RateControl::Cbr(1_000_000),
+            ..settings()
+        };
+        drop(open_codec(codec, s, 0, &Limits::default()).unwrap());
+    }
 }
