@@ -103,23 +103,27 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
         }
     }
     let sizes = (o.width, o.height.unwrap_or(2), o.columns, o.rows);
-    (o.width > 0 && sheet_size(sizes, &Limits::default()).is_ok()).then_some(o)
+    (o.width > 0 && sheet_size(sizes).is_ok()).then_some(o)
 }
 
+/// The most bytes a sheet's planes may take: 128 MiB holds a 10×10 sheet of 640-wide pictures of
+/// portrait 4K video (640×1138, 6400×11380, about 109 MB), the largest Melete asks for. Sheets
+/// are the command's own allocation, sized by its options, not by the file.
+const SHEET_BYTES: u64 = 128 << 20;
+
 /// The width and height of a sheet of `columns` by `rows` pictures `width` by `height`: at most
-/// 65535 a side, as JPEG's frame header holds, and its planes within `limits`. Refused with
-/// status 2.
+/// 65535 a side, as JPEG's frame header holds, and its planes within [`SHEET_BYTES`]. Refused
+/// with status 2.
 fn sheet_size(
     (width, height, columns, rows): (usize, usize, usize, usize),
-    limits: &Limits,
 ) -> Result<(usize, usize), Failure> {
     let (sw, sh) = (width.saturating_mul(columns), height.saturating_mul(rows));
     if sw > 65535 || sh > 65535 {
         return Err(Failure::new(2, "sheets of at most 65535 pixels a side"));
     }
-    limits
-        .allocation((sw * sh * 3 / 2) as u64, 0)
-        .map_err(|_| Failure::new(2, "sheets larger than the limits allow"))?;
+    if (sw * sh * 3 / 2) as u64 > SHEET_BYTES {
+        return Err(Failure::new(2, "sheets of more than 128 MiB"));
+    }
     Ok((sw, sh))
 }
 
@@ -153,7 +157,7 @@ fn make(o: &Options) -> Result<Index, Failure> {
         .height
         .unwrap_or_else(|| picture_height(o.width, opened.size));
     let (w, h) = (o.width, height);
-    let (sw, sh) = sheet_size((w, h, o.columns, o.rows), &limits)?;
+    let (sw, sh) = sheet_size((w, h, o.columns, o.rows))?;
     let per_sheet = o.columns * o.rows;
     let blank = || Sheet {
         luma: vec![0; sw * sh],

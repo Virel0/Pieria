@@ -11,7 +11,10 @@ by `pieria-jpeg` at T.81's example tables scaled to 40 percent. It prints Melete
 them: from the file's start, or a transport stream's video start), and the `decoder` used. Pictures shown before
 the file's start, which an MP4 edit list leaves out, are never taken. Status 5 means no keyframe
 could be decoded, as Melete refuses ffmpeg's previews then; status 2, sheets over 65535 pixels a
-side (JPEG's most) or larger than the limits, refused before anything is decoded.
+side (JPEG's most) or whose planes would take more than 128 MiB, refused before anything is
+decoded. The cap is the sheets' own, not `Limits::max_allocation` (64 MiB, which is for what a
+file can make large): it holds a 10×10 sheet of 640-wide pictures of portrait 4K video, 640×1138
+each, 6400×11380 in all and about 109 MB, the largest Melete asks for.
 
 MPEG-2 and AV1 keyframes the interval passes over aren't decoded at all: each decodes alone
 and they come out in the order they go in. H.265 and H.264 keyframes are all decoded, as

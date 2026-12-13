@@ -110,23 +110,23 @@ fn says_why_when_no_gpu_can_decode() {
 
 #[test]
 fn refuses_a_sheet_too_large_before_decoding_anything() {
-    // 96x64 video at 8192 wide makes pictures 5462 high: two rows take 134 MB.
+    // 96x64 video at 8192 wide makes pictures 5462 high: three rows take 201 MB.
     let dir = std::env::temp_dir().join(format!("pieria-trickplay-large-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let mut o = options(&args("x x --width 8192 --columns 1 --rows 2")).unwrap();
+    let mut o = options(&args("x x --width 8192 --columns 1 --rows 3")).unwrap();
     o.input = file("mpeg2-keys-96x64.ts");
     o.dir = dir.clone();
     let started = std::time::Instant::now();
     let refused = make(&o).map(|_| ()).map_err(|f| (f.code, f.message));
     let written = std::fs::read_dir(&dir).unwrap().count();
     std::fs::remove_dir_all(&dir).unwrap();
-    assert_eq!(
-        refused,
-        Err((2, "sheets larger than the limits allow".to_owned()))
-    );
+    assert_eq!(refused, Err((2, "sheets of more than 128 MiB".to_owned())));
     assert_eq!(written, 0);
     assert!(started.elapsed().as_secs() < 5);
     assert!(options(&args("x x --width 640 --height 360")).is_some());
+    // Portrait 4K at Melete's widest previews: 10 by 10 pictures of 640x1138, 109 MB.
+    assert!(options(&args("x x --width 640 --height 1138")).is_some());
+    assert_eq!(picture_height(640, (2160, 3840)), 1138);
 }
 
 #[test]
