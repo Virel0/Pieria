@@ -31,8 +31,10 @@ Everything else is refused as unsupported, so a host hands the file to ffmpeg: c
 Pieria decoder; WavPack's hybrid mode; HE-AACv2, whose parametric stereo `pieria-aac`
 doesn't decode yet, as signalled in its setup or found in a frame's SBR data (a stream the probe
 only names HE-AACv2 as ffprobe does is left to the decoder); DTS whose core carries an extension (XCH, X96, XXCH) or comes with
-a DTS-HD substream, as probed (DTS ES, 96/24, HD High Resolution, HD Master Audio, Express) or as
-found in a frame; QuickTime's `lpcm` and MP4's `ipcm` and `fpcm` PCM; PCM in a fragmented movie;
+a DTS-HD substream, as probed (DTS ES, 96/24, HD High Resolution, Express) or as found in a
+frame, except DTS-HD Master Audio whose lossless audio `pieria-dts` decodes, as integers, by
+`docs/decisions/dts-lossless.md` (which refuses, among others, audio coded over the lossy core,
+as Blu-ray streams carry it); QuickTime's `lpcm` and MP4's `ipcm` and `fpcm` PCM; PCM in a fragmented movie;
 Blu-ray LPCM 7.1; Opus of a channel mapping family other than 0, 1 and 255, and Opus in a
 transport stream with a channel configuration code other than 1 to 6 and 8; and a stream whose sample rate or channels change part way, which
 `pieria-loudness` refuses.

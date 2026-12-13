@@ -10,7 +10,7 @@ use pieria_downmix::{Downmix, Layout, Levels};
 use crate::{Failure, failure};
 
 /// A fold-down asked for, and the matrix once the stream's channels are known.
-pub(super) struct Mixing {
+pub(crate) struct Mixing {
     to: Layout,
     levels: Levels,
     built: Option<Downmix>,
@@ -20,7 +20,7 @@ pub(super) struct Mixing {
 
 impl Mixing {
     /// A fold-down to `to` with `levels`.
-    pub(super) fn new(to: Layout, levels: Levels) -> Self {
+    pub(crate) fn new(to: Layout, levels: Levels) -> Self {
         Self {
             to,
             levels,
@@ -32,7 +32,7 @@ impl Mixing {
 
     /// `audio` folded down, with its speakers; none where it already has the layout's count of
     /// channels. Fewer channels than that, which ffmpeg would spread out, are unsupported.
-    pub(super) fn apply(
+    pub(crate) fn apply(
         &mut self,
         audio: &Audio<'_>,
         speakers: &[u32],
@@ -78,7 +78,7 @@ impl Mixing {
 }
 
 /// The layout `-ac N` folds to: 1, 2 or 6 channels.
-pub(super) fn layout(channels: &str) -> Option<Layout> {
+pub(crate) fn layout(channels: &str) -> Option<Layout> {
     match channels {
         "1" => Some(Layout::Mono),
         "2" => Some(Layout::Stereo),
@@ -88,7 +88,7 @@ pub(super) fn layout(channels: &str) -> Option<Layout> {
 }
 
 /// Levels from `CENTRE,SURROUND,LFE`, each a number from 0 to 1.
-pub(super) fn levels(text: &str) -> Option<Levels> {
+pub(crate) fn levels(text: &str) -> Option<Levels> {
     let mut parts = text.split(',').map(|p| p.trim().parse::<f64>().ok());
     let mut next = || parts.next().flatten().filter(|v| (0.0..=1.0).contains(v));
     let levels = Levels {

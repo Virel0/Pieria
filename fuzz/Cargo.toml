@@ -212,6 +212,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "dts_lossless"
+path = "fuzz_targets/dts_lossless.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "dts_twins"
 path = "fuzz_targets/dts_twins.rs"
 test = false

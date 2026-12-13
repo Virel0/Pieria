@@ -176,6 +176,7 @@ fn writes_planes_after_a_yuv4mpeg2_header() {
         size: [4, 2],
         data: &nv12,
         order: 0,
+        tag: None,
     };
     let mut writer = y4m::Writer::new();
     let mut out = Vec::new();
@@ -197,6 +198,7 @@ fn writes_planes_after_a_yuv4mpeg2_header() {
         size: [4, 2],
         data: &p010,
         order: 0,
+        tag: None,
     };
     let mut writer = y4m::Writer::new();
     let mut out = Vec::new();
@@ -216,6 +218,7 @@ fn writes_planes_after_a_yuv4mpeg2_header() {
         size: [2, 2],
         data: &p010[..12],
         order: 1,
+        tag: None,
     };
     assert!(writer.write(&mut out, &small).is_err());
 }
@@ -230,6 +233,7 @@ fn writes_pictures_of_odd_sizes() {
         size: [3, 3],
         data: &nv12,
         order: 0,
+        tag: None,
     };
     let mut out = Vec::new();
     y4m::Writer::new().write(&mut out, &frame).unwrap();
@@ -245,6 +249,7 @@ fn writes_pictures_of_odd_sizes() {
         size: [3, 3],
         data: &p010,
         order: 0,
+        tag: None,
     };
     let mut out = Vec::new();
     y4m::Writer::new().write(&mut out, &frame).unwrap();
