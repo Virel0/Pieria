@@ -5,10 +5,6 @@
 mod alloc;
 mod band;
 mod bands;
-#[allow(
-    dead_code,
-    reason = "the CELT frame encoder, which uses it, comes in a following change"
-)]
 pub(crate) mod encoder;
 mod energy;
 pub(crate) mod fft;
