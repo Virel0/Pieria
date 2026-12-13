@@ -44,9 +44,9 @@ fn rounds_each_time_to_its_second_halves_up() {
     assert_eq!(tick(12_460_000_000), 12);
 }
 
-/// The windows `make.sh` measured with ffmpeg, and each second's `t` and `pblack`.
-fn ffmpeg_windows() -> Vec<(String, String, Vec<Second>)> {
-    let path = PathBuf::from(file("mpeg2-share-96x64.blackframe"));
+/// The windows `make.sh` measured with ffmpeg on `name`, and each second's `t` and `pblack`.
+fn ffmpeg_windows(name: &str) -> Vec<(String, String, Vec<Second>)> {
+    let path = PathBuf::from(file(name));
     let text = std::fs::read_to_string(path).unwrap();
     text.lines()
         .map(|line| {
@@ -71,7 +71,7 @@ fn ffmpeg_windows() -> Vec<(String, String, Vec<Second>)> {
 fn measures_the_frames_ffmpeg_measures() {
     // Each frame's black share names it, so equal values mean the same frames were measured.
     for name in ["mpeg2-share-96x64.mkv", "mpeg2-share-96x64.ts"] {
-        for (start, length, want) in ffmpeg_windows() {
+        for (start, length, want) in ffmpeg_windows("mpeg2-share-96x64.blackframe") {
             let mut command = vec![file(name)];
             command.extend(args(&format!("--start {start} --length {length}")));
             let report = measure(&options(&command).unwrap()).unwrap();
@@ -83,3 +83,31 @@ fn measures_the_frames_ffmpeg_measures() {
         }
     }
 }
+
+#[test]
+fn measures_a_bt709_frame_as_ffmpegs_grey_does() {
+    // Dark colours near the black level in MPEG-2 tagged BT.709, where ffmpeg's grey isn't the
+    // luma (which comes 1 to 3 points off it here): every second within a point of ffmpeg's,
+    // on the same side of Melete's cut-off of 80, and most to the point.
+    let (mut seconds, mut exact) = (0, 0);
+    for (start, length, want) in ffmpeg_windows("mpeg2-dark709-96x64.blackframe") {
+        let mut command = vec![file("mpeg2-dark709-96x64.mkv")];
+        command.extend(args(&format!("--start {start} --length {length}")));
+        let report = measure(&options(&command).unwrap()).unwrap();
+        assert_eq!(report.frames.len(), want.len());
+        for (got, want) in report.frames.iter().zip(&want) {
+            assert_eq!(got.t, want.t);
+            assert!(
+                got.pblack.abs_diff(want.pblack) <= 1,
+                "{start}: {got:?} against {want:?}"
+            );
+            assert_eq!(got.pblack >= 80, want.pblack >= 80);
+            seconds += 1;
+            exact += usize::from(got.pblack == want.pblack);
+        }
+    }
+    assert!(exact >= EXACT_DARK, "{exact} of {seconds}");
+}
+
+/// The seconds of the dark clip measured to the point, of 25.
+const EXACT_DARK: usize = 21;

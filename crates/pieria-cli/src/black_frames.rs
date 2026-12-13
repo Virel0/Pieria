@@ -25,8 +25,9 @@ use serde::Serialize;
 
 use crate::gpu_decode::{Api, seconds_ns};
 use crate::stills::decoding::{Plan, Shown, Want, decode};
+use crate::stills::grey::grey;
+use crate::stills::picture::Planes;
 use crate::stills::reading::open_video;
-use crate::stills::scale::{Range, resize};
 use crate::{Failure, USAGE, print_json};
 
 const SECOND: i64 = 1_000_000_000;
@@ -121,8 +122,9 @@ fn tick(rel: i64) -> i64 {
 /// The frame chosen for the seconds from `tick` on: its luma plane and size.
 struct Chosen {
     tick: i64,
-    luma: Vec<u8>,
-    size: (usize, usize),
+    planes: Planes,
+    /// The colour matrix its headers or the stream's name.
+    matrix: Option<u8>,
 }
 
 /// Decodes the window and measures each second.
@@ -133,13 +135,9 @@ fn measure(o: &Options) -> Result<Report, Failure> {
     let from_ns = opened.start_ns.saturating_add(o.start_ns);
     let length = o.length_ns.unwrap_or(i64::MAX / 4);
     let until_ns = from_ns.saturating_add(length);
-    let range = if opened.full_range {
-        Range::Same
-    } else {
-        Range::LumaToFull
-    };
+    let full_range = opened.full_range;
     let share = |c: &Chosen| -> u32 {
-        let grey = resize(&c.luma, c.size, (o.width, height), range);
+        let grey = grey(&c.planes, (o.width, height), c.matrix, full_range);
         let black = grey.iter().filter(|&&s| s < o.threshold).count();
         (black * 100 / grey.len().max(1)) as u32
     };
@@ -175,8 +173,8 @@ fn measure(o: &Options) -> Result<Report, Failure> {
         }
         chosen = Some(Chosen {
             tick: chosen.as_ref().map_or(t, |c| c.tick.min(t)),
-            luma: shown.view.luma(),
-            size: shown.view.size(),
+            planes: shown.view.planes(),
+            matrix: shown.view.matrix().or(opened.matrix),
         });
         Ok(())
     };

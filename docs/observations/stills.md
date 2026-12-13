@@ -55,13 +55,39 @@ so each output names the frame it came from) and on test encodes.
 - **Size.** `scale=160:-2` makes 160 × `160 × height / width` rounded to the nearest even number,
   halves up: 66 for 1920×800 (66.67), 68 for 1920×804 (67.0), 90 for 1916×1076 (89.85).
 - **Grey.** `format=gray` widens limited-range luma: grey `= round((Y − 16) × 255 / 219)`, for
-  every level from 0 to 255 on flat frames, untagged or tagged BT.601. Full-range luma is kept,
-  but for a level of 32, which came out 31. Frames tagged with the BT.709 or BT.2020 matrix go
-  through R'G'B' instead: coloured pixels come out with BT.601's luma weights on the R'G'B'
-  their own matrix gives (flat Y 60 with Cb 90 gave 50, not 51; with Cr 90, 47), which 8 of 12
-  flat colours fitted exactly; grey pixels are as above. On one 1080p sample tagged BT.709,
-  ffmpeg's `pblack` was 75 every second where the luma gives 71, and on one of its frames
-  taking the tag away alone moved ffmpeg's from 72 to 71.
+  every level from 0 to 255 on flat frames, untagged or tagged BT.601 (`smpte170m`,
+  `bt470bg`). Full-range luma is kept, but for a level of 32, which came out 31.
+- **Grey of other matrices.** Frames tagged with another matrix (BT.709, BT.2020, SMPTE 240M,
+  FCC) go through R'G'B' instead; only the matrix tag matters, not the primaries or transfer.
+  - **The colour.** ffmpeg's own R'G'B' of such a frame (`format=rgb24`) is the matrix's within
+    a level (fixed-point offsets of about −0.14, −0.22 and −0.18 by a least-squares fit), each
+    kept within 0 to 255, and its grey is `round(0.299 R' + 0.587 G' + 0.114 B')` of that R'G'B'
+    for 390 of 392 flat colours: BT.601's weights, whatever the frame's matrix. Flat Y 60 with Cb
+    90 came out 50, not 51; with Cr 90, 47.
+  - **The order.** The conversion happens at the frame's own size, each sample taking the chroma
+    sample over it, and the grey picture is resized after: on a 96×64 BT.709 clip enlarged to
+    160×106, that order put 99.9% of samples within a level of ffmpeg's, against 76% for
+    converting after resizing.
+  - **The offset.** Resized, the grey comes out lower than that: where either side shrinks, flat
+    greys of every level tried came out between 1.79 and 1.94 levels below (60 gave 49, not 51;
+    235 gave 253); where nothing shrinks, an offset of 0.3 matched most samples of the enlarged
+    clip. Enlarged in both directions, flat grey 60 still gave 51. The model that follows from
+    this (`stills::grey`) gave ffmpeg's `pblack` for all 22 measured frames of a 1080p demo clip
+    tagged BT.709, where luma alone gave it for 2 (75 against 71 every second), and for 6 of 7
+    frames of a 10-bit BT.2020 clip, one a point low, where luma alone gave 5. Flat colours came
+    within a level of ffmpeg's, 306 of 392 (BT.709) and 320 (BT.2020) to the level.
 - **`blackframe`.** A sample is black when it's below the threshold (31 of a flat frame was, 32
   and 33 weren't); `pblack` is the share of black samples in whole percent rounded down (79.8%
   gave 79, 80.0% gave 80), and `amount=0` reports every tick.
+
+## Open
+
+- **H.265 frame dropping.** Leaving H.265's sub-layer non-reference pictures (`TRAIL_N` at
+  temporal ID 0, one sub-layer) out of `black-frames`' decoding should change nothing by the
+  spec, but through VA-API it moved 33 of 149 seconds of one x265 film by a point or more and
+  flipped one flag. Not found why; H.265 keeps every frame.
+- **One MP4 copy.** Sintel's MP4 matched ffmpeg's `pblack` to the point on 179 of 222 seconds,
+  where its Matroska and transport stream copies matched 214 and 212, with every flag the same.
+  Its keyframe times are ffmpeg's, it carries no colour tag, and a share-coded H.264 clip in MP4
+  matched every second; not found why.
+

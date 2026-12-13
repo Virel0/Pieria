@@ -41,6 +41,24 @@ ffmpeg $quiet -f lavfi -i testsrc2=size=96x64:rate=6 -t 12 -c:v libx264 -g 12 -b
 ffmpeg $quiet -ss 1.5 -i cut.tmp.mkv -c copy -t 8 h264-cut-96x64.mp4
 rm cut.tmp.mkv
 
+# ffmpeg's grey of flat colours from frames tagged BT.709 and BT.2020, at their own size: 8x8
+# patches, patch i at column i mod 32 and row i / 32, of luma 16 + 31 (i mod 8), Cb 16 + 37
+# (i / 8 mod 7) and Cr 16 + 37 (i / 56 mod 7).
+colours="lum='16+31*mod(floor(X/8)+32*floor(Y/8)\,8)'"
+colours="$colours:cb='16+37*mod(floor((floor(X/4)+32*floor(Y/4))/8)\,7)'"
+colours="$colours:cr='16+37*mod(floor((floor(X/4)+32*floor(Y/4))/56)\,7)'"
+for matrix in bt709 bt2020nc; do
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -f lavfi -i "nullsrc=size=256x104:rate=1:duration=1,format=yuv420p,geq=$colours" \
+    -vf "setparams=range=tv:colorspace=$matrix,format=gray" -f rawvideo "grey-$matrix.gray"
+done
+
+# Dark MPEG-2 tagged BT.709, its colours near the black level: testsrc2's luma times 0.38.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "testsrc2=size=96x64:rate=5:duration=12,lutyuv=y='val*0.38'" \
+  -c:v mpeg2video -q:v 4 -g 5 -bf 2 -color_primaries bt709 -color_trc bt709 -colorspace bt709 \
+  mpeg2-dark709-96x64.mkv
+
 # Melete's previews (src/trickplay/making.rs) at a 2-second interval, 3 for the cut: the times
 # showinfo logs.
 for f in mpeg2-keys-96x64.ts mpeg2-keys-96x64.mkv h264-cut-96x64.mp4; do
@@ -54,16 +72,22 @@ for f in mpeg2-keys-96x64.ts mpeg2-keys-96x64.mkv h264-cut-96x64.mp4; do
   rm -rf sheets
 done
 
-# Melete's black frames (src/segments/ending.rs) over windows of the Matroska copy: each
-# second's t and pblack. ffmpeg seeks the transport stream to the first keyframe at or after
+# Melete's black frames (src/segments/ending.rs) over windows of the Matroska copy, and of the
+# dark clip: each second's t and pblack. ffmpeg seeks the transport stream to the first keyframe at or after
 # the start, and so leaves out its first seconds; Matroska it seeks exactly.
-for window in '0 12' '2.3 5' '4 3.5' '7.9 10'; do
-  set -- $window
-  printf '%s %s:' "$1" "$2"
-  ffmpeg -nostdin -hide_banner -nostats -loglevel info -ss "$1" -t "$2" \
-    -i mpeg2-share-96x64.mkv -map 0:v:0 -an -sn -dn \
-    -vf 'fps=1,scale=160:-2,format=gray,blackframe=amount=0:threshold=32' -f null - 2>&1 |
-    grep -o 'pblack:[0-9]* pts:[0-9]* t:[0-9.]*' |
-    awk '{ split($1, p, ":"); split($3, t, ":"); printf " %d=%d", t[2], p[2] }'
-  echo
-done > mpeg2-share-96x64.blackframe
+blackframe_all() {
+  input=$1
+  for window in '0 12' '2.3 5' '4 3.5' '7.9 10'; do
+    # shellcheck disable=SC2086
+    set -- $window
+    printf '%s %s:' "$1" "$2"
+    ffmpeg -nostdin -hide_banner -nostats -loglevel info -ss "$1" -t "$2" \
+      -i "$input" -map 0:v:0 -an -sn -dn \
+      -vf 'fps=1,scale=160:-2,format=gray,blackframe=amount=0:threshold=32' -f null - 2>&1 |
+      grep -o 'pblack:[0-9]* pts:[0-9]* t:[0-9.]*' |
+      awk '{ split($1, p, ":"); split($3, t, ":"); printf " %d=%d", t[2], p[2] }'
+    echo
+  done
+}
+blackframe_all mpeg2-share-96x64.mkv > mpeg2-share-96x64.blackframe
+blackframe_all mpeg2-dark709-96x64.mkv > mpeg2-dark709-96x64.blackframe

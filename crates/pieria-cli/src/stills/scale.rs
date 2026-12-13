@@ -98,10 +98,63 @@ fn fixed(weights: &[f64]) -> Vec<i32> {
 /// value mapped as `range` says.
 pub(crate) fn resize(
     samples: &[u8],
-    (width, height): (usize, usize),
-    (to_width, to_height): (usize, usize),
+    from: (usize, usize),
+    to: (usize, usize),
     range: Range,
 ) -> Vec<u8> {
+    sums(samples, from, to)
+        .into_iter()
+        .map(|sum| mapped(sum, range))
+        .collect()
+}
+
+/// `values`, `width` by `height` row after row, resized with [`resize`]'s taps in floating
+/// point, nothing rounded.
+pub(crate) fn resize_values(
+    values: &[f64],
+    (width, height): (usize, usize),
+    (to_width, to_height): (usize, usize),
+) -> Vec<f64> {
+    let one = f64::from(1_u32 << WEIGHT);
+    let apply = |t: &Taps, line: &mut dyn Iterator<Item = f64>| -> f64 {
+        t.weights
+            .iter()
+            .zip(line)
+            .map(|(&w, v)| f64::from(w) / one * v)
+            .sum()
+    };
+    let across = taps(width, to_width);
+    let mut rows = vec![0.0; to_width * height];
+    for (row, line) in rows
+        .chunks_mut(to_width.max(1))
+        .zip(values.chunks(width.max(1)))
+    {
+        for (out, t) in row.iter_mut().zip(&across) {
+            *out = apply(
+                t,
+                &mut line.get(t.first..).unwrap_or_default().iter().copied(),
+            );
+        }
+    }
+    let mut out = vec![0.0; to_width * to_height];
+    for (line, t) in out
+        .chunks_mut(to_width.max(1))
+        .zip(&taps(height, to_height))
+    {
+        for (x, o) in line.iter_mut().enumerate() {
+            let column = rows.get(t.first * to_width + x..).unwrap_or_default();
+            *o = apply(t, &mut column.iter().step_by(to_width.max(1)).copied());
+        }
+    }
+    out
+}
+
+/// Each resized sample, with `WEIGHT + BETWEEN` fraction bits.
+fn sums(
+    samples: &[u8],
+    (width, height): (usize, usize),
+    (to_width, to_height): (usize, usize),
+) -> Vec<i64> {
     let across = taps(width, to_width);
     let down = taps(height, to_height);
     // Rows first: each source row needed, at the new width, with BETWEEN fraction bits.
@@ -121,10 +174,10 @@ pub(crate) fn resize(
             *out = (sum + (1 << (WEIGHT - BETWEEN - 1))) >> (WEIGHT - BETWEEN);
         }
     }
-    let mut out = vec![0_u8; to_width * to_height];
+    let mut out = vec![0_i64; to_width * to_height];
     for (line, t) in out.chunks_mut(to_width.max(1)).zip(&down) {
         for (x, o) in line.iter_mut().enumerate() {
-            let sum: i64 = t
+            *o = t
                 .weights
                 .iter()
                 .zip(
@@ -135,7 +188,6 @@ pub(crate) fn resize(
                 )
                 .map(|(&w, &s)| i64::from(w) * i64::from(s))
                 .sum();
-            *o = mapped(sum, range);
         }
     }
     out

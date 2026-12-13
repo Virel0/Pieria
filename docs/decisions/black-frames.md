@@ -6,28 +6,34 @@ the last keyframe at or before it (Matroska's cues, MP4's sync samples, a transp
 from its start), those before it or L seconds or more in left out. Second `n` is measured on the
 last frame less than `n + ½` seconds in (the one before where none is), from the first frame's
 second up to the last frame's end rounded, less one. The frame is resized to `--width` (160) by
-an even height, with ffmpeg's default cubic, widened to full-range grey, and `pblack` is the
-share of samples below `--threshold` (32) in whole percent, rounded down.
+an even height, with ffmpeg's default cubic, turned to full-range grey as ffmpeg's
+`format=gray` turns it, and `pblack` is the share of samples below `--threshold` (32) in whole
+percent, rounded down. Decided 2026-12-13: the flags (`pblack` of 80 or more, Melete's cut-off)
+must be ffmpeg's, so the grey follows ffmpeg's as observed: luma widened for untagged and
+BT.601 frames, and for frames tagged with another matrix (BT.709, BT.2020, SMPTE 240M, FCC)
+R'G'B' from that matrix at the frame's size, weighed with BT.601's luma weights, resized, then
+lowered by 1.85 levels where the picture shrinks and 0.3 otherwise (`stills::grey`). The matrix
+is the one MPEG-2's sequence names, or the probe's for other codecs.
 
-Three differences are kept on purpose. A transport stream is decoded from the keyframe before the
-start, as ffmpeg does for Matroska and MP4, where ffmpeg enters it at a keyframe after the start
-and leaves the window's first seconds out. A full-range picture's grey is its luma as it is,
-where ffmpeg turns a level of 32 into 31. And grey is always the picture's luma, where ffmpeg
-re-weighs coloured pixels of BT.709 and BT.2020 pictures with BT.601's weights: black on screen
-is what luma measures, and black or grey pixels are the same either way.
+Two differences are kept. A transport stream is decoded from the keyframe before the start, as
+ffmpeg does for Matroska and MP4, where ffmpeg enters it at a keyframe after the start and
+leaves the window's first seconds out. A full-range picture's grey is its luma as it is, where
+ffmpeg turns a level of 32 into 31 and takes tagged full-range frames through R'G'B' too; no
+full-range file was measured.
 
 Frames are read 16 ahead of the decoder, so that the times of those after a frame are known
 when it's fed and when its picture comes out. A frame no other is decoded from (H.264's with
-`nal_ref_idc` 0, MPEG-2's B-pictures) that can't be a second's last isn't decoded at all, and VA-API's decoders
-(`set_wanted`) read out only the pictures that may be a second's last. A picture they don't read
+`nal_ref_idc` 0, MPEG-2's B-pictures) that can't be a second's last isn't decoded at all, and
+VA-API's decoders (`set_wanted`) read out only the pictures that may be a second's last. A picture they don't read
 is waited for only before its surface is decoded into again: waiting for none of them made a
 VA-API driver fail later waits. H.265's sub-layer non-reference pictures of the top sub-layer
 should be as safe to leave out, but leaving them out moved the seconds measured on one x265
-file through VA-API (33 of 149 values, one flag), for a reason not yet found, so H.265 keeps
-every frame.
+file through VA-API (33 of 149 values, one flag), for a reason not yet found
+(`docs/observations/stills.md`, Open), so H.265 keeps every frame.
 
 Why: Melete looks for credits on black at the end of every episode and film, and the seconds it
-flags must stay the same when Pieria answers instead of ffmpeg. Reading every frame back from the
+flags must stay the same when Pieria answers instead of ffmpeg. Luma alone was off by 4 points on
+every second of a BT.709 demo clip; the model gave ffmpeg's value on each of them. Reading every frame back from the
 GPU made the job four times slower than ffmpeg's on a low-power machine, and waiting for every
 frame still slower than ffmpeg's there; leaving out what isn't looked at made it faster on 1080p
 films.

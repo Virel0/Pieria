@@ -5,6 +5,7 @@
 //! resized on the processor as ffmpeg's `scale` filter does ([`scale`]).
 
 pub(crate) mod decoding;
+pub(crate) mod grey;
 pub(crate) mod picture;
 pub(crate) mod reading;
 pub(crate) mod scale;

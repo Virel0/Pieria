@@ -61,6 +61,8 @@ pub(crate) struct Opened {
     pub(crate) frame_ns: i64,
     /// Whether samples use the full range.
     pub(crate) full_range: bool,
+    /// The colour matrix the probe found (ITU-T H.273's numbers), if any.
+    pub(crate) matrix: Option<u8>,
     /// For H.264, H.265 and AV1 from Matroska or MP4: their units as the decoder takes them.
     pub(crate) elementary: Option<Elementary>,
 }
@@ -159,6 +161,7 @@ pub(crate) fn open_video(
             .as_ref()
             .and_then(|c| c.full_range)
             .unwrap_or(false),
+        matrix: video.colour.as_ref().map(|c| c.matrix),
         stream,
         start_ns,
         origin_ns,

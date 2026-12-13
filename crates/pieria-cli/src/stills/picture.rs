@@ -31,6 +31,15 @@ impl View<'_> {
         }
     }
 
+    /// The matrix the picture's own headers name (ITU-T H.273's numbers): MPEG-2's sequence
+    /// display extension; none from a GPU, whose stream's is the probe's.
+    pub(crate) fn matrix(&self) -> Option<u8> {
+        match self {
+            Self::Gpu(_) => None,
+            Self::Mpeg2(p) => p.sequence.colour.map(|c| c.matrix),
+        }
+    }
+
     /// Whether a GPU's picture holds two bytes a sample (P010).
     fn wide(frame: &Frame<'_>) -> bool {
         let (w, h) = (frame.size[0] as usize, frame.size[1] as usize);
