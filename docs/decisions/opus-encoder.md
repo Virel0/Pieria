@@ -47,8 +47,10 @@ the input at 16-bit scale after pre-emphasis by 1 − 0.85 z⁻¹:
   fall a band's energy may make in one frame is bounded by the frame's size. Fine energy and the
   bits left at the end go as the decoder reads them, rounding to the nearest.
 - **Spreading**: from the share of each band's values below a quarter, a sixteenth and a
-  sixty-fourth of the band's mean energy, averaged over frames, with hysteresis; none for
-  transient frames.
+  sixty-fourth of the band's mean energy, averaged over frames, with hysteresis from the frame
+  before's decision; normal for transient frames. The reference resets the decision it compares
+  against to normal every frame, which leaves its hysteresis without effect; Pieria keeps it, so
+  a score near a threshold doesn't switch the spreading frame to frame.
 - **Boosts**: a band whose log energy stands above its neighbours' (twice its own less theirs)
   by 12 or 24 dB gets one or two quanta more, in frames of more than 50 bytes.
 - **Allocation trim**: from the channels' correlation over the first eight bands and the

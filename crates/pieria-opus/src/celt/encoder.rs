@@ -380,3 +380,6 @@ fn analysis_bins(band: usize) -> std::ops::Range<usize> {
 }
 
 mod code;
+
+#[cfg(test)]
+mod tests;
