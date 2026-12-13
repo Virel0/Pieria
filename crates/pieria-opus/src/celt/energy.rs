@@ -8,7 +8,7 @@ use crate::range::RangeDecoder;
 
 /// A value from the Laplace-like distribution of the coarse energy, whose probability of 0 is
 /// `fs` and whose tail decays by `decay`, both out of 32768 (4.3.2.1).
-fn laplace(rd: &mut RangeDecoder<'_>, mut fs: u32, decay: u32) -> i32 {
+pub(super) fn laplace(rd: &mut RangeDecoder<'_>, mut fs: u32, decay: u32) -> i32 {
     // The least probability any value has, and how many values each side always keep it.
     const MINP: u32 = 1;
     const NMIN: u32 = 16;
