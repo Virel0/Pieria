@@ -439,3 +439,15 @@ for window in 0:1 1.25:2.5 2.345:1.234 4.5:5; do
   resampled=$(($(window -ar 3000 | wc -c) / 2))
   echo "$from $length $samples $first $resampled"
 done > pcm-windows.txt
+
+# Lossy windows through a seek: five seconds of a gliding tone as AAC and as Opus in Matroska,
+# a cluster and cue every second, timed as ffmpeg times them (AAC's priming before 0, Opus's
+# delay in milliseconds that round).
+glide='aevalsrc=0.3*sin(2*PI*(200*t+40*t*t)):s=48000:d=5'
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$glide" -c:a aac -b:a 32k -cluster_time_limit 1000 window-aac.mka
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$glide" -c:a libopus -b:a 24k -cluster_time_limit 1000 window-opus.mka
+# The MP4 ramp starting half a second late, by an empty edit.
+# shellcheck disable=SC2086
+ffmpeg $quiet -itsoffset 0.5 -i pcm-ramp.mp4 -c copy pcm-ramp-late.mp4

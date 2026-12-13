@@ -225,3 +225,17 @@ fn a_window_past_the_end_is_empty() {
     let out = samples(&file("pcm-ramp.mka"), &["--from", "9", "--format", "s16le"]);
     assert!(out.is_empty());
 }
+
+#[test]
+fn a_late_stream_s_window_counts_from_the_file_s_start() {
+    // ffmpeg, on the MP4 ramp half a second late by an empty edit (its start time 0.5 s):
+    // `-ss 1 -t 1` gave 4,410 samples from -10,590, `-ss 2.345` from -4,659.
+    let late = file("pcm-ramp-late.mp4");
+    for (from, first) in [("1", -10_590), ("2.345", -4_659)] {
+        let out = samples(
+            &late,
+            &["--from", from, "--duration", "1", "--format", "s16le"],
+        );
+        assert_eq!((out.len(), out[0]), (4_410, first), "from {from}");
+    }
+}
