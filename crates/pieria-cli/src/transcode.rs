@@ -31,8 +31,10 @@
 //! for H.265 ([`hls`]); each is written under a temporary name and renamed once complete, and
 //! `segments.m3u8` lists those finished, each as long as its pictures, ending with
 //! `#EXT-X-ENDLIST` when the run is done. Pictures keep their times, moved on by
-//! `--offset-ms`. A segment no picture falls in fails the run (status 5), as a host waiting
-//! for it would wait for ever.
+//! `--offset-ms`; fMP4 with audio needs 1,000 or more, as it can't hold the AAC encoder's first
+//! frame before zero (status 2 below that). A segment no picture falls in fails the run
+//! (status 5), as a host waiting for it would wait for ever; where decoding stops part way, the
+//! segment it was in is neither written nor listed.
 //!
 //! **Pictures.** `--scale WxH`, `--filter`, `--matrix` and `--tonemap` are `gpu-decode`'s;
 //! `--height H` scales to that height and the width ffmpeg's `scale=-2:H` gives (the nearest
@@ -41,7 +43,8 @@
 //! subtitles in as `gpu-decode` does, timed from the video stream's first picture.
 //!
 //! **Encoding.** [`encoders`]: `--encoder auto` takes Vulkan Video, or VA-API where Vulkan
-//! Video can't encode the settings; `vaapi`, `vulkan` and `nvenc` one alone (NVENC's preset is
+//! Video can't encode the settings, only on the GPU that decoded ([`placement`]); `vaapi`,
+//! `vulkan` and `nvenc` one alone (NVENC's preset is
 //! `--preset`, P4 by default). `--bitrate` (bits per second, or with `k` or `M`) is VBR unless
 //! `--rate-control cbr`; without it, QP 23 or `--qp`.
 //!
@@ -74,10 +77,11 @@ mod encode;
 mod encoders;
 mod hls;
 mod options;
+mod placement;
 mod units;
 mod video;
 
-use encode::{Decoded, Encoded, Encoding};
+use encode::{Decoded, Encoded, Encoding, Fed};
 use encoders::{MOST_PICTURES, VideoCodec};
 use options::Options;
 
@@ -232,8 +236,9 @@ fn run_threads(
     let mut decoder = open_decoder(&mut gpu, &mut va, api, input.codec, device, &limits)
         .map_err(|s| s.failure)?;
     let from_ns = o.starts.get(o.from).copied().unwrap_or(0);
-    let (pictures, receive) = mpsc::sync_channel::<Decoded>(PICTURES_AHEAD);
+    let (pictures, receive) = mpsc::sync_channel::<Fed>(PICTURES_AHEAD);
     let (back, returned) = mpsc::channel::<Vec<u8>>();
+    let (tell, decoded_on) = mpsc::channel::<placement::DecodedOn>();
     let result = thread::scope(|scope| {
         let mut audio_thread = None;
         if let Some(wanted) = &o.audio {
@@ -246,7 +251,9 @@ fn run_threads(
             audio_thread = Some(spawned.map_err(|_| failure(Error::Thread))?);
         }
         let encoder = thread::Builder::new()
-            .spawn_scoped(scope, move || encode::run(encoding, &receive, &back))
+            .spawn_scoped(scope, move || {
+                encode::run(encoding, (&receive, &decoded_on), &back)
+            })
             .map_err(|_| failure(Error::Thread))?;
         let mut cuts = video::Cuts::new(o.starts.clone(), o.from);
         let mut stopped = false;
@@ -264,12 +271,21 @@ fn run_threads(
                 ns,
                 segment,
             };
-            pictures.send(picture).map_err(|_| {
+            pictures.send(Fed::Picture(picture)).map_err(|_| {
                 stopped = true;
                 std::io::Error::other("the encoder stopped")
             })
         };
-        let decoded = video::decode(input, &mut decoder, processing, &mut out);
+        let mut on_device = |on| {
+            // The encoder may have stopped already; its failure is given below.
+            let _ = tell.send(on);
+        };
+        let decoded = video::decode(input, &mut decoder, processing, (&mut out, &mut on_device));
+        // Only a decode that finished says so: otherwise the encoder writes nothing more.
+        if decoded.is_ok() {
+            // The encoder may have stopped already; its failure is given below.
+            let _ = pictures.send(Fed::End);
+        }
         drop(pictures);
         let encoded = encoder.join().map_err(|_| failure(Error::Thread))?;
         if let Some(t) = audio_thread {
@@ -386,8 +402,9 @@ fn script(o: &Options, offset_ns: Option<i64>) -> Result<Option<Script>, Failure
     Ok(Some(script))
 }
 
-/// When the audio stream's first sample is shown: a Matroska track's first block's time, an
-/// MP4 file's presentation start (0).
+/// When the audio stream's first sample is shown: a Matroska track's first block's time; in an
+/// MP4 file, where its empty edits end ([`empty_edits_ns`]), as `pieria-audio` decodes from the
+/// first edit that shows media and the video's times include the empty edits.
 fn audio_zero(
     source: &std::fs::File,
     file: &File<'_>,
@@ -402,8 +419,13 @@ fn audio_zero(
         .get(wanted.stream)
         .filter(|s| matches!(s.details, Details::Audio(_)))
         .ok_or_else(|| Failure::new(2, "--audio names a stream that isn't audio"))?;
-    let File::Matroska(mkv) = file else {
-        return Ok(0);
+    let mkv = match file {
+        File::Matroska(mkv) => mkv,
+        File::Mp4(movie) => {
+            let track = movie.tracks.iter().find(|t| u64::from(t.id) == stream.id);
+            return Ok(track.map_or(0, |t| empty_edits_ns(&t.edits, movie.timescale)));
+        }
+        File::Avi(..) => return Ok(0),
     };
     let limits = Limits::default();
     let first = pieria_mkv::first_frames(source, mkv, &[stream.id], 1, &limits).map_err(failure)?;
@@ -411,6 +433,18 @@ fn audio_zero(
     Ok(first
         .first()
         .map_or(0, |f| f.timestamp.saturating_mul(scale)))
+}
+
+/// How long an MP4 track's leading empty edits last, in nanoseconds: `edits`' durations are in
+/// ticks of the movie's `timescale`.
+fn empty_edits_ns(edits: &[pieria_mp4::Edit], timescale: u32) -> i64 {
+    let ticks: u64 = edits
+        .iter()
+        .take_while(|e| e.media_time.is_none())
+        .map(|e| e.duration)
+        .fold(0, u64::saturating_add);
+    let ns = u128::from(ticks) * 1_000_000_000 / u128::from(timescale.max(1));
+    i64::try_from(ns).unwrap_or(i64::MAX)
 }
 
 /// The colour of the pictures encoded, as the container describes it: BT.709 where tone-mapped,

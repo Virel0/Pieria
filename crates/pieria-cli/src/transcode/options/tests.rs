@@ -100,3 +100,20 @@ fn refuses_what_doesnt_fit() {
         assert_eq!(options(&args(&line)), None, "{extra}");
     }
 }
+
+#[test]
+fn fmp4_with_audio_needs_its_times_moved_on() {
+    for refused in [
+        "in.mkv out --video 0 --starts 0 --codec h265 --audio 1",
+        "in.mkv out --video 0 --starts 0 --codec h264 --format fmp4 --audio 1 --offset-ms 999",
+    ] {
+        assert_eq!(options(&args(refused)), None, "{refused}");
+    }
+    for taken in [
+        "in.mkv out --video 0 --starts 0 --codec h265 --audio 1 --offset-ms 10000",
+        "in.mkv out --video 0 --starts 0 --codec h265",
+        "in.mkv out --video 0 --starts 0 --codec h264 --audio 1",
+    ] {
+        assert!(options(&args(taken)).is_some(), "{taken}");
+    }
+}

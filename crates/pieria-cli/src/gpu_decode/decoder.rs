@@ -207,6 +207,13 @@ impl<'d, 'g> Following<'d, 'g> {
     }
 }
 
+impl<'g> Following<'_, 'g> {
+    /// The decoder it feeds.
+    pub(crate) fn decoder(&self) -> &Decoder<'g> {
+        self.decoder
+    }
+}
+
 impl Following<'_, '_> {
     /// Where the pictures' times come from: a Matroska or MP4 file's timestamps, else the
     /// stream's frame rate, else IVF's timestamps; refused with exit status 4 where there's

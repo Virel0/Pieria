@@ -49,3 +49,14 @@ gpu=../../../pieria-gpu/tests/files
 ffmpeg $quiet -i "$gpu/av1-access-256x144.obu" -c copy av1-access-256x144.webm
 # shellcheck disable=SC2086
 ffmpeg $quiet -i "$gpu/av1-access-256x144.obu" -c copy av1-access-256x144.mp4
+
+# Audio that starts 0.1 s after the video, for checking the two line up: H.264 with B-frames
+# (an edit list in MP4) and AAC delayed by -itsoffset, which ffmpeg's MP4 muxer writes as an
+# empty edit before the audio's own and Matroska as blocks from 100 ms. ffprobe gives the video
+# a start of 0 and the audio 0.1 s in both.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$source" -itsoffset 0.1 -f lavfi -i sine=frequency=440:sample_rate=48000 \
+  -t 1 -map 0 -map 1 -c:v libx264 -profile:v high -bf 2 -g 24 -c:a aac -b:a 64k \
+  -shortest av-late-audio-176x144.mp4
+# shellcheck disable=SC2086
+ffmpeg $quiet -i av-late-audio-176x144.mp4 -c copy av-late-audio-176x144.mkv

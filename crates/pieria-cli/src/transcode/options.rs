@@ -12,6 +12,9 @@ use crate::gpu_decode::process::Wanted as Processing;
 
 /// The QP used when neither `--qp` nor `--bitrate` is given, as `gpu-encode` uses.
 const DEFAULT_QP: u8 = 23;
+/// The least `--offset-ms` fMP4 segments with audio take: room for the AAC encoder's priming
+/// (1,024 samples, 140 ms at its lowest rate) with the times of every run alike.
+pub(crate) const FMP4_AUDIO_OFFSET_MS: i64 = 1000;
 /// NVENC's preset unless `--preset` says: P4, as Melete asks ffmpeg for.
 const DEFAULT_PRESET: u8 = 4;
 
@@ -200,6 +203,12 @@ fn finish(mut o: Options, g: Given) -> Option<Options> {
         None if audio_flags => return None,
         None => None,
     };
+    // fMP4 can't hold a time before zero, and the AAC encoder's first frame starts 1,024
+    // samples before the audio: with audio, fMP4 needs its times moved on. Refused up front,
+    // before an init segment or a first segment is written.
+    if o.is_fmp4() && o.audio.is_some() && o.offset_ms < FMP4_AUDIO_OFFSET_MS {
+        return None;
+    }
     Some(o)
 }
 

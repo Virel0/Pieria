@@ -11,8 +11,9 @@ use std::sync::mpsc::{Receiver, Sender};
 use pieria_gpu::Gpu;
 
 use super::audio::Queue;
-use super::encoders::{self, Shape, VideoEncoder, Wanted};
+use super::encoders::{self, Choice, Shape, VideoEncoder, Wanted};
 use super::hls::{Hls, Picture, Segment, VideoSetup};
+use super::placement::{self, DecodedOn, Seen};
 use super::units::{self, ParameterSets};
 use crate::{Failure, failure};
 
@@ -28,6 +29,28 @@ pub(crate) struct Decoded {
     pub(crate) ns: i64,
     /// The segment it falls in.
     pub(crate) segment: usize,
+}
+
+/// What the decoding side hands over: a picture, or the end of the stream. A channel that
+/// closes without the end means decoding stopped part way: nothing more is written, so no
+/// segment cut short is ever put in place or listed.
+#[derive(Debug)]
+pub(crate) enum Fed {
+    Picture(Decoded),
+    End,
+}
+
+/// The next picture `receive` brings: none at the end of the stream, and a failure where the
+/// decoding side stopped without saying it was done.
+fn take(receive: &Receiver<Fed>) -> Result<Option<Decoded>, Failure> {
+    match receive.recv() {
+        Ok(Fed::Picture(p)) => Ok(Some(p)),
+        Ok(Fed::End) => Ok(None),
+        Err(_) => Err(Failure::new(
+            5,
+            "decoding stopped before the end of the stream",
+        )),
+    }
 }
 
 /// What encoding came to.
@@ -57,23 +80,47 @@ pub(crate) struct Encoding<'a> {
 }
 
 /// Encodes the pictures `receive` brings, giving their buffers back on `back`, into `encoding`'s
-/// segments.
+/// segments; with `--encoder auto`, on the GPU `decoded_on` says decoded them.
 pub(crate) fn run(
     encoding: Encoding<'_>,
-    receive: &Receiver<Decoded>,
+    (receive, decoded_on): (&Receiver<Fed>, &Receiver<DecodedOn>),
     back: &Sender<Vec<u8>>,
 ) -> Result<Encoded, Failure> {
-    let first = receive
-        .recv()
-        .map_err(|_| Failure::new(5, "no picture falls in the segments asked for"))?;
+    let first = take(receive)?
+        .ok_or_else(|| Failure::new(5, "no picture falls in the segments asked for"))?;
     let shape = Shape {
         size: first.size,
         depth: first.depth,
         frame_rate: encoding.frame_rate,
         gop: encoding.gop,
     };
+    let placements = match encoding.wanted.choice {
+        Choice::Auto => {
+            let on = decoded_on
+                .recv()
+                .map_err(|_| Failure::new(5, "decoding stopped before the end of the stream"))?;
+            let limits = pieria_core::Limits::default();
+            let vulkan: Vec<Seen> = pieria_gpu::capabilities(&limits)
+                .devices
+                .into_iter()
+                .map(|d| Seen {
+                    name: d.name,
+                    pci_bus: d.pci_bus,
+                })
+                .collect();
+            let nodes: Vec<Seen> = pieria_vaapi::render_nodes()
+                .into_iter()
+                .map(|n| Seen {
+                    name: n.name,
+                    pci_bus: n.pci_bus,
+                })
+                .collect();
+            placement::placements(&encoding.wanted, &on, &vulkan, &nodes)?
+        }
+        _ => placement::placements(&encoding.wanted, &DecodedOn::default(), &[], &[])?,
+    };
     let mut gpu: Option<Gpu> = None;
-    let mut encoder = encoders::open(&mut gpu, &encoding.wanted, &shape)?;
+    let mut encoder = encoders::open(&mut gpu, &encoding.wanted, &shape, &placements)?;
     encode_all(encoder.as_mut(), (first, &shape), encoding, receive, back)
 }
 
@@ -82,7 +129,7 @@ fn encode_all(
     encoder: &mut dyn VideoEncoder,
     (first, shape): (Decoded, &Shape),
     encoding: Encoding<'_>,
-    receive: &Receiver<Decoded>,
+    receive: &Receiver<Fed>,
     back: &Sender<Vec<u8>>,
 ) -> Result<Encoded, Failure> {
     let mut writing = Writing::start(encoding, encoder, shape)?;
@@ -220,7 +267,7 @@ struct Done {
 fn segment(
     encoder: &mut dyn VideoEncoder,
     first: Decoded,
-    receive: &Receiver<Decoded>,
+    receive: &Receiver<Fed>,
     back: &Sender<Vec<u8>>,
     shape: &Shape,
 ) -> Result<Done, Failure> {
@@ -230,15 +277,20 @@ fn segment(
     let mut times = Vec::new();
     let mut bytes = Vec::new();
     let mut stopped = false;
+    let mut aborted = None;
     while !stopped {
         let mut next = |picture: &mut [u8]| {
             let p = match current.take() {
                 Some(p) => p,
-                None => match receive.recv() {
-                    Ok(p) => p,
-                    Err(_) => {
+                None => match take(receive) {
+                    Ok(Some(p)) => p,
+                    Ok(None) => {
                         stopped = true;
                         return Ok(false);
+                    }
+                    Err(f) => {
+                        aborted = Some(f);
+                        return Err(std::io::Error::other("decoding stopped"));
                     }
                 },
             };
@@ -256,7 +308,11 @@ fn segment(
             let _ = back.send(p.data);
             Ok(true)
         };
-        encoder.segment(&mut next, &mut bytes)?;
+        let encoded = encoder.segment(&mut next, &mut bytes);
+        if let Some(f) = aborted.take() {
+            return Err(f);
+        }
+        encoded?;
     }
     Ok(Done {
         bytes,
