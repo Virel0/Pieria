@@ -3,8 +3,10 @@
 //! look-ahead limiter whose gain never lets a peak it sees through.
 //!
 //! - **Peaks:** each sample's peak is the largest, over its channels, of the sample and of the
-//!   signal a quarter, a half and three quarters of the way to each neighbour, worked out by an
-//!   8-tap Hann-windowed sinc: the true peak, as ITU-R BS.1770's annex 2 measures it, near enough.
+//!   signal at each eighth of the way to each neighbour, worked out by 24-tap Kaiser-windowed
+//!   sincs (β 7), each phase scaled to unity gain: the true peak, oversampled eight times where
+//!   ITU-R BS.1770's annex 2 asks for four, so a tone anywhere below 0.4 of the rate reads
+//!   within 0.15 dB of its peak. Samples that aren't finite numbers count as silence.
 //! - **Gain:** each sample needs at most `ceiling / peak`. The gain applied is the least of the
 //!   needs over the look-ahead before it, held there and let back up towards 1 over the release
 //!   time, then averaged over the look-ahead after it: every sample comes out at or under the
@@ -21,7 +23,13 @@ const LOOKAHEAD: f64 = 0.005;
 const RELEASE: f64 = 0.1;
 
 /// Taps on each side of a point between samples, for its interpolation.
-const SIDE: usize = 4;
+const SIDE: usize = 12;
+
+/// Points between two samples whose values are worked out: each eighth of the way.
+const PHASES: usize = 7;
+
+/// The Kaiser window's β.
+const BETA: f64 = 7.0;
 
 /// Limits planar `f32` audio of a fixed channel count, a block at a time.
 #[derive(Debug)]
@@ -32,8 +40,8 @@ pub struct Limiter {
     lookahead: usize,
     /// How much of the gap to 1 the gain closes each sample when released.
     release: f64,
-    /// Each phase's taps (a quarter, half and three quarters past a sample), `2 × SIDE` each.
-    taps: [[f32; 2 * SIDE]; 3],
+    /// Each phase's taps (an eighth, a quarter … seven eighths past a sample), `2 × SIDE` each.
+    taps: [[f32; 2 * SIDE]; PHASES],
     /// The last `2 × SIDE` samples of each channel, oldest first, for the interpolation.
     history: Vec<VecDeque<f32>>,
     /// The samples waiting for their gain, frames of `channels`, oldest first.
@@ -60,19 +68,21 @@ impl Limiter {
     pub fn new(rate: u32, channels: u8, ceiling: f32) -> Self {
         let rate = f64::from(rate.max(1));
         let lookahead = ((LOOKAHEAD * rate).round() as usize).max(1);
-        let mut taps = [[0f32; 2 * SIDE]; 3];
+        let mut taps = [[0f32; 2 * SIDE]; PHASES];
         for (p, phase) in taps.iter_mut().enumerate() {
-            let frac = (p + 1) as f64 / 4.0;
-            for (j, tap) in phase.iter_mut().enumerate() {
+            let frac = (p + 1) as f64 / (PHASES + 1) as f64;
+            let mut raw = [0f64; 2 * SIDE];
+            for (j, tap) in raw.iter_mut().enumerate() {
                 // Sample j sits at j − (SIDE − 1) from the earlier neighbour.
                 let x = j as f64 - (SIDE as f64 - 1.0) - frac;
-                let sinc = if x == 0.0 {
-                    1.0
-                } else {
-                    (std::f64::consts::PI * x).sin() / (std::f64::consts::PI * x)
-                };
-                let hann = 0.5 + 0.5 * (std::f64::consts::PI * x / SIDE as f64).cos();
-                *tap = (sinc * hann) as f32;
+                let pi_x = std::f64::consts::PI * x;
+                let sinc = if x == 0.0 { 1.0 } else { pi_x.sin() / pi_x };
+                let r = x / SIDE as f64;
+                *tap = sinc * bessel_i0(BETA * (1.0 - r * r).max(0.0).sqrt()) / bessel_i0(BETA);
+            }
+            let sum: f64 = raw.iter().sum();
+            for (tap, r) in phase.iter_mut().zip(raw) {
+                *tap = (r / sum) as f32;
             }
         }
         let channels = usize::from(channels.max(1));
@@ -126,6 +136,9 @@ impl Limiter {
 
     /// Takes one frame in, and gives the frame whose gain is now known, if any.
     fn step(&mut self, frame: &[f32]) -> Option<Vec<f32>> {
+        let finite = |x: f32| if x.is_finite() { x } else { 0.0 };
+        let frame: Vec<f32> = frame.iter().map(|&x| finite(x)).collect();
+        let frame = frame.as_slice();
         self.delayed.extend(frame.iter().copied());
         // The largest of the points between the middle two samples of each channel's window.
         let mut between = 0f32;
@@ -185,6 +198,17 @@ impl Limiter {
             .collect();
         Some(out)
     }
+}
+
+/// The modified Bessel function of the first kind, order 0, by its power series.
+fn bessel_i0(x: f64) -> f64 {
+    let (mut sum, mut term) = (1.0, 1.0);
+    for k in 1..40 {
+        let half = x / (2.0 * f64::from(k));
+        term *= half * half;
+        sum += term;
+    }
+    sum
 }
 
 /// Frames as planar samples, appended to `out`.

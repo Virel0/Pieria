@@ -1,6 +1,7 @@
 //! Compresses any bytes as audio with `pieria-compress`, at settings the first bytes choose,
 //! in blocks: nothing panics, and finite samples stay finite. Then limits them with its
-//! true-peak limiter: as many samples come out as went in, and none past the ceiling.
+//! true-peak limiter, samples that aren't numbers among them: as many samples come out as went
+//! in, every one a number, and none past the ceiling.
 
 #![no_main]
 
@@ -39,9 +40,7 @@ fuzz_target!(|data: &[u8]| {
             assert!(planar.iter().all(|x| x.is_finite()));
         }
     }
-    if !finite {
-        return;
-    }
+    // The limiter takes what isn't a number as silence, so it gets every sample as it is.
     let ceiling = (f32::from(c) + 1.0) / 256.0;
     let mut limiter = Limiter::new(8000 + u32::from(b) * 700, channels as u8, ceiling);
     let (mut out, mut total) = (Vec::new(), 0);
@@ -52,5 +51,5 @@ fuzz_target!(|data: &[u8]| {
     }
     limiter.finish(&mut out);
     assert_eq!(out.len(), total * channels);
-    assert!(out.iter().all(|x| x.abs() <= ceiling * 1.001), "{ceiling}");
+    assert!(out.iter().all(|x| x.is_finite() && x.abs() <= ceiling * 1.001), "{ceiling}");
 });
