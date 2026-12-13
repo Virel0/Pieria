@@ -7,15 +7,21 @@ use std::ptr;
 
 use ash::vk;
 
-use super::{EXTENSIONS, NV12, Profile};
-use crate::encode::{EncodeError, EncoderCaps, Plan, Settings, plan};
+use super::Profile;
+use crate::encode::{Codec, EncodeError, EncoderCaps, H265Caps, Plan, Settings, plan_for};
 use crate::names;
 use crate::vulkan::{MAX_FORMATS, PhysicalDevice, Vulkan, two_calls};
 
-/// `VK_STD_vulkan_video_codec_h264_encode` 1.0.0, the version of the Vulkan video headers ash's
-/// structures follow (`VK_MAKE_VIDEO_STD_VERSION(1, 0, 0)`).
+/// `VK_STD_vulkan_video_codec_h264_encode` and `..._h265_encode` 1.0.0, the version of the
+/// Vulkan video headers ash's structures follow (`VK_MAKE_VIDEO_STD_VERSION(1, 0, 0)`).
 const STD_HEADER_NAME: &str = "VK_STD_vulkan_video_codec_h264_encode";
+const STD_HEADER_NAME_H265: &str = "VK_STD_vulkan_video_codec_h265_encode";
 const STD_HEADER_VERSION: u32 = 1 << 22;
+
+/// What the capabilities query answered for a profile: the encoder's capabilities, H.265's
+/// besides, the codec header's version, and whether the driver wants to know how many pictures
+/// are left in a group.
+type Answer = (EncoderCaps, H265Caps, vk::ExtensionProperties, bool);
 
 /// A device that takes the settings, and what's needed to open an encoder on it.
 pub(super) struct Candidate {
@@ -31,18 +37,23 @@ pub(super) struct Candidate {
     pub(super) gop_remaining: bool,
 }
 
-/// The device numbered `index` as a candidate for `settings`, or why it isn't one.
+/// The device numbered `index` as a candidate for `settings` in `codec`, or why it isn't one.
 pub(super) fn candidate(
     vulkan: &Vulkan,
     index: usize,
+    codec: Codec,
     settings: &Settings,
 ) -> Result<Candidate, EncodeError> {
     let refuse = |why: &str| EncodeError::Unsupported(why.to_owned());
     let device = vulkan
         .device(index)
         .ok_or_else(|| refuse("no such device"))?;
-    if !encodes_h264(vulkan, index) {
-        return Err(refuse("the device doesn't offer H.264 encoding"));
+    if !encodes(vulkan, index, codec) {
+        return Err(refuse(if codec.is_hevc() {
+            "the device doesn't offer H.265 encoding"
+        } else {
+            "the device doesn't offer H.264 encoding"
+        }));
     }
     if device.properties.api_version < vk::API_VERSION_1_3 {
         return Err(refuse("the device is older than Vulkan 1.3"));
@@ -56,36 +67,45 @@ pub(super) fn candidate(
     ];
     let mut found = None;
     for tuning in tunings {
-        let profile = Profile { tuning };
+        let profile = Profile { codec, tuning };
         if let Some(answer) = capabilities(vulkan, device, profile)? {
             found = Some((profile, answer));
             break;
         }
     }
-    let (profile, (caps, std_header, gop_remaining)) =
-        found.ok_or_else(|| refuse("the device doesn't encode H.264 High 4:2:0 8-bit"))?;
-    if names::text(&std_header.extension_name) != STD_HEADER_NAME
+    let (profile, (caps, h265, std_header, gop_remaining)) =
+        found.ok_or_else(|| refuse(not_offered(codec)))?;
+    let header_name = if codec.is_hevc() {
+        STD_HEADER_NAME_H265
+    } else {
+        STD_HEADER_NAME
+    };
+    if names::text(&std_header.extension_name) != header_name
         || std_header.spec_version < STD_HEADER_VERSION
     {
         return Err(refuse(
-            "the driver's H.264 header version isn't one Pieria knows",
+            "the driver's codec header version isn't one Pieria knows",
         ));
     }
-    let plan = plan(settings, &caps)?;
+    let plan = plan_for(codec, settings, &caps, &h265)?;
     let usages = [
         vk::ImageUsageFlags::VIDEO_ENCODE_SRC_KHR | vk::ImageUsageFlags::TRANSFER_DST,
         vk::ImageUsageFlags::VIDEO_ENCODE_DPB_KHR,
     ];
     for usage in usages {
-        if !offers_nv12(vulkan, device, profile, usage)? {
-            return Err(refuse("the device has no NV12 pictures for encoding"));
+        if !offers_format(vulkan, device, profile, usage)? {
+            return Err(refuse(if codec.ten_bit() {
+                "the device has no P010 pictures for encoding"
+            } else {
+                "the device has no NV12 pictures for encoding"
+            }));
         }
     }
     let listed = vulkan
         .queue_families(device)
         .map_err(|e| super::session::failure(e, "vkGetPhysicalDeviceQueueFamilyProperties2"))?;
-    let families =
-        families(&listed).ok_or_else(|| refuse("the device has no queue that encodes H.264"))?;
+    let families = families_for(&listed, profile.operation().as_raw())
+        .ok_or_else(|| refuse("the device has no queue that encodes the codec"))?;
     // SAFETY: a physical device of this instance; the call has no other rule.
     let memory = unsafe {
         vulkan
@@ -107,11 +127,25 @@ pub(super) fn candidate(
     })
 }
 
-/// Whether the device lists the extensions for H.264 encoding and the loader has the video
+/// Why no tuning mode of the codec's profile was taken.
+fn not_offered(codec: Codec) -> &'static str {
+    match codec {
+        Codec::H264 => "the device doesn't encode H.264 High 4:2:0 8-bit",
+        Codec::Hevc => "the device doesn't encode H.265 Main 4:2:0 8-bit",
+        _ => "the device doesn't encode H.265 Main 10 4:2:0 10-bit",
+    }
+}
+
+/// Whether the device lists the extensions for encoding `codec` and the loader has the video
 /// queries.
-pub(super) fn encodes_h264(vulkan: &Vulkan, index: usize) -> bool {
+pub(super) fn encodes(vulkan: &Vulkan, index: usize, codec: Codec) -> bool {
+    let profile = Profile {
+        codec,
+        tuning: vk::VideoEncodeTuningModeKHR::DEFAULT,
+    };
     let listed = |device: &PhysicalDevice| {
-        EXTENSIONS
+        profile
+            .extensions()
             .iter()
             .all(|name| device.has(&name.to_string_lossy()))
     };
@@ -133,19 +167,26 @@ fn synchronization2(vulkan: &Vulkan, device: &PhysicalDevice) -> bool {
     vulkan_13.synchronization2 == vk::TRUE
 }
 
-/// The encoder's capabilities for `profile`, its codec header version and whether it wants to
-/// know how many pictures are left in a group; `None` where the driver doesn't take the profile.
+/// The encoder's capabilities for `profile`, H.265's besides, its codec header version and
+/// whether it wants to know how many pictures are left in a group; `None` where the driver
+/// doesn't take the profile.
 fn capabilities(
     vulkan: &Vulkan,
     device: &PhysicalDevice,
     profile: Profile,
-) -> Result<Option<(EncoderCaps, vk::ExtensionProperties, bool)>, EncodeError> {
+) -> Result<Option<Answer>, EncodeError> {
     let Some(video) = &vulkan.video else {
         return Ok(None);
     };
     let mut h264 = vk::VideoEncodeH264CapabilitiesKHR::default();
+    let mut h265 = vk::VideoEncodeH265CapabilitiesKHR::default();
+    let codec_caps: *mut c_void = if profile.codec.is_hevc() {
+        ptr::from_mut(&mut h265).cast()
+    } else {
+        ptr::from_mut(&mut h264).cast()
+    };
     let mut encode = vk::VideoEncodeCapabilitiesKHR {
-        p_next: ptr::from_mut(&mut h264).cast::<c_void>(),
+        p_next: codec_caps,
         ..Default::default()
     };
     let mut caps = vk::VideoCapabilitiesKHR {
@@ -154,12 +195,12 @@ fn capabilities(
     };
     let get = video.fp().get_physical_device_video_capabilities_khr;
     // SAFETY: the loader has the function (`video` is only there if it has) and the device lists
-    // VK_KHR_video_queue, VK_KHR_video_encode_queue and VK_KHR_video_encode_h264, which define
-    // every structure here. The profile names one codec operation, one chroma subsampling and
-    // one bit depth, and chains the H.264 profile and the usage structure, valid for encoding.
-    // `caps` chains the encode and H.264 encode capabilities, as an H.264 encode profile
-    // requires (VUID-vkGetPhysicalDeviceVideoCapabilitiesKHR-pVideoProfile-07186 and -07187).
-    // All live until the call returns.
+    // VK_KHR_video_queue, VK_KHR_video_encode_queue and the codec's encode extension, which
+    // define every structure here. The profile names one codec operation, one chroma
+    // subsampling and one bit depth, and chains the codec's profile and the usage structure,
+    // valid for encoding. `caps` chains the encode capabilities and the codec's, as an encode
+    // profile requires (VUID-vkGetPhysicalDeviceVideoCapabilitiesKHR-pVideoProfile-07186 and
+    // -07187). All live until the call returns.
     let result = profile.with(|info, _| unsafe { get(device.handle, info, &mut caps) });
     if result != vk::Result::SUCCESS {
         return if super::super::video::NOT_SUPPORTED.contains(&result) {
@@ -171,6 +212,7 @@ fn capabilities(
             ))
         };
     }
+    let hevc = profile.codec.is_hevc();
     let answer = EncoderCaps {
         min_extent: [caps.min_coded_extent.width, caps.min_coded_extent.height],
         max_extent: [caps.max_coded_extent.width, caps.max_coded_extent.height],
@@ -184,24 +226,47 @@ fn capabilities(
         ],
         max_dpb_slots: caps.max_dpb_slots,
         max_active_references: caps.max_active_reference_pictures,
-        max_p_references: h264.max_p_picture_l0_reference_count,
+        max_p_references: if hevc {
+            h265.max_p_picture_l0_reference_count
+        } else {
+            h264.max_p_picture_l0_reference_count
+        },
         bitstream_offset_alignment: caps.min_bitstream_buffer_offset_alignment,
         bitstream_size_alignment: caps.min_bitstream_buffer_size_alignment,
         rate_control_modes: encode.rate_control_modes.as_raw(),
         max_quality_levels: encode.max_quality_levels,
         max_bitrate: encode.max_bitrate,
         feedback_flags: encode.supported_encode_feedback_flags.as_raw(),
-        max_level: h264.max_level_idc,
-        min_qp: h264.min_qp,
-        max_qp: h264.max_qp,
+        max_level: if hevc {
+            h265.max_level_idc
+        } else {
+            h264.max_level_idc
+        },
+        min_qp: if hevc { h265.min_qp } else { h264.min_qp },
+        max_qp: if hevc { h265.max_qp } else { h264.max_qp },
     };
-    let gop_remaining = h264.prefers_gop_remaining_frames == vk::TRUE
-        || h264.requires_gop_remaining_frames == vk::TRUE;
-    Ok(Some((answer, caps.std_header_version, gop_remaining)))
+    let h265_caps = H265Caps {
+        ctb_sizes: h265.ctb_sizes.as_raw(),
+        transform_block_sizes: h265.transform_block_sizes.as_raw(),
+        std_syntax_flags: h265.std_syntax_flags.as_raw(),
+    };
+    let gop_remaining = if hevc {
+        h265.prefers_gop_remaining_frames == vk::TRUE
+            || h265.requires_gop_remaining_frames == vk::TRUE
+    } else {
+        h264.prefers_gop_remaining_frames == vk::TRUE
+            || h264.requires_gop_remaining_frames == vk::TRUE
+    };
+    Ok(Some((
+        answer,
+        h265_caps,
+        caps.std_header_version,
+        gop_remaining,
+    )))
 }
 
-/// Whether the driver offers NV12 pictures with optimal tiling for `usage` with `profile`.
-fn offers_nv12(
+/// Whether the driver offers the profile's picture format with optimal tiling for `usage`.
+fn offers_format(
     vulkan: &Vulkan,
     device: &PhysicalDevice,
     profile: Profile,
@@ -240,26 +305,25 @@ fn offers_nv12(
     Ok(listed
         .items
         .iter()
-        .any(|f| f.format == NV12 && f.image_tiling == vk::ImageTiling::OPTIMAL))
+        .any(|f| f.format == profile.format() && f.image_tiling == vk::ImageTiling::OPTIMAL))
 }
 
 /// One queue family as the device describes it: `queueFlags`, the video codec operations it
 /// offers and its number of queues.
 pub(super) type Family = (u32, u32, u32);
 
-/// The family to encode on (one with a video encode queue offering H.264 encoding) and the
+/// The family to encode on (one with a video encode queue offering the `operation` bits) and the
 /// family to copy pictures in on: a transfer-only family where there is one, since copy engines
 /// run beside the encoder, else any family that copies, else the encode family itself if it
 /// copies. `None` where nothing encodes or nothing copies.
-pub(super) fn families(families: &[Family]) -> Option<(u32, u32)> {
+pub(super) fn families_for(families: &[Family], operation: u32) -> Option<(u32, u32)> {
     let index = |i: usize| u32::try_from(i).ok();
     let graphics_or_compute = vk::QueueFlags::GRAPHICS.as_raw() | vk::QueueFlags::COMPUTE.as_raw();
     let transfer = vk::QueueFlags::TRANSFER.as_raw();
     let encodes = vk::QueueFlags::VIDEO_ENCODE_KHR.as_raw();
-    let h264 = vk::VideoCodecOperationFlagsKHR::ENCODE_H264.as_raw();
-    let encode = families
-        .iter()
-        .position(|&(flags, ops, count)| flags & encodes != 0 && ops & h264 != 0 && count > 0)?;
+    let encode = families.iter().position(|&(flags, ops, count)| {
+        flags & encodes != 0 && ops & operation != 0 && count > 0
+    })?;
     let copies = |flags: u32| flags & (transfer | graphics_or_compute) != 0;
     let dedicated = families.iter().position(|&(flags, _, count)| {
         count > 0
@@ -277,6 +341,15 @@ pub(super) fn families(families: &[Family]) -> Option<(u32, u32)> {
         .map(|_| encode);
     let copy = dedicated.or(any).or(own)?;
     Some((index(encode)?, index(copy)?))
+}
+
+/// As [`families_for`], for H.264 encoding.
+#[cfg(test)]
+pub(super) fn families(families: &[Family]) -> Option<(u32, u32)> {
+    families_for(
+        families,
+        vk::VideoCodecOperationFlagsKHR::ENCODE_H264.as_raw(),
+    )
 }
 
 /// Checks the device has every device-level function the encoder calls: ash puts a stub that

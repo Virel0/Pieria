@@ -131,8 +131,9 @@ impl Encoder<'_> {
         })
     }
 
-    /// An NV12 image of the planned size with `layers` layers for `usage`, in device memory,
-    /// shared between the transfer and encode queues if `shared` and they differ.
+    /// An image in the profile's format (NV12 or P010) of the planned size with `layers` layers
+    /// for `usage`, in device memory, shared between the transfer and encode queues if `shared`
+    /// and they differ.
     pub(super) fn image(
         &mut self,
         layers: u32,
@@ -140,13 +141,14 @@ impl Encoder<'_> {
         shared: bool,
     ) -> Result<vk::Image, EncodeError> {
         let [width, height] = self.plan.coded_extent;
+        let format = self.profile.format();
         let families = [self.queues.transfer_family, self.queues.encode_family];
         let concurrent = shared && families[0] != families[1];
         let device = &self.device;
         let image = self.profile.with(|_, list| {
             let mut info = vk::ImageCreateInfo::default()
                 .image_type(vk::ImageType::TYPE_2D)
-                .format(super::NV12)
+                .format(format)
                 .extent(vk::Extent3D {
                     width,
                     height,
@@ -164,8 +166,8 @@ impl Encoder<'_> {
                     .sharing_mode(vk::SharingMode::CONCURRENT)
                     .queue_family_indices(&families);
             }
-            // SAFETY: NV12 with optimal tiling is a format the driver offered for these video
-            // usages with this profile, which the profile list chained here names
+            // SAFETY: the profile's format with optimal tiling is one the driver offered for
+            // these video usages with this profile, which the profile list chained here names
             // (VUID-VkImageCreateInfo-usage-04815); the extent is within the encoder's sizes
             // and the format's limits; concurrent sharing names two distinct families the
             // device was created with (VUID-VkImageCreateInfo-sharingMode-01420). No allocator.
@@ -187,7 +189,7 @@ impl Encoder<'_> {
         Ok(image)
     }
 
-    /// A 2D view of one layer of an NV12 image, all planes.
+    /// A 2D view of one layer of an NV12 or P010 image, all planes.
     pub(super) fn view(
         &mut self,
         image: vk::Image,
@@ -196,7 +198,7 @@ impl Encoder<'_> {
         let info = vk::ImageViewCreateInfo::default()
             .image(image)
             .view_type(vk::ImageViewType::TYPE_2D)
-            .format(super::NV12)
+            .format(self.profile.format())
             .subresource_range(vk::ImageSubresourceRange {
                 aspect_mask: vk::ImageAspectFlags::COLOR,
                 base_mip_level: 0,
