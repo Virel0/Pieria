@@ -63,6 +63,21 @@ ffmpeg $quiet -f lavfi -i "testsrc2=size=320x180:rate=2:duration=12,lutyuv=y='va
   -c:v mpeg2video -q:v 4 -g 4 -bf 1 -color_primaries bt709 -color_trc bt709 -colorspace bt709 \
   mpeg2-dark709-320x180.mkv
 
+# H.265 at 96x64 and 6 fps in two coded video sequences of 3 s, joined with -c copy: the first
+# with one temporal sub-layer, its parameter sets in the configuration only; the second with
+# two, its own sequence parameter set sent in band before each keyframe, so the Matroska
+# configuration names one sub-layer where the stream later has two.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i testsrc2=size=96x64:rate=6:duration=3 -c:v libx265 \
+  -x265-params log-level=error:keyint=9:bframes=3:crf=40 one.tmp.mkv
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "testsrc2=size=96x64:rate=6:duration=3,hue=h=90" -c:v libx265 \
+  -x265-params log-level=error:keyint=9:bframes=3:crf=40:temporal-layers=2:repeat-headers=1 two.tmp.mkv
+printf 'file one.tmp.mkv\nfile two.tmp.mkv\n' > layers.tmp.txt
+# shellcheck disable=SC2086
+ffmpeg $quiet -f concat -safe 0 -i layers.tmp.txt -c copy hevc-layers-96x64.mkv
+rm one.tmp.mkv two.tmp.mkv layers.tmp.txt
+
 # Melete's previews (src/trickplay/making.rs) at a 2-second interval, 3 for the cut: the times
 # showinfo logs.
 for f in mpeg2-keys-96x64.ts mpeg2-keys-96x64.mkv h264-cut-96x64.mp4; do

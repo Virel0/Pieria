@@ -96,10 +96,6 @@ so each output names the frame it came from) and on test encodes.
 
 ## Open
 
-- **H.265 frame dropping.** Leaving H.265's sub-layer non-reference pictures (`TRAIL_N` at
-  temporal ID 0, one sub-layer) out of `black-frames`' decoding should change nothing by the
-  spec, but through VA-API it moved 33 of 149 seconds of one x265 film by a point or more and
-  flipped one flag. Not found why; H.265 keeps every frame.
 - **One MP4 copy.** Sintel's MP4 matched ffmpeg's `pblack` to the point on 179 of 222 seconds,
   where its Matroska and transport stream copies matched 214 and 212, with every flag the same.
   Its keyframe times are ffmpeg's, it carries no colour tag, and a share-coded H.264 clip in MP4

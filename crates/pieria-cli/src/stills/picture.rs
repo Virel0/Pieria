@@ -57,6 +57,17 @@ impl View<'_> {
         }
     }
 
+    /// The luma plane alone, the chroma planes left empty.
+    pub(crate) fn luma_planes(&self) -> Planes {
+        Planes {
+            luma: self.luma(),
+            size: self.size(),
+            cb: Vec::new(),
+            cr: Vec::new(),
+            chroma_size: (0, 0),
+        }
+    }
+
     /// Every plane.
     pub(crate) fn planes(&self) -> Planes {
         let (w, h) = self.size();

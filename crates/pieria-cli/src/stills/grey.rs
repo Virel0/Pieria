@@ -9,7 +9,7 @@
 //! shrink by about 1.85. Full-range frames give their luma as it is.
 
 use super::picture::Planes;
-use super::scale::{Range, resize, resize_values};
+use super::scale::{Range, resize, resize_rows};
 
 /// How far ffmpeg's grey of a tagged frame comes out below the model, by how many times the
 /// picture shrinks (the larger of the two sides' ratios, 1 where it doesn't): the mean over 24
@@ -72,13 +72,21 @@ fn weights(matrix: u8) -> Option<(f64, f64)> {
     }
 }
 
+/// Whether ffmpeg's grey of a frame whose matrix is `matrix` and whose samples are full range or
+/// not depends on its chroma; where it doesn't, its luma alone is enough.
+pub(crate) fn needs_chroma(matrix: Option<u8>, full_range: bool) -> bool {
+    !full_range && matrix.and_then(weights).is_some()
+}
+
 /// `p` as ffmpeg's grey of it at `to`, for a frame whose matrix is `matrix` (ITU-T H.273's
-/// numbers, none if not given) and whose samples are full range or not.
+/// numbers, none if not given) and whose samples are full range or not. A tagged frame's
+/// R'G'B' is worked out and resized across on up to `threads` threads.
 pub(crate) fn grey(
     p: &Planes,
     to: (usize, usize),
     matrix: Option<u8>,
     full_range: bool,
+    threads: usize,
 ) -> Vec<u8> {
     if full_range {
         return resize(&p.luma, p.size, to, Range::Same);
@@ -86,37 +94,54 @@ pub(crate) fn grey(
     let Some((kr, kb)) = matrix.and_then(weights) else {
         return resize(&p.luma, p.size, to, Range::LumaToFull);
     };
+    let (w, h) = p.size;
+    let ratio = (w as f64 / to.0.max(1) as f64).max(h as f64 / to.1.max(1) as f64);
+    let offset = offset(ratio.max(1.0));
+    tagged(p, to, (kr, kb), threads)
+        .iter()
+        .map(|v| (v - offset + 0.5).floor().clamp(0.0, 255.0) as u8)
+        .collect()
+}
+
+/// A tagged frame's grey at `to` before it's lowered and rounded: each sample's R'G'B' from the
+/// matrix whose `Kr` and `Kb` are given, weighed with BT.601's weights, then resized, rows
+/// worked out and resized across on up to `threads` threads.
+fn tagged(p: &Planes, to: (usize, usize), (kr, kb): (f64, f64), threads: usize) -> Vec<f64> {
     let kg = 1.0 - kr - kb;
     let ((w, h), (cw, ch)) = (p.size, p.chroma_size);
+    // Each level's widened luma, and each chroma level's share of R' and B', as each sample
+    // would work them out.
+    let luma: [f64; 256] = std::array::from_fn(|y| (y as f64 - 16.0) * 255.0 / 219.0);
+    let chroma = |k: f64| -> [f64; 256] {
+        std::array::from_fn(|c| 2.0 * (1.0 - k) * ((c as f64 - 128.0) * 255.0 / 224.0))
+    };
+    let (to_r, to_b) = (chroma(kr), chroma(kb));
     // The chroma sample over each column, worked out once.
     let columns: Vec<usize> = (0..w).map(|x| x * cw / w.max(1)).collect();
-    let mut full = Vec::with_capacity(w * h);
-    for (row, line) in p.luma.chunks(w.max(1)).enumerate() {
+    let row = |row: usize, out: &mut Vec<f64>| {
+        let Some(line) = p.luma.chunks(w.max(1)).nth(row) else {
+            return;
+        };
         let at = row * ch / h.max(1) * cw;
         let (cb, cr) = (
             p.cb.get(at..at + cw).unwrap_or_default(),
             p.cr.get(at..at + cw).unwrap_or_default(),
         );
-        for (&y, &x) in line.iter().zip(&columns) {
-            let chroma = |plane: &[u8]| f64::from(plane.get(x).copied().unwrap_or(128)) - 128.0;
-            let luma = (f64::from(y) - 16.0) * 255.0 / 219.0;
-            let (pb, pr) = (chroma(cb) * 255.0 / 224.0, chroma(cr) * 255.0 / 224.0);
-            let r = luma + 2.0 * (1.0 - kr) * pr;
-            let b = luma + 2.0 * (1.0 - kb) * pb;
+        let at = |table: &[f64; 256], level: u8| table.get(usize::from(level)).copied();
+        let share = |table, plane: &[u8], x: usize| {
+            at(table, plane.get(x).copied().unwrap_or(128)).unwrap_or(0.0)
+        };
+        out.extend(line.iter().zip(&columns).map(|(&y, &x)| {
+            let luma = at(&luma, y).unwrap_or(0.0);
+            let r = luma + share(&to_r, cr, x);
+            let b = luma + share(&to_b, cb, x);
             let g = (luma - kr * r - kb * b) / kg;
-            full.push(
-                r.clamp(0.0, 255.0) * GREY[0]
-                    + g.clamp(0.0, 255.0) * GREY[1]
-                    + b.clamp(0.0, 255.0) * GREY[2],
-            );
-        }
-    }
-    let ratio = (w as f64 / to.0.max(1) as f64).max(h as f64 / to.1.max(1) as f64);
-    let offset = offset(ratio.max(1.0));
-    resize_values(&full, p.size, to)
-        .iter()
-        .map(|v| (v - offset + 0.5).floor().clamp(0.0, 255.0) as u8)
-        .collect()
+            r.clamp(0.0, 255.0) * GREY[0]
+                + g.clamp(0.0, 255.0) * GREY[1]
+                + b.clamp(0.0, 255.0) * GREY[2]
+        }));
+    };
+    resize_rows(p.size, to, threads, &row)
 }
 
 #[cfg(test)]

@@ -10,7 +10,7 @@ use pieria_core::{Limits, Threads};
 use pieria_gpu::decode::{Codec as GpuCodec, Frame, Stats};
 use pieria_mpeg2::Picture;
 
-use super::{Each, Picker, Plan, View, Waiting, Want, disposable, left_out, show, time_of};
+use super::{Each, Picker, Plan, Skipping, View, Waiting, Want, dropped, left_out, show, time_of};
 use crate::gpu_decode::Api;
 use crate::gpu_decode::decoder::Decoder;
 use crate::gpu_decode::nvdec;
@@ -46,7 +46,7 @@ struct Feed<'d, 'g, 'e, 'f> {
     /// Frames read and not yet fed, with their times.
     ahead: VecDeque<(Coded, i64)>,
     /// What is wanted of a window's pictures; none for keyframes, which are all fed.
-    window: Option<Want>,
+    window: Option<Window>,
 }
 
 impl Feed<'_, '_, '_, '_> {
@@ -91,7 +91,13 @@ impl Feed<'_, '_, '_, '_> {
         };
         while self.ahead.len() > keep {
             if let Some((f, t)) = self.ahead.pop_front() {
-                if unwanted(self.window.as_ref(), &self.waiting, opened, (&f, t)) {
+                if unwanted(
+                    self.window.as_ref(),
+                    &self.waiting,
+                    opened,
+                    (&f, t),
+                    first_key,
+                ) {
                     continue;
                 }
                 self.feed(opened, &f, t, first_key)?;
@@ -128,27 +134,40 @@ impl Feed<'_, '_, '_, '_> {
     }
 }
 
-/// Whether frame `f`, shown at `t`, is left out of decoding, its time with it: in a window, a
-/// frame no other is decoded from whose picture isn't wanted.
+/// Whether frame `f`, shown at `t`, is left out of decoding, a time with it: in a window, a
+/// frame no other is decoded from whose picture isn't wanted. The time goes as [`dropped`]
+/// says, `first_key` being the time of the first keyframe fed.
 fn unwanted(
-    window: Option<&Want>,
+    window: Option<&Window>,
     waiting: &RefCell<Waiting>,
     opened: &Opened,
     (f, t): (&Coded, i64),
+    first_key: Option<i64>,
 ) -> bool {
-    let Some(want) = window else {
+    let Some(window) = window else {
         return false;
     };
-    let drop = !want(t, &waiting.borrow()) && disposable(opened, &f.data);
+    // Every frame goes by the skipping rule, wanted or not, so it sees each in turn.
+    let may = window.skipping.may_leave_out(opened, &f.data);
+    let drop = may && !(window.want)(t, &waiting.borrow());
     if drop {
-        waiting.borrow_mut().remove(t);
+        dropped(&mut waiting.borrow_mut(), first_key, t);
     }
     drop
 }
 
-/// The wants of a window, which may leave frames out; none for keyframes.
-fn window(plan: Plan, want: &Want) -> Option<Want> {
-    matches!(plan, Plan::Window { .. }).then(|| Rc::clone(want))
+/// What a window wants of its pictures, and which of its frames may still be left out.
+struct Window {
+    want: Want,
+    skipping: Skipping,
+}
+
+/// A window's wants, which may leave frames out; none for keyframes.
+fn window(plan: Plan, want: &Want, limits: &Limits) -> Option<Window> {
+    matches!(plan, Plan::Window { .. }).then(|| Window {
+        want: Rc::clone(want),
+        skipping: Skipping::new(limits),
+    })
 }
 
 /// Decodes on a GPU through `api`, counting the pictures shown in `shown`.
@@ -176,7 +195,7 @@ pub(super) fn gpu(
         shown,
         latest: None,
         ahead: VecDeque::new(),
-        window: window(plan, want),
+        window: window(plan, want, limits),
     };
     if let Some(e) = &opened.elementary {
         for unit in e.config() {
@@ -237,7 +256,7 @@ pub(super) fn mpeg2(
 ) -> Result<(), Failure> {
     let waiting = RefCell::new(Waiting::default());
     let failed: RefCell<Option<Failure>> = RefCell::new(None);
-    let window = window(plan, want);
+    let window = window(plan, want, limits);
     let ran = pieria_mpeg2::decode_threaded(threads, *limits, |d| {
         let mut out = |p: &Picture<'_>| {
             let mut stop = failed.borrow_mut();
@@ -261,7 +280,7 @@ pub(super) fn mpeg2(
                 let Some((f, t)) = ahead.pop_front() else {
                     break;
                 };
-                if unwanted(window.as_ref(), &waiting, opened, (&f, t)) {
+                if unwanted(window.as_ref(), &waiting, opened, (&f, t), first_key) {
                     continue;
                 }
                 let before = d.stats();

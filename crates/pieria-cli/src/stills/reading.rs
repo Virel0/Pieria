@@ -65,6 +65,10 @@ pub(crate) struct Opened {
     pub(crate) matrix: Option<u8>,
     /// For H.264, H.265 and AV1 from Matroska or MP4: their units as the decoder takes them.
     pub(crate) elementary: Option<Elementary>,
+    /// For H.265 from Matroska or MP4, the highest temporal sub-layer the sequence parameter
+    /// sets in its configuration allow (the largest `sps_max_sub_layers_minus1`); none where
+    /// one doesn't read.
+    pub(crate) hevc_top_layer: Option<u8>,
 }
 
 /// The transport stream types of MPEG-2, H.264 and H.265 video (H.222.0, table 2-34).
@@ -145,6 +149,10 @@ pub(crate) fn open_video(
             "stills come from MPEG-2 in Matroska and transport streams",
         ));
     }
+    let hevc_top_layer = elementary
+        .as_ref()
+        .filter(|_| codec == Codec::H265)
+        .and_then(|e| top_layer(e, limits));
     let frame_ns = video
         .frame_rate
         .filter(|&(n, d)| n > 0 && d > 0)
@@ -167,8 +175,43 @@ pub(crate) fn open_video(
         origin_ns,
         frame_ns,
         elementary,
+        hevc_top_layer,
     })
 }
+
+/// The highest temporal sub-layer the H.265 sequence parameter sets of `e`'s configuration
+/// allow, if it has any and every one reads.
+fn top_layer(e: &Elementary, limits: &Limits) -> Option<u8> {
+    most_sub_layers(e.config().iter().map(Vec::as_slice), limits)
+}
+
+/// The largest `sps_max_sub_layers_minus1` of the H.265 sequence parameter sets among `units`:
+/// none where there are none, or one doesn't read.
+pub(crate) fn most_sub_layers<'a>(
+    units: impl Iterator<Item = &'a [u8]>,
+    limits: &Limits,
+) -> Option<u8> {
+    let layers: Option<Vec<u8>> = units
+        .filter(|u| hevc_type(u) == Some(HEVC_SPS))
+        .map(|sps| sub_layers(sps, limits))
+        .collect();
+    layers?.into_iter().max()
+}
+
+/// The `sps_max_sub_layers_minus1` of the H.265 sequence parameter set `sps`, if it reads.
+pub(crate) fn sub_layers(sps: &[u8], limits: &Limits) -> Option<u8> {
+    pieria_headers::hevc::parse_sequence(sps, limits)
+        .ok()
+        .map(|s| s.sps_max_sub_layers_minus1)
+}
+
+/// The NAL unit type of an H.265 unit, from its header's first byte.
+pub(crate) fn hevc_type(unit: &[u8]) -> Option<u8> {
+    unit.first().map(|&h| (h >> 1) & 0x3F)
+}
+
+/// H.265's NAL unit type for a sequence parameter set (ITU-T H.265, table 7-1).
+pub(crate) const HEVC_SPS: u8 = 33;
 
 /// A transport stream's video stream `id`: its PID and first presentation time in 90 kHz
 /// ticks. Refused (status 4): a stream of another type than MPEG-2, H.264 or H.265 video.
