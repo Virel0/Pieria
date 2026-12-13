@@ -81,8 +81,8 @@ split angles by their distortion would need; the prediction of RFC 7845 (section
 first sample, which starts from silence instead.
 
 Why: Melete's music conversion offers Opus at 160 kbit/s through ffmpeg's libopus, and Pieria
-writes its own encoder for it (decided 2026-12-12 by the owner); the crates with encoders failed
-vetting (`opus-decoder.md`). The reference encoder's analysis is a complete, published design
+writes its own encoder for it. Decided 2026-12-12. The crates with encoders failed vetting
+(`opus-decoder.md`). The reference encoder's analysis is a complete, published design
 whose every step the RFC covers, so following it gave a working encoder without guessing at
 another's; sharing the decoder's allocation and tables is what makes every frame decode exactly
 as coded. Against ffmpeg 9.0.2 with libopus 1.6.1 at the same settings, on 18 signals at 96, 128
