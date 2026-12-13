@@ -86,3 +86,22 @@ fn av1_takes_its_whole_quantiser_range_and_h265_its_own() {
         "8,192 past H.264's 4,096"
     );
 }
+
+#[test]
+fn refuses_sizes_outside_what_the_gpu_answered() {
+    let s = settings();
+    // H.265 on a GPU taking 129x33 to 8,192x8,192.
+    let answered = [129, 8192, 33, 8192];
+    check_sizes(&s, answered).unwrap();
+    let outside = Err(Error::Settings(
+        "a picture size outside what this GPU's NVENC encodes in the codec",
+    ));
+    for (width, height) in [(2, 2), (128, 1080), (1920, 32), (8194, 1080), (1920, 8194)] {
+        let small = Settings { width, height, ..s };
+        assert_eq!(check_sizes(&small, answered), outside, "{width}x{height}");
+    }
+    let nonsense = Err(Error::Driver("picture sizes no encoder could have"));
+    assert_eq!(check_sizes(&s, [0, 8192, 33, 8192]), nonsense);
+    assert_eq!(check_sizes(&s, [129, 128, 33, 8192]), nonsense);
+    assert_eq!(check_sizes(&s, [129, 8192, -1, 8192]), nonsense);
+}

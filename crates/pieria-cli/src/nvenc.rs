@@ -9,7 +9,8 @@
 //!
 //! H.265 is Main profile from NV12, or Main 10 from P010 (`--pixel-format p010`, each sample
 //! in the top ten bits of two little-endian bytes); AV1 is Main profile, 8-bit from NV12 or
-//! 10-bit from P010. AV1's `--qp` is its quantiser index, from 0 to 255.
+//! 10-bit from P010. AV1's `--qp` is its quantiser index, from 0 to 255; without `--qp` or
+//! `--bitrate` AV1 is encoded at 90, about the quality the others get at QP 23.
 //!
 //! The options and the summary are `pieria gpu-encode`'s, so the two can be compared directly:
 //! QP 23 without `--qp` or `--bitrate`; `--bitrate` in bits per second (or with `k` or `M`), VBR
@@ -37,6 +38,9 @@ use crate::{Failure, USAGE, open, print_json};
 
 /// The QP used when neither `--qp` nor `--bitrate` is given, as `gpu-encode`'s.
 const DEFAULT_QP: u8 = 23;
+/// AV1's quantiser index used then: about the quality of H.264's and H.265's QP 23 on NVENC at
+/// P4, by luma SSIM (`docs/decisions/nvenc-hevc-av1.md`).
+const DEFAULT_AV1_QP: u8 = 90;
 
 /// The command's options.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -135,6 +139,7 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
         (Some(qp), None, None) => RateControl::ConstantQp(qp),
         (None, Some(b), Some(true)) => RateControl::Cbr(b),
         (None, Some(b), _) => RateControl::Vbr(b),
+        (None, None, None) if codec == Some(Codec::Av1) => RateControl::ConstantQp(DEFAULT_AV1_QP),
         (None, None, None) => RateControl::ConstantQp(DEFAULT_QP),
     };
     let [num, den] = settings.frame_rate.map(u64::from);

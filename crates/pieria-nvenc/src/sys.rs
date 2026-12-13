@@ -206,6 +206,7 @@ impl Nvidia {
             return Err(Error::Driver("nvEncOpenEncodeSessionEx gave no session"));
         }
         self.check_codec()?;
+        crate::codec::check_sizes(settings, self.sizes()?)?;
         let mut preset = ffi::PresetConfig {
             version: ffi::PRESET_CONFIG_VER,
             preset_cfg: settings::EMPTY_CONFIG,
@@ -252,6 +253,32 @@ impl Nvidia {
         } else {
             Err(Error::NoCodec(self.codec.missing()))
         }
+    }
+
+    /// The smallest and largest width, then the smallest and largest height, the session's NVENC
+    /// encodes in the codec (`NV_ENC_CAPS_WIDTH_MIN` and the rest).
+    fn sizes(&self) -> Result<[i32; 4], Error> {
+        let mut sizes = [0_i32; 4];
+        let asked = [
+            ffi::codec::CAPS_WIDTH_MIN,
+            ffi::codec::CAPS_WIDTH_MAX,
+            ffi::codec::CAPS_HEIGHT_MIN,
+            ffi::codec::CAPS_HEIGHT_MAX,
+        ];
+        for (size, caps_to_query) in sizes.iter_mut().zip(asked) {
+            let mut param = ffi::codec::CapsParam {
+                version: ffi::codec::CAPS_PARAM_VER,
+                caps_to_query,
+                reserved: [0; 62],
+            };
+            // SAFETY: an open session, a codec GUID it lists (`check_codec`), a live, versioned
+            // NV_ENC_CAPS_PARAM naming a capability from the header, and one int to write.
+            let status = unsafe {
+                (self.nvenc.encode_caps)(self.encoder, self.codec.guid(), &mut param, size)
+            };
+            nvenc_ok(status, "nvEncGetEncodeCaps")?;
+        }
+        Ok(sizes)
     }
 
     fn read_parameter_sets(&mut self) -> Result<(), Error> {

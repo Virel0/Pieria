@@ -40,7 +40,8 @@ use std::ffi::c_void;
 use std::mem::{align_of, offset_of, size_of};
 
 pub(crate) use codec::{
-    AV1_PROFILE_MAIN, CODEC_AV1, CODEC_HEVC, HEVC_PROFILE_MAIN, HEVC_PROFILE_MAIN10,
+    AV1_PROFILE_MAIN, CODEC_AV1, CODEC_HEVC, GetEncodeCaps, GetEncodeGuids, HEVC_PROFILE_MAIN,
+    HEVC_PROFILE_MAIN10,
 };
 
 #[cfg(not(target_pointer_width = "64"))]
@@ -53,7 +54,7 @@ pub(crate) const API_MINOR: u32 = 1;
 pub(crate) const API_VERSION: u32 = API_MAJOR | (API_MINOR << 24);
 
 /// `NVENCAPI_STRUCT_VERSION(ver)`.
-const fn struct_version(ver: u32) -> u32 {
+pub(crate) const fn struct_version(ver: u32) -> u32 {
     API_VERSION | (ver << 16) | (0x7 << 28)
 }
 
@@ -402,8 +403,6 @@ pub(crate) type GetSequenceParams = unsafe extern "C" fn(Session, *mut SequenceP
 pub(crate) type MapInput = unsafe extern "C" fn(Session, *mut MapInputResource) -> u32;
 pub(crate) type Register = unsafe extern "C" fn(Session, *mut RegisterResource) -> u32;
 pub(crate) type DestroyEncoder = unsafe extern "C" fn(Session) -> u32;
-/// `nvEncGetEncodeGUIDs`.
-pub(crate) type GetEncodeGuids = unsafe extern "C" fn(Session, *mut Guid, u32, *mut u32) -> u32;
 /// `NvEncodeAPICreateInstance`, exported by the driver's library.
 pub(crate) type CreateInstance = unsafe extern "C" fn(*mut FunctionList) -> u32;
 /// `NvEncodeAPIGetMaxSupportedVersion`: `(major << 4) | minor`.
@@ -417,8 +416,11 @@ pub(crate) struct FunctionList {
     /// `nvEncOpenEncodeSession` to `nvEncGetEncodeProfileGUIDs`.
     pub skip1: [usize; 4],
     pub get_encode_guids: Option<GetEncodeGuids>,
-    /// `nvEncGetInputFormatCount` to `nvEncGetEncodePresetConfig`.
-    pub skip1b: [usize; 6],
+    /// `nvEncGetInputFormatCount`, `nvEncGetInputFormats`.
+    pub skip1b: [usize; 2],
+    pub get_encode_caps: Option<GetEncodeCaps>,
+    /// `nvEncGetEncodePresetCount` to `nvEncGetEncodePresetConfig`.
+    pub skip1c: [usize; 3],
     pub initialize_encoder: Option<InitializeEncoder>,
     /// `nvEncCreateInputBuffer`, `nvEncDestroyInputBuffer`.
     pub skip2: [usize; 2],
@@ -482,6 +484,7 @@ const _: () = {
     assert!(offset_of!(SequenceParamPayload, out_sps_pps_payload_size) == 24);
     assert!(size_of::<SequenceParamPayload>() == 1544);
     assert!(offset_of!(FunctionList, get_encode_guids) == 40);
+    assert!(offset_of!(FunctionList, get_encode_caps) == 64);
     assert!(offset_of!(FunctionList, initialize_encoder) == 96);
     assert!(offset_of!(FunctionList, create_bitstream_buffer) == 120);
     assert!(offset_of!(FunctionList, encode_picture) == 136);

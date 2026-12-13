@@ -247,3 +247,30 @@ fn frees_each_h265_and_av1_session_so_many_can_be_opened_in_turn() {
         drop(open_codec(codec, s, 0, &Limits::default()).unwrap());
     }
 }
+
+#[test]
+#[ignore = "needs an NVIDIA GPU and driver"]
+fn refuses_a_size_outside_the_gpus_as_a_setting() {
+    // NVENC answers its smallest and largest sizes per codec; 2x2 is below every codec's, so it
+    // is a setting refused (exit status 2), not the driver failing.
+    let tiny = Settings {
+        width: 2,
+        height: 2,
+        ..settings()
+    };
+    for codec in [
+        Codec::H264,
+        Codec::Hevc,
+        Codec::Hevc10,
+        Codec::Av1,
+        Codec::Av1_10,
+    ] {
+        let error = open_codec(codec, tiny, 0, &Limits::default())
+            .err()
+            .unwrap();
+        assert!(
+            matches!(error, pieria_nvenc::Error::Settings(_)),
+            "{codec:?}: {error}"
+        );
+    }
+}

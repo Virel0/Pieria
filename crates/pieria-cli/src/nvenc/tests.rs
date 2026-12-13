@@ -200,3 +200,21 @@ fn a_gpu_without_the_codec_is_unavailable() {
     use pieria_nvenc::Error;
     assert_eq!(refused(&Error::NoCodec("x")).code, 4);
 }
+
+#[test]
+fn encodes_av1_at_an_index_near_qp_23s_quality_by_default() {
+    let base = &BASE[..8];
+    let av1 = options(&args(&[base, &["--codec", "av1"]].concat())).unwrap();
+    assert_eq!(av1.settings.rate_control, RateControl::ConstantQp(90));
+    let av1_10 = options(&args(
+        &[base, &["--codec", "av1", "--pixel-format", "p010"]].concat(),
+    ));
+    assert_eq!(
+        av1_10.unwrap().settings.rate_control,
+        RateControl::ConstantQp(90)
+    );
+    let hevc = options(&args(&[base, &["--codec", "h265"]].concat())).unwrap();
+    assert_eq!(hevc.settings.rate_control, RateControl::ConstantQp(23));
+    let asked = options(&args(&[base, &["--codec", "av1", "--qp", "23"]].concat())).unwrap();
+    assert_eq!(asked.settings.rate_control, RateControl::ConstantQp(23));
+}

@@ -5,6 +5,9 @@
 //! driver's preset gave them. So rather than a structure of its own for each, the union's H.264
 //! stand-in is read and written as the 32-bit words both lie in, without `unsafe`.
 
+use std::ffi::c_void;
+use std::mem::{offset_of, size_of};
+
 use super::{ConfigH264, Guid};
 
 // The H.265 and AV1 codec and profile GUIDs.
@@ -88,13 +91,75 @@ impl ConfigH264 {
     }
 }
 
-// The H.265 and AV1 members' fields Pieria sets are where the header puts them (byte offsets on
-// x86-64 Linux: `NV_ENC_CONFIG_HEVC`'s and `NV_ENC_CONFIG_AV1`'s bit fields at 16 and
-// `idrPeriod` at 20), and both members fit in the union.
+/// `NV_ENC_CONFIG_HEVC` through `idrPeriod`, the rest opaque runs of the same size. Never made:
+/// declared so its layout is checked against the words Pieria writes.
+#[repr(C)]
+pub(crate) struct ConfigHevc {
+    pub level: u32,
+    pub tier: u32,
+    pub min_cu_size: u32,
+    pub max_cu_size: u32,
+    pub flags: u32,
+    pub idr_period: u32,
+    /// `intraRefreshPeriod` to `numRefL1`.
+    pub rest: [u32; 42],
+    pub reserved1: [u32; 214],
+    pub reserved2: [u64; 64],
+}
+
+/// `NV_ENC_CONFIG_AV1` through `idrPeriod`, as [`ConfigHevc`].
+#[repr(C)]
+pub(crate) struct ConfigAv1 {
+    pub level: u32,
+    pub tier: u32,
+    pub min_part_size: u32,
+    pub max_part_size: u32,
+    pub flags: u32,
+    pub idr_period: u32,
+    /// `intraRefreshPeriod` to `numBwdRefs`, pointers among them.
+    pub rest: [u32; 22],
+    pub reserved1: [u32; 235],
+    pub reserved2: [u64; 62],
+}
+
+// The H.265 and AV1 members as the header gives them on x86-64 Linux (1,560 and 1,552 bytes), their
+// bit fields and `idrPeriod` in the words Pieria writes, and both within the union, whose
+// stand-in is the H.264 member.
 const _: () = {
-    assert!(FLAGS_WORD * 4 == 16 && IDR_PERIOD_WORD * 4 == 20);
-    assert!(size_of::<ConfigH264>() >= 1560 && size_of::<ConfigH264>() >= 1552);
+    assert!(size_of::<ConfigHevc>() == 1560 && size_of::<ConfigAv1>() == 1552);
+    assert!(offset_of!(ConfigHevc, flags) == FLAGS_WORD * 4);
+    assert!(offset_of!(ConfigHevc, idr_period) == IDR_PERIOD_WORD * 4);
+    assert!(offset_of!(ConfigHevc, reserved2) == 1048);
+    assert!(offset_of!(ConfigAv1, flags) == FLAGS_WORD * 4);
+    assert!(offset_of!(ConfigAv1, idr_period) == IDR_PERIOD_WORD * 4);
+    assert!(offset_of!(ConfigAv1, reserved2) == 1056);
+    assert!(size_of::<ConfigHevc>() <= size_of::<ConfigH264>());
+    assert!(size_of::<ConfigAv1>() <= size_of::<ConfigH264>());
 };
+
+/// `NV_ENC_CAPS_PARAM`.
+#[repr(C)]
+pub(crate) struct CapsParam {
+    pub version: u32,
+    pub caps_to_query: u32,
+    pub reserved: [u32; 62],
+}
+
+/// `nvEncGetEncodeCaps`.
+pub(crate) type GetEncodeCaps =
+    unsafe extern "C" fn(*mut c_void, Guid, *mut CapsParam, *mut i32) -> u32;
+/// `nvEncGetEncodeGUIDs`.
+pub(crate) type GetEncodeGuids = unsafe extern "C" fn(*mut c_void, *mut Guid, u32, *mut u32) -> u32;
+
+/// `NV_ENC_CAPS_PARAM_VER`.
+pub(crate) const CAPS_PARAM_VER: u32 = super::struct_version(1);
+// NV_ENC_CAPS's values for the picture sizes a codec takes.
+pub(crate) const CAPS_WIDTH_MAX: u32 = 16;
+pub(crate) const CAPS_HEIGHT_MAX: u32 = 17;
+pub(crate) const CAPS_WIDTH_MIN: u32 = 45;
+pub(crate) const CAPS_HEIGHT_MIN: u32 = 46;
+
+const _: () = assert!(size_of::<CapsParam>() == 256);
 
 #[cfg(test)]
 mod tests;

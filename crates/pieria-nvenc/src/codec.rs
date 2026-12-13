@@ -128,5 +128,21 @@ impl Codec {
     }
 }
 
+/// Checks `settings`' size against what a GPU's NVENC answered it encodes in a codec: the
+/// smallest and largest width, then height. A picture outside them is a setting it can't take;
+/// an answer no GPU would give (none past zero, or a smallest past the largest) is refused.
+pub(crate) fn check_sizes(settings: &Settings, answered: [i32; 4]) -> Result<(), Error> {
+    let [min_w, max_w, min_h, max_h] = answered.map(|v| u32::try_from(v).unwrap_or(0));
+    if min_w == 0 || min_h == 0 || min_w > max_w || min_h > max_h {
+        return Err(Error::Driver("picture sizes no encoder could have"));
+    }
+    if !(min_w..=max_w).contains(&settings.width) || !(min_h..=max_h).contains(&settings.height) {
+        return Err(Error::Settings(
+            "a picture size outside what this GPU's NVENC encodes in the codec",
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests;
