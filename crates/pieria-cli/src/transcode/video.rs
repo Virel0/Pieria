@@ -112,6 +112,7 @@ impl Watched<'_, '_, '_> {
             let on = DecodedOn {
                 api: decoder.api(),
                 name: name.to_owned(),
+                index: decoder.device_index(),
             };
             (self.on_device)(on);
             self.told = true;

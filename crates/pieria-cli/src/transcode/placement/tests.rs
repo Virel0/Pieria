@@ -39,6 +39,7 @@ fn on(api: &'static str, name: &str) -> DecodedOn {
     DecodedOn {
         api,
         name: name.to_owned(),
+        index: None,
     }
 }
 
@@ -105,4 +106,23 @@ fn an_encoder_named_is_used_as_named() {
         let got = placements(&wanted(choice, Some(2)), &decoded, &[], &[]).unwrap();
         assert_eq!(got, [placement]);
     }
+}
+
+#[test]
+fn two_gpus_of_one_name_are_told_apart_by_their_number() {
+    // Two of the same card: the decoder says which one it opened.
+    let twins = vec![
+        seen("Same GPU", "0000:01:00.0"),
+        seen("Same GPU", "0000:02:00.0"),
+    ];
+    let nodes = vec![
+        seen("renderD128", "0000:01:00.0"),
+        seen("renderD129", "0000:02:00.0"),
+    ];
+    let decoded = DecodedOn {
+        index: Some(1),
+        ..on("vulkan", "Same GPU")
+    };
+    let got = placements(&wanted(Choice::Auto, None), &decoded, &twins, &nodes).unwrap();
+    assert_eq!(got, [Placement::Vulkan(Some(1)), Placement::Vaapi(Some(1))]);
 }

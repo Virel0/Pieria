@@ -85,6 +85,16 @@ impl<'a> Decoder<'a> {
     pub(crate) fn device_name(&self) -> Option<&str> {
         either!(self, d => d.device_name())
     }
+    /// Vulkan's number for the device decoding, once its session is open; none through VA-API
+    /// or NVDEC, which number their own.
+    pub(crate) fn device_index(&self) -> Option<usize> {
+        match self {
+            Self::H264(d) => d.device_index(),
+            Self::H265(d) => d.device_index(),
+            Self::Av1(d) => d.device_index(),
+            Self::VaH264(_) | Self::VaH265(_) | Self::Nvdec(_) => None,
+        }
+    }
     /// Has Vulkan Video's decoders process each picture as `p` says; the others refuse.
     fn set_process(&mut self, p: Process) -> Result<(), DecodeError> {
         match self {
