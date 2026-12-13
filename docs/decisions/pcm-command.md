@@ -19,13 +19,20 @@ as one line of JSON after the audio; errors keep their one-line message there.
 To start near a window rather than decode a long file from its start, `pieria-audio` gains
 `each_block_from`: it starts reading a second before the window, at the last cluster Matroska's
 cues put there or the last sample MP4's sample tables do, and tells where each block sits on the
-stream's timeline. MP4's times are samples, so blocks sit exactly where they say. Matroska's are
-milliseconds: each block's time bounds where it can sit to within half a millisecond, and the
-bounds of every block read since the start (moved on by the samples decoded) narrow that down,
-so blocks sit where their samples are once a second of them has been read; a block whose time
-can't follow on starts the narrowing again. Read from the start, a stream's blocks are counted
-from its first. Other containers (MPEG-TS, Ogg, AVI) and files that are one stream are decoded
-from the start, a transport stream's first block placed by its first presentation time.
+stream's timeline. A cue is used only if it holds: a Cluster ID where it points, from the first
+cluster on and before the file's end, and the cluster's first block of the track no later than
+the time asked for; otherwise the stream is decoded from its start. MP4's times are samples, so
+blocks sit exactly where they say, after the track's leading empty edits, which start it later on
+the movie's timeline. Matroska's are milliseconds, which a muxer may round twice (the frame's time
+and the codec delay's): each block's time bounds where it can sit to within a millisecond, and
+the bounds of every block read since (moved on by the samples decoded) narrow that down; for
+codecs whose frames all last the same (AAC, AC-3, E-AC-3, DTS, MP3, Opus), a block sits at the one
+frame start those bounds hold, counted from the stream's first frame before its delay, so a window
+cut after a seek holds the same samples in the same places as one cut from the start. A block whose
+time can't follow on starts the narrowing again. Read from the start, a stream's blocks are
+counted from its first, placed the same way. Other containers (MPEG-TS, Ogg, AVI) and files that
+are one stream are decoded from the start, a transport stream's first block placed by its first
+presentation time.
 
 Why: Melete's fingerprints compare windows across episodes, so their samples must be the same
 from one run to the next and sit where their times say; matching ffmpeg's cut keeps every
