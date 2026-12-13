@@ -19,7 +19,7 @@ crafted frames before the next stage was taken on.
 
 | Stage | What ffmpeg's decoder does | Checked on |
 |---|---|---|
-| Window | D.8's non-perfect filter times √2 × 2^28, rounded to integers, except four taps one off: 235 and 242 one higher, 269 and 276 one lower (the window stays odd-symmetric) | Every tap pinned by crafted single-slot frames |
+| Window | D.8's non-perfect filter times √2 × 2^28, rounded to integers, except four taps one nearer zero (the window stays odd-symmetric; see below) | Every tap pinned by crafted single-slot frames |
 | Window sums | C.3.6's two halves summed apart, each over 2^21, rounded half up: the slot's own half, plus the other half carried from the slot before; the output held to 24 bits | 128-slot runs of random subband samples; rounding the two halves together was wrong wherever two slots overlapped |
 | Cosine modulation | C.3.6's split into a 16-point DCT-IV of the pair sums and a 16-point DCT-III of the crossed sums, then its scales 0.25 / (2cos((2k+1)π/128)) and −0.25 / (2sin((2k+1)π/128)) | 10,536 crafted slots, all exact |
 | The 16-point DCT-IV | Split the same way again: an 8-point DCT-IV of the pair sums and an 8-point DCT-III of the crossed sums, each a direct sum over 2^23 rounded once, then 1 / (2cos((2k+1)π/64)) and −1 / (2sin((2k+1)π/64)) | As above; computing it through 1 / (2cos) of the whole gave 5,312 of the values wrong |
@@ -38,14 +38,54 @@ clip the output and can't be read. `pieria-dts` refuses a slot whose magnitudes 
 | ADPCM | The prediction's sum, the code book's coefficients (D.10.1, over 2^13) times the four samples before, over 2^13 rounded half up, added to the residual; the result held to 24 bits | 40 crafted frames of random code books and residuals over two frames each, the history carried |
 | High-frequency vectors | Each element (D.10.2, over 2^4) times the scale factor, over 16, rounded half up | 40 crafted frames, one random vector and scale each |
 | LFE samples | The scale factor times 0.035 kept to 1/16: the scale times 4,697,620 over 2^23, rounded half up; the code times that, over 16, rounded down | 78 crafted frames of steady LFE codes at every scale, and 210 single LFE samples |
-| LFE interpolation by 64 | A 512-tap filter in integers over 2^23, symmetric, each output the sum of eight decimated samples times its taps, rounded half up once, held to 24 bits. Its taps aren't D.8's LFE filter scaled: they were measured, every one pinned by single samples of up to 2^22 | 12,288 samples of random LFE codes over three frames, the history carried |
+| LFE interpolation by 64 | A 512-tap filter in integers over 2^23, symmetric, each output the sum of eight decimated samples times its taps, rounded half up once, held to 24 bits. Its taps aren't D.8's LFE filter scaled: they were measured (see below) | 12,288 samples of random LFE codes over three frames, the history carried |
+
+## The measured tables
+
+Two tables in `crates/pieria-dts/src/fixed/tables.rs` were measured from ffmpeg's output rather
+than computed from the specification, as the code books D.10 leaves out were
+(`docs/observations/dts-tables.md`).
+
+**Four window taps.** `WINDOW` is D.8's non-perfect filter times √2 × 2^28, rounded to the nearest
+integer, but for these four, which are one nearer zero:
+
+| Tap | D.8 | D.8 × √2 × 2^28, rounded | In `WINDOW` | Output samples wrong with D.8's rounding |
+|---|---|---|---|---|
+| 235 | −0.01372423489 | −5,210,064 | −5,210,063 | 5 |
+| 242 | −0.0159913823 | −6,070,730 | −6,070,729 | 16 |
+| 269 | 0.0159913823 | 6,070,730 | 6,070,729 | 11 |
+| 276 | 0.01372423489 | 5,210,064 | 5,210,063 | 9 |
+
+The measurement: 40 crafted core frames, 16 slots each in all five channels, each channel with 1
+to 32 subbands of random plain words (`ABITS` 8 to 14, scale factor indexes 40 to 75), went
+through ffmpeg with a silent lossless frame over each, giving 102,400 samples of its integer core.
+The fixed-point synthesis with `WINDOW` gives every one of them; with any one of the four taps at
+D.8's rounding, the number of samples in the last column differ, and 41 with all four. The taps
+were first found by fitting each output sample's window sum to crafted single-slot frames, which
+left these four one off wherever they weighed in.
+
+**The LFE filter.** `LFE64` was measured whole; D.8's filter for 64 times interpolation (`X64`)
+isn't it at any scale. `X64` has no negative taps; `LFE64` has 178, down to −640,210 against a
+peak of 6,290,049, and scaled to the same peak the two differ by up to half of it. Their sums
+agree: each is about 64 × 2^23, the same gain. The measurement: single decimated LFE samples,
+one in an otherwise silent stream (LFF 2), each code from −128 to 127 at scale factor indexes 40
+to 112, 210 frames in all, went through ffmpeg with a silent lossless frame over each. Each of the
+512 outputs a decimated sample gives is its value times one tap over 2^23, rounded, so each probe puts
+every tap in an interval; the 202 probes whose decimated value is under 2^22 leave exactly one
+integer in each tap's interval, once taps i and 511 − i, which the response shows equal, are
+taken together. Those integers are `LFE64`. Probes with decimated values of 2^22 and more were
+left out of the fit and nothing relies on them, so the decoder refuses such values. The filter was then checked on
+three frames of random LFE codes at random scales, the history carried from frame to frame:
+12,288 samples, none different.
 
 ## What wasn't measured
 
 The perfect reconstruction filter, LFE interpolation by 128, joint intensity, sum and difference
 coding, scale factor adjustments for Huffman codes, transients and the frame's dynamic range
 weren't measured: no real lossless stream examined used the first five, and `pieria-dts`'s fixed
-decoder refuses them, so lossless channels over such a core are refused. Transients only choose
+decoder refuses them, so lossless channels over such a core are refused. So are cores with an
+extension (XCH, X96, XXCH), plain-word subband samples past 24 bits and decimated LFE samples
+past 2^22, which no measurement reached. Transients only choose
 which scale factor a sample takes, and dynamic range isn't applied to the lossless path.
 
 ## The real tracks
