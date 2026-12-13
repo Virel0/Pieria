@@ -1,0 +1,109 @@
+use super::*;
+
+fn syncsafe_bytes(n: usize) -> [u8; 4] {
+    [
+        (n >> 21) as u8 & 0x7F,
+        (n >> 14) as u8 & 0x7F,
+        (n >> 7) as u8 & 0x7F,
+        n as u8 & 0x7F,
+    ]
+}
+
+/// An ID3v2 tag of `major` version with `flags` around `frames`.
+fn tag(major: u8, flags: u8, frames: &[u8]) -> Vec<u8> {
+    let mut out = vec![b'I', b'D', b'3', major, 0, flags];
+    out.extend(syncsafe_bytes(frames.len()));
+    out.extend(frames);
+    out
+}
+
+fn frame(id: &[u8; 4], size: [u8; 4], flags: [u8; 2], body: &[u8]) -> Vec<u8> {
+    [&id[..], &size, &flags, body].concat()
+}
+
+#[test]
+fn undoes_a_whole_tags_unsynchronisation() {
+    // ID3v2.3 with the tag's unsynchronisation flag: 0xFF 0x00 in the text stands for 0xFF,
+    // and the frame's size counts the bytes as they were before.
+    let body = b"\x00A\xFF\x00B";
+    let frames = frame(b"TIT2", 4u32.to_be_bytes(), [0, 0], body);
+    let tags = id3::frames(&tag(3, 0x80, &frames));
+    assert_eq!(tags, [("title".to_owned(), "A\u{FF}B".to_owned())]);
+}
+
+#[test]
+fn reads_id3v2_4_frames_with_their_own_flags() {
+    // A data length indicator, then UTF-8 text unsynchronised on its own; two strings, the
+    // first counts.
+    let body = [&[0, 0, 0, 5][..], b"\x03X\xFF\x00\x00Y"].concat();
+    let frames = frame(b"TPE1", syncsafe_bytes(body.len()), [0, 0x03], &body);
+    let tags = id3::frames(&tag(4, 0, &frames));
+    assert_eq!(tags[0].0, "artist");
+    assert!(tags[0].1.starts_with('X'));
+    // A compressed frame is passed over.
+    let skipped = frame(b"TALB", syncsafe_bytes(2), [0, 0x08], b"\x03Z");
+    assert!(id3::frames(&tag(4, 0, &skipped)).is_empty());
+}
+
+#[test]
+fn reads_id3v2_2s_short_frames() {
+    let frames = [&b"TT2\x00\x00\x03\x00Hi"[..], b"TYE\x00\x00\x05\x002024"].concat();
+    let tags = id3::frames(&tag(2, 0, &frames));
+    assert_eq!(
+        tags,
+        [
+            ("title".to_owned(), "Hi".to_owned()),
+            ("date".to_owned(), "2024".to_owned())
+        ]
+    );
+}
+
+#[test]
+fn names_comments_and_genres_as_ffmpeg_does() {
+    let frames = [
+        frame(b"COMM", syncsafe_bytes(14), [0, 0], b"\x03engnote\x00noted"),
+        frame(b"USLT", syncsafe_bytes(10), [0, 0], b"\x03eng\x00la la"),
+        frame(b"TCON", syncsafe_bytes(9), [0, 0], b"\x03(26)(13)"),
+        frame(b"TBPM", syncsafe_bytes(4), [0, 0], b"\x03120"),
+        frame(b"TSSE", syncsafe_bytes(5), [0, 0], b"\x03LAME"),
+    ]
+    .concat();
+    let tags = id3::frames(&tag(4, 0, &frames));
+    let want = [
+        ("note", "noted"),
+        ("lyrics-eng", "la la"),
+        ("genre", "Ambient"),
+        ("TBPM", "120"),
+    ];
+    let want: Vec<(String, String)> = want
+        .iter()
+        .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
+        .collect();
+    assert_eq!(tags, want);
+}
+
+#[test]
+fn damaged_tags_give_what_came_before() {
+    let good = frame(b"TIT2", syncsafe_bytes(3), [0, 0], b"\x03Hi");
+    let cut = frame(b"TPE1", syncsafe_bytes(90), [0, 0], b"\x03A");
+    let tags = id3::frames(&tag(4, 0, &[good, cut].concat()));
+    assert_eq!(tags, [("title".to_owned(), "Hi".to_owned())]);
+    // Vorbis comments with a count past what follows.
+    let mut v = vec![1, 0, 0, 0, b'x', 9, 0, 0, 0];
+    v.extend([6, 0, 0, 0]);
+    v.extend(b"A=bcde");
+    assert_eq!(vorbis::comments(&v), [("A".to_owned(), "bcde".to_owned())]);
+    assert!(vorbis::comments(&[200, 0, 0, 0]).is_empty());
+}
+
+#[test]
+fn sizes_an_id3v2_tag() {
+    assert_eq!(
+        id3::tag_size(b"ID3\x04\x00\x00\x00\x00\x02\x01"),
+        Some(10 + 257)
+    );
+    // A footer adds ten bytes; a size byte with its top bit set isn't a tag's.
+    assert_eq!(id3::tag_size(b"ID3\x04\x00\x10\x00\x00\x00\x01"), Some(21));
+    assert_eq!(id3::tag_size(b"ID3\x04\x00\x00\x80\x00\x00\x00"), None);
+    assert_eq!(id3::tag_size(b"ID3\x05\x00\x00\x00\x00\x00\x00"), None);
+}

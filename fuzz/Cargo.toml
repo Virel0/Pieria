@@ -336,6 +336,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "tags"
+path = "fuzz_targets/tags.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "quality"
 path = "fuzz_targets/quality.rs"
 test = false

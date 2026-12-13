@@ -1,9 +1,76 @@
 //! The tags a host gives, as ffmpeg's `ipod` muxer writes the metadata of the same names
 //! (`docs/observations/m4a-writing.md`): in its order, text as it is, a track or disc number
 //! with its total after a slash, a flag as a number; names it doesn't write, and numbers it
-//! can't read, left out. The encoder tag is always Pieria.
+//! can't read, left out. The encoder tag is always Pieria. [`Given`] gathers a command's tags:
+//! with `--copy-tags`, the source's, as `pieria_probe::tags` reads them (ffmpeg's
+//! `-map_metadata 0`), then those given with `--tag`, which win for the same name.
 
+use pieria_core::{Limits, Source};
 use pieria_fmp4::Tag;
+
+use crate::{Failure, failure};
+
+/// The tags a conversion was given: whether to copy the source's, and those named one by one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Given {
+    /// Whether `--copy-tags` was given.
+    pub(crate) copy: bool,
+    /// Each `--tag`'s name and value, in order.
+    pub(crate) tags: Vec<(String, String)>,
+}
+
+impl Given {
+    /// The source's tags if asked, then the ones given, in order: where a name comes twice, the
+    /// last counts.
+    pub(crate) fn with_source<S: Source + ?Sized>(
+        &self,
+        source: &S,
+        limits: &Limits,
+    ) -> Result<Vec<(String, String)>, Failure> {
+        let mut all = if self.copy {
+            pieria_probe::tags::read(source, limits).map_err(failure)?
+        } else {
+            Vec::new()
+        };
+        all.extend(self.tags.iter().cloned());
+        Ok(all)
+    }
+}
+
+/// The names ffmpeg's FLAC muxer writes as others in Vorbis comments.
+const VORBIS: [(&str, &str); 4] = [
+    ("album_artist", "ALBUMARTIST"),
+    ("track", "TRACKNUMBER"),
+    ("disc", "DISCNUMBER"),
+    ("comment", "DESCRIPTION"),
+];
+
+/// `given` tags as a FLAC file's Vorbis comments (`docs/observations/tag-copying.md`): each name
+/// once, at its first place with its last value, in capitals, with ffmpeg's renamings; the
+/// encoder `Pieria`, last. A name a Vorbis comment can't hold (outside ASCII from space to `}`,
+/// or with `=`) is left out.
+pub(crate) fn vorbis_names(given: &[(String, String)]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (name, value) in given {
+        let valid = !name.is_empty()
+            && name
+                .bytes()
+                .all(|b| (0x20..=0x7D).contains(&b) && b != b'=');
+        if !valid || name.eq_ignore_ascii_case("encoder") {
+            continue;
+        }
+        let name = VORBIS
+            .iter()
+            .find(|(from, _)| from.eq_ignore_ascii_case(name))
+            .map_or_else(|| name.to_ascii_uppercase(), |(_, to)| (*to).to_owned());
+        match out.iter_mut().find(|(n, _)| *n == name) {
+            Some((_, v)) => v.clone_from(value),
+            None => out.push((name, value.clone())),
+        }
+    }
+    out.push(("ENCODER".to_owned(), "Pieria".to_owned()));
+    out
+}
 
 /// The names taken, in the order ffmpeg writes them, with their boxes.
 const NAMES: [(&str, [u8; 4]); 16] = [

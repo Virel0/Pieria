@@ -100,7 +100,7 @@ pub(super) fn convert(audio: &Audio<'_>, shape: &Shape, out: &mut Vec<i32>) {
 }
 
 /// A float sample as a 24-bit one, as ffmpeg's conversion for its ALAC encoder gives it.
-fn from_float(x: f32) -> i32 {
+pub(super) fn from_float(x: f32) -> i32 {
     // Adding and taking away 1.5 · 2^52 rounds a double below 2^51 to the nearest integer,
     // halves to even, in two additions, where a rounding call is slow on older processors.
     const ROUND: f64 = 6_755_399_441_055_744.0;
