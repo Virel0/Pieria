@@ -1,7 +1,7 @@
 use pieria_core::Limits;
 use pieria_headers::av1::{FrameType, Stream as Reader, parse_sequence};
 
-use super::{Stream, fits_one_tile, frame, kind, obu, sequence_header};
+use super::{Stream, fits_one_tile, frame, kind, level, obu, sequence_header};
 
 fn unit(stream: &Stream, q: u8, tile: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
@@ -31,7 +31,11 @@ fn the_sequence_header_reads_back_as_written() {
         assert!(!seq.enable_cdef && !seq.enable_restoration && !seq.enable_superres);
         assert!(!seq.film_grain_params_present);
         assert_eq!(seq.operating_points.len(), 1);
-        assert_eq!(seq.operating_points[0].seq_level_idx, 31);
+        assert_eq!(
+            u32::from(seq.operating_points[0].seq_level_idx),
+            level(width, height)
+        );
+        assert_eq!(seq.operating_points[0].seq_tier, 0);
     }
 }
 
@@ -80,4 +84,57 @@ fn one_tile_holds_frames_up_to_the_tile_limits() {
     assert!(fits_one_tile(1920, 1080));
     assert!(!fits_one_tile(4097, 16));
     assert!(!fits_one_tile(4096, 2305));
+    // The limits count whole superblocks: 63 × 37 = 2331 of them is past 2304, though
+    // 4000 × 2359 samples is under 4096 × 2304.
+    assert!(!fits_one_tile(4000, 2359));
+    assert!(!fits_one_tile(200, 47_185));
+}
+
+#[test]
+fn every_frame_one_tile_holds_reads_back_as_one_tile() {
+    // Around the limits, in samples and in superblocks: the header must never derive a second
+    // tile row or column that the frame doesn't carry.
+    let mut checked = 0;
+    for width in [1, 63, 64, 65, 2000, 3968, 3969, 4000, 4032, 4096, 4097] {
+        for height in [1, 64, 65, 2304, 2305, 2359, 2368, 2369, 4700, 47_185] {
+            if !fits_one_tile(width, height) {
+                continue;
+            }
+            let stream = Stream {
+                width,
+                height,
+                bit_depth: 8,
+            };
+            let data = unit(&stream, 100, &[0x80]);
+            let frames = Reader::new()
+                .temporal_unit(&data, &Limits::default())
+                .unwrap();
+            let tiles = &frames[0].header.tile_info;
+            assert_eq!(
+                (tiles.tile_cols, tiles.tile_rows),
+                (1, 1),
+                "{width} x {height}"
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 30, "{checked}");
+}
+
+#[test]
+fn the_level_is_the_smallest_whose_picture_limits_hold() {
+    // Annex A: 2.0 to 426 x 240 and beyond, 4.0 for 1080p, 5.0 for 2160p, 6.0 past 8912896
+    // samples; under 16 samples on a side no level applies.
+    assert_eq!(level(64, 36), 0);
+    assert_eq!(level(64, 15), 31);
+    assert_eq!(level(64, 64), 0);
+    assert_eq!(level(426, 240), 0);
+    assert_eq!(level(2048, 72), 0);
+    assert_eq!(level(2049, 72), 1);
+    assert_eq!(level(16, 1153), 1);
+    assert_eq!(level(1280, 720), 5);
+    assert_eq!(level(1920, 1080), 8);
+    assert_eq!(level(3840, 2160), 12);
+    assert_eq!(level(4096, 2304), 16);
+    assert_eq!(level(15, 100), 31);
 }

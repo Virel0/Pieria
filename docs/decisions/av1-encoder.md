@@ -42,8 +42,12 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   dav1d. The fuzz target `av1_encode` encodes random small pictures and reads every unit back
   with Pieria's own AV1 header parser; the decoder check stays in the tests.
 - **Stage 1:** shown key frames only, at a fixed quantizer (`base_q_idx` 1 to 255, not
-  lossless), 8 and 10 bits 4:2:0 (Main profile), one tile, so at most 4096 samples wide and
-  4096 × 2304 in all; `seq_level_idx` 31 (no level claimed) and no timing information. Off and
+  lossless), 8 and 10 bits 4:2:0 (Main profile), one tile, so at most 64 superblocks of 64 × 64
+  wide and 2304 in all (5.9.15), counting the partial superblocks at the edges, which allows
+  4096 × 2304 but not 4000 × 2359. The level is the smallest of annex A whose picture size,
+  width and height limits hold the frame, or 31 (maximum parameters) where none does or a side
+  is under 16; its limits on rates and compression depend on the frame rate, which the stream
+  doesn't carry (no timing information), so they are the host's to keep. Off and
   signalled off: the loop filter (levels 0), CDEF and loop restoration, the intra edge filter,
   filter intra, superres, film grain, screen content tools. Not used: chroma from luma, angle
   deltas, 64 × 64 and rectangular blocks, transform splits (`TX_MODE_LARGEST`), the identity and
