@@ -165,7 +165,12 @@ fn choose<S: Source + ?Sized>(
         | Codec::Alac
         | Codec::WavPack
         | Codec::TrueHd => true,
-        Codec::Dts => audio.profile.is_none_or(|p| p == AudioProfile::Dts),
+        // DTS-HD Master Audio is left to the frames: its lossless audio decodes where
+        // `pieria_dts::Lossless` decodes it, and a frame whose lossless audio it refuses ends the
+        // job as unsupported, in a container or a raw stream alike.
+        Codec::Dts => audio
+            .profile
+            .is_none_or(|p| matches!(p, AudioProfile::Dts | AudioProfile::DtsHdMa)),
         // AAC LC, HE-AAC and HE-AACv2 (parametric stereo) all decode; what the decoder
         // refuses, SBR with more than two channels, ends the job.
         Codec::Aac | Codec::AacLatm => audio.profile.is_none_or(|p| {

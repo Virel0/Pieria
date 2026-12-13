@@ -1,0 +1,125 @@
+//! DTS-HD Master Audio's lossless audio, decoded through the audio jobs' entry point from
+//! Matroska and MP4: bit for bit the PCM the stream was written from, which ffmpeg's decoder
+//! gives back too (`pieria-dts`'s `tests/files/xll.py` checks it); and a stream coded over its
+//! lossy core is refused, as its core's fixed-point decoding isn't specified.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    reason = "a test stops at the first surprise"
+)]
+
+use std::collections::BTreeMap;
+use std::ops::ControlFlow;
+use std::path::PathBuf;
+
+use pieria_audio::{Audio, each_block};
+use pieria_core::{Error, Limits};
+
+fn here(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(name)
+}
+
+/// Each channel's samples by speaker bit, and the bits per sample.
+fn decode(name: &str) -> Result<(BTreeMap<u32, Vec<i32>>, u8), Error> {
+    let data = std::fs::read(here("tests/files").join(name)).unwrap();
+    let mut out: BTreeMap<u32, Vec<i32>> = BTreeMap::new();
+    let mut bits = 0;
+    each_block(&data, None, &Limits::default(), |audio, speakers| {
+        let Audio::Int(block) = audio else {
+            panic!("lossless audio as floats");
+        };
+        bits = block.bits_per_sample;
+        for (c, &speaker) in speakers.iter().enumerate() {
+            out.entry(speaker)
+                .or_default()
+                .extend_from_slice(block.channel(c).unwrap());
+        }
+        Ok(ControlFlow::Continue(()))
+    })?;
+    Ok((out, bits))
+}
+
+#[test]
+fn lossless_audio_is_the_pcm_written() {
+    let reference =
+        std::fs::read_to_string(here("../pieria-dts/tests/files/xll-reference.txt")).unwrap();
+    let want: BTreeMap<u32, u32> = reference
+        .lines()
+        .filter_map(|l| l.strip_prefix("xll-16bit.dtshd "))
+        .map(|l| {
+            let f: Vec<&str> = l.split(' ').collect();
+            (
+                f[1].parse().unwrap(),
+                u32::from_str_radix(f[3], 16).unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(want.len(), 4);
+    for name in ["xll-16bit.mka", "xll-16bit.mp4"] {
+        let (channels, bits) = decode(name).unwrap();
+        assert_eq!(bits, 16, "{name}");
+        // Table 6-22's bits are the speaker bits: left, right and the surrounds.
+        let got: BTreeMap<u32, u32> = channels
+            .iter()
+            .map(|(&speaker, samples)| {
+                let raw: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+                (speaker, pieria_bits::crc32_ieee(&raw))
+            })
+            .collect();
+        assert_eq!(got, want, "{name}");
+    }
+}
+
+#[test]
+fn audio_over_the_lossy_core_is_refused() {
+    for name in ["xll-core.mka", "xll-core.mp4"] {
+        let e = decode(name).unwrap_err();
+        assert!(matches!(e, Error::Unsupported { .. }), "{name}: {e:?}");
+    }
+}
+
+/// Annex B's CRC-CCITT.
+fn crc16(data: &[u8]) -> u16 {
+    data.iter().fold(0xFFFF, |crc, &b| {
+        (0..8).fold(crc ^ (u16::from(b) << 8), |c, _| {
+            if c & 0x8000 != 0 {
+                (c << 1) ^ 0x1021
+            } else {
+                c << 1
+            }
+        })
+    })
+}
+
+/// A raw stream of `xll-16bit.dtshd`'s frames with the second frame's XLL syntax version
+/// raised and its header's CRC made right again: a form not decoded, not damage.
+fn raw_with_later_version() -> Vec<u8> {
+    let mut data = std::fs::read(here("../pieria-dts/tests/files/xll-16bit.dtshd")).unwrap();
+    let mut at = 0;
+    let mut starts = Vec::new();
+    while at < data.len() {
+        let found = pieria_dts::lossless_data(&data[at..]).unwrap().unwrap();
+        starts.push(at + found.size - found.xll.len());
+        at += found.size;
+    }
+    let xll = starts[1];
+    data[xll + 4] |= 0x10;
+    let header = usize::from(((data[xll + 4] & 0x0F) << 4) | (data[xll + 5] >> 4)) + 1;
+    let crc = crc16(&data[xll + 4..xll + header - 2]);
+    data[xll + header - 2..xll + header].copy_from_slice(&crc.to_be_bytes());
+    data
+}
+
+#[test]
+fn a_refused_frame_ends_a_raw_stream_rather_than_leave_a_gap() {
+    let data = raw_with_later_version();
+    let result = each_block(&data, None, &Limits::default(), |_, _| {
+        Ok(ControlFlow::Continue(()))
+    });
+    assert!(
+        matches!(result, Err(Error::Unsupported { .. })),
+        "{result:?}"
+    );
+}
