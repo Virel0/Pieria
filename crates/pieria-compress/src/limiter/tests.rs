@@ -95,3 +95,76 @@ fn holds_huge_samples_under_the_ceiling_too() {
     assert_eq!(out.len(), 6);
     assert!(out.iter().all(|v| v.abs() <= 0.129), "{out:?}");
 }
+
+/// The true peak of mono `x` at `rate`, in dBTP, as `pieria-loudness` measures it.
+fn true_peak(x: &[f32], rate: u32) -> f64 {
+    use pieria_core::Limits;
+    use pieria_core::audio::FloatBlock;
+    let mut meter = pieria_loudness::Meter::new(
+        rate,
+        &pieria_loudness::standard_roles(1),
+        &Limits::default(),
+    )
+    .unwrap();
+    let block = FloatBlock {
+        sample_rate: rate,
+        channels: 1,
+        len: x.len(),
+        samples: x,
+    };
+    meter.add_float(&block).unwrap();
+    meter.loudness().true_peak.unwrap()
+}
+
+#[test]
+fn holds_the_true_peak_of_tones_anywhere_in_the_band() {
+    // Full-scale tones at frequencies whose samples miss their peaks, limited to -6 dBTP: each
+    // comes out at the ceiling within 0.15 dB, between its samples as well as at them. (A sweep
+    // in 250 Hz steps found the filter at most 0.02 dB over.)
+    // A quarter and a third of the rate with their samples an eighth of a turn off the peaks
+    // are the worst: every sample misses the peak by the most it can.
+    let eighth = std::f64::consts::FRAC_PI_4;
+    for (rate, hz, phase) in [
+        (44_100, 11_025.0, eighth),
+        (48_000, 12_000.0, eighth),
+        (44_100, 14_700.0, 0.5),
+        (48_000, 11_025.0, 0.3),
+        (48_000, 997.0, 0.3),
+        (48_000, 17_000.0, 0.3),
+        (44_100, 7_350.3, 0.3),
+        // Where an 8-tap filter read lowest: 0.64 dB over at 48 kHz, 0.20 dB at 44.1 kHz.
+        (48_000, 18_000.5, 0.7),
+        (44_100, 15_750.5, 0.7),
+    ] {
+        let x: Vec<f32> = (0..rate as usize)
+            .map(|n| (std::f64::consts::TAU * hz * n as f64 / f64::from(rate) + phase).sin() as f32)
+            .collect();
+        let y = limit(&x, rate, 0.5);
+        // Faded in and out over 20 ms, so the meter's filters don't ring at a cut edge.
+        let mut y = y[rate as usize / 10..].to_vec();
+        let (n, fade) = (y.len(), 960);
+        for i in 0..fade {
+            let g = (0.5 - 0.5 * (std::f32::consts::PI * i as f32 / fade as f32).cos()).powi(2);
+            y[i] *= g;
+            y[n - 1 - i] *= g;
+        }
+        let peak = true_peak(&y, rate);
+        assert!(peak <= -6.02 + 0.15, "{hz} Hz at {rate}: {peak} dBTP");
+        assert!(
+            peak >= -6.02 - 0.5,
+            "{hz} Hz at {rate}: {peak} dBTP, limited too far"
+        );
+    }
+}
+
+#[test]
+fn takes_samples_that_arent_numbers_as_silence() {
+    let mut x = vec![0.25f32; 4_000];
+    x[100] = f32::NAN;
+    x[200] = f32::INFINITY;
+    x[300] = f32::NEG_INFINITY;
+    let y = limit(&x, 48_000, 0.5);
+    assert!(y.iter().all(|v| v.is_finite() && v.abs() <= 0.5));
+    assert_eq!((y[100], y[200], y[300]), (0.0, 0.0, 0.0));
+    assert!((y[2_000] - 0.25).abs() < 1e-6);
+}

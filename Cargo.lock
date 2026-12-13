@@ -355,6 +355,7 @@ name = "pieria-compress"
 version = "0.0.0"
 dependencies = [
  "pieria-core",
+ "pieria-loudness",
 ]
 
 [[package]]
