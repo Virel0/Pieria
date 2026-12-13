@@ -85,6 +85,16 @@ impl<'a> Decoder<'a> {
     pub(crate) fn device_name(&self) -> Option<&str> {
         either!(self, d => d.device_name())
     }
+    /// Vulkan's number for the device decoding, once its session is open; none through VA-API
+    /// or NVDEC, which number their own.
+    pub(crate) fn device_index(&self) -> Option<usize> {
+        match self {
+            Self::H264(d) => d.device_index(),
+            Self::H265(d) => d.device_index(),
+            Self::Av1(d) => d.device_index(),
+            Self::VaH264(_) | Self::VaH265(_) | Self::Nvdec(_) => None,
+        }
+    }
     /// Has Vulkan Video's decoders process each picture as `p` says; the others refuse.
     fn set_process(&mut self, p: Process) -> Result<(), DecodeError> {
         match self {
@@ -130,14 +140,17 @@ impl<'a> Decoder<'a> {
         }
     }
 
-    /// Tells Vulkan Video's decoders the number of the frame whose units come next, which the
-    /// pictures they bring report; the others, which don't burn in, needn't know it.
+    /// Tells the decoder the number of the frame whose units come next, which the pictures they
+    /// bring report: Vulkan Video's and VA-API's decoders. NVDEC's, which neither burns in nor
+    /// times pictures for `pieria transcode`, needn't know it.
     fn set_tag(&mut self, tag: Option<u64>) {
         match self {
             Self::H264(d) => d.set_tag(tag),
             Self::H265(d) => d.set_tag(tag),
             Self::Av1(d) => d.set_tag(tag),
-            Self::VaH264(_) | Self::VaH265(_) | Self::Nvdec(_) => {}
+            Self::VaH264(d) => d.set_tag(tag),
+            Self::VaH265(d) => d.set_tag(tag),
+            Self::Nvdec(_) => {}
         }
     }
 
@@ -201,6 +214,13 @@ impl<'d, 'g> Following<'d, 'g> {
                 .dolby_vision
                 .then(|| (super::dovi::Rpu::new(), false)),
         }
+    }
+}
+
+impl<'g> Following<'_, 'g> {
+    /// The decoder it feeds.
+    pub(crate) fn decoder(&self) -> &Decoder<'g> {
+        self.decoder
     }
 }
 

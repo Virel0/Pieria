@@ -19,6 +19,7 @@ pieria-ac3 = { path = "../crates/pieria-ac3" }
 pieria-alac = { path = "../crates/pieria-alac" }
 pieria-ass = { path = "../crates/pieria-ass" }
 pieria-audio = { path = "../crates/pieria-audio" }
+pieria-av1enc = { path = "../crates/pieria-av1enc" }
 pieria-avi = { path = "../crates/pieria-avi" }
 pieria-bits = { path = "../crates/pieria-bits" }
 pieria-compress = { path = "../crates/pieria-compress" }
@@ -212,6 +213,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "dts_lossless"
+path = "fuzz_targets/dts_lossless.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "dts_twins"
 path = "fuzz_targets/dts_twins.rs"
 test = false
@@ -326,6 +334,13 @@ bench = false
 [[bin]]
 name = "av1_decode"
 path = "fuzz_targets/av1_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "av1_encode"
+path = "fuzz_targets/av1_encode.rs"
 test = false
 doc = false
 bench = false

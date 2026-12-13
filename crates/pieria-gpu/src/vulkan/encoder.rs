@@ -1,8 +1,10 @@
-//! Encoding H.264 through Vulkan Video: choosing a device whose encoder takes the settings,
+//! Encoding H.264 and H.265 through Vulkan Video: choosing a device whose encoder takes the
+//! settings,
 //! creating a logical device with a video encode queue and a transfer queue, and everything an
 //! encoder owns, freed when it's dropped whatever stopped it.
 
 mod frames;
+mod h265;
 pub(super) mod memory;
 mod params;
 mod probe;
@@ -15,12 +17,14 @@ use ash::vk;
 use self::frames::Slot;
 use self::probe::Candidate;
 use super::Vulkan;
-use crate::encode::{EncodeError, ParameterSets, Plan, Settings};
+use crate::encode::{Codec, EncodeError, ParameterSets, Plan, Settings};
 
-/// The H.264 profile Pieria encodes: High, 4:2:0, 8-bit, with a tuning mode; the same chain of
-/// structures is given to every call that names the profile, as Vulkan requires.
+/// The profile Pieria encodes: H.264 High, or H.265 Main or Main 10, 4:2:0, with a tuning
+/// mode; the same chain of structures is given to every call that names the profile, as Vulkan
+/// requires.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Profile {
+    codec: Codec,
     tuning: vk::VideoEncodeTuningModeKHR,
 }
 
@@ -43,16 +47,62 @@ impl Profile {
             std_profile_idc: vk::native::StdVideoH264ProfileIdc_STD_VIDEO_H264_PROFILE_IDC_HIGH,
             ..Default::default()
         };
+        let h265 = vk::VideoEncodeH265ProfileInfoKHR {
+            p_next: std::ptr::from_ref(&usage).cast(),
+            std_profile_idc: if self.codec.ten_bit() {
+                vk::native::StdVideoH265ProfileIdc_STD_VIDEO_H265_PROFILE_IDC_MAIN_10
+            } else {
+                vk::native::StdVideoH265ProfileIdc_STD_VIDEO_H265_PROFILE_IDC_MAIN
+            },
+            ..Default::default()
+        };
+        let depth = if self.codec.ten_bit() {
+            vk::VideoComponentBitDepthFlagsKHR::TYPE_10
+        } else {
+            vk::VideoComponentBitDepthFlagsKHR::TYPE_8
+        };
         let info = vk::VideoProfileInfoKHR {
-            p_next: std::ptr::from_ref(&h264).cast(),
-            video_codec_operation: vk::VideoCodecOperationFlagsKHR::ENCODE_H264,
+            p_next: if self.codec.is_hevc() {
+                std::ptr::from_ref(&h265).cast()
+            } else {
+                std::ptr::from_ref(&h264).cast()
+            },
+            video_codec_operation: self.operation(),
             chroma_subsampling: vk::VideoChromaSubsamplingFlagsKHR::TYPE_420,
-            luma_bit_depth: vk::VideoComponentBitDepthFlagsKHR::TYPE_8,
-            chroma_bit_depth: vk::VideoComponentBitDepthFlagsKHR::TYPE_8,
+            luma_bit_depth: depth,
+            chroma_bit_depth: depth,
             ..Default::default()
         };
         let list = vk::VideoProfileListInfoKHR::default().profiles(std::slice::from_ref(&info));
         f(&info, &list)
+    }
+
+    /// The codec's encode operation.
+    fn operation(self) -> vk::VideoCodecOperationFlagsKHR {
+        if self.codec.is_hevc() {
+            vk::VideoCodecOperationFlagsKHR::ENCODE_H265
+        } else {
+            vk::VideoCodecOperationFlagsKHR::ENCODE_H264
+        }
+    }
+
+    /// The format pictures are uploaded and references kept in: NV12's layout, or P010's for
+    /// 10-bit.
+    fn format(self) -> vk::Format {
+        if self.codec.ten_bit() { P010 } else { NV12 }
+    }
+
+    /// The device extensions an encoder of this codec needs.
+    fn extensions(self) -> [&'static std::ffi::CStr; 3] {
+        [
+            c"VK_KHR_video_queue",
+            c"VK_KHR_video_encode_queue",
+            if self.codec.is_hevc() {
+                c"VK_KHR_video_encode_h265"
+            } else {
+                c"VK_KHR_video_encode_h264"
+            },
+        ]
     }
 
     /// The tuning mode's name in the summary.
@@ -68,6 +118,8 @@ impl Profile {
 /// The picture format Pieria uploads and keeps references in: NV12's layout, a luma plane and
 /// an interleaved chroma plane at half size.
 const NV12: vk::Format = vk::Format::G8_B8R8_2PLANE_420_UNORM;
+/// The same at 10 bits, each sample in the top bits of 16: P010's layout.
+const P010: vk::Format = vk::Format::G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16;
 
 /// Something the encoder created, destroyed when it's dropped.
 #[derive(Clone, Copy)]
@@ -94,7 +146,8 @@ struct Queues {
     transfer: vk::Queue,
 }
 
-/// An H.264 encoder on one device, with its own logical device, video session and parameters.
+/// An H.264 or H.265 encoder on one device, with its own logical device, video session and
+/// parameters.
 pub(crate) struct Encoder<'v> {
     device: ash::Device,
     video: ash::khr::video_queue::Device,
@@ -108,7 +161,10 @@ pub(crate) struct Encoder<'v> {
     name: String,
     session: vk::VideoSessionKHR,
     parameters: vk::VideoSessionParametersKHR,
+    /// H.264's parameter sets, read.
     parameter_sets: Option<ParameterSets>,
+    /// The parameter sets every segment starts with, as Annex B.
+    header: Vec<u8>,
     overridden: bool,
     dpb: vk::Image,
     dpb_views: [vk::ImageView; 2],
@@ -125,19 +181,22 @@ pub(crate) struct Encoder<'v> {
     _instance: PhantomData<&'v Vulkan>,
 }
 
-/// Device extensions an encoder needs.
-const EXTENSIONS: [&std::ffi::CStr; 3] = [
-    c"VK_KHR_video_queue",
-    c"VK_KHR_video_encode_queue",
-    c"VK_KHR_video_encode_h264",
-];
-
-/// Opens an encoder for `settings` on `device`, or on the first device that takes them.
+/// Opens an encoder for `settings` in `codec` on `device`, or on the first device that takes
+/// them.
 pub(crate) fn open<'v>(
     vulkan: &'v Vulkan,
+    codec: Codec,
     device: Option<usize>,
     settings: &Settings,
 ) -> Result<Encoder<'v>, EncodeError> {
+    if codec == Codec::Hevc10 {
+        // The one driver tried read P010 source pictures as 8-bit samples, though it took the
+        // format and wrote a valid Main 10 stream (docs/observations/vulkan-h265-encode.md).
+        return Err(EncodeError::Unsupported(
+            "Pieria doesn't encode H.265 Main 10 through Vulkan Video yet: use NVENC or VA-API"
+                .to_owned(),
+        ));
+    }
     let mut why = EncodeError::Unsupported("Vulkan lists no device".to_owned());
     let devices: Vec<usize> = match device {
         Some(index) if index < vulkan.devices.len() => vec![index],
@@ -148,14 +207,14 @@ pub(crate) fn open<'v>(
         }
         None => (0..vulkan.devices.len()).collect(),
     };
-    // The reason given is the first from a device that encodes H.264 at all, as it says what
-    // to change; failing that, the last device's.
+    // The reason given is the first from a device that encodes the codec at all, as it says
+    // what to change; failing that, the last device's.
     let mut specific = false;
     for index in devices {
-        match probe::candidate(vulkan, index, settings) {
+        match probe::candidate(vulkan, index, codec, settings) {
             Ok(candidate) => return Encoder::new(vulkan, candidate),
             Err(e @ EncodeError::Unsupported(_)) if !specific => {
-                specific = probe::encodes_h264(vulkan, index);
+                specific = probe::encodes(vulkan, index, codec);
                 why = e;
             }
             Err(EncodeError::Unsupported(_)) => {}
@@ -184,6 +243,7 @@ impl<'v> Encoder<'v> {
             session: vk::VideoSessionKHR::null(),
             parameters: vk::VideoSessionParametersKHR::null(),
             parameter_sets: None,
+            header: Vec::new(),
             overridden: false,
             dpb: vk::Image::null(),
             dpb_views: [vk::ImageView::null(); 2],
@@ -215,6 +275,11 @@ impl<'v> Encoder<'v> {
     /// The profile, for its tuning mode.
     pub(crate) fn profile(&self) -> Profile {
         self.profile
+    }
+
+    /// The parameter sets every segment starts with, as Annex B.
+    pub(crate) fn header(&self) -> &[u8] {
+        &self.header
     }
 
     /// The parameter sets the driver wrote, and whether it changed any field Pieria set.
@@ -292,7 +357,7 @@ fn create_device(
                 .queue_priorities(&priority),
         );
     }
-    let extensions = EXTENSIONS.map(std::ffi::CStr::as_ptr);
+    let extensions = candidate.profile.extensions().map(std::ffi::CStr::as_ptr);
     let mut vulkan_13 = vk::PhysicalDeviceVulkan13Features::default().synchronization2(true);
     let info = vk::DeviceCreateInfo::default()
         .queue_create_infos(&queue_infos)
@@ -302,8 +367,8 @@ fn create_device(
     // VkPhysicalDeviceVulkan13Features may be chained, and it reported synchronization2 (the
     // one feature enabled). Each queue family index is one it listed with at least one queue,
     // each named once with one queue (VUID-VkDeviceCreateInfo-queueFamilyIndex-02802). Every
-    // extension is one it lists, and VK_KHR_video_encode_queue's and
-    // VK_KHR_video_encode_h264's dependencies (video_queue, synchronization2) are enabled.
+    // extension is one it lists, and VK_KHR_video_encode_queue's and the codec extension's
+    // dependencies (video_queue, synchronization2) are enabled.
     let device = unsafe {
         vulkan
             .instance

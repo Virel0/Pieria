@@ -18,7 +18,7 @@ struct Split {
 
 /// The cosine `bitexact_cos` gives: an approximation that every decoder computes alike, since
 /// the allocation depends on it.
-fn bitexact_cos(x: i32) -> i32 {
+pub(super) fn bitexact_cos(x: i32) -> i32 {
     let tmp = (4096 + x * x) >> 13;
     let x2 = tmp;
     let x2 = (32767 - x2) + frac_mul16(x2, -7651 + frac_mul16(x2, 8277 + frac_mul16(-626, x2)));
@@ -26,7 +26,7 @@ fn bitexact_cos(x: i32) -> i32 {
 }
 
 /// `log2(isin / icos)` in Q11, as every decoder computes it.
-fn bitexact_log2tan(isin: i32, icos: i32) -> i32 {
+pub(super) fn bitexact_log2tan(isin: i32, icos: i32) -> i32 {
     let lc = crate::range::ilog(icos as u32) as i32;
     let ls = crate::range::ilog(isin as u32) as i32;
     let icos = icos << (15 - lc);
@@ -36,12 +36,12 @@ fn bitexact_log2tan(isin: i32, icos: i32) -> i32 {
 }
 
 /// Multiplies two Q15 values held in 16 bits, rounding (`FRAC_MUL16`).
-fn frac_mul16(a: i32, b: i32) -> i32 {
+pub(super) fn frac_mul16(a: i32, b: i32) -> i32 {
     (16384 + i32::from(a as i16) * i32::from(b as i16)) >> 15
 }
 
 /// The resolution of the split angle (`compute_qn`).
-fn compute_qn(n: i32, b: i32, offset: i32, pulse_cap: i32, stereo: bool) -> i32 {
+pub(super) fn compute_qn(n: i32, b: i32, offset: i32, pulse_cap: i32, stereo: bool) -> i32 {
     const EXP2: [i32; 8] = [16384, 17866, 19483, 21247, 23170, 25267, 27554, 30048];
     let mut n2 = 2 * n - 1;
     if stereo && n == 2 {

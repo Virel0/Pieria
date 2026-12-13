@@ -27,5 +27,8 @@ pieria-ts = { path = "../pieria-ts" }
 pieria-vorbis = { path = "../pieria-vorbis" }
 pieria-wavpack = { path = "../pieria-wavpack" }
 
+[dev-dependencies]
+pieria-bits = { path = "../pieria-bits" }
+
 [lints]
 workspace = true

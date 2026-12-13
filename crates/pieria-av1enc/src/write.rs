@@ -1,0 +1,184 @@
+//! Writing a tile: the partition (5.11.4), each block's intra mode info (5.11.7) and its
+//! residual (5.11.34), from the decisions of the search, with the contexts of 8.3.2.
+
+use pieria_core::Error;
+
+use crate::cdf::{Cdfs, at};
+use crate::coeffs::{Coded, Contexts, Frame, write as write_coeffs};
+use crate::ec::SymbolWriter;
+use crate::frame::{Block, Grid, Node};
+use crate::tables::{INTRA_MODE_CONTEXT, MODE_TO_TXFM, in_intra_set, mode, tx_type};
+
+/// `PARTITION_SPLIT` (6.10.4).
+const PARTITION_SPLIT: usize = 3;
+
+/// The arithmetic-coded data of the frame's one tile.
+pub(crate) struct TileWriter<'a> {
+    w: SymbolWriter,
+    cdfs: Cdfs,
+    ctx: Contexts,
+    grid: &'a Grid,
+    frame: Frame,
+}
+
+impl<'a> TileWriter<'a> {
+    /// A writer for a tile covering the whole frame, whose blocks `grid` describes, of at most
+    /// `budget` bytes.
+    pub(crate) fn new(grid: &'a Grid, frame: Frame, budget: usize) -> Self {
+        Self {
+            w: SymbolWriter::new(true, budget),
+            cdfs: Cdfs::new(frame.qindex),
+            ctx: Contexts::new(frame.mi_cols, frame.mi_rows),
+            grid,
+            frame,
+        }
+    }
+
+    /// `clear_left_context( )`, at the start of a superblock row.
+    pub(crate) fn new_row(&mut self) {
+        self.ctx.clear_left();
+    }
+
+    /// Writes the superblock at `r`, `c`, partitioned as `node`.
+    pub(crate) fn superblock(&mut self, node: &Node, r: usize, c: usize) -> Result<(), Error> {
+        self.partition(node, r, c, 4)
+    }
+
+    /// The tile's bytes, or none if they would be more than the budget.
+    pub(crate) fn finish(self) -> Option<Vec<u8>> {
+        self.w.finish()
+    }
+
+    fn partition(&mut self, node: &Node, r: usize, c: usize, bsl: u32) -> Result<(), Error> {
+        let (rows, cols) = (self.frame.mi_rows, self.frame.mi_cols);
+        if r >= rows || c >= cols {
+            return Ok(());
+        }
+        let half = 1usize << (bsl - 1);
+        let has_rows = r + half < rows;
+        let has_cols = c + half < cols;
+        let split = matches!(node, Node::Split(_));
+        let above = r > 0 && u32::from(self.grid.size(r - 1, c)) < bsl;
+        let left = c > 0 && u32::from(self.grid.size(r, c - 1)) < bsl;
+        let ctx = usize::from(left) * 2 + usize::from(above);
+        if has_rows && has_cols {
+            let symbol = if split { PARTITION_SPLIT } else { 0 };
+            let cdf = partition_cdf(&mut self.cdfs, bsl, ctx)?;
+            self.w.symbol(symbol, cdf);
+        } else if has_cols || has_rows {
+            // split_or_horz (or split_or_vert): a split, at the odds of the partitions that
+            // split the square's top half (or left half), from the partition CDF (8.3.2).
+            let p = partition_cdf(&mut self.cdfs, bsl, ctx)?;
+            let prob = |k: usize| {
+                let hi = u32::from(p.get(k).copied().unwrap_or(0));
+                let lo = u32::from(p.get(k - 1).copied().unwrap_or(0));
+                hi.saturating_sub(lo)
+            };
+            let kinds: [usize; 6] = if has_cols {
+                [2, 3, 4, 6, 7, 9]
+            } else {
+                [1, 3, 4, 5, 6, 8]
+            };
+            let psum: u32 = kinds.iter().map(|&k| prob(k)).sum();
+            let mut cdf = [((1u32 << 15) - psum) as u16, 1 << 15, 0];
+            self.w.symbol(1, &mut cdf);
+        }
+        match node {
+            Node::Split(quarters) => {
+                let [a, b, d, e] = quarters.as_ref();
+                self.partition(a, r, c, bsl - 1)?;
+                self.partition(b, r, c + half, bsl - 1)?;
+                self.partition(d, r + half, c, bsl - 1)?;
+                self.partition(e, r + half, c + half, bsl - 1)
+            }
+            Node::Block(block) => self.block(block),
+            Node::Outside => Ok(()),
+        }
+    }
+
+    /// `decode_block( )` for an intra block of an intra frame.
+    fn block(&mut self, b: &Block) -> Result<(), Error> {
+        let (r, c) = (b.r, b.c);
+        // intra_frame_mode_info( ): skip, then the modes.
+        let skip_ctx = usize::from(r > 0 && self.grid.skip(r - 1, c))
+            + usize::from(c > 0 && self.grid.skip(r, c - 1));
+        self.w
+            .symbol(usize::from(b.skip), at(&mut self.cdfs.skip, skip_ctx, 3)?);
+        let context =
+            |m: u8| usize::from(INTRA_MODE_CONTEXT.get(usize::from(m)).copied().unwrap_or(0));
+        let above = context(if r > 0 {
+            self.grid.y_mode(r - 1, c)
+        } else {
+            mode::DC
+        });
+        let left = context(if c > 0 {
+            self.grid.y_mode(r, c - 1)
+        } else {
+            mode::DC
+        });
+        let cdf = at(&mut self.cdfs.y_mode, above * 5 + left, 14)?;
+        self.w.symbol(usize::from(b.y_mode), cdf);
+        self.angle_delta(b.y_mode)?;
+        // Chroma from luma is allowed for blocks up to 32 × 32, and never chosen here.
+        let cdf = at(&mut self.cdfs.uv_mode_cfl, usize::from(b.y_mode), 15)?;
+        self.w.symbol(usize::from(b.uv_mode), cdf);
+        self.angle_delta(b.uv_mode)?;
+        let n = 1usize << b.bsl;
+        if b.skip {
+            self.ctx.reset_block(r, c, n);
+            return Ok(());
+        }
+        // residual( ): one transform block per plane, the size of the block.
+        let tx = b.bsl as usize;
+        let chroma_kind = {
+            let kind = MODE_TO_TXFM
+                .get(usize::from(b.uv_mode))
+                .copied()
+                .unwrap_or(0);
+            let set = if tx > 2 { 2 } else { 1 };
+            if in_intra_set(set, kind) {
+                kind
+            } else {
+                tx_type::DCT_DCT
+            }
+        };
+        for (plane, levels) in b.levels.iter().enumerate() {
+            let coded = Coded {
+                plane,
+                x4: if plane == 0 { c } else { c >> 1 },
+                y4: if plane == 0 { r } else { r >> 1 },
+                tx: if plane == 0 { tx } else { tx - 1 },
+                kind: if plane == 0 { b.tx_type } else { chroma_kind },
+                y_mode: b.y_mode,
+                levels,
+            };
+            write_coeffs(
+                &mut self.w,
+                &mut self.cdfs,
+                &mut self.ctx,
+                self.frame,
+                &coded,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// `angle_delta_y` or `angle_delta_uv` of a directional mode: always no delta.
+    fn angle_delta(&mut self, m: u8) -> Result<(), Error> {
+        if mode::directional(m) {
+            let cdf = at(&mut self.cdfs.angle_delta, usize::from(m - mode::V), 8)?;
+            self.w.symbol(3, cdf);
+        }
+        Ok(())
+    }
+}
+
+/// The partition CDF of a square `4 << bsl` samples wide, in context `ctx`.
+fn partition_cdf(cdfs: &mut Cdfs, bsl: u32, ctx: usize) -> Result<&mut [u16], Error> {
+    match bsl {
+        1 => at(&mut cdfs.partition_8, ctx, 5),
+        2 => at(&mut cdfs.partition_16, ctx, 11),
+        3 => at(&mut cdfs.partition_32, ctx, 11),
+        _ => at(&mut cdfs.partition_64, ctx, 11),
+    }
+}

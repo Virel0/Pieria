@@ -19,7 +19,7 @@ const CONFIGURATIONS: [&[u32]; 5] = [
 /// count as surrounds; any one speaker alone is mono. Without speakers, one channel is mono, two
 /// are stereo, five 5.0 and six 5.1 in WAV's order (L, R, C, then the LFE, then Ls and Rs), as
 /// ffmpeg takes them.
-pub(super) fn of(source: &[u32]) -> Option<Vec<usize>> {
+pub(crate) fn of(source: &[u32]) -> Option<Vec<usize>> {
     if source.len() == 1 {
         return Some(vec![0]);
     }
@@ -63,7 +63,7 @@ const RATES: [u32; 13] = [
 
 /// The rate a source at `rate` is encoded at: the nearest AAC has (the lower of two as near), as
 /// ffmpeg picks for its AAC encoder (`docs/observations/aac-encoding.md`).
-pub(super) fn rate_for(rate: u32) -> u32 {
+pub(crate) fn rate_for(rate: u32) -> u32 {
     RATES
         .iter()
         .copied()

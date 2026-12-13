@@ -1,6 +1,6 @@
-//! Encoding video on a GPU, as plain values: the [`Settings`] a caller asks for, what a device's
-//! driver answered about its H.264 encoder ([`EncoderCaps`]), and the [`Plan`] that joins them,
-//! or the reason they don't fit. Nothing here calls Vulkan, so all of it is tested and fuzzed
+//! Encoding video on a GPU, as plain values: the [`Settings`] a caller asks for, the [`Codec`],
+//! what a device's driver answered about its encoder ([`EncoderCaps`], and for H.265
+//! [`H265Caps`]), and the [`Plan`] that joins them, or the reason they don't fit. Nothing here calls Vulkan, so all of it is tested and fuzzed
 //! without a GPU; the driver's answers are untrusted input like any file's.
 //!
 //! Video is encoded a segment at a time (`docs/decisions/gpu-encode-segments.md`): each segment
@@ -10,12 +10,54 @@
 mod annex_b;
 mod error;
 mod h264;
+pub mod h265;
 mod nv12;
 
-pub use annex_b::{ParameterSets, Segment, check_picture, parameter_sets};
+pub use annex_b::{
+    ParameterSets, Segment, check_h265_picture, check_picture, h265_parameter_sets, parameter_sets,
+};
 pub use error::EncodeError;
 pub use h264::{LEVELS, Level, Picture, level, log2_at_least, picture};
-pub use nv12::pad_nv12;
+pub use h265::H265Caps;
+pub use nv12::{pad_nv12, pad_p010};
+
+/// A codec, profile and bit depth the Vulkan encoder encodes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Codec {
+    /// H.264 High profile, 8-bit, from NV12.
+    H264,
+    /// H.265 Main profile, 8-bit, from NV12.
+    Hevc,
+    /// H.265 Main 10 profile, 10-bit, from P010.
+    Hevc10,
+}
+
+impl Codec {
+    /// Its name in a summary: `h264` or `h265`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::H264 => "h264",
+            Self::Hevc | Self::Hevc10 => "h265",
+        }
+    }
+
+    /// Whether pictures are P010 (10 bits in 16) rather than NV12.
+    pub fn ten_bit(self) -> bool {
+        self == Self::Hevc10
+    }
+
+    /// Whether it's H.265.
+    pub fn is_hevc(self) -> bool {
+        matches!(self, Self::Hevc | Self::Hevc10)
+    }
+
+    /// The bytes of one picture of `width` by `height`: NV12, or P010 at two bytes a sample.
+    pub fn picture_bytes(self, width: u32, height: u32) -> u64 {
+        let nv12 = u64::from(width) * u64::from(height) * 3 / 2;
+        if self.ten_bit() { 2 * nv12 } else { nv12 }
+    }
+}
 
 /// What the caller asks of an encoder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,12 +161,15 @@ pub struct EncoderCaps {
 /// How [`Settings`] are carried out on a device whose encoder answered with [`EncoderCaps`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Plan {
+    /// The codec planned for.
+    pub codec: Codec,
     /// The settings planned for.
     pub settings: Settings,
     /// The size encoded: the picture rounded up to whole macroblocks and the device's
     /// granularity; the sequence parameter set crops it back to the picture.
     pub coded_extent: [u32; 2],
     /// The level the stream declares: the lowest the picture size, frame rate and bitrate fit.
+    /// For H.265, `std` numbers it as `StdVideoH265LevelIdc` and `idc` is `general_level_idc`.
     pub level: Level,
     /// The peak bitrate for rate control, in bits per second; 0 for constant QP.
     pub max_bitrate: u64,
@@ -134,8 +179,11 @@ pub struct Plan {
     /// `log2_max_pic_order_cnt_lsb_minus4 + 4`, chosen the same way for picture order counts.
     pub log2_max_poc_lsb: u8,
     /// The bytes kept for each picture's bitstream: more than the largest picture H.264 allows
-    /// at this size, rounded up to the device's alignment.
+    /// at this size (for H.265, twice the 8-bit picture's own size and room for headers),
+    /// rounded up to the device's alignment.
     pub bitstream_capacity: u64,
+    /// H.265's block sizes and tools; none for H.264.
+    pub h265: Option<h265::Tools>,
 }
 
 /// The largest granularity or alignment taken from a driver; answers above it are refused
@@ -154,8 +202,20 @@ const PICTURE_HEADROOM: u64 = 64 * 1024;
 /// sizes far from overflowing.
 const MAX_SIZE: u32 = 1_055 * 16;
 
-/// Plans `settings` for a device whose encoder answered `caps`, or says why it can't take them.
+/// Plans `settings` in H.264 for a device whose encoder answered `caps`, or says why it can't
+/// take them.
 pub fn plan(settings: &Settings, caps: &EncoderCaps) -> Result<Plan, EncodeError> {
+    plan_for(Codec::H264, settings, caps, &H265Caps::default())
+}
+
+/// Plans `settings` in `codec` for a device whose encoder answered `caps` (and for H.265
+/// `h265`), or says why it can't take them.
+pub fn plan_for(
+    codec: Codec,
+    settings: &Settings,
+    caps: &EncoderCaps,
+    h265: &H265Caps,
+) -> Result<Plan, EncodeError> {
     check_settings(settings)?;
     let unit = |axis: usize| {
         let picture = caps.picture_granularity.get(axis).copied().unwrap_or(1);
@@ -195,25 +255,45 @@ pub fn plan(settings: &Settings, caps: &EncoderCaps) -> Result<Plan, EncodeError
         ));
     }
     let max_bitrate = rate_control(settings, caps)?;
-    let macroblocks = u64::from(coded_extent[0] / 16) * u64::from(coded_extent[1] / 16);
-    let level = h264::level(
-        coded_extent,
-        settings.frame_rate,
-        max_bitrate,
-        caps.max_level,
-    )?;
     let alignment =
         alignment(caps.bitstream_size_alignment)?.max(alignment(caps.bitstream_offset_alignment)?);
-    let bitstream_capacity =
-        (macroblocks * MAX_MACROBLOCK_BYTES + PICTURE_HEADROOM).next_multiple_of(alignment);
+    let gop = u64::from(settings.gop);
+    let (level, bytes, log2_max_poc_lsb, tools) = if codec.is_hevc() {
+        let level = h265::level(
+            coded_extent,
+            settings.frame_rate,
+            max_bitrate,
+            caps.max_level,
+        )?;
+        let raw = Codec::Hevc.picture_bytes(coded_extent[0], coded_extent[1]);
+        let tools = h265::tools(h265)?;
+        (
+            level,
+            2 * raw + PICTURE_HEADROOM,
+            h264::log2_at_least(gop),
+            Some(tools),
+        )
+    } else {
+        let macroblocks = u64::from(coded_extent[0] / 16) * u64::from(coded_extent[1] / 16);
+        let level = h264::level(
+            coded_extent,
+            settings.frame_rate,
+            max_bitrate,
+            caps.max_level,
+        )?;
+        let bytes = macroblocks * MAX_MACROBLOCK_BYTES + PICTURE_HEADROOM;
+        (level, bytes, h264::log2_at_least(2 * gop), None)
+    };
     Ok(Plan {
+        codec,
         settings: *settings,
         coded_extent,
         level,
         max_bitrate,
-        log2_max_frame_num: h264::log2_at_least(u64::from(settings.gop)),
-        log2_max_poc_lsb: h264::log2_at_least(2 * u64::from(settings.gop)),
-        bitstream_capacity,
+        log2_max_frame_num: h264::log2_at_least(gop),
+        log2_max_poc_lsb,
+        bitstream_capacity: bytes.next_multiple_of(alignment),
+        h265: tools,
     })
 }
 
@@ -238,9 +318,9 @@ fn check_settings(s: &Settings) -> Result<(), EncodeError> {
         ));
     }
     match s.rate_control {
-        RateControl::ConstantQp(qp) if qp > 51 => {
-            Err(EncodeError::Invalid("H.264's QP runs from 0 to 51"))
-        }
+        RateControl::ConstantQp(qp) if qp > 51 => Err(EncodeError::Invalid(
+            "H.264's and H.265's QP run from 0 to 51",
+        )),
         RateControl::Cbr(0) | RateControl::Vbr(0) => {
             Err(EncodeError::Invalid("the bitrate must be more than zero"))
         }

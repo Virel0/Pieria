@@ -1,0 +1,142 @@
+use super::*;
+
+fn args(text: &str) -> Vec<OsString> {
+    text.split_whitespace().map(OsString::from).collect()
+}
+
+const BASE: &str = "in.mkv out --video 0 --starts 0,6000000000,12000000000 --codec h264";
+
+#[test]
+fn reads_what_melete_asks_for() {
+    let o = options(&args(&format!(
+        "{BASE} --from 1 --bitrate 4M --height 720 --tonemap sdr --audio 1 --channels 2 \
+         --levels 1,0.707,0.316 --offset-ms 10000 --format fmp4"
+    )))
+    .unwrap();
+    assert_eq!(o.video, 0);
+    assert_eq!(o.starts, [0, 6_000_000_000, 12_000_000_000]);
+    assert_eq!(o.from, 1);
+    assert_eq!(o.encoder.codec, VideoCodec::H264);
+    assert_eq!(o.encoder.rate_control, RateControl::Vbr(4_000_000));
+    assert_eq!(o.encoder.choice, Choice::Auto);
+    assert_eq!(o.encoder.preset, 4);
+    assert_eq!(o.height, Some(720));
+    assert_eq!(o.processing.tonemap, Some(203));
+    assert_eq!(o.offset_ms, 10_000);
+    assert!(o.is_fmp4());
+    let audio = o.audio.unwrap();
+    assert_eq!((audio.stream, audio.channels, audio.bit_rate), (1, 2, None));
+    assert!(audio.levels.is_some() && audio.compress.is_none());
+}
+
+#[test]
+fn defaults_follow_the_codec() {
+    let o = options(&args(BASE)).unwrap();
+    assert!(!o.is_fmp4());
+    assert_eq!(o.encoder.rate_control, RateControl::ConstantQp(23));
+    assert!(o.audio.is_none() && !o.processing.burn);
+    let o = options(&args(&BASE.replace("h264", "h265"))).unwrap();
+    assert!(o.is_fmp4());
+}
+
+#[test]
+fn takes_the_encoders_and_rate_controls() {
+    let o = options(&args(&format!(
+        "{BASE} --encoder nvenc --preset p6 --bitrate 3000k --rate-control cbr --device 1"
+    )))
+    .unwrap();
+    assert_eq!(o.encoder.choice, Choice::Nvenc);
+    assert_eq!(o.encoder.preset, 6);
+    assert_eq!(o.encoder.rate_control, RateControl::Cbr(3_000_000));
+    assert_eq!(o.encoder.device, Some(1));
+    let o = options(&args(&format!("{BASE} --qp 30 --encoder vaapi"))).unwrap();
+    assert_eq!(o.encoder.rate_control, RateControl::ConstantQp(30));
+}
+
+#[test]
+fn burns_subtitles_in_with_their_stream_and_fonts() {
+    let o = options(&args(&format!(
+        "{BASE} --subtitles in.mkv --subtitle-stream 3 --fonts /path/to/fonts"
+    )))
+    .unwrap();
+    assert!(o.processing.burn);
+    assert_eq!(o.subtitle_stream, Some(3));
+    assert_eq!(o.fonts, Some(OsString::from("/path/to/fonts")));
+}
+
+#[test]
+fn refuses_what_doesnt_fit() {
+    for refused in [
+        // No codec, no video, no starts, starts not rising, --from past them.
+        "in.mkv out --video 0 --starts 0",
+        "in.mkv out --codec h264 --starts 0",
+        "in.mkv out --video 0 --codec h264",
+        "in.mkv out --video 0 --codec h264 --starts 6,6",
+        "in.mkv out --video 0 --codec h264 --starts 0,6 --from 2",
+    ] {
+        assert_eq!(options(&args(refused)), None, "{refused}");
+    }
+    for extra in [
+        "--qp 20 --bitrate 1M",
+        "--rate-control cbr",
+        "--qp 20 --rate-control vbr",
+        "--scale 1280x720 --height 720",
+        "--depth 10",
+        "--depth 12",
+        "--fonts /path/to/fonts",
+        "--subtitle-stream 2",
+        "--channels 2",
+        "--audio 1 --channels 3",
+        "--audio-bitrate 0 --audio 1",
+        "--codec av1",
+        "--preset p8",
+        "--encoder qsv",
+        "--format mkv",
+        "--bitrate 0",
+        "--unknown 1",
+        "--video",
+    ] {
+        let line = format!("{BASE} {extra}");
+        assert_eq!(options(&args(&line)), None, "{extra}");
+    }
+}
+
+#[test]
+fn fmp4_with_audio_needs_its_times_moved_on() {
+    for refused in [
+        "in.mkv out --video 0 --starts 0 --codec h265 --audio 1",
+        "in.mkv out --video 0 --starts 0 --codec h264 --format fmp4 --audio 1 --offset-ms 999",
+    ] {
+        assert_eq!(options(&args(refused)), None, "{refused}");
+    }
+    for taken in [
+        "in.mkv out --video 0 --starts 0 --codec h265 --audio 1 --offset-ms 10000",
+        "in.mkv out --video 0 --starts 0 --codec h265",
+        "in.mkv out --video 0 --starts 0 --codec h264 --audio 1",
+    ] {
+        assert!(options(&args(taken)).is_some(), "{taken}");
+    }
+}
+
+#[test]
+fn the_decoding_interface_can_be_named() {
+    assert_eq!(options(&args(BASE)).unwrap().api, Api::Auto);
+    let o = options(&args(&format!("{BASE} --api vulkan --encoder vulkan"))).unwrap();
+    assert_eq!((o.api, o.encoder.choice), (Api::Vulkan, Choice::Vulkan));
+    assert_eq!(
+        options(&args(&format!("{BASE} --api vaapi"))).unwrap().api,
+        Api::Vaapi
+    );
+    for refused in [
+        "--api nvdec",
+        "--api vaapi --height 720",
+        "--api vaapi --tonemap sdr",
+        "--api cuda",
+    ] {
+        assert_eq!(
+            options(&args(&format!("{BASE} {refused}"))),
+            None,
+            "{refused}"
+        );
+    }
+}

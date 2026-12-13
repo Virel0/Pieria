@@ -1,0 +1,250 @@
+//! `pieria transcode`'s video, read and decoded: the video stream's frames read from the file on
+//! a thread of their own (from the keyframe the first segment starts at or after, where it
+//! isn't the first), handed to a Vulkan Video decoder as its elementary stream, processed on
+//! the GPU as `gpu-decode` processes pictures, and each picture put out handed on with its time
+//! and the segment it falls in.
+//!
+//! A picture's time is its frame's presentation time in the file: the decoder is told the
+//! number of each frame whose units it's given, and each picture reports the frame it came
+//! from, as for burning subtitles in (`gpu_decode::container`).
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::io;
+use std::ops::ControlFlow;
+use std::rc::Rc;
+
+use pieria_core::Limits;
+use pieria_core::pipeline::{self, Batch, Drain};
+use pieria_gpu::decode::{Codec, Frame};
+use pieria_remux::{Elementary, File, Packet, Start, Tracks, each_packet};
+
+use super::placement::DecodedOn;
+use crate::gpu_decode::burn::{Script, Times};
+use crate::gpu_decode::container::Presented;
+use crate::gpu_decode::decoder::{Decoder, Following};
+use crate::gpu_decode::process::Wanted;
+use crate::gpu_decode::run;
+use crate::{Failure, failure};
+
+/// Frames handed from the reading thread at a time, and the bytes that end a batch sooner.
+const BATCH_FRAMES: usize = 8;
+const BATCH_BYTES: usize = 1 << 20;
+
+/// Where segments start, and which one each picture falls in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Cuts {
+    /// Each segment's start, in nanoseconds on the file's timeline.
+    starts: Vec<i64>,
+    /// The segment the last picture fell in.
+    current: usize,
+    /// Whether a picture has fallen in one.
+    started: bool,
+}
+
+impl Cuts {
+    /// Segments starting at `starts`, from segment `from` on.
+    pub(crate) fn new(starts: Vec<i64>, from: usize) -> Self {
+        Self {
+            starts,
+            current: from,
+            started: false,
+        }
+    }
+
+    /// The segment a picture shown at `ns` falls in: the last that starts at or before it, and
+    /// never one before the last picture's. None for a picture before the first segment's
+    /// start that comes before any picture placed: those are left out.
+    pub(crate) fn place(&mut self, ns: i64) -> Option<usize> {
+        let first = self.starts.get(self.current).copied().unwrap_or(i64::MAX);
+        if !self.started && ns < first {
+            return None;
+        }
+        self.started = true;
+        let later = self
+            .starts
+            .iter()
+            .skip(self.current + 1)
+            .take_while(|&&s| s <= ns)
+            .count();
+        self.current += later;
+        Some(self.current)
+    }
+}
+
+/// The video stream to decode, read from `file`.
+pub(crate) struct Input<'a> {
+    pub(crate) source: &'a std::fs::File,
+    pub(crate) file: &'a File<'a>,
+    pub(crate) stream: &'a pieria_probe::Stream,
+    pub(crate) codec: Codec,
+    pub(crate) tracks: Tracks,
+    /// The keyframe reading starts at, if not the file's start.
+    pub(crate) start: Option<Start>,
+}
+
+/// What processing and burn-in the pictures get.
+pub(crate) struct Processing<'a> {
+    pub(crate) wanted: &'a Wanted,
+    pub(crate) script: Option<&'a Script>,
+}
+
+/// Where each picture goes, with its time in nanoseconds on the file's timeline.
+pub(crate) type Out<'a> = dyn FnMut(&Frame<'_>, i64) -> io::Result<()> + 'a;
+
+/// What hears of the device decoding, once its session is open.
+pub(crate) type OnDevice<'a> = dyn FnMut(DecodedOn) + 'a;
+
+/// A decoder whose device is told once it's known: after the unit that opened its session.
+struct Watched<'f, 'd, 'g> {
+    following: Following<'d, 'g>,
+    on_device: &'f mut OnDevice<'f>,
+    told: bool,
+}
+
+impl Watched<'_, '_, '_> {
+    fn tell(&mut self) {
+        if self.told {
+            return;
+        }
+        let decoder = self.following.decoder();
+        if let Some(name) = decoder.device_name() {
+            let on = DecodedOn {
+                api: decoder.api(),
+                name: name.to_owned(),
+                index: decoder.device_index(),
+            };
+            (self.on_device)(on);
+            self.told = true;
+        }
+    }
+}
+
+impl run::Backend for Watched<'_, '_, '_> {
+    fn push(&mut self, unit: &[u8], sink: &mut Sink<'_>) -> Result<(), run::Stopped> {
+        self.following.push(unit, sink)?;
+        self.tell();
+        Ok(())
+    }
+    fn finish(&mut self, sink: &mut Sink<'_>) -> Result<(), run::Stopped> {
+        self.tell();
+        self.following.finish(sink)
+    }
+}
+
+/// Where a decoder hands its pictures.
+type Sink<'a> = dyn FnMut(&Frame<'_>) -> io::Result<()> + 'a;
+
+/// Decodes `input` with `decoder`, processed as `processing` says, handing each picture to
+/// `out`; gives the pictures put out.
+pub(crate) fn decode<'f>(
+    input: &Input<'_>,
+    decoder: &mut Decoder<'_>,
+    processing: &Processing<'_>,
+    (out, on_device): (&mut Out<'_>, &'f mut OnDevice<'f>),
+) -> Result<u64, Failure> {
+    let limits = Limits::default();
+    let elementary = Elementary::new(input.file, input.stream).map_err(failure)?;
+    let tick = elementary.tick();
+    let presented = Rc::new(RefCell::new(Presented::new(tick)));
+    let batch = Batch {
+        items: BATCH_FRAMES,
+        bytes: BATCH_BYTES,
+        weigh: |p: &Packet| p.data.len(),
+    };
+    let read = |feed: &mut pipeline::Feed<'_, Packet>| {
+        each_packet(
+            input.source,
+            input.file,
+            &input.tracks,
+            input.start,
+            &limits,
+            |packet| {
+                Ok(if feed.send(packet) {
+                    ControlFlow::Continue(())
+                } else {
+                    ControlFlow::Break(())
+                })
+            },
+        )
+    };
+    pipeline::read_ahead(batch, read, |packets| {
+        let mut units = Units {
+            elementary: &elementary,
+            pending: elementary.config().iter().cloned().collect(),
+            presented: &presented,
+        };
+        let times = Some(Times::Container(presented.clone()));
+        let following = Following::new(
+            decoder,
+            processing.wanted,
+            input.codec,
+            processing.script,
+            times,
+        );
+        let mut watched = Watched {
+            following,
+            on_device,
+            told: false,
+        };
+        let mut sink = |frame: &Frame<'_>| {
+            let ns = frame
+                .tag
+                .and_then(|tag| presented.borrow().pts(tag))
+                .map(|pts| nanoseconds(pts, tick))
+                .ok_or_else(|| io::Error::other("a picture of no frame read"))?;
+            out(frame, ns)
+        };
+        let mut next = || units.next(packets);
+        let first = next()?;
+        run::feed(&mut watched, first, &mut next, 0, &mut sink).map_err(|s| s.failure)
+    })
+    .map_err(failure)?
+}
+
+/// Ticks of `tick` seconds each (a fraction) in nanoseconds, rounded to the nearest.
+pub(crate) fn nanoseconds(ticks: i64, (num, den): (u64, u64)) -> i64 {
+    let scaled = i128::from(ticks) * i128::from(num) * 1_000_000_000;
+    let den = i128::from(den.max(1));
+    let rounded = (scaled + scaled.signum() * den / 2) / den;
+    i64::try_from(rounded).unwrap_or(0)
+}
+
+/// The units of the frames read, handed on one at a time, each frame's time noted as it's
+/// read.
+struct Units<'e> {
+    elementary: &'e Elementary,
+    /// Units of the frame being handed on.
+    pending: VecDeque<Vec<u8>>,
+    presented: &'e RefCell<Presented>,
+}
+
+impl Units<'_> {
+    /// The next unit, reading the next video frame when the last one's are handed on; None at
+    /// the end of the frames.
+    fn next(&mut self, packets: &mut Drain<Packet>) -> Result<Option<Vec<u8>>, Failure> {
+        loop {
+            if let Some(unit) = self.pending.pop_front() {
+                return Ok(Some(unit));
+            }
+            let Some(packet) = packets.next() else {
+                return Ok(None);
+            };
+            let packet = packet.map_err(failure)?;
+            self.presented.borrow_mut().read(packet.pts);
+            let units = self.elementary.units(&packet.data).map_err(failure)?;
+            if let [unit] = units.as_slice()
+                && unit.len() == packet.data.len()
+            {
+                // A frame that is one unit (AV1's) is handed on as read.
+                self.pending.push_back(packet.data);
+            } else {
+                self.pending.extend(units.iter().map(|u| u.to_vec()));
+                packets.give(packet.data);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

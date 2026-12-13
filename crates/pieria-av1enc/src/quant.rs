@@ -1,0 +1,144 @@
+//! Quantization: the encoder's choice of levels for transform coefficients, and the
+//! dequantization of 7.12.3 that the decoder applies to them, with the specification's
+//! `Dc_Qlookup` and `Ac_Qlookup` steps and no quantizer matrices.
+
+use crate::tables::{ac_q, dc_q, scan};
+
+/// How far below a half a coefficient may be and still round up: a dead zone, which trades a
+/// little distortion for many fewer small levels.
+const ROUND_DC: f64 = 0.45;
+/// See [`ROUND_DC`], for the other coefficients; [`trim`] drops the levels of ±1 that don't
+/// pay for themselves.
+const ROUND_AC: f64 = 0.42;
+
+/// The quantizer steps of one frame.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Quantizer {
+    dc: i32,
+    ac: i32,
+    bit_depth: u8,
+}
+
+impl Quantizer {
+    /// The steps of `qindex` at `bit_depth`, every plane alike (no delta quantizers).
+    pub(crate) fn new(bit_depth: u8, qindex: u8) -> Self {
+        Self {
+            dc: dc_q(bit_depth, qindex),
+            ac: ac_q(bit_depth, qindex),
+            bit_depth,
+        }
+    }
+
+    /// The AC step, in the units of the coefficients.
+    pub(crate) fn ac(&self) -> i32 {
+        self.ac
+    }
+
+    fn step(&self, position: usize) -> i32 {
+        if position == 0 { self.dc } else { self.ac }
+    }
+
+    /// The largest level whose dequantized value neither wraps (`& 0xFFFFFF`) nor needs the
+    /// clamp of 7.12.3.
+    fn most(&self, position: usize, denominator: i32) -> i32 {
+        let q = self.step(position).max(1);
+        let limit = (1i32 << (7 + self.bit_depth)) - 1;
+        (0xFF_FFFF / q).min(limit * denominator / q).min(0xF_FFFF)
+    }
+
+    /// Levels for the coefficients `coefficients` of the square transform `4 << tx` wide.
+    pub(crate) fn quantize(&self, coefficients: &[f64], tx: usize, levels: &mut [i32]) {
+        let denominator = denominator(tx);
+        for (i, (&x, level)) in coefficients.iter().zip(levels.iter_mut()).enumerate() {
+            let step = f64::from(self.step(i)) / f64::from(denominator);
+            let round = if i == 0 { ROUND_DC } else { ROUND_AC };
+            let magnitude =
+                ((x.abs() / step + round).floor() as i32).min(self.most(i, denominator));
+            *level = if x < 0.0 { -magnitude } else { magnitude };
+        }
+    }
+
+    /// `Dequant` from `levels`, by rows: the first of 7.12.3's ordered steps.
+    pub(crate) fn dequantize(&self, levels: &[i32], tx: usize, out: &mut [i32]) {
+        let denominator = denominator(tx);
+        let limit = 1i32 << (7 + self.bit_depth);
+        for (i, (&level, o)) in levels.iter().zip(out.iter_mut()).enumerate() {
+            let dq = i64::from(level) * i64::from(self.step(i));
+            let magnitude = ((dq.abs() & 0xFF_FFFF) / i64::from(denominator)) as i32;
+            let dq = if dq < 0 { -magnitude } else { magnitude };
+            *o = dq.clamp(-limit, limit - 1);
+        }
+    }
+}
+
+/// Drops the levels of ±1 whose few bits buy less than they cost: going backwards in scan
+/// order, a level of ±1 becomes 0 where the squared error it saves, in samples, is under
+/// `lambda` times the bits it takes (more for the last one, which also moves the end of block).
+pub(crate) fn trim(coefficients: &[f64], levels: &mut [i32], tx: usize, step: f64, lambda: f64) {
+    // A coefficient unit moves the samples by 1/8 of a unit (1/4 at 32 × 32, whose units are
+    // halved by dqDenom), as a root of the sum of squares.
+    let gain = if tx >= 3 { 0.25 } else { 0.125 };
+    let order = scan(tx);
+    let mut last = true;
+    for &p in order.iter().rev() {
+        let p = usize::from(p);
+        let (Some(level), Some(&x)) = (levels.get_mut(p), coefficients.get(p)) else {
+            continue;
+        };
+        if *level == 0 {
+            continue;
+        }
+        if level.abs() == 1 && p != 0 {
+            let x = x.abs();
+            let saved = (x * x - (x - step) * (x - step)) * gain * gain;
+            let bits = if last { 3.5 } else { 1.6 };
+            if saved < lambda * bits {
+                *level = 0;
+                continue;
+            }
+        }
+        last = false;
+    }
+}
+
+/// `dqDenom` (7.12.3) of the square transform `4 << tx` wide.
+fn denominator(tx: usize) -> i32 {
+    if tx >= 3 { 2 } else { 1 }
+}
+
+/// The end of block: one past the last coefficient in scan order that isn't zero.
+pub(crate) fn end_of_block(levels: &[i32], tx: usize) -> usize {
+    let order = scan(tx);
+    order
+        .iter()
+        .rposition(|&p| levels.get(usize::from(p)).is_some_and(|&l| l != 0))
+        .map_or(0, |c| c + 1)
+}
+
+/// A rough count of the bits coding `levels` takes, for choosing between ways to code a
+/// block: the end of block's position, and per coefficient up to it its level and sign.
+pub(crate) fn estimate_bits(levels: &[i32], tx: usize) -> f64 {
+    let eob = end_of_block(levels, tx);
+    if eob == 0 {
+        return 1.0;
+    }
+    let order = scan(tx);
+    let mut bits = 2.0 + (eob as f64).log2();
+    for &p in order.iter().take(eob) {
+        let level = levels
+            .get(usize::from(p))
+            .copied()
+            .unwrap_or(0)
+            .unsigned_abs();
+        bits += match level {
+            0 => 0.6,
+            1 => 2.2,
+            2 => 3.4,
+            l => 4.2 + 2.0 * f64::from(l - 2).log2(),
+        };
+    }
+    bits
+}
+
+#[cfg(test)]
+mod tests;

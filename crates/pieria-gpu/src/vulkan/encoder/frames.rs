@@ -8,6 +8,7 @@
 
 mod coding;
 mod headers;
+mod headers_h265;
 mod record;
 
 use std::ptr;
@@ -18,7 +19,9 @@ use ash::vk;
 use super::memory::Mapped;
 use super::session::check;
 use super::{Encoder, Owned};
-use crate::encode::{EncodeError, FEEDBACK_NEEDED, Segment, SegmentStats, pad_nv12, picture};
+use crate::encode::{
+    Codec, EncodeError, FEEDBACK_NEEDED, Segment, SegmentStats, pad_nv12, pad_p010, picture,
+};
 
 /// Pictures in flight at once: enough for reading, copying and encoding to overlap.
 const IN_FLIGHT: u32 = 4;
@@ -46,10 +49,24 @@ pub(super) struct Slot {
     recorded: Option<Box<coding::Recorded>>,
 }
 
-/// Writes an NV12 `input` of `size` into `slot`'s staging buffer, padded to `coded`, or refuses
-/// if the slot's last picture is still being encoded, as the GPU may still read the buffer.
+/// Writes an NV12 `input` of `size` into `slot`'s staging buffer, padded to `coded`: as
+/// [`fill_slot_as`] for H.264.
+#[cfg(test)]
 fn fill_slot(
     slot: &Slot,
+    input: &[u8],
+    size: [u32; 2],
+    coded: [u32; 2],
+) -> Result<(), EncodeError> {
+    fill_slot_as(slot, Codec::H264, input, size, coded)
+}
+
+/// Writes an NV12 (or for `codec`'s 10 bits, P010) `input` of `size` into `slot`'s staging
+/// buffer, padded to `coded`, or refuses if the slot's last picture is still being encoded, as
+/// the GPU may still read the buffer.
+fn fill_slot_as(
+    slot: &Slot,
+    codec: Codec,
     input: &[u8],
     size: [u32; 2],
     coded: [u32; 2],
@@ -63,7 +80,11 @@ fn fill_slot(
     // while the encoder lives. The slot isn't busy (checked above), so no submitted command reads
     // it, and no other reference to it exists.
     let staging = unsafe { std::slice::from_raw_parts_mut(slot.staging.pointer, length) };
-    pad_nv12(input, size, coded, staging);
+    if codec.ten_bit() {
+        pad_p010(input, size, coded, staging);
+    } else {
+        pad_nv12(input, size, coded, staging);
+    }
     Ok(())
 }
 
@@ -76,8 +97,8 @@ impl Encoder<'_> {
         self.create_query_pool()?;
         let transfer = self.command_buffers(self.queues.transfer_family)?;
         let encode = self.command_buffers(self.queues.encode_family)?;
-        let [width, height] = self.plan.coded_extent.map(u64::from);
-        let picture_bytes = width * height * 3 / 2;
+        let [width, height] = self.plan.coded_extent;
+        let picture_bytes = self.plan.codec.picture_bytes(width, height);
         for (transfer_commands, encode_commands) in transfer.into_iter().zip(encode) {
             let staging =
                 self.mapped_buffer(picture_bytes, vk::BufferUsageFlags::TRANSFER_SRC, false)?;
@@ -165,8 +186,8 @@ impl Encoder<'_> {
 
     /// Encodes one segment: pictures from `next` until it has given `gop` of them or says
     /// there are no more, written to `out` as Annex B starting with the parameter sets. `next`
-    /// fills a picture of the planned size as NV12 (the luma plane, then the chroma plane with
-    /// Cb and Cr interleaved) and returns whether it did. After a failure the encoder refuses
+    /// fills a picture of the planned size as NV12, or P010 for H.265 Main 10 (the luma plane,
+    /// then the chroma plane with Cb and Cr interleaved) and returns whether it did. After a failure the encoder refuses
     /// any further segment.
     pub(crate) fn encode_segment(
         &mut self,
@@ -194,14 +215,14 @@ impl Encoder<'_> {
         next: &mut dyn FnMut(&mut [u8]) -> std::io::Result<bool>,
         out: &mut dyn std::io::Write,
     ) -> Result<SegmentStats, EncodeError> {
-        let parameter_sets = self
-            .parameter_sets
-            .as_ref()
-            .map(|p| p.bytes.clone())
-            .unwrap_or_default();
-        let mut segment = Segment::new(out, &parameter_sets);
+        let header = self.header.clone();
+        let mut segment = Segment::for_codec(self.plan.codec, out, &header);
         let settings = self.plan.settings;
-        let mut input = vec![0u8; settings.width as usize * settings.height as usize * 3 / 2];
+        let bytes = self
+            .plan
+            .codec
+            .picture_bytes(settings.width, settings.height);
+        let mut input = vec![0u8; usize::try_from(bytes).unwrap_or(0)];
         let slots = self.slots.len();
         let mut position = 0u32;
         while position < settings.gop {
@@ -234,8 +255,9 @@ impl Encoder<'_> {
             .get(k)
             .ok_or(EncodeError::Output("no such slot"))?;
         let settings = &self.plan.settings;
-        fill_slot(
+        fill_slot_as(
             slot,
+            self.plan.codec,
             input,
             [settings.width, settings.height],
             self.plan.coded_extent,

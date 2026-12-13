@@ -75,7 +75,7 @@ pub(super) fn haar(x: &mut [f32], n0: usize, stride: usize) {
 }
 
 /// Puts `stride` interleaved blocks of `n0` one after another, in Hadamard order if `hadamard`.
-fn deinterleave(x: &mut [f32], n0: usize, stride: usize, hadamard: bool) {
+pub(super) fn deinterleave(x: &mut [f32], n0: usize, stride: usize, hadamard: bool) {
     let mut tmp = [0f32; MAX_BAND];
     let order = ORDERY.get(stride.saturating_sub(2)..).unwrap_or_default();
     for i in 0..stride {

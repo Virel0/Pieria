@@ -266,6 +266,7 @@ dependencies = [
  "pieria-aac",
  "pieria-ac3",
  "pieria-alac",
+ "pieria-bits",
  "pieria-core",
  "pieria-dts",
  "pieria-flac",
@@ -286,6 +287,7 @@ dependencies = [
 name = "pieria-av1enc"
 version = "0.0.0"
 dependencies = [
+ "pieria-bits",
  "pieria-core",
  "pieria-headers",
 ]
@@ -378,6 +380,7 @@ dependencies = [
 name = "pieria-dts"
 version = "0.0.0"
 dependencies = [
+ "pieria-bits",
  "pieria-core",
  "pieria-headers",
  "pieria-mkv",

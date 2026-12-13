@@ -37,13 +37,30 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   prediction with its edges, `BlockDecoded` flags and availability (7.11.2), dequantization
   (7.12.3), the inverse transforms step by step (7.13) and the clip to the bit depth. The block
   chosen is kept in the reconstruction, from which later blocks predict, so the encoder and a
-  decoder see the same samples.
+  decoder see the same samples. Coefficients whose inverse transform would leave the ranges
+  7.13.2 requires of a conformant stream (a butterfly's result in `r` bits, the ADST4's
+  intermediates) are never sent, since decoders needn't agree on them: that trial is coded
+  without coefficients instead. Such blocks were seen only on 10-bit pictures of full-scale
+  noise at the coarsest quantizer.
+- **Bytes per frame:** Annex A requires `CompressedRatio` of at least 0.8 at every level but 31
+  and any frame rate: a frame's OBU may take at most 128 bytes plus 1.25 times
+  `(width × height × 15) >> 3`. White noise at the finest quantizer takes more, about 2.8 bytes
+  per luma sample at 10 bits. The level is claimed in the sequence header before any frame is
+  coded, and every temporal unit repeats it, so the encoder keeps the claim true rather than
+  falling back to 31 afterwards: a frame past the bound is coded again at a coarser quantizer,
+  raising `base_q_idx` by half or by 32, whichever is more, up to 255, and then without
+  coefficients, which always fits. Frames claiming level 31 are held to the same bound.
+- **Memory:** `Limits::max_allocation` bounds the largest single allocation: the temporal unit,
+  at most that frame bound and 64 bytes of other OBUs, or a luma plane extended to whole
+  superblocks at 2 bytes a sample, whichever is larger. The tile's buffer grows by doubling but
+  never past the frame bound; a tile that would is abandoned and the frame coded again.
 - **Entropy coder:** the mirror of the symbol decoder (8.2): the same interval arithmetic and
   CDF adaptation, bytes given out once no later symbol can change them but by a carry, and the
   end written so the exit process finds its trailing one bit at `n - 15` with zeros after it.
 - **Checking bit-exactness:** `tests/files/make.sh` encodes test pictures at several
-  quantizers, decodes each stream with ffmpeg's libdav1d decoder (which must print nothing), and
-  records checksums of the stream and of the decoded frames; `tests/decode.rs` encodes the same
+  quantizers, and synthetic pictures from one sample to 64 superblocks across, decodes each
+  stream with dav1d (which must print nothing), and records checksums of the stream and of the
+  decoded frames; `tests/decode.rs` encodes the same
   pictures and needs both, so a stream that changes has to pass through the decoder again. Each
   pull request adds what it ran besides: larger frames and random sizes and quantizers through
   dav1d. The fuzz target `av1_encode` encodes random small pictures and reads every unit back

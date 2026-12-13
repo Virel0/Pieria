@@ -8,6 +8,7 @@ fn nv12_and_p010_come_apart_into_planes() {
         size: [3, 2],
         data: &nv12,
         order: 0,
+        tag: None,
     };
     let p = View::Gpu(&frame).planes();
     assert_eq!(p.luma, [1, 2, 3, 4, 5, 6]);
@@ -23,6 +24,7 @@ fn nv12_and_p010_come_apart_into_planes() {
         size: [3, 2],
         data: &p010,
         order: 0,
+        tag: None,
     };
     let wide = View::Gpu(&frame).planes();
     assert_eq!(wide.luma, [1, 2, 3, 4, 5, 6]);

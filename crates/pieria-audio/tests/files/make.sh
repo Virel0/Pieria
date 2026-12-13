@@ -96,6 +96,14 @@ make truehd.thd 0.5 48000 stereo "$stereo" -c:a truehd -strict -2 -sample_fmt s1
 for container in mka mp4; do
   ffmpeg $quiet -f truehd -i truehd.thd -c copy -strict -2 "truehd.$container"
 done
+# DTS-HD Master Audio streams pieria-dts's tests/files/xll.py writes (lossless alone, and over
+# a lossy core), copied into Matroska and MP4.
+for name in xll-16bit xll-core; do
+  for container in mka mp4; do
+    ffmpeg $quiet -f dts -i "../../../pieria-dts/tests/files/$name.dtshd" -c copy -bitexact \
+      "$name.$container"
+  done
+done
 # Stereo after ac3.ac3's 5.1: a stream whose layout changes, put together by the tests.
 make ac3-stereo.ac3 0.5 32000 stereo "$stereo" -c:a ac3 -b:a 64k
 # Opus from libopus's encoder through ffmpeg: stereo in Ogg, Matroska and MP4, mono in WebM,

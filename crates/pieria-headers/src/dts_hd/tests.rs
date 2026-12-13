@@ -96,6 +96,52 @@ fn reads_a_lossless_7_1_asset() {
     );
     assert_eq!(a.speakers.map(crate::dts::speaker_count), Some(8));
     assert_eq!((a.coding_mode, a.components), (0, components::XLL));
+    assert_eq!((a.size, a.one_to_one), (100, Some(true)));
+    let place = XllPlace {
+        offset: 0,
+        size: 100,
+        sync: None,
+    };
+    assert_eq!(a.xll, Some(place));
+}
+
+#[test]
+fn places_lossless_data_after_the_components_before_it() {
+    // Coding mode 0 with an XBR and an X96 component before XLL, which says where its sync
+    // word is and how many frames to wait.
+    let mut f = header(0, 24, 12, 2);
+    f.extend_from_slice(&[
+        (0, 1), // channels that aren't speaker feeds
+        (0, 3), // representation type
+        (0, 1),
+        (0, 1),
+        (0, 2),
+        (
+            u64::from(components::XBR | components::X96 | components::XLL),
+            12,
+        ),
+        (199, 14), // nuExSSXBRFsize
+        (49, 12),  // nuExSSX96Fsize
+        (999, 16), // nuExSSXLLFsize
+        (1, 1),    // XLL sync fields
+        (2, 4),
+        (3, 5), // a 4-bit delay
+        (2, 4), // two frames
+        (12, 16),
+        (0, 3),
+        (0, 1),
+        (0, 1),
+    ]);
+    let a = parse_substream(&substream(&[], &[descriptor(&f, 0)]))
+        .unwrap()
+        .assets[0];
+    assert_eq!(a.one_to_one, Some(false));
+    let place = XllPlace {
+        offset: 250,
+        size: 1000,
+        sync: Some((12, 2)),
+    };
+    assert_eq!(a.xll, Some(place));
 }
 
 /// A stereo asset coded at low bit rate: remapped to L/R from 2 decoded channels, then mixing

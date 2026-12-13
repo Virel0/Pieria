@@ -24,6 +24,31 @@ pub fn pad_nv12(picture: &[u8], size: [u32; 2], coded: [u32; 2], out: &mut [u8])
     );
 }
 
+/// As [`pad_nv12`], for P010: the same layout with each sample two bytes, little-endian.
+pub fn pad_p010(picture: &[u8], size: [u32; 2], coded: [u32; 2], out: &mut [u8]) {
+    let [width, height] = size.map(|v| v as usize);
+    let [coded_w, coded_h] = coded.map(|v| v as usize);
+    if width == 0 || height == 0 || coded_w < width || coded_h < height {
+        return;
+    }
+    let (luma, chroma) = picture.split_at(picture.len().min(2 * width * height));
+    let (out_luma, out_chroma) = out.split_at_mut(out.len().min(2 * coded_w * coded_h));
+    pad_plane(
+        luma,
+        [2 * width, height],
+        [2 * coded_w, coded_h],
+        2,
+        out_luma,
+    );
+    pad_plane(
+        chroma,
+        [2 * width, height / 2],
+        [2 * coded_w, coded_h / 2],
+        4,
+        out_chroma,
+    );
+}
+
 /// One plane of rows `size[0]` bytes wide, padded to `coded`, repeating the last `sample` bytes
 /// of each row and the last row.
 fn pad_plane(plane: &[u8], size: [usize; 2], coded: [usize; 2], sample: usize, out: &mut [u8]) {
