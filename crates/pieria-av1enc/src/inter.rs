@@ -20,18 +20,19 @@ const ROUND0: u32 = 3;
 const ROUND1: u32 = 11;
 
 /// A reference frame: the decoded planes of an earlier frame, each by rows at its visible
-/// size (`RefUpscaledWidth` and `RefFrameHeight`, halved and rounded up for chroma).
-#[derive(Debug, Clone, Default)]
-pub(crate) struct Reference {
-    planes: [Vec<u16>; 3],
+/// size (`RefUpscaledWidth` and `RefFrameHeight`, halved and rounded up for chroma), borrowed
+/// rather than copied.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Reference<'a> {
+    planes: &'a [Vec<u16>; 3],
     widths: [usize; 3],
     heights: [usize; 3],
 }
 
-impl Reference {
+impl<'a> Reference<'a> {
     /// The reference made of `planes`, a frame of `width` × `height` luma samples, 4:2:0;
     /// none if the planes have other sizes.
-    pub(crate) fn new(planes: &[Vec<u16>; 3], width: usize, height: usize) -> Option<Self> {
+    pub(crate) fn new(planes: &'a [Vec<u16>; 3], width: usize, height: usize) -> Option<Self> {
         let (cw, ch) = (width.div_ceil(2), height.div_ceil(2));
         let widths = [width, cw, cw];
         let heights = [height, ch, ch];
@@ -39,8 +40,8 @@ impl Reference {
             .iter()
             .zip(widths.iter().zip(&heights))
             .all(|(p, (w, h))| p.len() == w * h && *w > 0);
-        fits.then(|| Self {
-            planes: planes.clone(),
+        fits.then_some(Self {
+            planes,
             widths,
             heights,
         })
@@ -122,7 +123,7 @@ fn taps(filter: usize, phase: usize) -> [i32; 8] {
 /// `out` by rows: the block inter prediction process (7.11.3.4) and the clip of 7.11.3.1.
 #[allow(clippy::too_many_arguments, reason = "the process's own inputs")]
 pub(crate) fn predict(
-    reference: &Reference,
+    reference: &Reference<'_>,
     plane: usize,
     x: usize,
     y: usize,

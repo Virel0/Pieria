@@ -15,7 +15,8 @@ fn a_moved_pattern_is_found_to_a_quarter_sample() {
             .collect()
     };
     let chroma = vec![128; (w / 2) * (h / 2)];
-    let r = Reference::new(&[plane(0.0, 0.0), chroma.clone(), chroma], w, h).unwrap();
+    let planes = [plane(0.0, 0.0), chroma.clone(), chroma];
+    let r = Reference::new(&planes, w, h).unwrap();
     // The current frame is the reference sampled 5.5 samples right and 2.25 down, so the
     // block at 40, 40 predicts best from 5.5, 2.25 away: a vector of 18 rows, 44 columns.
     let current = plane(5.5, 2.25);

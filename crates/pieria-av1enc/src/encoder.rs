@@ -149,7 +149,11 @@ impl Encoder {
 
     /// Codes `picture` as a key frame, or an inter frame from `reference`, at the quantizer
     /// or coarser ones until it fits.
-    fn code(&self, picture: &Picture<'_>, reference: Option<&Reference>) -> Result<Encoded, Error> {
+    fn code(
+        &self,
+        picture: &Picture<'_>,
+        reference: Option<&Reference<'_>>,
+    ) -> Result<Encoded, Error> {
         let mut qindex = self.settings.quantizer;
         loop {
             if let Some(coded) = self.attempt(picture, qindex, true, reference)? {
@@ -174,7 +178,7 @@ impl Encoder {
         picture: &Picture<'_>,
         qindex: u8,
         coefficients: bool,
-        reference: Option<&Reference>,
+        reference: Option<&Reference<'_>>,
     ) -> Result<Option<Encoded>, Error> {
         let mut frame = self.frame(picture, qindex)?;
         let mut nodes = Vec::new();

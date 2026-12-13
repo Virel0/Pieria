@@ -15,7 +15,8 @@
 # again. Run from this folder; needs cargo, dav1d and python3. ffmpeg's libdav1d decoder gives
 # the same frames, but its raw video writer warns about the bit rate of tiny frames.
 #
-# The sequences go to sequences.txt, a line each:
+# The sequences go to sequences.txt, a line each, so that every one changes from frame to
+# frame (pieria-quality's other 64 × 36 pictures repeat one frame, so they aren't used here):
 #   PICTURE WIDTH HEIGHT BITS QUANTIZER KEY_INTERVAL FRAMES STREAM_CRC DECODED_CRC
 # coding every frame of a test picture file, or FRAMES frames of a moving pattern made by
 # `moving` below, which tests/sequences.rs repeats in integers alone: `pan` moves a pattern
@@ -134,11 +135,11 @@ while read -r picture width height bits quantizer interval frames; do
   fi
   echo "$picture $width $height $bits $quantizer $interval $frames $(crc "$tmp/s.obu") $(crc "$tmp/d.yuv")" >> sequences.txt
 done <<'LIST'
-source8.yuv 64 36 8 60 10 3
-source10.yuv 64 36 10 100 2 3
 odd8.yuv 45 31 8 90 10 3
 noise8.yuv 64 36 8 30 10 3
-blur10.yuv 64 36 10 220 10 3
+zoom 64 36 8 60 10 3
+pan 64 36 10 100 2 3
+zoom 45 31 10 220 10 3
 pan 128 96 8 100 10 6
 pan 200 130 10 40 3 4
 pan 1 1 8 100 10 3

@@ -38,7 +38,7 @@ struct Best {
 /// The best vector for `t`, starting from `starts` (in eighths of a sample, rounded to whole
 /// samples here), with `rate` (a sample difference per bit) times the bits of the difference
 /// from `starts[0]` added to each cost. Vectors are quarter-sample, so even.
-pub(crate) fn search(reference: &Reference, t: &Target<'_>, starts: &[Mv], rate: f64) -> Mv {
+pub(crate) fn search(reference: &Reference<'_>, t: &Target<'_>, starts: &[Mv], rate: f64) -> Mv {
     let origin = starts.first().copied().unwrap_or([0, 0]);
     let n = t.n as i32;
     // Whole-sample limits of the vector, by component (row, column).

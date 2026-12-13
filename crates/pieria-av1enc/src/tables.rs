@@ -107,7 +107,8 @@ pub(crate) fn in_intra_set(set: u8, tx: u8) -> bool {
 }
 
 /// `Tx_Type_Inter_Inv_Set1` (5.11.47): the transform type of each `inter_tx_type` of
-/// `TX_SET_INTER_1`, of which only the first twelve are in `TX_SET_INTER_2`.
+/// `TX_SET_INTER_1`, which holds all sixteen types. `TX_SET_INTER_2` holds those numbered below
+/// 12 (`Tx_Type_In_Set_Inter`), in the order of [`INTER_INV_SET2`].
 pub(crate) const INTER_INV_SET1: [u8; 16] = [
     IDTX,
     V_DCT,
@@ -227,3 +228,6 @@ fn lookup(table: &[u16; 512], bit_depth: u8, qindex: u8) -> i32 {
     let row = if bit_depth > 8 { 256 } else { 0 };
     i32::from(table.get(row + usize::from(qindex)).copied().unwrap_or(0))
 }
+
+#[cfg(test)]
+mod tests;
