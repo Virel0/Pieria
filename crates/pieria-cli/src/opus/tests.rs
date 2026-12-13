@@ -198,18 +198,23 @@ fn tells_why_it_stopped() {
 
 #[test]
 fn leaves_no_output_when_it_fails() {
-    // Nothing to encode in an empty file or one that isn't audio: the conversion fails, and
-    // the output made for it, and whatever was there before, are gone.
+    // Nothing to encode in an empty file or one that isn't audio: the conversion fails and the
+    // output it created is gone; a file that was there before it started stays.
     let dir = Scratch::new("gone");
-    let out = dir.path("out.opus");
+    let (out, older) = (dir.path("out.opus"), dir.path("older.opus"));
     for (name, data) in [("empty.flac", &b""[..]), ("text.txt", &b"not audio"[..])] {
         let source = dir.path(name);
         std::fs::write(&source, data).unwrap();
-        std::fs::write(&out, b"older").unwrap();
         assert!(
             run(&args(&[&source, &out, "--to", "opus"])).is_err(),
             "{name}"
         );
         assert!(!Path::new(&out).exists(), "{name}");
+        std::fs::write(&older, b"older").unwrap();
+        assert!(
+            run(&args(&[&source, &older, "--to", "opus"])).is_err(),
+            "{name}"
+        );
+        assert!(Path::new(&older).exists(), "{name}");
     }
 }

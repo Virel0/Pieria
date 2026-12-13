@@ -25,8 +25,9 @@ both), and the same name and value given again is written once; renaming never m
 so `comment` and `description` both keep their values. A name a comment can't hold (outside
 ASCII from space to `}`, or with `=`) is left out, as is an `encoder` given.
 
-A conversion that fails, whatever the reason, removes the output it started, so no file is
-left that looks like a conversion.
+A conversion that fails, whatever the reason, removes the output it created, so no file is
+left that looks like a conversion: only a regular file that wasn't there before the run. Whatever
+was at the path before (a file, a device such as `/dev/null`, a FIFO) stays where it is.
 
 Why: Melete offers Opus at 160 kbit/s among its music conversions, and keeps the tags it reads
 from a library in its own database, so it passes them as it does for the other formats. ffmpeg's
