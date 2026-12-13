@@ -21,7 +21,7 @@ use pieria_resample::Resampler;
 use crate::m4a::M4a;
 use crate::{Failure, USAGE, failure, open};
 
-mod layout;
+pub(crate) mod layout;
 mod output;
 
 use output::Output;

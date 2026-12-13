@@ -44,7 +44,7 @@ use crate::{Failure, failure, open};
 
 mod audio;
 pub(crate) mod matroska;
-mod output;
+pub(crate) mod output;
 
 use output::{Output, write_atomically, write_failure};
 

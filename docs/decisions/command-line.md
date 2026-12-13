@@ -133,6 +133,12 @@ default), tuning (high-quality by default), lookahead and adaptive quantisation 
 options. No NVIDIA driver, no such CUDA device or an older driver gives status 4, settings NVENC
 can't take status 2, and a driver that refuses or fails status 5.
 
+`pieria transcode FILE DIR --video N --starts NS,... --codec h264|h265 ...` decodes, processes
+and encodes a video stream on the GPU and converts an audio stream to AAC, into HLS segments
+starting at `--starts` (`docs/decisions/transcode.md`), and prints one line of JSON: the
+decoder's and encoder's interfaces and devices, the codec and format, the pictures' size and
+depth, and `segments`, `pictures`, `video_bytes`, `audio_frames` and `wall_seconds`.
+
 Why: Melete starts Pieria as a separate process, as it does ffmpeg, so a crash or a hostile file
 can't take the server down, and it needs to tell from the status alone whether to fall back to
 ffprobe or ffmpeg. The subtitle and font commands take the places of Melete's ffmpeg runs one

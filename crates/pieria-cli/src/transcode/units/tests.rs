@@ -1,0 +1,128 @@
+use std::path::PathBuf;
+
+use super::*;
+
+fn file(name: &str) -> Vec<u8> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/files")
+        .join(name);
+    std::fs::read(path).unwrap()
+}
+
+/// Each sample's units, by their headers' first byte.
+fn headers(sample: &Sample) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at + 4 <= sample.data.len() {
+        let len = u32::from_be_bytes(sample.data[at..at + 4].try_into().unwrap()) as usize;
+        out.push(sample.data[at + 4]);
+        at += 4 + len;
+    }
+    assert_eq!(at, sample.data.len());
+    out
+}
+
+#[test]
+fn splits_an_h264_stream_into_its_pictures_without_the_parameter_sets() {
+    let stream = file("h264-pyramid-176x144.h264");
+    let mut sets = ParameterSets::default();
+    let samples = samples(VideoCodec::H264, &stream, &mut sets).unwrap();
+    // As many as ffmpeg's decoder puts out (one CRC a picture).
+    let pictures = String::from_utf8(file("h264-pyramid-176x144.crc")).unwrap();
+    assert_eq!(samples.len(), pictures.lines().count());
+    for sample in &samples {
+        let kinds: Vec<u8> = headers(sample).iter().map(|h| h & 0x1F).collect();
+        assert!(!kinds.contains(&7) && !kinds.contains(&8), "{kinds:?}");
+        assert!(kinds.iter().any(|k| matches!(k, 1 | 5)));
+    }
+    // An IDR picture every 12.
+    let idr: Vec<usize> = (0..samples.len())
+        .filter(|&i| samples[i].keyframe)
+        .collect();
+    assert_eq!(idr, [0, 12]);
+    assert!(sets.sps.is_some() && sets.pps.is_some() && sets.vps.is_none());
+    let record = sets.record(VideoCodec::H264).unwrap();
+    let parsed = config::parse_avc_config(&record).unwrap();
+    assert_eq!(parsed.sps, [sets.sps.clone().unwrap()]);
+    assert_eq!(parsed.nal_length_size, 4);
+}
+
+#[test]
+fn splits_an_h265_stream_and_its_record_reads() {
+    let stream = file("hevc-open-gop-176x144.h265");
+    let mut sets = ParameterSets::default();
+    let samples = samples(VideoCodec::H265, &stream, &mut sets).unwrap();
+    let pictures = String::from_utf8(file("hevc-open-gop-176x144.crc")).unwrap();
+    // The CRA pictures' leading pictures are coded too: the stream holds every picture.
+    assert!(samples.len() >= pictures.lines().count());
+    for sample in &samples {
+        let kinds: Vec<u8> = headers(sample).iter().map(|h| (h >> 1) & 0x3F).collect();
+        assert!(kinds.iter().all(|k| !(32..=34).contains(k)), "{kinds:?}");
+    }
+    // The first picture is the stream's one IDR picture; its CRA pictures aren't.
+    let idr: Vec<usize> = (0..samples.len())
+        .filter(|&i| samples[i].keyframe)
+        .collect();
+    assert_eq!(idr, [0]);
+    let record = sets.record(VideoCodec::H265).unwrap();
+    assert!(config::parse_hevc_config(&record).is_ok());
+}
+
+/// An H.264 slice of `kind` (1 or 5) that is or isn't its picture's first.
+fn slice(kind: u8, first: bool, tail: u8) -> Vec<u8> {
+    vec![
+        0,
+        0,
+        0,
+        1,
+        0x60 | kind,
+        if first { 0x88 } else { 0x08 },
+        tail,
+    ]
+}
+
+#[test]
+fn keeps_a_pictures_slices_and_units_before_them_together() {
+    let mut stream = vec![0, 0, 0, 1, 0x67, 1, 2, 0, 0, 1, 0x68, 3];
+    stream.extend([0, 0, 1, 0x06, 9]); // SEI before the first slice
+    stream.extend(slice(5, true, 1));
+    stream.extend(slice(5, false, 2));
+    stream.extend(slice(1, true, 3));
+    stream.extend([0, 0, 1, 0x0A]); // end of sequence, after the last slice
+    let mut sets = ParameterSets::default();
+    let got = samples(VideoCodec::H264, &stream, &mut sets).unwrap();
+    assert_eq!(got.len(), 2);
+    assert_eq!(headers(&got[0]), [0x06, 0x65, 0x65]);
+    assert!(got[0].keyframe);
+    assert_eq!(headers(&got[1]), [0x61, 0x0A]);
+    assert!(!got[1].keyframe);
+    assert_eq!(sets.sps.as_deref(), Some(&[0x67, 1, 2][..]));
+    assert_eq!(sets.pps.as_deref(), Some(&[0x68, 3][..]));
+}
+
+#[test]
+fn refuses_parameter_sets_that_change_and_slices_that_start_nothing() {
+    let mut sets = ParameterSets::default();
+    let mut first = vec![0, 0, 0, 1, 0x67, 1, 2, 0, 0, 1, 0x68, 3];
+    first.extend(slice(5, true, 1));
+    samples(VideoCodec::H264, &first, &mut sets).unwrap();
+    // The same sets again are fine; others aren't.
+    assert!(samples(VideoCodec::H264, &first, &mut sets).is_ok());
+    let mut changed = vec![0, 0, 0, 1, 0x67, 1, 9, 0, 0, 1, 0x68, 3];
+    changed.extend(slice(5, true, 1));
+    assert!(samples(VideoCodec::H264, &changed, &mut sets).is_err());
+    let orphan = slice(1, false, 1);
+    assert!(samples(VideoCodec::H264, &orphan, &mut ParameterSets::default()).is_err());
+}
+
+#[test]
+fn a_record_needs_its_parameter_sets() {
+    let sets = ParameterSets::default();
+    assert!(sets.record(VideoCodec::H264).is_err());
+    let no_vps = ParameterSets {
+        vps: None,
+        sps: Some(vec![0x42, 1]),
+        pps: Some(vec![0x44, 1]),
+    };
+    assert!(no_vps.record(VideoCodec::H265).is_err());
+}

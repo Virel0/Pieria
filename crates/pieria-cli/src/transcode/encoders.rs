@@ -1,0 +1,360 @@
+//! The video encoders `pieria transcode` encodes through, behind one interface: each encodes a
+//! closed group of pictures at a time ([`VideoEncoder::segment`]), so a segment starts with an
+//! IDR picture wherever the caller ends the one before.
+//!
+//! [`open`] opens the first of the encoders [`super::placement`] chose that takes the settings:
+//! the one `--encoder` names, or with `auto` Vulkan Video then VA-API on the GPU that decoded.
+//! NVENC is used only when asked for (stored copies use it, live segments Vulkan Video). Another
+//! encoder joins by implementing [`VideoEncoder`], a [`Placement`] of its own and an arm in
+//! [`open`]; the command and its outputs don't change.
+
+use std::io;
+
+use pieria_core::Limits;
+use pieria_gpu::Gpu;
+use pieria_gpu::encode::{EncodeError, RateControl, Settings};
+use pieria_vaapi::encode::Codec as VaCodec;
+
+use super::placement::Placement;
+use crate::Failure;
+
+/// The most pictures one call encodes; a segment longer than that gets another IDR picture
+/// part way. H.264's picture order count then fits 16 bits.
+pub(crate) const MOST_PICTURES: u32 = 1 << 15;
+
+/// The codec video is encoded in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VideoCodec {
+    H264,
+    H265,
+}
+
+impl VideoCodec {
+    /// Its name in the summary.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::H264 => "h264",
+            Self::H265 => "h265",
+        }
+    }
+}
+
+/// The encoder `--encoder` names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Choice {
+    Auto,
+    Vulkan,
+    Vaapi,
+    Nvenc,
+}
+
+impl Choice {
+    pub(crate) fn named(name: &str) -> Option<Self> {
+        Some(match name {
+            "auto" => Self::Auto,
+            "vulkan" => Self::Vulkan,
+            "vaapi" => Self::Vaapi,
+            "nvenc" => Self::Nvenc,
+            _ => return None,
+        })
+    }
+}
+
+/// What the encoder is asked for, beside the pictures' size and rate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Wanted {
+    pub(crate) codec: VideoCodec,
+    pub(crate) choice: Choice,
+    pub(crate) rate_control: RateControl,
+    /// Vulkan's or VA-API's quality level.
+    pub(crate) quality_level: u32,
+    /// NVENC's preset, 1 to 7.
+    pub(crate) preset: u8,
+    /// The device: Vulkan's, VA-API's render node or the CUDA device, in each one's numbering.
+    pub(crate) device: Option<usize>,
+}
+
+/// The pictures an encoder is opened for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Shape {
+    pub(crate) size: [u32; 2],
+    /// 8 for NV12, 10 for P010.
+    pub(crate) depth: u8,
+    pub(crate) frame_rate: [u32; 2],
+    /// Pictures per call at most.
+    pub(crate) gop: u32,
+}
+
+/// Fills a picture of the encoder's shape and says whether it did: no at the end of the
+/// segment.
+pub(crate) type Next<'a> = dyn FnMut(&mut [u8]) -> io::Result<bool> + 'a;
+
+/// A video encoder that encodes a closed group of pictures at a time.
+pub(crate) trait VideoEncoder {
+    /// The interface it encodes through, as the summary names it.
+    fn api(&self) -> &'static str;
+    /// The device's name.
+    fn device(&self) -> String;
+    /// Encodes pictures from `next` until it says no or [`Shape::gop`] are in, as one closed
+    /// group of pictures: Annex B appended to `out`, starting with the parameter sets and an
+    /// IDR picture, each picture's units after the one before's. Gives the pictures encoded.
+    fn segment(&mut self, next: &mut Next<'_>, out: &mut Vec<u8>) -> Result<u32, Failure>;
+}
+
+/// Opens the first encoder of `placements` ([`super::placement`]) that takes `wanted` for
+/// pictures of `shape`: Vulkan Video's opens into `gpu`. One that refuses the settings (status
+/// 4) passes to the next; the last refusal is given where all refuse.
+pub(crate) fn open<'g>(
+    gpu: &'g mut Option<Gpu>,
+    wanted: &Wanted,
+    shape: &Shape,
+    placements: &[Placement],
+) -> Result<Box<dyn VideoEncoder + 'g>, Failure> {
+    let mut refused = None;
+    let mut gpu = Some(gpu);
+    for &placement in placements {
+        let opened = match placement {
+            Placement::Vulkan(device) => match gpu.take() {
+                Some(gpu) => open_vulkan(gpu, wanted, shape, device),
+                None => continue,
+            },
+            Placement::Vaapi(device) => open_vaapi(wanted, shape, device),
+            Placement::Nvenc(device) => open_nvenc(wanted, shape, device),
+        };
+        match opened {
+            Ok(encoder) => return Ok(encoder),
+            Err(f) if f.code == 4 => refused = Some(f),
+            Err(f) => return Err(f),
+        }
+    }
+    Err(refused.unwrap_or_else(|| unsupported("no encoder here takes these settings")))
+}
+
+/// VA-API's encoder on render node `device`, or the first that takes the settings.
+fn open_vaapi(
+    wanted: &Wanted,
+    shape: &Shape,
+    device: Option<usize>,
+) -> Result<Box<dyn VideoEncoder + 'static>, Failure> {
+    let va_codec = match (wanted.codec, shape.depth) {
+        (VideoCodec::H264, 8) => VaCodec::H264,
+        (VideoCodec::H265, 8) => VaCodec::Hevc,
+        (VideoCodec::H265, 10) => VaCodec::Hevc10,
+        _ => {
+            return Err(unsupported(
+                "VA-API encodes H.264 at 8 bits, H.265 at 8 or 10",
+            ));
+        }
+    };
+    let settings = settings(wanted, shape);
+    let encoder = pieria_vaapi::encode::open(va_codec, device, &settings, &Limits::default())
+        .map_err(|e| vaapi_failure(&e))?;
+    Ok(Box::new(Vaapi(encoder)))
+}
+
+/// NVENC's encoder on CUDA device `device` (0 if none).
+fn open_nvenc(
+    wanted: &Wanted,
+    shape: &Shape,
+    device: Option<usize>,
+) -> Result<Box<dyn VideoEncoder + 'static>, Failure> {
+    let codec = nvenc_codec(wanted.codec, shape.depth)
+        .ok_or_else(|| unsupported("NVENC encodes H.264 at 8 bits, H.265 at 8 or 10"))?;
+    nvenc(wanted, shape, (codec, device), &Limits::default())
+}
+
+/// NVENC's codec for `codec` at `depth` bits, where it has one.
+fn nvenc_codec(codec: VideoCodec, depth: u8) -> Option<pieria_nvenc::Codec> {
+    match (codec, depth) {
+        (VideoCodec::H264, 8) => Some(pieria_nvenc::Codec::H264),
+        (VideoCodec::H265, 8) => Some(pieria_nvenc::Codec::Hevc),
+        (VideoCodec::H265, 10) => Some(pieria_nvenc::Codec::Hevc10),
+        _ => None,
+    }
+}
+
+/// Vulkan Video's H.264 encoder, on `gpu` once opened.
+fn open_vulkan<'g>(
+    gpu: &'g mut Option<Gpu>,
+    wanted: &Wanted,
+    shape: &Shape,
+    device: Option<usize>,
+) -> Result<Box<dyn VideoEncoder + 'g>, Failure> {
+    if wanted.codec != VideoCodec::H264 || shape.depth != 8 {
+        return Err(unsupported("Vulkan Video encodes H.264 at 8 bits so far"));
+    }
+    let limits = Limits::default();
+    let gpu = match gpu {
+        Some(gpu) => gpu,
+        None => gpu.insert(Gpu::open(&limits).map_err(|e| vulkan_failure(&e))?),
+    };
+    let encoder = gpu
+        .h264_encoder(device, &settings(wanted, shape))
+        .map_err(|e| vulkan_failure(&e))?;
+    Ok(Box::new(Vulkan(encoder)))
+}
+
+/// The settings Vulkan Video's and VA-API's encoders take.
+fn settings(wanted: &Wanted, shape: &Shape) -> Settings {
+    Settings {
+        width: shape.size[0],
+        height: shape.size[1],
+        frame_rate: shape.frame_rate,
+        rate_control: wanted.rate_control,
+        quality_level: wanted.quality_level,
+        gop: shape.gop,
+    }
+}
+
+struct Vulkan<'g>(pieria_gpu::H264Encoder<'g>);
+
+impl VideoEncoder for Vulkan<'_> {
+    fn api(&self) -> &'static str {
+        "vulkan"
+    }
+    fn device(&self) -> String {
+        self.0.device_name().to_owned()
+    }
+    fn segment(&mut self, next: &mut Next<'_>, out: &mut Vec<u8>) -> Result<u32, Failure> {
+        let stats = self
+            .0
+            .encode_segment(next, out)
+            .map_err(|e| vulkan_failure(&e))?;
+        Ok(stats.pictures)
+    }
+}
+
+struct Vaapi(pieria_vaapi::encode::Encoder);
+
+impl VideoEncoder for Vaapi {
+    fn api(&self) -> &'static str {
+        "vaapi"
+    }
+    fn device(&self) -> String {
+        self.0.device_name().to_owned()
+    }
+    fn segment(&mut self, next: &mut Next<'_>, out: &mut Vec<u8>) -> Result<u32, Failure> {
+        let stats = self
+            .0
+            .encode_segment(next, out)
+            .map_err(|e| vaapi_failure(&e))?;
+        Ok(stats.pictures)
+    }
+}
+
+/// NVENC, pushed a picture at a time: the first of each call as an IDR picture, and flushed at
+/// the end of the call. Without lookahead, every picture can be taken then.
+struct Nvenc {
+    encoder: pieria_nvenc::NvidiaEncoder,
+    picture: Vec<u8>,
+    gop: u32,
+    packets: Vec<pieria_nvenc::Packet>,
+}
+
+fn nvenc(
+    wanted: &Wanted,
+    shape: &Shape,
+    (codec, device): (pieria_nvenc::Codec, Option<usize>),
+    limits: &Limits,
+) -> Result<Box<dyn VideoEncoder + 'static>, Failure> {
+    let rate_control = match wanted.rate_control {
+        RateControl::ConstantQp(qp) => pieria_nvenc::RateControl::ConstantQp(qp),
+        RateControl::Cbr(b) => pieria_nvenc::RateControl::Cbr(b),
+        RateControl::Vbr(b) => pieria_nvenc::RateControl::Vbr(b),
+    };
+    let settings = pieria_nvenc::Settings {
+        width: shape.size[0],
+        height: shape.size[1],
+        frame_rate: shape.frame_rate,
+        rate_control,
+        // Segments start where the caller says (`push_idr`), not every so many pictures.
+        gop: u32::MAX,
+        preset: wanted.preset,
+        tuning: pieria_nvenc::Tuning::HighQuality,
+        lookahead: 0,
+        adaptive_quantisation: false,
+    };
+    let device = u32::try_from(device.unwrap_or(0))
+        .map_err(|_| unsupported("no CUDA device of that number"))?;
+    let bytes = limits
+        .allocation(codec.frame_bytes(&settings), 0)
+        .map_err(crate::failure)?;
+    let encoder =
+        pieria_nvenc::open_codec(codec, settings, device, limits).map_err(|e| nvenc_failure(&e))?;
+    Ok(Box::new(Nvenc {
+        encoder,
+        picture: vec![0; bytes],
+        gop: shape.gop,
+        packets: Vec::new(),
+    }))
+}
+
+impl VideoEncoder for Nvenc {
+    fn api(&self) -> &'static str {
+        "nvenc"
+    }
+    fn device(&self) -> String {
+        "nvenc".to_owned()
+    }
+    fn segment(&mut self, next: &mut Next<'_>, out: &mut Vec<u8>) -> Result<u32, Failure> {
+        let mut pictures = 0u32;
+        self.packets.clear();
+        while pictures < self.gop {
+            let filled = next(&mut self.picture)
+                .map_err(|e| Failure::new(5, format!("can't take a picture: {}", e.kind())))?;
+            if !filled {
+                break;
+            }
+            let pushed = if pictures == 0 {
+                self.encoder.push_idr(&self.picture, &mut self.packets)
+            } else {
+                self.encoder.push(&self.picture, &mut self.packets)
+            };
+            pushed.map_err(|e| nvenc_failure(&e))?;
+            pictures += 1;
+        }
+        self.encoder
+            .flush(&mut self.packets)
+            .map_err(|e| nvenc_failure(&e))?;
+        for packet in self.packets.drain(..) {
+            out.extend_from_slice(&packet.bytes);
+        }
+        Ok(pictures)
+    }
+}
+
+fn unsupported(what: &str) -> Failure {
+    Failure::new(4, what.to_owned())
+}
+
+/// Vulkan's encoding errors as `gpu-encode` gives them, but settings it can't take (from the
+/// stream, not the arguments) mean no encoder here takes them: status 4.
+fn vulkan_failure(e: &EncodeError) -> Failure {
+    match e {
+        EncodeError::Invalid(why) => unsupported(why),
+        e => crate::gpu_encode::failure(e.clone()),
+    }
+}
+
+/// VA-API's encoding errors likewise: 4 where no driver takes the settings, 5 where one failed.
+fn vaapi_failure(e: &pieria_vaapi::encode::EncodeError) -> Failure {
+    use pieria_vaapi::encode::EncodeError as E;
+    let code = match e {
+        E::Invalid(_) | E::NoLibrary | E::Unsupported(_) => 4,
+        E::Write(_) => 1,
+        _ => 5,
+    };
+    Failure::new(code, e.to_string())
+}
+
+fn nvenc_failure(e: &pieria_nvenc::Error) -> Failure {
+    let code = match e {
+        pieria_nvenc::Error::Settings(_) => 4,
+        e if e.unavailable() => 4,
+        _ => 5,
+    };
+    Failure::new(code, e.to_string())
+}
+
+#[cfg(test)]
+mod tests;

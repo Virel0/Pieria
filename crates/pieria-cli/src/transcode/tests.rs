@@ -1,0 +1,185 @@
+use super::*;
+
+#[test]
+fn widths_follow_ffmpegs_scale_to_a_height() {
+    // As ffmpeg's `scale=-2:H` gave them (ffmpeg 8, observed).
+    for (w, h, to, want) in [
+        (1920, 1080, 720, 1280),
+        (1920, 1080, 480, 854),
+        (1920, 800, 720, 1728),
+        (1440, 1080, 480, 640),
+        (1918, 1080, 720, 1278),
+        (1918, 1080, 480, 852),
+        (1000, 562, 720, 1282),
+        (1280, 534, 720, 1726),
+        (1280, 534, 480, 1150),
+        (720, 576, 720, 900),
+    ] {
+        assert_eq!(even_width(w, h, to), want, "{w}x{h} to {to}");
+    }
+}
+
+#[test]
+fn a_call_takes_the_longest_segment_with_two_to_spare() {
+    let s = 1_000_000_000;
+    assert_eq!(gop(&[0, 6 * s, 12 * s], 0, [24_000, 1001]), 145);
+    assert_eq!(gop(&[0, 6 * s, 20 * s], 1, [25, 1]), 352);
+    // One segment: six seconds' worth.
+    assert_eq!(gop(&[0], 0, [30, 1]), 182);
+    assert_eq!(gop(&[0, 100_000 * s], 0, [60, 1]), MOST_PICTURES);
+}
+
+#[test]
+fn the_encoders_frame_rate_falls_back_to_24() {
+    assert_eq!(frame_rate(Some((24_000, 1001))), [24_000, 1001]);
+    assert_eq!(frame_rate(None), [24, 1]);
+    assert_eq!(frame_rate(Some((0, 1))), [24, 1]);
+    assert_eq!(frame_rate(Some((1 << 40, 1))), [24, 1]);
+}
+
+#[test]
+fn the_depth_follows_the_codec_and_tone_mapping() {
+    let mut o = options::options(
+        &[
+            "in.mkv", "out", "--video", "0", "--starts", "0", "--codec", "h265",
+        ]
+        .map(OsString::from),
+    )
+    .unwrap();
+    assert_eq!(target_depth(&o, 10), 10);
+    assert_eq!(target_depth(&o, 8), 8);
+    o.processing.tonemap = Some(203);
+    assert_eq!(target_depth(&o, 10), 8);
+    o.depth = Some(10);
+    assert_eq!(target_depth(&o, 8), 10);
+    o.encoder.codec = VideoCodec::H264;
+    o.depth = None;
+    assert_eq!(target_depth(&o, 10), 8);
+}
+
+#[test]
+fn a_pictures_depth_follows_its_bytes() {
+    let nv12 = vec![0u8; 6 * 4 * 3 / 2];
+    let p010 = vec![0u8; 6 * 4 * 3];
+    let frame = |data: &[u8]| {
+        depth_of(&pieria_gpu::decode::Frame {
+            size: [6, 4],
+            data,
+            order: 0,
+            tag: None,
+        })
+    };
+    assert_eq!(frame(&nv12), 8);
+    assert_eq!(frame(&p010), 10);
+}
+
+#[test]
+fn the_containers_colour_follows_the_processing() {
+    let pq = pieria_probe::Colour {
+        primaries: 9,
+        transfer: 16,
+        matrix: 9,
+        full_range: Some(false),
+    };
+    let mut wanted = crate::gpu_decode::process::Wanted::default();
+    assert_eq!(colour(Some(&pq), &wanted), Some(([9, 16, 9], false)));
+    wanted.tonemap = Some(203);
+    assert_eq!(colour(Some(&pq), &wanted), Some(([1, 1, 1], false)));
+    assert_eq!(colour(None, &wanted), Some(([1, 1, 1], false)));
+    wanted.tonemap = None;
+    wanted.matrix = Some(pieria_gpu::picture::Matrix::Bt709);
+    assert_eq!(colour(Some(&pq), &wanted), Some(([9, 16, 1], false)));
+    let unsaid = pieria_probe::Colour {
+        primaries: 2,
+        transfer: 2,
+        matrix: 2,
+        full_range: None,
+    };
+    assert_eq!(
+        colour(
+            Some(&unsaid),
+            &crate::gpu_decode::process::Wanted::default()
+        ),
+        None
+    );
+}
+
+/// The audio's start and the video's first picture, in nanoseconds on the file's timeline, as
+/// the transcode times them, for the committed test file `name`.
+fn starts_of(name: &str) -> (i64, i64) {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/files")
+        .join(name);
+    let args: Vec<OsString> = [
+        path.as_os_str(),
+        "out".as_ref(),
+        "--video".as_ref(),
+        "0".as_ref(),
+    ]
+    .into_iter()
+    .chain(["--starts", "0", "--codec", "h264", "--audio", "1"].map(std::ffi::OsStr::new))
+    .map(OsString::from)
+    .collect();
+    let o = options::options(&args).unwrap();
+    let limits = Limits::default();
+    let source = open(&o.file).unwrap();
+    let report = pieria_probe::probe(&source, &limits).unwrap();
+    let read = match report.container {
+        Container::Matroska => Read::Matroska(pieria_mkv::read(&source, &limits).unwrap()),
+        _ => Read::Mp4(pieria_mp4::read(&source, &limits).unwrap()),
+    };
+    let file = read.file();
+    let audio = audio_zero(&source, &file, &report, &o).unwrap();
+    let tracks = Tracks {
+        video: report.streams[0].id,
+        audio: None,
+        reorder_frames: 0,
+        frame_rate: (24, 1),
+        audio_samples: None,
+    };
+    let (clock, _) = pieria_remux::clocks(&file, &tracks).unwrap();
+    let mut first = i64::MAX;
+    pieria_remux::each_packet(&source, &file, &tracks, None, &limits, |p| {
+        first = first.min(p.pts);
+        Ok(std::ops::ControlFlow::Continue(()))
+    })
+    .unwrap();
+    let video =
+        i64::try_from(i128::from(first) * 1_000_000_000 / i128::from(clock.timescale)).unwrap();
+    (audio, video)
+}
+
+#[test]
+fn audio_that_starts_late_keeps_its_place_against_the_video() {
+    // ffprobe gives these files' audio a start of 0.078667 s (MP4: an empty edit, then the
+    // audio from its first sample) and 0.079 s (Matroska: its first block), the video 0.
+    let (audio, video) = starts_of("av-late-audio-176x144.mp4");
+    assert_eq!(video, 0);
+    assert!(
+        (audio - 78_666_667).abs() < 1_000,
+        "MP4 audio at {audio} ns"
+    );
+    let (audio, video) = starts_of("av-late-audio-176x144.mkv");
+    assert_eq!((audio, video), (79_000_000, 0));
+}
+
+#[test]
+fn empty_edits_count_until_the_first_that_shows_media() {
+    let edit = |duration, media_time| pieria_mp4::Edit {
+        duration,
+        media_time,
+        rate: 0x10000,
+    };
+    let edits = [
+        edit(3776, None),
+        edit(500, None),
+        edit(44_032, Some(0)),
+        edit(9, None),
+    ];
+    assert_eq!(
+        empty_edits_ns(&edits, 48_000),
+        4276 * 1_000_000_000 / 48_000
+    );
+    assert_eq!(empty_edits_ns(&[edit(100, Some(1024))], 48_000), 0);
+    assert_eq!(empty_edits_ns(&[], 0), 0);
+}

@@ -252,6 +252,12 @@ macro_rules! decoder_methods {
                 self.0.name()
             }
 
+            /// The device's number, in the order `pieria gpu` lists them, once the first
+            /// picture opened a session: two devices may share a name.
+            pub fn device_index(&self) -> Option<usize> {
+                self.0.index()
+            }
+
             /// The format the session was opened for, once it is.
             pub fn format(&self) -> Option<Format> {
                 self.0.format()

@@ -1,0 +1,361 @@
+//! `pieria transcode`'s HLS segments: each segment's pictures and audio frames as an MPEG-TS
+//! file (`seg{n}.ts`) or an fMP4 fragment (`seg{n}.m4s`, after `init.mp4`), written as
+//! `pieria remux` writes its segments, under a temporary name renamed once complete, with
+//! `segments.m3u8` listing those finished.
+//!
+//! Every time is on the file's timeline, moved on by `--offset-ms`. MPEG-TS adds 1.4 s more,
+//! as ffmpeg's muxer does; its frames go in decode order across the two streams, video first
+//! where they tie. An fMP4 segment is one fragment holding the video's samples, then the
+//! audio's; the video counts 90 kHz ticks, the audio its samples. Each picture lasts until the
+//! next, the last of a segment until the next segment's first; each audio frame 1,024 samples.
+
+use std::path::Path;
+
+use pieria_core::Error;
+use pieria_fmp4::{
+    AudioCodec, ExtraBox, SampleEntry, TrackRun, TrackSetup, VideoCodec as Mp4Video, setup,
+};
+use pieria_ts::{Codec as TsCodec, StreamSetup, Writer};
+
+use super::audio::{AudioFrame, AudioSetup, FRAME};
+use super::encoders::VideoCodec;
+use super::units::{ParameterSets, Sample};
+use crate::remux::output::{Output, write_atomically, write_failure};
+use crate::{Failure, failure};
+
+/// MPEG-TS's clock, and the clock fMP4's video counts in.
+const CLOCK: u32 = 90_000;
+const VIDEO_ID: u32 = 1;
+const AUDIO_ID: u32 = 2;
+/// The packet IDs ffmpeg gives a program's video and audio.
+const VIDEO_PID: u16 = 0x100;
+const AUDIO_PID: u16 = 0x101;
+
+/// One picture to write: its time in nanoseconds on the file's timeline, and its sample.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Picture {
+    pub(crate) ns: i64,
+    pub(crate) sample: Sample,
+}
+
+/// One segment's content.
+pub(crate) struct Segment<'a> {
+    pub(crate) number: usize,
+    pub(crate) pictures: &'a [Picture],
+    /// When its last picture ends: the next segment's first picture's time, or the last's plus
+    /// a frame's duration at the end of the stream.
+    pub(crate) end_ns: i64,
+    pub(crate) audio: &'a [AudioFrame],
+}
+
+/// The video's codec, picture size and colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct VideoSetup {
+    pub(crate) codec: VideoCodec,
+    pub(crate) size: [u32; 2],
+    /// H.273's primaries, transfer and matrix, and whether the range is full, where known.
+    pub(crate) colour: Option<([u8; 3], bool)>,
+}
+
+/// Writes the segments.
+pub(crate) struct Hls<'a> {
+    dir: &'a Path,
+    out: Output<'a>,
+    offset_ns: i64,
+    /// The streams, once the first picture and the audio's first block are in.
+    video: Option<VideoSetup>,
+    audio: Option<AudioSetup>,
+    /// Made from the first segment's parameter sets.
+    muxer: Option<Muxer>,
+    fmp4: bool,
+}
+
+enum Muxer {
+    Ts(Writer),
+    Fmp4 { sequence: u32 },
+}
+
+impl<'a> Hls<'a> {
+    /// Segments in `dir`, the first numbered `first`, each starting at its time in `starts_ns`.
+    pub(crate) fn new(
+        dir: &'a Path,
+        (first, starts_ns): (usize, &[i64]),
+        fmp4: bool,
+        offset_ns: i64,
+    ) -> Result<Self, Failure> {
+        std::fs::create_dir_all(dir).map_err(|e| write_failure(&e))?;
+        Ok(Self {
+            dir,
+            out: Output::new(dir, first, starts_ns, CLOCK, fmp4),
+            offset_ns,
+            video: None,
+            audio: None,
+            muxer: None,
+            fmp4,
+        })
+    }
+
+    /// Says what the streams are, before the first segment is written.
+    pub(crate) fn set_streams(&mut self, video: VideoSetup, audio: Option<AudioSetup>) {
+        self.video = Some(video);
+        self.audio = audio;
+    }
+
+    /// Writes `segment`, its pictures coded with `sets`.
+    pub(crate) fn write(
+        &mut self,
+        segment: &Segment<'_>,
+        sets: &ParameterSets,
+    ) -> Result<(), Failure> {
+        if self.muxer.is_none() {
+            self.muxer = Some(self.start(sets)?);
+        }
+        let bytes = match &mut self.muxer {
+            Some(Muxer::Ts(writer)) => ts(writer, segment, self.offset_ns, self.audio.as_ref()),
+            Some(Muxer::Fmp4 { sequence }) => {
+                let fragment = fragment(*sequence, segment, self.offset_ns, self.audio.as_ref());
+                *sequence = sequence.saturating_add(1);
+                fragment
+            }
+            None => Ok(Vec::new()),
+        }
+        .map_err(failure)?;
+        let start = segment.pictures.first().map_or(segment.end_ns, |p| p.ns);
+        let length = seconds(segment.end_ns.saturating_sub(start));
+        self.out.end(segment.number, &bytes, length)
+    }
+
+    /// Finishes the list.
+    pub(crate) fn finish(self) -> Result<(), Failure> {
+        self.out.finish()
+    }
+
+    /// The muxer for a stream coded with `sets`, and for fMP4 the init segment written.
+    fn start(&self, sets: &ParameterSets) -> Result<Muxer, Failure> {
+        let video = self
+            .video
+            .ok_or_else(|| Failure::new(5, "segments written before the streams were set"))?;
+        let record = sets.record(video.codec).map_err(failure)?;
+        if !self.fmp4 {
+            let codec = match video.codec {
+                VideoCodec::H264 => TsCodec::H264 { record },
+                VideoCodec::H265 => TsCodec::Hevc { record },
+            };
+            let mut setups = vec![StreamSetup {
+                pid: VIDEO_PID,
+                codec,
+                language: None,
+            }];
+            if let Some(a) = &self.audio {
+                setups.push(StreamSetup {
+                    pid: AUDIO_PID,
+                    codec: TsCodec::Aac {
+                        config: a.config.to_vec(),
+                    },
+                    language: None,
+                });
+            }
+            return Ok(Muxer::Ts(Writer::new(&setups).map_err(failure)?));
+        }
+        let mut tracks = vec![video_track(video, record).map_err(failure)?];
+        if let Some(a) = &self.audio {
+            tracks.push(audio_track(a).map_err(failure)?);
+        }
+        let init = pieria_fmp4::init_segment(&tracks).map_err(failure)?;
+        write_atomically(&self.dir.join("init.mp4"), &init)?;
+        Ok(Muxer::Fmp4 { sequence: 1 })
+    }
+}
+
+/// The video track's setup: `avc1` or `hvc1` with its record, counting 90 kHz ticks.
+pub(crate) fn video_track(video: VideoSetup, record: Vec<u8>) -> Result<TrackSetup, Error> {
+    let codec = match video.codec {
+        VideoCodec::H264 => Mp4Video::Avc { config: record },
+        VideoCodec::H265 => Mp4Video::Hevc {
+            config: record,
+            dolby_vision: None,
+        },
+    };
+    let side = |n: u32| {
+        u16::try_from(n).map_err(|_| Error::Unsupported {
+            at: 0,
+            what: "a picture too large for MP4",
+        })
+    };
+    Ok(TrackSetup {
+        id: VIDEO_ID,
+        timescale: CLOCK,
+        language: None,
+        entry: SampleEntry::Video {
+            width: side(video.size[0])?,
+            height: side(video.size[1])?,
+            codec,
+        },
+        extra: video.colour.map(colr).into_iter().collect(),
+    })
+}
+
+/// A `colr` box of type `nclx`: the three code points as 16 bits each, then a byte whose top
+/// bit says the range is full, as ffmpeg writes it (`docs/observations/mp4-to-matroska.md`).
+fn colr(([primaries, transfer, matrix], full): ([u8; 3], bool)) -> ExtraBox {
+    let mut body = b"nclx".to_vec();
+    for code in [primaries, transfer, matrix] {
+        body.extend_from_slice(&u16::from(code).to_be_bytes());
+    }
+    body.push(if full { 0x80 } else { 0 });
+    ExtraBox {
+        kind: *b"colr",
+        body,
+    }
+}
+
+/// The audio track's setup: `mp4a` with AAC's configuration, counting samples.
+pub(crate) fn audio_track(audio: &AudioSetup) -> Result<TrackSetup, Error> {
+    let esds = setup::esds(
+        // ffmpeg gives the track's ID.
+        AUDIO_ID as u16,
+        setup::object_type::AAC,
+        audio.bit_rate,
+        audio.bit_rate,
+        Some(&audio.config),
+    )?;
+    Ok(TrackSetup {
+        id: AUDIO_ID,
+        timescale: audio.sample_rate,
+        language: None,
+        entry: SampleEntry::Audio {
+            sample_rate: audio.sample_rate,
+            channels: u16::from(audio.channels),
+            sample_size: 16,
+            codec: AudioCodec::Mp4a { esds },
+        },
+        extra: Vec::new(),
+    })
+}
+
+/// A segment as an MPEG-TS file.
+fn ts(
+    writer: &mut Writer,
+    segment: &Segment<'_>,
+    offset_ns: i64,
+    audio: Option<&AudioSetup>,
+) -> Result<Vec<u8>, Error> {
+    let at = |ns: i64| ticks(ns.saturating_add(offset_ns), CLOCK);
+    let mut frames: Vec<pieria_ts::Frame<'_>> = segment
+        .pictures
+        .iter()
+        .map(|p| pieria_ts::Frame {
+            stream: 0,
+            pts: at(p.ns),
+            dts: at(p.ns),
+            keyframe: p.sample.keyframe,
+            data: &p.sample.data,
+        })
+        .collect();
+    if let Some(a) = audio {
+        frames.extend(segment.audio.iter().map(|f| {
+            let t = at(a.ns(f.samples));
+            pieria_ts::Frame {
+                stream: 1,
+                pts: t,
+                dts: t,
+                keyframe: true,
+                data: &f.data,
+            }
+        }));
+    }
+    // A stable sort keeps each stream's order; a tie puts the video first.
+    frames.sort_by_key(|f| (f.dts, f.stream));
+    let size: usize = frames.iter().map(|f| f.data.len()).sum();
+    let mut out = Vec::with_capacity(size.saturating_add(size / 8).saturating_add(1024));
+    writer.start_chunk(&mut out);
+    for frame in &frames {
+        writer.write_frame(frame, &mut out)?;
+    }
+    writer.end_chunk(&mut out);
+    Ok(out)
+}
+
+/// A segment as one fMP4 fragment.
+fn fragment(
+    sequence: u32,
+    segment: &Segment<'_>,
+    offset_ns: i64,
+    audio: Option<&AudioSetup>,
+) -> Result<Vec<u8>, Error> {
+    let at = |ns: i64| ticks(ns.saturating_add(offset_ns), CLOCK);
+    let mut video = Vec::with_capacity(segment.pictures.len());
+    for (i, p) in segment.pictures.iter().enumerate() {
+        let end = segment.pictures.get(i + 1).map_or(segment.end_ns, |n| n.ns);
+        video.push(pieria_fmp4::Sample {
+            data: &p.sample.data,
+            duration: duration(at(end).saturating_sub(at(p.ns)))?,
+            composition_offset: 0,
+            sync: p.sample.keyframe,
+        });
+    }
+    let mut runs = Vec::with_capacity(2);
+    if let Some(first) = segment.pictures.first() {
+        runs.push(TrackRun {
+            track_id: VIDEO_ID,
+            base_decode_time: base(at(first.ns))?,
+            samples: &video,
+        });
+    }
+    let sound: Vec<pieria_fmp4::Sample<'_>> = segment
+        .audio
+        .iter()
+        .map(|f| pieria_fmp4::Sample {
+            data: &f.data,
+            duration: FRAME,
+            composition_offset: 0,
+            sync: true,
+        })
+        .collect();
+    if let (Some(a), Some(first)) = (audio, segment.audio.first()) {
+        let offset = ticks(offset_ns, a.sample_rate);
+        runs.push(TrackRun {
+            track_id: AUDIO_ID,
+            base_decode_time: base(first.samples.saturating_add(offset))?,
+            samples: &sound,
+        });
+    }
+    pieria_fmp4::fragment(sequence, &runs)
+}
+
+/// Nanoseconds in ticks of a clock with `rate` a second, rounded to the nearest.
+pub(crate) fn ticks(ns: i64, rate: u32) -> i64 {
+    let scaled = i128::from(ns) * i128::from(rate);
+    let half = 500_000_000 * scaled.signum();
+    i64::try_from((scaled + half) / 1_000_000_000).unwrap_or(0)
+}
+
+fn seconds(ns: i64) -> f64 {
+    // Lossy only past 2^53 ns, about 104 days.
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "times well within f64's exact range"
+    )]
+    let s = ns as f64 / 1e9;
+    s
+}
+
+fn duration(ticks: i64) -> Result<u32, Error> {
+    u32::try_from(ticks.max(0)).map_err(|_| out_of_range())
+}
+
+/// A fragment's first decode time, which can't be before zero: with `--offset-ms` too small for
+/// the audio's priming, fMP4 can't hold the stream.
+fn base(ticks: i64) -> Result<u64, Error> {
+    u64::try_from(ticks).map_err(|_| out_of_range())
+}
+
+fn out_of_range() -> Error {
+    Error::Unsupported {
+        at: 0,
+        what: "a time before zero or a duration an fMP4 fragment can't hold (--offset-ms moves times on)",
+    }
+}
+
+#[cfg(test)]
+mod tests;

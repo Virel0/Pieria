@@ -343,6 +343,7 @@ impl Session {
             done_at,
             tail_at,
             order,
+            tag,
             size,
             bytes,
             query,
@@ -439,6 +440,7 @@ impl Session {
             size: p.size,
             data: data.get(..luma + chroma).unwrap_or_default(),
             order: p.order,
+            tag: p.tag,
         };
         sink(&frame).map_err(|e| DecodeError::Write(e.kind()))
     }

@@ -1,0 +1,334 @@
+//! `pieria transcode`'s encoding thread: pictures from the decoder, a segment at a time, through
+//! a [`VideoEncoder`], each segment's pictures written with the audio frames shown before the
+//! next segment's first picture.
+//!
+//! A segment is one call of the encoder (more where it holds more pictures than one call
+//! takes), so it starts with an IDR picture. The encoder opens on the first picture, whose
+//! size and bit depth it takes.
+
+use std::sync::mpsc::{Receiver, Sender};
+
+use pieria_gpu::Gpu;
+
+use super::audio::Queue;
+use super::encoders::{self, Choice, Shape, VideoEncoder, Wanted};
+use super::hls::{Hls, Picture, Segment, VideoSetup};
+use super::placement::{self, DecodedOn, Seen};
+use super::units::{self, ParameterSets};
+use crate::{Failure, failure};
+
+/// A decoded picture on its way to the encoder.
+#[derive(Debug)]
+pub(crate) struct Decoded {
+    /// NV12 or P010, without padding.
+    pub(crate) data: Vec<u8>,
+    pub(crate) size: [u32; 2],
+    /// 8 or 10.
+    pub(crate) depth: u8,
+    /// When it's shown, in nanoseconds on the file's timeline.
+    pub(crate) ns: i64,
+    /// The segment it falls in.
+    pub(crate) segment: usize,
+}
+
+/// What the decoding side hands over: a picture, or the end of the stream. A channel that
+/// closes without the end means decoding stopped part way: nothing more is written, so no
+/// segment cut short is ever put in place or listed.
+#[derive(Debug)]
+pub(crate) enum Fed {
+    Picture(Decoded),
+    End,
+}
+
+/// The next picture `receive` brings: none at the end of the stream, and a failure where the
+/// decoding side stopped without saying it was done.
+fn take(receive: &Receiver<Fed>) -> Result<Option<Decoded>, Failure> {
+    match receive.recv() {
+        Ok(Fed::Picture(p)) => Ok(Some(p)),
+        Ok(Fed::End) => Ok(None),
+        Err(_) => Err(Failure::new(
+            5,
+            "decoding stopped before the end of the stream",
+        )),
+    }
+}
+
+/// What encoding came to.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Encoded {
+    pub(crate) api: &'static str,
+    pub(crate) device: String,
+    pub(crate) size: [u32; 2],
+    pub(crate) depth: u8,
+    pub(crate) segments: u64,
+    pub(crate) pictures: u64,
+    pub(crate) video_bytes: u64,
+    pub(crate) audio_frames: u64,
+}
+
+/// What the encoding thread works with.
+pub(crate) struct Encoding<'a> {
+    pub(crate) wanted: Wanted,
+    pub(crate) frame_rate: [u32; 2],
+    pub(crate) gop: u32,
+    /// The pictures' colour, as the container describes it.
+    pub(crate) colour: Option<([u8; 3], bool)>,
+    /// The last segment's number.
+    pub(crate) last: usize,
+    pub(crate) hls: Hls<'a>,
+    pub(crate) audio: Option<Queue>,
+}
+
+/// Encodes the pictures `receive` brings, giving their buffers back on `back`, into `encoding`'s
+/// segments; with `--encoder auto`, on the GPU `decoded_on` says decoded them.
+pub(crate) fn run(
+    encoding: Encoding<'_>,
+    (receive, decoded_on): (&Receiver<Fed>, &Receiver<DecodedOn>),
+    back: &Sender<Vec<u8>>,
+) -> Result<Encoded, Failure> {
+    let first = take(receive)?
+        .ok_or_else(|| Failure::new(5, "no picture falls in the segments asked for"))?;
+    let shape = Shape {
+        size: first.size,
+        depth: first.depth,
+        frame_rate: encoding.frame_rate,
+        gop: encoding.gop,
+    };
+    let placements = match encoding.wanted.choice {
+        Choice::Auto => {
+            let on = decoded_on
+                .recv()
+                .map_err(|_| Failure::new(5, "decoding stopped before the end of the stream"))?;
+            let limits = pieria_core::Limits::default();
+            let vulkan: Vec<Seen> = pieria_gpu::capabilities(&limits)
+                .devices
+                .into_iter()
+                .map(|d| Seen {
+                    name: d.name,
+                    pci_bus: d.pci_bus,
+                })
+                .collect();
+            let nodes: Vec<Seen> = pieria_vaapi::render_nodes()
+                .into_iter()
+                .map(|n| Seen {
+                    name: n.name,
+                    pci_bus: n.pci_bus,
+                })
+                .collect();
+            placement::placements(&encoding.wanted, &on, &vulkan, &nodes)?
+        }
+        _ => placement::placements(&encoding.wanted, &DecodedOn::default(), &[], &[])?,
+    };
+    let mut gpu: Option<Gpu> = None;
+    let mut encoder = encoders::open(&mut gpu, &encoding.wanted, &shape, &placements)?;
+    encode_all(encoder.as_mut(), (first, &shape), encoding, receive, back)
+}
+
+/// Encodes `first` and the pictures after it with `encoder`, opened for `shape`.
+fn encode_all(
+    encoder: &mut dyn VideoEncoder,
+    (first, shape): (Decoded, &Shape),
+    encoding: Encoding<'_>,
+    receive: &Receiver<Fed>,
+    back: &Sender<Vec<u8>>,
+) -> Result<Encoded, Failure> {
+    let mut writing = Writing::start(encoding, encoder, shape)?;
+    let mut held = Some(first);
+    let mut number = None;
+    while let Some(first) = held.take() {
+        if number.is_some_and(|n: usize| first.segment != n + 1) {
+            return Err(missing());
+        }
+        let n = first.segment;
+        number = Some(n);
+        let done = segment(encoder, first, receive, back, shape)?;
+        held = done.next;
+        writing.write(n, &done.bytes, done.times, held.as_ref().map(|p| p.ns))?;
+    }
+    if number != Some(writing.last) {
+        return Err(missing());
+    }
+    writing.finish()
+}
+
+/// The segments being written, and what's been written so far.
+struct Writing<'a> {
+    hls: Hls<'a>,
+    audio: Option<Queue>,
+    codec: encoders::VideoCodec,
+    last: usize,
+    frame_ns: i64,
+    sets: ParameterSets,
+    done: Encoded,
+}
+
+impl<'a> Writing<'a> {
+    /// Sets the segments up for `encoder`'s pictures of `shape`, waiting for the audio's setup.
+    fn start(
+        encoding: Encoding<'a>,
+        encoder: &dyn VideoEncoder,
+        shape: &Shape,
+    ) -> Result<Self, Failure> {
+        let Encoding {
+            wanted,
+            frame_rate,
+            colour,
+            last,
+            mut hls,
+            mut audio,
+            ..
+        } = encoding;
+        let audio_setup = audio.as_mut().map(Queue::setup).transpose()?;
+        let video = VideoSetup {
+            codec: wanted.codec,
+            size: shape.size,
+            colour,
+        };
+        hls.set_streams(video, audio_setup);
+        Ok(Self {
+            hls,
+            audio,
+            codec: wanted.codec,
+            last,
+            frame_ns: frame_ns(frame_rate),
+            sets: ParameterSets::default(),
+            done: Encoded {
+                api: encoder.api(),
+                device: encoder.device(),
+                size: shape.size,
+                depth: shape.depth,
+                ..Encoded::default()
+            },
+        })
+    }
+
+    /// Writes segment `n`: the encoder's output `bytes`, its pictures shown at `times`, with
+    /// the audio shown before `next_ns`, the next segment's first picture's time (or all that's
+    /// left, without one).
+    fn write(
+        &mut self,
+        n: usize,
+        bytes: &[u8],
+        times: Vec<i64>,
+        next_ns: Option<i64>,
+    ) -> Result<(), Failure> {
+        let samples = units::samples(self.codec, bytes, &mut self.sets).map_err(failure)?;
+        if samples.len() != times.len() {
+            return Err(Failure::new(
+                5,
+                "the encoder put out other pictures than it took",
+            ));
+        }
+        let frames = match &mut self.audio {
+            Some(queue) => queue.until(next_ns)?,
+            None => Vec::new(),
+        };
+        let pictures: Vec<Picture> = times
+            .into_iter()
+            .zip(samples)
+            .map(|(ns, sample)| Picture { ns, sample })
+            .collect();
+        let last_ns = pictures.last().map_or(0, |p| p.ns);
+        let segment = Segment {
+            number: n,
+            pictures: &pictures,
+            end_ns: next_ns.unwrap_or(last_ns.saturating_add(self.frame_ns)),
+            audio: &frames,
+        };
+        self.hls.write(&segment, &self.sets)?;
+        let done = &mut self.done;
+        done.segments += 1;
+        done.pictures += pictures.len() as u64;
+        done.video_bytes += pictures
+            .iter()
+            .map(|p| p.sample.data.len() as u64)
+            .sum::<u64>();
+        done.audio_frames += frames.len() as u64;
+        Ok(())
+    }
+
+    fn finish(self) -> Result<Encoded, Failure> {
+        self.hls.finish()?;
+        Ok(self.done)
+    }
+}
+
+/// One segment encoded.
+struct Done {
+    /// The encoder's output.
+    bytes: Vec<u8>,
+    /// Each picture's time.
+    times: Vec<i64>,
+    /// The next segment's first picture, if one came.
+    next: Option<Decoded>,
+}
+
+/// Encodes the pictures of `first`'s segment.
+fn segment(
+    encoder: &mut dyn VideoEncoder,
+    first: Decoded,
+    receive: &Receiver<Fed>,
+    back: &Sender<Vec<u8>>,
+    shape: &Shape,
+) -> Result<Done, Failure> {
+    let n = first.segment;
+    let mut current = Some(first);
+    let mut held = None;
+    let mut times = Vec::new();
+    let mut bytes = Vec::new();
+    let mut stopped = false;
+    let mut aborted = None;
+    while !stopped {
+        let mut next = |picture: &mut [u8]| {
+            let p = match current.take() {
+                Some(p) => p,
+                None => match take(receive) {
+                    Ok(Some(p)) => p,
+                    Ok(None) => {
+                        stopped = true;
+                        return Ok(false);
+                    }
+                    Err(f) => {
+                        aborted = Some(f);
+                        return Err(std::io::Error::other("decoding stopped"));
+                    }
+                },
+            };
+            if p.segment != n {
+                held = Some(p);
+                stopped = true;
+                return Ok(false);
+            }
+            if p.size != shape.size || p.depth != shape.depth || p.data.len() != picture.len() {
+                return Err(std::io::Error::other("a picture of another size or depth"));
+            }
+            picture.copy_from_slice(&p.data);
+            times.push(p.ns);
+            // The decoding side may be gone; then the buffer is simply freed.
+            let _ = back.send(p.data);
+            Ok(true)
+        };
+        let encoded = encoder.segment(&mut next, &mut bytes);
+        if let Some(f) = aborted.take() {
+            return Err(f);
+        }
+        encoded?;
+    }
+    Ok(Done {
+        bytes,
+        times,
+        next: held,
+    })
+}
+
+/// A frame's duration at `frame_rate`, in nanoseconds.
+fn frame_ns([num, den]: [u32; 2]) -> i64 {
+    i64::from(den) * 1_000_000_000 / i64::from(num.max(1))
+}
+
+fn missing() -> Failure {
+    Failure::new(5, "a segment that no picture falls in")
+}
+
+#[cfg(test)]
+mod tests;

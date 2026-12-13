@@ -119,6 +119,8 @@ struct Pending {
     /// Where its processing runs on the second timeline ([`overlap`]), the count it's done at.
     tail_at: Option<u64>,
     order: i32,
+    /// The tag of the unit it came from.
+    tag: Option<u64>,
     /// The picture's width and height, after cropping (and processing).
     size: [u32; 2],
     /// Bytes per sample: 1 for NV12, 2 for P010.
@@ -140,6 +142,8 @@ pub(crate) struct Session {
     format: Format,
     caps: probe::DecodeCaps,
     name: String,
+    /// The device's number, in the order `pieria gpu` lists them.
+    index: Option<usize>,
     session: vk::VideoSessionKHR,
     parameters: session::Parameters,
     /// The DPB's pictures, a layer per slot, and with `DPB_AND_OUTPUT_DISTINCT` the pictures
@@ -221,6 +225,11 @@ impl<'v, F: FrontEnd> Decoder<'v, F> {
     /// The device's name, once a session is open.
     pub(crate) fn name(&self) -> Option<&str> {
         self.session.as_ref().map(|s| s.name.as_str())
+    }
+
+    /// The device's number, in the order `pieria gpu` lists them, once a session is open.
+    pub(crate) fn index(&self) -> Option<usize> {
+        self.session.as_ref().and_then(|s| s.index)
     }
 
     /// The format the session was opened for, once it is.
@@ -393,6 +402,10 @@ impl Session {
                 let range = u64::from(d.properties.limits.max_storage_buffer_range);
                 (range, d.properties.vendor_id)
             });
+        let index = vulkan
+            .devices
+            .iter()
+            .position(|d| d.handle == candidate.handle);
         let (device, queues) = create_device(vulkan, &candidate)?;
         let video = ash::khr::video_queue::Device::new(&vulkan.instance, &device);
         let decode = ash::khr::video_decode_queue::Device::new(&vulkan.instance, &device);
@@ -408,6 +421,7 @@ impl Session {
             format,
             caps: candidate.caps,
             name: candidate.name,
+            index,
             session: vk::VideoSessionKHR::null(),
             parameters: session::Parameters::default(),
             dpb: vk::Image::null(),

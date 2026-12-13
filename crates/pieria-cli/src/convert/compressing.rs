@@ -11,7 +11,7 @@ use super::mixing::Mixing;
 use crate::{Failure, failure};
 
 /// The compressor asked for, made once the stream's rate is known.
-pub(super) struct Compressing {
+pub(crate) struct Compressing {
     settings: Settings,
     built: Option<Compressor>,
     floats: Vec<f32>,
@@ -20,7 +20,7 @@ pub(super) struct Compressing {
 }
 
 impl Compressing {
-    pub(super) fn new(settings: Settings) -> Self {
+    pub(crate) fn new(settings: Settings) -> Self {
         Self {
             settings,
             built: None,
@@ -32,7 +32,7 @@ impl Compressing {
 
     /// `audio` as floats, folded down by `mixing` where asked, then compressed, with its
     /// speakers.
-    pub(super) fn apply(
+    pub(crate) fn apply(
         &mut self,
         audio: &Audio<'_>,
         speakers: &[u32],

@@ -20,6 +20,7 @@ impl Backend for Fake {
             size: [1, 1],
             data: &data,
             order: i32::from(self.put_out),
+            tag: None,
         })
         .map_err(|_| Stopped::from(Failure::new(1, "write")))?;
         self.put_out += 1;
