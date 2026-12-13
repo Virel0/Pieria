@@ -219,14 +219,22 @@ impl Lossless {
                     });
                 };
                 let speaker = core_speaker(c.mask, set.mask, speaker);
-                let place = (c.mask & (speaker - 1)).count_ones() as usize;
-                let source = (c.mask & speaker != 0 && c.len >= len)
-                    .then(|| c.samples.get(place * c.len..place * c.len + len))
-                    .flatten()
-                    .ok_or(Error::Invalid {
+                // A core at another rate, as under a 96 kHz stream, or without the channel, as
+                // a core whose extension codes it: lossless audio this decoder doesn't decode.
+                if c.mask & speaker == 0 || c.len != len {
+                    return Err(Error::Unsupported {
                         at: 0,
-                        what: "a DTS-HD lossless channel over a core channel that isn't there",
-                    })?;
+                        what: "DTS-HD lossless audio over a core channel the core decoded doesn't hold",
+                    });
+                }
+                let place = (c.mask & (speaker - 1)).count_ones() as usize;
+                let source =
+                    c.samples
+                        .get(place * len..(place + 1) * len)
+                        .ok_or(Error::Invalid {
+                            at: 0,
+                            what: "a DTS-HD lossless core with fewer samples than its channels",
+                        })?;
                 // The core's 24-bit samples, scaled back up first if need be, are rounded to
                 // the channel's width, as ffmpeg's decoder does it
                 // (`docs/observations/dts-lossless.md`).

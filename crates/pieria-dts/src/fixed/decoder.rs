@@ -137,6 +137,10 @@ impl FixedDecoder {
     /// which they are but while the state is rebuilt.
     fn frame(&mut self, data: &[u8]) -> Result<bool, Error> {
         let core = parse_core(data)?;
+        // XCH, X96 and XXCH add channels or a rate to the core the lossless audio may lie over.
+        if core.extension.is_some() {
+            return Err(unsupported("DTS core extensions in fixed point"));
+        }
         let bytes = data.get(..core.size).ok_or(Error::Truncated {
             at: data.len() as u64,
         })?;

@@ -144,3 +144,38 @@ fn after_a_missed_frame_the_core_is_refused_until_its_state_is_rebuilt() {
         assert_eq!(skipped.last().unwrap().is_ok(), rebuilt, "{name}");
     }
 }
+
+#[test]
+fn cores_with_extensions_are_refused() {
+    // EXT_AUDIO, bit 83 of a core frame, with EXT_AUDIO_ID 0: XCH, a 6.1 core's extra channel.
+    let mut data = bytes("5.1-768.dts");
+    data[10] |= 0x10;
+    assert_eq!(pieria_headers::dts::parse_core(&data).unwrap().extension, Some(0));
+    let e = FixedDecoder::default().decode(&data).unwrap_err();
+    assert!(matches!(e, pieria_core::Error::Unsupported { .. }), "{e:?}");
+}
+
+#[test]
+fn a_core_of_another_length_or_without_a_channel_is_refused() {
+    let data = bytes("xll-core.dtshd");
+    let found = lossless_data(&data).unwrap().unwrap();
+    let want = stored("xll-core.dtshd");
+    // Half the lossless frame's samples, as a 48 kHz core under 96 kHz lossless audio has.
+    let short = Core {
+        mask: 0x627,
+        len: FRAME / 2,
+        samples: &want[..6 * FRAME / 2],
+    };
+    // No Rss (bit 10), as a core whose extension codes it.
+    let missing = Core {
+        mask: 0x227,
+        len: FRAME,
+        samples: &want[..5 * FRAME],
+    };
+    for core in [short, missing] {
+        let e = Lossless::default()
+            .decode(found.xll, true, Some(core))
+            .unwrap_err();
+        assert!(matches!(e, pieria_core::Error::Unsupported { .. }), "{e:?}");
+    }
+}
