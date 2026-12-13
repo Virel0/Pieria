@@ -92,11 +92,27 @@ pub(super) fn starts_picture(last: &SliceHeader, slice: &SliceHeader, order_type
 /// indices and pictures referred to.
 const BYTES_PER_MB: u64 = 384 + 16 * 8 + 4 * (2 + 8);
 
+/// The bytes per macroblock the decoder holds once beside its pictures: the picture being
+/// decoded's grids (each macroblock's record, coefficient counts, intra modes, vector
+/// differences) and the NV12 frame handed on.
+fn once_per_mb() -> u64 {
+    let record = std::mem::size_of::<crate::picture::MbInfo>() as u64;
+    record + 16 + 8 + 16 + 16 * 4 + 384
+}
+
+/// The bytes the decoder holds for pictures of `mbs` macroblocks with `frames` in the decoded
+/// picture buffer: those frames, the picture being decoded and the grey stand-in, each with its
+/// planes and motion, and what it holds once beside them.
+pub(super) fn bytes_needed(mbs: u64, frames: usize) -> u64 {
+    let pictures = (frames as u64 + 2).saturating_mul(mbs.saturating_mul(BYTES_PER_MB));
+    pictures.saturating_add(mbs.saturating_mul(once_per_mb()))
+}
+
 /// How many of the limits' largest allocations the decoder's pictures may take together.
 const BUDGET: u64 = 16;
 
-/// The decoded picture buffer's frames under `sps` if they, with the picture being decoded and
-/// the grey stand-in, fit within [`BUDGET`] allocations of `limits`: None where the sequence's
+/// The decoded picture buffer's frames under `sps` if they, with everything else the decoder
+/// holds for its pictures ([`bytes_needed`]), fit within [`BUDGET`] allocations of `limits`: None where the sequence's
 /// own size fits, else the level's (`level_frames`), the buffer to be held to that. Refused
 /// (`Error::TooLarge`) where neither fits, as a stream can ask for 16 frames of the largest
 /// picture each allocation allows.
@@ -105,9 +121,8 @@ pub(super) fn frame_budget(
     limits: &pieria_core::Limits,
 ) -> Result<Option<usize>, DecodeError> {
     let mbs = u64::from(sps.width_in_mbs()) * u64::from(sps.frame_height_in_mbs());
-    let picture = mbs.saturating_mul(BYTES_PER_MB);
     let budget = limits.max_allocation.saturating_mul(BUDGET);
-    let fits = |frames: usize| (frames as u64 + 2).saturating_mul(picture) <= budget;
+    let fits = |frames: usize| bytes_needed(mbs, frames) <= budget;
     if fits(dpb_frames(sps)) {
         return Ok(None);
     }
@@ -133,3 +148,6 @@ pub(super) fn crop_of(sps: &Sps) -> Crop {
         h as usize,
     ]
 }
+
+#[cfg(test)]
+mod tests;
