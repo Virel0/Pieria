@@ -214,6 +214,14 @@ impl Frame {
         self.wait(self.mbs_y);
     }
 
+    /// The whole planes, Y, Cb and Cr, if the picture was moved in whole: a reader taking many
+    /// lines takes them from these directly.
+    pub(crate) fn whole_planes(&self) -> Option<[&[u8]; 3]> {
+        self.whole
+            .get()
+            .map(|(p, _)| [&p.y[..], &p.cb[..], &p.cr[..]])
+    }
+
     /// Luma line `y`, whose row must be published; empty where it isn't.
     pub(crate) fn luma(&self, y: usize) -> &[u8] {
         let w = self.width();

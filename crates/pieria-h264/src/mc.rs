@@ -11,6 +11,11 @@ use crate::weights::{self, Weight};
 
 mod interp;
 
+/// The lines of a plane held whole, `width` apart.
+fn lines_of<'a>(plane: &'a [u8], width: usize) -> impl Fn(usize) -> &'a [u8] {
+    move |y| plane.get(y * width..(y + 1) * width).unwrap_or_default()
+}
+
 /// The predictions of one block from each list it uses, before weighting.
 struct Preds {
     luma: [[u8; 256]; 2],
@@ -58,11 +63,19 @@ fn block(
             (p.luma.get_mut(list), p.cb.get_mut(list), p.cr.get_mut(list))
         {
             let size = (f.width(), f.height());
-            interp::luma_lines(|y| f.luma(y), size, (x, y), mv, (w, h), l);
-            let size = (size.0 / 2, size.1 / 2);
             let at = (x / 2, y / 2);
-            interp::chroma_lines(|y| f.chroma(0, y), size, at, mv, (w / 2, h / 2), cb);
-            interp::chroma_lines(|y| f.chroma(1, y), size, at, mv, (w / 2, h / 2), cr);
+            let (cw, ch) = (size.0 / 2, size.1 / 2);
+            // A picture held whole is read straight from its planes; one published in rows,
+            // a row at a time.
+            if let Some([py, pcb, pcr]) = f.whole_planes() {
+                interp::luma_lines(lines_of(py, size.0), size, (x, y), mv, (w, h), l);
+                interp::chroma_lines(lines_of(pcb, cw), (cw, ch), at, mv, (w / 2, h / 2), cb);
+                interp::chroma_lines(lines_of(pcr, cw), (cw, ch), at, mv, (w / 2, h / 2), cr);
+            } else {
+                interp::luma_lines(|y| f.luma(y), size, (x, y), mv, (w, h), l);
+                interp::chroma_lines(|y| f.chroma(0, y), (cw, ch), at, mv, (w / 2, h / 2), cb);
+                interp::chroma_lines(|y| f.chroma(1, y), (cw, ch), at, mv, (w / 2, h / 2), cr);
+            }
         }
         if let Some(u) = used.get_mut(list) {
             *u = Some(rp);

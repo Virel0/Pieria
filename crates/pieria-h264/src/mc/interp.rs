@@ -35,13 +35,14 @@ fn mean(a: u8, b: u8) -> u8 {
 /// Copies the `w` x `h` reference samples from (`x0`, `y0`) of a plane of `size`, whose line
 /// `y` `lines` gives, into a window of [`STRIDE`], each coordinate outside the plane moved to
 /// its edge.
+#[inline(always)]
 fn window<'a, const N: usize>(
     lines: impl Fn(usize) -> &'a [u8],
     (pw, ph): (usize, usize),
     (x0, y0): (isize, isize),
     (w, h): (usize, usize),
-) -> [u8; N] {
-    let mut win = [0u8; N];
+    win: &mut [u8; N],
+) {
     let (max_x, max_y) = (pw as isize - 1, ph as isize - 1);
     let inside = x0 >= 0 && x0 + w as isize <= pw as isize;
     for (r, row) in win
@@ -71,7 +72,6 @@ fn window<'a, const N: usize>(
             *d = line.get(x).copied().unwrap_or(0);
         }
     }
-    win
 }
 
 /// Row `r` of a window from column `c`, `W` samples.
@@ -269,7 +269,8 @@ fn luma_w<'a, const W: usize>(
     let xi = x as isize + (mv[0] >> 2) as isize;
     let yi = y as isize + (mv[1] >> 2) as isize;
     let (fx, fy) = (mv[0] & 3, mv[1] & 3);
-    let win = window::<{ ROWS * STRIDE }>(lines, size, (xi - 2, yi - 2), (W + 5, h + 5));
+    let mut win = [0u8; ROWS * STRIDE];
+    window(lines, size, (xi - 2, yi - 2), (W + 5, h + 5), &mut win);
     let mut other = [0u8; 256];
     match (fx, fy) {
         (0, 0) => integer::<W>(&win, (2, 2), h, out),
@@ -337,7 +338,8 @@ fn chroma_w<'a, const W: usize>(
     let xi = x as isize + (mv[0] >> 3) as isize;
     let yi = y as isize + (mv[1] >> 3) as isize;
     let (fx, fy) = ((mv[0] & 7) as u16, (mv[1] & 7) as u16);
-    let win = window::<{ 9 * STRIDE }>(lines, size, (xi, yi), (W + 1, h + 1));
+    let mut win = [0u8; 9 * STRIDE];
+    window(lines, size, (xi, yi), (W + 1, h + 1), &mut win);
     let weights = [(8 - fx) * (8 - fy), fx * (8 - fy), (8 - fx) * fy, fx * fy];
     for (r, o) in out.as_chunks_mut::<8>().0.iter_mut().take(h).enumerate() {
         let (top, below) = (row::<W>(&win, r, 0), row::<W>(&win, r + 1, 0));
