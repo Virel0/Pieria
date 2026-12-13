@@ -29,7 +29,8 @@ slice headers, picture order counts, the decoded picture buffer and the referenc
   Redundant slices are passed over.
 - **Hostile input:** every picture's planes and grids are allocations within `Limits`, and
   all of the decoder's pictures together (the buffer's frames, the picture being decoded and a
-  grey stand-in) stay within 16 of the largest allocations the limits allow: past that, the
+  grey stand-in, the decoding picture's grids and the frame handed on) stay within 16 of the
+  largest allocations the limits allow: past that, the
   buffer is held to the frames the level allows (a level table A-1 lacks counts as its
   largest), and a stream that doesn't fit even so is refused (`Error::TooLarge`). Every loop
   is bounded by the picture's macroblocks or a fixed count; Exp-Golomb codes past 31 zeros,
