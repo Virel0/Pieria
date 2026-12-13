@@ -41,9 +41,16 @@ h264 crop-122x92 122x92 6 -profile:v high -coder 0 -bf 2 -x264-params fake-inter
 h264 cabac-idc2 64x48 2 -bf 0 -x264-params cabac-idc=2
 h264 cabac-idc2-4x4 128x96 8 -bf 2 -x264-params cabac-idc=2:8x8dct=0
 h264 cabac-idc1-8x8 128x96 8 -bf 2 -x264-params cabac-idc=1
+# Three streams joined, 128x96, 96x64, then 128x96 again, each with B-frames waiting at the
+# IDR picture that changes the size.
+h264 part-a 128x96 6 -profile:v main -coder 0 -bf 2
+h264 part-b 96x64 6 -profile:v main -coder 0 -bf 2
+cat part-a.h264 part-b.h264 part-a.h264 > joined-a-b-a.h264
+rm part-a.h264 part-b.h264
 
 for name in cavlc-intra-nodb cavlc-intra cavlc-main cavlc-high cabac-temporal cabac-weights \
-  cabac-idc1 crop-122x92 cabac-idc2 cabac-idc2-4x4 cabac-idc1-8x8; do
-  ffmpeg -hide_banner -loglevel error -i "$name.h264" -fps_mode passthrough -pix_fmt nv12 \
+  cabac-idc1 crop-122x92 cabac-idc2 cabac-idc2-4x4 cabac-idc1-8x8 joined-a-b-a; do
+  ffmpeg -hide_banner -loglevel error -i "$name.h264" -fps_mode passthrough -noautoscale \
+    -pix_fmt nv12 \
     -f framehash -hash crc32 - | awk -F', *' '!/^#/ { print $NF }' > "$name.crc"
 done

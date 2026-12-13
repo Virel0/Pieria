@@ -7,6 +7,9 @@ use std::sync::Arc;
 use pieria_headers::h264::{Picture, Pps, SliceHeader, SliceKind as HeaderKind, Sps};
 use pieria_headers::nal::rbsp;
 
+use super::checks::{
+    check_contexts, check_format, check_slice, crop_of, frame_budget, starts_picture,
+};
 use super::{Decoder, Sink};
 use crate::bits::Bits;
 use crate::error::{DecodeError, unsupported};
@@ -24,105 +27,17 @@ pub(super) struct Pending {
     sps: Arc<Sps>,
     pps: Arc<Pps>,
     slot: usize,
+    /// Its `PicOrderCnt()` as it is decoded.
     poc: i32,
+    /// Its `PicOrderCnt()` as later pictures see it: after memory management operation 5, less
+    /// itself (`tempPicOrderCnt`, 8.2.1), so 0 for a frame.
+    stored_poc: i32,
     id: i32,
     reference: bool,
     /// Slices decoded so far.
     slices: u32,
     crop: Crop,
     scales: Box<LevelScales>,
-}
-
-/// Refuses a sequence the decoder doesn't decode: profiles other than Baseline, Main and High,
-/// chroma formats other than 4:2:0, and more than 8 bits.
-fn check_format(sps: &Sps) -> Result<(), DecodeError> {
-    match sps.profile_idc {
-        66 | 77 | 100 => {}
-        88 => return Err(unsupported("H.264 Extended profile")),
-        110 => return Err(unsupported("H.264 High 10 profile")),
-        122 => return Err(unsupported("H.264 High 4:2:2 profile")),
-        244 | 44 => return Err(unsupported("H.264 High 4:4:4 profiles")),
-        _ => {
-            return Err(unsupported(
-                "H.264 profiles other than Baseline, Main and High",
-            ));
-        }
-    }
-    match sps.chroma_format_idc {
-        1 => {}
-        0 => return Err(unsupported("H.264 monochrome (4:0:0)")),
-        2 => return Err(unsupported("H.264 4:2:2")),
-        _ => return Err(unsupported("H.264 4:4:4")),
-    }
-    if sps.bit_depth_luma_minus8 != 0 || sps.bit_depth_chroma_minus8 != 0 {
-        return Err(unsupported("H.264 above 8 bits"));
-    }
-    Ok(())
-}
-
-/// Refuses slices of what the decoder doesn't decode: field pictures, MBAFF frames, and SP and
-/// SI slices.
-fn check_slice(sps: &Sps, slice: &SliceHeader) -> Result<(), DecodeError> {
-    if slice.field_pic {
-        return Err(unsupported("H.264 field pictures (PAFF)"));
-    }
-    if sps.mb_adaptive_frame_field {
-        return Err(unsupported("H.264 MBAFF frames"));
-    }
-    if matches!(slice.kind(), HeaderKind::Sp | HeaderKind::Si) {
-        return Err(unsupported("H.264 SP and SI slices"));
-    }
-    Ok(())
-}
-
-/// Refuses CABAC slices whose context tables aren't yet checked against a reference decoder:
-/// `cabac_init_idc` 2, and 1 with the 8x8 transform.
-fn check_contexts(pps: &Pps, slice: &SliceHeader) -> Result<(), DecodeError> {
-    let inter = matches!(slice.kind(), HeaderKind::P | HeaderKind::B);
-    let unchecked =
-        slice.cabac_init_idc == 2 || (slice.cabac_init_idc == 1 && pps.transform_8x8_mode);
-    if pps.entropy_coding_mode && inter && unchecked {
-        return Err(unsupported(
-            "H.264 CABAC with cabac_init_idc 2, or 1 with the 8x8 transform",
-        ));
-    }
-    Ok(())
-}
-
-/// Whether `slice` is the first of a new picture after `last`, the last slice read (7.4.1.2.4),
-/// in a sequence with order counts of type `order_type`.
-pub(super) fn starts_picture(last: &SliceHeader, slice: &SliceHeader, order_type: u8) -> bool {
-    let reference_changes =
-        last.nal_ref_idc != slice.nal_ref_idc && (last.nal_ref_idc == 0 || slice.nal_ref_idc == 0);
-    let counts_change = match order_type {
-        0 => {
-            last.pic_order_cnt_lsb != slice.pic_order_cnt_lsb
-                || last.delta_pic_order_cnt_bottom != slice.delta_pic_order_cnt_bottom
-        }
-        1 => last.delta_pic_order_cnt != slice.delta_pic_order_cnt,
-        _ => false,
-    };
-    last.frame_num != slice.frame_num
-        || last.pic_parameter_set_id != slice.pic_parameter_set_id
-        || last.field_pic != slice.field_pic
-        || (slice.field_pic && last.bottom_field != slice.bottom_field)
-        || reference_changes
-        || counts_change
-        || last.idr != slice.idr
-        || (last.idr && slice.idr && last.idr_pic_id != slice.idr_pic_id)
-}
-
-/// The output rectangle of a sequence's pictures (7-19 to 7-22, 4:2:0 crop units).
-fn crop_of(sps: &Sps) -> Crop {
-    let (w, h) = sps.cropped_size();
-    let [left, _, top, _] = sps.crop.unwrap_or([0; 4]);
-    let unit_y = if sps.frame_mbs_only { 2 } else { 4 };
-    [
-        left as usize * 2,
-        top as usize * unit_y,
-        w as usize,
-        h as usize,
-    ]
 }
 
 impl Decoder {
@@ -174,6 +89,8 @@ impl Decoder {
             ));
         }
         check_slice(&sps, slice)?;
+        let most = frame_budget(&sps, &self.limits)?;
+        self.dpb.set_most_frames(most);
         let picture = match self.dpb.begin_picture(&sps, slice) {
             Ok(p) => p,
             Err(_) => {
@@ -198,6 +115,11 @@ impl Decoder {
             pps,
             slot,
             poc: picture.order.picture(),
+            stored_poc: if slice.resets_counts() {
+                picture.order.after_reset().picture()
+            } else {
+                picture.order.picture()
+            },
             id: self.next_id,
             reference: slice.nal_ref_idc != 0,
             slices: 0,
@@ -310,6 +232,7 @@ impl Decoder {
             stats,
             decoded,
             concealed,
+            last_reference,
             ..
         } = self;
         let (Some(p), Some(work), Some(grey)) = (current.as_mut(), work.as_mut(), grey.as_ref())
@@ -317,6 +240,12 @@ impl Decoder {
             return;
         };
         p.slices += 1;
+        // "No reference picture" stands for the last reference picture decoded, as a frame
+        // inferred for a gap does, or mid-grey before there is one.
+        let stand_in = last_reference
+            .and_then(|s| stores.get(s))
+            .and_then(Option::as_ref)
+            .unwrap_or(grey);
         let mut missing = false;
         let mut refs = [Vec::new(), Vec::new()];
         for (list, (l, count)) in refs.iter_mut().zip([0, 1].into_iter().zip(active)) {
@@ -338,8 +267,8 @@ impl Decoder {
                 });
                 missing |= found.is_none();
                 list.push(found.unwrap_or(RefPic {
-                    frame: grey,
-                    poc: 0,
+                    frame: stand_in,
+                    poc: stand_in.poc,
                     long_term: false,
                 }));
             }
@@ -379,7 +308,7 @@ impl Decoder {
             planes: std::mem::take(&mut work.planes),
             motion: std::mem::take(&mut work.motion),
             id: p.id,
-            poc: p.poc,
+            poc: p.stored_poc,
             crop: p.crop,
         };
         if let Some(s) = self.stores.get_mut(p.slot) {
