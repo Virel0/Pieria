@@ -150,7 +150,10 @@ fn cores_with_extensions_are_refused() {
     // EXT_AUDIO, bit 83 of a core frame, with EXT_AUDIO_ID 0: XCH, a 6.1 core's extra channel.
     let mut data = bytes("5.1-768.dts");
     data[10] |= 0x10;
-    assert_eq!(pieria_headers::dts::parse_core(&data).unwrap().extension, Some(0));
+    assert_eq!(
+        pieria_headers::dts::parse_core(&data).unwrap().extension,
+        Some(0)
+    );
     let e = FixedDecoder::default().decode(&data).unwrap_err();
     assert!(matches!(e, pieria_core::Error::Unsupported { .. }), "{e:?}");
 }

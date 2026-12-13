@@ -47,7 +47,7 @@ const LFE: u32 = 1 << 5;
 /// against, keeping the filter banks' history between frames. What it doesn't decode exactly is
 /// [`Error::Unsupported`]: the perfect reconstruction filter, LFE interpolation by 128, joint
 /// intensity, sum and difference coding and scale factor adjustments, whose fixed-point
-/// arithmetic wasn't measured, and slots whose subband samples' magnitudes sum past 2^24.
+/// arithmetic wasn't measured, and samples past what it was measured to ([`measured`]).
 #[derive(Debug, Clone)]
 pub struct FixedDecoder {
     synthesis: [Synthesis; CHANNELS],
@@ -171,13 +171,7 @@ impl FixedDecoder {
         if at != h.blocks {
             return Err(r.invalid("DTS subframes with fewer samples than the frame"));
         }
-        let within =
-            |slot: &[i32; BANDS]| slot.iter().map(|&x| i64::from(x).abs()).sum::<i64>() <= LIMIT;
-        if !self.subbands.iter().flatten().all(within) {
-            return Err(unsupported(
-                "DTS subband samples too large for the measured fixed-point arithmetic",
-            ));
-        }
+        measured(&self.subbands, &self.decimated)?;
         subframe::keep(&self.subbands, h.blocks, &mut self.history);
         if self.layout != Some(layout) {
             self.synthesis = Default::default();
@@ -245,6 +239,30 @@ impl FixedDecoder {
         speakers
     }
 }
+
+/// Refuses subband and decimated LFE samples past what the arithmetic was measured for: a
+/// slot whose magnitudes sum past 2^24, a subband sample past 24 bits, a decimated LFE sample
+/// past 2^22.
+pub(super) fn measured(subbands: &Subbands<i32>, decimated: &[i32]) -> Result<(), Error> {
+    let within = |slot: &[i32; BANDS]| {
+        slot.iter().all(|&x| x.unsigned_abs() < 1 << 23)
+            && slot.iter().map(|&x| i64::from(x).abs()).sum::<i64>() <= LIMIT
+    };
+    if !subbands.iter().flatten().all(within) {
+        return Err(unsupported(
+            "DTS subband samples too large for the measured fixed-point arithmetic",
+        ));
+    }
+    if decimated.iter().any(|&d| d.unsigned_abs() > LFE_LIMIT) {
+        return Err(unsupported(
+            "DTS LFE samples too large for the measured fixed-point arithmetic",
+        ));
+    }
+    Ok(())
+}
+
+/// The largest decimated LFE sample the interpolation was measured to.
+const LFE_LIMIT: u32 = 1 << 22;
 
 /// Refuses what the fixed-point arithmetic wasn't measured for.
 fn refuse(h: &Header) -> Result<(), Error> {

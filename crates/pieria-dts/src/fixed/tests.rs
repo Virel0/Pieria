@@ -102,3 +102,20 @@ fn the_lfe_filter_is_ffmpegs() {
         [158, -4537, 163_306, -8432]
     );
 }
+
+#[test]
+fn samples_past_the_measured_range_are_refused() {
+    let mut subbands = Box::new([[[0; BANDS]; crate::subframe::SLOTS]; crate::header::CHANNELS]);
+    assert!(decoder::measured(&subbands, &[1 << 22]).is_ok());
+    // A decimated LFE sample past 2^22.
+    assert!(decoder::measured(&subbands, &[(1 << 22) + 1]).is_err());
+    // A plain word past 24 bits, though the slot's sum is within 2^24.
+    subbands[0][5][3] = -(1 << 23);
+    assert!(decoder::measured(&subbands, &[]).is_err());
+    subbands[0][5][3] = (1 << 23) - 1;
+    assert!(decoder::measured(&subbands, &[]).is_ok());
+    // A slot summing past 2^24.
+    subbands[0][5][4] = (1 << 23) - 1;
+    subbands[0][5][5] = 3;
+    assert!(decoder::measured(&subbands, &[]).is_err());
+}
