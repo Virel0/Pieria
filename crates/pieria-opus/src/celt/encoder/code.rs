@@ -1,6 +1,8 @@
 //! The second half of a CELT frame: after the header and the analysis, the energies, the
 //! time-frequency changes, the spreading, the boosts and trim, the frame's size, the stereo
-//! choices, the allocation and the shapes, in the order the decoder reads them (4.3).
+//! choices, the allocation and the shapes, in the order the decoder reads them (4.3). The
+//! intensity bands by rate and the rate's constants are copied from RFC 6716's reference code;
+//! `LICENSE-RFC6716` holds the notice they came with.
 
 use super::analysis::{self, SPREAD_NORMAL};
 use super::energy::{self, Coarse};
