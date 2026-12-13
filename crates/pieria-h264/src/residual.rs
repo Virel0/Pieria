@@ -64,6 +64,9 @@ pub(crate) fn read<E: Entropy>(
     (cbp, i16, t8): (u8, bool, bool),
     c: &mut Coeffs,
 ) -> Result<(), Corrupt> {
+    // Only nonzero levels are written, so levels a block left behind would be read as this
+    // macroblock's.
+    debug_assert!(c.is_clear(), "coefficients left from an earlier macroblock");
     let mb = at.mb;
     if i16 {
         let n = e.residual(pic, at, Block::LumaDc, (&mut c.dc, &ZIGZAG_4X4), 16)?;

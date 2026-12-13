@@ -59,6 +59,20 @@ impl Coeffs {
         out
     }
 
+    /// Whether every level and flag is zero, as between macroblocks.
+    pub(crate) fn is_clear(&self) -> bool {
+        let zero = |b: &[i32]| b.iter().all(|&v| v == 0);
+        self.luma.iter().all(|b| zero(b))
+            && self.luma8.iter().all(|b| zero(b))
+            && zero(&self.dc)
+            && self.chroma_dc.iter().all(|b| zero(b))
+            && self.chroma.iter().flatten().all(|b| zero(b))
+            && !self.dc_coded
+            && self.chroma_dc_coded == 0
+            && self.chroma_coded == [0; 2]
+            && self.coded == 0
+    }
+
     /// Clears what a macroblock left.
     fn clear(&mut self) {
         for (blk, b) in self.luma.iter_mut().enumerate() {
