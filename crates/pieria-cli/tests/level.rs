@@ -1,0 +1,125 @@
+//! Runs `pieria level` on a short trailer (`tests/files/level.mp4`, made by `make.sh`) and reads
+//! what it wrote back with Pieria's MP4 reader, audio decoder and loudness meter.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "a test stops at the first surprise"
+)]
+
+use std::ops::ControlFlow;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use pieria_core::Limits;
+
+fn trailer() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files/level.mp4")
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("pieria-level-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.join("out.mp4")
+}
+
+fn level(out: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_pieria"))
+        .arg("level")
+        .arg(trailer())
+        .arg(out)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+/// Each video sample's bytes, decode time, composition offset and sync flag.
+fn video(path: &Path) -> Vec<(Vec<u8>, u64, i64, bool)> {
+    let data = std::fs::read(path).unwrap();
+    let movie = pieria_mp4::read(data.as_slice(), &Limits::default()).unwrap();
+    let track = movie
+        .tracks
+        .iter()
+        .find(|t| &t.handler.bytes() == b"vide")
+        .unwrap();
+    let mut out = Vec::new();
+    pieria_mp4::each_sample(
+        data.as_slice(),
+        &movie,
+        &[track.id],
+        None,
+        &Limits::default(),
+        |s| {
+            let offset = s.sample.presentation_time - s.sample.decode_time as i64;
+            out.push((s.data, s.sample.decode_time, offset, s.sample.sync));
+            Ok(ControlFlow::Continue(()))
+        },
+    )
+    .unwrap();
+    out
+}
+
+fn loudness(path: &Path) -> pieria_loudness::Loudness {
+    let file = std::fs::File::open(path).unwrap();
+    pieria_loudness::measure_file(&file, None, &Limits::default())
+        .unwrap()
+        .unwrap()
+        .loudness()
+}
+
+#[test]
+fn moves_the_sound_by_the_gain_and_copies_the_picture() {
+    let out = scratch("gain");
+    let done = level(&out, &["--gain", "-6", "--true-peak", "-1"]);
+    assert!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    assert_eq!(video(&out), video(&trailer()));
+    let (before, after) = (loudness(&trailer()), loudness(&out));
+    assert_eq!(after.samples, before.samples);
+    let moved = after.integrated.unwrap() - before.integrated.unwrap();
+    assert!((moved + 6.0).abs() < 0.3, "{moved}");
+}
+
+#[test]
+fn holds_the_true_peak_under_the_ceiling() {
+    let out = scratch("peak");
+    let done = level(&out, &["--gain", "12", "--true-peak", "-3"]);
+    assert!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    let after = loudness(&out);
+    let peak = after.true_peak.unwrap();
+    // AAC's coding may lift a limited peak a little: half a decibel at most here.
+    assert!(peak <= -2.5, "{peak}");
+    assert!(after.integrated.unwrap() > loudness(&trailer()).integrated.unwrap() + 6.0);
+}
+
+#[test]
+fn refuses_what_it_cant_level() {
+    let out = scratch("refused");
+    for args in [
+        &["--gain", "-6"][..],
+        &["--true-peak", "-1"],
+        &["--gain", "x", "--true-peak", "-1"],
+        &["--gain", "-6", "--true-peak", "1"],
+        &["--gain", "-6", "--true-peak", "-1", "--rate", "7000"],
+    ] {
+        assert_eq!(level(&out, args).status.code(), Some(2), "{args:?}");
+    }
+    // A file without video to copy.
+    let wav = Path::new(env!("CARGO_MANIFEST_DIR")).join("../pieria-audio/tests/files/pcm.wav");
+    let done = Command::new(env!("CARGO_BIN_EXE_pieria"))
+        .arg("level")
+        .arg(wav)
+        .arg(&out)
+        .args(["--gain", "-6", "--true-peak", "-1"])
+        .output()
+        .unwrap();
+    assert_eq!(done.status.code(), Some(4));
+}

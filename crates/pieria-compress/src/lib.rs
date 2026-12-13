@@ -11,8 +11,12 @@
 //!   centred on the threshold, the curve bends smoothly from one to the other (the quadratic
 //!   soft knee).
 //! - **Output:** every channel times the gain and the make-up gain.
+//!
+//! [`limiter`] holds audio under a true-peak ceiling, for levelling trailers.
 
 #![forbid(unsafe_code)]
+
+pub mod limiter;
 
 use pieria_core::Error;
 

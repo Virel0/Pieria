@@ -67,6 +67,7 @@ mod fonts;
 mod gpu;
 mod gpu_decode;
 mod gpu_encode;
+mod level;
 mod loudness;
 mod m4a;
 mod mp3;
@@ -101,6 +102,8 @@ const USAGE: &str = "usage: pieria probe FILE
        pieria loudness [--threads N] --album FILE...
        pieria pcm FILE [STREAM] --format s16le|f32le [--from SECONDS] [--duration SECONDS]
                   [--channels 1|2] [--rate HZ] [--loudness]
+       pieria level FILE OUT --gain DB --true-peak DBTP [--bitrate KBPS] [--rate HZ]
+                    [--threads N]
        pieria silence [--threads N] [--noise LEVEL] [--duration SECONDS] FILE [STREAM]
        pieria convert [--threads N] FILE OUT --to alac [--channels 1|2|6]
                       [--levels CENTRE,SURROUND,LFE] [--compress OPTIONS] [--copy-tags]
@@ -204,6 +207,7 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
         [command, rest @ ..] if command == "loudness" => loudness::run(rest),
         [command, rest @ ..] if command == "silence" => silence::run(rest),
         [command, rest @ ..] if command == "pcm" => pcm::run(rest),
+        [command, rest @ ..] if command == "level" => level::run(rest),
         [command, rest @ ..] if command == "convert" && encode::wanted(rest) => encode::run(rest),
         [command, rest @ ..] if command == "convert" && mp3::wanted(rest) => mp3::run(rest),
         [command, rest @ ..] if command == "convert" && aac::wanted(rest) => aac::run(rest),
