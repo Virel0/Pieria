@@ -1,6 +1,6 @@
 //! A picture's life in the [`Decoder`]: begun with its first slice, given its slot and the
 //! references it predicts from, its slices decoded into it, then concealed where no slice
-//! reached, stored and ended in the decoded picture buffer.
+//! reached, deblocked, stored and ended in the decoded picture buffer.
 
 use std::sync::Arc;
 
@@ -10,12 +10,13 @@ use pieria_headers::nal::rbsp;
 use super::{Decoder, Sink};
 use crate::bits::Bits;
 use crate::error::{DecodeError, unsupported};
-use crate::inter;
 use crate::output::Crop;
 use crate::picture::{Current, Kind, Motion, Planes};
 use crate::slice::{self, RefPic, Slice, SliceKind};
 use crate::store::Stored;
 use crate::transform::LevelScales;
+use crate::weights::Weights;
+use crate::{deblock, inter};
 
 /// The picture being decoded.
 #[derive(Debug)]
@@ -74,15 +75,10 @@ fn check_slice(sps: &Sps, slice: &SliceHeader) -> Result<(), DecodeError> {
     Ok(())
 }
 
-/// Refuses what this part of the decoder doesn't decode yet: CABAC, and P and B slices.
-fn check_contexts(pps: &Pps, slice: &SliceHeader) -> Result<(), DecodeError> {
+/// Refuses what this part of the decoder doesn't decode yet: CABAC.
+fn check_contexts(pps: &Pps, _: &SliceHeader) -> Result<(), DecodeError> {
     if pps.entropy_coding_mode {
         return Err(unsupported("H.264 CABAC (a later part of this decoder)"));
-    }
-    if slice.kind() != HeaderKind::I {
-        return Err(unsupported(
-            "H.264 P and B slices (a later part of this decoder)",
-        ));
     }
     Ok(())
 }
@@ -356,8 +352,7 @@ impl Decoder {
     }
 
     /// Ends the picture being decoded, if any: conceals the macroblocks no slice decoded,
-    /// stores it, and hands on what the buffer puts out. (The deblocking filter comes with the
-    /// next part of the decoder.)
+    /// deblocks it, stores it, and hands on what the buffer puts out.
     pub(super) fn end_picture(&mut self, sink: &mut Sink<'_>) -> Result<(), DecodeError> {
         let Some(p) = self.current.take() else {
             return Ok(());
@@ -370,6 +365,7 @@ impl Decoder {
             .and_then(|s| self.stores.get(s))
             .and_then(Option::as_ref);
         self.stats.concealed_macroblocks += conceal(work, source);
+        deblock::picture(work);
         let stored = Stored {
             planes: std::mem::take(&mut work.planes),
             motion: std::mem::take(&mut work.motion),
@@ -409,6 +405,11 @@ fn slice_context<'a>(p: &'a Pending, h: &SliceHeader, refs: [Vec<RefPic<'a>>; 2]
         HeaderKind::B => SliceKind::B,
         _ => SliceKind::I,
     };
+    let weights = match (kind, &h.pred_weight_table) {
+        (SliceKind::P | SliceKind::B, Some(table)) => Weights::Explicit(table.clone()),
+        (SliceKind::B, None) if p.pps.weighted_bipred_idc == 2 => Weights::Implicit,
+        _ => Weights::Default,
+    };
     let qp = 26 + i32::from(p.pps.pic_init_qp_minus26) + i32::from(h.slice_qp_delta);
     Slice {
         kind,
@@ -431,6 +432,7 @@ fn slice_context<'a>(p: &'a Pending, h: &SliceHeader, refs: [Vec<RefPic<'a>>; 2]
         ),
         scales: &p.scales,
         refs,
+        weights,
         poc: p.poc,
     }
 }

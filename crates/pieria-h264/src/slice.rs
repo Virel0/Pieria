@@ -11,6 +11,7 @@ use crate::picture::{Current, Kind, MbInfo};
 use crate::recon::Coeffs;
 use crate::store::Stored;
 use crate::transform::LevelScales;
+use crate::weights::Weights;
 
 /// What a slice is coded as, of the types decoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +51,7 @@ pub(crate) struct Slice<'a> {
     pub(crate) scales: &'a LevelScales,
     /// `RefPicList0` and `RefPicList1`, as long as the slice's active references.
     pub(crate) refs: [Vec<RefPic<'a>>; 2],
+    pub(crate) weights: Weights,
     /// The picture's `PicOrderCnt()`.
     pub(crate) poc: i32,
 }

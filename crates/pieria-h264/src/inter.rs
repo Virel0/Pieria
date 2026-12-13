@@ -1,12 +1,21 @@
-//! An inter macroblock's motion (ITU-T H.264, 8.4.1), written to the picture's grids. This part
-//! of the decoder has intra macroblocks only: they give their neighbours no motion. Inter
-//! prediction comes with the next part, which takes P and B slices.
+//! An inter macroblock's motion (ITU-T H.264, 7.3.5.1, 7.3.5.2 and 8.4.1): its partitions'
+//! reference indices and vector differences read through [`Entropy`], each vector predicted
+//! as it comes, skipped and direct macroblocks derived, all written to the picture's grids.
 
+use crate::direct::{self, BlockMotion, Spatial};
 use crate::error::Corrupt;
 use crate::layer::{Entropy, Here};
-use crate::mbtype::MbType;
+use crate::mbtype::{self, L0, L1, MbType, Pred, Shape, SubType};
+use crate::mvpred::{self, Part, Rule};
 use crate::picture::Current;
-use crate::slice::Slice;
+use crate::slice::{Slice, SliceKind};
+use crate::tables::BLOCK_INDEX;
+
+pub(crate) use crate::mc::predict;
+
+/// A partition: its place in its macroblock in 4x4 blocks (x, y, w, h), and the rule its
+/// vectors are predicted by.
+type Partition = ((usize, usize, usize, usize), Rule);
 
 /// The top-left 4x4 block of macroblock `mb` in the grid.
 fn origin(pic: &Current, mb: usize) -> (usize, usize) {
@@ -87,20 +96,256 @@ fn set_pics(s: Option<&Slice<'_>>, pic: &mut Current, mb: usize) {
     }
 }
 
-/// The motion of an inter macroblock: refused, as P and B slices are refused before any
-/// macroblock of theirs is read.
-pub(crate) fn prediction<E: Entropy>(
-    _: &mut E,
-    _: &Slice<'_>,
-    _: &mut Current,
-    _: Here,
-    _: MbType,
-) -> Result<bool, Corrupt> {
-    Err(Corrupt)
+/// The partitions of an inter macroblock of shape `shape`.
+fn partitions(shape: Shape) -> &'static [Partition] {
+    match shape {
+        Shape::Whole => &[((0, 0, 4, 4), Rule::Median)],
+        Shape::Rows => &[((0, 0, 4, 2), Rule::Top), ((0, 2, 4, 2), Rule::Bottom)],
+        Shape::Columns => &[((0, 0, 2, 4), Rule::Left), ((2, 0, 2, 4), Rule::Right)],
+    }
 }
 
-/// The motion of a skipped macroblock, which only P and B slices have.
-pub(crate) fn skipped(_: &Slice<'_>, _: &mut Current, _: usize) {}
+/// How many references list `list` of the slice has.
+fn count(s: &Slice<'_>, list: usize) -> u32 {
+    s.refs.get(list).map_or(0, |l| l.len() as u32)
+}
 
-/// The inter prediction of a macroblock, which only P and B slices have.
-pub(crate) fn predict(_: &Slice<'_>, _: &mut Current, _: usize) {}
+/// Reads a reference index, or 0 where the list has one reference.
+fn read_ref<E: Entropy>(
+    e: &mut E,
+    s: &Slice<'_>,
+    pic: &Current,
+    at: Here,
+    list: usize,
+    block: (usize, usize, u8),
+) -> Result<i8, Corrupt> {
+    let n = count(s, list);
+    if n <= 1 {
+        return Ok(0);
+    }
+    let r = e.ref_idx(pic, at, list, block, n)?;
+    i8::try_from(r).map_err(|_| Corrupt)
+}
+
+/// Reads and works out the motion of inter macroblock `at.mb` of type `ty`. Gives whether a
+/// partition is smaller than 8x8, which rules out the 8x8 transform.
+pub(crate) fn prediction<E: Entropy>(
+    e: &mut E,
+    s: &Slice<'_>,
+    pic: &mut Current,
+    at: Here,
+    ty: MbType,
+) -> Result<bool, Corrupt> {
+    let mb = at.mb;
+    let small = match ty {
+        MbType::Inter { shape, pred } => {
+            whole(e, s, pic, at, shape, pred)?;
+            false
+        }
+        MbType::Direct => {
+            direct(s, pic, mb, 0xF);
+            false
+        }
+        MbType::P8x8 { ref0 } => eight(e, s, pic, at, ref0)?,
+        MbType::B8x8 => eight(e, s, pic, at, false)?,
+        _ => return Err(Corrupt),
+    };
+    set_pics(Some(s), pic, mb);
+    Ok(small)
+}
+
+/// The motion of a macroblock of one or two partitions predicting as `pred` says.
+fn whole<E: Entropy>(
+    e: &mut E,
+    s: &Slice<'_>,
+    pic: &mut Current,
+    at: Here,
+    shape: Shape,
+    pred: [Pred; 2],
+) -> Result<(), Corrupt> {
+    let (ox, oy) = origin(pic, at.mb);
+    let parts = partitions(shape);
+    let mut refs = [[-1i8; 2]; 2];
+    for list in 0..2 {
+        let flag = if list == 0 { L0 } else { L1 };
+        for (p, &((x, y, w, h), _)) in parts.iter().enumerate() {
+            let uses = pred.get(p).is_some_and(|&pr| pr & flag != 0);
+            let before = BLOCK_INDEX.get(y * 4 + x).copied().unwrap_or(0);
+            let r = if uses {
+                read_ref(e, s, pic, at, list, (ox + x, oy + y, before))?
+            } else {
+                -1
+            };
+            if let Some(slot) = refs.get_mut(p).and_then(|l| l.get_mut(list)) {
+                *slot = r;
+            }
+            write_ref(pic, list, (ox + x, oy + y, w, h), r);
+        }
+    }
+    for list in 0..2 {
+        for (p, &((x, y, w, h), rule)) in parts.iter().enumerate() {
+            let r = refs.get(p).and_then(|l| l.get(list)).copied().unwrap_or(-1);
+            let area = (ox + x, oy + y, w, h);
+            if r < 0 {
+                write_mv(pic, list, area, [0, 0], [0, 0]);
+                continue;
+            }
+            let before = BLOCK_INDEX.get(y * 4 + x).copied().unwrap_or(0);
+            vector(e, pic, at, list, (area, before), (r, rule))?;
+        }
+    }
+    Ok(())
+}
+
+/// Reads one partition's vector difference in list `list` and writes its vector.
+fn vector<E: Entropy>(
+    e: &mut E,
+    pic: &mut Current,
+    at: Here,
+    list: usize,
+    ((x, y, w, h), before): ((usize, usize, usize, usize), u8),
+    (r, rule): (i8, Rule),
+) -> Result<(), Corrupt> {
+    let mvd = e.mvd(pic, at, list, (x, y, before))?;
+    let part = Part { x, y, w, before };
+    let n = mvpred::abc(pic, (at.mb, at.slice), list, part);
+    let mvp = mvpred::predict(n, r, rule);
+    let mv = [mvp[0].wrapping_add(mvd[0]), mvp[1].wrapping_add(mvd[1])];
+    write_mv(pic, list, (x, y, w, h), mv, mvd);
+    Ok(())
+}
+
+/// The motion of a P_8x8, P_8x8ref0 or B_8x8 macroblock, sub-macroblock by sub-macroblock.
+fn eight<E: Entropy>(
+    e: &mut E,
+    s: &Slice<'_>,
+    pic: &mut Current,
+    at: Here,
+    ref0: bool,
+) -> Result<bool, Corrupt> {
+    let mut subs = [SubType {
+        shape: mbtype::SubShape::Whole,
+        pred: L0,
+    }; 4];
+    for sub in &mut subs {
+        let t = e.sub_mb_type(s)?;
+        let parsed = match s.kind {
+            SliceKind::B => mbtype::b_sub(t),
+            _ => mbtype::p_sub(t),
+        };
+        *sub = parsed.ok_or(Corrupt)?;
+    }
+    let mut direct_mask = 0u8;
+    for (b8, sub) in subs.iter().enumerate() {
+        if sub.direct() {
+            direct_mask |= 1 << b8;
+        }
+    }
+    if direct_mask != 0 {
+        direct(s, pic, at.mb, direct_mask);
+    }
+    let (ox, oy) = origin(pic, at.mb);
+    let mut refs = [[-1i8; 2]; 4];
+    for list in 0..2 {
+        let flag = if list == 0 { L0 } else { L1 };
+        for (b8, sub) in subs.iter().enumerate() {
+            if sub.direct() {
+                continue;
+            }
+            let (x, y) = (ox + 2 * (b8 % 2), oy + 2 * (b8 / 2));
+            let r = if sub.pred & flag == 0 {
+                -1
+            } else if ref0 {
+                0
+            } else {
+                read_ref(e, s, pic, at, list, (x, y, (4 * b8) as u8))?
+            };
+            if let Some(slot) = refs.get_mut(b8).and_then(|l| l.get_mut(list)) {
+                *slot = r;
+            }
+            write_ref(pic, list, (x, y, 2, 2), r);
+        }
+    }
+    for list in 0..2 {
+        for (b8, sub) in subs.iter().enumerate() {
+            if sub.direct() {
+                continue;
+            }
+            let r = refs
+                .get(b8)
+                .and_then(|l| l.get(list))
+                .copied()
+                .unwrap_or(-1);
+            let (bx, by) = (2 * (b8 % 2), 2 * (b8 / 2));
+            for &(sx, sy, w, h) in sub.shape.parts() {
+                let (x, y) = (bx + usize::from(sx), by + usize::from(sy));
+                let area = (ox + x, oy + y, usize::from(w), usize::from(h));
+                if r < 0 {
+                    write_mv(pic, list, area, [0, 0], [0, 0]);
+                    continue;
+                }
+                let before = BLOCK_INDEX.get(y * 4 + x).copied().unwrap_or(0);
+                vector(e, pic, at, list, (area, before), (r, Rule::Median))?;
+            }
+        }
+    }
+    let small = subs.iter().any(|sub| {
+        if sub.direct() {
+            !s.direct_8x8_inference
+        } else {
+            sub.shape != mbtype::SubShape::Whole
+        }
+    });
+    Ok(small)
+}
+
+/// Direct prediction of the 8x8 blocks of macroblock `mb` that `mask` names (a bit each).
+fn direct(s: &Slice<'_>, pic: &mut Current, mb: usize, mask: u8) {
+    let (ox, oy) = origin(pic, mb);
+    let spatial: Option<Spatial> = s
+        .direct_spatial
+        .then(|| direct::spatial(s, pic, mb, ox, oy));
+    for b8 in 0..4 {
+        if mask & (1 << b8) == 0 {
+            continue;
+        }
+        let (bx, by) = (ox + 2 * (b8 % 2), oy + 2 * (b8 / 2));
+        let mut first: Option<BlockMotion> = None;
+        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            let (x, y) = (bx + dx, by + dy);
+            let (refs, mv) = match &spatial {
+                Some(sp) => direct::spatial_block(s, pic, sp, x, y),
+                None => direct::temporal_block(s, pic, x, y),
+            };
+            first.get_or_insert((refs, mv));
+            for list in 0..2 {
+                let v = mv.get(list).copied().unwrap_or([0, 0]);
+                write_mv(pic, list, (x, y, 1, 1), v, [0, 0]);
+            }
+        }
+        if let Some((refs, _)) = first {
+            for (list, &r) in refs.iter().enumerate() {
+                write_ref(pic, list, (bx, by, 2, 2), r);
+            }
+        }
+    }
+    if let Some(m) = pic.mbs.get_mut(mb) {
+        m.direct |= mask;
+    }
+}
+
+/// The motion of a skipped macroblock: P_Skip's predicted vector to the first reference
+/// (8.4.1.1), or B_Skip's direct prediction.
+pub(crate) fn skipped(s: &Slice<'_>, pic: &mut Current, mb: usize) {
+    let (x, y) = origin(pic, mb);
+    if s.kind == SliceKind::B {
+        direct(s, pic, mb, 0xF);
+    } else {
+        let mv = mvpred::p_skip(pic, (mb, s.num), x, y);
+        write_ref(pic, 0, (x, y, 4, 4), 0);
+        write_ref(pic, 1, (x, y, 4, 4), -1);
+        write_mv(pic, 0, (x, y, 4, 4), mv, [0, 0]);
+        write_mv(pic, 1, (x, y, 4, 4), [0, 0], [0, 0]);
+    }
+    set_pics(Some(s), pic, mb);
+}

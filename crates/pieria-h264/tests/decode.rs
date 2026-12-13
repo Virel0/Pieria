@@ -1,6 +1,6 @@
 //! Decodes H.264 streams made by x264 and compares every frame put out with what ffmpeg's
-//! decoder puts out for it, as CRC-32s of NV12 pictures in output order (`files/make.sh`), and
-//! checks what is refused.
+//! decoder puts out for it, as CRC-32s of NV12 pictures in output order (`files/make.sh`, and
+//! the GPU decoders' streams beside their crates), and checks what is refused.
 
 #![allow(
     clippy::unwrap_used,
@@ -66,11 +66,36 @@ fn matches(path: &Path, upto: Option<usize>) {
 }
 
 #[test]
-fn intra_streams_match_ffmpeg() {
-    matches(
-        &crates().join("pieria-h264/tests/files/cavlc-intra-nodb.h264"),
-        None,
-    );
+fn own_streams_match_ffmpeg() {
+    for name in [
+        "cavlc-intra-nodb",
+        "cavlc-intra",
+        "cavlc-main",
+        "cavlc-high",
+        "crop-122x92",
+    ] {
+        matches(
+            &crates().join(format!("pieria-h264/tests/files/{name}.h264")),
+            None,
+        );
+    }
+}
+
+#[test]
+fn gpu_streams_match_ffmpeg() {
+    for path in [
+        "pieria-vaapi/tests/files/h264-cavlc-176x144.h264",
+        "pieria-vaapi/tests/files/h264-baseline-174x142.h264",
+    ] {
+        matches(&crates().join(path), None);
+    }
+}
+
+#[test]
+fn cropping_gives_the_output_size() {
+    let path = crates().join("pieria-h264/tests/files/crop-122x92.h264");
+    let (_, sizes, _) = decode(&path).unwrap();
+    assert!(sizes.iter().all(|&s| s == [122, 92]), "{sizes:?}");
 }
 
 /// What decoding `path` is refused for.
@@ -103,10 +128,6 @@ fn refuses_what_it_does_not_decode() {
         (
             "pieria-gpu/tests/files/mbaff-176x144.h264",
             "H.264 MBAFF frames",
-        ),
-        (
-            "pieria-vaapi/tests/files/h264-cavlc-176x144.h264",
-            "H.264 P and B slices (a later part of this decoder)",
         ),
         (
             "pieria-gpu/tests/files/high-176x144.h264",
