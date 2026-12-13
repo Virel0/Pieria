@@ -8,7 +8,7 @@ fn a_dc_coefficient_spreads_evenly() {
     for n in 2..=5 {
         let mut t: Row = [0; 32];
         t[0] = 4096;
-        idct(&mut t, n, 24);
+        idct(&mut t, n, 24, &mut true);
         assert!(
             t[..1 << n].iter().all(|&v| v == 2896),
             "n {n}: {:?}",
@@ -29,7 +29,7 @@ fn the_1d_transforms_are_orthogonal_up_to_rounding() {
                 .map(|k| {
                     let mut t: Row = [0; 32];
                     t[k] = 1 << 16;
-                    inverse_1d(&mut t, n, adst, 40);
+                    inverse_1d(&mut t, n, adst, 40, &mut true);
                     t[..size].iter().map(|&v| f64::from(v) / 65536.0).collect()
                 })
                 .collect();
@@ -58,6 +58,44 @@ fn a_2d_dc_term_reconstructs_a_flat_block() {
     let mut dequant = [0; 16];
     dequant[0] = 64;
     let mut residual = [0; 16];
-    inverse_2d(&dequant, 0, tx_type::DCT_DCT, 8, &mut residual);
+    assert!(inverse_2d(&dequant, 0, tx_type::DCT_DCT, 8, &mut residual));
     assert_eq!(residual, [2; 16]);
+}
+
+#[test]
+fn values_out_of_the_required_ranges_are_reported() {
+    // 10 bits: rows clamp to 16 bits on their way to the columns. Rows of +, 0, - and + full
+    // scale make a column whose ADST4 `b7 = T[0] - T[2] + T[3]` is 98302, past the 16 bits
+    // 7.13.2.6 requires of it.
+    let mut dequant = [0; 16];
+    dequant[0] = 100_000;
+    dequant[8] = -100_000;
+    dequant[12] = 100_000;
+    let mut residual = [0; 16];
+    assert!(!inverse_2d(
+        &dequant,
+        0,
+        tx_type::ADST_DCT,
+        10,
+        &mut residual
+    ));
+    // A butterfly's result past 16 bits: coefficients 0 and 2 of a 4-point DCT meet in its
+    // first butterfly, whose sum (32767 + 32767) · 2896 / 4096 is past 46000.
+    let mut t: Row = [0; 32];
+    t[0] = 32_767;
+    t[2] = 32_767;
+    let mut ok = true;
+    idct(&mut t, 2, 16, &mut ok);
+    assert!(!ok);
+    // Ordinary coefficients stay in range.
+    let mut dequant = [0; 16];
+    dequant[0] = 4000;
+    dequant[5] = -1200;
+    assert!(inverse_2d(
+        &dequant,
+        0,
+        tx_type::ADST_ADST,
+        10,
+        &mut residual
+    ));
 }

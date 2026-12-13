@@ -54,8 +54,8 @@ pub struct Encoder {
 }
 
 impl Encoder {
-    /// An encoder for `settings`. Its planes, a few times a picture's size, are sized within
-    /// `limits`.
+    /// An encoder for `settings`, refused if its largest allocation, the coded tile at up to 4
+    /// bytes per luma sample, would pass `limits`' `max_allocation`.
     pub fn new(settings: Settings, limits: &Limits) -> Result<Self, Error> {
         let Settings {
             width,
@@ -75,10 +75,11 @@ impl Encoder {
                 what: "AV1 frames larger than one tile, or over 65536 tall",
             });
         }
-        // Source and reconstruction, 1.5 planes of 2-byte samples each, plus the levels of a
-        // frame as 4-byte numbers and the per-block grid.
+        // `max_allocation` bounds one allocation. The largest is the coded tile: white noise
+        // at the finest quantizer takes about 3 bytes per luma sample, and the buffer may
+        // grow to twice what it holds; the next largest, each luma plane, takes 2.
         let samples = u64::from(width.div_ceil(64) * 64) * u64::from(height.div_ceil(64) * 64);
-        limits.allocation(samples * (2 * 3 + 6 + 3), 0)?;
+        limits.allocation(samples * 4, 0)?;
         Ok(Self {
             settings,
             forward: Forward::new(),
@@ -110,9 +111,11 @@ impl Encoder {
     /// sequence header OBU as its `configOBUs`.
     pub fn config_record(&self) -> Vec<u8> {
         let high_bitdepth = u8::from(self.settings.bit_depth > 8);
-        // seq_profile 0 and seq_level_idx_0 31; seq_tier_0 0, high_bitdepth, twelve_bit 0,
-        // monochrome 0, chroma_subsampling_x and _y 1, chroma_sample_position 0 (unknown).
-        let mut out = vec![0x81, 31, (high_bitdepth << 6) | 0b1100, 0];
+        let level = obu::level(self.settings.width, self.settings.height) as u8;
+        // seq_profile 0 and seq_level_idx_0 as the sequence header has it; seq_tier_0 0,
+        // high_bitdepth, twelve_bit 0, monochrome 0, chroma_subsampling_x and _y 1,
+        // chroma_sample_position 0 (unknown).
+        let mut out = vec![0x81, level & 0x1f, (high_bitdepth << 6) | 0b1100, 0];
         out.extend_from_slice(&self.sequence_header());
         out
     }

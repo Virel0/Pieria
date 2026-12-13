@@ -37,13 +37,21 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   prediction with its edges, `BlockDecoded` flags and availability (7.11.2), dequantization
   (7.12.3), the inverse transforms step by step (7.13) and the clip to the bit depth. The block
   chosen is kept in the reconstruction, from which later blocks predict, so the encoder and a
-  decoder see the same samples.
+  decoder see the same samples. Coefficients whose inverse transform would leave the ranges
+  7.13.2 requires of a conformant stream (a butterfly's result in `r` bits, the ADST4's
+  intermediates) are never sent, since decoders needn't agree on them: that trial is coded
+  without coefficients instead. Such blocks were seen only on 10-bit pictures of full-scale
+  noise at the coarsest quantizer.
+- **Memory:** `Limits::max_allocation` bounds the largest single allocation, the coded tile,
+  allowed 4 bytes per luma sample of the picture extended to whole superblocks (white noise at
+  the finest quantizer takes about 3); a luma plane takes 2.
 - **Entropy coder:** the mirror of the symbol decoder (8.2): the same interval arithmetic and
   CDF adaptation, bytes given out once no later symbol can change them but by a carry, and the
   end written so the exit process finds its trailing one bit at `n - 15` with zeros after it.
 - **Checking bit-exactness:** `tests/files/make.sh` encodes test pictures at several
-  quantizers, decodes each stream with ffmpeg's libdav1d decoder (which must print nothing), and
-  records checksums of the stream and of the decoded frames; `tests/decode.rs` encodes the same
+  quantizers, and synthetic pictures from one sample to 64 superblocks across, decodes each
+  stream with dav1d (which must print nothing), and records checksums of the stream and of the
+  decoded frames; `tests/decode.rs` encodes the same
   pictures and needs both, so a stream that changes has to pass through the decoder again. Each
   pull request adds what it ran besides: larger frames and random sizes and quantizers through
   dav1d. The fuzz target `av1_encode` encodes random small pictures and reads every unit back

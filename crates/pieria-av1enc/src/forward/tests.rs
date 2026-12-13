@@ -25,7 +25,7 @@ fn forward_then_inverse_gives_the_residual_back() {
             forward.transform(&residual, tx, kind, &mut coefficients);
             let dequant: Vec<i32> = coefficients.iter().map(|c| c.round() as i32).collect();
             let mut back = vec![0; w * w];
-            inverse_2d(&dequant, tx, kind, 8, &mut back);
+            assert!(inverse_2d(&dequant, tx, kind, 8, &mut back));
             let worst = residual
                 .iter()
                 .zip(&back)
