@@ -51,9 +51,10 @@ impl WholeTrack<'_> {
 
     /// Its edits in the movie's ticks and the media's.
     fn edit(&self) -> EditPlan {
+        // To the nearest movie tick: a track 478.667 ms late starts at 479, not 478.
         let in_movie = |ticks: u64| {
-            let n = u128::from(ticks) * u128::from(MOVIE_TIMESCALE)
-                / u128::from(self.setup.timescale.max(1));
+            let per = u128::from(self.setup.timescale.max(1));
+            let n = (u128::from(ticks) * u128::from(MOVIE_TIMESCALE) + per / 2) / per;
             u64::try_from(n).unwrap_or(u64::MAX)
         };
         EditPlan {

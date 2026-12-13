@@ -142,3 +142,28 @@ fn a_whole_file_reads_back_as_written() {
     .unwrap();
     assert_eq!(read.len(), 9);
 }
+
+#[test]
+fn an_empty_edit_rounds_to_the_nearest_movie_tick() {
+    // 22,976 samples at 48 kHz are 478.667 ms: the empty edit lasts 479, not 478.
+    let audio = audio_setup();
+    let chunks = [(1000u64, 1u32)];
+    let moov = whole_movie(&[WholeTrack {
+        setup: &audio,
+        sizes: &[7],
+        durations: &[1024],
+        composition: &[],
+        sync: &[],
+        chunks: &chunks,
+        media_start: 0,
+        trim: 0,
+        delay: 22_976,
+        roll: None,
+    }])
+    .unwrap();
+    let mut file = b"\0\0\0\x10ftypisom\0\0\x02\0".to_vec();
+    file.extend_from_slice(&moov);
+    let movie = pieria_mp4::read(file.as_slice(), &Limits::default()).unwrap();
+    let edit = &movie.tracks[0].edits[0];
+    assert_eq!((edit.media_time, edit.duration), (None, 479));
+}
