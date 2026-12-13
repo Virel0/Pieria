@@ -61,6 +61,26 @@ fn intra_profile(sps: &Sps) -> bool {
     matches!(sps.profile_idc, 44 | 86 | 100 | 110 | 122 | 244) && sps.constraint_flags & 0x10 != 0
 }
 
+/// The frames the level lets a stream under `sps` buffer, for a decoder holding its memory down:
+/// MaxDpbFrames from table A-1, a level the table doesn't have taken as its largest (level 6.2's
+/// MaxDpbMbs); never fewer than the stream's reference frames, or than 1, nor more than 16.
+pub fn level_frames(sps: &Sps) -> usize {
+    let frames = match max_dpb_frames(sps) {
+        MOST_FRAMES => {
+            let picture = sps.width_in_mbs().saturating_mul(sps.frame_height_in_mbs());
+            usize::try_from(LARGEST_DPB_MBS.checked_div(picture).unwrap_or(0))
+                .unwrap_or(MOST_FRAMES)
+        }
+        frames => frames,
+    };
+    frames
+        .max(usize::from(sps.max_num_ref_frames))
+        .clamp(1, MOST_FRAMES)
+}
+
+/// The largest MaxDpbMbs of table A-1, levels 6 to 6.2's.
+const LARGEST_DPB_MBS: u32 = 696_320;
+
 /// MaxDpbFrames: Min(MaxDpbMbs ÷ (PicWidthInMbs × FrameHeightInMbs), 16), with MaxDpbMbs from
 /// table A-1; 16 for a level the table doesn't have.
 fn max_dpb_frames(sps: &Sps) -> usize {
@@ -81,7 +101,7 @@ fn max_dpb_frames(sps: &Sps) -> usize {
         42 => 34_816,
         50 => 110_400,
         51 | 52 => 184_320,
-        60..=62 => 696_320,
+        60..=62 => LARGEST_DPB_MBS,
         _ => return MOST_FRAMES,
     };
     let picture = sps.width_in_mbs().saturating_mul(sps.frame_height_in_mbs());

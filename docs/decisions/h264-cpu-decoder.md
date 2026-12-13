@@ -27,13 +27,16 @@ slice headers, picture order counts, the decoded picture buffer and the referenc
   starting mid-way, a lost picture) predicts from a mid-grey picture, and frames inferred for a
   gap in `frame_num` are filled from the last reference picture, as the GPU path fills them.
   Redundant slices are passed over.
-- **Hostile input:** every picture's planes and grids are allocations within `Limits`, and the
-  decoder keeps at most 18 pictures (16 references, the one being decoded, a grey stand-in), so
-  a stream's memory is bounded by them. Every loop is bounded by the picture's macroblocks or a
-  fixed count; Exp-Golomb codes past 31 zeros, levels past 16 bits and the like are refused or
-  clamped where a conformant stream can't reach them, so nothing overflows. No `unsafe`. The
-  `h264_cpu` fuzz target checks that nothing panics or hangs and that every frame is a whole
-  NV12 picture.
+- **Hostile input:** every picture's planes and grids are allocations within `Limits`, and
+  all of the decoder's pictures together (the buffer's frames, the picture being decoded and a
+  grey stand-in) stay within 16 of the largest allocations the limits allow: past that, the
+  buffer is held to the frames the level allows (a level table A-1 lacks counts as its
+  largest), and a stream that doesn't fit even so is refused (`Error::TooLarge`). Every loop
+  is bounded by the picture's macroblocks or a fixed count; Exp-Golomb codes past 31 zeros,
+  levels past 16 bits and the like are refused or clamped where a conformant stream can't
+  reach them, so nothing overflows. A macroblock that reads past its slice's data is concealed
+  with the rest. No `unsafe`. The `h264_cpu` fuzz target checks that nothing panics or hangs
+  and that every frame is a whole NV12 picture.
 - **Tables:** the CAVLC code tables, CABAC's range and transition tables, context
   initialisation values, scans, quantisation and deblocking tables were written from the
   specification's tables. The tests check what can be checked without the text: each VLC table

@@ -15,6 +15,7 @@ use crate::picture::Current;
 use crate::recon::Coeffs;
 use crate::store::Stored;
 
+mod checks;
 mod picture;
 
 use picture::Pending;
