@@ -13,8 +13,9 @@
 //! `pieria convert FILE
 //! OUT --to alac` writes the first audio stream as ALAC in an M4A file (see [`convert`]), and
 //! `--to eac3` or `--to ac3` an audio stream as E-AC-3 or AC-3, raw or in MP4 (see [`encode`]),
-//! and `--to mp3` the first audio stream as an MP3 file (see [`mp3`]), and `--to opus` as an
-//! Ogg Opus file (see [`opus`]). `pieria gpu` describes the
+//! and `--to mp3` the first audio stream as an MP3 file (see [`mp3`]), `--to opus` as an Ogg
+//! Opus file (see [`opus`]), and `--to flac` as a FLAC file (see [`convert::flac`]); with
+//! `--copy-tags`, they copy the source's tags. `pieria gpu` describes the
 //! machine's GPUs and their video codec operations (see [`gpu`]), with exit statuses of its own,
 //! and `pieria gpu-encode` encodes raw pictures to H.264 or H.265 on a GPU (see [`gpu_encode`]);
 //! `pieria gpu-decode` decodes H.264, H.265 or AV1 to raw pictures on one, through Vulkan Video,
@@ -102,13 +103,16 @@ const USAGE: &str = "usage: pieria probe FILE
                   [--channels 1|2] [--rate HZ] [--loudness]
        pieria silence [--threads N] [--noise LEVEL] [--duration SECONDS] FILE [STREAM]
        pieria convert [--threads N] FILE OUT --to alac [--channels 1|2|6]
-                      [--levels CENTRE,SURROUND,LFE] [--compress OPTIONS] [--tag KEY=VALUE]...
+                      [--levels CENTRE,SURROUND,LFE] [--compress OPTIONS] [--copy-tags]
+                      [--tag KEY=VALUE]...
+       pieria convert [--threads N] FILE OUT --to flac [--channels 1|2] [--copy-tags]
+                      [--tag KEY=VALUE]...
        pieria convert [--threads N] FILE OUT --to eac3|ac3 [--stream N] [--bitrate KBPS]
                       [--dialnorm DB] [--format raw|mp4]
        pieria convert [--threads N] FILE OUT --to mp3 [--bitrate KBPS] [--channels 1|2]
-                      [--tag KEY=VALUE]...
+                      [--copy-tags] [--tag KEY=VALUE]...
        pieria convert [--threads N] FILE OUT --to aac [--bitrate KBPS | --quality Q]
-                      [--channels 1|2] [--format m4a|adts] [--tag KEY=VALUE]...
+                      [--channels 1|2] [--format m4a|adts] [--copy-tags] [--tag KEY=VALUE]...
        pieria convert [--threads N] FILE OUT --to opus [--bitrate KBPS] [--channels 1|2]
                       [--tag KEY=VALUE]...
        pieria remux FILE DIR --video N [--audio N] --starts NS,NS,... [--from SEGMENT]
@@ -204,6 +208,9 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
         [command, rest @ ..] if command == "convert" && mp3::wanted(rest) => mp3::run(rest),
         [command, rest @ ..] if command == "convert" && aac::wanted(rest) => aac::run(rest),
         [command, rest @ ..] if command == "convert" && opus::wanted(rest) => opus::run(rest),
+        [command, rest @ ..] if command == "convert" && convert::flac::wanted(rest) => {
+            convert::flac::run(rest)
+        }
         [command, rest @ ..] if command == "convert" => convert::run(rest),
         [command, rest @ ..] if command == "remux" && remux::matroska::wanted(rest) => {
             remux::matroska::run(rest)

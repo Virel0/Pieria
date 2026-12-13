@@ -16,6 +16,7 @@ mod mp4;
 mod ogg;
 mod report;
 pub mod speakers;
+pub mod tags;
 mod ts;
 mod video;
 

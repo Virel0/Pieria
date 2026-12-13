@@ -22,6 +22,7 @@ pieria-compress = { path = "../pieria-compress" }
 pieria-avi = { path = "../pieria-avi" }
 pieria-core = { path = "../pieria-core" }
 pieria-downmix = { path = "../pieria-downmix" }
+pieria-flac = { path = "../pieria-flac" }
 pieria-fmp4 = { path = "../pieria-fmp4" }
 pieria-gpu = { path = "../pieria-gpu", features = ["serde"] }
 pieria-h264 = { path = "../pieria-h264" }
