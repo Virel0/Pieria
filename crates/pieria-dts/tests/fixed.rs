@@ -236,3 +236,28 @@ fn a_core_of_another_length_or_without_a_channel_is_refused() {
         assert!(matches!(e, pieria_core::Error::Unsupported { .. }), "{e:?}");
     }
 }
+
+#[test]
+fn a_rebuild_restarted_by_every_frame_is_still_refused_within_a_second() {
+    // A host saying a frame was missed before every one keeps restarting the rebuild: the
+    // second's budget runs on regardless, so the stream is refused rather than held back
+    // without end.
+    let once = bytes("5.1-768.dts");
+    let data: Vec<u8> = once.iter().copied().cycle().take(once.len() * 12).collect();
+    let mut decoder = FixedDecoder::default();
+    let mut results = Vec::new();
+    let mut at = 0;
+    while at + 4 <= data.len() {
+        let size = pieria_headers::dts::parse_core(&data[at..]).unwrap().size;
+        if at > 0 {
+            decoder.missed();
+        }
+        results.push(decoder.decode(&data[at..]).map(|_| ()));
+        at += size;
+    }
+    let refused = results
+        .iter()
+        .position(|r| matches!(r, Err(pieria_core::Error::Unsupported { .. })))
+        .unwrap();
+    assert!((90..100).contains(&refused), "{refused}");
+}

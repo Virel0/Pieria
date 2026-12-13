@@ -152,9 +152,15 @@ impl FixedDecoder {
 
     /// Says that a frame of the stream was missed, as where a container's timestamps jump or
     /// bytes of a raw stream were stepped over, so that the frames after it are held back
-    /// until the state is rebuilt.
+    /// until the state is rebuilt. A rebuild already under way starts over but keeps the time
+    /// it has taken, so that one that never ends is refused after a second however often it
+    /// restarts.
     pub fn missed(&mut self) {
-        self.rebuilding = Some(Rebuilding::default());
+        let waited = self.rebuilding.map_or(0, |r| r.waited);
+        self.rebuilding = Some(Rebuilding {
+            waited,
+            ..Rebuilding::default()
+        });
     }
 
     /// Decodes a frame into the decoder's buffers; gives whether all its samples are right,

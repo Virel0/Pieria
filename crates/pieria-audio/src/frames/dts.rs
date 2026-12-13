@@ -104,7 +104,13 @@ pub(super) fn dts(
         // The frame's size only where the substream's CRCs vouch for it.
         let size = found.as_ref().ok().and_then(Option::as_ref).map(|f| f.size);
         let core = pieria_headers::dts::parse_core(data).ok();
-        frames.next = core.and_then(|c| after(at, size, c.samples, c.sample_rate));
+        // A frame laced into a container's block after its first has no timestamp of its own:
+        // it starts where the one before it should have ended.
+        let from = at.or(frames
+            .next
+            .map(|(next, _)| next)
+            .filter(|n| matches!(n, Place::Time(_))));
+        frames.next = core.and_then(|c| after(from, size, c.samples, c.sample_rate));
         frames.substream = match (at, core) {
             (Some(Place::Byte(at)), Some(c)) => Some(Place::Byte(at + c.size as u64)),
             _ => None,

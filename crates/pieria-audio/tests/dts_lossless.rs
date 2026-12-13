@@ -239,3 +239,86 @@ fn a_frame_lost_from_a_container_holds_the_next_back() {
         assert_eq!(samples[..], whole[speaker][..512], "speaker {speaker:#x}");
     }
 }
+
+/// An EBML element: its ID, an eight-byte size, its body.
+fn element(id: &[u8], body: &[u8]) -> Vec<u8> {
+    let mut out = id.to_vec();
+    out.push(0x01);
+    out.extend_from_slice(&(body.len() as u64).to_be_bytes()[1..]);
+    out.extend_from_slice(body);
+    out
+}
+
+/// A Matroska file of one DTS track holding `frames`, `per` laced into each SimpleBlock by
+/// Xiph lacing, at 512 samples a frame and 48 kHz, millisecond timestamps.
+fn laced_matroska(frames: &[&[u8]], per: usize) -> Vec<u8> {
+    let header = [
+        element(&[0x42, 0x86], &[1]),
+        element(&[0x42, 0xF7], &[1]),
+        element(&[0x42, 0xF2], &[4]),
+        element(&[0x42, 0xF3], &[8]),
+        element(&[0x42, 0x82], b"matroska"),
+        element(&[0x42, 0x87], &[4]),
+        element(&[0x42, 0x85], &[2]),
+    ]
+    .concat();
+    let info = element(
+        &[0x15, 0x49, 0xA9, 0x66],
+        &element(&[0x2A, 0xD7, 0xB1], &1_000_000u32.to_be_bytes()),
+    );
+    let audio = [
+        element(&[0xB5], &48_000f64.to_be_bytes()),
+        element(&[0x9F], &[8]),
+    ]
+    .concat();
+    let track = [
+        element(&[0xD7], &[1]),
+        element(&[0x73, 0xC5], &[1]),
+        element(&[0x83], &[2]),
+        element(&[0x86], b"A_DTS"),
+        element(&[0xE1], &audio),
+    ]
+    .concat();
+    let tracks = element(&[0x16, 0x54, 0xAE, 0x6B], &element(&[0xAE], &track));
+    let mut cluster = element(&[0xE7], &[0]);
+    for (b, block) in frames.chunks(per).enumerate() {
+        // 512 samples at 48 kHz is 32 / 3 ms.
+        let time = (b * per * 32 / 3) as i16;
+        let mut body = vec![0x81];
+        body.extend_from_slice(&time.to_be_bytes());
+        body.push(0x80 | 0x02);
+        body.push((block.len() - 1) as u8);
+        for frame in &block[..block.len() - 1] {
+            body.extend(std::iter::repeat_n(255u8, frame.len() / 255));
+            body.push((frame.len() % 255) as u8);
+        }
+        for frame in block {
+            body.extend_from_slice(frame);
+        }
+        cluster.extend(element(&[0xA3], &body));
+    }
+    let segment = [info, tracks, element(&[0x1F, 0x43, 0xB6, 0x75], &cluster)].concat();
+    [
+        element(&[0x1A, 0x45, 0xDF, 0xA3], &header),
+        element(&[0x18, 0x53, 0x80, 0x67], &segment),
+    ]
+    .concat()
+}
+
+#[test]
+fn frames_laced_into_a_block_follow_on_from_its_timestamp() {
+    // xll-core.dtshd three times over, three frames laced into each block: every block's
+    // timestamp is three frames on from the last, which is no gap.
+    let once = std::fs::read(here("../pieria-dts/tests/files/xll-core.dtshd")).unwrap();
+    let raw: Vec<u8> = once.iter().copied().cycle().take(once.len() * 3).collect();
+    let mut frames = Vec::new();
+    let mut at = 0;
+    while at < raw.len() {
+        let size = pieria_dts::lossless_data(&raw[at..]).unwrap().unwrap().size;
+        frames.push(&raw[at..at + size]);
+        at += size;
+    }
+    let want = decode_bytes(&raw).unwrap();
+    let got = decode_bytes(&laced_matroska(&frames, 3)).unwrap();
+    assert_eq!(got, want);
+}

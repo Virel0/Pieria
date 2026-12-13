@@ -65,7 +65,11 @@ pub(crate) fn decode<S: Source + Sync + ?Sized>(
         // end's is dropped.
         let padding = frame.discard_padding.and_then(|ns| u64::try_from(ns).ok());
         sink.cut_next(padding.map_or(0, |ns| samples_in(ns, rate)), None);
-        if let Ok(ticks) = u64::try_from(frame.timestamp) {
+        // Frames laced into a block share its timestamp: only the first one's says where it
+        // starts, the rest follow on from it.
+        if let Ok(ticks) = u64::try_from(frame.timestamp)
+            && frame.lace.index == 0
+        {
             frames.place(Place::Time(ticks.saturating_mul(mkv.info.timestamp_scale)));
         }
         let flow = frames.packet(&frame.data, &mut sink, &mut tally);
