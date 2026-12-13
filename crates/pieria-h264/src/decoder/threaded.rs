@@ -109,10 +109,10 @@ fn work(
 impl Workers {
     /// Hands `job` to the workers, first taking back a finished picture if as many as may be
     /// are with them. Gives what that picture's decoding found.
-    pub(super) fn send(&mut self, job: Job) -> Result<Done, DecodeError> {
-        let mut found = Done::default();
+    pub(super) fn send(&mut self, job: Job) -> Result<Option<Done>, DecodeError> {
+        let mut found = None;
         if self.pending >= self.window {
-            found = self.receive()?;
+            found = Some(self.receive()?);
         }
         let sent = self.jobs.as_ref().is_some_and(|j| j.send(job).is_ok());
         if !sent {
@@ -127,13 +127,11 @@ impl Workers {
         self.window
     }
 
-    /// Waits for every picture with the workers. Gives what their decoding found.
-    pub(super) fn drain(&mut self) -> Result<Done, DecodeError> {
-        let mut found = Done::default();
+    /// Waits for every picture with the workers. Gives what each one's decoding found.
+    pub(super) fn drain(&mut self) -> Result<Vec<Done>, DecodeError> {
+        let mut found = Vec::new();
         while self.pending > 0 {
-            let d = self.receive()?;
-            found.damaged_slices += d.damaged_slices;
-            found.concealed_macroblocks += d.concealed_macroblocks;
+            found.push(self.receive()?);
         }
         Ok(found)
     }
@@ -156,3 +154,6 @@ impl Drop for Workers {
         self.jobs = None;
     }
 }
+
+#[cfg(test)]
+mod tests;

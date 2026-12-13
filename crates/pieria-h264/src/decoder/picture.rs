@@ -271,13 +271,15 @@ impl Decoder {
             conceal_from,
             shared,
             limits: self.limits,
+            index: self.ledger.open(),
+            #[cfg(test)]
+            panic: self.panic_jobs,
         };
         let found = match self.workers.as_mut() {
             Some(w) => w.send(job)?,
-            None => self.worker.run(&job, &self.pool)?,
+            None => Some(self.worker.run(&job, &self.pool)?),
         };
-        self.stats.damaged_slices += found.damaged_slices;
-        self.stats.concealed_macroblocks += found.concealed_macroblocks;
+        self.take_back(found);
         let stored = Stored {
             frame,
             id: p.id,
@@ -306,6 +308,30 @@ impl Decoder {
                 Ok(())
             }
         }
+    }
+}
+
+impl Decoder {
+    /// For tests: the picture being decoded made into a job and dropped unrun; gives its frame.
+    #[cfg(test)]
+    pub(crate) fn unrun_job(&mut self) -> Option<Arc<Frame>> {
+        let p = self.current.take()?;
+        let frame = Arc::new(Frame::new(1, 1, &self.limits, None).ok()?);
+        let job = Job {
+            sps: p.sps,
+            pps: p.pps,
+            poc: p.poc,
+            scales: p.scales,
+            slices: p.slices,
+            frame: Arc::clone(&frame),
+            conceal_from: None,
+            shared: true,
+            limits: self.limits,
+            index: 0,
+            panic: false,
+        };
+        drop(job);
+        Some(frame)
     }
 }
 

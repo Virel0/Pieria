@@ -44,13 +44,39 @@ pub(crate) struct Job {
     /// Whether other threads read its rows as they are finished.
     pub(crate) shared: bool,
     pub(crate) limits: Limits,
+    /// Its place in decoding order.
+    pub(crate) index: u64,
+    /// For tests: its worker panics.
+    #[cfg(test)]
+    pub(crate) panic: bool,
+}
+
+impl Drop for Job {
+    /// A picture whose job goes without being decoded, as when every worker has stopped and
+    /// the queue is dropped with it waiting, is given up, so no thread waits for it forever.
+    fn drop(&mut self) {
+        self.frame.give_up();
+    }
 }
 
 /// What decoding a picture found.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Done {
+    /// The picture's place in decoding order.
+    pub(crate) index: u64,
     pub(crate) damaged_slices: u64,
     pub(crate) concealed_macroblocks: u64,
+}
+
+impl Done {
+    /// The findings of two pictures together.
+    pub(crate) fn plus(self, other: Self) -> Self {
+        Self {
+            index: self.index.max(other.index),
+            damaged_slices: self.damaged_slices + other.damaged_slices,
+            concealed_macroblocks: self.concealed_macroblocks + other.concealed_macroblocks,
+        }
+    }
 }
 
 /// What a thread keeps between the pictures it decodes: the grids of the picture being
@@ -76,6 +102,10 @@ impl Worker {
     pub(crate) fn run(&mut self, job: &Job, pool: &Pool) -> Result<Done, Error> {
         let frame = &*job.frame;
         let _release = Release(frame);
+        #[cfg(test)]
+        if job.panic {
+            panic!("a worker stopping unexpectedly, for a test");
+        }
         let (mbs_x, mbs_y) = (frame.mbs_x, frame.mbs_y);
         let fits = |c: &Current| c.mbs_x == mbs_x && c.mbs_y == mbs_y;
         if !self.current.as_ref().is_some_and(fits) {
@@ -103,7 +133,10 @@ impl Worker {
             }
         }
         pic.reset();
-        let mut done = Done::default();
+        let mut done = Done {
+            index: job.index,
+            ..Done::default()
+        };
         let mut rows = Rows::new(pic, job.shared.then_some(frame));
         for (num, s) in (1..).zip(&job.slices) {
             if decode_slice(job, s, num, pic, &mut self.coeffs, &mut rows) {
