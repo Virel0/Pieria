@@ -24,6 +24,12 @@ impl Ledger {
         self.base + self.held.len() as u64
     }
 
+    /// How many pictures are held apart.
+    #[cfg(test)]
+    pub(crate) fn held(&self) -> usize {
+        self.held.len()
+    }
+
     /// Opens an entry for the next picture.
     pub(crate) fn open(&mut self) -> u64 {
         self.held.push_back(None);

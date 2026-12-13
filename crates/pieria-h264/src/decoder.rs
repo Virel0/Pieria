@@ -61,6 +61,10 @@ struct Kept<T> {
 /// (`Error::Unsupported`) as the first picture needing them begins. A stream may start
 /// anywhere: slices before the parameter sets they name are skipped, and pictures referring to
 /// pictures that aren't there predict from another picture instead, which is counted.
+///
+/// Once the sink fails, the decoder is finished: every later `push` and `finish` gives the
+/// sink's error again and does nothing, and the stats stay as they were when it failed, on any
+/// number of threads.
 #[derive(Debug)]
 pub struct Decoder {
     limits: Limits,
@@ -95,6 +99,8 @@ pub struct Decoder {
     ready: VecDeque<Ready>,
     /// What each picture's decoding found, by its place in decoding order.
     ledger: Ledger,
+    /// The sink's error, once it failed: the decoder is finished.
+    failed: Option<std::io::ErrorKind>,
     /// For tests: every picture's worker panics.
     #[cfg(test)]
     pub(crate) panic_jobs: bool,
@@ -126,6 +132,7 @@ impl Decoder {
             next_id: 0,
             ready: VecDeque::new(),
             ledger: Ledger::default(),
+            failed: None,
             #[cfg(test)]
             panic_jobs: false,
             out: Vec::new(),
@@ -150,6 +157,9 @@ impl Decoder {
     /// are ready, in output order. Refuses a stream the decoder doesn't decode, and stops when
     /// the sink fails.
     pub fn push(&mut self, nal: &[u8], sink: &mut Sink<'_>) -> Result<(), DecodeError> {
+        if let Some(kind) = self.failed {
+            return Err(DecodeError::Write(kind));
+        }
         let result = self.take(nal, sink);
         if let Err(e) = &result
             && self.workers.is_some()
@@ -204,6 +214,9 @@ impl Decoder {
 
     /// Ends the stream: decodes the last picture and hands on every picture still waiting.
     pub fn finish(&mut self, sink: &mut Sink<'_>) -> Result<(), DecodeError> {
+        if let Some(kind) = self.failed {
+            return Err(DecodeError::Write(kind));
+        }
         if let Err(e) = self.end_picture(sink) {
             if self.workers.is_some() {
                 self.settle(sink, !matches!(e, DecodeError::Write(_)));
@@ -336,6 +349,7 @@ impl Decoder {
             };
             if let Err(e) = sink(&frame) {
                 self.failed_at(&r);
+                self.failed = Some(e.kind());
                 return Err(DecodeError::Write(e.kind()));
             }
             self.stats.frames += 1;
@@ -352,6 +366,10 @@ impl Decoder {
             self.stats.concealed_macroblocks += d.concealed_macroblocks;
             self.ledger.record(d.index, d);
         }
+        // Only pictures from the first one waiting to be handed on may be asked about apart,
+        // so the ledger holds no more than the pictures in flight and waiting.
+        let first = self.ready.front().map_or(self.ledger.next(), |r| r.decoded);
+        self.ledger.settle_before(first);
     }
 
     /// Sets the stats to what they were when `r`, whose handing on just failed, was put out,

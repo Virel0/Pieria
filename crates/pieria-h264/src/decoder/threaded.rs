@@ -31,7 +31,8 @@ pub(crate) struct Workers {
 /// Runs `body` with a decoder whose pictures decode on `threads` worker threads at once,
 /// within `limits`; every thread count gives the same frames in the same order, and the same
 /// errors. With one thread none is started. Fails with [`Error::Thread`] if a thread can't be
-/// started or stops unexpectedly.
+/// started or stops unexpectedly. As on one thread, once the sink fails the decoder is
+/// finished: later calls give the sink's error, and the stats stay where they were.
 pub fn decode_threaded<R>(
     threads: Threads,
     limits: Limits,

@@ -415,3 +415,51 @@ fn damaged_streams_decode_alike_on_every_thread_count() {
     // The copies are damaged: most break a slice off.
     assert!(damaged_slices >= 10, "{damaged_slices}");
 }
+
+#[test]
+fn after_the_sink_fails_the_decoder_is_finished_on_every_thread_count() {
+    // The sink fails on its 2nd call; the caller goes on pushing every unit and finishing.
+    // Each call from the failure on is refused with the same error (on threads the failure
+    // may come out of a later call than on one), the sink isn't called again, and the stats
+    // stay where they were when it failed.
+    let data = std::fs::read(crates().join("pieria-h264/tests/files/cabac-temporal.h264")).unwrap();
+    let run = |threads: usize| {
+        pieria_h264::decode_threaded(Threads::new(threads), Limits::default(), |d| {
+            let mut calls = 0;
+            let mut sink = |_: &Frame<'_>| {
+                calls += 1;
+                if calls == 2 {
+                    return Err(std::io::Error::other("full"));
+                }
+                Ok(())
+            };
+            let mut errors = Vec::new();
+            let mut at_failure = None;
+            for nal in annex_b(&data) {
+                if let Err(e) = d.push(nal, &mut sink) {
+                    at_failure.get_or_insert(d.stats());
+                    errors.push(e);
+                }
+            }
+            errors.push(d.finish(&mut sink).unwrap_err());
+            at_failure.get_or_insert(d.stats());
+            // Finishing again is refused too, with nothing changed.
+            errors.push(d.finish(&mut sink).unwrap_err());
+            (
+                calls,
+                errors.first().cloned(),
+                errors.iter().all(|e| *e == errors[0]),
+                at_failure,
+                d.stats(),
+            )
+        })
+        .unwrap()
+    };
+    let one = run(1);
+    assert_eq!(one.0, 2);
+    assert!(one.2, "every call refused alike");
+    assert_eq!(one.3, Some(one.4), "stats moved after the failure");
+    for threads in [2, 3, 8] {
+        assert_eq!(run(threads), one, "{threads} threads");
+    }
+}

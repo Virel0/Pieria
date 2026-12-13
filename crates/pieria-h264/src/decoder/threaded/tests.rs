@@ -68,3 +68,20 @@ fn a_picture_dropped_undecoded_is_given_up() {
     let frame = d.unrun_job().unwrap();
     assert!(frame.finished());
 }
+
+#[test]
+fn the_ledger_holds_only_pictures_not_yet_settled() {
+    // Pictures decoded but never put out (refused by the buffer, or a stream of them) leave
+    // nothing behind in the ledger once back.
+    let mut d = crate::Decoder::new(&Limits::default());
+    for _ in 0..10_000 {
+        let index = d.ledger.open();
+        d.take_back(Some(super::Done {
+            index,
+            damaged_slices: 1,
+            concealed_macroblocks: 2,
+        }));
+    }
+    assert!(d.ledger.held() <= 1, "{}", d.ledger.held());
+    assert_eq!(d.ledger.sum_before(10_000).damaged_slices, 10_000);
+}
