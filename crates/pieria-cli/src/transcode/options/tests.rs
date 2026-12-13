@@ -23,7 +23,7 @@ fn reads_what_melete_asks_for() {
     assert_eq!(o.height, Some(720));
     assert_eq!(o.processing.tonemap, Some(203));
     assert_eq!(o.offset_ms, 10_000);
-    assert!(o.is_fmp4());
+    assert_eq!(o.format(), Format::Fmp4);
     let audio = o.audio.unwrap();
     assert_eq!((audio.stream, audio.channels, audio.bit_rate), (1, 2, None));
     assert!(audio.levels.is_some() && audio.compress.is_none());
@@ -32,11 +32,11 @@ fn reads_what_melete_asks_for() {
 #[test]
 fn defaults_follow_the_codec() {
     let o = options(&args(BASE)).unwrap();
-    assert!(!o.is_fmp4());
+    assert_eq!(o.format(), Format::Ts);
     assert_eq!(o.encoder.rate_control, RateControl::ConstantQp(23));
     assert!(o.audio.is_none() && !o.processing.burn);
     let o = options(&args(&BASE.replace("h264", "h265"))).unwrap();
-    assert!(o.is_fmp4());
+    assert_eq!(o.format(), Format::Fmp4);
 }
 
 #[test]
@@ -98,6 +98,29 @@ fn refuses_what_doesnt_fit() {
     ] {
         let line = format!("{BASE} {extra}");
         assert_eq!(options(&args(&line)), None, "{extra}");
+    }
+}
+
+#[test]
+fn whole_files_take_no_starts() {
+    let o = options(&args(
+        "in.mkv out.mp4 --video 0 --codec h264 --format mp4 --audio 1",
+    ))
+    .unwrap();
+    assert_eq!(o.format(), Format::Mp4);
+    assert!(o.format().whole() && o.starts.is_empty());
+    let o = options(&args(
+        "in.mkv out.mkv --video 0 --codec h265 --qp 22 --format mkv",
+    ))
+    .unwrap();
+    assert_eq!(o.format(), Format::Mkv);
+    for refused in [
+        "in.mkv out.mp4 --video 0 --codec h264 --format mp4 --starts 0",
+        "in.mkv out.mp4 --video 0 --codec h264 --format mp4 --offset-ms 10000",
+        "in.mkv out.mkv --video 0 --codec h265 --format mkv --audio 1",
+        "in.mkv out --video 0 --codec h264 --format ts",
+    ] {
+        assert_eq!(options(&args(refused)), None, "{refused}");
     }
 }
 

@@ -1,3 +1,4 @@
+use super::encoders::{MOST_PICTURES, VideoCodec};
 use super::*;
 
 #[test]
@@ -26,7 +27,9 @@ fn a_call_takes_the_longest_segment_with_two_to_spare() {
     assert_eq!(gop(&[0, 6 * s, 20 * s], 1, [25, 1]), 352);
     // One segment: six seconds' worth.
     assert_eq!(gop(&[0], 0, [30, 1]), 182);
-    assert_eq!(gop(&[0, 100_000 * s], 0, [60, 1]), MOST_PICTURES);
+    // A very long segment is encoded twenty seconds at a time.
+    assert_eq!(gop(&[0, 100_000 * s], 0, [60, 1]), 1202);
+    assert_eq!(gop(&[0, 100_000 * s], 0, [10_000, 1]), MOST_PICTURES);
 }
 
 #[test]
@@ -182,4 +185,32 @@ fn empty_edits_count_until_the_first_that_shows_media() {
     );
     assert_eq!(empty_edits_ns(&[edit(100, Some(1024))], 48_000), 0);
     assert_eq!(empty_edits_ns(&[], 0), 0);
+}
+
+#[test]
+fn vaapi_decoding_is_refused_up_front_where_the_depth_changes() {
+    // An 8-bit source asked for H.265 at 10 bits: the depth changes, which needs processing,
+    // which only Vulkan Video's decoders do. Refused before any GPU is opened.
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/files/h264-pyramid-176x144.mkv");
+    let out = std::env::temp_dir().join(format!(
+        "pieria-transcode-vaapi-depth-{}",
+        std::process::id()
+    ));
+    let args: Vec<OsString> = [path.as_os_str(), out.as_os_str()]
+        .into_iter()
+        .map(OsString::from)
+        .chain(
+            [
+                "--video", "0", "--starts", "0", "--codec", "h265", "--qp", "30", "--depth", "10",
+            ]
+            .into_iter()
+            .chain(["--api", "vaapi"])
+            .map(OsString::from),
+        )
+        .collect();
+    let o = options::options(&args).unwrap();
+    let refused = transcode(&o).unwrap_err();
+    assert_eq!(refused.code, 2, "{}", refused.message);
+    let _ = std::fs::remove_dir_all(out);
 }

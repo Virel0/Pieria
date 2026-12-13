@@ -19,8 +19,9 @@ use pieria_ts::{Codec as TsCodec, StreamSetup, Writer};
 
 use super::audio::{AudioFrame, AudioSetup, FRAME};
 use super::encoders::VideoCodec;
+use super::output::{Leftovers, Output};
 use super::units::{ParameterSets, Sample};
-use crate::remux::output::{Output, write_atomically, write_failure};
+use crate::remux::output::{Output as Segments, write_atomically, write_failure};
 use crate::{Failure, failure};
 
 /// MPEG-TS's clock, and the clock fMP4's video counts in.
@@ -46,6 +47,9 @@ pub(crate) struct Segment<'a> {
     /// a frame's duration at the end of the stream.
     pub(crate) end_ns: i64,
     pub(crate) audio: &'a [AudioFrame],
+    /// Whether the segment ends with these pictures: a segment longer than one encoder call
+    /// takes comes in parts.
+    pub(crate) ends: bool,
 }
 
 /// The video's codec, picture size and colour.
@@ -60,7 +64,7 @@ pub(crate) struct VideoSetup {
 /// Writes the segments.
 pub(crate) struct Hls<'a> {
     dir: &'a Path,
-    out: Output<'a>,
+    out: Segments<'a>,
     offset_ns: i64,
     /// The streams, once the first picture and the audio's first block are in.
     video: Option<VideoSetup>,
@@ -68,6 +72,10 @@ pub(crate) struct Hls<'a> {
     /// Made from the first segment's parameter sets.
     muxer: Option<Muxer>,
     fmp4: bool,
+    /// The segment written in parts so far, if one is under way, and its first picture's time.
+    open: Option<(usize, i64)>,
+    /// Its temporary file, removed if the run stops before the segment is whole.
+    leftovers: Leftovers,
 }
 
 enum Muxer {
@@ -86,48 +94,15 @@ impl<'a> Hls<'a> {
         std::fs::create_dir_all(dir).map_err(|e| write_failure(&e))?;
         Ok(Self {
             dir,
-            out: Output::new(dir, first, starts_ns, CLOCK, fmp4),
+            out: Segments::new(dir, first, starts_ns, CLOCK, fmp4),
             offset_ns,
             video: None,
             audio: None,
             muxer: None,
             fmp4,
+            open: None,
+            leftovers: Leftovers::default(),
         })
-    }
-
-    /// Says what the streams are, before the first segment is written.
-    pub(crate) fn set_streams(&mut self, video: VideoSetup, audio: Option<AudioSetup>) {
-        self.video = Some(video);
-        self.audio = audio;
-    }
-
-    /// Writes `segment`, its pictures coded with `sets`.
-    pub(crate) fn write(
-        &mut self,
-        segment: &Segment<'_>,
-        sets: &ParameterSets,
-    ) -> Result<(), Failure> {
-        if self.muxer.is_none() {
-            self.muxer = Some(self.start(sets)?);
-        }
-        let bytes = match &mut self.muxer {
-            Some(Muxer::Ts(writer)) => ts(writer, segment, self.offset_ns, self.audio.as_ref()),
-            Some(Muxer::Fmp4 { sequence }) => {
-                let fragment = fragment(*sequence, segment, self.offset_ns, self.audio.as_ref());
-                *sequence = sequence.saturating_add(1);
-                fragment
-            }
-            None => Ok(Vec::new()),
-        }
-        .map_err(failure)?;
-        let start = segment.pictures.first().map_or(segment.end_ns, |p| p.ns);
-        let length = seconds(segment.end_ns.saturating_sub(start));
-        self.out.end(segment.number, &bytes, length)
-    }
-
-    /// Finishes the list.
-    pub(crate) fn finish(self) -> Result<(), Failure> {
-        self.out.finish()
     }
 
     /// The muxer for a stream coded with `sets`, and for fMP4 the init segment written.
@@ -164,6 +139,49 @@ impl<'a> Hls<'a> {
         let init = pieria_fmp4::init_segment(&tracks).map_err(failure)?;
         write_atomically(&self.dir.join("init.mp4"), &init)?;
         Ok(Muxer::Fmp4 { sequence: 1 })
+    }
+}
+
+impl Output for Hls<'_> {
+    fn set_streams(&mut self, video: VideoSetup, audio: Option<AudioSetup>) {
+        self.video = Some(video);
+        self.audio = audio;
+    }
+
+    fn write(&mut self, segment: &Segment<'_>, sets: &ParameterSets) -> Result<(), Failure> {
+        if self.muxer.is_none() {
+            self.muxer = Some(self.start(sets)?);
+        }
+        let bytes = match &mut self.muxer {
+            Some(Muxer::Ts(writer)) => ts(writer, segment, self.offset_ns, self.audio.as_ref()),
+            Some(Muxer::Fmp4 { sequence }) => {
+                let fragment = fragment(*sequence, segment, self.offset_ns, self.audio.as_ref());
+                *sequence = sequence.saturating_add(1);
+                fragment
+            }
+            None => Ok(Vec::new()),
+        }
+        .map_err(failure)?;
+        let first = segment.pictures.first().map_or(segment.end_ns, |p| p.ns);
+        let (_, start) = *self.open.get_or_insert((segment.number, first));
+        let part = self.dir.join(format!(
+            "seg{}.{}.part",
+            segment.number,
+            if self.fmp4 { "m4s" } else { "ts" }
+        ));
+        if !segment.ends {
+            // Written on to the segment's temporary file; it's put in place once whole.
+            self.leftovers.add(part);
+            return self.out.append(segment.number, &bytes);
+        }
+        self.open = None;
+        self.leftovers.forget(&part);
+        let length = seconds(segment.end_ns.saturating_sub(start));
+        self.out.end(segment.number, &bytes, length)
+    }
+
+    fn finish(self: Box<Self>) -> Result<(), Failure> {
+        self.out.finish()
     }
 }
 

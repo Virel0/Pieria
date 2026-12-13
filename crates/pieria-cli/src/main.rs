@@ -144,6 +144,7 @@ const USAGE: &str = "usage: pieria probe FILE
                         [--tonemap sdr|N] [--subtitles FILE [--subtitle-stream N] [--fonts DIR]]
                         [--audio N [--channels 1|2|6] [--audio-bitrate KBPS]
                                    [--levels CENTRE,SURROUND,LFE] [--compress OPTIONS]]
+       pieria transcode FILE OUT --video N --format mp4|mkv --codec h264|h265 [...]
        pieria decode IN -o OUT [--threads N]
        pieria nvenc-encode IN OUT --width W --height H --fps N[/D] --codec h264|h265|av1
                     [--qp N | --bitrate B [--rate-control cbr|vbr]] [--device N] [--gop N]

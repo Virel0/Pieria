@@ -34,6 +34,7 @@ mod write;
 pub use attachments::{Attachment, read_attachment};
 pub use blocks::{BlockMore, Frame, Lace, first_frames, keyframe_timestamps};
 pub use chapters::{Chapter, ChapterTitle, Edition};
+pub use compressed::restored;
 pub use cues::CuePoint;
 pub use frames::each_frame;
 pub use header::DocType;

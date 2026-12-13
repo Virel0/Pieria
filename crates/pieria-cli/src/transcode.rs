@@ -13,6 +13,7 @@
 //!                  [--subtitles FILE [--subtitle-stream N] [--fonts DIR]]
 //!                  [--audio N [--channels 1|2|6] [--audio-bitrate KBPS]
 //!                             [--levels CENTRE,SURROUND,LFE] [--compress OPTIONS]]
+//! pieria transcode FILE OUT --video N --format mp4|mkv --codec h264|h265 [...]
 //! ```
 //!
 //! FILE is a Matroska, WebM, MP4 or QuickTime file; `--video` and `--audio` name streams by
@@ -37,6 +38,13 @@
 //! frame before zero (status 2 below that). A segment no picture falls in fails the run
 //! (status 5), as a host waiting for it would wait for ever; where decoding stops part way, the
 //! segment it was in is neither written nor listed.
+//!
+//! **Whole files.** With `--format mp4` or `mkv`, OUT is one file and `--starts`, `--from` and
+//! `--offset-ms` aren't taken: a new segment, with an IDR picture, starts at the first picture
+//! 6 s or more after the last one's first, as Melete forces keyframes. MP4 ([`mp4`]) has its
+//! movie box before the samples, as ffmpeg's `+faststart` writes it; Matroska ([`matroska`]),
+//! from a Matroska file only, keeps every audio and subtitle track, attachment, chapter and tag
+//! of the source and takes no `--audio`.
 //!
 //! **Pictures.** `--scale WxH`, `--filter`, `--matrix` and `--tonemap` are `gpu-decode`'s;
 //! `--height H` scales to that height and the width ffmpeg's `scale=-2:H` gives (the nearest
@@ -70,7 +78,6 @@ use pieria_probe::{Container, Details, Report};
 use pieria_remux::{File, Start, Tracks};
 use serde::Serialize;
 
-use crate::gpu_decode::burn::{self, Script};
 use crate::gpu_decode::nvdec::{Api, open_decoder};
 use crate::{Failure, USAGE, failure, open, print_json};
 
@@ -78,14 +85,19 @@ mod audio;
 mod encode;
 mod encoders;
 mod hls;
+mod matroska;
+mod mp4;
 mod options;
+mod output;
 mod placement;
+mod setup;
 mod units;
 mod video;
 
 use encode::{Decoded, Encoded, Encoding, Fed};
-use encoders::{MOST_PICTURES, VideoCodec};
-use options::Options;
+use options::{Format, Options};
+use output::Output;
+use setup::*;
 
 /// Pictures decoded ahead of the encoder, and audio frames ahead of the segments.
 const PICTURES_AHEAD: usize = 4;
@@ -170,6 +182,7 @@ fn transcode(o: &Options) -> Result<Summary, Failure> {
     if let Some(h) = o.height {
         processing.scale = Some([even_width(details.width, details.height, h), h]);
     }
+    options::check_api(o, &processing)?;
     let script = script(o, start.as_ref().map(|s| s.1))?;
     let input = video::Input {
         source: &source,
@@ -185,25 +198,45 @@ fn transcode(o: &Options) -> Result<Summary, Failure> {
     };
     let zero_ns = audio_zero(&source, &file, &report, o)?;
     let frame_rate = frame_rate(details.frame_rate);
-    let offset_ns = o.offset_ms.saturating_mul(1_000_000);
-    let hls = hls::Hls::new(&o.dir, (o.from, &o.starts), o.is_fmp4(), offset_ns)?;
+    let plan = plan(o, frame_rate);
+    let output: Box<dyn Output + '_> = match (o.format(), &read) {
+        (Format::Mp4, _) => Box::new(mp4::Mp4File::create(&o.dir)?),
+        (Format::Mkv, Read::Matroska(mkv)) => Box::new(matroska::MkvFile::create(
+            (&source, mkv),
+            stream.id,
+            &o.dir,
+        )?),
+        (Format::Mkv, Read::Mp4(_)) => {
+            return Err(unsupported("Matroska output from other than Matroska"));
+        }
+        (format, _) => {
+            let offset_ns = o.offset_ms.saturating_mul(1_000_000);
+            let fmp4 = format == Format::Fmp4;
+            Box::new(hls::Hls::new(
+                &o.dir,
+                (plan.from, &plan.starts),
+                fmp4,
+                offset_ns,
+            )?)
+        }
+    };
     let encoding = Encoding {
         wanted: o.encoder,
         frame_rate,
-        gop: gop(&o.starts, o.from, frame_rate),
+        gop: plan.gop,
         colour: colour(details.colour.as_ref(), &processing),
-        last: o.starts.len() - 1,
-        hls,
+        last: plan.last,
+        output,
         audio: None,
     };
-    let (decoded, encoded) = run_threads(o, &input, &processed, encoding, zero_ns)?;
+    let (decoded, encoded) = run_threads(o, &plan, (&input, &processed), encoding, zero_ns)?;
     Ok(Summary {
         decode_api: decoded.0,
         decoder: decoded.1,
         encode_api: encoded.api,
         encoder: encoded.device,
         codec: o.encoder.codec.name(),
-        format: if o.is_fmp4() { "fmp4" } else { "ts" },
+        format: o.format().name(),
         width: encoded.size[0],
         height: encoded.size[1],
         bit_depth: encoded.depth,
@@ -221,8 +254,8 @@ fn transcode(o: &Options) -> Result<Summary, Failure> {
 /// that used Vulkan ended.
 fn run_threads(
     o: &Options,
-    input: &video::Input<'_>,
-    processing: &video::Processing<'_>,
+    plan: &Plan,
+    (input, processing): (&video::Input<'_>, &video::Processing<'_>),
     mut encoding: Encoding<'_>,
     zero_ns: i64,
 ) -> Result<((&'static str, String), Encoded), Failure> {
@@ -236,7 +269,7 @@ fn run_threads(
     };
     let mut decoder = open_decoder(&mut gpu, &mut va, api, input.codec, device, &limits)
         .map_err(|s| s.failure)?;
-    let from_ns = o.starts.get(o.from).copied().unwrap_or(0);
+    let from_ns = plan.starts.get(plan.from).copied().unwrap_or(0);
     let (pictures, receive) = mpsc::sync_channel::<Fed>(PICTURES_AHEAD);
     let (back, returned) = mpsc::channel::<Vec<u8>>();
     let (tell, decoded_on) = mpsc::channel::<placement::DecodedOn>();
@@ -256,7 +289,7 @@ fn run_threads(
                 encode::run(encoding, (&receive, &decoded_on), &back)
             })
             .map_err(|_| failure(Error::Thread))?;
-        let mut cuts = video::Cuts::new(o.starts.clone(), o.from);
+        let mut cuts = cuts(plan);
         let mut stopped = false;
         let mut out = |frame: &pieria_gpu::decode::Frame<'_>, ns: i64| {
             let Some(segment) = cuts.place(ns) else {
@@ -359,137 +392,6 @@ fn start(
         pieria_remux::start_at(source, file, tracks.video, ticks, &limits).map_err(failure)?;
     let first = list.keyframes.first().map_or(0, |k| k.pts_ns);
     Ok(Some((start, keyframe.pts_ns.saturating_sub(first))))
-}
-
-/// The bit depth to encode at: `--depth`, or 8 for H.264 and tone-mapped pictures, else the
-/// source's.
-fn target_depth(o: &Options, source: u8) -> u8 {
-    match (o.depth, o.encoder.codec) {
-        (Some(d), _) => d,
-        (None, VideoCodec::H264) => 8,
-        (None, VideoCodec::H265) if o.processing.tonemap.is_some() => 8,
-        (None, VideoCodec::H265) => {
-            if source > 8 {
-                10
-            } else {
-                8
-            }
-        }
-    }
-}
-
-/// The width ffmpeg's `scale=-2:H` gives a `width` by `height` picture scaled to `to` high: the
-/// even number nearest to the width that keeps its shape.
-fn even_width(width: u32, height: u32, to: u32) -> u32 {
-    let exact = u64::from(width) * u64::from(to);
-    let pairs = (exact + u64::from(height)) / (2 * u64::from(height.max(1)));
-    u32::try_from(pairs * 2).unwrap_or(u32::MAX).max(2)
-}
-
-/// The subtitles to burn in, timed from the video's first picture: `offset_ns` is how far the
-/// keyframe reading starts at comes after the stream's first.
-fn script(o: &Options, offset_ns: Option<i64>) -> Result<Option<Script>, Failure> {
-    let Some(file) = &o.subtitles else {
-        return Ok(None);
-    };
-    let same = crate::gpu_decode::same_file(file, &o.file);
-    let streams = burn::Streams {
-        subtitles: o.subtitle_stream,
-        video: same.then_some(o.video),
-    };
-    let limits = Limits::default();
-    let mut script = Script::read_stream(file, streams, o.fonts.as_ref(), &limits)?;
-    script.offset_ns = offset_ns.unwrap_or(0);
-    Ok(Some(script))
-}
-
-/// When the audio stream's first sample is shown: a Matroska track's first block's time; in an
-/// MP4 file, where its empty edits end ([`empty_edits_ns`]), as `pieria-audio` decodes from the
-/// first edit that shows media and the video's times include the empty edits.
-fn audio_zero(
-    source: &std::fs::File,
-    file: &File<'_>,
-    report: &Report,
-    o: &Options,
-) -> Result<i64, Failure> {
-    let Some(wanted) = &o.audio else {
-        return Ok(0);
-    };
-    let stream = report
-        .streams
-        .get(wanted.stream)
-        .filter(|s| matches!(s.details, Details::Audio(_)))
-        .ok_or_else(|| Failure::new(2, "--audio names a stream that isn't audio"))?;
-    let mkv = match file {
-        File::Matroska(mkv) => mkv,
-        File::Mp4(movie) => {
-            let track = movie.tracks.iter().find(|t| u64::from(t.id) == stream.id);
-            return Ok(track.map_or(0, |t| empty_edits_ns(&t.edits, movie.timescale)));
-        }
-        File::Avi(..) => return Ok(0),
-    };
-    let limits = Limits::default();
-    let first = pieria_mkv::first_frames(source, mkv, &[stream.id], 1, &limits).map_err(failure)?;
-    let scale = i64::try_from(mkv.info.timestamp_scale).unwrap_or(1_000_000);
-    Ok(first
-        .first()
-        .map_or(0, |f| f.timestamp.saturating_mul(scale)))
-}
-
-/// How long an MP4 track's leading empty edits last, in nanoseconds: `edits`' durations are in
-/// ticks of the movie's `timescale`.
-fn empty_edits_ns(edits: &[pieria_mp4::Edit], timescale: u32) -> i64 {
-    let ticks: u64 = edits
-        .iter()
-        .take_while(|e| e.media_time.is_none())
-        .map(|e| e.duration)
-        .fold(0, u64::saturating_add);
-    let ns = u128::from(ticks) * 1_000_000_000 / u128::from(timescale.max(1));
-    i64::try_from(ns).unwrap_or(i64::MAX)
-}
-
-/// The colour of the pictures encoded, as the container describes it: BT.709 where tone-mapped,
-/// else the source's with the matrix `--matrix` names; none where the source says nothing.
-fn colour(
-    source: Option<&pieria_probe::Colour>,
-    processing: &crate::gpu_decode::process::Wanted,
-) -> Option<([u8; 3], bool)> {
-    if processing.tonemap.is_some() {
-        return Some(([1, 1, 1], false));
-    }
-    let c = source?;
-    let matrix = match processing.matrix {
-        Some(pieria_gpu::picture::Matrix::Bt709) => 1,
-        Some(pieria_gpu::picture::Matrix::Bt601) => 6,
-        Some(pieria_gpu::picture::Matrix::Bt2020) => 9,
-        None => c.matrix,
-    };
-    let codes = [c.primaries, c.transfer, matrix];
-    (codes != [2, 2, 2]).then_some((codes, c.full_range.unwrap_or(false)))
-}
-
-/// The frame rate the encoder is told, as `[numerator, denominator]`: the stream's, or 24 a
-/// second where it gives none.
-fn frame_rate(rate: Option<(u64, u64)>) -> [u32; 2] {
-    let fit = |v: u64| u32::try_from(v).ok().filter(|&v| v > 0);
-    rate.and_then(|(n, d)| Some([fit(n)?, fit(d)?]))
-        .unwrap_or([24, 1])
-}
-
-/// The most pictures one encoder call takes: the longest segment's, with two to spare, at
-/// least one, at most [`MOST_PICTURES`].
-fn gop(starts: &[i64], from: usize, [num, den]: [u32; 2]) -> u32 {
-    let longest = starts
-        .iter()
-        .skip(from)
-        .zip(starts.iter().skip(from + 1))
-        .map(|(a, b)| b.saturating_sub(*a))
-        .max()
-        .unwrap_or(6_000_000_000);
-    let pictures = i128::from(longest) * i128::from(num) / (i128::from(den.max(1)) * 1_000_000_000);
-    u32::try_from(pictures + 2)
-        .unwrap_or(MOST_PICTURES)
-        .clamp(1, MOST_PICTURES)
 }
 
 fn unsupported(what: &'static str) -> Failure {

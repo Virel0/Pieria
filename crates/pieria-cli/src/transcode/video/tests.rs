@@ -32,3 +32,19 @@ fn ticks_become_nanoseconds_rounded_to_the_nearest() {
     assert_eq!(nanoseconds(42, (1_000_000, 1_000_000_000)), 42_000_000);
     assert_eq!(nanoseconds(-1001, (1, 24_000)), -41_708_333);
 }
+
+#[test]
+fn whole_files_start_a_segment_every_interval_of_pictures() {
+    let mut cuts = Cuts::every(6 * S);
+    // A still picture shown for 7 s, then pictures every second: no segment is left empty.
+    let placed: Vec<usize> = [0, 7, 8, 12, 13, 14, 30]
+        .iter()
+        .map(|&s| cuts.place(s * S).unwrap())
+        .collect();
+    assert_eq!(placed, [0, 1, 1, 1, 2, 2, 3]);
+    // Pictures before zero, as B-frames can be, start the first segment too.
+    let mut cuts = Cuts::every(6 * S);
+    assert_eq!(cuts.place(-S / 10), Some(0));
+    assert_eq!(cuts.place(5 * S), Some(0));
+    assert_eq!(cuts.place(6 * S), Some(1));
+}
