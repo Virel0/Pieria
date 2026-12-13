@@ -62,32 +62,29 @@ fn clamp16(v: i64) -> i32 {
 pub(crate) fn scale_4x4(c: &mut [i32; 16], scale: &[i32; 16], qp: u8, dc_apart: bool) {
     let shift = u32::from(qp / 6);
     let start = usize::from(dc_apart);
+    // Zero stays zero either way, so every coefficient is scaled, with no branch.
+    let (up, round, down) = if shift >= 4 {
+        (shift - 4, 0, 0)
+    } else {
+        (0, 1 << (3 - shift), 4 - shift)
+    };
     for (v, &s) in c.iter_mut().zip(scale).skip(start) {
-        if *v == 0 {
-            continue;
-        }
         let product = i64::from(*v) * i64::from(s);
-        *v = clamp16(if shift >= 4 {
-            product << (shift - 4)
-        } else {
-            (product + (1 << (3 - shift))) >> (4 - shift)
-        });
+        *v = clamp16(((product << up) + round) >> down);
     }
 }
 
 /// Scales an 8x8 block's coefficients (8.5.13.1) at `qp` with `scale`.
 pub(crate) fn scale_8x8(c: &mut [i32; 64], scale: &[i32; 64], qp: u8) {
     let shift = u32::from(qp / 6);
+    let (up, round, down) = if shift >= 6 {
+        (shift - 6, 0, 0)
+    } else {
+        (0, 1 << (5 - shift), 6 - shift)
+    };
     for (v, &s) in c.iter_mut().zip(scale) {
-        if *v == 0 {
-            continue;
-        }
         let product = i64::from(*v) * i64::from(s);
-        *v = clamp16(if shift >= 6 {
-            product << (shift - 6)
-        } else {
-            (product + (1 << (5 - shift))) >> (6 - shift)
-        });
+        *v = clamp16(((product << up) + round) >> down);
     }
 }
 

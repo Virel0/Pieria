@@ -108,11 +108,23 @@ fn levels(bits: &mut Bits<'_>, ones: u8, total: u8, levels: &mut [i32; 16]) -> R
 /// Reads one `residual_block_cavlc()` (7.3.5.3.2) of at most `max` coefficients with `nc` the
 /// neighbours' count (−1 for 4:2:0 chroma DC), putting each level at its place in the list
 /// `coeffs` (in the order the bitstream codes them). Gives `TotalCoeff`.
+#[cfg(test)]
 pub(crate) fn residual_block(
     bits: &mut Bits<'_>,
     nc: i32,
     max: usize,
     coeffs: &mut [i32],
+) -> Result<u8, Corrupt> {
+    residual_block_into(bits, nc, max, (coeffs, &crate::tables::CODED_ORDER))
+}
+
+/// [`residual_block`] putting the level coded `i`-th in `out` at `scan[i]`; only the nonzero
+/// levels are written.
+pub(crate) fn residual_block_into(
+    bits: &mut Bits<'_>,
+    nc: i32,
+    max: usize,
+    (out, scan): (&mut [i32], &[u8]),
 ) -> Result<u8, Corrupt> {
     let (ones, total) = coeff_token(bits, nc)?;
     if total == 0 {
@@ -139,7 +151,10 @@ pub(crate) fn residual_block(
     for (i, &value) in level.iter().enumerate().take(usize::from(total)) {
         // Coefficient i, highest frequency first, sits after the zeros still left below it.
         position -= 1;
-        if let Some(c) = coeffs.get_mut(position) {
+        if let Some(c) = scan
+            .get(position)
+            .and_then(|&p| out.get_mut(usize::from(p)))
+        {
             *c = value;
         }
         if i + 1 < usize::from(total) && zeros_left > 0 {

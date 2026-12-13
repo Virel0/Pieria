@@ -6,8 +6,11 @@ use crate::bits::Bits;
 use crate::error::Corrupt;
 use crate::slice::{Slice, SliceKind};
 
+mod engine;
 mod init;
 mod init_b;
+
+pub(crate) use engine::Engine;
 mod mb;
 mod residual;
 
@@ -79,11 +82,35 @@ const RANGE_LPS: [[u8; 4]; 64] = [
     [2, 2, 2, 2],
 ];
 
-/// `transIdxLPS` (table 9-45): the state after a least probable symbol.
+/// `transIdxLPS` (table 9-45): the state after a least probable symbol. The decoder steps
+/// through [`NEXT_LPS`], which the tests check against it.
+#[cfg(test)]
 const TRANS_LPS: [u8; 64] = [
     0, 0, 1, 2, 2, 4, 4, 5, 6, 7, 8, 9, 9, 11, 11, 12, 13, 13, 15, 15, 16, 16, 18, 18, 19, 19, 21,
     21, 22, 22, 23, 24, 24, 25, 26, 26, 27, 27, 28, 29, 29, 30, 30, 30, 31, 32, 32, 33, 33, 33, 34,
     34, 35, 35, 35, 36, 36, 36, 37, 37, 37, 38, 38, 63,
+];
+
+/// A context's state, `pStateIdx << 1 | valMPS`, after its most probable symbol: one state up,
+/// to 62 at most (`transIdxMPS`, table 9-45).
+const NEXT_MPS: [u8; 128] = [
+    2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27,
+    28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51,
+    52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75,
+    76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99,
+    100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118,
+    119, 120, 121, 122, 123, 124, 125, 124, 125, 126, 127,
+];
+
+/// A context's state after its least probable symbol (`transIdxLPS`, table 9-45), the most
+/// probable symbol flipped at state 0 (9.3.3.2.1.1).
+const NEXT_LPS: [u8; 128] = [
+    1, 0, 0, 1, 2, 3, 4, 5, 4, 5, 8, 9, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 18, 19, 22,
+    23, 22, 23, 24, 25, 26, 27, 26, 27, 30, 31, 30, 31, 32, 33, 32, 33, 36, 37, 36, 37, 38, 39, 38,
+    39, 42, 43, 42, 43, 44, 45, 44, 45, 46, 47, 48, 49, 48, 49, 50, 51, 52, 53, 52, 53, 54, 55, 54,
+    55, 56, 57, 58, 59, 58, 59, 60, 61, 60, 61, 60, 61, 62, 63, 64, 65, 64, 65, 66, 67, 66, 67, 66,
+    67, 68, 69, 68, 69, 70, 71, 70, 71, 70, 71, 72, 73, 72, 73, 72, 73, 74, 75, 74, 75, 74, 75, 76,
+    77, 76, 77, 126, 127,
 ];
 
 /// The number of context variables frames use.
@@ -91,11 +118,15 @@ const CONTEXTS: usize = 460;
 
 /// A CABAC slice's decoder: the engine's registers, each context's state as `pStateIdx << 1 |
 /// valMPS`, and whether the last macroblock coded a nonzero `mb_qp_delta`.
+///
+/// `codIOffset` is held with the next bits of the slice data after it, read ahead in words
+/// ([`engine`] says how), so a bin reads from memory only every few bytes.
 #[derive(Debug)]
 pub(crate) struct Cabac<'a> {
     bits: Bits<'a>,
     range: u32,
-    offset: u32,
+    offset: u64,
+    held: u32,
     ctx: [u8; CONTEXTS],
     last_qp_delta: bool,
 }
@@ -125,6 +156,7 @@ impl<'a> Cabac<'a> {
             bits,
             range: 510,
             offset: 0,
+            held: 0,
             ctx,
             last_qp_delta: false,
         };
@@ -132,78 +164,81 @@ impl<'a> Cabac<'a> {
         Ok(c)
     }
 
-    /// Initialises the engine at the reader's position (9.3.1.2).
+    /// Initialises the engine at the reader's position (9.3.1.2), which holds nothing ahead.
     fn start(&mut self) -> Result<(), Corrupt> {
         self.range = 510;
-        self.offset = self.bits.read(9);
-        if self.offset >= 510 {
+        let offset = self.bits.read(9);
+        self.offset = u64::from(offset) << engine::AT;
+        self.held = 0;
+        if offset >= 510 {
             return Err(Corrupt);
         }
+        self.refill();
         Ok(())
     }
 
-    /// Renormalises after a decision (9.3.3.2.2).
+    /// The engine's registers, to decode many bins with them held in registers.
+    #[inline(always)]
+    pub(crate) fn engine(&self) -> Engine<'a> {
+        Engine {
+            bits: self.bits,
+            range: self.range,
+            offset: self.offset,
+            held: self.held,
+        }
+    }
+
+    /// Takes back the registers of [`Cabac::engine`] after decoding with them.
+    #[inline(always)]
+    pub(crate) fn put_back(&mut self, e: Engine<'a>) {
+        self.bits = e.bits;
+        self.range = e.range;
+        self.offset = e.offset;
+        self.held = e.held;
+    }
+
+    /// Reads the next word of the slice data in behind `codIOffset`.
+    fn refill(&mut self) {
+        let mut e = self.engine();
+        e.refill();
+        self.put_back(e);
+    }
+
+    /// Renormalises (9.3.3.2.2).
     #[inline]
     fn renorm(&mut self) {
-        if self.range < 256 {
-            let shift = self.range.leading_zeros() - 23;
-            self.range <<= shift;
-            self.offset = (self.offset << shift) | self.bits.read(shift);
-        }
+        let mut e = self.engine();
+        e.renorm();
+        self.put_back(e);
     }
 
     /// Decodes a bin with context `ctx` (9.3.3.2.1).
     #[inline]
     pub(crate) fn decision(&mut self, ctx: usize) -> u8 {
         debug_assert!(ctx < CONTEXTS, "a context past the frame contexts: {ctx}");
+        let mut e = self.engine();
         let Some(state) = self.ctx.get_mut(ctx) else {
             return 0;
         };
-        let (p, mps) = (usize::from(*state >> 1), *state & 1);
-        let q = ((self.range >> 6) & 3) as usize;
-        let lps = u32::from(
-            RANGE_LPS
-                .get(p)
-                .and_then(|row| row.get(q))
-                .copied()
-                .unwrap_or(2),
-        );
-        self.range -= lps;
-        let bin;
-        if self.offset < self.range {
-            bin = mps;
-            // transIdxMPS: one state up, to 62 at most.
-            let next = if p < 62 { p + 1 } else { p };
-            *state = ((next as u8) << 1) | mps;
-        } else {
-            self.offset -= self.range;
-            self.range = lps;
-            bin = 1 - mps;
-            let next = TRANS_LPS.get(p).copied().unwrap_or(0);
-            let mps = if p == 0 { 1 - mps } else { mps };
-            *state = (next << 1) | mps;
-        }
-        self.renorm();
+        let bin = e.decision(state);
+        self.put_back(e);
         bin
     }
 
     /// Decodes a bin in bypass mode (9.3.3.2.3).
     #[inline]
     pub(crate) fn bypass(&mut self) -> u8 {
-        self.offset = (self.offset << 1) | self.bits.read(1);
-        if self.offset >= self.range {
-            self.offset -= self.range;
-            1
-        } else {
-            0
-        }
+        let mut e = self.engine();
+        let bin = e.bypass();
+        self.put_back(e);
+        bin
     }
 
     /// Decodes a bin before termination (9.3.3.2.2.3): 1 ends the slice, or comes before an
     /// I_PCM macroblock's samples.
     pub(crate) fn terminate(&mut self) -> bool {
         self.range -= 2;
-        if self.offset >= self.range {
+        if self.offset >= u64::from(self.range) << engine::AT {
             return true;
         }
         self.renorm();
@@ -215,9 +250,16 @@ impl<'a> Cabac<'a> {
         Ok(self.terminate())
     }
 
-    /// Whether reads went past the slice's data.
+    /// Whether the bits taken into `codIOffset` went past the slice's data.
     pub(crate) fn overrun(&self) -> bool {
-        self.bits.past_data()
+        self.bits.past_data_behind(self.held)
+    }
+
+    /// Hands back the bits read ahead, leaving the reader just past those `codIOffset` took.
+    pub(crate) fn unread(&mut self) {
+        self.bits.back(self.held);
+        self.offset = (self.offset >> engine::AT) << engine::AT;
+        self.held = 0;
     }
 
     /// Records that a macroblock skipped coded no `mb_qp_delta`.
