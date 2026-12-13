@@ -5,7 +5,11 @@
 
 use pieria_core::Error;
 
-/// How many bits the word holds after a top-up, at least.
+/// The most bits one read may take: a top-up leaves at least this many held.
+pub(crate) const MAX_READ: u32 = 56;
+
+/// A top-up loads whole bytes when fewer bits than this are held: from 49 bits one byte makes 57,
+/// from 48 it makes 56, never fewer than [`MAX_READ`].
 const HELD: u32 = 57;
 
 /// Reads `data` most significant bit first, from a bit position.
@@ -31,6 +35,8 @@ impl<'a> Bits<'a> {
         let len = u64::try_from(data.len())
             .unwrap_or(u64::MAX)
             .saturating_mul(8);
+        // Every caller starts where a header reader of the same data stands, so within it.
+        debug_assert!(pos <= len, "a bit position past the data");
         let mut bits = Self {
             data,
             next: usize::try_from(pos / 8).unwrap_or(usize::MAX),
@@ -53,7 +59,7 @@ impl<'a> Bits<'a> {
         self.len.saturating_sub(self.left)
     }
 
-    /// Tops the word up to at least [`HELD`] bits, a whole byte at a time.
+    /// Tops the word up to at least [`MAX_READ`] bits, a whole byte at a time.
     #[inline(always)]
     fn refill(&mut self) {
         if self.held >= HELD {
@@ -74,25 +80,29 @@ impl<'a> Bits<'a> {
                 u64::from_be_bytes(chunk)
             }
         };
-        // `held` is below 57, so the shift is too, and whole bytes up to 63 bits fit.
+        // `held` is below `HELD`, so the shift is below 64, and whole bytes up to 63 bits fit.
         self.cache |= word >> self.held;
         let bytes = (63 - self.held) / 8;
         self.next = self.next.saturating_add(bytes as usize);
         self.held += bytes * 8;
     }
 
-    /// The next 57 bits or more at the top of a word, zeros past the data's end, without moving
-    /// past them.
+    /// The next [`MAX_READ`] bits or more at the top of a word, zeros past the data's end,
+    /// without moving past them.
     #[inline(always)]
     pub(crate) fn window(&mut self) -> u64 {
         self.refill();
         self.cache
     }
 
-    /// Moves past `n` bits, at most 57 and no more than [`Bits::window`] just gave, which must be
-    /// in the data.
+    /// Moves past `n` bits, at most [`MAX_READ`] and no more than [`Bits::window`] just gave,
+    /// which must be in the data.
     #[inline(always)]
     pub(crate) fn consume(&mut self, n: u32) -> Result<(), Error> {
+        debug_assert!(
+            n <= MAX_READ && n <= self.held,
+            "a read of more bits than are held"
+        );
         if u64::from(n) > self.left {
             return Err(Error::Truncated { at: self.len / 8 });
         }

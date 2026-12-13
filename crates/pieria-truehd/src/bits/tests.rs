@@ -17,18 +17,31 @@ fn bit_at(data: &[u8], at: u64) -> u64 {
 
 #[test]
 fn reads_as_a_bit_at_a_time_from_any_position_to_the_end() {
-    let data: Vec<u8> = (0..23u8).map(|i| i.wrapping_mul(97) ^ 0xA5).collect();
+    let data: Vec<u8> = (0..64u8).map(|i| i.wrapping_mul(97) ^ 0xA5).collect();
     let len = data.len() as u64 * 8;
-    // Steps of every width a residual takes, from every starting bit.
-    let steps = [9, 33, 1, 0, 24, 5, 17, 2, 31, 13];
+    // Every width from none to the most a read may take, in a mixed order.
+    let widths = MAX_READ as u64 + 1;
+    let steps: Vec<u32> = (0..widths).map(|k| (k * 23 % widths) as u32).collect();
+    assert!(steps.contains(&MAX_READ) && steps.contains(&0));
     for start in 0..=len {
         let mut bits = Bits::new(&data, start);
         let mut at = start;
-        for &n in steps.iter().cycle().take(40) {
+        for (i, &n) in steps
+            .iter()
+            .cycle()
+            .skip(start as usize)
+            .take(80)
+            .enumerate()
+        {
             assert_eq!(bits.position(), at);
             let window = bits.window();
-            let expected = (0..57).fold(0u64, |w, k| (w << 1) | bit_at(&data, at + k));
-            assert_eq!(window >> 7, expected, "from {start} at {at}");
+            let expected =
+                (0..u64::from(MAX_READ)).fold(0u64, |w, k| (w << 1) | bit_at(&data, at + k));
+            assert_eq!(
+                window >> (64 - MAX_READ),
+                expected,
+                "from {start}, step {i}, at {at}"
+            );
             if at + u64::from(n) > len {
                 assert!(matches!(bits.consume(n), Err(Error::Truncated { .. })));
                 // A failed step leaves the reader where it was.
