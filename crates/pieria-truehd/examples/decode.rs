@@ -43,15 +43,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let block = frame.block;
                 let channels = usize::from(block.channels);
                 bytes.resize(block.len * channels * 3, 0);
-                for c in 0..channels {
-                    let from = block.samples.get(c * block.len..(c + 1) * block.len);
-                    let to = bytes
-                        .as_chunks_mut::<3>()
-                        .0
-                        .iter_mut()
-                        .skip(c)
-                        .step_by(channels);
-                    for (to, s) in to.zip(from.unwrap_or_default()) {
+                // Interleaved a sample at a time, each channel's plane read in order.
+                let mut planes: [&[i32]; 8] = [&[]; 8];
+                let all = block.samples.chunks_exact(block.len.max(1));
+                for (plane, from) in planes.iter_mut().zip(all) {
+                    *plane = from;
+                }
+                let planes = planes.get(..channels).unwrap_or_default();
+                let frames = bytes
+                    .as_chunks_mut::<3>()
+                    .0
+                    .chunks_exact_mut(channels.max(1));
+                for (i, frame) in frames.enumerate() {
+                    for (to, plane) in frame.iter_mut().zip(planes) {
+                        let s = plane.get(i).copied().unwrap_or(0);
                         if let Some(low) = s.to_le_bytes().first_chunk::<3>() {
                             *to = *low;
                         }

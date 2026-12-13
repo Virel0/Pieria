@@ -19,8 +19,9 @@ const SEGMENT_INIT: u8 = 0xA2;
 /// a stream of zeros fails them.
 pub(crate) const PARITY_INIT: u8 = 0xA9;
 
-/// The segment CRC's lookup table.
-const SEGMENT_TABLE: [u8; 256] = table8(SEGMENT_POLY);
+/// The segment CRC's lookup tables: entry `k` moves a byte on by `k + 1` bytes, so that eight
+/// bytes take eight independent lookups instead of eight in a row.
+const SEGMENT_TABLES: [[u8; 256]; 8] = slices8(table8(SEGMENT_POLY));
 /// The major sync CRC's lookup table.
 const MAJOR_SYNC_TABLE: [u16; 256] = table16(MAJOR_SYNC_POLY);
 
@@ -32,12 +33,32 @@ pub(crate) fn major_sync_crc(data: &[u8]) -> u16 {
     })
 }
 
-/// The CRC-8 and parity of a substream segment's bytes.
+/// The CRC-8 and parity of a substream segment's bytes. The CRC moves on a byte at a time as
+/// `crc = T[crc] ^ byte`, with `T` the remainders of each byte times x^8; `T` is linear (the
+/// remainder of a sum is the sum of the remainders), so eight bytes on, the CRC is
+/// `T⁸[crc] ^ T⁷[b0] ^ … ^ T[b6] ^ b7`, each lookup independent of the others.
 pub(crate) fn segment_checks(data: &[u8]) -> (u8, u8) {
+    let [t1, t2, t3, t4, t5, t6, t7, t8] = &SEGMENT_TABLES;
+    let at = |table: &[u8; 256], byte: u8| table.get(usize::from(byte)).copied().unwrap_or(0);
+    let (words, rest) = data.as_chunks::<8>();
     let mut crc = SEGMENT_INIT;
-    let mut parity = PARITY_INIT;
-    for &byte in data {
-        crc = SEGMENT_TABLE.get(usize::from(crc)).copied().unwrap_or(0) ^ byte;
+    let mut parity = 0u64;
+    for word in words {
+        let [b0, b1, b2, b3, b4, b5, b6, b7] = *word;
+        parity ^= u64::from_ne_bytes(*word);
+        crc = at(t8, crc)
+            ^ at(t7, b0)
+            ^ at(t6, b1)
+            ^ at(t5, b2)
+            ^ at(t4, b3)
+            ^ at(t3, b4)
+            ^ at(t2, b5)
+            ^ at(t1, b6)
+            ^ b7;
+    }
+    let mut parity = parity.to_ne_bytes().iter().fold(PARITY_INIT, |p, b| p ^ b);
+    for &byte in rest {
+        crc = at(t1, crc) ^ byte;
         parity ^= byte;
     }
     (crc, parity)
@@ -118,6 +139,26 @@ const fn table8(poly: u8) -> [u8; 256] {
         i += 1;
     }
     table
+}
+
+/// The tables that move a byte on by 1 to 8 bytes: `table` applied once, twice, up to eight
+/// times.
+#[allow(
+    clippy::indexing_slicing,
+    reason = "a const fn can't use get; every index is a byte, below the tables' 256 entries"
+)]
+const fn slices8(table: [u8; 256]) -> [[u8; 256]; 8] {
+    let mut tables = [table; 8];
+    let mut k = 1;
+    while k < 8 {
+        let mut i = 0;
+        while i < 256 {
+            tables[k][i] = table[tables[k - 1][i] as usize];
+            i += 1;
+        }
+        k += 1;
+    }
+    tables
 }
 
 /// The remainders of each byte value times x^16, divided by `poly` (with its x^16 term).

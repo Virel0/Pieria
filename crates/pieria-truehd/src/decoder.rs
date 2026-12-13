@@ -146,19 +146,25 @@ impl Decoder {
         let substreams = self.major.as_ref().map(|m| m.0.substreams);
         let unit = sync::read_unit(data, substreams)?;
         let segments = segments(data, &unit)?;
-        if let Some(major) = unit.major {
+        // A major sync like the last gives the same presentation, which is kept rather than
+        // made again.
+        if let Some(major) = unit.major
+            && self.major.as_ref().is_none_or(|(last, _)| *last != major)
+        {
             self.major = Some((major, layout::presentation(&major)?));
         }
-        let (major, presentation) = self.major.clone().ok_or(refused())?;
+        let (frame, top) = match &self.major {
+            Some((major, presentation)) => (major.frame, presentation.top),
+            None => return Err(refused()),
+        };
         let mut len = None;
         let mut passed = true;
         let mut zeros = 0;
-        for (s, &(from, to)) in segments.iter().enumerate().take(presentation.top + 1) {
+        for (s, &(from, to)) in segments.iter().enumerate().take(top + 1) {
             let segment = data.get(from..to).unwrap_or_default();
-            let top = s == presentation.top;
             let restart = unit.major.is_some();
             let (n, z, check) = self
-                .substream(s, (top, restart), segment, major.frame)
+                .substream(s, (s == top, restart), segment, frame)
                 .map_err(|e| match e {
                     Error::Truncated { .. } => {
                         invalid("a TrueHD substream whose blocks run past its segment")
@@ -171,7 +177,7 @@ impl Decoder {
             (len, zeros) = (Some(n), z);
             passed &= check;
         }
-        self.output(&presentation, len.unwrap_or(0), zeros)?;
+        self.output(len.unwrap_or(0), zeros)?;
         Ok((unit.len, passed))
     }
 
@@ -268,26 +274,30 @@ impl Decoder {
     /// Puts the top substream's matrix channels, shifted, in the presentation's order in
     /// `out`, after taking them into the lossless check, and less the samples the terminator
     /// says were added.
-    fn output(
-        &mut self,
-        presentation: &Presentation,
-        len: usize,
-        zeros: usize,
-    ) -> Result<(), Error> {
-        let restarts = self
-            .substreams
-            .iter()
-            .take(presentation.top + 1)
-            .map(|s| s.restart)
-            .collect::<Option<Vec<Restart>>>()
-            .ok_or(refused())?;
-        let width = framing::width(&restarts)?;
-        let top = restarts.last().ok_or(refused())?;
-        self.speakers = match (presentation.speakers.len(), width) {
-            (n, w) if n == w => presentation.speakers.clone(),
-            (2, 1) if presentation.top == 0 => vec![Speaker::C],
-            _ => return Err(unobserved_channels()),
+    fn output(&mut self, len: usize, zeros: usize) -> Result<(), Error> {
+        let Some((_, presentation)) = &self.major else {
+            return Err(refused());
         };
+        let decoded = presentation.top + 1;
+        let mut restarts = [Restart::default(); MAX_DECODED];
+        for (to, sub) in restarts.iter_mut().zip(&self.substreams).take(decoded) {
+            *to = sub.restart.ok_or(refused())?;
+        }
+        let restarts = restarts.get(..decoded).unwrap_or_default();
+        let width = framing::width(restarts)?;
+        let top = restarts.last().ok_or(refused())?;
+        match (presentation.speakers.len(), width) {
+            (n, w) if n == w => {
+                if self.speakers != presentation.speakers {
+                    self.speakers.clone_from(&presentation.speakers);
+                }
+            }
+            (2, 1) if presentation.top == 0 => {
+                self.speakers.clear();
+                self.speakers.push(Speaker::C);
+            }
+            _ => return Err(unobserved_channels()),
+        }
         let kept = len
             .checked_sub(zeros)
             .ok_or(invalid("a TrueHD terminator of more samples than its unit"))?;
@@ -298,12 +308,14 @@ impl Decoder {
         for (ch, (channel, &shift)) in self.samples.iter_mut().zip(&shifts).take(width).enumerate()
         {
             let samples = channel.get_mut(..len).unwrap_or_default();
+            let mut fits = true;
             for s in samples.iter_mut() {
                 let shifted = i64::from(*s) << shift;
-                *s = i32::try_from(shifted)
-                    .ok()
-                    .filter(|v| (-(1 << 23)..1 << 23).contains(v))
-                    .ok_or(invalid("a TrueHD sample outside 24 bits"))?;
+                fits &= (-(1 << 23)..1 << 23).contains(&shifted);
+                *s = shifted as i32;
+            }
+            if !fits {
+                return Err(invalid("a TrueHD sample outside 24 bits"));
             }
             self.check.add(ch, samples);
             let place = usize::from(top.assignment.get(ch).copied().unwrap_or(0));
