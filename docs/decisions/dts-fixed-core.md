@@ -10,9 +10,9 @@ by 64. The subframe decoding is shared with the floating-point core, generic ove
 sample. What wasn't measured is refused, so that lossless audio over it is refused too rather
 than decoded nearly: the perfect reconstruction filter, LFE interpolation by 128, joint
 intensity, sum and difference coding, scale factor adjustments, core extensions (XCH, X96,
-XXCH), subband samples past 24 bits, slots whose subband sample magnitudes sum past 2^24, and
-decimated LFE samples past 2^22. A core this decoder refuses is left out, and lossless channels
-over it are refused, as are channels over a core of another length or without the channel; a
+XXCH), subband samples past 24 bits, and slots whose subband sample magnitudes sum past
+2^24. A core this decoder refuses is left out, and lossless channels over it are refused, as
+are channels over a core of another length or without the channel; a
 damaged core is damage. After a frame it missed, the decoder decodes on to rebuild its filter
 banks, LFE interpolation and ADPCM history but refuses each frame until all of them are right
 again, so in `pieria-audio` a damaged core ends a lossless stream as a refusal. Two details of joining the core to the lossless

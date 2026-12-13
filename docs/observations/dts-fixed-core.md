@@ -37,7 +37,7 @@ clip the output and can't be read. `pieria-dts` refuses a slot whose magnitudes 
 | Dequantization | The quantizer step (D.2.1, over 2^22) times the scale factor (D.1), cut to its top 23 bits by dropping the bits below; the index times that, over 2^(22 − bits dropped), rounded half up | 1,264 crafted samples; rounding the full product was one off in 17 |
 | ADPCM | The prediction's sum, the code book's coefficients (D.10.1, over 2^13) times the four samples before, over 2^13 rounded half up, added to the residual; the result held to 24 bits | 40 crafted frames of random code books and residuals over two frames each, the history carried |
 | High-frequency vectors | Each element (D.10.2, over 2^4) times the scale factor, over 16, rounded half up | 40 crafted frames, one random vector and scale each |
-| LFE samples | The scale factor times 0.035 kept to 1/16: the scale times 4,697,620 over 2^23, rounded half up; the code times that, over 16, rounded down | 78 crafted frames of steady LFE codes at every scale, and 210 single LFE samples |
+| LFE samples | The scale factor times 0.035 kept to 1/16: the scale times 4,697,620 over 2^23, rounded half up; the code times that, over 16, rounded down; the result held to 24 bits | 78 crafted frames of steady LFE codes at every scale, and 210 single LFE samples; holding to 24 bits on 560 crafted frames of random codes at random scales, decimated samples up to 37 million before holding, 285,184 LFE samples, none different (without it, samples near frames whose decimated samples passed 2^23 differed) |
 | LFE interpolation by 64 | A 512-tap filter in integers over 2^23, symmetric, each output the sum of eight decimated samples times its taps, rounded half up once, held to 24 bits. Its taps aren't D.8's LFE filter scaled: they were measured (see below) | 12,288 samples of random LFE codes over three frames, the history carried |
 
 ## The measured tables
@@ -74,7 +74,7 @@ to 112, 210 frames in all, went through ffmpeg with a silent lossless frame over
 every tap in an interval; the 202 probes whose decimated value is under 2^22 leave exactly one
 integer in each tap's interval, once taps i and 511 − i, which the response shows equal, are
 taken together. Those integers are `LFE64`. Probes with decimated values of 2^22 and more were
-left out of the fit and nothing relies on them, so the decoder refuses such values. The filter was then checked on
+left out of the fit. The filter was then checked on
 three frames of random LFE codes at random scales, the history carried from frame to frame:
 12,288 samples, none different.
 
@@ -84,8 +84,8 @@ The perfect reconstruction filter, LFE interpolation by 128, joint intensity, su
 coding, scale factor adjustments for Huffman codes, transients and the frame's dynamic range
 weren't measured: no real lossless stream examined used the first five, and `pieria-dts`'s fixed
 decoder refuses them, so lossless channels over such a core are refused. So are cores with an
-extension (XCH, X96, XXCH), plain-word subband samples past 24 bits and decimated LFE samples
-past 2^22, which no measurement reached. Transients only choose
+extension (XCH, X96, XXCH) and plain-word subband samples past 24 bits, which no measurement
+reached. Transients only choose
 which scale factor a sample takes, and dynamic range isn't applied to the lossless path.
 
 ## The real tracks

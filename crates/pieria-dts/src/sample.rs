@@ -82,10 +82,10 @@ impl Sample for i32 {
     }
 
     /// The scale times 0.035 kept to 1/16 (0.56 in Q23, rounded), times the code, rounded
-    /// down.
+    /// down, held to 24 bits.
     fn lfe(code: i32, scale: u32) -> Self {
         let unit = (i64::from(scale) * 4_697_620 + (1 << 22)) >> 23;
-        ((i64::from(code) * unit) >> 4) as i32
+        ((i64::from(code) * unit) >> 4).clamp(LOWEST, HIGHEST) as i32
     }
 
     fn scaled(source: Self, scale: f32) -> Self {
