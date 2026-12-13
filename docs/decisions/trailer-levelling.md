@@ -43,9 +43,10 @@ act (0.1, 8.47 and 18.46 LU; 5.59 where it held the bursts down), against ffmpeg
 -1.65 and -12.89 dBTP: within 0.03 LU and 0.1 dB of ffmpeg's where its mode was linear; where
 it wasn't, 2.7 LU quieter with the range kept, the true peak 0.2 dB above ffmpeg's and, as
 ffmpeg's, over the ceiling after AAC (by 0.55 dB). The copied video's packets, times and flags equalled the
-source's in all four. A 2.5-minute 1080p trailer with AAC stereo took 1.01 s for both passes
-(`pieria loudness` then `pieria level`) against ffmpeg's 9.95 s, with 16 MiB of memory against
-136 MiB; with AAC 5.1, 2.01 s against 16.88 s and 20 MiB against 176 MiB; the second pass alone
-0.85 and 1.42 s against 5.52 and 5.41 s. All on arm64.
+source's in all four. A 2.5-minute 1080p trailer with AAC stereo took 1.16 s for both passes
+(`pieria loudness` then `pieria level`) against ffmpeg's 9.78 s, with 15 MiB of memory against
+140 MiB; with AAC 5.1, 2.24 s against 16.13 s and 22 MiB against 176 MiB; the second pass alone
+0.96 and 1.53 s against 5.62 and 5.91 s. The limiter works out the points between samples only
+where a window's largest sample could pass the ceiling through the filter; elsewhere none can. All on arm64.
 
 Date: 2026-12-13
