@@ -29,8 +29,10 @@ codec of its own:
 - **Encoding** a segment at a time behind one interface (`transcode/encoders.rs`): Vulkan Video's
   H.264 encoder, VA-API's H.264 and H.265, and NVENC's H.264. With `--encoder auto`, Vulkan Video,
   then VA-API where Vulkan Video can't take the settings (a constant-QP-only driver, a level too
-  low), both only on the GPU that decoded the stream, matched by its place on the PCI bus
-  (`transcode/placement.rs`): on a machine with two GPUs, `auto` never wakes the other one, and
+  low), both only on the GPU that decoded the stream: Vulkan's decoding device by its number
+  (two cards may share a name), then matched by its place on the PCI bus, a render node's read
+  through its device number rather than its name, which a container may have mapped onto
+  another GPU's (`transcode/placement.rs`): on a machine with two GPUs, `auto` never wakes the other one, and
   a refusal there is status 4. NVENC only when asked, as stored copies use it and live segments Vulkan Video
   (`docs/decisions/nvenc.md`). NVENC starts a segment where the caller says (`push_idr`) and hands
   over every picture at a segment's end (`flush`), which it can only without lookahead. Another

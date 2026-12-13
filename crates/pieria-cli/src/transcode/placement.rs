@@ -3,18 +3,22 @@
 //! and the processor's own); `auto` never moves the work to the other one, so a refusal on the
 //! decoding GPU ends the run (status 4) rather than wakes a GPU the host didn't choose.
 //!
-//! Devices are matched by their place on the PCI bus: Vulkan's devices as `pieria gpu` lists
-//! them, and the render nodes as the system names them, which needs no driver to be opened.
+//! The Vulkan device that decoded is known by its number, so two cards of one name are told
+//! apart; devices are then matched by their place on the PCI bus: Vulkan's devices as `pieria
+//! gpu` lists them, and the render nodes by their device numbers in sysfs, which needs no driver
+//! to be opened.
 
 use super::encoders::{Choice, Wanted};
 use crate::Failure;
 
-/// The device that decoded: its interface (`vulkan` or `vaapi`) and its name as the decoder
-/// gives it (a render node's starts with the node's name, then a colon).
+/// The device that decoded: its interface (`vulkan` or `vaapi`), its name as the decoder gives
+/// it (a render node's starts with the node's name, then a colon), and for Vulkan its number in
+/// the order `pieria gpu` lists devices, as two devices may share a name.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct DecodedOn {
     pub(crate) api: &'static str,
     pub(crate) name: String,
+    pub(crate) index: Option<usize>,
 }
 
 /// A device as a list gives it: its name and its place on the PCI bus, if known.
@@ -57,7 +61,9 @@ pub(crate) fn placements(
     };
     let (vulkan_at, node_at) = match on.api {
         "vulkan" => {
-            let at = device.or_else(|| unique(vulkan, &|s| s.name == on.name));
+            let at = device
+                .or(on.index)
+                .or_else(|| unique(vulkan, &|s| s.name == on.name));
             let pci = at
                 .and_then(|i| vulkan.get(i))
                 .and_then(|s| s.pci_bus.clone());
