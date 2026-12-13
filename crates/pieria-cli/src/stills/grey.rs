@@ -12,26 +12,37 @@ use super::picture::Planes;
 use super::scale::{Range, resize, resize_values};
 
 /// How far ffmpeg's grey of a tagged frame comes out below the model, by how many times the
-/// picture shrinks (the larger of the two sides' ratios, 1 where it doesn't): flat greys from
-/// 40 to 200, each source width shrunk to 160 by Melete's ffmpeg (jellyfin-ffmpeg 8.1.3), on
-/// average. Between ratios it's interpolated, past the last carried on as its last step does.
-const OFFSETS: [(f64, f64); 11] = [
-    (1.0, 0.46),
-    (1.5, 1.21),
-    (2.0, 1.46),
-    (3.0, 1.71),
-    (4.0, 1.96),
-    (6.0, 1.71),
-    (8.0, 2.46),
-    (9.0, 2.21),
-    (12.0, 4.21),
-    (16.0, 5.46),
-    (24.0, 7.21),
+/// picture shrinks (the larger of the two sides' ratios, 1 where it doesn't): the mean over 24
+/// flat greys from 30 to 214 of each source size shrunk to 160 wide by Melete's ffmpeg
+/// (jellyfin-ffmpeg 8.1.3). It isn't monotonic, and sizes measured between two others don't
+/// follow a line between them (720×576 gave 1.22, not the 1.57 of its neighbours): it depends on
+/// the exact size. Between points it's interpolated; past the last it holds at the last.
+const OFFSETS: [(f64, f64); 20] = [
+    (1.0, 0.51),
+    (1.25, 1.30),
+    (1.5, 1.34),
+    (2.0, 1.55),
+    (3.0, 1.59),
+    (3.5, 1.92),
+    (4.0, 2.01),
+    (4.5, 1.22),
+    (5.0, 1.13),
+    (5.34, 1.59),
+    (6.0, 1.72),
+    (6.4, 1.84),
+    (7.0, 1.67),
+    (8.0, 2.30),
+    (9.0, 2.30),
+    (10.0, 2.88),
+    (12.0, 4.26),
+    (12.8, 3.80),
+    (16.0, 5.63),
+    (24.0, 7.80),
 ];
 
-/// [`OFFSETS`] at `ratio`.
+/// [`OFFSETS`] at `ratio`: interpolated between measured ratios, held at the ends.
 fn offset(ratio: f64) -> f64 {
-    let mut below = (1.0, 0.46);
+    let mut below = (1.0, 0.51);
     for &(r, o) in &OFFSETS {
         if ratio <= r {
             let span = r - below.0;
@@ -43,8 +54,7 @@ fn offset(ratio: f64) -> f64 {
         }
         below = (r, o);
     }
-    // Past the table: on as its last step goes, (16, 5.46) to (24, 7.21).
-    7.21 + (ratio - 24.0) * (7.21 - 5.46) / 8.0
+    below.1
 }
 
 /// BT.601's luma weights, which ffmpeg's grey takes R'G'B' with.

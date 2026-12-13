@@ -12,9 +12,11 @@ percent, rounded down. Decided 2026-12-13: the flags (`pblack` of 80 or more, Me
 must be ffmpeg's, so the grey follows ffmpeg's as observed: luma widened for untagged and
 BT.601 frames, and for frames tagged with another matrix (BT.709, BT.2020, SMPTE 240M, FCC)
 R'G'B' from that matrix at the frame's size, weighed with BT.601's luma weights, resized, then
-lowered by an offset that grows with the shrink ratio, measured from the ffmpeg Melete pins
-(jellyfin-ffmpeg 8.1.3), which other ffmpeg versions don't share (`stills::grey`). The matrix is
-the one MPEG-2's sequence names, or the probe's for other codecs. The model isn't exact: values
+lowered by an offset measured for 20 source sizes from the ffmpeg Melete pins
+(jellyfin-ffmpeg 8.1.3), which other ffmpeg versions don't share (`stills::grey`). The offset
+rises and falls with the ratio, so it's interpolated between measured sizes and held at its
+last measured value (7.80, at 24 times) past them. The matrix is the one MPEG-2's sequence names, or the
+probe's for other codecs. The model isn't exact: values
 can be a point off ffmpeg's where many samples sit at the threshold.
 
 Two differences are kept. A transport stream is decoded from the keyframe before the start, as

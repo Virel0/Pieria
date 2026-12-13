@@ -90,3 +90,17 @@ fn makes_ffmpegs_grey_of_coloured_frames_closely() {
         );
     }
 }
+
+#[test]
+fn holds_the_offset_past_the_ratios_measured() {
+    assert_eq!(offset(24.0), 7.80);
+    assert_eq!(offset(30.0), 7.80);
+    assert_eq!(offset(1e6), 7.80);
+    assert_eq!(offset(0.5), 0.51);
+    // Between measured ratios, a line between them.
+    assert!((offset(4.25) - (2.01 + 1.22) / 2.0).abs() < 1e-9);
+    // A frame shrunk far past 24 times (`--width 2`) isn't lowered to black: flat grey 60, whose
+    // widened luma is 51.23, comes out 51.23 − 7.80.
+    let tiny = grey(&flat((1920, 1080), (60, 128, 128)), (2, 2), Some(1), false);
+    assert_eq!(tiny, [43; 4]);
+}

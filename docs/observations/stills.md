@@ -69,12 +69,18 @@ so each output names the frame it came from) and on test encodes.
     sample over it, and the grey picture is resized after: on a 96×64 BT.709 clip enlarged to
     160×106, that order put 99.9% of samples within a level of 9.0.2's, against 76% for
     converting after resizing.
-  - **The offset.** Resized, the grey comes out lower than that, by an amount that grows with how
-    far the picture shrinks, unevenly and by up to a level from one grey level to the next. Flat
-    greys 40, 60, 128 and 200 shrunk to 160×90 from 16:9 widths came out lower by 0.46 on
-    average at the same size, 1.46 from 320, 1.96 from 640, 1.71 from 960, 2.46 from 1280, 4.21
-    from 1920 and 7.21 from 3840 (eleven widths measured; `stills::grey` interpolates them).
-    9.0.2 lowered every shrink by about 1.85 instead.
+  - **The offset.** Resized, the grey comes out lower than that, by an amount that depends on the
+    source's size: it grows overall with how far the picture shrinks, but not steadily. The mean
+    over 24 flat greys from 30 to 214, shrunk to 160 wide, was 0.51 at the same size, 1.55 from
+    320 wide, 2.01 from 640, 1.22 from 720×576, 1.13 from 800, 1.59 from 854×480, 1.72 from 960,
+    2.30 from both 1280 and 1440, 4.26 from 1920, 3.80 from 2048 and 7.80 from 3840 (20 sizes in
+    all, in `stills::grey`). Each mean is well pinned (the greys spread by about a level around
+    it), so the dips aren't measurement noise. An earlier pass with 4 greys had 8 and 9 times
+    apart (2.46, 2.21); with 24 they're equal, so that difference was noise. Sizes between two
+    measured ones don't follow a line between them (720×576 against 1.57 from its neighbours,
+    2048 against 4.53), so the model interpolates where it must and holds at 7.80 past 24 times,
+    the largest measured: carried on as a line, 8K would be lowered 12.5 levels, and a 2-pixel
+    width about 214, all black. 9.0.2 lowered every shrink by about 1.85 instead.
   - **How close the model comes.** Against 8.1.3's `pblack`: all 10 seconds measured of a 1080p
     demo clip tagged BT.709 (where luma alone is 4 points off every second), 6 of 7 of a 10-bit
     BT.2020 clip, and a dark BT.709 test clip shrunk by two within a point on all 25 seconds,
