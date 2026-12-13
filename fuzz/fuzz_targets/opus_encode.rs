@@ -3,7 +3,8 @@
 //! and whether runs of it are silent or repeat with a period the pre-filter can take), and
 //! decodes every packet with the crate's decoder: nothing panics, there are as many packets as
 //! the samples and the delay need, every packet decodes to 960 finite samples per channel and
-//! ends on the encoder's final range, and the packets don't depend on how the input was cut.
+//! ends on the final range the encoder gave with it (those from `finish` and from blocks that
+//! made several included), and the packets don't depend on how the input was cut.
 
 #![no_main]
 
@@ -13,12 +14,16 @@ use pieria_core::audio::FloatBlock;
 use pieria_opus::encoder::{DELAY, PACKET_SAMPLES, Settings};
 use pieria_opus::{Decoder, Encoder};
 
-/// Encodes planar `samples` of `len` per channel in blocks of `chunk`; gives the packets, and
-/// each one's final range where a block gave one packet.
-fn encode(settings: Settings, samples: &[f32], len: usize, chunk: usize) -> Vec<(Vec<u8>, Option<u32>)> {
+/// Encodes planar `samples` of `len` per channel in blocks of `chunk`; gives the packets, each
+/// with the final range the encoder reports for it.
+fn encode(settings: Settings, samples: &[f32], len: usize, chunk: usize) -> Vec<(Vec<u8>, u32)> {
     let channels = usize::from(settings.channels);
     let mut encoder = Encoder::new(settings, &Limits::default()).unwrap();
     let mut packets = Vec::new();
+    let mut keep = |p: &[u8], range: u32| {
+        packets.push((p.to_vec(), range));
+        Ok(())
+    };
     let mut at = 0;
     while at < len {
         let take = chunk.min(len - at);
@@ -31,23 +36,10 @@ fn encode(settings: Settings, samples: &[f32], len: usize, chunk: usize) -> Vec<
             len: take,
             samples: &block,
         };
-        let mut got = Vec::new();
-        encoder
-            .push(&block, |p| {
-                got.push(p.to_vec());
-                Ok(())
-            })
-            .unwrap();
-        let one = got.len() == 1;
-        packets.extend(got.into_iter().map(|p| (p, one.then(|| encoder.final_range()))));
+        encoder.push(&block, &mut keep).unwrap();
         at += take;
     }
-    let summary = encoder
-        .finish(|p| {
-            packets.push((p.to_vec(), None));
-            Ok(())
-        })
-        .unwrap();
+    let summary = encoder.finish(&mut keep).unwrap();
     assert_eq!(summary.packets as usize, packets.len());
     assert_eq!(summary.samples as usize, len);
     packets
@@ -92,15 +84,13 @@ fuzz_target!(|data: &[u8]| {
     let packets = encode(settings, &samples, len, PACKET_SAMPLES);
     assert_eq!(packets.len(), (len + DELAY).div_ceil(PACKET_SAMPLES));
     let cut = encode(settings, &samples, len, chunk);
-    assert!(packets.iter().map(|p| &p.0).eq(cut.iter().map(|p| &p.0)));
+    assert_eq!(packets, cut);
     let mut decoder = Decoder::new(channels).unwrap();
     for (packet, range) in &packets {
         assert!(packet.len() <= 1276);
         let block = decoder.decode(packet).unwrap();
         assert_eq!(block.len, PACKET_SAMPLES);
         assert!(block.samples.iter().all(|s| s.is_finite()));
-        if let Some(range) = range {
-            assert_eq!(decoder.final_range(), *range);
-        }
+        assert_eq!(decoder.final_range(), *range);
     }
 });
