@@ -37,8 +37,9 @@ for out_bits in 8 10; do
     "$SPIRV_VAL" --target-env vulkan1.3 "$out"
 done
 
-# Dolby Vision profile 5's pass (dolby-vision-5 feature): composing, then converting.
-for stage in 0 1; do
+# Dolby Vision profile 5's pass (dolby-vision-5 feature): composing, converting, then the steep
+# conversions converting left.
+for stage in 0 1 2; do
     out=dovi5-$stage.spv
     "$GLSLANG" -V --target-env vulkan1.3 -g0 -O --quiet -DSTAGE=$stage -o "$out" dovi5.comp
     "$SPIRV_VAL" --target-env vulkan1.3 "$out"

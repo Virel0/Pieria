@@ -45,6 +45,22 @@ impl Processor<'_> {
         }
     }
 
+    /// How many steep conversions the pass found in the last picture processed; 0 once the
+    /// processor has failed, as a submission may then still be pending.
+    #[cfg(test)]
+    pub(crate) fn steep(&self) -> u32 {
+        if self.broken {
+            return 0;
+        }
+        let Some((pass, _)) = self.dovi.as_ref() else {
+            return 0;
+        };
+        // SAFETY: `process` waits for its submission's fence before it returns, and one that
+        // didn't finish marks the processor broken (checked above), so no submission with the
+        // pass in it is pending and the last one was waited for.
+        unsafe { pass.steep() }
+    }
+
     /// Destroys the pass.
     ///
     /// # Safety
