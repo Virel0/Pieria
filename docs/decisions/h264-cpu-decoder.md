@@ -176,5 +176,20 @@ and in interpolation. The plan, in steps:
   has a plain-Rust twin, which the tests and the `h264_simd` fuzz target compare it with, bit
   for bit. The 8x8 inverse transform and interpolation stay in plain Rust, which the compiler
   vectorizes; vector code for them waits for a benchmark showing a gain.
+- **The deblocking filter's arithmetic in vector code** (decided 2026-12-14,
+  `docs/benchmarks/2026-12-14-h264-cpu-deblock.md`): a profile of the vector-code step still
+  put the deblocking filter at a sixth to a third of the time, as `i16` lanes with every
+  outcome worked out on every line. Each edge is now 16 lanes of bytes in NEON or SSE2
+  registers, a luma edge's 16 lines or a chroma edge's 8 lines of Cb and of Cr together:
+  `filterSamplesFlag`, `ap` and `aq` are byte comparisons of absolute differences, an edge
+  none of whose lines passes is left before any sum, and the normal and strong filters are
+  separate paths, as an edge's bS is 4 on all its lines or on none. The sums that can leave 0
+  to 255 are worked in 16-bit halves and narrowed with saturation, which clips where the twin
+  clips and changes nothing where the result is a sample. The twin is the scalar filter as
+  before, run on each half of 8 lines; the tests and the `h264_simd` fuzz target compare them
+  bit for bit. An MBAFF macroblock's left edge beside a pair of its own kind (frame beside
+  frame, field beside field) has one macroblock across every line, at the same lines, so it is
+  filtered whole like a frame's; only edges beside a pair of the other kind still go a line at
+  a time. 10 to 15 % less time on one thread on aarch64 and 13 to 18 % on x86-64.
 
 Date: 2026-12-14

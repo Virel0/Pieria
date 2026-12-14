@@ -6,9 +6,10 @@ use crate::picture::{Current, Kind, MbInfo};
 use crate::simd;
 use crate::tables::chroma_qp;
 
+use crate::simd::Edge;
 use filter::{CHROMA_LINES, LUMA_LINES, Thresholds};
 
-mod filter;
+pub(crate) mod filter;
 mod mbaff;
 mod strength;
 
@@ -87,88 +88,155 @@ fn thresholds<const N: usize>(
     }
 }
 
-/// Filters a horizontal edge of a plane whose rows are `width` apart: `q0` is the first sample
-/// past the edge on its first line; `K` rows are read across it, half each side, each a run of
-/// the `N` lines, and `kernel` filters them as lanes, p first, saying whether it changed any.
+/// What the vector code filters an edge with ([`Edge`]): bS `bs` by quarter, at average QP
+/// `qp_av` for lanes 0 to 7 and for lanes 8 to 15 and the slice's offsets (8.7.2.2), a luma
+/// edge's 16 lines a quarter to 4 lanes, a chroma edge's 8 lines of each component a quarter to
+/// 2. An edge's bS is 4 on every quarter or on none (only an intra macroblock gives 4, to the
+/// whole edge it is on).
+fn edge(bs: [u8; 4], qp_av: [i32; 2], (offset_a, offset_b): (i8, i8), chroma: bool) -> Edge {
+    let params = qp_av.map(|qp| {
+        let index_a = (qp + i32::from(offset_a)).clamp(0, 51) as usize;
+        let index_b = (qp + i32::from(offset_b)).clamp(0, 51) as usize;
+        (
+            ALPHA.get(index_a).copied().unwrap_or(0),
+            BETA.get(index_b).copied().unwrap_or(0),
+            index_a.checked_sub(17).and_then(|i| TC0.get(i)),
+        )
+    });
+    Edge {
+        alpha: params.map(|p| p.0),
+        beta: params.map(|p| p.1),
+        tc0: std::array::from_fn(|lane| {
+            let quarter = if chroma { lane % 8 / 2 } else { lane / 4 };
+            let b = bs.get(quarter).copied().unwrap_or(0);
+            match (params.get(lane / 8).and_then(|p| p.2), b) {
+                (_, 0) => -1,
+                (Some(row), 1..=3) => row.get(usize::from(b) - 1).copied().unwrap_or(0) as i8,
+                _ => 0,
+            }
+        }),
+        strong: bs == [4; 4],
+    }
+}
+
+/// Filters a luma edge of a plane whose lines are `stride` apart, `q0` being the first sample
+/// past the edge on its first line, with `e`: a horizontal edge's lines are columns of the
+/// plane, read as its rows p3 to q3, and a vertical edge's 16 lines rows of 8 samples, turned
+/// into lanes ([`simd::rows_to_lanes`]) and back.
 #[inline(always)]
-fn edge_lines<const N: usize, const K: usize>(
-    plane: &mut [u8],
-    q0: usize,
-    width: usize,
-    kernel: impl FnOnce(&mut [[i16; N]; K]) -> bool,
-) {
-    let Some(first) = q0.checked_sub(K / 2 * width) else {
-        return;
-    };
-    let mut v = [[0i16; N]; K];
-    for (k, lane) in v.iter_mut().enumerate() {
-        let at = first + k * width;
-        let Some(row) = plane.get(at..).and_then(<[u8]>::first_chunk::<N>) else {
+fn luma(plane: &mut [u8], q0: usize, stride: usize, vertical: bool, e: &Edge) {
+    if vertical {
+        let Some(first) = q0.checked_sub(4) else {
             return;
         };
-        for (d, &s) in lane.iter_mut().zip(row) {
-            *d = i16::from(s);
+        let mut rows = [[0u8; 8]; LUMA_LINES];
+        for (i, row) in rows.iter_mut().enumerate() {
+            let at = first + i * stride;
+            let Some(run) = plane.get(at..).and_then(<[u8]>::first_chunk::<8>) else {
+                return;
+            };
+            *row = *run;
         }
-    }
-    if !kernel(&mut v) {
-        return;
-    }
-    for (k, lane) in v.iter().enumerate() {
-        let at = first + k * width;
-        if let Some(row) = plane.get_mut(at..at + N) {
-            for (s, &d) in row.iter_mut().zip(lane) {
-                *s = d as u8;
+        let mut lanes = simd::rows_to_lanes(&rows);
+        if !simd::luma_edge(&mut lanes, e) {
+            return;
+        }
+        for (i, row) in simd::lanes_to_rows(&lanes).iter().enumerate() {
+            let at = first + i * stride;
+            if let Some(run) = plane.get_mut(at..).and_then(<[u8]>::first_chunk_mut::<8>) {
+                *run = *row;
             }
         }
+        return;
     }
-}
-
-/// Filters a vertical edge of a plane `width` wide whose first line's first sample past the
-/// edge is at `q0`: each of its `N` lines a row of `K` samples, filtered by `line`.
-#[inline(always)]
-fn vertical_edge<const N: usize, const K: usize>(
-    plane: &mut [u8],
-    width: usize,
-    q0: usize,
-    line: impl Fn(&mut [u8; K], usize),
-) {
-    let Some(first) = q0.checked_sub(K / 2) else {
+    let Some(first) = q0.checked_sub(4 * stride) else {
         return;
     };
-    for i in 0..N {
-        let at = first + i * width;
-        if let Some(run) = plane.get_mut(at..).and_then(<[u8]>::first_chunk_mut::<K>) {
-            line(run, i);
-        }
-    }
-}
-
-/// Filters a vertical luma edge of a plane `width` wide whose first line's first sample past
-/// the edge is at `q0`: its 16 rows of 8 samples turned into 8 lanes of 16 lines
-/// ([`simd::rows_to_lanes`]), filtered side by side, and turned back.
-#[inline(always)]
-fn vertical_luma(plane: &mut [u8], width: usize, q0: usize, t: &Thresholds<LUMA_LINES>) {
-    let Some(first) = q0.checked_sub(4) else {
-        return;
-    };
-    let mut rows = [[0u8; 8]; LUMA_LINES];
-    for (i, row) in rows.iter_mut().enumerate() {
-        let at = first + i * width;
-        let Some(run) = plane.get(at..).and_then(<[u8]>::first_chunk::<8>) else {
+    let mut rows = [[0u8; 16]; 8];
+    for (k, row) in rows.iter_mut().enumerate() {
+        let at = first + k * stride;
+        let Some(run) = plane.get(at..).and_then(<[u8]>::first_chunk::<16>) else {
             return;
         };
         *row = *run;
     }
-    let lanes = simd::rows_to_lanes(&rows);
-    let mut v = lanes.map(|l| l.map(i16::from));
-    if !filter::luma(&mut v, t) {
+    if !simd::luma_edge(&mut rows, e) {
         return;
     }
-    let rows = simd::lanes_to_rows(&v.map(|l| l.map(|s| s as u8)));
-    for (i, row) in rows.iter().enumerate() {
-        let at = first + i * width;
-        if let Some(run) = plane.get_mut(at..).and_then(<[u8]>::first_chunk_mut::<8>) {
+    for (k, row) in rows.iter().enumerate().take(7).skip(1) {
+        let at = first + k * stride;
+        if let Some(run) = plane.get_mut(at..).and_then(<[u8]>::first_chunk_mut::<16>) {
             *run = *row;
+        }
+    }
+}
+
+/// Filters a chroma edge of both components, Cb's lines as lanes 0 to 7 and Cr's as 8 to 15,
+/// as [`luma`] does: lines `stride` apart, `q0` the first sample past the edge on the first.
+#[inline(always)]
+fn chroma(cb: &mut [u8], cr: &mut [u8], q0: usize, stride: usize, vertical: bool, e: &Edge) {
+    let mut rows = [[0u8; 16]; 4];
+    if vertical {
+        let Some(first) = q0.checked_sub(2) else {
+            return;
+        };
+        for (c, plane) in [&*cb, &*cr].into_iter().enumerate() {
+            for i in 0..CHROMA_LINES {
+                let at = first + i * stride;
+                let Some(run) = plane.get(at..).and_then(<[u8]>::first_chunk::<4>) else {
+                    return;
+                };
+                for (row, &s) in rows.iter_mut().zip(run) {
+                    if let Some(d) = row.get_mut(8 * c + i) {
+                        *d = s;
+                    }
+                }
+            }
+        }
+        if !simd::chroma_edge(&mut rows, e) {
+            return;
+        }
+        let [_, p0, q0, _] = &rows;
+        for (c, plane) in [cb, cr].into_iter().enumerate() {
+            for i in 0..CHROMA_LINES {
+                let at = first + 1 + i * stride;
+                let (Some(run), Some(&a), Some(&b)) = (
+                    plane.get_mut(at..).and_then(<[u8]>::first_chunk_mut::<2>),
+                    p0.get(8 * c + i),
+                    q0.get(8 * c + i),
+                ) else {
+                    continue;
+                };
+                *run = [a, b];
+            }
+        }
+        return;
+    }
+    let Some(first) = q0.checked_sub(2 * stride) else {
+        return;
+    };
+    for (k, row) in rows.iter_mut().enumerate() {
+        let at = first + k * stride;
+        let (Some(a), Some(b)) = (
+            cb.get(at..).and_then(<[u8]>::first_chunk::<8>),
+            cr.get(at..).and_then(<[u8]>::first_chunk::<8>),
+        ) else {
+            return;
+        };
+        let (lo, hi) = row.split_at_mut(8);
+        lo.copy_from_slice(a);
+        hi.copy_from_slice(b);
+    }
+    if !simd::chroma_edge(&mut rows, e) {
+        return;
+    }
+    for (k, row) in rows.iter().enumerate().take(3).skip(1) {
+        let at = first + k * stride;
+        let (lo, hi) = row.split_at(8);
+        for (plane, half) in [&mut *cb, &mut *cr].into_iter().zip([lo, hi]) {
+            if let Some(run) = plane.get_mut(at..at + 8) {
+                run.copy_from_slice(half);
+            }
         }
     }
 }
@@ -211,50 +279,28 @@ fn macroblock(
             .unwrap_or(q)
     };
     let [vertical, horizontal] = bs;
-    for (k, &b) in vertical.iter().enumerate() {
-        if b == [0; 4] {
-            continue;
-        }
-        let p = across(0, k);
-        let t = thresholds::<LUMA_LINES>(b, (qp(p) + qp(q) + 1) >> 1, offsets);
-        let q0 = my * width + mx + 4 * k;
-        vertical_luma(&mut pic.planes.y, width, q0, &t);
-        if k % 2 == 1 {
-            continue;
-        }
-        for comp in 0..2 {
-            let t = thresholds::<CHROMA_LINES>(b, chroma_qp_av(p, q, comp), offsets);
-            let plane = if comp == 0 {
-                &mut pic.planes.cb
+    for (dir, edges) in [vertical, horizontal].into_iter().enumerate() {
+        let vertical = dir == 0;
+        for (k, &b) in edges.iter().enumerate() {
+            if b == [0; 4] {
+                continue;
+            }
+            let p = across(dir, k);
+            let qp_av = (qp(p) + qp(q) + 1) >> 1;
+            let e = edge(b, [qp_av; 2], offsets, false);
+            let (q0, c0) = if vertical {
+                (my * width + mx + 4 * k, (my / 2) * cw + mx / 2 + 2 * k)
             } else {
-                &mut pic.planes.cr
+                ((my + 4 * k) * width + mx, (my / 2 + 2 * k) * cw + mx / 2)
             };
-            let q0 = (my / 2) * cw + mx / 2 + 2 * k;
-            vertical_edge::<CHROMA_LINES, 4>(plane, cw, q0, |l, i| {
-                filter::chroma_row(l, &t, i);
-            });
-        }
-    }
-    for (k, &b) in horizontal.iter().enumerate() {
-        if b == [0; 4] {
-            continue;
-        }
-        let p = across(1, k);
-        let t = thresholds::<LUMA_LINES>(b, (qp(p) + qp(q) + 1) >> 1, offsets);
-        let q0 = (my + 4 * k) * width + mx;
-        edge_lines::<LUMA_LINES, 8>(&mut pic.planes.y, q0, width, |v| filter::luma(v, &t));
-        if k % 2 == 1 {
-            continue;
-        }
-        for comp in 0..2 {
-            let t = thresholds::<CHROMA_LINES>(b, chroma_qp_av(p, q, comp), offsets);
-            let plane = if comp == 0 {
-                &mut pic.planes.cb
-            } else {
-                &mut pic.planes.cr
-            };
-            let q0 = (my / 2 + 2 * k) * cw + mx / 2;
-            edge_lines::<CHROMA_LINES, 4>(plane, q0, cw, |v| filter::chroma(v, &t));
+            luma(&mut pic.planes.y, q0, width, vertical, &e);
+            if k % 2 == 1 {
+                continue;
+            }
+            let qp_av = [0, 1].map(|comp| chroma_qp_av(p, q, comp));
+            let e = edge(b, qp_av, offsets, true);
+            let planes = &mut pic.planes;
+            chroma(&mut planes.cb, &mut planes.cr, c0, cw, vertical, &e);
         }
     }
 }

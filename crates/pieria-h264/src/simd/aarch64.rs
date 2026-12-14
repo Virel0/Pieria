@@ -9,6 +9,10 @@ use std::arch::aarch64::{
     vtrn2q_u16, vtrn2q_u32,
 };
 
+mod deblock;
+
+pub(super) use deblock::{chroma_edge, luma_edge};
+
 /// Whether the processor has NEON.
 pub(super) fn has_neon() -> bool {
     std::arch::is_aarch64_feature_detected!("neon")
