@@ -334,11 +334,17 @@ fn sniff(own: &[&Payload]) -> Option<Codec> {
     if starts_loas(first) {
         return Some(Codec::AacLatm);
     }
-    // VC-1's Advanced profile, by a sequence header as the packet's first unit (SMPTE ST
-    // 421:2013, clause 6.1 and annex E), as a stream starts.
-    if nal::annex_b(first)
-        .first()
-        .is_some_and(|u| u.first() == Some(&vc1::SEQUENCE_HEADER))
+    // VC-1's Advanced profile, by a sequence header's start code opening the packet, after any
+    // zero bytes annex E.3 lets come first, and a sequence header that reads (SMPTE ST
+    // 421:2013, clause 6.1), as a stream starts.
+    let opening = first.get(
+        first
+            .iter()
+            .take_while(|&&b| b == 0)
+            .count()
+            .saturating_sub(2)..,
+    );
+    if opening.is_some_and(|o| o.starts_with(&[0, 0, 1, vc1::SEQUENCE_HEADER]))
         && vc1::find_stream(first).is_ok_and(|s| s.is_some())
     {
         return Some(Codec::Vc1);

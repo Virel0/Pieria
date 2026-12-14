@@ -43,8 +43,8 @@ prevention are H.264's, so `nal::annex_b` and `nal::rbsp` split and unescape the
   write those codes and data for streams of those profiles.
 - A transport stream's stream is VC-1 when a registration descriptor names `VC-1`, as
   ffmpeg's muxer was seen to write it (with stream type 0xEA), or when its first PES packet
-  opens with a sequence header that reads, as a Blu-ray stream, registered `HDMV` as a whole,
-  starts. Stream type 0xEA alone doesn't name it: ITU-T H.222.0 leaves 0x80 to 0xFF to users,
+  opens with a sequence header that reads (its start code first, after any zero bytes annex
+  E.3 allows before it), as a Blu-ray stream, registered `HDMV` as a whole, starts. Stream type 0xEA alone doesn't name it: ITU-T H.222.0 leaves 0x80 to 0xFF to users,
   and the type is assigned in SMPTE RP 227, which the project doesn't hold. The details come
   from the first of the stream's first packets that holds a sequence header.
 - ffprobe names the Simple and Main profiles `wmv3` and the Advanced `vc1`; Pieria names all

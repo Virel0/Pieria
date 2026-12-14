@@ -241,6 +241,17 @@ fn names_vc1_by_registration_or_its_sequence_header() {
             Codec::Other("ts.EA".into())
         );
     }
+    // Nor after other bytes, on private data; zero bytes before it are stuffing.
+    let after = [&[0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0][..], VC1].concat();
+    assert_eq!(
+        named(&plain, stream(0x06, None, vec![]), Some(&after)),
+        Codec::Other("ts.06".into())
+    );
+    let stuffed = [&[0, 0][..], VC1].concat();
+    assert_eq!(
+        named(&plain, stream(0x06, None, vec![]), Some(&stuffed)),
+        Codec::Vc1
+    );
 }
 
 #[test]
