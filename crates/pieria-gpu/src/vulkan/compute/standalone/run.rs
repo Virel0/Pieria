@@ -84,7 +84,7 @@ impl Processor<'_> {
         self.record_dovi();
         self.pipeline.record_run(d, self.commands, timestamps, burn);
         self.pipeline
-            .record_download(d, self.commands, self.download.buffer);
+            .record_download(d, self.commands, self.download.buffer, burn.is_some());
         // SAFETY: a command buffer in the recording state with nothing left open.
         unsafe { d.end_command_buffer(self.commands) }
             .map_err(|e| DecodeError::Vulkan("vkEndCommandBuffer", e.as_raw()))?;

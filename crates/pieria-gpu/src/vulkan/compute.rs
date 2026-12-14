@@ -20,7 +20,7 @@ use ash::vk;
 use super::encoder::memory::memory_type;
 use super::{PhysicalDevice, Vulkan};
 use crate::decode::DecodeError;
-use crate::picture::{Layout, Plan, SIZE_IDS, Tiling, words};
+use crate::picture::{Colour, Layout, Plan, SIZE_IDS, Tiling, words};
 
 /// The largest allocation a driver may ask for, for one image; a request for more is refused
 /// rather than trusted.
@@ -179,7 +179,10 @@ impl Pipeline {
         self.across = self.create_pipeline(device, self.plan.across)?;
         self.pipeline = self.create_pipeline(device, self.plan.shader)?;
         let [input, output] = [self.plan.input, self.plan.output];
-        let input_usage = vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST;
+        // The input planes are copied out too where pictures go out as they came in.
+        let input_usage = vk::ImageUsageFlags::SAMPLED
+            | vk::ImageUsageFlags::TRANSFER_DST
+            | vk::ImageUsageFlags::TRANSFER_SRC;
         let output_usage = vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::TRANSFER_SRC;
         let [luma, chroma] = plane_formats(&input);
         self.planes[0] = self.plane(device, memory, luma, input.size, input_usage)?;
@@ -262,6 +265,19 @@ impl Pipeline {
     /// The plan the pipeline carries out.
     pub(crate) fn plan(&self) -> &Plan {
         &self.plan
+    }
+
+    /// Whether the plan puts pictures out as they come in: the same size, depth, range and
+    /// chroma siting, colours kept. The shader would then give back every code value as it
+    /// read it, so its pictures are copied out of the input planes instead.
+    fn keeps(&self) -> bool {
+        self.plan.input == self.plan.output && self.plan.colour == Colour::Keep
+    }
+
+    /// Whether a picture skips the shader: the plan keeps pictures and nothing is burned in
+    /// (`burned`), which needs the output planes.
+    fn copies(&self, burned: bool) -> bool {
+        self.keeps() && !burned
     }
 
     /// Destroys everything the pipeline made.

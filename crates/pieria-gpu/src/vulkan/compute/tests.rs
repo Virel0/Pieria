@@ -583,3 +583,71 @@ fn copies_a_decoded_picture_in_only_after_the_last_dispatch() {
     }
     assert!(after[0].new_layout == ash::vk::ImageLayout::VIDEO_DECODE_DPB_KHR);
 }
+
+#[test]
+fn only_a_plan_that_keeps_pictures_skips_the_shader() {
+    let same = layout([16, 16], 10, false);
+    let keep = |output, colour| {
+        unmade(&Settings {
+            input: same,
+            output,
+            filter: Filter::Bicubic,
+            colour,
+        })
+    };
+    let kept = keep(same, Colour::Keep);
+    assert!(kept.copies(false));
+    assert!(
+        !kept.copies(true),
+        "bitmaps burned in need the output planes"
+    );
+    for other in [
+        keep(layout([8, 8], 10, false), Colour::Keep),
+        keep(layout([16, 16], 8, false), Colour::Keep),
+        keep(layout([16, 16], 10, true), Colour::Keep),
+        keep(
+            Layout {
+                siting: Siting::Center,
+                ..same
+            },
+            Colour::Keep,
+        ),
+        keep(
+            same,
+            Colour::ToneMap {
+                transfer: Transfer::Pq,
+                light: Light::default(),
+                target: SDR_WHITE,
+            },
+        ),
+    ] {
+        assert!(!other.copies(false));
+    }
+}
+
+#[test]
+fn copies_in_after_the_last_copy_out_of_kept_pictures() {
+    let same = layout([16, 16], 8, false);
+    let wait = |output| {
+        unmade(&Settings {
+            input: same,
+            output,
+            filter: Filter::Bicubic,
+            colour: Colour::Keep,
+        })
+        .inputs_to_copy()
+        .iter()
+        .all(|b| {
+            b.src_stage_mask
+                .contains(ash::vk::PipelineStageFlags2::COPY)
+        })
+    };
+    assert!(
+        wait(same),
+        "kept pictures are copied out of the input planes"
+    );
+    assert!(
+        !wait(layout([8, 8], 8, false)),
+        "the shader reads them, nothing else"
+    );
+}

@@ -260,3 +260,43 @@ Processor time stayed between 0.17 and 0.26 s and peak memory the same (about 19
 
 Vulkan's validation layers, synchronization validation included, aren't installed on either
 machine, so the decoders with processing on two timelines haven't been run under them.
+
+## Where whole jobs spend their time (2026-12-14)
+
+On the ANV GPU's machine again (Mesa ANV, Vulkan Video decoding through its switch), with
+timestamps written around each step of a picture's processing on the copy queue (a test build:
+the copy in, Dolby Vision profile 5's pass, the shader, the copy into the readback buffer), and
+`gpu-decode` jobs on new clips made as above (`testsrc2`, HEVC Main 10 by x265's `fast` preset;
+1080p PQ 480 pictures, 4K PQ and 4K SDR 240) plus a 4K profile 5 stream of 60 pictures whose
+base layer is `testsrc2`'s RGB in IPT-PQ-c2. Milliseconds a picture of GPU time:
+
+| Job | Copy in | Profile 5's pass | Shader | Copy out | Wall (s) | Decoding alone (s) |
+|---|---|---|---|---|---|---|
+| 1080p PQ to 720p SDR, burned in | 0.67 | | 6.69 | 1.24 | 4.37 | 1.17 |
+| 4K PQ to 1080p SDR | 2.75 | | 20.13 | 0.50 | 5.81 | 2.26 |
+| 1080p PQ to SDR | 0.69 | | 10.46 | 0.50 | 5.69 | 1.17 |
+| 4K to 1080p | 2.84 | | 7.85 | 0.50 | 3.05 | 2.32 |
+| 4K profile 5 to HDR10 | 2.81 | 58.3 | 12.26 | 7.81 | 5.08 | 0.67 |
+
+Every step on the copy queue added up, times the pictures, comes within 6 % of the job's wall
+time in all but the 4K SDR job: the copy queue is busy throughout, and decoding, on its own
+queue, is hidden behind it. So the jobs are bound by what runs on the copy queue, and decoding
+beside processing has nothing left to give them; only the 4K SDR job, where decoding alone takes
+as long as processing, still waits on the two taking turns at the copy in.
+
+## Pictures kept as they are (2026-12-14)
+
+Profile 5 to HDR10 at the stream's size runs the shader on a plan that keeps every code value
+(docs/decisions/gpu-shaders.md): 12.26 ms a 4K picture above for nothing. Skipping it and
+copying the input planes out instead, the copy out took the same 7.8 ms, and the whole job,
+median of five runs after one to warm up, wall / processor seconds / peak MiB:
+
+| Job | Before | After | ffmpeg `libplacebo` |
+|---|---|---|---|
+| 4K profile 5 to HDR10, base layer in IPT-PQ-c2 | 5.09 / 0.30 / 22 | 4.36 / 0.29 / 21 | 4.70 / 1.38 / 252 |
+| 4K profile 5 to HDR10, `testsrc2`'s codes as IPT | 17.23 / 0.34 / 22 | 16.46 / 0.33 / 21 | 4.71 / 1.38 / 255 |
+
+The second stream's colours lie far outside BT.2020, so most of its time goes on profile 5's
+double-float conversions (docs/observations/dolby-vision-profile-5.md). Every picture of both,
+and of the 4K SDR clip decoded at 10 bits through the same kind of plan (`--depth 10`), came out
+byte for byte as before (1,492,992,000 bytes each).

@@ -290,7 +290,7 @@ impl Session {
         #[cfg(feature = "dolby-vision-5")]
         super::dovi::record(&processing.dovi, &self.device, commands, job.dovi);
         pipeline.record_run(&self.device, commands, job.timestamps, burn);
-        pipeline.record_download(&self.device, commands, job.target);
+        pipeline.record_download(&self.device, commands, job.target, burn.is_some());
         Ok(())
     }
 
