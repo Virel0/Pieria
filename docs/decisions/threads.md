@@ -75,7 +75,10 @@ it always has. A host picks one of two counts, or its own:
   a measurement for those systems. It reads files, with no `unsafe` code and no crate. The count
   is decided once, at the start: the workers a job starts stay for the job. H.264 decoded on the processor
   takes one worker more where that count is 2 to 4 (`pieria_h264::default_threads`), as its
-  workers wait for each other's rows; with `--threads` it takes the count given.
+  workers wait for each other's rows: in `decode`, and in `gpu-decode`, `transcode`,
+  `trickplay` and `black-frames` wherever they decode it on the processor (`--api cpu`, or
+  `auto` on a machine with no GPU interface); with `--threads` it takes the count given. Where
+  there is no `/proc`, `free()` gives 4, so the decoder always takes 5 workers there.
 
   **Priority is the host's to set,** as only the host knows whether someone is waiting for the
   job. A host runs background jobs (scans, loudness, conversions) at the lowest priority
