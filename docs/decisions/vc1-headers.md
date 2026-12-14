@@ -8,7 +8,8 @@ prevention are H.264's, so `nal::annex_b` and `nal::rbsp` split and unescape the
   sampling isn't 4:2:0 (6.1.1, 6.1.12, 6.1.3: a sequence header can't be otherwise); an entry
   point coded larger than its sequence's largest size (6.2.13); a `STRUCT_C` profile code
   annex J.1.1 reserves; an annex L sequence layer without its fixed words or with a side
-  outside 2 to 8192; anything cut short. Reserved and forbidden codes of level, aspect ratio,
+  outside 2 to 8192; anything cut short. A stream whose sequence header reads but whose entry
+  point doesn't is still described, without the entry point. Reserved and forbidden codes of level, aspect ratio,
   frame rate and colour aren't refused: they're kept as written or give no value. `STRUCT_C`'s
   reserved bits aren't checked, as nothing read depends on them.
 - Probe reports the Advanced profile's display size where the sequence codes one, with the

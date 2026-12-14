@@ -309,8 +309,8 @@ pub fn parse_entry_point(rbdu: &[u8], sequence: &Sequence) -> Result<EntryPoint,
 
 /// Finds the first sequence header in `data`, a byte stream of start codes (a transport
 /// stream's packet, or a container's setup data), with the entry-point header in effect for
-/// the first frame after it, if one comes before that frame. None if there's no sequence
-/// header.
+/// the first frame after it, if one comes before that frame and reads. None if there's no
+/// sequence header; refused if the first one doesn't read.
 pub fn find_stream(data: &[u8]) -> Result<Option<Stream>, Error> {
     let units = nal::annex_b(data);
     let mut rest = units
@@ -327,13 +327,10 @@ pub fn find_stream(data: &[u8]) -> Result<Option<Stream>, Error> {
         .take_while(|u| !matches!(u.first(), Some(&SEQUENCE_HEADER | &FRAME)))
         .filter(|u| u.first() == Some(&ENTRY_POINT))
         .last();
-    let entry_point = match entry {
-        Some(u) => Some(parse_entry_point(
-            &nal::rbsp(u.get(1..).unwrap_or_default()),
-            &sequence,
-        )?),
-        None => None,
-    };
+    // A broken entry point doesn't spoil a good sequence header: it's left out, as if absent.
+    let entry_point = entry.and_then(|u| {
+        parse_entry_point(&nal::rbsp(u.get(1..).unwrap_or_default()), &sequence).ok()
+    });
     Ok(Some(Stream {
         sequence,
         entry_point,

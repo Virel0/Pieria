@@ -294,13 +294,18 @@ fn refuses_malformed_and_cut_headers() {
     e[13] = (959, 12);
     e[14] = (544, 12);
     assert!(parse_entry_point(&pack(&e), &seq).is_err());
-    // find_stream refuses a bad header it finds, and finds none in data without one.
+    // find_stream keeps a good sequence header whose entry point doesn't read, refuses a bad
+    // sequence header, and finds none in data without one.
     let bad = [
         unit(SEQUENCE_HEADER, &full_sequence()),
         unit(ENTRY_POINT, &e),
     ]
     .concat();
-    assert!(find_stream(&bad).is_err());
+    let kept = find_stream(&bad).unwrap().unwrap();
+    assert_eq!((kept.sequence, kept.entry_point), (seq, None));
+    let mut broken = full_sequence();
+    broken[0] = (2, 2);
+    assert!(find_stream(&unit(SEQUENCE_HEADER, &broken)).is_err());
     assert_eq!(find_stream(&frame()).unwrap(), None);
     assert_eq!(find_stream(&[]).unwrap(), None);
 }
