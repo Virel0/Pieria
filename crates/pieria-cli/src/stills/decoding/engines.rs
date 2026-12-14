@@ -1,5 +1,6 @@
-//! The two decoders: a GPU's, through whichever interface takes the stream, and Pieria's
-//! MPEG-2 decoder on the processor.
+//! The decoders: a GPU's, through whichever interface takes the stream, or Pieria's H.264
+//! decoder on the processor behind the same interface; and Pieria's MPEG-2 decoder on the
+//! processor.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -13,7 +14,7 @@ use pieria_mpeg2::Picture;
 use super::{Each, Picker, Plan, Skipping, View, Waiting, Want, dropped, left_out, show, time_of};
 use crate::gpu_decode::Api;
 use crate::gpu_decode::decoder::Decoder;
-use crate::gpu_decode::nvdec;
+use crate::gpu_decode::nvdec::with_decoder;
 use crate::gpu_decode::run::{Backend, Stopped};
 use crate::stills::reading::{Coded, Opened};
 use crate::{Failure, failure};
@@ -35,7 +36,7 @@ fn lost(s: Stats) -> u64 {
 /// comes out the times of those after it are known: more than a decoder holds back.
 const READ_AHEAD: usize = 16;
 
-/// A GPU decoder being fed, and what its pictures go to.
+/// A decoder being fed, and what its pictures go to.
 struct Feed<'d, 'g, 'e, 'f> {
     decoder: &'d mut Decoder<'g>,
     waiting: Rc<RefCell<Waiting>>,
@@ -170,17 +171,30 @@ fn window(plan: Plan, want: &Want, limits: &Limits) -> Option<Window> {
     })
 }
 
-/// Decodes on a GPU through `api`, counting the pictures shown in `shown`.
+/// Decodes on a GPU through `api`, or H.264 on the processor on `threads` where `api` asks or
+/// the machine has no GPU interface, counting the pictures shown in `shown`.
 pub(super) fn gpu(
     opened: &Opened,
     plan: Plan,
-    (api, codec): (Api, GpuCodec),
+    (api, codec, threads): (Api, GpuCodec, Threads),
     limits: &Limits,
     (want, each): (&Want, &mut Each<'_>),
     shown: &mut u64,
 ) -> Result<&'static str, Stopped> {
-    let (mut gpu, mut va) = (None, None);
-    let mut decoder = nvdec::open_decoder(&mut gpu, &mut va, api, codec, None, limits)?;
+    with_decoder((api, codec, None), (Some(threads), limits), |decoder| {
+        feed_all(opened, plan, decoder, limits, (want, each), shown)
+    })
+}
+
+/// Feeds what `plan` picks of `opened` to `decoder`, as [`gpu`] says.
+fn feed_all(
+    opened: &Opened,
+    plan: Plan,
+    decoder: &mut Decoder<'_>,
+    limits: &Limits,
+    (want, each): (&Want, &mut Each<'_>),
+    shown: &mut u64,
+) -> Result<&'static str, Stopped> {
     let waiting = Rc::new(RefCell::new(Waiting::default()));
     let (asked, wanted) = (Rc::clone(&waiting), Rc::clone(want));
     decoder.set_wanted(move || {
@@ -188,7 +202,7 @@ pub(super) fn gpu(
         w.next().is_none_or(|t| wanted(t, &w))
     });
     let mut feed = Feed {
-        decoder: &mut decoder,
+        decoder,
         waiting,
         each,
         failed: None,
@@ -222,7 +236,7 @@ pub(super) fn gpu(
     }
     feed.read(opened, None, picker.first_key)?;
     feed.push(None)?;
-    Ok(decoder.api())
+    Ok(feed.decoder.api())
 }
 
 /// The NAL units of an Annex B byte stream held whole: each from after a start code to the

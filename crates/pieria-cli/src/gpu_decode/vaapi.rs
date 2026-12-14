@@ -28,7 +28,7 @@ pub(crate) fn chosen(
         (Api::Auto, Codec::H264 | Codec::H265) if device.is_none() => {
             Ok(!vulkan_offers(codec) && vaapi_offers(codec))
         }
-        (Api::Auto | Api::Vulkan | Api::Nvdec, _) => Ok(false),
+        (Api::Auto | Api::Vulkan | Api::Nvdec | Api::Cpu, _) => Ok(false),
     }
 }
 

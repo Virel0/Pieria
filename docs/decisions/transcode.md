@@ -6,10 +6,11 @@ codec of its own:
 
 - **Decoding** as `pieria gpu-decode` chooses: through Vulkan Video wherever pictures are
   processed, as only its decoders process them; otherwise through VA-API where no Vulkan device
-  decodes an H.264 or H.265 stream and a VA-API driver does. NVDEC isn't used. Each picture's
-  time is its frame's presentation time in the file: the decoders tag the units of each frame
-  read, and every picture put out carries its frame's tag (`Frame::tag`), through Vulkan Video's
-  and VA-API's decoders alike.
+  decodes an H.264 or H.265 stream and a VA-API driver does; H.264 on the processor with `--api
+  cpu` or where the machine has no GPU interface at all (`h264-cpu-path.md`). NVDEC isn't used.
+  Each picture's time is its frame's presentation time in the file: the decoders tag the units
+  of each frame read, and every picture put out carries its frame's tag (`Frame::tag`), through
+  Vulkan Video's and VA-API's decoders and the processor's alike.
 - **Segments**: segment n holds the pictures shown from its start to the next segment's; its first
   picture, the first shown at or after its start, is encoded as an IDR picture, so every segment
   decodes on its own and a run from a later segment makes the same segments. That run reads from

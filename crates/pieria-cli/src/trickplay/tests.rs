@@ -166,3 +166,122 @@ fn takes_nothing_an_edit_list_leaves_out() {
         Err(f) => assert_eq!(f.code, 4),
     }
 }
+
+#[test]
+fn makes_from_h264_on_the_processor_the_sheets_its_own_pictures_make() {
+    use crate::stills::picture::View;
+    use crate::stills::scale::{Range, resize};
+    // An IDR picture every 12 frames at 24 fps: frames 0 and 12, at 0 and 0.5 s, each alone on
+    // a sheet, as the processor's decoder puts them out when given the stream alone.
+    let files = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/files");
+    let limits = Limits::default();
+    let data = std::fs::read(files.join("h264-pyramid-176x144.h264")).unwrap();
+    let mut d = pieria_h264::Decoder::new(&limits);
+    let mut own = Vec::new();
+    let mut sink = |f: &pieria_h264::Frame<'_>| {
+        own.push(f.data.to_vec());
+        Ok(())
+    };
+    for nal in pieria_headers::nal::annex_b(&data) {
+        d.push(nal, &mut sink).unwrap();
+    }
+    d.finish(&mut sink).unwrap();
+    let mut want = Vec::new();
+    for (n, k) in [0, 12].into_iter().enumerate() {
+        let frame = pieria_gpu::decode::Frame {
+            size: [176, 144],
+            data: &own[k],
+            order: 0,
+            tag: None,
+        };
+        let p = View::Gpu(&frame).planes();
+        let sheet = Sheet {
+            luma: resize(&p.luma, p.size, (48, 32), Range::LumaToFull),
+            cb: resize(&p.cb, p.chroma_size, (24, 16), Range::ChromaToFull),
+            cr: resize(&p.cr, p.chroma_size, (24, 16), Range::ChromaToFull),
+            held: 1,
+        };
+        let dir = std::env::temp_dir().join(format!("pieria-trickplay-own-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        write_sheet(&dir, n, &sheet, (48, 32), &limits).unwrap();
+        want.push(std::fs::read(dir.join(format!("{n}.jpg"))).unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    for name in ["h264-pyramid-176x144.mkv", "h264-pyramid-176x144.mp4"] {
+        let dir = std::env::temp_dir().join(format!(
+            "pieria-trickplay-cpu-{}-{name}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut o = options(&args(
+            "x x --width 48 --height 32 --interval 0.25 --columns 1 --rows 1 --api cpu --threads 2",
+        ))
+        .unwrap();
+        o.input = files.join(name).into_os_string();
+        o.dir = dir.clone();
+        let index = make(&o).unwrap();
+        assert_eq!(
+            (index.times, index.decoder),
+            (vec![0.0, 0.5], "cpu"),
+            "{name}"
+        );
+        let sheets: Vec<Vec<u8>> = (0..index.sheets)
+            .map(|n| std::fs::read(dir.join(format!("{n}.jpg"))).unwrap())
+            .collect();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(sheets == want, "{name}");
+    }
+}
+
+#[test]
+fn takes_the_keyframes_ffmpeg_takes_from_h264_on_the_processor() {
+    // ffmpeg's times for the cut file, which a GPU gives too: none of the keyframe the edit list
+    // leaves out.
+    let dir = std::env::temp_dir().join(format!("pieria-trickplay-cut-cpu-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut o = options(&args(
+        "x x --width 48 --height 32 --interval 3 --columns 4 --rows 2 --api cpu",
+    ))
+    .unwrap();
+    o.input = file("h264-cut-96x64.mp4");
+    o.dir = dir.clone();
+    let made = make(&o).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(made.times, ffmpeg_times("h264-cut-96x64.mp4"));
+    assert_eq!(made.decoder, "cpu");
+    // Another codec isn't decoded on the processor.
+    let mut o = options(&args("x x --width 48 --api cpu")).unwrap();
+    o.input = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/files/hevc-open-gop-176x144.mkv")
+        .into_os_string();
+    o.dir = std::env::temp_dir();
+    assert_eq!(make(&o).map(|_| ()).map_err(|f| f.code), Err(4));
+}
+
+#[test]
+fn keeps_the_sheets_written_when_a_field_picture_stops_the_processor_part_way() {
+    use crate::testing::fields::{field_part_way, h264_matroska};
+    use crate::testing::saved;
+    // Three keyframes, the third a field picture: the first is put out when the second begins
+    // and fills a sheet of one, then the third is refused. As on a GPU, the sheet written stays
+    // and the status says the previews aren't whole.
+    let mkv = saved("part-way.mkv", &h264_matroska(&field_part_way(), [122, 92]));
+    let dir = std::env::temp_dir().join(format!("pieria-trickplay-field-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut o = options(&args(
+        "x x --width 48 --height 32 --interval 0.01 --columns 1 --rows 1 --api cpu",
+    ))
+    .unwrap();
+    o.input = mkv.clone();
+    o.dir = dir.clone();
+    let made = make(&o).map(|_| ()).map_err(|f| (f.code, f.message));
+    let written: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let (code, message) = made.unwrap_err();
+    assert_eq!(code, 4);
+    assert!(message.contains("field pictures"), "{message}");
+    assert_eq!(written, ["0.jpg"]);
+}

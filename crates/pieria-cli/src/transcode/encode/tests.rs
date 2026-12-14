@@ -122,6 +122,7 @@ fn encode(
         last: Some(starts.len() - 1),
         output: Box::new(hls),
         audio,
+        settled: None,
     };
     let shape = Shape {
         size: SIZE,
@@ -421,6 +422,7 @@ fn record(args: &str, seconds: &[f64], gop: u32) -> (Result<Encoded, Failure>, P
         last: plan.last,
         output: Box::new(recorder.clone()),
         audio: None,
+        settled: None,
     };
     let shape = Shape {
         size: SIZE,

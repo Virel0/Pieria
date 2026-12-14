@@ -11,10 +11,10 @@ use std::sync::mpsc::{Receiver, Sender};
 use pieria_gpu::Gpu;
 
 use super::audio::Queue;
-use super::encoders::{self, Choice, Shape, VideoEncoder, Wanted};
+use super::encoders::{self, Choice, Shape, VideoCodec, VideoEncoder, Wanted};
 use super::hls::{Picture, Segment, VideoSetup};
 use super::output::Output;
-use super::placement::{self, DecodedOn, Seen};
+use super::placement::{self, DecodedOn, Encodes, Placement, Seen};
 use super::units::{self, ParameterSets};
 use crate::{Failure, failure};
 
@@ -80,6 +80,9 @@ pub(crate) struct Encoding<'a> {
     /// Where the segments go.
     pub(crate) output: Box<dyn Output + 'a>,
     pub(crate) audio: Option<Queue>,
+    /// With `--encoder auto` and the stream decoded on the processor, the encoder settled
+    /// before decoding started ([`after_processor`]); none otherwise.
+    pub(crate) settled: Option<Placement>,
 }
 
 /// Encodes the pictures `receive` brings, giving their buffers back on `back`, into `encoding`'s
@@ -97,8 +100,9 @@ pub(crate) fn run(
         frame_rate: encoding.frame_rate,
         gop: encoding.gop,
     };
-    let placements = match encoding.wanted.choice {
-        Choice::Auto => {
+    let placements = match (encoding.settled, encoding.wanted.choice) {
+        (Some(settled), _) => vec![settled],
+        (None, Choice::Auto) => {
             let on = decoded_on
                 .recv()
                 .map_err(|_| Failure::new(5, "decoding stopped before the end of the stream"))?;
@@ -120,11 +124,82 @@ pub(crate) fn run(
                 .collect();
             placement::placements(&encoding.wanted, &on, &vulkan, &nodes)?
         }
-        _ => placement::placements(&encoding.wanted, &DecodedOn::default(), &[], &[])?,
+        (None, _) => placement::placements(&encoding.wanted, &DecodedOn::default(), &[], &[])?,
     };
     let mut gpu: Option<Gpu> = None;
     let mut encoder = encoders::open(&mut gpu, &encoding.wanted, &shape, &placements)?;
     encode_all(encoder.as_mut(), (first, &shape), encoding, receive, back)
+}
+
+/// With `--encoder auto`, the encoder for a stream to be decoded on the processor, settled
+/// before decoding starts (`placement`'s rules): the first GPU that lists encoding of the codec
+/// at `shape`'s depth, or the one `--device` numbers, whose encoder opens for `shape`; none is
+/// status 4. Vulkan Video encodes H.264 at 8 bits here, and VA-API H.264 (its High profile) and
+/// H.265 (Main and Main 10), as [`encoders::open`] opens them.
+pub(crate) fn after_processor(wanted: &Wanted, shape: &Shape) -> Result<Placement, Failure> {
+    let limits = pieria_core::Limits::default();
+    let devices = pieria_gpu::capabilities(&limits).devices;
+    let operation = (wanted.codec == VideoCodec::H264 && shape.depth == 8).then_some("encode-h264");
+    let vulkan_encodes = devices.iter().map(|d| {
+        let listed = |op| {
+            d.video
+                .iter()
+                .any(|o| o.operation == op && o.extension && !o.profiles.is_empty())
+        };
+        d.kind != "cpu" && operation.is_some_and(listed)
+    });
+    let encodes_vulkan = vulkan_encodes.collect();
+    let vulkan: Vec<Seen> = devices
+        .into_iter()
+        .map(|d| Seen {
+            name: d.name,
+            pci_bus: d.pci_bus,
+        })
+        .collect();
+    let nodes: Vec<Seen> = pieria_vaapi::render_nodes()
+        .into_iter()
+        .map(|n| Seen {
+            name: n.name,
+            pci_bus: n.pci_bus,
+        })
+        .collect();
+    let encodes = Encodes {
+        vulkan: encodes_vulkan,
+        nodes: nodes_encoding(wanted.codec, shape.depth, &nodes),
+    };
+    let candidates = placement::after_processor(wanted.device, &vulkan, &nodes, &encodes)?;
+    let mut gpu: Option<Gpu> = None;
+    placement::first_taken(&candidates, &mut |p| {
+        encoders::open(&mut gpu, wanted, shape, &[p]).map(|_| ())
+    })
+}
+
+/// Whether each of `nodes` has a VA-API driver that started and lists encoding of `codec` at
+/// `depth`, for the profile the encoder asks for.
+fn nodes_encoding(codec: VideoCodec, depth: u8, nodes: &[Seen]) -> Vec<bool> {
+    let profile = match (codec, depth) {
+        (VideoCodec::H264, 8) => "h264-high",
+        (VideoCodec::H265, 8) => "hevc-main",
+        (VideoCodec::H265, 10) => "hevc-main-10",
+        _ => return vec![false; nodes.len()],
+    };
+    let drivers = match nodes.is_empty() {
+        true => Vec::new(),
+        false => pieria_vaapi::capabilities().devices,
+    };
+    nodes
+        .iter()
+        .map(|n| {
+            drivers.iter().any(|d| {
+                d.node == n.name
+                    && d.status == pieria_vaapi::DeviceStatus::Available
+                    && d.profiles.iter().any(|p| {
+                        p.profile == profile
+                            && p.entrypoints.iter().any(|e| e.starts_with("encode"))
+                    })
+            })
+        })
+        .collect()
 }
 
 /// Encodes `first` and the pictures after it with `encoder`, opened for `shape`.

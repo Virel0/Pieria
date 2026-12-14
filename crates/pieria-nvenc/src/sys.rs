@@ -27,7 +27,7 @@ mod load;
 mod nvdec;
 
 pub(crate) use encode::Session;
-pub(crate) use nvdec::{Nvdec, Submission};
+pub(crate) use nvdec::{Nvdec, Submission, libraries_load};
 
 const CUDA_LIBRARY: &str = "libcuda.so.1";
 const NVENC_LIBRARY: &str = "libnvidia-encode.so.1";

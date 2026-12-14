@@ -163,3 +163,26 @@ fn the_decoding_interface_can_be_named() {
         );
     }
 }
+
+#[test]
+fn decodes_on_the_processor_only_without_processing() {
+    let o = options(&args(&format!("{BASE} --api cpu"))).unwrap();
+    assert_eq!(o.api, Api::Cpu);
+    for processing in [
+        "--height 720",
+        "--scale 1280x720",
+        "--tonemap sdr",
+        "--matrix bt709",
+        "--subtitles in.ass",
+    ] {
+        let line = format!("{BASE} --api cpu {processing}");
+        assert!(options(&args(&line)).is_none(), "{processing}");
+    }
+    // A depth the source doesn't have is processing too, known once the source's depth is.
+    let mut depth = Processing::default();
+    assert!(check_api(&o, &depth).is_ok());
+    depth.depth = Some(10);
+    let refused = check_api(&o, &depth).unwrap_err();
+    assert_eq!(refused.code, 2);
+    assert!(refused.message.contains("--api cpu"), "{}", refused.message);
+}

@@ -6,7 +6,7 @@
 
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use pieria_gpu::decode::{DecodeError, Frame};
@@ -25,10 +25,15 @@ pub(crate) enum Handover {
     BeforeFrames,
 }
 
-/// Why a decoder stopped, and whether NVDEC may take the stream over.
+/// Why a decoder stopped, whether NVDEC may take the stream over, and whether what was written
+/// is removed.
 pub(crate) struct Stopped {
     pub(crate) failure: Failure,
     pub(crate) handover: Handover,
+    /// Whether `gpu-decode` removes its output: the processor's decoder refused a picture it
+    /// doesn't decode, which may come part way, after frames were written
+    /// (docs/decisions/h264-cpu-path.md).
+    pub(crate) discard_output: bool,
 }
 
 impl From<Failure> for Stopped {
@@ -36,6 +41,7 @@ impl From<Failure> for Stopped {
         Self {
             failure,
             handover: Handover::No,
+            discard_output: false,
         }
     }
 }
@@ -55,6 +61,7 @@ impl Stopped {
         Self {
             failure: failure(e),
             handover,
+            discard_output: false,
         }
     }
 
@@ -103,6 +110,7 @@ pub(crate) fn feed(
 /// handover so the output goes on.
 pub(crate) struct Output {
     file: BufWriter<File>,
+    path: PathBuf,
     y4m: Option<y4m::Writer>,
     /// The frames written.
     pub(crate) written: u64,
@@ -119,6 +127,7 @@ impl Output {
             .is_some_and(|e| e.eq_ignore_ascii_case("y4m"));
         Ok(Self {
             file: BufWriter::with_capacity(CHUNK, file),
+            path: name.to_path_buf(),
             y4m: y4m.then(y4m::Writer::new),
             written: 0,
             writing: Duration::ZERO,
@@ -139,6 +148,17 @@ impl Output {
         self.writing += start.elapsed();
         self.written += 1;
         Ok(())
+    }
+
+    /// Removes what was written, where the output is a regular file: not a device or a pipe,
+    /// whose bytes are gone already.
+    pub(crate) fn discard(self) {
+        let Self { file, path, .. } = self;
+        drop(file);
+        if std::fs::metadata(&path).is_ok_and(|m| m.is_file()) {
+            // Nothing more can be done if this fails: the decoder's failure is reported.
+            let _ = std::fs::remove_file(&path);
+        }
     }
 
     pub(crate) fn flush(&mut self) -> Result<(), Failure> {

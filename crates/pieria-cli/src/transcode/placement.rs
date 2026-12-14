@@ -3,6 +3,14 @@
 //! and the processor's own); `auto` never moves the work to the other one, so a refusal on the
 //! decoding GPU ends the run (status 4) rather than wakes a GPU the host didn't choose.
 //!
+//! A stream decoded on the processor has no such GPU ([`after_processor`]). `--device` then
+//! numbers the encoder's GPU as it does after a GPU's decoding: that Vulkan device, then the
+//! render node on the same GPU; without Vulkan devices, that render node. Without `--device`,
+//! the GPUs that list encoding of the codec at the depth asked for are tried in order, each
+//! Vulkan device that isn't the processor's (lavapipe's, say) before any render node, as `auto`
+//! tries Vulkan Video before VA-API, and the first that opens an encoder for the settings is
+//! taken ([`first_taken`]). This is settled before decoding starts: none is status 4.
+//!
 //! The Vulkan device that decoded is known by its number, so two cards of one name are told
 //! apart; devices are then matched by their place on the PCI bus: Vulkan's devices as `pieria
 //! gpu` lists them, and the render nodes by their device numbers in sysfs, which needs no driver
@@ -52,13 +60,6 @@ pub(crate) fn placements(
         Choice::Nvenc => return Ok(vec![Placement::Nvenc(device)]),
         Choice::Auto => {}
     }
-    let unique = |list: &[Seen], found: &dyn Fn(&Seen) -> bool| {
-        let mut matching = list.iter().enumerate().filter(|(_, s)| found(s));
-        match (matching.next(), matching.next()) {
-            (Some((i, _)), None) => Some(i),
-            _ => None,
-        }
-    };
     let (vulkan_at, node_at) = match on.api {
         "vulkan" => {
             let at = device
@@ -91,6 +92,87 @@ pub(crate) fn placements(
         ));
     }
     Ok(out)
+}
+
+/// The place in `list` of the one entry `found` takes, if exactly one.
+fn unique(list: &[Seen], found: &dyn Fn(&Seen) -> bool) -> Option<usize> {
+    let mut matching = list.iter().enumerate().filter(|(_, s)| found(s));
+    match (matching.next(), matching.next()) {
+        (Some((i, _)), None) => Some(i),
+        _ => None,
+    }
+}
+
+/// Why `transcode` stops before decoding on the processor: no GPU here encodes what's asked.
+pub(crate) const NO_GPU_ENCODER: &str =
+    "no GPU encoder found for the stream to be decoded on the processor";
+
+/// Which GPUs list encoding of the codec at the depth asked for: each Vulkan device, in the
+/// order `pieria gpu` lists them, never one of type `cpu`; and each render node, in VA-API's
+/// numbering.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct Encodes {
+    pub(crate) vulkan: Vec<bool>,
+    pub(crate) nodes: Vec<bool>,
+}
+
+/// The encoders to try with `--encoder auto` for a stream decoded on the processor: with
+/// `--device`, that Vulkan device then the render node on its GPU, or without Vulkan devices
+/// that render node; without it, every Vulkan device `encodes` lists, then every render node it
+/// lists. None is status 4 ([`NO_GPU_ENCODER`]).
+pub(crate) fn after_processor(
+    device: Option<usize>,
+    vulkan: &[Seen],
+    nodes: &[Seen],
+    encodes: &Encodes,
+) -> Result<Vec<Placement>, Failure> {
+    let out: Vec<Placement> = match device {
+        Some(at) if !vulkan.is_empty() => {
+            let pci = vulkan.get(at).and_then(|s| s.pci_bus.clone());
+            let node = pci.and_then(|p| unique(nodes, &|s| s.pci_bus.as_ref() == Some(&p)));
+            let mut out = vec![Placement::Vulkan(Some(at))];
+            out.extend(node.map(|i| Placement::Vaapi(Some(i))));
+            out
+        }
+        Some(at) => (at < nodes.len())
+            .then_some(Placement::Vaapi(Some(at)))
+            .into_iter()
+            .collect(),
+        None => {
+            let listed = |list: &[bool]| -> Vec<usize> {
+                (0..list.len())
+                    .filter(|&i| list.get(i) == Some(&true))
+                    .collect()
+            };
+            let on_vulkan = listed(&encodes.vulkan)
+                .into_iter()
+                .map(|i| Placement::Vulkan(Some(i)));
+            let on_nodes = listed(&encodes.nodes)
+                .into_iter()
+                .map(|i| Placement::Vaapi(Some(i)));
+            on_vulkan.chain(on_nodes).collect()
+        }
+    };
+    if out.is_empty() {
+        return Err(Failure::new(4, NO_GPU_ENCODER));
+    }
+    Ok(out)
+}
+
+/// The first of `placements` whose encoder `opens` opens, in order: one that refuses (status 4)
+/// passes to the next, any other failure stops. None taken is status 4 ([`NO_GPU_ENCODER`]).
+pub(crate) fn first_taken(
+    placements: &[Placement],
+    opens: &mut dyn FnMut(Placement) -> Result<(), Failure>,
+) -> Result<Placement, Failure> {
+    for &placement in placements {
+        match opens(placement) {
+            Ok(()) => return Ok(placement),
+            Err(f) if f.code == 4 => {}
+            Err(f) => return Err(f),
+        }
+    }
+    Err(Failure::new(4, NO_GPU_ENCODER))
 }
 
 #[cfg(test)]

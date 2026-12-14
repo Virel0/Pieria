@@ -241,7 +241,8 @@ fn finish(mut o: Options, g: Given) -> Option<Options> {
     }
     o.processing.burn = o.subtitles.is_some();
     // Only Vulkan Video's decoders process pictures, as in `gpu-decode`.
-    if o.api == Api::Vaapi && (o.processing.any() || o.height.is_some()) {
+    let unprocessed = matches!(o.api, Api::Vaapi | Api::Cpu);
+    if unprocessed && (o.processing.any() || o.height.is_some()) {
         return None;
     }
     let audio_flags = g.channels.is_some()
@@ -310,14 +311,23 @@ fn bits_per_second(text: &str) -> Option<u64> {
         .filter(|&b| b > 0)
 }
 
-/// Refuses `--api vaapi` (status 2) where the run processes pictures, which only Vulkan Video's
-/// decoders do: a depth the source doesn't have needs them as scaling does. Known only once the
-/// source's depth is, so checked before anything starts rather than with the other flags.
+/// Refuses `--api vaapi` or `cpu` (status 2) where the run processes pictures, which only
+/// Vulkan Video's decoders do: a depth the source doesn't have needs them as scaling does. Known
+/// only once the source's depth is, so checked before anything starts rather than with the
+/// other flags.
 pub(crate) fn check_api(o: &Options, processing: &Processing) -> Result<(), crate::Failure> {
-    if o.api == Api::Vaapi && processing.any() {
+    let name = match o.api {
+        Api::Vaapi => "vaapi",
+        Api::Cpu => "cpu",
+        Api::Auto | Api::Vulkan | Api::Nvdec => return Ok(()),
+    };
+    if processing.any() {
         return Err(crate::Failure::new(
             2,
-            "--api vaapi decodes without processing: this run changes the pictures' depth or size",
+            format!(
+                "--api {name} decodes without processing: \
+                 this run changes the pictures' depth or size"
+            ),
         ));
     }
     Ok(())

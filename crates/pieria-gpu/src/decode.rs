@@ -27,6 +27,13 @@ mod stream;
 pub use error::DecodeError;
 pub use stream::Stream;
 
+/// The format of an H.264 sequence, as the GPU path's decoders give it once a picture of it is
+/// decoded ([`Format`]), or why the GPU path doesn't decode it: so a decoder on the processor
+/// can describe the sequences it decodes the same way.
+pub fn h264_format(sps: &Sps) -> Result<Format, DecodeError> {
+    assembly::format(sps)
+}
+
 /// The largest picture parameter set ID, plus one.
 pub const PPS_IDS: usize = 256;
 /// The largest sequence parameter set ID, plus one.

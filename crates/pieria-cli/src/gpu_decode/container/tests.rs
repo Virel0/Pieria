@@ -62,7 +62,7 @@ fn coded(codec: Codec, units: &[Vec<u8>]) -> Vec<Vec<u8>> {
 }
 
 /// The CRC-32 (IEEE 802.3) of `data`, as ffmpeg's `framehash` gives it.
-pub(super) fn crc32(data: &[u8]) -> u32 {
+pub(crate) fn crc32(data: &[u8]) -> u32 {
     let mut crc = !0u32;
     for &byte in data {
         crc ^= u32::from(byte);
@@ -78,7 +78,7 @@ pub(super) fn crc32(data: &[u8]) -> u32 {
 }
 
 /// The CRCs ffmpeg's decoder gave the stream's pictures.
-pub(super) fn crcs(path: &std::path::Path) -> Vec<u32> {
+pub(crate) fn crcs(path: &std::path::Path) -> Vec<u32> {
     std::fs::read_to_string(path)
         .unwrap()
         .lines()

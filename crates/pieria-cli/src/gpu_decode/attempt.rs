@@ -105,9 +105,21 @@ fn decode_stream(
     output: &mut Output,
 ) -> Result<Attempt, Stopped> {
     let limits = Limits::default();
-    let (api, device, codec) = (target.api, target.device, stream.codec);
-    let (mut gpu, mut va) = (None, None);
-    let mut decoder = nvdec::open_decoder(&mut gpu, &mut va, api, codec, device, &limits)?;
+    let choice = (target.api, stream.codec, target.device);
+    nvdec::with_decoder(choice, (None, &limits), |decoder| {
+        decode_with(decoder, target, stream, next, output)
+    })
+}
+
+/// Decodes `stream` with `decoder`, as [`decode_stream`] does.
+fn decode_with(
+    decoder: &mut decoder::Decoder<'_>,
+    target: &Target<'_>,
+    stream: Stream,
+    next: &mut container::Next<'_>,
+    output: &mut Output,
+) -> Result<Attempt, Stopped> {
+    let codec = stream.codec;
     let (mut reading, writing) = (Duration::ZERO, output.writing);
     let decoding = Instant::now();
     let mut timed_next = || {
@@ -118,7 +130,7 @@ fn decode_stream(
     };
     let mut sink = |frame: &Frame<'_>| output.write(frame);
     let (wanted, script) = (&target.options.wanted, target.script);
-    let mut following = decoder::Following::new(&mut decoder, wanted, codec, script, stream.times);
+    let mut following = decoder::Following::new(decoder, wanted, codec, script, stream.times);
     let skip = target.skip;
     let produced = run::feed(
         &mut following,

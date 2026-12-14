@@ -1,5 +1,5 @@
 //! `pieria black-frames FILE [STREAM] [--start SECONDS] [--length SECONDS] [--threshold LEVEL]
-//! [--width W] [--api auto|vulkan|vaapi|nvdec] [--threads N]`: how much of each second's
+//! [--width W] [--api auto|vulkan|vaapi|nvdec|cpu] [--threads N]`: how much of each second's
 //! picture is black, over a window of the video, as Melete reads it from ffmpeg's
 //! `fps=1,scale=160:-2,format=gray,blackframe=amount=0:threshold=32` with `-ss` and `-t`
 //! (`docs/decisions/black-frames.md`).
@@ -15,7 +15,8 @@
 //!
 //! It prints the seconds as one line of JSON: `frames`, each second's `t` and `pblack`, then
 //! the `width` and `height` measured and the `decoder` (`vulkan`, `vaapi`, `nvdec`, or `cpu`
-//! for MPEG-2).
+//! for MPEG-2 and for H.264 decoded on the processor: with `--api cpu`, or with `auto` where the
+//! machine has no GPU interface at all, as `gpu-decode` chooses).
 
 use std::ffi::OsString;
 use std::rc::Rc;
@@ -24,7 +25,9 @@ use std::sync::mpsc::{self, SyncSender};
 use pieria_core::{Limits, Threads};
 use serde::Serialize;
 
-use crate::gpu_decode::{Api, seconds_ns};
+use pieria_gpu::decode::Codec as GpuCodec;
+
+use crate::gpu_decode::{Api, cpu, seconds_ns};
 use crate::stills::decoding::{Plan, Shown, Want, decode};
 use crate::stills::grey::{grey, needs_chroma};
 use crate::stills::picture::Planes;
@@ -161,9 +164,11 @@ fn measure(o: &Options) -> Result<Report, Failure> {
         to: (o.width, height),
         threshold: o.threshold,
         full_range: opened.full_range,
-        // MPEG-2's decoding threads already keep the processors busy.
+        // MPEG-2's decoding threads, and H.264's on the processor, already keep the processors
+        // busy.
         threads: match opened.codec {
             Codec::Mpeg2 => 1,
+            Codec::H264 if on_processor(o.api, &limits) => 1,
             _ => threads.get(),
         },
     };
@@ -190,6 +195,12 @@ fn measure(o: &Options) -> Result<Report, Failure> {
         height,
         decoder,
     })
+}
+
+/// Whether H.264 is decoded on the processor through `api` here.
+fn on_processor(api: Api, limits: &Limits) -> bool {
+    let present = |i| cpu::present(i, limits);
+    cpu::chosen(api, GpuCodec::H264, None, &present).unwrap_or(false)
 }
 
 /// Decodes the window and sends each second's frame, with the tick after the seconds it stands

@@ -27,6 +27,12 @@ ffmpeg $quiet -f lavfi -i "nullsrc=size=96x64:rate=5:duration=12,format=yuv420p,
 # shellcheck disable=SC2086
 ffmpeg $quiet -i mpeg2-share-96x64.ts -c copy mpeg2-share-96x64.mkv
 
+# The same frames as H.264 in Matroska, an IDR picture every 5 frames with two B-frames between
+# references: what `black-frames` measures when H.264 is decoded on the processor.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "nullsrc=size=96x64:rate=5:duration=12,format=yuv420p,geq=lum='if(lt(Y\,H*mod(7*N\,100)/100)\,16\,235)':cb=128:cr=128" \
+  -c:v libx264 -crf 20 -g 5 -bf 2 -bsf:v filter_units=remove_types=6 h264-share-96x64.mkv
+
 # MPEG-2 with one I-picture, at its start, cut away with the sequence header before it by
 # dropping the first 20 transport packets: nothing in it can be decoded.
 # shellcheck disable=SC2086
@@ -109,4 +115,5 @@ blackframe_all() {
   done
 }
 blackframe_all mpeg2-share-96x64.mkv > mpeg2-share-96x64.blackframe
+blackframe_all h264-share-96x64.mkv > h264-share-96x64.blackframe
 blackframe_all mpeg2-dark709-320x180.mkv > mpeg2-dark709-320x180.blackframe

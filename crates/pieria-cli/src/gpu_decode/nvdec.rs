@@ -1,13 +1,14 @@
 //! Choosing the interface for `pieria gpu-decode`: `--api` names the one a stream is decoded
-//! through, Vulkan Video, VA-API (H.264 and H.265, [`super::vaapi`]) or NVIDIA's NVDEC (AV1
-//! only).
+//! through, Vulkan Video, VA-API (H.264 and H.265, [`super::vaapi`]), NVIDIA's NVDEC (AV1
+//! only) or the processor (H.264 only, [`super::cpu`]).
 
-use pieria_core::Limits;
+use pieria_core::{Limits, Threads};
 use pieria_gpu::Gpu;
 use pieria_gpu::decode::Codec;
 use pieria_nvenc::nvdec::Av1Decoder;
 use pieria_vaapi::Vaapi;
 
+use super::cpu::{self, CpuDecoder};
 use super::run::{Handover, Stopped};
 use super::{Decoder, failure as decode_failure, no_gpu, vaapi};
 use crate::Failure;
@@ -23,6 +24,8 @@ pub(crate) enum Api {
     Vaapi,
     /// NVIDIA's NVDEC, through CUDA.
     Nvdec,
+    /// Pieria's own H.264 decoder, on the processor.
+    Cpu,
 }
 
 impl Api {
@@ -33,6 +36,7 @@ impl Api {
             "vulkan" => Some(Self::Vulkan),
             "vaapi" => Some(Self::Vaapi),
             "nvdec" => Some(Self::Nvdec),
+            "cpu" => Some(Self::Cpu),
             _ => None,
         }
     }
@@ -46,7 +50,7 @@ pub(crate) fn chosen(api: Api, codec: Codec) -> Result<bool, Failure> {
     match (api, codec) {
         (Api::Nvdec, Codec::Av1) => Ok(true),
         (Api::Nvdec, _) => Err(Failure::new(4, "NVDEC decodes only AV1 in Pieria so far")),
-        (Api::Auto | Api::Vulkan | Api::Vaapi, _) => Ok(false),
+        (Api::Auto | Api::Vulkan | Api::Vaapi | Api::Cpu, _) => Ok(false),
     }
 }
 
@@ -55,6 +59,26 @@ pub(crate) fn decoder(device: Option<usize>, limits: &Limits) -> Result<Decoder<
     let device = u32::try_from(device.unwrap_or(0))
         .map_err(|_| Failure::new(4, "no CUDA device of that number"))?;
     Ok(Decoder::Nvdec(Box::new(Av1Decoder::new(device, limits))))
+}
+
+/// Runs `body` with a decoder of `codec` through `api` on `device`: Pieria's H.264 decoder on
+/// the processor, on `threads` (as many as are free if none), where [`cpu::chosen`] says so;
+/// otherwise a GPU's, as [`open_decoder`] opens it.
+pub(crate) fn with_decoder<R>(
+    (api, codec, device): (Api, Codec, Option<usize>),
+    (threads, limits): (Option<Threads>, &Limits),
+    body: impl FnOnce(&mut Decoder<'_>) -> Result<R, Stopped>,
+) -> Result<R, Stopped> {
+    if cpu::chosen(api, codec, device, &|i| cpu::present(i, limits))? {
+        let threads = threads.unwrap_or_else(Threads::free);
+        let ran = pieria_h264::decode_threaded(threads, *limits, |d| {
+            body(&mut Decoder::Cpu(Box::new(CpuDecoder::new(d, limits))))
+        });
+        return ran.map_err(|e| Stopped::from(crate::failure(e)))?;
+    }
+    let (mut gpu, mut va) = (None, None);
+    let mut decoder = open_decoder(&mut gpu, &mut va, api, codec, device, limits)?;
+    body(&mut decoder)
 }
 
 /// A decoder of `codec` through `api`, opening Vulkan into `gpu` or VA-API into `va` where it
@@ -81,6 +105,7 @@ pub(crate) fn open_decoder<'g>(
             Codec::Av1 => Handover::BeforeFrames,
             Codec::H264 | Codec::H265 => Handover::No,
         },
+        discard_output: false,
     })?;
     let gpu = gpu.insert(opened);
     Ok(match codec {
