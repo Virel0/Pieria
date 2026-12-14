@@ -52,38 +52,41 @@ fn bypass_and_terminate_read_bits_as_9_3_3_2_says() {
     // An offset of 0: every bypass bin is 0, and the terminate bin is not the end.
     let data = [0u8; 8];
     let bits = crate::bits::Bits::new(&data, 0);
-    let mut c = Cabac {
+    let mut c: Cabac<'_> = Cabac {
         bits,
         range: 510,
         offset: 0,
         held: 0,
         ctx: [0; CONTEXTS],
         last_qp_delta: false,
+        layout: std::marker::PhantomData,
     };
     c.start().unwrap();
     assert_eq!(c.bypass(), 0);
     assert!(!c.terminate());
     // An offset of 509 ends a slice at once.
     let data = [0xFE, 0x80, 0, 0];
-    let mut c = Cabac {
+    let mut c: Cabac<'_> = Cabac {
         bits: crate::bits::Bits::new(&data, 0),
         range: 510,
         offset: 0,
         held: 0,
         ctx: [0; CONTEXTS],
         last_qp_delta: false,
+        layout: std::marker::PhantomData,
     };
     c.start().unwrap();
     assert!(c.terminate());
     // 510 and 511 are not offsets a slice may start with.
     let data = [0xFF, 0x80];
-    let mut c = Cabac {
+    let mut c: Cabac<'_> = Cabac {
         bits: crate::bits::Bits::new(&data, 0),
         range: 510,
         offset: 0,
         held: 0,
         ctx: [0; CONTEXTS],
         last_qp_delta: false,
+        layout: std::marker::PhantomData,
     };
     assert!(c.start().is_err());
 }
@@ -180,13 +183,14 @@ fn the_engine_reads_ahead_and_decodes_as_the_model() {
             continue;
         }
         rounds += 1;
-        let mut c = Cabac {
+        let mut c: Cabac<'_> = Cabac {
             bits: crate::bits::Bits::new(&data, 0),
             range: 510,
             offset: 0,
             held: 0,
             ctx: [0; CONTEXTS],
             last_qp_delta: false,
+            layout: std::marker::PhantomData,
         };
         c.start().unwrap();
         let mut states: Vec<u8> = (0..8).map(|_| (noise.next() % 126) as u8).collect();

@@ -2,8 +2,11 @@
 //! and their initialisation (9.3.1.1), and the macroblock layer's syntax elements decoded
 //! through it ([`mb`], [`residual`]).
 
+use std::marker::PhantomData;
+
 use crate::bits::Bits;
 use crate::error::Corrupt;
+use crate::picture::{Layout, Raster};
 use crate::slice::{Slice, SliceKind};
 
 mod engine;
@@ -122,16 +125,18 @@ const CONTEXTS: usize = 460;
 /// `codIOffset` is held with the next bits of the slice data after it, read ahead in words
 /// ([`engine`] says how), so a bin reads from memory only every few bytes.
 #[derive(Debug)]
-pub(crate) struct Cabac<'a> {
+pub(crate) struct Cabac<'a, L = Raster> {
     bits: Bits<'a>,
     range: u32,
     offset: u64,
     held: u32,
     ctx: [u8; CONTEXTS],
     last_qp_delta: bool,
+    /// How the picture's macroblocks lie ([`Layout`]).
+    layout: PhantomData<L>,
 }
 
-impl<'a> Cabac<'a> {
+impl<'a, L: Layout> Cabac<'a, L> {
     /// The decoder of slice `s` whose data starts at the byte-aligned position of `bits`:
     /// contexts initialised for its type, `cabac_init_idc` and QP (9.3.1.1), and the engine
     /// (9.3.1.2).
@@ -159,6 +164,7 @@ impl<'a> Cabac<'a> {
             held: 0,
             ctx,
             last_qp_delta: false,
+            layout: PhantomData,
         };
         c.start()?;
         Ok(c)

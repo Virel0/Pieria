@@ -5,7 +5,7 @@
 use super::{CONTEXTS, Cabac, Engine};
 use crate::error::Corrupt;
 use crate::layer::{Block, Here};
-use crate::picture::{Current, Kind, block_xy};
+use crate::picture::{Current, Kind, Layout, block_xy};
 
 /// `ctxIdxInc` of `significant_coeff_flag` in a frame 8x8 block by `levelListIdx` (table 9-43).
 const SIG_8X8: [u8; 63] = [
@@ -44,7 +44,7 @@ fn category(block: Block) -> (u8, usize, usize, usize) {
     }
 }
 
-impl Cabac<'_> {
+impl<L: Layout> Cabac<'_, L> {
     /// `coded_block_flag`'s `condTermFlagN` for macroblock `n` (None where it isn't there) of
     /// block `block`, where `inner` gives the flag of the neighbouring block itself.
     fn coded_term(
@@ -71,7 +71,7 @@ impl Cabac<'_> {
                     _ => 1,
                 };
                 let term = |above| {
-                    let n = pic.neighbour(at.mb, above, at.slice);
+                    let n = pic.neighbour::<L>(at.mb, above, at.slice);
                     Self::coded_term(n, pic, at, |n| {
                         let m = pic.mb(n);
                         let there = match block {
@@ -86,7 +86,8 @@ impl Cabac<'_> {
             Block::LumaAc(blk) | Block::Luma4x4(blk) => {
                 let (x, y) = block_xy(pic.mbs_x, at.mb, usize::from(blk));
                 let term = |dx: isize, dy: isize| {
-                    let found = pic.block(x as isize + dx, y as isize + dy, at.mb, blk, at.slice);
+                    let found =
+                        pic.block::<L>(x as isize + dx, y as isize + dy, at.mb, blk, at.slice);
                     Self::coded_term(found.map(|(n, _)| n), pic, at, |_| {
                         found
                             .and_then(|(_, i)| pic.counts.get(i))
@@ -100,7 +101,7 @@ impl Cabac<'_> {
                 let y = ((at.mb / pic.mbs_x) * 2 + usize::from(blk / 2)) as isize;
                 let grid = pic.chroma_counts.get(usize::from(comp));
                 let term = |nx: isize, ny: isize| {
-                    let found = pic.chroma_block(nx, ny, at.mb, at.slice);
+                    let found = pic.chroma_block::<L>(nx, ny, at.mb, at.slice);
                     Self::coded_term(found.map(|(n, _)| n), pic, at, |_| {
                         found
                             .and_then(|(_, i)| grid.and_then(|g| g.get(i)))

@@ -2,7 +2,7 @@
 //! reference indices (8.4.1.3.2), the median and the directional rules of 16x8 and 8x16
 //! partitions, and P_Skip's vector (8.4.1.1).
 
-use crate::picture::Current;
+use crate::picture::{Current, Layout};
 
 /// A neighbouring partition's reference index and vector in one list: −1 and a zero vector
 /// where it is intra or doesn't use the list.
@@ -36,31 +36,36 @@ pub(crate) struct Part {
 /// there is one: decoded in slice `slice`, and in `mb` only if before block `before`. In an
 /// MBAFF frame, a frame neighbour of a field macroblock or the other way round has its vertical
 /// vector and reference index scaled to the current macroblock's (8-217 to 8-220).
-pub(crate) fn neighbour(
+pub(crate) fn neighbour<L: Layout>(
     pic: &Current,
     (mb, slice, before): (usize, u32, u8),
     list: usize,
     x: isize,
     y: isize,
 ) -> Option<Neighbour> {
-    motion_of(pic, mb, list, pic.block_at(x, y, mb, before, slice)?)
+    motion_of::<L>(pic, mb, list, pic.block_at::<L>(x, y, mb, before, slice)?)
 }
 
 /// The neighbour D of the partition whose top-left 4x4 block is (`x`, `y`): the block above
 /// and left of it, as [`neighbour`] gives it.
-fn corner(
+fn corner<L: Layout>(
     pic: &Current,
     (mb, slice, before): (usize, u32, u8),
     list: usize,
     x: isize,
     y: isize,
 ) -> Option<Neighbour> {
-    motion_of(pic, mb, list, pic.corner(x - 1, y - 1, mb, before, slice)?)
+    motion_of::<L>(
+        pic,
+        mb,
+        list,
+        pic.corner::<L>(x - 1, y - 1, mb, before, slice)?,
+    )
 }
 
 /// The motion in list `list` of 4x4 block (`x`, `y`) of the grid, in macroblock `n`, as
 /// macroblock `mb` sees it.
-fn motion_of(
+fn motion_of<L: Layout>(
     pic: &Current,
     mb: usize,
     list: usize,
@@ -85,7 +90,7 @@ fn motion_of(
         .get(y * pic.w4() + x)
         .and_then(|m| m.get(list))
         .map_or([0, 0], |m| [i32::from(m[0]), i32::from(m[1])]);
-    if !pic.mbaff || n == mb {
+    if !L::PAIRS || n == mb {
         return Some((r, mv));
     }
     Some(match (pic.mb(mb).field, pic.mb(n).field) {
@@ -97,7 +102,7 @@ fn motion_of(
 
 /// The neighbours A, B and C of a partition (C replaced by D where it isn't there), each None
 /// where it isn't there.
-pub(crate) fn abc(
+pub(crate) fn abc<L: Layout>(
     pic: &Current,
     (mb, slice): (usize, u32),
     list: usize,
@@ -105,9 +110,10 @@ pub(crate) fn abc(
 ) -> [Option<Neighbour>; 3] {
     let (x, y, w) = (p.x as isize, p.y as isize, p.w as isize);
     let at = (mb, slice, p.before);
-    let a = neighbour(pic, at, list, x - 1, y);
-    let b = neighbour(pic, at, list, x, y - 1);
-    let c = neighbour(pic, at, list, x + w, y - 1).or_else(|| corner(pic, at, list, x, y));
+    let a = neighbour::<L>(pic, at, list, x - 1, y);
+    let b = neighbour::<L>(pic, at, list, x, y - 1);
+    let c =
+        neighbour::<L>(pic, at, list, x + w, y - 1).or_else(|| corner::<L>(pic, at, list, x, y));
     [a, b, c]
 }
 
@@ -154,14 +160,19 @@ pub(crate) fn predict(n: [Option<Neighbour>; 3], ref_idx: i8, rule: Rule) -> [i3
 }
 
 /// P_Skip's vector (8.4.1.1) for macroblock `mb` whose top-left 4x4 block is (`x`, `y`).
-pub(crate) fn p_skip(pic: &Current, (mb, slice): (usize, u32), x: usize, y: usize) -> [i32; 2] {
+pub(crate) fn p_skip<L: Layout>(
+    pic: &Current,
+    (mb, slice): (usize, u32),
+    x: usize,
+    y: usize,
+) -> [i32; 2] {
     let p = Part {
         x,
         y,
         w: 4,
         before: 0,
     };
-    let n = abc(pic, (mb, slice), 0, p);
+    let n = abc::<L>(pic, (mb, slice), 0, p);
     let [a, b, _] = n;
     match (a, b) {
         (None, _) | (_, None) => [0, 0],

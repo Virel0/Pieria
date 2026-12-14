@@ -6,7 +6,7 @@ use pieria_headers::h264::Structure;
 
 use crate::frame::Frame;
 use crate::mvpred::{self, Part, Rule};
-use crate::picture::Current;
+use crate::picture::{Current, Layout};
 use crate::slice::Slice;
 use crate::store::{Samples, key};
 use crate::weights::dist_scale_factor;
@@ -30,7 +30,13 @@ fn min_positive(x: i8, y: i8) -> i8 {
 
 /// The references and predictions of spatial direct prediction for macroblock `mb`, whose
 /// top-left 4x4 block is (`x`, `y`) in the grid.
-pub(crate) fn spatial(s: &Slice<'_>, pic: &Current, mb: usize, x: usize, y: usize) -> Spatial {
+pub(crate) fn spatial<L: Layout>(
+    s: &Slice<'_>,
+    pic: &Current,
+    mb: usize,
+    x: usize,
+    y: usize,
+) -> Spatial {
     let part = Part {
         x,
         y,
@@ -41,7 +47,7 @@ pub(crate) fn spatial(s: &Slice<'_>, pic: &Current, mb: usize, x: usize, y: usiz
     let mut mvp = [[0; 2]; 2];
     let mut neighbours = [[None; 3]; 2];
     for list in 0..2 {
-        let n = mvpred::abc(pic, (mb, s.num), list, part);
+        let n = mvpred::abc::<L>(pic, (mb, s.num), list, part);
         let r = n
             .iter()
             .map(|n| n.map_or(-1, |(r, _)| r))
@@ -90,7 +96,7 @@ enum Scale {
 /// grid row in it, `yM`, and how its vectors scale (table 8-8), for the luma row `y_col` of
 /// macroblock `mb`. Frames and MBAFF frames keep each pair's top macroblock above its bottom
 /// one in their grids, so a frame decoded as one is read the same way whether it was MBAFF.
-fn col_place<'a>(
+fn col_place<'a, L: Layout>(
     s: &Slice<'a>,
     pic: &Current,
     mb: usize,
@@ -121,7 +127,7 @@ fn col_place<'a>(
         }
     };
     let field_pic = s.structure != Structure::Frame;
-    let field_mb = pic.mbaff && pic.mb(mb).field;
+    let field_mb = L::PAIRS && pic.mb(mb).field;
     Some(match &stored.samples {
         Samples::Frame(f) if field_pic => {
             // A field of a frame: the pair of rows `2 * my`; a field pair of an MBAFF frame
@@ -129,7 +135,7 @@ fn col_place<'a>(
             let parity = usize::from(s.structure == Structure::Bottom);
             frm_to_fld(f, 2 * my).unwrap_or((f, (mx, 2 * my + parity), y_col, Scale::OneToOne))
         }
-        Samples::Frame(f) if !pic.mbaff => (&**f, (mx, my), y_col, Scale::OneToOne),
+        Samples::Frame(f) if !L::PAIRS => (&**f, (mx, my), y_col, Scale::OneToOne),
         Samples::Frame(f) if field_mb => {
             frm_to_fld(f, my).unwrap_or((f, (mx, my), y_col, Scale::OneToOne))
         }
@@ -160,14 +166,14 @@ fn col_place<'a>(
 /// The co-located block (8.4.1.2.1) in `RefPicList1[0]` of the luma block at (`x_col`,
 /// `y_col`) of macroblock `mb`: its vector, reference index and the picture that refers to
 /// ([`crate::store::key`]), or a zero vector and −1 where it is intra, and how it scales.
-fn colocated(
+fn colocated<L: Layout>(
     s: &Slice<'_>,
     pic: &Current,
     mb: usize,
     (x_col, y_col): (usize, usize),
 ) -> ([i32; 2], i8, i32, Scale) {
     let none = ([0, 0], -1, -1, Scale::OneToOne);
-    let Some((col_pic, (mx, row), y_m, scale)) = col_place(s, pic, mb, y_col) else {
+    let Some((col_pic, (mx, row), y_m, scale)) = col_place::<L>(s, pic, mb, y_col) else {
         return none;
     };
     // The co-located block's row of macroblocks must be finished.
@@ -228,7 +234,7 @@ fn source(s: &Slice<'_>, bx: usize, by: usize) -> (usize, usize) {
 
 /// Spatial direct prediction's motion for 4x4 block (`bx`, `by`) of macroblock `mb`, given
 /// `sp` of the macroblock.
-pub(crate) fn spatial_block(
+pub(crate) fn spatial_block<L: Layout>(
     s: &Slice<'_>,
     pic: &Current,
     sp: &Spatial,
@@ -239,7 +245,7 @@ pub(crate) fn spatial_block(
         return ([0, 0], [[0, 0]; 2]);
     }
     let short_term = s.reference(1, 0).is_some_and(|r| !r.long_term);
-    let (mv_col, ref_col, _, _) = colocated(s, pic, mb, source(s, bx, by));
+    let (mv_col, ref_col, _, _) = colocated::<L>(s, pic, mb, source(s, bx, by));
     let still = short_term && ref_col == 0 && mv_col[0].abs() <= 1 && mv_col[1].abs() <= 1;
     let mut mv = [[0; 2]; 2];
     for (list, out) in mv.iter_mut().enumerate() {
@@ -253,13 +259,13 @@ pub(crate) fn spatial_block(
 
 /// Temporal direct prediction's motion for 4x4 block (`bx`, `by`) of macroblock `mb`
 /// (8.4.1.2.3).
-pub(crate) fn temporal_block(
+pub(crate) fn temporal_block<L: Layout>(
     s: &Slice<'_>,
     pic: &Current,
     mb: usize,
     (bx, by): (usize, usize),
 ) -> BlockMotion {
-    let (mut mv_col, ref_col, pic_col, scale) = colocated(s, pic, mb, source(s, bx, by));
+    let (mut mv_col, ref_col, pic_col, scale) = colocated::<L>(s, pic, mb, source(s, bx, by));
     match scale {
         Scale::OneToOne => {}
         Scale::FrmToFld => mv_col[1] /= 2,

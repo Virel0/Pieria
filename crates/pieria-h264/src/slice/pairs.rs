@@ -9,7 +9,7 @@ use crate::cabac::Cabac;
 use crate::cavlc::mb::Cavlc;
 use crate::error::Corrupt;
 use crate::layer::macroblock;
-use crate::picture::{Current, Kind};
+use crate::picture::{Current, Kind, Pairs};
 use crate::recon::Coeffs;
 use crate::rows::Rows;
 
@@ -43,7 +43,7 @@ fn set_field(pic: &mut Current, g: usize, field: bool, rows: &Rows<'_>) -> Resul
 
 /// `mb_field_decoding_flag` with CABAC (9.3.3.1.1.2): its context counts the pairs left and
 /// above that are field pairs.
-fn field_flag(e: &mut Cabac<'_>, pic: &Current, g: usize, slice: u32) -> bool {
+fn field_flag(e: &mut Cabac<'_, Pairs>, pic: &Current, g: usize, slice: u32) -> bool {
     let w = pic.mbs_x;
     let field = |t: Option<usize>| {
         t.and_then(|t| pic.mbs.get(t))
@@ -68,7 +68,7 @@ fn one(
     }
     s.mb_parity = field.then_some(addr % 2 == 1);
     if skip {
-        skipped(s, pic, g);
+        skipped::<Pairs>(s, pic, g);
     } else if let Err(c) = read(s, pic) {
         forget(pic, g);
         return Err(c);
@@ -88,7 +88,7 @@ pub(crate) fn cabac(
 ) -> (usize, Result<(), Corrupt>) {
     let total = pic.mbs.len();
     bits.align();
-    let Ok(mut e) = Cabac::new(bits, s) else {
+    let Ok(mut e) = Cabac::<Pairs>::new(bits, s) else {
         return (0, Err(Corrupt));
     };
     let mut addr = 2 * first;
@@ -173,7 +173,7 @@ pub(crate) fn cavlc(
     (first, rows): (usize, &mut Rows<'_>),
 ) -> (usize, Result<(), Corrupt>) {
     let total = pic.mbs.len();
-    let mut e = Cavlc::new(bits, s.kind);
+    let mut e = Cavlc::<Pairs>::new(bits, s.kind);
     let mut addr = 2 * first;
     // The flag of the pair being decoded, once known.
     let mut pair: Option<bool> = None;

@@ -4,7 +4,7 @@
 use crate::inter;
 use crate::intra::{self, At, Edges};
 use crate::mbtype::MbType;
-use crate::picture::Current;
+use crate::picture::{Current, Layout};
 use crate::slice::Slice;
 use crate::tables::{BLOCK_XY, chroma_qp};
 use crate::transform::{add_4x4, add_8x8, add_dc_4x4, chroma_dc, luma_dc, scale_4x4, scale_8x8};
@@ -115,7 +115,7 @@ fn luma_at((offset, stride): (usize, usize), bx: usize, by: usize) -> At {
 /// Which samples around the block of `w` 4x4 blocks across at (`x`, `y`) of the picture's grid,
 /// the `before`-th of macroblock `mb`, intra prediction may use: those decoded in the slice,
 /// and under constrained intra prediction only those of intra macroblocks.
-fn edges(
+fn edges<L: Layout>(
     s: &Slice<'_>,
     pic: &Current,
     mb: usize,
@@ -125,10 +125,10 @@ fn edges(
     let (x, y, w) = (x as isize, y as isize, w as isize);
     let usable = |n: usize| !s.constrained_intra || n == mb || pic.mb(n).kind.intra();
     let there = |nx, ny| {
-        pic.block(nx, ny, mb, before, s.num)
+        pic.block::<L>(nx, ny, mb, before, s.num)
             .is_some_and(|(n, _)| usable(n))
     };
-    let left = if pic.mbaff && x % 4 == 0 {
+    let left = if L::PAIRS && x % 4 == 0 {
         left_in_pairs(s, pic, mb, (y, w))
     } else {
         there(x - 1, y)
@@ -138,7 +138,7 @@ fn edges(
         top: there(x, y - 1),
         top_right: there(x + w, y - 1),
         top_left: pic
-            .corner(x - 1, y - 1, mb, before, s.num)
+            .corner::<L>(x - 1, y - 1, mb, before, s.num)
             .is_some_and(|(n, ..)| usable(n)),
     }
 }
@@ -157,30 +157,36 @@ fn left_in_pairs(s: &Slice<'_>, pic: &Current, mb: usize, (y, w): (isize, isize)
 }
 
 /// Reconstructs macroblock `mb` of type `ty` from its coefficients `c`, then clears them.
-pub(crate) fn macroblock(s: &Slice<'_>, pic: &mut Current, mb: usize, ty: MbType, c: &mut Coeffs) {
+pub(crate) fn macroblock<L: Layout>(
+    s: &Slice<'_>,
+    pic: &mut Current,
+    mb: usize,
+    ty: MbType,
+    c: &mut Coeffs,
+) {
     let t8 = pic.mb(mb).transform_8x8;
     let qp = u8::try_from(s.qp).unwrap_or(0);
     match ty {
-        MbType::INxN if t8 => intra_8x8(s, pic, mb, qp, c),
-        MbType::INxN => intra_4x4(s, pic, mb, qp, c),
-        MbType::I16x16 { mode, .. } => intra_16x16(s, pic, mb, mode, qp, c),
+        MbType::INxN if t8 => intra_8x8::<L>(s, pic, mb, qp, c),
+        MbType::INxN => intra_4x4::<L>(s, pic, mb, qp, c),
+        MbType::I16x16 { mode, .. } => intra_16x16::<L>(s, pic, mb, mode, qp, c),
         _ => {
             inter::predict(s, pic, mb);
-            luma_residual(s, pic, mb, (qp, t8, false), c);
+            luma_residual::<L>(s, pic, mb, (qp, t8, false), c);
         }
     }
-    chroma(s, pic, mb, ty.intra(), qp, c);
+    chroma::<L>(s, pic, mb, ty.intra(), qp, c);
     c.clear();
 }
 
 /// Intra_4x4: each block predicted from the ones before it, then its residual added.
-fn intra_4x4(s: &Slice<'_>, pic: &mut Current, mb: usize, qp: u8, c: &mut Coeffs) {
-    let origin = pic.place(mb, pic.planes.width, 16);
+fn intra_4x4<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize, qp: u8, c: &mut Coeffs) {
+    let origin = pic.place_in::<L>(mb, pic.planes.width, 16);
     let (mx, my) = ((mb % pic.mbs_x) * 4, (mb / pic.mbs_x) * 4);
     let scale = s.scales.s4.first().and_then(|l| l.get(usize::from(qp % 6)));
     for (blk, &(bx, by)) in BLOCK_XY.iter().enumerate() {
         let (bx, by) = (usize::from(bx), usize::from(by));
-        let edges = edges(s, pic, mb, (mx + bx, my + by, 1), blk as u8);
+        let edges = edges::<L>(s, pic, mb, (mx + bx, my + by, 1), blk as u8);
         let mode = pic
             .modes
             .get((my + by) * pic.w4() + mx + bx)
@@ -198,13 +204,13 @@ fn intra_4x4(s: &Slice<'_>, pic: &mut Current, mb: usize, qp: u8, c: &mut Coeffs
 }
 
 /// Intra_8x8: each 8x8 block predicted, then its residual added.
-fn intra_8x8(s: &Slice<'_>, pic: &mut Current, mb: usize, qp: u8, c: &mut Coeffs) {
-    let origin = pic.place(mb, pic.planes.width, 16);
+fn intra_8x8<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize, qp: u8, c: &mut Coeffs) {
+    let origin = pic.place_in::<L>(mb, pic.planes.width, 16);
     let (mx, my) = ((mb % pic.mbs_x) * 4, (mb / pic.mbs_x) * 4);
     let scale = s.scales.s8.first().and_then(|l| l.get(usize::from(qp % 6)));
     for b8 in 0..4 {
         let (bx, by) = (2 * (b8 % 2), 2 * (b8 / 2));
-        let edges = edges(s, pic, mb, (mx + bx, my + by, 2), (4 * b8) as u8);
+        let edges = edges::<L>(s, pic, mb, (mx + bx, my + by, 2), (4 * b8) as u8);
         let mode = pic
             .modes
             .get((my + by) * pic.w4() + mx + bx)
@@ -222,10 +228,17 @@ fn intra_8x8(s: &Slice<'_>, pic: &mut Current, mb: usize, qp: u8, c: &mut Coeffs
 }
 
 /// Intra_16x16: the whole macroblock predicted, then the DC terms and each block's residual.
-fn intra_16x16(s: &Slice<'_>, pic: &mut Current, mb: usize, mode: u8, qp: u8, c: &mut Coeffs) {
-    let origin = pic.place(mb, pic.planes.width, 16);
+fn intra_16x16<L: Layout>(
+    s: &Slice<'_>,
+    pic: &mut Current,
+    mb: usize,
+    mode: u8,
+    qp: u8,
+    c: &mut Coeffs,
+) {
+    let origin = pic.place_in::<L>(mb, pic.planes.width, 16);
     let (mx, my) = ((mb % pic.mbs_x) * 4, (mb / pic.mbs_x) * 4);
-    let edges = edges(s, pic, mb, (mx, my, 4), 0);
+    let edges = edges::<L>(s, pic, mb, (mx, my, 4), 0);
     let at = luma_at(origin, 0, 0);
     intra::predict_square::<16>(&mut pic.planes.y, at, mode, edges);
     let scale = s.scales.s4.first().and_then(|l| l.get(usize::from(qp % 6)));
@@ -251,14 +264,14 @@ fn intra_16x16(s: &Slice<'_>, pic: &mut Current, mb: usize, mode: u8, qp: u8, c:
 }
 
 /// An inter macroblock's luma residual: 4x4 or 8x8 blocks with the inter scaling lists.
-pub(crate) fn luma_residual(
+pub(crate) fn luma_residual<L: Layout>(
     s: &Slice<'_>,
     pic: &mut Current,
     mb: usize,
     (qp, t8, intra): (u8, bool, bool),
     c: &mut Coeffs,
 ) {
-    let origin = pic.place(mb, pic.planes.width, 16);
+    let origin = pic.place_in::<L>(mb, pic.planes.width, 16);
     let m = usize::from(qp % 6);
     if t8 {
         let scale = s.scales.s8.get(usize::from(!intra)).and_then(|l| l.get(m));
@@ -288,10 +301,17 @@ pub(crate) fn luma_residual(
 }
 
 /// Both chroma components: predicted if the macroblock is intra, then their residual.
-fn chroma(s: &Slice<'_>, pic: &mut Current, mb: usize, intra: bool, qp: u8, c: &mut Coeffs) {
+fn chroma<L: Layout>(
+    s: &Slice<'_>,
+    pic: &mut Current,
+    mb: usize,
+    intra: bool,
+    qp: u8,
+    c: &mut Coeffs,
+) {
     let (mx, my) = ((mb % pic.mbs_x) * 4, (mb / pic.mbs_x) * 4);
-    let edges = edges(s, pic, mb, (mx, my, 4), 0);
-    let (offset, stride) = pic.place(mb, pic.planes.width / 2, 8);
+    let edges = edges::<L>(s, pic, mb, (mx, my, 4), 0);
+    let (offset, stride) = pic.place_in::<L>(mb, pic.planes.width / 2, 8);
     let at = At { offset, stride };
     let mode = pic.mb(mb).chroma_mode;
     for comp in 0..2 {
@@ -340,18 +360,18 @@ fn offset_of(at: At, blk: usize) -> usize {
 }
 
 /// Writes an I_PCM macroblock's samples: 256 luma, then 64 Cb and 64 Cr, each in raster order.
-pub(crate) fn pcm(pic: &mut Current, mb: usize, samples: &[u8; 384]) {
+pub(crate) fn pcm<L: Layout>(pic: &mut Current, mb: usize, samples: &[u8; 384]) {
     let (luma, chroma) = samples.split_at(256);
     let (cb, cr) = chroma.split_at(64);
     let w = pic.planes.width;
-    let (first, stride) = pic.place(mb, w, 16);
+    let (first, stride) = pic.place_in::<L>(mb, w, 16);
     for (row, line) in luma.as_chunks::<16>().0.iter().enumerate() {
         let at = first + row * stride;
         if let Some(dst) = pic.planes.y.get_mut(at..at + 16) {
             dst.copy_from_slice(line);
         }
     }
-    let (first, stride) = pic.place(mb, w / 2, 8);
+    let (first, stride) = pic.place_in::<L>(mb, w / 2, 8);
     for (plane, data) in [(&mut pic.planes.cb, cb), (&mut pic.planes.cr, cr)] {
         for (row, line) in data.as_chunks::<8>().0.iter().enumerate() {
             let at = first + row * stride;

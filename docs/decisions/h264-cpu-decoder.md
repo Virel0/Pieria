@@ -36,6 +36,11 @@ slice headers, picture order counts, the decoded picture buffer and the referenc
   top macroblock above its bottom one, field pairs too, and the deblocking filter and the
   rows handed to other threads go by pairs of rows. A pair a damaged slice decoded half of
   is concealed in its kind, so the macroblock concealed takes the lines the decoded one left.
+  A slice's decoding is generic over the picture's layout (`Raster` for frames and fields,
+  `Pairs` for MBAFF frames), so the neighbour lookups a frame's macroblocks make hold no MBAFF
+  code: with a run-time test in them, progressive 1080p High decoded 2.7 % slower than before
+  MBAFF, which the speed rule doesn't allow. Two copies of the reconstruction left intra
+  prediction out of line, so it is marked to be inlined.
 - **Refused as unsupported** (`Error::Unsupported`, exit status 4 from `pieria decode`), as the
   first picture needing them begins: profiles other than
   66, 77 and 100 (High 10, High 4:2:2, the 4:4:4 profiles, Extended), monochrome, 4:2:2 and

@@ -166,6 +166,7 @@ fn dc(top: &[i32], left: &[i32], edges: Edges) -> i32 {
 }
 
 /// Predicts the 4x4 luma block at `at` with `Intra4x4PredMode` `mode` (8.3.1.2).
+#[inline(always)]
 pub(crate) fn predict_4x4(plane: &mut [u8], at: At, mode: u8, edges: Edges) {
     let p = Around::<8, 4>::read(plane, at, edges);
     let dc = dc(p.top.get(..4).unwrap_or_default(), &p.left, edges);
@@ -184,6 +185,7 @@ pub(crate) fn predict_4x4(plane: &mut [u8], at: At, mode: u8, edges: Edges) {
 
 /// Predicts the 8x8 luma block at `at` with `Intra8x8PredMode` `mode` (8.3.2.2), after
 /// filtering the samples it predicts from (8.3.2.2.1).
+#[inline(always)]
 pub(crate) fn predict_8x8(plane: &mut [u8], at: At, mode: u8, edges: Edges) {
     let raw = Around::<16, 8>::read(plane, at, edges);
     let p = filtered(&raw, edges);
@@ -244,6 +246,7 @@ fn filtered(p: &Around<16, 8>, edges: Edges) -> Around<16, 8> {
 
 /// Predicts a whole 16x16 luma macroblock (8.3.3) or a 4:2:0 chroma component's 8x8 block
 /// (8.3.4), with `Intra16x16PredMode` `mode` for luma or `intra_chroma_pred_mode` for chroma.
+#[inline(always)]
 pub(crate) fn predict_square<const N: usize>(plane: &mut [u8], at: At, mode: u8, edges: Edges) {
     let edges = Edges {
         top_right: false,

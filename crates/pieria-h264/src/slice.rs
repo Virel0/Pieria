@@ -10,7 +10,7 @@ use crate::cavlc::mb::Cavlc;
 use crate::error::Corrupt;
 use crate::inter;
 use crate::layer::macroblock;
-use crate::picture::{Current, Kind, MbInfo};
+use crate::picture::{Current, Kind, Layout, MbInfo, Raster};
 use crate::recon::Coeffs;
 use crate::rows::Rows;
 use crate::store::{Stored, View, key};
@@ -161,7 +161,7 @@ fn forget(pic: &mut Current, mb: usize) {
 }
 
 /// Decodes a skipped macroblock: P_Skip or B_Skip (7.4.4).
-fn skipped(s: &Slice<'_>, pic: &mut Current, mb: usize) {
+fn skipped<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize) {
     let kind = if s.kind == SliceKind::B {
         Kind::BSkip
     } else {
@@ -170,7 +170,7 @@ fn skipped(s: &Slice<'_>, pic: &mut Current, mb: usize) {
     if let Some(m) = pic.mbs.get_mut(mb) {
         *m = s.info(kind);
     }
-    inter::skipped(s, pic, mb);
+    inter::skipped::<L>(s, pic, mb);
     crate::residual::none(pic, mb);
     crate::layer::set_modes(pic, mb, 2);
     inter::predict(s, pic, mb);
@@ -193,7 +193,7 @@ pub(crate) fn cavlc(
         return pairs::cavlc(s, pic, coeffs, bits, (first, rows));
     }
     let total = pic.mbs.len();
-    let mut e = Cavlc::new(bits, s.kind);
+    let mut e = Cavlc::<Raster>::new(bits, s.kind);
     let mut mb = first;
     let result = (|| {
         loop {
@@ -206,7 +206,7 @@ pub(crate) fn cavlc(
                     if rows.taken(mb) {
                         return Err(Corrupt);
                     }
-                    skipped(s, pic, mb);
+                    skipped::<Raster>(s, pic, mb);
                     rows.decoded(pic, mb);
                     mb += 1;
                 }
@@ -251,7 +251,7 @@ pub(crate) fn cabac(
     let total = pic.mbs.len();
     bits.align();
     let mut mb = first;
-    let Ok(mut e) = Cabac::new(bits, s) else {
+    let Ok(mut e) = Cabac::<Raster>::new(bits, s) else {
         return (0, Err(Corrupt));
     };
     let result = (|| {
@@ -260,7 +260,7 @@ pub(crate) fn cabac(
                 return Err(Corrupt);
             }
             if s.kind != SliceKind::I && e.skip_flag(s, pic, mb)? {
-                skipped(s, pic, mb);
+                skipped::<Raster>(s, pic, mb);
                 e.no_qp_delta_skip();
             } else if let Err(c) = macroblock(&mut e, s, pic, coeffs, mb) {
                 forget(pic, mb);
