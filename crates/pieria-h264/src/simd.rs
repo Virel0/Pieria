@@ -14,11 +14,115 @@
 //!   32-bit lanes, the block transposed between the row and the column pass, the sums exactly
 //!   the twin's ([`crate::transform::add_4x4`]'s arithmetic), then clipped to 8 bits by
 //!   saturating narrowing, which gives the same as clipping since every sum fits 16 bits.
+//! - **The deblocking filter's arithmetic on an edge** (8.7.2.3, 8.7.2.4): a luma edge's 16
+//!   lines, or a chroma edge's 8 lines of both components together, as 16 lanes of bytes. The
+//!   tests on each line (`filterSamplesFlag`, `ap`, `aq`) are byte comparisons of absolute
+//!   differences; the sums that can leave 0 to 255 are worked in 16-bit halves, as the twin works
+//!   them in `i16`, and narrowed with saturation, which is the twin's clipping where it clips and
+//!   changes nothing where the sum is already a sample; the strong filter's averages round
+//!   exactly as the twin's (`(x + 4) >> 3` is a rounding shift by 3).
+
+use crate::deblock::filter::{self, Thresholds};
 
 #[cfg(target_arch = "aarch64")]
 mod aarch64;
 #[cfg(target_arch = "x86_64")]
 mod x86;
+
+/// What the deblocking filter filters an edge's 16 lanes with: α and β (table 8-16) for lanes 0
+/// to 7 and for lanes 8 to 15 (a luma edge's two halves alike; a chroma edge's Cb and Cr lines,
+/// whose QPs may differ), each lane's tC0 (table 8-17), -1 where bS is 0 and the lane isn't
+/// filtered, and whether bS is 4 on every lane (an edge's bS is 4 on all its lines or on none).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Edge {
+    /// α of each half.
+    pub alpha: [u8; 2],
+    /// β of each half.
+    pub beta: [u8; 2],
+    /// tC0 of each lane, or -1 for bS 0; not read where `strong`.
+    pub tc0: [i8; 16],
+    /// bS 4: the strong filter (8.7.2.4) on every lane.
+    pub strong: bool,
+}
+
+/// Filters a luma edge's 16 lines, each a lane of `rows` (p3, p2, p1, p0, q0, q1, q2, q3), with
+/// `e`. Says whether any line was filtered; p3 and q3 are only read.
+pub(crate) fn luma_edge(rows: &mut [[u8; 16]; 8], e: &Edge) -> bool {
+    #[cfg(target_arch = "aarch64")]
+    if aarch64::has_neon() {
+        return aarch64::luma_edge(rows, e);
+    }
+    #[cfg(target_arch = "x86_64")]
+    if x86::has_sse2() {
+        return x86::luma_edge(rows, e);
+    }
+    luma_edge_twin(rows, e)
+}
+
+/// Filters a chroma edge's 16 lines, Cb's 8 then Cr's 8, each a lane of `rows` (p1, p0, q0,
+/// q1), with `e`. Says whether any line was filtered.
+pub(crate) fn chroma_edge(rows: &mut [[u8; 16]; 4], e: &Edge) -> bool {
+    #[cfg(target_arch = "aarch64")]
+    if aarch64::has_neon() {
+        return aarch64::chroma_edge(rows, e);
+    }
+    #[cfg(target_arch = "x86_64")]
+    if x86::has_sse2() {
+        return x86::chroma_edge(rows, e);
+    }
+    chroma_edge_twin(rows, e)
+}
+
+/// The thresholds of half `h` of `e` as the scalar filter takes them, for 8 lines.
+fn half_thresholds(e: &Edge, h: usize) -> Thresholds<8> {
+    let tc0 = e.tc0.get(8 * h..8 * h + 8).unwrap_or_default();
+    let lane = |i: usize| i16::from(tc0.get(i).copied().unwrap_or(-1));
+    Thresholds {
+        alpha: i16::from(e.alpha.get(h).copied().unwrap_or(0)),
+        beta: i16::from(e.beta.get(h).copied().unwrap_or(0)),
+        bs: std::array::from_fn(|i| match (e.strong, lane(i)) {
+            (true, _) => 4,
+            (false, c) if c < 0 => 0,
+            _ => 1,
+        }),
+        tc0: std::array::from_fn(|i| lane(i).max(0)),
+    }
+}
+
+/// Runs `filter` on each half of `rows`, its lanes widened to `i16` and narrowed back.
+fn by_halves<const K: usize>(
+    rows: &mut [[u8; 16]; K],
+    e: &Edge,
+    filter: impl Fn(&mut [[i16; 8]; K], &Thresholds<8>) -> bool,
+) -> bool {
+    let mut any = false;
+    for h in 0..2 {
+        let mut v: [[i16; 8]; K] = std::array::from_fn(|k| {
+            let row = rows.get(k).map_or(&[0u8; 16], |r| r);
+            std::array::from_fn(|i| i16::from(row.get(8 * h + i).copied().unwrap_or(0)))
+        });
+        if !filter(&mut v, &half_thresholds(e, h)) {
+            continue;
+        }
+        any = true;
+        for (row, lane) in rows.iter_mut().zip(&v) {
+            for (s, &d) in row.iter_mut().skip(8 * h).zip(lane) {
+                *s = d as u8;
+            }
+        }
+    }
+    any
+}
+
+/// [`luma_edge`] in plain Rust, each half's 8 lines through the scalar filter: its twin.
+pub(crate) fn luma_edge_twin(rows: &mut [[u8; 16]; 8], e: &Edge) -> bool {
+    by_halves(rows, e, filter::luma)
+}
+
+/// [`chroma_edge`] in plain Rust, Cb's lines then Cr's through the scalar filter: its twin.
+pub(crate) fn chroma_edge_twin(rows: &mut [[u8; 16]; 4], e: &Edge) -> bool {
+    by_halves(rows, e, filter::chroma)
+}
 
 /// 16 rows of 8 samples as 8 lanes of 16: lane `k` holds sample `k` of every row.
 pub(crate) fn rows_to_lanes(rows: &[[u8; 8]; 16]) -> [[u8; 16]; 8] {

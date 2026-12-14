@@ -42,3 +42,63 @@ fn the_4x4_inverse_transform_matches_its_twin() {
         assert_eq!(idct4_add(&d, &px), idct4_add_twin(&d, &px), "{d:?}");
     }
 }
+
+/// Rows across an edge as streams give them: samples near one level, within `spread`, so that
+/// the filter's tests pass on some lines and fail on others.
+fn edge_rows<const K: usize>(next: &mut impl FnMut() -> u32) -> [[u8; 16]; K] {
+    let base = (next() % 256) as i32;
+    let spread = [1, 3, 8, 40, 255][(next() % 5) as usize];
+    std::array::from_fn(|_| {
+        std::array::from_fn(|_| {
+            let d = (next() % (2 * spread + 1)) as i32 - spread as i32;
+            (base + d).clamp(0, 255) as u8
+        })
+    })
+}
+
+/// An edge's thresholds: α of any byte, β as table 8-16 gives it (now and then any byte), tC0
+/// as table 8-17 gives it or -1.
+fn random_edge(next: &mut impl FnMut() -> u32) -> Edge {
+    let wide = next().is_multiple_of(8);
+    let beta = |n: u32| if wide { n as u8 } else { (n % 19) as u8 };
+    Edge {
+        alpha: [next() as u8, next() as u8],
+        beta: [beta(next()), beta(next())],
+        tc0: std::array::from_fn(|_| (next() % 27) as i8 - 1),
+        strong: next().is_multiple_of(3),
+    }
+}
+
+#[test]
+fn deblocking_edges_match_their_twins() {
+    let mut seed = 0x6A09_E667u32;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed
+    };
+    let (mut luma_filtered, mut chroma_filtered) = (0, 0);
+    for _ in 0..50_000 {
+        let e = random_edge(&mut next);
+        let rows: [[u8; 16]; 8] = edge_rows(&mut next);
+        let (mut a, mut b) = (rows, rows);
+        let any = luma_edge(&mut a, &e);
+        assert_eq!(any, luma_edge_twin(&mut b, &e), "{rows:?} {e:?}");
+        assert_eq!(a, b, "{rows:?} {e:?}");
+        assert_eq!((a[0], a[7]), (rows[0], rows[7]));
+        luma_filtered += usize::from(a != rows);
+        let rows: [[u8; 16]; 4] = edge_rows(&mut next);
+        let (mut a, mut b) = (rows, rows);
+        let any = chroma_edge(&mut a, &e);
+        assert_eq!(any, chroma_edge_twin(&mut b, &e), "{rows:?} {e:?}");
+        assert_eq!(a, b, "{rows:?} {e:?}");
+        chroma_filtered += usize::from(a != rows);
+    }
+    // Both kinds of edge were filtered often, and left alone often.
+    assert!((10_000..40_000).contains(&luma_filtered), "{luma_filtered}");
+    assert!(
+        (10_000..40_000).contains(&chroma_filtered),
+        "{chroma_filtered}"
+    );
+}
