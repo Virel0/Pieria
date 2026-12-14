@@ -6,10 +6,53 @@ use pieria_core::Limits;
 use pieria_probe::{Details, Report};
 use pieria_remux::File;
 
-use super::encoders::{MOST_PICTURES, VideoCodec};
+use pieria_gpu::decode::Codec;
+
+use super::encode;
+use super::encoders::{Choice, MOST_PICTURES, Shape, VideoCodec};
 use super::options::Options;
+use super::placement::Placement;
 use crate::gpu_decode::burn::{self, Script};
+use crate::gpu_decode::cpu;
+use crate::gpu_decode::nvdec::Api;
+use crate::gpu_decode::process::Wanted;
 use crate::{Failure, failure};
+
+/// The interface the video is decoded through, as `gpu-decode` chooses it: Vulkan Video for
+/// `auto` where pictures are processed, as only its decoders process them; the processor
+/// (`cpu`) where `--api cpu` asks or `auto` finds no GPU interface ([`cpu::chosen`]). With the
+/// processor and `--encoder auto`, the encoder, settled before decoding starts for pictures of
+/// the source's size (`details`) at `depth` bits, `frame_rate` and `gop`
+/// ([`encode::after_processor`]); none is status 4.
+pub(crate) fn decoding(
+    o: &Options,
+    processing: &Wanted,
+    (codec, details): (Codec, &pieria_probe::Video),
+    (depth, frame_rate, gop): (u8, [u32; 2], u32),
+) -> Result<(Api, Option<Placement>), Failure> {
+    let api = match o.api {
+        Api::Auto if processing.any() => Api::Vulkan,
+        api => api,
+    };
+    let limits = Limits::default();
+    let present = |i| cpu::present(i, &limits);
+    if !cpu::chosen(api, codec, o.encoder.device, &present)? {
+        return Ok((api, None));
+    }
+    let settled = match o.encoder.choice {
+        Choice::Auto => {
+            let shape = Shape {
+                size: [details.width, details.height],
+                depth,
+                frame_rate,
+                gop,
+            };
+            Some(encode::after_processor(&o.encoder, &shape)?)
+        }
+        Choice::Vulkan | Choice::Vaapi | Choice::Nvenc => None,
+    };
+    Ok((Api::Cpu, settled))
+}
 
 /// The bit depth to encode at: `--depth`, or 8 for H.264 and tone-mapped pictures, else the
 /// source's.

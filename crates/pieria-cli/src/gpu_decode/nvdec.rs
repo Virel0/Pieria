@@ -105,6 +105,7 @@ pub(crate) fn open_decoder<'g>(
             Codec::Av1 => Handover::BeforeFrames,
             Codec::H264 | Codec::H265 => Handover::No,
         },
+        discard_output: false,
     })?;
     let gpu = gpu.insert(opened);
     Ok(match codec {

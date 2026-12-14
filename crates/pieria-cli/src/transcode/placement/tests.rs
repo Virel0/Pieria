@@ -128,26 +128,77 @@ fn two_gpus_of_one_name_are_told_apart_by_their_number() {
 }
 
 #[test]
-fn auto_after_the_processor_decoded_takes_one_gpu() {
+fn after_the_processor_auto_tries_the_gpus_that_list_encoding_in_order() {
     let (vulkan, nodes) = machine();
-    let cpu = on("cpu", "processor");
-    // The first Vulkan device, or `--device`'s, then the render node on the same GPU only.
-    let got = placements(&wanted(Choice::Auto, None), &cpu, &vulkan, &nodes).unwrap();
-    assert_eq!(got, [Placement::Vulkan(Some(0))]);
-    let got = placements(&wanted(Choice::Auto, Some(1)), &cpu, &vulkan, &nodes).unwrap();
+    // Vulkan device 0 is the processor's (lavapipe's, say) or lists no encoding: passed over.
+    // Device 1 and node 1 list it: Vulkan Video first, then VA-API, as `auto` tries them.
+    let encodes = Encodes {
+        vulkan: vec![false, true],
+        nodes: vec![false, true],
+    };
+    let got = after_processor(None, &vulkan, &nodes, &encodes).unwrap();
+    assert_eq!(got, [Placement::Vulkan(Some(1)), Placement::Vaapi(Some(1))]);
+    // Only render nodes list it.
+    let nodes_only = Encodes {
+        vulkan: vec![false, false],
+        nodes: vec![true, true],
+    };
+    let got = after_processor(None, &vulkan, &nodes, &nodes_only).unwrap();
+    assert_eq!(got, [Placement::Vaapi(Some(0)), Placement::Vaapi(Some(1))]);
+    // None lists it, or there's no GPU at all: status 4, saying so.
+    for (v, n, e) in [
+        (&vulkan[..], &nodes[..], Encodes::default()),
+        (&[][..], &[][..], Encodes::default()),
+    ] {
+        let refused = after_processor(None, v, n, &e).unwrap_err();
+        assert_eq!(
+            (refused.code, refused.message.as_str()),
+            (4, NO_GPU_ENCODER)
+        );
+    }
+}
+
+#[test]
+fn after_the_processor_device_numbers_the_gpu_as_after_a_gpus_decoding() {
+    let (vulkan, nodes) = machine();
+    let none = Encodes::default();
+    // `--device` numbers Vulkan's devices, whatever they list: that one, then its own node.
+    let got = after_processor(Some(1), &vulkan, &nodes, &none).unwrap();
     assert_eq!(got, [Placement::Vulkan(Some(1)), Placement::Vaapi(Some(0))]);
-    // Without Vulkan devices, the render node `--device` numbers, or the first.
-    let got = placements(&wanted(Choice::Auto, None), &cpu, &[], &nodes).unwrap();
-    assert_eq!(got, [Placement::Vaapi(Some(0))]);
-    let got = placements(&wanted(Choice::Auto, Some(1)), &cpu, &[], &nodes).unwrap();
+    let got = after_processor(Some(0), &vulkan, &nodes, &none).unwrap();
+    assert_eq!(got, [Placement::Vulkan(Some(0))]);
+    // Without Vulkan devices, the render nodes; one past them is status 4.
+    let got = after_processor(Some(1), &[], &nodes, &none).unwrap();
     assert_eq!(got, [Placement::Vaapi(Some(1))]);
-    // No GPU at all, or no node of that number: status 4, saying so.
-    let refused = placements(&wanted(Choice::Auto, None), &cpu, &[], &[]).unwrap_err();
+    let refused = after_processor(Some(2), &[], &nodes, &none).unwrap_err();
     assert_eq!(refused.code, 4);
-    assert!(refused.message.contains("processor"), "{}", refused.message);
-    let refused = placements(&wanted(Choice::Auto, Some(2)), &cpu, &[], &nodes);
-    assert_eq!(refused.unwrap_err().code, 4);
-    // An encoder named is used as named.
-    let got = placements(&wanted(Choice::Nvenc, Some(1)), &cpu, &vulkan, &nodes).unwrap();
-    assert_eq!(got, [Placement::Nvenc(Some(1))]);
+}
+
+#[test]
+fn the_first_encoder_that_opens_for_the_settings_is_taken() {
+    let tried = [
+        Placement::Vulkan(Some(1)),
+        Placement::Vaapi(Some(0)),
+        Placement::Vaapi(Some(1)),
+    ];
+    // The first refuses the settings (status 4): the next that opens is taken.
+    let mut asked = Vec::new();
+    let mut opens = |p| {
+        asked.push(p);
+        match p {
+            Placement::Vulkan(_) => Err(Failure::new(4, "refused")),
+            _ => Ok(()),
+        }
+    };
+    assert_eq!(first_taken(&tried, &mut opens).unwrap(), tried[1]);
+    assert_eq!(asked, tried[..2]);
+    // Another failure stops there; all refusing is status 4, saying no GPU encoder was found.
+    let mut failing = |_| Err(Failure::new(5, "driver failed"));
+    assert_eq!(first_taken(&tried, &mut failing).unwrap_err().code, 5);
+    let mut refusing = |_| Err(Failure::new(4, "refused"));
+    let refused = first_taken(&tried, &mut refusing).unwrap_err();
+    assert_eq!(
+        (refused.code, refused.message.as_str()),
+        (4, NO_GPU_ENCODER)
+    );
 }

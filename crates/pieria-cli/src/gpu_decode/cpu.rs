@@ -9,6 +9,7 @@ use pieria_gpu::decode::{Codec, Format, Frame, PPS_IDS, SPS_IDS, Stats, h264_for
 use pieria_h264::DecodeError;
 use pieria_headers::h264::{Sps, parse_sequence, picture_ids, slice_pps_id};
 
+use super::run::{Handover, Stopped};
 use super::{Api, Sink};
 use crate::Failure;
 
@@ -96,7 +97,7 @@ impl<'a> CpuDecoder<'a> {
     }
 
     /// Takes the next NAL unit, handing frames to `sink` in output order.
-    pub(crate) fn push(&mut self, nal: &[u8], sink: &mut Sink<'_>) -> Result<(), Failure> {
+    pub(crate) fn push(&mut self, nal: &[u8], sink: &mut Sink<'_>) -> Result<(), Stopped> {
         let kind = nal.first().filter(|&&h| h & 0x80 == 0).map(|h| h & 0x1F);
         self.keep_set(kind, nal);
         self.decoder
@@ -109,7 +110,7 @@ impl<'a> CpuDecoder<'a> {
     }
 
     /// Ends the stream, handing on the frames left.
-    pub(crate) fn finish(&mut self, sink: &mut Sink<'_>) -> Result<(), Failure> {
+    pub(crate) fn finish(&mut self, sink: &mut Sink<'_>) -> Result<(), Stopped> {
         self.decoder
             .finish(&mut |f| sink(&as_frame(f)))
             .map_err(failure)
@@ -194,11 +195,21 @@ fn as_frame<'f>(f: &pieria_h264::Frame<'f>) -> Frame<'f> {
 }
 
 /// The exit status and message for an error of the processor's decoder: as `pieria decode`
-/// gives them (4 for what it doesn't decode), and 1 where writing failed.
-fn failure(e: DecodeError) -> Failure {
-    match e {
+/// gives them (4 for what it doesn't decode), and 1 where writing failed. A picture it doesn't
+/// decode may come part way, after frames were written: `gpu-decode` then removes its output.
+fn failure(e: DecodeError) -> Stopped {
+    let refused = matches!(
+        e,
+        DecodeError::Stream(pieria_core::Error::Unsupported { .. })
+    );
+    let failure = match e {
         DecodeError::Stream(e) => crate::failure(e),
         DecodeError::Write(kind) => Failure::new(1, format!("can't write the output: {kind}")),
+    };
+    Stopped {
+        failure,
+        handover: Handover::No,
+        discard_output: refused,
     }
 }
 

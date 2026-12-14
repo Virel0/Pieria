@@ -30,7 +30,8 @@
 //! `vulkan` alone, `vaapi` alone for H.264 and H.265, `nvdec` alone for AV1 on the CUDA device
 //! `--device` numbers (0 by default), or `cpu` alone for H.264, decoded by `pieria-h264` on as
 //! many threads as are free, whatever GPUs the machine has (`--device` isn't used; another codec
-//! is refused with status 4, as are fields and MBAFF frames, which it doesn't decode yet). Without
+//! is refused with status 4, as are fields and MBAFF frames, which it doesn't decode yet, and
+//! where such a picture comes part way OUT is removed, if a regular file). Without
 //! it, or with `auto`, an H.264 stream with no `--device` is decoded on the processor where the
 //! machine has no GPU interface at all: no render node, no NVIDIA library for NVDEC and no
 //! Vulkan device that decodes video. Otherwise an H.264 or H.265 stream with no
@@ -367,6 +368,10 @@ fn decode(options: &Options) -> Result<Summary, Failure> {
             let skip = output.written;
             let done = attempt(Api::Nvdec, None, &mut output, skip).map_err(|s| s.failure)?;
             (done, skip)
+        }
+        Err(stopped) if stopped.discard_output => {
+            output.discard();
+            return Err(stopped.failure);
         }
         other => (other.map_err(|s| s.failure)?, 0),
     };

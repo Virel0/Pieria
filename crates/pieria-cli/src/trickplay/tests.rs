@@ -257,3 +257,31 @@ fn takes_the_keyframes_ffmpeg_takes_from_h264_on_the_processor() {
     o.dir = std::env::temp_dir();
     assert_eq!(make(&o).map(|_| ()).map_err(|f| f.code), Err(4));
 }
+
+#[test]
+fn keeps_the_sheets_written_when_a_field_picture_stops_the_processor_part_way() {
+    use crate::testing::fields::{field_part_way, h264_matroska};
+    use crate::testing::saved;
+    // Three keyframes, the third a field picture: the first is put out when the second begins
+    // and fills a sheet of one, then the third is refused. As on a GPU, the sheet written stays
+    // and the status says the previews aren't whole.
+    let mkv = saved("part-way.mkv", &h264_matroska(&field_part_way(), [122, 92]));
+    let dir = std::env::temp_dir().join(format!("pieria-trickplay-field-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut o = options(&args(
+        "x x --width 48 --height 32 --interval 0.01 --columns 1 --rows 1 --api cpu",
+    ))
+    .unwrap();
+    o.input = mkv.clone();
+    o.dir = dir.clone();
+    let made = make(&o).map(|_| ()).map_err(|f| (f.code, f.message));
+    let written: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let (code, message) = made.unwrap_err();
+    assert_eq!(code, 4);
+    assert!(message.contains("field pictures"), "{message}");
+    assert_eq!(written, ["0.jpg"]);
+}

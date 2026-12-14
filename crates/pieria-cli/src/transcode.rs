@@ -56,7 +56,8 @@
 //!
 //! **Encoding.** [`encoders`]: `--encoder auto` takes Vulkan Video, or VA-API where Vulkan
 //! Video can't encode the settings, only on the GPU that decoded ([`placement`]), or after
-//! decoding on the processor on `--device`'s GPU or the first; `vaapi`,
+//! decoding on the processor on the GPU `--device` numbers, or else the first that lists
+//! encoding of the codec and opens for the settings, settled before decoding starts; `vaapi`,
 //! `vulkan` and `nvenc` one alone (NVENC's preset is
 //! `--preset`, P4 by default). `--bitrate` (bits per second, or with `k` or `M`) is VBR unless
 //! `--rate-control cbr`; without it, QP 23 or `--qp`.
@@ -203,27 +204,13 @@ fn transcode(o: &Options) -> Result<Summary, Failure> {
     let zero_ns = audio_zero(&source, &file, &report, o)?;
     let frame_rate = frame_rate(details.frame_rate);
     let plan = plan(o, frame_rate);
-    let output: Box<dyn Output + '_> = match (o.format(), &read) {
-        (Format::Mp4, _) => Box::new(mp4::Mp4File::create(&o.dir)?),
-        (Format::Mkv, Read::Matroska(mkv)) => Box::new(matroska::MkvFile::create(
-            (&source, mkv),
-            stream.id,
-            &o.dir,
-        )?),
-        (Format::Mkv, Read::Mp4(_)) => {
-            return Err(unsupported("Matroska output from other than Matroska"));
-        }
-        (format, _) => {
-            let offset_ns = o.offset_ms.saturating_mul(1_000_000);
-            let fmp4 = format == Format::Fmp4;
-            Box::new(hls::Hls::new(
-                &o.dir,
-                (plan.from, &plan.starts),
-                fmp4,
-                offset_ns,
-            )?)
-        }
-    };
+    let (api, settled) = decoding(
+        o,
+        &processing,
+        (codec, details),
+        (depth, frame_rate, plan.gop),
+    )?;
+    let output = output(o, (&source, &read), stream.id, &plan)?;
     let encoding = Encoding {
         wanted: o.encoder,
         frame_rate,
@@ -232,8 +219,9 @@ fn transcode(o: &Options) -> Result<Summary, Failure> {
         last: plan.last,
         output,
         audio: None,
+        settled,
     };
-    let (decoded, encoded) = run_threads(o, &plan, (&input, &processed), encoding, zero_ns)?;
+    let (decoded, encoded) = run_threads(o, (api, &plan), (&input, &processed), encoding, zero_ns)?;
     Ok(Summary {
         decode_api: decoded.0,
         decoder: decoded.1,
@@ -252,24 +240,48 @@ fn transcode(o: &Options) -> Result<Summary, Failure> {
     })
 }
 
+/// Where the run writes, as `--format` says: one MP4 or Matroska file (Matroska from Matroska
+/// only, copying the source's other tracks), or HLS segments.
+fn output<'a>(
+    o: &'a Options,
+    (source, read): (&'a std::fs::File, &'a Read),
+    video: u64,
+    plan: &'a Plan,
+) -> Result<Box<dyn Output + 'a>, Failure> {
+    Ok(match (o.format(), read) {
+        (Format::Mp4, _) => Box::new(mp4::Mp4File::create(&o.dir)?),
+        (Format::Mkv, Read::Matroska(mkv)) => {
+            Box::new(matroska::MkvFile::create((source, mkv), video, &o.dir)?)
+        }
+        (Format::Mkv, Read::Mp4(_)) => {
+            return Err(unsupported("Matroska output from other than Matroska"));
+        }
+        (format, _) => {
+            let offset_ns = o.offset_ms.saturating_mul(1_000_000);
+            let fmp4 = format == Format::Fmp4;
+            Box::new(hls::Hls::new(
+                &o.dir,
+                (plan.from, &plan.starts),
+                fmp4,
+                offset_ns,
+            )?)
+        }
+    })
+}
+
 /// Decodes on the calling thread while a thread of its own encodes and writes, and another
 /// converts the audio. The decoder is dropped only after the encoding thread has ended: one
 /// GPU driver was seen to hang when a device was destroyed on one thread while another thread
 /// that used Vulkan ended.
 fn run_threads(
     o: &Options,
-    plan: &Plan,
+    (api, plan): (Api, &Plan),
     (input, processing): (&video::Input<'_>, &video::Processing<'_>),
     encoding: Encoding<'_>,
     zero_ns: i64,
 ) -> Result<((&'static str, String), Encoded), Failure> {
     let limits = Limits::default();
     let device = o.encoder.device;
-    // As `gpu-decode` chooses: only Vulkan Video's decoders process pictures.
-    let api = match o.api {
-        Api::Auto if processing.wanted.any() => Api::Vulkan,
-        api => api,
-    };
     let run = |decoder: &mut Decoder<'_>| {
         let result = decode_and_encode(o, plan, (input, processing), decoder, (encoding, zero_ns));
         let name = decoder.device_name().unwrap_or_default().to_owned();

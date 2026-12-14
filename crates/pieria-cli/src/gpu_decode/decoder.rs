@@ -54,7 +54,7 @@ impl Backend for Decoder<'_> {
             Self::Av1(d) => d.push(nal, sink).map_err(Stopped::vulkan_av1),
             Self::VaH264(d) => d.push(nal, sink).map_err(|e| vaapi::failure(e).into()),
             Self::VaH265(d) => d.push(nal, sink).map_err(|e| vaapi::failure(e).into()),
-            Self::Cpu(d) => d.push(nal, sink).map_err(Stopped::from),
+            Self::Cpu(d) => d.push(nal, sink),
         }
     }
     fn finish(&mut self, sink: &mut Sink<'_>) -> Result<(), Stopped> {
@@ -65,7 +65,7 @@ impl Backend for Decoder<'_> {
             Self::Av1(d) => d.finish(sink).map_err(Stopped::vulkan_av1),
             Self::VaH264(d) => d.finish(sink).map_err(|e| vaapi::failure(e).into()),
             Self::VaH265(d) => d.finish(sink).map_err(|e| vaapi::failure(e).into()),
-            Self::Cpu(d) => d.finish(sink).map_err(Stopped::from),
+            Self::Cpu(d) => d.finish(sink),
         }
     }
 }

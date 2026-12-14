@@ -17,8 +17,16 @@ and handles them as it does a GPU's.
 - **What it refuses:** what `pieria-h264` refuses, as the first picture needing it begins: field
   pictures (PAFF), MBAFF frames, profiles other than Baseline, Main and High, formats other than
   4:2:0 at 8 bits, slice groups, data partitioning, SP and SI slices. The status is 4, as the
-  GPU path gives for what it doesn't decode, and no picture is written for such a stream's
-  pictures: a stream refused at its first picture writes nothing.
+  GPU path gives for what it doesn't decode. A stream coded as possibly interlaced isn't refused
+  up front, as most such streams are frames throughout, so a field picture may come part way,
+  after pictures were handed on:
+  - `gpu-decode` then removes OUT (a regular file; a device or pipe is left), so no frames of a
+    stream it refused are left behind;
+  - `trickplay` leaves the sheets already full, as it does when a GPU stops part way, with the
+    status saying the previews aren't whole;
+  - `transcode` leaves the segments already whole and listed and the list not ended, as it does
+    when a GPU stops part way; the segment the picture fell in is neither written nor listed.
+  `black-frames` prints nothing then, as on a GPU.
 - **Output:** the GPU path's. Each frame is NV12, cropped, in output order, with the tag of the
   unit its first slice came in, so `gpu-decode` writes the same bytes (raw or YUV4MPEG2), and
   `trickplay`, `black-frames` and `transcode` time and use pictures as they use a GPU's. The
@@ -34,9 +42,14 @@ and handles them as it does a GPU's.
   is refused with status 2, as `--api vaapi` is, and `auto` with it chooses Vulkan Video as
   before.
 - **Encoding after it** (`transcode --encoder auto`): no GPU decoded the stream, so the encoder
-  goes on one GPU, the one `--device` numbers or the first: Vulkan Video on that Vulkan device,
-  then VA-API on the render node of the same GPU; without Vulkan devices, VA-API on that render
-  node. No GPU at all is status 4.
+  is settled before decoding starts. With `--device`, it numbers the GPU as it does after a
+  GPU's decoding: Vulkan Video on that Vulkan device, then VA-API on the render node of the same
+  GPU; without Vulkan devices, VA-API on that render node. Without it, the GPUs that list
+  encoding of the codec at the depth asked for are tried in order, every Vulkan device that
+  isn't of type `cpu` (lavapipe's, say) before any render node, as `auto` tries Vulkan Video
+  before VA-API, and the first whose encoder opens for the settings and the source's size is
+  taken. None is status 4, saying no GPU encoder was found, before anything is decoded or
+  written. A named encoder (`--encoder vulkan`, `vaapi` or `nvenc`) is used as named.
 
 Why: Melete runs on servers with no GPU that decodes H.264, or none at all, and the processor's
 decoder decodes every stream at hand bit for bit as ffmpeg's decoder does (decided 2026-12-12).
@@ -47,7 +60,12 @@ that fails is reported rather than covered by a slower path. Refusing what the d
 yet is better than wrong pictures: Melete falls back to ffmpeg for those files, as it does today
 where no GPU decodes them.
 
-Checked: `gpu-decode --api cpu` writes every frame of the 13 streams of `pieria-h264`, the GPU
+Checked: a stream whose third IDR picture is made a field picture, after 12 frames: `gpu-decode`
+leaves no OUT, raw or YUV4MPEG2; `trickplay` leaves its first sheet; `transcode`'s decoding hands
+on the pictures before it and stops with status 4. The encoder choice after the processor is
+tested with the GPUs' lists injected, and the whole `transcode --api cpu` run on a machine with
+no GPU stops with the no-encoder status and message and nothing written. `gpu-decode --api cpu`
+writes every frame of the 13 streams of `pieria-h264`, the GPU
 decoders' two H.264 streams and `pieria-cli`'s H.264 stream as an elementary stream, in Matroska
 and in MP4 (18 inputs), byte for byte as `pieria-h264` decodes the stream alone and, by CRC-32, as
 ffmpeg's decoder does (the files the GPU path's tests check against); YUV4MPEG2 output is the

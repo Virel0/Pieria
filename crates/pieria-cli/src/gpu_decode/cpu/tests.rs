@@ -10,6 +10,7 @@ use pieria_headers::nal::annex_b;
 use super::*;
 use crate::gpu_decode::container::tests::{crc32, crcs};
 use crate::gpu_decode::{Summary, decode, options};
+use crate::testing::fields::{field_part_way, idr_as_field};
 
 fn crates() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
@@ -208,56 +209,11 @@ fn writes_yuv4mpeg2_as_the_gpu_path_does() {
     assert!(written == want);
 }
 
-/// The bits of `bytes`, most significant first.
-fn bits(bytes: &[u8]) -> Vec<bool> {
-    bytes
-        .iter()
-        .flat_map(|b| (0..8).rev().map(move |k| b >> k & 1 == 1))
-        .collect()
-}
-
-/// `stream`, whose sequence may code fields (`frame_mbs_only_flag` clear) and whose pictures
-/// are frames, with its first slice made a top field picture: `field_pic_flag` 1 and
-/// `bottom_field_flag` 0 put in after its `frame_num`, as no encoder at hand writes fields.
-fn first_slice_as_field(stream: &[u8]) -> Vec<u8> {
-    let units = annex_b(stream);
-    let sps = units.iter().find(|u| u[0] & 0x1F == 7).unwrap();
-    let sps = pieria_headers::h264::parse_sequence(sps, &Limits::default()).unwrap();
-    assert!(!sps.frame_mbs_only && !sps.mb_adaptive_frame_field);
-    let mut out = Vec::new();
-    let mut done = false;
-    for unit in units {
-        out.extend_from_slice(&[0, 0, 0, 1]);
-        if done || unit[0] & 0x1F != 5 {
-            out.extend_from_slice(unit);
-            continue;
-        }
-        let mut b = bits(&pieria_headers::nal::rbsp(&unit[1..]));
-        // first_mb_in_slice, slice_type and pic_parameter_set_id, then frame_num.
-        let mut at = 0;
-        for _ in 0..3 {
-            let zeros = b[at..].iter().take_while(|&&x| !x).count();
-            at += 2 * zeros + 1;
-        }
-        at += usize::from(sps.log2_max_frame_num_minus4) + 4;
-        b.splice(at..at, [true, false]);
-        b.resize(b.len().div_ceil(8) * 8, false);
-        let rbsp: Vec<u8> = b
-            .chunks(8)
-            .map(|c| c.iter().fold(0, |v, &x| v << 1 | u8::from(x)))
-            .collect();
-        out.push(unit[0]);
-        out.extend(pieria_headers::nal::emulation_prevented(&rbsp));
-        done = true;
-    }
-    out
-}
-
 #[test]
 fn refuses_fields_and_mbaff_with_the_gpu_paths_status_and_no_wrong_picture() {
     let field = std::env::temp_dir().join(format!("pieria-cpu-{}-field.h264", std::process::id()));
     let frames = std::fs::read(crates().join("pieria-h264/tests/files/crop-122x92.h264")).unwrap();
-    std::fs::write(&field, first_slice_as_field(&frames)).unwrap();
+    std::fs::write(&field, idr_as_field(&frames, 0)).unwrap();
     for path in [
         crates().join("pieria-gpu/tests/files/mbaff-176x144.h264"),
         crates().join("pieria-headers/tests/files/h264/mbaff.h264"),
@@ -299,4 +255,43 @@ fn refuses_other_codecs_on_the_processor() {
         assert_eq!(result.map(|_| ()), Err(4), "{path}");
         assert!(written.is_empty(), "{path}");
     }
+}
+
+#[test]
+fn removes_what_it_wrote_when_a_field_picture_comes_part_way() {
+    // The processor's decoder hands on frames of the first two copies before it meets the field
+    // picture: those are written, then the refusal removes them with the output.
+    let stream = field_part_way();
+    let mut d = pieria_h264::Decoder::new(&Limits::default());
+    let mut before = 0;
+    let mut sink = |_: &pieria_h264::Frame<'_>| {
+        before += 1;
+        Ok(())
+    };
+    let refused = annex_b(&stream)
+        .into_iter()
+        .try_for_each(|u| d.push(u, &mut sink));
+    assert!(refused.is_err());
+    assert!(before > 0, "no frame before the field picture");
+    let name = std::process::id();
+    let input = std::env::temp_dir().join(format!("pieria-cpu-{name}-part-way.h264"));
+    std::fs::write(&input, &stream).unwrap();
+    for out in ["part-way.yuv", "part-way.y4m"] {
+        let out = std::env::temp_dir().join(format!("pieria-cpu-{name}-{out}"));
+        let mut command = vec![
+            input.clone().into_os_string(),
+            "-o".into(),
+            out.clone().into(),
+        ];
+        command.extend(args("--api cpu"));
+        let refused = decode(&options(&command).unwrap()).unwrap_err();
+        assert_eq!(refused.code, 4);
+        assert!(
+            refused.message.contains("field pictures"),
+            "{}",
+            refused.message
+        );
+        assert!(!out.exists(), "{} left behind", out.display());
+    }
+    std::fs::remove_file(&input).unwrap();
 }
