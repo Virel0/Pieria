@@ -22,6 +22,7 @@ use crate::Failure;
 use crate::gpu_decode::Api;
 
 mod engines;
+mod tail;
 
 use engines::{gpu, mpeg2};
 
