@@ -166,6 +166,7 @@ fn dc(top: &[i32], left: &[i32], edges: Edges) -> i32 {
 }
 
 /// Predicts the 4x4 luma block at `at` with `Intra4x4PredMode` `mode` (8.3.1.2).
+#[inline(always)]
 pub(crate) fn predict_4x4(plane: &mut [u8], at: At, mode: u8, edges: Edges) {
     let p = Around::<8, 4>::read(plane, at, edges);
     let dc = dc(p.top.get(..4).unwrap_or_default(), &p.left, edges);
@@ -184,6 +185,7 @@ pub(crate) fn predict_4x4(plane: &mut [u8], at: At, mode: u8, edges: Edges) {
 
 /// Predicts the 8x8 luma block at `at` with `Intra8x8PredMode` `mode` (8.3.2.2), after
 /// filtering the samples it predicts from (8.3.2.2.1).
+#[inline(always)]
 pub(crate) fn predict_8x8(plane: &mut [u8], at: At, mode: u8, edges: Edges) {
     let raw = Around::<16, 8>::read(plane, at, edges);
     let p = filtered(&raw, edges);
@@ -244,6 +246,7 @@ fn filtered(p: &Around<16, 8>, edges: Edges) -> Around<16, 8> {
 
 /// Predicts a whole 16x16 luma macroblock (8.3.3) or a 4:2:0 chroma component's 8x8 block
 /// (8.3.4), with `Intra16x16PredMode` `mode` for luma or `intra_chroma_pred_mode` for chroma.
+#[inline(always)]
 pub(crate) fn predict_square<const N: usize>(plane: &mut [u8], at: At, mode: u8, edges: Edges) {
     let edges = Edges {
         top_right: false,
@@ -264,9 +267,22 @@ pub(crate) fn predict_square<const N: usize>(plane: &mut [u8], at: At, mode: u8,
             let v = dc(&p.top, &p.left, edges);
             fill(plane, at, N, |_, _| v);
         }
-        2 => chroma_dc(plane, at, &p.top, &p.left, edges),
+        2 => chroma_dc(plane, at, (&p.top, &p.left), edges, [edges.left; 2]),
         _ => plane_mode(plane, at, &p),
     }
+}
+
+/// Chroma DC prediction of a 4:2:0 component's 8x8 block whose left samples are there for its
+/// top four lines and its bottom four as `left` says (8.3.4): in an MBAFF frame they may lie in
+/// two macroblocks, only one of them usable under constrained intra prediction.
+pub(crate) fn predict_chroma_dc(plane: &mut [u8], at: At, edges: Edges, left: [bool; 2]) {
+    let edges = Edges {
+        left: left[0] || left[1],
+        top_right: false,
+        ..edges
+    };
+    let p = Around::<8, 8>::read(plane, at, edges);
+    chroma_dc(plane, at, (&p.top, &p.left), edges, left);
 }
 
 /// Writes `f(x, y)` to every sample of an NxN block.
@@ -279,9 +295,20 @@ fn fill(plane: &mut [u8], at: At, n: usize, f: impl Fn(usize, usize) -> i32) {
 }
 
 /// Chroma DC prediction (8.3.4.1 to 8.3.4.3): each 4x4 block from the samples above or left
-/// of it, which it prefers depending on where it lies.
-fn chroma_dc(plane: &mut [u8], at: At, top: &[i32], left: &[i32], edges: Edges) {
+/// of it, which it prefers depending on where it lies; the left samples of the top and bottom
+/// four lines are there as `rows` says.
+fn chroma_dc(
+    plane: &mut [u8],
+    at: At,
+    (top, left): (&[i32], &[i32]),
+    edges: Edges,
+    rows: [bool; 2],
+) {
     for (bx, by) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+        let edges = Edges {
+            left: rows.get(by).copied().unwrap_or(false),
+            ..edges
+        };
         let t = top.get(4 * bx..4 * bx + 4).unwrap_or_default();
         let l = left.get(4 * by..4 * by + 4).unwrap_or_default();
         let sum = |s: &[i32]| s.iter().sum::<i32>();

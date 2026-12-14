@@ -1,69 +1,33 @@
-//! H.264 streams with a field picture, which no encoder at hand writes, made from x264's
-//! streams coded as possibly interlaced in frames: a slice header rewritten as a field's, alone
-//! or part way through, as an Annex B stream or in Matroska.
+//! H.264 streams for the processor path's tests: one the decoder refuses part way, made from
+//! `pieria-h264`'s own test stream, and an Annex B stream put in Matroska.
 
 use std::io::Cursor;
 
 use pieria_core::Limits;
-use pieria_headers::nal::{annex_b, emulation_prevented, rbsp};
+use pieria_headers::nal::annex_b;
 use pieria_mkv::{Contents, Frame, Lace, TrackKind, Writer};
 
 use super::{crates, track};
 
-/// The bits of `bytes`, most significant first.
-fn bits(bytes: &[u8]) -> Vec<bool> {
-    bytes
-        .iter()
-        .flat_map(|b| (0..8).rev().map(move |k| b >> k & 1 == 1))
-        .collect()
-}
-
-/// `stream`, whose sequence may code fields (`frame_mbs_only_flag` clear) and whose pictures
-/// are frames, with the first slice of its IDR picture numbered `idr` (from 0) made a top field
-/// picture: `field_pic_flag` 1 and `bottom_field_flag` 0 put in after its `frame_num`.
-pub(crate) fn idr_as_field(stream: &[u8], idr: usize) -> Vec<u8> {
-    let units = annex_b(stream);
-    let sps = units.iter().find(|u| u[0] & 0x1F == 7).unwrap();
-    let sps = pieria_headers::h264::parse_sequence(sps, &Limits::default()).unwrap();
-    assert!(!sps.frame_mbs_only && !sps.mb_adaptive_frame_field);
-    let (mut out, mut seen) = (Vec::new(), 0);
-    for unit in units {
-        out.extend_from_slice(&[0, 0, 0, 1]);
-        // An IDR slice that starts its picture: first_mb_in_slice 0, a single 1 bit.
-        let first_of_idr = unit[0] & 0x1F == 5 && unit[1] & 0x80 != 0;
-        if first_of_idr {
-            seen += 1;
-        }
-        if !first_of_idr || seen != idr + 1 {
-            out.extend_from_slice(unit);
-            continue;
-        }
-        let mut b = bits(&rbsp(&unit[1..]));
-        // first_mb_in_slice, slice_type and pic_parameter_set_id, then frame_num.
-        let mut at = 0;
-        for _ in 0..3 {
-            let zeros = b[at..].iter().take_while(|&&x| !x).count();
-            at += 2 * zeros + 1;
-        }
-        at += usize::from(sps.log2_max_frame_num_minus4) + 4;
-        b.splice(at..at, [true, false]);
-        b.resize(b.len().div_ceil(8) * 8, false);
-        let rbsp: Vec<u8> = b
-            .chunks(8)
-            .map(|c| c.iter().fold(0, |v, &x| v << 1 | u8::from(x)))
-            .collect();
-        out.push(unit[0]);
-        out.extend(emulation_prevented(&rbsp));
-    }
-    out
-}
-
-/// `pieria-h264`'s `crop-122x92` three times over, the third copy's IDR picture made a field:
-/// 12 frames decode, then a field picture comes part way.
-pub(crate) fn field_part_way() -> Vec<u8> {
+/// `pieria-h264`'s `crop-122x92` three times over, the third copy's sequence parameter set
+/// saying High 10 (`profile_idc` 110, its other fields as they were): 12 frames decode, then
+/// the third copy's IDR picture is refused, as the decoder doesn't decode that profile.
+pub(crate) fn refused_part_way() -> Vec<u8> {
     let path = crates().join("pieria-h264/tests/files/crop-122x92.h264");
     let frames = std::fs::read(path).unwrap();
-    idr_as_field(&frames.repeat(3), 2)
+    let mut out = Vec::new();
+    for copy in 0..3 {
+        for unit in annex_b(&frames) {
+            out.extend_from_slice(&[0, 0, 0, 1]);
+            let mut unit = unit.to_vec();
+            if copy == 2 && unit[0] & 0x1F == 7 {
+                assert_eq!(unit[1], 100, "a High profile sequence");
+                unit[1] = 110;
+            }
+            out.extend(unit);
+        }
+    }
+    out
 }
 
 /// The Annex B stream `stream` of `size` pictures in Matroska, a frame 40 ms after the last in

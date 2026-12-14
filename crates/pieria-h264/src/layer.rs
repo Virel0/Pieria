@@ -4,7 +4,7 @@
 
 use crate::error::Corrupt;
 use crate::mbtype::{self, MbType};
-use crate::picture::{Current, Kind, MbInfo, block_xy};
+use crate::picture::{Current, Kind, Layout, MbInfo, block_xy};
 use crate::recon::{self, Coeffs};
 use crate::slice::{Slice, SliceKind};
 use crate::{inter, residual};
@@ -40,6 +40,8 @@ pub(crate) struct Here {
 
 /// The syntax elements of a macroblock, as CAVLC (9.2) or CABAC (9.3) read them.
 pub(crate) trait Entropy {
+    /// How the picture's macroblocks lie, which the lookups of neighbours follow.
+    type L: Layout;
     /// `mb_type`, numbered as the slice's type numbers it.
     fn mb_type(&mut self, s: &Slice<'_>, pic: &Current, at: Here) -> Result<u32, Corrupt>;
     /// `sub_mb_type`.
@@ -174,7 +176,7 @@ pub(crate) fn macroblock<E: Entropy>(
         m.nonzero = coeffs.nonzero();
         m.dc_coded = u8::from(coeffs.dc_coded) | coeffs.chroma_dc_coded << 1;
     }
-    recon::macroblock(s, pic, mb, ty, coeffs);
+    recon::macroblock::<E::L>(s, pic, mb, ty, coeffs);
     Ok(())
 }
 
@@ -216,7 +218,7 @@ fn intra_modes<E: Entropy>(
     for i in 0..count {
         let blk = i * step;
         let (x, y) = block_xy(pic.mbs_x, mb, blk);
-        let predicted = predicted_mode(s, pic, mb, (x, y), blk as u8);
+        let predicted = predicted_mode::<E::L>(s, pic, mb, (x, y), blk as u8);
         let mode = match e.intra_mode()? {
             None => predicted,
             Some(rem) if rem < predicted => rem,
@@ -238,10 +240,16 @@ fn intra_modes<E: Entropy>(
 /// The predicted intra mode of the block at (`x`, `y`) in the picture's grid: the lesser of
 /// the modes left of it and above it, or DC where either isn't there or is inter under
 /// constrained intra prediction.
-fn predicted_mode(s: &Slice<'_>, pic: &Current, mb: usize, (x, y): (usize, usize), blk: u8) -> u8 {
+fn predicted_mode<L: Layout>(
+    s: &Slice<'_>,
+    pic: &Current,
+    mb: usize,
+    (x, y): (usize, usize),
+    blk: u8,
+) -> u8 {
     let (x, y) = (x as isize, y as isize);
     let mode = |nx, ny| {
-        let (n, i) = pic.block(nx, ny, mb, blk, s.num)?;
+        let (n, i) = pic.block::<L>(nx, ny, mb, blk, s.num)?;
         if s.constrained_intra && !pic.mb(n).kind.intra() && n != mb {
             return None;
         }
@@ -258,7 +266,7 @@ fn pcm<E: Entropy>(e: &mut E, s: &Slice<'_>, pic: &mut Current, mb: usize) -> Re
     let mut samples = [0u8; 384];
     e.pcm(&mut samples)?;
     e.no_qp_delta();
-    recon::pcm(pic, mb, &samples);
+    recon::pcm::<E::L>(pic, mb, &samples);
     set_modes(pic, mb, 2);
     inter::no_motion(pic, mb);
     residual::all_coded(pic, mb);

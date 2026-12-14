@@ -7,7 +7,34 @@ use crate::error::Corrupt;
 use crate::layer::{Block, Entropy, Here};
 use crate::picture::{Current, block_xy};
 use crate::recon::Coeffs;
-use crate::tables::{CODED_ORDER, ZIGZAG_4X4, ZIGZAG_8X8, ZIGZAG_8X8_PARTS};
+use crate::tables::{
+    CODED_ORDER, FIELD_4X4, FIELD_8X8, FIELD_8X8_PARTS, ZIGZAG_4X4, ZIGZAG_8X8, ZIGZAG_8X8_PARTS,
+};
+
+/// The scans of a macroblock's blocks: 4x4, 8x8, and 8x8 as CAVLC's four parts.
+struct Scans {
+    s4: &'static [u8; 16],
+    s8: &'static [u8; 64],
+    parts: &'static [[u8; 16]; 4],
+}
+
+/// The zig-zag scans for frame macroblocks, or the field scans for field macroblocks (8.5.6,
+/// 8.5.7).
+fn scans(field: bool) -> Scans {
+    if field {
+        Scans {
+            s4: &FIELD_4X4,
+            s8: &FIELD_8X8,
+            parts: &FIELD_8X8_PARTS,
+        }
+    } else {
+        Scans {
+            s4: &ZIGZAG_4X4,
+            s8: &ZIGZAG_8X8,
+            parts: &ZIGZAG_8X8_PARTS,
+        }
+    }
+}
 
 /// Sets the count of luma 4x4 block `blk` of macroblock `mb`.
 fn set_count(pic: &mut Current, mb: usize, blk: usize, n: u8) {
@@ -68,11 +95,12 @@ pub(crate) fn read<E: Entropy>(
     // macroblock's.
     debug_assert!(c.is_clear(), "coefficients left from an earlier macroblock");
     let mb = at.mb;
+    let scan = scans(pic.mb(mb).field);
     if i16 {
-        let n = e.residual(pic, at, Block::LumaDc, (&mut c.dc, &ZIGZAG_4X4), 16)?;
+        let n = e.residual(pic, at, Block::LumaDc, (&mut c.dc, scan.s4), 16)?;
         c.dc_coded = n > 0;
     }
-    let ac = ZIGZAG_4X4.get(1..).unwrap_or_default();
+    let ac = scan.s4.get(1..).unwrap_or_default();
     for b8 in 0..4u8 {
         if cbp & (1 << b8) == 0 {
             for b4 in 0..4 {
@@ -81,7 +109,7 @@ pub(crate) fn read<E: Entropy>(
             continue;
         }
         if t8 {
-            luma_8x8(e, pic, at, b8, c)?;
+            luma_8x8(e, pic, at, (b8, &scan), c)?;
             continue;
         }
         for b4 in 0..4 {
@@ -89,7 +117,7 @@ pub(crate) fn read<E: Entropy>(
             let (block, scan, max) = if i16 {
                 (Block::LumaAc(blk), ac, 15)
             } else {
-                (Block::Luma4x4(blk), &ZIGZAG_4X4[..], 16)
+                (Block::Luma4x4(blk), &scan.s4[..], 16)
             };
             let Some(out) = c.luma.get_mut(usize::from(blk)) else {
                 return Err(Corrupt);
@@ -101,7 +129,7 @@ pub(crate) fn read<E: Entropy>(
             }
         }
     }
-    chroma(e, pic, at, cbp >> 4, c)
+    chroma(e, pic, at, (cbp >> 4, scan.s4), c)
 }
 
 /// An 8x8 luma block: one block of 64 with CABAC, four interleaved blocks of 16 with CAVLC
@@ -110,7 +138,7 @@ fn luma_8x8<E: Entropy>(
     e: &mut E,
     pic: &mut Current,
     at: Here,
-    b8: u8,
+    (b8, scan): (u8, &Scans),
     c: &mut Coeffs,
 ) -> Result<(), Corrupt> {
     let Some(out) = c.luma8.get_mut(usize::from(b8)) else {
@@ -118,13 +146,13 @@ fn luma_8x8<E: Entropy>(
     };
     let mut any = false;
     if e.cabac() {
-        let n = e.residual(pic, at, Block::Luma8x8(b8), (out, &ZIGZAG_8X8), 64)?;
+        let n = e.residual(pic, at, Block::Luma8x8(b8), (out, scan.s8), 64)?;
         any = n > 0;
         for b4 in 0..4 {
             set_count(pic, at.mb, usize::from(b8 * 4 + b4), n);
         }
     } else {
-        for (b4, scan) in (0..4u8).zip(&ZIGZAG_8X8_PARTS) {
+        for (b4, scan) in (0..4u8).zip(scan.parts) {
             let n = e.residual(pic, at, Block::Luma4x4(b8 * 4 + b4), (out, scan), 16)?;
             set_count(pic, at.mb, usize::from(b8 * 4 + b4), n);
             any |= n > 0;
@@ -142,7 +170,7 @@ fn chroma<E: Entropy>(
     e: &mut E,
     pic: &mut Current,
     at: Here,
-    cbp: u8,
+    (cbp, s4): (u8, &[u8; 16]),
     c: &mut Coeffs,
 ) -> Result<(), Corrupt> {
     if cbp == 0 {
@@ -159,7 +187,7 @@ fn chroma<E: Entropy>(
             c.chroma_dc_coded |= 1 << comp;
         }
     }
-    let ac = ZIGZAG_4X4.get(1..).unwrap_or_default();
+    let ac = s4.get(1..).unwrap_or_default();
     for (comp, blocks) in (0..2u8).zip(c.chroma.iter_mut()) {
         for (blk, out) in (0..4u8).zip(blocks.iter_mut()) {
             if cbp != 2 {

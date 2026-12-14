@@ -7,7 +7,7 @@ use crate::error::Corrupt;
 use crate::layer::{Entropy, Here};
 use crate::mbtype::{self, L0, L1, MbType, Pred, Shape, SubType};
 use crate::mvpred::{self, Part, Rule};
-use crate::picture::Current;
+use crate::picture::{Current, Layout};
 use crate::slice::{Slice, SliceKind};
 use crate::tables::BLOCK_INDEX;
 
@@ -78,6 +78,10 @@ pub(crate) fn no_motion(pic: &mut Current, mb: usize) {
 /// Records the pictures the references of macroblock `mb` name, for the deblocking filter and
 /// later pictures' direct prediction; with no slice, none.
 fn set_pics(s: Option<&Slice<'_>>, pic: &mut Current, mb: usize) {
+    let field = pic.mb(mb).field;
+    if let Some(f) = pic.motion.fields.get_mut(mb) {
+        *f = field;
+    }
     let (x, y) = origin(pic, mb);
     let w8 = pic.mbs_x * 2;
     for b8 in 0..4 {
@@ -87,7 +91,7 @@ fn set_pics(s: Option<&Slice<'_>>, pic: &mut Current, mb: usize) {
         for (list, id) in ids.iter_mut().enumerate() {
             let r = refs.get(list).copied().unwrap_or(-1);
             if let Some(p) = s.and_then(|s| s.reference(list, r)) {
-                *id = p.frame.id;
+                *id = p.key();
             }
         }
         if let Some(e) = pic.motion.pics.get_mut(i) {
@@ -105,9 +109,9 @@ fn partitions(shape: Shape) -> &'static [Partition] {
     }
 }
 
-/// How many references list `list` of the slice has.
+/// How many references list `list` of the macroblock has.
 fn count(s: &Slice<'_>, list: usize) -> u32 {
-    s.refs.get(list).map_or(0, |l| l.len() as u32)
+    s.count(list) as u32
 }
 
 /// Reads a reference index, or 0 where the list has one reference.
@@ -143,7 +147,7 @@ pub(crate) fn prediction<E: Entropy>(
             false
         }
         MbType::Direct => {
-            direct(s, pic, mb, 0xF);
+            direct::<E::L>(s, pic, mb, 0xF);
             false
         }
         MbType::P8x8 { ref0 } => eight(e, s, pic, at, ref0)?,
@@ -208,7 +212,7 @@ fn vector<E: Entropy>(
 ) -> Result<(), Corrupt> {
     let mvd = e.mvd(pic, at, list, (x, y, before))?;
     let part = Part { x, y, w, before };
-    let n = mvpred::abc(pic, (at.mb, at.slice), list, part);
+    let n = mvpred::abc::<E::L>(pic, (at.mb, at.slice), list, part);
     let mvp = mvpred::predict(n, r, rule);
     let mv = [mvp[0].wrapping_add(mvd[0]), mvp[1].wrapping_add(mvd[1])];
     write_mv(pic, list, (x, y, w, h), mv, mvd);
@@ -242,7 +246,7 @@ fn eight<E: Entropy>(
         }
     }
     if direct_mask != 0 {
-        direct(s, pic, at.mb, direct_mask);
+        direct::<E::L>(s, pic, at.mb, direct_mask);
     }
     let (ox, oy) = origin(pic, at.mb);
     let mut refs = [[-1i8; 2]; 4];
@@ -300,11 +304,11 @@ fn eight<E: Entropy>(
 }
 
 /// Direct prediction of the 8x8 blocks of macroblock `mb` that `mask` names (a bit each).
-fn direct(s: &Slice<'_>, pic: &mut Current, mb: usize, mask: u8) {
+fn direct<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize, mask: u8) {
     let (ox, oy) = origin(pic, mb);
     let spatial: Option<Spatial> = s
         .direct_spatial
-        .then(|| direct::spatial(s, pic, mb, ox, oy));
+        .then(|| direct::spatial::<L>(s, pic, mb, ox, oy));
     for b8 in 0..4 {
         if mask & (1 << b8) == 0 {
             continue;
@@ -313,9 +317,10 @@ fn direct(s: &Slice<'_>, pic: &mut Current, mb: usize, mask: u8) {
         let mut first: Option<BlockMotion> = None;
         for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
             let (x, y) = (bx + dx, by + dy);
+            let inner = (x - ox, y - oy);
             let (refs, mv) = match &spatial {
-                Some(sp) => direct::spatial_block(s, pic, sp, x, y),
-                None => direct::temporal_block(s, pic, x, y),
+                Some(sp) => direct::spatial_block::<L>(s, pic, sp, mb, inner),
+                None => direct::temporal_block::<L>(s, pic, mb, inner),
             };
             first.get_or_insert((refs, mv));
             for list in 0..2 {
@@ -336,12 +341,12 @@ fn direct(s: &Slice<'_>, pic: &mut Current, mb: usize, mask: u8) {
 
 /// The motion of a skipped macroblock: P_Skip's predicted vector to the first reference
 /// (8.4.1.1), or B_Skip's direct prediction.
-pub(crate) fn skipped(s: &Slice<'_>, pic: &mut Current, mb: usize) {
+pub(crate) fn skipped<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize) {
     let (x, y) = origin(pic, mb);
     if s.kind == SliceKind::B {
-        direct(s, pic, mb, 0xF);
+        direct::<L>(s, pic, mb, 0xF);
     } else {
-        let mv = mvpred::p_skip(pic, (mb, s.num), x, y);
+        let mv = mvpred::p_skip::<L>(pic, (mb, s.num), x, y);
         write_ref(pic, 0, (x, y, 4, 4), 0);
         write_ref(pic, 1, (x, y, 4, 4), -1);
         write_mv(pic, 0, (x, y, 4, 4), mv, [0, 0]);

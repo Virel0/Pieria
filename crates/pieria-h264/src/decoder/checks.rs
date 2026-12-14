@@ -34,15 +34,8 @@ pub(super) fn check_format(sps: &Sps) -> Result<(), DecodeError> {
     Ok(())
 }
 
-/// Refuses slices of what the decoder doesn't decode: field pictures, MBAFF frames, and SP and
-/// SI slices.
-pub(super) fn check_slice(sps: &Sps, slice: &SliceHeader) -> Result<(), DecodeError> {
-    if slice.field_pic {
-        return Err(unsupported("H.264 field pictures (PAFF)"));
-    }
-    if sps.mb_adaptive_frame_field {
-        return Err(unsupported("H.264 MBAFF frames"));
-    }
+/// Refuses slices of what the decoder doesn't decode: SP and SI slices.
+pub(super) fn check_slice(slice: &SliceHeader) -> Result<(), DecodeError> {
     if matches!(slice.kind(), HeaderKind::Sp | HeaderKind::Si) {
         return Err(unsupported("H.264 SP and SI slices"));
     }
@@ -73,8 +66,8 @@ pub(super) fn starts_picture(last: &SliceHeader, slice: &SliceHeader, order_type
 }
 
 /// The bytes a stored picture holds per macroblock: its planes, and its vectors, reference
-/// indices and pictures referred to.
-const BYTES_PER_MB: u64 = 384 + 16 * 8 + 4 * (2 + 8);
+/// indices, pictures referred to and whether it is a field macroblock.
+const BYTES_PER_MB: u64 = 384 + 16 * 8 + 4 * (2 + 8) + 1;
 
 /// The bytes per macroblock the decoder holds once beside its pictures: the picture being
 /// decoded's grids (each macroblock's record, coefficient counts, intra modes, vector
@@ -106,7 +99,13 @@ pub(super) fn frame_budget(
 ) -> Result<Option<usize>, DecodeError> {
     let mbs = u64::from(sps.width_in_mbs()) * u64::from(sps.frame_height_in_mbs());
     let budget = limits.max_allocation.saturating_mul(BUDGET);
-    let fits = |frames: usize| bytes_needed(mbs, frames) <= budget;
+    // A sequence that may code fields can have a field's grids beside a frame's on a thread.
+    let fields = if sps.frame_mbs_only {
+        0
+    } else {
+        mbs.saturating_mul(once_per_mb()) / 2
+    };
+    let fits = |frames: usize| bytes_needed(mbs, frames).saturating_add(fields) <= budget;
     if fits(dpb_frames(sps)) {
         return Ok(None);
     }

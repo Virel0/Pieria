@@ -14,12 +14,12 @@ and handles them as it does a GPU's.
   machine with a GPU the answer is a directory listing and `auto` chooses as before. The choice
   is made before decoding starts: a GPU that fails part way never hands a stream to the
   processor, as VA-API never takes over from Vulkan Video (`gpu-vaapi.md`).
-- **What it refuses:** what `pieria-h264` refuses, as the first picture needing it begins: field
-  pictures (PAFF), MBAFF frames, profiles other than Baseline, Main and High, formats other than
-  4:2:0 at 8 bits, slice groups, data partitioning, SP and SI slices. The status is 4, as the
-  GPU path gives for what it doesn't decode. A stream coded as possibly interlaced isn't refused
-  up front, as most such streams are frames throughout, so a field picture may come part way,
-  after pictures were handed on:
+- **What it refuses:** what `pieria-h264` refuses, as the first picture needing it begins:
+  profiles other than Baseline, Main and High, formats other than 4:2:0 at 8 bits, slice
+  groups, data partitioning, SP and SI slices. The status is 4, as the GPU path gives for what
+  it doesn't decode. Field pictures (PAFF) and MBAFF frames are decoded, as `pieria-h264`
+  decodes them (decided 2026-12-14). A sequence parameter set can change at any IDR picture,
+  so a refused picture can come part way, after pictures were handed on:
   - `gpu-decode` then removes OUT (a regular file; a device or pipe is left), so no frames of a
     stream it refused are left behind;
   - `trickplay` leaves the sheets already full, as it does when a GPU stops part way, with the
@@ -60,17 +60,18 @@ that fails is reported rather than covered by a slower path. Refusing what the d
 yet is better than wrong pictures: Melete falls back to ffmpeg for those files, as it does today
 where no GPU decodes them.
 
-Checked: a stream whose third IDR picture is made a field picture, after 12 frames: `gpu-decode`
-leaves no OUT, raw or YUV4MPEG2; `trickplay` leaves its first sheet; `transcode`'s decoding hands
-on the pictures before it and stops with status 4. The encoder choice after the processor is
+Checked: a stream whose third IDR picture begins a High 10 sequence, after 12 frames (a field
+picture until fields were decoded): `gpu-decode` leaves no OUT, raw or YUV4MPEG2; `trickplay`
+leaves its first sheet; `transcode`'s decoding hands on the pictures before it and stops with
+status 4. The encoder choice after the processor is
 tested with the GPUs' lists injected, and the whole `transcode --api cpu` run on a machine with
 no GPU stops with the no-encoder status and message and nothing written. `gpu-decode --api cpu`
-writes every frame of the 13 streams of `pieria-h264`, the GPU
-decoders' two H.264 streams and `pieria-cli`'s H.264 stream as an elementary stream, in Matroska
-and in MP4 (18 inputs), byte for byte as `pieria-h264` decodes the stream alone and, by CRC-32, as
+writes every frame of the 19 streams of `pieria-h264` (three of field pictures, three with
+MBAFF frames), the GPU decoders' two H.264 streams and `pieria-cli`'s H.264 stream as an
+elementary stream, in Matroska and in MP4 (24 inputs), byte for byte as `pieria-h264` decodes the stream alone and, by CRC-32, as
 ffmpeg's decoder does (the files the GPU path's tests check against); YUV4MPEG2 output is the
-GPU path's writer's, byte for byte. Three MBAFF streams and a stream whose first slice is made
-a field picture are refused with status 4 and nothing written. `trickplay
+GPU path's writer's, byte for byte. Three more MBAFF streams, refused until MBAFF was decoded,
+are written as `pieria-h264` decodes them, the GPU decoders' one also as ffmpeg's decoder does. `trickplay
 --api cpu` takes the keyframes ffmpeg takes from the cut MP4 file (its recorded times), and its
 sheets from the Matroska and MP4 files are byte for byte those made from `pieria-h264`'s own
 pictures; `black-frames --api cpu` gives every second of four windows of an H.264 file what
@@ -87,4 +88,4 @@ to 0.55 s, peak 75 MiB to 77 MiB); `black-frames` over a 60-second window took 1
 frames on the processor are slower than ffmpeg's: the speed rule (`speed-and-memory.md`) isn't
 met there yet, and `auto` uses it only where the job otherwise fails with status 4.
 
-Date: 2026-12-13
+Date: 2026-12-14

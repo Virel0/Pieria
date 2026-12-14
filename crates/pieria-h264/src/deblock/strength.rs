@@ -4,8 +4,10 @@
 use crate::picture::{Current, MbInfo};
 
 /// Whether the 4x4 blocks at grid indices `p` and `q` (4x4 blocks `bp` and `bq` of their
-/// macroblocks, raster) predict differently enough to filter with bS 1 (8.7.2.1).
-fn moves(pic: &Current, (p, q): (usize, usize), (p8, q8): (usize, usize)) -> bool {
+/// macroblocks, raster) predict differently enough to filter with bS 1 (8.7.2.1). Vectors
+/// differ enough at 4 quarter frame samples: 2 vertically between field macroblocks, whose
+/// vectors count field lines (`field`).
+fn moves(pic: &Current, (p, q): (usize, usize), (p8, q8): (usize, usize), field: bool) -> bool {
     let m = &pic.motion;
     let (Some(mp), Some(mq)) = (m.mv.get(p), m.mv.get(q)) else {
         return false;
@@ -16,9 +18,10 @@ fn moves(pic: &Current, (p, q): (usize, usize), (p8, q8): (usize, usize)) -> boo
     if count(ip) != count(iq) {
         return true;
     }
+    let limit_y = if field { 2 } else { 4 };
     let far = |a: [i16; 2], b: [i16; 2]| {
         (i32::from(a[0]) - i32::from(b[0])).abs() >= 4
-            || (i32::from(a[1]) - i32::from(b[1])).abs() >= 4
+            || (i32::from(a[1]) - i32::from(b[1])).abs() >= limit_y
     };
     if count(ip) == 1 {
         let lp = usize::from(ip[0] < 0);
@@ -49,7 +52,7 @@ fn moves(pic: &Current, (p, q): (usize, usize), (p8, q8): (usize, usize)) -> boo
 
 /// The strength of the edge between the 4x4 blocks at raster positions `bp` of macroblock
 /// `mp`, `a`, and `bq` of `mq`, `b`, neither intra (8.7.2.1).
-fn strength(
+pub(super) fn strength(
     pic: &Current,
     (mp, mq): (usize, usize),
     (a, b): (&MbInfo, &MbInfo),
@@ -66,7 +69,7 @@ fn strength(
     };
     let (p, p8) = grid(mp, bp);
     let (q, q8) = grid(mq, bq);
-    u8::from(moves(pic, (p, q), (p8, q8)))
+    u8::from(moves(pic, (p, q), (p8, q8), b.field))
 }
 
 /// The strengths of one edge of macroblock `mb` by quarter: vertical at 4x4 column `k` (0 to
@@ -80,7 +83,10 @@ pub(super) fn strengths(
     uniform: bool,
 ) -> [u8; 4] {
     if p.kind.intra() || q.kind.intra() {
-        return [if k == 0 { 4 } else { 3 }; 4];
+        // bS 4 at macroblock edges, but horizontal ones of field macroblocks (field pictures'
+        // among them), which take 3.
+        let four = k == 0 && (vertical || !(p.field || q.field));
+        return [if four { 4 } else { 3 }; 4];
     }
     if k != 0 && uniform {
         // One vector and reference for the whole macroblock: inside it, only coefficients

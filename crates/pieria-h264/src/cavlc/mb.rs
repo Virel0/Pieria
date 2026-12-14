@@ -2,22 +2,29 @@
 //! the descriptors of 7.2): Exp-Golomb codes, fixed-length fields, and residual blocks whose
 //! tables follow the counts of the blocks around them (9.2.1).
 
+use std::marker::PhantomData;
+
 use crate::bits::Bits;
 use crate::error::Corrupt;
 use crate::layer::{Block, Entropy, Here};
-use crate::picture::{Current, block_xy};
+use crate::picture::{Current, Layout, Raster, block_xy};
 use crate::slice::{Slice, SliceKind};
 use crate::tables::CBP_CODES;
 
 /// A CAVLC slice's reader.
 #[derive(Debug)]
-pub(crate) struct Cavlc<'a> {
+pub(crate) struct Cavlc<'a, L = Raster> {
     pub(crate) bits: Bits<'a>,
+    /// How the picture's macroblocks lie ([`Layout`]).
+    layout: PhantomData<L>,
 }
 
-impl<'a> Cavlc<'a> {
+impl<'a, L: Layout> Cavlc<'a, L> {
     pub(crate) fn new(bits: Bits<'a>, _kind: SliceKind) -> Self {
-        Self { bits }
+        Self {
+            bits,
+            layout: PhantomData,
+        }
     }
 
     /// `nC` of a luma 4x4 block at (`x`, `y`) of the picture's grid, the `blk`-th of
@@ -25,7 +32,7 @@ impl<'a> Cavlc<'a> {
     fn luma_nc(&self, pic: &Current, at: Here, (x, y): (usize, usize), blk: u8) -> i32 {
         let (x, y) = (x as isize, y as isize);
         let count = |nx, ny| {
-            pic.block(nx, ny, at.mb, blk, at.slice)
+            pic.block::<L>(nx, ny, at.mb, blk, at.slice)
                 .and_then(|(_, i)| pic.counts.get(i))
                 .map(|&n| i32::from(n))
         };
@@ -38,7 +45,7 @@ impl<'a> Cavlc<'a> {
         let y = ((at.mb / pic.mbs_x) * 2 + usize::from(blk / 2)) as isize;
         let grid = pic.chroma_counts.get(usize::from(comp));
         let count = |nx, ny| {
-            let i = pic.chroma_block(nx, ny, at.mb, at.slice)?;
+            let (_, i) = pic.chroma_block::<L>(nx, ny, at.mb, at.slice)?;
             grid.and_then(|g| g.get(i)).map(|&n| i32::from(n))
         };
         mean(count(x - 1, y), count(x, y - 1))
@@ -54,7 +61,9 @@ fn mean(a: Option<i32>, b: Option<i32>) -> i32 {
     }
 }
 
-impl Entropy for Cavlc<'_> {
+impl<L: Layout> Entropy for Cavlc<'_, L> {
+    type L = L;
+
     fn mb_type(&mut self, _: &Slice<'_>, _: &Current, _: Here) -> Result<u32, Corrupt> {
         Ok(self.bits.ue())
     }

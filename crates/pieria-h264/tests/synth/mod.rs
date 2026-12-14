@@ -34,6 +34,11 @@ impl Writer {
         self.ue(k as u32)
     }
 
+    /// How many bits are written.
+    pub fn len(&self) -> usize {
+        self.bits.len()
+    }
+
     pub fn align_zeros(&mut self) -> &mut Self {
         while !self.bits.len().is_multiple_of(8) {
             self.bits.push(false);

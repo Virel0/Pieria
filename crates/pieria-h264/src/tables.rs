@@ -13,6 +13,26 @@ pub(crate) const ZIGZAG_8X8: [u8; 64] = [
     52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
 ];
 
+/// The field scan of a 4x4 block for field macroblocks (table 8-13), as [`ZIGZAG_4X4`].
+pub(crate) const FIELD_4X4: [u8; 16] = [0, 4, 1, 8, 12, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15];
+
+/// The field scan of an 8x8 block for field macroblocks (table 8-14), as [`ZIGZAG_8X8`].
+pub(crate) const FIELD_8X8: [u8; 64] = [
+    0, 8, 16, 1, 9, 24, 32, 17, 2, 25, 40, 48, 56, 33, 10, 3, 18, 41, 49, 57, 26, 11, 4, 19, 34,
+    42, 50, 58, 27, 12, 5, 20, 35, 43, 51, 59, 28, 13, 6, 21, 36, 44, 52, 60, 29, 14, 22, 37, 45,
+    53, 61, 30, 7, 15, 38, 46, 54, 62, 23, 31, 39, 47, 55, 63,
+];
+
+/// [`FIELD_8X8`] split as [`ZIGZAG_8X8_PARTS`] splits [`ZIGZAG_8X8`].
+pub(crate) const FIELD_8X8_PARTS: [[u8; 16]; 4] = [
+    [0, 9, 2, 56, 18, 26, 34, 27, 35, 28, 36, 29, 45, 7, 54, 39],
+    [
+        8, 24, 25, 33, 41, 11, 42, 12, 43, 13, 44, 14, 53, 15, 62, 47,
+    ],
+    [16, 32, 40, 10, 49, 4, 50, 5, 51, 6, 52, 22, 61, 38, 23, 55],
+    [1, 17, 48, 3, 57, 19, 58, 20, 59, 21, 60, 37, 30, 46, 31, 63],
+];
+
 /// Coefficient positions in the order coded, for blocks read in that order: the identity.
 pub(crate) const CODED_ORDER: [u8; 64] = [
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,

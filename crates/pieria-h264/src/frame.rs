@@ -27,6 +27,7 @@ pub(crate) struct Row {
     mv: Vec<[[i16; 2]; 2]>,
     refs: Vec<[i8; 2]>,
     pics: Vec<[i32; 2]>,
+    fields: Vec<bool>,
 }
 
 /// What a picture's rows keep of its motion for later pictures' direct prediction, which reads
@@ -163,9 +164,12 @@ impl Frame {
         row.mv.clear();
         row.refs.clear();
         row.pics.clear();
+        row.fields.clear();
         if self.keep == Keep::Nothing {
             return row;
         }
+        let mbs = m.fields.get(r * self.mbs_x..(r + 1) * self.mbs_x);
+        row.fields.extend_from_slice(mbs.unwrap_or_default());
         let lines = m.mv.get(r * 4 * w4..(r + 1) * 4 * w4).unwrap_or_default();
         if self.keep == Keep::Corners {
             for line in lines.chunks(w4.max(1)).step_by(3) {
@@ -288,6 +292,27 @@ impl Frame {
             .and_then(|r| r.mv.get(at))
             .copied()
             .unwrap_or_default()
+    }
+
+    /// Whether macroblock (`x`, `y`) of the picture's grid is a field macroblock of an MBAFF
+    /// frame; false where nothing is kept.
+    pub(crate) fn field_mb(&self, x: usize, y: usize) -> bool {
+        if self.keep == Keep::Nothing {
+            return false;
+        }
+        if let Some((_, motion)) = self.whole.get() {
+            return motion
+                .fields
+                .get(y * self.mbs_x + x)
+                .copied()
+                .unwrap_or(false);
+        }
+        self.rows
+            .get(y)
+            .and_then(OnceLock::get)
+            .and_then(|r| r.fields.get(x))
+            .copied()
+            .unwrap_or(false)
     }
 
     /// The reference indices and the pictures they name of 8x8 block (`x`, `y`) of the

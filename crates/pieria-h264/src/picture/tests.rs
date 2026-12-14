@@ -14,27 +14,30 @@ fn picture(decoded: usize) -> Current {
 fn blocks_of_the_current_macroblock_are_there_once_decoded() {
     let pic = picture(4);
     // Macroblock 4 is at (1, 1); its block 3 is at (5, 5) of the grid.
-    assert_eq!(pic.block(4, 4, 4, 3, 1), Some((4, 4 * 12 + 4)));
+    assert_eq!(pic.block::<Raster>(4, 4, 4, 3, 1), Some((4, 4 * 12 + 4)));
     // Block 4, (6, 4), comes after block 3: not yet decoded.
-    assert_eq!(pic.block(6, 4, 4, 3, 1), None);
+    assert_eq!(pic.block::<Raster>(6, 4, 4, 3, 1), None);
     // Above and right of macroblock 4 is macroblock 2, decoded in the slice.
-    assert_eq!(pic.block(8, 3, 4, 0, 1).map(|(mb, _)| mb), Some(2));
+    assert_eq!(
+        pic.block::<Raster>(8, 3, 4, 0, 1).map(|(mb, _)| mb),
+        Some(2)
+    );
     // Right of it, macroblock 5 isn't decoded; outside the picture nothing is.
-    assert_eq!(pic.block(8, 4, 4, 0, 1), None);
-    assert_eq!(pic.block(-1, 4, 3, 0, 1), None);
-    assert_eq!(pic.block(12, 0, 2, 0, 1), None);
+    assert_eq!(pic.block::<Raster>(8, 4, 4, 0, 1), None);
+    assert_eq!(pic.block::<Raster>(-1, 4, 3, 0, 1), None);
+    assert_eq!(pic.block::<Raster>(12, 0, 2, 0, 1), None);
 }
 
 #[test]
 fn other_slices_are_not_neighbours() {
     let mut pic = picture(4);
     pic.mbs[0].slice = 2;
-    assert_eq!(pic.neighbour(1, false, 1), None);
-    assert_eq!(pic.neighbour(3, true, 1), None);
-    assert_eq!(pic.neighbour(4, true, 1), Some(1));
-    assert_eq!(pic.neighbour(3, false, 1), None);
-    assert_eq!(pic.chroma_block(1, 1, 0, 2), Some(7));
-    assert_eq!(pic.chroma_block(2, 0, 4, 1), Some(2));
+    assert_eq!(pic.neighbour::<Raster>(1, false, 1), None);
+    assert_eq!(pic.neighbour::<Raster>(3, true, 1), None);
+    assert_eq!(pic.neighbour::<Raster>(4, true, 1), Some(1));
+    assert_eq!(pic.neighbour::<Raster>(3, false, 1), None);
+    assert_eq!(pic.chroma_block::<Raster>(1, 1, 0, 2), Some((0, 7)));
+    assert_eq!(pic.chroma_block::<Raster>(2, 0, 4, 1), Some((1, 2)));
 }
 
 #[test]

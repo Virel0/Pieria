@@ -2,16 +2,18 @@
 //! ([`Slice`]), and its slice data (ITU-T H.264, 7.3.4): the macroblocks in order, skipped
 //! ones among them, read with CAVLC or CABAC.
 
+use pieria_headers::h264::Structure;
+
 use crate::bits::Bits;
 use crate::cabac::Cabac;
 use crate::cavlc::mb::Cavlc;
 use crate::error::Corrupt;
 use crate::inter;
 use crate::layer::macroblock;
-use crate::picture::{Current, Kind, MbInfo};
+use crate::picture::{Current, Kind, Layout, MbInfo, Raster};
 use crate::recon::Coeffs;
 use crate::rows::Rows;
-use crate::store::Stored;
+use crate::store::{Stored, View, key};
 use crate::transform::LevelScales;
 use crate::weights::Weights;
 
@@ -23,13 +25,41 @@ pub(crate) enum SliceKind {
     B,
 }
 
-/// A reference picture as a slice's list names it.
+/// A reference picture as a slice's list names it: a frame, or a field of one.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RefPic<'a> {
     pub(crate) frame: &'a Stored,
+    /// The frame or which of its fields.
+    pub(crate) structure: Structure,
     /// Its `PicOrderCnt()`.
     pub(crate) poc: i32,
     pub(crate) long_term: bool,
+}
+
+impl RefPic<'_> {
+    /// The number telling it from other reference pictures ([`key`]).
+    pub(crate) fn key(&self) -> i32 {
+        key(self.frame.id, self.structure)
+    }
+
+    /// Its samples.
+    pub(crate) fn view(&self) -> View<'_> {
+        self.frame.view(self.structure)
+    }
+
+    /// The field's parity, true for the bottom one; None for a frame.
+    pub(crate) fn parity(&self) -> Option<bool> {
+        parity(self.structure)
+    }
+}
+
+/// A picture structure's parity, true for the bottom field; None for a frame.
+pub(crate) fn parity(structure: Structure) -> Option<bool> {
+    match structure {
+        Structure::Frame => None,
+        Structure::Top => Some(false),
+        Structure::Bottom => Some(true),
+    }
 }
 
 /// What the macroblocks of a slice share.
@@ -56,6 +86,13 @@ pub(crate) struct Slice<'a> {
     pub(crate) weights: Weights,
     /// The picture's `PicOrderCnt()`.
     pub(crate) poc: i32,
+    /// The picture's `TopFieldOrderCnt` and `BottomFieldOrderCnt`, the same in a field.
+    pub(crate) pocs: [i32; 2],
+    /// Whether the picture is a frame or a field.
+    pub(crate) structure: Structure,
+    /// In an MBAFF frame, the parity of the macroblock being decoded if it is a field
+    /// macroblock (true for the bottom one); None for a frame macroblock and elsewhere.
+    pub(crate) mb_parity: Option<bool>,
 }
 
 impl Slice<'_> {
@@ -68,14 +105,50 @@ impl Slice<'_> {
             qp: u8::try_from(self.qp).unwrap_or(0),
             filter: self.filter,
             chroma_offsets: self.chroma_offsets,
+            field: self.structure != Structure::Frame || self.mb_parity.is_some(),
             ..MbInfo::default()
         }
     }
 
-    /// Reference `index` of list `list`, if the list has it.
-    pub(crate) fn reference(&self, list: usize, index: i8) -> Option<&RefPic<'_>> {
+    /// Reference `index` of list `list` of the macroblock being decoded, if the list has it:
+    /// for a field macroblock of an MBAFF frame, the field of entry `index / 2` of the same
+    /// parity as the macroblock, or of the other where `index` is odd (8.4.2.1).
+    pub(crate) fn reference(&self, list: usize, index: i8) -> Option<RefPic<'_>> {
         let index = usize::try_from(index).ok()?;
-        self.refs.get(list)?.get(index)
+        let Some(parity) = self.mb_parity else {
+            return self.refs.get(list)?.get(index).copied();
+        };
+        let entry = self.refs.get(list)?.get(index / 2)?;
+        let structure = if (index % 2 == 1) != parity {
+            Structure::Bottom
+        } else {
+            Structure::Top
+        };
+        Some(RefPic {
+            structure,
+            poc: entry.frame.poc(structure),
+            ..*entry
+        })
+    }
+
+    /// How many references list `list` of the macroblock being decoded has: twice the
+    /// slice's for a field macroblock of an MBAFF frame.
+    pub(crate) fn count(&self, list: usize) -> usize {
+        let n = self.refs.get(list).map_or(0, Vec::len);
+        if self.mb_parity.is_some() { 2 * n } else { n }
+    }
+
+    /// `PicOrderCnt()` of the current picture as the macroblock being decoded sees it: of its
+    /// field of the macroblock's parity, for a field macroblock of an MBAFF frame.
+    pub(crate) fn mb_poc(&self) -> i32 {
+        match self.mb_parity {
+            Some(bottom) => self
+                .pocs
+                .get(usize::from(bottom))
+                .copied()
+                .unwrap_or(self.poc),
+            None => self.poc,
+        }
     }
 }
 
@@ -88,7 +161,7 @@ fn forget(pic: &mut Current, mb: usize) {
 }
 
 /// Decodes a skipped macroblock: P_Skip or B_Skip (7.4.4).
-fn skipped(s: &Slice<'_>, pic: &mut Current, mb: usize) {
+fn skipped<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize) {
     let kind = if s.kind == SliceKind::B {
         Kind::BSkip
     } else {
@@ -97,11 +170,13 @@ fn skipped(s: &Slice<'_>, pic: &mut Current, mb: usize) {
     if let Some(m) = pic.mbs.get_mut(mb) {
         *m = s.info(kind);
     }
-    inter::skipped(s, pic, mb);
+    inter::skipped::<L>(s, pic, mb);
     crate::residual::none(pic, mb);
     crate::layer::set_modes(pic, mb, 2);
     inter::predict(s, pic, mb);
 }
+
+mod pairs;
 
 /// Decodes the slice data of a CAVLC slice from `bits`, starting at macroblock `first`. Gives
 /// how many macroblocks it decoded before it ended or broke off. A slice reaching a macroblock
@@ -114,8 +189,11 @@ pub(crate) fn cavlc(
     bits: Bits<'_>,
     (first, rows): (usize, &mut Rows<'_>),
 ) -> (usize, Result<(), Corrupt>) {
+    if pic.mbaff {
+        return pairs::cavlc(s, pic, coeffs, bits, (first, rows));
+    }
     let total = pic.mbs.len();
-    let mut e = Cavlc::new(bits, s.kind);
+    let mut e = Cavlc::<Raster>::new(bits, s.kind);
     let mut mb = first;
     let result = (|| {
         loop {
@@ -128,7 +206,7 @@ pub(crate) fn cavlc(
                     if rows.taken(mb) {
                         return Err(Corrupt);
                     }
-                    skipped(s, pic, mb);
+                    skipped::<Raster>(s, pic, mb);
                     rows.decoded(pic, mb);
                     mb += 1;
                 }
@@ -167,10 +245,13 @@ pub(crate) fn cabac(
     mut bits: Bits<'_>,
     (first, rows): (usize, &mut Rows<'_>),
 ) -> (usize, Result<(), Corrupt>) {
+    if pic.mbaff {
+        return pairs::cabac(s, pic, coeffs, bits, (first, rows));
+    }
     let total = pic.mbs.len();
     bits.align();
     let mut mb = first;
-    let Ok(mut e) = Cabac::new(bits, s) else {
+    let Ok(mut e) = Cabac::<Raster>::new(bits, s) else {
         return (0, Err(Corrupt));
     };
     let result = (|| {
@@ -179,7 +260,7 @@ pub(crate) fn cabac(
                 return Err(Corrupt);
             }
             if s.kind != SliceKind::I && e.skip_flag(s, pic, mb)? {
-                skipped(s, pic, mb);
+                skipped::<Raster>(s, pic, mb);
                 e.no_qp_delta_skip();
             } else if let Err(c) = macroblock(&mut e, s, pic, coeffs, mb) {
                 forget(pic, mb);

@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use pieria_core::Limits;
 use pieria_headers::h264::{
-    Dpb, MOST_SLOTS, Output, Pps, SliceHeader, Sps, parse_picture, parse_sequence, picture_ids,
-    slice_pps_id,
+    Dpb, MOST_SLOTS, Output, Pps, SliceHeader, Sps, Structure, parse_picture, parse_sequence,
+    picture_ids, slice_pps_id,
 };
 
 use crate::error::{DecodeError, unsupported};
@@ -55,12 +55,13 @@ struct Kept<T> {
 /// its header byte and without its start code, with [`Decoder::push`], then call
 /// [`Decoder::finish`]; decoded pictures go to the sink given, in output order.
 ///
-/// It decodes the Constrained Baseline, Baseline, Main and High profiles in frames at 8 bits
-/// and 4:2:0. Field pictures, MBAFF frames, slice groups, data partitioning, SP and SI slices,
-/// and other profiles, chroma formats and bit depths are refused as unsupported
-/// (`Error::Unsupported`) as the first picture needing them begins. A stream may start
-/// anywhere: slices before the parameter sets they name are skipped, and pictures referring to
-/// pictures that aren't there predict from another picture instead, which is counted.
+/// It decodes the Constrained Baseline, Baseline, Main and High profiles at 8 bits and 4:2:0,
+/// in frames, MBAFF frames and field pictures: the two fields of a frame are handed on woven
+/// into one frame, and a field whose other field never comes isn't handed on. Slice groups,
+/// data partitioning, SP and SI slices, and other profiles, chroma formats and bit depths are
+/// refused as unsupported (`Error::Unsupported`) as the first picture needing them begins. A stream may start anywhere: slices before the parameter sets they name are skipped,
+/// and pictures referring to pictures that aren't there predict from another picture instead,
+/// which is counted.
 ///
 /// Once the sink fails, the decoder is finished: every later `push` and `finish` gives the
 /// sink's error again and does nothing, and the stats stay as they were when it failed, on any
@@ -301,9 +302,9 @@ impl Decoder {
         Some((Arc::clone(&sps.set), Arc::clone(&pps.set)))
     }
 
-    /// Hands on the pictures `out` names, but any whose slot holds no decoded picture: each
-    /// joins the queue of pictures to hand on, which goes out in order as its pictures are
-    /// finished.
+    /// Hands on the pictures `out` names, but any whose slot holds no decoded picture, or a
+    /// field without its other field: each joins the queue of pictures to hand on, which goes
+    /// out in order as its pictures are finished.
     fn output(&mut self, out: &[Output], sink: &mut Sink<'_>) -> Result<(), DecodeError> {
         for o in out {
             let slot = usize::from(o.slot);
@@ -313,6 +314,10 @@ impl Decoder {
             let Some(Some(stored)) = self.stores.get(slot) else {
                 continue;
             };
+            // An unpaired field isn't handed on, as ffmpeg's decoder doesn't hand one on.
+            if !stored.whole() {
+                continue;
+            }
             self.ready.push_back(Ready {
                 stored: stored.clone(),
                 order: o.order.picture(),
@@ -332,15 +337,15 @@ impl Decoder {
         let most = self.workers.as_ref().map_or(0, Workers::window);
         while let Some(front) = self.ready.front() {
             let wait = all || self.ready.len() > most;
-            if !wait && !front.stored.frame.finished() {
+            if !wait && !front.stored.finished() {
                 return Ok(());
             }
             let Some(r) = self.ready.pop_front() else {
                 return Ok(());
             };
             let crop = r.stored.crop;
-            r.stored.frame.wait_all();
-            nv12(&r.stored.frame, crop, &mut self.out);
+            r.stored.wait_all();
+            nv12(r.stored.view(Structure::Frame), crop, &mut self.out);
             let frame = Frame {
                 size: [crop[2] as u32, crop[3] as u32],
                 data: &self.out,
