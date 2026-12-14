@@ -286,8 +286,9 @@ as long as processing, still waits on the two taking turns at the copy in.
 
 ## Pictures kept as they are (2026-12-14)
 
-Profile 5 to HDR10 at the stream's size runs the shader on a plan that keeps every code value
-(docs/decisions/gpu-shaders.md): 12.26 ms a 4K picture above for nothing. Skipping it and
+Profile 5 to HDR10 at the stream's size runs the shader on a plan that keeps every code value,
+on samples the pass wrote with nothing below their codes (docs/decisions/gpu-shaders.md): 12.26
+ms a 4K picture above for nothing. Skipping it and
 copying the input planes out instead, the copy out took the same 7.8 ms, and the whole job,
 median of five runs after one to warm up, wall / processor seconds / peak MiB:
 
@@ -297,6 +298,8 @@ median of five runs after one to warm up, wall / processor seconds / peak MiB:
 | 4K profile 5 to HDR10, `testsrc2`'s codes as IPT | 17.23 / 0.34 / 22 | 16.46 / 0.33 / 21 | 4.71 / 1.38 / 255 |
 
 The second stream's colours lie far outside BT.2020, so most of its time goes on profile 5's
-double-float conversions (docs/observations/dolby-vision-profile-5.md). Every picture of both,
-and of the 4K SDR clip decoded at 10 bits through the same kind of plan (`--depth 10`), came out
-byte for byte as before (1,492,992,000 bytes each).
+double-float conversions (docs/observations/dolby-vision-profile-5.md). Every picture of both came
+out byte for byte as before (1,492,992,000 bytes each). A 10-bit picture without profile 5's pass
+still runs the shader, as it may hold bits below its codes that the shader clears and a copy
+would keep: through the standalone processor a sample 0x0101 comes back 0x0100 from the shader
+and would come back 0x0101 from a copy (`keeps_pictures_as_the_shader_writes_them`).

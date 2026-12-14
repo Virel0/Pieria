@@ -38,11 +38,13 @@ impl Processor<'_> {
         Ok(())
     }
 
-    /// Records the pass, where it runs, after the picture is copied in.
-    pub(super) fn record_dovi(&self) {
+    /// Records the pass, where it runs, after the picture is copied in; gives whether it does.
+    pub(super) fn record_dovi(&self) -> bool {
         if let Some((pass, true)) = &self.dovi {
             pass.record(&self.device, self.commands, 0);
+            return true;
         }
+        false
     }
 
     /// Destroys the pass.

@@ -95,16 +95,19 @@ impl Session {
     }
 }
 
-/// Records the pass for the picture whose parameters are in `slot`, if the session made one.
+/// Records the pass for the picture whose parameters are in `slot`, if the session made one;
+/// gives whether it did.
 pub(super) fn record(
     state: &DoviState,
     device: &ash::Device,
     commands: ash::vk::CommandBuffer,
     slot: Option<usize>,
-) {
+) -> bool {
     if let (Some(pass), Some(slot)) = (state.pass.as_ref(), slot) {
         pass.record(device, commands, slot);
+        return true;
     }
+    false
 }
 
 #[cfg(test)]

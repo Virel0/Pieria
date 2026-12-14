@@ -292,15 +292,17 @@ impl Pipeline {
     /// for each band, the first pass into the intermediate buffer and the second from it. Then
     /// the composite on them if `burn` gives one (its copies recorded before), with timestamps
     /// around all of it if `timestamps` names a pool. Where the picture skips the shader
-    /// ([`Pipeline::copies`]), it only readies the input planes to be copied out.
+    /// (`skip`, which [`Pipeline::skips`] must have allowed), it only readies the input planes
+    /// to be copied out.
     pub(crate) fn record_run(
         &self,
         device: &ash::Device,
         commands: vk::CommandBuffer,
         timestamps: Option<Timestamps>,
         burn: Option<(&Overlay, &Staged)>,
+        skip: bool,
     ) {
-        if self.copies(burn.is_some()) {
+        if skip {
             self.record_kept(device, commands, timestamps);
             return;
         }
@@ -422,21 +424,17 @@ impl Pipeline {
 
     /// Records copying the output planes, after [`Pipeline::record_run`], into `buffer`, which
     /// must hold [`super::padded_bytes`] of the output layout and allow transfer writes, and
-    /// making the copy visible to the host. A picture that skipped the shader (`burned` says
-    /// whether bitmaps were burned in, as `record_run` was told) is copied from the input
-    /// planes, which hold it in the output layout.
+    /// making the copy visible to the host. A picture that skipped the shader (`skip`, as
+    /// `record_run` was told) is copied from the input planes, which hold it in the output
+    /// layout.
     pub(crate) fn record_download(
         &self,
         device: &ash::Device,
         commands: vk::CommandBuffer,
         buffer: vk::Buffer,
-        burned: bool,
+        skip: bool,
     ) {
-        let planes = if self.copies(burned) {
-            self.inputs()
-        } else {
-            self.outputs()
-        };
+        let planes = if skip { self.inputs() } else { self.outputs() };
         let copies = buffer_copies(&self.plan.output, planes);
         let host = [vk::BufferMemoryBarrier2::default()
             .src_stage_mask(Stage::COPY)

@@ -268,16 +268,23 @@ impl Pipeline {
     }
 
     /// Whether the plan puts pictures out as they come in: the same size, depth, range and
-    /// chroma siting, colours kept. The shader would then give back every code value as it
-    /// read it, so its pictures are copied out of the input planes instead.
+    /// chroma siting, colours kept. The shader then gives back every code value it reads, as
+    /// a code value: at 10 bits it takes a sample's top ten bits and writes them with the six
+    /// below cleared, so it clears whatever those six held.
     fn keeps(&self) -> bool {
         self.plan.input == self.plan.output && self.plan.colour == Colour::Keep
     }
 
-    /// Whether a picture skips the shader: the plan keeps pictures and nothing is burned in
-    /// (`burned`), which needs the output planes.
-    fn copies(&self, burned: bool) -> bool {
-        self.keeps() && !burned
+    /// Whether a picture may skip the shader and be copied out of the input planes as the
+    /// shader would have written it: the plan keeps pictures, nothing is burned in (`burned`;
+    /// the composite needs the output planes), and the input planes hold nothing below the code
+    /// values, so the copy gives the shader's bytes. That holds at 8 bits, where a sample is its
+    /// code value, and after Dolby Vision profile 5's pass (`reshaped`), which writes its codes
+    /// with the six bits below cleared. A 10-bit picture copied from the host or a decoder may
+    /// hold anything there (the six bits of P010 a driver pads with, or a caller's), so it runs
+    /// the shader.
+    pub(crate) fn skips(&self, burned: bool, reshaped: bool) -> bool {
+        self.keeps() && !burned && (self.plan.output.bit_depth == 8 || reshaped)
     }
 
     /// Destroys everything the pipeline made.

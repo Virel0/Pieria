@@ -207,12 +207,16 @@ added to Pieria's build: no shader compiler, no build script, no new crate.
   infinitely steep, so a rounding error of 1e-5 there moves the encoded component by about two
   code values. The tests allow one sample in 10,000 to be off by up to 16.
 - **Pictures kept as they are:** where the plan's output is its input (the same size, depth,
-  range and chroma siting) and colours are kept, the shader would give every code value back
-  as it read it, so a picture with nothing burned in skips it: its input planes are copied
-  straight into the readback buffer. Dolby Vision profile 5 to HDR10 at the stream's size is
-  such a plan. A picture with bitmaps to burn in still runs the shader, as the composite works
-  on the output planes. The next copy into the input planes then waits for that copy out as
-  well as for the shader's reads.
+  range and chroma siting) and colours are kept, the shader writes each sample's code value as
+  it read it: at 8 bits every byte as it was, at 10 bits the sample's top ten bits with the six
+  below cleared, whatever they held (a P010 driver's padding, or a caller's). A picture with
+  nothing burned in skips the shader where a copy gives those same bytes, and its input planes
+  are copied straight into the readback buffer: at 8 bits, and at 10 bits after Dolby Vision
+  profile 5's pass, which writes its codes with the six bits below cleared, so profile 5 to
+  HDR10 at the stream's size skips it. Other 10-bit pictures, from the host or a decoder, still
+  run the shader, which clears those bits. A picture with bitmaps to burn in runs it too, as the
+  composite works on the output planes. The next copy into the input planes waits for a copy
+  out of them as well as for the shader's reads.
 - **Shader time:** where the queue writes timestamps, the time between timestamps before the
   first dispatch and after the last (both passes of every band, and the burn-in composite) is
   added up and reported, as the GPU's time for the shader.
