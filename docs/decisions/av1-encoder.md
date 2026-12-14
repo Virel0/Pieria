@@ -117,6 +117,23 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   below 2^14 eighths, so 16,376 for whole samples); the tile writer refuses any vector outside
   that range. Motion vector differences are coded as 5.11.32 reads them, without the high
   precision bit.
+- **Stage 3: the in-loop filters, each switchable.** `Tools` names the in-loop filters frames
+  use. `Encoder::new` and `Gop::new` start with none, coding what stage 2 coded bit for bit,
+  so each filter's gain is measured against the same encoder without it; `with_tools` turns
+  them on, and the example `av1_encode` takes them by name. A filter is applied to the
+  reconstruction once the frame's blocks are decided and reconstructed, as a decoder applies
+  it after decoding the tile: intra prediction inside the frame still reads unfiltered
+  samples, and the next frame predicts from the filtered ones.
+- **The deblocking filter:** the loop filter process of 7.14, step by step, with no loop
+  filter deltas, segmentation or delta levels (`delta_lf_present` needs `delta_q_present`,
+  which frames here don't use), so each plane and direction filters at its frame level. The
+  specification leaves the levels to the encoder. They cost the same bits whatever they are,
+  so they are chosen by the squared error of the filtered reconstruction against the source:
+  luma's two levels together, by a search from `base_q_idx / 6` that moves to the better
+  neighbour at steps of 8, halving to 1, with 0 always tried; then the horizontal level alone,
+  with the vertical edges filtered; then each chroma level on its own. The chroma levels are
+  coded only after a luma level that isn't 0, so with both luma levels 0 they are 0 too.
+  Sharpness stays 0.
 - **Later stages,** as planned: (3) the deblocking filter, CDEF and loop restoration, and rate
   control; (4) tiles, threads, SIMD with safe twins and speed presets; then quality and speed
   against SVT-AV1. The speed rule (`speed-and-memory.md`) holds: apps keep CPU AV1 encoding

@@ -4,6 +4,7 @@
 use pieria_core::{Error, Limits};
 
 use crate::encoder::{Encoded, Encoder, Picture, Settings};
+use crate::tools::Tools;
 
 /// Encodes a sequence of pictures: a key frame every `key_interval` frames, the first
 /// included, and inter frames between, each predicting from the reconstruction of the frame
@@ -36,6 +37,13 @@ impl Gop {
             since_key: 0,
             reference: None,
         })
+    }
+
+    /// The sequence with the in-loop filters of `tools` on and the rest off (none are, at
+    /// first).
+    pub fn with_tools(mut self, tools: Tools) -> Self {
+        self.encoder = self.encoder.with_tools(tools);
+        self
     }
 
     /// The encoder, for its sequence header and configuration record.

@@ -3,12 +3,14 @@
 use pieria_core::{Error, Limits};
 
 use crate::coeffs::Frame;
+use crate::deblock::{self, Area, LoopFilter};
 use crate::forward::Forward;
 use crate::frame::{Decoded, FrameState, Grid, SB4};
 use crate::inter::Reference;
 use crate::obu::{self, Stream, fits_one_tile, kind};
 use crate::plane::Plane;
 use crate::search::Search;
+use crate::tools::{Filters, Tools};
 use crate::write::TileWriter;
 
 /// What to encode.
@@ -53,6 +55,7 @@ pub struct Encoded {
 pub struct Encoder {
     settings: Settings,
     forward: Forward,
+    tools: Tools,
 }
 
 impl Encoder {
@@ -85,7 +88,20 @@ impl Encoder {
         Ok(Self {
             settings,
             forward: Forward::new(),
+            tools: Tools::NONE,
         })
+    }
+
+    /// The encoder with the in-loop filters of `tools` on and the rest off (none are, at
+    /// first).
+    pub fn with_tools(mut self, tools: Tools) -> Self {
+        self.tools = tools;
+        self
+    }
+
+    /// The in-loop filters frames use.
+    pub fn tools(&self) -> Tools {
+        self.tools
     }
 
     fn stream(&self) -> Stream {
@@ -191,6 +207,7 @@ impl Encoder {
                 }
             }
         }
+        let filters = self.filter(&mut frame);
         let stream = self.stream();
         let bound = obu::max_frame_bytes(stream.width, stream.height);
         let bound = usize::try_from(bound).unwrap_or(usize::MAX);
@@ -215,9 +232,9 @@ impl Encoder {
             return Ok(None);
         };
         let payload = if inter {
-            obu::inter_frame(&stream, qindex, &tile)
+            obu::inter_frame(&stream, qindex, &filters, &tile)
         } else {
-            obu::frame(&stream, qindex, &tile)
+            obu::frame(&stream, qindex, &filters, &tile)
         };
         let sequence_header = obu::sequence_header(&stream);
         let mut data = Vec::with_capacity(payload.len() + sequence_header.len() + 24);
@@ -232,6 +249,19 @@ impl Encoder {
             data,
             reconstruction: std::array::from_fn(|plane| crop(&frame, plane)),
         }))
+    }
+
+    /// Chooses the in-loop filters' parameters for `frame`, whose blocks are all decided and
+    /// reconstructed, and filters its reconstruction with them as a decoder will.
+    fn filter(&self, frame: &mut FrameState) -> Filters {
+        let lf = if self.tools.deblock {
+            deblock::choose(frame)
+        } else {
+            LoopFilter::default()
+        };
+        let area = Area::of(frame);
+        deblock::apply(&mut frame.recon, &frame.grid, area, lf);
+        Filters { lf }
     }
 
     /// The frame state for `picture`: its planes extended to whole superblocks.

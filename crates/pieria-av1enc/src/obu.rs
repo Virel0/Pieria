@@ -7,12 +7,13 @@
 //! superres, CDEF or loop restoration, no film grain. Each frame is shown: a key frame, or an
 //! inter frame predicting from the frame before, which every reference slot names and only
 //! slot 0 is refreshed with. Every frame starts from the default CDFs and doesn't save its
-//! own, and has one tile, loop filter levels of 0, no segmentation, quantizer deltas or
-//! quantizer matrices, and `TX_MODE_LARGEST`; inter frames use the regular eight-tap filter,
+//! own, and has one tile, the loop filter levels chosen for it without deltas, no
+//! segmentation, quantizer deltas or quantizer matrices, and `TX_MODE_LARGEST`; inter frames use the regular eight-tap filter,
 //! single references, no global motion and no motion modes.
 
 use crate::bits::{BitWriter, leb128};
 use crate::frame::ALLOW_HIGH_PRECISION_MV;
+use crate::tools::Filters;
 
 /// OBU types (6.2.2).
 pub(crate) mod kind {
@@ -183,15 +184,21 @@ pub(crate) fn fits_one_tile(width: u32, height: u32) -> bool {
     tile_limits(width, height).min_log2_tiles == 0
 }
 
-/// The payload of a frame OBU: a shown key frame's uncompressed header at `base_q_idx`, then
-/// its tile group of the one tile `tile`.
-pub(crate) fn frame(stream: &Stream, base_q_idx: u8, tile: &[u8]) -> Vec<u8> {
-    uncompressed(stream, base_q_idx, false, tile)
+/// The payload of a frame OBU: a shown key frame's uncompressed header at `base_q_idx` with
+/// the in-loop filters of `filters`, then its tile group of the one tile `tile`.
+pub(crate) fn frame(stream: &Stream, base_q_idx: u8, filters: &Filters, tile: &[u8]) -> Vec<u8> {
+    uncompressed(stream, base_q_idx, false, filters, tile)
 }
 
-/// The payload of a frame OBU of a shown inter frame at `base_q_idx`, then its tile.
-pub(crate) fn inter_frame(stream: &Stream, base_q_idx: u8, tile: &[u8]) -> Vec<u8> {
-    uncompressed(stream, base_q_idx, true, tile)
+/// The payload of a frame OBU of a shown inter frame at `base_q_idx` with `filters`, then its
+/// tile.
+pub(crate) fn inter_frame(
+    stream: &Stream,
+    base_q_idx: u8,
+    filters: &Filters,
+    tile: &[u8],
+) -> Vec<u8> {
+    uncompressed(stream, base_q_idx, true, filters, tile)
 }
 
 /// `PRIMARY_REF_NONE`: the frame loads nothing from a reference frame.
@@ -200,7 +207,13 @@ const PRIMARY_REF_NONE: u32 = 7;
 const REFS_PER_FRAME: usize = 7;
 
 /// A frame OBU's payload: a key frame's header, or an inter frame's if `inter`, then the tile.
-fn uncompressed(stream: &Stream, base_q_idx: u8, inter: bool, tile: &[u8]) -> Vec<u8> {
+fn uncompressed(
+    stream: &Stream,
+    base_q_idx: u8,
+    inter: bool,
+    filters: &Filters,
+    tile: &[u8],
+) -> Vec<u8> {
     let mut w = BitWriter::new();
     w.flag(false); // show_existing_frame
     w.f(2, u32::from(inter)); // frame_type: KEY_FRAME or INTER_FRAME
@@ -239,11 +252,7 @@ fn uncompressed(stream: &Stream, base_q_idx: u8, inter: bool, tile: &[u8]) -> Ve
     if base_q_idx > 0 {
         w.flag(false); // delta_q_present
     }
-    // loop_filter_params( ) (5.9.11): both levels 0, so no chroma levels.
-    w.f(6, 0);
-    w.f(6, 0);
-    w.f(3, 0); // loop_filter_sharpness
-    w.flag(false); // loop_filter_delta_enabled
+    loop_filter_params(filters, &mut w);
     w.flag(false); // tx_mode_select: TX_MODE_LARGEST
     if inter {
         w.flag(false); // reference_select
@@ -261,6 +270,20 @@ fn uncompressed(stream: &Stream, base_q_idx: u8, inter: bool, tile: &[u8]) -> Ve
     let mut out = w.into_bytes();
     out.extend_from_slice(tile);
     out
+}
+
+/// `loop_filter_params( )` (5.9.11): the levels, the chroma ones only after a luma level that
+/// isn't 0, the sharpness, and no deltas.
+fn loop_filter_params(filters: &Filters, w: &mut BitWriter) {
+    let [y_v, y_h, u, v] = filters.lf.level.map(u32::from);
+    w.f(6, y_v);
+    w.f(6, y_h);
+    if y_v != 0 || y_h != 0 {
+        w.f(6, u);
+        w.f(6, v);
+    }
+    w.f(3, u32::from(filters.lf.sharpness));
+    w.flag(false); // loop_filter_delta_enabled
 }
 
 /// `tile_info( )` (5.9.15) for one tile with uniform spacing: no increments.

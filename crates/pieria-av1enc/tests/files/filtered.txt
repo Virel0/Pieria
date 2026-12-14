@@ -1,0 +1,12 @@
+deblock odd8.yuv 45 31 8 90 10 3 d1533e1b 4da87d88
+deblock noise8.yuv 64 36 8 30 10 3 946d02df b7ea4b3f
+deblock zoom 64 36 8 60 10 3 c87523dc 76807f61
+deblock pan 64 36 10 100 2 3 9c17eb0b 92c2a352
+deblock zoom 45 31 10 220 10 3 a2e8f01b 349605a0
+deblock pan 128 96 8 100 10 6 6c488c7a d76f2d73
+deblock pan 200 130 10 40 3 4 a80b594d 92e132bd
+deblock pan 1 1 8 100 10 3 954c4354 c98fa48c
+deblock pan 1024 72 8 180 10 2 e62820f3 123fdc0b
+deblock zoom 129 67 8 160 10 5 d51922d3 6fc9d1d2
+deblock zoom 96 64 10 255 10 4 5236cde8 27eaaabb
+deblock noise 64 48 10 1 10 3 1f299640 715cd0e5

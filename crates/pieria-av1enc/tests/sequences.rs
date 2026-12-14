@@ -11,14 +11,26 @@
 
 use std::path::Path;
 
-use pieria_av1enc::{Gop, Picture, Settings};
+use pieria_av1enc::{Gop, Picture, Settings, Tools};
 use pieria_bits::crc32_ieee;
 use pieria_core::Limits;
 use pieria_headers::av1::{FrameType, Stream};
 
 /// The stream and the reconstructions, as raw video, of every frame of `raw`.
 fn encode(raw: &[u8], settings: Settings, key_interval: u32) -> (Vec<u8>, Vec<u8>) {
-    let mut gop = Gop::new(settings, key_interval, &Limits::default()).unwrap();
+    encode_with(raw, settings, key_interval, Tools::NONE)
+}
+
+/// [`encode`] with the in-loop filters of `tools`.
+fn encode_with(
+    raw: &[u8],
+    settings: Settings,
+    key_interval: u32,
+    tools: Tools,
+) -> (Vec<u8>, Vec<u8>) {
+    let mut gop = Gop::new(settings, key_interval, &Limits::default())
+        .unwrap()
+        .with_tools(tools);
     let (w, h) = (settings.width as usize, settings.height as usize);
     let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
     let wide = settings.bit_depth > 8;
@@ -147,6 +159,122 @@ fn sequences_match_the_black_box_decoder() {
         checked += 1;
     }
     assert_eq!(checked, 12);
+}
+
+/// The tools a name of `files/filtered.txt` stands for, as the `av1_encode` example reads it;
+/// none for a name it doesn't know.
+fn tools(names: &str) -> Option<Tools> {
+    let mut tools = Tools::NONE;
+    for name in names.split(',') {
+        match name {
+            "all" => tools = Tools::ALL,
+            "deblock" => tools.deblock = true,
+            _ => return None,
+        }
+    }
+    Some(tools)
+}
+
+#[test]
+fn filtered_sequences_match_the_black_box_decoder() {
+    // The sequences of sequences.txt again, with in-loop filters: files/make.sh ran dav1d on
+    // the streams and recorded them in filtered.txt.
+    let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files");
+    let pictures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../pieria-quality/tests/files");
+    let list = std::fs::read_to_string(here.join("filtered.txt")).unwrap();
+    let mut checked = 0;
+    for line in list.lines() {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        let [
+            names,
+            name,
+            width,
+            height,
+            bits,
+            quantizer,
+            interval,
+            frames,
+            stream_crc,
+            decoded_crc,
+        ] = f[..]
+        else {
+            panic!("bad line {line:?}");
+        };
+        let settings = Settings {
+            width: width.parse().unwrap(),
+            height: height.parse().unwrap(),
+            bit_depth: bits.parse().unwrap(),
+            quantizer: quantizer.parse().unwrap(),
+        };
+        let raw = if ["pan", "zoom", "noise"].contains(&name) {
+            moving(name, settings, frames.parse().unwrap())
+        } else {
+            std::fs::read(pictures.join(name)).unwrap()
+        };
+        let (stream, decoded) = encode_with(
+            &raw,
+            settings,
+            interval.parse().unwrap(),
+            tools(names).unwrap(),
+        );
+        assert_eq!(
+            format!("{:08x}", crc32_ieee(&stream)),
+            stream_crc,
+            "{line}: the stream changed, so run tests/files/make.sh to check it against the \
+             decoder again"
+        );
+        assert_eq!(
+            format!("{:08x}", crc32_ieee(&decoded)),
+            decoded_crc,
+            "{line}: the reconstruction differs from the decoder's output"
+        );
+        checked += 1;
+    }
+    assert_eq!(checked, 12);
+}
+
+#[test]
+fn the_deblocking_filter_makes_moving_pictures_nearer_their_source() {
+    // At a coarse quantizer, the filtered reconstruction of a pan is nearer the source than
+    // the unfiltered one, and the inter frames' headers carry the levels.
+    let settings = Settings {
+        width: 128,
+        height: 96,
+        bit_depth: 8,
+        quantizer: 200,
+    };
+    let raw = moving("pan", settings, 3);
+    let error = |decoded: &[u8]| -> u64 {
+        let luma = 128 * 96;
+        raw.chunks_exact(luma * 3 / 2)
+            .zip(decoded.chunks_exact(luma * 3 / 2))
+            .map(|(a, b)| {
+                a[..luma]
+                    .iter()
+                    .zip(&b[..luma])
+                    .map(|(&x, &y)| (i64::from(x) - i64::from(y)).pow(2) as u64)
+                    .sum::<u64>()
+            })
+            .sum()
+    };
+    let (_, plain) = encode(&raw, settings, 10);
+    let (_, filtered) = encode_with(&raw, settings, 10, tools("deblock").unwrap());
+    assert!(error(&filtered) < error(&plain));
+    let mut gop = Gop::new(settings, 10, &Limits::default())
+        .unwrap()
+        .with_tools(tools("deblock").unwrap());
+    let mut reader = Stream::new();
+    for frame in raw.as_chunks::<{ 128 * 96 * 3 / 2 }>().0 {
+        let samples: Vec<u16> = frame.iter().map(|&b| u16::from(b)).collect();
+        let (y, chroma) = samples.split_at(128 * 96);
+        let (u, v) = chroma.split_at(64 * 48);
+        let coded = gop.encode(&Picture { y, u, v }).unwrap();
+        let frames = reader
+            .temporal_unit(&coded.data, &Limits::default())
+            .unwrap();
+        let levels = frames[0].header.loop_filter.loop_filter_level;
+        assert!(levels[0] > 0 && levels[1] > 0, "{levels:?}");
+    }
 }
 
 fn pan(frames: i64) -> (Settings, Vec<u8>) {

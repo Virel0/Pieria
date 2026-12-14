@@ -1,13 +1,19 @@
 use pieria_core::Limits;
 use pieria_headers::av1::{FrameType, Stream as Reader, parse_sequence};
 
+use crate::tools::Filters;
+
 use super::{Stream, fits_one_tile, frame, kind, level, max_frame_bytes, obu, sequence_header};
 
 fn unit(stream: &Stream, q: u8, tile: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     obu(kind::TEMPORAL_DELIMITER, &[], &mut out);
     obu(kind::SEQUENCE_HEADER, &sequence_header(stream), &mut out);
-    obu(kind::FRAME, &frame(stream, q, tile), &mut out);
+    obu(
+        kind::FRAME,
+        &frame(stream, q, &Filters::default(), tile),
+        &mut out,
+    );
     out
 }
 
