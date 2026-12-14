@@ -48,11 +48,11 @@ fn full_sequence() -> Vec<(u64, u32)> {
         (1, 8),     // FRAMERATENR: 24000
         (2, 4),     // FRAMERATEDR: 1001
         (1, 1),     // COLOR_FORMAT_FLAG
-        (1, 8),
-        (1, 8),
-        (1, 8),
-        (1, 1), // HRD_PARAM_FLAG
-        (1, 5), // HRD_NUM_LEAKY_BUCKETS
+        (5, 8),     // COLOR_PRIM: BT.1700 625 PAL
+        (4, 8),     // TRANSFER_CHAR: a gamma of 2.2
+        (6, 8),     // MATRIX_COEF: BT.601
+        (1, 1),     // HRD_PARAM_FLAG
+        (1, 5),     // HRD_NUM_LEAKY_BUCKETS
         (4, 4),
         (4, 4),
         (5000, 16),
@@ -113,7 +113,7 @@ fn reads_an_advanced_sequence_and_its_entry_point() {
         (Some(1), Some((1, 1)))
     );
     assert_eq!(q.frame_rate, Some((24_000, 1001)));
-    assert_eq!(q.colour, Some((1, 1, 1)));
+    assert_eq!(q.colour, Some((5, 4, 6)));
     assert_eq!(q.hrd_buckets, Some(1));
     let e = s.entry_point.unwrap();
     assert_eq!(
