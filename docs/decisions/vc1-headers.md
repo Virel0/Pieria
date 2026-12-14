@@ -4,14 +4,14 @@ header (clause 6.1) and the entry-point header after it (6.2), found by their st
 (annex E), and the Simple and Main profiles' `STRUCT_C` (annex J.2, most significant byte first
 as annex L stores it) and annex L's sequence layer. Annex E's start codes and emulation
 prevention are H.264's, so `nal::annex_b` and `nal::rbsp` split and unescape the units.
-- Refused: a sequence header whose `PROFILE` isn't 3, whose reserved bit isn't 1 or whose
-  sampling isn't 4:2:0 (6.1.1, 6.1.12, 6.1.3: a sequence header can't be otherwise); an entry
-  point coded larger than its sequence's largest size (6.2.13); a `STRUCT_C` profile code
-  annex J.1.1 reserves; an annex L sequence layer without its fixed words or with a side
-  outside 2 to 8192; anything cut short. A stream whose sequence header reads but whose entry
-  point doesn't is still described, without the entry point. Reserved and forbidden codes of level, aspect ratio,
-  frame rate and colour aren't refused: they're kept as written or give no value. `STRUCT_C`'s
-  reserved bits aren't checked, as nothing read depends on them.
+- Refused: a sequence header whose `PROFILE` isn't 3, whose reserved bit isn't 1 or whose sampling
+  isn't 4:2:0 (6.1.1, 6.1.12, 6.1.3: a sequence header can't be otherwise); an entry point coded
+  larger than its sequence's largest size (6.2.13); a `STRUCT_C` profile code annex J.1.1
+  reserves; an annex L sequence layer without its fixed words or with a side outside 2 to 8192;
+  anything cut short. A stream whose sequence header reads but whose entry point doesn't is still
+  described, without the entry point. Reserved and forbidden codes of level, aspect ratio, frame
+  rate and colour aren't refused: they're kept as written or give no value. `STRUCT_C`'s reserved
+  bits aren't checked, as nothing read depends on them.
 - Probe reports the Advanced profile's size as the size pictures are decoded at, as for every
   codec and as ffprobe reports it: the coded size of the entry point in effect for the first
   frames (6.2.13), or the sequence's largest coded size where that gives none. The display
@@ -39,12 +39,13 @@ prevention are H.264's, so `nal::annex_b` and `nal::rbsp` split and unescape the
   profile with its sequence header after the structure, or `WMV3`, the Simple or Main profile
   with `STRUCT_C` after it, codes compared without case. ffmpeg's Matroska muxer was seen to
   write those codes and data for streams of those profiles.
-- A transport stream's stream is VC-1 when a registration descriptor names `VC-1`, as
-  ffmpeg's muxer was seen to write it (with stream type 0xEA), or when its first PES packet
-  opens with a sequence header that reads (its start code first, after any zero bytes annex
-  E.3 allows before it), as a Blu-ray stream, registered `HDMV` as a whole, starts. Stream type 0xEA alone doesn't name it: ITU-T H.222.0 leaves 0x80 to 0xFF to users,
-  and the type is assigned in SMPTE RP 227, which the project doesn't hold. The details come
-  from the first of the stream's first packets that holds a sequence header.
+- A transport stream's stream is VC-1 when a registration descriptor names `VC-1`, as ffmpeg's
+  muxer was seen to write it (with stream type 0xEA), or when its first PES packet opens with a
+  sequence header that reads (its start code first, after any zero bytes annex E.3 allows before
+  it), as a Blu-ray stream, registered `HDMV` as a whole, starts. Stream type 0xEA alone doesn't
+  name it: ITU-T H.222.0 leaves 0x80 to 0xFF to users, and the type is assigned in SMPTE RP 227,
+  which the project doesn't hold. The details come from the first of the stream's first packets
+  that holds a sequence header.
 - ffprobe names the Simple and Main profiles `wmv3` and the Advanced `vc1`; Pieria names all
   three VC-1, as SMPTE ST 421 defines them as its profiles.
 
