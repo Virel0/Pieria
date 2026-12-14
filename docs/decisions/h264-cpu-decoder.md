@@ -23,6 +23,19 @@ slice headers, picture order counts, the decoded picture buffer and the referenc
   frame, as the GPU decoders and ffmpeg's decoder hand them on, at the frame's order count, and
   a field whose other field never comes isn't handed on, as ffmpeg's decoder doesn't hand one
   on: no frame is made up for it.
+- **Unpaired fields are dropped** (decided 2026-12-14). H.264 hands a non-paired field on like
+  any picture: the bumping process (C.4.5.3) outputs "a single picture", and a field is one.
+  Pieria's decoder decodes such a field, keeps it for reference as H.264 says, and doesn't hand
+  it on, because ffmpeg's decoder doesn't, and checking every frame against ffmpeg is how this
+  decoder is tested; a frame made of one field would also need its missing lines made up, which
+  H.264 leaves to the display. The frames after it keep their own times where times come from
+  the container: in Matroska and MP4 each frame carries the tag of its access unit, so a
+  dropped field leaves a gap rather than shifting later frames. A raw elementary stream has no
+  such times: where the CLI times its pictures by the stream's frame rate, the frames after a
+  dropped field come one frame period early.
+  Checked bit for bit against ffmpeg, on 1 and 4 threads, with the same frames left out: the
+  committed unpaired-field stream, and locally unpaired fields part way through a group of
+  pictures, just before an IDR picture and at the end of a stream.
 - **Refused as unsupported** (`Error::Unsupported`, exit status 4 from `pieria decode`), as the
   first picture needing them begins: MBAFF frames, profiles other than
   66, 77 and 100 (High 10, High 4:2:2, the 4:4:4 profiles, Extended), monochrome, 4:2:2 and
