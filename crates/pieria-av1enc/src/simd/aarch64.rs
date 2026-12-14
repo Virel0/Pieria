@@ -9,8 +9,9 @@ use std::arch::aarch64::{
 /// Calls `f` after the caller checked NEON; each function below is compiled for it.
 macro_rules! neon {
     ($call:expr) => {
-        // SAFETY: the caller dispatches here only with a level `super::levels` found on this
-        // processor, NEON, and the function called needs nothing else.
+        // SAFETY: `super` calls this only when matching a `Level` of NEON, which only
+        // `super::level` and `super::levels` make, after `is_aarch64_feature_detected!("neon")`
+        // said the processor has it; the function called needs nothing else.
         unsafe { $call }
     };
 }

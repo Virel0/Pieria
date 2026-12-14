@@ -10,26 +10,36 @@
 //! - **Matrix products of `f64`** ([`matmul`]), the two passes of the forward transform: each
 //!   lane holds one output and adds the products in the twin's order, one rounding for the
 //!   multiplication and one for the addition (no fused multiply-add), so the results are the
-//!   twin's bits. AVX2 and SSE4.1 only: on aarch64 the compiler's NEON code for the twin, whose
+//!   twin's bits. SSE4.1 only: on aarch64 the compiler's NEON code for the twin, whose
 //!   loops are laid out for it, was as fast as hand-written NEON.
 //! - **The eight-tap filters of inter prediction** ([`filter_rows`], [`filter_columns`]),
 //!   7.11.3.4's two passes: 32-bit lanes, whose sums fit (samples of at most 10 bits times taps
 //!   whose magnitudes add up to at most 1024 in the first pass, its results of at most 18 bits
-//!   times the same in the second), so they equal the twin's exactly. NEON and AVX2 only:
+//!   times the same in the second), so they equal the twin's exactly. NEON only:
 //!   SSE4.1's 32-bit multiplication was no faster than the twin.
 //! - **Sums of absolute and squared differences** ([`sad`], [`sse`]) of 32-bit samples, which
 //!   motion search and every trial's distortion take: samples of at most 16 bits, sums in
-//!   64-bit lanes.
+//!   64-bit lanes. NEON and SSE4.1.
+//!
+//! Every path here measured faster than its twin. There is no AVX2 code until one can be timed
+//! on a processor that has it (`docs/decisions/av1-encoder.md`).
 
 #[cfg(target_arch = "aarch64")]
 mod aarch64;
 #[cfg(target_arch = "x86_64")]
 mod x86;
 
-/// The instructions the processor has, checked once.
+/// Instructions the processor was found to have: the proof the functions of the
+/// architecture files need before they run. Its field is private to this module and only
+/// [`level`] and [`levels`] make one, each after checking the processor at run time, so
+/// holding a `Level` other than the twins' means its instructions are there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Level {
-    /// The scalar twins.
+pub(crate) struct Level(Kind);
+
+/// The instruction sets the module has code for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// The scalar twins, which every processor runs.
     Scalar,
     /// aarch64's NEON.
     #[cfg(target_arch = "aarch64")]
@@ -37,52 +47,37 @@ pub(crate) enum Level {
     /// x86-64's SSE4.1.
     #[cfg(target_arch = "x86_64")]
     Sse41,
-    /// x86-64's AVX2.
-    #[cfg(target_arch = "x86_64")]
-    Avx2,
 }
 
-/// The best instructions the processor has.
+/// The best instructions the processor has, checked once.
 pub(crate) fn level() -> Level {
     static LEVEL: std::sync::OnceLock<Level> = std::sync::OnceLock::new();
-    *LEVEL.get_or_init(detect)
+    *LEVEL.get_or_init(|| Level(detect()))
 }
 
 /// Every level the processor can run, the twins first: for the tests and the fuzz target,
 /// which compare each with the twins.
+#[cfg(any(test, feature = "twins"))]
 pub(crate) fn levels() -> Vec<Level> {
-    let mut out = vec![Level::Scalar];
-    #[cfg(target_arch = "aarch64")]
-    if level() == Level::Neon {
-        out.push(Level::Neon);
-    }
-    #[cfg(target_arch = "x86_64")]
-    {
-        if std::arch::is_x86_feature_detected!("sse4.1") {
-            out.push(Level::Sse41);
-        }
-        if level() == Level::Avx2 {
-            out.push(Level::Avx2);
-        }
+    let mut out = vec![Level(Kind::Scalar)];
+    let best = level();
+    if best.0 != Kind::Scalar {
+        out.push(best);
     }
     out
 }
 
-fn detect() -> Level {
+/// The best instruction set the processor has of those the module has code for.
+fn detect() -> Kind {
     #[cfg(target_arch = "aarch64")]
     if std::arch::is_aarch64_feature_detected!("neon") {
-        return Level::Neon;
+        return Kind::Neon;
     }
     #[cfg(target_arch = "x86_64")]
-    {
-        if std::arch::is_x86_feature_detected!("avx2") {
-            return Level::Avx2;
-        }
-        if std::arch::is_x86_feature_detected!("sse4.1") {
-            return Level::Sse41;
-        }
+    if std::arch::is_x86_feature_detected!("sse4.1") {
+        return Kind::Sse41;
     }
-    Level::Scalar
+    Kind::Scalar
 }
 
 /// `out[i][j] = Σk a[i][k] · b[k][j]` for `n` × `n` matrices by rows, the products added in
@@ -96,11 +91,9 @@ pub(crate) fn matmul_at(at: Level, a: &[f64], b: &[f64], n: usize, out: &mut [f6
     if a.len() < n * n || b.len() < n * n || out.len() < n * n {
         return;
     }
-    match at {
+    match at.0 {
         #[cfg(target_arch = "x86_64")]
-        Level::Avx2 => x86::matmul_avx2(a, b, n, out),
-        #[cfg(target_arch = "x86_64")]
-        Level::Sse41 => x86::matmul_sse41(a, b, n, out),
+        Kind::Sse41 => x86::matmul_sse41(a, b, n, out),
         // On aarch64 the compiler's own NEON code for the twin was as fast as hand-written
         // NEON (2.4 µs for a 32 × 32 product, 5% apart).
         _ => matmul_twin(a, b, n, out),
@@ -145,11 +138,9 @@ pub(crate) fn filter_rows_at(
     if window.len() < ww * rows || out.len() < w * rows || !(1..=16).contains(&shift) {
         return;
     }
-    match at {
+    match at.0 {
         #[cfg(target_arch = "aarch64")]
-        Level::Neon => aarch64::filter_rows(window, (w, rows), taps, shift, out),
-        #[cfg(target_arch = "x86_64")]
-        Level::Avx2 => x86::filter_rows_avx2(window, (w, rows), taps, shift, out),
+        Kind::Neon => aarch64::filter_rows(window, (w, rows), taps, shift, out),
         // SSE4.1's 32-bit multiplication was slower than the twin's on the processor measured.
         _ => filter_rows_twin(window, (w, rows), taps, shift, out),
     }
@@ -197,11 +188,9 @@ pub(crate) fn filter_columns_at(
     if input.len() < w * (h + 7) || out.len() < w * h || !(1..=16).contains(&shift) {
         return;
     }
-    match at {
+    match at.0 {
         #[cfg(target_arch = "aarch64")]
-        Level::Neon => aarch64::filter_columns(input, (w, h), taps, (shift, max), out),
-        #[cfg(target_arch = "x86_64")]
-        Level::Avx2 => x86::filter_columns_avx2(input, (w, h), taps, (shift, max), out),
+        Kind::Neon => aarch64::filter_columns(input, (w, h), taps, (shift, max), out),
         // As for the first pass.
         _ => filter_columns_twin(input, (w, h), taps, (shift, max), out),
     }
@@ -240,14 +229,12 @@ pub(crate) fn sad_at(at: Level, a: &[i32], b: &[i32]) -> u64 {
     let (Some(a), Some(b)) = (a.get(..n), b.get(..n)) else {
         return 0;
     };
-    match at {
+    match at.0 {
         #[cfg(target_arch = "aarch64")]
-        Level::Neon => aarch64::sad(a, b),
+        Kind::Neon => aarch64::sad(a, b),
         #[cfg(target_arch = "x86_64")]
-        Level::Avx2 => x86::sad_avx2(a, b),
-        #[cfg(target_arch = "x86_64")]
-        Level::Sse41 => x86::sad_sse41(a, b),
-        Level::Scalar => sad_twin(a, b),
+        Kind::Sse41 => x86::sad_sse41(a, b),
+        Kind::Scalar => sad_twin(a, b),
     }
 }
 
@@ -271,14 +258,12 @@ pub(crate) fn sse_at(at: Level, a: &[i32], b: &[i32]) -> u64 {
     let (Some(a), Some(b)) = (a.get(..n), b.get(..n)) else {
         return 0;
     };
-    match at {
+    match at.0 {
         #[cfg(target_arch = "aarch64")]
-        Level::Neon => aarch64::sse(a, b),
+        Kind::Neon => aarch64::sse(a, b),
         #[cfg(target_arch = "x86_64")]
-        Level::Avx2 => x86::sse_avx2(a, b),
-        #[cfg(target_arch = "x86_64")]
-        Level::Sse41 => x86::sse_sse41(a, b),
-        Level::Scalar => sse_twin(a, b),
+        Kind::Sse41 => x86::sse_sse41(a, b),
+        Kind::Scalar => sse_twin(a, b),
     }
 }
 

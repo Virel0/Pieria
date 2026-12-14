@@ -228,8 +228,15 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
 - **Stage 4: vector instructions,** under `simd.md`, where profiling 1080p frames showed the
   time going: the forward transform's two matrix products (a third of the encode before),
   the eight-tap filters of inter prediction, and the sums of absolute and squared differences
-  that motion search, mode choice and every trial's distortion take. NEON on aarch64, AVX2 or
-  SSE4.1 on x86-64, found at run time; the scalar twins elsewhere. The forward transform keeps
+  that motion search, mode choice and every trial's distortion take. Each path runs only
+  where it measured faster than its scalar twin, found at run time: on aarch64, NEON for the
+  filters (1.2 times the twin's speed) and the sums (1.8 times), the compiler's own NEON for
+  the matrix products matching hand-written code; on x86-64, SSE4.1 for the matrix products
+  (1.7 times) and the sums (1.6 times), its 32-bit multiplication making the filters no
+  faster. AVX2 versions were written but are left out until they can be timed on a processor
+  that has one: none was at hand, and code that runs must have shown a gain. A `Level`, the
+  proof a processor has an instruction set, is made only by the run-time check, so the
+  vector code can't be called without it. The forward transform keeps
   its arithmetic: each output's products are added in the order the plain code added them,
   from -0.0, a multiplication and an addition each (no fused multiply-add), so its
   coefficients, and so every stream, are the same bit for bit on every processor. The sums of

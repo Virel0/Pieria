@@ -45,6 +45,7 @@ mod tables;
 mod tiles;
 mod tools;
 mod transform;
+#[cfg(feature = "twins")]
 #[doc(hidden)]
 pub mod twins;
 mod write;
