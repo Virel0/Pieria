@@ -169,6 +169,7 @@ fn tools(names: &str) -> Option<Tools> {
         match name {
             "all" => tools = Tools::ALL,
             "deblock" => tools.deblock = true,
+            "cdef" => tools.cdef = true,
             _ => return None,
         }
     }
@@ -230,7 +231,7 @@ fn filtered_sequences_match_the_black_box_decoder() {
         );
         checked += 1;
     }
-    assert_eq!(checked, 12);
+    assert_eq!(checked, 3 * 12);
 }
 
 #[test]
@@ -274,6 +275,78 @@ fn the_deblocking_filter_makes_moving_pictures_nearer_their_source() {
             .unwrap();
         let levels = frames[0].header.loop_filter.loop_filter_level;
         assert!(levels[0] > 0 && levels[1] > 0, "{levels:?}");
+    }
+}
+
+#[test]
+fn cdef_never_takes_key_frames_further_from_their_source() {
+    // CDEF's strengths are chosen so that no frame ends further from its source, all three
+    // planes together, than the deblocked frame CDEF starts from; key frames alone, so that
+    // each starts from the same deblocked frame with CDEF or without.
+    for (bit_depth, quantizer) in [(8, 160), (10, 90)] {
+        let settings = Settings {
+            width: 96,
+            height: 80,
+            bit_depth,
+            quantizer,
+        };
+        let raw = moving("zoom", settings, 2);
+        let error = |decoded: &[u8]| -> u64 {
+            let wide = bit_depth > 8;
+            let read = |b: &[u8]| -> Vec<i64> {
+                if wide {
+                    b.as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|&p| i64::from(u16::from_le_bytes(p)))
+                        .collect()
+                } else {
+                    b.iter().map(|&s| i64::from(s)).collect()
+                }
+            };
+            read(&raw)
+                .iter()
+                .zip(read(decoded))
+                .map(|(a, b)| (a - b).pow(2) as u64)
+                .sum()
+        };
+        let (_, deblocked) = encode_with(&raw, settings, 1, tools("deblock").unwrap());
+        let (_, filtered) = encode_with(&raw, settings, 1, tools("deblock,cdef").unwrap());
+        assert!(error(&filtered) <= error(&deblocked));
+    }
+}
+
+#[test]
+fn frames_with_cdef_code_its_strengths() {
+    // A zoom at a coarse quantizer: every frame filters with some strength, and the header
+    // says so.
+    let settings = Settings {
+        width: 128,
+        height: 96,
+        bit_depth: 8,
+        quantizer: 160,
+    };
+    let raw = moving("zoom", settings, 3);
+    let mut gop = Gop::new(settings, 10, &Limits::default())
+        .unwrap()
+        .with_tools(tools("cdef").unwrap());
+    let mut reader = Stream::new();
+    for frame in raw.as_chunks::<{ 128 * 96 * 3 / 2 }>().0 {
+        let samples: Vec<u16> = frame.iter().map(|&b| u16::from(b)).collect();
+        let (y, chroma) = samples.split_at(128 * 96);
+        let (u, v) = chroma.split_at(64 * 48);
+        let coded = gop.encode(&Picture { y, u, v }).unwrap();
+        let frames = reader
+            .temporal_unit(&coded.data, &Limits::default())
+            .unwrap();
+        let cdef = &frames[0].header.cdef;
+        let sets = 1 << cdef.cdef_bits;
+        let strengths = cdef.cdef_y_pri_strength[..sets]
+            .iter()
+            .chain(&cdef.cdef_y_sec_strength[..sets])
+            .chain(&cdef.cdef_uv_pri_strength[..sets])
+            .chain(&cdef.cdef_uv_sec_strength[..sets]);
+        assert!(strengths.copied().any(|s| s > 0), "{cdef:?}");
     }
 }
 

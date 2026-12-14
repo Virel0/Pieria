@@ -98,6 +98,11 @@ SMALL = [
     ("TRANSFORM_ROW_SHIFT", "Transform_Row_Shift", "08.decoding.process.md", "u8", [19]),
     ("SIZE_GROUP", "Size_Group", "10.additional.tables.md", "u8", [22]),
     ("SUBPEL_FILTERS", "Subpel_Filters", "08.decoding.process.md", "i16", [6, 16, 8]),
+    ("CDEF_UV_DIR", "Cdef_Uv_Dir", "08.decoding.process.md", "u8", [2, 2, 8]),
+    ("CDEF_DIV_TABLE", "Div_Table", "08.decoding.process.md", "i32", [9]),
+    ("CDEF_PRI_TAPS", "Cdef_Pri_Taps", "08.decoding.process.md", "i32", [2, 2]),
+    ("CDEF_SEC_TAPS", "Cdef_Sec_Taps", "08.decoding.process.md", "i32", [2, 2]),
+    ("CDEF_DIRECTIONS", "Cdef_Directions", "08.decoding.process.md", "i8", [8, 2, 2]),
 ]
 
 
@@ -206,7 +211,7 @@ def main():
         text += f"pub(crate) const {rust}: [u16; 512] = {array(numbers)};\n\n"
     write(os.path.join(HERE, "quant.rs"), text)
 
-    text = header("Small lookup tables of sections 7.11, 7.13, 8.3 and 10")
+    text = header("Small lookup tables of sections 7.11, 7.13, 7.15, 8.3 and 10")
     for rust, name, file, kind, dims in SMALL:
         numbers = table(spec, file, name, product(dims))
         text += f"{dims_doc(name, dims)}\npub(crate) const {rust}: [{kind}; {len(numbers)}] = {array(numbers)};\n\n"

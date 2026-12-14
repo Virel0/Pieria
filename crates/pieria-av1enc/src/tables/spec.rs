@@ -1,4 +1,4 @@
-//! Small lookup tables of sections 7.11, 7.13, 8.3 and 10.
+//! Small lookup tables of sections 7.11, 7.13, 7.15, 8.3 and 10.
 //!
 //! Copied from the AV1 specification's text by `tables/extract.py`: run the script rather
 //! than edit this file by hand.
@@ -116,4 +116,24 @@ pub(crate) const SUBPEL_FILTERS: [i16; 768] = [
     12, 52, 52, 12, 0, 0, 0, 0, 12, 48, 54, 14, 0, 0, 0, 0, 10, 46, 56, 16, 0, 0, 0, 0, 8, 44, 58,
     18, 0, 0, 0, 0, 6, 42, 60, 20, 0, 0, 0, 0, 4, 40, 62, 22, 0, 0, 0, 0, 4, 36, 62, 26, 0, 0, 0,
     0, 2, 34, 62, 30, 0, 0,
+];
+
+/// `Cdef_Uv_Dir[2][2][8]`, flattened.
+pub(crate) const CDEF_UV_DIR: [u8; 32] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 1, 2, 2, 2, 3, 4, 6, 0, 7, 0, 2, 4, 5, 6, 6, 6, 0, 1, 2, 3, 4, 5, 6, 7,
+];
+
+/// `Div_Table[9]`.
+pub(crate) const CDEF_DIV_TABLE: [i32; 9] = [0, 840, 420, 280, 210, 168, 140, 120, 105];
+
+/// `Cdef_Pri_Taps[2][2]`, flattened.
+pub(crate) const CDEF_PRI_TAPS: [i32; 4] = [4, 2, 3, 3];
+
+/// `Cdef_Sec_Taps[2][2]`, flattened.
+pub(crate) const CDEF_SEC_TAPS: [i32; 4] = [2, 1, 2, 1];
+
+/// `Cdef_Directions[8][2][2]`, flattened.
+pub(crate) const CDEF_DIRECTIONS: [i8; 32] = [
+    -1, 1, -2, 2, 0, 1, -1, 2, 0, 1, 0, 2, 0, 1, 1, 2, 1, 1, 2, 2, 1, 0, 2, 1, 1, 0, 2, 0, 1, 0, 2,
+    -1,
 ];

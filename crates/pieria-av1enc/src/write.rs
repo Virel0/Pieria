@@ -6,6 +6,7 @@ mod inter;
 
 use pieria_core::Error;
 
+use crate::cdef::Choices;
 use crate::cdf::{Cdfs, at};
 use crate::coeffs::{Coded, Contexts, Frame, write as write_coeffs};
 use crate::ec::SymbolWriter;
@@ -26,6 +27,10 @@ pub(crate) struct TileWriter<'a> {
     inter: bool,
     /// Which 4 × 4 blocks are written so far, by rows.
     done: Vec<bool>,
+    /// With CDEF: `cdef_bits` and each 64 × 64 block's `cdef_idx`.
+    cdef: Option<(u8, &'a Choices)>,
+    /// Whether the superblock in hand has coded its `cdef_idx`.
+    cdef_coded: bool,
 }
 
 impl<'a> TileWriter<'a> {
@@ -40,7 +45,15 @@ impl<'a> TileWriter<'a> {
             frame,
             inter,
             done: vec![false; frame.mi_cols * frame.mi_rows],
+            cdef: None,
+            cdef_coded: false,
         }
+    }
+
+    /// The writer for a frame with CDEF: `cdef_bits` and each 64 × 64 block's `cdef_idx`.
+    pub(crate) fn with_cdef(mut self, bits: u8, choices: &'a Choices) -> Self {
+        self.cdef = Some((bits, choices));
+        self
     }
 
     /// `clear_left_context( )`, at the start of a superblock row.
@@ -50,6 +63,8 @@ impl<'a> TileWriter<'a> {
 
     /// Writes the superblock at `r`, `c`, partitioned as `node`.
     pub(crate) fn superblock(&mut self, node: &Node, r: usize, c: usize) -> Result<(), Error> {
+        // clear_cdef( r, c ).
+        self.cdef_coded = false;
         self.partition(node, r, c, 4)
     }
 
@@ -113,6 +128,15 @@ impl<'a> TileWriter<'a> {
             + usize::from(c > 0 && self.grid.skip(r, c - 1));
         self.w
             .symbol(usize::from(b.skip), at(&mut self.cdfs.skip, skip_ctx, 3)?);
+        // read_cdef( ): the superblock's set, at its first block that isn't skipped.
+        if let Some((bits, choices)) = self.cdef
+            && !b.skip
+            && !self.cdef_coded
+        {
+            let idx = u32::try_from(choices.at(r, c)).unwrap_or(0);
+            self.w.literal(u32::from(bits), idx);
+            self.cdef_coded = true;
+        }
         if self.inter {
             self.inter_frame_mode_info(b)?;
         } else {

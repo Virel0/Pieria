@@ -2,6 +2,7 @@
 
 use pieria_core::{Error, Limits};
 
+use crate::cdef;
 use crate::coeffs::Frame;
 use crate::deblock::{self, Area, LoopFilter};
 use crate::forward::Forward;
@@ -117,7 +118,7 @@ impl Encoder {
         let mut out = Vec::new();
         obu::obu(
             kind::SEQUENCE_HEADER,
-            &obu::sequence_header(&self.stream()),
+            &obu::sequence_header(&self.stream(), self.tools),
             &mut out,
         );
         out
@@ -207,7 +208,7 @@ impl Encoder {
                 }
             }
         }
-        let filters = self.filter(&mut frame);
+        let (filters, cdef_choices) = self.filter(&mut frame);
         let stream = self.stream();
         let bound = obu::max_frame_bytes(stream.width, stream.height);
         let bound = usize::try_from(bound).unwrap_or(usize::MAX);
@@ -222,6 +223,9 @@ impl Encoder {
             bound,
             inter,
         );
+        if let (Some(cdef), Some(choices)) = (&filters.cdef, &cdef_choices) {
+            tile = tile.with_cdef(cdef.bits, choices);
+        }
         for (r, c, node) in &nodes {
             if *c == 0 {
                 tile.new_row();
@@ -236,7 +240,7 @@ impl Encoder {
         } else {
             obu::frame(&stream, qindex, &filters, &tile)
         };
-        let sequence_header = obu::sequence_header(&stream);
+        let sequence_header = obu::sequence_header(&stream, self.tools);
         let mut data = Vec::with_capacity(payload.len() + sequence_header.len() + 24);
         obu::obu(kind::TEMPORAL_DELIMITER, &[], &mut data);
         obu::obu(kind::SEQUENCE_HEADER, &sequence_header, &mut data);
@@ -252,8 +256,9 @@ impl Encoder {
     }
 
     /// Chooses the in-loop filters' parameters for `frame`, whose blocks are all decided and
-    /// reconstructed, and filters its reconstruction with them as a decoder will.
-    fn filter(&self, frame: &mut FrameState) -> Filters {
+    /// reconstructed, and filters its reconstruction with them as a decoder will; with CDEF,
+    /// also the set of strengths of each 64 × 64 block, which the tile codes.
+    fn filter(&self, frame: &mut FrameState) -> (Filters, Option<cdef::Choices>) {
         let lf = if self.tools.deblock {
             deblock::choose(frame)
         } else {
@@ -261,7 +266,15 @@ impl Encoder {
         };
         let area = Area::of(frame);
         deblock::apply(&mut frame.recon, &frame.grid, area, lf);
-        Filters { lf }
+        let mut filters = Filters { lf, cdef: None };
+        let mut choices = None;
+        if self.tools.cdef {
+            let (params, chosen) = cdef::choose(frame);
+            frame.recon = cdef::apply(&frame.recon, &frame.grid, area, &params, &chosen);
+            filters.cdef = Some(params);
+            choices = Some(chosen);
+        }
+        (filters, choices)
     }
 
     /// The frame state for `picture`: its planes extended to whole superblocks.

@@ -4,7 +4,8 @@
 //! The sequence header turns off every tool the encoder doesn't use: 64 × 64 superblocks, no
 //! filter intra or intra edge filter, no compound, warped or dual-filter tools and no order
 //! hints (so no motion field from earlier frames and no skip mode), no screen content tools, no
-//! superres, CDEF or loop restoration, no film grain. Each frame is shown: a key frame, or an
+//! superres or loop restoration, no film grain; CDEF only when it is one of the tools asked
+//! for. Each frame is shown: a key frame, or an
 //! inter frame predicting from the frame before, which every reference slot names and only
 //! slot 0 is refreshed with. Every frame starts from the default CDFs and doesn't save its
 //! own, and has one tile, the loop filter levels chosen for it without deltas, no
@@ -13,7 +14,7 @@
 
 use crate::bits::{BitWriter, leb128};
 use crate::frame::ALLOW_HIGH_PRECISION_MV;
-use crate::tools::Filters;
+use crate::tools::{Filters, Tools};
 
 /// OBU types (6.2.2).
 pub(crate) mod kind {
@@ -64,8 +65,9 @@ pub(crate) fn obu(kind: u8, payload: &[u8], out: &mut Vec<u8>) {
     out.extend_from_slice(payload);
 }
 
-/// The payload of a sequence header OBU (5.5) for `stream`.
-pub(crate) fn sequence_header(stream: &Stream) -> Vec<u8> {
+/// The payload of a sequence header OBU (5.5) for `stream`, enabling the in-loop filters of
+/// `tools` that need it.
+pub(crate) fn sequence_header(stream: &Stream, tools: Tools) -> Vec<u8> {
     let mut w = BitWriter::new();
     w.f(3, 0); // seq_profile: Main, 8 or 10 bits 4:2:0.
     w.flag(false); // still_picture
@@ -97,7 +99,7 @@ pub(crate) fn sequence_header(stream: &Stream) -> Vec<u8> {
     w.flag(false); // seq_choose_screen_content_tools
     w.flag(false); // seq_force_screen_content_tools
     w.flag(false); // enable_superres
-    w.flag(false); // enable_cdef
+    w.flag(tools.cdef); // enable_cdef
     w.flag(false); // enable_restoration
     // color_config( ) (5.5.2).
     w.flag(stream.bit_depth > 8); // high_bitdepth
@@ -253,6 +255,9 @@ fn uncompressed(
         w.flag(false); // delta_q_present
     }
     loop_filter_params(filters, &mut w);
+    if let Some(cdef) = &filters.cdef {
+        cdef_params(cdef, &mut w);
+    }
     w.flag(false); // tx_mode_select: TX_MODE_LARGEST
     if inter {
         w.flag(false); // reference_select
@@ -284,6 +289,20 @@ fn loop_filter_params(filters: &Filters, w: &mut BitWriter) {
     }
     w.f(3, u32::from(filters.lf.sharpness));
     w.flag(false); // loop_filter_delta_enabled
+}
+
+/// `cdef_params( )` (5.9.19) of a sequence that enables CDEF: the damping, `cdef_bits`, and
+/// each set's strengths, a secondary strength of 4 coded as 3.
+fn cdef_params(cdef: &crate::cdef::Cdef, w: &mut BitWriter) {
+    w.f(2, u32::from(cdef.damping.saturating_sub(3))); // cdef_damping_minus_3
+    w.f(2, u32::from(cdef.bits));
+    let code = |sec: u8| u32::from(if sec == 4 { 3 } else { sec });
+    for (y, uv) in cdef.y.iter().zip(&cdef.uv).take(1 << cdef.bits) {
+        w.f(4, u32::from(y.0));
+        w.f(2, code(y.1));
+        w.f(4, u32::from(uv.0));
+        w.f(2, code(uv.1));
+    }
 }
 
 /// `tile_info( )` (5.9.15) for one tile with uniform spacing: no increments.

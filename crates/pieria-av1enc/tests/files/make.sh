@@ -164,7 +164,7 @@ done
 # The same sequences with in-loop filters go to filtered.txt, a line per sequence and set of
 # filters: the av1_encode example's TOOLS, then the fields of sequences.txt.
 : > filtered.txt
-for tools in deblock; do
+for tools in deblock cdef deblock,cdef; do
   echo "$sequences" | while read -r line; do
     # shellcheck disable=SC2086 # the fields of the line, split on purpose
     sequence "$tools" $line >> filtered.txt

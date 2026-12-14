@@ -5,8 +5,8 @@
 //! nothing panics, each unit holds one shown frame of the size asked for, a key frame at the
 //! start of each interval and an inter frame otherwise, at the quantizer asked for or a coarser
 //! one, within Annex A's least compression ratio, its one tile runs to the end of the frame
-//! OBU, its loop filter levels are 0 unless the deblocking filter is on, and the
-//! reconstruction has the picture's shape. Whether the tiles decode is checked
+//! OBU, its loop filter levels are 0 unless the deblocking filter is on, its CDEF strengths 0
+//! unless CDEF is, and the reconstruction has the picture's shape. Whether the tiles decode is checked
 //! against a real decoder in the crate's tests, not here.
 
 #![no_main]
@@ -27,11 +27,12 @@ fuzz_target!(|data: &[u8]| {
         quantizer: 1 + d % 255,
     };
     // Bits 0-1 of `e`: 1 to 4 frames; bits 2-3: a key frame every 1 to 4; bit 4: the
-    // deblocking filter.
+    // deblocking filter; bit 5: CDEF.
     let frames = 1 + usize::from(e & 3);
     let key_interval = 1 + u32::from((e >> 2) & 3);
     let tools = Tools {
         deblock: e & 0x10 != 0,
+        cdef: e & 0x20 != 0,
     };
     let (w, h) = (settings.width as usize, settings.height as usize);
     let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
@@ -86,6 +87,12 @@ fuzz_target!(|data: &[u8]| {
         }
         if levels[0] == 0 && levels[1] == 0 {
             assert_eq!(levels, [0; 4]);
+        }
+        let cdef = &header.cdef;
+        if !tools.cdef {
+            assert_eq!(cdef.cdef_bits, 0);
+            assert_eq!(cdef.cdef_y_pri_strength[0], 0);
+            assert_eq!(cdef.cdef_uv_sec_strength[0], 0);
         }
         let tiles = &frames[0].tiles;
         assert_eq!(tiles.len(), 1);

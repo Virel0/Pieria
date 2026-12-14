@@ -5,7 +5,7 @@
 //! `.obu`). RECON, if given and not `-`, gets the encoder's reconstruction in IN's format, for
 //! comparing with a decoder's output byte for byte. KEY_INTERVAL, 1 if not given, puts a key
 //! frame every so many frames and inter frames between. TOOLS names the in-loop filters to
-//! use, separated by commas: `deblock`, or `all`; `none`, the default, uses none.
+//! use, separated by commas: `deblock` and `cdef`, or `all`; `none`, the default, uses none.
 
 use std::io::{Read, Write};
 
@@ -93,7 +93,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// The tools a list such as `deblock` names: `all`, `none`, or names separated by commas.
+/// The tools a list such as `deblock,cdef` names: `all`, `none`, or names separated by commas.
 fn tools(list: &str) -> Result<Tools, Box<dyn std::error::Error>> {
     match list {
         "all" => return Ok(Tools::ALL),
@@ -104,7 +104,12 @@ fn tools(list: &str) -> Result<Tools, Box<dyn std::error::Error>> {
     for name in list.split(',') {
         match name {
             "deblock" => tools.deblock = true,
-            _ => return Err(format!("unknown tool {name:?}: use deblock, all or none").into()),
+            "cdef" => tools.cdef = true,
+            _ => {
+                return Err(
+                    format!("unknown tool {name:?}: use deblock, cdef, all or none").into(),
+                );
+            }
         }
     }
     Ok(tools)

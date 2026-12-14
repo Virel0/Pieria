@@ -10,6 +10,8 @@
 mod choose;
 
 pub(crate) use choose::choose;
+#[cfg(test)]
+pub(crate) use choose::error;
 
 use crate::frame::{Entry, FrameState, Grid};
 use crate::plane::Plane;

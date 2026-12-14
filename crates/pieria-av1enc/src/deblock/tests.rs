@@ -281,9 +281,9 @@ fn chosen_levels_bring_a_blocky_picture_nearer_its_source() {
     };
     let lf = choose(&frame);
     assert!(lf.level[0] > 0 && lf.level[1] > 0, "{lf:?}");
-    let before = super::choose::error(&frame.recon[0], &frame.source[0], (w, h));
+    let before = super::error(&frame.recon[0], &frame.source[0], (w, h));
     let mut planes = frame.recon.clone();
     apply(&mut planes, &frame.grid, Area::of(&frame), lf);
-    let after = super::choose::error(&planes[0], &frame.source[0], (w, h));
+    let after = super::error(&planes[0], &frame.source[0], (w, h));
     assert!(after < before, "{after} vs {before}");
 }

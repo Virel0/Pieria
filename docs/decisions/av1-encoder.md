@@ -134,6 +134,20 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   with the vertical edges filtered; then each chroma level on its own. The chroma levels are
   coded only after a luma level that isn't 0, so with both luma levels 0 they are 0 too.
   Sharpness stays 0.
+- **CDEF:** the CDEF process of 7.15, step by step, on the deblocked frame, with 64 × 64
+  superblocks, so one `cdef_idx` per superblock, coded at its first block that isn't skipped,
+  or none, and no filtering, where all are. The specification leaves the strengths to the
+  encoder. Every 8 × 8 block CDEF would filter is filtered with 32 pairs of strengths (primary
+  0, 1, 2, 4, 6, 8, 11 or 15, with each secondary strength), luma and chroma apart, and the
+  squared error against the source summed per superblock. Sets of luma and chroma strengths
+  are then picked greedily, each new one the pair that lowers the frame's error most with
+  every superblock taking its best set; each set is then chosen again for the superblocks
+  that took it, twice. Of 1, 2, 4 and 8 sets, the frame takes the one whose error plus the
+  Lagrange multiplier times its bits (`cdef_idx` in every superblock that codes one, and 12
+  bits a set in the header) is least, so a frame never ends further from its source than
+  without CDEF. The damping is 3 up to `base_q_idx` 63, then 4, 5 and 6 every 64, a rule of
+  thumb rather than a search. `enable_cdef` is set in the sequence header only with CDEF on,
+  so streams without it are unchanged.
 - **Later stages,** as planned: (3) the deblocking filter, CDEF and loop restoration, and rate
   control; (4) tiles, threads, SIMD with safe twins and speed presets; then quality and speed
   against SVT-AV1. The speed rule (`speed-and-memory.md`) holds: apps keep CPU AV1 encoding

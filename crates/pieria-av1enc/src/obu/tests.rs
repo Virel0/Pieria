@@ -1,14 +1,18 @@
 use pieria_core::Limits;
 use pieria_headers::av1::{FrameType, Stream as Reader, parse_sequence};
 
-use crate::tools::Filters;
+use crate::tools::{Filters, Tools};
 
 use super::{Stream, fits_one_tile, frame, kind, level, max_frame_bytes, obu, sequence_header};
 
 fn unit(stream: &Stream, q: u8, tile: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     obu(kind::TEMPORAL_DELIMITER, &[], &mut out);
-    obu(kind::SEQUENCE_HEADER, &sequence_header(stream), &mut out);
+    obu(
+        kind::SEQUENCE_HEADER,
+        &sequence_header(stream, Tools::NONE),
+        &mut out,
+    );
     obu(
         kind::FRAME,
         &frame(stream, q, &Filters::default(), tile),
@@ -25,7 +29,7 @@ fn the_sequence_header_reads_back_as_written() {
             height,
             bit_depth,
         };
-        let seq = parse_sequence(&sequence_header(&stream)).unwrap();
+        let seq = parse_sequence(&sequence_header(&stream, Tools::NONE)).unwrap();
         assert_eq!(seq.seq_profile, 0);
         assert!(!seq.still_picture && !seq.reduced_still_picture_header);
         assert_eq!(u32::from(seq.max_frame_width_minus_1) + 1, width);
