@@ -42,7 +42,7 @@ pub(super) struct Buffer {
 }
 
 impl Buffer {
-    const NONE: Self = Self {
+    pub(super) const NONE: Self = Self {
         buffer: vk::Buffer::null(),
         memory: vk::DeviceMemory::null(),
         pointer: ptr::null_mut(),

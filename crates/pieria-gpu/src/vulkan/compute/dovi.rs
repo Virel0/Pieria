@@ -3,7 +3,9 @@
 //! a parameter buffer and descriptor set for each picture that may be in flight. It runs on a
 //! [`Pipeline`]'s input planes after a picture is copied in, reading them through a sampler, and
 //! copies its HDR10 output back over them before the picture shader, so the pipeline's planes
-//! keep their usage and the picture shader finds them as a copy leaves them.
+//! keep their usage and the picture shader finds them as a copy leaves them. Conversions that
+//! need the shader's double-float arithmetic are queued by the second stage and done by a third,
+//! so they don't hold up the rest (`dovi5.comp` says why).
 
 use ash::vk;
 
@@ -15,11 +17,48 @@ use crate::picture::words;
 
 mod record;
 
-/// The composing stage's SPIR-V, then the converting stage's.
-const SHADERS: [&[u8]; 2] = [
+/// The composing stage's SPIR-V, the converting stage's, then the steep conversions'.
+const SHADERS: [&[u8]; 3] = [
     include_bytes!("../../../shaders/dovi5-0.spv"),
     include_bytes!("../../../shaders/dovi5-1.spv"),
+    include_bytes!("../../../shaders/dovi5-2.spv"),
 ];
+
+/// Queued steep conversions each of the third stage's indirect dispatches takes, and the most
+/// dispatches: `dovi5.comp`'s `CHUNK` and `CHUNKS`.
+const CHUNK: u64 = 16_384;
+const CHUNKS: u64 = 64;
+
+/// Bytes of the queue's header: its count, then each chunk's dispatch (four words each).
+const QUEUE_HEADER: u64 = 16 + 16 * CHUNKS;
+
+/// Bytes of one queued conversion: its I, P and T, and the sample it goes to.
+const QUEUED: u64 = 16;
+
+/// The conversions the queue holds for pictures of `size`: one in sixteen of the picture's
+/// conversions (each luma sample's and each chroma sample's), rounded up to whole chunks, at
+/// most every chunk's. A queue that fills leaves the rest to be converted in place, so this
+/// bounds the memory, not what is converted.
+fn queue_room(size: [u32; 2]) -> u64 {
+    let luma = u64::from(size[0]) * u64::from(size[1]);
+    let chroma = u64::from(size[0].div_ceil(2)) * u64::from(size[1].div_ceil(2));
+    let room = (luma + chroma).div_ceil(16).next_multiple_of(CHUNK);
+    #[cfg(test)]
+    let room = hooks::ROOM.get().unwrap_or(room);
+    room.min(CHUNK * CHUNKS)
+}
+
+/// The queue's header as the host sets it before each picture: nothing queued, and each
+/// chunk's dispatch of no workgroups across, one down and one deep.
+fn queue_header() -> Vec<u8> {
+    let mut header = vec![0u8; 16];
+    for _ in 0..CHUNKS {
+        for word in [0u32, 1, 1, 0] {
+            header.extend(word.to_ne_bytes());
+        }
+    }
+    header
+}
 
 /// Chroma samples a workgroup takes across and down.
 const GROUP: u32 = 8;
@@ -32,13 +71,16 @@ const BAND_ROWS: u32 = 32;
 pub(crate) struct Dovi {
     made: Vec<Made>,
     layout: vk::PipelineLayout,
-    stages: [vk::Pipeline; 2],
+    stages: [vk::Pipeline; 3],
     /// One descriptor set and parameter buffer for each picture that may be in flight.
     sets: Vec<vk::DescriptorSet>,
     params: Vec<Buffer>,
     inputs: [Plane; 2],
     composed: [Plane; 2],
     output: [Plane; 2],
+    /// The queue of steep conversions, and the third stage's dispatches it has room for.
+    queue: Buffer,
+    chunks: u32,
     /// Workgroups across, and the chroma rows.
     groups: u32,
     rows: u32,
@@ -62,12 +104,14 @@ impl Dovi {
         let mut dovi = Self {
             made: Vec::new(),
             layout: vk::PipelineLayout::null(),
-            stages: [vk::Pipeline::null(); 2],
+            stages: [vk::Pipeline::null(); 3],
             sets: Vec::new(),
             params: Vec::new(),
             inputs: pipeline.input_planes(),
             composed: [Plane::default(); 2],
             output: [Plane::default(); 2],
+            queue: Buffer::NONE,
+            chunks: 0,
             groups: input.chroma_size()[0].div_ceil(GROUP),
             rows: input.chroma_size()[1],
         };
@@ -101,6 +145,22 @@ impl Dovi {
                 *o = output;
             }
         }
+        let room = queue_room(size);
+        let usage = vk::BufferUsageFlags::STORAGE_BUFFER
+            | vk::BufferUsageFlags::INDIRECT_BUFFER
+            | vk::BufferUsageFlags::TRANSFER_DST;
+        // Tests read how many conversions were queued, so there the queue is host-visible.
+        let queue = buffer(
+            device,
+            memory,
+            QUEUE_HEADER + QUEUED * room,
+            usage,
+            cfg!(test),
+        )?;
+        self.made.push(Made::Memory(queue.memory));
+        self.made.push(Made::Buffer(queue.buffer));
+        self.queue = queue;
+        self.chunks = u32::try_from(room.div_ceil(CHUNK)).unwrap_or(0);
         let sampler = self.create_sampler(device)?;
         let set_layout = self.create_layouts(device)?;
         for (stage, spirv) in self.stages.iter_mut().zip(SHADERS) {
@@ -135,11 +195,11 @@ impl Dovi {
     }
 
     /// The type of binding `binding`: the input planes sampled, the composed and output planes
-    /// as storage images, the parameters a storage buffer.
+    /// as storage images, the parameters and the queue storage buffers.
     fn kind(binding: u32) -> vk::DescriptorType {
         match binding {
             0 | 1 => vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
-            4 => vk::DescriptorType::STORAGE_BUFFER,
+            4 | 7 => vk::DescriptorType::STORAGE_BUFFER,
             _ => vk::DescriptorType::STORAGE_IMAGE,
         }
     }
@@ -148,7 +208,7 @@ impl Dovi {
         &mut self,
         device: &ash::Device,
     ) -> Result<vk::DescriptorSetLayout, DecodeError> {
-        let bindings: Vec<vk::DescriptorSetLayoutBinding<'_>> = (0..7)
+        let bindings: Vec<vk::DescriptorSetLayoutBinding<'_>> = (0..8)
             .map(|binding| {
                 vk::DescriptorSetLayoutBinding::default()
                     .binding(binding)
@@ -158,7 +218,7 @@ impl Dovi {
             })
             .collect();
         let info = vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings);
-        // SAFETY: seven distinct bindings of one descriptor each, for the compute stage. No
+        // SAFETY: eight distinct bindings of one descriptor each, for the compute stage. No
         // allocator.
         let set_layout = unsafe { device.create_descriptor_set_layout(&info, None) }
             .map_err(|e| DecodeError::Vulkan("vkCreateDescriptorSetLayout", e.as_raw()))?;
@@ -195,13 +255,13 @@ impl Dovi {
         let sizes = [
             size(vk::DescriptorType::COMBINED_IMAGE_SAMPLER, 2),
             size(vk::DescriptorType::STORAGE_IMAGE, 4),
-            size(vk::DescriptorType::STORAGE_BUFFER, 1),
+            size(vk::DescriptorType::STORAGE_BUFFER, 2),
         ];
         let info = vk::DescriptorPoolCreateInfo::default()
             .max_sets(count)
             .pool_sizes(&sizes);
-        // SAFETY: `slots` sets of two sampled images, four storage images and a storage
-        // buffer; no allocator.
+        // SAFETY: `slots` sets of two sampled images, four storage images and two storage
+        // buffers; no allocator.
         let pool = unsafe { device.create_descriptor_pool(&info, None) }
             .map_err(|e| DecodeError::Vulkan("vkCreateDescriptorPool", e.as_raw()))?;
         self.made.push(Made::Pool(pool));
@@ -241,21 +301,26 @@ impl Dovi {
                         .image_info(info)
                 })
                 .collect();
-            let whole = [vk::DescriptorBufferInfo::default()
-                .buffer(params.buffer)
-                .offset(0)
-                .range(vk::WHOLE_SIZE)];
-            writes.push(
-                vk::WriteDescriptorSet::default()
-                    .dst_set(*set)
-                    .dst_binding(4)
-                    .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
-                    .buffer_info(&whole),
-            );
+            let whole = |b: &Buffer| {
+                [vk::DescriptorBufferInfo::default()
+                    .buffer(b.buffer)
+                    .offset(0)
+                    .range(vk::WHOLE_SIZE)]
+            };
+            let buffers = [(4, whole(params)), (7, whole(&self.queue))];
+            for (binding, info) in &buffers {
+                writes.push(
+                    vk::WriteDescriptorSet::default()
+                        .dst_set(*set)
+                        .dst_binding(*binding)
+                        .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                        .buffer_info(info),
+                );
+            }
             // SAFETY: each write names a binding of the set's layout, of its type: the sampler
             // and a view of an input plane (made with SAMPLED usage), or a view of an image
             // made with STORAGE usage (the composed and output planes), each used in the GENERAL
-            // layout; or the whole of a storage buffer.
+            // layout; or the whole of a storage buffer (the parameters or the queue).
             unsafe { device.update_descriptor_sets(&writes, &[]) };
         }
         Ok(())
@@ -280,6 +345,19 @@ impl Dovi {
         let out = unsafe { std::slice::from_raw_parts_mut(target.pointer, PARAMS_BYTES) };
         out.copy_from_slice(params);
         Ok(())
+    }
+
+    /// How many steep conversions the last picture's second stage found (queued or, past the
+    /// queue's room, converted in place), once its submission has finished.
+    #[cfg(test)]
+    pub(crate) fn steep(&self) -> u32 {
+        if self.queue.pointer.is_null() {
+            return 0;
+        }
+        // SAFETY: the queue's memory is host-visible and coherent in tests, mapped whole while
+        // the pass lives; its first word is the count, aligned as mapped memory is, and the
+        // submission that wrote it has finished (the caller's promise).
+        unsafe { self.queue.pointer.cast::<u32>().read() }
     }
 
     /// Destroys everything the pass made.
@@ -315,11 +393,24 @@ fn create_pipeline(
         .stage(stage)
         .layout(layout)];
     // SAFETY: a compute stage of a module of this device whose resources the layout declares
-    // (four storage images and a storage buffer in set 0); no cache, no allocator.
+    // (two sampled images, four storage images and two storage buffers in set 0); no cache, no
+    // allocator.
     let pipelines =
         unsafe { device.create_compute_pipelines(vk::PipelineCache::null(), &info, None) }
             .map_err(|(_, e)| DecodeError::Vulkan("vkCreateComputePipelines", e.as_raw()))?;
     let pipeline = pipelines.first().copied().unwrap_or_default();
     made.push(Made::Pipeline(pipeline));
     Ok(pipeline)
+}
+
+/// What tests set on the GPU test thread, where every pass of a test is made.
+#[cfg(test)]
+pub(crate) mod hooks {
+    use std::cell::Cell;
+
+    thread_local! {
+        /// The queue's room in conversions for passes made from now on, in place of
+        /// `queue_room`'s (still at most every chunk's).
+        pub(crate) static ROOM: Cell<Option<u64>> = const { Cell::new(None) };
+    }
 }

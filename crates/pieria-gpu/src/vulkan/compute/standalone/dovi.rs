@@ -45,6 +45,12 @@ impl Processor<'_> {
         }
     }
 
+    /// How many steep conversions the pass found in the last picture processed.
+    #[cfg(test)]
+    pub(crate) fn steep(&self) -> u32 {
+        self.dovi.as_ref().map_or(0, |(pass, _)| pass.steep())
+    }
+
     /// Destroys the pass.
     ///
     /// # Safety

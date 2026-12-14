@@ -175,3 +175,73 @@ fn converts_any_base_layer_as_the_cpu_reference_does() {
         }
     });
 }
+
+/// Needs a GPU whose Vulkan driver runs compute shaders. The steep conversions the second stage
+/// queues for the third give the same codes as converting them in place: random narrow-range
+/// Y'CbCr through the strong fixture (many steep conversions) comes out byte for byte the same
+/// with the queue's usual room, with room for a few hundred (the rest converted in place), and
+/// with none; and each picture had more steep conversions than those few hundred.
+#[test]
+#[ignore = "needs a GPU whose Vulkan driver runs compute shaders"]
+fn queued_and_in_place_conversions_agree() {
+    use crate::vulkan::compute::dovi::hooks::ROOM;
+
+    /// Puts the queue's room back, even where the test fails.
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            ROOM.set(None);
+        }
+    }
+
+    crate::vulkan::on_gpu_thread(|| {
+        let _reset = Reset;
+        let gpu = crate::vulkan::shared_gpu();
+        let size = [256, 128];
+        let layout = Layout {
+            size,
+            bit_depth: 10,
+            full_range: false,
+            siting: Siting::Left,
+        };
+        let settings = Settings {
+            input: layout,
+            output: layout,
+            filter: Filter::Bicubic,
+            colour: Colour::Keep,
+        };
+        let limits = Limits::default();
+        let (mut outputs, mut steep) = (Vec::new(), Vec::new());
+        for room in [None, Some(300), Some(0)] {
+            ROOM.set(room);
+            let mut processor = match open(&gpu.0, None, &settings, &limits) {
+                Ok(p) => p,
+                Err(DecodeError::Unsupported(why)) => panic!("no device runs the shaders: {why}"),
+                Err(e) => panic!("{e}"),
+            };
+            let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+            let (mut got, mut found) = (Vec::new(), u32::MAX);
+            for tag in 0..3i32 {
+                let step = fixture(tag as u64, true);
+                let bl = narrow_noise(&mut rng, size);
+                processor.set_reshaped(Some(&step)).unwrap();
+                let mut sink = |f: &Frame<'_>| {
+                    got.extend_from_slice(f.data);
+                    Ok(())
+                };
+                processor.process(&p010(&bl), tag, &mut sink).unwrap();
+                found = found.min(processor.steep());
+            }
+            outputs.push(got);
+            steep.push(found);
+        }
+        eprintln!("fewest steep conversions in a picture, with each room: {steep:?}");
+        assert!(steep.iter().all(|&n| n > 300), "{steep:?}");
+        assert!(!outputs[0].is_empty());
+        assert!(
+            outputs[0] == outputs[1],
+            "a queue too small for every steep conversion"
+        );
+        assert!(outputs[0] == outputs[2], "no queue at all");
+    });
+}
