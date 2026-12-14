@@ -165,10 +165,24 @@ fn leaves_out_the_frames_after_the_last_measured_before_an_idr_picture() {
 fn keeps_the_frames_before_anything_uncertain() {
     use Class::{Field, Idr, Other, Plain};
     let gop = |middle: Class| [(0, Idr), (1, Plain), (2, middle), (3, Plain), (4, Idr)];
-    // An I picture that isn't IDR (an open group of pictures, a recovery point) is no end;
-    // nor is a frame with parameter sets, nor a field.
+    // A frame with parameter sets is no end, nor is a field.
     assert_eq!(left_out(&gop(Other), &[1], 16, 0), [3]);
     assert_eq!(left_out(&gop(Field), &[1], 16, 0), Vec::<i64>::new());
+    // An I picture that isn't IDR (an open GOP, a recovery point) holds slices of a non-IDR
+    // frame, so it is classed `Plain`: no end, left out only up to a later IDR picture with
+    // nothing measured between, and kept where a picture after it is measured (an open
+    // GOP's B-frames, decoded after it and shown before it).
+    let open = [
+        (0, Idr),
+        (1, Plain),
+        (5, Plain),
+        (3, Plain),
+        (4, Plain),
+        (6, Idr),
+    ];
+    assert_eq!(left_out(&open, &[1], 16, 0), [5, 3, 4]);
+    assert_eq!(left_out(&open, &[4], 16, 0), Vec::<i64>::new());
+    assert_eq!(left_out(&open[..5], &[1], 16, 0), [5, 3, 4]);
     // A frame after a field isn't left out either: it may be the field's other field.
     assert_eq!(
         left_out(

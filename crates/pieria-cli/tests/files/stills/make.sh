@@ -33,6 +33,23 @@ ffmpeg $quiet -i mpeg2-share-96x64.ts -c copy mpeg2-share-96x64.mkv
 ffmpeg $quiet -f lavfi -i "nullsrc=size=96x64:rate=5:duration=12,format=yuv420p,geq=lum='if(lt(Y\,H*mod(7*N\,100)/100)\,16\,235)':cb=128:cr=128" \
   -c:v libx264 -crf 20 -g 5 -bf 2 -bsf:v filter_units=remove_types=6 h264-share-96x64.mkv
 
+# H.264 in open GOPs, an I picture every 3 frames at 10 fps with two B-frames before each, the
+# B-frames predicting across it from the GOP before, and an IDR picture 4 s in, where a second
+# encode is joined on: `black-frames` leaves out the open GOP's I picture at 3.9 s and the
+# B-frames decoded after it, as nothing measured needs them. Frame N's black share names it.
+open_gop() {
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -f lavfi -i "nullsrc=size=96x64:rate=10:duration=4,format=yuv420p,geq=lum='if(lt(Y\,H*mod(7*(N+$1)\,100)/100)\,16\,235)':cb=128:cr=128" \
+    -c:v libx264 -crf 20 -bf 2 -x264-params keyint=3:min-keyint=3:scenecut=0:open-gop=1 \
+    -bsf:v filter_units=remove_types=6 "$2"
+}
+open_gop 0 open-a.tmp.mkv
+open_gop 40 open-b.tmp.mkv
+printf "file 'open-a.tmp.mkv'\nfile 'open-b.tmp.mkv'\n" > open.tmp.txt
+# shellcheck disable=SC2086
+ffmpeg $quiet -f concat -safe 0 -i open.tmp.txt -c copy h264-open-gop-96x64.mkv
+rm open-a.tmp.mkv open-b.tmp.mkv open.tmp.txt
+
 # MPEG-2 with one I-picture, at its start, cut away with the sequence header before it by
 # dropping the first 20 transport packets: nothing in it can be decoded.
 # shellcheck disable=SC2086
@@ -101,8 +118,12 @@ done
 # dark clip: each second's t and pblack. ffmpeg seeks the transport stream to the first keyframe at or after
 # the start, and so leaves out its first seconds; Matroska it seeks exactly.
 blackframe_all() {
+  blackframe_windows "$1" '0 12' '2.3 5' '4 3.5' '7.9 10'
+}
+blackframe_windows() {
   input=$1
-  for window in '0 12' '2.3 5' '4 3.5' '7.9 10'; do
+  shift
+  for window in "$@"; do
     # shellcheck disable=SC2086
     set -- $window
     printf '%s %s:' "$1" "$2"
@@ -116,4 +137,6 @@ blackframe_all() {
 }
 blackframe_all mpeg2-share-96x64.mkv > mpeg2-share-96x64.blackframe
 blackframe_all h264-share-96x64.mkv > h264-share-96x64.blackframe
+blackframe_windows h264-open-gop-96x64.mkv '0 8' '1.2 5' '2.9 3' '3.3 4' \
+  > h264-open-gop-96x64.blackframe
 blackframe_all mpeg2-dark709-320x180.mkv > mpeg2-dark709-320x180.blackframe

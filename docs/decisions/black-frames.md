@@ -55,8 +55,11 @@ before or after it, and leaving one out would leave the other unpaired; a parame
 partition changes what the decoder does next; a frame shown before the first keyframe fed takes
 its time as a leading picture does; an IDR picture setting `no_output_of_prior_pics_flag` drops
 the pictures waiting, which leaving frames out changes; a header that doesn't read can't be
-judged. Any of them keeps the frames before it decoded, and so does an open GOP: its next
-keyframe is an I picture later pictures may predict across, as are recovery points. The decoders
+judged. Any of them keeps the frames before it decoded. An I picture that isn't IDR (an open
+GOP's keyframe, a recovery point) is no end, as later pictures may predict across it: it is
+left out like any other frame between the last one measured and a later IDR picture, and kept,
+with the frames before it, where a picture after it up to the IDR picture (an open GOP's
+B-frames, decoded after it and shown before it) may be measured. The decoders
 on GPUs keep buffers of their own and decode every reference frame as before. As with frames no
 other is decoded from, a frame the decoder would refuse (an SP slice, slice groups) or that is
 damaged may be among those left out, where the job then measures what it would otherwise have

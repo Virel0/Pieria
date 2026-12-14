@@ -366,3 +366,50 @@ fn decodes_no_more_of_a_group_of_pictures_on_the_processor_than_is_measured() {
     assert_eq!(decoder, "cpu");
     assert_eq!(shown, keys);
 }
+
+#[test]
+fn leaves_out_an_open_gops_i_picture_before_an_idr_picture_with_the_same_pictures() {
+    use crate::gpu_decode::container::tests::crc32;
+    use crate::stills::reading::open_video;
+    use crate::stills::reading::tests::file;
+    // I pictures every 3 frames at 10 fps in open GOPs, an IDR picture at 4 s. Wanting 3.4 s
+    // and 4.4 s, the I picture at 3.9 s and the B-frames decoded after it come after the last
+    // picture wanted before the IDR picture: left out. The pictures wanted are those of a
+    // full decode.
+    let limits = Limits::default();
+    let name = file("h264-open-gop-96x64.mkv");
+    let ms = |t: i64| (t + 500_000) / 1_000_000;
+    let run = |wanted: Option<[i64; 2]>| {
+        let opened = open_video(&name, None, &limits).unwrap();
+        let plan = Plan::Window {
+            from_ns: opened.start_ns,
+            until_ns: opened.start_ns + 60_000_000_000,
+        };
+        let start = opened.start_ns;
+        let want: Want = Rc::new(move |t, _| wanted.is_none_or(|w| w.contains(&ms(t - start))));
+        let mut shown = Vec::new();
+        let mut each = |s: Shown<'_>| {
+            let View::Gpu(f) = s.view else {
+                panic!("not an NV12 frame")
+            };
+            shown.push((ms(s.pts_ns - start), crc32(f.data)));
+            Ok(())
+        };
+        let api = (Api::Cpu, Threads::new(2));
+        decode(&opened, plan, api, &limits, &want, &mut each).unwrap();
+        shown
+    };
+    let full = run(None);
+    let some = run(Some([3_400, 4_400]));
+    let at = |pictures: &[(i64, u32)], t| pictures.iter().find(|p| p.0 == t).copied();
+    assert_eq!(full.len(), 80);
+    for t in [3_400, 4_400] {
+        assert!(
+            at(&some, t).is_some() && at(&some, t) == at(&full, t),
+            "{t} ms"
+        );
+    }
+    for t in [3_700, 3_800, 3_900] {
+        assert!(at(&full, t).is_some() && at(&some, t).is_none(), "{t} ms");
+    }
+}

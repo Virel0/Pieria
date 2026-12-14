@@ -144,3 +144,21 @@ fn measures_the_frames_ffmpeg_measures_from_h264_on_the_processor() {
     let refused = measure(&options(&command).unwrap()).map(|_| ());
     assert_eq!(refused.map_err(|f| f.code), Err(4));
 }
+
+#[test]
+fn measures_what_ffmpeg_measures_where_an_open_gop_ends_at_an_idr_picture() {
+    // An open GOP's I picture and the B-frames decoded after it are left out before the IDR
+    // picture at 4 s (`stills::decoding::tail`): every second is still ffmpeg's.
+    for threads in ["1", "3"] {
+        for (start, length, want) in ffmpeg_windows("h264-open-gop-96x64.blackframe") {
+            let mut command = vec![file("h264-open-gop-96x64.mkv")];
+            let flags = format!("--start {start} --length {length} --api cpu --threads {threads}");
+            command.extend(args(&flags));
+            let report = measure(&options(&command).unwrap()).unwrap();
+            assert_eq!(
+                report.frames, want,
+                "from {start} for {length}, {threads} threads"
+            );
+        }
+    }
+}

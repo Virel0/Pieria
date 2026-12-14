@@ -12,8 +12,11 @@
 //! with the picture before or after it, a parameter set or data partition changes what the
 //! decoder does next, and a frame shown before the first keyframe fed takes its time as a
 //! leading picture does; any of them, or a picture whose header doesn't read, keeps the
-//! frames around it decoded. Open groups of pictures, whose next keyframe is an I picture
-//! that later pictures may predict across, and recovery points are decoded in full.
+//! frames around it decoded. An I picture that isn't IDR (an open GOP's keyframe, a recovery
+//! point) is no end, as later pictures may predict across it: its slices are those of a
+//! non-IDR frame, so it is left out like any other frame between the last one measured and a
+//! later IDR picture, and kept, with the frames before it, where something after it up to the
+//! IDR picture may be measured.
 
 use pieria_core::Limits;
 use pieria_headers::h264::{
