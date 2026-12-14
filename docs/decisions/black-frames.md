@@ -61,6 +61,10 @@ on GPUs keep buffers of their own and decode every reference frame as before. As
 other is decoded from, a frame the decoder would refuse (an SP slice, slice groups) or that is
 damaged may be among those left out, where the job then measures what it would otherwise have
 failed on.
+Over 300 s of 1080p with a key frame every 2 s, the job took 20 % less time on a 4-core x86-64
+machine (36.7 s to 29.4 s) and 21 % less on aarch64 (9.0 s to 7.1 s); with x264's default
+interval of about 10 s, 3 % and 4 % less, the frames left out being at most the 16 read ahead
+before each IDR picture.
 
 The frames chosen are measured on a thread of their own while the next are decoded, at most two
 waiting, and only their luma is copied where their grey needs no more. A tagged frame's R'G'B'
