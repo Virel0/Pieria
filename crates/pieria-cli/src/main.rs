@@ -42,8 +42,9 @@
 //! in `decode`, and in `gpu-decode`, `transcode`, `trickplay` and `black-frames` wherever they
 //! decode it there, with `--api cpu` or with `auto` on a machine with no GPU interface
 //! (`gpu-decode` and `transcode` take no `--threads`, so always). Where the system doesn't
-//! report free processors (no `/proc`), `Threads::free` gives 4, so it takes 5 there. A host
-//! that runs them in the background should also start them at a low priority
+//! report free processors (no `/proc`), `Threads::free` gives what the processor offers, at
+//! most 4, so it takes 5 there from 4 processors up, and one more than offered with 2 or 3. A
+//! host that runs them in the background should also start them at a low priority
 //! (`docs/decisions/threads.md`).
 //! `--threads N` sets the count, and `--threads 1` runs the job on one thread. `remux` starts at
 //! most one thread beside its own, to read ahead, so it doesn't measure.

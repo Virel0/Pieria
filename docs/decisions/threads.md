@@ -78,7 +78,8 @@ it always has. A host picks one of two counts, or its own:
   workers wait for each other's rows: in `decode`, and in `gpu-decode`, `transcode`,
   `trickplay` and `black-frames` wherever they decode it on the processor (`--api cpu`, or
   `auto` on a machine with no GPU interface); with `--threads` it takes the count given. Where
-  there is no `/proc`, `free()` gives 4, so the decoder always takes 5 workers there.
+  there is no `/proc`, `free()` gives what the processor offers, at most 4, so the decoder
+  takes 5 workers there from 4 processors up, and one more than offered with 2 or 3.
 
   **Priority is the host's to set,** as only the host knows whether someone is waiting for the
   job. A host runs background jobs (scans, loudness, conversions) at the lowest priority
