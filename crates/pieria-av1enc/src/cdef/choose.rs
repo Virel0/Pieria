@@ -10,9 +10,8 @@
 //! (`cdef_idx` in each block that codes one, and the strengths in the header) is least wins.
 //! The damping grows with the quantizer: 3 up to `base_q_idx` 63, then 4, 5 and 6 every 64.
 
-use super::{
-    At, Cdef, Choices, Strength, chroma_strengths, direction, filter_with, luma_strengths,
-};
+use super::gather::{self, Gathered};
+use super::{At, Cdef, Choices, Strength, chroma_strengths, direction, luma_strengths};
 use crate::deblock::Area;
 use crate::frame::FrameState;
 use crate::parallel;
@@ -242,12 +241,16 @@ fn errors(frame: &FrameState, area: Area, damping: u8, r0: usize, c0: usize) -> 
             }
             let block = direction(y, c * 4, r * 4, area.bit_depth);
             let at = At { r, c, area };
+            // Each plane's neighbours along the block's direction, and along direction 0,
+            // which a primary strength of 0 takes; each gathered when first needed.
+            let mut gathered: [[Option<Gathered>; 2]; 3] = Default::default();
             for (k, &s) in CANDIDATES.iter().enumerate() {
                 let f = luma_strengths(s, block.dir, block.var, damping, area.bit_depth);
-                let luma = error(y, sy, 0, at, f, frame.visible(0));
+                let luma = measure(&mut gathered[0], (y, sy, 0), at, f, frame.visible(0));
                 let f = chroma_strengths(s, block.dir, damping, area.bit_depth);
-                let chroma = error(u, su, 1, at, f, frame.visible(1))
-                    + error(v, sv, 2, at, f, frame.visible(2));
+                let [_, gu, gv] = &mut gathered;
+                let chroma = measure(gu, (u, su, 1), at, f, frame.visible(1))
+                    + measure(gv, (v, sv, 2), at, f, frame.visible(2));
                 if let (Some(l), Some(ch)) = (e.luma.get_mut(k), e.chroma.get_mut(k)) {
                     *l += luma;
                     *ch += chroma;
@@ -258,22 +261,20 @@ fn errors(frame: &FrameState, area: Area, damping: u8, r0: usize, c0: usize) -> 
     Some(e)
 }
 
-/// The squared error against `source` of the block `at` of `plane` filtered with `f`, over
-/// the visible `size` of the plane.
-fn error(
-    input: &Plane,
-    source: &Plane,
-    plane: usize,
+/// The squared error against `source` of the block `at` of `plane` of `input` filtered with
+/// `f`, over the visible `size` of the plane, from the neighbours gathered in `cache` along
+/// `f`'s direction (the block's, or 0), gathering them first if need be.
+fn measure(
+    cache: &mut [Option<Gathered>; 2],
+    (input, source, plane): (&Plane, &Plane, usize),
     at: At,
     f: super::Filter,
     size: (usize, usize),
 ) -> u64 {
-    let mut total = 0u64;
-    filter_with(input, plane, at, f, |x, y, v| {
-        if x < size.0 && y < size.1 {
-            let d = i64::from(v) - i64::from(source.at(x, y));
-            total += (d * d) as u64;
-        }
-    });
-    total
+    let slot = usize::from(f.dir == 0);
+    let Some(entry) = cache.get_mut(slot) else {
+        return 0;
+    };
+    let g = entry.get_or_insert_with(|| gather::gather(input, plane, at, f.dir));
+    gather::error(g, source, f, size)
 }

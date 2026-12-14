@@ -13,7 +13,7 @@
 //! can each be switched on with [`Tools`].
 //! [`ivf_header`] and [`ivf_frame_header`] wrap the units in IVF.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod bits;
 mod cdef;
@@ -38,10 +38,14 @@ mod quant;
 mod rate;
 mod restore;
 mod search;
+#[allow(unsafe_code)]
+mod simd;
 mod tables;
 mod tiles;
 mod tools;
 mod transform;
+#[doc(hidden)]
+pub mod twins;
 mod write;
 
 pub use encoder::{Encoded, Encoder, Picture, Settings};

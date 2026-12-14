@@ -9,6 +9,7 @@
 use crate::frame::{ALLOW_HIGH_PRECISION_MV, Mv};
 use crate::inter::{Reference, predict};
 use crate::mvcode;
+use crate::simd;
 
 /// The farthest a vector may point past the frame's edges, in samples beyond the block's
 /// own size: past it the clamped reference only repeats edge samples.
@@ -71,13 +72,7 @@ pub(crate) fn search(reference: &Reference<'_>, t: &Target<'_>, starts: &[Mv], r
         } else {
             predict(reference, 0, t.x, t.y, t.n, t.n, mv, t.bit_depth, buffer);
         }
-        let sad: i64 = t
-            .source
-            .iter()
-            .zip(buffer.iter())
-            .map(|(a, b)| i64::from((a - b).abs()))
-            .sum();
-        sad as f64 + rate * mvcode::estimate_bits(diff)
+        simd::sad(t.source, buffer) as f64 + rate * mvcode::estimate_bits(diff)
     };
     let mut best = Best {
         mv: [0, 0],

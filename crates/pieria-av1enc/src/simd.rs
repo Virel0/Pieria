@@ -1,0 +1,297 @@
+//! Vector instructions for the loops where profiling showed the encoder's time goes
+//! (`docs/decisions/simd.md`), each beside its scalar twin: the twin is what every other
+//! processor runs, and what the tests and the `av1_simd` fuzz target compare these with, bit
+//! for bit.
+//!
+//! The only `unsafe` here is calling a function compiled for some instructions right after
+//! checking at run time that the processor has them, and loads and stores within slices whose
+//! lengths were just checked. The functions take slices and integers, never pointers.
+//!
+//! - **Matrix products of `f64`** ([`matmul`]), the two passes of the forward transform: each
+//!   lane holds one output and adds the products in the twin's order, one rounding for the
+//!   multiplication and one for the addition (no fused multiply-add), so the results are the
+//!   twin's bits. AVX2 and SSE4.1 only: on aarch64 the compiler's NEON code for the twin, whose
+//!   loops are laid out for it, was as fast as hand-written NEON.
+//! - **The eight-tap filters of inter prediction** ([`filter_rows`], [`filter_columns`]),
+//!   7.11.3.4's two passes: 32-bit lanes, whose sums fit (samples of at most 10 bits times taps
+//!   whose magnitudes add up to at most 1024 in the first pass, its results of at most 18 bits
+//!   times the same in the second), so they equal the twin's exactly. NEON and AVX2 only:
+//!   SSE4.1's 32-bit multiplication was no faster than the twin.
+//! - **Sums of absolute and squared differences** ([`sad`], [`sse`]) of 32-bit samples, which
+//!   motion search and every trial's distortion take: samples of at most 16 bits, sums in
+//!   64-bit lanes.
+
+#[cfg(target_arch = "aarch64")]
+mod aarch64;
+#[cfg(target_arch = "x86_64")]
+mod x86;
+
+/// The instructions the processor has, checked once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Level {
+    /// The scalar twins.
+    Scalar,
+    /// aarch64's NEON.
+    #[cfg(target_arch = "aarch64")]
+    Neon,
+    /// x86-64's SSE4.1.
+    #[cfg(target_arch = "x86_64")]
+    Sse41,
+    /// x86-64's AVX2.
+    #[cfg(target_arch = "x86_64")]
+    Avx2,
+}
+
+/// The best instructions the processor has.
+pub(crate) fn level() -> Level {
+    static LEVEL: std::sync::OnceLock<Level> = std::sync::OnceLock::new();
+    *LEVEL.get_or_init(detect)
+}
+
+/// Every level the processor can run, the twins first: for the tests and the fuzz target,
+/// which compare each with the twins.
+pub(crate) fn levels() -> Vec<Level> {
+    let mut out = vec![Level::Scalar];
+    #[cfg(target_arch = "aarch64")]
+    if level() == Level::Neon {
+        out.push(Level::Neon);
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("sse4.1") {
+            out.push(Level::Sse41);
+        }
+        if level() == Level::Avx2 {
+            out.push(Level::Avx2);
+        }
+    }
+    out
+}
+
+fn detect() -> Level {
+    #[cfg(target_arch = "aarch64")]
+    if std::arch::is_aarch64_feature_detected!("neon") {
+        return Level::Neon;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") {
+            return Level::Avx2;
+        }
+        if std::arch::is_x86_feature_detected!("sse4.1") {
+            return Level::Sse41;
+        }
+    }
+    Level::Scalar
+}
+
+/// `out[i][j] = Σk a[i][k] · b[k][j]` for `n` × `n` matrices by rows, the products added in
+/// order of `k` from -0.0, as `Iterator::sum` adds them.
+pub(crate) fn matmul(a: &[f64], b: &[f64], n: usize, out: &mut [f64]) {
+    matmul_at(level(), a, b, n, out);
+}
+
+/// [`matmul`] with the instructions of `at`, which the processor must have.
+pub(crate) fn matmul_at(at: Level, a: &[f64], b: &[f64], n: usize, out: &mut [f64]) {
+    if a.len() < n * n || b.len() < n * n || out.len() < n * n {
+        return;
+    }
+    match at {
+        #[cfg(target_arch = "x86_64")]
+        Level::Avx2 => x86::matmul_avx2(a, b, n, out),
+        #[cfg(target_arch = "x86_64")]
+        Level::Sse41 => x86::matmul_sse41(a, b, n, out),
+        // On aarch64 the compiler's own NEON code for the twin was as fast as hand-written
+        // NEON (2.4 µs for a 32 × 32 product, 5% apart).
+        _ => matmul_twin(a, b, n, out),
+    }
+}
+
+/// [`matmul`] in plain Rust: its twin.
+pub(crate) fn matmul_twin(a: &[f64], b: &[f64], n: usize, out: &mut [f64]) {
+    for (row, line) in a.chunks(n).zip(out.chunks_mut(n)).take(n) {
+        line.fill(-0.0);
+        for (&x, b_row) in row.iter().zip(b.chunks(n)) {
+            for (o, &y) in line.iter_mut().zip(b_row) {
+                *o += x * y;
+            }
+        }
+    }
+}
+
+/// The first pass of the eight-tap filter: `out[r][c] = Round2(Σt window[r][c + t] ·
+/// taps[t], shift)` for `rows` rows of `w` outputs, `window` holding rows of `w + 7`
+/// samples. Samples are at most 16 bits and `shift` 1 to 16.
+pub(crate) fn filter_rows(
+    window: &[i32],
+    size: (usize, usize),
+    taps: &[i32; 8],
+    shift: u32,
+    out: &mut [i32],
+) {
+    filter_rows_at(level(), window, size, taps, shift, out);
+}
+
+/// [`filter_rows`] with the instructions of `at`, which the processor must have.
+pub(crate) fn filter_rows_at(
+    at: Level,
+    window: &[i32],
+    (w, rows): (usize, usize),
+    taps: &[i32; 8],
+    shift: u32,
+    out: &mut [i32],
+) {
+    let ww = w + 7;
+    if window.len() < ww * rows || out.len() < w * rows || !(1..=16).contains(&shift) {
+        return;
+    }
+    match at {
+        #[cfg(target_arch = "aarch64")]
+        Level::Neon => aarch64::filter_rows(window, (w, rows), taps, shift, out),
+        #[cfg(target_arch = "x86_64")]
+        Level::Avx2 => x86::filter_rows_avx2(window, (w, rows), taps, shift, out),
+        // SSE4.1's 32-bit multiplication was slower than the twin's on the processor measured.
+        _ => filter_rows_twin(window, (w, rows), taps, shift, out),
+    }
+}
+
+/// [`filter_rows`] in plain Rust: its twin.
+pub(crate) fn filter_rows_twin(
+    window: &[i32],
+    (w, rows): (usize, usize),
+    taps: &[i32; 8],
+    shift: u32,
+    out: &mut [i32],
+) {
+    let round = 1 << (shift - 1);
+    for (line, src) in out.chunks_mut(w).zip(window.chunks(w + 7)).take(rows) {
+        for (c, d) in line.iter_mut().enumerate() {
+            let s: i32 = src.iter().skip(c).zip(taps).map(|(a, b)| a * b).sum();
+            *d = (s + round) >> shift;
+        }
+    }
+}
+
+/// The second pass of the eight-tap filter: `out[r][c] = Clip3(0, max, Round2(Σt
+/// input[r + t][c] · taps[t], shift))` for `h` rows of `w` outputs, `input` holding `h + 7`
+/// rows of `w`. Inputs are at most 18 bits and `shift` 1 to 16.
+pub(crate) fn filter_columns(
+    input: &[i32],
+    size: (usize, usize),
+    taps: &[i32; 8],
+    clip: (u32, i32),
+    out: &mut [i32],
+) {
+    filter_columns_at(level(), input, size, taps, clip, out);
+}
+
+/// [`filter_columns`] with the instructions of `at`, which the processor must have.
+pub(crate) fn filter_columns_at(
+    at: Level,
+    input: &[i32],
+    (w, h): (usize, usize),
+    taps: &[i32; 8],
+    (shift, max): (u32, i32),
+    out: &mut [i32],
+) {
+    if input.len() < w * (h + 7) || out.len() < w * h || !(1..=16).contains(&shift) {
+        return;
+    }
+    match at {
+        #[cfg(target_arch = "aarch64")]
+        Level::Neon => aarch64::filter_columns(input, (w, h), taps, (shift, max), out),
+        #[cfg(target_arch = "x86_64")]
+        Level::Avx2 => x86::filter_columns_avx2(input, (w, h), taps, (shift, max), out),
+        // As for the first pass.
+        _ => filter_columns_twin(input, (w, h), taps, (shift, max), out),
+    }
+}
+
+/// [`filter_columns`] in plain Rust: its twin.
+pub(crate) fn filter_columns_twin(
+    input: &[i32],
+    (w, h): (usize, usize),
+    taps: &[i32; 8],
+    (shift, max): (u32, i32),
+    out: &mut [i32],
+) {
+    let round = 1 << (shift - 1);
+    for (r, line) in out.chunks_mut(w).take(h).enumerate() {
+        for (c, d) in line.iter_mut().enumerate() {
+            let s: i32 = (0..8)
+                .map(|t| input.get((r + t) * w + c).copied().unwrap_or(0))
+                .zip(taps)
+                .map(|(a, b)| a * b)
+                .sum();
+            *d = ((s + round) >> shift).clamp(0, max);
+        }
+    }
+}
+
+/// The sum of absolute differences of `a` and `b`, as long as the shorter, whose samples are
+/// at most 16 bits.
+pub(crate) fn sad(a: &[i32], b: &[i32]) -> u64 {
+    sad_at(level(), a, b)
+}
+
+/// [`sad`] with the instructions of `at`, which the processor must have.
+pub(crate) fn sad_at(at: Level, a: &[i32], b: &[i32]) -> u64 {
+    let n = a.len().min(b.len());
+    let (Some(a), Some(b)) = (a.get(..n), b.get(..n)) else {
+        return 0;
+    };
+    match at {
+        #[cfg(target_arch = "aarch64")]
+        Level::Neon => aarch64::sad(a, b),
+        #[cfg(target_arch = "x86_64")]
+        Level::Avx2 => x86::sad_avx2(a, b),
+        #[cfg(target_arch = "x86_64")]
+        Level::Sse41 => x86::sad_sse41(a, b),
+        Level::Scalar => sad_twin(a, b),
+    }
+}
+
+/// [`sad`] in plain Rust: its twin.
+pub(crate) fn sad_twin(a: &[i32], b: &[i32]) -> u64 {
+    a.iter()
+        .zip(b)
+        .map(|(&x, &y)| u64::from((x - y).unsigned_abs()))
+        .sum()
+}
+
+/// The sum of squared differences of `a` and `b`, as long as the shorter, whose samples are
+/// at most 16 bits.
+pub(crate) fn sse(a: &[i32], b: &[i32]) -> u64 {
+    sse_at(level(), a, b)
+}
+
+/// [`sse`] with the instructions of `at`, which the processor must have.
+pub(crate) fn sse_at(at: Level, a: &[i32], b: &[i32]) -> u64 {
+    let n = a.len().min(b.len());
+    let (Some(a), Some(b)) = (a.get(..n), b.get(..n)) else {
+        return 0;
+    };
+    match at {
+        #[cfg(target_arch = "aarch64")]
+        Level::Neon => aarch64::sse(a, b),
+        #[cfg(target_arch = "x86_64")]
+        Level::Avx2 => x86::sse_avx2(a, b),
+        #[cfg(target_arch = "x86_64")]
+        Level::Sse41 => x86::sse_sse41(a, b),
+        Level::Scalar => sse_twin(a, b),
+    }
+}
+
+/// [`sse`] in plain Rust: its twin.
+pub(crate) fn sse_twin(a: &[i32], b: &[i32]) -> u64 {
+    a.iter()
+        .zip(b)
+        .map(|(&x, &y)| {
+            let d = i64::from(x) - i64::from(y);
+            (d * d) as u64
+        })
+        .sum()
+}
+
+#[cfg(test)]
+mod tests;

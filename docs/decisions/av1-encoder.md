@@ -225,6 +225,17 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   calling thread. Every thread count codes the same stream. A row whose thread stops before
   it finishes marks itself abandoned so the rows after it stop waiting, and its tile is
   searched again on the calling thread.
+- **Stage 4: vector instructions,** under `simd.md`, where profiling 1080p frames showed the
+  time going: the forward transform's two matrix products (a third of the encode before),
+  the eight-tap filters of inter prediction, and the sums of absolute and squared differences
+  that motion search, mode choice and every trial's distortion take. NEON on aarch64, AVX2 or
+  SSE4.1 on x86-64, found at run time; the scalar twins elsewhere. The forward transform keeps
+  its arithmetic: each output's products are added in the order the plain code added them,
+  from -0.0, a multiplication and an addition each (no fused multiply-add), so its
+  coefficients, and so every stream, are the same bit for bit on every processor. The sums of
+  differences are integers well under 2^53, the same in any order, as `f64` sums before.
+  Besides, CDEF's strength search gathers each block's neighbours along its direction once
+  instead of for each of the 32 strengths tried, which gives the filter's own results.
 - **Later stages,** as planned: (3) the deblocking filter, CDEF and loop restoration, and rate
   control; (4) tiles, threads, SIMD with safe twins and speed presets; then quality and speed
   against SVT-AV1. The speed rule (`speed-and-memory.md`) holds: apps keep CPU AV1 encoding

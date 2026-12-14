@@ -18,6 +18,7 @@ use crate::inter::Reference;
 use crate::plane::Plane;
 use crate::predict::{Edges, Place, edges, predict};
 use crate::quant::{Quantizer, end_of_block, estimate_bits, trim};
+use crate::simd;
 use crate::tables::{MODE_TO_TXFM, in_intra_set, mode, tx_type};
 use crate::transform::inverse_2d;
 
@@ -262,11 +263,8 @@ impl<'a> Search<'a> {
             let mut sad = 0.0;
             for (e, source) in blocks {
                 predict(e, place, m, 0, &mut pred);
-                sad += source
-                    .iter()
-                    .zip(&pred)
-                    .map(|(s, p)| f64::from((s - p).abs()))
-                    .sum::<f64>();
+                // A sum of integers well under 2^53: the same in any order.
+                sad += simd::sad(source, &pred) as f64;
             }
             scored.push((sad + self.lambda.sqrt() * mode_bits(m), m));
         }
@@ -338,12 +336,12 @@ impl<'a> Search<'a> {
                 break;
             }
             let visible = vw.saturating_sub(x).min(w);
-            distortion += rs
-                .iter()
-                .zip(ss)
-                .take(visible)
-                .map(|(a, b)| f64::from((a - b).pow(2)))
-                .sum::<f64>();
+            let (rs, ss) = (
+                rs.get(..visible).unwrap_or(rs),
+                ss.get(..visible).unwrap_or(ss),
+            );
+            // A sum of integers well under 2^53: the same in any order.
+            distortion += simd::sse(rs, ss) as f64;
         }
         distortion
     }
