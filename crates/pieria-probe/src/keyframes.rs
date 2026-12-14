@@ -10,7 +10,7 @@ use pieria_core::{Error, Limits, Source};
 use pieria_mp4::{Movie, Track};
 use pieria_ts::TransportStream;
 
-use pieria_headers::{h264, hevc, mpeg2};
+use pieria_headers::{h264, hevc, mpeg2, vc1};
 
 use crate::Codec;
 use crate::report::{Container, Details, Report, SCHEMA};
@@ -225,6 +225,7 @@ fn ts<S: Source + ?Sized>(
         Codec::H264 => h264::starts_keyframe(data),
         Codec::Hevc => hevc::starts_keyframe(data),
         Codec::Mpeg2Video => mpeg2::starts_keyframe(data),
+        Codec::Vc1 => vc1::starts_keyframe(data),
         _ => false,
     };
     Ok(

@@ -2,8 +2,10 @@
 # Makes the tagged music files the tag tests read, with ffmpeg run as a black box (and Python for
 # an ID3v2.3 tag as other taggers write it), a fifth of a second of a tone each; then what
 # ffprobe reads of their tags, and of what Melete's music conversion makes of them with ffmpeg
-# (`-map 0:a:0 -map_metadata 0 -vn`). Run it from this folder; the files are committed, so this
-# is only needed to change them.
+# (`-map 0:a:0 -map_metadata 0 -vn`). Then the VC-1 files the VC-1 tests read: ffmpeg has no
+# VC-1 encoder, so Python writes VC-1 headers (SMPTE ST 421:2013) with filler frames, and
+# ffmpeg copies them into Matroska and transport streams. Run it from this folder; the files
+# are committed, so this is only needed to change them.
 set -eu
 
 quiet='-hide_banner -loglevel error -y'
@@ -97,3 +99,68 @@ for source in tags.flac tags-taggers.flac tags.mp3 tags-v23.mp3 tags.m4a tags.op
     rm -f "$out"
   done
 done > tags-ffprobe.txt
+
+# VC-1: an Advanced profile byte stream (annex E) of two entry points, each before an I-frame
+# and four P-frames, and a Main profile stream serialized as annex L lays it out. The frames
+# are a picture type and filler, enough for ffmpeg to copy them, not to decode them.
+python3 - <<'PY'
+import struct
+
+def pack(fields):
+    bits = "".join(format(v, "0%db" % n) for v, n in fields)
+    bits += "0" * (-len(bits) % 8)
+    return bytes(int(bits[i:i + 8], 2) for i in range(0, len(bits), 8))
+
+def escaped(payload):
+    out, zeros = bytearray(), 0
+    for b in payload:
+        if zeros >= 2 and b <= 3:
+            out.append(3)
+            zeros = 0
+        zeros = zeros + 1 if b == 0 else 0
+        out.append(b)
+    return bytes(out)
+
+def unit(suffix, fields):
+    return b"\0\0\1" + bytes([suffix]) + escaped(pack(fields + [(1, 1)]))
+
+# Advanced, level 1, 4:2:0, 176x144 at most, progressive; a display extension of 176x144,
+# 12:11 pixels, 25 frames a second, BT.709 primaries and transfer, BT.601 matrix.
+sequence = unit(0x0F, [(3, 2), (1, 3), (1, 2), (0, 3), (31, 5), (0, 1), (87, 12), (71, 12),
+                       (0, 1), (0, 1), (0, 1), (0, 1), (1, 1), (0, 1), (1, 1), (175, 14),
+                       (143, 14), (1, 1), (2, 4), (1, 1), (0, 1), (2, 8), (1, 4), (1, 1),
+                       (1, 8), (1, 8), (6, 8), (0, 1)])
+# A closed entry point with the loop filter on and no coded size of its own.
+entry = unit(0x0E, [(0, 1), (1, 1), (0, 1), (0, 1), (1, 1), (1, 1), (0, 1), (0, 2), (0, 1),
+                    (0, 1), (0, 2), (0, 1), (0, 1), (0, 1)])
+# Frames whose picture headers start with PTYPE, 110 for I and 0 for P, then filler.
+i_frame = unit(0x0D, [(0b110, 3), (0x5A5A5A, 24)])
+p_frame = unit(0x0D, [(0, 1), (0x5A5A5A, 24)])
+stream = b""
+for gop in range(2):
+    stream += (sequence if gop == 0 else b"") + entry + i_frame + p_frame * 4
+open("vc1-advanced.vc1", "wb").write(stream)
+
+# The Main profile at 176x144 without B-frames, 25 frames a second: the sequence layer, then
+# each frame's KEY flag and size, time in ms and data (FRMCNT, then PTYPE: 0 I, 1 P).
+struct_c = pack([(4, 4), (0, 3), (31, 5), (1, 1), (0, 1), (0, 1), (1, 1), (1, 1), (0, 1),
+                 (0, 2), (1, 1), (0, 1), (0, 1), (0, 1), (0, 1), (0, 3), (0, 2), (0, 1), (1, 1)])
+frames = 10
+rcv = struct.pack("<I", 0xC5000000 | frames) + struct.pack("<I", 4) + struct_c
+rcv += struct.pack("<III", 144, 176, 12)
+rcv += struct.pack("<III", (2 << 29) | 1000, 2_000_000, 25)
+for n in range(frames):
+    key = n % 5 == 0
+    data = pack([(n % 4, 2), (0 if key else 1, 1), (0x5A5A5A, 24)])
+    rcv += struct.pack("<II", (0x80000000 if key else 0) | len(data), n * 40) + data
+open("vc1-main.rcv", "wb").write(rcv)
+PY
+# shellcheck disable=SC2086
+ffmpeg $quiet -f vc1 -framerate 25 -i vc1-advanced.vc1 -c copy vc1-advanced.ts
+# shellcheck disable=SC2086
+ffmpeg $quiet -f vc1 -framerate 25 -i vc1-advanced.vc1 -c copy -mpegts_m2ts_mode 1 \
+  vc1-advanced.m2ts
+# shellcheck disable=SC2086
+ffmpeg $quiet -f vc1 -framerate 25 -i vc1-advanced.vc1 -c copy vc1-advanced.mkv
+# shellcheck disable=SC2086
+ffmpeg $quiet -f vc1test -i vc1-main.rcv -c copy vc1-main.mkv

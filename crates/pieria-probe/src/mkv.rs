@@ -92,11 +92,17 @@ fn needs_frames(codec: &Codec) -> bool {
     )
 }
 
-/// A track's codec: its codec ID's, or AAC in LATM for an `A_MS/ACM` track whose format tag
-/// is ffmpeg's for LATM.
+/// A track's codec: its codec ID's, AAC in LATM for an `A_MS/ACM` track whose format tag is
+/// ffmpeg's for LATM, or VC-1 for a `V_MS/VFW/FOURCC` track whose `BITMAPINFOHEADER` names it.
 fn codec(t: &Track) -> Codec {
     if t.codec_id == "A_MS/ACM" && latm::wave_format_config(&t.codec_private).is_some() {
         return Codec::AacLatm;
+    }
+    if t.codec_id == "V_MS/VFW/FOURCC"
+        && pieria_avi::bitmap_info(&t.codec_private, 0)
+            .is_ok_and(|b| video::vc1_advanced(b.compression).is_some())
+    {
+        return Codec::Vc1;
     }
     Codec::from_matroska(&t.codec_id)
 }
@@ -165,6 +171,7 @@ fn video_details(codec: &Codec, t: &Track, frame: Option<&[u8]>) -> Video {
         Codec::Mpeg2Video => {
             video::mpeg2(&[t.codec_private.as_slice(), frame.unwrap_or_default()].concat())
         }
+        Codec::Vc1 => video::vc1_bitmap(&t.codec_private),
         _ => None,
     }
     .unwrap_or_default();

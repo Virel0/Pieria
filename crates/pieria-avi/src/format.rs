@@ -65,8 +65,9 @@ const EXTENSIBLE: u16 = 0xFFFE;
 /// (`XXXXXXXX-0000-0010-8000-00AA00389B71`, its first three fields little-endian).
 const GUID_TAIL: [u8; 14] = [0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xAA, 0, 0x38, 0x9B, 0x71];
 
-/// Reads a `BITMAPINFOHEADER` from a format chunk's data, which starts at byte `at`.
-pub(crate) fn bitmap_info(data: &[u8], at: u64) -> Result<BitmapInfo, Error> {
+/// Reads a `BITMAPINFOHEADER` from a format chunk's data, which starts at byte `at`, or from
+/// elsewhere the structure is stored, such as Matroska's `V_MS/VFW/FOURCC` setup data.
+pub fn bitmap_info(data: &[u8], at: u64) -> Result<BitmapInfo, Error> {
     let mut f = Fields::new(data, at);
     let _size = f.u32()?;
     let width = f.i32()?;

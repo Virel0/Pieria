@@ -30,7 +30,7 @@ use pieria_core::{Buffered, Error, Limits, Source};
 
 pub use chunks::{Chunk, Timeline, each_chunk, read_chunk};
 pub use codec::{VideoCodec, frames_in_chunk, is_keyframe, video_codec};
-pub use format::{BitmapInfo, Extensible, WaveFormat};
+pub use format::{BitmapInfo, Extensible, WaveFormat, bitmap_info};
 pub use header::{Format, MainHeader, Stream, StreamKind, VideoProperties};
 pub use index::{Entry, Index, IndexKind, read_index};
 pub use keyframes::{Keyframe, keyframes, parameter_sets};
