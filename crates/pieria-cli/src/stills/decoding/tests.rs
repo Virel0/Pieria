@@ -361,7 +361,7 @@ fn decodes_no_more_of_a_group_of_pictures_on_the_processor_than_is_measured() {
         shown.push(s.pts_ns);
         Ok(())
     };
-    let api = (Api::Cpu, Threads::new(2));
+    let api = (Api::Cpu, Some(Threads::new(2)));
     let decoder = decode(&opened, plan, api, &limits, &want, &mut each).unwrap();
     assert_eq!(decoder, "cpu");
     assert_eq!(shown, keys);
@@ -395,7 +395,7 @@ fn leaves_out_an_open_gops_i_picture_before_an_idr_picture_with_the_same_picture
             shown.push((ms(s.pts_ns - start), crc32(f.data)));
             Ok(())
         };
-        let api = (Api::Cpu, Threads::new(2));
+        let api = (Api::Cpu, Some(Threads::new(2)));
         decode(&opened, plan, api, &limits, &want, &mut each).unwrap();
         shown
     };
