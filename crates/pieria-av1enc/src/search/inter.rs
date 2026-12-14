@@ -66,7 +66,8 @@ impl Search<'_> {
     fn inter_choice(&self, r: usize, c: usize, bsl: u32, reference: &Reference<'_>) -> Choice {
         let grid = &self.frame.grid;
         let written = |r, c| grid.entry(r, c).written;
-        let stack = mvstack::find(grid, written, r, c, bsl, ALLOW_HIGH_PRECISION_MV);
+        let tile = self.frame.tile;
+        let stack = mvstack::find_in(grid, written, tile, (r, c, bsl), ALLOW_HIGH_PRECISION_MV);
         let n = 4usize << bsl;
         let (x, y) = (c * 4, r * 4);
         let sources = [

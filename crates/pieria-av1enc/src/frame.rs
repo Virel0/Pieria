@@ -92,21 +92,69 @@ pub(crate) struct Entry {
     pub(crate) written: bool,
 }
 
-/// What the blocks decoded so far were coded with, per 4 × 4 block.
+/// A tile's bounds in 4 × 4 blocks: `MiRowStart`, `MiRowEnd`, `MiColStart` and `MiColEnd`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct TileRect {
+    /// `MiRowStart`.
+    pub(crate) row_start: usize,
+    /// `MiRowEnd`.
+    pub(crate) row_end: usize,
+    /// `MiColStart`.
+    pub(crate) col_start: usize,
+    /// `MiColEnd`.
+    pub(crate) col_end: usize,
+}
+
+impl TileRect {
+    /// The whole frame of `cols` × `rows` 4 × 4 blocks as one tile.
+    pub(crate) fn whole(cols: usize, rows: usize) -> Self {
+        Self {
+            row_start: 0,
+            row_end: rows,
+            col_start: 0,
+            col_end: cols,
+        }
+    }
+
+    /// `is_inside( r, c )`: whether the 4 × 4 block at `r`, `c` lies in the tile.
+    pub(crate) fn inside(&self, r: isize, c: isize) -> bool {
+        let within = |v: isize, from: usize, to: usize| v >= from as isize && v < to as isize;
+        within(r, self.row_start, self.row_end) && within(c, self.col_start, self.col_end)
+    }
+}
+
+/// What the blocks decoded so far were coded with, per 4 × 4 block, over a frame or one tile
+/// of it.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Grid {
+    /// `MiCols` and `MiRows` of the frame.
     cols: usize,
     rows: usize,
+    /// The first column and row held, and how many of each.
+    col0: usize,
+    row0: usize,
+    width: usize,
+    height: usize,
     entries: Vec<Entry>,
 }
 
 impl Grid {
     /// An empty grid of `cols` × `rows` 4 × 4 blocks.
     pub(crate) fn new(cols: usize, rows: usize) -> Self {
+        Self::of_tile(cols, rows, TileRect::whole(cols, rows))
+    }
+
+    /// An empty grid holding the blocks of `tile` of a frame of `cols` × `rows`.
+    pub(crate) fn of_tile(cols: usize, rows: usize, tile: TileRect) -> Self {
+        let (width, height) = (tile.col_end - tile.col_start, tile.row_end - tile.row_start);
         Self {
             cols,
             rows,
-            entries: vec![Entry::default(); cols * rows],
+            col0: tile.col_start,
+            row0: tile.row_start,
+            width,
+            height,
+            entries: vec![Entry::default(); width * height],
         }
     }
 
@@ -115,16 +163,18 @@ impl Grid {
         (self.cols, self.rows)
     }
 
-    /// The entry at `r`, `c`; an empty one outside the grid.
+    /// Where the entry at `r`, `c` is held, if it is.
+    fn index(&self, r: usize, c: usize) -> Option<usize> {
+        let (r, c) = (r.checked_sub(self.row0)?, c.checked_sub(self.col0)?);
+        (r < self.height && c < self.width).then_some(r * self.width + c)
+    }
+
+    /// The entry at `r`, `c`; an empty one outside what the grid holds.
     pub(crate) fn entry(&self, r: usize, c: usize) -> Entry {
-        if r < self.rows && c < self.cols {
-            self.entries
-                .get(r * self.cols + c)
-                .copied()
-                .unwrap_or_default()
-        } else {
-            Entry::default()
-        }
+        self.index(r, c)
+            .and_then(|i| self.entries.get(i))
+            .copied()
+            .unwrap_or_default()
     }
 
     /// `Mi_Width_Log2[ MiSizes[ r ][ c ] ]` (square blocks only).
@@ -155,11 +205,25 @@ impl Grid {
         self.fill(block.r, block.c, 1 << block.bsl, entry);
     }
 
+    /// The rows and columns of the square of `n` 4 × 4 blocks at `r`, `c` that the grid
+    /// holds.
+    fn square(
+        &self,
+        r: usize,
+        c: usize,
+        n: usize,
+    ) -> (std::ops::Range<usize>, std::ops::Range<usize>) {
+        let rows = r.max(self.row0)..(r + n).min(self.row0 + self.height);
+        let cols = c.max(self.col0)..(c + n).min(self.col0 + self.width);
+        (rows, cols)
+    }
+
     /// Sets the square of `n` 4 × 4 blocks at `r`, `c` (inside the frame) to `entry`.
     pub(crate) fn fill(&mut self, r: usize, c: usize, n: usize, entry: Entry) {
-        for r in r..(r + n).min(self.rows) {
-            for c in c..(c + n).min(self.cols) {
-                if let Some(e) = self.entries.get_mut(r * self.cols + c) {
+        let (rows, cols) = self.square(r, c, n);
+        for r in rows {
+            for c in cols.clone() {
+                if let Some(e) = self.index(r, c).and_then(|i| self.entries.get_mut(i)) {
                     *e = entry;
                 }
             }
@@ -168,9 +232,10 @@ impl Grid {
 
     /// The entries of the square of `n` 4 × 4 blocks at `r`, `c`, to put back later.
     pub(crate) fn save(&self, r: usize, c: usize, n: usize) -> Vec<Entry> {
+        let (rows, cols) = self.square(r, c, n);
         let mut out = Vec::with_capacity(n * n);
-        for r in r..(r + n).min(self.rows) {
-            for c in c..(c + n).min(self.cols) {
+        for r in rows {
+            for c in cols.clone() {
                 out.push(self.entry(r, c));
             }
         }
@@ -179,14 +244,28 @@ impl Grid {
 
     /// Puts back what [`Grid::save`] took for the same square.
     pub(crate) fn restore(&mut self, r: usize, c: usize, n: usize, saved: &[Entry]) {
+        let (rows, cols) = self.square(r, c, n);
         let mut entries = saved.iter();
-        for r in r..(r + n).min(self.rows) {
-            for c in c..(c + n).min(self.cols) {
-                if let (Some(&e), Some(d)) =
-                    (entries.next(), self.entries.get_mut(r * self.cols + c))
-                {
+        for r in rows {
+            for c in cols.clone() {
+                if let (Some(&e), Some(d)) = (
+                    entries.next(),
+                    self.index(r, c).and_then(|i| self.entries.get_mut(i)),
+                ) {
                     *d = e;
                 }
+            }
+        }
+    }
+
+    /// Copies every entry `tile` holds into this grid.
+    pub(crate) fn merge(&mut self, tile: &Grid) {
+        for (i, line) in tile.entries.chunks(tile.width.max(1)).enumerate() {
+            let Some(start) = self.index(tile.row0 + i, tile.col0) else {
+                continue;
+            };
+            if let Some(dst) = self.entries.get_mut(start..start + line.len()) {
+                dst.copy_from_slice(line);
             }
         }
     }
@@ -231,13 +310,13 @@ impl Decoded {
         }
     }
 
-    /// `clear_block_decoded_flags( r, c, sbSize4 )` (5.11.3) for a frame of one tile of
-    /// `mi_cols` × `mi_rows` 4 × 4 blocks, 4:2:0.
-    pub(crate) fn clear(&mut self, r: usize, c: usize, mi_cols: usize, mi_rows: usize) {
+    /// `clear_block_decoded_flags( r, c, sbSize4 )` (5.11.3) for the superblock at `r`, `c`
+    /// of `tile`, 4:2:0.
+    pub(crate) fn clear(&mut self, r: usize, c: usize, tile: TileRect) {
         for plane in 0..3 {
             let sub = usize::from(plane > 0);
-            let width4 = ((mi_cols - c) >> sub) as isize;
-            let height4 = ((mi_rows - r) >> sub) as isize;
+            let width4 = ((tile.col_end - c) >> sub) as isize;
+            let height4 = ((tile.row_end - r) >> sub) as isize;
             let last = (SB4 >> sub) as isize;
             for y in -1..=last {
                 for x in -1..=last {
@@ -271,8 +350,6 @@ pub(crate) struct FrameState {
     pub(crate) recon: [Plane; 3],
     /// What each 4 × 4 block was coded with.
     pub(crate) grid: Grid,
-    /// `BlockDecoded`.
-    pub(crate) decoded: Decoded,
 }
 
 impl FrameState {
@@ -283,5 +360,80 @@ impl FrameState {
         } else {
             (self.width.div_ceil(2), self.height.div_ceil(2))
         }
+    }
+}
+
+/// One tile's part of a frame being encoded: the frame's source, and the tile's own
+/// reconstruction, grid and `BlockDecoded` flags, which no block outside the tile reads.
+#[derive(Debug)]
+pub(crate) struct TileState<'a> {
+    /// `BitDepth`.
+    pub(crate) bit_depth: u8,
+    /// `base_q_idx`.
+    pub(crate) qindex: u8,
+    /// The frame's size in luma samples.
+    pub(crate) width: usize,
+    /// See `width`.
+    pub(crate) height: usize,
+    /// `MiCols`.
+    pub(crate) mi_cols: usize,
+    /// `MiRows`.
+    pub(crate) mi_rows: usize,
+    /// The frame's pictures, extended past their edges.
+    pub(crate) source: &'a [Plane; 3],
+    /// `CurrFrame` over the tile's superblocks.
+    pub(crate) recon: [Plane; 3],
+    /// What each 4 × 4 block of the tile was coded with.
+    pub(crate) grid: Grid,
+    /// `BlockDecoded`.
+    pub(crate) decoded: Decoded,
+    /// The tile's bounds.
+    pub(crate) tile: TileRect,
+}
+
+impl TileState<'_> {
+    /// The visible size of `plane`: the frame's, or half of it rounded up for chroma.
+    pub(crate) fn visible(&self, plane: usize) -> (usize, usize) {
+        if plane == 0 {
+            (self.width, self.height)
+        } else {
+            (self.width.div_ceil(2), self.height.div_ceil(2))
+        }
+    }
+}
+
+impl FrameState {
+    /// The state a search of `tile` starts from: its part of the reconstruction, which a tile
+    /// writes before it reads, empty.
+    pub(crate) fn tile(&self, tile: TileRect) -> TileState<'_> {
+        let x0 = tile.col_start * 4;
+        let y0 = tile.row_start * 4;
+        // Up to the next whole superblock, which the planes hold.
+        let w = tile.col_end.div_ceil(SB4) * 64 - x0;
+        let h = tile.row_end.div_ceil(SB4) * 64 - y0;
+        TileState {
+            bit_depth: self.bit_depth,
+            qindex: self.qindex,
+            width: self.width,
+            height: self.height,
+            mi_cols: self.mi_cols,
+            mi_rows: self.mi_rows,
+            source: &self.source,
+            recon: std::array::from_fn(|plane| {
+                let sub = usize::from(plane > 0);
+                Plane::window(x0 >> sub, y0 >> sub, w >> sub, h >> sub)
+            }),
+            grid: Grid::of_tile(self.mi_cols, self.mi_rows, tile),
+            decoded: Decoded::default(),
+            tile,
+        }
+    }
+
+    /// Puts a searched tile's reconstruction and grid into the frame's.
+    pub(crate) fn merge(&mut self, recon: &[Plane; 3], grid: &Grid) {
+        for (dst, src) in self.recon.iter_mut().zip(recon) {
+            src.copy_into(dst);
+        }
+        self.grid.merge(grid);
     }
 }

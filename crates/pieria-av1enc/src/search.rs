@@ -13,7 +13,7 @@
 mod inter;
 
 use crate::forward::Forward;
-use crate::frame::{Block, Decoded, Entry, FrameState, Node, SB4};
+use crate::frame::{Block, Decoded, Entry, Node, SB4, TileState};
 use crate::inter::Reference;
 use crate::plane::Plane;
 use crate::predict::{Edges, Place, edges, predict};
@@ -52,9 +52,9 @@ struct Snapshot {
     decoded: Decoded,
 }
 
-/// Searches and reconstructs a frame's superblocks.
+/// Searches and reconstructs the superblocks of a tile.
 pub(crate) struct Search<'a> {
-    frame: &'a mut FrameState,
+    frame: TileState<'a>,
     forward: &'a Forward,
     quantizer: Quantizer,
     lambda: f64,
@@ -65,10 +65,10 @@ pub(crate) struct Search<'a> {
 }
 
 impl<'a> Search<'a> {
-    /// A search over `frame` with the transforms of `forward`, sending coefficients if
-    /// `coefficients`, and predicting from `reference` too in an inter frame.
+    /// A search over the tile of `frame` with the transforms of `forward`, sending
+    /// coefficients if `coefficients`, and predicting from `reference` too in an inter frame.
     pub(crate) fn new(
-        frame: &'a mut FrameState,
+        frame: TileState<'a>,
         forward: &'a Forward,
         coefficients: bool,
         reference: Option<&'a Reference<'a>>,
@@ -84,10 +84,15 @@ impl<'a> Search<'a> {
         }
     }
 
+    /// The tile's state: its reconstruction and grid so far.
+    pub(crate) fn finish(self) -> TileState<'a> {
+        self.frame
+    }
+
     /// Decides and reconstructs the superblock at 4 × 4 block row `r`, column `c`.
     pub(crate) fn superblock(&mut self, r: usize, c: usize) -> Node {
-        let (cols, rows) = (self.frame.mi_cols, self.frame.mi_rows);
-        self.frame.decoded.clear(r, c, cols, rows);
+        let tile = self.frame.tile;
+        self.frame.decoded.clear(r, c, tile);
         if self.reference.is_some() {
             self.partition(r, c, 4).0
         } else {
@@ -348,8 +353,9 @@ impl<'a> Search<'a> {
             x,
             y,
             log2,
-            left: c > 0,
-            above: r > 0,
+            // AvailL and AvailU: is_inside( r, c - 1 ) and is_inside( r - 1, c ).
+            left: c > self.frame.tile.col_start,
+            above: r > self.frame.tile.row_start,
             above_right: self.frame.decoded.get(plane, sr - 1, sc + step),
             below_left: self.frame.decoded.get(plane, sr + step, sc - 1),
             max_x: ((self.frame.mi_cols * 4) >> sub) - 1,

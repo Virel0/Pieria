@@ -4,21 +4,22 @@
 //! parser, which follows the references: nothing panics, each unit holds one shown frame of
 //! the size asked for, a key frame at the start of each interval and an inter frame otherwise,
 //! at the quantizer it reports (at constant quality, the one asked for or a coarser one),
-//! within Annex A's least compression ratio, its one tile runs to the end of the frame OBU, its
-//! loop filter levels are 0 unless the deblocking filter is on, its CDEF strengths 0 unless
-//! CDEF is, it uses no loop restoration unless that is on, and the reconstruction has the
-//! picture's shape. Whether the tiles decode is checked against a real decoder in the crate's
-//! tests, not here.
+//! within Annex A's least compression ratio, its tiles are the ones its tiling asks for, end to
+//! end up to the end of the unit, its CDFs are saved and loaded only when the tiling carries
+//! them, its loop filter levels are 0 unless the deblocking filter is on, its CDEF strengths 0
+//! unless CDEF is, it uses no loop restoration unless that is on, and the reconstruction has
+//! the picture's shape. Whether the tiles decode is checked against a real decoder in the
+//! crate's tests, not here.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use pieria_av1enc::{Gop, Picture, Rate, Settings, Tools};
+use pieria_av1enc::{Gop, Picture, Rate, Settings, Spacing, Tiling, Tools};
 use pieria_core::Limits;
 use pieria_headers::av1::{FrameType, Stream};
 
 fuzz_target!(|data: &[u8]| {
-    let Some((&[a, b, c, d, e], samples)) = data.split_first_chunk::<5>() else {
+    let Some((&[a, b, c, d, e, t], samples)) = data.split_first_chunk::<6>() else {
         return;
     };
     let settings = Settings {
@@ -37,6 +38,35 @@ fuzz_target!(|data: &[u8]| {
         cdef: e & 0x20 != 0,
         restoration: e & 0x40 != 0,
     };
+    // Bits 0-1 of `t`: about 2^n tile columns; bits 2-3: rows; bits 5-6: 1 to 4 tile groups;
+    // bit 4: CDFs carried; bit 7: tiles of one superblock each, their sizes coded.
+    let (sb_cols, sb_rows) = (settings.width.div_ceil(64), settings.height.div_ceil(64));
+    let mut tiling = if t & 0x80 != 0 {
+        Tiling {
+            spacing: Spacing::Sizes {
+                columns: vec![1; sb_cols as usize],
+                rows: vec![1; sb_rows as usize],
+            },
+            ..Tiling::default()
+        }
+    } else {
+        Tiling::uniform(t & 3, (t >> 2) & 3)
+    };
+    tiling.carry_cdfs = t & 0x10 != 0;
+    tiling.groups = 1 + u32::from((t >> 5) & 3);
+    let tile_count = match &tiling.spacing {
+        Spacing::Uniform {
+            columns_log2,
+            rows_log2,
+        } => {
+            let count = |sbs: u32, log2: u8| {
+                let log2 = u32::from(log2).min(sbs.next_power_of_two().trailing_zeros());
+                sbs.div_ceil(sbs.div_ceil(1 << log2))
+            };
+            count(sb_cols, *columns_log2) * count(sb_rows, *rows_log2)
+        }
+        Spacing::Sizes { .. } => sb_cols * sb_rows,
+    };
     let (w, h) = (settings.width as usize, settings.height as usize);
     let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
     let max = (1u16 << settings.bit_depth) - 1;
@@ -51,7 +81,7 @@ fuzz_target!(|data: &[u8]| {
             })
             .collect()
     };
-    let mut gop = Gop::new(settings, key_interval, &Limits::default())
+    let mut gop = Gop::tiled(settings, key_interval, &tiling, &Limits::default())
         .unwrap()
         .with_tools(tools);
     let sized = e & 0x80 != 0;
@@ -111,9 +141,17 @@ fuzz_target!(|data: &[u8]| {
         if !tools.restoration {
             assert_eq!(header.loop_restoration.frame_restoration_type, [0; 3]);
         }
+        let info = &header.tile_info;
+        assert_eq!(info.num_tiles(), tile_count);
+        assert!(u32::from(info.context_update_tile_id) < tile_count);
+        assert_eq!(header.disable_frame_end_update_cdf, !tiling.carry_cdfs);
+        let loads = !key && tiling.carry_cdfs;
+        assert_eq!(header.primary_ref_frame, if loads { 0 } else { 7 });
         let tiles = &frames[0].tiles;
-        assert_eq!(tiles.len(), 1);
-        assert_eq!(tiles[0].offset + tiles[0].size, coded.data.len());
+        assert_eq!(tiles.len() as u32, tile_count);
+        let last = tiles.last().unwrap();
+        assert_eq!(last.offset + last.size, coded.data.len());
+        assert!(tiles.windows(2).all(|p| p[0].offset + p[0].size <= p[1].offset));
         // The tile ends in its trailing bit: the last byte isn't zero.
         assert_ne!(coded.data.last(), Some(&0));
         let sizes: Vec<usize> = coded.reconstruction.iter().map(Vec::len).collect();

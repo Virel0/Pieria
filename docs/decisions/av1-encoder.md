@@ -184,6 +184,33 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   interval of 30 frames after the first three lands within 2% of the target; real streams in
   the tests land within 5%. There is one pass and no look-ahead, so a scene change costs the
   frames after it.
+- **Stage 4: tiles.** `Encoder::tiled` and `Gop::tiled` take a `Tiling`: uniform spacing
+  (about 2^C columns and 2^R rows of equal width and height, as `tile_info( )` divides them,
+  held between what the frame needs and what it allows) or explicit column widths and row
+  heights in superblocks, refused unless they meet 5.9.15's limits; the tiles shared among 1 or
+  more tile groups (one group in the frame OBU, more as a frame header OBU and a tile group OBU
+  each, with `tg_start` and `tg_end`); and whether CDFs carry from frame to frame.
+  `Encoder::new` and `Gop::new` keep one tile and code what stage 3 coded bit for bit; frames
+  past one tile (over 64 superblocks across, or 2304 in all) now code with the fewest tiles
+  they need. Each tile is searched as a decoder decodes it: availability (`AvailU`, `AvailL`,
+  the above-right and below-left flags of `clear_block_decoded_flags`) and the motion vector
+  stack's candidates stop at the tile's edges (`is_inside`), so a tile reads no block of
+  another and can be searched apart, from its own part of the reconstruction and grid, put
+  into the frame's afterwards. Each tile is then written with its own arithmetic coder from
+  the frame's CDFs, its above contexts and loop restoration references cleared; the size of
+  every tile but the last of each group takes the fewest bytes (`TileSizeBytes`) the largest
+  needs. The in-loop filters run over the whole frame, across tile edges, as 7.14 to 7.17
+  apply them. The level claimed also holds the tiles: the smallest whose `MaxTiles` and
+  `MaxTileCols` hold them, or 31 where a tile is under 8 samples on a side inside the frame.
+- **Carried CDFs:** with `carry_cdfs`, frames are coded with `disable_frame_end_update_cdf` 0,
+  and each inter frame names slot 0 as its `primary_ref_frame`, so it starts from the CDFs the
+  frame before saved rather than the defaults (`load_cdfs`, the counts set to 0), its
+  coefficient CDFs included whatever its quantizer. The frame saves the CDFs its
+  `context_update_tile_id` tile ended with: the tile of most bytes, which adapted to the most
+  symbols (the first such on a tie). Only `Gop` carries them; `Encoder::encode_inter`, which
+  isn't told the frame before's CDFs, starts from the defaults. On the small moving patterns
+  checked, carrying saved 1–2% of the bytes; it is off by default so that earlier streams stay
+  the same.
 - **Later stages,** as planned: (3) the deblocking filter, CDEF and loop restoration, and rate
   control; (4) tiles, threads, SIMD with safe twins and speed presets; then quality and speed
   against SVT-AV1. The speed rule (`speed-and-memory.md`) holds: apps keep CPU AV1 encoding

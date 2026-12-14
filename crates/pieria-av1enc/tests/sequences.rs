@@ -9,7 +9,11 @@
     reason = "a test stops at the first surprise"
 )]
 
+mod common;
+
 use std::path::Path;
+
+use common::moving;
 
 use pieria_av1enc::{Gop, Picture, Rate, Settings, Tools};
 use pieria_bits::crc32_ieee;
@@ -69,59 +73,6 @@ fn encode_rated(
         }
     }
     (stream, decoded)
-}
-
-/// `T( t, P, A )` of `files/make.sh`: a triangle wave of period `p` from 0 to `a`.
-fn tri(t: i64, p: i64, a: i64) -> i64 {
-    (2 * t.rem_euclid(p) - p).abs() * a / p
-}
-
-/// The moving pictures `files/make.sh` makes for `pan`, `zoom` and `noise`, as raw
-/// `yuv420p` or `yuv420p10le` bytes: see `moving` there.
-fn moving(kind: &str, settings: Settings, frames: i64) -> Vec<u8> {
-    let (w, h) = (i64::from(settings.width), i64::from(settings.height));
-    let wide = settings.bit_depth > 8;
-    let mut out = Vec::new();
-    for f in 0..frames {
-        let planes = [
-            (w, h, 1),
-            ((w + 1) / 2, (h + 1) / 2, 2),
-            ((w + 1) / 2, (h + 1) / 2, 2),
-        ];
-        for (p, (pw, ph, s)) in (0i64..).zip(planes) {
-            for y in 0..ph {
-                for x in 0..pw {
-                    let v = if kind == "noise" {
-                        let n = (2_654_435_761 * x
-                            + 2_246_822_519 * y
-                            + 3_266_489_917 * p
-                            + 668_265_263 * f)
-                            & 0xFFFF_FFFF;
-                        (n ^ (n >> 15)) & ((1 << settings.bit_depth) - 1)
-                    } else {
-                        let (mut gx, mut gy) = (16 * s * x, 16 * s * y);
-                        if kind == "pan" {
-                            (gx, gy) = (gx + 38 * f, gy - 26 * f);
-                        } else {
-                            gx = (64 * gx + 8 * w * f).div_euclid(64 + f);
-                            gy = (64 * gy + 8 * h * f).div_euclid(64 + f);
-                        }
-                        let v = 20
-                            + tri(gx, 640, 90)
-                            + tri(gy + gx.div_euclid(3), 448, 70)
-                            + tri(gx - 2 * gy + 448 * p, 1024, 60);
-                        if wide { v * 4 + (x + y) % 4 } else { v }
-                    };
-                    if wide {
-                        out.extend_from_slice(&(v as u16).to_le_bytes());
-                    } else {
-                        out.push(v as u8);
-                    }
-                }
-            }
-        }
-    }
-    out
 }
 
 #[test]

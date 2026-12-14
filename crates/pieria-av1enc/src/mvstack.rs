@@ -6,7 +6,7 @@
 //! `NEARMV` and `NEWMV` start from, and the contexts of `new_mv`, `zero_mv`, `ref_mv` and
 //! `drl_mode`.
 
-use crate::frame::{Entry, Grid, Mv, inter_mode};
+use crate::frame::{Entry, Grid, Mv, TileRect, inter_mode};
 
 /// `REF_CAT_LEVEL`: the bonus weight of the candidates next to the block.
 const REF_CAT_LEVEL: u32 = 640;
@@ -56,9 +56,8 @@ impl Stack {
     }
 }
 
-/// The search of 7.10.2 for the square block of `1 << bsl` 4 × 4 blocks at `r`, `c`: `grid`
-/// holds what was coded so far, and `written` says which of its entries a decoder would have
-/// decoded before this block.
+/// [`find_in`] for a frame of one tile.
+#[cfg(test)]
 pub(crate) fn find<F: Fn(usize, usize) -> bool>(
     grid: &Grid,
     written: F,
@@ -68,9 +67,30 @@ pub(crate) fn find<F: Fn(usize, usize) -> bool>(
     allow_hp: bool,
 ) -> Stack {
     let (cols, rows) = grid.dims();
+    find_in(
+        grid,
+        written,
+        TileRect::whole(cols, rows),
+        (r, c, bsl),
+        allow_hp,
+    )
+}
+
+/// The search of 7.10.2 for the square block of `1 << bsl` 4 × 4 blocks at `r`, `c` of
+/// `tile`: `grid` holds what was coded so far, and `written` says which of its entries a
+/// decoder would have decoded before this block.
+pub(crate) fn find_in<F: Fn(usize, usize) -> bool>(
+    grid: &Grid,
+    written: F,
+    tile: TileRect,
+    (r, c, bsl): (usize, usize, u32),
+    allow_hp: bool,
+) -> Stack {
+    let (cols, rows) = grid.dims();
     let mut f = Finder {
         grid,
         written,
+        tile,
         r: r as isize,
         c: c as isize,
         n4: 1 << bsl,
@@ -88,6 +108,7 @@ pub(crate) fn find<F: Fn(usize, usize) -> bool>(
 struct Finder<'a, F> {
     grid: &'a Grid,
     written: F,
+    tile: TileRect,
     r: isize,
     c: isize,
     /// `bw4` and `bh4`: square blocks only.
@@ -141,8 +162,9 @@ impl<F: Fn(usize, usize) -> bool> Finder<'_, F> {
         self.contexts_and_clamping(close, total, new);
     }
 
+    /// `is_inside( r, c )`: the candidate lies in the tile.
     fn inside(&self, r: isize, c: isize) -> bool {
-        (0..self.rows).contains(&r) && (0..self.cols).contains(&c)
+        self.tile.inside(r, c)
     }
 
     fn entry(&self, r: isize, c: isize) -> Entry {

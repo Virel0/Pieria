@@ -1,19 +1,20 @@
 //! The encoder: settings, pictures in, temporal units and reconstructions out.
 
+mod tiled;
+
 use pieria_core::{Error, Limits};
 
 use crate::cdef;
-use crate::coeffs::Frame;
+use crate::cdf::Cdfs;
 use crate::deblock::{self, Area, LoopFilter};
 use crate::forward::Forward;
-use crate::frame::{Decoded, FrameState, Grid, SB4};
+use crate::frame::{FrameState, Grid, SB4};
 use crate::inter::Reference;
 use crate::obu::{self, Stream, fits_one_tile, kind};
 use crate::plane::Plane;
 use crate::restore;
-use crate::search::Search;
+use crate::tiles::{Layout, Tiling};
 use crate::tools::{Filters, Tools};
-use crate::write::TileWriter;
 
 /// What to encode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,7 +22,8 @@ pub struct Settings {
     /// The pictures' width in luma samples, 1 to 4096.
     pub width: u32,
     /// Their height, 1 to 65536 (the sequence header's 16 bits), with `width × height` at most
-    /// 4096 × 2304 (one tile).
+    /// 4096 × 2304 in one tile ([`Encoder::new`]); larger frames need more tiles
+    /// ([`Encoder::tiled`]).
     pub height: u32,
     /// 8 or 10.
     pub bit_depth: u8,
@@ -45,7 +47,8 @@ pub struct Picture<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Encoded {
     /// A temporal unit in the low overhead format (5.2): a temporal delimiter, the sequence
-    /// header, and a frame OBU.
+    /// header, and a frame OBU, or with several tile groups a frame header OBU and a tile group
+    /// OBU for each.
     pub data: Vec<u8>,
     /// The picture as a decoder reconstructs it, planes laid out as [`Picture`]'s.
     pub reconstruction: [Vec<u16>; 3],
@@ -61,13 +64,40 @@ pub struct Encoder {
     settings: Settings,
     forward: Forward,
     tools: Tools,
+    /// How frames are split into tiles.
+    layout: Layout,
+    /// The `seq_level_idx` the sequence header claims.
+    level: u32,
+}
+
+/// What an inter frame predicts from: the reconstruction of the frame before and, where the
+/// tiling carries CDFs, the CDFs that frame saved.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Previous<'a> {
+    /// The reconstruction, as [`Encoded`] gives it.
+    pub(crate) planes: &'a [Vec<u16>; 3],
+    /// The CDFs the frame saved (its context update tile's), if they carry.
+    pub(crate) cdfs: Option<&'a Cdfs>,
 }
 
 impl Encoder {
-    /// An encoder for `settings`, refused if its largest allocation would pass `limits`'
+    /// An encoder for `settings`, coding each frame as one tile; refused if one tile can't
+    /// hold the frame (see [`Encoder::tiled`]) or as [`Encoder::tiled`] refuses.
+    pub fn new(settings: Settings, limits: &Limits) -> Result<Self, Error> {
+        if !fits_one_tile(settings.width, settings.height) {
+            return Err(Error::Unsupported {
+                at: 0,
+                what: "AV1 frames larger than one tile, or over 65536 tall",
+            });
+        }
+        Self::tiled(settings, &Tiling::default(), limits)
+    }
+
+    /// An encoder for `settings` splitting each frame into tiles as `tiling` says, refused for
+    /// a tiling the frame can't take, or if its largest allocation would pass `limits`'
     /// `max_allocation`: a frame's bytes, held to [`obu::max_frame_bytes`], or a luma plane
     /// extended to whole superblocks, 2 bytes a sample, whichever is larger.
-    pub fn new(settings: Settings, limits: &Limits) -> Result<Self, Error> {
+    pub fn tiled(settings: Settings, tiling: &Tiling, limits: &Limits) -> Result<Self, Error> {
         let Settings {
             width,
             height,
@@ -80,20 +110,23 @@ impl Encoder {
                 what: "AV1 encoder settings",
             });
         }
-        if !fits_one_tile(width, height) || height > 1 << 16 {
+        if width > 1 << 16 || height > 1 << 16 {
             return Err(Error::Unsupported {
                 at: 0,
                 what: "AV1 frames larger than one tile, or over 65536 tall",
             });
         }
-        // The temporal unit holds the frame OBU and at most 64 bytes of other OBUs; the tile's
-        // buffer and the frame OBU's payload are smaller.
+        // The temporal unit holds the frame's OBUs and at most 64 bytes of other OBUs; the
+        // tiles' buffers and the OBUs' payloads are smaller.
         let plane = u64::from(width.div_ceil(64) * 64) * u64::from(height.div_ceil(64) * 64) * 2;
         limits.allocation(plane.max(obu::max_frame_bytes(width, height) + 64), 0)?;
+        let layout = Layout::new(width, height, tiling)?;
         Ok(Self {
             settings,
             forward: Forward::new(),
             tools: Tools::NONE,
+            level: obu::level_of(width, height, &layout),
+            layout,
         })
     }
 
@@ -114,6 +147,11 @@ impl Encoder {
         self.settings
     }
 
+    /// Whether each frame's CDFs carry to the next.
+    pub(crate) fn carries_cdfs(&self) -> bool {
+        self.layout.carry
+    }
+
     fn stream(&self) -> Stream {
         Stream {
             width: self.settings.width,
@@ -127,7 +165,7 @@ impl Encoder {
         let mut out = Vec::new();
         obu::obu(
             kind::SEQUENCE_HEADER,
-            &obu::sequence_header(&self.stream(), self.tools),
+            &obu::sequence_header_at(&self.stream(), self.tools, self.level),
             &mut out,
         );
         out
@@ -139,7 +177,7 @@ impl Encoder {
     /// sequence header OBU as its `configOBUs`.
     pub fn config_record(&self) -> Vec<u8> {
         let high_bitdepth = u8::from(self.settings.bit_depth > 8);
-        let level = obu::level(self.settings.width, self.settings.height) as u8;
+        let level = self.level as u8;
         // seq_profile 0 and seq_level_idx_0 as the sequence header has it; seq_tier_0 0,
         // high_bitdepth, twelve_bit 0, monochrome 0, chroma_subsampling_x and _y 1,
         // chroma_sample_position 0 (unknown).
@@ -148,56 +186,66 @@ impl Encoder {
         out
     }
 
-    /// Encodes `picture` as a key frame. A frame whose OBU would be more than
+    /// Encodes `picture` as a key frame. A frame whose OBUs would be more than
     /// [`obu::max_frame_bytes`] is coded again at coarser quantizers, then if need be without
     /// coefficients, so no frame breaks its level's least compression ratio.
     pub fn encode(&self, picture: &Picture<'_>) -> Result<Encoded, Error> {
-        self.code(picture, None, self.settings.quantizer)
+        Ok(self.encode_at(picture, None, self.settings.quantizer)?.0)
     }
 
     /// Encodes `picture` as an inter frame predicting from `reference`, which must be the
     /// reconstruction of the frame a decoder decoded just before (as [`Encoded`] gives it):
     /// the frame refreshes reference slot 0 only, and every reference it names is slot 0, which
-    /// the frame before refreshed. Its bytes are held to the same bound as a key frame's.
+    /// the frame before refreshed. It starts from the default CDFs. Its bytes are held to the
+    /// same bound as a key frame's.
     pub fn encode_inter(
         &self,
         picture: &Picture<'_>,
         reference: &[Vec<u16>; 3],
     ) -> Result<Encoded, Error> {
-        self.encode_at(picture, Some(reference), self.settings.quantizer)
+        let previous = Previous {
+            planes: reference,
+            cdfs: None,
+        };
+        Ok(self
+            .encode_at(picture, Some(previous), self.settings.quantizer)?
+            .0)
     }
 
     /// Encodes `picture` as [`Encoder::encode`] does, or as [`Encoder::encode_inter`] does
-    /// from `reference`, at `quantizer` (1 to 255) in place of the settings' one.
+    /// from `previous` (and its CDFs, if they carry), at `quantizer` (1 to 255) in place of the
+    /// settings' one; with the CDFs the frame saves for the next.
     pub(crate) fn encode_at(
         &self,
         picture: &Picture<'_>,
-        reference: Option<&[Vec<u16>; 3]>,
+        previous: Option<Previous<'_>>,
         quantizer: u8,
-    ) -> Result<Encoded, Error> {
-        let Some(reference) = reference else {
+    ) -> Result<(Encoded, Cdfs), Error> {
+        let Some(previous) = previous else {
             return self.code(picture, None, quantizer.max(1));
         };
         let (w, h) = (self.settings.width, self.settings.height);
         let reference =
-            Reference::new(reference, w as usize, h as usize).ok_or(Error::Invalid {
+            Reference::new(previous.planes, w as usize, h as usize).ok_or(Error::Invalid {
                 at: 0,
                 what: "AV1 encoder reference planes",
             })?;
-        self.code(picture, Some(&reference), quantizer.max(1))
+        let from = (reference, previous.cdfs.filter(|_| self.layout.carry));
+        self.code(picture, Some(from), quantizer.max(1))
     }
 
-    /// Codes `picture` as a key frame, or an inter frame from `reference`, at `quantizer` or
-    /// coarser ones until it fits.
+    /// Codes `picture` as a key frame, or an inter frame from a reference (and its CDFs), at
+    /// `quantizer` or coarser ones until it fits.
     fn code(
         &self,
         picture: &Picture<'_>,
-        reference: Option<&Reference<'_>>,
+        from: Option<(Reference<'_>, Option<&Cdfs>)>,
         quantizer: u8,
-    ) -> Result<Encoded, Error> {
+    ) -> Result<(Encoded, Cdfs), Error> {
+        let from = from.as_ref().map(|(r, c)| (r, *c));
         let mut qindex = quantizer;
         loop {
-            if let Some(coded) = self.attempt(picture, qindex, true, reference)? {
+            if let Some(coded) = self.attempt(picture, qindex, true, from)? {
                 return Ok(coded);
             }
             if qindex == u8::MAX {
@@ -205,82 +253,60 @@ impl Encoder {
             }
             qindex = qindex.saturating_add((qindex / 2).max(32));
         }
-        self.attempt(picture, u8::MAX, false, reference)?
+        self.attempt(picture, u8::MAX, false, from)?
             .ok_or(Error::Invalid {
                 at: 0,
                 what: "AV1 encoder: a frame without coefficients past its byte bound",
             })
     }
 
-    /// Codes `picture` at `qindex`, with coefficients if `coefficients`; none if the frame's
-    /// OBU would be more than its bound.
+    /// Codes `picture` at `qindex`, with coefficients if `coefficients`, as an inter frame if
+    /// there is a reference to predict `from`; none if the frame's OBUs would be more than its
+    /// bound.
     fn attempt(
         &self,
         picture: &Picture<'_>,
         qindex: u8,
         coefficients: bool,
-        reference: Option<&Reference<'_>>,
-    ) -> Result<Option<Encoded>, Error> {
+        from: Option<(&Reference<'_>, Option<&Cdfs>)>,
+    ) -> Result<Option<(Encoded, Cdfs)>, Error> {
         let mut frame = self.frame(picture, qindex)?;
-        let mut nodes = Vec::new();
-        let (cols, rows) = (frame.mi_cols, frame.mi_rows);
-        {
-            let mut search = Search::new(&mut frame, &self.forward, coefficients, reference);
-            for r in (0..rows).step_by(SB4) {
-                for c in (0..cols).step_by(SB4) {
-                    nodes.push((r, c, search.superblock(r, c)));
-                }
-            }
+        let reference = from.map(|(r, _)| r);
+        let searched = tiled::search(&frame, &self.layout, &self.forward, coefficients, reference);
+        for tile in &searched {
+            frame.merge(&tile.recon, &tile.grid);
         }
         let filters = self.filter(&mut frame);
         let stream = self.stream();
         let bound = obu::max_frame_bytes(stream.width, stream.height);
         let bound = usize::try_from(bound).unwrap_or(usize::MAX);
-        let inter = reference.is_some();
-        let mut tile = TileWriter::new(
-            &frame.grid,
-            Frame {
-                mi_cols: cols,
-                mi_rows: rows,
-                qindex,
-            },
+        let cdfs = match from.and_then(|(_, c)| c) {
+            Some(saved) => saved.loaded(),
+            None => Cdfs::new(qindex),
+        };
+        let coding = tiled::Coding {
+            frame: &frame,
+            layout: &self.layout,
+            filters: &filters,
+            cdfs: &cdfs,
             bound,
-            inter,
-        );
-        if let Some((cdef, choices)) = &filters.cdef {
-            tile = tile.with_cdef(cdef.bits, choices);
-        }
-        if let Some(lr) = &filters.lr {
-            tile = tile.with_restoration(lr, Area::of(&frame));
-        }
-        for (r, c, node) in &nodes {
-            if *c == 0 {
-                tile.new_row();
-            }
-            tile.superblock(node, *r, *c)?;
-        }
-        let Some(tile) = tile.finish() else {
+            inter: reference.is_some(),
+            carried: from.is_some_and(|(_, c)| c.is_some()),
+        };
+        let Some((frame_obus, saved)) = coding.write(&searched)? else {
             return Ok(None);
         };
-        let payload = if inter {
-            obu::inter_frame(&stream, qindex, &filters, &tile)
-        } else {
-            obu::frame(&stream, qindex, &filters, &tile)
-        };
-        let sequence_header = obu::sequence_header(&stream, self.tools);
-        let mut data = Vec::with_capacity(payload.len() + sequence_header.len() + 24);
+        let sequence_header = obu::sequence_header_at(&stream, self.tools, self.level);
+        let mut data = Vec::with_capacity(frame_obus.len() + sequence_header.len() + 8);
         obu::obu(kind::TEMPORAL_DELIMITER, &[], &mut data);
         obu::obu(kind::SEQUENCE_HEADER, &sequence_header, &mut data);
-        let before = data.len();
-        obu::obu(kind::FRAME, &payload, &mut data);
-        if data.len() - before > bound {
-            return Ok(None);
-        }
-        Ok(Some(Encoded {
+        data.extend_from_slice(&frame_obus);
+        let encoded = Encoded {
             data,
             reconstruction: std::array::from_fn(|plane| crop(&frame, plane)),
             quantizer: qindex,
-        }))
+        };
+        Ok(Some((encoded, saved)))
     }
 
     /// Chooses the in-loop filters' parameters for `frame`, whose blocks are all decided and
@@ -363,7 +389,6 @@ impl Encoder {
             source,
             recon,
             grid: Grid::new(mi_cols, mi_rows),
-            decoded: Decoded::default(),
         })
     }
 }
