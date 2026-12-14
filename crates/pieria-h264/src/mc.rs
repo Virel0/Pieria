@@ -198,66 +198,83 @@ struct Area {
     pitch: usize,
 }
 
-/// Writes the block's samples from predictions `p` of the lists `used`, weighted by `wt`, each
-/// case in a loop of its own.
+/// Writes the block's samples from predictions `p` of the lists `used`, weighted by `wt`: by
+/// the block's width, each case in a loop of its own over rows whose size the compiler knows.
 fn put(plane: &mut [u8], a: Area, p: (&[u8], &[u8]), used: (bool, bool), wt: Option<&Weight>) {
-    for yy in 0..a.h {
-        let start = a.at + yy * a.stride;
-        let Some(row) = plane.get_mut(start..start + a.w) else {
-            continue;
-        };
-        let at = yy * a.pitch;
-        let r0 = p.0.get(at..at + a.w).unwrap_or_default();
-        let r1 = p.1.get(at..at + a.w).unwrap_or_default();
-        match (used, wt) {
-            ((true, true), None) => {
-                for ((o, &s0), &s1) in row.iter_mut().zip(r0).zip(r1) {
-                    *o = ((u16::from(s0) + u16::from(s1) + 1) >> 1) as u8;
-                }
-            }
-            ((true, true), Some(w)) => {
-                for ((o, &s0), &s1) in row.iter_mut().zip(r0).zip(r1) {
-                    *o = weights::two(s0, s1, w);
-                }
-            }
-            ((true, false), Some(w)) => {
-                for (o, &s0) in row.iter_mut().zip(r0) {
-                    *o = weights::one(s0, w.w[0], w.o[0], w.log_wd);
-                }
-            }
-            ((false, true), Some(w)) => {
-                for (o, &s1) in row.iter_mut().zip(r1) {
-                    *o = weights::one(s1, w.w[1], w.o[1], w.log_wd);
-                }
-            }
-            ((false, true), None) => copy_row(row, r1),
-            _ => copy_row(row, r0),
+    // Weights of `1 << log_wd` with no offsets, as implicit weights are for a B picture midway
+    // between its references (32, 32), change nothing: `(2^L a + 2^L b + 2^L) >> (L + 1)` is
+    // `(a + b + 1) >> 1`, and `(2^L a + 2^(L - 1)) >> L` is `a`.
+    let plain = |w: &Weight| {
+        let unit = 1i32.checked_shl(w.log_wd);
+        let [w0, w1] = w.w;
+        let [o0, o1] = w.o;
+        let (first, second) = (unit == Some(w0) && o0 == 0, unit == Some(w1) && o1 == 0);
+        match used {
+            (true, true) => first && second,
+            (true, false) => first,
+            (false, true) => second,
+            (false, false) => false,
         }
+    };
+    let wt = wt.filter(|w| !plain(w));
+    match a.w {
+        16 => put_w::<16>(plane, a, p, used, wt),
+        8 => put_w::<8>(plane, a, p, used, wt),
+        4 => put_w::<4>(plane, a, p, used, wt),
+        _ => put_w::<2>(plane, a, p, used, wt),
     }
 }
 
-/// Copies a row of a block's prediction, as a fixed-size copy for the widths blocks have
-/// rather than a call to copy memory.
-#[inline]
-fn copy_row(dst: &mut [u8], src: &[u8]) {
-    fn fixed<const N: usize>(dst: &mut [u8], src: &[u8]) -> bool {
-        match (dst.first_chunk_mut::<N>(), src.first_chunk::<N>()) {
-            (Some(d), Some(s)) => {
-                *d = *s;
-                true
-            }
-            _ => false,
-        }
-    }
-    let done = match dst.len() {
-        16 => fixed::<16>(dst, src),
-        8 => fixed::<8>(dst, src),
-        4 => fixed::<4>(dst, src),
-        2 => fixed::<2>(dst, src),
-        _ => false,
+/// [`put`] for a block `W` samples wide.
+#[inline(always)]
+fn put_w<const W: usize>(
+    plane: &mut [u8],
+    a: Area,
+    (p0, p1): (&[u8], &[u8]),
+    used: (bool, bool),
+    wt: Option<&Weight>,
+) {
+    let row = |p: &[u8], y: usize| -> [u8; W] {
+        p.get(y * a.pitch..)
+            .and_then(<[u8]>::first_chunk::<W>)
+            .copied()
+            .unwrap_or([0; W])
     };
-    if !done {
-        dst.iter_mut().zip(src).for_each(|(o, &s)| *o = s);
+    let mut each = |f: &dyn Fn(usize, &mut [u8; W])| {
+        for y in 0..a.h {
+            if let Some(dst) = plane
+                .get_mut(a.at + y * a.stride..)
+                .and_then(<[u8]>::first_chunk_mut::<W>)
+            {
+                f(y, dst);
+            }
+        }
+    };
+    match (used, wt) {
+        ((true, true), None) => each(&|y, dst| {
+            let (s0, s1) = (row(p0, y), row(p1, y));
+            for ((o, &x), &z) in dst.iter_mut().zip(&s0).zip(&s1) {
+                *o = ((u16::from(x) + u16::from(z) + 1) >> 1) as u8;
+            }
+        }),
+        ((true, true), Some(w)) => each(&|y, dst| {
+            let (s0, s1) = (row(p0, y), row(p1, y));
+            for ((o, &x), &z) in dst.iter_mut().zip(&s0).zip(&s1) {
+                *o = weights::two(x, z, w);
+            }
+        }),
+        ((true, false), Some(w)) => each(&|y, dst| {
+            for (o, &x) in dst.iter_mut().zip(&row(p0, y)) {
+                *o = weights::one(x, w.w[0], w.o[0], w.log_wd);
+            }
+        }),
+        ((false, true), Some(w)) => each(&|y, dst| {
+            for (o, &x) in dst.iter_mut().zip(&row(p1, y)) {
+                *o = weights::one(x, w.w[1], w.o[1], w.log_wd);
+            }
+        }),
+        ((false, true), None) => each(&|y, dst| *dst = row(p1, y)),
+        _ => each(&|y, dst| *dst = row(p0, y)),
     }
 }
 
