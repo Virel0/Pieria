@@ -148,6 +148,24 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   without CDEF. The damping is 3 up to `base_q_idx` 63, then 4, 5 and 6 every 64, a rule of
   thumb rather than a search. `enable_cdef` is set in the sequence header only with CDEF on,
   so streams without it are unchanged.
+- **Loop restoration:** the loop restoration process of 7.17, step by step, after CDEF: stripes
+  of 64 luma rows offset 8 up, the deblocked frame read up to 2 rows past a stripe, Wiener and
+  self guided filters with the specification's rounding. Units are 64 samples square, or 128
+  in frames of 1280 × 720 or more, chroma's the same size in chroma samples (`lr_uv_shift` 0);
+  a rule of thumb, since trying each size would multiply the time. The specification leaves
+  the choices to the encoder. For each unit, the Wiener coefficients are estimated as the
+  separable symmetric filter of unit gain nearest the source by squared error, ignoring the
+  rounding: the horizontal and vertical filters solved by least squares in turn, four times,
+  then rounded to 1/128 and held to their ranges. Each of the 16 self guided sets is tried,
+  its box filters computed exactly and its projection solved by least squares, then rounded
+  and held to its ranges; the set with least error is kept. Both are applied exactly as the
+  decoder applies them and their squared errors measured. Each plane then takes the type
+  (none, Wiener, self guided or switchable) with the least squared error plus the Lagrange
+  multiplier times the bits: the units are gone through in coding order, each taking the
+  cheapest filter the type allows, its coefficients counted exactly against the plane's last
+  unit of the same filter, and its type at the odds of the default CDFs. No plane ends further
+  from its source than without restoration. `enable_restoration` is set in the sequence header
+  only with loop restoration on.
 - **Later stages,** as planned: (3) the deblocking filter, CDEF and loop restoration, and rate
   control; (4) tiles, threads, SIMD with safe twins and speed presets; then quality and speed
   against SVT-AV1. The speed rule (`speed-and-memory.md`) holds: apps keep CPU AV1 encoding

@@ -10,6 +10,7 @@ use crate::frame::{Decoded, FrameState, Grid, SB4};
 use crate::inter::Reference;
 use crate::obu::{self, Stream, fits_one_tile, kind};
 use crate::plane::Plane;
+use crate::restore;
 use crate::search::Search;
 use crate::tools::{Filters, Tools};
 use crate::write::TileWriter;
@@ -208,7 +209,7 @@ impl Encoder {
                 }
             }
         }
-        let (filters, cdef_choices) = self.filter(&mut frame);
+        let filters = self.filter(&mut frame);
         let stream = self.stream();
         let bound = obu::max_frame_bytes(stream.width, stream.height);
         let bound = usize::try_from(bound).unwrap_or(usize::MAX);
@@ -223,8 +224,11 @@ impl Encoder {
             bound,
             inter,
         );
-        if let (Some(cdef), Some(choices)) = (&filters.cdef, &cdef_choices) {
+        if let Some((cdef, choices)) = &filters.cdef {
             tile = tile.with_cdef(cdef.bits, choices);
+        }
+        if let Some(lr) = &filters.lr {
+            tile = tile.with_restoration(lr, Area::of(&frame));
         }
         for (r, c, node) in &nodes {
             if *c == 0 {
@@ -257,8 +261,9 @@ impl Encoder {
 
     /// Chooses the in-loop filters' parameters for `frame`, whose blocks are all decided and
     /// reconstructed, and filters its reconstruction with them as a decoder will; with CDEF,
-    /// also the set of strengths of each 64 × 64 block, which the tile codes.
-    fn filter(&self, frame: &mut FrameState) -> (Filters, Option<cdef::Choices>) {
+    /// also the set of strengths of each 64 × 64 block, and with loop restoration each unit's
+    /// filter, which the tile codes.
+    fn filter(&self, frame: &mut FrameState) -> Filters {
         let lf = if self.tools.deblock {
             deblock::choose(frame)
         } else {
@@ -266,15 +271,22 @@ impl Encoder {
         };
         let area = Area::of(frame);
         deblock::apply(&mut frame.recon, &frame.grid, area, lf);
-        let mut filters = Filters { lf, cdef: None };
-        let mut choices = None;
+        let mut filters = Filters {
+            lf,
+            ..Filters::default()
+        };
+        let deblocked = self.tools.restoration.then(|| frame.recon.clone());
         if self.tools.cdef {
             let (params, chosen) = cdef::choose(frame);
             frame.recon = cdef::apply(&frame.recon, &frame.grid, area, &params, &chosen);
-            filters.cdef = Some(params);
-            choices = Some(chosen);
+            filters.cdef = Some((params, chosen));
         }
-        (filters, choices)
+        if let Some(deblocked) = deblocked {
+            let lr = restore::choose(frame, &deblocked, &frame.recon);
+            frame.recon = restore::apply(&deblocked, &frame.recon, area, &lr);
+            filters.lr = Some(lr);
+        }
+        filters
     }
 
     /// The frame state for `picture`: its planes extended to whole superblocks.

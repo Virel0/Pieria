@@ -6,7 +6,8 @@
 //! start of each interval and an inter frame otherwise, at the quantizer asked for or a coarser
 //! one, within Annex A's least compression ratio, its one tile runs to the end of the frame
 //! OBU, its loop filter levels are 0 unless the deblocking filter is on, its CDEF strengths 0
-//! unless CDEF is, and the reconstruction has the picture's shape. Whether the tiles decode is checked
+//! unless CDEF is, it uses no loop restoration unless that is on, and the reconstruction has
+//! the picture's shape. Whether the tiles decode is checked
 //! against a real decoder in the crate's tests, not here.
 
 #![no_main]
@@ -27,12 +28,13 @@ fuzz_target!(|data: &[u8]| {
         quantizer: 1 + d % 255,
     };
     // Bits 0-1 of `e`: 1 to 4 frames; bits 2-3: a key frame every 1 to 4; bit 4: the
-    // deblocking filter; bit 5: CDEF.
+    // deblocking filter; bit 5: CDEF; bit 6: loop restoration.
     let frames = 1 + usize::from(e & 3);
     let key_interval = 1 + u32::from((e >> 2) & 3);
     let tools = Tools {
         deblock: e & 0x10 != 0,
         cdef: e & 0x20 != 0,
+        restoration: e & 0x40 != 0,
     };
     let (w, h) = (settings.width as usize, settings.height as usize);
     let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
@@ -93,6 +95,9 @@ fuzz_target!(|data: &[u8]| {
             assert_eq!(cdef.cdef_bits, 0);
             assert_eq!(cdef.cdef_y_pri_strength[0], 0);
             assert_eq!(cdef.cdef_uv_sec_strength[0], 0);
+        }
+        if !tools.restoration {
+            assert_eq!(header.loop_restoration.frame_restoration_type, [0; 3]);
         }
         let tiles = &frames[0].tiles;
         assert_eq!(tiles.len(), 1);

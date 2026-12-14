@@ -8,8 +8,8 @@
 //! 32 × 32 down to 8 × 8, and 64 × 64 inter blocks without residual; every intra prediction mode
 //! but chroma from luma, palette and filter intra, without angle deltas; inter blocks from the
 //! frame before with the motion vector stack's candidates or a searched vector at quarter
-//! samples; DCT and ADST transforms. The deblocking loop filter and CDEF can be switched on
-//! with [`Tools`]; there is no loop restoration yet.
+//! samples; DCT and ADST transforms. The deblocking loop filter, CDEF and loop restoration
+//! can each be switched on with [`Tools`].
 //! [`ivf_header`] and [`ivf_frame_header`] wrap the units in IVF.
 
 #![forbid(unsafe_code)]
@@ -33,6 +33,7 @@ mod obu;
 mod plane;
 mod predict;
 mod quant;
+mod restore;
 mod search;
 mod tables;
 mod tools;

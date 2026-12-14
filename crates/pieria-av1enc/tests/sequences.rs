@@ -170,6 +170,7 @@ fn tools(names: &str) -> Option<Tools> {
             "all" => tools = Tools::ALL,
             "deblock" => tools.deblock = true,
             "cdef" => tools.cdef = true,
+            "restoration" => tools.restoration = true,
             _ => return None,
         }
     }
@@ -231,7 +232,7 @@ fn filtered_sequences_match_the_black_box_decoder() {
         );
         checked += 1;
     }
-    assert_eq!(checked, 3 * 12);
+    assert_eq!(checked, 5 * 12);
 }
 
 #[test]
@@ -313,6 +314,42 @@ fn cdef_never_takes_key_frames_further_from_their_source() {
         let (_, deblocked) = encode_with(&raw, settings, 1, tools("deblock").unwrap());
         let (_, filtered) = encode_with(&raw, settings, 1, tools("deblock,cdef").unwrap());
         assert!(error(&filtered) <= error(&deblocked));
+    }
+}
+
+#[test]
+fn loop_restoration_never_takes_key_frames_further_from_their_source() {
+    // Each plane's restoration is chosen so that it ends no further from its source than
+    // CDEF's output; key frames alone, so that each starts from the same frame either way.
+    for (bit_depth, quantizer) in [(8, 160), (10, 90)] {
+        let settings = Settings {
+            width: 96,
+            height: 80,
+            bit_depth,
+            quantizer,
+        };
+        let raw = moving("pan", settings, 2);
+        let error = |decoded: &[u8]| -> u64 {
+            let read = |b: &[u8]| -> Vec<i64> {
+                if bit_depth > 8 {
+                    b.as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|&p| i64::from(u16::from_le_bytes(p)))
+                        .collect()
+                } else {
+                    b.iter().map(|&s| i64::from(s)).collect()
+                }
+            };
+            read(&raw)
+                .iter()
+                .zip(read(decoded))
+                .map(|(a, b)| (a - b).pow(2) as u64)
+                .sum()
+        };
+        let (_, before) = encode_with(&raw, settings, 1, tools("deblock,cdef").unwrap());
+        let (_, after) = encode_with(&raw, settings, 1, Tools::ALL);
+        assert!(error(&after) <= error(&before));
     }
 }
 

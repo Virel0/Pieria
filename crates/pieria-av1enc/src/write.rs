@@ -9,8 +9,11 @@ use pieria_core::Error;
 use crate::cdef::Choices;
 use crate::cdf::{Cdfs, at};
 use crate::coeffs::{Coded, Contexts, Frame, write as write_coeffs};
+use crate::deblock::Area;
 use crate::ec::SymbolWriter;
 use crate::frame::{Block, Grid, Node};
+use crate::restore::code::{Refs, coefficients, unit_symbol};
+use crate::restore::{Restoration, kind, units_of_superblock};
 use crate::tables::{INTRA_MODE_CONTEXT, chroma_tx_type, mode};
 
 /// `PARTITION_SPLIT` (6.10.4).
@@ -31,6 +34,10 @@ pub(crate) struct TileWriter<'a> {
     cdef: Option<(u8, &'a Choices)>,
     /// Whether the superblock in hand has coded its `cdef_idx`.
     cdef_coded: bool,
+    /// With loop restoration: every unit's filter, and the frame they lie in.
+    lr: Option<(&'a Restoration, Area)>,
+    /// `RefLrWiener` and `RefSgrXqd` of each plane.
+    lr_refs: [Refs; 3],
 }
 
 impl<'a> TileWriter<'a> {
@@ -47,7 +54,15 @@ impl<'a> TileWriter<'a> {
             done: vec![false; frame.mi_cols * frame.mi_rows],
             cdef: None,
             cdef_coded: false,
+            lr: None,
+            lr_refs: Default::default(),
         }
+    }
+
+    /// The writer for a frame with loop restoration, of `area`.
+    pub(crate) fn with_restoration(mut self, lr: &'a Restoration, area: Area) -> Self {
+        self.lr = Some((lr, area));
+        self
     }
 
     /// The writer for a frame with CDEF: `cdef_bits` and each 64 × 64 block's `cdef_idx`.
@@ -65,7 +80,32 @@ impl<'a> TileWriter<'a> {
     pub(crate) fn superblock(&mut self, node: &Node, r: usize, c: usize) -> Result<(), Error> {
         // clear_cdef( r, c ).
         self.cdef_coded = false;
+        self.restoration_units(r, c)?;
         self.partition(node, r, c, 4)
+    }
+
+    /// `read_lr( r, c, BLOCK_64X64 )`: the filters of the units whose coding falls to the
+    /// superblock at `r`, `c`.
+    fn restoration_units(&mut self, r: usize, c: usize) -> Result<(), Error> {
+        let Some((lr, area)) = self.lr else {
+            return Ok(());
+        };
+        for (plane, (&frame_kind, refs)) in lr.kind.iter().zip(&mut self.lr_refs).enumerate() {
+            if frame_kind == kind::NONE {
+                continue;
+            }
+            for (row, col) in units_of_superblock(lr.unit_size(plane), area, plane, r, c) {
+                let unit = lr.unit(plane, area, row, col);
+                let cdf: &mut [u16] = match frame_kind {
+                    kind::WIENER => &mut self.cdfs.use_wiener,
+                    kind::SGRPROJ => &mut self.cdfs.use_sgrproj,
+                    _ => &mut self.cdfs.restoration_type,
+                };
+                self.w.symbol(unit_symbol(frame_kind, unit), cdf);
+                coefficients(&mut self.w, unit, plane > 0, refs);
+            }
+        }
+        Ok(())
     }
 
     /// The tile's bytes, or none if they would be more than the budget.

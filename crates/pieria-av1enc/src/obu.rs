@@ -4,8 +4,8 @@
 //! The sequence header turns off every tool the encoder doesn't use: 64 × 64 superblocks, no
 //! filter intra or intra edge filter, no compound, warped or dual-filter tools and no order
 //! hints (so no motion field from earlier frames and no skip mode), no screen content tools, no
-//! superres or loop restoration, no film grain; CDEF only when it is one of the tools asked
-//! for. Each frame is shown: a key frame, or an
+//! superres, no film grain; CDEF and loop restoration only when they are among the tools
+//! asked for. Each frame is shown: a key frame, or an
 //! inter frame predicting from the frame before, which every reference slot names and only
 //! slot 0 is refreshed with. Every frame starts from the default CDFs and doesn't save its
 //! own, and has one tile, the loop filter levels chosen for it without deltas, no
@@ -100,7 +100,7 @@ pub(crate) fn sequence_header(stream: &Stream, tools: Tools) -> Vec<u8> {
     w.flag(false); // seq_force_screen_content_tools
     w.flag(false); // enable_superres
     w.flag(tools.cdef); // enable_cdef
-    w.flag(false); // enable_restoration
+    w.flag(tools.restoration); // enable_restoration
     // color_config( ) (5.5.2).
     w.flag(stream.bit_depth > 8); // high_bitdepth
     w.flag(false); // mono_chrome
@@ -255,8 +255,11 @@ fn uncompressed(
         w.flag(false); // delta_q_present
     }
     loop_filter_params(filters, &mut w);
-    if let Some(cdef) = &filters.cdef {
+    if let Some((cdef, _)) = &filters.cdef {
         cdef_params(cdef, &mut w);
+    }
+    if let Some(lr) = &filters.lr {
+        lr_params(lr, &mut w);
     }
     w.flag(false); // tx_mode_select: TX_MODE_LARGEST
     if inter {
@@ -302,6 +305,33 @@ fn cdef_params(cdef: &crate::cdef::Cdef, w: &mut BitWriter) {
         w.f(2, code(y.1));
         w.f(4, u32::from(uv.0));
         w.f(2, code(uv.1));
+    }
+}
+
+/// `lr_params( )` (5.9.20) of a sequence that enables loop restoration, with 64 × 64
+/// superblocks and 4:2:0: each plane's `lr_type`, then the unit sizes if a plane uses it.
+fn lr_params(lr: &crate::restore::Restoration, w: &mut BitWriter) {
+    use crate::restore::kind;
+    for &k in &lr.kind {
+        // The inverse of Remap_Lr_Type.
+        w.f(
+            2,
+            match k {
+                kind::SWITCHABLE => 1,
+                kind::WIENER => 2,
+                kind::SGRPROJ => 3,
+                _ => 0,
+            },
+        );
+    }
+    if lr.uses_lr() {
+        w.flag(lr.unit_shift > 0); // lr_unit_shift
+        if lr.unit_shift > 0 {
+            w.flag(lr.unit_shift > 1); // lr_unit_extra_shift
+        }
+        if lr.kind.iter().skip(1).any(|&k| k != kind::NONE) {
+            w.flag(lr.uv_shift > 0); // lr_uv_shift
+        }
     }
 }
 

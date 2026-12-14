@@ -1,7 +1,6 @@
 //! The CDFs a tile codes with (8.3.2), from the defaults of section 10.3 that
 //! `init_non_coeff_cdfs` and `init_coeff_cdfs` copy: only those of the syntax elements frames
-//! without screen content tools, segmentation, delta quantizers, CDEF, loop restoration,
-//! compound prediction, switchable filters or motion modes code, in square blocks whose intra
+//! without screen content tools, segmentation, delta quantizers, compound prediction, switchable filters or motion modes code, in square blocks whose intra
 //! blocks are at most 32 × 32 (so chroma from luma is always allowed).
 
 mod coeff0;
@@ -12,6 +11,8 @@ mod defaults;
 mod inter;
 
 use pieria_core::Error;
+
+pub(crate) use defaults::{RESTORATION_TYPE, USE_SGRPROJ, USE_WIENER};
 
 /// The coefficient CDFs of one quantizer context, each flattened in the order of its
 /// dimensions in 10.3 (without the quantizer context, which picks the whole set).
@@ -62,6 +63,12 @@ pub(crate) struct Cdfs {
     pub(crate) tx_set1: [u16; 208],
     /// `IntraTxTypeSet2Cdf[ 3 ][ 13 ][ 6 ]`.
     pub(crate) tx_set2: [u16; 234],
+    /// `UseWienerCdf`.
+    pub(crate) use_wiener: [u16; 3],
+    /// `UseSgrprojCdf`.
+    pub(crate) use_sgrproj: [u16; 3],
+    /// `RestorationTypeCdf`.
+    pub(crate) restoration_type: [u16; 4],
     /// The coefficient CDFs.
     pub(crate) coeff: CoeffDefaults,
     /// The CDFs inter frames add.
@@ -174,6 +181,9 @@ impl Cdfs {
             skip: defaults::SKIP,
             tx_set1: defaults::INTRA_TX_TYPE_SET1,
             tx_set2: defaults::INTRA_TX_TYPE_SET2,
+            use_wiener: USE_WIENER,
+            use_sgrproj: USE_SGRPROJ,
+            restoration_type: RESTORATION_TYPE,
             coeff,
             inter: InterCdfs::new(),
         }

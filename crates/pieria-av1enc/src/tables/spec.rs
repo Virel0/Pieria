@@ -1,4 +1,4 @@
-//! Small lookup tables of sections 7.11, 7.13, 7.15, 8.3 and 10.
+//! Small lookup tables of sections 5.11, 7.11, 7.13, 7.15, 7.17, 8.3 and 10.
 //!
 //! Copied from the AV1 specification's text by `tables/extract.py`: run the script rather
 //! than edit this file by hand.
@@ -137,3 +137,31 @@ pub(crate) const CDEF_DIRECTIONS: [i8; 32] = [
     -1, 1, -2, 2, 0, 1, -1, 2, 0, 1, 0, 2, 0, 1, 1, 2, 1, 1, 2, 2, 1, 0, 2, 1, 1, 0, 2, 0, 1, 0, 2,
     -1,
 ];
+
+/// `Sgr_Params[16][4]`, flattened.
+pub(crate) const SGR_PARAMS: [i32; 64] = [
+    2, 12, 1, 4, 2, 15, 1, 6, 2, 18, 1, 8, 2, 21, 1, 9, 2, 24, 1, 10, 2, 29, 1, 11, 2, 36, 1, 12,
+    2, 45, 1, 13, 2, 56, 1, 14, 2, 68, 1, 15, 0, 0, 1, 5, 0, 0, 1, 8, 0, 0, 1, 11, 0, 0, 1, 14, 2,
+    30, 0, 0, 2, 75, 0, 0,
+];
+
+/// `Wiener_Taps_Min[3]`.
+pub(crate) const WIENER_TAPS_MIN: [i32; 3] = [-5, -23, -17];
+
+/// `Wiener_Taps_Max[3]`.
+pub(crate) const WIENER_TAPS_MAX: [i32; 3] = [10, 8, 46];
+
+/// `Wiener_Taps_K[3]`.
+pub(crate) const WIENER_TAPS_K: [u32; 3] = [1, 2, 3];
+
+/// `Wiener_Taps_Mid[3]`.
+pub(crate) const WIENER_TAPS_MID: [i32; 3] = [3, -7, 15];
+
+/// `Sgrproj_Xqd_Min[2]`.
+pub(crate) const SGRPROJ_XQD_MIN: [i32; 2] = [-96, -32];
+
+/// `Sgrproj_Xqd_Max[2]`.
+pub(crate) const SGRPROJ_XQD_MAX: [i32; 2] = [31, 95];
+
+/// `Sgrproj_Xqd_Mid[2]`.
+pub(crate) const SGRPROJ_XQD_MID: [i32; 2] = [-32, 31];
