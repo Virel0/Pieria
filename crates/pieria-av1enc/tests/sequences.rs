@@ -11,7 +11,7 @@
 
 use std::path::Path;
 
-use pieria_av1enc::{Gop, Picture, Settings, Tools};
+use pieria_av1enc::{Gop, Picture, Rate, Settings, Tools};
 use pieria_bits::crc32_ieee;
 use pieria_core::Limits;
 use pieria_headers::av1::{FrameType, Stream};
@@ -28,9 +28,22 @@ fn encode_with(
     key_interval: u32,
     tools: Tools,
 ) -> (Vec<u8>, Vec<u8>) {
+    encode_rated(raw, settings, key_interval, tools, Rate::ConstantQuality)
+}
+
+/// [`encode_with`] at quantizers `rate` picks.
+fn encode_rated(
+    raw: &[u8],
+    settings: Settings,
+    key_interval: u32,
+    tools: Tools,
+    rate: Rate,
+) -> (Vec<u8>, Vec<u8>) {
     let mut gop = Gop::new(settings, key_interval, &Limits::default())
         .unwrap()
-        .with_tools(tools);
+        .with_tools(tools)
+        .with_rate(rate)
+        .unwrap();
     let (w, h) = (settings.width as usize, settings.height as usize);
     let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
     let wide = settings.bit_depth > 8;
@@ -168,6 +181,7 @@ fn tools(names: &str) -> Option<Tools> {
     for name in names.split(',') {
         match name {
             "all" => tools = Tools::ALL,
+            "none" => {}
             "deblock" => tools.deblock = true,
             "cdef" => tools.cdef = true,
             "restoration" => tools.restoration = true,
@@ -179,8 +193,8 @@ fn tools(names: &str) -> Option<Tools> {
 
 #[test]
 fn filtered_sequences_match_the_black_box_decoder() {
-    // The sequences of sequences.txt again, with in-loop filters: files/make.sh ran dav1d on
-    // the streams and recorded them in filtered.txt.
+    // The sequences of sequences.txt again, with in-loop filters, and a few sized to target
+    // bit rates: files/make.sh ran dav1d on the streams and recorded them in filtered.txt.
     let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files");
     let pictures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../pieria-quality/tests/files");
     let list = std::fs::read_to_string(here.join("filtered.txt")).unwrap();
@@ -213,12 +227,19 @@ fn filtered_sequences_match_the_black_box_decoder() {
         } else {
             std::fs::read(pictures.join(name)).unwrap()
         };
-        let (stream, decoded) = encode_with(
-            &raw,
-            settings,
-            interval.parse().unwrap(),
-            tools(names).unwrap(),
-        );
+        // TOOLS@BITS: a target of BITS a second at 25 frames a second.
+        let (names, rate) = match names.split_once('@') {
+            Some((names, bits)) => (
+                names,
+                Rate::TargetBitrate {
+                    bits_per_second: bits.parse().unwrap(),
+                    frame_rate: (25, 1),
+                },
+            ),
+            None => (names, Rate::ConstantQuality),
+        };
+        let interval = interval.parse().unwrap();
+        let (stream, decoded) = encode_rated(&raw, settings, interval, tools(names).unwrap(), rate);
         assert_eq!(
             format!("{:08x}", crc32_ieee(&stream)),
             stream_crc,
@@ -232,7 +253,7 @@ fn filtered_sequences_match_the_black_box_decoder() {
         );
         checked += 1;
     }
-    assert_eq!(checked, 5 * 12);
+    assert_eq!(checked, 5 * 12 + 3 * 3);
 }
 
 #[test]
@@ -385,6 +406,83 @@ fn frames_with_cdef_code_its_strengths() {
             .chain(&cdef.cdef_uv_sec_strength[..sets]);
         assert!(strengths.copied().any(|s| s > 0), "{cdef:?}");
     }
+}
+
+/// Codes the 8-bit `raw` with `gop`: the bytes of each frame, its quantizer, and the squared
+/// luma error of all of them.
+fn sized(gop: &mut Gop, raw: &[u8], settings: Settings) -> (Vec<usize>, Vec<u8>, u64) {
+    let luma = (settings.width * settings.height) as usize;
+    let chroma = (settings.width.div_ceil(2) * settings.height.div_ceil(2)) as usize;
+    let (mut bytes, mut quantizers, mut error) = (Vec::new(), Vec::new(), 0u64);
+    for frame in raw.chunks_exact(luma + 2 * chroma) {
+        let samples: Vec<u16> = frame.iter().map(|&b| u16::from(b)).collect();
+        let (y, rest) = samples.split_at(luma);
+        let (u, v) = rest.split_at(chroma);
+        let coded = gop.encode(&Picture { y, u, v }).unwrap();
+        error += y
+            .iter()
+            .zip(&coded.reconstruction[0])
+            .map(|(&a, &b)| (i64::from(a) - i64::from(b)).pow(2) as u64)
+            .sum::<u64>();
+        bytes.push(coded.data.len());
+        quantizers.push(coded.quantizer);
+    }
+    (bytes, quantizers, error)
+}
+
+#[test]
+fn a_target_bit_rate_is_met_over_a_sequence() {
+    // 40 frames of a pan at 25 frames a second, a key frame every 20, from a quantizer far
+    // from the target's: the stream comes within 5% of the target, with every filter and
+    // without, and a higher target buys a nearer reconstruction.
+    let settings = Settings {
+        width: 128,
+        height: 96,
+        bit_depth: 8,
+        quantizer: 220,
+    };
+    let raw = moving("pan", settings, 40);
+    for tools in [Tools::NONE, Tools::ALL] {
+        let mut errors = Vec::new();
+        for bits_per_second in [60_000, 240_000] {
+            let rate = Rate::TargetBitrate {
+                bits_per_second,
+                frame_rate: (25, 1),
+            };
+            let mut gop = Gop::new(settings, 20, &Limits::default())
+                .unwrap()
+                .with_tools(tools)
+                .with_rate(rate)
+                .unwrap();
+            let (bytes, quantizers, error) = sized(&mut gop, &raw, settings);
+            let total = bytes.iter().sum::<usize>() as f64 * 8.0;
+            let wanted = bits_per_second as f64 * 40.0 / 25.0;
+            assert!((total / wanted - 1.0).abs() < 0.05, "{total} vs {wanted}");
+            assert!(
+                quantizers.iter().any(|&q| q != quantizers[0]),
+                "{quantizers:?}"
+            );
+            errors.push(error);
+        }
+        assert!(errors[1] < errors[0], "{errors:?}");
+    }
+}
+
+#[test]
+fn constant_quality_codes_every_frame_at_the_quantizer() {
+    let (settings, raw) = pan(6);
+    let mut gop = Gop::new(settings, 3, &Limits::default())
+        .unwrap()
+        .with_rate(Rate::ConstantQuality)
+        .unwrap();
+    let (_, quantizers, _) = sized(&mut gop, &raw, settings);
+    assert_eq!(quantizers, [settings.quantizer; 6]);
+    let empty = Rate::TargetBitrate {
+        bits_per_second: 0,
+        frame_rate: (25, 1),
+    };
+    let gop = Gop::new(settings, 3, &Limits::default()).unwrap();
+    assert!(gop.with_rate(empty).is_err());
 }
 
 fn pan(frames: i64) -> (Settings, Vec<u8>) {

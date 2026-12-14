@@ -4,7 +4,8 @@
 //! An [`Encoder`] codes each [`Picture`] (4:2:0, 8 or 10 bits) at a fixed quantizer as a shown
 //! key frame, or as an inter frame predicting from the reconstruction of the frame before, into
 //! a temporal unit of OBUs, and gives back the reconstruction a decoder makes of it; a [`Gop`]
-//! puts a key frame every so many frames and inter frames between. Square partitions from
+//! puts a key frame every so many frames and inter frames between, at the settings' quantizer
+//! or at quantizers sized to a target bit rate ([`Rate`]). Square partitions from
 //! 32 × 32 down to 8 × 8, and 64 × 64 inter blocks without residual; every intra prediction mode
 //! but chroma from luma, palette and filter intra, without angle deltas; inter blocks from the
 //! frame before with the motion vector stack's candidates or a searched vector at quarter
@@ -33,6 +34,7 @@ mod obu;
 mod plane;
 mod predict;
 mod quant;
+mod rate;
 mod restore;
 mod search;
 mod tables;
@@ -43,4 +45,5 @@ mod write;
 pub use encoder::{Encoded, Encoder, Picture, Settings};
 pub use gop::Gop;
 pub use ivf::{ivf_frame_header, ivf_header};
+pub use rate::Rate;
 pub use tools::Tools;

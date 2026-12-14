@@ -49,6 +49,9 @@ pub struct Encoded {
     pub data: Vec<u8>,
     /// The picture as a decoder reconstructs it, planes laid out as [`Picture`]'s.
     pub reconstruction: [Vec<u16>; 3],
+    /// The frame's `base_q_idx`: the quantizer asked for, or a coarser one if the frame had
+    /// to be coded again to stay within its byte bound.
+    pub quantizer: u8,
 }
 
 /// Encodes pictures as AV1 key frames, or as inter frames predicting from the reconstruction
@@ -106,6 +109,11 @@ impl Encoder {
         self.tools
     }
 
+    /// The settings frames are coded with.
+    pub fn settings(&self) -> Settings {
+        self.settings
+    }
+
     fn stream(&self) -> Stream {
         Stream {
             width: self.settings.width,
@@ -144,7 +152,7 @@ impl Encoder {
     /// [`obu::max_frame_bytes`] is coded again at coarser quantizers, then if need be without
     /// coefficients, so no frame breaks its level's least compression ratio.
     pub fn encode(&self, picture: &Picture<'_>) -> Result<Encoded, Error> {
-        self.code(picture, None)
+        self.code(picture, None, self.settings.quantizer)
     }
 
     /// Encodes `picture` as an inter frame predicting from `reference`, which must be the
@@ -156,23 +164,38 @@ impl Encoder {
         picture: &Picture<'_>,
         reference: &[Vec<u16>; 3],
     ) -> Result<Encoded, Error> {
+        self.encode_at(picture, Some(reference), self.settings.quantizer)
+    }
+
+    /// Encodes `picture` as [`Encoder::encode`] does, or as [`Encoder::encode_inter`] does
+    /// from `reference`, at `quantizer` (1 to 255) in place of the settings' one.
+    pub(crate) fn encode_at(
+        &self,
+        picture: &Picture<'_>,
+        reference: Option<&[Vec<u16>; 3]>,
+        quantizer: u8,
+    ) -> Result<Encoded, Error> {
+        let Some(reference) = reference else {
+            return self.code(picture, None, quantizer.max(1));
+        };
         let (w, h) = (self.settings.width, self.settings.height);
         let reference =
             Reference::new(reference, w as usize, h as usize).ok_or(Error::Invalid {
                 at: 0,
                 what: "AV1 encoder reference planes",
             })?;
-        self.code(picture, Some(&reference))
+        self.code(picture, Some(&reference), quantizer.max(1))
     }
 
-    /// Codes `picture` as a key frame, or an inter frame from `reference`, at the quantizer
-    /// or coarser ones until it fits.
+    /// Codes `picture` as a key frame, or an inter frame from `reference`, at `quantizer` or
+    /// coarser ones until it fits.
     fn code(
         &self,
         picture: &Picture<'_>,
         reference: Option<&Reference<'_>>,
+        quantizer: u8,
     ) -> Result<Encoded, Error> {
-        let mut qindex = self.settings.quantizer;
+        let mut qindex = quantizer;
         loop {
             if let Some(coded) = self.attempt(picture, qindex, true, reference)? {
                 return Ok(coded);
@@ -256,6 +279,7 @@ impl Encoder {
         Ok(Some(Encoded {
             data,
             reconstruction: std::array::from_fn(|plane| crop(&frame, plane)),
+            quantizer: qindex,
         }))
     }
 

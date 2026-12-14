@@ -1,19 +1,19 @@
 //! Encodes any bytes as a short sequence of small pictures with `pieria-av1enc`, at a size,
-//! bit depth, quantizer, key frame interval, frame count and in-loop filters the first bytes
-//! choose, and reads
-//! each temporal unit back with Pieria's own AV1 header parser, which follows the references:
-//! nothing panics, each unit holds one shown frame of the size asked for, a key frame at the
-//! start of each interval and an inter frame otherwise, at the quantizer asked for or a coarser
-//! one, within Annex A's least compression ratio, its one tile runs to the end of the frame
-//! OBU, its loop filter levels are 0 unless the deblocking filter is on, its CDEF strengths 0
-//! unless CDEF is, it uses no loop restoration unless that is on, and the reconstruction has
-//! the picture's shape. Whether the tiles decode is checked
-//! against a real decoder in the crate's tests, not here.
+//! bit depth, quantizer, key frame interval, frame count, in-loop filters and rate control
+//! the first bytes choose, and reads each temporal unit back with Pieria's own AV1 header
+//! parser, which follows the references: nothing panics, each unit holds one shown frame of
+//! the size asked for, a key frame at the start of each interval and an inter frame otherwise,
+//! at the quantizer it reports (at constant quality, the one asked for or a coarser one),
+//! within Annex A's least compression ratio, its one tile runs to the end of the frame OBU, its
+//! loop filter levels are 0 unless the deblocking filter is on, its CDEF strengths 0 unless
+//! CDEF is, it uses no loop restoration unless that is on, and the reconstruction has the
+//! picture's shape. Whether the tiles decode is checked against a real decoder in the crate's
+//! tests, not here.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use pieria_av1enc::{Gop, Picture, Settings, Tools};
+use pieria_av1enc::{Gop, Picture, Rate, Settings, Tools};
 use pieria_core::Limits;
 use pieria_headers::av1::{FrameType, Stream};
 
@@ -28,7 +28,8 @@ fuzz_target!(|data: &[u8]| {
         quantizer: 1 + d % 255,
     };
     // Bits 0-1 of `e`: 1 to 4 frames; bits 2-3: a key frame every 1 to 4; bit 4: the
-    // deblocking filter; bit 5: CDEF; bit 6: loop restoration.
+    // deblocking filter; bit 5: CDEF; bit 6: loop restoration; bit 7: a target bit rate of
+    // 1 to 256 kilobits a second at 25 frames a second, from `d`.
     let frames = 1 + usize::from(e & 3);
     let key_interval = 1 + u32::from((e >> 2) & 3);
     let tools = Tools {
@@ -53,6 +54,14 @@ fuzz_target!(|data: &[u8]| {
     let mut gop = Gop::new(settings, key_interval, &Limits::default())
         .unwrap()
         .with_tools(tools);
+    let sized = e & 0x80 != 0;
+    if sized {
+        let rate = Rate::TargetBitrate {
+            bits_per_second: 1000 * (1 + u64::from(d)),
+            frame_rate: (25, 1),
+        };
+        gop = gop.with_rate(rate).unwrap();
+    }
     let mut reader = Stream::new();
     for n in 0..frames {
         let (y, u, v) = (plane(w * h), plane(cw * ch), plane(cw * ch));
@@ -77,7 +86,10 @@ fuzz_target!(|data: &[u8]| {
             (settings.width, settings.height)
         );
         // A frame past its byte bound is coded again coarser, never finer.
-        assert!(header.quantization.base_q_idx >= settings.quantizer);
+        assert_eq!(header.quantization.base_q_idx, coded.quantizer);
+        if !sized {
+            assert!(coded.quantizer >= settings.quantizer);
+        }
         // Annex A's least compression ratio: the frame OBU within 128 bytes plus 1.25 times
         // the uncompressed size.
         let frame_obu = (coded.data.len() - 2 - gop.encoder().sequence_header().len()) as u64;

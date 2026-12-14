@@ -1,24 +1,26 @@
 //! Encodes raw 4:2:0 video to AV1, for checking against decoders and timing:
-//! `av1_encode IN WIDTH HEIGHT BITS QUANTIZER OUT [RECON [KEY_INTERVAL [TOOLS]]]`. IN is raw `yuv420p`
-//! (8 bits) or `yuv420p10le` (10 bits), as ffmpeg's `-f rawvideo` writes it. OUT is written as
+//! `av1_encode IN WIDTH HEIGHT BITS QUANTIZER OUT [RECON [KEY_INTERVAL [TOOLS [RATE]]]]`. IN is
+//! raw `yuv420p` (8 bits) or `yuv420p10le` (10 bits), as ffmpeg's `-f rawvideo` writes it. OUT is written as
 //! IVF if its name ends in `.ivf`, else as a plain OBU stream (the low overhead format,
 //! `.obu`). RECON, if given and not `-`, gets the encoder's reconstruction in IN's format, for
 //! comparing with a decoder's output byte for byte. KEY_INTERVAL, 1 if not given, puts a key
 //! frame every so many frames and inter frames between. TOOLS names the in-loop filters to
-//! use, separated by commas: `deblock`, `cdef` and `restoration`, or `all`; `none`, the default, uses none.
+//! use, separated by commas: `deblock`, `cdef` and `restoration`, or `all`; `none`, the
+//! default, uses none. RATE, if given and not `-`, is a target bit rate in bits per second,
+//! with the frame rate after an `@` (25 if not given): frames are then sized to it, starting
+//! at QUANTIZER; otherwise every frame takes QUANTIZER. The frame rate is also IVF's.
 
 use std::io::{Read, Write};
 
-use pieria_av1enc::{Gop, Picture, Settings, Tools, ivf_frame_header, ivf_header};
+use pieria_av1enc::{Gop, Picture, Rate, Settings, Tools, ivf_frame_header, ivf_header};
 use pieria_core::Limits;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [input, width, height, bits, quantizer, output, rest @ ..] = args.as_slice() else {
-        return Err(
-            "usage: av1_encode IN WIDTH HEIGHT BITS QUANTIZER OUT [RECON [KEY_INTERVAL [TOOLS]]]"
-                .into(),
-        );
+        return Err("usage: av1_encode IN WIDTH HEIGHT BITS QUANTIZER OUT \
+             [RECON [KEY_INTERVAL [TOOLS [RATE]]]]"
+            .into());
     };
     let settings = Settings {
         width: width.parse()?,
@@ -28,7 +30,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let key_interval = rest.get(1).map(|k| k.parse()).transpose()?.unwrap_or(1);
     let tools = tools(rest.get(2).map_or("none", String::as_str))?;
-    let mut gop = Gop::new(settings, key_interval, &Limits::default())?.with_tools(tools);
+    let (rate, fps) = rate(rest.get(3).map_or("-", String::as_str))?;
+    let mut gop = Gop::new(settings, key_interval, &Limits::default())?
+        .with_tools(tools)
+        .with_rate(rate)?;
     let (w, h) = (settings.width as usize, settings.height as usize);
     let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
     let wide = settings.bit_depth > 8;
@@ -39,7 +44,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ivf = output.ends_with(".ivf");
     let header = if ivf {
         let count = u32::try_from(frames.len())?;
-        let header = ivf_header(settings.width, settings.height, 25, 1, count);
+        let header = ivf_header(settings.width, settings.height, fps, 1, count);
         Some(header.ok_or("IVF holds sizes up to 65535 x 65535: write an .obu file instead")?)
     } else {
         None
@@ -113,4 +118,18 @@ fn tools(list: &str) -> Result<Tools, Box<dyn std::error::Error>> {
         }
     }
     Ok(tools)
+}
+
+/// The rate a RATE argument names, `BITS[@FPS]` or `-`, and the frame rate.
+fn rate(arg: &str) -> Result<(Rate, u32), Box<dyn std::error::Error>> {
+    if arg == "-" {
+        return Ok((Rate::ConstantQuality, 25));
+    }
+    let (bits, fps) = arg.split_once('@').unwrap_or((arg, "25"));
+    let fps: u32 = fps.parse()?;
+    let rate = Rate::TargetBitrate {
+        bits_per_second: bits.parse()?,
+        frame_rate: (fps, 1),
+    };
+    Ok((rate, fps))
 }

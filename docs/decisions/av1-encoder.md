@@ -166,6 +166,24 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   unit of the same filter, and its type at the odds of the default CDFs. No plane ends further
   from its source than without restoration. `enable_restoration` is set in the sequence header
   only with loop restoration on.
+- **Rate control:** `Gop::with_rate` takes `Rate::ConstantQuality`, every frame at the
+  settings' quantizer (the default, as before), or `Rate::TargetBitrate`, bits per second at a
+  frame rate. With a target, a key frame's share of the bits is 4 times an inter frame's (at
+  most its interval), the shares of an interval adding up to its bits. A buffer counts the
+  bits spent past the shares; each frame aims for its share less the buffer spread over the
+  next 8 frames, held between a quarter of the share and twice it. The quantizer is the one a
+  model predicts for that aim: bits fall as one over the AC quantizer step, scaled by a
+  measure of how hard frames of that kind are (bits times step per luma sample), which each
+  coded frame moves halfway towards what it measured; before the first inter frame, inter
+  frames are taken to be a quarter as hard as key frames. The settings' quantizer is where the
+  first frame starts. An inter frame's quantizer moves at most 24 from the frame before, so
+  quality doesn't swing from frame to frame; a key frame that takes under half or over twice
+  its aim is coded once more at the quantizer the updated model gives, since a key frame
+  missed by that much would leave the buffer to inter frames for many frames. The byte bound
+  still applies on top. On a simulated encoder whose bits follow a different law, every
+  interval of 30 frames after the first three lands within 2% of the target; real streams in
+  the tests land within 5%. There is one pass and no look-ahead, so a scene change costs the
+  frames after it.
 - **Later stages,** as planned: (3) the deblocking filter, CDEF and loop restoration, and rate
   control; (4) tiles, threads, SIMD with safe twins and speed presets; then quality and speed
   against SVT-AV1. The speed rule (`speed-and-memory.md`) holds: apps keep CPU AV1 encoding
