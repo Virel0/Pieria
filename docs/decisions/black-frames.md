@@ -42,6 +42,26 @@ that one for a leading picture it left out, kept one leading time waiting and mo
 picture's time by a frame or two (33 of 149 seconds of an x265 film, one flag), which is why
 H.265's frames were all decoded at first.
 
+H.264 decoded on the processor also leaves out the end of each group of pictures that nothing
+measured needs (decided 2026-12-14): every frame after the last one that may be a second's last
+before an IDR picture, reference frames too. An IDR picture marks every picture before it unused
+for reference (ITU-T H.264, 8.2.5.1) and, unless it sets `no_output_of_prior_pics_flag`, puts out
+the pictures waiting before itself (C.4.4) whether the frames between were decoded or not, so
+nothing measured changes. A frame is left out so only where that is certain from the frames read
+ahead: the IDR picture is among them, or no frame is fed after them (the window's end), none of
+the frames before it may be a second's last, and each holds only slices of non-IDR frame
+pictures (frames or MBAFF frames) and units the decoder passes over. A field picture pairs with the picture
+before or after it, and leaving one out would leave the other unpaired; a parameter set or a data
+partition changes what the decoder does next; a frame shown before the first keyframe fed takes
+its time as a leading picture does; an IDR picture setting `no_output_of_prior_pics_flag` drops
+the pictures waiting, which leaving frames out changes; a header that doesn't read can't be
+judged. Any of them keeps the frames before it decoded, and so does an open GOP: its next
+keyframe is an I picture later pictures may predict across, as are recovery points. The decoders
+on GPUs keep buffers of their own and decode every reference frame as before. As with frames no
+other is decoded from, a frame the decoder would refuse (an SP slice, slice groups) or that is
+damaged may be among those left out, where the job then measures what it would otherwise have
+failed on.
+
 The frames chosen are measured on a thread of their own while the next are decoded, at most two
 waiting, and only their luma is copied where their grey needs no more. A tagged frame's R'G'B'
 grey is worked out a row at a time, from tables of each level's share made with the same sums,

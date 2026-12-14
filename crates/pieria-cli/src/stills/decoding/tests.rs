@@ -324,3 +324,45 @@ fn decodes_h264_on_the_processor_bit_for_bit_at_each_frames_time() {
         }
     }
 }
+
+#[test]
+fn decodes_no_more_of_a_group_of_pictures_on_the_processor_than_is_measured() {
+    use std::ops::ControlFlow;
+
+    use crate::stills::reading::open_video;
+    use crate::stills::reading::tests::file;
+    // A group of pictures every 5 frames, each starting with an IDR picture: wanting only the
+    // IDR pictures, the processor decodes them alone, each group's other frames, references
+    // too, coming after the last frame wanted before the next IDR picture or the end.
+    let limits = Limits::default();
+    let name = file("h264-share-96x64.mkv");
+    let opened = open_video(&name, None, &limits).unwrap();
+    let mut keys = Vec::new();
+    let mut frames = 0;
+    opened
+        .each_frame(None, &limits, &mut |c| {
+            frames += 1;
+            if c.keyframe {
+                keys.push(c.pts_ns.unwrap());
+            }
+            Ok(ControlFlow::Continue(()))
+        })
+        .unwrap();
+    assert!(keys.len() > 1 && keys.len() < frames);
+    let opened = open_video(&name, None, &limits).unwrap();
+    let plan = Plan::Window {
+        from_ns: opened.start_ns,
+        until_ns: opened.start_ns + 60_000_000_000,
+    };
+    let wanted = keys.clone();
+    let want: Want = Rc::new(move |t, _| wanted.contains(&t));
+    let mut shown = Vec::new();
+    let mut each = |s: Shown<'_>| {
+        shown.push(s.pts_ns);
+        Ok(())
+    };
+    let api = (Api::Cpu, Threads::new(2));
+    let decoder = decode(&opened, plan, api, &limits, &want, &mut each).unwrap();
+    assert_eq!(decoder, "cpu");
+    assert_eq!(shown, keys);
+}

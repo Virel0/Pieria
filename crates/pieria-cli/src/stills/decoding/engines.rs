@@ -11,12 +11,13 @@ use pieria_core::{Limits, Threads};
 use pieria_gpu::decode::{Codec as GpuCodec, Frame, Stats};
 use pieria_mpeg2::Picture;
 
+use super::tail::{Class, Tail};
 use super::{Each, Picker, Plan, Skipping, View, Waiting, Want, dropped, left_out, show, time_of};
 use crate::gpu_decode::Api;
 use crate::gpu_decode::decoder::Decoder;
 use crate::gpu_decode::nvdec::with_decoder;
 use crate::gpu_decode::run::{Backend, Stopped};
-use crate::stills::reading::{Coded, Opened};
+use crate::stills::reading::{Codec, Coded, Opened};
 use crate::{Failure, failure};
 
 /// Where reading starts for `plan`: a window's start, or the file's.
@@ -44,10 +45,13 @@ struct Feed<'d, 'g, 'e, 'f> {
     failed: Option<Failure>,
     shown: &'d mut u64,
     latest: Option<i64>,
-    /// Frames read and not yet fed, with their times.
-    ahead: VecDeque<(Coded, i64)>,
+    /// Frames read and not yet fed, with their times and classes ([`Tail`]).
+    ahead: VecDeque<(Coded, i64, Class)>,
     /// What is wanted of a window's pictures; none for keyframes, which are all fed.
     window: Option<Window>,
+    /// For a window of H.264 decoded on the processor, the ends of groups of pictures left
+    /// out.
+    tail: Option<Tail>,
 }
 
 impl Feed<'_, '_, '_, '_> {
@@ -85,26 +89,48 @@ impl Feed<'_, '_, '_, '_> {
             Some(f) => {
                 let t = time_of(&f, &mut self.latest, opened.frame_ns);
                 self.waiting.borrow_mut().add(t);
-                self.ahead.push_back((f, t));
+                let class = match &mut self.tail {
+                    Some(tail) => tail.sets.classify(&units(opened, &f.data)),
+                    None => Class::Other,
+                };
+                self.ahead.push_back((f, t, class));
                 READ_AHEAD
             }
             None => 0,
         };
         while self.ahead.len() > keep {
-            if let Some((f, t)) = self.ahead.pop_front() {
-                if unwanted(
+            if let Some((f, t, class)) = self.ahead.pop_front() {
+                let disposable = unwanted(
                     self.window.as_ref(),
                     &self.waiting,
                     opened,
                     (&f, t),
                     first_key,
-                ) {
+                );
+                // Every frame goes by the tail's rule, so it sees each in turn.
+                let tail = self.in_tail((t, class), keep == 0, first_key);
+                if tail && !disposable {
+                    dropped(&mut self.waiting.borrow_mut(), first_key, t);
+                }
+                if disposable || tail {
                     continue;
                 }
                 self.feed(opened, &f, t, first_key)?;
             }
         }
         Ok(())
+    }
+
+    /// Whether the frame shown at `t`, of class `class`, is left out as the end of its group
+    /// of pictures ([`Tail::leaves_out`]), the frames still ahead being the last if `end`.
+    fn in_tail(&mut self, (t, class): (i64, Class), end: bool, first_key: Option<i64>) -> bool {
+        let (Some(tail), Some(window)) = (&mut self.tail, &self.window) else {
+            return false;
+        };
+        let waiting = self.waiting.borrow();
+        let ahead = self.ahead.iter().map(|&(_, t, class)| (t, class));
+        let measured = |t| (window.want)(t, &waiting);
+        tail.leaves_out((t, class), ahead, (end, first_key), measured)
     }
 
     /// Feeds one frame's units; a picture the decoder leaves out takes a time with it.
@@ -132,6 +158,14 @@ impl Feed<'_, '_, '_, '_> {
             left_out(&mut self.waiting.borrow_mut(), first_key, t);
         }
         Ok(())
+    }
+}
+
+/// A frame's units for telling what it is: none where they don't split.
+fn units<'a>(opened: &Opened, data: &'a [u8]) -> Vec<&'a [u8]> {
+    match &opened.elementary {
+        Some(e) => e.units(data).unwrap_or_default(),
+        None => annex_b(data),
     }
 }
 
@@ -201,6 +235,15 @@ fn feed_all(
         let w = asked.borrow();
         w.next().is_none_or(|t| wanted(t, &w))
     });
+    // The decoders on GPUs keep their own buffers, so the ends of groups of pictures are left
+    // out only for the processor's, whose buffer this follows.
+    let tail = (opened.codec == Codec::H264
+        && decoder.api() == "cpu"
+        && matches!(plan, Plan::Window { .. }))
+    .then(|| {
+        let config = opened.elementary.as_ref().map_or(&[][..], |e| e.config());
+        Tail::new(limits, config)
+    });
     let mut feed = Feed {
         decoder,
         waiting,
@@ -210,6 +253,7 @@ fn feed_all(
         latest: None,
         ahead: VecDeque::new(),
         window: window(plan, want, limits),
+        tail,
     };
     if let Some(e) = &opened.elementary {
         for unit in e.config() {
