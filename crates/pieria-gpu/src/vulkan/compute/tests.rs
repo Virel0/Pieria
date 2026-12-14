@@ -583,3 +583,131 @@ fn copies_a_decoded_picture_in_only_after_the_last_dispatch() {
     }
     assert!(after[0].new_layout == ash::vk::ImageLayout::VIDEO_DECODE_DPB_KHR);
 }
+
+#[test]
+fn only_a_plan_that_keeps_pictures_skips_the_shader() {
+    let keep = |input: Layout, output, colour| {
+        unmade(&Settings {
+            input,
+            output,
+            filter: Filter::Bicubic,
+            colour,
+        })
+    };
+    let eight = layout([16, 16], 8, false);
+    assert!(keep(eight, eight, Colour::Keep).skips(false, false));
+    let ten = layout([16, 16], 10, false);
+    let kept = keep(ten, ten, Colour::Keep);
+    assert!(
+        !kept.skips(false, false),
+        "10-bit samples may hold bits below their code values, which the shader clears"
+    );
+    assert!(kept.skips(false, true), "profile 5's pass clears them");
+    assert!(
+        !kept.skips(true, true),
+        "bitmaps burned in need the output planes"
+    );
+    for other in [
+        keep(ten, layout([8, 8], 10, false), Colour::Keep),
+        keep(ten, layout([16, 16], 8, false), Colour::Keep),
+        keep(ten, layout([16, 16], 10, true), Colour::Keep),
+        keep(
+            ten,
+            Layout {
+                siting: Siting::Center,
+                ..ten
+            },
+            Colour::Keep,
+        ),
+        keep(
+            ten,
+            ten,
+            Colour::ToneMap {
+                transfer: Transfer::Pq,
+                light: Light::default(),
+                target: SDR_WHITE,
+            },
+        ),
+    ] {
+        assert!(!other.skips(false, true));
+    }
+}
+
+/// Needs a GPU whose Vulkan driver runs compute shaders, as
+/// [`converts_depth_and_range_as_the_cpu_does`] says. A picture kept as it is comes out as the
+/// shader writes it: at 10 bits each sample's top ten bits with the six below cleared, whatever
+/// those six held coming in (here every pattern of them); at 8 bits every byte as it was.
+#[test]
+#[ignore = "needs a GPU whose Vulkan driver runs compute shaders"]
+fn keeps_pictures_as_the_shader_writes_them() {
+    crate::vulkan::on_gpu_thread(|| {
+        let gpu = crate::vulkan::shared_gpu();
+        let limits = Limits::default();
+        for bits in [10u8, 8] {
+            let same = layout([67, 9], bits, false);
+            let settings = Settings {
+                input: same,
+                output: same,
+                filter: Filter::Bicubic,
+                colour: Colour::Keep,
+            };
+            let mut processor = match open(&gpu.0, None, &settings, &limits) {
+                Ok(p) => p,
+                Err(DecodeError::Unsupported(why)) => panic!("no device runs the shader: {why}"),
+                Err(e) => panic!("{e}"),
+            };
+            let samples = (67 * 9 + 2 * 34 * 5) as u32;
+            let (input, want): (Vec<u8>, Vec<u8>) = if bits == 10 {
+                let words: Vec<u16> = (0..samples)
+                    .map(|i| (((i.wrapping_mul(2_654_435_761) >> 16) & !0x3F) | (i & 0x3F)) as u16)
+                    .collect();
+                (
+                    words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+                    words
+                        .iter()
+                        .flat_map(|w| (w & !0x3F).to_le_bytes())
+                        .collect(),
+                )
+            } else {
+                let bytes: Vec<u8> = (0..samples)
+                    .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
+                    .collect();
+                (bytes.clone(), bytes)
+            };
+            let mut got = Vec::new();
+            let mut sink = |f: &crate::decode::Frame<'_>| {
+                got = f.data.to_vec();
+                Ok(())
+            };
+            processor.process(&input, 0, &mut sink).unwrap();
+            assert!(got == want, "{bits} bits: not as the shader writes them");
+        }
+    });
+}
+
+#[test]
+fn copies_in_after_the_last_copy_out_of_kept_pictures() {
+    let same = layout([16, 16], 8, false);
+    let wait = |output| {
+        unmade(&Settings {
+            input: same,
+            output,
+            filter: Filter::Bicubic,
+            colour: Colour::Keep,
+        })
+        .inputs_to_copy()
+        .iter()
+        .all(|b| {
+            b.src_stage_mask
+                .contains(ash::vk::PipelineStageFlags2::COPY)
+        })
+    };
+    assert!(
+        wait(same),
+        "kept pictures are copied out of the input planes"
+    );
+    assert!(
+        !wait(layout([8, 8], 8, false)),
+        "the shader reads them, nothing else"
+    );
+}

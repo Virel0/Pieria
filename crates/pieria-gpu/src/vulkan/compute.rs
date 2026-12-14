@@ -20,7 +20,7 @@ use ash::vk;
 use super::encoder::memory::memory_type;
 use super::{PhysicalDevice, Vulkan};
 use crate::decode::DecodeError;
-use crate::picture::{Layout, Plan, SIZE_IDS, Tiling, words};
+use crate::picture::{Colour, Layout, Plan, SIZE_IDS, Tiling, words};
 
 /// The largest allocation a driver may ask for, for one image; a request for more is refused
 /// rather than trusted.
@@ -179,7 +179,10 @@ impl Pipeline {
         self.across = self.create_pipeline(device, self.plan.across)?;
         self.pipeline = self.create_pipeline(device, self.plan.shader)?;
         let [input, output] = [self.plan.input, self.plan.output];
-        let input_usage = vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST;
+        // The input planes are copied out too where pictures go out as they came in.
+        let input_usage = vk::ImageUsageFlags::SAMPLED
+            | vk::ImageUsageFlags::TRANSFER_DST
+            | vk::ImageUsageFlags::TRANSFER_SRC;
         let output_usage = vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::TRANSFER_SRC;
         let [luma, chroma] = plane_formats(&input);
         self.planes[0] = self.plane(device, memory, luma, input.size, input_usage)?;
@@ -262,6 +265,26 @@ impl Pipeline {
     /// The plan the pipeline carries out.
     pub(crate) fn plan(&self) -> &Plan {
         &self.plan
+    }
+
+    /// Whether the plan puts pictures out as they come in: the same size, depth, range and
+    /// chroma siting, colours kept. The shader then gives back every code value it reads, as
+    /// a code value: at 10 bits it takes a sample's top ten bits and writes them with the six
+    /// below cleared, so it clears whatever those six held.
+    fn keeps(&self) -> bool {
+        self.plan.input == self.plan.output && self.plan.colour == Colour::Keep
+    }
+
+    /// Whether a picture may skip the shader and be copied out of the input planes as the
+    /// shader would have written it: the plan keeps pictures, nothing is burned in (`burned`;
+    /// the composite needs the output planes), and the input planes hold nothing below the code
+    /// values, so the copy gives the shader's bytes. That holds at 8 bits, where a sample is its
+    /// code value, and after Dolby Vision profile 5's pass (`reshaped`), which writes its codes
+    /// with the six bits below cleared. A 10-bit picture copied from the host or a decoder may
+    /// hold anything there (the six bits of P010 a driver pads with, or a caller's), so it runs
+    /// the shader.
+    pub(crate) fn skips(&self, burned: bool, reshaped: bool) -> bool {
+        self.keeps() && !burned && (self.plan.output.bit_depth == 8 || reshaped)
     }
 
     /// Destroys everything the pipeline made.

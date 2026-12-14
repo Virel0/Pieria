@@ -148,9 +148,12 @@ impl Session {
             overlay.record_upload(&self.device, commands, staged);
         }
         #[cfg(feature = "dolby-vision-5")]
-        super::dovi::record(&processing.dovi, &self.device, commands, job.dovi);
-        pipeline.record_run(&self.device, commands, job.timestamps, burn);
-        pipeline.record_download(&self.device, commands, job.target);
+        let reshaped = super::dovi::record(&processing.dovi, &self.device, commands, job.dovi);
+        #[cfg(not(feature = "dolby-vision-5"))]
+        let reshaped = false;
+        let skip = pipeline.skips(burn.is_some(), reshaped);
+        pipeline.record_run(&self.device, commands, job.timestamps, burn, skip);
+        pipeline.record_download(&self.device, commands, job.target, skip);
         Ok(())
     }
 

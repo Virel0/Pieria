@@ -206,6 +206,17 @@ added to Pieria's build: no shader compiler, no build script, no new crate.
   leaves with a component at or near zero in linear light, where BT.1886's 1 / 2.4 power is
   infinitely steep, so a rounding error of 1e-5 there moves the encoded component by about two
   code values. The tests allow one sample in 10,000 to be off by up to 16.
+- **Pictures kept as they are:** where the plan's output is its input (the same size, depth,
+  range and chroma siting) and colours are kept, the shader writes each sample's code value as
+  it read it: at 8 bits every byte as it was, at 10 bits the sample's top ten bits with the six
+  below cleared, whatever they held (a P010 driver's padding, or a caller's). A picture with
+  nothing burned in skips the shader where a copy gives those same bytes, and its input planes
+  are copied straight into the readback buffer: at 8 bits, and at 10 bits after Dolby Vision
+  profile 5's pass, which writes its codes with the six bits below cleared, so profile 5 to
+  HDR10 at the stream's size skips it. Other 10-bit pictures, from the host or a decoder, still
+  run the shader, which clears those bits. A picture with bitmaps to burn in runs it too, as the
+  composite works on the output planes. The next copy into the input planes waits for a copy
+  out of them as well as for the shader's reads.
 - **Shader time:** where the queue writes timestamps, the time between timestamps before the
   first dispatch and after the last (both passes of every band, and the burn-in composite) is
   added up and reported, as the GPU's time for the shader.
@@ -232,6 +243,11 @@ little. Two passes cut the taps, gathers cut the reads in the first pass, and th
 which was then waiting on its reads of the intermediate, became twice as fast there with
 workgroups shaped along rows. The numbers are in docs/observations/gpu-shaders.md.
 
+Skipping the shader where it would change nothing takes its time off whole jobs and changes
+no output: on the low-power GPU it took 12.3 ms a 4K picture for Dolby Vision profile 5 to
+HDR10, and copying the input planes out instead takes the 7.8 ms copying the output planes did
+(docs/observations/gpu-shaders.md).
+
 Decoding and processing took turns while every submission waited for the one before, so a job
 took the sum of both, though the GPUs measured decode on hardware of its own beside their
 shaders. Splitting each picture's processing at its copy in keeps everything that reads or
@@ -242,4 +258,4 @@ every later decode that references the slot wait for the shader too. A second se
 planes was left out: the next copy in runs on the same queue as the last shader, so it could
 gain only where a driver runs one queue's submissions side by side, which wasn't measured.
 
-Date: 2026-12-11
+Date: 2026-12-14

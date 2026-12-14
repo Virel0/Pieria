@@ -1,6 +1,7 @@
 //! Recording a [`Pipeline`]'s work: copying a picture into its input planes, running the
-//! shader, and copying the output planes out. Each step leaves the images in the layout the
-//! next expects; the first starts from UNDEFINED, as each picture replaces the last.
+//! shader, and copying the output planes out (or, where the plan keeps pictures as they are and
+//! nothing is burned in, the input planes, with no shader). Each step leaves the images in the
+//! layout the next expects; the first starts from UNDEFINED, as each picture replaces the last.
 
 use ash::vk;
 
@@ -78,15 +79,22 @@ impl Pipeline {
     /// the last picture's dispatch read, so it must wait for that dispatch's compute shader
     /// stage (a write after a read needs an execution dependency only, so no access is made
     /// available); with no stage at all, synchronization2 orders nothing before the barrier, and
-    /// the copy and the layout change could run while the shader still reads the planes.
+    /// the copy and the layout change could run while the shader still reads the planes. Where
+    /// the plan keeps pictures, the last picture may have been copied out of the input planes
+    /// instead, so the copy waits for that copy's stage too.
     pub(super) fn inputs_to_copy(&self) -> Vec<vk::ImageMemoryBarrier2<'static>> {
+        let last_read = if self.keeps() {
+            Stage::COMPUTE_SHADER | Stage::COPY
+        } else {
+            Stage::COMPUTE_SHADER
+        };
         self.inputs()
             .iter()
             .map(|p| {
                 barrier(
                     p.image,
                     (ImageLayout::UNDEFINED, ImageLayout::TRANSFER_DST_OPTIMAL),
-                    (Stage::COMPUTE_SHADER, Access::NONE),
+                    (last_read, Access::NONE),
                     (Stage::COPY, Access::TRANSFER_WRITE),
                 )
             })
@@ -283,14 +291,21 @@ impl Pipeline {
     /// Records running the shader on the input planes, copied in, into the output planes:
     /// for each band, the first pass into the intermediate buffer and the second from it. Then
     /// the composite on them if `burn` gives one (its copies recorded before), with timestamps
-    /// around all of it if `timestamps` names a pool.
+    /// around all of it if `timestamps` names a pool. Where the picture skips the shader
+    /// (`skip`, which [`Pipeline::skips`] must have allowed), it only readies the input planes
+    /// to be copied out.
     pub(crate) fn record_run(
         &self,
         device: &ash::Device,
         commands: vk::CommandBuffer,
         timestamps: Option<Timestamps>,
         burn: Option<(&Overlay, &Staged)>,
+        skip: bool,
     ) {
+        if skip {
+            self.record_kept(device, commands, timestamps);
+            return;
+        }
         let before = self.planes_to_run();
         let to_write = self.mid_barrier(Access::NONE, Access::SHADER_STORAGE_WRITE);
         let to_read = self.mid_barrier(Access::SHADER_STORAGE_WRITE, Access::SHADER_STORAGE_READ);
@@ -364,16 +379,63 @@ impl Pipeline {
         }
     }
 
+    /// Records what [`Pipeline::record_run`] does for a picture that skips the shader: the
+    /// input planes, copied into in this command buffer, made ready to be copied out
+    /// (TRANSFER_SRC_OPTIMAL, after that copy's writes), with timestamps, if `timestamps` names a
+    /// pool, around nothing, so the shader's time counts none for it.
+    fn record_kept(
+        &self,
+        device: &ash::Device,
+        commands: vk::CommandBuffer,
+        timestamps: Option<Timestamps>,
+    ) {
+        let ready: Vec<_> = self
+            .inputs()
+            .iter()
+            .map(|p| {
+                barrier(
+                    p.image,
+                    (
+                        ImageLayout::TRANSFER_DST_OPTIMAL,
+                        ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    ),
+                    (Stage::COPY, Access::TRANSFER_WRITE),
+                    (Stage::COPY, Access::TRANSFER_READ),
+                )
+            })
+            .collect();
+        // SAFETY: recording on a compute queue. The input planes were copied into in this
+        // command buffer, so they are in TRANSFER_DST_OPTIMAL; the barrier makes those writes
+        // visible to the copy out. The query pool, if any, holds timestamps at `first` and
+        // `first + 1` on a family with valid timestamp bits (the caller's promise), reset here
+        // before they're written.
+        unsafe {
+            device.cmd_pipeline_barrier2(
+                commands,
+                &vk::DependencyInfo::default().image_memory_barriers(&ready),
+            );
+            if let Some(t) = timestamps {
+                device.cmd_reset_query_pool(commands, t.pool, t.first, 2);
+                device.cmd_write_timestamp2(commands, Stage::ALL_COMMANDS, t.pool, t.first);
+                device.cmd_write_timestamp2(commands, Stage::ALL_COMMANDS, t.pool, t.first + 1);
+            }
+        }
+    }
+
     /// Records copying the output planes, after [`Pipeline::record_run`], into `buffer`, which
     /// must hold [`super::padded_bytes`] of the output layout and allow transfer writes, and
-    /// making the copy visible to the host.
+    /// making the copy visible to the host. A picture that skipped the shader (`skip`, as
+    /// `record_run` was told) is copied from the input planes, which hold it in the output
+    /// layout.
     pub(crate) fn record_download(
         &self,
         device: &ash::Device,
         commands: vk::CommandBuffer,
         buffer: vk::Buffer,
+        skip: bool,
     ) {
-        let copies = buffer_copies(&self.plan.output, self.outputs());
+        let planes = if skip { self.inputs() } else { self.outputs() };
+        let copies = buffer_copies(&self.plan.output, planes);
         let host = [vk::BufferMemoryBarrier2::default()
             .src_stage_mask(Stage::COPY)
             .src_access_mask(Access::TRANSFER_WRITE)
@@ -384,12 +446,14 @@ impl Pipeline {
             .buffer(buffer)
             .offset(0)
             .size(vk::WHOLE_SIZE)];
-        // SAFETY: the output planes are in TRANSFER_SRC_OPTIMAL after record_run's barrier;
-        // each region covers one plane, at an offset that is a multiple of 4 in a buffer
-        // holding the picture (the caller's promise); the barrier makes the writes visible to
-        // the host once the submission is waited for.
+        // SAFETY: the planes copied from are in TRANSFER_SRC_OPTIMAL after record_run's
+        // barrier, and were made with TRANSFER_SRC usage (the input planes too, for this); the
+        // input planes of a picture that skipped the shader have the output layout's sizes and
+        // formats, as the plan keeps it. Each region covers one plane, at an offset that is a
+        // multiple of 4 in a buffer holding the picture (the caller's promise); the barrier
+        // makes the writes visible to the host once the submission is waited for.
         unsafe {
-            for (plane, copy) in self.outputs().iter().zip(&copies) {
+            for (plane, copy) in planes.iter().zip(&copies) {
                 device.cmd_copy_image_to_buffer(
                     commands,
                     plane.image,

@@ -81,10 +81,14 @@ impl Processor<'_> {
         self.pipeline
             .record_upload(d, self.commands, self.upload.buffer);
         #[cfg(feature = "dolby-vision-5")]
-        self.record_dovi();
-        self.pipeline.record_run(d, self.commands, timestamps, burn);
+        let reshaped = self.record_dovi();
+        #[cfg(not(feature = "dolby-vision-5"))]
+        let reshaped = false;
+        let skip = self.pipeline.skips(burn.is_some(), reshaped);
         self.pipeline
-            .record_download(d, self.commands, self.download.buffer);
+            .record_run(d, self.commands, timestamps, burn, skip);
+        self.pipeline
+            .record_download(d, self.commands, self.download.buffer, skip);
         // SAFETY: a command buffer in the recording state with nothing left open.
         unsafe { d.end_command_buffer(self.commands) }
             .map_err(|e| DecodeError::Vulkan("vkEndCommandBuffer", e.as_raw()))?;
