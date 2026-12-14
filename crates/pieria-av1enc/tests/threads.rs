@@ -72,7 +72,9 @@ fn tiled_sequences_are_the_same_on_any_number_of_threads() {
 
 #[test]
 fn filtered_sequences_are_the_same_on_any_number_of_threads() {
-    // One tile each: the threads measure CDEF's and loop restoration's choices.
+    // One tile each: the rows run as a wavefront, and the threads measure CDEF's and loop
+    // restoration's choices. The sequences without filters, and those with all three (the
+    // other sets of filters run the same code), to keep the test's time down.
     let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files");
     let mut checked = 0;
     for (list, tools) in [("sequences.txt", Some("none")), ("filtered.txt", None)] {
@@ -83,7 +85,8 @@ fn filtered_sequences_are_the_same_on_any_number_of_threads() {
                 fields.insert(0, tools);
             }
             // Only the moving patterns: the test pictures are pieria-quality's.
-            if !["pan", "zoom", "noise"].contains(&fields[1]) {
+            let all = fields[0] == "none" || fields[0].starts_with("all");
+            if !["pan", "zoom", "noise"].contains(&fields[1]) || !all {
                 continue;
             }
             fields.insert(0, "-");
@@ -91,5 +94,5 @@ fn filtered_sequences_are_the_same_on_any_number_of_threads() {
             checked += 1;
         }
     }
-    assert!(checked > 50, "{checked}");
+    assert!(checked > 20, "{checked}");
 }
