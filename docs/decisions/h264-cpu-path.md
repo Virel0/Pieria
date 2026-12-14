@@ -15,12 +15,11 @@ and handles them as it does a GPU's.
   is made before decoding starts: a GPU that fails part way never hands a stream to the
   processor, as VA-API never takes over from Vulkan Video (`gpu-vaapi.md`).
 - **What it refuses:** what `pieria-h264` refuses, as the first picture needing it begins:
-  MBAFF frames, profiles other than Baseline, Main and High, formats other than 4:2:0 at 8
-  bits, slice groups, data partitioning, SP and SI slices. The status is 4, as the GPU path
-  gives for what it doesn't decode. Field pictures (PAFF) are decoded, as `pieria-h264`
-  decodes them (decided 2026-12-14). Nothing is refused up front: an MBAFF sequence can hold
-  field pictures only, and a sequence parameter set can change at any IDR picture, so a
-  refused picture can come part way, after pictures were handed on:
+  profiles other than Baseline, Main and High, formats other than 4:2:0 at 8 bits, slice
+  groups, data partitioning, SP and SI slices. The status is 4, as the GPU path gives for what
+  it doesn't decode. Field pictures (PAFF) and MBAFF frames are decoded, as `pieria-h264`
+  decodes them (decided 2026-12-14). A sequence parameter set can change at any IDR picture,
+  so a refused picture can come part way, after pictures were handed on:
   - `gpu-decode` then removes OUT (a regular file; a device or pipe is left), so no frames of a
     stream it refused are left behind;
   - `trickplay` leaves the sheets already full, as it does when a GPU stops part way, with the
@@ -67,12 +66,12 @@ leaves its first sheet; `transcode`'s decoding hands on the pictures before it a
 status 4. The encoder choice after the processor is
 tested with the GPUs' lists injected, and the whole `transcode --api cpu` run on a machine with
 no GPU stops with the no-encoder status and message and nothing written. `gpu-decode --api cpu`
-writes every frame of the 16 streams of `pieria-h264` (three of field pictures), the GPU
-decoders' two H.264 streams and `pieria-cli`'s H.264 stream as an elementary stream, in Matroska
-and in MP4 (21 inputs), byte for byte as `pieria-h264` decodes the stream alone and, by CRC-32, as
+writes every frame of the 19 streams of `pieria-h264` (three of field pictures, three with
+MBAFF frames), the GPU decoders' two H.264 streams and `pieria-cli`'s H.264 stream as an
+elementary stream, in Matroska and in MP4 (24 inputs), byte for byte as `pieria-h264` decodes the stream alone and, by CRC-32, as
 ffmpeg's decoder does (the files the GPU path's tests check against); YUV4MPEG2 output is the
-GPU path's writer's, byte for byte. Three MBAFF streams are refused with status 4 and nothing
-written. `trickplay
+GPU path's writer's, byte for byte. Three more MBAFF streams, refused until MBAFF was decoded,
+are written as `pieria-h264` decodes them, the GPU decoders' one also as ffmpeg's decoder does. `trickplay
 --api cpu` takes the keyframes ffmpeg takes from the cut MP4 file (its recorded times), and its
 sheets from the Matroska and MP4 files are byte for byte those made from `pieria-h264`'s own
 pictures; `black-frames --api cpu` gives every second of four windows of an H.264 file what

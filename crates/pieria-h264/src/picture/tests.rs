@@ -33,8 +33,8 @@ fn other_slices_are_not_neighbours() {
     assert_eq!(pic.neighbour(3, true, 1), None);
     assert_eq!(pic.neighbour(4, true, 1), Some(1));
     assert_eq!(pic.neighbour(3, false, 1), None);
-    assert_eq!(pic.chroma_block(1, 1, 0, 2), Some(7));
-    assert_eq!(pic.chroma_block(2, 0, 4, 1), Some(2));
+    assert_eq!(pic.chroma_block(1, 1, 0, 2), Some((0, 7)));
+    assert_eq!(pic.chroma_block(2, 0, 4, 1), Some((1, 2)));
 }
 
 #[test]

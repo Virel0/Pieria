@@ -77,11 +77,12 @@ struct Preds {
     cr: [[u8; 64]; 2],
 }
 
-/// Predicts the block of `w` x `h` luma samples at 4x4 block (`bx`, `by`) of the grid.
+/// Predicts the block of `w` x `h` luma samples at 4x4 block (`bx`, `by`) of the grid, in
+/// macroblock `mb`.
 fn block(
     s: &Slice<'_>,
     pic: &mut Current,
-    (bx, by): (usize, usize),
+    (mb, bx, by): (usize, usize, usize),
     (w, h): (usize, usize),
     p: &mut Preds,
 ) {
@@ -98,7 +99,28 @@ fn block(
         .get(by * pic.w4() + bx)
         .copied()
         .unwrap_or_default();
-    let (x, y) = (bx * 4, by * 4);
+    // The block's place in the picture it predicts from, and in the planes: a field
+    // macroblock of an MBAFF frame predicts from fields, at its place in its field, and
+    // writes its field's lines.
+    let width = pic.planes.width;
+    let (x, y, luma_at, chroma_at) = match s.mb_parity {
+        Some(_) => {
+            let (mx, my) = (mb % pic.mbs_x, mb / pic.mbs_x);
+            let (rx, ry) = (bx - 4 * mx, by - 4 * my);
+            let ((l, ls), (c, cs)) = (pic.place(mb, width, 16), pic.place(mb, width / 2, 8));
+            let at = (
+                (l + 4 * ry * ls + 4 * rx, ls),
+                (c + 2 * ry * cs + 2 * rx, cs),
+            );
+            (16 * mx + 4 * rx, 16 * (my / 2) + 4 * ry, at.0, at.1)
+        }
+        None => {
+            let luma = ((4 * by) * width + 4 * bx, width);
+            let chroma = ((2 * by) * (width / 2) + 2 * bx, width / 2);
+            (4 * bx, 4 * by, luma, chroma)
+        }
+    };
+    let current = s.mb_parity.or(parity(s.structure));
     let mut used = [None, None];
     for list in 0..2 {
         let r = refs.get(list).copied().unwrap_or(-1);
@@ -116,7 +138,7 @@ fn block(
         if let (Some(l), Some(cb), Some(cr)) =
             (p.luma.get_mut(list), p.cb.get_mut(list), p.cr.get_mut(list))
         {
-            let mvc = chroma_vector(mv, parity(s.structure), rp);
+            let mvc = chroma_vector(mv, current, &rp);
             let f = Fetch {
                 at: (x, y),
                 mv,
@@ -133,42 +155,44 @@ fn block(
     if u0.is_none() && u1.is_none() {
         return;
     }
-    let width = pic.planes.width;
+    // Explicit weights are by frame for field macroblocks (`refIdxL0WP`, 8-279).
+    let wrefs = match s.mb_parity {
+        Some(_) => refs.map(|r| r >> 1),
+        None => refs,
+    };
+    let poc = s.mb_poc();
     let used = (u0.is_some(), u1.is_some());
     let [l0, l1] = &p.luma;
-    let wt = s.weights.of(0, refs, [u0, u1], s.poc);
+    let wt = s.weights.of(0, wrefs, [u0.as_ref(), u1.as_ref()], poc);
     let area = Area {
-        stride: width,
-        x,
-        y,
+        at: luma_at.0,
+        stride: luma_at.1,
         w,
         h,
         pitch: 16,
     };
     put(&mut pic.planes.y, area, (l0, l1), used, wt.as_ref());
     let area = Area {
-        stride: width / 2,
-        x: x / 2,
-        y: y / 2,
+        at: chroma_at.0,
+        stride: chroma_at.1,
         w: w / 2,
         h: h / 2,
         pitch: 8,
     };
     let [c0, c1] = &p.cb;
-    let wt = s.weights.of(1, refs, [u0, u1], s.poc);
+    let wt = s.weights.of(1, wrefs, [u0.as_ref(), u1.as_ref()], poc);
     put(&mut pic.planes.cb, area, (c0, c1), used, wt.as_ref());
     let [c0, c1] = &p.cr;
-    let wt = s.weights.of(2, refs, [u0, u1], s.poc);
+    let wt = s.weights.of(2, wrefs, [u0.as_ref(), u1.as_ref()], poc);
     put(&mut pic.planes.cr, area, (c0, c1), used, wt.as_ref());
 }
 
-/// Where a predicted block goes in a plane: the plane's stride, the block's place and size,
-/// and the distance between rows of its predictions.
+/// Where a predicted block goes in a plane: its first sample, the distance between its lines,
+/// its size, and the distance between rows of its predictions.
 #[derive(Debug, Clone, Copy)]
 struct Area {
+    at: usize,
     stride: usize,
-    x: usize,
-    y: usize,
     w: usize,
     h: usize,
     pitch: usize,
@@ -178,7 +202,7 @@ struct Area {
 /// case in a loop of its own.
 fn put(plane: &mut [u8], a: Area, p: (&[u8], &[u8]), used: (bool, bool), wt: Option<&Weight>) {
     for yy in 0..a.h {
-        let start = (a.y + yy) * a.stride + a.x;
+        let start = a.at + yy * a.stride;
         let Some(row) = plane.get_mut(start..start + a.w) else {
             continue;
         };
@@ -254,7 +278,7 @@ pub(crate) fn predict(s: &Slice<'_>, pic: &mut Current, mb: usize) {
     };
     let all = (0..16).all(|i| same(pic, (ox, oy), (ox + i % 4, oy + i / 4)));
     if all {
-        block(s, pic, (ox, oy), (16, 16), &mut p);
+        block(s, pic, (mb, ox, oy), (16, 16), &mut p);
         return;
     }
     for b8 in 0..4 {
@@ -263,10 +287,10 @@ pub(crate) fn predict(s: &Slice<'_>, pic: &mut Current, mb: usize) {
             .iter()
             .all(|&(dx, dy)| same(pic, (bx, by), (bx + dx, by + dy)));
         if whole {
-            block(s, pic, (bx, by), (8, 8), &mut p);
+            block(s, pic, (mb, bx, by), (8, 8), &mut p);
         } else {
             for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                block(s, pic, (bx + dx, by + dy), (4, 4), &mut p);
+                block(s, pic, (mb, bx + dx, by + dy), (4, 4), &mut p);
             }
         }
     }

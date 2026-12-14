@@ -89,9 +89,49 @@ fields paff-mixed 128x96 12 12 fade=in:0:10 direct=temporal:weightb=1:weightp=2:
 # A lone field: the second field of the last B frame before the second IDR picture left out.
 fields paff-unpaired 128x96 12 6 null direct=spatial "f drop=5"
 
+# MBAFF frames, from x264 coding an interlaced source as such (each pair of macroblocks a frame
+# or a field pair as it chooses). CABAC: a B-pyramid, temporal direct prediction, four
+# references, every partition size, implicit weights, deblocking offsets.
+mbaff() {
+  name=$1
+  shift
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -f lavfi -i "testsrc2=size=128x96:rate=48,tinterlace=interleave_top" "$@" \
+    -flags +ildct+ilme -c:v libx264 -bsf:v filter_units=remove_types=6 -f h264 "$name.h264"
+}
+mbaff mbaff-cabac -frames:v 12 -bf 3 \
+  -x264-params tff=1:b-pyramid=normal:direct=temporal:ref=4:partitions=all:weightb=1:deblock=-2,2
+# CAVLC, bottom field first: three slices a picture, spatial direct prediction, 8x8 transforms
+# with the JVT matrices, explicit weights on a fade. (With constrained intra prediction, x264
+# codes intra modes ffmpeg's decoder takes for errors, where a frame macroblock's left samples
+# come from a field pair of an intra and an inter macroblock.)
+mbaff mbaff-cavlc -frames:v 12 -vf fade=in:0:12 -coder 0 -bf 2 \
+  -x264-params bff=1:slices=3:8x8dct=1:cqm=jvt:weightp=2
+# MBAFF frames (CABAC) and field pairs (CAVLC) by turns, temporal direct prediction between them
+# both ways: the `fields` example with MBAFF frames as its frames.
+fields_from() {
+  name=$1
+  craft=$2
+  src="testsrc2=size=128x96:rate=48,tinterlace=interleave_top"
+  gop="keyint=12:min-keyint=12:scenecut=0:bframes=2:b-adapt=0:b-pyramid=none:ref=3"
+  gop="$gop:direct=temporal"
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -f lavfi -i "$src" -frames:v 12 -flags +ildct+ilme -c:v libx264 \
+    -x264-params "$gop:tff=1" -bsf:v filter_units=remove_types=6 -f h264 frames.tmp
+  for parity in top bottom; do
+    # shellcheck disable=SC2086
+    ffmpeg $quiet -f lavfi -i "$src" -frames:v 12 -vf field=$parity -c:v libx264 -coder 0 \
+      -x264-params "$gop" -bsf:v filter_units=remove_types=6 -f h264 "$parity.tmp"
+  done
+  cargo run --quiet --release -p pieria-h264 --example fields -- "$name.h264" frames.tmp \
+    top.tmp bottom.tmp "$craft"
+  rm frames.tmp top.tmp bottom.tmp
+}
+fields_from mbaff-paff fF
+
 for name in cavlc-intra-nodb cavlc-intra cavlc-main cavlc-high cabac-temporal cabac-weights \
   cabac-idc1 crop-122x92 cabac-idc2 cabac-idc2-4x4 cabac-idc1-8x8 joined-a-b-a paff-fields \
-  paff-mixed paff-unpaired; do
+  paff-mixed paff-unpaired mbaff-cabac mbaff-cavlc mbaff-paff; do
   ffmpeg -hide_banner -loglevel error -cpuflags 0 -i "$name.h264" -fps_mode passthrough \
     -noautoscale -pix_fmt nv12 \
     -f framehash -hash crc32 - | awk -F', *' '!/^#/ { print $NF }' > "$name.crc"

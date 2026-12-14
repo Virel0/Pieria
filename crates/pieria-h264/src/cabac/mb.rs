@@ -129,8 +129,9 @@ impl Cabac<'_> {
 
     /// Whether the 8x8 block holding 4x4 block `i` of the grid, in macroblock `n`, refers to a
     /// picture other than the first of list `list` by a reference index it coded: what
-    /// `ref_idx`'s context counts (9.3.3.1.1.6).
-    fn ref_counts(pic: &Current, n: usize, (x, y): (usize, usize), list: usize) -> bool {
+    /// `ref_idx`'s context counts (9.3.3.1.1.6). A field neighbour of a frame macroblock in an
+    /// MBAFF frame counts from field index 2, its frame index 1 (9-12).
+    fn ref_counts(pic: &Current, (mb, n, x, y): (usize, usize, usize, usize), list: usize) -> bool {
         let m = pic.mb(n);
         if m.kind.skip() || m.kind.intra() {
             return false;
@@ -139,11 +140,16 @@ impl Cabac<'_> {
         if m.direct & (1 << b8) != 0 {
             return false;
         }
+        let least = if pic.mbaff && m.field && !pic.mb(mb).field {
+            1
+        } else {
+            0
+        };
         pic.motion
             .refs
             .get((y / 2) * pic.mbs_x * 2 + x / 2)
             .and_then(|r| r.get(list))
-            .is_some_and(|&r| r > 0)
+            .is_some_and(|&r| r > least)
     }
 }
 
@@ -225,8 +231,8 @@ impl Entropy for Cabac<'_> {
     ) -> Result<u32, Corrupt> {
         let cond = |dx: isize, dy: isize| {
             let (nx, ny) = (x as isize + dx, y as isize + dy);
-            pic.block(nx, ny, at.mb, before, at.slice)
-                .is_some_and(|(n, _)| Self::ref_counts(pic, n, (nx as usize, ny as usize), list))
+            pic.block_at(nx, ny, at.mb, before, at.slice)
+                .is_some_and(|(n, x, y)| Self::ref_counts(pic, (at.mb, n, x, y), list))
         };
         let inc = usize::from(cond(-1, 0)) + 2 * usize::from(cond(0, -1));
         let mut v = 0;
@@ -252,14 +258,29 @@ impl Entropy for Cabac<'_> {
         (x, y, before): (usize, usize, u8),
     ) -> Result<[i32; 2], Corrupt> {
         let mut out = [0; 2];
+        let field = pic.mb(at.mb).field;
         for (comp, o) in out.iter_mut().enumerate() {
             let abs = |dx: isize, dy: isize| {
-                pic.block(x as isize + dx, y as isize + dy, at.mb, before, at.slice)
-                    .and_then(|(_, i)| pic.mvd.get(i))
-                    .and_then(|m| m.get(list))
-                    .and_then(|m| m.get(comp))
-                    .map_or(0, |&v| u32::from(v))
+                let (n, i) =
+                    pic.block(x as isize + dx, y as isize + dy, at.mb, before, at.slice)?;
+                let v = pic
+                    .mvd
+                    .get(i)?
+                    .get(list)?
+                    .get(comp)
+                    .map(|&v| u32::from(v))?;
+                // Vertical differences scale between frame and field macroblocks of an MBAFF
+                // frame (9-15, 9-16).
+                if comp == 0 || !pic.mbaff {
+                    return Some(v);
+                }
+                Some(match (field, pic.mb(n).field) {
+                    (false, true) => v * 2,
+                    (true, false) => v / 2,
+                    _ => v,
+                })
             };
+            let abs = |dx, dy| abs(dx, dy).unwrap_or(0);
             let sum = abs(-1, 0) + abs(0, -1);
             let inc = if sum < 3 {
                 0
@@ -279,10 +300,10 @@ impl Entropy for Cabac<'_> {
         for b8 in 0..4u8 {
             let (x, y) = (mx + usize::from(b8 % 2), my + usize::from(b8 / 2));
             let cond = |nx: isize, ny: isize| -> bool {
-                let Some((n, _)) = pic.block(2 * nx, 2 * ny, at.mb, 4 * b8, at.slice) else {
+                let Some((n, x, y)) = pic.block_at(2 * nx, 2 * ny, at.mb, 4 * b8, at.slice) else {
                     return false;
                 };
-                let bit = ((ny as usize % 2) * 2 + nx as usize % 2) as u8;
+                let bit = ((y % 4 / 2) * 2 + x % 4 / 2) as u8;
                 let coded = if n == at.mb {
                     cbp >> bit & 1
                 } else {

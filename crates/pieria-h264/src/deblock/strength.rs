@@ -52,7 +52,7 @@ fn moves(pic: &Current, (p, q): (usize, usize), (p8, q8): (usize, usize), field:
 
 /// The strength of the edge between the 4x4 blocks at raster positions `bp` of macroblock
 /// `mp`, `a`, and `bq` of `mq`, `b`, neither intra (8.7.2.1).
-fn strength(
+pub(super) fn strength(
     pic: &Current,
     (mp, mq): (usize, usize),
     (a, b): (&MbInfo, &MbInfo),

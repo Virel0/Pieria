@@ -7,7 +7,8 @@
 //! lines of every row, so a row is filtered only once the row below it is decoded. Its top
 //! edges change the row above's last lines too, so a row is final, and published, once the
 //! row below it is filtered. Every thread count runs the filter at the same points, so every
-//! thread count gives the same pictures, damaged streams' included.
+//! thread count gives the same pictures, damaged streams' included. In an MBAFF frame all of
+//! this goes by pairs of rows, as its macroblocks come in pairs.
 
 use crate::deblock;
 use crate::frame::Frame;
@@ -65,12 +66,14 @@ impl<'f> Rows<'f> {
         if self.decoded == before {
             return;
         }
-        let ready = self.decoded.saturating_sub(1);
+        // An MBAFF frame's rows go in pairs, a pair of macroblocks at a time.
+        let unit = if pic.mbaff { 2 } else { 1 };
+        let ready = (self.decoded / unit * unit).saturating_sub(unit);
         if ready > self.filtered {
             deblock::rows(pic, self.filtered..ready);
             self.filtered = ready;
             if let Some(f) = self.frame {
-                f.publish(pic, 0..self.filtered.saturating_sub(1));
+                f.publish(pic, 0..self.filtered.saturating_sub(unit));
             }
         }
     }

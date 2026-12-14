@@ -112,6 +112,7 @@ fn luma_line(
 
 /// Filters the 16 lines across a luma edge: `v[0]` to `v[7]` hold p3, p2, p1, p0, q0, q1, q2
 /// and q3, lane `i` being line `i`. Says whether any line was filtered.
+#[inline(always)]
 pub(crate) fn luma(v: &mut [[i16; LUMA_LINES]; 8], t: &Thresholds<LUMA_LINES>) -> bool {
     let mut any = false;
     let [p3, p2, p1, p0, q0, q1, q2, q3] = v;
@@ -138,6 +139,27 @@ pub(crate) fn luma(v: &mut [[i16; LUMA_LINES]; 8], t: &Thresholds<LUMA_LINES>) -
 /// strength and tC0 of `quarter` of the edge `t`: how vertical edges are filtered, a line at a
 /// time, as their lines are rows of the plane. Vertical edges now go through the lanes, so this
 /// stays for the tests, which check it against the model.
+/// Filters one luma line across an edge in place, p3 to q3 in `line`, with strength `bs`, tC0
+/// `tc0` and α and β.
+pub(crate) fn luma_one(line: &mut [u8; 8], (bs, tc0): (i16, i16), (alpha, beta): (i16, i16)) {
+    let [a3, a2, a1, a0, b0, b1, b2, b3] = line.map(i16::from);
+    let (on, out) = luma_line([a3, a2, a1, a0, b0, b1, b2, b3], (bs, tc0), (alpha, beta));
+    if on {
+        for (s, v) in line.iter_mut().skip(1).zip(out) {
+            *s = v as u8;
+        }
+    }
+}
+
+/// Filters one chroma line across an edge in place, p1 to q1 in `line`, as [`luma_one`].
+pub(crate) fn chroma_one(line: &mut [u8; 4], (bs, tc0): (i16, i16), (alpha, beta): (i16, i16)) {
+    let (on, [n0, m0]) = chroma_line(line.map(i16::from), (bs, tc0), (alpha, beta));
+    if on {
+        line[1] = n0 as u8;
+        line[2] = m0 as u8;
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn luma_row(line: &mut [u8; 8], t: &Thresholds<LUMA_LINES>, i: usize) {
     let (bs, tc0) = (
@@ -186,6 +208,7 @@ fn chroma_line(
 
 /// Filters the 8 lines across a chroma edge: `v[0]` to `v[3]` hold p1, p0, q0 and q1, lane `i`
 /// being line `i`. Says whether any line was filtered.
+#[inline(always)]
 pub(crate) fn chroma(v: &mut [[i16; CHROMA_LINES]; 4], t: &Thresholds<CHROMA_LINES>) -> bool {
     let mut any = false;
     let [p1, p0, q0, q1] = v;

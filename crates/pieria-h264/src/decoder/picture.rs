@@ -26,8 +26,9 @@ pub(super) struct Pending {
     /// first is in its slot.
     structure: Structure,
     second_field: bool,
-    /// Its `PicOrderCnt()` as it is decoded.
+    /// Its `PicOrderCnt()` as it is decoded, and its fields' counts.
     poc: i32,
+    pocs: [i32; 2],
     /// Its order counts, top and bottom, as later pictures see them: after memory management
     /// operation 5, less its `PicOrderCnt()` (`tempPicOrderCnt`, 8.2.1). A field has its own in
     /// both.
@@ -65,7 +66,7 @@ impl Decoder {
             self.end_picture(sink)?;
             self.begin_picture(sps, pps, &header, sink)?;
         } else {
-            check_slice(&sps, &header)?;
+            check_slice(&header)?;
         }
         self.last = Some(header.clone());
         self.gather_slice(nal, header);
@@ -87,7 +88,7 @@ impl Decoder {
                 "H.264 slice groups (flexible macroblock ordering)",
             ));
         }
-        check_slice(&sps, slice)?;
+        check_slice(slice)?;
         let most = frame_budget(&sps, &self.limits)?;
         self.dpb.set_most_frames(most);
         let picture = match self.dpb.begin_picture(&sps, slice) {
@@ -134,6 +135,13 @@ impl Decoder {
             structure: picture.structure,
             second_field: first.is_some(),
             poc: picture.order.picture(),
+            pocs: {
+                let own = picture.order.picture();
+                [
+                    picture.order.top.unwrap_or(own),
+                    picture.order.bottom.unwrap_or(own),
+                ]
+            },
             stored_pocs: [order.top.unwrap_or(own), order.bottom.unwrap_or(own)],
             id,
             reference: slice.nal_ref_idc != 0,
@@ -288,6 +296,7 @@ impl Decoder {
             sps: p.sps,
             pps: p.pps,
             poc: p.poc,
+            pocs: p.pocs,
             structure: p.structure,
             scales: p.scales,
             slices: p.slices,
@@ -380,6 +389,7 @@ impl Decoder {
             sps: p.sps,
             pps: p.pps,
             poc: p.poc,
+            pocs: p.pocs,
             structure: p.structure,
             scales: p.scales,
             slices: p.slices,

@@ -23,8 +23,21 @@ slice headers, picture order counts, the decoded picture buffer and the referenc
   frame, as the GPU decoders and ffmpeg's decoder hand them on, at the frame's order count, and
   a field whose other field never comes isn't handed on, as ffmpeg's decoder doesn't hand one
   on: no frame is made up for it.
+- **MBAFF frames** are decoded too (decided 2026-12-14): macroblocks in pairs, each pair two
+  frame macroblocks or two field macroblocks, with the pair's flag read or inferred (7.4.4)
+  and a skipped top macroblock decoded once its pair's flag is known; neighbours found by
+  table 6-4, whose locations for the block above and left of a block are its bottom right
+  sample, not its top left one; vectors and reference indices scaled between frame and field
+  neighbours (8-217 to 8-220) and CABAC's vector differences and reference contexts likewise
+  (9-12, 9-15, 9-16); field macroblocks predicting from fields (8.4.2.1) with their weights
+  and order counts; direct prediction from MBAFF frames (table 8-8's AFRM rows); and the
+  deblocking filter's mixed edges, a left edge taken line by line and the top of a frame pair
+  under a field pair filtered once for each field (8.7.1). The picture's grids hold each pair's
+  top macroblock above its bottom one, field pairs too, and the deblocking filter and the
+  rows handed to other threads go by pairs of rows. A pair a damaged slice decoded half of
+  is concealed in its kind, so the macroblock concealed takes the lines the decoded one left.
 - **Refused as unsupported** (`Error::Unsupported`, exit status 4 from `pieria decode`), as the
-  first picture needing them begins: MBAFF frames, profiles other than
+  first picture needing them begins: profiles other than
   66, 77 and 100 (High 10, High 4:2:2, the 4:4:4 profiles, Extended), monochrome, 4:2:2 and
   4:4:4, more than 8 bits, slice groups, data partitioning, SP and SI slices.
 - **Output** matches the GPU decoders' ([`pieria_gpu::decode::Frame`]): each frame cropped, as
@@ -87,18 +100,29 @@ H.264.1's conformance bitstreams would cover them, but their download carries no
 in tests, so they are neither committed nor fetched.
 
 Field pictures were checked the same way. No encoder at hand writes them, so the `fields`
-example crafts them from x264's encodes (`tests/files/make.sh`): CAVLC encodes of a source's
-top and bottom fields at half height become field pairs, with slice headers written anew and
-every reference list spelled out, among frames from a full-height encode. Three such streams are
+example crafts them from x264's encodes (`tests/files/make.sh`): CAVLC encodes of a source's top
+and bottom fields at half height become field pairs, with slice headers written anew and every
+reference list spelled out, among frames from a full-height encode. Three such streams are
 committed (fields only with 8x8 transforms and scaling matrices; fields and CABAC frames by
-turns with temporal direct prediction both ways, explicit and implicit weights and two slices
-a picture; and an unpaired field), and 16 more were compared locally (spatial and temporal
-direct, fields only and three patterns of fields and frames, fields predicting from their own
-frame's other field, and unpaired fields part way through a group of pictures, before an IDR
-picture and at the end), on 1 and 4 threads: every frame bit for bit, and both decoders leave
-out the same frames. CABAC field pictures were
-not exercised: the crafting copies slice data, and CABAC's data read in a field takes the
-field contexts.
+turns with temporal direct prediction both ways, explicit and implicit weights and two slices a
+picture; and an unpaired field), and 16 more were compared locally (spatial and temporal direct,
+fields only and three patterns of fields and frames, fields predicting from their own frame's
+other field, and unpaired fields part way through a group of pictures, before an IDR picture and
+at the end), on 1 and 4 threads: every frame bit for bit, and both decoders leave out the same
+frames. CABAC field pictures were not exercised: the crafting copies slice data, and CABAC's
+data read in a field takes the field contexts, which MBAFF's field macroblocks exercise instead.
+
+MBAFF frames were checked the same way: three committed streams (x264's CABAC and CAVLC, and
+MBAFF frames by turns with field pairs), the four MBAFF streams already in the repository (the
+GPU decoders' and `pieria-headers'`), and 44 more made locally: I, P and B pictures in both
+entropy coders with the deblocking filter off and on, temporal and spatial direct prediction
+with B-pyramids and up to four references, every partition size, explicit and implicit
+weights, three and four slices a picture, `cabac_init_idc` 1 and 2, scaling matrices,
+constrained intra prediction, bottom field first, 176x144 cropped, a 64x384 picture
+scrolling, and MBAFF frames mixed with field pairs three ways; on 1 and 3 threads: every frame
+bit for bit. One made with x264's constrained intra prediction and bottom field first was left
+out: ffmpeg's decoder reports an error in it where a frame macroblock's left samples come from
+a field pair of an intra and an inter macroblock.
 
 Speed, on one thread (`docs/benchmarks/2026-12-13-h264-cpu-decode.md`): 3.0 times ffmpeg's
 single-threaded decode on 1080p High and 4.8 times on 720p Main CAVLC, with about 60 % of its

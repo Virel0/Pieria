@@ -3,9 +3,9 @@
 //!
 //! An input named `*.h264`, `*.264`, `*.avc` or `*.jsv`, or whose first start code leads to an
 //! H.264 NAL unit, is an H.264 Annex B byte stream, its pictures decoded on threads ([`h264`]):
-//! the Constrained Baseline, Baseline, Main and High profiles at 4:2:0 and 8 bits, in frames and
-//! field pictures (a frame's fields written woven as one frame); anything else, MBAFF frames
-//! among it, exits with status 4. Its frames are written once each, in output
+//! the Constrained Baseline, Baseline, Main and High profiles at 4:2:0 and 8 bits, in frames,
+//! MBAFF frames and field pictures (a frame's fields written woven as one frame); anything else
+//! exits with status 4. Its frames are written once each, in output
 //! order, as raw planes; YUV4MPEG2 output is refused for it. The rest of this text is MPEG-2's.
 //!
 //! The input is an MPEG-2 video elementary stream, or a transport stream whose first MPEG-2

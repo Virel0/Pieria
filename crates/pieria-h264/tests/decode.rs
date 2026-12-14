@@ -137,14 +137,6 @@ fn refuses_what_it_does_not_decode() {
             "pieria-headers/tests/files/h264/high444.h264",
             "H.264 High 4:4:4 profiles",
         ),
-        (
-            "pieria-headers/tests/files/h264/mbaff.h264",
-            "H.264 MBAFF frames",
-        ),
-        (
-            "pieria-gpu/tests/files/mbaff-176x144.h264",
-            "H.264 MBAFF frames",
-        ),
     ];
     for (path, what) in cases {
         assert_eq!(refusal(&crates().join(path)), what, "{path}");
@@ -273,12 +265,12 @@ fn every_thread_count_gives_the_same_frames_and_stats() {
 
 #[test]
 fn threads_hand_on_what_one_thread_does_before_a_refusal() {
-    // A stream that turns to MBAFF frames after ten pictures: every frame one thread hands on
+    // A stream that turns to High 10 after ten pictures: every frame one thread hands on
     // before refusing it, threads hand on too, then the same refusal.
     let mut data =
         std::fs::read(crates().join("pieria-h264/tests/files/cabac-weights.h264")).unwrap();
     data.extend(
-        std::fs::read(crates().join("pieria-headers/tests/files/h264/mbaff.h264")).unwrap(),
+        std::fs::read(crates().join("pieria-headers/tests/files/h264-hdr10.h264")).unwrap(),
     );
     let (one, refused) = decode_bytes(&data, 1);
     assert!(matches!(
@@ -298,10 +290,10 @@ fn threads_hand_on_what_one_thread_does_before_a_refusal() {
 
 #[test]
 fn threads_refuse_what_one_thread_refuses() {
-    let path = crates().join("pieria-headers/tests/files/h264/mbaff.h264");
+    let path = crates().join("pieria-headers/tests/files/h264-hdr10.h264");
     match decode_on(&path, 3) {
         Err(DecodeError::Stream(Error::Unsupported { what, .. })) => {
-            assert_eq!(what, "H.264 MBAFF frames");
+            assert_eq!(what, "H.264 High 10 profile");
         }
         other => panic!("not refused: {other:?}"),
     }

@@ -33,8 +33,9 @@ pub(crate) struct SliceJob {
 pub(crate) struct Job {
     pub(crate) sps: Arc<Sps>,
     pub(crate) pps: Arc<Pps>,
-    /// Its `PicOrderCnt()`.
+    /// Its `PicOrderCnt()`, and its top and bottom fields' counts (the same in a field).
     pub(crate) poc: i32,
+    pub(crate) pocs: [i32; 2],
     /// Whether it is a frame or a field.
     pub(crate) structure: Structure,
     pub(crate) scales: Box<LevelScales>,
@@ -139,7 +140,8 @@ impl Worker {
                 }
             }
         }
-        pic.reset();
+        let mbaff = job.sps.mb_adaptive_frame_field && job.structure == Structure::Frame;
+        pic.reset(mbaff);
         let mut done = Done {
             index: job.index,
             ..Done::default()
@@ -239,7 +241,9 @@ fn slice_context<'a>(
         refs,
         weights,
         poc: job.poc,
+        pocs: job.pocs,
         structure: job.structure,
+        mb_parity: None,
     }
 }
 
@@ -258,18 +262,39 @@ fn conceal(pic: &mut Current, source: Option<&(Stored, Structure)>) -> u64 {
             v.wait_all();
         }
         count += 1;
-        inter::no_motion(pic, mb);
-        let (mx, my) = (mb % pic.mbs_x, mb / pic.mbs_x);
-        let w = pic.planes.width;
-        for comp in 0..3 {
-            let (plane, stride, n) = match comp {
-                0 => (&mut pic.planes.y, w, 16),
-                1 => (&mut pic.planes.cb, w / 2, 8),
-                _ => (&mut pic.planes.cr, w / 2, 8),
+        if pic.mbaff {
+            // A pair whose other macroblock was decoded keeps its kind, frame or field, so the
+            // two cover the pair; a pair neither decoded is concealed as frame macroblocks.
+            let w = pic.mbs_x;
+            let other = if (mb / w).is_multiple_of(2) {
+                mb + w
+            } else {
+                mb - w
             };
+            let o = pic.mb(other);
+            let field = o.kind != Kind::None && o.field;
+            if let Some(m) = pic.mbs.get_mut(mb) {
+                m.field = field;
+            }
+        }
+        inter::no_motion(pic, mb);
+        let w = pic.planes.width;
+        // Where the macroblock's lines are: a field macroblock's are its field's.
+        let places = [pic.place(mb, w, 16), pic.place(mb, w / 2, 8)];
+        for comp in 0..3 {
+            let ((first, step), n) = match comp {
+                0 => (places[0], 16),
+                _ => (places[1], 8),
+            };
+            let (plane, width) = match comp {
+                0 => (&mut pic.planes.y, w),
+                1 => (&mut pic.planes.cb, w / 2),
+                _ => (&mut pic.planes.cr, w / 2),
+            };
+            let x = first % width;
             for row in 0..n {
-                let y = my * n + row;
-                let at = y * stride + mx * n;
+                let at = first + row * step;
+                let y = at / width;
                 let Some(dst) = plane.get_mut(at..at + n) else {
                     continue;
                 };
@@ -277,7 +302,7 @@ fn conceal(pic: &mut Current, source: Option<&(Stored, Structure)>) -> u64 {
                     0 => f.luma(y),
                     c => f.chroma(c - 1, y),
                 });
-                match line.and_then(|l| l.get(mx * n..mx * n + n)) {
+                match line.and_then(|l| l.get(x..x + n)) {
                     Some(src) => dst.copy_from_slice(src),
                     None => dst.fill(128),
                 }

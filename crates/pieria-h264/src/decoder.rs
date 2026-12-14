@@ -56,11 +56,10 @@ struct Kept<T> {
 /// [`Decoder::finish`]; decoded pictures go to the sink given, in output order.
 ///
 /// It decodes the Constrained Baseline, Baseline, Main and High profiles at 8 bits and 4:2:0,
-/// in frames and in field pictures: the two fields of a frame are handed on woven into one
-/// frame, and a field whose other field never comes isn't handed on. MBAFF frames, slice
-/// groups, data partitioning, SP and SI slices, and other profiles, chroma formats and bit
-/// depths are refused as unsupported (`Error::Unsupported`) as the first picture needing them
-/// begins. A stream may start anywhere: slices before the parameter sets they name are skipped,
+/// in frames, MBAFF frames and field pictures: the two fields of a frame are handed on woven
+/// into one frame, and a field whose other field never comes isn't handed on. Slice groups,
+/// data partitioning, SP and SI slices, and other profiles, chroma formats and bit depths are
+/// refused as unsupported (`Error::Unsupported`) as the first picture needing them begins. A stream may start anywhere: slices before the parameter sets they name are skipped,
 /// and pictures referring to pictures that aren't there predict from another picture instead,
 /// which is counted.
 ///

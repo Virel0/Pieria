@@ -4,6 +4,7 @@
 
 use pieria_headers::h264::Structure;
 
+use crate::frame::Frame;
 use crate::mvpred::{self, Part, Rule};
 use crate::picture::Current;
 use crate::slice::Slice;
@@ -85,6 +86,77 @@ enum Scale {
     FldToFrm,
 }
 
+/// The picture holding the co-located macroblock (table 8-6), the macroblock's column and
+/// grid row in it, `yM`, and how its vectors scale (table 8-8), for the luma row `y_col` of
+/// macroblock `mb`. Frames and MBAFF frames keep each pair's top macroblock above its bottom
+/// one in their grids, so a frame decoded as one is read the same way whether it was MBAFF.
+fn col_place<'a>(
+    s: &Slice<'a>,
+    pic: &Current,
+    mb: usize,
+    y_col: usize,
+) -> Option<(&'a Frame, (usize, usize), usize, Scale)> {
+    let col = s.refs.get(1)?.first()?;
+    let stored = col.frame;
+    let (mx, my) = (mb % pic.mbs_x, mb / pic.mbs_x);
+    // The field of a pair nearer the current picture in output order.
+    let nearer = || {
+        let distance = |p: i32| (i64::from(p) - i64::from(s.poc)).abs();
+        let [top, bottom] = stored.pocs;
+        distance(top) >= distance(bottom)
+    };
+    // Whether the pair of grid rows holding `row` of `f` is a field pair, once that pair is
+    // finished.
+    let field_pair = |f: &Frame, row: usize| {
+        let pair = 2 * (row / 2);
+        f.wait(pair + 2);
+        f.field_mb(mx, pair)
+    };
+    let frm_to_fld = |f: &'a Frame, row: usize| {
+        let pair = 2 * (row / 2);
+        if field_pair(f, pair) {
+            None
+        } else {
+            Some((f, (mx, pair + y_col / 8), (2 * y_col) % 16, Scale::FrmToFld))
+        }
+    };
+    let field_pic = s.structure != Structure::Frame;
+    let field_mb = pic.mbaff && pic.mb(mb).field;
+    Some(match &stored.samples {
+        Samples::Frame(f) if field_pic => {
+            // A field of a frame: the pair of rows `2 * my`; a field pair of an MBAFF frame
+            // gives its macroblock of the field's parity.
+            let parity = usize::from(s.structure == Structure::Bottom);
+            frm_to_fld(f, 2 * my).unwrap_or((f, (mx, 2 * my + parity), y_col, Scale::OneToOne))
+        }
+        Samples::Frame(f) if !pic.mbaff => (&**f, (mx, my), y_col, Scale::OneToOne),
+        Samples::Frame(f) if field_mb => {
+            frm_to_fld(f, my).unwrap_or((f, (mx, my), y_col, Scale::OneToOne))
+        }
+        Samples::Frame(f) if field_pair(f, my) => {
+            let pair = 2 * (my / 2) + usize::from(nearer());
+            let y_m = 8 * (my % 2) + 4 * (y_col / 8);
+            (f, (mx, pair), y_m, Scale::FldToFrm)
+        }
+        Samples::Frame(f) => (&**f, (mx, my), y_col, Scale::OneToOne),
+        Samples::Fields(_) if field_pic => {
+            let f = stored.field(col.structure == Structure::Bottom)?;
+            (f, (mx, my), y_col, Scale::OneToOne)
+        }
+        Samples::Fields(_) if field_mb => {
+            let f = stored.field(my % 2 == 1)?;
+            (f, (mx, my / 2), y_col, Scale::OneToOne)
+        }
+        Samples::Fields(_) => {
+            let f = stored.field(nearer())?;
+            // A frame's macroblock row `my` lies in the field's row `my / 2`; in an MBAFF
+            // frame the pair's row, the macroblock's half of it given by `yM`.
+            let y_m = 8 * (my % 2) + 4 * (y_col / 8);
+            (f, (mx, my / 2), y_m, Scale::FldToFrm)
+        }
+    })
+}
+
 /// The co-located block (8.4.1.2.1) in `RefPicList1[0]` of the luma block at (`x_col`,
 /// `y_col`) of macroblock `mb`: its vector, reference index and the picture that refers to
 /// ([`crate::store::key`]), or a zero vector and −1 where it is intra, and how it scales.
@@ -95,32 +167,8 @@ fn colocated(
     (x_col, y_col): (usize, usize),
 ) -> ([i32; 2], i8, i32, Scale) {
     let none = ([0, 0], -1, -1, Scale::OneToOne);
-    let Some(col) = s.reference(1, 0) else {
+    let Some((col_pic, (mx, row), y_m, scale)) = col_place(s, pic, mb, y_col) else {
         return none;
-    };
-    let (mx, my) = (mb % pic.mbs_x, mb / pic.mbs_x);
-    let field = s.structure != Structure::Frame;
-    let stored = col.frame;
-    // colPic, the co-located macroblock's row in it and yM.
-    let (col_pic, row, y_m, scale) = match (&stored.samples, field) {
-        (Samples::Frame(f), false) => (&**f, my, y_col, Scale::OneToOne),
-        (Samples::Frame(f), true) => (&**f, 2 * my + y_col / 8, (2 * y_col) % 16, Scale::FrmToFld),
-        (Samples::Fields(_), true) => {
-            let Some(f) = stored.field(col.structure == Structure::Bottom) else {
-                return none;
-            };
-            (f, my, y_col, Scale::OneToOne)
-        }
-        (Samples::Fields(_), false) => {
-            // The field of the pair nearer the current picture in output order (table 8-6).
-            let distance = |p: i32| (i64::from(p) - i64::from(s.poc)).abs();
-            let [top, bottom] = stored.pocs;
-            let bottom = distance(top) >= distance(bottom);
-            let Some(f) = stored.field(bottom) else {
-                return none;
-            };
-            (f, my / 2, 8 * (my % 2) + 4 * (y_col / 8), Scale::FldToFrm)
-        }
     };
     // The co-located block's row of macroblocks must be finished.
     col_pic.wait(row + 1);
@@ -141,6 +189,30 @@ fn colocated(
         pics.get(list).copied().unwrap_or(-1),
         scale,
     )
+}
+
+/// `MapColToList0` (8.4.1.2.3): the lowest index of the current list 0 naming the picture
+/// `pic_col` the co-located block referred to: that picture, or its field of the current
+/// picture's parity, or its frame, as `scale` says; for a field macroblock of an MBAFF frame,
+/// the field index of the frame holding it. 0 where the list holds none of them.
+fn map_col_to_list0(s: &Slice<'_>, pic_col: i32, scale: Scale) -> i8 {
+    let id = pic_col >> 2;
+    let find = |wanted: i32| {
+        s.refs
+            .first()
+            .and_then(|l| l.iter().position(|r| r.key() == wanted))
+    };
+    let index = match (scale, s.mb_parity) {
+        (Scale::OneToOne, Some(parity)) => find(key(id, Structure::Frame)).map(|i| {
+            let other = (pic_col & 3 == 2) != parity;
+            2 * i + usize::from(other)
+        }),
+        (Scale::OneToOne, None) => find(pic_col),
+        (Scale::FrmToFld, Some(_)) => find(pic_col).map(|i| 2 * i),
+        (Scale::FrmToFld, None) => find(key(id, s.structure)),
+        (Scale::FldToFrm, _) => find(key(id, Structure::Frame)),
+    };
+    index.and_then(|i| i8::try_from(i).ok()).unwrap_or(0)
 }
 
 /// The luma place in its macroblock of the block whose co-located block decides for 4x4 block
@@ -188,27 +260,15 @@ pub(crate) fn temporal_block(
     (bx, by): (usize, usize),
 ) -> BlockMotion {
     let (mut mv_col, ref_col, pic_col, scale) = colocated(s, pic, mb, source(s, bx, by));
-    // The picture the co-located block referred to, as the current picture's list 0 names
-    // it: the same, its field of the current parity, or its frame (MapColToList0).
-    let wanted = match scale {
-        Scale::OneToOne => pic_col,
-        Scale::FrmToFld => {
-            mv_col[1] /= 2;
-            key(pic_col >> 2, s.structure)
-        }
-        Scale::FldToFrm => {
-            mv_col[1] *= 2;
-            key(pic_col >> 2, Structure::Frame)
-        }
-    };
+    match scale {
+        Scale::OneToOne => {}
+        Scale::FrmToFld => mv_col[1] /= 2,
+        Scale::FldToFrm => mv_col[1] *= 2,
+    }
     let ref0 = if ref_col < 0 {
         0
     } else {
-        s.refs
-            .first()
-            .and_then(|l| l.iter().position(|r| r.key() == wanted))
-            .and_then(|i| i8::try_from(i).ok())
-            .unwrap_or(0)
+        map_col_to_list0(s, pic_col, scale)
     };
     let (Some(p0), Some(p1)) = (s.reference(0, ref0), s.reference(1, 0)) else {
         return ([ref0, 0], [mv_col, [0, 0]]);
@@ -216,7 +276,7 @@ pub(crate) fn temporal_block(
     let dsf = if p0.long_term {
         None
     } else {
-        dist_scale_factor(s.poc, p0.poc, p1.poc)
+        dist_scale_factor(s.mb_poc(), p0.poc, p1.poc)
     };
     let Some(dsf) = dsf else {
         return ([ref0, 0], [mv_col, [0, 0]]);

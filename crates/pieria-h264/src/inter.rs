@@ -78,6 +78,10 @@ pub(crate) fn no_motion(pic: &mut Current, mb: usize) {
 /// Records the pictures the references of macroblock `mb` name, for the deblocking filter and
 /// later pictures' direct prediction; with no slice, none.
 fn set_pics(s: Option<&Slice<'_>>, pic: &mut Current, mb: usize) {
+    let field = pic.mb(mb).field;
+    if let Some(f) = pic.motion.fields.get_mut(mb) {
+        *f = field;
+    }
     let (x, y) = origin(pic, mb);
     let w8 = pic.mbs_x * 2;
     for b8 in 0..4 {
@@ -105,9 +109,9 @@ fn partitions(shape: Shape) -> &'static [Partition] {
     }
 }
 
-/// How many references list `list` of the slice has.
+/// How many references list `list` of the macroblock has.
 fn count(s: &Slice<'_>, list: usize) -> u32 {
-    s.refs.get(list).map_or(0, |l| l.len() as u32)
+    s.count(list) as u32
 }
 
 /// Reads a reference index, or 0 where the list has one reference.

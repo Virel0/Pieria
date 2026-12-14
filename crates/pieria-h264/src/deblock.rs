@@ -9,6 +9,7 @@ use crate::tables::chroma_qp;
 use filter::{CHROMA_LINES, LUMA_LINES, Thresholds};
 
 mod filter;
+mod mbaff;
 mod strength;
 
 /// α′ by `indexA` (table 8-16).
@@ -89,6 +90,7 @@ fn thresholds<const N: usize>(
 /// Filters a horizontal edge of a plane whose rows are `width` apart: `q0` is the first sample
 /// past the edge on its first line; `K` rows are read across it, half each side, each a run of
 /// the `N` lines, and `kernel` filters them as lanes, p first, saying whether it changed any.
+#[inline(always)]
 fn edge_lines<const N: usize, const K: usize>(
     plane: &mut [u8],
     q0: usize,
@@ -123,6 +125,7 @@ fn edge_lines<const N: usize, const K: usize>(
 
 /// Filters a vertical edge of a plane `width` wide whose first line's first sample past the
 /// edge is at `q0`: each of its `N` lines a row of `K` samples, filtered by `line`.
+#[inline(always)]
 fn vertical_edge<const N: usize, const K: usize>(
     plane: &mut [u8],
     width: usize,
@@ -143,6 +146,7 @@ fn vertical_edge<const N: usize, const K: usize>(
 /// Filters a vertical luma edge of a plane `width` wide whose first line's first sample past
 /// the edge is at `q0`: its 16 rows of 8 samples turned into 8 lanes of 16 lines
 /// ([`simd::rows_to_lanes`]), filtered side by side, and turned back.
+#[inline(always)]
 fn vertical_luma(plane: &mut [u8], width: usize, q0: usize, t: &Thresholds<LUMA_LINES>) {
     let Some(first) = q0.checked_sub(4) else {
         return;
@@ -258,6 +262,10 @@ fn macroblock(
 /// Runs the deblocking filter over macroblock rows `range` of the picture, in order; the rows
 /// above them must have been filtered already.
 pub(crate) fn rows(pic: &mut Current, range: std::ops::Range<usize>) {
+    if pic.mbaff {
+        mbaff::rows(pic, range);
+        return;
+    }
     let mbs_x = pic.mbs_x;
     for mb in range.start * mbs_x..range.end * mbs_x {
         let m = pic.mb(mb);

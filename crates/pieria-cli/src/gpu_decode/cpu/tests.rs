@@ -149,9 +149,9 @@ fn streams() -> Vec<(PathBuf, PathBuf, PathBuf)> {
 #[test]
 fn writes_every_frame_as_the_processors_decoder_and_ffmpeg_do() {
     let streams = streams();
-    // 16 of `pieria-h264`'s, field pictures among them, the GPU decoders' two and the CLI's
-    // three files.
-    assert_eq!(streams.len(), 21);
+    // 19 of `pieria-h264`'s, field pictures and MBAFF frames among them, the GPU decoders' two
+    // and the CLI's three files.
+    assert_eq!(streams.len(), 24);
     for (stream, file, crc) in streams {
         let frames = own_frames(&stream);
         let (summary, written) = gpu_decode_cpu(&file, "");
@@ -212,30 +212,31 @@ fn writes_yuv4mpeg2_as_the_gpu_path_does() {
 }
 
 #[test]
-fn refuses_mbaff_with_the_gpu_paths_status_and_no_wrong_picture() {
-    let mbaff = crates().join("pieria-headers/tests/files/h264/mbaff.h264");
+fn writes_mbaff_frames_as_the_processors_decoder_does() {
+    // Interlaced streams of MBAFF frames, refused until MBAFF was decoded: every frame written,
+    // as `pieria-h264` decodes the stream alone, and as ffmpeg's decoder does where the GPU
+    // decoders' tests recorded its CRCs.
     for path in [
         crates().join("pieria-gpu/tests/files/mbaff-176x144.h264"),
-        mbaff.clone(),
+        crates().join("pieria-headers/tests/files/h264/mbaff.h264"),
         crates().join("pieria-headers/tests/files/h264-interlaced.h264"),
     ] {
-        let (result, written) = gpu_decode_cpu(&path, "");
-        assert_eq!(result.map(|_| ()), Err(4), "{}", path.display());
+        let frames = own_frames(&path);
+        let (summary, written) = gpu_decode_cpu(&path, "");
+        let summary = summary.unwrap_or_else(|code| panic!("{}: {code}", path.display()));
+        assert!(summary.interlaced, "{}", path.display());
+        assert_eq!(summary.frames, frames.len() as u64, "{}", path.display());
         assert!(
-            written.is_empty(),
-            "{}: {} bytes",
-            path.display(),
-            written.len()
+            !frames.is_empty() && written == frames.concat(),
+            "{}",
+            path.display()
         );
+        let crc = path.with_extension("crc");
+        if crc.exists() {
+            let theirs: Vec<u32> = frames.iter().map(|f| crc32(f)).collect();
+            assert_eq!(theirs, crcs(&crc), "{}", path.display());
+        }
     }
-    // The refusal names MBAFF, as `pieria-h264` does, not a header it couldn't read.
-    let out = std::env::temp_dir().join(format!("pieria-cpu-{}-mbaff.yuv", std::process::id()));
-    let mut command = vec![mbaff.into_os_string(), "-o".into(), out.clone().into()];
-    command.extend(args("--api cpu"));
-    let refused = decode(&options(&command).unwrap()).unwrap_err();
-    assert_eq!(refused.code, 4);
-    assert!(refused.message.contains("MBAFF"), "{}", refused.message);
-    let _ = std::fs::remove_file(&out);
 }
 
 #[test]

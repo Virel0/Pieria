@@ -38,7 +38,7 @@ impl<'a> Cavlc<'a> {
         let y = ((at.mb / pic.mbs_x) * 2 + usize::from(blk / 2)) as isize;
         let grid = pic.chroma_counts.get(usize::from(comp));
         let count = |nx, ny| {
-            let i = pic.chroma_block(nx, ny, at.mb, at.slice)?;
+            let (_, i) = pic.chroma_block(nx, ny, at.mb, at.slice)?;
             grid.and_then(|g| g.get(i)).map(|&n| i32::from(n))
         };
         mean(count(x - 1, y), count(x, y - 1))

@@ -11,6 +11,7 @@ fn picture_bytes(planes: &Planes, motion: &Motion) -> u64 {
         + size_of_val(motion.mv.as_slice()) as u64
         + size_of_val(motion.refs.as_slice()) as u64
         + size_of_val(motion.pics.as_slice()) as u64
+        + size_of_val(motion.fields.as_slice()) as u64
 }
 
 #[test]

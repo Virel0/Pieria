@@ -33,7 +33,9 @@ pub(crate) struct Part {
 }
 
 /// The neighbour of macroblock `mb` at 4x4 block (`x`, `y`) of the grid in list `list`, if
-/// there is one: decoded in slice `slice`, and in `mb` only if before block `before`.
+/// there is one: decoded in slice `slice`, and in `mb` only if before block `before`. In an
+/// MBAFF frame, a frame neighbour of a field macroblock or the other way round has its vertical
+/// vector and reference index scaled to the current macroblock's (8-217 to 8-220).
 pub(crate) fn neighbour(
     pic: &Current,
     (mb, slice, before): (usize, u32, u8),
@@ -41,11 +43,32 @@ pub(crate) fn neighbour(
     x: isize,
     y: isize,
 ) -> Option<Neighbour> {
-    let (n, i) = pic.block(x, y, mb, before, slice)?;
+    motion_of(pic, mb, list, pic.block_at(x, y, mb, before, slice)?)
+}
+
+/// The neighbour D of the partition whose top-left 4x4 block is (`x`, `y`): the block above
+/// and left of it, as [`neighbour`] gives it.
+fn corner(
+    pic: &Current,
+    (mb, slice, before): (usize, u32, u8),
+    list: usize,
+    x: isize,
+    y: isize,
+) -> Option<Neighbour> {
+    motion_of(pic, mb, list, pic.corner(x - 1, y - 1, mb, before, slice)?)
+}
+
+/// The motion in list `list` of 4x4 block (`x`, `y`) of the grid, in macroblock `n`, as
+/// macroblock `mb` sees it.
+fn motion_of(
+    pic: &Current,
+    mb: usize,
+    list: usize,
+    (n, x, y): (usize, usize, usize),
+) -> Option<Neighbour> {
     if n != mb && pic.mb(n).kind.intra() {
         return Some((-1, [0, 0]));
     }
-    let (x, y) = (x as usize, y as usize);
     let r = pic
         .motion
         .refs
@@ -59,10 +82,17 @@ pub(crate) fn neighbour(
     let mv = pic
         .motion
         .mv
-        .get(i)
+        .get(y * pic.w4() + x)
         .and_then(|m| m.get(list))
         .map_or([0, 0], |m| [i32::from(m[0]), i32::from(m[1])]);
-    Some((r, mv))
+    if !pic.mbaff || n == mb {
+        return Some((r, mv));
+    }
+    Some(match (pic.mb(mb).field, pic.mb(n).field) {
+        (true, false) => (r.saturating_mul(2), [mv[0], mv[1] / 2]),
+        (false, true) => (r / 2, [mv[0], mv[1] * 2]),
+        _ => (r, mv),
+    })
 }
 
 /// The neighbours A, B and C of a partition (C replaced by D where it isn't there), each None
@@ -77,8 +107,7 @@ pub(crate) fn abc(
     let at = (mb, slice, p.before);
     let a = neighbour(pic, at, list, x - 1, y);
     let b = neighbour(pic, at, list, x, y - 1);
-    let c =
-        neighbour(pic, at, list, x + w, y - 1).or_else(|| neighbour(pic, at, list, x - 1, y - 1));
+    let c = neighbour(pic, at, list, x + w, y - 1).or_else(|| corner(pic, at, list, x, y));
     [a, b, c]
 }
 

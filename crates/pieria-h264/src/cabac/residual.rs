@@ -101,10 +101,9 @@ impl Cabac<'_> {
                 let grid = pic.chroma_counts.get(usize::from(comp));
                 let term = |nx: isize, ny: isize| {
                     let found = pic.chroma_block(nx, ny, at.mb, at.slice);
-                    let mb = found.map(|_| (ny as usize / 2) * pic.mbs_x + nx as usize / 2);
-                    Self::coded_term(mb, pic, at, |_| {
+                    Self::coded_term(found.map(|(n, _)| n), pic, at, |_| {
                         found
-                            .and_then(|i| grid.and_then(|g| g.get(i)))
+                            .and_then(|(_, i)| grid.and_then(|g| g.get(i)))
                             .is_some_and(|&c| c != 0)
                     })
                 };
