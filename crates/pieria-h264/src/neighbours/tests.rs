@@ -79,3 +79,94 @@ fn chroma_halves_next_to_a_frame_pair_take_its_two_macroblocks() {
         assert!(left_usable(&pic, g, 0..8, (8, 8), (1, false)));
     }
 }
+
+/// Every MBAFF picture of 3 pairs across and 2 down with each pattern of field pairs, the
+/// pairs in `other` (by their top macroblocks' grid indices) decoded in slice 2.
+fn every_picture(other: &[usize]) -> impl Iterator<Item = Current> {
+    let tops = [0, 1, 2, 6, 7, 8];
+    (0..1 << tops.len()).map(move |bits| {
+        let fields: Vec<usize> = (0..tops.len())
+            .filter(|i| bits >> i & 1 == 1)
+            .map(|i| tops[i])
+            .collect();
+        let mut pic = picture(&fields);
+        for &t in other {
+            pic.mbs[t].slice = 2;
+            pic.mbs[t + 3].slice = 2;
+        }
+        pic
+    })
+}
+
+/// Every lookup a macroblock `g` makes around itself: luma blocks from their top left and
+/// bottom right samples, chroma blocks, and `mbAddrA` and `mbAddrB`. Where `afresh`, nothing
+/// kept from an earlier lookup answers any of them.
+fn lookups(pic: &Current, g: usize, afresh: bool) -> Vec<Option<(usize, usize, usize)>> {
+    use crate::picture::Pairs;
+    let ask = |lookup: &dyn Fn() -> Option<(usize, usize, usize)>| {
+        if afresh {
+            pic.seen.forget();
+        }
+        lookup()
+    };
+    let (x, y) = ((g % 3 * 4) as isize, (g / 3 * 4) as isize);
+    let mut out = Vec::new();
+    for dy in -2..6 {
+        for dx in -2..6 {
+            out.push(ask(&|| pic.block_at::<Pairs>(x + dx, y + dy, g, 16, 1)));
+            out.push(ask(&|| pic.corner::<Pairs>(x + dx, y + dy, g, 16, 1)));
+        }
+    }
+    let (cx, cy) = (x / 2, y / 2);
+    for dy in -2..3 {
+        for dx in -2..3 {
+            let chroma = || pic.chroma_block::<Pairs>(cx + dx, cy + dy, g, 1);
+            out.push(ask(&|| chroma().map(|(n, i)| (n, i, 0))));
+        }
+    }
+    for above in [false, true] {
+        out.push(ask(&|| {
+            pic.neighbour::<Pairs>(g, above, 1).map(|n| (n, 0, 0))
+        }));
+    }
+    out
+}
+
+#[test]
+fn lookups_kept_for_a_macroblock_are_what_finding_them_afresh_gives() {
+    for other in [&[][..], &[1, 6], &[0, 2, 8]] {
+        for pic in every_picture(other) {
+            for g in 6..12 {
+                let fresh = lookups(&pic, g, true);
+                // Asked again and again, and between the lookups of the other macroblock of
+                // the pair, as a CABAC pair with a skipped top macroblock asks.
+                pic.seen.forget();
+                let pair = if g < 9 { g + 3 } else { g - 3 };
+                for _ in 0..2 {
+                    assert_eq!(lookups(&pic, g, false), fresh, "macroblock {g}");
+                    lookups(&pic, pair, false);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn lines_left_are_all_there_or_none_without_constrained_intra_prediction() {
+    for other in [&[][..], &[1, 6]] {
+        for pic in every_picture(other) {
+            for g in 6..12 {
+                for (max, end) in [((16, 16), 18), ((8, 8), 10)] {
+                    for first in -2..end {
+                        for last in first..end {
+                            let each =
+                                (first..last).all(|yn| locate(&pic, g, (-1, yn), max, 1).is_some());
+                            let all = left_usable(&pic, g, first..last, max, (1, false));
+                            assert_eq!(all, each, "macroblock {g}, lines {first}..{last}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -9,20 +9,35 @@
 
 use crate::picture::Current;
 
+pub(crate) mod seen;
+
+pub(crate) use seen::Seen;
+
 /// Where a location given relative to macroblock `g` lies (table 6-4): the macroblock holding
 /// it, if it is there and decoded in slice `slice`, and the location in it. `(xn, yn)` is in
 /// luma samples with `max` = (16, 16), or in chroma samples with (8, 8) for 4:2:0; locations
 /// inside `g` are `g`'s own.
-#[inline(never)]
 pub(crate) fn locate(
     pic: &Current,
     g: usize,
+    at: (isize, isize),
+    max: (isize, isize),
+    slice: u32,
+) -> Option<(usize, isize, isize)> {
+    let w = pic.mbs_x.max(1);
+    locate_at(pic, (g, g % w, g / w), at, max, slice)
+}
+
+/// [`locate`] for macroblock `g` at column `gx` and grid row `gy`.
+#[inline(never)]
+pub(crate) fn locate_at(
+    pic: &Current,
+    (g, gx, gy): (usize, usize, usize),
     (xn, yn): (isize, isize),
     (max_w, max_h): (isize, isize),
     slice: u32,
 ) -> Option<(usize, isize, isize)> {
     let w = pic.mbs_x;
-    let (gx, gy) = (g % w, g / w);
     let top = gy.is_multiple_of(2);
     let frame = !pic.mb(g).field;
     // The top macroblock of the pair `dx` pairs across and `dy` pair rows down from g's, if it
@@ -119,6 +134,11 @@ pub(crate) fn left_usable(
     max: (isize, isize),
     (slice, constrained): (u32, bool),
 ) -> bool {
+    // Every line left of a macroblock lies in the pair left of it (table 6-4), so without
+    // constrained intra prediction they are all there or none is: one lookup answers for all.
+    if !constrained && lines.start >= 0 && lines.end <= max.1 {
+        return lines.is_empty() || locate(pic, g, (-1, 0), max, slice).is_some();
+    }
     lines.into_iter().all(|yn| {
         locate(pic, g, (-1, yn), max, slice)
             .is_some_and(|(n, ..)| !constrained || n == g || pic.mb(n).kind.intra())
