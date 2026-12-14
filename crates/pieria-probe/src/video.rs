@@ -219,13 +219,16 @@ pub(crate) fn vc1_bitmap(private: &[u8]) -> Option<Facts> {
 
 /// VC-1's Advanced profile sequence header, wherever `data` has one: a transport stream's
 /// packet, or the setup data after a `BITMAPINFOHEADER`. The size is the display size where
-/// the sequence gives one, as the decoded pictures are scaled to it for display, and the
-/// largest coded size otherwise (SMPTE ST 421:2013, annex I.4). Samples are 8-bit 4:2:0
-/// (clauses 5.2.1 and 6.1.14.5.3).
+/// the sequence gives one, as the decoded pictures are scaled to it for display (SMPTE ST
+/// 421:2013, annex I.4); otherwise the size the first frames are coded at, by the entry point
+/// in effect, or the sequence's largest. Samples are 8-bit 4:2:0 (clauses 5.2.1 and
+/// 6.1.14.5.3).
 pub(crate) fn vc1_stream(data: &[u8]) -> Option<Facts> {
-    let s = vc1::find_stream(data).ok()??.sequence;
+    let stream = vc1::find_stream(data).ok()??;
+    let s = stream.sequence;
     let (width, height) = s
         .display_size
+        .or(stream.entry_point.and_then(|e| e.coded_size))
         .unwrap_or((s.max_coded_width, s.max_coded_height));
     Some(Facts {
         width: Some(width),
@@ -396,6 +399,21 @@ mod tests {
         assert_eq!(vc1_bitmap(&bitmap(b"WVC1", &[0, 0, 1, 0x0D])), None);
         assert_eq!(vc1_bitmap(&bitmap(b"H264", &[])), None);
         assert_eq!(vc1_advanced(*b"wvc1"), Some(true));
+    }
+
+    #[test]
+    fn sizes_vc1_without_a_display_size_by_its_entry_point() {
+        // A sequence of 720x576 at most, without a display extension, then an entry point
+        // coding 352x288.
+        let data = [
+            0, 0, 1, 0x0F, 0xD3, 0xFE, 0x16, 0x71, 0x1F, 0x08, 0x80, 0, 0, 1, 0x0E, 0x4C, 0x04,
+            0x2B, 0xC2, 0x3C, 0x80,
+        ];
+        let f = vc1_stream(&data).unwrap();
+        assert_eq!((f.width, f.height), (Some(352), Some(288)));
+        // Without the entry point, the sequence's largest.
+        let f = vc1_stream(&data[..11]).unwrap();
+        assert_eq!((f.width, f.height), (Some(720), Some(576)));
     }
 
     #[test]

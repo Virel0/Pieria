@@ -11,9 +11,15 @@ prevention are H.264's, so `nal::annex_b` and `nal::rbsp` split and unescape the
   outside 2 to 8192; anything cut short. Reserved and forbidden codes of level, aspect ratio,
   frame rate and colour aren't refused: they're kept as written or give no value. `STRUCT_C`'s
   reserved bits aren't checked, as nothing read depends on them.
-- Probe reports the Advanced profile's display size where the sequence codes one, and its
-  largest coded size otherwise, with the sample aspect ratio as coded: annex I.4 scales decoded
-  pictures to the display size and applies the aspect ratio to it. A Simple or Main stream's
+- Probe reports the Advanced profile's display size where the sequence codes one, with the
+  sample aspect ratio as coded: annex I.4 scales decoded pictures to the display size and
+  applies the aspect ratio to it. Without a display size it reports the size the first frames
+  are coded at, from the entry point in effect (or the sequence's largest size where that
+  gives none), as decoders output pictures at that size and ffprobe reports it. Annex I.4.1
+  would take the largest coded size as the display size, which misleads for a stream coded
+  smaller than its largest. The entry point in effect is the last one before the first frame:
+  streams were seen repeating the entry point with another size, though annex G.8 doesn't
+  allow it, and a decoder applies the later one. A Simple or Main stream's
   size is the coded size its container gives (`HORIZ_SIZE`, annex J.1.3), with no aspect ratio
   (annex I.4.2 leaves it undefined). Samples are 8-bit 4:2:0 (5.2.1, and 6.1.14.5.3's range).
   The Advanced profile is interlaced when `INTERLACE` is set and `PSF` isn't (6.1.13); the

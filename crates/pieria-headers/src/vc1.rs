@@ -139,7 +139,8 @@ pub struct EntryPoint {
 pub struct Stream {
     /// The sequence header.
     pub sequence: Sequence,
-    /// The first entry-point header after it, before any other sequence header.
+    /// The entry-point header in effect for the first frame after it: the last one before
+    /// that frame (or before the next sequence header, or the data's end).
     pub entry_point: Option<EntryPoint>,
 }
 
@@ -307,8 +308,9 @@ pub fn parse_entry_point(rbdu: &[u8], sequence: &Sequence) -> Result<EntryPoint,
 }
 
 /// Finds the first sequence header in `data`, a byte stream of start codes (a transport
-/// stream's packet, or a container's setup data), with the entry-point header after it if one
-/// comes before the next sequence header. None if there's no sequence header.
+/// stream's packet, or a container's setup data), with the entry-point header in effect for
+/// the first frame after it, if one comes before that frame. None if there's no sequence
+/// header.
 pub fn find_stream(data: &[u8]) -> Result<Option<Stream>, Error> {
     let units = nal::annex_b(data);
     let mut rest = units
@@ -318,9 +320,13 @@ pub fn find_stream(data: &[u8]) -> Result<Option<Stream>, Error> {
         return Ok(None);
     };
     let sequence = parse_sequence_header(&nal::rbsp(header.get(1..).unwrap_or_default()))?;
+    // The entry point in effect for the first frame: the last before it, as a later one
+    // replaces an earlier one's settings (seen in streams that repeat it, though annex G.8
+    // doesn't allow that).
     let entry = rest
-        .take_while(|u| u.first() != Some(&SEQUENCE_HEADER))
-        .find(|u| u.first() == Some(&ENTRY_POINT));
+        .take_while(|u| !matches!(u.first(), Some(&SEQUENCE_HEADER | &FRAME)))
+        .filter(|u| u.first() == Some(&ENTRY_POINT))
+        .last();
     let entry_point = match entry {
         Some(u) => Some(parse_entry_point(
             &nal::rbsp(u.get(1..).unwrap_or_default()),

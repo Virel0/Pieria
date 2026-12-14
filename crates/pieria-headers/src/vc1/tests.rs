@@ -210,6 +210,27 @@ fn reads_a_sequence_without_extensions_or_an_entry_point() {
         (e.coded_size, e.range_map_y, e.range_map_uv),
         (None, None, None)
     );
+    // Of two entry points in a row, the second is in effect; one after the first frame isn't.
+    let mut sized = entry.clone();
+    sized[11] = (1, 1);
+    sized.splice(12..12, [(87, 12), (71, 12)]);
+    let data = [
+        unit(SEQUENCE_HEADER, &f),
+        unit(ENTRY_POINT, &entry),
+        unit(ENTRY_POINT, &sized),
+        frame(),
+        unit(ENTRY_POINT, &entry),
+    ]
+    .concat();
+    let e = find_stream(&data).unwrap().unwrap().entry_point.unwrap();
+    assert_eq!(e.coded_size, Some((176, 144)));
+    let data = [
+        unit(SEQUENCE_HEADER, &f),
+        frame(),
+        unit(ENTRY_POINT, &entry),
+    ]
+    .concat();
+    assert_eq!(find_stream(&data).unwrap().unwrap().entry_point, None);
     // An entry point after a second sequence header isn't the first one's.
     let data = [
         unit(SEQUENCE_HEADER, &f),
