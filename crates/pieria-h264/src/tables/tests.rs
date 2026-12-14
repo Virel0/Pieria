@@ -73,3 +73,22 @@ fn interleaved_8x8_parts_follow_the_8x8_scan() {
             .all(|(i, &p)| usize::from(p) == i)
     );
 }
+
+#[test]
+fn field_scans_visit_every_position_once_and_split_as_the_zig_zag() {
+    assert!(is_permutation(FIELD_4X4.iter().copied(), 16));
+    assert!(is_permutation(FIELD_8X8.iter().copied(), 64));
+    for (b, part) in FIELD_8X8_PARTS.iter().enumerate() {
+        for (i, &pos) in part.iter().enumerate() {
+            assert_eq!(pos, FIELD_8X8[4 * i + b]);
+        }
+    }
+}
+
+#[test]
+fn field_scans_go_down_before_across() {
+    // The field scan reads each column further down than the zig-zag does: its first
+    // coefficients after DC are the ones below it (figure 8-9).
+    assert_eq!(&FIELD_4X4[..4], &[0, 4, 1, 8]);
+    assert_eq!(&FIELD_8X8[..4], &[0, 8, 16, 1]);
+}

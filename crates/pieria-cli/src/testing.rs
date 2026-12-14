@@ -11,7 +11,7 @@ use pieria_mkv::{
     AttachedFile, Contents, Frame, Interlacing, Lace, Track, TrackKind, Video, Writer,
 };
 
-pub(crate) mod fields;
+pub(crate) mod h264;
 
 /// A subtitle track to write: its codec, CodecPrivate, DefaultDuration, and blocks as (time,
 /// BlockDuration if any, data), in milliseconds.

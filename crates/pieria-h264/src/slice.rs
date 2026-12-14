@@ -2,6 +2,8 @@
 //! ([`Slice`]), and its slice data (ITU-T H.264, 7.3.4): the macroblocks in order, skipped
 //! ones among them, read with CAVLC or CABAC.
 
+use pieria_headers::h264::Structure;
+
 use crate::bits::Bits;
 use crate::cabac::Cabac;
 use crate::cavlc::mb::Cavlc;
@@ -11,7 +13,7 @@ use crate::layer::macroblock;
 use crate::picture::{Current, Kind, MbInfo};
 use crate::recon::Coeffs;
 use crate::rows::Rows;
-use crate::store::Stored;
+use crate::store::{Stored, View, key};
 use crate::transform::LevelScales;
 use crate::weights::Weights;
 
@@ -23,13 +25,41 @@ pub(crate) enum SliceKind {
     B,
 }
 
-/// A reference picture as a slice's list names it.
+/// A reference picture as a slice's list names it: a frame, or a field of one.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RefPic<'a> {
     pub(crate) frame: &'a Stored,
+    /// The frame or which of its fields.
+    pub(crate) structure: Structure,
     /// Its `PicOrderCnt()`.
     pub(crate) poc: i32,
     pub(crate) long_term: bool,
+}
+
+impl RefPic<'_> {
+    /// The number telling it from other reference pictures ([`key`]).
+    pub(crate) fn key(&self) -> i32 {
+        key(self.frame.id, self.structure)
+    }
+
+    /// Its samples.
+    pub(crate) fn view(&self) -> View<'_> {
+        self.frame.view(self.structure)
+    }
+
+    /// The field's parity, true for the bottom one; None for a frame.
+    pub(crate) fn parity(&self) -> Option<bool> {
+        parity(self.structure)
+    }
+}
+
+/// A picture structure's parity, true for the bottom field; None for a frame.
+pub(crate) fn parity(structure: Structure) -> Option<bool> {
+    match structure {
+        Structure::Frame => None,
+        Structure::Top => Some(false),
+        Structure::Bottom => Some(true),
+    }
 }
 
 /// What the macroblocks of a slice share.
@@ -56,6 +86,8 @@ pub(crate) struct Slice<'a> {
     pub(crate) weights: Weights,
     /// The picture's `PicOrderCnt()`.
     pub(crate) poc: i32,
+    /// Whether the picture is a frame or a field.
+    pub(crate) structure: Structure,
 }
 
 impl Slice<'_> {
@@ -68,6 +100,7 @@ impl Slice<'_> {
             qp: u8::try_from(self.qp).unwrap_or(0),
             filter: self.filter,
             chroma_offsets: self.chroma_offsets,
+            field: self.structure != Structure::Frame,
             ..MbInfo::default()
         }
     }

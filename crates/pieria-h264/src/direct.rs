@@ -2,9 +2,12 @@
 //! references and vectors and whether the co-located block stands still, and temporal, the
 //! co-located block's vector scaled by the pictures' distances.
 
+use pieria_headers::h264::Structure;
+
 use crate::mvpred::{self, Part, Rule};
 use crate::picture::Current;
 use crate::slice::Slice;
+use crate::store::{Samples, key};
 use crate::weights::dist_scale_factor;
 
 /// A block's motion: its reference index in each list (−1 for a list not used) and vectors.
@@ -71,58 +74,100 @@ pub(crate) fn spatial(s: &Slice<'_>, pic: &Current, mb: usize, x: usize, y: usiz
     Spatial { refs, mvp, zero }
 }
 
-/// The co-located block of 4x4 block (`x`, `y`) of the grid (8.4.1.2.1) in `RefPicList1[0]`:
-/// its vector, reference index and the picture that refers to, or a zero vector and −1 where
-/// it is intra.
-fn colocated(s: &Slice<'_>, pic: &Current, x: usize, y: usize) -> ([i32; 2], i8, i32) {
+/// How the co-located block's vertical vector and reference relate to the current
+/// macroblock's (`vertMvScale`, table 8-8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scale {
+    OneToOne,
+    /// A frame's block predicting a field's.
+    FrmToFld,
+    /// A field's block predicting a frame's.
+    FldToFrm,
+}
+
+/// The co-located block (8.4.1.2.1) in `RefPicList1[0]` of the luma block at (`x_col`,
+/// `y_col`) of macroblock `mb`: its vector, reference index and the picture that refers to
+/// ([`crate::store::key`]), or a zero vector and −1 where it is intra, and how it scales.
+fn colocated(
+    s: &Slice<'_>,
+    pic: &Current,
+    mb: usize,
+    (x_col, y_col): (usize, usize),
+) -> ([i32; 2], i8, i32, Scale) {
+    let none = ([0, 0], -1, -1, Scale::OneToOne);
     let Some(col) = s.reference(1, 0) else {
-        return ([0, 0], -1, -1);
+        return none;
     };
-    let f = &*col.frame.frame;
+    let (mx, my) = (mb % pic.mbs_x, mb / pic.mbs_x);
+    let field = s.structure != Structure::Frame;
+    let stored = col.frame;
+    // colPic, the co-located macroblock's row in it and yM.
+    let (col_pic, row, y_m, scale) = match (&stored.samples, field) {
+        (Samples::Frame(f), false) => (&**f, my, y_col, Scale::OneToOne),
+        (Samples::Frame(f), true) => (&**f, 2 * my + y_col / 8, (2 * y_col) % 16, Scale::FrmToFld),
+        (Samples::Fields(_), true) => {
+            let Some(f) = stored.field(col.structure == Structure::Bottom) else {
+                return none;
+            };
+            (f, my, y_col, Scale::OneToOne)
+        }
+        (Samples::Fields(_), false) => {
+            // The field of the pair nearer the current picture in output order (table 8-6).
+            let distance = |p: i32| (i64::from(p) - i64::from(s.poc)).abs();
+            let [top, bottom] = stored.pocs;
+            let bottom = distance(top) >= distance(bottom);
+            let Some(f) = stored.field(bottom) else {
+                return none;
+            };
+            (f, my / 2, 8 * (my % 2) + 4 * (y_col / 8), Scale::FldToFrm)
+        }
+    };
     // The co-located block's row of macroblocks must be finished.
-    f.wait(y / 4 + 1);
-    let _ = pic;
-    let (refs, pics) = f.refs(x / 2, y / 2);
+    col_pic.wait(row + 1);
+    let (x4, y4) = (mx * 4 + x_col / 4, row * 4 + y_m / 4);
+    let (refs, pics) = col_pic.refs(x4 / 2, y4 / 2);
     let list = match refs {
         [r, _] if r >= 0 => 0,
         [_, r] if r >= 0 => 1,
-        _ => return ([0, 0], -1, -1),
+        _ => return none,
     };
-    let mv = f
-        .mv(x, y)
+    let mv = col_pic
+        .mv(x4, y4)
         .get(list)
         .map_or([0, 0], |v| [i32::from(v[0]), i32::from(v[1])]);
     (
         mv,
         refs.get(list).copied().unwrap_or(-1),
         pics.get(list).copied().unwrap_or(-1),
+        scale,
     )
 }
 
-/// The 4x4 block whose co-located block decides for block (`x`, `y`): itself, or with
-/// `direct_8x8_inference_flag` the corner of its macroblock in the same 8x8 block (8-189).
-fn source(s: &Slice<'_>, x: usize, y: usize) -> (usize, usize) {
+/// The luma place in its macroblock of the block whose co-located block decides for 4x4 block
+/// (`bx`, `by`) of the macroblock: its own, or with `direct_8x8_inference_flag` the corner of
+/// the macroblock in the same 8x8 block (`luma4x4BlkIdx` = 5 * `mbPartIdx`).
+fn source(s: &Slice<'_>, bx: usize, by: usize) -> (usize, usize) {
     if !s.direct_8x8_inference {
-        return (x, y);
+        return (4 * bx, 4 * by);
     }
-    let corner = |v: usize| (v & !3) + if v % 4 >= 2 { 3 } else { 0 };
-    (corner(x), corner(y))
+    let corner = |v: usize| if v >= 2 { 12 } else { 0 };
+    (corner(bx), corner(by))
 }
 
-/// Spatial direct prediction's motion for 4x4 block (`x`, `y`), given `sp` of its macroblock.
+/// Spatial direct prediction's motion for 4x4 block (`bx`, `by`) of macroblock `mb`, given
+/// `sp` of the macroblock.
 pub(crate) fn spatial_block(
     s: &Slice<'_>,
     pic: &Current,
     sp: &Spatial,
-    x: usize,
-    y: usize,
+    mb: usize,
+    (bx, by): (usize, usize),
 ) -> BlockMotion {
     if sp.zero {
         return ([0, 0], [[0, 0]; 2]);
     }
-    let (cx, cy) = source(s, x, y);
     let short_term = s.reference(1, 0).is_some_and(|r| !r.long_term);
-    let (mv_col, ref_col, _) = colocated(s, pic, cx, cy);
+    let (mv_col, ref_col, _, _) = colocated(s, pic, mb, source(s, bx, by));
     let still = short_term && ref_col == 0 && mv_col[0].abs() <= 1 && mv_col[1].abs() <= 1;
     let mut mv = [[0; 2]; 2];
     for (list, out) in mv.iter_mut().enumerate() {
@@ -134,16 +179,34 @@ pub(crate) fn spatial_block(
     (sp.refs, mv)
 }
 
-/// Temporal direct prediction's motion for 4x4 block (`x`, `y`) (8.4.1.2.3).
-pub(crate) fn temporal_block(s: &Slice<'_>, pic: &Current, x: usize, y: usize) -> BlockMotion {
-    let (cx, cy) = source(s, x, y);
-    let (mv_col, ref_col, pic_col) = colocated(s, pic, cx, cy);
+/// Temporal direct prediction's motion for 4x4 block (`bx`, `by`) of macroblock `mb`
+/// (8.4.1.2.3).
+pub(crate) fn temporal_block(
+    s: &Slice<'_>,
+    pic: &Current,
+    mb: usize,
+    (bx, by): (usize, usize),
+) -> BlockMotion {
+    let (mut mv_col, ref_col, pic_col, scale) = colocated(s, pic, mb, source(s, bx, by));
+    // The picture the co-located block referred to, as the current picture's list 0 names
+    // it: the same, its field of the current parity, or its frame (MapColToList0).
+    let wanted = match scale {
+        Scale::OneToOne => pic_col,
+        Scale::FrmToFld => {
+            mv_col[1] /= 2;
+            key(pic_col >> 2, s.structure)
+        }
+        Scale::FldToFrm => {
+            mv_col[1] *= 2;
+            key(pic_col >> 2, Structure::Frame)
+        }
+    };
     let ref0 = if ref_col < 0 {
         0
     } else {
         s.refs
             .first()
-            .and_then(|l| l.iter().position(|r| r.frame.id == pic_col))
+            .and_then(|l| l.iter().position(|r| r.key() == wanted))
             .and_then(|i| i8::try_from(i).ok())
             .unwrap_or(0)
     };

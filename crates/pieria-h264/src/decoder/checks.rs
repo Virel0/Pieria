@@ -34,13 +34,10 @@ pub(super) fn check_format(sps: &Sps) -> Result<(), DecodeError> {
     Ok(())
 }
 
-/// Refuses slices of what the decoder doesn't decode: field pictures, MBAFF frames, and SP and
-/// SI slices.
+/// Refuses slices of what the decoder doesn't decode: MBAFF frames, and SP and SI slices.
+/// Field pictures are decoded, in a sequence with MBAFF frames too.
 pub(super) fn check_slice(sps: &Sps, slice: &SliceHeader) -> Result<(), DecodeError> {
-    if slice.field_pic {
-        return Err(unsupported("H.264 field pictures (PAFF)"));
-    }
-    if sps.mb_adaptive_frame_field {
+    if sps.mb_adaptive_frame_field && !slice.field_pic {
         return Err(unsupported("H.264 MBAFF frames"));
     }
     if matches!(slice.kind(), HeaderKind::Sp | HeaderKind::Si) {
@@ -106,7 +103,13 @@ pub(super) fn frame_budget(
 ) -> Result<Option<usize>, DecodeError> {
     let mbs = u64::from(sps.width_in_mbs()) * u64::from(sps.frame_height_in_mbs());
     let budget = limits.max_allocation.saturating_mul(BUDGET);
-    let fits = |frames: usize| bytes_needed(mbs, frames) <= budget;
+    // A sequence that may code fields can have a field's grids beside a frame's on a thread.
+    let fields = if sps.frame_mbs_only {
+        0
+    } else {
+        mbs.saturating_mul(once_per_mb()) / 2
+    };
+    let fits = |frames: usize| bytes_needed(mbs, frames).saturating_add(fields) <= budget;
     if fits(dpb_frames(sps)) {
         return Ok(None);
     }

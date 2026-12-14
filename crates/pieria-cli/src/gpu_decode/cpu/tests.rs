@@ -10,7 +10,7 @@ use pieria_headers::nal::annex_b;
 use super::*;
 use crate::gpu_decode::container::tests::{crc32, crcs};
 use crate::gpu_decode::{Summary, decode, options};
-use crate::testing::fields::{field_part_way, idr_as_field};
+use crate::testing::h264::refused_part_way;
 
 fn crates() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
@@ -149,7 +149,9 @@ fn streams() -> Vec<(PathBuf, PathBuf, PathBuf)> {
 #[test]
 fn writes_every_frame_as_the_processors_decoder_and_ffmpeg_do() {
     let streams = streams();
-    assert_eq!(streams.len(), 18);
+    // 16 of `pieria-h264`'s, field pictures among them, the GPU decoders' two and the CLI's
+    // three files.
+    assert_eq!(streams.len(), 21);
     for (stream, file, crc) in streams {
         let frames = own_frames(&stream);
         let (summary, written) = gpu_decode_cpu(&file, "");
@@ -210,15 +212,12 @@ fn writes_yuv4mpeg2_as_the_gpu_path_does() {
 }
 
 #[test]
-fn refuses_fields_and_mbaff_with_the_gpu_paths_status_and_no_wrong_picture() {
-    let field = std::env::temp_dir().join(format!("pieria-cpu-{}-field.h264", std::process::id()));
-    let frames = std::fs::read(crates().join("pieria-h264/tests/files/crop-122x92.h264")).unwrap();
-    std::fs::write(&field, idr_as_field(&frames, 0)).unwrap();
+fn refuses_mbaff_with_the_gpu_paths_status_and_no_wrong_picture() {
+    let mbaff = crates().join("pieria-headers/tests/files/h264/mbaff.h264");
     for path in [
         crates().join("pieria-gpu/tests/files/mbaff-176x144.h264"),
-        crates().join("pieria-headers/tests/files/h264/mbaff.h264"),
+        mbaff.clone(),
         crates().join("pieria-headers/tests/files/h264-interlaced.h264"),
-        field.clone(),
     ] {
         let (result, written) = gpu_decode_cpu(&path, "");
         assert_eq!(result.map(|_| ()), Err(4), "{}", path.display());
@@ -229,19 +228,14 @@ fn refuses_fields_and_mbaff_with_the_gpu_paths_status_and_no_wrong_picture() {
             written.len()
         );
     }
-    // The refusal names fields, as `pieria-h264` does, not a header it couldn't read.
-    let mut command = vec![field.clone().into_os_string(), "-o".into()];
-    command.push(std::env::temp_dir().join("pieria-cpu-field.yuv").into());
+    // The refusal names MBAFF, as `pieria-h264` does, not a header it couldn't read.
+    let out = std::env::temp_dir().join(format!("pieria-cpu-{}-mbaff.yuv", std::process::id()));
+    let mut command = vec![mbaff.into_os_string(), "-o".into(), out.clone().into()];
     command.extend(args("--api cpu"));
     let refused = decode(&options(&command).unwrap()).unwrap_err();
     assert_eq!(refused.code, 4);
-    assert!(
-        refused.message.contains("field pictures"),
-        "{}",
-        refused.message
-    );
-    let _ = std::fs::remove_file(std::env::temp_dir().join("pieria-cpu-field.yuv"));
-    std::fs::remove_file(&field).unwrap();
+    assert!(refused.message.contains("MBAFF"), "{}", refused.message);
+    let _ = std::fs::remove_file(&out);
 }
 
 #[test]
@@ -258,10 +252,10 @@ fn refuses_other_codecs_on_the_processor() {
 }
 
 #[test]
-fn removes_what_it_wrote_when_a_field_picture_comes_part_way() {
-    // The processor's decoder hands on frames of the first two copies before it meets the field
-    // picture: those are written, then the refusal removes them with the output.
-    let stream = field_part_way();
+fn removes_what_it_wrote_when_a_refused_picture_comes_part_way() {
+    // The processor's decoder hands on frames of the first two copies before it meets the High
+    // 10 picture: those are written, then the refusal removes them with the output.
+    let stream = refused_part_way();
     let mut d = pieria_h264::Decoder::new(&Limits::default());
     let mut before = 0;
     let mut sink = |_: &pieria_h264::Frame<'_>| {
@@ -272,7 +266,7 @@ fn removes_what_it_wrote_when_a_field_picture_comes_part_way() {
         .into_iter()
         .try_for_each(|u| d.push(u, &mut sink));
     assert!(refused.is_err());
-    assert!(before > 0, "no frame before the field picture");
+    assert!(before > 0, "no frame before the refused picture");
     let name = std::process::id();
     let input = std::env::temp_dir().join(format!("pieria-cpu-{name}-part-way.h264"));
     std::fs::write(&input, &stream).unwrap();
@@ -286,11 +280,7 @@ fn removes_what_it_wrote_when_a_field_picture_comes_part_way() {
         command.extend(args("--api cpu"));
         let refused = decode(&options(&command).unwrap()).unwrap_err();
         assert_eq!(refused.code, 4);
-        assert!(
-            refused.message.contains("field pictures"),
-            "{}",
-            refused.message
-        );
+        assert!(refused.message.contains("High 10"), "{}", refused.message);
         assert!(!out.exists(), "{} left behind", out.display());
     }
     std::fs::remove_file(&input).unwrap();

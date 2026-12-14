@@ -6,14 +6,68 @@
 //! blocks as large as its motion allows: the samples don't depend on how a block is split.
 
 use crate::picture::Current;
-use crate::slice::Slice;
+use crate::slice::{RefPic, Slice, parity};
+use crate::store::View;
 use crate::weights::{self, Weight};
 
 mod interp;
 
-/// The lines of a plane held whole, `width` apart.
-fn lines_of<'a>(plane: &'a [u8], width: usize) -> impl Fn(usize) -> &'a [u8] {
-    move |y| plane.get(y * width..(y + 1) * width).unwrap_or_default()
+/// The lines of a plane held whole, `width` apart, from line `first` every `step` lines.
+fn lines_of<'a>(
+    plane: &'a [u8],
+    width: usize,
+    (first, step): (usize, usize),
+) -> impl Fn(usize) -> &'a [u8] {
+    move |y| {
+        let at = (first + y * step) * width;
+        plane.get(at..at + width).unwrap_or_default()
+    }
+}
+
+/// Where a block is predicted from and to: its luma place in the picture, its luma vector and
+/// chroma vector, and its luma size.
+#[derive(Debug, Clone, Copy)]
+struct Fetch {
+    at: (usize, usize),
+    mv: [i32; 2],
+    mvc: [i32; 2],
+    size: (usize, usize),
+}
+
+/// The luma and chroma predictions of a block from `view`.
+fn fetch(view: View<'_>, f: Fetch, (l, cb, cr): (&mut [u8; 256], &mut [u8; 64], &mut [u8; 64])) {
+    let size = view.size();
+    let (cw, ch) = (size.0 / 2, size.1 / 2);
+    let (x, y) = f.at;
+    let at = (x / 2, y / 2);
+    let (w, h) = f.size;
+    let csize = (w / 2, h / 2);
+    // A picture held whole is read straight from its planes, a field of one every other line;
+    // one published in rows, a row at a time.
+    let whole = match view {
+        View::Whole(fr) => fr.whole_planes().map(|p| (p, (0, 1))),
+        View::Lines(fr, bottom) => fr.whole_planes().map(|p| (p, (usize::from(bottom), 2))),
+        _ => None,
+    };
+    if let Some(([py, pcb, pcr], lines)) = whole {
+        interp::luma_lines(lines_of(py, size.0, lines), size, (x, y), f.mv, (w, h), l);
+        interp::chroma_lines(lines_of(pcb, cw, lines), (cw, ch), at, f.mvc, csize, cb);
+        interp::chroma_lines(lines_of(pcr, cw, lines), (cw, ch), at, f.mvc, csize, cr);
+    } else {
+        interp::luma_lines(|y| view.luma(y), size, (x, y), f.mv, (w, h), l);
+        interp::chroma_lines(|y| view.chroma(0, y), (cw, ch), at, f.mvc, csize, cb);
+        interp::chroma_lines(|y| view.chroma(1, y), (cw, ch), at, f.mvc, csize, cr);
+    }
+}
+
+/// The chroma vector of luma vector `mv` predicting a picture or macroblock of parity
+/// `current` (None for a frame) from `reference` (8.4.1.4, table 8-10).
+fn chroma_vector(mv: [i32; 2], current: Option<bool>, reference: &RefPic<'_>) -> [i32; 2] {
+    match (current, reference.parity()) {
+        (Some(true), Some(false)) => [mv[0], mv[1] + 2],
+        (Some(false), Some(true)) => [mv[0], mv[1] - 2],
+        _ => mv,
+    }
 }
 
 /// The predictions of one block from each list it uses, before weighting.
@@ -54,28 +108,22 @@ fn block(
         let mv = mvs
             .get(list)
             .map_or([0, 0], |m| [i32::from(m[0]), i32::from(m[1])]);
-        let f = &*rp.frame.frame;
+        let view = rp.view();
         // The rows the 6-tap filter reaches below the block, three past its last line, must
         // be finished in the reference; chroma's reach less far.
         let bottom = (y + h + 2) as isize + (mv[1] >> 2) as isize;
-        f.wait(usize::try_from(bottom).unwrap_or(0) / 16 + 1);
+        view.wait_line(usize::try_from(bottom).unwrap_or(0));
         if let (Some(l), Some(cb), Some(cr)) =
             (p.luma.get_mut(list), p.cb.get_mut(list), p.cr.get_mut(list))
         {
-            let size = (f.width(), f.height());
-            let at = (x / 2, y / 2);
-            let (cw, ch) = (size.0 / 2, size.1 / 2);
-            // A picture held whole is read straight from its planes; one published in rows,
-            // a row at a time.
-            if let Some([py, pcb, pcr]) = f.whole_planes() {
-                interp::luma_lines(lines_of(py, size.0), size, (x, y), mv, (w, h), l);
-                interp::chroma_lines(lines_of(pcb, cw), (cw, ch), at, mv, (w / 2, h / 2), cb);
-                interp::chroma_lines(lines_of(pcr, cw), (cw, ch), at, mv, (w / 2, h / 2), cr);
-            } else {
-                interp::luma_lines(|y| f.luma(y), size, (x, y), mv, (w, h), l);
-                interp::chroma_lines(|y| f.chroma(0, y), (cw, ch), at, mv, (w / 2, h / 2), cb);
-                interp::chroma_lines(|y| f.chroma(1, y), (cw, ch), at, mv, (w / 2, h / 2), cr);
-            }
+            let mvc = chroma_vector(mv, parity(s.structure), rp);
+            let f = Fetch {
+                at: (x, y),
+                mv,
+                mvc,
+                size: (w, h),
+            };
+            fetch(view, f, (l, cb, cr));
         }
         if let Some(u) = used.get_mut(list) {
             *u = Some(rp);

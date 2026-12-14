@@ -14,18 +14,34 @@ fn transitions_stay_within_the_states() {
 }
 
 #[test]
-fn init_tables_cover_every_frame_context_once() {
+fn init_tables_cover_every_context_once() {
     for table in [
         &init::INIT_I,
         &init::INIT_P0,
         &init_b::INIT_P1,
         &init_b::INIT_P2,
     ] {
-        // The end-of-slice context (276) has no initialisation value; fields' are unused.
+        // The end-of-slice context (276) has no initialisation value; field macroblocks'
+        // significance contexts all have one.
         assert_eq!(table[276], (0, 0));
-        assert!(table[277..399].iter().all(|&v| v == (0, 0)));
+        assert!(table[277..399].iter().all(|&v| v != (0, 0)));
+        assert!(table[436..460].iter().all(|&v| v != (0, 0)));
         assert!(table[60..70].iter().all(|&v| v != (0, 0)));
     }
+    // The first and last field contexts of each table (tables 9-22 to 9-24).
+    assert_eq!((init::INIT_I[277], init::INIT_I[398]), ((-6, 93), (19, 66)));
+    assert_eq!(
+        (init::INIT_P0[277], init::INIT_P0[459]),
+        ((-13, 106), (42, 62))
+    );
+    assert_eq!(
+        (init_b::INIT_P1[338], init_b::INIT_P1[436]),
+        ((19, -6), (-3, 81))
+    );
+    assert_eq!(
+        (init_b::INIT_P2[337], init_b::INIT_P2[459]),
+        ((25, 42), (20, 64))
+    );
     // Contexts 60 to 69 are the same for every slice type.
     assert_eq!(init::INIT_I[60..70], init::INIT_P0[60..70]);
     assert_eq!(init_b::INIT_P1[60..70], init_b::INIT_P2[60..70]);

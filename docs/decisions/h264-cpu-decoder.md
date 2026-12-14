@@ -9,10 +9,22 @@ slice headers, picture order counts, the decoded picture buffer and the referenc
   inter prediction at quarter samples (luma) and eighth samples (chroma) from up to 16
   references, B pictures with spatial and temporal direct prediction, explicit and implicit
   weighted prediction, the 8x8 transform and scaling matrices, I_PCM, constrained intra
-  prediction, several slices a picture in any order, and the deblocking filter. A stream coded
-  as possibly interlaced (`frame_mbs_only_flag` clear) is decoded while its pictures are frames.
+  prediction, several slices a picture in any order, and the deblocking filter.
+- **Field pictures (PAFF)** are decoded too (decided 2026-12-14), alone or among frames, in a
+  sequence with or without MBAFF: each field a picture of half the frame's height, kept beside
+  the other field of its frame in one frame store, and read by later pictures as a field (every
+  other line of a frame, or a field decoded as one) or as a frame (two fields woven), with
+  field reference lists and marking from `pieria-headers`, fields' order counts, the chroma
+  vector offsets between fields of opposite parity (table 8-10), direct prediction between
+  frames and fields both ways (tables 8-6 to 8-8), implicit weights from fields' order counts,
+  field scans, CABAC's contexts of field macroblocks, and the deblocking filter's strengths
+  for fields (bS 3 across horizontal macroblock edges by intra macroblocks, and vertical vectors
+  differing by 2 quarter field samples). A frame's two fields are handed on woven into one
+  frame, as the GPU decoders and ffmpeg's decoder hand them on, at the frame's order count, and
+  a field whose other field never comes isn't handed on, as ffmpeg's decoder doesn't hand one
+  on: no frame is made up for it.
 - **Refused as unsupported** (`Error::Unsupported`, exit status 4 from `pieria decode`), as the
-  first picture needing them begins: field pictures (PAFF), MBAFF frames, profiles other than
+  first picture needing them begins: MBAFF frames, profiles other than
   66, 77 and 100 (High 10, High 4:2:2, the 4:4:4 profiles, Extended), monochrome, 4:2:2 and
   4:4:4, more than 8 bits, slice groups, data partitioning, SP and SI slices.
 - **Output** matches the GPU decoders' ([`pieria_gpu::decode::Frame`]): each frame cropped, as
@@ -74,6 +86,18 @@ added: every one bit for bit. Not exercised by any stream at hand: explicit weig
 H.264.1's conformance bitstreams would cover them, but their download carries no licence for use
 in tests, so they are neither committed nor fetched.
 
+Field pictures were checked the same way. No encoder at hand writes them, so the `fields`
+example crafts them from x264's encodes (`tests/files/make.sh`): CAVLC encodes of a source's
+top and bottom fields at half height become field pairs, with slice headers written anew and
+every reference list spelled out, among frames from a full-height encode. Three such streams are
+committed (fields only with 8x8 transforms and scaling matrices; fields and CABAC frames by
+turns with temporal direct prediction both ways, explicit and implicit weights and two slices
+a picture; and an unpaired field), and 13 more were compared locally (spatial and temporal
+direct, fields only and three patterns of fields and frames, fields predicting from their own
+frame's other field), on 1 and 4 threads: every frame bit for bit. CABAC field pictures were
+not exercised: the crafting copies slice data, and CABAC's data read in a field takes the
+field contexts.
+
 Speed, on one thread (`docs/benchmarks/2026-12-13-h264-cpu-decode.md`): 3.0 times ffmpeg's
 single-threaded decode on 1080p High and 4.8 times on 720p Main CAVLC, with about 60 % of its
 peak memory; a sample spends about a quarter of the time each in the deblocking filter, in CABAC
@@ -109,4 +133,4 @@ and in interpolation. The plan, in steps:
   for bit. The 8x8 inverse transform and interpolation stay in plain Rust, which the compiler
   vectorizes; vector code for them waits for a benchmark showing a gain.
 
-Date: 2026-12-13
+Date: 2026-12-14

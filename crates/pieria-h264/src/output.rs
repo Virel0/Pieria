@@ -1,7 +1,7 @@
 //! Pictures handed on: the [`Frame`] a decoder gives its sink, and what a stream held besides
 //! its pictures ([`Stats`]).
 
-use crate::frame::Frame as Picture;
+use crate::store::View;
 
 /// A decoded picture, handed on in output order, as the GPU decoders hand theirs on.
 #[derive(Debug)]
@@ -44,8 +44,8 @@ pub struct Stats {
 /// Where a picture's output rectangle lies: left, top, width and height in luma samples.
 pub(crate) type Crop = [usize; 4];
 
-/// Writes the `crop` part of `picture`, which is finished, to `out` as NV12.
-pub(crate) fn nv12(picture: &Picture, crop: Crop, out: &mut Vec<u8>) {
+/// Writes the `crop` part of `picture`, a frame which is finished, to `out` as NV12.
+pub(crate) fn nv12(picture: View<'_>, crop: Crop, out: &mut Vec<u8>) {
     let [left, top, w, h] = crop;
     out.clear();
     for y in top..top + h {

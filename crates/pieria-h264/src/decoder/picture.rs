@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use pieria_headers::h264::{Picture, Pps, SliceHeader, SliceKind as HeaderKind, Sps};
+use pieria_headers::h264::{Picture, Pps, SliceHeader, SliceKind as HeaderKind, Sps, Structure};
 
 use super::checks::{check_format, check_slice, crop_of, frame_budget, starts_picture};
 use super::job::{Job, SliceJob};
@@ -13,7 +13,7 @@ use crate::error::{DecodeError, unsupported};
 use crate::frame::{Frame, Keep};
 use crate::output::Crop;
 use crate::picture::{Motion, Planes};
-use crate::store::Stored;
+use crate::store::{Samples, Stored, View};
 use crate::transform::LevelScales;
 
 /// The picture being decoded.
@@ -22,11 +22,16 @@ pub(super) struct Pending {
     sps: Arc<Sps>,
     pps: Arc<Pps>,
     slot: usize,
+    /// Whether it is a frame or a field, and whether it is the second field of a frame whose
+    /// first is in its slot.
+    structure: Structure,
+    second_field: bool,
     /// Its `PicOrderCnt()` as it is decoded.
     poc: i32,
-    /// Its `PicOrderCnt()` as later pictures see it: after memory management operation 5, less
-    /// itself (`tempPicOrderCnt`, 8.2.1), so 0 for a frame.
-    stored_poc: i32,
+    /// Its order counts, top and bottom, as later pictures see them: after memory management
+    /// operation 5, less its `PicOrderCnt()` (`tempPicOrderCnt`, 8.2.1). A field has its own in
+    /// both.
+    stored_pocs: [i32; 2],
     id: i32,
     reference: bool,
     /// Its slices so far.
@@ -95,41 +100,63 @@ impl Decoder {
         self.output(&picture.output, sink)?;
         let crop = crop_of(&sps);
         let slot = usize::from(picture.slot);
-        self.prepare(&sps, slot, crop)?;
+        let second = picture.second_field;
+        self.prepare(&sps, slot, crop, second)?;
         self.conceal_gaps(&picture, crop)?;
         let scales = Box::new(LevelScales::new(&pps.scaling_lists(&sps)));
-        if let Some(t) = self.tags.get_mut(slot) {
-            *t = self.tag;
+        // A second field joins its first field's frame: the frame keeps the first's tag and
+        // number, and stays decoded.
+        let first = second
+            .then(|| self.stores.get(slot).cloned().flatten())
+            .flatten();
+        if first.is_none() {
+            if let Some(t) = self.tags.get_mut(slot) {
+                *t = self.tag;
+            }
+            if let Some(d) = self.decoded.get_mut(slot) {
+                *d = false;
+            }
         }
-        if let Some(d) = self.decoded.get_mut(slot) {
-            *d = false;
+        let id = first.as_ref().map_or(self.next_id, |f| f.id);
+        if first.is_none() {
+            self.next_id = self.next_id.wrapping_add(1);
         }
+        let order = if slice.resets_counts() {
+            picture.order.after_reset()
+        } else {
+            picture.order
+        };
+        let own = order.picture();
         self.current = Some(Pending {
             sps,
             pps,
             slot,
+            structure: picture.structure,
+            second_field: first.is_some(),
             poc: picture.order.picture(),
-            stored_poc: if slice.resets_counts() {
-                picture.order.after_reset().picture()
-            } else {
-                picture.order.picture()
-            },
-            id: self.next_id,
+            stored_pocs: [order.top.unwrap_or(own), order.bottom.unwrap_or(own)],
+            id,
             reference: slice.nal_ref_idc != 0,
             slices: Vec::new(),
             crop,
             scales,
         });
-        self.next_id = self.next_id.wrapping_add(1);
         Ok(())
     }
 
     /// Readies the grey stand-in for pictures of `sps` and empties `slot` for the picture to
-    /// come; a change of size empties every slot.
-    fn prepare(&mut self, sps: &Sps, slot: usize, crop: Crop) -> Result<(), DecodeError> {
+    /// come, unless it is a `second` field joining the first there; a change of size empties
+    /// every slot.
+    fn prepare(
+        &mut self,
+        sps: &Sps,
+        slot: usize,
+        crop: Crop,
+        second: bool,
+    ) -> Result<(), DecodeError> {
         let mbs_x = sps.width_in_mbs() as usize;
         let mbs_y = sps.frame_height_in_mbs() as usize;
-        let fits = |s: &Stored| s.frame.mbs_x == mbs_x && s.frame.mbs_y == mbs_y;
+        let fits = |s: &Stored| matches!(&s.samples, Samples::Frame(f) if f.mbs_x == mbs_x && f.mbs_y == mbs_y);
         if !self.grey.as_ref().is_some_and(fits) {
             self.stores.iter_mut().for_each(|s| *s = None);
             let frame = Frame::new(mbs_x, mbs_y, &self.limits, None)?;
@@ -137,15 +164,10 @@ impl Decoder {
                 Planes::new(mbs_x, mbs_y, 128, &self.limits)?,
                 Motion::new(mbs_x * mbs_y, &self.limits)?,
             ));
-            self.grey = Some(Stored {
-                frame: Arc::new(frame),
-                id: -2,
-                poc: 0,
-                crop,
-            });
+            self.grey = Some(Stored::frame(Arc::new(frame), -2, [0, 0], crop));
         }
         // The slot's picture goes now, as one decoder would have reused its buffers.
-        if let Some(s) = self.stores.get_mut(slot) {
+        if !second && let Some(s) = self.stores.get_mut(slot) {
             *s = None;
         }
         Ok(())
@@ -166,13 +188,10 @@ impl Decoder {
                 .and_then(Option::as_ref)
                 .or(self.grey.as_ref());
             let Some(source) = source else { continue };
-            let frame = copy_of(&source.frame, &self.limits)?;
-            let filled = Stored {
-                frame: Arc::new(frame),
-                id: self.next_id,
-                poc: r.order.picture(),
-                crop,
-            };
+            let frame = copy_of(source.view(Structure::Frame), &self.limits)?;
+            let own = r.order.picture();
+            let pocs = [r.order.top.unwrap_or(own), r.order.bottom.unwrap_or(own)];
+            let filled = Stored::frame(Arc::new(frame), self.next_id, pocs, crop);
             self.next_id = self.next_id.wrapping_add(1);
             if let Some(s) = self.stores.get_mut(slot) {
                 *s = Some(filled);
@@ -202,12 +221,14 @@ impl Decoder {
             return;
         };
         // "No reference picture" stands for the last reference picture decoded, as a frame
-        // inferred for a gap does, or mid-grey before there is one.
+        // inferred for a gap does, or mid-grey before there is one: the frame, or its field of
+        // the picture's parity.
         let stand_in = self
             .last_reference
             .and_then(|s| self.stores.get(s))
             .and_then(Option::as_ref)
             .unwrap_or(grey);
+        let structure = p.structure;
         let mut missing = false;
         let mut refs = [Vec::new(), Vec::new()];
         for (list, (l, count)) in refs.iter_mut().zip([0, 1].into_iter().zip(active)) {
@@ -221,10 +242,10 @@ impl Decoder {
                     let usable = self.decoded.get(slot) == Some(&true)
                         || self.concealed.get(slot).is_some_and(Option::is_some);
                     let frame = self.stores.get(slot)?.as_ref().filter(|_| usable)?;
-                    Some((frame.clone(), e.long_term))
+                    Some((frame.clone(), e.structure, e.long_term))
                 });
                 missing |= found.is_none();
-                list.push(found.unwrap_or_else(|| (stand_in.clone(), false)));
+                list.push(found.unwrap_or_else(|| (stand_in.clone(), structure, false)));
             }
         }
         self.stats.missing_references += u64::from(missing);
@@ -241,13 +262,16 @@ impl Decoder {
         let Some(p) = self.current.take() else {
             return Ok(());
         };
+        let field = p.structure != Structure::Frame;
         let mbs_x = p.sps.width_in_mbs() as usize;
-        let mbs_y = p.sps.frame_height_in_mbs() as usize;
+        let mbs_y = p.sps.frame_height_in_mbs() as usize >> u8::from(field);
         let shared = self.workers.is_some();
         let pool = Some(self.pool.clone());
+        // Direct prediction between frames and fields reads co-located blocks of every row of
+        // a macroblock (table 8-8), so pictures of a sequence that may code fields keep all.
         let keep = if !p.reference {
             Keep::Nothing
-        } else if p.sps.direct_8x8_inference {
+        } else if p.sps.direct_8x8_inference && p.sps.frame_mbs_only {
             Keep::Corners
         } else {
             Keep::All
@@ -257,11 +281,14 @@ impl Decoder {
             .last_reference
             .and_then(|s| self.stores.get(s))
             .and_then(Option::as_ref)
-            .cloned();
+            .map(|s| (s.clone(), p.structure));
+        self.store(&p, Arc::clone(&frame));
+        let (slot, reference) = (p.slot, p.reference);
         let job = Job {
             sps: p.sps,
             pps: p.pps,
             poc: p.poc,
+            structure: p.structure,
             scales: p.scales,
             slices: p.slices,
             frame: Arc::clone(&frame),
@@ -277,26 +304,14 @@ impl Decoder {
             None => Some(self.worker.run(&job, &self.pool)?),
         };
         self.take_back(found);
-        let stored = Stored {
-            frame,
-            id: p.id,
-            poc: p.stored_poc,
-            crop: p.crop,
-        };
-        if let Some(s) = self.stores.get_mut(p.slot) {
-            *s = Some(stored);
-        }
-        if let Some(c) = self.concealed.get_mut(p.slot) {
-            *c = None;
-        }
         self.stats.pictures += 1;
         match self.dpb.end_picture() {
             Ok(out) => {
-                if let Some(d) = self.decoded.get_mut(p.slot) {
+                if let Some(d) = self.decoded.get_mut(slot) {
                     *d = true;
                 }
-                if p.reference {
-                    self.last_reference = Some(p.slot);
+                if reference {
+                    self.last_reference = Some(slot);
                 }
                 self.output(&out, sink)
             }
@@ -304,6 +319,53 @@ impl Decoder {
                 self.stats.dropped_pictures += 1;
                 Ok(())
             }
+        }
+    }
+
+    /// Keeps picture `p`, decoded into `frame`, in its slot: a frame, or a field with the
+    /// first field of its frame if it is the second.
+    fn store(&mut self, p: &Pending, frame: Arc<Frame>) {
+        let Some(entry) = self.stores.get_mut(p.slot) else {
+            return;
+        };
+        let parity = match p.structure {
+            Structure::Frame => {
+                *entry = Some(Stored::frame(frame, p.id, p.stored_pocs, p.crop));
+                if let Some(c) = self.concealed.get_mut(p.slot) {
+                    *c = None;
+                }
+                return;
+            }
+            Structure::Top => 0,
+            Structure::Bottom => 1,
+        };
+        let own = p.stored_pocs.get(parity).copied().unwrap_or(0);
+        match entry {
+            Some(Stored {
+                samples: Samples::Fields(fields),
+                pocs,
+                ..
+            }) if p.second_field => {
+                if let (Some(f), Some(c)) = (fields.get_mut(parity), pocs.get_mut(parity)) {
+                    *f = Some(frame);
+                    *c = own;
+                }
+            }
+            _ => {
+                let mut fields = [None, None];
+                if let Some(f) = fields.get_mut(parity) {
+                    *f = Some(frame);
+                }
+                *entry = Some(Stored {
+                    samples: Samples::Fields(fields),
+                    id: p.id,
+                    pocs: [own; 2],
+                    crop: p.crop,
+                });
+            }
+        }
+        if let Some(c) = self.concealed.get_mut(p.slot) {
+            *c = None;
         }
     }
 }
@@ -318,6 +380,7 @@ impl Decoder {
             sps: p.sps,
             pps: p.pps,
             poc: p.poc,
+            structure: p.structure,
             scales: p.scales,
             slices: p.slices,
             frame: Arc::clone(&frame),
@@ -332,10 +395,11 @@ impl Decoder {
     }
 }
 
-/// A finished copy of `source`'s samples, once it is finished, with no motion.
-fn copy_of(source: &Frame, limits: &pieria_core::Limits) -> Result<Frame, DecodeError> {
+/// A finished copy of `source`'s samples, a frame, once it is finished, with no motion.
+fn copy_of(source: View<'_>, limits: &pieria_core::Limits) -> Result<Frame, DecodeError> {
     source.wait_all();
-    let (mbs_x, mbs_y) = (source.mbs_x, source.mbs_y);
+    let (w, h) = source.size();
+    let (mbs_x, mbs_y) = (w / 16, h / 16);
     let mut planes = Planes::new(mbs_x, mbs_y, 0, limits)?;
     let (w, cw) = (planes.width, planes.width / 2);
     for (y, line) in planes.y.chunks_exact_mut(w.max(1)).enumerate() {

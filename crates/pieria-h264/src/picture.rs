@@ -97,6 +97,8 @@ pub(crate) struct MbInfo {
     pub(crate) filter: (u8, i8, i8),
     /// The chroma QP offsets of its picture parameter set, Cb then Cr.
     pub(crate) chroma_offsets: [i8; 2],
+    /// Whether it is a field macroblock: every macroblock of a field picture is one.
+    pub(crate) field: bool,
 }
 
 /// Motion of a picture, kept with it as a reference for direct prediction: a vector per 4x4

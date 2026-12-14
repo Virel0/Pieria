@@ -87,7 +87,7 @@ fn set_pics(s: Option<&Slice<'_>>, pic: &mut Current, mb: usize) {
         for (list, id) in ids.iter_mut().enumerate() {
             let r = refs.get(list).copied().unwrap_or(-1);
             if let Some(p) = s.and_then(|s| s.reference(list, r)) {
-                *id = p.frame.id;
+                *id = p.key();
             }
         }
         if let Some(e) = pic.motion.pics.get_mut(i) {
@@ -313,9 +313,10 @@ fn direct(s: &Slice<'_>, pic: &mut Current, mb: usize, mask: u8) {
         let mut first: Option<BlockMotion> = None;
         for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
             let (x, y) = (bx + dx, by + dy);
+            let inner = (x - ox, y - oy);
             let (refs, mv) = match &spatial {
-                Some(sp) => direct::spatial_block(s, pic, sp, x, y),
-                None => direct::temporal_block(s, pic, x, y),
+                Some(sp) => direct::spatial_block(s, pic, sp, mb, inner),
+                None => direct::temporal_block(s, pic, mb, inner),
             };
             first.get_or_insert((refs, mv));
             for list in 0..2 {

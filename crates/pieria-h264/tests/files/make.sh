@@ -48,8 +48,50 @@ h264 part-b 96x64 6 -profile:v main -coder 0 -bf 2
 cat part-a.h264 part-b.h264 part-a.h264 > joined-a-b-a.h264
 rm part-a.h264 part-b.h264
 
+# Field pictures (PAFF), which no encoder at hand writes, crafted by the `fields` example from
+# three encodes of one interlaced source (two fields of 48 frames a second woven into each
+# frame): one at full height coded as possibly interlaced, whose sequence parameter set the
+# stream takes and whose pictures it may take as frames, and CAVLC encodes of the top and bottom
+# fields at half height, whose pictures it takes as fields. Each needs the same pictures in the
+# same order, so every encode has a fixed GOP without B-pyramids. See the example for how the
+# headers are written; the fields' coefficients are read in field scan, so they decode near the
+# source but not to it.
+fields() {
+  name=$1
+  size=$2
+  frames=$3
+  keyint=$4
+  filter=$5
+  params=$6
+  craft=$7
+  src="testsrc2=size=$size:rate=48,tinterlace=interleave_top,$filter"
+  gop="keyint=$keyint:min-keyint=$keyint:scenecut=0:bframes=2:b-adapt=0:b-pyramid=none:ref=3"
+  gop="$gop:$params"
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -f lavfi -i "$src" -frames:v "$frames" -c:v libx264 \
+    -x264-params "$gop:fake-interlaced=1" -bsf:v filter_units=remove_types=6 -f h264 frames.tmp
+  for parity in top bottom; do
+    # shellcheck disable=SC2086
+    ffmpeg $quiet -f lavfi -i "$src" -frames:v "$frames" -vf field=$parity -c:v libx264 \
+      -coder 0 -x264-params "$gop" -bsf:v filter_units=remove_types=6 -f h264 "$parity.tmp"
+  done
+  # shellcheck disable=SC2086
+  cargo run --quiet --release -p pieria-h264 --example fields -- "$name.h264" frames.tmp \
+    top.tmp bottom.tmp $craft
+  rm frames.tmp top.tmp bottom.tmp
+}
+# Fields only, spatial direct prediction, 8x8 transforms with the JVT matrices; the second field
+# of each P frame predicting from its first.
+fields paff-fields 128x96 12 12 null direct=spatial:8x8dct=1:cqm=jvt "f cross"
+# Fields and frames by turns (CABAC frames, CAVLC fields), temporal direct prediction between
+# them both ways, explicit weights in P pictures and implicit ones in B, two slices a picture.
+fields paff-mixed 128x96 12 12 fade=in:0:10 direct=temporal:weightb=1:weightp=2:slices=2 fF
+# A lone field: the second field of the last B frame before the second IDR picture left out.
+fields paff-unpaired 128x96 12 6 null direct=spatial "f drop=5"
+
 for name in cavlc-intra-nodb cavlc-intra cavlc-main cavlc-high cabac-temporal cabac-weights \
-  cabac-idc1 crop-122x92 cabac-idc2 cabac-idc2-4x4 cabac-idc1-8x8 joined-a-b-a; do
+  cabac-idc1 crop-122x92 cabac-idc2 cabac-idc2-4x4 cabac-idc1-8x8 joined-a-b-a paff-fields \
+  paff-mixed paff-unpaired; do
   ffmpeg -hide_banner -loglevel error -cpuflags 0 -i "$name.h264" -fps_mode passthrough \
     -noautoscale -pix_fmt nv12 \
     -f framehash -hash crc32 - | awk -F', *' '!/^#/ { print $NF }' > "$name.crc"
