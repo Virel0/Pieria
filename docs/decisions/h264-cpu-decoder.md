@@ -169,7 +169,9 @@ and in interpolation. The plan, in steps:
 - **Threads** (done, `threads.md`, `docs/benchmarks/2026-12-13-h264-cpu-threads.md`):
   `decode_threaded` decodes pictures on worker threads in a wavefront, each waiting only for
   the rows of its references its vectors reach; `pieria decode --threads N` takes it, and
-  without the flag as many threads as the machine has cores free. Every thread count gives the
+  without the flag as many threads as the machine has cores free, one more where 2 to 4 are
+  (decided 2026-12-14, `threads.md`): a worker waits for its references' rows, and on 4 cores
+  5 workers decoded 1080p High 5 % and 1080i MBAFF 7 % faster than 4. Every thread count gives the
   same frames and stats, damaged streams' included: on one thread too, the deblocking filter
   runs a row behind the decoding (a row is filtered once the row below it is decoded, as intra
   prediction reads unfiltered samples), and a picture is published row by row on threads or

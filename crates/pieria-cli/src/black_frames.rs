@@ -159,17 +159,17 @@ fn measure(o: &Options) -> Result<Report, Failure> {
     let limits = Limits::default();
     let opened = open_video(&o.input, o.stream, &limits)?;
     let height = crate::trickplay::picture_height(o.width, opened.size);
-    let threads = o.threads.unwrap_or_else(Threads::free);
     let measuring = Measuring {
         to: (o.width, height),
         threshold: o.threshold,
         full_range: opened.full_range,
         // MPEG-2's decoding threads, and H.264's on the processor, already keep the processors
-        // busy.
+        // busy; their decoding counts the processors free itself, so it is counted here only
+        // for a GPU's (on Linux it can watch the processors for 50 ms).
         threads: match opened.codec {
             Codec::Mpeg2 => 1,
             Codec::H264 if on_processor(o.api, &limits) => 1,
-            _ => threads.get(),
+            _ => o.threads.unwrap_or_else(Threads::free).get(),
         },
     };
     let (send, chosen) = mpsc::sync_channel::<(Chosen, i64)>(QUEUED);
@@ -182,7 +182,7 @@ fn measure(o: &Options) -> Result<Report, Failure> {
             }
             frames
         });
-        let decoded = choose(o, &opened, (threads, &limits), &send);
+        let decoded = choose(o, &opened, &limits, &send);
         drop(send);
         let frames = measured
             .join()
@@ -208,7 +208,7 @@ fn on_processor(api: Api, limits: &Limits) -> bool {
 fn choose(
     o: &Options,
     opened: &Opened,
-    (threads, limits): (Threads, &Limits),
+    limits: &Limits,
     send: &SyncSender<(Chosen, i64)>,
 ) -> Result<&'static str, Failure> {
     let from_ns = opened.start_ns.saturating_add(o.start_ns);
@@ -257,7 +257,7 @@ fn choose(
         Ok(())
     };
     let plan = Plan::Window { from_ns, until_ns };
-    let decoder = decode(opened, plan, (o.api, threads), limits, &want, &mut take)?;
+    let decoder = decode(opened, plan, (o.api, o.threads), limits, &want, &mut take)?;
     if let (Some(c), Some(rel)) = (chosen, last_rel) {
         emit(c, tick(rel.saturating_add(opened.frame_ns)))?;
     }

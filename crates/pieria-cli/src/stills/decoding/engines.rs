@@ -205,17 +205,18 @@ fn window(plan: Plan, want: &Want, limits: &Limits) -> Option<Window> {
     })
 }
 
-/// Decodes on a GPU through `api`, or H.264 on the processor on `threads` where `api` asks or
-/// the machine has no GPU interface, counting the pictures shown in `shown`.
+/// Decodes on a GPU through `api`, or H.264 on the processor on `threads` (if none, its
+/// decoder's default) where `api` asks or the machine has no GPU interface, counting the
+/// pictures shown in `shown`.
 pub(super) fn gpu(
     opened: &Opened,
     plan: Plan,
-    (api, codec, threads): (Api, GpuCodec, Threads),
+    (api, codec, threads): (Api, GpuCodec, Option<Threads>),
     limits: &Limits,
     (want, each): (&Want, &mut Each<'_>),
     shown: &mut u64,
 ) -> Result<&'static str, Stopped> {
-    with_decoder((api, codec, None), (Some(threads), limits), |decoder| {
+    with_decoder((api, codec, None), (threads, limits), |decoder| {
         feed_all(opened, plan, decoder, limits, (want, each), shown)
     })
 }

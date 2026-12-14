@@ -212,14 +212,13 @@ fn make(o: &Options) -> Result<Index, Failure> {
         }
         Ok(())
     };
-    let threads = o.threads.unwrap_or_else(Threads::free);
     let decoder = decode(
         &opened,
         Plan::Keyframes {
             every_ns: o.interval_ns,
             from_ns: opened.origin_ns,
         },
-        (o.api, threads),
+        (o.api, o.threads),
         &limits,
         &want,
         &mut take,

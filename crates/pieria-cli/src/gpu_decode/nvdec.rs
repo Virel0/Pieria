@@ -62,7 +62,8 @@ pub(crate) fn decoder(device: Option<usize>, limits: &Limits) -> Result<Decoder<
 }
 
 /// Runs `body` with a decoder of `codec` through `api` on `device`: Pieria's H.264 decoder on
-/// the processor, on `threads` (as many as are free if none), where [`cpu::chosen`] says so;
+/// the processor, on `threads` (if none, as `pieria_h264::default_threads` gives for the
+/// processors free), where [`cpu::chosen`] says so;
 /// otherwise a GPU's, as [`open_decoder`] opens it.
 pub(crate) fn with_decoder<R>(
     (api, codec, device): (Api, Codec, Option<usize>),
@@ -70,7 +71,7 @@ pub(crate) fn with_decoder<R>(
     body: impl FnOnce(&mut Decoder<'_>) -> Result<R, Stopped>,
 ) -> Result<R, Stopped> {
     if cpu::chosen(api, codec, device, &|i| cpu::present(i, limits))? {
-        let threads = threads.unwrap_or_else(Threads::free);
+        let threads = threads.unwrap_or_else(|| pieria_h264::default_threads(Threads::free()));
         let ran = pieria_h264::decode_threaded(threads, *limits, |d| {
             body(&mut Decoder::Cpu(Box::new(CpuDecoder::new(d, limits))))
         });

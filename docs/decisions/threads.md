@@ -73,7 +73,13 @@ it always has. A host picks one of two counts, or its own:
   container's quota), and at least 1: an idle machine gives the job every core, a busy one
   fewer, a full one 1. Where there is no `/proc`, it gives what `default()` does, until there is
   a measurement for those systems. It reads files, with no `unsafe` code and no crate. The count
-  is decided once, at the start: the workers a job starts stay for the job.
+  is decided once, at the start: the workers a job starts stay for the job. H.264 decoded on the processor
+  takes one worker more where that count is 2 to 4 (`pieria_h264::default_threads`), as its
+  workers wait for each other's rows: in `decode`, and in `gpu-decode`, `transcode`,
+  `trickplay` and `black-frames` wherever they decode it on the processor (`--api cpu`, or
+  `auto` on a machine with no GPU interface); with `--threads` it takes the count given. Where
+  there is no `/proc`, `free()` gives what the processor offers, at most 4, so the decoder
+  takes 5 workers there from 4 processors up, and one more than offered with 2 or 3.
 
   **Priority is the host's to set,** as only the host knows whether someone is waiting for the
   job. A host runs background jobs (scans, loudness, conversions) at the lowest priority
@@ -176,4 +182,26 @@ running beside Pieria:
   decoding thread saved memory too, but slowed E-AC-3 encoding by 6 % to 10 % on the 4-core
   machine, so they stay at 1 MiB.
 
-Date: 2026-12-08
+Decided 2026-12-14 (owner): H.264 decoded on the processor, given no count, takes one worker more
+than `free()` gives where that is 2 to 4, and the count `free()` gives otherwise; other jobs keep
+theirs. A picture's worker waits, block by block, for the rows of its references that its
+vectors reach, and its core idles meanwhile; a worker more takes that time. Measured on an idle
+4-core x86-64 machine with no hardware threads, `pieria decode` medians of five runs taken in
+turn, wall time with processor time and peak memory:
+
+| | 4 workers | 5 | 6 | 8 |
+|---|---|---|---|---|
+| 720p Main CAVLC | 1,098 ms (4,138), 34.0 MiB | 1,081 ms (4,174), 39.6 MiB | 1,086 ms | 1,096 ms |
+| 1080p High | 3,598 ms (13,189), 65.4 MiB | 3,429 ms (13,261), 76.1 MiB | 3,408 ms | 3,437 ms |
+| 1080i MBAFF | 1,867 ms (6,390), 73.3 MiB | 1,743 ms (6,451), 79.6 MiB | 1,742 ms | 1,743 ms |
+| 1080i fields | 1,233 ms (4,760), 52.7 MiB | 1,235 ms (4,796), 57.9 MiB | 1,241 ms | 1,249 ms |
+
+`black-frames --api cpu` over 300 s of 1080p there took 37.1 s on 4 workers and 35.7 s on 5,
+with 87 MiB at its peak against 74 MiB, still below ffmpeg's 113 MiB. Six or eight workers gained
+nothing more and held more memory. On a 16-core aarch64 machine under other load, 17 workers against 16 came
+within the runs' spread (1080p High 360 ms against 365 ms, 1080i MBAFF 220 ms against 221 ms)
+and held 5 to 9 MiB more, where MBAFF's peak is already above ffmpeg's, so counts past 4 get no
+worker more. Where `free()` can't measure and gives 4, 5 workers decoded 1080p High there in
+813 ms against 1,107 ms (`docs/benchmarks/2026-12-14-h264-cpu-workers.md`).
+
+Date: 2026-12-14
