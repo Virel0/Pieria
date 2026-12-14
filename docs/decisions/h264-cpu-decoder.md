@@ -187,8 +187,9 @@ and in interpolation. The plan, in steps:
   to 255 are worked in 16-bit halves and narrowed with saturation, which clips where the twin
   clips and changes nothing where the result is a sample. The twin is the scalar filter as
   before, run on each half of 8 lines; the tests and the `h264_simd` fuzz target compare them
-  bit for bit. 10 to 13 % less time on one thread on aarch64 and 13 to 15 % on x86-64, for
-  progressive and field pictures; MBAFF frames, whose left edges between frame and field
-  pairs are still filtered a line at a time, 3 and 6 %.
+  bit for bit. An MBAFF macroblock's left edge beside a pair of its own kind (frame beside
+  frame, field beside field) has one macroblock across every line, at the same lines, so it is
+  filtered whole like a frame's; only edges beside a pair of the other kind still go a line at
+  a time. 10 to 15 % less time on one thread on aarch64 and 13 to 18 % on x86-64.
 
 Date: 2026-12-14

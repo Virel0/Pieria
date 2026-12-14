@@ -95,8 +95,14 @@ fn macroblock(pic: &mut Current, g: usize) {
 }
 
 /// The left edge of macroblock `g`, luma and chroma, each line against the macroblock holding
-/// the sample left of it.
+/// the sample left of it: beside a pair of its own kind, one macroblock holds them all.
 fn left_edge(pic: &mut Current, g: usize, m: &MbInfo, open: &dyn Fn(&Current, usize) -> bool) {
+    let w = pic.mbs_x;
+    let left_top = ((g / w) & !1) * w + g % w - 1;
+    if pic.mb(left_top).field == m.field {
+        left_edge_alike(pic, g, m, open);
+        return;
+    }
     let width = pic.planes.width;
     let (first, stride) = pic.place(g, width, 16);
     let (x0, line0, dy) = (first % width, first / width, stride / width);
@@ -156,6 +162,43 @@ fn left_edge(pic: &mut Current, g: usize, m: &MbInfo, open: &dyn Fn(&Current, us
             }
         }
     }
+}
+
+/// The left edge of macroblock `g` beside a pair of its own kind, frame macroblocks or field
+/// ones: every line's sample to the left lies in the macroblock of that pair in the same place
+/// (a frame macroblock's lines in the one at its height, a field macroblock's in the one of
+/// its parity), at the same line of it, so the edge is filtered whole, as a frame's.
+fn left_edge_alike(
+    pic: &mut Current,
+    g: usize,
+    m: &MbInfo,
+    open: &dyn Fn(&Current, usize) -> bool,
+) {
+    let width = pic.planes.width;
+    let (first, stride) = pic.place(g, width, 16);
+    let (x0, line0) = (first % width, first / width);
+    let (pn, _) = mb_at(pic, x0 - 1, line0);
+    if !open(pic, pn) {
+        return;
+    }
+    let p = pic.mb(pn);
+    let bs: [u8; 4] =
+        std::array::from_fn(|q| edge_bs(pic, (pn, &p), (g, m), (4 * q + 3, 4 * q), true));
+    if bs == [0; 4] {
+        return;
+    }
+    let offsets = (m.filter.1, m.filter.2);
+    let e = edge(bs, [(qp(&p) + qp(m) + 1) >> 1; 2], offsets, false);
+    luma(&mut pic.planes.y, first, stride, true, &e);
+    let (cfirst, cstride) = pic.place(g, width / 2, 8);
+    let e = edge(
+        bs,
+        [0, 1].map(|comp| chroma_qp_av(&p, m, comp)),
+        offsets,
+        true,
+    );
+    let planes = &mut pic.planes;
+    chroma(&mut planes.cb, &mut planes.cr, cfirst, cstride, true, &e);
 }
 
 /// The top edge of macroblock `g`: against the macroblock above in its own lines, or for a
