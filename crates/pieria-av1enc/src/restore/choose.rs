@@ -23,6 +23,9 @@ use crate::deblock::Area;
 use crate::frame::FrameState;
 use crate::parallel;
 use crate::plane::Plane;
+use crate::preset::Effort;
+#[cfg(test)]
+use crate::preset::Preset;
 use crate::quant::Quantizer;
 use crate::search::lambda;
 
@@ -37,15 +40,15 @@ struct Options {
 /// The restoration for `frame`, from its deblocked planes and CDEF's output.
 #[cfg(test)]
 pub(crate) fn choose(frame: &FrameState, deblocked: &[Plane; 3], cdef: &[Plane; 3]) -> Restoration {
-    choose_on(frame, deblocked, cdef, 1)
+    choose_on(frame, deblocked, cdef, (1, &Preset::SLOWEST.effort()))
 }
 
-/// [`choose`], each unit's filters tried on up to `threads` threads.
+/// [`choose`], each unit's filters tried on up to `threads` threads, as far as `effort` says.
 pub(crate) fn choose_on(
     frame: &FrameState,
     deblocked: &[Plane; 3],
     cdef: &[Plane; 3],
-    threads: usize,
+    (threads, effort): (usize, &Effort),
 ) -> Restoration {
     let area = Area::of(frame);
     let mut lr = Restoration::none();
@@ -63,7 +66,7 @@ pub(crate) fn choose_on(
         let units = pieces(d, c, area, plane, size);
         let options: Vec<Options> = parallel::map(units.len(), threads, |i| {
             let unit = units.get(i).map_or(&[][..], Vec::as_slice);
-            options(unit, source, plane > 0, area.bit_depth)
+            options(unit, source, (plane > 0, area.bit_depth), effort)
         });
         let order = coding_order(size, area, plane);
         let none: f64 = options.iter().map(|o| o.none as f64).sum();
@@ -174,7 +177,12 @@ fn error(piece: &Piece, samples: &[i32], source: &Plane) -> u64 {
 }
 
 /// What each filter does to the unit made of `pieces`.
-fn options(pieces: &[Piece], source: &Plane, chroma: bool, bit_depth: u8) -> Options {
+fn options(
+    pieces: &[Piece],
+    source: &Plane,
+    (chroma, bit_depth): (bool, u8),
+    effort: &Effort,
+) -> Options {
     let total = |unit: Unit| -> u64 {
         pieces
             .iter()
@@ -182,22 +190,27 @@ fn options(pieces: &[Piece], source: &Plane, chroma: bool, bit_depth: u8) -> Opt
             .sum()
     };
     let none = total(Unit::None);
-    let wiener = Unit::Wiener(super::wiener::estimate(pieces, source, chroma));
+    let taps = super::wiener::estimate_in(pieces, source, chroma, effort.wiener_rounds);
+    let wiener = Unit::Wiener(taps);
     let wiener = (wiener, total(wiener));
     Options {
         none,
         wiener,
-        sgr: best_sgr(pieces, source, bit_depth),
+        sgr: best_sgr(pieces, source, bit_depth, effort.sgr_sets),
     }
 }
 
-/// The self guided set and projection with the least error over the unit made of `pieces`.
-fn best_sgr(pieces: &[Piece], source: &Plane, bit_depth: u8) -> (Unit, u64) {
+/// The self guided set and projection with the least error over the unit made of `pieces`, of
+/// `sets` of the 16 spread over them; none, at no error, with none tried.
+fn best_sgr(pieces: &[Piece], source: &Plane, bit_depth: u8, sets: usize) -> (Unit, u64) {
+    if sets == 0 {
+        return (Unit::None, u64::MAX);
+    }
     let boxes: Vec<Boxes> = pieces.iter().map(Boxes::new).collect();
     // Each box filter output, by pass, radius and scale, for every piece.
     let mut cache: HashMap<(usize, i32, i32), Vec<Vec<i32>>> = HashMap::new();
     let mut best = (Unit::None, u64::MAX);
-    for set in 0..16 {
+    for set in Effort::spread(sets, 16) {
         let [r0, e0, r1, e1] = params(set);
         for (pass, r, e) in [(0, r0, e0), (1, r1, e1)] {
             if r > 0 {

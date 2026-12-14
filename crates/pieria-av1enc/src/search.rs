@@ -17,13 +17,11 @@ use crate::frame::{Block, Decoded, Entry, Node, SB4, TileState};
 use crate::inter::Reference;
 use crate::plane::Plane;
 use crate::predict::{Edges, Place, edges, predict};
+use crate::preset::Effort;
 use crate::quant::{Quantizer, end_of_block, estimate_bits, trim};
 use crate::simd;
 use crate::tables::{MODE_TO_TXFM, in_intra_set, mode, tx_type};
 use crate::transform::inverse_2d;
-
-/// How many modes, best by the sum of absolute differences, are tried in full.
-const CANDIDATES: usize = 4;
 
 /// Lagrange multiplier per squared sample step: with the quantizer's step in samples `Δ`
 /// (an AC step over 8, for every square transform size), a bit is worth `LAMBDA · Δ²` of
@@ -63,6 +61,8 @@ pub(crate) struct Search<'a> {
     coefficients: bool,
     /// The frame inter blocks predict from, in an inter frame.
     reference: Option<&'a Reference<'a>>,
+    /// What the search tries.
+    effort: Effort,
 }
 
 impl<'a> Search<'a> {
@@ -82,7 +82,14 @@ impl<'a> Search<'a> {
             lambda: lambda(&quantizer),
             coefficients,
             reference,
+            effort: crate::preset::Preset::SLOWEST.effort(),
         }
+    }
+
+    /// The search trying what `effort` says.
+    pub(crate) fn with_effort(mut self, effort: Effort) -> Self {
+        self.effort = effort;
+        self
     }
 
     /// The tile's state: its reconstruction and grid so far.
@@ -132,6 +139,10 @@ impl<'a> Search<'a> {
         }
         let before = self.save(r, c, bsl);
         let (none, none_cost) = self.leaf(r, c, bsl);
+        // A 64 × 64 square coded whole is always without residual: only smaller ones stop.
+        if !self.effort.split_skipped && bsl < 4 && matches!(&none, Node::Block(b) if b.skip) {
+            return (none, none_cost);
+        }
         let after = self.save(r, c, bsl);
         self.restore(&before);
         let (split, split_cost) = self.split(r, c, bsl);
@@ -193,10 +204,28 @@ impl<'a> Search<'a> {
             ]
         };
         let mut best: Option<(u8, u8, Trial)> = None;
+        // Every mode with every type, or each mode with the DCT and the best with the rest.
+        let (first, rest) = if self.effort.all_kinds {
+            (kinds, &[][..])
+        } else {
+            kinds.split_at(1)
+        };
         for m in self.candidates(&[(&e, &source)], &place) {
             let mut pred = vec![0; source.len()];
             predict(&e, &place, m, 0, &mut pred);
-            for &kind in kinds {
+            for &kind in first {
+                let mut trial = self.trial(0, x, y, tx, kind, &pred, &source);
+                trial.cost += self.lambda * mode_bits(m);
+                if best.as_ref().is_none_or(|(_, _, b)| trial.cost < b.cost) {
+                    best = Some((m, kind, trial));
+                }
+            }
+        }
+        if let (Some((m, _, _)), false) = (best.as_ref(), rest.is_empty()) {
+            let m = *m;
+            let mut pred = vec![0; source.len()];
+            predict(&e, &place, m, 0, &mut pred);
+            for &kind in rest {
                 let mut trial = self.trial(0, x, y, tx, kind, &pred, &source);
                 trial.cost += self.lambda * mode_bits(m);
                 if best.as_ref().is_none_or(|(_, _, b)| trial.cost < b.cost) {
@@ -271,7 +300,7 @@ impl<'a> Search<'a> {
         scored.sort_by(|a, b| a.0.total_cmp(&b.0));
         scored
             .into_iter()
-            .take(CANDIDATES)
+            .take(self.effort.intra_modes)
             .map(|(_, m)| m)
             .collect()
     }

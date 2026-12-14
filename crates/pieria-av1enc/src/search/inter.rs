@@ -45,7 +45,7 @@ impl Search<'_> {
         reference: &Reference<'_>,
     ) -> (Node, f64) {
         let choice = self.inter_choice(r, c, bsl, reference);
-        if bsl == 4 {
+        if bsl == 4 || (!self.effort.intra_in_inter && choice.skip) {
             return self.apply_inter(r, c, bsl, choice);
         }
         let before = self.save(r, c, bsl);
@@ -78,17 +78,33 @@ impl Search<'_> {
         let mut candidates = self.inter_candidates(&stack, reference, &sources[0], x, y, n);
         candidates.sort_by(|a, b| a.bits.total_cmp(&b.bits));
         let mut tried: Vec<[i32; 2]> = Vec::with_capacity(candidates.len());
-        let mut best: Option<Choice> = None;
-        for candidate in candidates {
+        let mut best: Option<(Choice, usize)> = None;
+        let kinds = kinds(bsl as usize);
+        // Every candidate with every type, or each with the DCT and the best with the rest.
+        let (first, rest) = if self.effort.all_kinds {
+            (kinds, &[][..])
+        } else {
+            kinds.split_at(1)
+        };
+        for (i, candidate) in candidates.iter().enumerate() {
             if tried.contains(&candidate.inter.mv) {
                 continue;
             }
             tried.push(candidate.inter.mv);
-            let choice = self.evaluate(&candidate, (x, y, bsl), reference, &sources);
-            if best.as_ref().is_none_or(|b| choice.cost < b.cost) {
-                best = Some(choice);
+            let choice = self.evaluate(candidate, (x, y, bsl), reference, &sources, first);
+            if best.as_ref().is_none_or(|(b, _)| choice.cost < b.cost) {
+                best = Some((choice, i));
             }
         }
+        if let (Some((b, i)), false) = (best.as_ref(), rest.is_empty())
+            && let Some(candidate) = candidates.get(*i)
+        {
+            let choice = self.evaluate(candidate, (x, y, bsl), reference, &sources, rest);
+            if choice.cost < b.cost {
+                best = Some((choice, *i));
+            }
+        }
+        let best = best.map(|(b, _)| b);
         best.unwrap_or_else(|| Choice {
             inter: Inter {
                 mode: inter_mode::GLOBALMV,
@@ -126,7 +142,7 @@ impl Search<'_> {
             candidate(inter_mode::NEARESTMV, 0, 1.0),
             candidate(inter_mode::GLOBALMV, 0, 2.5),
         ];
-        for idx in 1..4 {
+        for idx in 1..=self.effort.near_mvs.min(3) {
             if idx == 1 || stack.found > idx {
                 out.push(candidate(inter_mode::NEARMV, idx, 2.0 + idx as f64));
             }
@@ -140,7 +156,16 @@ impl Search<'_> {
             bit_depth: self.frame.bit_depth,
         };
         let starts = [stack.mv(0), stack.mv(1), [0, 0]];
-        let mv = motion::search(reference, &target, &starts, self.lambda.sqrt());
+        let mv = motion::search_with(
+            reference,
+            &target,
+            &starts,
+            (
+                self.lambda.sqrt(),
+                self.effort.motion_step,
+                self.effort.quarter_samples,
+            ),
+        );
         // RefMvIdx 0 always, and 1 and 2 where the stack holds more entries.
         let last = stack.found.clamp(1, 3) - 1;
         let new = (0..=last)
@@ -167,13 +192,14 @@ impl Search<'_> {
     }
 
     /// Codes the block at sample `x`, `y` of `sources` predicted as `candidate` says, the
-    /// cheaper of without residual and with.
+    /// cheaper of without residual and with, its luma with each transform type of `kinds`.
     fn evaluate(
         &self,
         candidate: &Candidate,
         (x, y, bsl): (usize, usize, u32),
         reference: &Reference<'_>,
         sources: &[Vec<i32>; 3],
+        kinds: &[u8],
     ) -> Choice {
         let n = 4usize << bsl;
         let bit_depth = self.frame.bit_depth;
@@ -215,16 +241,6 @@ impl Search<'_> {
             return skipped;
         }
         let tx = bsl as usize;
-        let kinds: &[u8] = if tx >= 3 {
-            &[tx_type::DCT_DCT]
-        } else {
-            &[
-                tx_type::DCT_DCT,
-                tx_type::ADST_DCT,
-                tx_type::DCT_ADST,
-                tx_type::ADST_ADST,
-            ]
-        };
         let mut luma: Option<(u8, Trial)> = None;
         for &kind in kinds {
             let trial = self.trial(0, x, y, tx, kind, &preds[0], &sources[0]);
@@ -277,5 +293,20 @@ impl Search<'_> {
         };
         self.frame.grid.store(&block);
         (Node::Block(Box::new(block)), choice.cost)
+    }
+}
+
+/// The luma transform types an inter block `4 << tx` wide may take: DCT or ADST each way up to
+/// 16 × 16, DCT at 32 × 32.
+fn kinds(tx: usize) -> &'static [u8] {
+    if tx >= 3 {
+        &[tx_type::DCT_DCT]
+    } else {
+        &[
+            tx_type::DCT_DCT,
+            tx_type::ADST_DCT,
+            tx_type::DCT_ADST,
+            tx_type::ADST_ADST,
+        ]
     }
 }

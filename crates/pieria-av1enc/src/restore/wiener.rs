@@ -19,6 +19,7 @@ const ROUND1: u32 = 11;
 /// `FILTER_BITS`.
 const FILTER_BITS: u32 = 7;
 /// How many times each direction is solved.
+#[cfg(test)]
 const ROUNDS: usize = 4;
 
 /// The Wiener coefficient process (7.17.5): the seven taps of the three coded coefficients.
@@ -65,10 +66,21 @@ pub(crate) fn filter(piece: &Piece, coeffs: [[i32; 3]; 2], bit_depth: u8) -> Vec
 
 /// The coefficients, vertical then horizontal, that bring the unit made of `pieces` nearest
 /// `source`; for chroma (`chroma`), with the outer coefficient 0.
+#[cfg(test)]
 pub(crate) fn estimate(pieces: &[Piece], source: &Plane, chroma: bool) -> [[i32; 3]; 2] {
+    estimate_in(pieces, source, chroma, ROUNDS)
+}
+
+/// [`estimate`] with the horizontal and vertical taps solved in turn `rounds` times.
+pub(crate) fn estimate_in(
+    pieces: &[Piece],
+    source: &Plane,
+    chroma: bool,
+    rounds: usize,
+) -> [[i32; 3]; 2] {
     let identity = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0];
     let (mut vertical, mut horizontal) = (identity, identity);
-    for _ in 0..ROUNDS {
+    for _ in 0..rounds {
         if let Some(h) = solve(pieces, source, &vertical, true, chroma) {
             horizontal = h;
         }

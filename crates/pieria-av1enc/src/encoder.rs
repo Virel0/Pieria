@@ -13,6 +13,7 @@ use crate::frame::{FrameState, Grid, SB4};
 use crate::inter::Reference;
 use crate::obu::{self, Stream, fits_one_tile, kind};
 use crate::plane::Plane;
+use crate::preset::Preset;
 use crate::restore;
 use crate::tiles::{Layout, Tiling};
 use crate::tools::{Filters, Tools};
@@ -71,6 +72,8 @@ pub struct Encoder {
     level: u32,
     /// How many threads a frame is coded on.
     threads: Threads,
+    /// How hard the search works.
+    preset: Preset,
 }
 
 /// What an inter frame predicts from: the reconstruction of the frame before and, where the
@@ -131,6 +134,7 @@ impl Encoder {
             level: obu::level_of(width, height, &layout),
             layout,
             threads: Threads::ONE,
+            preset: Preset::SLOWEST,
         })
     }
 
@@ -146,6 +150,13 @@ impl Encoder {
     /// [`Threads::ONE`], the default, no thread is started. Every count codes the same stream.
     pub fn with_threads(mut self, threads: Threads) -> Self {
         self.threads = threads;
+        self
+    }
+
+    /// The encoder searching as hard as `preset` says: [`Preset::SLOWEST`], every choice
+    /// tried, at first; [`Preset::default`] is what an app wants.
+    pub fn with_preset(mut self, preset: Preset) -> Self {
+        self.preset = preset;
         self
     }
 
@@ -287,7 +298,7 @@ impl Encoder {
         let threads = self.threads.get();
         let searched = tiled::search(
             &frame,
-            (&self.layout, threads),
+            (&self.layout, threads, self.preset.effort()),
             &self.forward,
             coefficients,
             reference,
@@ -335,7 +346,7 @@ impl Encoder {
     /// filter, which the tile codes.
     fn filter(&self, frame: &mut FrameState) -> Filters {
         let lf = if self.tools.deblock {
-            deblock::choose(frame)
+            deblock::choose_to(frame, self.preset.effort().deblock_step)
         } else {
             LoopFilter::default()
         };
@@ -347,12 +358,14 @@ impl Encoder {
         };
         let deblocked = self.tools.restoration.then(|| frame.recon.clone());
         if self.tools.cdef {
-            let (params, chosen) = cdef::choose_on(frame, self.threads.get());
+            let effort = self.preset.effort();
+            let (params, chosen) = cdef::choose_on(frame, self.threads.get(), &effort);
             frame.recon = cdef::apply(&frame.recon, &frame.grid, area, &params, &chosen);
             filters.cdef = Some((params, chosen));
         }
         if let Some(deblocked) = deblocked {
-            let lr = restore::choose_on(frame, &deblocked, &frame.recon, self.threads.get());
+            let work = (self.threads.get(), &self.preset.effort());
+            let lr = restore::choose_on(frame, &deblocked, &frame.recon, work);
             frame.recon = restore::apply(&deblocked, &frame.recon, area, &lr);
             filters.lr = Some(lr);
         }

@@ -236,6 +236,37 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   differences are integers well under 2^53, the same in any order, as `f64` sums before.
   Besides, CDEF's strength search gathers each block's neighbours along its direction once
   instead of for each of the 32 strengths tried, which gives the filter's own results.
+- **Stage 4: speed presets.** `Encoder::with_preset` and `Gop::with_preset` take a `Preset`,
+  0 to 4. `Encoder::new` and `Gop::new` start at 0 (`Preset::SLOWEST`), every choice tried as
+  before, so earlier streams stay the same; `Preset::default()` is what an app wants. A preset
+  changes only what is searched, never how a choice is coded:
+
+  | | 0 | 1 | 2 | 3 | 4 |
+  |---|---|---|---|---|---|
+  | Intra modes tried in full | 4 | 4 | 4 | 2 | 1 |
+  | Transform types tried | all, with every mode and candidate | DCT, then all for the best | DCT, then all for the best | DCT, then all for the best | DCT, then all for the best |
+  | Try splitting a square coded whole without coefficients | yes | yes | no | no | no |
+  | Intra blocks tried in inter frames | always | always | always | always | where the best inter block has a residual |
+  | `NEARMV` indices | 3 | 2 | 2 | 1 | 1 |
+  | Motion search: first step, refinement | 16, quarter | 16, quarter | 16, quarter | 8, quarter | 8, half |
+  | Deblocking level search: last step | 1 | 1 | 1 | 2 | 4 |
+  | CDEF strength pairs, rounds of choosing sets again | 32, 2 | 16, 2 | 8, 1 | 8, 1 | 4, 0 |
+  | Self guided sets, Wiener rounds | 16, 4 | 8, 3 | 4, 2 | 2, 1 | 0, 1 |
+
+  Each knob's cost was measured alone first: on three frames of each of three synthetic
+  1080p clips (ffmpeg's `testsrc2` with temporal noise, and two `mandelbrot` zooms, one in 10
+  bits; A, B and C below) at quantizers 90 and 170, against preset 0, its bytes at equal PSNR (from each clip's slope of log bytes
+  against PSNR-Y) and its processor time. Not trying to split squares coded whole without
+  coefficients saved 40–50% of the time for between -1.7% and +2.2% of the bytes; trying the
+  other transform types only on the best mode saved 15–17% for +0.6%; two intra modes in
+  place of four saved 15–20% for about +2%; fewer `NEARMV` indices, CDEF pairs, self guided
+  sets and Wiener rounds each cost under 0.5% and saved up to 15%. The presets take them in
+  that order of cost.
+- **The default preset is 2,** the fastest whose bytes at equal PSNR stay within 5% of preset
+  0's on average over ten frames of each clip at quantizers 60 to 180: +6.2%, +9.9% and -2.2% on clips A, B and C,
+  +4.6% on average, at about a third of the processor time. The bytes given up for each
+  halving of the time rise with each preset: about 2% from 0 to 1, 3% from 1 to 2, 4.5% from
+  2 to 3 and 6% from 3 to 4.
 - **Later stages,** as planned: (3) the deblocking filter, CDEF and loop restoration, and rate
   control; (4) tiles, threads, SIMD with safe twins and speed presets; then quality and speed
   against SVT-AV1. The speed rule (`speed-and-memory.md`) holds: apps keep CPU AV1 encoding

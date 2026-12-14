@@ -1,6 +1,6 @@
 //! Encodes raw 4:2:0 video to AV1, for checking against decoders and timing:
 //! `av1_encode IN WIDTH HEIGHT BITS QUANTIZER OUT [RECON [KEY_INTERVAL [TOOLS [RATE [TILES
-//! [THREADS]]]]]]`.
+//! [THREADS [PRESET]]]]]]]`.
 //! IN is
 //! raw `yuv420p` (8 bits) or `yuv420p10le` (10 bits), as ffmpeg's `-f rawvideo` writes it. OUT is written as
 //! IVF if its name ends in `.ivf`, else as a plain OBU stream (the low overhead format,
@@ -15,11 +15,13 @@
 //! of equal size, or `s:W,W,…:H,H,…` for columns and rows of those sizes in superblocks, then
 //! optionally `:gN` for N tile groups and `:carry` to carry CDFs from frame to frame. THREADS,
 //! 1 if not given, is how many threads code each frame; every count writes the same stream.
+//! PRESET, 0 (the slowest, every choice tried) if not given, is the speed preset, 0 to 4, or
+//! `default` for the library's default.
 
 use std::io::{Read, Write};
 
 use pieria_av1enc::{
-    Gop, Picture, Rate, Settings, Spacing, Tiling, Tools, ivf_frame_header, ivf_header,
+    Gop, Picture, Preset, Rate, Settings, Spacing, Tiling, Tools, ivf_frame_header, ivf_header,
 };
 use pieria_core::{Limits, Threads};
 
@@ -27,7 +29,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [input, width, height, bits, quantizer, output, rest @ ..] = args.as_slice() else {
         return Err("usage: av1_encode IN WIDTH HEIGHT BITS QUANTIZER OUT \
-             [RECON [KEY_INTERVAL [TOOLS [RATE [TILES [THREADS]]]]]]"
+             [RECON [KEY_INTERVAL [TOOLS [RATE [TILES [THREADS [PRESET]]]]]]]"
             .into());
     };
     let settings = Settings {
@@ -41,9 +43,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (rate, fps) = rate(rest.get(3).map_or("-", String::as_str))?;
     let tiling = tiling(rest.get(4).map_or("-", String::as_str))?;
     let threads = rest.get(5).map(|t| t.parse()).transpose()?.unwrap_or(1);
+    let preset = match rest.get(6).map(String::as_str) {
+        None => Preset::SLOWEST,
+        Some("default") => Preset::default(),
+        Some(n) => Preset::new(n.parse()?),
+    };
     let mut gop = Gop::tiled(settings, key_interval, &tiling, &Limits::default())?
         .with_tools(tools)
         .with_threads(Threads::new(threads))
+        .with_preset(preset)
         .with_rate(rate)?;
     let (w, h) = (settings.width as usize, settings.height as usize);
     let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));

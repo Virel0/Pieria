@@ -8,14 +8,14 @@
 //! end up to the end of the unit, its CDFs are saved and loaded only when the tiling carries
 //! them, its loop filter levels are 0 unless the deblocking filter is on, its CDEF strengths 0
 //! unless CDEF is, it uses no loop restoration unless that is on, and the reconstruction has
-//! the picture's shape; and, if a bit asks, that coding the frames again on 3 threads gives the
-//! same units. Whether the tiles decode is checked against a real decoder in the crate's
+//! the picture's shape, at the speed preset a few bits ask for; and, if a bit asks, that coding
+//! the frames again on 3 threads gives the same units. Whether the tiles decode is checked against a real decoder in the crate's
 //! tests, not here.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use pieria_av1enc::{Gop, Picture, Rate, Settings, Spacing, Tiling, Tools};
+use pieria_av1enc::{Gop, Picture, Preset, Rate, Settings, Spacing, Tiling, Tools};
 use pieria_core::{Limits, Threads};
 use pieria_headers::av1::{FrameType, Stream};
 
@@ -82,9 +82,11 @@ fuzz_target!(|data: &[u8]| {
             })
             .collect()
     };
+    // Bits 2-4 of `c`: the speed preset, 0 to 4 (5 to 7 held to 4).
     let mut gop = Gop::tiled(settings, key_interval, &tiling, &Limits::default())
         .unwrap()
-        .with_tools(tools);
+        .with_tools(tools)
+        .with_preset(Preset::new((c >> 2) & 7));
     let sized = e & 0x80 != 0;
     if sized {
         let rate = Rate::TargetBitrate {

@@ -13,6 +13,7 @@ use crate::forward::Forward;
 use crate::frame::{Entry, FrameState, ROWS_ABOVE, SB4, TileRect, TileState};
 use crate::inter::Reference;
 use crate::parallel;
+use crate::preset::Effort;
 use crate::search::Search;
 
 use super::tiled::Row;
@@ -56,6 +57,7 @@ pub(super) struct Wave<'a> {
     pub(super) forward: &'a Forward,
     pub(super) coefficients: bool,
     pub(super) reference: Option<&'a Reference<'a>>,
+    pub(super) effort: Effort,
 }
 
 impl Wave<'_> {
@@ -110,7 +112,8 @@ impl Wave<'_> {
             self.forward,
             self.coefficients,
             self.reference,
-        );
+        )
+        .with_effort(self.effort);
         let columns: Vec<usize> = (tile.col_start..tile.col_end).step_by(SB4).collect();
         let mut nodes = Vec::with_capacity(columns.len());
         for (j, &c) in columns.iter().enumerate() {

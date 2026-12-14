@@ -6,6 +6,7 @@ use pieria_core::{Error, Limits, Threads};
 
 use crate::cdf::Cdfs;
 use crate::encoder::{Encoded, Encoder, Picture, Previous, Settings};
+use crate::preset::Preset;
 use crate::rate::{Controller, Rate};
 use crate::tiles::Tiling;
 use crate::tools::Tools;
@@ -85,6 +86,12 @@ impl Gop {
     /// [`Encoder::with_threads`] does; every count codes the same stream.
     pub fn with_threads(mut self, threads: Threads) -> Self {
         self.encoder = self.encoder.with_threads(threads);
+        self
+    }
+
+    /// The sequence searching as hard as `preset` says, as [`Encoder::with_preset`] does.
+    pub fn with_preset(mut self, preset: Preset) -> Self {
+        self.encoder = self.encoder.with_preset(preset);
         self
     }
 

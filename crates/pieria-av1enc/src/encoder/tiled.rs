@@ -12,6 +12,7 @@ use crate::inter::Reference;
 use crate::obu::{self, Header, kind};
 use crate::parallel;
 use crate::plane::Plane;
+use crate::preset::Effort;
 use crate::tiles::{Layout, size_bytes, tile_group};
 use crate::tools::Filters;
 use crate::write::TileWriter;
@@ -35,10 +36,10 @@ pub(super) struct Row {
 pub(super) type Searched = Vec<Row>;
 
 /// Searches and reconstructs every tile of `frame` as `layout` splits it, on up to `threads`
-/// threads, in tile order.
+/// threads, trying what `effort` says, in tile order.
 pub(super) fn search(
     frame: &FrameState,
-    (layout, threads): (&Layout, usize),
+    (layout, threads, effort): (&Layout, usize, Effort),
     forward: &Forward,
     coefficients: bool,
     reference: Option<&Reference<'_>>,
@@ -49,6 +50,7 @@ pub(super) fn search(
         forward,
         coefficients,
         reference,
+        effort,
     };
     wave.search(&tiles, threads)
 }
