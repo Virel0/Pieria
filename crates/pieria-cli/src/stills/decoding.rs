@@ -179,12 +179,14 @@ impl Picker {
 
 /// Decodes what `plan` picks of `opened`'s video, handing each picture to `each`, through a
 /// GPU (`api` choosing the interface) or on the processor with `threads`: MPEG-2 always, H.264
-/// as `api` and the machine say ([`crate::gpu_decode::cpu::chosen`]). Gives the decoder used:
-/// `vulkan`, `vaapi`, `nvdec` or `cpu`. Pictures `want` passes over may come to `each` or not.
+/// as `api` and the machine say ([`crate::gpu_decode::cpu::chosen`]). Without `threads`, MPEG-2
+/// takes the processors free and H.264 what its decoder takes for them
+/// (`pieria_h264::default_threads`). Gives the decoder used: `vulkan`, `vaapi`, `nvdec` or
+/// `cpu`. Pictures `want` passes over may come to `each` or not.
 pub(crate) fn decode(
     opened: &Opened,
     plan: Plan,
-    (api, threads): (Api, Threads),
+    (api, threads): (Api, Option<Threads>),
     limits: &Limits,
     want: &Want,
     each: &mut Each<'_>,
@@ -197,7 +199,10 @@ pub(crate) fn decode(
         _ => plan,
     };
     let codec = match opened.codec {
-        Codec::Mpeg2 => return mpeg2(opened, plan, threads, limits, (want, each)).map(|()| "cpu"),
+        Codec::Mpeg2 => {
+            let threads = threads.unwrap_or_else(Threads::free);
+            return mpeg2(opened, plan, threads, limits, (want, each)).map(|()| "cpu");
+        }
         Codec::H264 => GpuCodec::H264,
         Codec::H265 => GpuCodec::H265,
         Codec::Av1 => GpuCodec::Av1,

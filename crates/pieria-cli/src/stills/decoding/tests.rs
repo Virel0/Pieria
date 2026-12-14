@@ -313,7 +313,7 @@ fn decodes_h264_on_the_processor_bit_for_bit_at_each_frames_time() {
             got.push((s.pts_ns, crc32(f.data)));
             Ok(())
         };
-        let api = (Api::Cpu, Threads::new(3));
+        let api = (Api::Cpu, Some(Threads::new(3)));
         let decoder = decode(&opened, plan, api, &limits, &want, &mut each).unwrap();
         assert_eq!(decoder, "cpu");
         let (times, frames): (Vec<i64>, Vec<u32>) = got.into_iter().unzip();

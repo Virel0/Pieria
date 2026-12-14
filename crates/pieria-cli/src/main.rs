@@ -37,7 +37,9 @@
 //! Without `--threads`, `loudness`, `silence`, `convert`, `decode`, `ssim`, `nmr`, and
 //! `trickplay` and `black-frames` on MPEG-2, work on as many threads as the machine has cores
 //! free when they start (`Threads::free`), so a job takes every core of an idle machine and fewer
-//! when other work is running; `loudness` takes at most 4, as its measuring bounds it. A host
+//! when other work is running; `loudness` takes at most 4, as its measuring bounds it, and
+//! H.264 decoded on the processor (`decode`, and the jobs with `--api cpu`) takes one more where
+//! 2 to 4 are free (`pieria_h264::default_threads`). A host
 //! that runs them in the background should also start them at a low priority
 //! (`docs/decisions/threads.md`).
 //! `--threads N` sets the count, and `--threads 1` runs the job on one thread. `remux` starts at

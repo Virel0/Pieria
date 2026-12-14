@@ -25,7 +25,7 @@ use job::{Done, Worker};
 use ledger::Ledger;
 use picture::Pending;
 use threaded::Workers;
-pub use threaded::decode_threaded;
+pub use threaded::{decode_threaded, default_threads};
 
 /// NAL unit types (table 7-1).
 const NON_IDR: u8 = 1;

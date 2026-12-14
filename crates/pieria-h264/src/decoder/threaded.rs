@@ -28,6 +28,22 @@ pub(crate) struct Workers {
     pending: usize,
 }
 
+/// The most processors free for which [`default_threads`] gives a worker more.
+const SPARE_UP_TO: usize = 4;
+
+/// How many threads to decode on where the host gives the decoder the processors free now
+/// (`Threads::free`) rather than a count of its own: one more where 2 to 4 are free, the count
+/// given otherwise (`docs/decisions/threads.md`). A worker waits, block by block, for the rows
+/// of its references its vectors reach, and its processor sits idle meanwhile; a worker more
+/// takes that time. On 4 cores 5 workers decoded up to 7 % faster than 4; on 16 processors one
+/// more made no difference measured, and cost a picture's memory. One alone starts no thread.
+pub fn default_threads(free: Threads) -> Threads {
+    match free.get() {
+        n @ 2..=SPARE_UP_TO => Threads::new(n + 1),
+        _ => free,
+    }
+}
+
 /// Runs `body` with a decoder whose pictures decode on `threads` worker threads at once,
 /// within `limits`; every thread count gives the same frames in the same order, and the same
 /// errors. With one thread none is started. Fails with [`Error::Thread`] if a thread can't be

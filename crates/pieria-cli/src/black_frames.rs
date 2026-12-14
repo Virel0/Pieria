@@ -182,7 +182,7 @@ fn measure(o: &Options) -> Result<Report, Failure> {
             }
             frames
         });
-        let decoded = choose(o, &opened, (threads, &limits), &send);
+        let decoded = choose(o, &opened, &limits, &send);
         drop(send);
         let frames = measured
             .join()
@@ -208,7 +208,7 @@ fn on_processor(api: Api, limits: &Limits) -> bool {
 fn choose(
     o: &Options,
     opened: &Opened,
-    (threads, limits): (Threads, &Limits),
+    limits: &Limits,
     send: &SyncSender<(Chosen, i64)>,
 ) -> Result<&'static str, Failure> {
     let from_ns = opened.start_ns.saturating_add(o.start_ns);
@@ -257,7 +257,7 @@ fn choose(
         Ok(())
     };
     let plan = Plan::Window { from_ns, until_ns };
-    let decoder = decode(opened, plan, (o.api, threads), limits, &want, &mut take)?;
+    let decoder = decode(opened, plan, (o.api, o.threads), limits, &want, &mut take)?;
     if let (Some(c), Some(rel)) = (chosen, last_rel) {
         emit(c, tick(rel.saturating_add(opened.frame_ns)))?;
     }
