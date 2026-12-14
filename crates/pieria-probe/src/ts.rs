@@ -10,7 +10,7 @@
 //! fallback to read.
 
 use pieria_core::{Error, Limits, Source};
-use pieria_headers::{ac3, dolby_vision, dts, dts_hd, dts_uhd, latm, nal, truehd};
+use pieria_headers::{ac3, dolby_vision, dts, dts_hd, dts_uhd, latm, nal, truehd, vc1};
 use pieria_ts::{Payload, Stream as TsStream, TransportStream};
 
 use crate::mkv::{bit_rate, snap};
@@ -96,7 +96,12 @@ fn describe(ts: &TransportStream, s: &TsStream, own: &[&Payload]) -> Vec<(Codec,
     let first = own.first().map(|p| p.data.as_slice()).unwrap_or_default();
     let codec = codec(ts, s, own);
     match codec {
-        Codec::H264 | Codec::Hevc | Codec::Mpeg1Video | Codec::Mpeg2Video | Codec::Mpeg4Part2 => {
+        Codec::H264
+        | Codec::Hevc
+        | Codec::Mpeg1Video
+        | Codec::Mpeg2Video
+        | Codec::Mpeg4Part2
+        | Codec::Vc1 => {
             let v = video_details(&codec, s, own, first);
             vec![(codec, Details::Video(v))]
         }
@@ -221,6 +226,7 @@ fn codec(ts: &TransportStream, s: &TsStream, own: &[&Payload]) -> Codec {
     match s.registration.as_ref() {
         Some(b"Opus") => return Codec::Opus,
         Some(b"HEVC") => return Codec::Hevc,
+        Some(b"VC-1") => return Codec::Vc1,
         _ => {}
     }
     if s.descriptors
@@ -328,6 +334,21 @@ fn sniff(own: &[&Payload]) -> Option<Codec> {
     if starts_loas(first) {
         return Some(Codec::AacLatm);
     }
+    // VC-1's Advanced profile, by a sequence header's start code opening the packet, after any
+    // zero bytes annex E.3 lets come first, and a sequence header that reads (SMPTE ST
+    // 421:2013, clause 6.1), as a stream starts.
+    let opening = first.get(
+        first
+            .iter()
+            .take_while(|&&b| b == 0)
+            .count()
+            .saturating_sub(2)..,
+    );
+    if opening.is_some_and(|o| o.starts_with(&[0, 0, 1, vc1::SEQUENCE_HEADER]))
+        && vc1::find_stream(first).is_ok_and(|s| s.is_some())
+    {
+        return Some(Codec::Vc1);
+    }
     None
 }
 
@@ -381,6 +402,8 @@ fn video_details(codec: &Codec, s: &TsStream, own: &[&Payload], first: &[u8]) ->
             .find(|u| u.first().is_some_and(|b| (b >> 1) & 0x3F == 33))
             .and_then(|u| video::hevc_sps(u)),
         Codec::Mpeg2Video => video::mpeg2(first),
+        // The first packet holding a sequence header, as a stream may start between them.
+        Codec::Vc1 => own.iter().find_map(|p| video::vc1_stream(&p.data)),
         _ => None,
     }
     .unwrap_or_default();

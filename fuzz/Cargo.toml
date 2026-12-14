@@ -374,6 +374,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "vc1"
+path = "fuzz_targets/vc1.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "probe"
 path = "fuzz_targets/probe.rs"
 test = false

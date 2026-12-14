@@ -1,6 +1,6 @@
 Decision: A transport stream's codecs are named from free sources only. Stream types that ITU-T
 H.222.0 assigns (table 2-34) name their codec: MPEG-1 and MPEG-2 video, MPEG-4 Part 2, H.264,
-HEVC, AAC in ADTS (0x0F) and AAC in LATM (0x11, named apart as ffprobe names it, `aac-latm.md`). A registration descriptor names Opus or HEVC by its format identifier.
+HEVC, AAC in ADTS (0x0F) and AAC in LATM (0x11, named apart as ffprobe names it, `aac-latm.md`). A registration descriptor names Opus, HEVC or VC-1 by its format identifier.
 DTS-UHD is named by its descriptor (ETSI TS 103 491, annex C). On private data (type 0x06),
 DVB's descriptors name DVB subtitles, AC-3, E-AC-3, DTS and AAC (ETSI EN 300 468 v1.18.1, tables
 12 and 109). Every other stream type, Blu-ray's private ones and DVB's private data among them,
@@ -8,8 +8,9 @@ is named by its first PES packets, each codec by the sync word and header its ow
 defines: AC-3 and E-AC-3 (ETSI TS 102 366, E-AC-3 when any of the first frames is), DTS and
 DTS-HD (ETSI TS 102 114), DTS-UHD (ETSI TS 103 491), TrueHD by its observed major sync
 (`docs/observations/truehd-atmos.md`), ADTS by its observed header
-(`docs/observations/aac-setup-data.md`) and LATM by LOAS's observed sync word, a frame that
-the packet's end or another sync word follows (`docs/observations/aac-latm.md`). Four types
+(`docs/observations/aac-setup-data.md`), LATM by LOAS's observed sync word, a frame that
+the packet's end or another sync word follows (`docs/observations/aac-latm.md`), and VC-1 by a
+sequence header opening the packet (SMPTE ST 421:2013, `vc1-headers.md`). Four types
 are named by type alone, whatever their packets hold, as ffprobe names them
 (`docs/observations/ts-stream-types.md`): 0x81 is AC-3 (E-AC-3 when its frames are) and 0x87
 E-AC-3, as ATSC A/52's annex A assigns them, 0x8A is DTS, and 0x05, private sections, isn't

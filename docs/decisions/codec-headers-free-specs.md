@@ -27,6 +27,8 @@ TrueHD has no free specification at all; its access units and Atmos signal were 
 observation too: docs/observations/truehd-atmos.md.
 DTS:X inside DTS-HD isn't in ETSI TS 102 114 or any free specification; how to tell it was
 learned by observation: docs/observations/dts-x.md.
+VC-1's sequence, entry-point and sequence metadata headers come from SMPTE ST 421:2013, free
+from SMPTE since it opened its standards library (`vc1-headers.md`).
 
 Why: The project uses free specifications only. A file format's layout isn't protected by
 copyright, only the standard's text, so observing files is a fair way to learn the paid ones, as

@@ -202,3 +202,75 @@ fn names_codecs_by_type_registration_and_first_packets() {
         Codec::Other("ts.80".into())
     );
 }
+
+/// The start of `vc1-advanced.vc1` (`tests/files/make.sh`): its sequence header, of a 176x144
+/// Advanced profile stream, and entry point.
+const VC1: &[u8] = &[
+    0, 0, 1, 0x0F, 0xCA, 0x3E, 0x05, 0x70, 0x47, 0x0A, 0x05, 0x78, 0x11, 0xF2, 0x80, 0x86, 0x02,
+    0x02, 0x0C, 0x80, 0, 0, 1, 0x0E, 0x4C, 0x00, 0x80, 0x00,
+];
+
+#[test]
+fn names_vc1_by_registration_or_its_sequence_header() {
+    let named = |ts: &TransportStream, s: TsStream, data: Option<&[u8]>| {
+        let packets: Vec<Payload> = data.map(|d| payload(Some(0), d)).into_iter().collect();
+        let own: Vec<&Payload> = packets.iter().collect();
+        codec(ts, &s, &own)
+    };
+    let plain = ts(188);
+    assert_eq!(
+        named(&plain, stream(0xEA, Some(b"VC-1"), vec![]), None),
+        Codec::Vc1
+    );
+    // Blu-ray registers the whole stream as HDMV; the first packet's sequence header tells.
+    assert_eq!(
+        named(&ts(192), stream(0xEA, Some(b"HDMV"), vec![]), Some(VC1)),
+        Codec::Vc1
+    );
+    assert_eq!(
+        named(&plain, stream(0xEA, None, vec![]), Some(VC1)),
+        Codec::Vc1
+    );
+    // A reserved profile, and a sequence header that isn't the packet's first unit.
+    let mut reserved = VC1.to_vec();
+    reserved[4] = 0x4A;
+    let late = [&[0, 0, 1, 0x0D, 0xC0][..], VC1].concat();
+    for data in [&reserved[..], &late[..], &[][..]] {
+        assert_eq!(
+            named(&plain, stream(0xEA, None, vec![]), Some(data)),
+            Codec::Other("ts.EA".into())
+        );
+    }
+    // Nor after other bytes, on private data; zero bytes before it are stuffing.
+    let after = [&[0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0][..], VC1].concat();
+    assert_eq!(
+        named(&plain, stream(0x06, None, vec![]), Some(&after)),
+        Codec::Other("ts.06".into())
+    );
+    let stuffed = [&[0, 0][..], VC1].concat();
+    assert_eq!(
+        named(&plain, stream(0x06, None, vec![]), Some(&stuffed)),
+        Codec::Vc1
+    );
+}
+
+#[test]
+fn describes_vc1_from_the_first_packet_with_a_sequence_header() {
+    let packets = [
+        payload(Some(0), &[0, 0, 1, 0x0D, 0x40]),
+        payload(Some(3600), VC1),
+    ];
+    let own: Vec<&Payload> = packets.iter().collect();
+    let s = stream(0xEA, Some(b"VC-1"), vec![]);
+    let described = describe(&ts(188), &s, &own);
+    let [(Codec::Vc1, Details::Video(v))] = described.as_slice() else {
+        panic!("not VC-1 video: {described:?}");
+    };
+    assert_eq!((v.width, v.height, v.level), (176, 144, Some(1)));
+    assert_eq!(
+        (v.profile_name, v.sample_aspect_ratio),
+        (Some("Advanced"), Some((12, 11)))
+    );
+    // 25 frames a second by the packets' times, as by the header.
+    assert_eq!(v.frame_rate, Some((25, 1)));
+}

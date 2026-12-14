@@ -1,7 +1,7 @@
 //! A video stream's details from its codec's own headers: the parameter sets in an H.264 or
-//! HEVC configuration record, or AV1's sequence header.
+//! HEVC configuration record, AV1's, MPEG-2's or VC-1's sequence header, or VC-1's `STRUCT_C`.
 
-use pieria_headers::{Colour as HeaderColour, av1, config, h264, hevc, mpeg2};
+use pieria_headers::{Colour as HeaderColour, av1, config, h264, hevc, mpeg2, vc1};
 
 use crate::report::{Chroma, Colour};
 
@@ -178,6 +178,88 @@ pub(crate) fn mpeg2(data: &[u8]) -> Option<Facts> {
     })
 }
 
+/// Whether a `BITMAPINFOHEADER`'s compression code names VC-1, as Microsoft registers the codes:
+/// true for `WVC1`, the Advanced profile, false for `WMV3`, the Simple or Main; None for other
+/// codes.
+pub(crate) fn vc1_advanced(code: [u8; 4]) -> Option<bool> {
+    match &code.map(|b| b.to_ascii_uppercase()) {
+        b"WVC1" => Some(true),
+        b"WMV3" => Some(false),
+        _ => None,
+    }
+}
+
+/// VC-1 after a `BITMAPINFOHEADER`, as Matroska's `V_MS/VFW/FOURCC` carries it: for `WVC1`, the
+/// sequence header in the setup data after the structure; for `WMV3`, `STRUCT_C` there and the
+/// coded size in the structure (SMPTE ST 421:2013, annex J.1.3).
+pub(crate) fn vc1_bitmap(private: &[u8]) -> Option<Facts> {
+    let b = pieria_avi::bitmap_info(private, 0).ok()?;
+    if vc1_advanced(b.compression)? {
+        return vc1_stream(&b.extra);
+    }
+    let side = |s: i32| Some(s.unsigned_abs()).filter(|&s| s > 0);
+    let m = match vc1::parse_struct_c(&b.extra) {
+        Ok(vc1::StructC::SimpleMain(m)) => Some(m),
+        _ => None,
+    };
+    Some(Facts {
+        width: side(b.width),
+        height: side(b.height),
+        profile: m.map(|m| m.profile.number().into()),
+        profile_name: m.map(|m| m.profile.name()),
+        bit_depth: Some(8),
+        chroma: Some(Chroma::Yuv420),
+        // Simple and Main code progressive frames only (clause 6.1.14.4), in display order
+        // unless B-frames may come (clause 5.4).
+        interlaced: m.map(|_| false),
+        reorder_frames: m.map(|m| u32::from(m.max_b_frames > 0)),
+        ..Facts::default()
+    })
+}
+
+/// VC-1's Advanced profile sequence header, wherever `data` has one: a transport stream's
+/// packet, or the setup data after a `BITMAPINFOHEADER`. The size is the one pictures are
+/// decoded at, as for every codec: the coded size of the entry point in effect for the first
+/// frames, or the sequence's largest (SMPTE ST 421:2013, clause 6.2.13). The display size,
+/// which annex I.4.3 scales pictures to for showing, isn't the size: the sample aspect ratio
+/// says the shape. Samples are 8-bit 4:2:0 (clauses 5.2.1 and 6.1.14.5.3).
+pub(crate) fn vc1_stream(data: &[u8]) -> Option<Facts> {
+    let stream = vc1::find_stream(data).ok()??;
+    let s = stream.sequence;
+    let (width, height) = stream
+        .entry_point
+        .and_then(|e| e.coded_size)
+        .unwrap_or((s.max_coded_width, s.max_coded_height));
+    Some(Facts {
+        width: Some(width),
+        height: Some(height),
+        sample_aspect_ratio: s.sample_aspect_ratio,
+        frame_rate: s.frame_rate.map(|(n, d)| (u64::from(n), u64::from(d))),
+        profile: Some(vc1::Profile::Advanced.number().into()),
+        profile_name: Some(vc1::Profile::Advanced.name()),
+        level: Some(s.level.into()),
+        bit_depth: Some(8),
+        chroma: Some(Chroma::Yuv420),
+        colour: s.colour.map(vc1_colour),
+        // Progressive segmented frames are shown as progressive (clause 6.1.13).
+        interlaced: Some(s.interlace && !s.psf),
+        parameter_sets_in_stream_only: false,
+        reorder_frames: None,
+    })
+}
+
+/// VC-1's colour codes (tables 10 to 12) as ITU-T H.273's: the codes whose meaning is the same
+/// in both pass, the rest are unspecified (2). Its matrix formulas give broadcast range.
+fn vc1_colour((primaries, transfer, matrix): (u8, u8, u8)) -> Colour {
+    let keep = |code: u8, same: &[u8]| if same.contains(&code) { code } else { 2 };
+    Colour {
+        primaries: keep(primaries, &[1, 5, 6]),
+        transfer: keep(transfer, &[1, 4, 5, 6]),
+        matrix: keep(matrix, &[1, 6]),
+        full_range: Some(false),
+    }
+}
+
 /// AV1's profile names, by its `seq_profile` (the AV1 specification, annex A).
 const AV1_PROFILES: [&str; 3] = ["Main", "High", "Professional"];
 
@@ -227,10 +309,10 @@ fn colour(c: HeaderColour) -> Colour {
     }
 }
 
-/// Every profile name the functions above give: H.264's and HEVC's (annex A), AV1's, and
-/// MPEG-2's as observed.
+/// Every profile name the functions above give: H.264's and HEVC's (annex A), AV1's, MPEG-2's
+/// as observed, and VC-1's.
 #[cfg(any(feature = "serde", test))]
-pub(crate) const PROFILE_NAMES: [&str; 15] = [
+pub(crate) const PROFILE_NAMES: [&str; 16] = [
     "Constrained Baseline",
     "Baseline",
     "Main",
@@ -246,6 +328,7 @@ pub(crate) const PROFILE_NAMES: [&str; 15] = [
     "Professional",
     "Simple",
     "4:2:2",
+    "Advanced",
 ];
 
 /// A profile name read back from a report: the same name from [`PROFILE_NAMES`], as only those
@@ -274,9 +357,87 @@ mod tests {
             })
             .flatten()
             .chain(AV1_PROFILES)
-            .chain((0..=u8::MAX).filter_map(mpeg2::profile_name));
+            .chain((0..=u8::MAX).filter_map(mpeg2::profile_name))
+            .chain(
+                [
+                    vc1::Profile::Simple,
+                    vc1::Profile::Main,
+                    vc1::Profile::Advanced,
+                ]
+                .map(vc1::Profile::name),
+            );
         for name in given {
             assert!(PROFILE_NAMES.contains(&name), "{name}");
         }
+    }
+
+    /// A `BITMAPINFOHEADER` of 320x240 with compression `code`, then `extra`.
+    fn bitmap(code: &[u8; 4], extra: &[u8]) -> Vec<u8> {
+        let mut b = [40u32, 320, 240].map(u32::to_le_bytes).concat();
+        b.extend([1, 0, 24, 0]);
+        b.extend_from_slice(code);
+        b.extend([0; 20]);
+        b.extend_from_slice(extra);
+        b
+    }
+
+    #[test]
+    fn reads_vc1_after_a_bitmap_header() {
+        // STRUCT_C of the Simple profile without B-frames, as annex J.2 lays it out.
+        let simple = vc1_bitmap(&bitmap(b"WMV3", &[0x0F, 0xF1, 0x00, 0x01])).unwrap();
+        assert_eq!((simple.width, simple.height), (Some(320), Some(240)));
+        assert_eq!(
+            (simple.profile, simple.profile_name, simple.reorder_frames),
+            (Some(0), Some("Simple"), Some(0))
+        );
+        assert_eq!(simple.interlaced, Some(false));
+        // A reserved profile code: the size alone.
+        let unknown = vc1_bitmap(&bitmap(b"wmv3", &[0x8F, 0xF1, 0x00, 0x01])).unwrap();
+        assert_eq!((unknown.width, unknown.profile), (Some(320), None));
+        assert_eq!(unknown.interlaced, None);
+        // WVC1 without a sequence header, and another codec, tell nothing.
+        assert_eq!(vc1_bitmap(&bitmap(b"WVC1", &[0, 0, 1, 0x0D])), None);
+        assert_eq!(vc1_bitmap(&bitmap(b"H264", &[])), None);
+        assert_eq!(vc1_advanced(*b"wvc1"), Some(true));
+    }
+
+    #[test]
+    fn sizes_vc1_by_its_coded_size_not_its_display_size() {
+        // The sequence header of `vc1-display.vc1` (`tests/files/make.sh`): coded at 176x144
+        // at most, shown at 320x240 with square pixels.
+        let data = [
+            0, 0, 1, 0x0F, 0xCA, 0x3E, 0x05, 0x70, 0x47, 0x0A, 0x09, 0xF8, 0x1D, 0xF1, 0x80, 0x86,
+            0x0A, 0x08, 0x0C, 0x80,
+        ];
+        let f = vc1_stream(&data).unwrap();
+        assert_eq!((f.width, f.height), (Some(176), Some(144)));
+        assert_eq!(f.sample_aspect_ratio, Some((1, 1)));
+    }
+
+    #[test]
+    fn sizes_vc1_without_a_display_size_by_its_entry_point() {
+        // A sequence of 720x576 at most, without a display extension, then an entry point
+        // coding 352x288.
+        let data = [
+            0, 0, 1, 0x0F, 0xD3, 0xFE, 0x16, 0x71, 0x1F, 0x08, 0x80, 0, 0, 1, 0x0E, 0x4C, 0x04,
+            0x2B, 0xC2, 0x3C, 0x80,
+        ];
+        let f = vc1_stream(&data).unwrap();
+        assert_eq!((f.width, f.height), (Some(352), Some(288)));
+        // Without the entry point, the sequence's largest.
+        let f = vc1_stream(&data[..11]).unwrap();
+        assert_eq!((f.width, f.height), (Some(720), Some(576)));
+    }
+
+    #[test]
+    fn keeps_only_vc1_colour_codes_that_mean_the_same_in_h273() {
+        let c = vc1_colour((1, 1, 6));
+        assert_eq!((c.primaries, c.transfer, c.matrix), (1, 1, 6));
+        let c = vc1_colour((5, 4, 1));
+        assert_eq!((c.primaries, c.transfer, c.matrix), (5, 4, 1));
+        // BT.1361's transfer (8) and reserved codes are unspecified.
+        let c = vc1_colour((7, 8, 3));
+        assert_eq!((c.primaries, c.transfer, c.matrix), (2, 2, 2));
+        assert_eq!(c.full_range, Some(false));
     }
 }
