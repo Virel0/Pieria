@@ -101,3 +101,31 @@ fn the_inter_defaults_are_cdfs_with_entries_as_specified() {
     assert_eq!(&k.mv.bit[..3], &[136 * 128, 32768, 0]);
     assert_eq!(&k.mv.bit[..30], &k.mv.bit[30..]);
 }
+
+#[test]
+fn loading_sets_every_count_to_zero_and_keeps_the_values() {
+    // Adapt every CDF of every table, then load: the probabilities stay, the counts go.
+    let mut c = Cdfs::new(100);
+    let before = Cdfs::new(100);
+    for (table, len) in c.tables_mut() {
+        for cdf in table.chunks_mut(len) {
+            if let Some((count, values)) = cdf.split_last_mut() {
+                *count = 7;
+                values[0] = values[0].saturating_sub(1);
+            }
+        }
+    }
+    let loaded = c.loaded();
+    let mut seen = 0;
+    let mut l = loaded.clone();
+    let mut b = before.clone();
+    for ((table, len), (default, _)) in l.tables_mut().into_iter().zip(b.tables_mut()) {
+        for (cdf, d) in table.chunks(len).zip(default.chunks(len)) {
+            assert_eq!(cdf[len - 1], 0);
+            assert_eq!(cdf[0], d[0].saturating_sub(1));
+            assert_eq!(cdf[len - 2], 32768);
+            seen += 1;
+        }
+    }
+    assert!(seen > 1000, "{seen}");
+}

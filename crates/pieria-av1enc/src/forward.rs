@@ -8,6 +8,7 @@
 //! the forward transform multiplies by it. Nothing here has to match a decoder bit for bit: the
 //! encoder reconstructs from the coefficients it sends, with the decoder's inverse.
 
+use crate::simd;
 use crate::tables::{TRANSFORM_ROW_SHIFT, tx_type};
 use crate::transform::{Row, inverse_1d};
 
@@ -21,6 +22,8 @@ pub(crate) struct Forward {
     /// `[size][kind]` (size 0 to 3 for 4 to 32 points, kind 0 DCT and 1 ADST): `N × N`
     /// values, row `k` the analysis vector of coefficient `k`.
     bases: [[Vec<f64>; 2]; 4],
+    /// The same, transposed: row `x` holds each vector's value at sample `x`.
+    transposed: [[Vec<f64>; 2]; 4],
 }
 
 impl Forward {
@@ -34,7 +37,15 @@ impl Forward {
                 *basis = measure(n, adst == 1 && n <= 4);
             }
         }
-        Self { bases }
+        let transposed = bases.clone().map(|row| {
+            row.map(|basis| {
+                let n = basis.len().isqrt();
+                (0..n * n)
+                    .map(|i| basis.get((i % n) * n + i / n).copied().unwrap_or(0.0))
+                    .collect()
+            })
+        });
+        Self { bases, transposed }
     }
 
     /// The 2D forward transform of `residual` (by rows, `4 << tx` square) for transform type
@@ -43,33 +54,23 @@ impl Forward {
         let w = 4usize << tx;
         let column_adst = matches!(kind, tx_type::ADST_DCT | tx_type::ADST_ADST);
         let row_adst = matches!(kind, tx_type::DCT_ADST | tx_type::ADST_ADST);
-        let (Some(rows), Some(columns)) = (self.basis(tx, row_adst), self.basis(tx, column_adst))
-        else {
+        let rows = self
+            .transposed
+            .get(tx)
+            .and_then(|r| r.get(usize::from(row_adst)));
+        let (Some(rows), Some(columns)) = (rows, self.basis(tx, column_adst)) else {
             return;
         };
         let shift = TRANSFORM_ROW_SHIFT.get(tx).copied().unwrap_or(0) + 4;
         let scale = f64::from(1u32 << shift);
-        // Rows first: tmp[y][j] = Σx rows[j][x] · residual[y][x].
+        // Rows first: tmp[y][j] = Σx residual[y][x] · rows[j][x], the sums in order of x.
+        let input: Vec<f64> = residual.iter().map(|&r| f64::from(r)).collect();
         let mut tmp = vec![0.0; w * w];
-        for (line, input) in tmp.chunks_mut(w).zip(residual.chunks(w)) {
-            for (t, basis) in line.iter_mut().zip(rows.chunks(w)) {
-                *t = basis
-                    .iter()
-                    .zip(input)
-                    .map(|(b, &r)| b * f64::from(r))
-                    .sum();
-            }
-        }
-        // Then columns: out[i][j] = Σy columns[i][y] · tmp[y][j].
-        for (line, basis) in out.chunks_mut(w).zip(columns.chunks(w)) {
-            for (j, o) in line.iter_mut().enumerate() {
-                let sum: f64 = basis
-                    .iter()
-                    .zip(tmp.iter().skip(j).step_by(w))
-                    .map(|(b, t)| b * t)
-                    .sum();
-                *o = sum * scale;
-            }
+        simd::matmul(&input, rows, w, &mut tmp);
+        // Then columns: out[i][j] = Σy columns[i][y] · tmp[y][j], in order of y.
+        simd::matmul(columns, &tmp, w, out);
+        for o in out.iter_mut().take(w * w) {
+            *o *= scale;
         }
     }
 

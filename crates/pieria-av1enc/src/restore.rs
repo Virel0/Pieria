@@ -13,7 +13,9 @@ pub(crate) mod code;
 mod sgr;
 mod wiener;
 
+#[cfg(test)]
 pub(crate) use choose::choose;
+pub(crate) use choose::choose_on;
 
 use crate::deblock::Area;
 use crate::plane::Plane;

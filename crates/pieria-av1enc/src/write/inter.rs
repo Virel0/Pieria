@@ -15,8 +15,8 @@ use crate::tables::SIZE_GROUP;
 impl TileWriter<'_> {
     /// The rest of `inter_frame_mode_info( )` for block `b`.
     pub(super) fn inter_frame_mode_info(&mut self, b: &Block) -> Result<(), Error> {
-        let above = (b.r > 0).then(|| self.grid.entry(b.r - 1, b.c));
-        let left = (b.c > 0).then(|| self.grid.entry(b.r, b.c - 1));
+        let above = (b.r > self.tile.row_start).then(|| self.grid.entry(b.r - 1, b.c));
+        let left = (b.c > self.tile.col_start).then(|| self.grid.entry(b.r, b.c - 1));
         // is_inter, in the context of 8.3.2: an unavailable neighbour counts as neither.
         let intra = |e: Option<Entry>| e.is_some_and(|e| !e.inter);
         let ctx = match (above, left) {
@@ -57,14 +57,11 @@ impl TileWriter<'_> {
             let cdf = at(&mut self.cdfs.inter.single_ref, ctx * 6 + k, 3)?;
             self.w.symbol(0, cdf);
         }
-        let cols = self.frame.mi_cols;
-        let done = &self.done;
-        let stack = mvstack::find(
+        let stack = mvstack::find_in(
             self.grid,
-            |r, c| done.get(r * cols + c).copied().unwrap_or(false),
-            b.r,
-            b.c,
-            b.bsl,
+            |r, c| self.written(r, c),
+            self.tile,
+            (b.r, b.c, b.bsl),
             ALLOW_HIGH_PRECISION_MV,
         );
         let k = &mut self.cdfs.inter;

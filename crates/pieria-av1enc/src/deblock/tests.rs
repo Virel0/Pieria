@@ -1,6 +1,6 @@
 use super::{Area, LoopFilter, apply, choose, filter_edge, filter_plane};
 use crate::ec::tests::Lcg;
-use crate::frame::{Block, Decoded, FrameState, Grid, Inter};
+use crate::frame::{Block, FrameState, Grid, Inter};
 use crate::plane::Plane;
 
 /// A grid of `cols` × `rows` 4 × 4 blocks tiled with random blocks of 8 × 8 to 64 × 64,
@@ -277,7 +277,6 @@ fn chosen_levels_bring_a_blocky_picture_nearer_its_source() {
         source,
         recon,
         grid,
-        decoded: Decoded::default(),
     };
     let lf = choose(&frame);
     assert!(lf.level[0] > 0 && lf.level[1] > 0, "{lf:?}");

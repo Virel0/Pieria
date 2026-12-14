@@ -13,7 +13,7 @@
 //! can each be switched on with [`Tools`].
 //! [`ivf_header`] and [`ivf_frame_header`] wrap the units in IVF.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod bits;
 mod cdef;
@@ -31,19 +31,29 @@ mod motion;
 mod mvcode;
 mod mvstack;
 mod obu;
+mod parallel;
 mod plane;
 mod predict;
+mod preset;
 mod quant;
 mod rate;
 mod restore;
 mod search;
+#[allow(unsafe_code)]
+mod simd;
 mod tables;
+mod tiles;
 mod tools;
 mod transform;
+#[cfg(feature = "twins")]
+#[doc(hidden)]
+pub mod twins;
 mod write;
 
 pub use encoder::{Encoded, Encoder, Picture, Settings};
 pub use gop::Gop;
 pub use ivf::{ivf_frame_header, ivf_header};
+pub use preset::Preset;
 pub use rate::Rate;
+pub use tiles::{Spacing, Tiling};
 pub use tools::Tools;

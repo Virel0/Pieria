@@ -1,5 +1,7 @@
 //! Encodes raw 4:2:0 video to AV1, for checking against decoders and timing:
-//! `av1_encode IN WIDTH HEIGHT BITS QUANTIZER OUT [RECON [KEY_INTERVAL [TOOLS [RATE]]]]`. IN is
+//! `av1_encode IN WIDTH HEIGHT BITS QUANTIZER OUT [RECON [KEY_INTERVAL [TOOLS [RATE [TILES
+//! [THREADS [PRESET]]]]]]]`.
+//! IN is
 //! raw `yuv420p` (8 bits) or `yuv420p10le` (10 bits), as ffmpeg's `-f rawvideo` writes it. OUT is written as
 //! IVF if its name ends in `.ivf`, else as a plain OBU stream (the low overhead format,
 //! `.obu`). RECON, if given and not `-`, gets the encoder's reconstruction in IN's format, for
@@ -8,18 +10,26 @@
 //! use, separated by commas: `deblock`, `cdef` and `restoration`, or `all`; `none`, the
 //! default, uses none. RATE, if given and not `-`, is a target bit rate in bits per second,
 //! with the frame rate after an `@` (25 if not given): frames are then sized to it, starting
-//! at QUANTIZER; otherwise every frame takes QUANTIZER. The frame rate is also IVF's.
+//! at QUANTIZER; otherwise every frame takes QUANTIZER. The frame rate is also IVF's. TILES,
+//! if given and not `-`, splits frames into tiles: `u:C:R` for about 2^C columns and 2^R rows
+//! of equal size, or `s:W,W,…:H,H,…` for columns and rows of those sizes in superblocks, then
+//! optionally `:gN` for N tile groups and `:carry` to carry CDFs from frame to frame. THREADS,
+//! 1 if not given, is how many threads code each frame; every count writes the same stream.
+//! PRESET, 0 (the slowest, every choice tried) if not given, is the speed preset, 0 to 4, or
+//! `default` for the library's default.
 
 use std::io::{Read, Write};
 
-use pieria_av1enc::{Gop, Picture, Rate, Settings, Tools, ivf_frame_header, ivf_header};
-use pieria_core::Limits;
+use pieria_av1enc::{
+    Gop, Picture, Preset, Rate, Settings, Spacing, Tiling, Tools, ivf_frame_header, ivf_header,
+};
+use pieria_core::{Limits, Threads};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [input, width, height, bits, quantizer, output, rest @ ..] = args.as_slice() else {
         return Err("usage: av1_encode IN WIDTH HEIGHT BITS QUANTIZER OUT \
-             [RECON [KEY_INTERVAL [TOOLS [RATE]]]]"
+             [RECON [KEY_INTERVAL [TOOLS [RATE [TILES [THREADS [PRESET]]]]]]]"
             .into());
     };
     let settings = Settings {
@@ -31,8 +41,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let key_interval = rest.get(1).map(|k| k.parse()).transpose()?.unwrap_or(1);
     let tools = tools(rest.get(2).map_or("none", String::as_str))?;
     let (rate, fps) = rate(rest.get(3).map_or("-", String::as_str))?;
-    let mut gop = Gop::new(settings, key_interval, &Limits::default())?
+    let tiling = tiling(rest.get(4).map_or("-", String::as_str))?;
+    let threads = rest.get(5).map(|t| t.parse()).transpose()?.unwrap_or(1);
+    let preset = match rest.get(6).map(String::as_str) {
+        None => Preset::SLOWEST,
+        Some("default") => Preset::default(),
+        Some(n) => Preset::new(n.parse()?),
+    };
+    let mut gop = Gop::tiled(settings, key_interval, &tiling, &Limits::default())?
         .with_tools(tools)
+        .with_threads(Threads::new(threads))
+        .with_preset(preset)
         .with_rate(rate)?;
     let (w, h) = (settings.width as usize, settings.height as usize);
     let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
@@ -132,4 +151,40 @@ fn rate(arg: &str) -> Result<(Rate, u32), Box<dyn std::error::Error>> {
         frame_rate: (fps, 1),
     };
     Ok((rate, fps))
+}
+
+/// The tiling a TILES argument names: `-`, or `u:C:R` or `s:W,…:H,…`, then `:gN` and `:carry`.
+fn tiling(arg: &str) -> Result<Tiling, Box<dyn std::error::Error>> {
+    if arg == "-" {
+        return Ok(Tiling::default());
+    }
+    let mut fields = arg.split(':');
+    let numbers = |list: Option<&str>| -> Result<Vec<u32>, Box<dyn std::error::Error>> {
+        let list = list.ok_or("TILES needs columns and rows")?;
+        Ok(list.split(',').map(str::parse).collect::<Result<_, _>>()?)
+    };
+    let mut tiling = match fields.next() {
+        Some("u") => Tiling::uniform(
+            fields.next().ok_or("TILES needs columns")?.parse()?,
+            fields.next().ok_or("TILES needs rows")?.parse()?,
+        ),
+        Some("s") => Tiling {
+            spacing: Spacing::Sizes {
+                columns: numbers(fields.next())?,
+                rows: numbers(fields.next())?,
+            },
+            ..Tiling::default()
+        },
+        _ => return Err(format!("unknown tiling {arg:?}: use u:C:R or s:W,W:H,H").into()),
+    };
+    for field in fields {
+        match field {
+            "carry" => tiling.carry_cdfs = true,
+            _ => match field.strip_prefix('g') {
+                Some(n) => tiling.groups = n.parse()?,
+                None => return Err(format!("unknown tiling option {field:?}").into()),
+            },
+        }
+    }
+    Ok(tiling)
 }

@@ -123,7 +123,9 @@ LIST
 : > sequences.txt
 # sequence TOOLS PICTURE WIDTH HEIGHT BITS QUANTIZER KEY_INTERVAL FRAMES: encodes and decodes
 # one sequence and prints its line, without TOOLS when that is `none`. TOOLS may end in
-# @BITS, a target of BITS a second at 25 frames a second.
+# @BITS, a target of BITS a second at 25 frames a second. The frames are split into tiles as
+# the environment's TILES says (the av1_encode example's TILES), or are one tile, and searched
+# at the environment's PRESET, or preset 0.
 sequence() {
   tools=$1 picture=$2 width=$3 height=$4 bits=$5 quantizer=$6 interval=$7 frames=$8
   case $tools in
@@ -136,7 +138,7 @@ sequence() {
     source="$tmp/p.yuv"
   fi
   "$encode" "$source" "$width" "$height" "$bits" "$quantizer" "$tmp/s.obu" - "$interval" \
-    "$filters" "$rate"
+    "$filters" "$rate" "${TILES:--}" 1 "${PRESET:-0}"
   out=$(dav1d -q -i "$tmp/s.obu" -o "$tmp/d.yuv" 2>&1)
   if [ -n "$out" ]; then
     echo "$picture at $quantizer with $tools: the decoder said: $out" >&2
@@ -187,5 +189,52 @@ for tools in none@60000 all@60000 all@400000; do
   echo "$rated" | while read -r line; do
     # shellcheck disable=SC2086 # the fields of the line, split on purpose
     sequence "$tools" $line >> filtered.txt
+  done
+done
+# Sequences split into tiles go to tiles.txt, a line each: the av1_encode example's TILES and
+# TOOLS, then the fields of sequences.txt. Uniform and non-uniform spacing, one row and one
+# column of tiles, several tile groups, CDFs carried from frame to frame, and a frame wider
+# than one tile holds (4160 samples, two columns at least).
+: > tiles.txt
+tiled=$(cat <<'LIST'
+u:1:1 all pan 200 130 8 100 10 4
+u:2:0 none zoom 200 130 10 160 3 5
+u:0:2:g2 deblock,cdef pan 128 96 8 100 10 6
+s:1,3:1,2 all zoom 200 130 8 60 10 3
+s:2,1,1:3:carry all pan 200 130 10 40 3 4
+u:7:7:g99:carry all zoom 129 67 8 160 10 5
+s:1,1:1,1:g3:carry restoration pan 65 70 8 120 10 3
+u:1:1:carry all@60000 pan 128 96 8 220 20 12
+- none pan 4160 72 8 180 10 2
+u:2:0:carry all noise 260 48 10 1 10 3
+LIST
+)
+echo "$tiled" | while read -r tiles tools line; do
+  # shellcheck disable=SC2086 # the fields of the line, split on purpose
+  out=$(TILES=$tiles sequence "$tools" $line)
+  if [ "$tools" = none ]; then
+    out="none $out"
+  fi
+  echo "$tiles $out" >> tiles.txt
+done
+# Sequences at the faster presets go to presets.txt, a line each: the preset, the
+# av1_encode example's TILES and TOOLS, then the fields of sequences.txt.
+: > presets.txt
+fast=$(cat <<'LIST'
+- all pan 128 96 8 100 10 6
+- all zoom 129 67 10 160 3 5
+- none noise 64 48 8 40 10 3
+u:1:1:carry all@60000 pan 128 96 8 220 20 12
+s:2,1,1:3 deblock,cdef zoom 200 130 8 60 10 4
+LIST
+)
+for preset in 1 2 3 4; do
+  echo "$fast" | while read -r tiles tools line; do
+    # shellcheck disable=SC2086 # the fields of the line, split on purpose
+    out=$(PRESET=$preset TILES=$tiles sequence "$tools" $line)
+    if [ "$tools" = none ]; then
+      out="none $out"
+    fi
+    echo "$preset $tiles $out" >> presets.txt
   done
 done
