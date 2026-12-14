@@ -14,6 +14,11 @@
 //!   32-bit lanes, the block transposed between the row and the column pass, the sums exactly
 //!   the twin's ([`crate::transform::add_4x4`]'s arithmetic), then clipped to 8 bits by
 //!   saturating narrowing, which gives the same as clipping since every sum fits 16 bits.
+//! - **The 8x8 inverse transform and its addition** (8.5.13.2, 8.5.14): the same in 32-bit
+//!   lanes, a row's eight values in two vectors, the block transposed in 4x4 quarters before
+//!   the row pass and again before the column pass, so each pass works on eight vectors whose
+//!   lanes are four rows or four columns; every sum is the twin's, and the narrowing saturates
+//!   as clipping does.
 //! - **The deblocking filter's arithmetic on an edge** (8.7.2.3, 8.7.2.4): a luma edge's 16
 //!   lines, or a chroma edge's 8 lines of both components together, as 16 lanes of bytes. The
 //!   tests on each line (`filterSamplesFlag`, `ap`, `aq`) are byte comparisons of absolute
@@ -162,6 +167,32 @@ pub(crate) fn idct4_add(d: &[i32; 16], px: &[[u8; 4]; 4]) -> [[u8; 4]; 4] {
         return x86::idct4_add(d, px);
     }
     idct4_add_twin(d, px)
+}
+
+/// The 8x8 inverse transform of the scaled coefficients `d` (raster order), rounded, added to
+/// the predicted samples `px` (rows) and clipped to 8 bits.
+pub(crate) fn idct8_add(d: &[i32; 64], px: &[[u8; 8]; 8]) -> [[u8; 8]; 8] {
+    #[cfg(target_arch = "aarch64")]
+    if aarch64::has_neon() {
+        return aarch64::idct8_add(d, px);
+    }
+    #[cfg(target_arch = "x86_64")]
+    if x86::has_sse2() {
+        return x86::idct8_add(d, px);
+    }
+    idct8_add_twin(d, px)
+}
+
+/// [`idct8_add`] in plain Rust: its twin.
+pub(crate) fn idct8_add_twin(d: &[i32; 64], px: &[[u8; 8]; 8]) -> [[u8; 8]; 8] {
+    let r = crate::transform::idct8_block(d);
+    let mut out = [[0u8; 8]; 8];
+    for ((o, p), r) in out.iter_mut().zip(px).zip(&r) {
+        for ((o, &p), &v) in o.iter_mut().zip(p).zip(r) {
+            *o = (i32::from(p) + v).clamp(0, 255) as u8;
+        }
+    }
+    out
 }
 
 /// [`idct4_add`] in plain Rust: its twin.

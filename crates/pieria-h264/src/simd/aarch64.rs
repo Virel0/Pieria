@@ -167,3 +167,95 @@ fn idct4_add_neon(d: &[i32; 16], px: &[[u8; 4]; 4]) -> [[u8; 4]; 4] {
     }
     out
 }
+
+/// [`super::idct8_add`] on aarch64.
+pub(super) fn idct8_add(d: &[i32; 64], px: &[[u8; 8]; 8]) -> [[u8; 8]; 8] {
+    // SAFETY: as for `rows_to_lanes`.
+    unsafe { idct8_add_neon(d, px) }
+}
+
+/// One pass of the 8x8 inverse transform (8-326 to 8-357, as `transform::idct8`) on eight
+/// vectors, lane by lane.
+#[inline]
+#[target_feature(enable = "neon")]
+fn idct8_pass(v: [int32x4_t; 8]) -> [int32x4_t; 8] {
+    let [d0, d1, d2, d3, d4, d5, d6, d7] = v;
+    let (add, sub) = (vaddq_s32, vsubq_s32);
+    let half = |x| vshrq_n_s32::<1>(x);
+    let quarter = |x| vshrq_n_s32::<2>(x);
+    let a0 = add(d0, d4);
+    let a4 = sub(d0, d4);
+    let a2 = sub(half(d2), d6);
+    let a6 = add(d2, half(d6));
+    let (b0, b2, b4, b6) = (add(a0, a6), add(a4, a2), sub(a4, a2), sub(a0, a6));
+    let a1 = sub(sub(sub(d5, d3), d7), half(d7));
+    let a3 = sub(sub(add(d1, d7), d3), half(d3));
+    let a5 = add(add(sub(d7, d1), d5), half(d5));
+    let a7 = add(add(add(d3, d5), d1), half(d1));
+    let b1 = add(a1, quarter(a7));
+    let b7 = sub(a7, quarter(a1));
+    let b3 = add(a3, quarter(a5));
+    let b5 = sub(quarter(a3), a5);
+    [
+        add(b0, b7),
+        add(b2, b5),
+        add(b4, b3),
+        add(b6, b1),
+        sub(b6, b1),
+        sub(b4, b3),
+        sub(b2, b5),
+        sub(b0, b7),
+    ]
+}
+
+/// [`super::idct8_add`] with NEON: a row's eight values in two vectors; the block's 4x4
+/// quarters transposed so that the rows' pass has a row in each lane, then transposed back so
+/// that the columns' pass has a column in each lane; then rounded, added and narrowed with
+/// saturation.
+#[inline]
+#[target_feature(enable = "neon")]
+fn idct8_add_neon(d: &[i32; 64], px: &[[u8; 8]; 8]) -> [[u8; 8]; 8] {
+    let mut left = [vdupq_n_s32(0); 8];
+    let mut right = [vdupq_n_s32(0); 8];
+    for ((l, r), row) in left
+        .iter_mut()
+        .zip(right.iter_mut())
+        .zip(d.as_chunks::<8>().0)
+    {
+        let (a, b) = row.split_at(4);
+        // SAFETY: each load reads 4 numbers of a half of an array of 8, 4 long.
+        unsafe {
+            *l = vld1q_s32(a.as_ptr());
+            *r = vld1q_s32(b.as_ptr());
+        }
+    }
+    let [l0, l1, l2, l3, l4, l5, l6, l7] = left;
+    let [r0, r1, r2, r3, r4, r5, r6, r7] = right;
+    // Element k of rows 0 to 3, then of rows 4 to 7.
+    let [a0, a1, a2, a3] = transpose4([l0, l1, l2, l3]);
+    let [b0, b1, b2, b3] = transpose4([r0, r1, r2, r3]);
+    let [c0, c1, c2, c3] = transpose4([l4, l5, l6, l7]);
+    let [e0, e1, e2, e3] = transpose4([r4, r5, r6, r7]);
+    let [t0, t1, t2, t3, t4, t5, t6, t7] = idct8_pass([a0, a1, a2, a3, b0, b1, b2, b3]);
+    let [u0, u1, u2, u3, u4, u5, u6, u7] = idct8_pass([c0, c1, c2, c3, e0, e1, e2, e3]);
+    // Row y's columns 0 to 3, then its columns 4 to 7.
+    let [g0, g1, g2, g3] = transpose4([t0, t1, t2, t3]);
+    let [g4, g5, g6, g7] = transpose4([u0, u1, u2, u3]);
+    let [k0, k1, k2, k3] = transpose4([t4, t5, t6, t7]);
+    let [k4, k5, k6, k7] = transpose4([u4, u5, u6, u7]);
+    let lo = idct8_pass([g0, g1, g2, g3, g4, g5, g6, g7]);
+    let hi = idct8_pass([k0, k1, k2, k3, k4, k5, k6, k7]);
+    let mut out = [[0u8; 8]; 8];
+    for (((o, p), l), h) in out.iter_mut().zip(px).zip(lo).zip(hi) {
+        let wide = p.map(i32::from);
+        let (pa, pb) = wide.split_at(4);
+        // SAFETY: each load reads 4 numbers of a half of an array of 8, 4 long.
+        let (pa, pb) = unsafe { (vld1q_s32(pa.as_ptr()), vld1q_s32(pb.as_ptr())) };
+        let sa = vaddq_s32(vshrq_n_s32::<6>(vaddq_s32(l, vdupq_n_s32(32))), pa);
+        let sb = vaddq_s32(vshrq_n_s32::<6>(vaddq_s32(h, vdupq_n_s32(32))), pb);
+        let narrow = vqmovun_s16(vcombine_s16(vqmovn_s32(sa), vqmovn_s32(sb)));
+        // SAFETY: the store writes the 8 bytes of an array of 8.
+        unsafe { vst1_u8(o.as_mut_ptr(), narrow) };
+    }
+    out
+}

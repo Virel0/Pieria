@@ -1,6 +1,6 @@
 //! Runs pieria-h264's vector code and its scalar twin on any bytes and checks they agree, bit
 //! for bit: a vertical edge's 16 rows of 8 samples turned into 8 lanes of 16 for the
-//! deblocking filter, and back; the 4x4 inverse transform added to a prediction, for
+//! deblocking filter, and back; the 4x4 and 8x8 inverse transforms added to a prediction, for
 //! coefficients of 16 bits, as scaled coefficients are; and the deblocking filter's luma and
 //! chroma edges, with α and β of any byte and tC0 from -1 to 25, as table 8-17 gives them.
 
@@ -27,6 +27,14 @@ fuzz_target!(|data: &[u8]| {
     let px: [[u8; 4]; 4] =
         std::array::from_fn(|_| std::array::from_fn(|_| bytes.next().unwrap_or(0)));
     let (vector, scalar) = twins::idct4_add(&d, &px);
+    assert_eq!(vector, scalar);
+    let d8: [i32; 64] = std::array::from_fn(|_| {
+        let pair = [bytes.next().unwrap_or(0), bytes.next().unwrap_or(0)];
+        i32::from(i16::from_le_bytes(pair))
+    });
+    let px8: [[u8; 8]; 8] =
+        std::array::from_fn(|_| std::array::from_fn(|_| bytes.next().unwrap_or(0)));
+    let [vector, scalar] = twins::idct8_add(&d8, &px8);
     assert_eq!(vector, scalar);
     let mut byte = || bytes.next().unwrap_or(0);
     let e = twins::Edge {

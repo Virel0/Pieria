@@ -175,7 +175,19 @@ and in interpolation. The plan, in steps:
   horizontal ones, and does the 4x4 inverse transform and its addition in 32-bit lanes. Each
   has a plain-Rust twin, which the tests and the `h264_simd` fuzz target compare it with, bit
   for bit. The 8x8 inverse transform and interpolation stay in plain Rust, which the compiler
-  vectorizes; vector code for them waits for a benchmark showing a gain.
+  vectorizes; vector code for them waits for a benchmark showing a gain. (The 8x8 transform
+  has it now, below. Interpolation was tried on 2026-12-14: NEON and SSE2 from the block's
+  window of reference samples matched the twin but took 1 % less time on aarch64 and up to 2 %
+  more on x86-64, as copying the window, not the arithmetic, is most of its cost; it was left
+  out.)
+- **The 8x8 inverse transform in vector code** (decided 2026-12-14,
+  `docs/benchmarks/2026-12-14-h264-cpu-idct8.md`): its column pass gathered each column and
+  ran in scalar code, 4 to 6 % of a High stream's time. It now runs in 32-bit lanes as the 4x4
+  transform does, a row's eight values in two vectors, the block's 4x4 quarters transposed
+  before the row pass and back before the column pass, so each pass works on eight vectors
+  whose lanes are rows, then columns; the sums are the twin's (`transform::idct8_block`), and
+  the narrowing saturates as clipping does. The tests and the `h264_simd` fuzz target compare
+  the two bit for bit.
 - **The deblocking filter's arithmetic in vector code** (decided 2026-12-14,
   `docs/benchmarks/2026-12-14-h264-cpu-deblock.md`): a profile of the vector-code step still
   put the deblocking filter at a sixth to a third of the time, as `i16` lanes with every

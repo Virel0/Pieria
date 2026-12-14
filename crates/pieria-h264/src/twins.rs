@@ -52,3 +52,9 @@ pub fn chroma_edge(rows: &ChromaEdge, e: &Edge) -> [(ChromaEdge, bool); 2] {
     );
     [(a, any.0), (b, any.1)]
 }
+
+/// The 8x8 inverse transform of `d` added to `px`, by the vector units where the processor has
+/// them and by the twin. `d` holds scaled coefficients, which fit 16 bits.
+pub fn idct8_add(d: &[i32; 64], px: &[[u8; 8]; 8]) -> [[[u8; 8]; 8]; 2] {
+    [simd::idct8_add(d, px), simd::idct8_add_twin(d, px)]
+}
