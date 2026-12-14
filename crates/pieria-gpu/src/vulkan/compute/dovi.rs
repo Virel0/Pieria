@@ -348,15 +348,23 @@ impl Dovi {
     }
 
     /// How many steep conversions the last picture's second stage found (queued or, past the
-    /// queue's room, converted in place), once its submission has finished.
+    /// queue's room, converted in place).
+    ///
+    /// # Safety
+    ///
+    /// No submission with this pass recorded in it is pending: the last one has finished and
+    /// was waited for (a fence or semaphore wait, which makes the writes its host barrier made
+    /// available visible to the host). In tests the pass records that barrier after its third
+    /// stage, from the shader's writes of the count to host reads.
     #[cfg(test)]
-    pub(crate) fn steep(&self) -> u32 {
+    pub(crate) unsafe fn steep(&self) -> u32 {
         if self.queue.pointer.is_null() {
             return 0;
         }
         // SAFETY: the queue's memory is host-visible and coherent in tests, mapped whole while
-        // the pass lives; its first word is the count, aligned as mapped memory is, and the
-        // submission that wrote it has finished (the caller's promise).
+        // the pass lives; its first word is the count, aligned as mapped memory is. No
+        // submission writes it now, and the last one's writes are visible to the host (the
+        // caller's promise).
         unsafe { self.queue.pointer.cast::<u32>().read() }
     }
 

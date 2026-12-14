@@ -237,6 +237,15 @@ impl Dovi {
                 let offset = 16 + 16 * u64::from(k);
                 device.cmd_dispatch_indirect(commands, self.queue.buffer, offset);
             }
+            // Tests read the count back (`Dovi::steep`), so make the second stage's writes
+            // available to the host once the submission is waited for.
+            #[cfg(test)]
+            device.cmd_pipeline_barrier2(
+                commands,
+                &vk::DependencyInfo::default().buffer_memory_barriers(&[
+                    self.queue_barrier((compute, write), (Stage::HOST, Access::HOST_READ))
+                ]),
+            );
         }
     }
 

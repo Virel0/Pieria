@@ -180,7 +180,9 @@ fn converts_any_base_layer_as_the_cpu_reference_does() {
 /// queues for the third give the same codes as converting them in place: random narrow-range
 /// Y'CbCr through the strong fixture (many steep conversions) comes out byte for byte the same
 /// with the queue's usual room, with room for a few hundred (the rest converted in place), and
-/// with none; and each picture had more steep conversions than those few hundred.
+/// with none. Each picture has more steep conversions than those few hundred, and, with the
+/// usual room, enough to fill the third stage's first two chunks (16,384 each) and reach a
+/// third, so dispatches after the first are checked too.
 #[test]
 #[ignore = "needs a GPU whose Vulkan driver runs compute shaders"]
 fn queued_and_in_place_conversions_agree() {
@@ -197,7 +199,7 @@ fn queued_and_in_place_conversions_agree() {
     crate::vulkan::on_gpu_thread(|| {
         let _reset = Reset;
         let gpu = crate::vulkan::shared_gpu();
-        let size = [256, 128];
+        let size = [1536, 1024];
         let layout = Layout {
             size,
             bit_depth: 10,
@@ -236,7 +238,7 @@ fn queued_and_in_place_conversions_agree() {
             steep.push(found);
         }
         eprintln!("fewest steep conversions in a picture, with each room: {steep:?}");
-        assert!(steep.iter().all(|&n| n > 300), "{steep:?}");
+        assert!(steep.iter().all(|&n| n > 2 * 16_384), "{steep:?}");
         assert!(!outputs[0].is_empty());
         assert!(
             outputs[0] == outputs[1],
