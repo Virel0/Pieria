@@ -2,8 +2,8 @@
 //! uses and at the edges of the ranges the module's comments give.
 
 use super::{
-    filter_columns_at, filter_columns_twin, filter_rows_at, filter_rows_twin, levels, matmul_at,
-    matmul_twin, sad_at, sad_twin, sse_at, sse_twin,
+    Kind, Level, filter_columns_at, filter_columns_twin, filter_rows_at, filter_rows_twin, level,
+    levels, matmul_at, matmul_twin, sad_at, sad_twin, sse_at, sse_twin,
 };
 
 /// A small deterministic generator (a 64-bit linear congruential one).
@@ -163,4 +163,25 @@ fn time_each_level() {
         let s = time(&mut || total += sad_at(at, &x, &y) + sse_at(at, &x, &y));
         println!("{at:?}: matmul 32 {m} ns, filters 32x32 {f} ns, sad+sse 4096 {s} ns ({total})");
     }
+}
+
+#[test]
+fn levels_are_the_twins_and_what_detection_found() {
+    // A level is the proof its instructions are there: only the twins' and the one detection
+    // gave are handed out, and only code that measured faster than its twin has one.
+    let all = levels();
+    assert_eq!(all.first(), Some(&Level(Kind::Scalar)));
+    assert!(all.len() <= 2, "{all:?}");
+    let best = level();
+    assert_eq!(all.last(), Some(&best));
+    #[cfg(target_arch = "aarch64")]
+    assert_eq!(
+        best.0 == Kind::Neon,
+        std::arch::is_aarch64_feature_detected!("neon")
+    );
+    #[cfg(target_arch = "x86_64")]
+    assert_eq!(
+        best.0 == Kind::Sse41,
+        std::arch::is_x86_feature_detected!("sse4.1")
+    );
 }
