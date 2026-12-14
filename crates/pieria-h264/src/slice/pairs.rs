@@ -26,8 +26,8 @@ fn inferred(pic: &Current, g: usize, slice: u32) -> bool {
 }
 
 /// Gives the pair whose top macroblock is `g` the flag `field`, so its neighbours are found as
-/// its kind says before its macroblocks are decoded. A pair an earlier slice decoded is left as
-/// it is: the slice breaks off there.
+/// its kind says before its macroblocks are decoded, none of them kept from before. A pair an
+/// earlier slice decoded is left as it is: the slice breaks off there.
 fn set_field(pic: &mut Current, g: usize, field: bool, rows: &Rows<'_>) -> Result<(), Corrupt> {
     if rows.taken(g) || rows.taken(g + pic.mbs_x) {
         return Err(Corrupt);
@@ -38,6 +38,7 @@ fn set_field(pic: &mut Current, g: usize, field: bool, rows: &Rows<'_>) -> Resul
             m.field = field;
         }
     }
+    pic.seen.forget();
     Ok(())
 }
 

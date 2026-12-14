@@ -148,6 +148,8 @@ pub(crate) struct Current {
     /// Whether the picture is an MBAFF frame, whose macroblocks come in pairs: the grids then
     /// hold each pair's top macroblock above its bottom one ([`crate::neighbours`]).
     pub(crate) mbaff: bool,
+    /// In an MBAFF frame, what the macroblock being decoded found around it.
+    pub(crate) seen: crate::neighbours::Seen,
 }
 
 impl Current {
@@ -165,6 +167,7 @@ impl Current {
             modes: vec![2; mbs * 16],
             mvd: vec![[[0; 2]; 2]; mbs * 16],
             mbaff: false,
+            seen: crate::neighbours::Seen::default(),
         })
     }
 
@@ -173,6 +176,7 @@ impl Current {
     pub(crate) fn reset(&mut self, mbaff: bool) {
         self.mbs.fill(MbInfo::default());
         self.mbaff = mbaff;
+        self.seen.forget();
     }
 
     /// The grid index of the macroblock at address `addr`: the address itself, or in an MBAFF
@@ -295,24 +299,39 @@ impl Current {
         before: u8,
         slice: u32,
     ) -> Option<(usize, usize, usize)> {
-        let w = self.mbs_x;
-        let (ox, oy) = ((current % w * 4) as isize, (current / w * 4) as isize);
-        let (rx, ry) = (x - ox, y - oy);
-        let last = if corner { 3 } else { 0 };
-        let edge = |r: isize| if r < 0 { -1 } else { r * 4 + last };
-        let (n, xw, yw) = if (0..4).contains(&rx) && (0..4).contains(&ry) {
+        let w = self.mbs_x.max(1);
+        let (gx, gy) = (current % w, current / w);
+        let (rx, ry) = (x - (gx * 4) as isize, y - (gy * 4) as isize);
+        if (0..4).contains(&rx) && (0..4).contains(&ry) {
             let index = crate::tables::BLOCK_INDEX
                 .get((ry * 4 + rx) as usize)
                 .copied()?;
             if index >= before {
                 return None;
             }
-            (current, rx * 4, ry * 4)
-        } else {
-            crate::neighbours::locate(self, current, (edge(rx), edge(ry)), (16, 16), slice)?
+            return Some((current, gx * 4 + rx as usize, gy * 4 + ry as usize));
+        }
+        let last = if corner { 3 } else { 0 };
+        let edge = |r: isize| if r < 0 { -1 } else { r * 4 + last };
+        let find = || {
+            let at = (edge(rx), edge(ry));
+            let (n, xw, yw) =
+                crate::neighbours::locate_at(self, (current, gx, gy), at, (16, 16), slice)?;
+            Some((n, n % w * 4 + xw as usize / 4, n / w * 4 + yw as usize / 4))
         };
-        let (bx, by) = (n % w * 4 + xw as usize / 4, n / w * 4 + yw as usize / 4);
-        Some((n, bx, by))
+        // Every place left of a row of blocks, above a column, above left and above right is
+        // asked for again and again; the block found there doesn't depend on `corner` but
+        // left of a row, as `edge` takes every place before the macroblock to its last line.
+        use crate::neighbours::seen;
+        let slot = match (rx, ry) {
+            (..0, 0..4) => seen::LEFT + 2 * ry as usize + usize::from(corner),
+            (..0, ..0) => seen::ABOVE_LEFT,
+            (0..4, ..0) => seen::ABOVE + rx as usize,
+            (4, ..0) => seen::ABOVE_RIGHT,
+            _ => return find(),
+        };
+        let key = (current, slice, self.mb(current).field);
+        self.seen.get(key, slot, find)
     }
 }
 
@@ -353,17 +372,31 @@ impl Current {
         current: usize,
         slice: u32,
     ) -> Option<(usize, usize)> {
-        let w = self.mbs_x;
-        let (ox, oy) = ((current % w * 2) as isize, (current / w * 2) as isize);
-        let (rx, ry) = (x - ox, y - oy);
-        let edge = |r: isize| if r < 0 { -1 } else { r * 4 };
-        let (n, xw, yw) = if rx >= 0 && ry >= 0 {
-            (current, rx * 4, ry * 4)
-        } else {
-            crate::neighbours::locate(self, current, (edge(rx), edge(ry)), (8, 8), slice)?
+        let w = self.mbs_x.max(1);
+        let (gx, gy) = (current % w, current / w);
+        let (rx, ry) = (x - (gx * 2) as isize, y - (gy * 2) as isize);
+        if rx >= 0 && ry >= 0 {
+            return Some((
+                current,
+                (gy * 2 + ry as usize) * w * 2 + gx * 2 + rx as usize,
+            ));
+        }
+        let find = || {
+            let edge = |r: isize| if r < 0 { -1 } else { r * 4 };
+            let at = (edge(rx), edge(ry));
+            let (n, xw, yw) =
+                crate::neighbours::locate_at(self, (current, gx, gy), at, (8, 8), slice)?;
+            let (bx, by) = (n % w * 2 + xw as usize / 4, n / w * 2 + yw as usize / 4);
+            Some((n, by * w * 2 + bx, 0))
         };
-        let (bx, by) = (n % w * 2 + xw as usize / 4, n / w * 2 + yw as usize / 4);
-        Some((n, by * w * 2 + bx))
+        use crate::neighbours::seen;
+        let slot = match (rx, ry) {
+            (..0, 0..2) => seen::CHROMA_LEFT + ry as usize,
+            (0..2, ..0) => seen::CHROMA_ABOVE + rx as usize,
+            _ => return find().map(|(n, i, _)| (n, i)),
+        };
+        let key = (current, slice, self.mb(current).field);
+        self.seen.get(key, slot, find).map(|(n, i, _)| (n, i))
     }
 
     /// The macroblock left of `mb` (`mbAddrA`) or above it (`mbAddrB`), if decoded in slice
@@ -388,7 +421,11 @@ impl Current {
     #[inline(never)]
     fn neighbour_in_pairs(&self, mb: usize, above: bool, slice: u32) -> Option<usize> {
         let at = if above { (0, -1) } else { (-1, 0) };
-        crate::neighbours::locate(self, mb, at, (16, 16), slice).map(|(n, ..)| n)
+        let find =
+            || crate::neighbours::locate(self, mb, at, (16, 16), slice).map(|(n, ..)| (n, 0, 0));
+        let key = (mb, slice, self.mb(mb).field);
+        let slot = crate::neighbours::seen::MB_LEFT + usize::from(above);
+        self.seen.get(key, slot, find).map(|(n, ..)| n)
     }
 }
 

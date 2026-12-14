@@ -217,5 +217,16 @@ and in interpolation. The plan, in steps:
   frame, field beside field) has one macroblock across every line, at the same lines, so it is
   filtered whole like a frame's; only edges beside a pair of the other kind still go a line at
   a time. 10 to 15 % less time on one thread on aarch64 and 13 to 18 % on x86-64.
+- **MBAFF neighbour lookups** (decided 2026-12-14,
+  `docs/benchmarks/2026-12-14-h264-cpu-mbaff-neighbours.md`): 1080i MBAFF spent about a tenth
+  of its time finding neighbours by table 6-4, 38.3 million lookups for 120 frames. A third were
+  intra prediction asking, line by line, whether the samples left of a block were there; without
+  constrained intra prediction those lines all lie in the pair to the left, so one lookup
+  answers for them. Most of the rest asked for the same few places outside the macroblock (left
+  of each row of blocks, above, above right, above left, `mbAddrA` and `mbAddrB`), so each answer
+  is kept while the macroblock is decoded and set aside when a pair's kind is set or a picture
+  starts; 10.6 million lookups were left. MBAFF frames decode 3 % faster on one thread on
+  aarch64 and 6 % on x86-64. Working out every neighbour of a pair when its kind is set took more
+  instructions than it saved and was left out.
 
 Date: 2026-12-14
