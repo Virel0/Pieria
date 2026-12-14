@@ -163,7 +163,9 @@ and in interpolation. The plan, in steps:
   of `1 << logWD` with no offsets, as implicit weights are midway between two references, are
   written as no weighting, which they equal exactly (a unit test checks every pair of samples
   for every `logWD`). A block whose vector has no fraction and that lies inside its reference
-  copies its rows from the reference's lines, with no window of samples between.
+  copies its rows from the reference's lines, with no window of samples between. Taking each
+  published row of a reference once for a window, on threads, rather than each line through
+  `Frame::luma`, was tried too and gained nothing; it was left out.
 - **Threads** (done, `threads.md`, `docs/benchmarks/2026-12-13-h264-cpu-threads.md`):
   `decode_threaded` decodes pictures on worker threads in a wavefront, each waiting only for
   the rows of its references its vectors reach; `pieria decode --threads N` takes it, and
