@@ -63,3 +63,19 @@ fn pairs_outside_the_picture_or_slice_are_not_there() {
     // Inside the macroblock, its own place.
     assert_eq!(locate(&pic, 7, (4, 8), (16, 16), 1), Some((7, 4, 8)));
 }
+
+#[test]
+fn chroma_halves_next_to_a_frame_pair_take_its_two_macroblocks() {
+    // The current pair (top 7, bottom 10) is a field pair; its left pair (top 6, bottom 9) is
+    // a frame pair whose top macroblock is intra and bottom inter.
+    let mut pic = picture(&[7]);
+    pic.mbs[6].kind = Kind::I4x4;
+    // Under constrained intra prediction the top four chroma lines of each field macroblock
+    // lie left in the intra macroblock, the bottom four in the inter one.
+    for g in [7, 10] {
+        assert!(left_usable(&pic, g, 0..4, (8, 8), (1, true)));
+        assert!(!left_usable(&pic, g, 4..8, (8, 8), (1, true)));
+        assert!(!left_usable(&pic, g, 0..16, (16, 16), (1, true)));
+        assert!(left_usable(&pic, g, 0..8, (8, 8), (1, false)));
+    }
+}

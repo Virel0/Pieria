@@ -267,9 +267,22 @@ pub(crate) fn predict_square<const N: usize>(plane: &mut [u8], at: At, mode: u8,
             let v = dc(&p.top, &p.left, edges);
             fill(plane, at, N, |_, _| v);
         }
-        2 => chroma_dc(plane, at, &p.top, &p.left, edges),
+        2 => chroma_dc(plane, at, (&p.top, &p.left), edges, [edges.left; 2]),
         _ => plane_mode(plane, at, &p),
     }
+}
+
+/// Chroma DC prediction of a 4:2:0 component's 8x8 block whose left samples are there for its
+/// top four lines and its bottom four as `left` says (8.3.4): in an MBAFF frame they may lie in
+/// two macroblocks, only one of them usable under constrained intra prediction.
+pub(crate) fn predict_chroma_dc(plane: &mut [u8], at: At, edges: Edges, left: [bool; 2]) {
+    let edges = Edges {
+        left: left[0] || left[1],
+        top_right: false,
+        ..edges
+    };
+    let p = Around::<8, 8>::read(plane, at, edges);
+    chroma_dc(plane, at, (&p.top, &p.left), edges, left);
 }
 
 /// Writes `f(x, y)` to every sample of an NxN block.
@@ -282,9 +295,20 @@ fn fill(plane: &mut [u8], at: At, n: usize, f: impl Fn(usize, usize) -> i32) {
 }
 
 /// Chroma DC prediction (8.3.4.1 to 8.3.4.3): each 4x4 block from the samples above or left
-/// of it, which it prefers depending on where it lies.
-fn chroma_dc(plane: &mut [u8], at: At, top: &[i32], left: &[i32], edges: Edges) {
+/// of it, which it prefers depending on where it lies; the left samples of the top and bottom
+/// four lines are there as `rows` says.
+fn chroma_dc(
+    plane: &mut [u8],
+    at: At,
+    (top, left): (&[i32], &[i32]),
+    edges: Edges,
+    rows: [bool; 2],
+) {
     for (bx, by) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+        let edges = Edges {
+            left: rows.get(by).copied().unwrap_or(false),
+            ..edges
+        };
         let t = top.get(4 * bx..4 * bx + 4).unwrap_or_default();
         let l = left.get(4 * by..4 * by + 4).unwrap_or_default();
         let sum = |s: &[i32]| s.iter().sum::<i32>();

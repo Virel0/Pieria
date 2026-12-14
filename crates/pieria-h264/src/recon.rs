@@ -149,11 +149,9 @@ fn edges<L: Layout>(
 /// both of a frame pair, so each line asks.
 #[inline(never)]
 fn left_in_pairs(s: &Slice<'_>, pic: &Current, mb: usize, (y, w): (isize, isize)) -> bool {
-    (0..4 * w).all(|line| {
-        let yn = 4 * (y % 4) + line;
-        crate::neighbours::locate(pic, mb, (-1, yn), (16, 16), s.num)
-            .is_some_and(|(n, ..)| !s.constrained_intra || n == mb || pic.mb(n).kind.intra())
-    })
+    let first = 4 * (y % 4);
+    let lines = first..first + 4 * w;
+    crate::neighbours::left_usable(pic, mb, lines, (16, 16), (s.num, s.constrained_intra))
 }
 
 /// Reconstructs macroblock `mb` of type `ty` from its coefficients `c`, then clears them.
@@ -314,14 +312,23 @@ fn chroma<L: Layout>(
     let (offset, stride) = pic.place_in::<L>(mb, pic.planes.width / 2, 8);
     let at = At { offset, stride };
     let mode = pic.mb(mb).chroma_mode;
+    // Chroma DC predicts each 4x4 block from the samples next to it (8.3.4.1 to 8.3.4.3): in
+    // an MBAFF frame under constrained intra prediction, the left samples of the top and
+    // bottom four lines may come from an intra and an inter macroblock.
+    let rows = (L::PAIRS && intra && mode == 0 && s.constrained_intra).then(|| {
+        [0..4, 4..8]
+            .map(|lines| crate::neighbours::left_usable(pic, mb, lines, (8, 8), (s.num, true)))
+    });
     for comp in 0..2 {
         let plane = if comp == 0 {
             &mut pic.planes.cb
         } else {
             &mut pic.planes.cr
         };
-        if intra {
-            intra::predict_square::<8>(plane, at, mode, edges);
+        match rows {
+            Some(left) if intra => intra::predict_chroma_dc(plane, at, edges, left),
+            None if intra => intra::predict_square::<8>(plane, at, mode, edges),
+            _ => {}
         }
         let offset = s.chroma_offsets.get(comp).copied().unwrap_or(0);
         let qpc = chroma_qp(i32::from(qp), i32::from(offset));

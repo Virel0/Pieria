@@ -107,5 +107,23 @@ pub(crate) fn locate(
     Some((n, (xn + max_w) % max_w, (y_m + max_h) % max_h))
 }
 
+/// Whether the samples left of lines `lines` of macroblock `g` of an MBAFF frame, in a block
+/// of `max` samples (16 by 16 for luma, 8 by 8 for chroma), are all there for intra
+/// prediction: decoded in slice `slice`, and under constrained intra prediction
+/// (`constrained`) each in an intra macroblock or in `g` (8.3.1.2, 8.3.4). Lines next to a
+/// pair of the other kind come from both of its macroblocks, so each line asks.
+pub(crate) fn left_usable(
+    pic: &Current,
+    g: usize,
+    lines: std::ops::Range<isize>,
+    max: (isize, isize),
+    (slice, constrained): (u32, bool),
+) -> bool {
+    lines.into_iter().all(|yn| {
+        locate(pic, g, (-1, yn), max, slice)
+            .is_some_and(|(n, ..)| !constrained || n == g || pic.mb(n).kind.intra())
+    })
+}
+
 #[cfg(test)]
 mod tests;
