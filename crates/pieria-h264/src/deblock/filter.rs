@@ -110,10 +110,10 @@ fn luma_line(
     )
 }
 
-/// Filters the 16 lines across a luma edge: `v[0]` to `v[7]` hold p3, p2, p1, p0, q0, q1, q2
+/// Filters the `N` lines across a luma edge: `v[0]` to `v[7]` hold p3, p2, p1, p0, q0, q1, q2
 /// and q3, lane `i` being line `i`. Says whether any line was filtered.
 #[inline(always)]
-pub(crate) fn luma(v: &mut [[i16; LUMA_LINES]; 8], t: &Thresholds<LUMA_LINES>) -> bool {
+pub(crate) fn luma<const N: usize>(v: &mut [[i16; N]; 8], t: &Thresholds<N>) -> bool {
     let mut any = false;
     let [p3, p2, p1, p0, q0, q1, q2, q3] = v;
     let lanes = p3
@@ -206,10 +206,10 @@ fn chroma_line(
     (on, [if on { n_p0 } else { a0 }, if on { n_q0 } else { b0 }])
 }
 
-/// Filters the 8 lines across a chroma edge: `v[0]` to `v[3]` hold p1, p0, q0 and q1, lane `i`
-/// being line `i`. Says whether any line was filtered.
+/// Filters the `N` lines across a chroma edge: `v[0]` to `v[3]` hold p1, p0, q0 and q1, lane
+/// `i` being line `i`. Says whether any line was filtered.
 #[inline(always)]
-pub(crate) fn chroma(v: &mut [[i16; CHROMA_LINES]; 4], t: &Thresholds<CHROMA_LINES>) -> bool {
+pub(crate) fn chroma<const N: usize>(v: &mut [[i16; N]; 4], t: &Thresholds<N>) -> bool {
     let mut any = false;
     let [p1, p0, q0, q1] = v;
     let lanes = p1
@@ -227,8 +227,9 @@ pub(crate) fn chroma(v: &mut [[i16; CHROMA_LINES]; 4], t: &Thresholds<CHROMA_LIN
 }
 
 /// Filters one chroma line across an edge in place, p1 to q1 in `line`, with the strength and
-/// tC0 of line `i` of the edge `t`.
-#[inline]
+/// tC0 of line `i` of the edge `t`: how vertical edges were filtered before they went through
+/// the lanes, kept for the tests, which check it against the model.
+#[cfg(test)]
 pub(crate) fn chroma_row(line: &mut [u8; 4], t: &Thresholds<CHROMA_LINES>, i: usize) {
     let (bs, tc0) = (
         t.bs.get(i).copied().unwrap_or(0),

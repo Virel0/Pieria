@@ -8,6 +8,10 @@ use std::arch::x86_64::{
     _mm_unpacklo_epi64,
 };
 
+mod deblock;
+
+pub(super) use deblock::{chroma_edge, luma_edge};
+
 /// Whether the processor has SSE2.
 pub(super) fn has_sse2() -> bool {
     std::arch::is_x86_feature_detected!("sse2")

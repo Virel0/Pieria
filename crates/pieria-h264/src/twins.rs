@@ -25,3 +25,30 @@ pub fn transposes(rows: &Rows) -> (Lanes, Lanes, [Rows; 2]) {
 pub fn idct4_add(d: &[i32; 16], px: &[[u8; 4]; 4]) -> ([[u8; 4]; 4], [[u8; 4]; 4]) {
     (simd::idct4_add(d, px), simd::idct4_add_twin(d, px))
 }
+
+pub use crate::simd::Edge;
+
+/// The rows across a luma edge, p3 to q3, its 16 lines as lanes.
+pub type LumaEdge = [[u8; 16]; 8];
+
+/// The rows across a chroma edge, p1 to q1, Cb's 8 lines then Cr's as lanes.
+pub type ChromaEdge = [[u8; 16]; 4];
+
+/// A luma edge's 16 lines filtered with `e` by the vector units where the processor has them
+/// and by the twin: the rows each gives, and whether each filtered any line. `e`'s tC0 must be
+/// from -1 to 25, as table 8-17 gives them.
+pub fn luma_edge(rows: &LumaEdge, e: &Edge) -> [(LumaEdge, bool); 2] {
+    let (mut a, mut b) = (*rows, *rows);
+    let any = (simd::luma_edge(&mut a, e), simd::luma_edge_twin(&mut b, e));
+    [(a, any.0), (b, any.1)]
+}
+
+/// A chroma edge's 16 lines filtered with `e`, as [`luma_edge`].
+pub fn chroma_edge(rows: &ChromaEdge, e: &Edge) -> [(ChromaEdge, bool); 2] {
+    let (mut a, mut b) = (*rows, *rows);
+    let any = (
+        simd::chroma_edge(&mut a, e),
+        simd::chroma_edge_twin(&mut b, e),
+    );
+    [(a, any.0), (b, any.1)]
+}
