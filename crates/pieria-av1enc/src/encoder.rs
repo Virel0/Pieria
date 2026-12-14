@@ -19,11 +19,11 @@ use crate::tools::{Filters, Tools};
 /// What to encode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
-    /// The pictures' width in luma samples, 1 to 4096.
+    /// The pictures' width in luma samples, 1 to 65536 (the sequence header's 16 bits): at
+    /// most 4096 for one tile ([`Encoder::new`]), past it with more tiles ([`Encoder::tiled`]).
     pub width: u32,
-    /// Their height, 1 to 65536 (the sequence header's 16 bits), with `width × height` at most
-    /// 4096 × 2304 in one tile ([`Encoder::new`]); larger frames need more tiles
-    /// ([`Encoder::tiled`]).
+    /// Their height, 1 to 65536, with `width × height` at most 4096 × 2304 in one tile
+    /// ([`Encoder::new`]); larger frames need more tiles ([`Encoder::tiled`]).
     pub height: u32,
     /// 8 or 10.
     pub bit_depth: u8,

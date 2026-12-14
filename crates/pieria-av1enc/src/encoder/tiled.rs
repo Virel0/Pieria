@@ -87,20 +87,15 @@ impl Coding<'_> {
     /// with. None if the OBUs would be more than the bound.
     pub(super) fn write(&self, searched: &[Searched]) -> Result<Option<(Vec<u8>, Cdfs)>, Error> {
         let mut tiles = Vec::with_capacity(searched.len());
-        let mut ended = Vec::with_capacity(searched.len());
+        let mut update = Update::default();
         for (n, tile) in searched.iter().enumerate() {
             let Some((bytes, cdfs)) = self.write_tile(self.layout.rect(n), tile)? else {
                 return Ok(None);
             };
+            update.offer(n, bytes.len(), self.layout.carry.then_some(cdfs));
             tiles.push(bytes);
-            ended.push(cdfs);
         }
-        // The tile of most bytes, which adapted its CDFs to the most symbols.
-        let update = tiles
-            .iter()
-            .enumerate()
-            .max_by_key(|&(n, t)| (t.len(), std::cmp::Reverse(n)))
-            .map_or(0, |(n, _)| n);
+        let (update, ended) = update.finish();
         let Some(size_bytes) = size_bytes(self.layout, &tiles) else {
             return Ok(None);
         };
@@ -118,12 +113,7 @@ impl Coding<'_> {
             return Ok(None);
         }
         // Without the frame end update, the frame saves the CDFs it started from.
-        let saved = if self.layout.carry {
-            ended.into_iter().nth(update)
-        } else {
-            None
-        };
-        Ok(Some((out, saved.unwrap_or_else(|| self.cdfs.clone()))))
+        Ok(Some((out, ended.unwrap_or_else(|| self.cdfs.clone()))))
     }
 
     /// Writes the superblocks of `tile` as `searched` decided them; none past the bound.
@@ -181,3 +171,34 @@ impl Coding<'_> {
         out
     }
 }
+
+/// The context update tile among the tiles written so far, and the CDFs it ended with: the
+/// tile of most bytes, which adapted its CDFs to the most symbols, the first such on a tie.
+/// Only its CDFs are kept, not every tile's.
+#[derive(Debug, Default)]
+struct Update {
+    /// Its bytes, its number and its CDFs (none if they don't carry).
+    best: Option<(usize, usize, Option<Cdfs>)>,
+}
+
+impl Update {
+    /// Tile `n`, of `len` bytes, ended with `cdfs`.
+    fn offer(&mut self, n: usize, len: usize, cdfs: Option<Cdfs>) {
+        let key = |len: usize, n: usize| (len, std::cmp::Reverse(n));
+        if self
+            .best
+            .as_ref()
+            .is_none_or(|&(l, m, _)| key(len, n) > key(l, m))
+        {
+            self.best = Some((len, n, cdfs));
+        }
+    }
+
+    /// `context_update_tile_id` and the CDFs its tile ended with.
+    fn finish(self) -> (usize, Option<Cdfs>) {
+        self.best.map_or((0, None), |(_, n, cdfs)| (n, cdfs))
+    }
+}
+
+#[cfg(test)]
+mod tests;
