@@ -218,17 +218,17 @@ pub(crate) fn vc1_bitmap(private: &[u8]) -> Option<Facts> {
 }
 
 /// VC-1's Advanced profile sequence header, wherever `data` has one: a transport stream's
-/// packet, or the setup data after a `BITMAPINFOHEADER`. The size is the display size where
-/// the sequence gives one, as the decoded pictures are scaled to it for display (SMPTE ST
-/// 421:2013, annex I.4); otherwise the size the first frames are coded at, by the entry point
-/// in effect, or the sequence's largest. Samples are 8-bit 4:2:0 (clauses 5.2.1 and
-/// 6.1.14.5.3).
+/// packet, or the setup data after a `BITMAPINFOHEADER`. The size is the one pictures are
+/// decoded at, as for every codec: the coded size of the entry point in effect for the first
+/// frames, or the sequence's largest (SMPTE ST 421:2013, clause 6.2.13). The display size,
+/// which annex I.4.3 scales pictures to for showing, isn't the size: the sample aspect ratio
+/// says the shape. Samples are 8-bit 4:2:0 (clauses 5.2.1 and 6.1.14.5.3).
 pub(crate) fn vc1_stream(data: &[u8]) -> Option<Facts> {
     let stream = vc1::find_stream(data).ok()??;
     let s = stream.sequence;
-    let (width, height) = s
-        .display_size
-        .or(stream.entry_point.and_then(|e| e.coded_size))
+    let (width, height) = stream
+        .entry_point
+        .and_then(|e| e.coded_size)
         .unwrap_or((s.max_coded_width, s.max_coded_height));
     Some(Facts {
         width: Some(width),
@@ -399,6 +399,19 @@ mod tests {
         assert_eq!(vc1_bitmap(&bitmap(b"WVC1", &[0, 0, 1, 0x0D])), None);
         assert_eq!(vc1_bitmap(&bitmap(b"H264", &[])), None);
         assert_eq!(vc1_advanced(*b"wvc1"), Some(true));
+    }
+
+    #[test]
+    fn sizes_vc1_by_its_coded_size_not_its_display_size() {
+        // The sequence header of `vc1-display.vc1` (`tests/files/make.sh`): coded at 176x144
+        // at most, shown at 320x240 with square pixels.
+        let data = [
+            0, 0, 1, 0x0F, 0xCA, 0x3E, 0x05, 0x70, 0x47, 0x0A, 0x09, 0xF8, 0x1D, 0xF1, 0x80, 0x86,
+            0x0A, 0x08, 0x0C, 0x80,
+        ];
+        let f = vc1_stream(&data).unwrap();
+        assert_eq!((f.width, f.height), (Some(176), Some(144)));
+        assert_eq!(f.sample_aspect_ratio, Some((1, 1)));
     }
 
     #[test]

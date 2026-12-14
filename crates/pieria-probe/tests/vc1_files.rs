@@ -113,3 +113,22 @@ fn main_profile_in_matroska() {
     // ffprobe: keyframe packets at 0 and 0.200000, as annex L's KEY flags marked them.
     assert_eq!(keyframe_times("vc1-main.mkv"), [0, 200_000_000]);
 }
+
+#[test]
+fn coded_size_and_colour_where_the_display_size_differs() {
+    // ffprobe: vc1, Advanced, level 1, 176x144 (coded at 176x144, display extension 320x240),
+    // 1:1, bt470bg primaries, smpte170m matrix; its transfer, a gamma of 2.2 (H.273's 4), it
+    // gives as unknown.
+    let r = report("pieria-probe", "vc1-display.ts");
+    assert_eq!(r.streams[0].codec, Codec::Vc1);
+    let v = video(&r, 0);
+    assert_eq!((v.width, v.height), (176, 144));
+    assert_eq!(v.sample_aspect_ratio, Some((1, 1)));
+    let colour = Colour {
+        primaries: 5,
+        transfer: 4,
+        matrix: 6,
+        full_range: Some(false),
+    };
+    assert_eq!(v.colour, Some(colour));
+}

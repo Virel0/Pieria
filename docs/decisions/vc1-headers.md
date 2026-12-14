@@ -12,15 +12,13 @@ prevention are H.264's, so `nal::annex_b` and `nal::rbsp` split and unescape the
   point doesn't is still described, without the entry point. Reserved and forbidden codes of level, aspect ratio,
   frame rate and colour aren't refused: they're kept as written or give no value. `STRUCT_C`'s
   reserved bits aren't checked, as nothing read depends on them.
-- Probe reports the Advanced profile's display size where the sequence codes one, with the
-  sample aspect ratio as coded: annex I.4 scales decoded pictures to the display size and
-  applies the aspect ratio to it. Without a display size it reports the size the first frames
-  are coded at, from the entry point in effect (or the sequence's largest size where that
-  gives none), as decoders output pictures at that size and ffprobe reports it. Annex I.4.1
-  would take the largest coded size as the display size, which misleads for a stream coded
-  smaller than its largest. The entry point in effect is the last one before the first frame:
-  streams were seen repeating the entry point with another size, though annex G.8 doesn't
-  allow it, and a decoder applies the later one. A Simple or Main stream's
+- Probe reports the Advanced profile's size as the size pictures are decoded at, as for every
+  codec and as ffprobe reports it: the coded size of the entry point in effect for the first
+  frames (6.2.13), or the sequence's largest coded size where that gives none. The display
+  size (6.1.14.1), which annex I.4.3 scales decoded pictures to for showing, isn't reported:
+  the sample aspect ratio, as coded, gives the shape. The entry point in effect is the last one
+  before the first frame: streams were seen repeating the entry point with another size, though
+  annex G.8 doesn't allow it, and a decoder applies the later one. A Simple or Main stream's
   size is the coded size its container gives (`HORIZ_SIZE`, annex J.1.3), with no aspect ratio
   (annex I.4.2 leaves it undefined). Samples are 8-bit 4:2:0 (5.2.1, and 6.1.14.5.3's range).
   The Advanced profile is interlaced when `INTERLACE` is set and `PSF` isn't (6.1.13); the
@@ -54,7 +52,11 @@ Why: Probe and keyframes named VC-1 from the container alone, and GPU decoding, 
 needs these headers. SMPTE opened its standards library, so the specification is free. Refusals
 are kept to headers that can't be VC-1 or would mislead a decoder, so probe still describes a
 stream with odd but harmless values. No VC-1 encoder is at hand (ffmpeg has none), so the test
-files are headers written by hand with filler frames, copied by ffmpeg into each container;
-every field Pieria reports was checked against ffprobe's reading of the same file.
+files are headers written by hand with filler frames, copied by ffmpeg into each container.
+Pieria's report on each was checked against ffprobe's reading of the same file: they agree on
+codec, profile, level, size, aspect ratio, frame rate, interlacing and keyframes, and on colour
+but for transfer code 4 (a gamma of 2.2), which ffprobe gives as unknown. One file's display
+size differs from its coded size, so the size rule is checked. ffprobe gives the Simple and
+Main profiles' field order as unknown; Pieria says progressive.
 
 Date: 2026-12-14

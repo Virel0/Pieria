@@ -140,6 +140,13 @@ stream = b""
 for gop in range(2):
     stream += (sequence if gop == 0 else b"") + entry + i_frame + p_frame * 4
 open("vc1-advanced.vc1", "wb").write(stream)
+# The same coded at 176x144 for a display of 320x240 with square pixels, in BT.470 BG's
+# primaries, a gamma of 2.2 and BT.601's matrix: three codes that differ.
+shown = unit(0x0F, [(3, 2), (1, 3), (1, 2), (0, 3), (31, 5), (0, 1), (87, 12), (71, 12),
+                    (0, 1), (0, 1), (0, 1), (0, 1), (1, 1), (0, 1), (1, 1), (319, 14),
+                    (239, 14), (1, 1), (1, 4), (1, 1), (0, 1), (2, 8), (1, 4), (1, 1),
+                    (5, 8), (4, 8), (6, 8), (0, 1)])
+open("vc1-display.vc1", "wb").write(shown + entry + i_frame + p_frame * 4)
 
 # The Main profile at 176x144 without B-frames, 25 frames a second: the sequence layer, then
 # each frame's KEY flag and size, time in ms and data (FRMCNT, then PTYPE: 0 I, 1 P).
@@ -164,3 +171,5 @@ ffmpeg $quiet -f vc1 -framerate 25 -i vc1-advanced.vc1 -c copy -mpegts_m2ts_mode
 ffmpeg $quiet -f vc1 -framerate 25 -i vc1-advanced.vc1 -c copy vc1-advanced.mkv
 # shellcheck disable=SC2086
 ffmpeg $quiet -f vc1test -i vc1-main.rcv -c copy vc1-main.mkv
+# shellcheck disable=SC2086
+ffmpeg $quiet -f vc1 -framerate 25 -i vc1-display.vc1 -c copy vc1-display.ts
