@@ -92,9 +92,11 @@ top and bottom fields at half height become field pairs, with slice headers writ
 every reference list spelled out, among frames from a full-height encode. Three such streams are
 committed (fields only with 8x8 transforms and scaling matrices; fields and CABAC frames by
 turns with temporal direct prediction both ways, explicit and implicit weights and two slices
-a picture; and an unpaired field), and 13 more were compared locally (spatial and temporal
+a picture; and an unpaired field), and 16 more were compared locally (spatial and temporal
 direct, fields only and three patterns of fields and frames, fields predicting from their own
-frame's other field), on 1 and 4 threads: every frame bit for bit. CABAC field pictures were
+frame's other field, and unpaired fields part way through a group of pictures, before an IDR
+picture and at the end), on 1 and 4 threads: every frame bit for bit, and both decoders leave
+out the same frames. CABAC field pictures were
 not exercised: the crafting copies slice data, and CABAC's data read in a field takes the
 field contexts.
 
