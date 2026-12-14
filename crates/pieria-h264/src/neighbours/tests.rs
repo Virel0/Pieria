@@ -99,26 +99,35 @@ fn every_picture(other: &[usize]) -> impl Iterator<Item = Current> {
 }
 
 /// Every lookup a macroblock `g` makes around itself: luma blocks from their top left and
-/// bottom right samples, chroma blocks, and `mbAddrA` and `mbAddrB`.
-fn lookups(pic: &Current, g: usize) -> Vec<Option<(usize, usize, usize)>> {
+/// bottom right samples, chroma blocks, and `mbAddrA` and `mbAddrB`. Where `afresh`, nothing
+/// kept from an earlier lookup answers any of them.
+fn lookups(pic: &Current, g: usize, afresh: bool) -> Vec<Option<(usize, usize, usize)>> {
     use crate::picture::Pairs;
+    let ask = |lookup: &dyn Fn() -> Option<(usize, usize, usize)>| {
+        if afresh {
+            pic.seen.forget();
+        }
+        lookup()
+    };
     let (x, y) = ((g % 3 * 4) as isize, (g / 3 * 4) as isize);
     let mut out = Vec::new();
     for dy in -2..6 {
         for dx in -2..6 {
-            out.push(pic.block_at::<Pairs>(x + dx, y + dy, g, 16, 1));
-            out.push(pic.corner::<Pairs>(x + dx, y + dy, g, 16, 1));
+            out.push(ask(&|| pic.block_at::<Pairs>(x + dx, y + dy, g, 16, 1)));
+            out.push(ask(&|| pic.corner::<Pairs>(x + dx, y + dy, g, 16, 1)));
         }
     }
     let (cx, cy) = (x / 2, y / 2);
     for dy in -2..3 {
         for dx in -2..3 {
-            let found = pic.chroma_block::<Pairs>(cx + dx, cy + dy, g, 1);
-            out.push(found.map(|(n, i)| (n, i, 0)));
+            let chroma = || pic.chroma_block::<Pairs>(cx + dx, cy + dy, g, 1);
+            out.push(ask(&|| chroma().map(|(n, i)| (n, i, 0))));
         }
     }
     for above in [false, true] {
-        out.push(pic.neighbour::<Pairs>(g, above, 1).map(|n| (n, 0, 0)));
+        out.push(ask(&|| {
+            pic.neighbour::<Pairs>(g, above, 1).map(|n| (n, 0, 0))
+        }));
     }
     out
 }
@@ -128,20 +137,14 @@ fn lookups_kept_for_a_macroblock_are_what_finding_them_afresh_gives() {
     for other in [&[][..], &[1, 6], &[0, 2, 8]] {
         for pic in every_picture(other) {
             for g in 6..12 {
-                pic.seen.forget();
-                let fresh: Vec<_> = (0..lookups(&pic, g).len())
-                    .map(|i| {
-                        pic.seen.forget();
-                        lookups(&pic, g)[i]
-                    })
-                    .collect();
+                let fresh = lookups(&pic, g, true);
                 // Asked again and again, and between the lookups of the other macroblock of
                 // the pair, as a CABAC pair with a skipped top macroblock asks.
                 pic.seen.forget();
                 let pair = if g < 9 { g + 3 } else { g - 3 };
                 for _ in 0..2 {
-                    assert_eq!(lookups(&pic, g), fresh, "macroblock {g}");
-                    lookups(&pic, pair);
+                    assert_eq!(lookups(&pic, g, false), fresh, "macroblock {g}");
+                    lookups(&pic, pair, false);
                 }
             }
         }
