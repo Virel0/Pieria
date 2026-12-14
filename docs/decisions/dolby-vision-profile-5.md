@@ -36,7 +36,17 @@ out of terms that cancel to less than 1 % of their size. There 32-bit floats alo
 IEEE arithmetic, and the shader's margin is for GPUs' rougher `pow`. Double floats everywhere
 were as exact, but 18 times slower on a low-power GPU (87 ms a 540p picture against 4.7 ms), and
 a 1080p picture would have been one dispatch of about 350 ms, four times that. The pass is dispatched 32 chroma rows at a time, so no dispatch
-runs long whatever the picture holds. The picture shader then takes
+runs long whatever the picture holds. The conversions that need the double-float path are
+queued rather than done where they come up: a GPU runs invocations in groups that move
+together, so one such conversion held up every other invocation of its group, and a few
+hundred scattered over a 4K picture cost as much as millions of plain ones. The converting
+stage puts each one's I, P and T (as the 32-bit floats it would convert) and the sample it
+goes to in a queue, and a third stage takes the queue, one conversion an invocation, in
+indirect dispatches of up to 16,384 each, as many as the queue fills. Each conversion is the
+same arithmetic on the same inputs as before, so the pass writes the same codes. The queue holds
+one conversion in sixteen of a picture's (10.5 MB at 4K, in device memory); past that the
+converting stage converts in place, as before, so a picture with more steep colours than that
+costs no more than it did. The picture shader then takes
 the result as 10-bit narrow-range HDR10 with chroma at location 0; `gpu-decode` describes the
 pictures that way (BT.2020, PQ, narrow range) whatever the base layer's VUI says, so scaling,
 `--tonemap`, `--matrix` and burn-in's HDR placement rest on the pass's output.
@@ -115,4 +125,4 @@ nothing else compiles the code unless its own feature asks for this one. Writing
 texts above, with the gaps observed, needed no new dependency, and every length it reads is
 bounded by the data.
 
-Date: 2026-12-11
+Date: 2026-12-14

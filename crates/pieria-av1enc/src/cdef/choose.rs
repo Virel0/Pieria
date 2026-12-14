@@ -10,12 +10,15 @@
 //! (`cdef_idx` in each block that codes one, and the strengths in the header) is least wins.
 //! The damping grows with the quantizer: 3 up to `base_q_idx` 63, then 4, 5 and 6 every 64.
 
-use super::{
-    At, Cdef, Choices, Strength, chroma_strengths, direction, filter_with, luma_strengths,
-};
+use super::gather::{self, Gathered};
+use super::{At, Cdef, Choices, Strength, chroma_strengths, direction, luma_strengths};
 use crate::deblock::Area;
 use crate::frame::FrameState;
+use crate::parallel;
 use crate::plane::Plane;
+use crate::preset::Effort;
+#[cfg(test)]
+use crate::preset::Preset;
 use crate::quant::Quantizer;
 use crate::search::lambda;
 
@@ -70,16 +73,27 @@ struct Errors {
 
 /// The strengths and choices for `frame`, whose reconstruction is deblocked and holds
 /// `frame.grid`'s blocks.
+#[cfg(test)]
 pub(crate) fn choose(frame: &FrameState) -> (Cdef, Choices) {
+    choose_on(frame, 1, &Preset::SLOWEST.effort())
+}
+
+/// [`choose`], the 64 × 64 blocks' errors measured on up to `threads` threads, with the pairs
+/// of strengths and the rounds of choosing again of `effort`.
+pub(crate) fn choose_on(frame: &FrameState, threads: usize, effort: &Effort) -> (Cdef, Choices) {
+    let cands = effort.cdef_candidates();
     let area = Area::of(frame);
     let damping = 3 + (frame.qindex >> 6);
     let cols = area.mi_cols.div_ceil(16);
     let rows = area.mi_rows.div_ceil(16);
     let mut idx = vec![-1i8; cols * rows];
     let mut blocks = Vec::new();
-    for (i, slot) in idx.iter_mut().enumerate() {
+    let found = parallel::map(cols * rows, threads, |i| {
         let (r, c) = ((i / cols) * 16, (i % cols) * 16);
-        if let Some(errors) = errors(frame, area, damping, r, c) {
+        errors(frame, (area, damping), (r, c), &cands)
+    });
+    for (i, (slot, errors)) in idx.iter_mut().zip(found).enumerate() {
+        if let Some(errors) = errors {
             *slot = 0;
             blocks.push((i, errors));
         }
@@ -90,12 +104,12 @@ pub(crate) fn choose(frame: &FrameState) -> (Cdef, Choices) {
     let mut sets: Vec<(usize, usize)> = Vec::new();
     for bits in 0..4u8 {
         while sets.len() < 1 << bits {
-            sets.push(next_set(&blocks, &sets));
+            sets.push(next_set(&blocks, &sets, &cands));
         }
         let mut chosen = sets.clone();
         let mut pick = assign(&blocks, &chosen);
-        for _ in 0..2 {
-            refine(&blocks, &pick, &mut chosen);
+        for _ in 0..effort.cdef_refine {
+            refine(&blocks, &pick, &mut chosen, &cands);
             pick = assign(&blocks, &chosen);
         }
         let error: u64 = blocks
@@ -159,15 +173,20 @@ fn assign(blocks: &[(usize, Errors)], sets: &[(usize, usize)]) -> Vec<usize> {
         .collect()
 }
 
-/// The pair of candidates that, added to `sets`, leaves the least error over `blocks`.
-fn next_set(blocks: &[(usize, Errors)], sets: &[(usize, usize)]) -> (usize, usize) {
+/// The pair of candidates of `cands` that, added to `sets`, leaves the least error over
+/// `blocks`.
+fn next_set(
+    blocks: &[(usize, Errors)],
+    sets: &[(usize, usize)],
+    cands: &[usize],
+) -> (usize, usize) {
     let current: Vec<u64> = blocks
         .iter()
         .map(|(_, e)| sets.iter().map(|&s| cost(e, s)).min().unwrap_or(u64::MAX))
         .collect();
     let mut best = ((0, 0), u64::MAX);
-    for y in 0..CANDIDATES.len() {
-        for uv in 0..CANDIDATES.len() {
+    for &y in cands {
+        for &uv in cands {
             let total: u64 = blocks
                 .iter()
                 .zip(&current)
@@ -181,9 +200,14 @@ fn next_set(blocks: &[(usize, Errors)], sets: &[(usize, usize)]) -> (usize, usiz
     best.0
 }
 
-/// Chooses each set of `sets` again, luma and chroma apart, as the candidates with the least
-/// error over the blocks `pick` gives it.
-fn refine(blocks: &[(usize, Errors)], pick: &[usize], sets: &mut [(usize, usize)]) {
+/// Chooses each set of `sets` again, luma and chroma apart, as the candidates of `cands` with
+/// the least error over the blocks `pick` gives it.
+fn refine(
+    blocks: &[(usize, Errors)],
+    pick: &[usize],
+    sets: &mut [(usize, usize)],
+    cands: &[usize],
+) {
     for (s, set) in sets.iter_mut().enumerate() {
         let mine: Vec<&Errors> = blocks
             .iter()
@@ -195,7 +219,9 @@ fn refine(blocks: &[(usize, Errors)], pick: &[usize], sets: &mut [(usize, usize)
             continue;
         }
         let least = |part: fn(&Errors) -> &[u64; 32]| {
-            (0..CANDIDATES.len())
+            cands
+                .iter()
+                .copied()
                 .min_by_key(|&k| {
                     mine.iter()
                         .map(|e| part(e).get(k).copied().unwrap_or(0))
@@ -207,10 +233,15 @@ fn refine(blocks: &[(usize, Errors)], pick: &[usize], sets: &mut [(usize, usize)
     }
 }
 
-/// The errors of the 64 × 64 block at 4 × 4 block `r`, `c` with each candidate, if it codes a
-/// `cdef_idx` (it holds a block that isn't skipped); its 8 × 8 blocks that are skipped whole
-/// aren't filtered and don't count.
-fn errors(frame: &FrameState, area: Area, damping: u8, r0: usize, c0: usize) -> Option<Errors> {
+/// The errors of the 64 × 64 block at 4 × 4 block `r`, `c` with each candidate of `cands`, if
+/// it codes a `cdef_idx` (it holds a block that isn't skipped); its 8 × 8 blocks that are
+/// skipped whole aren't filtered and don't count.
+fn errors(
+    frame: &FrameState,
+    (area, damping): (Area, u8),
+    (r0, c0): (usize, usize),
+    cands: &[usize],
+) -> Option<Errors> {
     let rows = r0..(r0 + 16).min(area.mi_rows);
     let cols = c0..(c0 + 16).min(area.mi_cols);
     let coded = rows
@@ -232,12 +263,17 @@ fn errors(frame: &FrameState, area: Area, damping: u8, r0: usize, c0: usize) -> 
             }
             let block = direction(y, c * 4, r * 4, area.bit_depth);
             let at = At { r, c, area };
-            for (k, &s) in CANDIDATES.iter().enumerate() {
+            // Each plane's neighbours along the block's direction, and along direction 0,
+            // which a primary strength of 0 takes; each gathered when first needed.
+            let mut gathered: [[Option<Gathered>; 2]; 3] = Default::default();
+            for &k in cands {
+                let s = candidate(k);
                 let f = luma_strengths(s, block.dir, block.var, damping, area.bit_depth);
-                let luma = error(y, sy, 0, at, f, frame.visible(0));
+                let luma = measure(&mut gathered[0], (y, sy, 0), at, f, frame.visible(0));
                 let f = chroma_strengths(s, block.dir, damping, area.bit_depth);
-                let chroma = error(u, su, 1, at, f, frame.visible(1))
-                    + error(v, sv, 2, at, f, frame.visible(2));
+                let [_, gu, gv] = &mut gathered;
+                let chroma = measure(gu, (u, su, 1), at, f, frame.visible(1))
+                    + measure(gv, (v, sv, 2), at, f, frame.visible(2));
                 if let (Some(l), Some(ch)) = (e.luma.get_mut(k), e.chroma.get_mut(k)) {
                     *l += luma;
                     *ch += chroma;
@@ -248,22 +284,20 @@ fn errors(frame: &FrameState, area: Area, damping: u8, r0: usize, c0: usize) -> 
     Some(e)
 }
 
-/// The squared error against `source` of the block `at` of `plane` filtered with `f`, over
-/// the visible `size` of the plane.
-fn error(
-    input: &Plane,
-    source: &Plane,
-    plane: usize,
+/// The squared error against `source` of the block `at` of `plane` of `input` filtered with
+/// `f`, over the visible `size` of the plane, from the neighbours gathered in `cache` along
+/// `f`'s direction (the block's, or 0), gathering them first if need be.
+fn measure(
+    cache: &mut [Option<Gathered>; 2],
+    (input, source, plane): (&Plane, &Plane, usize),
     at: At,
     f: super::Filter,
     size: (usize, usize),
 ) -> u64 {
-    let mut total = 0u64;
-    filter_with(input, plane, at, f, |x, y, v| {
-        if x < size.0 && y < size.1 {
-            let d = i64::from(v) - i64::from(source.at(x, y));
-            total += (d * d) as u64;
-        }
-    });
-    total
+    let slot = usize::from(f.dir == 0);
+    let Some(entry) = cache.get_mut(slot) else {
+        return 0;
+    };
+    let g = entry.get_or_insert_with(|| gather::gather(input, plane, at, f.dir));
+    gather::error(g, source, f, size)
 }

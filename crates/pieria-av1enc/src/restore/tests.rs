@@ -4,7 +4,7 @@ use super::{
 };
 use crate::deblock::Area;
 use crate::ec::tests::Lcg;
-use crate::frame::{Decoded, FrameState, Grid};
+use crate::frame::{FrameState, Grid};
 use crate::plane::Plane;
 
 fn area(w: usize, h: usize, bit_depth: u8) -> Area {
@@ -184,7 +184,6 @@ fn noisy_frame(rng: &mut Lcg, w: usize, h: usize, bit_depth: u8) -> FrameState {
         source,
         recon,
         grid: Grid::new(mi_cols, mi_rows),
-        decoded: Decoded::default(),
     }
 }
 

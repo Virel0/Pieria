@@ -46,6 +46,14 @@ afterwards. Threads are used in two ways:
   and E-AC-3 encoder gathers eight frames' samples for each thread, each worker makes an equal
   run of them, and the calling thread hands the frames out in order (`ac3-encoder.md`).
 
+- **Wavefront encoding,** where a picture's parts are searched from finished neighbours: the
+  AV1 encoder searches a frame's superblock rows at once, each superblock waiting only for the
+  one above and to its right, whose reconstruction and choices are the last it reads of the
+  row before, and its tiles' rows besides, which read nothing of each other; then writes its
+  tiles in parallel (`av1-encoder.md`). Each row works in a band of its own and the row before
+  hands on what the next reads as it finishes it, so each superblock sees exactly what it would
+  have seen on one thread.
+
 How many threads is the host's choice, through `pieria_core::Threads`, beside `Limits`: the
 number of threads that decode at once, 1 to 64. With 1, no thread is started and the job runs as
 it always has. A host picks one of two counts, or its own:

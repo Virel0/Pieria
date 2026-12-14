@@ -2,10 +2,13 @@
 //! with a key frame again every so many frames, at a constant quantizer or sized to a target
 //! bit rate.
 
-use pieria_core::{Error, Limits};
+use pieria_core::{Error, Limits, Threads};
 
-use crate::encoder::{Encoded, Encoder, Picture, Settings};
+use crate::cdf::Cdfs;
+use crate::encoder::{Encoded, Encoder, Picture, Previous, Settings};
+use crate::preset::Preset;
 use crate::rate::{Controller, Rate};
+use crate::tiles::Tiling;
 use crate::tools::Tools;
 
 /// Encodes a sequence of pictures: a key frame every `key_interval` frames, the first
@@ -21,6 +24,9 @@ pub struct Gop {
     /// allocation per plane, none larger than the luma plane [`Encoder::new`] checks against
     /// [`Limits`]' `max_allocation`.
     reference: Option<[Vec<u16>; 3]>,
+    /// The CDFs the frame before saved, while the next frame is an inter frame that loads
+    /// them.
+    cdfs: Option<Box<Cdfs>>,
     /// The target bit rate's state; none at constant quality.
     rate: Option<Controller>,
 }
@@ -29,6 +35,21 @@ impl Gop {
     /// A sequence of frames of `settings`, a key frame every `key_interval` frames (1 for key
     /// frames only); refused as [`Encoder::new`] refuses, or for an interval of 0.
     pub fn new(settings: Settings, key_interval: u32, limits: &Limits) -> Result<Self, Error> {
+        Self::with_encoder(Encoder::new(settings, limits)?, key_interval)
+    }
+
+    /// A sequence as [`Gop::new`] makes, its frames split into tiles as `tiling` says;
+    /// refused as [`Encoder::tiled`] refuses, or for an interval of 0.
+    pub fn tiled(
+        settings: Settings,
+        key_interval: u32,
+        tiling: &Tiling,
+        limits: &Limits,
+    ) -> Result<Self, Error> {
+        Self::with_encoder(Encoder::tiled(settings, tiling, limits)?, key_interval)
+    }
+
+    fn with_encoder(encoder: Encoder, key_interval: u32) -> Result<Self, Error> {
         if key_interval == 0 {
             return Err(Error::Invalid {
                 at: 0,
@@ -36,10 +57,11 @@ impl Gop {
             });
         }
         Ok(Self {
-            encoder: Encoder::new(settings, limits)?,
+            encoder,
             key_interval,
             since_key: 0,
             reference: None,
+            cdfs: None,
             rate: None,
         })
     }
@@ -60,6 +82,19 @@ impl Gop {
         self
     }
 
+    /// The sequence coding each frame on up to `threads` threads, as
+    /// [`Encoder::with_threads`] does; every count codes the same stream.
+    pub fn with_threads(mut self, threads: Threads) -> Self {
+        self.encoder = self.encoder.with_threads(threads);
+        self
+    }
+
+    /// The sequence searching as hard as `preset` says, as [`Encoder::with_preset`] does.
+    pub fn with_preset(mut self, preset: Preset) -> Self {
+        self.encoder = self.encoder.with_preset(preset);
+        self
+    }
+
     /// The encoder, for its sequence header and configuration record.
     pub fn encoder(&self) -> &Encoder {
         &self.encoder
@@ -68,51 +103,57 @@ impl Gop {
     /// Encodes the next picture: a key frame at the start of each interval, else an inter
     /// frame. A picture that fails to code changes nothing, so the next one takes its place.
     pub fn encode(&mut self, picture: &Picture<'_>) -> Result<Encoded, Error> {
-        let reference = self
+        let previous = self
             .reference
             .as_ref()
-            .filter(|_| self.since_key < self.key_interval);
-        let inter = reference.is_some();
-        let coded = match self.rate.as_mut() {
-            Some(rate) => sized(&self.encoder, rate, picture, reference, self.key_interval)?,
-            None => match reference {
-                Some(reference) => self.encoder.encode_inter(picture, reference)?,
-                None => self.encoder.encode(picture)?,
-            },
+            .filter(|_| self.since_key < self.key_interval)
+            .map(|planes| Previous {
+                planes,
+                cdfs: self.cdfs.as_deref(),
+            });
+        let inter = previous.is_some();
+        let (coded, cdfs) = match self.rate.as_mut() {
+            Some(rate) => sized(&self.encoder, rate, picture, previous, self.key_interval)?,
+            None => {
+                let quantizer = self.encoder.settings().quantizer;
+                self.encoder.encode_at(picture, previous, quantizer)?
+            }
         };
         self.since_key = if inter { self.since_key + 1 } else { 1 };
         // The reconstruction is kept only while the next frame predicts from it, so key
-        // frames alone (an interval of 1) hold no copy.
-        self.reference = (self.since_key < self.key_interval).then(|| coded.reconstruction.clone());
+        // frames alone (an interval of 1) hold no copy; the CDFs only while they carry.
+        let next_inter = self.since_key < self.key_interval;
+        self.reference = next_inter.then(|| coded.reconstruction.clone());
+        self.cdfs = (next_inter && self.encoder.carries_cdfs()).then(|| Box::new(cdfs));
         Ok(coded)
     }
 }
 
-/// Codes `picture`, a key frame without `reference`, at the quantizer `rate` picks, and
-/// counts its bits; a key frame that misses its target by more than half or twice is coded
-/// once more at the quantizer the model then gives. The rate's state changes only once the
-/// frame is coded.
+/// Codes `picture`, a key frame without a `previous` frame, at the quantizer `rate` picks,
+/// and counts its bits; a key frame that misses its target by more than half or twice is
+/// coded once more at the quantizer the model then gives. The rate's state changes only once
+/// the frame is coded.
 fn sized(
     encoder: &Encoder,
     rate: &mut Controller,
     picture: &Picture<'_>,
-    reference: Option<&[Vec<u16>; 3]>,
+    previous: Option<Previous<'_>>,
     interval: u32,
-) -> Result<Encoded, Error> {
-    let key = reference.is_none();
+) -> Result<(Encoded, Cdfs), Error> {
+    let key = previous.is_none();
     let mut state = rate.clone();
-    let mut coded = encoder.encode_at(picture, reference, state.quantizer(key, interval))?;
-    let bits = |c: &Encoded| c.data.len() as f64 * 8.0;
-    state.learn(key, coded.quantizer, bits(&coded));
+    let mut coded = encoder.encode_at(picture, previous, state.quantizer(key, interval))?;
+    let bits = |c: &(Encoded, Cdfs)| c.0.data.len() as f64 * 8.0;
+    state.learn(key, coded.0.quantizer, bits(&coded));
     let target = state.target(key, interval);
     if key && (bits(&coded) < target / 2.0 || bits(&coded) > target * 2.0) {
         let q = state.quantizer(key, interval);
-        if q != coded.quantizer {
+        if q != coded.0.quantizer {
             coded = encoder.encode_at(picture, None, q)?;
-            state.learn(key, coded.quantizer, bits(&coded));
+            state.learn(key, coded.0.quantizer, bits(&coded));
         }
     }
-    state.spend(key, interval, coded.quantizer, bits(&coded));
+    state.spend(key, interval, coded.0.quantizer, bits(&coded));
     *rate = state;
     Ok(coded)
 }

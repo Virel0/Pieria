@@ -190,6 +190,71 @@ impl Cdfs {
     }
 }
 
+impl Cdfs {
+    /// These CDFs as `load_cdfs` gives them to a frame that loads them: every count 0.
+    pub(crate) fn loaded(&self) -> Self {
+        let mut out = self.clone();
+        for (table, len) in out.tables_mut() {
+            for cdf in table.chunks_mut(len) {
+                if let Some(count) = cdf.last_mut() {
+                    *count = 0;
+                }
+            }
+        }
+        out
+    }
+
+    /// Every table, with the length of each CDF in it.
+    fn tables_mut(&mut self) -> [(&mut [u16], usize); 42] {
+        let (k, i) = (&mut self.coeff, &mut self.inter);
+        let mv = &mut i.mv;
+        [
+            (&mut self.y_mode[..], 14),
+            (&mut self.uv_mode_cfl[..], 15),
+            (&mut self.angle_delta[..], 8),
+            (&mut self.partition_8[..], 5),
+            (&mut self.partition_16[..], 11),
+            (&mut self.partition_32[..], 11),
+            (&mut self.partition_64[..], 11),
+            (&mut self.skip[..], 3),
+            (&mut self.tx_set1[..], 8),
+            (&mut self.tx_set2[..], 6),
+            (&mut self.use_wiener[..], 3),
+            (&mut self.use_sgrproj[..], 3),
+            (&mut self.restoration_type[..], 4),
+            (&mut k.txb_skip[..], 3),
+            (&mut k.eob_pt_16[..], 6),
+            (&mut k.eob_pt_64[..], 8),
+            (&mut k.eob_pt_256[..], 10),
+            (&mut k.eob_pt_1024[..], 12),
+            (&mut k.eob_extra[..], 3),
+            (&mut k.dc_sign[..], 3),
+            (&mut k.coeff_base_eob[..], 4),
+            (&mut k.coeff_base[..], 5),
+            (&mut k.coeff_br[..], 5),
+            (&mut i.y_mode[..], 14),
+            (&mut i.is_inter[..], 3),
+            (&mut i.single_ref[..], 3),
+            (&mut i.new_mv[..], 3),
+            (&mut i.zero_mv[..], 3),
+            (&mut i.ref_mv[..], 3),
+            (&mut i.drl_mode[..], 3),
+            (&mut i.tx_set1[..], 17),
+            (&mut i.tx_set2[..], 13),
+            (&mut i.tx_set3[..], 3),
+            (&mut mv.joint[..], 5),
+            (&mut mv.class[..], 12),
+            (&mut mv.class0_bit[..], 3),
+            (&mut mv.class0_fr[..], 5),
+            (&mut mv.class0_hp[..], 3),
+            (&mut mv.sign[..], 3),
+            (&mut mv.bit[..], 3),
+            (&mut mv.fr[..], 5),
+            (&mut mv.hp[..], 3),
+        ]
+    }
+}
+
 /// The CDF at `index` of a flattened table of CDFs `len` entries long each.
 pub(crate) fn at(table: &mut [u16], index: usize, len: usize) -> Result<&mut [u16], Error> {
     table

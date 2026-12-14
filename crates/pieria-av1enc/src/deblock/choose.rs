@@ -9,7 +9,13 @@ use crate::frame::FrameState;
 use crate::plane::Plane;
 
 /// The levels for `frame`, whose reconstruction is not yet filtered.
+#[cfg(test)]
 pub(crate) fn choose(frame: &FrameState) -> LoopFilter {
+    choose_to(frame, 1)
+}
+
+/// [`choose`], each search stopping once its step would fall below `last`.
+pub(crate) fn choose_to(frame: &FrameState, last: u8) -> LoopFilter {
     let area = Area::of(frame);
     let start = (frame.qindex / 6).min(MAX_LEVEL);
     let mut lf = LoopFilter::default();
@@ -21,7 +27,7 @@ pub(crate) fn choose(frame: &FrameState) -> LoopFilter {
         filter_plane(&mut p, 0, 1, &frame.grid, area, lf);
         error(&p, source, frame.visible(0))
     };
-    let (both, _) = search(start, |l| {
+    let (both, _) = search(start, last, |l| {
         luma(LoopFilter {
             level: [l, l, 0, 0],
             sharpness: 0,
@@ -34,7 +40,7 @@ pub(crate) fn choose(frame: &FrameState) -> LoopFilter {
         sharpness: 0,
     };
     filter_plane(&mut vertical, 0, 0, &frame.grid, area, fixed);
-    let (horizontal, _) = search(both, |l| {
+    let (horizontal, _) = search(both, last, |l| {
         let mut p = vertical.clone();
         let lf = LoopFilter {
             level: [both, l, 0, 0],
@@ -53,7 +59,7 @@ pub(crate) fn choose(frame: &FrameState) -> LoopFilter {
         let (Some(recon), Some(source)) = (frame.recon.get(plane), frame.source.get(plane)) else {
             continue;
         };
-        let (l, _) = search(start, |l| {
+        let (l, _) = search(start, last, |l| {
             let mut p = recon.clone();
             let mut trial = lf;
             if let Some(slot) = trial.level.get_mut(plane + 1) {
@@ -71,8 +77,8 @@ pub(crate) fn choose(frame: &FrameState) -> LoopFilter {
 }
 
 /// The level from 0 to 63 with the least `cost`, by steps from `start` that halve from 8
-/// down to 1, moving to whichever neighbour costs less; 0 is always tried.
-fn search(start: u8, mut cost: impl FnMut(u8) -> u64) -> (u8, u64) {
+/// down to `last` (1 to 8), moving to whichever neighbour costs less; 0 is always tried.
+fn search(start: u8, last: u8, mut cost: impl FnMut(u8) -> u64) -> (u8, u64) {
     let mut known = [None; MAX_LEVEL as usize + 1];
     let mut eval = |l: u8, known: &mut [Option<u64>]| -> u64 {
         match known.get(usize::from(l)).copied().flatten() {
@@ -92,7 +98,7 @@ fn search(start: u8, mut cost: impl FnMut(u8) -> u64) -> (u8, u64) {
         best = (0, zero);
     }
     let mut step = 8u8;
-    while step > 0 {
+    while step >= last.max(1) {
         let mut moved = false;
         for l in [best.0.saturating_sub(step), best.0.saturating_add(step)] {
             let l = l.min(MAX_LEVEL);

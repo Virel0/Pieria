@@ -6,6 +6,7 @@
 //! of 7.11.3.2, from samples clamped to the reference frame's last row and column.
 
 use crate::frame::Mv;
+use crate::simd;
 use crate::tables::SUBPEL_FILTERS;
 
 /// `REF_SCALE_SHIFT`.
@@ -149,23 +150,9 @@ pub(crate) fn predict(
     let hf = taps(if w <= 4 { 4 } else { 0 }, fx);
     let vf = taps(if h <= 4 { 4 } else { 0 }, fy);
     let mut intermediate = vec![0; w * wh];
-    for (line, src) in intermediate.chunks_mut(w).zip(window.chunks(ww)) {
-        for (c, d) in line.iter_mut().enumerate() {
-            let s: i32 = src.iter().skip(c).zip(&hf).map(|(a, b)| a * b).sum();
-            *d = (s + (1 << (ROUND0 - 1))) >> ROUND0;
-        }
-    }
+    simd::filter_rows(&window, (w, wh), &hf, ROUND0, &mut intermediate);
     let max = (1 << bit_depth) - 1;
-    for (r, line) in out.chunks_mut(w).take(h).enumerate() {
-        for (c, d) in line.iter_mut().enumerate() {
-            let s: i32 = (0..8)
-                .map(|t| intermediate.get((r + t) * w + c).copied().unwrap_or(0))
-                .zip(&vf)
-                .map(|(a, b)| a * b)
-                .sum();
-            *d = ((s + (1 << (ROUND1 - 1))) >> ROUND1).clamp(0, max);
-        }
-    }
+    simd::filter_columns(&intermediate, (w, h), &vf, (ROUND1, max), out);
 }
 
 #[cfg(test)]

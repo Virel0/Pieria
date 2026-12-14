@@ -9,6 +9,7 @@
 use crate::frame::{ALLOW_HIGH_PRECISION_MV, Mv};
 use crate::inter::{Reference, predict};
 use crate::mvcode;
+use crate::simd;
 
 /// The farthest a vector may point past the frame's edges, in samples beyond the block's
 /// own size: past it the clamped reference only repeats edge samples.
@@ -39,10 +40,23 @@ struct Best {
     cost: f64,
 }
 
+/// [`search_with`] whose diamond starts at a step of 16 samples.
+#[cfg(test)]
+pub(crate) fn search(reference: &Reference<'_>, t: &Target<'_>, starts: &[Mv], rate: f64) -> Mv {
+    search_with(reference, t, starts, (rate, 16, true))
+}
+
 /// The best vector for `t`, starting from `starts` (in eighths of a sample, rounded to whole
 /// samples here), with `rate` (a sample difference per bit) times the bits of the difference
-/// from `starts[0]` added to each cost. Vectors are quarter-sample, so even.
-pub(crate) fn search(reference: &Reference<'_>, t: &Target<'_>, starts: &[Mv], rate: f64) -> Mv {
+/// from `starts[0]` added to each cost, the diamond's first step `step` whole samples (16
+/// searches farthest), refined to quarter samples if `quarter`, else to half samples.
+/// Vectors are quarter-sample, so even.
+pub(crate) fn search_with(
+    reference: &Reference<'_>,
+    t: &Target<'_>,
+    starts: &[Mv],
+    (rate, step, quarter): (f64, i32, bool),
+) -> Mv {
     let origin = starts.first().copied().unwrap_or([0, 0]);
     let n = t.n as i32;
     // Whole-sample limits of the vector, by component (row, column).
@@ -71,13 +85,7 @@ pub(crate) fn search(reference: &Reference<'_>, t: &Target<'_>, starts: &[Mv], r
         } else {
             predict(reference, 0, t.x, t.y, t.n, t.n, mv, t.bit_depth, buffer);
         }
-        let sad: i64 = t
-            .source
-            .iter()
-            .zip(buffer.iter())
-            .map(|(a, b)| i64::from((a - b).abs()))
-            .sum();
-        sad as f64 + rate * mvcode::estimate_bits(diff)
+        simd::sad(t.source, buffer) as f64 + rate * mvcode::estimate_bits(diff)
     };
     let mut best = Best {
         mv: [0, 0],
@@ -90,7 +98,7 @@ pub(crate) fn search(reference: &Reference<'_>, t: &Target<'_>, starts: &[Mv], r
             best = Best { mv, cost: c };
         }
     }
-    let mut step = 16 * 8;
+    let mut step = step.max(1) * 8;
     while step >= 8 {
         let centre = best.mv;
         for (dr, dc) in [(-1, 0), (0, -1), (0, 1), (1, 0)] {
@@ -104,7 +112,8 @@ pub(crate) fn search(reference: &Reference<'_>, t: &Target<'_>, starts: &[Mv], r
             step /= 2;
         }
     }
-    for step in [4, 2] {
+    let steps: &[i32] = if quarter { &[4, 2] } else { &[4] };
+    for &step in steps {
         let centre = best.mv;
         for dr in -1..=1 {
             for dc in -1..=1 {

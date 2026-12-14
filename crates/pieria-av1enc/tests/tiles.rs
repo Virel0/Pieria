@@ -1,0 +1,68 @@
+//! Sequences split into tiles against a black-box decoder: `files/make.sh` ran dav1d on the
+//! streams the encoder made of moving patterns with uniform and non-uniform tiles, tile groups
+//! and CDFs carried from frame to frame, and recorded checksums of each stream and of the
+//! frames decoded in `files/tiles.txt`. The streams must still be the same, and the
+//! reconstructions must be the decoded frames, bit for bit.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    reason = "a test stops at the first surprise"
+)]
+
+mod common;
+
+use std::path::Path;
+
+use common::{encode_gop, moving, tiled_gop};
+use pieria_av1enc::Settings;
+use pieria_bits::crc32_ieee;
+
+#[test]
+fn tiled_sequences_match_the_black_box_decoder() {
+    let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files");
+    let list = std::fs::read_to_string(here.join("tiles.txt")).unwrap();
+    let mut checked = 0;
+    for line in list.lines() {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        let [
+            tiles,
+            tools,
+            name,
+            width,
+            height,
+            bits,
+            quantizer,
+            interval,
+            frames,
+            stream_crc,
+            decoded_crc,
+        ] = f[..]
+        else {
+            panic!("bad line {line:?}");
+        };
+        let settings = Settings {
+            width: width.parse().unwrap(),
+            height: height.parse().unwrap(),
+            bit_depth: bits.parse().unwrap(),
+            quantizer: quantizer.parse().unwrap(),
+        };
+        let raw = moving(name, settings, frames.parse().unwrap());
+        let gop = tiled_gop(settings, interval.parse().unwrap(), tiles, tools);
+        let (stream, decoded) = encode_gop(gop, &raw, settings);
+        assert_eq!(
+            format!("{:08x}", crc32_ieee(&stream)),
+            stream_crc,
+            "{line}: the stream changed, so run tests/files/make.sh to check it against the \
+             decoder again"
+        );
+        assert_eq!(
+            format!("{:08x}", crc32_ieee(&decoded)),
+            decoded_crc,
+            "{line}: the reconstruction differs from the decoder's output"
+        );
+        checked += 1;
+    }
+    assert_eq!(checked, 10);
+}

@@ -4,7 +4,7 @@ use super::{
 };
 use crate::deblock::Area;
 use crate::ec::tests::Lcg;
-use crate::frame::{Block, Decoded, FrameState, Grid};
+use crate::frame::{Block, FrameState, Grid};
 use crate::plane::Plane;
 
 fn area(w: usize, h: usize, bit_depth: u8) -> Area {
@@ -239,7 +239,6 @@ fn the_chosen_strengths_never_add_error() {
             source,
             recon,
             grid: grid(mi_cols, mi_rows, |_, _| rng.next().is_multiple_of(4)),
-            decoded: Decoded::default(),
         };
         let (cdef, choices) = choose(&frame);
         let out = apply(&frame.recon, &frame.grid, Area::of(&frame), &cdef, &choices);

@@ -4,8 +4,11 @@
 //! choice of each frame's strengths and of the strength each 64 × 64 block uses.
 
 mod choose;
+mod gather;
 
+#[cfg(test)]
 pub(crate) use choose::choose;
+pub(crate) use choose::choose_on;
 
 use crate::deblock::Area;
 use crate::frame::Grid;

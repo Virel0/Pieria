@@ -11,7 +11,7 @@ use crate::cdf::{Cdfs, at};
 use crate::coeffs::{Coded, Contexts, Frame, write as write_coeffs};
 use crate::deblock::Area;
 use crate::ec::SymbolWriter;
-use crate::frame::{Block, Grid, Node};
+use crate::frame::{Block, Grid, Node, TileRect};
 use crate::restore::code::{Refs, coefficients, unit_symbol};
 use crate::restore::{Restoration, kind, units_of_superblock};
 use crate::tables::{INTRA_MODE_CONTEXT, chroma_tx_type, mode};
@@ -19,7 +19,7 @@ use crate::tables::{INTRA_MODE_CONTEXT, chroma_tx_type, mode};
 /// `PARTITION_SPLIT` (6.10.4).
 const PARTITION_SPLIT: usize = 3;
 
-/// The arithmetic-coded data of the frame's one tile.
+/// The arithmetic-coded data of one tile.
 pub(crate) struct TileWriter<'a> {
     w: SymbolWriter,
     cdfs: Cdfs,
@@ -28,7 +28,9 @@ pub(crate) struct TileWriter<'a> {
     frame: Frame,
     /// Whether this is an inter frame.
     inter: bool,
-    /// Which 4 × 4 blocks are written so far, by rows.
+    /// The tile's bounds.
+    tile: TileRect,
+    /// Which 4 × 4 blocks of the tile are written so far, by rows.
     done: Vec<bool>,
     /// With CDEF: `cdef_bits` and each 64 × 64 block's `cdef_idx`.
     cdef: Option<(u8, &'a Choices)>,
@@ -42,16 +44,32 @@ pub(crate) struct TileWriter<'a> {
 
 impl<'a> TileWriter<'a> {
     /// A writer for a tile covering the whole frame, whose blocks `grid` describes, of at most
-    /// `budget` bytes, of an inter frame if `inter`.
+    /// `budget` bytes, of an inter frame if `inter`, starting from the default CDFs.
+    #[cfg(test)]
     pub(crate) fn new(grid: &'a Grid, frame: Frame, budget: usize, inter: bool) -> Self {
+        let tile = TileRect::whole(frame.mi_cols, frame.mi_rows);
+        Self::of_tile(grid, frame, (tile, Cdfs::new(frame.qindex)), budget, inter)
+    }
+
+    /// A writer for `tile`, whose blocks `grid` describes, starting from `cdfs`, of at most
+    /// `budget` bytes, of an inter frame if `inter`.
+    pub(crate) fn of_tile(
+        grid: &'a Grid,
+        frame: Frame,
+        (tile, cdfs): (TileRect, Cdfs),
+        budget: usize,
+        inter: bool,
+    ) -> Self {
+        let (w, h) = (tile.col_end - tile.col_start, tile.row_end - tile.row_start);
         Self {
             w: SymbolWriter::new(true, budget),
-            cdfs: Cdfs::new(frame.qindex),
+            cdfs,
             ctx: Contexts::new(frame.mi_cols, frame.mi_rows),
             grid,
             frame,
             inter,
-            done: vec![false; frame.mi_cols * frame.mi_rows],
+            tile,
+            done: vec![false; w * h],
             cdef: None,
             cdef_coded: false,
             lr: None,
@@ -108,9 +126,23 @@ impl<'a> TileWriter<'a> {
         Ok(())
     }
 
-    /// The tile's bytes, or none if they would be more than the budget.
-    pub(crate) fn finish(self) -> Option<Vec<u8>> {
-        self.w.finish()
+    /// The tile's bytes and the CDFs it ended with, or none if the bytes would be more than
+    /// the budget.
+    pub(crate) fn finish(self) -> Option<(Vec<u8>, Cdfs)> {
+        let cdfs = self.cdfs;
+        self.w.finish().map(|bytes| (bytes, cdfs))
+    }
+
+    /// Whether the 4 × 4 block at `r`, `c` of the tile has been written.
+    fn written(&self, r: usize, c: usize) -> bool {
+        let t = self.tile;
+        let w = t.col_end - t.col_start;
+        self.tile.inside(r as isize, c as isize)
+            && self
+                .done
+                .get((r - t.row_start) * w + c - t.col_start)
+                .copied()
+                .unwrap_or(false)
     }
 
     fn partition(&mut self, node: &Node, r: usize, c: usize, bsl: u32) -> Result<(), Error> {
@@ -122,8 +154,9 @@ impl<'a> TileWriter<'a> {
         let has_rows = r + half < rows;
         let has_cols = c + half < cols;
         let split = matches!(node, Node::Split(_));
-        let above = r > 0 && u32::from(self.grid.size(r - 1, c)) < bsl;
-        let left = c > 0 && u32::from(self.grid.size(r, c - 1)) < bsl;
+        let (avail_u, avail_l) = (r > self.tile.row_start, c > self.tile.col_start);
+        let above = avail_u && u32::from(self.grid.size(r - 1, c)) < bsl;
+        let left = avail_l && u32::from(self.grid.size(r, c - 1)) < bsl;
         let ctx = usize::from(left) * 2 + usize::from(above);
         if has_rows && has_cols {
             let symbol = if split { PARTITION_SPLIT } else { 0 };
@@ -164,8 +197,8 @@ impl<'a> TileWriter<'a> {
     fn block(&mut self, b: &Block) -> Result<(), Error> {
         let (r, c) = (b.r, b.c);
         // read_skip( ), whose context is the same in every frame.
-        let skip_ctx = usize::from(r > 0 && self.grid.skip(r - 1, c))
-            + usize::from(c > 0 && self.grid.skip(r, c - 1));
+        let skip_ctx = usize::from(r > self.tile.row_start && self.grid.skip(r - 1, c))
+            + usize::from(c > self.tile.col_start && self.grid.skip(r, c - 1));
         self.w
             .symbol(usize::from(b.skip), at(&mut self.cdfs.skip, skip_ctx, 3)?);
         // read_cdef( ): the superblock's set, at its first block that isn't skipped.
@@ -184,14 +217,11 @@ impl<'a> TileWriter<'a> {
         }
         self.residual(b)?;
         let n = 1usize << b.bsl;
-        let (cols, rows) = (self.frame.mi_cols, self.frame.mi_rows);
-        for row in r..(r + n).min(rows) {
-            for flag in self
-                .done
-                .iter_mut()
-                .skip(row * cols + c)
-                .take(n.min(cols - c))
-            {
+        let t = self.tile;
+        let w = t.col_end - t.col_start;
+        for row in r..(r + n).min(t.row_end) {
+            let from = (row - t.row_start) * w + c - t.col_start;
+            for flag in self.done.iter_mut().skip(from).take(n.min(t.col_end - c)) {
                 *flag = true;
             }
         }
@@ -203,12 +233,12 @@ impl<'a> TileWriter<'a> {
         let (r, c) = (b.r, b.c);
         let context =
             |m: u8| usize::from(INTRA_MODE_CONTEXT.get(usize::from(m)).copied().unwrap_or(0));
-        let above = context(if r > 0 {
+        let above = context(if r > self.tile.row_start {
             self.grid.y_mode(r - 1, c)
         } else {
             mode::DC
         });
-        let left = context(if c > 0 {
+        let left = context(if c > self.tile.col_start {
             self.grid.y_mode(r, c - 1)
         } else {
             mode::DC

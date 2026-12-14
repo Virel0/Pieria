@@ -1,10 +1,10 @@
-//! Recording [`Dovi`]'s pass: its two dispatches between barriers, then the copy of its output
+//! Recording [`Dovi`]'s pass: its three stages between barriers, then the copy of its output
 //! over the input planes.
 
 use ash::vk;
 
 use super::super::{Plane, barrier};
-use super::{BAND_ROWS, Dovi};
+use super::{BAND_ROWS, CHUNK, Dovi, queue_header};
 
 type Stage = vk::PipelineStageFlags2;
 type Access = vk::AccessFlags2;
@@ -113,17 +113,140 @@ impl Dovi {
                 &[],
             );
             self.dispatch_bands(device, commands, self.stages[0]);
+            self.record_queue_reset(device, commands);
             device.cmd_pipeline_barrier2(
                 commands,
                 &vk::DependencyInfo::default().image_memory_barriers(&between),
             );
             self.dispatch_bands(device, commands, self.stages[1]);
+            self.dispatch_queued(device, commands);
             device.cmd_pipeline_barrier2(
                 commands,
                 &vk::DependencyInfo::default().image_memory_barriers(&after),
             );
         }
         self.record_copy(device, commands);
+    }
+
+    /// A barrier on the queue of steep conversions, whole.
+    fn queue_barrier(
+        &self,
+        (src_stage, src_access): (Stage, Access),
+        (dst_stage, dst_access): (Stage, Access),
+    ) -> vk::BufferMemoryBarrier2<'static> {
+        vk::BufferMemoryBarrier2::default()
+            .src_stage_mask(src_stage)
+            .src_access_mask(src_access)
+            .dst_stage_mask(dst_stage)
+            .dst_access_mask(dst_access)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .buffer(self.queue.buffer)
+            .offset(0)
+            .size(vk::WHOLE_SIZE)
+    }
+
+    /// Records emptying the queue of steep conversions for this picture's second stage: after
+    /// the last picture's third stage read it (its dispatches and its conversions), its header
+    /// is set as `queue_header` gives it, and made visible to the second stage.
+    ///
+    /// # Safety
+    ///
+    /// Recording on a compute queue.
+    unsafe fn record_queue_reset(&self, device: &ash::Device, commands: vk::CommandBuffer) {
+        let compute = Stage::COMPUTE_SHADER;
+        let read = Access::INDIRECT_COMMAND_READ | Access::SHADER_STORAGE_READ;
+        let to_write = [self.queue_barrier(
+            (Stage::DRAW_INDIRECT | compute, read),
+            (Stage::ALL_TRANSFER, Access::TRANSFER_WRITE),
+        )];
+        let to_use = [self.queue_barrier(
+            (Stage::ALL_TRANSFER, Access::TRANSFER_WRITE),
+            (
+                compute,
+                Access::SHADER_STORAGE_READ | Access::SHADER_STORAGE_WRITE,
+            ),
+        )];
+        let header = queue_header();
+        // SAFETY: recording on a compute queue, which updates buffers. The queue was made with
+        // TRANSFER_DST usage and holds its header, QUEUE_HEADER bytes (a multiple of 4, at most
+        // the 65,536 an update takes) at offset 0; the barriers order the update after the last
+        // picture's reads and before this one's second stage.
+        unsafe {
+            device.cmd_pipeline_barrier2(
+                commands,
+                &vk::DependencyInfo::default().buffer_memory_barriers(&to_write),
+            );
+            device.cmd_update_buffer(commands, self.queue.buffer, 0, &header);
+            device.cmd_pipeline_barrier2(
+                commands,
+                &vk::DependencyInfo::default().buffer_memory_barriers(&to_use),
+            );
+        }
+    }
+
+    /// Records the third stage after the second: a barrier making the second's writes to the
+    /// queue visible to indirect reads and the shader, and ordering the output samples the third
+    /// writes after the second's writes; then one indirect dispatch for each chunk of the queue,
+    /// from the dispatch the second stage counted for it (none where it queued nothing there).
+    ///
+    /// # Safety
+    ///
+    /// Recording on a compute queue, with this pass's set bound, after the second stage.
+    unsafe fn dispatch_queued(&self, device: &ash::Device, commands: vk::CommandBuffer) {
+        let compute = Stage::COMPUTE_SHADER;
+        let write = Access::SHADER_STORAGE_WRITE;
+        let general = ImageLayout::GENERAL;
+        let queued = [self.queue_barrier(
+            (compute, write),
+            (
+                Stage::DRAW_INDIRECT | compute,
+                Access::INDIRECT_COMMAND_READ | Access::SHADER_STORAGE_READ,
+            ),
+        )];
+        let outputs: Vec<_> = self
+            .output
+            .iter()
+            .map(|p| {
+                barrier(
+                    p.image,
+                    (general, general),
+                    (compute, write),
+                    (compute, write),
+                )
+            })
+            .collect();
+        // SAFETY: as the caller promises; the barrier names the queue and this pass's output
+        // planes, in GENERAL since the first barrier of `record`. The pipeline is this pass's,
+        // of its layout, whose push constant range is the 4 bytes written. The queue was made
+        // with INDIRECT_BUFFER usage and each chunk's dispatch sits at 16 + 16k, a multiple of
+        // 4, inside its header; the second stage counts at most CHUNK / 64 workgroups for one,
+        // within every device's limit of 65,535.
+        unsafe {
+            device.cmd_pipeline_barrier2(
+                commands,
+                &vk::DependencyInfo::default()
+                    .buffer_memory_barriers(&queued)
+                    .image_memory_barriers(&outputs),
+            );
+            device.cmd_bind_pipeline(commands, vk::PipelineBindPoint::COMPUTE, self.stages[2]);
+            for k in 0..self.chunks {
+                let first = k.saturating_mul(CHUNK as u32);
+                let flags = vk::ShaderStageFlags::COMPUTE;
+                device.cmd_push_constants(commands, self.layout, flags, 0, &first.to_ne_bytes());
+                let offset = 16 + 16 * u64::from(k);
+                device.cmd_dispatch_indirect(commands, self.queue.buffer, offset);
+            }
+            // Tests read the count back (`Dovi::steep`), so make the second stage's writes
+            // available to the host once the submission is waited for.
+            #[cfg(test)]
+            device.cmd_pipeline_barrier2(
+                commands,
+                &vk::DependencyInfo::default().buffer_memory_barriers(&[
+                    self.queue_barrier((compute, write), (Stage::HOST, Access::HOST_READ))
+                ]),
+            );
+        }
     }
 
     /// Records `stage` over the picture, a band of [`BAND_ROWS`] chroma rows at a time.

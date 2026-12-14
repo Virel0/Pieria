@@ -135,6 +135,46 @@ most of the rest are saturated and dark. So the differences are in how chroma is
 around edges: Pieria interpolates P and T bilinearly and averages I with CCM's filter, and
 the black box resamples its own way. Flat areas agree within a code or two.
 
+## Speed of the GPU pass (2026-12-14)
+
+Measured on a low-power integrated GPU (Mesa ANV, Vulkan Video decoding through its switch) on
+a 4-core machine, `pieria gpu-decode --dolby-vision 5` on two synthetic 4K streams of 60
+pictures each: `testsrc2`, H.265 Main 10 full range by x265's `fast` preset, an RPU after each
+access unit (luma in two second-order polynomial pieces, P and T by first-order regression, the
+display management matrices of the real stream above). They differ in their base layer:
+
+- A: `testsrc2`'s Y'CbCr codes taken as IPT as they are, so most colours lie far outside
+  BT.2020: about 1.64 million of a picture's 10.4 million conversions are steep (linear RGB
+  terms cancelling to under 1 % of their size), so take the double-float path.
+- B: `testsrc2`'s RGB turned into IPT-PQ-c2 through the inverse of those matrices, with SDR
+  white at 406 cd/m2: colours a real master could hold. 132 conversions of its last picture
+  are steep.
+
+GPU time a picture between timestamps around the pass (copy in and shader excluded):
+
+| Stream | As merged | Steep conversions queued | 32-bit floats only (wrong output, for scale) |
+|---|---|---|---|
+| A | 260 ms | 252 ms | 49 ms |
+| B | 58.3 ms | 52.6 ms | 49 ms |
+
+So on B, 132 scattered steep conversions cost about 6 ms a picture where they ran in place, as
+each held its group of invocations; queued, they cost almost nothing. On A the double-float
+arithmetic itself is the cost: a test build with room for all 1.64 million in the queue (each
+queued as its sample alone, its inputs read again) took 283 ms, more than in place, so the queue holds one conversion in sixteen and the rest
+run in place as before. Whole jobs, median of five runs after one to warm up, wall / processor
+seconds / peak MiB, against ffmpeg n9.1's `libplacebo` (`apply_dolbyvision`, Vulkan decoding)
+as a black box:
+
+| Stream | Pieria as merged | Pieria, steep conversions queued | ffmpeg |
+|---|---|---|---|
+| A | 17.23 / 0.34 / 22 | 16.73 / 0.35 / 22 | 4.71 / 1.38 / 255 |
+| B | 5.09 / 0.30 / 22 | 4.77 / 0.31 / 21 | 4.70 / 1.38 / 252 |
+
+Both streams' output is byte for byte what the pass wrote before (1,492,992,000 bytes each).
+Stream A stays far slower than ffmpeg: a steep conversion costs about 27 times a 32-bit one
+(some 211 ms for 1.64 million against 49 ms for 10.4 million), and making it cheaper would
+change the codes written.
+
 ## Chosen, not observed
 
 - A sample at or above the last pivot takes the last piece (CCM's pseudo-code points one past
