@@ -74,6 +74,36 @@ fn window<'a, const N: usize>(
     }
 }
 
+/// The prediction at a whole-sample vector (8-246, 8-266 at fraction 0) of a `W` x `h` block
+/// whose samples at (`x0`, `y0`) lie inside the plane: its samples as they are, each row copied
+/// straight from its line to `out` (rows `N / 16` or `N / 8` apart for luma or chroma), with no
+/// window between. Says whether it did, which it doesn't where the block reaches past the
+/// plane's edge.
+#[inline(always)]
+fn whole_samples<'a, const W: usize, const N: usize>(
+    lines: &impl Fn(usize) -> &'a [u8],
+    (pw, ph): (usize, usize),
+    (x0, y0): (isize, isize),
+    h: usize,
+    out: &mut [u8; N],
+) -> bool {
+    let (Ok(x0), Ok(y0)) = (usize::try_from(x0), usize::try_from(y0)) else {
+        return false;
+    };
+    if x0 + W > pw || y0 + h > ph {
+        return false;
+    }
+    let pitch = if N == 256 { PITCH } else { 8 };
+    for (r, row) in out.chunks_exact_mut(pitch).take(h).enumerate() {
+        let src = lines(y0 + r).get(x0..).and_then(<[u8]>::first_chunk::<W>);
+        match (row.first_chunk_mut::<W>(), src) {
+            (Some(dst), Some(src)) => *dst = *src,
+            _ => return false,
+        }
+    }
+    true
+}
+
 /// Row `r` of a window from column `c`, `W` samples.
 #[inline(always)]
 fn row<const W: usize>(win: &[u8], r: usize, c: usize) -> &[u8] {
@@ -269,6 +299,9 @@ fn luma_w<'a, const W: usize>(
     let xi = x as isize + (mv[0] >> 2) as isize;
     let yi = y as isize + (mv[1] >> 2) as isize;
     let (fx, fy) = (mv[0] & 3, mv[1] & 3);
+    if (fx, fy) == (0, 0) && whole_samples::<W, 256>(&lines, size, (xi, yi), h, out) {
+        return;
+    }
     let mut win = [0u8; ROWS * STRIDE];
     window(lines, size, (xi - 2, yi - 2), (W + 5, h + 5), &mut win);
     let mut other = [0u8; 256];
@@ -338,6 +371,9 @@ fn chroma_w<'a, const W: usize>(
     let xi = x as isize + (mv[0] >> 3) as isize;
     let yi = y as isize + (mv[1] >> 3) as isize;
     let (fx, fy) = ((mv[0] & 7) as u16, (mv[1] & 7) as u16);
+    if (fx, fy) == (0, 0) && whole_samples::<W, 64>(&lines, size, (xi, yi), h, out) {
+        return;
+    }
     let mut win = [0u8; 9 * STRIDE];
     window(lines, size, (xi, yi), (W + 1, h + 1), &mut win);
     let weights = [(8 - fx) * (8 - fy), fx * (8 - fy), (8 - fx) * fy, fx * fy];

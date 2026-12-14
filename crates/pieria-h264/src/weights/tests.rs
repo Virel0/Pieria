@@ -28,3 +28,24 @@ fn weighting_rounds_and_clips() {
     // ((100 + 50 + 1) >> 1) + ((−7 + 1) >> 1) = 75 − 3
     assert_eq!(two(100, 50, &w), 72);
 }
+
+#[test]
+fn unit_weights_without_offsets_change_nothing() {
+    // What motion compensation writes as unweighted (`mc::put`): weights of `1 << logWD` and
+    // no offsets, as implicit weights are midway between two references.
+    for log_wd in 0..8 {
+        let unit = 1 << log_wd;
+        let w = Weight {
+            log_wd,
+            w: [unit, unit],
+            o: [0, 0],
+        };
+        for a in 0..=255u8 {
+            assert_eq!(one(a, unit, 0, log_wd), a, "{log_wd} {a}");
+            for b in 0..=255u8 {
+                let mean = ((u16::from(a) + u16::from(b) + 1) >> 1) as u8;
+                assert_eq!(two(a, b, &w), mean, "{log_wd} {a} {b}");
+            }
+        }
+    }
+}
