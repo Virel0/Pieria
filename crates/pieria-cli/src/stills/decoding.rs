@@ -1,5 +1,6 @@
 //! Decoding the frames a plan picks — keyframes only, or every frame of a window — on a GPU
-//! (H.264, H.265, AV1) or on the processor (MPEG-2), handing on each picture with its time.
+//! (H.264, H.265, AV1) or on the processor (MPEG-2, and H.264 with `--api cpu` or where the
+//! machine has no GPU interface), handing on each picture with its time.
 //!
 //! Decoders put pictures out in presentation order without their times, so the times come from
 //! the frames fed: each picture takes the earliest time of the frames fed and not yet shown. A
@@ -177,9 +178,9 @@ impl Picker {
 }
 
 /// Decodes what `plan` picks of `opened`'s video, handing each picture to `each`, through a
-/// GPU (`api` choosing the interface) or, for MPEG-2, on the processor with `threads`. Gives
-/// the decoder used: `vulkan`, `vaapi`, `nvdec` or `cpu`. Pictures `want` passes over may come
-/// to `each` or not.
+/// GPU (`api` choosing the interface) or on the processor with `threads`: MPEG-2 always, H.264
+/// as `api` and the machine say ([`crate::gpu_decode::cpu::chosen`]). Gives the decoder used:
+/// `vulkan`, `vaapi`, `nvdec` or `cpu`. Pictures `want` passes over may come to `each` or not.
 pub(crate) fn decode(
     opened: &Opened,
     plan: Plan,
@@ -202,11 +203,18 @@ pub(crate) fn decode(
         Codec::Av1 => GpuCodec::Av1,
     };
     let mut shown = 0;
-    match gpu(opened, plan, (api, codec), limits, (want, each), &mut shown) {
+    match gpu(
+        opened,
+        plan,
+        (api, codec, threads),
+        limits,
+        (want, each),
+        &mut shown,
+    ) {
         Err(stopped) if api == Api::Auto && shown == 0 && stopped.nvdec_takes_over(0) => gpu(
             opened,
             plan,
-            (Api::Nvdec, codec),
+            (Api::Nvdec, codec, threads),
             limits,
             (want, each),
             &mut shown,

@@ -1,18 +1,19 @@
-//! `pieria trickplay FILE DIR --width W [--height H] [--interval SECONDS] [--columns N]
-//! [--rows N] [--stream N] [--api auto|vulkan|vaapi|nvdec] [--threads N]`: seek-bar previews,
-//! as Melete has ffmpeg make them (`docs/decisions/trickplay.md`). Keyframes alone are decoded:
-//! the first, then each shown at least `--interval` seconds (10 by default) after the last one
-//! taken. Each is resized to W by H (H keeps the picture's shape, even, by default), widened to
-//! full range, and tiled left to right and top to bottom into sheets of `--columns` by `--rows`
-//! (10 by 10), written to DIR as `0.jpg`, `1.jpg`… with the tiles left over black. The sheets
-//! are baseline JPEG from `pieria-jpeg`, at T.81's example tables scaled to 40 percent, which
-//! matches the quality of ffmpeg's `-q:v 5`.
+//! `pieria trickplay FILE DIR --width W [--height H] [--interval SECONDS] [--columns N] [--rows N]
+//! [--stream N] [--api auto|vulkan|vaapi|nvdec|cpu] [--threads N]`: seek-bar previews, as Melete
+//! has ffmpeg make them (`docs/decisions/trickplay.md`). Keyframes alone are decoded: the first,
+//! then each shown at least `--interval` seconds (10 by default) after the last one taken. Each is
+//! resized to W by H (H keeps the picture's shape, even, by default), widened to full range, and
+//! tiled left to right and top to bottom into sheets of `--columns` by `--rows` (10 by 10), written
+//! to DIR as `0.jpg`, `1.jpg`… with the tiles left over black. The sheets are baseline JPEG from
+//! `pieria-jpeg`, at T.81's example tables scaled to 40 percent, which matches the quality of
+//! ffmpeg's `-q:v 5`.
 //!
 //! It prints Melete's index of them as one line of JSON: the pictures' `width` and `height`,
 //! the `columns` and `rows`, the number of `sheets`, and each picture's time in seconds
 //! (`times`), as ffmpeg's `showinfo` gives it: from the file's start, or in a transport stream
 //! from the video stream's first frame. `decoder` names what decoded them: `vulkan`, `vaapi`,
-//! `nvdec`, or `cpu` for MPEG-2.
+//! `nvdec`, or `cpu` for MPEG-2 and for H.264 decoded on the processor: with `--api cpu`, or
+//! with `auto` where the machine has no GPU interface at all, as `gpu-decode` chooses.
 
 use std::cell::Cell;
 use std::ffi::OsString;

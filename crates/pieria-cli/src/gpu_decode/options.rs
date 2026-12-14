@@ -85,7 +85,7 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
     }
     wanted.burn = subtitles.is_some();
     // Only Vulkan Video's decoders process pictures.
-    if wanted.any() && matches!(api, Api::Vaapi | Api::Nvdec) {
+    if wanted.any() && matches!(api, Api::Vaapi | Api::Nvdec | Api::Cpu) {
         return None;
     }
     Some(Options {

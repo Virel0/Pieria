@@ -6,7 +6,7 @@
 //! pieria transcode FILE DIR --video N --starts NS,NS,... [--from SEGMENT]
 //!                  --codec h264|h265 [--bitrate B [--rate-control cbr|vbr] | --qp N]
 //!                  [--format ts|fmp4] [--offset-ms MS]
-//!                  [--api auto|vulkan|vaapi] [--encoder auto|vulkan|vaapi|nvenc]
+//!                  [--api auto|vulkan|vaapi|cpu] [--encoder auto|vulkan|vaapi|nvenc]
 //!                  [--quality-level L] [--preset p1..p7]
 //!                  [--device N] [--scale WxH | --height H] [--filter bilinear|bicubic]
 //!                  [--depth 8|10] [--matrix bt709|bt601] [--tonemap sdr|N]
@@ -20,8 +20,10 @@
 //! their place in `pieria probe`'s report. The video is H.264, H.265 or AV1, decoded as
 //! `gpu-decode` decodes it ([`video`]): through Vulkan Video where its pictures are processed,
 //! which only Vulkan Video's decoders do; otherwise through VA-API where no Vulkan device
-//! decodes an H.264 or H.265 stream and a VA-API driver does, and Vulkan Video elsewhere. NVDEC
-//! isn't used. `--api vulkan` or `vaapi` names one (VA-API only without processing).
+//! decodes an H.264 or H.265 stream and a VA-API driver does, and Vulkan Video elsewhere; H.264
+//! on the processor where the machine has no GPU interface at all. NVDEC isn't used. `--api
+//! vulkan`, `vaapi` or `cpu` names one (VA-API and the processor only without processing, the
+//! processor for H.264 alone).
 //! `--device` numbers the decoder's devices and the encoder's, each as its
 //! interface lists them.
 //!
@@ -53,7 +55,8 @@
 //! subtitles in as `gpu-decode` does, timed from the video stream's first picture.
 //!
 //! **Encoding.** [`encoders`]: `--encoder auto` takes Vulkan Video, or VA-API where Vulkan
-//! Video can't encode the settings, only on the GPU that decoded ([`placement`]); `vaapi`,
+//! Video can't encode the settings, only on the GPU that decoded ([`placement`]), or after
+//! decoding on the processor on `--device`'s GPU or the first; `vaapi`,
 //! `vulkan` and `nvenc` one alone (NVENC's preset is
 //! `--preset`, P4 by default). `--bitrate` (bits per second, or with `k` or `M`) is VBR unless
 //! `--rate-control cbr`; without it, QP 23 or `--qp`.
@@ -78,7 +81,8 @@ use pieria_probe::{Container, Details, Report};
 use pieria_remux::{File, Start, Tracks};
 use serde::Serialize;
 
-use crate::gpu_decode::nvdec::{Api, open_decoder};
+use crate::gpu_decode::decoder::Decoder;
+use crate::gpu_decode::nvdec::{Api, with_decoder};
 use crate::{Failure, USAGE, failure, open, print_json};
 
 mod audio;
@@ -256,24 +260,39 @@ fn run_threads(
     o: &Options,
     plan: &Plan,
     (input, processing): (&video::Input<'_>, &video::Processing<'_>),
-    mut encoding: Encoding<'_>,
+    encoding: Encoding<'_>,
     zero_ns: i64,
 ) -> Result<((&'static str, String), Encoded), Failure> {
     let limits = Limits::default();
-    let (mut gpu, mut va) = (None, None);
     let device = o.encoder.device;
     // As `gpu-decode` chooses: only Vulkan Video's decoders process pictures.
     let api = match o.api {
         Api::Auto if processing.wanted.any() => Api::Vulkan,
         api => api,
     };
-    let mut decoder = open_decoder(&mut gpu, &mut va, api, input.codec, device, &limits)
-        .map_err(|s| s.failure)?;
+    let run = |decoder: &mut Decoder<'_>| {
+        let result = decode_and_encode(o, plan, (input, processing), decoder, (encoding, zero_ns));
+        let name = decoder.device_name().unwrap_or_default().to_owned();
+        Ok(((decoder.api(), name), result))
+    };
+    let (decoded_by, result) =
+        with_decoder((api, input.codec, device), (None, &limits), run).map_err(|s| s.failure)?;
+    Ok((decoded_by, result?))
+}
+
+/// Decodes with `decoder` as [`run_threads`] says, the encoding and audio threads beside it.
+fn decode_and_encode(
+    o: &Options,
+    plan: &Plan,
+    (input, processing): (&video::Input<'_>, &video::Processing<'_>),
+    decoder: &mut Decoder<'_>,
+    (mut encoding, zero_ns): (Encoding<'_>, i64),
+) -> Result<Encoded, Failure> {
     let from_ns = plan.starts.get(plan.from).copied().unwrap_or(0);
     let (pictures, receive) = mpsc::sync_channel::<Fed>(PICTURES_AHEAD);
     let (back, returned) = mpsc::channel::<Vec<u8>>();
     let (tell, decoded_on) = mpsc::channel::<placement::DecodedOn>();
-    let result = thread::scope(|scope| {
+    thread::scope(|scope| {
         let mut audio_thread = None;
         if let Some(wanted) = &o.audio {
             let (send, frames) = mpsc::sync_channel(AUDIO_AHEAD);
@@ -314,7 +333,7 @@ fn run_threads(
             // The encoder may have stopped already; its failure is given below.
             let _ = tell.send(on);
         };
-        let decoded = video::decode(input, &mut decoder, processing, (&mut out, &mut on_device));
+        let decoded = video::decode(input, decoder, processing, (&mut out, &mut on_device));
         // Only a decode that finished says so: otherwise the encoder writes nothing more.
         if decoded.is_ok() {
             // The encoder may have stopped already; its failure is given below.
@@ -331,11 +350,7 @@ fn run_threads(
             (Err(d), _) => Err(d),
             (Ok(_), encoded) => encoded,
         }
-    });
-    let api = decoder.api();
-    let name = decoder.device_name().unwrap_or_default().to_owned();
-    drop(decoder);
-    Ok(((api, name), result?))
+    })
 }
 
 /// The bit depth of a decoded picture, from its size: two bytes a sample are P010's.

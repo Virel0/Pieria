@@ -126,3 +126,28 @@ fn two_gpus_of_one_name_are_told_apart_by_their_number() {
     let got = placements(&wanted(Choice::Auto, None), &decoded, &twins, &nodes).unwrap();
     assert_eq!(got, [Placement::Vulkan(Some(1)), Placement::Vaapi(Some(1))]);
 }
+
+#[test]
+fn auto_after_the_processor_decoded_takes_one_gpu() {
+    let (vulkan, nodes) = machine();
+    let cpu = on("cpu", "processor");
+    // The first Vulkan device, or `--device`'s, then the render node on the same GPU only.
+    let got = placements(&wanted(Choice::Auto, None), &cpu, &vulkan, &nodes).unwrap();
+    assert_eq!(got, [Placement::Vulkan(Some(0))]);
+    let got = placements(&wanted(Choice::Auto, Some(1)), &cpu, &vulkan, &nodes).unwrap();
+    assert_eq!(got, [Placement::Vulkan(Some(1)), Placement::Vaapi(Some(0))]);
+    // Without Vulkan devices, the render node `--device` numbers, or the first.
+    let got = placements(&wanted(Choice::Auto, None), &cpu, &[], &nodes).unwrap();
+    assert_eq!(got, [Placement::Vaapi(Some(0))]);
+    let got = placements(&wanted(Choice::Auto, Some(1)), &cpu, &[], &nodes).unwrap();
+    assert_eq!(got, [Placement::Vaapi(Some(1))]);
+    // No GPU at all, or no node of that number: status 4, saying so.
+    let refused = placements(&wanted(Choice::Auto, None), &cpu, &[], &[]).unwrap_err();
+    assert_eq!(refused.code, 4);
+    assert!(refused.message.contains("processor"), "{}", refused.message);
+    let refused = placements(&wanted(Choice::Auto, Some(2)), &cpu, &[], &nodes);
+    assert_eq!(refused.unwrap_err().code, 4);
+    // An encoder named is used as named.
+    let got = placements(&wanted(Choice::Nvenc, Some(1)), &cpu, &vulkan, &nodes).unwrap();
+    assert_eq!(got, [Placement::Nvenc(Some(1))]);
+}

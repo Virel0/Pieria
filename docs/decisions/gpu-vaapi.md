@@ -62,7 +62,7 @@ from the surface (`vaDeriveImage`) or, where the driver can't derive one, throug
 Pieria's own that the driver copies into (`vaGetImage`); every plane's rows are checked to lie
 inside the mapped buffer, whose size `Limits` bounds.
 
-`pieria gpu-decode --api auto|vulkan|vaapi|nvdec` chooses the interface, and `--device` counts
+`pieria gpu-decode --api auto|vulkan|vaapi|nvdec|cpu` chooses the interface, and `--device` counts
 the chosen interface's devices (render nodes for VA-API). `vulkan`, `vaapi` and `nvdec` use that
 interface alone; `vaapi` refuses AV1 (exit status 4). With `auto`, the default, an H.264 or H.265
 stream with no `--device` goes through VA-API where no Vulkan device offers the codec's decoding

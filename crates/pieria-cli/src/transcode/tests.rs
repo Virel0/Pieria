@@ -214,3 +214,98 @@ fn vaapi_decoding_is_refused_up_front_where_the_depth_changes() {
     assert_eq!(refused.code, 2, "{}", refused.message);
     let _ = std::fs::remove_dir_all(out);
 }
+
+/// Each picture `transcode`'s decoding hands on from `name` through `--api cpu`, as its time on
+/// the file's timeline and its CRC-32, and the device it says decoded.
+fn decoded_on_the_processor(name: &str) -> (Vec<(i64, u32)>, Vec<placement::DecodedOn>) {
+    use crate::gpu_decode::container::tests::crc32;
+    use crate::gpu_decode::run::Stopped;
+    let limits = Limits::default();
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/files");
+    let source = std::fs::File::open(path.join(name)).unwrap();
+    let report = pieria_probe::probe(&source, &limits).unwrap();
+    let read = match report.container {
+        Container::Matroska => Read::Matroska(pieria_mkv::read(&source, &limits).unwrap()),
+        _ => Read::Mp4(pieria_mp4::read(&source, &limits).unwrap()),
+    };
+    let file = read.file();
+    let (stream, codec) = video_stream(&report, 0).unwrap();
+    let Details::Video(details) = &stream.details else {
+        panic!("{name}: no video")
+    };
+    let input = video::Input {
+        source: &source,
+        file: &file,
+        stream,
+        codec,
+        tracks: Tracks {
+            video: stream.id,
+            audio: None,
+            reorder_frames: details.reorder_frames.unwrap_or(0),
+            frame_rate: details.frame_rate.unwrap_or((1, 1)),
+            audio_samples: None,
+        },
+        start: None,
+    };
+    let wanted = crate::gpu_decode::process::Wanted::default();
+    let processing = video::Processing {
+        wanted: &wanted,
+        script: None,
+    };
+    let (mut got, mut told) = (Vec::new(), Vec::new());
+    let threads = Some(pieria_core::Threads::new(2));
+    let decoded = with_decoder((Api::Cpu, codec, None), (threads, &limits), |d| {
+        let mut out = |f: &pieria_gpu::decode::Frame<'_>, ns| {
+            got.push((ns, crc32(f.data)));
+            Ok(())
+        };
+        let mut on_device = |on| told.push(on);
+        video::decode(&input, d, &processing, (&mut out, &mut on_device)).map_err(Stopped::from)
+    });
+    assert_eq!(decoded.map_err(|s| s.failure.code), Ok(got.len() as u64));
+    (got, told)
+}
+
+#[test]
+fn decodes_h264_on_the_processor_as_ffmpeg_does_at_the_files_times() {
+    use crate::gpu_decode::container::tests::crcs;
+    let files = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/files");
+    let want = crcs(&files.join("h264-pyramid-176x144.crc"));
+    for name in ["h264-pyramid-176x144.mkv", "h264-pyramid-176x144.mp4"] {
+        let (got, told) = decoded_on_the_processor(name);
+        let (times, frames): (Vec<i64>, Vec<u32>) = got.into_iter().unzip();
+        assert_eq!(frames, want, "{name}");
+        for (n, pair) in times.windows(2).enumerate() {
+            let step = pair[1] - pair[0];
+            assert!(
+                (step - 41_666_667).abs() <= 1_000_000,
+                "{name}: {n}: {step}"
+            );
+        }
+        let processor = placement::DecodedOn {
+            api: "cpu",
+            name: "processor".to_owned(),
+            index: None,
+        };
+        assert_eq!(told, [processor], "{name}");
+    }
+    // The whole run: encoded where a GPU encodes, else refused with status 4 for want of one.
+    let out = std::env::temp_dir().join(format!("pieria-transcode-cpu-{}", std::process::id()));
+    let args: Vec<OsString> = [files.join("h264-pyramid-176x144.mkv"), out.clone()]
+        .into_iter()
+        .map(OsString::from)
+        .chain(
+            [
+                "--video", "0", "--starts", "0", "--codec", "h264", "--api", "cpu",
+            ]
+            .into_iter()
+            .map(OsString::from),
+        )
+        .collect();
+    let o = options::options(&args).unwrap();
+    match transcode(&o) {
+        Ok(summary) => assert_eq!(summary.decode_api, "cpu"),
+        Err(f) => assert_eq!(f.code, 4, "{}", f.message),
+    }
+    let _ = std::fs::remove_dir_all(out);
+}

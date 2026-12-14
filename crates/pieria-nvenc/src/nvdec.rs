@@ -23,6 +23,12 @@ use crate::sys::{Nvdec, Submission};
 pub(crate) use av1::tiles_inside;
 pub use layout::{Av1Layout, DeviceSizes};
 
+/// Whether NVDEC may be used here: NVIDIA's libraries for it load. No CUDA context is made and
+/// no device is opened, so a machine with the libraries and no usable NVIDIA GPU says yes too.
+pub fn present() -> bool {
+    crate::sys::libraries_load()
+}
+
 /// Where decoded frames go: called with each in output order.
 pub type Sink<'a> = dyn FnMut(&Frame<'_>) -> std::io::Result<()> + 'a;
 

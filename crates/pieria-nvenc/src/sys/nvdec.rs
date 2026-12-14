@@ -70,6 +70,13 @@ pub(crate) struct Nvdec {
     _cuda_library: Library,
 }
 
+/// Whether NVIDIA's libraries for NVDEC, `libcuda.so.1` and `libnvcuvid.so.1`, load here. No
+/// context is made and no device is asked for.
+pub(crate) fn libraries_load() -> bool {
+    let what = "an NVDEC library couldn't be loaded";
+    load(CUDA_LIBRARY, what).is_ok() && load(CUVID_LIBRARY, what).is_ok()
+}
+
 impl Nvdec {
     /// Loads NVIDIA's driver and makes a CUDA context on the device numbered `device` from 0, in
     /// CUDA's order; one past the last gives [`Error::NoDevice`].

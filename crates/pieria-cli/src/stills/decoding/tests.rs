@@ -288,3 +288,39 @@ fn stops_leaving_out_once_a_sequence_allows_more_sub_layers() {
     assert!(!skipping.may_leave_out(&opened, &[0, 0, 0, 3, 2 << 1, 2, 0x80]));
     assert!(!skipping.may_leave_out(&opened, &trail_n));
 }
+
+#[test]
+fn decodes_h264_on_the_processor_bit_for_bit_at_each_frames_time() {
+    use crate::gpu_decode::container::tests::{crc32, crcs};
+    use crate::stills::reading::open_video;
+    // Every frame of the file through `--api cpu`, on several threads: each picture as
+    // `pieria-h264` alone and ffmpeg's decoder give it, at its frame's time, 24 a second.
+    let limits = Limits::default();
+    let files = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/files");
+    let want_crcs = crcs(&files.join("h264-pyramid-176x144.crc"));
+    for name in ["h264-pyramid-176x144.mkv", "h264-pyramid-176x144.mp4"] {
+        let opened = open_video(&files.join(name).into_os_string(), None, &limits).unwrap();
+        let plan = Plan::Window {
+            from_ns: opened.start_ns,
+            until_ns: opened.start_ns + 10_000_000_000,
+        };
+        let want: Want = Rc::new(|_, _| true);
+        let mut got = Vec::new();
+        let mut each = |s: Shown<'_>| {
+            let View::Gpu(f) = s.view else {
+                panic!("{name}: not an NV12 frame")
+            };
+            got.push((s.pts_ns, crc32(f.data)));
+            Ok(())
+        };
+        let api = (Api::Cpu, Threads::new(3));
+        let decoder = decode(&opened, plan, api, &limits, &want, &mut each).unwrap();
+        assert_eq!(decoder, "cpu");
+        let (times, frames): (Vec<i64>, Vec<u32>) = got.into_iter().unzip();
+        assert_eq!(frames, want_crcs, "{name}");
+        for (n, t) in times.iter().enumerate() {
+            let at = opened.start_ns + n as i64 * 1_000_000_000 / 24;
+            assert!((t - at).abs() <= 1_000_000, "{name}: frame {n} at {t}");
+        }
+    }
+}

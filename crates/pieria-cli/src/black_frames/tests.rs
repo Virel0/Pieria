@@ -111,3 +111,36 @@ fn measures_a_bt709_frame_as_ffmpegs_grey_does() {
 
 /// The seconds of the dark clip measured to the point, of 25.
 const EXACT_DARK: usize = 10;
+
+#[test]
+fn measures_the_frames_ffmpeg_measures_from_h264_on_the_processor() {
+    // The share file's frames coded as H.264 with B-frames: every second as ffmpeg measures
+    // it, on one thread and on several.
+    for threads in ["1", "3"] {
+        for (start, length, want) in ffmpeg_windows("h264-share-96x64.blackframe") {
+            let mut command = vec![file("h264-share-96x64.mkv")];
+            let flags = format!("--start {start} --length {length} --api cpu --threads {threads}");
+            command.extend(args(&flags));
+            let o = options(&command).unwrap();
+            assert_eq!(o.api, Api::Cpu);
+            let report = measure(&o).unwrap();
+            assert_eq!(
+                report.frames, want,
+                "from {start} for {length}, {threads} threads"
+            );
+            assert_eq!(
+                (report.width, report.height, report.decoder),
+                (160, 106, "cpu")
+            );
+        }
+    }
+    // Another codec isn't decoded on the processor.
+    let mut command = vec![
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/files/hevc-open-gop-176x144.mkv")
+            .into_os_string(),
+    ];
+    command.extend(args("--api cpu"));
+    let refused = measure(&options(&command).unwrap()).map(|_| ());
+    assert_eq!(refused.map_err(|f| f.code), Err(4));
+}

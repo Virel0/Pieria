@@ -1,8 +1,8 @@
-//! `pieria gpu-decode IN -o OUT [--device N] [--api auto|vulkan|vaapi|nvdec]`: decodes an H.264
-//! or H.265 Annex B byte stream, an AV1 stream, or the H.264, H.265 or AV1 video of a Matroska
-//! or MP4 file, on a GPU through Vulkan Video, VA-API or NVIDIA's NVDEC and writes the pictures
-//! in output order, cropped as the stream says, then prints a summary as one line of JSON, which
-//! names the interface that finished (`api`).
+//! `pieria gpu-decode IN -o OUT [--device N] [--api auto|vulkan|vaapi|nvdec|cpu]`: decodes an
+//! H.264 or H.265 Annex B byte stream, an AV1 stream, or the H.264, H.265 or AV1 video of a
+//! Matroska or MP4 file, on a GPU through Vulkan Video, VA-API or NVIDIA's NVDEC, or H.264 on the
+//! processor, and writes the pictures in output order, cropped as the stream says, then prints a
+//! summary as one line of JSON, which names the interface that finished (`api`).
 //!
 //! The pictures are raw, one after another: NV12 at 8 bits (each picture's luma plane, then its
 //! Cb and Cr samples interleaved at half size), P010 at 10 bits (the same, each sample in the
@@ -26,9 +26,14 @@
 //! no GPU here decodes the stream: its profile, format or a coding tool isn't one the GPU path
 //! takes, or no device offers it.
 //!
-//! `--api` chooses the interface ([`nvdec::chosen`], [`vaapi::chosen`]): `vulkan` alone,
-//! `vaapi` alone for H.264 and H.265, or `nvdec` alone for AV1 on the CUDA device `--device`
-//! numbers (0 by default). Without it, or with `auto`, an H.264 or H.265 stream with no
+//! `--api` chooses the interface ([`nvdec::chosen`], [`vaapi::chosen`], [`cpu::chosen`]):
+//! `vulkan` alone, `vaapi` alone for H.264 and H.265, `nvdec` alone for AV1 on the CUDA device
+//! `--device` numbers (0 by default), or `cpu` alone for H.264, decoded by `pieria-h264` on as
+//! many threads as are free, whatever GPUs the machine has (`--device` isn't used; another codec
+//! is refused with status 4, as are fields and MBAFF frames, which it doesn't decode yet). Without
+//! it, or with `auto`, an H.264 stream with no `--device` is decoded on the processor where the
+//! machine has no GPU interface at all: no render node, no NVIDIA library for NVDEC and no
+//! Vulkan device that decodes video. Otherwise an H.264 or H.265 stream with no
 //! `--device` goes through VA-API where no Vulkan device offers the codec's decoding and a VA-API
 //! driver does, chosen before decoding starts; any other stream goes through Vulkan Video, and
 //! NVDEC (on the first CUDA device) takes an AV1 stream over where Vulkan Video can't decode it,
@@ -42,7 +47,8 @@
 //! or HDR (PQ or HLG) tone-mapped to SDR BT.709 for an SDR white of 203 cd/m2 (`sdr`) or N.
 //! The summary then gives the output's size and the GPU's time in the shader. Only Vulkan
 //! Video's decoders process pictures so far: with any of these, `auto` means `vulkan`, so
-//! neither VA-API nor NVDEC is chosen or takes over, and `--api vaapi` or `nvdec` is refused.
+//! neither VA-API, NVDEC nor the processor is chosen or takes over, and `--api vaapi`, `nvdec`
+//! or `cpu` is refused.
 //!
 //! `--subtitles FILE` burns subtitles into each picture after that processing, on the GPU
 //! ([`burn`]). Fonts are searched in order: FILE's attached fonts, those in `--fonts DIR`, the
@@ -80,6 +86,7 @@ mod attempt;
 mod av1;
 pub(crate) mod burn;
 pub(crate) mod container;
+pub(crate) mod cpu;
 pub(crate) mod decoder;
 #[cfg(feature = "dolby-vision-5")]
 mod dovi;
@@ -104,7 +111,7 @@ const CHUNK: usize = 1 << 20;
 /// The summary printed when the decode is done.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct Summary {
-    /// `vulkan`, `vaapi` or `nvdec`.
+    /// `vulkan`, `vaapi`, `nvdec` or `cpu`.
     pub(crate) api: &'static str,
     pub(crate) device: String,
     pub(crate) codec: &'static str,
@@ -335,8 +342,9 @@ fn open_input(name: &OsString, limits: &Limits) -> Result<Opened, Failure> {
 }
 
 /// Decodes the input as the options say: through the interface `--api` names, or as Pieria
-/// chooses, through VA-API or Vulkan Video, with NVDEC taking AV1 over where Vulkan Video can't
-/// decode it or stops partway ([`run`]). With processing asked for, only Vulkan Video.
+/// chooses, on the processor, through VA-API or Vulkan Video, with NVDEC taking AV1 over where
+/// Vulkan Video can't decode it or stops partway ([`run`]). With processing asked for, only
+/// Vulkan Video.
 fn decode(options: &Options) -> Result<Summary, Failure> {
     let started = Instant::now();
     let chosen = container::choose(&options.input, options.video_stream, &Limits::default())?;

@@ -129,7 +129,7 @@ const USAGE: &str = "usage: pieria probe FILE
                          [--qp N | --bitrate B [--rate-control cbr|vbr]] [--quality-level L]
                          [--device N] [--gop N] [--pixel-format nv12|yuv420p|p010]
                          [--api vulkan|vaapi]
-       pieria gpu-decode IN -o OUT [--device N] [--api auto|vulkan|vaapi|nvdec]
+       pieria gpu-decode IN -o OUT [--device N] [--api auto|vulkan|vaapi|nvdec|cpu]
                          [--video-stream N] [--scale WxH] [--filter bilinear|bicubic]
                          [--depth 8|10] [--matrix bt709|bt601] [--tonemap sdr|N]
                          [--subtitles FILE [--subtitle-stream N] [--fonts DIR]
@@ -137,7 +137,7 @@ const USAGE: &str = "usage: pieria probe FILE
        pieria transcode FILE DIR --video N --starts NS,NS,... [--from SEGMENT]
                         --codec h264|h265 [--bitrate B [--rate-control cbr|vbr] | --qp N]
                         [--format ts|fmp4] [--offset-ms MS]
-                        [--api auto|vulkan|vaapi] [--encoder auto|vulkan|vaapi|nvenc]
+                        [--api auto|vulkan|vaapi|cpu] [--encoder auto|vulkan|vaapi|nvenc]
                         [--quality-level L]
                         [--preset p1..p7] [--device N] [--scale WxH | --height H]
                         [--filter bilinear|bicubic] [--depth 8|10] [--matrix bt709|bt601]
@@ -152,10 +152,11 @@ const USAGE: &str = "usage: pieria probe FILE
                     [--tuning high-quality|low-latency|ultra-low-latency] [--lookahead N]
                     [--aq] [--frames N]
        pieria trickplay FILE DIR --width W [--height H] [--interval SECONDS] [--columns N]
-                        [--rows N] [--stream N] [--api auto|vulkan|vaapi|nvdec] [--threads N]
+                        [--rows N] [--stream N] [--api auto|vulkan|vaapi|nvdec|cpu]
+                        [--threads N]
        pieria black-frames FILE [STREAM] [--start SECONDS] [--length SECONDS]
-                           [--threshold LEVEL] [--width W] [--api auto|vulkan|vaapi|nvdec]
-                           [--threads N]
+                           [--threshold LEVEL] [--width W]
+                           [--api auto|vulkan|vaapi|nvdec|cpu] [--threads N]
        pieria ssim [--threads N] [--window gaussian|8x8] --width W --height H
                    --format yuv420p|yuv420p10le|nv12|p010 REFERENCE COPY
        pieria nmr [--threads N] [--delay SAMPLES] --channels C --rate HZ REFERENCE COPY

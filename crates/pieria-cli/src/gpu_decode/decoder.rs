@@ -1,4 +1,5 @@
-//! A decoder of any codec through any interface: Vulkan Video, VA-API or NVDEC.
+//! A decoder of any codec through any interface: Vulkan Video, VA-API, NVDEC, or H.264 on the
+//! processor.
 
 use std::time::Duration;
 
@@ -13,6 +14,7 @@ use pieria_gpu::picture::burn::Overlays;
 use pieria_subs::styles::YcbcrMatrix;
 
 use super::burn::{Burner, Script, Times, Timing, coding};
+use super::cpu::CpuDecoder;
 use super::run::{Backend, Stopped};
 use super::{Sink, failure, nvdec, process, vaapi};
 use crate::Failure;
@@ -25,6 +27,7 @@ pub(crate) enum Decoder<'a> {
     VaH264(Box<pieria_vaapi::H264Decoder<'a>>),
     VaH265(Box<pieria_vaapi::HevcDecoder<'a>>),
     Nvdec(Box<NvdecAv1Decoder>),
+    Cpu(Box<CpuDecoder<'a>>),
 }
 
 /// Calls the same method on any decoder.
@@ -37,6 +40,7 @@ macro_rules! either {
             Decoder::VaH264($d) => $call,
             Decoder::VaH265($d) => $call,
             Decoder::Nvdec($d) => $call,
+            Decoder::Cpu($d) => $call,
         }
     };
 }
@@ -50,6 +54,7 @@ impl Backend for Decoder<'_> {
             Self::Av1(d) => d.push(nal, sink).map_err(Stopped::vulkan_av1),
             Self::VaH264(d) => d.push(nal, sink).map_err(|e| vaapi::failure(e).into()),
             Self::VaH265(d) => d.push(nal, sink).map_err(|e| vaapi::failure(e).into()),
+            Self::Cpu(d) => d.push(nal, sink).map_err(Stopped::from),
         }
     }
     fn finish(&mut self, sink: &mut Sink<'_>) -> Result<(), Stopped> {
@@ -60,6 +65,7 @@ impl Backend for Decoder<'_> {
             Self::Av1(d) => d.finish(sink).map_err(Stopped::vulkan_av1),
             Self::VaH264(d) => d.finish(sink).map_err(|e| vaapi::failure(e).into()),
             Self::VaH265(d) => d.finish(sink).map_err(|e| vaapi::failure(e).into()),
+            Self::Cpu(d) => d.finish(sink).map_err(Stopped::from),
         }
     }
 }
@@ -71,6 +77,7 @@ impl<'a> Decoder<'a> {
             Self::H264(_) | Self::H265(_) | Self::Av1(_) => "vulkan",
             Self::VaH264(_) | Self::VaH265(_) => "vaapi",
             Self::Nvdec(_) => "nvdec",
+            Self::Cpu(_) => "cpu",
         }
     }
     pub(crate) fn format(&self) -> Option<Format> {
@@ -86,13 +93,13 @@ impl<'a> Decoder<'a> {
         either!(self, d => d.device_name())
     }
     /// Vulkan's number for the device decoding, once its session is open; none through VA-API
-    /// or NVDEC, which number their own.
+    /// or NVDEC, which number their own, nor on the processor.
     pub(crate) fn device_index(&self) -> Option<usize> {
         match self {
             Self::H264(d) => d.device_index(),
             Self::H265(d) => d.device_index(),
             Self::Av1(d) => d.device_index(),
-            Self::VaH264(_) | Self::VaH265(_) | Self::Nvdec(_) => None,
+            Self::VaH264(_) | Self::VaH265(_) | Self::Nvdec(_) | Self::Cpu(_) => None,
         }
     }
     /// Has Vulkan Video's decoders process each picture as `p` says; the others refuse.
@@ -101,9 +108,11 @@ impl<'a> Decoder<'a> {
             Self::H264(d) => d.set_process(Some(p)),
             Self::H265(d) => d.set_process(Some(p)),
             Self::Av1(d) => d.set_process(Some(p)),
-            Self::VaH264(_) | Self::VaH265(_) | Self::Nvdec(_) => Err(DecodeError::Unsupported(
-                "only Vulkan Video's decoders process pictures".to_owned(),
-            )),
+            Self::VaH264(_) | Self::VaH265(_) | Self::Nvdec(_) | Self::Cpu(_) => {
+                Err(DecodeError::Unsupported(
+                    "only Vulkan Video's decoders process pictures".to_owned(),
+                ))
+            }
         }
     }
     /// Has Vulkan Video's decoders burn `overlays`' bitmaps into each picture; the others
@@ -113,7 +122,7 @@ impl<'a> Decoder<'a> {
             Self::H264(d) => d.set_overlays(Some(overlays)),
             Self::H265(d) => d.set_overlays(Some(overlays)),
             Self::Av1(d) => d.set_overlays(Some(overlays)),
-            Self::VaH264(_) | Self::VaH265(_) | Self::Nvdec(_) => {
+            Self::VaH264(_) | Self::VaH265(_) | Self::Nvdec(_) | Self::Cpu(_) => {
                 return Err(DecodeError::Unsupported(
                     "only Vulkan Video's decoders burn subtitles in".to_owned(),
                 ));
@@ -142,7 +151,8 @@ impl<'a> Decoder<'a> {
 
     /// Tells the decoder the number of the frame whose units come next, which the pictures they
     /// bring report: Vulkan Video's and VA-API's decoders. NVDEC's, which neither burns in nor
-    /// times pictures for `pieria transcode`, needn't know it.
+    /// times pictures for `pieria transcode`, needn't know it. The processor's decoder takes it
+    /// as the GPU's do.
     fn set_tag(&mut self, tag: Option<u64>) {
         match self {
             Self::H264(d) => d.set_tag(tag),
@@ -150,17 +160,18 @@ impl<'a> Decoder<'a> {
             Self::Av1(d) => d.set_tag(tag),
             Self::VaH264(d) => d.set_tag(tag),
             Self::VaH265(d) => d.set_tag(tag),
+            Self::Cpu(d) => d.set_tag(tag),
             Self::Nvdec(_) => {}
         }
     }
 
     /// Has VA-API's decoders read out only the pictures `wanted` asks for, as it's asked just
-    /// before each; the others read out every picture.
+    /// before each; the others read out every picture, the processor's having them in memory.
     pub(crate) fn set_wanted(&mut self, wanted: impl FnMut() -> bool + 'static) {
         match self {
             Self::VaH264(d) => d.set_wanted(Some(Box::new(wanted))),
             Self::VaH265(d) => d.set_wanted(Some(Box::new(wanted))),
-            Self::H264(_) | Self::H265(_) | Self::Av1(_) | Self::Nvdec(_) => {}
+            Self::H264(_) | Self::H265(_) | Self::Av1(_) | Self::Nvdec(_) | Self::Cpu(_) => {}
         }
     }
 
@@ -170,7 +181,7 @@ impl<'a> Decoder<'a> {
             Self::H264(d) => d.shader_time(),
             Self::H265(d) => d.shader_time(),
             Self::Av1(d) => d.shader_time(),
-            Self::VaH264(_) | Self::VaH265(_) | Self::Nvdec(_) => None,
+            Self::VaH264(_) | Self::VaH265(_) | Self::Nvdec(_) | Self::Cpu(_) => None,
         }
     }
 }
