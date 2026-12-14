@@ -7,60 +7,50 @@ use crate::cdf::Cdfs;
 use crate::coeffs::Frame;
 use crate::deblock::Area;
 use crate::forward::Forward;
-use crate::frame::{FrameState, Grid, Node, SB4, TileRect};
+use crate::frame::{FrameState, Grid, Node, TileRect};
 use crate::inter::Reference;
 use crate::obu::{self, Header, kind};
+use crate::parallel;
 use crate::plane::Plane;
-use crate::search::Search;
 use crate::tiles::{Layout, size_bytes, tile_group};
 use crate::tools::Filters;
 use crate::write::TileWriter;
 
-/// A tile, searched: its superblocks' partitions in coding order, and its reconstruction and
-/// grid to put into the frame's.
-pub(super) struct Searched {
+use super::wavefront::Wave;
+
+/// A superblock row of a tile, searched: its superblocks' partitions in coding order, and
+/// its band of the reconstruction and grid to put into the frame's.
+pub(super) struct Row {
+    /// Its first 4 × 4 block row.
+    pub(super) r: usize,
     /// Each superblock's 4 × 4 block row and column, and its partition.
     pub(super) nodes: Vec<(usize, usize, Node)>,
-    /// The tile's part of the reconstruction.
+    /// The row's band of the reconstruction.
     pub(super) recon: [Plane; 3],
-    /// The tile's part of the grid.
+    /// The row's band of the grid.
     pub(super) grid: Grid,
 }
 
-/// Searches and reconstructs every tile of `frame` as `layout` splits it, in tile order.
+/// A tile, searched: its superblock rows in order.
+pub(super) type Searched = Vec<Row>;
+
+/// Searches and reconstructs every tile of `frame` as `layout` splits it, on up to `threads`
+/// threads, in tile order.
 pub(super) fn search(
     frame: &FrameState,
-    layout: &Layout,
+    (layout, threads): (&Layout, usize),
     forward: &Forward,
     coefficients: bool,
     reference: Option<&Reference<'_>>,
 ) -> Vec<Searched> {
-    (0..layout.count())
-        .map(|n| search_tile(frame, layout.rect(n), forward, coefficients, reference))
-        .collect()
-}
-
-/// Searches and reconstructs `tile` of `frame`, superblock by superblock in raster order.
-fn search_tile(
-    frame: &FrameState,
-    tile: TileRect,
-    forward: &Forward,
-    coefficients: bool,
-    reference: Option<&Reference<'_>>,
-) -> Searched {
-    let mut search = Search::new(frame.tile(tile), forward, coefficients, reference);
-    let mut nodes = Vec::new();
-    for r in (tile.row_start..tile.row_end).step_by(SB4) {
-        for c in (tile.col_start..tile.col_end).step_by(SB4) {
-            nodes.push((r, c, search.superblock(r, c)));
-        }
-    }
-    let state = search.finish();
-    Searched {
-        nodes,
-        recon: state.recon,
-        grid: state.grid,
-    }
+    let tiles: Vec<TileRect> = (0..layout.count()).map(|n| layout.rect(n)).collect();
+    let wave = Wave {
+        frame,
+        forward,
+        coefficients,
+        reference,
+    };
+    wave.search(&tiles, threads)
 }
 
 /// What writing a frame's tiles needs.
@@ -79,6 +69,8 @@ pub(super) struct Coding<'a> {
     pub(super) inter: bool,
     /// Whether the frame loaded its CDFs from the frame before.
     pub(super) carried: bool,
+    /// How many threads write the tiles.
+    pub(super) threads: usize,
 }
 
 impl Coding<'_> {
@@ -86,10 +78,17 @@ impl Coding<'_> {
     /// tiles `searched`, and the CDFs the frame saves: those its context update tile ended
     /// with. None if the OBUs would be more than the bound.
     pub(super) fn write(&self, searched: &[Searched]) -> Result<Option<(Vec<u8>, Cdfs)>, Error> {
+        let written = parallel::map(searched.len(), self.threads, |n| {
+            let tile = searched.get(n).ok_or(Error::Invalid {
+                at: 0,
+                what: "AV1 encoder: a tile not searched",
+            })?;
+            self.write_tile(self.layout.rect(n), tile)
+        });
         let mut tiles = Vec::with_capacity(searched.len());
         let mut ended = Vec::with_capacity(searched.len());
-        for (n, tile) in searched.iter().enumerate() {
-            let Some((bytes, cdfs)) = self.write_tile(self.layout.rect(n), tile)? else {
+        for tile in written {
+            let Some((bytes, cdfs)) = tile? else {
                 return Ok(None);
             };
             tiles.push(bytes);
@@ -146,7 +145,7 @@ impl Coding<'_> {
         if let Some(lr) = &self.filters.lr {
             writer = writer.with_restoration(lr, Area::of(frame));
         }
-        for (r, c, node) in &searched.nodes {
+        for (r, c, node) in searched.iter().flat_map(|row| &row.nodes) {
             if *c == tile.col_start {
                 writer.new_row();
             }

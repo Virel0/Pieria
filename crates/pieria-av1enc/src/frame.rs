@@ -258,10 +258,11 @@ impl Grid {
         }
     }
 
-    /// Copies every entry `tile` holds into this grid.
-    pub(crate) fn merge(&mut self, tile: &Grid) {
+    /// Copies every entry `tile` holds from row `from` on into this grid.
+    pub(crate) fn merge(&mut self, tile: &Grid, from: usize) {
         for (i, line) in tile.entries.chunks(tile.width.max(1)).enumerate() {
-            let Some(start) = self.index(tile.row0 + i, tile.col0) else {
+            let row = tile.row0 + i;
+            let Some(start) = self.index(row, tile.col0).filter(|_| row >= from) else {
                 continue;
             };
             if let Some(dst) = self.entries.get_mut(start..start + line.len()) {
@@ -402,15 +403,25 @@ impl TileState<'_> {
     }
 }
 
+/// How many 4 × 4 rows above a superblock row its search reads: the motion vector stack scans
+/// up to 5 rows up (7.10.2.2).
+pub(crate) const ROWS_ABOVE: usize = 5;
+
 impl FrameState {
-    /// The state a search of `tile` starts from: its part of the reconstruction, which a tile
-    /// writes before it reads, empty.
-    pub(crate) fn tile(&self, tile: TileRect) -> TileState<'_> {
+    /// The state a search of the superblock row at 4 × 4 block row `r` of `tile` starts from:
+    /// its band of the reconstruction and grid, empty, with room above for the sample row and
+    /// the [`ROWS_ABOVE`] grid rows it reads of the row before (in the tile), which the search
+    /// copies in as they are finished.
+    pub(crate) fn band(&self, tile: TileRect, r: usize) -> TileState<'_> {
         let x0 = tile.col_start * 4;
-        let y0 = tile.row_start * 4;
         // Up to the next whole superblock, which the planes hold.
         let w = tile.col_end.div_ceil(SB4) * 64 - x0;
-        let h = tile.row_end.div_ceil(SB4) * 64 - y0;
+        let above = usize::from(r > tile.row_start);
+        let rows = TileRect {
+            row_start: r.saturating_sub(ROWS_ABOVE).max(tile.row_start),
+            row_end: (r + SB4).min(tile.row_end),
+            ..tile
+        };
         TileState {
             bit_depth: self.bit_depth,
             qindex: self.qindex,
@@ -421,19 +432,21 @@ impl FrameState {
             source: &self.source,
             recon: std::array::from_fn(|plane| {
                 let sub = usize::from(plane > 0);
-                Plane::window(x0 >> sub, y0 >> sub, w >> sub, h >> sub)
+                let y0 = ((r * 4) >> sub) - above;
+                Plane::window(x0 >> sub, y0, w >> sub, (64 >> sub) + above)
             }),
-            grid: Grid::of_tile(self.mi_cols, self.mi_rows, tile),
+            grid: Grid::of_tile(self.mi_cols, self.mi_rows, rows),
             decoded: Decoded::default(),
             tile,
         }
     }
 
-    /// Puts a searched tile's reconstruction and grid into the frame's.
-    pub(crate) fn merge(&mut self, recon: &[Plane; 3], grid: &Grid) {
-        for (dst, src) in self.recon.iter_mut().zip(recon) {
-            src.copy_into(dst);
+    /// Puts the band of a searched superblock row at 4 × 4 block row `r` into the frame's
+    /// reconstruction and grid, without the rows above it that it held.
+    pub(crate) fn merge(&mut self, r: usize, recon: &[Plane; 3], grid: &Grid) {
+        for (plane, (dst, src)) in self.recon.iter_mut().zip(recon).enumerate() {
+            src.copy_into(dst, (r * 4) >> usize::from(plane > 0));
         }
-        self.grid.merge(grid);
+        self.grid.merge(grid, r);
     }
 }

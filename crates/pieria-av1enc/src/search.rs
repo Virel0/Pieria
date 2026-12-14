@@ -89,6 +89,11 @@ impl<'a> Search<'a> {
         self.frame
     }
 
+    /// The tile's state, to copy in what the search reads of other superblock rows.
+    pub(crate) fn state_mut(&mut self) -> &mut TileState<'a> {
+        &mut self.frame
+    }
+
     /// Decides and reconstructs the superblock at 4 × 4 block row `r`, column `c`.
     pub(crate) fn superblock(&mut self, r: usize, c: usize) -> Node {
         let tile = self.frame.tile;

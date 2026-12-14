@@ -2,7 +2,7 @@
 //! with a key frame again every so many frames, at a constant quantizer or sized to a target
 //! bit rate.
 
-use pieria_core::{Error, Limits};
+use pieria_core::{Error, Limits, Threads};
 
 use crate::cdf::Cdfs;
 use crate::encoder::{Encoded, Encoder, Picture, Previous, Settings};
@@ -78,6 +78,13 @@ impl Gop {
     /// first).
     pub fn with_tools(mut self, tools: Tools) -> Self {
         self.encoder = self.encoder.with_tools(tools);
+        self
+    }
+
+    /// The sequence coding each frame on up to `threads` threads, as
+    /// [`Encoder::with_threads`] does; every count codes the same stream.
+    pub fn with_threads(mut self, threads: Threads) -> Self {
+        self.encoder = self.encoder.with_threads(threads);
         self
     }
 

@@ -21,6 +21,7 @@ use super::{
 use crate::cdf::{RESTORATION_TYPE, USE_SGRPROJ, USE_WIENER};
 use crate::deblock::Area;
 use crate::frame::FrameState;
+use crate::parallel;
 use crate::plane::Plane;
 use crate::quant::Quantizer;
 use crate::search::lambda;
@@ -34,7 +35,18 @@ struct Options {
 }
 
 /// The restoration for `frame`, from its deblocked planes and CDEF's output.
+#[cfg(test)]
 pub(crate) fn choose(frame: &FrameState, deblocked: &[Plane; 3], cdef: &[Plane; 3]) -> Restoration {
+    choose_on(frame, deblocked, cdef, 1)
+}
+
+/// [`choose`], each unit's filters tried on up to `threads` threads.
+pub(crate) fn choose_on(
+    frame: &FrameState,
+    deblocked: &[Plane; 3],
+    cdef: &[Plane; 3],
+    threads: usize,
+) -> Restoration {
     let area = Area::of(frame);
     let mut lr = Restoration::none();
     lr.unit_shift = u8::from(frame.width * frame.height >= 1280 * 720);
@@ -48,10 +60,11 @@ pub(crate) fn choose(frame: &FrameState, deblocked: &[Plane; 3], cdef: &[Plane; 
             continue;
         };
         let size = lr.unit_size(plane);
-        let options: Vec<Options> = pieces(d, c, area, plane, size)
-            .iter()
-            .map(|unit| options(unit, source, plane > 0, area.bit_depth))
-            .collect();
+        let units = pieces(d, c, area, plane, size);
+        let options: Vec<Options> = parallel::map(units.len(), threads, |i| {
+            let unit = units.get(i).map_or(&[][..], Vec::as_slice);
+            options(unit, source, plane > 0, area.bit_depth)
+        });
         let order = coding_order(size, area, plane);
         let none: f64 = options.iter().map(|o| o.none as f64).sum();
         let mut best = (none, kind::NONE, vec![Unit::None; options.len()]);

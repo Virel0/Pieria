@@ -73,9 +73,12 @@ impl Plane {
         self.samples.get_mut(span).unwrap_or(&mut [])
     }
 
-    /// Copies this window's samples into `plane`, at the same places.
-    pub(crate) fn copy_into(&self, plane: &mut Self) {
+    /// Copies this window's samples from row `from` on into `plane`, at the same places.
+    pub(crate) fn copy_into(&self, plane: &mut Self, from: usize) {
         for (i, line) in self.samples.chunks(self.stride.max(1)).enumerate() {
+            if self.y0 + i < from {
+                continue;
+            }
             let dst = plane.row_mut(self.x0, self.y0 + i, line.len());
             let n = dst.len();
             dst.copy_from_slice(line.get(..n).unwrap_or(&[]));

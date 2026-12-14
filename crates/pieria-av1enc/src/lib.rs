@@ -31,6 +31,7 @@ mod motion;
 mod mvcode;
 mod mvstack;
 mod obu;
+mod parallel;
 mod plane;
 mod predict;
 mod quant;

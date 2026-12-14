@@ -211,6 +211,20 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   isn't told the frame before's CDFs, starts from the defaults. On the small moving patterns
   checked, carrying saved 1–2% of the bytes; it is off by default so that earlier streams stay
   the same.
+- **Stage 4: threads.** `Encoder::with_threads` and `Gop::with_threads` take a
+  `pieria_core::Threads`; with one, the default, no thread starts. A frame's search runs as a
+  wavefront over the superblock rows of every tile at once: a superblock waits only for the
+  one above and to its right in its tile, which with those before it holds everything its
+  search reads of the row before (the above-right samples of intra prediction reach at most 64
+  samples past the superblock, the motion vector stack one 4 × 4 column past it and 5 rows
+  up). Each row works in a band of its own, the row before handing on its bottom sample row
+  and 5 grid rows as each superblock is finished, so every superblock is searched from what it
+  would read in raster order. Tiles add rows that wait for nothing. The tiles are then written
+  in parallel, and CDEF's 64 × 64 blocks and loop restoration's units are measured in
+  parallel; the rest (the deblocking filter's level search, applying the filters) stays on the
+  calling thread. Every thread count codes the same stream. A row whose thread stops before
+  it finishes marks itself abandoned so the rows after it stop waiting, and its tile is
+  searched again on the calling thread.
 - **Later stages,** as planned: (3) the deblocking filter, CDEF and loop restoration, and rate
   control; (4) tiles, threads, SIMD with safe twins and speed presets; then quality and speed
   against SVT-AV1. The speed rule (`speed-and-memory.md`) holds: apps keep CPU AV1 encoding

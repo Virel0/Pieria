@@ -1,8 +1,9 @@
 //! The encoder: settings, pictures in, temporal units and reconstructions out.
 
 mod tiled;
+mod wavefront;
 
-use pieria_core::{Error, Limits};
+use pieria_core::{Error, Limits, Threads};
 
 use crate::cdef;
 use crate::cdf::Cdfs;
@@ -68,6 +69,8 @@ pub struct Encoder {
     layout: Layout,
     /// The `seq_level_idx` the sequence header claims.
     level: u32,
+    /// How many threads a frame is coded on.
+    threads: Threads,
 }
 
 /// What an inter frame predicts from: the reconstruction of the frame before and, where the
@@ -127,6 +130,7 @@ impl Encoder {
             tools: Tools::NONE,
             level: obu::level_of(width, height, &layout),
             layout,
+            threads: Threads::ONE,
         })
     }
 
@@ -134,6 +138,14 @@ impl Encoder {
     /// first).
     pub fn with_tools(mut self, tools: Tools) -> Self {
         self.tools = tools;
+        self
+    }
+
+    /// The encoder coding each frame on up to `threads` threads: its tiles searched and written
+    /// in parallel, and the CDEF and loop restoration choices measured so. With
+    /// [`Threads::ONE`], the default, no thread is started. Every count codes the same stream.
+    pub fn with_threads(mut self, threads: Threads) -> Self {
+        self.threads = threads;
         self
     }
 
@@ -272,9 +284,16 @@ impl Encoder {
     ) -> Result<Option<(Encoded, Cdfs)>, Error> {
         let mut frame = self.frame(picture, qindex)?;
         let reference = from.map(|(r, _)| r);
-        let searched = tiled::search(&frame, &self.layout, &self.forward, coefficients, reference);
-        for tile in &searched {
-            frame.merge(&tile.recon, &tile.grid);
+        let threads = self.threads.get();
+        let searched = tiled::search(
+            &frame,
+            (&self.layout, threads),
+            &self.forward,
+            coefficients,
+            reference,
+        );
+        for row in searched.iter().flatten() {
+            frame.merge(row.r, &row.recon, &row.grid);
         }
         let filters = self.filter(&mut frame);
         let stream = self.stream();
@@ -292,6 +311,7 @@ impl Encoder {
             bound,
             inter: reference.is_some(),
             carried: from.is_some_and(|(_, c)| c.is_some()),
+            threads,
         };
         let Some((frame_obus, saved)) = coding.write(&searched)? else {
             return Ok(None);
@@ -327,12 +347,12 @@ impl Encoder {
         };
         let deblocked = self.tools.restoration.then(|| frame.recon.clone());
         if self.tools.cdef {
-            let (params, chosen) = cdef::choose(frame);
+            let (params, chosen) = cdef::choose_on(frame, self.threads.get());
             frame.recon = cdef::apply(&frame.recon, &frame.grid, area, &params, &chosen);
             filters.cdef = Some((params, chosen));
         }
         if let Some(deblocked) = deblocked {
-            let lr = restore::choose(frame, &deblocked, &frame.recon);
+            let lr = restore::choose_on(frame, &deblocked, &frame.recon, self.threads.get());
             frame.recon = restore::apply(&deblocked, &frame.recon, area, &lr);
             filters.lr = Some(lr);
         }

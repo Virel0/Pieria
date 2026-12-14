@@ -8,14 +8,15 @@
 //! end up to the end of the unit, its CDFs are saved and loaded only when the tiling carries
 //! them, its loop filter levels are 0 unless the deblocking filter is on, its CDEF strengths 0
 //! unless CDEF is, it uses no loop restoration unless that is on, and the reconstruction has
-//! the picture's shape. Whether the tiles decode is checked against a real decoder in the
-//! crate's tests, not here.
+//! the picture's shape; and, if a bit asks, that coding the frames again on 3 threads gives the
+//! same units. Whether the tiles decode is checked against a real decoder in the crate's
+//! tests, not here.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use pieria_av1enc::{Gop, Picture, Rate, Settings, Spacing, Tiling, Tools};
-use pieria_core::Limits;
+use pieria_core::{Limits, Threads};
 use pieria_headers::av1::{FrameType, Stream};
 
 fuzz_target!(|data: &[u8]| {
@@ -92,6 +93,8 @@ fuzz_target!(|data: &[u8]| {
         };
         gop = gop.with_rate(rate).unwrap();
     }
+    // Bit 1 of `c`: the same frames coded again on 3 threads, which must give the same units.
+    let mut threaded = (c & 2 != 0).then(|| gop.clone().with_threads(Threads::new(3)));
     let mut reader = Stream::new();
     for n in 0..frames {
         let (y, u, v) = (plane(w * h), plane(cw * ch), plane(cw * ch));
@@ -102,6 +105,16 @@ fuzz_target!(|data: &[u8]| {
                 v: &v,
             })
             .unwrap();
+        if let Some(threaded) = threaded.as_mut() {
+            let again = threaded
+                .encode(&Picture {
+                    y: &y,
+                    u: &u,
+                    v: &v,
+                })
+                .unwrap();
+            assert_eq!(again, coded);
+        }
         let frames = reader
             .temporal_unit(&coded.data, &Limits::default())
             .unwrap();

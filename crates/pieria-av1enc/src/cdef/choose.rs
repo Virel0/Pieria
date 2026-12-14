@@ -15,6 +15,7 @@ use super::{
 };
 use crate::deblock::Area;
 use crate::frame::FrameState;
+use crate::parallel;
 use crate::plane::Plane;
 use crate::quant::Quantizer;
 use crate::search::lambda;
@@ -70,16 +71,25 @@ struct Errors {
 
 /// The strengths and choices for `frame`, whose reconstruction is deblocked and holds
 /// `frame.grid`'s blocks.
+#[cfg(test)]
 pub(crate) fn choose(frame: &FrameState) -> (Cdef, Choices) {
+    choose_on(frame, 1)
+}
+
+/// [`choose`], the 64 × 64 blocks' errors measured on up to `threads` threads.
+pub(crate) fn choose_on(frame: &FrameState, threads: usize) -> (Cdef, Choices) {
     let area = Area::of(frame);
     let damping = 3 + (frame.qindex >> 6);
     let cols = area.mi_cols.div_ceil(16);
     let rows = area.mi_rows.div_ceil(16);
     let mut idx = vec![-1i8; cols * rows];
     let mut blocks = Vec::new();
-    for (i, slot) in idx.iter_mut().enumerate() {
+    let found = parallel::map(cols * rows, threads, |i| {
         let (r, c) = ((i / cols) * 16, (i % cols) * 16);
-        if let Some(errors) = errors(frame, area, damping, r, c) {
+        errors(frame, area, damping, r, c)
+    });
+    for (i, (slot, errors)) in idx.iter_mut().zip(found).enumerate() {
+        if let Some(errors) = errors {
             *slot = 0;
             blocks.push((i, errors));
         }

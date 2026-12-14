@@ -1,5 +1,6 @@
 //! Encodes raw 4:2:0 video to AV1, for checking against decoders and timing:
-//! `av1_encode IN WIDTH HEIGHT BITS QUANTIZER OUT [RECON [KEY_INTERVAL [TOOLS [RATE [TILES]]]]]`.
+//! `av1_encode IN WIDTH HEIGHT BITS QUANTIZER OUT [RECON [KEY_INTERVAL [TOOLS [RATE [TILES
+//! [THREADS]]]]]]`.
 //! IN is
 //! raw `yuv420p` (8 bits) or `yuv420p10le` (10 bits), as ffmpeg's `-f rawvideo` writes it. OUT is written as
 //! IVF if its name ends in `.ivf`, else as a plain OBU stream (the low overhead format,
@@ -12,20 +13,21 @@
 //! at QUANTIZER; otherwise every frame takes QUANTIZER. The frame rate is also IVF's. TILES,
 //! if given and not `-`, splits frames into tiles: `u:C:R` for about 2^C columns and 2^R rows
 //! of equal size, or `s:W,W,…:H,H,…` for columns and rows of those sizes in superblocks, then
-//! optionally `:gN` for N tile groups and `:carry` to carry CDFs from frame to frame.
+//! optionally `:gN` for N tile groups and `:carry` to carry CDFs from frame to frame. THREADS,
+//! 1 if not given, is how many threads code each frame; every count writes the same stream.
 
 use std::io::{Read, Write};
 
 use pieria_av1enc::{
     Gop, Picture, Rate, Settings, Spacing, Tiling, Tools, ivf_frame_header, ivf_header,
 };
-use pieria_core::Limits;
+use pieria_core::{Limits, Threads};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [input, width, height, bits, quantizer, output, rest @ ..] = args.as_slice() else {
         return Err("usage: av1_encode IN WIDTH HEIGHT BITS QUANTIZER OUT \
-             [RECON [KEY_INTERVAL [TOOLS [RATE [TILES]]]]]"
+             [RECON [KEY_INTERVAL [TOOLS [RATE [TILES [THREADS]]]]]]"
             .into());
     };
     let settings = Settings {
@@ -38,8 +40,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let tools = tools(rest.get(2).map_or("none", String::as_str))?;
     let (rate, fps) = rate(rest.get(3).map_or("-", String::as_str))?;
     let tiling = tiling(rest.get(4).map_or("-", String::as_str))?;
+    let threads = rest.get(5).map(|t| t.parse()).transpose()?.unwrap_or(1);
     let mut gop = Gop::tiled(settings, key_interval, &tiling, &Limits::default())?
         .with_tools(tools)
+        .with_threads(Threads::new(threads))
         .with_rate(rate)?;
     let (w, h) = (settings.width as usize, settings.height as usize);
     let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
