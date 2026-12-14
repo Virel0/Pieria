@@ -102,3 +102,27 @@ fn deblocking_edges_match_their_twins() {
         "{chroma_filtered}"
     );
 }
+
+#[test]
+fn the_8x8_inverse_transform_matches_its_twin() {
+    let mut seed = 0x3C6E_F372u32;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed
+    };
+    for round in 0..20_000 {
+        // Scaled coefficients within 16 bits: small ones mostly, as in streams, a few large,
+        // and now and then the extremes, which drive the sums past 16 bits.
+        let d: [i32; 64] = std::array::from_fn(|i| match (round % 4, next() % 16) {
+            (0, 0) => 32767,
+            (0, 1) => -32768,
+            (1, _) if i > 15 => 0,
+            (1 | 2, _) => (next() % 2001) as i32 - 1000,
+            _ => (next() % 65536) as i32 - 32768,
+        });
+        let px: [[u8; 8]; 8] = std::array::from_fn(|_| std::array::from_fn(|_| next() as u8));
+        assert_eq!(idct8_add(&d, &px), idct8_add_twin(&d, &px), "{d:?}");
+    }
+}

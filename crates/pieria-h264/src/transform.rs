@@ -259,8 +259,9 @@ fn idct8(d: [i32; 8]) -> [i32; 8] {
     ]
 }
 
-/// Adds the inverse transform of the scaled 8x8 block `d` to the samples at `offset`.
-pub(crate) fn add_8x8(d: &[i32; 64], plane: &mut [u8], offset: usize, stride: usize) {
+/// The inverse transform of the scaled 8x8 block `d`, rows then columns, each result rounded
+/// (8.5.13.2): what is added to the prediction.
+pub(crate) fn idct8_block(d: &[i32; 64]) -> [[i32; 8]; 8] {
     let mut f = [[0i32; 8]; 8];
     for (row, out) in d.as_chunks::<8>().0.iter().zip(f.iter_mut()) {
         *out = idct8(*row);
@@ -274,7 +275,28 @@ pub(crate) fn add_8x8(d: &[i32; 64], plane: &mut [u8], offset: usize, stride: us
             }
         }
     }
-    add_rows(&r, plane, offset, stride);
+    r
+}
+
+/// Adds the inverse transform of the scaled 8x8 block `d` to the samples at `offset`, clipped
+/// to 8 bits (8.5.13.2 and 8.5.14), with vector instructions where the processor has them
+/// ([`crate::simd::idct8_add`]).
+pub(crate) fn add_8x8(d: &[i32; 64], plane: &mut [u8], offset: usize, stride: usize) {
+    let mut px = [[0u8; 8]; 8];
+    for (y, row) in px.iter_mut().enumerate() {
+        let at = offset + y * stride;
+        let Some(run) = plane.get(at..).and_then(<[u8]>::first_chunk::<8>) else {
+            return;
+        };
+        *row = *run;
+    }
+    let out = crate::simd::idct8_add(d, &px);
+    for (y, row) in out.iter().enumerate() {
+        let at = offset + y * stride;
+        if let Some(run) = plane.get_mut(at..).and_then(<[u8]>::first_chunk_mut::<8>) {
+            *run = *row;
+        }
+    }
 }
 
 #[cfg(test)]
