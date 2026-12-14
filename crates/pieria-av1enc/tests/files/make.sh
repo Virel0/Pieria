@@ -121,20 +121,34 @@ synthetic 4096 72 8 180
 noise 64 48 10 1
 LIST
 : > sequences.txt
-while read -r picture width height bits quantizer interval frames; do
+# sequence TOOLS PICTURE WIDTH HEIGHT BITS QUANTIZER KEY_INTERVAL FRAMES: encodes and decodes
+# one sequence and prints its line, without TOOLS when that is `none`. TOOLS may end in
+# @BITS, a target of BITS a second at 25 frames a second.
+sequence() {
+  tools=$1 picture=$2 width=$3 height=$4 bits=$5 quantizer=$6 interval=$7 frames=$8
+  case $tools in
+    *@*) filters=${tools%@*} rate=${tools#*@} ;;
+    *) filters=$tools rate=- ;;
+  esac
   source="$pictures/$picture"
   if [ "$picture" = pan ] || [ "$picture" = zoom ] || [ "$picture" = noise ]; then
     moving "$picture" "$width" "$height" "$bits" "$frames" "$tmp/p.yuv"
     source="$tmp/p.yuv"
   fi
-  "$encode" "$source" "$width" "$height" "$bits" "$quantizer" "$tmp/s.obu" - "$interval"
+  "$encode" "$source" "$width" "$height" "$bits" "$quantizer" "$tmp/s.obu" - "$interval" \
+    "$filters" "$rate"
   out=$(dav1d -q -i "$tmp/s.obu" -o "$tmp/d.yuv" 2>&1)
   if [ -n "$out" ]; then
-    echo "$picture at $quantizer: the decoder said: $out" >&2
+    echo "$picture at $quantizer with $tools: the decoder said: $out" >&2
     exit 1
   fi
-  echo "$picture $width $height $bits $quantizer $interval $frames $(crc "$tmp/s.obu") $(crc "$tmp/d.yuv")" >> sequences.txt
-done <<'LIST'
+  prefix=""
+  if [ "$tools" != none ]; then
+    prefix="$tools "
+  fi
+  echo "$prefix$picture $width $height $bits $quantizer $interval $frames $(crc "$tmp/s.obu") $(crc "$tmp/d.yuv")"
+}
+sequences=$(cat <<'LIST'
 odd8.yuv 45 31 8 90 10 3
 noise8.yuv 64 36 8 30 10 3
 zoom 64 36 8 60 10 3
@@ -148,3 +162,30 @@ zoom 129 67 8 160 10 5
 zoom 96 64 10 255 10 4
 noise 64 48 10 1 10 3
 LIST
+)
+echo "$sequences" | while read -r line; do
+  # shellcheck disable=SC2086 # the fields of the line, split on purpose
+  sequence none $line >> sequences.txt
+done
+# The same sequences with in-loop filters go to filtered.txt, a line per sequence and set of
+# filters: the av1_encode example's TOOLS, then the fields of sequences.txt.
+: > filtered.txt
+for tools in deblock cdef deblock,cdef restoration all; do
+  echo "$sequences" | while read -r line; do
+    # shellcheck disable=SC2086 # the fields of the line, split on purpose
+    sequence "$tools" $line >> filtered.txt
+  done
+done
+# Sequences sized to a target bit rate, each frame at its own quantizer.
+rated=$(cat <<'LIST'
+pan 128 96 8 220 20 12
+zoom 96 64 10 160 5 8
+noise 64 48 8 40 4 6
+LIST
+)
+for tools in none@60000 all@60000 all@400000; do
+  echo "$rated" | while read -r line; do
+    # shellcheck disable=SC2086 # the fields of the line, split on purpose
+    sequence "$tools" $line >> filtered.txt
+  done
+done

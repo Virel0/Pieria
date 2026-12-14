@@ -131,3 +131,12 @@ pub(crate) const INTRA_TX_TYPE_SET2: [u16; 234] = [
     21499, 32768, 0, 269, 6076, 11258, 23115, 32768, 0, 83, 5615, 12001, 17228, 32768, 0, 1968,
     5556, 12023, 18547, 32768, 0,
 ];
+
+/// `Default_Use_Wiener_Cdf[3]`.
+pub(crate) const USE_WIENER: [u16; 3] = [11570, 32768, 0];
+
+/// `Default_Use_Sgrproj_Cdf[3]`.
+pub(crate) const USE_SGRPROJ: [u16; 3] = [16855, 32768, 0];
+
+/// `Default_Restoration_Type_Cdf[4]`.
+pub(crate) const RESTORATION_TYPE: [u16; 4] = [9413, 22581, 32768, 0];

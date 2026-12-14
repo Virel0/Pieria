@@ -4,15 +4,17 @@
 //! The sequence header turns off every tool the encoder doesn't use: 64 × 64 superblocks, no
 //! filter intra or intra edge filter, no compound, warped or dual-filter tools and no order
 //! hints (so no motion field from earlier frames and no skip mode), no screen content tools, no
-//! superres, CDEF or loop restoration, no film grain. Each frame is shown: a key frame, or an
+//! superres, no film grain; CDEF and loop restoration only when they are among the tools
+//! asked for. Each frame is shown: a key frame, or an
 //! inter frame predicting from the frame before, which every reference slot names and only
 //! slot 0 is refreshed with. Every frame starts from the default CDFs and doesn't save its
-//! own, and has one tile, loop filter levels of 0, no segmentation, quantizer deltas or
-//! quantizer matrices, and `TX_MODE_LARGEST`; inter frames use the regular eight-tap filter,
+//! own, and has one tile, the loop filter levels chosen for it without deltas, no
+//! segmentation, quantizer deltas or quantizer matrices, and `TX_MODE_LARGEST`; inter frames use the regular eight-tap filter,
 //! single references, no global motion and no motion modes.
 
 use crate::bits::{BitWriter, leb128};
 use crate::frame::ALLOW_HIGH_PRECISION_MV;
+use crate::tools::{Filters, Tools};
 
 /// OBU types (6.2.2).
 pub(crate) mod kind {
@@ -63,8 +65,9 @@ pub(crate) fn obu(kind: u8, payload: &[u8], out: &mut Vec<u8>) {
     out.extend_from_slice(payload);
 }
 
-/// The payload of a sequence header OBU (5.5) for `stream`.
-pub(crate) fn sequence_header(stream: &Stream) -> Vec<u8> {
+/// The payload of a sequence header OBU (5.5) for `stream`, enabling the in-loop filters of
+/// `tools` that need it.
+pub(crate) fn sequence_header(stream: &Stream, tools: Tools) -> Vec<u8> {
     let mut w = BitWriter::new();
     w.f(3, 0); // seq_profile: Main, 8 or 10 bits 4:2:0.
     w.flag(false); // still_picture
@@ -96,8 +99,8 @@ pub(crate) fn sequence_header(stream: &Stream) -> Vec<u8> {
     w.flag(false); // seq_choose_screen_content_tools
     w.flag(false); // seq_force_screen_content_tools
     w.flag(false); // enable_superres
-    w.flag(false); // enable_cdef
-    w.flag(false); // enable_restoration
+    w.flag(tools.cdef); // enable_cdef
+    w.flag(tools.restoration); // enable_restoration
     // color_config( ) (5.5.2).
     w.flag(stream.bit_depth > 8); // high_bitdepth
     w.flag(false); // mono_chrome
@@ -183,15 +186,21 @@ pub(crate) fn fits_one_tile(width: u32, height: u32) -> bool {
     tile_limits(width, height).min_log2_tiles == 0
 }
 
-/// The payload of a frame OBU: a shown key frame's uncompressed header at `base_q_idx`, then
-/// its tile group of the one tile `tile`.
-pub(crate) fn frame(stream: &Stream, base_q_idx: u8, tile: &[u8]) -> Vec<u8> {
-    uncompressed(stream, base_q_idx, false, tile)
+/// The payload of a frame OBU: a shown key frame's uncompressed header at `base_q_idx` with
+/// the in-loop filters of `filters`, then its tile group of the one tile `tile`.
+pub(crate) fn frame(stream: &Stream, base_q_idx: u8, filters: &Filters, tile: &[u8]) -> Vec<u8> {
+    uncompressed(stream, base_q_idx, false, filters, tile)
 }
 
-/// The payload of a frame OBU of a shown inter frame at `base_q_idx`, then its tile.
-pub(crate) fn inter_frame(stream: &Stream, base_q_idx: u8, tile: &[u8]) -> Vec<u8> {
-    uncompressed(stream, base_q_idx, true, tile)
+/// The payload of a frame OBU of a shown inter frame at `base_q_idx` with `filters`, then its
+/// tile.
+pub(crate) fn inter_frame(
+    stream: &Stream,
+    base_q_idx: u8,
+    filters: &Filters,
+    tile: &[u8],
+) -> Vec<u8> {
+    uncompressed(stream, base_q_idx, true, filters, tile)
 }
 
 /// `PRIMARY_REF_NONE`: the frame loads nothing from a reference frame.
@@ -200,7 +209,13 @@ const PRIMARY_REF_NONE: u32 = 7;
 const REFS_PER_FRAME: usize = 7;
 
 /// A frame OBU's payload: a key frame's header, or an inter frame's if `inter`, then the tile.
-fn uncompressed(stream: &Stream, base_q_idx: u8, inter: bool, tile: &[u8]) -> Vec<u8> {
+fn uncompressed(
+    stream: &Stream,
+    base_q_idx: u8,
+    inter: bool,
+    filters: &Filters,
+    tile: &[u8],
+) -> Vec<u8> {
     let mut w = BitWriter::new();
     w.flag(false); // show_existing_frame
     w.f(2, u32::from(inter)); // frame_type: KEY_FRAME or INTER_FRAME
@@ -239,11 +254,13 @@ fn uncompressed(stream: &Stream, base_q_idx: u8, inter: bool, tile: &[u8]) -> Ve
     if base_q_idx > 0 {
         w.flag(false); // delta_q_present
     }
-    // loop_filter_params( ) (5.9.11): both levels 0, so no chroma levels.
-    w.f(6, 0);
-    w.f(6, 0);
-    w.f(3, 0); // loop_filter_sharpness
-    w.flag(false); // loop_filter_delta_enabled
+    loop_filter_params(filters, &mut w);
+    if let Some((cdef, _)) = &filters.cdef {
+        cdef_params(cdef, &mut w);
+    }
+    if let Some(lr) = &filters.lr {
+        lr_params(lr, &mut w);
+    }
     w.flag(false); // tx_mode_select: TX_MODE_LARGEST
     if inter {
         w.flag(false); // reference_select
@@ -261,6 +278,61 @@ fn uncompressed(stream: &Stream, base_q_idx: u8, inter: bool, tile: &[u8]) -> Ve
     let mut out = w.into_bytes();
     out.extend_from_slice(tile);
     out
+}
+
+/// `loop_filter_params( )` (5.9.11): the levels, the chroma ones only after a luma level that
+/// isn't 0, the sharpness, and no deltas.
+fn loop_filter_params(filters: &Filters, w: &mut BitWriter) {
+    let [y_v, y_h, u, v] = filters.lf.level.map(u32::from);
+    w.f(6, y_v);
+    w.f(6, y_h);
+    if y_v != 0 || y_h != 0 {
+        w.f(6, u);
+        w.f(6, v);
+    }
+    w.f(3, u32::from(filters.lf.sharpness));
+    w.flag(false); // loop_filter_delta_enabled
+}
+
+/// `cdef_params( )` (5.9.19) of a sequence that enables CDEF: the damping, `cdef_bits`, and
+/// each set's strengths, a secondary strength of 4 coded as 3.
+fn cdef_params(cdef: &crate::cdef::Cdef, w: &mut BitWriter) {
+    w.f(2, u32::from(cdef.damping.saturating_sub(3))); // cdef_damping_minus_3
+    w.f(2, u32::from(cdef.bits));
+    let code = |sec: u8| u32::from(if sec == 4 { 3 } else { sec });
+    for (y, uv) in cdef.y.iter().zip(&cdef.uv).take(1 << cdef.bits) {
+        w.f(4, u32::from(y.0));
+        w.f(2, code(y.1));
+        w.f(4, u32::from(uv.0));
+        w.f(2, code(uv.1));
+    }
+}
+
+/// `lr_params( )` (5.9.20) of a sequence that enables loop restoration, with 64 × 64
+/// superblocks and 4:2:0: each plane's `lr_type`, then the unit sizes if a plane uses it.
+fn lr_params(lr: &crate::restore::Restoration, w: &mut BitWriter) {
+    use crate::restore::kind;
+    for &k in &lr.kind {
+        // The inverse of Remap_Lr_Type.
+        w.f(
+            2,
+            match k {
+                kind::SWITCHABLE => 1,
+                kind::WIENER => 2,
+                kind::SGRPROJ => 3,
+                _ => 0,
+            },
+        );
+    }
+    if lr.uses_lr() {
+        w.flag(lr.unit_shift > 0); // lr_unit_shift
+        if lr.unit_shift > 0 {
+            w.flag(lr.unit_shift > 1); // lr_unit_extra_shift
+        }
+        if lr.kind.iter().skip(1).any(|&k| k != kind::NONE) {
+            w.flag(lr.uv_shift > 0); // lr_uv_shift
+        }
+    }
 }
 
 /// `tile_info( )` (5.9.15) for one tile with uniform spacing: no increments.

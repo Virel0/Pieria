@@ -117,6 +117,73 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   below 2^14 eighths, so 16,376 for whole samples); the tile writer refuses any vector outside
   that range. Motion vector differences are coded as 5.11.32 reads them, without the high
   precision bit.
+- **Stage 3: the in-loop filters, each switchable.** `Tools` names the in-loop filters frames
+  use. `Encoder::new` and `Gop::new` start with none, coding what stage 2 coded bit for bit,
+  so each filter's gain is measured against the same encoder without it; `with_tools` turns
+  them on, and the example `av1_encode` takes them by name. A filter is applied to the
+  reconstruction once the frame's blocks are decided and reconstructed, as a decoder applies
+  it after decoding the tile: intra prediction inside the frame still reads unfiltered
+  samples, and the next frame predicts from the filtered ones.
+- **The deblocking filter:** the loop filter process of 7.14, step by step, with no loop
+  filter deltas, segmentation or delta levels (`delta_lf_present` needs `delta_q_present`,
+  which frames here don't use), so each plane and direction filters at its frame level. The
+  specification leaves the levels to the encoder. They cost the same bits whatever they are,
+  so they are chosen by the squared error of the filtered reconstruction against the source:
+  luma's two levels together, by a search from `base_q_idx / 6` that moves to the better
+  neighbour at steps of 8, halving to 1, with 0 always tried; then the horizontal level alone,
+  with the vertical edges filtered; then each chroma level on its own. The chroma levels are
+  coded only after a luma level that isn't 0, so with both luma levels 0 they are 0 too.
+  Sharpness stays 0.
+- **CDEF:** the CDEF process of 7.15, step by step, on the deblocked frame, with 64 × 64
+  superblocks, so one `cdef_idx` per superblock, coded at its first block that isn't skipped,
+  or none, and no filtering, where all are. The specification leaves the strengths to the
+  encoder. Every 8 × 8 block CDEF would filter is filtered with 32 pairs of strengths (primary
+  0, 1, 2, 4, 6, 8, 11 or 15, with each secondary strength), luma and chroma apart, and the
+  squared error against the source summed per superblock. Sets of luma and chroma strengths
+  are then picked greedily, each new one the pair that lowers the frame's error most with
+  every superblock taking its best set; each set is then chosen again for the superblocks
+  that took it, twice. Of 1, 2, 4 and 8 sets, the frame takes the one whose error plus the
+  Lagrange multiplier times its bits (`cdef_idx` in every superblock that codes one, and 12
+  bits a set in the header) is least, so a frame never ends further from its source than
+  without CDEF. The damping is 3 up to `base_q_idx` 63, then 4, 5 and 6 every 64, a rule of
+  thumb rather than a search. `enable_cdef` is set in the sequence header only with CDEF on,
+  so streams without it are unchanged.
+- **Loop restoration:** the loop restoration process of 7.17, step by step, after CDEF: stripes
+  of 64 luma rows offset 8 up, the deblocked frame read up to 2 rows past a stripe, Wiener and
+  self guided filters with the specification's rounding. Units are 64 samples square, or 128
+  in frames of 1280 × 720 or more, chroma's the same size in chroma samples (`lr_uv_shift` 0);
+  a rule of thumb, since trying each size would multiply the time. The specification leaves
+  the choices to the encoder. For each unit, the Wiener coefficients are estimated as the
+  separable symmetric filter of unit gain nearest the source by squared error, ignoring the
+  rounding: the horizontal and vertical filters solved by least squares in turn, four times,
+  then rounded to 1/128 and held to their ranges. Each of the 16 self guided sets is tried,
+  its box filters computed exactly and its projection solved by least squares, then rounded
+  and held to its ranges; the set with least error is kept. Both are applied exactly as the
+  decoder applies them and their squared errors measured. Each plane then takes the type
+  (none, Wiener, self guided or switchable) with the least squared error plus the Lagrange
+  multiplier times the bits: the units are gone through in coding order, each taking the
+  cheapest filter the type allows, its coefficients counted exactly against the plane's last
+  unit of the same filter, and its type at the odds of the default CDFs. No plane ends further
+  from its source than without restoration. `enable_restoration` is set in the sequence header
+  only with loop restoration on.
+- **Rate control:** `Gop::with_rate` takes `Rate::ConstantQuality`, every frame at the
+  settings' quantizer (the default, as before), or `Rate::TargetBitrate`, bits per second at a
+  frame rate. With a target, a key frame's share of the bits is 4 times an inter frame's (at
+  most its interval), the shares of an interval adding up to its bits. A buffer counts the
+  bits spent past the shares; each frame aims for its share less the buffer spread over the
+  next 8 frames, held between a quarter of the share and twice it. The quantizer is the one a
+  model predicts for that aim: bits fall as one over the AC quantizer step, scaled by a
+  measure of how hard frames of that kind are (bits times step per luma sample), which each
+  coded frame moves halfway towards what it measured; before the first inter frame, inter
+  frames are taken to be a quarter as hard as key frames. The settings' quantizer is where the
+  first frame starts. An inter frame's quantizer moves at most 24 from the frame before, so
+  quality doesn't swing from frame to frame; a key frame that takes under half or over twice
+  its aim is coded once more at the quantizer the updated model gives, since a key frame
+  missed by that much would leave the buffer to inter frames for many frames. The byte bound
+  still applies on top. On a simulated encoder whose bits follow a different law, every
+  interval of 30 frames after the first three lands within 2% of the target; real streams in
+  the tests land within 5%. There is one pass and no look-ahead, so a scene change costs the
+  frames after it.
 - **Later stages,** as planned: (3) the deblocking filter, CDEF and loop restoration, and rate
   control; (4) tiles, threads, SIMD with safe twins and speed presets; then quality and speed
   against SVT-AV1. The speed rule (`speed-and-memory.md`) holds: apps keep CPU AV1 encoding

@@ -29,6 +29,12 @@ const CANDIDATES: usize = 4;
 /// squared error.
 const LAMBDA: f64 = 0.13;
 
+/// The Lagrange multiplier of a frame at `quantizer`: what a bit is worth in squared error.
+pub(crate) fn lambda(quantizer: &Quantizer) -> f64 {
+    let step = f64::from(quantizer.ac()) / 8.0;
+    LAMBDA * step * step
+}
+
 /// The result of coding one transform block one way.
 struct Trial {
     levels: Vec<i32>,
@@ -68,12 +74,11 @@ impl<'a> Search<'a> {
         reference: Option<&'a Reference<'a>>,
     ) -> Self {
         let quantizer = Quantizer::new(frame.bit_depth, frame.qindex);
-        let step = f64::from(quantizer.ac()) / 8.0;
         Self {
             frame,
             forward,
             quantizer,
-            lambda: LAMBDA * step * step,
+            lambda: lambda(&quantizer),
             coefficients,
             reference,
         }

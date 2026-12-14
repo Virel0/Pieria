@@ -2,13 +2,17 @@
 
 use pieria_core::{Error, Limits};
 
+use crate::cdef;
 use crate::coeffs::Frame;
+use crate::deblock::{self, Area, LoopFilter};
 use crate::forward::Forward;
 use crate::frame::{Decoded, FrameState, Grid, SB4};
 use crate::inter::Reference;
 use crate::obu::{self, Stream, fits_one_tile, kind};
 use crate::plane::Plane;
+use crate::restore;
 use crate::search::Search;
+use crate::tools::{Filters, Tools};
 use crate::write::TileWriter;
 
 /// What to encode.
@@ -45,6 +49,9 @@ pub struct Encoded {
     pub data: Vec<u8>,
     /// The picture as a decoder reconstructs it, planes laid out as [`Picture`]'s.
     pub reconstruction: [Vec<u16>; 3],
+    /// The frame's `base_q_idx`: the quantizer asked for, or a coarser one if the frame had
+    /// to be coded again to stay within its byte bound.
+    pub quantizer: u8,
 }
 
 /// Encodes pictures as AV1 key frames, or as inter frames predicting from the reconstruction
@@ -53,6 +60,7 @@ pub struct Encoded {
 pub struct Encoder {
     settings: Settings,
     forward: Forward,
+    tools: Tools,
 }
 
 impl Encoder {
@@ -85,7 +93,25 @@ impl Encoder {
         Ok(Self {
             settings,
             forward: Forward::new(),
+            tools: Tools::NONE,
         })
+    }
+
+    /// The encoder with the in-loop filters of `tools` on and the rest off (none are, at
+    /// first).
+    pub fn with_tools(mut self, tools: Tools) -> Self {
+        self.tools = tools;
+        self
+    }
+
+    /// The in-loop filters frames use.
+    pub fn tools(&self) -> Tools {
+        self.tools
+    }
+
+    /// The settings frames are coded with.
+    pub fn settings(&self) -> Settings {
+        self.settings
     }
 
     fn stream(&self) -> Stream {
@@ -101,7 +127,7 @@ impl Encoder {
         let mut out = Vec::new();
         obu::obu(
             kind::SEQUENCE_HEADER,
-            &obu::sequence_header(&self.stream()),
+            &obu::sequence_header(&self.stream(), self.tools),
             &mut out,
         );
         out
@@ -126,7 +152,7 @@ impl Encoder {
     /// [`obu::max_frame_bytes`] is coded again at coarser quantizers, then if need be without
     /// coefficients, so no frame breaks its level's least compression ratio.
     pub fn encode(&self, picture: &Picture<'_>) -> Result<Encoded, Error> {
-        self.code(picture, None)
+        self.code(picture, None, self.settings.quantizer)
     }
 
     /// Encodes `picture` as an inter frame predicting from `reference`, which must be the
@@ -138,23 +164,38 @@ impl Encoder {
         picture: &Picture<'_>,
         reference: &[Vec<u16>; 3],
     ) -> Result<Encoded, Error> {
+        self.encode_at(picture, Some(reference), self.settings.quantizer)
+    }
+
+    /// Encodes `picture` as [`Encoder::encode`] does, or as [`Encoder::encode_inter`] does
+    /// from `reference`, at `quantizer` (1 to 255) in place of the settings' one.
+    pub(crate) fn encode_at(
+        &self,
+        picture: &Picture<'_>,
+        reference: Option<&[Vec<u16>; 3]>,
+        quantizer: u8,
+    ) -> Result<Encoded, Error> {
+        let Some(reference) = reference else {
+            return self.code(picture, None, quantizer.max(1));
+        };
         let (w, h) = (self.settings.width, self.settings.height);
         let reference =
             Reference::new(reference, w as usize, h as usize).ok_or(Error::Invalid {
                 at: 0,
                 what: "AV1 encoder reference planes",
             })?;
-        self.code(picture, Some(&reference))
+        self.code(picture, Some(&reference), quantizer.max(1))
     }
 
-    /// Codes `picture` as a key frame, or an inter frame from `reference`, at the quantizer
-    /// or coarser ones until it fits.
+    /// Codes `picture` as a key frame, or an inter frame from `reference`, at `quantizer` or
+    /// coarser ones until it fits.
     fn code(
         &self,
         picture: &Picture<'_>,
         reference: Option<&Reference<'_>>,
+        quantizer: u8,
     ) -> Result<Encoded, Error> {
-        let mut qindex = self.settings.quantizer;
+        let mut qindex = quantizer;
         loop {
             if let Some(coded) = self.attempt(picture, qindex, true, reference)? {
                 return Ok(coded);
@@ -191,6 +232,7 @@ impl Encoder {
                 }
             }
         }
+        let filters = self.filter(&mut frame);
         let stream = self.stream();
         let bound = obu::max_frame_bytes(stream.width, stream.height);
         let bound = usize::try_from(bound).unwrap_or(usize::MAX);
@@ -205,6 +247,12 @@ impl Encoder {
             bound,
             inter,
         );
+        if let Some((cdef, choices)) = &filters.cdef {
+            tile = tile.with_cdef(cdef.bits, choices);
+        }
+        if let Some(lr) = &filters.lr {
+            tile = tile.with_restoration(lr, Area::of(&frame));
+        }
         for (r, c, node) in &nodes {
             if *c == 0 {
                 tile.new_row();
@@ -215,11 +263,11 @@ impl Encoder {
             return Ok(None);
         };
         let payload = if inter {
-            obu::inter_frame(&stream, qindex, &tile)
+            obu::inter_frame(&stream, qindex, &filters, &tile)
         } else {
-            obu::frame(&stream, qindex, &tile)
+            obu::frame(&stream, qindex, &filters, &tile)
         };
-        let sequence_header = obu::sequence_header(&stream);
+        let sequence_header = obu::sequence_header(&stream, self.tools);
         let mut data = Vec::with_capacity(payload.len() + sequence_header.len() + 24);
         obu::obu(kind::TEMPORAL_DELIMITER, &[], &mut data);
         obu::obu(kind::SEQUENCE_HEADER, &sequence_header, &mut data);
@@ -231,7 +279,38 @@ impl Encoder {
         Ok(Some(Encoded {
             data,
             reconstruction: std::array::from_fn(|plane| crop(&frame, plane)),
+            quantizer: qindex,
         }))
+    }
+
+    /// Chooses the in-loop filters' parameters for `frame`, whose blocks are all decided and
+    /// reconstructed, and filters its reconstruction with them as a decoder will; with CDEF,
+    /// also the set of strengths of each 64 × 64 block, and with loop restoration each unit's
+    /// filter, which the tile codes.
+    fn filter(&self, frame: &mut FrameState) -> Filters {
+        let lf = if self.tools.deblock {
+            deblock::choose(frame)
+        } else {
+            LoopFilter::default()
+        };
+        let area = Area::of(frame);
+        deblock::apply(&mut frame.recon, &frame.grid, area, lf);
+        let mut filters = Filters {
+            lf,
+            ..Filters::default()
+        };
+        let deblocked = self.tools.restoration.then(|| frame.recon.clone());
+        if self.tools.cdef {
+            let (params, chosen) = cdef::choose(frame);
+            frame.recon = cdef::apply(&frame.recon, &frame.grid, area, &params, &chosen);
+            filters.cdef = Some((params, chosen));
+        }
+        if let Some(deblocked) = deblocked {
+            let lr = restore::choose(frame, &deblocked, &frame.recon);
+            frame.recon = restore::apply(&deblocked, &frame.recon, area, &lr);
+            filters.lr = Some(lr);
+        }
+        filters
     }
 
     /// The frame state for `picture`: its planes extended to whole superblocks.

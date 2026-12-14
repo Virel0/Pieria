@@ -31,6 +31,15 @@ impl Plane {
         self.samples.get(start..end).unwrap_or(&[])
     }
 
+    /// Sets the sample at column `x`, row `y` to `value`; nothing outside the plane.
+    pub(crate) fn set(&mut self, x: usize, y: usize, value: u16) {
+        if x < self.stride
+            && let Some(s) = self.samples.get_mut(y * self.stride + x)
+        {
+            *s = value;
+        }
+    }
+
     /// Row `y` from column `x` for writing, `len` samples or as many as there are.
     pub(crate) fn row_mut(&mut self, x: usize, y: usize, len: usize) -> &mut [u16] {
         let start = (y * self.stride + x).min(self.samples.len());

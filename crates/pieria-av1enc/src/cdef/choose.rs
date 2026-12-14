@@ -1,0 +1,269 @@
+//! Choosing a frame's CDEF strengths and each 64 × 64 block's set, which the specification
+//! leaves to the encoder.
+//!
+//! Every 8 × 8 block CDEF would filter is filtered with each pair of strengths of
+//! [`CANDIDATES`], luma and chroma apart, and the squared error against the source summed per
+//! 64 × 64 block. Sets of luma and chroma strengths are then picked greedily: each new set is
+//! the pair that lowers the frame's error most, every block taking whichever set suits it
+//! best; then each set is chosen again for the blocks that took it, twice over. Of the frames
+//! with 1, 2, 4 and 8 sets, the one whose error plus the Lagrange multiplier times its bits
+//! (`cdef_idx` in each block that codes one, and the strengths in the header) is least wins.
+//! The damping grows with the quantizer: 3 up to `base_q_idx` 63, then 4, 5 and 6 every 64.
+
+use super::{
+    At, Cdef, Choices, Strength, chroma_strengths, direction, filter_with, luma_strengths,
+};
+use crate::deblock::Area;
+use crate::frame::FrameState;
+use crate::plane::Plane;
+use crate::quant::Quantizer;
+use crate::search::lambda;
+
+/// The pairs of primary and secondary strengths tried, luma and chroma alike: primary
+/// strengths spread over 0 to 15 with every secondary strength.
+const CANDIDATES: [Strength; 32] = [
+    (0, 0),
+    (0, 1),
+    (0, 2),
+    (0, 4),
+    (1, 0),
+    (1, 1),
+    (1, 2),
+    (1, 4),
+    (2, 0),
+    (2, 1),
+    (2, 2),
+    (2, 4),
+    (4, 0),
+    (4, 1),
+    (4, 2),
+    (4, 4),
+    (6, 0),
+    (6, 1),
+    (6, 2),
+    (6, 4),
+    (8, 0),
+    (8, 1),
+    (8, 2),
+    (8, 4),
+    (11, 0),
+    (11, 1),
+    (11, 2),
+    (11, 4),
+    (15, 0),
+    (15, 1),
+    (15, 2),
+    (15, 4),
+];
+
+/// Sets of luma and chroma strengths.
+type Sets = Vec<(Strength, Strength)>;
+
+/// Header bits of each set: two strengths of 4 bits and two of 2.
+const SET_BITS: f64 = 12.0;
+
+/// The squared errors of one 64 × 64 block that codes `cdef_idx`, with each candidate.
+struct Errors {
+    luma: [u64; 32],
+    chroma: [u64; 32],
+}
+
+/// The strengths and choices for `frame`, whose reconstruction is deblocked and holds
+/// `frame.grid`'s blocks.
+pub(crate) fn choose(frame: &FrameState) -> (Cdef, Choices) {
+    let area = Area::of(frame);
+    let damping = 3 + (frame.qindex >> 6);
+    let cols = area.mi_cols.div_ceil(16);
+    let rows = area.mi_rows.div_ceil(16);
+    let mut idx = vec![-1i8; cols * rows];
+    let mut blocks = Vec::new();
+    for (i, slot) in idx.iter_mut().enumerate() {
+        let (r, c) = ((i / cols) * 16, (i % cols) * 16);
+        if let Some(errors) = errors(frame, area, damping, r, c) {
+            *slot = 0;
+            blocks.push((i, errors));
+        }
+    }
+    // The cheapest frame so far: its cost, its sets, and the set each block takes.
+    let mut best: Option<(f64, Sets, Vec<usize>)> = None;
+    let lambda = lambda(&Quantizer::new(frame.bit_depth, frame.qindex));
+    let mut sets: Vec<(usize, usize)> = Vec::new();
+    for bits in 0..4u8 {
+        while sets.len() < 1 << bits {
+            sets.push(next_set(&blocks, &sets));
+        }
+        let mut chosen = sets.clone();
+        let mut pick = assign(&blocks, &chosen);
+        for _ in 0..2 {
+            refine(&blocks, &pick, &mut chosen);
+            pick = assign(&blocks, &chosen);
+        }
+        let error: u64 = blocks
+            .iter()
+            .zip(&pick)
+            .map(|((_, e), &s)| cost(e, chosen.get(s).copied().unwrap_or((0, 0))))
+            .sum();
+        let bits_total = f64::from(bits) * blocks.len() as f64 + SET_BITS * chosen.len() as f64;
+        let total = error as f64 + lambda * bits_total;
+        if best.as_ref().is_none_or(|b| total < b.0) {
+            let strengths = chosen
+                .iter()
+                .map(|&(y, uv)| (candidate(y), candidate(uv)))
+                .collect();
+            best = Some((total, strengths, pick));
+        }
+        if blocks.len() < 2 << bits {
+            break;
+        }
+    }
+    let mut cdef = Cdef {
+        damping,
+        ..Cdef::default()
+    };
+    if let Some((_, strengths, pick)) = best {
+        cdef.bits = strengths.len().trailing_zeros() as u8;
+        for (k, (y, uv)) in strengths.into_iter().enumerate() {
+            if let (Some(sy), Some(suv)) = (cdef.y.get_mut(k), cdef.uv.get_mut(k)) {
+                *sy = y;
+                *suv = uv;
+            }
+        }
+        for ((i, _), s) in blocks.iter().zip(pick) {
+            if let Some(slot) = idx.get_mut(*i) {
+                *slot = s as i8;
+            }
+        }
+    }
+    (cdef, Choices { cols, idx })
+}
+
+fn candidate(i: usize) -> Strength {
+    CANDIDATES.get(i).copied().unwrap_or((0, 0))
+}
+
+/// A block's error with the set of luma candidate `y` and chroma candidate `uv`.
+fn cost(e: &Errors, (y, uv): (usize, usize)) -> u64 {
+    e.luma.get(y).copied().unwrap_or(u64::MAX / 4)
+        + e.chroma.get(uv).copied().unwrap_or(u64::MAX / 4)
+}
+
+/// The set of each block among `sets` that gives it the least error.
+fn assign(blocks: &[(usize, Errors)], sets: &[(usize, usize)]) -> Vec<usize> {
+    blocks
+        .iter()
+        .map(|(_, e)| {
+            (0..sets.len())
+                .min_by_key(|&s| cost(e, sets.get(s).copied().unwrap_or((0, 0))))
+                .unwrap_or(0)
+        })
+        .collect()
+}
+
+/// The pair of candidates that, added to `sets`, leaves the least error over `blocks`.
+fn next_set(blocks: &[(usize, Errors)], sets: &[(usize, usize)]) -> (usize, usize) {
+    let current: Vec<u64> = blocks
+        .iter()
+        .map(|(_, e)| sets.iter().map(|&s| cost(e, s)).min().unwrap_or(u64::MAX))
+        .collect();
+    let mut best = ((0, 0), u64::MAX);
+    for y in 0..CANDIDATES.len() {
+        for uv in 0..CANDIDATES.len() {
+            let total: u64 = blocks
+                .iter()
+                .zip(&current)
+                .map(|((_, e), &now)| now.min(cost(e, (y, uv))))
+                .sum();
+            if total < best.1 {
+                best = ((y, uv), total);
+            }
+        }
+    }
+    best.0
+}
+
+/// Chooses each set of `sets` again, luma and chroma apart, as the candidates with the least
+/// error over the blocks `pick` gives it.
+fn refine(blocks: &[(usize, Errors)], pick: &[usize], sets: &mut [(usize, usize)]) {
+    for (s, set) in sets.iter_mut().enumerate() {
+        let mine: Vec<&Errors> = blocks
+            .iter()
+            .zip(pick)
+            .filter(|&(_, &p)| p == s)
+            .map(|((_, e), _)| e)
+            .collect();
+        if mine.is_empty() {
+            continue;
+        }
+        let least = |part: fn(&Errors) -> &[u64; 32]| {
+            (0..CANDIDATES.len())
+                .min_by_key(|&k| {
+                    mine.iter()
+                        .map(|e| part(e).get(k).copied().unwrap_or(0))
+                        .sum::<u64>()
+                })
+                .unwrap_or(0)
+        };
+        *set = (least(|e| &e.luma), least(|e| &e.chroma));
+    }
+}
+
+/// The errors of the 64 × 64 block at 4 × 4 block `r`, `c` with each candidate, if it codes a
+/// `cdef_idx` (it holds a block that isn't skipped); its 8 × 8 blocks that are skipped whole
+/// aren't filtered and don't count.
+fn errors(frame: &FrameState, area: Area, damping: u8, r0: usize, c0: usize) -> Option<Errors> {
+    let rows = r0..(r0 + 16).min(area.mi_rows);
+    let cols = c0..(c0 + 16).min(area.mi_cols);
+    let coded = rows
+        .clone()
+        .any(|r| cols.clone().any(|c| !frame.grid.skip(r, c)));
+    if !coded {
+        return None;
+    }
+    let mut e = Errors {
+        luma: [0; 32],
+        chroma: [0; 32],
+    };
+    let [y, u, v] = &frame.recon;
+    let [sy, su, sv] = &frame.source;
+    for r in rows.step_by(2) {
+        for c in cols.clone().step_by(2) {
+            if super::skipped(&frame.grid, r, c) {
+                continue;
+            }
+            let block = direction(y, c * 4, r * 4, area.bit_depth);
+            let at = At { r, c, area };
+            for (k, &s) in CANDIDATES.iter().enumerate() {
+                let f = luma_strengths(s, block.dir, block.var, damping, area.bit_depth);
+                let luma = error(y, sy, 0, at, f, frame.visible(0));
+                let f = chroma_strengths(s, block.dir, damping, area.bit_depth);
+                let chroma = error(u, su, 1, at, f, frame.visible(1))
+                    + error(v, sv, 2, at, f, frame.visible(2));
+                if let (Some(l), Some(ch)) = (e.luma.get_mut(k), e.chroma.get_mut(k)) {
+                    *l += luma;
+                    *ch += chroma;
+                }
+            }
+        }
+    }
+    Some(e)
+}
+
+/// The squared error against `source` of the block `at` of `plane` filtered with `f`, over
+/// the visible `size` of the plane.
+fn error(
+    input: &Plane,
+    source: &Plane,
+    plane: usize,
+    at: At,
+    f: super::Filter,
+    size: (usize, usize),
+) -> u64 {
+    let mut total = 0u64;
+    filter_with(input, plane, at, f, |x, y, v| {
+        if x < size.0 && y < size.1 {
+            let d = i64::from(v) - i64::from(source.at(x, y));
+            total += (d * d) as u64;
+        }
+    });
+    total
+}

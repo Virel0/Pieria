@@ -6,7 +6,8 @@ as Rust beside this script (`../cdf/defaults.rs`, `../cdf/inter.rs`, `../cdf/coe
 
 SPEC_DIR holds the Markdown sources of the AV1 Bitstream & Decoding Process Specification, as
 the Alliance for Open Media publishes them (the av1-spec repository at commit 5e04f3f, version
-1.0.0 with errata 1: 08.decoding.process.md, 09.parsing.process.md, 10.additional.tables.md). Each table is found by its name, every number
+1.0.0 with errata 1: 06.bitstream.syntax.md, 08.decoding.process.md, 09.parsing.process.md,
+10.additional.tables.md). Each table is found by its name, every number
 in its braces is taken in order, and the count must equal the product of the dimensions given
 here, so a table that moved or changed shape stops the script instead of coming out wrong.
 Standard library only.
@@ -34,6 +35,9 @@ CDFS = [
     ("SKIP", "Default_Skip_Cdf", [3, 3]),
     ("INTRA_TX_TYPE_SET1", "Default_Intra_Tx_Type_Set1_Cdf", [2, 13, 8]),
     ("INTRA_TX_TYPE_SET2", "Default_Intra_Tx_Type_Set2_Cdf", [3, 13, 6]),
+    ("USE_WIENER", "Default_Use_Wiener_Cdf", [3]),
+    ("USE_SGRPROJ", "Default_Use_Sgrproj_Cdf", [3]),
+    ("RESTORATION_TYPE", "Default_Restoration_Type_Cdf", [4]),
 ]
 
 # The CDFs inter frames add: intra modes outside key frames, the reference frame, the inter
@@ -98,6 +102,19 @@ SMALL = [
     ("TRANSFORM_ROW_SHIFT", "Transform_Row_Shift", "08.decoding.process.md", "u8", [19]),
     ("SIZE_GROUP", "Size_Group", "10.additional.tables.md", "u8", [22]),
     ("SUBPEL_FILTERS", "Subpel_Filters", "08.decoding.process.md", "i16", [6, 16, 8]),
+    ("CDEF_UV_DIR", "Cdef_Uv_Dir", "08.decoding.process.md", "u8", [2, 2, 8]),
+    ("CDEF_DIV_TABLE", "Div_Table", "08.decoding.process.md", "i32", [9]),
+    ("CDEF_PRI_TAPS", "Cdef_Pri_Taps", "08.decoding.process.md", "i32", [2, 2]),
+    ("CDEF_SEC_TAPS", "Cdef_Sec_Taps", "08.decoding.process.md", "i32", [2, 2]),
+    ("CDEF_DIRECTIONS", "Cdef_Directions", "08.decoding.process.md", "i8", [8, 2, 2]),
+    ("SGR_PARAMS", "Sgr_Params", "08.decoding.process.md", "i32", [16, 4]),
+    ("WIENER_TAPS_MIN", "Wiener_Taps_Min", "06.bitstream.syntax.md", "i32", [3]),
+    ("WIENER_TAPS_MAX", "Wiener_Taps_Max", "06.bitstream.syntax.md", "i32", [3]),
+    ("WIENER_TAPS_K", "Wiener_Taps_K", "06.bitstream.syntax.md", "u32", [3]),
+    ("WIENER_TAPS_MID", "Wiener_Taps_Mid", "06.bitstream.syntax.md", "i32", [3]),
+    ("SGRPROJ_XQD_MIN", "Sgrproj_Xqd_Min", "06.bitstream.syntax.md", "i32", [2]),
+    ("SGRPROJ_XQD_MAX", "Sgrproj_Xqd_Max", "06.bitstream.syntax.md", "i32", [2]),
+    ("SGRPROJ_XQD_MID", "Sgrproj_Xqd_Mid", "06.bitstream.syntax.md", "i32", [2]),
 ]
 
 
@@ -206,7 +223,7 @@ def main():
         text += f"pub(crate) const {rust}: [u16; 512] = {array(numbers)};\n\n"
     write(os.path.join(HERE, "quant.rs"), text)
 
-    text = header("Small lookup tables of sections 7.11, 7.13, 8.3 and 10")
+    text = header("Small lookup tables of sections 5.11, 7.11, 7.13, 7.15, 7.17, 8.3 and 10")
     for rust, name, file, kind, dims in SMALL:
         numbers = table(spec, file, name, product(dims))
         text += f"{dims_doc(name, dims)}\npub(crate) const {rust}: [{kind}; {len(numbers)}] = {array(numbers)};\n\n"
