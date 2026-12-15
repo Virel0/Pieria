@@ -37,6 +37,7 @@ use std::ffi::c_void;
 use std::mem::{align_of, offset_of, size_of};
 
 // cudaVideoCodec.
+pub(crate) const CODEC_VC1: u32 = 3;
 pub(crate) const CODEC_AV1: u32 = 11;
 // cudaVideoChromaFormat.
 pub(crate) const CHROMA_420: u32 = 1;
@@ -191,11 +192,51 @@ pub(crate) struct Av1PicParams {
     pub reserved: [i32; 7],
 }
 
-/// `CUVIDPICPARAMS`'s codec-specific union, with only AV1's member translated.
+/// `CUVIDVC1PICPARAMS`: every field an `int`, in the header's order.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Vc1PicParams {
+    pub forward_ref_idx: i32,
+    pub backward_ref_idx: i32,
+    pub frame_width: i32,
+    pub frame_height: i32,
+    pub intra_pic_flag: i32,
+    pub ref_pic_flag: i32,
+    pub progressive_fcm: i32,
+    pub profile: i32,
+    pub postprocflag: i32,
+    pub pulldown: i32,
+    pub interlace: i32,
+    pub tfcntrflag: i32,
+    pub finterpflag: i32,
+    pub psf: i32,
+    pub multires: i32,
+    pub syncmarker: i32,
+    pub rangered: i32,
+    pub maxbframes: i32,
+    pub panscan_flag: i32,
+    pub refdist_flag: i32,
+    pub extended_mv: i32,
+    pub dquant: i32,
+    pub vstransform: i32,
+    pub loopfilter: i32,
+    pub fastuvmc: i32,
+    pub overlap: i32,
+    pub quantizer: i32,
+    pub extended_dmv: i32,
+    pub range_mapy_flag: i32,
+    pub range_mapy: i32,
+    pub range_mapuv_flag: i32,
+    pub range_mapuv: i32,
+    pub rangeredfrm: i32,
+}
+
+/// `CUVIDPICPARAMS`'s codec-specific union, with AV1's and VC-1's members translated.
 #[repr(C, align(8))]
 #[derive(Clone, Copy)]
 pub(crate) union CodecSpecific {
     pub av1: Av1PicParams,
+    pub vc1: Vc1PicParams,
     pub reserved: [u32; 1024],
 }
 
@@ -368,6 +409,10 @@ const _: () = {
     assert!(offset_of!(Av1PicParams, film_grain) == 764);
     assert!(offset_of!(Av1PicParams, reserved) == 996);
     assert!(size_of::<Av1RefFrame>() == 12 && size_of::<Av1GlobalMotion>() == 28);
+    assert!(size_of::<Vc1PicParams>() == 132 && align_of::<Vc1PicParams>() == 4);
+    assert!(offset_of!(Vc1PicParams, profile) == 28);
+    assert!(offset_of!(Vc1PicParams, panscan_flag) == 72);
+    assert!(offset_of!(Vc1PicParams, rangeredfrm) == 128);
     assert!(size_of::<PicParams>() == 4280 && align_of::<PicParams>() == 8);
     assert!(offset_of!(PicParams, bitstream_data) == 32);
     assert!(offset_of!(PicParams, slice_data_offsets) == 48);

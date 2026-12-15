@@ -1,4 +1,4 @@
-//! Decoding AV1 through NVDEC: [`Av1Decoder`] runs `pieria-gpu`'s AV1 front end
+//! Decoding AV1 and VC-1 through NVDEC ([`Vc1Decoder`] for VC-1): [`Av1Decoder`] runs `pieria-gpu`'s AV1 front end
 //! ([`pieria_gpu::decode::av1::Stream`]), the same as its Vulkan Video decoder, and takes each
 //! step on NVIDIA's decoder: a frame decoded into a surface, or a surface copied out as the next
 //! frame shown. The decoder is opened when the first frame comes, for that frame's size: NVDEC
@@ -9,6 +9,7 @@ mod av1;
 mod layout;
 #[cfg(test)]
 mod test_streams;
+mod vc1;
 
 use std::time::{Duration, Instant};
 
@@ -18,10 +19,18 @@ use pieria_gpu::decode::{DecodeError, Format, Frame, Stats, Step};
 
 use crate::Error;
 use crate::ffi::cuvid;
-use crate::sys::{Nvdec, Submission};
+use crate::sys::{Nvdec, Params, Submission};
 
-pub(crate) use av1::tiles_inside;
+pub(crate) use av1::{starts_inside, tiles_inside};
 pub use layout::{Av1Layout, DeviceSizes};
+pub use vc1::Vc1Decoder;
+
+/// Checks a VC-1 picture against NVDEC's surfaces and lays it out as NVDEC takes it, without a
+/// GPU, for the fuzz targets.
+#[doc(hidden)]
+pub fn check_vc1(job: &pieria_gpu::decode::vc1::Job) -> Result<(), Error> {
+    vc1::picture(job).map(|_| ())
+}
 
 /// Whether NVDEC may be used here: NVIDIA's libraries for it load. No CUDA context is made and
 /// no device is opened, so a machine with the libraries and no usable NVIDIA GPU says yes too.
@@ -202,7 +211,7 @@ impl Session {
             bitstream: &job.bitstream,
             slices: p.slices,
             offsets: &p.offsets,
-            av1: p.av1,
+            codec: Params::Av1(Box::new(p.av1)),
         })?;
         if let Some(width) = self.widths.get_mut(usize::from(job.slot)) {
             *width = job.header.size.frame_width;
@@ -218,29 +227,45 @@ impl Session {
         self.check(false)
     }
 
-    /// Reads the status of the decodes not yet checked, failing at the first that failed; those
-    /// still in progress are left for later, unless `all`, which waits for them.
+    /// Reads the status of the decodes not yet checked, as [`check_statuses`] does.
     fn check(&mut self, all: bool) -> Result<(), Error> {
-        let mut left = Vec::new();
-        for slot in std::mem::take(&mut self.unchecked) {
-            let mut status = self.nvdec.status(slot)?;
-            if all && status == Some(cuvid::STATUS_IN_PROGRESS) {
-                // Copying a surface out waits for its decode.
-                self.nvdec.read(slot, self.layout.size(), &mut Vec::new())?;
-                status = self.nvdec.status(slot)?;
-            }
-            match status {
-                // None where the driver reports no status for AV1.
-                None | Some(cuvid::STATUS_SUCCESS) => {}
-                Some(cuvid::STATUS_IN_PROGRESS) => left.push(slot),
-                Some(code) => {
-                    return Err(DecodeError::Failed(i32::try_from(code).unwrap_or(-1)).into());
-                }
+        check_statuses(
+            &mut self.nvdec,
+            &mut self.unchecked,
+            self.layout.size(),
+            all,
+        )
+    }
+}
+
+/// Reads the status of the decodes into the surfaces `unchecked` lists, failing at the first
+/// that failed; those still in progress are kept there for later, unless `all`, which waits
+/// for them by copying them out at `size`.
+pub(crate) fn check_statuses(
+    nvdec: &mut Nvdec,
+    unchecked: &mut Vec<u8>,
+    size: [u32; 2],
+    all: bool,
+) -> Result<(), Error> {
+    let mut left = Vec::new();
+    for slot in std::mem::take(unchecked) {
+        let mut status = nvdec.status(slot)?;
+        if all && status == Some(cuvid::STATUS_IN_PROGRESS) {
+            // Copying a surface out waits for its decode.
+            nvdec.read(slot, size, &mut Vec::new())?;
+            status = nvdec.status(slot)?;
+        }
+        match status {
+            // None where the driver reports no status for the codec.
+            None | Some(cuvid::STATUS_SUCCESS) => {}
+            Some(cuvid::STATUS_IN_PROGRESS) => left.push(slot),
+            Some(code) => {
+                return Err(DecodeError::Failed(i32::try_from(code).unwrap_or(-1)).into());
             }
         }
-        self.unchecked = left;
-        Ok(())
     }
+    *unchecked = left;
+    Ok(())
 }
 
 fn unsupported(why: String) -> Error {

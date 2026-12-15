@@ -39,6 +39,8 @@ fn only_nvdec_named_goes_through_nvdec_first() {
         assert_eq!(nvdec::chosen(Api::Auto, codec).ok(), Some(false));
         assert!(nvdec::chosen(Api::Nvdec, codec).is_err());
     }
+    assert_eq!(nvdec::chosen(Api::Nvdec, Codec::Vc1).ok(), Some(true));
+    assert_eq!(nvdec::chosen(Api::Auto, Codec::Vc1).ok(), Some(false));
 }
 
 #[test]
@@ -165,6 +167,18 @@ fn tells_the_codec_by_name_then_by_its_first_unit() {
     );
     assert_eq!(codec("in", &[0x09, 0xF0]), Codec::H264, "H.264's delimiter");
     assert_eq!(codec_of(OsStr::new("in"), None), Codec::H264);
+    let vc1 = first("../pieria-probe/tests/files/vc1-advanced.vc1");
+    assert_eq!(codec("in.VC1", &avc), Codec::Vc1);
+    assert_eq!(
+        codec("in.bin", &vc1),
+        Codec::Vc1,
+        "a sequence header that reads"
+    );
+    assert_eq!(
+        codec("in.bin", &[0x0F, 0x00]),
+        Codec::H264,
+        "one that doesn't"
+    );
 }
 
 #[test]
@@ -303,6 +317,14 @@ fn chooses_vaapi_up_front_only_where_vulkan_does_not_decode() {
         assert_eq!(chosen(api, Codec::Av1, None, &never, &never), Ok(false));
     }
     assert_eq!(chosen(Api::Vaapi, Codec::Av1, None, &never, &never), Err(4));
+    // VC-1 goes through VA-API only when asked for.
+    assert_eq!(
+        chosen(Api::Vaapi, Codec::Vc1, None, &never, &never),
+        Ok(true)
+    );
+    for api in [Api::Auto, Api::Vulkan, Api::Nvdec] {
+        assert_eq!(chosen(api, Codec::Vc1, None, &never, &never), Ok(false));
+    }
 }
 
 #[test]

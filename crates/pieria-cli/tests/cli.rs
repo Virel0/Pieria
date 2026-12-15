@@ -730,3 +730,29 @@ fn prints_nmr_snr_and_each_band() {
         "{json}"
     );
 }
+
+#[test]
+fn decodes_vc1_only_through_an_interface_named_for_it() {
+    // Neither `auto` nor Vulkan Video decodes VC-1; neither needs a GPU to say so.
+    for (input, api) in [
+        ("vc1-advanced.mkv", "auto"),
+        ("vc1-main.mkv", "auto"),
+        ("vc1-advanced.vc1", "vulkan"),
+    ] {
+        let path = file("pieria-probe", input);
+        let dir = scratch("vc1-refused");
+        std::fs::create_dir_all(&dir).unwrap();
+        let output = dir.join("out.yuv");
+        let out = pieria(&[
+            "gpu-decode".as_ref(),
+            path.as_os_str(),
+            "-o".as_ref(),
+            output.as_os_str(),
+            "--api".as_ref(),
+            api.as_ref(),
+        ]);
+        assert_eq!(out.status.code(), Some(4), "{input} through {api}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("VC-1"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

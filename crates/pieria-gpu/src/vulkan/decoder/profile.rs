@@ -72,6 +72,8 @@ impl Profile {
                 ptr::from_ref(&av1).cast(),
                 vk::VideoCodecOperationFlagsKHR::DECODE_AV1,
             ),
+            // Vulkan Video has no VC-1: no device offers an empty operation.
+            Codec::Vc1 => (ptr::null(), vk::VideoCodecOperationFlagsKHR::empty()),
         };
         let depth = if self.bit_depth == 10 {
             vk::VideoComponentBitDepthFlagsKHR::TYPE_10
@@ -99,6 +101,7 @@ impl Profile {
             (Codec::H265, 1) => "H.265 Main",
             (Codec::H265, _) => "H.265 Main 10",
             (Codec::Av1, _) => "AV1 Main",
+            (Codec::Vc1, _) => "VC-1",
         };
         let layout = if self.interlaced { " interlaced" } else { "" };
         format!("{name}{layout} 4:2:0 {}-bit", self.bit_depth)
@@ -121,6 +124,8 @@ impl Profile {
             Codec::H264 => c"VK_KHR_video_decode_h264",
             Codec::H265 => c"VK_KHR_video_decode_h265",
             Codec::Av1 => c"VK_KHR_video_decode_av1",
+            // No extension decodes VC-1: the decode queue's is asked for twice instead.
+            Codec::Vc1 => c"VK_KHR_video_decode_queue",
         };
         [c"VK_KHR_video_queue", c"VK_KHR_video_decode_queue", codec]
     }
@@ -131,6 +136,7 @@ impl Profile {
             Codec::H264 => vk::VideoCodecOperationFlagsKHR::DECODE_H264,
             Codec::H265 => vk::VideoCodecOperationFlagsKHR::DECODE_H265,
             Codec::Av1 => vk::VideoCodecOperationFlagsKHR::DECODE_AV1,
+            Codec::Vc1 => vk::VideoCodecOperationFlagsKHR::empty(),
         }
     }
 }

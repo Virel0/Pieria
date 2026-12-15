@@ -12,14 +12,15 @@
 //! An input that is a Matroska, WebM, MP4 or QuickTime file (by its first bytes) has its video
 //! stream decoded: the one `--video-stream N` names, numbered as `pieria probe` lists streams,
 //! or its first ([`container`]). H.264 and H.265 go to the decoder as their elementary streams,
-//! the configuration record's parameter sets first, and AV1 as temporal units after its
-//! record's OBUs. Of Dolby Vision, the base layer is decoded alone; profile 5, which has none to
+//! the configuration record's parameter sets first, AV1 as temporal units after its record's
+//! OBUs, and VC-1 from Matroska as `pieria_remux::Elementary` lays it out. Of Dolby Vision, the base layer is decoded alone; profile 5, which has none to
 //! show alone, is refused (exit status 4), unless the `dolby-vision-5` feature is built and
 //! `--dolby-vision 5` asks for it to be turned into HDR10 (`gpu_decode::dovi`). Otherwise the input
 //! is an elementary stream: AV1 when named `*.obu` or `*.av1` (OBUs in the low overhead bitstream
 //! format) or `*.ivf` (IVF), or when it begins as one of those does ([`av1::container`]); H.265
 //! when named `*.h265`, `*.265`, `*.hevc` or `*.hvc`, H.264 when named `*.h264`, `*.264`, `*.avc`
-//! or `*.jsv`, and otherwise as its first NAL unit says ([`codec_of`]). AV1 frames are written as
+//! or `*.jsv`, VC-1's Advanced profile (annex E's start codes) when named `*.vc1`, and otherwise
+//! as its first unit says ([`codec_of`]). AV1 frames are written as
 //! decoded, without film grain; the summary counts those that had some (`grain_left_out`). The
 //! device is the first that decodes the stream, unless `--device` names one (in the order `pieria
 //! gpu` lists them: Vulkan's devices, or with `--api vaapi` its render nodes). Exit status 4 means
@@ -27,8 +28,8 @@
 //! takes, or no device offers it.
 //!
 //! `--api` chooses the interface ([`nvdec::chosen`], [`vaapi::chosen`], [`cpu::chosen`]):
-//! `vulkan` alone, `vaapi` alone for H.264 and H.265, `nvdec` alone for AV1 on the CUDA device
-//! `--device` numbers (0 by default), or `cpu` alone for H.264, decoded by `pieria-h264` on as
+//! `vulkan` alone, `vaapi` alone for H.264, H.265 and VC-1, `nvdec` alone for AV1 and VC-1 on
+//! the CUDA device `--device` numbers (0 by default), or `cpu` alone for H.264, decoded by `pieria-h264` on as
 //! many threads as are free, whatever GPUs the machine has (`--device` isn't used; another codec
 //! is refused with status 4, as is what `pieria-h264` doesn't decode, and where such a picture
 //! comes part way OUT is removed, if a regular file). Without
@@ -36,7 +37,9 @@
 //! machine has no GPU interface at all: no render node, no NVIDIA library for NVDEC and no
 //! Vulkan device that decodes video. Otherwise an H.264 or H.265 stream with no
 //! `--device` goes through VA-API where no Vulkan device offers the codec's decoding and a VA-API
-//! driver does, chosen before decoding starts; any other stream goes through Vulkan Video, and
+//! driver does, chosen before decoding starts; VC-1, which Vulkan Video doesn't decode, is
+//! refused (status 4) unless `--api vaapi` or `nvdec` names an interface for it
+//! (docs/decisions/gpu-vc1-decode.md); any other stream goes through Vulkan Video, and
 //! NVDEC (on the first CUDA device) takes an AV1 stream over where Vulkan Video can't decode it,
 //! before any frame is written, or stops partway because the driver failed: the stream is
 //! decoded again from its start and the frames already written are passed over, counted in
@@ -79,6 +82,7 @@ use std::time::Instant;
 use pieria_core::Limits;
 use pieria_gpu::decode::{Codec, DecodeError, Frame};
 use pieria_gpu::encode::EncodeError;
+use pieria_headers::{nal, vc1};
 use serde::Serialize;
 
 use crate::{Failure, USAGE, open, print_json};
@@ -278,9 +282,10 @@ fn trimmed(mut unit: Vec<u8>) -> Option<Vec<u8>> {
 /// The codec of a stream named `input` whose first NAL unit is `first`: by the name's
 /// extension, else H.265 if the unit's two-byte header names a video, sequence or picture
 /// parameter set, an access unit delimiter or a prefix SEI message of the base layer and the
-/// lowest sub-layer, as H.265 streams begin, else H.264. As H.264 headers those first bytes are
-/// units no H.264 stream begins with (an SEI message marked as a reference, an unspecified
-/// type, a data partition), so the two don't mix up.
+/// lowest sub-layer, as H.265 streams begin, else VC-1 if the unit is a VC-1 sequence header
+/// that reads, else H.264. As H.264 headers those first bytes are units no H.264 stream begins
+/// with (an SEI message marked as a reference, an unspecified type, a data partition, a subset
+/// sequence parameter set without a sequence parameter set before it), so they don't mix up.
 pub(crate) fn codec_of(input: &OsStr, first: Option<&[u8]>) -> Codec {
     let extension = Path::new(input)
         .extension()
@@ -289,10 +294,16 @@ pub(crate) fn codec_of(input: &OsStr, first: Option<&[u8]>) -> Codec {
     match extension.as_deref() {
         Some("h265" | "265" | "hevc" | "hvc") => return Codec::H265,
         Some("h264" | "264" | "avc" | "jsv") => return Codec::H264,
+        Some("vc1") => return Codec::Vc1,
         _ => {}
     }
     match first {
         Some([0x40 | 0x42 | 0x44 | 0x46 | 0x4E, 0x01, ..]) => Codec::H265,
+        Some([vc1::SEQUENCE_HEADER, rest @ ..])
+            if vc1::parse_sequence_header(&nal::rbsp(rest)).is_ok() =>
+        {
+            Codec::Vc1
+        }
         _ => Codec::H264,
     }
 }

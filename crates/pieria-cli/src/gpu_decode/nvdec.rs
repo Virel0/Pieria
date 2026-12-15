@@ -5,7 +5,7 @@
 use pieria_core::{Limits, Threads};
 use pieria_gpu::Gpu;
 use pieria_gpu::decode::Codec;
-use pieria_nvenc::nvdec::Av1Decoder;
+use pieria_nvenc::nvdec::{Av1Decoder, Vc1Decoder};
 use pieria_vaapi::Vaapi;
 
 use super::cpu::{self, CpuDecoder};
@@ -45,20 +45,32 @@ impl Api {
 /// Whether a stream of `codec` is decoded through NVDEC, as `api` asks; refuses NVDEC for a
 /// codec it doesn't decode in Pieria. Pieria's own choice is Vulkan Video first: NVDEC takes an
 /// AV1 stream over only where Vulkan Video can't decode it or stops partway
-/// (docs/decisions/nvdec.md).
+/// (docs/decisions/nvdec.md), and decodes VC-1 only when asked for
+/// (docs/decisions/gpu-vc1-decode.md).
 pub(crate) fn chosen(api: Api, codec: Codec) -> Result<bool, Failure> {
     match (api, codec) {
-        (Api::Nvdec, Codec::Av1) => Ok(true),
-        (Api::Nvdec, _) => Err(Failure::new(4, "NVDEC decodes only AV1 in Pieria so far")),
+        (Api::Nvdec, Codec::Av1 | Codec::Vc1) => Ok(true),
+        (Api::Nvdec, _) => Err(Failure::new(
+            4,
+            "NVDEC decodes only AV1 and VC-1 in Pieria so far",
+        )),
         (Api::Auto | Api::Vulkan | Api::Vaapi | Api::Cpu, _) => Ok(false),
     }
 }
 
-/// An NVDEC decoder on the CUDA device numbered `device` (0 if none is named).
-pub(crate) fn decoder(device: Option<usize>, limits: &Limits) -> Result<Decoder<'static>, Failure> {
+/// An NVDEC decoder of `codec` (AV1 or VC-1) on the CUDA device numbered `device` (0 if none
+/// is named).
+pub(crate) fn decoder(
+    codec: Codec,
+    device: Option<usize>,
+    limits: &Limits,
+) -> Result<Decoder<'static>, Failure> {
     let device = u32::try_from(device.unwrap_or(0))
         .map_err(|_| Failure::new(4, "no CUDA device of that number"))?;
-    Ok(Decoder::Nvdec(Box::new(Av1Decoder::new(device, limits))))
+    match codec {
+        Codec::Vc1 => Ok(Decoder::NvVc1(Box::new(Vc1Decoder::new(device, limits)))),
+        _ => Ok(Decoder::Nvdec(Box::new(Av1Decoder::new(device, limits)))),
+    }
 }
 
 /// Runs `body` with a decoder of `codec` through `api` on `device`: Pieria's H.264 decoder on
@@ -94,17 +106,22 @@ pub(crate) fn open_decoder<'g>(
     limits: &Limits,
 ) -> Result<Decoder<'g>, Stopped> {
     if chosen(api, codec)? {
-        return Ok(decoder(device, limits)?);
+        return Ok(decoder(codec, device, limits)?);
     }
     let vulkan_offers = |codec| vaapi::vulkan_offers(codec, limits);
     if vaapi::chosen(api, codec, device, &vulkan_offers, &vaapi::vaapi_offers)? {
         return Ok(vaapi::decoder(va, codec, device, limits)?);
     }
+    if codec == Codec::Vc1 {
+        // Vulkan Video has no VC-1, and the interfaces that have aren't chosen for it
+        // (docs/decisions/gpu-vc1-decode.md).
+        return Err(Failure::new(4, "VC-1 is decoded only with --api vaapi or --api nvdec").into());
+    }
     let opened = Gpu::open(limits).map_err(|e| Stopped {
         failure: no_gpu(e),
         handover: match codec {
             Codec::Av1 => Handover::BeforeFrames,
-            Codec::H264 | Codec::H265 => Handover::No,
+            Codec::H264 | Codec::H265 | Codec::Vc1 => Handover::No,
         },
         discard_output: false,
     })?;
@@ -113,6 +130,7 @@ pub(crate) fn open_decoder<'g>(
         Codec::H264 => Decoder::H264(Box::new(gpu.h264_decoder(device, limits))),
         Codec::H265 => Decoder::H265(Box::new(gpu.hevc_decoder(device, limits))),
         Codec::Av1 => Decoder::Av1(Box::new(gpu.av1_decoder(device, limits))),
+        Codec::Vc1 => return Err(Failure::new(4, "Vulkan Video doesn't decode VC-1").into()),
     })
 }
 

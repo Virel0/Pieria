@@ -150,6 +150,8 @@ impl Stream {
                 _ => {}
             },
             Codec::Av1 => self.see_av1(unit),
+            // Only Vulkan Video's decoders process pictures, and they don't decode VC-1.
+            Codec::Vc1 => {}
         }
     }
 

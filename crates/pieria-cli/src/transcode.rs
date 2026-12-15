@@ -17,13 +17,13 @@
 //! ```
 //!
 //! FILE is a Matroska, WebM, MP4 or QuickTime file; `--video` and `--audio` name streams by
-//! their place in `pieria probe`'s report. The video is H.264, H.265 or AV1, decoded as
+//! their place in `pieria probe`'s report. The video is H.264, H.265, AV1 or VC-1, decoded as
 //! `gpu-decode` decodes it ([`video`]): through Vulkan Video where its pictures are processed,
 //! which only Vulkan Video's decoders do; otherwise through VA-API where no Vulkan device
 //! decodes an H.264 or H.265 stream and a VA-API driver does, and Vulkan Video elsewhere; H.264
 //! on the processor where the machine has no GPU interface at all. NVDEC isn't used. `--api
 //! vulkan`, `vaapi` or `cpu` names one (VA-API and the processor only without processing, the
-//! processor for H.264 alone).
+//! processor for H.264 alone, VA-API alone for VC-1, which nothing chooses by itself).
 //! `--device` numbers the decoder's devices and the encoder's, each as its
 //! interface lists them.
 //!
@@ -386,9 +386,10 @@ fn video_stream(report: &Report, index: usize) -> Result<(&pieria_probe::Stream,
         pieria_probe::Codec::H264 => Codec::H264,
         pieria_probe::Codec::Hevc => Codec::H265,
         pieria_probe::Codec::Av1 => Codec::Av1,
+        pieria_probe::Codec::Vc1 => Codec::Vc1,
         _ => {
             return Err(unsupported(
-                "transcoding video other than H.264, H.265 or AV1",
+                "transcoding video other than H.264, H.265, AV1 or VC-1",
             ));
         }
     };

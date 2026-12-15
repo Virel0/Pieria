@@ -23,6 +23,7 @@ pub mod av1;
 mod error;
 pub mod hevc;
 mod stream;
+pub mod vc1;
 
 pub use error::DecodeError;
 pub use stream::Stream;
@@ -48,6 +49,8 @@ pub enum Codec {
     H265,
     /// AV1.
     Av1,
+    /// VC-1 (SMPTE ST 421), decoded through VA-API and NVDEC only.
+    Vc1,
 }
 
 /// What a sequence fixes for the decoder: the profile and the sizes a GPU session is opened
@@ -57,12 +60,13 @@ pub struct Format {
     /// The standard.
     pub codec: Codec,
     /// The profile decoded: H.264's `profile_idc` (66 Baseline, 77 Main or 100 High), the
-    /// H.265 profile whose tools decode the stream (1 Main, 2 Main 10), or AV1's `seq_profile`
-    /// (0 Main).
+    /// H.265 profile whose tools decode the stream (1 Main, 2 Main 10), AV1's `seq_profile`
+    /// (0 Main), or VC-1's profile as the sequence header's `PROFILE` codes it (0 Simple, 1
+    /// Main, 3 Advanced).
     pub profile_idc: u8,
     /// H.264's `level_idc` (the level times ten, or 9 for level 1b), H.265's
     /// `general_level_idc` (the level times thirty), or AV1's `seq_level_idx` (0 for level 2.0,
-    /// 4 for each level up, 31 for none).
+    /// 4 for each level up, 31 for none), or VC-1's `LEVEL`.
     pub level_idc: u8,
     /// Bits per sample, luma and chroma alike: 8, decoded as NV12, or 10, as P010.
     pub bit_depth: u8,
@@ -193,7 +197,7 @@ impl Slice {
 }
 
 /// What a GPU decoder must do next, with `J` the codec's picture to decode: [`Job`] for H.264,
-/// [`hevc::Job`] for H.265.
+/// [`hevc::Job`] for H.265, [`av1::Job`] for AV1, [`vc1::Job`] for VC-1.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step<J = Job> {
     /// Decode a picture into its slot.

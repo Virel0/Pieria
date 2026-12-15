@@ -14,8 +14,8 @@ use super::load::{Cuda, Cuvid, load};
 use super::{Current, create_context, cuda_ok};
 use crate::Error;
 use crate::ffi::cuda;
-use crate::ffi::cuvid::{self, Av1PicParams, CodecSpecific, PicParams};
-use crate::nvdec::tiles_inside;
+use crate::ffi::cuvid::{self, Av1PicParams, CodecSpecific, PicParams, Vc1PicParams};
+use crate::nvdec::{starts_inside, tiles_inside};
 
 const CUDA_LIBRARY: &str = "libcuda.so.1";
 const CUVID_LIBRARY: &str = "libnvcuvid.so.1";
@@ -47,11 +47,19 @@ pub(crate) struct Submission<'a> {
     /// Whether it is kept as a reference, and whether it is intra coded.
     pub(crate) reference: bool,
     pub(crate) intra: bool,
-    /// Its bitstream, and where each tile lies in it: `slices` entries of two offsets each.
+    /// Its bitstream, and where each slice lies in it: for AV1's tiles, `slices` entries of
+    /// two offsets each (the first byte and the byte after the last); for VC-1's slices, one
+    /// each (the first byte).
     pub(crate) bitstream: &'a [u8],
     pub(crate) slices: u32,
     pub(crate) offsets: &'a [u32],
-    pub(crate) av1: Av1PicParams,
+    pub(crate) codec: Params,
+}
+
+/// The codec's picture parameters.
+pub(crate) enum Params {
+    Av1(Box<Av1PicParams>),
+    Vc1(Vc1PicParams),
 }
 
 /// An NVDEC decoder on one CUDA device.
@@ -226,10 +234,12 @@ impl Nvdec {
 
     /// Hands one picture to the decoder, which decodes it while the caller goes on.
     pub(crate) fn decode(&mut self, picture: &Submission<'_>) -> Result<(), Error> {
-        if self.decoder.is_null()
-            || picture.slot >= self.surfaces
-            || !tiles_inside(picture.offsets, picture.slices, picture.bitstream.len())
-        {
+        let length = picture.bitstream.len();
+        let inside = match picture.codec {
+            Params::Av1(_) => tiles_inside(picture.offsets, picture.slices, length),
+            Params::Vc1(_) => starts_inside(picture.offsets, picture.slices, length),
+        };
+        if self.decoder.is_null() || picture.slot >= self.surfaces || !inside {
             return Err(Error::Driver("a picture outside the decoder or its data"));
         }
         let length = u32::try_from(picture.bitstream.len())
@@ -237,7 +247,10 @@ impl Nvdec {
         let mut codec = CodecSpecific {
             reserved: [0; 1024],
         };
-        codec.av1 = picture.av1;
+        match &picture.codec {
+            Params::Av1(av1) => codec.av1 = **av1,
+            Params::Vc1(vc1) => codec.vc1 = *vc1,
+        }
         let [w, h] = picture
             .macroblocks
             .map(|m| i32::try_from(m).unwrap_or(i32::MAX));
@@ -259,7 +272,8 @@ impl Nvdec {
         };
         let _current = self.make_current()?;
         // SAFETY: a created decoder and a live CUVIDPICPARAMS whose bitstream pointer and length
-        // are a live slice's, and whose offsets are `slices` pairs inside it, both living until
+        // are a live slice's, and whose offsets are inside it, `slices` pairs (AV1) or
+        // `slices` single offsets (VC-1), both living until
         // the call returns, which reads the data before it does; the surface index is below the
         // decoder's surfaces.
         cuda_ok(

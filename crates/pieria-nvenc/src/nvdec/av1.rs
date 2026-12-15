@@ -113,6 +113,16 @@ pub(crate) fn tiles_inside(offsets: &[u32], slices: u32, length: usize) -> bool 
     usize::try_from(slices).is_ok_and(|s| offsets.len() == 2 * s) && offsets.chunks(2).all(inside)
 }
 
+/// Whether `offsets` are `slices` first bytes of slices, increasing, each inside data of
+/// `length` bytes: VC-1's slices as NVDEC takes them.
+pub(crate) fn starts_inside(offsets: &[u32], slices: u32, length: usize) -> bool {
+    usize::try_from(slices).is_ok_and(|s| s > 0 && offsets.len() == s)
+        && offsets.windows(2).all(|w| matches!(w, [a, b] if a < b))
+        && offsets
+            .iter()
+            .all(|&o| usize::try_from(o).is_ok_and(|o| o < length))
+}
+
 /// Where each tile lies in the job's bitstream: its first byte, and the byte after its last.
 fn tile_offsets(job: &Job) -> Vec<u32> {
     job.tiles

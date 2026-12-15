@@ -38,6 +38,7 @@ mod report;
 mod slices;
 #[allow(unsafe_code)]
 mod sys;
+mod vc1;
 
 pub use driver::{Driver, Failure, InitAnswer, NodeAnswer};
 pub use error::DecodeError;
@@ -80,6 +81,12 @@ impl Vaapi {
     pub fn hevc_decoder(&self, device: Option<usize>, limits: &Limits) -> HevcDecoder<'_> {
         HevcDecoder(decoder::Decoder::new(self, device, limits))
     }
+
+    /// A VC-1 decoder, as [`Vaapi::h264_decoder`] opens one for H.264: the Simple, Main and
+    /// Advanced profiles, handed on as NV12.
+    pub fn vc1_decoder(&self, device: Option<usize>, limits: &Limits) -> Vc1Decoder<'_> {
+        Vc1Decoder(decoder::Decoder::new(self, device, limits))
+    }
 }
 
 /// An H.264 decoder on one render node: give it the stream's NAL units in order, and it hands on
@@ -90,6 +97,10 @@ pub struct H264Decoder<'a>(decoder::Decoder<'a, pieria_gpu::decode::Stream>);
 /// each decoded picture as NV12 (8-bit) or P010 (10-bit), in output order. After a failure it
 /// refuses further work.
 pub struct HevcDecoder<'a>(decoder::Decoder<'a, pieria_gpu::decode::hevc::Stream>);
+
+/// A VC-1 decoder on one render node: give it the stream's units in order, and it hands on each
+/// decoded picture as NV12, in output order. After a failure it refuses further work.
+pub struct Vc1Decoder<'a>(decoder::Decoder<'a, pieria_gpu::decode::vc1::Stream>);
 
 /// The methods the decoders share.
 macro_rules! decoder_methods {
@@ -155,6 +166,12 @@ macro_rules! decoder_methods {
 decoder_methods!(
     HevcDecoder,
     "Takes the next NAL unit, whole with its header and without its start code, and hands \
+     decoded pictures to `sink` as they're ready, in output order."
+);
+decoder_methods!(
+    Vc1Decoder,
+    "Takes the next unit: an Advanced profile stream's units, each without its start code; a \
+     Simple or Main profile stream's annex L sequence layer, then each frame as stored. Hands \
      decoded pictures to `sink` as they're ready, in output order."
 );
 decoder_methods!(

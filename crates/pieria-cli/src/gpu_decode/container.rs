@@ -97,7 +97,7 @@ pub(crate) fn choose(
         .ok_or(Failure::new(4, "the file has no such video stream"))?;
     let codec = decoded(&stream.codec).ok_or(Failure::new(
         4,
-        "gpu-decode decodes H.264, H.265 and AV1 video",
+        "gpu-decode decodes H.264, H.265, AV1 and VC-1 video",
     ))?;
     Ok(Some(Chosen {
         index,
@@ -113,6 +113,7 @@ fn decoded(codec: &pieria_probe::Codec) -> Option<Codec> {
         pieria_probe::Codec::H264 => Some(Codec::H264),
         pieria_probe::Codec::Hevc => Some(Codec::H265),
         pieria_probe::Codec::Av1 => Some(Codec::Av1),
+        pieria_probe::Codec::Vc1 => Some(Codec::Vc1),
         _ => None,
     }
 }
