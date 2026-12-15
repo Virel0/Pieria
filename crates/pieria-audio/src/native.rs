@@ -107,8 +107,25 @@ pub(crate) enum Native {
 impl Native {
     /// The kind of file in `source`, by its first bytes; for a file that starts with an ID3v2
     /// tag, as some FLAC files do, by the bytes after the tag, as `pieria_probe` tells it.
-    pub(crate) fn sniff<S: Source + ?Sized>(source: &S) -> Result<Option<Self>, Error> {
-        Ok(RawFile::sniff(source)?.map(Self::from))
+    /// A Blu-ray transport stream starts with a timestamp, which can start like a raw frame:
+    /// such a file is taken as raw only where `pieria_probe` doesn't read it as a transport
+    /// stream.
+    pub(crate) fn sniff<S: Source + ?Sized>(
+        source: &S,
+        limits: &Limits,
+    ) -> Result<Option<Self>, Error> {
+        let Some(raw) = RawFile::sniff(source)? else {
+            return Ok(None);
+        };
+        let mut sync = [0u8; 1];
+        if read_at(source, 4, &mut sync)? == 1
+            && sync == [0x47]
+            && pieria_probe::probe(source, limits)
+                .is_ok_and(|report| report.container == pieria_probe::Container::MpegTs)
+        {
+            return Ok(None);
+        }
+        Ok(Some(Self::from(raw)))
     }
 
     /// The kind of file `head`, its first bytes, starts.
