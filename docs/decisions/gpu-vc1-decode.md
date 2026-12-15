@@ -42,16 +42,17 @@ the interface: `auto` refuses VC-1 (exit status 4), as does Vulkan Video, which 
   Intel's driver decoded pictures as ffmpeg does (docs/observations/vaapi-vc1-decode.md).
 - **NVDEC:** `CUVIDVC1PICPARAMS` with the anchors' surfaces and the sequence's and entry point's
   flags, the picture's BDUs with their start codes, each slice's offset at its start code; a
-  picture of another size than the first is refused, as for AV1 (nvdec.md). Not run on a GPU.
+  picture of another size than the first is refused, as for AV1 (nvdec.md).
 
-Why: Melete asks Pieria to stand in for ffmpeg on VC-1 too, and the GPUs at hand decode it.
-SMPTE publishes ST 421 free, so the picture layer, which VA-API takes as values, is written from
-it. Neither interface is chosen for VC-1 yet because neither has been seen to decode it exactly:
-on the one VA-API driver at hand, Intel's, an interlaced Advanced profile stream matched ffmpeg's
-decoder for its first 46 pictures and then failed, and the Simple and Main profile streams failed
-at their first P picture, as ffmpeg's own VA-API decoding did there
-(docs/observations/vaapi-vc1-decode.md); NVDEC hasn't been run on VC-1 streams. `auto`
-therefore leaves VC-1 to ffmpeg rather than put out
+Why: Melete asks Pieria to stand in for ffmpeg on VC-1 too, and the GPUs at hand decode it. SMPTE
+publishes ST 421 free, so the picture layer, which VA-API takes as values, is written from it.
+Neither interface is chosen for VC-1 yet because neither has been seen to decode every profile
+exactly: on the one VA-API driver at hand, Intel's, an interlaced Advanced profile stream matched
+ffmpeg's decoder for its first 46 pictures and then failed, and the Simple and Main profile streams
+failed at their first P picture, as ffmpeg's own VA-API decoding did there
+(docs/observations/vaapi-vc1-decode.md); NVDEC decoded the interlaced stream exactly but every
+Simple and Main P picture differently (docs/observations/nvdec-vc1-decode.md), and neither's speed
+has been compared with ffmpeg's. `auto` therefore leaves VC-1 to ffmpeg rather than put out
 pictures that may be wrong, and a host can still ask for an interface by name.
 
 Date: 2026-12-14

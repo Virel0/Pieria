@@ -71,11 +71,13 @@ pictures still differ, `auto` doesn't choose VA-API for VC-1.
 
 ## What decodes where
 
-| Profile | VA-API (Intel's iHD 26.3.5) | NVDEC |
+| Profile | VA-API (Intel's iHD 26.3.5) | NVDEC (`nvdec-vc1-decode.md`) |
 |---|---|---|
-| Simple | first picture; the driver fails P pictures | not run |
-| Main | first picture; the driver fails P pictures | not run |
-| Advanced, interlaced frames | first 46 of 725 pictures, then a driver error | not run |
+| Simple | first picture; the driver fails P pictures | every I picture; every P picture differs |
+| Main | first picture; the driver fails P pictures | every I picture; every P picture differs |
+| Advanced, interlaced frames | first 46 of 725 pictures, then a driver error | all 725 pictures |
 | Advanced, progressive | not checked (the one stream at hand is damaged) | not run |
 
-No profile is bit-exact on either interface, so `auto` refuses VC-1 everywhere.
+Only the interlaced Advanced profile stream decodes exactly, and only through NVDEC; nothing
+decodes every profile, and no interface's speed has been compared with ffmpeg's, so `auto`
+refuses VC-1 everywhere.
