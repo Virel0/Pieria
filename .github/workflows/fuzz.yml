@@ -79,7 +79,10 @@ jobs:
             find crates/pieria-mkv/tests/files crates/pieria-mp4/tests/files crates/pieria-ts/tests/files crates/pieria-audio/tests/files \
               crates/pieria-headers/tests/files crates/pieria-ogg/tests/files -type f \
               \( -name '*.mkv' -o -name '*.webm' -o -name '*.mp4' -o -name '*.mov' -o -name '*.m4a' \
-              -o -name '*.ts' -o -name '*.m2ts' -o -name '*.ogg' -o -name '*.oga' -o -name '*.opus' \) \
+              -o -name '*.ts' -o -name '*.m2ts' -o -name '*.ogg' -o -name '*.oga' -o -name '*.opus' \
+              -o -name '*.aac' -o -name '*.ac3' -o -name '*.eac3' -o -name '*.dts' -o -name '*.thd' \
+              -o -name '*.mp3' -o -name '*.mp2' -o -name '*.flac' -o -name '*.wav' -o -name '*.aiff' \
+              -o -name '*.aifc' -o -name '*.wv' \) \
               -exec cp {} fuzz/corpus/probe/ \;
           elif [ "$TARGET" = flac_encode ]; then
             cp crates/pieria-flac/tests/files/*.flac fuzz/corpus/flac_encode/
