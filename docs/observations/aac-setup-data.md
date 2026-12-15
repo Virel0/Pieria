@@ -135,6 +135,7 @@ With SBR and no rate in a config, the output rate is twice the core's: every suc
 | 3 | the channel configuration | equal to the same encode's config: 1 to 6, and 0 for 2.1 and 6.1; the core's mono in HE-AACv2. ffmpeg refused to write 7.1 as ADTS |
 | 4 | `0000` from ffmpeg, `1000` from Apple | not interpreted |
 | 13 | the frame's length in bytes | read from frame to frame, it leads exactly to the end of every one of the 26 ADTS files, from both encoders |
-| 11, 2 | not interpreted | the 2 bits were always 0 |
+| 11 | not interpreted | |
+| 2 | the frames of 1024 samples the payload holds, less 1: always 0 in encoders' files | pairs of ffmpeg's frames joined into one, the second's payload after the first's and the field set to 1, decoded by ffmpeg to the same samples as the 25 frames apart, 2048 per joined frame |
 
 The header is 7 bytes. For the same encode, every frame's bytes after those 7 equal the MP4 sample, in the five pairs compared: ffmpeg's stereo and 5.1 at 48 kHz and mono at 96 kHz, and Apple's LC and HE-AAC.
