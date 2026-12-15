@@ -49,17 +49,59 @@ pub(crate) fn open_audio(path: &OsString) -> Result<Input, Failure> {
     Ok(Input { file, companion })
 }
 
-/// The regular file at `path`, opened, if it is one and its first byte reads.
+/// The regular file at `path`, opened, if it is one and its first byte reads. It's opened
+/// without waiting (`O_NONBLOCK`, which changes nothing for a regular file's reads) and its type
+/// checked on the open handle, so a FIFO swapped in after any check can't hold the open up; on
+/// a Unix-like system whose `O_NONBLOCK` isn't known here, nothing is opened. As
+/// `pieria-ass`'s font walk opens fonts.
 fn regular_file(path: &OsString) -> Option<File> {
-    if !std::fs::metadata(path).is_ok_and(|m| m.is_file()) {
-        return None;
-    }
-    let file = File::open(path).ok()?;
+    let file = open_without_waiting(path)?;
     if !file.metadata().is_ok_and(|m| m.is_file()) {
         return None;
     }
     Source::read_at(&file, 0, &mut [0u8; 1]).ok()?;
     Some(file)
+}
+
+/// `O_NONBLOCK`, which std doesn't name: opening a FIFO with it doesn't wait for a writer.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const NONBLOCK: i32 = 0o4000;
+/// `O_NONBLOCK` on Apple's systems and FreeBSD.
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "freebsd"
+))]
+const NONBLOCK: i32 = 0x4;
+
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "freebsd"
+))]
+fn open_without_waiting(path: &OsString) -> Option<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(NONBLOCK)
+        .open(path)
+        .ok()
+}
+
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "freebsd"
+)))]
+fn open_without_waiting(_: &OsString) -> Option<File> {
+    None
 }
 
 /// Where a WavPack file's correction file would be: its name with a `c` after its `.wv`
