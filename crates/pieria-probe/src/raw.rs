@@ -101,6 +101,51 @@ pub fn id3_end(head: &[u8]) -> Option<u64> {
     Some(10 + size + footer)
 }
 
+/// The kind of file in `source`, as [`RawFile::sniff`] tells it, where the probe takes it as
+/// that: a stream of frames must have a second frame where its first ends, unless the file
+/// ends there, so that bytes of another kind that happen to start like a frame aren't taken
+/// for one. Each codec's frame header gives the frame's length.
+pub(crate) fn kind<S: Source + ?Sized>(source: &S) -> Result<Option<RawFile>, Error> {
+    let Some(raw) = RawFile::sniff(source)? else {
+        return Ok(None);
+    };
+    let frames = matches!(
+        raw,
+        RawFile::Ac3 | RawFile::Dts | RawFile::Mp3 | RawFile::Mp2 | RawFile::Mp1 | RawFile::Adts
+    );
+    if !frames {
+        return Ok(Some(raw));
+    }
+    let mut head = [0u8; 10];
+    let got = read_up_to(source, 0, &mut head)?;
+    let at = id3_end(head.get(..got).unwrap_or_default()).unwrap_or(0);
+    let mut start = vec![0u8; frames::START];
+    let got = read_up_to(source, at, &mut start)?;
+    let start = start.get(..got).unwrap_or_default();
+    let length = |data: &[u8]| -> Option<usize> {
+        match raw {
+            RawFile::Ac3 => pieria_headers::ac3::parse_syncframe(data)
+                .ok()
+                .map(|f| f.size()),
+            RawFile::Dts => pieria_headers::dts::describe(data).ok().map(|f| f.size()),
+            RawFile::Adts => pieria_headers::aac::parse_adts(data)
+                .ok()
+                .map(|h| h.frame_length),
+            _ => pieria_mp3::Header::parse(data)
+                .ok()
+                .map(|h| h.frame_length()),
+        }
+    };
+    let second = length(start)
+        .filter(|&n| n > 0)
+        .is_some_and(|n| match start.get(n..) {
+            Some(rest) if !rest.is_empty() => length(rest).is_some(),
+            // The file ends with the first frame.
+            _ => source.size() == Some(at.saturating_add(n as u64)),
+        });
+    Ok(second.then_some(raw))
+}
+
 /// What [`probe`] found: the file's kind, its stream, and its time.
 struct Described {
     container: Container,
@@ -260,8 +305,16 @@ fn duration_ns(samples: u64, rate: u32) -> Option<u64> {
     u64::try_from(ns).ok()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The bytes [`read_up_to`] has copied on this thread, for tests that bound the work.
+    static COPIED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// Reads up to `buf.len()` bytes at `at`, as many as the source holds there.
 fn read_up_to<S: Source + ?Sized>(source: &S, at: u64, buf: &mut [u8]) -> Result<usize, Error> {
+    #[cfg(test)]
+    COPIED.with(|c| c.set(c.get() + buf.len() as u64));
     let mut got = 0;
     while let Some(rest) = buf.get_mut(got..).filter(|r| !r.is_empty()) {
         let offset = at.saturating_add(got as u64);

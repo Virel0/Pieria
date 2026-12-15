@@ -173,3 +173,8 @@ ffmpeg $quiet -f vc1 -framerate 25 -i vc1-advanced.vc1 -c copy vc1-advanced.mkv
 ffmpeg $quiet -f vc1test -i vc1-main.rcv -c copy vc1-main.mkv
 # shellcheck disable=SC2086
 ffmpeg $quiet -f vc1 -framerate 25 -i vc1-display.vc1 -c copy vc1-display.ts
+# AC-3 at 44.1 kHz and 56 kbit/s, mono: from its second frame on, each frame's fifth byte is
+# 0x47, what Blu-ray's transport streams have there.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "sine=frequency=440:duration=0.1:sample_rate=44100" -ac 1 -c:a ac3 \
+  -b:a 56k ac3-44k-56.ac3

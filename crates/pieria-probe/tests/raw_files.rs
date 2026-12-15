@@ -13,8 +13,9 @@
 mod common;
 
 use common::{audio, report};
+use pieria_core::Limits;
 use pieria_probe::speakers::{C, L, LC, LFE1, LS, LSS, R, RC, RS, RSS};
-use pieria_probe::{AudioProfile, Codec, Container, Report};
+use pieria_probe::{AudioProfile, Codec, Container, Report, probe};
 
 /// The one stream's codec, rate, channels, speakers and depth, and the file's length.
 type Summary = (
@@ -241,10 +242,42 @@ fn truehd_streams_by_their_first_access_unit_without_a_length() {
         None,
     );
     assert_eq!(summary(&r), s);
+    // 5.1(side) is the surrounds, not the side surrounds of a 7.1 layout.
+    assert_eq!(summary(&r).3.unwrap() & (LSS | RSS), 0);
     // ffprobe: 44100 Hz, mono.
     let r = report("pieria-truehd", "mono44.thd");
     assert_eq!(summary(&r).3, Some(C));
     assert_eq!(audio(&r, 0).atmos, Some(false));
-    // The side surrounds aren't these files' speakers.
-    assert_eq!(summary(&r).3.unwrap() & (LSS | RSS), 0);
+}
+
+fn file_bytes(crate_name: &str, name: &str) -> Vec<u8> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join(crate_name)
+        .join("tests/files")
+        .join(name);
+    std::fs::read(path).unwrap()
+}
+
+#[test]
+fn a_blu_ray_stream_starting_like_an_ac3_frame_stays_a_transport_stream() {
+    // Its first two bytes, the 4-byte prefix's clock, made AC-3's sync word.
+    let mut data = file_bytes("pieria-probe", "vc1-advanced.m2ts");
+    data[..2].copy_from_slice(&[0x0B, 0x77]);
+    let r = probe(data.as_slice(), &Limits::default()).unwrap();
+    assert_eq!(r.container, Container::MpegTs);
+    assert_eq!(r.streams[0].codec, Codec::Vc1);
+}
+
+#[test]
+fn an_ac3_stream_whose_fifth_byte_is_a_transport_packets_sync_is_ac3() {
+    // ffprobe: ac3, 44100 Hz, mono. Cut to start at its second frame, whose fifth byte is 0x47.
+    let data = file_bytes("pieria-probe", "ac3-44k-56.ac3");
+    let second = (1..data.len())
+        .find(|&i| data[i..].starts_with(&[0x0B, 0x77]))
+        .unwrap();
+    assert_eq!(data[second + 4], 0x47);
+    let r = probe(&data[second..], &Limits::default()).unwrap();
+    assert_eq!(r.container, Container::Ac3);
+    assert_eq!(audio(&r, 0).sample_rate, Some(44100));
 }

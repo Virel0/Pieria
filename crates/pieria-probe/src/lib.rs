@@ -43,11 +43,16 @@ pub fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Report, 
         [b'R', b'I', b'F', b'F'] if is_avi(source) => avi::probe(source, limits),
         _ if is_mp4(source) => mp4::probe(source, limits),
         [0x47, ..] => ts::probe(source, limits),
-        // Before Blu-ray's transport streams, whose test is one byte that a raw stream's fifth
-        // can match.
-        _ => match RawFile::sniff(source)? {
-            Some(raw) => raw::probe(source, limits, raw),
-            None if is_m2ts(source) => ts::probe(source, limits),
+        // A raw stream's fifth byte can match Blu-ray's one-byte test: such a stream is read
+        // as one where the transport stream reader refuses the file.
+        _ if is_m2ts(source) => {
+            ts::probe(source, limits).or_else(|refused| match raw::kind(source)? {
+                Some(kind) => raw::probe(source, limits, kind),
+                None => Err(refused),
+            })
+        }
+        _ => match raw::kind(source)? {
+            Some(kind) => raw::probe(source, limits, kind),
             None => Err(Error::Unsupported {
                 at: 0,
                 what: "a container Pieria doesn't describe yet",

@@ -12,7 +12,7 @@ use std::ops::ControlFlow;
 
 use pieria_audio::Audio;
 use pieria_core::audio::{Block, FloatBlock};
-use pieria_core::{Error, Limits};
+use pieria_core::{Error, Limits, Source};
 use pieria_downmix::Layout;
 
 use crate::loudness::Measured;
@@ -105,17 +105,25 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
     Some(o)
 }
 
+/// Where the file starts, which the window counts from: a container may put it after 0; a
+/// file that is one stream, as `pieria-audio` tells it, starts at 0, which is known without the
+/// probe, which may read the whole file for its length.
+fn start_ns<S: Source + ?Sized>(source: &S, limits: &Limits) -> i64 {
+    if matches!(pieria_probe::RawFile::sniff(source), Ok(Some(_))) {
+        return 0;
+    }
+    pieria_probe::probe(source, limits)
+        .ok()
+        .and_then(|r| r.start_ns)
+        .unwrap_or(0)
+}
+
 /// Runs the command on its arguments (those after `pcm`).
 pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
     let o = options(args).ok_or(Failure::new(2, USAGE.trim_end()))?;
     let source = open(&o.input)?;
     let limits = Limits::default();
-    // The window counts from the file's start, which a container may put after 0; a file
-    // that is one stream starts at 0.
-    let start_ns = pieria_probe::probe(&source, &limits)
-        .ok()
-        .and_then(|r| r.start_ns)
-        .unwrap_or(0);
+    let start_ns = start_ns(&source, &limits);
     let from_ns = i128::from(start_ns) + i128::from(o.from_ns);
     let read_from = u64::try_from(from_ns).unwrap_or(0);
     let mut job = Job::new(&o, from_ns);

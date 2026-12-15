@@ -4,7 +4,7 @@
 //! nominal bit rate says, and a DTS core as many of its first frame as the file holds, as its
 //! encoders write frames of one size; TrueHD's length isn't told, as ffprobe tells none.
 
-use pieria_core::{Buffered, Error, Source};
+use pieria_core::{Error, Source};
 use pieria_headers::{aac, ac3, dts};
 
 use super::{Described, duration_ns, id3_end, read_up_to};
@@ -14,7 +14,7 @@ use crate::report::Container;
 
 /// The most bytes read from a stream's start to describe it: enough for several frames of
 /// every codec here.
-const START: usize = 64 * 1024;
+pub(super) const START: usize = 64 * 1024;
 
 /// The bytes of a sync frame read to know its size and samples: more than the longest header
 /// the reader takes, E-AC-3's with its mixing metadata.
@@ -75,7 +75,8 @@ fn mpeg_frames<S: Source + ?Sized>(
 }
 
 /// An ADTS stream: its first frames give the details, as in a transport stream, and its frames,
-/// each 1024 samples at the core's rate, are counted.
+/// 1024 samples at the core's rate for each raw data block a frame's header counts, are
+/// counted.
 pub(super) fn adts<S: Source + ?Sized>(source: &S) -> Result<Described, Error> {
     let start = read_start(source)?;
     let first = aac::parse_adts(&start)?;
@@ -96,7 +97,8 @@ pub(super) fn adts<S: Source + ?Sized>(source: &S) -> Result<Described, Error> {
     );
     let samples = count(source, 0, 7, 0xFF, |h| {
         let g = aac::parse_adts(h).ok()?;
-        (g.sample_rate == first.sample_rate).then_some((g.frame_length, 1024))
+        let samples = u64::from(g.raw_blocks) * 1024;
+        (g.sample_rate == first.sample_rate).then_some((g.frame_length, samples))
     })?;
     Ok(Described {
         container: Container::Adts,
@@ -141,13 +143,17 @@ pub(super) fn dolby<S: Source + ?Sized>(source: &S) -> Result<Described, Error> 
     })
 }
 
-/// The samples of the AC-3 and E-AC-3 frames at `rate` from the start of `source` on,
-/// dependent substreams' frames adding none, as they carry more channels of the same samples.
+/// The samples of the AC-3 and E-AC-3 frames at `rate` from the start of `source` on: those of
+/// independent substream 0, whose frames every program has (ETSI TS 102 366, E.1.3.1.2), an
+/// AC-3 frame counting as one. Dependent substreams carry more channels of the same samples,
+/// and other independent substreams other programs of the same time.
 fn dolby_samples<S: Source + ?Sized>(source: &S, rate: u32) -> Result<u64, Error> {
     count(source, 0, DOLBY_HEADER, 0x0B, |h| {
         let (size, samples, frame_rate) = match ac3::parse_syncframe(h).ok()? {
             ac3::SyncFrame::Ac3(f) => (f.size, 1536, f.sample_rate),
-            ac3::SyncFrame::Eac3(f) if f.stream_type == 1 => (f.size, 0, rate),
+            ac3::SyncFrame::Eac3(f) if f.stream_type == 1 || f.substream_id != 0 => {
+                (f.size, 0, rate)
+            }
             ac3::SyncFrame::Eac3(f) => (f.size, u64::from(f.blocks) * 256, f.sample_rate),
         };
         (frame_rate == rate).then_some((size, samples))
@@ -245,10 +251,15 @@ fn of_first<S: Source + ?Sized>(source: &S, size: usize, samples: u64, rate: u32
     duration_ns(frames.saturating_mul(samples), rate)
 }
 
-/// The samples of the frames from `at` to the end of `source`: `frame` reads a header of
-/// `header` bytes and gives its frame's size and samples, or `None` where none starts. Where
-/// no frame starts, the count goes on at the next `sync` byte, the first of every header here,
-/// as past damage; a frame cut short by the end of the file isn't counted.
+/// How many bytes [`count`] reads at once.
+const WINDOW: usize = 64 * 1024;
+
+/// The samples of the frames from `at` to the end of `source`: `frame` reads a header of up
+/// to `header` bytes (at most [`WINDOW`]) and gives its frame's size and samples, or `None`
+/// where none starts. Where no frame starts, the count goes on at the next `sync` byte, the
+/// first of every header here, as past damage, looked for in the bytes already read; a frame
+/// cut short by the end of the file isn't counted. Each byte is read once, and a header's
+/// bytes again where it crosses the end of a window.
 fn count<S: Source + ?Sized>(
     source: &S,
     mut at: u64,
@@ -260,28 +271,32 @@ fn count<S: Source + ?Sized>(
         at: 0,
         what: "a raw stream of unknown length",
     })?;
-    let buffered = Buffered::new(source);
-    let mut head = vec![0u8; header];
-    let mut skip = vec![0u8; 4096];
+    let mut window = vec![0u8; WINDOW];
+    // The window holds the bytes from `start`, `held` of them.
+    let (mut start, mut held) = (at, 0usize);
     let mut samples = 0u64;
     while at < end {
-        let got = read_up_to(&buffered, at, &mut head)?;
-        let found = head.get(..got).and_then(&frame);
-        match found {
+        let wanted = header.min(usize::try_from(end - at).unwrap_or(usize::MAX));
+        let off = usize::try_from(at - start).unwrap_or(usize::MAX);
+        if off.saturating_add(wanted) > held {
+            start = at;
+            held = read_up_to(source, at, &mut window)?;
+            if held == 0 {
+                break;
+            }
+        }
+        let off = usize::try_from(at - start).unwrap_or(usize::MAX);
+        let head = window.get(off..held.min(off.saturating_add(header)));
+        match head.and_then(&frame).filter(|&(size, _)| size > 0) {
             Some((size, n)) if at.saturating_add(size as u64) <= end => {
                 samples = samples.saturating_add(n);
                 at = at.saturating_add(size as u64);
             }
             Some(_) => break,
             None => {
-                let from = at.saturating_add(1);
-                let got = read_up_to(&buffered, from, &mut skip)?;
-                let seen = skip.get(..got).unwrap_or_default();
-                let next = seen.iter().position(|&b| b == sync).unwrap_or(got);
-                at = from.saturating_add(next as u64);
-                if got == 0 {
-                    break;
-                }
+                let rest = window.get(off + 1..held).unwrap_or_default();
+                let next = rest.iter().position(|&b| b == sync).unwrap_or(rest.len());
+                at = at.saturating_add(1 + next as u64);
             }
         }
     }

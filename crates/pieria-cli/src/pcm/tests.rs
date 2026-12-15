@@ -54,3 +54,34 @@ fn refuses_what_it_doesnt_take() {
         assert_eq!(options(&args(bad)), None, "{bad:?}");
     }
 }
+
+/// Bytes, counting how many are read.
+struct Counted {
+    data: Vec<u8>,
+    read: std::cell::Cell<u64>,
+}
+
+impl Source for Counted {
+    fn size(&self) -> Option<u64> {
+        Some(self.data.len() as u64)
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.data.as_slice().read_at(offset, buf)?;
+        self.read.set(self.read.get() + n as u64);
+        Ok(n)
+    }
+}
+
+#[test]
+fn a_file_of_one_stream_starts_at_0_without_reading_it_through() {
+    // 4000 ADTS frames of 250 bytes: AAC LC, 48 kHz, stereo, a megabyte the probe would count.
+    let mut frame = vec![0u8; 250];
+    frame[..7].copy_from_slice(&[0xFF, 0xF1, 0x4C, 0x80, 0x1F, 0x5F, 0xFC]);
+    let source = Counted {
+        data: frame.repeat(4000),
+        read: std::cell::Cell::new(0),
+    };
+    assert_eq!(start_ns(&source, &Limits::default()), 0);
+    assert!(source.read.get() < 1024, "{} bytes read", source.read.get());
+}
