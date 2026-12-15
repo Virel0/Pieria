@@ -16,7 +16,10 @@ use pieria_mp3::Encoder;
 use pieria_mp3::encoder::{Rate, Settings};
 use pieria_resample::Resampler;
 
-use crate::{Failure, USAGE, failure, open, write_output};
+use crate::input::open_audio;
+#[cfg(test)]
+use crate::open;
+use crate::{Failure, USAGE, failure, write_output};
 
 mod id3;
 mod output;
@@ -96,7 +99,7 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
 /// Runs the command on its arguments.
 pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
     let o = options(args).ok_or(Failure::new(2, USAGE.trim_end()))?;
-    let source = open(&o.input)?;
+    let source = open_audio(&o.input)?;
     // Read too, as the Info frame and the tag are filled in at the end.
     let options = File::options()
         .read(true)

@@ -18,7 +18,8 @@ use pieria_probe::speakers::{C, CS, L, LFE1, LS, LSR, LSS, R, RS, RSR, RSS};
 use super::mixing::{self, Mixing};
 use super::samples::from_float;
 use super::tags::{Given, vorbis_names};
-use crate::{Failure, USAGE, failure, open};
+use crate::input::open_audio;
+use crate::{Failure, USAGE, failure};
 
 /// Whether `convert`'s arguments (those after it) ask for FLAC, which this module makes.
 pub(crate) fn wanted(args: &[OsString]) -> bool {
@@ -78,7 +79,7 @@ fn options(args: &[OsString]) -> Option<Options> {
 /// Runs the command on its arguments (those after `convert`).
 pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
     let mut o = options(args).ok_or(Failure::new(2, USAGE.trim_end()))?;
-    let source = open(&o.input)?;
+    let source = open_audio(&o.input)?;
     let limits = Limits::default();
     let tags = vorbis_names(&o.given.with_source(&source, &limits)?);
     let file = File::create(&o.output)

@@ -20,7 +20,8 @@ use pieria_fmp4::{TrackSetup, WholeTrack};
 use pieria_probe::Container;
 use pieria_resample::Resampler;
 
-use crate::{Failure, USAGE, failure, open};
+use crate::input::open_audio;
+use crate::{Failure, USAGE, failure};
 
 mod layout;
 mod video;
@@ -97,7 +98,7 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
 /// Runs the command on its arguments (those after `level`).
 pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
     let o = options(args).ok_or(Failure::new(2, USAGE.trim_end()))?;
-    let source = open(&o.input)?;
+    let source = open_audio(&o.input)?;
     let limits = Limits::default();
     let container = pieria_probe::probe(&source, &limits).map(|r| r.container);
     if !matches!(container, Ok(Container::Mp4 | Container::QuickTime)) {

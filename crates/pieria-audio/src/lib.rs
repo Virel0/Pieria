@@ -22,7 +22,9 @@
 //!   streams; MP4's priming and padding from an edit list or Apple's `iTunSMPB` note. In LATM
 //!   too, as LOAS frames in transport streams (type 0x11) and in Matroska's `A_MS/ACM`.
 //! - **ALAC** (`pieria-alac`): in MP4 and Matroska.
-//! - **WavPack** (`pieria-wavpack`): WavPack files, and in Matroska; not its hybrid mode.
+//! - **WavPack** (`pieria-wavpack`): WavPack files, and in Matroska; hybrid files with their
+//!   correction file where the source has one ([`Source::companion`](pieria_core::Source::companion)),
+//!   and lossy where it hasn't.
 //! - **TrueHD** (`pieria-truehd`): raw, and in Matroska, MP4 and Blu-ray transport streams
 //!   (beside the AC-3 stream that shares its packets); its presentation of up to eight
 //!   channels, the bed of a stream with Dolby Atmos.

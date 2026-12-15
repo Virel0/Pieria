@@ -15,8 +15,11 @@ use pieria_downmix::{Downmix, Layout as DownmixLayout, Levels};
 use pieria_probe::speakers::LFE1;
 use pieria_resample::Resampler;
 
+use crate::input::open_audio;
 use crate::m4a::M4a;
-use crate::{Failure, USAGE, failure, open};
+#[cfg(test)]
+use crate::open;
+use crate::{Failure, USAGE, failure};
 
 mod layout;
 mod mp4;
@@ -103,7 +106,7 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
 /// Runs the command on its arguments.
 pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
     let o = options(args).ok_or(Failure::new(2, USAGE.trim_end()))?;
-    let file = open(&o.input)?;
+    let file = open_audio(&o.input)?;
     // Read too, as an MP4 file's frames move up once its movie box is known.
     let created = File::options()
         .read(true)

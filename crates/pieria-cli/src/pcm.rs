@@ -15,8 +15,9 @@ use pieria_core::audio::{Block, FloatBlock};
 use pieria_core::{Error, Limits, Source};
 use pieria_downmix::Layout;
 
+use crate::input::open_audio;
 use crate::loudness::Measured;
-use crate::{Failure, USAGE, failure, open};
+use crate::{Failure, USAGE, failure};
 
 mod resampling;
 mod shape;
@@ -121,7 +122,7 @@ fn start_ns<S: Source + ?Sized>(source: &S, limits: &Limits) -> i64 {
 /// Runs the command on its arguments (those after `pcm`).
 pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
     let o = options(args).ok_or(Failure::new(2, USAGE.trim_end()))?;
-    let source = open(&o.input)?;
+    let source = open_audio(&o.input)?;
     let limits = Limits::default();
     let start_ns = start_ns(&source, &limits);
     let from_ns = i128::from(start_ns) + i128::from(o.from_ns);

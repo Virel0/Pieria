@@ -17,7 +17,10 @@ use pieria_opus::encoder::{DELAY, PACKET_SAMPLES, Settings};
 use pieria_opus::{Encoder, ogg};
 use pieria_resample::Resampler;
 
-use crate::{Failure, USAGE, failure, open, write_output};
+use crate::input::open_audio;
+#[cfg(test)]
+use crate::open;
+use crate::{Failure, USAGE, failure, write_output};
 
 mod comments;
 
@@ -99,7 +102,7 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
 /// Runs the command on its arguments.
 pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
     let mut o = options(args).ok_or(Failure::new(2, USAGE.trim_end()))?;
-    let source = open(&o.input)?;
+    let source = open_audio(&o.input)?;
     if o.copy_tags {
         // The source's tags, then those given, each name once with its last value, as the other
         // conversions take them (`docs/decisions/tag-copying.md`).
