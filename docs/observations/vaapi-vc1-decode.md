@@ -49,9 +49,33 @@ before into pictures that don't code them. The trace doesn't show bitplane buffe
   picture codes `SKIPMB` in Diff-6 mode (2x3 tiles), and Pieria's plane matched ffmpeg's skipped
   macroblocks (`-debug mb_type`) at every macroblock, so 2x3 tiles and Diff-1 read as ffmpeg reads
   them; 3x2 tiles weren't checked so.
+- **Not the Norm-6 reader, as far as could be seen.** Clause 8.7.3.4 (figures 89 and 90, table 81)
+  was read again against the reader line by line, and no difference was found: the tiling choice,
+  the start of the tiles, the column-skip and row-skip remainders (none in this picture: 68 rows
+  and 120 columns tile exactly), the code table and the bit order in a tile. On the hardware,
+  with every buffer one a stream could carry (no malformed layouts):
+  - with the picture's Norm-6 tiles read as all 0, 18 macroblocks differed, and 15 of them are
+    where the reader places an exception, the 3 others beside one: the tiles' places and the
+    exceptions' places in them are what the picture needs;
+  - moving each tile's exceptions to every other place in it (six runs) made no run identical,
+    and some tiles holding a single exception differed whatever its place;
+  - a search flipping one plane bit of one macroblock at a time brought the differing
+    macroblocks from 35 to 14, mostly by clearing `ACPRED` from macroblocks that hold one in
+    pairs side by side, which no rule of the specification explains.
 
 The progressive stream's own ffmpeg decode reported errors on 14 of its 214 pictures and dropped
 them, so it is no reference; range mapping, which it uses, wasn't checked against a decoder.
 
 `pieria-vaapi`'s buffers for VC-1 follow these observations (`gpu-vc1-decode.md`); since the
 pictures still differ, `auto` doesn't choose VA-API for VC-1.
+
+## What decodes where
+
+| Profile | VA-API (Intel's iHD 26.3.5) | NVDEC |
+|---|---|---|
+| Simple | first picture; the driver fails P pictures | not run |
+| Main | first picture; the driver fails P pictures | not run |
+| Advanced, interlaced frames | first 46 of 725 pictures, then a driver error | not run |
+| Advanced, progressive | not checked (the one stream at hand is damaged) | not run |
+
+No profile is bit-exact on either interface, so `auto` refuses VC-1 everywhere.
