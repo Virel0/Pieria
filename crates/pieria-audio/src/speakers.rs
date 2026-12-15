@@ -2,8 +2,7 @@
 //! where the stream doesn't say.
 
 use pieria_probe::speakers::{
-    C, CH, CS, L, LC, LFE1, LFE2, LH, LHS, LS, LSR, LSS, LW, OH, R, RC, RH, RHS, RS, RSR, RSS, RW,
-    from_ac3,
+    C, CS, L, LC, LFE1, LFE2, LS, LSR, LSS, R, RC, RS, RSR, RSS, from_ac3, from_truehd,
 };
 use pieria_truehd::Speaker;
 
@@ -26,35 +25,11 @@ pub(crate) fn from_locations(locations: u16) -> Vec<u32> {
     order
 }
 
-/// The speakers of a TrueHD decoder's channels, into `order`. Dolby's names map as AC-3's do (`from_ac3`): the surround pair to the surrounds, the
-/// back pair to the rear surrounds, surround direct to the side surrounds, the top front pair
-/// to the front heights and the top side pair to the side heights.
+/// The speakers of a TrueHD decoder's channels, into `order`, as
+/// `pieria_probe::speakers::from_truehd` names them.
 pub(crate) fn truehd(speakers: &[Speaker], order: &mut Vec<u32>) {
     order.clear();
-    order.extend(speakers.iter().map(|s| match s {
-        Speaker::L => L,
-        Speaker::R => R,
-        Speaker::C => C,
-        Speaker::Lfe => LFE1,
-        Speaker::Ls => LS,
-        Speaker::Rs => RS,
-        Speaker::Lb => LSR,
-        Speaker::Rb => RSR,
-        Speaker::Tfl => LH,
-        Speaker::Tfr => RH,
-        Speaker::Tsl => LHS,
-        Speaker::Tsr => RHS,
-        Speaker::Lsc => LC,
-        Speaker::Rsc => RC,
-        Speaker::Cb => CS,
-        Speaker::Tc => OH,
-        Speaker::Lsd => LSS,
-        Speaker::Rsd => RSS,
-        Speaker::Lw => LW,
-        Speaker::Rw => RW,
-        Speaker::Tfc => CH,
-        Speaker::Lfe2 => LFE2,
-    }));
+    order.extend(speakers.iter().map(|&s| from_truehd(s)));
 }
 
 /// The speakers of FLAC's default channel assignment for `channels` channels (RFC 9639,

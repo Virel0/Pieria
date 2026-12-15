@@ -89,7 +89,19 @@ fuzz_target!(|data: &[u8]| {
             (avi, avi_index) = (a, i);
             File::Avi(&avi, &avi_index)
         }
-        Container::MpegTs | Container::Ogg => return,
+        // No index to copy from, or a file of one audio stream.
+        Container::MpegTs
+        | Container::Ogg
+        | Container::Flac
+        | Container::Wave
+        | Container::Aiff
+        | Container::WavPack
+        | Container::Mp3
+        | Container::Adts
+        | Container::Ac3
+        | Container::Eac3
+        | Container::Dts
+        | Container::TrueHd => return,
     };
     elementary(data, &file, &report.streams[index], &limits);
     let Ok(clocks) = clocks(&file, &tracks) else {
@@ -248,7 +260,19 @@ fn audio_only(data: &[u8], report: &Report, limits: &Limits) {
             (avi, avi_index) = (a, i);
             File::Avi(&avi, &avi_index)
         }
-        Container::MpegTs | Container::Ogg => return,
+        // No index to copy from, or a file of one audio stream.
+        Container::MpegTs
+        | Container::Ogg
+        | Container::Flac
+        | Container::Wave
+        | Container::Aiff
+        | Container::WavPack
+        | Container::Mp3
+        | Container::Adts
+        | Container::Ac3
+        | Container::Eac3
+        | Container::Dts
+        | Container::TrueHd => return,
     };
     // Starts every 2^k ms from the data's first byte, so they rise.
     let step = 1_000_000i64 << (data.first().copied().unwrap_or(0) % 14);

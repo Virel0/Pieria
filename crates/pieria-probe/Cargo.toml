@@ -17,7 +17,10 @@ pieria-mkv = { path = "../pieria-mkv" }
 pieria-mp3 = { path = "../pieria-mp3" }
 pieria-mp4 = { path = "../pieria-mp4" }
 pieria-ogg = { path = "../pieria-ogg" }
+pieria-pcm = { path = "../pieria-pcm" }
+pieria-truehd = { path = "../pieria-truehd" }
 pieria-ts = { path = "../pieria-ts" }
+pieria-wavpack = { path = "../pieria-wavpack" }
 serde = { version = "=1.0.230", features = ["derive"], optional = true }
 
 [features]

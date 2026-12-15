@@ -154,6 +154,34 @@ impl<'a> Setup<'a> {
     }
 }
 
+/// What a frame's first block says of the stream's shape, for describing it without decoding:
+/// the channels and their WAV channel mask, where a channel info sub-block gives them, and the
+/// sample rate, where a sample rate sub-block does. Hybrid and DSD blocks are read too.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Layout {
+    /// The frame's channels and their mask, as WAV's `dwChannelMask` names speakers.
+    pub channels: Option<(u8, u32)>,
+    /// Samples per second, where the header's rate index leaves it to a sub-block.
+    pub sample_rate: Option<u32>,
+}
+
+/// Reads the [`Layout`] sub-blocks of `body`, a block's bytes after its header.
+pub fn layout(body: &[u8]) -> Result<Layout, Error> {
+    let mut layout = Layout::default();
+    for sub in sub_blocks(body) {
+        match sub? {
+            (id::CHANNEL_INFO, data) => layout.channels = channel_info(data),
+            (id::SAMPLE_RATE, data) => {
+                layout.sample_rate = data
+                    .first_chunk::<3>()
+                    .map(|&[a, b, c]| u32::from_le_bytes([a, b, c, 0]));
+            }
+            _ => {}
+        }
+    }
+    Ok(layout)
+}
+
 /// The passes, one byte each, the last applied first in the sub-block: the term less 5 in the
 /// low five bits, the delta in the top three.
 fn terms(data: &[u8], stereo: bool) -> Result<Vec<Pass>, Error> {

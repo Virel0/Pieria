@@ -1,0 +1,250 @@
+//! Describes files that are one audio stream without a container, made by the `make.sh` scripts
+//! of the crates that decode them, and checks each field against what ffprobe reports for the
+//! same file, noted beside each check.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    reason = "a test stops at the first surprise"
+)]
+
+#[allow(dead_code, reason = "these files have no video for common::video")]
+mod common;
+
+use common::{audio, report};
+use pieria_probe::speakers::{C, L, LC, LFE1, LS, LSS, R, RC, RS, RSS};
+use pieria_probe::{AudioProfile, Codec, Container, Report};
+
+/// The one stream's codec, rate, channels, speakers and depth, and the file's length.
+type Summary = (
+    Codec,
+    Option<u32>,
+    Option<u32>,
+    Option<u32>,
+    Option<u8>,
+    Option<u64>,
+);
+
+/// [`Summary`] of `r`, which must hold one stream and start at 0.
+fn summary(r: &Report) -> Summary {
+    assert_eq!(r.streams.len(), 1);
+    assert_eq!(r.start_ns, Some(0));
+    let a = audio(r, 0);
+    (
+        r.streams[0].codec.clone(),
+        a.sample_rate,
+        a.channels,
+        a.speakers,
+        a.bit_depth,
+        r.duration_ns,
+    )
+}
+
+const MS: u64 = 1_000_000;
+
+#[test]
+fn flac_files_by_their_stream_info() {
+    // ffprobe: flac, 8000 Hz, stereo, 16 bits, 0.500000 s.
+    let r = report("pieria-audio", "flac.flac");
+    assert_eq!(r.container, Container::Flac);
+    let s = (
+        Codec::Flac,
+        Some(8000),
+        Some(2),
+        Some(L | R),
+        Some(16),
+        Some(500 * MS),
+    );
+    assert_eq!(summary(&r), s);
+    // ffprobe: flac, 8000 Hz, mono, 16 bits, 0.200000 s, after an ID3v2 tag.
+    let r = report("pieria-probe", "tags-taggers.flac");
+    let s = (
+        Codec::Flac,
+        Some(8000),
+        Some(1),
+        Some(C),
+        Some(16),
+        Some(200 * MS),
+    );
+    assert_eq!(summary(&r), s);
+}
+
+#[test]
+fn wav_and_aiff_files_by_their_headers() {
+    // ffprobe: wav, pcm_s16le, 8000 Hz, 5.1, 16 bits, 0.500000 s.
+    let r = report("pieria-audio", "pcm.wav");
+    assert_eq!(r.container, Container::Wave);
+    let five_one = L | R | C | LFE1 | LS | RS;
+    let s = (
+        Codec::Pcm,
+        Some(8000),
+        Some(6),
+        Some(five_one),
+        Some(16),
+        Some(500 * MS),
+    );
+    assert_eq!(summary(&r), s);
+    // ffprobe: wav (RF64), pcm_s24le, 8000 Hz, stereo, 24 bits, 0.500000 s.
+    let r = report("pieria-audio", "pcm-rf64.wav");
+    assert_eq!(r.container, Container::Wave);
+    assert_eq!(summary(&r).4, Some(24));
+    // ffprobe: aiff, pcm_f32be, 8000 Hz, 2 channels, 32 bits, 0.500000 s.
+    let r = report("pieria-audio", "pcm-float.aifc");
+    assert_eq!(r.container, Container::Aiff);
+    let s = (
+        Codec::Pcm,
+        Some(8000),
+        Some(2),
+        Some(L | R),
+        Some(32),
+        Some(500 * MS),
+    );
+    assert_eq!(summary(&r), s);
+}
+
+#[test]
+fn wavpack_files_by_their_first_block() {
+    // ffprobe: wv, wavpack, 8000 Hz, 5.1, 16 bits, 0.500000 s.
+    let r = report("pieria-audio", "wavpack.wv");
+    assert_eq!(r.container, Container::WavPack);
+    let five_one = L | R | C | LFE1 | LS | RS;
+    let s = (
+        Codec::WavPack,
+        Some(8000),
+        Some(6),
+        Some(five_one),
+        Some(16),
+        Some(500 * MS),
+    );
+    assert_eq!(summary(&r), s);
+    // ffprobe: 8000 Hz, 7.1(wide), 16 bits, 0.050000 s: its back pair alone is the
+    // surrounds, and its front pair of centre the speakers between the centre and the front
+    // pair, as WAV's mask maps them.
+    let r = report("pieria-wavpack", "wide.wv");
+    let wide = L | R | C | LFE1 | LS | RS | LC | RC;
+    let s = (
+        Codec::WavPack,
+        Some(8000),
+        Some(8),
+        Some(wide),
+        Some(16),
+        Some(50 * MS),
+    );
+    assert_eq!(summary(&r), s);
+    // ffprobe: 8000 Hz, mono, 8 bits; float, 32 bits.
+    assert_eq!(summary(&report("pieria-wavpack", "mono8.wv")).4, Some(8));
+    assert_eq!(
+        summary(&report("pieria-audio", "wavpack-float.wv")).4,
+        Some(32)
+    );
+}
+
+#[test]
+fn mpeg_audio_files_by_their_info_frame_or_their_frames() {
+    // ffprobe: mp3, 32000 Hz, stereo, 0.500000 s, trimmed as its LAME tag says.
+    let r = report("pieria-audio", "mp3.mp3");
+    assert_eq!(r.container, Container::Mp3);
+    let s = (Codec::Mp3, Some(32000), Some(2), None, None, Some(500 * MS));
+    assert_eq!(summary(&r), s);
+    // ffprobe: mp3 (format), mp2, 48000 Hz, stereo, 0.504000 s: 21 frames of 1152 samples.
+    let r = report("pieria-audio", "mp2.mp2");
+    assert_eq!(r.container, Container::Mp3);
+    let s = (Codec::Mp2, Some(48000), Some(2), None, None, Some(504 * MS));
+    assert_eq!(summary(&r), s);
+    // ffprobe: 8000 Hz, mono, 0.200000 s, after an ID3v2 tag.
+    let r = report("pieria-probe", "tags.mp3");
+    assert_eq!(summary(&r).5, Some(200 * MS));
+    // ffprobe: 24000 Hz, mono, 0.600000 s, variable bit rate.
+    let r = report("pieria-mp3", "mono-24k-vbr.mp3");
+    assert_eq!(summary(&r).5, Some(600 * MS));
+}
+
+#[test]
+fn adts_streams_by_their_first_frames() {
+    // ffprobe: aac, LC, 32000 Hz, 5.1, 0.544004 s, estimated from the bit rate; its 17 frames
+    // of 1024 samples last 0.544 s.
+    let r = report("pieria-audio", "aac.aac");
+    assert_eq!(r.container, Container::Adts);
+    let s = (Codec::Aac, Some(32000), Some(6), None, None, Some(544 * MS));
+    assert_eq!(summary(&r), s);
+    assert_eq!(audio(&r, 0).profile, Some(AudioProfile::AacLc));
+    // ffprobe: HE-AAC, 44100 Hz, stereo; HE-AACv2 likewise.
+    let r = report("pieria-audio", "aac-he.aac");
+    assert_eq!(audio(&r, 0).profile, Some(AudioProfile::HeAac));
+    assert_eq!(summary(&r).1, Some(44100));
+    let r = report("pieria-audio", "aac-hev2.aac");
+    assert_eq!(audio(&r, 0).profile, Some(AudioProfile::HeAacV2));
+    assert_eq!(summary(&r).2, Some(2));
+}
+
+#[test]
+fn dolby_and_dts_streams_by_their_first_frame() {
+    // ffprobe: ac3, 32000 Hz, 5.1(side), 0.528000 s.
+    let r = report("pieria-audio", "ac3.ac3");
+    assert_eq!(r.container, Container::Ac3);
+    let side = L | R | C | LFE1 | LS | RS;
+    let s = (
+        Codec::Ac3,
+        Some(32000),
+        Some(6),
+        Some(side),
+        None,
+        Some(528 * MS),
+    );
+    assert_eq!(summary(&r), s);
+    // ffprobe: eac3, 32000 Hz, 5.1(side), 0.528000 s.
+    let r = report("pieria-audio", "eac3.eac3");
+    assert_eq!(r.container, Container::Eac3);
+    let s = (
+        Codec::Eac3,
+        Some(32000),
+        Some(6),
+        Some(side),
+        None,
+        Some(528 * MS),
+    );
+    assert_eq!(summary(&r), s);
+    assert_eq!(audio(&r, 0).atmos, Some(false));
+    // ffprobe: eac3, 7.1, 0.160478 s, estimated; ffmpeg decodes 7680 samples at 48 kHz, which
+    // its independent frames hold, the dependent frames adding channels, not samples.
+    let r = report("pieria-ac3", "crafted-7.1.eac3");
+    let s = summary(&r);
+    assert_eq!((s.0, s.2, s.5), (Codec::Eac3, Some(8), Some(160 * MS)));
+    // ffprobe: 0.139944 s, estimated; ffmpeg decodes 6144 samples at 48 kHz, in frames of one
+    // block each.
+    let r = report("pieria-ac3", "crafted-1-block.eac3");
+    assert_eq!(summary(&r).5, Some(128 * MS));
+    // ffprobe: dts, DTS, 8000 Hz, 5.1(side), 2.048000 s.
+    let r = report("pieria-audio", "dts.dts");
+    assert_eq!(r.container, Container::Dts);
+    assert_eq!(audio(&r, 0).profile, Some(AudioProfile::Dts));
+    let s = summary(&r);
+    assert_eq!(
+        (s.0, s.1, s.2, s.5),
+        (Codec::Dts, Some(8000), Some(6), Some(2048 * MS))
+    );
+}
+
+#[test]
+fn truehd_streams_by_their_first_access_unit_without_a_length() {
+    // ffprobe: truehd, 96000 Hz, 5.1(side), 24 bits, no duration.
+    let r = report("pieria-truehd", "surround24.thd");
+    assert_eq!(r.container, Container::TrueHd);
+    let side = L | R | C | LFE1 | LS | RS;
+    let s = (
+        Codec::TrueHd,
+        Some(96000),
+        Some(6),
+        Some(side),
+        Some(24),
+        None,
+    );
+    assert_eq!(summary(&r), s);
+    // ffprobe: 44100 Hz, mono.
+    let r = report("pieria-truehd", "mono44.thd");
+    assert_eq!(summary(&r).3, Some(C));
+    assert_eq!(audio(&r, 0).atmos, Some(false));
+    // The side surrounds aren't these files' speakers.
+    assert_eq!(summary(&r).3.unwrap() & (LSS | RSS), 0);
+}
