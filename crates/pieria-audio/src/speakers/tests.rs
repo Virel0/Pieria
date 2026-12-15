@@ -26,10 +26,13 @@ fn every_order_has_its_channel_count() {
         (8, 5),
         (9, 6),
         (10, 7),
+        (11, 8),
     ] {
         assert_eq!(blu_ray(code).map(|o| o.len()), Some(channels));
     }
-    assert_eq!(blu_ray(11), None);
+    // Codes the header reader refuses, as no file had them.
+    assert_eq!(blu_ray(2), None);
+    assert_eq!(blu_ray(12), None);
 }
 
 #[test]

@@ -420,7 +420,7 @@ fn blu_ray(
     if layout.as_ref().is_none_or(|(c, _)| *c != code) {
         let order = speakers::blu_ray(code).ok_or(Error::Unsupported {
             at: 0,
-            what: "Blu-ray LPCM 7.1, whose channel order wasn't observed",
+            what: "a Blu-ray LPCM channel code whose order wasn't observed",
         })?;
         *layout = Some((code, order));
     }

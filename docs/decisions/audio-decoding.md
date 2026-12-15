@@ -35,7 +35,7 @@ a DTS-HD substream, as probed (DTS ES, 96/24, HD High Resolution, Express) or as
 frame, except DTS-HD Master Audio whose lossless audio `pieria-dts` decodes, as integers, by
 `docs/decisions/dts-lossless.md` (which refuses, among others, audio coded over the lossy core,
 as Blu-ray streams carry it); QuickTime's `lpcm` and MP4's `ipcm` and `fpcm` PCM; PCM in a fragmented movie;
-Blu-ray LPCM 7.1; Opus of a channel mapping family other than 0, 1 and 255, and Opus in a
+Opus of a channel mapping family other than 0, 1 and 255, and Opus in a
 transport stream with a channel configuration code other than 1 to 6 and 8; and a stream whose sample rate or channels change part way, which
 `pieria-loudness` refuses.
 
@@ -98,8 +98,8 @@ on how its readers split packets rather than on the file: FLAC in MP4 with an ed
 few thousand samples in (it dropped 1,024 or 3,072 more than the edit says), and PCM in
 QuickTime with an edit ending early (it kept up to 1,023 samples past the end); ffmpeg writes
 neither. Refusing rather than guessing keeps a host's fallback to ffmpeg honest: a DTS core
-decoded where ffmpeg decodes its lossless extension, or a 7.1 order not observed, would give
-other numbers without saying so. Decoding a transport stream's frames as one run of bytes
+decoded where ffmpeg decodes its lossless extension, or a channel order not observed, would
+give other numbers without saying so. Decoding a transport stream's frames as one run of bytes
 doesn't depend on how a muxer cut them into packets. Apple's
 `iTunSMPB` note is how its own MP4 writer marks the encoder's delay, in iTunes-style files that
 have no edit list; following it changes the length of such AAC LC files from what Pieria gave

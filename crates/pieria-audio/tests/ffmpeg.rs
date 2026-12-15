@@ -5,6 +5,7 @@
 #![allow(
     clippy::unwrap_used,
     clippy::indexing_slicing,
+    clippy::panic,
     reason = "a test stops at the first surprise"
 )]
 
@@ -145,6 +146,41 @@ fn knows_the_speakers_of_a_surround_stream() {
     })
     .unwrap();
     assert_eq!(seen, [0, 0]);
+}
+
+#[test]
+fn decodes_blu_ray_lpcm_7_1_to_the_speakers_ffmpeg_gives() {
+    use pieria_probe::speakers::{C, L, LFE1, LSR, LSS, R, RSR, RSS};
+    // The channels come as stored, each with its speaker: the back pair beside the side pair
+    // are the rear surrounds, as in 7.0.
+    let speakers = [L, R, C, LSS, LSR, RSR, RSS, LFE1];
+    // Each source channel held its own level, 1/16 to 8/16 of full scale: ffmpeg decodes the
+    // 16-bit file to FL 1, FR 2, FC 3, LFE 4, BL 5, BR 6, SL 7 and SR 8, 960 samples each.
+    // Each stored channel of the 24-bit file was given its level by its place, 1 to 8, and
+    // ffmpeg decodes it to FL 1, FR 2, FC 3, LFE 8, BL 5, BR 6, SL 4 and SR 7, 1080 samples
+    // each.
+    for (name, levels, sixteenth, samples) in [
+        ("pcm-7.1.m2ts", [1, 2, 3, 7, 5, 6, 8, 4], 1 << 11, 960),
+        ("pcm-7.1-24.m2ts", [1, 2, 3, 4, 5, 6, 7, 8], 1 << 19, 1080),
+    ] {
+        let file = std::fs::File::open(path(name)).unwrap();
+        let decoded = each_block(&file, None, &Limits::default(), |audio, given| {
+            let Audio::Int(block) = audio else {
+                panic!("Blu-ray LPCM gives integers");
+            };
+            assert_eq!(given, speakers, "{name}");
+            for (channel, level) in levels.iter().enumerate() {
+                let samples = block.channel(channel).unwrap();
+                assert!(
+                    samples.iter().all(|&s| s == level * sixteenth),
+                    "{name}, channel {channel}"
+                );
+            }
+            Ok(ControlFlow::Continue(()))
+        })
+        .unwrap();
+        assert_eq!(decoded.samples, samples, "{name}");
+    }
 }
 
 #[test]
