@@ -751,8 +751,44 @@ fn decodes_vc1_only_through_an_interface_named_for_it() {
             "--api".as_ref(),
             api.as_ref(),
         ]);
-        assert_eq!(out.status.code(), Some(4), "{input} through {api}");
-        assert!(String::from_utf8_lossy(&out.stderr).contains("VC-1"));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            out.status.code(),
+            Some(4),
+            "{input} through {api}: {stderr}"
+        );
+        // The gating's own refusal, not the container's of a codec it doesn't recognise.
+        assert!(
+            stderr.contains(VC1_GATED),
+            "{input} through {api}: {stderr}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// What `gpu-decode` and `transcode` say where VC-1 isn't decoded through an interface named
+/// for it.
+const VC1_GATED: &str = "VC-1 is decoded only with --api vaapi or --api nvdec";
+
+#[test]
+fn transcodes_vc1_only_through_an_interface_named_for_it() {
+    let path = file("pieria-probe", "vc1-advanced.mkv");
+    let dir = scratch("vc1-transcode-refused");
+    let out = pieria(&[
+        "transcode".as_ref(),
+        path.as_os_str(),
+        dir.as_os_str(),
+        "--video".as_ref(),
+        "0".as_ref(),
+        "--starts".as_ref(),
+        "0".as_ref(),
+        "--codec".as_ref(),
+        "h264".as_ref(),
+        "--api".as_ref(),
+        "auto".as_ref(),
+    ]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(4), "{stderr}");
+    assert!(stderr.contains(VC1_GATED), "{stderr}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
