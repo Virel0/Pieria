@@ -32,9 +32,9 @@
 //! tool: other codecs, and DTS with extensions to its core, which ffmpeg decodes to other audio.
 //! Audio is cut as ffmpeg cuts what it decodes: Matroska's codec delay and an MP4 edit list's
 //! start are dropped, and an edit list's end ends the stream; Opus drops its header's pre-skip
-//! where the container doesn't say where its audio starts. `docs/decisions/audio-decoding.md` says why, and
-//! `docs/observations/audio-decoding.md` and `docs/observations/opus-in-containers.md` what was
-//! observed.
+//! where the container doesn't say where its audio starts. `docs/decisions/audio-decoding.md`
+//! says why, and `docs/observations/audio-decoding.md` and
+//! `docs/observations/opus-in-containers.md` what was observed.
 
 #![forbid(unsafe_code)]
 
