@@ -48,5 +48,23 @@ profiles were checked against the streams' `STRUCT_C` (annex J, table 263) and a
 `EXTENDED_MV`, `MULTIRES` or `RANGERED` would change how many bits NVDEC reads and break the I
 pictures or the whole picture, which isn't what happened.
 
+## ffmpeg's own NVDEC decode of the same streams
+
+To tell a limit of NVDEC from a fault in what Pieria gives it, the Simple and Main streams were
+decoded on the same GPU by ffmpeg 6.1.1's NVDEC path, as a black box (`-hwaccel cuda
+-hwaccel_output_format cuda`, the pictures brought back with `hwdownload`, so a fallback to
+software decoding would have failed instead of passing unnoticed), with per-picture MD5s
+(`-f framemd5`) in output order:
+
+| Stream | Pictures | Same as ffmpeg's software decoder | Same as Pieria through NVDEC |
+|---|---|---|---|
+| Simple | 595 | 11, its I pictures | all 595 |
+| Main | 595 | 10, its I pictures | all 595 |
+
+ffmpeg's NVDEC decode differs from its software decoder on the same pictures, and agrees with
+Pieria's NVDEC decode picture for picture. So the P picture differences come from NVDEC's
+decoding of these profiles, not from Pieria's front end or the parameters it passes.
+
 So NVDEC isn't chosen for VC-1 (`gpu-vc1-decode.md`): it decodes the Advanced profile stream at
-hand exactly but not the Simple and Main ones, and its speed hasn't been compared with ffmpeg's.
+hand exactly, and the Simple and Main ones as ffmpeg's own NVDEC path does but not as the
+software decoder does; its speed hasn't been compared with ffmpeg's.
