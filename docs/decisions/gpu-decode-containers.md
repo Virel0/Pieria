@@ -20,7 +20,8 @@ any other input is read as an elementary stream, as before.
   configuration OBUs alone holds no frame, so an OBU there without a size field can't take in
   the frame after it. Units of no bytes in a record are left out. Refused: a missing or
   unreadable H.264 or H.265 record, a frame whose lengths run past its end, video other than
-  H.264, H.265 and AV1, an MP4 track with more than one sample description (its samples don't
+  H.264, H.265, AV1 and VC-1 (VC-1 from Matroska only, laid out as `gpu-vc1-decode.md` says),
+  an MP4 track with more than one sample description (its samples don't
   say which they're coded under), and Matroska video frames laced into one block (they'd share
   its timestamp).
 - **Dolby Vision:** the base layer is decoded alone as the plain HEVC (or H.264, or AV1) it is.
