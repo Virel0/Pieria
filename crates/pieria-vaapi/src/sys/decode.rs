@@ -21,6 +21,8 @@ impl Param for ffi::h264::SliceParameterBuffer {}
 impl Param for ffi::hevc::PictureParameterBuffer {}
 impl Param for ffi::hevc::IqMatrixBuffer {}
 impl Param for ffi::hevc::SliceParameterBuffer {}
+impl Param for ffi::vc1::PictureParameterBuffer {}
+impl Param for ffi::vc1::SliceParameterBuffer {}
 
 /// How decoded pictures are read: from an image derived from the surface itself, or, where the
 /// driver can't derive one, copied by the driver into an image of Pieria's.
@@ -224,8 +226,13 @@ impl Session {
         Ok(())
     }
 
-    /// Creates the slice data buffer holding `data`.
-    fn data_buffer(&self, data: &[u8], made: &mut Buffers<'_>) -> Result<(), DecodeError> {
+    /// Creates a buffer of `kind` holding the bytes `data`: slice data, or VC-1's bitplanes.
+    fn data_buffer(
+        &self,
+        kind: i32,
+        data: &[u8],
+        made: &mut Buffers<'_>,
+    ) -> Result<(), DecodeError> {
         let size = u32::try_from(data.len())
             .map_err(|_| DecodeError::Internal("slice data past 4 GiB"))?;
         let mut id = INVALID_ID;
@@ -235,7 +242,7 @@ impl Session {
             (d.f.create_buffer)(
                 d.handle,
                 self.context,
-                buffer::SLICE_DATA,
+                kind,
                 size,
                 1,
                 data.as_ptr().cast::<c_void>().cast_mut(),
@@ -256,10 +263,6 @@ impl Session {
         slices: &[S],
         data: &[u8],
     ) -> Result<(), DecodeError> {
-        let target = *self
-            .surfaces
-            .get(slot)
-            .ok_or(DecodeError::Internal("a slot past the surfaces"))?;
         let mut made = Buffers {
             display: &self.display,
             ids: Vec::with_capacity(4),
@@ -273,7 +276,40 @@ impl Session {
             self.buffer(buffer::IQ_MATRIX, std::slice::from_ref(iq), &mut made)?;
         }
         self.buffer(buffer::SLICE_PARAMETER, slices, &mut made)?;
-        self.data_buffer(data, &mut made)?;
+        self.data_buffer(buffer::SLICE_DATA, data, &mut made)?;
+        self.render(slot, &mut made)
+    }
+
+    /// Decodes a VC-1 picture into the surface of `slot` from its buffers and its data.
+    pub(crate) fn decode_vc1(
+        &mut self,
+        slot: usize,
+        b: &crate::vc1::Buffers,
+        data: &[u8],
+    ) -> Result<(), DecodeError> {
+        let mut made = Buffers {
+            display: &self.display,
+            ids: Vec::with_capacity(4),
+        };
+        self.buffer(
+            buffer::PICTURE_PARAMETER,
+            std::slice::from_ref(&b.picture),
+            &mut made,
+        )?;
+        if let Some(planes) = &b.bitplanes {
+            self.data_buffer(buffer::BIT_PLANE, planes, &mut made)?;
+        }
+        self.buffer(buffer::SLICE_PARAMETER, &b.slices, &mut made)?;
+        self.data_buffer(buffer::SLICE_DATA, data, &mut made)?;
+        self.render(slot, &mut made)
+    }
+
+    /// Decodes into the surface of `slot` from the buffers `made`.
+    fn render(&self, slot: usize, made: &mut Buffers<'_>) -> Result<(), DecodeError> {
+        let target = *self
+            .surfaces
+            .get(slot)
+            .ok_or(DecodeError::Internal("a slot past the surfaces"))?;
         let count = c_int::try_from(made.ids.len()).unwrap_or(0);
         let d = &self.display;
         // SAFETY: an initialised display, its context and one of the context's surfaces.

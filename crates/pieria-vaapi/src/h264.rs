@@ -344,8 +344,9 @@ impl crate::decoder::FrontEnd for pieria_gpu::decode::Stream {
         Self::push(self, unit, steps).map_err(DecodeError::from)
     }
 
-    fn finish(&mut self, steps: &mut Vec<pieria_gpu::decode::Step>) {
+    fn finish(&mut self, steps: &mut Vec<pieria_gpu::decode::Step>) -> Result<(), DecodeError> {
         Self::finish(self, steps);
+        Ok(())
     }
 
     fn stats(&self) -> pieria_gpu::decode::Stats {

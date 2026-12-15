@@ -381,6 +381,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "vc1_decode"
+path = "fuzz_targets/vc1_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "probe"
 path = "fuzz_targets/probe.rs"
 test = false

@@ -26,7 +26,7 @@ pub(crate) trait FrontEnd {
     /// Takes the next NAL unit or temporal unit, adding the steps it allows.
     fn push(&mut self, unit: &[u8], steps: &mut Vec<Step<Self::Job>>) -> Result<(), DecodeError>;
     /// Ends the stream, adding the steps left.
-    fn finish(&mut self, steps: &mut Vec<Step<Self::Job>>);
+    fn finish(&mut self, steps: &mut Vec<Step<Self::Job>>) -> Result<(), DecodeError>;
     /// What the stream held besides its pictures.
     fn stats(&self) -> Stats;
     /// Tags the units that follow, as the pictures they bring report it.
@@ -44,6 +44,11 @@ pub(crate) trait Picture {
     /// Builds its buffers, checking every slot and offset they name, and decodes it; slot `s`
     /// holds a frame filled from another where `filled[s]` is set.
     fn submit(&self, session: &mut Session, filled: &[bool]) -> Result<Submitted, DecodeError>;
+    /// The scaling of luma and of colour difference the picture is put out with, if any:
+    /// VC-1's range mapping (SMPTE ST 421:2013, clauses 6.2.15 and 6.2.16).
+    fn range_map(&self) -> Option<[Option<u8>; 2]> {
+        None
+    }
 }
 
 /// What became of a picture handed to [`Picture::submit`].
@@ -78,6 +83,8 @@ struct Opened {
     format: Format,
     /// The format of the picture last decoded into each slot, for its crop.
     slot_formats: Vec<Format>,
+    /// The range mapping of the picture last decoded into each slot.
+    slot_maps: Vec<Option<[Option<u8>; 2]>>,
     /// Whether each slot holds a frame filled from another.
     filled: Vec<bool>,
     /// Whether each slot holds a picture handed to the driver, which it may put out.
@@ -155,7 +162,7 @@ impl<'v, F: FrontEnd> Decoder<'v, F> {
     /// Ends the stream: decodes what's left and hands on every picture still waiting.
     pub(crate) fn finish(&mut self, sink: &mut Sink<'_>) -> Result<(), DecodeError> {
         self.guarded(|d| {
-            d.stream.finish(&mut d.steps);
+            d.stream.finish(&mut d.steps)?;
             d.run(sink)
         })
     }
@@ -213,6 +220,7 @@ impl<'v, F: FrontEnd> Decoder<'v, F> {
             name,
             format: *format,
             slot_formats: vec![*format; usize::from(format.slots)],
+            slot_maps: vec![None; usize::from(format.slots)],
             filled: vec![false; usize::from(format.slots)],
             holds: vec![false; usize::from(format.slots)],
             unwaited: vec![false; usize::from(format.slots)],
@@ -241,6 +249,9 @@ impl Opened {
         self.settle(slot)?;
         if let Some(entry) = self.slot_formats.get_mut(slot) {
             *entry = *f;
+        }
+        if let Some(entry) = self.slot_maps.get_mut(slot) {
+            *entry = job.range_map();
         }
         if let Some(entry) = self.filled.get_mut(slot) {
             *entry = false;
@@ -323,6 +334,9 @@ impl Opened {
         }
         self.session
             .read(usize::from(slot), &crop, &mut self.frame)?;
+        if let Some(Some(map)) = self.slot_maps.get(usize::from(slot)) {
+            pieria_gpu::decode::vc1::range_map(&mut self.frame, [width, height], *map);
+        }
         let frame = Frame {
             size: [width, height],
             data: &self.frame,

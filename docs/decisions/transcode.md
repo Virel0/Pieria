@@ -82,7 +82,8 @@ codec of its own:
   however long a segment or file runs.
 
 Refused with status 4, so the host falls back to ffmpeg: files other than Matroska and MP4,
-video other than H.264, H.265 and AV1, processing where no Vulkan device decodes the stream,
+video other than H.264, H.265, AV1 and VC-1 (VC-1 only with `--api vaapi`, as
+`gpu-vc1-decode.md` says), processing where no Vulkan device decodes the stream,
 encoder settings no encoder here takes, audio AAC can't carry, Matroska output from MP4, and
 tracks compressed in a way the Matroska reader doesn't undo. Not done yet: Melete's levelled
 audio mode (one-pass loudness), progress lines while a whole file is made, seeking within the audio (a run from a later segment decodes its audio from the

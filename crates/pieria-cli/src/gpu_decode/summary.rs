@@ -28,6 +28,7 @@ pub(super) fn summary(
             Codec::H264 => "h264",
             Codec::H265 => "hevc",
             Codec::Av1 => "av1",
+            Codec::Vc1 => "vc1",
         },
         profile_idc: format.profile_idc,
         level_idc: format.level_idc,

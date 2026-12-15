@@ -7,7 +7,7 @@ use pieria_core::Limits;
 use pieria_gpu::decode::{Codec, DecodeError, Format, Stats};
 use pieria_gpu::picture::Process;
 use pieria_gpu::{Av1Decoder, H264Decoder, HevcDecoder};
-use pieria_nvenc::nvdec::Av1Decoder as NvdecAv1Decoder;
+use pieria_nvenc::nvdec::{Av1Decoder as NvdecAv1Decoder, Vc1Decoder as NvdecVc1Decoder};
 
 use pieria_gpu::picture::burn::Overlays;
 
@@ -26,7 +26,9 @@ pub(crate) enum Decoder<'a> {
     Av1(Box<Av1Decoder<'a>>),
     VaH264(Box<pieria_vaapi::H264Decoder<'a>>),
     VaH265(Box<pieria_vaapi::HevcDecoder<'a>>),
+    VaVc1(Box<pieria_vaapi::Vc1Decoder<'a>>),
     Nvdec(Box<NvdecAv1Decoder>),
+    NvVc1(Box<NvdecVc1Decoder>),
     Cpu(Box<CpuDecoder<'a>>),
 }
 
@@ -39,7 +41,9 @@ macro_rules! either {
             Decoder::Av1($d) => $call,
             Decoder::VaH264($d) => $call,
             Decoder::VaH265($d) => $call,
+            Decoder::VaVc1($d) => $call,
             Decoder::Nvdec($d) => $call,
+            Decoder::NvVc1($d) => $call,
             Decoder::Cpu($d) => $call,
         }
     };
@@ -49,22 +53,26 @@ impl Backend for Decoder<'_> {
     fn push(&mut self, nal: &[u8], sink: &mut Sink<'_>) -> Result<(), Stopped> {
         match self {
             Self::Nvdec(d) => d.push(nal, sink).map_err(|e| nvdec::failure(e).into()),
+            Self::NvVc1(d) => d.push(nal, sink).map_err(|e| nvdec::failure(e).into()),
             Self::H264(d) => d.push(nal, sink).map_err(|e| failure(e).into()),
             Self::H265(d) => d.push(nal, sink).map_err(|e| failure(e).into()),
             Self::Av1(d) => d.push(nal, sink).map_err(Stopped::vulkan_av1),
             Self::VaH264(d) => d.push(nal, sink).map_err(|e| vaapi::failure(e).into()),
             Self::VaH265(d) => d.push(nal, sink).map_err(|e| vaapi::failure(e).into()),
+            Self::VaVc1(d) => d.push(nal, sink).map_err(|e| vaapi::failure(e).into()),
             Self::Cpu(d) => d.push(nal, sink),
         }
     }
     fn finish(&mut self, sink: &mut Sink<'_>) -> Result<(), Stopped> {
         match self {
             Self::Nvdec(d) => d.finish(sink).map_err(|e| nvdec::failure(e).into()),
+            Self::NvVc1(d) => d.finish(sink).map_err(|e| nvdec::failure(e).into()),
             Self::H264(d) => d.finish(sink).map_err(|e| failure(e).into()),
             Self::H265(d) => d.finish(sink).map_err(|e| failure(e).into()),
             Self::Av1(d) => d.finish(sink).map_err(Stopped::vulkan_av1),
             Self::VaH264(d) => d.finish(sink).map_err(|e| vaapi::failure(e).into()),
             Self::VaH265(d) => d.finish(sink).map_err(|e| vaapi::failure(e).into()),
+            Self::VaVc1(d) => d.finish(sink).map_err(|e| vaapi::failure(e).into()),
             Self::Cpu(d) => d.finish(sink),
         }
     }
@@ -75,8 +83,8 @@ impl<'a> Decoder<'a> {
     pub(crate) fn api(&self) -> &'static str {
         match self {
             Self::H264(_) | Self::H265(_) | Self::Av1(_) => "vulkan",
-            Self::VaH264(_) | Self::VaH265(_) => "vaapi",
-            Self::Nvdec(_) => "nvdec",
+            Self::VaH264(_) | Self::VaH265(_) | Self::VaVc1(_) => "vaapi",
+            Self::Nvdec(_) | Self::NvVc1(_) => "nvdec",
             Self::Cpu(_) => "cpu",
         }
     }
@@ -99,7 +107,12 @@ impl<'a> Decoder<'a> {
             Self::H264(d) => d.device_index(),
             Self::H265(d) => d.device_index(),
             Self::Av1(d) => d.device_index(),
-            Self::VaH264(_) | Self::VaH265(_) | Self::Nvdec(_) | Self::Cpu(_) => None,
+            Self::VaH264(_)
+            | Self::VaH265(_)
+            | Self::VaVc1(_)
+            | Self::Nvdec(_)
+            | Self::NvVc1(_)
+            | Self::Cpu(_) => None,
         }
     }
     /// Has Vulkan Video's decoders process each picture as `p` says; the others refuse.
@@ -108,11 +121,14 @@ impl<'a> Decoder<'a> {
             Self::H264(d) => d.set_process(Some(p)),
             Self::H265(d) => d.set_process(Some(p)),
             Self::Av1(d) => d.set_process(Some(p)),
-            Self::VaH264(_) | Self::VaH265(_) | Self::Nvdec(_) | Self::Cpu(_) => {
-                Err(DecodeError::Unsupported(
-                    "only Vulkan Video's decoders process pictures".to_owned(),
-                ))
-            }
+            Self::VaH264(_)
+            | Self::VaH265(_)
+            | Self::VaVc1(_)
+            | Self::Nvdec(_)
+            | Self::NvVc1(_)
+            | Self::Cpu(_) => Err(DecodeError::Unsupported(
+                "only Vulkan Video's decoders process pictures".to_owned(),
+            )),
         }
     }
     /// Has Vulkan Video's decoders burn `overlays`' bitmaps into each picture; the others
@@ -122,7 +138,12 @@ impl<'a> Decoder<'a> {
             Self::H264(d) => d.set_overlays(Some(overlays)),
             Self::H265(d) => d.set_overlays(Some(overlays)),
             Self::Av1(d) => d.set_overlays(Some(overlays)),
-            Self::VaH264(_) | Self::VaH265(_) | Self::Nvdec(_) | Self::Cpu(_) => {
+            Self::VaH264(_)
+            | Self::VaH265(_)
+            | Self::VaVc1(_)
+            | Self::Nvdec(_)
+            | Self::NvVc1(_)
+            | Self::Cpu(_) => {
                 return Err(DecodeError::Unsupported(
                     "only Vulkan Video's decoders burn subtitles in".to_owned(),
                 ));
@@ -160,7 +181,9 @@ impl<'a> Decoder<'a> {
             Self::Av1(d) => d.set_tag(tag),
             Self::VaH264(d) => d.set_tag(tag),
             Self::VaH265(d) => d.set_tag(tag),
+            Self::VaVc1(d) => d.set_tag(tag),
             Self::Cpu(d) => d.set_tag(tag),
+            Self::NvVc1(d) => d.set_tag(tag),
             Self::Nvdec(_) => {}
         }
     }
@@ -171,7 +194,13 @@ impl<'a> Decoder<'a> {
         match self {
             Self::VaH264(d) => d.set_wanted(Some(Box::new(wanted))),
             Self::VaH265(d) => d.set_wanted(Some(Box::new(wanted))),
-            Self::H264(_) | Self::H265(_) | Self::Av1(_) | Self::Nvdec(_) | Self::Cpu(_) => {}
+            Self::VaVc1(d) => d.set_wanted(Some(Box::new(wanted))),
+            Self::H264(_)
+            | Self::H265(_)
+            | Self::Av1(_)
+            | Self::Nvdec(_)
+            | Self::NvVc1(_)
+            | Self::Cpu(_) => {}
         }
     }
 
@@ -181,7 +210,12 @@ impl<'a> Decoder<'a> {
             Self::H264(d) => d.shader_time(),
             Self::H265(d) => d.shader_time(),
             Self::Av1(d) => d.shader_time(),
-            Self::VaH264(_) | Self::VaH265(_) | Self::Nvdec(_) | Self::Cpu(_) => None,
+            Self::VaH264(_)
+            | Self::VaH265(_)
+            | Self::VaVc1(_)
+            | Self::Nvdec(_)
+            | Self::NvVc1(_)
+            | Self::Cpu(_) => None,
         }
     }
 }

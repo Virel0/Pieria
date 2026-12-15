@@ -3,7 +3,7 @@
 
 use crate::error::DecodeError;
 use crate::ffi::hevc::NO_REFERENCE;
-use crate::{h264, hevc};
+use crate::{h264, hevc, vc1};
 
 /// The surfaces and bytes one picture's buffers name.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,4 +91,32 @@ pub fn hevc(
             .map(|s| (s.slice_data_offset, s.slice_data_size))
             .collect(),
     }))
+}
+
+/// What a VC-1 picture's buffers name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Vc1Named {
+    /// The forward and backward reference surfaces, `u32::MAX` for none.
+    pub references: [u32; 2],
+    /// The bitplane buffer's length, if there is one.
+    pub bitplanes: Option<usize>,
+    /// Each slice's data offset, size and macroblock offset in bits.
+    pub slices: Vec<(u32, u32, u32)>,
+}
+
+/// What a VC-1 picture's buffers name, slot `s` being surface `surfaces[s]`.
+pub fn vc1(job: &pieria_gpu::decode::vc1::Job, surfaces: &[u32]) -> Result<Vc1Named, DecodeError> {
+    let b = vc1::buffers(job, surfaces)?;
+    Ok(Vc1Named {
+        references: [
+            b.picture.forward_reference_picture,
+            b.picture.backward_reference_picture,
+        ],
+        bitplanes: b.bitplanes.as_ref().map(Vec::len),
+        slices: b
+            .slices
+            .iter()
+            .map(|s| (s.slice_data_offset, s.slice_data_size, s.macroblock_offset))
+            .collect(),
+    })
 }

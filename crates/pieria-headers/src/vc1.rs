@@ -1,7 +1,8 @@
 //! VC-1's stream headers, from SMPTE ST 421:2013, free from SMPTE: the Advanced profile's
 //! sequence header (clause 6.1) and entry-point header (6.2), found by their start codes in the
 //! byte stream (annex E), and the Simple and Main profiles' sequence metadata, which a container
-//! carries instead (annex J), alone or in the serialized layout of annex L ([`metadata`]).
+//! carries instead (annex J), alone or in the serialized layout of annex L ([`metadata`]); and
+//! the picture layer a decoder that doesn't read it takes as values ([`parse_picture`]).
 //!
 //! VC-1's start codes and emulation prevention (annex E) are H.264's: a `00 00 01` prefix then a
 //! suffix byte naming the unit, and a `03` after two zero bytes inside it. So [`crate::nal`]
@@ -12,9 +13,16 @@ use pieria_core::Error;
 
 use crate::{invalid, nal};
 
+mod bitplane;
 mod metadata;
+mod picture;
 
+pub use bitplane::Plane;
 pub use metadata::{SequenceLayer, SimpleMain, StructC, parse_sequence_layer, parse_struct_c};
+pub use picture::{
+    Coding, Dquant, FrameCoding, MvMode, PictureHeader, PictureType, Planes, SliceHeader,
+    parse_picture, parse_slice,
+};
 
 /// The start code suffix of a sequence header (annex E, table 256).
 pub const SEQUENCE_HEADER: u8 = 0x0F;
@@ -22,11 +30,18 @@ pub const SEQUENCE_HEADER: u8 = 0x0F;
 pub const ENTRY_POINT: u8 = 0x0E;
 /// The start code suffix of a frame.
 pub const FRAME: u8 = 0x0D;
+/// The start code suffix of an interlaced frame's second field.
+pub const FIELD: u8 = 0x0C;
+/// The start code suffix of a slice.
+pub const SLICE: u8 = 0x0B;
+/// The start code suffix of the end of a sequence.
+pub const END_OF_SEQUENCE: u8 = 0x0A;
 
 /// A VC-1 profile (clause 6.1.1 and annex J.1.1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Profile {
     /// The Simple profile.
+    #[default]
     Simple,
     /// The Main profile.
     Main,

@@ -8,6 +8,9 @@ use super::*;
 
 fn path(name: &str) -> std::path::PathBuf {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    if let Some(name) = name.strip_prefix("probe:") {
+        return dir.join("../pieria-probe/tests/files").join(name);
+    }
     match name.strip_prefix("cli:") {
         Some(name) => dir.join("../pieria-cli/tests/files").join(name),
         None => dir.join("tests/files").join(name),
@@ -202,6 +205,37 @@ fn refuses_dolby_vision_without_a_base_layer_to_show_alone() {
             );
         }
     });
+}
+
+#[test]
+fn reads_vc1_advanced_as_its_setup_units_then_each_frames_bdus() {
+    let (config, frames) = read("probe:vc1-advanced.mkv");
+    let suffixes: Vec<u8> = config.iter().map(|u| u[0]).collect();
+    assert_eq!(
+        suffixes,
+        [0x0F, 0x0E],
+        "the sequence header, then the entry point"
+    );
+    // Each frame's BDUs after their start codes, the frame's last: the first frame and the
+    // sixth after a sequence header or an entry point.
+    let suffixes: Vec<Vec<u8>> = frames
+        .iter()
+        .map(|(_, units)| units.iter().map(|u| u[0]).collect())
+        .collect();
+    assert_eq!(suffixes.len(), 10);
+    assert_eq!(suffixes[0], [0x0F, 0x0E, 0x0D]);
+    assert_eq!(suffixes[5], [0x0E, 0x0D]);
+    assert!(suffixes.iter().all(|s| s.last() == Some(&0x0D)));
+}
+
+#[test]
+fn reads_vc1_main_as_a_sequence_layer_then_each_frame_whole() {
+    let (config, frames) = read("probe:vc1-main.mkv");
+    assert_eq!(config.len(), 1);
+    let layer = pieria_headers::vc1::parse_sequence_layer(&config[0]).unwrap();
+    assert_eq!(layer.struct_c.profile(), pieria_headers::vc1::Profile::Main);
+    assert!(layer.width > 0 && layer.height > 0);
+    assert!(frames.iter().all(|(_, units)| units.len() == 1));
 }
 
 #[test]

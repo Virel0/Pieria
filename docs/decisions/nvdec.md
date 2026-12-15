@@ -51,6 +51,8 @@ picture parameters, as it fills Vulkan's. `libnvcuvid.so.1` is loaded at run tim
   through VA-API where `auto` chooses it before decoding starts (gpu-vaapi.md); NVDEC never
   takes them over.
 
+VC-1 is decoded through NVDEC too, only when `--api nvdec` asks (`gpu-vc1-decode.md`).
+
 Why: NVIDIA's Vulkan driver (580) fails inter frames of AV1 streams of eight tiles or more that
 don't use `use_ref_frame_mvs`, and Pieria's Vulkan decoder stops there (gpu-av1-decode.md);
 NVDEC decodes those streams on the same GPU, every frame as libdav1d does. Vulkan Video stays
