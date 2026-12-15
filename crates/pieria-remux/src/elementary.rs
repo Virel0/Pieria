@@ -9,6 +9,9 @@
 //! their own, then each frame, which MP4 and Matroska store as one temporal unit without its
 //! delimiter, as it is.
 //!
+//! VC-1 comes from Matroska as `elementary/vc1.rs` lays it out: the Advanced profile's units
+//! after their start codes, the Simple and Main profiles' frames whole after a sequence layer.
+//!
 //! Dolby Vision's base layer is decoded alone, as the plain HEVC (or H.264, or AV1) it is: in
 //! HEVC, the units of the two types Dolby uses for its RPUs and enhancement layer (62 and 63,
 //! unspecified in H.265's table 7-1) are left out. A track whose base layer isn't meant to be
@@ -48,6 +51,10 @@ enum Split {
     },
     /// A temporal unit, whole.
     Av1,
+    /// Units after start codes (VC-1's Advanced profile, annex E).
+    StartCodes,
+    /// The frame, whole, even of no bytes (VC-1's Simple and Main profiles).
+    Whole,
 }
 
 /// A video track read as its elementary stream: the units to hand a decoder before the first
@@ -65,7 +72,8 @@ fn unsupported(what: &'static str) -> Error {
 
 impl Elementary {
     /// The video stream `stream` (of the probe's report of `file`) as its elementary stream.
-    /// Refused: a stream that isn't H.264, HEVC or AV1 video, a Dolby Vision track without a
+    /// Refused: a stream that isn't H.264, HEVC, AV1 or VC-1 video, VC-1 other than in
+    /// Matroska, a Dolby Vision track without a
     /// base layer to show alone, an H.264 or HEVC track without a configuration record that
     /// reads, an AV1 track whose record doesn't read, an MP4 track with more than one sample
     /// description, and a track of an AVI file. Units of no bytes in the record are left out.
@@ -135,7 +143,12 @@ impl Elementary {
                 };
                 (Split::Av1, config)
             }
-            _ => return Err(unsupported("decoding video other than H.264, HEVC or AV1")),
+            Codec::Vc1 => vc1::layout(file, id)?,
+            _ => {
+                return Err(unsupported(
+                    "decoding video other than H.264, HEVC, AV1 or VC-1",
+                ));
+            }
         };
         // A record may list a unit of no bytes, which is no unit.
         config.retain(|u: &Vec<u8>| !u.is_empty());
@@ -180,7 +193,8 @@ impl Elementary {
                 Ok(units)
             }
             Split::Av1 if frame.is_empty() => Ok(Vec::new()),
-            Split::Av1 => Ok(vec![frame]),
+            Split::Av1 | Split::Whole => Ok(vec![frame]),
+            Split::StartCodes => Ok(nal::annex_b(frame)),
         }
     }
 }
@@ -243,6 +257,8 @@ pub fn each_video_frame<S: Source + ?Sized>(
         File::Avi(..) => Err(unsupported("decoding an AVI file's video")),
     }
 }
+
+mod vc1;
 
 #[cfg(test)]
 mod tests;
