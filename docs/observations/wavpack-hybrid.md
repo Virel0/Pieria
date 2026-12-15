@@ -136,6 +136,17 @@ ones before they are added: a 32-bit file gives 0x7FFFFF00 at most. With bits bo
 shifted in, the extra bitstream's checksum is of the samples after the shift: 32-bit files with
 `-s-1` and clicks (7 bits sent, 1 shifted in) match only so.
 
+Crafted 32-bit blocks, judged by `wvunpack` with the extra bitstream's checksum of each
+candidate, pin the rest (`int32-*` in `hybrid-crafted.txt`). Without the correction file a
+32-bit sample stops at 0x7FFFFF00 above, not 0x7FFFFFFF: 11 with 31 ones shifted in, and 3000
+with 20 zeros, both give 0x7FFFFF00. Bits shifted in after sent bits wrap to 32 bits instead: 5,
+a sent 1 and 31 ones give -1. A count of 32 shifts nothing, with sent bits or without, ones or
+duplicates: 5 and a sent 1 give 11, as 11 alone does. Without sent bits, the bits are shifted in
+whole before the sample stops at its ends. `wvunpack` acts on the 32-bit integer
+details only where flag bit 8 is set (Pieria reads them either way), and refuses crafted values
+far past the header's magnitude field (bits 18 to 22); with 30 or 31 there it accepts or refuses
+by no rule observed, so the crafted blocks use the encoder's 23.
+
 ## Where wvunpack and ffmpeg's decoder differ, and Pieria
 
 `wvunpack` decodes a block with the hybrid flag but no hybrid profile as if it were lossless; no

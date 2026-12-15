@@ -1,7 +1,8 @@
 """Crafts hybrid WavPack blocks that pin details the encoder's files leave loose, has WavPack's
 own decoder (`wvunpack`) decode each, and prints what Pieria must make of it
 (hybrid-crafted.txt): the case, the block in hex, and the FNV-1a 64 hash of the samples
-(interleaved, 4 little-endian bytes each, shifted up to 32 bits) or "refused".
+(interleaved, 4 little-endian bytes each, shifted up to 32 bits) or "refused". The 32-bit cases
+at the end pin integers that pass their ends as bits shift in.
 
 `wvunpack` gives a block whose checksum doesn't match as silence, so each block's checksum is
 that of the samples ffmpeg's decoder (which ignores checksums) makes of it, and where
@@ -138,10 +139,10 @@ def judged(data):
     return found
 
 
-def fnv(values):
+def fnv(values, shift=16):
     h = 0xCBF29CE484222325
     for v in values:
-        for byte in struct.pack("<i", v << 16):
+        for byte in struct.pack("<i", v << shift):
             h = ((h ^ byte) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
     return h
 
@@ -194,6 +195,86 @@ def cases():
     yield "bitrate-steps-zero-runs", block(470, flags, (0x700, 0x700, 0x700), profile, data)
 
 
+def int32_checksum(values):
+    crc = 0xFFFFFFFF
+    for s in values:
+        v = s & 0xFFFFFFFF
+        crc = (crc * 9 + (v & 0xFFFF) * 3 + (v >> 16)) & 0xFFFFFFFF
+    return crc
+
+
+def int32_block(value, info, extra_crc, mag=23):
+    """A mono 32-bit block of one residual, `value`, read whole (the bitrate word leaves no
+    limit), with 32-bit integer details `info` and, where bits are sent, a 1 for the sample's
+    first in the extra bitstream. Its magnitude field is the 23 of the encoder's 32-bit files:
+    `wvunpack` refuses crafted values past it, and with 30 or 31 behaves by no rule observed."""
+    m0 = log_for(16 * (value + 1))
+    most = exp2s(m0) >> 4
+    width = most.bit_length()
+    extras = (1 << width) - most - 1
+    w = Writer()
+    w.count(0)
+    if value < extras:
+        w.put(value, width - 1)
+    else:
+        w.put((value + extras) >> 1, width - 1)
+        w.put((value + extras) & 1, 1)
+    w.put(0, 1)
+    flags = 3 | 1 << 8 | MONO | HYBRID | BITRATE | INITIAL | FINAL | 9 << 23 | mag << 18
+    subs = [(2, b"\x06"), (3, b"\x00"), (4, b"\x00\x00"), (5, struct.pack("<3h", m0, 0x200, 0x200)),
+            (6, struct.pack("<hH", 0x1000, 0xF000)), (9, bytes(info))]
+    if info[0]:
+        subs.append((0xC, struct.pack("<I", extra_crc) + b"\x01" + b"\0" * 7))
+    subs.append((0xA, w.bytes()))
+    body = b"".join(sub(i, d) for i, d in subs)
+    return b"wvpk" + struct.pack("<IHBBIIIII", len(body) + 24, 0x410, 0, 0, 1, 0, 1, flags,
+                                 checksum([value])) + body
+
+
+def int32_cases():
+    """32-bit integers past their ends as bits shift in: whatever the extra bitstream's
+    checksum, the samples wvunpack accepts with it."""
+    for name, value, info, mag in (("int32-sent-ones-32", 5, (1, 0, 32, 0), 23),
+                                   ("int32-sent-dups-32", 5, (1, 0, 0, 32), 23),
+                                   ("int32-sent-ones-31", 5, (1, 0, 31, 0), 23),
+                                   ("int32-ones-31", 11, (0, 0, 31, 0), 23),
+                                   ("int32-ones-32", 11, (0, 0, 32, 0), 23),
+                                   ("int32-zeros-20", 3000, (0, 20, 0, 0), 11)):
+        sent = ((value << 1) | 1) if info[0] else value
+        for guess in (sent, -1, 0x7FFFFFFF, 0x7FFFFF00, -2**31, (sent << 1) & 0xFFFFFFFF):
+            data = int32_block(value, info, int32_checksum([guess]), mag)
+            with tempfile.TemporaryDirectory() as d:
+                path, out = os.path.join(d, "x.wv"), os.path.join(d, "x.raw")
+                with open(path, "wb") as f:
+                    f.write(data)
+                r = subprocess.run(["wvunpack", "-q", "-y", "-r", path, "-o", out], capture_output=True)
+                if r.returncode == 0:
+                    with open(out, "rb") as f:
+                        raw = f.read()
+                    yield name, data, list(struct.unpack("<%di" % (len(raw) // 4), raw))
+                    break
+        else:
+            raise SystemExit("%s: wvunpack accepts none" % name)
+
+
+def int32_overflow(mode):
+    """A residual of 2^30 - 1 that its one sent bit, a 1, takes to the largest 32-bit value,
+    then 32 ones or duplicates shifted in, the extra bitstream's checksum 0 and the 32-bit
+    integer flag clear. `wvunpack` gives it as silence for a checksum error."""
+    w = Writer()
+    w.put(0, 1)
+    w.count(2 * (2**30 - 1))
+    w.put(0, 1)
+    info = bytes([1, 0, 32, 0]) if mode == "ones" else bytes([1, 0, 0, 32])
+    extra = struct.pack("<I", 0) + b"\x01" + b"\0" * 7
+    subs = [(2, b"\x06"), (3, b"\x00"), (4, b"\x00\x00"), (5, b"\0" * 6), (6, b"\0\0"), (9, info),
+            (0xC, extra), (0xA, w.bytes())]
+    body = b"".join(sub(i, d) for i, d in subs)
+    flags = 3 | MONO | HYBRID | INITIAL | FINAL | 9 << 23 | 31 << 18
+    return b"wvpk" + struct.pack("<IHBBIIIII", len(body) + 24, 0x410, 0, 0, 1, 0, 1, flags,
+                                 checksum([2**30 - 1])) + body
+
+
 def main():
     # A lossless block flagged hybrid, without a hybrid profile: wvunpack decodes it as
     # lossless, but no encoder writes one, and Pieria refuses it.
@@ -206,6 +287,13 @@ def main():
         values = judged(data)
         n = struct.unpack("<I", data[20:24])[0]
         print(name, with_samples(data, n, checksum(values)).hex(), "%016x" % fnv(values))
+    for name, data, values in int32_cases():
+        print(name, data.hex(), "%016x" % fnv(values, 0))
+    for mode in ("ones", "dups"):
+        data = int32_overflow(mode)
+        if run(["wvunpack"], data):
+            raise SystemExit("wvunpack decodes int32-overflow-%s" % mode)
+        print("int32-overflow-%s" % mode, data.hex(), "refused")
 
 
 if __name__ == "__main__":

@@ -149,8 +149,11 @@ fn finish(
 }
 
 /// Integers in hybrid mode: they stop at the ends of the block's bytes per sample instead of
-/// wrapping, and where the sent bits are missing they are zeros, the rest stopping at its own
-/// ends first (observed from wvunpack's lossy output).
+/// wrapping, 32-bit ones decoded without their correction at 0x7FFFFF00 above; where the sent
+/// bits are missing they are zeros, the rest stopping at its own ends first. Bits shifted in
+/// after sent bits wrap to 32 bits; without sent bits they are shifted in whole before
+/// stopping at the ends. Either way a count of 32 or more shifts by its low five bits, 32 not
+/// at all (observed from wvunpack's output).
 fn finish_ints(
     header: &Header,
     int32: Option<[u8; 4]>,
@@ -163,6 +166,7 @@ fn finish_ints(
             "WavPack integers with two kinds of bits shifted in",
         ));
     }
+    let lossy = extra.is_none();
     let sent = u32::from(sent).min(31);
     if sent > 0 {
         let top = i32::MAX >> sent;
@@ -172,26 +176,49 @@ fn finish_ints(
         }
     }
     let bits = 8 * u32::from(header.bytes_per_sample());
-    let top = (1i64 << (bits - 1)) - 1;
-    let (z, o, d) = (u32::from(zeros), u32::from(ones), u32::from(dups).min(32));
+    let (bottom, top) = match bits {
+        32 if lossy => (i64::from(i32::MIN), 0x7FFF_FF00),
+        32 => (i64::from(i32::MIN), i64::from(i32::MAX)),
+        _ => (-(1i64 << (bits - 1)), (1i64 << (bits - 1)) - 1),
+    };
+    let (z, o, d) = (u32::from(zeros), u32::from(ones), u32::from(dups));
     for s in out.iter_mut() {
-        let v = i64::from(*s);
-        let low = v & 1;
-        let shifted = if z > 0 {
-            v << z.min(32)
-        } else if o > 0 {
-            ((v + 1) << o.min(32)) - 1
-        } else if d > 0 {
-            ((v + low) << d) - low
+        let shifted = if sent > 0 {
+            i64::from(shift_wrapping(*s, z, o, d))
         } else {
-            v
+            let v = i64::from(*s);
+            let low = v & 1;
+            if z > 0 {
+                v << (z & 31)
+            } else if o > 0 {
+                ((v + 1) << (o & 31)) - 1
+            } else if d > 0 {
+                ((v + low) << (d & 31)) - low
+            } else {
+                v
+            }
         };
-        *s = shifted.clamp(!top, top) as i32;
+        *s = shifted.clamp(bottom, top) as i32;
     }
     if sent > 0 {
         check_extra(extra.as_deref(), int32_checksum(out))?;
     }
     Ok(())
+}
+
+/// Zeros, ones or duplicates of the lowest bit shifted in below `s`, wrapping to 32 bits, as
+/// lossless blocks shift them in.
+fn shift_wrapping(s: i32, zeros: u32, ones: u32, dups: u32) -> i32 {
+    if zeros > 0 {
+        s.wrapping_shl(zeros)
+    } else if ones > 0 {
+        s.wrapping_add(1).wrapping_shl(ones).wrapping_sub(1)
+    } else if dups > 0 {
+        let low = s & 1;
+        s.wrapping_add(low).wrapping_shl(dups).wrapping_sub(low)
+    } else {
+        s
+    }
 }
 
 /// The extra bitstream's checksum of 32-bit integers, finished, the bits shifted in included

@@ -201,7 +201,10 @@ fn crafted_hybrid_blocks_decode_as_wvunpack_decodes_them_or_are_refused() {
         let decoded = decoder.block(&header, &data[32..header.size]);
         if f[2] == "refused" {
             assert!(
-                matches!(decoded, Err(Error::Unsupported { .. })),
+                matches!(
+                    decoded,
+                    Err(Error::Unsupported { .. } | Error::Invalid { .. })
+                ),
                 "{}: {decoded:?}",
                 f[0]
             );
@@ -213,5 +216,5 @@ fn crafted_hybrid_blocks_decode_as_wvunpack_decodes_them_or_are_refused() {
         }
         checked += 1;
     }
-    assert_eq!(checked, 10);
+    assert_eq!(checked, 18);
 }
