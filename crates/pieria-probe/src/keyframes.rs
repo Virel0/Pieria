@@ -66,6 +66,17 @@ pub fn keyframes<S: Source + ?Sized>(
         // Theora, Ogg's only video, isn't described as video.
         Container::Ogg => return Err(not_video()),
         Container::Avi => avi(source, s.id, limits)?,
+        // Files of one audio stream: never video.
+        Container::Flac
+        | Container::Wave
+        | Container::Aiff
+        | Container::WavPack
+        | Container::Mp3
+        | Container::Adts
+        | Container::Ac3
+        | Container::Eac3
+        | Container::Dts
+        | Container::TrueHd => return Err(not_video()),
     };
     keyframes.sort_by_key(|k| k.pts_ns);
     keyframes.dedup();

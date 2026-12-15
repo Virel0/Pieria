@@ -33,4 +33,5 @@ mod words;
 pub use decoder::{Block, Decoder, FloatBlock, Frame, MAX_BLOCK_SAMPLES, Samples};
 pub use file::{each_frame, matroska_blocks};
 pub use header::{HEADER, Header};
+pub use setup::{Layout, layout};
 pub use threaded::each_frame_threaded;

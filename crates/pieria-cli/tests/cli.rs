@@ -65,6 +65,71 @@ fn names_codecs_containers_and_kinds_in_lower_case() {
 }
 
 #[test]
+fn prints_raw_audio_reports_with_their_kinds_names() {
+    for (crate_name, name, container) in [
+        ("pieria-audio", "flac.flac", "flac"),
+        ("pieria-audio", "pcm.wav", "wave"),
+        ("pieria-audio", "pcm.aiff", "aiff"),
+        ("pieria-audio", "wavpack.wv", "wavpack"),
+        ("pieria-audio", "mp3.mp3", "mp3"),
+        ("pieria-audio", "aac.aac", "adts"),
+        ("pieria-audio", "ac3.ac3", "ac3"),
+        ("pieria-audio", "eac3.eac3", "eac3"),
+        ("pieria-audio", "dts.dts", "dts"),
+        ("pieria-audio", "truehd.thd", "truehd"),
+    ] {
+        let path = file(crate_name, name);
+        let out = pieria(&["probe".as_ref(), path.as_os_str()]);
+        assert!(out.status.success(), "{name}");
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(json["container"], container, "{name}");
+        let printed: Report = serde_json::from_value(json).unwrap();
+        let direct = probe(&std::fs::File::open(&path).unwrap(), &Limits::default()).unwrap();
+        assert_eq!(printed, direct, "{name}");
+    }
+}
+
+#[test]
+fn refuses_jobs_a_raw_audio_file_has_nothing_for_with_status_4() {
+    let path = file("pieria-audio", "aac.aac");
+    let dir = std::env::temp_dir().join(format!("pieria-cli-raw-{}", std::process::id()));
+    let out = dir.join("out.mkv");
+    let p = |s: &'static str| std::ffi::OsStr::new(s);
+    let runs: [Vec<&std::ffi::OsStr>; 5] = [
+        vec![p("keyframes"), path.as_os_str()],
+        vec![p("subtitles"), path.as_os_str(), p("--to"), p("webvtt")],
+        vec![
+            p("subtitles"),
+            path.as_os_str(),
+            p("--pictures"),
+            dir.as_os_str(),
+        ],
+        vec![
+            p("remux"),
+            path.as_os_str(),
+            dir.as_os_str(),
+            p("--audio"),
+            p("0"),
+            p("--starts"),
+            p("0"),
+        ],
+        vec![
+            p("remux"),
+            path.as_os_str(),
+            out.as_os_str(),
+            p("--format"),
+            p("mkv"),
+        ],
+    ];
+    for args in runs {
+        let run = pieria(&args);
+        assert_eq!(run.status.code(), Some(4), "{args:?}");
+    }
+    assert!(!out.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn says_by_its_status_why_it_couldnt_describe_a_file() {
     let dir = std::env::temp_dir().join(format!("pieria-cli-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

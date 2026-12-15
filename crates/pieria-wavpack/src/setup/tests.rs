@@ -67,3 +67,20 @@ fn reads_channel_info_and_rates() {
     assert_eq!(channel_info(&[8, 0x3F, 0x06, 0, 0]), Some((8, 0x63F)));
     assert_eq!(channel_info(&[]), None);
 }
+
+#[test]
+fn layout_reads_channels_and_rate_and_steps_over_the_rest() {
+    // A hybrid profile sub-block (0x6) of one word, channel info (0xD) of 6 channels and mask
+    // 0x3F padded to three words with an odd-size flag (0x40), and a sample rate (0x27) of
+    // 44 100 in two words, the odd byte flagged.
+    let body = [
+        0x06, 1, 0xAA, 0xBB, //
+        0x4D, 3, 6, 0x3F, 0, 0, 0, 0, //
+        0x67, 2, 0x44, 0xAC, 0x00, 0, //
+    ];
+    let l = layout(&body).unwrap();
+    assert_eq!(l.channels, Some((6, 0x3F)));
+    assert_eq!(l.sample_rate, Some(44_100));
+    assert_eq!(layout(&[]).unwrap(), Layout::default());
+    assert!(layout(&[0x0D, 4, 1]).is_err());
+}

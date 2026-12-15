@@ -74,6 +74,37 @@ pub fn from_xiph(channels: u32) -> Option<u32> {
     })
 }
 
+/// The speaker of a TrueHD channel. Dolby's names map as AC-3's do ([`from_ac3`]): the surround
+/// pair to the surrounds, the back pair to the rear surrounds, surround direct to the side
+/// surrounds, the top front pair to the front heights and the top side pair to the side heights.
+pub fn from_truehd(speaker: pieria_truehd::Speaker) -> u32 {
+    use pieria_truehd::Speaker as S;
+    match speaker {
+        S::L => L,
+        S::R => R,
+        S::C => C,
+        S::Lfe => LFE1,
+        S::Ls => LS,
+        S::Rs => RS,
+        S::Lb => LSR,
+        S::Rb => RSR,
+        S::Tfl => LH,
+        S::Tfr => RH,
+        S::Tsl => LHS,
+        S::Tsr => RHS,
+        S::Lsc => LC,
+        S::Rsc => RC,
+        S::Cb => CS,
+        S::Tc => OH,
+        S::Lsd => LSS,
+        S::Rsd => RSS,
+        S::Lw => LW,
+        S::Rw => RW,
+        S::Tfc => CH,
+        S::Lfe2 => LFE2,
+    }
+}
+
 /// Sets each `to` whose `from` bits are all in `mask`.
 fn map(mask: u32, pairs: &[(u32, u32)]) -> u32 {
     pairs

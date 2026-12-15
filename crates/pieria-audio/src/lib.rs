@@ -254,6 +254,17 @@ impl Chosen {
                 ogg::decode(source, report, stream.index, limits, threads, seek, each)
             }
             Container::Avi => Err(unsupported("decoding audio from an AVI file")),
+            // Told apart by `Native::sniff` before the report; never reached.
+            Container::Flac
+            | Container::Wave
+            | Container::Aiff
+            | Container::WavPack
+            | Container::Mp3
+            | Container::Adts
+            | Container::Ac3
+            | Container::Eac3
+            | Container::Dts
+            | Container::TrueHd => Err(unsupported("a file of one stream, not a container")),
         }
     }
 }

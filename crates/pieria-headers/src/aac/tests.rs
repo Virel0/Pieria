@@ -127,7 +127,12 @@ fn reads_adts_headers() {
         (h.id, h.object_type, h.sample_rate, h.channels),
         (false, 2, 48_000, Some(1))
     );
-    assert_eq!((h.frame_length, h.header_size), (220, 7));
+    assert_eq!((h.frame_length, h.header_size, h.raw_blocks), (220, 7, 1));
+    // The same with its last 2 bits 3: four frames' payloads in one.
+    assert_eq!(
+        parse_adts(&hex("fff14c401b9fffdc00")).unwrap().raw_blocks,
+        4
+    );
     // Apple's HE-AAC: the header describes the 24 kHz core.
     let h = parse_adts(&hex("fff958a00420002120")).unwrap();
     assert_eq!(

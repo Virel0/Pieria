@@ -3,6 +3,7 @@
 
 use pieria_core::{Error, Limits, Source, Threads};
 use pieria_pcm::Audio;
+use pieria_probe::RawFile;
 
 use crate::frames::{AHEAD, ByteStream, Frames, Tally};
 use crate::sink::{Sink, Trim};
@@ -105,54 +106,15 @@ pub(crate) enum Native {
 
 impl Native {
     /// The kind of file in `source`, by its first bytes; for a file that starts with an ID3v2
-    /// tag, as some FLAC files do, by the bytes after the tag.
+    /// tag, as some FLAC files do, by the bytes after the tag, as `pieria_probe` tells it.
     pub(crate) fn sniff<S: Source + ?Sized>(source: &S) -> Result<Option<Self>, Error> {
-        let mut head = [0u8; 10];
-        let got = read_at(source, 0, &mut head)?;
-        let Some(&[b'I', b'D', b'3', _, _, flags, a, b, c, d]) = head.get(..got) else {
-            return Ok(Self::of(head.get(..got).unwrap_or_default()));
-        };
-        // The tag's size, 28 bits in four bytes of seven, after its 10-byte header, and a
-        // 10-byte footer where its flags say (ID3v2.4, section 3.1).
-        let size = [a, b, c, d]
-            .iter()
-            .fold(0u64, |n, &x| (n << 7) | u64::from(x & 0x7F));
-        let footer = if flags & 0x10 != 0 { 10 } else { 0 };
-        let mut marker = [0u8; 4];
-        let got = read_at(source, 10 + size + footer, &mut marker)?;
-        let marker = marker.get(..got).unwrap_or_default();
-        if marker == b"fLaC" {
-            return Ok(Some(Self::Flac));
-        }
-        Ok(Self::mpeg(marker))
+        Ok(RawFile::sniff(source)?.map(Self::from))
     }
 
     /// The kind of file `head`, its first bytes, starts.
+    #[cfg(test)]
     pub(crate) fn of(head: &[u8]) -> Option<Self> {
-        match head {
-            [b'f', b'L', b'a', b'C', ..] => Some(Self::Flac),
-            [b'R', b'I', b'F', b'F', ..]
-            | [b'R', b'F', b'6', b'4', ..]
-            | [b'B', b'W', b'6', b'4', ..]
-            | [b'F', b'O', b'R', b'M', ..] => Some(Self::Pcm),
-            [0x0B, 0x77, ..] => Some(Self::Ac3),
-            [_, _, _, _, 0xF8, 0x72, 0x6F, 0xBA, ..] => Some(Self::TrueHd),
-            [b'w', b'v', b'p', b'k', ..] => Some(Self::WavPack),
-            [0x7F, 0xFE, 0x80, 0x01, ..] | [0x64, 0x58, 0x20, 0x25, ..] => Some(Self::Dts),
-            // ADTS's sync word and its two bits after the ID clear; MPEG audio sets them
-            // (`docs/observations/aac-setup-data.md`).
-            [0xFF, b, ..] if b & 0xF6 == 0xF0 => Some(Self::Aac),
-            _ => Self::mpeg(head),
-        }
-    }
-
-    /// MPEG audio of the layer the frame header `head` starts with gives.
-    fn mpeg(head: &[u8]) -> Option<Self> {
-        match pieria_mp3::Header::parse(head).ok()?.layer {
-            1 => Some(Self::Mp1),
-            2 => Some(Self::Mp2),
-            _ => Some(Self::Mp3),
-        }
+        RawFile::of(head).map(Self::from)
     }
 
     /// Decodes the file's one stream.
@@ -164,13 +126,7 @@ impl Native {
         }
         let mut head = [0u8; 10];
         let got = read_at(source, 0, &mut head)?;
-        let mut at = 0;
-        if let Some(&[b'I', b'D', b'3', _, _, flags, a, b, c, d]) = head.get(..got) {
-            let size = [a, b, c, d]
-                .iter()
-                .fold(0u64, |n, &x| (n << 7) | u64::from(x & 0x7F));
-            at = 10 + size + if flags & 0x10 != 0 { 10 } else { 0 };
-        }
+        let at = pieria_probe::id3_end(head.get(..got).unwrap_or_default()).unwrap_or(0);
         let mut frame = vec![0u8; 2881];
         let got = read_at(source, at, &mut frame)?;
         let frame = frame.get(..got).unwrap_or_default();
@@ -213,6 +169,23 @@ impl Native {
             Self::Aac => raw(source, Frames::adts(), start, limits, sink),
             Self::WavPack => wavpack(source, limits, threads, sink),
             Self::TrueHd => raw(source, Frames::truehd(), start, limits, sink),
+        }
+    }
+}
+
+impl From<RawFile> for Native {
+    fn from(raw: RawFile) -> Self {
+        match raw {
+            RawFile::Flac => Self::Flac,
+            RawFile::Pcm => Self::Pcm,
+            RawFile::Ac3 => Self::Ac3,
+            RawFile::Dts => Self::Dts,
+            RawFile::Mp3 => Self::Mp3,
+            RawFile::Mp2 => Self::Mp2,
+            RawFile::Mp1 => Self::Mp1,
+            RawFile::Adts => Self::Aac,
+            RawFile::WavPack => Self::WavPack,
+            RawFile::TrueHd => Self::TrueHd,
         }
     }
 }

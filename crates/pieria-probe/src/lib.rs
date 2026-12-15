@@ -3,7 +3,9 @@
 //! codecs' own headers.
 //!
 //! [`probe`] reads Matroska, WebM, MP4, QuickTime, MPEG transport stream, Ogg and AVI files, and
-//! [`keyframes`] lists a video stream's keyframes in them.
+//! files that are one audio stream without a container ([`RawFile`]): FLAC, WAV, AIFF, WavPack
+//! and MPEG audio files, and raw ADTS, AC-3, E-AC-3, DTS and TrueHD streams. [`keyframes`] lists
+//! a video stream's keyframes in the containers.
 
 #![forbid(unsafe_code)]
 
@@ -14,6 +16,7 @@ mod keyframes;
 mod mkv;
 mod mp4;
 mod ogg;
+mod raw;
 mod report;
 pub mod speakers;
 pub mod tags;
@@ -24,6 +27,7 @@ use pieria_core::{Error, Limits, Source, read_exact_at};
 
 pub use codec::Codec;
 pub use keyframes::{Keyframe, KeyframeList, keyframes};
+pub use raw::{RawFile, id3_end};
 pub use report::{
     Attachment, Audio, AudioProfile, Chapter, Chroma, Colour, Container, Details, DolbyVision, Hdr,
     Report, SCHEMA, Stream, Subtitle, Video,
@@ -39,11 +43,21 @@ pub fn probe<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Report, 
         [b'R', b'I', b'F', b'F'] if is_avi(source) => avi::probe(source, limits),
         _ if is_mp4(source) => mp4::probe(source, limits),
         [0x47, ..] => ts::probe(source, limits),
-        _ if is_m2ts(source) => ts::probe(source, limits),
-        _ => Err(Error::Unsupported {
-            at: 0,
-            what: "a container Pieria doesn't describe yet",
-        }),
+        // A raw stream's fifth byte can match Blu-ray's one-byte test: such a stream is read
+        // as one where the transport stream reader refuses the file.
+        _ if is_m2ts(source) => {
+            ts::probe(source, limits).or_else(|refused| match raw::kind(source)? {
+                Some(kind) => raw::probe(source, limits, kind),
+                None => Err(refused),
+            })
+        }
+        _ => match raw::kind(source)? {
+            Some(kind) => raw::probe(source, limits, kind),
+            None => Err(Error::Unsupported {
+                at: 0,
+                what: "a container Pieria doesn't describe yet",
+            }),
+        },
     }
 }
 

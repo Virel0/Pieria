@@ -45,6 +45,19 @@ pub(crate) fn read<S: Source + ?Sized>(
             at: 0,
             what: "text subtitles in an AVI file",
         }),
+        Container::Flac
+        | Container::Wave
+        | Container::Aiff
+        | Container::WavPack
+        | Container::Mp3
+        | Container::Adts
+        | Container::Ac3
+        | Container::Eac3
+        | Container::Dts
+        | Container::TrueHd => Err(Error::Unsupported {
+            at: 0,
+            what: "text subtitles in a file of one audio stream",
+        }),
     }
     .map_err(failure)
 }

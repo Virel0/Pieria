@@ -80,6 +80,9 @@ pub struct AdtsHeader {
     pub frame_length: usize,
     /// The header's size in bytes: the frame's payload starts here.
     pub header_size: usize,
+    /// The frames of 1024 samples the payload holds, one after another: the header's last 2
+    /// bits plus 1, as observed (`docs/observations/aac-setup-data.md`).
+    pub raw_blocks: u8,
 }
 
 /// Reads an AudioSpecificConfig: an `esds` box's decoder-specific info, or Matroska's codec
@@ -324,6 +327,8 @@ pub fn parse_adts(data: &[u8]) -> Result<AdtsHeader, Error> {
     if frame_length < 7 {
         return Err(invalid("an ADTS frame shorter than its header"));
     }
+    r.skip_bits(11)?; // not interpreted
+    let raw_blocks = bits(&mut r, 2)? + 1;
     Ok(AdtsHeader {
         id,
         object_type,
@@ -332,6 +337,7 @@ pub fn parse_adts(data: &[u8]) -> Result<AdtsHeader, Error> {
         channels: channels(channel_configuration),
         frame_length,
         header_size: 7,
+        raw_blocks,
     })
 }
 

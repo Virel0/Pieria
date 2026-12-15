@@ -158,6 +158,18 @@ pub(crate) fn remux(o: &Options) -> Result<(), Failure> {
             index = pieria_avi::read_index(&source, &avi, &limits).map_err(failure)?;
             File::Avi(&avi, &index)
         }
+        pieria_probe::Container::Flac
+        | pieria_probe::Container::Wave
+        | pieria_probe::Container::Aiff
+        | pieria_probe::Container::WavPack
+        | pieria_probe::Container::Mp3
+        | pieria_probe::Container::Adts
+        | pieria_probe::Container::Ac3
+        | pieria_probe::Container::Eac3
+        | pieria_probe::Container::Dts
+        | pieria_probe::Container::TrueHd => {
+            return Err(unsupported("copying from a file of one audio stream"));
+        }
     };
     if o.video == NO_VIDEO {
         return audio::copy(o, &source, &file, &report, &limits);

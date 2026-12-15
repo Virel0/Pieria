@@ -55,6 +55,26 @@ pub enum Container {
     Ogg,
     /// AVI (`.avi`).
     Avi,
+    /// A FLAC file (`.flac`).
+    Flac,
+    /// WAV (`.wav`), with its RF64 and BW64 forms for files past 4 GiB.
+    Wave,
+    /// AIFF or AIFF-C (`.aiff`, `.aif`, `.aifc`).
+    Aiff,
+    /// A WavPack file (`.wv`).
+    WavPack,
+    /// An MPEG audio file (`.mp3`, `.mp2`): frames of any layer, perhaps after an ID3v2 tag.
+    Mp3,
+    /// A raw AAC stream in ADTS frames (`.aac`).
+    Adts,
+    /// A raw AC-3 stream (`.ac3`).
+    Ac3,
+    /// A raw E-AC-3 stream (`.ec3`, `.eac3`).
+    Eac3,
+    /// A raw DTS stream (`.dts`).
+    Dts,
+    /// A raw TrueHD stream (`.thd`).
+    TrueHd,
 }
 
 /// One stream.
