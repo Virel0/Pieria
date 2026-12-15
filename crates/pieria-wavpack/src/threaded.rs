@@ -2,7 +2,9 @@
 //! Every block starts afresh, its passes, weights, samples and medians all in its own
 //! sub-blocks, so frames decode independently: a reading thread groups the file's blocks into
 //! frames and runs of frames, workers decode the runs, and the calling thread hands the frames
-//! on in order, as [`each_frame`](crate::each_frame) would.
+//! on in order, as [`each_frame`](crate::each_frame) would. A hybrid block in hybrid mode
+//! starts afresh too: its error limits, and its correction block's noise shaping, have their
+//! own sub-blocks.
 
 use std::ops::ControlFlow;
 
@@ -10,15 +12,15 @@ use pieria_core::pipeline::{self, Feed};
 use pieria_core::{Error, Limits, Source, Threads};
 
 use crate::decoder::{Block, Decoder, FloatBlock, Frame, Samples};
-use crate::file::{Tally, each_frame, walk};
+use crate::file::{Corrections, Tally, each_frame_corrected, walk};
 use crate::header::Header;
 
 /// How many frames a worker decodes at a time: enough to keep it busy, few enough that the
 /// frames waiting hold little memory.
 const RUN: usize = 8;
 
-/// A frame's blocks, as read.
-type Blocks = Vec<(Header, Vec<u8>)>;
+/// A frame's blocks, as read, each with its correction block where there is one.
+type Blocks = Vec<(Header, Vec<u8>, Option<(Header, Vec<u8>)>)>;
 
 /// A decoded frame, owned, with its block's error where it didn't decode.
 enum Done {
@@ -41,12 +43,24 @@ pub fn each_frame_threaded<S: Source + Sync + ?Sized>(
     source: &S,
     limits: &Limits,
     threads: Threads,
+    each: impl FnMut(&Frame<'_>) -> Result<ControlFlow<()>, Error>,
+) -> Result<u64, Error> {
+    each_frame_threaded_corrected(source, None, limits, threads, each)
+}
+
+/// [`each_frame_corrected`](crate::each_frame_corrected), decoding on `threads` worker threads
+/// as [`each_frame_threaded`] does.
+pub fn each_frame_threaded_corrected<S: Source + Sync + ?Sized>(
+    source: &S,
+    correction: Option<&(dyn Source + Sync)>,
+    limits: &Limits,
+    threads: Threads,
     mut each: impl FnMut(&Frame<'_>) -> Result<ControlFlow<()>, Error>,
 ) -> Result<u64, Error> {
     if threads.get() > 1 {
         let ran = pipeline::ordered(
             threads,
-            |feed| read(source, limits, feed),
+            |feed| read(source, correction, limits, feed),
             || Decoder::new(*limits),
             decode,
             |results| {
@@ -65,28 +79,34 @@ pub fn each_frame_threaded<S: Source + Sync + ?Sized>(
             return decoded;
         }
     }
-    each_frame(source, limits, each)
+    each_frame_corrected(source, correction, limits, each)
 }
 
 /// Groups the file's blocks into frames, a frame from a block flagged initial to one flagged
 /// final, and hands runs of them on.
 fn read<S: Source + ?Sized>(
     source: &S,
+    correction: Option<&(dyn Source + Sync)>,
     limits: &Limits,
     feed: &mut Feed<'_, Vec<Blocks>>,
 ) -> Result<(), Error> {
     let mut run: Vec<Blocks> = Vec::with_capacity(RUN);
     let mut frame: Blocks = Vec::new();
+    let mut corrections = correction.map(|c| Corrections::new(c, limits));
     let walked = walk(source, limits, |header, body| {
         if header.samples == 0 {
             return Ok(ControlFlow::Continue(()));
         }
+        let paired = match corrections.as_mut() {
+            Some(c) => c.paired(header)?.map(|(h, b)| (h, b.to_vec())),
+            None => None,
+        };
         // A frame broken off by the next one's start goes to a worker too, which fails it as
         // the calling thread's decoder would.
         if header.initial() && !frame.is_empty() {
             run.push(std::mem::take(&mut frame));
         }
-        frame.push((*header, body.to_vec()));
+        frame.push((*header, body.to_vec(), paired));
         if header.last() {
             run.push(std::mem::take(&mut frame));
         }
@@ -111,10 +131,13 @@ fn read<S: Source + ?Sized>(
 fn decode(decoder: &mut Decoder, run: Vec<Blocks>) -> Vec<Done> {
     run.iter()
         .flatten()
-        .filter_map(|(header, body)| match decoder.block(header, body) {
-            Ok(Some(frame)) => Some(owned(&frame)),
-            Ok(None) => None,
-            Err(e) => Some(Done::Failed(e)),
+        .filter_map(|(header, body, correction)| {
+            let correction = correction.as_ref().map(|(h, b)| (*h, b.as_slice()));
+            match decoder.block_corrected(header, body, correction) {
+                Ok(Some(frame)) => Some(owned(&frame)),
+                Ok(None) => None,
+                Err(e) => Some(Done::Failed(e)),
+            }
         })
         .collect()
 }

@@ -1,0 +1,207 @@
+//! Decoding a hybrid block (`docs/observations/wavpack-hybrid.md`): its residuals to within
+//! their error limits, and with a correction block the rest of each, which goes onto the
+//! passes' output before mid/side; then the noise shaping undone, and integers that stop at the
+//! ends of their bytes per sample instead of wrapping.
+
+use pieria_core::Error;
+
+use super::{Decoded, check_extra, checksum, invalid, split_extra};
+use crate::bits::Bits;
+use crate::correction::{Correction, Shaping};
+use crate::decorr::{cross, own};
+use crate::float::{FloatInfo, rebuild};
+use crate::header::{Header, flag};
+use crate::hybrid::Hybrid;
+use crate::setup::Setup;
+use crate::words::Words;
+
+/// [`super::decode`] for a block with the hybrid flag.
+#[inline(never)]
+pub(super) fn decode(
+    header: &Header,
+    body: &[u8],
+    correction: Option<&Correction<'_>>,
+    out: &mut Vec<i32>,
+    spare: &mut Vec<i32>,
+) -> Result<Decoded, Error> {
+    if header.flags & flag::DSD != 0 {
+        return Err(Error::Unsupported {
+            at: 0,
+            what: "WavPack's DSD audio",
+        });
+    }
+    let stereo = !header.mono_data();
+    let setup = Setup::read(body, stereo)?;
+    // wvunpack decodes such a block as if it were lossless; no encoder writes one.
+    let Some(profile) = setup.hybrid else {
+        return Err(Error::Unsupported {
+            at: 0,
+            what: "a WavPack hybrid block without its hybrid profile",
+        });
+    };
+    let n = header.samples as usize;
+    let width = if stereo { 2 } else { 1 };
+    out.clear();
+    out.resize(n * width, 0);
+    spare.clear();
+    spare.resize(if correction.is_some() { n * width } else { 0 }, 0);
+    let mut bits = Bits::new(setup.bitstream);
+    let mut rests = correction.map(|c| Bits::new(c.bitstream));
+    let mut limits = Hybrid::new(profile, header.flags, stereo);
+    let rest = rests.as_mut().map(|b| (b, spare.as_mut_slice()));
+    Words::new(setup.medians).decode_hybrid(&mut bits, out, stereo, &mut limits, rest)?;
+    if bits.overran() || rests.as_ref().is_some_and(Bits::overran) {
+        return Err(Error::Truncated {
+            at: body.len() as u64,
+        });
+    }
+    if setup.passes.is_empty() && out.iter().any(|&s| s != 0) {
+        return Err(invalid("a WavPack block without passes that isn't silent"));
+    }
+    for pass in &setup.passes {
+        if pass.term < 0 {
+            cross(out, pass);
+        } else {
+            for c in 0..width {
+                own(out, width, c, pass, c);
+            }
+        }
+    }
+    let joint = stereo && header.flags & flag::JOINT != 0;
+    if correction.is_some() {
+        for (r, &y) in spare.iter_mut().zip(out.iter()) {
+            *r = r.wrapping_add(y);
+        }
+        if joint {
+            mid_side(spare);
+        }
+    }
+    if joint {
+        mid_side(out);
+    }
+    if checksum(out) != header.crc {
+        return Err(invalid("a WavPack block whose checksum doesn't match"));
+    }
+    let extra = match correction {
+        Some(c) => {
+            if let Some(state) = c.shaping {
+                Shaping::new(state, header.flags, stereo).apply(spare, out, width);
+            }
+            if checksum(spare) != c.crc {
+                return Err(invalid(
+                    "a WavPack correction block whose checksum doesn't match",
+                ));
+            }
+            std::mem::swap(out, spare);
+            c.extra
+        }
+        None => setup.extra,
+    };
+    finish(header, &setup, extra, out)?;
+    let mut channels = if stereo { 2 } else { 1 };
+    if header.flags & flag::FALSE_STEREO != 0 && header.flags & flag::MONO == 0 {
+        let mono = std::mem::take(out);
+        out.extend(mono.iter().flat_map(|&s| [s, s]));
+        channels = 2;
+    }
+    Ok(Decoded {
+        channels,
+        channel_info: setup.channels,
+        sample_rate: setup.sample_rate,
+    })
+}
+
+/// Mid/side stereo, as [`super::decode`] undoes it.
+fn mid_side(out: &mut [i32]) {
+    let (pairs, _) = out.as_chunks_mut::<2>();
+    for [a, b] in pairs.iter_mut() {
+        *b = b.wrapping_sub(*a >> 1);
+        *a = a.wrapping_add(*b);
+    }
+}
+
+/// The steps after the checksum, as [`super::finish`] takes them, the sent bits and the floats'
+/// read from `extra`, which a block decoded without its correction lacks: its bits are zeros.
+fn finish(
+    header: &Header,
+    setup: &Setup<'_>,
+    extra: Option<&[u8]>,
+    out: &mut [i32],
+) -> Result<(), Error> {
+    let shift = header.shift();
+    if shift > 0 {
+        for s in out.iter_mut() {
+            *s = s.wrapping_shl(shift);
+        }
+    }
+    if setup.float.is_some() != header.float() {
+        return Err(invalid(
+            "a WavPack block whose float flag and float details disagree",
+        ));
+    }
+    let mut extra = extra.map(split_extra).transpose()?;
+    if let Some(info) = setup.float {
+        let info = FloatInfo::from(info);
+        let crc = rebuild(out, &info, extra.as_mut().map(|(_, bits)| bits));
+        return check_extra(extra.as_ref(), crc);
+    }
+    finish_ints(header, setup.int32, extra.as_mut(), out)
+}
+
+/// Integers in hybrid mode: they stop at the ends of the block's bytes per sample instead of
+/// wrapping, and where the sent bits are missing they are zeros, the rest stopping at its own
+/// ends first (observed from wvunpack's lossy output).
+fn finish_ints(
+    header: &Header,
+    int32: Option<[u8; 4]>,
+    mut extra: Option<&mut (u32, Bits<'_>)>,
+    out: &mut [i32],
+) -> Result<(), Error> {
+    let [sent, zeros, ones, dups] = int32.unwrap_or_default();
+    if [zeros, ones, dups].iter().filter(|&&n| n > 0).count() > 1 {
+        return Err(invalid(
+            "WavPack integers with two kinds of bits shifted in",
+        ));
+    }
+    let sent = u32::from(sent).min(31);
+    if sent > 0 {
+        let top = i32::MAX >> sent;
+        for s in out.iter_mut() {
+            let low = extra.as_mut().map_or(0, |(_, bits)| bits.read(sent) as i32);
+            *s = ((*s).clamp(!top, top) << sent) | low;
+        }
+    }
+    let bits = 8 * u32::from(header.bytes_per_sample());
+    let top = (1i64 << (bits - 1)) - 1;
+    let (z, o, d) = (u32::from(zeros), u32::from(ones), u32::from(dups).min(32));
+    for s in out.iter_mut() {
+        let v = i64::from(*s);
+        let low = v & 1;
+        let shifted = if z > 0 {
+            v << z.min(32)
+        } else if o > 0 {
+            ((v + 1) << o.min(32)) - 1
+        } else if d > 0 {
+            ((v + low) << d) - low
+        } else {
+            v
+        };
+        *s = shifted.clamp(!top, top) as i32;
+    }
+    if sent > 0 {
+        check_extra(extra.as_deref(), int32_checksum(out))?;
+    }
+    Ok(())
+}
+
+/// The extra bitstream's checksum of 32-bit integers, finished, the bits shifted in included
+/// (observed: with bits both sent and shifted in, only this matches): from all ones, nine times
+/// itself plus three times each sample's low 16 bits plus its high 16 bits.
+fn int32_checksum(out: &[i32]) -> u32 {
+    out.iter().fold(u32::MAX, |crc, &s| {
+        let v = s as u32;
+        crc.wrapping_mul(9)
+            .wrapping_add((v & 0xFFFF).wrapping_mul(3))
+            .wrapping_add(v >> 16)
+    })
+}

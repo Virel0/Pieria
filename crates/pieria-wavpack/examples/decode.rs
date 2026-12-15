@@ -1,14 +1,15 @@
 //! Decodes a WavPack file, or the first WavPack track of a Matroska file, to raw PCM on
 //! standard output, interleaved: integers as `s32le` shifted up to 32 bits, as ffmpeg's
 //! `-f s32le` gives them, and floats as `f32le`:
-//! `cargo run --release --example decode -- FILE [threads N]`. A WavPack file's frames decode on
-//! as many threads as `Threads::default` gives, or `N`; a Matroska track's on one.
+//! `cargo run --release --example decode -- FILE [threads N] [correction WVC]`. A WavPack file's
+//! frames decode on as many threads as `Threads::default` gives, or `N`; a Matroska track's on
+//! one. A hybrid file decodes with the correction file `WVC` where given.
 
 use std::io::Write;
 use std::ops::ControlFlow;
 
 use pieria_core::{Error, Limits, Threads};
-use pieria_wavpack::{Decoder, Frame, Samples, each_frame_threaded, matroska_blocks};
+use pieria_wavpack::{Decoder, Frame, Samples, each_frame_threaded_corrected, matroska_blocks};
 
 fn write(out: &mut impl Write, frame: &Frame<'_>, bytes: &mut Vec<u8>) -> std::io::Result<()> {
     let (channels, len) = match frame.samples {
@@ -40,14 +41,18 @@ fn write(out: &mut impl Write, frame: &Frame<'_>, bytes: &mut Vec<u8>) -> std::i
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let usage = "usage: decode FILE [threads N]";
+    let usage = "usage: decode FILE [threads N] [correction WVC]";
     let mut args = std::env::args().skip(1);
     let path = args.next().ok_or(usage)?;
-    let threads = match (args.next().as_deref(), args.next()) {
-        (None, _) => Threads::default(),
-        (Some("threads"), Some(n)) => Threads::new(n.parse()?),
-        _ => return Err(usage.into()),
-    };
+    let mut threads = Threads::default();
+    let mut correction = None;
+    while let Some(arg) = args.next() {
+        match (arg.as_str(), args.next()) {
+            ("threads", Some(n)) => threads = Threads::new(n.parse()?),
+            ("correction", Some(c)) => correction = Some(std::fs::File::open(c)?),
+            _ => return Err(usage.into()),
+        }
+    }
     let file = std::fs::File::open(&path)?;
     let limits = Limits::default();
     let mut out = std::io::BufWriter::with_capacity(1 << 20, std::io::stdout().lock());
@@ -74,7 +79,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })?;
         return Ok(());
     }
-    each_frame_threaded(&file, &limits, threads, |frame| {
+    let correction = correction
+        .as_ref()
+        .map(|c| c as &(dyn pieria_core::Source + Sync));
+    each_frame_threaded_corrected(&file, correction, &limits, threads, |frame| {
         write(&mut out, frame, &mut bytes).map_err(|_| Error::Thread)?;
         Ok(ControlFlow::Continue(()))
     })?;

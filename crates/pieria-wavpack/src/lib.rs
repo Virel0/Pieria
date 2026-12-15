@@ -14,24 +14,30 @@
 //! for more channels, as a planar [`Block`] of integers (8, 16, 24 or 32 bits) or a
 //! [`FloatBlock`], with its WAV channel mask. [`each_frame`] reads WavPack files, and
 //! [`each_frame_threaded`] does so decoding frames on several threads at once;
-//! [`matroska_blocks`] splits a Matroska block into its WavPack blocks. Hybrid (lossy) mode,
-//! its correction files and DSD audio aren't decoded.
+//! [`matroska_blocks`] splits a Matroska block into its WavPack blocks. Hybrid (lossy) blocks
+//! decode to their lossy samples as WavPack's own decoder gives them, and with their correction
+//! file's blocks ([`Decoder::block_corrected`], [`each_frame_corrected`],
+//! [`each_frame_threaded_corrected`]) to the lossless ones
+//! (`docs/observations/wavpack-hybrid.md`, `docs/decisions/wavpack-hybrid.md`). DSD audio isn't
+//! decoded.
 
 #![forbid(unsafe_code)]
 
 mod bits;
 mod block;
+mod correction;
 mod decoder;
 mod decorr;
 mod file;
 mod float;
 mod header;
+mod hybrid;
 mod setup;
 mod threaded;
 mod words;
 
 pub use decoder::{Block, Decoder, FloatBlock, Frame, MAX_BLOCK_SAMPLES, Samples};
-pub use file::{each_frame, matroska_blocks};
+pub use file::{each_frame, each_frame_corrected, matroska_blocks};
 pub use header::{HEADER, Header};
 pub use setup::{Layout, layout};
-pub use threaded::each_frame_threaded;
+pub use threaded::{each_frame_threaded, each_frame_threaded_corrected};

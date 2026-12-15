@@ -27,10 +27,16 @@ pub(crate) mod flag {
     pub(crate) const JOINT: u32 = 1 << 4;
     /// Floating-point data.
     pub(crate) const FLOAT: u32 = 1 << 7;
+    /// Hybrid mode's limits follow the bitrate and each channel's level.
+    pub(crate) const HYBRID_BITRATE: u32 = 1 << 9;
+    /// Hybrid mode's bitrate is balanced between the channels.
+    pub(crate) const HYBRID_BALANCE: u32 = 1 << 10;
     /// The first block of a multichannel frame.
     pub(crate) const INITIAL: u32 = 1 << 11;
     /// The last block of a multichannel frame.
     pub(crate) const FINAL: u32 = 1 << 12;
+    /// Hybrid noise shaping with a negative weight feeds back the total error.
+    pub(crate) const IIR: u32 = 1 << 29;
     /// Mono data output as stereo.
     pub(crate) const FALSE_STEREO: u32 = 1 << 30;
     /// DSD audio.

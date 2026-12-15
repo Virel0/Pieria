@@ -1,10 +1,12 @@
 //! Decoding one block: its residuals, the decorrelation passes, mid/side stereo, the checksum,
 //! then the shift, the bits of 32-bit integers sent apart and the floating-point rebuild
-//! (`docs/observations/wavpack-*.md`).
+//! (`docs/observations/wavpack-*.md`). Hybrid blocks take a path of their own (`hybrid`), so
+//! that lossless decoding stays as it was.
 
 use pieria_core::Error;
 
 use crate::bits::Bits;
+use crate::correction::Correction;
 use crate::decorr::{cross, own};
 use crate::float::{FloatInfo, rebuild};
 use crate::header::{Header, flag};
@@ -22,13 +24,18 @@ pub(crate) struct Decoded {
 }
 
 /// Decodes the block `header` and `body` describe into `out`, `header.samples` interleaved
-/// samples of each of its channels (false stereo's one channel given twice).
-pub(crate) fn decode(header: &Header, body: &[u8], out: &mut Vec<i32>) -> Result<Decoded, Error> {
+/// samples of each of its channels (false stereo's one channel given twice); a hybrid block
+/// with its `correction` block's sub-blocks, where given, to the lossless samples, `spare`
+/// holding the rest of each residual meanwhile.
+pub(crate) fn decode(
+    header: &Header,
+    body: &[u8],
+    correction: Option<&Correction<'_>>,
+    out: &mut Vec<i32>,
+    spare: &mut Vec<i32>,
+) -> Result<Decoded, Error> {
     if header.flags & flag::HYBRID != 0 {
-        return Err(Error::Unsupported {
-            at: 0,
-            what: "WavPack's hybrid mode",
-        });
+        return hybrid::decode(header, body, correction, out, spare);
     }
     if header.flags & flag::DSD != 0 {
         return Err(Error::Unsupported {
@@ -192,5 +199,6 @@ fn invalid(what: &'static str) -> Error {
     Error::Invalid { at: 0, what }
 }
 
+mod hybrid;
 #[cfg(test)]
 mod tests;

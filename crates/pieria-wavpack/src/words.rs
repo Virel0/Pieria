@@ -183,7 +183,7 @@ fn number(bits: &mut Bits<'_>) -> Result<u32, Error> {
 /// A code from 0 to `most`: one bit fewer than `most` takes where the code is small enough, and
 /// one more bit where it isn't.
 #[inline(always)]
-fn code(bits: &mut Bits<'_>, most: u32) -> u32 {
+pub(crate) fn code(bits: &mut Bits<'_>, most: u32) -> u32 {
     if most < 2 {
         return if most == 1 { u32::from(bits.bit()) } else { 0 };
     }
@@ -203,5 +203,6 @@ fn invalid(what: &'static str) -> Error {
     Error::Invalid { at: 0, what }
 }
 
+mod hybrid;
 #[cfg(test)]
 mod tests;
