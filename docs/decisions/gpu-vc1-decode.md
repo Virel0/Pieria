@@ -12,7 +12,8 @@ the interface: `auto` refuses VC-1 (exit status 4), as does Vulkan Video, which 
 - **Where bitplane coding leaves room** (8.7.3.8): Diff-1 compares the bits to the left and above
   only where both exist; the first row is predicted from the left, the first column from above.
 - **The VA-API fields** take what the header codes: `PTYPE` as I 0, P 1, B 2, BI 3, skipped 4;
-  `CONDOVER` as its code's value (0, 2, 3); `BFRACTION` as its row of table 40 (0 to 22); a
+  `CONDOVER` as its code's value (0, 2, 3); `BFRACTION` as its row of table 40 (0 to 22, the
+  reserved 1111110b refused, and 1111111b too in the Advanced profile, which reserves it); a
   `DQUANT` of 2 as the quantizer varying on the four edges (`DQUANTFRM` 1, `DQPROFILE` 0), which
   is what clause 7.1.1.31 makes it. The Simple and Main profiles' rounding control, which their
   headers don't code, is derived by clause 8.3.7.
@@ -27,7 +28,8 @@ the interface: `auto` refuses VC-1 (exit status 4), as does Vulkan Video, which 
   it.
 - **Start codes:** an Advanced profile picture is its frame BDU and the slice BDUs after it, as
   stored. A field start code after a frame that isn't two fields, or a slice whose header doesn't
-  read, is start code emulation in the data before (a stream stored unescaped was seen to have
+  read or that doesn't start below the slice before (a slice holds whole rows up to the next,
+  7.1.2), is start code emulation in the data before (a stream stored unescaped was seen to have
   them) and is kept in the BDU before it; suffixes annex E.5 has decoders discard are discarded,
   user data passed over.
 - **Inputs:** an elementary stream named `*.vc1`, or one whose first unit is a VC-1 sequence

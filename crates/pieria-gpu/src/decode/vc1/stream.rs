@@ -250,7 +250,7 @@ impl Stream {
         coding: &Coding,
     ) -> Result<Option<(PictureHeader, Vec<Slice>)>, DecodeError> {
         let mut header = None;
-        let mut slices = Vec::with_capacity(frame.starts.len());
+        let mut slices: Vec<Slice> = Vec::with_capacity(frame.starts.len());
         let ends = frame
             .starts
             .iter()
@@ -264,7 +264,7 @@ impl Stream {
                 None => return Ok(None),
             };
             let rbdu = nal::rbsp(payload);
-            let read_slice = || read(vc1::parse_slice(&rbdu, coding, &self.limits));
+            let read_slice = |after| read(vc1::parse_slice(&rbdu, coding, after, &self.limits));
             let (bits, row) = match (suffix, slices.last_mut()) {
                 (vc1::FRAME, None) => {
                     match read(vc1::parse_picture(&rbdu, coding, &self.limits))? {
@@ -276,7 +276,7 @@ impl Stream {
                         None => return Ok(None),
                     }
                 }
-                (vc1::SLICE, Some(last)) => match read_slice()? {
+                (vc1::SLICE, Some(last)) => match read_slice(last.row)? {
                     Some(s) => (s.header_bits, s.address),
                     None => {
                         extend(last, end)?;

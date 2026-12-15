@@ -153,6 +153,41 @@ fn reads_main_profile_b_and_bi_pictures() {
 }
 
 #[test]
+fn refuses_the_bfraction_codes_reserved_in_each_profile() {
+    let main = Coding {
+        profile: Profile::Main,
+        max_b_frames: 2,
+        ..simple(32, 32)
+    };
+    // FRMCNT, PTYPE B or BI, BFRACTION, then a B picture's fields as above.
+    let main_b = |code: u64| {
+        let mut fields = vec![(0, 2), (0, 2), (code, 7), (20, 5), (1, 1)];
+        fields.extend(RAW);
+        fields.extend(RAW);
+        fields.extend([(0, 2), (3, 2), (3, 2), (1, 1)]);
+        parse_picture(&pack(&fields), &main, &Limits::default())
+    };
+    assert_eq!(main_b(0x7D).map(|h| h.bfraction).ok(), Some(20));
+    assert!(main_b(0x7E).is_err());
+    // PTYPE B, RNDCTRL, BFRACTION, PQINDEX, HALFQP, MVMODE, DIRECTMB, SKIPMB, MVTAB, CBPTAB,
+    // TRANSACFRM, TRANSDCTAB.
+    let advanced_b = |code: u64| {
+        let mut fields = vec![(2, 2), (0, 1), (code, 7), (4, 5), (0, 1), (1, 1)];
+        fields.extend(RAW);
+        fields.extend(RAW);
+        fields.extend([(0, 2), (0, 2), (0, 1), (0, 1)]);
+        parse_picture(&pack(&fields), &advanced(32, 32), &Limits::default())
+    };
+    assert_eq!(
+        advanced_b(0x7D).map(|h| (h.kind, h.bfraction)).ok(),
+        Some((PictureType::B, 20))
+    );
+    // 1111110b is reserved everywhere; 1111111b, BI in the Main profile, is reserved here.
+    assert!(advanced_b(0x7E).is_err());
+    assert!(advanced_b(0x7F).is_err());
+}
+
+#[test]
 fn a_simple_or_main_picture_of_a_byte_or_none_is_skipped() {
     let c = simple(32, 32);
     for data in [&[][..], &[0x55]] {
@@ -329,22 +364,34 @@ fn reads_a_slice_header_and_the_picture_header_it_repeats() {
     fields.extend([(0, 1), (0, 1), (0, 1)]);
     let header = total(&fields);
     fields.push((0x5A, 8));
-    let s = parse_slice(&pack(&fields), &c, &Limits::default()).unwrap();
+    let s = parse_slice(&pack(&fields), &c, 0, &Limits::default()).unwrap();
     assert_eq!(s.address, 2);
     assert_eq!(
         s.picture.map(|p| (p.kind, p.pquant)),
         Some((PictureType::I, 6))
     );
     assert_eq!(s.header_bits, header);
-    let bare = parse_slice(&pack(&[(1, 9), (0, 1), (0, 6)]), &c, &Limits::default()).unwrap();
+    let bare = parse_slice(&pack(&[(1, 9), (0, 1), (0, 6)]), &c, 0, &Limits::default()).unwrap();
     assert_eq!(
         (bare.address, bare.picture, bare.header_bits),
         (1, None, 10)
     );
     // Row 0 is reserved, and row 3 is past a picture of three rows.
     for row in [0, 3] {
-        assert!(parse_slice(&pack(&[(row, 9), (0, 7)]), &c, &Limits::default()).is_err());
+        assert!(parse_slice(&pack(&[(row, 9), (0, 7)]), &c, 0, &Limits::default()).is_err());
     }
+}
+
+#[test]
+fn refuses_a_slice_not_below_the_one_before() {
+    let c = advanced(32, 48);
+    let slice = |row: u64, after: u16| {
+        parse_slice(&pack(&[(row, 9), (0, 7)]), &c, after, &Limits::default())
+    };
+    assert_eq!(slice(2, 1).map(|s| s.address).ok(), Some(2));
+    // The same row again, or one above, can't start a slice of its own (clause 7.1.2).
+    assert!(slice(2, 2).is_err());
+    assert!(slice(1, 2).is_err());
 }
 
 #[test]

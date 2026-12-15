@@ -266,6 +266,27 @@ fn lays_out_slices_and_counts_header_bits_as_stored() {
 }
 
 #[test]
+fn keeps_a_slice_repeating_a_row_as_the_data_of_the_one_before() {
+    let (bdu, _) = frame(PictureType::I);
+    let slice = unit(0x0B, &[(1, 9), (0, 1), (0, 6), (0, 16), (1, 8)], &[]);
+    let units = [
+        sequence(false),
+        entry(false, None),
+        bdu.clone(),
+        slice.clone(),
+        slice.clone(),
+    ];
+    let (steps, _) = run(&units).unwrap();
+    let Some(Step::Decode(job)) = steps.first() else {
+        panic!("no picture decoded");
+    };
+    // The second slice at row 1 isn't one: its bytes end the first's.
+    assert_eq!(job.slices.len(), 2);
+    assert_eq!(job.slices[1].row, 1);
+    assert_eq!(job.slices[1].size as usize, 2 * slice.len() + 3 - 1);
+}
+
+#[test]
 fn keeps_a_unit_of_a_suffix_no_bdu_has_inside_the_frame() {
     let (bdu, _) = frame(PictureType::I);
     let stray = vec![0x05, 0x60, 0x49];

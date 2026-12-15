@@ -100,9 +100,12 @@ const TILES: [(u8, u8, u8); 64] = [
 pub(crate) fn read(r: &mut BitReader<'_>, cols: usize, rows: usize) -> Result<Plane, Error> {
     let invert = r.read_bit()?;
     let mode = mode(r)?;
+    if mode == Mode::Raw {
+        return Ok(Plane::Raw);
+    }
     let mut bits = vec![0u8; cols * rows];
     match mode {
-        Mode::Raw => return Ok(Plane::Raw),
+        Mode::Raw => {}
         Mode::Norm2 | Mode::Diff2 => norm2(r, &mut bits)?,
         Mode::Norm6 | Mode::Diff6 => norm6(r, &mut bits, cols, rows)?,
         Mode::RowSkip => row_skip(r, &mut bits, cols, (0, rows), 0)?,

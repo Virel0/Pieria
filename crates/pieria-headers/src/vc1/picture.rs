@@ -308,13 +308,25 @@ pub fn parse_picture(rbdu: &[u8], c: &Coding, limits: &Limits) -> Result<Picture
 }
 
 /// Reads a slice header from `rbdu`, a slice's bytes after its start code, unescaped, in an
-/// Advanced profile picture of `c`. Refused: a `SLICE_ADDR` of 0 (reserved) or past the
-/// picture's rows, and a repeated picture header that doesn't read.
-pub fn parse_slice(rbdu: &[u8], c: &Coding, limits: &Limits) -> Result<SliceHeader, Error> {
+/// Advanced profile picture of `c`, after a slice (or the picture's first BDU, at row 0) that
+/// starts at macroblock row `after`. Refused: a `SLICE_ADDR` of 0 (reserved), past the
+/// picture's rows, or not past `after`, and a repeated picture header that doesn't read. A slice
+/// holds one or more whole rows, and its rows run up to the next slice's (clause 7.1.2), so
+/// each slice starts below the one before; refusing any other before its repeated header is
+/// read bounds the headers read in a picture by its rows.
+pub fn parse_slice(
+    rbdu: &[u8],
+    c: &Coding,
+    after: u16,
+    limits: &Limits,
+) -> Result<SliceHeader, Error> {
     let mut r = BitReader::new(rbdu);
     let address = u16::try_from(r.read_bits(9)?).map_err(|_| invalid("a slice address"))?;
     if address == 0 || u32::from(address) >= c.macroblocks().1 {
         return Err(invalid("a VC-1 slice address outside its picture"));
+    }
+    if address <= after {
+        return Err(invalid("a VC-1 slice not below the slice before"));
     }
     let picture = if r.read_bit()? {
         let at = usize::try_from(r.position() / 8).unwrap_or(usize::MAX);

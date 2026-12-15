@@ -80,7 +80,7 @@ pub(super) fn simple_main(
         }
     };
     if h.kind == PictureType::B {
-        h.bfraction = bfraction(r)?;
+        h.bfraction = bfraction(r, c)?;
         if h.bfraction == 22 {
             h.kind = PictureType::Bi;
         }
@@ -143,14 +143,14 @@ pub(super) fn advanced(
         r.skip_bits(1)?; // INTERPFRM
     }
     if h.kind == PictureType::B && progressive {
-        h.bfraction = bfraction(r)?;
+        h.bfraction = bfraction(r, c)?;
     }
     quantizer(r, c, h)?;
     if c.postproc_flag {
         h.postproc = bits(r, 2)?;
     }
     if h.kind == PictureType::B && !progressive {
-        h.bfraction = bfraction(r)?;
+        h.bfraction = bfraction(r, c)?;
     }
     match (h.kind, progressive) {
         (PictureType::I | PictureType::Bi | PictureType::Skipped, _) => intra(r, c, h),
@@ -207,13 +207,20 @@ fn quantizer(r: &mut BitReader<'_>, c: &Coding, h: &mut PictureHeader) -> Result
 }
 
 /// `BFRACTION` (table 40) as its row: the three-bit codes 0 to 6, then the seven-bit codes
-/// 1110000b to 1111111b as 7 to 22.
-fn bfraction(r: &mut BitReader<'_>) -> Result<u8, Error> {
+/// 1110000b to 1111111b as 7 to 22. Refused: 1111110b, which is reserved, and in the Advanced
+/// profile 1111111b, which is reserved there and marks a BI picture in the others (7.1.1.14).
+fn bfraction(r: &mut BitReader<'_>, c: &Coding) -> Result<u8, Error> {
     let short = bits(r, 3)?;
     if short < 7 {
         return Ok(short);
     }
-    Ok(7 + bits(r, 4)?)
+    match 7 + bits(r, 4)? {
+        21 => Err(invalid("a VC-1 BFRACTION of 1111110b, which is reserved")),
+        22 if c.profile == super::Profile::Advanced => Err(invalid(
+            "a VC-1 BFRACTION of 1111111b, which the Advanced profile reserves",
+        )),
+        code => Ok(code),
+    }
 }
 
 /// The rest of an I or BI picture: `FIELDTX`, `ACPRED`, `CONDOVER` and `OVERFLAGS` where the

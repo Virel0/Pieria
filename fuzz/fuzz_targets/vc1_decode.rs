@@ -115,10 +115,11 @@ fn headers(data: &[u8], limits: &Limits) {
                 assert!(b.iter().all(|&v| v <= 1));
             }
         }
-        assert!(h.pquant <= 31 && h.bfraction <= 22 && h.mvrange <= 3);
+        assert!(h.pquant <= 31 && h.bfraction <= 22 && h.bfraction != 21 && h.mvrange <= 3);
     }
-    if let Ok(s) = vc1::parse_slice(body, &coding, limits) {
-        assert!(s.address >= 1 && u32::from(s.address) < rows);
+    let after = u16::from(body.first().copied().unwrap_or(0) % 4);
+    if let Ok(s) = vc1::parse_slice(body, &coding, after, limits) {
+        assert!(s.address > after && u32::from(s.address) < rows);
         assert!(s.header_bits <= body.len() as u64 * 8);
     }
 }
