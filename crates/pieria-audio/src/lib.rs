@@ -130,7 +130,7 @@ fn choose<S: Source + ?Sized>(
     stream: Option<usize>,
     limits: &Limits,
 ) -> Result<(Chosen, Codec), Error> {
-    if let Some(native) = Native::sniff(source)? {
+    if let Some(native) = Native::sniff(source, limits)? {
         if stream.is_some_and(|s| s != 0) {
             return Err(unsupported("a stream the file doesn't have"));
         }
