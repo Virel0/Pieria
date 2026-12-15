@@ -113,7 +113,7 @@ fn hybrid_files_match_wvunpack_without_the_correction_and_the_source_with_it() {
             lossless += 1;
         }
     }
-    assert_eq!((lossy, lossless), (17, 14));
+    assert_eq!((lossy, lossless), (19, 16));
 }
 
 /// The blocks of a WavPack file, as they lie in it.

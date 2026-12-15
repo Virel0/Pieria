@@ -18,11 +18,12 @@ Every detail below was checked three ways:
   hybrid options: bitrates from 2.2 to 23.9 bits a sample and in kbps, `-c` correction files,
   `-s` from -1 to 1, `--use-dns`, `-j0` and `-j1`, `-cc`, `--cross-decorr`, `-f`, `-h`, `-hh`,
   `-x0` to `-x6`, `--blocksize`, `--pre-quantize`; 8, 12, 16, 20, 24 and 32-bit integers and
-  32-bit floats; 1, 2, 3, 4, 6 and 8 channels; 8 to 192 kHz and odd rates. Of 402 hybrid files,
-  234 with a correction file, all but one (noted at the end) decode to `wvunpack -i`'s output
-  sample for sample (floats bit for bit), and all 234 with their correction files to
-  `wvunpack`'s lossless output; that is the encoder's input in the 222 compared with it, and in
-  9 more encoded with `--pre-quantize`, which quantizes the input first, the quantized input.
+  32-bit floats; 1, 2, 3, 4, 6 and 8 channels; 8 to 192 kHz and odd rates; and 32-bit sources
+  reaching full scale with their low bits all ones. Of 410 hybrid files, 242 with a correction
+  file, all but one (noted at the end) decode to `wvunpack -i`'s output sample for sample (floats
+  bit for bit), and all 242 with their correction files to `wvunpack`'s lossless output; that is
+  the encoder's input in the 230 compared with it, and in 9 more encoded with `--pre-quantize`,
+  which quantizes the input first, the quantized input.
 - **The block checksums.** The header's checksum is of the lossy samples, the correction
   block's of the lossless ones (both as `wavpack-decorrelation.md` computes it); each matched in
   every block.
@@ -137,23 +138,28 @@ shifted in, the extra bitstream's checksum is of the samples after the shift: 32
 `-s-1` and clicks (7 bits sent, 1 shifted in) match only so.
 
 Crafted 32-bit blocks, judged by `wvunpack` with the extra bitstream's checksum of each
-candidate, pin the rest (`int32-*` in `hybrid-crafted.txt`). Without the correction file a
-32-bit sample stops at 0x7FFFFF00 above, not 0x7FFFFFFF: 11 with 31 ones shifted in, and 3000
-with 20 zeros, both give 0x7FFFFF00. Bits shifted in after sent bits wrap to 32 bits instead: 5,
-a sent 1 and 31 ones give -1. A count of 32 shifts nothing, with sent bits or without, ones or
-duplicates: 5 and a sent 1 give 11, as 11 alone does. Without sent bits, the bits are shifted in
-whole before the sample stops at its ends. `wvunpack` acts on the 32-bit integer
-details only where flag bit 8 is set (Pieria reads them either way), and refuses crafted values
-far past the header's magnitude field (bits 18 to 22); with 30 or 31 there it accepts or refuses
-by no rule observed, so the crafted blocks use the encoder's 23.
+candidate, and encoded 32-bit files whose low bits are all ones, pin the rest (`int32-*` in
+`hybrid-crafted.txt`, `hybrid-mono32-top` and `hybrid-stereo32-past-top`). Without the
+correction file a 32-bit sample stops at 0x7FFFFF00 above, not 0x7FFFFFFF: 11 with 31 ones
+shifted in, and 3000 with 20 zeros, both give 0x7FFFFF00; with it, the encoder's 0x7FFFFFFF
+comes back. Without the correction file and an extra bitstream, ones and duplicates shift in as
+zeros, in 32-bit samples only: 5 with 4 ones gives 80 in a 32-bit block and 95 in a 16 or 24-bit
+one, and the encoded files' lossy samples all end in zeros where their sources end in ones. Bits
+shifted in after sent bits read from an extra bitstream wrap to 32 bits: 5, a sent 1 and 31 ones
+give -1; without the extra bitstream they are shifted in whole and stop at the ends, as in a
+file sending 4 bits and shifting in 4 ones. A count of 32 shifts nothing: 5 and a sent 1 give 11
+with 32 ones or duplicates, as 11 alone does. `wvunpack` acts on the 32-bit integer details only
+where flag bit 8 is set (Pieria reads them either way), and refuses crafted values far past the
+header's magnitude field (bits 18 to 22); with 30 or 31 there it accepts or refuses by no rule
+observed, so the crafted blocks use the encoder's 23.
 
 ## Where wvunpack and ffmpeg's decoder differ, and Pieria
 
 `wvunpack` decodes a block with the hybrid flag but no hybrid profile as if it were lossless; no
-encoder writes one, and Pieria refuses it (`profile-missing`). One 32-bit file of the 402 (an
+encoder writes one, and Pieria refuses it (`profile-missing`). One 32-bit file of the 410 (an
 8 kHz chirp, `-c3 -s-1`) `wvunpack -i` gives as silence for a checksum error in its own lossy
 decode; Pieria decodes it, the checksum matching. ffmpeg's decoder gives the same samples as
-Pieria in 390 of the 402 files; in the other 12, all 32-bit, it wraps samples past full scale
+Pieria in 390 of the first 402 files; in the other 12, all 32-bit, it wraps samples past full scale
 where `wvunpack` and Pieria stop at the ends. And counts of 17
 or more ones, which the encoder never writes, `wvunpack` doesn't read as ffmpeg's decoder does
 (`wavpack-entropy.md`); hybrid blocks with them, from random bits, were left out of the

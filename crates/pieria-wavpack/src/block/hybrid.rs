@@ -97,7 +97,7 @@ pub(super) fn decode(
         }
         None => setup.extra,
     };
-    finish(header, &setup, extra, out)?;
+    finish(header, &setup, extra, correction.is_some(), out)?;
     let mut channels = if stereo { 2 } else { 1 };
     if header.flags & flag::FALSE_STEREO != 0 && header.flags & flag::MONO == 0 {
         let mono = std::mem::take(out);
@@ -122,10 +122,12 @@ fn mid_side(out: &mut [i32]) {
 
 /// The steps after the checksum, as [`super::finish`] takes them, the sent bits and the floats'
 /// read from `extra`, which a block decoded without its correction lacks: its bits are zeros.
+/// `corrected` says whether a correction block was applied.
 fn finish(
     header: &Header,
     setup: &Setup<'_>,
     extra: Option<&[u8]>,
+    corrected: bool,
     out: &mut [i32],
 ) -> Result<(), Error> {
     let shift = header.shift();
@@ -145,19 +147,21 @@ fn finish(
         let crc = rebuild(out, &info, extra.as_mut().map(|(_, bits)| bits));
         return check_extra(extra.as_ref(), crc);
     }
-    finish_ints(header, setup.int32, extra.as_mut(), out)
+    finish_ints(header, setup.int32, extra.as_mut(), corrected, out)
 }
 
 /// Integers in hybrid mode: they stop at the ends of the block's bytes per sample instead of
-/// wrapping, 32-bit ones decoded without their correction at 0x7FFFFF00 above; where the sent
-/// bits are missing they are zeros, the rest stopping at its own ends first. Bits shifted in
-/// after sent bits wrap to 32 bits; without sent bits they are shifted in whole before
-/// stopping at the ends. Either way a count of 32 or more shifts by its low five bits, 32 not
-/// at all (observed from wvunpack's output).
+/// wrapping, 32-bit ones decoded without their correction at 0x7FFFFF00 above. Where the sent
+/// bits are missing they are zeros, the rest stopping at its own ends first, and a 32-bit
+/// sample gets zeros for its ones or duplicates too. Bits shifted in after sent bits read from
+/// an extra bitstream wrap to 32 bits; otherwise they are shifted in whole before the sample
+/// stops at its ends. Either way a count of 32 or more shifts by its low five bits, 32 not at
+/// all (observed from wvunpack's output).
 fn finish_ints(
     header: &Header,
     int32: Option<[u8; 4]>,
     mut extra: Option<&mut (u32, Bits<'_>)>,
+    corrected: bool,
     out: &mut [i32],
 ) -> Result<(), Error> {
     let [sent, zeros, ones, dups] = int32.unwrap_or_default();
@@ -166,7 +170,6 @@ fn finish_ints(
             "WavPack integers with two kinds of bits shifted in",
         ));
     }
-    let lossy = extra.is_none();
     let sent = u32::from(sent).min(31);
     if sent > 0 {
         let top = i32::MAX >> sent;
@@ -177,13 +180,19 @@ fn finish_ints(
     }
     let bits = 8 * u32::from(header.bytes_per_sample());
     let (bottom, top) = match bits {
-        32 if lossy => (i64::from(i32::MIN), 0x7FFF_FF00),
+        32 if !corrected => (i64::from(i32::MIN), 0x7FFF_FF00),
         32 => (i64::from(i32::MIN), i64::from(i32::MAX)),
         _ => (-(1i64 << (bits - 1)), (1i64 << (bits - 1)) - 1),
     };
-    let (z, o, d) = (u32::from(zeros), u32::from(ones), u32::from(dups));
+    let (mut z, mut o, mut d) = (u32::from(zeros), u32::from(ones), u32::from(dups));
+    let wrap = sent > 0 && extra.is_some();
+    if bits == 32 && !corrected && extra.is_none() {
+        // A 32-bit sample decoded without its correction and the extra bitstream gets zeros
+        // where its ones or duplicates would go.
+        (z, o, d) = (z.max(o).max(d), 0, 0);
+    }
     for s in out.iter_mut() {
-        let shifted = if sent > 0 {
+        let shifted = if wrap {
             i64::from(shift_wrapping(*s, z, o, d))
         } else {
             let v = i64::from(*s);

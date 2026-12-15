@@ -2,7 +2,8 @@
 encoded by WavPack's own encoder (`wavpack`) in hybrid mode, with a correction file (.wvc) for
 most, over the encoder's options: bitrates in bits a sample and in kbps, noise shaping fixed,
 negative, dynamic or off, mid/side or not, the -h, -hh, -f, -x and -cc modes, 8, 12, 16, 24 and
-32-bit integers and 32-bit floats, mono, stereo, false stereo and 5.1.
+32-bit integers and 32-bit floats, mono, stereo, false stereo and 5.1, and 32-bit integers that
+reach the largest value.
 
 For each file the reference holds its name, channels, sample type (bits of integers, or
 "float"), samples per channel, and two FNV-1a 64 hashes of the samples, interleaved, each as 4
@@ -43,6 +44,8 @@ FILES = {
     "hybrid-stereo32": (2, 32, False, 44100, 2000, "loud", "-c3"),
     "hybrid-float": (2, 32, True, 44100, 2000, "mix", "-c3"),
     "hybrid-surround": (6, 16, False, 8000, 800, "mix", "-c3 -x3"),
+    "hybrid-mono32-top": (1, 32, False, 44100, 3000, "top", "-b3 -c"),
+    "hybrid-stereo32-past-top": (2, 32, False, 44100, 3000, "past-top", "-c4 -s-0.5"),
 }
 
 
@@ -65,6 +68,16 @@ def signal(kind, channels, n, rate, rng):
                 x = 1.4 * math.sin(2 * math.pi * f * t) + 0.1 * rng.gauss(0, 1)
             elif kind == "clicks":
                 x = 0.9 if i % 997 < 3 else 0.0
+            elif kind == "top":
+                # Integers with their low 8 bits all ones, up to the largest: shifted in as
+                # ones, which without the correction stop at 0x7FFFFF00 and with it don't.
+                x = ((min(i * 4000, 0x7FFFFF) << 8) | 0xFF) / 0x7FFFFFFF
+            elif kind == "past-top":
+                # A sine past full scale with its low 4 bits all ones: some bits sent apart,
+                # the rest shifted in as ones.
+                v = round(max(-1.0, min(1.0, 1.05 * math.sin(2 * math.pi * i * (c + 2) / 300)))
+                          * 0x7FFFFFFF)
+                x = ((v & ~0xF) | 0xF) / 0x7FFFFFFF
             elif kind == "dual":
                 x = 0.5 * math.sin(2 * math.pi * 440 * t) + 0.02 * rng.gauss(0, 1) if c == 0 \
                     else frame[0]
