@@ -37,9 +37,16 @@ so Pieria refuses it rather than guess its sign.
 | stereo, 3.0, 4.0 and quad keep the source's order | the levels come in the source's order |
 | 5.1 is stored as front left, front right, centre, the back pair, then LFE | the source's 5.1 (FL FR FC LFE BL BR) comes as levels 1, 2, 3, 5, 6, 4 |
 | 7.0 is stored as front left, front right, centre, side left, the back pair, side right | the source's 7.0 (FL FR FC BL BR SL SR) comes as levels 1, 2, 3, 6, 4, 5, 7 |
+| 7.1 is stored as 7.0 is, then LFE | the source's 7.1 (FL FR FC LFE BL BR SL SR) comes as levels 1, 2, 3, 7, 5, 6, 8, 4, at 48, 96 and 192 kHz |
 
-ffmpeg's encoder wrote 7.1 as silence, so its order wasn't observed. ffmpeg's decoder gives
-5.1 back as FL FR FC LFE SL SR, moving LFE back to fourth place.
+ffmpeg's decoder gives 5.1 back as FL FR FC LFE SL SR, moving LFE back to fourth place, and
+7.1 as FL FR FC LFE BL BR SL SR, giving the levels of a 16-bit 7.1 stream back in the source's
+order. ffmpeg 9.0.2's encoder writes 7.1 from a 32-bit source, as 24 bits, as silence, so the
+24-bit order was observed from ffmpeg's decoder alone: in a 24-bit and a 16-bit 7.1 stream of
+its encoder, each stored channel's samples were rewritten to a level of its own, 1/16 for the
+first stored channel to 8/16 for the last (`crates/pieria-audio/tests/files/lpcm_levels.py`),
+and ffmpeg decoded both alike, as levels 1, 2, 3, 8, 5, 6, 4, 7 in its FL FR FC LFE BL BR SL
+SR: the stored order above.
 
 These orders come from one encoder, which wrote what ffmpeg's own decoder expects. They don't
 show which speakers a disc's author meant, so Pieria gives the channels in the stored order,

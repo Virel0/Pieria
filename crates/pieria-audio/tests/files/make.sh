@@ -36,6 +36,16 @@ make pcm-four.mka 0.5 8000 4.0 "$four" -c:a pcm_s16le
 make pcm.mov 0.5 8000 stereo "$stereo" -c:a pcm_s16le
 make pcm-in24.mov 0.5 8000 stereo "$stereo" -c:a pcm_s24be
 make pcm.m2ts 0.42 48000 stereo "$stereo" -c:a pcm_bluray -sample_fmt s16
+# 7.1 with a level of its own on each channel, 1/16 to 8/16 of full scale in ffmpeg's order
+# (FL FR FC LFE BL BR SL SR), so each stored channel shows which it is. 16 bits, as ffmpeg's
+# encoder writes 24-bit 7.1 as silence.
+make pcm-7.1.m2ts 0.02 48000 7.1 "0.0625|0.125|0.1875|0.25|0.3125|0.375|0.4375|0.5" \
+  -c:a pcm_bluray -sample_fmt s16
+# Its 24-bit twin: ffmpeg's encoder writes it as silence, so each stored channel's samples are
+# rewritten to a level of its own, 1/16 for the first to 8/16 for the last.
+make pcm-7.1-silent.m2ts 0.02 48000 7.1 "0|0|0|0|0|0|0|0" -c:a pcm_bluray -sample_fmt s32
+python3 lpcm_levels.py pcm-7.1-silent.m2ts pcm-7.1-24.m2ts 3 8
+rm pcm-7.1-silent.m2ts
 make ac3.ac3 0.5 32000 5.1 "$surround" -c:a ac3 -b:a 192k
 make ac3.mka 0.5 32000 stereo "$stereo" -c:a ac3 -b:a 64k
 make ac3.mp4 0.5 32000 stereo "$stereo" -c:a ac3 -b:a 64k

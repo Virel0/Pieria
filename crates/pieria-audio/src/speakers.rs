@@ -178,8 +178,7 @@ pub fn alac_order(channels: u8) -> Option<&'static [u32]> {
 }
 
 /// The speakers of a Blu-ray LPCM stream's channels, as stored, by its channel code: the
-/// orders `docs/observations/pcm-in-containers.md` records. `None` for 7.1 (code 11), whose
-/// order wasn't observed.
+/// orders `docs/observations/pcm-in-containers.md` records. `None` for codes not observed.
 pub(crate) fn blu_ray(code: u8) -> Option<Vec<u32>> {
     let order: &[u32] = match code {
         1 => &[C],
@@ -190,6 +189,7 @@ pub(crate) fn blu_ray(code: u8) -> Option<Vec<u32>> {
         8 => &[L, R, C, LS, RS],
         9 => &[L, R, C, LS, RS, LFE1],
         10 => &[L, R, C, LSS, LSR, RSR, RSS],
+        11 => &[L, R, C, LSS, LSR, RSR, RSS, LFE1],
         _ => return None,
     };
     Some(order.to_vec())
