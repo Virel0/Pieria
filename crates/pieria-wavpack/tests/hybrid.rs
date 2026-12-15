@@ -218,3 +218,53 @@ fn crafted_hybrid_blocks_decode_as_wvunpack_decodes_them_or_are_refused() {
     }
     assert_eq!(checked, 18);
 }
+
+/// A source that counts the bytes read from it.
+struct Counting {
+    data: Vec<u8>,
+    read: std::sync::atomic::AtomicU64,
+}
+
+impl Source for Counting {
+    fn size(&self) -> Option<u64> {
+        self.data.size()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.data.read_at(offset, buf)?;
+        self.read
+            .fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+        Ok(n)
+    }
+}
+
+#[test]
+fn a_correction_file_without_blocks_is_searched_once() {
+    // 8 blocks, and 1 MiB of zeros as their correction file: searched through once, not once
+    // a block.
+    let wv = read("hybrid-stereo16.wv");
+    let zeros = Counting {
+        data: vec![0; 1 << 20],
+        read: std::sync::atomic::AtomicU64::new(0),
+    };
+    for threads in [1, 3] {
+        zeros.read.store(0, std::sync::atomic::Ordering::Relaxed);
+        let correction = Some(&zeros as &(dyn Source + Sync));
+        let limits = Limits::default();
+        let count = |_: &Frame<'_>| Ok(ControlFlow::Continue(()));
+        let frames = if threads == 1 {
+            each_frame_corrected(wv.as_slice(), correction, &limits, count)
+        } else {
+            each_frame_threaded_corrected(
+                wv.as_slice(),
+                correction,
+                &limits,
+                Threads::new(threads),
+                count,
+            )
+        };
+        assert_eq!(frames.unwrap(), 8);
+        let read = zeros.read.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(read <= 2 << 20, "{read} bytes read on {threads} threads");
+    }
+}

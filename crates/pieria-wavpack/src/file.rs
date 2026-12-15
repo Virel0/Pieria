@@ -57,6 +57,8 @@ pub(crate) struct Corrections<'s> {
     at: u64,
     /// The next audio block's header and where it starts, read ahead.
     next: Option<(Header, u64)>,
+    /// Whether a search found no more blocks: the rest of the file is never searched again.
+    ended: bool,
     body: Vec<u8>,
 }
 
@@ -68,6 +70,7 @@ impl<'s> Corrections<'s> {
             limits: *limits,
             at: 0,
             next: None,
+            ended: false,
             body: Vec::new(),
         }
     }
@@ -111,6 +114,9 @@ impl<'s> Corrections<'s> {
 
     /// The next block with audio from where the search is, its header and start.
     fn read_ahead(&mut self) -> Result<Option<(Header, u64)>, Error> {
+        if self.ended {
+            return Ok(None);
+        }
         let mut head = [0u8; HEADER];
         while let Some(start) = next_block(self.source, self.at, &mut head)? {
             match Header::parse(&head) {
@@ -122,6 +128,7 @@ impl<'s> Corrections<'s> {
                 Err(_) => self.at = start + 1,
             }
         }
+        self.ended = true;
         Ok(None)
     }
 }
