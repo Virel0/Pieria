@@ -40,11 +40,26 @@ impl Source for Input {
 }
 
 /// Opens `path`, and its WavPack correction file where `path` names a WavPack file and one is
-/// beside it.
+/// beside it. Only a regular file is taken as the correction file, so that a FIFO, a device or
+/// a folder by that name never holds up or fails the decode; one that can't be opened or read
+/// is taken as absent, and the file decodes without it.
 pub(crate) fn open_audio(path: &OsString) -> Result<Input, Failure> {
     let file = open(path)?;
-    let companion = correction_path(path).and_then(|c| File::open(c).ok());
+    let companion = correction_path(path).and_then(|c| regular_file(&c));
     Ok(Input { file, companion })
+}
+
+/// The regular file at `path`, opened, if it is one and its first byte reads.
+fn regular_file(path: &OsString) -> Option<File> {
+    if !std::fs::metadata(path).is_ok_and(|m| m.is_file()) {
+        return None;
+    }
+    let file = File::open(path).ok()?;
+    if !file.metadata().is_ok_and(|m| m.is_file()) {
+        return None;
+    }
+    Source::read_at(&file, 0, &mut [0u8; 1]).ok()?;
+    Some(file)
 }
 
 /// Where a WavPack file's correction file would be: its name with a `c` after its `.wv`

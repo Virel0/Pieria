@@ -84,7 +84,7 @@ impl<'s> Corrections<'s> {
         loop {
             let (header, start) = match self.next {
                 Some(next) => next,
-                None => match self.read_ahead()? {
+                None => match self.read_ahead() {
                     Some(next) => next,
                     None => return Ok(None),
                 },
@@ -113,23 +113,24 @@ impl<'s> Corrections<'s> {
     }
 
     /// The next block with audio from where the search is, its header and start.
-    fn read_ahead(&mut self) -> Result<Option<(Header, u64)>, Error> {
+    fn read_ahead(&mut self) -> Option<(Header, u64)> {
         if self.ended {
-            return Ok(None);
+            return None;
         }
         let mut head = [0u8; HEADER];
-        while let Some(start) = next_block(self.source, self.at, &mut head)? {
+        // A correction file that can't be read is taken as ended: the blocks decode lossy.
+        while let Ok(Some(start)) = next_block(self.source, self.at, &mut head) {
             match Header::parse(&head) {
                 Ok(h) if h.samples > 0 => {
                     self.next = Some((h, start));
-                    return Ok(self.next);
+                    return self.next;
                 }
                 Ok(h) => self.at = start + h.size as u64,
                 Err(_) => self.at = start + 1,
             }
         }
         self.ended = true;
-        Ok(None)
+        None
     }
 }
 
