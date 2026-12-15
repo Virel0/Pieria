@@ -42,8 +42,14 @@ fn exp_table() -> &'static [u32; 256] {
 /// negative ones give the negation of their magnitude's, and from a power of 32 up the most
 /// negative 32-bit value.
 pub(crate) fn exp2(log: i32) -> i32 {
+    exp2_with(exp_table(), log)
+}
+
+/// [`exp2`] with its table at hand.
+#[inline(always)]
+fn exp2_with(table: &[u32; 256], log: i32) -> i32 {
     let magnitude = log.unsigned_abs();
-    let value = exp_table()
+    let value = table
         .get((magnitude & 0xFF) as usize)
         .copied()
         .unwrap_or(0x100);
@@ -60,7 +66,14 @@ pub(crate) fn exp2(log: i32) -> i32 {
 
 /// A magnitude's logarithm in 256ths: its bit length above, the fraction from the 9 bits below
 /// its top bit, after adding the magnitude over 512 to it (observed).
+#[cfg(test)]
 fn log2(magnitude: u32) -> i32 {
+    log2_with(log_table(), magnitude)
+}
+
+/// [`log2`] with its table at hand.
+#[inline(always)]
+fn log2_with(table: &[u16; 257], magnitude: u32) -> i32 {
     if magnitude == 0 {
         return 0;
     }
@@ -71,7 +84,7 @@ fn log2(magnitude: u32) -> i32 {
     } else {
         v >> (length - 9)
     };
-    let fraction = log_table()
+    let fraction = table
         .get(top.saturating_sub(256) as usize)
         .copied()
         .unwrap_or(256);
@@ -93,6 +106,8 @@ pub(crate) struct Hybrid {
     channels: usize,
     /// Each channel's error limit for the sample being decoded.
     pub(crate) limit: [u32; 2],
+    exp: &'static [u32; 256],
+    log: &'static [u16; 257],
 }
 
 impl Hybrid {
@@ -112,6 +127,8 @@ impl Hybrid {
             balanced: stereo && by_level && flags & flag::HYBRID_BALANCE != 0,
             channels,
             limit: [0; 2],
+            exp: exp_table(),
+            log: log_table(),
         };
         if by_level {
             for s in hybrid.slow.iter_mut().take(channels) {
@@ -167,7 +184,11 @@ impl Hybrid {
             } else {
                 r
             };
-            *limit = if log > 0 { exp2(log).max(0) as u32 } else { 0 };
+            *limit = if log > 0 {
+                exp2_with(self.exp, log).max(0) as u32
+            } else {
+                0
+            };
         }
     }
 
@@ -188,7 +209,7 @@ impl Hybrid {
         if let Some(s) = self.slow.get_mut(channel) {
             *s = s
                 .wrapping_sub(s.wrapping_add(HALF) >> 8)
-                .wrapping_add(log2(magnitude));
+                .wrapping_add(log2_with(self.log, magnitude));
         }
     }
 }
