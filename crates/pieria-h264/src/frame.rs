@@ -170,9 +170,15 @@ impl Frame {
                 cw * self.height() / 2,
             ];
             let [y, cb, cr] = spare.unwrap_or_default();
-            let fit = |mut buffer: Vec<u8>, size: usize| {
-                buffer.resize(size, 0);
-                Plane::new(buffer)
+            // A new buffer comes zeroed from the system, which maps its pages only as rows are
+            // written into them, so a picture holds memory as its rows are published, as rows
+            // copied one by one did; written by `resize`, every page would be mapped at once.
+            let fit = |buffer: Vec<u8>, size: usize| {
+                Plane::new(if buffer.len() == size {
+                    buffer
+                } else {
+                    vec![0; size]
+                })
             };
             [fit(y, sizes[0]), fit(cb, sizes[1]), fit(cr, sizes[2])]
         });
@@ -182,12 +188,8 @@ impl Frame {
             (cb, &pic.planes.cb, cw, 8),
             (cr, &pic.planes.cr, cw, 8),
         ] {
-            // Rows go in whole and in order, so the next one is the filled part's length on.
-            let from = plane.filled().len();
-            let to = end * lines * line;
-            if let Some(rows) = src.get(from..to.min(plane.len())) {
-                plane.append(rows);
-            }
+            // From the first row not yet filled, read under the plane's lock.
+            plane.fill_from(src, end * lines * line);
         }
     }
 
