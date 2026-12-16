@@ -23,6 +23,8 @@ impl Param for ffi::hevc::IqMatrixBuffer {}
 impl Param for ffi::hevc::SliceParameterBuffer {}
 impl Param for ffi::vc1::PictureParameterBuffer {}
 impl Param for ffi::vc1::SliceParameterBuffer {}
+impl Param for ffi::vp9::PictureParameterBuffer {}
+impl Param for ffi::vp9::SliceParameterBuffer {}
 
 /// How decoded pictures are read: from an image derived from the surface itself, or, where the
 /// driver can't derive one, copied by the driver into an image of Pieria's.
@@ -300,6 +302,31 @@ impl Session {
             self.data_buffer(buffer::BIT_PLANE, planes, &mut made)?;
         }
         self.buffer(buffer::SLICE_PARAMETER, &b.slices, &mut made)?;
+        self.data_buffer(buffer::SLICE_DATA, data, &mut made)?;
+        self.render(slot, &mut made)
+    }
+
+    /// Decodes a VP9 frame into the surface of `slot` from its buffers and its bytes.
+    pub(crate) fn decode_vp9(
+        &mut self,
+        slot: usize,
+        b: &crate::vp9::Buffers,
+        data: &[u8],
+    ) -> Result<(), DecodeError> {
+        let mut made = Buffers {
+            display: &self.display,
+            ids: Vec::with_capacity(3),
+        };
+        self.buffer(
+            buffer::PICTURE_PARAMETER,
+            std::slice::from_ref(&b.picture),
+            &mut made,
+        )?;
+        self.buffer(
+            buffer::SLICE_PARAMETER,
+            std::slice::from_ref(&b.slice),
+            &mut made,
+        )?;
         self.data_buffer(buffer::SLICE_DATA, data, &mut made)?;
         self.render(slot, &mut made)
     }

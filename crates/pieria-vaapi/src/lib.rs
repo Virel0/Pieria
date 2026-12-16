@@ -39,6 +39,7 @@ mod slices;
 #[allow(unsafe_code)]
 mod sys;
 mod vc1;
+mod vp9;
 
 pub use driver::{Driver, Failure, InitAnswer, NodeAnswer};
 pub use error::DecodeError;
@@ -87,6 +88,12 @@ impl Vaapi {
     pub fn vc1_decoder(&self, device: Option<usize>, limits: &Limits) -> Vc1Decoder<'_> {
         Vc1Decoder(decoder::Decoder::new(self, device, limits))
     }
+
+    /// A VP9 decoder, as [`Vaapi::h264_decoder`] opens one for H.264: profile 0, and profile 2
+    /// at 10 bits, handed on as NV12 or P010, each frame at its own size.
+    pub fn vp9_decoder(&self, device: Option<usize>, limits: &Limits) -> Vp9Decoder<'_> {
+        Vp9Decoder(decoder::Decoder::new(self, device, limits))
+    }
 }
 
 /// An H.264 decoder on one render node: give it the stream's NAL units in order, and it hands on
@@ -101,6 +108,11 @@ pub struct HevcDecoder<'a>(decoder::Decoder<'a, pieria_gpu::decode::hevc::Stream
 /// A VC-1 decoder on one render node: give it the stream's units in order, and it hands on each
 /// decoded picture as NV12, in output order. After a failure it refuses further work.
 pub struct Vc1Decoder<'a>(decoder::Decoder<'a, pieria_gpu::decode::vc1::Stream>);
+
+/// A VP9 decoder on one render node: give it the stream's chunks in order, each a frame or a
+/// superframe, and it hands on each frame shown as NV12 (8-bit) or P010 (10-bit). After a
+/// failure it refuses further work.
+pub struct Vp9Decoder<'a>(decoder::Decoder<'a, pieria_gpu::decode::vp9::Stream>);
 
 /// The methods the decoders share.
 macro_rules! decoder_methods {
@@ -173,6 +185,11 @@ decoder_methods!(
     "Takes the next unit: an Advanced profile stream's units, each without its start code; a \
      Simple or Main profile stream's annex L sequence layer, then each frame as stored. Hands \
      decoded pictures to `sink` as they're ready, in output order."
+);
+decoder_methods!(
+    Vp9Decoder,
+    "Takes the next chunk, a frame or a superframe as a container stores it, and hands the \
+     frames it shows to `sink` as they're decoded."
 );
 decoder_methods!(
     H264Decoder,
