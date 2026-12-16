@@ -146,7 +146,7 @@ fn fields(h: &FrameHeader) -> Vec<(String, i64)> {
             "frame_parallel_decoding_mode".into(),
             b(h.frame_parallel_decoding_mode),
         ),
-        ("frame_context_idx".into(), h.frame_context_idx.into()),
+        ("frame_context_idx".into(), h.coded_frame_context_idx.into()),
         ("loop_filter_level".into(), h.loop_filter.level.into()),
         (
             "loop_filter_sharpness".into(),

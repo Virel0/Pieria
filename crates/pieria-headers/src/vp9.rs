@@ -159,10 +159,12 @@ pub struct FrameHeader {
     pub refresh_frame_context: bool,
     /// `frame_parallel_decoding_mode`.
     pub frame_parallel_decoding_mode: bool,
-    /// `frame_context_idx` as coded, before an intra or error resilient frame sets it to 0
-    /// ([`FrameHeader::context`]): a reset of one context (`reset_frame_context` 2) resets this
-    /// one.
+    /// `frame_context_idx` once the uncompressed header is read: the context the frame is
+    /// decoded with and saved to, 0 for an intra or error resilient frame (6.2).
     pub frame_context_idx: u8,
+    /// `frame_context_idx` as coded, before an intra or error resilient frame sets it to 0: the
+    /// context `reset_frame_context` 2 resets.
+    pub coded_frame_context_idx: u8,
     /// The loop filter's parameters.
     pub loop_filter: LoopFilter,
     /// The quantizer's.
@@ -188,16 +190,6 @@ impl FrameHeader {
     /// `FrameIsIntra`: a key frame or an intra-only frame.
     pub fn intra(&self) -> bool {
         self.key_frame || self.intra_only
-    }
-
-    /// The frame context the frame is decoded with: 0 for an intra or error resilient frame,
-    /// otherwise `frame_context_idx`.
-    pub fn context(&self) -> u8 {
-        if self.intra() || self.error_resilient_mode {
-            0
-        } else {
-            self.frame_context_idx
-        }
     }
 
     /// `MiCols` and `MiRows`, the frame's size in 8x8 blocks.

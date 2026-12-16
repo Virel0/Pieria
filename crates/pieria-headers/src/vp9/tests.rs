@@ -1,5 +1,3 @@
-use pieria_core::Error;
-
 use super::*;
 
 /// The frames of the committed stream `name`, superframes split, in decoding order.
@@ -99,35 +97,76 @@ fn places_frames_in_slots_no_reference_holds() {
 }
 
 #[test]
-fn a_frame_that_doesnt_read_leaves_the_stream_as_it_was() {
+fn a_frame_whose_uncompressed_header_doesnt_read_leaves_the_stream_as_it_was() {
     let f = stream_frames("tiles");
     let mut good = Stream::new();
     good.frame(&f[0]).unwrap();
-    let header = match good.clone().frame(&f[1]).unwrap() {
+    let mut s = good.clone();
+    let mut bad = f[1].clone();
+    bad[0] &= 0x3F; // the frame marker
+    assert!(s.frame(&bad).is_err());
+    assert!(s.frame(&f[1][..2]).is_err());
+    assert_eq!(s.frame(&f[1]).unwrap(), good.frame(&f[1]).unwrap());
+}
+
+#[test]
+fn a_damaged_frame_empties_the_slots_it_would_have_refreshed() {
+    let f = stream_frames("tiles");
+    let header = match Stream::new().frame(&f[0]).unwrap() {
         Some(Frame::Decode { header, .. }) => header,
         _ => panic!(),
     };
-    let mut s = good.clone();
-    // The frame marker.
-    let mut bad = f[1].clone();
-    bad[0] &= 0x3F;
-    assert!(s.frame(&bad).is_err());
-    // The compressed header's marker bit.
-    let mut bad = f[1].clone();
-    bad[header.uncompressed_size as usize] = 0xFF;
-    assert!(s.frame(&bad).is_err());
-    // The first tile's size, past the frame's end.
-    let mut bad = f[1].clone();
-    let tiles = header.uncompressed_size as usize + usize::from(header.compressed_size);
-    bad[tiles..tiles + 4].copy_from_slice(&[0xFF; 4]);
-    assert!(s.frame(&bad).is_err());
-    // Cut inside the compressed header.
-    assert!(matches!(
-        s.frame(&f[1][..header.uncompressed_size as usize + 1]),
-        Err(Error::Truncated { .. })
-    ));
-    assert_eq!(s.frame(&f[1]).unwrap(), good.frame(&f[1]).unwrap());
+    let start = header.uncompressed_size as usize;
+    let tiles = start + usize::from(header.compressed_size);
+    let mut marker = f[0].clone();
+    marker[start] = 0xFF; // the compressed header's marker bit
+    let mut padding = f[0].clone();
+    padding[tiles - 1] |= 1; // the compressed header's last padding bit
+    let mut tile = f[0].clone();
+    tile[tiles..tiles + 4].copy_from_slice(&[0xFF; 4]); // a tile size past the end
+    let cut = f[0][..start + 1].to_vec();
+    for bad in [marker, padding, tile, cut] {
+        let mut s = Stream::new();
+        s.frame(&f[0]).unwrap();
+        // The key frame refreshes every slot; damaged, it leaves them all empty.
+        assert!(s.frame(&bad).is_err());
+        assert!((0..NUM_REF_FRAMES).all(|i| s.reference(i).is_none()));
+        assert!(
+            s.frame(&f[1]).is_err(),
+            "an inter frame naming an emptied slot"
+        );
+        assert_eq!(s.lost_references(), 1);
+        // A key frame fills them again.
+        s.frame(&f[0]).unwrap();
+        assert!(s.frame(&f[1]).unwrap().is_some());
+        assert_eq!(s.lost_references(), 1);
+    }
 }
+
+#[test]
+fn model_of_the_reference_slots_matches_frame_by_frame() {
+    for name in ["altref", "ten-bit", "segments", "resilient", "tiles", "odd"] {
+        let mut s = Stream::new();
+        let mut model: [Option<u8>; NUM_REF_FRAMES] = [None; NUM_REF_FRAMES];
+        let mut seen_flags = Vec::new();
+        for data in stream_frames(name) {
+            let Some(Frame::Decode { header, decode }) = s.frame(&data).unwrap() else {
+                panic!()
+            };
+            assert_eq!(decode.pictures, model, "{name}");
+            for (i, m) in model.iter_mut().enumerate() {
+                if (header.refresh_frame_flags >> i) & 1 == 1 {
+                    *m = Some(decode.slot);
+                }
+            }
+            seen_flags.push(header.refresh_frame_flags);
+        }
+        assert!(seen_flags.iter().any(|f| f.reverse_bits() != *f), "{name}");
+    }
+}
+
+mod craft;
+mod crafted;
 
 #[test]
 fn keeps_loop_filter_deltas_and_segment_features_frames_dont_code() {
@@ -165,7 +204,7 @@ fn an_error_resilient_frame_starts_from_past_independence() {
     for h in headers("resilient") {
         assert!(h.error_resilient_mode && h.frame_parallel_decoding_mode);
         assert_eq!(h.ref_frame_sign_bias, [false; 4]);
-        assert_eq!(h.context(), 0);
+        assert_eq!(h.frame_context_idx, 0);
     }
 }
 
