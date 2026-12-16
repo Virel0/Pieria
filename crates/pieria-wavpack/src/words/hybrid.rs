@@ -30,20 +30,70 @@ impl Words {
         out: &mut [i32],
         stereo: bool,
         hybrid: &mut Hybrid,
-        mut correction: Option<(&mut Bits<'_>, &mut [i32])>,
+        correction: Option<(&mut Bits<'_>, &mut [i32])>,
+    ) -> Result<(), Error> {
+        match (correction, stereo) {
+            (None, true) => self.lossy_pairs(bits, out, hybrid),
+            (None, false) => {
+                for slot in out.iter_mut() {
+                    hybrid.next_sample();
+                    let residual = self.hybrid_word(bits, 0, hybrid, None)?;
+                    if residual.run {
+                        hybrid.zero_run_sample();
+                    }
+                    *slot = residual.value;
+                }
+                Ok(())
+            }
+            (Some((rests, spare)), _) => self.corrected(bits, out, stereo, hybrid, rests, spare),
+        }
+    }
+
+    /// [`Words::decode_hybrid`] for a stereo block without its correction, a frame at a
+    /// time, so that each channel's state is at hand without looking it up.
+    #[inline(always)]
+    fn lossy_pairs(
+        &mut self,
+        bits: &mut Bits<'_>,
+        out: &mut [i32],
+        hybrid: &mut Hybrid,
+    ) -> Result<(), Error> {
+        let (pairs, _) = out.as_chunks_mut::<2>();
+        for [a, b] in pairs.iter_mut() {
+            hybrid.next_sample();
+            let residual = self.hybrid_word(bits, 0, hybrid, None)?;
+            if residual.run {
+                hybrid.zero_run_sample();
+            }
+            *a = residual.value;
+            *b = self.hybrid_word(bits, 1, hybrid, None)?.value;
+        }
+        Ok(())
+    }
+
+    /// [`Words::decode_hybrid`] with a correction bitstream, the rest of each residual into
+    /// `spare`.
+    #[inline(always)]
+    fn corrected(
+        &mut self,
+        bits: &mut Bits<'_>,
+        out: &mut [i32],
+        stereo: bool,
+        hybrid: &mut Hybrid,
+        rests: &mut Bits<'_>,
+        spare: &mut [i32],
     ) -> Result<(), Error> {
         for (i, slot) in out.iter_mut().enumerate() {
             let channel = usize::from(stereo && i % 2 == 1);
             if channel == 0 {
                 hybrid.next_sample();
             }
-            let extra = correction.as_mut().map(|(b, _)| &mut **b);
-            let residual = self.hybrid_word(bits, channel, hybrid, extra)?;
+            let residual = self.hybrid_word(bits, channel, hybrid, Some(&mut *rests))?;
             if residual.run && channel == 0 {
                 hybrid.zero_run_sample();
             }
             *slot = residual.value;
-            if let Some(r) = correction.as_mut().and_then(|(_, rests)| rests.get_mut(i)) {
+            if let Some(r) = spare.get_mut(i) {
                 *r = residual.rest;
             }
         }
@@ -78,6 +128,7 @@ impl Words {
     }
 
     /// One residual of `channel`.
+    #[inline(always)]
     fn hybrid_word(
         &mut self,
         bits: &mut Bits<'_>,

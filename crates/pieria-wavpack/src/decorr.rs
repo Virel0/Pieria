@@ -56,49 +56,295 @@ fn update_clipped(weight: i32, delta: i32, source: i32, result: i32) -> i32 {
     }
 }
 
-/// Runs the passes over one channel's residuals, in place: `samples` holds every sample of the
+/// Runs a block's passes, in order, over its residuals in place: interleaved where `stereo`.
+/// In stereo, runs of up to five of a channel's own passes go through the block together, a
+/// frame at a time: each pass's samples form a chain, each waiting on the one before, and with
+/// several passes and both channels in hand the processor works on up to ten chains at once.
+pub(crate) fn run(out: &mut [i32], passes: &[Pass], stereo: bool) {
+    if !stereo {
+        for pass in passes {
+            own(out, 1, 0, pass, 0);
+        }
+        return;
+    }
+    let mut rest = passes;
+    while let Some((first, after)) = rest.split_first() {
+        if first.term < 0 {
+            cross(out, first);
+            rest = after;
+            continue;
+        }
+        // Up to five at a time, as evenly as they split.
+        let own = rest.iter().take_while(|p| p.term > 0).count();
+        let take = own.div_ceil(own.div_ceil(5).max(1));
+        let (group, after) = rest.split_at_checked(take).unwrap_or((rest, &[]));
+        first_stage(out, group);
+        rest = after;
+    }
+}
+
+/// One pass over one channel: its history, weight and delta.
+#[derive(Clone, Copy)]
+struct Lane<H> {
+    history: H,
+    weight: i32,
+    delta: i32,
+}
+
+/// One or more passes over one channel, a sample at a time.
+trait Stage: Copy {
+    /// The next residual through the passes.
+    fn step(&mut self, residual: i32) -> i32;
+}
+
+impl<H: History> Stage for Lane<H> {
+    #[inline(always)]
+    fn step(&mut self, residual: i32) -> i32 {
+        step(&mut self.history, &mut self.weight, self.delta, residual)
+    }
+}
+
+impl<A: Stage, B: Stage> Stage for (A, B) {
+    #[inline(always)]
+    fn step(&mut self, residual: i32) -> i32 {
+        let first = self.0.step(residual);
+        self.1.step(first)
+    }
+}
+
+/// `pass` over `channel`, as the block starts it.
+fn lane<H: History>(pass: &Pass, channel: usize) -> Lane<H> {
+    Lane {
+        history: H::new(
+            pass.samples.get(channel).copied().unwrap_or_default(),
+            pass.term,
+        ),
+        weight: pass.weight.get(channel).copied().unwrap_or(0),
+        delta: pass.delta,
+    }
+}
+
+/// The first of a group's passes, with its type of history, for both channels; then the next.
+/// Each step down is a function of its own, so that each mix of the two types of history is
+/// compiled into a loop of its own, five passes at most.
+fn first_stage(out: &mut [i32], group: &[Pass]) {
+    let Some((p, rest)) = group.split_first() else {
+        return;
+    };
+    match p.term {
+        17 | 18 => second_stage(out, lane::<Twin>(p, 0), lane::<Twin>(p, 1), rest),
+        _ => second_stage(out, lane::<Ring>(p, 0), lane::<Ring>(p, 1), rest),
+    }
+}
+
+/// [`first_stage`]'s second pass, if the group has one; and so on to the fifth.
+fn second_stage<S: Stage>(out: &mut [i32], a: S, b: S, group: &[Pass]) {
+    let Some((p, rest)) = group.split_first() else {
+        return pairs(out, a, b);
+    };
+    match p.term {
+        17 | 18 => third_stage(out, (a, lane::<Twin>(p, 0)), (b, lane::<Twin>(p, 1)), rest),
+        _ => third_stage(out, (a, lane::<Ring>(p, 0)), (b, lane::<Ring>(p, 1)), rest),
+    }
+}
+
+/// [`second_stage`] for the third pass.
+fn third_stage<S: Stage>(out: &mut [i32], a: S, b: S, group: &[Pass]) {
+    let Some((p, rest)) = group.split_first() else {
+        return pairs(out, a, b);
+    };
+    match p.term {
+        17 | 18 => fourth_stage(out, (a, lane::<Twin>(p, 0)), (b, lane::<Twin>(p, 1)), rest),
+        _ => fourth_stage(out, (a, lane::<Ring>(p, 0)), (b, lane::<Ring>(p, 1)), rest),
+    }
+}
+
+/// [`second_stage`] for the fourth pass.
+fn fourth_stage<S: Stage>(out: &mut [i32], a: S, b: S, group: &[Pass]) {
+    let Some((p, rest)) = group.split_first() else {
+        return pairs(out, a, b);
+    };
+    match p.term {
+        17 | 18 => fifth_stage(out, (a, lane::<Twin>(p, 0)), (b, lane::<Twin>(p, 1)), rest),
+        _ => fifth_stage(out, (a, lane::<Ring>(p, 0)), (b, lane::<Ring>(p, 1)), rest),
+    }
+}
+
+/// [`second_stage`] for the fifth pass.
+fn fifth_stage<S: Stage>(out: &mut [i32], a: S, b: S, group: &[Pass]) {
+    let Some(p) = group.first() else {
+        return pairs(out, a, b);
+    };
+    match p.term {
+        17 | 18 => pairs(out, (a, lane::<Twin>(p, 0)), (b, lane::<Twin>(p, 1))),
+        _ => pairs(out, (a, lane::<Ring>(p, 0)), (b, lane::<Ring>(p, 1))),
+    }
+}
+
+/// Runs stages over a stereo block's residuals, `a` over the left channel's and `b` over the
+/// right's.
+fn pairs<S: Stage>(out: &mut [i32], mut a: S, mut b: S) {
+    let (pairs, _) = out.as_chunks_mut::<2>();
+    for [x, y] in pairs.iter_mut() {
+        *x = a.step(*x);
+        *y = b.step(*y);
+    }
+}
+
+/// A channel's earlier samples, as a pass's term predicts from them.
+trait History: Copy {
+    /// The history before the block: `samples` as [`Pass::samples`] holds a channel's.
+    fn new(samples: [i32; 8], term: i32) -> Self;
+    /// The prediction for the next sample.
+    fn predict(&self) -> i32;
+    /// Takes in the next sample.
+    fn push(&mut self, sample: i32);
+}
+
+/// Term 17: a straight line through the last two samples.
+#[derive(Clone, Copy)]
+struct Line {
+    last: i32,
+    before: i32,
+}
+
+impl History for Line {
+    #[inline(always)]
+    fn new([last, before, ..]: [i32; 8], _: i32) -> Self {
+        Self { last, before }
+    }
+    #[inline(always)]
+    fn predict(&self) -> i32 {
+        self.last.wrapping_mul(2).wrapping_sub(self.before)
+    }
+    #[inline(always)]
+    fn push(&mut self, sample: i32) {
+        self.before = self.last;
+        self.last = sample;
+    }
+}
+
+/// Term 18: half again the last sample's step past it.
+#[derive(Clone, Copy)]
+struct Curve(Line);
+
+impl History for Curve {
+    #[inline(always)]
+    fn new(samples: [i32; 8], term: i32) -> Self {
+        Self(Line::new(samples, term))
+    }
+    #[inline(always)]
+    fn predict(&self) -> i32 {
+        self.0.last.wrapping_mul(3).wrapping_sub(self.0.before) >> 1
+    }
+    #[inline(always)]
+    fn push(&mut self, sample: i32) {
+        self.0.push(sample);
+    }
+}
+
+/// Terms 17 and 18 as one type, so that the passes' loops come in fewer kinds: `2·last -
+/// before`, and for 18 `last` more, halved.
+#[derive(Clone, Copy)]
+struct Twin {
+    line: Line,
+    curve: i32,
+    shift: u32,
+}
+
+impl History for Twin {
+    #[inline(always)]
+    fn new(samples: [i32; 8], term: i32) -> Self {
+        let curve = term == 18;
+        Self {
+            line: Line::new(samples, term),
+            curve: -i32::from(curve),
+            shift: u32::from(curve),
+        }
+    }
+    #[inline(always)]
+    fn predict(&self) -> i32 {
+        let last = self.line.last;
+        last.wrapping_mul(2)
+            .wrapping_add(last & self.curve)
+            .wrapping_sub(self.line.before)
+            >> self.shift
+    }
+    #[inline(always)]
+    fn push(&mut self, sample: i32) {
+        self.line.push(sample);
+    }
+}
+
+/// Terms 1 to 8: the sample that many back, in a ring of 8 read at `m` and written `ahead`
+/// (the term) past it.
+#[derive(Clone, Copy)]
+struct Ring {
+    ring: [i32; 8],
+    m: usize,
+    ahead: usize,
+}
+
+impl History for Ring {
+    #[inline(always)]
+    fn new(ring: [i32; 8], term: i32) -> Self {
+        Self {
+            ring,
+            m: 0,
+            ahead: term as usize,
+        }
+    }
+    #[inline(always)]
+    fn predict(&self) -> i32 {
+        self.ring.get(self.m & 7).copied().unwrap_or(0)
+    }
+    #[inline(always)]
+    fn push(&mut self, sample: i32) {
+        if let Some(r) = self.ring.get_mut((self.m + self.ahead) & 7) {
+            *r = sample;
+        }
+        self.m = (self.m + 1) & 7;
+    }
+}
+
+/// One sample of one channel through a pass: the residual plus the weighted prediction, the
+/// weight moved after.
+#[inline(always)]
+fn step<H: History>(history: &mut H, weight: &mut i32, delta: i32, residual: i32) -> i32 {
+    let prediction = history.predict();
+    let sample = residual.wrapping_add(apply(*weight, prediction));
+    *weight = update(*weight, delta, prediction, residual);
+    history.push(sample);
+    sample
+}
+
+/// Runs a pass over one channel's residuals, in place: `samples` holds every sample of the
 /// block, `stride` apart from `first`.
 pub(crate) fn own(samples: &mut [i32], stride: usize, first: usize, pass: &Pass, channel: usize) {
+    match pass.term {
+        17 => own_one::<Line>(samples, stride, first, pass, channel),
+        18 => own_one::<Curve>(samples, stride, first, pass, channel),
+        1..=8 => own_one::<Ring>(samples, stride, first, pass, channel),
+        _ => {}
+    }
+}
+
+/// [`own`] for a term's history.
+fn own_one<H: History>(
+    samples: &mut [i32],
+    stride: usize,
+    first: usize,
+    pass: &Pass,
+    channel: usize,
+) {
     let (Some(&history), Some(&start)) = (pass.samples.get(channel), pass.weight.get(channel))
     else {
         return;
     };
-    let delta = pass.delta;
+    let mut history = H::new(history, pass.term);
     let mut weight = start;
-    let slots = samples.iter_mut().skip(first).step_by(stride.max(1));
-    match pass.term {
-        term @ (17 | 18) => {
-            let [mut last, mut before, ..] = history;
-            for slot in slots {
-                let prediction = if term == 17 {
-                    last.wrapping_mul(2).wrapping_sub(before)
-                } else {
-                    last.wrapping_mul(3).wrapping_sub(before) >> 1
-                };
-                before = last;
-                let residual = *slot;
-                last = residual.wrapping_add(apply(weight, prediction));
-                weight = update(weight, delta, prediction, residual);
-                *slot = last;
-            }
-        }
-        term @ 1..=8 => {
-            let mut ring = history;
-            let mut m = 0usize;
-            let ahead = term as usize;
-            for slot in slots {
-                let prediction = ring.get(m & 7).copied().unwrap_or(0);
-                let residual = *slot;
-                let sample = residual.wrapping_add(apply(weight, prediction));
-                if let Some(r) = ring.get_mut((m + ahead) & 7) {
-                    *r = sample;
-                }
-                weight = update(weight, delta, prediction, residual);
-                *slot = sample;
-                m = (m + 1) & 7;
-            }
-        }
-        _ => {}
+    for slot in samples.iter_mut().skip(first).step_by(stride.max(1)) {
+        *slot = step(&mut history, &mut weight, pass.delta, *slot);
     }
 }
 

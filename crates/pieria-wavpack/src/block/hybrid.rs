@@ -8,7 +8,7 @@ use pieria_core::Error;
 use super::{Decoded, check_extra, checksum, invalid, split_extra};
 use crate::bits::Bits;
 use crate::correction::{Correction, Shaping};
-use crate::decorr::{cross, own};
+use crate::decorr::run;
 use crate::float::{FloatInfo, rebuild};
 use crate::header::{Header, flag};
 use crate::hybrid::Hybrid;
@@ -58,15 +58,7 @@ pub(super) fn decode(
     if setup.passes.is_empty() && out.iter().any(|&s| s != 0) {
         return Err(invalid("a WavPack block without passes that isn't silent"));
     }
-    for pass in &setup.passes {
-        if pass.term < 0 {
-            cross(out, pass);
-        } else {
-            for c in 0..width {
-                own(out, width, c, pass, c);
-            }
-        }
-    }
+    run(out, &setup.passes, stereo);
     let joint = stereo && header.flags & flag::JOINT != 0;
     if correction.is_some() {
         for (r, &y) in spare.iter_mut().zip(out.iter()) {
