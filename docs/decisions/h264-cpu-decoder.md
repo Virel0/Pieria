@@ -193,7 +193,7 @@ and in interpolation. The plan, in steps:
   has it now, below. Interpolation was tried on 2026-12-14: NEON and SSE2 from the block's
   window of reference samples matched the twin but took 1 % less time on aarch64 and up to 2 %
   more on x86-64, as copying the window, not the arithmetic, is most of its cost; it was left
-  out.)
+  out then, and has it now with the window left out where it isn't needed, below.)
 - **The 8x8 inverse transform in vector code** (decided 2026-12-14,
   `docs/benchmarks/2026-12-14-h264-cpu-idct8.md`): its column pass gathered each column and
   ran in scalar code, 4 to 6 % of a High stream's time. It now runs in 32-bit lanes as the 4x4
@@ -228,5 +228,17 @@ and in interpolation. The plan, in steps:
   starts; 10.6 million lookups were left. MBAFF frames decode 3 % faster on one thread on
   aarch64 and 6 % on x86-64. Working out every neighbour of a pair when its kind is set took more
   instructions than it saved and was left out.
+- **Interpolation in vector code, from the reference's lines** (decided 2026-12-16,
+  `docs/benchmarks/2026-12-16-h264-cpu-pass3.md`): a block whose reference samples, with the
+  6-tap filter's reach (two samples before, three after) or the chroma filter's, lie inside a
+  reference held whole is filtered straight from that reference's lines; only a block reaching
+  past the picture's edge, or one predicting from a picture still being decoded on another
+  thread, is copied into a window first. The filters then run in NEON and SSE2: the 6-tap sums
+  in 16-bit lanes, 8 samples a vector, narrowed by a rounding, saturating shift (the twin's
+  `(sum + 16) >> 5` clipped); the centre samples' second pass in 32-bit lanes; the means of two
+  predictions as rounding halving adds; chroma's weighted sums in 16-bit lanes. A vector load
+  near the end of a plane takes the bytes there and zeros past them. The plain-Rust filters are
+  the twins; the tests and the `h264_simd` fuzz target compare them bit for bit at every block
+  size, from whole windows and from windows cut short after the last sample a block needs.
 
 Date: 2026-12-14

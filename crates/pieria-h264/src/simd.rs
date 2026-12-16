@@ -19,6 +19,12 @@
 //!   the row pass and again before the column pass, so each pass works on eight vectors whose
 //!   lanes are four rows or four columns; every sum is the twin's, and the narrowing saturates
 //!   as clipping does.
+//! - **Inter prediction's interpolation** (8.4.2.2): the luma 6-tap filter's sums in 16-bit
+//!   lanes, 8 samples to a vector, rounded and clipped by a saturating narrowing shift, which is
+//!   the twin's `(sum + 16) >> 5` clipped; the centre samples' second pass in 32-bit lanes from
+//!   the first pass's 16-bit sums, as the twin works them in `i32`; the means of two
+//!   predictions as rounding halving adds; the chroma filter's weighted sums in 16-bit lanes,
+//!   which they fit (64 times 255 at most, plus 32).
 //! - **The deblocking filter's arithmetic on an edge** (8.7.2.3, 8.7.2.4): a luma edge's 16
 //!   lines, or a chroma edge's 8 lines of both components together, as 16 lanes of bytes. The
 //!   tests on each line (`filterSamplesFlag`, `ap`, `aq`) are byte comparisons of absolute
@@ -28,6 +34,7 @@
 //!   exactly as the twin's (`(x + 4) >> 3` is a rounding shift by 3).
 
 use crate::deblock::filter::{self, Thresholds};
+use crate::mc::interp::{self, Src};
 
 #[cfg(target_arch = "aarch64")]
 mod aarch64;
@@ -231,6 +238,81 @@ pub(crate) fn lanes_to_rows_twin(lanes: &[[u8; 16]; 8]) -> [[u8; 8]; 16] {
         }
     }
     rows
+}
+
+/// The luma half samples `b` (8-241, 8-243) of a block `w` (16, 8 or 4) by `h` (at most 16)
+/// from rows `r0..r0 + h` of `src` (`r0` 2 or 3), into `out` with rows 16 apart. `src` holds
+/// the block's samples with 2 columns and rows before and 3 after.
+pub(crate) fn luma_horizontal(src: Src<'_>, r0: usize, wh: (usize, usize), out: &mut [u8; 256]) {
+    #[cfg(target_arch = "aarch64")]
+    if aarch64::has_neon() {
+        return aarch64::luma_horizontal(src, r0, wh, out);
+    }
+    #[cfg(target_arch = "x86_64")]
+    if x86::has_sse2() {
+        return x86::luma_horizontal(src, r0, wh, out);
+    }
+    interp::horizontal_twin(src, r0, wh, out);
+}
+
+/// The luma half samples `h` (8-242, 8-244) of a block `w` by `h` from columns from `c0` (2 or
+/// 3) of `src`, into `out`.
+pub(crate) fn luma_vertical(src: Src<'_>, c0: usize, wh: (usize, usize), out: &mut [u8; 256]) {
+    #[cfg(target_arch = "aarch64")]
+    if aarch64::has_neon() {
+        return aarch64::luma_vertical(src, c0, wh, out);
+    }
+    #[cfg(target_arch = "x86_64")]
+    if x86::has_sse2() {
+        return x86::luma_vertical(src, c0, wh, out);
+    }
+    interp::vertical_twin(src, c0, wh, out);
+}
+
+/// The luma centre half samples `j` (8-245) of a block `w` by `h`, into `out`.
+pub(crate) fn luma_centre(src: Src<'_>, wh: (usize, usize), out: &mut [u8; 256]) {
+    #[cfg(target_arch = "aarch64")]
+    if aarch64::has_neon() {
+        return aarch64::luma_centre(src, wh, out);
+    }
+    #[cfg(target_arch = "x86_64")]
+    if x86::has_sse2() {
+        return x86::luma_centre(src, wh, out);
+    }
+    interp::centre_twin(src, wh, out);
+}
+
+/// Replaces each of the `w` by `h` samples of `out` by its mean with `other`'s, rounded up.
+pub(crate) fn average(out: &mut [u8; 256], other: &[u8; 256], wh: (usize, usize)) {
+    #[cfg(target_arch = "aarch64")]
+    if aarch64::has_neon() {
+        return aarch64::average(out, other, wh);
+    }
+    #[cfg(target_arch = "x86_64")]
+    if x86::has_sse2() {
+        return x86::average(out, other, wh);
+    }
+    interp::average_twin(out, other, wh);
+}
+
+/// The chroma prediction (8-266) of a block `w` (8, 4 or 2) by `h` (at most 8) from `src`, which
+/// holds a column and row past it, with the bilinear filter's `weights` (each at most 64,
+/// summing to 64), into `out` with rows 8 apart.
+pub(crate) fn chroma_bilinear(
+    src: Src<'_>,
+    weights: [u16; 4],
+    wh: (usize, usize),
+    out: &mut [u8; 64],
+) {
+    #[cfg(target_arch = "aarch64")]
+    if aarch64::has_neon() {
+        return aarch64::chroma_bilinear(src, weights, wh, out);
+    }
+    #[cfg(target_arch = "x86_64")]
+    if x86::has_sse2() {
+        return x86::chroma_bilinear(src, weights, wh, out);
+    }
+    interp::chroma_twin(src, weights, wh, out);
 }
 
 #[cfg(test)]

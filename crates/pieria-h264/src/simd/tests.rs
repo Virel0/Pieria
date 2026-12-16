@@ -126,3 +126,76 @@ fn the_8x8_inverse_transform_matches_its_twin() {
         assert_eq!(idct8_add(&d, &px), idct8_add_twin(&d, &px), "{d:?}");
     }
 }
+
+/// Bytes for a window: any byte, or now and then only the extremes, which drive the filters'
+/// sums to their ends and the results past 0 to 255.
+fn window_bytes<const N: usize>(round: usize, next: &mut impl FnMut() -> u32) -> [u8; N] {
+    std::array::from_fn(|_| match round % 3 {
+        0 => [0, 255][(next() % 2) as usize],
+        _ => next() as u8,
+    })
+}
+
+/// A source of `rows` rows of a window, `width` samples each: all of the window, or only as far
+/// as the last sample needed, as at a plane's end.
+fn sources(win: &[u8], rows: usize, width: usize) -> [Src<'_>; 2] {
+    let need = (rows - 1) * interp::STRIDE + width;
+    [win, &win[..need]].map(|data| Src {
+        data,
+        origin: 0,
+        stride: interp::STRIDE,
+    })
+}
+
+#[test]
+fn interpolation_matches_its_twins() {
+    let mut seed = 0x1B87_3593u32;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed
+    };
+    let luma_sizes = [(16, 16), (16, 8), (8, 16), (8, 8), (8, 4), (4, 8), (4, 4)];
+    let chroma_sizes = [(8, 8), (8, 4), (4, 8), (4, 4), (4, 2), (2, 4), (2, 2)];
+    for round in 0..3_000 {
+        let win: [u8; 504] = window_bytes(round, &mut next);
+        let other: [u8; 256] = window_bytes(round, &mut next);
+        // What was there before: samples past the block's width stay as they were.
+        let before: [u8; 256] = window_bytes(round + 1, &mut next);
+        for (w, h) in luma_sizes {
+            for src in sources(&win, h + 5, w + 5) {
+                for at in [2, 3] {
+                    let (mut a, mut b) = (before, before);
+                    luma_horizontal(src, at, (w, h), &mut a);
+                    interp::horizontal_twin(src, at, (w, h), &mut b);
+                    assert_eq!(a, b, "horizontal {w}x{h} {at}");
+                    let (mut a, mut b) = (before, before);
+                    luma_vertical(src, at, (w, h), &mut a);
+                    interp::vertical_twin(src, at, (w, h), &mut b);
+                    assert_eq!(a, b, "vertical {w}x{h} {at}");
+                }
+                let (mut a, mut b) = (before, before);
+                luma_centre(src, (w, h), &mut a);
+                interp::centre_twin(src, (w, h), &mut b);
+                assert_eq!(a, b, "centre {w}x{h}");
+            }
+            let (mut a, mut b) = (before, before);
+            average(&mut a, &other, (w, h));
+            interp::average_twin(&mut b, &other, (w, h));
+            assert_eq!(a, b, "average {w}x{h}");
+        }
+        let cwin: [u8; 216] = window_bytes(round, &mut next);
+        let (fx, fy) = ((next() % 8) as u16, (next() % 8) as u16);
+        let weights = [(8 - fx) * (8 - fy), fx * (8 - fy), (8 - fx) * fy, fx * fy];
+        let cbefore: [u8; 64] = window_bytes(round + 1, &mut next);
+        for (w, h) in chroma_sizes {
+            for src in sources(&cwin, h + 1, w + 1) {
+                let (mut a, mut b) = (cbefore, cbefore);
+                chroma_bilinear(src, weights, (w, h), &mut a);
+                interp::chroma_twin(src, weights, (w, h), &mut b);
+                assert_eq!(a, b, "chroma {w}x{h} {weights:?}");
+            }
+        }
+    }
+}

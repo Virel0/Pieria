@@ -10,7 +10,9 @@ use crate::slice::{RefPic, Slice, parity};
 use crate::store::View;
 use crate::weights::{self, Weight};
 
-mod interp;
+pub(crate) mod interp;
+
+use interp::Whole;
 
 /// The lines of a plane held whole, `width` apart, from line `first` every `step` lines.
 fn lines_of<'a>(
@@ -50,13 +52,24 @@ fn fetch(view: View<'_>, f: Fetch, (l, cb, cr): (&mut [u8; 256], &mut [u8; 64], 
         _ => None,
     };
     if let Some(([py, pcb, pcr], lines)) = whole {
-        interp::luma_lines(lines_of(py, size.0, lines), size, (x, y), f.mv, (w, h), l);
-        interp::chroma_lines(lines_of(pcb, cw, lines), (cw, ch), at, f.mvc, csize, cb);
-        interp::chroma_lines(lines_of(pcr, cw, lines), (cw, ch), at, f.mvc, csize, cr);
+        let plane = |data, width: usize| {
+            let held = Whole {
+                data,
+                first: lines.0 * width,
+                stride: lines.1 * width,
+            };
+            (lines_of(data, width, lines), Some(held))
+        };
+        interp::luma_lines(plane(py, size.0), size, (x, y), f.mv, (w, h), l);
+        interp::chroma_lines(plane(pcb, cw), (cw, ch), at, f.mvc, csize, cb);
+        interp::chroma_lines(plane(pcr, cw), (cw, ch), at, f.mvc, csize, cr);
     } else {
-        interp::luma_lines(|y| view.luma(y), size, (x, y), f.mv, (w, h), l);
-        interp::chroma_lines(|y| view.chroma(0, y), (cw, ch), at, f.mvc, csize, cb);
-        interp::chroma_lines(|y| view.chroma(1, y), (cw, ch), at, f.mvc, csize, cr);
+        let luma = (|y| view.luma(y), None);
+        interp::luma_lines(luma, size, (x, y), f.mv, (w, h), l);
+        let cb_lines = (|y| view.chroma(0, y), None);
+        interp::chroma_lines(cb_lines, (cw, ch), at, f.mvc, csize, cb);
+        let cr_lines = (|y| view.chroma(1, y), None);
+        interp::chroma_lines(cr_lines, (cw, ch), at, f.mvc, csize, cr);
     }
 }
 
