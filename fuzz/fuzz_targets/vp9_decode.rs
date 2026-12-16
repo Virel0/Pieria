@@ -2,8 +2,10 @@
 //! bytes give (little endian), each a frame or a superframe, which `pieria_gpu`'s VP9 front end
 //! turns into steps. Nothing panics; each frame decodes into a slot below 9 that no reference
 //! slot holds, an inter frame's references are slots decoded into that its header's reference
-//! slots hold, its bytes run past its headers; each slot put out was decoded into; and the
-//! quantizer and loop filter values of every segment are worked out. The first chunk is also
+//! slots hold, its bytes run past its headers; each slot put out was decoded into; the
+//! quantizer and loop filter values of every segment are worked out; and each frame's VA-API
+//! buffers and NVDEC layout build, naming the surface of every reference slot that holds a
+//! frame and the whole frame's data. The first chunk is also
 //! read alone, as a frame, by `pieria-headers`. A refusal stops the stream, as it stops a
 //! decoder.
 
@@ -14,6 +16,8 @@ use pieria_core::Limits;
 use pieria_gpu::decode::Step;
 use pieria_gpu::decode::vp9::{SLOTS, Stream, Vp9Step};
 use pieria_headers::vp9::{self, MAX_SEGMENTS};
+
+const SURFACES: [u32; 9] = [10, 11, 12, 13, 14, 15, 16, 17, 18];
 
 fuzz_target!(|data: &[u8]| {
     let limits = Limits {
@@ -71,6 +75,18 @@ fn check(steps: &[Vp9Step], decoded: &mut [bool; SLOTS as usize]) {
                     let levels = vp9::filter_levels(h, segment);
                     assert!(levels.iter().flatten().all(|&l| l <= 63));
                 }
+                // VA-API's sizes are 16 bits: a frame 65,536 samples wide or high is refused.
+                let named = pieria_vaapi::fuzzing::vp9(job, &SURFACES);
+                assert_eq!(named.is_ok(), h.size.iter().all(|&s| s <= 0xFFFF));
+                if let Ok(named) = named {
+                    for (surface, picture) in named.references.iter().zip(job.pictures) {
+                        let want = picture.map_or(u32::MAX, |s| SURFACES[usize::from(s)]);
+                        assert_eq!(*surface, want);
+                    }
+                    assert_eq!(named.sizes.0 as usize, job.bitstream.len());
+                    assert_eq!(named.sizes.1, h.uncompressed_size);
+                }
+                pieria_nvenc::nvdec::check_vp9(job).unwrap();
                 decoded[usize::from(job.slot)] = true;
             }
             Step::Conceal { .. } => panic!("VP9 conceals nothing"),

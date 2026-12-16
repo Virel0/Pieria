@@ -82,6 +82,28 @@ fn reads_temporal_units_as_the_headers_crate_splits_them() {
     }
 }
 
+/// An IVF file whose header names VP9 is read a frame at a time, and marked as VP9.
+#[test]
+fn reads_vp9_from_ivf() {
+    let frames: [&[u8]; 2] = [&[1, 2, 3], &[4, 5]];
+    let mut reader = TemporalUnits::new(
+        io::Cursor::new(ivf(&frames, b"VP90")),
+        Container::Ivf,
+        1 << 20,
+    );
+    assert_eq!(reader.next_unit().unwrap(), Some(frames[0].to_vec()));
+    assert!(reader.vp9);
+    assert_eq!(reader.next_unit().unwrap(), Some(frames[1].to_vec()));
+    assert_eq!(reader.next_unit().unwrap(), None);
+    let mut av1 = TemporalUnits::new(
+        io::Cursor::new(ivf(&frames, b"AV01")),
+        Container::Ivf,
+        1 << 20,
+    );
+    av1.next_unit().unwrap();
+    assert!(!av1.vp9);
+}
+
 /// What isn't an AV1 stream in its container is refused: an OBU without its size, one cut
 /// short, an IVF file of another codec, a unit past the limit.
 #[test]
@@ -93,7 +115,7 @@ fn refuses_what_its_container_does_not_hold() {
     invalid(units(&[0x12, 0x05, 0x00], Container::Obu, 1 << 20));
     let data = stream("access");
     let want = temporal_units(&data, &Limits::default()).unwrap();
-    invalid(units(&ivf(&want, b"VP90"), Container::Ivf, 1 << 20));
+    invalid(units(&ivf(&want, b"VP80"), Container::Ivf, 1 << 20));
     let largest = want.iter().map(|u| u.len()).max().unwrap();
     invalid(units(&data, Container::Obu, largest - 1));
     invalid(units(&ivf(&want, b"AV01"), Container::Ivf, largest - 1));

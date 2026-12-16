@@ -14,8 +14,8 @@ use crate::Failure;
 /// vaapi` (which refuses AV1, not decoded through VA-API yet); with `auto`, for H.264 and H.265
 /// with no `--device` (which numbers Vulkan's devices there), where `vulkan_offers` says no
 /// Vulkan device offers the codec's decoding and `vaapi_offers` says a VA-API driver decodes one
-/// of its profiles. VC-1 goes through VA-API only when asked for: Pieria doesn't choose a GPU
-/// for it (docs/decisions/gpu-vc1-decode.md). Each is asked only when the answer depends on
+/// of its profiles. VC-1 and VP9 go through VA-API only when asked for: Pieria doesn't choose a
+/// GPU for them (docs/decisions/gpu-vc1-decode.md, docs/decisions/gpu-vp9-decode.md). Each is asked only when the answer depends on
 /// it.
 pub(crate) fn chosen(
     api: Api,
@@ -26,8 +26,7 @@ pub(crate) fn chosen(
 ) -> Result<bool, Failure> {
     match (api, codec) {
         (Api::Vaapi, Codec::Av1) => Err(Failure::new(4, "AV1 isn't decoded through VA-API yet")),
-        (Api::Vaapi, Codec::Vp9) => Err(Failure::new(4, "VP9 isn't decoded through VA-API yet")),
-        (Api::Vaapi, Codec::H264 | Codec::H265 | Codec::Vc1) => Ok(true),
+        (Api::Vaapi, Codec::H264 | Codec::H265 | Codec::Vc1 | Codec::Vp9) => Ok(true),
         (Api::Auto, Codec::H264 | Codec::H265) if device.is_none() => {
             Ok(!vulkan_offers(codec) && vaapi_offers(codec))
         }
@@ -86,7 +85,7 @@ pub(crate) fn decoder<'g>(
         ))),
         Codec::Vc1 => Ok(Decoder::VaVc1(Box::new(vaapi.vc1_decoder(device, limits)))),
         Codec::Av1 => Err(Failure::new(4, "AV1 isn't decoded through VA-API yet")),
-        Codec::Vp9 => Err(Failure::new(4, "VP9 isn't decoded through VA-API yet")),
+        Codec::Vp9 => Ok(Decoder::VaVp9(Box::new(vaapi.vp9_decoder(device, limits)))),
     }
 }
 

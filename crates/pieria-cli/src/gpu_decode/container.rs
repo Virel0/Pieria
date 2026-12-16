@@ -68,7 +68,7 @@ pub(crate) fn sniffed(name: &OsString) -> bool {
 /// The video stream of the file named `name`, if it's a Matroska, WebM, MP4 or QuickTime file:
 /// the one at `wanted` in the probe's report, or the first. None for any other input, which is
 /// read as an elementary stream. Refused (status 4): a stream that isn't video, a file without
-/// video, and video other than H.264, H.265 or AV1.
+/// video, and video other than H.264, H.265, AV1, VC-1 or VP9.
 pub(crate) fn choose(
     name: &OsString,
     wanted: Option<usize>,
@@ -97,7 +97,7 @@ pub(crate) fn choose(
         .ok_or(Failure::new(4, "the file has no such video stream"))?;
     let codec = decoded(&stream.codec).ok_or(Failure::new(
         4,
-        "gpu-decode decodes H.264, H.265, AV1 and VC-1 video",
+        "gpu-decode decodes H.264, H.265, AV1, VC-1 and VP9 video",
     ))?;
     Ok(Some(Chosen {
         index,
@@ -114,6 +114,7 @@ fn decoded(codec: &pieria_probe::Codec) -> Option<Codec> {
         pieria_probe::Codec::Hevc => Some(Codec::H265),
         pieria_probe::Codec::Av1 => Some(Codec::Av1),
         pieria_probe::Codec::Vc1 => Some(Codec::Vc1),
+        pieria_probe::Codec::Vp9 => Some(Codec::Vp9),
         _ => None,
     }
 }
