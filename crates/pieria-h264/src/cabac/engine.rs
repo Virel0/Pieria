@@ -9,9 +9,44 @@
 //! shifts both registers left, taking the bits read ahead into `codIOffset`; a word is read in
 //! below them when fewer than [`LEAST_HELD`] are left.
 
+use std::hint::select_unpredictable;
+
 use super::{NEXT_LPS, NEXT_MPS, RANGE_LPS};
 use crate::bits::Bits;
 use crate::error::Corrupt;
+
+/// [`RANGE_LPS`] by a context's whole state, `pStateIdx << 1 | valMPS`, and `qCodIRangeIdx`:
+/// a state is below 128, and the rows past it are there so that a state as a byte needs no
+/// bounds check.
+#[allow(
+    clippy::indexing_slicing,
+    reason = "worked out at compile time, where an index past a table stops the build"
+)]
+const LPS: [[u8; 4]; 256] = {
+    let mut lps = [[2; 4]; 256];
+    let mut s = 0;
+    while s < 128 {
+        lps[s] = RANGE_LPS[s >> 1];
+        s += 1;
+    }
+    lps
+};
+
+/// A context's state after its most probable symbol and after its least ([`NEXT_MPS`] and
+/// [`NEXT_LPS`]), side by side; the rows past 127 are there as [`LPS`]'s are.
+#[allow(
+    clippy::indexing_slicing,
+    reason = "worked out at compile time, where an index past a table stops the build"
+)]
+const NEXT: [[u8; 2]; 256] = {
+    let mut next = [[0; 2]; 256];
+    let mut s = 0;
+    while s < 128 {
+        next[s] = [NEXT_MPS[s], NEXT_LPS[s]];
+        s += 1;
+    }
+    next
+};
 
 /// Where `codIOffset` sits in `offset`: below it are at most `LEAST_HELD - 1 + WORD` bits read
 /// ahead, and above it at most 9.
@@ -56,26 +91,26 @@ impl Engine<'_> {
 
     /// Decodes a bin with the context whose state is `state` (9.3.3.2.1), with no branch on
     /// the bin: the registers and state after either symbol are worked out and one kept by a
-    /// mask, as a stream's bins are hard to guess and the compiler would otherwise branch.
+    /// select the compiler is told not to turn into a branch, as a stream's bins are hard to
+    /// guess.
     #[inline(always)]
     pub(crate) fn decision(&mut self, state: &mut u8) -> u8 {
-        let s = usize::from(*state) & 127;
+        let s = usize::from(*state);
         let q = ((self.range >> 6) & 3) as usize;
-        let lps = RANGE_LPS
-            .get(s >> 1)
+        let lps = LPS
+            .get(s)
             .and_then(|row| row.get(q))
             .map_or(2, |&v| u32::from(v));
         let mps_range = self.range - lps;
         let scaled = u64::from(mps_range) << AT;
         let least = self.offset >= scaled;
-        // All ones after the least probable symbol, else zeros.
-        let mask = 0u64.wrapping_sub(u64::from(least));
-        self.offset -= scaled & mask;
-        let mask32 = mask as u32;
-        self.range = (lps & mask32) | (mps_range & !mask32);
-        let up = NEXT_MPS.get(s).copied().unwrap_or(0);
-        let down = NEXT_LPS.get(s).copied().unwrap_or(0);
-        *state = up ^ ((up ^ down) & mask as u8);
+        // Both next states side by side, which one load can fetch before the comparison and a
+        // select pick after it; with a table for each, the compiler loaded from the table picked
+        // after it, a load the next bin waits for when it has the same context.
+        let [up, down] = NEXT.get(s).copied().unwrap_or([0; 2]);
+        self.offset = select_unpredictable(least, self.offset.wrapping_sub(scaled), self.offset);
+        self.range = select_unpredictable(least, lps, mps_range);
+        *state = select_unpredictable(least, down, up);
         self.renorm();
         (s as u8 & 1) ^ u8::from(least)
     }
