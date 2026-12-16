@@ -277,6 +277,8 @@ pub(super) fn try_output_times(name: &OsString) -> Result<(Vec<i64>, usize), Dec
             Codec::Av1 => drive!(pieria_gpu::decode::av1::Stream::new(&limits), next, p, out),
             // No file timed here is VC-1; its last anchor would come out at the end.
             Codec::Vc1 => drive!(pieria_gpu::decode::vc1::Stream::new(&limits), next, p, out),
+            // Each VP9 frame shown comes out as it is read.
+            Codec::Vp9 => drive!(pieria_gpu::decode::vp9::Stream::new(&limits), next, p, out),
         }
         let unshown = presented.borrow().frames.iter().filter(|f| !f.1).count();
         refused.map_or(Ok((times, unshown)), Err)

@@ -121,7 +121,7 @@ pub(crate) fn open_decoder<'g>(
         failure: no_gpu(e),
         handover: match codec {
             Codec::Av1 => Handover::BeforeFrames,
-            Codec::H264 | Codec::H265 | Codec::Vc1 => Handover::No,
+            Codec::H264 | Codec::H265 | Codec::Vc1 | Codec::Vp9 => Handover::No,
         },
         discard_output: false,
     })?;
@@ -131,6 +131,7 @@ pub(crate) fn open_decoder<'g>(
         Codec::H265 => Decoder::H265(Box::new(gpu.hevc_decoder(device, limits))),
         Codec::Av1 => Decoder::Av1(Box::new(gpu.av1_decoder(device, limits))),
         Codec::Vc1 => return Err(Failure::new(4, "Vulkan Video doesn't decode VC-1").into()),
+        Codec::Vp9 => return Err(Failure::new(4, "Pieria doesn't decode VP9 yet").into()),
     })
 }
 

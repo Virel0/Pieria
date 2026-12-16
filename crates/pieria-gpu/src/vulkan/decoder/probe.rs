@@ -101,6 +101,11 @@ pub(super) fn candidate(
     if format.codec == Codec::Vc1 {
         return Err(refuse("Vulkan Video doesn't decode VC-1".to_owned()));
     }
+    if format.codec == Codec::Vp9 {
+        return Err(refuse(
+            "Pieria doesn't decode VP9 through Vulkan Video yet".to_owned(),
+        ));
+    }
     let profile = Profile::of(format);
     if !decodes(vulkan, index, profile) {
         return Err(refuse(format!(
@@ -119,7 +124,7 @@ pub(super) fn candidate(
         Codec::H265 => STD_HEADER_H265,
         Codec::Av1 => STD_HEADER_AV1,
         // Refused before, in `candidate`: no header matches.
-        Codec::Vc1 => "",
+        Codec::Vc1 | Codec::Vp9 => "",
     };
     if names::text(&std_header.extension_name) != header
         || std_header.spec_version < STD_HEADER_VERSION
@@ -171,6 +176,7 @@ fn codec_name(codec: Codec) -> &'static str {
         Codec::H265 => "H.265",
         Codec::Av1 => "AV1",
         Codec::Vc1 => "VC-1",
+        Codec::Vp9 => "VP9",
     }
 }
 
@@ -244,7 +250,7 @@ fn capabilities(
         Codec::H264 => ptr::from_mut(&mut h264).cast(),
         Codec::H265 => ptr::from_mut(&mut h265).cast(),
         Codec::Av1 => ptr::from_mut(&mut av1).cast(),
-        Codec::Vc1 => ptr::null_mut(),
+        Codec::Vc1 | Codec::Vp9 => ptr::null_mut(),
     };
     let mut decode = vk::VideoDecodeCapabilitiesKHR {
         p_next: codec,
@@ -291,7 +297,7 @@ fn capabilities(
             Codec::H264 => h264.max_level_idc,
             Codec::H265 => h265.max_level_idc,
             Codec::Av1 => av1.max_level,
-            Codec::Vc1 => 0,
+            Codec::Vc1 | Codec::Vp9 => 0,
         },
         max_picture_bytes: vulkan.limits.max_allocation,
     };
@@ -349,7 +355,7 @@ pub(super) fn fit(answer: &Answer, format: &Format) -> Result<DecodeCaps, Decode
         Codec::H264 => super::parameter_sets::std_level(format.level_idc),
         Codec::H265 => super::h265::std_level(format.level_idc),
         Codec::Av1 => super::av1::std_level(format.level_idc),
-        Codec::Vc1 => None,
+        Codec::Vc1 | Codec::Vp9 => None,
     };
     if level.is_none_or(|level| level > answer.max_level) {
         return refuse(format!(

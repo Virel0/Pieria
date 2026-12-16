@@ -26,6 +26,7 @@ pub(crate) fn chosen(
 ) -> Result<bool, Failure> {
     match (api, codec) {
         (Api::Vaapi, Codec::Av1) => Err(Failure::new(4, "AV1 isn't decoded through VA-API yet")),
+        (Api::Vaapi, Codec::Vp9) => Err(Failure::new(4, "VP9 isn't decoded through VA-API yet")),
         (Api::Vaapi, Codec::H264 | Codec::H265 | Codec::Vc1) => Ok(true),
         (Api::Auto, Codec::H264 | Codec::H265) if device.is_none() => {
             Ok(!vulkan_offers(codec) && vaapi_offers(codec))
@@ -41,7 +42,7 @@ pub(crate) fn vulkan_offers(codec: Codec, limits: &Limits) -> bool {
         Codec::H264 => "decode-h264",
         Codec::H265 => "decode-h265",
         Codec::Av1 => "decode-av1",
-        Codec::Vc1 => return false,
+        Codec::Vc1 | Codec::Vp9 => return false,
     };
     pieria_gpu::capabilities(limits).devices.iter().any(|d| {
         d.video
@@ -57,6 +58,7 @@ pub(crate) fn vaapi_offers(codec: Codec) -> bool {
         Codec::H265 => "hevc-",
         Codec::Av1 => "av1-",
         Codec::Vc1 => "vc1-",
+        Codec::Vp9 => "vp9-",
     };
     pieria_vaapi::capabilities()
         .devices
@@ -84,6 +86,7 @@ pub(crate) fn decoder<'g>(
         ))),
         Codec::Vc1 => Ok(Decoder::VaVc1(Box::new(vaapi.vc1_decoder(device, limits)))),
         Codec::Av1 => Err(Failure::new(4, "AV1 isn't decoded through VA-API yet")),
+        Codec::Vp9 => Err(Failure::new(4, "VP9 isn't decoded through VA-API yet")),
     }
 }
 
