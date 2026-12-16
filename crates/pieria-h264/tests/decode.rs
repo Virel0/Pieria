@@ -76,6 +76,7 @@ fn own_streams_match_ffmpeg() {
         "cabac-weights",
         "cabac-idc1",
         "crop-122x92",
+        "chroma-offsets",
     ] {
         matches(
             &crates().join(format!("pieria-h264/tests/files/{name}.h264")),
