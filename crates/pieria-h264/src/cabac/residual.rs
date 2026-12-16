@@ -270,15 +270,19 @@ fn levels(
 ) -> Result<(), Corrupt> {
     let (mut gt1, mut eq1) = (0usize, 0usize);
     let most_gt1 = if cat == 3 { 3 } else { 4 };
-    let mut bin = |e: &mut Engine<'_>, i: usize| abs.get_mut(i).map_or(0, |s| e.decision(s));
     for &pos in positions.iter().rev() {
         let first = if gt1 != 0 { 0 } else { (1 + eq1).min(4) };
         let mut v = 0u32;
-        if bin(e, first) == 1 {
+        if abs.get_mut(first).map_or(0, |s| e.decision(s)) == 1 {
             v = 1;
-            let rest = 5 + gt1.min(most_gt1);
-            while v < 14 && bin(e, rest) == 1 {
-                v += 1;
+            // The prefix's bins after the first share a context, held in a local through them
+            // so that each bin takes its state from the one before without memory between.
+            if let Some(slot) = abs.get_mut(5 + gt1.min(most_gt1)) {
+                let mut state = *slot;
+                while v < 14 && e.decision(&mut state) == 1 {
+                    v += 1;
+                }
+                *slot = state;
             }
             if v == 14 {
                 v += e.exp_golomb(0)?;
