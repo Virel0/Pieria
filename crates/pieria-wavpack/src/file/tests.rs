@@ -40,3 +40,61 @@ fn steps_over_what_isnt_a_block() {
     .unwrap();
     assert_eq!(decoded, 0);
 }
+
+/// A block of a Matroska frame, as `matroska_blocks` would give it.
+fn block(flags: u32, body_len: usize) -> Header {
+    Header {
+        size: HEADER + body_len,
+        version: 0x410,
+        block_index: 0,
+        total_samples: None,
+        samples: 100,
+        flags,
+        crc: 1,
+    }
+}
+
+#[test]
+fn pairs_each_block_of_a_matroska_frame_with_its_correction() {
+    let both = flag::HYBRID | flag::INITIAL | flag::FINAL;
+    // One block: the correction's checksum, then its sub-blocks to the end.
+    let one = [7, 0, 0, 0, 0x0B, 0x01, 0xAA, 0xBB];
+    let mut c = MatroskaCorrections::new(&one);
+    let (header, body) = c.paired(&block(both, 10)).unwrap();
+    assert_eq!(
+        (header.crc, header.size, header.flags),
+        (7, HEADER + 4, both)
+    );
+    assert_eq!(body, [0x0B, 0x01, 0xAA, 0xBB]);
+    assert!(c.paired(&block(both, 10)).is_none());
+    // Three: each with its size; the second's block isn't hybrid, so it has none.
+    let mut three = Vec::new();
+    for (crc, body) in [(5u32, &[1u8, 2][..]), (6, &[]), (8, &[3, 4, 5, 6])] {
+        three.extend(crc.to_le_bytes());
+        three.extend((body.len() as u32).to_le_bytes());
+        three.extend(body);
+    }
+    let mut c = MatroskaCorrections::new(&three);
+    let first = c.paired(&block(flag::HYBRID | flag::INITIAL, 2)).unwrap();
+    assert_eq!((first.0.crc, first.1), (5, &[1u8, 2][..]));
+    assert!(c.paired(&block(0, 0)).is_none());
+    let last = c.paired(&block(flag::HYBRID | flag::FINAL, 4)).unwrap();
+    assert_eq!((last.0.crc, last.1), (8, &[3u8, 4, 5, 6][..]));
+    // Cut short: none for that block or any after it.
+    let mut c = MatroskaCorrections::new(&three[..9]);
+    assert!(c.paired(&block(flag::HYBRID | flag::INITIAL, 2)).is_none());
+    assert!(c.paired(&block(flag::HYBRID, 0)).is_none());
+    // A size past the end, or no data.
+    let mut huge = 0u32.to_le_bytes().to_vec();
+    huge.extend(u32::MAX.to_le_bytes());
+    assert!(
+        MatroskaCorrections::new(&huge)
+            .paired(&block(flag::HYBRID, 0))
+            .is_none()
+    );
+    assert!(
+        MatroskaCorrections::new(&[])
+            .paired(&block(both, 0))
+            .is_none()
+    );
+}

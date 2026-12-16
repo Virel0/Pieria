@@ -118,6 +118,9 @@ pub(crate) fn decode<S: Source + Sync + ?Sized>(
         {
             frames.place(Place::Time(ticks.saturating_mul(mkv.info.timestamp_scale)));
         }
+        // A hybrid WavPack block's correction (the codec mappings' BlockAddID 1), or none.
+        let correction = frame.additions.into_iter().find(|m| m.id == 1);
+        frames.correction(correction.map(|m| m.data).unwrap_or_default());
         let flow = frames.packet(&frame.data, &mut sink, &mut tally);
         sink.cut_next(0, None);
         pieria_core::buffers::give(frame.data);

@@ -1,7 +1,8 @@
 //! Reading WavPack's own files, a run of blocks with tags or other data around them (the
 //! document's section 1.0), with the blocks of a hybrid file's correction file where there is
 //! one, and Matroska's blocks, which hold a frame's blocks with their headers cut down
-//! (`docs/observations/wavpack-blocks.md`).
+//! (`docs/observations/wavpack-blocks.md`), and the correction blocks a hybrid stream's
+//! Matroska blocks carry beside them (`docs/observations/wavpack-hybrid.md`).
 
 use std::ops::ControlFlow;
 
@@ -310,6 +311,69 @@ fn next_matroska<'a>(
         crc,
     };
     Ok((header, body))
+}
+
+/// The correction blocks of a hybrid stream's Matroska block, which the block carries as its
+/// BlockAdditional with BlockAddID 1 (the Matroska codec mappings' `A_WAVPACK4`): for each of
+/// the frame's blocks in turn, the correction block's checksum, its size where the frame has more
+/// than one block, and its sub-blocks. The rest of a correction block's header is its main
+/// block's, so each pairs with the block [`matroska_blocks`] gives at its place.
+#[derive(Debug, Clone)]
+pub struct MatroskaCorrections<'a> {
+    rest: &'a [u8],
+    /// Whether the data ran out or was cut short: no later block has a correction.
+    ended: bool,
+}
+
+impl<'a> MatroskaCorrections<'a> {
+    /// The correction blocks in `addition`, a Matroska block's BlockAdditional; empty for a
+    /// block without one.
+    pub fn new(addition: &'a [u8]) -> Self {
+        Self {
+            rest: addition,
+            ended: addition.is_empty(),
+        }
+    }
+
+    /// The correction block of `block`, the Matroska block's next WavPack block, as
+    /// [`Decoder::block_corrected`] takes it: `block`'s header with the correction's checksum
+    /// and size, and its sub-blocks. `None` for a block that isn't hybrid, whose correction is
+    /// passed over, and for this block and every later one once the data ends or is cut short:
+    /// they decode lossy, as blocks without a correction file do.
+    pub fn paired(&mut self, block: &Header) -> Option<(Header, &'a [u8])> {
+        if self.ended {
+            return None;
+        }
+        let found = self.next_block(block);
+        if found.is_none() {
+            self.ended = true;
+        }
+        let (crc, body) = found?;
+        if block.flags & flag::HYBRID == 0 {
+            return None;
+        }
+        let header = Header {
+            size: HEADER + body.len(),
+            crc,
+            ..*block
+        };
+        Some((header, body))
+    }
+
+    /// The next correction's checksum and sub-blocks, sized as `block`'s are in the main data.
+    fn next_block(&mut self, block: &Header) -> Option<(u32, &'a [u8])> {
+        let (crc, after) = self.rest.split_first_chunk::<4>()?;
+        let single = block.flags & (flag::INITIAL | flag::FINAL) == flag::INITIAL | flag::FINAL;
+        if single {
+            self.rest = &[];
+            return Some((u32::from_le_bytes(*crc), after));
+        }
+        let (size, after) = after.split_first_chunk::<4>()?;
+        let size = usize::try_from(u32::from_le_bytes(*size)).ok()?;
+        let (body, after) = after.split_at_checked(size)?;
+        self.rest = after;
+        Some((u32::from_le_bytes(*crc), body))
+    }
 }
 
 #[cfg(test)]
