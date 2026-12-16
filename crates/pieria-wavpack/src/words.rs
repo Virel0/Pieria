@@ -68,6 +68,18 @@ impl Words {
     /// One residual of `channel`.
     #[inline(always)]
     fn word(&mut self, bits: &mut Bits<'_>, channel: usize) -> Result<i32, Error> {
+        self.word_from(bits, channel, true)
+    }
+
+    /// [`Words::word`], from the bits at hand at once where `at_once` and they hold the
+    /// residual, and otherwise a part at a time, as the slower way reads every residual.
+    #[inline(always)]
+    fn word_from(
+        &mut self,
+        bits: &mut Bits<'_>,
+        channel: usize,
+        at_once: bool,
+    ) -> Result<i32, Error> {
         let [first, second] = &self.medians;
         if first[0] < ZERO_RUN_BELOW
             && second[0] < ZERO_RUN_BELOW
@@ -87,6 +99,12 @@ impl Words {
                 }
             }
         }
+        if at_once
+            && bits.fill()
+            && let Some(value) = self.at_hand(bits, channel)
+        {
+            return Ok(value);
+        }
         let ones = self.ones(bits)?;
         let median = self
             .medians
@@ -95,6 +113,65 @@ impl Words {
         let (low, high) = range(median, ones);
         let low = low.wrapping_add(code(bits, high.wrapping_sub(low)));
         Ok(if bits.bit() { !low as i32 } else { low as i32 })
+    }
+
+    /// [`Words::word`] past the run of zeros, from the 56 bits or more at hand, which hold
+    /// any residual whose count of ones is below [`ESCAPE`]: its count, at most 16 bits, its
+    /// code, at most 32, and its sign. `None`, with nothing read or changed, for a longer
+    /// count.
+    #[inline(always)]
+    fn at_hand(&mut self, bits: &mut Bits<'_>, channel: usize) -> Option<i32> {
+        let word = bits.peek64();
+        let (count, mut used) = if self.holding_zero {
+            (0, 0)
+        } else {
+            let count = word.trailing_ones();
+            if count >= ESCAPE {
+                return None;
+            }
+            (count, count + 1)
+        };
+        let median = self.medians.get_mut(channel)?;
+        // As [`Words::ones`] holds the parity over.
+        let ones = if self.holding_zero {
+            self.holding_zero = false;
+            0
+        } else {
+            let odd = count & 1 == 1;
+            let ones = (count >> 1) + u32::from(self.holding_one);
+            self.holding_one = odd;
+            self.holding_zero = !odd;
+            ones
+        };
+        let (low, high) = range(median, ones);
+        let most = high.wrapping_sub(low);
+        // As [`code`] reads it.
+        let rest = word >> used;
+        let code = if most < 2 {
+            used += most;
+            (rest as u32) & most
+        } else {
+            let width = 32 - most.leading_zeros();
+            let extras = ((1u64 << width) - u64::from(most) - 1) as u32;
+            let code = (rest as u32) & (u32::MAX >> (33 - width));
+            used += width - 1;
+            if code >= extras {
+                used += 1;
+                (code << 1)
+                    .wrapping_sub(extras)
+                    .wrapping_add(((rest >> (width - 1)) & 1) as u32)
+            } else {
+                code
+            }
+        };
+        let value = low.wrapping_add(code);
+        let negative = (word >> used) & 1 == 1;
+        bits.consume(used + 1);
+        Some(if negative {
+            !value as i32
+        } else {
+            value as i32
+        })
     }
 
     /// The count of ones choosing the next value's range, with the parity held over.

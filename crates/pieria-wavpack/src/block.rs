@@ -87,19 +87,22 @@ pub(crate) fn decode(
 }
 
 /// The checksum of decoded samples: from all ones, three times itself plus each sample.
-/// Taken four samples a step, as `3^4·crc + 3^3·a + 3^2·b + 3·c + d`, the same sum wrapped to
-/// 32 bits: the step's chain is one multiply and add instead of four.
+/// Taken eight samples a step in eight lanes, lane `j` gathering every eighth sample from the
+/// `j`th as `3^8·lane + sample` and the last lane starting from all ones: summed as
+/// `3^7·lane0 + 3^6·lane1 + … + lane7`, that is the same sum wrapped to 32 bits, and the lanes'
+/// chains are independent, one multiply and add per eight samples each.
 fn checksum(samples: &[i32]) -> u32 {
-    let (quads, rest) = samples.as_chunks::<4>();
-    let crc = quads.iter().fold(u32::MAX, |crc, &[a, b, c, d]| {
-        crc.wrapping_mul(81).wrapping_add(
-            (a as u32)
-                .wrapping_mul(27)
-                .wrapping_add((b as u32).wrapping_mul(9))
-                .wrapping_add((c as u32).wrapping_mul(3))
-                .wrapping_add(d as u32),
-        )
-    });
+    const STEP: u32 = 3u32.pow(8);
+    let (eights, rest) = samples.as_chunks::<8>();
+    let mut lanes = [0u32, 0, 0, 0, 0, 0, 0, u32::MAX];
+    for eight in eights {
+        for (lane, &s) in lanes.iter_mut().zip(eight) {
+            *lane = lane.wrapping_mul(STEP).wrapping_add(s as u32);
+        }
+    }
+    let crc = lanes
+        .iter()
+        .fold(0u32, |crc, &lane| crc.wrapping_mul(3).wrapping_add(lane));
     rest.iter()
         .fold(crc, |crc, &s| crc.wrapping_mul(3).wrapping_add(s as u32))
 }

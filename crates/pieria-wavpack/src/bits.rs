@@ -8,7 +8,8 @@ pub(crate) struct Bits<'a> {
     data: &'a [u8],
     /// The byte the next top-up starts at.
     next: usize,
-    /// The next `avail` bits, the next one lowest.
+    /// The next `avail` bits, the next one lowest; above them zeros, or after a
+    /// [`Bits::fill`] the bits that follow, which a top-up writes again in place.
     word: u64,
     avail: u32,
 }
@@ -49,6 +50,35 @@ impl<'a> Bits<'a> {
             self.avail += 32;
             self.next += 4;
         }
+    }
+
+    /// Tops the word up to at least 56 bits from the next eight bytes, if there are eight: a
+    /// byte only partly taken is taken again whole on the next top-up, its bits landing where
+    /// they already are. Whether it could.
+    #[inline(always)]
+    pub(crate) fn fill(&mut self) -> bool {
+        let Some(&[a, b, c, d, e, f, g, h]) = self.data.get(self.next..self.next + 8) else {
+            return false;
+        };
+        self.word |= u64::from_le_bytes([a, b, c, d, e, f, g, h]) << self.avail;
+        let bytes = (63 - self.avail) >> 3;
+        self.next += bytes as usize;
+        self.avail += bytes * 8;
+        true
+    }
+
+    /// The next 64 bits, the next one lowest, of which the first `avail` are sure: after
+    /// [`Bits::fill`], at least 56.
+    #[inline(always)]
+    pub(crate) fn peek64(&self) -> u64 {
+        self.word
+    }
+
+    /// Moves on `n` bits, at most as many as are at hand: after [`Bits::fill`], at most 56.
+    #[inline(always)]
+    pub(crate) fn consume(&mut self, n: u32) {
+        self.word >>= n & 63;
+        self.avail = self.avail.saturating_sub(n);
     }
 
     /// The next 32 bits, the next one lowest, without moving on.
@@ -115,5 +145,24 @@ mod tests {
         assert!(!b.overran());
         assert_eq!(b.read(10), 0);
         assert!(b.overran());
+    }
+
+    #[test]
+    fn bits_taken_at_hand_are_the_bits_read() {
+        // Steps of 0 to 55 bits, taken at hand or read at most 32 at a time.
+        let data: Vec<u8> = (0..300u32)
+            .map(|i| (i.wrapping_mul(0x9E37) >> 3) as u8)
+            .collect();
+        let (mut at_hand, mut read) = (Bits::new(&data), Bits::new(&data));
+        for n in 0..56 {
+            assert!(at_hand.fill());
+            let taken = at_hand.peek64() & ((1u64 << n) - 1);
+            at_hand.consume(n);
+            let low = u64::from(read.read(n.min(32)));
+            let high = u64::from(read.read(n.saturating_sub(32)));
+            assert_eq!(taken, low | high << 32, "{n} bits");
+        }
+        assert_eq!(at_hand.read(32), read.read(32));
+        assert!(!at_hand.overran() && !read.overran());
     }
 }

@@ -55,6 +55,19 @@ fn the_checksum_four_samples_a_step_is_the_checksum_one_at_a_time() {
 }
 
 #[test]
+fn the_checksum_in_lanes_is_the_checksum_one_at_a_time() {
+    let samples: Vec<i32> = (0..100i32)
+        .map(|i| i.wrapping_mul(0x2545_F491).rotate_left(11) ^ i32::MIN)
+        .collect();
+    for n in 0..=samples.len() {
+        let one_at_a_time = samples[..n].iter().fold(u32::MAX, |crc, &s| {
+            crc.wrapping_mul(3).wrapping_add(s as u32)
+        });
+        assert_eq!(checksum(&samples[..n]), one_at_a_time, "{n} samples");
+    }
+}
+
+#[test]
 fn a_sub_block_0x2c_of_odd_length_is_refused_and_one_of_even_length_read() {
     // wvunpack refuses a sub-block 0x2C of odd length: here a checksum, a window of 0 and a
     // sent bit of 1 for one sample, 5 bytes whose checksum matches, then padded to 6.
