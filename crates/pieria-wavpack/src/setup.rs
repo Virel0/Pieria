@@ -17,6 +17,9 @@ mod id {
     pub(super) const INT32_INFO: u8 = 0x9;
     pub(super) const WV_BITSTREAM: u8 = 0xA;
     pub(super) const WVX_BITSTREAM: u8 = 0xC;
+    /// The extra bitstream with the flag for sub-blocks a decoder may skip, 0x20: what
+    /// `wavpack --optimize-int32` writes (`docs/observations/wavpack-int32.md`).
+    pub(super) const WVX_WINDOWED: u8 = 0x2C;
     pub(super) const CHANNEL_INFO: u8 = 0xD;
     pub(super) const DSD_BLOCK: u8 = 0xE;
     pub(super) const SAMPLE_RATE: u8 = 0x27;
@@ -71,6 +74,9 @@ pub(crate) struct Setup<'a> {
     pub(crate) medians: [[u32; 3]; 2],
     pub(crate) bitstream: &'a [u8],
     pub(crate) extra: Option<&'a [u8]>,
+    /// The extra bitstream of 32-bit integers that sends each sample's bits only within a
+    /// window of significant bits below its top one (sub-block 0x2C).
+    pub(crate) windowed: Option<&'a [u8]>,
     /// The hybrid profile: the error limits' starting state.
     pub(crate) hybrid: Option<&'a [u8]>,
     /// Bits sent in the extra bitstream, then zeros, ones and duplicates shifted in.
@@ -130,6 +136,7 @@ impl<'a> Setup<'a> {
                 id::INT32_INFO => setup.int32 = data.first_chunk::<4>().copied(),
                 id::WV_BITSTREAM => setup.bitstream = data,
                 id::WVX_BITSTREAM => setup.extra = Some(data),
+                id::WVX_WINDOWED => setup.windowed = Some(data),
                 id::CHANNEL_INFO => setup.channels = channel_info(data),
                 id::SAMPLE_RATE => {
                     setup.sample_rate = data
