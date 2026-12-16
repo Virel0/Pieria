@@ -1,0 +1,266 @@
+//! DTS-HD low bit rate coding (LBR, DTS Express; ETSI TS 102 114, clause 9), decoded as far as
+//! measured: the tonal part of the embedded stereo downmix, which is the stereo ffmpeg's decoder
+//! gives for such a stream. Its residual part isn't decoded yet, so every frame is marked
+//! incomplete (`docs/decisions/dts-lbr.md`, `docs/observations/dts-lbr.md`).
+
+mod bits;
+mod synthesis;
+mod tables;
+mod tonal;
+
+use pieria_core::Error;
+use pieria_core::audio::FloatBlock;
+use pieria_headers::dts::{describe, speaker};
+
+use synthesis::{LINES, SPECTRA, Synthesis};
+use tonal::OUTPUT;
+
+/// The LBR sync word (table 9-1).
+const SYNC: u32 = 0x0a80_1921;
+/// Samples per channel in a frame at 48 kHz (table 9-11).
+const FRAME: usize = LINES * SPECTRA;
+/// `nLBRCompressedFlags`: a stereo downmix is embedded, a multichannel one, and the band limit
+/// bits (table 9-5), whose value 0b101 means no band limit (table 9-7).
+const STEREO_DOWNMIX: u8 = 0x20;
+const MULTICHANNEL_DOWNMIX: u8 = 0x40;
+const BAND_LIMIT: u8 = 0x1c;
+const NO_BAND_LIMIT: u8 = 0x14;
+
+/// What the decoder initialization header gives (table 9-1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Init {
+    /// The coded channels: the speaker mask's full-band channels and the embedded downmix's two.
+    channels: u32,
+}
+
+/// One decoded LBR frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LbrFrame<'a> {
+    /// 4,096 samples for each of the two channels of the embedded stereo downmix, left then
+    /// right, at 48 kHz.
+    pub audio: FloatBlock<'a>,
+    /// Whether the frame's audio is all here: false for now, as the residual part isn't decoded.
+    pub complete: bool,
+}
+
+/// Decodes DTS-HD frames whose substream carries LBR alone (DTS Express) into the embedded
+/// stereo downmix, as far as measured: the tonal part.
+#[derive(Debug, Clone)]
+pub struct LbrDecoder {
+    init: Option<Init>,
+    synthesis: Synthesis,
+    samples: Vec<f32>,
+}
+
+impl Default for LbrDecoder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LbrDecoder {
+    /// A decoder at the start of a stream.
+    pub fn new() -> Self {
+        Self {
+            init: None,
+            synthesis: Synthesis::new(OUTPUT),
+            samples: vec![0.0; OUTPUT * FRAME],
+        }
+    }
+
+    /// Forgets the stream: its header and the tones still sounding.
+    pub fn reset(&mut self) {
+        self.init = None;
+        self.synthesis.reset();
+    }
+
+    /// Decodes the frame `data` starts with: a DTS-HD extension substream whose first asset is
+    /// coded with LBR alone. Returns the frame and the bytes it took. A frame with a core, or
+    /// whose asset holds anything else, is [`Error::Unsupported`], and so is an LBR stream other
+    /// than those measured: 48 kHz without band limit, with an embedded stereo downmix over 3 to
+    /// 5 full-band channels.
+    pub fn decode(&mut self, data: &[u8]) -> Result<(LbrFrame<'_>, usize), Error> {
+        let whole = describe(data)?;
+        let unsupported = Error::Unsupported {
+            at: 0,
+            what: "a DTS frame that isn't a DTS-HD substream coded with LBR alone",
+        };
+        let (Some(substream), None) = (&whole.substream, whole.core) else {
+            return Err(unsupported);
+        };
+        let asset = substream.assets.first().ok_or(unsupported.clone())?;
+        if asset.coding_mode != 2 {
+            return Err(unsupported);
+        }
+        if whole.size() > data.len() {
+            return Err(Error::Truncated {
+                at: data.len() as u64,
+            });
+        }
+        let from = substream.header_size;
+        let payload = data
+            .get(from..from.saturating_add(asset.size))
+            .ok_or(Error::Invalid {
+                at: from as u64,
+                what: "a DTS-HD LBR asset past its substream",
+            })?;
+        let size = whole.size();
+        let frame = self.decode_asset(payload)?;
+        Ok((frame, size))
+    }
+
+    /// Decodes an LBR asset's data: its header (table 9-1), then its chunks.
+    pub fn decode_asset(&mut self, data: &[u8]) -> Result<LbrFrame<'_>, Error> {
+        let sync = data.first_chunk::<4>().ok_or(Error::Truncated { at: 0 })?;
+        if u32::from_be_bytes(*sync) != SYNC {
+            return Err(Error::Invalid {
+                at: 0,
+                what: "a DTS-HD LBR asset without its sync word",
+            });
+        }
+        let chunks = match data.get(4).copied() {
+            Some(1) => data.get(5..).unwrap_or_default(),
+            Some(2) => {
+                let header = data.get(5..16).ok_or(Error::Truncated { at: 5 })?;
+                let init = read_init(header)?;
+                if self.init != Some(init) {
+                    self.init = Some(init);
+                    self.synthesis.reset();
+                }
+                data.get(16..).unwrap_or_default()
+            }
+            _ => {
+                return Err(Error::Invalid {
+                    at: 4,
+                    what: "a DTS-HD LBR header of an unknown type",
+                });
+            }
+        };
+        let init = self.init.ok_or(Error::Invalid {
+            at: 4,
+            what: "a DTS-HD LBR frame before the header that sets its decoder up",
+        })?;
+        let body = frame_chunk(chunks)?;
+        self.decode_chunks(body, init);
+        Ok(LbrFrame {
+            audio: FloatBlock {
+                sample_rate: 48_000,
+                channels: OUTPUT as u8,
+                len: FRAME,
+                samples: &self.samples,
+            },
+            complete: false,
+        })
+    }
+
+    /// Decodes the frame chunk's children into `self.samples`.
+    fn decode_chunks(&mut self, body: &[u8], init: Init) {
+        let mut scale = None;
+        let mut groups: [Option<&[u8]>; 5] = [None; 5];
+        for (id, data) in Children(body) {
+            match id & 0x7f {
+                0x0e => scale = Some(data),
+                id @ 0x17..=0x1b => {
+                    if let Some(g) = groups.get_mut(usize::from(id - 0x17)) {
+                        *g = Some(data);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let scale = tonal::scale_factors(scale);
+        for (g, data) in (0u32..).zip(groups) {
+            if let Some(data) = data {
+                tonal::group(data, g, init.channels, &scale, &mut self.synthesis);
+            }
+        }
+        for (channel, out) in self
+            .samples
+            .as_chunks_mut::<FRAME>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
+            self.synthesis.render(channel, out);
+        }
+    }
+}
+
+/// Reads the decoder initialization fields after the header type (table 9-1), refusing what
+/// wasn't measured.
+fn read_init(h: &[u8]) -> Result<Init, Error> {
+    let unsupported = |what| Err(Error::Unsupported { at: 5, what });
+    let byte = |i: usize| h.get(i).copied().unwrap_or(0);
+    let (rate, mask, major, flags) = (
+        byte(0),
+        u16::from_le_bytes([byte(1), byte(2)]),
+        byte(4),
+        byte(5),
+    );
+    if rate != 12 {
+        return unsupported("a DTS-HD LBR stream at another rate than 48 kHz");
+    }
+    if major != 8 {
+        return unsupported("a DTS-HD LBR stream of another major version than 8");
+    }
+    if flags & BAND_LIMIT != NO_BAND_LIMIT {
+        return unsupported("a band-limited DTS-HD LBR stream");
+    }
+    if flags & STEREO_DOWNMIX == 0 || flags & MULTICHANNEL_DOWNMIX != 0 {
+        return unsupported("a DTS-HD LBR stream without an embedded stereo downmix alone");
+    }
+    let full_band = pieria_headers::dts::speaker_count(mask & !LFE_SPEAKERS);
+    if !(3..=5).contains(&full_band) {
+        return unsupported("a DTS-HD LBR stream of another channel count than measured");
+    }
+    Ok(Init {
+        channels: full_band + 2,
+    })
+}
+
+/// The speaker mask's LFE bits (table 7-10).
+const LFE_SPEAKERS: u16 = speaker::LFE1 | speaker::LFE2;
+
+/// The data of the first LBR frame chunk among `chunks` (table 9-8: with a checksum, which isn't
+/// checked, as ffmpeg's decoder doesn't, or without).
+fn frame_chunk(chunks: &[u8]) -> Result<&[u8], Error> {
+    for (id, data) in Children(chunks) {
+        match id & 0x7f {
+            0x04 => return Ok(data.get(2..).unwrap_or_default()),
+            0x06 => return Ok(data),
+            _ => {}
+        }
+    }
+    Err(Error::Invalid {
+        at: 0,
+        what: "a DTS-HD LBR asset without a frame chunk",
+    })
+}
+
+/// The chunks in a run of data (table 9-9): an ID, a length of 8 bits for short chunks or 16 for
+/// standard ones, then the data; a chunk running past the end ends the run.
+struct Children<'a>(&'a [u8]);
+
+impl<'a> Iterator for Children<'a> {
+    type Item = (u8, &'a [u8]);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let (&id, rest) = self.0.split_first()?;
+        let (len, rest) = if id & 0x80 == 0 {
+            let (&n, rest) = rest.split_first()?;
+            (usize::from(n), rest)
+        } else {
+            let (n, rest) = rest.split_first_chunk::<2>()?;
+            (usize::from(u16::from_be_bytes(*n)), rest)
+        };
+        let Some(data) = rest.get(..len) else {
+            self.0 = &[];
+            return None;
+        };
+        self.0 = rest.get(len..).unwrap_or_default();
+        Some((id, data))
+    }
+}
+
+#[cfg(test)]
+mod tests;
