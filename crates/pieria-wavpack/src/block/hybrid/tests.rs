@@ -85,6 +85,54 @@ fn the_header_shift_comes_after_the_bits_shifted_in() {
 }
 
 #[test]
+fn a_header_shift_as_large_as_the_samples_bits_gives_0() {
+    // What wvunpack -i made of crafted one-sample blocks with 32-bit integer details shifting
+    // nothing in: the bytes per sample less one, the residual, the shift, and the sample. Up
+    // to a shift one short of the bits the sample stops at its ends shifted down; from there
+    // on it is 0, where shifting -1 would leave the sample's range.
+    let cases = [
+        (0, -1, 7, -0x80),
+        (0, 1, 7, 0),
+        (0, -1, 8, 0),
+        (0, 5, 9, 0),
+        (0, -0x41, 31, 0),
+        (1, -1, 15, -0x8000),
+        (1, 5, 15, 0),
+        (1, -1, 16, 0),
+        (1, -3, 17, 0),
+        (1, 0x40, 24, 0),
+        (1, -0x41, 31, 0),
+        (2, -1, 20, -0x10_0000),
+        (2, 5, 20, 0x50_0000),
+        (2, 0x40, 20, 0x70_0000),
+        (2, -0x41, 20, -0x80_0000),
+        (2, -1, 23, -0x80_0000),
+        (2, -1, 24, 0),
+        (2, 1, 31, 0),
+    ];
+    for (bytes, value, shift, expected) in cases {
+        let header = Header {
+            flags: bytes | flag::HYBRID | shift << 13,
+            ..int32()
+        };
+        let setup = Setup {
+            int32: Some([0; 4]),
+            ..Setup::default()
+        };
+        let mut out = [value];
+        assert_eq!(
+            finish(&header, &setup, (None, None), false, &mut out),
+            Ok(())
+        );
+        assert_eq!(
+            out,
+            [expected],
+            "{value} in {bytes} bytes with a shift of {shift}"
+        );
+    }
+}
+
+#[test]
 fn sent_bits_with_a_correction_but_no_extra_bitstream_are_refused() {
     // Without its correction a block's missing sent bits are zeros; with it they are refused,
     // never left out unchecked.

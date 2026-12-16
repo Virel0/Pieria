@@ -300,3 +300,69 @@ fn edge_files_match_wvunpack_without_the_correction_and_the_source_with_it() {
     }
     assert_eq!((lossy, lossless), (8, 6));
 }
+
+#[test]
+fn a_header_shift_past_the_samples_bits_keeps_them_within_their_bits() {
+    // Inputs the `wavpack` fuzz target found, shortened: hybrid 16-bit blocks with a header
+    // shift of 16 or 24. Shifting -1 by that much gave samples out of 16 bits; wvunpack gives 0.
+    let inputs = [
+        concat!(
+            "7776706baa00000010040000b80b0000000000003a000000491bba745dc2f41568027761760021165249",
+            "4646042f000057415640666d7420100000000100020044ac0000100400000000000000617461e02e0000",
+            "02055757574647484a465649430401000000000001000402d90ed90e050386065a0fac120602b811c801",
+            "0902000100006502480a00002a008a0f00007f05c111f10eb293fcc35e680f8e202d0000000000000000",
+            "00000000eeff2f018df500ff2f6a",
+        ),
+        concat!(
+            "ca31d9c101edff2f01eb177776706b0601000010040000b80b000025020000e5000000591ebb34a8884e",
+            "83420357574756480003057577eadc18fbf9f72c1c0404d40e150fd80c1a0d0506451100108d0fb60f11",
+            "0f950e0604a1147914c80000012a008a570000ff01cad5df70603067763a65eed4cfaf1f192489c8a374",
+            "8c4c97a8006328a308c0f857ca9c265fd3468746712ba7e211ffb7738df7a831502c20c563da3cbef5ae",
+            "b2dea6858d5cfdfedc14b196799400e50a45c2e6abcde3554488ef03bf3e262ebc8e318620adffe76427",
+            "887dfc287e443fde79b8cff2f1cd7af91faffe90750e76266306122724bf81292483dbcb26bcba15a8da",
+            "dd12abacae883e7cfd47b6265d008aed988fb37c4e85bfe2ff2f01a80b77768c8e4c2ab57100920babf9",
+            "2f01aaec",
+        ),
+        concat!(
+            "00100400002f01eb177776706b0601000010040000b80b000025020000e5000000591ebb34a8884e8342",
+            "0357574756480003057577eadc18fbf9f72c1c0404d40e150fd80c1a0d0506451100108d0fb60f110f95",
+            "0e0604a1147914c80000012a008a570000ff01cad5df70603067763a65eed4cfaf1f192489c8a3748c4c",
+            "97a8006328a308c0f857ca9c265fd3468746712ba7e211ffb7738df7a831502c20c563da3cbef5aeb2de",
+            "a6858d5cfdfedc14b196799400e50a45c2e6abcde3554488ef03bf3e262ebc8e318620adffe76427887d",
+            "fc287e443fde79b8cff2f1cd7af91faffe90750e76266306122724bf81292483dbcb26bcba15a8dadd12",
+            "abacae883e7cfd47b6265d008aed988fb37c4e85bfe2ff2f01a80b77767001b2",
+        ),
+        concat!(
+            "03020909ff7f04f0df76240f767776706b0601000010040000b80b000025020000e5000000591ebb34a8",
+            "884e83420357574756480003057577eadc18fbf9f72c1c0404d40e150fd80c1a0d0506451100108d0fb6",
+            "0f110f950e0604a1147914c80000012a008a570000ff01cad5df70603067763a65eed4cfaf1f192489c8",
+            "a3748c4c97a8006328a308c0f857ca9c265fd3468746712ba7e211ffb7738df7a831502c20c563da3cbe",
+            "f5aeb2dea6858d5cfdfedc14b196799400e50a45c2e6abcde3554488ef03bf3e262ebc8e318620adffe7",
+            "6427887dfc287e443fde79b8cff2f1cd7af91faffe90750e76266306122724bf81292483dbcb26bcba15",
+            "a8dadd12abacae883e7cfd47b6265d008aed988fb37c4e85bfe2ff2f01a80b07c01b9f7c010000100400",
+            "00b80b409b2e988100",
+        ),
+    ];
+    for (i, input) in inputs.iter().enumerate() {
+        let data = hex(input);
+        for threads in [1, 2] {
+            let mut frames = 0;
+            let _ = each_frame_threaded_corrected(
+                &data[..],
+                None,
+                &Limits::default(),
+                Threads::new(threads),
+                |frame| {
+                    if let Samples::Int(b) = frame.samples {
+                        let top = 1i64 << (b.bits_per_sample - 1);
+                        let inside = |s: &i32| (-top..top).contains(&i64::from(*s));
+                        assert!(b.samples.iter().all(inside), "input {i}, {threads} threads");
+                    }
+                    frames += 1;
+                    Ok(ControlFlow::Continue(()))
+                },
+            );
+            assert!(frames > 0, "input {i}, {threads} threads");
+        }
+    }
+}

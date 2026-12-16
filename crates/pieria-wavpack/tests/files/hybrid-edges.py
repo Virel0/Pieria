@@ -10,7 +10,8 @@ throughout. Needs `wavpack` and `wvunpack`; standard library only. Run from this
 With `crafted`, it prints instead what `wvunpack -i` makes of crafted one-sample blocks
 shifting in zeros, ones or duplicates, the tables of `src/block/hybrid/tests.rs`: the
 residual, the 32-bit integer details, the sample; then for blocks with a header shift too, the
-shift and the bits per sample before the sample.
+shift and the bits per sample before the sample; then for shifts as large as the sample's bits
+or larger, the residual, the shift, the bits per sample and the sample.
 """
 
 import importlib.util
@@ -105,6 +106,13 @@ CRAFTED_SHIFT = [(1, (0, 0, 8, 0), 8, 3), (5, (0, 0, 0, 9), 1, 3), (1, (0, 0, 4,
                  (1, (0, 0, 20, 0), 12, 3), (0x123, (0, 0, 0, 0), 24, 3), (1, (0, 0, 4, 0), 4, 1),
                  (0x1000, (0, 0, 0, 0), 4, 1), (-0x1001, (0, 0, 0, 0), 4, 1)]
 
+# Shifts as large as the sample's bits or larger: the table of the test of those in
+# `src/block/hybrid/tests.rs`, as residual, shift and bytes per sample less one.
+CRAFTED_SHIFT_PAST = [(-1, 7, 0), (1, 7, 0), (-1, 8, 0), (5, 9, 0), (-0x41, 31, 0), (-1, 15, 1),
+                      (5, 15, 1), (-1, 16, 1), (-3, 17, 1), (0x40, 24, 1), (-0x41, 31, 1),
+                      (-1, 20, 2), (5, 20, 2), (0x40, 20, 2), (-0x41, 20, 2), (-1, 23, 2),
+                      (-1, 24, 2), (1, 31, 2)]
+
 
 def lossy(data, size=3):
     with tempfile.TemporaryDirectory() as d:
@@ -124,6 +132,12 @@ if __name__ == "__main__":
         for value, info, shift, size in CRAFTED_SHIFT:
             block = int32_block(value, info, shift, size)
             print(value, list(info), shift, 8 * (size + 1), hex(lossy(block, size)))
+        for value, shift, size in CRAFTED_SHIFT_PAST:
+            sample = lossy(int32_block(value, (0, 0, 0, 0), shift, size), size)
+            # 8-bit raw samples are unsigned: 0x80 is 0.
+            sample = (sample + 0x80) & 0xFF if size == 0 else sample
+            sample = sample - 0x100 if size == 0 and sample >= 0x80 else sample
+            print(value, shift, 8 * (size + 1), hex(sample))
     else:
         hybrid.FILES = FILES
         hybrid.signal = signal
