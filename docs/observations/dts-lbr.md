@@ -3,12 +3,14 @@
 ETSI TS 102 114 v1.6.1 clause 9 describes LBR, the low bit rate coding of DTS Express, but its
 pseudo-code has broken loops and leaves out whole steps (listed at the end). This records what
 was settled against a real stream and ffmpeg 9.0.2's decoder, run as a black box, and what
-DTS's patent adds. It is the groundwork for a decoder; `pieria-dts` doesn't decode LBR yet
-(`docs/decisions/dts-lbr.md`).
+DTS's patent adds. It is the groundwork for a decoder; `pieria-dts` decodes the tonal part so
+far, and its frames stay incomplete (`docs/decisions/dts-lbr.md`).
 
 The material: one real DTS Express track of about 13 seconds, kept outside the repository;
 ffmpeg's output for it and for copies edited in place (chunk IDs renamed, checksums broken);
-scripts that read only those files, the specification's tables and ffmpeg's output. FFmpeg's
+copies whose frame chunks were rewritten to hold crafted chunks, and streams written from
+scratch; scripts that read only those files, the specification's tables and ffmpeg's output.
+FFmpeg's
 source wasn't read. The model that wrote this may have met descriptions of ffmpeg's LBR decoder
 in its training; nothing below rests on that, and each statement comes with the measurement
 that backs it.
@@ -93,16 +95,15 @@ decreasing size give. How a code maps to a coefficient isn't settled.
 
 Chunk group k (1 to 5, the shortest base functions first) is read with `prsDist[5 − k]` and has
 16 >> (k − 1) positions in the frame. A frequency difference of 0 moves to the next position, 1
-moves 8 positions on, and more places a tone (difference − 2) spectral lines past the one before;
-the group ends when its positions are used up. Every empty group chunk in the stream reads so.
-The fields of each tone aren't settled: with a 3-bit main channel, amplitude (`tnlScf`), 3-bit
-phase and a presence bit for each of channels 0 to 5 other than the main one, 86 of the 121
-non-empty group chunks end within a byte of their length; the readings table 9-17 prints fit
-fewer.
+moves 8 positions on, and more places a tone (difference − 2) past the one before; the group
+ends when its positions are used up. Every empty group chunk in the stream reads so. The fields
+of each tone are settled below, under "The tonal part"; read so, all 755 group chunks of the
+real track end within a byte of their length.
 
 ## ffmpeg's decoder
 
-- For this stream it gives two channels at 48 kHz: the embedded stereo downmix.
+- For this stream it gives two channels at 48 kHz: the embedded stereo downmix, though it warns
+  "Embedded LBR stereo downmix is not implemented" for every such stream.
 - Its output depends on pair 0's residual chunks and the tonal chunks only. With the residual
   chunks of pairs 1 to 3, the embedded channel sets chunk or the LFE chunk renamed to a reserved
   ID (checksums recomputed), its output is bit for bit the same.
@@ -112,6 +113,83 @@ fewer.
   and with pair 0's residual chunks renamed, the two outputs add up to the full output within
   1.5e-7. With both renamed it is silent (peak 2.4e-8): no noise stands in for missing chunks.
   55 of the 151 frames have tonal output.
+
+## The tonal part
+
+Measured on streams made from the real track's frames with each frame chunk rewritten to hold
+only crafted tonal chunks (scale factors, ID 0x0e, and groups, 0x17 to 0x1b), and on the
+crafted stream `crates/pieria-dts/tests/files/lbr-tonal.dtshd`. A stream of the same frames
+with no chunks at all decodes to a floor of at most 2.4e-8, the same on both channels; it was
+subtracted, and what is left is linear in the tones. Each statement below held for every tone
+tried to within float rounding (residual energy at most 3e-14 of the signal's) unless it says
+otherwise. Group g is 0 for the shortest base functions, 4 for the longest.
+
+- **Frequency.** A position's first tone counts its frequency `Freq` from 1, and each tone adds 1
+  after it, as table 9-17 says. Code 3 of `prsDist` steps 3, where `fstAmp` prints 4, and an
+  escaped `prsDist` value is a code index, read on as the others. A tone sounds at
+  `Freq` · 48,000 / (512 · 2^g) Hz.
+- **Time.** A tone at position p of a frame starts 2,816 + 256 · 2^g · p samples after the
+  frame's first: the 11-subframe shift of table 9-13. It lasts 512 · 2^g samples, so the longest
+  run two frames on.
+- **Fields.** After the frequency come the main channel in 3 bits, its amplitude code
+  (`tnlScf`), its phase in 3 bits, then for every other coded channel in order a presence bit
+  and, where set, an amplitude below the main one's (`dAmp`) and a phase difference. 3 bits and
+  one presence bit for each other channel held with 5, 6 and 7 coded channels (the header's
+  speaker mask changed to 3, 4 and 5 full-band channels, plus the embedded downmix's 2); a main
+  index of 7 takes 7 presence bits. Any other count makes ffmpeg drop the group. Channels 0 and 1
+  are the output's left and right; tones on the others are read and not heard.
+- **Phase difference code.** Table 9-59's `dPH` column isn't the code: by brute force over all
+  bit strings of 2 to 7 bits, the code is `01` 0, `00` 1, `11` 7, `1000` 2, `1001` 6, `1011` 3,
+  `10100` 5, `101010` 4 and `101011` an escape (3 bits n, then n + 1 bits). A secondary channel's
+  phase is the main phase less the value, modulo 8; its amplitude code is the main one's less
+  `dAmp`'s value, whose code and escape table 9-59 gives right.
+- **Scale factors.** The amplitude code adds scale factor `FreqToSf[min(Freq >> (3 + g), 31)]`
+  of the frame's scale factors chunk (table 9-17 prints `Freq >> (7 − g)`), and all six are 0 in
+  a frame without the chunk; none carries over.
+- **Amplitudes.** Code q gives no tone at 0 or below, 0.3744617 at 1, 19/32 · 2^((q − 2)/2) from
+  2 to 55, and no tone above 55, that tone alone; all times 2^−25 at the output's full scale of 1.
+  Table 9-41 prints rounded values up to 2 % off and stops at 46.
+- **Synthesis.** Tones are synthesized into spectra of 128 lines, one every 128 samples (table
+  9-19 says 256 lines), as 9.6.2.3.3 prints, with these changes: `Phase` weighs 32, not 64, and
+  there is no `+ (xFreq >> 1)` term. A base function takes 4 · 2^g spectra, spectrum s weighted
+  by `wavSynEnvelope[((s + 1) << (4 − g)) − 1]`; table 9-43's coefficients hold to their 5
+  decimals. Lines below 0 fold onto line −k − 1 without the sign change 9.6.2.3.3 describes, and
+  are left out where `xFreq` is 0. The transform is y[n] = Σ X[k] cos(π/128 (n + 64.5)(k + ½))
+  for n from 0 to 255, which takes `CurPhase` + 64 in place of `CurPhase`; then a window and
+  overlap-add.
+- **Window.** The window isn't table 9-51's: fitted by least squares over 60 tones of all
+  groups, it has 0 at both ends, is 14 % below the table's near them and 0.14 % above 1 in its
+  middle, and w[n]² + w[n + 128]² runs from 0.984 to 1.003, so it doesn't reconstruct perfectly.
+  Its two halves agree to 5.5e-8; `crates/pieria-dts/src/lbr/synthesis/coefficients.rs` holds
+  it. No formula for it was found.
+- **Damage.** A group chunk cut short keeps the tones before the cut, but ffmpeg reads on past
+  the chunk's end ("Tonal group chunk too short") into data that depend on the frames before, and
+  what it adds after the cut, in that frame and the next, couldn't be reproduced. A tone whose
+  `xFreq` is above 122, so that its lines reach past 127, gives output that depends on the tones
+  around it ("Invalid spectral line offset" above 124); it wasn't reproduced either. Pieria keeps
+  the tones before a cut and leaves out lines past 122.
+
+Checked: with its residual, LFE and embedded channel set chunks removed, the real track decodes
+in Pieria to within 2.4e-7 of ffmpeg on both channels over all 151 frames (peaks 0.32 and 0.35),
+and the crafted stream to within 2e-8, but 1.9e-6 on a tone of peak 6.7.
+
+## The residual part: first measurements
+
+- **Noise.** A stream of the real track's frames with no chunks at all decodes to the floor
+  above: the same on both channels, the same in every run, and the same from whichever frame
+  decoding starts at, so it comes from a generator seeded when the decoder starts. A frame
+  chunk holding only a grid 1 chunk for pair 0 decodes to noise on both channels alike, in the
+  subbands table 9-44 maps the raised grid 1 band to (band 2 to subband 2, band 10 to subbands
+  29 to 31); all of grid 1 at 0 gives the floor exactly. So ffmpeg substitutes noise where time
+  samples are missing, deterministically, and its sequence can be read from output once the
+  filterbank is known.
+- **Transform.** With noise in subband 2 alone, a least-squares fit of each 128-sample step's
+  128-line spectrum, through the transform and window measured for the tonal part, puts all of
+  the energy in lines 8 to 11 over 33 steps: the residual shares the tonal part's transform,
+  subband b feeding lines 4b to 4b + 3, with none of 9.6.4's aliasing cancellation between
+  subband 2 and its neighbours (it would move about a tenth of the energy into lines 7 and 12;
+  the share outside 8 to 11 is below 1e-6). Whether it applies to higher subbands wasn't
+  checked.
 
 ## What DTS's patent adds
 
@@ -139,13 +217,14 @@ beyond their outline, and no random generator.
 
 What a decoder still needs, none of which the specification or the patent gives in usable form:
 
-1. the partial stereo grid's layout in active frames, and the tonal fields of each tone;
+1. the partial stereo grid's layout in active frames;
 2. the time sample syntax (table 9-28's Huffman branch for 3 levels and table 9-32's 8-level
    codes, whose lengths aren't printed) and how Part 1 of the chunks hands positions to Part 2;
 3. the LPC reflection code mapping (9.6.3.5);
 4. grid 1 codes past 46 in table 9-41, which stops at 46 and repeats row 33, and how grids 2
    and 3 correct the high resolution grid (9.6.3.4);
-5. the filterbank's grouping, scaling and window lengths (table 9-51 tabulates 128 points for a
+5. the residual's filterbank: its subband transforms and their grouping and scaling (the last
+   transform's window is measured above, for the tonal part; table 9-51 tabulates 128 points for a
    256-line transform);
 6. the random generator ffmpeg uses for noise substitution, which output can only match by
    using the same one;

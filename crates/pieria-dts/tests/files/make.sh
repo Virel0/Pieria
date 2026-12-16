@@ -82,3 +82,9 @@ python3 xll.py
 # ffmpeg's decode of the xll-ext-* streams, its fixed-point decode of the extended cores, as
 # each channel's CRC-32.
 python3 xll_ext.py > xll-ext-reference.txt
+
+# DTS-HD low bit rate coding (LBR, DTS Express), which no free encoder writes: lbr-tonal.dtshd,
+# tones only, from the crate's LBR writer (its tests), and lbr-reference.txt, ffmpeg's decode of
+# it, sampled.
+PIERIA_WRITE_CRAFTED="$PWD" cargo test --quiet -p pieria-dts --lib crafted_lbr_file_is_current
+python3 lbr.py > lbr-reference.txt
