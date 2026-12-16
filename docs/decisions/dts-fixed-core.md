@@ -15,7 +15,8 @@ extensions are decoded with it, as ffmpeg's decoder was observed to decode them 
 audio (`docs/observations/dts-extensions.md`): XCH's and XXCH's channels in the same arithmetic,
 each through a filter bank of its own, with the downmixes the encoder embedded in the core's
 channels left in, and XBR's residuals added with table 6-16's integer arithmetic, which the
-specification gives. Their channels follow the core's in speaker bit order, so lossless channels
+specification gives; XCH in the core frame is left out beside XXCH in the substream, as in
+`dts-extensions.md`. Their channels follow the core's in speaker bit order, so lossless channels
 over them join them by speaker. Damaged extension data are refused, not taken as damage, since
 what ffmpeg's decoder joins lossless channels to in such a frame wasn't observed. A core this decoder refuses is left out, and lossless
 channels over it are refused, as are channels over a core of another length or without the channel;

@@ -73,13 +73,15 @@ fn crc16(data: &[u8]) -> u16 {
 
 impl Extension {
     /// The core header's `EXT_AUDIO_ID` for an extension in the core frame.
+    /// XCH goes in the core frame even where XXCH and X96 go in the substream.
     pub(in crate::decoder) fn audio_id(&self) -> Option<u8> {
+        if self.xch.is_some() {
+            return Some(0);
+        }
         if self.substream {
             return None;
         }
-        if self.xch.is_some() {
-            Some(0)
-        } else if self.xxch.is_some() {
+        if self.xxch.is_some() {
             Some(6)
         } else {
             self.x96.as_ref().map(|_| 2)
@@ -152,6 +154,14 @@ impl Extension {
     ) -> Vec<u8> {
         let mut tmodes = tmodes.to_vec();
         let there = self.substream;
+        // XCH in the core frame is left out beside XXCH in the substream, so XBR's sets skip
+        // its channel.
+        let xch_left_out = there && self.xxch.is_some();
+        if xch_left_out && let Some(xch) = &self.xch {
+            for t in &mut tmodes {
+                t.drain(core.channels..core.channels + xch.channels);
+            }
+        }
         let xxch = self
             .xxch
             .as_ref()
@@ -162,7 +172,20 @@ impl Extension {
             .as_ref()
             .filter(|_| there)
             .map(|x| x.substream(core, rng));
-        let xbr = self.xbr.as_ref().map(|x| x.write(core, &tmodes, rng));
+        // Each channel's `SHUFF`, in the order of `tmodes`: the core's, then the sets'.
+        let mut shuff = core.shuff.clone();
+        let xch = self.xch.iter().filter(|_| !xch_left_out);
+        shuff.extend(xch.flat_map(|s| s.shuff.iter().copied()));
+        let sets = self
+            .xxch
+            .iter()
+            .filter(|_| there)
+            .flat_map(|(_, sets)| sets);
+        shuff.extend(sets.flat_map(|s| s.spec.shuff.iter().copied()));
+        let xbr = self
+            .xbr
+            .as_ref()
+            .map(|x| x.write(core, &tmodes, &shuff, rng));
         let parts = Parts {
             xbr: xbr.as_deref(),
             xxch: xxch.as_deref(),

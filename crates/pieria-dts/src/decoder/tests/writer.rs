@@ -182,7 +182,7 @@ impl Spec {
         if let Some(ext) = self
             .extension
             .as_deref()
-            .filter(|e| e.audio_id().is_none() || e.xbr.is_some() || e.xll.is_some())
+            .filter(|e| e.substream || e.audio_id().is_none() || e.xbr.is_some() || e.xll.is_some())
         {
             let substream = ext.substream(self, &tmodes, rng);
             bytes.extend(substream);

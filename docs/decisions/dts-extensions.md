@@ -27,7 +27,9 @@ linearly, a quarter and three quarters of the way between samples, where 6.2.4.7
 filter; and where XBR's residuals go, which 6.3.8 puts "prior to decoding": into the subband
 samples after joint intensity fills a channel's upper subbands and before sum and difference
 coding is undone, past the channel's active subbands too, not into the history ADPCM predicts
-from, each set after the first to the next XCH or XXCH set. A frame with what this decoder
+from, each set after the first to the next XCH or XXCH set, with that set's own `SHUFF` and
+transient modes; and that XCH in the core frame is left out where the substream has XXCH. A
+frame with what this decoder
 doesn't decode is decoded without it and marked incomplete (`Frame::complete`), so a host can
 fall back to ffmpeg: LBR and lossless audio in the substream; XCH of more than one channel or
 over a core without both surrounds; XXCH sets of more than two channels, and joint intensity
@@ -41,9 +43,12 @@ speakers for the core that one of its sets feeds, is decoded without its XCH and
 the core named by `AMODE`, and marked incomplete.
 
 Damaged extension data (a sync word not where the sizes say, a CRC that doesn't match, fields
-past their tables, or data that run out) cost only the extension, not the frame. XBR's header
-CRC is checked although ffmpeg's decoder doesn't check it, so a frame whose XBR header alone is
-damaged comes out as the core where ffmpeg's adds the residuals. With damaged data the core comes
+past their tables, or data that run out) cost only the extension, not the frame. XBR stops where
+its damage is found, as ffmpeg's decoder stops: the residuals read before it are added, the rest
+of that set and the sets after it aren't, and the frame is marked damaged. XBR's header CRC is
+checked although ffmpeg's decoder doesn't check it, so a frame whose XBR header alone is
+damaged comes out as the core where ffmpeg's adds the residuals: 3.5e-4 apart on a real stream,
+up to 0.016 on a crafted one. With damaged XCH, XXCH or X96 data the core comes
 out as it was coded, its embedded downmix not undone, and the frame is marked damaged
 (`Frame::damaged`) but not incomplete, since ffmpeg gives the same audio. The stream keeps its
 channels and rate, so a host never sees them change: the extension channels of the last frame

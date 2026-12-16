@@ -26,6 +26,8 @@ FILES = {
 XBR = {
     "ext-xbr.dtshd": [0, 2, 1, 4, 5, 3],
     "ext-xbr-sets.dtshd": [0, 2, 1, 6, 7, 3, 4, 5],
+    "ext-xbr-damaged.dtshd": [0, 2, 1, 6, 7, 3, 4, 5],
+    "ext-xch-xxch-xbr.dtshd": [0, 2, 1, 6, 7, 3, 4, 5],
 }
 POINTS = 24
 

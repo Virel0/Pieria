@@ -1,5 +1,7 @@
 //! Decodes the streams with XBR residuals that `tests/files/make.sh` writes with the crate's frame
-//! writer (over a 5.1 core with transients; over a 7.1 stream's core and its XXCH channels) and
+//! writer (over a 5.1 core with transients and the 7-bit scale factor table; over a 7.1 stream's
+//! core and its XXCH channels, whose `SHUFF` and transient modes aren't the core's; the same with
+//! the first set damaged; and with XCH in the core frame beside XXCH in the substream) and
 //! compares every channel with ffmpeg's decode of them, sampled in `tests/files/xbr-reference.txt`
 //! as `extensions.rs` compares the other extensions.
 
@@ -25,7 +27,10 @@ fn decode(name: &str) -> Vec<Vec<f32>> {
     let (mut at, mut channels) = (0, Vec::new());
     while at < data.len() {
         let (frame, len) = decoder.decode(&data[at..]).unwrap();
-        assert!(frame.complete && !frame.damaged, "{name}: XBR not decoded");
+        // ext-xbr-damaged's first set ends in a broken DSYNC word in every frame.
+        let damaged = name.contains("damaged");
+        assert!(frame.complete, "{name}: XBR stepped over");
+        assert_eq!(frame.damaged, damaged, "{name}");
         channels.resize(usize::from(frame.audio.channels), Vec::new());
         for (c, channel) in channels.iter_mut().enumerate() {
             channel.extend_from_slice(frame.audio.channel(c).unwrap());
@@ -66,6 +71,7 @@ fn xbr_matches_ffmpeg() {
         );
         lines += 1;
     }
-    // Every channel of both: 5.1 and 7.1.
-    assert_eq!(lines, 6 + 8);
+    // Every channel of each: 5.1, then three 7.1 streams (XXCH and XBR, the same with XBR's
+    // first set damaged, and with XCH in the core frame beside them).
+    assert_eq!(lines, 6 + 8 + 8 + 8);
 }

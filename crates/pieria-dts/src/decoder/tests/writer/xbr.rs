@@ -15,6 +15,8 @@ pub(in crate::decoder) struct Xbr {
     pub(in crate::decoder) transients: bool,
     /// The lowest and highest `ABITSH` a subband may take.
     pub(in crate::decoder) abits: (u8, u8),
+    /// A set whose last `DSYNC` word is written wrong, as damage.
+    pub(in crate::decoder) damaged: Option<usize>,
 }
 
 /// A `SEL` that names no Huffman code book.
@@ -22,19 +24,26 @@ const NO_HUFFMAN: u8 = 7;
 
 impl Xbr {
     /// The XBR frame for a core frame of `core`, whose subframes chose `tmodes`, by subframe
-    /// and channel.
+    /// and channel, and whose channels have `shuff`, the core's then its sets'.
     pub(in crate::decoder) fn write(
         &self,
         core: &Spec,
         tmodes: &[Vec<[u8; 32]>],
+        shuff: &[u8],
         rng: &mut Random,
     ) -> Vec<u8> {
         let mut first = 0;
         let bodies: Vec<Vec<u8>> = self
             .bands
             .iter()
-            .map(|bands| {
-                let body = self.set(core, tmodes, first, bands, rng);
+            .enumerate()
+            .map(|(index, bands)| {
+                let place = Place {
+                    first,
+                    shuff,
+                    damaged: self.damaged == Some(index),
+                };
+                let body = self.set(core, tmodes, &place, bands, rng);
                 first += bands.len();
                 body
             })
@@ -63,19 +72,20 @@ impl Xbr {
         head
     }
 
-    /// One channel set's subframes, its channels from channel `first` on.
+    /// One channel set's subframes, its channels from channel `place.first` on.
     fn set(
         &self,
         core: &Spec,
         tmodes: &[Vec<[u8; 32]>],
-        first: usize,
+        place: &Place<'_>,
         bands: &[usize],
         rng: &mut Random,
     ) -> Vec<u8> {
+        let first = place.first;
         let mut w = Writer::default();
         let (lo, hi) = self.abits;
         for (s, &ssc) in core.subframes.iter().enumerate() {
-            let shuff = |ch: usize| core.shuff.get(first + ch).copied().unwrap_or(0);
+            let shuff = |ch: usize| place.shuff.get(first + ch).copied().unwrap_or(0);
             let tmode = |ch: usize, n: usize| {
                 let t = tmodes[s].get(first + ch).map_or(0, |t| t[n]);
                 if self.transients { t } else { 0 }
@@ -98,8 +108,9 @@ impl Xbr {
             for ch in 0..bands.len() {
                 w.put(if shuff(ch) == 6 { 7 } else { 6 }, 3);
             }
+            // Indexes both tables have, so that the wrong table gives other scale factors.
             for (ch, a) in abits.iter().enumerate() {
-                let (low, span) = if shuff(ch) == 6 { (40, 40) } else { (20, 20) };
+                let (low, span) = if shuff(ch) == 6 { (30, 30) } else { (20, 20) };
                 for (n, _) in a.iter().enumerate().filter(|(_, a)| **a > 0) {
                     for _ in 0..1 + usize::from(tmode(ch, n) > 0) {
                         w.put(low + rng.below(span), if shuff(ch) == 6 { 7 } else { 6 });
@@ -113,10 +124,26 @@ impl Xbr {
                     }
                 }
                 if sub + 1 == ssc || core.sync_each {
-                    w.put(0xffff, 16);
+                    let last = s + 1 == core.subframes.len() && sub + 1 == ssc;
+                    w.put(
+                        if last && place.damaged {
+                            0xfffe
+                        } else {
+                            0xffff
+                        },
+                        16,
+                    );
                 }
             }
         }
         w.bytes
     }
+}
+
+/// Where a set's channels start among the frame's, every channel's `SHUFF`, and whether the
+/// set is written damaged.
+struct Place<'a> {
+    first: usize,
+    shuff: &'a [u8],
+    damaged: bool,
 }

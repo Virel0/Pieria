@@ -58,8 +58,8 @@ pub struct FixedDecoder {
     extra: Vec<Extra>,
     /// The speakers an XXCH header says the core's channels feed.
     core_speakers: Option<u32>,
-    /// XBR's residual subband samples of each channel set, before they are added.
-    residual: Vec<Box<Subbands<i32>>>,
+    /// XBR's residual subband samples of a channel set, before they are added.
+    residual: Option<Box<Subbands<i32>>>,
     /// The speaker of each output channel of the frame before, in coded order.
     order: Vec<u32>,
 }
@@ -100,7 +100,7 @@ impl Default for FixedDecoder {
             sets: Vec::new(),
             extra: Vec::new(),
             core_speakers: None,
-            residual: Vec::new(),
+            residual: None,
             order: Vec::new(),
         }
     }

@@ -7,16 +7,17 @@ use super::writer::{Extension, Spec, Xbr, zero};
 use super::{Decoder, five_one, stream};
 
 /// XBR for sets of `channels`, every subband to `bands`.
-fn xbr(channels: &[usize], bands: usize) -> Xbr {
+pub(super) fn xbr(channels: &[usize], bands: usize) -> Xbr {
     Xbr {
         bands: channels.iter().map(|&c| vec![bands; c]).collect(),
         transients: false,
         abits: (0, 12),
+        damaged: None,
     }
 }
 
 /// `core` with XBR `x` in a substream after it.
-fn with(core: &Spec, x: Xbr) -> Spec {
+pub(super) fn with(core: &Spec, x: Xbr) -> Spec {
     let mut s = core.clone();
     s.extension = Some(Box::new(Extension {
         substream: false,
@@ -31,7 +32,7 @@ fn with(core: &Spec, x: Xbr) -> Spec {
 
 /// A smaller core than `five_one`'s, as `extended`'s: two subframes of two subsubframes, no
 /// scale factor adjustments.
-fn small() -> Spec {
+pub(super) fn small() -> Spec {
     let mut s = five_one();
     s.subframes = vec![2, 2];
     s.top = 8;
@@ -129,7 +130,7 @@ fn probes() -> Vec<(String, Vec<u8>)> {
 }
 
 /// Decodes every frame of `data`; gives whether each was complete and not damaged.
-fn decode(data: &[u8]) -> Vec<(bool, bool)> {
+pub(super) fn decode(data: &[u8]) -> Vec<(bool, bool)> {
     let mut decoder = Decoder::default();
     let (mut at, mut out) = (0, Vec::new());
     while at < data.len() {
@@ -158,21 +159,40 @@ fn lossless(mask: u32) -> Option<(Vec<u8>, usize)> {
 /// each core frame, whose decode is the core's in fixed point, XBR over a 5.1 core, XCH, and
 /// XXCH with XBR for its channels.
 pub(super) fn crafted() -> Vec<(&'static str, Vec<u8>)> {
-    let base = small();
+    let mut base = small();
+    // The 7-bit scale factor table for two of the core's channels.
+    base.shuff = vec![6, 5, 6, 0, 1];
     let mut x = xbr(&[5], 16);
     x.transients = true;
     x.abits = (0, 16);
     let plain = with(&base, x);
+    // An XXCH set whose SHUFF and transient modes aren't the core's.
     let mut sets = with(&base, xbr(&[5, 2], 12));
     let ext = sets.extension.as_mut().unwrap();
     ext.substream = true;
-    ext.xxch = Some((SIDES, vec![rears(&base, 55)]));
+    let mut rear = rears(&base, 55);
+    rear.spec.shuff = vec![5, 6];
+    ext.xxch = Some((SIDES, vec![rear]));
+    ext.xbr.as_mut().unwrap().transients = true;
+    let mut damaged = sets.clone();
+    damaged
+        .extension
+        .as_mut()
+        .unwrap()
+        .xbr
+        .as_mut()
+        .unwrap()
+        .damaged = Some(0);
+    let mut cs = channels(&base, 1);
+    cs.top = 6;
+    // XCH in the core frame beside XXCH in the substream: XCH is left out.
+    let mut beside = sets.clone();
+    beside.es = true;
+    beside.extension.as_mut().unwrap().xch = Some(cs.clone());
     let mut over_xbr = plain.clone();
     over_xbr.extension.as_mut().unwrap().xll = lossless(0x3F);
     let mut over_xch = with(&base, xbr(&[5], 32));
     over_xch.es = true;
-    let mut cs = channels(&base, 1);
-    cs.top = 6;
     let ext = over_xch.extension.as_mut().unwrap();
     ext.xbr = None;
     ext.xch = Some(cs);
@@ -182,6 +202,8 @@ pub(super) fn crafted() -> Vec<(&'static str, Vec<u8>)> {
     vec![
         ("ext-xbr.dtshd", stream(&plain, 2, 51)),
         ("ext-xbr-sets.dtshd", stream(&sets, 2, 52)),
+        ("ext-xbr-damaged.dtshd", stream(&damaged, 2, 56)),
+        ("ext-xch-xxch-xbr.dtshd", stream(&beside, 2, 57)),
         ("xll-ext-xbr.dtshd", stream(&over_xbr, 2, 53)),
         ("xll-ext-xch.dtshd", stream(&over_xch, 2, 54)),
         ("xll-ext-xxch.dtshd", stream(&over_xxch, 2, 55)),

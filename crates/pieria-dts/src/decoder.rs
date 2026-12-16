@@ -93,8 +93,8 @@ pub struct Decoder {
     speakers: Vec<u32>,
     /// What X96 decoding keeps between frames.
     wide: Wide,
-    /// XBR's residual subband samples of each channel set, before they are added.
-    residual: Vec<Box<Subbands>>,
+    /// XBR's residual subband samples of a channel set, before they are added.
+    residual: Option<Box<Subbands>>,
     /// Each of the frame's subframes' transient modes, which XBR takes.
     transients: Box<[subframe::Transients; 16]>,
     /// The channel sets and core speakers of the last frame whose XCH or XXCH data decoded,
@@ -142,7 +142,7 @@ impl Decoder {
             core_speakers: None,
             speakers: Vec::new(),
             wide: Wide::default(),
-            residual: Vec::new(),
+            residual: None,
             transients: Box::new([[[0; BANDS]; CHANNELS]; 16]),
             last_sets: Vec::new(),
             last_core: None,

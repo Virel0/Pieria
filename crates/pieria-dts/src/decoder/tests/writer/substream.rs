@@ -42,8 +42,9 @@ pub(super) fn substream(core: &Spec, parts: &Parts<'_>) -> Vec<u8> {
     a.put(0, 2); // no DRC or dialogue normalisation
     a.put(0, 2); // coding mode 0
     let has = |x: Option<&[u8]>, bit: u32| if x.is_some() { bit } else { 0 };
-    let lossless = if xll.is_some() { 0x200 | in_core } else { 0 };
-    let components = 0x001 | has(xbr, 0x020) | has(xxch, 0x040) | has(x96, 0x080) | lossless;
+    let lossless = if xll.is_some() { 0x200 } else { 0 };
+    let components =
+        0x001 | in_core | has(xbr, 0x020) | has(xxch, 0x040) | has(x96, 0x080) | lossless;
     a.put(components, 12);
     if let Some(x) = xbr {
         a.put(x.len() as u32 - 1, 14);

@@ -132,14 +132,14 @@ impl FixedDecoder {
 
     /// Adds the residuals of the XBR frame `data` to the core's subband samples and the
     /// extension sets': its first channel set to the core's channels, each after it to the
-    /// channels of the set in its place. Nothing is added unless every set decodes.
+    /// channels of the set in its place, each with that set's own `SHUFF` and transient modes.
+    /// Damaged XBR data are an error.
     fn add_xbr(&mut self, data: &[u8], h: &Header, slots: &[(usize, usize)]) -> Result<(), Error> {
         let mut targets = vec![Target {
             subbands: &mut self.subbands,
             channels: h.channels,
             shuff: &h.shuff,
             transients: &self.transients,
-            silent: false,
         }];
         for (set, extra) in self.sets.iter().zip(self.extra.iter_mut()) {
             targets.push(Target {
@@ -147,14 +147,20 @@ impl FixedDecoder {
                 channels: set.header.channels,
                 shuff: &set.header.shuff,
                 transients: &extra.transients,
-                silent: false,
             });
         }
-        if !xbr::apply(data, &mut targets, slots, h.sync_each, &mut self.residual)? {
-            return Err(unsupported(
+        let residual = self
+            .residual
+            .get_or_insert_with(|| Box::new([[[0; BANDS]; SLOTS]; CHANNELS]));
+        match xbr::apply(data, &mut targets, slots, h.sync_each, residual)? {
+            Some(false) => Ok(()),
+            Some(true) => Err(Error::Invalid {
+                at: 0,
+                what: "damaged DTS-HD XBR data",
+            }),
+            None => Err(unsupported(
                 "DTS-HD XBR for channels the core and its extensions don't have",
-            ));
+            )),
         }
-        Ok(())
     }
 }

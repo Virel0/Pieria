@@ -277,8 +277,10 @@ pub(crate) struct Located<'a> {
 }
 
 /// Finds the channel sets XCH or XXCH add to the frame `parts` holds, whose core `h` heads: XCH
-/// or XXCH in the core frame, else XXCH in the substream's first asset. A set this decoder
-/// doesn't decode is left out with those after it, which may mix into it.
+/// or XXCH in the core frame, else XXCH in the substream's first asset. XCH in the core frame
+/// is left out where the substream has XXCH, as ffmpeg's decoder leaves it out
+/// (`docs/observations/dts-extensions.md`). A set this decoder doesn't decode is left out with
+/// those after it, which may mix into it.
 pub(crate) fn locate<'a>(parts: &Parts<'a>, h: &Header) -> Result<Located<'a>, Error> {
     let (core, from) = (parts.core, parts.audio_end);
     let mut located = Located {
@@ -286,7 +288,9 @@ pub(crate) fn locate<'a>(parts: &Parts<'a>, h: &Header) -> Result<Located<'a>, E
         core_speakers: None,
         skipped: false,
     };
+    let substream_xxch = parts.asset.as_ref().is_some_and(|a| a.xxch.is_some());
     match h.core.extension {
+        Some(XCH) if substream_xxch => {}
         Some(XCH) => {
             let at = extension::find(core, from, XCH_SYNC, |at| extension::xch_fits(core, at))
                 .ok_or(Error::Invalid {

@@ -11,7 +11,7 @@ use crate::bits::Bits;
 use crate::extension::{crc_checks, word_at};
 use crate::header::{BANDS, CHANNELS};
 use crate::sample::Sample;
-use crate::subframe::{self, PER_SUBSUBFRAME, SLOTS, Subbands, Transients};
+use crate::subframe::{self, PER_SUBSUBFRAME, Subbands, Transients};
 use crate::tables::{RMS_6, RMS_7};
 
 /// XBR's sync word (6.3.5).
@@ -105,7 +105,8 @@ impl Xbr {
     /// channels from the first, for each of `subframes`, the core's; `shuff` gives each
     /// channel's `SHUFF`, which picks its scale factor table, and `sync_each` says whether
     /// `DSYNC` ends every subsubframe (`ASPF`). Subbands past a channel's coded ones are left as
-    /// they were.
+    /// they were. Gives the slot the residuals reach, every subsubframe read whole counted
+    /// whether or not its `DSYNC` word follows, and the error that stopped them, if one did.
     pub(crate) fn decode<S: Sample>(
         &self,
         data: &[u8],
@@ -114,23 +115,27 @@ impl Xbr {
         subframes: &[Subframe<'_>],
         sync_each: bool,
         out: &mut Subbands<S>,
-    ) -> Result<(), Error> {
-        let set = self
-            .sets
-            .get(index)
-            .ok_or(invalid("a DTS-HD XBR channel set its header doesn't have"))?;
-        if set.channels > CHANNELS || set.bands.iter().any(|&b| b > BANDS) {
-            return Err(invalid("a DTS-HD XBR channel set past the core's channels"));
-        }
-        let bytes = data
-            .get(set.start..set.start + set.size)
-            .ok_or(invalid("DTS-HD XBR channel sets past their data"))?;
-        let mut r = Bits::new(bytes);
-        for sub in subframes {
-            let side = self.side(&mut r, set, shuff, sub.tmode)?;
-            audio(&mut r, set, &side, sub, sync_each, out)?;
-        }
-        Ok(())
+    ) -> (usize, Result<(), Error>) {
+        let mut done = 0;
+        let decoded = (|| {
+            let set = self
+                .sets
+                .get(index)
+                .ok_or(invalid("a DTS-HD XBR channel set its header doesn't have"))?;
+            if set.channels > CHANNELS || set.bands.iter().any(|&b| b > BANDS) {
+                return Err(invalid("a DTS-HD XBR channel set past the core's channels"));
+            }
+            let bytes = data
+                .get(set.start..set.start + set.size)
+                .ok_or(invalid("DTS-HD XBR channel sets past their data"))?;
+            let mut r = Bits::new(bytes);
+            for sub in subframes {
+                let side = self.side(&mut r, set, shuff, sub.tmode)?;
+                audio(&mut r, set, &side, sub, sync_each, out, &mut done)?;
+            }
+            Ok(())
+        })();
+        (done, decoded)
     }
 
     /// Reads one subframe's side information (table 6-14): each subband's quantizer and its
@@ -221,7 +226,8 @@ struct Channel {
 }
 
 /// Reads one subframe's residual samples (table 6-15) into `out` from the subframe's first slot,
-/// for each channel's coded subbands, zero where a subband has no bits.
+/// for each channel's coded subbands, zero where a subband has no bits; `done` follows the slot
+/// they reach, a subsubframe counted once its samples are read.
 fn audio<S: Sample>(
     r: &mut Bits<'_>,
     set: &Set,
@@ -229,6 +235,7 @@ fn audio<S: Sample>(
     sub: &Subframe<'_>,
     sync_each: bool,
     out: &mut Subbands<S>,
+    done: &mut usize,
 ) -> Result<(), Error> {
     for s in 0..sub.subsubframes {
         let at = sub.at + s * PER_SUBSUBFRAME;
@@ -264,6 +271,7 @@ fn audio<S: Sample>(
                 }
             }
         }
+        *done = at + PER_SUBSUBFRAME;
         if (s + 1 == sub.subsubframes || sync_each) && r.read(16)? != 0xffff {
             return Err(r.invalid("a DTS-HD XBR subsubframe without its DSYNC word"));
         }
@@ -278,23 +286,27 @@ pub(crate) struct Target<'a, S> {
     pub(crate) channels: usize,
     pub(crate) shuff: &'a [u8],
     pub(crate) transients: &'a [Transients; 16],
-    /// Whether the set stands in, silent, for damaged data: nothing is added to it.
-    pub(crate) silent: bool,
 }
 
 /// Decodes the XBR frame `data` and adds its residuals to `targets`, its first channel set to
 /// the first target, the core, and each after it to the next; `slots` gives the core's
-/// subframes' first slots and slots, `sync_each` its `ASPF`. `residual` keeps each set's
-/// residuals between frames. Says false, adding nothing, where a set codes more channels than
-/// its target has; nothing is added either unless every set decodes.
+/// subframes' first slots and slots, `sync_each` its `ASPF`. `residual` keeps a set's residuals
+/// between frames. Gives `None`, adding nothing, where a set codes more channels than its target
+/// has; else whether a set was damaged. As ffmpeg's decoder does, damage stops the sets where
+/// it is found: what was read before it is added, the rest of that set and the sets after it
+/// aren't (`docs/observations/dts-extensions.md`). A damaged header adds nothing.
 pub(crate) fn apply<S: Sample>(
     data: &[u8],
     targets: &mut [Target<'_, S>],
     slots: &[(usize, usize)],
     sync_each: bool,
-    residual: &mut Vec<Box<Subbands<S>>>,
-) -> Result<bool, Error> {
-    let frame = header(data)?;
+    residual: &mut Box<Subbands<S>>,
+) -> Result<Option<bool>, Error> {
+    let frame = match header(data) {
+        Ok(frame) => frame,
+        Err(Error::Invalid { .. } | Error::Truncated { .. }) => return Ok(Some(true)),
+        Err(e) => return Err(e),
+    };
     let fits = frame.sets.len() <= targets.len()
         && frame
             .sets
@@ -302,14 +314,9 @@ pub(crate) fn apply<S: Sample>(
             .zip(targets.iter())
             .all(|(set, target)| set.channels <= target.channels);
     if !fits {
-        return Ok(false);
+        return Ok(None);
     }
-    if residual.len() < frame.sets.len() {
-        residual.resize_with(frame.sets.len(), || {
-            Box::new([[[S::default(); BANDS]; SLOTS]; CHANNELS])
-        });
-    }
-    for (index, (out, target)) in residual.iter_mut().zip(targets.iter()).enumerate() {
+    for (index, (set, target)) in frame.sets.iter().zip(targets.iter_mut()).enumerate() {
         let subframes: Vec<Subframe<'_>> = slots
             .iter()
             .zip(target.transients)
@@ -319,15 +326,16 @@ pub(crate) fn apply<S: Sample>(
                 tmode,
             })
             .collect();
-        frame.decode(data, index, target.shuff, &subframes, sync_each, out)?;
-    }
-    let blocks = slots.iter().map(|&(_, n)| n).sum();
-    for ((set, out), target) in frame.sets.iter().zip(residual.iter()).zip(targets) {
-        if !target.silent {
-            add(target.subbands, out, set, 0..blocks);
+        let (done, decoded) =
+            frame.decode(data, index, target.shuff, &subframes, sync_each, residual);
+        add(target.subbands, residual, set, 0..done);
+        match decoded {
+            Ok(()) => {}
+            Err(Error::Invalid { .. } | Error::Truncated { .. }) => return Ok(Some(true)),
+            Err(e) => return Err(e),
         }
     }
-    Ok(true)
+    Ok(Some(false))
 }
 
 /// Adds the residuals `residual` holds to `out`, for `channels` channels, each to its first
