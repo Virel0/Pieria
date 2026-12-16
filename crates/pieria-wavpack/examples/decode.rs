@@ -3,13 +3,16 @@
 //! `-f s32le` gives them, and floats as `f32le`:
 //! `cargo run --release --example decode -- FILE [threads N] [correction WVC]`. A WavPack file's
 //! frames decode on as many threads as `Threads::default` gives, or `N`; a Matroska track's on
-//! one. A hybrid file decodes with the correction file `WVC` where given.
+//! one. A hybrid file decodes with the correction file `WVC` where given, and a hybrid Matroska
+//! track with the correction blocks its blocks carry.
 
 use std::io::Write;
 use std::ops::ControlFlow;
 
 use pieria_core::{Error, Limits, Threads};
-use pieria_wavpack::{Decoder, Frame, Samples, each_frame_threaded_corrected, matroska_blocks};
+use pieria_wavpack::{
+    Decoder, Frame, MatroskaCorrections, Samples, each_frame_threaded_corrected, matroska_blocks,
+};
 
 fn write(out: &mut impl Write, frame: &Frame<'_>, bytes: &mut Vec<u8>) -> std::io::Result<()> {
     let (channels, len) = match frame.samples {
@@ -69,9 +72,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         let mut decoder = Decoder::new(limits);
         pieria_mkv::each_frame(&file, &mkv, &[track.number], None, &limits, |f| {
+            let addition = f.additions.iter().find(|m| m.id == 1);
+            let mut corrections = MatroskaCorrections::new(addition.map_or(&[], |m| &m.data));
             for block in matroska_blocks(&f.data, version) {
                 let Ok((header, body)) = block else { break };
-                if let Ok(Some(frame)) = decoder.block(&header, body) {
+                let paired = corrections.paired(&header);
+                if let Ok(Some(frame)) = decoder.block_corrected(&header, body, paired) {
                     write(&mut out, &frame, &mut bytes).map_err(|_| Error::Thread)?;
                 }
             }

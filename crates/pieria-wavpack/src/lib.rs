@@ -17,7 +17,8 @@
 //! [`matroska_blocks`] splits a Matroska block into its WavPack blocks. Hybrid (lossy) blocks
 //! decode to their lossy samples as WavPack's own decoder gives them, and with their correction
 //! file's blocks ([`Decoder::block_corrected`], [`each_frame_corrected`],
-//! [`each_frame_threaded_corrected`]) to the lossless ones
+//! [`each_frame_threaded_corrected`]), or the correction blocks a Matroska block carries
+//! ([`MatroskaCorrections`]), to the lossless ones
 //! (`docs/observations/wavpack-hybrid.md`, `docs/decisions/wavpack-hybrid.md`). DSD audio isn't
 //! decoded.
 
@@ -37,7 +38,7 @@ mod threaded;
 mod words;
 
 pub use decoder::{Block, Decoder, FloatBlock, Frame, MAX_BLOCK_SAMPLES, Samples};
-pub use file::{each_frame, each_frame_corrected, matroska_blocks};
+pub use file::{MatroskaCorrections, each_frame, each_frame_corrected, matroska_blocks};
 pub use header::{HEADER, Header};
 pub use setup::{Layout, layout};
 pub use threaded::{each_frame_threaded, each_frame_threaded_corrected};

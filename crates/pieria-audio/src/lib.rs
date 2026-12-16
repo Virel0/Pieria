@@ -24,7 +24,8 @@
 //! - **ALAC** (`pieria-alac`): in MP4 and Matroska.
 //! - **WavPack** (`pieria-wavpack`): WavPack files, and in Matroska; hybrid files with their
 //!   correction file where the source has one ([`Source::companion`](pieria_core::Source::companion)),
-//!   and lossy where it hasn't.
+//!   hybrid Matroska tracks with the correction blocks their blocks carry, and both lossy where
+//!   there's no correction.
 //! - **TrueHD** (`pieria-truehd`): raw, and in Matroska, MP4 and Blu-ray transport streams
 //!   (beside the AC-3 stream that shares its packets); its presentation of up to eight
 //!   channels, the bed of a stream with Dolby Atmos.

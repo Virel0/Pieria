@@ -153,6 +153,32 @@ where flag bit 8 is set (Pieria reads them either way), and refuses crafted valu
 header's magnitude field (bits 18 to 22); with 30 or 31 there it accepts or refuses by no rule
 observed, so the crafted blocks use the encoder's 23.
 
+## In Matroska
+
+This part comes from the specifications, not from observation. The Matroska codec mappings
+document's `A_WAVPACK4` entry and its "WavPack" section ("Hybrid Storage") carry a hybrid
+stream's correction file in the BlockAdditional of a BlockMore whose BlockAddID is 1, which RFC
+9559 (section 5.1.3.5.2.3) gives to data the codec defines. The Block holds the lossy frame as
+it would without the correction (`wavpack-blocks.md`), so a reader or a copy that drops the
+BlockAdditional still has a lossy stream. The BlockAdditional holds, for each of the frame's
+blocks in order, the correction block's checksum, then its size less the 32-byte header where
+the frame has more than one block, then its sub-blocks. The rest of a correction block's header
+is its main block's, as in a correction file. Pieria tells a frame of one block by the block's
+flags (initial and final both set), as it does for the Block; the mapping says "mono/stereo"
+and "multichannel" for the same two cases.
+
+The mapping also asks for a BlockAdditionMapping on the track with BlockAddIDType 1. RFC 9559
+gives BlockAddIDValue a range of 2 and up, which can't name BlockAddID 1, so the test files
+carry the mapping without a value; Pieria reads the correction from BlockAddID 1 whatever the
+track's mappings say.
+
+No third-party Matroska file with hybrid WavPack and its correction was available, so this
+layout rests on the specification alone: no muxer's output was observed. The test files
+(`crates/pieria-audio/tests/wavpack_matroska_hybrid.rs`) are built from the 16 `.wv` and `.wvc`
+pairs above with Pieria's own Matroska writer, laid out as the mapping says. Each decodes from
+Matroska to the encoder's source with its corrections, and to `wvunpack -i`'s lossy output
+without them.
+
 ## Where wvunpack and ffmpeg's decoder differ, and Pieria
 
 `wvunpack` decodes a block with the hybrid flag but no hybrid profile as if it were lossless; no

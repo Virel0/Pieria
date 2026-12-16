@@ -16,9 +16,11 @@ use crate::speakers;
 pub(crate) use crate::stream::ByteStream;
 
 mod dts;
+mod wavpack;
 
 pub(crate) use dts::Place;
 use dts::{DtsFrames, dts};
+use wavpack::WavPackFrames;
 
 /// The most bytes a raw stream keeps ahead of the frame being decoded: more than an E-AC-3
 /// frame with its dependent substreams, or a DTS core frame with a DTS-HD substream, can take.
@@ -48,9 +50,8 @@ pub(crate) enum Frames {
     Aac(Box<AacFrames>),
     /// ALAC frames, each whole in a packet.
     Alac(Box<pieria_alac::Decoder>, Vec<u32>),
-    /// WavPack blocks from Matroska, a frame's to a packet, the format version the track's
-    /// setup gives, and the speakers of the channel mask last seen.
-    WavPack(Box<pieria_wavpack::Decoder>, u16, Option<(u32, Vec<u32>)>),
+    /// WavPack blocks from Matroska, a frame's to a packet.
+    WavPack(Box<WavPackFrames>),
     /// TrueHD access units, and the speakers of the channels last decoded.
     TrueHd(Box<pieria_truehd::Decoder>, Vec<u32>),
 }
@@ -169,15 +170,16 @@ impl Frames {
     /// A decoder of WavPack blocks from Matroska, whose codec private data holds the format
     /// version (observed: ffmpeg writes 0x410 there).
     pub(crate) fn wavpack(private: &[u8], limits: &Limits) -> Self {
-        let version = match private {
-            [a, b, ..] => u16::from_le_bytes([*a, *b]),
-            _ => 0x410,
-        };
-        Self::WavPack(
-            Box::new(pieria_wavpack::Decoder::new(*limits)),
-            version,
-            None,
-        )
+        Self::WavPack(Box::new(WavPackFrames::new(private, limits)))
+    }
+
+    /// Gives the next packet's correction blocks, the BlockAdditional with BlockAddID 1 its
+    /// Matroska block carries, empty where it has none: a hybrid WavPack stream's packet decodes
+    /// with them to the lossless samples. Other decoders take none.
+    pub(crate) fn correction(&mut self, data: Vec<u8>) {
+        if let Self::WavPack(frames) = self {
+            frames.correction = data;
+        }
     }
 
     /// Whether the frames carry checks that make a false sync practically impossible, so that
@@ -320,17 +322,7 @@ impl Frames {
             }
             Self::Opus(decoder, speakers) => opus(decoder, speakers, data, sink),
             Self::Aac(frames) => aac(frames, data, sink),
-            Self::WavPack(decoder, version, layout) => {
-                let mut sent = Ok(ControlFlow::Continue(()));
-                for block in pieria_wavpack::matroska_blocks(data, *version) {
-                    let (header, body) = block?;
-                    if let Some(frame) = decoder.block(&header, body)? {
-                        let (audio, order) = wavpack_audio(&frame, layout);
-                        sent = sink.send(&audio, order);
-                    }
-                }
-                Ok(sent.map(|flow| (flow, data.len())))
-            }
+            Self::WavPack(frames) => frames.decode(data, sink),
             Self::Alac(decoder, speakers) => {
                 let block = decoder.decode(data)?;
                 Ok(sink

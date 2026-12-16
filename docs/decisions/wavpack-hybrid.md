@@ -21,12 +21,26 @@ checksum, or the main block's, wrong) fails its block as any damaged block does.
 command line, which opens files by name, gives a `.wv` file the `.wvc` file beside it, where
 there is one, for the commands that decode audio.
 
+In Matroska, the correction blocks come in the BlockAdditional with BlockAddID 1, as the
+Matroska codec mappings' `A_WAVPACK4` entry lays them out: `MatroskaCorrections` pairs each with
+the block of the frame at its place, and `pieria-audio` decodes a hybrid track with them. The
+same rules apply as for a correction file. A block whose BlockAdditional is missing or empty
+decodes lossy. So does a block whose correction is cut short, or says it's larger than what's
+left, and with it every later block of the frame. A non-hybrid block's correction is skipped. A
+correction block that is all there but doesn't decode fails its block. The track's
+BlockAdditionMapping isn't required, since RFC 9559 gives BlockAddID 1 to the codec. No other
+tool's Matroska file with hybrid WavPack was available, so the layout follows the specification
+alone (`docs/observations/wavpack-hybrid.md`).
+
 Hybrid blocks decode on a path of their own, so lossless decoding runs the same code as before.
 
 Why: `wvunpack` is the format's reference decoder and the one that reads correction files, and
 hybrid files are lossy, so its output, not the encoder's input, is what a lossy decode must
 match; with the correction file the encoder's input checks every detail exactly. A companion on
 the source keeps the correction file out of every function between the command line and the
-decoder, and leaves hosts that hand Pieria their own sources free to give one or not.
+decoder, and leaves hosts that hand Pieria their own sources free to give one or not. Reading
+Matroska's corrections by default follows the mapping, which puts them there for lossless
+playback; a missing or cut one costs only the lossless samples, as a missing correction file
+does.
 
 Date: 2026-12-15
