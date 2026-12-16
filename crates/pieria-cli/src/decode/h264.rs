@@ -84,15 +84,9 @@ fn decode_failure(e: DecodeError) -> Failure {
     }
 }
 
-/// Writes a frame's planes: the NV12 frame's luma, then its interleaved chroma split in two.
-fn write_frame(out: &mut impl Write, f: &Frame<'_>, planar: &mut Vec<u8>) -> std::io::Result<()> {
-    let (w, h) = (f.size[0] as usize, f.size[1] as usize);
-    let (luma, chroma) = f.data.split_at(w * h);
-    out.write_all(luma)?;
-    planar.clear();
-    planar.extend(chroma.iter().step_by(2));
-    planar.extend(chroma.iter().skip(1).step_by(2));
-    out.write_all(planar)
+/// Writes a frame's planes, which the decoder hands on apart (`Decoder::set_planar`).
+fn write_frame(out: &mut impl Write, f: &Frame<'_>) -> std::io::Result<()> {
+    out.write_all(f.data)
 }
 
 /// Decodes the H.264 stream `input` into `output`.
@@ -119,8 +113,9 @@ pub(crate) fn decode(
     let threads =
         threads.unwrap_or_else(|| pieria_h264::default_threads(pieria_core::Threads::free()));
     let mut units = Units::new(file, &limits);
-    let (mut sizes, mut planar) = (Vec::<Sizes>::new(), Vec::new());
+    let mut sizes = Vec::<Sizes>::new();
     let decoded = decode_threaded(threads, limits, |d| -> Result<Stats, Failure> {
+        d.set_planar(true);
         let mut sink = |f: &Frame<'_>| {
             match sizes.last_mut() {
                 Some(run) if [run.width, run.height] == f.size => run.frames += 1,
@@ -130,7 +125,7 @@ pub(crate) fn decode(
                     frames: 1,
                 }),
             }
-            write_frame(&mut out, f, &mut planar)
+            write_frame(&mut out, f)
         };
         while let Some(nal) = units
             .next_unit()

@@ -9,7 +9,9 @@ pub struct Frame<'a> {
     /// Its width and height, after cropping.
     pub size: [u32; 2],
     /// Its samples as NV12: the luma plane, then Cb and Cr interleaved at half size (rounded
-    /// up, for odd sizes), with no padding.
+    /// up, for odd sizes), with no padding. Planar instead, the luma plane, then the Cb plane,
+    /// then the Cr plane, where the decoder was asked for that
+    /// ([`Decoder::set_planar`](crate::Decoder::set_planar)).
     pub data: &'a [u8],
     /// Its `PicOrderCnt()`.
     pub order: i32,
@@ -43,6 +45,23 @@ pub struct Stats {
 
 /// Where a picture's output rectangle lies: left, top, width and height in luma samples.
 pub(crate) type Crop = [usize; 4];
+
+/// Writes the `crop` part of `picture`, a frame which is finished, to `out` as three planes, Y,
+/// Cb then Cr: each line copied as it is, with nothing to interleave.
+pub(crate) fn planar(picture: View<'_>, crop: Crop, out: &mut Vec<u8>) {
+    let [left, top, w, h] = crop;
+    out.clear();
+    for y in top..top + h {
+        out.extend_from_slice(picture.luma(y).get(left..left + w).unwrap_or_default());
+    }
+    let (cl, ct, cwid, ch) = (left / 2, top / 2, w.div_ceil(2), h.div_ceil(2));
+    for comp in 0..2 {
+        for y in ct..ct + ch {
+            let line = picture.chroma(comp, y);
+            out.extend_from_slice(line.get(cl..cl + cwid).unwrap_or_default());
+        }
+    }
+}
 
 /// Writes the `crop` part of `picture`, a frame which is finished, to `out` as NV12.
 pub(crate) fn nv12(picture: View<'_>, crop: Crop, out: &mut Vec<u8>) {
