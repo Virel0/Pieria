@@ -175,6 +175,9 @@ pub(super) fn dts(
     if frames.order != frame.speakers {
         frames.order = frame.speakers.to_vec();
     }
+    if frame.damaged {
+        sink.damaged();
+    }
     Ok(sink
         .send(&Audio::Float(frame.audio), &frames.order)
         .map(|flow| (flow, used)))

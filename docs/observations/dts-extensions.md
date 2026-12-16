@@ -56,6 +56,14 @@ and X96 in its substream (1,523 frames, 1,559,552 samples a channel).
 | One frame's XXCH header broken | The frame keeps its 7.1 at 96 kHz: the XXCH channels silent, the core as coded, its downmix and scale not undone; the second X96 set, for the silent channels, isn't decoded (decoding it strays by 2.5e-4 over the next three frames), and the XXCH channels' prediction history is kept (resetting it strays by 2.2e-2) | The real HRA track, one frame broken: within 4e-6 throughout |
 | One frame's X96 header broken | 32 fewer samples in all, every later frame shifted | The real HRA track |
 
+## Channel layouts
+
+ffmpeg names a DTS stream's core surrounds as the side pair in every layout it gives: 5.1(side)
+for a 5.1 core, 6.1 (FL FR FC LFE BC SL SR) for the DTS ES track, and FL FR FC LFE BC SL SR TC for
+a DTS-HD Master Audio 6.1.1 test track with an overhead channel (`ffprobe`'s `channel_layout`).
+For AAC's 6.1 (two test files, in MP4 and Matroska) it gives 6.1(back), FL FR FC LFE BL BR BC,
+from the same speakers by name: so the order depends on the codec, not the speakers alone.
+
 ## Results
 
 | Stream | Largest difference from ffmpeg's output |

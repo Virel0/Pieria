@@ -5,6 +5,7 @@
 
 use std::cell::Cell;
 use std::ops::ControlFlow;
+use std::sync::atomic::AtomicU64;
 
 use pieria_core::{Error, Limits, Source, Threads};
 use pieria_pcm::Audio;
@@ -24,6 +25,8 @@ pub(crate) struct Seek<'a> {
     /// at the stream's start.
     pub(crate) from_ns: Option<u64>,
     told: Option<&'a Cell<i64>>,
+    /// Where frames handed out with part of their audio damaged are counted.
+    damaged: Option<&'a AtomicU64>,
 }
 
 impl<'a> Seek<'a> {
@@ -34,6 +37,20 @@ impl<'a> Seek<'a> {
     {
         if let Some(told) = self.told {
             sink.tell(told);
+        }
+        if let Some(damaged) = self.damaged {
+            sink.count_damage(damaged);
+        }
+    }
+
+    /// This seek, counting frames handed out with part of their audio damaged in `damaged`.
+    pub(crate) fn counting<'b>(self, damaged: &'b AtomicU64) -> Seek<'b>
+    where
+        'a: 'b,
+    {
+        Seek {
+            damaged: Some(damaged),
+            ..self
         }
     }
 
@@ -68,6 +85,7 @@ pub fn each_block_from<S: Source + Sync + ?Sized>(
     let seek = Seek {
         from_ns: Some(from_ns),
         told: Some(&told),
+        damaged: None,
     };
     let mut each = |audio: &Audio<'_>, speakers: &[u32]| each(audio, speakers, told.get());
     decode(

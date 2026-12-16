@@ -239,3 +239,45 @@ fn a_late_stream_s_window_counts_from_the_file_s_start() {
         assert_eq!((out.len(), out[0]), (4_410, first), "from {from}");
     }
 }
+
+#[test]
+fn dts_6_1_comes_in_ffmpeg_s_order() {
+    // ffmpeg's 6.1, FL FR FC LFE BC SL SR, from the DTS ES stream with XCH that ffmpeg's decode
+    // of is sampled in `pieria-dts`'s `extensions-reference.txt`, one line per decoder channel:
+    // L, C, R, Ls, Rs, LFE, Cs, which ffmpeg gives as its channels 0, 2, 1, 5, 6, 3, 4.
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../pieria-dts/tests/files");
+    let out = pieria(&[
+        "pcm",
+        dir.join("ext-xch.dts").to_str().unwrap(),
+        "--format",
+        "f32le",
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let all: Vec<f32> = out
+        .stdout
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| f32::from_le_bytes(*b))
+        .collect();
+    let reference = std::fs::read_to_string(dir.join("extensions-reference.txt")).unwrap();
+    let ffmpeg = [0, 2, 1, 5, 6, 3, 4];
+    let mut lines = 0;
+    for line in reference.lines().filter(|l| l.starts_with("ext-xch.dts ")) {
+        let f: Vec<&str> = line.split(' ').collect();
+        let channel = ffmpeg[f[1].parse::<usize>().unwrap()];
+        let samples: Vec<f32> = all.iter().skip(channel).step_by(7).copied().collect();
+        let picks = &f[3..];
+        for (k, want) in picks.iter().enumerate() {
+            let got = samples[k * (samples.len() - 1) / (picks.len() - 1)];
+            let want: f32 = want.parse().unwrap();
+            assert!((got - want).abs() < 5e-6, "{line}: sample {k} is {got}");
+        }
+        lines += 1;
+    }
+    assert_eq!(lines, 7);
+}

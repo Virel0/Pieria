@@ -6,6 +6,7 @@
 //! own channels and rate, follows on standard error as one line of JSON once the audio has
 //! ended. `docs/decisions/pcm-command.md` says how.
 
+use std::cell::Cell;
 use std::ffi::OsString;
 use std::io::{self, BufWriter, StdoutLock, Write};
 use std::ops::ControlFlow;
@@ -14,6 +15,7 @@ use pieria_audio::Audio;
 use pieria_core::audio::{Block, FloatBlock};
 use pieria_core::{Error, Limits, Source};
 use pieria_downmix::Layout;
+use pieria_probe::Codec;
 
 use crate::input::open_audio;
 use crate::loudness::Measured;
@@ -129,6 +131,7 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
     let read_from = u64::try_from(from_ns).unwrap_or(0);
     let mut job = Job::new(&o, from_ns);
     let mut out = BufWriter::with_capacity(1 << 18, io::stdout().lock());
+    let dts = Cell::new(false);
     let measured = if o.loudness {
         pieria_loudness::measure_with(&limits, |found, meter| {
             pieria_audio::each_block_from(
@@ -136,8 +139,14 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
                 o.stream,
                 &limits,
                 read_from,
-                |codec| found(codec),
-                |audio, speakers, at| job.block(audio, speakers, at, &mut out, Some(meter)),
+                |codec| {
+                    dts.set(matches!(codec, Codec::Dts));
+                    found(codec);
+                },
+                |audio, speakers, at| {
+                    job.dts = dts.get();
+                    job.block(audio, speakers, at, &mut out, Some(meter))
+                },
             )
             .map(|_| ())
         })
@@ -147,8 +156,11 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
             o.stream,
             &limits,
             read_from,
-            |_| {},
-            |audio, speakers, at| job.block(audio, speakers, at, &mut out, None),
+            |codec| dts.set(matches!(codec, Codec::Dts)),
+            |audio, speakers, at| {
+                job.dts = dts.get();
+                job.block(audio, speakers, at, &mut out, None)
+            },
         )
         .map(|_| None)
     };
@@ -204,6 +216,8 @@ struct Job {
     planar: Vec<f32>,
     ints: Vec<i32>,
     floats: Vec<f32>,
+    /// Whether the stream is DTS, whose surrounds ffmpeg names as the side pair.
+    dts: bool,
 }
 
 impl Job {
@@ -221,6 +235,7 @@ impl Job {
             planar: Vec::new(),
             ints: Vec::new(),
             floats: Vec::new(),
+            dts: false,
         }
     }
 
@@ -303,7 +318,7 @@ impl Job {
     /// The stream's shape and window, from its first block's `rate` and `speakers`.
     fn start(&self, rate: u32, speakers: &[u32]) -> Result<Started, Error> {
         let sixteen = !self.float;
-        let shape = Shape::new(speakers, self.channels, sixteen)?;
+        let shape = Shape::new(speakers, self.channels, sixteen, self.dts)?;
         let window = Window::at(self.from_ns, self.duration_ns, rate);
         let resampling = match self.rate.filter(|&r| r != rate) {
             None => None,

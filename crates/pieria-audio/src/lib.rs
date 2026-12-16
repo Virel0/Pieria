@@ -58,6 +58,7 @@ mod ts;
 mod window;
 
 use std::ops::ControlFlow;
+use std::sync::atomic::AtomicU64;
 
 pub use ahead::{each_block_threaded, each_block_with_codec};
 use pieria_core::{Error, Limits, Source, Threads};
@@ -77,6 +78,10 @@ pub struct Decoded {
     pub codec: Codec,
     /// Samples per channel handed out.
     pub samples: u64,
+    /// Frames handed out with part of their audio damaged: DTS frames whose XCH, XXCH or X96
+    /// data were damaged, the core kept and the rest silent (`docs/decisions/dts-extensions.md`).
+    /// Frames that didn't decode at all are stepped over, not counted here.
+    pub damaged: u64,
 }
 
 /// Decodes audio stream `stream` of the file in `source` (its place in `pieria_probe`'s report;
@@ -117,8 +122,14 @@ fn decode<S: Source + Sync + ?Sized>(
 ) -> Result<Decoded, Error> {
     let (chosen, codec) = choose(source, stream, limits)?;
     found(&codec);
-    let samples = chosen.decode(source, &codec, limits, threads, seek, each)?;
-    Ok(Decoded { codec, samples })
+    let damaged = AtomicU64::new(0);
+    let seek = seek.counting(&damaged);
+    let samples = chosen.decode(source, &codec, limits, threads, &seek, each)?;
+    Ok(Decoded {
+        codec,
+        samples,
+        damaged: damaged.into_inner(),
+    })
 }
 
 /// The stream a decode reads, once chosen: a file that is one stream, or the stream at `place`

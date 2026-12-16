@@ -43,7 +43,12 @@ that had them come out silent, their filter banks and prediction history left as
 damaged leave the frame at twice the core's rate, the core's subband samples alone through the
 64-band bank, as 6.2.3 has a decoder do without X96 data, and an X96 set for XXCH channels left
 silent isn't decoded. A damaged core frame is still an error the caller skips, as
-`dts-decoder.md` says.
+`dts-decoder.md` says. `pieria-audio` hands such frames on and counts them for the host
+(`Decoded::damaged`), as it steps over frames that don't decode at all.
+
+`pieria pcm` writes a DTS stream's channels in ffmpeg's order for DTS, whose layouts name the
+core's surrounds as the side pair: 6.1 as FL FR FC LFE BC SL SR, the centre surround before the
+surrounds, where AAC's 6.1 keeps ffmpeg's "6.1(back)", the back pair first.
 
 Dynamic range control, where the host asks for it, applies the same gain to every channel but
 LFE, extension channels and 96 kHz frames included, after the downmixes are undone, so that the

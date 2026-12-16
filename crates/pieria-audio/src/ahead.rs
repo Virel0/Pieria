@@ -3,6 +3,7 @@
 
 use std::ops::ControlFlow;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicU64;
 
 use pieria_core::audio::{Block, FloatBlock};
 use pieria_core::pipeline::{self, Batch};
@@ -64,10 +65,15 @@ pub fn each_block_with_codec<S: Source + Sync + ?Sized>(
     }
     let (chosen, codec) = choose(source, stream, limits)?;
     found(&codec);
+    let damaged = AtomicU64::new(0);
+    let counted = || Seek::default().counting(&damaged);
     if chosen.reads_on_own_thread(&codec) {
-        let samples =
-            chosen.decode(source, &codec, limits, threads, &Seek::default(), &mut each)?;
-        return Ok(Decoded { codec, samples });
+        let samples = chosen.decode(source, &codec, limits, threads, &counted(), &mut each)?;
+        return Ok(Decoded {
+            codec,
+            samples,
+            damaged: damaged.into_inner(),
+        });
     }
     let spare = Spare::default();
     let batch = Batch {
@@ -88,7 +94,7 @@ pub fn each_block_with_codec<S: Source + Sync + ?Sized>(
                 })
             };
             chosen
-                .decode(source, &codec, limits, threads, &Seek::default(), &mut send)
+                .decode(source, &codec, limits, threads, &counted(), &mut send)
                 .map(|_| ())
         },
         |blocks| -> Result<(), Error> {
@@ -108,12 +114,20 @@ pub fn each_block_with_codec<S: Source + Sync + ?Sized>(
         Ok(result) => result?,
         // The thread couldn't start, so nothing was decoded yet.
         Err(_) => {
-            let seek = Seek::default();
-            let samples = chosen.decode(source, &codec, limits, Threads::ONE, &seek, &mut each)?;
-            return Ok(Decoded { codec, samples });
+            let samples =
+                chosen.decode(source, &codec, limits, Threads::ONE, &counted(), &mut each)?;
+            return Ok(Decoded {
+                codec,
+                samples,
+                damaged: damaged.into_inner(),
+            });
         }
     }
-    Ok(Decoded { codec, samples })
+    Ok(Decoded {
+        codec,
+        samples,
+        damaged: damaged.into_inner(),
+    })
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {

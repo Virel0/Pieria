@@ -5,3 +5,8 @@
   speakers and says whether it holds all of the frame's audio, and whether damaged extension
   data were left silent, the core kept. `pieria-audio` now decodes DTS
   ES, DTS 96/24 and DTS-HD High Resolution streams without XBR rather than refusing them.
+
+### Changed
+
+- `pieria pcm` writes DTS 6.1 and 6.1.1 in ffmpeg's order, the centre surround before the side
+  surrounds; `pieria_audio::Decoded` counts frames handed out with damaged extension data.
