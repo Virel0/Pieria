@@ -116,8 +116,8 @@ fn mid_side(out: &mut [i32]) {
     }
 }
 
-/// The steps after the checksum, as [`super::finish`] takes them, the sent bits and the floats'
-/// read from `extra`, which a block decoded without its correction lacks: its bits are zeros.
+/// The steps after the checksum, as [`super::finish`] takes them but for integers the header's
+/// shift last, the sent bits and the floats' read from `extra`, which a block decoded without its correction lacks: its bits are zeros.
 /// `corrected` says whether a correction block was applied.
 fn finish(
     header: &Header,
@@ -126,12 +126,6 @@ fn finish(
     corrected: bool,
     out: &mut [i32],
 ) -> Result<(), Error> {
-    let shift = header.shift();
-    if shift > 0 {
-        for s in out.iter_mut() {
-            *s = s.wrapping_shl(shift);
-        }
-    }
     if setup.float.is_some() != header.float() {
         return Err(invalid(
             "a WavPack block whose float flag and float details disagree",
@@ -139,6 +133,12 @@ fn finish(
     }
     let mut extra = extra.map(split_extra).transpose()?;
     if let Some(info) = setup.float {
+        let shift = header.shift();
+        if shift > 0 {
+            for s in out.iter_mut() {
+                *s = s.wrapping_shl(shift);
+            }
+        }
         let info = FloatInfo::from(info);
         let crc = rebuild(out, &info, extra.as_mut().map(|(_, bits)| bits));
         return check_extra(extra.as_ref(), crc);
@@ -152,8 +152,10 @@ fn finish(
 /// sample gets zeros for its ones or duplicates too; without sent bits a 32-bit sample gets
 /// them, but zeros in its low 8 bits. Bits shifted in after sent bits read from an extra
 /// bitstream wrap to 32 bits; otherwise they are shifted in whole before the sample stops at
-/// its ends. Either way a count of 32 or more shifts by its low five bits, 32 not at all
-/// (observed from wvunpack's output).
+/// its ends. Either way a count of 32 or more shifts by its low five bits, 32 not at all. The
+/// header's shift comes after all of that, the sample stopping first at its ends shifted down
+/// by it; in a 32-bit sample it counts among the low 8 bits kept clear (observed from
+/// wvunpack's output).
 fn finish_ints(
     header: &Header,
     int32: Option<[u8; 4]>,
@@ -181,6 +183,9 @@ fn finish_ints(
         32 => (i64::from(i32::MIN), i64::from(i32::MAX)),
         _ => (-(1i64 << (bits - 1)), (1i64 << (bits - 1)) - 1),
     };
+    // The header's shift comes last, the sample stopping at the ends it leaves room for.
+    let shift = header.shift();
+    let (bottom, top) = (bottom >> shift, top >> shift);
     let (mut z, mut o, mut d) = (u32::from(zeros), u32::from(ones), u32::from(dups));
     let wrap = sent > 0 && extra.is_some();
     // The low bits a 32-bit sample decoded without its correction and the extra bitstream
@@ -192,8 +197,9 @@ fn finish_ints(
             // Zeros where its ones or duplicates would go.
             (z, o, d) = (count, 0, 0);
         } else {
-            // Ones or duplicates, as lossless, but none of them in the low 8 bits.
-            clear = (1i64 << (count & 31).min(8)) - 1;
+            // Ones or duplicates, as lossless, but none of them in the low 8 bits, the
+            // header's shift counting among those.
+            clear = (1i64 << (count & 31).min(8u32.saturating_sub(shift))) - 1;
         }
     }
     for s in out.iter_mut() {
@@ -216,6 +222,11 @@ fn finish_ints(
     }
     if sent > 0 {
         check_extra(extra.as_deref(), int32_checksum(out))?;
+    }
+    if shift > 0 {
+        for s in out.iter_mut() {
+            *s = s.wrapping_shl(shift);
+        }
     }
     Ok(())
 }

@@ -44,3 +44,39 @@ fn lossy_32_bit_samples_without_sent_bits_keep_their_low_8_bits_clear_of_ones() 
         assert_eq!(out, [expected], "{value} with {int32_info:?}");
     }
 }
+
+#[test]
+fn the_header_shift_comes_after_the_bits_shifted_in() {
+    // What wvunpack -i made of crafted one-sample blocks with a header shift: the residual,
+    // the 32-bit integer details, the shift, and the sample, in 32-bit blocks and a 16-bit one.
+    let cases = [
+        (3, 1, [0, 0, 8, 0], 8, 0x1FF00),
+        (3, 5, [0, 0, 0, 9], 1, 0x1700),
+        (3, 1, [0, 0, 4, 0], 4, 0x100),
+        (3, 3, [0, 0, 0, 2], 3, 0x60),
+        (3, -2, [0, 0, 4, 0], 4, -0x200),
+        (3, 0, [0, 0, 31, 0], 1, 0x7FFF_FF00),
+        (3, 1, [0, 0, 20, 0], 12, 0x7FFF_F000),
+        (3, 0x123, [0, 0, 0, 0], 24, 0x7F00_0000),
+        (1, 1, [0, 0, 4, 0], 4, 0x1F0),
+        (1, 0x1000, [0, 0, 0, 0], 4, 0x7FF0),
+        (1, -0x1001, [0, 0, 0, 0], 4, -0x8000),
+    ];
+    for (bytes, value, int32_info, shift, expected) in cases {
+        let header = Header {
+            flags: bytes | flag::HYBRID | shift << 13,
+            ..int32()
+        };
+        let mut out = [value];
+        let setup = Setup {
+            int32: Some(int32_info),
+            ..Setup::default()
+        };
+        assert_eq!(finish(&header, &setup, None, false, &mut out), Ok(()));
+        assert_eq!(
+            out,
+            [expected],
+            "{value} with {int32_info:?} and a shift of {shift}"
+        );
+    }
+}

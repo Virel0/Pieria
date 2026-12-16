@@ -172,7 +172,16 @@ ones, gives 0x7FFFFF00 (`hybrid-edges.py`'s files). Bits
 shifted in after sent bits read from an extra bitstream wrap to 32 bits: 5, a sent 1 and 31 ones
 give -1; without the extra bitstream they are shifted in whole and stop at the ends, as in a
 file sending 4 bits and shifting in 4 ones. A count of 32 shifts nothing: 5 and a sent 1 give 11
-with 32 ones or duplicates, as 11 alone does. `wvunpack` acts on the 32-bit integer details only
+with 32 ones or duplicates, as 11 alone does. The header's shift (flag bits 13 to 17) comes after all of this, the sample stopping first at
+its ends shifted down by it, and in a 32-bit sample it counts among the low 8 bits kept clear:
+1 with 8 ones and a shift of 8 gives 0x1FF00, 5 with 9 duplicates and a shift of 1 0x1700, 1
+with 20 ones and a shift of 12 0x7FFFF000, and in a 16-bit block 1 with 4 ones and a shift of 4
+gives 0x1F0, 0x1000 with a shift of 4 0x7FF0 (`hybrid-edges.py crafted` prints the cases). No
+encoder setting tried writes a header shift: none of 8,343 files and correction files from `wavpack` (hybrid and
+lossless, 8 to 32-bit, `--pre-quantize` and `--merge-blocks` among the options) has one.
+Lossless blocks take it last in `wvunpack` too (1 with 4 ones and a shift of 4 gives 0x1F0),
+where Pieria takes it first (0x10F); that is left as it is for now.
+`wvunpack` acts on the 32-bit integer details only
 where flag bit 8 is set (Pieria reads them either way), and refuses crafted values far past the
 header's magnitude field (bits 18 to 22); with 30 or 31 there it accepts or refuses by no rule
 observed, so the crafted blocks use the encoder's 23.

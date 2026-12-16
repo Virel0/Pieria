@@ -6,9 +6,10 @@ throughout. Needs `wavpack` and `wvunpack`; standard library only. Run from this
 
     python3 hybrid-edges.py > hybrid-edges.txt
 
-With `crafted`, it prints instead what `wvunpack -i` makes of crafted one-sample 32-bit
-blocks shifting in zeros, ones or duplicates, the table of
-`src/block/hybrid/tests.rs`: the residual, the 32-bit integer details and the sample.
+With `crafted`, it prints instead what `wvunpack -i` makes of crafted one-sample blocks
+shifting in zeros, ones or duplicates, the tables of `src/block/hybrid/tests.rs`: the
+residual, the 32-bit integer details, the sample; then for blocks with a header shift too, the
+shift and the bits per sample before the sample.
 """
 
 import importlib.util
@@ -60,10 +61,10 @@ CRAFTED = [(5, (0, 0, 4, 0)), (5, (0, 0, 12, 0)), (0, (0, 0, 16, 0)), (0, (0, 0,
            (-1, (0, 12, 0, 0)), (5, (4, 0, 12, 0)), (-1, (1, 0, 0, 12))]
 
 
-def int32_block(value, info):
-    """A mono 32-bit hybrid block of one residual, `value`, read whole (the bitrate word leaves
-    no limit), with the 32-bit integer details `info` and no extra bitstream, as
-    hybrid-crafted.py's int32 blocks."""
+def int32_block(value, info, shift=0, size=3):
+    """A mono hybrid block of one residual, `value`, read whole (the bitrate word leaves no
+    limit), with the 32-bit integer details `info`, the header's `shift`, bytes per sample less
+    one `size` (3 for 32-bit) and no extra bitstream, as hybrid-crafted.py's int32 blocks."""
     c = crafted
     magnitude = ~value if value < 0 else value
     m0 = c.log_for(16 * (magnitude + 1))
@@ -78,7 +79,8 @@ def int32_block(value, info):
         w.put((magnitude + extras) >> 1, width - 1)
         w.put((magnitude + extras) & 1, 1)
     w.put(int(value < 0), 1)
-    flags = 3 | 1 << 8 | c.MONO | c.HYBRID | c.BITRATE | c.INITIAL | c.FINAL | 9 << 23 | 23 << 18
+    flags = size | 1 << 8 | c.MONO | c.HYBRID | c.BITRATE | c.INITIAL | c.FINAL | 9 << 23 | \
+        23 << 18 | shift << 13
     subs = [(2, b"\x06"), (3, b"\x00"), (4, b"\x00\x00"),
             (5, struct.pack("<3h", m0, 0x200, 0x200)), (6, struct.pack("<hH", 0x1000, 0xF000)),
             (9, bytes(info)), (0xA, w.bytes())]
@@ -87,7 +89,15 @@ def int32_block(value, info):
                                  c.checksum([value & 0xFFFFFFFF])) + body
 
 
-def lossy(data):
+# Residual, 32-bit integer details, header shift and bytes per sample less one: the table of
+# the header shift's test in `src/block/hybrid/tests.rs`.
+CRAFTED_SHIFT = [(1, (0, 0, 8, 0), 8, 3), (5, (0, 0, 0, 9), 1, 3), (1, (0, 0, 4, 0), 4, 3),
+                 (3, (0, 0, 0, 2), 3, 3), (-2, (0, 0, 4, 0), 4, 3), (0, (0, 0, 31, 0), 1, 3),
+                 (1, (0, 0, 20, 0), 12, 3), (0x123, (0, 0, 0, 0), 24, 3), (1, (0, 0, 4, 0), 4, 1),
+                 (0x1000, (0, 0, 0, 0), 4, 1), (-0x1001, (0, 0, 0, 0), 4, 1)]
+
+
+def lossy(data, size=3):
     with tempfile.TemporaryDirectory() as d:
         path, out = os.path.join(d, "x.wv"), os.path.join(d, "x.raw")
         with open(path, "wb") as f:
@@ -95,13 +105,16 @@ def lossy(data):
         subprocess.run(["wvunpack", "-q", "-y", "-r", "-i", path, "-o", out], check=True,
                        capture_output=True)
         with open(out, "rb") as f:
-            return struct.unpack("<i", f.read())[0]
+            return int.from_bytes(f.read()[:size + 1], "little", signed=True)
 
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["crafted"]:
         for value, info in CRAFTED:
             print(value, list(info), hex(lossy(int32_block(value, info))))
+        for value, info, shift, size in CRAFTED_SHIFT:
+            block = int32_block(value, info, shift, size)
+            print(value, list(info), shift, 8 * (size + 1), hex(lossy(block, size)))
     else:
         hybrid.FILES = FILES
         hybrid.signal = signal
