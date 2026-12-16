@@ -71,7 +71,8 @@ fn after(at: Option<Place>, size: Option<usize>, samples: u32, rate: u32) -> Opt
 /// XCH, XXCH and X96 extensions are decoded with it; a frame with others but lossless audio (LBR)
 /// is refused, as ffmpeg decodes it to other audio; so is lossless audio this decoder doesn't
 /// decode (`pieria_dts::Lossless`), and lossless channels over a core the fixed-point decoder
-/// doesn't decode, as one with X96.
+/// doesn't decode, as one with X96, or whose XXCH layout ffmpeg's decoder doesn't decode
+/// (`pieria_dts::FixedFrame::complete`).
 pub(super) fn dts(
     frames: &mut DtsFrames,
     data: &[u8],
@@ -128,14 +129,14 @@ pub(super) fn dts(
     if let Some(found) = found {
         frames.one_to_one = found.one_to_one.or(frames.one_to_one);
         // A core the fixed-point decoder doesn't decode is left out, so that lossless audio
-        // needing it is refused.
+        // needing it is refused; so is one whose XXCH layout ffmpeg's decoder doesn't decode.
         let core = match fixed {
-            Some(Ok(f)) => Some(pieria_dts::Core {
+            Some(Ok(f)) if f.complete => Some(pieria_dts::Core {
                 mask: f.speakers,
                 len: f.len,
                 samples: f.samples,
             }),
-            Some(Err(Error::Unsupported { .. })) | None => None,
+            Some(Ok(_) | Err(Error::Unsupported { .. })) | None => None,
             Some(Err(e)) => return Err(e),
         };
         let decoded = match frames.one_to_one {

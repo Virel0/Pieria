@@ -33,6 +33,30 @@ and X96 in its substream (1,523 frames, 1,559,552 samples a channel).
 | Sets of more than two channels | Refused ("3 XXCH channels is not implemented"); the frame decodes to the core | A probe with a set of three |
 | Joint intensity within a set (`JOINX`) | `JOINX` 1 in a set's second channel is read as the core reads it, but copies something other than the set's first channel: that channel's output differs by up to 0.029; `JOINX` 2 fails the `DSYNC` check | Two probes |
 
+## XXCH layouts
+
+Which layouts ffmpeg's decoder decodes was probed with 64 streams over a 5.1 core: 28 layouts and
+2 with downmixes, each in the core frame and in a substream, and lossless audio over 4
+(`write_layout_probes` in `src/decoder/tests/layouts.rs`). Where ffmpeg gave as many channels as `pieria-dts`, every
+channel matched to within 9.2e-7; where it didn't, the frame is marked incomplete
+(`docs/decisions/dts-extensions.md`).
+
+| Layout | What ffmpeg's decoder does | Observed on |
+|---|---|---|
+| One set of one or two channels | Decodes it: Cs, Ch, Lsr, Lsr and Rsr, Lh and Rh, Lc and Rc each gave the core and the set, with and without an embedded downmix | 20 probes: within 9.2e-7 |
+| More than one set | Refused ("2 XXCH channel sets is not implemented", and 3 and 4 likewise): the frame decodes to the core alone, its embedded downmixes not undone. Sets of one channel and of two, in any order, all give 5.1 | 20 probes of two to four sets, two with a downmix in the second set: ffmpeg's channels are `pieria-dts`'s times 0.7071, the −3 dB scale not undone |
+| `nuCoreSpkrActivityMask` | Must be the core's speakers by `AMODE` and its LFE flag, each surround either as itself (Ls, Rs) or as the side one (Lss, Rss): 0x3F, 0x627 and 0x42F pass over a 5.1 core. Any other mask, wider, narrower, without LFE1 or with the surrounds as the rear pair, is reported as disagreeing with the core's, and the frame decodes to the core alone | 14 probes of 7 masks that disagree; the one-set probes for the 3 that pass |
+| A set's side surround beside the core's surround on that side | ffmpeg names Ls and Lss alike as its side left channel: Lss in a set over a core that feeds Ls is left out, without a message, as Rss beside Rs; the set's other channels come through | 6 probes: Lss alone, Lss and Rss, and Lss with Rsr over a core naming Rss give 6, 6 and 7 channels where `pieria-dts` gives 7, 8 and 8 |
+| Lossless audio over these | Over two sets or a disagreeing mask, ffmpeg's decode keeps the core's 5.1 and reports the lossless channels as referencing a core channel it doesn't have; over Lss and Rss beside Ls and Rs it gives 6 channels where `pieria-audio` gives 8; over one set of Lsr and Rsr it matches `pieria-audio`'s every sample | 4 probes |
+
+ETSI TS 102 114 settles more than ffmpeg decodes: 6.5.1 allows up to four channel sets, 6.5.3
+says each set's downmix goes into the core and the lower sets, to be undone once the set is
+decoded, and 6.5.2 says an 8-channel decoder takes the core's speakers from
+`nuCoreSpkrActivityMask` where it differs from `AMODE`; table 6-22 gives Ls and Lss as two
+speakers, at −110 and −90 degrees. `pieria-dts` decodes these layouts so; what 6.5.2 doesn't say
+is what a mask naming more or fewer channels than the core has means, and `pieria-dts` then keeps
+`AMODE`'s speakers.
+
 ## X96
 
 | Question | What ffmpeg's decoder does | Observed on |
@@ -62,10 +86,6 @@ with and without the feature in question; ffmpeg's decode of each was compared w
 | The header's CRC | Not checked: a frame whose XBR header CRC alone is broken decodes with its residuals. `pieria-dts` checks it, as 6.3.5 says, and takes such a frame as damaged, the core without them | A real 5.1 stream with the CRC broken in 1 frame in 100 (28 frames): ffmpeg's output didn't change, where `pieria-dts`'s moved by up to 3.5e-4; on a crafted stream with it broken in every frame, by up to 0.016 |
 | Damaged XBR data | The residuals read before the damage are added, a subsubframe whose `DSYNC` word is broken included; the rest of that set and the sets after it aren't; a damaged header adds none | The same real stream with a field broken in the same 28 frames, which ffmpeg reports: its output moved by up to 3.5e-4 and stayed within 1.84e-6 of `pieria-dts`'s. Crafted 7.1 streams with XBR for the core and the XXCH set: the last `DSYNC` of the second set broken gives the undamaged output; of the first set, the core's residuals but not the rear pair's; every `DSYNC` of the second set broken, its first subframe's residuals only |
 | XCH in the core frame beside XXCH in the substream | XCH is left out: the stream decodes to the core and XXCH's channels, its surrounds with the centre surround still in them, whether or not the asset's `nuCoreExtensionMask` names XCH; XBR's second set goes to the XXCH set | Crafted 7.1 streams with and without XBR, with and without the mask bit: 8 channels, within 2.1e-6 |
-
-An XXCH frame of two sets of one channel each decodes in ffmpeg to the core's channels alone,
-where `pieria-dts` gives both sets' channels too; ffmpeg reports four sets as not implemented.
-That predates XBR and is left as it is here.
 
 Not observed, and left to the host: XBR over X96, where its residuals would go to the 64-band
 samples (6.3.8), and sets coding more channels than the set in their place has.

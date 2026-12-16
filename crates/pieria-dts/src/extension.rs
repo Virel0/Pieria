@@ -6,7 +6,7 @@
 //! encoder mixed them into the core's channels.
 
 use pieria_core::Error;
-use pieria_headers::dts_uhd::channel::{C, CS, L, LFE1, LS, R, RS};
+use pieria_headers::dts_uhd::channel::{C, CS, L, LFE1, LS, LSS, R, RS, RSS};
 
 use crate::bits::Bits;
 use crate::header::{CHANNELS, Header};
@@ -313,6 +313,36 @@ pub(crate) fn core_speakers(amode: u8, lfe: bool, activity: Option<u32>) -> Vec<
         out.push(LFE1);
     }
     out
+}
+
+/// Whether ffmpeg's decoder decodes the layout XXCH gives a frame as this decoder does, so that
+/// the output can be checked against it (`docs/observations/dts-extensions.md`): one channel
+/// set; an XXCH header that names the core's own speakers, those of `AMODE` `amode` and the LFE
+/// channel if `lfe`, either surround as itself or as the side surround (Lss, Rss); and no set
+/// speaker that ffmpeg takes for a core channel's, Lss or Rss beside the core's Ls or Rs. A frame
+/// without XXCH, whose `activity` is `None`, passes.
+pub(crate) fn checked_layout(
+    amode: u8,
+    lfe: bool,
+    activity: Option<u32>,
+    sets: &[ChannelSet],
+) -> bool {
+    let Some(mask) = activity else {
+        return true;
+    };
+    let mut named = core_speakers(amode, lfe, None)
+        .iter()
+        .fold(0, |named, &s| named | s);
+    for (surround, side) in [(LS, LSS), (RS, RSS)] {
+        if mask & side != 0 && named & surround != 0 {
+            named = named & !surround | side;
+        }
+    }
+    let folded = sets
+        .iter()
+        .flat_map(|s| s.speakers.iter().take(s.header.channels))
+        .any(|&s| (s == LSS && named & LS != 0) || (s == RSS && named & RS != 0));
+    sets.len() <= 1 && mask == named && !folded
 }
 
 #[cfg(test)]

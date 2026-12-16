@@ -24,6 +24,10 @@ pub struct FixedFrame<'a> {
     /// Which speakers the channels feed, as table 6-22 bits: C, L, R, Ls, Rs, LFE1, Cs, and
     /// those XXCH names.
     pub speakers: u32,
+    /// Whether ffmpeg's decoder decodes the frame's XXCH layout as this decoder does: false for
+    /// one it doesn't decode, as more than one channel set, whose channels are decoded as the
+    /// specification reads but can't be checked against it, so that a host can fall back.
+    pub complete: bool,
 }
 
 /// Decodes core frames in the fixed-point arithmetic a lossless stream's residual was taken
@@ -139,6 +143,9 @@ impl FixedDecoder {
                     samples: &self.samples,
                     len: self.samples.len() / self.channels.max(1),
                     speakers: self.speakers,
+                    complete: self.layout.is_none_or(|(amode, lfe)| {
+                        extension::checked_layout(amode, lfe, self.core_speakers, &self.sets)
+                    }),
                 })
             }
             Err(e) => {

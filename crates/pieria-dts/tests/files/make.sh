@@ -54,8 +54,8 @@ encode adpcm.dts 2 stereo 48000 768k -dca_adpcm 1
 # word after every subsubframe, the perfect reconstruction filter, both LFE filters, ADPCM
 # prediction with and without the frame before's history, and high-frequency vector
 # quantization; the ext-* streams with the core's extensions; and the xll-ext-* streams, lossless
-# audio of zero residual over cores with XBR, XCH and XXCH. The test name matches both tests that
-# write them.
+# audio of zero residual over cores with XBR, XCH and XXCH, two XXCH sets among them. The test
+# name matches the three tests that write them.
 PIERIA_WRITE_CRAFTED="$PWD" cargo test --quiet -p pieria-dts --lib crafted_files_are_current
 
 # The 5.1 stream in Matroska, MP4 and MPEG-TS.
