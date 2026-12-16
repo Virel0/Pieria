@@ -50,6 +50,18 @@ fn frames_with_extensions_stepped_over_are_refused() {
 }
 
 #[test]
+fn xxch_layouts_ffmpeg_does_not_decode_are_refused() {
+    // Two XXCH sets of one channel each, which ffmpeg's decoder doesn't implement: alone, and
+    // with lossless audio over them, which its fixed-point core can't be checked against either.
+    for name in ["ext-xxch-sets.dtshd", "xll-ext-xxch-sets.dtshd"] {
+        assert!(
+            matches!(speakers(name), Err(Error::Unsupported { .. })),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn damaged_extensions_are_counted() {
     // The second frame's XCH sync word broken: its core comes through with the centre surround
     // silent, and the host is told one frame came damaged.

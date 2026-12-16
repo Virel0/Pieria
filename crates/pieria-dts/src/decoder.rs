@@ -55,7 +55,9 @@ pub struct Frame<'a> {
     /// Whether the frame's audio is all here: false where it carries an extension this decoder
     /// steps over (LBR, lossless audio, a core in the substream, or a form of XCH, XXCH, X96 or
     /// XBR it doesn't decode), which ffmpeg's decoder decodes to other audio, or extensions whose
-    /// channels would feed the same speaker.
+    /// channels would feed the same speaker; and false where XXCH gives a layout ffmpeg's decoder
+    /// doesn't decode, as more than one channel set, whose channels are decoded as the
+    /// specification reads but can't be checked against it.
     pub complete: bool,
     /// Whether the frame's XCH, XXCH, X96 or XBR data were damaged: the core comes out as it was
     /// coded, the stream's other channels silent and its rate kept, as ffmpeg's decoder gives
@@ -197,7 +199,9 @@ impl Decoder {
         let wide = self.x96_sets(&parts, &h, &ranges)?;
         let xbr = self.xbr(&parts, &h, &ranges)?;
         let collided = self.place_channels(layout);
-        let skipped = sets.skipped || wide.skipped || xbr.skipped || collided;
+        let checked =
+            extension::checked_layout(layout.amode, layout.lfe, self.core_speakers, &self.sets);
+        let skipped = sets.skipped || wide.skipped || xbr.skipped || collided || !checked;
         if self.layout != Some(layout) {
             self.synthesis = Default::default();
             self.lfe = Interpolator::default();

@@ -2,6 +2,7 @@ use super::*;
 
 mod damage;
 mod extended;
+mod layouts;
 mod rate;
 mod sets;
 mod writer;

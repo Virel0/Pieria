@@ -42,6 +42,22 @@ XXCH and XBR for lossless audio over them (`dts-fixed-core.md`) and refuses X96.
 speakers for the core that one of its sets feeds, is decoded without its XCH and XXCH channels,
 the core named by `AMODE`, and marked incomplete.
 
+A frame whose XXCH layout ffmpeg's decoder doesn't decode is decoded as the specification reads
+it and marked incomplete, so a host falls back to ffmpeg. ffmpeg's decoder decodes XXCH only
+with one channel set, a header naming the core's own speakers by `AMODE` and LFE flag, either
+surround as itself or as the side one (Lss, Rss), and no set speaker that it names as a core
+channel's. So these frames are marked: more than one channel set; an XXCH header naming other speakers for the
+core; and Lss or Rss in a set where the core feeds Ls or Rs, which ffmpeg's layouts name as the
+same channel. The specification backs `pieria-dts`'s channels in the first and third, and where
+the mask names as many channels as the core has: 6.5.1 allows four sets and 6.5.3 says how each
+set's downmix into the channels below it is undone, 6.5.2 has an 8-channel decoder take the
+core's speakers from `nuCoreSpkrActivityMask`, and table 6-22 gives Ls and Lss as two speakers.
+It doesn't say what a mask naming more or fewer channels than the core's means, where
+`pieria-dts` keeps `AMODE`'s speakers. In none of them can the output be checked against
+ffmpeg's, which keeps the core alone or leaves channels out, so a host that would have had
+ffmpeg's audio gets it. `FixedFrame::complete` says the same of the fixed-point core, and
+`pieria-audio` refuses lossless audio over such a core.
+
 Damaged extension data (a sync word not where the sizes say, a CRC that doesn't match, fields
 past their tables, or data that run out) cost only the extension, not the frame. XBR stops where
 its damage is found, as ffmpeg's decoder stops: the residuals read before it are added, the rest
@@ -83,6 +99,10 @@ of ffmpeg's output throughout. ffmpeg's decoder loses 32 samples of alignment fo
 stream after damaged X96 data, which can't be followed; the core alone at 96 kHz is what the
 specification gives. What ffmpeg's
 decoder refuses or does at random can't be checked against it, so it is left to the host's
-fallback, as the lossless decoder leaves what it can't match.
+fallback, as the lossless decoder leaves what it can't match. Two XXCH sets of one channel gave
+8 channels where ffmpeg gives 6, in frames marked complete, so a host never fell back; probes of
+28 layouts found that ffmpeg decodes those listed above, each to within 9.2e-7 of `pieria-dts`,
+and gives the core alone or fewer channels for the rest
+(`docs/observations/dts-extensions.md`).
 
 Date: 2026-12-16
