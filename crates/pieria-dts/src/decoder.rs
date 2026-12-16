@@ -53,11 +53,11 @@ pub struct Frame<'a> {
     /// `channel` bits).
     pub speakers: &'a [u32],
     /// Whether the frame's audio is all here: false where it carries an extension this decoder
-    /// steps over (XBR, LBR, lossless audio, a core in the substream, or a form of XCH, XXCH or
-    /// X96 it doesn't decode), which ffmpeg's decoder decodes to other audio, or extensions whose
+    /// steps over (LBR, lossless audio, a core in the substream, or a form of XCH, XXCH, X96 or
+    /// XBR it doesn't decode), which ffmpeg's decoder decodes to other audio, or extensions whose
     /// channels would feed the same speaker.
     pub complete: bool,
-    /// Whether the frame's XCH, XXCH or X96 data were damaged: the core comes out as it was
+    /// Whether the frame's XCH, XXCH, X96 or XBR data were damaged: the core comes out as it was
     /// coded, the stream's other channels silent and its rate kept, as ffmpeg's decoder gives
     /// such a frame's channels.
     pub damaged: bool,
@@ -93,6 +93,10 @@ pub struct Decoder {
     speakers: Vec<u32>,
     /// What X96 decoding keeps between frames.
     wide: Wide,
+    /// XBR's residual subband samples of a channel set, before they are added.
+    residual: Option<Box<Subbands>>,
+    /// Each of the frame's subframes' transient modes, which XBR takes.
+    transients: Box<[subframe::Transients; 16]>,
     /// The channel sets and core speakers of the last frame whose XCH or XXCH data decoded,
     /// which stand in, silent, for damaged ones.
     last_sets: Vec<ChannelSet>,
@@ -138,6 +142,8 @@ impl Decoder {
             core_speakers: None,
             speakers: Vec::new(),
             wide: Wide::default(),
+            residual: None,
+            transients: Box::new([[[0; BANDS]; CHANNELS]; 16]),
             last_sets: Vec::new(),
             last_core: None,
         }
@@ -189,8 +195,9 @@ impl Decoder {
         let parts = Parts::of(data, &whole, &core, r.position());
         let sets = self.channel_sets(&parts, &h, &ranges)?;
         let wide = self.x96_sets(&parts, &h, &ranges)?;
+        let xbr = self.xbr(&parts, &h, &ranges)?;
         let collided = self.place_channels(layout);
-        let skipped = sets.skipped || wide.skipped || collided;
+        let skipped = sets.skipped || wide.skipped || xbr.skipped || collided;
         if self.layout != Some(layout) {
             self.synthesis = Default::default();
             self.lfe = Interpolator::default();
@@ -224,7 +231,7 @@ impl Decoder {
                 substream: whole.substream.is_some(),
                 speakers: &self.speakers,
                 complete: !skipped && !parts.steps_over(),
-                damaged: sets.damaged || wide.damaged,
+                damaged: sets.damaged || wide.damaged || xbr.damaged,
             },
             whole.size(),
         ))
@@ -297,8 +304,12 @@ impl Decoder {
                 &mut self.decimated,
                 None,
             )?;
-            if let Some(slot) = ranges.0.get_mut(ranges.1) {
+            if let (Some(slot), Some(tmode)) = (
+                ranges.0.get_mut(ranges.1),
+                self.transients.get_mut(ranges.1),
+            ) {
                 *slot = (at, d.slots, d.range);
+                *tmode = d.tmode;
                 ranges.1 += 1;
             }
             at += d.slots;
@@ -314,8 +325,9 @@ impl Decoder {
 #[derive(Debug, Default)]
 struct Ranges([(usize, usize, Option<u8>); 16], usize);
 
-mod extended;
+pub(crate) mod extended;
 mod output;
+mod rate;
 mod wide;
 
 use extended::{Extra, Parts};

@@ -158,15 +158,17 @@ impl Spec {
         w.put(u32::from(self.sum_surround), 1);
         w.put(0, 4);
         self.coding_header(&mut w);
-        for &ssc in &self.subframes {
-            self.subframe(&mut w, rng, ssc);
-        }
+        let mut tmodes: Vec<Vec<[u8; 32]>> = self
+            .subframes
+            .iter()
+            .map(|&ssc| self.subframe(&mut w, rng, ssc))
+            .collect();
         let mut bytes = w.bytes;
         let mut at = None;
         if let Some(ext) = self.extension.as_deref().filter(|e| e.audio_id().is_some()) {
             bytes.resize(bytes.len().next_multiple_of(4), 0);
             at = Some(bytes.len());
-            bytes.extend(ext.write(self, rng));
+            bytes.extend(ext.write(self, rng, &mut tmodes));
         }
         bytes.resize(bytes.len().max(96).next_multiple_of(4), 0);
         let size = bytes.len() as u32 - 1;
@@ -177,8 +179,12 @@ impl Spec {
         if let (Some(at), Some(ext)) = (at, self.extension.as_deref()) {
             ext.patch_size(&mut bytes, at);
         }
-        if let Some(ext) = self.extension.as_deref().filter(|e| e.audio_id().is_none()) {
-            let substream = ext.substream(self, rng);
+        if let Some(ext) = self
+            .extension
+            .as_deref()
+            .filter(|e| e.substream || e.audio_id().is_none() || e.xbr.is_some() || e.xll.is_some())
+        {
+            let substream = ext.substream(self, &tmodes, rng);
             bytes.extend(substream);
         }
         bytes
@@ -234,6 +240,11 @@ impl Spec {
 }
 
 mod extension;
+mod lossless;
 mod subframe;
+mod substream;
+mod xbr;
 
 pub(super) use extension::{Downmix, Extension, X96, XxchSet};
+pub(super) use lossless::zero;
+pub(super) use xbr::Xbr;

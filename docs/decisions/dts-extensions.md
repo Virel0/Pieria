@@ -1,8 +1,10 @@
 Decision: `pieria-dts` decodes the extensions of the DTS core with its own code, written from
 ETSI TS 102 114 v1.6.1 clause 6: XCH, the centre surround channel after the core's audio in its
 frame (6.4); XXCH, up to four sets of channels beyond 5.1, in the core frame or a DTS-HD
-substream's first asset (6.5); and X96, residual subband samples in 64 bands that double the
-core's rate, in the core frame or the substream, for the core's channels and XXCH's sets (6.2).
+substream's first asset (6.5); X96, residual subband samples in 64 bands that double the
+core's rate, in the core frame or the substream, for the core's channels and XXCH's sets (6.2);
+and XBR, residual subband samples in the substream that add resolution to the core's channels
+and, set by set, to XCH's and XXCH's (6.3).
 A frame decodes to the core's channels in the order they always took, then the extension's,
 with each channel's speaker (`Frame::speakers`, table 6-22's bits); where an XXCH header names the
 core's speakers, as 7.1 streams name side surrounds, the core's channels take them. The downmix
@@ -22,19 +24,31 @@ high-resolution quantizers follow those for `ABITS96` 7 rather than repeating th
 6-4's loops read; that X96's residual samples are dequantized and predicted in the fixed-point
 core's arithmetic; and the LFE channel's interpolation by 2, which ffmpeg's decoder does
 linearly, a quarter and three quarters of the way between samples, where 6.2.4.7 gives a 5-tap
-filter. A frame with what this decoder doesn't decode is decoded without it and marked
-incomplete (`Frame::complete`), so a host can fall back to ffmpeg: XBR, LBR and lossless audio in
-the substream; XCH of more than one channel or over a core without both surrounds; XXCH sets of
-more than two channels, and joint intensity within an XXCH set; X96 subbands filled with random
-samples (`ABITS96` 0), joint intensity in X96 sets past the second, and X96 revisions past 8.
-The fixed-point core still refuses every extension, in the core frame or the substream, so
-lossless audio over an extended core is refused rather than decoded over a core it doesn't
-match. A frame whose extensions would feed one speaker twice, as where an XXCH header names
+filter; and where XBR's residuals go, which 6.3.8 puts "prior to decoding": into the subband
+samples after joint intensity fills a channel's upper subbands and before sum and difference
+coding is undone, past the channel's active subbands too, not into the history ADPCM predicts
+from, each set after the first to the next XCH or XXCH set, with that set's own `SHUFF` and
+transient modes; and that XCH in the core frame is left out where the substream has XXCH. A
+frame with what this decoder
+doesn't decode is decoded without it and marked incomplete (`Frame::complete`), so a host can
+fall back to ffmpeg: LBR and lossless audio in the substream; XCH of more than one channel or
+over a core without both surrounds; XXCH sets of more than two channels, and joint intensity
+within an XXCH set; X96 subbands filled with random samples (`ABITS96` 0), joint intensity in
+X96 sets past the second, and X96 revisions past 8; XBR over X96, and XBR sets for channels the
+frame doesn't have. Of these, three stay refused because ffmpeg's decoder gives nothing to match:
+it doesn't implement XXCH sets of three channels, its joint intensity within a set copies a
+source that wasn't learned, and noise subbands are random. The fixed-point core decodes XCH,
+XXCH and XBR for lossless audio over them (`dts-fixed-core.md`) and refuses X96. A frame whose extensions would feed one speaker twice, as where an XXCH header names
 speakers for the core that one of its sets feeds, is decoded without its XCH and XXCH channels,
 the core named by `AMODE`, and marked incomplete.
 
 Damaged extension data (a sync word not where the sizes say, a CRC that doesn't match, fields
-past their tables, or data that run out) cost only the extension, not the frame: the core comes
+past their tables, or data that run out) cost only the extension, not the frame. XBR stops where
+its damage is found, as ffmpeg's decoder stops: the residuals read before it are added, the rest
+of that set and the sets after it aren't, and the frame is marked damaged. XBR's header CRC is
+checked although ffmpeg's decoder doesn't check it, so a frame whose XBR header alone is
+damaged comes out as the core where ffmpeg's adds the residuals: 3.5e-4 apart on a real stream,
+up to 0.016 on a crafted one. With damaged XCH, XXCH or X96 data the core comes
 out as it was coded, its embedded downmix not undone, and the frame is marked damaged
 (`Frame::damaged`) but not incomplete, since ffmpeg gives the same audio. The stream keeps its
 channels and rate, so a host never sees them change: the extension channels of the last frame
@@ -54,12 +68,13 @@ Dynamic range control, where the host asks for it, applies the same gain to ever
 LFE, extension channels and 96 kHz frames included, after the downmixes are undone, so that the
 undoing stays exact.
 
-Why: DTS ES discs, DTS 96/24 music and DTS-HD High Resolution tracks carry their extra channels
-and their high band in these extensions; ffmpeg decodes them, so the core alone was other audio
-and such streams were left to ffmpeg. Clause 6 is free. The undocumented details were each
+Why: DTS ES discs, DTS 96/24 music and DTS-HD High Resolution tracks carry their extra channels,
+their high band and their extra resolution in these extensions; ffmpeg decodes them, so the core
+alone was other audio and such streams were left to ffmpeg. Clause 6 is free. The undocumented details were each
 settled by crafted streams that tell the readings apart, and the result checked on real streams:
 a DTS ES 6.1 track and a DTS-HD High Resolution 7.1 track at 96 kHz decode to within 4e-6 of
-ffmpeg's output on every channel, the core's own tolerance. Following ffmpeg's LFE
+ffmpeg's output on every channel, the core's own tolerance, and two DTS-HD High Resolution
+tracks at 48 kHz with XBR, 5.1 and 7.1 with XXCH, to within 3.7e-6. Following ffmpeg's LFE
 interpolation, where the specification prints another, keeps 96 kHz LFE within that tolerance
 too; the two differ by half a sample at 96 kHz below 375 Hz, which no one hears. Damage handled
 as ffmpeg handles it keeps the samples around a damaged frame as ffmpeg gives them, which losing

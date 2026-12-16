@@ -33,8 +33,8 @@
 //! - FLAC in Ogg, through `pieria-flac` too.
 //!
 //! Anything else is refused as [`Error::Unsupported`], so a host can hand the file to another
-//! tool: other codecs, and DTS with extensions to its core Pieria doesn't decode (XBR, LBR), which
-//! ffmpeg decodes to other audio.
+//! tool: other codecs, and DTS with extensions to its core Pieria doesn't decode (LBR, X96 under
+//! lossless audio, and the forms `pieria_dts` names), which ffmpeg decodes to other audio.
 //! Audio is cut as ffmpeg cuts what it decodes: Matroska's codec delay and an MP4 edit list's
 //! start are dropped, and an edit list's end ends the stream; Opus drops its header's pre-skip
 //! where the container doesn't say where its audio starts. `docs/decisions/audio-decoding.md`
@@ -194,7 +194,7 @@ fn choose<S: Source + ?Sized>(
         | Codec::WavPack
         | Codec::TrueHd => true,
         // DTS but Express is left to the frames: the core's extensions and lossless audio
-        // decode where `pieria_dts` decodes them, and a frame with what it doesn't (XBR, or
+        // decode where `pieria_dts` decodes them, and a frame with what it doesn't (LBR, or
         // lossless audio it refuses) ends the job as unsupported, in a container or a raw stream
         // alike.
         Codec::Dts => audio.profile.is_none_or(|p| {

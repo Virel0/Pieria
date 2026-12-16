@@ -7,10 +7,11 @@ use pieria_headers::dts::{DtsCore, DtsFrame};
 use pieria_headers::dts_hd::components;
 
 use super::{Decoder, Ranges};
+use crate::bits::Bits;
 use crate::extension::{self, ChannelSet, Downmix, MAX_SETS, XCH_SYNC, XXCH_SYNC};
 use crate::filter::Synthesis;
 use crate::header::{BANDS, CHANNELS, Header};
-use crate::subframe::{self, History, SLOTS, Subbands};
+use crate::subframe::{self, History, SLOTS, Subbands, Transients};
 
 /// `EXT_AUDIO_ID`s of the extensions in a core frame (table 5-11).
 const XCH: u8 = 0;
@@ -20,6 +21,7 @@ const XXCH: u8 = 6;
 /// The substream components this decoder decodes, or that say where the core frame's own
 /// extensions are.
 const DECODED: u16 = components::CORE
+    | components::XBR
     | components::BC_XCH
     | components::BC_X96
     | components::BC_XXCH
@@ -35,6 +37,8 @@ pub(super) struct Extra {
     pub(super) subbands: Box<Subbands>,
     history: Box<History>,
     pub(super) synthesis: [Synthesis; CHANNELS],
+    /// Each subframe's transient modes, which XBR takes.
+    pub(super) transients: Box<[Transients; 16]>,
 }
 
 impl Default for Extra {
@@ -43,30 +47,32 @@ impl Default for Extra {
             subbands: Box::new([[[0.0; BANDS]; SLOTS]; CHANNELS]),
             history: Box::new([[[0.0; 4]; BANDS]; CHANNELS]),
             synthesis: Default::default(),
+            transients: Box::new([[[0; BANDS]; CHANNELS]; 16]),
         }
     }
 }
 
 /// Where a frame's parts are: the core frame, the byte its audio ends at, and the substream's
 /// first asset's data, if any.
-pub(super) struct Parts<'a> {
-    pub(super) core: &'a [u8],
-    pub(super) audio_end: usize,
-    pub(super) asset: Option<Asset<'a>>,
+pub(crate) struct Parts<'a> {
+    pub(crate) core: &'a [u8],
+    pub(crate) audio_end: usize,
+    pub(crate) asset: Option<Asset<'a>>,
 }
 
 /// The first asset of a DTS-HD substream: its data and coding components.
-pub(super) struct Asset<'a> {
-    pub(super) data: &'a [u8],
-    pub(super) components: u16,
-    pub(super) xxch: Option<(usize, usize)>,
-    pub(super) x96: Option<(usize, usize)>,
+pub(crate) struct Asset<'a> {
+    pub(crate) data: &'a [u8],
+    pub(crate) components: u16,
+    pub(crate) xbr: Option<(usize, usize)>,
+    pub(crate) xxch: Option<(usize, usize)>,
+    pub(crate) x96: Option<(usize, usize)>,
 }
 
 impl<'a> Parts<'a> {
     /// The parts of `data`, whose frame `whole` describes and whose core frame's audio ended
     /// at bit `end`.
-    pub(super) fn of(data: &'a [u8], whole: &DtsFrame, core: &DtsCore, end: usize) -> Self {
+    pub(crate) fn of(data: &'a [u8], whole: &DtsFrame, core: &DtsCore, end: usize) -> Self {
         let asset = whole.substream.as_ref().and_then(|s| {
             let first = s.assets.first()?;
             let from = core.size + s.header_size;
@@ -74,6 +80,7 @@ impl<'a> Parts<'a> {
             Some(Asset {
                 data,
                 components: first.components,
+                xbr: first.xbr.map(|p| (p.offset, p.size)),
                 xxch: first.xxch.map(|p| (p.offset, p.size)),
                 x96: first.x96.map(|p| (p.offset, p.size)),
             })
@@ -86,8 +93,8 @@ impl<'a> Parts<'a> {
     }
 
     /// Whether the frame carries audio this decoder steps over: substream components other
-    /// than XXCH and X96 (XBR, LBR, lossless audio, a core in the substream).
-    pub(super) fn steps_over(&self) -> bool {
+    /// than XBR, XXCH and X96 (LBR, lossless audio, a core in the substream).
+    pub(crate) fn steps_over(&self) -> bool {
         self.asset
             .as_ref()
             .is_some_and(|a| a.components & !DECODED != 0)
@@ -167,87 +174,13 @@ impl Decoder {
         ranges: &Ranges,
     ) -> Result<bool, Error> {
         self.sets.clear();
-        let (core, from) = (parts.core, parts.audio_end);
-        let mut skipped = false;
-        let mut core_speakers = None;
-        match h.core.extension {
-            Some(XCH) => {
-                let at = extension::find(core, from, XCH_SYNC, |at| extension::xch_fits(core, at))
-                    .ok_or(Error::Invalid {
-                        at: from as u64,
-                        what: "a DTS core frame without the XCH data its header says it has",
-                    })?;
-                match extension::xch(h, core, at, XCH_DOWNMIX) {
-                    Ok((set, mut r)) => {
-                        self.decode_set(0, &set, &mut r, ranges)?;
-                        self.sets.push(set);
-                    }
-                    Err(Error::Unsupported { .. }) => skipped = true,
-                    Err(e) => return Err(e),
-                }
-            }
-            Some(XXCH) => {
-                let at = extension::find(core, from, XXCH_SYNC, |at| {
-                    extension::xxch(core, at).is_ok()
-                })
-                .ok_or(Error::Invalid {
-                    at: from as u64,
-                    what: "a DTS core frame without the XXCH data its header says it has",
-                })?;
-                core_speakers = Some(self.xxch_sets(core, at, h, ranges, &mut skipped)?);
-            }
-            Some(X96) | None => {}
-            Some(_) => skipped = true,
+        let located = locate(parts, h)?;
+        for (set, mut r) in located.sets {
+            self.decode_set(self.sets.len(), &set, &mut r, ranges)?;
+            self.sets.push(set);
         }
-        if let Some(asset) = &parts.asset
-            && let Some((offset, size)) = asset.xxch
-            && core_speakers.is_none()
-        {
-            let data = asset
-                .data
-                .get(offset..offset + size)
-                .ok_or(Error::Invalid {
-                    at: 0,
-                    what: "DTS-HD XXCH data past their asset",
-                })?;
-            if extension::word_at(data, 0) != Some(XXCH_SYNC) {
-                return Err(Error::Invalid {
-                    at: 0,
-                    what: "DTS-HD XXCH data without their sync word",
-                });
-            }
-            core_speakers = Some(self.xxch_sets(data, 0, h, ranges, &mut skipped)?);
-        }
-        self.core_speakers = core_speakers;
-        Ok(skipped)
-    }
-
-    /// Decodes the channel sets of the XXCH frame at byte `at` of `data`; gives the speakers
-    /// its header says the core's channels feed.
-    fn xxch_sets(
-        &mut self,
-        data: &[u8],
-        at: usize,
-        h: &Header,
-        ranges: &Ranges,
-        skipped: &mut bool,
-    ) -> Result<u32, Error> {
-        let xxch = extension::xxch(data, at)?;
-        for index in 0..xxch.sets.len().min(MAX_SETS) {
-            match xxch.set(data, index, h) {
-                Ok((set, mut r)) => {
-                    self.decode_set(self.sets.len(), &set, &mut r, ranges)?;
-                    self.sets.push(set);
-                }
-                // A set this decoder doesn't decode, and those after it, which may mix into it.
-                Err(Error::Unsupported { .. }) => {
-                    *skipped = true;
-                    break;
-                }
-                Err(e) => return Err(e),
-            }
-        }
-        Ok(xxch.core_speakers)
+        self.core_speakers = located.core_speakers;
+        Ok(located.skipped)
     }
 
     /// Decodes channel set `index`'s subframes from `r`, one for each of the core's.
@@ -255,7 +188,7 @@ impl Decoder {
         &mut self,
         index: usize,
         set: &ChannelSet,
-        r: &mut crate::bits::Bits<'_>,
+        r: &mut Bits<'_>,
         ranges: &Ranges,
     ) -> Result<(), Error> {
         if self.extra.len() <= index {
@@ -271,8 +204,9 @@ impl Decoder {
             slot.fill(0.0);
         }
         let mut lfe = Vec::new();
-        for &(at, slots, _) in ranges.0.iter().take(ranges.1) {
-            subframe::decode(
+        let subframes = ranges.0.iter().zip(extra.transients.iter_mut());
+        for (&(at, slots, _), tmode) in subframes.take(ranges.1) {
+            *tmode = subframe::decode(
                 r,
                 &set.header,
                 at,
@@ -280,7 +214,8 @@ impl Decoder {
                 &extra.history,
                 &mut lfe,
                 Some(slots / 8),
-            )?;
+            )?
+            .tmode;
         }
         subframe::keep(&extra.subbands, set.header.blocks, &mut extra.history);
         Ok(())
@@ -329,6 +264,101 @@ impl Decoder {
             end = start;
         }
     }
+}
+
+/// The channel sets XCH or XXCH add to a frame, found and their headers read.
+pub(crate) struct Located<'a> {
+    /// Each set, with a reader at its first subframe.
+    pub(crate) sets: Vec<(ChannelSet, Bits<'a>)>,
+    /// The speakers an XXCH header says the core's channels feed.
+    pub(crate) core_speakers: Option<u32>,
+    /// Whether there were sets past them this decoder doesn't decode.
+    pub(crate) skipped: bool,
+}
+
+/// Finds the channel sets XCH or XXCH add to the frame `parts` holds, whose core `h` heads: XCH
+/// or XXCH in the core frame, else XXCH in the substream's first asset. XCH in the core frame
+/// is left out where the substream has XXCH, as ffmpeg's decoder leaves it out
+/// (`docs/observations/dts-extensions.md`). A set this decoder doesn't decode is left out with
+/// those after it, which may mix into it.
+pub(crate) fn locate<'a>(parts: &Parts<'a>, h: &Header) -> Result<Located<'a>, Error> {
+    let (core, from) = (parts.core, parts.audio_end);
+    let mut located = Located {
+        sets: Vec::new(),
+        core_speakers: None,
+        skipped: false,
+    };
+    let substream_xxch = parts.asset.as_ref().is_some_and(|a| a.xxch.is_some());
+    match h.core.extension {
+        Some(XCH) if substream_xxch => {}
+        Some(XCH) => {
+            let at = extension::find(core, from, XCH_SYNC, |at| extension::xch_fits(core, at))
+                .ok_or(Error::Invalid {
+                    at: from as u64,
+                    what: "a DTS core frame without the XCH data its header says it has",
+                })?;
+            match extension::xch(h, core, at, XCH_DOWNMIX) {
+                Ok(found) => located.sets.push(found),
+                Err(Error::Unsupported { .. }) => located.skipped = true,
+                Err(e) => return Err(e),
+            }
+        }
+        Some(XXCH) => {
+            let at = extension::find(core, from, XXCH_SYNC, |at| {
+                extension::xxch(core, at).is_ok()
+            })
+            .ok_or(Error::Invalid {
+                at: from as u64,
+                what: "a DTS core frame without the XXCH data its header says it has",
+            })?;
+            xxch_sets(core, at, h, &mut located)?;
+        }
+        Some(X96) | None => {}
+        Some(_) => located.skipped = true,
+    }
+    if let Some(asset) = &parts.asset
+        && let Some((offset, size)) = asset.xxch
+        && located.core_speakers.is_none()
+    {
+        let data = asset
+            .data
+            .get(offset..offset + size)
+            .ok_or(Error::Invalid {
+                at: 0,
+                what: "DTS-HD XXCH data past their asset",
+            })?;
+        if extension::word_at(data, 0) != Some(XXCH_SYNC) {
+            return Err(Error::Invalid {
+                at: 0,
+                what: "DTS-HD XXCH data without their sync word",
+            });
+        }
+        xxch_sets(data, 0, h, &mut located)?;
+    }
+    Ok(located)
+}
+
+/// Reads the channel set headers of the XXCH frame at byte `at` of `data` onto `located`, and
+/// the speakers its header says the core's channels feed.
+fn xxch_sets<'a>(
+    data: &'a [u8],
+    at: usize,
+    h: &Header,
+    located: &mut Located<'a>,
+) -> Result<(), Error> {
+    let xxch = extension::xxch(data, at)?;
+    for index in 0..xxch.sets.len().min(MAX_SETS) {
+        match xxch.set(data, index, h) {
+            Ok(found) => located.sets.push(found),
+            Err(Error::Unsupported { .. }) => {
+                located.skipped = true;
+                break;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    located.core_speakers = Some(xxch.core_speakers);
+    Ok(())
 }
 
 /// Undoes one set's downmix: its channels start at channel `start` of `samples`, and `before`

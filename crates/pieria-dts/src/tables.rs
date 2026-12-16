@@ -37,6 +37,13 @@ pub(crate) const STEP: [u32; 27] = [
     146801, 79692, 46137, 27263, 16777, 10486, 5872, 3355, 1887, 1258, 713, 336, 168, 84, 42, 21,
 ];
 
+/// The step size of each lossless quantizer, by `ABITS`, times 2^22 (D.2.2), which XBR's
+/// residuals take (6.3.8); 27 and up are invalid.
+pub(crate) const LOSSLESS_STEP: [u32; 27] = [
+    0, 4194304, 2097152, 1384120, 1048576, 696254, 524288, 348127, 262144, 131072, 65431, 33026,
+    16450, 8208, 4100, 2049, 1024, 512, 256, 128, 64, 32, 16, 8, 4, 2, 1,
+];
+
 /// The scale factors of joint intensity coding, by index (D.3).
 pub(crate) const JOINT: [f32; 129] = [
     0.025088, 0.026624, 0.02816, 0.029824, 0.031616, 0.033472, 0.035456, 0.037568, 0.039808,

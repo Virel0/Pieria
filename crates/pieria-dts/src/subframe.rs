@@ -34,7 +34,7 @@ struct Side {
     /// Each subband's quantizer, `ABITS`.
     abits: [[u8; BANDS]; CHANNELS],
     /// Each subband's transient mode, `TMODE`: the subsubframe its second scale factor starts.
-    tmode: [[u8; BANDS]; CHANNELS],
+    tmode: Transients,
     /// Each subband's scale factors, before and after a transient: levels of D.1.
     scales: [[[u32; 2]; BANDS]; CHANNELS],
     /// Each subband's scale factor for joint intensity coding.
@@ -50,7 +50,12 @@ pub(crate) struct Decoded {
     pub(crate) range: Option<u8>,
     /// Whether ADPCM prediction took samples from the frame before.
     pub(crate) history: bool,
+    /// Each channel's transient modes, `TMODE`, by subband, which XBR takes (6.3.7).
+    pub(crate) tmode: Transients,
 }
+
+/// Each channel's transient modes by subband.
+pub(crate) type Transients = [[u8; BANDS]; CHANNELS];
 
 /// Decodes the subframe `r` is at into `out` from slot `at`, and its LFE samples onto `lfe`;
 /// ADPCM prediction takes the frame's first slots from `before`. A core subframe says how many
@@ -99,6 +104,7 @@ pub(crate) fn decode<S: Sample>(
         slots,
         range,
         history,
+        tmode: side.tmode,
     })
 }
 

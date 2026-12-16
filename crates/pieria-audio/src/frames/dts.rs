@@ -67,11 +67,11 @@ fn after(at: Option<Place>, size: Option<usize>, samples: u32, rate: u32) -> Opt
 
 /// Decodes a DTS frame: its DTS-HD substream's lossless audio, where it has some, as the
 /// integers ffmpeg gives, else the core alone. Lossless channels coded over the core take it as
-/// `pieria_dts::FixedDecoder` decodes it. The core's XCH, XXCH and X96 extensions are decoded
-/// with it; a frame with others but lossless audio (XBR, LBR) is refused, as ffmpeg decodes it
-/// to other audio; so is lossless audio this
-/// decoder doesn't decode (`pieria_dts::Lossless`), and lossless channels over a core the
-/// fixed-point decoder doesn't decode.
+/// `pieria_dts::FixedDecoder` decodes it, with its XCH, XXCH and XBR extensions. The core's XBR,
+/// XCH, XXCH and X96 extensions are decoded with it; a frame with others but lossless audio (LBR)
+/// is refused, as ffmpeg decodes it to other audio; so is lossless audio this decoder doesn't
+/// decode (`pieria_dts::Lossless`), and lossless channels over a core the fixed-point decoder
+/// doesn't decode, as one with X96.
 pub(super) fn dts(
     frames: &mut DtsFrames,
     data: &[u8],

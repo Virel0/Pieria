@@ -14,10 +14,10 @@ const RSR: u32 = 0x100;
 const LSS: u32 = 0x200;
 const RSS: u32 = 0x400;
 /// The speakers an XXCH header gives the core of a 7.1 stream: C, L, R, LFE1, Lss and Rss.
-const SIDES: u32 = 0x627;
+pub(super) const SIDES: u32 = 0x627;
 
 /// `n` extension channels coded as `core`'s first ones, with their own random content.
-fn channels(core: &Spec, n: usize) -> Spec {
+pub(super) fn channels(core: &Spec, n: usize) -> Spec {
     let mut s = core.clone();
     s.channels = n;
     s.lff = 0;
@@ -66,6 +66,8 @@ fn none() -> Extension {
         xch: None,
         xxch: None,
         x96: None,
+        xbr: None,
+        xll: None,
     }
 }
 
@@ -80,7 +82,7 @@ fn small() -> Spec {
 }
 
 /// The 7.1 XXCH set: Lsr and Rsr, mixed into Lss and Rss and the centre, at `scale`.
-fn rears(core: &Spec, scale: u8) -> XxchSet {
+pub(super) fn rears(core: &Spec, scale: u8) -> XxchSet {
     let mut set = channels(core, 2);
     set.top = 6;
     XxchSet {

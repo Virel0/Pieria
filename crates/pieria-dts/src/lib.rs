@@ -5,11 +5,12 @@
 //! samples per channel for each of the frame's blocks as a planar `f32` [`FloatBlock`]
 //! (`pieria_core`'s), full scale at 1, the core's channels in the order its [`Layout`] gives.
 //! The extensions of the core (ETSI TS 102 114, clause 6) are decoded with it, in the core frame
-//! or a DTS-HD extension substream after it: XCH's and XXCH's channels follow the core's, and
-//! X96 doubles the rate, 64 samples a block. The rest of a substream is stepped over and the
-//! frame marked incomplete. `docs/decisions/dts-decoder.md` and
+//! or a DTS-HD extension substream after it: XCH's and XXCH's channels follow the core's, X96
+//! doubles the rate, 64 samples a block, and XBR adds resolution to the core's channels and
+//! theirs. The rest of a substream is stepped over and the frame marked incomplete. `docs/decisions/dts-decoder.md` and
 //! `docs/decisions/dts-extensions.md` say what is decoded and why. A [`FixedDecoder`] decodes the core again in the fixed-point arithmetic a
-//! DTS-HD lossless stream's channels over it were coded against, for [`Lossless`].
+//! DTS-HD lossless stream's channels over it were coded against, with its XCH, XXCH and XBR
+//! extensions, for [`Lossless`].
 
 #![deny(unsafe_code)]
 
@@ -31,6 +32,7 @@ mod tables;
 #[doc(hidden)]
 pub mod twins;
 mod x96;
+mod xbr;
 mod xll;
 
 pub use decoder::{Decoder, FloatBlock, Frame, Options};

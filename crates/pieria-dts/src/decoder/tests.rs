@@ -2,6 +2,8 @@ use super::*;
 
 mod damage;
 mod extended;
+mod rate;
+mod sets;
 mod writer;
 
 use writer::{Random, Spec};
