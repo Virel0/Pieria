@@ -128,30 +128,31 @@ fn finish(header: &Header, setup: &Setup<'_>, out: &mut [i32]) -> Result<(), Err
         return check_extra(extra.as_ref(), crc);
     }
     if let Some([sent, zeros, ones, dups]) = setup.int32 {
+        let shift = Shift::new(zeros, ones, dups)?;
         let sent = u32::from(sent).min(32);
-        if sent > 0 {
-            if let Some(data) = setup.windowed {
-                // wvunpack refuses one of odd length; the encoder pads it to whole words.
-                if data.len() % 2 == 1 {
-                    return Err(invalid("a WavPack sub-block 0x2C of odd length"));
-                }
-                let mut windowed = split_extra(data)?;
-                add_windowed(out, sent, &mut windowed.1);
-                extra = Some(windowed);
-            } else {
-                let Some((_, bits)) = extra.as_mut() else {
-                    return Err(invalid("WavPack bits sent apart without their bitstream"));
-                };
-                for s in out.iter_mut() {
-                    *s = s.wrapping_shl(sent) | bits.read(sent) as i32;
-                }
+        if sent == 0 {
+            for s in out.iter_mut() {
+                *s = shift.apply(*s);
             }
-        }
-        shift_in(out, zeros, ones, dups)?;
-        // The extra bitstream's checksum is of the samples with their bits shifted in too
-        // (`docs/observations/wavpack-int32.md`).
-        if sent > 0 {
-            check_extra(extra.as_ref(), int32_checksum(out))?;
+        } else {
+            let Some((expected, mut bits)) = sent_bits(setup.extra, setup.windowed)? else {
+                return Err(invalid("WavPack bits sent apart without their bitstream"));
+            };
+            // The extra bitstream's checksum is of the samples with their bits shifted in too
+            // (`docs/observations/wavpack-int32.md`). One loop for each kind of stream and
+            // shift, so that neither is a branch in it; the commonest, 0xC without a shift, as
+            // plain as before (closures there cost 2 % on one thread).
+            let crc = match (bits.window, shift.is_none()) {
+                (0, true) => add_plain(out, sent, &mut bits.bits),
+                (0, false) => add_sent(out, sent, |_| bits.bits.read(sent), |s| shift.apply(s)),
+                (_, true) => add_sent(out, sent, |s| bits.read(s, sent), |s| s),
+                (_, false) => add_sent(out, sent, |s| bits.read(s, sent), |s| shift.apply(s)),
+            };
+            if crc != expected {
+                return Err(invalid(
+                    "a WavPack extra bitstream whose checksum doesn't match",
+                ));
+            }
         }
     }
     let bits = 8 * u32::from(header.bytes_per_sample());
@@ -164,59 +165,131 @@ fn finish(header: &Header, setup: &Setup<'_>, out: &mut [i32]) -> Result<(), Err
     Ok(())
 }
 
-/// The extra bitstream's checksum of 32-bit integers: from all ones, nine times itself plus
-/// three times each sample's low 16 bits plus its high 16 bits.
-fn int32_checksum(out: &[i32]) -> u32 {
-    out.iter().fold(u32::MAX, |crc, &s| {
-        let v = s as u32;
-        crc.wrapping_mul(9)
-            .wrapping_add((v & 0xFFFF).wrapping_mul(3))
-            .wrapping_add(v >> 16)
-    })
+/// One sample's step of the extra bitstream's checksum of 32-bit integers: from all ones, nine
+/// times itself plus three times each sample's low 16 bits plus its high 16 bits.
+#[inline(always)]
+fn int32_checksum_step(crc: u32, sample: i32) -> u32 {
+    let v = sample as u32;
+    crc.wrapping_mul(9)
+        .wrapping_add((v & 0xFFFF).wrapping_mul(3))
+        .wrapping_add(v >> 16)
 }
 
-/// Adds `sent` bits below each sample from the extra bitstream of sub-block 0x2C: after a
-/// 5-bit count of significant bits (0 for all of them), only the sent bits within that count
-/// of the sample's top bit come from the stream, the rest being zeros
-/// (`docs/observations/wavpack-int32.md`).
-fn add_windowed(out: &mut [i32], sent: u32, bits: &mut Bits<'_>) {
-    let window = bits.read(5);
+/// Adds `sent` bits from `bits` below each sample and gives the extra bitstream's checksum.
+fn add_plain(out: &mut [i32], sent: u32, bits: &mut Bits<'_>) -> u32 {
+    let mut crc = u32::MAX;
     for s in out.iter_mut() {
-        // The sample's length: its magnitude's, for a negative one that of its complement.
-        let length = 32 - (*s ^ (*s >> 31)).leading_zeros() + sent;
-        let zeros = if window == 0 {
-            0
-        } else {
-            length.saturating_sub(window).min(sent)
-        };
-        let low = bits.read(sent - zeros).checked_shl(zeros).unwrap_or(0);
-        *s = s.wrapping_shl(sent) | low as i32;
+        *s = s.wrapping_shl(sent) | bits.read(sent) as i32;
+        crc = int32_checksum_step(crc, *s);
     }
+    crc
+}
+
+/// Adds `sent` bits below each sample, `read` giving them from the sample before, shifts the
+/// result as `shift` says, and gives the extra bitstream's checksum of the samples.
+#[inline(always)]
+fn add_sent(
+    out: &mut [i32],
+    sent: u32,
+    mut read: impl FnMut(i32) -> u32,
+    shift: impl Fn(i32) -> i32,
+) -> u32 {
+    let mut crc = u32::MAX;
+    for s in out.iter_mut() {
+        let low = read(*s);
+        *s = shift(s.wrapping_shl(sent) | low as i32);
+        crc = int32_checksum_step(crc, *s);
+    }
+    crc
+}
+
+/// Where a block's bits sent apart come from: the extra bitstream of sub-block 0xC, all of
+/// them; or that of sub-block 0x2C, only those within a window of significant bits below each
+/// sample's top bit (`docs/observations/wavpack-int32.md`).
+#[derive(Debug, Clone)]
+pub(crate) struct SentBits<'a> {
+    bits: Bits<'a>,
+    /// 0x2C's count of significant bits, 0 for all of them; 0 for 0xC.
+    window: u32,
+}
+
+impl SentBits<'_> {
+    /// The `sent` bits to add below `value`, the sample before them.
+    #[inline(always)]
+    pub(crate) fn read(&mut self, value: i32, sent: u32) -> u32 {
+        if self.window == 0 {
+            return self.bits.read(sent);
+        }
+        // The sample's length: its magnitude's, for a negative one that of its complement.
+        let length = 32 - (value ^ (value >> 31)).leading_zeros() + sent;
+        let zeros = length.saturating_sub(self.window).min(sent);
+        self.bits.read(sent - zeros).checked_shl(zeros).unwrap_or(0)
+    }
+}
+
+/// The checksum and the bits sent apart of a block whose extra bitstream is `extra` (0xC) or
+/// `windowed` (0x2C, taken first), where it has one: 0x2C starts its bits with the 5-bit
+/// window, and wvunpack refuses one of odd length, which the encoder pads to whole words.
+pub(crate) fn sent_bits<'a>(
+    extra: Option<&'a [u8]>,
+    windowed: Option<&'a [u8]>,
+) -> Result<Option<(u32, SentBits<'a>)>, Error> {
+    if let Some(data) = windowed {
+        if data.len() % 2 == 1 {
+            return Err(invalid("a WavPack sub-block 0x2C of odd length"));
+        }
+        let (crc, mut bits) = split_extra(data)?;
+        let window = bits.read(5);
+        return Ok(Some((crc, SentBits { bits, window })));
+    }
+    extra
+        .map(|data| split_extra(data).map(|(crc, bits)| (crc, SentBits { bits, window: 0 })))
+        .transpose()
 }
 
 /// Zeros, ones or duplicates of the lowest bit shifted in below each sample; ffmpeg's decoder
 /// reads two of them together in an order of its own, so those are refused.
-fn shift_in(out: &mut [i32], zeros: u8, ones: u8, dups: u8) -> Result<(), Error> {
-    let set = [zeros, ones, dups].iter().filter(|&&n| n > 0).count();
-    if set > 1 {
-        return Err(invalid(
-            "WavPack integers with two kinds of bits shifted in",
-        ));
+#[derive(Debug, Clone, Copy)]
+struct Shift {
+    zeros: u32,
+    ones: u32,
+    dups: u32,
+}
+
+impl Shift {
+    fn new(zeros: u8, ones: u8, dups: u8) -> Result<Self, Error> {
+        if [zeros, ones, dups].iter().filter(|&&n| n > 0).count() > 1 {
+            return Err(invalid(
+                "WavPack integers with two kinds of bits shifted in",
+            ));
+        }
+        Ok(Self {
+            zeros: u32::from(zeros),
+            ones: u32::from(ones),
+            dups: u32::from(dups),
+        })
     }
-    let (z, o, d) = (u32::from(zeros), u32::from(ones), u32::from(dups));
-    for s in out.iter_mut() {
-        *s = if z > 0 {
-            s.wrapping_shl(z)
-        } else if o > 0 {
-            s.wrapping_add(1).wrapping_shl(o).wrapping_sub(1)
-        } else if d > 0 {
-            let low = *s & 1;
-            s.wrapping_add(low).wrapping_shl(d).wrapping_sub(low)
+
+    /// Whether nothing is shifted in.
+    fn is_none(self) -> bool {
+        self.zeros == 0 && self.ones == 0 && self.dups == 0
+    }
+
+    #[inline(always)]
+    fn apply(self, s: i32) -> i32 {
+        if self.zeros > 0 {
+            s.wrapping_shl(self.zeros)
+        } else if self.ones > 0 {
+            s.wrapping_add(1).wrapping_shl(self.ones).wrapping_sub(1)
+        } else if self.dups > 0 {
+            let low = s & 1;
+            s.wrapping_add(low)
+                .wrapping_shl(self.dups)
+                .wrapping_sub(low)
         } else {
-            *s
-        };
+            s
+        }
     }
-    Ok(())
 }
 
 /// The extra bitstream's checksum, then its bits.
