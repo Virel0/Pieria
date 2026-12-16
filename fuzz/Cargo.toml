@@ -388,6 +388,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "vp9_decode"
+path = "fuzz_targets/vp9_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "probe"
 path = "fuzz_targets/probe.rs"
 test = false
