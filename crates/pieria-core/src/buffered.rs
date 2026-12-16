@@ -40,6 +40,10 @@ impl<S: Source + ?Sized> Source for Buffered<'_, S> {
         self.source.size()
     }
 
+    fn companion(&self) -> Option<&(dyn Source + Sync)> {
+        self.source.companion()
+    }
+
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
         if buf.len() >= WINDOW {
             return self.source.read_at(offset, buf);

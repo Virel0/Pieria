@@ -1,15 +1,19 @@
-//! Reads any bytes as WavPack: as a WavPack file, on one thread and on two, and as Matroska
-//! blocks of a WavPack track (the first two bytes the track's version). Nothing panics, every
-//! frame holds its channels' samples, integers within their bit depth, and the threads give the
-//! same frames as one.
+//! Reads any bytes as WavPack: as a WavPack file, on one thread and on two, as a hybrid file
+//! and its correction file (the bytes split where the first byte says), and as Matroska blocks
+//! of a WavPack track (the first two bytes the track's version). Nothing panics, every frame
+//! holds its channels' samples, integers within their bit depth, and the threads give the same
+//! frames as one.
 
 #![no_main]
 
 use std::ops::ControlFlow;
 
 use libfuzzer_sys::fuzz_target;
-use pieria_core::{Limits, Threads};
-use pieria_wavpack::{Decoder, Frame, Samples, each_frame, each_frame_threaded, matroska_blocks};
+use pieria_core::{Limits, Source, Threads};
+use pieria_wavpack::{
+    Decoder, Frame, Samples, each_frame, each_frame_corrected, each_frame_threaded,
+    each_frame_threaded_corrected, matroska_blocks,
+};
 
 /// Checks what every frame promises.
 fn check(frame: &Frame<'_>) {
@@ -51,6 +55,25 @@ fuzz_target!(|data: &[u8]| {
     });
     assert_eq!(one.is_ok(), two.is_ok());
     assert_eq!(lengths, threaded);
+    if let Some((&cut, rest)) = data.split_first() {
+        let at = rest.len() * usize::from(cut) / 256;
+        let (main, correction) = rest.split_at(at);
+        let correction = correction.to_vec();
+        let wvc = Some(&correction as &(dyn Source + Sync));
+        let mut lengths = Vec::new();
+        let one = each_frame_corrected(main, wvc, &limits, |frame| {
+            check(frame);
+            lengths.push(length(frame));
+            Ok(ControlFlow::Continue(()))
+        });
+        let mut threaded = Vec::new();
+        let two = each_frame_threaded_corrected(main, wvc, &limits, Threads::new(2), |frame| {
+            threaded.push(length(frame));
+            Ok(ControlFlow::Continue(()))
+        });
+        assert_eq!(one.is_ok(), two.is_ok());
+        assert_eq!(lengths, threaded);
+    }
     let Some((&[a, b], rest)) = data.split_first_chunk::<2>() else {
         return;
     };

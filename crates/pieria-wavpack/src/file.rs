@@ -1,6 +1,7 @@
 //! Reading WavPack's own files, a run of blocks with tags or other data around them (the
-//! document's section 1.0), and Matroska's blocks, which hold a frame's blocks with their
-//! headers cut down (`docs/observations/wavpack-blocks.md`).
+//! document's section 1.0), with the blocks of a hybrid file's correction file where there is
+//! one, and Matroska's blocks, which hold a frame's blocks with their headers cut down
+//! (`docs/observations/wavpack-blocks.md`).
 
 use std::ops::ControlFlow;
 
@@ -19,15 +20,118 @@ const SEARCH: usize = 64 * 1024;
 pub fn each_frame<S: Source + ?Sized>(
     source: &S,
     limits: &Limits,
+    each: impl FnMut(&Frame<'_>) -> Result<ControlFlow<()>, Error>,
+) -> Result<u64, Error> {
+    each_frame_corrected(source, None, limits, each)
+}
+
+/// [`each_frame`], a hybrid file's blocks decoded with their blocks in `correction`, its
+/// correction file, to the lossless samples. A block the correction file has no match for
+/// decodes as it would without one.
+pub fn each_frame_corrected<S: Source + ?Sized>(
+    source: &S,
+    correction: Option<&(dyn Source + Sync)>,
+    limits: &Limits,
     mut each: impl FnMut(&Frame<'_>) -> Result<ControlFlow<()>, Error>,
 ) -> Result<u64, Error> {
     let mut decoder = Decoder::new(*limits);
+    let mut corrections = correction.map(|c| Corrections::new(c, limits));
     let mut tally = Tally::default();
     walk(source, limits, |header, body| {
-        let decoded = decoder.block(header, body);
+        let paired = match corrections.as_mut() {
+            Some(c) => c.paired(header)?,
+            None => None,
+        };
+        let decoded = decoder.block_corrected(header, body, paired);
         tally.frame(decoded, &mut each)
     })?;
     tally.verdict()
+}
+
+/// The blocks of a correction file, read alongside the blocks of its main file, which they
+/// match one to one where the main file's hold audio.
+pub(crate) struct Corrections<'s> {
+    source: &'s (dyn Source + Sync),
+    limits: Limits,
+    /// Where the next block search starts.
+    at: u64,
+    /// The next audio block's header and where it starts, read ahead.
+    next: Option<(Header, u64)>,
+    /// Whether a search found no more blocks: the rest of the file is never searched again.
+    ended: bool,
+    body: Vec<u8>,
+}
+
+impl<'s> Corrections<'s> {
+    /// The correction file in `source`, read within `limits`.
+    pub(crate) fn new(source: &'s (dyn Source + Sync), limits: &Limits) -> Self {
+        Self {
+            source,
+            limits: *limits,
+            at: 0,
+            next: None,
+            ended: false,
+            body: Vec::new(),
+        }
+    }
+
+    /// The correction block for `block`, stepping over correction blocks before it; `None`
+    /// where the file's next block is past it or doesn't match it, or the file has ended.
+    pub(crate) fn paired(&mut self, block: &Header) -> Result<Option<(Header, &[u8])>, Error> {
+        if block.samples == 0 {
+            return Ok(None);
+        }
+        loop {
+            let (header, start) = match self.next {
+                Some(next) => next,
+                None => match self.read_ahead() {
+                    Some(next) => next,
+                    None => return Ok(None),
+                },
+            };
+            if header.block_index > block.block_index {
+                return Ok(None);
+            }
+            self.next = None;
+            self.at = start + header.size as u64;
+            if header.block_index < block.block_index {
+                continue;
+            }
+            if header.samples != block.samples || header.flags != block.flags {
+                return Ok(None);
+            }
+            // A correction block too large to read is no match: the block decodes lossy.
+            let Ok(size) = self.limits.allocation((header.size - HEADER) as u64, start) else {
+                return Ok(None);
+            };
+            self.body.resize(size, 0);
+            if read_exact_at(self.source, start + HEADER as u64, &mut self.body).is_err() {
+                return Ok(None);
+            }
+            return Ok(Some((header, self.body.as_slice())));
+        }
+    }
+
+    /// The next block with audio from where the search is, its header and start.
+    fn read_ahead(&mut self) -> Option<(Header, u64)> {
+        if self.ended {
+            return None;
+        }
+        let mut head = [0u8; HEADER];
+        // A correction file that can't be read is taken as ended: the blocks decode lossy.
+        while let Ok(Some(start)) = next_block(self.source, self.at, &mut head) {
+            match Header::parse(&head) {
+                Ok(h) if h.samples > 0 => {
+                    self.next = Some((h, start));
+                    return self.next;
+                }
+                Ok(h) => self.at = start + h.size as u64,
+                Err(_) => self.at = start + 1,
+            }
+        }
+        self.ended = true;
+        None
+    }
 }
 
 /// Frames handed on, and the first error of a block that didn't decode.

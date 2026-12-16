@@ -1,11 +1,13 @@
 //! Putting blocks together into frames: a mono or stereo stream's frame is one block; a
 //! multichannel stream's runs from a block flagged initial to one flagged final, each block one
-//! or two of its channels in order (the document's section 1.0).
+//! or two of its channels in order (the document's section 1.0). A hybrid block may come with
+//! its correction block, whose header is the same but for its size and checksum.
 
 pub use pieria_core::audio::{Block, FloatBlock};
 use pieria_core::{Error, Limits};
 
 use crate::block::{Decoded, decode};
+use crate::correction::correction;
 use crate::header::Header;
 
 /// The most samples per channel a block holds (the document's section 1.0).
@@ -39,6 +41,8 @@ pub struct Decoder {
     floats: Vec<f32>,
     /// A block's samples, interleaved.
     block: Vec<i32>,
+    /// A hybrid block's corrections, interleaved.
+    spare: Vec<i32>,
     /// The frame's shape, once its first block is decoded.
     frame: Option<Shape>,
     /// Channels filled so far.
@@ -64,6 +68,7 @@ impl Decoder {
             planar: Vec::new(),
             floats: Vec::new(),
             block: Vec::new(),
+            spare: Vec::new(),
             frame: None,
             filled: 0,
         }
@@ -72,6 +77,20 @@ impl Decoder {
     /// Decodes the block `header` and `body` describe, and gives the frame it completes. A block
     /// without audio gives nothing; a block that breaks off a frame drops it.
     pub fn block(&mut self, header: &Header, body: &[u8]) -> Result<Option<Frame<'_>>, Error> {
+        self.block_corrected(header, body, None)
+    }
+
+    /// [`Decoder::block`], a hybrid block with the block of its correction file that matches
+    /// it, given as its header and body: the two decode to the lossless samples. A correction
+    /// block whose index, length or flags differ from the block's is no match, and the block
+    /// decodes without it, as one without a correction file does.
+    pub fn block_corrected(
+        &mut self,
+        header: &Header,
+        body: &[u8],
+        correction: Option<(Header, &[u8])>,
+    ) -> Result<Option<Frame<'_>>, Error> {
+        let correction = correction.filter(|(c, _)| matches(header, c));
         if header.samples == 0 {
             return Ok(None);
         }
@@ -82,7 +101,7 @@ impl Decoder {
             self.frame = None;
         }
         let shape = self.frame;
-        let result = self.decode_into(header, body, shape);
+        let result = self.decode_into(header, body, correction, shape);
         if result.is_err() {
             self.frame = None;
         }
@@ -101,11 +120,21 @@ impl Decoder {
         &mut self,
         header: &Header,
         body: &[u8],
+        correction: Option<(Header, &[u8])>,
         shape: Option<Shape>,
     ) -> Result<bool, Error> {
         let n = header.samples as usize;
         self.limits.allocation(n as u64 * 8, 0)?;
-        let decoded = decode(header, body, &mut self.block)?;
+        let correction = correction
+            .map(|(c, data)| self::correction(data, c.crc))
+            .transpose()?;
+        let decoded = decode(
+            header,
+            body,
+            correction.as_ref(),
+            &mut self.block,
+            &mut self.spare,
+        )?;
         let shape = match shape {
             Some(s) => s,
             None if header.initial() => self.start(header, &decoded, n)?,
@@ -202,6 +231,13 @@ impl Decoder {
             mask: shape.mask,
         }
     }
+}
+
+/// Whether `correction` is the correction block of `block`: the same place, length and flags.
+fn matches(block: &Header, correction: &Header) -> bool {
+    correction.block_index == block.block_index
+        && correction.samples == block.samples
+        && correction.flags == block.flags
 }
 
 fn invalid(what: &'static str) -> Error {

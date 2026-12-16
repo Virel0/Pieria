@@ -18,8 +18,11 @@ use pieria_fmp4::Tag;
 use pieria_probe::speakers::LFE1;
 use pieria_resample::Resampler;
 
+use crate::input::open_audio;
 use crate::m4a::M4a;
-use crate::{Failure, USAGE, failure, open};
+#[cfg(test)]
+use crate::open;
+use crate::{Failure, USAGE, failure};
 
 pub(crate) mod layout;
 mod output;
@@ -113,7 +116,7 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
 /// Runs the command on its arguments.
 pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
     let mut o = options(args).ok_or(Failure::new(2, USAGE.trim_end()))?;
-    let source = open(&o.input)?;
+    let source = open_audio(&o.input)?;
     if o.given.copy {
         let all = o.given.with_source(&source, &Limits::default())?;
         o.tags = crate::convert::tags::tags(&all);

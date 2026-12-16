@@ -10,7 +10,8 @@ use pieria_core::{Limits, Threads};
 use pieria_silence::{Detector, noise_level};
 use serde::Serialize;
 
-use crate::{Failure, USAGE, failure, open, print_json};
+use crate::input::open_audio;
+use crate::{Failure, USAGE, failure, print_json};
 
 /// `silencedetect`'s defaults: −60 dB for at least 2 seconds.
 const NOISE: f64 = 0.001;
@@ -71,7 +72,7 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
         _ => return Err(usage()),
     };
     let threads = threads.unwrap_or_else(Threads::free);
-    let file = open(path)?;
+    let file = open_audio(path)?;
     let mut detector: Option<(Detector, u32)> = None;
     let mut refused = None;
     let decoded = pieria_audio::each_block_threaded(

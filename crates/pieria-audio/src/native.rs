@@ -39,7 +39,7 @@ pub(crate) fn pcm<S: Source + ?Sized>(
 }
 
 /// A WavPack file, its frames decoded on `threads` threads, its speakers as its channel mask
-/// gives them.
+/// gives them; a hybrid file with its correction file where the source has one beside it.
 pub(crate) fn wavpack<S: Source + Sync + ?Sized>(
     source: &S,
     limits: &Limits,
@@ -47,7 +47,8 @@ pub(crate) fn wavpack<S: Source + Sync + ?Sized>(
     sink: &mut Sink<'_, '_>,
 ) -> Result<(), Error> {
     let mut layout = None;
-    pieria_wavpack::each_frame_threaded(source, limits, threads, |frame| {
+    let correction = source.companion();
+    pieria_wavpack::each_frame_threaded_corrected(source, correction, limits, threads, |frame| {
         let (audio, order) = crate::frames::wavpack_audio(frame, &mut layout);
         sink.send(&audio, order)
     })?;

@@ -14,6 +14,13 @@ pub trait Source {
     /// Reads up to `buf.len()` bytes starting at `offset`, and says how many it read. Zero
     /// means the source ends at `offset`, or `buf` is empty.
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize>;
+
+    /// A second file that completes this one, where a format keeps part of a stream apart:
+    /// a WavPack correction (`.wvc`) file beside its `.wv` file. `None` unless the host knows
+    /// of one, as a host that opened the file by name can (`docs/decisions/wavpack-hybrid.md`).
+    fn companion(&self) -> Option<&(dyn Source + Sync)> {
+        None
+    }
 }
 
 impl Source for [u8] {

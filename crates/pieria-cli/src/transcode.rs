@@ -84,7 +84,10 @@ use serde::Serialize;
 
 use crate::gpu_decode::decoder::Decoder;
 use crate::gpu_decode::nvdec::{Api, with_decoder};
-use crate::{Failure, USAGE, failure, open, print_json};
+use crate::input::open_audio;
+#[cfg(test)]
+use crate::open;
+use crate::{Failure, USAGE, failure, print_json};
 
 mod audio;
 mod encode;
@@ -155,7 +158,7 @@ impl Read {
 fn transcode(o: &Options) -> Result<Summary, Failure> {
     let started = Instant::now();
     let limits = Limits::default();
-    let source = open(&o.file)?;
+    let source = open_audio(&o.file)?;
     let report = pieria_probe::probe(&source, &limits).map_err(failure)?;
     let read = match report.container {
         Container::Matroska | Container::WebM => {

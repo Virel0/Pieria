@@ -14,8 +14,9 @@ use pieria_core::{Error, Limits, Threads};
 use pieria_downmix::{Layout, Levels};
 use pieria_fmp4::{AudioCodec, SampleEntry, Tag, TrackSetup};
 
+use crate::input::open_audio;
 use crate::m4a::M4a;
-use crate::{Failure, USAGE, failure, open};
+use crate::{Failure, USAGE, failure};
 
 pub(crate) mod compressing;
 pub(crate) mod flac;
@@ -42,7 +43,7 @@ struct Options {
 /// Runs the command on its arguments (those after `convert`).
 pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
     let mut options = parse(args)?;
-    let source = open(&options.input)?;
+    let source = open_audio(&options.input)?;
     if options.given.copy {
         options.tags = tags::tags(&options.given.with_source(&source, &Limits::default())?);
     }

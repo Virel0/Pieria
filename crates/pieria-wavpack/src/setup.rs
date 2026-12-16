@@ -1,6 +1,6 @@
 //! A block's metadata sub-blocks (the document's section 3.0): their framing and IDs from the
 //! document, and the contents of those a decoder needs, observed
-//! (`docs/observations/wavpack-blocks.md` and `wavpack-decorrelation.md`).
+//! (`docs/observations/wavpack-blocks.md`, `wavpack-decorrelation.md` and `wavpack-hybrid.md`).
 
 use pieria_core::Error;
 
@@ -27,7 +27,7 @@ pub(crate) const MAX_PASSES: usize = 16;
 
 /// The exponent table: 256 · 2^(i/256), rounded, less 256, measured entry by entry through
 /// crafted blocks (`docs/observations/wavpack-blocks.md`), so computed here, not stored.
-fn exp2_entry(i: u32) -> u32 {
+pub(crate) fn exp2_entry(i: u32) -> u32 {
     let exact = 256.0 * (f64::from(i) / 256.0).exp2();
     (exact.round() as u32).wrapping_sub(256) & 0xFF
 }
@@ -71,6 +71,8 @@ pub(crate) struct Setup<'a> {
     pub(crate) medians: [[u32; 3]; 2],
     pub(crate) bitstream: &'a [u8],
     pub(crate) extra: Option<&'a [u8]>,
+    /// The hybrid profile: the error limits' starting state.
+    pub(crate) hybrid: Option<&'a [u8]>,
     /// Bits sent in the extra bitstream, then zeros, ones and duplicates shifted in.
     pub(crate) int32: Option<[u8; 4]>,
     /// Float flags, shift, largest exponent and the exponent of 1.0.
@@ -81,7 +83,7 @@ pub(crate) struct Setup<'a> {
 }
 
 /// The sub-blocks of a block body, as ID and data.
-fn sub_blocks(mut body: &[u8]) -> impl Iterator<Item = Result<(u8, &[u8]), Error>> {
+pub(crate) fn sub_blocks(mut body: &[u8]) -> impl Iterator<Item = Result<(u8, &[u8]), Error>> {
     std::iter::from_fn(move || {
         let (&id, rest) = body.split_first()?;
         let (words, rest) = if id & 0x80 != 0 {
@@ -122,7 +124,7 @@ impl<'a> Setup<'a> {
                 id::DECORR_WEIGHTS => weights = Some(data),
                 id::DECORR_SAMPLES => samples = Some(data),
                 id::ENTROPY_VARS => setup.medians = medians(data, stereo),
-                id::HYBRID_PROFILE => return Err(unsupported("WavPack's hybrid mode")),
+                id::HYBRID_PROFILE => setup.hybrid = Some(data),
                 id::DSD_BLOCK => return Err(unsupported("WavPack's DSD audio")),
                 id::FLOAT_INFO => setup.float = data.first_chunk::<4>().copied(),
                 id::INT32_INFO => setup.int32 = data.first_chunk::<4>().copied(),

@@ -73,6 +73,7 @@ mod fonts;
 mod gpu;
 mod gpu_decode;
 mod gpu_encode;
+mod input;
 mod level;
 mod loudness;
 mod m4a;

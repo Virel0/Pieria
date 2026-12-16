@@ -8,7 +8,8 @@ use pieria_core::{Limits, Threads};
 use pieria_loudness::{Loudness, Meter, ReplayGain};
 use serde::Serialize;
 
-use crate::{Failure, USAGE, failure, open, print_json};
+use crate::input::open_audio;
+use crate::{Failure, USAGE, failure, print_json};
 
 /// One stream's or album's measurement, as printed. Values a stream doesn't have, such as the
 /// loudness of silence, are `null`.
@@ -134,7 +135,7 @@ fn measure(
     stream: Option<usize>,
     threads: Threads,
 ) -> Result<Option<Meter>, Failure> {
-    let file = open(path)?;
+    let file = open_audio(path)?;
     pieria_loudness::measure_file_threaded(&file, stream, &Limits::default(), threads)
         .map_err(failure)
 }
