@@ -7,6 +7,7 @@ use crate::mbtype::{self, MbType};
 use crate::picture::{Current, Kind, Layout, MbInfo, block_xy};
 use crate::recon::{self, Coeffs};
 use crate::slice::{Slice, SliceKind};
+use crate::transform::Scale;
 use crate::{inter, residual};
 
 /// Which block of a macroblock a residual block is, and its `ctxBlockCat` (table 9-42).
@@ -36,6 +37,31 @@ pub(crate) struct Here {
     /// Whether the macroblock is intra, which some CABAC contexts of unavailable neighbours
     /// depend on.
     pub(crate) intra: bool,
+}
+
+/// Where a residual block's levels go: the one coded `i`-th into `out` at the raster place
+/// `scan[i]` gives, scaled there by `scale` (8.5.12.1, 8.5.13.1) where it is given (DC blocks
+/// are scaled after their transform).
+pub(crate) struct Levels<'a> {
+    pub(crate) out: &'a mut [i32],
+    pub(crate) scan: &'a [u8],
+    pub(crate) scale: Option<Scale<'a>>,
+}
+
+impl Levels<'_> {
+    /// Puts the level coded `i`-th.
+    #[inline(always)]
+    pub(crate) fn put(&mut self, i: usize, level: i32) {
+        let Some(p) = self.scan.get(i).map(|&p| usize::from(p)) else {
+            return;
+        };
+        if let Some(c) = self.out.get_mut(p) {
+            *c = match &self.scale {
+                Some(s) => s.apply(level, p),
+                None => level,
+            };
+        }
+    }
 }
 
 /// The syntax elements of a macroblock, as CAVLC (9.2) or CABAC (9.3) read them.
@@ -75,15 +101,14 @@ pub(crate) trait Entropy {
     fn cbp(&mut self, pic: &Current, at: Here, intra: bool) -> Result<u8, Corrupt>;
     /// `mb_qp_delta`.
     fn qp_delta(&mut self) -> Result<i32, Corrupt>;
-    /// One residual block of at most `max` coefficients, the one coded `i`-th put in the first
-    /// of `out` at the place the second gives at `i`, only nonzero ones written. Gives its count
-    /// of coefficients for CAVLC, or its `coded_block_flag` for CABAC.
+    /// One residual block of at most `max` coefficients into `out`, only nonzero ones written.
+    /// Gives its count of coefficients for CAVLC, or its `coded_block_flag` for CABAC.
     fn residual(
         &mut self,
         pic: &Current,
         at: Here,
         block: Block,
-        out: (&mut [i32], &[u8]),
+        out: Levels<'_>,
         max: usize,
     ) -> Result<u8, Corrupt>;
     /// An I_PCM macroblock's 384 samples.
@@ -165,7 +190,7 @@ pub(crate) fn macroblock<E: Entropy>(
             return Err(Corrupt);
         }
         s.qp = (s.qp + delta + 52) % 52;
-        residual::read(e, pic, at, (cbp, i16, t8), coeffs)?;
+        residual::read(e, (s, pic), at, (cbp, i16, t8), coeffs)?;
     } else {
         e.no_qp_delta();
         residual::none(pic, mb);

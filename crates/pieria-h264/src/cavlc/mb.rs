@@ -6,7 +6,7 @@ use std::marker::PhantomData;
 
 use crate::bits::Bits;
 use crate::error::Corrupt;
-use crate::layer::{Block, Entropy, Here};
+use crate::layer::{Block, Entropy, Here, Levels};
 use crate::picture::{Current, Layout, Raster, block_xy};
 use crate::slice::{Slice, SliceKind};
 use crate::tables::CBP_CODES;
@@ -136,7 +136,7 @@ impl<L: Layout> Entropy for Cavlc<'_, L> {
         pic: &Current,
         at: Here,
         block: Block,
-        out: (&mut [i32], &[u8]),
+        out: Levels<'_>,
         max: usize,
     ) -> Result<u8, Corrupt> {
         let nc = match block {

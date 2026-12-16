@@ -4,7 +4,7 @@
 
 use super::{CONTEXTS, Cabac, Engine};
 use crate::error::Corrupt;
-use crate::layer::{Block, Here};
+use crate::layer::{Block, Here, Levels};
 use crate::picture::{Current, Kind, Layout, block_xy};
 
 /// `ctxIdxInc` of `significant_coeff_flag` in a frame 8x8 block by `levelListIdx` (table 9-43).
@@ -115,15 +115,15 @@ impl<L: Layout> Cabac<'_, L> {
         usize::from(terms.0) + 2 * usize::from(terms.1)
     }
 
-    /// Decodes one residual block of at most `max` coefficients, the one coded `i`-th into
-    /// `out.0` at `out.1[i]`. Gives its `coded_block_flag` (1 for an 8x8 block, which has none
-    /// and is coded). Its bins are decoded with the engine's registers held in a local.
+    /// Decodes one residual block of at most `max` coefficients into `out`. Gives its
+    /// `coded_block_flag` (1 for an 8x8 block, which has none and is coded). Its bins are
+    /// decoded with the engine's registers held in a local.
     pub(super) fn residual_block(
         &mut self,
         pic: &Current,
         at: Here,
         block: Block,
-        out: (&mut [i32], &[u8]),
+        out: Levels<'_>,
         max: usize,
     ) -> Result<u8, Corrupt> {
         let (cat, coded_base, mut sig_base, abs_base) = category(block);
@@ -156,10 +156,9 @@ fn block_bins(
     (cat, field): (u8, bool),
     (coded_ctx, sig_base, abs_base): (usize, usize, usize),
     max: usize,
-    out: (&mut [i32], &[u8]),
+    out: Levels<'_>,
 ) -> Result<u8, Corrupt> {
-    let mut bin = |e: &mut Engine<'_>, i: usize| ctx.get_mut(i).map_or(0, |s| e.decision(s));
-    if cat != 5 && bin(e, coded_ctx) == 0 {
+    if cat != 5 && ctx.get_mut(coded_ctx).map_or(0, |s| e.decision(s)) == 0 {
         return Ok(0);
     }
     let last_base = match (cat, field) {
@@ -167,65 +166,117 @@ fn block_bins(
         (5, true) => 451,
         _ => sig_base + 61,
     };
-    let sig_8x8 = if field { &SIG_8X8_FIELD } else { &SIG_8X8 };
     let mut positions = [0u8; 64];
-    let mut count = 0;
-    let mut ended = false;
-    for i in 0..max.saturating_sub(1) {
-        let (sig, last) = match cat {
-            5 => (
-                sig_base + usize::from(sig_8x8.get(i).copied().unwrap_or(0)),
-                last_base + usize::from(LAST_8X8.get(i).copied().unwrap_or(0)),
-            ),
-            3 => (sig_base + i.min(2), last_base + i.min(2)),
-            _ => (sig_base + i, last_base + i),
-        };
-        if bin(e, sig) == 1 {
-            if let Some(p) = positions.get_mut(count) {
-                *p = i as u8;
-            }
-            count += 1;
-            if bin(e, last) == 1 {
-                ended = true;
-                break;
-            }
+    let count = {
+        // The significance and last-significance contexts lie apart, the first below.
+        let (below, from_last) = ctx.split_at_mut(last_base);
+        let sig = below.get_mut(sig_base..).unwrap_or_default();
+        if cat == 5 {
+            let sig_8x8 = if field { &SIG_8X8_FIELD } else { &SIG_8X8 };
+            let (Some(sig), Some(last)) = (
+                sig.first_chunk_mut::<15>(),
+                from_last.first_chunk_mut::<9>(),
+            ) else {
+                return Err(Corrupt);
+            };
+            map_8x8(e, (sig, last), sig_8x8, &mut positions)
+        } else {
+            let (Some(sig), Some(last)) = (
+                sig.first_chunk_mut::<15>(),
+                from_last.first_chunk_mut::<15>(),
+            ) else {
+                return Err(Corrupt);
+            };
+            map(e, (sig, last), max, &mut positions)
         }
-    }
-    if !ended {
-        if let Some(p) = positions.get_mut(count) {
-            *p = max.saturating_sub(1) as u8;
-        }
-        count += 1;
-    }
-    levels(
-        e,
-        ctx,
-        (cat, abs_base),
-        positions.get(..count).unwrap_or_default(),
-        out,
-    )?;
+    };
+    let (Some(abs), Some(positions)) = (
+        ctx.get_mut(abs_base..)
+            .and_then(<[u8]>::first_chunk_mut::<10>),
+        positions.get(..count),
+    ) else {
+        return Err(Corrupt);
+    };
+    levels(e, abs, cat, positions, out)?;
     Ok(1)
 }
 
-/// The levels of the coefficients at `positions`, the last first (9.3.2.3 and 9.3.3.1.3), each
-/// put in `out` where `scan` places it.
+/// The significance map of a block of at most `max` coefficients, 16 at most, whose `i`-th
+/// significance and last-significance flags have contexts `sig[i]` and `last[i]` (categories 0
+/// to 4; 4:2:0 chroma DC's 4 take `min(i, 2)`, which is `i` below 3): the coefficients' places
+/// into `positions`, and how many there are.
+#[inline(always)]
+fn map(
+    e: &mut Engine<'_>,
+    (sig, last): (&mut [u8; 15], &mut [u8; 15]),
+    max: usize,
+    positions: &mut [u8; 64],
+) -> usize {
+    let mut count = 0;
+    let end = max.saturating_sub(1).min(15);
+    for i in 0..end {
+        if sig.get_mut(i).map_or(0, |s| e.decision(s)) == 1 {
+            if let Some(p) = positions.get_mut(count & 63) {
+                *p = i as u8;
+            }
+            count += 1;
+            if last.get_mut(i).map_or(0, |l| e.decision(l)) == 1 {
+                return count;
+            }
+        }
+    }
+    if let Some(p) = positions.get_mut(count) {
+        *p = end as u8;
+    }
+    count + 1
+}
+
+/// [`map`] for an 8x8 block (category 5), whose flags' contexts go by `sig_8x8` and
+/// [`LAST_8X8`] from `sig` and `last`.
+#[inline(always)]
+fn map_8x8(
+    e: &mut Engine<'_>,
+    (sig, last): (&mut [u8; 15], &mut [u8; 9]),
+    sig_8x8: &[u8; 63],
+    positions: &mut [u8; 64],
+) -> usize {
+    let mut count = 0;
+    for (i, (&si, &li)) in sig_8x8.iter().zip(&LAST_8X8).enumerate() {
+        if sig.get_mut(usize::from(si)).map_or(0, |s| e.decision(s)) == 1 {
+            if let Some(p) = positions.get_mut(count & 63) {
+                *p = i as u8;
+            }
+            count += 1;
+            if last.get_mut(usize::from(li)).map_or(0, |l| e.decision(l)) == 1 {
+                return count;
+            }
+        }
+    }
+    if let Some(p) = positions.get_mut(count) {
+        *p = 63;
+    }
+    count + 1
+}
+
+/// The levels of the coefficients at `positions`, the last first (9.3.2.3 and 9.3.3.1.3), with
+/// the category's level contexts `abs`, each put in `out`.
 #[inline(always)]
 fn levels(
     e: &mut Engine<'_>,
-    ctx: &mut [u8; CONTEXTS],
-    (cat, base): (u8, usize),
+    abs: &mut [u8; 10],
+    cat: u8,
     positions: &[u8],
-    (out, scan): (&mut [i32], &[u8]),
+    mut out: Levels<'_>,
 ) -> Result<(), Corrupt> {
     let (mut gt1, mut eq1) = (0usize, 0usize);
     let most_gt1 = if cat == 3 { 3 } else { 4 };
-    let mut bin = |e: &mut Engine<'_>, i: usize| ctx.get_mut(i).map_or(0, |s| e.decision(s));
+    let mut bin = |e: &mut Engine<'_>, i: usize| abs.get_mut(i).map_or(0, |s| e.decision(s));
     for &pos in positions.iter().rev() {
-        let first = base + if gt1 != 0 { 0 } else { (1 + eq1).min(4) };
+        let first = if gt1 != 0 { 0 } else { (1 + eq1).min(4) };
         let mut v = 0u32;
         if bin(e, first) == 1 {
             v = 1;
-            let rest = base + 5 + gt1.min(most_gt1);
+            let rest = 5 + gt1.min(most_gt1);
             while v < 14 && bin(e, rest) == 1 {
                 v += 1;
             }
@@ -235,12 +286,7 @@ fn levels(
         }
         let level = i32::try_from(v + 1).map_err(|_| Corrupt)?.min(32768);
         let level = if e.bypass() == 1 { -level } else { level };
-        if let Some(c) = scan
-            .get(usize::from(pos))
-            .and_then(|&p| out.get_mut(usize::from(p)))
-        {
-            *c = level;
-        }
+        out.put(usize::from(pos), level);
         if v == 0 {
             eq1 += 1;
         } else {

@@ -56,35 +56,68 @@ fn clamp16(v: i64) -> i32 {
     v.clamp(-32768, 32767) as i32
 }
 
+/// How the levels of a block are scaled (8.5.12.1, 8.5.13.1): its list's scales for `qp % 6`
+/// by raster position, and the shift and rounding `qp / 6` gives.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Scale<'a> {
+    table: &'a [i32],
+    up: u32,
+    round: i64,
+    down: u32,
+}
+
+impl<'a> Scale<'a> {
+    /// The scaling of a 4x4 block at `qp` with `table`.
+    pub(crate) fn of_4x4(table: &'a [i32; 16], qp: u8) -> Self {
+        Self::with(table, u32::from(qp / 6), 4)
+    }
+
+    /// The scaling of an 8x8 block at `qp` with `table`.
+    pub(crate) fn of_8x8(table: &'a [i32; 64], qp: u8) -> Self {
+        Self::with(table, u32::from(qp / 6), 6)
+    }
+
+    /// The scaling where `qp / 6` is `shift` and the transform's sums carry `bits` more.
+    fn with(table: &'a [i32], shift: u32, bits: u32) -> Self {
+        let (up, round, down) = if shift >= bits {
+            (shift - bits, 0, 0)
+        } else {
+            (0, 1 << (bits - 1 - shift), bits - shift)
+        };
+        Self {
+            table,
+            up,
+            round,
+            down,
+        }
+    }
+
+    /// Level `level` at raster position `p`, scaled.
+    #[inline(always)]
+    pub(crate) fn apply(&self, level: i32, p: usize) -> i32 {
+        let s = self.table.get(p).copied().unwrap_or(0);
+        let product = i64::from(level) * i64::from(s);
+        clamp16(((product << self.up) + self.round) >> self.down)
+    }
+}
+
 /// Scales a 4x4 block's coefficients (8.5.12.1) at `qp` with `scale` (its list's scales for
 /// `qp % 6`), leaving the DC coefficient alone when `dc_apart` says it was scaled with the
-/// other blocks' DC terms.
+/// other blocks' DC terms. The decoder scales each level as it reads it ([`Scale`]).
+#[cfg(test)]
 pub(crate) fn scale_4x4(c: &mut [i32; 16], scale: &[i32; 16], qp: u8, dc_apart: bool) {
-    let shift = u32::from(qp / 6);
-    let start = usize::from(dc_apart);
-    // Zero stays zero either way, so every coefficient is scaled, with no branch.
-    let (up, round, down) = if shift >= 4 {
-        (shift - 4, 0, 0)
-    } else {
-        (0, 1 << (3 - shift), 4 - shift)
-    };
-    for (v, &s) in c.iter_mut().zip(scale).skip(start) {
-        let product = i64::from(*v) * i64::from(s);
-        *v = clamp16(((product << up) + round) >> down);
+    let s = Scale::of_4x4(scale, qp);
+    for (p, v) in c.iter_mut().enumerate().skip(usize::from(dc_apart)) {
+        *v = s.apply(*v, p);
     }
 }
 
 /// Scales an 8x8 block's coefficients (8.5.13.1) at `qp` with `scale`.
+#[cfg(test)]
 pub(crate) fn scale_8x8(c: &mut [i32; 64], scale: &[i32; 64], qp: u8) {
-    let shift = u32::from(qp / 6);
-    let (up, round, down) = if shift >= 6 {
-        (shift - 6, 0, 0)
-    } else {
-        (0, 1 << (5 - shift), 6 - shift)
-    };
-    for (v, &s) in c.iter_mut().zip(scale) {
-        let product = i64::from(*v) * i64::from(s);
-        *v = clamp16(((product << up) + round) >> down);
+    let s = Scale::of_8x8(scale, qp);
+    for (p, v) in c.iter_mut().enumerate() {
+        *v = s.apply(*v, p);
     }
 }
 
