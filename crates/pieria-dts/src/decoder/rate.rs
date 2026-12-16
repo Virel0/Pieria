@@ -15,7 +15,9 @@ impl Decoder {
     /// of the core, `h` its header and `ranges` its subframes, and of the extension sets.
     /// Damaged XBR data mark the frame damaged, the residuals read before the damage added, as
     /// ffmpeg's decoder adds them (`crate::xbr::apply`); XBR this decoder doesn't decode, for
-    /// channels a set doesn't have or over X96, leaves it incomplete.
+    /// channels a set doesn't have, leaves it incomplete. Over X96 the residuals go to the core's
+    /// 32 subbands all the same, under the 64-band bank's lower half, as ffmpeg's decoder adds
+    /// them (`docs/observations/dts-extensions.md`).
     pub(super) fn xbr(
         &mut self,
         parts: &Parts<'_>,
@@ -35,13 +37,6 @@ impl Decoder {
                 damaged: true,
             });
         };
-        // X96 doubles the subbands the residuals go to, which wasn't observed.
-        if self.wide.active {
-            return Ok(Outcome {
-                skipped: true,
-                damaged: false,
-            });
-        }
         let slots: Vec<(usize, usize)> = ranges
             .0
             .iter()

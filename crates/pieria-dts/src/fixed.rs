@@ -10,6 +10,7 @@ use crate::header::BANDS;
 
 mod decoder;
 mod tables;
+mod wide;
 
 pub use decoder::{FixedDecoder, FixedFrame};
 

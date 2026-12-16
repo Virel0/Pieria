@@ -5,7 +5,7 @@
 /// The filter.
 #[rustfmt::skip]
 #[allow(clippy::excessive_precision, reason = "the coefficients as D.9 prints them")]
-pub(super) const PROTOTYPE: [f64; 512] = [
+pub(crate) const PROTOTYPE: [f64; 512] = [
     -7.1279389866041690e-8, -7.0950903150874990e-8, -7.9525034321375090e-8, -8.9326871281374790e-8,
     -9.7483190494874640e-8, -1.0586659510721950e-7, -1.1527363411865760e-7, -1.2523109645615350e-7,
     -1.3555636137971380e-7, -1.4640931821191640e-7, -1.5787424998123710e-7, -1.6994592926571220e-7,

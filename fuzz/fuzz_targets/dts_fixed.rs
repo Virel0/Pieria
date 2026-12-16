@@ -1,8 +1,9 @@
 //! Decodes any bytes as DTS core frames in fixed point one after another, a byte on after each
 //! error, so that each frame runs on the filter, LFE and ADPCM history of the one before; where
 //! a frame holds lossless data, its core is handed to the lossless decoder. Nothing panics, and
-//! every frame holds whole 24-bit channels of 32 samples a block for the speakers it names: the
-//! core's, and those its XCH or XXCH sets add.
+//! every frame holds whole 24-bit channels of 32 samples a block for the speakers it names, or
+//! 64 at twice the core's rate under lossless audio at 96 kHz: the core's, and those its XCH or
+//! XXCH sets add.
 
 #![no_main]
 
@@ -14,7 +15,10 @@ fn check(frame: &FixedFrame) {
     let channels = frame.speakers.count_ones() as usize;
     // Five primary channels and LFE, then XCH's one or up to four XXCH sets of two.
     assert!((1..=14).contains(&channels));
-    assert!(frame.len.is_multiple_of(32) && (6 * 32..=128 * 32).contains(&frame.len));
+    let blocks = |size: usize| {
+        frame.len.is_multiple_of(size) && (6 * size..=128 * size).contains(&frame.len)
+    };
+    assert!(blocks(32) || blocks(64));
     assert_eq!(frame.samples.len(), channels * frame.len);
     let limit = 1i32 << 23;
     assert!(frame.samples.iter().all(|s| (-limit..limit).contains(s)));

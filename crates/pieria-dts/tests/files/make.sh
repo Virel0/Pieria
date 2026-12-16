@@ -53,9 +53,10 @@ encode adpcm.dts 2 stereo 48000 768k -dca_adpcm 1
 # 23 bits, joint intensity, sum and difference coding, dynamic range and CRC words, a DSYNC
 # word after every subsubframe, the perfect reconstruction filter, both LFE filters, ADPCM
 # prediction with and without the frame before's history, and high-frequency vector
-# quantization; the ext-* streams with the core's extensions; and the xll-ext-* streams, lossless
-# audio of zero residual over cores with XBR, XCH and XXCH, two XXCH sets among them. The test
-# name matches the three tests that write them.
+# quantization; the ext-* streams with the core's extensions, XBR over X96 among them; the
+# xll-ext-* streams, lossless audio of zero residual over cores with XBR, XCH and XXCH, two XXCH
+# sets among them; and the xll-x96* streams, lossless audio at 96 kHz over 48 kHz cores. The
+# test name matches the four tests that write them.
 PIERIA_WRITE_CRAFTED="$PWD" cargo test --quiet -p pieria-dts --lib crafted_files_are_current
 
 # The 5.1 stream in Matroska, MP4 and MPEG-TS.
@@ -73,6 +74,7 @@ python3 reference.py . > reference.txt
 # ffmpeg's decode of them.
 python3 extensions.py > extensions-reference.txt
 python3 extensions.py xbr > xbr-reference.txt
+python3 extensions.py x96 > x96-reference.txt
 
 # DTS-HD Master Audio's lossless extension, which no free encoder writes: streams written by
 # xll.py from PCM made there, two of them over cores from ffmpeg's encoder, and
@@ -82,3 +84,4 @@ python3 xll.py
 # ffmpeg's decode of the xll-ext-* streams, its fixed-point decode of the extended cores, as
 # each channel's CRC-32.
 python3 xll_ext.py > xll-ext-reference.txt
+python3 xll_ext.py x96 > xll-x96-reference.txt

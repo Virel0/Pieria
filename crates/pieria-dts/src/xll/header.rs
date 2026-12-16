@@ -190,6 +190,20 @@ pub(crate) struct Context<'a> {
 
 pub(crate) mod set;
 
+/// The sample rate of the first channel set of the lossless frame `data` starts with, once the
+/// common header's and that sub-header's CRCs pass: the rate a lossy core under it must come
+/// out at.
+pub(crate) fn first_rate(data: &[u8]) -> Option<u32> {
+    let common = Common::read(data).ok()?;
+    let set = data.get(common.size..)?;
+    let mut r = Bits::new(set);
+    let size = r.read(10).ok()? as usize + 1;
+    check(set, 0, size).ok()?;
+    let channels = r.read(4).ok()? + 1;
+    r.skip(channels as usize + 10).ok()?;
+    RATES.get(r.read(4).ok()? as usize).copied()
+}
+
 /// Reads the navigation index at the start of `data` (8.4.2): each segment's size for each
 /// channel set, band 0 only, and gives them by segment then set, with the index's bytes.
 pub(crate) fn navigation(

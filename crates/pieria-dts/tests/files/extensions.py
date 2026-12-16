@@ -1,6 +1,7 @@
 """Writes extensions-reference.txt: ffmpeg's decode of each stream with the core's extensions
 (the ext-* files the crate's frame writer makes), sampled as reference.py samples the others;
-with the argument `xbr`, xbr-reference.txt, the same for the streams with XBR.
+with the argument `xbr`, xbr-reference.txt, the same for the streams with XBR, and with `x96`,
+x96-reference.txt, for the stream with XBR over X96.
 
 One line per channel, in the decoder's channel order (the core's by location: left, centre,
 right, surrounds, LFE; then the extension's), as the decoder hands them out:
@@ -29,6 +30,9 @@ XBR = {
     "ext-xbr-damaged.dtshd": [0, 2, 1, 6, 7, 3, 4, 5],
     "ext-xch-xxch-xbr.dtshd": [0, 2, 1, 6, 7, 3, 4, 5],
 }
+X96 = {
+    "ext-x96-xbr.dtshd": [0, 2, 1, 6, 7, 3, 4, 5],
+}
 POINTS = 24
 
 
@@ -44,7 +48,7 @@ def decode(path):
 
 
 def main():
-    files = XBR if sys.argv[1:] == ["xbr"] else FILES
+    files = {"xbr": XBR, "x96": X96}.get(" ".join(sys.argv[1:]), FILES)
     for name, order in files.items():
         n = len(order)
         samples = decode(name)

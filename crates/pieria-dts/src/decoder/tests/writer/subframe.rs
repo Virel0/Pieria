@@ -127,7 +127,10 @@ impl Spec {
     /// Writes one scale factor index by `shuff`, a Huffman-coded difference from `sum` or a
     /// plain index, and gives the new index.
     pub(super) fn scale(&self, w: &mut Writer, rng: &mut Random, shuff: u8, sum: i32) -> i32 {
-        let (lo, hi) = if shuff == 6 { (48, 72) } else { (24, 36) };
+        let (lo, hi) = match shuff {
+            6 => self.loud.unwrap_or((48, 72)),
+            _ => (24, 36),
+        };
         let target = lo + rng.below((hi - lo + 1) as u32) as i32;
         match shuff {
             0..=4 => w.code(printed::scales(shuff)[index(target - sum)]),
@@ -172,6 +175,9 @@ impl Spec {
         if active {
             for x in &mut q {
                 *x = rng.around(reach);
+                if self.sparse > 0 && rng.below(self.sparse) > 0 {
+                    *x = 0;
+                }
             }
         }
         let huffman =

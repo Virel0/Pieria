@@ -15,6 +15,8 @@ pub(super) struct Parts<'a> {
     pub(super) x96: Option<&'a [u8]>,
     pub(super) xll: Option<(&'a [u8], usize)>,
     pub(super) in_core: u32,
+    /// The asset's rate (table 8-5's `sFreqIndex`).
+    pub(super) rate: u32,
 }
 
 /// A DTS-HD extension substream (table 7-2) with one asset (tables 7-5 to 7-7) that extends the
@@ -26,6 +28,7 @@ pub(super) fn substream(core: &Spec, parts: &Parts<'_>) -> Vec<u8> {
         x96,
         xll,
         in_core,
+        rate,
     } = *parts;
     let channels = xll.map_or(core.channels + usize::from(core.lff > 0), |(_, c)| c);
     let mut a = Writer::default();
@@ -33,7 +36,7 @@ pub(super) fn substream(core: &Spec, parts: &Parts<'_>) -> Vec<u8> {
     a.put(0, 3);
     a.put(0, 3); // no type, language or text
     a.put(23, 5);
-    a.put(12, 4); // 48 kHz
+    a.put(rate, 4);
     a.put(channels as u32 - 1, 8);
     a.put(1, 1); // one-to-one
     a.put(0, usize::from(channels > 2) + usize::from(channels > 6));

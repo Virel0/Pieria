@@ -2,8 +2,8 @@
 //! XCH's and XXCH's channel sets decoded as the core's own channels are, through filter banks of
 //! their own, and XBR's residuals added with table 6-16's integer arithmetic. The downmixes the
 //! encoder embedded in the core's channels are left in them, as ffmpeg's decoder joins lossless
-//! channels to them (`docs/observations/dts-extensions.md`). X96 is refused: its 64-band filter
-//! bank's fixed-point arithmetic wasn't measured.
+//! channels to them (`docs/observations/dts-extensions.md`). X96's residual is left out: ffmpeg's
+//! decoder doesn't add it under lossless audio, at either rate.
 
 use pieria_core::Error;
 use pieria_headers::dts::DtsFrame;
@@ -12,7 +12,7 @@ use super::{FixedDecoder, refuse, unsupported};
 use crate::bits::Bits;
 use crate::decoder::extended::{Parts, locate};
 use crate::extension::ChannelSet;
-use crate::fixed::Synthesis;
+use crate::fixed::{Synthesis, wide};
 use crate::header::{BANDS, CHANNELS, Header};
 use crate::subframe::{self, History, PER_SUBSUBFRAME, SLOTS, Subbands, Transients};
 use crate::xbr::{self, Target};
@@ -26,6 +26,7 @@ pub(super) struct Extra {
     pub(super) subbands: Box<Subbands<i32>>,
     history: Box<History<i32>>,
     pub(super) synthesis: [Synthesis; CHANNELS],
+    pub(super) wide: [wide::Synthesis; CHANNELS],
     /// Each subframe's transient modes, which XBR takes.
     transients: Box<[Transients; 16]>,
 }
@@ -36,6 +37,7 @@ impl Default for Extra {
             subbands: Box::new([[[0; BANDS]; SLOTS]; CHANNELS]),
             history: Box::new([[[0; 4]; BANDS]; CHANNELS]),
             synthesis: Default::default(),
+            wide: Default::default(),
             transients: Box::new([[[0; BANDS]; CHANNELS]; 16]),
         }
     }
@@ -60,8 +62,15 @@ impl FixedDecoder {
             return Ok(false);
         };
         let parts = Parts::of(data, whole, core, end);
-        if h.core.extension == Some(X96) || parts.asset.as_ref().is_some_and(|a| a.x96.is_some()) {
-            return Err(unsupported("DTS X96 in fixed point"));
+        // X96 says the core is a 96 kHz stream's; ffmpeg's decoder takes the rate from the
+        // lossless audio over it and leaves X96's residual out, so without that audio the rate
+        // isn't known.
+        let x96 =
+            h.core.extension == Some(X96) || parts.asset.as_ref().is_some_and(|a| a.x96.is_some());
+        if x96 && !self.rated {
+            return Err(unsupported(
+                "DTS X96 in fixed point without lossless audio giving the rate",
+            ));
         }
         let located = locate(&parts, h)?;
         if located.skipped {

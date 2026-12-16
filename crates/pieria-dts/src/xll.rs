@@ -18,8 +18,8 @@ mod header;
 mod predict;
 
 use band::{Place, State};
-pub(crate) use header::crc16;
 use header::{ChannelSet, Common, Context};
+pub(crate) use header::{crc16, first_rate};
 
 /// The most channels a frame may decode to.
 const MAX_CHANNELS: usize = 32;
