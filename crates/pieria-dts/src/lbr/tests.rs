@@ -108,8 +108,9 @@ fn tone(position: u32, frequency: u32, main: u32, level: u32, phase: u32) -> Ton
 
 /// The crafted stream: tones in all five groups on both output channels and on others, with
 /// secondary channels, escaped codes, low lines folding back, scale factors, levels at the
-/// ends of the range and past them, a sync-only header, both frame chunk forms, and the longest
-/// base functions sounding on through frames without tones.
+/// ends of the range and past them, a sync-only header, both frame chunk forms, the longest
+/// base functions sounding on through frames without tones, every phase difference and a
+/// frequency step of 3 where they are heard, and level 1 alone.
 pub(crate) fn crafted() -> Vec<u8> {
     let scale = chunk(0x0e, &scale_factors([3, 5, 7, 9, 11, 2]), false);
     let mut out = Vec::new();
@@ -180,6 +181,21 @@ pub(crate) fn crafted() -> Vec<u8> {
     for _ in 0..4 {
         out.extend(frame(Some(FIVE_ONE), &[], true));
     }
+    // Frame 8: every phase difference but 0 and 5 on the right channel, each its own tone, and
+    // frequency steps of 3 (a tone 1 line above the one before).
+    let mut tones = Vec::new();
+    for (position, turn) in (0u32..).zip([1, 2, 3, 4, 6, 7]) {
+        let mut t = tone(position, 60 + 20 * position, 0, 28, 2);
+        t.others = vec![(1, 0, turn, false)];
+        tones.push(t);
+        tones.push(tone(position, 62 + 20 * position, 1, 26, 5));
+    }
+    let kids = vec![chunk(0x18, &group(1, &tones, 7), false)];
+    out.extend(frame(Some(FIVE_ONE), &kids, false));
+    // Frame 9: level 1 alone, then a frame for its tail.
+    let kids = vec![chunk(0x19, &group(2, &[tone(0, 150, 0, 1, 3)], 7), false)];
+    out.extend(frame(Some(FIVE_ONE), &kids, false));
+    out.extend(frame(Some(FIVE_ONE), &[], false));
     out
 }
 
@@ -239,7 +255,7 @@ fn frames_are_incomplete_and_take_their_bytes() {
         at += len;
         frames += 1;
     }
-    assert_eq!(frames, 8);
+    assert_eq!(frames, 11);
     assert!(matches!(
         LbrDecoder::new().decode(&data[..data.len() / 20]),
         Err(Error::Truncated { .. })
