@@ -231,6 +231,16 @@ impl crate::decoder::Picture for Job {
         }
     }
 
+    /// A key frame refreshes every reference slot, so a session of another size, bit depth or
+    /// profile may take over at one.
+    fn restarts(&self) -> bool {
+        self.header.key_frame
+    }
+
+    fn fixed_profile() -> bool {
+        true
+    }
+
     fn submit(
         &self,
         session: &mut crate::sys::Session,

@@ -87,3 +87,45 @@ fn refuses_surfaces_past_the_decoders() {
         assert!(picture(&own).is_err());
     }
 }
+
+#[test]
+fn hands_on_each_quantizer_delta_and_the_feature_mode_in_place() {
+    let mut job = jobs("odd").remove(1);
+    let q = &mut job.header.quantization;
+    (
+        q.base_q_idx,
+        q.delta_q_y_dc,
+        q.delta_q_uv_dc,
+        q.delta_q_uv_ac,
+    ) = (100, -3, 5, -7);
+    job.header.segmentation.enabled = true;
+    job.header.segmentation.abs_or_delta_update = true;
+    let v = picture(&job).unwrap().vp9;
+    assert_eq!(
+        (v.qp_y_ac, v.qp_y_dc, v.qp_ch_dc, v.qp_ch_ac),
+        (100, -3, 5, -7)
+    );
+    // segmentEnabled bit 0, segmentFeatureMode bit 3.
+    assert_eq!(v.segment_bits, 0b1001);
+    job.header.segmentation.abs_or_delta_update = false;
+    assert_eq!(picture(&job).unwrap().vp9.segment_bits, 0b0001);
+}
+
+#[test]
+fn a_decoder_takes_only_frames_of_its_size_bit_depth_and_profile() {
+    let eight = jobs("odd").remove(0);
+    let ten = jobs("ten-bit").remove(0);
+    let (size, format) = (eight.header.size, eight.format);
+    assert!(fits(size, &format, &eight));
+    // A 10-bit profile 2 frame of the same size.
+    let mut same_size = ten.clone();
+    same_size.header.size = size;
+    assert!(!fits(size, &format, &same_size));
+    let mut other_profile = eight.clone();
+    other_profile.format.profile_idc = 2;
+    assert!(!fits(size, &format, &other_profile));
+    let mut larger = eight.clone();
+    larger.header.size = [64, 64];
+    assert!(!fits(size, &format, &larger));
+    assert!(ten.header.key_frame && eight.header.key_frame);
+}

@@ -25,6 +25,20 @@ Every frame matched: 1,230 from 18 IVF streams and 210 from WebM. No run reporte
 dropped a frame, and the kernel log showed no new GPU error. A 4:4:4 stream (profile 1) and a
 12-bit one were refused before the driver was opened (exit status 4).
 
+## Size and format changes at key frames
+
+After review, the decoder closes its session and opens one for a key frame it doesn't fit
+(larger, or another bit depth or profile), and `frame_context_idx` is given as 0 for intra and
+error resilient frames, as 6.2 sets it. Every stream above was run again on 2026-12-16 with that
+build, every frame exact again, and so was a stream of six of them joined at their key frames,
+each part checked to decode in ffmpeg without an error first: 352x288, 1280x720, 640x360 at 10
+bits, 321x241 at 8 and at 10 bits, and 16x16, 220 frames, all exact. ffmpeg decoded the joined
+stream to the same pictures as its parts (its 10-bit parts compared at 10 bits).
+
+ffmpeg's libvpx-vp9 encoder wrote no stream with quantizer deltas (`delta_q_y_dc`, `delta_q_uv_dc`,
+`delta_q_uv_ac`) under any setting tried (`-aq-mode` 1 to 4, `-tune-content`, `-crf` 0 to 10,
+10 bits, `-deadline best`), so those values are checked by unit tests only.
+
 ## Speed
 
 The 600-frame 1920x1080 stream (9.3 MB, 4 tile columns), each three times, output discarded:

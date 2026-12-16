@@ -19,6 +19,14 @@ and rows. The 16x16 stream was refused before the decoder was made (exit status 
 smallest VP9 frame there is 128x128. No run reported an error or dropped a frame, and the
 health check before and after each batch found nothing.
 
+## Size and format changes at key frames
+
+After review, the decoder is made again at a key frame of another size, bit depth or profile.
+Every stream above was run again on 2026-12-16 with that build, every frame exact again, and so
+was the joined stream of `vaapi-vp9-decode.md` without its 16x16 part: 352x288, 1280x720,
+640x360 at 10 bits, 321x241 at 8 and at 10 bits, 210 frames and four new decoders, all exact.
+The health check before and after each batch found nothing.
+
 ## Speed
 
 The 600-frame 1920x1080 stream, three times, output discarded: 0.91 to 0.99 s wall, 0.41 to

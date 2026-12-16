@@ -137,14 +137,23 @@ impl Vp9Decoder {
         Ok(())
     }
 
-    /// Decodes `job`, opening the decoder for it if it is the first.
+    /// Decodes `job`, opening the decoder for it if it is the first, or in place of the one open
+    /// if it is a key frame the open one doesn't decode (another size, bit depth or profile): a
+    /// key frame refreshes every reference slot, so nothing decoded before it is needed again.
     fn decode(&mut self, job: &Job) -> Result<(), Error> {
+        let stale = self
+            .session
+            .as_ref()
+            .is_some_and(|s| !s.fits(job) && job.header.key_frame);
+        if stale && let Some(mut old) = self.session.take() {
+            check_statuses(&mut old.nvdec, &mut old.unchecked, old.size, true)?;
+        }
         let session = match self.session.as_mut() {
             Some(session) => session,
             None => {
                 let started = Instant::now();
                 let session = Session::open(self.device, job, &self.limits)?;
-                self.setup = started.elapsed();
+                self.setup += started.elapsed();
                 self.session.insert(session)
             }
         };
@@ -190,12 +199,18 @@ impl Session {
         })
     }
 
+    /// Whether the decoder was made for `job`'s size, bit depth and profile ([`fits`]).
+    fn fits(&self, job: &Job) -> bool {
+        fits(self.size, &self.format, job)
+    }
+
     fn decode(&mut self, job: &Job) -> Result<(), Error> {
-        if job.header.size != self.size {
+        if !self.fits(job) {
             let ([w, h], [fw, fh]) = (job.header.size, self.size);
+            let (d, fd) = (job.format.bit_depth, self.format.bit_depth);
             return Err(unsupported(format!(
-                "a {w}x{h} frame after {fw}x{fh} ones (NVDEC puts frames of another size out \
-                 scaled)"
+                "a {w}x{h} {d}-bit inter frame after {fw}x{fh} {fd}-bit frames (NVDEC puts \
+                 frames of another size out scaled, and decodes one format a decoder)"
             )));
         }
         let p = picture(job)?;
@@ -217,6 +232,14 @@ impl Session {
         self.unchecked.push(job.slot);
         Ok(())
     }
+}
+
+/// Whether a decoder made for frames of `size` in `format` decodes `job`: the same size, bit
+/// depth and profile.
+pub(crate) fn fits(size: [u32; 2], format: &Format, job: &Job) -> bool {
+    job.header.size == size
+        && job.format.bit_depth == format.bit_depth
+        && job.format.profile_idc == format.profile_idc
 }
 
 /// One frame for NVDEC.

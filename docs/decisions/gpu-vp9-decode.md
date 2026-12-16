@@ -71,14 +71,21 @@ compressed header's syntax, and keeps what persists from frame to frame;
   surfaces (`LastRefIdx`, `GoldenRefIdx`, `AltRefIdx`, and `activeRefIdx` likewise),
   `frameTagSize` the uncompressed header's length, `offsetToDctParts` the compressed header's,
   `qpYAc` `base_q_idx` and `qpYDc`, `qpChDc`, `qpChAc` the three deltas, the loop filter deltas
-  as their two's complement. A frame of another size than the first is refused, as for AV1
-  (nvdec.md).
+  as their two's complement.
+- **Sizes and formats:** a key frame refreshes every reference slot, so at a key frame the
+  session open doesn't decode (another size for NVDEC, a larger one for VA-API, another bit
+  depth or profile for either) is closed and one made for it, after the frames already handed
+  on are waited for. Between key frames, VA-API decodes a frame of any size up to its pictures',
+  smaller ones among them; a larger frame, or under NVDEC a frame of another size or format, is
+  refused (status 4): NVDEC puts frames of another size out scaled (nvdec.md), and a larger frame
+  through VA-API would need larger pictures with the references copied into them. A stream from
+  libvpx through ffmpeg changes size only at key frames.
 - **Inputs:** IVF whose header names VP9 (`VP90`), and VP9 in Matroska, WebM or MP4, each frame
   or superframe whole (`pieria_remux::Elementary`).
 - **Choosing:** `gpu-decode` decodes VP9 only with `--api vaapi` or `--api nvdec`; `auto`, and
   Vulkan Video, refuse it (exit status 4). Pieria has no Vulkan Video VP9 decoder: its standard
   header structures (`vulkan_video_codec_vp9std.h`) aren't among the Khronos headers at hand.
-  `transcode` refuses VP9 as before.
+  `transcode` and `stills` don't map VP9 yet and refuse it as before.
 
 Why: Melete converts the VP9 trailers it fetches to HEVC with ffmpeg, so Pieria needs to decode
 VP9 to stand in for it, and the GPUs at hand decode VP9: through Intel's VA-API driver, and
