@@ -5,10 +5,10 @@
 
 use pieria_core::Error;
 
-use super::{Decoded, check_extra, checksum, invalid, split_extra};
+use super::{Decoded, SentBits, check_extra, checksum, invalid, sent_bits, split_extra};
 use crate::bits::Bits;
 use crate::correction::{Correction, Shaping};
-use crate::decorr::run;
+use crate::decorr::{run, run_corrected};
 use crate::float::{FloatInfo, rebuild};
 use crate::header::{Header, flag};
 use crate::hybrid::Hybrid;
@@ -58,7 +58,11 @@ pub(super) fn decode(
     if setup.passes.is_empty() && out.iter().any(|&s| s != 0) {
         return Err(invalid("a WavPack block without passes that isn't silent"));
     }
-    run(out, &setup.passes, stereo);
+    if correction.is_some() {
+        run_corrected(out, spare, &setup.passes, stereo);
+    } else {
+        run(out, &setup.passes, stereo);
+    }
     let joint = stereo && header.flags & flag::JOINT != 0;
     if correction.is_some() {
         for (r, &y) in spare.iter_mut().zip(out.iter()) {
@@ -74,7 +78,7 @@ pub(super) fn decode(
     if checksum(out) != header.crc {
         return Err(invalid("a WavPack block whose checksum doesn't match"));
     }
-    let extra = match correction {
+    let (extra, windowed) = match correction {
         Some(c) => {
             if let Some(state) = c.shaping {
                 Shaping::new(state, header.flags, stereo).apply(spare, out, width);
@@ -85,11 +89,11 @@ pub(super) fn decode(
                 ));
             }
             std::mem::swap(out, spare);
-            c.extra
+            (c.extra, c.windowed)
         }
-        None => setup.extra,
+        None => (setup.extra, setup.windowed),
     };
-    finish(header, &setup, extra, correction.is_some(), out)?;
+    finish(header, &setup, (extra, windowed), correction.is_some(), out)?;
     let mut channels = if stereo { 2 } else { 1 };
     if header.flags & flag::FALSE_STEREO != 0 && header.flags & flag::MONO == 0 {
         let mono = std::mem::take(out);
@@ -112,47 +116,55 @@ fn mid_side(out: &mut [i32]) {
     }
 }
 
-/// The steps after the checksum, as [`super::finish`] takes them, the sent bits and the floats'
-/// read from `extra`, which a block decoded without its correction lacks: its bits are zeros.
-/// `corrected` says whether a correction block was applied.
+/// The steps after the checksum, as [`super::finish`] takes them but for integers the header's
+/// shift last, the sent bits and the floats' read from the extra bitstream, sub-block 0xC or,
+/// for integers, 0x2C, `extras`, which a block decoded without its correction lacks: its bits
+/// are zeros. `corrected` says whether a correction block was applied.
 fn finish(
     header: &Header,
     setup: &Setup<'_>,
-    extra: Option<&[u8]>,
+    (extra, windowed): (Option<&[u8]>, Option<&[u8]>),
     corrected: bool,
     out: &mut [i32],
 ) -> Result<(), Error> {
-    let shift = header.shift();
-    if shift > 0 {
-        for s in out.iter_mut() {
-            *s = s.wrapping_shl(shift);
-        }
-    }
     if setup.float.is_some() != header.float() {
         return Err(invalid(
             "a WavPack block whose float flag and float details disagree",
         ));
     }
+    if setup.float.is_none() {
+        let sent = sent_bits(extra, windowed)?;
+        return finish_ints(header, setup.int32, sent, corrected, out);
+    }
     let mut extra = extra.map(split_extra).transpose()?;
     if let Some(info) = setup.float {
+        let shift = header.shift();
+        if shift > 0 {
+            for s in out.iter_mut() {
+                *s = s.wrapping_shl(shift);
+            }
+        }
         let info = FloatInfo::from(info);
         let crc = rebuild(out, &info, extra.as_mut().map(|(_, bits)| bits));
         return check_extra(extra.as_ref(), crc);
     }
-    finish_ints(header, setup.int32, extra.as_mut(), corrected, out)
+    Ok(())
 }
 
 /// Integers in hybrid mode: they stop at the ends of the block's bytes per sample instead of
 /// wrapping, 32-bit ones decoded without their correction at 0x7FFFFF00 above. Where the sent
 /// bits are missing they are zeros, the rest stopping at its own ends first, and a 32-bit
-/// sample gets zeros for its ones or duplicates too. Bits shifted in after sent bits read from
-/// an extra bitstream wrap to 32 bits; otherwise they are shifted in whole before the sample
-/// stops at its ends. Either way a count of 32 or more shifts by its low five bits, 32 not at
-/// all (observed from wvunpack's output).
+/// sample gets zeros for its ones or duplicates too; without sent bits a 32-bit sample gets
+/// them, but zeros in its low 8 bits. Bits shifted in after sent bits read from an extra
+/// bitstream wrap to 32 bits; otherwise they are shifted in whole before the sample stops at
+/// its ends. Either way a count of 32 or more shifts by its low five bits, 32 not at all. The
+/// header's shift comes after all of that, the sample stopping first at its ends shifted down
+/// by it; in a 32-bit sample it counts among the low 8 bits kept clear (observed from
+/// wvunpack's output).
 fn finish_ints(
     header: &Header,
     int32: Option<[u8; 4]>,
-    mut extra: Option<&mut (u32, Bits<'_>)>,
+    mut extra: Option<(u32, SentBits<'_>)>,
     corrected: bool,
     out: &mut [i32],
 ) -> Result<(), Error> {
@@ -163,11 +175,18 @@ fn finish_ints(
         ));
     }
     let sent = u32::from(sent).min(31);
+    // With its correction a block's sent bits are never left out unchecked.
+    if sent > 0 && corrected && extra.is_none() {
+        return Err(invalid("WavPack bits sent apart without their bitstream"));
+    }
     if sent > 0 {
         let top = i32::MAX >> sent;
         for s in out.iter_mut() {
-            let low = extra.as_mut().map_or(0, |(_, bits)| bits.read(sent) as i32);
-            *s = ((*s).clamp(!top, top) << sent) | low;
+            let value = (*s).clamp(!top, top);
+            let low = extra
+                .as_mut()
+                .map_or(0, |(_, bits)| bits.read(value, sent) as i32);
+            *s = (value << sent) | low;
         }
     }
     let bits = 8 * u32::from(header.bytes_per_sample());
@@ -176,12 +195,31 @@ fn finish_ints(
         32 => (i64::from(i32::MIN), i64::from(i32::MAX)),
         _ => (-(1i64 << (bits - 1)), (1i64 << (bits - 1)) - 1),
     };
+    // The header's shift comes last, the sample stopping at the ends it leaves room for.
+    let shift = header.shift();
+    let (bottom, top) = (bottom >> shift, top >> shift);
+    if int32.is_none() && shift == 0 {
+        // The common case, 8 to 24-bit samples with nothing shifted in, as a plain loop.
+        for s in out.iter_mut() {
+            *s = i64::from(*s).clamp(bottom, top) as i32;
+        }
+        return Ok(());
+    }
     let (mut z, mut o, mut d) = (u32::from(zeros), u32::from(ones), u32::from(dups));
     let wrap = sent > 0 && extra.is_some();
+    // The low bits a 32-bit sample decoded without its correction and the extra bitstream
+    // keeps clear.
+    let mut clear = 0;
     if bits == 32 && !corrected && extra.is_none() {
-        // A 32-bit sample decoded without its correction and the extra bitstream gets zeros
-        // where its ones or duplicates would go.
-        (z, o, d) = (z.max(o).max(d), 0, 0);
+        let count = z.max(o).max(d);
+        if sent > 0 {
+            // Zeros where its ones or duplicates would go.
+            (z, o, d) = (count, 0, 0);
+        } else {
+            // Ones or duplicates, as lossless, but none of them in the low 8 bits, the
+            // header's shift counting among those.
+            clear = (1i64 << (count & 31).min(8u32.saturating_sub(shift))) - 1;
+        }
     }
     for s in out.iter_mut() {
         let shifted = if wrap {
@@ -199,10 +237,17 @@ fn finish_ints(
                 v
             }
         };
-        *s = shifted.clamp(bottom, top) as i32;
+        *s = (shifted & !clear).clamp(bottom, top) as i32;
     }
-    if sent > 0 {
-        check_extra(extra.as_deref(), int32_checksum(out))?;
+    if sent > 0 && extra.is_some_and(|(expected, _)| expected != int32_checksum(out)) {
+        return Err(invalid(
+            "a WavPack extra bitstream whose checksum doesn't match",
+        ));
+    }
+    if shift > 0 {
+        for s in out.iter_mut() {
+            *s = s.wrapping_shl(shift);
+        }
     }
     Ok(())
 }
@@ -233,3 +278,6 @@ fn int32_checksum(out: &[i32]) -> u32 {
             .wrapping_add(v >> 16)
     })
 }
+
+#[cfg(test)]
+mod tests;

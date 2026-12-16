@@ -133,3 +133,36 @@ fn passes_run_together_as_they_run_one_at_a_time() {
         assert_eq!(together, apart, "round {round}");
     }
 }
+
+#[test]
+fn passes_with_a_correction_give_the_same_lossy_samples_and_exact_ones_without_cross_terms() {
+    // With a correction the lossy samples are run's; where no pass predicts from the other
+    // channel's sample of the same frame, each rest comes through as it went in.
+    let mut random = Random(0x2545_F491_4F6C_DD1D);
+    let terms = [1, 2, 3, 4, 5, 6, 7, 8, 17, 18, -1, -2, -3];
+    for round in 0..400 {
+        let count = random.below(17) as usize;
+        let passes: Vec<Pass> = (0..count)
+            .map(|_| Pass {
+                term: terms[random.below(terms.len() as u64) as usize],
+                delta: random.below(8) as i32,
+                weight: [0; 2].map(|_| random.below(2049) as i32 - 1024),
+                samples: [0; 2].map(|_| std::array::from_fn(|_| random.sample())),
+            })
+            .collect();
+        let frames = random.below(40) as usize;
+        let residuals: Vec<i32> = (0..frames * 2)
+            .map(|_| (random.next() as i32) >> random.below(32))
+            .collect();
+        let rests: Vec<i32> = (0..frames * 2)
+            .map(|_| random.below(9) as i32 - 4)
+            .collect();
+        let (mut lossy, mut corrected, mut after) = (residuals.clone(), residuals, rests.clone());
+        run(&mut lossy, &passes, true);
+        run_corrected(&mut corrected, &mut after, &passes, true);
+        assert_eq!(corrected, lossy, "round {round}");
+        if !passes.iter().any(|p| matches!(p.term, -1 | -2)) {
+            assert_eq!(after, rests, "round {round}");
+        }
+    }
+}
