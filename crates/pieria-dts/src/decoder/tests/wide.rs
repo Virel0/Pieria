@@ -174,26 +174,19 @@ fn a_change_of_rate_rebuilds_the_state() {
     assert!(matches!(e, pieria_core::Error::Invalid { .. }), "{e:?}");
 }
 
-/// Six frames of `spec` with a bit of the fourth frame's lossless header broken, and where each
-/// frame starts, the end included.
-fn damaged(spec: &Spec) -> (Vec<u8>, Vec<usize>) {
-    let mut data = stream(spec, 6, 68);
+/// Six frames of `spec`, and where each frame starts, the end included.
+fn frames(spec: &Spec) -> (Vec<u8>, Vec<usize>) {
+    let data = stream(spec, 6, 68);
     let mut starts = vec![0];
     while let Some(&at) = starts.last().filter(|&&at| at < data.len()) {
         starts.push(at + pieria_headers::dts::describe(&data[at..]).unwrap().size());
     }
-    let sync = 0x41A2_9547u32.to_be_bytes();
-    let xll = (starts[3]..starts[4])
-        .find(|&i| data[i..i + 4] == sync)
-        .unwrap();
-    data[xll + 6] ^= 0x10;
     (data, starts)
 }
 
 /// Decodes `data`, its frames starting at `starts`, as a host does: each core in fixed point and
-/// the lossless audio over it, saying when that audio is lost; gives, for each frame, whether
-/// its core decoded and whether its lossless audio came out.
-fn host(data: &[u8], starts: &[usize]) -> Vec<(bool, bool)> {
+/// the lossless audio over it; gives each frame's lossless samples, if they came out.
+fn host(data: &[u8], starts: &[usize]) -> Vec<Option<Vec<i32>>> {
     let (mut fixed, mut lossless) = (crate::FixedDecoder::default(), crate::Lossless::default());
     let mut out = Vec::new();
     for w in starts.windows(2) {
@@ -201,61 +194,58 @@ fn host(data: &[u8], starts: &[usize]) -> Vec<(bool, bool)> {
         let core = fixed
             .decode(frame)
             .map(|f| (f.speakers, f.len, f.samples.to_vec()));
-        let decoded = core.is_ok();
-        let ok = core.is_ok_and(|(mask, len, samples)| {
+        out.push(core.ok().and_then(|(mask, len, samples)| {
             let core = crate::Core {
                 mask,
                 len,
                 samples: &samples,
             };
-            let lossless = crate::lossless_data(frame).and_then(|f| {
-                lossless
-                    .decode(f.unwrap().xll, true, Some(core))
-                    .map(|_| ())
-            });
-            lossless.is_ok()
-        });
-        if decoded && !ok {
-            fixed.lost();
-        }
-        out.push((decoded, ok));
+            let found = crate::lossless_data(frame).ok().flatten()?;
+            let decoded = lossless.decode(found.xll, true, Some(core)).ok()?;
+            Some(decoded.audio.samples.to_vec())
+        }));
     }
     out
 }
 
 #[test]
-fn damaged_lossless_audio_at_96_khz_holds_the_next_frame_back() {
-    // 5.1 under lossless audio at 96 kHz with X96 in the core frame, in a substream and none,
-    // a bit of the fourth frame's lossless header broken. That frame's core still decodes at
-    // the rate the frames before gave; ffmpeg's decoder decodes the frame lossy through the
-    // same 64-band banks, so the fifth frame's history differs and it is held back; the sixth
-    // comes out (`docs/observations/dts-fixed-core.md`).
+fn the_frame_after_damaged_lossless_audio_is_the_undamaged_decode() {
+    // The fourth frame's lossless header or substream header broken, at 96 kHz with X96 in the
+    // core frame, in a substream and none, and at 48 kHz: that frame's lossless audio is lost,
+    // and every other frame is as the undamaged stream decodes, the fifth included. ffmpeg's
+    // decoder decodes the broken frame lossy through the same filter banks and gives other
+    // samples in the fifth (`docs/observations/dts-fixed-core.md`); the core frame isn't
+    // damaged, so the fixed-point decoder decodes it and its banks carry on as undamaged.
     let five = small();
-    let specs = [
-        with_x96(&five, narrow_x96(), false),
-        with_x96(&five, narrow_x96(), true),
-        five.clone(),
-    ];
-    for spec in specs {
-        let (data, starts) = damaged(&lossless(spec, 0x3F));
-        let got = host(&data, &starts);
-        let want = [
-            (true, true),
-            (true, true),
-            (true, true),
-            (true, false),
-            (false, false),
-            (true, true),
-        ];
-        assert_eq!(got, want);
-    }
-    // At 48 kHz the frame after is ffmpeg's, so only the damaged frame is lost.
-    let mut at48 = five;
+    let mut at48 = five.clone();
     at48.extension = Some(Box::new(none()));
     at48.extension.as_mut().unwrap().xll = Some((zero(0x3F, 1024), 6));
-    let (data, starts) = damaged(&at48);
-    let got: Vec<bool> = host(&data, &starts).iter().map(|f| f.1).collect();
-    assert_eq!(got, [true, true, true, false, true, true]);
+    let specs = [
+        lossless(with_x96(&five, narrow_x96(), false), 0x3F),
+        lossless(with_x96(&five, narrow_x96(), true), 0x3F),
+        lossless(five, 0x3F),
+        at48,
+    ];
+    // The lossless header's sync word, a bit in its header, and the substream's.
+    let breaks = [(0x41A2_9547u32, 6, 0x10u8), (0x6458_2025, 5, 0x01)];
+    for spec in &specs {
+        let (whole, starts) = frames(spec);
+        let want = host(&whole, &starts);
+        assert!(want.iter().all(Option::is_some));
+        for (sync, offset, bit) in breaks {
+            let sync = sync.to_be_bytes();
+            let at = (starts[3]..starts[4])
+                .find(|&i| whole[i..i + 4] == sync)
+                .unwrap();
+            let mut data = whole.clone();
+            data[at + offset] ^= bit;
+            let got = host(&data, &starts);
+            for (k, (got, want)) in got.iter().zip(&want).enumerate() {
+                let want = want.as_ref().filter(|_| k != 3);
+                assert_eq!(got.as_ref(), want, "frame {k}");
+            }
+        }
+    }
 }
 
 /// Probe streams for observing ffmpeg's decoder, written into the folder `PIERIA_WRITE_PROBES`

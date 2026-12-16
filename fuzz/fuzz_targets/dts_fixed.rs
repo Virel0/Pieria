@@ -1,7 +1,6 @@
 //! Decodes any bytes as DTS core frames in fixed point one after another, a byte on after each
 //! error, so that each frame runs on the filter, LFE and ADPCM history of the one before; where
-//! a frame holds lossless data, its core is handed to the lossless decoder, and the fixed-point
-//! decoder is told where that fails. Nothing panics, and
+//! a frame holds lossless data, its core is handed to the lossless decoder. Nothing panics, and
 //! every frame holds whole 24-bit channels of the core's samples for the speakers it names, or
 //! twice them for a 48 kHz core under lossless audio at 96 kHz: the core's, and those its XCH or
 //! XXCH sets add.
@@ -51,16 +50,11 @@ fuzz_target!(|data: &[u8]| {
             len: frame.len,
             samples: frame.samples,
         };
-        // Lossless audio over the core that doesn't decode is said to be lost, as a host says it.
-        match lossless_data(rest)
-            .map(|found| found.map(|f| lossless.decode(f.xll, true, Some(core))))
+        if let Ok(Some(found)) = lossless_data(rest)
+            && let Ok(decoded) = lossless.decode(found.xll, true, Some(core))
         {
-            Ok(Some(Ok(decoded))) => {
-                let audio = decoded.audio;
-                assert_eq!(audio.samples.len(), usize::from(audio.channels) * audio.len);
-            }
-            Ok(None) => {}
-            Ok(Some(Err(_))) | Err(_) => fixed.lost(),
+            let audio = decoded.audio;
+            assert_eq!(audio.samples.len(), usize::from(audio.channels) * audio.len);
         }
         at += header.size.max(1);
     }

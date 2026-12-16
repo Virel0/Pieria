@@ -65,17 +65,6 @@ fn after(at: Option<Place>, size: Option<usize>, samples: u32, rate: u32) -> Opt
     }
 }
 
-/// Gives `e`, the error of lossless audio that didn't decode, after saying so to the
-/// fixed-point decoder if it decoded the core under it (`core`): at 96 kHz its next frames are
-/// then held back until its filter banks follow ffmpeg's again
-/// (`pieria_dts::FixedDecoder::lost`).
-fn lost(frames: &mut DtsFrames, core: bool, e: Error) -> Error {
-    if core {
-        frames.fixed.lost();
-    }
-    e
-}
-
 /// Decodes a DTS frame: its DTS-HD substream's lossless audio, where it has some, as the
 /// integers ffmpeg gives, else the core alone. Lossless channels coded over the core take it as
 /// `pieria_dts::FixedDecoder` decodes it, with its XCH, XXCH and XBR extensions, at 96 kHz under
@@ -130,14 +119,12 @@ pub(super) fn dts(
         };
         frames.fixed.decode(data)
     });
-    let decoded_core = matches!(fixed, Some(Ok(_)));
     let found = match found {
         Err(e @ Error::Unsupported { .. }) => {
             frames.refused = true;
             return Err(e);
         }
-        Err(e) => return Err(lost(frames, decoded_core, e)),
-        Ok(found) => found,
+        found => found?,
     };
     if let Some(found) = found {
         frames.one_to_one = found.one_to_one.or(frames.one_to_one);
@@ -164,8 +151,7 @@ pub(super) fn dts(
                 frames.refused = true;
                 return Err(e);
             }
-            Err(e) => return Err(lost(frames, decoded_core, e)),
-            Ok(frame) => frame,
+            frame => frame?,
         };
         if frames.speakers.0 != frame.speakers || frames.speakers.1.is_empty() {
             let bits = (0..32).map(|b| 1u32 << b);

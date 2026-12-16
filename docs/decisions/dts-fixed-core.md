@@ -21,11 +21,12 @@ pair of rates is decoded at twice the core's, as ffmpeg's decoder refuses them; 
 lossless audio has given the rate is refused, the rate not known, while a frame whose lossless
 audio is missing or damaged later keeps the rate; and through the 64-band bank a slot whose
 magnitudes sum to exactly 2^22 is refused, as whether it is scaled wasn't seen. Where a frame's
-lossless audio at 96 kHz is damaged, ffmpeg's decoder decodes that frame lossy through the same
-64-band banks, so the next frame's first slots aren't the fixed-point decode: the host says so
-(`FixedDecoder::lost`), and that frame is held back as damage while the banks are rebuilt, as
-after a missed frame, so no lossless audio but ffmpeg's comes through. At 48 kHz the next frame
-was observed to be the same, and comes through. The core's XCH, XXCH and XBR
+lossless audio is damaged and its core isn't, the frame is lost and the next comes out as the
+undamaged stream decodes it, the original samples: the core frame is decoded in fixed point all
+the same, so the filter banks carry on as undamaged. ffmpeg's decoder gives other samples there,
+as it decodes the damaged frame lossy through the same banks (at 96 kHz, and at 48 kHz where a
+field of the substream header is broken); for lossless audio the original samples are what is
+right, so the next frame isn't held back to follow ffmpeg. The core's XCH, XXCH and XBR
 extensions are decoded with it, as ffmpeg's decoder was observed to decode them under lossless
 audio (`docs/observations/dts-extensions.md`): XCH's and XXCH's channels in the same arithmetic,
 each through a filter bank of its own, with the downmixes the encoder embedded in the core's
