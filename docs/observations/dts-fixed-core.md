@@ -78,14 +78,45 @@ left out of the fit. The filter was then checked on
 three frames of random LFE codes at random scales, the history carried from frame to frame:
 12,288 samples, none different.
 
+## At twice the core's rate
+
+Lossless audio at 96 kHz over a 48 kHz core is coded as the residual over the core decoded at
+96 kHz. It was measured the same way, on streams from `write_wide_probes` in
+`crates/pieria-dts/src/decoder/tests/wide.rs`: the crate's core frames, with and without X96,
+and a lossless frame at 96 kHz of zero residual after each.
+
+| Question | What ffmpeg's decoder does | Observed on |
+|---|---|---|
+| Is X96's residual added? | No. The output is the core's 32 subbands in the lower half of the 64-band bank, the upper half silent (6.2.3's second way of making 96 kHz without X96), with X96 in the core frame, in the substream or absent | Probes of three frames with X96 coding subbands 0 to 40, in the core frame and in a substream: ffmpeg's output was within 1e-5 of the floating-point decode of the core alone through the 64-band bank, and 0.022 from the decode with X96. The fixed-point decode without X96 matched them and a probe without X96 exactly |
+| Which rate the core takes | The lossless audio's: under lossless audio at 48 kHz, a core with X96 comes out at 48 kHz through the 32-band bank, X96 left out. A 44.1 kHz core under lossless audio at 88.2 kHz is refused ("Sample rate mismatch between core (44100 Hz) and XLL (88200 Hz)") and decoded as the core alone | A 48 kHz probe: every sample as `FixedDecoder`'s 48 kHz decode; an 88.2 kHz probe |
+| The modulation | The 32-band bank's split carried one size up: a 32-point DCT-IV of the pair sums by the 16-point DCT-IV and DCT-III the 32-band bank uses, with 1/(2cos((2k + 1)π/128)) and −1/(2sin((2k + 1)π/128)); a 32-point DCT-III of the crossed sums by Lee's split into two of those 16-point DCT-IIIs, with 1/(2cos((2k + 1)π/64)); then 0.25/(√2 × 2cos((2k + 1)π/256)) and −0.25/(√2 × 2sin((2k + 1)π/256)), every scale rounded to 24 bits as the 32-band bank's are | 100 frames of single subband samples, a few a frame (`sparse`): 138 isolated samples gave each modulated sample to within ±0.15. With the outer scales 0.25/(2cos) and 0.25/(2sin), as in the 32-band bank, 23% of them fell in; with the 1/√2, all but 9 of 17,664, the intervals taken with D.9 times 2^30 as the window |
+| The window | D.9's taps times 2^29, rounded, with the sums over 2^20, the two halves rounded apart as in the 32-band bank: the same as twice those taps over 2^21. D.9 times 2^30, rounded, gave 31 taps outside the intervals the isolated samples put them in, and left 172 output samples one off | The same 138 samples, every one of the 1,024 taps |
+| Large slots | As in the 32-band bank: where a slot's subband sample magnitudes sum past 2^22, each sample is taken over 4, rounded, and the output times 4 | 1,700 frames of loud slots, 272,000 slots of which 12,249 sum past 2^22: with the threshold at 2^22 every sample matched; the largest sum not scaled was 4,194,258 and the smallest scaled 4,194,338, so a sum of exactly 2^22 wasn't seen. Two probes of 40 frames whose every slot sums past 2^22, up to 33.9 million, matched too with `pieria-dts`'s limit lifted |
+| The LFE channel | Interpolated by 64 as at 48 kHz (`LFE64`), then by 2, each pair a quarter and three quarters of the way from the sample before to the sample, as the floating-point decode does it: the sample before plus a quarter of the difference, and the sample less it, the quarter rounded half away from zero | 60 frames of the LFE channel nearly alone: a least-squares fit of each output on the decimated samples gave `LFE64` spread by 2 and taken through [¼, ¾, ¾, ¼]; rounding the sums of a quarter and three quarters half up left 15,265 of 122,880 samples one off, every one a tie, rounded up where the sample rose and down where it fell |
+| XCH, XXCH and XBR | Each channel set through a 64-band bank of its own; XBR's residuals added to the core's 32 subbands as at 48 kHz, X96 or not | Probes with XCH, XXCH in the core frame and in the substream, XBR over X96, and 7.1 as DTS-HD High Resolution carries it (XXCH, X96 for both sets and XBR for both): every sample |
+| Damaged lossless audio | The frame comes out lossy at 96 kHz: X96's residual added in the core frame or the substream, through the same 64-band banks, so the next frame's first 960 samples differ from the fixed-point decode, which is the undamaged stream's, by up to 71,987 in 24 bits; from the frame after, every sample is the undamaged stream's again. Without X96 the frame also loses 32 samples, which every later frame keeps; at 48 kHz the next frame is the undamaged stream's. `pieria-dts` gives the next frame as the undamaged stream decodes it, the original samples | 60-frame 5.1 probes with a bit of frame 30's lossless header broken, X96 in the core frame, in a substream and none, and at 48 kHz (`dmg-*`) |
+| A damaged substream header | ffmpeg's decoder doesn't check the header's CRC. Where a field it reads is broken, it decodes the frame lossy, and at 48 kHz the next frame's first 478 samples differ from the undamaged stream's (the two frames by up to 163,114 in 24 bits); with X96 in the substream at 96 kHz the stream also loses 32 samples. A broken CRC alone changes nothing. `pieria-dts` checks the CRC, loses the frame, and gives the next as the undamaged stream decodes it | The 48 kHz probe with each of the 192 bits from the header's sixth byte broken in turn: 84 changed frames 30 and 31 alone, 93 nothing, 15 more than that; the 96 kHz probes with one of the 84 |
+
+Every probe gives ffmpeg's output with no sample different:
+
+| Probe | Samples |
+|---|---|
+| X96 in the core frame, in a substream, and none; and lossless audio at 48 kHz over X96 | 107,520 |
+| Single subband samples | 1,024,000 |
+| Loud slots around 2^22 | 17,408,000 |
+| The LFE channel, with the core and nearly alone | 1,228,800 |
+| XCH, XXCH in the core frame and in a substream, XBR, and DTS-HD High Resolution's 7.1 | 442,368 |
+
+No real stream examined carries lossless audio at 96 kHz.
+
 ## What wasn't measured
 
 The perfect reconstruction filter, LFE interpolation by 128, joint intensity, sum and difference
 coding, scale factor adjustments for Huffman codes, transients and the frame's dynamic range
 weren't measured: no real lossless stream examined used the first five, and `pieria-dts`'s fixed
-decoder refuses them, so lossless channels over such a core are refused. So are cores with an
-extension (XCH, X96, XXCH) and plain-word subband samples past 24 bits, which no measurement
-reached. Transients only choose
+decoder refuses them, so lossless channels over such a core are refused. So are plain-word
+subband samples past 24 bits, which no measurement reached, a slot summing to exactly 2^22 at
+96 kHz, and X96 before any lossless audio has said the core's rate. Transients only choose
 which scale factor a sample takes, and dynamic range isn't applied to the lossless path.
 
 ## The real tracks

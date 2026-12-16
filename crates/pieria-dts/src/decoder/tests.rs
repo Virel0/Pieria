@@ -5,6 +5,7 @@ mod extended;
 mod layouts;
 mod rate;
 mod sets;
+mod wide;
 mod writer;
 
 use writer::{Random, Spec};
@@ -54,6 +55,9 @@ fn five_one() -> Spec {
         extension: None,
         extended: false,
         es: false,
+        sparse: 0,
+        loud: None,
+        sfreq: 13,
     }
 }
 

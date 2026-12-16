@@ -3,7 +3,7 @@
 //! its 1,024-tap filter but not its algorithm; this is C.3.6's for 32 bands taken to 64, every
 //! size and angle doubled, which gives ffmpeg's output (`docs/observations/dts-extensions.md`).
 
-mod coefficients;
+pub(crate) mod coefficients;
 
 /// Subbands, and PCM samples per time slot.
 pub(crate) const BANDS: usize = 64;

@@ -43,7 +43,7 @@ fn each<T: Clone>(channels: &[usize], value: T) -> Vec<Vec<T>> {
 }
 
 /// X96 for sets of `channels`, plain codes, every subband to 64.
-fn x96(channels: &[usize]) -> X96 {
+pub(super) fn x96(channels: &[usize]) -> X96 {
     X96 {
         revision: 1,
         highres: false,
@@ -60,7 +60,7 @@ fn x96(channels: &[usize]) -> X96 {
 }
 
 /// An extension with nothing in it yet.
-fn none() -> Extension {
+pub(super) fn none() -> Extension {
     Extension {
         substream: false,
         xch: None,

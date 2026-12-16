@@ -3,6 +3,7 @@
 use pieria_core::Error;
 use pieria_headers::dts::describe;
 
+use super::wide::{self, Constants};
 use super::{LIMIT, LfeInterpolator, Synthesis};
 use crate::bits::Bits;
 use crate::extension::{self, ChannelSet};
@@ -33,11 +34,14 @@ pub struct FixedFrame<'a> {
 /// Decodes core frames in the fixed-point arithmetic a lossless stream's residual was taken
 /// against, keeping the filter banks' history between frames, with the core's XCH, XXCH and XBR
 /// extensions: XCH's and XXCH's channels follow the core's in speaker bit order, the downmixes
-/// the encoder embedded left in, as ffmpeg's decoder joins lossless channels to them. What it
-/// doesn't decode exactly is [`Error::Unsupported`]: the perfect reconstruction filter, LFE
-/// interpolation by 128, joint intensity, sum and difference coding, scale factor adjustments
-/// and X96, whose fixed-point arithmetic wasn't measured, samples past what it was measured to
-/// ([`measured`]), and damaged extension data.
+/// the encoder embedded left in, as ffmpeg's decoder joins lossless channels to them. A 48 kHz
+/// core under lossless audio at 96 kHz comes out at 96 kHz through the 64-band filter bank,
+/// X96's residual left out, as ffmpeg's decoder gives it; X96 before any lossless audio has
+/// given the rate is refused. What it doesn't decode
+/// exactly is [`Error::Unsupported`]: the perfect reconstruction filter, LFE interpolation by
+/// 128, joint intensity, sum and difference coding and scale factor adjustments, whose
+/// fixed-point arithmetic wasn't measured, samples past what it was measured to ([`measured`]),
+/// and damaged extension data.
 #[derive(Debug, Clone)]
 pub struct FixedDecoder {
     synthesis: [Synthesis; CHANNELS],
@@ -66,6 +70,17 @@ pub struct FixedDecoder {
     residual: Option<Box<Subbands<i32>>>,
     /// The speaker of each output channel of the frame before, in coded order.
     order: Vec<u32>,
+    /// Whether the last frame came out at twice the core's rate, through the core channels'
+    /// 64-band banks, with the banks' constants.
+    wide: bool,
+    wide_synthesis: [wide::Synthesis; CHANNELS],
+    constants: Option<Box<Constants>>,
+    /// The LFE channel at the core's rate before it is interpolated by 2, and its last sample.
+    lfe_narrow: Vec<i32>,
+    lfe_last: i32,
+    /// Whether lossless audio in this frame or one before said the rate the core comes out at:
+    /// a frame whose lossless audio is missing or damaged keeps it.
+    rated: bool,
 }
 
 /// How much of the decoder's state is known right again since a frame was missed: the filter
@@ -106,6 +121,12 @@ impl Default for FixedDecoder {
             core_speakers: None,
             residual: None,
             order: Vec::new(),
+            wide: false,
+            wide_synthesis: Default::default(),
+            constants: None,
+            lfe_narrow: Vec::new(),
+            lfe_last: 0,
+            rated: false,
         }
     }
 }
@@ -123,10 +144,9 @@ impl FixedDecoder {
     /// ([`Error::Invalid`]) for up to a second of them, then as a stream this decoder can't
     /// follow ([`Error::Unsupported`]), as where ADPCM carries from frame to frame unbroken.
     pub fn decode(&mut self, data: &[u8]) -> Result<FixedFrame<'_>, Error> {
-        let before = self.rebuilding;
         match self.frame(data) {
             Ok(fresh) => {
-                if let Some(state) = self.rebuilding.filter(|_| before.is_some() && !fresh) {
+                if let Some(state) = self.rebuilding.filter(|_| !fresh) {
                     if state.waited > self.rate as usize {
                         return Err(unsupported(
                             "a DTS core whose decoder's state wasn't rebuilt within a second \
@@ -193,10 +213,25 @@ impl FixedDecoder {
         let h = Header::read(bytes, &mut r)?;
         self.rate = core.sample_rate;
         refuse(&h)?;
+        // A 48 kHz core comes out at 96 kHz, through the 64-band bank, under lossless audio at
+        // 96 kHz, as ffmpeg's decoder gives it; a frame without lossless audio keeps the rate.
+        // ffmpeg's decoder takes no other pair of rates.
+        let rate = crate::lossless_data(data)
+            .ok()
+            .flatten()
+            .and_then(|f| crate::xll::first_rate(f.xll));
+        let wide = rate.map_or(self.wide, |r| (core.sample_rate, r) == (48_000, 96_000));
+        self.rated |= rate.is_some();
+        if self.layout.is_some() && wide != self.wide {
+            self.missed();
+        }
+        self.wide = wide;
         let layout = (core.amode, h.lff > 0);
         if self.layout != Some(layout) {
             self.synthesis = Default::default();
+            self.wide_synthesis = Default::default();
             self.lfe = LfeInterpolator::default();
+            self.lfe_last = 0;
             self.layout = Some(layout);
             *self.history = [[[0; 4]; BANDS]; CHANNELS];
         }
@@ -241,9 +276,12 @@ impl FixedDecoder {
             }
             other => other?,
         };
-        measured(&self.subbands)?;
-        for extra in self.extra.iter().take(self.sets.len()) {
-            measured(&extra.subbands)?;
+        let sets = self.extra.iter().take(self.sets.len());
+        for subbands in std::iter::once(&self.subbands).chain(sets.map(|e| &e.subbands)) {
+            measured(subbands)?;
+            if wide {
+                measured_wide(subbands)?;
+            }
         }
         self.speakers = self.synthesize(&h, core.amode)?;
         self.channels = self.speakers.count_ones() as usize;
@@ -294,59 +332,60 @@ impl FixedDecoder {
         if self.order != order {
             for extra in &mut self.extra {
                 extra.synthesis = Default::default();
+                extra.wide = Default::default();
             }
             self.order.clone_from(&order);
         }
+        let len = if self.wide { 2 * len } else { len };
         self.samples.clear();
         self.samples.resize(len * order.len(), 0);
         let place = |b: u32| (speakers & b.wrapping_sub(1)).count_ones() as usize;
         let mut slots = order.iter().map(|&b| place(b));
-        for ch in 0..h.channels {
-            let (Some(slot), Some(bands), Some(bank)) = (
-                slots.next(),
-                self.subbands.get(ch),
-                self.synthesis.get_mut(ch),
-            ) else {
+        let constants: Option<&Constants> = if self.wide {
+            Some(self.constants.get_or_insert_with(Default::default))
+        } else {
+            None
+        };
+        let banks = self.synthesis.iter_mut().zip(&mut self.wide_synthesis);
+        for (bands, banks) in self.subbands.iter().zip(banks).take(h.channels) {
+            let Some(slot) = slots.next() else {
                 continue;
             };
-            run(
-                bank,
-                bands,
-                h.blocks,
-                self.samples.get_mut(slot * len..(slot + 1) * len),
-            );
+            let out = self.samples.get_mut(slot * len..(slot + 1) * len);
+            run(banks, constants, bands, h.blocks, out);
         }
         if h.lff > 0
             && let Some(slot) = slots.next()
             && let Some(out) = self.samples.get_mut(slot * len..(slot + 1) * len)
         {
-            self.lfe.run(&self.decimated, out);
+            match constants {
+                Some(_) => {
+                    self.lfe_narrow.resize(len / 2, 0);
+                    self.lfe.run(&self.decimated, &mut self.lfe_narrow);
+                    self.lfe_last = wide::interpolate(self.lfe_last, &self.lfe_narrow, out);
+                }
+                None => self.lfe.run(&self.decimated, out),
+            }
         }
         for (set, extra) in self.sets.iter().zip(&mut self.extra) {
-            for (bands, bank) in extra
-                .subbands
-                .iter()
-                .zip(&mut extra.synthesis)
-                .take(set.header.channels)
-            {
+            let banks = extra.synthesis.iter_mut().zip(&mut extra.wide);
+            for (bands, banks) in extra.subbands.iter().zip(banks).take(set.header.channels) {
                 let Some(slot) = slots.next() else {
                     continue;
                 };
-                run(
-                    bank,
-                    bands,
-                    h.blocks,
-                    self.samples.get_mut(slot * len..(slot + 1) * len),
-                );
+                let out = self.samples.get_mut(slot * len..(slot + 1) * len);
+                run(banks, constants, bands, h.blocks, out);
             }
         }
         Ok(speakers)
     }
 }
 
-/// Runs `blocks` slots of `bands` through `bank` into `out`.
+/// Runs `blocks` slots of `bands` into `out` through the first of `banks`, or with `wide`'s
+/// constants, through the second, the 64-band one.
 fn run(
-    bank: &mut Synthesis,
+    (narrow, wide): (&mut Synthesis, &mut wide::Synthesis),
+    constants: Option<&Constants>,
     bands: &[[i32; BANDS]; SLOTS],
     blocks: usize,
     out: Option<&mut [i32]>,
@@ -354,9 +393,18 @@ fn run(
     let Some(out) = out else {
         return;
     };
-    for (t, chunk) in out.chunks_mut(BANDS).enumerate().take(blocks) {
-        if let Some(subbands) = bands.get(t) {
-            bank.run(subbands, chunk);
+    let step = if constants.is_some() {
+        wide::BANDS
+    } else {
+        BANDS
+    };
+    for (t, chunk) in out.chunks_mut(step).enumerate().take(blocks) {
+        let Some(subbands) = bands.get(t) else {
+            continue;
+        };
+        match constants {
+            Some(c) => wide.run(c, subbands, chunk),
+            None => narrow.run(subbands, chunk),
         }
     }
 }
@@ -371,6 +419,18 @@ pub(super) fn measured(subbands: &Subbands<i32>) -> Result<(), Error> {
     if !subbands.iter().flatten().all(within) {
         return Err(unsupported(
             "DTS subband samples too large for the measured fixed-point arithmetic",
+        ));
+    }
+    Ok(())
+}
+
+/// Refuses, for the 64-band bank, a slot whose subband sample magnitudes sum to exactly 2^22,
+/// where whether its samples are taken over 4 wasn't seen.
+pub(super) fn measured_wide(subbands: &Subbands<i32>) -> Result<(), Error> {
+    let sum = |slot: &[i32; BANDS]| slot.iter().map(|&x| i64::from(x).abs()).sum::<i64>();
+    if subbands.iter().flatten().any(|s| sum(s) == wide::THRESHOLD) {
+        return Err(unsupported(
+            "a DTS slot at the 64-band bank's unmeasured scaling threshold in fixed point",
         ));
     }
     Ok(())

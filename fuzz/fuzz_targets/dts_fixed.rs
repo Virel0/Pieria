@@ -1,20 +1,26 @@
 //! Decodes any bytes as DTS core frames in fixed point one after another, a byte on after each
 //! error, so that each frame runs on the filter, LFE and ADPCM history of the one before; where
 //! a frame holds lossless data, its core is handed to the lossless decoder. Nothing panics, and
-//! every frame holds whole 24-bit channels of 32 samples a block for the speakers it names: the
-//! core's, and those its XCH or XXCH sets add.
+//! every frame holds whole 24-bit channels of the core's samples for the speakers it names, or
+//! twice them for a 48 kHz core under lossless audio at 96 kHz: the core's, and those its XCH or
+//! XXCH sets add.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use pieria_dts::{Core, FixedDecoder, FixedFrame, Lossless, lossless_data};
+use pieria_headers::dts::DtsCore;
 
-/// Checks what every frame promises.
-fn check(frame: &FixedFrame) {
+/// Checks what every frame promises, `core` its core frame's header.
+fn check(frame: &FixedFrame, core: &DtsCore) {
     let channels = frame.speakers.count_ones() as usize;
     // Five primary channels and LFE, then XCH's one or up to four XXCH sets of two.
     assert!((1..=14).contains(&channels));
-    assert!(frame.len.is_multiple_of(32) && (6 * 32..=128 * 32).contains(&frame.len));
+    // The core's samples, or twice them for a 48 kHz core under lossless audio at 96 kHz.
+    let samples = core.samples as usize;
+    let wide = core.sample_rate == 48_000 && frame.len == 2 * samples;
+    assert!(frame.len == samples || wide);
+    assert!((6 * 32..=128 * 32).contains(&samples));
     assert_eq!(frame.samples.len(), channels * frame.len);
     let limit = 1i32 << 23;
     assert!(frame.samples.iter().all(|s| (-limit..limit).contains(s)));
@@ -32,7 +38,13 @@ fuzz_target!(|data: &[u8]| {
             at += 1;
             continue;
         };
-        check(&frame);
+        // A frame the decoder took has a core header it read.
+        let header = pieria_headers::dts::parse_core(rest);
+        assert!(header.is_ok());
+        let Ok(header) = header else {
+            return;
+        };
+        check(&frame, &header);
         let core = Core {
             mask: frame.speakers,
             len: frame.len,
@@ -44,7 +56,6 @@ fuzz_target!(|data: &[u8]| {
             let audio = decoded.audio;
             assert_eq!(audio.samples.len(), usize::from(audio.channels) * audio.len);
         }
-        let size = pieria_headers::dts::parse_core(rest).map_or(1, |c| c.size.max(1));
-        at += size;
+        at += header.size.max(1);
     }
 });

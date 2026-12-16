@@ -107,6 +107,14 @@ pub(super) struct Spec {
     pub(super) extended: bool,
     /// Whether the header says the surrounds were mastered as DTS ES (`PCMR` 1, else 0).
     pub(super) es: bool,
+    /// If not 0, each subband sample is silent but one in this many, at random, so that a
+    /// filter bank's response to single samples can be read.
+    pub(super) sparse: u32,
+    /// The range 7-bit scale factor indexes (`SHUFF` 6) are drawn from, if not 48 to 72: higher
+    /// for slots whose subband sample magnitudes sum past 2^22.
+    pub(super) loud: Option<(i32, i32)>,
+    /// `SFREQ` (table 5-5): 13 for 48 kHz, 8 for 44.1 kHz.
+    pub(super) sfreq: u8,
 }
 
 /// The largest index a quantizer's samples may take: its Huffman or block levels, or its words.
@@ -135,7 +143,7 @@ impl Spec {
         w.put(blocks as u32 - 1, 7);
         w.put(0, 14); // FSIZE, set at the end
         w.put(u32::from(self.amode), 6);
-        w.put(13, 4); // 48 kHz
+        w.put(u32::from(self.sfreq), 4);
         w.put(15, 5); // 768 kbit/s
         w.put(0, 1);
         w.put(u32::from(self.dynamic_range), 1);
@@ -246,5 +254,5 @@ mod substream;
 mod xbr;
 
 pub(super) use extension::{Downmix, Extension, X96, XxchSet};
-pub(super) use lossless::zero;
+pub(super) use lossless::{zero, zero_at};
 pub(super) use xbr::Xbr;

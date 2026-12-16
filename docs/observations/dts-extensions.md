@@ -87,8 +87,14 @@ with and without the feature in question; ffmpeg's decode of each was compared w
 | Damaged XBR data | The residuals read before the damage are added, a subsubframe whose `DSYNC` word is broken included; the rest of that set and the sets after it aren't; a damaged header adds none | The same real stream with a field broken in the same 28 frames, which ffmpeg reports: its output moved by up to 3.5e-4 and stayed within 1.84e-6 of `pieria-dts`'s. Crafted 7.1 streams with XBR for the core and the XXCH set: the last `DSYNC` of the second set broken gives the undamaged output; of the first set, the core's residuals but not the rear pair's; every `DSYNC` of the second set broken, its first subframe's residuals only |
 | XCH in the core frame beside XXCH in the substream | XCH is left out: the stream decodes to the core and XXCH's channels, its surrounds with the centre surround still in them, whether or not the asset's `nuCoreExtensionMask` names XCH; XBR's second set goes to the XXCH set | Crafted 7.1 streams with and without XBR, with and without the mask bit: 8 channels, within 2.1e-6 |
 
-Not observed, and left to the host: XBR over X96, where its residuals would go to the 64-band
-samples (6.3.8), and sets coding more channels than the set in their place has.
+Not observed, and left to the host: sets coding more channels than the set in their place has.
+
+XBR over X96, where 6.3.8 would have the residuals go to the 64-band samples, adds them to the
+core's 32 subbands as without X96, before the X96 residual joins them under the 64-band bank's
+lower half (`write_wide_probes` in `src/decoder/tests/wide.rs`): three probes, X96 in the core
+frame and in a substream and a 7.1 stream with XXCH, X96 and XBR for both sets, came within
+1.63e-6 of ffmpeg's output on every channel, where leaving the residuals out strays by 0.017.
+Under lossless audio the residuals go the same way in fixed point (`dts-fixed-core.md`).
 
 ## Lossless audio over an extended core
 
@@ -103,7 +109,7 @@ extensions.
 | XCH's and XXCH's channels | Decoded in the fixed-point core's arithmetic (`dts-fixed-core.md`), each through a 32-band filter bank of its own: every sample as `FixedDecoder` gives it | 6.1 over XCH with `PCMR` saying DTS ES; 7.1 over XXCH in the core frame and in the substream |
 | The downmixes embedded in the core's channels | Left in: the surrounds keep the centre surround at −3 dB, and XXCH's coefficients and scale aren't undone, before the lossless channels are added | The same streams: ffmpeg's output is the fixed-point decode with nothing undone, every sample |
 | XBR's residuals | Added to the subband samples with table 6-16's integer arithmetic: the lossless step size times the scale factor, cut to its top 23 bits, times the index, rounded | 5.1 with XBR; 7.1 with XXCH and XBR for both sets |
-| X96 | Decoded at 96 kHz through the 64-band bank, whose fixed-point arithmetic wasn't measured: `pieria-dts` refuses it | - |
+| X96 | Left out: its residual isn't added, and the rate is the lossless audio's, the core through the 64-band bank in fixed point under lossless audio at 96 kHz (`dts-fixed-core.md`) | Probes with X96 in the core frame and in a substream, under lossless audio at 96 and 48 kHz |
 
 ## Damaged extension data
 

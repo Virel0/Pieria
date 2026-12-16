@@ -34,11 +34,14 @@ doesn't decode is decoded without it and marked incomplete (`Frame::complete`), 
 fall back to ffmpeg: LBR and lossless audio in the substream; XCH of more than one channel or
 over a core without both surrounds; XXCH sets of more than two channels, and joint intensity
 within an XXCH set; X96 subbands filled with random samples (`ABITS96` 0), joint intensity in
-X96 sets past the second, and X96 revisions past 8; XBR over X96, and XBR sets for channels the
-frame doesn't have. Of these, three stay refused because ffmpeg's decoder gives nothing to match:
+X96 sets past the second, and X96 revisions past 8; and XBR sets for channels the frame doesn't
+have. Of these, three stay refused because ffmpeg's decoder gives nothing to match:
 it doesn't implement XXCH sets of three channels, its joint intensity within a set copies a
 source that wasn't learned, and noise subbands are random. The fixed-point core decodes XCH,
-XXCH and XBR for lossless audio over them (`dts-fixed-core.md`) and refuses X96. A frame whose extensions would feed one speaker twice, as where an XXCH header names
+XXCH and XBR for lossless audio over them (`dts-fixed-core.md`) and leaves X96's residual out,
+as ffmpeg's decoder does under lossless audio. XBR over X96 adds its residuals to the core's 32
+subbands, under the 64-band bank's lower half, as without X96, as ffmpeg's decoder was observed
+to, where 6.3.8 would put them in the 64-band samples. A frame whose extensions would feed one speaker twice, as where an XXCH header names
 speakers for the core that one of its sets feeds, is decoded without its XCH and XXCH channels,
 the core named by `AMODE`, and marked incomplete.
 

@@ -1,6 +1,6 @@
 //! A lossless (XLL) frame whose residual is zero (ETSI TS 102 114, clause 8), as
-//! `tests/files/xll_writer.py` writes one: one channel set of 24-bit channels at 48 kHz, no
-//! prediction, binary codes of no bits. ffmpeg's decode of a stream that carries it after each
+//! `tests/files/xll_writer.py` writes one: one channel set of 24-bit channels at 48 or 96 kHz,
+//! no prediction, binary codes of no bits. ffmpeg's decode of a stream that carries it after each
 //! core frame is its fixed-point decode of the core, with the core's extensions.
 
 use super::Writer;
@@ -15,8 +15,15 @@ const MASK_BITS: usize = 11;
 /// Bits of each binary code parameter, for 24-bit channels.
 const PARAMETER_BITS: usize = 5;
 
-/// A zero-residual frame of `samples` samples, in two segments, for the speakers of `mask`.
+/// A zero-residual frame of `samples` samples at 48 kHz, in two segments, for the speakers of
+/// `mask`.
 pub(in crate::decoder) fn zero(mask: u32, samples: usize) -> Vec<u8> {
+    zero_at(mask, samples, 12)
+}
+
+/// [`zero`] at the rate `sFreqIndex` `rate` gives (table 8-5), in four segments at 88.2 and
+/// 96 kHz.
+pub(in crate::decoder) fn zero_at(mask: u32, samples: usize, rate: u32) -> Vec<u8> {
     let n = mask.count_ones() as usize;
     let mut h = Writer::default();
     h.put(0, 10); // nCSHeaderSize, set below
@@ -24,7 +31,7 @@ pub(in crate::decoder) fn zero(mask: u32, samples: usize) -> Vec<u8> {
     h.put(0, n); // no residual over the core's channels is coded apart
     h.put(23, 5);
     h.put(23, 5);
-    h.put(12, 4); // 48 kHz
+    h.put(rate, 4);
     h.put(0, 4);
     h.put(1, 1); // primary
     h.put(0, 1); // no downmix
@@ -51,7 +58,10 @@ pub(in crate::decoder) fn zero(mask: u32, samples: usize) -> Vec<u8> {
     for _ in 0..n {
         second.put(0, PARAMETER_BITS);
     }
-    let segments = [first.bytes, second.bytes];
+    // ffmpeg's decoder takes at most 512 samples a segment.
+    let count = if matches!(rate, 7 | 13) { 4 } else { 2 };
+    let mut segments = vec![first.bytes];
+    segments.resize(count, second.bytes);
     let size_bits = (segments.iter().map(Vec::len).max().unwrap_or(1) - 1)
         .max(1)
         .ilog2() as usize
@@ -65,7 +75,7 @@ pub(in crate::decoder) fn zero(mask: u32, samples: usize) -> Vec<u8> {
     body.extend(&navigation);
     body.extend(crc16(&navigation));
     body.extend(segments.concat());
-    let length_bits = samples / 2;
+    let length_bits = samples / count;
     let header = |frame_bits: usize, header_size: usize, total: usize| {
         let mut w = Writer::default();
         w.put(0x41A2_9547, 32);
@@ -74,7 +84,7 @@ pub(in crate::decoder) fn zero(mask: u32, samples: usize) -> Vec<u8> {
         w.put(frame_bits as u32 - 1, 5);
         w.put(total as u32 - 1, frame_bits);
         w.put(0, 4); // one channel set
-        w.put(1, 4); // two segments
+        w.put(count.ilog2(), 4); // two or four segments
         w.put(length_bits.ilog2(), 4);
         w.put(size_bits as u32 - 1, 5);
         w.put(0, 2 + 1); // no band CRCs, no MSB and LSB split

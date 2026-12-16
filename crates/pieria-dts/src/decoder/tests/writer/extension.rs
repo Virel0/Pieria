@@ -198,6 +198,11 @@ impl Extension {
                 Some(6) => 0x002,
                 _ => 0,
             },
+            rate: match (self.x96.is_some() && self.xll.is_some(), core.sfreq) {
+                (true, 8) => 7,
+                (true, _) => 13,
+                (false, _) => 12,
+            },
         };
         substream(core, &parts)
     }
