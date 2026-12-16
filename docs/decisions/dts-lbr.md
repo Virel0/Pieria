@@ -1,0 +1,34 @@
+Decision: `pieria-dts` doesn't decode DTS LBR (DTS Express) yet. A DTS-HD frame whose substream
+carries LBR stays refused as before: without a core it is `Error::Unsupported`, with one the
+core is decoded and the frame marked incomplete; `pieria-audio` refuses a DTS Express stream up
+front and ends a job at a frame with LBR, so the host leaves either to ffmpeg.
+LBR is to be decoded only once every stage matches ffmpeg's decoder on real and crafted streams
+within a stated tolerance; until then any stage would be unverified audio.
+
+Its details come from three sources, recorded per detail in `docs/observations/dts-lbr.md`:
+
+- **ETSI TS 102 114 v1.6.1 clause 9**: the LBR header, chunk IDs, lengths and checksum, the
+  frame's 16 subframes, the code trees of tables 9-58 to 9-60, grid 1's scale factor syntax,
+  the LFE ADPCM, and the tables of 9.9.
+- **US 7,548,853**, DTS's patent on the codec, read as a written source: how grid 1 values are
+  dequantized and spread over the high resolution grid, noise substitution for missing samples,
+  the stereo grid's meaning and the inverse hierarchical filterbank's structure.
+- **Measurement**, of a real stream's own consistency and of ffmpeg 9.0.2's decoder as a black
+  box, never its source: the bit order (least significant bit first), the escape's length
+  (n + 1 bits where table 9-18 prints n + 4), the tonal groups' positions, the checksum, the
+  channels ffmpeg outputs and which chunks feed them, and that its output is the sum of a tonal
+  and a residual part with nothing substituted for missing chunks.
+
+Why: ffmpeg's decoder decodes DTS Express, so a decoder that matches it only in part would give
+a host other audio than it gets now. The specification's clause 9 leaves too much out to be
+followed alone: the time sample syntax, the LPC coefficient mapping, the high resolution grid's
+construction, the filterbank's windows and scaling, and the random generator for noise
+substitution, which the observations list. The patent explains the design but gives none of
+these in a form a decoder can use. Reading ffmpeg's source would settle them and is ruled out,
+so they have to be measured, as the core's missing code books were (`dts-code-books.md`), and
+recording each detail's source keeps that line visible. The measurements so far settle the
+stream's framing and three of its code families exactly (all 5,076 grid 1 bands of a real
+stream end where they should, and the LFE's starting value matches the frame before's last
+sample at every boundary), so later work builds on checked ground.
+
+Date: 2026-12-16
