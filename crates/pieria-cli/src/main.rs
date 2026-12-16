@@ -37,14 +37,14 @@
 //! Without `--threads`, `loudness`, `silence`, `convert`, `decode`, `ssim`, `nmr`, and
 //! `trickplay` and `black-frames` on MPEG-2, work on as many threads as the machine has cores
 //! free when they start (`Threads::free`), so a job takes every core of an idle machine and fewer
-//! when other work is running; `loudness` takes at most 4, as its measuring bounds it. H.264
-//! decoded on the processor takes one more where 2 to 4 are free (`pieria_h264::default_threads`):
-//! in `decode`, and in `gpu-decode`, `transcode`, `trickplay` and `black-frames` wherever they
-//! decode it there, with `--api cpu` or with `auto` on a machine with no GPU interface
-//! (`gpu-decode` and `transcode` take no `--threads`, so always). Where the system doesn't
-//! report free processors (no `/proc`), `Threads::free` gives what the processor offers, at
-//! most 4, so it takes 5 there from 4 processors up, and one more than offered with 2 or 3. A
-//! host that runs them in the background should also start them at a low priority
+//! when other work is running; `loudness` takes at most 4, as its measuring bounds it. Where the
+//! system doesn't report free processors (no `/proc`), `Threads::free` gives what the processor
+//! offers, at most 4. H.264 decoded on the processor takes what ffmpeg's decoder takes instead:
+//! one more than the processors offered, at most 16, and 1 on one processor, whatever else is
+//! running (`pieria_h264::default_threads`): in `decode`, and in `gpu-decode`, `transcode`,
+//! `trickplay` and `black-frames` wherever they decode it there, with `--api cpu` or with `auto`
+//! on a machine with no GPU interface (`gpu-decode` and `transcode` take no `--threads`, so
+//! always). A host that runs them in the background should also start them at a low priority
 //! (`docs/decisions/threads.md`).
 //! `--threads N` sets the count, and `--threads 1` runs the job on one thread. `remux` starts at
 //! most one thread beside its own, to read ahead, so it doesn't measure.

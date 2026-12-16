@@ -34,8 +34,8 @@ and handles them as it does a GPU's.
   its setup time is 0, and its format (profile, level, sizes, `interlaced`) is the first
   picture's sequence's, worked out as the GPU path works it out. Its stats are the GPU path's
   counters; the decoder's own damaged slices and concealed macroblocks aren't in the summary.
-- **Threads:** pictures decode on as many threads as the machine has cores free, one more
-  where 2 to 4 are (`threads.md`), or on `--threads` in `trickplay` and `black-frames`; `black-frames` then measures on one thread, as
+- **Threads:** pictures decode on one thread more than the processors offered, at most 16, as
+  ffmpeg's decoder takes (`threads.md`), or on `--threads` in `trickplay` and `black-frames`; `black-frames` then measures on one thread, as
   for MPEG-2, whose decoding threads already keep the processors busy.
 - **Processing** (`--scale`, `--depth`, `--matrix`, `--tonemap`, subtitles; `transcode`'s
   `--height` and a depth change) happens only in Vulkan Video's decoders, so `--api cpu` with it

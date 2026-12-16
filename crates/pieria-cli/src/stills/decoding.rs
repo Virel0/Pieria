@@ -181,7 +181,7 @@ impl Picker {
 /// Decodes what `plan` picks of `opened`'s video, handing each picture to `each`, through a
 /// GPU (`api` choosing the interface) or on the processor with `threads`: MPEG-2 always, H.264
 /// as `api` and the machine say ([`crate::gpu_decode::cpu::chosen`]). Without `threads`, MPEG-2
-/// takes the processors free and H.264 what its decoder takes for them
+/// takes the processors free and H.264 what its decoder takes by default
 /// (`pieria_h264::default_threads`). Gives the decoder used: `vulkan`, `vaapi`, `nvdec` or
 /// `cpu`. Pictures `want` passes over may come to `each` or not.
 pub(crate) fn decode(
