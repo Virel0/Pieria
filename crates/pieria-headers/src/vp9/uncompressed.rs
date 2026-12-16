@@ -36,6 +36,9 @@ impl Default for Carried {
     }
 }
 
+/// Why a frame naming a reference slot that holds nothing is refused.
+pub(super) const EMPTY_SLOT: &str = "a VP9 frame naming an empty reference slot";
+
 /// `loop_filter_ref_deltas` as `setup_past_independence` sets them.
 const PAST_REF_DELTAS: [i8; 4] = [1, 0, -1, -1];
 
@@ -104,6 +107,7 @@ pub(super) fn parse(data: &[u8], c: &Carried) -> Result<Parsed, Error> {
         refresh_frame_context: false,
         frame_parallel_decoding_mode: true,
         frame_context_idx: 0,
+        coded_frame_context_idx: 0,
         loop_filter: LoopFilter {
             level: 0,
             sharpness: 0,
@@ -144,10 +148,12 @@ fn not_key(r: &mut BitReader<'_>, h: &mut FrameHeader, c: &Carried) -> Result<()
         h.color = if h.profile > 0 {
             color_config(r, h.profile)?
         } else {
+            // color_range isn't set here (6.2): it stays as the last colour configuration left
+            // it.
             ColorConfig {
                 bit_depth: 8,
                 color_space: 1,
-                color_range: false,
+                color_range: c.color.is_some_and(|c| c.color_range),
                 subsampling: [true, true],
             }
         };
@@ -168,10 +174,15 @@ fn not_key(r: &mut BitReader<'_>, h: &mut FrameHeader, c: &Carried) -> Result<()
             .get(usize::from(idx))
             .copied()
             .flatten()
-            .ok_or(invalid("a VP9 frame naming an empty reference slot"))?;
-        if stored.bit_depth != h.color.bit_depth || stored.subsampling != h.color.subsampling {
+            .ok_or(invalid(EMPTY_SLOT))?;
+        // 7.2: references match the frame in bit depth, profile, subsampling and colour space.
+        let same = stored.bit_depth == h.color.bit_depth
+            && stored.subsampling == h.color.subsampling
+            && stored.profile == h.profile
+            && stored.color_space == h.color.color_space;
+        if !same {
             return Err(invalid(
-                "a VP9 reference of another bit depth or subsampling",
+                "a VP9 reference of another profile, bit depth, subsampling or colour space",
             ));
         }
         if let (Some(slot), Some(bias)) = (
@@ -214,13 +225,15 @@ fn frame_end(r: &mut BitReader<'_>, h: &mut FrameHeader) -> Result<(), Error> {
         h.refresh_frame_context = r.read_bit()?;
         h.frame_parallel_decoding_mode = r.read_bit()?;
     }
-    h.frame_context_idx = f8(r, 2)?;
+    h.coded_frame_context_idx = f8(r, 2)?;
+    h.frame_context_idx = h.coded_frame_context_idx;
     if h.intra() || h.error_resilient_mode {
         // setup_past_independence (7.2).
         h.segmentation = Segmentation::default();
         h.loop_filter.ref_deltas = PAST_REF_DELTAS;
         h.loop_filter.mode_deltas = [0; 2];
         h.ref_frame_sign_bias = [false; 4];
+        h.frame_context_idx = 0;
     }
     loop_filter_params(r, &mut h.loop_filter)?;
     h.quantization = Quantization {

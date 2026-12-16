@@ -12,8 +12,9 @@ use crate::decode::{Codec, DecodeError, Format, Stats, Step};
 /// [`Stream::push`]; each call adds the steps a GPU decoder must take, in order.
 ///
 /// A stream may start at any key frame: frames before the first are skipped. A frame that
-/// can't be read is dropped, leaving the stream as it was before it, as is a chunk whose
-/// superframe index doesn't fit. What the GPU path doesn't decode is refused as the first frame
+/// can't be read is dropped, as is a chunk whose superframe index doesn't fit; where the frame's
+/// uncompressed header read, the reference slots it would have refreshed are emptied, so later
+/// frames don't predict from older frames in its place (`pieria_headers::vp9::Stream`). What the GPU path doesn't decode is refused as the first frame
 /// needing it comes: profiles 1 and 3 (other than 4:2:0) and 12 bits.
 #[derive(Default)]
 pub struct Stream {
@@ -46,10 +47,13 @@ impl Stream {
     }
 
     /// What the stream held besides its frames, so far: frames skipped before the first key
-    /// frame, and frames dropped as unreadable.
+    /// frame, frames dropped as unreadable (a damaged frame's reference slots emptied with it),
+    /// and of those, the frames dropped as they named a reference slot a damaged frame emptied
+    /// (`missing_references`).
     pub fn stats(&self) -> Stats {
         Stats {
             skipped_pictures: self.headers.skipped_frames(),
+            missing_references: self.headers.lost_references(),
             ..self.stats
         }
     }

@@ -199,3 +199,21 @@ fn reports_the_tag_of_the_chunk_a_frame_is_shown_from() {
         .collect();
     assert_eq!(tags, (0..24).collect::<Vec<_>>());
 }
+
+#[test]
+fn counts_frames_lost_to_a_damaged_frames_references() {
+    let all = chunks("odd");
+    // The key frame with its compressed header's marker bit set: its header reads, so every
+    // reference slot it would have refreshed is emptied, and the inter frame after it is lost.
+    let mut damaged = all[0].clone();
+    let mut headers = pieria_headers::vp9::Stream::new();
+    let Some(pieria_headers::vp9::Frame::Decode { header, .. }) = headers.frame(&all[0]).unwrap()
+    else {
+        panic!()
+    };
+    damaged[header.uncompressed_size as usize] = 0xFF;
+    let (steps, stream) = steps(&[all[0].clone(), damaged, all[1].clone()]).unwrap();
+    let stats = stream.stats();
+    assert_eq!((stats.dropped_pictures, stats.missing_references), (2, 1));
+    assert_eq!(check(&steps).len(), 1);
+}

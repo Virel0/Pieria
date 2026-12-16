@@ -11,28 +11,37 @@ compressed header's syntax, and keeps what persists from frame to frame;
   lists an empty frame, drops the chunk.
 - **Headers:** the uncompressed header in full (6.2), checked as a decoder must: the frame
   marker, sync code, reserved bits, trailing bits, sRGB only in profiles 1 and 3, references of
-  the frame's bit depth and subsampling, at least one reference the frame may be scaled from
+  the frame's profile, bit depth, subsampling and colour space (7.2), at least one reference the
+  frame may be scaled from
   (7.2.5), `tile_cols_log2` at most 6, and a compressed header of at least a byte. The
   compressed header is read with the boolean decoder (9.2) for its syntax (6.3): the marker bit,
   every probability update, and zero padding to its end; the transform and reference modes are
   kept. Each tile but the last must fit after its size, and a tile with blocks must have a byte.
-  A frame that fails any of these is dropped before it reaches a driver, and the stream is left as
-  it was before it.
+  A frame that fails any of these is dropped before it reaches a driver. Where its uncompressed
+  header didn't read, the stream is left as it was; where it did, the frame is damaged: the
+  reference slots it would have refreshed are emptied, so no later frame predicts from the older
+  frames they held, and a frame naming one is dropped too and counted as missing references,
+  until a frame refreshes the slot. Without that, later frames would decode against the wrong
+  pictures with nothing to say so.
 - **Probabilities:** not kept. VA-API and NVDEC take the frame's bytes with the compressed header
   in them and `frame_context_idx`, `reset_frame_context` and `refresh_frame_context` as values;
   their picture parameters have no field for a probability but the segmentation map's, so they
   keep the four frame contexts, apply the updates and adapt the probabilities themselves. Pieria
   reads the updates and passes over their values: no default tables, no adaptation.
-- **`frame_context_idx`** is kept as coded. An intra or error resilient frame then decodes with
-  context 0 (6.2, `FrameHeader::context`), but `reset_frame_context` 2 resets the context coded,
-  so a decoder given one index can only do both from the coded one.
+- **`frame_context_idx`** is set to 0 for an intra or error resilient frame once
+  `setup_past_independence` has run, as 6.2 does, and that is what decoders are given; the coded
+  value is kept beside it (`coded_frame_context_idx`). An intra-only frame with
+  `reset_frame_context` 2 resets the coded context and decodes with context 0, which one index
+  can't tell a decoder; no stream at hand has one.
 - **What persists** (7.2): the loop filter's reference and mode deltas, and the segmentation
   features with `segmentation_abs_or_delta_update`, are carried from frame to frame and reset by
   `setup_past_independence`, which also clears `ref_frame_sign_bias`; each header holds the
   values in force, so a decoder that takes them as values needs no state of its own. The tree and
   prediction probabilities of the segmentation map are 255 where the frame doesn't code them.
   The colour configuration of the last key frame or intra-only frame applies to the inter frames
-  after it, and each reference slot keeps its frame's size, subsampling and bit depth (8.10).
+  after it; a profile 0 intra-only frame sets BT.601, 4:2:0 and 8 bits and leaves `color_range`
+  as it was, which 6.2 doesn't set. Each reference slot keeps its frame's size, subsampling and
+  bit depth (8.10), and its profile and colour space for the check above.
 - **Quantizer and loop filter values** per segment, for decoders that take them as values:
   `get_qindex`, `dc_q` and `ac_q` (8.6.1) at 8 and 10 bits, and `LvlLookup` (8.8.1). Step 3 of
   8.8.1 names `loop_filter_delta_update` where only `loop_filter_delta_enabled` changes anything,
