@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! pieria transcode FILE DIR --video N --starts NS,NS,... [--from SEGMENT]
-//!                  --codec h264|h265 [--bitrate B [--rate-control cbr|vbr] | --qp N]
+//!                  --codec h264|h265|av1 [--bitrate B [--rate-control cbr|vbr] | --qp N]
 //!                  [--format ts|fmp4] [--offset-ms MS]
 //!                  [--api auto|vulkan|vaapi|cpu] [--encoder auto|vulkan|vaapi|nvenc]
 //!                  [--quality-level L] [--preset p1..p7]
@@ -13,7 +13,7 @@
 //!                  [--subtitles FILE [--subtitle-stream N] [--fonts DIR]]
 //!                  [--audio N [--channels 1|2|6] [--audio-bitrate KBPS]
 //!                             [--levels CENTRE,SURROUND,LFE] [--compress OPTIONS]]
-//! pieria transcode FILE OUT --video N --format mp4|mkv --codec h264|h265 [...]
+//! pieria transcode FILE OUT --video N --format mp4|mkv --codec h264|h265|av1 [...]
 //! ```
 //!
 //! FILE is a Matroska, WebM, MP4 or QuickTime file; `--video` and `--audio` name streams by
@@ -60,7 +60,9 @@
 //! encoding of the codec and opens for the settings, settled before decoding starts; `vaapi`,
 //! `vulkan` and `nvenc` one alone (NVENC's preset is
 //! `--preset`, P4 by default). `--bitrate` (bits per second, or with `k` or `M`) is VBR unless
-//! `--rate-control cbr`; without it, QP 23 or `--qp`.
+//! `--rate-control cbr`; without it, QP 23 or `--qp`. AV1 (`--codec av1`) only through Vulkan
+//! Video with `--encoder vulkan`, in fMP4, MP4 or Matroska, its `--qp` the quantizer index (90
+//! by default).
 //!
 //! **Audio.** With `--audio`, the stream is converted to AAC LC ([`audio`]): folded down to
 //! `--channels` (2 by default) with `--levels` where it has more, compressed with `--compress`

@@ -182,5 +182,47 @@ pub fn parse_av1_config(data: &[u8]) -> Result<Av1Config, Error> {
     })
 }
 
+/// Writes an AV1 configuration record (AV1 Codec ISO Media File Format Binding, 2.3.3; Matroska's
+/// `CodecPrivate` for `V_AV1` is the same) around `sequence_header`, one sequence header OBU
+/// with its size field, as `configOBUs`: version 1, the header's profile, first operating
+/// point's level and tier, bit depth, chroma format and sample position, and no initial
+/// presentation delay. Anything else, or a header that doesn't read, is refused.
+pub fn write_av1_config(sequence_header: &[u8]) -> Result<Vec<u8>, Error> {
+    let refused = Error::Invalid {
+        at: 0,
+        what: "an AV1 configuration record needs one sequence header OBU with its size",
+    };
+    let units = obus(sequence_header)?;
+    let [obu] = units.as_slice() else {
+        return Err(refused);
+    };
+    let sized = sequence_header.first().is_some_and(|b| b & 0x02 != 0);
+    if obu.obu_type != OBU_SEQUENCE_HEADER || !sized {
+        return Err(refused);
+    }
+    let s = parse_sequence(obu.payload)?;
+    let first = s.operating_points.first().copied();
+    let c = s.color_config;
+    let level = first.map_or(0, |p| p.seq_level_idx) & 0x1F;
+    let flags = [
+        first.is_some_and(|p| p.seq_tier == 1),
+        c.high_bitdepth,
+        c.twelve_bit,
+        c.mono_chrome,
+        c.subsampling_x,
+        c.subsampling_y,
+    ]
+    .iter()
+    .fold(0u8, |byte, &f| (byte << 1) | u8::from(f));
+    let mut out = vec![
+        0x81,
+        ((s.seq_profile & 0x07) << 5) | level,
+        (flags << 2) | (c.chroma_sample_position & 0x03),
+        0,
+    ];
+    out.extend_from_slice(sequence_header);
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests;

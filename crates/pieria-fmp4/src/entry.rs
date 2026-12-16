@@ -49,6 +49,12 @@ pub enum VideoCodec {
         /// The `avcC` body.
         config: Vec<u8>,
     },
+    /// AV1: `av01` with its `av1C` record (AV1 Codec ISO Media File Format Binding, 2.2 and
+    /// 2.3), the samples being temporal units without their temporal delimiters.
+    Av1 {
+        /// The `av1C` body.
+        config: Vec<u8>,
+    },
 }
 
 /// Dolby Vision's configuration record, in the box a source file or Matroska mapping kept it in.
@@ -107,6 +113,18 @@ pub struct ExtraBox {
 }
 
 impl SampleEntry {
+    /// Whether the track is AV1, for which the file type must name the `av01` brand (AV1 Codec
+    /// ISO Media File Format Binding, 2.1).
+    pub(crate) fn av1(&self) -> bool {
+        matches!(
+            self,
+            Self::Video {
+                codec: VideoCodec::Av1 { .. },
+                ..
+            }
+        )
+    }
+
     /// Whether the track is coded by one of Dolby's codecs (AC-3, E-AC-3, Dolby Vision), for
     /// which ffmpeg adds Dolby's brand to the file type.
     pub(crate) fn dolby(&self) -> bool {
@@ -196,6 +214,7 @@ fn video(
             dolby_vision: Some(dv),
         } => (b"dvh1", b"hvcC", config, Some(dv)),
         VideoCodec::Avc { config } => (b"avc1", b"avcC", config, None),
+        VideoCodec::Av1 { config } => (b"av01", b"av1C", config, None),
     };
     w.boxed(kind, |w| {
         common(w);

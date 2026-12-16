@@ -115,6 +115,10 @@ impl<'a> Hls<'a> {
             let codec = match video.codec {
                 VideoCodec::H264 => TsCodec::H264 { record },
                 VideoCodec::H265 => TsCodec::Hevc { record },
+                // Refused with the options, before anything is opened.
+                VideoCodec::Av1 => {
+                    return Err(Failure::new(4, "MPEG-TS segments don't carry AV1"));
+                }
             };
             let mut setups = vec![StreamSetup {
                 pid: VIDEO_PID,
@@ -185,7 +189,7 @@ impl Output for Hls<'_> {
     }
 }
 
-/// The video track's setup: `avc1` or `hvc1` with its record, counting 90 kHz ticks.
+/// The video track's setup: `avc1`, `hvc1` or `av01` with its record, counting 90 kHz ticks.
 pub(crate) fn video_track(video: VideoSetup, record: Vec<u8>) -> Result<TrackSetup, Error> {
     let codec = match video.codec {
         VideoCodec::H264 => Mp4Video::Avc { config: record },
@@ -193,6 +197,7 @@ pub(crate) fn video_track(video: VideoSetup, record: Vec<u8>) -> Result<TrackSet
             config: record,
             dolby_vision: None,
         },
+        VideoCodec::Av1 => Mp4Video::Av1 { config: record },
     };
     let side = |n: u32| {
         u16::try_from(n).map_err(|_| Error::Unsupported {

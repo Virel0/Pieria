@@ -40,6 +40,28 @@ fn defaults_follow_the_codec() {
 }
 
 #[test]
+fn takes_av1_in_fmp4_mp4_and_matroska_but_not_mpeg_ts() {
+    let o = options(&args(&format!("{BASE} --codec av1 --encoder vulkan"))).unwrap();
+    assert_eq!(o.encoder.codec, VideoCodec::Av1);
+    assert_eq!(o.encoder.choice, Choice::Vulkan);
+    assert_eq!(o.format(), Format::Fmp4);
+    assert_eq!(o.encoder.rate_control, RateControl::ConstantQp(90));
+    let o = options(&args(&format!(
+        "{BASE} --codec av1 --encoder vulkan --qp 120"
+    )))
+    .unwrap();
+    assert_eq!(o.encoder.rate_control, RateControl::ConstantQp(120));
+    let ts = format!("{BASE} --codec av1 --encoder vulkan --format ts");
+    assert!(options(&args(&ts)).is_none());
+    for encoder in ["auto", "vaapi", "nvenc"] {
+        let other = format!("{BASE} --codec av1 --encoder {encoder}");
+        assert!(options(&args(&other)).is_none(), "{encoder}");
+    }
+    let whole = "in.mkv out.mkv --video 0 --codec av1 --encoder vulkan --format mkv";
+    assert!(options(&args(whole)).is_some());
+}
+
+#[test]
 fn takes_the_encoders_and_rate_controls() {
     let o = options(&args(&format!(
         "{BASE} --encoder nvenc --preset p6 --bitrate 3000k --rate-control cbr --device 1"

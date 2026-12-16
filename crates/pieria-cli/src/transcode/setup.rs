@@ -60,8 +60,8 @@ pub(crate) fn target_depth(o: &Options, source: u8) -> u8 {
     match (o.depth, o.encoder.codec) {
         (Some(d), _) => d,
         (None, VideoCodec::H264) => 8,
-        (None, VideoCodec::H265) if o.processing.tonemap.is_some() => 8,
-        (None, VideoCodec::H265) => {
+        (None, VideoCodec::H265 | VideoCodec::Av1) if o.processing.tonemap.is_some() => 8,
+        (None, VideoCodec::H265 | VideoCodec::Av1) => {
             if source > 8 {
                 10
             } else {

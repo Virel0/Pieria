@@ -142,7 +142,7 @@ const USAGE: &str = "usage: pieria probe FILE
                          [--subtitles FILE [--subtitle-stream N] [--fonts DIR]
                                           [--subtitle-offset SECONDS]]
        pieria transcode FILE DIR --video N --starts NS,NS,... [--from SEGMENT]
-                        --codec h264|h265 [--bitrate B [--rate-control cbr|vbr] | --qp N]
+                        --codec h264|h265|av1 [--bitrate B [--rate-control cbr|vbr] | --qp N]
                         [--format ts|fmp4] [--offset-ms MS]
                         [--api auto|vulkan|vaapi|cpu] [--encoder auto|vulkan|vaapi|nvenc]
                         [--quality-level L]
@@ -151,7 +151,7 @@ const USAGE: &str = "usage: pieria probe FILE
                         [--tonemap sdr|N] [--subtitles FILE [--subtitle-stream N] [--fonts DIR]]
                         [--audio N [--channels 1|2|6] [--audio-bitrate KBPS]
                                    [--levels CENTRE,SURROUND,LFE] [--compress OPTIONS]]
-       pieria transcode FILE OUT --video N --format mp4|mkv --codec h264|h265 [...]
+       pieria transcode FILE OUT --video N --format mp4|mkv --codec h264|h265|av1 [...]
        pieria decode IN -o OUT [--threads N]
        pieria nvenc-encode IN OUT --width W --height H --fps N[/D] --codec h264|h265|av1
                     [--qp N | --bitrate B [--rate-control cbr|vbr]] [--device N] [--gop N]

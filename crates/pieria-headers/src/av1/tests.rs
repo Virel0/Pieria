@@ -232,6 +232,36 @@ fn reads_a_configuration_record() {
 }
 
 #[test]
+fn writes_a_configuration_record_around_a_sequence_header() {
+    let payload = header(0, false, &PLAIN, &HDR10);
+    let mut obu = vec![0x0A, payload.len() as u8];
+    obu.extend_from_slice(&payload);
+    let record = write_av1_config(&obu).unwrap();
+    // Main, level 8, Main tier, 10-bit 4:2:0 with colocated chroma, no presentation delay.
+    assert_eq!(record[..4], [0x81, 0x08, 0x4E, 0x00]);
+    let c = parse_av1_config(&record).unwrap();
+    assert_eq!((c.profile, c.level, c.tier), (0, 8, 0));
+    assert!(c.high_bitdepth && !c.twelve_bit && !c.monochrome);
+    assert_eq!(c.initial_presentation_delay, None);
+    assert_eq!(c.config_obus, obu);
+}
+
+#[test]
+fn writes_no_record_but_around_one_sized_sequence_header() {
+    let payload = header(0, false, &PLAIN, &HDR10);
+    let mut obu = vec![0x0A, payload.len() as u8];
+    obu.extend_from_slice(&payload);
+    let twice = [&obu[..], &obu].concat();
+    assert!(write_av1_config(&twice).is_err());
+    let with_delimiter = [&[0x12, 0x00][..], &obu].concat();
+    assert!(write_av1_config(&with_delimiter).is_err());
+    let unsized_obu = [&[0x08][..], &payload].concat();
+    assert!(write_av1_config(&unsized_obu).is_err());
+    assert!(write_av1_config(&[0x12, 0x00]).is_err());
+    assert!(write_av1_config(&[]).is_err());
+}
+
+#[test]
 fn refuses_other_record_versions_and_short_records() {
     assert!(matches!(
         parse_av1_config(&[0x82, 0, 0, 0]),

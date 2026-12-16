@@ -13,6 +13,9 @@ use crate::gpu_decode::process::Wanted as Processing;
 
 /// The QP used when neither `--qp` nor `--bitrate` is given, as `gpu-encode` uses.
 const DEFAULT_QP: u8 = 23;
+/// AV1's quantizer index without `--qp` or `--bitrate`, as `nvenc-encode` uses: about the
+/// quality the others get at QP 23 (`docs/decisions/nvenc-hevc-av1.md`).
+const DEFAULT_AV1_QP: u8 = 90;
 /// The least `--offset-ms` fMP4 segments with audio take: room for the AAC encoder's priming
 /// (1,024 samples, 140 ms at its lowest rate) with the times of every run alike.
 pub(crate) const FMP4_AUDIO_OFFSET_MS: i64 = 1000;
@@ -78,11 +81,11 @@ impl Format {
 }
 
 impl Options {
-    /// What's written: as `--format` says, or for H.265 fMP4 segments and for H.264 MPEG-TS
-    /// segments, as Melete chooses.
+    /// What's written: as `--format` says, or for H.265 and AV1 fMP4 segments and for H.264
+    /// MPEG-TS segments, as Melete chooses.
     pub(crate) fn format(&self) -> Format {
         self.format.unwrap_or(match self.encoder.codec {
-            VideoCodec::H265 => Format::Fmp4,
+            VideoCodec::H265 | VideoCodec::Av1 => Format::Fmp4,
             VideoCodec::H264 => Format::Ts,
         })
     }
@@ -226,6 +229,9 @@ fn finish(mut o: Options, g: Given) -> Option<Options> {
         (Some(qp), None, None) => RateControl::ConstantQp(qp),
         (None, Some(b), Some(true)) => RateControl::Cbr(b),
         (None, Some(b), _) => RateControl::Vbr(b),
+        (None, None, None) if o.encoder.codec == VideoCodec::Av1 => {
+            RateControl::ConstantQp(DEFAULT_AV1_QP)
+        }
         (None, None, None) => RateControl::ConstantQp(DEFAULT_QP),
     };
     o.encoder.choice = g.choice.unwrap_or(Choice::Auto);
@@ -233,6 +239,12 @@ fn finish(mut o: Options, g: Given) -> Option<Options> {
     o.encoder.preset = g.preset.unwrap_or(DEFAULT_PRESET);
     o.encoder.device = g.device;
     if o.depth == Some(10) && o.encoder.codec == VideoCodec::H264 {
+        return None;
+    }
+    // AV1 only through Vulkan Video, named: `auto` doesn't choose it until it has been proven
+    // in use. MPEG-TS segments carry H.264 and H.265 only.
+    let av1 = o.encoder.codec == VideoCodec::Av1;
+    if av1 && (o.encoder.choice != Choice::Vulkan || o.format() == Format::Ts) {
         return None;
     }
     // Fonts and a subtitle stream are for subtitles only.
@@ -279,6 +291,7 @@ fn codec(value: &str) -> Option<VideoCodec> {
     match value {
         "h264" => Some(VideoCodec::H264),
         "h265" => Some(VideoCodec::H265),
+        "av1" => Some(VideoCodec::Av1),
         _ => None,
     }
 }
