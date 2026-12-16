@@ -1,0 +1,153 @@
+# DTS LBR (DTS Express), as observed
+
+ETSI TS 102 114 v1.6.1 clause 9 describes LBR, the low bit rate coding of DTS Express, but its
+pseudo-code has broken loops and leaves out whole steps (listed at the end). This records what
+was settled against a real stream and ffmpeg 9.0.2's decoder, run as a black box, and what
+DTS's patent adds. It is the groundwork for a decoder; `pieria-dts` doesn't decode LBR yet
+(`docs/decisions/dts-lbr.md`).
+
+The material: one real DTS Express track of about 13 seconds, kept outside the repository;
+ffmpeg's output for it and for copies edited in place (chunk IDs renamed, checksums broken);
+scripts that read only those files, the specification's tables and ffmpeg's output. FFmpeg's
+source wasn't read. The model that wrote this may have met descriptions of ffmpeg's LBR decoder
+in its training; nothing below rests on that, and each statement comes with the measurement
+that backs it.
+
+## The stream
+
+- Each DTS-HD substream frame holds one LBR asset: the header of table 9-1 (`ucFmtInfoCode` 2,
+  `nLBRSampleRateCode` 12 for 48 kHz, version 0x0800, `nLBRCompressedFlags` 0x36: LFE present,
+  stereo downmix present, band limit "none"), then one LBR frame chunk with a checksum (ID 0x84,
+  a standard chunk), then zero padding. A frame is 4,096 samples.
+- The checksum is the 16-bit sum of the frame chunk's three header bytes and its data, the two
+  checksum bytes left out. It matches in all 151 frames.
+- The speaker mask names 5.1, but the residual chunks are numbered for four channel pairs, the
+  last of them a single channel: seven coded channels, the embedded stereo downmix that
+  `LBR_FLAG_STEREO_DOWNMIX` announces and the 5.1 channels. The children of each frame chunk come
+  in this order: embedded channel sets (0x0b), LFE (0x0a), grid 1 for each pair (0x30 to 0x33),
+  tonal scale factors (0x0e), the five tonal groups with scale factors (0x17 to 0x1b), high
+  resolution grids (0x40 to 0x43), time samples 1 (0x50 to 0x53) and time samples 2 (0x60 to
+  0x63), then a null chunk of length 0 and zeros to the end. Some residual chunks are missing
+  from some frames: grid 1 of pair 0 from 40 frames, time samples 2 of pair 0 from 100.
+
+## Bit order
+
+Inside the frame chunk, fields are read least significant bit first: bits are taken from each
+byte's lowest bit up, and a field of several bits has its first bit as its lowest. Two checks
+settle it:
+
+- **LFE continuity.** The LFE chunk starts each frame with the predicted value the encoder had
+  reached (9.6.5.2, "read at the start of each frame to ensure frame-drop tolerance"). Read this
+  way, it equals the last sample decoded from the frame before at all 150 frame boundaries, to
+  within 4.2e-5; read most significant bit first, the two differ by up to 1.51.
+- **Empty tonal groups.** The five tonal group chunks of the 101 frames without tones hold one
+  byte each, and read this way each decodes to nothing but "next position" codes that step
+  exactly through its group's positions (see below).
+
+## Index-hopping codes
+
+Tables 9-58 to 9-60 are binary trees, as table 9-18 walks them: starting at row 1, a row whose A
+is 0xFF is a leaf whose value is B − 1; at any other row a 0 bit goes to the next row and a 1 bit
+jumps B rows on. Read so, all 13 columns are complete prefix codes (their code lengths' Kraft sum
+is exactly 1). Rows 14 to 17 of the `dPH` column are never reached. The last column of table
+9-59, headed `rsdAmp` a second time, is the distance code `rsdAppx` of table 9-29: a unary code
+for distances 1 to 5 with an escape.
+
+A leaf with B = 0 is an escape. After it, 3 bits give a count n, and the value is in the next
+n + 1 bits. Table 9-18 says n + 4. With n + 4, only 1,166 of the first 1,727 grid 1 bands read
+from the 564 grid 1 chunks end at their eighth value, and 561 run past it. With n + 1, all 5,076
+bands (nine in each chunk) end exactly at the eighth.
+
+## Grid 1
+
+Table 9-29 holds once the escape is read as above: each band has a first value (`fstRsdAmp`),
+then pairs of a distance (`rsdAppx` + 1) and a change (`rsdAmp`: an odd code v adds (v + 1) / 2,
+an even one subtracts v / 2) until the eighth value. At 48 kHz a chunk has nine bands (2 to 10,
+table 9-23's `ScalefactorToGrid1`) followed by 29 grid 3 averages (`avgG3` − 16). A silent band
+is a first value of 0 and one distance of 7, coded through the escape, with no change. Values
+reach 49 in loud frames, many through the escape, yet a band's first value differs from the band
+below's by 1 in the median and by at most 10, which a misread escape wouldn't give.
+
+After the averages, a stereo pair's chunk has two 4-bit fields and the partial stereo grid
+(table 9-23). In 94 frames of pair 1 the chunk ends within 2 bits after them and 64 `stGrid`
+codes, all of value 0. In active frames this reading runs into codes no encoder would choose
+(long escapes, runs that repeat every 9 or 13 bits), so the grid's layout isn't settled. The
+single channel's chunk (pair 3) runs out during the averages in 88 frames, which the scalable
+format allows (9.4.2.6) but which wasn't checked further.
+
+## LFE
+
+Tables 9-36 and 9-37 hold as printed for 16-bit input: 16 bits of initial predicted value with
+its sign in the top bit, 8 bits of step index, then 64 codes of 4 bits, four to each of the 16
+subframes, from 35-byte chunks.
+
+## High resolution grids
+
+Each chunk starts with the quantizer profile byte, then 64 fields of 4 bits: LPC reflection
+codes for subbands 0 and 1, both channels, both halves of the frame, 8 each (table 9-31). Over
+all frames, 8 is the most common code of each of the 8 coefficients, and the first coefficient's
+codes spread widest (1 to 12, the others within 4 to 12): the pattern reflection coefficients of
+decreasing size give. How a code maps to a coefficient isn't settled.
+
+## Tonal groups
+
+Chunk group k (1 to 5, the shortest base functions first) is read with `prsDist[5 − k]` and has
+16 >> (k − 1) positions in the frame. A frequency difference of 0 moves to the next position, 1
+moves 8 positions on, and more places a tone (difference − 2) spectral lines past the one before;
+the group ends when its positions are used up. Every empty group chunk in the stream reads so.
+The fields of each tone aren't settled: with a 3-bit main channel, amplitude (`tnlScf`), 3-bit
+phase and a presence bit for each of channels 0 to 5 other than the main one, 86 of the 121
+non-empty group chunks end within a byte of their length; the readings table 9-17 prints fit
+fewer.
+
+## ffmpeg's decoder
+
+- For this stream it gives two channels at 48 kHz: the embedded stereo downmix.
+- Its output depends on pair 0's residual chunks and the tonal chunks only. With the residual
+  chunks of pairs 1 to 3, the embedded channel sets chunk or the LFE chunk renamed to a reserved
+  ID (checksums recomputed), its output is bit for bit the same.
+- It doesn't check the checksum: with the stored checksum of every frame damaged, its output is
+  bit for bit the same.
+- Its output is a tonal part plus a residual part, as 9.6.1 says. With the tonal chunks renamed,
+  and with pair 0's residual chunks renamed, the two outputs add up to the full output within
+  1.5e-7. With both renamed it is silent (peak 2.4e-8): no noise stands in for missing chunks.
+  55 of the 151 frames have tonal output.
+
+## What DTS's patent adds
+
+US 7,548,853 ("Scalable compressed audio bit stream and codec using a hierarchical filterbank and
+multichannel joint coding", DTS, filed 2006) describes the same codec: its chunk order, the base
+function correction coefficients of table 9-43 and the grid 1 weights of table 9-44 appear as
+its figures 20 and 19. Its description adds:
+
+- grid 1 values are dequantized with the table used for tonal amplitudes (table 9-41),
+  interpolated linearly to 8 per band, and weighted into a grid of 32 subbands by 64 time slots
+  with the figure 19 weights;
+- time samples that are missing or invalid are replaced by pseudo-random values between −1 and 1
+  with a white spectrum (no generator is given);
+- the inverse hierarchical filterbank: per subband, the new samples are buffered, windowed with a
+  2M-point window, overlap-added and transformed by 2M-point MDCTs; the coefficients of all
+  subbands are grouped, tonal components added, and an N-point IMDCT, window and overlap-add give
+  the output (N = 256, 32 subbands and M = 4 in its example);
+- the stereo grid gives, for cells of 4 subbands by 32 samples, the ratio of a secondary
+  channel's power to its primary's, quantized with the tonal amplitude table.
+
+It gives no LPC, no grids 2 and 3, no quantizer tables, no time sample syntax, no window shapes
+beyond their outline, and no random generator.
+
+## Not settled
+
+What a decoder still needs, none of which the specification or the patent gives in usable form:
+
+1. the partial stereo grid's layout in active frames, and the tonal fields of each tone;
+2. the time sample syntax (table 9-28's Huffman branch for 3 levels and table 9-32's 8-level
+   codes, whose lengths aren't printed) and how Part 1 of the chunks hands positions to Part 2;
+3. the LPC reflection code mapping (9.6.3.5);
+4. grid 1 codes past 46 in table 9-41, which stops at 46 and repeats row 33, and how grids 2
+   and 3 correct the high resolution grid (9.6.3.4);
+5. the filterbank's grouping, scaling and window lengths (table 9-51 tabulates 128 points for a
+   256-line transform);
+6. the random generator ffmpeg uses for noise substitution, which output can only match by
+   using the same one;
+7. LFE interpolation and band limit resampling, which this stream doesn't exercise in ffmpeg's
+   stereo output.
