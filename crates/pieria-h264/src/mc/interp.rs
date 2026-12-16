@@ -1,36 +1,70 @@
 //! Fractional sample interpolation (ITU-T H.264, 8.4.2.2): luma at quarter samples through the
-//! 6-tap filter, chroma at eighth samples bilinearly. Each block's reference samples are first
-//! copied into a window of fixed stride, moved to the picture's nearest edge where they fall
-//! outside it (8-239, 8-240), then filtered a row at a time: the 6-tap filter's horizontal
-//! sums along a row, its vertical sums down six rows side by side, and the centre samples from
-//! the horizontal sums kept unrounded in 16 bits, so the compiler can vectorize every loop.
+//! 6-tap filter, chroma at eighth samples bilinearly. A block's reference samples, with the
+//! filter's reach around them, are read straight from the reference's lines where they lie
+//! inside it and its planes are held whole; otherwise they are first copied into a window of
+//! fixed stride, moved to the picture's nearest edge where they fall outside it (8-239, 8-240).
+//! They are then filtered a row at a time ([`filters`], or vector code by [`simd`]): the 6-tap
+//! filter's horizontal sums along a row, its vertical sums down six rows side by side, and the
+//! centre samples from the horizontal sums kept unrounded in 16 bits.
+
+use crate::simd;
+
+mod filters;
+
+use filters::integer;
+pub(crate) use filters::{average_twin, centre_twin, chroma_twin, horizontal_twin, vertical_twin};
 
 /// The distance between rows of a window: room for 16 + 5 samples.
-const STRIDE: usize = 24;
+pub(crate) const STRIDE: usize = 24;
 
 /// The rows of a luma window: 16 + 5.
-const ROWS: usize = 21;
+pub(crate) const ROWS: usize = 21;
+
+/// A block's reference samples, with the filter's reach around them: in `data`, the first
+/// at `origin` and rows `stride` apart. They are the reference's own lines where they lie inside
+/// it, or a window copied out of it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Src<'a> {
+    pub(crate) data: &'a [u8],
+    pub(crate) origin: usize,
+    pub(crate) stride: usize,
+}
+
+impl Src<'_> {
+    /// Where the sample at row `r` and column `c` is in `data`.
+    #[inline(always)]
+    pub(crate) fn at(&self, r: usize, c: usize) -> usize {
+        self.origin + r * self.stride + c
+    }
+}
+
+/// A reference plane held whole: its line `y` starts at `first + y * stride` of `data`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Whole<'a> {
+    pub(crate) data: &'a [u8],
+    pub(crate) first: usize,
+    pub(crate) stride: usize,
+}
+
+impl<'a> Whole<'a> {
+    /// The `w` x `h` samples from (`x0`, `y0`) of the plane of `size`, if they lie inside it.
+    fn inside(
+        self,
+        (pw, ph): (usize, usize),
+        (x0, y0): (isize, isize),
+        (w, h): (usize, usize),
+    ) -> Option<Src<'a>> {
+        let (x0, y0) = (usize::try_from(x0).ok()?, usize::try_from(y0).ok()?);
+        (x0 + w <= pw && y0 + h <= ph).then_some(Src {
+            data: self.data,
+            origin: self.first + y0 * self.stride + x0,
+            stride: self.stride,
+        })
+    }
+}
 
 /// The distance between rows of a prediction.
 pub(crate) const PITCH: usize = 16;
-
-/// A 6-tap filter's sum (8-241) of six samples.
-#[inline(always)]
-fn tap(a: i16, b: i16, c: i16, d: i16, e: i16, f: i16) -> i16 {
-    a - 5 * b + 20 * c + 20 * d - 5 * e + f
-}
-
-/// A half sample from its 6-tap sum (8-243): rounded, then clipped to 8 bits.
-#[inline(always)]
-fn half(sum: i16) -> u8 {
-    ((sum + 16) >> 5).clamp(0, 255) as u8
-}
-
-/// The mean of two samples, rounded up (8-250 and on).
-#[inline(always)]
-fn mean(a: u8, b: u8) -> u8 {
-    ((u16::from(a) + u16::from(b) + 1) >> 1) as u8
-}
 
 /// Copies the `w` x `h` reference samples from (`x0`, `y0`) of a plane of `size`, whose line
 /// `y` `lines` gives, into a window of [`STRIDE`], each coordinate outside the plane moved to
@@ -104,143 +138,6 @@ fn whole_samples<'a, const W: usize, const N: usize>(
     true
 }
 
-/// Row `r` of a window from column `c`, `W` samples.
-#[inline(always)]
-fn row<const W: usize>(win: &[u8], r: usize, c: usize) -> &[u8] {
-    win.get(r * STRIDE + c..r * STRIDE + c + W)
-        .unwrap_or_default()
-}
-
-/// Writes the half samples `b` (horizontal) of window rows `r0..r0 + h` into `out`.
-fn horizontal<const W: usize>(win: &[u8; ROWS * STRIDE], r0: usize, h: usize, out: &mut [u8; 256]) {
-    for (y, o) in out
-        .as_chunks_mut::<PITCH>()
-        .0
-        .iter_mut()
-        .take(h)
-        .enumerate()
-    {
-        let r = r0 + y;
-        let s = |c| row::<W>(win, r, c);
-        let lanes = o
-            .iter_mut()
-            .zip(s(0))
-            .zip(s(1))
-            .zip(s(2))
-            .zip(s(3))
-            .zip(s(4))
-            .zip(s(5));
-        for ((((((o, &a), &b), &c), &d), &e), &f) in lanes {
-            let v = [a, b, c, d, e, f].map(i16::from);
-            *o = half(tap(v[0], v[1], v[2], v[3], v[4], v[5]));
-        }
-    }
-}
-
-/// Writes the half samples `h` (vertical) of window columns `c0..c0 + W` into `out`, for `h`
-/// rows.
-fn vertical<const W: usize>(win: &[u8; ROWS * STRIDE], c0: usize, h: usize, out: &mut [u8; 256]) {
-    for (y, o) in out
-        .as_chunks_mut::<PITCH>()
-        .0
-        .iter_mut()
-        .take(h)
-        .enumerate()
-    {
-        let s = |k| row::<W>(win, y + k, c0);
-        let lanes = o
-            .iter_mut()
-            .zip(s(0))
-            .zip(s(1))
-            .zip(s(2))
-            .zip(s(3))
-            .zip(s(4))
-            .zip(s(5));
-        for ((((((o, &a), &b), &c), &d), &e), &f) in lanes {
-            let v = [a, b, c, d, e, f].map(i16::from);
-            *o = half(tap(v[0], v[1], v[2], v[3], v[4], v[5]));
-        }
-    }
-}
-
-/// Writes the centre half samples `j` (8-245) into `out`: the horizontal sums of every window
-/// row, unrounded, then their vertical sums.
-fn centre<const W: usize>(win: &[u8; ROWS * STRIDE], h: usize, out: &mut [u8; 256]) {
-    let mut sums = [[0i16; 16]; ROWS];
-    for (r, line) in sums.iter_mut().take(h + 5).enumerate() {
-        let s = |c| row::<W>(win, r, c);
-        let lanes = line
-            .iter_mut()
-            .zip(s(0))
-            .zip(s(1))
-            .zip(s(2))
-            .zip(s(3))
-            .zip(s(4))
-            .zip(s(5));
-        for ((((((o, &a), &b), &c), &d), &e), &f) in lanes {
-            let v = [a, b, c, d, e, f].map(i16::from);
-            *o = tap(v[0], v[1], v[2], v[3], v[4], v[5]);
-        }
-    }
-    for (y, o) in out
-        .as_chunks_mut::<PITCH>()
-        .0
-        .iter_mut()
-        .take(h)
-        .enumerate()
-    {
-        let s = |k: usize| sums.get(y + k).and_then(|l| l.get(..W)).unwrap_or(&[]);
-        let lanes = o
-            .iter_mut()
-            .zip(s(0))
-            .zip(s(1))
-            .zip(s(2))
-            .zip(s(3))
-            .zip(s(4))
-            .zip(s(5));
-        for ((((((o, &a), &b), &c), &d), &e), &f) in lanes {
-            let v = [a, b, c, d, e, f].map(i32::from);
-            let sum = v[0] - 5 * v[1] + 20 * v[2] + 20 * v[3] - 5 * v[4] + v[5];
-            *o = ((sum + 512) >> 10).clamp(0, 255) as u8;
-        }
-    }
-}
-
-/// Writes the integer samples of window rows from `r0` and columns from `c0` into `out`.
-fn integer<const W: usize>(
-    win: &[u8; ROWS * STRIDE],
-    (c0, r0): (usize, usize),
-    h: usize,
-    out: &mut [u8; 256],
-) {
-    for (y, o) in out
-        .as_chunks_mut::<PITCH>()
-        .0
-        .iter_mut()
-        .take(h)
-        .enumerate()
-    {
-        if let Some(o) = o.get_mut(..W) {
-            o.copy_from_slice(row::<W>(win, r0 + y, c0));
-        }
-    }
-}
-
-/// Replaces each sample of `out` by its mean with the same sample of `other`.
-fn average<const W: usize>(out: &mut [u8; 256], other: &[u8; 256], h: usize) {
-    for (o, p) in out
-        .as_chunks_mut::<PITCH>()
-        .0
-        .iter_mut()
-        .zip(other.as_chunks::<PITCH>().0.iter())
-        .take(h)
-    {
-        for (o, &p) in o.iter_mut().zip(p).take(W) {
-            *o = mean(*o, p);
-        }
-    }
-}
-
 /// [`luma_lines`] from a plane held whole, its rows its width apart.
 #[cfg(test)]
 pub(crate) fn luma(
@@ -252,7 +149,7 @@ pub(crate) fn luma(
     out: &mut [u8; 256],
 ) {
     let lines = |y: usize| plane.get(y * size.0..(y + 1) * size.0).unwrap_or_default();
-    luma_lines(lines, size, at, mv, block, out);
+    luma_lines((lines, None), size, at, mv, block, out);
 }
 
 /// [`chroma_lines`] from a plane held whole, its rows its width apart.
@@ -266,14 +163,14 @@ pub(crate) fn chroma(
     out: &mut [u8; 64],
 ) {
     let lines = |y: usize| plane.get(y * size.0..(y + 1) * size.0).unwrap_or_default();
-    chroma_lines(lines, size, at, mv, block, out);
+    chroma_lines((lines, None), size, at, mv, block, out);
 }
 
 /// The luma prediction of a `w` x `h` block at (`x`, `y`) of a plane of `size`, whose line `y`
-/// `lines` gives, moved by `mv`, in quarter samples (8.4.2.2.1 and table 8-12), into `out`
-/// with rows [`PITCH`] apart.
+/// `lines` gives (and which is held whole as the second gives, if it is), moved by `mv`, in
+/// quarter samples (8.4.2.2.1 and table 8-12), into `out` with rows [`PITCH`] apart.
 pub(crate) fn luma_lines<'a>(
-    lines: impl Fn(usize) -> &'a [u8],
+    lines: (impl Fn(usize) -> &'a [u8], Option<Whole<'a>>),
     size: (usize, usize),
     (x, y): (usize, usize),
     mv: [i32; 2],
@@ -289,7 +186,7 @@ pub(crate) fn luma_lines<'a>(
 
 /// [`luma_lines`] for a block `W` samples wide.
 fn luma_w<'a, const W: usize>(
-    lines: impl Fn(usize) -> &'a [u8],
+    (lines, whole): (impl Fn(usize) -> &'a [u8], Option<Whole<'a>>),
     size: (usize, usize),
     (x, y): (usize, usize),
     mv: [i32; 2],
@@ -302,50 +199,68 @@ fn luma_w<'a, const W: usize>(
     if (fx, fy) == (0, 0) && whole_samples::<W, 256>(&lines, size, (xi, yi), h, out) {
         return;
     }
-    let mut win = [0u8; ROWS * STRIDE];
-    window(lines, size, (xi - 2, yi - 2), (W + 5, h + 5), &mut win);
-    let mut other = [0u8; 256];
+    let (at, reach) = ((xi - 2, yi - 2), (W + 5, h + 5));
+    // The window is made (and zeroed) only where the reference's own lines won't do.
+    let mut win = None;
+    let src = match whole.and_then(|p| p.inside(size, at, reach)) {
+        Some(src) => src,
+        None => {
+            let win = win.insert([0u8; ROWS * STRIDE]);
+            window(lines, size, at, reach, win);
+            Src {
+                data: win,
+                origin: 0,
+                stride: STRIDE,
+            }
+        }
+    };
+    let wh = (W, h);
     match (fx, fy) {
-        (0, 0) => integer::<W>(&win, (2, 2), h, out),
+        (0, 0) => integer::<W>(src, (2, 2), h, out),
         (_, 0) => {
-            horizontal::<W>(&win, 2, h, out);
+            simd::luma_horizontal(src, 2, wh, out);
             if fx != 2 {
-                integer::<W>(&win, (2 + usize::from(fx == 3), 2), h, &mut other);
-                average::<W>(out, &other, h);
+                let mut other = [0u8; 256];
+                integer::<W>(src, (2 + usize::from(fx == 3), 2), h, &mut other);
+                simd::average(out, &other, wh);
             }
         }
         (0, _) => {
-            vertical::<W>(&win, 2, h, out);
+            simd::luma_vertical(src, 2, wh, out);
             if fy != 2 {
-                integer::<W>(&win, (2, 2 + usize::from(fy == 3)), h, &mut other);
-                average::<W>(out, &other, h);
+                let mut other = [0u8; 256];
+                integer::<W>(src, (2, 2 + usize::from(fy == 3)), h, &mut other);
+                simd::average(out, &other, wh);
             }
         }
         (2, _) => {
-            centre::<W>(&win, h, out);
+            simd::luma_centre(src, wh, out);
             if fy != 2 {
-                horizontal::<W>(&win, 2 + usize::from(fy == 3), h, &mut other);
-                average::<W>(out, &other, h);
+                let mut other = [0u8; 256];
+                simd::luma_horizontal(src, 2 + usize::from(fy == 3), wh, &mut other);
+                simd::average(out, &other, wh);
             }
         }
         (_, 2) => {
-            centre::<W>(&win, h, out);
-            vertical::<W>(&win, 2 + usize::from(fx == 3), h, &mut other);
-            average::<W>(out, &other, h);
+            simd::luma_centre(src, wh, out);
+            let mut other = [0u8; 256];
+            simd::luma_vertical(src, 2 + usize::from(fx == 3), wh, &mut other);
+            simd::average(out, &other, wh);
         }
         _ => {
-            horizontal::<W>(&win, 2 + usize::from(fy == 3), h, out);
-            vertical::<W>(&win, 2 + usize::from(fx == 3), h, &mut other);
-            average::<W>(out, &other, h);
+            simd::luma_horizontal(src, 2 + usize::from(fy == 3), wh, out);
+            let mut other = [0u8; 256];
+            simd::luma_vertical(src, 2 + usize::from(fx == 3), wh, &mut other);
+            simd::average(out, &other, wh);
         }
     }
 }
 
 /// The chroma prediction of a `w` x `h` chroma block at (`x`, `y`) of one chroma plane of
-/// `size`, whose line `y` `lines` gives, moved by `mv`, in eighth samples (8.4.2.2.2), into
-/// `out` with rows 8 apart.
+/// `size`, whose line `y` `lines` gives (and which is held whole as the second gives, if it is),
+/// moved by `mv`, in eighth samples (8.4.2.2.2), into `out` with rows 8 apart.
 pub(crate) fn chroma_lines<'a>(
-    lines: impl Fn(usize) -> &'a [u8],
+    lines: (impl Fn(usize) -> &'a [u8], Option<Whole<'a>>),
     size: (usize, usize),
     (x, y): (usize, usize),
     mv: [i32; 2],
@@ -361,7 +276,7 @@ pub(crate) fn chroma_lines<'a>(
 
 /// [`chroma_lines`] for a block `W` samples wide.
 fn chroma_w<'a, const W: usize>(
-    lines: impl Fn(usize) -> &'a [u8],
+    (lines, whole): (impl Fn(usize) -> &'a [u8], Option<Whole<'a>>),
     size: (usize, usize),
     (x, y): (usize, usize),
     mv: [i32; 2],
@@ -374,27 +289,22 @@ fn chroma_w<'a, const W: usize>(
     if (fx, fy) == (0, 0) && whole_samples::<W, 64>(&lines, size, (xi, yi), h, out) {
         return;
     }
-    let mut win = [0u8; 9 * STRIDE];
-    window(lines, size, (xi, yi), (W + 1, h + 1), &mut win);
-    let weights = [(8 - fx) * (8 - fy), fx * (8 - fy), (8 - fx) * fy, fx * fy];
-    for (r, o) in out.as_chunks_mut::<8>().0.iter_mut().take(h).enumerate() {
-        let (top, below) = (row::<W>(&win, r, 0), row::<W>(&win, r + 1, 0));
-        let (top_right, below_right) = (row::<W>(&win, r, 1), row::<W>(&win, r + 1, 1));
-        let lanes = o
-            .iter_mut()
-            .zip(top)
-            .zip(top_right)
-            .zip(below)
-            .zip(below_right);
-        for ((((o, &a), &b), &c), &d) in lanes {
-            let v = weights[0] * u16::from(a)
-                + weights[1] * u16::from(b)
-                + weights[2] * u16::from(c)
-                + weights[3] * u16::from(d)
-                + 32;
-            *o = (v >> 6) as u8;
+    let reach = (W + 1, h + 1);
+    let mut win = None;
+    let src = match whole.and_then(|p| p.inside(size, (xi, yi), reach)) {
+        Some(src) => src,
+        None => {
+            let win = win.insert([0u8; 9 * STRIDE]);
+            window(lines, size, (xi, yi), reach, win);
+            Src {
+                data: win,
+                origin: 0,
+                stride: STRIDE,
+            }
         }
-    }
+    };
+    let weights = [(8 - fx) * (8 - fy), fx * (8 - fy), (8 - fx) * fy, fx * fy];
+    simd::chroma_bilinear(src, weights, (W, h), out);
 }
 
 #[cfg(test)]

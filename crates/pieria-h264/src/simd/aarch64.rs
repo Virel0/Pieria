@@ -10,8 +10,10 @@ use std::arch::aarch64::{
 };
 
 mod deblock;
+mod mc;
 
 pub(super) use deblock::{chroma_edge, luma_edge};
+pub(super) use mc::{average, chroma_bilinear, luma_centre, luma_horizontal, luma_vertical};
 
 /// Whether the processor has NEON.
 pub(super) fn has_neon() -> bool {

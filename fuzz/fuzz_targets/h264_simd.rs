@@ -2,7 +2,9 @@
 //! for bit: a vertical edge's 16 rows of 8 samples turned into 8 lanes of 16 for the
 //! deblocking filter, and back; the 4x4 and 8x8 inverse transforms added to a prediction, for
 //! coefficients of 16 bits, as scaled coefficients are; and the deblocking filter's luma and
-//! chroma edges, with α and β of any byte and tC0 from -1 to 25, as table 8-17 gives them.
+//! chroma edges, with α and β of any byte and tC0 from -1 to 25, as table 8-17 gives them; and
+//! inter prediction's luma and chroma interpolation from windows of any bytes, whole or cut
+//! short after the last sample a block needs, as at a reference plane's end.
 
 #![no_main]
 
@@ -51,5 +53,24 @@ fuzz_target!(|data: &[u8]| {
     assert_eq!(vector, scalar);
     let chroma: [[u8; 16]; 4] = std::array::from_fn(|_| std::array::from_fn(|_| sample()));
     let [vector, scalar] = twins::chroma_edge(&chroma, &e);
+    assert_eq!(vector, scalar);
+    // Inter prediction's interpolation, from windows of any bytes, at every block size.
+    let pick = |b: u8, set: &[usize]| set.get(usize::from(b) % set.len()).copied().unwrap_or(4);
+    let win: twins::LumaWindow = std::array::from_fn(|_| byte());
+    let other: [u8; 256] = std::array::from_fn(|_| byte());
+    let before: [u8; 256] = std::array::from_fn(|_| byte());
+    let wh = (pick(byte(), &[16, 8, 4]), pick(byte(), &[16, 8, 4]));
+    let at = 2 + usize::from(byte() % 2);
+    let tight = byte() % 2 == 1;
+    for [vector, scalar] in twins::luma((&win, tight), (&other, &before), wh, at) {
+        assert_eq!(vector, scalar);
+    }
+    let cwin: twins::ChromaWindow = std::array::from_fn(|_| byte());
+    let (fx, fy) = (u16::from(byte() % 8), u16::from(byte() % 8));
+    let weights = [(8 - fx) * (8 - fy), fx * (8 - fy), (8 - fx) * fy, fx * fy];
+    let cwh = (pick(byte(), &[8, 4, 2]), pick(byte(), &[8, 4, 2]));
+    let cbefore: [u8; 64] = std::array::from_fn(|_| byte());
+    let tight = byte() % 2 == 1;
+    let [vector, scalar] = twins::chroma((&cwin, tight), weights, cwh, &cbefore);
     assert_eq!(vector, scalar);
 });
