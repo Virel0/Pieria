@@ -9,6 +9,14 @@ fn load(data: &[u8], at: usize) -> u64 {
     if let Some(bytes) = data.get(at..).and_then(<[u8]>::first_chunk::<8>) {
         return u64::from_be_bytes(*bytes);
     }
+    load_tail(data, at)
+}
+
+/// [`load`] within eight bytes of the end, apart from the loads before it so that they take
+/// fewer instructions and registers.
+#[cold]
+#[inline(never)]
+fn load_tail(data: &[u8], at: usize) -> u64 {
     let tail = data.get(at..).unwrap_or_default();
     tail.iter()
         .take(8)
