@@ -5,7 +5,7 @@
 
 use pieria_core::Error;
 
-use super::extended::Parts;
+use super::extended::{Outcome, Parts};
 use super::{Decoder, Ranges};
 use crate::bits::Bits;
 use crate::extension::{self, X96_SYNC};
@@ -26,8 +26,11 @@ pub(super) struct Wide {
     modulation: filter64::Modulation,
     /// The LFE channel's last sample at the core's rate.
     lfe: f32,
-    /// How many X96 sets this frame decoded: 0 for a frame at the core's rate.
+    /// How many X96 sets this frame decoded.
     pub(super) sets: usize,
+    /// Whether this frame is at twice the core's rate: X96 decoded, or damaged and stood in for
+    /// by the core alone through the 64-band bank.
+    pub(super) active: bool,
 }
 
 /// `EXT_AUDIO_ID` of X96 in a core frame (table 5-11).
@@ -35,15 +38,46 @@ const X96: u8 = 2;
 
 impl Decoder {
     /// Decodes the X96 data of the frame `h` heads, in its core frame or its substream, for the
-    /// core's channels and the extension sets' that `channel_sets` decoded; says whether there
-    /// were X96 data this decoder doesn't decode.
+    /// core's channels and the extension sets' that `channel_sets` decoded. Damaged X96 data
+    /// leave the frame at twice the core's rate with no residual: the core's subband samples
+    /// alone through the 64-band bank, as 6.2.3 has a decoder do without X96 data, so that the
+    /// stream keeps its rate.
     pub(super) fn x96_sets(
+        &mut self,
+        parts: &Parts<'_>,
+        h: &Header,
+        ranges: &Ranges,
+    ) -> Result<Outcome, Error> {
+        match self.decode_x96_sets(parts, h, ranges) {
+            Ok(skipped) => Ok(Outcome {
+                skipped,
+                damaged: false,
+            }),
+            Err(Error::Invalid { .. } | Error::Truncated { .. }) => {
+                self.wide.sets = 0;
+                self.wide.active = true;
+                for history in &mut self.wide.history {
+                    **history = [[[0.0; 4]; BANDS]; CHANNELS];
+                }
+                Ok(Outcome {
+                    skipped: false,
+                    damaged: true,
+                })
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// [`Self::x96_sets`] without its handling of damage; says whether there were X96 data this
+    /// decoder doesn't decode.
+    fn decode_x96_sets(
         &mut self,
         parts: &Parts<'_>,
         h: &Header,
         ranges: &Ranges,
     ) -> Result<bool, Error> {
         self.wide.sets = 0;
+        self.wide.active = false;
         let (frame, reader, data) = if h.core.extension == Some(X96) {
             let core = parts.core;
             let at = extension::find(core, parts.audio_end, X96_SYNC, |at| {
@@ -94,6 +128,11 @@ impl Decoder {
         }
         let mut reader = reader;
         for index in 0..frame.sets.len() {
+            // A set for XXCH channels that stand in silent for damaged data is left undecoded,
+            // its prediction history as it was, as ffmpeg's decoder leaves it.
+            if index > 0 && self.sets.get(index - 1).is_some_and(|s| s.silent) {
+                continue;
+            }
             let (set, mut r) = match frame.set(data, index, h, reader.take()) {
                 Ok(found) => found,
                 Err(Error::Unsupported { .. }) => return Ok(true),
@@ -106,6 +145,7 @@ impl Decoder {
             }
         }
         self.wide.sets = frame.sets.len();
+        self.wide.active = true;
         Ok(false)
     }
 
@@ -165,6 +205,10 @@ impl Decoder {
         }
         let mut slot = layout.channels();
         for (index, (set, extra)) in self.sets.iter().zip(&self.extra).enumerate() {
+            if set.silent {
+                slot += set.header.channels;
+                continue;
+            }
             for (ch, bands) in extra.subbands.iter().enumerate().take(set.header.channels) {
                 let out = self.samples.get_mut(slot * len..(slot + 1) * len);
                 channel(w, bands, (index + 1, ch), slot, &mut input, out);

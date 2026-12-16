@@ -47,6 +47,15 @@ and X96 in its substream (1,523 frames, 1,559,552 samples a channel).
 | Revision 8 (`REVNO`), without `nSBS96` | Decoded, from subband 32 | A probe |
 | The LFE channel at 96 kHz, which 6.2.4.7 interpolates by 2 with a 5-tap filter | Linear interpolation of the 48 kHz LFE channel: each pair of output samples a quarter and three quarters of the way from the sample before to the sample. On the real track each 96 kHz sample is that combination of two 48 kHz ones to within 2.2e-8 (least squares over 779,775 pairs; fitted over five samples, the other three take no weight), where the 5-tap filter differs by 4.7e-4 | The real track, against ffmpeg's own 48 kHz decode of its core (`-core_only`) |
 
+## Damaged extension data
+
+| Damage | What ffmpeg's decoder does | Observed on |
+|---|---|---|
+| One frame's XCH sync word broken | The frame keeps its seven channels: the centre surround silent, the surrounds as the core codes them, the centre surround still in them at −3 dB. Its filter bank is left as it was: running it on zeros instead strays by 1.1e-4 in the frame after | The real ES track, one frame broken: `pieria-dts` gives ffmpeg's output to within 3.1e-6 throughout |
+| Every frame's XCH sync word broken | The stream comes out as the core alone, six channels; `pieria-dts` keeps the seven the core header promises, the centre surround silent, the other six within 3.1e-6 of ffmpeg's | The same track, every frame broken |
+| One frame's XXCH header broken | The frame keeps its 7.1 at 96 kHz: the XXCH channels silent, the core as coded, its downmix and scale not undone; the second X96 set, for the silent channels, isn't decoded (decoding it strays by 2.5e-4 over the next three frames), and the XXCH channels' prediction history is kept (resetting it strays by 2.2e-2) | The real HRA track, one frame broken: within 4e-6 throughout |
+| One frame's X96 header broken | 32 fewer samples in all, every later frame shifted | The real HRA track |
+
 ## Results
 
 | Stream | Largest difference from ffmpeg's output |

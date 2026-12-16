@@ -3,7 +3,7 @@
 //! (`docs/observations/dts-extensions.md`); and what the decoder makes of them.
 
 use super::writer::{self, Extension, Spec, X96, XxchSet};
-use super::{Decoder, Error, five_one, stream};
+use super::{Decoder, five_one, stream};
 
 /// The speakers of table 6-22.
 const C: u32 = 0x1;
@@ -99,6 +99,14 @@ fn rears(core: &Spec, scale: u8) -> XxchSet {
 
 /// The committed crafted streams with extensions, by file name.
 pub(super) fn crafted() -> Vec<(&'static str, Vec<u8>)> {
+    specs()
+        .into_iter()
+        .map(|(name, spec, seed)| (name, stream(&spec, 2, seed)))
+        .collect()
+}
+
+/// The specs of the committed crafted streams, with their names and seeds.
+pub(super) fn specs() -> Vec<(&'static str, Spec, u64)> {
     // XCH over a core whose header says its surrounds carry the channel, as DTS ES does.
     let mut xch = small();
     xch.es = true;
@@ -143,11 +151,24 @@ pub(super) fn crafted() -> Vec<(&'static str, Vec<u8>)> {
         x96: Some(x),
         ..none()
     }));
+    // An XXCH set of three channels, which ffmpeg's decoder doesn't implement: frames a host
+    // must leave to it.
+    let mut refused = small();
+    let mut set = rears(&refused, 49);
+    set.spec = channels(&refused, 3);
+    set.spec.top = 4;
+    set.mask = CS | LSR | RSR;
+    set.downmix = None;
+    refused.extension = Some(Box::new(Extension {
+        xxch: Some((SIDES, vec![set])),
+        ..none()
+    }));
     vec![
-        ("ext-xch.dts", stream(&xch, 2, 21)),
-        ("ext-xxch.dts", stream(&xxch, 2, 22)),
-        ("ext-x96.dts", stream(&wide, 2, 23)),
-        ("ext-hra.dtshd", stream(&hra, 2, 24)),
+        ("ext-refused.dts", refused, 25),
+        ("ext-xch.dts", xch, 21),
+        ("ext-xxch.dts", xxch, 22),
+        ("ext-x96.dts", wide, 23),
+        ("ext-hra.dtshd", hra, 24),
     ]
 }
 
@@ -174,7 +195,7 @@ fn decode(data: &[u8]) -> (Vec<u32>, u32, bool) {
 
 #[test]
 fn extensions_add_channels_and_rate() {
-    let files = crafted();
+    let files = &crafted()[1..];
     let (speakers, rate, complete) = decode(&files[0].1);
     assert_eq!(speakers, [0x2, C, 0x4, LS, 0x10, 0x20, CS]);
     assert_eq!((rate, complete), (48_000, true));
@@ -227,7 +248,7 @@ fn what_ffmpeg_doesnt_decode_is_stepped_over() {
 fn xch_is_unmixed_only_from_es_surrounds() {
     // Without the ES flag the surrounds are the core's; with it, the centre surround at −3 dB
     // comes out of them.
-    let data = &crafted()[0].1;
+    let data = &crafted()[1].1;
     let mut plain = data.clone();
     let mut at = 0;
     while at < plain.len() {
@@ -254,21 +275,6 @@ fn xch_is_unmixed_only_from_es_surrounds() {
             assert!((x - want).abs() < 1e-6, "channel {ch}: {x} against {want}");
         }
     }
-}
-
-#[test]
-fn a_damaged_extension_is_an_error() {
-    let mut data = crafted()[1].1.clone();
-    let size = pieria_headers::dts::parse_core(&data).unwrap().size;
-    // The XXCH header's CRC covers its fields: flip one of the set sizes.
-    let at = (0..size)
-        .find(|&i| data[i..].starts_with(&[0x47, 0, 0x4a, 3]))
-        .unwrap();
-    data[at + 6] ^= 0x10;
-    assert!(matches!(
-        Decoder::default().decode(&data),
-        Err(Error::Invalid { .. })
-    ));
 }
 
 /// Probe streams for observing ffmpeg's decoder, written into the folder `PIERIA_WRITE_PROBES`

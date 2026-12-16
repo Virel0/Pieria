@@ -1,5 +1,6 @@
 use super::*;
 
+mod damage;
 mod extended;
 mod writer;
 

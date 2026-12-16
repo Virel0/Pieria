@@ -33,13 +33,17 @@ fn check(frame: &Frame) {
     // Subband samples stay under 25 times the largest scale factor (8317638), times 1.44 for an
     // adjustment, or 2^23 where predicted, or 89/16 of it where vector-quantized; then times 40
     // for joint intensity and 4 for sum and difference; the filter bank and a range gain of at
-    // most 40 keep the core far below the first bound. An extension's embedded downmix, undone,
-    // scales the channels before it up by as much as 100 for each of up to four sets, and X96
-    // adds its residual: the second bound.
-    let bound = if channels > frame.layout.channels() || wide {
-        1e22
-    } else {
+    // most 40 keep the core far below the first bound. XCH alone adds a channel as bounded and
+    // takes it from the surrounds at −3 dB, at most doubling them. XXCH's embedded downmix,
+    // undone, scales the channels before it up by as much as 100 for each of up to four sets,
+    // and X96 adds its residual: the third bound.
+    let xch = frame.core.extension == Some(0) && !frame.substream;
+    let bound = if channels == frame.layout.channels() && !wide {
         1e12
+    } else if xch && !wide {
+        2e12
+    } else {
+        1e22
     };
     for c in 0..channels {
         let samples = audio.channel(c).unwrap();

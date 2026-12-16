@@ -94,11 +94,73 @@ impl<'a> Parts<'a> {
     }
 }
 
+/// What the extensions of a frame came to: whether one was stepped over, and whether one was
+/// damaged and left silent.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Outcome {
+    pub(super) skipped: bool,
+    pub(super) damaged: bool,
+}
+
 impl Decoder {
     /// Decodes the channel sets XCH or XXCH add to the frame `h` heads, whose core subframes
-    /// `ranges` gives, into `self.sets` and their states; says whether there were any this
-    /// decoder doesn't decode, as an XCH of more than one channel.
+    /// `ranges` gives, into `self.sets` and their states. Damaged XCH or XXCH data leave the
+    /// core as it was coded, the downmix in it not undone, and the frame before's extension
+    /// channels silent, as ffmpeg's decoder gives them (`docs/decisions/dts-extensions.md`).
     pub(super) fn channel_sets(
+        &mut self,
+        parts: &Parts<'_>,
+        h: &Header,
+        ranges: &Ranges,
+    ) -> Result<Outcome, Error> {
+        match self.decode_channel_sets(parts, h, ranges) {
+            Ok(skipped) => {
+                self.last_sets.clone_from(&self.sets);
+                self.last_core = self.core_speakers;
+                Ok(Outcome {
+                    skipped,
+                    damaged: false,
+                })
+            }
+            Err(Error::Invalid { .. } | Error::Truncated { .. }) => {
+                self.silence_sets(h);
+                Ok(Outcome {
+                    skipped: false,
+                    damaged: true,
+                })
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Stands silent channels in for damaged XCH or XXCH data: those of the sets the last
+    /// frame with them had, or, before any, XCH's centre surround where the core header says
+    /// the frame carries XCH, so that the stream keeps its channels.
+    fn silence_sets(&mut self, h: &Header) {
+        self.sets.clone_from(&self.last_sets);
+        if self.sets.is_empty() && h.core.extension == Some(XCH) && matches!(h.core.amode, 8 | 9) {
+            self.sets.push(ChannelSet {
+                header: h.extension(1),
+                speakers: [extension::CS_SPEAKER, 0, 0, 0, 0],
+                downmix: None,
+                silent: true,
+            });
+        }
+        self.core_speakers = self.last_core;
+        // Their filter banks and prediction history are left as the last frame left them, so
+        // the frames after come out as ffmpeg's decoder gives them.
+        for set in &mut self.sets {
+            set.downmix = None;
+            set.silent = true;
+        }
+        if self.extra.len() < self.sets.len() {
+            self.extra.resize_with(self.sets.len(), Extra::default);
+        }
+    }
+
+    /// [`Self::channel_sets`] without its handling of damage; says whether there were sets this
+    /// decoder doesn't decode, as an XCH of more than one channel.
+    fn decode_channel_sets(
         &mut self,
         parts: &Parts<'_>,
         h: &Header,
@@ -229,6 +291,10 @@ impl Decoder {
     pub(super) fn synthesize_sets(&mut self, h: &Header, first: usize, len: usize) {
         let mut slot = first;
         for (set, extra) in self.sets.iter().zip(&mut self.extra) {
+            if set.silent {
+                slot += set.header.channels;
+                continue;
+            }
             for ch in 0..set.header.channels {
                 let (Some(bands), Some(bank)) =
                     (extra.subbands.get(ch), extra.synthesis.get_mut(ch))

@@ -17,6 +17,9 @@ pub(crate) const XCH_SYNC: u32 = 0x5A5A_5A5A;
 pub(crate) const XXCH_SYNC: u32 = 0x4700_4A03;
 pub(crate) const X96_SYNC: u32 = 0x1D95_F262;
 
+/// The centre surround's speaker bit, which XCH adds.
+pub(crate) const CS_SPEAKER: u32 = CS;
+
 /// The most channel sets an XXCH frame has (`nuNumChSetsInXXCh`, 2 bits).
 pub(crate) const MAX_SETS: usize = 4;
 /// The most speakers a downmix of one channel can name: a mask of up to 32 bits.
@@ -42,6 +45,9 @@ pub(crate) struct ChannelSet {
     pub(crate) speakers: [u32; CHANNELS],
     /// The downmix the encoder embedded, if it did.
     pub(crate) downmix: Option<Downmix>,
+    /// Whether the set stands in, silent, for damaged data: its channels come out as zeros and
+    /// their filter banks are left as they were.
+    pub(crate) silent: bool,
 }
 
 /// The 32-bit word of `data` at byte `at`.
@@ -116,6 +122,7 @@ pub(crate) fn xch<'a>(
         header,
         speakers: [CS, 0, 0, 0, 0],
         downmix,
+        silent: false,
     };
     Ok((set, r))
 }
@@ -218,6 +225,7 @@ impl Xxch {
             header,
             speakers,
             downmix,
+            silent: false,
         };
         Ok((set, r))
     }

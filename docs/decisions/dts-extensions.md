@@ -29,7 +29,25 @@ more than two channels, and joint intensity within an XXCH set; X96 subbands fil
 samples (`ABITS96` 0), joint intensity in X96 sets past the second, and X96 revisions past 8.
 The fixed-point core still refuses every extension, in the core frame or the substream, so
 lossless audio over an extended core is refused rather than decoded over a core it doesn't
-match.
+match. A frame whose extensions would feed one speaker twice, as where an XXCH header names
+speakers for the core that one of its sets feeds, is decoded without its XCH and XXCH channels,
+the core named by `AMODE`, and marked incomplete.
+
+Damaged extension data (a sync word not where the sizes say, a CRC that doesn't match, fields
+past their tables, or data that run out) cost only the extension, not the frame: the core comes
+out as it was coded, its embedded downmix not undone, and the frame is marked damaged
+(`Frame::damaged`) but not incomplete, since ffmpeg gives the same audio. The stream keeps its
+channels and rate, so a host never sees them change: the extension channels of the last frame
+that had them come out silent, their filter banks and prediction history left as they were
+(XCH's centre surround where none came before, from the core header's `EXT_AUDIO_ID`); X96 data
+damaged leave the frame at twice the core's rate, the core's subband samples alone through the
+64-band bank, as 6.2.3 has a decoder do without X96 data, and an X96 set for XXCH channels left
+silent isn't decoded. A damaged core frame is still an error the caller skips, as
+`dts-decoder.md` says.
+
+Dynamic range control, where the host asks for it, applies the same gain to every channel but
+LFE, extension channels and 96 kHz frames included, after the downmixes are undone, so that the
+undoing stays exact.
 
 Why: DTS ES discs, DTS 96/24 music and DTS-HD High Resolution tracks carry their extra channels
 and their high band in these extensions; ffmpeg decodes them, so the core alone was other audio
@@ -38,7 +56,12 @@ settled by crafted streams that tell the readings apart, and the result checked 
 a DTS ES 6.1 track and a DTS-HD High Resolution 7.1 track at 96 kHz decode to within 4e-6 of
 ffmpeg's output on every channel, the core's own tolerance. Following ffmpeg's LFE
 interpolation, where the specification prints another, keeps 96 kHz LFE within that tolerance
-too; the two differ by half a sample at 96 kHz below 375 Hz, which no one hears. What ffmpeg's
+too; the two differ by half a sample at 96 kHz below 375 Hz, which no one hears. Damage handled
+as ffmpeg handles it keeps the samples around a damaged frame as ffmpeg gives them, which losing
+the frame wouldn't: a stream with one XCH sync word or XXCH header broken decodes to within 4e-6
+of ffmpeg's output throughout. ffmpeg's decoder loses 32 samples of alignment for the rest of a
+stream after damaged X96 data, which can't be followed; the core alone at 96 kHz is what the
+specification gives. What ffmpeg's
 decoder refuses or does at random can't be checked against it, so it is left to the host's
 fallback, as the lossless decoder leaves what it can't match.
 

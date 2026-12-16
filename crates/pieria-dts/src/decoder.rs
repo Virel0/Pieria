@@ -53,9 +53,14 @@ pub struct Frame<'a> {
     /// `channel` bits).
     pub speakers: &'a [u32],
     /// Whether the frame's audio is all here: false where it carries an extension this decoder
-    /// steps over (XBR, LBR, lossless audio, a core in the substream, or a form of XCH or XXCH
-    /// it doesn't decode), which ffmpeg's decoder decodes to other audio.
+    /// steps over (XBR, LBR, lossless audio, a core in the substream, or a form of XCH, XXCH or
+    /// X96 it doesn't decode), which ffmpeg's decoder decodes to other audio, or extensions whose
+    /// channels would feed the same speaker.
     pub complete: bool,
+    /// Whether the frame's XCH, XXCH or X96 data were damaged: the core comes out as it was
+    /// coded, the stream's other channels silent and its rate kept, as ffmpeg's decoder gives
+    /// such a frame's channels.
+    pub damaged: bool,
 }
 
 /// Decodes DTS core frames one at a time, keeping the filter banks' history between them.
@@ -88,6 +93,10 @@ pub struct Decoder {
     speakers: Vec<u32>,
     /// What X96 decoding keeps between frames.
     wide: Wide,
+    /// The channel sets and core speakers of the last frame whose XCH or XXCH data decoded,
+    /// which stand in, silent, for damaged ones.
+    last_sets: Vec<ChannelSet>,
+    last_core: Option<u32>,
 }
 
 impl Default for Decoder {
@@ -129,6 +138,8 @@ impl Decoder {
             core_speakers: None,
             speakers: Vec::new(),
             wide: Wide::default(),
+            last_sets: Vec::new(),
+            last_core: None,
         }
     }
 
@@ -176,26 +187,28 @@ impl Decoder {
         let ranges = self.subframes(&mut r, &h)?;
         subframe::keep(&self.subbands, h.blocks, &mut self.history);
         let parts = Parts::of(data, &whole, &core, r.position());
-        let skipped = self.channel_sets(&parts, &h, &ranges)?;
-        let skipped = self.x96_sets(&parts, &h, &ranges)? || skipped;
-        self.place_channels(layout);
+        let sets = self.channel_sets(&parts, &h, &ranges)?;
+        let wide = self.x96_sets(&parts, &h, &ranges)?;
+        let collided = self.place_channels(layout);
+        let skipped = sets.skipped || wide.skipped || collided;
         if self.layout != Some(layout) {
             self.synthesis = Default::default();
             self.lfe = Interpolator::default();
             self.layout = Some(layout);
         }
         self.sum_difference(&h);
-        let (len, rate) = if self.wide.sets > 0 {
+        let (per_slot, rate) = if self.wide.active {
             let lfe = self.lfe_alone(&h);
             self.synthesize_wide(&h, layout, &lfe);
-            (h.blocks * filter64::BANDS, core.sample_rate * 2)
+            (filter64::BANDS, core.sample_rate * 2)
         } else {
-            let len = h.blocks * filter::BANDS;
-            self.synthesize(&h, layout, &ranges);
-            self.synthesize_sets(&h, layout.channels(), len);
-            (len, core.sample_rate)
+            self.synthesize(&h, layout);
+            self.synthesize_sets(&h, layout.channels(), h.blocks * filter::BANDS);
+            (filter::BANDS, core.sample_rate)
         };
+        let len = h.blocks * per_slot;
         self.undo_downmixes(len);
+        self.range_control(&ranges, len, per_slot);
         Ok((
             Frame {
                 audio: FloatBlock {
@@ -211,14 +224,45 @@ impl Decoder {
                 substream: whole.substream.is_some(),
                 speakers: &self.speakers,
                 complete: !skipped && !parts.steps_over(),
+                damaged: sets.damaged || wide.damaged,
             },
             whole.size(),
         ))
     }
 
     /// Names each output channel's speaker, the core's in location order then the extension
-    /// sets' in theirs, and forgets the extension channels' filter banks if they changed.
-    fn place_channels(&mut self, layout: Layout) {
+    /// sets' in theirs, and forgets the extension channels' filter banks if they changed. Where
+    /// two channels would feed the same speaker, as where an XXCH header names a speaker for
+    /// the core that a set also feeds, the extension sets are left out, the core takes its
+    /// `AMODE`'s speakers, and this says so: the frame isn't whole.
+    fn place_channels(&mut self, layout: Layout) -> bool {
+        self.name_channels(layout);
+        let mut seen = 0u32;
+        let collided = self.speakers.iter().any(|&s| {
+            let again = seen & s != 0;
+            seen |= s;
+            again
+        });
+        if collided {
+            self.sets.clear();
+            self.core_speakers = None;
+            self.name_channels(layout);
+        }
+        let start = layout.channels();
+        let added = self.speakers.get(start..).unwrap_or_default();
+        if self.layout != Some(layout) || self.extended != added {
+            for extra in &mut self.extra {
+                extra.synthesis = Default::default();
+            }
+            self.wide.synthesis.clear();
+            self.extended = added.to_vec();
+        }
+        collided
+    }
+
+    /// Names each output channel's speaker: the core's in location order, then the extension
+    /// sets' in theirs.
+    fn name_channels(&mut self, layout: Layout) {
         let coded = extension::core_speakers(layout.amode, layout.lfe, self.core_speakers);
         self.speakers.clear();
         self.speakers.resize(coded.len(), 0);
@@ -231,16 +275,7 @@ impl Decoder {
             .sets
             .iter()
             .flat_map(|s| s.speakers.iter().take(s.header.channels).copied());
-        let start = self.speakers.len();
         self.speakers.extend(added);
-        let added = self.speakers.get(start..).unwrap_or_default();
-        if self.layout != Some(layout) || self.extended != added {
-            for extra in &mut self.extra {
-                extra.synthesis = Default::default();
-            }
-            self.wide.synthesis.clear();
-            self.extended = added.to_vec();
-        }
     }
 
     /// Decodes every subframe's subband samples, and gives each one's first slot, slots and
