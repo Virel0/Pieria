@@ -1,0 +1,62 @@
+Decision: VP9 is read for GPU decoding by a front end of Pieria's own, written from the VP9
+Bitstream & Decoding Process Specification v0.7 (the WebM project's free draft of 2017-02-22)
+alone: `pieria_headers::vp9` reads superframes, every frame's uncompressed header and its
+compressed header's syntax, and keeps what persists from frame to frame;
+`pieria_gpu::decode::vp9::Stream` turns each frame into a job for a GPU decoder.
+
+- **Superframes** (annex B): a chunk whose last byte is a superframe marker and whose index
+  starts with the same byte is split by the index; each frame size is read little endian, which
+  the draft leaves unsaid (it writes `f(SzBytes)`) and libvpx's streams show
+  (docs/observations/vp9-superframes.md). An index whose frames don't fit before it, or that
+  lists an empty frame, drops the chunk.
+- **Headers:** the uncompressed header in full (6.2), checked as a decoder must: the frame
+  marker, sync code, reserved bits, trailing bits, sRGB only in profiles 1 and 3, references of
+  the frame's bit depth and subsampling, at least one reference the frame may be scaled from
+  (7.2.5), `tile_cols_log2` at most 6, and a compressed header of at least a byte. The
+  compressed header is read with the boolean decoder (9.2) for its syntax (6.3): the marker bit,
+  every probability update, and zero padding to its end; the transform and reference modes are
+  kept. Each tile but the last must fit after its size, and a tile with blocks must have a byte.
+  A frame that fails any of these is dropped before it reaches a driver, and the stream is left as
+  it was before it.
+- **Probabilities:** not kept. VA-API and NVDEC take the frame's bytes with the compressed header
+  in them and `frame_context_idx`, `reset_frame_context` and `refresh_frame_context` as values;
+  their picture parameters have no field for a probability but the segmentation map's, so they
+  keep the four frame contexts, apply the updates and adapt the probabilities themselves. Pieria
+  reads the updates and passes over their values: no default tables, no adaptation.
+- **`frame_context_idx`** is kept as coded. An intra or error resilient frame then decodes with
+  context 0 (6.2, `FrameHeader::context`), but `reset_frame_context` 2 resets the context coded,
+  so a decoder given one index can only do both from the coded one.
+- **What persists** (7.2): the loop filter's reference and mode deltas, and the segmentation
+  features with `segmentation_abs_or_delta_update`, are carried from frame to frame and reset by
+  `setup_past_independence`, which also clears `ref_frame_sign_bias`; each header holds the
+  values in force, so a decoder that takes them as values needs no state of its own. The tree and
+  prediction probabilities of the segmentation map are 255 where the frame doesn't code them.
+  The colour configuration of the last key frame or intra-only frame applies to the inter frames
+  after it, and each reference slot keeps its frame's size, subsampling and bit depth (8.10).
+- **Quantizer and loop filter values** per segment, for decoders that take them as values:
+  `get_qindex`, `dc_q` and `ac_q` (8.6.1) at 8 and 10 bits, and `LvlLookup` (8.8.1). Step 3 of
+  8.8.1 names `loop_filter_delta_update` where only `loop_filter_delta_enabled` changes anything,
+  as step 4 overwrites every entry; a frame with `loop_filter_level` 0 isn't filtered (8.1), so
+  its levels are all 0; the one entry 8.8.1 leaves unset, intra with the second mode delta, is
+  the segment's level.
+- **Slots and output:** nine slots, one per reference slot and one for the frame decoded; each
+  frame goes in the lowest slot no reference slot holds. A frame shown is put out straight after
+  it is decoded; a hidden frame (`show_frame` 0) is decoded and not put out;
+  `show_existing_frame` puts out the slot a reference slot holds again. Frames before the first
+  key frame are skipped.
+- **What the GPU path takes:** profile 0 (8-bit 4:2:0) and profile 2 at 10 bits; profiles 1 and
+  3 and 12 bits are refused as the first frame needing them comes. A job's
+  `coded_extent` is the largest frame so far, its crop the frame's own size, so a decoder can tell
+  a frame larger than its session.
+
+Why: Melete converts the VP9 trailers it fetches to HEVC with ffmpeg, so Pieria needs to decode
+VP9 to stand in for it, and the GPUs at hand decode VP9: through Intel's VA-API driver, and
+NVIDIA's NVDEC and Vulkan Video. The
+specification is free, so the front end is written from it, as AV1's and VC-1's were. Both
+interfaces keep VP9's probability contexts themselves, so the parts of the specification that
+only a decoder of the tiles needs (default tables, adaptation, the tile syntax) are left for a
+CPU decoder, if one is ever written. Each check above keeps a frame a decoder of the
+specification would refuse away from a driver. The front end was checked against ffmpeg's
+`trace_headers` filter, a black box, on every frame of the committed test streams.
+
+Date: 2026-12-16
