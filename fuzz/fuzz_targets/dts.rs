@@ -4,7 +4,7 @@
 //! so that prediction takes the other path. The core has no CRC a decoder tests, so inputs
 //! reach the subframes without help. Nothing panics, a frame that decodes takes some of the
 //! data and no more, and every frame holds 32 finite samples per block for each of its
-//! channels.
+//! channels, or 64 where X96 doubles the rate, each channel feeding a speaker of its own.
 
 #![no_main]
 
@@ -14,19 +14,43 @@ use pieria_dts::{Decoder, Frame, Options};
 /// Checks what every frame promises.
 fn check(frame: &Frame) {
     let audio = frame.audio;
-    assert_eq!(usize::from(audio.channels), frame.layout.channels());
+    let channels = usize::from(audio.channels);
+    // The core's channels first, as its layout gives them, then any an extension adds, each
+    // feeding a speaker of its own.
+    assert_eq!(channels, frame.speakers.len());
+    assert!(channels >= frame.layout.channels());
     assert_eq!(frame.locations, frame.layout.mask());
-    assert!(audio.len.is_multiple_of(32) && (6 * 32..=128 * 32).contains(&audio.len));
-    for c in 0..usize::from(audio.channels) {
+    let mut speakers = 0u32;
+    for &s in frame.speakers {
+        assert!(s.count_ones() == 1 && speakers & s == 0);
+        speakers |= s;
+    }
+    // 32 samples a block at the core's rate, or 64 at twice it, where X96 doubles it.
+    let wide = audio.sample_rate == 2 * frame.core.sample_rate;
+    assert!(wide || audio.sample_rate == frame.core.sample_rate);
+    let block = if wide { 64 } else { 32 };
+    assert!(audio.len.is_multiple_of(block) && (6 * block..=128 * block).contains(&audio.len));
+    // Subband samples stay under 25 times the largest scale factor (8317638), times 1.44 for an
+    // adjustment, or 2^23 where predicted, or 89/16 of it where vector-quantized; then times 40
+    // for joint intensity and 4 for sum and difference; the filter bank and a range gain of at
+    // most 40 keep the core far below the first bound. XCH alone adds a channel as bounded and
+    // takes it from the surrounds at −3 dB, at most doubling them. XXCH's embedded downmix,
+    // undone, scales the channels before it up by as much as 100 for each of up to four sets,
+    // and X96 adds its residual: the third bound.
+    let xch = frame.core.extension == Some(0) && !frame.substream;
+    let bound = if channels == frame.layout.channels() && !wide {
+        1e12
+    } else if xch && !wide {
+        2e12
+    } else {
+        1e22
+    };
+    for c in 0..channels {
         let samples = audio.channel(c).unwrap();
         assert_eq!(samples.len(), audio.len);
-        // Subband samples stay under 25 times the largest scale factor (8317638), times 1.44
-        // for an adjustment, or 2^23 where predicted, or 89/16 of it where vector-quantized;
-        // then times 40 for joint intensity and 4 for sum and difference; the filter bank and
-        // a range gain of at most 40 keep it far below this.
-        assert!(samples.iter().all(|s| s.is_finite() && s.abs() < 1e12));
+        assert!(samples.iter().all(|s| s.is_finite() && s.abs() < bound));
     }
-    assert!(audio.channel(usize::from(audio.channels)).is_none());
+    assert!(audio.channel(channels).is_none());
 }
 
 /// Decodes frames from each byte of `data` on, up to 64 starts.

@@ -53,7 +53,7 @@ encode adpcm.dts 2 stereo 48000 768k -dca_adpcm 1
 # 23 bits, joint intensity, sum and difference coding, dynamic range and CRC words, a DSYNC
 # word after every subsubframe, the perfect reconstruction filter, both LFE filters, ADPCM
 # prediction with and without the frame before's history, and high-frequency vector
-# quantization.
+# quantization; and the ext-* streams with the core's extensions.
 PIERIA_WRITE_CRAFTED="$PWD" cargo test --quiet -p pieria-dts --lib crafted_files_are_current
 
 # The 5.1 stream in Matroska, MP4 and MPEG-TS.
@@ -65,6 +65,10 @@ ffmpeg $quiet -i 5.1-768.dts -c copy -bitexact 5.1.mp4
 ffmpeg $quiet -i 5.1-768.dts -c copy -bitexact 5.1.ts
 
 python3 reference.py . > reference.txt
+
+# The core's extensions (XCH, XXCH, X96), which no free encoder writes: the ext-* streams, from
+# the crate's frame writer above, and extensions-reference.txt, ffmpeg's decode of them.
+python3 extensions.py > extensions-reference.txt
 
 # DTS-HD Master Audio's lossless extension, which no free encoder writes: streams written by
 # xll.py from PCM made there, two of them over cores from ffmpeg's encoder, and

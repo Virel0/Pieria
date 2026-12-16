@@ -28,12 +28,18 @@ pub(super) struct Shape {
 
 impl Shape {
     /// The shape for a stream whose channels feed `speakers` (0 where unknown), folded to
-    /// `to` or kept; scaled for 16-bit output where `sixteen` says.
-    pub(super) fn new(speakers: &[u32], to: Option<Layout>, sixteen: bool) -> Result<Self, Error> {
+    /// `to` or kept; scaled for 16-bit output where `sixteen` says; the surrounds kept where
+    /// ffmpeg puts DTS's, as the side pair, where `dts` says the stream is DTS.
+    pub(super) fn new(
+        speakers: &[u32],
+        to: Option<Layout>,
+        sixteen: bool,
+        dts: bool,
+    ) -> Result<Self, Error> {
         let downmix = to
             .map(|to| Downmix::new(speakers, to, Levels::DEFAULT, sixteen))
             .transpose()?;
-        let order = ffmpeg_order(speakers);
+        let order = ffmpeg_order_for(speakers, dts);
         let channels = match &downmix {
             Some(d) => d.channels(),
             None => order.len(),
@@ -174,8 +180,17 @@ const WAVE: [(u32, u32); 23] = [
 /// mask, which ffmpeg's layouts follow; a pair named only as surrounds where the back pair goes,
 /// or the side pair's where rear surrounds come too. Channels of unknown speakers keep their
 /// place after the known ones; with none known, the stream's order stands.
+#[cfg(test)]
 pub(super) fn ffmpeg_order(speakers: &[u32]) -> Vec<usize> {
-    let rear = speakers.iter().any(|&s| s == LSR || s == RSR);
+    ffmpeg_order_for(speakers, false)
+}
+
+/// [`ffmpeg_order`], with the surrounds where the side pair goes whatever comes with them where
+/// `side` says: ffmpeg names DTS's surrounds as the side pair in every layout, so its 6.1 puts the
+/// centre surround before them (FL FR FC LFE BC SL SR), where AAC's 6.1 puts it after the back
+/// pair (`docs/observations/dts-extensions.md`).
+pub(super) fn ffmpeg_order_for(speakers: &[u32], side: bool) -> Vec<usize> {
+    let rear = side || speakers.iter().any(|&s| s == LSR || s == RSR);
     let rank = |s: u32| -> u32 {
         match s {
             _ if s == LS => {
@@ -232,6 +247,14 @@ mod tests {
             [0, 1, 2, 3, 6, 7, 4, 5]
         );
         assert_eq!(ffmpeg_order(&[0, 0, 0]), [0, 1, 2]);
+        // 6.1: AAC's in ffmpeg's "6.1(back)", FL FR FC LFE BL BR BC; DTS's in its "6.1",
+        // FL FR FC LFE BC SL SR, from the same speakers in the decoders' orders.
+        let six = [L, C, R, LS, RS, LFE1, CS];
+        assert_eq!(ffmpeg_order(&six), [0, 2, 1, 5, 3, 4, 6]);
+        assert_eq!(ffmpeg_order_for(&six, true), [0, 2, 1, 5, 6, 3, 4]);
+        // DTS-HD's 6.1.1 with an overhead channel: ffmpeg's FL FR FC LFE BC SL SR TC.
+        let overhead = [L, C, R, LS, RS, LFE1, CS, OH];
+        assert_eq!(ffmpeg_order_for(&overhead, true), [0, 2, 1, 5, 6, 3, 4, 7]);
         assert_eq!(ffmpeg_order(&[0, R, L]), [2, 1, 0]);
     }
 }

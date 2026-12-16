@@ -1,0 +1,73 @@
+Decision: `pieria-dts` decodes the extensions of the DTS core with its own code, written from
+ETSI TS 102 114 v1.6.1 clause 6: XCH, the centre surround channel after the core's audio in its
+frame (6.4); XXCH, up to four sets of channels beyond 5.1, in the core frame or a DTS-HD
+substream's first asset (6.5); and X96, residual subband samples in 64 bands that double the
+core's rate, in the core frame or the substream, for the core's channels and XXCH's sets (6.2).
+A frame decodes to the core's channels in the order they always took, then the extension's,
+with each channel's speaker (`Frame::speakers`, table 6-22's bits); where an XXCH header names the
+core's speakers, as 7.1 streams name side surrounds, the core's channels take them. The downmix
+an encoder embedded in the channels before an extension's is undone: XCH's centre surround at
+−3 dB out of the surrounds, where the core header says the surrounds were mastered as DTS ES
+(`PCMR`, table 5-17), and XXCH's coefficients and scale as its set header gives them, read from
+D.11's tables. An X96 frame comes out at twice the core's rate through the 64-band filter bank of
+D.9, the LFE channel interpolated by 2. `pieria-audio` decodes DTS ES, DTS 96/24 and DTS-HD High
+Resolution streams through it.
+
+Where the specification leaves a detail open, ffmpeg's decoder was observed as a black box
+(`docs/observations/dts-extensions.md`), and Pieria does as it does: the 6-bit codes of XXCH's
+downmix (four of D.11's steps each, code 61 at 0 dB), its scale undone with D.11's inverse table;
+the 64-band bank as C.3.6's algorithm taken to 64 bands, at twice the 32-band bank's output
+scale; how the second X96 set numbers its joint intensity source; that the SEL96 fields of the
+high-resolution quantizers follow those for `ABITS96` 7 rather than repeating them, as table
+6-4's loops read; that X96's residual samples are dequantized and predicted in the fixed-point
+core's arithmetic; and the LFE channel's interpolation by 2, which ffmpeg's decoder does
+linearly, a quarter and three quarters of the way between samples, where 6.2.4.7 gives a 5-tap
+filter. A frame with what this decoder doesn't decode is decoded without it and marked
+incomplete (`Frame::complete`), so a host can fall back to ffmpeg: XBR, LBR and lossless audio in
+the substream; XCH of more than one channel or over a core without both surrounds; XXCH sets of
+more than two channels, and joint intensity within an XXCH set; X96 subbands filled with random
+samples (`ABITS96` 0), joint intensity in X96 sets past the second, and X96 revisions past 8.
+The fixed-point core still refuses every extension, in the core frame or the substream, so
+lossless audio over an extended core is refused rather than decoded over a core it doesn't
+match. A frame whose extensions would feed one speaker twice, as where an XXCH header names
+speakers for the core that one of its sets feeds, is decoded without its XCH and XXCH channels,
+the core named by `AMODE`, and marked incomplete.
+
+Damaged extension data (a sync word not where the sizes say, a CRC that doesn't match, fields
+past their tables, or data that run out) cost only the extension, not the frame: the core comes
+out as it was coded, its embedded downmix not undone, and the frame is marked damaged
+(`Frame::damaged`) but not incomplete, since ffmpeg gives the same audio. The stream keeps its
+channels and rate, so a host never sees them change: the extension channels of the last frame
+that had them come out silent, their filter banks and prediction history left as they were
+(XCH's centre surround where none came before, from the core header's `EXT_AUDIO_ID`); X96 data
+damaged leave the frame at twice the core's rate, the core's subband samples alone through the
+64-band bank, as 6.2.3 has a decoder do without X96 data, and an X96 set for XXCH channels left
+silent isn't decoded. A damaged core frame is still an error the caller skips, as
+`dts-decoder.md` says. `pieria-audio` hands such frames on and counts them for the host
+(`Decoded::damaged`), as it steps over frames that don't decode at all.
+
+`pieria pcm` writes a DTS stream's channels in ffmpeg's order for DTS, whose layouts name the
+core's surrounds as the side pair: 6.1 as FL FR FC LFE BC SL SR, the centre surround before the
+surrounds, where AAC's 6.1 keeps ffmpeg's "6.1(back)", the back pair first.
+
+Dynamic range control, where the host asks for it, applies the same gain to every channel but
+LFE, extension channels and 96 kHz frames included, after the downmixes are undone, so that the
+undoing stays exact.
+
+Why: DTS ES discs, DTS 96/24 music and DTS-HD High Resolution tracks carry their extra channels
+and their high band in these extensions; ffmpeg decodes them, so the core alone was other audio
+and such streams were left to ffmpeg. Clause 6 is free. The undocumented details were each
+settled by crafted streams that tell the readings apart, and the result checked on real streams:
+a DTS ES 6.1 track and a DTS-HD High Resolution 7.1 track at 96 kHz decode to within 4e-6 of
+ffmpeg's output on every channel, the core's own tolerance. Following ffmpeg's LFE
+interpolation, where the specification prints another, keeps 96 kHz LFE within that tolerance
+too; the two differ by half a sample at 96 kHz below 375 Hz, which no one hears. Damage handled
+as ffmpeg handles it keeps the samples around a damaged frame as ffmpeg gives them, which losing
+the frame wouldn't: a stream with one XCH sync word or XXCH header broken decodes to within 4e-6
+of ffmpeg's output throughout. ffmpeg's decoder loses 32 samples of alignment for the rest of a
+stream after damaged X96 data, which can't be followed; the core alone at 96 kHz is what the
+specification gives. What ffmpeg's
+decoder refuses or does at random can't be checked against it, so it is left to the host's
+fallback, as the lossless decoder leaves what it can't match.
+
+Date: 2026-12-16

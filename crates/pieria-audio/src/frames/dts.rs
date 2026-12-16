@@ -3,7 +3,7 @@
 use pieria_core::Error;
 use pieria_pcm::Audio;
 
-use super::{Sent, cached};
+use super::Sent;
 use crate::sink::Sink;
 
 /// A DTS stream's decoders, and the speakers of the channels last decoded.
@@ -24,8 +24,8 @@ pub(crate) struct DtsFrames {
     /// after the frame fails, it isn't lossless audio without its core.
     substream: Option<Place>,
     lossless: pieria_dts::Lossless,
-    /// The core's channels as `pieria_headers::ac3::location` bits, and their speakers.
-    layout: Option<(u16, Vec<u32>)>,
+    /// The speakers of the channels the core decoder gave last, in order.
+    order: Vec<u32>,
     /// The lossless asset's `bOne2OneMapChannels2Speakers`, as the last static fields said.
     one_to_one: Option<bool>,
     /// The lossless channels' speaker bits, and their speakers in order.
@@ -67,8 +67,9 @@ fn after(at: Option<Place>, size: Option<usize>, samples: u32, rate: u32) -> Opt
 
 /// Decodes a DTS frame: its DTS-HD substream's lossless audio, where it has some, as the
 /// integers ffmpeg gives, else the core alone. Lossless channels coded over the core take it as
-/// `pieria_dts::FixedDecoder` decodes it. A frame with extensions to its core other than
-/// lossless audio is refused, as ffmpeg decodes it to other audio; so is lossless audio this
+/// `pieria_dts::FixedDecoder` decodes it. The core's XCH, XXCH and X96 extensions are decoded
+/// with it; a frame with others but lossless audio (XBR, LBR) is refused, as ffmpeg decodes it
+/// to other audio; so is lossless audio this
 /// decoder doesn't decode (`pieria_dts::Lossless`), and lossless channels over a core the
 /// fixed-point decoder doesn't decode.
 pub(super) fn dts(
@@ -163,16 +164,21 @@ pub(super) fn dts(
             .map(|flow| (flow, found.size)));
     }
     let (frame, used) = frames.core.decode(data)?;
-    // ffmpeg decodes these too, to more channels, a higher rate or lossless audio, so the core
-    // alone wouldn't be the same audio.
-    if frame.substream || frame.core.extension.is_some() {
+    // ffmpeg decodes what the decoder steps over too, to more channels, more resolution or
+    // lossless audio, so the rest alone wouldn't be the same audio.
+    if !frame.complete {
         return Err(Error::Unsupported {
             at: 0,
-            what: "DTS with extensions to its core",
+            what: "DTS with extensions to its core Pieria doesn't decode",
         });
     }
-    let order = cached(&mut frames.layout, frame.locations);
+    if frames.order != frame.speakers {
+        frames.order = frame.speakers.to_vec();
+    }
+    if frame.damaged {
+        sink.damaged();
+    }
     Ok(sink
-        .send(&Audio::Float(frame.audio), order)
+        .send(&Audio::Float(frame.audio), &frames.order)
         .map(|flow| (flow, used)))
 }

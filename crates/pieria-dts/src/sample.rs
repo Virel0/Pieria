@@ -57,15 +57,7 @@ impl Sample for i32 {
     /// The step times the scale factor cut to its top 23 bits, times the index, rounded: what
     /// ffmpeg's fixed-point path gives.
     fn dequantize(q: i32, abits: u8, scale: u32, _adjust: f32) -> Self {
-        let step = u64::from(STEP.get(usize::from(abits)).copied().unwrap_or(0));
-        let product = step * u64::from(scale);
-        let cut = (u64::BITS - product.leading_zeros()).saturating_sub(23);
-        let x = i64::from(q) * (product >> cut) as i64;
-        if cut > 22 {
-            return x.wrapping_shl(cut - 22) as i32;
-        }
-        let shift = 22 - cut;
-        ((x + ((1 << shift) >> 1)) >> shift) as i32
+        Step::new(abits, scale).apply(q)
     }
 
     fn vector(e: i8, scale: u32) -> Self {
@@ -90,5 +82,36 @@ impl Sample for i32 {
 
     fn scaled(source: Self, scale: f32) -> Self {
         (source as f32 * scale) as i32
+    }
+}
+
+/// The fixed-point core's step for one quantizer and scale factor: the step (D.2.1, over 2^22)
+/// times the scale factor cut to its top 23 bits, and the bits cut, for [`Step::apply`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Step {
+    top: i64,
+    cut: u32,
+}
+
+impl Step {
+    /// The step of quantizer `abits` with scale factor `scale`.
+    pub(crate) fn new(abits: u8, scale: u32) -> Self {
+        let step = u64::from(STEP.get(usize::from(abits)).copied().unwrap_or(0));
+        let product = step * u64::from(scale);
+        let cut = (u64::BITS - product.leading_zeros()).saturating_sub(23);
+        Self {
+            top: (product >> cut) as i64,
+            cut,
+        }
+    }
+
+    /// Quantization index `q` times the step, rounded: what ffmpeg's fixed-point path gives.
+    pub(crate) fn apply(self, q: i32) -> i32 {
+        let x = i64::from(q) * self.top;
+        if self.cut > 22 {
+            return x.wrapping_shl(self.cut - 22) as i32;
+        }
+        let shift = 22 - self.cut;
+        ((x + ((1 << shift) >> 1)) >> shift) as i32
     }
 }

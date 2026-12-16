@@ -9,7 +9,8 @@ ADPCM; high-frequency vectors; and the LFE channel's samples and interpolation b
 decoding is shared with the floating-point core, generic over the kind of sample. What wasn't
 measured is refused, so that lossless audio over it is refused too rather than decoded nearly: the
 perfect reconstruction filter, LFE interpolation by 128, joint intensity, sum and difference coding,
-scale factor adjustments, core extensions (XCH, X96, XXCH), subband samples past 24 bits, and slots
+scale factor adjustments, core extensions (XCH, X96, XXCH, in the core frame or as XBR, XXCH or X96
+in the substream's first asset), subband samples past 24 bits, and slots
 whose subband sample magnitudes sum past 2^24. A core this decoder refuses is left out, and lossless
 channels over it are refused, as are channels over a core of another length or without the channel;
 a damaged core is damage. After a frame it missed, as one that failed or one the host says it lost,

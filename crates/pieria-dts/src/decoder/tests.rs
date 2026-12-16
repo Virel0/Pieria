@@ -1,5 +1,7 @@
 use super::*;
 
+mod damage;
+mod extended;
 mod writer;
 
 use writer::{Random, Spec};
@@ -46,6 +48,9 @@ fn five_one() -> Spec {
         vq_start: vec![32; 5],
         predict: false,
         history: true,
+        extension: None,
+        extended: false,
+        es: false,
     }
 }
 
@@ -105,6 +110,9 @@ fn crafted() -> Vec<(&'static str, Vec<u8>)> {
         ("crafted-adpcm.dts", stream(&adpcm, 3, 4)),
         ("crafted-vq.dts", stream(&vq, 3, 5)),
     ]
+    .into_iter()
+    .chain(extended::crafted())
+    .collect()
 }
 
 /// Writes the crafted streams into the folder `PIERIA_WRITE_CRAFTED` names, for `make.sh`, and

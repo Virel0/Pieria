@@ -179,6 +179,12 @@ mod built {
     pub(super) const ABITS: [Book; 5] = [A12, B12, C12, D12, E12];
     /// The books for scale factors, by `SHUFF` 0 to 4 (table 5-24).
     pub(super) const SCALES: [Book; 5] = [SA129, SB129, SC129, SD129, SE129];
+    /// The books for X96's bit allocation index differences, by `BHUFF96` 0 to 6, without and
+    /// with `HIGHRESFLAG96K` (table 6-7).
+    pub(super) const ABITS96: [[Book; 7]; 2] = [
+        [A17, B17, C17, D17, E17, F17, G17],
+        [A33, B33, C33, D33, E33, F33, G33],
+    ];
     /// The Huffman books for subband samples, by `ABITS` 1 to 10 and `SEL` (table 5-26).
     pub(super) const AUDIO: [&[Book]; 10] = [
         &[A3],
@@ -202,6 +208,14 @@ pub(crate) fn tmode(thuff: u8) -> Option<Book> {
 /// The book for bit allocation indexes that `BHUFF` names, if it names one.
 pub(crate) fn abits(bhuff: u8) -> Option<Book> {
     built::ABITS.get(usize::from(bhuff)).copied()
+}
+
+/// The book for X96's bit allocation index differences that `BHUFF96` names, if it names one.
+pub(crate) fn abits96(bhuff: u8, highres: bool) -> Option<Book> {
+    built::ABITS96
+        .get(usize::from(highres))?
+        .get(usize::from(bhuff))
+        .copied()
 }
 
 /// The book for scale factors that `SHUFF` names, if it names one.

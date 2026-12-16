@@ -41,7 +41,8 @@ def channels(path):
 def main():
     folder = sys.argv[1]
     for name in sorted(os.listdir(folder)):
-        if not name.endswith(".dts"):
+        # The streams with extensions have their own reference, extensions.py's.
+        if not name.endswith(".dts") or name.startswith("ext-"):
             continue
         path = os.path.join(folder, name)
         n = channels(path)

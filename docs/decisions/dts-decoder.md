@@ -21,9 +21,11 @@ A call decodes one core frame: its blocks of 32 samples per channel (512 in most
 planar `f32` `FloatBlock`, full scale at 1, ordered by location as the AC-3 decoder orders them
 (left, centre, right, the surrounds, LFE last, as `pieria_headers::ac3::location` bits), with
 the frame's `AMODE` and LFE flag, its header as `pieria_headers::dts` reads it, and its dialogue
-normalisation, which isn't applied. An extension inside the core frame (XCH, X96, XXCH) and a
-DTS-HD extension substream after it are stepped over, and the call takes the substream's bytes
-too: the core is a whole mix of up to 5.1 of its own. Dynamic range coefficients are applied
+normalisation, which isn't applied. The extensions inside the core frame (XCH, X96, XXCH) and in
+a DTS-HD extension substream after it are decoded as `dts-extensions.md` says, their channels
+after the core's; what the decoder doesn't decode of them is stepped over, the frame marked
+incomplete, and the call takes the substream's bytes too: the core is a whole mix of up to 5.1
+of its own. Dynamic range coefficients are applied
 only when the host asks, scaled in decibels as for AC-3. C.3.6 leaves the filter bank's output
 scale open; it is 2^−15.5, where ffmpeg puts it, and the LFE channel's interpolated samples are
 24-bit PCM, scaled by 2^−23. A frame decodes to the same samples on every run.

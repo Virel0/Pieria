@@ -93,6 +93,19 @@ pub struct DtsHdAsset {
     pub one_to_one: Option<bool>,
     /// Where the asset's lossless (XLL) data are, if it has any.
     pub xll: Option<XllPlace>,
+    /// Where the asset's XXCH data are in the substream, if it has some.
+    pub xxch: Option<ComponentPlace>,
+    /// Where the asset's X96 data are in the substream, if it has some.
+    pub x96: Option<ComponentPlace>,
+}
+
+/// Where a coding component's data sit among an asset's data (table 7-7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ComponentPlace {
+    /// Bytes from the start of the asset's data, past the components before it.
+    pub offset: usize,
+    /// Its bytes (`nuExSSXXCHFsize`, `nuExSSX96Fsize`).
+    pub size: usize,
 }
 
 /// Where an asset's lossless (XLL) data sit among its data, and how they're scheduled (table
@@ -213,7 +226,7 @@ fn asset(r: &mut BitReader<'_>, ctx: &Context) -> Result<DtsHdAsset, Error> {
     };
     let mixing = dynamic_metadata(r, ctx, &s)?;
     let coding_mode = byte(r, 2)?;
-    let (components, xll) = navigation(r, coding_mode, ctx.size_bits)?;
+    let (components, places) = navigation(r, coding_mode, ctx.size_bits)?;
     let end = start.saturating_add(size * 8);
     let dts_x = if decoder_settings(r, end, ctx, &s, mixing, components)? {
         dts_x(r, end, components)?
@@ -236,18 +249,28 @@ fn asset(r: &mut BitReader<'_>, ctx: &Context) -> Result<DtsHdAsset, Error> {
         dts_x,
         size: 0,
         one_to_one: ctx.static_fields.then_some(s.one_to_one),
-        xll,
+        xll: places.xll,
+        xxch: places.xxch,
+        x96: places.x96,
     })
 }
 
+/// Where an asset's XLL, XXCH and X96 data are among its data.
+#[derive(Default)]
+struct Places {
+    xll: Option<XllPlace>,
+    xxch: Option<ComponentPlace>,
+    x96: Option<ComponentPlace>,
+}
+
 /// Reads the coding components and their navigation fields (table 7-7, by `nuCodingMode`),
-/// and where the lossless data are among the asset's data: after the components before it, in
-/// the order the table gives their sizes.
+/// and where the lossless, XXCH and X96 data are among the asset's data: after the components
+/// before them, in the order the table gives their sizes.
 fn navigation(
     r: &mut BitReader<'_>,
     coding_mode: u8,
     size_bits: u32,
-) -> Result<(u16, Option<XllPlace>), Error> {
+) -> Result<(u16, Places), Error> {
     let components = match coding_mode {
         0 => u16::try_from(r.read_bits(12)?).unwrap_or(0),
         1 => components::XLL,
@@ -260,20 +283,30 @@ fn navigation(
         before += r.read_bits(14)? + 1; // nuExSSCoreFsize
         skip_if(r, 2)?; // nuExSSCoreSyncDistInFrames
     }
+    let mut places = Places::default();
     for (component, bits) in [
         (components::XBR, 14),
         (components::XXCH, 14),
         (components::X96, 12),
     ] {
         if coding_mode == 0 && has(component) {
-            before += r.read_bits(bits)? + 1;
+            let size = r.read_bits(bits)? + 1;
+            let place = Some(ComponentPlace {
+                offset: usize::try_from(before).unwrap_or(usize::MAX),
+                size: usize::try_from(size).unwrap_or(usize::MAX),
+            });
+            match component {
+                components::XXCH => places.xxch = place,
+                components::X96 => places.x96 = place,
+                _ => {}
+            }
+            before += size;
         }
     }
     if has(components::LBR) {
         before += r.read_bits(14)? + 1; // nuExSSLBRFsize
         skip_if(r, 2)?;
     }
-    let mut xll = None;
     if has(components::XLL) {
         let size = r.read_bits(size_bits)? + 1; // nuExSSXLLFsize
         let mut sync = None;
@@ -284,7 +317,7 @@ fn navigation(
             let offset = r.read_bits(size_bits)?;
             sync = Some((usize::try_from(offset).unwrap_or(usize::MAX), delay));
         }
-        xll = Some(XllPlace {
+        places.xll = Some(XllPlace {
             offset: usize::try_from(before).unwrap_or(usize::MAX),
             size: usize::try_from(size).unwrap_or(usize::MAX),
             sync,
@@ -297,7 +330,7 @@ fn navigation(
         r.skip_bits(14 + 8)?; // nuExSSAuxFsize, nuAuxCodecID
         skip_if(r, 3)?;
     }
-    Ok((components, xll))
+    Ok((components, places))
 }
 
 /// Steps over the fields after the navigation data (table 7-7): the DTS-HD stream ID,
