@@ -129,9 +129,18 @@ fields_from() {
 }
 fields_from mbaff-paff fF
 
+# Cb and Cr scaled apart, which no encoder at hand writes: CABAC High with 8x8 transforms and
+# B-frames, its picture parameter set written anew by the `chroma` example with chroma QP
+# offsets -4 (Cb) and 5 (Cr) and eight scaling lists of its own, Cb's and Cr's apart. A decoder
+# taking Cr's list, QP or deblocking tC0 from Cb's gives other pictures.
+h264 chroma-source 128x96 10 -bf 2 -x264-params 8x8dct=1:qp=30:ref=2
+cargo run --quiet --release -p pieria-h264 --example chroma -- chroma-offsets.h264 \
+  chroma-source.h264 -4 5
+rm chroma-source.h264
+
 for name in cavlc-intra-nodb cavlc-intra cavlc-main cavlc-high cabac-temporal cabac-weights \
   cabac-idc1 crop-122x92 cabac-idc2 cabac-idc2-4x4 cabac-idc1-8x8 joined-a-b-a paff-fields \
-  paff-mixed paff-unpaired mbaff-cabac mbaff-cavlc mbaff-paff; do
+  paff-mixed paff-unpaired mbaff-cabac mbaff-cavlc mbaff-paff chroma-offsets; do
   ffmpeg -hide_banner -loglevel error -cpuflags 0 -i "$name.h264" -fps_mode passthrough \
     -noautoscale -pix_fmt nv12 \
     -f framehash -hash crc32 - | awk -F', *' '!/^#/ { print $NF }' > "$name.crc"
