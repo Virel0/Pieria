@@ -4,11 +4,14 @@
 //! (`docs/decisions/h264-cpu-decoder.md`).
 //!
 //! A row is final once the deblocking filter has passed the row below it, whose top edges
-//! change its last lines. Rows are written once each, into [`OnceLock`]s, and the count of
-//! rows published so far is kept under a lock with a condition variable for readers to wait
-//! on. On one thread nothing reads a picture before it is done, so its planes and motion are
-//! moved in whole instead, with no copy. Buffers come back to a pool when the picture is
-//! dropped, so a stream doesn't allocate a picture's worth of memory for every picture.
+//! change its last lines. A row's samples are copied once into whole planes shared with the
+//! readers, filled from the top ([`shared::Plane`], `docs/decisions/h264-shared-planes.md`), so
+//! a reader reads them as it reads a picture held whole; its motion is written once into a
+//! [`OnceLock`]. The count of rows published so far is kept under a lock with a condition
+//! variable for readers to wait on. On one thread nothing reads a picture before it is done, so
+//! its planes and motion are moved in whole instead, with no copy. Buffers come back to a pool
+//! when the picture is dropped, so a stream doesn't allocate a picture's worth of memory for
+//! every picture.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
@@ -16,14 +19,14 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use pieria_core::{Error, Limits};
 
 use crate::picture::{Current, Motion, Planes};
+use shared::Plane;
 
-/// One macroblock row of a picture: 16 luma lines and 8 lines of each chroma component, and
-/// the motion of its blocks (four rows of 4x4 blocks, two of 8x8 blocks).
+mod shared;
+
+/// The motion of one macroblock row of a picture's blocks (four rows of 4x4 blocks, two of 8x8
+/// blocks).
 #[derive(Debug, Default)]
 pub(crate) struct Row {
-    y: Vec<u8>,
-    cb: Vec<u8>,
-    cr: Vec<u8>,
     mv: Vec<[[i16; 2]; 2]>,
     refs: Vec<[i8; 2]>,
     pics: Vec<[i32; 2]>,
@@ -54,6 +57,8 @@ pub(crate) struct Spare {
     /// the pool, so a stream that turns smaller doesn't keep the larger pictures' buffers.
     width: usize,
     rows: Vec<Row>,
+    /// Buffers of shared planes: Y, Cb and Cr.
+    planes: Vec<[Vec<u8>; 3]>,
     pub(crate) wholes: Vec<Whole>,
 }
 
@@ -66,6 +71,8 @@ pub(crate) struct Frame {
     pub(crate) mbs_x: usize,
     pub(crate) mbs_y: usize,
     rows: Vec<OnceLock<Row>>,
+    /// Y, Cb and Cr filled from the top as rows are published, once the first is.
+    shared: OnceLock<[Plane; 3]>,
     whole: OnceLock<Whole>,
     keep: Keep,
     /// Rows published, from the top: read without the lock when enough are.
@@ -103,6 +110,7 @@ impl Frame {
             mbs_x,
             mbs_y,
             rows: (0..mbs_y).map(|_| OnceLock::new()).collect(),
+            shared: OnceLock::new(),
             whole: OnceLock::new(),
             keep: Keep::All,
             published: AtomicUsize::new(0),
@@ -134,38 +142,63 @@ impl Frame {
         let end = range.end.min(self.mbs_y);
         // Only this frame's own thread publishes, so the rows below the count are set.
         let start = range.start.max(self.published.load(Ordering::Acquire));
+        if start < end {
+            self.append_samples(pic, end);
+        }
         for r in start..end {
             if let Some(cell) = self.rows.get(r)
                 && cell.get().is_none()
             {
-                let _ = cell.set(self.copy_row(pic, r));
+                let _ = cell.set(self.copy_motion(pic, r));
             }
         }
         self.say_published(end);
     }
 
-    /// Row `r` of `pic`, in buffers from the pool where it has some.
-    fn copy_row(&self, pic: &Current, r: usize) -> Row {
+    /// Copies the samples of `pic`'s rows from the first not yet in the shared planes to `end`
+    /// into them, taking the planes' buffers from the pool, or allocating them, first.
+    fn append_samples(&self, pic: &Current, end: usize) {
+        let (w, cw) = (self.width(), self.width() / 2);
+        let planes = self.shared.get_or_init(|| {
+            let spare = self.pool.as_ref().and_then(|p| {
+                let mut spare = p.lock().unwrap_or_else(PoisonError::into_inner);
+                spare.planes.pop()
+            });
+            let sizes = [
+                w * self.height(),
+                cw * self.height() / 2,
+                cw * self.height() / 2,
+            ];
+            let [y, cb, cr] = spare.unwrap_or_default();
+            let fit = |mut buffer: Vec<u8>, size: usize| {
+                buffer.resize(size, 0);
+                Plane::new(buffer)
+            };
+            [fit(y, sizes[0]), fit(cb, sizes[1]), fit(cr, sizes[2])]
+        });
+        let [y, cb, cr] = planes;
+        for (plane, src, line, lines) in [
+            (y, &pic.planes.y, w, 16),
+            (cb, &pic.planes.cb, cw, 8),
+            (cr, &pic.planes.cr, cw, 8),
+        ] {
+            // Rows go in whole and in order, so the next one is the filled part's length on.
+            let from = plane.filled().len();
+            let to = end * lines * line;
+            if let Some(rows) = src.get(from..to.min(plane.len())) {
+                plane.append(rows);
+            }
+        }
+    }
+
+    /// The motion of row `r` of `pic`, in buffers from the pool where it has some.
+    fn copy_motion(&self, pic: &Current, r: usize) -> Row {
         let mut row = self
             .pool
             .as_ref()
             .and_then(|p| p.lock().unwrap_or_else(PoisonError::into_inner).rows.pop())
             .unwrap_or_default();
-        let w = self.width();
         let (w4, w8) = (self.mbs_x * 4, self.mbs_x * 2);
-        let fill = |dst: &mut Vec<u8>, src: &[u8], at: usize, n: usize| {
-            dst.clear();
-            dst.extend_from_slice(src.get(at..at + n).unwrap_or_default());
-        };
-        // The planes as held may start below the picture's top, never below a row to publish.
-        debug_assert!(
-            r >= pic.planes.first,
-            "row {r} let go of before it was published"
-        );
-        let held = r.saturating_sub(pic.planes.first);
-        fill(&mut row.y, &pic.planes.y, held * 16 * w, 16 * w);
-        fill(&mut row.cb, &pic.planes.cb, held * 8 * (w / 2), 8 * (w / 2));
-        fill(&mut row.cr, &pic.planes.cr, held * 8 * (w / 2), 8 * (w / 2));
         let m = &pic.motion;
         row.mv.clear();
         row.refs.clear();
@@ -236,42 +269,31 @@ impl Frame {
         self.wait(self.mbs_y);
     }
 
-    /// The whole planes, Y, Cb and Cr, if the picture was moved in whole: a reader taking many
-    /// lines takes them from these directly.
+    /// The planes, Y, Cb and Cr, as far as they are published: whole if the picture was moved
+    /// in whole, else the shared planes' filled parts, the lines past them left out. A reader
+    /// taking many lines takes them from these directly.
     pub(crate) fn whole_planes(&self) -> Option<[&[u8]; 3]> {
-        self.whole
+        if let Some((p, _)) = self.whole.get() {
+            return Some([&p.y[..], &p.cb[..], &p.cr[..]]);
+        }
+        self.shared
             .get()
-            .map(|(p, _)| [&p.y[..], &p.cb[..], &p.cr[..]])
+            .map(|[y, cb, cr]| [y.filled(), cb.filled(), cr.filled()])
     }
 
     /// Luma line `y`, whose row must be published; empty where it isn't.
     pub(crate) fn luma(&self, y: usize) -> &[u8] {
         let w = self.width();
-        if let Some((planes, _)) = self.whole.get() {
-            return planes.y.get(y * w..(y + 1) * w).unwrap_or_default();
-        }
-        self.rows
-            .get(y / 16)
-            .and_then(OnceLock::get)
-            .and_then(|r| r.y.get((y % 16) * w..(y % 16 + 1) * w))
-            .unwrap_or_default()
+        let [plane, ..] = self.whole_planes().unwrap_or_default();
+        plane.get(y * w..(y + 1) * w).unwrap_or_default()
     }
 
     /// Line `y` of chroma component `comp` (0 for Cb, 1 for Cr).
     pub(crate) fn chroma(&self, comp: usize, y: usize) -> &[u8] {
         let w = self.width() / 2;
-        if let Some((planes, _)) = self.whole.get() {
-            let plane = if comp == 0 { &planes.cb } else { &planes.cr };
-            return plane.get(y * w..(y + 1) * w).unwrap_or_default();
-        }
-        self.rows
-            .get(y / 8)
-            .and_then(OnceLock::get)
-            .and_then(|r| {
-                let plane = if comp == 0 { &r.cb } else { &r.cr };
-                plane.get((y % 8) * w..(y % 8 + 1) * w)
-            })
-            .unwrap_or_default()
+        let [_, cb, cr] = self.whole_planes().unwrap_or_default();
+        let plane = if comp == 0 { cb } else { cr };
+        plane.get(y * w..(y + 1) * w).unwrap_or_default()
     }
 
     /// The vectors of 4x4 block (`x`, `y`) of the picture's grid.
@@ -354,6 +376,9 @@ impl Drop for Frame {
         spare
             .rows
             .extend(self.rows.iter_mut().filter_map(OnceLock::take));
+        spare
+            .planes
+            .extend(self.shared.take().map(|p| p.map(Plane::into_vec)));
         spare.wholes.extend(self.whole.take());
     }
 }
