@@ -49,6 +49,28 @@ compressed header's syntax, and keeps what persists from frame to frame;
   `coded_extent` is the largest frame so far, its crop the frame's own size, so a decoder can tell
   a frame larger than its session.
 
+- **VA-API** (`Vaapi::vp9_decoder`): `VADecPictureParameterBufferVP9` with the surfaces of all
+  eight reference slots and the three references as indexes into them, and one
+  `VASliceParameterBufferVP9` covering the whole frame, with each segment's reference and skip
+  features, loop filter levels and quantizers (only the first segment's without segmentation),
+  translated from libva 2.24.1's `va/va_dec_vp9.h` with sizes and offsets checked at build time
+  against a C compiler's. The frame's bytes go in whole; `frame_header_length_in_bytes` is the
+  uncompressed header's length and `first_partition_size` the compressed header's.
+- **NVDEC** (`pieria_nvenc::nvdec::Vp9Decoder`): `CUVIDVP9PICPARAMS` from nv-codec-headers
+  n12.1.14.1's `dynlink_cuviddec.h`, the frame's bytes as one slice at offset 0. Its fields
+  aren't described there beyond their names, so they take what the names say: the references'
+  surfaces (`LastRefIdx`, `GoldenRefIdx`, `AltRefIdx`, and `activeRefIdx` likewise),
+  `frameTagSize` the uncompressed header's length, `offsetToDctParts` the compressed header's,
+  `qpYAc` `base_q_idx` and `qpYDc`, `qpChDc`, `qpChAc` the three deltas, the loop filter deltas
+  as their two's complement. A frame of another size than the first is refused, as for AV1
+  (nvdec.md).
+- **Inputs:** IVF whose header names VP9 (`VP90`), and VP9 in Matroska, WebM or MP4, each frame
+  or superframe whole (`pieria_remux::Elementary`).
+- **Choosing:** `gpu-decode` decodes VP9 only with `--api vaapi` or `--api nvdec`; `auto`, and
+  Vulkan Video, refuse it (exit status 4). Pieria has no Vulkan Video VP9 decoder: its standard
+  header structures (`vulkan_video_codec_vp9std.h`) aren't among the Khronos headers at hand.
+  `transcode` refuses VP9 as before.
+
 Why: Melete converts the VP9 trailers it fetches to HEVC with ffmpeg, so Pieria needs to decode
 VP9 to stand in for it, and the GPUs at hand decode VP9: through Intel's VA-API driver, and
 NVIDIA's NVDEC and Vulkan Video. The
@@ -57,6 +79,11 @@ interfaces keep VP9's probability contexts themselves, so the parts of the speci
 only a decoder of the tiles needs (default tables, adaptation, the tile syntax) are left for a
 CPU decoder, if one is ever written. Each check above keeps a frame a decoder of the
 specification would refuse away from a driver. The front end was checked against ffmpeg's
-`trace_headers` filter, a black box, on every frame of the committed test streams.
+`trace_headers` filter, a black box, on every frame of the committed test streams. Through
+Intel's VA-API driver and through NVDEC, every frame of every stream tried matched ffmpeg's
+software decoder (docs/observations/vaapi-vp9-decode.md, nvdec-vp9-decode.md), faster and with
+less CPU; still `auto` leaves VP9 to ffmpeg until every interface Pieria would choose from,
+Vulkan Video's included, has been seen to decode it exactly, and the streams tried had no
+intra-only frames, `show_existing_frame` or changes of size.
 
 Date: 2026-12-16
