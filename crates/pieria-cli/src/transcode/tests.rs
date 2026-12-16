@@ -58,6 +58,11 @@ fn the_depth_follows_the_codec_and_tone_mapping() {
     o.encoder.codec = VideoCodec::H264;
     o.depth = None;
     assert_eq!(target_depth(&o, 10), 8);
+    o.encoder.codec = VideoCodec::Av1;
+    assert_eq!(target_depth(&o, 10), 8, "tone-mapped");
+    o.processing.tonemap = None;
+    assert_eq!(target_depth(&o, 10), 10);
+    assert_eq!(target_depth(&o, 8), 8);
 }
 
 #[test]

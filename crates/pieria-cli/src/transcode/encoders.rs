@@ -27,6 +27,9 @@ pub(crate) const MOST_PICTURES: u32 = 1 << 15;
 pub(crate) enum VideoCodec {
     H264,
     H265,
+    /// AV1, through Vulkan Video only, and only when `--encoder vulkan` asks: `auto` doesn't
+    /// choose it until it has been proven in use (`docs/decisions/vulkan-av1-encode.md`).
+    Av1,
 }
 
 impl VideoCodec {
@@ -35,6 +38,7 @@ impl VideoCodec {
         match self {
             Self::H264 => "h264",
             Self::H265 => "h265",
+            Self::Av1 => "av1",
         }
     }
 }
@@ -173,25 +177,37 @@ fn nvenc_codec(codec: VideoCodec, depth: u8) -> Option<pieria_nvenc::Codec> {
     }
 }
 
-/// Vulkan Video's H.264 encoder, on `gpu` once opened.
+/// Vulkan Video's encoder, on `gpu` once opened: H.264 at 8 bits, or AV1 at 8 or 10 bits (which
+/// the options take only with `--encoder vulkan`).
 fn open_vulkan<'g>(
     gpu: &'g mut Option<Gpu>,
     wanted: &Wanted,
     shape: &Shape,
     device: Option<usize>,
 ) -> Result<Box<dyn VideoEncoder + 'g>, Failure> {
-    if wanted.codec != VideoCodec::H264 || shape.depth != 8 {
-        return Err(unsupported("Vulkan Video encodes H.264 at 8 bits so far"));
-    }
+    let codec = vulkan_codec(wanted.codec, shape.depth)?;
     let limits = Limits::default();
     let gpu = match gpu {
         Some(gpu) => gpu,
         None => gpu.insert(Gpu::open(&limits).map_err(|e| vulkan_failure(&e))?),
     };
     let encoder = gpu
-        .h264_encoder(device, &settings(wanted, shape))
+        .encoder(codec, device, &settings(wanted, shape))
         .map_err(|e| vulkan_failure(&e))?;
     Ok(Box::new(Vulkan(encoder)))
+}
+
+/// The Vulkan encoder's codec for `codec` at `depth` bits, or why it isn't one.
+fn vulkan_codec(codec: VideoCodec, depth: u8) -> Result<pieria_gpu::encode::Codec, Failure> {
+    use pieria_gpu::encode::Codec;
+    match (codec, depth) {
+        (VideoCodec::H264, 8) => Ok(Codec::H264),
+        (VideoCodec::Av1, 8) => Ok(Codec::Av1),
+        (VideoCodec::Av1, 10) => Ok(Codec::Av1_10),
+        _ => Err(unsupported(
+            "Vulkan Video encodes H.264 at 8 bits and AV1 at 8 or 10 here",
+        )),
+    }
 }
 
 /// The settings Vulkan Video's and VA-API's encoders take.

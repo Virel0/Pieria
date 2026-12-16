@@ -43,6 +43,9 @@ pub fn init_segment(tracks: &[TrackSetup]) -> Result<Vec<u8>, Error> {
         if tracks.iter().any(|t| t.entry.dolby()) {
             w.bytes(b"dby1");
         }
+        if tracks.iter().any(|t| t.entry.av1()) {
+            w.bytes(b"av01");
+        }
         w.bytes(b"mp41");
         Ok(())
     })?;

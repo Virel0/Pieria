@@ -126,3 +126,50 @@ fn a_record_needs_its_parameter_sets() {
     };
     assert!(no_vps.record(VideoCodec::H265).is_err());
 }
+
+/// AV1 as the Vulkan encoder writes it: temporal units, each with its temporal delimiter, the
+/// sequence header before each key frame (`pieria-gpu`'s test stream, two segments of a key
+/// frame and an inter frame).
+fn av1_stream() -> Vec<u8> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../pieria-gpu/tests/files/av1-ipp-8-64x64.obu");
+    std::fs::read(path).unwrap()
+}
+
+#[test]
+fn splits_av1_into_temporal_units_without_their_delimiters() {
+    let stream = av1_stream();
+    let mut sets = ParameterSets::default();
+    let samples = samples(VideoCodec::Av1, &stream, &mut sets).unwrap();
+    let keys: Vec<bool> = samples.iter().map(|s| s.keyframe).collect();
+    assert_eq!(keys, [true, false, true, false]);
+    let header = sets.sps.clone().unwrap();
+    assert_eq!(header[0] >> 3 & 0x0F, 1, "a sequence header OBU");
+    for sample in &samples {
+        assert_ne!(sample.data[0] >> 3 & 0x0F, 2, "no temporal delimiter");
+        assert_eq!(sample.data.starts_with(&header), sample.keyframe);
+    }
+    let total: usize = samples.iter().map(|s| s.data.len()).sum();
+    assert_eq!(
+        total + 4 * 2,
+        stream.len(),
+        "every OBU kept but the delimiters"
+    );
+    let record = sets.record(VideoCodec::Av1).unwrap();
+    let parsed = pieria_headers::av1::parse_av1_config(&record).unwrap();
+    assert_eq!(parsed.config_obus, header);
+    assert!(sets.record(VideoCodec::H264).is_err(), "no SPS or PPS");
+}
+
+#[test]
+fn refuses_av1_segments_with_another_sequence_header() {
+    let stream = av1_stream();
+    let mut sets = ParameterSets::default();
+    samples(VideoCodec::Av1, &stream, &mut sets).unwrap();
+    let mut other = sets.sps.clone().unwrap();
+    let last = other.len() - 1;
+    other[last] ^= 0x01;
+    sets.sps = Some(other);
+    assert!(samples(VideoCodec::Av1, &stream, &mut sets).is_err());
+    assert!(ParameterSets::default().record(VideoCodec::Av1).is_err());
+}
