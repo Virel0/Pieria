@@ -268,3 +268,34 @@ fn a_correction_file_without_blocks_is_searched_once() {
         assert!(read <= 2 << 20, "{read} bytes read on {threads} threads");
     }
 }
+
+#[test]
+fn edge_files_match_wvunpack_without_the_correction_and_the_source_with_it() {
+    // hybrid-edges.py's files, in hybrid.txt's format: correction files of blocks with the
+    // cross-channel terms -1 and -2, and lossy 32-bit integers with ones shifted in.
+    let reference = std::fs::read_to_string(folder().join("hybrid-edges.txt")).unwrap();
+    let (mut lossy, mut lossless) = (0, 0);
+    for line in reference.lines() {
+        let f: Vec<&str> = line.split(' ').collect();
+        let wv = read(f[0]);
+        let expected = |hash: &str| Summary {
+            channels: f[1].parse().unwrap(),
+            kind: f[2].to_owned(),
+            samples: f[3].parse().unwrap(),
+            hash: u64::from_str_radix(hash, 16).unwrap(),
+        };
+        let wvc = (f[5] != "-").then(|| read(&format!("{}c", f[0])));
+        for threads in [1, 3] {
+            let decoded = decode(&wv, None, threads).unwrap();
+            assert_eq!(decoded, expected(f[4]), "{}", f[0]);
+            if let Some(wvc) = &wvc {
+                let decoded = decode(&wv, Some(wvc), threads);
+                let decoded = decoded.map_err(|e| format!("{}: {e:?}", f[0])).unwrap();
+                assert_eq!(decoded, expected(f[5]), "{} with its correction", f[0]);
+            }
+        }
+        lossy += 1;
+        lossless += usize::from(wvc.is_some());
+    }
+    assert_eq!((lossy, lossless), (6, 4));
+}

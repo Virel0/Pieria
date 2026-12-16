@@ -387,5 +387,8 @@ pub(crate) fn cross(pairs: &mut [i32], pass: &Pass) {
     }
 }
 
+mod corrected;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use corrected::run_corrected;

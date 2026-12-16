@@ -8,7 +8,7 @@ use pieria_core::Error;
 use super::{Decoded, check_extra, checksum, invalid, split_extra};
 use crate::bits::Bits;
 use crate::correction::{Correction, Shaping};
-use crate::decorr::run;
+use crate::decorr::{run, run_corrected};
 use crate::float::{FloatInfo, rebuild};
 use crate::header::{Header, flag};
 use crate::hybrid::Hybrid;
@@ -58,7 +58,11 @@ pub(super) fn decode(
     if setup.passes.is_empty() && out.iter().any(|&s| s != 0) {
         return Err(invalid("a WavPack block without passes that isn't silent"));
     }
-    run(out, &setup.passes, stereo);
+    if correction.is_some() {
+        run_corrected(out, spare, &setup.passes, stereo);
+    } else {
+        run(out, &setup.passes, stereo);
+    }
     let joint = stereo && header.flags & flag::JOINT != 0;
     if correction.is_some() {
         for (r, &y) in spare.iter_mut().zip(out.iter()) {
@@ -145,10 +149,11 @@ fn finish(
 /// Integers in hybrid mode: they stop at the ends of the block's bytes per sample instead of
 /// wrapping, 32-bit ones decoded without their correction at 0x7FFFFF00 above. Where the sent
 /// bits are missing they are zeros, the rest stopping at its own ends first, and a 32-bit
-/// sample gets zeros for its ones or duplicates too. Bits shifted in after sent bits read from
-/// an extra bitstream wrap to 32 bits; otherwise they are shifted in whole before the sample
-/// stops at its ends. Either way a count of 32 or more shifts by its low five bits, 32 not at
-/// all (observed from wvunpack's output).
+/// sample gets zeros for its ones or duplicates too; without sent bits a 32-bit sample gets
+/// them, but zeros in its low 8 bits. Bits shifted in after sent bits read from an extra
+/// bitstream wrap to 32 bits; otherwise they are shifted in whole before the sample stops at
+/// its ends. Either way a count of 32 or more shifts by its low five bits, 32 not at all
+/// (observed from wvunpack's output).
 fn finish_ints(
     header: &Header,
     int32: Option<[u8; 4]>,
@@ -178,10 +183,18 @@ fn finish_ints(
     };
     let (mut z, mut o, mut d) = (u32::from(zeros), u32::from(ones), u32::from(dups));
     let wrap = sent > 0 && extra.is_some();
+    // The low bits a 32-bit sample decoded without its correction and the extra bitstream
+    // keeps clear.
+    let mut clear = 0;
     if bits == 32 && !corrected && extra.is_none() {
-        // A 32-bit sample decoded without its correction and the extra bitstream gets zeros
-        // where its ones or duplicates would go.
-        (z, o, d) = (z.max(o).max(d), 0, 0);
+        let count = z.max(o).max(d);
+        if sent > 0 {
+            // Zeros where its ones or duplicates would go.
+            (z, o, d) = (count, 0, 0);
+        } else {
+            // Ones or duplicates, as lossless, but none of them in the low 8 bits.
+            clear = (1i64 << (count & 31).min(8)) - 1;
+        }
     }
     for s in out.iter_mut() {
         let shifted = if wrap {
@@ -199,7 +212,7 @@ fn finish_ints(
                 v
             }
         };
-        *s = shifted.clamp(bottom, top) as i32;
+        *s = (shifted & !clear).clamp(bottom, top) as i32;
     }
     if sent > 0 {
         check_extra(extra.as_deref(), int32_checksum(out))?;
@@ -233,3 +246,6 @@ fn int32_checksum(out: &[i32]) -> u32 {
             .wrapping_add(v >> 16)
     })
 }
+
+#[cfg(test)]
+mod tests;

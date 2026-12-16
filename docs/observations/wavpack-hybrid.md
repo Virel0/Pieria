@@ -23,7 +23,11 @@ Every detail below was checked three ways:
   file, all but one (noted at the end) decode to `wvunpack -i`'s output sample for sample (floats
   bit for bit), and all 242 with their correction files to `wvunpack`'s lossless output; that is
   the encoder's input in the 230 compared with it, and in 9 more encoded with `--pre-quantize`,
-  which quantizes the input first, the quantized input.
+  which quantizes the input first, the quantized input. A second set of 410, made for
+  `docs/benchmarks/2026-12-15-wavpack-hybrid-speed.md` with `--cross-decorr` among the options,
+  found two details those had left out, both below: 21 correction files with terms -1 and -2
+  failed, and 4 lossy 32-bit files held at full scale gave 0 for 0x7FFFFF00. With them, all
+  410 decode to `wvunpack -i`'s output and all 207 with correction files to the source.
 - **The block checksums.** The header's checksum is of the lossy samples, the correction
   block's of the lossless ones (both as `wavpack-decorrelation.md` computes it); each matched in
   every block.
@@ -108,6 +112,19 @@ the rest is that place less the middle, negated with the sign. Residuals sent wh
 of runs, have no rest. The rests go onto the passes' output before mid/side: `-s0` files decode
 so in mono and with `-j1`; adding them after mid/side doesn't.
 
+The passes run on the lossy residuals, their weights and the samples they predict from staying
+lossy, except in one place: terms -1 and -2, which predict a channel from the other channel's
+sample of the same frame (`wavpack-decorrelation.md`), take that sample's lossless value. So a
+channel's rest grows, at each such pass, by the weighted prediction from the other channel's
+lossless sample less that from its lossy one; the weight still moves by the lossy sample. Found
+with `-cc` and `-h` or `-hh`, which write terms -1 and -2 (term -3, from the samples before,
+decoded as above): with `-s0 -j0` the rests added after the passes missed the source in 9,258
+of 10,000 samples, and the reading here matched all of them. Moving the weight by the lossless
+sample instead changes the lossy samples, whose checksum then fails. The 21 of the 410 files
+compared whose correction files the first reading failed (`-cc` or `--cross-decorr`; 12 to
+32-bit integers and floats; stereo and 5.1, mid/side or not, shaped or not) all decode to the
+source so, and `hybrid-edges.py` keeps three such files.
+
 ## Noise shaping
 
 Sub-block 0x7 holds, for each channel, the last error before the block, negated, and the
@@ -142,9 +159,16 @@ candidate, and encoded 32-bit files whose low bits are all ones, pin the rest (`
 `hybrid-crafted.txt`, `hybrid-mono32-top` and `hybrid-stereo32-past-top`). Without the
 correction file a 32-bit sample stops at 0x7FFFFF00 above, not 0x7FFFFFFF: 11 with 31 ones
 shifted in, and 3000 with 20 zeros, both give 0x7FFFFF00; with it, the encoder's 0x7FFFFFFF
-comes back. Without the correction file and an extra bitstream, ones and duplicates shift in as
-zeros, in 32-bit samples only: 5 with 4 ones gives 80 in a 32-bit block and 95 in a 16 or 24-bit
-one, and the encoded files' lossy samples all end in zeros where their sources end in ones. Bits
+comes back. Without the correction file and an extra bitstream, a 32-bit sample (only) keeps
+its low 8 bits clear of shifted-in ones and duplicates: they come out as zeros there, and above
+as they would. 5 with 4 ones gives 80 in a 32-bit block and 95 in a 16 or 24-bit one; 5 with 12
+ones gives 0x5F00, 0 with 31 ones 0x7FFFFF00, -2 with 12 ones -0x1100, 1 with 9 duplicates
+0x300 (`hybrid-edges.py crafted` prints these and the rest of the cases, each a crafted block
+decoded by `wvunpack -i`). Where bits are sent but the extra bitstream is missing, ones and
+duplicates come out as zeros throughout: 5, 4 bits sent and 12 ones give 0x50000. The encoded
+files' lossy samples agree: those whose sources end in 8 ones end in zeros, those ending in 12
+ones end in `0xF00`, and a block holding 0x7FFFFFFF throughout, coded as a residual of 0 and 31
+ones, gives 0x7FFFFF00 (`hybrid-edges.py`'s files). Bits
 shifted in after sent bits read from an extra bitstream wrap to 32 bits: 5, a sent 1 and 31 ones
 give -1; without the extra bitstream they are shifted in whole and stop at the ends, as in a
 file sending 4 bits and shifting in 4 ones. A count of 32 shifts nothing: 5 and a sent 1 give 11
