@@ -159,8 +159,8 @@ fn finish(
 /// bitstream wrap to 32 bits; otherwise they are shifted in whole before the sample stops at
 /// its ends. Either way a count of 32 or more shifts by its low five bits, 32 not at all. The
 /// header's shift comes after all of that, the sample stopping first at its ends shifted down
-/// by it; in a 32-bit sample it counts among the low 8 bits kept clear (observed from
-/// wvunpack's output).
+/// by it; in a 32-bit sample it counts among the low 8 bits kept clear. A shift as large as the
+/// sample's bits or larger gives 0 (observed from wvunpack's output).
 fn finish_ints(
     header: &Header,
     int32: Option<[u8; 4]>,
@@ -244,7 +244,10 @@ fn finish_ints(
             "a WavPack extra bitstream whose checksum doesn't match",
         ));
     }
-    if shift > 0 {
+    if shift >= bits {
+        // A shift that leaves no room for the sample gives 0, as in wvunpack.
+        out.fill(0);
+    } else if shift > 0 {
         for s in out.iter_mut() {
             *s = s.wrapping_shl(shift);
         }

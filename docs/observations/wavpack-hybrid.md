@@ -181,7 +181,10 @@ The header's shift (flag bits 13 to 17) comes after all of this, the sample stop
 its ends shifted down by it, and in a 32-bit sample it counts among the low 8 bits kept clear: 1
 with 8 ones and a shift of 8 gives 0x1FF00, 5 with 9 duplicates and a shift of 1 0x1700, 1 with
 20 ones and a shift of 12 0x7FFFF000, and in a 16-bit block 1 with 4 ones and a shift of 4 gives
-0x1F0, 0x1000 with a shift of 4 0x7FF0 (`hybrid-edges.py crafted` prints the cases). No encoder
+0x1F0, 0x1000 with a shift of 4 0x7FF0. A shift as large as the sample's bits or larger gives 0
+whatever the sample: -1 with a shift of 16 or 31 in a 16-bit block gives 0, where a shift of 15
+gives -0x8000, and the same holds in 8 and 24-bit blocks (`hybrid-edges.py crafted` prints the
+cases). No encoder
 setting tried writes a header shift: none of 8,343 files and correction files from `wavpack`
 (hybrid and lossless, 8 to 32-bit, `--pre-quantize` and `--merge-blocks` among the options) has
 one. Lossless blocks take it last in `wvunpack` too (1 with 4 ones and a shift of 4 gives
