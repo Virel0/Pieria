@@ -63,13 +63,14 @@ impl FixedDecoder {
         };
         let parts = Parts::of(data, whole, core, end);
         // X96 says the core is a 96 kHz stream's; ffmpeg's decoder takes the rate from the
-        // lossless audio over it and leaves X96's residual out, so without that audio the rate
-        // isn't known.
+        // lossless audio over it and leaves X96's residual out, so until lossless audio has said
+        // the rate it isn't known. After that, a frame whose lossless audio is missing or
+        // damaged keeps the rate, so that it alone is lost, as without X96.
         let x96 =
             h.core.extension == Some(X96) || parts.asset.as_ref().is_some_and(|a| a.x96.is_some());
         if x96 && !self.rated {
             return Err(unsupported(
-                "DTS X96 in fixed point without lossless audio giving the rate",
+                "DTS X96 in fixed point before lossless audio gives the rate",
             ));
         }
         let located = locate(&parts, h)?;

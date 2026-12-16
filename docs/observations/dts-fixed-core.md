@@ -114,7 +114,7 @@ coding, scale factor adjustments for Huffman codes, transients and the frame's d
 weren't measured: no real lossless stream examined used the first five, and `pieria-dts`'s fixed
 decoder refuses them, so lossless channels over such a core are refused. So are plain-word
 subband samples past 24 bits, which no measurement reached, a slot summing to exactly 2^22 at
-96 kHz, and X96 in a frame without lossless audio to say the core's rate. Transients only choose
+96 kHz, and X96 before any lossless audio has said the core's rate. Transients only choose
 which scale factor a sample takes, and dynamic range isn't applied to the lossless path.
 
 ## The real tracks

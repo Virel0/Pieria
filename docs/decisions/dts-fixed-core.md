@@ -17,8 +17,9 @@ measured the same way (the 32-band bank's split carried one size up, outer scale
 by 2 as in floating point, rounded half away from zero), X96's residual left out, as ffmpeg's
 decoder leaves it out under lossless audio, whether X96 is there or not. The lossless audio's
 rate decides: under lossless audio at 48 kHz the core stays at 48 kHz, X96 left out; no other
-pair of rates is decoded at twice the core's, as ffmpeg's decoder refuses them; X96 in a frame
-without lossless audio is refused, its rate not known; and through the 64-band bank a slot whose
+pair of rates is decoded at twice the core's, as ffmpeg's decoder refuses them; X96 before any
+lossless audio has given the rate is refused, the rate not known, while a frame whose lossless
+audio is missing or damaged later keeps the rate, so that only it is lost, as without X96; and through the 64-band bank a slot whose
 magnitudes sum to exactly 2^22 is refused, as whether it is scaled wasn't seen. The core's XCH, XXCH and XBR
 extensions are decoded with it, as ffmpeg's decoder was observed to decode them under lossless
 audio (`docs/observations/dts-extensions.md`): XCH's and XXCH's channels in the same arithmetic,

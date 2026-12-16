@@ -174,6 +174,45 @@ fn a_change_of_rate_rebuilds_the_state() {
     assert!(matches!(e, pieria_core::Error::Invalid { .. }), "{e:?}");
 }
 
+#[test]
+fn damaged_lossless_audio_over_x96_loses_its_frame_alone() {
+    // A 5.1 core with X96 under lossless audio at 96 kHz, a bit of the fourth frame's lossless
+    // header broken: the rate is known from the frames before, so only that frame's lossless
+    // audio is lost, as without X96, and the frame after it comes through.
+    let spec = lossless(with_x96(&small(), narrow_x96(), false), 0x3F);
+    let mut data = stream(&spec, 6, 68);
+    let mut starts = vec![0];
+    while let Some(&at) = starts.last().filter(|&&at| at < data.len()) {
+        starts.push(at + pieria_headers::dts::describe(&data[at..]).unwrap().size());
+    }
+    let sync = 0x41A2_9547u32.to_be_bytes();
+    let xll = (starts[3]..starts[4])
+        .find(|&i| data[i..i + 4] == sync)
+        .unwrap();
+    data[xll + 6] ^= 0x10;
+    let (mut fixed, mut lossless) = (crate::FixedDecoder::default(), crate::Lossless::default());
+    let mut decoded = Vec::new();
+    for w in starts.windows(2) {
+        let frame = &data[w[0]..w[1]];
+        let core = fixed
+            .decode(frame)
+            .map(|f| (f.speakers, f.len, f.samples.to_vec()));
+        let ok = core.is_ok_and(|(mask, len, samples)| {
+            let Ok(Some(found)) = crate::lossless_data(frame) else {
+                return false;
+            };
+            let core = crate::Core {
+                mask,
+                len,
+                samples: &samples,
+            };
+            lossless.decode(found.xll, true, Some(core)).is_ok()
+        });
+        decoded.push(ok);
+    }
+    assert_eq!(decoded, [true, true, true, false, true, true]);
+}
+
 /// Probe streams for observing ffmpeg's decoder, written into the folder `PIERIA_WRITE_PROBES`
 /// names; they aren't test files.
 #[test]

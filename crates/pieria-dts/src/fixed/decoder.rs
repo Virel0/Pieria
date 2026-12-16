@@ -36,8 +36,8 @@ pub struct FixedFrame<'a> {
 /// extensions: XCH's and XXCH's channels follow the core's in speaker bit order, the downmixes
 /// the encoder embedded left in, as ffmpeg's decoder joins lossless channels to them. A 48 kHz
 /// core under lossless audio at 96 kHz comes out at 96 kHz through the 64-band filter bank,
-/// X96's residual left out, as ffmpeg's decoder gives it; X96 without lossless audio is
-/// refused, the rate unknown. What it doesn't decode
+/// X96's residual left out, as ffmpeg's decoder gives it; X96 before any lossless audio has
+/// given the rate is refused. What it doesn't decode
 /// exactly is [`Error::Unsupported`]: the perfect reconstruction filter, LFE interpolation by
 /// 128, joint intensity, sum and difference coding and scale factor adjustments, whose
 /// fixed-point arithmetic wasn't measured, samples past what it was measured to ([`measured`]),
@@ -78,7 +78,8 @@ pub struct FixedDecoder {
     /// The LFE channel at the core's rate before it is interpolated by 2, and its last sample.
     lfe_narrow: Vec<i32>,
     lfe_last: i32,
-    /// Whether this frame's lossless audio says the rate the core comes out at.
+    /// Whether lossless audio in this frame or one before said the rate the core comes out at:
+    /// a frame whose lossless audio is missing or damaged keeps it.
     rated: bool,
 }
 
@@ -220,7 +221,7 @@ impl FixedDecoder {
             .flatten()
             .and_then(|f| crate::xll::first_rate(f.xll));
         let wide = rate.map_or(self.wide, |r| (core.sample_rate, r) == (48_000, 96_000));
-        self.rated = rate.is_some();
+        self.rated |= rate.is_some();
         if self.layout.is_some() && wide != self.wide {
             self.missed();
         }
