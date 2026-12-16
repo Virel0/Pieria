@@ -4,3 +4,5 @@ hybrid-stereo24-cross.wv 2 24 2000 8a9f6b42885e6be0 a5e4071285583b86
 hybrid-mono32-held-top.wv 1 32 4200 6b8169a9185a086a -
 hybrid-stereo32-low-ones.wv 2 32 2000 c0f6d064ae65f452 -
 hybrid-mono32-low-ones.wv 1 32 2000 cc8e6edd39f9ca05 884055212f79a40f
+hybrid-mono32-optimized.wv 1 32 2000 979dcb9c6318dc24 c57557d7f32621e6
+hybrid-stereo32-optimized.wv 2 32 2000 70a7b49ef55bdd31 57304283ef0ab1c6

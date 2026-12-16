@@ -1,6 +1,7 @@
 """Makes more hybrid test files, as hybrid.py makes its own and in its reference's format
 (hybrid-edges.txt), for details its files leave out: correction files of blocks whose passes
-include the cross-channel terms -1 and -2, and lossy 32-bit integers that shift in ones
+include the cross-channel terms -1 and -2, correction files of 32-bit integers from
+`--optimize-int32`, and lossy 32-bit integers that shift in ones
 without sent bits, more than 8 of them, or 31 where a block holds the largest value
 throughout. Needs `wavpack` and `wvunpack`; standard library only. Run from this folder:
 
@@ -36,12 +37,20 @@ FILES = {
     # Low 12 bits all ones: 12 ones shifted in, no bits sent.
     "hybrid-stereo32-low-ones": (2, 32, False, 44100, 2000, "low-ones", "-b6"),
     "hybrid-mono32-low-ones": (1, 32, False, 44100, 2000, "low-ones", "-b10 -s0 -c"),
+    # --optimize-int32 puts the correction file's sent bits in sub-block 0x2C.
+    "hybrid-mono32-optimized": (1, 32, False, 44100, 2000, "float32", "-c3 -s-0.5 --optimize-int32"),
+    "hybrid-stereo32-optimized": (2, 32, False, 44100, 2000, "mix", "-c4 --optimize-int32"),
 }
 
 
 def signal(kind, channels, n, rate, rng):
-    """hybrid.py's signals, and "low-ones": its "mix" with the low 12 bits of each 32-bit
-    integer set."""
+    """hybrid.py's signals; "low-ones", its "mix" with the low 12 bits of each 32-bit integer
+    set; and "float32", its "mix" as 32-bit floats scaled by 2^31, 24 significant bits (hybrid.py
+    scales by 2^31 - 1)."""
+    if kind == "float32":
+        frames = SIGNAL("mix", channels, n, rate, rng)
+        return [[struct.unpack("<f", struct.pack("<f", x))[0] * 2**31 / 0x7FFFFFFF for x in frame]
+                for frame in frames]
     if kind != "low-ones":
         return SIGNAL(kind, channels, n, rate, rng)
     frames = SIGNAL("mix", channels, n, rate, rng)

@@ -272,7 +272,8 @@ fn a_correction_file_without_blocks_is_searched_once() {
 #[test]
 fn edge_files_match_wvunpack_without_the_correction_and_the_source_with_it() {
     // hybrid-edges.py's files, in hybrid.txt's format: correction files of blocks with the
-    // cross-channel terms -1 and -2, and lossy 32-bit integers with ones shifted in.
+    // cross-channel terms -1 and -2 and of `--optimize-int32`, and lossy 32-bit integers with
+    // ones shifted in.
     let reference = std::fs::read_to_string(folder().join("hybrid-edges.txt")).unwrap();
     let (mut lossy, mut lossless) = (0, 0);
     for line in reference.lines() {
@@ -297,5 +298,5 @@ fn edge_files_match_wvunpack_without_the_correction_and_the_source_with_it() {
         lossy += 1;
         lossless += usize::from(wvc.is_some());
     }
-    assert_eq!((lossy, lossless), (6, 4));
+    assert_eq!((lossy, lossless), (8, 6));
 }

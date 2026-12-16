@@ -72,11 +72,28 @@ fn the_header_shift_comes_after_the_bits_shifted_in() {
             int32: Some(int32_info),
             ..Setup::default()
         };
-        assert_eq!(finish(&header, &setup, None, false, &mut out), Ok(()));
+        assert_eq!(
+            finish(&header, &setup, (None, None), false, &mut out),
+            Ok(())
+        );
         assert_eq!(
             out,
             [expected],
             "{value} with {int32_info:?} and a shift of {shift}"
         );
     }
+}
+
+#[test]
+fn sent_bits_with_a_correction_but_no_extra_bitstream_are_refused() {
+    // Without its correction a block's missing sent bits are zeros; with it they are refused,
+    // never left out unchecked.
+    let mut out = [5];
+    assert_eq!(
+        finish_ints(&int32(), Some([8, 0, 0, 0]), None, false, &mut out),
+        Ok(())
+    );
+    assert_eq!(out, [0x500]);
+    let mut out = [5];
+    assert!(finish_ints(&int32(), Some([8, 0, 0, 0]), None, true, &mut out).is_err());
 }

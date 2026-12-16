@@ -17,6 +17,9 @@ pub(crate) struct Correction<'a> {
     pub(crate) shaping: Option<&'a [u8]>,
     /// The extra bitstream of 32-bit integers' and floats' low bits (sub-block 0xC).
     pub(crate) extra: Option<&'a [u8]>,
+    /// The extra bitstream of 32-bit integers sent within a window of significant bits
+    /// (sub-block 0x2C), as `wavpack --optimize-int32` writes it.
+    pub(crate) windowed: Option<&'a [u8]>,
     /// The checksum of the lossless samples.
     pub(crate) crc: u32,
 }
@@ -117,6 +120,7 @@ pub(crate) fn correction(body: &[u8], crc: u32) -> Result<Correction<'_>, Error>
             (0x7, data) => found.shaping = Some(data),
             (0xB, data) => found.bitstream = data,
             (0xC, data) => found.extra = Some(data),
+            (0x2C, data) => found.windowed = Some(data),
             _ => {}
         }
     }

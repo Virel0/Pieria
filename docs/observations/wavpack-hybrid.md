@@ -104,7 +104,12 @@ A correction block has the main block's header but for its size and its checksum
 the lossless samples, and sub-blocks 0x7 (when noise shaping was used), 0xB (the correction
 bitstream) and, for 32-bit integers and floats, 0xC: the extra bitstream that lossless blocks
 keep in the main file (`wavpack-decorrelation.md`, `wavpack-float.md`). The main blocks of a
-hybrid float or 32-bit file have none, so decoded alone their sent bits are zeros.
+hybrid float or 32-bit file have none, so decoded alone their sent bits are zeros. With
+`--optimize-int32`, which `wavpack --help` says applies to lossless mode only, the encoder still
+writes a 32-bit hybrid file's correction blocks with 0x2C in place of 0xC, as in lossless files
+(`wavpack-int32.md`): its window and the bits within it decode those files to the source, and
+0x2C read as 0xC or skipped doesn't. A correction block whose main block sends bits but that
+carries neither is refused, so that sent bits are never left unchecked.
 
 For every residual whose limit was above 0, the correction bitstream gives its place within
 the final range, `low` to `high`, coded as the lossless coder codes a magnitude in its range;
@@ -159,32 +164,31 @@ candidate, and encoded 32-bit files whose low bits are all ones, pin the rest (`
 `hybrid-crafted.txt`, `hybrid-mono32-top` and `hybrid-stereo32-past-top`). Without the
 correction file a 32-bit sample stops at 0x7FFFFF00 above, not 0x7FFFFFFF: 11 with 31 ones
 shifted in, and 3000 with 20 zeros, both give 0x7FFFFF00; with it, the encoder's 0x7FFFFFFF
-comes back. Without the correction file and an extra bitstream, a 32-bit sample (only) keeps
-its low 8 bits clear of shifted-in ones and duplicates: they come out as zeros there, and above
-as they would. 5 with 4 ones gives 80 in a 32-bit block and 95 in a 16 or 24-bit one; 5 with 12
-ones gives 0x5F00, 0 with 31 ones 0x7FFFFF00, -2 with 12 ones -0x1100, 1 with 9 duplicates
-0x300 (`hybrid-edges.py crafted` prints these and the rest of the cases, each a crafted block
-decoded by `wvunpack -i`). Where bits are sent but the extra bitstream is missing, ones and
-duplicates come out as zeros throughout: 5, 4 bits sent and 12 ones give 0x50000. The encoded
-files' lossy samples agree: those whose sources end in 8 ones end in zeros, those ending in 12
-ones end in `0xF00`, and a block holding 0x7FFFFFFF throughout, coded as a residual of 0 and 31
-ones, gives 0x7FFFFF00 (`hybrid-edges.py`'s files). Bits
-shifted in after sent bits read from an extra bitstream wrap to 32 bits: 5, a sent 1 and 31 ones
-give -1; without the extra bitstream they are shifted in whole and stop at the ends, as in a
-file sending 4 bits and shifting in 4 ones. A count of 32 shifts nothing: 5 and a sent 1 give 11
-with 32 ones or duplicates, as 11 alone does. The header's shift (flag bits 13 to 17) comes after all of this, the sample stopping first at
-its ends shifted down by it, and in a 32-bit sample it counts among the low 8 bits kept clear:
-1 with 8 ones and a shift of 8 gives 0x1FF00, 5 with 9 duplicates and a shift of 1 0x1700, 1
-with 20 ones and a shift of 12 0x7FFFF000, and in a 16-bit block 1 with 4 ones and a shift of 4
-gives 0x1F0, 0x1000 with a shift of 4 0x7FF0 (`hybrid-edges.py crafted` prints the cases). No
-encoder setting tried writes a header shift: none of 8,343 files and correction files from `wavpack` (hybrid and
-lossless, 8 to 32-bit, `--pre-quantize` and `--merge-blocks` among the options) has one.
-Lossless blocks take it last in `wvunpack` too (1 with 4 ones and a shift of 4 gives 0x1F0),
-where Pieria takes it first (0x10F); that is left as it is for now.
-`wvunpack` acts on the 32-bit integer details only
-where flag bit 8 is set (Pieria reads them either way), and refuses crafted values far past the
-header's magnitude field (bits 18 to 22); with 30 or 31 there it accepts or refuses by no rule
-observed, so the crafted blocks use the encoder's 23.
+comes back. Without the correction file and an extra bitstream, a 32-bit sample (only) keeps its
+low 8 bits clear of shifted-in ones and duplicates: they come out as zeros there, and above as
+they would. 5 with 4 ones gives 80 in a 32-bit block and 95 in a 16 or 24-bit one; 5 with 12
+ones gives 0x5F00, 0 with 31 ones 0x7FFFFF00, -2 with 12 ones -0x1100, 1 with 9 duplicates 0x300
+(`hybrid-edges.py crafted` prints these and the rest of the cases, each a crafted block decoded
+by `wvunpack -i`). Where bits are sent but the extra bitstream is missing, ones and duplicates
+come out as zeros throughout: 5, 4 bits sent and 12 ones give 0x50000. The encoded files' lossy
+samples agree: those whose sources end in 8 ones end in zeros, those ending in 12 ones end in
+`0xF00`, and a block holding 0x7FFFFFFF throughout, coded as a residual of 0 and 31 ones, gives
+0x7FFFFF00 (`hybrid-edges.py`'s files). Bits shifted in after sent bits read from an extra
+bitstream wrap to 32 bits: 5, a sent 1 and 31 ones give -1; without the extra bitstream they are
+shifted in whole and stop at the ends, as in a file sending 4 bits and shifting in 4 ones. A
+count of 32 shifts nothing: 5 and a sent 1 give 11 with 32 ones or duplicates, as 11 alone does.
+The header's shift (flag bits 13 to 17) comes after all of this, the sample stopping first at
+its ends shifted down by it, and in a 32-bit sample it counts among the low 8 bits kept clear: 1
+with 8 ones and a shift of 8 gives 0x1FF00, 5 with 9 duplicates and a shift of 1 0x1700, 1 with
+20 ones and a shift of 12 0x7FFFF000, and in a 16-bit block 1 with 4 ones and a shift of 4 gives
+0x1F0, 0x1000 with a shift of 4 0x7FF0 (`hybrid-edges.py crafted` prints the cases). No encoder
+setting tried writes a header shift: none of 8,343 files and correction files from `wavpack`
+(hybrid and lossless, 8 to 32-bit, `--pre-quantize` and `--merge-blocks` among the options) has
+one. Lossless blocks take it last in `wvunpack` too (1 with 4 ones and a shift of 4 gives
+0x1F0), where Pieria takes it first (0x10F); that is left as it is for now. `wvunpack` acts on
+the 32-bit integer details only where flag bit 8 is set (Pieria reads them either way), and
+refuses crafted values far past the header's magnitude field (bits 18 to 22); with 30 or 31
+there it accepts or refuses by no rule observed, so the crafted blocks use the encoder's 23.
 
 ## In Matroska
 
