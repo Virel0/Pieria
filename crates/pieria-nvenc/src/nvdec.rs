@@ -1,4 +1,5 @@
-//! Decoding AV1 and VC-1 through NVDEC ([`Vc1Decoder`] for VC-1): [`Av1Decoder`] runs `pieria-gpu`'s AV1 front end
+//! Decoding AV1, VC-1 and VP9 through NVDEC ([`Vc1Decoder`] for VC-1, [`Vp9Decoder`] for VP9):
+//! [`Av1Decoder`] runs `pieria-gpu`'s AV1 front end
 //! ([`pieria_gpu::decode::av1::Stream`]), the same as its Vulkan Video decoder, and takes each
 //! step on NVIDIA's decoder: a frame decoded into a surface, or a surface copied out as the next
 //! frame shown. The decoder is opened when the first frame comes, for that frame's size: NVDEC
@@ -10,6 +11,7 @@ mod layout;
 #[cfg(test)]
 mod test_streams;
 mod vc1;
+mod vp9;
 
 use std::time::{Duration, Instant};
 
@@ -24,12 +26,20 @@ use crate::sys::{Nvdec, Params, Submission};
 pub(crate) use av1::{starts_inside, tiles_inside};
 pub use layout::{Av1Layout, DeviceSizes};
 pub use vc1::Vc1Decoder;
+pub use vp9::Vp9Decoder;
 
 /// Checks a VC-1 picture against NVDEC's surfaces and lays it out as NVDEC takes it, without a
 /// GPU, for the fuzz targets.
 #[doc(hidden)]
 pub fn check_vc1(job: &pieria_gpu::decode::vc1::Job) -> Result<(), Error> {
     vc1::picture(job).map(|_| ())
+}
+
+/// Checks a VP9 frame against NVDEC's surfaces and lays it out as NVDEC takes it, without a GPU,
+/// for the fuzz targets.
+#[doc(hidden)]
+pub fn check_vp9(job: &pieria_gpu::decode::vp9::Job) -> Result<(), Error> {
+    vp9::picture(job).map(|_| ())
 }
 
 /// Whether NVDEC may be used here: NVIDIA's libraries for it load. No CUDA context is made and
