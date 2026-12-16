@@ -14,6 +14,10 @@ fn moves(pic: &Current, (p, q): (usize, usize), (p8, q8): (usize, usize), field:
     };
     let ids = |i: usize| m.pics.get(i).copied().unwrap_or([-1, -1]);
     let (ip, iq) = (ids(p8), ids(q8));
+    // The same pictures and vectors, as most neighbours have: nothing below differs.
+    if ip == iq && mp == mq {
+        return false;
+    }
     let count = |ids: [i32; 2]| ids.iter().filter(|&&i| i >= 0).count();
     if count(ip) != count(iq) {
         return true;
@@ -61,24 +65,34 @@ pub(super) fn strength(
     if a.nonzero & (1 << bp) != 0 || b.nonzero & (1 << bq) != 0 {
         return 2;
     }
-    let w4 = pic.w4();
     let grid = |mb: usize, blk: usize| {
-        let x = (mb % pic.mbs_x) * 4 + blk % 4;
-        let y = (mb / pic.mbs_x) * 4 + blk / 4;
-        (y * w4 + x, (y / 2) * pic.mbs_x * 2 + x / 2)
+        let (x, y) = origin(pic, mb);
+        at(pic, (x + blk % 4, y + blk / 4))
     };
     let (p, p8) = grid(mp, bp);
     let (q, q8) = grid(mq, bq);
     u8::from(moves(pic, (p, q), (p8, q8), b.field))
 }
 
-/// The strengths of one edge of macroblock `mb` by quarter: vertical at 4x4 column `k` (0 to
-/// 3) or horizontal at row `k`, against macroblock `other` (`mb` itself inside it). `uniform`
-/// says `mb` has one motion throughout ([`uniform`]).
+/// Where macroblock `mb`'s first 4x4 block is in the picture's grid: its column and row.
+pub(super) fn origin(pic: &Current, mb: usize) -> (usize, usize) {
+    ((mb % pic.mbs_x) * 4, (mb / pic.mbs_x) * 4)
+}
+
+/// The places of 4x4 block (`x`, `y`) of the grid in the motion's grids: by 4x4 block (vectors)
+/// and by 8x8 block (pictures).
+fn at(pic: &Current, (x, y): (usize, usize)) -> (usize, usize) {
+    (y * pic.w4() + x, (y / 2) * pic.mbs_x * 2 + x / 2)
+}
+
+/// The strengths of one edge of macroblock `q`, whose first 4x4 block is at `origin` of the
+/// grid ([`origin`]), by quarter: vertical at 4x4 column `k` (0 to 3) or horizontal at row `k`,
+/// against macroblock `p`, the one left of it or above it in the grid for `k` 0 and `q` itself
+/// inside it. `uniform` says `q` has one motion throughout ([`uniform`]).
 pub(super) fn strengths(
     pic: &Current,
-    (mb, q): (usize, &MbInfo),
-    (other, p): (usize, &MbInfo),
+    (q, origin): (&MbInfo, (usize, usize)),
+    p: &MbInfo,
     (vertical, k): (bool, usize),
     uniform: bool,
 ) -> [u8; 4] {
@@ -100,22 +114,35 @@ pub(super) fn strengths(
             2 * (((q.nonzero >> bq) | (q.nonzero >> bp)) & 1) as u8
         });
     }
+    let (x0, y0) = origin;
     let mut bs = [0u8; 4];
     for (i, b) in bs.iter_mut().enumerate() {
-        let (bq, bp) = if vertical {
-            (4 * i + k, if k == 0 { 4 * i + 3 } else { 4 * i + k - 1 })
+        // The block across the edge is the one before in the grid, in `p` where `k` is 0.
+        let (bq, bp, xq, yq) = if vertical {
+            (4 * i + k, 4 * i + (k + 3) % 4, x0 + k, y0 + i)
         } else {
-            (4 * k + i, if k == 0 { 12 + i } else { 4 * (k - 1) + i })
+            (4 * k + i, 4 * ((k + 3) % 4) + i, x0 + i, y0 + k)
         };
-        *b = strength(pic, (other, mb), (p, q), (bp, bq));
+        if p.nonzero & (1 << bp) != 0 || q.nonzero & (1 << bq) != 0 {
+            *b = 2;
+            continue;
+        }
+        let (xp, yp) = if vertical {
+            (xq.wrapping_sub(1), yq)
+        } else {
+            (xq, yq.wrapping_sub(1))
+        };
+        let (pi, p8) = at(pic, (xp, yp));
+        let (qi, q8) = at(pic, (xq, yq));
+        *b = u8::from(moves(pic, (pi, qi), (p8, q8), q.field));
     }
     bs
 }
 
-/// Whether macroblock `mb` has one vector per list and one picture per list throughout, so
-/// none of its inner edges filters for motion.
-pub(super) fn uniform(pic: &Current, mb: usize) -> bool {
-    let (x, y) = ((mb % pic.mbs_x) * 4, (mb / pic.mbs_x) * 4);
+/// Whether the macroblock whose first 4x4 block is at (`x`, `y`) of the grid ([`origin`]) has
+/// one vector per list and one picture per list throughout, so none of its inner edges
+/// filters for motion.
+pub(super) fn uniform(pic: &Current, (x, y): (usize, usize)) -> bool {
     let w4 = pic.w4();
     let w8 = pic.mbs_x * 2;
     let first = pic.motion.mv.get(y * w4 + x);

@@ -256,10 +256,11 @@ fn inner(pic: &mut Current, g: usize, m: &MbInfo, vertical: bool) {
     let (first, stride) = pic.place(g, width, 16);
     let (cfirst, cstride) = pic.place(g, width / 2, 8);
     let edges: &[usize] = if m.transform_8x8 { &[2] } else { &[1, 2, 3] };
-    let uniform = !m.kind.intra() && strength::uniform(pic, g);
+    let origin = strength::origin(pic, g);
+    let uniform = !m.kind.intra() && strength::uniform(pic, origin);
     let offsets = (m.filter.1, m.filter.2);
     for &k in edges {
-        let bs = strength::strengths(pic, (g, m), (g, m), (vertical, k), uniform);
+        let bs = strength::strengths(pic, (m, origin), m, (vertical, k), uniform);
         if bs == [0; 4] {
             continue;
         }

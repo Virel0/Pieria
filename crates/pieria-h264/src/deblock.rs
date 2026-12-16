@@ -103,18 +103,28 @@ fn edge(bs: [u8; 4], qp_av: [i32; 2], (offset_a, offset_b): (i8, i8), chroma: bo
             index_a.checked_sub(17).and_then(|i| TC0.get(i)),
         )
     });
+    // Each quarter's tC0 at each half's QP, then spread over the lanes.
+    let quarters = params.map(|p| {
+        bs.map(|b| match (p.2, b) {
+            (_, 0) => -1,
+            (Some(row), 1..=3) => row.get(usize::from(b) - 1).copied().unwrap_or(0) as i8,
+            _ => 0,
+        })
+    });
+    let [[a0, a1, a2, a3], [b0, b1, b2, b3]] = quarters;
+    let tc0 = if chroma {
+        [
+            a0, a0, a1, a1, a2, a2, a3, a3, b0, b0, b1, b1, b2, b2, b3, b3,
+        ]
+    } else {
+        [
+            a0, a0, a0, a0, a1, a1, a1, a1, b2, b2, b2, b2, b3, b3, b3, b3,
+        ]
+    };
     Edge {
         alpha: params.map(|p| p.0),
         beta: params.map(|p| p.1),
-        tc0: std::array::from_fn(|lane| {
-            let quarter = if chroma { lane % 8 / 2 } else { lane / 4 };
-            let b = bs.get(quarter).copied().unwrap_or(0);
-            match (params.get(lane / 8).and_then(|p| p.2), b) {
-                (_, 0) => -1,
-                (Some(row), 1..=3) => row.get(usize::from(b) - 1).copied().unwrap_or(0) as i8,
-                _ => 0,
-            }
-        }),
+        tc0,
         strong: bs == [4; 4],
     }
 }
@@ -180,19 +190,27 @@ fn chroma(cb: &mut [u8], cr: &mut [u8], q0: usize, stride: usize, vertical: bool
         let Some(first) = q0.checked_sub(2) else {
             return;
         };
-        for (c, plane) in [&*cb, &*cr].into_iter().enumerate() {
-            for i in 0..CHROMA_LINES {
+        // Each line's p1 to q1 as a row of 8, Cb's 8 lines then Cr's, turned into lanes.
+        let mut lines = [[0u8; 8]; 16];
+        for (pair, plane) in lines
+            .as_chunks_mut::<CHROMA_LINES>()
+            .0
+            .iter_mut()
+            .zip([&*cb, &*cr])
+        {
+            for (i, line) in pair.iter_mut().enumerate() {
                 let at = first + i * stride;
-                let Some(run) = plane.get(at..).and_then(<[u8]>::first_chunk::<4>) else {
+                let (Some(run), Some(d)) = (
+                    plane.get(at..).and_then(<[u8]>::first_chunk::<4>),
+                    line.first_chunk_mut::<4>(),
+                ) else {
                     return;
                 };
-                for (row, &s) in rows.iter_mut().zip(run) {
-                    if let Some(d) = row.get_mut(8 * c + i) {
-                        *d = s;
-                    }
-                }
+                *d = *run;
             }
         }
+        let [l0, l1, l2, l3, ..] = simd::rows_to_lanes(&lines);
+        rows = [l0, l1, l2, l3];
         if !simd::chroma_edge(&mut rows, e) {
             return;
         }
@@ -259,19 +277,19 @@ fn chroma_qp_av(p: &MbInfo, q: &MbInfo, comp: usize) -> i32 {
     (qpc(p) + qpc(q) + 1) >> 1
 }
 
-/// Filters macroblock `mb`, `q`: its vertical edges then its horizontal ones, each against the
-/// macroblock across it (`p` of each edge, `q` itself inside), with strengths `bs` (vertical,
-/// horizontal; by edge), luma then each chroma component.
+/// Filters macroblock `q`, whose first 4x4 block is at `origin` of the grid: its vertical edges
+/// then its horizontal ones, each against the macroblock across it (`p` of each edge, `q` itself
+/// inside), with strengths `bs` (vertical, horizontal; by edge), luma then each chroma component.
 fn macroblock(
     pic: &mut Current,
-    (mb, q): (usize, &MbInfo),
+    (origin, q): ((usize, usize), &MbInfo),
     p: [[&MbInfo; 2]; 2],
     bs: [[[u8; 4]; 4]; 2],
 ) {
     let offsets = (q.filter.1, q.filter.2);
     let width = pic.planes.width;
     let cw = width / 2;
-    let (mx, my) = ((mb % pic.mbs_x) * 16, (mb / pic.mbs_x) * 16);
+    let (mx, my) = (origin.0 * 4, origin.1 * 4);
     let across = |vertical: usize, k: usize| {
         p.get(vertical)
             .and_then(|p| p.get(usize::from(k != 0)))
@@ -314,36 +332,37 @@ pub(crate) fn rows(pic: &mut Current, range: std::ops::Range<usize>) {
     }
     let mbs_x = pic.mbs_x;
     for mb in range.start * mbs_x..range.end * mbs_x {
+        let (mx, my) = (mb % mbs_x, mb / mbs_x);
         let m = pic.mb(mb);
         if m.kind == Kind::None || m.filter.0 == 1 {
             continue;
         }
         let across = |pic: &Current, n: Option<usize>| {
-            let n = n?;
-            let other = pic.mb(n);
+            let other = pic.mb(n?);
             (other.kind != Kind::None && (m.filter.0 != 2 || other.slice == m.slice))
-                .then_some((n, other))
+                .then_some(other)
         };
-        let left = across(pic, (mb % mbs_x != 0).then(|| mb - 1));
+        let left = across(pic, (mx != 0).then(|| mb - 1));
         let top = across(pic, mb.checked_sub(mbs_x));
         let inner: &[usize] = if m.transform_8x8 { &[2] } else { &[1, 2, 3] };
-        let uniform = !m.kind.intra() && strength::uniform(pic, mb);
+        let origin = (mx * 4, my * 4);
+        let uniform = !m.kind.intra() && strength::uniform(pic, origin);
         let mut bs = [[[0u8; 4]; 4]; 2];
         for (dir, (edges, outer)) in bs.iter_mut().zip([left, top]).enumerate() {
             let vertical = dir == 0;
-            if let (Some((n, p)), Some(e)) = (outer, edges.get_mut(0)) {
-                *e = strength::strengths(pic, (mb, &m), (n, &p), (vertical, 0), uniform);
+            if let (Some(p), Some(e)) = (outer, edges.get_mut(0)) {
+                *e = strength::strengths(pic, (&m, origin), &p, (vertical, 0), uniform);
             }
             for &k in inner {
                 if let Some(e) = edges.get_mut(k) {
-                    *e = strength::strengths(pic, (mb, &m), (mb, &m), (vertical, k), uniform);
+                    *e = strength::strengths(pic, (&m, origin), &m, (vertical, k), uniform);
                 }
             }
         }
         if bs == [[[0; 4]; 4]; 2] {
             continue;
         }
-        let (lp, tp) = (left.map_or(m, |(_, p)| p), top.map_or(m, |(_, p)| p));
-        macroblock(pic, (mb, &m), [[&lp, &m], [&tp, &m]], bs);
+        let (lp, tp) = (left.unwrap_or(m), top.unwrap_or(m));
+        macroblock(pic, (origin, &m), [[&lp, &m], [&tp, &m]], bs);
     }
 }
