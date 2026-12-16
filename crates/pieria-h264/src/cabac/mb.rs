@@ -4,7 +4,7 @@
 
 use super::Cabac;
 use crate::error::Corrupt;
-use crate::layer::{Block, Entropy, Here};
+use crate::layer::{Block, Entropy, Here, Levels};
 use crate::picture::{Current, Kind, Layout};
 use crate::slice::{Slice, SliceKind};
 
@@ -370,7 +370,7 @@ impl<L: Layout> Entropy for Cabac<'_, L> {
         pic: &Current,
         at: Here,
         block: Block,
-        out: (&mut [i32], &[u8]),
+        out: Levels<'_>,
         max: usize,
     ) -> Result<u8, Corrupt> {
         self.residual_block(pic, at, block, out, max)

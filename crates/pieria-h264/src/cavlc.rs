@@ -3,6 +3,7 @@
 
 use crate::bits::Bits;
 use crate::error::Corrupt;
+use crate::layer::Levels;
 
 pub(crate) mod mb;
 mod runs;
@@ -115,16 +116,20 @@ pub(crate) fn residual_block(
     max: usize,
     coeffs: &mut [i32],
 ) -> Result<u8, Corrupt> {
-    residual_block_into(bits, nc, max, (coeffs, &crate::tables::CODED_ORDER))
+    let out = Levels {
+        out: coeffs,
+        scan: &crate::tables::CODED_ORDER,
+        scale: None,
+    };
+    residual_block_into(bits, nc, max, out)
 }
 
-/// [`residual_block`] putting the level coded `i`-th in `out` at `scan[i]`; only the nonzero
-/// levels are written.
+/// [`residual_block`] putting the levels in `out`; only the nonzero levels are written.
 pub(crate) fn residual_block_into(
     bits: &mut Bits<'_>,
     nc: i32,
     max: usize,
-    (out, scan): (&mut [i32], &[u8]),
+    mut out: Levels<'_>,
 ) -> Result<u8, Corrupt> {
     let (ones, total) = coeff_token(bits, nc)?;
     if total == 0 {
@@ -151,12 +156,7 @@ pub(crate) fn residual_block_into(
     for (i, &value) in level.iter().enumerate().take(usize::from(total)) {
         // Coefficient i, highest frequency first, sits after the zeros still left below it.
         position -= 1;
-        if let Some(c) = scan
-            .get(position)
-            .and_then(|&p| out.get_mut(usize::from(p)))
-        {
-            *c = value;
-        }
+        out.put(position, value);
         if i + 1 < usize::from(total) && zeros_left > 0 {
             let table = usize::from(zeros_left.min(7)) - 1;
             let run = lookup(bits, RUN_BEFORE.get(table).ok_or(Corrupt)?)?.a;
