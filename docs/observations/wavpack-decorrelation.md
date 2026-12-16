@@ -56,11 +56,15 @@ checksum doesn't match.
 
 **32-bit integers** (sub-block 0x9: bits sent apart, zeros, ones, duplicates). Bits sent apart
 come from the extra bitstream (0xC), below each sample, a sample of each channel in turn: 32-bit
-sources give 8, every sample matching. The extra bitstream's checksum is then, from all ones, nine times
-itself plus three times each sample's low 16 bits plus its high 16 bits. Then zeros shift in below (`zeros` = 8 for 24-bit
+sources give 8, every sample matching. Then zeros shift in below (`zeros` = 8 for 24-bit
 sources), or ones (`(x + 1) << n` less 1), or copies of the lowest bit (`(x + lowest) << n` less
 the lowest); crafted blocks of each decode so, and ffmpeg's encoder writes duplicates for clicks
 (1). Two of them together are read by ffmpeg's decoder in an order of its own (ones before
 zeros, duplicates before zeros, something else for ones with duplicates), so Pieria refuses them.
+The extra bitstream's checksum, its first 4 bytes, is of the samples after both, from all ones,
+nine times itself plus three times each sample's low 16 bits plus its high 16 bits. The 101
+files decoded with it taken before the shift, so none of their blocks both sent bits and
+shifted others in; blocks that do, from ffmpeg's encoder and from `wavpack`'s, match only
+after it (`wavpack-int32.md`).
 
 **Width.** Integers wrap to the block's bytes per sample (`wavpack-blocks.md`).

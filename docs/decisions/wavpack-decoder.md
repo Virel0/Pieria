@@ -16,7 +16,10 @@ checksum, doesn't match is refused too, as is a block whose header's float flag 
 details disagree (decided 2026-12-06, after fuzzing found such a block giving float bit patterns
 as 16-bit samples; ffmpeg's encoder writes both or neither). Hybrid (lossy) mode was refused as unsupported: ffmpeg's
 encoder doesn't make it, so it couldn't be observed; since 2026-12-15 it is decoded, with its
-correction files, as `wavpack-hybrid.md` says. DSD audio is out of scope. Speakers come from the frame's WAV channel mask, as WAV's do; mono and stereo
+correction files, as `wavpack-hybrid.md` says. Since 2026-12-16 `wvunpack` judges crafted
+lossless 32-bit blocks too: Pieria reads the extra bitstream `wavpack --optimize-int32` writes
+(sub-block 0x2C), and refuses one of odd length, as `wvunpack` does (`wavpack-int32.md`). DSD
+audio is out of scope. Speakers come from the frame's WAV channel mask, as WAV's do; mono and stereo
 without one are the centre and the front pair. Every block carries all it needs, so
 `each_frame_threaded` decodes a file's frames on worker threads (`threads.md`), giving the
 frames, errors and stopping point one thread gives; `pieria-audio` decodes WavPack files so.

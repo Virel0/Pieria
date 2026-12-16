@@ -53,3 +53,28 @@ fn the_checksum_four_samples_a_step_is_the_checksum_one_at_a_time() {
         assert_eq!(checksum(&samples[..n]), one_at_a_time, "{n} samples");
     }
 }
+
+#[test]
+fn a_sub_block_0x2c_of_odd_length_is_refused_and_one_of_even_length_read() {
+    // wvunpack refuses a sub-block 0x2C of odd length: here a checksum, a window of 0 and a
+    // sent bit of 1 for one sample, in 5 bytes and padded to 6.
+    let header = Header {
+        flags: 3,
+        samples: 1,
+        ..int16()
+    };
+    let odd = [0u8; 5];
+    let setup = |data| Setup {
+        int32: Some([1, 0, 0, 0]),
+        windowed: Some(data),
+        ..Setup::default()
+    };
+    let mut out = [3];
+    assert!(finish(&header, &setup(&odd), &mut out).is_err());
+    let crc = u32::MAX.wrapping_mul(9).wrapping_add(7 * 3);
+    let mut even = crc.to_le_bytes().to_vec();
+    even.extend([0b10_0000, 0]);
+    let mut out = [3];
+    assert_eq!(finish(&header, &setup(&even), &mut out), Ok(()));
+    assert_eq!(out, [7]);
+}
