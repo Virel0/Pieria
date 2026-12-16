@@ -4,8 +4,9 @@
 //!
 //! The bytes below the filled count are written once, before the count is raised past them
 //! with release ordering, and never again while the plane lives; a reader takes a slice of them
-//! after an acquire load of the count. Filling copies in past the count only, under a lock, so
-//! no two threads fill at once and no reader's slice reaches what is being written.
+//! after an acquire load of the count. Filling reads the count and copies in past it under one
+//! lock, so no two threads fill at once, a second filler can't put bytes at a place the first
+//! has moved past, and no reader's slice reaches what is being written.
 
 #![allow(unsafe_code)]
 
@@ -26,7 +27,7 @@ pub(crate) struct Plane {
 }
 
 // SAFETY: the buffer is owned by the plane and reached only through `filled` (bytes that are no
-// longer written) and `append` (bytes no reader can reach yet, under a lock), so sharing a
+// longer written) and `fill_from` (bytes no reader can reach yet, under a lock), so sharing a
 // plane between threads, or moving it to another, can't make two threads touch a byte at once
 // with one of them writing.
 unsafe impl Send for Plane {}
@@ -47,26 +48,29 @@ impl Plane {
         }
     }
 
-    /// How many bytes the plane holds, filled or not.
-    pub(crate) fn len(&self) -> usize {
-        self.len
-    }
-
-    /// Copies `bytes` in after the part filled, as many as there is room for, and counts them
-    /// as filled. Gives how many it copied.
-    pub(crate) fn append(&self, bytes: &[u8]) -> usize {
+    /// Fills the plane from `source`, a copy of the whole plane as far as it is decoded: the
+    /// bytes of `source` from the end of the part filled up to `to` (and no further than the
+    /// plane or `source` reach) are copied in at the same place and counted as filled. The
+    /// filled length is read and the bytes copied under one lock, so each byte goes where it
+    /// belongs whoever fills, and bytes filled already are never written again. Gives how many
+    /// it copied.
+    pub(crate) fn fill_from(&self, source: &[u8], to: usize) -> usize {
         let _only = self.filling.lock().unwrap_or_else(PoisonError::into_inner);
         // Only changed under the lock, which this thread holds.
         let at = self.filled.load(Ordering::Relaxed);
-        let n = bytes.len().min(self.len.saturating_sub(at));
+        let Some(bytes) = source.get(at..to.min(self.len).min(source.len())) else {
+            return 0;
+        };
+        let n = bytes.len();
         if n == 0 {
             return 0;
         }
         // SAFETY: `at + n <= len`, so the `n` bytes from `at` lie inside the buffer, which the
-        // plane owns. No reader holds a slice reaching them: readers see `..filled`, and
-        // `filled` is `at` until the store below. No other thread writes them: writing takes
-        // the lock. `bytes` is borrowed apart from the buffer, which nothing outside the plane
-        // can name, so the two don't overlap.
+        // plane owns. No reader holds a slice reaching them: `filled` hands out at most the
+        // bytes before `filled`, which is `at` until the store below, and so ends before `at`.
+        // No other thread writes them: writing takes the lock. `bytes` can't overlap them
+        // either: a slice `filled` handed out is at most `at` long, so were `source` one,
+        // `source.get(at..)` above would have given nothing, or nothing to copy.
         unsafe {
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), self.data.as_ptr().add(at), n);
         }
@@ -79,7 +83,7 @@ impl Plane {
         let n = self.filled.load(Ordering::Acquire).min(self.len);
         // SAFETY: the first `n` bytes lie inside the buffer, were written before the release
         // store that made `n` visible (which the acquire load above saw), and are never written
-        // again: `append` writes only past `filled`, which goes back only in `take`, and the
+        // again: `fill_from` writes only past `filled`, which goes back only in `take`, and the
         // buffer is freed or handed back only by `take`, which needs the plane exclusively, so
         // no slice borrowed from it remains.
         unsafe { std::slice::from_raw_parts(self.data.as_ptr(), n) }
