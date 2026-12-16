@@ -22,8 +22,15 @@ impl Encoder<'_> {
         let family = self.queues.encode_family;
         let mut session = vk::VideoSessionKHR::null();
         let format = self.profile.format();
+        let av1 = super::av1::ffi::SessionCreateInfo::at_most(self.plan.level.std);
+        let next = if self.plan.codec.is_av1() {
+            ptr::from_ref(&av1).cast()
+        } else {
+            ptr::null()
+        };
         let result = self.profile.with(|profile, _| {
             let info = vk::VideoSessionCreateInfoKHR {
+                p_next: next,
                 queue_family_index: family,
                 p_video_profile: profile,
                 picture_format: format,
@@ -40,7 +47,10 @@ impl Encoder<'_> {
             // within its smallest and largest, two DPB slots and one reference within its
             // maxima, the format among those it offers for pictures and references, and the
             // header named as it named it, at a version no newer
-            // (VUID-VkVideoSessionCreateInfoKHR-pStdHeaderVersion-07191). No allocator.
+            // (VUID-VkVideoSessionCreateInfoKHR-pStdHeaderVersion-07191). For AV1 the session
+            // is bounded to the planned level, no higher than the driver's maximum, which
+            // VkVideoEncodeAV1SessionCreateInfoKHR (chained only then) allows; the device was
+            // created with videoEncodeAV1. No allocator.
             unsafe { create(device, &info, ptr::null(), &mut session) }
         });
         check(result, "vkCreateVideoSessionKHR")?;

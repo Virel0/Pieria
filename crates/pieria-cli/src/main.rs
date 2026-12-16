@@ -17,8 +17,8 @@
 //! Opus file (see [`opus`]), and `--to flac` as a FLAC file (see [`convert::flac`]); with
 //! `--copy-tags`, they copy the source's tags. `pieria gpu` describes the
 //! machine's GPUs and their video codec operations (see [`gpu`]), with exit statuses of its own,
-//! and `pieria gpu-encode` encodes raw pictures to H.264 or H.265 on a GPU (see [`gpu_encode`]);
-//! `pieria gpu-decode` decodes H.264, H.265 or AV1 to raw pictures on one, through Vulkan Video,
+//! and `pieria gpu-encode` encodes raw pictures to H.264, H.265 or AV1 on a GPU (see
+//! [`gpu_encode`]); `pieria gpu-decode` decodes H.264, H.265 or AV1 to raw pictures on one, through Vulkan Video,
 //! VA-API or NVDEC (see [`gpu_decode`]), and `pieria decode` MPEG-2 or H.264 video on the
 //! processor (see [`decode`]).
 //! `pieria nvenc-encode` encodes raw pictures to H.264, H.265 or AV1 with NVIDIA's NVENC, for
@@ -132,7 +132,7 @@ const USAGE: &str = "usage: pieria probe FILE
                     [--offset-ms MS]
        pieria remux FILE OUT --format mkv [--streams N,N,...]
        pieria gpu
-       pieria gpu-encode IN OUT --width W --height H --fps N/D --codec h264|h265
+       pieria gpu-encode IN OUT --width W --height H --fps N/D --codec h264|h265|av1
                          [--qp N | --bitrate B [--rate-control cbr|vbr]] [--quality-level L]
                          [--device N] [--gop N] [--pixel-format nv12|yuv420p|p010]
                          [--api vulkan|vaapi]

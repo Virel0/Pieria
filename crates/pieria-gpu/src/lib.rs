@@ -15,7 +15,7 @@
 //! NV12 or P010 pictures in output order; [`decode`] holds the streams' front ends, which say
 //! what the GPU does with each picture.
 //!
-//! [`Gpu::encoder`] opens an H.264 or H.265 encoder on a device through Vulkan Video, which
+//! [`Gpu::encoder`] opens an H.264, H.265 or AV1 encoder on a device through Vulkan Video, which
 //! encodes a segment at a time ([`VideoEncoder::encode_segment`]); [`encode`] holds its
 //! settings, the plan made from a driver's answers, and the checks on what the driver writes.
 
@@ -109,7 +109,7 @@ impl Gpu {
         self.encoder(encode::Codec::H264, device, settings)
     }
 
-    /// Opens an encoder for `settings` in `codec` (H.264, or H.265 Main or Main 10) on the
+    /// Opens an encoder for `settings` in `codec` (H.264, H.265 Main or Main 10, or AV1) on the
     /// device numbered `device` (in the order `pieria gpu` lists them), or on the first device
     /// that takes them.
     pub fn encoder(
@@ -358,8 +358,9 @@ decoder_methods!(
      it shows to `sink` as they're ready, in order."
 );
 
-/// An H.264 or H.265 encoder on one GPU, encoding a segment at a time: each segment starts
-/// with the parameter sets and an IDR picture, and no picture refers outside its segment.
+/// An H.264, H.265 or AV1 encoder on one GPU, encoding a segment at a time: each segment starts
+/// with the parameter sets (AV1's sequence header) and an IDR picture (a key frame), and no
+/// picture refers outside its segment.
 pub struct VideoEncoder<'a>(vulkan::encoder::Encoder<'a>);
 
 /// The encoder [`Gpu::h264_encoder`] opens: a [`VideoEncoder`] encoding H.264.
@@ -388,16 +389,17 @@ impl VideoEncoder<'_> {
     }
 
     /// The parameter sets every segment starts with, as Annex B: H.264's SPS and PPS, or
-    /// H.265's VPS, SPS and PPS, as the driver wrote them.
+    /// H.265's VPS, SPS and PPS, as the driver wrote them; for AV1, the sequence header OBU.
     pub fn header(&self) -> &[u8] {
         self.0.header()
     }
 
     /// Encodes one segment of up to the planned number of pictures, each read by `next`, which
-    /// fills a picture of the planned size, NV12 or for H.265 Main 10 P010 (the luma plane,
-    /// then Cb and Cr interleaved at half size), and says whether it did; it says no at the end
-    /// of the input. The segment is written to `out` as an Annex B byte stream. After a failure
-    /// the encoder refuses further segments.
+    /// fills a picture of the planned size, NV12 or for 10 bits P010 (the luma plane, then Cb
+    /// and Cr interleaved at half size), and says whether it did; it says no at the end of the
+    /// input. The segment is written to `out` as an Annex B byte stream, or for AV1 as temporal
+    /// units of OBUs in the low overhead format, each with its temporal delimiter. After a
+    /// failure the encoder refuses further segments.
     pub fn encode_segment(
         &mut self,
         next: &mut dyn FnMut(&mut [u8]) -> std::io::Result<bool>,

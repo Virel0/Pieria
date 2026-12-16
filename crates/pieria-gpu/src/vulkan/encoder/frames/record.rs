@@ -5,9 +5,10 @@ use std::ptr;
 
 use ash::vk;
 
+use super::super::av1::ffi;
 use super::coding::Recorded;
 use super::{Encoder, Slot};
-use crate::encode::{EncodeError, Picture, RateControl};
+use crate::encode::{EncodeError, Picture, RateControl, av1};
 
 /// The video buffer verifier's size for CBR and VBR, and how full it starts.
 const VIRTUAL_BUFFER_MS: u32 = 1_000;
@@ -31,6 +32,7 @@ impl Encoder<'_> {
         position: u32,
         picture: &Picture,
     ) -> Result<(), EncodeError> {
+        self.check_av1(position, picture)?;
         let slot = self
             .slots
             .get(k)
@@ -83,6 +85,22 @@ impl Encoder<'_> {
         }
         self.started = true;
         self.dpb_ready = true;
+        Ok(())
+    }
+
+    /// For AV1, checks the frame at `position` before anything of it is recorded
+    /// ([`av1::check_frame`]), and that it uses the DPB slots `picture` binds.
+    fn check_av1(&self, position: u32, picture: &Picture) -> Result<(), EncodeError> {
+        let Some(tools) = self.plan.av1.filter(|_| self.plan.codec.is_av1()) else {
+            return Ok(());
+        };
+        let f = av1::frame(position, tools.caps.single_reference_name_mask);
+        av1::check_frame(&f, self.plan.settings.rate_control, &tools)?;
+        if f.setup_slot != picture.setup_slot || f.reference_slot != picture.reference_slot {
+            return Err(EncodeError::Output(
+                "a frame planned in other slots than bound",
+            ));
+        }
         Ok(())
     }
 
@@ -264,6 +282,9 @@ impl Encoder<'_> {
 /// [`RateState::link`] and must not move after.
 pub(super) struct RateState {
     hevc: bool,
+    av1: bool,
+    pub(super) av1_layer: ffi::RateControlLayerInfo,
+    pub(super) av1_info: ffi::RateControlInfo,
     pub(super) h264_layer: vk::VideoEncodeH264RateControlLayerInfoKHR<'static>,
     pub(super) h265_layer: vk::VideoEncodeH265RateControlLayerInfoKHR<'static>,
     pub(super) layer: vk::VideoEncodeRateControlLayerInfoKHR<'static>,
@@ -282,6 +303,9 @@ impl RateState {
         };
         Self {
             hevc: plan.codec.is_hevc(),
+            av1: plan.codec.is_av1(),
+            av1_layer: ffi::RateControlLayerInfo::default(),
+            av1_info: ffi::RateControlInfo::flat(plan.settings.gop),
             h264_layer: vk::VideoEncodeH264RateControlLayerInfoKHR::default(),
             h265_layer: vk::VideoEncodeH265RateControlLayerInfoKHR::default(),
             layer: vk::VideoEncodeRateControlLayerInfoKHR::default()
@@ -328,6 +352,10 @@ impl RateState {
                 self.layer.p_next = ptr::from_ref(&self.h265_layer).cast();
                 self.h265.p_next = next;
                 self.info.p_next = ptr::from_ref(&self.h265).cast();
+            } else if self.av1 {
+                self.layer.p_next = ptr::from_ref(&self.av1_layer).cast();
+                self.av1_info.p_next = next;
+                self.info.p_next = ptr::from_ref(&self.av1_info).cast();
             } else {
                 self.layer.p_next = ptr::from_ref(&self.h264_layer).cast();
                 self.h264.p_next = next;

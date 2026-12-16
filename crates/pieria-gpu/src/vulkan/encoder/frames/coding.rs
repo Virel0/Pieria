@@ -13,11 +13,13 @@ use std::ptr;
 use ash::vk;
 use ash::vk::native as std_video;
 
+use super::super::av1::ffi;
 use super::headers::{Headers, reference_info};
+use super::headers_av1::{self, Av1Headers};
 use super::headers_h265::{self, H265Headers, SliceTools};
 use super::record::RateState;
 use super::{Encoder, Slot};
-use crate::encode::{Picture, RateControl, picture};
+use crate::encode::{Picture, RateControl, av1, picture};
 
 /// The codec's own structures for one picture: what each DPB slot holds, the DPB slot
 /// information pointing at it, the pictures left in the group, and the picture's headers.
@@ -33,6 +35,12 @@ pub(super) enum Parts {
         dpb_infos: Vec<vk::VideoEncodeH265DpbSlotInfoKHR<'static>>,
         gop: vk::VideoEncodeH265GopRemainingFrameInfoKHR<'static>,
         headers: H265Headers,
+    },
+    Av1 {
+        std_slots: Vec<ffi::StdReferenceInfo>,
+        dpb_infos: Vec<ffi::DpbSlotInfo>,
+        gop: ffi::GopRemainingFrameInfo,
+        headers: Box<Av1Headers>,
     },
 }
 
@@ -69,6 +77,14 @@ impl Parts {
                     .collect();
                 dpb_infos.iter().map(|d| ptr::from_ref(d).cast()).collect()
             }
+            Self::Av1 {
+                std_slots,
+                dpb_infos,
+                ..
+            } => {
+                *dpb_infos = headers_av1::slot_infos(std_slots);
+                dpb_infos.iter().map(|d| ptr::from_ref(d).cast()).collect()
+            }
         }
     }
 
@@ -77,6 +93,7 @@ impl Parts {
         match self {
             Self::H264 { gop, .. } => ptr::from_ref(gop).cast(),
             Self::H265 { gop, .. } => ptr::from_ref(gop).cast(),
+            Self::Av1 { gop, .. } => ptr::from_ref(gop).cast(),
         }
     }
 
@@ -85,6 +102,7 @@ impl Parts {
         match self {
             Self::H264 { headers, .. } => headers.link(),
             Self::H265 { headers, .. } => headers.link(),
+            Self::Av1 { headers, .. } => headers.link(),
         }
     }
 }
@@ -113,7 +131,7 @@ pub(super) struct Recorded {
 
 impl Encoder<'_> {
     fn resource(&self, view: vk::ImageView) -> vk::VideoPictureResourceInfoKHR<'static> {
-        let [width, height] = self.plan.coded_extent;
+        let [width, height] = self.plan.picture_extent();
         vk::VideoPictureResourceInfoKHR {
             coded_extent: vk::Extent2D { width, height },
             image_view_binding: view,
@@ -136,6 +154,9 @@ impl Encoder<'_> {
         };
         let remaining = self.plan.settings.gop.saturating_sub(position);
         let (gop_i, gop_p) = (u32::from(p.idr), remaining.saturating_sub(u32::from(p.idr)));
+        if self.plan.codec.is_av1() {
+            return self.av1_parts(position, (gop_i, gop_p));
+        }
         if let Some(tools) = self.plan.h265.filter(|_| self.plan.codec.is_hevc()) {
             let poc = i32::try_from(position).unwrap_or(i32::MAX);
             let mut std_slots = vec![headers_h265::reference_info(p.idr, poc)];
@@ -179,6 +200,30 @@ impl Encoder<'_> {
                 ..Default::default()
             },
             headers: Headers::new(p, p.reference_slot, constant_qp),
+        }
+    }
+
+    /// AV1's structures for the frame at `position` in its segment ([`av1::frame`], checked
+    /// before it was submitted), with `gop_left` intra and predicted frames left in the group.
+    fn av1_parts(&self, position: u32, gop_left: (u32, u32)) -> Parts {
+        let names = self
+            .plan
+            .av1
+            .map_or(1, |t| t.caps.single_reference_name_mask);
+        let f = av1::frame(position, names);
+        let constant_q = match self.plan.settings.rate_control {
+            RateControl::ConstantQp(q) => q,
+            RateControl::Cbr(_) | RateControl::Vbr(_) => 0,
+        };
+        let mut std_slots = vec![headers_av1::reference_info(f.order_hint, f.key)];
+        if let Some((hint, key)) = f.reference {
+            std_slots.push(headers_av1::reference_info(hint, key));
+        }
+        Parts::Av1 {
+            std_slots,
+            dpb_infos: Vec::new(),
+            gop: ffi::GopRemainingFrameInfo::new(gop_left.0, gop_left.1),
+            headers: Box::new(Av1Headers::new(&f, self.plan.picture_extent(), constant_q)),
         }
     }
 
@@ -289,8 +334,9 @@ impl Encoder<'_> {
         // the session was created for (VUID-vkCmdBeginVideoCodingKHR-commandBuffer-07231),
         // outside any coding scope. The parameters belong to the session. The bound pictures
         // are distinct layers of the DPB image, in the DPB layout, of the coded size; the
-        // reference is bound to the slot the picture before was reconstructed in, active since,
-        // and the picture to reconstruct is bound without a slot (-1). Once rate control has
+        // reference is bound to the slot its picture was reconstructed in, active since (the
+        // picture before for H.264 and H.265, the segment's key frame for AV1), and the picture
+        // to reconstruct is bound without a slot (-1). Once rate control has
         // been set, the state chained here is the same as was set
         // (VUID-vkCmdBeginVideoCodingKHR-pBeginInfo-08254); the remaining-pictures structure is
         // chained only for a driver that asks for it. Every structure is in `r`, which the
@@ -326,7 +372,10 @@ impl Encoder<'_> {
         // codec's picture information has one slice (segment) of the picture's type, with QP 0
         // under rate control or the planned QP, within the driver's range, without it; a P
         // picture lists one reference in list 0, within the driver's maximum, and an IDR
-        // picture none. The
+        // picture none. AV1's binds each name the driver takes to the key frame's slot, a
+        // reference frame holding it, or none for a key frame; its primary reference frame is
+        // named or none; no segmentation, OBU extension header or CDF-only reference is asked
+        // for; all checked before the submission (`crate::encode::av1::check_frame`). The
         // destination range is the whole bitstream buffer, a multiple of the driver's
         // alignment. Every structure is in `r`, which the caller keeps until the GPU is done
         // with the command buffer.

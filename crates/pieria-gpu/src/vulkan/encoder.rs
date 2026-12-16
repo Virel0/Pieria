@@ -1,8 +1,9 @@
-//! Encoding H.264 and H.265 through Vulkan Video: choosing a device whose encoder takes the
+//! Encoding H.264, H.265 and AV1 through Vulkan Video: choosing a device whose encoder takes the
 //! settings,
 //! creating a logical device with a video encode queue and a transfer queue, and everything an
 //! encoder owns, freed when it's dropped whatever stopped it.
 
+mod av1;
 mod frames;
 mod h265;
 pub(super) mod memory;
@@ -19,9 +20,9 @@ use self::probe::Candidate;
 use super::Vulkan;
 use crate::encode::{Codec, EncodeError, ParameterSets, Plan, Settings};
 
-/// The profile Pieria encodes: H.264 High, or H.265 Main or Main 10, 4:2:0, with a tuning
-/// mode; the same chain of structures is given to every call that names the profile, as Vulkan
-/// requires.
+/// The profile Pieria encodes: H.264 High, H.265 Main or Main 10, or AV1 Main at 8 or 10 bits,
+/// 4:2:0, with a tuning mode; the same chain of structures is given to every call that names
+/// the profile, as Vulkan requires.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Profile {
     codec: Codec,
@@ -56,6 +57,7 @@ impl Profile {
             },
             ..Default::default()
         };
+        let av1 = av1::ffi::ProfileInfo::main(std::ptr::from_ref(&usage).cast());
         let depth = if self.codec.ten_bit() {
             vk::VideoComponentBitDepthFlagsKHR::TYPE_10
         } else {
@@ -64,6 +66,8 @@ impl Profile {
         let info = vk::VideoProfileInfoKHR {
             p_next: if self.codec.is_hevc() {
                 std::ptr::from_ref(&h265).cast()
+            } else if self.codec.is_av1() {
+                std::ptr::from_ref(&av1).cast()
             } else {
                 std::ptr::from_ref(&h264).cast()
             },
@@ -81,6 +85,8 @@ impl Profile {
     fn operation(self) -> vk::VideoCodecOperationFlagsKHR {
         if self.codec.is_hevc() {
             vk::VideoCodecOperationFlagsKHR::ENCODE_H265
+        } else if self.codec.is_av1() {
+            vk::VideoCodecOperationFlagsKHR::from_raw(av1::ffi::OPERATION)
         } else {
             vk::VideoCodecOperationFlagsKHR::ENCODE_H264
         }
@@ -99,6 +105,8 @@ impl Profile {
             c"VK_KHR_video_encode_queue",
             if self.codec.is_hevc() {
                 c"VK_KHR_video_encode_h265"
+            } else if self.codec.is_av1() {
+                av1::ffi::EXTENSION
             } else {
                 c"VK_KHR_video_encode_h264"
             },
@@ -146,8 +154,8 @@ struct Queues {
     transfer: vk::Queue,
 }
 
-/// An H.264 or H.265 encoder on one device, with its own logical device, video session and
-/// parameters.
+/// An H.264, H.265 or AV1 encoder on one device, with its own logical device, video session
+/// and parameters.
 pub(crate) struct Encoder<'v> {
     device: ash::Device,
     video: ash::khr::video_queue::Device,
@@ -163,7 +171,8 @@ pub(crate) struct Encoder<'v> {
     parameters: vk::VideoSessionParametersKHR,
     /// H.264's parameter sets, read.
     parameter_sets: Option<ParameterSets>,
-    /// The parameter sets every segment starts with, as Annex B.
+    /// The parameter sets every segment starts with, as Annex B; for AV1, the sequence header
+    /// OBU.
     header: Vec<u8>,
     overridden: bool,
     dpb: vk::Image,
@@ -358,17 +367,27 @@ fn create_device(
         );
     }
     let extensions = candidate.profile.extensions().map(std::ffi::CStr::as_ptr);
+    let mut av1 = av1::ffi::Features {
+        video_encode_av1: vk::TRUE,
+        ..Default::default()
+    };
     let mut vulkan_13 = vk::PhysicalDeviceVulkan13Features::default().synchronization2(true);
+    if candidate.profile.codec.is_av1() {
+        vulkan_13.p_next = std::ptr::from_mut(&mut av1).cast();
+    }
     let info = vk::DeviceCreateInfo::default()
         .queue_create_infos(&queue_infos)
         .enabled_extension_names(&extensions)
         .push_next(&mut vulkan_13);
     // SAFETY: the physical device belongs to this instance and is Vulkan 1.3, so
     // VkPhysicalDeviceVulkan13Features may be chained, and it reported synchronization2 (the
-    // one feature enabled). Each queue family index is one it listed with at least one queue,
-    // each named once with one queue (VUID-VkDeviceCreateInfo-queueFamilyIndex-02802). Every
-    // extension is one it lists, and VK_KHR_video_encode_queue's and the codec extension's
-    // dependencies (video_queue, synchronization2) are enabled.
+    // one feature enabled there). For AV1, VkPhysicalDeviceVideoEncodeAV1FeaturesKHR follows it,
+    // which VK_KHR_video_encode_av1 (enabled) defines, and the device reported videoEncodeAV1,
+    // as an AV1 encode session needs (VUID-VkVideoSessionCreateInfoKHR-pVideoProfile-10269).
+    // Each queue family index is one it listed with at least one queue, each named once with
+    // one queue (VUID-VkDeviceCreateInfo-queueFamilyIndex-02802). Every extension is one it
+    // lists, and VK_KHR_video_encode_queue's and the codec extension's dependencies
+    // (video_queue, synchronization2) are enabled.
     let device = unsafe {
         vulkan
             .instance

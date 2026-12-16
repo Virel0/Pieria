@@ -11,6 +11,12 @@ use crate::{Failure, open};
 
 /// Encodes the input as the options say, through VA-API.
 pub(super) fn encode(options: &Options) -> Result<Summary, Failure> {
+    if options.av1 {
+        return Err(Failure::new(
+            4,
+            "Pieria encodes AV1 through Vulkan Video, not VA-API: use --api vulkan",
+        ));
+    }
     let started = Instant::now();
     let settings = &options.settings;
     let mut input = open(&options.input)?;

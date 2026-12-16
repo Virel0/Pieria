@@ -219,6 +219,34 @@ fn reads_h265_and_p010() {
 }
 
 #[test]
+fn reads_av1_at_8_and_10_bits() {
+    let eight = parsed(&format!("{BASE} --codec av1")).unwrap();
+    assert!(eight.av1 && !eight.h265 && !eight.p010);
+    let ten = parsed(&format!("{BASE} --codec av1 --pixel-format p010 --qp 200")).unwrap();
+    assert!(ten.av1 && ten.p010);
+    assert_eq!(ten.settings.rate_control, RateControl::ConstantQp(200));
+    let codec = |flags: &str| vulkan_codec(&parsed(&format!("{BASE} {flags}")).unwrap());
+    assert_eq!(codec("--codec av1").ok(), Some(Codec::Av1));
+    assert_eq!(
+        codec("--codec av1 --pixel-format yuv420p").ok(),
+        Some(Codec::Av1)
+    );
+    assert_eq!(
+        codec("--codec av1 --pixel-format p010").ok(),
+        Some(Codec::Av1_10)
+    );
+    let default = parsed(&format!("{BASE} --codec av1")).unwrap();
+    assert_eq!(default.settings.rate_control, RateControl::ConstantQp(90));
+}
+
+#[test]
+fn refuses_av1_through_vaapi_before_opening_anything() {
+    let mut options = parsed(&format!("{BASE} --codec av1 --api vaapi")).unwrap();
+    options.input = OsString::from("/nonexistent/in.yuv");
+    assert_eq!(encode(&options).map_err(|f| f.code).err(), Some(4));
+}
+
+#[test]
 fn chooses_the_vulkan_codec_from_the_options() {
     let codec = |flags: &str| vulkan_codec(&parsed(&format!("{BASE} {flags}")).unwrap());
     assert_eq!(codec("--codec h264").ok(), Some(Codec::H264));

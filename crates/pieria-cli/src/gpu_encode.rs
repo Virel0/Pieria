@@ -1,13 +1,15 @@
-//! `pieria gpu-encode IN OUT --width W --height H --fps N/D --codec h264|h265 [--qp N |
+//! `pieria gpu-encode IN OUT --width W --height H --fps N/D --codec h264|h265|av1 [--qp N |
 //! --bitrate B [--rate-control cbr|vbr]] [--quality-level L] [--device N] [--gop N]
-//! [--pixel-format nv12|yuv420p|p010] [--api vulkan|vaapi]`: encodes raw pictures to H.264 or
-//! H.265 on a GPU through Vulkan Video, or through VA-API with `--api vaapi`, a segment of
-//! `--gop` pictures at a time, each starting with an IDR picture, and prints a summary as one
-//! line of JSON.
+//! [--pixel-format nv12|yuv420p|p010] [--api vulkan|vaapi]`: encodes raw pictures to H.264,
+//! H.265 or AV1 on a GPU through Vulkan Video, or H.264 and H.265 through VA-API with `--api
+//! vaapi`, a segment of `--gop` pictures at a time, each starting with an IDR picture (an AV1
+//! key frame), and prints a summary as one line of JSON.
 //!
 //! The input is raw 4:2:0 pictures one after another: 8-bit NV12 (the default) or yuv420p,
-//! which is converted to NV12 on the CPU, or, for H.265 Main 10, 10-bit P010. The output is an
-//! Annex B byte stream. Without
+//! which is converted to NV12 on the CPU, or, for H.265 Main 10 and 10-bit AV1, 10-bit P010.
+//! The output is an Annex B byte stream, or for AV1 OBUs in the low overhead format (an `.obu`
+//! file), each temporal unit with its temporal delimiter. For AV1, `--qp` is the quantizer
+//! index, 0 to 255, and 90 without `--qp` or `--bitrate`. Without
 //! `--qp` or `--bitrate`, every picture is encoded at QP 23; `--bitrate` (bits per second, or
 //! with a `k` or `M` suffix) uses VBR unless `--rate-control cbr` says otherwise. `--gop`
 //! defaults to two seconds of pictures, `--quality-level` to 0 (the driver's default) and the
@@ -33,6 +35,9 @@ mod vaapi;
 
 /// The QP used when neither `--qp` nor `--bitrate` is given.
 const DEFAULT_QP: u8 = 23;
+/// AV1's quantizer index then, as `nvenc-encode` uses: about the quality the others get at QP
+/// 23 (`docs/decisions/nvenc-hevc-av1.md`).
+const DEFAULT_AV1_QP: u8 = 90;
 
 /// What the command was asked to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,7 +50,9 @@ pub(crate) struct Options {
     pub(crate) api: Api,
     /// Whether `--codec h265` was asked for.
     pub(crate) h265: bool,
-    /// Whether the pictures are P010, for H.265 Main 10.
+    /// Whether `--codec av1` was asked for.
+    pub(crate) av1: bool,
+    /// Whether the pictures are P010, for H.265 Main 10 or 10-bit AV1.
     pub(crate) p010: bool,
 }
 
@@ -128,8 +135,9 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
             "--width" => width = Some(value.parse().ok()?),
             "--height" => height = Some(value.parse().ok()?),
             "--fps" => fps = Some(fraction(value)?),
-            "--codec" if value == "h264" => codec = Some(false),
-            "--codec" if value == "h265" => codec = Some(true),
+            "--codec" if value == "h264" => codec = Some((false, false)),
+            "--codec" if value == "h265" => codec = Some((true, false)),
+            "--codec" if value == "av1" => codec = Some((false, true)),
             "--qp" => qp = Some(value.parse().ok()?),
             "--bitrate" => bitrate = Some(bits_per_second(value)?),
             "--rate-control" if value == "cbr" => cbr = Some(true),
@@ -146,17 +154,18 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
         }
     }
     let frame_rate: [u32; 2] = fps?;
+    let (h265, av1) = codec?;
     let rate_control = match (qp, bitrate, cbr) {
         (Some(_), Some(_), _) | (Some(_), None, Some(_)) | (None, None, Some(_)) => return None,
         (Some(qp), None, None) => RateControl::ConstantQp(qp),
         (None, Some(b), Some(true)) => RateControl::Cbr(b),
         (None, Some(b), _) => RateControl::Vbr(b),
+        (None, None, None) if av1 => RateControl::ConstantQp(DEFAULT_AV1_QP),
         (None, None, None) => RateControl::ConstantQp(DEFAULT_QP),
     };
     let [num, den] = frame_rate.map(u64::from);
     let two_seconds = u32::try_from((2 * num).div_ceil(den.max(1))).unwrap_or(u32::MAX);
-    let h265 = codec?;
-    if p010 && !h265 {
+    if p010 && !h265 && !av1 {
         return None;
     }
     Some(Options {
@@ -174,6 +183,7 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
         yuv420p,
         api,
         h265,
+        av1,
         p010,
     })
 }
@@ -240,6 +250,8 @@ fn encode(options: &Options) -> Result<Summary, Failure> {
         fps: format!("{}/{}", settings.frame_rate[0], settings.frame_rate[1]),
         level: if codec.is_hevc() {
             format!("{}.{}", plan.level.idc / 30, plan.level.idc % 30 / 3)
+        } else if codec.is_av1() {
+            format!("{}.{}", 2 + plan.level.idc / 4, plan.level.idc % 4)
         } else {
             format!("{}.{}", plan.level.idc / 10, plan.level.idc % 10)
         },
@@ -262,14 +274,16 @@ fn encode(options: &Options) -> Result<Summary, Failure> {
     })
 }
 
-/// The codec the Vulkan encoder is asked for: H.264, or H.265 Main. H.265 Main 10
-/// (`--pixel-format p010`) is refused with exit status 4 before anything is opened: Pieria
-/// doesn't encode it through Vulkan Video yet (`docs/decisions/vulkan-h265-encode.md`).
+/// The codec the Vulkan encoder is asked for: H.264, H.265 Main, or AV1 at 8 or 10 bits. H.265
+/// Main 10 (`--pixel-format p010`) is refused with exit status 4 before anything is opened:
+/// Pieria doesn't encode it through Vulkan Video yet (`docs/decisions/vulkan-h265-encode.md`).
 pub(crate) fn vulkan_codec(options: &Options) -> Result<Codec, Failure> {
-    match (options.h265, options.p010) {
-        (false, _) => Ok(Codec::H264),
-        (true, false) => Ok(Codec::Hevc),
-        (true, true) => Err(Failure::new(
+    match (options.h265, options.av1, options.p010) {
+        (_, true, false) => Ok(Codec::Av1),
+        (_, true, true) => Ok(Codec::Av1_10),
+        (false, false, _) => Ok(Codec::H264),
+        (true, false, false) => Ok(Codec::Hevc),
+        (true, false, true) => Err(Failure::new(
             4,
             "Pieria doesn't encode H.265 Main 10 through Vulkan Video yet: use --api vaapi, \
              or pieria nvenc-encode",

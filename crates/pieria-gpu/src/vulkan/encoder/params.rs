@@ -1,7 +1,8 @@
 //! The session parameters: H.264's sequence and picture parameter sets given to the driver
 //! through the Vulkan video headers' structures (`StdVideoH264SequenceParameterSet` and
-//! `StdVideoH264PictureParameterSet`), or H.265's three (`super::h265`), then read back as the
-//! driver encodes them with `vkGetEncodedVideoSessionParametersKHR`.
+//! `StdVideoH264PictureParameterSet`), or H.265's three (`super::h265`), or AV1's sequence
+//! header (`super::av1`), then read back as the driver encodes them with
+//! `vkGetEncodedVideoSessionParametersKHR`.
 
 use std::ffi::c_void;
 use std::ptr;
@@ -155,6 +156,9 @@ impl Encoder<'_> {
         if self.plan.codec.is_hevc() {
             return self.create_h265_parameters();
         }
+        if self.plan.codec.is_av1() {
+            return self.create_av1_parameters();
+        }
         let vui = vui(&self.plan);
         let sps = [sps(&self.plan, &vui)];
         let pps = [pps()];
@@ -243,7 +247,7 @@ impl Encoder<'_> {
     }
 
     /// The parameter sets `info` names, as the driver encodes them, its feedback in `feedback`.
-    fn encoded_parameters(
+    pub(super) fn encoded_parameters(
         &self,
         info: &vk::VideoEncodeSessionParametersGetInfoKHR<'_>,
         feedback: &mut vk::VideoEncodeSessionParametersFeedbackInfoKHR<'_>,
@@ -252,8 +256,8 @@ impl Encoder<'_> {
         let device = self.device.handle();
         let mut size = 0usize;
         // SAFETY: parameters of this device's encode session holding the sets `info` names
-        // (IDs 0), with the codec's get and feedback structures chained; a null data pointer
-        // asks for the size alone.
+        // (IDs 0), with the codec's get and feedback structures chained (AV1 has none, its
+        // parameters holding one sequence header); a null data pointer asks for the size alone.
         let result = unsafe { get(device, info, feedback, &mut size, ptr::null_mut()) };
         check(result, "vkGetEncodedVideoSessionParametersKHR")?;
         if size == 0 || size > MAX_PARAMETER_BYTES {
