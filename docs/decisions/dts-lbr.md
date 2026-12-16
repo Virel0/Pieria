@@ -36,8 +36,9 @@ stream's framing and three of its code families exactly (all 5,076 grid 1 bands 
 stream end where they should, and the LFE's starting value matches the frame before's last
 sample at every boundary), so later work builds on checked ground.
 
-Stage 1, the tonal part, matches: the crafted stream in the crate's tests to within 1e-6 plus
-1e-6 of each value (ffmpeg's output carries a floor of up to 2.4e-8 from the undecoded residual
-part, and the transforms round differently), and the real track's tonal part to within 2.4e-7.
+Stage 1, the tonal part, matches: the crafted stream in the crate's tests, against ffmpeg's
+output less its floor of noise for the undecoded residual part, to within 1e-6 of each sample
+plus its block's RMS (the transforms round differently), with 1e-14 for the floor's rounding;
+and the real track's tonal part to within 2.4e-7.
 
 Date: 2026-12-16

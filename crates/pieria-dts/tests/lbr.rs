@@ -1,6 +1,7 @@
 //! Decodes the DTS-HD LBR stream that `tests/files/make.sh` writes with the crate's LBR writer
-//! and compares it with ffmpeg's decode, sampled in `tests/files/lbr-reference.txt`: every
-//! 256-sample block's RMS and four of its samples on both channels.
+//! and compares it with ffmpeg's decode less its floor of noise for the residual part, sampled in
+//! `tests/files/lbr-reference.txt`: every 256-sample block's RMS and four of its samples on both
+//! channels.
 
 #![allow(
     clippy::unwrap_used,
@@ -13,11 +14,11 @@ use std::path::Path;
 
 use pieria_dts::LbrDecoder;
 
-/// How far a value may be from ffmpeg's: its output carries a floor of about 2e-8 from the
-/// residual part, which isn't decoded yet, and the two transforms round differently, by a few
-/// parts in 10^7 of the largest sample.
-fn close(got: f32, want: f32) -> bool {
-    (got - want).abs() <= 1e-6 + 1e-6 * want.abs()
+/// How far a value may be from ffmpeg's, in a block of RMS `rms`: the two transforms round
+/// differently, by a few parts in 10^7 of the block's samples, and taking ffmpeg's floor away
+/// leaves its output's rounding, up to about 4e-15 where the floor is largest.
+fn close(got: f32, want: f32, rms: f32) -> bool {
+    (got - want).abs() <= 1e-6 * (want.abs() + rms) + 1e-14
 }
 
 #[test]
@@ -43,19 +44,17 @@ fn tonal_part_matches_ffmpeg() {
             panic!("a short line");
         };
         let start = block.parse::<usize>().unwrap() * 256;
+        let rms: f32 = rms.parse().unwrap();
         let samples = &channels[channel.parse::<usize>().unwrap()][start..start + 256];
         for (k, want) in picks.iter().enumerate() {
             let got = samples[k * 64];
             assert!(
-                close(got, want.parse().unwrap()),
+                close(got, want.parse().unwrap(), rms),
                 "{line}: sample {k} is {got}"
             );
         }
         let ours = (samples.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>() / 256.0).sqrt();
-        assert!(
-            close(ours as f32, rms.parse().unwrap()),
-            "{line}: RMS {ours}"
-        );
+        assert!(close(ours as f32, rms, rms), "{line}: RMS {ours}");
         lines += 1;
     }
     assert_eq!(lines, 2 * channels[0].len() / 256);
