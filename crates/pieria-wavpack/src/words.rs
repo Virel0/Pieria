@@ -49,9 +49,18 @@ impl Words {
         out: &mut [i32],
         stereo: bool,
     ) -> Result<(), Error> {
-        for (i, slot) in out.iter_mut().enumerate() {
-            let channel = usize::from(stereo && i % 2 == 1);
-            *slot = self.word(bits, channel)?;
+        if stereo {
+            // A frame at a time, so that each channel's medians are at hand without looking
+            // them up.
+            let (pairs, _) = out.as_chunks_mut::<2>();
+            for [a, b] in pairs.iter_mut() {
+                *a = self.word(bits, 0)?;
+                *b = self.word(bits, 1)?;
+            }
+        } else {
+            for slot in out.iter_mut() {
+                *slot = self.word(bits, 0)?;
+            }
         }
         Ok(())
     }
@@ -157,6 +166,7 @@ fn down(m: &mut u32, div: u32) {
 }
 
 /// Ones up to a zero, which is read too, or up to [`MOST_ONES`].
+#[inline(always)]
 fn count_ones(bits: &mut Bits<'_>) -> u32 {
     let run = bits.ones(32);
     if run < 32 {

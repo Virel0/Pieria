@@ -150,18 +150,31 @@ impl Decoder {
         if self.filled + width > shape.channels {
             return Err(invalid("a WavPack frame with more channels than it says"));
         }
-        for c in 0..width {
-            let column = self.block.iter().skip(c).step_by(width);
-            let at = (self.filled + c) * n;
-            if shape.float {
-                let to = self.floats.get_mut(at..at + n).unwrap_or_default();
-                for (to, &bits) in to.iter_mut().zip(column) {
-                    *to = f32::from_bits(bits as u32);
-                }
-            } else {
-                let to = self.planar.get_mut(at..at + n).unwrap_or_default();
-                for (to, &s) in to.iter_mut().zip(column) {
-                    *to = s;
+        let stereo = self
+            .planar
+            .get_mut(self.filled * n..(self.filled + 2) * n)
+            .and_then(|both| both.split_at_mut_checked(n))
+            .filter(|_| width == 2 && !shape.float);
+        if let Some((left, right)) = stereo {
+            // A stereo block's two channels in one pass over its frames.
+            let (pairs, _) = self.block.as_chunks::<2>();
+            for (([a, b], l), r) in pairs.iter().zip(left).zip(right) {
+                (*l, *r) = (*a, *b);
+            }
+        } else {
+            for c in 0..width {
+                let column = self.block.iter().skip(c).step_by(width);
+                let at = (self.filled + c) * n;
+                if shape.float {
+                    let to = self.floats.get_mut(at..at + n).unwrap_or_default();
+                    for (to, &bits) in to.iter_mut().zip(column) {
+                        *to = f32::from_bits(bits as u32);
+                    }
+                } else {
+                    let to = self.planar.get_mut(at..at + n).unwrap_or_default();
+                    for (to, &s) in to.iter_mut().zip(column) {
+                        *to = s;
+                    }
                 }
             }
         }

@@ -74,16 +74,12 @@ fn log2(magnitude: u32) -> i32 {
 /// [`log2`] with its table at hand.
 #[inline(always)]
 fn log2_with(table: &[u16; 257], magnitude: u32) -> i32 {
-    if magnitude == 0 {
-        return 0;
-    }
     let v = u64::from(magnitude) + u64::from(magnitude >> 9);
     let length = 64 - v.leading_zeros();
-    let top = if length <= 9 {
-        v << (9 - length)
-    } else {
-        v >> (length - 9)
-    };
+    // The top 9 bits, shifted up or down to them; `v` is under 2^33, so this doesn't overflow.
+    // Without branches on the magnitude, which the data sets: 0 comes out as 0 here too, as
+    // its length is 0 and the table's first entry is 0.
+    let top = (v << 9) >> length;
     let fraction = table
         .get(top.saturating_sub(256) as usize)
         .copied()

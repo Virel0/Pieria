@@ -7,7 +7,7 @@ use pieria_core::Error;
 
 use crate::bits::Bits;
 use crate::correction::Correction;
-use crate::decorr::{cross, own};
+use crate::decorr::run;
 use crate::float::{FloatInfo, rebuild};
 use crate::header::{Header, flag};
 use crate::setup::Setup;
@@ -61,15 +61,7 @@ pub(crate) fn decode(
     if setup.passes.is_empty() && out.iter().any(|&s| s != 0) {
         return Err(invalid("a WavPack block without passes that isn't silent"));
     }
-    for pass in &setup.passes {
-        if pass.term < 0 {
-            cross(out, pass);
-        } else {
-            for c in 0..width {
-                own(out, width, c, pass, c);
-            }
-        }
-    }
+    run(out, &setup.passes, stereo);
     if stereo && header.flags & flag::JOINT != 0 {
         let (pairs, _) = out.as_chunks_mut::<2>();
         for [a, b] in pairs.iter_mut() {
@@ -95,10 +87,21 @@ pub(crate) fn decode(
 }
 
 /// The checksum of decoded samples: from all ones, three times itself plus each sample.
+/// Taken four samples a step, as `3^4·crc + 3^3·a + 3^2·b + 3·c + d`, the same sum wrapped to
+/// 32 bits: the step's chain is one multiply and add instead of four.
 fn checksum(samples: &[i32]) -> u32 {
-    samples.iter().fold(u32::MAX, |crc, &s| {
-        crc.wrapping_mul(3).wrapping_add(s as u32)
-    })
+    let (quads, rest) = samples.as_chunks::<4>();
+    let crc = quads.iter().fold(u32::MAX, |crc, &[a, b, c, d]| {
+        crc.wrapping_mul(81).wrapping_add(
+            (a as u32)
+                .wrapping_mul(27)
+                .wrapping_add((b as u32).wrapping_mul(9))
+                .wrapping_add((c as u32).wrapping_mul(3))
+                .wrapping_add(d as u32),
+        )
+    });
+    rest.iter()
+        .fold(crc, |crc, &s| crc.wrapping_mul(3).wrapping_add(s as u32))
 }
 
 /// The steps after the checksum: the header's shift, then 32-bit integers' sent bits and

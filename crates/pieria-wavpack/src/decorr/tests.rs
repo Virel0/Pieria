@@ -48,3 +48,88 @@ fn only_the_terms_ffmpeg_decodes_as_the_observations_say_are_valid() {
         assert!(!valid(t, true));
     }
 }
+
+/// The passes one at a time and a channel at a time, from the observations' formulas.
+fn one_at_a_time(out: &mut [i32], passes: &[Pass]) {
+    for pass in passes {
+        if pass.term < 0 {
+            cross(out, pass);
+            continue;
+        }
+        for c in 0..2 {
+            let mut history: Vec<i32> = match pass.term {
+                17 | 18 => vec![pass.samples[c][1], pass.samples[c][0]],
+                t => pass.samples[c][..t as usize].to_vec(),
+            };
+            let mut weight = pass.weight[c];
+            for slot in out.iter_mut().skip(c).step_by(2) {
+                let n = history.len();
+                let prediction = match pass.term {
+                    17 => history[n - 1].wrapping_mul(2).wrapping_sub(history[n - 2]),
+                    18 => history[n - 1].wrapping_mul(3).wrapping_sub(history[n - 2]) >> 1,
+                    t => history[n - t as usize],
+                };
+                let residual = *slot;
+                *slot = residual.wrapping_add(apply(weight, prediction));
+                if prediction != 0 && residual != 0 {
+                    weight = if (prediction ^ residual) < 0 {
+                        weight.wrapping_sub(pass.delta)
+                    } else {
+                        weight.wrapping_add(pass.delta)
+                    };
+                }
+                history.push(*slot);
+            }
+        }
+    }
+}
+
+/// A small xorshift generator, so that the test needs no crate.
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+
+    /// Mostly small, sometimes the extremes, so that sums wrap.
+    fn sample(&mut self) -> i32 {
+        match self.below(8) {
+            0 => i32::MAX,
+            1 => i32::MIN,
+            _ => (self.next() as i32) >> self.below(31),
+        }
+    }
+}
+
+#[test]
+fn passes_run_together_as_they_run_one_at_a_time() {
+    let mut random = Random(0x9E37_79B9_7F4A_7C15);
+    let terms = [1, 2, 3, 4, 5, 6, 7, 8, 17, 18, -1, -2, -3];
+    for round in 0..400 {
+        let count = random.below(17) as usize;
+        let passes: Vec<Pass> = (0..count)
+            .map(|_| Pass {
+                term: terms[random.below(terms.len() as u64) as usize],
+                delta: random.below(8) as i32,
+                weight: [0; 2].map(|_| random.below(2049) as i32 - 1024),
+                samples: [0; 2].map(|_| std::array::from_fn(|_| random.sample())),
+            })
+            .collect();
+        let frames = random.below(40) as usize;
+        let residuals: Vec<i32> = (0..frames * 2)
+            .map(|_| (random.next() as i32) >> random.below(32))
+            .collect();
+        let (mut together, mut apart) = (residuals.clone(), residuals);
+        run(&mut together, &passes, true);
+        one_at_a_time(&mut apart, &passes);
+        assert_eq!(together, apart, "round {round}");
+    }
+}

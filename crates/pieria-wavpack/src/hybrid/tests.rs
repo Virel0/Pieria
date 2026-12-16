@@ -110,3 +110,26 @@ fn samples_of_a_run_of_zeros_leave_the_bitrate_where_it_was() {
     hybrid.zero_run_sample();
     assert_eq!(hybrid.bitrate[0], 1 << 15);
 }
+
+#[test]
+fn logarithms_without_branches_match_them_with() {
+    // The top 9 bits found by shifting up or down, and 0 apart, as first written.
+    let branching = |magnitude: u32| {
+        if magnitude == 0 {
+            return 0;
+        }
+        let v = u64::from(magnitude) + u64::from(magnitude >> 9);
+        let length = 64 - v.leading_zeros();
+        let top = if length <= 9 {
+            v << (9 - length)
+        } else {
+            v >> (length - 9)
+        };
+        let fraction = log_table()[(top - 256) as usize];
+        (length << 8) as i32 + i32::from(fraction)
+    };
+    let edges = (0..32).flat_map(|b| [1u32 << b, (1u32 << b) - 1, (1u32 << b) + 1]);
+    for magnitude in (0..1 << 20).chain(edges).chain([u32::MAX, u32::MAX - 511]) {
+        assert_eq!(log2(magnitude), branching(magnitude), "{magnitude}");
+    }
+}
