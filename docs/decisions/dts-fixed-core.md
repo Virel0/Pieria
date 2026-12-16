@@ -19,8 +19,13 @@ decoder leaves it out under lossless audio, whether X96 is there or not. The los
 rate decides: under lossless audio at 48 kHz the core stays at 48 kHz, X96 left out; no other
 pair of rates is decoded at twice the core's, as ffmpeg's decoder refuses them; X96 before any
 lossless audio has given the rate is refused, the rate not known, while a frame whose lossless
-audio is missing or damaged later keeps the rate, so that only it is lost, as without X96; and through the 64-band bank a slot whose
-magnitudes sum to exactly 2^22 is refused, as whether it is scaled wasn't seen. The core's XCH, XXCH and XBR
+audio is missing or damaged later keeps the rate; and through the 64-band bank a slot whose
+magnitudes sum to exactly 2^22 is refused, as whether it is scaled wasn't seen. Where a frame's
+lossless audio at 96 kHz is damaged, ffmpeg's decoder decodes that frame lossy through the same
+64-band banks, so the next frame's first slots aren't the fixed-point decode: the host says so
+(`FixedDecoder::lost`), and that frame is held back as damage while the banks are rebuilt, as
+after a missed frame, so no lossless audio but ffmpeg's comes through. At 48 kHz the next frame
+was observed to be the same, and comes through. The core's XCH, XXCH and XBR
 extensions are decoded with it, as ffmpeg's decoder was observed to decode them under lossless
 audio (`docs/observations/dts-extensions.md`): XCH's and XXCH's channels in the same arithmetic,
 each through a filter bank of its own, with the downmixes the encoder embedded in the core's

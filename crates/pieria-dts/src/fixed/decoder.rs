@@ -180,6 +180,18 @@ impl FixedDecoder {
         }
     }
 
+    /// Says that the lossless audio over the frame just decoded was lost, as where its data are
+    /// damaged. At 96 kHz ffmpeg's decoder then decodes that frame lossy, X96's residual and
+    /// all, through the same 64-band banks, so their history differs from this decoder's for the
+    /// next 16 slots: the frames after it are held back as after a missed frame until the banks
+    /// are rebuilt (`docs/observations/dts-fixed-core.md`). At 48 kHz nothing changes, as
+    /// ffmpeg's next frame was observed to be the same.
+    pub fn lost(&mut self) {
+        if self.wide {
+            self.missed();
+        }
+    }
+
     /// Says that a frame of the stream was missed, as where a container's timestamps jump or
     /// bytes of a raw stream were stepped over, so that the frames after it are held back
     /// until the state is rebuilt. A rebuild already under way starts over but keeps the time
