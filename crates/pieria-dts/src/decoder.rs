@@ -7,7 +7,9 @@ pub use pieria_core::audio::FloatBlock;
 use pieria_headers::dts::{DtsCore, describe};
 
 use crate::bits::Bits;
+use crate::extension::{self, ChannelSet};
 use crate::filter::{self, Modulation, Synthesis};
+use crate::filter64;
 use crate::header::{BANDS, CHANNELS, Header};
 use crate::layout::Layout;
 use crate::lfe::Interpolator;
@@ -32,20 +34,28 @@ impl Default for Options {
 /// A decoded frame: its audio and what it says about it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Frame<'a> {
-    /// 32 samples per channel for each of the frame's blocks: 512 in most streams. Planar, in
-    /// the order of [`Layout::locations`].
+    /// 32 samples per channel for each of the frame's blocks, 512 in most streams, or 64 at
+    /// twice the core's rate where X96 extends it. Planar: the core's channels in the order of
+    /// [`Layout::locations`], then those XCH or XXCH add, as `speakers` names them.
     pub audio: FloatBlock<'a>,
     /// The core's channel arrangement and LFE flag.
     pub layout: Layout,
-    /// Which channels there are, as a `pieria_headers::ac3::location` mask.
+    /// Which of the core's channels there are, as a `pieria_headers::ac3::location` mask.
     pub locations: u16,
     /// What the core frame's header says, its extensions included.
     pub core: DtsCore,
     /// The dialogue normalisation gain, 0 to 31 dB below full scale (table 5-20); 0 where the
     /// encoder's revision carries none. The decoder doesn't apply it.
     pub dialnorm: u8,
-    /// Whether a DTS-HD extension substream came with the core: it is stepped over.
+    /// Whether a DTS-HD extension substream came with the core.
     pub substream: bool,
+    /// The speaker each channel feeds, in order, as table 6-22 bits (`pieria_headers::dts_uhd`'s
+    /// `channel` bits).
+    pub speakers: &'a [u32],
+    /// Whether the frame's audio is all here: false where it carries an extension this decoder
+    /// steps over (XBR, LBR, lossless audio, a core in the substream, or a form of XCH or XXCH
+    /// it doesn't decode), which ffmpeg's decoder decodes to other audio.
+    pub complete: bool,
 }
 
 /// Decodes DTS core frames one at a time, keeping the filter banks' history between them.
@@ -67,6 +77,17 @@ pub struct Decoder {
     samples: Vec<f32>,
     /// The channels the filter banks' history belongs to.
     layout: Option<Layout>,
+    /// The channel sets XCH or XXCH add to this frame, and each one's state between frames.
+    sets: Vec<ChannelSet>,
+    extra: Vec<Extra>,
+    /// The speakers the extension sets fed in the frame before, for when they change.
+    extended: Vec<u32>,
+    /// The speakers an XXCH header says the core's channels feed.
+    core_speakers: Option<u32>,
+    /// The speaker each output channel feeds.
+    speakers: Vec<u32>,
+    /// What X96 decoding keeps between frames.
+    wide: Wide,
 }
 
 impl Default for Decoder {
@@ -102,6 +123,12 @@ impl Decoder {
             decimated: Vec::with_capacity(LFE_SAMPLES),
             samples: Vec::new(),
             layout: None,
+            sets: Vec::new(),
+            extra: Vec::new(),
+            extended: Vec::new(),
+            core_speakers: None,
+            speakers: Vec::new(),
+            wide: Wide::default(),
         }
     }
 
@@ -110,11 +137,13 @@ impl Decoder {
         self.layout = None;
     }
 
-    /// Decodes the core frame `data` starts with, and says how many bytes it took with the
-    /// DTS-HD extension substream after it, if any. A frame that breaks the format's rules is
-    /// an error the caller can skip; running out of data is [`Error::Truncated`]. What this
-    /// decoder can't decode is [`Error::Unsupported`]: channel arrangements past 3/2, encoder
-    /// revisions past 7, a termination frame's partial subsubframe, and a frame with no core.
+    /// Decodes the core frame `data` starts with, with its extensions, and says how many bytes
+    /// it took with the DTS-HD extension substream after it, if any. A frame that breaks the
+    /// format's rules, in its core or an extension, is an error the caller can skip; running out
+    /// of data is [`Error::Truncated`]. What this decoder can't decode of the core is
+    /// [`Error::Unsupported`]: channel arrangements past 3/2, encoder revisions past 7, a
+    /// termination frame's partial subsubframe, and a frame with no core; what it can't decode
+    /// of an extension is stepped over and the frame marked incomplete ([`Frame::complete`]).
     pub fn decode(&mut self, data: &[u8]) -> Result<(Frame<'_>, usize), Error> {
         let whole = describe(data)?;
         let Some(core) = whole.core else {
@@ -146,19 +175,32 @@ impl Decoder {
         }
         let ranges = self.subframes(&mut r, &h)?;
         subframe::keep(&self.subbands, h.blocks, &mut self.history);
+        let parts = Parts::of(data, &whole, &core, r.position());
+        let skipped = self.channel_sets(&parts, &h, &ranges)?;
+        let skipped = self.x96_sets(&parts, &h, &ranges)? || skipped;
+        self.place_channels(layout);
         if self.layout != Some(layout) {
             self.synthesis = Default::default();
             self.lfe = Interpolator::default();
             self.layout = Some(layout);
         }
         self.sum_difference(&h);
-        self.synthesize(&h, layout, &ranges);
-        let len = h.blocks * filter::BANDS;
+        let (len, rate) = if self.wide.sets > 0 {
+            let lfe = self.lfe_alone(&h);
+            self.synthesize_wide(&h, layout, &lfe);
+            (h.blocks * filter64::BANDS, core.sample_rate * 2)
+        } else {
+            let len = h.blocks * filter::BANDS;
+            self.synthesize(&h, layout, &ranges);
+            self.synthesize_sets(&h, layout.channels(), len);
+            (len, core.sample_rate)
+        };
+        self.undo_downmixes(len);
         Ok((
             Frame {
                 audio: FloatBlock {
-                    sample_rate: core.sample_rate,
-                    channels: layout.channels() as u8,
+                    sample_rate: rate,
+                    channels: self.speakers.len() as u8,
                     len,
                     samples: &self.samples,
                 },
@@ -167,9 +209,38 @@ impl Decoder {
                 core,
                 dialnorm: h.dialnorm,
                 substream: whole.substream.is_some(),
+                speakers: &self.speakers,
+                complete: !skipped && !parts.steps_over(),
             },
             whole.size(),
         ))
+    }
+
+    /// Names each output channel's speaker, the core's in location order then the extension
+    /// sets' in theirs, and forgets the extension channels' filter banks if they changed.
+    fn place_channels(&mut self, layout: Layout) {
+        let coded = extension::core_speakers(layout.amode, layout.lfe, self.core_speakers);
+        self.speakers.clear();
+        self.speakers.resize(coded.len(), 0);
+        for (speaker, slot) in coded.iter().zip(layout.slots()) {
+            if let Some(s) = self.speakers.get_mut(slot) {
+                *s = *speaker;
+            }
+        }
+        let added = self
+            .sets
+            .iter()
+            .flat_map(|s| s.speakers.iter().take(s.header.channels).copied());
+        let start = self.speakers.len();
+        self.speakers.extend(added);
+        let added = self.speakers.get(start..).unwrap_or_default();
+        if self.layout != Some(layout) || self.extended != added {
+            for extra in &mut self.extra {
+                extra.synthesis = Default::default();
+            }
+            self.wide.synthesis.clear();
+            self.extended = added.to_vec();
+        }
     }
 
     /// Decodes every subframe's subband samples, and gives each one's first slot, slots and
@@ -189,6 +260,7 @@ impl Decoder {
                 &mut self.subbands,
                 &self.history,
                 &mut self.decimated,
+                None,
             )?;
             if let Some(slot) = ranges.0.get_mut(ranges.1) {
                 *slot = (at, d.slots, d.range);
@@ -207,7 +279,12 @@ impl Decoder {
 #[derive(Debug, Default)]
 struct Ranges([(usize, usize, Option<u8>); 16], usize);
 
+mod extended;
 mod output;
+mod wide;
+
+use extended::{Extra, Parts};
+use wide::Wide;
 
 #[cfg(test)]
 mod tests;

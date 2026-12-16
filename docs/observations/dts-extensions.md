@@ -1,0 +1,60 @@
+# DTS core extensions, as ffmpeg 9.0.2 decodes them
+
+ETSI TS 102 114 v1.6.1 clause 6 defines the extensions of the DTS core, XCH, XXCH and X96, and
+`pieria-dts` follows it. This records what the specification leaves open or gets wrong and
+what ffmpeg 9.0.2's decoder was observed to do there, run as a black box. No source of ffmpeg or
+any other DTS decoder was read.
+
+## How it was observed
+
+No free encoder writes these extensions (ffmpeg's `dca` encoder writes the core alone), so the
+streams were written by the crate's frame writer (`src/decoder/tests/writer`), each to tell two
+readings apart: a probe whose fields ffmpeg reads another way fails its `DSYNC` or sync checks,
+or decodes to other samples. `write_probes` in `src/decoder/tests/extended.rs` writes them. Each
+was decoded by ffmpeg and by `pieria-dts` and compared sample by sample, as `f32`. Two real
+streams posted for testing were compared the same way, whole: a DTS ES 6.1 track with XCH in its
+core frames (1,441 frames at 48 kHz), and a DTS-HD High Resolution 7.1 track at 96 kHz with XXCH
+and X96 in its substream (1,523 frames, 1,559,552 samples a channel).
+
+## XCH
+
+| Question | What ffmpeg's decoder does | Observed on |
+|---|---|---|
+| Is the centre surround taken out of the surrounds? | Only where the core header's `PCMR` says the surrounds were mastered as DTS ES (table 5-17): with `ES` 0 the core's surrounds come out as they are | Two probes the same but for `PCMR`; the real track (`ES` 1) |
+| By how much? | −3 dB: the surrounds less the centre surround times 0.70710637 measured, 1/√2 (0.70710678) to within the measurement; D.11's −3 dB, 23170/32768, is 1.4e-5 further | The ES probe, regressing each surround's difference on the centre surround over 8,192 samples |
+
+## XXCH
+
+| Question | What ffmpeg's decoder does | Observed on |
+|---|---|---|
+| The 6-bit downmix codes (`nDmixScaleFactor`, and `DownMixCoeffs` below their sign bit), whose meaning 6.5.3 leaves to D.11 without saying how | Code n is D.11's index 4(n − 1): 61 is 0 dB, 55 −3 dB, 49 −6 dB, half a decibel a code | Probes with scale codes 61, 55, 49, 40 and 11; the real track's codes (49 for both), whose 96 kHz output matches with this reading |
+| The coefficient's seventh bit | A sign, set for positive, as C.9's 9-bit codes have it | A probe with code 55 and the bit clear |
+| How the downmix is undone | Each channel the set's channels were mixed into less them times their coefficients (D.11's `DmixTable` over 2^15), then every channel before the set, LFE included, times the scale's inverse from D.11's `InvDmixTbl` over 2^16 | The probes; on the real track, every channel at a ratio of 1.000000 to ffmpeg's with the inverse table, and 0.999996 with the scale taken as 10^(dB/20) |
+| Sets of more than two channels | Refused ("3 XXCH channels is not implemented"); the frame decodes to the core | A probe with a set of three |
+| Joint intensity within a set (`JOINX`) | `JOINX` 1 in a set's second channel is read as the core reads it, but copies something other than the set's first channel: that channel's output differs by up to 0.029; `JOINX` 2 fails the `DSYNC` check | Two probes |
+
+## X96
+
+| Question | What ffmpeg's decoder does | Observed on |
+|---|---|---|
+| The 64-band filter bank, which 6.2.3 names and D.9 gives the taps of, but whose algorithm isn't given | C.3.6's algorithm with every size doubled: 32-point sums, cos((2i + 1)(2k + 1)π/128) and cos(i(2k + 1)π/64), the scales 0.25 / (2cos((2k + 1)π/256)) and −0.25 / (2sin((2k + 1)π/256)), and D.9's 1,024 taps as printed | Every probe and the real track |
+| Its output scale | Twice the 32-band bank's, 2^−14.5: with the 32-band scale every channel came out at a ratio of 0.499998 | The real track |
+| Its arithmetic | Nearer exact than `f32` gives in the cosine modulation: with it all in `f32` the real track strayed by up to 2.5e-5, with the modulation in `f32` and the filtering in `f64` by 2.2e-5; with the modulation in `f64`, by up to 1.5e-5, all of that on channels with joint intensity (see the next row). With the residual decoded as the next row says, the filtering in `f32` or `f64` gives the same largest differences to within 3e-8 | The real track |
+| The residual's subband samples | Whole numbers, as the fixed-point core decodes them (`dts-fixed-core.md`): dequantized and vectors scaled with its rounding, ADPCM predicted with its, held to 24 bits. In real numbers the real track strayed by up to 1.5e-5 on channels with joint intensity; this way, by 3.96e-6 at most on every channel | The real track; the probes moved by under 4e-7 either way |
+| `SEL96` with `HIGHRESFLAG96K` (table 6-4), whose loop for `ABITS96` 8 to 11 starts at n = 5 again, reading `ABITS96` 7's twice | n = 5 is read once; those for `ABITS96` 8 to 11 follow, four of them | Two probes, one each way: written as the table reads, ffmpeg fails its X96 `DSYNC` check |
+| `JOINX96` in the second channel set, which the real track gives as 2 in a set of two | Names the set's first channel: read from 2, not 1. `JOINX96` 1 there fails ffmpeg's X96 `DSYNC` check | Two probes; the real track |
+| Subbands with no bits (`ABITS96` 0) | Random samples, as 6.2.4.6 says: the output differs from zeros by up to 2e-3 and can't be matched | A probe |
+| Revision 8 (`REVNO`), without `nSBS96` | Decoded, from subband 32 | A probe |
+| The LFE channel at 96 kHz, which 6.2.4.7 interpolates by 2 with a 5-tap filter | Linear interpolation of the 48 kHz LFE channel: each pair of output samples a quarter and three quarters of the way from the sample before to the sample. On the real track each 96 kHz sample is that combination of two 48 kHz ones to within 2.2e-8 (least squares over 779,775 pairs; fitted over five samples, the other three take no weight), where the 5-tap filter differs by 4.7e-4 | The real track, against ffmpeg's own 48 kHz decode of its core (`-core_only`) |
+
+## Results
+
+| Stream | Largest difference from ffmpeg's output |
+|---|---|
+| DTS ES 6.1 track, XCH | 3.1e-6 (Ls), 3e-7 to 2.7e-6 on the others |
+| DTS-HD High Resolution 7.1 track at 96 kHz, XXCH and X96 | 3.96e-6 (Rss), 4.5e-7 to 3.5e-6 on the others |
+| The four committed test streams (`ext-*`) | 1.3e-6 |
+
+The core's own scale factor adjustments, which ffmpeg rounds (`dts-decoding.md`), weigh more
+where an XXCH scale is undone: a probe with scale code 11 (−40 dB, undone times 100) strayed by
+2.2e-4 on a channel with adjustments. Real streams embed scales near 0 dB (−3 and −6 dB here).

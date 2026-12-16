@@ -13,11 +13,12 @@ use pieria_core::Error;
 use pieria_core::audio::Block;
 
 mod band;
-mod downmix;
+pub(crate) mod downmix;
 mod header;
 mod predict;
 
 use band::{Place, State};
+pub(crate) use header::crc16;
 use header::{ChannelSet, Common, Context};
 
 /// The most channels a frame may decode to.

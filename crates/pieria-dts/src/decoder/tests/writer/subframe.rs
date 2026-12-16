@@ -11,8 +11,10 @@ struct Channel {
 
 impl Spec {
     pub(super) fn subframe(&self, w: &mut Writer, rng: &mut Random, ssc: usize) {
-        w.put(ssc as u32 - 1, 2);
-        w.put(0, 3);
+        if !self.extended {
+            w.put(ssc as u32 - 1, 2);
+            w.put(0, 3);
+        }
         self.prediction(w, rng);
         let mut chosen: Vec<Channel> = (0..self.channels)
             .map(|ch| self.allocation(w, rng, ch))
@@ -122,7 +124,7 @@ impl Spec {
 
     /// Writes one scale factor index by `shuff`, a Huffman-coded difference from `sum` or a
     /// plain index, and gives the new index.
-    fn scale(&self, w: &mut Writer, rng: &mut Random, shuff: u8, sum: i32) -> i32 {
+    pub(super) fn scale(&self, w: &mut Writer, rng: &mut Random, shuff: u8, sum: i32) -> i32 {
         let (lo, hi) = if shuff == 6 { (48, 72) } else { (24, 36) };
         let target = lo + rng.below((hi - lo + 1) as u32) as i32;
         match shuff {
@@ -153,7 +155,7 @@ impl Spec {
     }
 
     /// Writes one subband's eight samples of channel `ch` with quantizer `a`.
-    fn samples(&self, w: &mut Writer, rng: &mut Random, ch: usize, n: usize, a: u8) {
+    pub(super) fn samples(&self, w: &mut Writer, rng: &mut Random, ch: usize, n: usize, a: u8) {
         if a == 0 {
             return;
         }

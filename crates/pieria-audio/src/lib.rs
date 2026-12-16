@@ -12,7 +12,8 @@
 //!   QuickTime, and Blu-ray LPCM in transport streams.
 //! - **AC-3 and E-AC-3** (`pieria-ac3`): raw streams, and in Matroska, MP4 and transport
 //!   streams.
-//! - **DTS** (`pieria-dts`): the core alone, raw and in Matroska, MP4 and transport streams.
+//! - **DTS** (`pieria-dts`): the core with its XCH, XXCH and X96 extensions, and DTS-HD Master
+//!   Audio's lossless audio, raw and in Matroska, MP4 and transport streams.
 //! - **Vorbis** (`pieria-vorbis`): in Ogg, chained links included, and in Matroska.
 //! - **Opus** (`pieria-opus`): in Ogg, chained links included, and in Matroska, WebM, MP4 and
 //!   transport streams; channel mapping families 0, 1 and 255.
@@ -32,7 +33,8 @@
 //! - FLAC in Ogg, through `pieria-flac` too.
 //!
 //! Anything else is refused as [`Error::Unsupported`], so a host can hand the file to another
-//! tool: other codecs, and DTS with extensions to its core, which ffmpeg decodes to other audio.
+//! tool: other codecs, and DTS with extensions to its core Pieria doesn't decode (XBR, LBR), which
+//! ffmpeg decodes to other audio.
 //! Audio is cut as ffmpeg cuts what it decodes: Matroska's codec delay and an MP4 edit list's
 //! start are dropped, and an edit list's end ends the stream; Opus drops its header's pre-skip
 //! where the container doesn't say where its audio starts. `docs/decisions/audio-decoding.md`
@@ -180,12 +182,20 @@ fn choose<S: Source + ?Sized>(
         | Codec::Alac
         | Codec::WavPack
         | Codec::TrueHd => true,
-        // DTS-HD Master Audio is left to the frames: its lossless audio decodes where
-        // `pieria_dts::Lossless` decodes it, and a frame whose lossless audio it refuses ends the
-        // job as unsupported, in a container or a raw stream alike.
-        Codec::Dts => audio
-            .profile
-            .is_none_or(|p| matches!(p, AudioProfile::Dts | AudioProfile::DtsHdMa)),
+        // DTS but Express is left to the frames: the core's extensions and lossless audio
+        // decode where `pieria_dts` decodes them, and a frame with what it doesn't (XBR, or
+        // lossless audio it refuses) ends the job as unsupported, in a container or a raw stream
+        // alike.
+        Codec::Dts => audio.profile.is_none_or(|p| {
+            matches!(
+                p,
+                AudioProfile::Dts
+                    | AudioProfile::DtsEs
+                    | AudioProfile::Dts96
+                    | AudioProfile::DtsHdHra
+                    | AudioProfile::DtsHdMa
+            )
+        }),
         // AAC LC, HE-AAC and HE-AACv2 (parametric stereo) all decode; what the decoder
         // refuses, SBR with more than two channels, ends the job.
         Codec::Aac | Codec::AacLatm => audio.profile.is_none_or(|p| {

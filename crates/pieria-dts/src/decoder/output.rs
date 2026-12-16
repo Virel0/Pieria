@@ -9,7 +9,7 @@ use crate::layout::Layout;
 /// What the synthesis filter bank's output is multiplied by to put full scale at 1: C.3.6 leaves
 /// its `rScale` open, and 2^−15.5 is where ffmpeg's decoder puts it
 /// (`docs/observations/dts-decoding.md`).
-const SCALE: f32 = (1.0 / (32768.0 * std::f64::consts::SQRT_2)) as f32;
+pub(super) const SCALE: f32 = (1.0 / (32768.0 * std::f64::consts::SQRT_2)) as f32;
 /// What the LFE channel's interpolated samples are multiplied by: they are 24-bit PCM (C.3.7).
 const LFE_SCALE: f32 = 1.0 / (1 << 23) as f32;
 
@@ -43,7 +43,7 @@ impl Decoder {
     pub(super) fn synthesize(&mut self, h: &Header, layout: Layout, ranges: &Ranges) {
         let len = h.blocks * BANDS;
         self.samples.clear();
-        self.samples.resize(len * layout.channels(), 0.0);
+        self.samples.resize(len * self.speakers.len(), 0.0);
         let mut slots = layout.slots();
         for ch in 0..h.channels {
             let (Some(slot), Some(bands), Some(bank)) = (
@@ -69,6 +69,21 @@ impl Decoder {
                 *x *= LFE_SCALE;
             }
         }
+    }
+}
+
+impl Decoder {
+    /// The LFE channel's samples at the core's rate, for a frame X96 doubles the rate of.
+    pub(super) fn lfe_alone(&mut self, h: &Header) -> Vec<f32> {
+        let mut out = vec![0.0; h.blocks * BANDS];
+        if h.lff > 0 {
+            let factor = if h.lff == 1 { 128 } else { 64 };
+            self.lfe.run(factor, &self.decimated, &mut out);
+            for x in &mut out {
+                *x *= LFE_SCALE;
+            }
+        }
+        out
     }
 }
 

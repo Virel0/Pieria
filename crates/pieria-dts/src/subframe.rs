@@ -18,7 +18,7 @@ pub(crate) const SLOTS: usize = 128;
 /// most 16 subsubframes in a frame's 128 slots.
 pub(crate) const LFE_SAMPLES: usize = 64;
 /// Subband samples per subsubframe.
-const PER_SUBSUBFRAME: usize = 8;
+pub(crate) const PER_SUBSUBFRAME: usize = 8;
 
 /// Each primary channel's subband samples over a frame, by channel, slot and subband: a slot's
 /// 32 together, as the filter bank takes them.
@@ -53,7 +53,9 @@ pub(crate) struct Decoded {
 }
 
 /// Decodes the subframe `r` is at into `out` from slot `at`, and its LFE samples onto `lfe`;
-/// ADPCM prediction takes the frame's first slots from `before`.
+/// ADPCM prediction takes the frame's first slots from `before`. A core subframe says how many
+/// subsubframes it has; an extension's (XCH, XXCH: tables 6-19 and 6-24) has as many as the
+/// core's subframe it goes with, `subsubframes`, and starts at its prediction modes.
 pub(crate) fn decode<S: Sample>(
     r: &mut Bits<'_>,
     h: &Header,
@@ -61,8 +63,9 @@ pub(crate) fn decode<S: Sample>(
     out: &mut Subbands<S>,
     before: &History<S>,
     lfe: &mut Vec<S>,
+    subsubframes: Option<usize>,
 ) -> Result<Decoded, Error> {
-    let side = side(r, h)?;
+    let side = side(r, h, subsubframes)?;
     let range = if h.dynamic_range {
         Some(r.read(8)? as u8)
     } else {
@@ -99,12 +102,19 @@ pub(crate) fn decode<S: Sample>(
     })
 }
 
-/// Reads a subframe's side information up to the dynamic range coefficient.
-fn side(r: &mut Bits<'_>, h: &Header) -> Result<Side, Error> {
-    let subsubframes = r.read(2)? as usize + 1;
-    if r.read(3)? != 0 {
-        return Err(r.unsupported("a DTS termination frame with a partial subsubframe"));
-    }
+/// Reads a subframe's side information up to the dynamic range coefficient; an extension's
+/// subframe has `known` subsubframes.
+fn side(r: &mut Bits<'_>, h: &Header, known: Option<usize>) -> Result<Side, Error> {
+    let subsubframes = match known {
+        Some(n) => n,
+        None => {
+            let n = r.read(2)? as usize + 1;
+            if r.read(3)? != 0 {
+                return Err(r.unsupported("a DTS termination frame with a partial subsubframe"));
+            }
+            n
+        }
+    };
     let mut side = Side {
         subsubframes,
         pvq: [[None; BANDS]; CHANNELS],
@@ -391,16 +401,26 @@ fn samples(r: &mut Bits<'_>, h: &Header, ch: usize, a: u8, q: &mut [i32; 8]) -> 
         .and_then(|s| s.get(q_index))
         .copied()
         .unwrap_or(0);
-    if let Some(book) = huffman::audio(a, sel) {
-        for x in q.iter_mut() {
-            *x = book.signed(r)?;
-        }
+    if codes(r, a, sel, q)? {
         return Ok(h
             .adjust
             .get(ch)
             .and_then(|s| s.get(q_index))
             .copied()
             .unwrap_or(1.0));
+    }
+    Ok(1.0)
+}
+
+/// Reads eight quantization indexes of quantizer `a`, 1 to 26, coded as `sel` chooses (table
+/// 5-26): by a Huffman code book, a block code or plain words. Says whether it was Huffman.
+pub(crate) fn codes(r: &mut Bits<'_>, a: u8, sel: u8, q: &mut [i32; 8]) -> Result<bool, Error> {
+    let q_index = usize::from(a).saturating_sub(1);
+    if let Some(book) = huffman::audio(a, sel) {
+        for x in q.iter_mut() {
+            *x = book.signed(r)?;
+        }
+        return Ok(true);
     }
     if let Some(&(levels, bits)) = BLOCK_CODES.get(q_index) {
         let offset = (levels as i32 - 1) / 2;
@@ -420,7 +440,7 @@ fn samples(r: &mut Bits<'_>, h: &Header, ch: usize, a: u8, q: &mut [i32; 8]) -> 
             *x = r.signed(u32::from(a) - 3)?;
         }
     }
-    Ok(1.0)
+    Ok(false)
 }
 
 /// Fills the subbands each channel takes from its joint intensity source, slots `range`.

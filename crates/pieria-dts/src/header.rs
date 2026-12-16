@@ -119,11 +119,38 @@ impl Header {
             return Err(r.invalid("a DTS channel count its channel arrangement doesn't have"));
         }
         h.coding(r)?;
+        if h.crc_present {
+            r.skip(16)?; // AHCRC, which 5.4.3 says not to test
+        }
         Ok(h)
     }
 
-    /// Reads the primary audio coding header after `PCHS` (table 5-21).
-    fn coding(&mut self, r: &mut Bits<'_>) -> Result<(), Error> {
+    /// The header of `channels` channels an extension (XCH, XXCH) codes as the core codes its
+    /// own, in the core frame `self` heads: its fields after `PCHS` are still to be read
+    /// ([`Self::coding`]); the rest are the core's, but for the LFE channel, dynamic range and
+    /// sum and difference coding, which an extension's channels don't have.
+    pub(crate) fn extension(&self, channels: usize) -> Self {
+        Self {
+            channels,
+            lff: 0,
+            dynamic_range: false,
+            sum_front: false,
+            sum_surround: false,
+            subbands: [0; CHANNELS],
+            vq_start: [0; CHANNELS],
+            joint: [None; CHANNELS],
+            thuff: [0; CHANNELS],
+            shuff: [0; CHANNELS],
+            bhuff: [0; CHANNELS],
+            sel: [[0; SELECTED]; CHANNELS],
+            adjust: [[1.0; SELECTED]; CHANNELS],
+            ..self.clone()
+        }
+    }
+
+    /// Reads the fields of the primary audio coding header after `PCHS` (table 5-21), which the
+    /// XCH and XXCH headers repeat for their channels (tables 6-18 and 6-23), up to `ADJ`.
+    pub(crate) fn coding(&mut self, r: &mut Bits<'_>) -> Result<(), Error> {
         let n = self.channels;
         for s in self.subbands.iter_mut().take(n) {
             *s = r.read(5)? as usize + 2;
@@ -177,9 +204,6 @@ impl Header {
                     *a = ADJUSTMENT.get(r.read(2)? as usize).copied().unwrap_or(1.0);
                 }
             }
-        }
-        if self.crc_present {
-            r.skip(16)?; // AHCRC, which 5.4.3 says not to test
         }
         Ok(())
     }

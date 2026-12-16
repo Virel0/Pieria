@@ -17,7 +17,7 @@ pub(super) struct Writer {
 }
 
 impl Writer {
-    fn put(&mut self, value: u32, n: usize) {
+    pub(super) fn put(&mut self, value: u32, n: usize) {
         for i in (0..n).rev() {
             if self.bits.is_multiple_of(8) {
                 self.bytes.push(0);
@@ -28,18 +28,18 @@ impl Writer {
         }
     }
 
-    fn code(&mut self, (len, code): Code) {
+    pub(super) fn code(&mut self, (len, code): Code) {
         assert!(len > 0, "a level the book has no code for");
         self.put(u32::from(code), usize::from(len));
     }
 
-    fn signed(&mut self, value: i32, n: usize) {
+    pub(super) fn signed(&mut self, value: i32, n: usize) {
         self.put((value as u32) & ((1 << n) - 1), n);
     }
 }
 
 /// A book's index of a signed level: 0, 1, −1, 2, −2 and so on.
-fn index(level: i32) -> usize {
+pub(super) fn index(level: i32) -> usize {
     if level > 0 {
         2 * level as usize - 1
     } else {
@@ -101,10 +101,16 @@ pub(super) struct Spec {
     pub(super) predict: bool,
     /// Whether prediction carries on from the frame before (`HFLAG`).
     pub(super) history: bool,
+    /// An extension in the core frame or a substream after it.
+    pub(super) extension: Option<Box<Extension>>,
+    /// Whether this spec writes an extension's channels: no `SSC`, `PSC` or LFE samples.
+    pub(super) extended: bool,
+    /// Whether the header says the surrounds were mastered as DTS ES (`PCMR` 1, else 0).
+    pub(super) es: bool,
 }
 
 /// The largest index a quantizer's samples may take: its Huffman or block levels, or its words.
-fn reach(abits: u8, sel: u8) -> i32 {
+pub(super) fn reach(abits: u8, sel: u8) -> i32 {
     const LEVELS: [i32; 10] = [3, 5, 7, 9, 13, 17, 25, 33, 65, 129];
     let huffman =
         abits <= 10 && usize::from(sel) < [1, 3, 3, 3, 3, 7, 7, 7, 7, 7][usize::from(abits) - 1];
@@ -134,7 +140,10 @@ impl Spec {
         w.put(0, 1);
         w.put(u32::from(self.dynamic_range), 1);
         w.put(0, 3); // TIMEF, AUXF, HDCD
-        w.put(0, 4); // no extension
+        match self.extension.as_deref().and_then(Extension::audio_id) {
+            Some(id) => w.put(u32::from(id) << 1 | 1, 4),
+            None => w.put(0, 4), // no extension
+        }
         w.put(u32::from(self.sync_each), 1);
         w.put(u32::from(self.lff), 2);
         w.put(u32::from(self.history), 1);
@@ -143,7 +152,8 @@ impl Spec {
         }
         w.put(u32::from(self.perfect), 1);
         w.put(7, 4);
-        w.put(0, 2 + 3);
+        w.put(0, 2);
+        w.put(u32::from(self.es), 3);
         w.put(u32::from(self.sum_front), 1);
         w.put(u32::from(self.sum_surround), 1);
         w.put(0, 4);
@@ -152,19 +162,39 @@ impl Spec {
             self.subframe(&mut w, rng, ssc);
         }
         let mut bytes = w.bytes;
+        let mut at = None;
+        if let Some(ext) = self.extension.as_deref().filter(|e| e.audio_id().is_some()) {
+            bytes.resize(bytes.len().next_multiple_of(4), 0);
+            at = Some(bytes.len());
+            bytes.extend(ext.write(self, rng));
+        }
         bytes.resize(bytes.len().max(96).next_multiple_of(4), 0);
         let size = bytes.len() as u32 - 1;
         // FSIZE sits at bits 46 to 59.
         let word = u32::from_be_bytes(bytes[4..8].try_into().unwrap());
         let word = word & !(0x3fff << 4) | size << 4;
         bytes[4..8].copy_from_slice(&word.to_be_bytes());
+        if let (Some(at), Some(ext)) = (at, self.extension.as_deref()) {
+            ext.patch_size(&mut bytes, at);
+        }
+        if let Some(ext) = self.extension.as_deref().filter(|e| e.audio_id().is_none()) {
+            let substream = ext.substream(self, rng);
+            bytes.extend(substream);
+        }
         bytes
     }
 
     fn coding_header(&self, w: &mut Writer) {
-        let n = self.channels;
         w.put(self.subframes.len() as u32 - 1, 4);
-        w.put(n as u32 - 1, 3);
+        w.put(self.channels as u32 - 1, 3);
+        self.coding_fields(w);
+        if self.crc {
+            w.put(0, 16);
+        }
+    }
+
+    /// The coding header's fields after `PCHS`, which XCH and XXCH repeat: `SUBS` to `ADJ`.
+    pub(super) fn coding_fields(&self, w: &mut Writer) {
         for &s in &self.subbands {
             w.put(s as u32 - 2, 5);
         }
@@ -200,10 +230,10 @@ impl Spec {
                 }
             }
         }
-        if self.crc {
-            w.put(0, 16);
-        }
     }
 }
 
+mod extension;
 mod subframe;
+
+pub(super) use extension::{Downmix, Extension, X96, XxchSet};

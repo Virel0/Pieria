@@ -46,8 +46,9 @@ const LFE: u32 = 1 << 5;
 /// Decodes core frames in the fixed-point arithmetic a lossless stream's residual was taken
 /// against, keeping the filter banks' history between frames. What it doesn't decode exactly is
 /// [`Error::Unsupported`]: the perfect reconstruction filter, LFE interpolation by 128, joint
-/// intensity, sum and difference coding and scale factor adjustments, whose fixed-point
-/// arithmetic wasn't measured, and samples past what it was measured to ([`measured`]).
+/// intensity, sum and difference coding, scale factor adjustments and the core's extensions,
+/// whose fixed-point arithmetic wasn't measured, and samples past what it was measured to
+/// ([`measured`]).
 #[derive(Debug, Clone)]
 pub struct FixedDecoder {
     synthesis: [Synthesis; CHANNELS],
@@ -167,8 +168,10 @@ impl FixedDecoder {
     /// which they are but while the state is rebuilt.
     fn frame(&mut self, data: &[u8]) -> Result<bool, Error> {
         let core = parse_core(data)?;
-        // XCH, X96 and XXCH add channels or a rate to the core the lossless audio may lie over.
-        if core.extension.is_some() {
+        // XCH, X96 and XXCH add channels or a rate to the core the lossless audio may lie over,
+        // in the core frame or the substream after it, and XBR resolution; their fixed-point
+        // arithmetic wasn't measured.
+        if core.extension.is_some() || extended(data) {
             return Err(unsupported("DTS core extensions in fixed point"));
         }
         let bytes = data.get(..core.size).ok_or(Error::Truncated {
@@ -201,6 +204,7 @@ impl FixedDecoder {
                 &mut self.subbands,
                 &self.history,
                 &mut self.decimated,
+                None,
             )?;
             at += d.slots;
             reads_history |= d.history;
@@ -270,6 +274,21 @@ impl FixedDecoder {
         }
         speakers
     }
+}
+
+/// Whether the DTS-HD substream after the core frame `data` starts with extends the core in its
+/// first asset: XBR, XXCH or X96.
+fn extended(data: &[u8]) -> bool {
+    use pieria_headers::dts_hd::components::{X96, XBR, XXCH};
+    pieria_headers::dts::describe(data)
+        .ok()
+        .and_then(|f| f.substream)
+        .and_then(|s| {
+            s.assets
+                .first()
+                .map(|a| a.components & (XBR | XXCH | X96) != 0)
+        })
+        .unwrap_or(false)
 }
 
 /// Refuses subband samples past what the arithmetic was measured for: a slot whose magnitudes
