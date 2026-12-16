@@ -212,19 +212,20 @@ mod tests {
 
     #[test]
     fn many_names_take_time_in_proportion() {
-        // Kept once each, last value; four times the names take about four times as long
-        // (quadratic merging, 16 times; it took 25 s for 100,000).
+        // Kept once each, last value; eight times the names take about eight times as long,
+        // where quadratic merging would take 64 times (it took 25 s for 100,000). The bound sits
+        // halfway, so a busy machine slowing one side still can't pass quadratic merging.
         let names = vorbis_names(&twice(100_000));
         assert_eq!(names.len(), 100_001);
         assert_eq!(names[5], ("NAME5".to_owned(), "100005".to_owned()));
-        let (small, large) = (twice(10_000), twice(40_000));
+        let (small, large) = (twice(10_000), twice(80_000));
         let ratio = shortest(|| drop(vorbis_names(&large))).as_secs_f64()
             / shortest(|| drop(vorbis_names(&small))).as_secs_f64();
-        assert!(ratio < 8.0, "{ratio}");
+        assert!(ratio < 32.0, "{ratio}");
     }
-    /// The shortest of three runs of `f`.
+    /// The shortest of five runs of `f`.
     fn shortest(mut f: impl FnMut()) -> std::time::Duration {
-        (0..3)
+        (0..5)
             .map(|_| {
                 let started = std::time::Instant::now();
                 f();
