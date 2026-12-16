@@ -10,7 +10,8 @@ struct Channel {
 }
 
 impl Spec {
-    pub(super) fn subframe(&self, w: &mut Writer, rng: &mut Random, ssc: usize) {
+    /// Writes one subframe of `ssc` subsubframes; gives each channel's transient modes.
+    pub(super) fn subframe(&self, w: &mut Writer, rng: &mut Random, ssc: usize) -> Vec<[u8; 32]> {
         if !self.extended {
             w.put(ssc as u32 - 1, 2);
             w.put(0, 3);
@@ -71,6 +72,7 @@ impl Spec {
                 w.put(0xffff, 16);
             }
         }
+        chosen.iter().map(|c| c.tmode).collect()
     }
 
     /// Writes `PMODE` for every active subband, then `PVQ` for those predicted: a third of

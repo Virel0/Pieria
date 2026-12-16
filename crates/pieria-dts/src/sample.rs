@@ -3,13 +3,18 @@
 //! was taken against, which the specification doesn't give and which was measured from ffmpeg's
 //! decoder (`docs/observations/dts-fixed-core.md`).
 
-use crate::tables::STEP;
+use crate::tables::{LOSSLESS_STEP, STEP};
 
 /// One subband sample and the arithmetic that makes it.
 pub(crate) trait Sample: Copy + Default + PartialEq + std::fmt::Debug {
     /// Quantization index `q` of quantizer `abits` with scale factor `scale` (a level of D.1) and
     /// scale factor adjustment `adjust` (table 5-27).
     fn dequantize(q: i32, abits: u8, scale: u32, adjust: f32) -> Self;
+    /// An XBR residual: quantization index `q` of lossless quantizer `abits` (D.2.2) with scale
+    /// factor `scale` (6.3.8).
+    fn residual(q: i32, abits: u8, scale: u32) -> Self;
+    /// `self` plus an XBR residual.
+    fn plus(self, residual: Self) -> Self;
     /// Element `e` of a high-frequency vector (D.10.2, over 2^4) with scale factor `scale`.
     fn vector(e: i8, scale: u32) -> Self;
     /// `residual` plus the ADPCM prediction from `earlier`, the newest first, by code book
@@ -30,6 +35,15 @@ impl Sample for f32 {
     fn dequantize(q: i32, abits: u8, scale: u32, adjust: f32) -> Self {
         let step = STEP.get(usize::from(abits)).copied().unwrap_or(0) as f32 / (1 << 22) as f32;
         q as f32 * (step * scale as f32 * adjust)
+    }
+
+    fn residual(q: i32, abits: u8, scale: u32) -> Self {
+        let step = LOSSLESS_STEP.get(usize::from(abits)).copied().unwrap_or(0) as f32;
+        q as f32 * (step / (1 << 22) as f32 * scale as f32)
+    }
+
+    fn plus(self, residual: Self) -> Self {
+        self + residual
     }
 
     fn vector(e: i8, scale: u32) -> Self {
@@ -58,6 +72,17 @@ impl Sample for i32 {
     /// ffmpeg's fixed-point path gives.
     fn dequantize(q: i32, abits: u8, scale: u32, _adjust: f32) -> Self {
         Step::new(abits, scale).apply(q)
+    }
+
+    /// The step times the scale factor cut to its top 23 bits, times the index, rounded, held to
+    /// 24 bits: table 6-16's arithmetic.
+    fn residual(q: i32, abits: u8, scale: u32) -> Self {
+        let x = Step::with(&LOSSLESS_STEP, abits, scale).apply(q);
+        x.clamp(LOWEST as i32, HIGHEST as i32)
+    }
+
+    fn plus(self, residual: Self) -> Self {
+        self.saturating_add(residual)
     }
 
     fn vector(e: i8, scale: u32) -> Self {
@@ -96,7 +121,12 @@ pub(crate) struct Step {
 impl Step {
     /// The step of quantizer `abits` with scale factor `scale`.
     pub(crate) fn new(abits: u8, scale: u32) -> Self {
-        let step = u64::from(STEP.get(usize::from(abits)).copied().unwrap_or(0));
+        Self::with(&STEP, abits, scale)
+    }
+
+    /// The step of quantizer `abits` of step table `table` with scale factor `scale`.
+    fn with(table: &[u32; 27], abits: u8, scale: u32) -> Self {
+        let step = u64::from(table.get(usize::from(abits)).copied().unwrap_or(0));
         let product = step * u64::from(scale);
         let cut = (u64::BITS - product.leading_zeros()).saturating_sub(23);
         Self {

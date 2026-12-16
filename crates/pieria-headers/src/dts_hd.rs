@@ -93,6 +93,8 @@ pub struct DtsHdAsset {
     pub one_to_one: Option<bool>,
     /// Where the asset's lossless (XLL) data are, if it has any.
     pub xll: Option<XllPlace>,
+    /// Where the asset's XBR data are in the substream, if it has some.
+    pub xbr: Option<ComponentPlace>,
     /// Where the asset's XXCH data are in the substream, if it has some.
     pub xxch: Option<ComponentPlace>,
     /// Where the asset's X96 data are in the substream, if it has some.
@@ -104,7 +106,7 @@ pub struct DtsHdAsset {
 pub struct ComponentPlace {
     /// Bytes from the start of the asset's data, past the components before it.
     pub offset: usize,
-    /// Its bytes (`nuExSSXXCHFsize`, `nuExSSX96Fsize`).
+    /// Its bytes (`nuExSSXBRFsize`, `nuExSSXXCHFsize`, `nuExSSX96Fsize`).
     pub size: usize,
 }
 
@@ -250,21 +252,23 @@ fn asset(r: &mut BitReader<'_>, ctx: &Context) -> Result<DtsHdAsset, Error> {
         size: 0,
         one_to_one: ctx.static_fields.then_some(s.one_to_one),
         xll: places.xll,
+        xbr: places.xbr,
         xxch: places.xxch,
         x96: places.x96,
     })
 }
 
-/// Where an asset's XLL, XXCH and X96 data are among its data.
+/// Where an asset's XLL, XBR, XXCH and X96 data are among its data.
 #[derive(Default)]
 struct Places {
     xll: Option<XllPlace>,
+    xbr: Option<ComponentPlace>,
     xxch: Option<ComponentPlace>,
     x96: Option<ComponentPlace>,
 }
 
 /// Reads the coding components and their navigation fields (table 7-7, by `nuCodingMode`),
-/// and where the lossless, XXCH and X96 data are among the asset's data: after the components
+/// and where the lossless, XBR, XXCH and X96 data are among the asset's data: after the components
 /// before them, in the order the table gives their sizes.
 fn navigation(
     r: &mut BitReader<'_>,
@@ -296,6 +300,7 @@ fn navigation(
                 size: usize::try_from(size).unwrap_or(usize::MAX),
             });
             match component {
+                components::XBR => places.xbr = place,
                 components::XXCH => places.xxch = place,
                 components::X96 => places.x96 = place,
                 _ => {}

@@ -9,9 +9,15 @@ ADPCM; high-frequency vectors; and the LFE channel's samples and interpolation b
 decoding is shared with the floating-point core, generic over the kind of sample. What wasn't
 measured is refused, so that lossless audio over it is refused too rather than decoded nearly: the
 perfect reconstruction filter, LFE interpolation by 128, joint intensity, sum and difference coding,
-scale factor adjustments, core extensions (XCH, X96, XXCH, in the core frame or as XBR, XXCH or X96
-in the substream's first asset), subband samples past 24 bits, and slots
-whose subband sample magnitudes sum past 2^24. A core this decoder refuses is left out, and lossless
+scale factor adjustments, X96 (in the core frame or the substream), subband samples past 24
+bits, and slots whose subband sample magnitudes sum past 2^24. The core's XCH, XXCH and XBR
+extensions are decoded with it, as ffmpeg's decoder was observed to decode them under lossless
+audio (`docs/observations/dts-extensions.md`): XCH's and XXCH's channels in the same arithmetic,
+each through a filter bank of its own, with the downmixes the encoder embedded in the core's
+channels left in, and XBR's residuals added with table 6-16's integer arithmetic, which the
+specification gives. Their channels follow the core's in speaker bit order, so lossless channels
+over them join them by speaker. Damaged extension data are refused, not taken as damage, since
+what ffmpeg's decoder joins lossless channels to in such a frame wasn't observed. A core this decoder refuses is left out, and lossless
 channels over it are refused, as are channels over a core of another length or without the channel;
 a damaged core is damage. After a frame it missed, as one that failed or one the host says it lost,
 the decoder decodes on to rebuild its filter banks, LFE interpolation and ADPCM history but holds
@@ -33,6 +39,9 @@ host fell back to ffmpeg for all of them. The arithmetic is deterministic and wa
 stage on crafted frames that tell readings apart, then checked end to end: every channel of 15
 test tracks, up to 120 seconds each, comes out as ffmpeg gives it, with no sample different.
 Refusing what wasn't measured keeps that promise: an approximate core would make lossless audio
-lossy without saying so.
+lossy without saying so. Lossless audio over a core with XCH, XXCH or XBR is allowed by the
+format, and ffmpeg decodes it; no real stream examined carries it, so the extensions were checked
+on crafted streams whose lossless frames have zero residual, where ffmpeg's output is its own
+fixed-point core: every sample the same.
 
-Date: 2026-12-13
+Date: 2026-12-16

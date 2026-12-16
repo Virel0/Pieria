@@ -1,54 +1,39 @@
 //! Whole core frames decoded in fixed point, for the lossless (XLL) channels coded over them.
 
 use pieria_core::Error;
-use pieria_headers::dts::parse_core;
+use pieria_headers::dts::describe;
 
 use super::{LIMIT, LfeInterpolator, Synthesis};
 use crate::bits::Bits;
+use crate::extension::{self, ChannelSet};
 use crate::header::{BANDS, CHANNELS, Header};
-use crate::subframe::{self, History, LFE_SAMPLES, SLOTS, Subbands};
+use crate::subframe::{self, History, LFE_SAMPLES, SLOTS, Subbands, Transients};
+
+mod extended;
+
+use extended::Extra;
 
 /// A core frame decoded in fixed point, in the form [`crate::Core`] takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FixedFrame<'a> {
     /// The samples, 24-bit, planar, channel by channel in the order of `speakers`' bits, lowest
-    /// first.
+    /// first, the core's channels and those its extensions add.
     pub samples: &'a [i32],
     /// Samples per channel.
     pub len: usize,
-    /// Which speakers the channels feed, as table 6-22 bits: C, L, R, Ls, Rs, LFE1, Cs.
+    /// Which speakers the channels feed, as table 6-22 bits: C, L, R, Ls, Rs, LFE1, Cs, and
+    /// those XXCH names.
     pub speakers: u32,
 }
 
-/// Table 6-22's bits of the core's channels in the order it codes them, by `AMODE` (table
-/// 5-4), the LFE channel apart.
-fn coded(amode: u8) -> &'static [u32] {
-    const C: u32 = 1;
-    const L: u32 = 1 << 1;
-    const R: u32 = 1 << 2;
-    const LS: u32 = 1 << 3;
-    const RS: u32 = 1 << 4;
-    const CS: u32 = 1 << 6;
-    match amode {
-        0 => &[C],
-        1..=4 => &[L, R],
-        5 => &[C, L, R],
-        6 => &[L, R, CS],
-        7 => &[C, L, R, CS],
-        8 => &[L, R, LS, RS],
-        _ => &[C, L, R, LS, RS],
-    }
-}
-
-/// Table 6-22's LFE1 bit.
-const LFE: u32 = 1 << 5;
-
 /// Decodes core frames in the fixed-point arithmetic a lossless stream's residual was taken
-/// against, keeping the filter banks' history between frames. What it doesn't decode exactly is
-/// [`Error::Unsupported`]: the perfect reconstruction filter, LFE interpolation by 128, joint
-/// intensity, sum and difference coding, scale factor adjustments and the core's extensions,
-/// whose fixed-point arithmetic wasn't measured, and samples past what it was measured to
-/// ([`measured`]).
+/// against, keeping the filter banks' history between frames, with the core's XCH, XXCH and XBR
+/// extensions: XCH's and XXCH's channels follow the core's in speaker bit order, the downmixes
+/// the encoder embedded left in, as ffmpeg's decoder joins lossless channels to them. What it
+/// doesn't decode exactly is [`Error::Unsupported`]: the perfect reconstruction filter, LFE
+/// interpolation by 128, joint intensity, sum and difference coding, scale factor adjustments
+/// and X96, whose fixed-point arithmetic wasn't measured, samples past what it was measured to
+/// ([`measured`]), and damaged extension data.
 #[derive(Debug, Clone)]
 pub struct FixedDecoder {
     synthesis: [Synthesis; CHANNELS],
@@ -66,6 +51,17 @@ pub struct FixedDecoder {
     rebuilding: Option<Rebuilding>,
     /// The last frame's sample rate.
     rate: u32,
+    /// Each of the frame's subframes' transient modes, which XBR takes.
+    transients: Box<[Transients; 16]>,
+    /// The channel sets XCH or XXCH add to this frame, and each one's state between frames.
+    sets: Vec<ChannelSet>,
+    extra: Vec<Extra>,
+    /// The speakers an XXCH header says the core's channels feed.
+    core_speakers: Option<u32>,
+    /// XBR's residual subband samples of each channel set, before they are added.
+    residual: Vec<Box<Subbands<i32>>>,
+    /// The speaker of each output channel of the frame before, in coded order.
+    order: Vec<u32>,
 }
 
 /// How much of the decoder's state is known right again since a frame was missed: the filter
@@ -100,6 +96,12 @@ impl Default for FixedDecoder {
             layout: None,
             rebuilding: None,
             rate: 0,
+            transients: Box::new([[[0; BANDS]; CHANNELS]; 16]),
+            sets: Vec::new(),
+            extra: Vec::new(),
+            core_speakers: None,
+            residual: Vec::new(),
+            order: Vec::new(),
         }
     }
 }
@@ -167,12 +169,15 @@ impl FixedDecoder {
     /// Decodes a frame into the decoder's buffers; gives whether all its samples are right,
     /// which they are but while the state is rebuilt.
     fn frame(&mut self, data: &[u8]) -> Result<bool, Error> {
-        let core = parse_core(data)?;
-        // XCH, X96 and XXCH add channels or a rate to the core the lossless audio may lie over,
-        // in the core frame or the substream after it, and XBR resolution; their fixed-point
-        // arithmetic wasn't measured.
-        if core.extension.is_some() || extended(data) {
-            return Err(unsupported("DTS core extensions in fixed point"));
+        let whole = describe(data)?;
+        let core = whole
+            .core
+            .ok_or(unsupported("a DTS-HD frame without a core"))?;
+        // The extension substream's header gives its size; its extensions need all of it.
+        if whole.size() > data.len() {
+            return Err(Error::Truncated {
+                at: data.len() as u64,
+            });
         }
         let bytes = data.get(..core.size).ok_or(Error::Truncated {
             at: data.len() as u64,
@@ -196,7 +201,12 @@ impl FixedDecoder {
         }
         self.decimated.clear();
         let (mut at, mut reads_history) = (0, false);
-        for _ in 0..h.subframes {
+        let mut slots = [(0, 0); 16];
+        for (slot, tmode) in slots
+            .iter_mut()
+            .zip(self.transients.iter_mut())
+            .take(h.subframes)
+        {
             let d = subframe::decode(
                 &mut r,
                 &h,
@@ -206,15 +216,29 @@ impl FixedDecoder {
                 &mut self.decimated,
                 None,
             )?;
+            *slot = (at, d.slots);
+            *tmode = d.tmode;
             at += d.slots;
             reads_history |= d.history;
         }
         if at != h.blocks {
             return Err(r.invalid("DTS subframes with fewer samples than the frame"));
         }
-        measured(&self.subbands)?;
         subframe::keep(&self.subbands, h.blocks, &mut self.history);
-        self.speakers = self.synthesize(&h, core.amode);
+        let slots = slots.get(..h.subframes).unwrap_or_default();
+        // Damaged extension data are refused rather than taken as damage: what ffmpeg's decoder
+        // joins lossless channels to in such a frame wasn't observed.
+        reads_history |= match self.extensions(data, &whole, &h, r.position(), slots) {
+            Err(Error::Invalid { .. } | Error::Truncated { .. }) => {
+                return Err(unsupported("damaged DTS core extensions in fixed point"));
+            }
+            other => other?,
+        };
+        measured(&self.subbands)?;
+        for extra in self.extra.iter().take(self.sets.len()) {
+            measured(&extra.subbands)?;
+        }
+        self.speakers = self.synthesize(&h, core.amode)?;
         self.channels = self.speakers.count_ones() as usize;
         Ok(self.rebuilt(&h, reads_history))
     }
@@ -239,16 +263,37 @@ impl FixedDecoder {
     }
 
     /// Runs each channel's subband samples through its filter bank, and the LFE channel's
-    /// through its interpolation, into the planar output; gives the channels' speaker bits.
-    fn synthesize(&mut self, h: &Header, amode: u8) -> u32 {
+    /// through its interpolation, into the planar output in speaker bit order, the extension
+    /// sets' channels with the core's; gives the channels' speaker bits. Two channels for one
+    /// speaker are refused.
+    fn synthesize(&mut self, h: &Header, amode: u8) -> Result<u32, Error> {
         let len = h.blocks * BANDS;
-        let lfe: &[u32] = if h.lff > 0 { &[LFE] } else { &[] };
-        let bits = || coded(amode).iter().chain(lfe);
-        let speakers = bits().fold(0, |m, b| m | b);
+        let mut order = extension::core_speakers(amode, h.lff > 0, self.core_speakers);
+        let added = self
+            .sets
+            .iter()
+            .flat_map(|s| s.speakers.iter().take(s.header.channels).copied());
+        order.extend(added);
+        let mut speakers = 0u32;
+        for &b in &order {
+            if speakers & b != 0 || b == 0 {
+                return Err(unsupported(
+                    "DTS core extensions feeding a speaker twice in fixed point",
+                ));
+            }
+            speakers |= b;
+        }
+        // Extension channels start afresh where the speakers they feed change.
+        if self.order != order {
+            for extra in &mut self.extra {
+                extra.synthesis = Default::default();
+            }
+            self.order.clone_from(&order);
+        }
         self.samples.clear();
-        self.samples.resize(len * bits().count(), 0);
-        let place = |b: &u32| (speakers & (b - 1)).count_ones() as usize;
-        let mut slots = bits().map(place);
+        self.samples.resize(len * order.len(), 0);
+        let place = |b: u32| (speakers & b.wrapping_sub(1)).count_ones() as usize;
+        let mut slots = order.iter().map(|&b| place(b));
         for ch in 0..h.channels {
             let (Some(slot), Some(bands), Some(bank)) = (
                 slots.next(),
@@ -257,14 +302,12 @@ impl FixedDecoder {
             ) else {
                 continue;
             };
-            let Some(out) = self.samples.get_mut(slot * len..(slot + 1) * len) else {
-                continue;
-            };
-            for (t, chunk) in out.chunks_mut(BANDS).enumerate().take(h.blocks) {
-                if let Some(subbands) = bands.get(t) {
-                    bank.run(subbands, chunk);
-                }
-            }
+            run(
+                bank,
+                bands,
+                h.blocks,
+                self.samples.get_mut(slot * len..(slot + 1) * len),
+            );
         }
         if h.lff > 0
             && let Some(slot) = slots.next()
@@ -272,23 +315,43 @@ impl FixedDecoder {
         {
             self.lfe.run(&self.decimated, out);
         }
-        speakers
+        for (set, extra) in self.sets.iter().zip(&mut self.extra) {
+            for (bands, bank) in extra
+                .subbands
+                .iter()
+                .zip(&mut extra.synthesis)
+                .take(set.header.channels)
+            {
+                let Some(slot) = slots.next() else {
+                    continue;
+                };
+                run(
+                    bank,
+                    bands,
+                    h.blocks,
+                    self.samples.get_mut(slot * len..(slot + 1) * len),
+                );
+            }
+        }
+        Ok(speakers)
     }
 }
 
-/// Whether the DTS-HD substream after the core frame `data` starts with extends the core in its
-/// first asset: XBR, XXCH or X96.
-fn extended(data: &[u8]) -> bool {
-    use pieria_headers::dts_hd::components::{X96, XBR, XXCH};
-    pieria_headers::dts::describe(data)
-        .ok()
-        .and_then(|f| f.substream)
-        .and_then(|s| {
-            s.assets
-                .first()
-                .map(|a| a.components & (XBR | XXCH | X96) != 0)
-        })
-        .unwrap_or(false)
+/// Runs `blocks` slots of `bands` through `bank` into `out`.
+fn run(
+    bank: &mut Synthesis,
+    bands: &[[i32; BANDS]; SLOTS],
+    blocks: usize,
+    out: Option<&mut [i32]>,
+) {
+    let Some(out) = out else {
+        return;
+    };
+    for (t, chunk) in out.chunks_mut(BANDS).enumerate().take(blocks) {
+        if let Some(subbands) = bands.get(t) {
+            bank.run(subbands, chunk);
+        }
+    }
 }
 
 /// Refuses subband samples past what the arithmetic was measured for: a slot whose magnitudes
@@ -307,7 +370,7 @@ pub(super) fn measured(subbands: &Subbands<i32>) -> Result<(), Error> {
 }
 
 /// Refuses what the fixed-point arithmetic wasn't measured for.
-fn refuse(h: &Header) -> Result<(), Error> {
+pub(super) fn refuse(h: &Header) -> Result<(), Error> {
     if h.perfect {
         return Err(unsupported(
             "the perfect reconstruction filter in fixed point",

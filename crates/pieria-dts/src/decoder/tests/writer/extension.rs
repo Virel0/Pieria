@@ -2,7 +2,8 @@
 //! core's audio in its frame, or XXCH and X96 in a DTS-HD extension substream after it (7.5),
 //! their channels' samples random from the frame's generator.
 
-use super::{Random, Spec, Writer, index, reach};
+use super::substream::{Parts, substream};
+use super::{Random, Spec, Writer, Xbr, index, reach};
 use crate::huffman::printed;
 
 /// What a crafted frame carries beyond its core.
@@ -16,6 +17,11 @@ pub(in crate::decoder) struct Extension {
     /// channels XXCH adds.
     pub(in crate::decoder) xxch: Option<(u32, Vec<XxchSet>)>,
     pub(in crate::decoder) x96: Option<X96>,
+    /// XBR residuals, always in a substream.
+    pub(in crate::decoder) xbr: Option<Xbr>,
+    /// A lossless (XLL) frame for every frame's substream, and the channels it codes: the
+    /// substream then says which of the core frame's extensions the core has.
+    pub(in crate::decoder) xll: Option<(Vec<u8>, usize)>,
 }
 
 /// One XXCH channel set: its channels' coding, the speakers they feed and how they were mixed
@@ -80,8 +86,14 @@ impl Extension {
         }
     }
 
-    /// The extension's bytes in the core frame, from its sync word.
-    pub(in crate::decoder) fn write(&self, core: &Spec, rng: &mut Random) -> Vec<u8> {
+    /// The extension's bytes in the core frame, from its sync word; adds its channels'
+    /// transient modes to `tmodes`, by subframe.
+    pub(in crate::decoder) fn write(
+        &self,
+        core: &Spec,
+        rng: &mut Random,
+        tmodes: &mut [Vec<[u8; 32]>],
+    ) -> Vec<u8> {
         if let Some(spec) = &self.xch {
             let mut w = Writer::default();
             w.put(0x5a5a_5a5a, 32);
@@ -92,13 +104,13 @@ impl Extension {
             if core.crc {
                 w.put(0, 16);
             }
-            for &ssc in &core.subframes {
-                spec.subframe(&mut w, rng, ssc);
+            for (&ssc, t) in core.subframes.iter().zip(tmodes.iter_mut()) {
+                t.extend(spec.subframe(&mut w, rng, ssc));
             }
             return w.bytes;
         }
         if let Some((mask, sets)) = &self.xxch {
-            return xxch(core, *mask, sets, rng);
+            return xxch(core, *mask, sets, rng, tmodes);
         }
         let x96 = self.x96.as_ref().unwrap();
         let mut w = Writer::default();
@@ -130,20 +142,53 @@ impl Extension {
         bytes[at + 4..at + 8].copy_from_slice(&word.to_be_bytes());
     }
 
-    /// A substream carrying the XXCH and X96 data, after the core frame `core` writes.
-    pub(in crate::decoder) fn substream(&self, core: &Spec, rng: &mut Random) -> Vec<u8> {
+    /// A substream carrying the XBR data, and the XXCH and X96 data if they go there, after
+    /// the core frame `core` writes, whose subframes chose transient modes `tmodes`.
+    pub(in crate::decoder) fn substream(
+        &self,
+        core: &Spec,
+        tmodes: &[Vec<[u8; 32]>],
+        rng: &mut Random,
+    ) -> Vec<u8> {
+        let mut tmodes = tmodes.to_vec();
+        let there = self.substream;
         let xxch = self
             .xxch
             .as_ref()
-            .map(|(mask, sets)| xxch(core, *mask, sets, rng));
-        let x96 = self.x96.as_ref().map(|x| x.substream(core, rng));
-        substream(core, xxch.as_deref(), x96.as_deref())
+            .filter(|_| there)
+            .map(|(mask, sets)| xxch(core, *mask, sets, rng, &mut tmodes));
+        let x96 = self
+            .x96
+            .as_ref()
+            .filter(|_| there)
+            .map(|x| x.substream(core, rng));
+        let xbr = self.xbr.as_ref().map(|x| x.write(core, &tmodes, rng));
+        let parts = Parts {
+            xbr: xbr.as_deref(),
+            xxch: xxch.as_deref(),
+            x96: x96.as_deref(),
+            xll: self.xll.as_ref().map(|(f, c)| (f.as_slice(), *c)),
+            // `nuCoreExtensionMask`'s bits for XXCH, X96 and XCH in the core frame.
+            in_core: match self.audio_id() {
+                Some(0) => 0x008,
+                Some(2) => 0x004,
+                Some(6) => 0x002,
+                _ => 0,
+            },
+        };
+        substream(core, &parts)
     }
 }
 
 /// An XXCH frame: its header and channel sets (tables 6-21 and 6-23).
-fn xxch(core: &Spec, mask: u32, sets: &[XxchSet], rng: &mut Random) -> Vec<u8> {
-    let bodies: Vec<Vec<u8>> = sets.iter().map(|s| s.write(core, rng)).collect();
+fn xxch(
+    core: &Spec,
+    mask: u32,
+    sets: &[XxchSet],
+    rng: &mut Random,
+    tmodes: &mut [Vec<[u8; 32]>],
+) -> Vec<u8> {
+    let bodies: Vec<Vec<u8>> = sets.iter().map(|s| s.write(core, rng, tmodes)).collect();
     let mut h = Writer::default();
     h.put(0, 6); // nuHeaderSizeXXCh, set below
     h.put(1, 1);
@@ -166,7 +211,7 @@ fn xxch(core: &Spec, mask: u32, sets: &[XxchSet], rng: &mut Random) -> Vec<u8> {
 
 impl XxchSet {
     /// The set's header, with its CRC, and its subframes.
-    fn write(&self, core: &Spec, rng: &mut Random) -> Vec<u8> {
+    fn write(&self, core: &Spec, rng: &mut Random, tmodes: &mut [Vec<[u8; 32]>]) -> Vec<u8> {
         let spec = &self.spec;
         let mut w = Writer::default();
         w.put(0, 7); // nuXXChChSetHeaderSize, set below
@@ -192,8 +237,8 @@ impl XxchSet {
         let crc = crc16(&head);
         head.extend(crc.to_be_bytes());
         let mut w = Writer::default();
-        for &ssc in &core.subframes {
-            spec.subframe(&mut w, rng, ssc);
+        for (&ssc, t) in core.subframes.iter().zip(tmodes.iter_mut()) {
+            t.extend(spec.subframe(&mut w, rng, ssc));
         }
         head.extend(w.bytes);
         head
@@ -361,7 +406,7 @@ impl X96 {
 }
 
 /// Eight random samples of the core's quantizer `a` coded as `sel` chooses.
-fn codes(w: &mut Writer, rng: &mut Random, a: u8, sel: u8) {
+pub(super) fn codes(w: &mut Writer, rng: &mut Random, a: u8, sel: u8) {
     let reach = reach(a, sel);
     let q: Vec<i32> = (0..8).map(|_| rng.around(reach)).collect();
     let huffman = a <= 10 && usize::from(sel) < [1, 3, 3, 3, 3, 7, 7, 7, 7, 7][usize::from(a) - 1];
@@ -385,70 +430,4 @@ fn codes(w: &mut Writer, rng: &mut Random, a: u8, sel: u8) {
             w.signed(x, usize::from(a) - 3);
         }
     }
-}
-
-/// A DTS-HD extension substream (table 7-2) with one asset (tables 7-5 to 7-7) that extends the
-/// core substream's core with `xxch` and `x96`.
-fn substream(core: &Spec, xxch: Option<&[u8]>, x96: Option<&[u8]>) -> Vec<u8> {
-    let channels = core.channels + usize::from(core.lff > 0);
-    let mut a = Writer::default();
-    a.put(0, 9); // nuAssetDescriptFsize, set below
-    a.put(0, 3);
-    a.put(0, 3); // no type, language or text
-    a.put(23, 5);
-    a.put(12, 4); // 48 kHz
-    a.put(channels as u32 - 1, 8);
-    a.put(1, 1); // one-to-one
-    a.put(0, usize::from(channels > 2) + usize::from(channels > 6));
-    a.put(0, 1); // no speaker mask
-    a.put(0, 3); // no remapping
-    a.put(0, 2); // no DRC or dialogue normalisation
-    a.put(0, 2); // coding mode 0
-    let components =
-        0x001 | if xxch.is_some() { 0x040 } else { 0 } | if x96.is_some() { 0x080 } else { 0 };
-    a.put(components, 12);
-    if let Some(x) = xxch {
-        a.put(x.len() as u32 - 1, 14);
-    }
-    if let Some(x) = x96 {
-        a.put(x.len() as u32 - 1, 12);
-    }
-    a.put(0, 2);
-    let mut asset = a.bytes;
-    let len = asset.len() as u32 - 1;
-    asset[0] = (len >> 1) as u8;
-    asset[1] = (asset[1] & 0x7f) | ((len & 1) as u8) << 7;
-    let data: Vec<u8> = [xxch.unwrap_or_default(), x96.unwrap_or_default()].concat();
-    let blocks: usize = core.subframes.iter().sum::<usize>() * 8;
-    let header = |size: usize| {
-        let mut h = Writer::default();
-        h.put(0x6458_2025, 32);
-        h.put(0, 8);
-        h.put(0, 2);
-        h.put(0, 1);
-        h.put(size as u32 - 1, 8);
-        h.put((size + data.len()) as u32 - 1, 16);
-        h.put(1, 1);
-        h.put(0, 2);
-        h.put((blocks * 32 / 512) as u32 - 1, 3);
-        h.put(0, 1);
-        h.put(0, 3);
-        h.put(0, 3);
-        h.put(1, 1);
-        h.put(1, 8);
-        h.put(0, 1);
-        h.put(data.len() as u32 - 1, 16);
-        for &b in &asset {
-            h.put(u32::from(b), 8);
-        }
-        h.put(1, 1); // the core substream's core
-        h.put(0, 5);
-        h.bytes
-    };
-    let size = header(1).len() + 2;
-    let mut head = header(size);
-    let crc = crc16(&head[5..]);
-    head.extend(crc.to_be_bytes());
-    head.extend(data);
-    head
 }
