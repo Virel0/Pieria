@@ -1,14 +1,17 @@
-Decision: `pieria-dts` decodes DTS LBR (DTS Express) in stages, each measured against ffmpeg's
-decoder, and keeps every LBR frame marked incomplete until the whole decode matches it. Its
-`Decoder` refuses LBR as before: a DTS-HD frame whose substream carries LBR without a core is
-`Error::Unsupported`, with one the core is decoded and the frame marked incomplete;
-`pieria-audio` refuses a DTS Express stream up front and ends a job at a frame with LBR, so the
-host leaves either to ffmpeg. A separate `LbrDecoder` decodes what is measured so far, the tonal
-part of the embedded stereo downmix, and marks each frame incomplete (`LbrFrame::complete`); it
-refuses streams unlike those measured (other rates, band limits, no embedded stereo downmix,
-other channel counts). LBR is to be decoded for hosts only once every stage matches ffmpeg's
-decoder on real and crafted streams within a stated tolerance; until then any stage would be
-unverified audio.
+Decision: `pieria-dts` decodes DTS LBR (DTS Express) to its embedded stereo downmix, each part
+measured against ffmpeg's decoder, and marks a frame complete only where it is taken as matching
+ffmpeg's output. `LbrDecoder` decodes it (`LbrFrame::complete`) and refuses streams unlike those
+measured (other rates, band limits, no embedded stereo downmix, other channel counts). Its
+`Decoder` decodes a DTS-HD frame whose substream carries LBR alone through `LbrDecoder`, as a
+frame of two channels at 48 kHz; with a core, the core is decoded and the frame marked
+incomplete, as before. `pieria-audio` takes DTS Express streams and ends a job, as unsupported,
+at the first frame that isn't complete, raw or in a container, so that the host leaves the
+stream to ffmpeg rather than get a gap or unverified audio.
+
+Until every stage matched (stage 8 below), every frame was incomplete and `pieria-audio`
+refused DTS Express up front. The frames complete since are held, over every crafted stream, to
+1e-6 of each sample plus its block's RMS, plus 3e-8 for quiet blocks, of ffmpeg's output
+(`tests/lbr_complete.rs`).
 
 Its details come from three sources, recorded per detail in `docs/observations/dts-lbr.md`:
 
@@ -139,7 +142,9 @@ With these, the real track has 75 of its 151 frames taken as matching. The craft
 of ffmpeg's output, error carried on from sets past the limit into sets within it included. How ffmpeg's decoder clears its filter memory when the stream's header
 changes isn't measured, so a divergence is remembered across that.
 
-Every frame is incomplete until the residual part is whole; after that, frames that don't match
-stay incomplete, so that they aren't passed off as correct.
+With the residual part whole, frames that don't match stay incomplete, so that they aren't
+passed off as correct: 75 of the real track's 151 frames are complete, every one within the
+tolerance above (the worst at 0.81 of it), and frames 106 and 107, at 1.08 and 1.35 times it,
+aren't. A job of that track in `pieria-audio` ends at its frame 13, the first incomplete one.
 
 Date: 2026-12-17

@@ -12,8 +12,12 @@ use crate::filter::{self, Modulation, Synthesis};
 use crate::filter64;
 use crate::header::{BANDS, CHANNELS, Header};
 use crate::layout::Layout;
+use crate::lbr::LbrDecoder;
 use crate::lfe::Interpolator;
 use crate::subframe::{self, History, LFE_SAMPLES, SLOTS, Subbands};
+
+/// An asset's coding mode for LBR alone (table 7-5's `nuCodingMode`).
+const LBR_ALONE: u8 = 2;
 
 /// What the host asks of the decoder.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -103,6 +107,8 @@ pub struct Decoder {
     /// which stand in, silent, for damaged ones.
     last_sets: Vec<ChannelSet>,
     last_core: Option<u32>,
+    /// DTS Express frames' decoder.
+    lbr: Box<LbrDecoder>,
 }
 
 impl Default for Decoder {
@@ -148,12 +154,14 @@ impl Decoder {
             transients: Box::new([[[0; BANDS]; CHANNELS]; 16]),
             last_sets: Vec::new(),
             last_core: None,
+            lbr: Box::new(LbrDecoder::new()),
         }
     }
 
     /// Forgets the history of the frames before, as after a seek.
     pub fn reset(&mut self) {
         self.layout = None;
+        self.lbr.reset();
     }
 
     /// Decodes the core frame `data` starts with, with its extensions, and says how many bytes
@@ -161,11 +169,17 @@ impl Decoder {
     /// format's rules, in its core or an extension, is an error the caller can skip; running out
     /// of data is [`Error::Truncated`]. What this decoder can't decode of the core is
     /// [`Error::Unsupported`]: channel arrangements past 3/2, encoder revisions past 7, a
-    /// termination frame's partial subsubframe, and a frame with no core; what it can't decode
-    /// of an extension is stepped over and the frame marked incomplete ([`Frame::complete`]).
+    /// termination frame's partial subsubframe, and a frame with no core but LBR (DTS Express),
+    /// which comes out as its stereo downmix, complete where it matches ffmpeg's decoder
+    /// (`docs/decisions/dts-lbr.md`); what it can't decode of an extension is stepped over and
+    /// the frame marked incomplete ([`Frame::complete`]).
     pub fn decode(&mut self, data: &[u8]) -> Result<(Frame<'_>, usize), Error> {
         let whole = describe(data)?;
         let Some(core) = whole.core else {
+            let lbr = whole.substream.as_ref().and_then(|s| s.assets.first());
+            if lbr.is_some_and(|a| a.coding_mode == LBR_ALONE) {
+                return self.express(data);
+            }
             return Err(Error::Unsupported {
                 at: 0,
                 what: "a DTS-HD frame without a core",
@@ -329,6 +343,7 @@ impl Decoder {
 #[derive(Debug, Default)]
 struct Ranges([(usize, usize, Option<u8>); 16], usize);
 
+mod express;
 pub(crate) mod extended;
 mod output;
 mod rate;

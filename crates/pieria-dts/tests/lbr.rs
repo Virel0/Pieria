@@ -1,7 +1,6 @@
 //! Decodes the DTS-HD LBR stream that `tests/files/make.sh` writes with the crate's LBR writer
-//! and compares it with ffmpeg's decode less its floor of noise for the residual part, sampled in
-//! `tests/files/lbr-reference.txt`: every 256-sample block's RMS and four of its samples on both
-//! channels.
+//! and compares it with ffmpeg's whole decode, sampled in `tests/files/lbr-reference.txt`: every
+//! 256-sample block's RMS and four of its samples on both channels.
 
 #![allow(
     clippy::unwrap_used,
@@ -30,7 +29,7 @@ fn tonal_part_matches_ffmpeg() {
     let mut at = 0;
     while at < data.len() {
         let (frame, len) = decoder.decode(&data[at..]).unwrap();
-        assert!(!frame.complete);
+        assert!(frame.complete);
         for (c, channel) in channels.iter_mut().enumerate() {
             channel.extend_from_slice(frame.audio.channel(c).unwrap());
         }
@@ -75,7 +74,6 @@ fn decode(name: &str) -> [Vec<f32>; 2] {
     let mut at = 0;
     while at < data.len() {
         let (frame, len) = decoder.decode(&data[at..]).unwrap();
-        assert!(!frame.complete);
         for (c, channel) in channels.iter_mut().enumerate() {
             channel.extend_from_slice(frame.audio.channel(c).unwrap());
         }

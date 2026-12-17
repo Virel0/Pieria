@@ -11,9 +11,9 @@
 //! `docs/decisions/dts-extensions.md` say what is decoded and why. A [`FixedDecoder`] decodes the core again in the fixed-point arithmetic a
 //! DTS-HD lossless stream's channels over it were coded against, with its XCH, XXCH and XBR
 //! extensions, for [`Lossless`].
-//! An [`LbrDecoder`] decodes DTS-HD low bit rate coding (LBR, DTS Express) as far as it has been
-//! measured against ffmpeg's decoder, and marks its frames incomplete until all of it is
-//! (`docs/decisions/dts-lbr.md`).
+//! An [`LbrDecoder`] decodes DTS-HD low bit rate coding (LBR, DTS Express) to its embedded stereo
+//! downmix, as measured against ffmpeg's decoder, marking complete only the frames taken as
+//! matching it; [`Decoder`] decodes a frame of LBR alone through it (`docs/decisions/dts-lbr.md`).
 
 #![deny(unsafe_code)]
 
