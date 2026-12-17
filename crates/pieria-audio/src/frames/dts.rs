@@ -30,8 +30,9 @@ pub(crate) struct DtsFrames {
     one_to_one: Option<bool>,
     /// The lossless channels' speaker bits, and their speakers in order.
     speakers: (u32, Vec<u32>),
-    /// Whether the last frame's lossless audio was refused after its headers' CRCs passed: a
-    /// form this decoder doesn't decode, which ends the stream rather than leave a gap.
+    /// Whether the last frame's lossless audio was refused after its headers' CRCs passed, or a
+    /// DTS Express frame was incomplete: a form this decoder doesn't decode, which ends the
+    /// stream rather than leave a gap.
     pub(super) refused: bool,
 }
 
@@ -69,7 +70,8 @@ fn after(at: Option<Place>, size: Option<usize>, samples: u32, rate: u32) -> Opt
 /// integers ffmpeg gives, else the core alone. Lossless channels coded over the core take it as
 /// `pieria_dts::FixedDecoder` decodes it, with its XCH, XXCH and XBR extensions, at 96 kHz under
 /// lossless audio at 96 kHz. The core's XBR, XCH, XXCH and X96 extensions are decoded with it; a
-/// frame with others but lossless audio (LBR) is refused, as ffmpeg decodes it to other audio;
+/// frame with others but lossless audio (LBR beside a core) is refused, as ffmpeg decodes it to
+/// other audio, and so is a DTS Express frame `pieria_dts` marks incomplete;
 /// so is lossless audio this decoder doesn't decode (`pieria_dts::Lossless`), and lossless
 /// channels over a core the fixed-point decoder doesn't decode, or whose XXCH layout ffmpeg's
 /// decoder doesn't decode (`pieria_dts::FixedFrame::complete`).
@@ -168,6 +170,9 @@ pub(super) fn dts(
     // ffmpeg decodes what the decoder steps over too, to more channels, more resolution or
     // lossless audio, so the rest alone wouldn't be the same audio.
     if !frame.complete {
+        // A DTS Express frame not taken as matching ffmpeg's decoder ends a raw stream too,
+        // rather than leave a gap: its frame chunk's checksum passed.
+        frames.refused = !has_core;
         return Err(Error::Unsupported {
             at: 0,
             what: "DTS with extensions to its core Pieria doesn't decode",

@@ -3,8 +3,8 @@
 //! gives for such a stream, and in its residual part the time samples of subbands 0 to 5, with
 //! the LPC synthesis of subbands 0 to 2, those of the second time samples chunk, and the noise
 //! grid 1 scales in subbands 2 to 31, with grid 1's stereo gains.
-//! The residual part is whole, the floor of noise in frames without grid 1 included, but every
-//! frame stays marked incomplete until LBR is made reachable (`docs/decisions/dts-lbr.md`,
+//! A frame is complete where it is taken as matching ffmpeg's output; `Decoder` decodes DTS
+//! Express frames through this decoder (`docs/decisions/dts-lbr.md`,
 //! `docs/observations/dts-lbr.md`).
 
 mod bits;
@@ -34,10 +34,10 @@ const MULTICHANNEL_DOWNMIX: u8 = 0x40;
 const BAND_LIMIT: u8 = 0x1c;
 const NO_BAND_LIMIT: u8 = 0x14;
 
-/// Whether the residual part is decoded whole: not until every stage matches ffmpeg's decoder
-/// (`docs/decisions/dts-lbr.md`). Until then no frame is complete; after, frames whose LPC
-/// synthesis can't match ffmpeg's stay incomplete.
-const RESIDUAL_WHOLE: bool = false;
+/// Whether the residual part is decoded whole, as every stage now matches ffmpeg's decoder
+/// (`docs/decisions/dts-lbr.md`): frames are complete but those whose LPC synthesis or stereo
+/// gains can't match ffmpeg's.
+const RESIDUAL_WHOLE: bool = true;
 
 /// What the decoder initialization header gives (table 9-1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

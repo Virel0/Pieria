@@ -251,13 +251,13 @@ fn a_sync_only_header_needs_one_that_sets_the_decoder_up() {
 }
 
 #[test]
-fn frames_are_incomplete_and_take_their_bytes() {
+fn frames_are_complete_and_take_their_bytes() {
     let data = crafted();
     let mut decoder = LbrDecoder::new();
     let (mut at, mut frames) = (0, 0);
     while at < data.len() {
         let (frame, len) = decoder.decode(&data[at..]).unwrap();
-        assert!(!frame.complete);
+        assert!(frame.complete);
         assert_eq!((frame.audio.channels, frame.audio.len), (2, 4096));
         at += len;
         frames += 1;

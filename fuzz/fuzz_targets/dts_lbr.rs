@@ -8,7 +8,7 @@
 //! first one of LPC codes alone, the next byte setting the original bit rate's high bits, which
 //! give `G3AvgOnlyStartSB` 21, 24 or 32. Nothing panics,
 //! a frame that decodes takes some of the data and no more, and every frame holds 4,096 finite
-//! samples on each of its two channels, marked incomplete.
+//! samples on each of its two channels.
 
 #![no_main]
 
@@ -24,7 +24,6 @@ const HEADER: [u8; 16] = [
 /// Checks what every frame promises.
 fn check(frame: &LbrFrame) {
     let audio = frame.audio;
-    assert!(!frame.complete);
     assert_eq!((audio.channels, audio.len, audio.sample_rate), (2, 4096, 48_000));
     for c in 0..2 {
         let samples = audio.channel(c).unwrap();
