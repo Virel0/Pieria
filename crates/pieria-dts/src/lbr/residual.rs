@@ -8,7 +8,7 @@ pub(super) mod tables;
 
 use pieria_core::Error;
 
-use super::bits::Lsb;
+use super::bits::Clamped;
 use super::synthesis::{SPECTRA, Synthesis};
 use super::tables::{MAX_LEVEL, amplitude};
 use tables::{AVERAGE, CHANGE, DISTANCE, FIRST, LEVELS};
@@ -49,6 +49,9 @@ const SHAPE: f32 = 0.098_125;
 const ALIASED: usize = 12;
 const AL1: f32 = 0.308_658_28;
 const AL2: f32 = 0.038_060_234;
+/// ffmpeg's decoder reads a grid 1 band's value only with this many bits or more left in the
+/// chunk; with fewer it stops reading the chunk.
+const NEEDED: usize = 20;
 /// Table 9-34's short window, for the 8-point MDCT of each subband.
 const SHORT_WINDOW: [f64; 8] = [
     0.022_810_892_882_56,
@@ -103,7 +106,8 @@ impl Residual {
         self.tails = [[0.0; 4]; SUBBANDS];
     }
 
-    /// Draws the frame's noise, scales it by `grid` (the first pair's grid 1 chunk) and adds the
+    /// Draws the frame's noise, scales it by `grid` (the first pair's grid 1 chunk: the bytes
+    /// from its start to the end of the frame chunk, and its length) and adds the
     /// subbands' lines to both output channels' spectra. Without a grid 1 chunk the noise is
     /// drawn and left out, so that only the frame before's last samples sound on: there
     /// ffmpeg's decoder adds a floor at most 2.4e-8, which is left out until the residual part
@@ -111,7 +115,7 @@ impl Residual {
     /// `channel_rate` is the scaled bit rate for each full-band channel.
     pub(super) fn frame(
         &mut self,
-        grid: Option<&[u8]>,
+        grid: Option<(&[u8], usize)>,
         channel_rate: u32,
         synthesis: &mut Synthesis,
     ) {
@@ -127,7 +131,7 @@ impl Residual {
         let rate = channel_rate.clamp(LOW_RATE, FULL_RATE) - LOW_RATE;
         let gain = (0.85 + 0.15 * f64::from(rate) / f64::from(FULL_RATE - LOW_RATE)) as f32;
         let samples = match grid {
-            Some(g) => scaled(&noise, &read_grid(g), gain),
+            Some((data, len)) => scaled(&noise, &read_grid(data, len), gain),
             None => [[0.0; SAMPLES]; SUBBANDS],
         };
         self.transform(&samples, synthesis);
@@ -259,33 +263,43 @@ impl Grid {
     }
 }
 
-/// Reads a grid 1 chunk (table 9-29). Where it breaks off, on running out or on a distance past
-/// a band's eighth value, the values read stay and the rest are 0.
-fn read_grid(data: &[u8]) -> Grid {
+/// Reads a grid 1 chunk (table 9-29) of `len` bytes, the first of `data`, as ffmpeg's decoder
+/// does (`docs/observations/dts-lbr.md`). Its bands' reading stops where fewer than [`NEEDED`]
+/// bits are left before a value, or at a distance past a band's eighth value: the values read
+/// stay and the rest, the averages included, are 0. The averages are read to the end, on into
+/// the bytes after the chunk as [`Clamped`] reads them.
+fn read_grid(data: &[u8], len: usize) -> Grid {
     let mut grid = Grid {
         bands: [[0; VALUES]; BANDS],
         averages: [0; AVERAGES],
     };
-    let _ = read_into(&mut Lsb::new(data), &mut grid);
+    let _ = read_into(&mut Clamped::new(data, len), &mut grid);
     grid
 }
 
 /// [`read_grid`]'s reading. Each band has a first value, then pairs of a distance and a change
 /// until its eighth value, the values between taking their share of the change, truncated.
-fn read_into(r: &mut Lsb<'_>, grid: &mut Grid) -> Result<(), Error> {
+fn read_into(r: &mut Clamped<'_>, grid: &mut Grid) -> Result<(), Error> {
     let broken = Error::Invalid {
         at: 0,
         what: "a DTS LBR grid 1 band past its eighth value",
     };
+    let short = Error::Truncated { at: 0 };
+    let value_of = |r: &mut Clamped<'_>, table: &[(u8, u8)]| {
+        if r.left() < NEEDED {
+            return Err(short.clone());
+        }
+        r.code(table)
+    };
     for band in &mut grid.bands {
-        let mut value = r.code(&FIRST)? as i32;
+        let mut value = value_of(r, &FIRST)? as i32;
         if let Some(first) = band.first_mut() {
             *first = value as u8;
         }
         let mut at = 0;
         while at < VALUES - 1 {
-            let distance = r.code(&DISTANCE)? as usize + 1;
-            let code = r.code(&CHANGE)? as i32;
+            let distance = value_of(r, &DISTANCE)? as usize + 1;
+            let code = value_of(r, &CHANGE)? as i32;
             let change = if code & 1 == 1 {
                 (code + 1) / 2
             } else {

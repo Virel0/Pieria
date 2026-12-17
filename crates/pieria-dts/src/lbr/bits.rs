@@ -62,3 +62,74 @@ impl<'a> Lsb<'a> {
         self.bits(n + 1)
     }
 }
+
+/// Reads a chunk's bits as ffmpeg's decoder reads grid 1 (`docs/observations/dts-lbr.md`): a
+/// code takes its bits from where the reader stands, the bytes after the chunk included, but the
+/// reader never moves more than 8 bits past the chunk's end, so that past it every read starts
+/// at the same place.
+pub(super) struct Clamped<'a> {
+    /// The chunk's data and whatever follows it.
+    data: &'a [u8],
+    /// The chunk's length in bits.
+    end: usize,
+    at: usize,
+}
+
+impl<'a> Clamped<'a> {
+    /// A reader at the start of a chunk of `len` bytes, the first of `data`.
+    pub(super) fn new(data: &'a [u8], len: usize) -> Self {
+        Self {
+            data,
+            end: 8 * len,
+            at: 0,
+        }
+    }
+
+    /// The bits left before the chunk's end.
+    pub(super) fn left(&self) -> usize {
+        self.end.saturating_sub(self.at)
+    }
+
+    /// The bit at `pos`, 0 past the data.
+    fn bit_at(&self, pos: usize) -> u32 {
+        self.data
+            .get(pos >> 3)
+            .map_or(0, |b| u32::from((b >> (pos & 7)) & 1))
+    }
+
+    /// Moves `n` bits on, no further than 8 bits past the chunk's end.
+    fn skip(&mut self, n: usize) {
+        self.at = (self.at + n).min(self.end + 8);
+    }
+
+    /// The next `n` bits, `n` at most 32, the first read as the lowest.
+    pub(super) fn bits(&mut self, n: u32) -> u32 {
+        let value = (0..n.min(32)).fold(0, |v, i| v | self.bit_at(self.at + i as usize) << i);
+        self.skip(n as usize);
+        value
+    }
+
+    /// A value coded with one of the index-hopping tables, as [`Lsb::code`] reads it, its code's
+    /// bits taken from where the reader stands.
+    pub(super) fn code(&mut self, table: &[(u8, u8)]) -> Result<u32, Error> {
+        let mut row = 1usize;
+        let mut pos = self.at;
+        loop {
+            let &(a, b) = table.get(row).ok_or(Error::Invalid {
+                at: 0,
+                what: "a DTS LBR code past its table",
+            })?;
+            if a == 0xFF {
+                self.skip(pos - self.at);
+                return Ok(if b == 0 {
+                    let n = self.bits(3);
+                    self.bits(n + 1)
+                } else {
+                    u32::from(b) - 1
+                });
+            }
+            row += usize::from(if self.bit_at(pos) == 1 { b } else { a });
+            pos += 1;
+        }
+    }
+}
