@@ -157,9 +157,10 @@ ffmpeg -hide_banner -loglevel error -cpuflags 0 -i tall-64x384.h264 -fps_mode pa
 
 # Tall interlaced pictures, 24 macroblock rows (12 pairs, 12 rows a field), more than a
 # worker lets go of at once, so on threads its window of rows moves down while pictures predict
-# from far below: MBAFF frames (CABAC, a B-pyramid), and field pairs (CAVLC) and frames by turns.
-# Both pin level 2.1, the lowest at which a picture may be coded interlaced (frame_mbs_only_flag
-# 0): left to choose, a libx264 may pick 1.1 for so small a picture and code it progressive.
+# from far below: MBAFF frames (CABAC, a B-pyramid), and field pairs (CAVLC) and MBAFF frames
+# by turns. Both code the frames interlaced outright (`+ildct+ilme`), so frame_mbs_only_flag is 0
+# whatever a libx264 would choose for so small a picture, at level 2.1, the lowest that allows
+# it.
 tall="testsrc2=size=48x384:rate=48,scroll=v=0.05:h=0.02,tinterlace=interleave_top"
 # shellcheck disable=SC2086
 ffmpeg $quiet -f lavfi -i "$tall" -frames:v 8 -bf 3 -flags +ildct+ilme -c:v libx264 \
@@ -169,7 +170,7 @@ gop="keyint=8:min-keyint=8:scenecut=0:bframes=2:b-adapt=0:b-pyramid=none:ref=3"
 gop="$gop:direct=spatial:crf=32"
 # shellcheck disable=SC2086
 ffmpeg $quiet -f lavfi -i "$tall" -frames:v 8 -c:v libx264 \
-  -x264-params "$gop:fake-interlaced=1:level=2.1" -bsf:v filter_units=remove_types=6 \
+  -flags +ildct+ilme -x264-params "$gop:tff=1:level=2.1" -bsf:v filter_units=remove_types=6 \
   -f h264 frames.tmp
 for parity in top bottom; do
   # shellcheck disable=SC2086
