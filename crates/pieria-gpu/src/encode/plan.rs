@@ -89,7 +89,8 @@ pub fn plan_for(
 /// picture's own size ([`Plan::picture_extent`]), which must be within the device's sizes and
 /// one it won't enlarge ([`av1::check_alignment`]); pictures are allocated at `coded_extent` as
 /// for the other codecs. The level is annex A's lowest that the picture, frame rate and peak
-/// bitrate fit; a frame's bitstream may take twice the 8-bit picture's own size and room for
+/// bitrate fit (under a constant quantizer, the most bits the level itself allows,
+/// [`av1::level`]); a frame's bitstream may take twice the 8-bit picture's own size and room for
 /// headers, past what annex A's compression ratio of 0.8 allows at any level.
 pub fn plan_av1(
     codec: Codec,
@@ -102,6 +103,11 @@ pub fn plan_av1(
             "only AV1 is planned with AV1's answers".to_owned(),
         ));
     }
+    if settings.gop > av1::MOST_FRAMES {
+        return Err(EncodeError::Invalid(
+            "an AV1 segment holds at most 128 pictures here, each within 127 of its key frame",
+        ));
+    }
     let base = base(codec, settings, caps)?;
     let size = [settings.width, settings.height];
     if size[0] < caps.min_extent[0] || size[1] < caps.min_extent[1] {
@@ -112,7 +118,11 @@ pub fn plan_av1(
     }
     av1::check_alignment(size, av1)?;
     let tools = av1::tools(av1)?;
-    let level = av1::level(size, settings.frame_rate, base.max_bitrate, caps.max_level)?;
+    let peak = match settings.rate_control {
+        RateControl::ConstantQp(_) => None,
+        RateControl::Cbr(_) | RateControl::Vbr(_) => Some(base.max_bitrate),
+    };
+    let level = av1::level(size, settings.frame_rate, peak, caps.max_level)?;
     let raw = Codec::Av1.picture_bytes(base.coded_extent[0], base.coded_extent[1]);
     Ok(Plan {
         codec,

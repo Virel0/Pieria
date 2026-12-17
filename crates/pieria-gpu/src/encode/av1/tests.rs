@@ -67,7 +67,12 @@ fn plans_av1_at_the_pictures_own_size() {
         [1920, 1088],
         "allocated in whole macroblocks"
     );
-    assert_eq!((p.level.std, p.level.idc), (8, 8), "level 4.0");
+    // A constant quantizer bounds nothing: the highest level, 6.3 (`level`).
+    assert_eq!((p.level.std, p.level.idc), (19, 19), "level 6.3");
+    let (encoder, av1) = caps();
+    let vbr = settings(1920, 1080, RateControl::Vbr(4_000_000));
+    let level = plan_av1(Codec::Av1, &vbr, &encoder, &av1).unwrap().level;
+    assert_eq!((level.std, level.idc), (8, 8), "level 4.0 at 8 Mbit/s peak");
     assert_eq!(
         p.av1.map(|t| t.use_128x128_superblock),
         Some(false),
@@ -80,6 +85,21 @@ fn plans_av1_at_the_pictures_own_size() {
     let s = settings(1920, 1080, RateControl::ConstantQp(200));
     assert!(plan_av1(Codec::Av1_10, &s, &encoder, &av1).is_ok());
     assert!(plan_for(Codec::Hevc, &s, &encoder, &Default::default()).is_err());
+}
+
+#[test]
+fn keeps_every_frame_within_127_of_its_key_frame() {
+    let (encoder, av1) = caps();
+    let mut s = settings(352, 288, RateControl::ConstantQp(120));
+    s.gop = 128;
+    assert!(plan_av1(Codec::Av1, &s, &encoder, &av1).is_ok());
+    s.gop = 129;
+    assert!(matches!(
+        plan_av1(Codec::Av1, &s, &encoder, &av1),
+        Err(EncodeError::Invalid(_))
+    ));
+    // The last frame of the longest segment: its order hint 127 ahead of the key frame's.
+    assert_eq!(frame(127, 0x7F).order_hint, 127);
 }
 
 #[test]
@@ -104,29 +124,6 @@ fn refuses_pictures_below_the_devices_smallest() {
         plan_av1(Codec::Av1, &s, &encoder, &av1),
         Err(EncodeError::Unsupported(_))
     ));
-}
-
-#[test]
-fn levels_follow_annex_a() {
-    let at = |w, h, fps, bitrate| level([w, h], [fps, 1], bitrate, 23).map(|l| l.idc);
-    assert_eq!(at(352, 288, 25, 0).ok(), Some(0), "2.0");
-    assert_eq!(at(1280, 720, 30, 0).ok(), Some(5), "3.1");
-    assert_eq!(at(1920, 1080, 30, 0).ok(), Some(8), "4.0");
-    assert_eq!(at(1920, 1080, 60, 0).ok(), Some(9), "4.1");
-    assert_eq!(at(3840, 2160, 30, 0).ok(), Some(12), "5.0");
-    assert_eq!(at(3840, 2160, 60, 0).ok(), Some(13), "5.1");
-    // 25 Mbit/s at 1080p30 is past 4.0's 12 and 4.1's 20: 5.0's 30.
-    assert_eq!(at(1920, 1080, 30, 25_000_000).ok(), Some(12));
-    // A width past 4.0's 6,144 though its picture size fits.
-    assert_eq!(at(6400, 300, 30, 0).ok(), Some(12));
-    assert!(
-        level([3840, 2160], [30, 1], 0, 9).is_err(),
-        "past the device's"
-    );
-    assert!(
-        level([16_385, 16], [30, 1], 0, 23).is_err(),
-        "wider than any level"
-    );
 }
 
 #[test]

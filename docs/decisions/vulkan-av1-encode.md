@@ -10,7 +10,12 @@ quantizer index, CBR, VBR) and checks as its H.264 and H.265. The extension's st
   is bound to its DPB slot, and an inter frame refreshes no reference frame, so no frame is ever
   predicted from an inter frame. The DPB has two slots: the key frame's, and one the inter
   frames are reconstructed into and dropped from. Every frame after the key frame takes its CDFs
-  from it (`primary_ref_frame` 0). Order hints are 8 bits, the frame's place in its segment.
+  from it (`primary_ref_frame` 0). Order hints are 8 bits, the frame's place in its segment,
+  and a segment holds at most 128 frames (a longer `--gop` is refused, status 2):
+  `get_relative_dist` with 8-bit hints puts a frame 128 or more after the key frame before it,
+  so the key frame would read as a future frame. Rate control is told of a regular group of
+  pictures and no reference pattern, as neither the flat nor the dyadic one describes frames
+  that all read the key frame.
   Frames are coded at the picture's own size, as AV1 codes any size; pictures and references
   are allocated in whole macroblocks and the device's granularity, filled from the picture's
   edges. A driver whose `codedPictureAlignment` would enlarge the frames is refused (exit status
@@ -19,7 +24,14 @@ quantizer index, CBR, VBR) and checks as its H.264 and H.265. The extension's st
   the picture's size only, no timing information (the containers' timestamps rule), one operating
   point at the lowest level of the AV1 specification's annex A (tables A.1 and A.2) that the
   picture size, frame rate and peak bitrate fit, Main tier, no higher than the driver's; the
-  session is created with that level as its bound. It offers the tools a driver chooses per frame
+  session is created with that level as its bound. Under a constant quantizer the bitrate is
+  the most the level itself lets frames take (their uncompressed size over the level's least
+  compression ratio, `MainCR` times the speed adjustment and at least 0.8, plus 128 bytes,
+  times the frame rate); where no level's `MainMbps` holds that, the highest level that holds
+  the rest, as a stream of unknown bitrate may claim. So 352 x 288 at 25 frames a second claims
+  5.2, and 1080p at 30 the highest the device offers up to 6.3. H.264's and H.265's levels
+  still count a constant QP's bitrate as zero, as `gpu-encode-segments.md` and
+  `vulkan-h265-encode.md` have it; that is to change the same way. It offers the tools a driver chooses per frame
   (filter intra, the intra edge filter, motion vectors from references, CDEF, loop restoration)
   and no film grain, superres, frame IDs or screen content tools. Superblocks are 64 x 64 unless
   the driver offers only 128.

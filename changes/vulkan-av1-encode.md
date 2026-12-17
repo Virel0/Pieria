@@ -8,4 +8,6 @@
   inter frame is predicted from its segment's key frame alone, as the one driver tried kept
   reconstructions of inter frames that its own stream doesn't decode to.
 - `pieria gpu-encode --codec av1` (with `--pixel-format p010` for 10 bits) writes AV1 OBUs in the
-  low overhead format through Vulkan Video; `--qp` is the quantizer index, 90 by default.
+  low overhead format through Vulkan Video; `--qp` is the quantizer index, 90 by default, and a
+  segment holds at most 128 pictures. Under a constant quantizer the stream claims the level its
+  frames could need, not the lowest its size fits.

@@ -237,6 +237,14 @@ fn reads_av1_at_8_and_10_bits() {
     );
     let default = parsed(&format!("{BASE} --codec av1")).unwrap();
     assert_eq!(default.settings.rate_control, RateControl::ConstantQp(90));
+    assert_eq!(default.settings.gop, 60, "two seconds at 30000/1001");
+    let fast = parsed(&BASE.replace("30000/1001", "120").replace("h264", "av1")).unwrap();
+    assert_eq!(
+        fast.settings.gop, 128,
+        "two seconds at 120, held to AV1's most"
+    );
+    let h264 = parsed(&BASE.replace("30000/1001", "120")).unwrap();
+    assert_eq!(h264.settings.gop, 240);
 }
 
 #[test]

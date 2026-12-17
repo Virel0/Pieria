@@ -1,3 +1,27 @@
+// The structure type values and the layouts of `VkVideoDecodeVP9ProfileInfoKHR`,
+// `VkVideoEncodeAV1ProfileInfoKHR`, `VkVideoDecodeVP9CapabilitiesKHR` and
+// `VkVideoEncodeAV1CapabilitiesKHR` below are translated by hand from the Khronos registry's
+// `vulkan_core.h`. The header's notice:
+//
+// Copyright 2015-2026 The Khronos Group Inc.
+//
+// SPDX-License-Identifier: Apache-2.0 OR MIT (used here under MIT)
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy of this software
+// and associated documentation files (the "Software"), to deal in the Software without
+// restriction, including without limitation the rights to use, copy, modify, merge, publish,
+// distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the
+// Software is furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all copies or
+// substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING
+// BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+// NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+// DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
 //! The codec-specific structures each video profile query chains: ash's for the codecs in its
 //! Vulkan 1.3.281 headers, and Pieria's own, from the Khronos registry, for VP9 decoding and AV1
 //! encoding, which came later (`docs/decisions/vulkan-bindings.md`).
