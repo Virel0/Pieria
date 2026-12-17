@@ -47,7 +47,8 @@ pub(crate) struct Whole<'a> {
 }
 
 impl<'a> Whole<'a> {
-    /// The `w` x `h` samples from (`x0`, `y0`) of the plane of `size`, if they lie inside it.
+    /// The `w` x `h` samples from (`x0`, `y0`) of the plane of `size`, if they lie inside it
+    /// and inside `data`, which may hold only the lines published so far.
     fn inside(
         self,
         (pw, ph): (usize, usize),
@@ -55,9 +56,11 @@ impl<'a> Whole<'a> {
         (w, h): (usize, usize),
     ) -> Option<Src<'a>> {
         let (x0, y0) = (usize::try_from(x0).ok()?, usize::try_from(y0).ok()?);
-        (x0 + w <= pw && y0 + h <= ph).then_some(Src {
+        let origin = self.first + y0 * self.stride + x0;
+        let held = h == 0 || origin + (h - 1) * self.stride + w <= self.data.len();
+        (x0 + w <= pw && y0 + h <= ph && held).then_some(Src {
             data: self.data,
-            origin: self.first + y0 * self.stride + x0,
+            origin,
             stride: self.stride,
         })
     }
