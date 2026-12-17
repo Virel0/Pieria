@@ -6,37 +6,9 @@ use pieria_core::{Error, Limits};
 
 use crate::tables::BLOCK_XY;
 
-/// A picture's planes at 8 bits, 4:2:0, in whole macroblocks, with no padding.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct Planes {
-    pub(crate) y: Vec<u8>,
-    pub(crate) cb: Vec<u8>,
-    pub(crate) cr: Vec<u8>,
-    /// The luma width and height in samples.
-    pub(crate) width: usize,
-    pub(crate) height: usize,
-}
+mod planes;
 
-impl Planes {
-    /// Planes of `mbs_x` by `mbs_y` macroblocks, each held within `limits`, all `fill`.
-    pub(crate) fn new(
-        mbs_x: usize,
-        mbs_y: usize,
-        fill: u8,
-        limits: &Limits,
-    ) -> Result<Self, Error> {
-        let (width, height) = (mbs_x * 16, mbs_y * 16);
-        let luma = limits.allocation((width * height) as u64, 0)?;
-        let chroma = luma / 4;
-        Ok(Self {
-            y: vec![fill; luma],
-            cb: vec![fill; chroma],
-            cr: vec![fill; chroma],
-            width,
-            height,
-        })
-    }
-}
+pub(crate) use planes::{Planes, held};
 
 /// How a macroblock was coded, as its neighbours' contexts and the deblocking filter ask.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -200,6 +172,24 @@ impl Current {
             return (line * width + x * n, 2 * width);
         }
         (row * n * width + x * n, width)
+    }
+
+    /// [`Current::place_in`] within the planes as held: taken from the window's first row.
+    #[inline]
+    pub(crate) fn held_in<L: Layout>(&self, g: usize, width: usize, n: usize) -> (usize, usize) {
+        let (at, stride) = self.place_in::<L>(g, width, n);
+        (held(at, self.planes.base(width, n)), stride)
+    }
+
+    /// Holds the rows macroblock `mb` writes: its own, and in an MBAFF frame its pair's.
+    #[inline]
+    pub(crate) fn cover(&mut self, mb: usize) {
+        if self.planes.holds(mb) {
+            return;
+        }
+        let row = mb / self.mbs_x.max(1);
+        let end = if self.mbaff { (row | 1) + 1 } else { row + 1 };
+        self.planes.cover(end);
     }
 
     /// The macroblock at `mb`.

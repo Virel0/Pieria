@@ -149,9 +149,9 @@ fn streams() -> Vec<(PathBuf, PathBuf, PathBuf)> {
 #[test]
 fn writes_every_frame_as_the_processors_decoder_and_ffmpeg_do() {
     let streams = streams();
-    // 20 of `pieria-h264`'s, field pictures and MBAFF frames among them, the GPU decoders' two
+    // 22 of `pieria-h264`'s, field pictures and MBAFF frames among them, the GPU decoders' two
     // and the CLI's three files.
-    assert_eq!(streams.len(), 25);
+    assert_eq!(streams.len(), 27);
     for (stream, file, crc) in streams {
         let frames = own_frames(&stream);
         let (summary, written) = gpu_decode_cpu(&file, "");

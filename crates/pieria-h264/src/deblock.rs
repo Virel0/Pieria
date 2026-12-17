@@ -2,7 +2,7 @@
 //! decoded: macroblock by macroblock in address order, each one's vertical edges left to right,
 //! then its horizontal edges top to bottom, luma and both chroma components.
 
-use crate::picture::{Current, Kind, MbInfo};
+use crate::picture::{Current, Kind, MbInfo, held};
 use crate::simd;
 use crate::tables::chroma_qp;
 
@@ -290,6 +290,8 @@ fn macroblock(
     let width = pic.planes.width;
     let cw = width / 2;
     let (mx, my) = (origin.0 * 4, origin.1 * 4);
+    // Within the planes as held, which may start below the picture's top.
+    let (luma_base, chroma_base) = (pic.planes.base(width, 16), pic.planes.base(cw, 8));
     let across = |vertical: usize, k: usize| {
         p.get(vertical)
             .and_then(|p| p.get(usize::from(k != 0)))
@@ -311,6 +313,7 @@ fn macroblock(
             } else {
                 ((my + 4 * k) * width + mx, (my / 2 + 2 * k) * cw + mx / 2)
             };
+            let (q0, c0) = (held(q0, luma_base), held(c0, chroma_base));
             luma(&mut pic.planes.y, q0, width, vertical, &e);
             if k % 2 == 1 {
                 continue;

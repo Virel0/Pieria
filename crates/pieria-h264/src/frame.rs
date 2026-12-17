@@ -157,9 +157,15 @@ impl Frame {
             dst.clear();
             dst.extend_from_slice(src.get(at..at + n).unwrap_or_default());
         };
-        fill(&mut row.y, &pic.planes.y, r * 16 * w, 16 * w);
-        fill(&mut row.cb, &pic.planes.cb, r * 8 * (w / 2), 8 * (w / 2));
-        fill(&mut row.cr, &pic.planes.cr, r * 8 * (w / 2), 8 * (w / 2));
+        // The planes as held may start below the picture's top, never below a row to publish.
+        debug_assert!(
+            r >= pic.planes.first,
+            "row {r} let go of before it was published"
+        );
+        let held = r.saturating_sub(pic.planes.first);
+        fill(&mut row.y, &pic.planes.y, held * 16 * w, 16 * w);
+        fill(&mut row.cb, &pic.planes.cb, held * 8 * (w / 2), 8 * (w / 2));
+        fill(&mut row.cr, &pic.planes.cr, held * 8 * (w / 2), 8 * (w / 2));
         let m = &pic.motion;
         row.mv.clear();
         row.refs.clear();

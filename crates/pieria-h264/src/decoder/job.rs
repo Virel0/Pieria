@@ -127,7 +127,11 @@ impl Worker {
         let Some(pic) = self.currents.get_mut(at) else {
             return Ok(Done::default());
         };
-        if pic.planes.y.is_empty() {
+        if job.shared {
+            // Its rows are copied out as they are finished, and nothing reads them here after:
+            // only the rows being worked on are held, as the decoding goes down.
+            pic.planes.window(mbs_x, mbs_y);
+        } else if pic.planes.y.is_empty() {
             let mut spare = pool.lock().unwrap_or_else(PoisonError::into_inner);
             let same =
                 |(planes, _): &Whole| planes.width == mbs_x * 16 && planes.height == mbs_y * 16;
@@ -278,6 +282,7 @@ fn conceal(pic: &mut Current, source: Option<&(Stored, Structure)>) -> u64 {
             }
         }
         inter::no_motion(pic, mb);
+        pic.cover(mb);
         let w = pic.planes.width;
         // Where the macroblock's lines are: a field macroblock's are its field's.
         let places = [pic.place(mb, w, 16), pic.place(mb, w / 2, 8)];
@@ -286,6 +291,7 @@ fn conceal(pic: &mut Current, source: Option<&(Stored, Structure)>) -> u64 {
                 0 => (places[0], 16),
                 _ => (places[1], 8),
             };
+            let base = pic.planes.base(if comp == 0 { w } else { w / 2 }, n);
             let (plane, width) = match comp {
                 0 => (&mut pic.planes.y, w),
                 1 => (&mut pic.planes.cb, w / 2),
@@ -295,7 +301,8 @@ fn conceal(pic: &mut Current, source: Option<&(Stored, Structure)>) -> u64 {
             for row in 0..n {
                 let at = first + row * step;
                 let y = at / width;
-                let Some(dst) = plane.get_mut(at..at + n) else {
+                let held = crate::picture::held(at, base);
+                let Some(dst) = plane.get_mut(held..held + n) else {
                     continue;
                 };
                 let line = from.map(|f| match comp {

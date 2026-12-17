@@ -73,7 +73,9 @@ impl<'f> Rows<'f> {
             deblock::rows(pic, self.filtered..ready);
             self.filtered = ready;
             if let Some(f) = self.frame {
-                f.publish(pic, 0..self.filtered.saturating_sub(unit));
+                let published = self.filtered.saturating_sub(unit);
+                f.publish(pic, 0..published);
+                pic.planes.let_go(published);
             }
         }
     }

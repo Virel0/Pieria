@@ -179,7 +179,7 @@ pub(crate) fn macroblock<L: Layout>(
 
 /// Intra_4x4: each block predicted from the ones before it, then its residual added.
 fn intra_4x4<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize, c: &mut Coeffs) {
-    let origin = pic.place_in::<L>(mb, pic.planes.width, 16);
+    let origin = pic.held_in::<L>(mb, pic.planes.width, 16);
     let (mx, my) = ((mb % pic.mbs_x) * 4, (mb / pic.mbs_x) * 4);
     for (blk, &(bx, by)) in BLOCK_XY.iter().enumerate() {
         let (bx, by) = (usize::from(bx), usize::from(by));
@@ -201,7 +201,7 @@ fn intra_4x4<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize, c: &mut Coe
 
 /// Intra_8x8: each 8x8 block predicted, then its residual added.
 fn intra_8x8<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize, c: &mut Coeffs) {
-    let origin = pic.place_in::<L>(mb, pic.planes.width, 16);
+    let origin = pic.held_in::<L>(mb, pic.planes.width, 16);
     let (mx, my) = ((mb % pic.mbs_x) * 4, (mb / pic.mbs_x) * 4);
     for b8 in 0..4 {
         let (bx, by) = (2 * (b8 % 2), 2 * (b8 / 2));
@@ -230,7 +230,7 @@ fn intra_16x16<L: Layout>(
     qp: u8,
     c: &mut Coeffs,
 ) {
-    let origin = pic.place_in::<L>(mb, pic.planes.width, 16);
+    let origin = pic.held_in::<L>(mb, pic.planes.width, 16);
     let (mx, my) = ((mb % pic.mbs_x) * 4, (mb / pic.mbs_x) * 4);
     let edges = edges::<L>(s, pic, mb, (mx, my, 4), 0);
     let at = luma_at(origin, 0, 0);
@@ -258,7 +258,7 @@ fn intra_16x16<L: Layout>(
 
 /// An inter macroblock's luma residual: 4x4 or 8x8 blocks, `t8` for 8x8.
 fn luma_residual<L: Layout>(pic: &mut Current, mb: usize, t8: bool, c: &mut Coeffs) {
-    let origin = pic.place_in::<L>(mb, pic.planes.width, 16);
+    let origin = pic.held_in::<L>(mb, pic.planes.width, 16);
     if t8 {
         for b8 in 0..4 {
             let (bx, by) = (2 * (b8 % 2), 2 * (b8 / 2));
@@ -292,7 +292,7 @@ fn chroma<L: Layout>(
 ) {
     let (mx, my) = ((mb % pic.mbs_x) * 4, (mb / pic.mbs_x) * 4);
     let edges = edges::<L>(s, pic, mb, (mx, my, 4), 0);
-    let (offset, stride) = pic.place_in::<L>(mb, pic.planes.width / 2, 8);
+    let (offset, stride) = pic.held_in::<L>(mb, pic.planes.width / 2, 8);
     let at = At { offset, stride };
     let mode = pic.mb(mb).chroma_mode;
     // Chroma DC predicts each 4x4 block from the samples next to it (8.3.4.1 to 8.3.4.3): in
@@ -353,14 +353,14 @@ pub(crate) fn pcm<L: Layout>(pic: &mut Current, mb: usize, samples: &[u8; 384]) 
     let (luma, chroma) = samples.split_at(256);
     let (cb, cr) = chroma.split_at(64);
     let w = pic.planes.width;
-    let (first, stride) = pic.place_in::<L>(mb, w, 16);
+    let (first, stride) = pic.held_in::<L>(mb, w, 16);
     for (row, line) in luma.as_chunks::<16>().0.iter().enumerate() {
         let at = first + row * stride;
         if let Some(dst) = pic.planes.y.get_mut(at..at + 16) {
             dst.copy_from_slice(line);
         }
     }
-    let (first, stride) = pic.place_in::<L>(mb, w / 2, 8);
+    let (first, stride) = pic.held_in::<L>(mb, w / 2, 8);
     for (plane, data) in [(&mut pic.planes.cb, cb), (&mut pic.planes.cr, cr)] {
         for (row, line) in data.as_chunks::<8>().0.iter().enumerate() {
             let at = first + row * stride;

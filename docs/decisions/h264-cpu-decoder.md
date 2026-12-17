@@ -177,9 +177,13 @@ and in interpolation. The plan, in steps:
   prediction reads unfiltered samples), and a picture is published row by row on threads or
   moved in whole on one thread. A reference picture keeps, for later pictures' direct
   prediction, only its macroblocks' corner vectors where `direct_8x8_inference_flag` is set,
-  and a picture no other refers to keeps none. Each worker holds one picture's grids and
-  planes, and each picture decoding or waiting to be handed on its own planes, so threads add
-  up to three pictures each to the memory the budget above counts. A picture's slices are not
+  and a picture no other refers to keeps none. Each worker holds one picture's grids, and of
+  its planes only a window of the rows it is working on: a row is copied out when it is
+  published and nothing reads or writes it there again, so the worker lets go of it, moving
+  the rows below to the start of its planes once eight or more are let go (decided 2026-12-16,
+  `docs/benchmarks/2026-12-16-h264-cpu-memory.md`). Each picture decoding or waiting to be
+  handed on holds its own planes, so threads add about two pictures each to the memory the
+  budget above counts. A picture's slices are not
   decoded in parallel: the pictures around it already keep every thread busy, and a slice apart
   would need grids of its own, adding memory the speed rule counts.
 - **Vector code** (`simd.md`, `docs/benchmarks/2026-12-13-h264-cpu-simd.md`): the crate's
@@ -241,4 +245,4 @@ and in interpolation. The plan, in steps:
   the twins; the tests and the `h264_simd` fuzz target compare them bit for bit at every block
   size, from whole windows and from windows cut short after the last sample a block needs.
 
-Date: 2026-12-14
+Date: 2026-12-16
