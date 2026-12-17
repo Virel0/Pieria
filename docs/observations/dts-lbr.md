@@ -397,10 +397,33 @@ channel; and on the crafted stream `crates/pieria-dts/tests/files/lbr-lpc.dtshd`
   the samples as read. The chunk's second 32 bits, the second channel's codes, change neither
   channel. The noise shape of subbands 10 and
   up takes subband 2's samples before the filter.
-- **Rounding.** ffmpeg's arithmetic order isn't known, and for filters with poles near the unit
-  circle (codes far from 8 at several places) the two decoders' rounding grows apart, by up to
-  5e-3 of the frame's RMS in the worst case tried; with poles within 0.9 of the origin they
-  agree about as closely as without the filter.
+- **Form.** With three code sets taking turns frame by frame (drift estimates, below, of 5e-7 to
+  4e-6), the direct form above with the frame's set taking over at its 16th sample matches
+  ffmpeg's subband 2 to 1.5e-6 of its RMS; a lattice filter with the same reflection
+  coefficients misses by 1.0, and the direct form with the set taking over at sample 0 by 0.98.
+- **Rounding.** For filters with poles near the unit circle the two decoders' outputs drift
+  apart, to a level that holds over hundreds of frames and grows with the filter's
+  conditioning: with every code the same, 1e-4 of the frame's RMS for codes 2 and 12, 1e-3 for
+  13, 1.5e-2 for 1 and 0.24 for 14. The drift is single precision's rounding, carried on by the
+  filter. Pieria with the filter in double precision follows the exact filter, and ffmpeg is
+  0.35 to 9.7 times as far from it as Pieria in single precision is, over all 26 code sets
+  compared (6.8e-3, 2.4e-4, 8.1e-4 and 0.35 for codes 1, 2, 13 and 14), so ffmpeg's output
+  there is its own rounding, not the exact filter's. No single precision variant tried gets closer: the
+  coefficients from single or double precision, the recursion with or without fused
+  multiply-adds, the products summed from either end, onto the sample or apart, with or without
+  fused multiply-adds (40 variants), all stay at that distance. Bit for bit matching would need
+  ffmpeg's exact arithmetic from the levels on, which the output doesn't give away.
+- **Drift estimate.** 2^−24 · Σ |a_k| · √(Σ h_n²), h being the filter's impulse response over
+  1,024 samples, follows the distance between the decoders: over 119 random code sets of 12
+  frames each, the distance (the median of the last six frames) is 0.10 to 11 times the
+  estimate, 1.3 in the median, where both stay finite. Of the 43 sets at 1e-6 or less, none
+  passed 3.5e-6 of the frame's RMS in any frame (each sample within 8.2e-6 of it); the real track's 1,208 code sets are all
+  under 7.8e-7. With every code the same, the estimate passes 1e-6 for codes 0 to 5 and 10 to
+  15.
+- **Divergence.** Some filters stable in exact arithmetic diverge in single precision: with
+  every code 15 in a high resolution grid chunk at profile 0x3f, ffmpeg's output passes 1e8
+  of RMS in the first frame and is NaN from the fourth; with every code 0, it grows about 200
+  times a frame, to 6e19 in the eighth.
 
 Checked: `lbr-lpc.dtshd`, every code at its own place in consecutive frames, codes at two and
 eight places, codes read without samples, 32 bits of codes alone, a frame without a chunk, a cut
@@ -448,7 +471,10 @@ taken back from each output channel; on the crafted stream
 
 Checked: `lbr-low.dtshd`, each `maxSB` under 4 levels, every LPC set, stereo bytes over LPC and
 levels changing within the frame, a chunk cut within the samples and one of 3 code sets, a frame
-without grid 1, scale factors cut short and past a band's eighth value, decodes in Pieria to
+without grid 1, scale factors cut short and past a band's eighth value, a chunk at profile 0 that
+ends 20 bits after subband 1's stereo byte starts (the byte is read, nothing after it; reading it
+only with 21 bits left reads 6 samples of subband 1 instead, and misses ffmpeg by 1.4 times the
+frame's RMS), decodes in Pieria to
 within 1.2e-9 of ffmpeg (frame RMS up to 5.1e-4), but 1.7e-8 in the frame without grid 1 and the
 next, where ffmpeg adds its floor. The real track with each frame's grid 1 chunk ended after its
 averages and its second time samples chunks removed, high resolution grid chunks as they are,

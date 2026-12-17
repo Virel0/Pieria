@@ -68,12 +68,26 @@ Stage 5, the time samples of subbands 0 and 1 and the LPC synthesis of subbands 
 2's filter runs in the left channel only (the right keeps the samples as read), with its
 measured code table, step-up recursion and the frame's first 16 samples taking the frame
 before's codes; it matches the crafted stream `lbr-lpc.dtshd` against ffmpeg's whole output to
-within 3e-6 of each sample plus its block's RMS: the filter carries the transforms' rounding on,
-and filters with poles near the unit circle, which the stream leaves out, grow further apart.
+within 3e-6 of each sample plus its block's RMS: the filter carries the transforms' rounding on.
 Subbands 0 and 1, from the high resolution grid chunk, with their quantizers, stereo bytes,
 scale factors and LPC for each half of the frame in each channel, match the crafted stream
 `lbr-low.dtshd` to within 1e-6 of each sample plus its block's RMS, plus 3e-8 for the floor
 ffmpeg adds in its frame without grid 1. The real track without its second time samples chunks
 and grid 1's stereo part matches to 3.3e-7.
+
+Filters with poles near the unit circle carry single precision's rounding on, so that the two
+decoders drift apart (to 0.24 of the frame's RMS with every code 14), and ffmpeg is as far from
+the exact filter as Pieria is: its output there is its own rounding, which can't be matched
+without its exact arithmetic. So each code set gets a drift estimate, 2^−24 · Σ |a_k| times
+the root of its impulse response's energy over 1,024 samples, which follows the measured
+distance between the decoders within a factor 0.1 to 11. A frame filtered with a set past
+1e-6 (or whose first 16 samples take one) is taken as not matching ffmpeg's decoder: of the
+measured sets under it, none passed 3.5e-6 of the frame's RMS, within the LPC test's tolerance,
+and the real track's sets all stay under 7.8e-7. Some filters stable in exact arithmetic
+diverge in single precision, ffmpeg's included (every code 15 gives NaN from the fourth frame):
+where a filtered sample passes 16, about 20 times the largest a subband can be read as, the
+frame keeps its samples as read, the filter starts over, and the frame doesn't match either.
+Every frame is incomplete until the residual part is whole; after that, frames that don't match
+stay incomplete, so that they aren't passed off as correct.
 
 Date: 2026-12-17

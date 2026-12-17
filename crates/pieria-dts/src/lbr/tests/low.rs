@@ -70,8 +70,8 @@ fn plain(profile: u8) -> High<'static> {
 /// several places, then codes 8, whose first 16 samples take the frame before's second halves;
 /// stereo bytes over LPC and levels that differ by channel and change within the frame; a chunk
 /// cut within subband 1's first channel, then one of the profile and 3 code sets alone; a
-/// frame without grid 1; scale factors cut short and past a band's eighth value; and 3 levels
-/// coded.
+/// frame without grid 1; scale factors cut short and past a band's eighth value; 3 levels
+/// coded; and a chunk that ends 20 bits after subband 1's stereo byte starts.
 pub(crate) fn crafted_low() -> Vec<u8> {
     let mut d = Digits(3);
     let mut out = Vec::new();
@@ -135,7 +135,52 @@ pub(crate) fn crafted_low() -> Vec<u8> {
     h.packed = [false, true, false, false];
     put(h.bytes(&mut d), true);
     put(plain(0x38).bytes(&mut d), true);
+    // Profile 0 gives both subbands 5 levels, 302 bits a channel, so that subband 1's stereo
+    // byte starts at bit 876 and a chunk of 112 bytes leaves it 20 bits: the byte is read, and
+    // nothing after it.
+    let mut h = plain(0x00).bytes(&mut d);
+    h.truncate(112);
+    put(h, true);
+    put(plain(0x38).bytes(&mut d), true);
     out
+}
+
+/// 40 frames of a high resolution grid chunk alone, at profile 0x3f, every LPC code 15: filters
+/// stable in exact arithmetic that diverge in single precision, in ffmpeg's decoder too (its
+/// output passes 1e8 in the first frame and is NaN from the fourth).
+pub(crate) fn diverging() -> Vec<u8> {
+    let mut d = Digits(9);
+    let mut h = plain(0x3f);
+    h.lpc = [[15; 8]; 8];
+    let mut out = Vec::new();
+    for _ in 0..40 {
+        let kids = [chunk(0x40, &h.bytes(&mut d), true)];
+        out.extend(frame(Some(FIVE_ONE), &kids, true));
+    }
+    out
+}
+
+/// Filters that diverge leave every sample finite and bounded: each frame's filtered samples
+/// stay within the filter's bound, 16, or fall back to the samples as read.
+#[test]
+fn diverging_filters_stay_finite_and_bounded() {
+    let data = diverging();
+    let mut decoder = crate::lbr::LbrDecoder::new();
+    let (mut at, mut frames, mut peak) = (0, 0, 0.0f32);
+    while at < data.len() {
+        let (frame, len) = decoder.decode(&data[at..]).unwrap();
+        for c in 0..2 {
+            for &s in frame.audio.channel(c).unwrap() {
+                assert!(s.is_finite(), "frame {frames}");
+                peak = peak.max(s.abs());
+            }
+        }
+        at += len;
+        frames += 1;
+    }
+    assert_eq!(frames, 40);
+    // The samples as read, at level 30, peak at about 1e-3.
+    assert!(peak <= 1.0, "peak {peak}");
 }
 
 /// Writes the crafted stream into the folder `PIERIA_WRITE_CRAFTED` names, for `make.sh`, and

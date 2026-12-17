@@ -32,6 +32,11 @@ const MULTICHANNEL_DOWNMIX: u8 = 0x40;
 const BAND_LIMIT: u8 = 0x1c;
 const NO_BAND_LIMIT: u8 = 0x14;
 
+/// Whether the residual part is decoded whole: not until every stage matches ffmpeg's decoder
+/// (`docs/decisions/dts-lbr.md`). Until then no frame is complete; after, frames whose LPC
+/// synthesis can't match ffmpeg's stay incomplete.
+const RESIDUAL_WHOLE: bool = false;
+
 /// What the decoder initialization header gives (table 9-1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Init {
@@ -155,7 +160,7 @@ impl LbrDecoder {
             what: "a DTS-HD LBR frame before the header that sets its decoder up",
         })?;
         let body = frame_chunk(chunks)?;
-        self.decode_chunks(body, init);
+        let matching = self.decode_chunks(body, init);
         Ok(LbrFrame {
             audio: FloatBlock {
                 sample_rate: 48_000,
@@ -163,12 +168,13 @@ impl LbrDecoder {
                 len: FRAME,
                 samples: &self.samples,
             },
-            complete: false,
+            complete: RESIDUAL_WHOLE && matching,
         })
     }
 
-    /// Decodes the frame chunk's children into `self.samples`.
-    fn decode_chunks(&mut self, body: &[u8], init: Init) {
+    /// Decodes the frame chunk's children into `self.samples`. Whether the residual part's LPC
+    /// synthesis gave samples as ffmpeg's decoder does.
+    fn decode_chunks(&mut self, body: &[u8], init: Init) -> bool {
         let mut scale = None;
         let mut grid = None;
         let (mut profile, mut time, mut high) = (None, None, None);
@@ -210,8 +216,9 @@ impl LbrDecoder {
             _ => TimeSamples::none(),
         };
         let low = high.map_or_else(LowBands::none, LowBands::read);
-        self.residual
-            .frame(grid, &time, &low, init.channel_rate, &mut self.synthesis);
+        let matching =
+            self.residual
+                .frame(grid, &time, &low, init.channel_rate, &mut self.synthesis);
         for (channel, out) in self
             .samples
             .as_chunks_mut::<FRAME>()
@@ -221,6 +228,7 @@ impl LbrDecoder {
         {
             self.synthesis.render(channel, out);
         }
+        matching
     }
 }
 

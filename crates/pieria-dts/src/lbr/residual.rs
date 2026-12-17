@@ -133,7 +133,8 @@ impl Residual {
     /// Without a grid 1 chunk the samples of subbands 2 and up are left out, so that only the
     /// frame before's last samples sound on: there ffmpeg's decoder adds a floor at most 2.4e-8,
     /// which is left out until the residual part is whole (`docs/decisions/dts-lbr.md`).
-    /// `channel_rate` is the scaled bit rate for each full-band channel.
+    /// `channel_rate` is the scaled bit rate for each full-band channel. Whether every LPC
+    /// synthesis gave samples as ffmpeg's decoder does ([`Lpc::run`]).
     pub(super) fn frame(
         &mut self,
         grid: Option<(&[u8], usize)>,
@@ -141,7 +142,7 @@ impl Residual {
         low: &LowBands,
         channel_rate: u32,
         synthesis: &mut Synthesis,
-    ) {
+    ) -> bool {
         // A channel of subbands 0 and 1 cut short draws for the samples not read, which aren't
         // heard; one not read at all draws none.
         for &count in low.count.iter().flatten() {
@@ -167,18 +168,22 @@ impl Residual {
             None => [[0.0; SAMPLES]; SUBBANDS],
         };
         let (mut left, mut right) = (samples, samples);
+        let mut matching = true;
         if let Some(row) = left.get_mut(LOW) {
             let read = time.count.get(LOW).is_some_and(|&n| n > 0);
-            self.lpc.run(row, &[time.lpc], read);
+            matching = self.lpc.run(row, &[time.lpc], read);
         }
-        self.low_bands(low, &mut left, &mut right);
+        matching &= self.low_bands(low, &mut left, &mut right);
         self.transform(0, &left, synthesis);
         self.transform(1, &right, synthesis);
+        matching
     }
 
     /// Subbands 0 and 1 of both channels: each channel's samples at its levels, a sum and a
-    /// difference over 2 where the stereo byte says, then each channel's LPC synthesis.
-    fn low_bands(&mut self, low: &LowBands, left: &mut Subbands, right: &mut Subbands) {
+    /// difference over 2 where the stereo byte says, then each channel's LPC synthesis. Whether
+    /// each synthesis gave samples as ffmpeg's decoder does.
+    fn low_bands(&mut self, low: &LowBands, left: &mut Subbands, right: &mut Subbands) -> bool {
+        let mut matching = true;
         for subband in 0..LOW {
             let mut rows = [[0.0f32; SAMPLES]; CHANNELS];
             for (channel, row) in rows.iter_mut().enumerate() {
@@ -211,13 +216,14 @@ impl Residual {
                 ) else {
                     continue;
                 };
-                lpc.run(row, sets, count > 0);
+                matching &= lpc.run(row, sets, count > 0);
             }
             let [l, r] = rows;
             if let (Some(a), Some(b)) = (left.get_mut(subband), right.get_mut(subband)) {
                 (*a, *b) = (l, r);
             }
         }
+        matching
     }
 
     /// The next noise value, in [−1, 1).
