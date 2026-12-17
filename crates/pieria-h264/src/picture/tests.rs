@@ -49,3 +49,46 @@ fn grids_are_held_within_the_limits() {
     assert!(Current::new(3, 2, &limits).is_err());
     assert!(Planes::new(3, 2, 128, &Limits::default()).is_ok_and(|p| p.y.len() == 48 * 32));
 }
+
+#[test]
+fn a_window_holds_the_rows_between_those_let_go_and_those_covered() {
+    // 1 macroblock wide, 20 rows: a luma row is 256 samples, a chroma row 64.
+    let mut planes = Planes::new(1, 20, 7, &Limits::default()).unwrap();
+    planes.window(1, 20);
+    assert!(
+        planes.y.is_empty() && planes.y.capacity() == 0,
+        "no room kept for all"
+    );
+    planes.cover(3);
+    assert_eq!((planes.y.len(), planes.cb.len()), (3 * 256, 3 * 64));
+    // Each row marked with its number.
+    planes.cover(12);
+    for (r, row) in planes.y.chunks_mut(256).enumerate() {
+        row.fill(r as u8);
+    }
+    for (r, row) in planes.cb.chunks_mut(64).enumerate() {
+        row.fill(r as u8);
+    }
+    // Fewer than 8 rows let go stay held.
+    planes.let_go(7);
+    assert_eq!((planes.first, planes.base(16, 16)), (0, 0));
+    planes.let_go(9);
+    assert_eq!(planes.first, 9);
+    assert_eq!(planes.base(16, 16), 9 * 256);
+    assert_eq!(planes.base(8, 8), 9 * 64);
+    // Rows 9 to 11 moved to the start, the room kept.
+    assert!(planes.y[..256].iter().all(|&s| s == 9));
+    assert!(planes.y[2 * 256..3 * 256].iter().all(|&s| s == 11));
+    assert!(planes.cb[64..128].iter().all(|&s| s == 10));
+    assert_eq!(planes.y.len(), 12 * 256);
+    // Covering goes on from there, growing only past the room, and never past the picture.
+    planes.cover(21);
+    assert_eq!(planes.y.len(), 12 * 256);
+    planes.cover(30);
+    assert_eq!(planes.y.len(), 12 * 256, "11 rows from row 9 fit");
+    assert_eq!(held(9 * 256 + 5, planes.base(16, 16)), 5);
+    assert!(
+        held(5, planes.base(16, 16)) > planes.y.len(),
+        "above the window is nowhere"
+    );
+}

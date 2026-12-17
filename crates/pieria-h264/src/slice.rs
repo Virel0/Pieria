@@ -170,6 +170,7 @@ fn skipped<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize) {
     if let Some(m) = pic.mbs.get_mut(mb) {
         *m = s.info(kind);
     }
+    pic.cover(mb);
     inter::skipped::<L>(s, pic, mb);
     crate::residual::none(pic, mb);
     crate::layer::set_modes(pic, mb, 2);

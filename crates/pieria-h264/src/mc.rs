@@ -5,7 +5,7 @@
 //! The vectors and references come from the picture's grids, so a macroblock is predicted in
 //! blocks as large as its motion allows: the samples don't depend on how a block is split.
 
-use crate::picture::Current;
+use crate::picture::{Current, held};
 use crate::slice::{RefPic, Slice, parity};
 use crate::store::View;
 use crate::weights::{self, Weight};
@@ -177,8 +177,9 @@ fn block(
     let used = (u0.is_some(), u1.is_some());
     let [l0, l1] = &p.luma;
     let wt = s.weights.of(0, wrefs, [u0.as_ref(), u1.as_ref()], poc);
+    // The planes as held may start below the picture's top (`Planes::base`).
     let area = Area {
-        at: luma_at.0,
+        at: held(luma_at.0, pic.planes.base(width, 16)),
         stride: luma_at.1,
         w,
         h,
@@ -186,7 +187,7 @@ fn block(
     };
     put(&mut pic.planes.y, area, (l0, l1), used, wt.as_ref());
     let area = Area {
-        at: chroma_at.0,
+        at: held(chroma_at.0, pic.planes.base(width / 2, 8)),
         stride: chroma_at.1,
         w: w / 2,
         h: h / 2,

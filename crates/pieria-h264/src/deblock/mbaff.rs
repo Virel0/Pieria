@@ -7,7 +7,7 @@
 
 use super::filter::{self, LUMA_LINES};
 use super::{chroma, chroma_qp_av, edge, luma, qp, strength, thresholds};
-use crate::picture::{Current, Kind, MbInfo};
+use crate::picture::{Current, Kind, MbInfo, held};
 
 /// Runs the deblocking filter over grid rows `range` of an MBAFF frame, two to a pair row, in
 /// address order; the pair rows above must have been filtered already.
@@ -107,6 +107,7 @@ fn left_edge(pic: &mut Current, g: usize, m: &MbInfo, open: &dyn Fn(&Current, us
     let (first, stride) = pic.place(g, width, 16);
     let (x0, line0, dy) = (first % width, first / width, stride / width);
     let offsets = (m.filter.1, m.filter.2);
+    let luma_base = pic.planes.base(width, 16);
     let mut luma_bs = [0u8; 16];
     for (k, bs) in luma_bs.iter_mut().enumerate() {
         let y = line0 + dy * k;
@@ -126,7 +127,7 @@ fn left_edge(pic: &mut Current, g: usize, m: &MbInfo, open: &dyn Fn(&Current, us
             continue;
         }
         let (bt, ab) = line_params(*bs, (qp(&p) + qp(m) + 1) >> 1, offsets);
-        let at = y * width + x0 - 4;
+        let at = held(y * width + x0 - 4, luma_base);
         if let Some(line) = pic
             .planes
             .y
@@ -149,6 +150,7 @@ fn left_edge(pic: &mut Current, g: usize, m: &MbInfo, open: &dyn Fn(&Current, us
         let (pn, _) = mb_at(pic, x0 - 1, line0 + dy * luma);
         let p = pic.mb(pn);
         let y = cline0 + cdy * k;
+        let base = pic.planes.base(cwidth, 8);
         for comp in 0..2 {
             let (bt, ab) = line_params(bs, chroma_qp_av(&p, m, comp), offsets);
             let plane = if comp == 0 {
@@ -156,7 +158,7 @@ fn left_edge(pic: &mut Current, g: usize, m: &MbInfo, open: &dyn Fn(&Current, us
             } else {
                 &mut pic.planes.cr
             };
-            let at = y * cwidth + cx0 - 2;
+            let at = held(y * cwidth + cx0 - 2, base);
             if let Some(line) = plane.get_mut(at..).and_then(<[u8]>::first_chunk_mut::<4>) {
                 filter::chroma_one(line, bt, ab);
             }
@@ -189,8 +191,10 @@ fn left_edge_alike(
     }
     let offsets = (m.filter.1, m.filter.2);
     let e = edge(bs, [(qp(&p) + qp(m) + 1) >> 1; 2], offsets, false);
-    luma(&mut pic.planes.y, first, stride, true, &e);
+    let held_first = held(first, pic.planes.base(width, 16));
+    luma(&mut pic.planes.y, held_first, stride, true, &e);
     let (cfirst, cstride) = pic.place(g, width / 2, 8);
+    let cfirst = held(cfirst, pic.planes.base(width / 2, 8));
     let e = edge(
         bs,
         [0, 1].map(|comp| chroma_qp_av(&p, m, comp)),
@@ -232,7 +236,7 @@ fn top_edge(pic: &mut Current, g: usize, m: &MbInfo, open: &dyn Fn(&Current, usi
         }
         let offsets = (m.filter.1, m.filter.2);
         let e = edge(bs, [(qp(&p) + qp(m) + 1) >> 1; 2], offsets, false);
-        let q0 = q_line * width + x0;
+        let q0 = held(q_line * width + x0, pic.planes.base(width, 16));
         luma(&mut pic.planes.y, q0, step * width, false, &e);
         let cwidth = width / 2;
         // Chroma's first line of q0: the luma line's, halved within its field.
@@ -243,7 +247,7 @@ fn top_edge(pic: &mut Current, g: usize, m: &MbInfo, open: &dyn Fn(&Current, usi
             offsets,
             true,
         );
-        let q0 = c_line * cwidth + x0 / 2;
+        let q0 = held(c_line * cwidth + x0 / 2, pic.planes.base(cwidth, 8));
         let planes = &mut pic.planes;
         chroma(&mut planes.cb, &mut planes.cr, q0, step * cwidth, false, &e);
     }
@@ -255,6 +259,8 @@ fn inner(pic: &mut Current, g: usize, m: &MbInfo, vertical: bool) {
     let width = pic.planes.width;
     let (first, stride) = pic.place(g, width, 16);
     let (cfirst, cstride) = pic.place(g, width / 2, 8);
+    let first = held(first, pic.planes.base(width, 16));
+    let cfirst = held(cfirst, pic.planes.base(width / 2, 8));
     let edges: &[usize] = if m.transform_8x8 { &[2] } else { &[1, 2, 3] };
     let origin = strength::origin(pic, g);
     let uniform = !m.kind.intra() && strength::uniform(pic, origin);
