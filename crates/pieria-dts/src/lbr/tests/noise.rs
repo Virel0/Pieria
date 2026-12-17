@@ -102,3 +102,122 @@ fn crafted_lbr_noise_file_is_current() {
         );
     }
 }
+
+/// Frame 7's grid 3 averages in [`crafted_high`], which bring every subband from 4 on to level
+/// 30 when bands 4 to 8 stand at 0 and 255 in turn.
+#[rustfmt::skip]
+const WEIGHED: [(usize, u32); 25] = [
+    (3, 5), (4, 252), (5, 242), (6, 49), (7, 113), (8, 177), (9, 241), (10, 189), (11, 139),
+    (12, 87), (13, 37), (14, 242), (15, 27), (16, 71), (17, 113), (18, 155), (19, 199), (20, 241),
+    (21, 205), (22, 167), (23, 131), (24, 95), (25, 59), (26, 21), (27, 242),
+];
+
+/// The crafted stream for subbands 10 to 31: grid 1 in every frame, so that ffmpeg adds no noise
+/// of its own: all nine bands flat; changing within the frame, with averages that raise, lower
+/// and silence subbands; values and levels past 255 and below 0, which wrap as bytes; level 0;
+/// tones in the upper lines, where neighbouring subbands' lines are exchanged; and loud bands.
+pub(crate) fn crafted_high() -> Vec<u8> {
+    let flat = |v: u32| -> Band<'static> { (v, &[(7, 0)]) };
+    let levels = |v: [u32; 9]| -> Vec<Band<'static>> { v.map(flat).to_vec() };
+    let mut out = Vec::new();
+    let mut put = |kids: Vec<Vec<u8>>| out.extend(frame(Some(FIVE_ONE), &kids, true));
+    // Frame 0: every band flat.
+    let bands = levels([30, 28, 33, 31, 36, 29, 34, 27, 32]);
+    put(vec![chunk(0x30, &grid(&bands, &[]), true)]);
+    // Frame 1: the upper bands changing within the frame; averages up, down and past silence.
+    let bands: [Band<'_>; 9] = [
+        flat(20),
+        flat(22),
+        flat(24),
+        (26, &[(2, 5), (5, -9)]),
+        (40, &[(1, -3), (3, 6), (3, -12)]),
+        (18, &[(7, 21)]),
+        (45, &[(4, -20), (3, 4)]),
+        (10, &[(2, 2), (2, 2), (3, 30)]),
+        (33, &[(1, 1), (1, 1), (5, -14)]),
+    ];
+    let averages = [
+        (5, 4),
+        (9, 30),
+        (11, 0),
+        (14, 76),
+        (20, 9),
+        (26, 20),
+        (27, 12),
+    ];
+    put(vec![chunk(0x30, &grid(&bands, &averages), false)]);
+    // Frame 2: values that wrap: band 8 below 0, band 3 at 250 with its subband's average at
+    // −16, band 0 from 250 past 255, band 4 from 255 up to 39.
+    let bands: [Band<'_>; 9] = [
+        (250, &[(7, 10)]),
+        flat(30),
+        flat(30),
+        flat(250),
+        (255, &[(3, 40), (4, 0)]),
+        flat(30),
+        flat(30),
+        flat(33),
+        (5, &[(7, -14)]),
+    ];
+    put(vec![chunk(
+        0x30,
+        &grid(&bands, &[(2, 0), (12, 200)]),
+        false,
+    )]);
+    // Frame 3: level 0 throughout.
+    put(vec![chunk(0x30, &grid(&[], &[]), false)]);
+    // Frame 4: under tones that reach the upper lines.
+    let tones = [
+        tone(0, 130, 0, 36, 1),
+        tone(2, 170, 1, 34, 6),
+        tone(9, 180, 0, 33, 3),
+    ];
+    let high = [tone(1, 400, 1, 30, 2), tone(3, 440, 0, 32, 5)];
+    put(vec![
+        chunk(0x0e, &scale_factors([0; 6]), false),
+        chunk(0x30, &grid(&levels([31; 9]), &[]), false),
+        chunk(0x17, &group(0, &tones, 7), false),
+        chunk(0x18, &group(1, &high, 7), false),
+    ]);
+    // Frame 5: loud, and past the highest level.
+    let bands = levels([50, 52, 49, 55, 54, 53, 51, 55, 48]);
+    put(vec![chunk(
+        0x30,
+        &grid(&bands, &[(10, 12), (19, 14)]),
+        false,
+    )]);
+    // Frame 6: quiet, and back down.
+    let bands: [Band<'_>; 9] = [
+        flat(8),
+        flat(6),
+        (12, &[(7, -12)]),
+        flat(4),
+        flat(9),
+        (3, &[(7, 7)]),
+        flat(2),
+        flat(1),
+        flat(5),
+    ];
+    put(vec![chunk(0x30, &grid(&bands, &[]), false)]);
+    // Frame 7: bands 4 to 8 at 0 and 255 in turn, where each weight of one more or less gives
+    // another level, and averages that bring every subband from 4 on to level 30.
+    let bands = levels([30, 30, 30, 30, 0, 255, 0, 255, 0]);
+    put(vec![chunk(0x30, &grid(&bands, &WEIGHED), false)]);
+    out
+}
+
+/// Writes the crafted stream for subbands 10 to 31 as [`crafted_lbr_noise_file_is_current`] does.
+#[test]
+fn crafted_lbr_high_file_is_current() {
+    let name = "lbr-high.dtshd";
+    let data = crafted_high();
+    if let Some(out) = std::env::var_os("PIERIA_WRITE_CRAFTED") {
+        std::fs::write(std::path::Path::new(&out).join(name), &data).unwrap();
+    } else {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files");
+        assert!(
+            std::fs::read(folder.join(name)).unwrap() == data,
+            "{name} differs"
+        );
+    }
+}

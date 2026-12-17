@@ -37,3 +37,17 @@ pub(in crate::lbr) const AVERAGE: [(u8, u8); 36] = [
     (255, 8), (1, 8), (1, 6), (1, 2), (255, 6), (1, 2), (255, 23), (255, 0), (255, 21), (255, 7),
     (255, 12), (255, 18), (255, 16), (1, 2), (255, 15), (255, 17),
 ];
+
+/// Where each subband from 2 on takes its grid 1 level (`docs/observations/dts-lbr.md`): bands a
+/// and b of the chunk and b's weight w in 128ths, the level being ((128 − w) · a + w · b) >> 7.
+/// Bands 0 to 3 and 4 to 8 sit at subbands 2, 3, 4 and 5, 6, 9, 13, 18, 24 and 31, and a
+/// subband between two of them takes round(128 k / n) of the upper, k subbands up a gap of n.
+/// Table 9-44's weights aren't what ffmpeg's decoder applies.
+#[rustfmt::skip]
+pub(in crate::lbr) const LEVELS: [(u8, u8, u8); 30] = [
+    (0, 0, 0), (1, 1, 0), (2, 2, 0), (2, 2, 0), (3, 4, 0), (3, 4, 43), (3, 4, 85), (4, 5, 0),
+    (4, 5, 32), (4, 5, 64), (4, 5, 96), (5, 6, 0), (5, 6, 26), (5, 6, 51), (5, 6, 77),
+    (5, 6, 102), (6, 7, 0), (6, 7, 21), (6, 7, 43), (6, 7, 64), (6, 7, 85), (6, 7, 107),
+    (7, 8, 0), (7, 8, 18), (7, 8, 37), (7, 8, 55), (7, 8, 73), (7, 8, 91), (7, 8, 110),
+    (8, 8, 0),
+];

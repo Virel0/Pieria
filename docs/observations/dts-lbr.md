@@ -4,7 +4,7 @@ ETSI TS 102 114 v1.6.1 clause 9 describes LBR, the low bit rate coding of DTS Ex
 pseudo-code has broken loops and leaves out whole steps (listed at the end). This records what
 was settled against a real stream and ffmpeg 9.0.2's decoder, run as a black box, and what
 DTS's patent adds. It is the groundwork for a decoder; `pieria-dts` decodes the tonal part and
-grid 1's noise in subbands 2 to 9 so far, and its frames stay incomplete
+grid 1's noise in subbands 2 to 31 so far, and its frames stay incomplete
 (`docs/decisions/dts-lbr.md`).
 
 The material: one real DTS Express track of about 13 seconds, kept outside the repository;
@@ -205,35 +205,64 @@ subband b's samples.
   of 1 to 7. A distance that runs past the eighth value ends the chunk: the values read so far
   stay and all others are 0. A chunk cut off after its first value keeps that value alone, so
   ffmpeg doesn't apply all it read before the cut; what it keeps wasn't settled further.
-- **Grid 1 to subbands.** Chunk band 0 scales subband 2, band 1 subband 3, band 2 subbands 4
-  and 5, band 3 subband 6 and band 4 subband 9. Subbands 7 and 8 take the levels between:
-  (85 · a + 43 · b) >> 7 and (43 · a + 85 · b) >> 7, a being band 3's level and b band 4's,
-  which held for all 110 pairs measured (a model with weights 2/3 and 1/3 fails on 14 of them).
-  Then each subband s from 4 on has its grid 3 average less 16 taken from its level (average
-  s − 4). Table 9-44's weights aren't what ffmpeg applies.
+- **Grid 1 to subbands.** Chunk band 0 scales subband 2, band 1 subband 3, band 2 subbands 4 and
+  5, and bands 3 to 8 subbands 6, 9, 13, 18, 24 and 31. A subband k above one of these, in a gap
+  of n subbands to the next, takes ((128 − w) · a + w · b) >> 7 of the two bands' levels a and b,
+  with w = round(128 k / n): subbands 7 and 8 take (85 · a + 43 · b) >> 7 and (43 · a + 85 · b)
+  >> 7, which held for all 110 pairs of bands 3 and 4 measured (a model with weights 2/3 and 1/3
+  fails on 14 of them). Measured for subbands 10 to 31 with each subband alone audible (the others
+  silenced through their averages) under 6 settings of bands 4 to 8: all 132 levels match, where
+  weights truncated rather than rounded miss 8 and a linear share of the change truncated toward
+  zero misses 56. Then each subband s from 4 on has its grid 3 average less 16 taken from its
+  level (average s − 4). Table 9-44's weights aren't what ffmpeg applies.
 - **Levels.** A level dequantizes with the tonal amplitudes (level 2 at 19/32, 3 dB a level up,
   level 1 at 0.3744617), with level 0 at 2^−2.25 of level 2's, which the tonal part leaves out.
-  Levels below 0 or above 55 give silence. Measured for levels 0 to 60 and 70, to 1e-7.
+  Levels above 55 give silence. Measured for levels 0 to 60 and 70, to 1e-7.
+- **Bytes.** Grid 1's values, the averages less 16 and the levels are kept modulo 256: a band
+  that falls 10 below 5 stands at 251, which subtracting an average of 200 brings back to 51; a
+  band at 250 with an average of −16 gives level 10; a band rising from 250 by 10 reaches 4; and
+  a band below 0 next to one at 33 gives subband 25 level (110 · 33 + 18 · 247) >> 7, less its
+  average. A level is heard only from 0 to 55, so a value below 0 without such a wrap is
+  silent, as before. Checked on 39 frames of random grid 1 chunks (values 0 to 55, changes of
+  up to 12, averages −16 to 24), whose subband lines match the model to a residual energy of
+  3e-14 of theirs.
 - **Scale.** A level's amplitude scales subband 2's noise by 0.069 384 86, subband 3's by twice
   that, subband 4's by three times and subbands 5 to 9 by four times (0.277 539 44). These hold
   for streams whose scaled bit rate (`nScaledBitRate`) over their full-band channels, rounded
   down, is 32,000 or more; below, the scale falls linearly to 0.85 of it at 14,000 and stays
   there. Measured at 29 rates and 4 speaker masks: the original bit rate and the LFE don't
   count, and a rate 1 below a multiple of 5 with five channels gives the scale of 4 below it.
-- **Subbands from 10 on.** They get noise from the same generator, but not settled: their
-  samples follow the generator's values only to about 1 % of their energy, the aliasing
-  cancellation of 9.6.4 shows between some neighbours (12 and 13, 19 and 20, 20 and 21) and
-  not others, and no linear model of all subbands' noise, both channels and the blocks either
-  side explains the rest. Band 4 reaches into subbands 10 and 11, and bands 5 to 8 peak at
-  subbands 13, 18, 24 and 31.
+- **Subbands from 10 on.** Their sample i is the generator's value for it times its scale,
+  half of subband 5's (0.277 539 44 at full rate), times 1 + 0.098125 · g · (|u2| + 2 |u3| +
+  3 |u4| + 4 |u5|), uk being sample i's generator value in subband k and g the scale's share for
+  the bit rate above (1 at 32,000 a channel and more, 0.85 at 14,000 and less). The values of
+  subbands 2 to 5 count whatever their own levels, silent or not. Measured with one subband at
+  a time audible: the model leaves a residual energy of at most 1.6e-14 of each subband's in
+  subbands 10 to 31, under 10 settings of the lower bands, the averages and the subband's
+  own level, and the weight's
+  ratio to the first term is 0.098125 to within 8e-8; at bit rates of 25,600 and 12,800 a
+  channel it is 0.09289 and 0.08341, g times 0.098125. The noise's mean scale is so about 0.745
+  of subband 5's, the 2.95/4 seen before.
+- **Aliasing cancellation.** Between subbands i and i + 1 for i from 12 to 30, the subband
+  stage exchanges lines as 9.6.4 describes, with one sign changed: with a = AL1 · x3 and
+  b = AL1 · y0, x3 being line 3 of subband i and y0 line 0 of subband i + 1, x3 becomes
+  x3 + b − a and y0 becomes y0 − b − a (9.6.4 prints y0 + b + a); lines 2 and 1 likewise with
+  AL2. With one subband audible, its lines 0 and 3 keep 1 − AL1 of their value and pass AL1 to
+  the touching line of the neighbour below or above, with the signs above; subbands 10 and 11
+  pass none, and subband 12 passes to 13 but not to 11. The tonal part's lines aren't touched:
+  the crafted stream below puts tones in lines 65 to 110 with grid 1 under them and matches.
 
 Checked: `lbr-noise.dtshd`, grid 1 in bands 0 to 3 with averages, time changes, levels past 55
 and below 0, a tone and a broken chunk, decodes in Pieria to within 3e-7 of ffmpeg on both
-channels (peak 1.22), the floor ffmpeg adds in subbands 10 to 31 (at most 2.4e-8) included.
+channels (peak 1.22), the floor ffmpeg adds in frames without grid 1 (at most 2.4e-8) included.
 Streams of the real track's frames with grid 1 in band 0 alone at levels 0 to 49, or changing
-within the frame, decode to within 2.4e-8 of ffmpeg in every frame. The real track as a whole
-is still 3.4 dB from ffmpeg's output: its time samples, high resolution grids and higher
-subbands aren't decoded.
+within the frame, decode to within 2.4e-8 of ffmpeg in every frame. `lbr-high.dtshd`, grid 1
+in every frame: all bands flat, changing, wrapping as bytes, at level 0, loud and under tones,
+decodes in Pieria to within 1.9e-6 of ffmpeg (RMS up to 1), every sample within 1e-6 of its
+value plus its 256-sample block's RMS; the stream of 39 random grid 1 frames, to within 1.2e-6
+(RMS up to 0.42). The real track as a whole is still 3.4 dB from ffmpeg's output (the
+difference holds 46 % of its energy): its time samples and high resolution grids aren't
+decoded.
 
 ## What DTS's patent adds
 
@@ -266,8 +295,6 @@ What a decoder still needs, none of which the specification or the patent gives 
    codes, whose lengths aren't printed) and how Part 1 of the chunks hands positions to Part 2;
 3. the LPC reflection code mapping (9.6.3.5);
 4. how grids 2 and 3 correct the high resolution grid (9.6.3.4), beyond grid 3's averages;
-5. the noise in subbands 10 to 31: its scale, the aliasing cancellation between them, and what
-   else ffmpeg adds there;
-6. what ffmpeg keeps of a grid 1 chunk cut short;
-7. LFE interpolation and band limit resampling, which this stream doesn't exercise in ffmpeg's
+5. what ffmpeg keeps of a grid 1 chunk cut short;
+6. LFE interpolation and band limit resampling, which this stream doesn't exercise in ffmpeg's
    stereo output.

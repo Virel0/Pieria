@@ -138,3 +138,34 @@ fn level_0_noise_matches_ffmpeg() {
     let ratio = dot / power;
     assert!((ratio - 1.0).abs() < 0.03, "projection {ratio}");
 }
+
+/// The noise grid 1 scales in subbands 2 to 31, against ffmpeg's whole output for a stream with
+/// grid 1 in every frame, so that ffmpeg adds no floor of its own, sampled in
+/// `tests/files/lbr-high-reference.txt` as `lbr-reference.txt` is, within [`close`].
+#[test]
+fn grid_1_noise_in_every_subband_matches_ffmpeg() {
+    let channels = decode("lbr-high.dtshd");
+    let files = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files");
+    let text = std::fs::read_to_string(files.join("lbr-high-reference.txt")).unwrap();
+    let mut lines = 0;
+    for line in text.lines() {
+        let fields: Vec<&str> = line.split(' ').collect();
+        let [channel, block, rms, picks @ ..] = fields.as_slice() else {
+            panic!("a short line");
+        };
+        let start = block.parse::<usize>().unwrap() * 256;
+        let rms: f32 = rms.parse().unwrap();
+        let samples = &channels[channel.parse::<usize>().unwrap()][start..start + 256];
+        for (k, want) in picks.iter().enumerate() {
+            let got = samples[k * 64];
+            assert!(
+                close(got, want.parse().unwrap(), rms),
+                "{line}: sample {k} is {got}"
+            );
+        }
+        let ours = (samples.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>() / 256.0).sqrt();
+        assert!(close(ours as f32, rms, rms), "{line}: RMS {ours}");
+        lines += 1;
+    }
+    assert_eq!(lines, 2 * channels[0].len() / 256);
+}
