@@ -17,12 +17,16 @@ compressed header's syntax, and keeps what persists from frame to frame;
   compressed header is read with the boolean decoder (9.2) for its syntax (6.3): the marker bit,
   every probability update, and zero padding to its end; the transform and reference modes are
   kept. Each tile but the last must fit after its size, and a tile with blocks must have a byte.
-  A frame that fails any of these is dropped before it reaches a driver. Where its uncompressed
-  header didn't read, the stream is left as it was; where it did, the frame is damaged: the
-  reference slots it would have refreshed are emptied, so no later frame predicts from the older
-  frames they held, and a frame naming one is dropped too and counted as missing references,
-  until a frame refreshes the slot. Without that, later frames would decode against the wrong
-  pictures with nothing to say so.
+  A frame that fails any of these is dropped before it reaches a driver.
+- **Losses:** a dropped frame, or a chunk whose superframe index doesn't fit, may have refreshed
+  reference slots, changed the loop filter deltas or segmentation features, or updated a
+  probability context or the segmentation map that the decoder keeps; none of that can be known
+  or undone. So every reference slot is emptied and every frame up to the next key frame is
+  dropped too, counted as missing references; a key frame refreshes every slot and resets the
+  rest. Emptying only the slots a lost frame names would still let later frames decode against
+  stale deltas, features, contexts or map without anything saying so. Decoders of other codecs
+  decode on after a loss and count it; VP9's carried state makes that unsound here, so Pieria
+  drops rather than put out pictures it knows may be wrong.
 - **Probabilities:** not kept. VA-API and NVDEC take the frame's bytes with the compressed header
   in them and `frame_context_idx`, `reset_frame_context` and `refresh_frame_context` as values;
   their picture parameters have no field for a probability but the segmentation map's, so they

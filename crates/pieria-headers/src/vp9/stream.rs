@@ -4,7 +4,7 @@
 use pieria_bits::BitReader;
 use pieria_core::Error;
 
-use super::uncompressed::{Carried, EMPTY_SLOT, Parsed, parse};
+use super::uncompressed::{Carried, Parsed, parse};
 use super::{FrameHeader, NUM_REF_FRAMES, compressed};
 use crate::invalid;
 
@@ -62,11 +62,13 @@ pub enum Frame {
 /// A VP9 stream being read. Give it each frame in decoding order, superframes split
 /// ([`super::frames`]), with [`Stream::frame`].
 ///
-/// A stream may start at any key frame: frames before the first are skipped. A frame whose
-/// uncompressed header doesn't read leaves the stream as it was. One whose header reads but whose
-/// compressed header or tiles don't is damaged: the reference slots it would have refreshed are
-/// emptied, so no later frame predicts from the frames they held before, and a frame naming one
-/// is refused too, counted by [`Stream::lost_references`], until a frame refreshes it.
+/// A stream may start at any key frame: frames before the first are skipped. A frame refused
+/// for any reason is a loss ([`Stream::lose`]): it may have refreshed reference slots, changed the
+/// loop filter deltas or segmentation features, or updated a probability context or the
+/// segmentation map a decoder keeps, none of which can be known or undone. So every reference
+/// slot is emptied and each frame after it is refused, counted by [`Stream::lost_references`],
+/// until the next key frame, which refreshes every slot and resets the rest: no frame is decoded
+/// against a picture or state the loss left stale.
 #[derive(Debug, Clone, Default)]
 pub struct Stream {
     carried: Carried,
@@ -74,8 +76,8 @@ pub struct Stream {
     pictures: [Option<u8>; NUM_REF_FRAMES],
     started: bool,
     skipped: u64,
-    /// The reference slots emptied by a damaged frame, bit i for slot i.
-    damaged: u8,
+    /// Whether a frame was lost since the last key frame.
+    lost_since_key: bool,
     lost: u64,
 }
 
@@ -90,7 +92,7 @@ impl Stream {
         self.skipped
     }
 
-    /// The frames refused because a reference slot they name was emptied by a damaged frame.
+    /// The frames refused after a loss, before the next key frame.
     pub fn lost_references(&self) -> u64 {
         self.lost
     }
@@ -108,12 +110,31 @@ impl Stream {
             self.skipped += 1;
             return Ok(None);
         }
-        let parsed = parse(data, &self.carried).inspect_err(|e| {
-            if self.damaged != 0 && *e == invalid(EMPTY_SLOT) {
-                self.lost += 1;
-            }
-        })?;
-        let header = match parsed {
+        if self.lost_since_key && !is_key(data) {
+            self.lost += 1;
+            return Err(invalid(
+                "a VP9 frame after a lost one, before the next key frame",
+            ));
+        }
+        let read = self.read(data);
+        if read.is_err() {
+            self.lose();
+        }
+        read
+    }
+
+    /// Records a loss: a frame refused here, or one the caller couldn't hand on (a superframe
+    /// index that doesn't fit). Every reference slot is emptied, and frames are refused until the
+    /// next key frame.
+    pub fn lose(&mut self) {
+        self.carried.refs = [None; NUM_REF_FRAMES];
+        self.pictures = [None; NUM_REF_FRAMES];
+        self.lost_since_key = self.started;
+    }
+
+    /// [`Stream::frame`] for a frame read with nothing lost before it.
+    fn read(&mut self, data: &[u8]) -> Result<Option<Frame>, Error> {
+        let header = match parse(data, &self.carried)? {
             Parsed::Existing(i) => {
                 let i = usize::from(i);
                 let (Some(Some(slot)), Some(stored)) = (self.pictures.get(i), self.reference(i))
@@ -139,13 +160,7 @@ impl Stream {
             .and_then(|modes| {
                 check_tiles(data.get(end..).unwrap_or_default(), &header).map(|()| modes)
             });
-        match read {
-            Ok(modes) => (header.tx_mode, header.reference_mode) = modes,
-            Err(e) => {
-                self.damage(header.refresh_frame_flags);
-                return Err(e);
-            }
-        }
+        (header.tx_mode, header.reference_mode) = read?;
         let slot = (0..MOST_SLOTS as u8)
             .find(|s| !self.pictures.contains(&Some(*s)))
             .ok_or(invalid("no free VP9 picture slot"))?;
@@ -155,23 +170,6 @@ impl Stream {
         };
         self.store(&header, slot);
         Ok(Some(Frame::Decode { header, decode }))
-    }
-
-    /// Empties the reference slots `flags` names, which a damaged frame would have refreshed.
-    fn damage(&mut self, flags: u8) {
-        for (i, (r, p)) in self
-            .carried
-            .refs
-            .iter_mut()
-            .zip(&mut self.pictures)
-            .enumerate()
-        {
-            if flags & (1 << i) != 0 {
-                *r = None;
-                *p = None;
-            }
-        }
-        self.damaged |= flags;
     }
 
     /// Keeps what `h`, decoded into `slot`, leaves for later frames (7.2, 8.10).
@@ -191,7 +189,9 @@ impl Stream {
             profile: h.profile,
             color_space: h.color.color_space,
         };
-        self.damaged &= !h.refresh_frame_flags;
+        if h.key_frame {
+            self.lost_since_key = false;
+        }
         for (i, (r, p)) in c.refs.iter_mut().zip(&mut self.pictures).enumerate() {
             if h.refresh_frame_flags & (1 << i) != 0 {
                 *r = Some(stored);

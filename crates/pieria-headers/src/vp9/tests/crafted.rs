@@ -236,3 +236,32 @@ fn takes_scaled_references_within_the_limits() {
     let (_, r) = read(&frames);
     assert!(r[2].is_ok());
 }
+
+#[test]
+fn nothing_after_a_lost_frame_is_decoded_until_a_key_frame() {
+    let (f, h) = base();
+    // F refreshes slot 0 alone and is damaged: its compressed header's marker bit set.
+    let mut lost = h[1].clone();
+    lost.refresh_frame_flags = 0b01;
+    let mut damaged = frame(&lost, Coding::default(), &f[1]);
+    let mut s = Stream::new();
+    s.frame(&f[0]).unwrap();
+    let at = header(&s.frame(&damaged)).uncompressed_size as usize;
+    damaged[at] = 0xFF;
+    // G names slot 0 and refreshes slot 1; H names slot 1, where G would be; I names only slot
+    // 3, which still holds the key frame but may be decoded with what F changed.
+    let named = |i: usize, refs: [u8; 3], refresh: u8| {
+        let mut x = h[i].clone();
+        x.ref_frame_idx = refs;
+        x.refresh_frame_flags = refresh;
+        frame(&x, Coding::default(), &f[i])
+    };
+    let g = named(2, [0, 0, 0], 0b10);
+    let hh = named(3, [1, 1, 1], 0);
+    let i = named(3, [3, 3, 3], 0);
+    let (s, r) = read(&[f[0].clone(), damaged, g, hh, i.clone(), f[0].clone(), i]);
+    assert!(r[1].is_err() && r[2].is_err() && r[3].is_err() && r[4].is_err());
+    assert_eq!(s.lost_references(), 3);
+    // The next key frame starts over.
+    assert!(matches!(r[5], Ok(Some(_))) && matches!(r[6], Ok(Some(_))));
+}

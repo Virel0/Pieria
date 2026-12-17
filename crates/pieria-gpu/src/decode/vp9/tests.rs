@@ -165,10 +165,15 @@ fn skips_frames_before_the_first_key_frame_and_drops_unreadable_ones() {
     assert!(stream.stats().skipped_pictures >= 3);
     let mut broken = all[0].clone();
     broken[0] = 0;
-    let (after, stream) = steps(&[first, broken, all[1].clone()]).unwrap();
-    assert_eq!(stream.stats().dropped_pictures, 1);
-    assert!(!after.is_empty());
-    check(&after);
+    // The broken frame is lost, and every frame after it (the rest of its superframe, the next
+    // chunk) with it; the key frame again starts over.
+    let (after, stream) =
+        steps(&[first.clone(), broken, all[1].clone(), first, all[1].clone()]).unwrap();
+    let stats = stream.stats();
+    assert!(stats.dropped_pictures >= 2);
+    assert_eq!(stats.missing_references, stats.dropped_pictures - 1);
+    // Both key frames are put out, then the inter frame's chunk after the second.
+    assert!(check(&after).len() >= 3);
 }
 
 #[test]
@@ -214,6 +219,7 @@ fn counts_frames_lost_to_a_damaged_frames_references() {
     damaged[header.uncompressed_size as usize] = 0xFF;
     let (steps, stream) = steps(&[all[0].clone(), damaged, all[1].clone()]).unwrap();
     let stats = stream.stats();
-    assert_eq!((stats.dropped_pictures, stats.missing_references), (2, 1));
+    assert!(stats.dropped_pictures >= 2);
+    assert_eq!(stats.missing_references, stats.dropped_pictures - 1);
     assert_eq!(check(&steps).len(), 1);
 }
