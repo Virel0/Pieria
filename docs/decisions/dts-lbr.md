@@ -95,6 +95,11 @@ RMS, plus 3e-8 for the floor ffmpeg adds in its frame without grid 1, and the wh
 in 150 of its 151 frames (129 dB from the difference). Indices past the table's 33, where
 ffmpeg's gains come from past its table, make a frame not matching.
 
+Stage 8, the floor: in a frame without grid 1 for the first pair, the noise of every subband
+from 2 on at level 0, as ffmpeg's decoder adds it. With it the tonal stream `lbr-tonal.dtshd`
+matches ffmpeg's whole output (its frames of the floor alone, RMS 4.4e-9, to 8e-15), so stage 1's
+check now compares against that whole output instead of the output less the floor.
+
 Filters with poles near the unit circle carry single precision's rounding on, so that the two
 decoders drift apart (to 0.24 of the frame's RMS with every code 14), and ffmpeg is as far from
 the exact filter as Pieria is: its output there is its own rounding, which can't be matched

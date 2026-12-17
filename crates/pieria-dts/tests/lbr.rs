@@ -15,8 +15,8 @@ use std::path::Path;
 use pieria_dts::LbrDecoder;
 
 /// How far a value may be from ffmpeg's, in a block of RMS `rms`: the two transforms round
-/// differently, by a few parts in 10^7 of the block's samples, and taking ffmpeg's floor away
-/// leaves its output's rounding, up to about 4e-15 where the floor is largest.
+/// differently, by a few parts in 10^7 of the block's samples, and in frames of the floor ffmpeg
+/// adds without grid 1 alone, about 1e-8, the two differ by up to 8e-15.
 fn close(got: f32, want: f32, rms: f32) -> bool {
     (got - want).abs() <= 1e-6 * (want.abs() + rms) + 1e-14
 }

@@ -45,13 +45,21 @@ impl Grid {
 /// stay and the rest, the averages included, are 0. The averages are read to the end, on into
 /// the bytes after the chunk as [`Clamped`] reads them.
 pub(super) fn read_grid(data: &[u8], len: usize) -> Grid {
-    let mut grid = Grid {
-        bands: [[0; VALUES]; BANDS],
-        averages: [0; AVERAGES],
-        stereo: None,
-    };
+    let mut grid = Grid::silent();
     let _ = read_into(&mut Clamped::new(data, len), &mut grid);
     grid
+}
+
+impl Grid {
+    /// Every level 0, no averages and no stereo part: the grid ffmpeg's decoder takes in a frame
+    /// without a grid 1 chunk for the first pair, whose noise is its floor.
+    pub(super) fn silent() -> Self {
+        Self {
+            bands: [[0; VALUES]; BANDS],
+            averages: [0; AVERAGES],
+            stereo: None,
+        }
+    }
 }
 
 /// [`read_grid`]'s reading: each band as [`read_band`] reads it, then the averages.
