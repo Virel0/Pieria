@@ -1,5 +1,5 @@
 //! The level an AV1 stream claims: the lowest of the AV1 specification's annex A (tables A.1 and
-//! A.2) whose limits it keeps. Its arithmetic is in 128 bits, as a frame rate's denominator times
+//! A.2) whose limits its picture size, frame rate and peak bitrate keep. Its arithmetic is in 128 bits, as a frame rate's denominator times
 //! a level's sample rate passes 64.
 
 use super::super::{EncodeError, Level, unsupported};
@@ -69,50 +69,42 @@ pub const LEVELS: [LevelLimits; 14] = [
     row(19, 35_651_584, 16384, 8704, 4_278_190_080, 4_706_009_088, 300, 160_000, 8),
 ];
 
+/// Whether frames of `samples` luma samples, `width` by `height`, shown and decoded at `num` /
+/// `den` frames a second, keep level `l`'s picture size, width and height, display and decode
+/// rates (every frame is decoded and shown once) and frame headers a second.
+fn holds(l: &LevelLimits, [width, height]: [u128; 2], [num, den]: [u128; 2]) -> bool {
+    let samples = width * height;
+    let [h, v] = l.max_size.map(u128::from);
+    samples <= u128::from(l.max_pic_size)
+        && width <= h
+        && height <= v
+        && l.max_rates
+            .iter()
+            .all(|&rate| samples * num <= u128::from(rate) * den)
+        && num <= u128::from(l.max_header_rate) * den
+}
+
 /// The lowest level of [`LEVELS`] (Main tier), no higher than the device's `max_level`
-/// (`StdVideoAV1Level`, numbered as `seq_level_idx`), that frames of `size` shown and decoded at
-/// `frame_rate` fit: picture size, width and height, display and decode rates (every frame is
-/// decoded and shown once), frame headers a second, and bitrate (`MainMbps`, the Main
-/// profile's factor being 1). The bitrate is `peak`, in bit/s, under rate control. Under a
-/// constant quantizer (`peak` none) nothing bounds the bitrate but the level itself, so it's the
-/// most annex A lets frames of `size` take at `frame_rate` at that level ([`worst_case`]);
-/// where no level's `MainMbps` holds that, the highest level that holds the rest, as a stream of
-/// unknown bitrate may claim. [`Level::std`] and [`Level::idc`] are both its `seq_level_idx`.
+/// (`StdVideoAV1Level`, numbered as `seq_level_idx`), whose limits frames of `size` shown and
+/// decoded at `frame_rate` keep ([`holds`]) and whose `MainMbps` holds `peak`, in bit/s, under
+/// rate control (the Main profile's factor being 1). Under a constant quantizer (`peak` none)
+/// the level is the picture size's and frame rate's alone, as NVENC's AV1 and the H.264 and H.265
+/// encoders here choose it: nothing bounds such a stream's bitrate, so a caller wanting a level
+/// that holds it asks for rate control ([`default_bitrate`]). [`Level::std`] and [`Level::idc`]
+/// are both its `seq_level_idx`.
 pub fn level(
     size: [u32; 2],
     frame_rate: [u32; 2],
     peak: Option<u64>,
     max_level: u32,
 ) -> Result<Level, EncodeError> {
-    let [width, height] = size.map(u128::from);
+    let size = size.map(u128::from);
     let [num, den] = frame_rate.map(u128::from);
-    let samples = width * height;
-    let fitting: Vec<&LevelLimits> = LEVELS
+    LEVELS
         .iter()
         .take_while(|l| u32::from(l.seq_level_idx) <= max_level)
-        .filter(|l| {
-            let [h, v] = l.max_size.map(u128::from);
-            samples <= u128::from(l.max_pic_size)
-                && width <= h
-                && height <= v
-                && l.max_rates
-                    .iter()
-                    .all(|&rate| samples * num <= u128::from(rate) * den)
-                && num <= u128::from(l.max_header_rate) * den
-        })
-        .collect();
-    let bitrate_fits = |l: &LevelLimits| {
-        let most = u128::from(l.main_kbps) * 1_000 * den;
-        match peak {
-            Some(peak) => u128::from(peak) * den <= most,
-            None => worst_case(samples, [num, den], l) * num <= most,
-        }
-    };
-    let chosen = fitting.iter().find(|l| bitrate_fits(l)).or(match peak {
-        Some(_) => None,
-        None => fitting.last(),
-    });
-    chosen
+        .filter(|l| holds(l, size, [num, den]))
+        .find(|l| peak.is_none_or(|p| u128::from(p) <= u128::from(l.main_kbps) * 1_000))
         .map(|l| Level {
             std: u32::from(l.seq_level_idx),
             idc: l.seq_level_idx,
@@ -125,23 +117,20 @@ pub fn level(
         })
 }
 
-/// The most bits one frame of `samples` luma samples may take at level `l`, shown at
-/// `frame_rate`: annex A's `UnCompressedSize` over its `MinPicCompressRatio`, plus the 128
-/// bytes `CompressedSize` leaves out. `MinPicCompressRatio` is `MainCR` times `SpeedAdj` (the
-/// decode rate over `MaxDisplayRate`), and at least 0.8, for a moving picture in the Main tier.
-/// Times the frame rate, it's the most bits a second such frames come to.
-pub fn worst_case(samples: u128, [num, den]: [u128; 2], l: &LevelLimits) -> u128 {
-    // UnCompressedSize for the Main profile (PicSizeProfileFactor 15).
-    let uncompressed = samples * 15 / 8;
-    // Over a ratio of 0.8, and over MainCR · samples · num / (den · MaxDisplayRate): the smaller
-    // quotient is the larger ratio's.
-    let at_floor = uncompressed * 5 / 4;
-    let adjusted_ratio_den = u128::from(l.main_cr) * samples * num;
-    let at_adjusted = match adjusted_ratio_den {
-        0 => at_floor,
-        d => uncompressed * den * u128::from(l.max_rates[0]) / d,
-    };
-    (at_floor.min(at_adjusted) + 128) * 8
+/// The VBR bitrate, in bit/s, for frames of `size` at `frame_rate` when the caller names none:
+/// a quarter of `MainMbps` at the lowest level whose other limits they keep ([`holds`]), or
+/// the highest level's where none does. Its peak, twice that (the plan's VBR peak), is half
+/// that level's `MainMbps`, so the stream claims that level and keeps to it with half of it to
+/// spare for the driver's overshoot (`docs/observations/vulkan-av1-encode.md`): 1080p at 30
+/// frames a second gets 3 Mbit/s at level 4.0.
+pub fn default_bitrate(size: [u32; 2], frame_rate: [u32; 2]) -> u64 {
+    let size = size.map(u128::from);
+    let rate = frame_rate.map(u128::from);
+    LEVELS
+        .iter()
+        .find(|l| holds(l, size, rate))
+        .or(LEVELS.last())
+        .map_or(0, |l| l.main_kbps * 1_000 / 4)
 }
 
 #[cfg(test)]

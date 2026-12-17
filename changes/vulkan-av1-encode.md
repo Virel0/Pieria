@@ -9,5 +9,5 @@
   reconstructions of inter frames that its own stream doesn't decode to.
 - `pieria gpu-encode --codec av1` (with `--pixel-format p010` for 10 bits) writes AV1 OBUs in the
   low overhead format through Vulkan Video; `--qp` is the quantizer index, 90 by default, and a
-  segment holds at most 128 pictures. Under a constant quantizer the stream claims the level its
-  frames could need, not the lowest its size fits.
+  segment holds at most 128 pictures. Under a constant quantizer the stream claims the level of its
+  size and frame rate, as NVENC's AV1 does.

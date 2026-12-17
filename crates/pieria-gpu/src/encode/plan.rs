@@ -89,8 +89,8 @@ pub fn plan_for(
 /// picture's own size ([`Plan::picture_extent`]), which must be within the device's sizes and
 /// one it won't enlarge ([`av1::check_alignment`]); pictures are allocated at `coded_extent` as
 /// for the other codecs. The level is annex A's lowest that the picture, frame rate and peak
-/// bitrate fit (under a constant quantizer, the most bits the level itself allows,
-/// [`av1::level`]); a frame's bitstream may take twice the 8-bit picture's own size and room for
+/// bitrate fit (under a constant quantizer, the picture and frame rate alone, [`av1::level`]);
+/// a frame's bitstream may take twice the 8-bit picture's own size and room for
 /// headers, past what annex A's compression ratio of 0.8 allows at any level.
 pub fn plan_av1(
     codec: Codec,

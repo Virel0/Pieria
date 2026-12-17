@@ -213,6 +213,76 @@ fn long_av1_segments_keep_to_their_key_frame_at_8_and_10_bits() {
     });
 }
 
+/// At 1080p30 and the default bitrate ([`crate::encode::av1::default_bitrate`]), the stream claims level 4.0, no higher than 5.1,
+/// and every second of it keeps that level's `MainMbps`: the driver's VBR overshoots its
+/// target, by half on one clip (`docs/observations/vulkan-av1-encode.md`). The pictures are
+/// grainy and moving, as hard as the encoder's rate control gets here.
+#[test]
+#[ignore = "needs a GPU whose Vulkan driver encodes AV1"]
+fn the_default_bitrate_keeps_1080p30_within_its_level() {
+    use crate::encode::av1::{LEVELS, default_bitrate};
+    crate::vulkan::on_gpu_thread(|| {
+        let (w, h) = (1920usize, 1080usize);
+        let bitrate = default_bitrate([1920, 1080], [30, 1]);
+        let settings = Settings {
+            width: 1920,
+            height: 1080,
+            frame_rate: [30, 1],
+            rate_control: RateControl::Vbr(bitrate),
+            quality_level: 0,
+            gop: 60,
+        };
+        let gpu = crate::vulkan::shared_gpu();
+        let mut encoder = gpu.encoder(Codec::Av1, None, &settings).unwrap();
+        let level = encoder.plan().level.idc;
+        assert_eq!(level, 8, "4.0");
+        let mut state = 0x2545_F491u32;
+        let mut n = 0usize;
+        let mut next = |picture: &mut [u8]| {
+            if n == 90 {
+                return Ok(false);
+            }
+            for (i, sample) in picture.iter_mut().enumerate() {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                let (x, y) = (i % w, (i / w) % h);
+                *sample = ((x / 4 + y / 3 + 5 * n) as u32 + state % 40) as u8;
+            }
+            n += 1;
+            Ok(true)
+        };
+        let limits = pieria_core::Limits::default();
+        let mut units = Vec::new();
+        loop {
+            let mut out = Vec::new();
+            if encoder
+                .encode_segment(&mut next, &mut out)
+                .unwrap()
+                .pictures
+                == 0
+            {
+                break;
+            }
+            let segment = pieria_headers::av1::temporal_units(&out, &limits).unwrap();
+            units.extend(segment.iter().map(|u| u.len() as u64 * 8));
+        }
+        assert_eq!(units.len(), 90);
+        let most = LEVELS
+            .iter()
+            .find(|l| l.seq_level_idx == level)
+            .map(|l| l.main_kbps * 1_000)
+            .unwrap();
+        let peak = units.windows(30).map(|s| s.iter().sum::<u64>()).max();
+        let total: u64 = units.iter().sum();
+        eprintln!(
+            "{bitrate} bit/s asked: {} bit/s, the most in a second {peak:?}, level 4.0 {most}",
+            total / 3
+        );
+        assert!(peak.is_some_and(|p| p <= most));
+    });
+}
+
 /// Needs a Vulkan loader; a size no device takes is refused before any session is made.
 #[test]
 #[ignore = "needs a GPU whose Vulkan driver encodes AV1"]

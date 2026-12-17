@@ -17,7 +17,7 @@ use pieria_headers::av1::{ColorConfig, OperatingPoint, SequenceHeader};
 use super::{Codec, EncodeError, Plan, unsupported};
 
 pub use frame::{Av1Frame, check_frame, frame};
-pub use level::{LEVELS, LevelLimits, level};
+pub use level::{LEVELS, LevelLimits, default_bitrate, level};
 pub use units::{Units, check_sequence_header};
 
 /// `VK_VIDEO_ENCODE_AV1_SUPERBLOCK_SIZE_64_BIT_KHR` and `..._128_BIT_KHR`.
