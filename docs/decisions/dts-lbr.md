@@ -64,4 +64,52 @@ plus its block's RMS, plus 3e-8 for the floor ffmpeg adds in its frame without g
 quantizers `maxSB` moves are a measured table, and subband 2's LPC is left out: the real track's
 codes leave its samples as they are, and the mapping isn't settled.
 
+Stage 5, the time samples of subbands 0 and 1 and the LPC synthesis of subbands 0 to 2. Subband
+2's filter runs in the left channel only (the right keeps the samples as read), with its
+measured code table, step-up recursion and the frame's first 16 samples taking the frame
+before's codes; it matches the crafted stream `lbr-lpc.dtshd` against ffmpeg's whole output to
+within 3e-6 of each sample plus its block's RMS: the filter carries the transforms' rounding on.
+Subbands 0 and 1, from the high resolution grid chunk, with their quantizers, stereo bytes,
+scale factors and LPC for each half of the frame in each channel, match the crafted stream
+`lbr-low.dtshd` to within 1e-6 of each sample plus its block's RMS, plus 3e-8 for the floor
+ffmpeg adds in its frame without grid 1. The real track without its second time samples chunks
+and grid 1's stereo part matches to 3.3e-7.
+
+Filters with poles near the unit circle carry single precision's rounding on, so that the two
+decoders drift apart (to 0.24 of the frame's RMS with every code 14), and ffmpeg is as far from
+the exact filter as Pieria is: its output there is its own rounding, which can't be matched
+without its exact arithmetic. Pieria computes the coefficients in single precision with fused
+multiply-adds, the closest to ffmpeg of the arithmetic measured. A frame is taken as not matching
+ffmpeg's decoder, and is never complete, where any of these holds; false incompletes are
+accepted, false completes are not:
+
+- **Drift.** Each code set gets a drift estimate, 2^−24 · Σ |a_k| times the root of its impulse
+  response's energy over 1,024 samples. A frame filtered with a set past 3e-7, or whose first
+  16 samples take one, doesn't match. Over 1,584 measured frames (every uniform code and 56
+  random sets, in subband 2 and in subbands 0 and 1), the first frame outside the LPC test's
+  tolerance (3e-6 of each sample plus its block's RMS) came at 1.2e-6; under 3e-7 the worst was
+  0.62 of the tolerance, and 0.65 over 40-frame runs.
+- **Carried error.** A frame's error sounds on in the frames after through the filter's memory:
+  after codes 14, codes 7 missed ffmpeg by 636 times the tolerance in their fourth frame. Pieria runs
+  the exact filter alongside in double precision, and a frame whose samples stray from it by
+  more than 1e-4 of their RMS doesn't match; over 4,032 measured frames with sets changing
+  part way, 1e-2 would still have let no frame outside the tolerance through.
+- **Divergence.** Some filters stable in exact arithmetic diverge in single precision, ffmpeg's
+  included. Where a filtered sample passes 16, about 20 times the largest a subband can be read
+  as, the frame keeps its samples as read and the filter starts over; a set whose drift passes
+  1 counts as diverging too, as ffmpeg's may where Pieria's doesn't. ffmpeg's filter memory
+  then holds NaN, which codes 8 keep (0 times NaN), so no filtered frame of that subband and
+  channel matches until a frame whose samples aren't filtered replaces the memory.
+- **Reach.** The 2 frames after one that doesn't match don't either: its samples sound on
+  through the transforms' overlap (ffmpeg's output stayed NaN for 2 frames after the last frame
+  its filter gave NaN in).
+
+With these, the real track has 75 of its 151 frames taken as matching. The crafted stream
+`lbr-drift.dtshd` checks that every frame taken as matching is within the LPC test's tolerance
+of ffmpeg's output. How ffmpeg's decoder clears its filter memory when the stream's header
+changes isn't measured, so a divergence is remembered across that.
+
+Every frame is incomplete until the residual part is whole; after that, frames that don't match
+stay incomplete, so that they aren't passed off as correct.
+
 Date: 2026-12-17

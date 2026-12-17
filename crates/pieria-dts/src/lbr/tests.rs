@@ -1,3 +1,6 @@
+mod drift;
+mod low;
+mod lpc;
 mod noise;
 pub(super) mod samples;
 mod writer;

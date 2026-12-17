@@ -264,3 +264,73 @@ fn quantizers_and_cuts_match_ffmpeg() {
     }
     assert_eq!(lines, channels[0].len() / 512);
 }
+
+/// How far a value of the LPC stream may be from ffmpeg's: as [`close`], with three times its
+/// share, as the filter carries the transforms' rounding on (at most 1.9e-6 of the sample plus
+/// its block's RMS over every sample of the stream).
+fn filtered_close(got: f32, want: f32, rms: f32) -> bool {
+    (got - want).abs() <= 3e-6 * (want.abs() + rms) + 1e-14
+}
+
+/// Subband 2's LPC synthesis in the left channel, the right left as it is, against ffmpeg's
+/// whole output for the stream, sampled in `tests/files/lbr-lpc-reference.txt` as
+/// `lbr-reference.txt` is, within [`filtered_close`].
+#[test]
+fn lpc_matches_ffmpeg() {
+    let channels = decode("lbr-lpc.dtshd");
+    assert_ne!(channels[0], channels[1]);
+    let files = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files");
+    let text = std::fs::read_to_string(files.join("lbr-lpc-reference.txt")).unwrap();
+    let mut lines = 0;
+    for line in text.lines() {
+        let fields: Vec<&str> = line.split(' ').collect();
+        let [channel, block, rms, picks @ ..] = fields.as_slice() else {
+            panic!("a short line");
+        };
+        let start = block.parse::<usize>().unwrap() * 256;
+        let rms: f32 = rms.parse().unwrap();
+        let samples = &channels[channel.parse::<usize>().unwrap()][start..start + 256];
+        for (k, want) in picks.iter().enumerate() {
+            let got = samples[k * 64];
+            assert!(
+                filtered_close(got, want.parse().unwrap(), rms),
+                "{line}: sample {k} is {got}"
+            );
+        }
+        let ours = (samples.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>() / 256.0).sqrt();
+        assert!(filtered_close(ours as f32, rms, rms), "{line}: RMS {ours}");
+        lines += 1;
+    }
+    assert_eq!(lines, 2 * channels[0].len() / 256);
+}
+
+/// Subbands 0 and 1 of the high resolution grid chunk, against ffmpeg's whole output for the
+/// stream, sampled in `tests/files/lbr-low-reference.txt` as `lbr-reference.txt` is, within
+/// [`near`]: one frame has no grid 1 chunk, where ffmpeg adds its floor.
+#[test]
+fn low_subbands_match_ffmpeg() {
+    let channels = decode("lbr-low.dtshd");
+    let files = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files");
+    let text = std::fs::read_to_string(files.join("lbr-low-reference.txt")).unwrap();
+    let mut lines = 0;
+    for line in text.lines() {
+        let fields: Vec<&str> = line.split(' ').collect();
+        let [channel, block, rms, picks @ ..] = fields.as_slice() else {
+            panic!("a short line");
+        };
+        let start = block.parse::<usize>().unwrap() * 256;
+        let rms: f32 = rms.parse().unwrap();
+        let samples = &channels[channel.parse::<usize>().unwrap()][start..start + 256];
+        for (k, want) in picks.iter().enumerate() {
+            let got = samples[k * 64];
+            assert!(
+                near(got, want.parse().unwrap(), rms),
+                "{line}: sample {k} is {got}"
+            );
+        }
+        let ours = (samples.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>() / 256.0).sqrt();
+        assert!(near(ours as f32, rms, rms), "{line}: RMS {ours}");
+        lines += 1;
+    }
+    assert_eq!(lines, 2 * channels[0].len() / 256);
+}
