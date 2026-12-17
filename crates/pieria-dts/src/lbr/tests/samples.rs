@@ -235,6 +235,11 @@ fn crafted_lbr_samples_file_is_current() {
 /// subbands from 0 to 7 have other quantizers, so that each `maxSB` row's every entry matters.
 pub(crate) const TELLING: [(u8, u8); 4] = [(0, 0), (0, 3), (0, 6), (0, 7)];
 
+/// Quantizer profiles of steepness 1 to 3 for [`crafted_edges`]: between them, a steepness term
+/// of any weight from 0 to 120 other than table 9-24's 40 gives one of their subbands 2 to 5
+/// another quantizer.
+const STEEP: [u8; 4] = [0x6a, 0x92, 0xd6, 0xda];
+
 /// The start of a first time samples chunk: subband 2's LPC codes and stereo byte.
 fn start() -> Lsb {
     let mut w = Lsb::default();
@@ -256,7 +261,7 @@ fn codes_to_a_byte(w: &mut Lsb, n: usize, short_code: &str, long_code: &str, tai
 
 /// The crafted stream for the quantizers and the cuts, grid 1 at level 30 in every frame: under
 /// each [`TELLING`] level and steepness, each `maxSB` with subbands 2 to 4 whole and subband 5's
-/// first 16 samples; then chunks ending with 1 bit left in 3-level codes, 5 and 6 bits left in
+/// first 16 samples, and the same under each [`STEEP`] profile; then chunks ending with 1 bit left in 3-level codes, 5 and 6 bits left in
 /// 8-level codes, and 20, 27 and 28 bits left where subband 3 starts.
 pub(crate) fn crafted_edges() -> Vec<u8> {
     const FLAT: &[(u32, i32)] = &[(7, 0)];
@@ -277,6 +282,11 @@ pub(crate) fn crafted_edges() -> Vec<u8> {
             c.stop = Some((5, 16));
             put(profile, c.bytes(&mut d));
         }
+    }
+    for profile in STEEP {
+        let mut c = whole(profile, [true; 4]);
+        c.stop = Some((5, 16));
+        put(profile, c.bytes(&mut d));
     }
     // 3 levels coded (profile 0x00): 100 codes, then `0` with 1 bit left, too few for a code.
     let mut w = start();
