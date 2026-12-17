@@ -147,9 +147,8 @@ impl Residual {
     /// `grid` (the first pair's grid 1 chunk: the bytes from its start to the end of the frame
     /// chunk, and its length) and grids 2 and 3, runs subband 2's LPC synthesis, adds subbands
     /// 0 and 1 from `low`, and adds the subbands' lines to both output channels' spectra.
-    /// Without a grid 1 chunk the samples of subbands 2 and up are left out, so that only the
-    /// frame before's last samples sound on: there ffmpeg's decoder adds a floor at most 2.4e-8,
-    /// which is left out until the residual part is whole (`docs/decisions/dts-lbr.md`).
+    /// Without a grid 1 chunk the noise takes every level 0, as ffmpeg's decoder's floor does
+    /// (at most 2.4e-8), and the frame no time samples.
     /// Each channel's samples take grid 1's stereo gains. `channel_rate` is the scaled bit rate
     /// for each full-band channel. Whether every LPC synthesis gave samples as ffmpeg's decoder
     /// does ([`Lpc::run`]) and every stereo gain was measured.
@@ -195,10 +194,7 @@ impl Residual {
         let rate = channel_rate.clamp(LOW_RATE, FULL_RATE) - LOW_RATE;
         let gain = (0.85 + 0.15 * f64::from(rate) / f64::from(FULL_RATE - LOW_RATE)) as f32;
         let grid = grid.map(|(data, len)| read_grid(data, len));
-        let samples = match &grid {
-            Some(grid) => scaled(&noise, time, grid, gain),
-            None => [[0.0; SAMPLES]; SUBBANDS],
-        };
+        let samples = scaled(&noise, time, grid.as_ref().unwrap_or(&Grid::silent()), gain);
         let (mut left, mut right) = (samples, samples);
         let stereo = grid.as_ref().and_then(|g| g.stereo.as_ref());
         let mut matching = true;

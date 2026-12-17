@@ -284,6 +284,9 @@ fn a_group_cut_short_keeps_the_tones_before_the_cut() {
     };
     let (left, right) = decode(&whole);
     let (cut_left, cut_right) = decode(&whole[..whole.len() / 2]);
+    // ffmpeg's floor of noise sounds in every frame without grid 1, the same in each: the group
+    // of no tones gives it alone.
+    let (_, floor_right) = decode(&[]);
     assert_eq!(left, cut_left);
-    assert!(right.iter().any(|&x| x != 0.0) && cut_right.iter().all(|&x| x == 0.0));
+    assert!(right != floor_right && cut_right == floor_right);
 }

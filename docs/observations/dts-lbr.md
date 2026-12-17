@@ -224,7 +224,9 @@ subband b's samples.
   reads zeros there.
 - **No chunk.** In a frame without a grid 1 chunk for the first pair, ffmpeg's floor is the
   noise of a grid 1 chunk at level 0 throughout: taken so, the frame before three cut frames
-  above accounts for what spills into them to a residual energy of 2.4e-14.
+  above accounts for what spills into them to a residual energy of 2.4e-14. Pieria adds it so:
+  the frames of `lbr-tonal.dtshd` that hold the floor alone (RMS 4.4e-9) match ffmpeg's to
+  8e-15, and the frame without grid 1 in `lbr-stereo.dtshd` to 9.3e-10.
 - **Grid 1 to subbands.** Chunk band 0 scales subband 2, band 1 subband 3, band 2 subbands 4 and
   5, and bands 3 to 8 subbands 6, 9, 13, 18, 24 and 31. A subband k above one of these, in a gap
   of n subbands to the next, takes ((128 − w) · a + w · b) >> 7 of the two bands' levels a and b,
