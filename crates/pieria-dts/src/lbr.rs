@@ -1,7 +1,7 @@
 //! DTS-HD low bit rate coding (LBR, DTS Express; ETSI TS 102 114, clause 9), decoded as far as
 //! measured: the tonal part of the embedded stereo downmix, which is the stereo ffmpeg's decoder
-//! gives for such a stream, and in its residual part the time samples of subbands 2 to 5 and the
-//! noise grid 1 scales in subbands 2 to 31.
+//! gives for such a stream, and in its residual part the time samples of subbands 2 to 5, with
+//! subband 2's LPC synthesis, and the noise grid 1 scales in subbands 2 to 31.
 //! The rest of the residual part isn't decoded yet, so every frame is marked incomplete
 //! (`docs/decisions/dts-lbr.md`, `docs/observations/dts-lbr.md`).
 

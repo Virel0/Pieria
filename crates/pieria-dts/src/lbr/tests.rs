@@ -1,3 +1,4 @@
+mod lpc;
 mod noise;
 pub(super) mod samples;
 mod writer;

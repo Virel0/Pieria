@@ -1,10 +1,12 @@
 //! The residual part (9.6.3), as far as measured: the time samples of subbands 2 to 5 of the
 //! first channel pair's first channel, white noise substituted for those of subbands 2 to 31 not
 //! coded, both scaled by grid 1 (table 9-29) and, from subband 4 on, grid 2's first band and
-//! grid 3, and the subband samples turned into lines of the tonal part's spectra by 8-point MDCTs
-//! and the aliasing cancellation of 9.6.4. What `docs/observations/dts-lbr.md` records of
+//! grid 3, subband 2's LPC synthesis in the first channel, and each channel's subband samples
+//! turned into lines of the tonal part's spectra by 8-point MDCTs and the aliasing cancellation
+//! of 9.6.4. What `docs/observations/dts-lbr.md` records of
 //! ffmpeg's decoder settles each step; the other time samples and grids aren't decoded yet.
 
+mod lpc;
 pub(super) mod samples;
 pub(super) mod tables;
 
@@ -13,6 +15,7 @@ use pieria_core::Error;
 use super::bits::Clamped;
 use super::synthesis::{SPECTRA, Synthesis};
 use super::tables::{MAX_LEVEL, amplitude};
+use lpc::Lpc;
 use samples::{GRID_2, GRIDDED, TimeSamples};
 use tables::{AVERAGE, CHANGE, DISTANCE, FIRST, LEVELS};
 
@@ -25,6 +28,8 @@ const AVERAGED: usize = 4;
 /// The subbands, and the first with noise (ffmpeg's decoder puts none in 0 and 1).
 const SUBBANDS: usize = 32;
 const LOW: usize = 2;
+/// The output channels: the embedded stereo downmix's left and right.
+const CHANNELS: usize = 2;
 /// Samples of a subband in a frame, and those that share a grid 1 value.
 const SAMPLES: usize = 128;
 const SPAN: usize = SAMPLES / VALUES;
@@ -77,9 +82,11 @@ type Subbands = [[f32; SAMPLES]; SUBBANDS];
 pub(super) struct Residual {
     /// The noise generator.
     state: u32,
-    /// The last 4 samples of each subband in the frame before, which the next frame's first
-    /// MDCT takes in.
-    tails: [[f32; 4]; SUBBANDS],
+    /// The last 4 samples of each subband of each channel in the frame before, which the next
+    /// frame's first MDCT takes in.
+    tails: [[[f32; 4]; SUBBANDS]; CHANNELS],
+    /// Subband 2's LPC synthesis in the first channel.
+    lpc: Lpc,
     /// The windowed MDCT's basis: `SHORT_WINDOW[n] · cos(π/4 (n + 2.5)(k + ½))`, row n.
     basis: [[f32; 4]; 8],
 }
@@ -96,7 +103,8 @@ impl Residual {
         }
         Self {
             state: 1,
-            tails: [[0.0; 4]; SUBBANDS],
+            tails: [[[0.0; 4]; SUBBANDS]; CHANNELS],
+            lpc: Lpc::default(),
             basis,
         }
     }
@@ -108,7 +116,8 @@ impl Residual {
 
     /// Forgets the samples held, as when the stream's header changes.
     pub(super) fn clear(&mut self) {
-        self.tails = [[0.0; 4]; SUBBANDS];
+        self.tails = [[[0.0; 4]; SUBBANDS]; CHANNELS];
+        self.lpc = Lpc::default();
     }
 
     /// Takes the frame's time samples, draws noise for the samples not coded, scales both by
@@ -140,7 +149,13 @@ impl Residual {
             Some((data, len)) => scaled(&noise, time, &read_grid(data, len), gain),
             None => [[0.0; SAMPLES]; SUBBANDS],
         };
-        self.transform(&samples, synthesis);
+        let mut left = samples;
+        if let Some(row) = left.get_mut(LOW) {
+            let read = time.count.get(LOW).is_some_and(|&n| n > 0);
+            self.lpc.run(row, time.lpc.as_ref(), read);
+        }
+        self.transform(0, &left, synthesis);
+        self.transform(1, &samples, synthesis);
     }
 
     /// The next noise value, in [−1, 1).
@@ -151,10 +166,14 @@ impl Residual {
 
     /// The 8-point MDCTs of each subband's samples, one every 4 samples from 4 before the frame
     /// on, give lines 4 · subband to 4 · subband + 3 of the frame's spectra; neighbouring
-    /// subbands from [`ALIASED`] on then exchange their touching lines, and the lines are added.
-    fn transform(&mut self, samples: &Subbands, synthesis: &mut Synthesis) {
+    /// subbands from [`ALIASED`] on then exchange their touching lines, and the lines are added
+    /// to channel `channel`'s.
+    fn transform(&mut self, channel: usize, samples: &Subbands, synthesis: &mut Synthesis) {
         let mut spectra = [[0.0f32; SUBBANDS * 4]; SPECTRA];
-        for (subband, (x, tail)) in samples.iter().zip(&mut self.tails).enumerate().skip(LOW) {
+        let Some(tails) = self.tails.get_mut(channel) else {
+            return;
+        };
+        for (subband, (x, tail)) in samples.iter().zip(tails).enumerate().skip(LOW) {
             let mut run = [0.0f32; SAMPLES + 4];
             let (head, rest) = run.split_at_mut(4);
             head.copy_from_slice(tail);
@@ -179,7 +198,7 @@ impl Residual {
                 cancel(lines, 4 * i + 2, AL2);
             }
             for (subband, four) in lines.as_chunks::<4>().0.iter().enumerate().skip(LOW) {
-                synthesis.add_lines(s, 4 * subband, four);
+                synthesis.add_lines(channel, s, 4 * subband, four);
             }
         }
     }

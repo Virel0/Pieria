@@ -7,10 +7,10 @@ use crate::lbr::residual::samples::{CODES_8, CODES_GRID_2, CODES_GRID_3, Quantiz
 
 /// Each subband's quantizer levels as indices from a fixed sequence, so that the stream is the
 /// same on every run.
-struct Digits(u32);
+pub(super) struct Digits(pub(super) u32);
 
 impl Digits {
-    fn next(&mut self, levels: u32) -> u32 {
+    pub(super) fn next(&mut self, levels: u32) -> u32 {
         self.0 = self.0.wrapping_mul(1_103_515_245).wrapping_add(12_345);
         (self.0 >> 16) % levels
     }
@@ -33,7 +33,14 @@ fn put_code(w: &mut Lsb, table: &[(&str, u8)], value: u32) {
 
 /// A subband's coding method bit and `n` samples of `q` from `digits`, packed where `packed`;
 /// `bad` replaces the third pack's value.
-fn samples(w: &mut Lsb, q: Quantizer, packed: bool, n: usize, d: &mut Digits, bad: Option<u32>) {
+pub(super) fn samples(
+    w: &mut Lsb,
+    q: Quantizer,
+    packed: bool,
+    n: usize,
+    d: &mut Digits,
+    bad: Option<u32>,
+) {
     w.put(u32::from(!packed), 1);
     let mut i = 0;
     while i < n {

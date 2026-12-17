@@ -64,4 +64,11 @@ plus its block's RMS, plus 3e-8 for the floor ffmpeg adds in its frame without g
 quantizers `maxSB` moves are a measured table, and subband 2's LPC is left out: the real track's
 codes leave its samples as they are, and the mapping isn't settled.
 
+Stage 5, subband 2's LPC synthesis in the left channel (the right channel keeps the samples as
+read), with its measured code table, step-up recursion and the frame's first 16 samples taking
+the frame before's codes, matches the crafted stream `lbr-lpc.dtshd` against ffmpeg's whole
+output to within 3e-6 of each sample plus its block's RMS: the filter carries the transforms'
+rounding on, and filters with poles near the unit circle, which the stream leaves out, grow
+further apart.
+
 Date: 2026-12-17

@@ -1,9 +1,10 @@
 //! The time samples of the first residual chunk (table 9-22's TimeSamples 1, ID 0x50): subbands
 //! 2 to 5 of a pair's first channel, quantized as the high resolution grid chunk's quantizer
 //! profile byte sets (table 9-24), and grid 2's first band and grid 3's values for subbands 4 and
-//! 5 between them, all as `docs/observations/dts-lbr.md` records of ffmpeg's decoder. Where the
-//! chunk runs out, the samples not read are left to the noise.
+//! 5 between them, after subband 2's LPC codes, all as `docs/observations/dts-lbr.md` records of
+//! ffmpeg's decoder. Where the chunk runs out, the samples not read are left to the noise.
 
+use super::lpc::ORDER;
 use super::{SAMPLES, SUBBANDS};
 use crate::lbr::bits::Lsb;
 
@@ -16,10 +17,9 @@ pub(super) const GRIDDED: usize = 4;
 pub(super) const GRID_2: usize = SAMPLES / 2;
 /// Grid 3's values in a frame for each subband, one for each 16 samples.
 pub(super) const GRID_3: usize = 8;
-/// The bits of the LPC codes for subband 2 the chunk starts with (table 9-31): 8 codes of 4 bits
-/// for each channel of the pair. Code 8 leaves the samples as they are; what the others do isn't
-/// measured, and the samples are taken as they are.
-const LPC_BITS: usize = 64;
+/// The bits of each channel's LPC codes for subband 2, which the chunk starts with (table 9-31):
+/// 8 codes of 4 bits, read where as many bits are left.
+const LPC_BITS: usize = 4 * ORDER;
 /// ffmpeg's decoder goes on with a subband, or grids 2 and 3 before it, only while this many bits
 /// or more of the chunk are left; with fewer it stops reading the chunk.
 const NEEDED: usize = 20;
@@ -158,6 +158,8 @@ pub(in crate::lbr) struct TimeSamples {
     pub(super) grid_2: [u8; GRID_2],
     /// Grid 3's values less 16 for subbands 4 and 5, for each 16 samples, as bytes.
     pub(super) grid_3: [[u8; GRID_3]; SUBBANDS],
+    /// Subband 2's LPC codes for the pair's first channel, where read.
+    pub(super) lpc: Option<[u8; ORDER]>,
 }
 
 impl TimeSamples {
@@ -168,6 +170,7 @@ impl TimeSamples {
             count: [0; SUBBANDS],
             grid_2: [0; GRID_2],
             grid_3: [[0; GRID_3]; SUBBANDS],
+            lpc: None,
         }
     }
 
@@ -187,7 +190,17 @@ impl TimeSamples {
     /// subband's samples are read only while [`NEEDED`] bits or more are left; the stereo matrix
     /// byte before a subband's samples is read where as many are left, as table 9-28 says.
     fn read_into(&mut self, profile: u8, r: &mut Bits<'_>) -> Option<()> {
-        r.skip(LPC_BITS)?;
+        if r.left >= LPC_BITS {
+            let mut codes = [0; ORDER];
+            for c in &mut codes {
+                *c = r.bits(4)? as u8;
+            }
+            self.lpc = Some(codes);
+        }
+        // The second channel's codes: its subband 2 isn't coded, so they change nothing.
+        if r.left >= LPC_BITS {
+            r.skip(LPC_BITS)?;
+        }
         for subband in FIRST..=LAST {
             if subband == GRIDDED {
                 r.need(NEEDED)?;

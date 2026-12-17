@@ -113,3 +113,7 @@ python3 lbr_samples.py > lbr-samples-reference.txt
 # decode of its left channel, the same as its right, sampled.
 PIERIA_WRITE_CRAFTED="$PWD" cargo test --quiet -p pieria-dts --lib crafted_lbr_edges_file_is_current
 python3 lbr_edges.py > lbr-edges-reference.txt
+# lbr-lpc.dtshd, subband 2's LPC codes over its samples, from the same writer, and
+# lbr-lpc-reference.txt, ffmpeg's decode of both channels, sampled.
+PIERIA_WRITE_CRAFTED="$PWD" cargo test --quiet -p pieria-dts --lib crafted_lbr_lpc_file_is_current
+python3 lbr_lpc.py > lbr-lpc-reference.txt
