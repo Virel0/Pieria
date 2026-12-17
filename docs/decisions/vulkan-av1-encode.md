@@ -34,12 +34,15 @@ quantizer index, CBR, VBR) and checks as its H.264 and H.265. The extension's st
   quantizer's stream with the most bits annex A lets its frames take was tried and dropped: it
   claimed 5.2 at 352 x 288 and 6.3 at 1080p30, and many hardware decoders (televisions, set-top
   boxes) refuse anything past 5.1. So a constant quantizer's level is honest about size and rate
-  only, and a caller that needs the level to hold the bitrate asks for VBR: at a quarter of the
-  `MainMbps` of the level the picture's size and rate fit (`encode::av1::default_bitrate`), so the peak of twice that is half the
-  level's and the stream claims that level and keeps to it with room for the driver's overshoot:
-  3 Mbit/s at 1080p30 claims 4.0, and on the clip above came to 4.4 Mbit/s, the most in any
-  second 5.7 Mbit/s against 4.0's 12; 2160p60 gets 10 Mbit/s at 5.1. `gpu-encode`, a measuring
-  tool like `nvenc-encode`, keeps their quantizer index of 90 by default. It offers the tools a driver chooses per frame
+  only. A caller that needs the level to hold the bitrate asks for VBR at a quarter of the
+  `MainMbps` of the level the picture's size and rate fit (`encode::av1::default_bitrate`): the
+  peak of twice that is half the level's, which leaves room for the driver's overshoot. 1080p30
+  gets 3 Mbit/s and claims 4.0; a grainy clip came to 4.4 Mbit/s, at most 5.7 in any second,
+  against 4.0's 12. 2160p60 gets 10 Mbit/s at 5.1. Under the heaviest grain tried, though, the
+  driver's rate control kept to no target, CBR or VBR, and the stream ran a fifth past 4.0's 12
+  Mbit/s (`docs/observations/vulkan-av1-encode.md`); nothing yet checks a segment's bitrate
+  against its level. `gpu-encode`, a measuring tool like `nvenc-encode`, keeps their quantizer
+  index of 90 by default. It offers the tools a driver chooses per frame
   (filter intra, the intra edge filter, motion vectors from references, CDEF, loop restoration)
   and no film grain, superres, frame IDs or screen content tools. Superblocks are 64 x 64 unless
   the driver offers only 128.

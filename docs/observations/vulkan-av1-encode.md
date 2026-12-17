@@ -79,6 +79,27 @@ flat pattern (each frame reading the one before), changed nothing: at VBR 3 Mbit
 clips of `docs/benchmarks/2026-12-16-vulkan-av1.md` came out the same byte for byte, still 1.05
 and 1.11 MB for a 750 kB target.
 
+## Rate control against the level
+
+At 1080p30 and 3 Mbit/s, the default bitrate for that size and rate (VBR, peak 6 Mbit/s, level
+4.0 at 12 Mbit/s), counting every second of the stream:
+
+| Pictures | Rate control | Mean, Mbit/s | Most in a second |
+|---|---|---|---|
+| Grainy clip, 60 pictures | VBR | 4.4 | 5.7 |
+| Grainy clip, 10 s through `pieria transcode` | VBR | 4.0 | 7.5 |
+| Gradient under grain of 12 levels, 90 pictures | VBR | 6.1 | 7.4 |
+| The same | CBR | 5.0 | 6.0 |
+| Gradient under grain of 40 levels | VBR | 11.9 | 14.3 |
+| The same | CBR | 11.6 | 13.2 |
+| The same | CBR at 6 Mbit/s | 11.9 | 14.6 |
+| Grey under noise of 40 levels | VBR | 1.4 | 2.7 |
+
+Under the heaviest grain the driver keeps to no target, CBR as little as VBR, and the stream
+passes level 4.0 by a fifth, though a constant quantizer index of 255 brings the same kind of
+pictures down to 8 kbit/s: its rate control doesn't reach for the quantizers that would hold
+the bitrate there. NVENC, on the grey under noise at 3 Mbit/s, came to 5.0 (VBR) and 4.0 (CBR).
+
 ## Main 10
 
 Unlike H.265 Main 10 through Vulkan on the same driver (`vulkan-h265-encode.md`), P010 pictures
