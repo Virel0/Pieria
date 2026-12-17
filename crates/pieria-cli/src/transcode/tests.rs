@@ -33,6 +33,27 @@ fn a_call_takes_the_longest_segment_with_two_to_spare() {
 }
 
 #[test]
+fn an_av1_call_takes_at_most_128_pictures() {
+    let parse = |text: &str| {
+        let args: Vec<OsString> = text.split_whitespace().map(OsString::from).collect();
+        options::options(&args).unwrap()
+    };
+    // Six-second segments at 30 fps: 182 pictures a call, but 128 for AV1.
+    let hls = "in.mkv out --video 0 --starts 0,6000000000,12000000000 --codec";
+    assert_eq!(plan(&parse(&format!("{hls} h265")), [30, 1]).gop, 182);
+    assert_eq!(
+        plan(&parse(&format!("{hls} av1 --encoder vulkan")), [30, 1]).gop,
+        128
+    );
+    let whole = "in.mkv out.mp4 --video 0 --format mp4 --codec av1 --encoder vulkan";
+    assert_eq!(plan(&parse(whole), [30, 1]).gop, 128);
+    assert_eq!(
+        plan(&parse(&format!("{hls} av1 --encoder vulkan")), [10, 1]).gop,
+        62
+    );
+}
+
+#[test]
 fn the_encoders_frame_rate_falls_back_to_24() {
     assert_eq!(frame_rate(Some((24_000, 1001))), [24_000, 1001]);
     assert_eq!(frame_rate(None), [24, 1]);
@@ -58,6 +79,11 @@ fn the_depth_follows_the_codec_and_tone_mapping() {
     o.encoder.codec = VideoCodec::H264;
     o.depth = None;
     assert_eq!(target_depth(&o, 10), 8);
+    o.encoder.codec = VideoCodec::Av1;
+    assert_eq!(target_depth(&o, 10), 8, "tone-mapped");
+    o.processing.tonemap = None;
+    assert_eq!(target_depth(&o, 10), 10);
+    assert_eq!(target_depth(&o, 8), 8);
 }
 
 #[test]

@@ -90,6 +90,7 @@ impl<'a> MkvFile<'a> {
             codec_id: match video.codec {
                 VideoCodec::H264 => "V_MPEG4/ISO/AVC",
                 VideoCodec::H265 => "V_MPEGH/ISO/HEVC",
+                VideoCodec::Av1 => "V_AV1",
             }
             .to_owned(),
             codec_private: record,

@@ -76,12 +76,17 @@ pub fn file_type(tracks: &[WholeTrack<'_>]) -> Vec<u8> {
             }
         )
     });
+    let av1 = tracks.iter().any(|t| t.setup.entry.av1());
     let mut w = Writer::with_capacity(32);
     // Writing a fixed box can't fail.
     let _ = w.boxed(b"ftyp", |w| {
         w.bytes(b"isom");
         w.u32(0x200);
-        w.bytes(b"isomiso2");
+        w.bytes(b"isom");
+        if av1 {
+            w.bytes(b"av01");
+        }
+        w.bytes(b"iso2");
         if avc {
             w.bytes(b"avc1");
         }

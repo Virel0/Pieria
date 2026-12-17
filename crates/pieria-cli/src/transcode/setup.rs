@@ -60,8 +60,8 @@ pub(crate) fn target_depth(o: &Options, source: u8) -> u8 {
     match (o.depth, o.encoder.codec) {
         (Some(d), _) => d,
         (None, VideoCodec::H264) => 8,
-        (None, VideoCodec::H265) if o.processing.tonemap.is_some() => 8,
-        (None, VideoCodec::H265) => {
+        (None, VideoCodec::H265 | VideoCodec::Av1) if o.processing.tonemap.is_some() => 8,
+        (None, VideoCodec::H265 | VideoCodec::Av1) => {
             if source > 8 {
                 10
             } else {
@@ -189,13 +189,22 @@ pub(crate) struct Plan {
 /// The run's segments: those `--starts` gives, or for a whole file one at the first picture
 /// [`WHOLE_KEYFRAMES_NS`] or more after the last one's first, from the first picture on,
 /// whatever the file says of its length.
+///
+/// An AV1 call takes at most 128 pictures (`pieria_gpu::encode::av1::MOST_FRAMES`), each within
+/// 127 of its key frame: a longer segment gets another key frame part way, as one past
+/// [`MOST_PICTURES`] does.
 pub(crate) fn plan(o: &Options, frame_rate: [u32; 2]) -> Plan {
+    let most = if o.encoder.codec == VideoCodec::Av1 {
+        pieria_gpu::encode::av1::MOST_FRAMES
+    } else {
+        MOST_PICTURES
+    };
     if !o.format().whole() {
         return Plan {
             starts: o.starts.clone(),
             from: o.from,
             last: Some(o.starts.len() - 1),
-            gop: gop(&o.starts, o.from, frame_rate),
+            gop: gop(&o.starts, o.from, frame_rate).min(most),
             every: None,
         };
     }
@@ -204,7 +213,7 @@ pub(crate) fn plan(o: &Options, frame_rate: [u32; 2]) -> Plan {
         starts: vec![i64::MIN],
         from: 0,
         last: None,
-        gop: gop(&[0, WHOLE_KEYFRAMES_NS], 0, frame_rate),
+        gop: gop(&[0, WHOLE_KEYFRAMES_NS], 0, frame_rate).min(most),
         every: Some(WHOLE_KEYFRAMES_NS),
     }
 }

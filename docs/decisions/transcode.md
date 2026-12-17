@@ -28,8 +28,13 @@ codec of its own:
   or decode error) the segment it was in is neither written nor listed, and the list isn't
   ended.
 - **Encoding** a segment at a time behind one interface (`transcode/encoders.rs`): Vulkan Video's
-  H.264 encoder, VA-API's H.264 and H.265, and NVENC's H.264 and H.265 (8 and 10-bit; its AV1 waits
-  for AV1 in the containers). With `--encoder auto`, Vulkan Video,
+  H.264 encoder and its AV1 (8 and 10-bit), VA-API's H.264 and H.265, and NVENC's H.264 and H.265
+  (8 and 10-bit). AV1 is encoded only when `--encoder vulkan` names it, and refused (status 2)
+  otherwise, until it has been proven in use (`vulkan-av1-encode.md`); an AV1 call takes at most
+  128 pictures, so a longer segment gets another key frame part way, and without `--qp` or
+  `--bitrate` it's VBR at a quarter of the bitrate its picture's level allows, which claims that
+  level and keeps to it (`vulkan-av1-encode.md`). With `--encoder auto`, Vulkan
+  Video,
   then VA-API where Vulkan Video can't take the settings (a constant-QP-only driver, a level too
   low), both only on the GPU that decoded the stream: Vulkan's decoding device by its number
   (two cards may share a name), then matched by its place on the PCI bus, a render node's read
@@ -42,9 +47,13 @@ codec of its own:
   segment longer than one call takes (32,768 pictures) gets another IDR picture part way.
 - **Containers**: each segment's pictures become samples of 4-byte-length NAL units with the
   parameter sets taken out into the stream's record (`avcC`, `hvcC`), which must stay the same
-  for every segment. fMP4 counts video in 90 kHz ticks, each picture lasting until the next, and
-  its sample description gets a `colr` (`nclx`) box: BT.709 for tone-mapped pictures, otherwise
-  the source's description with any `--matrix` change.
+  for every segment. AV1's become one sample per temporal unit without its temporal delimiter,
+  the sequence header left in key frames' samples (a sync sample must hold one) and taken into
+  the record (`av1C`, or Matroska's `CodecPrivate` for `V_AV1`), as the AV1 Codec ISO Media File
+  Format Binding and Matroska's AV1 mapping lay them out; MP4 and fMP4 then name the `av01`
+  brand, as that binding requires and ffmpeg writes it. fMP4 counts video in 90 kHz ticks, each
+  picture lasting until the next, and its sample description gets a `colr` (`nclx`) box: BT.709
+  for tone-mapped pictures, otherwise the source's description with any `--matrix` change.
 - **Audio**: decoded with `pieria-audio` from the stream's start on a thread of its own, the
   samples before the first segment's start dropped, folded down and compressed as `pieria
   convert` does (`--levels`, `--compress`), resampled where the rate isn't one of AAC's, and
@@ -87,7 +96,8 @@ video other than H.264, H.265, AV1 and VC-1 (VC-1 only with `--api vaapi`, as
 encoder settings no encoder here takes, audio AAC can't carry, Matroska output from MP4, and
 tracks compressed in a way the Matroska reader doesn't undo. Not done yet: Melete's levelled
 audio mode (one-pass loudness), progress lines while a whole file is made, seeking within the audio (a run from a later segment decodes its audio from the
-stream's start), the HDR mastering display and light level in the outputs, and AV1 encoding.
+stream's start), the HDR mastering display and light level in the outputs, NVENC's AV1, and AV1
+in MPEG-TS (refused, status 2).
 
 Why: Melete's transcode is the largest ffmpeg job left, and every part of it already exists in
 Pieria, checked on its own against ffmpeg; joining them gives the job without new codec code.

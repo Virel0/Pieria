@@ -6,15 +6,16 @@
 //! only shrinking; film grain points within their counts; and picture buffer slots below the
 //! most a stream holds, a frame never decoded into a slot a reference keeps. A unit refused
 //! leaves the stream as it was before it, and every picture buffer slot a frame refers to or
-//! shows holds a frame the stream returned, the one the reference slots say.
+//! shows holds a frame the stream returned, the one the reference slots say. The same bytes as
+//! a sequence header get an AV1 configuration record around them only when they read as one.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use pieria_core::Limits;
 use pieria_headers::av1::{
-    Frame, MOST_SLOTS, Refs, SequenceHeader, Stream, annex_b, kind, obus_within, parse_sequence,
-    temporal_units,
+    Frame, MOST_SLOTS, Refs, SequenceHeader, Stream, annex_b, kind, obus, obus_within,
+    parse_av1_config, parse_sequence, temporal_units, write_av1_config,
 };
 
 fuzz_target!(|data: &[u8]| {
@@ -56,6 +57,20 @@ fuzz_target!(|data: &[u8]| {
                 Err(_) => assert!(snapshot(&stream) == before),
             }
         }
+    }
+    // A configuration record around any bytes taken as a sequence header: refused, or the
+    // record's four bytes then the OBU as given, saying what the header says.
+    if let Ok(record) = write_av1_config(data) {
+        assert_eq!(record.get(4..), Some(data));
+        let config = parse_av1_config(&record).unwrap();
+        let header = obus(data).unwrap();
+        let s = parse_sequence(header[0].payload).unwrap();
+        assert_eq!(config.profile, s.seq_profile);
+        assert_eq!(config.high_bitdepth, s.color_config.high_bitdepth);
+        assert_eq!(
+            config.level,
+            s.operating_points.first().map_or(0, |p| p.seq_level_idx)
+        );
     }
 });
 

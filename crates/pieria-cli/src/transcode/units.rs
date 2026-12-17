@@ -1,6 +1,11 @@
 //! An encoder's Annex B output turned into the samples containers store: one access unit per
 //! picture, each NAL unit after a 4-byte length, the parameter sets taken out into the stream's
 //! configuration record (`avcC`, `hvcC`), as MP4, Matroska and the MPEG-TS writer take them.
+//! AV1's output, temporal units of OBUs, becomes one sample per temporal unit without its
+//! temporal delimiter (AV1 Codec ISO Media File Format Binding, 2.4; Matroska's AV1 mapping
+//! stores a block the same way), the sequence header left in the units that start with one, as
+//! a sync sample must hold it, and noted for the stream's record (`av1C`, Matroska's
+//! `CodecPrivate`).
 //!
 //! The encoders here write IDR and P pictures in the order they were given, the parameter sets
 //! before each IDR picture, so a picture starts at its first slice (H.264's `first_mb_in_slice`
@@ -8,6 +13,7 @@
 //! aren't slices belong to it.
 
 use pieria_core::{Error, Limits};
+use pieria_headers::av1::{kind, obus, temporal_units, write_av1_config};
 use pieria_headers::{config, nal};
 
 use super::encoders::VideoCodec;
@@ -26,6 +32,7 @@ pub(crate) struct Sample {
 pub(crate) struct ParameterSets {
     /// H.265's video parameter set.
     pub(crate) vps: Option<Vec<u8>>,
+    /// The sequence parameter set, or AV1's sequence header OBU, which plays its part.
     pub(crate) sps: Option<Vec<u8>>,
     pub(crate) pps: Option<Vec<u8>>,
 }
@@ -37,6 +44,10 @@ impl ParameterSets {
             at: 0,
             what: "an encoder's output without its parameter sets",
         };
+        if codec == VideoCodec::Av1 {
+            let header = self.sps.as_ref().ok_or(missing)?;
+            return write_av1_config(header);
+        }
         let (Some(sps), Some(pps)) = (&self.sps, &self.pps) else {
             return Err(missing);
         };
@@ -46,6 +57,7 @@ impl ParameterSets {
                 let vps = self.vps.as_ref().ok_or(missing)?;
                 config::write_hevc_config(vps, sps, pps, &Limits::default())
             }
+            VideoCodec::Av1 => Err(missing),
         }
     }
 }
@@ -64,9 +76,11 @@ enum Unit {
     Other,
 }
 
-/// What `unit` (header first) is in `codec`.
+/// What `unit` (header first) is in `codec`; AV1's output isn't NAL units, so nothing of it is
+/// one.
 fn unit(codec: VideoCodec, unit: &[u8]) -> Unit {
     match codec {
+        VideoCodec::Av1 => Unit::Other,
         VideoCodec::H264 => {
             let kind = unit.first().map_or(0, |h| h & 0x1F);
             // first_mb_in_slice is ue(v): 0 is the single bit 1.
@@ -107,6 +121,9 @@ pub(crate) fn samples(
     annex_b: &[u8],
     sets: &mut ParameterSets,
 ) -> Result<Vec<Sample>, Error> {
+    if codec == VideoCodec::Av1 {
+        return av1_samples(annex_b, sets);
+    }
     let mut out: Vec<Sample> = Vec::new();
     let mut leading: Vec<&[u8]> = Vec::new();
     for data in nal::annex_b(annex_b) {
@@ -148,6 +165,39 @@ pub(crate) fn samples(
         for u in leading {
             push(&mut sample.data, u);
         }
+    }
+    Ok(out)
+}
+
+/// Splits `stream`, one call's output of the AV1 encoder (temporal units of OBUs in the low
+/// overhead format, each starting with its temporal delimiter), into one sample per temporal
+/// unit, its OBUs as they are less the temporal delimiter, noting the sequence header in `sets`
+/// in the SPS's place.
+/// A unit with a sequence header is a key frame's: the encoder writes one before each key frame
+/// and nowhere else, and checked that each such unit shows a key frame. A sequence header that
+/// differs from the one noted before is refused, as every segment shares one record.
+fn av1_samples(stream: &[u8], sets: &mut ParameterSets) -> Result<Vec<Sample>, Error> {
+    let mut out = Vec::new();
+    for unit in temporal_units(stream, &Limits::default())? {
+        let mut sample = Sample {
+            data: Vec::with_capacity(unit.len()),
+            keyframe: false,
+        };
+        for obu in obus(unit)? {
+            let bytes = unit
+                .get(obu.offset..obu.payload_offset + obu.payload.len())
+                .ok_or(invalid("an OBU past its temporal unit"))?;
+            match obu.obu_type {
+                kind::TEMPORAL_DELIMITER => continue,
+                kind::SEQUENCE_HEADER => {
+                    note(&mut sets.sps, bytes)?;
+                    sample.keyframe = true;
+                }
+                _ => {}
+            }
+            sample.data.extend_from_slice(bytes);
+        }
+        out.push(sample);
     }
     Ok(out)
 }

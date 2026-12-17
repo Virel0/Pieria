@@ -167,3 +167,34 @@ fn an_empty_edit_rounds_to_the_nearest_movie_tick() {
     let edit = &movie.tracks[0].edits[0];
     assert_eq!((edit.media_time, edit.duration), (None, 479));
 }
+
+#[test]
+fn the_file_type_names_av01_for_an_av1_track_where_ffmpeg_does() {
+    let mut av1 = video_setup();
+    av1.entry = SampleEntry::Video {
+        width: 64,
+        height: 48,
+        codec: VideoCodec::Av1 {
+            config: vec![0x81, 0x00, 0x0C, 0x00],
+        },
+    };
+    let track = |setup| WholeTrack {
+        setup,
+        sizes: &[],
+        durations: &[],
+        composition: &[],
+        sync: &[],
+        chunks: &[],
+        media_start: 0,
+        trim: 0,
+        delay: 0,
+        roll: None,
+    };
+    let audio = audio_setup();
+    let ftyp = file_type(&[track(&av1), track(&audio)]);
+    // ffmpeg 9.0.2's `-movflags +faststart` output for an AV1 track.
+    assert_eq!(&ftyp[8..], b"isom\x00\x00\x02\x00isomav01iso2mp41");
+    let avc = video_setup();
+    let ftyp = file_type(&[track(&avc)]);
+    assert_eq!(&ftyp[8..], b"isom\x00\x00\x02\x00isomiso2avc1mp41");
+}

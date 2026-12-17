@@ -78,11 +78,11 @@ impl Format {
 }
 
 impl Options {
-    /// What's written: as `--format` says, or for H.265 fMP4 segments and for H.264 MPEG-TS
-    /// segments, as Melete chooses.
+    /// What's written: as `--format` says, or for H.265 and AV1 fMP4 segments and for H.264
+    /// MPEG-TS segments, as Melete chooses.
     pub(crate) fn format(&self) -> Format {
         self.format.unwrap_or(match self.encoder.codec {
-            VideoCodec::H265 => Format::Fmp4,
+            VideoCodec::H265 | VideoCodec::Av1 => Format::Fmp4,
             VideoCodec::H264 => Format::Ts,
         })
     }
@@ -123,7 +123,7 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
         encoder: EncoderWanted {
             codec: VideoCodec::H264,
             choice: Choice::Auto,
-            rate_control: RateControl::ConstantQp(DEFAULT_QP),
+            rate_control: Some(RateControl::ConstantQp(DEFAULT_QP)),
             quality_level: 0,
             preset: DEFAULT_PRESET,
             device: None,
@@ -223,16 +223,24 @@ fn finish(mut o: Options, g: Given) -> Option<Options> {
     o.encoder.codec = g.codec?;
     o.encoder.rate_control = match (g.qp, g.bitrate, g.cbr) {
         (Some(_), Some(_), _) | (Some(_), None, Some(_)) | (None, None, Some(_)) => return None,
-        (Some(qp), None, None) => RateControl::ConstantQp(qp),
-        (None, Some(b), Some(true)) => RateControl::Cbr(b),
-        (None, Some(b), _) => RateControl::Vbr(b),
-        (None, None, None) => RateControl::ConstantQp(DEFAULT_QP),
+        (Some(qp), None, None) => Some(RateControl::ConstantQp(qp)),
+        (None, Some(b), Some(true)) => Some(RateControl::Cbr(b)),
+        (None, Some(b), _) => Some(RateControl::Vbr(b)),
+        // AV1's bitrate is the picture's level's, known once its size is (`encoders`).
+        (None, None, None) if o.encoder.codec == VideoCodec::Av1 => None,
+        (None, None, None) => Some(RateControl::ConstantQp(DEFAULT_QP)),
     };
     o.encoder.choice = g.choice.unwrap_or(Choice::Auto);
     o.encoder.quality_level = g.quality_level;
     o.encoder.preset = g.preset.unwrap_or(DEFAULT_PRESET);
     o.encoder.device = g.device;
     if o.depth == Some(10) && o.encoder.codec == VideoCodec::H264 {
+        return None;
+    }
+    // AV1 only through Vulkan Video, named: `auto` doesn't choose it until it has been proven
+    // in use. MPEG-TS segments carry H.264 and H.265 only.
+    let av1 = o.encoder.codec == VideoCodec::Av1;
+    if av1 && (o.encoder.choice != Choice::Vulkan || o.format() == Format::Ts) {
         return None;
     }
     // Fonts and a subtitle stream are for subtitles only.
@@ -279,6 +287,7 @@ fn codec(value: &str) -> Option<VideoCodec> {
     match value {
         "h264" => Some(VideoCodec::H264),
         "h265" => Some(VideoCodec::H265),
+        "av1" => Some(VideoCodec::Av1),
         _ => None,
     }
 }

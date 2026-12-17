@@ -102,6 +102,29 @@ fn dolby_vision_makes_the_entry_dvh1_with_its_box_and_brand() {
 }
 
 #[test]
+fn av1_gets_av01_with_its_record_and_the_av01_brand() {
+    let mut setup = tracks();
+    setup[0].entry = SampleEntry::Video {
+        width: 64,
+        height: 64,
+        codec: VideoCodec::Av1 {
+            config: vec![0x81, 0x00, 0x0C, 0x00],
+        },
+    };
+    let (movie, _) = read_back(&init_segment(&setup).unwrap());
+    // As ffmpeg 9.0.2 writes an AV1 track's init segment, and AV1's ISOBMFF binding asks.
+    assert_eq!(
+        movie.compatible_brands,
+        [b"iso5", b"iso6", b"av01", b"mp41"].map(|b| FourCc(*b))
+    );
+    let entry = &movie.tracks[0].entries[0];
+    assert_eq!(entry.format, FourCc(*b"av01"));
+    let kinds: Vec<_> = entry.extra.iter().map(|a| a.kind).collect();
+    assert_eq!(kinds, [b"av1C", b"pasp"].map(|b| FourCc(*b)));
+    assert_eq!(entry.atom(b"av1C"), Some(&[0x81, 0x00, 0x0C, 0x00][..]));
+}
+
+#[test]
 fn every_codec_gets_its_entry_and_box_and_dolbys_their_brand() {
     let audio = [
         (AudioCodec::Ac3 { dac3: vec![1] }, b"ac-3", b"dac3"),

@@ -27,6 +27,9 @@ pub(crate) const MOST_PICTURES: u32 = 1 << 15;
 pub(crate) enum VideoCodec {
     H264,
     H265,
+    /// AV1, through Vulkan Video only, and only when `--encoder vulkan` asks: `auto` doesn't
+    /// choose it until it has been proven in use (`docs/decisions/vulkan-av1-encode.md`).
+    Av1,
 }
 
 impl VideoCodec {
@@ -35,6 +38,7 @@ impl VideoCodec {
         match self {
             Self::H264 => "h264",
             Self::H265 => "h265",
+            Self::Av1 => "av1",
         }
     }
 }
@@ -65,7 +69,9 @@ impl Choice {
 pub(crate) struct Wanted {
     pub(crate) codec: VideoCodec,
     pub(crate) choice: Choice,
-    pub(crate) rate_control: RateControl,
+    /// None for AV1 without `--qp` or `--bitrate`: VBR at the bitrate its picture's size and
+    /// rate get ([`rate_control`]).
+    pub(crate) rate_control: Option<RateControl>,
     /// Vulkan's or VA-API's quality level.
     pub(crate) quality_level: u32,
     /// NVENC's preset, 1 to 7.
@@ -173,25 +179,50 @@ fn nvenc_codec(codec: VideoCodec, depth: u8) -> Option<pieria_nvenc::Codec> {
     }
 }
 
-/// Vulkan Video's H.264 encoder, on `gpu` once opened.
+/// Vulkan Video's encoder, on `gpu` once opened: H.264 at 8 bits, or AV1 at 8 or 10 bits (which
+/// the options take only with `--encoder vulkan`).
 fn open_vulkan<'g>(
     gpu: &'g mut Option<Gpu>,
     wanted: &Wanted,
     shape: &Shape,
     device: Option<usize>,
 ) -> Result<Box<dyn VideoEncoder + 'g>, Failure> {
-    if wanted.codec != VideoCodec::H264 || shape.depth != 8 {
-        return Err(unsupported("Vulkan Video encodes H.264 at 8 bits so far"));
-    }
+    let codec = vulkan_codec(wanted.codec, shape.depth)?;
     let limits = Limits::default();
     let gpu = match gpu {
         Some(gpu) => gpu,
         None => gpu.insert(Gpu::open(&limits).map_err(|e| vulkan_failure(&e))?),
     };
     let encoder = gpu
-        .h264_encoder(device, &settings(wanted, shape))
+        .encoder(codec, device, &settings(wanted, shape))
         .map_err(|e| vulkan_failure(&e))?;
     Ok(Box::new(Vulkan(encoder)))
+}
+
+/// The Vulkan encoder's codec for `codec` at `depth` bits, or why it isn't one.
+fn vulkan_codec(codec: VideoCodec, depth: u8) -> Result<pieria_gpu::encode::Codec, Failure> {
+    use pieria_gpu::encode::Codec;
+    match (codec, depth) {
+        (VideoCodec::H264, 8) => Ok(Codec::H264),
+        (VideoCodec::Av1, 8) => Ok(Codec::Av1),
+        (VideoCodec::Av1, 10) => Ok(Codec::Av1_10),
+        _ => Err(unsupported(
+            "Vulkan Video encodes H.264 at 8 bits and AV1 at 8 or 10 here",
+        )),
+    }
+}
+
+/// The rate control `wanted` asks for, or else VBR at the bitrate `pieria-gpu` gives AV1
+/// pictures of `shape`'s size and rate: a stream that claims the level of its size and rate and
+/// keeps to its bitrate, where a constant quantizer bounds no bitrate
+/// (`docs/decisions/vulkan-av1-encode.md`).
+pub(crate) fn rate_control(wanted: &Wanted, shape: &Shape) -> RateControl {
+    wanted.rate_control.unwrap_or_else(|| {
+        RateControl::Vbr(pieria_gpu::encode::av1::default_bitrate(
+            shape.size,
+            shape.frame_rate,
+        ))
+    })
 }
 
 /// The settings Vulkan Video's and VA-API's encoders take.
@@ -200,7 +231,7 @@ fn settings(wanted: &Wanted, shape: &Shape) -> Settings {
         width: shape.size[0],
         height: shape.size[1],
         frame_rate: shape.frame_rate,
-        rate_control: wanted.rate_control,
+        rate_control: rate_control(wanted, shape),
         quality_level: wanted.quality_level,
         gop: shape.gop,
     }
@@ -257,7 +288,7 @@ fn nvenc(
     (codec, device): (pieria_nvenc::Codec, Option<usize>),
     limits: &Limits,
 ) -> Result<Box<dyn VideoEncoder + 'static>, Failure> {
-    let rate_control = match wanted.rate_control {
+    let rate_control = match rate_control(wanted, shape) {
         RateControl::ConstantQp(qp) => pieria_nvenc::RateControl::ConstantQp(qp),
         RateControl::Cbr(b) => pieria_nvenc::RateControl::Cbr(b),
         RateControl::Vbr(b) => pieria_nvenc::RateControl::Vbr(b),
