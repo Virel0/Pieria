@@ -154,3 +154,30 @@ ffmpeg $quiet -f lavfi -i "testsrc2=size=64x384:rate=24" -frames:v 10 \
 ffmpeg -hide_banner -loglevel error -cpuflags 0 -i tall-64x384.h264 -fps_mode passthrough \
   -noautoscale -pix_fmt nv12 -f framehash -hash crc32 - | awk -F', *' '!/^#/ { print $NF }' \
   > tall-64x384.crc
+
+# Tall interlaced pictures, 24 macroblock rows (12 pairs, 12 rows a field), more than a
+# worker lets go of at once, so on threads its window of rows moves down while pictures predict
+# from far below: MBAFF frames (CABAC, a B-pyramid), and field pairs (CAVLC) and frames by turns.
+tall="testsrc2=size=48x384:rate=48,scroll=v=0.05:h=0.02,tinterlace=interleave_top"
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$tall" -frames:v 8 -bf 3 -flags +ildct+ilme -c:v libx264 \
+  -x264-params tff=1:b-pyramid=normal:ref=3:me=umh:merange=48:crf=32 \
+  -bsf:v filter_units=remove_types=6 -f h264 mbaff-tall.h264
+gop="keyint=8:min-keyint=8:scenecut=0:bframes=2:b-adapt=0:b-pyramid=none:ref=3"
+gop="$gop:direct=spatial:crf=32"
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$tall" -frames:v 8 -c:v libx264 \
+  -x264-params "$gop:fake-interlaced=1" -bsf:v filter_units=remove_types=6 -f h264 frames.tmp
+for parity in top bottom; do
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -f lavfi -i "$tall" -frames:v 8 -vf field=$parity -c:v libx264 -coder 0 \
+    -x264-params "$gop" -bsf:v filter_units=remove_types=6 -f h264 "$parity.tmp"
+done
+cargo run --quiet --release -p pieria-h264 --example fields -- paff-tall.h264 frames.tmp \
+  top.tmp bottom.tmp fF
+rm frames.tmp top.tmp bottom.tmp
+for name in mbaff-tall paff-tall; do
+  ffmpeg -hide_banner -loglevel error -cpuflags 0 -i "$name.h264" -fps_mode passthrough \
+    -noautoscale -pix_fmt nv12 \
+    -f framehash -hash crc32 - | awk -F', *' '!/^#/ { print $NF }' > "$name.crc"
+done

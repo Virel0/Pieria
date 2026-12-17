@@ -87,8 +87,16 @@ fn a_window_holds_the_rows_between_those_let_go_and_those_covered() {
     planes.cover(30);
     assert_eq!(planes.y.len(), 12 * 256, "11 rows from row 9 fit");
     assert_eq!(held(9 * 256 + 5, planes.base(16, 16)), 5);
-    assert!(
-        held(5, planes.base(16, 16)) > planes.y.len(),
-        "above the window is nowhere"
-    );
+}
+
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "let go of before it was finished")]
+fn reaching_above_the_window_stops_a_debug_build() {
+    // A row let go of too early would otherwise be skipped quietly, its pixels wrong.
+    let mut planes = Planes::new(1, 20, 7, &Limits::default()).unwrap();
+    planes.window(1, 20);
+    planes.cover(12);
+    planes.let_go(9);
+    let _ = held(5, planes.base(16, 16));
 }

@@ -120,10 +120,15 @@ impl Planes {
     }
 }
 
-/// Offset `at` of a whole plane in the planes as held, whose window starts at `base`: an offset
-/// above the window, which nothing asks for, gives one past any plane, so nothing is read or
-/// written there.
+/// Offset `at` of a whole plane in the planes as held, whose window starts at `base`. Nothing
+/// asks for an offset above the window, as rows are let go of only once published: a build with
+/// debug assertions, as the tests are, stops there; others give one past any plane, so nothing
+/// is read or written there.
 #[inline]
 pub(crate) fn held(at: usize, base: usize) -> usize {
+    debug_assert!(
+        at >= base,
+        "a row let go of before it was finished: {at} < {base}"
+    );
     at.checked_sub(base).unwrap_or(usize::MAX / 4)
 }
