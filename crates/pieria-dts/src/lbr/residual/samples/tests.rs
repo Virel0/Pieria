@@ -2,41 +2,17 @@
 
 use super::*;
 
-/// The quantizers ffmpeg's decoder gives subbands 2 to 5 under each of the 256 profiles, 16
-/// profiles to a row, 4 characters to a profile: the levels, `g` standing for 16.
-#[rustfmt::skip]
-const MEASURED: [&str; 16] = [
-    "3332333253323532235332353223322353335333853338333383533853335333",
-    "5553555385535853358553585335533585558555g8555g5555g5855g85558555",
-    "88858885g8858g8558g8858g85588558g888g888gg888g8888g8g88gg888g888",
-    "gg88gg88gg88gg888gg8g8ggg88gg888ggggggggggggggggggggggggg8ggg8gg",
-    "3222322233222322223232233222322233333333533335333353333532333233",
-    "5333533355333533335353355333533355535553855358533585535853355335",
-    "8555855588555855558585588555855588858885888588855888858885588558",
-    "88888888g8888g8888g8888g88888888gg88gg88gg88gg888gg8g8ggg88gg888",
-    "2222222232222322223222232222222233223322332233222332323332233222",
-    "3333333333333333333333333333333353335333553335333353533553335333",
-    "5555555555555555555555555555555585558555885558555585855885558555",
-    "8888888888888888888888888888888888888888g8888g8888g8888g88888888",
-    "2222222222222222222222222222222222222222322223222232222322222222",
-    "3333333333333333333333333233323333333333533335333353333533333333",
-    "5553555355535553355553555335533555555555855558555585555855555555",
-    "8885888588858885588885888558855888888888888888888888888888888888",
-];
-
+/// Under the overall levels and steepnesses of `lbr-edges.dtshd`, whose decode is checked against
+/// ffmpeg's, any two subbands from 0 to 7 have other quantizers: so every entry of [`SOURCE`] is
+/// checked against ffmpeg, a wrong one giving a quantizer the stream's frames would show.
 #[test]
-fn quantizers_match_every_profile_measured() {
-    for (row, text) in MEASURED.iter().enumerate() {
-        for (i, want) in text.chars().enumerate() {
-            let profile = (16 * row + i / 4) as u8;
-            let got = match quantizer_of(profile, 2 + i % 4) {
-                Quantizer::Two => '2',
-                Quantizer::Three => '3',
-                Quantizer::Five => '5',
-                Quantizer::Eight => '8',
-                Quantizer::Sixteen => 'g',
-            };
-            assert_eq!(got, want, "profile {profile:#04x}, subband {}", 2 + i % 4);
+fn the_edges_stream_tells_every_source_apart() {
+    for a in 0..8u32 {
+        for b in a + 1..8 {
+            let differ = crate::lbr::tests::samples::TELLING.iter().any(|&(st, ol)| {
+                quantizer(a, st.into(), ol.into()) != quantizer(b, st.into(), ol.into())
+            });
+            assert!(differ, "subbands {a} and {b}");
         }
     }
 }

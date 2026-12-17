@@ -231,3 +231,36 @@ fn time_samples_match_ffmpeg() {
     }
     assert_eq!(lines, 2 * channels[0].len() / 256);
 }
+
+/// Quantizers that tell every subband apart under each `maxSB`, and chunks cut at the edges of
+/// what ffmpeg reads, against ffmpeg's whole output for the stream: its left channel, the same as
+/// its right, sampled in `tests/files/lbr-edges-reference.txt` (each 512-sample block's RMS and
+/// four of its samples), within [`close`].
+#[test]
+fn quantizers_and_cuts_match_ffmpeg() {
+    let channels = decode("lbr-edges.dtshd");
+    assert_eq!(channels[0], channels[1]);
+    let files = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files");
+    let text = std::fs::read_to_string(files.join("lbr-edges-reference.txt")).unwrap();
+    let mut lines = 0;
+    for line in text.lines() {
+        let fields: Vec<&str> = line.split(' ').collect();
+        let [block, rms, picks @ ..] = fields.as_slice() else {
+            panic!("a short line");
+        };
+        let start = block.parse::<usize>().unwrap() * 512;
+        let rms: f32 = rms.parse().unwrap();
+        let samples = &channels[0][start..start + 512];
+        for (k, want) in picks.iter().enumerate() {
+            let got = samples[k * 128];
+            assert!(
+                close(got, want.parse().unwrap(), rms),
+                "{line}: sample {k} is {got}"
+            );
+        }
+        let ours = (samples.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>() / 512.0).sqrt();
+        assert!(close(ours as f32, rms, rms), "{line}: RMS {ours}");
+        lines += 1;
+    }
+    assert_eq!(lines, channels[0].len() / 512);
+}

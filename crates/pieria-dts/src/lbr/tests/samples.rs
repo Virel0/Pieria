@@ -230,3 +230,98 @@ fn crafted_lbr_samples_file_is_current() {
         );
     }
 }
+
+/// The overall levels and steepnesses of [`crafted_edges`]' quantizer frames: under them, any two
+/// subbands from 0 to 7 have other quantizers, so that each `maxSB` row's every entry matters.
+pub(crate) const TELLING: [(u8, u8); 4] = [(0, 0), (0, 3), (0, 6), (0, 7)];
+
+/// The start of a first time samples chunk: subband 2's LPC codes and stereo byte.
+fn start() -> Lsb {
+    let mut w = Lsb::default();
+    for _ in 0..16 {
+        w.put(8, 4);
+    }
+    w.put(0x5a, 8);
+    w
+}
+
+/// After `w`, `n` codes, `long` of them `long_code` and the rest `short_code` (1 bit shorter),
+/// so many long that `tail` more bits end a byte.
+fn codes_to_a_byte(w: &mut Lsb, n: usize, short_code: &str, long_code: &str, tail: usize) {
+    let long = (8 - (w.len() + n * short_code.len() + tail) % 8) % 8;
+    for i in 0..n {
+        w.code(if i < long { long_code } else { short_code });
+    }
+}
+
+/// The crafted stream for the quantizers and the cuts, grid 1 at level 30 in every frame: under
+/// each [`TELLING`] level and steepness, each `maxSB` with subbands 2 to 4 whole and subband 5's
+/// first 16 samples; then chunks ending with 1 bit left in 3-level codes, 5 and 6 bits left in
+/// 8-level codes, and 20, 27 and 28 bits left where subband 3 starts.
+pub(crate) fn crafted_edges() -> Vec<u8> {
+    const FLAT: &[(u32, i32)] = &[(7, 0)];
+    let mut out = Vec::new();
+    let mut put = |profile: u8, ts: Vec<u8>| {
+        let kids = vec![
+            chunk(0x30, &grid(&[(30, FLAT); 9], &[]), false),
+            chunk(0x40, &[[profile].as_slice(), &[0x88; 32]].concat(), false),
+            chunk(0x50, &ts, true),
+        ];
+        out.extend(frame(Some(FIVE_ONE), &kids, true));
+    };
+    let mut d = Digits(11);
+    for (st, ol) in TELLING {
+        for max in 0..8 {
+            let profile = (st << 6) | (ol << 3) | max;
+            let mut c = whole(profile, [true; 4]);
+            c.stop = Some((5, 16));
+            put(profile, c.bytes(&mut d));
+        }
+    }
+    // 3 levels coded (profile 0x00): 100 codes, then `0` with 1 bit left, too few for a code.
+    let mut w = start();
+    w.put(1, 1);
+    codes_to_a_byte(&mut w, 100, "0", "10", 1);
+    w.code("0");
+    assert_eq!(w.len() % 8, 0);
+    put(0x00, w.bytes());
+    // 8 levels (profile 0x20): 60 codes, then 5 and 6 zero bits.
+    for tail in [5, 6] {
+        let mut w = start();
+        w.put(0, 1);
+        codes_to_a_byte(&mut w, 60, "11", "000", tail);
+        w.put(0, tail as u32);
+        assert_eq!(w.len() % 8, 0);
+        put(0x20, w.bytes());
+    }
+    // 3 levels coded: subband 2 whole, then `left` bits: subband 3's stereo byte, its method bit
+    // and `11` codes.
+    for left in [20u32, 27, 28] {
+        let mut w = start();
+        w.put(1, 1);
+        codes_to_a_byte(&mut w, 128, "0", "10", left as usize);
+        w.put(0xff, 8);
+        w.put(1, 1);
+        w.put(u32::MAX, left - 9);
+        assert_eq!(w.len() % 8, 0);
+        put(0x00, w.bytes());
+    }
+    out
+}
+
+/// Writes the crafted stream into the folder `PIERIA_WRITE_CRAFTED` names, for `make.sh`, and
+/// checks that the one committed is what the writer makes.
+#[test]
+fn crafted_lbr_edges_file_is_current() {
+    let name = "lbr-edges.dtshd";
+    let data = crafted_edges();
+    if let Some(out) = std::env::var_os("PIERIA_WRITE_CRAFTED") {
+        std::fs::write(std::path::Path::new(&out).join(name), &data).unwrap();
+    } else {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files");
+        assert!(
+            std::fs::read(folder.join(name)).unwrap() == data,
+            "{name} differs"
+        );
+    }
+}

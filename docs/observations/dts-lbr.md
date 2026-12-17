@@ -351,7 +351,11 @@ back from ffmpeg's output with the subband stage above and divided by the level'
 Checked: `lbr-samples.dtshd`, each quantizer, method and `maxSB` the stream tries, grids 2 and
 3 through their escapes, packs past the last value, chunks cut within a subband and at a
 subband's start, a chunk without profile and one without grid 1, decodes in Pieria to within
-2.8e-8 of ffmpeg (frame RMS up to 6e-3), the floor ffmpeg adds without grid 1 included. The real
+2.8e-8 of ffmpeg (frame RMS up to 6e-3), the floor ffmpeg adds without grid 1 included. And
+`lbr-edges.dtshd`, 32 frames under 4 overall levels at which any two of subbands 0 to 7 have
+other quantizers, each with every `maxSB`, then chunks ending with 1 bit left in 3-level codes,
+5 and 6 left in 8-level codes, and 20, 27 and 28 left where subband 3 starts, decodes to within
+1.2e-9 of ffmpeg (RMS 4.7e-4). The real
 track with each frame's grid 1 chunk ended after its averages (the stereo part removed), its
 high resolution grid chunk after the LPC codes and its first time samples chunk as it is decodes
 to within 1e-7 of ffmpeg over all 151 frames (peak 0.15). The whole real track is still 3.4 dB
