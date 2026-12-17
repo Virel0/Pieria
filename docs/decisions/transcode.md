@@ -30,7 +30,8 @@ codec of its own:
 - **Encoding** a segment at a time behind one interface (`transcode/encoders.rs`): Vulkan Video's
   H.264 encoder and its AV1 (8 and 10-bit), VA-API's H.264 and H.265, and NVENC's H.264 and H.265
   (8 and 10-bit). AV1 is encoded only when `--encoder vulkan` names it, and refused (status 2)
-  otherwise, until it has been proven in use (`vulkan-av1-encode.md`). With `--encoder auto`, Vulkan
+  otherwise, until it has been proven in use (`vulkan-av1-encode.md`); an AV1 call takes at most
+  128 pictures, so a longer segment gets another key frame part way. With `--encoder auto`, Vulkan
   Video,
   then VA-API where Vulkan Video can't take the settings (a constant-QP-only driver, a level too
   low), both only on the GPU that decoded the stream: Vulkan's decoding device by its number
