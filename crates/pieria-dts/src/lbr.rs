@@ -1,7 +1,7 @@
 //! DTS-HD low bit rate coding (LBR, DTS Express; ETSI TS 102 114, clause 9), decoded as far as
 //! measured: the tonal part of the embedded stereo downmix, which is the stereo ffmpeg's decoder
-//! gives for such a stream, and in its residual part the time samples of subbands 2 to 5, with
-//! subband 2's LPC synthesis, and the noise grid 1 scales in subbands 2 to 31.
+//! gives for such a stream, and in its residual part the time samples of subbands 0 to 5, with
+//! the LPC synthesis of subbands 0 to 2, and the noise grid 1 scales in subbands 2 to 31.
 //! The rest of the residual part isn't decoded yet, so every frame is marked incomplete
 //! (`docs/decisions/dts-lbr.md`, `docs/observations/dts-lbr.md`).
 
@@ -16,6 +16,7 @@ use pieria_core::audio::FloatBlock;
 use pieria_headers::dts::{describe, speaker};
 
 use residual::Residual;
+use residual::low::LowBands;
 use residual::samples::TimeSamples;
 use synthesis::{LINES, SPECTRA, Synthesis};
 use tonal::OUTPUT;
@@ -170,7 +171,7 @@ impl LbrDecoder {
     fn decode_chunks(&mut self, body: &[u8], init: Init) {
         let mut scale = None;
         let mut grid = None;
-        let (mut profile, mut time) = (None, None);
+        let (mut profile, mut time, mut high) = (None, None, None);
         let mut groups: [Option<&[u8]>; 5] = [None; 5];
         let mut children = Children(body);
         while let Some((id, data)) = children.next() {
@@ -183,7 +184,10 @@ impl LbrDecoder {
                 }
                 // The first pair's high resolution grid, whose first byte is its quantizer
                 // profile, and its first time samples.
-                0x40 => profile = data.first().copied(),
+                0x40 => {
+                    profile = data.first().copied();
+                    high = Some(data);
+                }
                 0x50 => time = Some(data),
                 id @ 0x17..=0x1b => {
                     if let Some(g) = groups.get_mut(usize::from(id - 0x17)) {
@@ -205,8 +209,9 @@ impl LbrDecoder {
             (Some(_), Some(profile), Some(data)) => TimeSamples::read(profile, data),
             _ => TimeSamples::none(),
         };
+        let low = high.map_or_else(LowBands::none, LowBands::read);
         self.residual
-            .frame(grid, &time, init.channel_rate, &mut self.synthesis);
+            .frame(grid, &time, &low, init.channel_rate, &mut self.synthesis);
         for (channel, out) in self
             .samples
             .as_chunks_mut::<FRAME>()

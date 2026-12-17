@@ -22,22 +22,22 @@ pub(super) const GRID_3: usize = 8;
 const LPC_BITS: usize = 4 * ORDER;
 /// ffmpeg's decoder goes on with a subband, or grids 2 and 3 before it, only while this many bits
 /// or more of the chunk are left; with fewer it stops reading the chunk.
-const NEEDED: usize = 20;
+pub(super) const NEEDED: usize = 20;
 /// A time sample's scale before its level's amplitude: 2^−1.5.
 pub(super) const SCALE: f32 = std::f32::consts::FRAC_1_SQRT_2 / 2.0;
 
-/// Where each of subbands 2 to 5 takes its quantizer from, for each value of the profile's low 3
+/// Where each of subbands 0 to 5 takes its quantizer from, for each value of the profile's low 3
 /// bits (`maxSB`): the subband whose quantizer table 9-24's formula gives. Measured on all 256
 /// profiles; table 9-24's "`QLevels[maxSB] = QLevels[0]`" gives only part of it.
-const SOURCE: [[u8; 4]; 8] = [
-    [2, 3, 4, 5],
-    [2, 3, 4, 5],
-    [0, 2, 4, 5],
-    [3, 0, 4, 5],
-    [5, 3, 0, 4],
-    [2, 5, 3, 0],
-    [2, 6, 5, 3],
-    [2, 6, 5, 4],
+const SOURCE: [[u8; 6]; 8] = [
+    [0, 1, 2, 3, 4, 5],
+    [1, 0, 2, 3, 4, 5],
+    [3, 1, 0, 2, 4, 5],
+    [1, 2, 3, 0, 4, 5],
+    [1, 2, 5, 3, 0, 4],
+    [1, 2, 2, 5, 3, 0],
+    [1, 2, 2, 6, 5, 3],
+    [1, 2, 2, 6, 5, 4],
 ];
 
 /// The quantizers: how many levels a sample has.
@@ -70,12 +70,12 @@ pub(in crate::lbr) fn quantizer(k: u32, st: u32, ol: u32) -> Quantizer {
     }
 }
 
-/// The quantizer of subband `subband` (2 to 5) under quantizer profile `profile`.
+/// The quantizer of subband `subband` (0 to 5) under quantizer profile `profile`.
 pub(in crate::lbr) fn quantizer_of(profile: u8, subband: usize) -> Quantizer {
     let (st, ol, max) = (profile >> 6, (profile >> 3) & 7, profile & 7);
     let source = SOURCE
         .get(usize::from(max))
-        .and_then(|row| row.get(subband.wrapping_sub(FIRST)))
+        .and_then(|row| row.get(subband))
         .copied()
         .unwrap_or(0);
     quantizer(u32::from(source), u32::from(st), u32::from(ol))
@@ -178,10 +178,7 @@ impl TimeSamples {
     /// profile byte. A chunk too short for what it should hold keeps what was read.
     pub(in crate::lbr) fn read(profile: u8, data: &[u8]) -> Self {
         let mut out = Self::none();
-        let mut r = Bits {
-            lsb: Lsb::new(data),
-            left: 8 * data.len(),
-        };
+        let mut r = Bits::new(data);
         let _ = out.read_into(profile, &mut r);
         out
     }
@@ -243,7 +240,12 @@ impl TimeSamples {
 /// as its longest takes (2-level samples 8 at a time, packed ones a whole pack at a time), and
 /// returns how many were read. A pack of a value past the last (243 or more of 5 3-level
 /// samples, 125 or more of 3 5-level ones) gives samples at 0.
-fn read_samples(r: &mut Bits<'_>, quantizer: Quantizer, packed: bool, out: &mut [f32]) -> usize {
+pub(super) fn read_samples(
+    r: &mut Bits<'_>,
+    quantizer: Quantizer,
+    packed: bool,
+    out: &mut [f32],
+) -> usize {
     let mut n = 0;
     let mut push = |v: f32, n: &mut usize| {
         if let Some(s) = out.get_mut(*n) {
@@ -314,19 +316,28 @@ fn level(table: &[f32], i: u32) -> f32 {
 }
 
 /// A chunk's bits and how many are left.
-struct Bits<'a> {
+pub(super) struct Bits<'a> {
     lsb: Lsb<'a>,
-    left: usize,
+    /// The bits left in the chunk.
+    pub(super) left: usize,
 }
 
 impl<'a> Bits<'a> {
+    /// A reader at the start of the chunk `data`.
+    pub(super) fn new(data: &'a [u8]) -> Self {
+        Self {
+            lsb: Lsb::new(data),
+            left: 8 * data.len(),
+        }
+    }
+
     /// Itself where `n` bits or more are left.
-    fn need(&mut self, n: usize) -> Option<&mut Self> {
+    pub(super) fn need(&mut self, n: usize) -> Option<&mut Self> {
         (self.left >= n).then_some(self)
     }
 
     /// Moves `n` bits on.
-    fn skip(&mut self, n: usize) -> Option<()> {
+    pub(super) fn skip(&mut self, n: usize) -> Option<()> {
         self.left = self.left.checked_sub(n)?;
         for _ in 0..n {
             self.lsb.bit().ok()?;
@@ -335,7 +346,7 @@ impl<'a> Bits<'a> {
     }
 
     /// The next `n` bits, the first read as the lowest.
-    fn bits(&mut self, n: u32) -> Option<u32> {
+    pub(super) fn bits(&mut self, n: u32) -> Option<u32> {
         self.left = self.left.checked_sub(n as usize)?;
         self.lsb.bits(n).ok()
     }

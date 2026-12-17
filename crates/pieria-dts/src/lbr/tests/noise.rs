@@ -5,30 +5,34 @@ use super::{FIVE_ONE, frame, tone};
 use crate::lbr::residual::tables::{AVERAGE, CHANGE, DISTANCE, FIRST};
 
 /// A band of grid 1: its first value, then (distance, change) pairs.
-type Band<'a> = (u32, &'a [(u32, i32)]);
+pub(super) type Band<'a> = (u32, &'a [(u32, i32)]);
 
 /// A grid 1 chunk for 48 kHz: nine bands, the ones not given flat at 0, then 29 grid 3
 /// averages, 16 (no change) where not given.
 pub(super) fn grid(bands: &[Band<'_>], averages: &[(usize, u32)]) -> Vec<u8> {
     let mut w = Lsb::default();
     for b in 0..9 {
-        let (first, steps): Band<'_> = bands.get(b).copied().unwrap_or((0, &[(7, 0)]));
-        w.coded(&FIRST, first);
-        for &(distance, change) in steps {
-            w.coded(&DISTANCE, distance - 1);
-            let code = if change > 0 {
-                2 * change - 1
-            } else {
-                -2 * change
-            };
-            w.coded(&CHANGE, code as u32);
-        }
+        band(&mut w, bands.get(b).copied().unwrap_or((0, &[(7, 0)])));
     }
     for i in 0..29 {
         let value = averages.iter().find(|a| a.0 == i).map_or(16, |a| a.1);
         w.coded(&AVERAGE, value);
     }
     w.bytes()
+}
+
+/// A band of scale factors (table 9-29).
+pub(super) fn band(w: &mut Lsb, (first, steps): Band<'_>) {
+    w.coded(&FIRST, first);
+    for &(distance, change) in steps {
+        w.coded(&DISTANCE, distance - 1);
+        let code = if change > 0 {
+            2 * change - 1
+        } else {
+            -2 * change
+        };
+        w.coded(&CHANGE, code as u32);
+    }
 }
 
 /// The crafted noise stream: grid 1 in the bands that reach subbands 2 to 9 alone, flat and

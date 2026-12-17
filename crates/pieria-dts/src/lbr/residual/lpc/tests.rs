@@ -22,7 +22,7 @@ fn single_codes_give_single_coefficients() {
 fn unfiltered_frames_keep_their_samples_as_history() {
     let mut lpc = Lpc::default();
     let mut x = [1.0f32; SAMPLES];
-    lpc.run(&mut x, Some(&[0; ORDER]), false);
+    lpc.run(&mut x, &[Some([0; ORDER])], false);
     assert_eq!(x, [1.0; SAMPLES]);
     assert_eq!(lpc.history, [1.0; ORDER]);
     assert!(lpc.before.iter().all(|&a| a != 0.0));

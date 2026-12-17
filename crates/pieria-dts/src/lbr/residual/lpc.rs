@@ -1,8 +1,9 @@
-//! LPC synthesis of subband 2 (9.6.3.5), as `docs/observations/dts-lbr.md` records of ffmpeg's
-//! decoder: the first time samples chunk's 8 reflection codes for the pair's first channel give
-//! an all-pole filter of order 8, which runs over the subband's samples after their levels, from
-//! its 16th sample to the next frame's 16th, in frames whose samples of subband 2 are read. The
-//! second channel's samples aren't filtered.
+//! LPC synthesis of subbands 0 to 2 (9.6.3.5), as `docs/observations/dts-lbr.md` records of
+//! ffmpeg's decoder: each set of 8 reflection codes gives an all-pole filter of order 8, which
+//! runs over a subband's samples after their levels, in frames whose samples of that subband are
+//! read. A frame's sets share out its samples from the 16th to the next frame's 16th: subband 2
+//! has one, for the first channel only, subbands 0 and 1 one for each half of the frame in each
+//! channel.
 
 use super::SAMPLES;
 
@@ -42,30 +43,42 @@ fn direct(codes: &[u8; ORDER]) -> [f32; ORDER] {
     a.map(|v| v as f32)
 }
 
+/// The most code sets a frame has for a subband and channel: one for each half of the frame.
+pub(super) const SETS: usize = 2;
+
 /// The filter's state from frame to frame.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Lpc {
-    /// The frame before's coefficients, all 0 where it had no codes.
+    /// The frame before's last coefficients, all 0 where it had no codes.
     before: [f32; ORDER],
-    /// Subband 2's last samples, the latest first.
+    /// The subband's last samples, the latest first.
     history: [f32; ORDER],
 }
 
 impl Lpc {
-    /// Filters `samples`, subband 2 of the first channel after their levels, where `filtered`
-    /// (its samples were read): the first 16 with the frame before's coefficients, the rest with
-    /// `codes`' (all 0 without codes). Keeps the coefficients and the last samples for the next
-    /// frame, filtered or not.
+    /// Filters a subband's `samples` after their levels where `filtered` (its samples were
+    /// read): the first 16 with the frame before's last coefficients, the rest shared out
+    /// evenly between `sets`, the frame's code sets in order, at most [`SETS`] (all 0 for a set
+    /// not read). Keeps the last set's coefficients and the last samples for the next frame,
+    /// filtered or not.
     pub(super) fn run(
         &mut self,
         samples: &mut [f32; SAMPLES],
-        codes: Option<&[u8; ORDER]>,
+        sets: &[Option<[u8; ORDER]>],
         filtered: bool,
     ) {
-        let current = codes.map_or([0.0; ORDER], direct);
+        let mut current = [[0.0f32; ORDER]; SETS];
+        for (a, codes) in current.iter_mut().zip(sets) {
+            *a = codes.as_ref().map_or([0.0; ORDER], direct);
+        }
+        let count = sets.len().clamp(1, SETS);
+        let span = SAMPLES / count;
         for (n, s) in samples.iter_mut().enumerate() {
             if filtered {
-                let a = if n < START { &self.before } else { &current };
+                let a = match n.checked_sub(START) {
+                    Some(i) => current.get(i / span).unwrap_or(&self.before),
+                    None => &self.before,
+                };
                 *s += a.iter().zip(&self.history).map(|(a, y)| a * y).sum::<f32>();
             }
             self.history.rotate_right(1);
@@ -73,7 +86,7 @@ impl Lpc {
                 *first = *s;
             }
         }
-        self.before = current;
+        self.before = current.get(count - 1).copied().unwrap_or([0.0; ORDER]);
     }
 }
 

@@ -117,3 +117,7 @@ python3 lbr_edges.py > lbr-edges-reference.txt
 # lbr-lpc-reference.txt, ffmpeg's decode of both channels, sampled.
 PIERIA_WRITE_CRAFTED="$PWD" cargo test --quiet -p pieria-dts --lib crafted_lbr_lpc_file_is_current
 python3 lbr_lpc.py > lbr-lpc-reference.txt
+# lbr-low.dtshd, subbands 0 and 1 in high resolution grid chunks, from the same writer, and
+# lbr-low-reference.txt, ffmpeg's decode of both channels, sampled.
+PIERIA_WRITE_CRAFTED="$PWD" cargo test --quiet -p pieria-dts --lib crafted_lbr_low_file_is_current
+python3 lbr_low.py > lbr-low-reference.txt

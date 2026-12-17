@@ -4,8 +4,8 @@ ETSI TS 102 114 v1.6.1 clause 9 describes LBR, the low bit rate coding of DTS Ex
 pseudo-code has broken loops and leaves out whole steps (listed at the end). This records what
 was settled against a real stream and ffmpeg 9.0.2's decoder, run as a black box, and what
 DTS's patent adds. It is the groundwork for a decoder; `pieria-dts` decodes the tonal part,
-grid 1's noise in subbands 2 to 31 and the time samples of subbands 2 to 5 with subband 2's LPC
-so far, and its frames stay incomplete (`docs/decisions/dts-lbr.md`).
+grid 1's noise in subbands 2 to 31 and the time samples of subbands 0 to 5 with their LPC so
+far, and its frames stay incomplete (`docs/decisions/dts-lbr.md`).
 
 The material: one real DTS Express track of about 13 seconds, kept outside the repository;
 ffmpeg's output for it and for copies edited in place (chunk IDs renamed, checksums broken);
@@ -90,7 +90,8 @@ Each chunk starts with the quantizer profile byte, then 64 fields of 4 bits: LPC
 codes for subbands 0 and 1, both channels, both halves of the frame, 8 each (table 9-31). Over
 all frames, 8 is the most common code of each of the 8 coefficients, and the first coefficient's
 codes spread widest (1 to 12, the others within 4 to 12): the pattern reflection coefficients of
-decreasing size give. How a code maps to a coefficient isn't settled.
+decreasing size give. What the codes and the rest of the chunk hold is settled below, under
+"Subbands 0 and 1".
 
 ## Tonal groups
 
@@ -406,6 +407,55 @@ eight places, codes read without samples, 32 bits of codes alone, a frame withou
 within the samples, the second channel's codes and grid 1 changing, decodes in Pieria to within
 1.9e-6 of each sample plus its block's RMS of ffmpeg on both channels (frame RMS up to 1e-3).
 
+## Subbands 0 and 1
+
+Measured on streams of the real track's frames rewritten to hold a grid 1 chunk at level 30 and
+a crafted high resolution grid chunk, without a first time samples chunk, subbands 0 and 1
+taken back from each output channel; on the crafted stream
+`crates/pieria-dts/tests/files/lbr-low.dtshd`; and on the real track.
+
+- **Layout.** After the quantizer profile byte come 8 sets of 8 LPC codes, each read where 32
+  bits or more are left: subband 0's first channel for each half of the frame, its second
+  channel's, then subband 1's likewise. Then for each subband its stereo byte (read with 20 bits
+  or more left) and each channel's method bit and samples, as in the first time samples chunk:
+  the first channel's are the left output's, the second channel's the right's. Then a band of
+  scale factors (table 9-29) for subband 0's first and second channel and subband 1's, read as
+  grid 1's bands are: each value only with 20 bits or more left, the values not read 0. Known
+  samples written so are found in each channel's subband to a residual energy of 1e-14; with 8
+  bits after the last band, only its first value is read, with 16 all of it.
+- **Quantizers.** Subbands 0 and 1 take the quantizers that table 9-24's formula gives
+  subbands (0, 1), (1, 0), (3, 1), (1, 2), (1, 2), (1, 2), (1, 2) and (1, 2) for `maxSB` 0 to 7.
+  Found by reading random bits under each quantizer for 32 profiles (overall levels 0, 3, 6 and
+  7) and keeping the one that gives ffmpeg's samples, and checked on all 256 profiles with
+  crafted samples: all match.
+- **Levels.** A channel's sample is its value times 2^−1.5 times the amplitude of its band's
+  value for its 16 samples, as grid 1's levels give it: checked at levels 0, 1, 2, 20, 24, 28,
+  32 and 55; 56 is silent. Grid 1's chunk and grids 2 and 3 don't count.
+- **Stereo.** Bit i of a subband's stereo byte, the lowest first, makes samples 16 · i to
+  16 · i + 15 of the left channel (a + b) / 2 and of the right (a − b) / 2, a and b being the
+  two channels' samples after their levels: checked with 12 values and with the channels at
+  other levels (to within 2e-7; taking the levels after the sum misses by 0.6).
+- **LPC.** Each set's codes give a filter as subband 2's do. The first half's set filters
+  samples 16 to 79, the second half's samples 80 to the next frame's 15th; the frame's first 16
+  samples take the frame before's second half's. Each channel takes its own sets, after the
+  stereo matrix: filtering before it misses by 0.9. A channel is filtered only in a frame where
+  its samples are read.
+- **Missing samples.** Samples not read are 0. A channel cut short draws a noise value for each
+  sample not read, which isn't heard, before subband 2's draws (cut after 41 samples, subband 2's
+  noise starts 87 values on); a channel not read at all draws none.
+- **Grid 1.** Unlike the first time samples chunk, these subbands are decoded in a frame without
+  a grid 1 chunk.
+
+Checked: `lbr-low.dtshd`, each `maxSB` under 4 levels, every LPC set, stereo bytes over LPC and
+levels changing within the frame, a chunk cut within the samples and one of 3 code sets, a frame
+without grid 1, scale factors cut short and past a band's eighth value, decodes in Pieria to
+within 1.2e-9 of ffmpeg (frame RMS up to 5.1e-4), but 1.7e-8 in the frame without grid 1 and the
+next, where ffmpeg adds its floor. The real track with each frame's grid 1 chunk ended after its
+averages and its second time samples chunks removed, high resolution grid chunks as they are,
+decodes to within 3.3e-7 of ffmpeg over all 151 frames (128 dB from the difference); the whole
+real track is now 12.8 dB from ffmpeg's output: the second time samples chunk and the stereo
+part aren't decoded.
+
 ## What DTS's patent adds
 
 US 7,548,853 ("Scalable compressed audio bit stream and codec using a hierarchical filterbank and
@@ -433,11 +483,8 @@ beyond their outline, and no random generator.
 What a decoder still needs, none of which the specification or the patent gives in usable form:
 
 1. the partial stereo grid's layout in active frames;
-2. the time samples of subbands 0, 1 and 6 to 31 (the high resolution grid chunk and the second
-   time samples chunk), and grid 2's and grid 3's values past 56, which table 9-27 says are 0
-   and 16;
-3. the LPC of subbands 0 and 1 (9.6.3.5), two code sets for each channel, one for each half of
-   the frame;
-4. grids 2 and 3 beyond subband 5 (9.6.3.4);
-5. LFE interpolation and band limit resampling, which this stream doesn't exercise in ffmpeg's
+2. the time samples of subbands 6 to 31 (the second time samples chunk), and grid 2's and grid
+   3's values past 56, which table 9-27 says are 0 and 16;
+3. grids 2 and 3 beyond subband 5 (9.6.3.4);
+4. LFE interpolation and band limit resampling, which this stream doesn't exercise in ffmpeg's
    stereo output.

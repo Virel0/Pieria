@@ -64,11 +64,16 @@ plus its block's RMS, plus 3e-8 for the floor ffmpeg adds in its frame without g
 quantizers `maxSB` moves are a measured table, and subband 2's LPC is left out: the real track's
 codes leave its samples as they are, and the mapping isn't settled.
 
-Stage 5, subband 2's LPC synthesis in the left channel (the right channel keeps the samples as
-read), with its measured code table, step-up recursion and the frame's first 16 samples taking
-the frame before's codes, matches the crafted stream `lbr-lpc.dtshd` against ffmpeg's whole
-output to within 3e-6 of each sample plus its block's RMS: the filter carries the transforms'
-rounding on, and filters with poles near the unit circle, which the stream leaves out, grow
-further apart.
+Stage 5, the time samples of subbands 0 and 1 and the LPC synthesis of subbands 0 to 2. Subband
+2's filter runs in the left channel only (the right keeps the samples as read), with its
+measured code table, step-up recursion and the frame's first 16 samples taking the frame
+before's codes; it matches the crafted stream `lbr-lpc.dtshd` against ffmpeg's whole output to
+within 3e-6 of each sample plus its block's RMS: the filter carries the transforms' rounding on,
+and filters with poles near the unit circle, which the stream leaves out, grow further apart.
+Subbands 0 and 1, from the high resolution grid chunk, with their quantizers, stereo bytes,
+scale factors and LPC for each half of the frame in each channel, match the crafted stream
+`lbr-low.dtshd` to within 1e-6 of each sample plus its block's RMS, plus 3e-8 for the floor
+ffmpeg adds in its frame without grid 1. The real track without its second time samples chunks
+and grid 1's stereo part matches to 3.3e-7.
 
 Date: 2026-12-17
