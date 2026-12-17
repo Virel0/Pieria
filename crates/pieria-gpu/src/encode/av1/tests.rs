@@ -67,8 +67,8 @@ fn plans_av1_at_the_pictures_own_size() {
         [1920, 1088],
         "allocated in whole macroblocks"
     );
-    // A constant quantizer bounds nothing: the highest level, 6.3 (`level`).
-    assert_eq!((p.level.std, p.level.idc), (19, 19), "level 6.3");
+    // A constant quantizer claims the picture's and frame rate's level, 4.0 (`level`).
+    assert_eq!((p.level.std, p.level.idc), (8, 8), "level 4.0");
     let (encoder, av1) = caps();
     let vbr = settings(1920, 1080, RateControl::Vbr(4_000_000));
     let level = plan_av1(Codec::Av1, &vbr, &encoder, &av1).unwrap().level;

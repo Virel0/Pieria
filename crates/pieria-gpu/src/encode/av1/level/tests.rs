@@ -35,23 +35,44 @@ fn levels_follow_annex_a_under_rate_control() {
 }
 
 #[test]
-fn a_constant_quantizer_claims_the_level_its_frames_could_need() {
-    // At 352 x 288 and 25 frames a second, annex A lets a level 2.0 stream take 33.2 Mbit/s
-    // (1,328,128 bits a frame) and every level from 2.1 up 47.5 Mbit/s: 5.2 is the first whose
-    // 60 Mbit/s holds that. A peak of 0 for constant QP had claimed 2.0.
-    let samples = 352 * 288;
-    assert_eq!(worst_case(samples, [25, 1], &LEVELS[0]), 1_328_128);
-    assert_eq!(worst_case(samples, [25, 1], &LEVELS[13]), 1_901_824);
-    assert_eq!(at(352, 288, 25, None, 23), Some(14));
-    // At 1080p30 no level's MainMbps holds 1.17 Gbit/s: the highest level that holds the rest,
-    // within the device's.
-    assert_eq!(at(1920, 1080, 30, None, 23), Some(19));
-    assert_eq!(at(1920, 1080, 30, None, 12), Some(12));
+fn a_constant_quantizer_claims_the_level_of_its_size_and_rate() {
+    // As NVENC's AV1 writes under constant QP on the same GPU
+    // (`docs/decisions/vulkan-av1-encode.md`): 2.0, 4.0 and 5.1. Counting the most bits annex A
+    // lets such frames take had claimed 5.2 and 6.3 for the first two, past what many hardware
+    // decoders take.
+    assert_eq!(at(352, 288, 25, None, 23), Some(0), "2.0");
+    assert_eq!(at(1920, 1080, 30, None, 23), Some(8), "4.0");
+    assert_eq!(at(3840, 2160, 60, None, 23), Some(13), "5.1");
+    assert_eq!(at(3840, 2160, 60, None, 12), None, "past the device's");
     assert_eq!(
         at(16_385, 16, 30, None, 23),
         None,
         "no level holds the picture"
     );
+}
+
+#[test]
+fn the_default_bitrate_keeps_the_level_of_the_size_and_rate() {
+    // A quarter of the size's and rate's level's MainMbps, whose VBR peak of twice that the
+    // level holds: 1080p30 at 3 Mbit/s claims 4.0 (12 Mbit/s), no higher than 5.1.
+    for (size, rate, bitrate, idc) in [
+        ([352, 288], [25, 1], 375_000, 0),
+        ([1280, 720], [30, 1], 2_500_000, 5),
+        ([1920, 1080], [30, 1], 3_000_000, 8),
+        ([1920, 1080], [60, 1], 5_000_000, 9),
+        ([3840, 2160], [60, 1], 10_000_000, 13),
+    ] {
+        assert_eq!(default_bitrate(size, rate), bitrate, "{size:?} at {rate:?}");
+        let peak = Some(2 * bitrate);
+        assert_eq!(at(size[0], size[1], rate[0], peak, 23), Some(idc));
+        assert_eq!(
+            at(size[0], size[1], rate[0], None, 23),
+            Some(idc),
+            "the size's and rate's own"
+        );
+    }
+    // Past every level: the highest's, which the plan then refuses.
+    assert_eq!(default_bitrate([16_385, 16], [30, 1]), 40_000_000);
 }
 
 #[test]

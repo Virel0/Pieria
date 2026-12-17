@@ -24,14 +24,22 @@ quantizer index, CBR, VBR) and checks as its H.264 and H.265. The extension's st
   the picture's size only, no timing information (the containers' timestamps rule), one operating
   point at the lowest level of the AV1 specification's annex A (tables A.1 and A.2) that the
   picture size, frame rate and peak bitrate fit, Main tier, no higher than the driver's; the
-  session is created with that level as its bound. Under a constant quantizer the bitrate is
-  the most the level itself lets frames take (their uncompressed size over the level's least
-  compression ratio, `MainCR` times the speed adjustment and at least 0.8, plus 128 bytes,
-  times the frame rate); where no level's `MainMbps` holds that, the highest level that holds
-  the rest, as a stream of unknown bitrate may claim. So 352 x 288 at 25 frames a second claims
-  5.2, and 1080p at 30 the highest the device offers up to 6.3. H.264's and H.265's levels
-  still count a constant QP's bitrate as zero, as `gpu-encode-segments.md` and
-  `vulkan-h265-encode.md` have it; that is to change the same way. It offers the tools a driver chooses per frame
+  session is created with that level as its bound. The peak bitrate is the CBR bitrate or twice
+  the VBR target. Under a constant quantizer the level is the picture size's and frame rate's
+  alone, as H.264's and H.265's are here (`gpu-encode-segments.md`, `vulkan-h265-encode.md`)
+  and as NVENC's AV1 chooses it: on the same GPU, through `pieria nvenc-encode` at its quantizer
+  index of 90, NVENC wrote level 2.0 for 352 x 288 at 25 frames a second, 4.0 for 1080p30 and
+  5.1 for 2160p60 (that last stream ran at 72 Mbit/s over 20 pictures, past 5.1's 40), and under
+  VBR it counts the peak (30 Mbit/s at 1080p30 claimed 5.0, High tier). Labelling a constant
+  quantizer's stream with the most bits annex A lets its frames take was tried and dropped: it
+  claimed 5.2 at 352 x 288 and 6.3 at 1080p30, and many hardware decoders (televisions, set-top
+  boxes) refuse anything past 5.1. So a constant quantizer's level is honest about size and rate
+  only, and a caller that needs the level to hold the bitrate asks for VBR: at a quarter of the
+  `MainMbps` of the level the picture's size and rate fit (`encode::av1::default_bitrate`), so the peak of twice that is half the
+  level's and the stream claims that level and keeps to it with room for the driver's overshoot:
+  3 Mbit/s at 1080p30 claims 4.0, and on the clip above came to 4.4 Mbit/s, the most in any
+  second 5.7 Mbit/s against 4.0's 12; 2160p60 gets 10 Mbit/s at 5.1. `gpu-encode`, a measuring
+  tool like `nvenc-encode`, keeps their quantizer index of 90 by default. It offers the tools a driver chooses per frame
   (filter intra, the intra edge filter, motion vectors from references, CDEF, loop restoration)
   and no film grain, superres, frame IDs or screen content tools. Superblocks are 64 x 64 unless
   the driver offers only 128.
