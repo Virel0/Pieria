@@ -203,3 +203,19 @@ fn a_session_takes_only_its_profile_and_a_key_frame_may_replace_it() {
     assert!(all[0].restarts());
     assert!(all.iter().skip(1).all(|j| !j.restarts()));
 }
+
+#[test]
+fn gives_the_frame_context_a_frame_decodes_with_not_the_coded_one() {
+    let context = |job: &Job| (buffers(job, &SURFACES).unwrap().picture.pic_fields >> 14) & 3;
+    let mut intra = jobs("odd").remove(0);
+    // An intra frame coded with context 2 decodes with context 0 (6.2).
+    intra.header.coded_frame_context_idx = 2;
+    intra.header.frame_context_idx = 0;
+    assert_eq!(context(&intra), 0);
+    let mut inter = jobs("odd").remove(1);
+    (
+        inter.header.coded_frame_context_idx,
+        inter.header.frame_context_idx,
+    ) = (3, 3);
+    assert_eq!(context(&inter), 3);
+}

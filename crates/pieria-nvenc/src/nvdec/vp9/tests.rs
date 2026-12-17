@@ -129,3 +129,36 @@ fn a_decoder_takes_only_frames_of_its_size_bit_depth_and_profile() {
     assert!(!fits(size, &format, &larger));
     assert!(ten.header.key_frame && eight.header.key_frame);
 }
+
+#[test]
+fn a_key_frame_of_another_format_replaces_the_decoder_and_an_inter_frame_doesnt() {
+    let eight = jobs("odd");
+    let ten = jobs("ten-bit");
+    let (key, inter) = (&eight[0], &eight[1]);
+    let open = Some((key.header.size, &key.format));
+    // Another bit depth, profile and size: a key frame takes over, an inter frame can't.
+    assert!(reopens(open, &ten[0]));
+    let mut ten_inter = ten[1].clone();
+    assert!(!ten_inter.header.key_frame);
+    assert!(!reopens(open, &ten_inter));
+    // The same format: kept; and nothing open: nothing to replace.
+    assert!(!reopens(open, key) && !reopens(open, inter));
+    assert!(!reopens(None, &ten[0]));
+    ten_inter.header.size = key.header.size;
+    assert!(!reopens(open, &ten_inter));
+}
+
+#[test]
+fn gives_the_frame_context_a_frame_decodes_with_not_the_coded_one() {
+    let mut intra = jobs("odd").remove(0);
+    // An intra frame coded with context 2 decodes with context 0 (6.2).
+    intra.header.coded_frame_context_idx = 2;
+    intra.header.frame_context_idx = 0;
+    assert_eq!((picture(&intra).unwrap().vp9.frame_bits >> 3) & 3, 0);
+    let mut inter = jobs("odd").remove(1);
+    (
+        inter.header.coded_frame_context_idx,
+        inter.header.frame_context_idx,
+    ) = (3, 3);
+    assert_eq!((picture(&inter).unwrap().vp9.frame_bits >> 3) & 3, 3);
+}

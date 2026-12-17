@@ -141,10 +141,7 @@ impl Vp9Decoder {
     /// if it is a key frame the open one doesn't decode (another size, bit depth or profile): a
     /// key frame refreshes every reference slot, so nothing decoded before it is needed again.
     fn decode(&mut self, job: &Job) -> Result<(), Error> {
-        let stale = self
-            .session
-            .as_ref()
-            .is_some_and(|s| !s.fits(job) && job.header.key_frame);
+        let stale = reopens(self.session.as_ref().map(|s| (s.size, &s.format)), job);
         if stale && let Some(mut old) = self.session.take() {
             check_statuses(&mut old.nvdec, &mut old.unchecked, old.size, true)?;
         }
@@ -240,6 +237,13 @@ pub(crate) fn fits(size: [u32; 2], format: &Format, job: &Job) -> bool {
     job.header.size == size
         && job.format.bit_depth == format.bit_depth
         && job.format.profile_idc == format.profile_idc
+}
+
+/// Whether the decoder open, made for frames of the size and format given, is to be replaced
+/// by one made for `job`: where it doesn't decode `job` and `job` is a key frame, which needs
+/// nothing decoded before it. Without a decoder open, one is simply made.
+pub(crate) fn reopens(open: Option<([u32; 2], &Format)>, job: &Job) -> bool {
+    open.is_some_and(|(size, format)| !fits(size, format, job) && job.header.key_frame)
 }
 
 /// One frame for NVDEC.
