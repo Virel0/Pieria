@@ -17,7 +17,7 @@ fn reads_what_melete_asks_for() {
     assert_eq!(o.starts, [0, 6_000_000_000, 12_000_000_000]);
     assert_eq!(o.from, 1);
     assert_eq!(o.encoder.codec, VideoCodec::H264);
-    assert_eq!(o.encoder.rate_control, RateControl::Vbr(4_000_000));
+    assert_eq!(o.encoder.rate_control, Some(RateControl::Vbr(4_000_000)));
     assert_eq!(o.encoder.choice, Choice::Auto);
     assert_eq!(o.encoder.preset, 4);
     assert_eq!(o.height, Some(720));
@@ -33,7 +33,7 @@ fn reads_what_melete_asks_for() {
 fn defaults_follow_the_codec() {
     let o = options(&args(BASE)).unwrap();
     assert_eq!(o.format(), Format::Ts);
-    assert_eq!(o.encoder.rate_control, RateControl::ConstantQp(23));
+    assert_eq!(o.encoder.rate_control, Some(RateControl::ConstantQp(23)));
     assert!(o.audio.is_none() && !o.processing.burn);
     let o = options(&args(&BASE.replace("h264", "h265"))).unwrap();
     assert_eq!(o.format(), Format::Fmp4);
@@ -45,12 +45,12 @@ fn takes_av1_in_fmp4_mp4_and_matroska_but_not_mpeg_ts() {
     assert_eq!(o.encoder.codec, VideoCodec::Av1);
     assert_eq!(o.encoder.choice, Choice::Vulkan);
     assert_eq!(o.format(), Format::Fmp4);
-    assert_eq!(o.encoder.rate_control, RateControl::ConstantQp(90));
+    assert_eq!(o.encoder.rate_control, None, "VBR at its level's bitrate");
     let o = options(&args(&format!(
         "{BASE} --codec av1 --encoder vulkan --qp 120"
     )))
     .unwrap();
-    assert_eq!(o.encoder.rate_control, RateControl::ConstantQp(120));
+    assert_eq!(o.encoder.rate_control, Some(RateControl::ConstantQp(120)));
     let ts = format!("{BASE} --codec av1 --encoder vulkan --format ts");
     assert!(options(&args(&ts)).is_none());
     for encoder in ["auto", "vaapi", "nvenc"] {
@@ -69,10 +69,10 @@ fn takes_the_encoders_and_rate_controls() {
     .unwrap();
     assert_eq!(o.encoder.choice, Choice::Nvenc);
     assert_eq!(o.encoder.preset, 6);
-    assert_eq!(o.encoder.rate_control, RateControl::Cbr(3_000_000));
+    assert_eq!(o.encoder.rate_control, Some(RateControl::Cbr(3_000_000)));
     assert_eq!(o.encoder.device, Some(1));
     let o = options(&args(&format!("{BASE} --qp 30 --encoder vaapi"))).unwrap();
-    assert_eq!(o.encoder.rate_control, RateControl::ConstantQp(30));
+    assert_eq!(o.encoder.rate_control, Some(RateControl::ConstantQp(30)));
 }
 
 #[test]

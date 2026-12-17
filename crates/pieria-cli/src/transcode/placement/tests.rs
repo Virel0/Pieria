@@ -7,7 +7,7 @@ fn wanted(choice: Choice, device: Option<usize>) -> Wanted {
     Wanted {
         codec: VideoCodec::H264,
         choice,
-        rate_control: RateControl::ConstantQp(23),
+        rate_control: Some(RateControl::ConstantQp(23)),
         quality_level: 0,
         preset: 4,
         device,

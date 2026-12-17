@@ -61,8 +61,9 @@
 //! `vulkan` and `nvenc` one alone (NVENC's preset is
 //! `--preset`, P4 by default). `--bitrate` (bits per second, or with `k` or `M`) is VBR unless
 //! `--rate-control cbr`; without it, QP 23 or `--qp`. AV1 (`--codec av1`) only through Vulkan
-//! Video with `--encoder vulkan`, in fMP4, MP4 or Matroska, its `--qp` the quantizer index (90
-//! by default).
+//! Video with `--encoder vulkan`, in fMP4, MP4 or Matroska, its `--qp` the quantizer index;
+//! without `--qp` or `--bitrate`, VBR at a quarter of the bitrate the level of its picture's size
+//! and rate allows (3 Mbit/s at 1080p30, level 4.0).
 //!
 //! **Audio.** With `--audio`, the stream is converted to AAC LC ([`audio`]): folded down to
 //! `--channels` (2 by default) with `--levels` where it has more, compressed with `--compress`

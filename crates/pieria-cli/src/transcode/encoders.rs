@@ -69,7 +69,9 @@ impl Choice {
 pub(crate) struct Wanted {
     pub(crate) codec: VideoCodec,
     pub(crate) choice: Choice,
-    pub(crate) rate_control: RateControl,
+    /// None for AV1 without `--qp` or `--bitrate`: VBR at the bitrate its picture's size and
+    /// rate get ([`rate_control`]).
+    pub(crate) rate_control: Option<RateControl>,
     /// Vulkan's or VA-API's quality level.
     pub(crate) quality_level: u32,
     /// NVENC's preset, 1 to 7.
@@ -210,13 +212,26 @@ fn vulkan_codec(codec: VideoCodec, depth: u8) -> Result<pieria_gpu::encode::Code
     }
 }
 
+/// The rate control `wanted` asks for, or else VBR at the bitrate `pieria-gpu` gives AV1
+/// pictures of `shape`'s size and rate: a stream that claims the level of its size and rate and
+/// keeps to its bitrate, where a constant quantizer bounds no bitrate
+/// (`docs/decisions/vulkan-av1-encode.md`).
+pub(crate) fn rate_control(wanted: &Wanted, shape: &Shape) -> RateControl {
+    wanted.rate_control.unwrap_or_else(|| {
+        RateControl::Vbr(pieria_gpu::encode::av1::default_bitrate(
+            shape.size,
+            shape.frame_rate,
+        ))
+    })
+}
+
 /// The settings Vulkan Video's and VA-API's encoders take.
 fn settings(wanted: &Wanted, shape: &Shape) -> Settings {
     Settings {
         width: shape.size[0],
         height: shape.size[1],
         frame_rate: shape.frame_rate,
-        rate_control: wanted.rate_control,
+        rate_control: rate_control(wanted, shape),
         quality_level: wanted.quality_level,
         gop: shape.gop,
     }
@@ -273,7 +288,7 @@ fn nvenc(
     (codec, device): (pieria_nvenc::Codec, Option<usize>),
     limits: &Limits,
 ) -> Result<Box<dyn VideoEncoder + 'static>, Failure> {
-    let rate_control = match wanted.rate_control {
+    let rate_control = match rate_control(wanted, shape) {
         RateControl::ConstantQp(qp) => pieria_nvenc::RateControl::ConstantQp(qp),
         RateControl::Cbr(b) => pieria_nvenc::RateControl::Cbr(b),
         RateControl::Vbr(b) => pieria_nvenc::RateControl::Vbr(b),
