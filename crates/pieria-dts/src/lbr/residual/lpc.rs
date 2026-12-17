@@ -29,7 +29,8 @@ const DRIFT: f64 = 3e-7;
 const CARRIED: f64 = 1e-4;
 /// The [`drift`] past which a filter is taken as diverged, in ffmpeg's decoder if not in Pieria:
 /// its rounding is as large as its output. Every code 0, at 31, makes ffmpeg's output grow
-/// about 200 times a frame.
+/// about 200 times a frame. A guard measurement can't tell from its absence: ffmpeg's filter
+/// grows where Pieria's does, which passes [`BOUND`] first (`docs/observations/dts-lbr.md`).
 const UNSTABLE: f64 = 1.0;
 /// The impulse response samples [`drift`] sums.
 const RESPONSE: usize = 1024;

@@ -79,7 +79,9 @@ Filters with poles near the unit circle carry single precision's rounding on, so
 decoders drift apart (to 0.24 of the frame's RMS with every code 14), and ffmpeg is as far from
 the exact filter as Pieria is: its output there is its own rounding, which can't be matched
 without its exact arithmetic. Pieria computes the coefficients in single precision with fused
-multiply-adds, the closest to ffmpeg of the arithmetic measured. A frame is taken as not matching
+multiply-adds, the closest to ffmpeg of the arithmetic measured, and ffmpeg's coefficients as far
+as its output shows: two sets past the drift limit decay and grow in ffmpeg's decoder as they do
+with fused multiply-adds, the other way round without them, which `lbr-drift.dtshd` checks. A frame is taken as not matching
 ffmpeg's decoder, and is never complete, where any of these holds; false incompletes are
 accepted, false completes are not:
 
@@ -97,7 +99,10 @@ accepted, false completes are not:
 - **Divergence.** Some filters stable in exact arithmetic diverge in single precision, ffmpeg's
   included. Where a filtered sample passes 16, about 20 times the largest a subband can be read
   as, the frame keeps its samples as read and the filter starts over; a set whose drift passes
-  1 counts as diverging too, as ffmpeg's may where Pieria's doesn't. ffmpeg's filter memory
+  1 counts as diverging too, as ffmpeg's might where Pieria's doesn't. No measurement tells that
+  rule from its absence, as ffmpeg's filter grows where Pieria's does and Pieria's passes 16
+  long before ffmpeg's reaches NaN; it is kept as a guard that costs only frames taken as not
+  matching that do (7 in the observation doc's runs). ffmpeg's filter memory
   then holds NaN, which codes 8 keep (0 times NaN), so no filtered frame of that subband and
   channel matches until a frame whose samples aren't filtered replaces the memory.
 - **Reach.** The 2 frames after one that doesn't match don't either: its samples sound on
@@ -106,7 +111,7 @@ accepted, false completes are not:
 
 With these, the real track has 75 of its 151 frames taken as matching. The crafted stream
 `lbr-drift.dtshd` checks that every frame taken as matching is within the LPC test's tolerance
-of ffmpeg's output. How ffmpeg's decoder clears its filter memory when the stream's header
+of ffmpeg's output, error carried on from sets past the limit into sets within it included. How ffmpeg's decoder clears its filter memory when the stream's header
 changes isn't measured, so a divergence is remembered across that.
 
 Every frame is incomplete until the residual part is whole; after that, frames that don't match

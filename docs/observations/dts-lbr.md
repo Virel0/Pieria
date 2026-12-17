@@ -418,6 +418,23 @@ channel; and on the crafted stream `crates/pieria-dts/tests/files/lbr-lpc.dtshd`
   by less (57 to 73). None matches bit for bit, which would need ffmpeg's exact arithmetic
   from the levels on, which the output doesn't give away. This ffmpeg build runs on a processor
   with fused multiply-adds; one built without them would round otherwise.
+- **Coefficients.** Past the drift limit two sets tell the recursions apart, as whether a
+  filter decays or grows depends on its coefficients alone. With each step of the recursion a
+  fused multiply-add, codes 15, 12, 14, 14, 0, 0, 0, 2 give a filter whose free response decays
+  (0.9997 a frame, simulated in double precision on the single precision coefficients) and
+  codes 15, 14, 1, 0, 1, 0, 0, 2 one that grows (1.13 a frame); with each product rounded before
+  its subtraction, the first grows (1.25) and the second decays (0.95). Given a frame of samples
+  at level 1, then frames whose samples are silent (grid 1 at 60), ffmpeg's left channel decays
+  from an RMS of 9.1e-4 to 2e-7 over 16 frames under the first set and grows from 3.6e-3 to
+  4.8e-2 over 24 under the second, as Pieria's does with fused multiply-adds (within a factor of
+  2.4 frame by frame) and not without (1.2e-1 and 2.7e-5 at the end). Codes 0, which diverge in
+  every variant, grow 181 times a frame in ffmpeg over 14 frames, against 176.5 in the simulation
+  with fused multiply-adds and 264 without. Within the drift limit the difference is smaller but
+  shows: over 8 streams of 22 random sets, 6 frames each, the worst frame taken as matching used
+  0.70 of the LPC test's tolerance either way, but with products rounded apart 1.34 of it; and
+  over 6 streams of 14 changes from a set past the limit (drift 1e-6 to 1e-3, 3 frames) to one
+  within it (7 frames), the error carried on through the frames taken as matching used up to 0.57
+  of the tolerance with fused multiply-adds and 3.6 times it without.
 - **Drift estimate.** 2^−24 · Σ |a_k| · √(Σ h_n²), h being the filter's impulse response over
   1,024 samples, follows the distance between the decoders: over 119 random code sets of 12
   frames each, the distance (the median of the last six frames) is 0.10 to 11 times the
@@ -445,6 +462,16 @@ channel; and on the crafted stream `crates/pieria-dts/tests/files/lbr-lpc.dtshd`
   alone), and for up to 2 frames after the last frame its filter gave NaN in. Pieria
   in single precision may stay finite where ffmpeg diverges: 6 frames of sets with a drift
   estimate over 1 didn't pass 16 in Pieria.
+- **Unstable sets.** Pieria takes a set whose drift estimate passes 1 as diverging, in case
+  ffmpeg's filter diverged where Pieria's doesn't. No measurement tells that rule from its
+  absence. ffmpeg's coefficients are Pieria's (above), so its filter grows only where Pieria's
+  does, at about the same rate, and its memory reaches NaN only by growing past single
+  precision's 3.4e38, long after Pieria's samples have passed 16, which counts as diverging on
+  its own. Measured with a build without the rule: over 6 streams of 11 sets past drift 1 (8
+  frames each at levels 0 to 55, then 5 frames of codes 8) and 7 runs of sets chosen to stay
+  within 16 in Pieria, it took 7 frames more as matching, all within 0.34 of the LPC test's
+  tolerance of ffmpeg's output, and none outside it. The rule only keeps frames that match
+  incomplete.
 
 Checked: `lbr-lpc.dtshd`, every code at its own place in consecutive frames, codes at two and
 eight places, codes read without samples, 32 bits of codes alone, a frame without a chunk, a cut
@@ -452,7 +479,8 @@ within the samples, the second channel's codes and grid 1 changing, decodes in P
 1.9e-6 of each sample plus its block's RMS of ffmpeg on both channels (frame RMS up to 1e-3).
 The crafted stream `crates/pieria-dts/tests/files/lbr-drift.dtshd` (runs of sets past the drift
 limit, carried error, divergence and the frames after it) decodes in Pieria to within the LPC
-test's tolerance of ffmpeg in every frame Pieria takes as matching (8 of 56).
+test's tolerance of ffmpeg in every frame Pieria takes as matching (17 of 91), and its runs of the
+two sets above decay and grow as ffmpeg's, each frame's RMS within a factor of 4 of ffmpeg's.
 
 ## Subbands 0 and 1
 
