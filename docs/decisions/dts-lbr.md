@@ -22,7 +22,8 @@ Its details come from three sources, recorded per detail in `docs/observations/d
   box, never its source: the bit order (least significant bit first), the escape's length
   (n + 1 bits where table 9-18 prints n + 4), the tonal groups' positions, the checksum, the
   channels ffmpeg outputs and which chunks feed them, and that its output is the sum of a tonal
-  and a residual part with nothing substituted for missing chunks.
+  and a residual part, and the residual part's noise generator, subband transform and grid 1
+  scaling.
 
 Why: ffmpeg's decoder decodes DTS Express, so a decoder that matches it only in part would give
 a host other audio than it gets now. The specification's clause 9 leaves too much out to be
@@ -40,5 +41,13 @@ Stage 1, the tonal part, matches: the crafted stream in the crate's tests, again
 output less its floor of noise for the undecoded residual part, to within 1e-6 of each sample
 plus its block's RMS (the transforms round differently), with 1e-14 for the floor's rounding;
 and the real track's tonal part to within 2.4e-7.
+
+Stage 2, grid 1's noise in subbands 2 to 9, matches the crafted stream `lbr-noise.dtshd`
+against ffmpeg's whole output to within 1e-6 of each sample plus its block's RMS, plus 3e-8 for
+the floor ffmpeg adds in the subbands not decoded yet. Where a frame has no grid 1 chunk for the
+first pair, Pieria adds no noise of its own, though ffmpeg adds that floor of noise at grid 1's
+lowest level (at most 2.4e-8, about −150 dB): it is left out until the residual part is whole,
+so that stage 1's check, against ffmpeg's output less that floor, holds as it is. The switch
+that makes LBR reachable replaces that check with one against ffmpeg's whole output.
 
 Date: 2026-12-16

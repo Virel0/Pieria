@@ -122,6 +122,21 @@ impl Synthesis {
         }
     }
 
+    /// Adds `values` to lines `line` to `line + 3` of spectrum `spectrum`, counted from the
+    /// current frame's first, on every channel.
+    pub(super) fn add_lines(&mut self, spectrum: usize, line: usize, values: &[f32; 4]) {
+        if spectrum >= HELD {
+            return;
+        }
+        for channel in 0..self.overlap.len() {
+            if let Some(s) = self.spectra.get_mut(channel * HELD + spectrum) {
+                for (x, v) in s.iter_mut().skip(line).zip(values) {
+                    *x += v;
+                }
+            }
+        }
+    }
+
     /// Transforms channel `channel`'s first `SPECTRA` spectra into `out`'s 4,096 samples, then
     /// moves its later spectra up to the front.
     pub(super) fn render(&mut self, channel: usize, out: &mut [f32]) {

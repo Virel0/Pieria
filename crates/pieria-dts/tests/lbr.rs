@@ -59,3 +59,57 @@ fn tonal_part_matches_ffmpeg() {
     }
     assert_eq!(lines, 2 * channels[0].len() / 256);
 }
+
+/// How far a value of the noise stream may be from ffmpeg's: as [`close`], plus ffmpeg's floor of
+/// noise in the subbands Pieria doesn't decode yet, whose peak is 2.4e-8.
+fn near(got: f32, want: f32, rms: f32) -> bool {
+    (got - want).abs() <= 1e-6 * (want.abs() + rms) + 3e-8
+}
+
+/// Decodes a stream of `tests/files` into its two channels.
+fn decode(name: &str) -> [Vec<f32>; 2] {
+    let files = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files");
+    let data = std::fs::read(files.join(name)).unwrap();
+    let mut decoder = LbrDecoder::new();
+    let mut channels = [Vec::new(), Vec::new()];
+    let mut at = 0;
+    while at < data.len() {
+        let (frame, len) = decoder.decode(&data[at..]).unwrap();
+        assert!(!frame.complete);
+        for (c, channel) in channels.iter_mut().enumerate() {
+            channel.extend_from_slice(frame.audio.channel(c).unwrap());
+        }
+        at += len;
+    }
+    channels
+}
+
+/// The noise grid 1 scales in subbands 2 to 9, against ffmpeg's whole output for the stream,
+/// sampled in `tests/files/lbr-noise-reference.txt` as `lbr-reference.txt` is.
+#[test]
+fn grid_1_noise_matches_ffmpeg() {
+    let channels = decode("lbr-noise.dtshd");
+    let files = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files");
+    let text = std::fs::read_to_string(files.join("lbr-noise-reference.txt")).unwrap();
+    let mut lines = 0;
+    for line in text.lines() {
+        let fields: Vec<&str> = line.split(' ').collect();
+        let [channel, block, rms, picks @ ..] = fields.as_slice() else {
+            panic!("a short line");
+        };
+        let start = block.parse::<usize>().unwrap() * 256;
+        let rms: f32 = rms.parse().unwrap();
+        let samples = &channels[channel.parse::<usize>().unwrap()][start..start + 256];
+        for (k, want) in picks.iter().enumerate() {
+            let got = samples[k * 64];
+            assert!(
+                near(got, want.parse().unwrap(), rms),
+                "{line}: sample {k} is {got}"
+            );
+        }
+        let ours = (samples.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>() / 256.0).sqrt();
+        assert!(near(ours as f32, rms, rms), "{line}: RMS {ours}");
+        lines += 1;
+    }
+    assert_eq!(lines, 2 * channels[0].len() / 256);
+}

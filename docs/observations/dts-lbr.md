@@ -3,8 +3,9 @@
 ETSI TS 102 114 v1.6.1 clause 9 describes LBR, the low bit rate coding of DTS Express, but its
 pseudo-code has broken loops and leaves out whole steps (listed at the end). This records what
 was settled against a real stream and ffmpeg 9.0.2's decoder, run as a black box, and what
-DTS's patent adds. It is the groundwork for a decoder; `pieria-dts` decodes the tonal part so
-far, and its frames stay incomplete (`docs/decisions/dts-lbr.md`).
+DTS's patent adds. It is the groundwork for a decoder; `pieria-dts` decodes the tonal part and
+grid 1's noise in subbands 2 to 9 so far, and its frames stay incomplete
+(`docs/decisions/dts-lbr.md`).
 
 The material: one real DTS Express track of about 13 seconds, kept outside the repository;
 ffmpeg's output for it and for copies edited in place (chunk IDs renamed, checksums broken);
@@ -111,7 +112,7 @@ real track end within a byte of their length.
   bit for bit the same.
 - Its output is a tonal part plus a residual part, as 9.6.1 says. With the tonal chunks renamed,
   and with pair 0's residual chunks renamed, the two outputs add up to the full output within
-  1.5e-7. With both renamed it is silent (peak 2.4e-8): no noise stands in for missing chunks.
+  1.5e-7. With both renamed only a floor is left (peak 2.4e-8): noise at grid 1's lowest level, below.
   55 of the 151 frames have tonal output.
 
 ## The tonal part
@@ -173,23 +174,66 @@ Checked: with its residual, LFE and embedded channel set chunks removed, the rea
 in Pieria to within 2.4e-7 of ffmpeg on both channels over all 151 frames (peaks 0.32 and 0.35),
 and the crafted stream to within 2e-8, but 1.9e-6 on a tone of peak 6.7.
 
-## The residual part: first measurements
+## The residual part: noise and grid 1
 
-- **Noise.** A stream of the real track's frames with no chunks at all decodes to the floor
-  above: the same on both channels, the same in every run, and the same from whichever frame
-  decoding starts at, so it comes from a generator seeded when the decoder starts. A frame
-  chunk holding only a grid 1 chunk for pair 0 decodes to noise on both channels alike, in the
-  subbands table 9-44 maps the raised grid 1 band to (band 2 to subband 2, band 10 to subbands
-  29 to 31); all of grid 1 at 0 gives the floor exactly. So ffmpeg substitutes noise where time
-  samples are missing, deterministically, and its sequence can be read from output once the
-  filterbank is known.
-- **Transform.** With noise in subband 2 alone, a least-squares fit of each 128-sample step's
-  128-line spectrum, through the transform and window measured for the tonal part, puts all of
-  the energy in lines 8 to 11 over 33 steps: the residual shares the tonal part's transform,
-  subband b feeding lines 4b to 4b + 3, with none of 9.6.4's aliasing cancellation between
-  subband 2 and its neighbours (it would move about a tenth of the energy into lines 7 and 12;
-  the share outside 8 to 11 is below 1e-6). Whether it applies to higher subbands wasn't
-  checked.
+Measured on streams made from the real track's frames with each frame chunk rewritten to hold
+only a crafted grid 1 chunk for pair 0 (ID 0x30), and on the crafted stream
+`crates/pieria-dts/tests/files/lbr-noise.dtshd`. ffmpeg's output was taken apart again: a
+block-banded least-squares fit through the tonal part's transform and window gives each
+128-sample step's 128 lines, and the subband stage below turns lines 4b to 4b + 3 back into
+subband b's samples.
+
+- **Subband stage.** Each subband's 128 samples in a frame go through 8-point MDCTs, one every 4
+  samples: block j of a frame takes samples 4(j − 1) to 4j + 3, the first 4 from the frame
+  before, windowed by table 9-34, X[k] = Σ w[n] x[n] cos(π/4 (n + 2.5)(k + ½)); its 4
+  coefficients are lines 4b to 4b + 3 of spectrum j. Fitted over 33 blocks of subband 2, this
+  convention leaves 1.8e-17 of the energy where the 5 others tried leave 2e-3 to 4e-2. Subbands
+  2 to 9 invert to their samples with a residual energy of 1e-14 of theirs, so they don't
+  mix; the aliasing cancellation of 9.6.4 shows only higher up (below).
+- **Noise generator.** Where time samples are missing, each sample is s / 2^31, s being the
+  state of the generator s ← 1,103,515,245 · s + 12,345 modulo 2^32 read as a signed 32-bit
+  number. It starts from s = 1 when the decoder starts and runs on from frame to frame. Each
+  frame draws 7,680 values: 128 for each of subbands 2 to 31 of the first channel in order, then
+  3,840 more, which are heard in neither output channel. Recovered from the floor of a stream
+  without chunks: three consecutive samples of subband 5 fix the state, and the 128 samples of
+  each of subbands 2 to 9 in each of the first 10 frames then match the generator's values to
+  a residual energy of at most 8e-14. One step back from the first sample is state 1.
+  Subbands 0 and 1 get no noise. Both output channels get the same.
+- **Grid 1 values.** Each band's 8 values hold for 16 samples each. Between a band's first
+  value v and the next coded one, d values on and changed by c, value k is v + c · k / d with
+  the division truncated toward zero; checked against values changing up, down and in steps
+  of 1 to 7. A distance that runs past the eighth value ends the chunk: the values read so far
+  stay and all others are 0. A chunk cut off after its first value keeps that value alone, so
+  ffmpeg doesn't apply all it read before the cut; what it keeps wasn't settled further.
+- **Grid 1 to subbands.** Chunk band 0 scales subband 2, band 1 subband 3, band 2 subbands 4
+  and 5, band 3 subband 6 and band 4 subband 9. Subbands 7 and 8 take the levels between:
+  (85 · a + 43 · b) >> 7 and (43 · a + 85 · b) >> 7, a being band 3's level and b band 4's,
+  which held for all 110 pairs measured (a model with weights 2/3 and 1/3 fails on 14 of them).
+  Then each subband s from 4 on has its grid 3 average less 16 taken from its level (average
+  s − 4). Table 9-44's weights aren't what ffmpeg applies.
+- **Levels.** A level dequantizes with the tonal amplitudes (level 2 at 19/32, 3 dB a level up,
+  level 1 at 0.3744617), with level 0 at 2^−2.25 of level 2's, which the tonal part leaves out.
+  Levels below 0 or above 55 give silence. Measured for levels 0 to 60 and 70, to 1e-7.
+- **Scale.** A level's amplitude scales subband 2's noise by 0.069 384 86, subband 3's by twice
+  that, subband 4's by three times and subbands 5 to 9 by four times (0.277 539 44). These hold
+  for streams whose scaled bit rate (`nScaledBitRate`) over their full-band channels, rounded
+  down, is 32,000 or more; below, the scale falls linearly to 0.85 of it at 14,000 and stays
+  there. Measured at 29 rates and 4 speaker masks: the original bit rate and the LFE don't
+  count, and a rate 1 below a multiple of 5 with five channels gives the scale of 4 below it.
+- **Subbands from 10 on.** They get noise from the same generator, but not settled: their
+  samples follow the generator's values only to about 1 % of their energy, the aliasing
+  cancellation of 9.6.4 shows between some neighbours (12 and 13, 19 and 20, 20 and 21) and
+  not others, and no linear model of all subbands' noise, both channels and the blocks either
+  side explains the rest. Band 4 reaches into subbands 10 and 11, and bands 5 to 8 peak at
+  subbands 13, 18, 24 and 31.
+
+Checked: `lbr-noise.dtshd`, grid 1 in bands 0 to 3 with averages, time changes, levels past 55
+and below 0, a tone and a broken chunk, decodes in Pieria to within 3e-7 of ffmpeg on both
+channels (peak 1.22), the floor ffmpeg adds in subbands 10 to 31 (at most 2.4e-8) included.
+Streams of the real track's frames with grid 1 in band 0 alone at levels 0 to 49, or changing
+within the frame, decode to within 2.4e-8 of ffmpeg in every frame. The real track as a whole
+is still 3.4 dB from ffmpeg's output: its time samples, high resolution grids and higher
+subbands aren't decoded.
 
 ## What DTS's patent adds
 
@@ -221,12 +265,9 @@ What a decoder still needs, none of which the specification or the patent gives 
 2. the time sample syntax (table 9-28's Huffman branch for 3 levels and table 9-32's 8-level
    codes, whose lengths aren't printed) and how Part 1 of the chunks hands positions to Part 2;
 3. the LPC reflection code mapping (9.6.3.5);
-4. grid 1 codes past 46 in table 9-41, which stops at 46 and repeats row 33, and how grids 2
-   and 3 correct the high resolution grid (9.6.3.4);
-5. the residual's filterbank: its subband transforms and their grouping and scaling (the last
-   transform's window is measured above, for the tonal part; table 9-51 tabulates 128 points for a
-   256-line transform);
-6. the random generator ffmpeg uses for noise substitution, which output can only match by
-   using the same one;
+4. how grids 2 and 3 correct the high resolution grid (9.6.3.4), beyond grid 3's averages;
+5. the noise in subbands 10 to 31: its scale, the aliasing cancellation between them, and what
+   else ffmpeg adds there;
+6. what ffmpeg keeps of a grid 1 chunk cut short;
 7. LFE interpolation and band limit resampling, which this stream doesn't exercise in ffmpeg's
    stereo output.
