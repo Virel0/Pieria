@@ -12,7 +12,7 @@ use pieria_headers::h264::{
 
 use crate::error::{DecodeError, unsupported};
 use crate::frame::Pool;
-use crate::output::{Frame, Stats, nv12};
+use crate::output::{Frame, Stats, nv12, planar};
 use crate::store::Stored;
 
 mod checks;
@@ -106,6 +106,8 @@ pub struct Decoder {
     #[cfg(test)]
     pub(crate) panic_jobs: bool,
     out: Vec<u8>,
+    /// Whether frames are handed on as three planes rather than as NV12.
+    planar: bool,
     stats: Stats,
 }
 
@@ -137,6 +139,7 @@ impl Decoder {
             #[cfg(test)]
             panic_jobs: false,
             out: Vec::new(),
+            planar: false,
             stats: Stats::default(),
         }
     }
@@ -145,6 +148,12 @@ impl Decoder {
     /// they came from: the pictures whose first slice they hold carry it when handed on.
     pub fn set_tag(&mut self, tag: Option<u64>) {
         self.tag = tag;
+    }
+
+    /// Hands frames on as three planes, Y, Cb then Cr, rather than as NV12, for a sink that
+    /// wants them apart: each line is then copied as it is, with no interleaving to undo.
+    pub fn set_planar(&mut self, planar: bool) {
+        self.planar = planar;
     }
 
     /// What the stream held besides its pictures, so far. With worker threads, the damaged
@@ -345,7 +354,8 @@ impl Decoder {
             };
             let crop = r.stored.crop;
             r.stored.wait_all();
-            nv12(r.stored.view(Structure::Frame), crop, &mut self.out);
+            let to = if self.planar { planar } else { nv12 };
+            to(r.stored.view(Structure::Frame), crop, &mut self.out);
             let frame = Frame {
                 size: [crop[2] as u32, crop[3] as u32],
                 data: &self.out,

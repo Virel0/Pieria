@@ -115,6 +115,46 @@ fn cropping_gives_the_output_size() {
     assert!(sizes.iter().all(|&s| s == [122, 92]), "{sizes:?}");
 }
 
+/// Every frame of the stream at `path`, as NV12 or as planes.
+fn frames(path: &Path, planar: bool) -> Vec<(Vec<u8>, [u32; 2])> {
+    let data = std::fs::read(path).unwrap();
+    let mut d = Decoder::new(&Limits::default());
+    d.set_planar(planar);
+    let mut got = Vec::new();
+    let mut sink = |f: &Frame<'_>| {
+        got.push((f.data.to_vec(), f.size));
+        Ok(())
+    };
+    for nal in annex_b(&data) {
+        d.push(nal, &mut sink).unwrap();
+    }
+    d.finish(&mut sink).unwrap();
+    got
+}
+
+#[test]
+fn planar_frames_are_the_nv12_frames_apart() {
+    // Cropped frames, one with chroma of odd size.
+    for path in [
+        "pieria-h264/tests/files/crop-122x92.h264",
+        "pieria-vaapi/tests/files/h264-baseline-174x142.h264",
+    ] {
+        let path = crates().join(path);
+        let (nv12, planar) = (frames(&path, false), frames(&path, true));
+        assert_eq!(nv12.len(), planar.len());
+        for ((n, size), (p, _)) in nv12.iter().zip(&planar) {
+            let luma = (size[0] * size[1]) as usize;
+            let (y, uv) = n.split_at(luma);
+            let apart: Vec<u8> = [y, &uv.iter().step_by(2).copied().collect::<Vec<_>>()]
+                .concat()
+                .into_iter()
+                .chain(uv.iter().skip(1).step_by(2).copied())
+                .collect();
+            assert_eq!(&apart, p, "{}", path.display());
+        }
+    }
+}
+
 /// What decoding `path` is refused for.
 fn refusal(path: &Path) -> &'static str {
     match decode(path) {
