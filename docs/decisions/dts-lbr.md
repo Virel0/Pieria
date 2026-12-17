@@ -50,4 +50,9 @@ lowest level (at most 2.4e-8, about −150 dB): it is left out until the residua
 so that stage 1's check, against ffmpeg's output less that floor, holds as it is. The switch
 that makes LBR reachable replaces that check with one against ffmpeg's whole output.
 
-Date: 2026-12-16
+Stage 3, grid 1's noise in subbands 10 to 31, with the aliasing cancellation between
+neighbouring subbands and grid 1's values kept as bytes, matches the crafted stream
+`lbr-high.dtshd`, which has grid 1 in every frame so that ffmpeg adds no floor of its own,
+against ffmpeg's whole output to within 1e-6 of each sample plus its block's RMS.
+
+Date: 2026-12-17

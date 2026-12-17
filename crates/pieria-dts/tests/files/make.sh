@@ -96,3 +96,7 @@ python3 lbr.py > lbr-reference.txt
 # at level 0.
 PIERIA_WRITE_CRAFTED="$PWD" cargo test --quiet -p pieria-dts --lib crafted_lbr_noise_file_is_current
 python3 lbr_noise.py > lbr-noise-reference.txt
+# lbr-high.dtshd, grid 1 chunks in every frame, whose noise ffmpeg adds in subbands 2 to 31, from
+# the same writer, and lbr-high-reference.txt, ffmpeg's decode of it, sampled.
+PIERIA_WRITE_CRAFTED="$PWD" cargo test --quiet -p pieria-dts --lib crafted_lbr_high_file_is_current
+python3 lbr_high.py > lbr-high-reference.txt
