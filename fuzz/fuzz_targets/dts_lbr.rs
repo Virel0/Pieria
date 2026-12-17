@@ -3,7 +3,8 @@
 //! the tonal chunks without having to find a substream header and a frame chunk, then as the
 //! first channel pair's grid 1 chunk, which scales the residual part's noise, then as its first
 //! time samples chunk, behind a grid 1 chunk and the data's first byte as the quantizer profile
-//! of a high resolution grid chunk. Nothing panics,
+//! of a high resolution grid chunk, then as its second time samples chunk behind those and a
+//! first one of LPC codes alone. Nothing panics,
 //! a frame that decodes takes some of the data and no more, and every frame holds 4,096 finite
 //! samples on each of its two channels, marked incomplete.
 
@@ -85,6 +86,25 @@ fuzz_target!(|data: &[u8]| {
     let grid = [0x30, 4, 0x55, 0x55, 0x55, 0x55];
     let mut children = grid.to_vec();
     children.extend([0x40, 1, profile, 0xd0]);
+    children.extend((data.len() as u16).to_be_bytes());
+    children.extend_from_slice(data);
+    let mut asset = HEADER.to_vec();
+    asset.push(0x86);
+    asset.extend((children.len() as u16).to_be_bytes());
+    asset.extend(children);
+    let mut decoder = LbrDecoder::new();
+    for _ in 0..2 {
+        if let Ok(frame) = decoder.decode_asset(&asset) {
+            check(&frame);
+        }
+    }
+    // The rest as a second time samples chunk (ID 0x60, standard form) behind the same grid 1
+    // and quantizer profile and a first time samples chunk of LPC codes alone, twice.
+    let data = &data[..data.len().min(usize::from(u16::MAX) - 26)];
+    let mut children = grid.to_vec();
+    children.extend([0x40, 1, profile, 0x50, 8]);
+    children.extend([0x88; 8]);
+    children.push(0xe0);
     children.extend((data.len() as u16).to_be_bytes());
     children.extend_from_slice(data);
     let mut asset = HEADER.to_vec();

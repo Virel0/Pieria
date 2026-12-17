@@ -208,14 +208,21 @@ pub(super) fn frame_chunk(children: &[Vec<u8>], checksum: bool) -> Vec<u8> {
 /// The LBR header (table 9-1): the decoder initialization fields where `init` gives them as
 /// (sample rate code, speaker mask, flags), else the sync word alone.
 pub(super) fn header(init: Option<(u8, u16, u8)>) -> Vec<u8> {
+    // 128 kbit/s original and scaled.
+    header_at(init, 128_000)
+}
+
+/// [`header`] with `bit_rate` as both the original and the scaled bit rate.
+pub(super) fn header_at(init: Option<(u8, u16, u8)>, bit_rate: u32) -> Vec<u8> {
     let mut out = vec![0x0a, 0x80, 0x19, 0x21];
     match init {
         Some((rate, mask, flags)) => {
             out.extend([2, rate]);
             out.extend(mask.to_le_bytes());
             out.extend(0x0800u16.to_le_bytes());
-            // 128 kbit/s original and scaled.
-            out.extend([flags, 0x11, 0x00, 0xf4, 0x00, 0xf4]);
+            let high = (bit_rate >> 16 & 0xf) as u8;
+            let low = (bit_rate as u16).to_le_bytes();
+            out.extend([flags, high << 4 | high, low[0], low[1], low[0], low[1]]);
         }
         None => out.push(1),
     }

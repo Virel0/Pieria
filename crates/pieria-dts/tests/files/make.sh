@@ -126,3 +126,10 @@ python3 lbr_low.py > lbr-low-reference.txt
 # sampled.
 PIERIA_WRITE_CRAFTED="$PWD" cargo test --quiet -p pieria-dts --lib crafted_lbr_drift_file_is_current
 python3 lbr_drift.py > lbr-drift-reference.txt
+# lbr-second.dtshd, lbr-second-24.dtshd and lbr-second-32.dtshd, second time samples chunks at
+# three bit rates, from the same writer, and their references, ffmpeg's decode of both channels,
+# sampled.
+PIERIA_WRITE_CRAFTED="$PWD" cargo test --quiet -p pieria-dts --lib crafted_lbr_second_files_are_current
+for name in lbr-second lbr-second-24 lbr-second-32; do
+    python3 lbr_second.py "$name.dtshd" > "$name-reference.txt"
+done

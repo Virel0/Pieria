@@ -4,8 +4,9 @@ ETSI TS 102 114 v1.6.1 clause 9 describes LBR, the low bit rate coding of DTS Ex
 pseudo-code has broken loops and leaves out whole steps (listed at the end). This records what
 was settled against a real stream and ffmpeg 9.0.2's decoder, run as a black box, and what
 DTS's patent adds. It is the groundwork for a decoder; `pieria-dts` decodes the tonal part,
-grid 1's noise in subbands 2 to 31 and the time samples of subbands 0 to 5 with their LPC so
-far, and its frames stay incomplete (`docs/decisions/dts-lbr.md`).
+grid 1's noise in subbands 2 to 31, the time samples of subbands 0 to 5 with their LPC and
+those of the second time samples chunk so far, and its frames stay incomplete
+(`docs/decisions/dts-lbr.md`).
 
 The material: one real DTS Express track of about 13 seconds, kept outside the repository;
 ffmpeg's output for it and for copies edited in place (chunk IDs renamed, checksums broken);
@@ -534,6 +535,87 @@ decodes to within 3.3e-7 of ffmpeg over all 151 frames (128 dB from the differen
 real track is now 12.8 dB from ffmpeg's output: the second time samples chunk and the stereo
 part aren't decoded.
 
+## The second time samples chunk
+
+Measured on streams of the real track's frames rewritten to hold a grid 1 chunk at level 30, a
+high resolution grid chunk of a quantizer profile and LPC codes 8, a first time samples chunk of
+8 bytes of LPC codes 8 and a crafted second time samples chunk (ID 0x60), each subband taken
+back from the output channels; on draws of the noise generator, counted as the offset of the
+generator's values in a later frame without chunks; on the real track; and on the crafted
+streams `crates/pieria-dts/tests/files/lbr-second.dtshd`, `lbr-second-24.dtshd` and
+`lbr-second-32.dtshd`.
+
+- **Layout.** The chunk starts with grid 2's second and third bands, one channel each: 8 groups
+  of a bit and, where it is set, 8 values, as in the first chunk. Then come up to 12 entries,
+  table 9-28's loop over positions 6 to 17 (`nMaxMonoSubband` is 18). Each entry has a 5-bit
+  subband index, grid 3's 8 values for that subband, a stereo byte, the coding method bit and
+  the samples of the pair's first channel, which land in that subband of both output channels.
+  Known samples in 4 layouts of 12 entries were found in their subbands to a residual energy of
+  2e-14, and a 13th entry wasn't found.
+- **Indices.** An index below 6 is subband 6: samples given indices 0, 3 and 6 land there. Where
+  an index comes again, its grid 3 values aren't read again and its samples replace the earlier
+  ones; the earlier samples aren't heard and draw no noise. Checked on 5 layouts with repeats,
+  in which every later entry was found once the repeat was written without grid 3 values.
+- **Grid 3.** Grid 3's values of a subband are read once a frame. An entry before position 12
+  has its subband's unless already read; the entry at position 12 is preceded instead by those
+  of every subband from 4 up to `G3AvgOnlyStartSB` not read yet in the frame, in order, the
+  first chunk's subbands 4 and 5 included; entries from position 13 on have none. The entry at
+  position 12 was found after 14, 16, 19 and 14 sets of values for 4 layouts, as this counts,
+  and with subbands 4 and 5 read by a whole first chunk, only where the block left them out;
+  values set apart for each subband changed that subband's level by their value less 16.
+  Each value is read only while 20 bits or more are left, and the reading ends there, the values
+  not read at no change: in 2 frames of the real track, values read with 23 bits left or more
+  apply and those with 18 or fewer don't.
+- **`G3AvgOnlyStartSB`.** It is table 9-20's: 32 subbands times 16, 18 or 24 kHz over 24 kHz,
+  truncated, 21, 24 or 32, by the original bit rate (table 9-1's `nLBRBitRate`) against 100 and
+  176 times 500 + 250 for each full-band channel. Measured by the number of sets before the
+  entry at position 12: at 174,999 and 175,000 bit/s and 307,999 and 308,000 with 5 full-band
+  channels, 149,999 and 150,000 with 4 (2 speaker masks, with and without LFE) and 124,999 and
+  125,000 with 3. The scaled bit rate doesn't count.
+- **Quantizers.** An entry takes its position's quantizer, not its subband's: with the two
+  differing under 3 profiles, samples coded at the position's quantizer were found and those at
+  the subband's weren't. Positions 6 and 7 take, for `maxSB` 0 to 7, the quantizers table 9-24's
+  formula gives subbands 6, 6, 6, 6, 6, 4, 0, 0 and 7, 7, 7, 7, 7, 6, 4, 3: found from the values
+  of random samples under each of the 256 profiles, each fitting one quantizer to a residual
+  energy of 1e-14. Positions 8 and 9 take their own: it fits 118 and 116 of the 128 profiles
+  of `maxSB` 4 to 7, and no quantizer fits the rest, whose random bits read on into later
+  entries.
+- **Grid 2.** The second band's values, one for each 2 samples, take their level away from
+  subbands 10 to 17, the third band's from subbands 18 to 31, noise included: a group of 3s
+  lowered subbands 10 to 12's first 16 samples by 3 levels and left subbands 7 and 9 as they
+  were.
+- **What the chunk needs.** ffmpeg reads it only with grid 1, the high resolution grid chunk and
+  a first time samples chunk in the frame: without any one of them, an entry's samples weren't
+  found.
+- **After the entries.** Table 9-25 goes on with the second channel's grid 1 and grid 2 and its
+  time samples; ffmpeg's decoder reads none of it. With random bits after 12 entries (60 to 1,800
+  of them, 30 frames under each of 2 profiles and 12 under each of 2 more), its output was bit
+  for bit the same as with none, and the noise generator drew as many values. In 21 of the real
+  track's 151 frames the chunk holds 39 to 572 bits after its 12 entries.
+- **Running out.** The stereo byte and the method bit are read as in the first chunk (20 bits or
+  more left) and the samples as in the first chunk. 128 chunks cut at random within 4 bytes
+  before to 5 bytes after an entry's index, stereo byte or method bit, under random profiles,
+  indices and stereo bytes, decode as these rules say.
+- **Noise.** A subband whose samples were read in part draws noise for the rest as it is read,
+  before the frame's draws for the subbands not coded: a chunk ending one 8-level sample short
+  moved subband 2's noise one value on, and a chunk cut 8 samples into subband 10 left that
+  subband's last 120 samples at the frame's first 120 values. Those values take the full noise
+  scale (0.277 539 44 times their level's amplitude, to 4e-8), without the shape the noise of
+  subbands from 10 on has.
+
+Checked: `lbr-second.dtshd`, all 12 entries with grid 2's bands and grid 3 through their
+escapes, after a whole first chunk and after LPC codes alone, indices below 6 and repeated, each
+`maxSB` under 4 levels and steepnesses that give positions 0 to 7 other quantizers, 2, 3 and 5
+levels, chunks cut within a subband's samples, within the grid 3 values before position 12 and
+within a subband's, and after a first chunk cut short, decodes in Pieria to within 1.2e-6 of
+each sample plus its block's RMS of ffmpeg on both channels (frame RMS up to 0.011), but 1.8e-8
+in its frame without grid 1 and the next, where ffmpeg adds its floor; `lbr-second-24.dtshd`
+and `lbr-second-32.dtshd`, at bit rates that set `G3AvgOnlyStartSB` to 24 and 32, to within
+1.1e-6. The real track with each frame's grid 1 chunk ended after its averages decodes to
+within 3.1e-7 of ffmpeg over all 151 frames (129 dB from the difference), against 3.3e-7
+without its second time samples chunks before; the whole real track is still 14.8 dB from
+ffmpeg's output: grid 1's stereo part isn't decoded.
+
 ## What DTS's patent adds
 
 US 7,548,853 ("Scalable compressed audio bit stream and codec using a hierarchical filterbank and
@@ -561,8 +643,8 @@ beyond their outline, and no random generator.
 What a decoder still needs, none of which the specification or the patent gives in usable form:
 
 1. the partial stereo grid's layout in active frames;
-2. the time samples of subbands 6 to 31 (the second time samples chunk), and grid 2's and grid
-   3's values past 56, which table 9-27 says are 0 and 16;
-3. grids 2 and 3 beyond subband 5 (9.6.3.4);
+2. grid 2's and grid 3's values past 56, which table 9-27 says are 0 and 16;
+3. how ffmpeg's decoder would decode a second time samples chunk's second part, which it
+   doesn't read for the embedded stereo downmix;
 4. LFE interpolation and band limit resampling, which this stream doesn't exercise in ffmpeg's
    stereo output.

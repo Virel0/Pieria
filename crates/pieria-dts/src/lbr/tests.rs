@@ -3,6 +3,7 @@ mod low;
 mod lpc;
 mod noise;
 pub(super) mod samples;
+mod second;
 mod writer;
 
 use pieria_core::Error;

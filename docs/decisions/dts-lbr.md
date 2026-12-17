@@ -75,6 +75,17 @@ scale factors and LPC for each half of the frame in each channel, match the craf
 ffmpeg adds in its frame without grid 1. The real track without its second time samples chunks
 and grid 1's stereo part matches to 3.3e-7.
 
+Stage 6, the second time samples chunk: grid 2's second and third bands and up to 12 entries,
+each a subband index, its grid 3 values the first time the subband comes in the frame (those of
+every subband up to `G3AvgOnlyStartSB` before the seventh entry, which the original bit rate
+sets), a stereo byte and the first channel's samples, under the quantizer of the entry's
+position. ffmpeg's decoder reads nothing after the entries, so neither does Pieria. A subband
+read in part draws noise for its rest as it is read, at the full noise scale. It matches the
+crafted streams `lbr-second.dtshd`, `lbr-second-24.dtshd` and `lbr-second-32.dtshd` against
+ffmpeg's whole output to within 1e-6 of each sample plus its block's RMS, plus 3e-8 for
+rounding where samples are small and for the floor ffmpeg adds in their frame without grid 1;
+the real track without grid 1's stereo part matches to 3.1e-7.
+
 Filters with poles near the unit circle carry single precision's rounding on, so that the two
 decoders drift apart (to 0.24 of the frame's RMS with every code 14), and ffmpeg is as far from
 the exact filter as Pieria is: its output there is its own rounding, which can't be matched
