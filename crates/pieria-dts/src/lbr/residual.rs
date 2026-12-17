@@ -1,9 +1,11 @@
-//! The residual part (9.6.3), as far as measured: white noise substituted for the time samples of
-//! subbands 2 to 31 of the first channel pair, scaled by grid 1 (table 9-29), and its subband
-//! samples turned into lines of the tonal part's spectra by 8-point MDCTs and the aliasing
-//! cancellation of 9.6.4. What `docs/observations/dts-lbr.md` records of ffmpeg's decoder
-//! settles each step; the grids that refine grid 1 and the time samples aren't decoded yet.
+//! The residual part (9.6.3), as far as measured: the time samples of subbands 2 to 5 of the
+//! first channel pair's first channel, white noise substituted for those of subbands 2 to 31 not
+//! coded, both scaled by grid 1 (table 9-29) and, from subband 4 on, grid 2's first band and
+//! grid 3, and the subband samples turned into lines of the tonal part's spectra by 8-point MDCTs
+//! and the aliasing cancellation of 9.6.4. What `docs/observations/dts-lbr.md` records of
+//! ffmpeg's decoder settles each step; the other time samples and grids aren't decoded yet.
 
+pub(super) mod samples;
 pub(super) mod tables;
 
 use pieria_core::Error;
@@ -11,6 +13,7 @@ use pieria_core::Error;
 use super::bits::Clamped;
 use super::synthesis::{SPECTRA, Synthesis};
 use super::tables::{MAX_LEVEL, amplitude};
+use samples::{GRID_2, GRIDDED, TimeSamples};
 use tables::{AVERAGE, CHANGE, DISTANCE, FIRST, LEVELS};
 
 /// Grid 1's bands in a chunk at 48 kHz, and the values of each in a frame.
@@ -25,9 +28,9 @@ const LOW: usize = 2;
 /// Samples of a subband in a frame, and those that share a grid 1 value.
 const SAMPLES: usize = 128;
 const SPAN: usize = SAMPLES / VALUES;
-/// Noise values ffmpeg's decoder draws in each frame: 128 for each of subbands 2 to 31 of both
-/// channels of the first pair, the first channel's first.
-const DRAWS: usize = 2 * (SUBBANDS - LOW) * SAMPLES;
+/// Noise values ffmpeg's decoder draws in each frame for the first pair's second channel, after
+/// those for each sample of subbands 2 to 31 of the first channel that isn't coded.
+const SECOND_DRAWS: usize = (SUBBANDS - LOW) * SAMPLES;
 /// The noise generator: state · `MULTIPLIER` + `INCREMENT` modulo 2^32, from state 1 when the
 /// decoder starts; each value is the new state as a signed 32-bit number over 2^31.
 const MULTIPLIER: u32 = 1_103_515_245;
@@ -39,10 +42,12 @@ const NOISE_SCALE: f32 = 0.277_539_44;
 const FULL_RATE: u32 = 32_000;
 const LOW_RATE: u32 = 14_000;
 const LOW_GAIN: [f32; 3] = [0.25, 0.5, 0.75];
-/// From subband [`SHAPED`] on, a sample is the noise value times `HIGH_GAIN` · (1 + `SHAPE` ·
-/// the scale's bit rate share · Σ k · |the same sample's noise value in subband k + 1|, k from 1
-/// to 4).
+/// From subband [`SHAPED`] on, a sample is the noise value times the scale, `HIGH_GAIN` and
+/// (1 + `SHAPE` · Σ |the same sample of subbands 2 to 5 before its level| / `SHAPE_UNIT`), the
+/// sample before its level being a noise value times its share of the scale, or a time sample's
+/// value times its own scale.
 const SHAPED: usize = 10;
+const SHAPE_UNIT: f32 = NOISE_SCALE / 4.0;
 const HIGH_GAIN: f32 = 0.5;
 const SHAPE: f32 = 0.098_125;
 /// 9.6.4's aliasing cancellation, between subbands i and i + 1 for i from [`ALIASED`] on.
@@ -106,32 +111,33 @@ impl Residual {
         self.tails = [[0.0; 4]; SUBBANDS];
     }
 
-    /// Draws the frame's noise, scales it by `grid` (the first pair's grid 1 chunk: the bytes
-    /// from its start to the end of the frame chunk, and its length) and adds the
-    /// subbands' lines to both output channels' spectra. Without a grid 1 chunk the noise is
-    /// drawn and left out, so that only the frame before's last samples sound on: there
-    /// ffmpeg's decoder adds a floor at most 2.4e-8, which is left out until the residual part
-    /// is whole (`docs/decisions/dts-lbr.md`).
+    /// Takes the frame's time samples, draws noise for the samples not coded, scales both by
+    /// `grid` (the first pair's grid 1 chunk: the bytes from its start to the end of the frame
+    /// chunk, and its length) and grids 2 and 3, and adds the subbands' lines to both output
+    /// channels' spectra. Without a grid 1 chunk the samples are left out, so that only the
+    /// frame before's last samples sound on: there ffmpeg's decoder adds a floor at most 2.4e-8,
+    /// which is left out until the residual part is whole (`docs/decisions/dts-lbr.md`).
     /// `channel_rate` is the scaled bit rate for each full-band channel.
     pub(super) fn frame(
         &mut self,
         grid: Option<(&[u8], usize)>,
+        time: &TimeSamples,
         channel_rate: u32,
         synthesis: &mut Synthesis,
     ) {
         let mut noise = [[0.0f32; SAMPLES]; SUBBANDS];
-        for row in noise.iter_mut().skip(LOW) {
-            for v in row.iter_mut() {
+        for (row, &count) in noise.iter_mut().zip(&time.count).skip(LOW) {
+            for v in row.iter_mut().skip(count) {
                 *v = self.draw();
             }
         }
-        for _ in 0..DRAWS / 2 {
+        for _ in 0..SECOND_DRAWS {
             self.draw();
         }
         let rate = channel_rate.clamp(LOW_RATE, FULL_RATE) - LOW_RATE;
         let gain = (0.85 + 0.15 * f64::from(rate) / f64::from(FULL_RATE - LOW_RATE)) as f32;
         let samples = match grid {
-            Some((data, len)) => scaled(&noise, &read_grid(data, len), gain),
+            Some((data, len)) => scaled(&noise, time, &read_grid(data, len), gain),
             None => [[0.0; SAMPLES]; SUBBANDS],
         };
         self.transform(&samples, synthesis);
@@ -197,41 +203,61 @@ fn cancel(lines: &mut [f32], low: usize, al: f32) {
     }
 }
 
-/// Each subband's samples: its noise values scaled by its level's amplitude, for each grid 1
-/// value, at `gain`, the scale's share for the bit rate.
-fn scaled(noise: &Subbands, grid: &Grid, gain: f32) -> Subbands {
+/// Each subband's samples: its time samples where coded, else its noise values, scaled by its
+/// level's amplitude for each sample, at `gain`, the noise scale's share for the bit rate.
+fn scaled(noise: &Subbands, time: &TimeSamples, grid: &Grid, gain: f32) -> Subbands {
+    let mut out = [[0.0; SAMPLES]; SUBBANDS];
+    for (subband, row) in out.iter_mut().enumerate().take(SHAPED).skip(LOW) {
+        let share = gain * NOISE_SCALE * LOW_GAIN.get(subband - LOW).copied().unwrap_or(1.0);
+        for (i, s) in row.iter_mut().enumerate() {
+            *s = unscaled(noise, time, subband, i, share);
+        }
+    }
     let mut shape = [0.0f32; SAMPLES];
     for (i, s) in shape.iter_mut().enumerate() {
-        let sum: f32 = (1..=4)
-            .map(|k| {
-                let u = noise.get(k + 1).and_then(|row| row.get(i)).copied();
-                k as f32 * u.unwrap_or(0.0).abs()
-            })
+        let sum: f32 = (LOW..LOW + 4)
+            .filter_map(|k| out.get(k).and_then(|row| row.get(i)))
+            .map(|v| v.abs())
             .sum();
-        *s = HIGH_GAIN * (1.0 + SHAPE * gain * sum);
+        *s = HIGH_GAIN * (1.0 + SHAPE * sum / SHAPE_UNIT);
     }
-    let mut out = [[0.0; SAMPLES]; SUBBANDS];
-    for (subband, (row, from)) in out.iter_mut().zip(noise).enumerate().skip(LOW) {
-        let share = LOW_GAIN.get(subband - LOW).copied().unwrap_or(1.0);
-        for (t, (span, values)) in row
-            .as_chunks_mut::<SPAN>()
-            .0
-            .iter_mut()
-            .zip(from.as_chunks::<SPAN>().0)
-            .enumerate()
-        {
-            let scale = gain * NOISE_SCALE * level_amplitude(grid.level(subband, t));
-            for (k, (s, u)) in span.iter_mut().zip(values).enumerate() {
-                let weight = if subband < SHAPED {
-                    share
-                } else {
-                    shape.get(t * SPAN + k).copied().unwrap_or(0.0)
-                };
-                *s = scale * weight * u;
-            }
+    for (subband, row) in out.iter_mut().enumerate().skip(SHAPED) {
+        for (i, s) in row.iter_mut().enumerate() {
+            let weight = shape.get(i).copied().unwrap_or(0.0);
+            *s = unscaled(noise, time, subband, i, gain * NOISE_SCALE * weight);
+        }
+    }
+    for (subband, row) in out.iter_mut().enumerate().skip(LOW) {
+        for (i, s) in row.iter_mut().enumerate() {
+            *s *= level_amplitude(level(grid, time, subband, i));
         }
     }
     out
+}
+
+/// Sample `i` of subband `subband` before its level: its time sample times their scale where
+/// coded, else its noise value times `scale`.
+fn unscaled(noise: &Subbands, time: &TimeSamples, subband: usize, i: usize, scale: f32) -> f32 {
+    let at = |rows: &Subbands| rows.get(subband).and_then(|r| r.get(i)).copied();
+    let coded = time.count.get(subband).is_some_and(|&n| i < n);
+    if coded {
+        at(&time.values).unwrap_or(0.0) * samples::SCALE
+    } else {
+        at(noise).unwrap_or(0.0) * scale
+    }
+}
+
+/// The level of sample `i` of subband `subband`: grid 1's for its 16 samples, less grid 2's
+/// first band's for its 2 samples in subbands 4 to 9, less its grid 3 value (less 16) for its 16
+/// samples, all modulo 256.
+fn level(grid: &Grid, time: &TimeSamples, subband: usize, i: usize) -> u8 {
+    let mut level = grid.level(subband, i / SPAN);
+    if (GRIDDED..SHAPED).contains(&subband) {
+        let g2 = time.grid_2.get(i * GRID_2 / SAMPLES).copied().unwrap_or(0);
+        level = level.wrapping_sub(g2);
+    }
+    let g3 = time.grid_3.get(subband).and_then(|row| row.get(i / SPAN));
+    level.wrapping_sub(g3.copied().unwrap_or(0))
 }
 
 /// Grid 1 as read: each band's 8 values, then the grid 3 averages less 16, all kept as bytes

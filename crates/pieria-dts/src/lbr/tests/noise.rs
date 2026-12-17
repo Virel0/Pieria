@@ -9,7 +9,7 @@ type Band<'a> = (u32, &'a [(u32, i32)]);
 
 /// A grid 1 chunk for 48 kHz: nine bands, the ones not given flat at 0, then 29 grid 3
 /// averages, 16 (no change) where not given.
-fn grid(bands: &[Band<'_>], averages: &[(usize, u32)]) -> Vec<u8> {
+pub(super) fn grid(bands: &[Band<'_>], averages: &[(usize, u32)]) -> Vec<u8> {
     let mut w = Lsb::default();
     for b in 0..9 {
         let (first, steps): Band<'_> = bands.get(b).copied().unwrap_or((0, &[(7, 0)]));

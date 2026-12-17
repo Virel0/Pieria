@@ -104,3 +104,12 @@ python3 lbr_high.py > lbr-high-reference.txt
 # ffmpeg's decode of it, sampled.
 PIERIA_WRITE_CRAFTED="$PWD" cargo test --quiet -p pieria-dts --lib crafted_lbr_cut_file_is_current
 python3 lbr_cut.py > lbr-cut-reference.txt
+# lbr-samples.dtshd, first time samples chunks under each quantizer, from the same writer, and
+# lbr-samples-reference.txt, ffmpeg's decode of it, sampled.
+PIERIA_WRITE_CRAFTED="$PWD" cargo test --quiet -p pieria-dts --lib crafted_lbr_samples_file_is_current
+python3 lbr_samples.py > lbr-samples-reference.txt
+# lbr-edges.dtshd, first time samples chunks under quantizers that tell subbands apart and cut at
+# the edges of what ffmpeg reads, from the same writer, and lbr-edges-reference.txt, ffmpeg's
+# decode of its left channel, the same as its right, sampled.
+PIERIA_WRITE_CRAFTED="$PWD" cargo test --quiet -p pieria-dts --lib crafted_lbr_edges_file_is_current
+python3 lbr_edges.py > lbr-edges-reference.txt

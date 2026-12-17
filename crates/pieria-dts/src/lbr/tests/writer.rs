@@ -60,6 +60,11 @@ impl Lsb {
         self.put(value, n);
     }
 
+    /// The bits written.
+    pub(super) fn len(&self) -> usize {
+        self.bits.len()
+    }
+
     pub(super) fn bytes(&self) -> Vec<u8> {
         let mut out = vec![0u8; self.bits.len().div_ceil(8)];
         for (i, &b) in self.bits.iter().enumerate() {
