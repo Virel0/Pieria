@@ -25,8 +25,12 @@ enum Part {
 /// and codes 6, as ffmpeg's decoder takes them with other arithmetic; codes 13, then codes 14
 /// at a level low enough for its samples to stay within the bound, whose error codes 7 carry
 /// on; codes 15, which diverge, then codes 8, which ffmpeg's decoder doesn't recover from, then
-/// a frame without the chunks, which does; then a set within the limit.
-const RUNS: [(usize, u32, Part, [u32; 8]); 12] = [
+/// a frame without the chunks, which does; then a set within the limit. Then, in subbands 0 and
+/// 1 and in subband 2, a set past the limit whose error a set within it carries on, missed by
+/// coefficients rounded at each step of their recursion rather than in fused multiply-adds; and
+/// after a silent frame without the chunks, [`DECAYING`] and [`GROWING`], whose samples are
+/// silent after their first frame.
+const RUNS: [(usize, u32, Part, [u32; 8]); 21] = [
     (2, 30, Part::Both, [8; 8]),
     (6, 30, Part::Subband2, [8, 5, 9, 8, 7, 3, 8, 2]),
     (6, 30, Part::Low, [8, 5, 9, 8, 7, 3, 8, 2]),
@@ -39,7 +43,21 @@ const RUNS: [(usize, u32, Part, [u32; 8]); 12] = [
     (4, 30, Part::Both, [8; 8]),
     (1, 30, Part::Neither, [8; 8]),
     (5, 30, Part::Both, [7, 8, 9, 9, 8, 8, 6, 8]),
+    (3, 30, Part::Low, [10, 13, 2, 3, 12, 8, 11, 6]),
+    (7, 30, Part::Low, [10, 8, 7, 8, 9, 5, 10, 3]),
+    (3, 30, Part::Subband2, [3, 10, 3, 2, 11, 9, 9, 14]),
+    (7, 30, Part::Subband2, [7, 11, 10, 6, 6, 6, 6, 11]),
+    (1, 60, Part::Neither, [8; 8]),
+    (1, 1, Part::Subband2, DECAYING),
+    (7, 60, Part::Subband2, DECAYING),
+    (1, 1, Part::Subband2, GROWING),
+    (5, 60, Part::Subband2, GROWING),
 ];
+
+/// Two sets past the drift limit whose filters decay and grow in single precision with the
+/// coefficients' recursion done in fused multiply-adds, and the other way round without them.
+const DECAYING: [u32; 8] = [15, 12, 14, 14, 0, 0, 0, 2];
+const GROWING: [u32; 8] = [15, 14, 1, 0, 1, 0, 0, 2];
 
 /// The probe stream: grid 1 flat in every frame, and the chunks of [`RUNS`], every sample read
 /// at 16 levels.
@@ -134,9 +152,61 @@ fn frames_taken_as_matching_match_ffmpeg() {
         assert!(close(ours as f32, rms, rms), "{line}: RMS {ours}");
         checked += 1;
     }
-    // Codes 8 at the start, codes 7 once codes 13's error has died away, and the set within the
-    // limit once the divergence is cleared.
+    // Codes 8 at the start, codes 7 once codes 13's error has died away, the set within the
+    // limit once the divergence is cleared, the sets within the limit once the error carried
+    // over has died away, and the silent frame.
     let taken: Vec<usize> = (0..matching.len()).filter(|&i| matching[i]).collect();
-    assert_eq!(taken, [0, 1, 28, 29, 52, 53, 54, 55]);
+    assert_eq!(
+        taken,
+        [
+            0, 1, 28, 29, 52, 53, 54, 55, 62, 63, 64, 65, 72, 73, 74, 75, 76
+        ]
+    );
     assert_eq!(checked, 2 * 16 * taken.len());
+}
+
+/// Past the drift limit no frame matches ffmpeg's decoder, but whether its filter decays or grows
+/// is decided by its coefficients alone: the left channel's RMS in each frame of the runs of
+/// [`DECAYING`] and [`GROWING`] is within a factor of 4 of ffmpeg's (2.4 at most), where with the
+/// coefficients' recursion rounded at each step it is 11 times ffmpeg's within 4 frames of the
+/// first and 26 times below it in the fifth of the second.
+#[test]
+fn filters_past_the_drift_limit_decay_and_grow_as_ffmpeg_s() {
+    let data = crafted_drift();
+    let mut decoder = LbrDecoder::new();
+    let mut left = Vec::new();
+    let mut at = 0;
+    while at < data.len() {
+        let (frame, len) = decoder.decode(&data[at..]).unwrap();
+        left.extend_from_slice(frame.audio.channel(0).unwrap());
+        at += len;
+    }
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files");
+    let text = std::fs::read_to_string(folder.join("lbr-drift-reference.txt")).unwrap();
+    let mut energy = vec![0.0f64; left.len() / 4096];
+    for line in text.lines().filter(|l| l.starts_with("0 ")) {
+        let fields: Vec<&str> = line.split(' ').collect();
+        let block = fields[1].parse::<usize>().unwrap();
+        energy[block / 16] += fields[2].parse::<f64>().unwrap().powi(2) / 16.0;
+    }
+    let mut first = 0;
+    let mut frames = Vec::new();
+    for (count, _, _, codes) in RUNS {
+        if codes == DECAYING || codes == GROWING {
+            frames.extend(first..first + count);
+        }
+        first += count;
+    }
+    assert_eq!(frames.len(), 14);
+    for f in frames {
+        let ours = left[f * 4096..][..4096]
+            .iter()
+            .map(|&s| f64::from(s).powi(2))
+            .sum::<f64>();
+        let ratio = (ours / 4096.0 / energy[f]).sqrt();
+        assert!(
+            (0.25..=4.0).contains(&ratio),
+            "frame {f}: {ratio} of ffmpeg's RMS"
+        );
+    }
 }
