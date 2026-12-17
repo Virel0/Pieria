@@ -221,3 +221,63 @@ fn crafted_lbr_high_file_is_current() {
         );
     }
 }
+
+/// The crafted stream for grid 1 chunks cut short, each frame with one so that ffmpeg adds no
+/// noise of its own: cut where a value starts with 20 bits left, which is read, and with 19,
+/// which ends the reading; cut within a band; cut within the averages, which are read on into
+/// the bytes after the chunk, followed by chunks of three kinds; and a chunk too short for
+/// anything.
+pub(crate) fn crafted_cut() -> Vec<u8> {
+    let ones: &[(u32, i32)] = &[(1, 1); 7];
+    let flat = |v: u32| -> Band<'static> { (v, &[(7, 0)]) };
+    let mut out = Vec::new();
+    let mut put = |kids: Vec<Vec<u8>>| out.extend(frame(Some(FIVE_ONE), &kids, true));
+    let rest = [flat(30); 8];
+    for first in [15, 11] {
+        let bands: Vec<Band<'_>> = [(first, ones)].into_iter().chain(rest).collect();
+        put(vec![chunk(0x30, &grid(&bands, &[])[..3], false)]);
+    }
+    let bands: [Band<'_>; 6] = [
+        (20, &[(3, 6), (4, -10)]),
+        (25, &[(2, 3), (5, 0)]),
+        flat(33),
+        flat(28),
+        flat(35),
+        flat(30),
+    ];
+    put(vec![chunk(0x30, &grid(&bands, &[])[..9], false)]);
+    let loud = grid(&[flat(40); 9], &[(10, 21)]);
+    let after = [
+        chunk(0x7e, &[0xff; 30], false),
+        chunk(0x7d, &[0x0f; 5], false),
+        chunk(0x7e, &[0x33; 20], true),
+    ];
+    for (cut, next) in [42, 42, 43].into_iter().zip(after) {
+        put(vec![chunk(0x30, &loud[..cut], false), next]);
+    }
+    put(vec![chunk(0x30, &loud[..2], false)]);
+    let averages = [(0, 3), (7, 30), (20, 9), (27, 21), (28, 40)];
+    let whole = grid(&[flat(36); 9], &averages);
+    put(vec![
+        chunk(0x30, &whole, false),
+        chunk(0x7e, &[0xa5; 8], false),
+    ]);
+    out
+}
+
+/// Writes the crafted stream for grid 1 chunks cut short as [`crafted_lbr_noise_file_is_current`]
+/// does.
+#[test]
+fn crafted_lbr_cut_file_is_current() {
+    let name = "lbr-cut.dtshd";
+    let data = crafted_cut();
+    if let Some(out) = std::env::var_os("PIERIA_WRITE_CRAFTED") {
+        std::fs::write(std::path::Path::new(&out).join(name), &data).unwrap();
+    } else {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files");
+        assert!(
+            std::fs::read(folder.join(name)).unwrap() == data,
+            "{name} differs"
+        );
+    }
+}
