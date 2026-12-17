@@ -92,6 +92,7 @@ python3 xll_ext.py x96 > xll-x96-reference.txt
 PIERIA_WRITE_CRAFTED="$PWD" cargo test --quiet -p pieria-dts --lib crafted_lbr_file_is_current
 python3 lbr.py > lbr-reference.txt
 # lbr-noise.dtshd, grid 1 chunks whose noise ffmpeg adds, from the same writer, and
-# lbr-noise-reference.txt, ffmpeg's decode of it, sampled.
+# lbr-noise-reference.txt, ffmpeg's decode of it, sampled, and lbr-noise-floor.f32, a frame of it
+# at level 0.
 PIERIA_WRITE_CRAFTED="$PWD" cargo test --quiet -p pieria-dts --lib crafted_lbr_noise_file_is_current
 python3 lbr_noise.py > lbr-noise-reference.txt

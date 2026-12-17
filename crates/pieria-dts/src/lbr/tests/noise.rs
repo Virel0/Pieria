@@ -33,8 +33,9 @@ fn grid(bands: &[Band<'_>], averages: &[(usize, u32)]) -> Vec<u8> {
 
 /// The crafted noise stream: grid 1 in the bands that reach subbands 2 to 9 alone, flat and
 /// changing within the frame, through the escape, past the highest level and below 0, with
-/// grid 3 averages, under a tone, cut short by a distance past the eighth value, and frames
-/// without it, after which the frame before's last samples still sound.
+/// grid 3 averages, under a tone, cut short by a distance past the eighth value, frames
+/// without it, after which the frame before's last samples still sound, and two frames at level
+/// 0 throughout, the second of which `lbr-noise-floor.f32` holds.
 pub(crate) fn crafted() -> Vec<u8> {
     let flat = |v: u32| -> Band<'static> { (v, &[(7, 0)]) };
     let mut out = Vec::new();
@@ -79,6 +80,9 @@ pub(crate) fn crafted() -> Vec<u8> {
     // Frames 6 and 7: none.
     put(vec![]);
     put(vec![]);
+    // Frames 8 and 9: every band at level 0.
+    put(vec![chunk(0x30, &grid(&[], &[]), false)]);
+    put(vec![chunk(0x30, &grid(&[], &[]), false)]);
     out
 }
 

@@ -113,3 +113,28 @@ fn grid_1_noise_matches_ffmpeg() {
     }
     assert_eq!(lines, 2 * channels[0].len() / 256);
 }
+
+/// Level 0's noise, at most about 1e-9, hides under [`near`]'s allowance, so its amplitude is
+/// checked on its own: Pieria's frame 9 of the noise stream, where every band is at level 0,
+/// projected onto ffmpeg's (`tests/files/lbr-noise-floor.f32`) gives 1. ffmpeg's noise in the
+/// subbands Pieria leaves out lies in other lines and barely projects: the projection is 1.008,
+/// and level 0 a quarter level louder (2^−2 of level 2's) gives 0.847.
+#[test]
+fn level_0_noise_matches_ffmpeg() {
+    let channels = decode("lbr-noise.dtshd");
+    let files = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files");
+    let bytes = std::fs::read(files.join("lbr-noise-floor.f32")).unwrap();
+    let want: Vec<f64> = bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&b| f64::from(f32::from_le_bytes(b)))
+        .collect();
+    assert_eq!(want.len(), 1024);
+    let got = &channels[0][9 * 4096..9 * 4096 + 1024];
+    let dot: f64 = got.iter().zip(&want).map(|(&g, w)| f64::from(g) * w).sum();
+    let power: f64 = got.iter().map(|&g| f64::from(g).powi(2)).sum();
+    assert!(power > 0.0);
+    let ratio = dot / power;
+    assert!((ratio - 1.0).abs() < 0.03, "projection {ratio}");
+}
