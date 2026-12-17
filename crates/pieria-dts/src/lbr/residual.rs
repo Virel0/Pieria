@@ -3,31 +3,33 @@
 //! chunk codes, white noise substituted for those of subbands 2 to 31 not coded, both scaled by
 //! grid 1 (table 9-29) and, from subband 4 on, grids 2 and 3, the LPC synthesis of subbands 0 to
 //! 2, and each channel's subband samples turned into lines of the tonal part's spectra by 8-point
-//! MDCTs and the aliasing cancellation of 9.6.4. What `docs/observations/dts-lbr.md` records of
-//! ffmpeg's decoder settles each step; grid 1's stereo part isn't decoded yet.
+//! MDCTs and the aliasing cancellation of 9.6.4, each channel's samples first taking grid 1's
+//! stereo gains. What `docs/observations/dts-lbr.md` records of ffmpeg's decoder settles each
+//! step.
 
+mod grid;
 pub(super) mod low;
 mod lpc;
 pub(super) mod samples;
 mod second;
+mod stereo;
 pub(super) mod tables;
 
-use pieria_core::Error;
-
-use super::bits::Clamped;
 use super::synthesis::{SPECTRA, Synthesis};
 use super::tables::{MAX_LEVEL, amplitude};
+use grid::{Grid, read_grid};
 use low::LowBands;
 use lpc::Lpc;
 use samples::{GRID_2, GRIDDED, TimeSamples};
+use stereo::{GROUPS, Stereo};
 use tables::GRID_2_BAND;
-use tables::{AVERAGE, CHANGE, DISTANCE, FIRST, LEVELS};
 
 /// Grid 1's bands in a chunk at 48 kHz, and the values of each in a frame.
 const BANDS: usize = 9;
 const VALUES: usize = 8;
-/// The grid 3 averages that follow them, one for each subband from [`AVERAGED`] on.
-const AVERAGES: usize = 29;
+/// The grid 3 averages that follow them, one for each subband from [`AVERAGED`] on: ffmpeg's
+/// decoder reads 28, where table 9-23 has 29, the stereo part coming right after them.
+const AVERAGES: usize = 28;
 const AVERAGED: usize = 4;
 /// The subbands, and the first with noise (ffmpeg's decoder puts none in 0 and 1).
 const SUBBANDS: usize = 32;
@@ -100,6 +102,8 @@ pub(super) struct Residual {
     low_lpc: [[Lpc; CHANNELS]; LOW],
     /// How many frames from here on still sound a frame whose samples didn't match ffmpeg's.
     unmatched: u8,
+    /// Grid 1's stereo gains.
+    stereo: Stereo,
     /// The windowed MDCT's basis: `SHORT_WINDOW[n] · cos(π/4 (n + 2.5)(k + ½))`, row n.
     basis: [[f32; 4]; 8],
 }
@@ -120,6 +124,7 @@ impl Residual {
             lpc: Lpc::default(),
             low_lpc: Default::default(),
             unmatched: 0,
+            stereo: Stereo::new(),
             basis,
         }
     }
@@ -145,8 +150,9 @@ impl Residual {
     /// Without a grid 1 chunk the samples of subbands 2 and up are left out, so that only the
     /// frame before's last samples sound on: there ffmpeg's decoder adds a floor at most 2.4e-8,
     /// which is left out until the residual part is whole (`docs/decisions/dts-lbr.md`).
-    /// `channel_rate` is the scaled bit rate for each full-band channel. Whether every LPC
-    /// synthesis gave samples as ffmpeg's decoder does ([`Lpc::run`]).
+    /// Each channel's samples take grid 1's stereo gains. `channel_rate` is the scaled bit rate
+    /// for each full-band channel. Whether every LPC synthesis gave samples as ffmpeg's decoder
+    /// does ([`Lpc::run`]) and every stereo gain was measured.
     pub(super) fn frame(
         &mut self,
         grid: Option<(&[u8], usize)>,
@@ -188,15 +194,32 @@ impl Residual {
         }
         let rate = channel_rate.clamp(LOW_RATE, FULL_RATE) - LOW_RATE;
         let gain = (0.85 + 0.15 * f64::from(rate) / f64::from(FULL_RATE - LOW_RATE)) as f32;
-        let samples = match grid {
-            Some((data, len)) => scaled(&noise, time, &read_grid(data, len), gain),
+        let grid = grid.map(|(data, len)| read_grid(data, len));
+        let samples = match &grid {
+            Some(grid) => scaled(&noise, time, grid, gain),
             None => [[0.0; SAMPLES]; SUBBANDS],
         };
         let (mut left, mut right) = (samples, samples);
+        let stereo = grid.as_ref().and_then(|g| g.stereo.as_ref());
         let mut matching = true;
+        for (channel, rows) in [&mut left, &mut right].into_iter().enumerate() {
+            let mut gains = [[0.0; SAMPLES]; GROUPS];
+            matching &= self.stereo.gains(stereo, channel, &mut gains);
+            // Where the stereo part applies, the right channel's samples change sign in each 16
+            // samples whose bit of the subband's stereo byte is set.
+            let flipping = channel == 1 && stereo.is_some_and(|s| s.applies);
+            let rows = rows.iter_mut().zip(&time.stereo).skip(LOW);
+            for ((row, &flips), g) in rows.zip(gains.iter().flat_map(|g| [g; 4])) {
+                let flips = if flipping { flips } else { 0 };
+                for (i, (s, g)) in row.iter_mut().zip(g).enumerate() {
+                    *s *= if flips >> (i / SPAN) & 1 == 1 { -g } else { *g };
+                }
+            }
+        }
+        self.stereo.next(stereo);
         if let Some(row) = left.get_mut(LOW) {
             let read = time.count.get(LOW).is_some_and(|&n| n > 0);
-            matching = self.lpc.run(row, &[time.lpc], read);
+            matching &= self.lpc.run(row, &[time.lpc], read);
         }
         matching &= self.low_bands(low, &mut left, &mut right);
         self.transform(0, &left, synthesis);
@@ -389,103 +412,6 @@ fn level(grid: &Grid, time: &TimeSamples, subband: usize, i: usize) -> u8 {
     }
     let g3 = time.grid_3.get(subband).and_then(|row| row.get(i / SPAN));
     level.wrapping_sub(g3.copied().unwrap_or(0))
-}
-
-/// Grid 1 as read: each band's 8 values, then the grid 3 averages less 16, all kept as bytes
-/// (modulo 256), as ffmpeg's decoder keeps them.
-struct Grid {
-    bands: [[u8; VALUES]; BANDS],
-    averages: [u8; AVERAGES],
-}
-
-impl Grid {
-    /// The level of subband `subband` at grid 1 value `t`: its band's value, or between two
-    /// bands' values [`LEVELS`] weighs, less its grid 3 average from subband 4 on, modulo 256.
-    fn level(&self, subband: usize, t: usize) -> u8 {
-        let value = |b: u8| -> u32 {
-            let v = self.bands.get(usize::from(b)).and_then(|v| v.get(t));
-            u32::from(v.copied().unwrap_or(0))
-        };
-        let Some(&(a, b, w)) = subband.checked_sub(LOW).and_then(|i| LEVELS.get(i)) else {
-            return 0;
-        };
-        let w = u32::from(w);
-        let level = ((128 - w) * value(a) + w * value(b)) >> 7;
-        let average = subband
-            .checked_sub(AVERAGED)
-            .and_then(|i| self.averages.get(i))
-            .copied()
-            .unwrap_or(0);
-        (level as u8).wrapping_sub(average)
-    }
-}
-
-/// Reads a grid 1 chunk (table 9-29) of `len` bytes, the first of `data`, as ffmpeg's decoder
-/// does (`docs/observations/dts-lbr.md`). Its bands' reading stops where fewer than [`NEEDED`]
-/// bits are left before a value, or at a distance past a band's eighth value: the values read
-/// stay and the rest, the averages included, are 0. The averages are read to the end, on into
-/// the bytes after the chunk as [`Clamped`] reads them.
-fn read_grid(data: &[u8], len: usize) -> Grid {
-    let mut grid = Grid {
-        bands: [[0; VALUES]; BANDS],
-        averages: [0; AVERAGES],
-    };
-    let _ = read_into(&mut Clamped::new(data, len), &mut grid);
-    grid
-}
-
-/// [`read_grid`]'s reading: each band as [`read_band`] reads it, then the averages.
-fn read_into(r: &mut Clamped<'_>, grid: &mut Grid) -> Result<(), Error> {
-    for band in &mut grid.bands {
-        read_band(r, band)?;
-    }
-    for average in &mut grid.averages {
-        *average = (r.code(&AVERAGE)? as u8).wrapping_sub(16);
-    }
-    Ok(())
-}
-
-/// Reads a band of scale factors (table 9-29) into `band`: a first value, then pairs of a
-/// distance and a change until its eighth value, the values between taking their share of the
-/// change, truncated. Each code is read only while [`NEEDED`] bits or more are left; a distance
-/// past the eighth value is an error, the values read so far kept.
-fn read_band(r: &mut Clamped<'_>, band: &mut [u8; VALUES]) -> Result<(), Error> {
-    let broken = Error::Invalid {
-        at: 0,
-        what: "a DTS LBR grid 1 band past its eighth value",
-    };
-    let short = Error::Truncated { at: 0 };
-    let value_of = |r: &mut Clamped<'_>, table: &[(u8, u8)]| {
-        if r.left() < NEEDED {
-            return Err(short.clone());
-        }
-        r.code(table)
-    };
-    let mut value = value_of(r, &FIRST)? as i32;
-    if let Some(first) = band.first_mut() {
-        *first = value as u8;
-    }
-    let mut at = 0;
-    while at < VALUES - 1 {
-        let distance = value_of(r, &DISTANCE)? as usize + 1;
-        let code = value_of(r, &CHANGE)? as i32;
-        let change = if code & 1 == 1 {
-            (code + 1) / 2
-        } else {
-            -(code / 2)
-        };
-        if at + distance >= VALUES {
-            return Err(broken);
-        }
-        for k in 1..=distance {
-            if let Some(v) = band.get_mut(at + k) {
-                *v = (value + change * k as i32 / distance as i32) as u8;
-            }
-        }
-        value += change;
-        at += distance;
-    }
-    Ok(())
 }
 
 /// A residual level's amplitude: the tonal amplitudes, with level 0 at 2^−2.25 of level 2's,

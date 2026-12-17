@@ -171,6 +171,8 @@ pub(in crate::lbr) struct TimeSamples {
     pub(super) cut: [Option<usize>; 2],
     /// Subband 2's LPC codes for the pair's first channel, where read.
     pub(super) lpc: Option<[u8; ORDER]>,
+    /// Each coded subband's stereo byte, 0 where not read.
+    pub(super) stereo: [u8; SUBBANDS],
 }
 
 impl TimeSamples {
@@ -185,6 +187,7 @@ impl TimeSamples {
             grid_3_read: [false; SUBBANDS],
             cut: [None; 2],
             lpc: None,
+            stereo: [0; SUBBANDS],
         }
     }
 
@@ -221,7 +224,7 @@ impl TimeSamples {
                 self.read_grid_3(r, subband)?;
             }
             if r.left >= NEEDED {
-                r.skip(8)?;
+                *self.stereo.get_mut(subband)? = r.bits(8)? as u8;
             }
             // The coding method: Huffman codes or packing, which tells only 3 levels apart.
             let packed = r.need(NEEDED)?.bits(1)? == 0;

@@ -51,7 +51,7 @@ impl TimeSamples {
                 self.read_grid_3(r, subband)?;
             }
             if r.left >= NEEDED {
-                r.skip(8)?;
+                *self.stereo.get_mut(subband)? = r.bits(8)? as u8;
             }
             let packed = r.need(NEEDED)?.bits(1)? == 0;
             let quantizer = quantizer_of(profile, position);

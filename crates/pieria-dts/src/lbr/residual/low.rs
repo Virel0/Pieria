@@ -4,9 +4,10 @@
 //! channel's scale factors, all as `docs/observations/dts-lbr.md` records of ffmpeg's decoder.
 //! Where the chunk runs out, the samples not read are 0, and so are the scale factors.
 
+use super::grid::read_band;
 use super::lpc::{ORDER, SETS};
 use super::samples::{Bits, NEEDED, quantizer_of, read_samples};
-use super::{CHANNELS, LOW, SAMPLES, VALUES, read_band};
+use super::{CHANNELS, LOW, SAMPLES, VALUES};
 use crate::lbr::bits::Clamped;
 
 /// The bits of a set of LPC codes, read where as many bits are left.

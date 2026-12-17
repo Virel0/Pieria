@@ -4,6 +4,7 @@ mod lpc;
 mod noise;
 pub(super) mod samples;
 mod second;
+mod stereo;
 mod writer;
 
 use pieria_core::Error;

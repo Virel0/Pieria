@@ -133,3 +133,7 @@ PIERIA_WRITE_CRAFTED="$PWD" cargo test --quiet -p pieria-dts --lib crafted_lbr_s
 for name in lbr-second lbr-second-24 lbr-second-32; do
     python3 lbr_second.py "$name.dtshd" > "$name-reference.txt"
 done
+# lbr-stereo.dtshd, grid 1 stereo parts, from the same writer, and lbr-stereo-reference.txt,
+# ffmpeg's decode of both channels, sampled.
+PIERIA_WRITE_CRAFTED="$PWD" cargo test --quiet -p pieria-dts --lib crafted_lbr_stereo_file_is_current
+python3 lbr_stereo.py > lbr-stereo-reference.txt

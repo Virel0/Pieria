@@ -60,6 +60,11 @@ impl Lsb {
         self.put(value, n);
     }
 
+    /// Takes the last `n` bits away.
+    pub(super) fn drop_last(&mut self, n: usize) {
+        self.bits.truncate(self.bits.len().saturating_sub(n));
+    }
+
     /// The bits written.
     pub(super) fn len(&self) -> usize {
         self.bits.len()

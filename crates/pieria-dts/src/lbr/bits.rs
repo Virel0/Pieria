@@ -90,6 +90,11 @@ impl<'a> Clamped<'a> {
         self.end.saturating_sub(self.at)
     }
 
+    /// Whether the reader has moved past the chunk's end.
+    pub(super) fn overran(&self) -> bool {
+        self.at > self.end
+    }
+
     /// The bit at `pos`, 0 past the data.
     fn bit_at(&self, pos: usize) -> u32 {
         self.data
