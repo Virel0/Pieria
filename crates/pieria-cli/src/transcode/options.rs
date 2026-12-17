@@ -13,9 +13,6 @@ use crate::gpu_decode::process::Wanted as Processing;
 
 /// The QP used when neither `--qp` nor `--bitrate` is given, as `gpu-encode` uses.
 const DEFAULT_QP: u8 = 23;
-/// AV1's quantizer index without `--qp` or `--bitrate`, as `nvenc-encode` uses: about the
-/// quality the others get at QP 23 (`docs/decisions/nvenc-hevc-av1.md`).
-const DEFAULT_AV1_QP: u8 = 90;
 /// The least `--offset-ms` fMP4 segments with audio take: room for the AAC encoder's priming
 /// (1,024 samples, 140 ms at its lowest rate) with the times of every run alike.
 pub(crate) const FMP4_AUDIO_OFFSET_MS: i64 = 1000;
@@ -126,7 +123,7 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
         encoder: EncoderWanted {
             codec: VideoCodec::H264,
             choice: Choice::Auto,
-            rate_control: RateControl::ConstantQp(DEFAULT_QP),
+            rate_control: Some(RateControl::ConstantQp(DEFAULT_QP)),
             quality_level: 0,
             preset: DEFAULT_PRESET,
             device: None,
@@ -226,13 +223,12 @@ fn finish(mut o: Options, g: Given) -> Option<Options> {
     o.encoder.codec = g.codec?;
     o.encoder.rate_control = match (g.qp, g.bitrate, g.cbr) {
         (Some(_), Some(_), _) | (Some(_), None, Some(_)) | (None, None, Some(_)) => return None,
-        (Some(qp), None, None) => RateControl::ConstantQp(qp),
-        (None, Some(b), Some(true)) => RateControl::Cbr(b),
-        (None, Some(b), _) => RateControl::Vbr(b),
-        (None, None, None) if o.encoder.codec == VideoCodec::Av1 => {
-            RateControl::ConstantQp(DEFAULT_AV1_QP)
-        }
-        (None, None, None) => RateControl::ConstantQp(DEFAULT_QP),
+        (Some(qp), None, None) => Some(RateControl::ConstantQp(qp)),
+        (None, Some(b), Some(true)) => Some(RateControl::Cbr(b)),
+        (None, Some(b), _) => Some(RateControl::Vbr(b)),
+        // AV1's bitrate is the picture's level's, known once its size is (`encoders`).
+        (None, None, None) if o.encoder.codec == VideoCodec::Av1 => None,
+        (None, None, None) => Some(RateControl::ConstantQp(DEFAULT_QP)),
     };
     o.encoder.choice = g.choice.unwrap_or(Choice::Auto);
     o.encoder.quality_level = g.quality_level;

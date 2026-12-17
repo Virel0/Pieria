@@ -111,7 +111,7 @@ fn encode(
         wanted: Wanted {
             codec: VideoCodec::H264,
             choice: Choice::Auto,
-            rate_control: RateControl::ConstantQp(23),
+            rate_control: Some(RateControl::ConstantQp(23)),
             quality_level: 0,
             preset: 4,
             device: None,
