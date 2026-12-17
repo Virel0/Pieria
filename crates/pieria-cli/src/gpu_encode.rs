@@ -9,7 +9,8 @@
 //! which is converted to NV12 on the CPU, or, for H.265 Main 10 and 10-bit AV1, 10-bit P010.
 //! The output is an Annex B byte stream, or for AV1 OBUs in the low overhead format (an `.obu`
 //! file), each temporal unit with its temporal delimiter. For AV1, `--qp` is the quantizer
-//! index, 0 to 255, and 90 without `--qp` or `--bitrate`. Without
+//! index, 0 to 255, and 90 without `--qp` or `--bitrate`; an AV1 segment holds at most 128
+//! pictures (`--gop`). Without
 //! `--qp` or `--bitrate`, every picture is encoded at QP 23; `--bitrate` (bits per second, or
 //! with a `k` or `M` suffix) uses VBR unless `--rate-control cbr` says otherwise. `--gop`
 //! defaults to two seconds of pictures, `--quality-level` to 0 (the driver's default) and the
@@ -177,7 +178,12 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
             frame_rate,
             rate_control,
             quality_level,
-            gop: gop.unwrap_or(two_seconds.max(1)),
+            // AV1's segments hold at most 128 pictures (`encode::av1::MOST_FRAMES`).
+            gop: gop.unwrap_or(if av1 {
+                two_seconds.clamp(1, pieria_gpu::encode::av1::MOST_FRAMES)
+            } else {
+                two_seconds.max(1)
+            }),
         },
         device,
         yuv420p,

@@ -72,6 +72,13 @@ So Pieria predicts every inter frame from its segment's key frame alone and stor
 frame (`docs/decisions/vulkan-av1-encode.md`). Each segment's key frame is exact, so nothing
 drifts.
 
+## Rate control's reference pattern
+
+Telling rate control of a regular group of pictures and no reference pattern, rather than the
+flat pattern (each frame reading the one before), changed nothing: at VBR 3 Mbit/s the two 1080p
+clips of `docs/benchmarks/2026-12-16-vulkan-av1.md` came out the same byte for byte, still 1.05
+and 1.11 MB for a 750 kB target.
+
 ## Main 10
 
 Unlike H.265 Main 10 through Vulkan on the same driver (`vulkan-h265-encode.md`), P010 pictures

@@ -1,3 +1,26 @@
+// The declarations in this file are translated by hand from the Khronos registry's
+// `vulkan_core.h` and `vk_video/vulkan_video_codec_av1std_encode.h` (Vulkan-Headers, tag
+// `vulkan-sdk-1.4.370.0`). The headers' notice:
+//
+// Copyright 2015-2026 The Khronos Group Inc.
+//
+// SPDX-License-Identifier: Apache-2.0 OR MIT (used here under MIT)
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy of this software
+// and associated documentation files (the "Software"), to deal in the Software without
+// restriction, including without limitation the rights to use, copy, modify, merge, publish,
+// distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the
+// Software is furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all copies or
+// substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING
+// BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+// NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+// DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
 //! `VK_KHR_video_encode_av1` and the `vulkan_video_codec_av1std_encode` 1.0.0 structures it
 //! names, declared here as ash's Vulkan 1.3.281 registry predates them
 //! (`docs/decisions/vulkan-bindings.md`). Written from the Khronos registry's
@@ -43,10 +66,8 @@ pub(crate) const PREDICTION_SINGLE_REFERENCE: i32 = 1;
 /// `VkVideoEncodeAV1RateControlGroupKHR`'s intra and predictive groups.
 pub(crate) const GROUP_INTRA: i32 = 0;
 pub(crate) const GROUP_PREDICTIVE: i32 = 1;
-/// `VK_VIDEO_ENCODE_AV1_RATE_CONTROL_REGULAR_GOP_BIT_KHR` and
-/// `..._REFERENCE_PATTERN_FLAT_BIT_KHR`.
+/// `VK_VIDEO_ENCODE_AV1_RATE_CONTROL_REGULAR_GOP_BIT_KHR`.
 pub(crate) const RATE_CONTROL_REGULAR_GOP: u32 = 0x1;
-pub(crate) const RATE_CONTROL_REFERENCE_PATTERN_FLAT: u32 = 0x4;
 
 /// `StdVideoEncodeAV1PictureInfoFlags`' bits that Pieria sets.
 pub(crate) mod picture_flags {
@@ -366,13 +387,14 @@ pub(crate) struct RateControlInfo {
 }
 
 impl RateControlInfo {
-    /// A regular group of `gop` frames, a key frame then predicted frames each referring to the
-    /// one before (the flat pattern), one temporal layer.
-    pub(crate) fn flat(gop: u32) -> Self {
+    /// A regular group of `gop` frames, a key frame then predicted frames, one temporal layer.
+    /// No reference pattern is named: each predicted frame reads the key frame, which neither
+    /// the flat pattern (each reads the one before) nor the dyadic one describes.
+    pub(crate) fn regular(gop: u32) -> Self {
         Self {
             s_type: vk::StructureType::from_raw(RATE_CONTROL_INFO),
             p_next: ptr::null(),
-            flags: RATE_CONTROL_REGULAR_GOP | RATE_CONTROL_REFERENCE_PATTERN_FLAT,
+            flags: RATE_CONTROL_REGULAR_GOP,
             gop_frame_count: gop,
             key_frame_period: gop,
             consecutive_bipredictive_frame_count: 0,
@@ -466,3 +488,6 @@ const _: () = {
     assert!(offset_of!(RateControlLayerInfo, max_q_index) == 36);
     assert!(offset_of!(RateControlLayerInfo, max_frame_size) == 52);
 };
+
+#[cfg(test)]
+mod tests;

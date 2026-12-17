@@ -305,7 +305,7 @@ impl RateState {
             hevc: plan.codec.is_hevc(),
             av1: plan.codec.is_av1(),
             av1_layer: ffi::RateControlLayerInfo::default(),
-            av1_info: ffi::RateControlInfo::flat(plan.settings.gop),
+            av1_info: ffi::RateControlInfo::regular(plan.settings.gop),
             h264_layer: vk::VideoEncodeH264RateControlLayerInfoKHR::default(),
             h265_layer: vk::VideoEncodeH265RateControlLayerInfoKHR::default(),
             layer: vk::VideoEncodeRateControlLayerInfoKHR::default()

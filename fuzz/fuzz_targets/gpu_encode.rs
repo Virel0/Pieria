@@ -74,7 +74,7 @@ fuzz_target!(|data: &[u8]| {
     let settings = Settings {
         width: input.size(),
         height: input.size(),
-        frame_rate: [input.u32(), input.u32() % 1002],
+        frame_rate: [input.u32(), input.u32()],
         rate_control,
         quality_level: u32::from(input.byte() % 8),
         gop: input.u32() % 1000,
