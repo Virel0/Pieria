@@ -48,17 +48,26 @@ impl Plane {
         }
     }
 
-    /// Fills the plane from `source`, a copy of the whole plane as far as it is decoded: the
-    /// bytes of `source` from the end of the part filled up to `to` (and no further than the
-    /// plane or `source` reach) are copied in at the same place and counted as filled. The
-    /// filled length is read and the bytes copied under one lock, so each byte goes where it
-    /// belongs whoever fills, and bytes filled already are never written again. Gives how many
-    /// it copied.
-    pub(crate) fn fill_from(&self, source: &[u8], to: usize) -> usize {
+    /// Fills the plane from `source`, a copy of the plane from its byte `from` on as far as it
+    /// is decoded: the plane's bytes from the end of the part filled up to `to` (and no further
+    /// than the plane or `source` reach) are copied in from their place in `source` and counted
+    /// as filled. The filled length is read and the bytes copied under one lock, so each byte
+    /// goes where it belongs whoever fills, and bytes filled already are never written again.
+    /// A source starting past the filled part, which would leave a gap, gives nothing. Gives how
+    /// many bytes it copied.
+    pub(crate) fn fill_from(&self, source: &[u8], from: usize, to: usize) -> usize {
         let _only = self.filling.lock().unwrap_or_else(PoisonError::into_inner);
         // Only changed under the lock, which this thread holds.
         let at = self.filled.load(Ordering::Relaxed);
-        let Some(bytes) = source.get(at..to.min(self.len).min(source.len())) else {
+        debug_assert!(
+            from <= at,
+            "a source starting past the filled part: {from} > {at}"
+        );
+        let end = to.min(self.len).min(source.len().saturating_add(from));
+        let (Some(start), Some(stop)) = (at.checked_sub(from), end.checked_sub(from)) else {
+            return 0;
+        };
+        let Some(bytes) = source.get(start..stop) else {
             return 0;
         };
         let n = bytes.len();
@@ -69,8 +78,8 @@ impl Plane {
         // plane owns. No reader holds a slice reaching them: `filled` hands out at most the
         // bytes before `filled`, which is `at` until the store below, and so ends before `at`.
         // No other thread writes them: writing takes the lock. `bytes` can't overlap them
-        // either: a slice `filled` handed out is at most `at` long, so were `source` one,
-        // `source.get(at..)` above would have given nothing, or nothing to copy.
+        // either: they lie in `source`, which, were it a slice `filled` handed out, would end
+        // at or before `at`, where they start.
         unsafe {
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), self.data.as_ptr().add(at), n);
         }

@@ -188,8 +188,9 @@ impl Frame {
             (cb, &pic.planes.cb, cw, 8),
             (cr, &pic.planes.cr, cw, 8),
         ] {
-            // From the first row not yet filled, read under the plane's lock.
-            plane.fill_from(src, end * lines * line);
+            // From the first row not yet filled, read under the plane's lock; the planes as
+            // held may start below the picture's top (`Planes::base`).
+            plane.fill_from(src, pic.planes.base(line, lines), end * lines * line);
         }
     }
 
