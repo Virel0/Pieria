@@ -78,6 +78,11 @@ const GRID_3: [[u32; 8]; 3] = [
 /// Indices that cover subbands 6 to 31 once each and in another order.
 const ONCE: [u32; 12] = [7, 8, 9, 10, 11, 12, 26, 27, 28, 29, 30, 31];
 const SHUFFLED: [u32; 12] = [31, 13, 20, 6, 25, 9, 18, 14, 30, 7, 22, 17];
+/// [`ONCE`] and a 13th entry, of a subband not coded and of one coded before.
+const THIRTEEN: [[u32; 13]; 2] = [
+    [7, 8, 9, 10, 11, 12, 26, 27, 28, 29, 30, 31, 20],
+    [7, 8, 9, 10, 11, 12, 26, 27, 28, 29, 30, 31, 9],
+];
 
 /// The crafted streams for the second time samples chunk, with grid 1, a high resolution grid
 /// chunk for the quantizer profile and a first time samples chunk in each frame unless said, at
@@ -89,8 +94,9 @@ const SHUFFLED: [u32; 12] = [31, 13, 20, 6, 25, 9, 18, 14, 30, 7, 22, 17];
 /// within an entry's samples (in subband 10, whose noise then loses its shape), within the grid
 /// 3 values before the seventh entry, within a subband's grid 3 values and after the first
 /// chunk was cut too; a second chunk
-/// without a first and one in a frame without grid 1, both left out; and frames after, the
-/// noise running on. At other rates, the frames whose grid 3 values before the seventh entry
+/// without a first and one in a frame without grid 1, both left out; 12 entries followed by a
+/// 13th, not read; grid 3 values at the edges of what's read ([`later_edge`], [`entry_edge`],
+/// [`block_edge`]); and frames after, the noise running on. At other rates, the frames whose grid 3 values before the seventh entry
 /// depend on `end`.
 pub(crate) fn crafted_second(bit_rate: u32, end: usize) -> Vec<u8> {
     const FLAT: &[(u32, i32)] = &[(7, 0)];
@@ -187,6 +193,7 @@ pub(crate) fn crafted_second(bit_rate: u32, end: usize) -> Vec<u8> {
         s.stop = None;
         put(0x38, None, s.bytes(&mut d), Some(30));
         put(0x38, Some(codes.clone()), s.bytes(&mut d), None);
+        put_ends(&mut s, &mut d, &mut put, codes.clone());
     }
     // Grid 1 alone, the noise running on.
     for _ in 0..2 {
@@ -211,6 +218,114 @@ fn grid_3_cut() -> Vec<u8> {
     }
     assert_eq!(w.len(), 61);
     w.bytes()
+}
+
+/// Puts the 128 kbit/s stream's frames at the ends of what's read: 12 entries followed by a 13th,
+/// and grid 3 values at the edges of what's read.
+fn put_ends(
+    s: &mut Second<'_>,
+    d: &mut Digits,
+    put: &mut impl FnMut(u8, Option<Vec<u8>>, Vec<u8>, Option<u32>),
+    codes: Vec<u8>,
+) {
+    for indices in &THIRTEEN {
+        s.indices = indices;
+        put(0x38, Some(codes.clone()), s.bytes(d), Some(30));
+    }
+    let edges = [
+        later_edge(20),
+        later_edge(19),
+        entry_edge(23),
+        entry_edge(22),
+        block_edge(23, 0),
+        block_edge(22, 0),
+        block_edge(20, 3),
+    ];
+    for edge in edges {
+        put(0x38, Some(codes.clone()), edge, Some(30));
+    }
+}
+
+/// Ends a chunk of `w`: grid 3's value 10, 6 levels up, with `left` bits left, then zeros.
+fn ten_at(mut w: Lsb, left: usize) -> Vec<u8> {
+    assert!((w.len() + left).is_multiple_of(8));
+    let total = w.len() + left;
+    put_code(&mut w, &CODES_GRID_3, 10);
+    w.put(0, (total - w.len()) as u32);
+    w.bytes()
+}
+
+/// A chunk whose first entry, of subband 7, has a grid 3 value of 10 with `left` bits left after
+/// others (19: its fifth, after four of 13; 20: its sixth, after three of 18 and two of 14).
+fn later_edge(left: usize) -> Vec<u8> {
+    let before: &[u32] = match left {
+        19 => &[13; 4],
+        _ => &[18, 18, 18, 14, 14],
+    };
+    let mut w = Lsb::default();
+    w.put(0, 16);
+    w.put(7, 5);
+    for &v in before {
+        put_code(&mut w, &CODES_GRID_3, v);
+    }
+    ten_at(w, left)
+}
+
+/// A chunk whose first entry, of subband 7, has its first grid 3 value, 10, with `left` bits
+/// left: grid 2's second band's first group of 0s and 3s sets the length.
+fn entry_edge(left: usize) -> Vec<u8> {
+    let threes = (0..8).find(|t| (37 + t + left).is_multiple_of(8)).unwrap();
+    let mut w = Lsb::default();
+    w.put(1, 1);
+    for k in 0..8 {
+        put_code(&mut w, &CODES_GRID_2, if k < threes { 3 } else { 0 });
+    }
+    w.put(0, 15);
+    w.put(7, 5);
+    ten_at(w, left)
+}
+
+/// A chunk of entries of subbands 7 to 12 at positions 6 to 11, the first one's grid 3 values
+/// setting the length, then subband 13's index and, before the seventh entry, `sets` sets of values at no
+/// change (subbands 4, 5 and 6 in turn) and the next set's first value, 10, with `left` bits
+/// left.
+fn block_edge(left: usize, sets: usize) -> Vec<u8> {
+    let build = |longer: usize| {
+        let mut d = Digits(11);
+        let mut w = Lsb::default();
+        w.put(0, 16);
+        for (position, index) in (6..12).zip(7..) {
+            w.put(index, 5);
+            for k in 0..8 {
+                // 16, or in the first entry 15 to make the chunk longer.
+                let longer = position == 6 && k < longer;
+                put_code(&mut w, &CODES_GRID_3, if longer { 15 } else { 16 });
+            }
+            w.put(0xa5, 8);
+            samples(
+                &mut w,
+                quantizer_of(0x38, position),
+                true,
+                128,
+                &mut d,
+                None,
+            );
+        }
+        w.put(13, 5);
+        for _ in 0..8 * sets {
+            put_code(&mut w, &CODES_GRID_3, 16);
+        }
+        w
+    };
+    let short = build(0).len();
+    ten_at(
+        build(
+            (0..8)
+                .find(|k| (short + k + left).is_multiple_of(8))
+                .unwrap(),
+        ),
+        left,
+    )
 }
 
 /// The crafted streams' names, bit rates and the `G3AvgOnlyStartSB` each gives with 5 full-band

@@ -1,8 +1,8 @@
 //! The second time samples chunk (table 9-25's TimeSamples 2, ID 0x60), as
 //! `docs/observations/dts-lbr.md` records of ffmpeg's decoder: grid 2's second and third bands,
 //! then up to 12 entries, each a subband index, its grid 3 values the first time the subband
-//! comes, a stereo byte, the coding method and the samples of the pair's first channel. ffmpeg's
-//! decoder reads nothing after them.
+//! comes, a stereo byte, the coding method and the samples of the pair's first channel, each
+//! read only with 28 bits or more left at its index. ffmpeg's decoder reads nothing after them.
 
 use super::SAMPLES;
 use super::samples::{Bits, NEEDED, TimeSamples, quantizer_of, read_samples};
@@ -18,6 +18,10 @@ const BLOCK: usize = 12;
 const BLOCK_START: usize = 4;
 /// The bits of a subband index; an index below [`FIRST`] stands for [`FIRST`].
 const INDEX_BITS: u32 = 5;
+/// ffmpeg's decoder reads an entry only while this many bits or more of the chunk are left at its
+/// index; with fewer the reading ends. It shows in the grid 3 values after the index, which need
+/// 23 bits left where later ones need [`NEEDED`]; an entry's samples need more anyway.
+const ENTRY_NEEDED: usize = 28;
 
 impl TimeSamples {
     /// Reads a second time samples chunk under the high resolution grid chunk's quantizer
@@ -35,6 +39,7 @@ impl TimeSamples {
         self.read_grid_2(r, 1)?;
         self.read_grid_2(r, 2)?;
         for position in FIRST..END {
+            r.need(ENTRY_NEEDED)?;
             let subband = (r.bits(INDEX_BITS)? as usize).max(FIRST);
             if position == BLOCK {
                 for s in BLOCK_START..grid_3_end {

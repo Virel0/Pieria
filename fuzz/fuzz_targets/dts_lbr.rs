@@ -4,7 +4,8 @@
 //! first channel pair's grid 1 chunk, which scales the residual part's noise, then as its first
 //! time samples chunk, behind a grid 1 chunk and the data's first byte as the quantizer profile
 //! of a high resolution grid chunk, then as its second time samples chunk behind those and a
-//! first one of LPC codes alone. Nothing panics,
+//! first one of LPC codes alone, the next byte setting the original bit rate's high bits, which
+//! give `G3AvgOnlyStartSB` 21, 24 or 32. Nothing panics,
 //! a frame that decodes takes some of the data and no more, and every frame holds 4,096 finite
 //! samples on each of its two channels, marked incomplete.
 
@@ -14,7 +15,7 @@ use libfuzzer_sys::fuzz_target;
 use pieria_dts::{LbrDecoder, LbrFrame};
 
 /// The LBR header that sets the decoder up (table 9-1): 48 kHz, 5.1 with an embedded stereo
-/// downmix and LFE, no band limit, version 8.0.
+/// downmix and LFE, no band limit, version 8.0, original and scaled bit rates of 128,000 bit/s.
 const HEADER: [u8; 16] = [
     0x0a, 0x80, 0x19, 0x21, 2, 12, 0x0f, 0x00, 0x00, 0x08, 0x36, 0x11, 0x00, 0xf4, 0x00, 0xf4,
 ];
@@ -98,8 +99,14 @@ fuzz_target!(|data: &[u8]| {
             check(&frame);
         }
     }
-    // The rest as a second time samples chunk (ID 0x60, standard form) behind the same grid 1
-    // and quantizer profile and a first time samples chunk of LPC codes alone, twice.
+    // The rest but its first byte as a second time samples chunk (ID 0x60, standard form) behind
+    // the same grid 1 and quantizer profile and a first time samples chunk of LPC codes alone,
+    // twice. That byte's low 4 bits are the original bit rate's high 4 (the header's byte 11),
+    // so that it runs from 62,464 to 1,045,504 bit/s in steps of 65,536: with 5 full-band
+    // channels, `G3AvgOnlyStartSB` is 21 for the first 2 steps, 24 for the next 2 and 32 on.
+    let Some((&rate, data)) = data.split_first() else {
+        return;
+    };
     let data = &data[..data.len().min(usize::from(u16::MAX) - 26)];
     let mut children = grid.to_vec();
     children.extend([0x40, 1, profile, 0x50, 8]);
@@ -107,7 +114,9 @@ fuzz_target!(|data: &[u8]| {
     children.push(0xe0);
     children.extend((data.len() as u16).to_be_bytes());
     children.extend_from_slice(data);
-    let mut asset = HEADER.to_vec();
+    let mut header = HEADER;
+    header[11] = 0x10 | (rate & 0x0f);
+    let mut asset = header.to_vec();
     asset.push(0x86);
     asset.extend((children.len() as u16).to_be_bytes());
     asset.extend(children);

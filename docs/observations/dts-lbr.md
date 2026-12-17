@@ -565,7 +565,16 @@ streams `crates/pieria-dts/tests/files/lbr-second.dtshd`, `lbr-second-24.dtshd` 
   values set apart for each subband changed that subband's level by their value less 16.
   Each value is read only while 20 bits or more are left, and the reading ends there, the values
   not read at no change: in 2 frames of the real track, values read with 23 bits left or more
-  apply and those with 18 or fewer don't.
+  apply and those with 18 or fewer don't. Crafted chunks of subband 7's values in the first entry
+  set the edge: a value of 10 as the sixth with exactly 20 bits left applies, as the fifth with
+  19 it doesn't; and in the entry at position 12, the fourth subband's first value with 20 bits
+  left applies.
+- **Room for an entry.** An entry is read only with 28 bits or more left at its index; with fewer
+  the reading ends. It shows in the grid 3 values right after the index, which otherwise need 20:
+  a subband's first value of 10 with exactly 23 bits left applies and with 22 doesn't, both in the
+  first entry (subband 7) and in the entry at position 12 (subband 4's, the first of its block).
+  An entry's samples need more than 28 bits anyway: the stereo byte and the coding method bit
+  take 20 each.
 - **`G3AvgOnlyStartSB`.** It is table 9-20's: 32 subbands times 16, 18 or 24 kHz over 24 kHz,
   truncated, 21, 24 or 32, by the original bit rate (table 9-1's `nLBRBitRate`) against 100 and
   176 times 500 + 250 for each full-band channel. Measured by the number of sets before the
@@ -591,7 +600,8 @@ streams `crates/pieria-dts/tests/files/lbr-second.dtshd`, `lbr-second-24.dtshd` 
   time samples; ffmpeg's decoder reads none of it. With random bits after 12 entries (60 to 1,800
   of them, 30 frames under each of 2 profiles and 12 under each of 2 more), its output was bit
   for bit the same as with none, and the noise generator drew as many values. In 21 of the real
-  track's 151 frames the chunk holds 39 to 572 bits after its 12 entries.
+  track's 151 frames the chunk holds 39 to 572 bits after its 12 entries. A whole 13th entry
+  after 12, of subband 20, not coded otherwise, or of subband 9, coded before, isn't read either.
 - **Running out.** The stereo byte and the method bit are read as in the first chunk (20 bits or
   more left) and the samples as in the first chunk. 128 chunks cut at random within 4 bytes
   before to 5 bytes after an entry's index, stereo byte or method bit, under random profiles,
@@ -607,8 +617,9 @@ Checked: `lbr-second.dtshd`, all 12 entries with grid 2's bands and grid 3 throu
 escapes, after a whole first chunk and after LPC codes alone, indices below 6 and repeated, each
 `maxSB` under 4 levels and steepnesses that give positions 0 to 7 other quantizers, 2, 3 and 5
 levels, chunks cut within a subband's samples, within the grid 3 values before position 12 and
-within a subband's, and after a first chunk cut short, decodes in Pieria to within 1.2e-6 of
-each sample plus its block's RMS of ffmpeg on both channels (frame RMS up to 0.011), but 1.8e-8
+within a subband's, and after a first chunk cut short, a 13th entry after 12, and grid 3 values
+with 19, 20, 22 and 23 bits left as above, decodes in Pieria to within 1.2e-6 of
+each sample plus its block's RMS of ffmpeg on both channels (frame RMS up to 0.011), but 2.6e-8
 in its frame without grid 1 and the next, where ffmpeg adds its floor; `lbr-second-24.dtshd`
 and `lbr-second-32.dtshd`, at bit rates that set `G3AvgOnlyStartSB` to 24 and 32, to within
 1.1e-6. The real track with each frame's grid 1 chunk ended after its averages decodes to
