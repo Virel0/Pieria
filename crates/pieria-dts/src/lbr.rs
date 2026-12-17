@@ -1,9 +1,11 @@
 //! DTS-HD low bit rate coding (LBR, DTS Express; ETSI TS 102 114, clause 9), decoded as far as
 //! measured: the tonal part of the embedded stereo downmix, which is the stereo ffmpeg's decoder
-//! gives for such a stream. Its residual part isn't decoded yet, so every frame is marked
-//! incomplete (`docs/decisions/dts-lbr.md`, `docs/observations/dts-lbr.md`).
+//! gives for such a stream, and the noise grid 1 scales in its residual part's subbands 2 to 9.
+//! The rest of the residual part isn't decoded yet, so every frame is marked incomplete
+//! (`docs/decisions/dts-lbr.md`, `docs/observations/dts-lbr.md`).
 
 mod bits;
+mod residual;
 mod synthesis;
 mod tables;
 mod tonal;
@@ -12,6 +14,7 @@ use pieria_core::Error;
 use pieria_core::audio::FloatBlock;
 use pieria_headers::dts::{describe, speaker};
 
+use residual::Residual;
 use synthesis::{LINES, SPECTRA, Synthesis};
 use tonal::OUTPUT;
 
@@ -31,6 +34,8 @@ const NO_BAND_LIMIT: u8 = 0x14;
 struct Init {
     /// The coded channels: the speaker mask's full-band channels and the embedded downmix's two.
     channels: u32,
+    /// The scaled bit rate (table 9-1's `nScaledBitRate`) over the full-band channels.
+    channel_rate: u32,
 }
 
 /// One decoded LBR frame.
@@ -39,16 +44,18 @@ pub struct LbrFrame<'a> {
     /// 4,096 samples for each of the two channels of the embedded stereo downmix, left then
     /// right, at 48 kHz.
     pub audio: FloatBlock<'a>,
-    /// Whether the frame's audio is all here: false for now, as the residual part isn't decoded.
+    /// Whether the frame's audio is all here: false for now, as the residual part isn't wholly
+    /// decoded.
     pub complete: bool,
 }
 
 /// Decodes DTS-HD frames whose substream carries LBR alone (DTS Express) into the embedded
-/// stereo downmix, as far as measured: the tonal part.
+/// stereo downmix, as far as measured: the tonal part and grid 1's noise in subbands 2 to 9.
 #[derive(Debug, Clone)]
 pub struct LbrDecoder {
     init: Option<Init>,
     synthesis: Synthesis,
+    residual: Residual,
     samples: Vec<f32>,
 }
 
@@ -64,14 +71,16 @@ impl LbrDecoder {
         Self {
             init: None,
             synthesis: Synthesis::new(OUTPUT),
+            residual: Residual::new(),
             samples: vec![0.0; OUTPUT * FRAME],
         }
     }
 
-    /// Forgets the stream: its header and the tones still sounding.
+    /// Forgets the stream: its header, the tones still sounding and the noise generator's state.
     pub fn reset(&mut self) {
         self.init = None;
         self.synthesis.reset();
+        self.residual.reset();
     }
 
     /// Decodes the frame `data` starts with: a DTS-HD extension substream whose first asset is
@@ -126,6 +135,7 @@ impl LbrDecoder {
                 if self.init != Some(init) {
                     self.init = Some(init);
                     self.synthesis.reset();
+                    self.residual.clear();
                 }
                 data.get(16..).unwrap_or_default()
             }
@@ -156,10 +166,12 @@ impl LbrDecoder {
     /// Decodes the frame chunk's children into `self.samples`.
     fn decode_chunks(&mut self, body: &[u8], init: Init) {
         let mut scale = None;
+        let mut grid = None;
         let mut groups: [Option<&[u8]>; 5] = [None; 5];
         for (id, data) in Children(body) {
             match id & 0x7f {
                 0x0e => scale = Some(data),
+                0x30 => grid = Some(data),
                 id @ 0x17..=0x1b => {
                     if let Some(g) = groups.get_mut(usize::from(id - 0x17)) {
                         *g = Some(data);
@@ -174,6 +186,8 @@ impl LbrDecoder {
                 tonal::group(data, g, init.channels, &scale, &mut self.synthesis);
             }
         }
+        self.residual
+            .frame(grid, init.channel_rate, &mut self.synthesis);
         for (channel, out) in self
             .samples
             .as_chunks_mut::<FRAME>()
@@ -213,8 +227,11 @@ fn read_init(h: &[u8]) -> Result<Init, Error> {
     if !(3..=5).contains(&full_band) {
         return unsupported("a DTS-HD LBR stream of another channel count than measured");
     }
+    let scaled =
+        u32::from(u16::from_le_bytes([byte(9), byte(10)])) | (u32::from(byte(6) & 0xf0) << 12);
     Ok(Init {
         channels: full_band + 2,
+        channel_rate: scaled / full_band,
     })
 }
 

@@ -1,6 +1,7 @@
 //! Decodes any bytes as DTS-HD LBR frames one after another, a byte on after each error, then
 //! as the chunks of an LBR frame behind a header that sets the decoder up, so that inputs reach
-//! the tonal chunks without having to find a substream header and a frame chunk. Nothing panics,
+//! the tonal chunks without having to find a substream header and a frame chunk, then as the
+//! first channel pair's grid 1 chunk, which scales the residual part's noise. Nothing panics,
 //! a frame that decodes takes some of the data and no more, and every frame holds 4,096 finite
 //! samples on each of its two channels, marked incomplete.
 
@@ -51,6 +52,21 @@ fuzz_target!(|data: &[u8]| {
     asset.push(0x86);
     asset.extend(len.to_be_bytes());
     asset.extend_from_slice(&data[..usize::from(len)]);
+    let mut decoder = LbrDecoder::new();
+    for _ in 0..2 {
+        if let Ok(frame) = decoder.decode_asset(&asset) {
+            check(&frame);
+        }
+    }
+    // The data as a grid 1 chunk (ID 0x30, standard form) in a frame chunk, twice, so that the
+    // second frame's first transforms take in the first's last samples.
+    let data = &data[..usize::from(len.min(u16::MAX - 3))];
+    let mut asset = HEADER.to_vec();
+    asset.push(0x86);
+    asset.extend((data.len() as u16 + 3).to_be_bytes());
+    asset.push(0xb0);
+    asset.extend((data.len() as u16).to_be_bytes());
+    asset.extend_from_slice(data);
     let mut decoder = LbrDecoder::new();
     for _ in 0..2 {
         if let Ok(frame) = decoder.decode_asset(&asset) {
