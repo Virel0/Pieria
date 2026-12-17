@@ -408,27 +408,51 @@ channel; and on the crafted stream `crates/pieria-dts/tests/files/lbr-lpc.dtshd`
   filter. Pieria with the filter in double precision follows the exact filter, and ffmpeg is
   0.35 to 9.7 times as far from it as Pieria in single precision is, over all 26 code sets
   compared (6.8e-3, 2.4e-4, 8.1e-4 and 0.35 for codes 1, 2, 13 and 14), so ffmpeg's output
-  there is its own rounding, not the exact filter's. No single precision variant tried gets closer: the
-  coefficients from single or double precision, the recursion with or without fused
-  multiply-adds, the products summed from either end, onto the sample or apart, with or without
-  fused multiply-adds (40 variants), all stay at that distance. Bit for bit matching would need
-  ffmpeg's exact arithmetic from the levels on, which the output doesn't give away.
+  there is its own rounding, not the exact filter's. Of the single precision arithmetic tried
+  (40 variants: the coefficients from single or double precision, the recursion with or without
+  fused multiply-adds, the products summed from either end, onto the sample or apart, with or
+  without fused multiply-adds), the recursion in single precision with fused multiply-adds
+  comes closest: over 26 runs of 12 frames (uniform and mixed codes 4 to 12, subband 2 and
+  subbands 0 and 1), 73 of 312 frames fall outside the LPC test's tolerance against 180 with
+  the coefficients rounded from double precision; how the products are then summed changes it
+  by less (57 to 73). None matches bit for bit, which would need ffmpeg's exact arithmetic
+  from the levels on, which the output doesn't give away. This ffmpeg build runs on a processor
+  with fused multiply-adds; one built without them would round otherwise.
 - **Drift estimate.** 2^−24 · Σ |a_k| · √(Σ h_n²), h being the filter's impulse response over
   1,024 samples, follows the distance between the decoders: over 119 random code sets of 12
   frames each, the distance (the median of the last six frames) is 0.10 to 11 times the
-  estimate, 1.3 in the median, where both stay finite. Of the 43 sets at 1e-6 or less, none
-  passed 3.5e-6 of the frame's RMS in any frame (each sample within 8.2e-6 of it); the real track's 1,208 code sets are all
-  under 7.8e-7. With every code the same, the estimate passes 1e-6 for codes 0 to 5 and 10 to
-  15.
+  estimate, 1.3 in the median, where both stay finite. Against the LPC test's tolerance, with
+  the recursion as above: over 1,584 frames (every uniform code and 56 random sets, 11 frames
+  each, in subband 2 and in subbands 0 and 1), the first frame outside it came at an estimate
+  of 1.2e-6; under 3e-7 the worst frame used 0.62 of it, and 0.65 in 24 runs of 40 frames at
+  1e-7 to 3e-7. With the coefficients rounded from double precision the first came at 3.2e-7
+  (every code 6). With every code the same, the estimate is under 3e-7 for codes 7, 8 and 9
+  only. The real track's 1,208 code sets are all under 7.8e-7, 61 of them over 3e-7.
+- **Carried error.** A frame's error sounds on through the filter's memory: 4 frames of codes
+  14 then codes 7 missed ffmpeg by 636 times the tolerance in the fourth frame of codes 7 and 7
+  times in the fifth; codes 1, or a set of codes 12 to 15, before codes 7 by up to 1.3 times in
+  the fourth. The
+  distance between Pieria's samples and the exact filter's, run in double precision, follows
+  this: over 4,032 frames of 288 runs whose sets change part way, a limit of 1e-2 of the
+  samples' RMS on it, with the drift limit and the reach below, let no frame outside the
+  tolerance through.
 - **Divergence.** Some filters stable in exact arithmetic diverge in single precision: with
   every code 15 in a high resolution grid chunk at profile 0x3f, ffmpeg's output passes 1e8
   of RMS in the first frame and is NaN from the fourth; with every code 0, it grows about 200
-  times a frame, to 6e19 in the eighth.
+  times a frame, to 6e19 in the eighth. After 3 frames of codes 15 (finite, up to 2e24), codes
+  8 bring ffmpeg back in the second frame; after 6 (NaN), they don't, as 0 times NaN stays NaN:
+  ffmpeg's output stays NaN until a frame whose samples aren't filtered (no chunk, or codes
+  alone), and for up to 2 frames after the last frame its filter gave NaN in. Pieria
+  in single precision may stay finite where ffmpeg diverges: 6 frames of sets with a drift
+  estimate over 1 didn't pass 16 in Pieria.
 
 Checked: `lbr-lpc.dtshd`, every code at its own place in consecutive frames, codes at two and
 eight places, codes read without samples, 32 bits of codes alone, a frame without a chunk, a cut
 within the samples, the second channel's codes and grid 1 changing, decodes in Pieria to within
 1.9e-6 of each sample plus its block's RMS of ffmpeg on both channels (frame RMS up to 1e-3).
+The crafted stream `crates/pieria-dts/tests/files/lbr-drift.dtshd` (runs of sets past the drift
+limit, carried error, divergence and the frames after it) decodes in Pieria to within the LPC
+test's tolerance of ffmpeg in every frame Pieria takes as matching (8 of 56).
 
 ## Subbands 0 and 1
 

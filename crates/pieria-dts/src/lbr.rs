@@ -66,6 +66,8 @@ pub struct LbrDecoder {
     synthesis: Synthesis,
     residual: Residual,
     samples: Vec<f32>,
+    /// Whether the last frame's LPC synthesis gave samples as ffmpeg's decoder does.
+    matching: bool,
 }
 
 impl Default for LbrDecoder {
@@ -82,6 +84,7 @@ impl LbrDecoder {
             synthesis: Synthesis::new(OUTPUT),
             residual: Residual::new(),
             samples: vec![0.0; OUTPUT * FRAME],
+            matching: true,
         }
     }
 
@@ -160,7 +163,7 @@ impl LbrDecoder {
             what: "a DTS-HD LBR frame before the header that sets its decoder up",
         })?;
         let body = frame_chunk(chunks)?;
-        let matching = self.decode_chunks(body, init);
+        self.matching = self.decode_chunks(body, init);
         Ok(LbrFrame {
             audio: FloatBlock {
                 sample_rate: 48_000,
@@ -168,7 +171,7 @@ impl LbrDecoder {
                 len: FRAME,
                 samples: &self.samples,
             },
-            complete: RESIDUAL_WHOLE && matching,
+            complete: RESIDUAL_WHOLE && self.matching,
         })
     }
 

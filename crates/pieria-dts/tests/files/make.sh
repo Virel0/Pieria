@@ -121,3 +121,8 @@ python3 lbr_lpc.py > lbr-lpc-reference.txt
 # lbr-low-reference.txt, ffmpeg's decode of both channels, sampled.
 PIERIA_WRITE_CRAFTED="$PWD" cargo test --quiet -p pieria-dts --lib crafted_lbr_low_file_is_current
 python3 lbr_low.py > lbr-low-reference.txt
+# lbr-drift.dtshd, LPC code sets at and past the drift limit, codes that diverge and their
+# aftermath, from the same writer, and lbr-drift-reference.txt, ffmpeg's decode of both channels,
+# sampled.
+PIERIA_WRITE_CRAFTED="$PWD" cargo test --quiet -p pieria-dts --lib crafted_lbr_drift_file_is_current
+python3 lbr_drift.py > lbr-drift-reference.txt

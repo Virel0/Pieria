@@ -13,9 +13,9 @@ const FLAT: &[(u32, i32)] = &[(7, 0)];
 /// stereo byte and both channels' samples, packed where `packed` says, the chunk ending after
 /// `stop`'s `(subband, channel, samples)` where given, else the four channels' scale factors and
 /// 24 bits of 0.
-struct High<'a> {
+pub(super) struct High<'a> {
     profile: u8,
-    lpc: [[u32; 8]; 8],
+    pub(super) lpc: [[u32; 8]; 8],
     stereo: [u32; 2],
     packed: [bool; 4],
     scale: [Band<'a>; 4],
@@ -23,7 +23,7 @@ struct High<'a> {
 }
 
 impl High<'_> {
-    fn bytes(&self, d: &mut Digits) -> Vec<u8> {
+    pub(super) fn bytes(&self, d: &mut Digits) -> Vec<u8> {
         let mut w = Lsb::default();
         w.put(u32::from(self.profile), 8);
         for set in &self.lpc {
@@ -54,7 +54,7 @@ impl High<'_> {
 }
 
 /// A chunk of `profile` with codes 8, no stereo, every channel packed and at level 30.
-fn plain(profile: u8) -> High<'static> {
+pub(super) fn plain(profile: u8) -> High<'static> {
     High {
         profile,
         lpc: [[8; 8]; 8],

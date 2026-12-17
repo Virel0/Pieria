@@ -22,7 +22,15 @@ const BOUND: f32 = 16.0;
 /// The most [`drift`] a code set may have in a frame that matches ffmpeg's decoder: above it,
 /// the two decoders' rounding sets them further apart than the tests allow (measured, in the
 /// decision).
-const DRIFT: f64 = 1e-6;
+const DRIFT: f64 = 3e-7;
+/// The most a filtered frame's samples may stray from the exact filter's (run alongside in double
+/// precision), as a share of their RMS, in a frame that matches ffmpeg's decoder: past it, error
+/// carried over from a frame past [`DRIFT`] still sounds (measured, in the decision).
+const CARRIED: f64 = 1e-4;
+/// The [`drift`] past which a filter is taken as diverged, in ffmpeg's decoder if not in Pieria:
+/// its rounding is as large as its output. Every code 0, at 31, makes ffmpeg's output grow
+/// about 200 times a frame.
+const UNSTABLE: f64 = 1.0;
 /// The impulse response samples [`drift`] sums.
 const RESPONSE: usize = 1024;
 
@@ -36,8 +44,28 @@ fn reflection(code: u8) -> f64 {
 
 /// The direct form coefficients of `codes`' reflection coefficients, by the step-up recursion
 /// a_j ← a_j − k_i · a_(i − j), a_i = k_i, so that a sample is its value plus Σ a_k times the
-/// sample k before it.
-fn direct(codes: &[u8; ORDER]) -> [f64; ORDER] {
+/// sample k before it. In single precision, each step a fused multiply-add: of the arithmetic
+/// measured, the closest to ffmpeg's decoder's (`docs/observations/dts-lbr.md`).
+fn direct(codes: &[u8; ORDER]) -> [f32; ORDER] {
+    let mut a = [0.0f32; ORDER];
+    for (i, &code) in codes.iter().enumerate() {
+        let k = reflection(code) as f32;
+        let before = a;
+        for j in 0..i {
+            let mirror = before.get(i - 1 - j).copied().unwrap_or(0.0);
+            if let Some(v) = a.get_mut(j) {
+                *v = (-k).mul_add(mirror, *v);
+            }
+        }
+        if let Some(v) = a.get_mut(i) {
+            *v = k;
+        }
+    }
+    a
+}
+
+/// The same coefficients in double precision, the exact filter's to within its rounding.
+fn exact(codes: &[u8; ORDER]) -> [f64; ORDER] {
     let mut a = [0.0f64; ORDER];
     for (i, &code) in codes.iter().enumerate() {
         let k = reflection(code);
@@ -92,16 +120,34 @@ pub(super) struct Lpc {
     before_drift: f64,
     /// The subband's last samples, the latest first.
     history: [f32; ORDER],
+    /// The frame before's last coefficients of the exact filter, in double precision.
+    exact_before: [f64; ORDER],
+    /// The exact filter's last samples, the latest first.
+    exact_history: [f64; ORDER],
+    /// Whether ffmpeg's decoder's filter memory may hold a diverged filter's values: from a
+    /// divergence until a frame whose samples aren't filtered replaces them. Filtering with codes
+    /// 8 doesn't, as their 0 times NaN stays NaN.
+    diverged: bool,
 }
 
 impl Lpc {
+    /// A filter with nothing held, but that remembers a divergence: how ffmpeg's decoder clears
+    /// its filter memory when the stream's header changes isn't measured.
+    pub(super) fn cleared(&self) -> Self {
+        Self {
+            diverged: self.diverged,
+            ..Self::default()
+        }
+    }
+
     /// Filters a subband's `samples` after their levels where `filtered` (its samples were
     /// read): the first 16 with the frame before's last coefficients, the rest shared out
     /// evenly between `sets`, the frame's code sets in order, at most [`SETS`] (all 0 for a set
     /// not read). Keeps the last set's coefficients and the last samples for the next frame,
     /// filtered or not. Whether the samples are as ffmpeg's decoder gives them: not where a set
-    /// used past [`DRIFT`], or where a sample passed [`BOUND`], which leaves the samples as
-    /// read and starts the filter over.
+    /// used is past [`DRIFT`], nor where a sample passes [`BOUND`], which leaves the samples as
+    /// read and starts the filter over, nor in filtered frames after that until a frame isn't
+    /// filtered.
     pub(super) fn run(
         &mut self,
         samples: &mut [f32; SAMPLES],
@@ -109,47 +155,77 @@ impl Lpc {
         filtered: bool,
     ) -> bool {
         let mut current = [[0.0f32; ORDER]; SETS];
+        let mut exacts = [[0.0f64; ORDER]; SETS];
         let mut drifts = [0.0f64; SETS];
-        for ((a, d), codes) in current.iter_mut().zip(&mut drifts).zip(sets) {
+        for (((a, e), d), codes) in current
+            .iter_mut()
+            .zip(&mut exacts)
+            .zip(&mut drifts)
+            .zip(sets)
+        {
             if let Some(codes) = codes {
-                let exact = direct(codes);
-                *a = exact.map(|v| v as f32);
-                *d = drift(&exact);
+                *a = direct(codes);
+                *e = exact(codes);
+                *d = drift(e);
             }
         }
         let count = sets.len().clamp(1, SETS);
         let span = SAMPLES / count;
         let read = *samples;
-        let mut diverged = false;
+        let (mut diverged, mut stray, mut energy) = (false, 0.0f64, 0.0f64);
         for (n, s) in samples.iter_mut().enumerate() {
+            let mut y = f64::from(*s);
             if filtered {
-                let a = match n.checked_sub(START) {
-                    Some(i) => current.get(i / span).unwrap_or(&self.before),
-                    None => &self.before,
-                };
+                let set = n.checked_sub(START).map(|i| i / span);
+                let a = set.and_then(|k| current.get(k)).unwrap_or(&self.before);
+                let e = set
+                    .and_then(|k| exacts.get(k))
+                    .unwrap_or(&self.exact_before);
                 *s += a.iter().zip(&self.history).map(|(a, y)| a * y).sum::<f32>();
+                y += e
+                    .iter()
+                    .zip(&self.exact_history)
+                    .map(|(e, y)| e * y)
+                    .sum::<f64>();
                 if s.is_nan() || s.abs() > BOUND {
                     diverged = true;
                     break;
                 }
+                stray = stray.max((f64::from(*s) - y).abs());
+                energy += y * y;
             }
             self.history.rotate_right(1);
-            if let Some(first) = self.history.first_mut() {
-                *first = *s;
+            self.exact_history.rotate_right(1);
+            if let (Some(first), Some(exact)) =
+                (self.history.first_mut(), self.exact_history.first_mut())
+            {
+                (*first, *exact) = (*s, y);
             }
         }
         let worst = drifts
             .iter()
             .take(count)
             .fold(self.before_drift, |w, &d| w.max(d));
-        self.before = current.get(count - 1).copied().unwrap_or([0.0; ORDER]);
-        self.before_drift = drifts.get(count - 1).copied().unwrap_or(0.0);
+        let last = count - 1;
+        self.before = current.get(last).copied().unwrap_or([0.0; ORDER]);
+        self.exact_before = exacts.get(last).copied().unwrap_or([0.0; ORDER]);
+        self.before_drift = drifts.get(last).copied().unwrap_or(0.0);
         if diverged {
             *samples = read;
-            *self = Self::default();
+            *self = Self {
+                diverged: true,
+                ..Self::default()
+            };
             return false;
         }
-        !filtered || worst <= DRIFT
+        if !filtered {
+            self.diverged = false;
+            return true;
+        }
+        let matching = !self.diverged && worst <= DRIFT;
+        self.diverged |= worst > UNSTABLE;
+        let rms = (energy / SAMPLES as f64).sqrt();
+        matching && stray <= CARRIED * rms
     }
 }
 

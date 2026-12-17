@@ -7,12 +7,12 @@ use super::{FIVE_ONE, frame};
 use crate::lbr::residual::samples::Quantizer;
 
 /// The quantizer profile of every frame: 16 levels in subbands 2 to 5.
-const PROFILE: u8 = 0x38;
+pub(super) const PROFILE: u8 = 0x38;
 
 /// One frame's first time samples chunk: `first` and `second`, the LPC codes of the pair's two
 /// channels for subband 2, then `n` of subband 2's samples where given, after its stereo byte;
 /// the chunk ends there, or after `extra` zero bits where no samples are given.
-struct Ts<'a> {
+pub(super) struct Ts<'a> {
     first: &'a [u32],
     second: [u32; 8],
     n: Option<usize>,
@@ -20,7 +20,7 @@ struct Ts<'a> {
 }
 
 impl Ts<'_> {
-    fn bytes(&self, d: &mut Digits) -> Vec<u8> {
+    pub(super) fn bytes(&self, d: &mut Digits) -> Vec<u8> {
         let mut w = Lsb::default();
         for &c in self.first {
             w.put(c, 4);
@@ -39,7 +39,7 @@ impl Ts<'_> {
 }
 
 /// A chunk of subband 2's codes `first` (the second channel's at 8) and all 128 of its samples.
-fn whole(first: &[u32]) -> Ts<'_> {
+pub(super) fn whole(first: &[u32]) -> Ts<'_> {
     Ts {
         first,
         second: [8; 8],

@@ -28,24 +28,28 @@ fn unfiltered_frames_keep_their_samples_as_history() {
     assert!(lpc.before.iter().all(|&a| a != 0.0));
 }
 
-/// The rounding drift of code sets as measured against ffmpeg's decoder
-/// (`docs/decisions/dts-lbr.md`): none for codes 8; the real track's largest, under the limit;
-/// uniform codes past it, from codes 5 and 10 on.
+/// The rounding drift of code sets, against the limit set from measurements of ffmpeg's decoder
+/// (`docs/decisions/dts-lbr.md`): none for codes 8; codes 7 and 9 under the limit; codes 6 and
+/// the real track's largest past it, as are other uniform codes.
 #[test]
 fn drift_is_as_measured() {
-    assert_eq!(drift(&direct(&[ZERO; ORDER])), 0.0);
+    assert_eq!(drift(&exact(&[ZERO; ORDER])), 0.0);
     for (codes, want) in [
-        ([4, 12, 7, 11, 10, 9, 11, 9], 7.798_641e-7),
+        ([7; ORDER], 6.210_120e-8),
+        ([9; ORDER], 2.512_204e-7),
         ([6; ORDER], 3.235_535e-7),
+        ([4, 12, 7, 11, 10, 9, 11, 9], 7.798_641e-7),
         ([5; ORDER], 1.204_073e-6),
         ([10; ORDER], 1.761_394e-6),
         ([2; ORDER], 4.072_260e-4),
         ([13; ORDER], 2.227_888e-3),
         ([14; ORDER], 1.495_395e-1),
+        ([0; ORDER], 3.138_608e1),
     ] {
-        let got = drift(&direct(&codes));
+        let got = drift(&exact(&codes));
         assert!((got / want - 1.0).abs() < 1e-5, "{codes:?}: {got}");
-        assert_eq!(got <= DRIFT, want < 1e-6, "{codes:?}");
+        assert_eq!(got <= DRIFT, want < 3e-7, "{codes:?}");
+        assert_eq!(got <= UNSTABLE, want < 1.0, "{codes:?}");
     }
 }
 
@@ -55,16 +59,41 @@ fn drift_is_as_measured() {
 fn frames_past_the_drift_limit_do_not_match() {
     let mut lpc = Lpc::default();
     let x = [1e-3f32; SAMPLES];
-    assert!(lpc.run(&mut x.clone(), &[Some([6; ORDER])], true));
-    assert!(lpc.run(&mut x.clone(), &[Some([14; ORDER])], false));
+    assert!(lpc.run(&mut x.clone(), &[Some([7; ORDER])], true));
+    assert!(lpc.run(&mut x.clone(), &[Some([13; ORDER])], false));
     assert!(!lpc.run(&mut x.clone(), &[Some([8; ORDER])], true));
     assert!(lpc.run(&mut x.clone(), &[Some([8; ORDER])], true));
     assert!(!lpc.run(&mut x.clone(), &[Some([8; ORDER]), Some([13; ORDER])], true));
 }
 
+/// Error carried over from frames past the drift limit keeps the frames after them from
+/// matching while it sounds: codes 7 after codes 14, until it has died away.
+#[test]
+fn carried_error_does_not_match() {
+    let mut lpc = Lpc::default();
+    let mut noise = 1u32;
+    let mut frame = || {
+        let mut x = [0.0f32; SAMPLES];
+        for s in &mut x {
+            noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            *s = ((noise >> 8) as f32 / 16_777_216.0 - 0.5) * 1e-5;
+        }
+        x
+    };
+    for _ in 0..4 {
+        assert!(!lpc.run(&mut frame(), &[Some([14; ORDER])], true));
+    }
+    assert!(!lpc.diverged);
+    let after: Vec<bool> = (0..12)
+        .map(|_| lpc.run(&mut frame(), &[Some([7; ORDER])], true))
+        .collect();
+    assert!(!after[0] && !after[1], "{after:?}");
+    assert!(after[11], "{after:?}");
+}
+
 /// A filter that diverges in single precision (every code 15) leaves its frame's samples as
-/// read, doesn't match, and starts over, so that the next frame's first 16 samples aren't
-/// filtered.
+/// read and starts over, and no filtered frame after it matches, codes 8 included, until a
+/// frame isn't filtered: ffmpeg's decoder keeps NaN in its filter memory until then.
 #[test]
 fn diverging_filters_start_over() {
     let mut lpc = Lpc::default();
@@ -81,4 +110,27 @@ fn diverging_filters_start_over() {
         }
     }
     assert!(diverged);
+    for _ in 0..3 {
+        assert!(!lpc.run(&mut [0.5; SAMPLES], &[Some([8; ORDER])], true));
+    }
+    assert!(
+        !lpc.cleared()
+            .run(&mut [0.5; SAMPLES], &[Some([8; ORDER])], true)
+    );
+    assert!(lpc.run(&mut [0.5; SAMPLES], &[None], false));
+    assert!(lpc.run(&mut [0.5; SAMPLES], &[Some([8; ORDER])], true));
+}
+
+/// A set whose drift passes the unstable limit (every code 0) counts as diverged, in ffmpeg's
+/// decoder if not here, though its samples stay within the bound.
+#[test]
+fn unstable_sets_count_as_diverged() {
+    let mut lpc = Lpc::default();
+    let mut x = [1e-9f32; SAMPLES];
+    assert!(!lpc.run(&mut x, &[Some([0; ORDER])], true));
+    assert!(x.iter().all(|s| s.abs() <= BOUND));
+    assert!(!lpc.run(&mut [1e-9; SAMPLES], &[Some([8; ORDER])], true));
+    assert!(!lpc.run(&mut [1e-9; SAMPLES], &[Some([8; ORDER])], true));
+    assert!(lpc.run(&mut [1e-9; SAMPLES], &[None], false));
+    assert!(lpc.run(&mut [1e-9; SAMPLES], &[Some([8; ORDER])], true));
 }

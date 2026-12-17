@@ -76,6 +76,11 @@ const SHORT_WINDOW: [f64; 8] = [
     0.022_810_892_882_56,
 ];
 
+/// The frames after one whose subband samples don't match ffmpeg's that its samples reach, by
+/// the MDCTs' overlap and the synthesis: ffmpeg's output stayed NaN for 2 frames after the last
+/// frame its filter gave NaN in.
+const REACH: u8 = 2;
+
 /// A frame's samples of each subband.
 type Subbands = [[f32; SAMPLES]; SUBBANDS];
 
@@ -91,6 +96,8 @@ pub(super) struct Residual {
     lpc: Lpc,
     /// The LPC synthesis of subbands 0 and 1 in each channel.
     low_lpc: [[Lpc; CHANNELS]; LOW],
+    /// How many frames from here on still sound a frame whose samples didn't match ffmpeg's.
+    unmatched: u8,
     /// The windowed MDCT's basis: `SHORT_WINDOW[n] · cos(π/4 (n + 2.5)(k + ½))`, row n.
     basis: [[f32; 4]; 8],
 }
@@ -110,6 +117,7 @@ impl Residual {
             tails: [[[0.0; 4]; SUBBANDS]; CHANNELS],
             lpc: Lpc::default(),
             low_lpc: Default::default(),
+            unmatched: 0,
             basis,
         }
     }
@@ -122,8 +130,10 @@ impl Residual {
     /// Forgets the samples held, as when the stream's header changes.
     pub(super) fn clear(&mut self) {
         self.tails = [[[0.0; 4]; SUBBANDS]; CHANNELS];
-        self.lpc = Lpc::default();
-        self.low_lpc = Default::default();
+        self.lpc = self.lpc.cleared();
+        for lpc in self.low_lpc.iter_mut().flatten() {
+            *lpc = lpc.cleared();
+        }
     }
 
     /// Takes the frame's time samples, draws noise for the samples not coded, scales both by
@@ -176,7 +186,15 @@ impl Residual {
         matching &= self.low_bands(low, &mut left, &mut right);
         self.transform(0, &left, synthesis);
         self.transform(1, &right, synthesis);
-        matching
+        if !matching {
+            self.unmatched = REACH;
+            return false;
+        }
+        if self.unmatched > 0 {
+            self.unmatched -= 1;
+            return false;
+        }
+        true
     }
 
     /// Subbands 0 and 1 of both channels: each channel's samples at its levels, a sum and a
