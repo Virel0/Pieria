@@ -1,14 +1,15 @@
-//! The residual part (9.6.3), as far as measured: the time samples of subbands 2 to 5 of the
-//! first channel pair's first channel, white noise substituted for those of subbands 2 to 31 not
-//! coded, both scaled by grid 1 (table 9-29) and, from subband 4 on, grid 2's first band and
-//! grid 3, subband 2's LPC synthesis in the first channel, and each channel's subband samples
-//! turned into lines of the tonal part's spectra by 8-point MDCTs and the aliasing cancellation
-//! of 9.6.4. What `docs/observations/dts-lbr.md` records of
-//! ffmpeg's decoder settles each step; the other time samples and grids aren't decoded yet.
+//! The residual part (9.6.3), as far as measured: the time samples of the first channel pair's
+//! subbands 0 and 1 and of its first channel's subbands 2 to 5 and those the second time samples
+//! chunk codes, white noise substituted for those of subbands 2 to 31 not coded, both scaled by
+//! grid 1 (table 9-29) and, from subband 4 on, grids 2 and 3, the LPC synthesis of subbands 0 to
+//! 2, and each channel's subband samples turned into lines of the tonal part's spectra by 8-point
+//! MDCTs and the aliasing cancellation of 9.6.4. What `docs/observations/dts-lbr.md` records of
+//! ffmpeg's decoder settles each step; grid 1's stereo part isn't decoded yet.
 
 pub(super) mod low;
 mod lpc;
 pub(super) mod samples;
+mod second;
 pub(super) mod tables;
 
 use pieria_core::Error;
@@ -19,6 +20,7 @@ use super::tables::{MAX_LEVEL, amplitude};
 use low::LowBands;
 use lpc::Lpc;
 use samples::{GRID_2, GRIDDED, TimeSamples};
+use tables::GRID_2_BAND;
 use tables::{AVERAGE, CHANGE, DISTANCE, FIRST, LEVELS};
 
 /// Grid 1's bands in a chunk at 48 kHz, and the values of each in a frame.
@@ -162,10 +164,23 @@ impl Residual {
                 }
             }
         }
+        // Subbands whose samples were read in part draw for the rest as they are read; then
+        // each subband not coded draws for all its samples, in order.
         let mut noise = [[0.0f32; SAMPLES]; SUBBANDS];
-        for (row, &count) in noise.iter_mut().zip(&time.count).skip(LOW) {
+        for &subband in time.cut.iter().flatten() {
+            let (Some(row), Some(&count)) = (noise.get_mut(subband), time.count.get(subband))
+            else {
+                continue;
+            };
             for v in row.iter_mut().skip(count) {
                 *v = self.draw();
+            }
+        }
+        for (row, &count) in noise.iter_mut().zip(&time.count).skip(LOW) {
+            if count == 0 {
+                for v in row.iter_mut() {
+                    *v = self.draw();
+                }
             }
         }
         for _ in 0..SECOND_DRAWS {
@@ -327,8 +342,15 @@ fn scaled(noise: &Subbands, time: &TimeSamples, grid: &Grid, gain: f32) -> Subba
         *s = HIGH_GAIN * (1.0 + SHAPE * sum / SHAPE_UNIT);
     }
     for (subband, row) in out.iter_mut().enumerate().skip(SHAPED) {
+        // The rest of a subband whose samples were read in part is noise at the full scale,
+        // without the shape.
+        let cut = time.count.get(subband).is_some_and(|&n| n > 0);
         for (i, s) in row.iter_mut().enumerate() {
-            let weight = shape.get(i).copied().unwrap_or(0.0);
+            let weight = if cut {
+                1.0
+            } else {
+                shape.get(i).copied().unwrap_or(0.0)
+            };
             *s = unscaled(noise, time, subband, i, gain * NOISE_SCALE * weight);
         }
     }
@@ -353,13 +375,17 @@ fn unscaled(noise: &Subbands, time: &TimeSamples, subband: usize, i: usize, scal
 }
 
 /// The level of sample `i` of subband `subband`: grid 1's for its 16 samples, less grid 2's
-/// first band's for its 2 samples in subbands 4 to 9, less its grid 3 value (less 16) for its 16
-/// samples, all modulo 256.
+/// value for its 2 samples from subband 4 on (its band as [`GRID_2_BAND`] says), less its grid 3
+/// value (less 16) for its 16 samples, all modulo 256.
 fn level(grid: &Grid, time: &TimeSamples, subband: usize, i: usize) -> u8 {
     let mut level = grid.level(subband, i / SPAN);
-    if (GRIDDED..SHAPED).contains(&subband) {
-        let g2 = time.grid_2.get(i * GRID_2 / SAMPLES).copied().unwrap_or(0);
-        level = level.wrapping_sub(g2);
+    if subband >= GRIDDED {
+        let values = match GRID_2_BAND.get(subband).copied().unwrap_or(0) {
+            0 => Some(&time.grid_2),
+            band => time.grid_2_high.get(band - 1),
+        };
+        let g2 = values.and_then(|b| b.get(i * GRID_2 / SAMPLES));
+        level = level.wrapping_sub(g2.copied().unwrap_or(0));
     }
     let g3 = time.grid_3.get(subband).and_then(|row| row.get(i / SPAN));
     level.wrapping_sub(g3.copied().unwrap_or(0))

@@ -51,3 +51,11 @@ pub(in crate::lbr) const LEVELS: [(u8, u8, u8); 30] = [
     (7, 8, 0), (7, 8, 18), (7, 8, 37), (7, 8, 55), (7, 8, 73), (7, 8, 91), (7, 8, 110),
     (8, 8, 0),
 ];
+
+/// Grid 2's band for each subband (table 9-27's `ScalefactorToGrid2`), as measured: the first
+/// time samples chunk's band for subbands 4 to 9 and the second chunk's two for 10 to 17 and 18
+/// to 31. Subbands 0 to 3 take no grid 2 value.
+#[rustfmt::skip]
+pub(in crate::lbr) const GRID_2_BAND: [usize; 32] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+];

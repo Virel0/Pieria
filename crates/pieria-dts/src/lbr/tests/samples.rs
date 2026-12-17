@@ -20,7 +20,7 @@ impl Digits {
 /// 3 bits n and n + 1 bits where the table has no code for it.
 ///
 /// [`TimeSamples`]: crate::lbr::residual::samples::TimeSamples
-fn put_code(w: &mut Lsb, table: &[(&str, u8)], value: u32) {
+pub(super) fn put_code(w: &mut Lsb, table: &[(&str, u8)], value: u32) {
     match table.iter().find(|c| u32::from(c.1) == value) {
         Some(c) => w.code(c.0),
         None => {
@@ -116,6 +116,14 @@ impl Chunk<'_> {
         }
         w.bytes()
     }
+}
+
+/// A first time samples chunk under `profile`, its subbands packed, no grid 2, grid 3 at no
+/// change, ending after `stop`'s subband's first samples where given.
+pub(super) fn first_chunk(profile: u8, stop: Option<(usize, usize)>, d: &mut Digits) -> Vec<u8> {
+    let mut c = whole(profile, [true; 4]);
+    c.stop = stop;
+    c.bytes(d)
 }
 
 /// A chunk of every subband whole, no grid 2, grid 3 at no change.

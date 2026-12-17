@@ -13,7 +13,7 @@ const FIRST: usize = 2;
 const LAST: usize = 5;
 /// The first subband with grid 3 values of its own, which grid 2's first band also scales.
 pub(super) const GRIDDED: usize = 4;
-/// Grid 2's values in a frame, one for each 2 samples.
+/// Grid 2's values in a frame for each band, one for each 2 samples.
 pub(super) const GRID_2: usize = SAMPLES / 2;
 /// Grid 3's values in a frame for each subband, one for each 16 samples.
 pub(super) const GRID_3: usize = 8;
@@ -26,18 +26,20 @@ pub(super) const NEEDED: usize = 20;
 /// A time sample's scale before its level's amplitude: 2^−1.5.
 pub(super) const SCALE: f32 = std::f32::consts::FRAC_1_SQRT_2 / 2.0;
 
-/// Where each of subbands 0 to 5 takes its quantizer from, for each value of the profile's low 3
-/// bits (`maxSB`): the subband whose quantizer table 9-24's formula gives. Measured on all 256
-/// profiles; table 9-24's "`QLevels[maxSB] = QLevels[0]`" gives only part of it.
-const SOURCE: [[u8; 6]; 8] = [
-    [0, 1, 2, 3, 4, 5],
-    [1, 0, 2, 3, 4, 5],
-    [3, 1, 0, 2, 4, 5],
-    [1, 2, 3, 0, 4, 5],
-    [1, 2, 5, 3, 0, 4],
-    [1, 2, 2, 5, 3, 0],
-    [1, 2, 2, 6, 5, 3],
-    [1, 2, 2, 6, 5, 4],
+/// Where each of the first 8 subband positions takes its quantizer from, for each value of the
+/// profile's low 3 bits (`maxSB`): the subband whose quantizer table 9-24's formula gives.
+/// Positions 0 to 5 are subbands 0 to 5, 6 and 7 the second time samples chunk's first two
+/// entries; positions from 8 on take their own. Measured on all 256 profiles; table 9-24's
+/// "`QLevels[maxSB] = QLevels[0]`" gives only part of it.
+const SOURCE: [[u8; 8]; 8] = [
+    [0, 1, 2, 3, 4, 5, 6, 7],
+    [1, 0, 2, 3, 4, 5, 6, 7],
+    [3, 1, 0, 2, 4, 5, 6, 7],
+    [1, 2, 3, 0, 4, 5, 6, 7],
+    [1, 2, 5, 3, 0, 4, 6, 7],
+    [1, 2, 2, 5, 3, 0, 4, 6],
+    [1, 2, 2, 6, 5, 3, 0, 4],
+    [1, 2, 2, 6, 5, 4, 0, 3],
 ];
 
 /// The quantizers: how many levels a sample has.
@@ -70,15 +72,15 @@ pub(in crate::lbr) fn quantizer(k: u32, st: u32, ol: u32) -> Quantizer {
     }
 }
 
-/// The quantizer of subband `subband` (0 to 5) under quantizer profile `profile`.
-pub(in crate::lbr) fn quantizer_of(profile: u8, subband: usize) -> Quantizer {
+/// The quantizer at position `position` (a subband from 0 to 5, or 6 to 17 for the second time
+/// samples chunk's entries in order) under quantizer profile `profile`.
+pub(in crate::lbr) fn quantizer_of(profile: u8, position: usize) -> Quantizer {
     let (st, ol, max) = (profile >> 6, (profile >> 3) & 7, profile & 7);
     let source = SOURCE
         .get(usize::from(max))
-        .and_then(|row| row.get(subband))
-        .copied()
-        .unwrap_or(0);
-    quantizer(u32::from(source), u32::from(st), u32::from(ol))
+        .and_then(|row| row.get(position))
+        .map_or(position, |&s| usize::from(s));
+    quantizer(source as u32, u32::from(st), u32::from(ol))
 }
 
 /// Tables 9-45 to 9-50's dequantized values.
@@ -156,8 +158,17 @@ pub(in crate::lbr) struct TimeSamples {
     pub(super) count: [usize; SUBBANDS],
     /// Grid 2's first band: a level to take away for each 2 samples of subbands 4 to 9.
     pub(super) grid_2: [u8; GRID_2],
-    /// Grid 3's values less 16 for subbands 4 and 5, for each 16 samples, as bytes.
+    /// Grid 2's second and third bands, from the second chunk, for subbands 10 to 17 and 18 to
+    /// 31.
+    pub(super) grid_2_high: [[u8; GRID_2]; 2],
+    /// Grid 3's values less 16 for each subband from 4 on, for each 16 samples, as bytes.
     pub(super) grid_3: [[u8; GRID_3]; SUBBANDS],
+    /// Which subbands' grid 3 values have been read in the frame: ffmpeg's decoder reads them
+    /// only once.
+    pub(super) grid_3_read: [bool; SUBBANDS],
+    /// The subbands whose samples were read in part, in the order read: ffmpeg's decoder draws
+    /// noise for the rest of them as it reads, before the noise of the subbands not coded.
+    pub(super) cut: [Option<usize>; 2],
     /// Subband 2's LPC codes for the pair's first channel, where read.
     pub(super) lpc: Option<[u8; ORDER]>,
 }
@@ -169,7 +180,10 @@ impl TimeSamples {
             values: [[0.0; SAMPLES]; SUBBANDS],
             count: [0; SUBBANDS],
             grid_2: [0; GRID_2],
+            grid_2_high: [[0; GRID_2]; 2],
             grid_3: [[0; GRID_3]; SUBBANDS],
+            grid_3_read: [false; SUBBANDS],
+            cut: [None; 2],
             lpc: None,
         }
     }
@@ -201,14 +215,10 @@ impl TimeSamples {
         for subband in FIRST..=LAST {
             if subband == GRIDDED {
                 r.need(NEEDED)?;
-                self.read_grid_2(r)?;
+                self.read_grid_2(r, 0)?;
             }
             if subband >= GRIDDED {
-                r.need(NEEDED)?;
-                let row = self.grid_3.get_mut(subband)?;
-                for v in row.iter_mut() {
-                    *v = r.code(&CODES_GRID_3)?.wrapping_sub(16);
-                }
+                self.read_grid_3(r, subband)?;
             }
             if r.left >= NEEDED {
                 r.skip(8)?;
@@ -218,19 +228,37 @@ impl TimeSamples {
             let quantizer = quantizer_of(profile, subband);
             let (values, count) = (self.values.get_mut(subband)?, self.count.get_mut(subband)?);
             *count = read_samples(r, quantizer, packed, values);
+            if (1..SAMPLES).contains(count) {
+                self.cut[0] = Some(subband);
+            }
         }
         Some(())
     }
 
-    /// Grid 2's first band (table 9-27): 8 groups of 8 values, each group a bit that, set, is
+    /// Grid 2's band `band` (table 9-27): 8 groups of 8 values, each group a bit that, set, is
     /// followed by its values, and clear leaves them at 0.
-    fn read_grid_2(&mut self, r: &mut Bits<'_>) -> Option<()> {
-        for group in self.grid_2.chunks_mut(8) {
+    pub(super) fn read_grid_2(&mut self, r: &mut Bits<'_>, band: usize) -> Option<()> {
+        let values = match band {
+            0 => &mut self.grid_2,
+            _ => self.grid_2_high.get_mut(band - 1)?,
+        };
+        for group in values.chunks_mut(8) {
             if r.bits(1)? == 1 {
                 for v in group.iter_mut() {
                     *v = r.code(&CODES_GRID_2)?;
                 }
             }
+        }
+        Some(())
+    }
+
+    /// Subband `subband`'s grid 3 values (table 9-30), one for each 16 samples, each read only
+    /// where [`NEEDED`] bits or more are left; those not read stay at no change.
+    pub(super) fn read_grid_3(&mut self, r: &mut Bits<'_>, subband: usize) -> Option<()> {
+        r.need(NEEDED)?;
+        *self.grid_3_read.get_mut(subband)? = true;
+        for v in self.grid_3.get_mut(subband)?.iter_mut() {
+            *v = r.need(NEEDED)?.code(&CODES_GRID_3)?.wrapping_sub(16);
         }
         Some(())
     }

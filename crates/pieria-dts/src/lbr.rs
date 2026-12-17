@@ -1,7 +1,8 @@
 //! DTS-HD low bit rate coding (LBR, DTS Express; ETSI TS 102 114, clause 9), decoded as far as
 //! measured: the tonal part of the embedded stereo downmix, which is the stereo ffmpeg's decoder
 //! gives for such a stream, and in its residual part the time samples of subbands 0 to 5, with
-//! the LPC synthesis of subbands 0 to 2, and the noise grid 1 scales in subbands 2 to 31.
+//! the LPC synthesis of subbands 0 to 2, those of the second time samples chunk, and the noise
+//! grid 1 scales in subbands 2 to 31.
 //! The rest of the residual part isn't decoded yet, so every frame is marked incomplete
 //! (`docs/decisions/dts-lbr.md`, `docs/observations/dts-lbr.md`).
 
@@ -44,6 +45,9 @@ struct Init {
     channels: u32,
     /// The scaled bit rate (table 9-1's `nScaledBitRate`) over the full-band channels.
     channel_rate: u32,
+    /// The first subband past those whose grid 3 values the second time samples chunk can
+    /// hold (table 9-20's `G3AvgOnlyStartSB`), which the original bit rate sets.
+    grid_3_end: usize,
 }
 
 /// One decoded LBR frame.
@@ -58,8 +62,8 @@ pub struct LbrFrame<'a> {
 }
 
 /// Decodes DTS-HD frames whose substream carries LBR alone (DTS Express) into the embedded
-/// stereo downmix, as far as measured: the tonal part, the time samples of subbands 2 to 5 and
-/// grid 1's noise in subbands 2 to 31.
+/// stereo downmix, as far as measured: the tonal part, the time samples of subbands 0 to 5 and
+/// of the second time samples chunk, and grid 1's noise in subbands 2 to 31.
 #[derive(Debug, Clone)]
 pub struct LbrDecoder {
     init: Option<Init>,
@@ -180,7 +184,7 @@ impl LbrDecoder {
     fn decode_chunks(&mut self, body: &[u8], init: Init) -> bool {
         let mut scale = None;
         let mut grid = None;
-        let (mut profile, mut time, mut high) = (None, None, None);
+        let (mut profile, mut time, mut second, mut high) = (None, None, None, None);
         let mut groups: [Option<&[u8]>; 5] = [None; 5];
         let mut children = Children(body);
         while let Some((id, data)) = children.next() {
@@ -198,6 +202,7 @@ impl LbrDecoder {
                     high = Some(data);
                 }
                 0x50 => time = Some(data),
+                0x60 => second = Some(data),
                 id @ 0x17..=0x1b => {
                     if let Some(g) = groups.get_mut(usize::from(id - 0x17)) {
                         *g = Some(data);
@@ -213,9 +218,15 @@ impl LbrDecoder {
             }
         }
         // ffmpeg's decoder reads time samples only with a grid 1 chunk and under a quantizer
-        // profile.
+        // profile, and the second chunk only after a first.
         let time = match (grid, profile, time) {
-            (Some(_), Some(profile), Some(data)) => TimeSamples::read(profile, data),
+            (Some(_), Some(profile), Some(data)) => {
+                let mut time = TimeSamples::read(profile, data);
+                if let Some(second) = second {
+                    time.read_second(profile, second, init.grid_3_end);
+                }
+                time
+            }
             _ => TimeSamples::none(),
         };
         let low = high.map_or_else(LowBands::none, LowBands::read);
@@ -264,10 +275,28 @@ fn read_init(h: &[u8]) -> Result<Init, Error> {
     }
     let scaled =
         u32::from(u16::from_le_bytes([byte(9), byte(10)])) | (u32::from(byte(6) & 0xf0) << 12);
+    let original =
+        u32::from(u16::from_le_bytes([byte(7), byte(8)])) | (u32::from(byte(6) & 0x0f) << 16);
     Ok(Init {
         channels: full_band + 2,
         channel_rate: scaled / full_band,
+        grid_3_end: grid_3_end(original, full_band),
     })
+}
+
+/// Table 9-20's `G3AvgOnlyStartSB` at 48 kHz: 32 subbands times its residual profile's
+/// `nAvgGrid3Frequency` (16, 18 or 24 kHz) over 24 kHz, truncated, the profile chosen by the
+/// original bit rate against 100 and 176 times 500 + 250 for each full-band channel. Measured
+/// with 3, 4 and 5 full-band channels: the scaled bit rate and the LFE don't count.
+fn grid_3_end(original: u32, full_band: u32) -> usize {
+    let base = 500 + 250 * full_band;
+    if original >= 176 * base {
+        32
+    } else if original >= 100 * base {
+        24
+    } else {
+        21
+    }
 }
 
 /// The speaker mask's LFE bits (table 7-10).
