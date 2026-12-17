@@ -203,8 +203,26 @@ subband b's samples.
   value v and the next coded one, d values on and changed by c, value k is v + c · k / d with
   the division truncated toward zero; checked against values changing up, down and in steps
   of 1 to 7. A distance that runs past the eighth value ends the chunk: the values read so far
-  stay and all others are 0. A chunk cut off after its first value keeps that value alone, so
-  ffmpeg doesn't apply all it read before the cut; what it keeps wasn't settled further.
+  stay and all others are 0, the averages included.
+- **Chunks cut short.** ffmpeg reads a band's value (a first value, a distance or a change, each
+  with its escape) only while 20 bits or more of the chunk are left; with fewer the chunk ends
+  there, as above. A change is applied once read, so a pair whose change ends with fewer than 20
+  bits after it is still applied. Found on 146 cuts at every byte of 30 layouts of one band and
+  47 random chunks of 5 bands cut at random bytes, all of which it explains; a threshold of 19
+  bits misses 21 of them and one of 21 bits 19. The averages are
+  read without that check, on past the chunk's end: there the reader's position stops 8 bits
+  past the end, and every code read from then on starts there, taking its bits from the bytes
+  that follow the chunk in the frame chunk. Past the end of a chunk followed by chunk 0x7e of 30
+  bytes, the averages read 15 (code `01`, from the length byte 0x1e) one after another;
+  followed by chunk 0x7d of 5 bytes, 14 (`10`, from 0x05); followed by a standard chunk, 13
+  (`0000`, from its length's high byte 0); and what the following chunk holds after its header
+  doesn't count. Checked on 37 frames of random grid 1 chunks cut at random bytes and followed
+  by random chunks: the model reproduces ffmpeg's subband lines to a residual energy of 3e-14
+  of theirs. Past the frame chunk's end the bytes ffmpeg would see weren't measured; Pieria
+  reads zeros there.
+- **No chunk.** In a frame without a grid 1 chunk for the first pair, ffmpeg's floor is the
+  noise of a grid 1 chunk at level 0 throughout: taken so, the frame before three cut frames
+  above accounts for what spills into them to a residual energy of 2.4e-14.
 - **Grid 1 to subbands.** Chunk band 0 scales subband 2, band 1 subband 3, band 2 subbands 4 and
   5, and bands 3 to 8 subbands 6, 9, 13, 18, 24 and 31. A subband k above one of these, in a gap
   of n subbands to the next, takes ((128 − w) · a + w · b) >> 7 of the two bands' levels a and b,
@@ -295,6 +313,5 @@ What a decoder still needs, none of which the specification or the patent gives 
    codes, whose lengths aren't printed) and how Part 1 of the chunks hands positions to Part 2;
 3. the LPC reflection code mapping (9.6.3.5);
 4. how grids 2 and 3 correct the high resolution grid (9.6.3.4), beyond grid 3's averages;
-5. what ffmpeg keeps of a grid 1 chunk cut short;
-6. LFE interpolation and band limit resampling, which this stream doesn't exercise in ffmpeg's
+5. LFE interpolation and band limit resampling, which this stream doesn't exercise in ffmpeg's
    stereo output.

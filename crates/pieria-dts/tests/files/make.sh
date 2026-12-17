@@ -100,3 +100,7 @@ python3 lbr_noise.py > lbr-noise-reference.txt
 # the same writer, and lbr-high-reference.txt, ffmpeg's decode of it, sampled.
 PIERIA_WRITE_CRAFTED="$PWD" cargo test --quiet -p pieria-dts --lib crafted_lbr_high_file_is_current
 python3 lbr_high.py > lbr-high-reference.txt
+# lbr-cut.dtshd, grid 1 chunks cut short, from the same writer, and lbr-cut-reference.txt,
+# ffmpeg's decode of it, sampled.
+PIERIA_WRITE_CRAFTED="$PWD" cargo test --quiet -p pieria-dts --lib crafted_lbr_cut_file_is_current
+python3 lbr_cut.py > lbr-cut-reference.txt

@@ -168,10 +168,15 @@ impl LbrDecoder {
         let mut scale = None;
         let mut grid = None;
         let mut groups: [Option<&[u8]>; 5] = [None; 5];
-        for (id, data) in Children(body) {
+        let mut children = Children(body);
+        while let Some((id, data)) = children.next() {
             match id & 0x7f {
                 0x0e => scale = Some(data),
-                0x30 => grid = Some(data),
+                // The grid 1 chunk and the bytes after it, which ffmpeg's decoder reads on into.
+                0x30 => {
+                    let from = body.len() - children.0.len() - data.len();
+                    grid = body.get(from..).map(|d| (d, data.len()));
+                }
                 id @ 0x17..=0x1b => {
                     if let Some(g) = groups.get_mut(usize::from(id - 0x17)) {
                         *g = Some(data);

@@ -53,6 +53,8 @@ that makes LBR reachable replaces that check with one against ffmpeg's whole out
 Stage 3, grid 1's noise in subbands 10 to 31, with the aliasing cancellation between
 neighbouring subbands and grid 1's values kept as bytes, matches the crafted stream
 `lbr-high.dtshd`, which has grid 1 in every frame so that ffmpeg adds no floor of its own,
-against ffmpeg's whole output to within 1e-6 of each sample plus its block's RMS.
+against ffmpeg's whole output to within 1e-6 of each sample plus its block's RMS. Grid 1
+chunks cut short are read as ffmpeg reads them, averages past the chunk's end included, which
+the crafted stream `lbr-cut.dtshd` checks the same way.
 
 Date: 2026-12-17
