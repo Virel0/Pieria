@@ -14,7 +14,7 @@ use super::load::{Cuda, Cuvid, load};
 use super::{Current, create_context, cuda_ok};
 use crate::Error;
 use crate::ffi::cuda;
-use crate::ffi::cuvid::{self, Av1PicParams, CodecSpecific, PicParams, Vc1PicParams};
+use crate::ffi::cuvid::{self, Av1PicParams, CodecSpecific, PicParams, Vc1PicParams, Vp9PicParams};
 use crate::nvdec::{starts_inside, tiles_inside};
 
 const CUDA_LIBRARY: &str = "libcuda.so.1";
@@ -60,6 +60,7 @@ pub(crate) struct Submission<'a> {
 pub(crate) enum Params {
     Av1(Box<Av1PicParams>),
     Vc1(Vc1PicParams),
+    Vp9(Box<Vp9PicParams>),
 }
 
 /// An NVDEC decoder on one CUDA device.
@@ -237,7 +238,9 @@ impl Nvdec {
         let length = picture.bitstream.len();
         let inside = match picture.codec {
             Params::Av1(_) => tiles_inside(picture.offsets, picture.slices, length),
-            Params::Vc1(_) => starts_inside(picture.offsets, picture.slices, length),
+            Params::Vc1(_) | Params::Vp9(_) => {
+                starts_inside(picture.offsets, picture.slices, length)
+            }
         };
         if self.decoder.is_null() || picture.slot >= self.surfaces || !inside {
             return Err(Error::Driver("a picture outside the decoder or its data"));
@@ -250,6 +253,7 @@ impl Nvdec {
         match &picture.codec {
             Params::Av1(av1) => codec.av1 = **av1,
             Params::Vc1(vc1) => codec.vc1 = *vc1,
+            Params::Vp9(vp9) => codec.vp9 = **vp9,
         }
         let [w, h] = picture
             .macroblocks
@@ -273,7 +277,7 @@ impl Nvdec {
         let _current = self.make_current()?;
         // SAFETY: a created decoder and a live CUVIDPICPARAMS whose bitstream pointer and length
         // are a live slice's, and whose offsets are inside it, `slices` pairs (AV1) or
-        // `slices` single offsets (VC-1), both living until
+        // `slices` single offsets (VC-1, VP9), both living until
         // the call returns, which reads the data before it does; the surface index is below the
         // decoder's surfaces.
         cuda_ok(

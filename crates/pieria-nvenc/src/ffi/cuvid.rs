@@ -36,8 +36,13 @@
 use std::ffi::c_void;
 use std::mem::{align_of, offset_of, size_of};
 
+mod vp9;
+
+pub(crate) use vp9::{VP9_FRAME_BITS, VP9_SEGMENT_BITS, Vp9PicParams};
+
 // cudaVideoCodec.
 pub(crate) const CODEC_VC1: u32 = 3;
+pub(crate) const CODEC_VP9: u32 = 10;
 pub(crate) const CODEC_AV1: u32 = 11;
 // cudaVideoChromaFormat.
 pub(crate) const CHROMA_420: u32 = 1;
@@ -231,12 +236,13 @@ pub(crate) struct Vc1PicParams {
     pub rangeredfrm: i32,
 }
 
-/// `CUVIDPICPARAMS`'s codec-specific union, with AV1's and VC-1's members translated.
+/// `CUVIDPICPARAMS`'s codec-specific union, with AV1's, VC-1's and VP9's members translated.
 #[repr(C, align(8))]
 #[derive(Clone, Copy)]
 pub(crate) union CodecSpecific {
     pub av1: Av1PicParams,
     pub vc1: Vc1PicParams,
+    pub vp9: Vp9PicParams,
     pub reserved: [u32; 1024],
 }
 

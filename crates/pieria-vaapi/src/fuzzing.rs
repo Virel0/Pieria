@@ -3,7 +3,7 @@
 
 use crate::error::DecodeError;
 use crate::ffi::hevc::NO_REFERENCE;
-use crate::{h264, hevc, vc1};
+use crate::{h264, hevc, vc1, vp9};
 
 /// The surfaces and bytes one picture's buffers name.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,5 +118,27 @@ pub fn vc1(job: &pieria_gpu::decode::vc1::Job, surfaces: &[u32]) -> Result<Vc1Na
             .iter()
             .map(|s| (s.slice_data_offset, s.slice_data_size, s.macroblock_offset))
             .collect(),
+    })
+}
+
+/// What a VP9 frame's buffers name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Vp9Named {
+    /// The surface of each reference slot, `u32::MAX` for none.
+    pub references: [u32; 8],
+    /// The frame's data size, and the lengths of its uncompressed and compressed headers.
+    pub sizes: (u32, u32, u32),
+}
+
+/// What a VP9 frame's buffers name, slot `s` being surface `surfaces[s]`.
+pub fn vp9(job: &pieria_gpu::decode::vp9::Job, surfaces: &[u32]) -> Result<Vp9Named, DecodeError> {
+    let b = vp9::buffers(job, surfaces)?;
+    Ok(Vp9Named {
+        references: b.picture.reference_frames,
+        sizes: (
+            b.slice.slice_data_size,
+            u32::from(b.picture.frame_header_length_in_bytes),
+            u32::from(b.picture.first_partition_size),
+        ),
     })
 }

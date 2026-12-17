@@ -1,9 +1,10 @@
-//! Decoding H.264, H.265 and AV1 on a GPU, as plain values: [`Stream`] takes an H.264 stream a
-//! NAL unit at a time and says what a GPU decoder must do with it, in order: decode a picture
-//! into a slot ([`Job`]), or read a slot's picture out as the next in output order;
-//! [`hevc::Stream`] does the same for H.265, and [`av1::Stream`] for AV1 a temporal unit at a
-//! time. Nothing here calls Vulkan, so all of it is tested and fuzzed without
-//! a GPU; every value a job carries was bounded here before it can reach a driver.
+//! Decoding H.264, H.265, AV1, VC-1 and VP9 on a GPU, as plain values: [`Stream`] takes an
+//! H.264 stream a NAL unit at a time and says what a GPU decoder must do with it, in order:
+//! decode a picture into a slot ([`Job`]), or read a slot's picture out as the next in output
+//! order; [`hevc::Stream`] does the same for H.265, [`av1::Stream`] for AV1 a temporal unit at
+//! a time, [`vc1::Stream`] for VC-1 and [`vp9::Stream`] for VP9 a chunk at a time. Nothing here
+//! calls Vulkan, so all of it is tested and fuzzed without a GPU; every value a job carries was
+//! bounded here before it can reach a driver.
 //!
 //! Vulkan Video decodes a picture's slices on the GPU, but the application keeps H.264's decoded
 //! picture buffer: which slot each picture goes into, which stored pictures it may refer to and
@@ -24,6 +25,7 @@ mod error;
 pub mod hevc;
 mod stream;
 pub mod vc1;
+pub mod vp9;
 
 pub use error::DecodeError;
 pub use stream::Stream;
@@ -51,6 +53,8 @@ pub enum Codec {
     Av1,
     /// VC-1 (SMPTE ST 421), decoded through VA-API and NVDEC only.
     Vc1,
+    /// VP9.
+    Vp9,
 }
 
 /// What a sequence fixes for the decoder: the profile and the sizes a GPU session is opened
@@ -61,22 +65,23 @@ pub struct Format {
     pub codec: Codec,
     /// The profile decoded: H.264's `profile_idc` (66 Baseline, 77 Main or 100 High), the
     /// H.265 profile whose tools decode the stream (1 Main, 2 Main 10), AV1's `seq_profile`
-    /// (0 Main), or VC-1's profile as the sequence header's `PROFILE` codes it (0 Simple, 1
-    /// Main, 3 Advanced).
+    /// (0 Main), VC-1's profile as the sequence header's `PROFILE` codes it (0 Simple, 1
+    /// Main, 3 Advanced), or VP9's `Profile` (0, or 2 for 10 bits).
     pub profile_idc: u8,
     /// H.264's `level_idc` (the level times ten, or 9 for level 1b), H.265's
     /// `general_level_idc` (the level times thirty), or AV1's `seq_level_idx` (0 for level 2.0,
-    /// 4 for each level up, 31 for none), or VC-1's `LEVEL`.
+    /// 4 for each level up, 31 for none), or VC-1's `LEVEL`; 0 for VP9, which codes none.
     pub level_idc: u8,
     /// Bits per sample, luma and chroma alike: 8, decoded as NV12, or 10, as P010.
     pub bit_depth: u8,
     /// The decoded size in samples: whole H.264 macroblocks, both fields for interlaced video;
     /// H.265's `pic_width_in_luma_samples` and `pic_height_in_luma_samples`; AV1's largest
-    /// frame, `max_frame_width_minus_1` + 1 by `max_frame_height_minus_1` + 1.
+    /// frame, `max_frame_width_minus_1` + 1 by `max_frame_height_minus_1` + 1; VP9's largest
+    /// `FrameWidth` and `FrameHeight` so far.
     pub coded_extent: [u32; 2],
     /// The picture to output: its top-left sample, then its width and height, all even for
     /// H.264 and H.265. For AV1, the frame from 0, 0: `UpscaledWidth` by `FrameHeight`, which
-    /// may be odd.
+    /// may be odd; for VP9, `FrameWidth` by `FrameHeight` likewise.
     pub crop: [u32; 4],
     /// Whether frames may be coded as macroblock pairs of fields (`frame_mbs_only_flag` clear).
     pub interlaced: bool,
@@ -84,7 +89,7 @@ pub struct Format {
     pub slots: u8,
     /// The most stored pictures a picture may refer to, at least 1: H.264's
     /// `max_num_ref_frames`; H.265's `sps_max_dec_pic_buffering_minus1` of its highest sub-layer;
-    /// AV1's 7.
+    /// AV1's 7; VP9's 3.
     pub references: u8,
 }
 
@@ -197,7 +202,7 @@ impl Slice {
 }
 
 /// What a GPU decoder must do next, with `J` the codec's picture to decode: [`Job`] for H.264,
-/// [`hevc::Job`] for H.265, [`av1::Job`] for AV1, [`vc1::Job`] for VC-1.
+/// [`hevc::Job`] for H.265, [`av1::Job`] for AV1, [`vc1::Job`] for VC-1, [`vp9::Job`] for VP9.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step<J = Job> {
     /// Decode a picture into its slot.

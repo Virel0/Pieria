@@ -44,6 +44,17 @@ pub(crate) trait Picture {
     /// Builds its buffers, checking every slot and offset they name, and decodes it; slot `s`
     /// holds a frame filled from another where `filled[s]` is set.
     fn submit(&self, session: &mut Session, filled: &[bool]) -> Result<Submitted, DecodeError>;
+    /// Whether a session for another format may be opened in place of the current one at this
+    /// picture: it needs no picture decoded before it, nor will any picture after it (a VP9 key
+    /// frame, which refreshes every reference slot).
+    fn restarts(&self) -> bool {
+        false
+    }
+    /// Whether a session decodes only pictures of the profile it was opened for (VP9's profiles
+    /// are separate VA-API profiles).
+    fn fixed_profile() -> bool {
+        false
+    }
     /// The scaling of luma and of colour difference the picture is put out with, if any:
     /// VC-1's range mapping (SMPTE ST 421:2013, clauses 6.2.15 and 6.2.16).
     fn range_map(&self) -> Option<[Option<u8>; 2]> {
@@ -59,6 +70,22 @@ pub(crate) enum Submitted {
     /// It wasn't: none of its slices has slice data, or a list entry has no stored picture to
     /// name. Its slot holds nothing of it, so it isn't put out.
     Dropped,
+}
+
+/// Whether a session opened for `session` decodes pictures of format `f`: the same codec, bit
+/// depth and layout, a coded size within its pictures', no more slots, and with
+/// `fixed_profile` the same profile.
+pub(crate) fn fits(session: &Format, f: &Format, fixed_profile: bool) -> bool {
+    let s = session;
+    let [width, height] = f.coded_extent;
+    let [most_width, most_height] = s.coded_extent;
+    f.codec == s.codec
+        && f.bit_depth == s.bit_depth
+        && f.interlaced == s.interlaced
+        && width <= most_width
+        && height <= most_height
+        && f.slots <= s.slots
+        && (!fixed_profile || f.profile_idc == s.profile_idc)
 }
 
 /// A decoder: a stream's front end, and the session its first picture opened.
@@ -187,10 +214,18 @@ impl<'v, F: FrontEnd> Decoder<'v, F> {
         for step in std::mem::take(&mut self.steps) {
             match step {
                 Step::Decode(job) => {
+                    let stale = self
+                        .session
+                        .as_ref()
+                        .is_some_and(|s| !s.fits(&*job) && job.restarts());
+                    if stale && let Some(mut old) = self.session.take() {
+                        // The pictures put out unread are waited for before their surfaces go.
+                        old.settle_all()?;
+                    }
                     if self.session.is_none() {
                         let started = Instant::now();
                         self.session = Some(self.open(job.format())?);
-                        self.setup = started.elapsed();
+                        self.setup += started.elapsed();
                     }
                     if let Some(s) = self.session.as_mut() {
                         s.decode(&*job)?;
@@ -231,16 +266,23 @@ impl<'v, F: FrontEnd> Decoder<'v, F> {
 }
 
 impl Opened {
+    /// Whether the session decodes `job`'s format ([`fits`]).
+    fn fits<J: Picture>(&self, job: &J) -> bool {
+        fits(&self.format, job.format(), J::fixed_profile())
+    }
+
+    /// Waits for every picture put out unread, before the session is closed.
+    fn settle_all(&mut self) -> Result<(), DecodeError> {
+        for slot in 0..self.unwaited.len() {
+            self.settle(slot)?;
+        }
+        Ok(())
+    }
+
     /// Decodes a picture, after checking its sequence fits the session.
     fn decode<J: Picture>(&mut self, job: &J) -> Result<(), DecodeError> {
-        let (f, s) = (job.format(), &self.format);
-        let fits = f.codec == s.codec
-            && f.bit_depth == s.bit_depth
-            && f.interlaced == s.interlaced
-            && f.coded_extent[0] <= s.coded_extent[0]
-            && f.coded_extent[1] <= s.coded_extent[1]
-            && f.slots <= s.slots;
-        if !fits {
+        let f = job.format();
+        if !self.fits(job) {
             return Err(DecodeError::Unsupported(
                 "a later sequence larger than the session, or in another format".to_owned(),
             ));

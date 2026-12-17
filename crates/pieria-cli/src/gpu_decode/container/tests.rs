@@ -164,9 +164,14 @@ fn chooses_the_video_stream_named_or_the_first() {
     }
     assert!(is_container(&[0, 0, 0, 0x20, b'f', b't', b'y', b'p']));
     assert!(!is_container(&[0, 0, 0, 1, 0x67, 0x64, 0, 0x0B]));
-    // Video other than H.264, H.265 and AV1.
+    // VP9 is chosen; video other than H.264, H.265, AV1, VC-1 and VP9 isn't.
     let vp9 = with_video("V_VP9", Vec::new(), vec![(0, vec![0; 8])]);
-    assert_eq!(choose(&vp9, None, &limits).unwrap_err().code, 4);
+    assert_eq!(
+        choose(&vp9, None, &limits).unwrap().unwrap().codec,
+        Codec::Vp9
+    );
+    let vp8 = with_video("V_VP8", Vec::new(), vec![(0, vec![0; 8])]);
+    assert_eq!(choose(&vp8, None, &limits).unwrap_err().code, 4);
 }
 
 /// A Matroska file holding one video track of `codec_id`, its CodecPrivate `private` and
@@ -277,6 +282,8 @@ pub(super) fn try_output_times(name: &OsString) -> Result<(Vec<i64>, usize), Dec
             Codec::Av1 => drive!(pieria_gpu::decode::av1::Stream::new(&limits), next, p, out),
             // No file timed here is VC-1; its last anchor would come out at the end.
             Codec::Vc1 => drive!(pieria_gpu::decode::vc1::Stream::new(&limits), next, p, out),
+            // Each VP9 frame shown comes out as it is read.
+            Codec::Vp9 => drive!(pieria_gpu::decode::vp9::Stream::new(&limits), next, p, out),
         }
         let unshown = presented.borrow().frames.iter().filter(|f| !f.1).count();
         refused.map_or(Ok((times, unshown)), Err)

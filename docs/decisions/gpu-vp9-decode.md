@@ -1,0 +1,109 @@
+Decision: VP9 is read for GPU decoding by a front end of Pieria's own, written from the VP9
+Bitstream & Decoding Process Specification v0.7 (the WebM project's free draft of 2017-02-22)
+alone: `pieria_headers::vp9` reads superframes, every frame's uncompressed header and its
+compressed header's syntax, and keeps what persists from frame to frame;
+`pieria_gpu::decode::vp9::Stream` turns each frame into a job for a GPU decoder.
+
+- **Superframes** (annex B): a chunk whose last byte is a superframe marker and whose index
+  starts with the same byte is split by the index; each frame size is read little endian, which
+  the draft leaves unsaid (it writes `f(SzBytes)`) and libvpx's streams show
+  (docs/observations/vp9-superframes.md). An index whose frames don't fit before it, or that
+  lists an empty frame, drops the chunk.
+- **Headers:** the uncompressed header in full (6.2), checked as a decoder must: the frame
+  marker, sync code, reserved bits, trailing bits, sRGB only in profiles 1 and 3, references of
+  the frame's profile, bit depth, subsampling and colour space (7.2), at least one reference the
+  frame may be scaled from
+  (7.2.5), `tile_cols_log2` at most 6, and a compressed header of at least a byte. The
+  compressed header is read with the boolean decoder (9.2) for its syntax (6.3): the marker bit,
+  every probability update, and zero padding to its end; the transform and reference modes are
+  kept. Each tile but the last must fit after its size, and a tile with blocks must have a byte.
+  A frame that fails any of these is dropped before it reaches a driver.
+- **Losses:** a dropped frame, or a chunk whose superframe index doesn't fit, may have refreshed
+  reference slots, changed the loop filter deltas or segmentation features, or updated a
+  probability context or the segmentation map that the decoder keeps; none of that can be known
+  or undone. So every reference slot is emptied and every frame up to the next key frame is
+  dropped too, counted as missing references; a key frame refreshes every slot and resets the
+  rest. Emptying only the slots a lost frame names would still let later frames decode against
+  stale deltas, features, contexts or map without anything saying so. Decoders of other codecs
+  decode on after a loss and count it; VP9's carried state makes that unsound here, so Pieria
+  drops rather than put out pictures it knows may be wrong.
+- **Probabilities:** not kept. VA-API and NVDEC take the frame's bytes with the compressed header
+  in them and `frame_context_idx`, `reset_frame_context` and `refresh_frame_context` as values;
+  their picture parameters have no field for a probability but the segmentation map's, so they
+  keep the four frame contexts, apply the updates and adapt the probabilities themselves. Pieria
+  reads the updates and passes over their values: no default tables, no adaptation.
+- **`frame_context_idx`** is set to 0 for an intra or error resilient frame once
+  `setup_past_independence` has run, as 6.2 does, and that is what decoders are given; the coded
+  value is kept beside it (`coded_frame_context_idx`). An intra-only frame with
+  `reset_frame_context` 2 resets the coded context and decodes with context 0, which one index
+  can't tell a decoder; no stream at hand has one.
+- **What persists** (7.2): the loop filter's reference and mode deltas, and the segmentation
+  features with `segmentation_abs_or_delta_update`, are carried from frame to frame and reset by
+  `setup_past_independence`, which also clears `ref_frame_sign_bias`; each header holds the
+  values in force, so a decoder that takes them as values needs no state of its own. The tree and
+  prediction probabilities of the segmentation map are 255 where the frame doesn't code them.
+  The colour configuration of the last key frame or intra-only frame applies to the inter frames
+  after it; a profile 0 intra-only frame sets BT.601, 4:2:0 and 8 bits and leaves `color_range`
+  as it was, which 6.2 doesn't set. Each reference slot keeps its frame's size, subsampling and
+  bit depth (8.10), and its profile and colour space for the check above.
+- **Quantizer and loop filter values** per segment, for decoders that take them as values:
+  `get_qindex`, `dc_q` and `ac_q` (8.6.1) at 8 and 10 bits, and `LvlLookup` (8.8.1). Step 3 of
+  8.8.1 names `loop_filter_delta_update` where only `loop_filter_delta_enabled` changes anything,
+  as step 4 overwrites every entry; a frame with `loop_filter_level` 0 isn't filtered (8.1), so
+  its levels are all 0; the one entry 8.8.1 leaves unset, intra with the second mode delta, is
+  the segment's level.
+- **Slots and output:** nine slots, one per reference slot and one for the frame decoded; each
+  frame goes in the lowest slot no reference slot holds. A frame shown is put out straight after
+  it is decoded; a hidden frame (`show_frame` 0) is decoded and not put out;
+  `show_existing_frame` puts out the slot a reference slot holds again. Frames before the first
+  key frame are skipped.
+- **What the GPU path takes:** profile 0 (8-bit 4:2:0) and profile 2 at 10 bits; profiles 1 and
+  3 and 12 bits are refused as the first frame needing them comes. A job's
+  `coded_extent` is the largest frame so far, its crop the frame's own size, so a decoder can tell
+  a frame larger than its session.
+
+- **VA-API** (`Vaapi::vp9_decoder`): `VADecPictureParameterBufferVP9` with the surfaces of all
+  eight reference slots and the three references as indexes into them, and one
+  `VASliceParameterBufferVP9` covering the whole frame, with each segment's reference and skip
+  features, loop filter levels and quantizers (only the first segment's without segmentation),
+  translated from libva 2.24.1's `va/va_dec_vp9.h` with sizes and offsets checked at build time
+  against a C compiler's. The frame's bytes go in whole; `frame_header_length_in_bytes` is the
+  uncompressed header's length and `first_partition_size` the compressed header's.
+- **NVDEC** (`pieria_nvenc::nvdec::Vp9Decoder`): `CUVIDVP9PICPARAMS` from nv-codec-headers
+  n12.1.14.1's `dynlink_cuviddec.h`, the frame's bytes as one slice at offset 0. Its fields
+  aren't described there beyond their names, so they take what the names say: the references'
+  surfaces (`LastRefIdx`, `GoldenRefIdx`, `AltRefIdx`, and `activeRefIdx` likewise),
+  `frameTagSize` the uncompressed header's length, `offsetToDctParts` the compressed header's,
+  `qpYAc` `base_q_idx` and `qpYDc`, `qpChDc`, `qpChAc` the three deltas, the loop filter deltas
+  as their two's complement.
+- **Sizes and formats:** a key frame refreshes every reference slot, so at a key frame the
+  session open doesn't decode (another size for NVDEC, a larger one for VA-API, another bit
+  depth or profile for either) is closed and one made for it, after the frames already handed
+  on are waited for. Between key frames, VA-API decodes a frame of any size up to its pictures',
+  smaller ones among them; a larger frame, or under NVDEC a frame of another size or format, is
+  refused (status 4): NVDEC puts frames of another size out scaled (nvdec.md), and a larger frame
+  through VA-API would need larger pictures with the references copied into them. A stream from
+  libvpx through ffmpeg changes size only at key frames.
+- **Inputs:** IVF whose header names VP9 (`VP90`), and VP9 in Matroska, WebM or MP4, each frame
+  or superframe whole (`pieria_remux::Elementary`).
+- **Choosing:** `gpu-decode` decodes VP9 only with `--api vaapi` or `--api nvdec`; `auto`, and
+  Vulkan Video, refuse it (exit status 4). Pieria has no Vulkan Video VP9 decoder: its standard
+  header structures (`vulkan_video_codec_vp9std.h`) aren't among the Khronos headers at hand.
+  `transcode` and `stills` don't map VP9 yet and refuse it as before.
+
+Why: Melete converts the VP9 trailers it fetches to HEVC with ffmpeg, so Pieria needs to decode
+VP9 to stand in for it, and the GPUs at hand decode VP9: through Intel's VA-API driver, and
+NVIDIA's NVDEC and Vulkan Video. The
+specification is free, so the front end is written from it, as AV1's and VC-1's were. Both
+interfaces keep VP9's probability contexts themselves, so the parts of the specification that
+only a decoder of the tiles needs (default tables, adaptation, the tile syntax) are left for a
+CPU decoder, if one is ever written. Each check above keeps a frame a decoder of the
+specification would refuse away from a driver. The front end was checked against ffmpeg's
+`trace_headers` filter, a black box, on every frame of the committed test streams. Through
+Intel's VA-API driver and through NVDEC, every frame of every stream tried matched ffmpeg's
+software decoder (docs/observations/vaapi-vp9-decode.md, nvdec-vp9-decode.md), faster and with
+less CPU; still `auto` leaves VP9 to ffmpeg until every interface Pieria would choose from,
+Vulkan Video's included, has been seen to decode it exactly, and the streams tried had no
+intra-only frames, `show_existing_frame` or changes of size.
+
+Date: 2026-12-16

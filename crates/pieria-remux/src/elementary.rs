@@ -49,7 +49,8 @@ enum Split {
         hevc: bool,
         dropped: &'static [u8],
     },
-    /// A temporal unit, whole.
+    /// The frame, whole, unless it has no bytes: an AV1 temporal unit, or a VP9 frame or
+    /// superframe.
     Av1,
     /// Units after start codes (VC-1's Advanced profile, annex E).
     StartCodes,
@@ -72,7 +73,7 @@ fn unsupported(what: &'static str) -> Error {
 
 impl Elementary {
     /// The video stream `stream` (of the probe's report of `file`) as its elementary stream.
-    /// Refused: a stream that isn't H.264, HEVC, AV1 or VC-1 video, VC-1 other than in
+    /// Refused: a stream that isn't H.264, HEVC, AV1, VC-1 or VP9 video, VC-1 other than in
     /// Matroska, a Dolby Vision track without a
     /// base layer to show alone, an H.264 or HEVC track without a configuration record that
     /// reads, an AV1 track whose record doesn't read, an MP4 track with more than one sample
@@ -144,9 +145,12 @@ impl Elementary {
                 (Split::Av1, config)
             }
             Codec::Vc1 => vc1::layout(file, id)?,
+            // Each frame is a VP9 frame or superframe, handed on whole as AV1's temporal units
+            // are; VP9 has no setup data a decoder needs.
+            Codec::Vp9 => (Split::Av1, Vec::new()),
             _ => {
                 return Err(unsupported(
-                    "decoding video other than H.264, HEVC, AV1 or VC-1",
+                    "decoding video other than H.264, HEVC, AV1, VC-1 or VP9",
                 ));
             }
         };

@@ -38,6 +38,9 @@
 //!   ITU-T H.262 is available only behind an account.
 //! - [`vc1`]: VC-1's Advanced profile sequence and entry-point headers, and the Simple and Main
 //!   profiles' sequence metadata (SMPTE ST 421:2013, clause 6 and annexes E, J and L).
+//! - [`vp9`]: VP9 superframes, frame headers, the reference slots and what else persists from
+//!   frame to frame, for a GPU decoder (the VP9 Bitstream & Decoding Process Specification, from
+//!   the WebM project).
 
 #![forbid(unsafe_code)]
 
@@ -65,6 +68,7 @@ mod test_bits;
 pub mod truehd;
 pub mod vc1;
 pub mod vorbis;
+pub mod vp9;
 mod vui;
 
 use pieria_bits::BitReader;

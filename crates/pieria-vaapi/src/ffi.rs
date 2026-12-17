@@ -41,6 +41,7 @@ pub(crate) mod enc_hevc;
 pub(crate) mod h264;
 pub(crate) mod hevc;
 pub(crate) mod vc1;
+pub(crate) mod vp9;
 
 #[cfg(not(target_pointer_width = "64"))]
 compile_error!("libva's structures are laid out here for 64-bit targets only");
@@ -64,6 +65,8 @@ pub(crate) mod profile {
     pub(crate) const HEVC_MAIN: i32 = 17;
     pub(crate) const HEVC_MAIN_10: i32 = 18;
     pub(crate) const AV1_PROFILE_0: i32 = 32;
+    pub(crate) const VP9_PROFILE_0: i32 = 19;
+    pub(crate) const VP9_PROFILE_2: i32 = 21;
 }
 
 /// `VAEntrypoint` values.
