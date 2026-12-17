@@ -1,4 +1,4 @@
-//! The code tables of grid 1 (table 9-59, as printed), read as table 9-18 walks them.
+//! The code tables of grid 1 (tables 9-59 and 9-60, as printed), read as table 9-18 walks them.
 
 /// `fstRsdAmp`, a band's first value: (A, B) for each row, row 0 unused.
 #[rustfmt::skip]
@@ -58,4 +58,14 @@ pub(in crate::lbr) const LEVELS: [(u8, u8, u8); 30] = [
 #[rustfmt::skip]
 pub(in crate::lbr) const GRID_2_BAND: [usize; 32] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+];
+
+/// `stGrid`, a stereo part's code (table 9-60, as printed): (A, B) for each row, row 0 unused.
+#[rustfmt::skip]
+pub(in crate::lbr) const ST_GRID: [(u8, u8); 44] = [
+    (1, 0), (1, 42), (1, 40), (1, 4), (1, 2), (255, 4), (255, 3), (1, 2), (255, 8), (1, 32),
+    (1, 10), (1, 8), (1, 2), (255, 14), (1, 2), (255, 7), (1, 2), (255, 9), (255, 22), (255, 12),
+    (1, 20), (1, 14), (1, 2), (255, 16), (1, 2), (255, 11), (1, 2), (255, 13), (1, 4), (1, 2),
+    (255, 17), (255, 15), (1, 2), (255, 24), (255, 0), (1, 2), (255, 18), (1, 2), (255, 20),
+    (255, 2), (255, 5), (255, 10), (255, 1), (255, 6),
 ];

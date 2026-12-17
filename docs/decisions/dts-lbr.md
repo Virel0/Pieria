@@ -86,6 +86,15 @@ ffmpeg's whole output to within 1e-6 of each sample plus its block's RMS, plus 3
 rounding where samples are small and for the floor ffmpeg adds in their frame without grid 1;
 the real track without grid 1's stereo part matches to 3.1e-7.
 
+Stage 7, grid 1's stereo part for the first pair: after 28 grid 3 averages (table 9-23 has 29),
+each channel's `nMin` and a gain for each channel, group of 4 subbands and 32 samples, from a
+measured table of powers of 2^(1/4), reached linearly from the point before, and the right
+channel's sign flipped where a time sample's stereo byte says. It matches the crafted stream
+`lbr-stereo.dtshd` against ffmpeg's whole output to within 1e-6 of each sample plus its block's
+RMS, plus 3e-8 for the floor ffmpeg adds in its frame without grid 1, and the whole real track
+in 150 of its 151 frames (129 dB from the difference). Indices past the table's 33, where
+ffmpeg's gains come from past its table, make a frame not matching.
+
 Filters with poles near the unit circle carry single precision's rounding on, so that the two
 decoders drift apart (to 0.24 of the frame's RMS with every code 14), and ffmpeg is as far from
 the exact filter as Pieria is: its output there is its own rounding, which can't be matched

@@ -2,9 +2,9 @@
 //! measured: the tonal part of the embedded stereo downmix, which is the stereo ffmpeg's decoder
 //! gives for such a stream, and in its residual part the time samples of subbands 0 to 5, with
 //! the LPC synthesis of subbands 0 to 2, those of the second time samples chunk, and the noise
-//! grid 1 scales in subbands 2 to 31.
-//! The rest of the residual part isn't decoded yet, so every frame is marked incomplete
-//! (`docs/decisions/dts-lbr.md`, `docs/observations/dts-lbr.md`).
+//! grid 1 scales in subbands 2 to 31, with grid 1's stereo gains.
+//! The floor of noise ffmpeg's decoder adds in a frame without grid 1 isn't added yet, so every
+//! frame is marked incomplete (`docs/decisions/dts-lbr.md`, `docs/observations/dts-lbr.md`).
 
 mod bits;
 mod residual;

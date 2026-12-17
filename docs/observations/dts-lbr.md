@@ -67,16 +67,16 @@ bands (nine in each chunk) end exactly at the eighth.
 Table 9-29 holds once the escape is read as above: each band has a first value (`fstRsdAmp`),
 then pairs of a distance (`rsdAppx` + 1) and a change (`rsdAmp`: an odd code v adds (v + 1) / 2,
 an even one subtracts v / 2) until the eighth value. At 48 kHz a chunk has nine bands (2 to 10,
-table 9-23's `ScalefactorToGrid1`) followed by 29 grid 3 averages (`avgG3` − 16). A silent band
+table 9-23's `ScalefactorToGrid1`) followed by grid 3 averages (`avgG3` − 16): table 9-23 has
+29, for subbands 4 to 32, but ffmpeg's decoder reads 28, as its stereo part shows (below). A
+silent band
 is a first value of 0 and one distance of 7, coded through the escape, with no change. Values
 reach 49 in loud frames, many through the escape, yet a band's first value differs from the band
 below's by 1 in the median and by at most 10, which a misread escape wouldn't give.
 
-After the averages, a stereo pair's chunk has two 4-bit fields and the partial stereo grid
-(table 9-23). In 94 frames of pair 1 the chunk ends within 2 bits after them and 64 `stGrid`
-codes, all of value 0. In active frames this reading runs into codes no encoder would choose
-(long escapes, runs that repeat every 9 or 13 bits), so the grid's layout isn't settled. The
-single channel's chunk (pair 3) runs out during the averages in 88 frames, which the scalable
+After the averages, a stereo pair's chunk has the partial stereo grid (table 9-23), measured for
+the first pair below ("Grid 1's stereo part"). Read after 29 averages, as here first, it ran into
+codes no encoder would choose; after 28 it doesn't. The single channel's chunk (pair 3) runs out during the averages in 88 frames, which the scalable
 format allows (9.4.2.6) but which wasn't checked further.
 
 ## LFE
@@ -627,6 +627,54 @@ within 3.1e-7 of ffmpeg over all 151 frames (129 dB from the difference), agains
 without its second time samples chunks before; the whole real track is still 14.8 dB from
 ffmpeg's output: grid 1's stereo part isn't decoded.
 
+## Grid 1's stereo part
+
+Measured on streams of the real track's frames rewritten to hold a crafted grid 1 chunk for the
+first pair at level 30 and nothing else, each test frame after one without grid 1, each subband
+of each output channel taken back from the output and divided, sample by sample, by the same
+frame decoded without the stereo part; on the real track; and on the crafted stream
+`crates/pieria-dts/tests/files/lbr-stereo.dtshd`.
+
+- **Layout.** After the 28th average come table 9-23's `nMin` for each channel, 4 bits each, then
+  64 `stGrid` codes (table 9-60 as printed): for each group of 4 subbands from subband 2 (the
+  last, 30 and 31), the left channel's 4 points, then the right's. Single codes set apart in
+  each of the 64 places changed one group, channel and point each, in that order, the earliest
+  point first. Read after 29 averages, the first field had seemed to take only 2 bits.
+- **Gains.** A point's index is its code plus its channel's `nMin`, and its gain a power of
+  2^(1/4) by index from 0: 0, 0, 1, −1, 3, −3, 5, −5 and so on to 19, −19 at 20 and 21, then 23,
+  −23, 27, −27, 31, −31, 35, −35, 39, −39, 39 and −43 at 22 to 33: the gains of codes 0 to 23
+  under several `nMin`, each a power of 2^(1/4) to the measurement's precision, the same at levels
+  10, 30 and 45. Past 33 ffmpeg's gains are 1 at 34, 2^−22.85 at 35 and 1 from 36 to 66: values
+  read from past its table, so Pieria takes a frame with an index past 33 as not matching.
+- **Where.** Each channel's residual samples from subband 2 to 31 take their group's gain, time
+  samples and noise alike, after grid 1's levels; the noise's shape from subband 10 on is taken
+  from the samples before the gains. Subbands 0 and 1 don't.
+- **In time.** A point's gain is reached at the end of its 32 samples, from the point before (the
+  frame before's last for the first), linearly in amplitude: at sample 16 of a frame starting at
+  7 and reaching 15 quarter steps the gain is 12.29.
+- **When.** ffmpeg's decoder reads the part only with 8 bits or more left after the averages: with
+  2, 4, 6 or 7 left, the next frame's gains start at 1, as after a frame without the part. It
+  reads the codes on past the chunk's end as it reads grid 1's averages, and the frame takes the
+  gains only if the last code ends within the chunk, its padding bits included: one ending
+  exactly at the end applies, one bit past doesn't. A part that doesn't apply leaves the frame at
+  gain 1 but its last points, read so, are the next frame's start: after a part whose chunk held
+  34 of its codes, the next frame started from those codes' gains and from `0000` (3) for the
+  codes read past the end, where zeros follow. A frame without grid 1, or whose grid 1 runs out within its bands or
+  averages, leaves the next frame starting at 1.
+- **Sign.** In a frame where the part applies, the right channel's samples of a subband with a
+  stereo byte (both time samples chunks) change sign in each 16 samples whose bit is set, lowest
+  bit first, the rest of a subband read in part included: on the real track, subband 3's
+  byte 33 flipped its samples 0 to 15 and 80 to 95. Without the part, the bytes change nothing.
+
+Checked: `lbr-stereo.dtshd`, every index from 0 to 33 on both channels, ramps from frame to frame,
+no part, parts ending at and a bit past the chunk's end, 7 and 8 bits after the averages, both
+time samples chunks with their stereo bytes, with and without a part, no grid 1 chunk and one cut
+within its bands, decodes in Pieria to within 1e-6 of each sample plus its block's RMS of
+ffmpeg's on both channels, plus 3e-8 for the floor ffmpeg adds in its frame without grid 1. The
+real track, whole, decodes to within that of ffmpeg in 150 of its 151 frames, 129 dB from the
+difference; frame 107 is 2.7e-7 off a sample of 0.27 (1.35 times the allowance) and frame 106
+1.08 times it, single precision's rounding.
+
 ## What DTS's patent adds
 
 US 7,548,853 ("Scalable compressed audio bit stream and codec using a hierarchical filterbank and
@@ -653,7 +701,8 @@ beyond their outline, and no random generator.
 
 What a decoder still needs, none of which the specification or the patent gives in usable form:
 
-1. the partial stereo grid's layout in active frames;
+1. the stereo part's gains for indices past 33, which ffmpeg's decoder takes from past its
+   table;
 2. grid 2's and grid 3's values past 56, which table 9-27 says are 0 and 16;
 3. how ffmpeg's decoder would decode a second time samples chunk's second part, which it
    doesn't read for the embedded stereo downmix;

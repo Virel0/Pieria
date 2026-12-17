@@ -1,7 +1,8 @@
 //! Decodes any bytes as DTS-HD LBR frames one after another, a byte on after each error, then
 //! as the chunks of an LBR frame behind a header that sets the decoder up, so that inputs reach
 //! the tonal chunks without having to find a substream header and a frame chunk, then as the
-//! first channel pair's grid 1 chunk, which scales the residual part's noise, then as its first
+//! first channel pair's grid 1 chunk, which scales the residual part's noise and with its stereo
+//! part sets each channel's gains, then as its first
 //! time samples chunk, behind a grid 1 chunk and the data's first byte as the quantizer profile
 //! of a high resolution grid chunk, then as its second time samples chunk behind those and a
 //! first one of LPC codes alone, the next byte setting the original bit rate's high bits, which
