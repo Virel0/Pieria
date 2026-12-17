@@ -1,16 +1,20 @@
-//! A driver's answers about its H.264 or H.265 encoder and the bytes it writes, all from the
-//! input: any sizes, granularities, alignments, rate control modes, levels, QP ranges and H.265
-//! block sizes, against any settings, then any bytes as parameter sets and pictures. Planning
-//! never panics, and a plan it accepts stays within what the driver answered; checking the
-//! driver's output never panics and a segment writes nothing but what it was given; padding
-//! never panics.
+//! A driver's answers about its H.264, H.265 or AV1 encoder and the bytes it writes, all from
+//! the input: any sizes, granularities, alignments, rate control modes, levels, QP ranges, H.265
+//! block sizes and AV1 superblocks, references and alignments, against any settings, then any
+//! bytes as parameter sets, sequence headers and pictures. Planning never panics, and a plan it
+//! accepts stays within what the driver answered; every AV1 frame planned passes its check;
+//! checking the driver's output never panics and a segment writes nothing but what it was given
+//! (for AV1, besides a temporal delimiter a frame); padding never panics.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
+use pieria_core::Limits;
+use pieria_gpu::encode::av1::{Av1Caps, check_frame, check_sequence_header, frame};
 use pieria_gpu::encode::{
     Codec, EncoderCaps, H265Caps, RateControl, Segment, Settings, check_h265_picture,
-    check_picture, h265_parameter_sets, pad_nv12, pad_p010, parameter_sets, plan, plan_for,
+    check_picture, h265_parameter_sets, pad_nv12, pad_p010, parameter_sets, plan, plan_av1,
+    plan_for,
 };
 
 struct Input<'a> {
@@ -70,7 +74,7 @@ fuzz_target!(|data: &[u8]| {
     let settings = Settings {
         width: input.size(),
         height: input.size(),
-        frame_rate: [input.u32(), input.u32() % 1002],
+        frame_rate: [input.u32(), input.u32()],
         rate_control,
         quality_level: u32::from(input.byte() % 8),
         gop: input.u32() % 1000,
@@ -134,4 +138,67 @@ fuzz_target!(|data: &[u8]| {
         let _ = segment.picture(picture);
     }
     assert_eq!(segment.bytes(), out.len() as u64);
+
+    av1(&mut input, &settings, &caps, rest, params, pictures);
 });
+
+/// AV1's plan from the input's answers, every frame of a segment checked, and any bytes as the
+/// driver's sequence header and frames.
+fn av1(
+    input: &mut Input<'_>,
+    settings: &Settings,
+    caps: &EncoderCaps,
+    rest: &[u8],
+    params: &[u8],
+    pictures: &[u8],
+) {
+    let av1 = Av1Caps {
+        coded_picture_alignment: [u32::from(input.byte()), u32::from(input.byte())],
+        superblock_sizes: u32::from(input.byte() % 4),
+        max_single_reference_count: u32::from(input.byte() % 8),
+        single_reference_name_mask: u32::from(input.byte()),
+        min_q_index: u32::from(input.byte()),
+        max_q_index: u32::from(input.byte()) + u32::from(input.byte() % 2) * 200,
+    };
+    let codec = if input.byte() % 2 == 0 { Codec::Av1 } else { Codec::Av1_10 };
+    let limits = Limits::default();
+    if let Ok(plan) = plan_av1(codec, settings, caps, &av1) {
+        let [w, h] = plan.coded_extent;
+        assert!(w >= settings.width && h >= settings.height);
+        assert!((caps.min_extent[0]..=caps.max_extent[0]).contains(&w));
+        assert!(settings.width >= caps.min_extent[0] && settings.height >= caps.min_extent[1]);
+        assert!(plan.level.std <= caps.max_level && plan.level.std <= 19);
+        assert_eq!(plan.picture_extent(), [settings.width, settings.height]);
+        let tools = plan.av1.unwrap();
+        assert!(av1.superblock_sizes & 3 != 0 && av1.single_reference_name_mask & 1 == 1);
+        for position in 0..settings.gop.min(300) {
+            assert_eq!(
+                check_frame(
+                    &frame(position, av1.single_reference_name_mask),
+                    settings.rate_control,
+                    &tools,
+                )
+                .is_ok(),
+                match settings.rate_control {
+                    RateControl::ConstantQp(q) =>
+                        (av1.min_q_index..=av1.max_q_index).contains(&u32::from(q)),
+                    _ => true,
+                },
+            );
+        }
+        if let Ok((header, _)) = check_sequence_header(rest, &plan, &limits) {
+            assert!(header.len() <= rest.len());
+        }
+    }
+    let mut out = Vec::new();
+    let size = [settings.width % 4096, settings.height % 4096];
+    let mut segment = Segment::av1(&mut out, params, size, &limits);
+    let mut frames = 0u64;
+    for picture in pictures.split(|&b| b == 0xFF) {
+        frames += 1;
+        let _ = segment.picture(picture);
+    }
+    let written = segment.bytes();
+    assert_eq!(written, out.len() as u64);
+    assert!(written <= (params.len() + pictures.len()) as u64 + 2 * frames);
+}

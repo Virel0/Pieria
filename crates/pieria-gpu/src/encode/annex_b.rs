@@ -184,13 +184,16 @@ pub fn check_h265_picture(data: &[u8], idr: bool) -> Result<(), EncodeError> {
 }
 
 /// One segment written as it's encoded: the parameter sets, then each picture checked by
-/// [`check_picture`], the first an IDR picture and the rest P pictures.
+/// [`check_picture`], the first an IDR picture and the rest P pictures. An AV1 segment
+/// ([`Segment::av1`]) is temporal units instead, each checked by [`super::av1::Units`].
 pub struct Segment<'a> {
     codec: Codec,
     out: &'a mut dyn Write,
     parameter_sets: &'a [u8],
     pictures: u32,
     bytes: u64,
+    /// AV1's reader of the units written, and the unit being put together.
+    av1: Option<(super::av1::Units, Vec<u8>)>,
 }
 
 impl<'a> Segment<'a> {
@@ -208,11 +211,39 @@ impl<'a> Segment<'a> {
             parameter_sets,
             pictures: 0,
             bytes: 0,
+            av1: None,
         }
     }
 
-    /// Checks and writes the next picture's bitstream.
+    /// Starts an AV1 segment of frames of `size` that writes to `out` temporal units in the low
+    /// overhead bitstream format, the first starting with `sequence_header` (one OBU), each read
+    /// within `limits`.
+    pub fn av1(
+        out: &'a mut dyn Write,
+        sequence_header: &'a [u8],
+        size: [u32; 2],
+        limits: &Limits,
+    ) -> Self {
+        Self {
+            av1: Some((super::av1::Units::new(size, limits), Vec::new())),
+            ..Self::for_codec(Codec::Av1, out, sequence_header)
+        }
+    }
+
+    /// Checks and writes the next picture's bitstream: for AV1, one frame's OBUs as the driver
+    /// wrote them.
     pub fn picture(&mut self, data: &[u8]) -> Result<(), EncodeError> {
+        if let Some((units, unit)) = &mut self.av1 {
+            unit.clear();
+            units.push(self.parameter_sets, data, self.pictures == 0, unit)?;
+            let unit = std::mem::take(unit);
+            self.write(&unit)?;
+            if let Some((_, kept)) = &mut self.av1 {
+                *kept = unit;
+            }
+            self.pictures += 1;
+            return Ok(());
+        }
         if self.codec.is_hevc() {
             check_h265_picture(data, self.pictures == 0)?;
         } else {

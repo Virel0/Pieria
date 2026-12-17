@@ -8,6 +8,7 @@
 
 mod coding;
 mod headers;
+mod headers_av1;
 mod headers_h265;
 mod record;
 
@@ -185,8 +186,9 @@ impl Encoder<'_> {
     }
 
     /// Encodes one segment: pictures from `next` until it has given `gop` of them or says
-    /// there are no more, written to `out` as Annex B starting with the parameter sets. `next`
-    /// fills a picture of the planned size as NV12, or P010 for H.265 Main 10 (the luma plane,
+    /// there are no more, written to `out` as Annex B starting with the parameter sets, or for
+    /// AV1 as temporal units of OBUs starting with the sequence header. `next` fills a picture
+    /// of the planned size as NV12, or P010 for 10 bits (the luma plane,
     /// then the chroma plane with Cb and Cr interleaved) and returns whether it did. After a failure the encoder refuses
     /// any further segment.
     pub(crate) fn encode_segment(
@@ -216,7 +218,12 @@ impl Encoder<'_> {
         out: &mut dyn std::io::Write,
     ) -> Result<SegmentStats, EncodeError> {
         let header = self.header.clone();
-        let mut segment = Segment::for_codec(self.plan.codec, out, &header);
+        let mut segment = if self.plan.codec.is_av1() {
+            let size = self.plan.picture_extent();
+            Segment::av1(out, &header, size, &pieria_core::Limits::default())
+        } else {
+            Segment::for_codec(self.plan.codec, out, &header)
+        };
         let settings = self.plan.settings;
         let bytes = self
             .plan
@@ -232,7 +239,13 @@ impl Encoder<'_> {
                 break;
             }
             self.fill(k, &input)?;
-            let picture = picture(position, self.segments, self.plan.log2_max_frame_num);
+            let mut picture = picture(position, self.segments, self.plan.log2_max_frame_num);
+            if let Some(tools) = self.plan.av1.filter(|_| self.plan.codec.is_av1()) {
+                // AV1 reads the key frame's slot from every inter frame (`av1::frame`).
+                let f = crate::encode::av1::frame(position, tools.caps.single_reference_name_mask);
+                picture.setup_slot = f.setup_slot;
+                picture.reference_slot = f.reference_slot;
+            }
             self.submit(k, position, &picture)?;
             position += 1;
         }

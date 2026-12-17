@@ -170,3 +170,11 @@ for matrix in missing TV.601 PC.601 TV.709 PC.709 None; do
     -vf "setparams=colorspace=bt709:range=tv,subtitles=$work/colours.ass:fontsdir=../../../pieria-ass/tests/files/fonts,extractplanes=y+u+v[y][u][v];[u][v]hstack[c];[y][c]vstack,format=gray" \
     -frames:v 1 "colours-$matrix.png"
 done
+
+# The AV1 stream the checks on the Vulkan AV1 encoder's output are tested on: a key frame then
+# an inter frame, each shown as it's decoded (SVT-AV1's low delay), twice, as the encoder writes
+# two segments of two pictures.
+ffmpeg -hide_banner -loglevel error -y -bitexact -f lavfi -i testsrc2=size=64x64:rate=30 \
+  -frames:v 4 -pix_fmt yuv420p -c:v libsvtav1 -preset 12 -crf 60 -g 2 \
+  -svtav1-params pred-struct=1:enable-tf=0 -f obu av1-ipp-8-64x64.obu 2>&1 |
+  grep -v '^Svt' || true
