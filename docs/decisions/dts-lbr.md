@@ -1,9 +1,14 @@
-Decision: `pieria-dts` doesn't decode DTS LBR (DTS Express) yet. A DTS-HD frame whose substream
-carries LBR stays refused as before: without a core it is `Error::Unsupported`, with one the
-core is decoded and the frame marked incomplete; `pieria-audio` refuses a DTS Express stream up
-front and ends a job at a frame with LBR, so the host leaves either to ffmpeg.
-LBR is to be decoded only once every stage matches ffmpeg's decoder on real and crafted streams
-within a stated tolerance; until then any stage would be unverified audio.
+Decision: `pieria-dts` decodes DTS LBR (DTS Express) in stages, each measured against ffmpeg's
+decoder, and keeps every LBR frame marked incomplete until the whole decode matches it. Its
+`Decoder` refuses LBR as before: a DTS-HD frame whose substream carries LBR without a core is
+`Error::Unsupported`, with one the core is decoded and the frame marked incomplete;
+`pieria-audio` refuses a DTS Express stream up front and ends a job at a frame with LBR, so the
+host leaves either to ffmpeg. A separate `LbrDecoder` decodes what is measured so far, the tonal
+part of the embedded stereo downmix, and marks each frame incomplete (`LbrFrame::complete`); it
+refuses streams unlike those measured (other rates, band limits, no embedded stereo downmix,
+other channel counts). LBR is to be decoded for hosts only once every stage matches ffmpeg's
+decoder on real and crafted streams within a stated tolerance; until then any stage would be
+unverified audio.
 
 Its details come from three sources, recorded per detail in `docs/observations/dts-lbr.md`:
 
@@ -30,5 +35,10 @@ recording each detail's source keeps that line visible. The measurements so far 
 stream's framing and three of its code families exactly (all 5,076 grid 1 bands of a real
 stream end where they should, and the LFE's starting value matches the frame before's last
 sample at every boundary), so later work builds on checked ground.
+
+Stage 1, the tonal part, matches: the crafted stream in the crate's tests, against ffmpeg's
+output less its floor of noise for the undecoded residual part, to within 1e-6 of each sample
+plus its block's RMS (the transforms round differently), with 1e-14 for the floor's rounding;
+and the real track's tonal part to within 2.4e-7.
 
 Date: 2026-12-16

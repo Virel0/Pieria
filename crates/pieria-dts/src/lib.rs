@@ -11,6 +11,9 @@
 //! `docs/decisions/dts-extensions.md` say what is decoded and why. A [`FixedDecoder`] decodes the core again in the fixed-point arithmetic a
 //! DTS-HD lossless stream's channels over it were coded against, with its XCH, XXCH and XBR
 //! extensions, for [`Lossless`].
+//! An [`LbrDecoder`] decodes DTS-HD low bit rate coding (LBR, DTS Express) as far as it has been
+//! measured against ffmpeg's decoder, and marks its frames incomplete until all of it is
+//! (`docs/decisions/dts-lbr.md`).
 
 #![deny(unsafe_code)]
 
@@ -23,6 +26,7 @@ mod fixed;
 mod header;
 mod huffman;
 mod layout;
+mod lbr;
 mod lfe;
 mod sample;
 #[allow(unsafe_code)]
@@ -38,4 +42,5 @@ mod xll;
 pub use decoder::{Decoder, FloatBlock, Frame, Options};
 pub use fixed::{FixedDecoder, FixedFrame};
 pub use layout::Layout;
+pub use lbr::{LbrDecoder, LbrFrame};
 pub use xll::{Core, Lossless, LosslessData, LosslessFrame, lossless_data};

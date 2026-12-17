@@ -1,0 +1,60 @@
+//! Decodes any bytes as DTS-HD LBR frames one after another, a byte on after each error, then
+//! as the chunks of an LBR frame behind a header that sets the decoder up, so that inputs reach
+//! the tonal chunks without having to find a substream header and a frame chunk. Nothing panics,
+//! a frame that decodes takes some of the data and no more, and every frame holds 4,096 finite
+//! samples on each of its two channels, marked incomplete.
+
+#![no_main]
+
+use libfuzzer_sys::fuzz_target;
+use pieria_dts::{LbrDecoder, LbrFrame};
+
+/// The LBR header that sets the decoder up (table 9-1): 48 kHz, 5.1 with an embedded stereo
+/// downmix and LFE, no band limit, version 8.0.
+const HEADER: [u8; 16] = [
+    0x0a, 0x80, 0x19, 0x21, 2, 12, 0x0f, 0x00, 0x00, 0x08, 0x36, 0x11, 0x00, 0xf4, 0x00, 0xf4,
+];
+
+/// Checks what every frame promises.
+fn check(frame: &LbrFrame) {
+    let audio = frame.audio;
+    assert!(!frame.complete);
+    assert_eq!((audio.channels, audio.len, audio.sample_rate), (2, 4096, 48_000));
+    for c in 0..2 {
+        let samples = audio.channel(c).unwrap();
+        assert_eq!(samples.len(), 4096);
+        assert!(samples.iter().all(|s| s.is_finite()));
+    }
+    assert!(audio.channel(2).is_none());
+}
+
+fuzz_target!(|data: &[u8]| {
+    let mut decoder = LbrDecoder::new();
+    let mut at = 0;
+    for _ in 0..64 {
+        let Some(rest) = data.get(at..).filter(|r| !r.is_empty()) else {
+            break;
+        };
+        match decoder.decode(rest) {
+            Ok((frame, len)) => {
+                assert!(len > 0 && len <= rest.len());
+                check(&frame);
+                at += len;
+            }
+            Err(_) => at += 1,
+        }
+    }
+    // The data as the frame chunk's children, twice, so that the second frame's tones add to
+    // the first's.
+    let len = u16::try_from(data.len()).unwrap_or(u16::MAX);
+    let mut asset = HEADER.to_vec();
+    asset.push(0x86);
+    asset.extend(len.to_be_bytes());
+    asset.extend_from_slice(&data[..usize::from(len)]);
+    let mut decoder = LbrDecoder::new();
+    for _ in 0..2 {
+        if let Ok(frame) = decoder.decode_asset(&asset) {
+            check(&frame);
+        }
+    }
+});

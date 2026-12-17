@@ -213,6 +213,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "dts_lbr"
+path = "fuzz_targets/dts_lbr.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "dts_fixed"
 path = "fuzz_targets/dts_fixed.rs"
 test = false
