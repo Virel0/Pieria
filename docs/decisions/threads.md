@@ -73,13 +73,13 @@ it always has. A host picks one of two counts, or its own:
   container's quota), and at least 1: an idle machine gives the job every core, a busy one
   fewer, a full one 1. Where there is no `/proc`, it gives what `default()` does, until there is
   a measurement for those systems. It reads files, with no `unsafe` code and no crate. The count
-  is decided once, at the start: the workers a job starts stay for the job. H.264 decoded on the processor
-  takes one worker more where that count is 2 to 4 (`pieria_h264::default_threads`), as its
-  workers wait for each other's rows: in `decode`, and in `gpu-decode`, `transcode`,
+  is decided once, at the start: the workers a job starts stay for the job. H.264 decoded on the
+  processor doesn't use `free()`: it takes what ffmpeg's H.264 decoder takes, one worker more
+  than the processors `available_parallelism` offers, at most 16, and 1 on one processor,
+  whatever else the machine is running (`pieria_h264::default_threads`,
+  `docs/observations/h264-threads.md`): in `decode`, and in `gpu-decode`, `transcode`,
   `trickplay` and `black-frames` wherever they decode it on the processor (`--api cpu`, or
-  `auto` on a machine with no GPU interface); with `--threads` it takes the count given. Where
-  there is no `/proc`, `free()` gives what the processor offers, at most 4, so the decoder
-  takes 5 workers there from 4 processors up, and one more than offered with 2 or 3.
+  `auto` on a machine with no GPU interface); with `--threads` it takes the count given.
 
   **Priority is the host's to set,** as only the host knows whether someone is waiting for the
   job. A host runs background jobs (scans, loudness, conversions) at the lowest priority
@@ -204,4 +204,30 @@ and held 5 to 9 MiB more, where MBAFF's peak is already above ffmpeg's, so count
 worker more. Where `free()` can't measure and gives 4, 5 workers decoded 1080p High there in
 813 ms against 1,107 ms (`docs/benchmarks/2026-12-14-h264-cpu-workers.md`).
 
-Date: 2026-12-14
+Decided 2026-12-16 (owner): H.264 decoded on the processor, given no count, takes the count
+ffmpeg's H.264 decoder takes by default, on every system, in place of the rule of 2026-12-14
+above: one worker more than the processors the process may run on, at most 16, and 1 on one
+processor. ffmpeg's rule was found by counting its threads while it ran, with the processors it
+could use limited by `taskset` (`docs/observations/h264-threads.md`); it doesn't look at the
+load, so neither does this count. On an idle 4-core x86-64 machine nothing changes, as `free()`
+gave 4 there and the decoder took 5 already. On a 16-core aarch64 machine, where `free()` can't
+measure, the decoder took 5 workers against ffmpeg's 16 and now takes 16: wall time at the
+defaults went from 2.0 to 2.3 times ffmpeg's to 1.1 to 1.3 times, for more memory (1080i MBAFF
+194 MiB against ffmpeg's 165 MiB, the other streams below ffmpeg's).
+`pieria decode` at the defaults against ffmpeg's, medians of five runs taken in turn (three on
+x86-64), wall time with processor time and peak memory:
+
+| | 720p Main CAVLC | 1080p High | clean 1080p | 1080i MBAFF | 1080i fields |
+|---|---|---|---|---|---|
+| aarch64, before (5) | 204 ms (980), 38.5 MiB | 798 ms (3,715), 79.7 MiB | 293 ms (1,429), 76.7 MiB | 373 ms (1,604), 80.5 MiB | 233 ms (1,102), 58.6 MiB |
+| aarch64, after (16) | 111 ms (1,127), 85.4 MiB | 434 ms (4,236), 174.2 MiB | 190 ms (1,585), 169.8 MiB | 210 ms (1,784), 194.1 MiB | 122 ms (1,268), 120.6 MiB |
+| aarch64, ffmpeg | 93 ms (642), 108.3 MiB | 370 ms (3,015), 176.5 MiB | 148 ms (915), 167.3 MiB | 187 ms (981), 165.3 MiB | 103 ms (718), 134.8 MiB |
+| x86-64, before (5) | 1,036 ms (4,000), 39.2 MiB | 3,162 ms (12,343), 75.3 MiB | 1,464 ms (5,588), 74.7 MiB | 1,555 ms (5,810), 80.6 MiB | 1,162 ms (4,511), 59.2 MiB |
+| x86-64, after (5) | 1,037 ms (4,014), 39.1 MiB | 3,160 ms (12,258), 75.4 MiB | 1,469 ms (5,584), 78.9 MiB | 1,562 ms (5,833), 78.2 MiB | 1,167 ms (4,523), 58.6 MiB |
+| x86-64, ffmpeg | 538 ms (1,736), 101.5 MiB | 1,668 ms (5,844), 158.4 MiB | 768 ms (2,608), 155.8 MiB | 783 ms (2,399), 151.7 MiB | 653 ms (2,128), 128.6 MiB |
+
+The aarch64 machine was under other load (load average 13 to 18). With 1, 2, 3 and 4 processors
+offered by `taskset` on the x86-64 machine, Pieria now takes 1, 3, 4 and 5 workers, as ffmpeg
+does there.
+
+Date: 2026-12-16

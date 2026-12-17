@@ -87,9 +87,9 @@ fn the_ledger_holds_only_pictures_not_yet_settled() {
 }
 
 #[test]
-fn takes_a_worker_more_where_2_to_4_processors_are_free() {
-    let counts: Vec<usize> = [1, 2, 3, 4, 5, 8, 16, 64]
-        .map(|n| super::default_threads(Threads::new(n)).get())
+fn takes_a_worker_more_than_the_processors_up_to_16() {
+    let counts: Vec<usize> = [0, 1, 2, 3, 4, 5, 8, 15, 16, 17, 64, usize::MAX]
+        .map(|n| super::workers_for(n).get())
         .into();
-    assert_eq!(counts, [1, 3, 4, 5, 5, 8, 16, 64]);
+    assert_eq!(counts, [1, 1, 3, 4, 5, 6, 9, 16, 16, 16, 16, 16]);
 }

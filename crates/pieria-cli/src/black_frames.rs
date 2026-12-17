@@ -164,8 +164,8 @@ fn measure(o: &Options) -> Result<Report, Failure> {
         threshold: o.threshold,
         full_range: opened.full_range,
         // MPEG-2's decoding threads, and H.264's on the processor, already keep the processors
-        // busy; their decoding counts the processors free itself, so it is counted here only
-        // for a GPU's (on Linux it can watch the processors for 50 ms).
+        // busy, each taking its own count, so it is counted here only for a GPU's (on Linux it
+        // can watch the processors for 50 ms).
         threads: match opened.codec {
             Codec::Mpeg2 => 1,
             Codec::H264 if on_processor(o.api, &limits) => 1,

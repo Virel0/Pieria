@@ -1,8 +1,9 @@
 //! `pieria decode` on H.264: an Annex B byte stream decoded on the processor by `pieria-h264`,
 //! each frame's displayed part written as raw planes, Y, Cb then Cr, 8 bits a sample, 4:2:0.
-//! Pictures decode on `--threads` worker threads, or as many as the machine has cores free and
-//! one more where 2 to 4 are (`pieria_h264::default_threads`); every count gives the same bytes. The summary lists the frames' sizes in runs, as a stream
-//! may change size at an IDR picture.
+//! Pictures decode on `--threads` worker threads, or one more than the processors offered, at
+//! most 16, as ffmpeg's decoder takes (`pieria_h264::default_threads`); every count gives the
+//! same bytes. The summary lists the frames' sizes in runs, as a stream may change size at an
+//! IDR picture.
 //! Exit status 4 means the stream needs what the decoder doesn't do (`pieria_h264::Decoder`
 //! names what it refuses).
 
@@ -116,8 +117,7 @@ pub(crate) fn decode(
     let out = File::create(output)
         .map_err(|e| Failure::new(1, format!("can't create the output: {}", e.kind())))?;
     let mut out = BufWriter::with_capacity(1 << 20, out);
-    let threads =
-        threads.unwrap_or_else(|| pieria_h264::default_threads(pieria_core::Threads::free()));
+    let threads = threads.unwrap_or_else(pieria_h264::default_threads);
     let mut units = Units::new(file, &limits);
     let (mut sizes, mut planar) = (Vec::<Sizes>::new(), Vec::new());
     let decoded = decode_threaded(threads, limits, |d| -> Result<Stats, Failure> {

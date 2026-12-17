@@ -28,20 +28,26 @@ pub(crate) struct Workers {
     pending: usize,
 }
 
-/// The most processors free for which [`default_threads`] gives a worker more.
-const SPARE_UP_TO: usize = 4;
+/// The most workers [`default_threads`] gives, as ffmpeg's H.264 decoder takes no more by default
+/// (`docs/observations/h264-threads.md`).
+const MOST_WORKERS: usize = 16;
 
-/// How many threads to decode on where the host gives the decoder the processors free now
-/// (`Threads::free`) rather than a count of its own: one more where 2 to 4 are free, the count
-/// given otherwise (`docs/decisions/threads.md`). A worker waits, block by block, for the rows
-/// of its references its vectors reach, and its processor sits idle meanwhile; a worker more
-/// takes that time. On 4 cores 5 workers decoded up to 7 % faster than 4; on 16 processors one
-/// more made no difference measured, and cost a picture's memory. One alone starts no thread.
-pub fn default_threads(free: Threads) -> Threads {
-    match free.get() {
-        n @ 2..=SPARE_UP_TO => Threads::new(n + 1),
-        _ => free,
+/// How many threads to decode on where the host gives no count of its own: one more than the
+/// processors this process may run on (`std::thread::available_parallelism`, which follows its
+/// affinity and a container's quota), at most 16, and one alone on one processor, which starts
+/// no thread. That is the count ffmpeg's H.264 decoder takes by default, observed from outside
+/// (`docs/decisions/threads.md`). A worker waits, block by block, for the rows of its references
+/// its vectors reach, and its processor sits idle meanwhile; a worker more takes that time.
+pub fn default_threads() -> Threads {
+    workers_for(std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get))
+}
+
+/// The workers [`default_threads`] gives for `processors`.
+fn workers_for(processors: usize) -> Threads {
+    if processors < 2 {
+        return Threads::ONE;
     }
+    Threads::new(processors.saturating_add(1).min(MOST_WORKERS))
 }
 
 /// Runs `body` with a decoder whose pictures decode on `threads` worker threads at once,
