@@ -200,3 +200,34 @@ fn grid_1_chunks_cut_short_match_ffmpeg() {
     }
     assert_eq!(lines, 2 * channels[0].len() / 256);
 }
+
+/// The time samples of subbands 2 to 5, against ffmpeg's whole output for the stream, sampled in
+/// `tests/files/lbr-samples-reference.txt` as `lbr-reference.txt` is, within [`near`]: one frame
+/// has no grid 1 chunk, where ffmpeg adds its floor.
+#[test]
+fn time_samples_match_ffmpeg() {
+    let channels = decode("lbr-samples.dtshd");
+    let files = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files");
+    let text = std::fs::read_to_string(files.join("lbr-samples-reference.txt")).unwrap();
+    let mut lines = 0;
+    for line in text.lines() {
+        let fields: Vec<&str> = line.split(' ').collect();
+        let [channel, block, rms, picks @ ..] = fields.as_slice() else {
+            panic!("a short line");
+        };
+        let start = block.parse::<usize>().unwrap() * 256;
+        let rms: f32 = rms.parse().unwrap();
+        let samples = &channels[channel.parse::<usize>().unwrap()][start..start + 256];
+        for (k, want) in picks.iter().enumerate() {
+            let got = samples[k * 64];
+            assert!(
+                near(got, want.parse().unwrap(), rms),
+                "{line}: sample {k} is {got}"
+            );
+        }
+        let ours = (samples.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>() / 256.0).sqrt();
+        assert!(near(ours as f32, rms, rms), "{line}: RMS {ours}");
+        lines += 1;
+    }
+    assert_eq!(lines, 2 * channels[0].len() / 256);
+}

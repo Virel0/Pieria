@@ -1,4 +1,5 @@
 mod noise;
+mod samples;
 mod writer;
 
 use pieria_core::Error;

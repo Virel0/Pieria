@@ -57,4 +57,11 @@ against ffmpeg's whole output to within 1e-6 of each sample plus its block's RMS
 chunks cut short are read as ffmpeg reads them, averages past the chunk's end included, which
 the crafted stream `lbr-cut.dtshd` checks the same way.
 
+Stage 4, the time samples of subbands 2 to 5 (the first time samples chunk) under every
+quantizer, with grid 2's first band and grid 3's values for subbands 4 and 5, matches the
+crafted stream `lbr-samples.dtshd` against ffmpeg's whole output to within 1e-6 of each sample
+plus its block's RMS, plus 3e-8 for the floor ffmpeg adds in its frame without grid 1. The
+quantizers `maxSB` moves are a measured table, and subband 2's LPC is left out: the real track's
+codes leave its samples as they are, and the mapping isn't settled.
+
 Date: 2026-12-17

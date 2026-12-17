@@ -1,0 +1,351 @@
+//! The time samples of the first residual chunk (table 9-22's TimeSamples 1, ID 0x50): subbands
+//! 2 to 5 of a pair's first channel, quantized as the high resolution grid chunk's quantizer
+//! profile byte sets (table 9-24), and grid 2's first band and grid 3's values for subbands 4 and
+//! 5 between them, all as `docs/observations/dts-lbr.md` records of ffmpeg's decoder. Where the
+//! chunk runs out, the samples not read are left to the noise.
+
+use super::{SAMPLES, SUBBANDS};
+use crate::lbr::bits::Lsb;
+
+/// The subbands this chunk holds.
+const FIRST: usize = 2;
+const LAST: usize = 5;
+/// The first subband with grid 3 values of its own, which grid 2's first band also scales.
+pub(super) const GRIDDED: usize = 4;
+/// Grid 2's values in a frame, one for each 2 samples.
+pub(super) const GRID_2: usize = SAMPLES / 2;
+/// Grid 3's values in a frame for each subband, one for each 16 samples.
+pub(super) const GRID_3: usize = 8;
+/// The bits of the LPC codes for subband 2 the chunk starts with (table 9-31): 8 codes of 4 bits
+/// for each channel of the pair. Code 8 leaves the samples as they are; what the others do isn't
+/// measured, and the samples are taken as they are.
+const LPC_BITS: usize = 64;
+/// ffmpeg's decoder goes on with a subband, or grids 2 and 3 before it, only while this many bits
+/// or more of the chunk are left; with fewer it stops reading the chunk.
+const NEEDED: usize = 20;
+/// A time sample's scale before its level's amplitude: 2^−1.5.
+pub(super) const SCALE: f32 = std::f32::consts::FRAC_1_SQRT_2 / 2.0;
+
+/// Where each of subbands 2 to 5 takes its quantizer from, for each value of the profile's low 3
+/// bits (`maxSB`): the subband whose quantizer table 9-24's formula gives. Measured on all 256
+/// profiles; table 9-24's "`QLevels[maxSB] = QLevels[0]`" gives only part of it.
+const SOURCE: [[u8; 4]; 8] = [
+    [2, 3, 4, 5],
+    [2, 3, 4, 5],
+    [0, 2, 4, 5],
+    [3, 0, 4, 5],
+    [5, 3, 0, 4],
+    [2, 5, 3, 0],
+    [2, 6, 5, 3],
+    [2, 6, 5, 4],
+];
+
+/// The quantizers: how many levels a sample has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::lbr) enum Quantizer {
+    /// 2 levels, 1 bit each, 8 to a group.
+    Two,
+    /// 3 levels: 5 to a byte, or a code of 1 or 2 bits.
+    Three,
+    /// 5 levels, 3 to 7 bits.
+    Five,
+    /// 8 levels, a code of 2 to 6 bits.
+    Eight,
+    /// 16 levels, 4 bits each.
+    Sixteen,
+}
+
+/// Table 9-24's quantizer for subband `k` under steepness `st` and overall level `ol`: its
+/// signal to noise ratio 18,000 / (12 · F / 1,000 + 100 + 40 · ST) + 20 · OL in tenths of a dB,
+/// F being the subband's lowest frequency, 1,500 · k at 48 kHz, set against table 9-33. The
+/// division is integral; no profile measured tells it from an exact one.
+pub(in crate::lbr) fn quantizer(k: u32, st: u32, ol: u32) -> Quantizer {
+    let snr = 18_000 / (18 * k + 100 + 40 * st) + 20 * ol;
+    match snr {
+        0..=95 => Quantizer::Two,
+        96..=140 => Quantizer::Three,
+        141..=180 => Quantizer::Five,
+        181..=230 => Quantizer::Eight,
+        _ => Quantizer::Sixteen,
+    }
+}
+
+/// The quantizer of subband `subband` (2 to 5) under quantizer profile `profile`.
+pub(in crate::lbr) fn quantizer_of(profile: u8, subband: usize) -> Quantizer {
+    let (st, ol, max) = (profile >> 6, (profile >> 3) & 7, profile & 7);
+    let source = SOURCE
+        .get(usize::from(max))
+        .and_then(|row| row.get(subband.wrapping_sub(FIRST)))
+        .copied()
+        .unwrap_or(0);
+    quantizer(u32::from(source), u32::from(st), u32::from(ol))
+}
+
+/// Tables 9-45 to 9-50's dequantized values.
+const LEVELS_2: [f32; 2] = [-0.47, 0.47];
+const LEVELS_3: [f32; 3] = [-0.645, 0.0, 0.645];
+const LEVELS_5: [f32; 5] = [-0.875, -0.375, 0.0, 0.375, 0.875];
+const LEVELS_8: [f32; 8] = [-1.0, -0.625, -0.291_666_67, 0.0, 0.25, 0.5, 0.75, 1.0];
+
+/// The 8-level code, as table 9-28's `nCodeVal` gives it when its 6-bit index is read first bit
+/// lowest, each code taking the bits that tell it apart: (bits in reading order, level). Two
+/// codes give level 4.
+pub(in crate::lbr) const CODES_8: [(&str, u8); 9] = [
+    ("10", 2),
+    ("11", 3),
+    ("000", 1),
+    ("010", 4),
+    ("011", 0),
+    ("0010", 5),
+    ("00110", 6),
+    ("001110", 7),
+    ("001111", 4),
+];
+
+/// Grid 2's code (table 9-27's `Grid2Codes`, then its escape as measured): (bits in reading
+/// order, value). The last is the escape to a value of 3 bits n and n + 1 bits.
+pub(in crate::lbr) const CODES_GRID_2: [(&str, u8); 20] = [
+    ("11", 0),
+    ("01", 1),
+    ("00", 2),
+    ("100", 3),
+    ("1010", 4),
+    ("10110", 5),
+    ("101111", 6),
+    ("1011101", 7),
+    ("10111001", 8),
+    ("101110001", 9),
+    ("10111000000", 10),
+    ("10111000011", 11),
+    ("101110000010", 12),
+    ("101110000011", 16),
+    ("1011100001010", 14),
+    ("1011100001001", 17),
+    ("10111000010000", 18),
+    ("10111000010001", 13),
+    ("10111000010110", 15),
+    ("10111000010111", ESCAPE),
+];
+
+/// Grid 3's code (table 9-30's `Grid3Codes`, then its escape as measured), as [`CODES_GRID_2`].
+pub(in crate::lbr) const CODES_GRID_3: [(&str, u8); 13] = [
+    ("1", 16),
+    ("01", 15),
+    ("000", 17),
+    ("0010", 14),
+    ("00110", 18),
+    ("001110", 13),
+    ("0011111", 19),
+    ("00111100", 12),
+    ("001111011", 20),
+    ("0011110100", 11),
+    ("00111101011", 21),
+    ("001111010100", 10),
+    ("001111010101", ESCAPE),
+];
+
+/// The value of a code table's escape.
+const ESCAPE: u8 = 0xff;
+
+/// What the chunk gives.
+#[derive(Debug, Clone)]
+pub(in crate::lbr) struct TimeSamples {
+    /// Each subband's samples as dequantized, the first `count` of them read.
+    pub(super) values: [[f32; SAMPLES]; SUBBANDS],
+    /// How many of each subband's samples were read.
+    pub(super) count: [usize; SUBBANDS],
+    /// Grid 2's first band: a level to take away for each 2 samples of subbands 4 to 9.
+    pub(super) grid_2: [u8; GRID_2],
+    /// Grid 3's values less 16 for subbands 4 and 5, for each 16 samples, as bytes.
+    pub(super) grid_3: [[u8; GRID_3]; SUBBANDS],
+}
+
+impl TimeSamples {
+    /// No samples, and grids 2 and 3 at no change.
+    pub(in crate::lbr) fn none() -> Self {
+        Self {
+            values: [[0.0; SAMPLES]; SUBBANDS],
+            count: [0; SUBBANDS],
+            grid_2: [0; GRID_2],
+            grid_3: [[0; GRID_3]; SUBBANDS],
+        }
+    }
+
+    /// Reads a first time samples chunk under the high resolution grid chunk's quantizer
+    /// profile byte. A chunk too short for what it should hold keeps what was read.
+    pub(in crate::lbr) fn read(profile: u8, data: &[u8]) -> Self {
+        let mut out = Self::none();
+        let mut r = Bits {
+            lsb: Lsb::new(data),
+            left: 8 * data.len(),
+        };
+        let _ = out.read_into(profile, &mut r);
+        out
+    }
+
+    /// [`Self::read`]'s reading, stopping where the chunk runs out. Grids 2 and 3 and each
+    /// subband's samples are read only while [`NEEDED`] bits or more are left; the stereo matrix
+    /// byte before a subband's samples is read where as many are left, as table 9-28 says.
+    fn read_into(&mut self, profile: u8, r: &mut Bits<'_>) -> Option<()> {
+        r.skip(LPC_BITS)?;
+        for subband in FIRST..=LAST {
+            if subband == GRIDDED {
+                r.need(NEEDED)?;
+                self.read_grid_2(r)?;
+            }
+            if subband >= GRIDDED {
+                r.need(NEEDED)?;
+                let row = self.grid_3.get_mut(subband)?;
+                for v in row.iter_mut() {
+                    *v = r.code(&CODES_GRID_3)?.wrapping_sub(16);
+                }
+            }
+            if r.left >= NEEDED {
+                r.skip(8)?;
+            }
+            // The coding method: Huffman codes or packing, which tells only 3 levels apart.
+            let packed = r.need(NEEDED)?.bits(1)? == 0;
+            let quantizer = quantizer_of(profile, subband);
+            let (values, count) = (self.values.get_mut(subband)?, self.count.get_mut(subband)?);
+            *count = read_samples(r, quantizer, packed, values);
+        }
+        Some(())
+    }
+
+    /// Grid 2's first band (table 9-27): 8 groups of 8 values, each group a bit that, set, is
+    /// followed by its values, and clear leaves them at 0.
+    fn read_grid_2(&mut self, r: &mut Bits<'_>) -> Option<()> {
+        for group in self.grid_2.chunks_mut(8) {
+            if r.bits(1)? == 1 {
+                for v in group.iter_mut() {
+                    *v = r.code(&CODES_GRID_2)?;
+                }
+            }
+        }
+        Some(())
+    }
+}
+
+/// Reads up to 128 samples of `quantizer` into `out`, each code only while as many bits are left
+/// as its longest takes (2-level samples 8 at a time, packed ones a whole pack at a time), and
+/// returns how many were read. A pack of a value past the last (243 or more of 5 3-level
+/// samples, 125 or more of 3 5-level ones) gives samples at 0.
+fn read_samples(r: &mut Bits<'_>, quantizer: Quantizer, packed: bool, out: &mut [f32]) -> usize {
+    let mut n = 0;
+    let mut push = |v: f32, n: &mut usize| {
+        if let Some(s) = out.get_mut(*n) {
+            *s = v;
+            *n += 1;
+        }
+    };
+    while n < SAMPLES {
+        match quantizer {
+            Quantizer::Two => {
+                let Some(v) = r.bits(8) else {
+                    break;
+                };
+                for i in 0..8 {
+                    push(level(&LEVELS_2, (v >> i) & 1), &mut n);
+                }
+            }
+            Quantizer::Three if packed => {
+                let Some(v) = r.bits(8) else {
+                    break;
+                };
+                let v = if v > 242 { 121 } else { v };
+                for d in [81, 27, 9, 3, 1] {
+                    push(level(&LEVELS_3, v / d % 3), &mut n);
+                }
+            }
+            Quantizer::Three => {
+                let Some(v) = r.need(2).and_then(|r| r.bits(1)) else {
+                    break;
+                };
+                let code = if v == 0 {
+                    1
+                } else {
+                    2 * r.bits(1).unwrap_or(0)
+                };
+                push(level(&LEVELS_3, code), &mut n);
+            }
+            Quantizer::Five => {
+                let Some(v) = r.bits(7) else {
+                    break;
+                };
+                let v = if v > 124 { 62 } else { v };
+                for d in [25, 5, 1] {
+                    push(level(&LEVELS_5, v / d % 5), &mut n);
+                }
+            }
+            Quantizer::Eight => {
+                let Some(v) = r.need(6).and_then(|r| r.code(&CODES_8)) else {
+                    break;
+                };
+                push(level(&LEVELS_8, u32::from(v)), &mut n);
+            }
+            Quantizer::Sixteen => {
+                let Some(v) = r.bits(4) else {
+                    break;
+                };
+                // Table 9-45: −1.3125 up to 1.3125 in steps of 0.175.
+                push(v as f32 * 0.175 - 1.3125, &mut n);
+            }
+        }
+    }
+    n.min(SAMPLES)
+}
+
+/// Level `i` of a quantizer's table.
+fn level(table: &[f32], i: u32) -> f32 {
+    table.get(i as usize).copied().unwrap_or(0.0)
+}
+
+/// A chunk's bits and how many are left.
+struct Bits<'a> {
+    lsb: Lsb<'a>,
+    left: usize,
+}
+
+impl<'a> Bits<'a> {
+    /// Itself where `n` bits or more are left.
+    fn need(&mut self, n: usize) -> Option<&mut Self> {
+        (self.left >= n).then_some(self)
+    }
+
+    /// Moves `n` bits on.
+    fn skip(&mut self, n: usize) -> Option<()> {
+        self.left = self.left.checked_sub(n)?;
+        for _ in 0..n {
+            self.lsb.bit().ok()?;
+        }
+        Some(())
+    }
+
+    /// The next `n` bits, the first read as the lowest.
+    fn bits(&mut self, n: u32) -> Option<u32> {
+        self.left = self.left.checked_sub(n as usize)?;
+        self.lsb.bits(n).ok()
+    }
+
+    /// A value of a prefix code table, whose escape is followed by 3 bits n and the value in
+    /// n + 1 bits.
+    fn code(&mut self, table: &[(&str, u8)]) -> Option<u8> {
+        let mut code = [0u8; 16];
+        for len in 1..=code.len() {
+            let bit = self.bits(1)?;
+            *code.get_mut(len - 1)? = b'0' + bit as u8;
+            let read = code.get(..len)?;
+            if let Some(&(_, value)) = table.iter().find(|c| c.0.as_bytes() == read) {
+                if value != ESCAPE {
+                    return Some(value);
+                }
+                let n = self.bits(3)?;
+                return Some(self.bits(n + 1)? as u8);
+            }
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests;
