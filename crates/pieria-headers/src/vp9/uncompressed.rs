@@ -36,9 +36,6 @@ impl Default for Carried {
     }
 }
 
-/// Why a frame naming a reference slot that holds nothing is refused.
-pub(super) const EMPTY_SLOT: &str = "a VP9 frame naming an empty reference slot";
-
 /// `loop_filter_ref_deltas` as `setup_past_independence` sets them.
 const PAST_REF_DELTAS: [i8; 4] = [1, 0, -1, -1];
 
@@ -174,7 +171,7 @@ fn not_key(r: &mut BitReader<'_>, h: &mut FrameHeader, c: &Carried) -> Result<()
             .get(usize::from(idx))
             .copied()
             .flatten()
-            .ok_or(invalid(EMPTY_SLOT))?;
+            .ok_or(invalid("a VP9 frame naming an empty reference slot"))?;
         // 7.2: references match the frame in bit depth, profile, subsampling and colour space.
         let same = stored.bit_depth == h.color.bit_depth
             && stored.subsampling == h.color.subsampling

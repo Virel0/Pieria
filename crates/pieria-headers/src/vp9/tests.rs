@@ -97,16 +97,17 @@ fn places_frames_in_slots_no_reference_holds() {
 }
 
 #[test]
-fn a_frame_whose_uncompressed_header_doesnt_read_leaves_the_stream_as_it_was() {
+fn a_frame_whose_header_doesnt_read_is_lost_until_the_next_key_frame() {
     let f = stream_frames("tiles");
-    let mut good = Stream::new();
-    good.frame(&f[0]).unwrap();
-    let mut s = good.clone();
+    let mut s = Stream::new();
+    s.frame(&f[0]).unwrap();
     let mut bad = f[1].clone();
     bad[0] &= 0x3F; // the frame marker
     assert!(s.frame(&bad).is_err());
-    assert!(s.frame(&f[1][..2]).is_err());
-    assert_eq!(s.frame(&f[1]).unwrap(), good.frame(&f[1]).unwrap());
+    assert!(s.frame(&f[1]).is_err());
+    assert_eq!(s.lost_references(), 1);
+    s.frame(&f[0]).unwrap();
+    assert!(s.frame(&f[1]).unwrap().is_some());
 }
 
 #[test]
