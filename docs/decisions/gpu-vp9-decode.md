@@ -117,7 +117,8 @@ compressed header's syntax, and keeps what persists from frame to frame;
 - **Choosing:** `gpu-decode`, `transcode`, `trickplay` and `black-frames` decode VP9 through
   the interface `--api vulkan`, `vaapi` or `nvdec` names (`transcode` takes no NVDEC, as for
   every codec), and under `auto` only through a driver every frame tried was seen to decode
-  exactly through: Vulkan Video on a device of NVIDIA's driver that offers VP9's decoding,
+  exactly through: Vulkan Video on a device whose driver is NVIDIA's own
+  (`nvidia-proprietary`; Mesa's NVK on the same GPUs wasn't checked) and offers VP9's decoding,
   first, as Vulkan Video comes first for the other codecs; else, with no `--device` (which
   numbers Vulkan's devices), VA-API on a render node whose driver is Intel's iHD and lists VP9
   decoding; else it is refused (status 4). Intel's Vulkan driver, which offers VP9 only behind

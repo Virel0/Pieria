@@ -289,3 +289,25 @@ fn keeps_the_sheets_written_when_a_refused_picture_stops_the_processor_part_way(
     assert!(message.contains("High 10"), "{message}");
     assert_eq!(written, ["0.jpg"]);
 }
+
+#[test]
+#[ignore = "needs a GPU whose Vulkan driver decodes VP9"]
+fn takes_the_vp9_keyframes_ffmpeg_takes_on_the_gpu() {
+    let name = "vp9-share-256x144.webm";
+    let dir = std::env::temp_dir().join(format!("pieria-trickplay-vp9-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut o = options(&args(
+        "x x --width 48 --interval 2 --columns 4 --rows 2 --api vulkan",
+    ))
+    .unwrap();
+    o.input = file(name);
+    o.dir = dir.clone();
+    let index = make(&o).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let want = ffmpeg_times(name);
+    assert_eq!(index.times.len(), want.len());
+    for (got, want) in index.times.iter().zip(&want) {
+        assert!((got - want).abs() < 1e-6, "{got} against {want}");
+    }
+    assert_eq!(index.decoder, "vulkan");
+}

@@ -162,3 +162,22 @@ fn measures_what_ffmpeg_measures_where_an_open_gop_ends_at_an_idr_picture() {
         }
     }
 }
+
+#[test]
+#[ignore = "needs a GPU whose Vulkan driver decodes VP9"]
+fn measures_the_frames_ffmpeg_measures_from_vp9_on_the_gpu() {
+    // The share frames as VP9 in WebM, through Vulkan Video named: every second as ffmpeg
+    // measures it.
+    for (start, length, want) in ffmpeg_windows("vp9-share-256x144.blackframe") {
+        let mut command = vec![file("vp9-share-256x144.webm")];
+        command.extend(args(&format!(
+            "--start {start} --length {length} --api vulkan"
+        )));
+        let report = measure(&options(&command).unwrap()).unwrap();
+        assert_eq!(report.frames, want, "from {start} for {length}");
+        assert_eq!(
+            (report.width, report.height, report.decoder),
+            (160, 90, "vulkan")
+        );
+    }
+}

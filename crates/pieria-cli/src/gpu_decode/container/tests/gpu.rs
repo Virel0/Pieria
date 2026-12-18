@@ -130,4 +130,8 @@ fn decodes_processes_and_burns_in_vp9_on_the_gpu() {
     }
     // WebM and MP4 time the pictures alike.
     assert!(by_file[0] == by_file[1]);
+    // PQ, which only the WebM `Colour` element says, is tone-mapped.
+    let pq = file("vp9-pq-256x144.webm");
+    let (mapped, _) = gpu_decode(&pq, "vp9-pq.yuv", &["--api", "vulkan", "--tonemap", "sdr"]);
+    assert_eq!(mapped.len(), 4 * 256 * 144 * 3);
 }

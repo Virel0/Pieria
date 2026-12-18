@@ -48,3 +48,35 @@ fn whole_files_start_a_segment_every_interval_of_pictures() {
     assert_eq!(cuts.place(5 * S), Some(0));
     assert_eq!(cuts.place(6 * S), Some(1));
 }
+
+#[test]
+fn the_decoder_hears_the_containers_colour() {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/files/vp9-pq-256x144.webm")
+        .into_os_string();
+    let limits = Limits::default();
+    let source = crate::open(&path).unwrap();
+    let report = pieria_probe::probe(&source, &limits).unwrap();
+    let mkv = pieria_mkv::read(&source, &limits).unwrap();
+    let file = File::Matroska(&mkv);
+    let stream = &report.streams[0];
+    let input = Input {
+        source: &source,
+        file: &file,
+        stream,
+        codec: Codec::Vp9,
+        tracks: Tracks {
+            video: stream.id,
+            audio: None,
+            reorder_frames: 0,
+            frame_rate: (24, 1),
+            audio_samples: None,
+        },
+        start: None,
+    };
+    let colour = input.colour().unwrap();
+    assert_eq!(
+        (colour.primaries, colour.transfer, colour.matrix),
+        (9, 16, 9)
+    );
+}

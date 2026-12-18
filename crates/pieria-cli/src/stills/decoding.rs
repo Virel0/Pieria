@@ -44,6 +44,20 @@ pub(crate) enum Plan {
     Window { from_ns: i64, until_ns: i64 },
 }
 
+impl Plan {
+    /// The plan as a stream of `codec` is decoded by it: every keyframe for H.264 and H.265
+    /// ([`Plan::Keyframes`] says why).
+    pub(crate) fn for_codec(self, codec: Codec) -> Self {
+        match (self, codec) {
+            (Self::Keyframes { from_ns, .. }, Codec::H264 | Codec::H265) => Self::Keyframes {
+                every_ns: 0,
+                from_ns,
+            },
+            _ => self,
+        }
+    }
+}
+
 /// The times of the frames fed and not yet shown, earliest first.
 #[derive(Debug, Default)]
 pub(crate) struct Waiting {
@@ -192,13 +206,7 @@ pub(crate) fn decode(
     want: &Want,
     each: &mut Each<'_>,
 ) -> Result<&'static str, Failure> {
-    let plan = match (plan, opened.codec) {
-        (Plan::Keyframes { from_ns, .. }, Codec::H264 | Codec::H265) => Plan::Keyframes {
-            every_ns: 0,
-            from_ns,
-        },
-        _ => plan,
-    };
+    let plan = plan.for_codec(opened.codec);
     let codec = match opened.codec {
         Codec::Mpeg2 => {
             let threads = threads.unwrap_or_else(Threads::free);

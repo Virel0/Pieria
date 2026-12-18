@@ -57,10 +57,15 @@ pub(crate) fn decoding(
     Ok((Api::Cpu, settled))
 }
 
+/// The most packets [`source_depth`] reads for a VP9 frame header, as `pieria-probe` looks at
+/// a track's first 16 samples for its timing: a file whose first packets don't read, or flag
+/// no keyframe, isn't read to its end before decoding starts.
+const DEPTH_PACKETS: usize = 16;
+
 /// The source's bit depth: as the probe gives it, else for VP9, whose container seldom says,
 /// as the colour configuration of the first frame that reads does (VP9 Bitstream & Decoding
-/// Process Specification v0.7, 6.2.2), looking no further than the first keyframe; none where
-/// neither says.
+/// Process Specification v0.7, 6.2.2), looking no further than the first keyframe or
+/// [`DEPTH_PACKETS`] packets; none where neither says.
 pub(crate) fn source_depth(
     (source, file): (&std::fs::File, &File<'_>),
     (tracks, start): (&Tracks, Option<Start>),
@@ -70,23 +75,39 @@ pub(crate) fn source_depth(
         return Ok(details.bit_depth);
     }
     let limits = Limits::default();
-    let mut headers = vp9::Stream::new();
-    let mut depth = None;
+    let mut scan = DepthScan::default();
     pieria_remux::each_packet(source, file, tracks, start, &limits, |packet| {
-        for frame in vp9::frames(&packet.data).unwrap_or_default() {
-            if let Ok(Some(vp9::Frame::Decode { header, .. })) = headers.frame(frame) {
-                depth = Some(header.color.bit_depth);
-                return Ok(ControlFlow::Break(()));
+        Ok(scan.take(&packet.data, packet.keyframe))
+    })
+    .map_err(failure)?;
+    Ok(scan.depth)
+}
+
+/// [`source_depth`]'s reading of VP9 packets, in order.
+#[derive(Default)]
+pub(crate) struct DepthScan {
+    headers: vp9::Stream,
+    read: usize,
+    /// The bit depth of the first frame that read.
+    pub(crate) depth: Option<u8>,
+}
+
+impl DepthScan {
+    /// Takes the next packet, `keyframe` if flagged so: whether to read another.
+    pub(crate) fn take(&mut self, data: &[u8], keyframe: bool) -> ControlFlow<()> {
+        self.read += 1;
+        for frame in vp9::frames(data).unwrap_or_default() {
+            if let Ok(Some(vp9::Frame::Decode { header, .. })) = self.headers.frame(frame) {
+                self.depth = Some(header.color.bit_depth);
+                return ControlFlow::Break(());
             }
         }
-        Ok(if packet.keyframe {
+        if keyframe || self.read >= DEPTH_PACKETS {
             ControlFlow::Break(())
         } else {
             ControlFlow::Continue(())
-        })
-    })
-    .map_err(failure)?;
-    Ok(depth)
+        }
+    }
 }
 
 /// The bit depth to encode at: `--depth`, or 8 for H.264 and tone-mapped pictures, else the

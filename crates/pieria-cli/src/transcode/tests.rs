@@ -141,6 +141,7 @@ fn takes_vp9_to_its_decoder_at_the_depth_its_headers_give() {
         ("vp9-altref-256x144.mp4", 8),
         ("vp9-pq-256x144.webm", 10),
         ("vp9-twelve-bit.webm", 12),
+        ("vp9-four-four-four.webm", 8),
     ] {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/files")
@@ -169,6 +170,34 @@ fn takes_vp9_to_its_decoder_at_the_depth_its_headers_give() {
         let file = read.file();
         let depth = source_depth((&source, &file), (&tracks, None), (codec, details));
         assert_eq!(depth.unwrap(), Some(bits), "{name}");
+    }
+}
+
+#[test]
+fn vp9_the_gpu_path_doesnt_take_is_refused_with_status_4() {
+    // The decoders' own front end refuses 4:4:4 (profile 1) and 12 bits as their first frame
+    // comes, before anything reaches a driver.
+    let limits = Limits::default();
+    for name in ["vp9-four-four-four.webm", "vp9-twelve-bit.webm"] {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/files")
+            .join(name);
+        let source = open(&path.into_os_string()).unwrap();
+        let mkv = pieria_mkv::read(&source, &limits).unwrap();
+        let mut front = pieria_gpu::decode::vp9::Stream::new(&limits);
+        let mut refused = None;
+        pieria_mkv::each_frame(&source, &mkv, &[1], None, &limits, |f| {
+            let mut steps = Vec::new();
+            refused = front.push(&f.data, &mut steps).err();
+            Ok(if refused.is_some() {
+                std::ops::ControlFlow::Break(())
+            } else {
+                std::ops::ControlFlow::Continue(())
+            })
+        })
+        .unwrap();
+        let failure = crate::gpu_decode::failure(refused.unwrap());
+        assert_eq!(failure.code, 4, "{name}: {}", failure.message);
     }
 }
 
@@ -405,4 +434,17 @@ fn stops_with_status_4_after_the_pictures_before_a_refused_picture() {
     assert_eq!(code, 4);
     assert!(message.contains("High 10"), "{message}");
     assert!(!got.is_empty() && got.len() < 18, "{} pictures", got.len());
+}
+
+#[test]
+fn reads_no_more_than_16_packets_for_vp9s_depth() {
+    // Packets that don't read as VP9 and flag no keyframe: the scan stops after 16.
+    let mut scan = setup::DepthScan::default();
+    let taken = (0..1000)
+        .take_while(|_| scan.take(&[0xFF; 8], false).is_continue())
+        .count();
+    assert_eq!((taken, scan.depth), (15, None));
+    // A packet flagged as a keyframe ends it at once.
+    let mut scan = setup::DepthScan::default();
+    assert!(scan.take(&[0xFF; 8], true).is_break());
 }

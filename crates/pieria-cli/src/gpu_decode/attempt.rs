@@ -73,15 +73,7 @@ pub(super) fn attempt(
         &limits,
         script.is_some(),
         |next, presented| {
-            let stream = Stream {
-                codec: chosen.codec,
-                first: next()?,
-                times: presented.map(burn::Times::Container),
-                colour: match &chosen.stream.details {
-                    Details::Video(v) => v.colour,
-                    _ => None,
-                },
-            };
+            let stream = Stream::of_file(chosen, next()?, presented);
             decode_stream(&target, stream, next, output)
         },
     )?
@@ -104,6 +96,26 @@ struct Stream {
     first: Option<Vec<u8>>,
     times: Option<burn::Times>,
     colour: Option<pieria_probe::Colour>,
+}
+
+impl Stream {
+    /// The stream `chosen` names in its file, starting with `first`, timed by `presented` if
+    /// given, with the colour the container describes.
+    fn of_file(
+        chosen: &container::Chosen,
+        first: Option<Vec<u8>>,
+        presented: Option<std::rc::Rc<std::cell::RefCell<container::Presented>>>,
+    ) -> Self {
+        Self {
+            codec: chosen.codec,
+            first,
+            times: presented.map(burn::Times::Container),
+            colour: match &chosen.stream.details {
+                Details::Video(v) => v.colour,
+                _ => None,
+            },
+        }
+    }
 }
 
 /// Decodes `stream`, its units after the first read by `next`, as `target` says, into
@@ -175,3 +187,6 @@ fn decode_with(
         shader: decoder.shader_time().map(|t| t.as_secs_f64()),
     })
 }
+
+#[cfg(test)]
+mod tests;

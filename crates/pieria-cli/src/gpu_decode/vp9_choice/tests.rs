@@ -1,8 +1,13 @@
 use super::*;
 
-/// A Vulkan device of `vendor_id` whose driver offers VP9's decoding as `offers` says: with its
-/// extension and a profile, with the bit alone, or not at all.
+/// A Vulkan device of `vendor_id` and NVIDIA's own driver whose driver offers VP9's decoding as
+/// `offers` says: with its extension and a profile, with the bit alone, or not at all.
 fn vulkan(vendor_id: u32, offers: Option<bool>) -> pieria_gpu::Device {
+    with_driver(vendor_id, Some("nvidia-proprietary"), offers)
+}
+
+/// The same with the driver `id` names, or none named.
+fn with_driver(vendor_id: u32, id: Option<&str>, offers: Option<bool>) -> pieria_gpu::Device {
     let profile = pieria_gpu::Profile {
         profile: "profile-0".to_owned(),
         chroma: "4:2:0".to_owned(),
@@ -28,7 +33,12 @@ fn vulkan(vendor_id: u32, offers: Option<bool>) -> pieria_gpu::Device {
         device_id: 1,
         kind: "discrete".to_owned(),
         api_version: "1.4.0".to_owned(),
-        driver: None,
+        driver: id.map(|id| pieria_gpu::DriverInfo {
+            id: id.to_owned(),
+            name: String::new(),
+            info: String::new(),
+            version: String::new(),
+        }),
         pci_bus: None,
         video: video.into_iter().collect(),
         unknown_operations: Vec::new(),
@@ -68,9 +78,24 @@ fn takes_vp9_only_to_drivers_seen_to_decode_it_exactly() {
     assert!(vulkan_exact(&vulkan(0x10DE, Some(true))));
     assert!(!vulkan_exact(&vulkan(0x10DE, Some(false))));
     assert!(!vulkan_exact(&vulkan(0x10DE, None)));
+    // NVIDIA's GPUs through Mesa's NVK, or a driver that doesn't name itself, never.
+    assert!(!vulkan_exact(&with_driver(
+        0x10DE,
+        Some("mesa-nvk"),
+        Some(true)
+    )));
+    assert!(!vulkan_exact(&with_driver(0x10DE, None, Some(true))));
     // Intel's (behind its debug switch) and AMD's never, whatever they offer.
-    assert!(!vulkan_exact(&vulkan(0x8086, Some(true))));
-    assert!(!vulkan_exact(&vulkan(0x1002, Some(true))));
+    assert!(!vulkan_exact(&with_driver(
+        0x8086,
+        Some("intel-mesa"),
+        Some(true)
+    )));
+    assert!(!vulkan_exact(&with_driver(
+        0x1002,
+        Some("mesa-radv"),
+        Some(true)
+    )));
     // Intel's iHD VA-API driver, started and listing VP9 decoding.
     assert!(vaapi_exact(&node(IHD, DeviceStatus::Available, true)));
     assert!(!vaapi_exact(&node(IHD, DeviceStatus::Available, false)));

@@ -109,6 +109,17 @@ pub(crate) struct Input<'a> {
     pub(crate) start: Option<Start>,
 }
 
+impl Input<'_> {
+    /// The colour the container describes for the stream, which VP9's headers need beside
+    /// them.
+    pub(crate) fn colour(&self) -> Option<&pieria_probe::Colour> {
+        match &self.stream.details {
+            Details::Video(v) => v.colour.as_ref(),
+            _ => None,
+        }
+    }
+}
+
 /// What processing and burn-in the pictures get.
 pub(crate) struct Processing<'a> {
     pub(crate) wanted: &'a Wanted,
@@ -201,17 +212,13 @@ pub(crate) fn decode<'f>(
             presented: &presented,
         };
         let times = Some(Times::Container(presented.clone()));
-        let colour = match &input.stream.details {
-            Details::Video(v) => v.colour.as_ref(),
-            _ => None,
-        };
         let following = Following::new(
             decoder,
             processing.wanted,
             input.codec,
             processing.script,
             times,
-            colour,
+            input.colour(),
         );
         let mut watched = Watched {
             following,

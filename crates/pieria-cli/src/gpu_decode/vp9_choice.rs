@@ -11,8 +11,9 @@ use pieria_vaapi::DeviceStatus;
 use super::nvdec::Api;
 use crate::Failure;
 
-/// NVIDIA's PCI vendor ID, as Vulkan reports it.
-const NVIDIA: u32 = 0x10DE;
+/// NVIDIA's own Vulkan driver, as `pieria gpu` names it from `VkDriverId`: Mesa's NVK, on the
+/// same GPUs, wasn't checked.
+const NVIDIA_DRIVER: &str = "nvidia-proprietary";
 
 /// How Intel's VA-API media driver describes itself (`vaQueryVendorString`), version after.
 const INTEL_IHD: &str = "Intel iHD driver";
@@ -88,8 +89,8 @@ fn first(exact: &[bool]) -> Option<usize> {
     exact.iter().position(|&e| e)
 }
 
-/// Whether `auto` may decode VP9 on each Vulkan device, in `pieria gpu`'s order: one of
-/// NVIDIA's whose driver offers VP9's decoding with its extension and some profile.
+/// Whether `auto` may decode VP9 on each Vulkan device, in `pieria gpu`'s order: one whose
+/// driver is NVIDIA's own and offers VP9's decoding with its extension and some profile.
 pub(crate) fn exact_vulkan(limits: &Limits) -> Vec<bool> {
     let devices = pieria_gpu::capabilities(limits).devices;
     devices.iter().map(vulkan_exact).collect()
@@ -104,7 +105,7 @@ pub(crate) fn exact_vaapi() -> Vec<bool> {
 
 /// Whether Vulkan device `d` is one `auto` may decode VP9 on.
 pub(crate) fn vulkan_exact(d: &pieria_gpu::Device) -> bool {
-    d.vendor_id == NVIDIA
+    d.driver.as_ref().is_some_and(|v| v.id == NVIDIA_DRIVER)
         && d.video
             .iter()
             .any(|o| o.operation == "decode-vp9" && o.extension && !o.profiles.is_empty())

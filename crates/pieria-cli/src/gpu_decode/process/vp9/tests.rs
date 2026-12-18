@@ -122,3 +122,24 @@ fn reads_nothing_before_a_key_frame() {
     colour.see(&all[0], &mut stream);
     assert_eq!(stream.colour, described(2, 2, 1, true));
 }
+
+#[test]
+fn maps_every_colour_space_to_its_matrix() {
+    let config = |color_space| ColorConfig {
+        bit_depth: 8,
+        color_space,
+        color_range: false,
+        subsampling: [true, true],
+    };
+    // 7.2.2's colour spaces: unknown and reserved left to the container, BT.2020's luminance
+    // too where it says constant.
+    for (container, want) in [
+        (None, [2, 6, 1, 6, 7, 9, 2, 0]),
+        (Some(container(1, 1, 5)), [5, 6, 1, 6, 7, 9, 5, 0]),
+        (Some(container(9, 16, 10)), [10, 6, 1, 6, 7, 10, 10, 0]),
+    ] {
+        let colour = Vp9Colour::new(container.as_ref());
+        let got: Vec<u8> = (0..8).map(|cs| colour.colour(&config(cs)).matrix).collect();
+        assert_eq!(got, want, "{container:?}");
+    }
+}
